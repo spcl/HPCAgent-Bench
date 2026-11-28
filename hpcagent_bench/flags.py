@@ -47,8 +47,9 @@ __all__ = [
     "FAST_MATH",
     "FAST_MATH_NVHPC",
     "FLANG_BASELINE",
-    "FP_ASSOC_FLANG",
+    "FP_ASSOC_GFORTRAN",
     "FP_CONTRACT_NVHPC",
+    "FP_NO_NANS_LLVM",
     "GCC_AUTOPAR",
     "GCC_AUTOPAR_FAST",
     "GCC_AUTOPAR_OUTLINE_PATTERN",
@@ -127,12 +128,19 @@ class Mode(Coded):
 
 # CPU compiler baselines: the single source of truth for ``-O3``, ``-march``, math flags and PIC (append-only).
 
-# -ffast-math is OFF (it changes what a kernel computes); only the FP-relax knobs are kept, reassociation is a separate
-# licence. -fopenmp is ON (cpu_env pins one thread outside MULTI_CORE); clang pins LLVM's own runtime.
+# The floating-point semantics every baseline compiles under (docs/fp_semantics.md): IEEE arithmetic
+# with infinities, without NaNs and without signed zeros, i.e. LLVM's fast-math flags `nsz` and `nnan` and no
+# `ninf`. A compiler that cannot state one of them on its own keeps the subset it can, never more: gcc has no
+# NaN-only switch (`-ffinite-math-only` also drops infinities), so it gets `nsz` alone. -ffast-math is OFF (it also
+# drops infinities and reassociates); reassociation is a separate licence. -fopenmp is ON (cpu_env pins one thread
+# outside MULTI_CORE); clang pins LLVM's own runtime.
 FP_RELAX = "-fno-math-errno -fno-trapping-math -fno-signed-zeros"
+#: LLVM's `nnan` on the clang-based drivers (clang, icx, AOCC, amdclang/hipcc, flang); gcc rejects the flag.
+FP_NO_NANS_LLVM = "-fno-honor-nans"
 
 #: Reassociation licence (reorders reductions, nothing else of -ffast-math), pinned because compilers differ by
-#: default. OFF by default (``flags.fp_associative``): it moves every baseline, so set it for a whole experiment.
+#: default. ON by default since 1.0.6 (``flags.fp_associative``): it moves every baseline, so set it for a whole
+#: experiment.
 #: Read once at import.
 FP_ASSOC = "-fassociative-math" if config.current().flags.fp_associative else ""
 
@@ -163,14 +171,22 @@ OPT_LEVEL = "-O3"
 
 #: Clang baseline: -O3, native arch, OpenMP, vector libm, no fast-math.
 CPU_BASELINE_CLANG = (
-    f"-O3 {ARCH_NATIVE} {OPENMP_CLANG} {FP_RELAX} {FP_ASSOC} {FP_CONTRACT} -fstrict-aliasing -fPIC{VECLIB_CLANG}"
+    f"-O3 {ARCH_NATIVE} {OPENMP_CLANG} {FP_RELAX} {FP_NO_NANS_LLVM} {FP_ASSOC} {FP_CONTRACT} -fstrict-aliasing "
+    f"-fPIC{VECLIB_CLANG}"
 )
 
 #: GCC baseline for C / C++ (libmvec through the decl header: gcc has no -fveclib).
 CPU_BASELINE_GCC = f"-O3 {ARCH_NATIVE} -fopenmp {FP_RELAX} {FP_ASSOC} {FP_CONTRACT} -fstrict-aliasing -fPIC{VECLIB_GCC}"
 
+#: gfortran turns ``-fassociative-math`` on by itself once ``-fno-signed-zeros`` and ``-fno-trapping-math`` both hold
+#: (GCC manual), which gcc's C front end does not: with the licence off it is turned back off, so gfortran gets the
+#: semantics' subset and no more.
+FP_ASSOC_GFORTRAN = FP_ASSOC or "-fno-associative-math"
+
 #: GCC baseline for Fortran: without the C decl header (gfortran reaches libmvec through the distro driver spec).
-CPU_BASELINE_GFORTRAN = f"-O3 {ARCH_NATIVE} -fopenmp {FP_RELAX} {FP_ASSOC} {FP_CONTRACT} -fstrict-aliasing -fPIC"
+CPU_BASELINE_GFORTRAN = (
+    f"-O3 {ARCH_NATIVE} -fopenmp {FP_RELAX} {FP_ASSOC_GFORTRAN} {FP_CONTRACT} -fstrict-aliasing -fPIC"
+)
 
 #: Intel icx baseline: the clang one, after ``-fp-model=precise`` (icx defaults to ``fast``, i.e. -ffast-math), with
 #: clang's ``-fopenmp=libomp``: LLVM's libomp, the one runtime of the llvm OpenMP context the intel family runs in.
@@ -195,9 +211,9 @@ ASAN: tuple[str, ...] = ("-fsanitize=address", "-fno-omit-frame-pointer", *DEBUG
 ASAN_SHARED_RUNTIME: tuple[str, ...] = ("-shared-libsan",)
 
 
-#: flang's reassociation licence needs ``-fno-signed-zeros`` beside it (LLVM vectorizes a reduction only with both).
-FP_ASSOC_FLANG = f"{FP_ASSOC} -fno-signed-zeros" if FP_ASSOC else ""
-FLANG_BASELINE = f"-O3 {ARCH_NATIVE} -fopenmp {FP_ASSOC_FLANG} {FP_CONTRACT} -fPIC"
+#: flang takes `nsz` and `nnan` but not gcc's errno/trapping spellings (FP_RELAX). Its reassociation licence needs
+#: ``-fno-signed-zeros`` beside it (LLVM vectorizes a reduction only with both), which the semantics already give.
+FLANG_BASELINE = f"-O3 {ARCH_NATIVE} -fopenmp -fno-signed-zeros {FP_NO_NANS_LLVM} {FP_ASSOC} {FP_CONTRACT} -fPIC"
 
 #: flang's route to glibc's vector libm, probe-gated at use (an older flang rejects it).
 VECLIB_FLANG = "-fveclib=libmvec" if osinfo.IS_LINUX else ""
@@ -453,7 +469,7 @@ CLANG_VECT_UNLIMITED = "-mllvm -force-target-instruction-cost=1 -mllvm -slp-thre
 CUDA_BASELINE = f"-O3 -Xcompiler='-O3 -march=native {FP_RELAX} {FP_ASSOC} {FP_CONTRACT} -fPIC'"
 
 #: HIP baseline: hipcc takes the relax flags natively; ``-fopenmp`` for the host entry TU's pragmas.
-HIP_BASELINE = f"-O3 -march=native -fopenmp {FP_RELAX} {FP_ASSOC} {FP_CONTRACT} -fPIC"
+HIP_BASELINE = f"-O3 -march=native -fopenmp {FP_RELAX} {FP_NO_NANS_LLVM} {FP_ASSOC} {FP_CONTRACT} -fPIC"
 
 # Directive-offload flag sets, ``{arch}`` filled from the PROBED arch; LLVM offloads OpenMP, NVHPC OpenACC.
 

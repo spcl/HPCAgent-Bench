@@ -202,8 +202,8 @@ clang-mlir:
 
 # LLVM Fortran. On recent LLVM (Ubuntu 26.04) the driver is `flang`; older
 # toolchains shipped it as `flang-new`. Uses FLANG_BASELINE, not the C/C++ clang one:
-# CPU_BASELINE_CLANG carries -fveclib=libmvec and the gcc FP-relax spellings
-# (-fno-math-errno / -fno-trapping-math / -fno-signed-zeros) that flang does not accept --
+# CPU_BASELINE_CLANG carries -fveclib=libmvec and the errno/trapping spellings of the FP relax set
+# (-fno-math-errno / -fno-trapping-math) that flang does not accept; FLANG_BASELINE names nsz and nnan itself --
 # which is exactly why flags.py defines FLANG_BASELINE, and tests/test_compile_flags.py
 # already pairs flang with it. This block said CPU_BASELINE_CLANG, so the two disagreed;
 # nothing caught it because that test hardcodes the pairing rather than reading this file,
