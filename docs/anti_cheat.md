@@ -468,6 +468,12 @@ HPCAGENT_BENCH_AGENT_NETWORK = 'open'
 The setup then runs on the host's network as every earlier run did, and each of its episode records says
 `policy: open, enforcement: off`, so its rows can be told from isolated ones.
 
+A service the claude harness reaches through the per-node LiteLLM proxies needs no override. This covers an
+OpenAI-format service, and a setup that names several keys in `INFERENCE_SERVICE_KEY_ENV`. The agents reach only the
+proxies, as plain `http://` loopback endpoints, and the proxies call the service on the node's own network. The
+proxies hold the keys (`LITELLM_UPSTREAM_KEY_<k>`), and no worker inherits a key. Each key slot serves every n-th
+agent, so 60 agents on 3 keys give each key 20.
+
 Every episode's `tokens.json`, and from it the episode's row (`episodes.network_policy`, `network_enforcement`),
 carries the policy and how far it went: `agent_network: {policy, enforcement,
 allowed, withheld_tools}` with `enforcement` one of `namespace`, `tools` (unsealed: a shell still reaches the host's

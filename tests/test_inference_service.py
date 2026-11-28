@@ -165,8 +165,6 @@ def test_a_key_variable_that_is_not_set_fails_before_any_agent_starts(service: t
         # mini-SWE speaks /v1/chat/completions; against a Messages-only service every request 404s, and the
         # setup burns its wall clock discovering that.
         pytest.param(anthropic_setup, "miniswe", id="anthropic_shaped_service_refuses_an_openai_runner"),
-        # The claude CLI appends /v1/messages, which an OpenAI-only service does not serve.
-        pytest.param(openai_setup, "claude", id="openai_shaped_service_refuses_the_claude_harness"),
     ],
 )
 def test_a_service_refuses_a_harness_that_speaks_the_other_wire_shape(

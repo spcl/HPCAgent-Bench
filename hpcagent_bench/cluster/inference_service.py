@@ -104,8 +104,9 @@ class Auth(Coded):
 
 def service_harnesses(api: Api, environ: Mapping[str, str]) -> tuple[str, ...]:
     """The harnesses a service of wire format ``api`` may serve (``Harness.service_api``): claude speaks the
-    Anthropic one, a runner the one it declares."""
-    claude = (harnesses.CLAUDE,) if api is Api.ANTHROPIC else ()
+    Anthropic one directly and the OpenAI one through the per-node proxies (:func:`proxied`), a runner the one it
+    declares."""
+    claude = (harnesses.CLAUDE,)
     return (*claude, *(name for name, spec in harnesses.runners(environ).items() if spec.service_api == api.text))
 
 
@@ -152,7 +153,40 @@ class Service:
     tier: str
     api: Api
     auth: Auth
+    #: The variable holding the key, or several comma-separated: one key per slot, each slot serving an equal share
+    #: of the agents (:func:`key_envs`).
     key_env: str
+    #: The loopback port of key slot 0's proxy when the claude harness reaches the service through the per-node
+    #: LiteLLM proxies (:func:`proxied`), slot k on ``proxy_port + k``; 0 when the agents reach it directly.
+    proxy_port: int = 0
+
+
+def key_envs(service: Service) -> tuple[str, ...]:
+    """The key variables of ``service``, one per key slot, in the order the setup names them."""
+    return tuple(name.strip() for name in service.key_env.split(",") if name.strip())
+
+
+def proxied(api: Api, key_env: str, environ: Mapping[str, str]) -> bool:
+    """Whether the claude harness reaches a service through the per-node LiteLLM proxies: an OpenAI-only service
+    (the CLI speaks the Anthropic wire format alone), or several keys (one proxy per key). The proxies hold the keys,
+    so no agent sees one, and an isolated agent reaches them as plain ``http://`` loopback endpoints."""
+    claude = (environ.get("HPCAGENT_BENCH_AGENT_HARNESS", "").strip() or harnesses.CLAUDE) == harnesses.CLAUDE
+    slots = [name for name in key_env.split(",") if name.strip()]
+    return claude and (api is Api.OPENAI or len(slots) > 1)
+
+
+#: The prefix of the variables the proxies read their keys from (``LITELLM_*`` reaches the agent node's container,
+#: and the agent driver withholds this prefix from every worker).
+PROXY_KEY_PREFIX = "LITELLM_UPSTREAM_KEY_"
+
+
+#: ``LITELLM_PORT`` when unset (run_cluster.sh's default).
+DEFAULT_PROXY_PORT = 4000
+
+
+def proxy_urls(service: Service) -> tuple[str, ...]:
+    """The ``/v1`` base of each key slot's proxy on an agent node: consecutive ports from ``proxy_port``."""
+    return tuple(f"http://127.0.0.1:{service.proxy_port + slot}/v1" for slot in range(len(key_envs(service))))
 
 
 def source(environ: Mapping[str, str]) -> Source:
@@ -183,7 +217,8 @@ def from_environ(environ: Mapping[str, str]) -> Service:
         spelling = Auth.parse(auth)
     except ValueError as exc:
         raise SystemExit(f"INFERENCE_SERVICE_AUTH={auth!r} is not an auth spelling: {exc}") from exc
-    resolved = Service(provider, base_url, model, tier, wire, spelling, key_env)
+    port = int(environ.get("LITELLM_PORT", "").strip() or DEFAULT_PROXY_PORT) if proxied(wire, key_env, environ) else 0
+    resolved = Service(provider, base_url, model, tier, wire, spelling, key_env, port)
     # A service setup must declare zero inference nodes.
     nodes = environ.get("INFERENCE_NODES", "0").strip() or "0"
     if nodes != "0":
@@ -196,8 +231,14 @@ def from_environ(environ: Mapping[str, str]) -> Service:
             f"expected one of {accepted}"
         )
     # Checked before any agent starts: a run of 401s leaves no measurement.
-    if not environ.get(resolved.key_env, "").strip():
-        raise SystemExit(f"{resolved.key_env} is not set in the launching environment; export the service key there")
+    names = key_envs(resolved)
+    if not names:
+        raise SystemExit("INFERENCE_SERVICE_KEY_ENV names no variable")
+    if len(names) > 1 and not resolved.proxy_port:
+        raise SystemExit(f"INFERENCE_SERVICE_KEY_ENV names {len(names)} keys; only the claude harness splits keys")
+    for name in names:
+        if not environ.get(name, "").strip():
+            raise SystemExit(f"{name} is not set in the launching environment; export the service key there")
     return resolved
 
 
@@ -208,16 +249,21 @@ def claude_key_variable(service: Service) -> str:
 
 def launcher_env(service: Service) -> dict[str, str]:
     """The endpoint values run_cluster.sh exports, in the names every consumer reads: one replica, and
-    VLLM_MASTER_HOST emptied (no node serves this setup)."""
-    pins = dict.fromkeys(CLAUDE_MODEL_PINS, service.model) if service.api is Api.ANTHROPIC else {}
+    VLLM_MASTER_HOST emptied (no node serves this setup). A proxied service (:func:`proxied`) stripes the agents over
+    its key slots' loopback proxies instead (``INFERENCE_SERVICE_PROXIES`` of them, which run_cluster.sh starts on
+    every agent node); the hosted base URL stays ``VLLM_BASE_URL`` for the judge."""
+    via_proxy = bool(service.proxy_port)
+    pins = dict.fromkeys(CLAUDE_MODEL_PINS, service.model) if service.api is Api.ANTHROPIC or via_proxy else {}
+    replicas = ",".join(proxy_urls(service)) if via_proxy else service.base_url
     return {
         **pins,
         "VLLM_MASTER_HOST": "",
         "VLLM_BASE_URL": service.base_url,
-        "VLLM_REPLICA_URLS": service.base_url,
+        "VLLM_REPLICA_URLS": replicas,
         "VLLM_SERVED_MODEL": service.model,
         "INFERENCE_KEY_ENV": service.key_env,
         "INFERENCE_CLAUDE_KEY_VARIABLE": claude_key_variable(service),
+        "INFERENCE_SERVICE_PROXIES": str(len(key_envs(service))) if via_proxy else "0",
     }
 
 
@@ -396,6 +442,8 @@ def check_network(service: Service, environ: Mapping[str, str]) -> None:
     """Refuse the launch when the setup's agent network policy cannot reach ``service`` (``agent.network`` ``none``
     or ``allowlist`` and an ``https://`` base URL): the agents would have no model. Asked on the batch host before
     any node is used, so the job ends with the reason and the line that overrides it."""
+    if service.proxy_port:
+        return  # the agents reach the loopback proxies over http; the proxies reach the service on the node's network
     try:
         reason = network_policy.unrelayable([service.base_url], environ)
     except ValueError as exc:
