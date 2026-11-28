@@ -899,6 +899,8 @@ model_list:
       model: ${wire}/${VLLM_SERVED_MODEL}
       api_base: ${INFERENCE_SERVICE_BASE_URL}
       api_key: os.environ/LITELLM_UPSTREAM_KEY_${slot}
+general_settings:
+  master_key: os.environ/VLLM_API_KEY
 litellm_settings:
   drop_params: true
   set_verbose: false
@@ -1200,8 +1202,10 @@ elif [[ "${INFERENCE_SOURCE}" == "service" ]]; then
     # Proxied (an OpenAI-only service, or one key per slot): every agent node runs one LiteLLM proxy per key on
     # loopback (run_agent_node), and the driver stripes the agents over them, so slot k serves every
     # INFERENCE_SERVICE_PROXIES-th agent. The keys go to the proxies only, under LITELLM_UPSTREAM_KEY_<k> (forwarded
-    # to the agent container, withheld from every worker); the agents hold no key.
-    VLLM_API_KEY=EMPTY
+    # to the agent container, withheld from every worker); the agents hold no key. LiteLLM refuses to start without a
+    # master key, so the proxies take a random one for this job, which the claude CLI sends (VLLM_API_KEY becomes its
+    # ANTHROPIC_AUTH_TOKEN): it opens only the loopback proxies, never the service.
+    VLLM_API_KEY="sk-proxy-$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
     (( INFERENCE_SERVICE_PROXIES > 0 )) || VLLM_API_KEY="${!INFERENCE_KEY_ENV}"
     IFS=, read -r -a service_key_envs <<<"${INFERENCE_KEY_ENV}"
     for (( slot = 0; slot < INFERENCE_SERVICE_PROXIES; slot++ )); do

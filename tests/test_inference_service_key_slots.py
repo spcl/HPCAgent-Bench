@@ -93,6 +93,8 @@ def test_the_proxy_configs_read_each_key_from_the_environment() -> None:
     """run_cluster.sh writes a LiteLLM config per slot that names the key's variable, never its value."""
     script = RUN_CLUSTER.read_text()
     assert "api_key: os.environ/LITELLM_UPSTREAM_KEY_${slot}" in script
+    # LiteLLM >= 1.106 refuses to start without a master key; the proxies take the job's random one.
+    assert "master_key: os.environ/VLLM_API_KEY" in script
 
 
 def test_no_worker_inherits_a_proxy_key() -> None:
