@@ -56,6 +56,11 @@
   (`LITELLM_UPSTREAM_KEY_<k>`), which no worker inherits, so no agent holds a key. Because the agents reach only
   plain `http://` loopback endpoints, an `https://` service no longer needs `HPCAGENT_BENCH_AGENT_NETWORK=open`.
   The judge keeps the hosted base URL. A single Anthropic-format key keeps the direct path.
+- `tests/test_service_proxy.py` starts the pinned LiteLLM proxy on the launcher's own slot config. In CI it puts
+  a mock service behind it that replays recorded upstream replies (`tests/data/service_proxy/`), so CI holds no
+  key. LiteLLM 1.106 sends the Anthropic call to the service's Responses API (`/v1/responses`); a LiteLLM that
+  calls another path fails this test. With `SWISSAI_API_KEY` and `SWISSAI_BASE_URL` set, a live test sends the
+  same call to the service and, with `SWISSAI_RECORD=1`, rewrites the fixtures from its replies.
 
 ### Build
 
