@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pydantic
 
-from hpcagent_bench import array_facts, framework_cache, modules, paths, phase_clock
+from hpcagent_bench import array_facts, config, framework_cache, modules, paths, phase_clock
 from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.cpf import cache as cpf_cache
 from hpcagent_bench.cpf.cache import RenderVerdict, Role, Target
@@ -167,6 +167,13 @@ def released_commit(dist: metadata.Distribution) -> str:
         return ""
     match = RELEASED_COMMIT.search(version_file.read_text())
     return "" if match is None else match.group(1)
+
+
+def served_dace_commit() -> str:
+    """The dace commit a lookup keys on: ``cpf.dace_commit`` when set, else :func:`dace_commit`. A run whose judge
+    image holds one dace thus serves the forms rendered and verified at another (a release candidate not yet on
+    PyPI); renders still key on the installed dace."""
+    return config.current().cpf.dace_commit.strip() or dace_commit()
 
 
 def dace_commit() -> str:

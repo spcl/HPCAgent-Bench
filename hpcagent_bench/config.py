@@ -934,6 +934,7 @@ class Cpf(Section):
     form: FormKind
     array_facts: bool
     verified_only: bool
+    dace_commit: str
 
 
 @functools.lru_cache(maxsize=None, typed=True)
