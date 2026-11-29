@@ -6,8 +6,8 @@
 #
 #   sync.sh <local-repo-or-worktree> <batch-name> [<sha>]      (sha defaults to HEAD)
 #
-# Creates /scratch/users/emuete/batches/<batch-name> on first use (clone from the bundle + uv sync --extra nvgpu),
-# then fetches the bundle and checks out the SHA detached, leaving a clean tree. Never pushes anywhere else.
+# Creates /scratch/users/emuete/batches/<batch-name> on first use, then fetches the bundle,
+# checks out the SHA detached and runs uv sync --extra nvgpu, leaving a clean tree. Never pushes anywhere else.
 # Prints "SYNCED <checkout> <sha>" on success.
 set -euo pipefail
 
@@ -29,16 +29,14 @@ set -euo pipefail
 dir=$1 sha=$2 batch=$3
 bundle=/scratch/users/emuete/batches/bundles/$batch.bundle
 export PATH=/scratch/users/emuete/bin:$PATH UV_CACHE_DIR=/scratch/users/emuete/.cache/uv
-fresh=0
 if [ ! -d "$dir/.git" ]; then
   git init -q "$dir"
-  fresh=1
 fi
 git -C "$dir" fetch -q "$bundle" "+refs/pipeline/$batch:refs/pipeline/$batch"
 git -C "$dir" checkout -q --detach "$sha"
-if [ "$fresh" = 1 ] || [ ! -x "$dir/.venv/bin/python" ]; then
-  (cd "$dir" && uv sync -q --extra nvgpu)
-fi
+# Every time, not only on a fresh clone: a checkout moved to another release (1.0.0 to 1.0.5) must not keep the old
+# packages. uv sync is a no-op when the environment already matches uv.lock.
+(cd "$dir" && uv sync -q --extra nvgpu)
 test -z "$(git -C "$dir" status --porcelain)" || { echo "checkout $dir is not clean"; exit 4; }
 echo "SYNCED $dir $(git -C "$dir" rev-parse HEAD)"
 EOF
