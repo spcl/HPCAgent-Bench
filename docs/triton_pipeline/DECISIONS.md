@@ -47,3 +47,6 @@ names the old one; never edit or delete an old entry.
 - **2026-11-29 Shared memory lives in `docs/triton_pipeline/`.** Batch reports, known issues, status and decisions
   are versioned; per-person settings live in a git-ignored `site.env`. Who: Emre. Why: several people and their
   Claude sessions need the same context, and Claude's own memory is per machine.
+- **2026-11-29 Claims are one file per batch in `docs/triton_pipeline/claims/`, not a table in STATUS.md.** `todo.sh`
+  leaves claimed kernels out of the pool. Who: the pipeline group. Why: two people claiming at once edited the same
+  table lines and got a merge conflict; separate files never conflict, and a rejected push still shows who was first.

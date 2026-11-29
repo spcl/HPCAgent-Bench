@@ -7,7 +7,7 @@ description: Continue the Triton kernel implementation - pick and claim the next
 
 Arguments: optional comma-separated kernel names. Without them, pick the batch yourself (step 3).
 
-1. **Read the shared state** in `docs/triton_pipeline/`: STATUS.md (done, claims, next, open questions),
+1. **Read the shared state** in `docs/triton_pipeline/`: STATUS.md (done, next, open questions), `claims/`,
    DECISIONS.md and known-issues.md. They override anything you remember from elsewhere. Work from an up-to-date
    `main` (`git fetch` and compare; tell the user if their checkout is behind).
 
@@ -16,15 +16,17 @@ Arguments: optional comma-separated kernel names. Without them, pick the batch y
    through "First-time setup" in `$T/README.md` and stop until the smoke check passes.
 
 3. **Pick the batch** (3 to 6 kernels, one dwarf if possible) from `$T/todo.sh` and STATUS.md "Next", leaving out:
-   kernels in the claims table; kernels whose NumPy reference does linear algebra through BLAS (`@`, `np.dot`,
-   `np.matmul`, `np.linalg`, `einsum` contractions) while known-issues 6 (no OpenBLAS on the cluster) is open;
+   claimed kernels (`todo.sh` already leaves them out; pull `main` first so its claims are current); kernels
+   whose NumPy reference does linear algebra through BLAS (`@`, `np.dot`, `np.matmul`, `np.linalg`, `einsum`
+   contractions) while known-issues 6 (no OpenBLAS on the cluster) is open;
    sparse-input kernels while STATUS.md lists sparse probe support as not done. Name the batch after its dwarf
-   with a running number (`sg2`, `dla1`, ...; check `docs/triton_pipeline/reports/` and the claims for used names).
+   with a running number (`sg2`, `dla1`, ...; check `docs/triton_pipeline/reports/` and `claims/` for used names).
    Show the user the batch and the reason for each choice, and wait for their OK.
 
-4. **Claim it.** Add a row to the claims table in STATUS.md (kernels, the user's name, branch `triton-<batch>`,
-   today's date), commit "Claim Triton batch <batch>" on `main` and, with the user's OK, push it, so nobody else
-   takes the same kernels.
+4. **Claim it.** Write `docs/triton_pipeline/claims/<batch>.md` in the format of `claims/README.md` (kernels, the
+   user's name or handle, branch `triton-<batch>`, today's date), commit "Claim Triton batch <batch>" on `main` and,
+   with the user's OK, push it right away. If the push is rejected, pull, rerun `todo.sh`, and pick again if any
+   kernel was taken.
 
 5. **Implement.** Launch the `kernel-implementer` agent (it runs in its own worktree) with: the batch name, the
    kernel list, the base commit (`main` HEAD SHA), the branch name `triton-<batch>`, and the instruction to write
@@ -35,11 +37,11 @@ Arguments: optional comma-separated kernel names. Without them, pick the batch y
    base commit, without asking. Give the user the implementer's results and the review verdicts together.
 
 7. **Fix round.** Send the kernels marked "fix" back to the implementer (continue the same agent), then re-review
-   only those. Kernels marked "reject" are dropped from the batch and their claim removed.
+   only those. Kernels marked "reject" are dropped from the batch and removed from its claim file.
 
 8. **Prepare the merge.** On the batch branch: pre-commit on the changed files, `tests/test_triton_library_rule.py`,
    `tests/test_triton_module_state.py`, `tests/test_npbench_triton_references.py` (at most 4 workers). Update
-   STATUS.md (done table with a link to the report, pool count from `todo.sh --count`, remove the claim),
+   STATUS.md (done table with a link to the report, pool count from `todo.sh --count`), delete the claim file,
    DECISIONS.md for anything the user decided during the batch (with the reason), and known-issues.md for new
    problems. Merge the batch branch into `main` and push only with the user's OK; never force-push `main`.
 

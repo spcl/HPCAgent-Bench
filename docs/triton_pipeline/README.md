@@ -10,7 +10,8 @@ that moves the project updates it in the same commit.
 
 | file | what it holds | who updates it |
 |---|---|---|
-| [STATUS.md](STATUS.md) | current state, kernels done, claims (who works on what), next steps, open questions | whoever changes the state |
+| [STATUS.md](STATUS.md) | current state, kernels done, next steps, open questions | whoever changes the state |
+| [claims/](claims/README.md) | who works on which kernels: one file per batch | the batch, when it starts and ends |
 | [DECISIONS.md](DECISIONS.md) | dated decisions with who made them and why; append only | whoever made or relayed the decision |
 | [known-issues.md](known-issues.md) | harness and cluster problems with evidence, workaround and what is open | whoever hits one |
 | `reports/` | one report per batch, written by `kernel-implementer`, checked by `kernel-reviewer` | the batch |
@@ -48,8 +49,10 @@ implementer and the reviewer, and brings the batch back to you for the merge.
 
 ## Working in parallel
 
-- **Claim before you start.** Add your kernels to the claims table in STATUS.md and push that to `main` before a
-  batch starts, so two people never write the same kernel. Remove the claim when the batch is merged or dropped.
+- **Claim before you start.** Add `claims/<batch>.md` naming your kernels and push it to `main` before a batch
+  starts, so two people never write the same kernel; `todo.sh` then leaves them out for everyone. Delete the file
+  when the batch is merged or dropped. One file per batch means two claims never conflict; a rejected push means
+  someone claimed first. Details in [claims/README.md](claims/README.md).
 - **Cluster limits are per person:** at most 3 submitted jobs and 4 GPUs. Each person has their own cluster folder
   (`PIPELINE_ROOT`) and ledger, so measurements never collide; quote numbers with the ledger they came from.
 - **Comparable numbers only.** Results from different HPCAgent-Bench releases, timing clocks or GPUs are never
