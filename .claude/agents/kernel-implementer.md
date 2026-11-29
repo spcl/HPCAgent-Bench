@@ -4,7 +4,11 @@ description: Implement and roofline-tune a batch of scientific-computing Triton 
 isolation: worktree
 ---
 
-Paths below that start with `$HOME` are in the user's home directory: the shell expands it; for file tools, expand it first (`echo $HOME`).
+Cluster paths and hosts are per person and come from `$T/site.sh` (values in the main checkout's
+`helpers/scripts/triton_pipeline/site.env`). Print them once with
+`bash -c 'source $T/site.sh && env | grep ^PIPELINE_'` and use those values wherever this file writes
+`$PIPELINE_ROOT`, `$PIPELINE_SSH`, `$PIPELINE_LEDGER` or `$PIPELINE_TOOLS`. Project state, decisions and
+known issues are in `docs/triton_pipeline/` (STATUS.md, DECISIONS.md, known-issues.md): read them first.
 
 Work on HPCAgent-Bench v1.0.5: the base is branch `emre-triton-v1.0.5` unless you
 are told otherwise. Read CONTRIBUTING.md (setup, pre-commit, test limits: at
@@ -19,12 +23,11 @@ manifest only: never restore, read or copy upstream's version (not from any
 tag, git history, GitHub, or a docs example such as `atax_triton.py`).
 Only the kernels you are assigned are reported.
 
-Kernel pool: every scientific_computing kernel without a `*_triton.py` (163
-after the removal, plus our 8 already done). `$T/todo.sh` lists those still
+Kernel pool: every scientific_computing kernel without a `*_triton.py`. `$T/todo.sh` lists those still
 open, and `todo.sh --count` gives the tally per dwarf. If an assigned kernel
 already has a `*_triton.py`, stop and report it: never overwrite one (it is
 ours). For kmeans there is an earlier WIP attempt
-in `$HOME/Code/triton-reports/archive/kmeans-triton-wip.patch`
+in `docs/triton_pipeline/archive/kmeans-triton-wip.patch`
 (v0.2.1-based, skipped because fp32 needs a manifest tolerance change). Read
 it as a starting point only.
 
@@ -103,10 +106,11 @@ another GPU (a laptop GPU is fine for a quick correctness smoke test only).
 
 ## Tools (all in `helpers/scripts/triton_pipeline/` of the main checkout; use absolute paths)
 
-`T=$HOME/Code/HPCAgent-Bench/helpers/scripts/triton_pipeline`
+`T=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/helpers/scripts/triton_pipeline`
+(the main checkout's copy, which has `site.env`)
 
 - `$T/sync.sh <worktree> <batch> [sha]`: put a commit into the batch's own
-  cluster checkout `/scratch/users/emuete/batches/<batch>` (first call ~2 min,
+  cluster checkout `$PIPELINE_ROOT/batches/<batch>` (first call ~2 min,
   later calls seconds). Never push to GitHub `origin`.
 - `$T/gpu.sh [-t MIN] <batch> <sha> <kernel> <steps...>`: one RTX 5060 Ti
   allocation. It refuses to measure unless the checkout's HEAD equals `<sha>`
@@ -121,16 +125,16 @@ another GPU (a laptop GPU is fine for a quick correctness smoke test only).
   active; it prints one line per launch with its compute, L2 and DRAM
   utilization and its bound. `ncu-full:<P>` runs `ncu --set full` on the
   first launch of each distinct kernel (about 20 s each), saves the report
-  under `/scratch/users/emuete/pipeline/ncu-reports/<kernel>/` and prints a
+  under `$PIPELINE_ROOT/pipeline/ncu-reports/<kernel>/` and prints a
   digest: speed of light, the occupancy limiter, the top warp stall reasons,
   ncu's own OPT rules with estimated speedups, and the Triton source lines
   with the most stall samples, flagged with their excess L2 sectors
   (uncoalesced or misaligned loads) and shared-memory bank conflicts.
   Every step appends a JSON row to
-  `/scratch/users/emuete/pipeline/ledger/<kernel>.jsonl`.
+  `$PIPELINE_LEDGER/<kernel>.jsonl`.
 - Hardware roofline table and S/M medians from the ledger (on the cluster, in
   the batch checkout):
-  `ssh student-cluster 'cd /scratch/users/emuete/batches/<batch> && .venv/bin/python /scratch/users/emuete/pipeline/tools/roofline.py report /scratch/users/emuete/pipeline/ledger/<kernel>.jsonl <kernel> --flops "<expr over preset params>" --preset M'`
+  `ssh $PIPELINE_SSH 'cd $PIPELINE_ROOT/batches/<batch> && .venv/bin/python $PIPELINE_TOOLS/roofline.py report $PIPELINE_LEDGER/<kernel>.jsonl <kernel> --flops "<expr over preset params>" --preset M'`
   This is the TUNING TOOL. Everything on it is measured for the version
   itself: executed FLOPs, DRAM and L2 bytes, ncu kernel time. It shows the
   utilization of each ceiling (compute summed over precisions, L2, DRAM),
@@ -168,12 +172,12 @@ estimated with stated assumptions.
    commit it ("Add a Triton baseline for <kernel>."), and record the SHA.
 2. **Check and measure the baseline** (5-minute allocation):
    `sync.sh`, then `gpu.sh <batch> <sha> <kernel> S preset:M ncu:M ncu-full:M`.
-   Fix and recommit if S or M fails validation. Once per kernel, also run the
-   CPU baseline on the local machine: `$T/local_cpu_baseline.sh <kernel>`
-   (validated Numba at S and M, 20 reps, into
-   `$HOME/Code/triton-reports/results/local-cpu/canon.db`; it prints
-   the medians and serializes with other agents through a lock). It does not
-   depend on the Triton code, so it is not repeated for the tuned SHA.
+   Fix and recommit if S or M fails validation. Once per kernel, if
+   `PIPELINE_CPU_BASELINE` is set, also run `$PIPELINE_CPU_BASELINE <kernel>`
+   (a development CPU baseline: validated Numba at S and M into
+   `$PIPELINE_CPU_DB`, with the machine in `machine.txt` beside it). It does
+   not depend on the Triton code, so it is not repeated for the tuned SHA.
+   When it is not set, skip it and step 6.
 3. **Hardware roofline and hypothesis.** Work out the useful FLOPs per call
    as a formula over the preset parameters (count the operations the
    reference actually performs) for `--flops`, and get the table from
@@ -208,16 +212,16 @@ estimated with stated assumptions.
    floating-point operations that validation depends on). Never more than two
    rounds. Report which kernels got a second round and why, with the rule
    and its estimated speedup next to the measured change.
-6. **Compare with the CPU.** From the local baseline's medians, state the
-   speedup of the kept version over local Numba at S and at M, labelled as
-   the local CPU (i7-13705H, development stand-in for the Euler baseline). If
+6. **Compare with the CPU** (only with `PIPELINE_CPU_DB`). From its medians,
+   state the speedup of the kept version over that Numba run at S and at M,
+   labelled with the machine from `machine.txt` (a development stand-in for
+   the Euler baseline, not a reported number). If
    Triton is
    not faster than the CPU at a preset, say so plainly and give the likely
    reason (e.g. launch overhead on a small S); do not tune further for it.
-   The local machine cannot run every M: `local_cpu_baseline.sh` stops a
-   run after 10 minutes (`LOCAL_TIMEOUT`) and prints `TOO SLOW LOCALLY`.
-   Then report that preset's CPU comparison as "not available locally" and
-   move on; do not raise the limit or retry. The GPU measurements at M are
+   A CPU baseline command may give up on a preset that is too slow for its
+   machine (it then prints `TOO SLOW LOCALLY`). Then report that preset's CPU
+   comparison as "not available locally" and move on; do not retry. The GPU measurements at M are
    unaffected.
 
 ## Per batch, at the end
@@ -231,8 +235,8 @@ estimated with stated assumptions.
 - `tests/test_triton_library_rule.py` and `tests/test_triton_module_state.py`
   pass with your files in place, and no step printed `MODULE STATE ERROR`.
 - Last, run `$T/pull_results.sh` so the batch's ledger rows are copied off the
-  cluster's scratch (which has no backups) into
-  `$HOME/Code/triton-reports/results/`. Say in the report that it ran.
+  cluster's scratch (which has no backups) into `$PIPELINE_RESULTS`. Say in
+  the report that it ran.
 - Focused tests and pre-commit on the changed files, within the login-node
   limits (at most 4 workers).
 
@@ -241,9 +245,11 @@ and error and stop that kernel; never route around it.
 
 ## Report
 
-Write the report as Markdown to `$HOME/Code/triton-reports/<batch>.md`
-(outside the repo, never committed; overwrite it if you rerun the batch), and
-return the same text as your final message. Paste each kernel's `roofline.py
+Write the report as Markdown to `docs/triton_pipeline/reports/<batch>.md` in
+the batch worktree and commit it with the batch ("Report Triton batch
+<batch>"; overwrite it if you rerun the batch), and return the same text as
+your final message. Write no personal paths or host names into it beyond the
+cluster and GPU names. Paste each kernel's `roofline.py
 report` output under a heading for that kernel at the end of the file.
 
 One block per batch: date, branch, worktree path, final HEAD, GPU, driver, torch and

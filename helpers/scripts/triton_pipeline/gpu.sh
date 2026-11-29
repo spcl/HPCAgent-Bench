@@ -19,12 +19,13 @@ MIN=5
 if [ "${1:-}" = -t ]; then MIN=$2; shift 2; fi
 BATCH=$1 SHA=$2 KERNEL=$3
 shift 3
-TOOLS=/scratch/users/emuete/pipeline/tools
-CHECKOUT=/scratch/users/emuete/batches/$BATCH
+# shellcheck source=site.sh
+source "$(dirname "$0")/site.sh"
+CHECKOUT=$PIPELINE_BATCHES/$BATCH
 STEP_TIMEOUT=$(( MIN * 60 - 60 ))
 for attempt in $(seq 1 60); do
-  out=$(ssh -o BatchMode=yes student-cluster \
-    "srun --gpus 5060ti:1 -A dphpc -t $MIN bash --login -c 'STEP_TIMEOUT=$STEP_TIMEOUT bash $TOOLS/gpu_run.sh $CHECKOUT $SHA $KERNEL $*'" 2>&1)
+  out=$(ssh -o BatchMode=yes "$PIPELINE_SSH" \
+    "srun --gpus 5060ti:1 -A $PIPELINE_ACCOUNT -t $MIN bash --login -c 'STEP_TIMEOUT=$STEP_TIMEOUT PIPELINE_ROOT=$PIPELINE_ROOT bash $PIPELINE_TOOLS/gpu_run.sh $CHECKOUT $SHA $KERNEL $*'" 2>&1)
   if grep -q -e "QOSMaxSubmitJobPerUserLimit" -e "Job violates accounting/QOS policy" <<<"$out"; then
     echo "gpu.sh: submit limit reached (3 jobs per user); retry $attempt in 30 s" >&2
     sleep 30

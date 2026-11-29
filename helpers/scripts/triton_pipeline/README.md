@@ -6,7 +6,20 @@ is based on HPCAgent-Bench v1.0.5. That branch removed upstream's shipped scient
 kernel gets an implementation of our own, written from the NumPy reference and the manifest only.
 
 Two agent definitions in `.claude/agents/` run the work: `kernel-implementer` writes and tunes a batch of kernels,
-and `kernel-reviewer` checks the batch. Read them for the full instructions. This file gives the overview.
+and `kernel-reviewer` checks the batch. Read them for the full instructions. This file is the tool reference; the
+project's state, decisions, known issues, batch reports and team workflow are in
+[`docs/triton_pipeline/`](../../../docs/triton_pipeline/README.md).
+
+## First-time setup (per person)
+
+1. An ssh host alias for the student cluster's login node (default name `student-cluster`) with key login, and the
+   repository set up as in CONTRIBUTING.md (`uv sync --extra nvgpu` on a machine with a GPU, else `--extra cpu`).
+2. `cp site.env.example site.env` in this folder and set `PIPELINE_ROOT` to your scratch folder on the cluster
+   (`/scratch/users/<cluster user>`). `site.env` is git-ignored; `site.sh` documents every value.
+3. `deploy_tools.sh`: creates the folders under `PIPELINE_ROOT`, installs uv there and copies the cluster-side
+   tools. Rerun it after changing any tool marked "cluster" below.
+4. Check: `sync.sh . smoke` then `gpu.sh smoke $(git rev-parse HEAD) jacobi_1d S` prints `REVISION CHECK OK` and a
+   `validation: SUCCESS` line.
 
 ## Steps for each batch
 
@@ -32,7 +45,7 @@ A batch is a few kernels taken from `todo.sh`, usually from the same dwarf. Each
    reference and manifest, checks the report's numbers against the ledger, reruns the digests, and gives a verdict
    per kernel: accept, fix or reject.
 8. **Fix and merge.** Kernels marked "fix" go back to the implementer. Only those kernels are reviewed again. Then
-   the batch branch is merged into `emre-triton-v1.0.5`.
+   the batch branch is merged into `main` (see `docs/triton_pipeline/README.md`).
 
 ## Rules and their reasons
 
@@ -85,14 +98,16 @@ too low, and `gpu.json` then needs a new measurement.
 ## Scripts
 
 Scripts marked "local" run on your own machine. Scripts marked "cluster" run on the student cluster and are called
-through `gpu.sh` from a copy in `/scratch/users/emuete/pipeline/tools/`. After changing one, copy it there.
+through `gpu.sh` from a copy in `$PIPELINE_ROOT/pipeline/tools/`. After changing one, rerun `deploy_tools.sh`.
 
 | script | where | what it does |
 |---|---|---|
+| `site.sh`, `site.env` | local | your settings (cluster folder, ssh alias, account, results folder), sourced by the local scripts |
+| `deploy_tools.sh` | local | sets up `PIPELINE_ROOT` on the cluster and copies the cluster tools there |
 | `todo.sh [--count]` | local | lists the scientific kernels that have no `*_triton.py` yet, or counts them per dwarf |
-| `sync.sh <worktree> <batch> [sha]` | local | puts a commit into the batch's cluster checkout `/scratch/users/emuete/batches/<batch>` through a git bundle, and never pushes |
+| `sync.sh <worktree> <batch> [sha]` | local | puts a commit into the batch's cluster checkout `$PIPELINE_ROOT/batches/<batch>` through a git bundle, and never pushes |
 | `gpu.sh [-t MIN] <batch> <sha> <kernel> <steps...>` | local | allocates one 5060 Ti (5 minutes by default) and runs `gpu_run.sh` there, retrying while the 3-job limit is reached |
-| `gpu_run.sh` | cluster | runs the revision check, then each step, and appends one JSON row per step to `/scratch/users/emuete/pipeline/ledger/<kernel>.jsonl` |
+| `gpu_run.sh` | cluster | runs the revision check, then each step, and appends one JSON row per step to `$PIPELINE_ROOT/pipeline/ledger/<kernel>.jsonl` |
 | `probe.py` | cluster | calls the kernel on the harness's inputs outside the harness, for CUDA-event timing (`probe:`) or one call under ncu (`ncu:`, `ncu-full:`), and runs the module-state check |
 | `parse_harness.py` | cluster | turns one `run-framework` log into a ledger row |
 | `roofline.py` | cluster | `ncu-csv` sums the ncu counters over one call, and `report` prints the roofline table from a ledger |
@@ -116,12 +131,12 @@ Example for one kernel:
 
 ```bash
 T=helpers/scripts/triton_pipeline
+source $T/site.sh                                                # PIPELINE_SSH, PIPELINE_ROOT, ...
 $T/todo.sh --count
 $T/sync.sh ../worktrees/sg2 sg2                                  # prints SYNCED <checkout> <sha>
 $T/gpu.sh sg2 <sha> hotspot S preset:M ncu:M ncu-full:M
-ssh student-cluster 'cd /scratch/users/emuete/batches/sg2 && .venv/bin/python \
-  /scratch/users/emuete/pipeline/tools/roofline.py report /scratch/users/emuete/pipeline/ledger/hotspot.jsonl \
-  hotspot --flops "<expression over the preset parameters>" --preset M'
+ssh $PIPELINE_SSH "cd $PIPELINE_BATCHES/sg2 && .venv/bin/python $PIPELINE_TOOLS/roofline.py report \
+  $PIPELINE_LEDGER/hotspot.jsonl hotspot --flops '<expression over the preset parameters>' --preset M"
 $T/pull_results.sh
 ```
 
@@ -138,5 +153,4 @@ the child clock).
 - The student cluster has no OpenBLAS, so kernels whose CPU reference calls `cblas_*` cannot be validated there yet.
   Batches take non-BLAS kernels until OpenBLAS is built on scratch.
 - `probe:` and `ncu:` do not support sparse inputs.
-- The cluster paths in the scripts (`/scratch/users/emuete/...`) belong to one account. Change them before running
-  the pipeline under another account.
+- Each person has their own cluster folder and ledger; ledgers are not merged automatically.

@@ -6,7 +6,7 @@
 #
 #   sync.sh <local-repo-or-worktree> <batch-name> [<sha>]      (sha defaults to HEAD)
 #
-# Creates /scratch/users/emuete/batches/<batch-name> on first use, then fetches the bundle,
+# Creates $PIPELINE_BATCHES/<batch-name> (site.sh) on first use, then fetches the bundle,
 # checks out the SHA detached and runs uv sync --extra nvgpu, leaving a clean tree. Never pushes anywhere else.
 # Prints "SYNCED <checkout> <sha>" on success.
 set -euo pipefail
@@ -16,19 +16,21 @@ set -euo pipefail
 ulimit -c 0
 REPO=$1 BATCH=$2
 SHA=$(git -C "$REPO" rev-parse "${3:-HEAD}")
-REMOTE_DIR=/scratch/users/emuete/batches/$BATCH
+# shellcheck source=site.sh
+source "$(dirname "$0")/site.sh"
+REMOTE_DIR=$PIPELINE_BATCHES/$BATCH
 BUNDLE_LOCAL=$(mktemp -d)/$BATCH.bundle
 # A bundle needs a ref: a private one per batch (refs/pipeline/<batch>), never a branch.
 git -C "$REPO" update-ref "refs/pipeline/$BATCH" "$SHA"
 git -C "$REPO" bundle create -q "$BUNDLE_LOCAL" "refs/pipeline/$BATCH"
-ssh student-cluster "mkdir -p /scratch/users/emuete/batches/bundles"
-scp -q "$BUNDLE_LOCAL" "student-cluster:/scratch/users/emuete/batches/bundles/$BATCH.bundle"
+ssh "$PIPELINE_SSH" "mkdir -p $PIPELINE_BATCHES/bundles"
+scp -q "$BUNDLE_LOCAL" "$PIPELINE_SSH:$PIPELINE_BATCHES/bundles/$BATCH.bundle"
 rm -rf "$(dirname "$BUNDLE_LOCAL")"
-ssh student-cluster bash -s -- "$REMOTE_DIR" "$SHA" "$BATCH" <<'EOF'
+ssh "$PIPELINE_SSH" bash -s -- "$REMOTE_DIR" "$SHA" "$BATCH" "$PIPELINE_ROOT" <<'EOF'
 set -euo pipefail
-dir=$1 sha=$2 batch=$3
-bundle=/scratch/users/emuete/batches/bundles/$batch.bundle
-export PATH=/scratch/users/emuete/bin:$PATH UV_CACHE_DIR=/scratch/users/emuete/.cache/uv
+dir=$1 sha=$2 batch=$3 root=$4
+bundle=$root/batches/bundles/$batch.bundle
+export PATH=$root/bin:$PATH UV_CACHE_DIR=$root/.cache/uv
 if [ ! -d "$dir/.git" ]; then
   git init -q "$dir"
 fi
