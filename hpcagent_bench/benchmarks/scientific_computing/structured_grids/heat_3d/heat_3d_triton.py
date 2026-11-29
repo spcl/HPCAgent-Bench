@@ -42,7 +42,7 @@ def heat_configs():
     ]
 
 
-@triton.autotune(configs=heat_configs(), key=["N"], cache_results=True)
+@triton.autotune(configs=heat_configs(), key=["N"], restore_value=["B", "scratch"], cache_results=True)
 @triton.jit
 def blocked_steps(
     src,
@@ -159,7 +159,8 @@ def kernel(TSTEPS, A, B, alpha=0.125):
         return ks * js * chunks_i * (2 * STEPS + 1) * 3 * config.kwargs["BJ"] * config.kwargs["BK"]
 
     scratch = torch.empty(max(scratch_size(config) for config in heat_configs()), dtype=acc, device=A.device)
-    # A launch reads X_k and writes X_{k + 1} != X_k (and B only from X_k), so autotune trials need no restore.
+    # A launch reads X_k and writes X_{k + 1} != X_k (and B only from X_k); the autotuner still restores what a
+    # launch both reads and writes (restore_value), so a trial can never feed the next.
     for k, steps in enumerate(chunks):
         blocked_steps[grid](
             buffers[k],
