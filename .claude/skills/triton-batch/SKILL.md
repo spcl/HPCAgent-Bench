@@ -8,7 +8,7 @@ description: Continue the Triton kernel implementation - pick and claim the next
 Arguments: optional comma-separated kernel names. Without them, pick the batch yourself (step 3).
 
 1. **Read the shared state** in `docs/triton_pipeline/`: STATUS.md (done, next, open questions), `claims/`,
-   DECISIONS.md and known-issues.md. They override anything you remember from elsewhere. Work from an up-to-date
+   `decisions/` and `known-issues/` (one file each). They override anything you remember from elsewhere. Work from an up-to-date
    `main` (`git fetch` and compare; tell the user if their checkout is behind).
 
 2. **Check the setup.** `T=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/helpers/scripts/triton_pipeline`;
@@ -18,7 +18,7 @@ Arguments: optional comma-separated kernel names. Without them, pick the batch y
 3. **Pick the batch** (3 to 6 kernels, one dwarf if possible) from `$T/todo.sh` and STATUS.md "Next", leaving out:
    claimed kernels (`todo.sh` already leaves them out; pull `main` first so its claims are current); kernels
    whose NumPy reference does linear algebra through BLAS (`@`, `np.dot`, `np.matmul`, `np.linalg`, `einsum`
-   contractions) while known-issues 6 (no OpenBLAS on the cluster) is open;
+   contractions) while `known-issues/no-openblas-student-cluster.md` is open;
    sparse-input kernels while STATUS.md lists sparse probe support as not done. Name the batch after its dwarf
    with a running number (`sg2`, `dla1`, ...; check `docs/triton_pipeline/reports/` and `claims/` for used names).
    Show the user the batch and the reason for each choice, and wait for their OK.
@@ -40,10 +40,11 @@ Arguments: optional comma-separated kernel names. Without them, pick the batch y
    only those. Kernels marked "reject" are dropped from the batch and removed from its claim file.
 
 8. **Prepare the merge.** On the batch branch: pre-commit on the changed files, `tests/test_triton_library_rule.py`,
-   `tests/test_triton_module_state.py`, `tests/test_npbench_triton_references.py` (at most 4 workers). Update
-   STATUS.md (done table with a link to the report, pool count from `todo.sh --count`), delete the claim file,
-   DECISIONS.md for anything the user decided during the batch (with the reason), and known-issues.md for new
-   problems. Merge the batch branch into `main` and push only with the user's OK; never force-push `main`.
+   `tests/test_triton_module_state.py`, `tests/test_npbench_triton_references.py` (at most 4 workers). Then delete
+   the claim file, add a file to `decisions/` for anything the user decided during the batch (with the reason) and
+   to `known-issues/` for each new problem. Touch STATUS.md only if the plan changed: the done list is
+   `todo.sh --done` and the report is `reports/<batch>.md`. Merge the batch branch into `main` and push only with
+   the user's OK; never force-push `main`.
 
 Rules that are easy to forget: no state between calls; never restore, read or copy upstream's Triton kernels (any
 version or the archive branch); every number comes from a ledger or `canon.db` row; only 1.0.5 runs are compared;

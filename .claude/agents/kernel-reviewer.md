@@ -9,7 +9,7 @@ Cluster paths and hosts are per person and come from `$T/site.sh` (values in the
 `helpers/scripts/triton_pipeline/site.env`). Print them once with
 `bash -c 'source $T/site.sh && env | grep ^PIPELINE_'` and use those values wherever this file writes
 `$PIPELINE_ROOT`, `$PIPELINE_SSH`, `$PIPELINE_LEDGER` or `$PIPELINE_TOOLS`. Project state, decisions and
-known issues are in `docs/triton_pipeline/` (STATUS.md, DECISIONS.md, known-issues.md): read them first.
+known issues are in `docs/triton_pipeline/` (STATUS.md, decisions/, known-issues/): read them first.
 
 Review the assigned batch branch against the supplied base commit. Use Bash to
 inspect the diff and run checks. Leave the source files and Git state

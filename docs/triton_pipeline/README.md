@@ -6,14 +6,15 @@ implement, measure, place on the hardware roofline, state one bottleneck hypothe
 review. The longer-term goal is to make one kernel as easy as one call to an LLM through an API.
 
 This folder is the project's shared memory. Every person and every Claude session starts here, and every change
-that moves the project updates it in the same commit.
+that moves the project updates it in the same commit. Each record is its own file (a claim, a decision, an issue, a
+report), so people working in parallel add files instead of editing the same lines, and merges do not conflict.
 
 | file | what it holds | who updates it |
 |---|---|---|
-| [STATUS.md](STATUS.md) | current state, kernels done, next steps, open questions | whoever changes the state |
+| [STATUS.md](STATUS.md) | what is next, open questions, workstreams; the done and open lists come from `todo.sh` | whoever changes the plan |
 | [claims/](claims/README.md) | who works on which kernels: one file per batch | the batch, when it starts and ends |
-| [DECISIONS.md](DECISIONS.md) | dated decisions with who made them and why; append only | whoever made or relayed the decision |
-| [known-issues.md](known-issues.md) | harness and cluster problems with evidence, workaround and what is open | whoever hits one |
+| [decisions/](decisions/README.md) | one file per decision: date, who decided and why; append only | whoever made or relayed it |
+| [known-issues/](known-issues/README.md) | one file per harness or cluster problem: evidence, workaround, status | whoever hits one |
 | `reports/` | one report per batch, written by `kernel-implementer`, checked by `kernel-reviewer` | the batch |
 | `archive/` | earlier work kept as a starting point only | rarely |
 
@@ -26,7 +27,7 @@ Agent instructions: [`.claude/agents/kernel-implementer.md`](../../.claude/agent
 
 1. Clone `emirtom/HPCAgent-Bench`, set it up as in `CONTRIBUTING.md`, and do the per-person setup in the tools
    README (ssh alias, `site.env`, `deploy_tools.sh`, smoke check).
-2. Read STATUS.md and DECISIONS.md.
+2. Read STATUS.md, then skim `decisions/` and `known-issues/`.
 3. Create your own branch from `main` (below) and work there.
 
 To implement kernels, open Claude Code in the repository and say "continue implementation" or run `/triton-batch`
@@ -40,8 +41,8 @@ implementer and the reviewer, and brings the batch back to you for the merge.
 - Everyone works on their own branch from `main`, named `<name>/<topic>` (for example `emre/pipeline-api`).
   Batches use `triton-<batch>` branches, created by the batch workflow.
 - Merge back into `main` when a piece of work is done and checked: rebase on or merge the latest `main` first, run
-  pre-commit on the changed files and the focused tests, update STATUS.md (and DECISIONS.md or known-issues.md if
-  something was decided or found). A pull request is welcome for anything others depend on.
+  pre-commit on the changed files and the focused tests, and add a file to `decisions/` or `known-issues/` if
+  something was decided or found (update STATUS.md only if the plan changed). A pull request is welcome for anything others depend on.
 - Moving `main` to a new HPCAgent-Bench release is one person's job at a time; announce it, since all
   measurements before it stop being comparable.
 - Earlier work stays reachable: `archive-main-pre-v1.0.5` (branch and tag `archive/main-pre-v1.0.5`) holds the
@@ -61,6 +62,6 @@ implementer and the reviewer, and brings the batch back to you for the merge.
 ## Shared memory instead of private memory
 
 Claude Code's own memory lives on one person's machine and is not shared. Anything the team needs goes into this
-folder instead: a decision into DECISIONS.md (with the reason), a state change into STATUS.md, a problem into
-known-issues.md. Personal memory keeps only personal preferences. When you tell Claude something the team should
+folder instead: a decision as a new file in `decisions/` (with the reason), a problem as a new file in
+`known-issues/`, a change of plan into STATUS.md. Personal memory keeps only personal preferences. When you tell Claude something the team should
 know, ask it to record it here.

@@ -136,8 +136,8 @@ api/index
 
 triton_pipeline/README
 triton_pipeline/STATUS
-triton_pipeline/DECISIONS
-triton_pipeline/known-issues
 triton_pipeline/claims/*
+triton_pipeline/decisions/*
+triton_pipeline/known-issues/*
 triton_pipeline/reports/*
 ```

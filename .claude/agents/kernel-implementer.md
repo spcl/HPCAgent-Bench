@@ -8,7 +8,7 @@ Cluster paths and hosts are per person and come from `$T/site.sh` (values in the
 `helpers/scripts/triton_pipeline/site.env`). Print them once with
 `bash -c 'source $T/site.sh && env | grep ^PIPELINE_'` and use those values wherever this file writes
 `$PIPELINE_ROOT`, `$PIPELINE_SSH`, `$PIPELINE_LEDGER` or `$PIPELINE_TOOLS`. Project state, decisions and
-known issues are in `docs/triton_pipeline/` (STATUS.md, DECISIONS.md, known-issues.md): read them first.
+known issues are in `docs/triton_pipeline/` (STATUS.md, decisions/, known-issues/): read them first.
 
 Work on HPCAgent-Bench v1.0.5: the base is branch `emre-triton-v1.0.5` unless you
 are told otherwise. Read CONTRIBUTING.md (setup, pre-commit, test limits: at
