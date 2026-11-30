@@ -128,6 +128,48 @@ def test_grade_under_runs_every_shard_as_its_own_step_with_its_own_thread_limit_
         assert soft == hard
 
 
+@pytest.mark.parametrize("facts", ["false", "true"])
+def test_a_container_step_keeps_the_cpf_key_configuration(tmp_path: pathlib.Path, facts: str) -> None:
+    """A judge container strips the batch environment; the facts choice and DaCe pin must reach its cache lookups."""
+    bash_stub(
+        tmp_path / "bin",
+        "srun",
+        '[[ "$1" == --help ]] && exit 0\n'
+        'while [[ "$1" == --* ]]; do shift; done\n'
+        'exec env -u HPCAGENT_BENCH_CPF_ARRAY_FACTS -u HPCAGENT_BENCH_CPF_DACE_COMMIT "$@"',
+    )
+    bash_stub(
+        tmp_path / "bin",
+        "python",
+        "printf 'facts=%s dace=%s argv=%s\\n' \"${HPCAGENT_BENCH_CPF_ARRAY_FACTS:-}\" "
+        '"${HPCAGENT_BENCH_CPF_DACE_COMMIT:-}" "$*"',
+    )
+    done = subprocess.run(
+        ["bash", "-c", f". {CLUSTER / 'job_step.sh'}; JOB_STEP_EDF=container job_step -- probe"],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
+            "HPCAGENT_BENCH_IMAGE_PYTHON": str(tmp_path / "bin" / "python"),
+            "HPCAGENT_BENCH_CPF_ARRAY_FACTS": facts,
+            "HPCAGENT_BENCH_CPF_DACE_COMMIT": "candidate",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == f"facts={facts} dace=candidate argv=-m hpcagent_bench probe"
+
+
+def test_an_srun_without_oom_kill_step_launches_every_shard_without_it(tmp_path: pathlib.Path) -> None:
+    """Slurm before 24.05 (ault's 20.11) rejects --oom-kill-step and would fail every step."""
+    done = run_job(tmp_path, "grade-under.sbatch", str(tmp_path / "w.jsonl"), str(tmp_path / "out"), srun_help="")
+    assert done.returncode == 0, done.stderr
+    steps = (tmp_path / "srun.log").read_text().splitlines()
+    assert len(steps) == 4
+    assert not any("--oom-kill-step" in step for step in steps)
+
+
 @pytest.mark.parametrize(
     ("failing", "signalled", "ends_zero"),
     [("--shard 1 ", False, True), ("--shard ", False, False), ("", True, True)],
