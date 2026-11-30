@@ -14,19 +14,20 @@ Host student-cluster
     ServerAliveInterval 30
     ServerAliveCountMax 4
 
-Host *
-    ControlMaster auto
-    ControlPath ~/.ssh/cm-%C
-    ControlPersist 10m
+Host euler-cluster
+   HostName euler.ethz.ch
+   User <eth-username>
+   ServerAliveInterval 30
+   ServerAliveCountMax 4
 ```
 
 Copy your SSH key to the cluster so you do not need to type your password repeatedly:
 ```bash
-ssh-copy-id student-cluster
+ssh-copy-id student-cluster # Or "euler-cluster"
 ```
 *(Note: If you are connecting from outside ETH, connect to the ETH VPN first).*
 
-#### 2. Connect & Check Allocation
+#### 2. Connect & Check Allocation on Student Cluster
 Log in to the cluster and verify your remaining GPU hours:
 ```bash
 ssh student-cluster
@@ -36,13 +37,11 @@ Our course tag is `dphpc` (you should see it listed along with your remaining GP
 
 #### 3. Recommended IDE Setup (VS Code Remote-SSH)
 - In VS Code, install the **Remote - SSH** extension (`ms-vscode-remote.remote-ssh`).
-- Press `F1` (or `Ctrl+Shift+P`), choose **Remote-SSH: Connect to Host...**, and select `student-cluster`.
-- Open your checkout of `HPCAgent-Bench` on the cluster.
-- *Reminder*: The VS Code server runs on the login node; **do not run GPU computation directly in the VS Code terminal**.
+- Press `F1` (or `Ctrl+Shift+P`), choose **Remote-SSH: Connect to Host...**, and select `student-cluster` or `euler-cluster`.
 
 ---
 
-### Phase 2: Repository & Environment Setup
+### Phase 2: Student Cluster Setup
 
 #### 1. Clone & Branch Setup
 On the login node, clone the fork, checkout the project development branch (`dphpc-baselines-project-dev`), and create your own branch to work on:
@@ -52,7 +51,6 @@ cd HPCAgent-Bench
 git checkout dphpc-baselines-project-dev
 git checkout -b <your-branch-name>
 ```
-*(Note: `dphpc-baselines-project-dev` is already based on HPCAgent-Bench v0.2.1).*
 
 #### 2. Install `uv`
 `uv` is not pre-installed on the cluster. Install it to your user home directory:
@@ -60,65 +58,36 @@ git checkout -b <your-branch-name>
 curl -LsSf https://astral.sh/uv/install.sh | sh
 source ~/.bashrc  # or restart your shell / add ~/.cargo/bin or ~/.local/bin to PATH
 ```
+---
+### Phase 3: Euler Cluster Setup
 
-#### 3. Manage Environments: x86 (5060 Ti) vs. ARM (GB10)
-Because your home directory is shared across nodes, **never use the same `.venv` for both x86 and ARM (GB10)**.
-- **Login nodes & 5060 Ti nodes** are **x86_64**.
-- **GB10 nodes** are **ARM64 (aarch64)**. You **must** build the ARM Python environment on a GB10 node.
-
-##### Environment A: x86 (for RTX 5060 Ti)
-You can sync this on the login node or inside a 5060 Ti node:
+#### 1. Install HPCAgent-Bench
+On the login node, run (inside any folder you like):
 ```bash
-# Set a distinct environment path for x86
-export UV_PROJECT_ENVIRONMENT=.venv-x86
-uv sync --extra nvgpu
+module load stack/2024-06 gcc/12.2.0 python/3.12.8 
+python -m venv ~/hpcagent-bench s
+source ~/hpcagent-bench/bin/activate 
+pip install --upgrade pip 
+pip install "hpcagent-bench==1.0.5" 
+```
+And check that HPCAgent-Bench was successfully installed with:
+```bash
+hpcagent-bench --version
 ```
 
-##### Environment B: ARM64 (for GB10)
-Start an interactive job on a GB10 node to build the ARM environment:
-```bash
-srun --gpus gb10:1 --pty -A dphpc -t 60 bash --login
-```
-Inside the GB10 node:
-```bash
-export UV_PROJECT_ENVIRONMENT=.venv-arm64
-uv sync --extra nvgpu
-exit  # Exit immediately when done building to avoid wasting GPU hours!
-```
+#### 2. Copy the necessary scripts from the student cluster
+The Euler cluster is only used for the evaluation of Numba baslines. Since the repo was not cloned, you have to copy and paste the following files and directories from the repo checkout on the student cluster to the Euler cluster:
+
+- `kernels_eval` (which is a folder containing some `txt` files)
+- `numba_eval.sh` (a script used for the evaluation)
+
+*(Note: in Windows, using VSCode, you can download the files and folders from the student cluster to your local computer, and then "upload" them to the Euler cluster by simply copying and pasting them into it)*
 
 ---
+### Phase 4: Triton Kernel Implementation and Validation
 
-### Phase 3: Selecting Kernels to Work On
 
-Your supervisor emphasized targeting **sparsely populated dwarfs** and avoiding toy kernels. In HPCAgent-Bench (`hpcagent_bench/benchmarks/scientific_computing/`), the most sparsely populated dwarfs currently lacking Triton baselines are:
-
-| Berkeley Dwarf | Existing Triton Baselines | Missing Triton Baselines |
-| :--- | :--- | :--- |
-| **`backtrack_branch_bound`** | 0 / 2 | `knapsack`, `nqueens` |
-| **`graphical_models`** | 0 / 2 | `hmm_forward`, `viterbi` |
-| **`combinational_logic`** | 1 / 2 | `bitonic_sort` |
-| **`graph_traversal`** | 0 / 4 | `bfs`, `dfs`, `pagerank`, `sssp` |
-| **`finite_state_machine`** | 0 / 7 | `dfa`, `kmp`, `aho_corasick`, `csv_tokenize`, etc. |
-| **`dynamic_programming`** | 2 / 5 | `lcs`, `needleman_wunsch`, `smith_waterman` |
-| **`unstructured_grids`** | 0 / 10 | `lulesh`, `velocity_tendencies`, `zekin_scatter`, etc. |
-
----
-
-### Phase 4: Day-to-Day Development Workflow (Fast Feedback Loop)
-
-Do **not** use Docker/Apptainer or the full benchmark suite for day-to-day coding. Use interactive Slurm sessions and a lightweight test script.
-
-#### 1. Allocate an Interactive GPU Node
-- **For RTX 5060 Ti**:
-  ```bash
-  srun --gpus 5060ti:1 --pty -A dphpc -t 60 bash --login
-  ```
-- **For GB10**:
-  ```bash
-  srun --gpus gb10:1 --pty -A dphpc -t 60 bash --login
-  ```
-
-#### 2. Implement Your Triton Kernel
+#### 1. Implement Your Triton Kernel
 Create `<kernel>_triton.py` in the same directory as `<kernel>_numpy.py`.
 
 Key conventions ([docs/triton_authoring.md](docs/triton_authoring.md)):
@@ -156,228 +125,112 @@ def kernel(x: torch.Tensor, out: torch.Tensor):
     return out
 ```
 
-#### 3. Fast Correctness Check (No Container / No Full Harness)
-Create a quick scratch test script (e.g., `.scratch/test_quick.py`) to verify your kernel directly against the reference:
-
-```python
-import torch
-import numpy as np
-
-# 1. Import initialize and numpy reference
-from hpcagent_bench.benchmarks.scientific_computing.dense_linear_algebra.atax.atax import initialize
-from hpcagent_bench.benchmarks.scientific_computing.dense_linear_algebra.atax.atax_numpy import kernel as numpy_ref
-from hpcagent_bench.benchmarks.scientific_computing.dense_linear_algebra.atax.atax_triton import kernel as triton_kernel
-
-# 2. Initialize test data (preset S or custom sizes)
-x_np, A_np, out_np = initialize(128, 128, datatype=np.float32)
-
-# 3. Compute reference output
-ref_out = numpy_ref(x_np, A_np, out_np.copy())
-
-# 4. Transfer to GPU for Triton
-A_torch = torch.from_numpy(A_np).cuda()
-x_torch = torch.from_numpy(x_np).cuda()
-out_torch = torch.zeros_like(torch.from_numpy(out_np)).cuda()
-
-# 5. Run Triton kernel
-triton_out = triton_kernel(A_torch, x_torch)  # or in-place depending on kernel signature
-torch.cuda.synchronize()
-
-# 6. Verify correctness
-np.testing.assert_allclose(ref_out, triton_out.cpu().numpy(), rtol=1e-4, atol=1e-4)
-print(" Correctness test passed!")
-```
-Run it inside your interactive node:
-```bash
-# On 5060 Ti (x86):
-export UV_PROJECT_ENVIRONMENT=.venv-x86
-uv run python .scratch/test_quick.py
-
-# On GB10 (ARM):
-export UV_PROJECT_ENVIRONMENT=.venv-arm64
-uv run python .scratch/test_quick.py
-```
-
-#### 4. Validate with the HPCAgent-Bench Harness
-Once the quick test passes, run the official benchmark harness.
-
+#### 2. Allocate and set up an Interactive GPU Node
+  ```bash
+  srun --gpus 5060ti:1 --pty -A dphpc -t 60 bash --login
+  ```
 To validate against the compiled reference (which uses OpenMP), the harness enforces specific shell environment limits before starting:
+- Set the correct UV environment: `export UV_PROJECT_ENVIRONMENT=.venv-x86`
 - The stack limit must be raised to its hard limit: `ulimit -s "$(ulimit -H -s)"`
 - OpenMP thread and stack settings: `export OMP_STACKSIZE=512M` and `export OMP_THREAD_LIMIT=$(nproc)`
 - Disable namespace seal on the student cluster: `export HPCAGENT_BENCH_GRADING_SEAL=false`
 - Disable the parent-side trusted clock (`process_vm_readv` is blocked on the student cluster): `export HPCAGENT_BENCH_MEASUREMENT_PARENT_CLOCK=false`
 
-Run this once in your interactive GPU session before benchmarking:
+You can do all of the above by running this once in your interactive GPU session before benchmarking:
 ```bash
-ulimit -s "$(ulimit -H -s)"
-export OMP_STACKSIZE=512M
-export OMP_THREAD_LIMIT=$(nproc)
-export HPCAGENT_BENCH_GRADING_SEAL=false
-export HPCAGENT_BENCH_MEASUREMENT_PARENT_CLOCK=false
+source node_setup.sh
 ```
+*(You might need to run `chmod +x node_setup.sh` first).*
 
-Then run the validation:
+#### 3. Validate with the HPCAgent-Bench Harness
+Run the official benchmark harness.
 ```bash
 # Validate against reference at preset S (3 repetitions)
-uv run hpcagent-bench run-framework -f triton -b <kernel> -p S -d float32 -r 3
+uv run hpcagent-bench run-framework -f triton -b <kernel> -p S -r 3 -d float32
 ```
 Look for `validation: SUCCESS` in the output.
 
-#### 5. Compare with Other Baselines & View Results
-You can run the same benchmark under the NumPy baseline to compare performance:
+---
+### Phase 5: Comparison with Numba Baselines
+
+#### 1. Triton Evaluation (on the Student Cluster)
+Before the evaluation, remember to do the node setup and output validation as described in Phase 4.
+
+For the validation you can use preset `S`, which is very small and intended primarily as a quick sanity check. Whenever is possible, use the `L` or `XL` along with the `float32` datatype to observe representative speedups on GPU. Furthermore, run the Triton kernel multiple times using the `-r` option. Example:
+
 ```bash
-# Compare against the NumPy reference implementation (e.g. for pagerank)
-uv run hpcagent-bench run-framework -f numpy -b pagerank -p S -d float32 -r 3
+# Run the Triton kernel 10 times on the XL preset with datatype float32
+uv run hpcagent-bench run-framework -f triton -b <kernel> -p XL -r 10 -d float32
 ```
-
-
-**TIP**: Preset **`S`** is very small and intended primarily as a quick sanity check. Use the **`-p M`** parameter (medium dataset) or the default fuzzed preset to observe representative speedups on GPU:
+To run multiple kernels with different options, it can be helpful to use the `triton_eval.sh` script (again, executions permissions might be required). Run:
  ```bash
- # Run Triton on preset M
- uv run hpcagent-bench run-framework -f triton -b <kernel> -p M -d float32 -r 3
-
- # Run default fuzzed timing preset (official benchmark evaluation)
- uv run hpcagent-bench run-framework -f triton -b <kernel> -d float32
+./triton_eval.sh -h
  ```
+for more information. In particular, you can specify the names of the kernels you want to run in a `txt` file.
 
-Whenever you run benchmarks, rows are recorded into the SQLite results database.
-
-- **Check run status & validation counts (pass/fail gate)**:
-  ```bash
-  uv run hpcagent-bench run-framework --summarize results/hpcagent_bench0.db
-  ```
-- **Inspect the exact timing numbers (`median_ms`)**:
-  ```bash
-  uv run python -c "
-  import sqlite3
-  conn = sqlite3.connect('results/hpcagent_bench0.db')
-  print(f'{\"framework\":<12} {\"kernel\":<12} {\"preset\":<8} {\"datatype\":<10} {\"median_ms\":>12} {\"validated\":>10}')
-  print('-' * 68)
-  for col, kern, pre, dt, med, val in conn.execute('SELECT column, kernel, preset, datatype, median_ms, validated FROM canon'):
-      med_str = f'{med:.3f} ms' if med is not None else 'N/A'
-      print(f'{col:<12} {kern:<12} {pre:<8} {dt:<10} {med_str:>12} {val:>10}')
-  "
-  ```
-
----
-
-### Phase 5: Container Runs (For Final Benchmarks Only)
-
-Before reporting official numbers or submitting PRs, run inside the cluster containers to ensure complete reproducibility.
-
-Container image mapping:
-- **RTX 5060 Ti (x86)**: `docker://spcleth/hpcagent-bench:judge-nvidia-x86_64-latest`
-- **GB10 (ARM64)**: `docker://spcleth/hpcagent-bench:judge-nvidia-latest`
-
-
-**WARNING**: By default, Apptainer unpacks temporary build layers into `/tmp`, which quickly runs out of space on compute nodes (`write /tmp/build-temp-...: no space left on device`).
-Always redirect `APPTAINER_TMPDIR` and `APPTAINER_CACHEDIR` away from `/tmp`, and pre-build the `.sif` image once.
-
-#### Step 1: Pre-build the `.sif` Container (Do this once)
-Run this once on a node with sufficient disk space:
+#### 2. Numba Evaluation (on the Euler Cluster)
+The Numba evaluation is performed on the Euler cluster, and is done similarly to the Triton evaluation. Euler only has the pip-installed package (no repo checkout), so activate the environment from Phase 3 and call `hpcagent-bench` directly instead of `uv run`. For a single kernel, you can run:
 ```bash
-# Redirect Apptainer temporary and cache directories away from /tmp
-export APPTAINER_TMPDIR="${SCRATCH:-$HOME}/.apptainer_tmp"
-export APPTAINER_CACHEDIR="${SCRATCH:-$HOME}/.apptainer_cache"
-mkdir -p "$APPTAINER_TMPDIR" "$APPTAINER_CACHEDIR"
-
-# On 5060 Ti (x86):
-apptainer build ~/judge-nvidia-x86_64.sif docker://spcleth/hpcagent-bench:judge-nvidia-x86_64-latest
-
-# On GB10 (ARM64 - run this on a GB10 node!):
-apptainer build ~/judge-nvidia-arm64.sif docker://spcleth/hpcagent-bench:judge-nvidia-latest
+module load stack/2024-06 gcc/12.2.0 python/3.12.8
+source ~/hpcagent-bench/bin/activate
+# Run the Numba kernel on the XL preset with datatype float32
+hpcagent-bench run-framework -f numba -b <kernel> -p XL -d float32
 ```
+*(Note: for the Numba baseline, multiple repetitions are not needed)*
 
-#### Step 2: Run Benchmarks with the Pre-built `.sif`
-Running from a `.sif` file mounts the image directly without unpacking into `/tmp`:
-
-##### Option A: Interactive Run (via `srun` & Apptainer)
-Inside an allocated GPU session:
+To run several kernels, use the `numba_eval.sh` script that you copied in Phase 3. It does the whole environment setup itself (modules, virtual environment, thread settings), clears the Numba cache before starting, and is meant to be submitted as a batch job from the directory that contains `kernels_eval/`:
 ```bash
-# On 5060 Ti:
-apptainer exec --nv ~/judge-nvidia-x86_64.sif \
-    hpcagent-bench run-framework -f triton -b <kernel> -d float32
+./numba_eval.sh -h   # all options (same as triton_eval.sh, but there is no -f: it always runs numba)
 
-# On GB10:
-apptainer exec --nv ~/judge-nvidia-arm64.sif \
-    hpcagent-bench run-framework -f triton -b <kernel> -d float32
+# Run the kernels listed in kernels_eval/n_body_methods.txt on the XL preset, float32 (the default), 1 repetition
+sbatch numba_eval.sh --file n_body_methods.txt -p XL -r 1
 ```
+The script writes the database next to where you submitted the job:
+```
+results/numba_<Preset>_<Datatype>.db     # e.g. results/numba_XL_float32.db
+```
+and one log per kernel in `eval_logs/`. The job output goes to `numba-baseline-<jobid>.out`. If some kernels fail, the end of that file lists them (the rows of the other kernels are still saved).
 
-##### Option B: Automated Batch Run (via `sbatch` - Recommended for Sweeps)
-Submitting an `sbatch` job is recommended for final benchmarks because you don't need to keep an active terminal open, avoiding accidental idle GPU hours:
+**Use exactly the same preset (`-p`) and datatype (`-d`) as in the Triton evaluation**, otherwise the two databases have no kernels in common and nothing can be compared.
 
-Create a submission script, e.g. `run_final_bench.sbatch`:
+#### 3. Merging the Databases and Plotting the Results
+The Triton results (`results/triton_<Preset>_<Datatype>.db`) live on the student cluster, while the Numba results (`results/numba_<Preset>_<Datatype>.db`) live on Euler. The plot needs both in one database, so first:
+
+**3.1 Copy the Numba database from the Euler cluster to the student cluster.** Put it in the `results/` folder of the repo checkout on the student cluster, next to the Triton database. From your local machine (using the hosts defined in Phase 1), `-3` makes the copy go through your machine, so the two clusters don't need to reach each other:
 ```bash
-#!/bin/bash
-#SBATCH --job-name=final_bench
-#SBATCH -A dphpc
-#SBATCH --gpus=5060ti:1        # or gb10:1 on GB10
-#SBATCH --time=00:30:00
-#SBATCH --output=bench_%j.out
-#SBATCH --error=bench_%j.err
-
-# Execute inside the pre-built container
-apptainer exec --nv ~/judge-nvidia-x86_64.sif \
-    hpcagent-bench run-framework -f triton -b <kernel> -d float32
+scp -3 euler-cluster:<path-on-euler>/results/numba_XL_float32.db \
+       student-cluster:~/HPCAgent-Bench/results/
 ```
-Submit with:
+*(Alternatively, with VSCode connected to Euler, download the file to your computer and then upload it by copying and pasting it into the `results` folder of the student cluster, as in Phase 3.)*
+
+If the student cluster doesn't have a `results` folder yet, create it (`mkdir -p results`) or run `triton_eval.sh` once, which creates it.
+
+**3.2 Merge the two databases (on the student cluster).** `data.sh` merges them into a new file and never modifies the two inputs. It needs the Python environment of the repo, so run `source node_setup.sh` first (see Phase 4):
 ```bash
-sbatch run_final_bench.sbatch
+./data.sh merge results/merged_XL_float32.db \
+    results/triton_XL_float32.db results/numba_XL_float32.db
 ```
-*(Note on node exclusivity: Slurm isolates your assigned GPU with cgroups so no one else can access it. Do not pass `--exclusive`—requesting an entire multi-GPU node violates the one-GPU-per-student limit and burns through your quota).*
+Some useful things to know (run `./data.sh -h` for all commands):
+- `./data.sh info results/merged_XL_float32.db` shows what a database holds: for each framework (`triton`, `numba`), preset and datatype, the number of rows, how many were validated and how many failed. After the merge you should see both a `triton` and a `numba` line.
+- The merge refuses to overwrite an existing output file; add `--force` to replace it (for example when you re-run an evaluation and merge again).
+- The merge refuses databases written with a different results-schema version (`info` shows it). If this happens, the package on Euler and the repo on the student cluster are different versions: install the same version on both.
+- A warning that the result "mixes presets/datatypes" means one of the inputs has a different preset or datatype than the other; the plot would put them in the same figure.
 
----
-
-### Phase 6: Results Analysis, Statistics & Plotting
-
-HPCAgent-Bench provides built-in statistical testing and plotting utilities following the **Hoefler & Belli (SC'15)** benchmarking standard:
-
-#### 1. Inspect Exact Timing Numbers
-To inspect measured runtimes across all tested frameworks and presets:
-```bash
-uv run python -c "
-import sqlite3
-conn = sqlite3.connect('results/hpcagent_bench0.db')
-print(f'{\"framework\":<14} {\"kernel\":<14} {\"preset\":<8} {\"datatype\":<10} {\"median_ms\":>12} {\"validated\":>10}')
-print('-' * 70)
-for col, kern, pre, dt, med, val in conn.execute('SELECT column, kernel, preset, datatype, median_ms, validated FROM canon'):
-    med_str = f'{med:.3f} ms' if med is not None else 'N/A'
-    print(f'{col:<14} {kern:<14} {pre:<8} {dt:<10} {med_str:>12} {val:>10}')
-"
-```
-
-#### 2. Generate Publication-Quality Speedup Plots
-Draws $\log_2$ speedup ratio bar/dot charts comparing frameworks against a baseline (e.g. Triton vs. NumPy):
+**3.3 Plot the speedups.** Plot Triton against the Numba baseline, optionally restricting the figure to the kernels listed in a `txt` file:
 ```bash
 uv run hpcagent-bench plot kernel-speedups \
-    --canon-db results/hpcagent_bench0.db \
-    --canon-columns triton,numba \
-    --baseline numpy \
-    --out results/plots/kernel_speedups.pdf
+    --canon-db results/merged_XL_float32.db \
+    --canon-columns triton \
+    --baseline numba \
+    --tag-file ./kernels_eval/n_body_methods.txt \
+    --out results/plots/speedups_preset_XL_float32.pdf
 ```
-*(Produces both vector `.pdf` and raster `.png` under `results/plots/`).*
+This produces the figure in both `.pdf` and `.png` format, plus two `.csv` tables (`...-kernels.csv` with one row per kernel and `...-summary.csv`) in `results/plots/`. At the end of a successful run, `triton_eval.sh` prints the merge and plot commands with the right file names, and `numba_eval.sh` prints the merge command.
 
-#### 3. Statistical Analysis & Confidence Intervals
-HPCAgent-Bench includes tools for computing non-parametric statistics (Mann-Whitney rank tests, Fisher's exact tests, and geometric mean speedup ratios with 95% BCa bootstrap confidence intervals):
-```python
-# In Python or Jupyter
-from hpcagent_bench.stats import summary
-
-# Example: calculate geometric mean speedup with 95% BCa bootstrap CI
-speedups = [1.85, 2.10, 1.45, 3.20]
-geomean, (ci_low, ci_high) = summary.geomean_ci(speedups)
-print(f"Geomean Speedup: {geomean:.2f}x [95% CI: {ci_low:.2f}x - {ci_high:.2f}x]")
-```
-
-#### 4. Export Observations to CSV
-Extract raw benchmark records to flat CSV files for custom analysis in Pandas, R, or Excel:
-```bash
-uv run hpcagent-bench extract --db results/hpcagent_bench.db --out results/observations.csv
-```
 
 ---
 
-### Phase 7: Cluster Etiquette & Rules Checklist
+### Phase 6: Cluster Etiquette & Rules Checklist
 
 - [ ] **Never run GPU jobs on login nodes**: Login nodes are strictly for editing, git, and building x86 dependencies.
 - [ ] **Always set `-t <minutes>`**: Always specify a reasonable wall-time limit (e.g. `-t 30` or `-t 60`) on `srun` to prevent accidental billing if you forget about the terminal.
