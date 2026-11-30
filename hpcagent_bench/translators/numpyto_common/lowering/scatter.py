@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from typing import ClassVar
 
-from hpcagent_bench.translators.numpyto_common.ast_build import const_int, name_, range_for
+from hpcagent_bench.translators.numpyto_common.ast_build import const_int, name_, range_for, walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import broadcast_extents, iter_extent_of
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import const_or_name
@@ -74,6 +74,7 @@ class ScatterAtRewriter(ast.NodeTransformer):
 
     @staticmethod
     def is_ufunc_at(func: ast.AST) -> str | None:
+        """The ufunc name of ``np.<op>.at``, or None."""
         # Attribute chain ``np.<op>.at`` -> Attribute(Attribute(Name('np'), op), 'at')
         if (
             isinstance(func, ast.Attribute)
@@ -141,7 +142,8 @@ class ScatterAtRewriter(ast.NodeTransformer):
         return expr if base is None else base
 
     def refuse_boolean_index(self, idx: ast.expr, op: str) -> None:
-        for n in ast.walk(idx):
+        """Refuse a scatter index that reads a boolean array."""
+        for n in walk_nodes(idx):
             if isinstance(n, ast.Name) and n.id in self.bool_names:
                 raise NotImplementedError(
                     f"np.{op}.at index {ast.unparse(idx)!r} reads boolean {n.id!r} -- "
@@ -164,6 +166,7 @@ class ScatterAtRewriter(ast.NodeTransformer):
         return peeled, tuple(ast.unparse(e) for e in ext)
 
     def val_at(self, vals: ast.expr, iters: Sequence[ast.expr]) -> ast.expr:
+        """The value of one scatter iteration: a literal as is, an array read at ``iters``."""
         if isinstance(vals, ast.UnaryOp) and isinstance(vals.op, ast.USub):
             return ast.UnaryOp(op=ast.USub(), operand=self.val_at(vals.operand, iters))
         if isinstance(vals, ast.Constant):
@@ -220,6 +223,7 @@ class ScatterAtRewriter(ast.NodeTransformer):
         return ast.Subscript(value=copy.deepcopy(target.value), slice=slot, ctx=ctx)
 
     def visit_Expr(self, node: ast.Expr) -> ast.AST:
+        """Lower an ``np.<op>.at`` statement into an indexed loop."""
         call = node.value
         if not isinstance(call, ast.Call):
             return node

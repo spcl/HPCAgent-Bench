@@ -4,6 +4,7 @@ import ast
 import copy
 from collections.abc import Mapping, Sequence
 
+from hpcagent_bench.translators.numpyto_common.ast_build import walk_nodes
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import const_or_name
 from hpcagent_bench.translators.numpyto_common.statement_desugar import Spelled, SplitTupleUnpack
 
@@ -27,6 +28,7 @@ class TupleSubscriptFolder(ast.NodeTransformer):
     __slots__ = ()
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        """Fold a constant-index subscript of a tuple literal."""
         self.generic_visit(node)
         if isinstance(node.value, ast.Tuple):
             elts = node.value.elts
@@ -66,7 +68,7 @@ def fill_empty_blocks(tree: ast.AST) -> None:
     statement removal -- an empty ``for`` / ``while`` / ``if`` body is invalid
     Python and fails the next parse / compile. An empty ``orelse`` (no ``else``
     clause) is left as-is; only the primary body must be non-empty."""
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         if isinstance(node, BLOCK_STMT_TYPES) and not node.body:
             filler = ast.Pass()
             ast.copy_location(filler, node)
@@ -104,6 +106,7 @@ class TupleLocalPropagator(ast.NodeTransformer):
 
     @classmethod
     def is_dim(cls, elt: ast.expr) -> bool:
+        """Whether ``elt`` can be a dimension: a name, an integer literal, or a unary operation of one."""
         if isinstance(elt, ast.Name):
             return True
         if isinstance(elt, ast.Constant):
@@ -116,11 +119,12 @@ class TupleLocalPropagator(ast.NodeTransformer):
         return False
 
     def run(self, tree: ast.AST) -> "TupleLocalPropagator":
+        """Collect the locals bound once to a tuple of dimensions, then substitute them in ``tree``."""
         store_counts: dict[str, int] = {}
-        for n in ast.walk(tree):
+        for n in walk_nodes(tree):
             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
                 store_counts[n.id] = store_counts.get(n.id, 0) + 1
-        for stmt in ast.walk(tree):
+        for stmt in walk_nodes(tree):
             if not (
                 isinstance(stmt, ast.Assign)
                 and len(stmt.targets) == 1
@@ -132,7 +136,7 @@ class TupleLocalPropagator(ast.NodeTransformer):
             ):
                 continue
             target = stmt.targets[0].id
-            reads = {n.id for e in stmt.value.elts for n in ast.walk(e) if isinstance(n, ast.Name)}
+            reads = {n.id for e in stmt.value.elts for n in walk_nodes(e) if isinstance(n, ast.Name)}
             # A reassigned element name is unstable; a self-referential tuple would
             # inline a Name whose defining assign we are about to drop.
             if target in reads or any(store_counts.get(name, 0) > 1 for name in reads):
@@ -144,12 +148,14 @@ class TupleLocalPropagator(ast.NodeTransformer):
         return self
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | None:
+        """Drop the binding of a propagated tuple local."""
         self.generic_visit(node)
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in self.tuples:
             return None
         return node
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
+        """Replace a load of a propagated tuple local with its tuple."""
         if isinstance(node.ctx, ast.Load) and node.id in self.tuples:
             return copy.deepcopy(self.tuples[node.id])
         return node
@@ -182,6 +188,7 @@ class ShapeTableTupleSplit(SplitTupleUnpack):
         self.int_locals: list[str] = []
 
     def values(self, targets: Sequence[ast.expr], value: ast.expr) -> Spelled | None:
+        """One value per target, ``.shape`` unpacks read from the shape table; None if one has none."""
         names = [target.id for target in targets if isinstance(target, ast.Name)]
         if len(names) != len(targets):
             return super().values(targets, value)
@@ -203,8 +210,10 @@ class ShapeTableTupleSplit(SplitTupleUnpack):
         return [], [const_or_name(token) for token in shape]
 
     def temp_name(self, position: int) -> str:
+        """The name of the swap temporary at ``position``."""
         return f"__swap{self.racing}_{position}"
 
 
 def is_int_constant(node: ast.expr) -> bool:
+    """Whether ``node`` is an integer literal."""
     return isinstance(node, ast.Constant) and isinstance(node.value, int)

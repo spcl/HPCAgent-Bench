@@ -110,6 +110,7 @@ __all__ = [
     "rocprof_check",
     "rocprof_command",
     "rocprof_csv",
+    "rocprof_env",
     "rocprof_failure",
     "rocprof_launch_configs",
     "rocprof_record",
@@ -187,6 +188,15 @@ ROCTX_LIBRARY = "rocprofiler-sdk-roctx"
 
 #: Set on every AMD traced child: rocprofv3 started as an OMPT tool crashes offload builds linking OpenBLAS.
 ROCPROF_CHILD_ENV = {"OMP_TOOL": "disabled"}
+
+
+def rocprof_env() -> dict[str, str]:
+    """The environment of every AMD traced child: this process's, with :data:`ROCPROF_CHILD_ENV` and without
+    ``LD_PRELOAD``. The AMD images preload mimalloc; under rocprofv3 the tracer's ring buffer then fails to mmap at
+    exit (errno 22), it aborts, and its signal handler hangs past any timeout."""
+    inherited = {name: value for name, value in os.environ.items() if name != "LD_PRELOAD"}
+    return {**inherited, **ROCPROF_CHILD_ENV}
+
 
 #: Where ``rocprofv3`` writes under the sandbox root (one CSV per report).
 ROCPROF_OUTDIR = "rocprof"
@@ -476,6 +486,12 @@ def nsys_stats(report: pathlib.Path, *, language: Language, timeout: float) -> d
             "These report names need nsys >= 2022.1 (older builds spell them gpukernsum / "
             "gpumemtimesum / gpumemsizesum / gputrace) -- upgrade Nsight Systems",
         )
+    if proc.returncode != 0 and KERNEL_REPORT not in sections:
+        # Read as an empty trace, the missing section would blame the submission for launching no kernel.
+        detail = (proc.stderr or proc.stdout).strip()[-400:]
+        raise GpuProfilerUnavailable(
+            "nsys_report_missing", f"nsys stats exited {proc.returncode} without {KERNEL_REPORT}: {detail}"
+        )
     return {name: parse_csv(text) for name, text in sections.items()}
 
 
@@ -601,7 +617,7 @@ def rocprof_record(
     """Trace ``argv`` under ``rocprofv3`` into ``outdir`` (inside ``plan``'s work area; the seal wraps the tracer)."""
     outdir.mkdir(parents=True, exist_ok=True)
     cmd = seal.wrap(plan, rocprof_command(exe, argv, outdir))
-    return run_command(cmd, env={**os.environ, **ROCPROF_CHILD_ENV}, cwd=str(cwd), timeout=timeout)
+    return run_command(cmd, env=rocprof_env(), cwd=str(cwd), timeout=timeout)
 
 
 def rocprof_csv(outdir: pathlib.Path, suffix: str) -> pathlib.Path | None:
@@ -1178,7 +1194,9 @@ def main(argv: list[str] | None = None) -> int:
     # CUPTI and rocprofv3's HSA tool library need a spawned (not forked) worker, or the trace is empty.
     config.set_override("runtime.mp_context", MpContext.SPAWN)
     request = profiling.child_request(pathlib.Path(args.request).read_text())
-    print(profiling.RESULT_PREFIX + profiling.WORKLOAD_ADAPTER.dump_json(profiling.run_workload(request)).decode())
+    print(
+        f"\n{profiling.RESULT_PREFIX}{profiling.WORKLOAD_ADAPTER.dump_json(profiling.run_workload(request)).decode()}"
+    )
     return 0
 
 

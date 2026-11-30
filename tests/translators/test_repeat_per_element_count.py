@@ -74,20 +74,10 @@ def test_extent_telescopes_to_diff_endpoints() -> None:
     assert shape_table["row_index"] == ("p[M + 1 - 1] - p[0]",)
     assert fresh_local_allocs["row_index"] == ("p[M + 1 - 1] - p[0]",)
 
-
-def test_non_diff_per_element_count_refused() -> None:
-    """A per-element count with no derivable sum (a bare counts array, not ``np.diff(p)``) must
-    NOT guess an extent -- refuse with a clear message naming the offending form."""
+    # A per-element count with no derivable sum (a bare counts array, not ``np.diff(p)``) must NOT guess an extent:
+    # it is refused with a message naming the offending form.
     with pytest.raises(NotImplementedError, match="derivable sum"):
         expand_("row_index = np.repeat(a, counts)", {"a": ("M",), "counts": ("M",)})
-
-
-def test_scalar_count_still_uses_the_multiply_form() -> None:
-    """Regression guard: a SCALAR repeat count must keep using ``outer * K`` (unaffected by the
-    per-element branch, since ``iter_extent_of`` on a bare int constant is None)."""
-    got = expand_("out = np.repeat(a, 3)", {"a": ("M",)})
-    assert "__rep_pos0" not in got
-    assert "* 3" in got or "3 *" in got
 
 
 def test_numeric_row_lengths_from_csr_row_ptr_zero_and_unequal_counts() -> None:

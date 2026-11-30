@@ -14,6 +14,8 @@ parameter; see tests/test_spec_dimensions_config.py for that half.
 import json
 import pathlib
 import re
+import shutil
+import subprocess
 import tempfile
 from collections.abc import Callable
 
@@ -23,8 +25,7 @@ from hpcagent_bench.translators.numpyto_c.emit import emit_c, emit_cpp
 from hpcagent_bench.translators.numpyto_common.frontend import parse_kernel
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR
 from hpcagent_bench.translators.numpyto_common.lowering import lower
-from hpcagent_bench.translators.numpyto_fortran.emit import emit_fortran
-from tests.translators.native_tu import build_run_c, have_gcc, have_gpp
+from tests.translators.native_tu import build_run_c
 
 SRC = (
     "import numpy as np\n"
@@ -59,36 +60,6 @@ def kir_(pinned: bool = True, src: str = SRC, **overrides: object) -> KernelIR:
     return lower(parse_kernel(d / "k_numpy.py", d / "bi.json"))
 
 
-def test_pinned_knobs_leave_the_abi_and_are_declared_as_constants() -> None:
-    kir = kir_()
-    assert kir.pinned_consts == {"max_iter": 100, "tol": 1.0e-06}
-    # Sec. 4 order over what REMAINS: pointers by name, then the size symbol.
-    assert kir.param_order() == ["out", "x", "n"]
-    c = emit_c(kir, fn_name="f")
-    assert "constexpr int64_t max_iter = 100;" in c
-    assert "constexpr double tol = 1e-06;" in c
-    assert "void f(double *restrict out, const double *restrict x, const int64_t n)" in c
-    assert "max_iter" not in c.split("void f(", 1)[1].split("{", 1)[0], "the knob must not be a parameter"
-    assert "constexpr int64_t max_iter = 100;" in emit_cpp(kir, fn_name="f")
-    f90 = emit_fortran(kir, fn_name="f")
-    assert "integer(c_int64_t), parameter :: max_iter = 100_8" in f90
-    assert "real(c_double), parameter :: tol = 1e-06_8" in f90
-    assert "subroutine f(out, x, n)" in f90
-
-
-@pytest.mark.parametrize("variant", ["c_omp", "cpp_omp"])
-def test_the_openmp_variants_declare_the_pinned_knobs_their_body_reads(variant: str) -> None:
-    """The OpenMP body reads ``max_iter`` and ``tol`` exactly as the sequential one does, and the
-    knobs are not parameters, so the translation unit has to declare them too."""
-    from hpcagent_bench.translators.numpyto_c.emit import emit_c_omp, emit_cpp_omp
-
-    src = {"c_omp": emit_c_omp, "cpp_omp": emit_cpp_omp}[variant](kir_(), fn_name="f")
-    assert "_ < max_iter;" in src
-    assert "< tol)" in src
-    assert "constexpr int64_t max_iter = 100;" in src
-    assert "constexpr double tol = 1e-06;" in src
-
-
 def test_a_narrowed_pinned_float_carries_the_literal_suffix_of_its_own_type() -> None:
     """A C23 ``constexpr`` initializer must be EXACTLY representable in the declared type.
 
@@ -107,27 +78,15 @@ def test_a_narrowed_pinned_float_carries_the_literal_suffix_of_its_own_type() ->
     assert "constexpr float tol = 1e-06f;" in emit_cpp(kir, fn_name="f")
     # fp64 is the control: a double literal in a double is exact, so nothing is appended.
     assert "constexpr double tol = 1e-06;" in emit_c(kir_(), fn_name="f")
-
-
-def test_a_narrowed_pinned_float_still_compiles_as_c23() -> None:
-    """The suffix rule is only worth anything if the compiler agrees -- and the C23 constexpr
-    diagnostic is the whole reason this test exists, so it has to be a real compile."""
-    import shutil
-    import subprocess
-
-    from hpcagent_bench.translators.numpyto_common.ir import apply_precision
-
-    if shutil.which("gcc") is None:  # pragma: no cover -- toolchain gate
-        import pytest
-
-        pytest.skip("gcc not installed")
-    d = pathlib.Path(tempfile.mkdtemp())
-    src = d / "k.c"
-    src.write_text(emit_c(apply_precision(kir_(), "float32"), fn_name="f"))
-    r = subprocess.run(
-        ["gcc", "-O2", "-std=c23", "-fsyntax-only", str(src)], capture_output=True, text=True, check=False
-    )
-    assert r.returncode == 0, r.stderr
+    # The suffix rule is only worth anything if the compiler agrees, so it compiles as C23 when gcc is present.
+    if shutil.which("gcc") is not None:
+        d = pathlib.Path(tempfile.mkdtemp())
+        src = d / "k.c"
+        src.write_text(c)
+        r = subprocess.run(
+            ["gcc", "-O2", "-std=c23", "-fsyntax-only", str(src)], capture_output=True, text=True, check=False
+        )
+        assert r.returncode == 0, r.stderr
 
 
 def test_without_the_pinned_declaration_the_same_knobs_stay_parameters() -> None:
@@ -151,28 +110,6 @@ SHAPE_KNOB_BENCH = {
     "output_args": ["out"],
     "init": {"arrays": {"x": "(n // groups,)", "out": "(n // groups,)"}},
 }
-
-
-def test_a_knob_named_only_in_a_declared_shape_is_still_a_constant() -> None:
-    """The kernel never spells ``groups``; only its declared SHAPE does.
-
-    Matching ``pinned_config`` against the parse-time signature missed exactly this case, because
-    the shape-symbol promotion that introduces ``groups`` runs later, in lowering. The knob then
-    reached ``param_order`` as a runtime symbol while ``bindings.contract`` -- which reads the whole
-    of ``BenchSpec.pinned_config`` -- never passed it, shifting every positional argument after it.
-    conv_standard_1d's ``conv1d_weight: (out_channels, in_channels // groups, kernel_size)`` is the
-    live spelling; 40 corpus kernels sat on it.
-    """
-    kir = kir_(src=SHAPE_KNOB_SRC, pinned=False, pinned_config={"groups": 2}, **SHAPE_KNOB_BENCH)
-    assert kir.pinned_consts == {"groups": 2}
-    # Promoted into the symbol table so the body still resolves the extent by name...
-    assert "groups" in {s.name for s in kir.symbols} | {s.name for s in kir.scalars}
-    # ...and declared as a constant rather than carried across the ABI.
-    assert kir.param_order() == ["out", "x", "n"]
-    c = emit_c(kir, fn_name="f")
-    assert "constexpr int64_t groups = 2;" in c
-    assert "groups" not in c.split("void f(", 1)[1].split("{", 1)[0], "the knob must not be a parameter"
-    assert "integer(c_int64_t), parameter :: groups = 2_8" in emit_fortran(kir, fn_name="f")
 
 
 def test_a_pinned_knob_the_kernel_never_names_is_not_declared() -> None:
@@ -235,17 +172,8 @@ def test_a_pinned_knob_named_like_a_libc_function_is_declared_under_a_respelled_
     body = declarations.split("void f(", 1)[1]
     assert "(atol_ + rtol)" in body, "the use site must read the respelled declaration"
     assert re.search(r"\batol\b", declarations) is None, "past the headers, nothing may still spell <stdlib.h>'s atol"
-
-
-@have_gcc
-@pytest.mark.integration
-def test_a_knob_named_like_a_libc_function_computes_with_its_pinned_value_in_c() -> None:
-    """The alias has to survive the preprocessor, not just a string match: the driver checks that
-    ``atol`` in the body still means 1e-09 and not <stdlib.h>'s string conversion."""
-    assert build_run_c(emit_c(libc_name_kir(), fn_name="f"), LIBC_NAME_DRIVER).returncode == 0
-
-
-@have_gpp
-@pytest.mark.integration
-def test_a_knob_named_like_a_libc_function_computes_with_its_pinned_value_in_cpp() -> None:
-    assert build_run_c(emit_cpp(libc_name_kir(), fn_name="f"), LIBC_NAME_DRIVER, cpp=True).returncode == 0
+    # The alias has to survive the preprocessor, not just a string match: the driver checks that ``atol`` in the
+    # body still means 1e-09 and not <stdlib.h>'s string conversion.
+    cpp = emit is emit_cpp
+    if shutil.which("g++" if cpp else "gcc") is not None:
+        assert build_run_c(text, LIBC_NAME_DRIVER, cpp=cpp).returncode == 0

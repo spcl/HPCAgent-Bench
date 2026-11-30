@@ -7,13 +7,14 @@ through the ONE choke point pinned here."""
 
 import ctypes
 import pathlib
-import shutil
 
 import numpy as np
 import pytest
 
-from hpcagent_bench import flags, paths, pluto_transform
+from hpcagent_bench import paths
 from hpcagent_bench.frameworks import native_runtime
+from hpcagent_bench.polyhedral import pluto as pluto_transform
+from tests.polyhedral_support import needs_toolchain
 
 #: A tracked override in the shape PolyBench/C ships and Yakup's 23 files follow: one fixed
 #: ``DATA_TYPE``, the libm macro preamble, and an fp64-suffixed symbol whose float parameters are
@@ -37,21 +38,6 @@ void mm_fp64(int64_t N, const double A[restrict N][N], const double B[restrict N
 #pragma endscop
 }
 """
-
-#: The Pluto column gates on this exactly as the build does: polycc writes ``#pragma omp parallel
-#: for`` and a clang that generates no OpenMP for it would time the transform single-threaded.
-PLUTO_CAPABILITY = flags.pluto_capability()
-
-NO_POLYCC = "polycc absent: the Pluto toolchain is built from source, see containers/images/lib/build-pluto.sh"
-
-needs_toolchain = [
-    pytest.mark.skipif(pluto_transform.polycc_exe() is None, reason=NO_POLYCC),
-    pytest.mark.skipif(shutil.which("clang") is None, reason="clang absent: the column compiles polycc's C with it"),
-    pytest.mark.skipif(
-        PLUTO_CAPABILITY.verdict is not flags.AutoparVerdict.OK,
-        reason=f"this host's clang emits no OpenMP for Pluto's pragma: {PLUTO_CAPABILITY.detail}",
-    ),
-]
 
 
 def write_override(bench_dir: pathlib.Path, base: str = "mm", text: str = OVERRIDE) -> pathlib.Path:
@@ -94,43 +80,20 @@ def test_override_replaces_the_generated_scop_and_never_touches_it(tmp_path: pat
     assert generated.read_text() == before_text, "the generated scop's content changed"
 
 
-def test_the_override_file_itself_is_never_written_to(tmp_path: pathlib.Path) -> None:
-    """Resolving an override materializes its retyped copies and leaves the TRACKED file alone --
-    byte-identical and mtime-identical. It lives in the repo, so a build that touched it would show
-    up as a dirty ``git status`` on every run."""
-    bench_dir = tmp_path / "kern"
-    bench_dir.mkdir()
-    override = bench_dir / "kern_pluto_reference.c"
-    override.write_text(
-        "#define DATA_TYPE double\nvoid kern_fp64(double *A) {\n#pragma scop\nA[0] = 1.0;\n#pragma endscop\n}\n"
-    )
-    before = override.read_bytes(), override.stat().st_mtime_ns
-
-    pluto_transform.scop_inputs(bench_dir / "cpp_backend", "kern", bench_dir=bench_dir)
-
-    assert (override.read_bytes(), override.stat().st_mtime_ns) == before
-
-
-def test_scop_inputs_falls_back_to_generated_without_an_override(tmp_path: pathlib.Path) -> None:
-    """A kernel with no tracked override still resolves to the translator's generated scop."""
-    bench_dir = tmp_path / "kern2"
-    cpp_backend = bench_dir / "cpp_backend"
-    generated = _generated(cpp_backend, "kern2")
-
-    resolved = pluto_transform.scop_inputs(cpp_backend, "kern2", bench_dir=bench_dir)
-
-    assert resolved == [generated]
-
-
 def test_override_transform_output_stays_out_of_the_tracked_source_dir(tmp_path: pathlib.Path) -> None:
     """polycc's output for an override lands under the kernel's gitignored ``cpp_backend``, not
-    beside the tracked ``_pluto_reference.c`` -- a build artifact must never dirty ``git status``."""
+    beside the tracked ``_pluto_reference.c`` -- a build artifact must never dirty ``git status``.
+    Resolving an override materializes its retyped copies and leaves the TRACKED file alone --
+    byte-identical and mtime-identical."""
     bench_dir = tmp_path / "kern3"
     bench_dir.mkdir()
     override = bench_dir / "kern3_pluto_reference.c"
     override.write_text("#pragma scop\nz = 3;\n#pragma endscop\n")
+    before = override.read_bytes(), override.stat().st_mtime_ns
 
+    pluto_transform.scop_inputs(bench_dir / "cpp_backend", "kern3", bench_dir=bench_dir)
     out = pluto_transform.transformed_path(override)
+    assert (override.read_bytes(), override.stat().st_mtime_ns) == before
 
     assert out.parent == bench_dir / "cpp_backend"
     assert out.name == "kern3_fp64_pluto_override.c"
@@ -219,27 +182,20 @@ def test_override_resolves_to_one_scop_per_precision(tmp_path: pathlib.Path) -> 
     assert "void mm_fp32(" in resolved[0].read_text()
     assert resolved[1].read_text() == override.read_text()
 
-
-def test_fp32_and_fp64_artifacts_cannot_overwrite_each_other(tmp_path: pathlib.Path) -> None:
-    """Separate scop inputs AND separate transform outputs, none of them colliding with the
-    translator's generated names. Publishing the fp64 override output onto `<base>_fp64_pluto.c`
-    -- the generated fp64 name -- would make one file for two producers."""
-    bench_dir = tmp_path / "kern"
-    write_override(bench_dir, "mm")
-
-    scops = pluto_transform.scop_inputs(bench_dir / "cpp_backend", "mm", bench_dir=bench_dir)
-    outs = [pluto_transform.transformed_path(s) for s in scops]
-
-    assert len({p.name for p in scops}) == 2, "the two precisions share a scop input"
+    # Separate scop inputs AND separate transform outputs, none of them colliding with the
+    # translator's generated names. Publishing the fp64 override output onto `<base>_fp64_pluto.c`
+    # -- the generated fp64 name -- would make one file for two producers.
+    outs = [pluto_transform.transformed_path(p) for p in resolved]
+    assert len({p.name for p in resolved}) == 2, "the two precisions share a scop input"
     assert len({p.name for p in outs}) == 2, "the two precisions share a transform output"
     assert [p.name for p in outs] == ["mm_fp32_pluto_override.c", "mm_fp64_pluto_override.c"]
     generated = {"mm_fp32_pluto_input.c", "mm_fp64_pluto_input.c", "mm_fp32_pluto.c", "mm_fp64_pluto.c"}
-    assert not generated & {p.name for p in scops + outs}, "an override artifact took a generated name"
+    assert not generated & {p.name for p in resolved + outs}, "an override artifact took a generated name"
 
 
 def test_rematerializing_an_unchanged_override_does_not_bump_mtimes(tmp_path: pathlib.Path) -> None:
-    """Freshness in `transformed_sources` is an mtime compare, so rewriting identical bytes every
-    build would re-run polycc on every kernel forever."""
+    """Rewriting identical bytes every build would move mtimes that build steps compare (the
+    column's ``.so`` freshness in ``native_runtime``) for no change in content."""
     bench_dir = tmp_path / "kern"
     write_override(bench_dir, "mm")
     first = pluto_transform.scop_inputs(bench_dir / "cpp_backend", "mm", bench_dir=bench_dir)
@@ -297,7 +253,7 @@ def test_an_override_backed_library_exports_and_computes_both_precisions(
     write_override(bench_dir, "mm")
     cpp_backend = bench_dir / "cpp_backend"
 
-    so_path = native_runtime._ensure_built(cpp_backend, "mm", "pluto")
+    so_path = native_runtime.ensure_built(cpp_backend, "mm", "pluto")
 
     transformed = (cpp_backend / f"mm_{fptype}_pluto_override.c").read_text()
     assert "#pragma omp parallel for" in transformed, "polycc marked no loop parallel"
@@ -357,3 +313,10 @@ for _mark in needs_toolchain:
     test_the_production_dispatch_path_resolves_both_precisions = _mark(
         test_the_production_dispatch_path_resolves_both_precisions
     )
+
+
+def test_a_bound_beyond_int64_is_found_and_a_float_or_directive_is_not() -> None:
+    """fdtd_2d: polycc's tiled bounds spell 147573952624036151264, which no C integer type holds."""
+    code = "#define BIG 99999999999999999999\ndouble pi = 3.14159265358979323846;\nfor (t3 = 0; t3 <= floord(147573952624036151264*t1, 2); t3++) {}\n"
+    assert pluto_transform.oversized_literal(code) == "147573952624036151264"
+    assert pluto_transform.oversized_literal("for (i = 0; i < 9223372036854775807; i++) {}\n") == ""

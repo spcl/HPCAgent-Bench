@@ -8,7 +8,7 @@ shared categorical X of (LLM, delivery) columns (:func:`figure_setup_dots` for o
 HOLLOW and the packet setup FILLED, each over the kernels the two setups share (:func:`paired_kernels`;
 SC15 Rule 4: a ratio ships with the costs it was taken over). The speedup row holds
 ``log2(ratio)`` over the experiment baseline (:func:`hpcagent_bench.stats.summary.log2_change` of
-:func:`~hpcagent_bench.stats.summary.geomean_ci`), ticks read back in ratios
+:func:`~hpcagent_bench.stats.summary.geomean_interval`, none below six kernels), ticks read back in ratios
 (:func:`~hpcagent_bench.stats.style.log2_ratio_tick`); the cost row a per-kernel token count on a
 log10 axis. Every interval is a 95% interval, cut at :attr:`FigureConfig.interval_reach` past the
 outermost mark. NOTHING IS JOINED BY A LINE: a mark is one measurement, not a trend.
@@ -224,9 +224,12 @@ from hpcagent_bench.stats.figures.efficacy.layout import (
     x_tick_step,
 )
 from hpcagent_bench.stats.figures.efficacy.reduce import (
+    CONCLUSION_COLUMNS,
     COST_SIG_LABEL,
     COST_SIG_MARK,
     EMPTY_POINT,
+    EQUIVALENT_LABEL,
+    EQUIVALENT_MARK,
     JOINT_SIG_LABEL,
     NO_SIGNIFICANCE,
     SCORE_SIG_LABEL,
@@ -241,30 +244,31 @@ from hpcagent_bench.stats.figures.efficacy.reduce import (
     any_significance,
     axis_significance,
     drawn_symbols,
-    family_size,
+    family_sizes,
     interval_note,
     leg_labels,
     per_kernel_ci,
     setup_groups,
     setup_point,
     skill_halves,
-    solved_flags,
     speedup_mask,
 )
 
 __all__ = [
-    "SETUP_DOTS_ROW_HEIGHT_IN",
     "BASELINE_BAND_FRACTION",
     "BASELINE_BAND_TYPE",
     "BASELINE_HEADROOM_FRACTION",
     "CATEGORY_TICK_PT",
     "CHAR_EM",
+    "CONCLUSION_COLUMNS",
     "CONTROL_MARKER",
     "COST_SIG_LABEL",
     "COST_SIG_MARK",
     "DEFAULT_CONFIG",
     "DOT_ROW_HEIGHT_IN",
     "EMPTY_POINT",
+    "EQUIVALENT_LABEL",
+    "EQUIVALENT_MARK",
     "EXTRA_MARKERS",
     "FEW_KERNELS_NOTE",
     "GROUPED_BY_DELIVERY",
@@ -291,6 +295,7 @@ __all__ = [
     "SCORE_SIG_LABEL",
     "SCORE_SIG_MARK",
     "SERVED_SPEEDUP_LABEL",
+    "SETUP_DOTS_ROW_HEIGHT_IN",
     "SHORT_NAMES",
     "SHORT_ROW_IN",
     "SHORT_ROW_TOKEN_SUBS",
@@ -373,7 +378,7 @@ __all__ = [
     "draw_verdict",
     "drawn_symbols",
     "even_row_labels",
-    "family_size",
+    "family_sizes",
     "few_kernel_marks",
     "figure_dot_row",
     "figure_setup_dots",
@@ -446,7 +451,6 @@ __all__ = [
     "significance_legend_marks",
     "skill_halves",
     "snap_axis_to_ticks",
-    "solved_flags",
     "spaced_grid",
     "speedup_mask",
     "speedup_row_label",

@@ -23,7 +23,9 @@ from hpcagent_bench.stats import palette, population, rules, style, summary
 from hpcagent_bench.stats.figures.efficacy.reduce import (
     COST_SIG_MARK,
     EMPTY_POINT,
+    EQUIVALENT_MARK,
     NO_SIGNIFICANCE,
+    SCORE_SIG_MARK,
     SPEEDUP_OVER,
     UNCHANGED_POINT,
     Series,
@@ -35,7 +37,6 @@ from hpcagent_bench.stats.figures.efficacy.reduce import (
     setup_groups,
     setup_point,
     skill_halves,
-    solved_flags,
     speedup_mask,
 )
 from hpcagent_bench.stats.figures.marks import Mark, Mode
@@ -48,21 +49,15 @@ __all__ = [
     "CATEGORY_TICK_PT",
     "CHAR_EM",
     "CONTROL_MARKER",
-    "Comparator",
     "DEFAULT_CONFIG",
     "DOT_ROW_HEIGHT_IN",
-    "DifferenceKey",
-    "DotColumn",
     "EXTRA_MARKERS",
     "FEW_KERNELS_NOTE",
-    "FigureConfig",
     "GROUPED_BY_DELIVERY",
     "GROUP_STEP",
     "LABEL_CHARS_PER_PT",
     "LINE_BAND",
     "MAX_X_TICKS",
-    "Measure",
-    "Mode",
     "MEASURES",
     "MEASURE_HEIGHT",
     "MEASURE_LABELS",
@@ -76,7 +71,6 @@ __all__ = [
     "PANEL_NAME_GID",
     "PAPER_CONFIG",
     "PER_COLUMN_TREATMENTS",
-    "Panel",
     "RELATIVE_LABELS",
     "SERVED_SPEEDUP_LABEL",
     "SHORT_NAMES",
@@ -87,13 +81,20 @@ __all__ = [
     "STAGGER_TICK_SHARE",
     "SUCCESS_HEADROOM",
     "SUCCESS_TICKS",
-    "SetupRow",
     "TICK_ALIASES",
     "TICK_LABEL_CLEARANCE_IN",
     "TITLE_ACRONYMS",
     "TITLE_SMALL_WORDS",
     "TREATMENT_NAMES",
     "VERDICT_MARKS",
+    "Comparator",
+    "DifferenceKey",
+    "DotColumn",
+    "FigureConfig",
+    "Measure",
+    "Mode",
+    "Panel",
+    "SetupRow",
     "alias_footnotes",
     "baseline_text",
     "category_tick",
@@ -237,7 +238,7 @@ class FigureConfig:
     interval_reach: float = 4.0
     #: The fewest kernels a dot-row mark's interval is drawn from; below it the key says why
     #: (:data:`FEW_KERNELS_NOTE`).
-    min_interval_kernels: int = summary.MIN_PAIRS_FOR_INTERVAL
+    min_interval_kernels: int = summary.MIN_INTERVAL_SAMPLES
     grid_width: float = 0.7
     spine_width: float = 0.8
     #: Join a setup to its own no-packet twin with a faint segment (:func:`draw_measure_row`).
@@ -317,6 +318,8 @@ PAIRED_COLUMNS: tuple[str, ...] = (
     "treated_tokens",
     "baseline_ns",
     "native_ns",
+    "treated_baseline_ns",
+    "treated_native_ns",
     "delivered",
     "control_solved",
     "treated_solved",
@@ -340,7 +343,6 @@ def paired_kernels(
     kernels = control_answers.index.intersection(treated_answers.index)
     if len(kernels) == 0:
         return pd.DataFrame(columns=PAIRED_COLUMNS)
-    has_delivered = population.DELIVERED_COLUMN in control_answers and population.DELIVERED_COLUMN in treated_answers
     frame = pd.DataFrame(
         {
             "control_speedup": control_answers.loc[kernels, "speedup"].astype(float),
@@ -353,14 +355,18 @@ def paired_kernels(
             "native_ns": control_answers.loc[kernels, "native_ns"].astype(float)
             if "native_ns" in control_answers
             else math.nan,
+            "treated_baseline_ns": treated_answers.loc[kernels, "baseline_ns"].astype(float)
+            if "baseline_ns" in treated_answers
+            else math.nan,
+            "treated_native_ns": treated_answers.loc[kernels, "native_ns"].astype(float)
+            if "native_ns" in treated_answers
+            else math.nan,
             "delivered": (
                 control_answers.loc[kernels, population.DELIVERED_COLUMN].astype(bool)
                 & treated_answers.loc[kernels, population.DELIVERED_COLUMN].astype(bool)
-            )
-            if has_delivered
-            else True,
-            "control_solved": solved_flags(control_answers, kernels),
-            "treated_solved": solved_flags(treated_answers, kernels),
+            ),
+            "control_solved": control_answers.loc[kernels, population.SOLVED_COLUMN].astype(bool),
+            "treated_solved": treated_answers.loc[kernels, population.SOLVED_COLUMN].astype(bool),
         },
         index=kernels,
     )
@@ -390,7 +396,7 @@ def reduce_pair(
     timed = speedup_mask(paired, over)
     if not priced.any() or not timed.any():
         return None
-    score = summary.geomean_ci(score_ratio[timed])
+    score = summary.geomean_interval(score_ratio[timed])
     # A cost change is a ratio of arithmetic means (SC15: costs summarize with the arithmetic mean).
     cost = summary.mean_ratio_ci(
         paired.treated_tokens.to_numpy(dtype=float)[priced], paired.control_tokens.to_numpy(dtype=float)[priced]
@@ -406,6 +412,8 @@ def reduce_pair(
         delivered=int(paired.delivered.sum()),
         baseline_ns=float(paired.baseline_ns.median()),
         native_ns=float(paired.native_ns.median()),
+        treated_baseline_ns=float(paired.treated_baseline_ns.median()),
+        treated_native_ns=float(paired.treated_native_ns.median()),
         control_tokens=float(paired.control_tokens[priced].median()),
         treated_tokens=float(paired.treated_tokens[priced].median()),
         token_kernels=int(priced.sum()),
@@ -1024,11 +1032,18 @@ def verdicts_of(significance: dict[tuple[str, str], Significance], row: SetupRow
     return significance.get((row.model, language), NO_SIGNIFICANCE)
 
 
-def row_verdict(row: SetupRow, measure: Measure, significance: dict[tuple[str, str], Significance]) -> bool:
-    """Whether ``row`` is starred on ``measure``'s row. Each row carries only ITS OWN verdict: a star
-    on the cost row would test the speedup."""
-    score_sig, cost_sig = verdicts_of(significance, row)
-    return {Measure.COST: cost_sig, Measure.SUCCESS: False}.get(measure, score_sig)
+def row_verdict(row: SetupRow, measure: Measure, significance: dict[tuple[str, str], Significance]) -> str:
+    """The superscript ``row`` wears on ``measure``'s row, empty for none: the measure's own star when it is
+    significant, else :data:`EQUIVALENT_MARK` when it was found equivalent. Each row carries only ITS OWN
+    verdict: a star on the cost row would test the speedup."""
+    if measure is Measure.SUCCESS:
+        return ""
+    flags = verdicts_of(significance, row)
+    index = 1 if measure is Measure.COST else 0
+    if flags[index]:
+        return VERDICT_MARKS.get(measure, SCORE_SIG_MARK)
+    equivalent = flags[len(NO_SIGNIFICANCE) :]
+    return EQUIVALENT_MARK if equivalent and equivalent[index] else ""
 
 
 #: Each measure's superscript (:func:`draw_verdict`); anything else is the speedup's.
@@ -1040,7 +1055,7 @@ VERDICT_MARKS: dict[Measure, str] = {Measure.COST: COST_SIG_MARK}
 BASELINE_BAND_FRACTION: float = 0.45
 BASELINE_HEADROOM_FRACTION: float = 0.12
 #: The baseline band's type size as a share of the key's: it is a footnote to the marks above it.
-BASELINE_BAND_TYPE: float = 0.85
+BASELINE_BAND_TYPE: float = 0.92
 
 
 #: Relative mode's row names: each row is a change over the LLM's own baseline, not a level.
@@ -1241,9 +1256,9 @@ class Comparator:
 
 
 def comparator_point(comparator: Comparator) -> SetupPoint:
-    """The comparator's one mark: the geomean of its valid kernels' speedups with its 95% log-t
-    interval (:func:`~hpcagent_bench.stats.summary.geomean_interval`, none below
-    :data:`~hpcagent_bench.stats.summary.MIN_PAIRS_FOR_INTERVAL` kernels), and its solved share."""
+    """The comparator's one mark: the geomean of its valid kernels' speedups with its 95% BCa
+    bootstrap interval (:func:`~hpcagent_bench.stats.summary.geomean_interval`, none below
+    :data:`~hpcagent_bench.stats.summary.MIN_INTERVAL_SAMPLES` kernels), and its solved share."""
     values = np.asarray(comparator.speedups, dtype=float)
     values = values[np.isfinite(values) & (values > 0.0)]
     speed = summary.geomean_interval(values)
@@ -1478,6 +1493,8 @@ def pairs_table(
                 "delivered": series.delivered,
                 "baseline_ns": series.baseline_ns,
                 "native_ns": series.native_ns,
+                "treated_baseline_ns": series.treated_baseline_ns,
+                "treated_native_ns": series.treated_native_ns,
                 "control_tokens": series.control_tokens,
                 "treated_tokens": series.treated_tokens,
                 "speedup_over": over.text,
@@ -1495,5 +1512,5 @@ def pairs_table(
         return table
     rules.require_costs(table, "score_change", ["baseline_ns", "native_ns"])
     rules.require_costs(table, "cost_ratio", ["control_tokens", "treated_tokens"])
-    rules.require_interval(table, "score_change", "score_change_low", "score_change_high")
-    return rules.require_interval(table, "cost_ratio", "cost_ratio_low", "cost_ratio_high")
+    rules.require_interval(table, "score_change", "score_change_low", "score_change_high", count="kernels")
+    return rules.require_interval(table, "cost_ratio", "cost_ratio_low", "cost_ratio_high", count="token_kernels")

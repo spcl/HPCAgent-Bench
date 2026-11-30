@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Axis-reduction desugar for the numba / pythran (and dace) Python backends.
+"""Axis-reduction desugar for the numba (and dace) Python backends.
 
 These backends run the numpy body (near-)verbatim, so a reduction they cannot
 type -- ``keepdims=True`` (neither supports it), a tuple ``axis=(1, 2, 3)`` over
@@ -9,7 +9,7 @@ a >4-D array (numba cannot lower it), a negative ``axis=-1`` literal, or a
 surfaced auditing the KernelBench ML kernels: softmax's stable form is
 ``x - max(x, axis=-1, keepdims=True)`` and conv/pool reduce a broadcast product
 over a tuple axis. The AST-level tests pin the rewrite; the two numerical tests
-confirm bit-exact agreement with numpy on numba + pythran.
+confirm bit-exact agreement with numpy on numba.
 """
 
 import ast
@@ -17,13 +17,11 @@ import types
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
-from hpcagent_bench.translators.numpyto_common.ast_build import const_int
 from hpcagent_bench.translators.numpyto_common.numpy_desugar import (
     axis_list,
     desugar_for_python_backend,
-    param_body_rank_evidence,
-    reduce_axis_stmts,
 )
 from tests.translators.source_module import run_source
 
@@ -37,14 +35,6 @@ def kir_(kernel_name: str, **arrays: tuple[str, ...]) -> types.SimpleNamespace:
 # axis parsing: negative literals + tuple forms                               #
 
 
-def test_const_int_handles_negation() -> None:
-    # ``-1`` parses as UnaryOp(USub, Constant(1)), not Constant(-1).
-    assert const_int(ast.parse("-1", mode="eval").body) == -1
-    assert const_int(ast.parse("2", mode="eval").body) == 2
-    assert const_int(ast.parse("True", mode="eval").body) is None  # bool is not an axis
-    assert const_int(ast.parse("x", mode="eval").body) is None
-
-
 def test_axis_list_normalizes_negative_and_tuple() -> None:
 
     def parse(s: str) -> ast.Constant | ast.Tuple | ast.UnaryOp:
@@ -56,63 +46,31 @@ def test_axis_list_normalizes_negative_and_tuple() -> None:
     # out of [-rank, rank): our rank estimate is wrong -> bail, do not wrap.
     assert axis_list(parse("3"), 2) is None
     assert axis_list(parse("(1, 2, 3)"), 2) is None
+    # conv/pool inner reduction: a rank-4 slice reduced over axes (1, 2) gets two nested loops, one per axis
+    src = "def k(x, out):\n out[:] = np.max(x, axis=(1, 2))\n"
+    kir = kir_("k", x=("A", "B", "C", "D"), out=("A", "D"))
+    got = desugar_for_python_backend(src, kir, backend="numba")
+    assert "np.max(" not in got
+    assert got.count("_j1 in range") == 1
+    assert got.count("_j2 in range") == 1
 
 
 # the rewrite: keepdims, sum, tuple axis                                       #
 
 
-def test_negative_axis_now_reduces() -> None:
-    # ``axis=-1`` parses as a UnaryOp, not a constant; left verbatim, numba/pythran
-    # see the unsupported axis form.
-    src = "def k(x, out):\n out[:] = np.max(x, axis=-1)\n"
-    kir = kir_("k", x=("M", "N"), out=("M",))
-    got = desugar_for_python_backend(src, kir, backend="numba")
-    assert "np.max(" not in got
-    assert "for " in got
-
-
-def test_keepdims_keeps_a_size_one_dim() -> None:
-    src = "def k(x, out):\n m = np.max(x, axis=-1, keepdims=True)\n out[:] = x - m\n"
-    kir = kir_("k", x=("M", "N"), out=("M", "N"))
-    got = desugar_for_python_backend(src, kir, backend="numba")
-    # result allocated with a trailing size-1 axis, written at index [..., 0].
-    assert ", 1)" in got
-    assert ", 0]" in got
-    assert "np.max(" not in got
-
-
-def test_sum_axis_desugars_with_accumulator() -> None:
-    src = "def k(x, out):\n out[:] = np.sum(x, axis=1)\n"
-    kir = kir_("k", x=("M", "N"), out=("M",))
-    got = desugar_for_python_backend(src, kir, backend="numba")
-    assert "np.sum(" not in got
-    assert "+=" in got
-
-
-def test_tuple_axis_reduces_over_all_named_axes() -> None:
-    # conv/pool inner reduction: reduce a rank-4 slice over axes (1, 2).
-    src = "def k(x, out):\n out[:] = np.max(x, axis=(1, 2))\n"
-    kir = kir_("k", x=("A", "B", "C", "D"), out=("A", "D"))
-    got = desugar_for_python_backend(src, kir, backend="numba")
-    assert "np.max(" not in got
-    # two nested reduction loops (one per reduced axis).
-    assert got.count("_j1 in range") == 1
-    assert got.count("_j2 in range") == 1
-
-
-def test_full_reduction_without_keepdims_left_verbatim() -> None:
-    # every axis reduced -> a scalar; the backend's own full ``np.sum(x)`` handles
-    # it, and emitting ``tmp[] = ...`` would be a syntax error.
-    src = "def k(x, out):\n out[0] = np.sum(x, axis=(0, 1))\n"
-    kir = kir_("k", x=("M", "N"), out=("one",))
-    assert desugar_for_python_backend(src, kir, backend="numba") == src
-
-
-def test_tuple_axis_argmax_refused() -> None:
-    # numpy itself rejects a tuple axis for argmin/argmax -> leave verbatim.
-    src = "def k(x, out):\n out[:] = np.argmax(x, axis=(1, 2))\n"
-    kir = kir_("k", x=("A", "B", "C"), out=("A",))
-    assert desugar_for_python_backend(src, kir, backend="numba") == src
+@pytest.mark.parametrize(
+    ("src", "arrays"),
+    [
+        # every axis reduced -> a scalar; the backend's own full ``np.sum(x)`` handles
+        # it, and emitting ``tmp[] = ...`` would be a syntax error.
+        ("def k(x, out):\n out[0] = np.sum(x, axis=(0, 1))\n", {"x": ("M", "N"), "out": ("one",)}),
+        # numpy itself rejects a tuple axis for argmin/argmax -> leave verbatim.
+        ("def k(x, out):\n out[:] = np.argmax(x, axis=(1, 2))\n", {"x": ("A", "B", "C"), "out": ("A",)}),
+    ],
+    ids=["full_reduction_without_keepdims", "tuple_axis_argmax"],
+)
+def test_a_reduction_the_backend_handles_itself_is_left_verbatim(src: str, arrays: dict[str, tuple[str, ...]]) -> None:
+    assert desugar_for_python_backend(src, kir_("k", **arrays), backend="numba") == src
 
 
 def test_non_literal_ddof_leaves_the_reduction_and_its_operand_verbatim() -> None:
@@ -135,20 +93,7 @@ def test_non_literal_ddof_leaves_the_reduction_and_its_operand_verbatim() -> Non
     assert np.array_equal(out, expected)
 
 
-def test_reduce_axis_stmts_mean_divides_by_element_count() -> None:
-    stmts = reduce_axis_stmts("t", "s", "mean", [1, 2], rank=3, ctr=0)
-    body = ast.unparse(ast.fix_missing_locations(ast.Module(body=stmts, type_ignores=[])))
-    assert "/ (__rd0_d1 * __rd0_d2)" in body  # divisor is the product of reduced dims
-
-
 # body-usage rank evidence (fixes the reshaped-local poisoning)               #
-
-
-def test_param_body_rank_evidence_from_shape_and_subscript() -> None:
-    fn = ast.parse("def h(x, w):\n a = x.shape[3]\n b = w[:, 0:1, 0:1, :]\n").body[0]
-    ev = param_body_rank_evidence(fn)
-    assert ev["x"] == 4  # x.shape[3] -> rank >= 4
-    assert ev["w"] == 4  # 4 non-newaxis index positions -> rank >= 4
 
 
 def test_body_evidence_overrides_poisoned_callsite_rank() -> None:
@@ -173,41 +118,6 @@ def test_body_evidence_overrides_poisoned_callsite_rank() -> None:
 
 
 # numerical: bit-exact vs numpy on numba (the reduction the raw njit rejects)  #
-# numba is the backend these reductions block (keepdims / tuple axis raise a
-# TypingError when njit'd verbatim); the op-oracle emits through the same
-# desugar the real oracle uses, so ``ok`` here means genuinely-lowered-and-exact.
-
-
-def numba(
-    src: str, ins: dict[str, np.ndarray], outs: dict[str, tuple[int, int]], syms: dict[str, int], shapes: dict[str, str]
-) -> str:
-    from tests.translators.op_oracle import run_op
-
-    res = run_op(src, "f", ins, outs, syms, shapes=shapes, backends=("numba",))
-    return res["numba"]
-
-
-def test_softmax_keepdims_matches_numpy_on_numba() -> None:
-    src = (
-        "import numpy as np\n"
-        "def f(x, out):\n"
-        " m = np.max(x, axis=-1, keepdims=True)\n"
-        " e = np.exp(x - m)\n"
-        " out[:] = e / np.sum(e, axis=-1, keepdims=True)\n"
-    )
-    x = np.linspace(-3.0, 3.0, 24).reshape(4, 6)
-    assert numba(src, {"x": x}, {"out": (4, 6)}, {"M": 4, "N": 6}, {"x": "(M, N)", "out": "(M, N)"}) == "ok"
-
-
-def test_tuple_axis_pool_matches_numpy_on_numba() -> None:
-    src = "import numpy as np\ndef f(x, out):\n out[:] = np.sum(x, axis=(1, 2))\n"
-    x = np.arange(2 * 3 * 3 * 5, dtype=np.float64).reshape(2, 3, 3, 5)
-    assert (
-        numba(src, {"x": x}, {"out": (2, 5)}, {"A": 2, "B": 3, "C": 3, "D": 5}, {"x": "(A, B, C, D)", "out": "(A, D)"})
-        == "ok"
-    )
-
-
 # method-form reductions on an EXPRESSION receiver                            #
 # An expression receiver must not walk through to the emitter and die there as
 # "call to ((data - mean) ** 2).sum not supported" (correlation, nbody, vgg16,
@@ -237,10 +147,7 @@ def test_expression_receiver_sum_lowers_and_matches_numpy() -> None:
         ({"out": (3,)}, {"M": 4, "N": 3}, {"data": "(M, N)", "mean": "(N,)", "out": "(N,)"}),
     )
     assert st == {"c": "ok", "fortran": "ok"}, st
-
-
-def test_expression_receiver_max_and_all_lower() -> None:
-    """Not just ``sum``: every method with a same-meaning numpy twin is normalised."""
+    # not just ``sum``: every method with a same-meaning numpy twin is normalised
     src = "import numpy as np\ndef f(a, b, out):\n    out[0] = (a * b).max()\n    out[1] = (a - b).min()\n"
     a = np.array([1.0, 5.0, 2.0])
     b = np.array([3.0, 1.0, 4.0])

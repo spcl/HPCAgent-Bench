@@ -12,6 +12,7 @@ neither format regresses.
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -37,7 +38,7 @@ OLD_HEADER = "ts,cpu_pct,load1,mem_used_mib,mem_total_mib,gpu_pct,vram_used_mib,
 # through PATH too. The real smi tools are deliberately excluded so a test controls
 # exactly which GPU tool (if any) the script finds, regardless of what happens to be
 # installed on the machine running the suite.
-BASE_TOOLS = ("hostname", "mkdir", "awk", "grep", "wc", "tr", "sleep", "date", "cat", "bash")
+BASE_TOOLS = ("hostname", "mkdir", "awk", "grep", "wc", "tr", "sleep", "date", "cat", "bash", "timeout")
 
 
 def restricted_bin(tmp_path: Path) -> Path:
@@ -57,9 +58,10 @@ def fake_smi(tmp_path: Path, name: str, body: str) -> Path:
     return bash_stub(tmp_path / f"fake_{name}", name, body).parent
 
 
-def run_monitor(tmp_path: Path, path_dirs: list[Path], interval: str = "0.2", role: str = "judge") -> str:
-    """Runs node_monitor.sh for a bit over one sample interval, stops it, and returns
-    the one CSV file it wrote."""
+def run_monitor(
+    tmp_path: Path, path_dirs: list[Path], interval: str = "0.2", role: str = "judge", rows: int = 1
+) -> str:
+    """Runs node_monitor.sh until it wrote ``rows`` samples, stops it, and returns the one CSV file it wrote."""
     out_dir = tmp_path / "monitor"
     env = dict(os.environ)
     env["PATH"] = ":".join(str(d) for d in path_dirs)
@@ -68,10 +70,10 @@ def run_monitor(tmp_path: Path, path_dirs: list[Path], interval: str = "0.2", ro
     env["INTERVAL"] = interval
     proc = subprocess.Popen([BASH, str(SCRIPT)], env=env)
     try:
-        # Wait for the first sample row, not a fixed time: a loaded node can take seconds to start.
+        # Wait for the sample rows, not a fixed time: a loaded node can take seconds to start.
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline and not any(
-            len(f.read_text().splitlines()) >= 2 for f in out_dir.glob("*.csv")
+            len(f.read_text().splitlines()) > rows for f in out_dir.glob("*.csv")
         ):
             time.sleep(float(interval))
         proc.send_signal(signal.SIGTERM)
@@ -108,35 +110,58 @@ def test_no_gpu_tool_keeps_the_old_8_column_header(tmp_path: Path) -> None:
     assert row[5:8] == ["", "", ""]  # gpu_pct, vram_used_mib, vram_total_mib all blank
 
 
-def test_rocm_smi_appends_one_column_per_card_after_the_fixed_8(tmp_path: Path) -> None:
-    rocm_bin = fake_smi(tmp_path, "rocm-smi", f"echo '{ROCM_JSON}'")
-    text = run_monitor(tmp_path, [rocm_bin, restricted_bin(tmp_path)])
+@pytest.mark.parametrize(
+    ("tool", "payload", "per_card", "gpu_pct", "vram"),
+    [
+        pytest.param("rocm-smi", ROCM_JSON, ["10", "90"], "50.0", None, id="rocm-smi"),
+        pytest.param("amd-smi", AMDSMI_JSON, ["15", "55", "35"], None, ["", ""], id="amd-smi"),
+    ],
+)
+def test_rocm_smi_appends_one_column_per_card_after_the_fixed_8(
+    tmp_path: Path, tool: str, payload: str, per_card: list[str], gpu_pct: str | None, vram: list[str] | None
+) -> None:
+    smi_bin = fake_smi(tmp_path, tool, f"echo '{payload}'")
+    text = run_monitor(tmp_path, [smi_bin, restricted_bin(tmp_path)])
     lines = text.strip().splitlines()
     header = lines[0].split(",")
-    assert header == [*OLD_HEADER.split(","), "gpu0_pct", "gpu1_pct"]
+    assert header == [*OLD_HEADER.split(","), *(f"gpu{index}_pct" for index in range(len(per_card)))]
     row = lines[1].split(",")
     assert len(row) == len(header)
-    assert row[5] == "50.0"  # gpu_pct: cross-GPU average of 10 and 90
-    assert row[8:10] == ["10", "90"]  # gpu0_pct, gpu1_pct: per-card, positional order preserved
+    assert row[8 : 8 + len(per_card)] == per_card  # per-card, positional order preserved
+    if gpu_pct is not None:
+        assert row[5] == gpu_pct  # gpu_pct: cross-GPU average of 10 and 90
+    if vram is not None:
+        assert row[6:8] == vram  # amd-smi metric -u carries no vram fields, same as before
 
 
-def test_amd_smi_fallback_also_appends_per_gpu_columns(tmp_path: Path) -> None:
-    amdsmi_bin = fake_smi(tmp_path, "amd-smi", f"echo '{AMDSMI_JSON}'")
-    text = run_monitor(tmp_path, [amdsmi_bin, restricted_bin(tmp_path)])
-    lines = text.strip().splitlines()
-    header = lines[0].split(",")
-    assert header == [*OLD_HEADER.split(","), "gpu0_pct", "gpu1_pct", "gpu2_pct"]
-    row = lines[1].split(",")
-    assert row[8:11] == ["15", "55", "35"]
-    assert row[6:8] == ["", ""]  # amd-smi metric -u carries no vram fields, same as before
+def test_a_wedged_smi_tool_costs_blank_samples_and_never_stalls_the_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first call answers (the probe), every later one hangs like a wedged driver."""
+    marker = tmp_path / "wedged"
+    body = f"[ -e {marker} ] && sleep 30\n: > {marker}\necho '{ROCM_JSON}'"
+    rocm_bin = fake_smi(tmp_path, "rocm-smi", body)
+    monkeypatch.setenv("SMI_TIMEOUT", "1")
+    lines = run_monitor(tmp_path, [rocm_bin, restricted_bin(tmp_path)], rows=3).strip().splitlines()
+    assert lines[0] == f"{OLD_HEADER},gpu0_pct,gpu1_pct"
+    assert len(lines) >= 4, lines
+    assert all(row.split(",")[5:] == [""] * 5 for row in lines[1:]), lines
 
 
-def test_header_is_fixed_for_the_life_of_the_csv_file(tmp_path: Path) -> None:
-    """A relaunch that appends to an existing CSV must not rewrite its header, even if
-    the GPU tool available at relaunch time differs (e.g. rocm-smi now installed)."""
+@pytest.mark.parametrize(
+    ("header", "per_gpu"),
+    [(OLD_HEADER, []), (f"{OLD_HEADER},gpu0_pct,gpu1_pct,gpu2_pct", ["10", "90", ""])],
+    ids=["no-gpu-columns", "three-gpu-columns"],
+)
+def test_a_relaunch_keeps_the_header_and_writes_rows_of_its_width(
+    tmp_path: Path, header: str, per_gpu: list[str]
+) -> None:
+    """A relaunch appends to the CSV it finds; a GPU tool that now reports another GPU count (here two) must
+    neither rewrite that header nor write rows that shift against it."""
     out_dir = tmp_path / "monitor"
     out_dir.mkdir()
-    (out_dir / "judge-nid001.csv").write_text(OLD_HEADER + "\n2026-01-01T00:00:00Z,1.0,0.1,1,2,,,\n")
+    csv = out_dir / f"judge-{socket.gethostname()}.csv"
+    csv.write_text(header + "\n")
     rocm_bin = fake_smi(tmp_path, "rocm-smi", f"echo '{ROCM_JSON}'")
     env = dict(os.environ)
     env["PATH"] = f"{rocm_bin}:{restricted_bin(tmp_path)}"
@@ -145,15 +170,20 @@ def test_header_is_fixed_for_the_life_of_the_csv_file(tmp_path: Path) -> None:
     env["INTERVAL"] = "0.2"
     proc = subprocess.Popen([BASH, str(SCRIPT)], env=env)
     try:
-        time.sleep(0.9)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and len(csv.read_text().splitlines()) < 2:
+            time.sleep(0.2)
         proc.send_signal(signal.SIGTERM)
         proc.wait(timeout=10)
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=10)
-    lines = (out_dir / "judge-nid001.csv").read_text().strip().splitlines()
-    assert lines[0] == OLD_HEADER  # unchanged: new columns from a mid-run tool swap would misalign old rows
+    lines = csv.read_text().splitlines()
+    assert lines[0] == header  # unchanged: new columns from a mid-run tool swap would misalign old rows
+    row = lines[1].split(",")
+    assert len(row) == len(header.split(","))
+    assert row[8:] == per_gpu
 
 
 def monitor_report() -> types.ModuleType:
@@ -164,9 +194,10 @@ def write_csv(path: Path, header: str, rows: list[str]) -> None:
     path.write_text(header + "\n" + "\n".join(rows) + "\n")
 
 
-def test_old_8_column_files_still_report_gpu_mean_and_no_balance_section(
+def test_extended_format_reports_per_gpu_mean_and_imbalance_spread(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # An old 8-column file still reports the gpu mean and no balance section.
     write_csv(
         tmp_path / "agent-nid001.csv",
         OLD_HEADER,
@@ -182,11 +213,6 @@ def test_old_8_column_files_still_report_gpu_mean_and_no_balance_section(
     assert node.gpu_imbalance is None
     mod.print_gpu_balance([node])
     assert capsys.readouterr().out == ""  # nothing printed: old format carries no per-GPU columns
-
-
-def test_extended_format_reports_per_gpu_mean_and_imbalance_spread(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
     header = OLD_HEADER + ",gpu0_pct,gpu1_pct,gpu2_pct,gpu3_pct"
     write_csv(
         tmp_path / "judge-nid002.csv",
@@ -196,7 +222,6 @@ def test_extended_format_reports_per_gpu_mean_and_imbalance_spread(
             "2026-01-01T00:00:05Z,25.0,1.1,10500,20000,60.0,1000,10000,20.0,100.0,60.0,60.0",
         ],
     )
-    mod = monitor_report()
     node = mod.compute_node_stats(tmp_path / "judge-nid002.csv")
     assert node.per_gpu_mean == {
         "gpu0_pct": pytest.approx(15.0),

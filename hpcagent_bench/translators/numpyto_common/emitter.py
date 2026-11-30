@@ -24,8 +24,8 @@ from collections.abc import Mapping, Sequence
 from functools import cached_property
 from typing import NamedTuple
 
-from hpcagent_bench.translators.numpyto_common.ast_build import line_of
-from hpcagent_bench.translators.numpyto_common import dtypes, narrow_int
+from hpcagent_bench.translators.numpyto_common import dtypes, narrow_int, parallelism
+from hpcagent_bench.translators.numpyto_common.ast_build import line_of, name_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR, numpy_origin
 from hpcagent_bench.translators.numpyto_common.statement_desugar import Spelled, SplitTupleUnpack
 
@@ -137,6 +137,8 @@ class TupleTargetSplitter(SplitTupleUnpack):
     __slots__ = ()
 
     def values(self, targets: Sequence[ast.expr], value: ast.expr) -> Spelled | None:
+        """One element expression per target, from a tuple literal or a tuple-valued expression; None if one has
+        none."""
         if isinstance(value, ast.Tuple):
             return super().values(targets, value)
         parts: list[ast.expr] = []
@@ -192,25 +194,32 @@ class BaseEmitter:
         return (self.numpy_note(node, indent) + text) if text else text
 
     def emit_block(self, stmts: Sequence[ast.stmt], indent: str) -> str:
+        """Emit a statement list, one statement per line."""
         out = [self.emit_stmt_with_note(s, indent) for s in stmts]
         return "\n".join(line for line in out if line)
 
     def emit_for(self, node: ast.For, indent: str) -> str:
+        """Emit a for loop; the target emitter overrides it."""
         raise NotImplementedError("a target emitter renders a for loop")
 
     def emit_while(self, node: ast.While, indent: str) -> str:
+        """Emit a while loop; the target emitter overrides it."""
         raise NotImplementedError("a target emitter renders a while loop")
 
     def emit_if(self, node: ast.If, indent: str) -> str:
+        """Emit an if; the target emitter overrides it."""
         raise NotImplementedError("a target emitter renders an if")
 
     def emit_assign(self, node: ast.Assign, indent: str) -> str:
+        """Emit an assignment; the target emitter overrides it."""
         raise NotImplementedError("a target emitter renders an assignment")
 
     def emit_augassign(self, node: ast.AugAssign, indent: str) -> str:
+        """Emit an augmented assignment; the target emitter overrides it."""
         raise NotImplementedError("a target emitter renders an augmented assignment")
 
     def emit_stmt(self, node: ast.stmt, indent: str) -> str:
+        """Emit one statement through the emit method of its form."""
         if isinstance(node, ast.For):
             return self.emit_for(node, indent)
         if isinstance(node, ast.While):
@@ -255,14 +264,22 @@ class BaseEmitter:
         return ""
 
     def emit_expr_inner(self, node: ast.expr) -> str:
+        """Emit one expression; the target emitter overrides it."""
         raise NotImplementedError
 
     def name_dtype(self, name: str) -> str | None:
+        """The dtype of ``name``; the target emitter overrides it."""
         raise NotImplementedError
 
     def wrap_narrow(self, text: str, wrap: str) -> str:
         """``text`` (computed in the wide int64) narrowed back to the ``wrap`` element dtype."""
         raise NotImplementedError
+
+    def omp_private_clause(self, node: ast.For, arrays: set[str], reduction_acc: str | None = None) -> str:
+        """`` private(t, u)`` naming the body scalars of a parallel loop as declared (see
+        :func:`parallelism.omp_private_scalars`), or ``""`` when the body binds none."""
+        names = parallelism.omp_private_scalars(node, arrays, reduction_acc)
+        return f" private({', '.join(self.emit_expr(name_(n)) for n in names)})" if names else ""
 
     def emit_expr(self, node: ast.expr) -> str:
         """Emit an expression, re-rounding a float BinOp result to the fp8 grid (per-op in numpy)
@@ -284,11 +301,14 @@ class BaseEmitter:
         return self.name_dtype(name)
 
     def fp8_fns(self, dtype: str) -> Fp8Fns | None:
+        """The fp8 helper functions of ``dtype``, or None if it is not an fp8 dtype."""
         return fp8_functions(dtype, self.fp8_names)
 
     def fp8_round(self, node: ast.BinOp, text: str) -> str:
-        """Wrap a float BinOp result in the fp8 round-to-grid helper (per-op rounding is load-bearing, not decorative)."""
-        if isinstance(node.op, FP8_NON_ARITH_OPS):
+        """Wrap a float BinOp result in the fp8 round-to-grid helper (per-op rounding is load-bearing, not decorative)
+        -- numpy semantics only: an :attr:`KernelIR.opmath` kernel keeps the result in the compute dtype and rounds
+        where it is stored, so neither a reduction's running sum nor a GEMM's products are rounded to the grid."""
+        if isinstance(node.op, FP8_NON_ARITH_OPS) or self.kir.opmath:
             return text
         fns = self.kernel_fp8_fns
         if fns is None or not self.touches_fp8(node):
@@ -308,7 +328,7 @@ class BaseEmitter:
 
     def touches_fp8(self, node: ast.expr) -> bool:
         """True when the subtree reads an fp8 array/scalar/local, so the enclosing op yields an fp8 float to re-round."""
-        for sub in ast.walk(node):
+        for sub in walk_nodes(node):
             if isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name):
                 name = sub.value.id
             elif isinstance(sub, ast.Name):

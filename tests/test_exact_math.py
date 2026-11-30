@@ -48,6 +48,13 @@ def test_a_function_is_within_a_few_ulp_of_numpy(name: str, reference: np.ufunc)
     assert float(np.max(gap)) <= ULP_BAND
 
 
+def test_tanh_is_within_a_few_ulp_of_numpy_near_zero_and_never_overflows() -> None:
+    values = np.concatenate([10.0 ** np.linspace(-300.0, 0.0, 4001), [400.0, 1e308]])
+    got, expected = exact_math.tanh(values), np.tanh(values)
+    assert float(np.max(np.abs(got - expected) / np.spacing(expected))) <= ULP_BAND
+    assert np.array_equal(exact_math.tanh(-values), -got)
+
+
 def test_interp_is_numpys() -> None:
     rng = np.random.default_rng(3)
     points = np.sort(rng.uniform(-5.0, 5.0, 64))
@@ -64,15 +71,3 @@ def test_divide_by_real_divides_each_part() -> None:
     got = exact_math.divide_by_real(z, d)
     assert np.array_equal(got.real, z.real / d)
     assert np.array_equal(got.imag, z.imag / d)
-
-
-if __name__ == "__main__":
-    test_frexp_is_numpys_bit_for_bit()
-    for each in ["frexp", "log", "exp", "sin", "cos", "tanh", "expm1"]:
-        test_a_scalar_stays_a_scalar(each)
-    test_a_function_is_within_a_few_ulp_of_numpy("log", np.log)
-    test_a_function_is_within_a_few_ulp_of_numpy("exp", np.exp)
-    test_a_function_is_within_a_few_ulp_of_numpy("sin", np.sin)
-    test_a_function_is_within_a_few_ulp_of_numpy("cos", np.cos)
-    test_interp_is_numpys()
-    test_divide_by_real_divides_each_part()

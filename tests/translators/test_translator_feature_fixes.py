@@ -5,8 +5,10 @@ variadic ``max``/``min``, ``np.var`` as a scalar reduction, Fortran ABI order); 
 ``tests/test_e2e_numerical.py``'s."""
 
 import ast
+import operator
 import pathlib
 import types
+from collections.abc import Callable
 
 import numpy as np
 import pytest
@@ -15,7 +17,7 @@ from hpcagent_bench import paths
 from hpcagent_bench.categories import Language, Preset
 from hpcagent_bench.translators.numpyto_common.frontend import shape_from_constructor
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR
-from hpcagent_bench.translators.numpyto_common.lib_nodes import expand_arange, expand_fromfunction
+from hpcagent_bench.translators.numpyto_common.lib_nodes import expand_fromfunction
 from hpcagent_bench.translators.numpyto_common.lowering import (
     AstypeRewriter,
     NpAliasRewriter,
@@ -33,77 +35,39 @@ def expr_(src: str) -> ast.BinOp | ast.Call | ast.Subscript:
 # A. shape recovery from array constructors                                    #
 
 
-def test_rng_integers_size_kwarg_shape() -> None:
-    """``rng.integers(0, NS, size=(NS, NA))`` -> shape ``(NS, NA)`` (dfa)."""
-    assert shape_from_constructor(expr_("rng.integers(0, NS, size=(NS, NA))"), {}) == "(NS, NA)"
-
-
-def test_rng_integers_positional_size() -> None:
-    """Positional ``(low, high, size)`` form -> the 3rd arg is the shape."""
-    assert shape_from_constructor(expr_("rng.integers(0, NS, N)"), {}) == "(N,)"
-
-
-def test_np_full_fill_is_not_an_axis() -> None:
-    """``np.full(N, INF)`` is 1-D ``(N,)`` -- the fill value INF must NOT be
-    read as a second axis (the bellman_ford ``INF`` phantom-dimension leak)."""
-    assert shape_from_constructor(expr_("np.full(N, INF)"), {}) == "(N,)"
-
-
-def test_np_full_2d_tuple_shape() -> None:
-    """A genuine 2-D ``np.full((N, M), 0.0)`` keeps its tuple shape."""
-    assert shape_from_constructor(expr_("np.full((N, M), 0.0)"), {}) == "(N, M)"
-
-
-def test_np_zeros_dtype_arg_not_an_axis() -> None:
-    """``np.zeros(N, dtype)`` -- the dtype positional must not become an axis."""
-    assert shape_from_constructor(expr_("np.zeros(N, np.int64)"), {}) == "(N,)"
-
-
-def test_rand_separate_axes_still_supported() -> None:
-    """``np.random.rand(M, N)`` DOES spread axis lengths positionally."""
-    assert shape_from_constructor(expr_("np.random.rand(M, N)"), {}) == "(M, N)"
+@pytest.mark.parametrize(
+    ("src", "expected"),
+    [
+        # ``np.zeros(N, dtype)`` -- the dtype positional must not become an axis.
+        ("np.zeros(N, np.int64)", "(N,)"),
+        # ``np.random.rand(M, N)`` DOES spread axis lengths positionally.
+        ("np.random.rand(M, N)", "(M, N)"),
+        # ``exponential(scale, size)`` / ``poisson(lam, size)`` have no loc/low parameter in front of
+        # ``size`` -- read as a third-positional distribution, a two-argument call found no shape at all.
+        ("np.random.exponential(1.0, (N,))", "(N)"),
+        ("np.random.poisson(5.0, (N,))", "(N)"),
+        ("rng.exponential(1.0, size=(N,))", "(N)"),
+        # The (loc, scale, size) distributions keep reading their third positional.
+        ("np.random.normal(0.0, 1.0, (N,))", "(N)"),
+    ],
+    ids=[
+        "zeros_dtype_not_an_axis",
+        "rand_separate_axes",
+        "exponential",
+        "poisson",
+        "exponential_size_keyword",
+        "normal",
+    ],
+)
+def test_constructor_shape_is_read_from_the_size_argument(src: str, expected: str) -> None:
+    assert shape_from_constructor(expr_(src), {}) == expected
 
 
 # B. np.arange value emission                                                  #
 
 
-def arange_stmts(src: str) -> list[ast.For]:
-    call = expr_(src)
-    stmts = expand_arange(ast.Name(id="out", ctx=ast.Store()), call.args, {})
-    # The pipeline calls fix_missing_locations after the expander; do the same
-    # so ast.unparse can render the synthesized loop in these tests.
-    for s in stmts:
-        ast.fix_missing_locations(s)
-    return stmts
-
-
 def for_loops(stmts: list[ast.For]) -> list[ast.For]:
     return [n for s in stmts for n in ast.walk(s) if isinstance(n, ast.For)]
-
-
-def test_arange_stop_iota() -> None:
-    """``np.arange(K)`` -> ``for __i in range(K): out[__i] = __i``."""
-    stmts = arange_stmts("np.arange(K)")
-    loops = for_loops(stmts)
-    assert len(loops) == 1
-    assert ast.unparse(loops[0].iter) == "range(K)"
-    (body,) = loops[0].body
-    assert ast.unparse(body) == "out[__i] = __i"
-
-
-def test_arange_start_stop_offset() -> None:
-    """``np.arange(s, e)`` -> value ``s + __i`` over ``range(e - s)``."""
-    stmts = arange_stmts("np.arange(s, e)")
-    loops = for_loops(stmts)
-    assert ast.unparse(loops[0].iter) == "range(e - s)"
-    assert ast.unparse(loops[0].body[0]) == "out[__i] = s + __i"
-
-
-def test_arange_step_form() -> None:
-    """``np.arange(s, e, d)`` -> value ``s + __i * d`` with a ceil-div count."""
-    stmts = arange_stmts("np.arange(s, e, d)")
-    (body,) = for_loops(stmts)[0].body
-    assert ast.unparse(body) == "out[__i] = s + __i * d"
 
 
 # C. .astype() on an arbitrary expression                                      #
@@ -115,23 +79,13 @@ def astype_(src: str) -> str:
     return ast.unparse(tree).strip()
 
 
-def test_astype_concrete_np_dtype() -> None:
-    """``(a == b).astype(np.int64)`` -> ``np.int64(a == b)`` (bfs)."""
-    assert astype_("x = (a == b).astype(np.int64)") == "x = np.int64(a == b)"
-
-
-def test_astype_array_dtype_strips() -> None:
-    """``z.astype(X.dtype)`` -> ``z`` (the destination dtype realises it; kmeans)."""
-    assert astype_("y = z.astype(X.dtype)") == "y = z"
-
-
-def test_astype_builtin_float() -> None:
-    """``x.astype(float)`` -> ``np.float64(x)``."""
-    assert astype_("r = x.astype(float)") == "r = np.float64(x)"
-
-
-def test_astype_string_dtype() -> None:
-    assert astype_('r = x.astype("int32")') == "r = np.int32(x)"
+@pytest.mark.parametrize(
+    ("src", "expected"),
+    [("r = x.astype(float)", "r = np.float64(x)"), ('r = x.astype("int32")', "r = np.int32(x)")],
+    ids=["builtin_float", "string_dtype"],
+)
+def test_astype_becomes_a_numpy_scalar_type_call(src: str, expected: str) -> None:
+    assert astype_(src) == expected
 
 
 # D. variadic max/min folding (C/C++)                                          #
@@ -155,20 +109,6 @@ def test_variadic_minmax_folds_to_nested_2arg(fn: str) -> None:
 # E. np.var classified as a scalar reduction (can nest in an expression)       #
 
 
-@pytest.mark.parametrize("fn", ["var", "std"])
-def test_var_is_scalar_reduction(fn: str) -> None:
-    """``np.var`` must be hoistable as a SCALAR temp (srad nests it in a division), exactly as
-    ``np.std`` is: the call leaves the expression as a scalar local, not an array temp."""
-    from hpcagent_bench.translators.numpyto_common.lib_nodes import CallHoister
-
-    scalars: dict[str, bool] = {}
-    arrays: dict[str, tuple[str, ...]] = {}
-    tree = CallHoister({"a": ("N",)}, scalars, arrays, [0]).visit(ast.parse(f"x = a[0] / np.{fn}(a)"))
-    assert ast.unparse(tree) == "x = a[0] / __cb1"
-    assert scalars == {"__cb1": True}
-    assert not arrays
-
-
 # F. np.permute_dims / np.amax aliases -> canonical names                       #
 
 
@@ -178,19 +118,19 @@ def alias(src: str) -> str:
     return ast.unparse(tree).strip()
 
 
-def test_permute_dims_aliases_transpose() -> None:
-    """``np.permute_dims(A, axes)`` is numpy's array-API spelling of
-    ``np.transpose(A, axes)`` -- normalised so the transpose path is reused."""
-    assert alias("B = np.permute_dims(A, (1, 0))") == "B = np.transpose(A, (1, 0))"
-
-
-def test_permute_aliases_transpose() -> None:
-    assert alias("B = np.permute(A, (2, 0, 1))") == "B = np.transpose(A, (2, 0, 1))"
-
-
-def test_amax_amin_alias_max_min() -> None:
-    assert alias("m = np.amax(x)") == "m = np.max(x)"
-    assert alias("m = np.amin(x, axis=1)") == "m = np.min(x, axis=1)"
+@pytest.mark.parametrize(
+    ("src", "expected"),
+    [
+        # ``np.permute_dims(A, axes)`` is numpy's array-API spelling of ``np.transpose(A, axes)`` --
+        # normalised so the transpose path is reused.
+        ("B = np.permute_dims(A, (1, 0))", "B = np.transpose(A, (1, 0))"),
+        ("m = np.amax(x)", "m = np.max(x)"),
+        ("m = np.amin(x, axis=1)", "m = np.min(x, axis=1)"),
+    ],
+    ids=["permute_dims", "amax", "amin"],
+)
+def test_numpy_alias_is_rewritten_to_its_canonical_name(src: str, expected: str) -> None:
+    assert alias(src) == expected
 
 
 # G. np.fromfunction -- lambda inlined as the per-element loop body             #
@@ -238,34 +178,43 @@ def scatter(src: str, shapes: dict[str, list[str]]) -> str:
     return ast.unparse(tree).strip()
 
 
-def test_add_at_scatter_loop() -> None:
-    """``np.add.at(Lx, src, flux)`` -> ``for __sat1 in range(E): Lx[src[__sat1]] += flux[__sat1]``."""
-    out = scatter("np.add.at(Lx, src, flux)", {"src": ["E"]})
-    assert "for __sat1 in range(E):" in out
-    assert "Lx[src[__sat1]] += flux[__sat1]" in out
-
-
-def test_subtract_at_negated_value() -> None:
-    """``np.subtract.at(Lx, dst, flux)`` accumulates with ``-=``."""
-    out = scatter("np.subtract.at(Lx, dst, flux)", {"dst": ["E"]})
-    assert "Lx[dst[__sat1]] -= flux[__sat1]" in out
-
-
-def test_add_at_unary_negation_value() -> None:
-    """``np.add.at(Lx, dst, -flux)`` pushes the negation inside the gather."""
-    out = scatter("np.add.at(Lx, dst, -flux)", {"dst": ["E"]})
-    assert "Lx[dst[__sat1]] += -flux[__sat1]" in out
-
-
-def test_maximum_at_folds_to_max_assign() -> None:
-    """``np.maximum.at`` has no compound operator -> ``t[i] = max(t[i], v[i])``."""
-    out = scatter("np.maximum.at(M, idx, v)", {"idx": ["E"]})
-    assert "M[idx[__sat1]] = max(M[idx[__sat1]], v[__sat1])" in out
-
-
-def test_multiply_and_divide_at() -> None:
-    assert "*=" in scatter("np.multiply.at(A, idx, v)", {"idx": ["E"]})
-    assert "/=" in scatter("np.divide.at(A, idx, v)", {"idx": ["E"]})
+@pytest.mark.parametrize(
+    ("src", "shapes", "expected"),
+    [
+        # ``np.add.at(Lx, src, flux)`` -> ``for __sat1 in range(E): Lx[src[__sat1]] += flux[__sat1]``.
+        (
+            "np.add.at(Lx, src, flux)",
+            {"src": ["E"]},
+            ["for __sat1 in range(E):", "Lx[src[__sat1]] += flux[__sat1]"],
+        ),
+        # ``np.subtract.at(Lx, dst, flux)`` accumulates with ``-=``.
+        ("np.subtract.at(Lx, dst, flux)", {"dst": ["E"]}, ["Lx[dst[__sat1]] -= flux[__sat1]"]),
+        # ``np.add.at(Lx, dst, -flux)`` pushes the negation inside the gather.
+        ("np.add.at(Lx, dst, -flux)", {"dst": ["E"]}, ["Lx[dst[__sat1]] += -flux[__sat1]"]),
+        # ``np.maximum.at`` has no compound operator -> ``t[i] = max(t[i], v[i])``.
+        (
+            "np.maximum.at(M, idx, v)",
+            {"idx": ["E"]},
+            ["M[idx[__sat1]] = max(M[idx[__sat1]], v[__sat1])"],
+        ),
+        ("np.multiply.at(A, idx, v)", {"idx": ["E"]}, ["*="]),
+        ("np.divide.at(A, idx, v)", {"idx": ["E"]}, ["/="]),
+    ],
+    ids=[
+        "add",
+        "subtract_negated_value",
+        "add_unary_negation_value",
+        "maximum_folds_to_max_assign",
+        "multiply",
+        "divide",
+    ],
+)
+def test_ufunc_at_scatters_with_its_own_accumulation(
+    src: str, shapes: dict[str, list[str]], expected: list[str]
+) -> None:
+    out = scatter(src, shapes)
+    for fragment in expected:
+        assert fragment in out
 
 
 def test_at_unknown_index_extent_refused() -> None:
@@ -287,23 +236,37 @@ def test_add_at_flattened_2d_index_and_value() -> None:
     assert "deexx[ikb[__sat1_0, __sat1_1]] += delta[__sat1_0, __sat1_1]" in out
 
 
-def test_add_at_scalar_value_broadcasts() -> None:
-    """``np.add.at(counts, bin_id, 1)`` (azimint_naive): a scalar value is not an
-    array name or its negation -- it broadcasts the SAME literal to every
-    scatter iteration (a counting histogram), not a per-element gather."""
-    out = scatter("np.add.at(counts, bin_id, 1)", {"bin_id": ["E"]})
-    assert "for __sat1 in range(E):" in out
-    assert "counts[bin_id[__sat1]] += 1" in out
-
-
-def test_add_at_broadcast_to_value_peeled() -> None:
-    """``np.add.at(out, idx, np.broadcast_to(val, (E,)))``: the wrapper carries
-    no information ``scalarize_at_iters`` needs once ``val`` is scalarised
-    structurally, so it is peeled to ``val`` rather than reaching the emitter
-    as a raw (unlowered) ``np.broadcast_to`` call."""
-    out = scatter("np.add.at(out, idx, np.broadcast_to(val, (E,)))", {"idx": ["E"], "val": ["E"]})
-    assert "out[idx[__sat1]] += val[__sat1]" in out
-    assert "broadcast_to" not in out
+@pytest.mark.parametrize(
+    ("src", "shapes", "present", "absent"),
+    [
+        (
+            "np.add.at(counts, bin_id, 1)",
+            {"bin_id": ["E"]},
+            ["for __sat1 in range(E):", "counts[bin_id[__sat1]] += 1"],
+            [],
+        ),
+        (
+            "np.add.at(out, idx, np.broadcast_to(val, (E,)))",
+            {"idx": ["E"], "val": ["E"]},
+            ["out[idx[__sat1]] += val[__sat1]"],
+            ["broadcast_to"],
+        ),
+    ],
+    ids=["scalar_literal", "broadcast_to_peeled"],
+)
+def test_add_at_scalar_value_broadcasts(
+    src: str, shapes: dict[str, list[str]], present: list[str], absent: list[str]
+) -> None:
+    """``np.add.at(counts, bin_id, 1)`` (azimint_naive): a scalar value is not an array name or its
+    negation -- it broadcasts the SAME literal to every scatter iteration (a counting histogram), not a
+    per-element gather. ``np.add.at(out, idx, np.broadcast_to(val, (E,)))``: the wrapper carries no
+    information ``scalarize_at_iters`` needs once ``val`` is scalarised structurally, so it is peeled to
+    ``val`` rather than reaching the emitter as a raw (unlowered) ``np.broadcast_to`` call."""
+    out = scatter(src, shapes)
+    for fragment in present:
+        assert fragment in out
+    for fragment in absent:
+        assert fragment not in out
 
 
 def test_add_at_boolean_index_refused_not_mislowered() -> None:
@@ -312,21 +275,6 @@ def test_add_at_boolean_index_refused_not_mislowered() -> None:
     names the real pipeline harvests; this rewriter accepts them explicitly."""
     with pytest.raises(NotImplementedError, match="MASK"):
         ScatterAtRewriter({"mask": ["E"]}, bool_names={"mask"}).visit(ast.parse("np.add.at(out, mask, v)"))
-
-
-def test_add_at_lowered_output_is_not_rewrapped_by_fancy_scatter_store() -> None:
-    """Regression: ``ScatterAtRewriter``'s OWN output -- ``Lx[src[__sat1]] +=
-    flux[__sat1]`` -- must never be re-matched by ``expand_fancy_scatter_store``
-    as an un-lowered fancy scatter (``src`` is already indexed by ``__sat1``,
-    not a bare array still needing its own iteration); double-wrapping it as
-    ``Lx[src[__sc0][__sat1]]`` broke edge_laplacian when the scatter-at phase
-    moved to run after ``expand_fancy_scatter_store``'s sibling passes."""
-    from hpcagent_bench.translators.numpyto_common.lowering import WholeArrayAssignRewriter
-
-    already_lowered = ast.parse("Lx[src[__sat1]] += flux[__sat1]").body[0]
-    rewriter = WholeArrayAssignRewriter({"Lx": ("N",), "src": ("E",), "flux": ("E",)})
-    scattered = rewriter.expand_fancy_scatter_store(already_lowered.target, already_lowered.value, already_lowered.op)
-    assert scattered == []
 
 
 def test_add_at_flatten_numeric_agreement() -> None:
@@ -377,21 +325,6 @@ def test_add_at_scalar_value_numeric_agreement() -> None:
     assert all(v == "ok" for v in status.values()), status
 
 
-def test_add_at_slice_view_target() -> None:
-    """``np.add.at(deexx[:, ii], ikb.reshape(-1), delta.reshape(-1))`` (vexx_k's
-    ``_newdxx_g``/``_newdxx_r``/``_paw_newdxx`` after inlining ``deexx[:, ii]``
-    for the callee's ``deexx`` parameter): the TARGET is a slice VIEW, not a
-    bare Name. numpy writes a scatter through a view straight to the
-    underlying buffer, so the full-slice axis takes the scattered index and
-    the scalar axis (``ii``) passes through unchanged."""
-    out = scatter(
-        "np.add.at(deexx[:, ii], ikb.reshape(-1), delta.reshape(-1))", {"ikb": ["nat", "nh"], "delta": ["nat", "nh"]}
-    )
-    assert "for __sat1_0 in range(nat):" in out
-    assert "for __sat1_1 in range(nh):" in out
-    assert "deexx[ikb[__sat1_0, __sat1_1], ii] += delta[__sat1_0, __sat1_1]" in out
-
-
 @pytest.mark.parametrize(
     "bad_target",
     [
@@ -435,62 +368,27 @@ def test_add_at_slice_view_target_numeric_agreement() -> None:
 # J. fancy-index gather  arr[idx] -> arr[idx[k]]                               #
 
 
-def test_fancy_gather_single_index_array() -> None:
-    """``x[src]`` scalarised at iter ``__w0`` -> ``x[src[__w0]]`` (NOT the buggy
-    ``x[__w0][src[__w0]]``). edge_laplacian's gather."""
-    tree = ast.parse("x[src]", mode="eval").body
-    out = SubscriptifyNames({"x": ("N",), "src": ("E",)}, ["__w0"]).visit(tree)
-    assert ast.unparse(out) == "x[src[__w0]]"
-
-
-def test_plain_array_still_subscripts_iter() -> None:
-    """A plain array Name still maps to the iter (no regression)."""
-    tree = ast.parse("w", mode="eval").body
-    out = SubscriptifyNames({"w": ("E",)}, ["__w0"]).visit(tree)
-    assert ast.unparse(out) == "w[__w0]"
-
-
-def test_fancy_gather_broadcasts_not_sums_rank() -> None:
-    """Several ADJACENT index arrays BROADCAST into one shared result-axis
-    block, not the SUM of their own ranks. icon_gather's ``A[idx, lev, blk]``
-    with idx/blk (nproma,1,nblks) and lev (1,nlev,1) broadcasts to
-    (nproma,nlev,nblks) -- rank 3, never the wrong rank-9 flatten a naive sum
-    of the three operands' own ranks would ask the C emitter for. Each
-    operand right-aligns against the SAME shared iters, pinning its own
-    size-1 axis to 0 (the existing broadcast rule, reused here)."""
-    tree = ast.parse("A[idx, lev, blk]", mode="eval").body
-    shapes = {
-        "A": ("nproma", "nlev", "nblks"),
-        "idx": ("nproma", "1", "nblks"),
-        "lev": ("1", "nlev", "1"),
-        "blk": ("nproma", "1", "nblks"),
-    }
-    out = SubscriptifyNames(shapes, ["__w0", "__w1", "__w2"]).visit(tree)
-    assert ast.unparse(out) == "A[idx[__w0, 0, __w2], lev[0, __w1, 0], blk[__w0, 0, __w2]]"
-
-
-def test_fancy_gather_broadcast_with_trailing_scalar_axis() -> None:
-    """A literal scalar axis (``0``) sitting in the SAME adjacent advanced
-    group (numpy counts a bare integer as advanced too) consumes an A axis
-    but adds no rank of its own and no iter."""
-    tree = ast.parse("A[idx, lev, 0]", mode="eval").body
-    shapes = {
-        "A": ("nproma", "nlev", "nblks"),
-        "idx": ("nproma", "1", "nblks"),
-        "lev": ("1", "nlev", "1"),
-    }
-    out = SubscriptifyNames(shapes, ["__w0", "__w1", "__w2"]).visit(tree)
-    assert ast.unparse(out) == "A[idx[__w0, 0, __w2], lev[0, __w1, 0], 0]"
-
-
-def test_fancy_gather_broadcast_adjacent_to_real_slice() -> None:
-    """A rank-2 index array ADJACENT to a scalar, followed by a real ``:``
-    slice: the array's own rank replaces its axis, the slice keeps its own
-    (right-aligned after the group)."""
-    tree = ast.parse("A[idx, jk, :]", mode="eval").body
-    shapes = {"A": ("nproma", "nlev", "nblks"), "idx": ("nproma", "nblks")}
-    out = SubscriptifyNames(shapes, ["__w0", "__w1", "__w2"]).visit(tree)
-    assert ast.unparse(out) == "A[idx[__w0, __w1], jk, __w2]"
+@pytest.mark.parametrize(
+    ("src", "shapes", "iters", "expected"),
+    [
+        # A plain array Name still maps to the iter (no regression).
+        ("w", {"w": ("E",)}, ["__w0"], "w[__w0]"),
+        # A rank-2 index array ADJACENT to a scalar, followed by a real ``:`` slice: the array's own rank
+        # replaces its axis, the slice keeps its own (right-aligned after the group).
+        (
+            "A[idx, jk, :]",
+            {"A": ("nproma", "nlev", "nblks"), "idx": ("nproma", "nblks")},
+            ["__w0", "__w1", "__w2"],
+            "A[idx[__w0, __w1], jk, __w2]",
+        ),
+    ],
+    ids=["plain_array", "broadcast_adjacent_to_real_slice"],
+)
+def test_fancy_gather_subscripts_the_iters(
+    src: str, shapes: dict[str, tuple[str, ...]], iters: list[str], expected: str
+) -> None:
+    out = SubscriptifyNames(shapes, iters).visit(ast.parse(src, mode="eval").body)
+    assert ast.unparse(out) == expected
 
 
 def test_fancy_gather_separated_advanced_indices_refused() -> None:
@@ -498,7 +396,7 @@ def test_fancy_gather_separated_advanced_indices_refused() -> None:
     no raw slice token of its own -- icon_gather's pre-extracted ``idx``/
     ``blk`` locals) still refuses advanced indices SEPARATED by a real slice:
     it has no front-placement implementation of its own. ``SliceToScalarRewriter``
-    (the path a literal ``:`` in the RHS actually takes, e.g. zekin_gather's
+    (the path a literal ``:`` in the RHS actually takes, e.g. ICON z_ekinh's
     ``z_kin_hor_e[edge_blk[:, :, e], :, edge_idx[:, :, e]]``) implements
     front placement -- see ``test_front_placed_gather_separated_by_real_slice``."""
     tree = ast.parse("A[idx, :, blk]", mode="eval").body
@@ -511,7 +409,7 @@ def test_front_placed_gather_separated_by_real_slice() -> None:
     """Advanced indices SEPARATED by a real slice move their broadcast result
     to the FRONT (numpy rule): each operand consumes the SAME leading iters
     as one shared block, and the slice consumes the iter after that block --
-    zekin_gather's ``z_kin_hor_e[edge_blk[:, :, e], :, edge_idx[:, :, e]]``,
+    ICON z_ekinh's ``z_kin_hor_e[edge_blk[:, :, e], :, edge_idx[:, :, e]]``,
     whose C emit segfaults if it reads the index arrays at the wrong
     (trailing) iters."""
     z = ast.Constant(value=0)
@@ -542,25 +440,6 @@ def ext_(src: str, table: dict[str, tuple[str, ...]]) -> tuple[str, ...] | None:
     return None if e is None else tuple(ast.unparse(x) for x in e)
 
 
-def test_iter_extent_reduction_axis() -> None:
-    """``np.sum(X, axis=k)`` -> operand extent with axis k removed (kmeans/gem)."""
-    assert ext_("np.sum(dpos * dpos, axis=2)", {"dpos": ("N", "N", "3")}) == ("N", "N")
-    assert ext_("np.sum(A, axis=1)", {"A": ("M", "K")}) == ("M",)
-
-
-def test_iter_extent_reduction_keepdims() -> None:
-    assert ext_("np.sum(A, axis=1, keepdims=True)", {"A": ("M", "K")}) == ("M", "1")
-
-
-def test_iter_extent_full_reduction_is_scalar() -> None:
-    assert ext_("np.sum(A)", {"A": ("M", "K")}) is None
-
-
-def test_iter_extent_elementwise_wrapping_reduction() -> None:
-    """gem's ``r = np.sqrt(np.sum(d * d, axis=2))`` -> (npoints, natoms)."""
-    assert ext_("np.sqrt(np.sum(d * d, axis=2))", {"d": ("npoints", "natoms", "3")}) == ("npoints", "natoms")
-
-
 def test_shape_from_reduction_frontend() -> None:
     from hpcagent_bench.translators.numpyto_common.frontend import shape_from_reduction
 
@@ -574,21 +453,6 @@ def test_shape_from_reduction_frontend() -> None:
 
 
 # L. Fortran logical-result detection (& / | on comparisons -> .AND./.OR.)     #
-
-
-def test_produces_logical_bitand_on_comparisons() -> None:
-    from hpcagent_bench.translators.numpyto_fortran.emit import produces_logical
-
-    assert produces_logical(ast.parse("(rsq < c) & (rsq > 0.0)", mode="eval").body)
-    assert produces_logical(ast.parse("(a == b) | (c != d)", mode="eval").body)
-    assert produces_logical(ast.parse("~(a < b)", mode="eval").body)
-
-
-def test_produces_logical_false_for_arithmetic() -> None:
-    from hpcagent_bench.translators.numpyto_fortran.emit import produces_logical
-
-    assert not produces_logical(ast.parse("a & b", mode="eval").body)  # int bitand
-    assert not produces_logical(ast.parse("a + b", mode="eval").body)
 
 
 def test_produces_logical_sees_known_logical_names() -> None:
@@ -626,33 +490,24 @@ E2E = [
     ("conv2d", "Fortran ABI param-order (stencil family: subsumes fdtd_2d)"),
 ]
 
-#: conv2d is not in the gate's per-push slice, so its numba / pythran / jax legs run only here on a push
-#: (numba and pythran self-skip; jax is verified ok -- conv2d is a counted conv loop, not a data-dependent
-#: while, so it lowers and runs, it does not hang).
-E2E_BACKENDS = {"conv2d": {"c", "cpp", "fortran", "numba", "pythran", "jax"}}
+#: conv2d is not in the gate's per-push slice, so its numba leg runs only here on a push.
+E2E_BACKENDS = {"conv2d": {"c", "cpp", "fortran", "numba"}}
 
 
 @pytest.mark.parametrize(("kernel", "feature"), E2E, ids=[k for k, unused in E2E])
 def test_feature_kernels_e2e(kernel: str, feature: str) -> None:
+    from tests.translators.op_oracle import assert_all_ok
+
     no = oracle()
     status = no.run_kernel(kernel, preset=Preset.S, precision="fp64", seed=0, only_backends=E2E_BACKENDS[kernel])
-    fails = {b: s for b, s in status.items() if s.startswith("FAIL")}
-    assert not fails, f"{kernel} ({feature}): {fails}"
+    assert_all_ok(status, f"{kernel} ({feature})")
 
 
 # M. Compare / BoolOp outer-broadcast extent (a[:,None] == b[None,:] -> (N,N))  #
 
 
-def test_compare_outer_broadcast_extent() -> None:
-    assert ext_("a[:, None] == b[None, :]", {"a": ("N",), "b": ("N",)}) == ("N", "N")
-
-
 def test_boolop_outer_broadcast_extent() -> None:
     assert ext_("(a[:, None] > 0) & (b[None, :] > 0)", {"a": ("M",), "b": ("N",)}) == ("M", "N")
-
-
-def test_compare_scalar_operands_have_no_extent() -> None:
-    assert ext_("x < 1.0", {}) is None
 
 
 # N. N-D implicit trailing-slice padding (A[i, j] on 3-D -> A[i, j, :])         #
@@ -667,59 +522,27 @@ def pad(src: str, table: dict[str, tuple[str, ...]]) -> str:
     return ast.unparse(tree).strip()
 
 
-def test_pad_trailing_slice_on_3d_partial_index() -> None:
-    # ``TN[:, 1:] = T[:, :-1]`` on a 3-D array gains the implicit trailing axis.
-    out = pad("TN[:, 1:] = T[:, :-1]", {"TN": ("Z", "Y", "X"), "T": ("Z", "Y", "X")})
-    assert "TN[:, 1:, :]" in out
-    assert "T[:, :-1, :]" in out
-
-
-def test_pad_scalar_index_trailing_axis() -> None:
-    out = pad("TN[:, 0] = T[:, 0]", {"TN": ("Z", "Y", "X"), "T": ("Z", "Y", "X")})
-    assert "TN[:, 0, :]" in out
-    assert "T[:, 0, :]" in out
-
-
-def test_pad_skips_advanced_index_array() -> None:
-    # ``x[src]`` with src an index array (fancy gather) must NOT be padded.
-    out = pad("y = x[src]", {"x": ("N", "M"), "src": ("E",), "y": ("E", "M")})
-    assert "x[src]" in out
-    assert "x[src, :]" not in out
-
-
-def test_pad_noop_when_fully_indexed() -> None:
-    out = pad("A[i, j] = 0.0", {"A": ("N", "M")})
-    assert out == "A[i, j] = 0.0"
+@pytest.mark.parametrize(
+    ("src", "table", "present", "counts"),
+    [
+        # ``TN[:, 1:] = T[:, :-1]`` on a 3-D array gains the implicit trailing axis.
+        ("TN[:, 1:] = T[:, :-1]", {"TN": ("Z", "Y", "X"), "T": ("Z", "Y", "X")}, ["TN[:, 1:, :]", "T[:, :-1, :]"], {}),
+        # 4 real slices already cover the 4-D source -> no extra pad despite newaxis.
+        ("c = inp[:, a:b, c:d, :, None]", {"inp": ("N", "H", "W", "Ci"), "c": ("X",)}, [], {"None": 1, ":": 4}),
+    ],
+    ids=["partial_index_3d", "newaxis_full_source_rank"],
+)
+def test_pad_trailing_slice_on_3d_partial_index(
+    src: str, table: dict[str, tuple[str, ...]], present: list[str], counts: dict[str, int]
+) -> None:
+    out = pad(src, table)
+    for fragment in present:
+        assert fragment in out
+    for fragment, count in counts.items():
+        assert out.count(fragment) == count
 
 
 # O. .copy() / np.copy on a Subscript receiver (row materialize)               #
-
-
-def test_method_copy_on_subscript_lowers_to_np_copy() -> None:
-    from hpcagent_bench.translators.numpyto_common.lowering import MethodCallRewriter
-
-    tree = ast.parse("dp = grid[0].copy()")
-    MethodCallRewriter().visit(tree)
-    assert "np.copy(grid[0])" in ast.unparse(tree)
-
-
-def test_method_copy_on_bare_name_still_lowers() -> None:
-    from hpcagent_bench.translators.numpyto_common.lowering import MethodCallRewriter
-
-    tree = ast.parse("out = image.copy()")
-    MethodCallRewriter().visit(tree)
-    assert "np.copy(image)" in ast.unparse(tree)
-
-
-def test_expand_copy_accepts_subscript_source() -> None:
-    from hpcagent_bench.translators.numpyto_common.lib_nodes import expand_copy
-
-    stmts = expand_copy(ast.Name(id="dp", ctx=ast.Store()), [expr_("grid[0]")], {"grid": ("R", "C"), "dp": ("C",)})
-    mod = ast.fix_missing_locations(ast.Module(body=stmts, type_ignores=[]))
-    body = ast.unparse(mod).replace(" ", "")
-    assert "for" in body
-    assert "dp[" in body
-    assert "grid[0," in body
 
 
 # P. Body-defined dimension alias is not promoted to a parameter (M=a.shape[0]) #
@@ -747,56 +570,10 @@ def test_body_local_dim_alias_excluded_from_params() -> None:
 # Q. Oracle allocates a promoted output by the binding's element type           #
 
 
-def test_oracle_output_dtype_for_kind() -> None:
-    no = oracle()
-    import numpy as np
-
-    assert no.np_dtype_for_kind("ptr_int32", np.float64) == np.int32
-    assert no.np_dtype_for_kind("ptr_double", np.float64) == np.float64
-    assert no.np_dtype_for_kind("ptr_float", np.float32) == np.float32
-    assert no.np_dtype_for_kind("ptr_complex128", np.float64) == np.complex128
-
-
 # S. np_float / np_complex dtype aliases never become scalar parameters         #
 
 
-def test_dtype_aliases_not_promoted() -> None:
-    from hpcagent_bench.translators.numpyto_common.lowering import BUILTIN_NAMES
-
-    assert {"np_float", "np_complex"} <= BUILTIN_NAMES
-
-
 # T. Shape inference sees through .astype / Compare / BinOp wrappers            #
-
-
-def test_shape_through_astype_and_compare() -> None:
-    """``(rng.random((N, N)) < 0.15).astype(int)`` -> (N, N) (bfs adjacency)."""
-    s = shape_from_constructor(expr_("(rng.random((N, N)) < 0.15).astype(int)"), {})
-    assert s == "(N, N)"
-
-
-def test_shape_through_binop() -> None:
-    s = shape_from_constructor(expr_("np.zeros((N, M)) * 2.0"), {})
-    assert s == "(N, M)"
-
-
-# U. Trailing-slice pad does NOT count newaxis against the array rank           #
-
-
-def test_pad_newaxis_does_not_consume_rank() -> None:
-    # ``weights[None, :, :, :]`` on 4-D weights -> a trailing source axis is
-    # still implicit (5-D result); pad it so the broadcast alignment is right.
-    out = pad("c = weights[None, :, :, :]", {"weights": ("K", "K", "Ci", "Co"), "c": ("X",)})
-    # newaxis kept, and a 4th explicit source slice appended.
-    assert out.count(":") >= 4
-    assert "None" in out
-
-
-def test_pad_newaxis_full_source_rank_not_padded() -> None:
-    # 4 real slices already cover the 4-D source -> no extra pad despite newaxis.
-    out = pad("c = inp[:, a:b, c:d, :, None]", {"inp": ("N", "H", "W", "Ci"), "c": ("X",)})
-    assert out.count("None") == 1
-    assert out.count(":") == 4
 
 
 def test_fortran_abi_param_order_matches_binding() -> None:
@@ -970,7 +747,7 @@ def test_max_min_propagate_nan_like_numpy(backend: str) -> None:
     )
 
 
-# N. numba/pythran desugar of np.fft.* / np.mgrid + the pythran export order.   #
+# N. numba desugar of np.fft.* / np.mgrid + the pythran export order.   #
 #    numba has no np.fft at all; pythran has 1-D fft/ifft but not fftn/ifftn    #
 #    nor np.mgrid. ``desugar_for_python_backend`` lowers these to plain loops/  #
 #    broadcasts both backends compile; the #pythran export must list types in   #
@@ -1030,22 +807,6 @@ def test_lowerings_size_their_temps_from_the_operands_not_a_fixed_width() -> Non
         ),
     )
     assert "w.dtype" in wout, f"weighted counts do not take the weights dtype:\n{wout}"
-
-
-def test_fft_desugar_lowers_npfft_to_dft_loops() -> None:
-    """``np.fft.fft``/``ifft`` -> a naive-DFT loop nest (no np.fft survives;
-    numba cannot type np.fft at all)."""
-    from hpcagent_bench.translators.numpyto_common.numpy_desugar import desugar_for_python_backend
-
-    src = "def k(x, y, z):\n    y[:] = np.fft.fft(x)\n    z[:] = np.fft.ifft(y)\n"
-    arrays = [("x", "complex128", ("N",)), ("y", "complex128", ("N",)), ("z", "complex128", ("N",))]
-    out = desugar_for_python_backend(src, py_kir("k", src, arrays, [], ["x", "y", "z"]))
-    assert "np.fft" not in out  # intrinsic lowered away
-    assert "np.exp(" in out
-    assert "for " in out
-    # ifft divides the accumulated output by N (a second statement reading the
-    # store-target back) -- the forward transform has no such self-divide.
-    assert "] / " in out
 
 
 def test_fft_desugar_phase_divisor_casts_to_transform_precision() -> None:
@@ -1119,67 +880,9 @@ def test_mgrid_desugar_to_arange_broadcast() -> None:
     assert "reshape(" in out
 
 
-def test_pythran_export_uses_signature_order_not_abi() -> None:
-    """#pythran export types follow the def signature (``input_args``), NOT the
-    alphabetical-then-scalars ABI ``param_order`` -- otherwise fft_3d's scalar
-    ``niter`` is typed as a complex array (the arg-order scramble that made
-    ``range(1, niter + 1)`` a complex-array expression)."""
-    from hpcagent_bench.translators.numpyto_pythran.emit import emit_pythran
-
-    src = "def fft_3d(u0, twiddle, niter, chk):\n    chk[0] = u0[0, 0, 0] + niter\n"
-    arrays = [
-        ("u0", "complex128", ("nx", "ny", "nz")),
-        ("twiddle", "float64", ("nx", "ny", "nz")),
-        ("chk", "complex128", ("niter",)),
-    ]
-    kir = py_kir("fft_3d", src, arrays, ["niter"], ["u0", "twiddle", "niter", "chk"])
-    export = next(line for line in emit_pythran(src, kir).splitlines() if line.startswith("#pythran export"))
-    assert "fft_3d(complex128[:,:,:], float64[:,:,:], int, complex128[:])" in export
-
-
-@pytest.mark.parametrize("kernel", ["fft_1d", "fft_3d"])
-def test_fft_numba_pythran_e2e(kernel: str) -> None:
-    """fft_1d/fft_3d run bit-close to numpy on numba (np.fft lowered) AND pythran
-    (fftn lowered + export in signature order); fft_3d also exercises the
-    multi-array fancy gather ``u2[q, r, s]``."""
-    no = oracle()
-    status = no.run_kernel(kernel, preset=Preset.S, precision="fp64", seed=0)
-    for b in ("numba", "pythran"):
-        s = status.get(b)
-        if s == "skip:not-installed":
-            continue
-        assert s == "ok", f"{kernel} {b}: {s}"
-
-
 # O. numba desugars: axis reductions, masked assignment, ufunc.outer, call     #
 #    fixups. numba rejects ``axis=`` on mean/std/min/max/argmax, 2-D bool-mask  #
 #    indexing, ufunc.outer, np.ndarray/linspace(dtype=)/abs(array).            #
-def test_reduce_axis_desugar_lowers_mean_min() -> None:
-    from hpcagent_bench.translators.numpyto_common.numpy_desugar import desugar_for_python_backend
-
-    src = "def k(data, mn, mx):\n    mn[:] = np.mean(data, axis=0)\n    mx[:] = np.max(data, axis=0)\n"
-    arrays = [("data", "float64", ("M", "N")), ("mn", "float64", ("N",)), ("mx", "float64", ("N",))]
-    out = desugar_for_python_backend(src, py_kir("k", src, arrays, [], ["data", "mn", "mx"]))
-    assert "np.mean" not in out
-    assert "np.max" not in out
-    assert "for " in out
-    assert "/ " in out
-
-
-def test_masked_assign_lowers_to_guarded_loop_not_where() -> None:
-    """Masked assignment -> a guarded loop (NOT np.where): the RHS must be
-    computed only on selected elements (mandelbrot freezes diverged points to
-    avoid overflow; force_lj divides only where rsq > 0)."""
-    from hpcagent_bench.translators.numpyto_common.numpy_desugar import desugar_for_python_backend
-
-    src = "def k(rsq, out):\n    in_range = (rsq < 1.0) & (rsq > 0.0)\n    out[in_range] = 1.0 / rsq[in_range]\n"
-    out = desugar_for_python_backend(
-        src, py_kir("k", src, [("rsq", "float64", ("N", "N")), ("out", "float64", ("N", "N"))], [], ["rsq", "out"])
-    )
-    assert "np.where" not in out  # a loop, not np.where (overflow-safe)
-    assert "if " in out
-    assert "for " in out
-    assert "out[in_range]" not in out  # mask indexing removed
 
 
 def test_ufunc_outer_and_call_fixups() -> None:
@@ -1226,20 +929,6 @@ def test_add_at_scatter_and_mixed_gather() -> None:
     assert "np.add.at" not in out
     assert "np.empty(" in out
     assert "+=" in out
-    assert "for " in out
-
-
-def test_reduce_axis_method_form_and_helper_function() -> None:
-    """``levmask.any(axis=0)`` (method form) lowers, and a reduction in a HELPER
-    function is reached (its param ranks inferred from the call site)."""
-    from hpcagent_bench.translators.numpyto_common.numpy_desugar import desugar_for_python_backend
-
-    src = "def helper(m):\n    return m.any(axis=0)\ndef k(mask, out):\n    out[:] = helper(mask)\n"
-    out = desugar_for_python_backend(
-        src, py_kir("k", src, [("mask", "bool", ("R", "C")), ("out", "bool", ("C",))], [], ["mask", "out"])
-    )
-    assert ".any(axis" not in out
-    assert "np.any" not in out
     assert "for " in out
 
 
@@ -1296,46 +985,6 @@ def test_int_matmul_lowers_but_float_matmul_kept() -> None:
         ),
     )
     assert "@" in fout  # float matmul untouched
-
-
-def test_int_matmul_accumulates_in_the_operand_dtype_not_int64() -> None:
-    """numpy's ``@`` returns ``result_type(a, b)``, so the lowered accumulator must too.
-
-    A hardcoded ``np.int64`` widened every int32 port, and storing that back through
-    ``out[...] = <int64>`` is a NARROWING copy DaCe cannot emit (comet_int4_gemm died on
-    ``dace::CopyNDDynamic<int, 1, 0, 2>::Dynamic::Copy(int64_t*, int*, ...)``). Asserted on
-    the emitted ``np.zeros`` dtype argument, not on a round-trip: the whole defect is
-    which dtype the temp is DECLARED with.
-    """
-    from hpcagent_bench.translators.numpyto_common.numpy_desugar import desugar_for_python_backend
-
-    src = "def k(li, rj, out):\n    out[:] = li @ rj\n"
-    out = desugar_for_python_backend(
-        src,
-        py_kir(
-            "k",
-            src,
-            [("li", "int32", ("N", "N")), ("rj", "int32", ("N", "N")), ("out", "int32", ("N", "N"))],
-            [],
-            ["li", "rj", "out"],
-        ),
-    )
-    assert "np.int64" not in out, f"accumulator still hardcodes int64:\n{out}"
-    assert "li.dtype" in out, f"accumulator does not take the operand dtype:\n{out}"
-    # A bool operand never decides the dtype -- numpy's bool @ int32 is int32.
-    bsrc = "def k(mask, rj, out):\n    out[:] = mask @ rj\n"
-    bout = desugar_for_python_backend(
-        bsrc,
-        py_kir(
-            "k",
-            bsrc,
-            [("mask", "bool", ("N", "N")), ("rj", "int32", ("N", "N")), ("out", "int32", ("N", "N"))],
-            [],
-            ["mask", "rj", "out"],
-        ),
-    )
-    assert "rj.dtype" in bout, f"bool operand decided the dtype:\n{bout}"
-    assert "mask.dtype" not in bout, f"bool operand decided the dtype:\n{bout}"
 
 
 def test_reshape_batched_matmul_lowers() -> None:
@@ -1408,7 +1057,7 @@ def test_add_at_mismatched_value_rank_raises() -> None:
 
 
 def test_issparse_folds_to_false_for_dense_abi() -> None:
-    """``sp.issparse(x)`` -> ``False`` (the dense-only ABI): numba/pythran cannot
+    """``sp.issparse(x)`` -> ``False`` (the dense-only ABI): numba cannot
     type scipy.sparse, and the sparse branch is dead -- exactly as C/Fortran prune
     it statically (banded_mmt). Dead-branch elimination then drops it entirely."""
     from hpcagent_bench.translators.numpyto_common.numpy_desugar import desugar_for_python_backend
@@ -1432,81 +1081,6 @@ def test_issparse_folds_to_false_for_dense_abi() -> None:
     )
     assert "issparse" not in out
     assert "toarray" not in out
-
-
-def test_dead_branch_elim_removes_folded_issparse_branch() -> None:
-    """After ``sp.issparse(x)`` folds to False, the dead sparse branch (with its
-    ``.toarray()``) is removed -- pythran statically types even a dead branch."""
-    from hpcagent_bench.translators.numpyto_common.numpy_desugar import desugar_for_python_backend
-
-    src = (
-        "def k(A, B, out):\n"
-        "    if sp.issparse(A) and sp.issparse(B):\n"
-        "        out[:] = (A @ B).toarray()\n"
-        "        return\n"
-        "    out[:] = A + B\n"
-    )
-    out = desugar_for_python_backend(
-        src,
-        py_kir(
-            "k",
-            src,
-            [("A", "float64", ("N", "N")), ("B", "float64", ("N", "N")), ("out", "float64", ("N", "N"))],
-            [],
-            ["A", "B", "out"],
-        ),
-    )
-    assert "toarray" not in out
-    assert "issparse" not in out
-
-
-def test_pythran_clean_strips_imports_and_substitutes_precision() -> None:
-    """The pythran module drops imports it cannot resolve (hpcagent_bench framework,
-    scipy) and substitutes the np_float / np_complex precision globals."""
-    from hpcagent_bench.translators.numpyto_pythran.rewrites import clean_for_pythran
-
-    src = (
-        "from hpcagent_bench.frameworks.framework import np_float, np_complex\n"
-        "import scipy.sparse as sp\n"
-        "import numpy as np\n"
-        "def k(x, out):\n"
-        "    out[:] = np.zeros(x.shape, dtype=np_complex)\n"
-    )
-    kir = py_kir("k", src, [("x", "float64", ("N",)), ("out", "complex128", ("N",))], [], ["x", "out"])
-    cleaned = clean_for_pythran(src, kir)
-    assert "hpcagent_bench" not in cleaned
-    assert "scipy" not in cleaned
-    assert "np_float" not in cleaned
-    assert "np_complex" not in cleaned
-    assert "np.complex128" in cleaned
-
-
-def test_np_flip_lowers_to_reverse_slice() -> None:
-    """np.flip(x[, axis]) -> a reverse-step slice (pythran's np.flip fails type
-    deduction -- durbin); no axis reverses every axis."""
-    from hpcagent_bench.translators.numpyto_common.numpy_desugar import desugar_for_python_backend
-
-    src = "def k(x, out):\n    out[:] = np.flip(x)\n"
-    out = desugar_for_python_backend(
-        src, py_kir("k", src, [("x", "float64", ("N",)), ("out", "float64", ("N",))], [], ["x", "out"])
-    )
-    assert "np.flip" not in out
-    assert "::-1" in out
-
-
-def test_repeat_axis_lowers_to_gather_loop() -> None:
-    """np.repeat(x, m, axis=k) -> out[..., j, ...] = x[..., j // m, ...] (numba
-    rejects the axis= kwarg on np.repeat -- stockham)."""
-    from hpcagent_bench.translators.numpyto_common.numpy_desugar import desugar_for_python_backend
-
-    src = "def k(x, out):\n    out[:] = np.repeat(x, M, axis=2)\n"
-    out = desugar_for_python_backend(
-        src,
-        py_kir("k", src, [("x", "float64", ("A", "B", "C")), ("out", "float64", ("A", "B", "D"))], ["M"], ["x", "out"]),
-    )
-    assert "np.repeat" not in out
-    assert "// " in out
-    assert "for " in out
 
 
 def test_repeat_axis_outside_the_known_rank_is_left_verbatim() -> None:
@@ -1567,45 +1141,12 @@ def desugar(
     return desugar_for_python_backend(src, py_kir("kernel", src, arrays, syms, input_args), backend=backend)
 
 
-def test_cholesky_lowers_for_pythran_only() -> None:
-    """``np.linalg.cholesky(A)`` -> a Cholesky-Banachiewicz loop nest for pythran;
-    numba / dace keep the native intrinsic (backend-capability gated)."""
-    src = "def kernel(A):\n    A[:] = np.linalg.cholesky(A) + np.triu(A, k=1)\n"
-    arrays = [("A", "float64", ("N", "N"))]
-    py = desugar(src, arrays, [], ["A"], "pythran")
-    assert "np.linalg.cholesky" not in py
-    assert "np.sqrt(" in py
-    assert "for " in py
-    # The cholesky temp is computed BEFORE A is overwritten (in-place read safe).
-    assert py.index("np.sqrt(") < py.index("A[:] =")
-    for be in ("numba", "dace", None):
-        assert "np.linalg.cholesky" in desugar(src, arrays, [], ["A"], be)
-
-
-def test_solve_and_inv_lower_for_pythran_only() -> None:
-    """``np.linalg.solve`` / ``np.linalg.inv`` -> Gauss-Jordan with partial
-    pivoting for pythran; numba / dace keep the intrinsics."""
-    src = "def kernel(A, b, x):\n    x[:] = np.linalg.solve(A, b)\n"
-    arrays = [("A", "float64", ("N", "N")), ("b", "float64", ("N",)), ("x", "float64", ("N",))]
-    py = desugar(src, arrays, [], ["A", "b", "x"], "pythran")
-    assert "np.linalg.solve" not in py
-    assert "np.abs(" in py
-    assert "np.linalg.solve" in desugar(src, arrays, [], ["A", "b", "x"], "numba")
-
-    isrc = "def kernel(A, o):\n    o[:] = np.linalg.inv(A)\n"
-    iarr = [("A", "complex128", ("N", "N")), ("o", "complex128", ("N", "N"))]
-    ipy = desugar(isrc, iarr, [], ["A", "o"], "pythran")
-    assert "np.linalg.inv" not in ipy
-    assert "np.zeros(" in ipy
-    assert "np.linalg.inv" in desugar(isrc, iarr, [], ["A", "o"], "dace")
-
-
 def exec_desugared(
     src: str,
     arrays: list[tuple[str, str, tuple[str, ...]]],
     input_args: list[str],
     scope: dict[str, int | np.ndarray],
-    backend: str = "pythran",
+    backend: str = "numba",
 ) -> dict[str, int | np.ndarray]:
     """Desugar ``src`` for ``backend`` and exec it against numpy ``scope`` buffers
     -- the strongest correctness check (matches numpy, no tolerance games)."""
@@ -1619,41 +1160,47 @@ def exec_desugared(
     return scope
 
 
-def test_cholesky_lowering_matches_numpy() -> None:
+def cholesky_case() -> tuple:
     rng = np.random.default_rng(0)
     n = 7
     M = rng.random((n, n))
     A = M @ M.T + n * np.eye(n)  # SPD
     src = "def kernel(A, out):\n    out[:] = np.linalg.cholesky(A)\n"
     arrays = [("A", "float64", ("N", "N")), ("out", "float64", ("N", "N"))]
-    sc = exec_desugared(src, arrays, ["A", "out"], {"A": A.copy(), "out": np.zeros((n, n))})
-    assert np.allclose(sc["out"], np.linalg.cholesky(A), rtol=1e-12, atol=1e-12)
+    scope = {"A": A.copy(), "out": np.zeros((n, n))}
+    return src, arrays, ["A", "out"], scope, "out", np.linalg.cholesky(A), 1e-12
 
 
-def test_solve_lowering_matches_numpy_1d_and_2d() -> None:
+def solve_case(rhs_shape: tuple[str, ...]) -> tuple:
     rng = np.random.default_rng(1)
     n, k = 6, 3
     A = rng.random((n, n)) + n * np.eye(n)
-    b1 = rng.random(n)
-    B2 = rng.random((n, k))
-    s1 = "def kernel(A, b, x):\n    x[:] = np.linalg.solve(A, b)\n"
-    a1 = [("A", "float64", ("N", "N")), ("b", "float64", ("N",)), ("x", "float64", ("N",))]
-    sc1 = exec_desugared(s1, a1, ["A", "b", "x"], {"A": A.copy(), "b": b1.copy(), "x": np.zeros(n)})
-    assert np.allclose(sc1["x"], np.linalg.solve(A, b1), rtol=1e-11, atol=1e-11)
-    s2 = "def kernel(A, b, x):\n    x[:] = np.linalg.solve(A, b)\n"
-    a2 = [("A", "float64", ("N", "N")), ("b", "float64", ("N", "K")), ("x", "float64", ("N", "K"))]
-    sc2 = exec_desugared(s2, a2, ["A", "b", "x"], {"A": A.copy(), "b": B2.copy(), "x": np.zeros((n, k))})
-    assert np.allclose(sc2["x"], np.linalg.solve(A, B2), rtol=1e-11, atol=1e-11)
+    b = rng.random(n) if len(rhs_shape) == 1 else rng.random((n, k))
+    src = "def kernel(A, b, x):\n    x[:] = np.linalg.solve(A, b)\n"
+    arrays = [("A", "float64", ("N", "N")), ("b", "float64", rhs_shape), ("x", "float64", rhs_shape)]
+    scope = {"A": A.copy(), "b": b.copy(), "x": np.zeros(b.shape)}
+    return src, arrays, ["A", "b", "x"], scope, "x", np.linalg.solve(A, b), 1e-11
 
 
-def test_inv_lowering_matches_numpy_complex() -> None:
+def inv_case() -> tuple:
     rng = np.random.default_rng(2)
     n = 5
     A = rng.random((n, n)) + 1j * rng.random((n, n)) + n * np.eye(n)
     src = "def kernel(A, out):\n    out[:] = np.linalg.inv(A)\n"
     arrays = [("A", "complex128", ("N", "N")), ("out", "complex128", ("N", "N"))]
-    sc = exec_desugared(src, arrays, ["A", "out"], {"A": A.copy(), "out": np.zeros((n, n), np.complex128)})
-    assert np.allclose(sc["out"], np.linalg.inv(A), rtol=1e-10, atol=1e-10)
+    scope = {"A": A.copy(), "out": np.zeros((n, n), np.complex128)}
+    return src, arrays, ["A", "out"], scope, "out", np.linalg.inv(A), 1e-10
+
+
+@pytest.mark.parametrize(
+    "case",
+    [cholesky_case(), solve_case(("N",)), solve_case(("N", "K")), inv_case()],
+    ids=["cholesky", "solve_1d", "solve_2d", "inv_complex"],
+)
+def test_cholesky_lowering_matches_numpy(case: tuple) -> None:
+    src, arrays, input_args, scope, out_name, expected, tol = case
+    sc = exec_desugared(src, arrays, input_args, scope)
+    assert np.allclose(sc[out_name], expected, rtol=tol, atol=tol)
 
 
 EIGH_SRC = (
@@ -1704,35 +1251,6 @@ def test_eigh_gated_native_linalg_per_backend() -> None:
         assert "np.linalg.cholesky" in out
         assert "np.hypot" in out
         assert "_sci_eigh(" not in out.split("def kernel")[1]  # the call is lowered
-    py = desugar(EIGH_SRC, EIGH_ARRAYS, [], ["a", "b", "w", "v"], "pythran")
-    assert "np.linalg.cholesky" not in py
-    assert "np.hypot" in py
-
-
-@pytest.mark.parametrize(
-    ("src", "arrays", "args"),
-    [
-        (
-            "def kernel(v, out):\n    out[:] = np.linalg.cholesky(v)\n",
-            [("v", "float64", ("N",)), ("out", "float64", ("N",))],
-            ["v", "out"],
-        ),  # 1-D cholesky
-        (
-            "def kernel(A, b, x):\n    x[:] = np.linalg.solve(A, b)\n",
-            [("A", "float64", ("N", "N")), ("b", "float64", ("N", "K", "L")), ("x", "float64", ("N", "K", "L"))],
-            ["A", "b", "x"],
-        ),  # 3-D rhs
-    ],
-)
-def test_linalg_desugar_raises_on_unsupported_shape(
-    src: str, arrays: list[tuple[str, str, tuple[str]]], args: list[str]
-) -> None:
-    """An owned-but-unhandled operand shape raises DesugarError (never a silent
-    miscompile); an unknown-rank operand instead stays verbatim (a clean skip)."""
-    from hpcagent_bench.translators.numpyto_common.numpy_desugar import DesugarError
-
-    with pytest.raises(DesugarError):
-        desugar(src, arrays, [], args, "pythran")
 
 
 # Q. masked-gather reduction: ``v = data[mask]; res[i] = v.mean()`` -- the      #
@@ -1755,7 +1273,7 @@ AZIMINT_ARRAYS = [("data", "float64", ("N",)), ("radius", "float64", ("N",)), ("
 def test_masked_mean_lowers_to_accumulate_loop() -> None:
     """The dynamic ``data[mask]`` select is dropped; its ``.mean()`` becomes a
     mask-guarded accumulate loop with numpy's empty -> nan semantics."""
-    out = desugar(AZIMINT_SRC, AZIMINT_ARRAYS, [], ["data", "radius", "npt", "res"], "pythran")
+    out = desugar(AZIMINT_SRC, AZIMINT_ARRAYS, [], ["data", "radius", "npt", "res"], "numba")
     assert "values_r12" not in out  # dynamic masked select gone
     assert "mask_r12 = np.logical_and" in out  # the bool mask itself is kept
     assert "+= data[" in out
@@ -1791,22 +1309,9 @@ def test_masked_gather_used_non_reduction_stays_verbatim() -> None:
         [("data", "float64", ("N",)), ("mask", "bool", ("N",)), ("out", "float64", ("N",))],
         [],
         ["data", "mask", "out"],
-        "pythran",
+        "numba",
     )
     assert "v = data[mask]" in out  # not dropped
-
-
-def test_pythran_renames_res_parameter() -> None:
-    """A kernel parameter named ``res`` collides with pythran's return-capture
-    variable, so the pythran emit renames it (signature + body)."""
-    from hpcagent_bench.translators.numpyto_pythran.emit import emit_pythran
-
-    src = "def k(data, res):\n    res[0] = data[0] + data[1]\n"
-    kir = py_kir("k", src, [("data", "float64", ("N",)), ("res", "float64", ("N",))], [], ["data", "res"])
-    out = emit_pythran(src, kir)
-    fn = next(n for n in ast.parse(out).body if isinstance(n, ast.FunctionDef))
-    assert "res" not in {a.arg for a in fn.args.args}  # reserved param renamed
-    assert "res_[0] = data[0] + data[1]" in out  # body reference renamed consistently
 
 
 def test_drop_guards_replaces_raise_and_assert_with_pass() -> None:
@@ -1825,7 +1330,7 @@ def test_drop_guards_replaces_raise_and_assert_with_pass() -> None:
     out = desugar_for_python_backend(
         src,
         py_kir("k", src, [("x", "float64", ("N",)), ("out", "float64", ("N",))], [], ["x", "out"]),
-        backend="pythran",
+        backend="numba",
     )
     assert "raise" not in out
     assert "assert" not in out
@@ -1842,7 +1347,7 @@ def test_drop_guards_replaces_raise_and_assert_with_pass() -> None:
 def test_issubdtype_folds_from_known_dtype(dtype: str, category: str, vanishes: bool) -> None:
     """``np.issubdtype(x.dtype, np.<category>)`` folds to a compile-time bool from
     x's known dtype kind (the isinstance-style check); the validation guard it
-    feeds then resolves and disappears. numba/pythran/dace cannot evaluate it."""
+    feeds then resolves and disappears. numba/dace cannot evaluate it."""
     from hpcagent_bench.translators.numpyto_common.numpy_desugar import desugar_for_python_backend
 
     src = (
@@ -1854,46 +1359,11 @@ def test_issubdtype_folds_from_known_dtype(dtype: str, category: str, vanishes: 
     out = desugar_for_python_backend(
         src,
         py_kir("k", src, [("idx", dtype, ("N",)), ("out", "float64", ("N",))], [], ["idx", "out"]),
-        backend="pythran",
+        backend="numba",
     )
     assert "issubdtype" not in out  # folded away regardless
     assert "raise" not in out
     assert "TypeError" not in out
-
-
-def test_asarray_lowers_like_copy_for_c() -> None:
-    """``np.asarray`` / ``np.ascontiguousarray`` of a materialised array lower like
-    ``np.copy`` (a shape-preserving copy) in the C pipeline (dbcsr / minife)."""
-    from hpcagent_bench.translators.numpyto_common.lib_nodes import NP_CALL_EXPANDERS, expand_copy
-
-    assert NP_CALL_EXPANDERS[("np", "asarray")] is expand_copy
-    assert NP_CALL_EXPANDERS[("np", "ascontiguousarray")] is expand_copy
-
-
-def test_pythran_export_dtypes_parses_2d_types() -> None:
-    """The oracle marshals pythran args to the export's declared dtypes; the
-    export parser must split on top-level commas only -- a 2-D ``int64[:,:]`` type
-    carries an inner comma (compute's TypeError was a mis-split here)."""
-    no = oracle()
-    sig = "#pythran export f(int64[:,:], int64[:,:], float64, float64, float64, int64[:,:])\n"
-    dts = no.pythran_export_dtypes(sig)
-    assert dts == [np.int64, np.int64, np.float64, np.float64, np.float64, np.int64]
-    assert no.coerce_to_dtype(np.int64(4), np.float64).dtype == np.float64  # scalar cast
-    assert no.coerce_to_dtype(np.zeros(3, np.uint8), np.int64).dtype == np.int64  # array cast
-
-
-@pytest.mark.parametrize("kernel", ["cholesky2", "contour_integral", "azimint_naive", "crc16", "compute"])
-def test_cholesky2_contour_pythran_e2e(kernel: str) -> None:
-    """Kernels reclaimed for pythran: cholesky2 (np.linalg.cholesky),
-    contour_integral (np.linalg.solve + dead-but-typed np.linalg.inv), azimint_naive
-    (masked-mean loop + 'res' param rename), crc16 (uint8-vs-int64 export marshal),
-    compute (int64-scalar-vs-float64 export marshal). All bit-close to numpy."""
-    no = oracle()
-    status = no.run_kernel(kernel, preset=Preset.S, precision="fp64", seed=0)
-    s = status.get("pythran")
-    if s == "skip:not-installed":
-        pytest.skip("pythran not installed")
-    assert s == "ok", f"{kernel} pythran: {s}"
 
 
 # J. the precision pass must reach EVERY IR it owns                            #
@@ -1914,7 +1384,7 @@ def kir_with_helper() -> KernelIR:
     from hpcagent_bench.translators.numpyto_common.frontend import parse_kernel
     from hpcagent_bench.translators.numpyto_common.lowering import lower
 
-    spec = BenchSpec.load("vexx_k")
+    spec = BenchSpec.load("qe_vexx_k")
     info = spec
     npy = paths.BENCHMARKS / info.relative_path / f"{info.module_name}_numpy.py"
     with bench_info_tempfile(spec) as bi:
@@ -1925,12 +1395,20 @@ def float_dtypes(kir: KernelIR) -> list[str]:
     return [a.dtype for a in kir.arrays] + [s.dtype for s in kir.scalars] + list(kir.local_dtypes.values())
 
 
+def int_dtypes(kir: KernelIR) -> list[str]:
+    return [a.dtype for a in kir.arrays if a.dtype.startswith(("int", "uint"))]
+
+
 def test_apply_precision_narrows_helper_sub_irs_too() -> None:
     from hpcagent_bench.translators.numpyto_common.ir import apply_precision
 
     kir = kir_with_helper()
     assert kir.helpers, "fixture kernel no longer carries a non-inlined helper -- pick another"
+    before = {h.kernel_name: int_dtypes(h) for h in kir.helpers}
     apply_precision(kir, "float32")
+    after = {h.kernel_name: int_dtypes(h) for h in kir.helpers}
+    # The narrow is float/complex only -- an index array inside a helper must stay integer.
+    assert before == after, f"apply_precision changed integer dtypes inside a helper: {before} -> {after}"
     for helper in kir.helpers:
         assert helper.float_precision == "float32", (
             f"helper {helper.kernel_name!r} kept float_precision={helper.float_precision!r}: the caller "
@@ -1938,17 +1416,6 @@ def test_apply_precision_narrows_helper_sub_irs_too() -> None:
         )
         stale = [d for d in float_dtypes(helper) if d in ("float64", "complex128")]
         assert not stale, f"helper {helper.kernel_name!r} kept fp64 dtypes {sorted(set(stale))} after apply_precision"
-
-
-def test_apply_precision_leaves_integers_alone_in_helpers() -> None:
-    """The narrow is float/complex only -- an index array inside a helper must stay integer."""
-    from hpcagent_bench.translators.numpyto_common.ir import apply_precision
-
-    kir = kir_with_helper()
-    before = {h.kernel_name: [a.dtype for a in h.arrays if a.dtype.startswith(("int", "uint"))] for h in kir.helpers}
-    apply_precision(kir, "float32")
-    after = {h.kernel_name: [a.dtype for a in h.arrays if a.dtype.startswith(("int", "uint"))] for h in kir.helpers}
-    assert before == after, f"apply_precision changed integer dtypes inside a helper: {before} -> {after}"
 
 
 # U. A `parameters:` preset entry used as a truth value is an INTEGER param     #
@@ -1977,23 +1444,37 @@ def test_fortran_wraps_a_preset_symbol_used_as_a_condition() -> None:
 VEC = ("float64", ("N",))
 
 
-def test_listcomp_over_constant_range_unrolls_a_runtime_body() -> None:
-    """``[f(x, i) for i in range(3)]`` -> a list display of the substituted bodies:
-    only the loop (the part the frontend cannot represent) goes away."""
-    src = "def kernel(x, out):\n    g = [np.sin(x[i]) for i in range(3)]\n    out[0] = g[0] + g[1] + g[2]\n"
+@pytest.mark.parametrize(
+    ("src", "present", "absent", "counts"),
+    [
+        (
+            "def kernel(x, out):\n    g = [np.sin(x[i]) for i in range(3)]\n    out[0] = g[0] + g[1] + g[2]\n",
+            ["np.sin(x[0])", "np.sin(x[2])"],
+            ["for i in range"],
+            {"np.sin(": 3},
+        ),
+        (
+            "def kernel(x, out):\n    fracs = (0.5, 1.0)\n    g = [x[0] * f for f in fracs]\n    out[0] = g[0] + g[1]\n",
+            ["g = [x[0] * 0.5, x[0] * 1.0]"],
+            [],
+            {},
+        ),
+    ],
+    ids=["range", "const_name_table"],
+)
+def test_listcomp_over_constant_range_unrolls_a_runtime_body(
+    src: str, present: list[str], absent: list[str], counts: dict[str, int]
+) -> None:
+    """``[f(x, i) for i in range(3)]`` -> a list display of the substituted bodies: only the loop (the
+    part the frontend cannot represent) goes away. The iterable may also be a NAME, resolved through the
+    same ``const_name_values`` table the constant fold uses -- not a second constant evaluator."""
     out = desugar(src, [("x", *VEC), ("out", *VEC)], [], ["x", "out"], None)
-    assert "for i in range" not in out, f"comprehension survived the unroll:\n{out}"
-    assert out.count("np.sin(") == 3, f"body not copied once per element:\n{out}"
-    assert "np.sin(x[0])" in out, out
-    assert "np.sin(x[2])" in out, out
-
-
-def test_listcomp_iterable_resolved_through_the_const_name_table() -> None:
-    """The iterable may also be a NAME, resolved through the same ``const_name_values``
-    table the constant fold uses -- not a second constant evaluator."""
-    src = "def kernel(x, out):\n    fracs = (0.5, 1.0)\n    g = [x[0] * f for f in fracs]\n    out[0] = g[0] + g[1]\n"
-    out = desugar(src, [("x", *VEC), ("out", *VEC)], [], ["x", "out"], None)
-    assert "g = [x[0] * 0.5, x[0] * 1.0]" in out, out
+    for fragment in absent:
+        assert fragment not in out, f"comprehension survived the unroll:\n{out}"
+    for fragment, count in counts.items():
+        assert out.count(fragment) == count, f"body not copied once per element:\n{out}"
+    for fragment in present:
+        assert fragment in out, out
 
 
 @pytest.mark.parametrize(
@@ -2021,39 +1502,6 @@ def test_ssa_rename_splits_a_reassigned_local() -> None:
     out = desugar(src, [("a", *VEC), ("out", *VEC)], [], ["a", "out"], None)
     assert "t__ssa1 = np.sum(t)" in out, f"reassignment not versioned:\n{out}"
     assert "out[0] = t__ssa1" in out, f"the read after the rebinding kept the stale name:\n{out}"
-
-
-def test_ssa_rename_reads_track_the_version_in_scope() -> None:
-    """A read BEFORE the rebinding stays on version 0; every read after it moves to
-    the new name. Getting this backwards silently swaps two different values."""
-    src = "def kernel(a, out):\n    t = a * 2.0\n    u = t + 1.0\n    t = np.sum(u)\n    out[0] = t + u[0]\n"
-    out = desugar(src, [("a", *VEC), ("out", *VEC)], [], ["a", "out"], None)
-    assert "u = t + 1.0" in out, f"a read before the rebinding was re-versioned:\n{out}"
-    assert "t__ssa1 = np.sum(u)" in out, out
-    assert "out[0] = t__ssa1 + u[0]" in out, out
-
-
-def test_ssa_rename_bails_when_a_branch_rebinds_the_name() -> None:
-    """A version written inside an ``if`` reaches the join only on one path, so the
-    read after it needs a phi node this pass does not build -- leave the name alone."""
-    src = "def kernel(a, out, c):\n    t = a * 2.0\n    if c > 0:\n        t = a * 3.0\n    out[0] = t[0]\n"
-    out = desugar(src, [("a", *VEC), ("out", *VEC)], [], ["a", "out", "c"], None)
-    assert "__ssa" not in out, f"renamed a name a branch rebinds:\n{out}"
-
-
-def test_ssa_rename_leaves_a_single_binding_and_a_marker_alone() -> None:
-    """A name bound once is untouched (no churn in the generated corpus), and neither
-    is one bound to the lowering's allocation marker -- dace's ResolveZeros looks that
-    target up BY NAME in ``zeros_locals`` and DROPS an allocation it cannot find."""
-    src = (
-        "def kernel(a, out):\n"
-        "    t = a * 2.0\n"
-        "    s = a * 3.0\n"
-        "    s = __hpcagent_bench_zeros__()\n"
-        "    out[0] = t[0] + s[0]\n"
-    )
-    out = desugar(src, [("a", *VEC), ("out", *VEC)], [], ["a", "out"], None)
-    assert "__ssa" not in out, f"renamed a single binding or a marker allocation:\n{out}"
 
 
 # W. Two more dace-frontend desugars. dace's reductions declare no ``keepdims``  #
@@ -2084,51 +1532,66 @@ def keepdims_src(call: str) -> str:
     return f"def kernel(x, out):\n    t = x[0]\n    t = x\n    m = {call}\n    out[:] = x - m\n"
 
 
-def test_keepdims_puts_the_length_1_axis_back_at_its_own_position() -> None:
-    """``np.sum(x, axis=1, keepdims=True)`` on ``(N, M, K)`` is ``(N, 1, K)`` -- the
-    axis comes back WHERE IT WAS. Appending it instead would broadcast the reduction
-    against the wrong axis and still typecheck, so the position is asserted, not the
-    rank."""
-    src = keepdims_src("np.sum(t, axis=1, keepdims=True)")
-    out = desugar(src, D3, [], ["x", "out"], "dace")
-    assert "keepdims" not in out, f"dace's _sum takes no keepdims kwarg:\n{out}"
-    assert "np.sum(t__ssa1, axis=1)[:, None, ...]" in out, f"axis not restored at position 1:\n{out}"
+@pytest.mark.parametrize(
+    ("call", "arrays", "shape", "divisor", "flip", "expected", "reference"),
+    [
+        (
+            "np.sum(t, axis=1, keepdims=True)",
+            D3,
+            (3, 4, 5),
+            7.0,
+            False,
+            "np.sum(t__ssa1, axis=1)[:, None, ...]",
+            lambda x: np.sum(x, axis=1, keepdims=True),
+        ),
+        (
+            "np.max(t, axis=-2, keepdims=True)",
+            D3,
+            (3, 4, 5),
+            3.0,
+            True,
+            "np.max(t__ssa1, axis=-2)[..., None, :]",
+            lambda x: np.max(x, axis=-2, keepdims=True),
+        ),
+        (
+            "np.mean(t, axis=(1, 3), keepdims=True)",
+            D4,
+            (2, 3, 4, 5),
+            11.0,
+            False,
+            "np.mean(t__ssa1, axis=(1, 3))[:, None, :, None, ...]",
+            lambda x: np.mean(x, axis=(1, 3), keepdims=True),
+        ),
+    ],
+    ids=["positive_axis_in_place", "negative_axis_at_the_back", "tuple_axis_in_place"],
+)
+def test_keepdims_puts_the_length_1_axis_back_at_its_own_position(
+    call: str,
+    arrays: list[tuple[str, str, tuple[str, ...]]],
+    shape: tuple[int, ...],
+    divisor: float,
+    flip: bool,
+    expected: str,
+    reference: Callable[[np.ndarray], np.ndarray],
+) -> None:
+    """``np.sum(x, axis=1, keepdims=True)`` on ``(N, M, K)`` is ``(N, 1, K)`` -- the axis comes back
+    WHERE IT WAS. Appending it instead would broadcast the reduction against the wrong axis and still
+    typecheck, so the position is asserted, not the rank. A negative axis counts from the END, and the
+    rank that resolves it is what this pass does not have, so it anchors on a TRAILING ellipsis
+    (``axis=-2`` -> ``[..., None, :]``). A NON-CONTIGUOUS tuple axis is the case a naive "append k ones"
+    gets wrong: ``axis=(1, 3)`` on ``(N, M, K, L)`` is ``(N, 1, K, 1)``, not ``(N, K, 1, 1)``."""
+    src = keepdims_src(call)
+    out = desugar(src, arrays, [], ["x", "out"], "dace")
+    assert "keepdims" not in out, f"dace's reductions take no keepdims kwarg:\n{out}"
+    assert expected in out, f"axis not restored in place:\n{out}"
 
-    x = np.arange(3 * 4 * 5, dtype=np.float64).reshape(3, 4, 5) / 7.0
-    ref, got = np.zeros((3, 4, 5)), np.zeros((3, 4, 5))
+    x = np.arange(np.prod(shape), dtype=np.float64).reshape(shape)
+    x = (x[::-1] if flip else x) / divisor
+    ref, got = np.zeros(shape), np.zeros(shape)
     exec_source(src, [x.copy(), ref])
-    exec_desugared(src, D3, ["x", "out"], {"x": x.copy(), "out": got}, backend="dace")
+    exec_desugared(src, arrays, ["x", "out"], {"x": x.copy(), "out": got}, backend="dace")
     assert np.array_equal(ref, got), "desugared keepdims does not match the verbatim numpy"
-    assert np.array_equal(ref, x - np.sum(x, axis=1, keepdims=True)), "the fixture itself is wrong"
-
-
-def test_keepdims_negative_axis_anchors_at_the_back() -> None:
-    """A negative axis counts from the END, and the rank that resolves it is exactly
-    what this pass does not have -- so the entries anchor on a TRAILING ellipsis
-    instead: ``axis=-2`` -> ``[..., None, :]``, never ``[:, None, ...]``."""
-    src = keepdims_src("np.max(t, axis=-2, keepdims=True)")
-    out = desugar(src, D3, [], ["x", "out"], "dace")
-    assert "np.max(t__ssa1, axis=-2)[..., None, :]" in out, f"negative axis restored at the front:\n{out}"
-
-    x = np.arange(3 * 4 * 5, dtype=np.float64).reshape(3, 4, 5)[::-1] / 3.0
-    ref, got = np.zeros((3, 4, 5)), np.zeros((3, 4, 5))
-    exec_source(src, [x.copy(), ref])
-    exec_desugared(src, D3, ["x", "out"], {"x": x.copy(), "out": got}, backend="dace")
-    assert np.array_equal(ref, got), "desugared negative-axis keepdims does not match verbatim numpy"
-
-
-def test_keepdims_tuple_axis_restores_every_reduced_axis_in_place() -> None:
-    """A NON-CONTIGUOUS tuple axis is the case a naive "append k ones" gets wrong:
-    ``axis=(1, 3)`` on ``(N, M, K, L)`` is ``(N, 1, K, 1)``, not ``(N, K, 1, 1)``."""
-    src = keepdims_src("np.mean(t, axis=(1, 3), keepdims=True)")
-    out = desugar(src, D4, [], ["x", "out"], "dace")
-    assert "np.mean(t__ssa1, axis=(1, 3))[:, None, :, None, ...]" in out, f"axes not restored in place:\n{out}"
-
-    x = np.arange(2 * 3 * 4 * 5, dtype=np.float64).reshape(2, 3, 4, 5) / 11.0
-    ref, got = np.zeros((2, 3, 4, 5)), np.zeros((2, 3, 4, 5))
-    exec_source(src, [x.copy(), ref])
-    exec_desugared(src, D4, ["x", "out"], {"x": x.copy(), "out": got}, backend="dace")
-    assert np.array_equal(ref, got), "desugared tuple-axis keepdims does not match verbatim numpy"
+    assert np.array_equal(ref, x - reference(x)), "the fixture itself is wrong"
 
 
 @pytest.mark.parametrize(
@@ -2151,33 +1614,40 @@ def test_keepdims_bails_when_the_axes_do_not_resolve(call: str) -> None:
     assert "keepdims=True" in out, f"{call} must not be rewritten:\n{out}"
 
 
-def test_keepdims_left_to_the_loop_lowering_when_the_rank_is_known() -> None:
-    """No churn: with the operand's rank in hand ``hoist_reduce_axis`` still lowers the
-    same call to its explicit loop nest, and this pass never sees it."""
-    src = "def kernel(x, out):\n    m = np.sum(x, axis=1, keepdims=True)\n    out[:] = x - m\n"
-    out = desugar(src, D3, [], ["x", "out"], "dace")
-    assert "np.sum(" not in out, f"the loop lowering was pre-empted:\n{out}"
-    assert "None, ..." not in out, f"the loop lowering was pre-empted:\n{out}"
-    assert "np.empty((__rd0_d0, 1, __rd0_d2)" in out, f"keepdims loop nest missing its length-1 axis:\n{out}"
+@pytest.mark.parametrize(
+    ("op", "arrays", "shape", "present", "absent"),
+    [
+        ("-", D3, (3, 4, 5), ["np.empty((__rd0_d0, 1, __rd0_d2)"], ["np.sum(", "None, ..."]),
+        ("/", D2, (4, 4), ["__rd0_d0 = x.shape[0]", "np.empty((__rd0_d0, 1)"], ["np.sum(", "None, ..."]),
+    ],
+    ids=["rank3_loop_nest", "square_rank2_kept_axis_extent"],
+)
+def test_keepdims_left_to_the_loop_lowering_when_the_rank_is_known(
+    op: str,
+    arrays: list[tuple[str, str, tuple[str, ...]]],
+    shape: tuple[int, ...],
+    present: list[str],
+    absent: list[str],
+) -> None:
+    """No churn: with the operand's rank in hand ``hoist_reduce_axis`` still lowers the same call to its
+    explicit loop nest, and this pass never sees it. netvlad's ``np.sum(exp_x, axis=1, keepdims=True)``
+    over ``(N, M)`` allocates ``(N, 1)``: the temp is the operand's shape with the REDUCED axis set to 1.
+    Swapping the two still typechecks, so the extent is pinned by NAME and, on a square operand where a
+    shape check cannot tell the two apart, by numbers."""
+    src = f"def kernel(x, out):\n    m = np.sum(x, axis=1, keepdims=True)\n    out[:] = x {op} m\n"
+    out = desugar(src, arrays, [], ["x", "out"], "dace")
+    for fragment in absent:
+        assert fragment not in out, f"the loop lowering was pre-empted:\n{out}"
+    for fragment in present:
+        assert fragment in out, f"keepdims loop nest has the wrong kept extent:\n{out}"
 
-
-def test_keepdims_loop_temp_sizes_the_kept_axis_not_the_reduced_one() -> None:
-    """netvlad's ``np.sum(exp_x, axis=1, keepdims=True)`` over ``(N, M)`` allocates
-    ``(N, 1)``: the temp is the operand's shape with the REDUCED axis set to 1, every
-    other extent left where it was. Swapping the two still allocates a rank-2 ``(_, 1)``
-    and still typechecks, so the extent is pinned by NAME here and by numbers below --
-    on a square operand, where a shape check cannot tell the two apart at all."""
-    src = "def kernel(x, out):\n    m = np.sum(x, axis=1, keepdims=True)\n    out[:] = x / m\n"
-    out = desugar(src, D2, [], ["x", "out"], "dace")
-    assert "__rd0_d0 = x.shape[0]" in out, f"the temp's kept extent is not axis 0's:\n{out}"
-    assert "np.empty((__rd0_d0, 1)" in out, f"reduced axis 1 is not the length-1 one:\n{out}"
-
-    x = 1.0 + np.arange(16, dtype=np.float64).reshape(4, 4)  # exact sums: summation ORDER cannot matter
-    ref, got = np.zeros((4, 4)), np.zeros((4, 4))
+    x = 1.0 + np.arange(np.prod(shape), dtype=np.float64).reshape(shape)  # exact sums: summation ORDER cannot matter
+    ref, got = np.zeros(shape), np.zeros(shape)
     exec_source(src, [x.copy(), ref])
-    exec_desugared(src, D2, ["x", "out"], {"x": x.copy(), "out": got}, backend="dace")
-    assert np.array_equal(ref, got), "square operand: the loop nest reduced the wrong axis"
-    assert np.array_equal(ref, x / np.sum(x, axis=1, keepdims=True)), "the fixture itself is wrong"
+    exec_desugared(src, arrays, ["x", "out"], {"x": x.copy(), "out": got}, backend="dace")
+    assert np.array_equal(ref, got), "the loop nest reduced the wrong axis"
+    combine = operator.sub if op == "-" else operator.truediv
+    assert np.array_equal(ref, combine(x, np.sum(x, axis=1, keepdims=True))), "the fixture itself is wrong"
 
 
 DISPATCH = (

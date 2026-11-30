@@ -3,8 +3,9 @@
 import ast
 from typing import Protocol
 
-from hpcagent_bench.translators.numpyto_common.ast_build import name_
+from hpcagent_bench.translators.numpyto_common.ast_build import name_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import numpy_submodule_attr
+from hpcagent_bench.translators.numpyto_common.subscripts import is_newaxis
 
 __all__ = [
     "AUG_OP_SRC",
@@ -21,6 +22,7 @@ __all__ = [
     "eigh_call_kind",
     "is_eigh_assign_target",
     "name_store_counts",
+    "newaxis_view_units",
     "reachable_functions",
     "replace_call_with_name",
     "tuple_len",
@@ -39,7 +41,9 @@ class DesugarPass(Protocol):
 
     changed: bool
 
-    def visit(self, node: ast.stmt) -> ast.stmt | list[ast.stmt] | None: ...
+    def visit(self, node: ast.stmt) -> ast.stmt | list[ast.stmt] | None:
+        """Rewrite one statement."""
+        ...
 
 
 class RewritePass(ast.NodeTransformer):
@@ -70,6 +74,7 @@ LIKE_CTORS = {"empty_like", "zeros_like", "ones_like"}
 
 
 def tuple_len(node: ast.expr) -> int | None:
+    """The length of a tuple or list literal, or None."""
     if isinstance(node, (ast.Tuple, ast.List)):
         return len(node.elts)
     return None
@@ -104,7 +109,7 @@ def eigh_alias_names(tree: ast.AST) -> set:
     """Names bound to ``scipy.linalg.eigh`` by ``from scipy.linalg import eigh [as X]``; attribute calls
     (``np.linalg.eigh``, ``scipy.linalg.eigh``) are recognised separately."""
     out = set()
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         if isinstance(node, ast.ImportFrom) and node.module in ("scipy.linalg", "scipy"):
             for al in node.names:
                 base = al.name if node.module == "scipy.linalg" else None
@@ -190,7 +195,7 @@ def name_store_counts(fn: ast.FunctionDef) -> dict[str, int]:
     counts: dict[str, int] = {}
     for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs:
         counts[a.arg] = counts.get(a.arg, 0) + 1
-    for node in ast.walk(fn):
+    for node in walk_nodes(fn):
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             counts[node.id] = counts.get(node.id, 0) + 1
     return counts
@@ -209,5 +214,35 @@ def reachable_functions(funcs: list[ast.FunctionDef], entry: str) -> set[str]:
         if name in seen:
             continue
         seen.add(name)
-        stack.extend(n.id for n in ast.walk(by_name[name]) if isinstance(n, ast.Name) and n.id in by_name)
+        stack.extend(n.id for n in walk_nodes(by_name[name]) if isinstance(n, ast.Name) and n.id in by_name)
     return seen
+
+
+def newaxis_view_units(fn: ast.FunctionDef, name: str) -> tuple[bool, ...] | None:
+    """Where ``name``'s size-1 axes sit when ``fn`` binds it exactly once to a view of a name by full slices and at
+    least one newaxis (cfd's ``momentum_i = momentum[:, np.newaxis, :]`` gives ``(False, True, False)``); None for
+    any other binding. A full slice keeps an axis whose size this cannot see, so it reads as sized."""
+    if name_store_counts(fn).get(name) != 1:
+        return None
+    for node in walk_nodes(fn):
+        if not (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id == name
+        ):
+            continue
+        value = node.value
+        if not (isinstance(value, ast.Subscript) and isinstance(value.value, ast.Name)):
+            return None
+        entries = value.slice.elts if isinstance(value.slice, ast.Tuple) else [value.slice]
+        units: list[bool] = []
+        for e in entries:
+            if is_newaxis(e):
+                units.append(True)
+            elif isinstance(e, ast.Slice) and e.lower is None and e.upper is None and e.step is None:
+                units.append(False)
+            else:
+                return None
+        return tuple(units) if any(units) else None
+    return None

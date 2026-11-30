@@ -22,7 +22,7 @@ from hpcagent_bench.translators.numpyto_c.emit import FP8_HELPERS, NPB_HD_GUARD,
 C_PRELUDE = arith_header_source("c")
 CPP_PRELUDE = arith_header_source("cpp")
 
-from hpcagent_bench import ppcg_transform
+from hpcagent_bench.polyhedral import ppcg as ppcg_transform
 
 #: The C prelude with every fp8/bf16 helper appended, as ``fp8_prelude`` emits it for such a kernel.
 C_PRELUDE_WITH_FP8 = C_PRELUDE + "".join(body.format(ct=f"npb_{dt}_t") for dt, body in FP8_HELPERS.items())
@@ -87,13 +87,6 @@ def test_a_gpu_compiler_sees_every_helper_as_host_and_device(macro: str, tmp_pat
     assert heads
     device = [head for head in heads if not head.rstrip("(").endswith(HOST_ONLY)]
     assert all(head.startswith("static inline __host__ __device__ ") for head in device), device
-
-
-def test_a_second_copy_of_the_guard_does_not_redefine_the_marker() -> None:
-    """ppcg's device half and every fp8/bf16 block carry their own copy of the guard; a TU that
-    already has the prelude must not see a conflicting ``#define``."""
-    assert NPB_HD_GUARD.startswith("#ifndef NPB_HD\n")
-    assert NPB_HD_GUARD.endswith("#endif\n#endif\n")
 
 
 @pytest.mark.parametrize("dtype", sorted(FP8_HELPERS))

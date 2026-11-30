@@ -4,7 +4,7 @@ import ast
 import copy
 from collections.abc import Mapping, Sequence
 
-from hpcagent_bench.translators.numpyto_common.ast_build import const_int, name_
+from hpcagent_bench.translators.numpyto_common.ast_build import const_int
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import NP_ZEROS_ALIASES
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import extent_is_scalar, iter_extent_of
@@ -13,7 +13,6 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import const_or
 __all__ = [
     "ResolveArrShape",
     "ShapeMidExpressionRewriter",
-    "const_int_index",
     "fold_shape_reads_in_table",
     "is_newaxis",
     "is_newaxis_result_axis",
@@ -28,13 +27,6 @@ def negative_literal_offset(node: ast.expr) -> int | None:
     form numpy source parses to -- else None. Numpy counts such an index from the end of its axis."""
     k = const_int(node)
     return -k if k is not None and k < 0 else None
-
-
-def const_int_index(node: ast.expr) -> int | None:
-    """Return the integer value of a constant subscript index (``arr[3]`` /
-    ``arr[-1]``), or ``None`` for a non-constant one. Numpy spells a negative
-    literal index as ``UnaryOp(USub, Constant)``, not a signed ``Constant``."""
-    return const_int(node)
 
 
 def is_newaxis_result_axis(sub: ast.Subscript, k: int) -> bool:
@@ -86,6 +78,7 @@ class ShapeMidExpressionRewriter(ast.NodeTransformer):
         self.arrays_shapes = arrays_shapes
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        """Replace ``arr.shape[k]`` with its shape symbol."""
         # Check the ``arr.shape[k]`` pattern BEFORE descending into
         # the children -- otherwise ``visit_Attribute`` would rewrite
         # the ``arr.shape`` inner node to a Tuple and the pattern
@@ -108,7 +101,7 @@ class ShapeMidExpressionRewriter(ast.NodeTransformer):
             and node.value.attr == "shape"
             and isinstance(node.value.value, (ast.Subscript, ast.Call))
         ):
-            k = const_int_index(node.slice)
+            k = const_int(node.slice)
             if k is not None:
                 ext = iter_extent_of(node.value.value, self.arrays_shapes)
                 if ext is not None and -len(ext) <= k < len(ext):
@@ -122,6 +115,7 @@ class ShapeMidExpressionRewriter(ast.NodeTransformer):
         return node
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Replace ``len(arr)`` with the first extent's symbol."""
         self.generic_visit(node)
         # ``len(arr)`` -> the array's FIRST-dim size symbol (numpy ``len`` is
         # ``shape[0]``). C / C++ have no array ``len`` and Fortran's ``len`` is
@@ -141,6 +135,7 @@ class ShapeMidExpressionRewriter(ast.NodeTransformer):
         return node
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        """Replace a bare ``.shape`` with the tuple of its extents."""
         self.generic_visit(node)
         if not isinstance(node.value, ast.Name):
             # Bare ``<array-expr>.shape`` on a Subscript or CALL base (``Y.shape`` where
@@ -343,28 +338,34 @@ class ResolveArrShape(ast.NodeTransformer):
         return ast.unparse(tree)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        """Resolve the shape reads of the function body."""
         node.body = self.visit_stmt_list(node.body)
         return node
 
     def visit_For(self, node: ast.For) -> ast.AST:
+        """Resolve the shape reads of a for loop."""
         node.iter = self.visit(node.iter)
         node.body = self.visit_stmt_list(node.body)
         node.orelse = self.visit_stmt_list(node.orelse)
         return node
 
     def visit_If(self, node: ast.If) -> ast.AST:
+        """Resolve the shape reads of an ``if``."""
         return self.visit_conditional(node)
 
     def visit_While(self, node: ast.While) -> ast.AST:
+        """Resolve the shape reads of a while loop."""
         return self.visit_conditional(node)
 
     def visit_conditional(self, node: ast.If | ast.While) -> ast.AST:
+        """Resolve the shape reads of a conditional's test and bodies."""
         node.test = self.visit(node.test)
         node.body = self.visit_stmt_list(node.body)
         node.orelse = self.visit_stmt_list(node.orelse)
         return node
 
     def visit_stmt_list(self, node: Sequence[ast.stmt]) -> list[ast.stmt]:
+        """Resolve the shape reads of a statement list, tracking the shapes it rebinds."""
         out: list[ast.stmt] = []
         for stmt in node:
             new_stmt = self.visit(stmt)
@@ -462,6 +463,7 @@ class ResolveArrShape(ast.NodeTransformer):
         return False
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        """Replace a constant-index ``.shape`` read of a known array with its symbol."""
         self.generic_visit(node)
         if not (
             isinstance(node.value, ast.Attribute)
@@ -475,14 +477,4 @@ class ResolveArrShape(ast.NodeTransformer):
         if not src or node.slice.value >= len(src):
             return node
         tok = src[node.slice.value]
-        # Plain literal int / identifier shortcut.
-        try:
-            return ast.Constant(value=int(tok))
-        except (TypeError, ValueError):
-            pass
-        # Try parsing as a pure expression -- ``H - K + 1`` / ``N`` /
-        # ``(N + 1)``. Strip any surrounding parens for cleanliness.
-        try:
-            return ast.parse(str(tok), mode="eval").body
-        except (SyntaxError, ValueError):
-            return name_(str(tok))
+        return const_or_name(tok)

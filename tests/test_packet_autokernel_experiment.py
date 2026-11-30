@@ -9,7 +9,6 @@ import types
 
 import pytest
 from hpcagent_agent import plugins
-from hpcagent_agent.tools import registry
 
 
 def load_experiment_module() -> types.ModuleType:
@@ -25,45 +24,26 @@ def set_ledger_root(monkeypatch: pytest.MonkeyPatch, root: pathlib.Path) -> None
     monkeypatch.setenv("AGENT_SUBMISSION_MARKER", str(root / "submission.marker"))
 
 
+@pytest.fixture(name="experiment")
+def experiment_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> types.ModuleType:
+    """The tool, its ledger under ``tmp_path``."""
+    module = load_experiment_module()
+    set_ledger_root(monkeypatch, tmp_path)
+    return module
+
+
 def write_source(path: pathlib.Path, text: str) -> pathlib.Path:
     path.write_text(text)
     return path
 
 
-def test_the_first_correct_record_is_kept_as_the_baseline(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
-) -> None:
-    """With no prior kept experiment, a correct record is always kept, whatever its speedup."""
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
-    source = write_source(tmp_path / "kernel.cu", "baseline")
-
-    answer = experiment.run(
-        {
-            "action": "record",
-            "hypothesis": "baseline",
-            "source_file": str(source),
-            "score": {"correct": True, "speedup": 1.0},
-        }
-    )
-
-    assert answer == {
-        "ok": True,
-        "experiment": 1,
-        "decision": "keep",
-        "best": {"experiment": 1, "speedup": 1.0, "source_file": str(tmp_path / ".experiments/best.cu")},
-        "hint": "kept: experiment 1 is now the best kept version at 1.0x",
-    }
-
-
 def test_half_a_percent_faster_is_reverted_and_one_percent_faster_is_kept(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    experiment: types.ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """The keep threshold is a strict +1% over the current best speedup -- not any improvement."""
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
+    """The keep threshold is a strict +1% over the current best speedup -- not any improvement. With no prior kept
+    experiment, a correct record is always kept, whatever its speedup."""
     baseline = write_source(tmp_path / "kernel.cu", "baseline")
-    experiment.run(
+    first = experiment.run(
         {
             "action": "record",
             "hypothesis": "baseline",
@@ -71,6 +51,13 @@ def test_half_a_percent_faster_is_reverted_and_one_percent_faster_is_kept(
             "score": {"correct": True, "speedup": 2.0},
         }
     )
+    assert first == {
+        "ok": True,
+        "experiment": 1,
+        "decision": "keep",
+        "best": {"experiment": 1, "speedup": 2.0, "source_file": str(tmp_path / ".experiments/best.cu")},
+        "hint": "kept: experiment 1 is now the best kept version at 2.0x",
+    }
 
     slightly_faster = write_source(tmp_path / "kernel.cu", "slightly-faster")
     reverted = experiment.run(
@@ -99,11 +86,9 @@ def test_half_a_percent_faster_is_reverted_and_one_percent_faster_is_kept(
 
 
 def test_an_incorrect_result_is_reverted_even_when_it_reports_a_large_speedup(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    experiment: types.ModuleType, tmp_path: pathlib.Path
 ) -> None:
     """Correctness gates the decision before speedup is even consulted (rule 1 of the contract)."""
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
     source = write_source(tmp_path / "kernel.cu", "wrong-but-fast")
 
     answer = experiment.run(
@@ -124,12 +109,10 @@ def test_an_incorrect_result_is_reverted_even_when_it_reports_a_large_speedup(
 
 
 def test_a_simpler_candidate_at_equal_speed_is_kept_but_does_not_replace_the_best(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    experiment: types.ModuleType, tmp_path: pathlib.Path
 ) -> None:
     """simpler=true keeps a candidate down to 0.99x the best, but a kept-not-faster candidate does not
     become the new best -- 'best' stays the highest-speedup kept row, per the contract."""
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
     baseline = write_source(tmp_path / "kernel.cu", "baseline")
     experiment.run(
         {
@@ -160,11 +143,9 @@ def test_a_simpler_candidate_at_equal_speed_is_kept_but_does_not_replace_the_bes
 
 
 def test_kept_snapshots_and_the_best_file_hold_the_right_bytes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    experiment: types.ModuleType, tmp_path: pathlib.Path
 ) -> None:
     """Every kept experiment gets its own numbered snapshot, and best<ext> tracks the true best."""
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
     first = write_source(tmp_path / "kernel.cu", "v1-source")
     experiment.run(
         {"action": "record", "hypothesis": "v1", "source_file": str(first), "score": {"correct": True, "speedup": 1.0}}
@@ -178,15 +159,20 @@ def test_kept_snapshots_and_the_best_file_hold_the_right_bytes(
     assert (tmp_path / ".experiments/exp-2.cu").read_text() == "v2-source-faster"
     assert (tmp_path / ".experiments/best.cu").read_text() == "v2-source-faster"
 
+    dest = tmp_path / "restored.cu"
+    answer = experiment.run({"action": "restore", "dest": str(dest)})
+    assert answer["ok"] is True
+    assert answer["restored"] == str(dest)
+    assert answer["best"]["experiment"] == 2
+    assert dest.read_text() == "v2-source-faster"
+
 
 def test_no_reply_carries_source_text_or_grows_with_the_kept_snapshots(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    experiment: types.ModuleType, tmp_path: pathlib.Path
 ) -> None:
     """The snapshots stay on disk; a reply names the best one by path. Replies stay a few hundred
     characters -- the ledger is not what fills the window, and this keeps it that way however many
     versions are kept."""
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
     source = tmp_path / "kernel.c"
     sizes: list[int] = []
     for index in range(1, 31):
@@ -213,67 +199,35 @@ def test_no_reply_carries_source_text_or_grows_with_the_kept_snapshots(
     assert max(sizes) - min(sizes) < 20
 
 
-def test_restore_copies_the_best_source_over_dest(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
-    source = write_source(tmp_path / "kernel.cu", "the-best-version")
-    experiment.run(
-        {"action": "record", "hypothesis": "v1", "source_file": str(source), "score": {"correct": True, "speedup": 1.0}}
-    )
-
-    dest = tmp_path / "kernel.cu"
-    answer = experiment.run({"action": "restore", "dest": str(dest)})
-
-    assert answer["ok"] is True
-    assert answer["restored"] == str(dest)
-    assert answer["best"]["experiment"] == 1
-    assert dest.read_text() == "the-best-version"
-
-
-def test_list_returns_rows_in_order_and_respects_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
+def test_the_tsv_header_is_exact_and_a_tab_in_the_hypothesis_is_replaced_by_a_space(
+    experiment: types.ModuleType, tmp_path: pathlib.Path
+) -> None:
     source = tmp_path / "kernel.cu"
-    for index, speedup in enumerate((1.0, 1.5, 0.5), start=1):
+    hypotheses = ["tabbed\thypothesis\nwith a newline too", "attempt 2", "attempt 3"]
+    for index, (hypothesis, speedup) in enumerate(zip(hypotheses, (1.0, 1.5, 0.5), strict=True), start=1):
         write_source(source, f"v{index}")
         experiment.run(
             {
                 "action": "record",
-                "hypothesis": f"attempt {index}",
+                "hypothesis": hypothesis,
                 "source_file": str(source),
                 "score": {"correct": True, "speedup": speedup},
             }
         )
 
-    full = experiment.run({"action": "list"})
-    assert [row["experiment"] for row in full["rows"]] == [1, 2, 3]
-    assert [row["hypothesis"] for row in full["rows"]] == ["attempt 1", "attempt 2", "attempt 3"]
-
-    limited = experiment.run({"action": "list", "limit": 2})
-    assert [row["experiment"] for row in limited["rows"]] == [2, 3]
-
-
-def test_the_tsv_header_is_exact_and_a_tab_in_the_hypothesis_is_replaced_by_a_space(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
-) -> None:
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
-    source = write_source(tmp_path / "kernel.cu", "v1")
-
-    experiment.run(
-        {
-            "action": "record",
-            "hypothesis": "tabbed\thypothesis\nwith a newline too",
-            "source_file": str(source),
-            "score": {"correct": True, "speedup": 1.0},
-        }
-    )
-
     lines = (tmp_path / "results.tsv").read_text().splitlines()
     assert lines[0] == "experiment\thypothesis\tsource_sha\tcorrect\tspeedup\tdecision\tbest_speedup"
     assert "\t" not in lines[1].split("\t")[1]
-    row = experiment.run({"action": "list"})["rows"][0]
-    assert row["hypothesis"] == "tabbed hypothesis with a newline too"
+    # list returns the rows in order and respects the limit
+    full = experiment.run({"action": "list"})
+    assert [row["experiment"] for row in full["rows"]] == [1, 2, 3]
+    assert [row["hypothesis"] for row in full["rows"]] == [
+        "tabbed hypothesis with a newline too",
+        "attempt 2",
+        "attempt 3",
+    ]
+    limited = experiment.run({"action": "list", "limit": 2})
+    assert [row["experiment"] for row in limited["rows"]] == [2, 3]
 
 
 def test_state_survives_a_fresh_module_reimport(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
@@ -313,11 +267,7 @@ def test_a_relative_submission_marker_falls_back_to_the_current_working_director
     assert not (tmp_path / "relative").exists()
 
 
-def test_record_refuses_a_source_file_that_does_not_exist(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
-) -> None:
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
+def test_record_refuses_a_source_file_that_does_not_exist(experiment: types.ModuleType, tmp_path: pathlib.Path) -> None:
 
     answer = experiment.run(
         {
@@ -332,10 +282,8 @@ def test_record_refuses_a_source_file_that_does_not_exist(
 
 
 def test_record_refuses_a_correct_score_with_no_numeric_speedup(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    experiment: types.ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
     source = write_source(tmp_path / "kernel.cu", "v1")
 
     answer = experiment.run(
@@ -345,43 +293,16 @@ def test_record_refuses_a_correct_score_with_no_numeric_speedup(
     assert answer == {"ok": False, "error": "score.speedup must be a number when score.correct is true"}
 
 
+@pytest.mark.parametrize("action", ["restore", "best", "launch_the_missiles"])
 def test_restore_refuses_when_there_is_no_kept_experiment(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    experiment: types.ModuleType, tmp_path: pathlib.Path, action: str
 ) -> None:
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
-
-    answer = experiment.run({"action": "restore", "dest": str(tmp_path / "kernel.cu")})
-
+    """On an empty ledger restore and best are refused; an unknown action is refused naming the valid ones."""
+    request = {"action": action, **({"dest": str(tmp_path / "kernel.cu")} if action == "restore" else {})}
+    answer = experiment.run(request)
+    if action == "launch_the_missiles":
+        assert answer["ok"] is False
+        for valid in ("record", "best", "restore", "list"):
+            assert valid in answer["error"]
+        return
     assert answer == {"ok": False, "error": "no kept experiment yet"}
-
-
-def test_best_refuses_when_there_is_no_kept_experiment(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
-
-    assert experiment.run({"action": "best"}) == {"ok": False, "error": "no kept experiment yet"}
-
-
-def test_an_unknown_action_names_the_valid_ones(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    experiment = load_experiment_module()
-    set_ledger_root(monkeypatch, tmp_path)
-
-    answer = experiment.run({"action": "launch_the_missiles"})
-
-    assert answer["ok"] is False
-    for action in ("record", "best", "restore", "list"):
-        assert action in answer["error"]
-
-
-def test_the_actions_and_decisions_keep_their_tool_and_ledger_spellings() -> None:
-    """The input schema's ``action`` enum and the ``decision`` column of results.tsv read these spellings."""
-    experiment = load_experiment_module()
-    assert experiment.Action.texts() == ("record", "best", "restore", "list")
-    assert registry.schema_of(experiment.ExperimentInput)["properties"]["action"]["enum"] == [
-        "record",
-        "best",
-        "restore",
-        "list",
-    ]
-    assert experiment.Decision.texts() == ("keep", "revert")

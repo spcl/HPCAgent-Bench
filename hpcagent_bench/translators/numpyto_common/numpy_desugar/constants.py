@@ -8,9 +8,10 @@ from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 from hpcagent_bench.translators.numpyto_common import dtypes
-from hpcagent_bench.translators.numpyto_common.ast_build import SubstituteLoads, const_int, literal_loads
+from hpcagent_bench.translators.numpyto_common.ast_build import SubstituteLoads, const_int, literal_loads, walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
-from hpcagent_bench.translators.numpyto_common.numpy_desugar.common import name_store_counts
+from hpcagent_bench.translators.numpyto_common.limits import CALL_GRAPH_ROUNDS
+from hpcagent_bench.translators.numpyto_common.numpy_desugar.common import name_store_counts, newaxis_view_units
 
 __all__ = [
     "BINARY_OPS",
@@ -68,6 +69,7 @@ class FinfoEpsFold(ast.NodeTransformer):
         self.eps = dtypes.float_eps(working_float_dtype(precision))
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        """Fold ``np.finfo(...).eps`` to the working dtype's epsilon."""
         self.generic_visit(node)
         call = node.value
         if (
@@ -77,6 +79,10 @@ class FinfoEpsFold(ast.NodeTransformer):
             and call.func.attr == "finfo"
             and is_numpy_module(call.func.value)
         ):
+            # ``np.finfo(np.float32)`` names its dtype; ``np.finfo(x.dtype)`` is the working precision.
+            named = call.args[0] if call.args else None
+            if isinstance(named, ast.Attribute) and is_numpy_module(named.value) and named.attr.startswith("float"):
+                return ast.copy_location(ast.Constant(value=dtypes.float_eps(named.attr)), node)
             return ast.copy_location(ast.Constant(value=self.eps), node)
         return node
 
@@ -135,7 +141,7 @@ def const_name_values(fn: ast.AST) -> dict[str, object]:
     if isinstance(fn, ast.FunctionDef):
         for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs:
             stores[a.arg] = stores.get(a.arg, 0) + 1
-    for node in ast.walk(fn):
+    for node in walk_nodes(fn):
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             stores[node.id] = stores.get(node.id, 0) + 1
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
@@ -193,8 +199,9 @@ class ConstComprehensionFold(ast.NodeTransformer):
         self.changed = False
 
     def foldable(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) -> bool:
-        bound = {n.id for g in node.generators for n in ast.walk(g.target) if isinstance(n, ast.Name)}
-        for n in ast.walk(node):
+        """Whether the comprehension reads only constants and its own targets."""
+        bound = {n.id for g in node.generators for n in walk_nodes(g.target) if isinstance(n, ast.Name)}
+        for n in walk_nodes(node):
             if isinstance(
                 n,
                 (
@@ -219,6 +226,7 @@ class ConstComprehensionFold(ast.NodeTransformer):
         return True
 
     def fold_(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) -> ast.expr:
+        """Fold a constant comprehension into its literal value."""
         if not self.foldable(node):
             return node
         try:
@@ -234,6 +242,7 @@ class ConstComprehensionFold(ast.NodeTransformer):
         return ast.copy_location(lit, node)
 
     def visit_ListComp(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) -> ast.AST:
+        """Fold a constant comprehension."""
         self.generic_visit(node)
         return self.fold_(node)
 
@@ -289,6 +298,7 @@ class ConstEvaluator:
         self.names = names
 
     def value(self, node: ast.expr, scope: dict[str, Value]) -> Value:
+        """Evaluate an expression in ``scope``."""
         if isinstance(node, ast.Constant):
             return node.value
         if isinstance(node, ast.Name):
@@ -316,6 +326,7 @@ class ConstEvaluator:
         raise NotImplementedError(type(node).__name__)
 
     def display_dict(self, node: ast.Dict, scope: dict[str, Value]) -> dict[Value, Value]:
+        """Evaluate a dict display."""
         result: dict[Value, Value] = {}
         for key, item in zip(node.keys, node.values, strict=False):
             if key is None:
@@ -325,6 +336,7 @@ class ConstEvaluator:
         return result
 
     def boolop(self, node: ast.BoolOp, scope: dict[str, Value]) -> Value:
+        """Evaluate a boolean operation with short-circuiting."""
         result: Value = None
         for operand in node.values:
             result = self.value(operand, scope)
@@ -333,6 +345,7 @@ class ConstEvaluator:
         return result
 
     def compare(self, node: ast.Compare, scope: dict[str, Value]) -> Value:
+        """Evaluate a chained comparison."""
         left = self.value(node.left, scope)
         result: Value = True
         for op, comparator in zip(node.ops, node.comparators, strict=False):
@@ -344,6 +357,7 @@ class ConstEvaluator:
         return result
 
     def call(self, node: ast.Call, scope: dict[str, Value]) -> Value:
+        """Evaluate a call."""
         func = self.value(node.func, scope)
         args = [self.value(a, scope) for a in node.args]
         kwargs: dict[str, Value] = {}
@@ -357,6 +371,7 @@ class ConstEvaluator:
     def comprehension(
         self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, scope: dict[str, Value]
     ) -> Value:
+        """Evaluate a comprehension."""
         # The first iterable is evaluated in the enclosing scope, before the comprehension runs.
         first = iter(self.value(node.generators[0].iter, scope))
         if isinstance(node, ast.DictComp):
@@ -385,6 +400,7 @@ class ConstEvaluator:
                 )
 
     def bind(self, target: ast.expr, item: Value, scope: dict[str, Value]) -> None:
+        """Bind a comprehension target to ``item`` in ``scope``."""
         if isinstance(target, ast.Name):
             scope[target.id] = item
             return
@@ -447,6 +463,7 @@ class ListCompUnroll(ast.NodeTransformer):
         self.changed = False
 
     def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
+        """Unroll a comprehension over a constant iterable into a list literal."""
         self.generic_visit(node)  # an inner comprehension folds/unrolls first
         if len(node.generators) != 1:
             return node
@@ -459,7 +476,7 @@ class ListCompUnroll(ast.NodeTransformer):
         name = gen.target.id
         shadowed = any(
             isinstance(n, ast.Lambda) or (isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load))
-            for n in ast.walk(node.elt)
+            for n in walk_nodes(node.elt)
         )
         if shadowed:
             return node
@@ -475,7 +492,7 @@ class ListCompUnroll(ast.NodeTransformer):
 
 #: Backends whose kernel is called positionally through ``kir.input_args`` and nothing else, so a
 #: defaulted parameter outside that list is a constant -- the fold the native frontend already does.
-DEFAULT_FOLDING_BACKENDS = frozenset({"numba", "pythran"})
+DEFAULT_FOLDING_BACKENDS = frozenset({"numba"})
 
 
 def has_defaulted_parameters(fn: ast.FunctionDef) -> bool:
@@ -503,15 +520,22 @@ def fold_constant_helper_arguments(tree: ast.Module, kernel_name: str) -> bool:
     numba types both arms of ``if flag:`` even when every caller passes ``False``, so a ``None`` buffer
     read under the dead arm fails typing; the substituted literal lets :class:`DeadBranchElim` drop that
     arm first. A helper whose name escapes as a value, a call with keywords or a starred argument, or a
-    parameter the body rebinds is left alone."""
+    parameter the body rebinds is left alone. Rounds over the call graph: a literal substituted into one helper is
+    what it passes on to the next (qe_vexx_k's ``use_coulomb_vcut_ws`` reaches ``_g2_convolution`` through
+    ``_g2_convolution_all``)."""
     helpers = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name != kernel_name}
     sites, escaped = helper_call_sites(tree, helpers)
     changed = False
-    for name, fn in helpers.items():
-        calls = sites.get(name, [])
-        if not calls or name in escaped or not substitutable_helper(fn, calls):
-            continue
-        changed = substitute_loads(fn, constant_parameters(fn, calls)) or changed
+    for unused in range(CALL_GRAPH_ROUNDS):
+        substituted = False
+        for name, fn in helpers.items():
+            calls = sites.get(name, [])
+            if not calls or name in escaped or not substitutable_helper(fn, calls):
+                continue
+            substituted = substitute_loads(fn, constant_parameters(fn, calls)) or substituted
+        changed = changed or substituted
+        if not substituted:
+            break
     return changed
 
 
@@ -521,12 +545,12 @@ def helper_call_sites(
     """Every call of a helper by name, and the helpers whose name is read any other way."""
     sites: dict[str, list[ast.Call]] = {}
     callee_names: set[int] = set()
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in helpers:
             sites.setdefault(node.func.id, []).append(node)
             callee_names.add(id(node.func))
     escaped = {
-        n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id in helpers and id(n) not in callee_names
+        n.id for n in walk_nodes(tree) if isinstance(n, ast.Name) and n.id in helpers and id(n) not in callee_names
     }
     return sites, escaped
 
@@ -537,7 +561,7 @@ def substitutable_helper(fn: ast.FunctionDef, calls: list[ast.Call]) -> bool:
         return False
     if any(c.keywords or any(isinstance(a, ast.Starred) for a in c.args) for c in calls):
         return False
-    return not any(isinstance(n, (ast.Lambda, ast.FunctionDef)) and n is not fn for n in ast.walk(fn))
+    return not any(isinstance(n, (ast.Lambda, ast.FunctionDef)) and n is not fn for n in walk_nodes(fn))
 
 
 def constant_parameters(fn: ast.FunctionDef, calls: list[ast.Call]) -> dict[str, object]:
@@ -546,7 +570,7 @@ def constant_parameters(fn: ast.FunctionDef, calls: list[ast.Call]) -> dict[str,
     # A literal spelled as a subscript base, attribute owner or callee (``None[:, 0]``) is a
     # SyntaxWarning at compile time even under a dead arm, so such a parameter stays a name.
     structural: set[str] = set()
-    for n in ast.walk(fn):
+    for n in walk_nodes(fn):
         if isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.value, ast.Name):
             structural.add(n.value.id)
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
@@ -566,6 +590,118 @@ def constant_parameters(fn: ast.FunctionDef, calls: list[ast.Call]) -> dict[str,
 
 def substitute_loads(fn: ast.FunctionDef, subst: dict[str, Value]) -> bool:
     """Replace every load of a name in ``subst`` inside ``fn`` by its literal. True when one was replaced."""
-    changed = any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in subst for n in ast.walk(fn))
+    changed = any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in subst for n in walk_nodes(fn))
     literal_loads(subst).visit(fn)
     return changed
+
+
+class LiteralIfExpFold(ast.NodeTransformer):
+    """``a if 1 == 0 else b`` -> ``b``: a conditional expression whose test compares two literals."""
+
+    def visit_IfExp(self, node: ast.IfExp) -> ast.expr:
+        """The arm a literal comparison picks; other conditionals stay."""
+        self.generic_visit(node)
+        test = node.test
+        if not (
+            isinstance(test, ast.Compare)
+            and len(test.ops) == 1
+            and isinstance(test.left, ast.Constant)
+            and isinstance(test.comparators[0], ast.Constant)
+            and type(test.ops[0]) in COMPARE_OPS
+        ):
+            return node
+        taken = COMPARE_OPS[type(test.ops[0])](test.left.value, test.comparators[0].value)
+        return node.body if taken else node.orelse
+
+
+def call_literals(fn: ast.FunctionDef, call: ast.Call) -> dict[str, int] | None:
+    """The integer literals ``call`` passes ``fn``'s parameters, by name, positional or keyword; None when ``call``
+    passes a starred argument or a keyword ``fn`` does not name."""
+    names = [a.arg for a in fn.args.args]
+    if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg not in names for k in call.keywords):
+        return None
+    passed = dict(zip(names, call.args, strict=False)) | {k.arg: k.value for k in call.keywords if k.arg}
+    return {
+        name: value.value
+        for name, value in passed.items()
+        if isinstance(value, ast.Constant) and type(value.value) is int
+    }
+
+
+def specialize_helpers_by_literal(tree: ast.Module, kernel_name: str) -> bool:
+    """Clone a helper per integer literal its call sites pass one parameter differently (numba only): max_filter's
+    ``running_max(..., axis=1)`` and ``running_max(..., axis=0)``. Each clone reads its literal, so a branch on it
+    folds and numba types one arm (``np.pad`` by a ``pad_width`` the ``axis`` picks). Only a parameter every call
+    passes a literal, that the body never rebinds, and only for a helper no value or nested scope reaches."""
+    helpers = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name != kernel_name}
+    sites, escaped = helper_call_sites(tree, helpers)
+    changed = False
+    for name, fn in helpers.items():
+        calls = sites.get(name, [])
+        if len(calls) < 2 or name in escaped or fn.args.vararg or fn.args.kwarg or fn.args.kwonlyargs:
+            continue
+        if any(isinstance(n, (ast.Lambda, ast.FunctionDef)) and n is not fn for n in walk_nodes(fn)):
+            continue
+        literals = [call_literals(fn, c) for c in calls]
+        if any(lit is None for lit in literals):
+            continue
+        stores = name_store_counts(fn)
+        split = [
+            a.arg
+            for a in fn.args.args
+            if stores.get(a.arg) == 1
+            and all(lit is not None and a.arg in lit for lit in literals)
+            and len({lit[a.arg] for lit in literals if lit is not None}) > 1
+        ]
+        if not split:
+            continue
+        clones: dict[tuple[int, ...], str] = {}
+        at = tree.body.index(fn)
+        for call, lit in zip(calls, literals, strict=True):
+            assert lit is not None
+            key = tuple(lit[p] for p in split)
+            if key not in clones:
+                clone = copy.deepcopy(fn)
+                clone.name = f"{name}_{'_'.join(str(v).replace('-', 'm') for v in key)}"
+                substitute_loads(clone, {p: lit[p] for p in split})
+                LiteralIfExpFold().visit(clone)
+                clones[key] = clone.name
+                at += 1
+                tree.body.insert(at, clone)
+            call.func = ast.Name(id=clones[key], ctx=ast.Load())
+        changed = True
+    return changed
+
+
+def specialize_helpers_by_unit_axes(tree: ast.Module, kernel_name: str) -> dict[str, str]:
+    """Clone a helper per pattern of size-1 axes its call sites pass (numba only): cfd's ``physical_flux`` takes
+    ``momentum[:, np.newaxis, :]`` at one site and a ``(N, 4, 3)`` gather at the other, so no one seed fits its
+    ``momentum * normal``. Each clone has call sites that agree, which :func:`unit_axis_seeds` then reads. Only
+    positional calls of a helper no value or nested scope reaches. Returns ``{clone: helper}``."""
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    helpers = {name: fn for name, fn in funcs.items() if name != kernel_name}
+    sites, escaped = helper_call_sites(tree, helpers)
+    owner = {id(c): fn for fn in funcs.values() for c in walk_nodes(fn) if isinstance(c, ast.Call)}
+    families: dict[str, str] = {}
+    for name, fn in helpers.items():
+        calls = [c for c in sites.get(name, []) if id(c) in owner]
+        if len(calls) < 2 or name in escaped or not substitutable_helper(fn, calls):
+            continue
+        keys = [
+            tuple(newaxis_view_units(owner[id(c)], a.id) if isinstance(a, ast.Name) else None for a in c.args)
+            for c in calls
+        ]
+        if len(set(keys)) < 2 or all(all(u is None for u in key) for key in keys):
+            continue
+        clones: dict[tuple[tuple[bool, ...] | None, ...], str] = {}
+        at = tree.body.index(fn)
+        for call, key in zip(calls, keys, strict=True):
+            if key not in clones:
+                clone = copy.deepcopy(fn)
+                clone.name = f"{name}_u{len(clones)}"
+                clones[key] = clone.name
+                families[clone.name] = name
+                at += 1
+                tree.body.insert(at, clone)
+            call.func = ast.Name(id=clones[key], ctx=ast.Load())
+    return families

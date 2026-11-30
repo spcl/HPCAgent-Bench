@@ -13,39 +13,31 @@ rather than silently failing CI; drop the skip once the mapping is fixed and the
 The non-edge cases carry NO skips, so they are real all-backend coverage.
 """
 
-import sys
+import json
+import pathlib
 
 import numpy as np
 import pytest
 
+from hpcagent_bench.translators.numpyto_common.frontend import parse_kernel
+from hpcagent_bench.translators.numpyto_common.lowering import lower
+from hpcagent_bench.translators.numpyto_fortran.emit import emit_fortran
+from hpcagent_bench.translators.numpyto_fortran.intrinsics import renders_natively
+
 # Reuse the standalone numerical oracle harness (build + run + numpy compare).
-try:
-    from tests.translators import op_oracle as oo
-except ImportError:
-    import importlib.util
-    import pathlib
+from tests.translators import op_oracle as oo
 
-    spec_ = importlib.util.spec_from_file_location(
-        "op_oracle", pathlib.Path(__file__).resolve().parent / "op_oracle.py"
-    )
-    oo = importlib.util.module_from_spec(spec_)
-    # Registered BEFORE exec: dataclasses resolves a string annotation through
-    # sys.modules[cls.__module__], which is None for a module loaded by path alone.
-    sys.modules[spec_.name] = oo
-    spec_.loader.exec_module(oo)
-
-ALL = ("c", "cpp", "fortran", "numba", "pythran", "jax")
+ALL = ("c", "cpp", "fortran", "numba")
 
 # Backends that mis-lower a given edge, keyed to the deep-review finding so the gap is documented,
 # not hidden. C / C++ route np.maximum/minimum through the NaN-propagating __npb_fmax/__npb_fmin
 # helpers (numpyto_c/emit.py) and Fortran emits the NaN-propagating MERGE form (numpyto_fortran/
-# emit.py), so only pythran (max/min drop NaN) is skipped.
-NAN_SUPPRESS = {"pythran": "pythran max/min do not propagate NaN"}
+# emit.py), so none is skipped.
+NAN_SUPPRESS: dict[str, str] = {}
 
 
 def skip_(status: dict[str, str], label: str) -> None:
-    fails = {b: s for b, s in status.items() if s.startswith("FAIL")}
-    assert not fails, f"{label}: {fails}"
+    oo.assert_all_ok(status, label)
 
 
 #: (label, source, inputs, out_shape, syms, shapes, skip_backends)
@@ -161,7 +153,7 @@ CASES = [
         (4,),
         {"N": 4},
         {"a": "(N,)", "out": "(N,)"},
-        {"pythran": "sign gives 0 for NaN"},
+        {},
     ),
     # -- np.argmax: 0-based index. The Fortran emitter DOES adjust MAXLOC to 0-based (the review's
     #    off-by-one, emit.py:1148, does not reproduce here); first-max tie goes to the lowest index.
@@ -203,41 +195,6 @@ def test_weird_intrinsic_matches_numpy(
 # genuinely cannot express the edge carries a documented skip.
 
 
-def test_int_cast_past_2_31() -> None:
-    """``int(x)`` for a value beyond 2^31 must cast to int64, not a 32-bit ``int`` that truncates.
-    3_000_000_000 > 2^31 (2_147_483_648): a 32-bit cast wraps to a negative int."""
-    oo.native()
-    src = "import numpy as np\ndef f(a, out):\n    out[0] = int(a[0])\n"
-    status = oo.run_op(
-        src,
-        "f",
-        {"a": np.array([3_000_000_000.0])},
-        {"out": (1,)},
-        {"N": 1},
-        shapes={"a": "(N,)", "out": "(1,)"},
-        backends=ALL,
-        dtypes={"out": "int64"},
-    )
-    skip_(status, "int_cast_past_2_31")
-
-
-def test_int64_abs_large_magnitude() -> None:
-    """``abs`` on an int64 with |x| > 2^31 must use ``llabs`` (64-bit); C's 32-bit ``abs`` truncates."""
-    oo.native()
-    src = "import numpy as np\ndef f(a, out):\n    out[0] = abs(a[0])\n"
-    status = oo.run_op(
-        src,
-        "f",
-        {"a": np.array([-3_000_000_000], dtype=np.int64)},
-        {"out": (1,)},
-        {"N": 1},
-        shapes={"a": "(N,)", "out": "(1,)"},
-        backends=ALL,
-        dtypes={"a": "int64", "out": "int64"},
-    )
-    skip_(status, "int64_abs_large_magnitude")
-
-
 def test_float_floor_division() -> None:
     """``a // b`` on FLOAT operands is ``floor(a / b)`` (numpy floor_divide). The unconditional
     integer ``int_floor`` uses ``%`` / ``/`` which C rejects on doubles -- an outright compile fail."""
@@ -270,12 +227,58 @@ def test_float32_transcendental_precision() -> None:
         shapes={"a": "(N,)", "out": "(N,)"},
         backends=ALL,
         dtypes={"a": "float32", "out": "float32"},
-        skip_backends={
-            "fortran": "the `* 0.1` literal is float64, promoting the float32 multiply to double",
-            "numba": "numba types the `0.1` literal float64, promoting the float32 multiply to double",
-        },
     )
     skip_(status, "float32_transcendental_precision")
+
+
+def test_storage_only_kernel_types_fortran_literals_in_its_compute_float(tmp_path: pathlib.Path) -> None:
+    """A bf16 ABI computes in float32: a double literal would not even compile against the elemental demote helper."""
+    src = tmp_path / "f_numpy.py"
+    src.write_text("import numpy as np\ndef f(a, out):\n    out[:] = np.tanh(a) * 0.1\n")
+    bench_info = tmp_path / "bi.json"
+    shapes = {"a": "(N,)", "out": "(N,)"}
+    bench_info.write_text(
+        json.dumps(oo.bench_info_("f", ["a"], ["out"], shapes, {"N": 4}, dict.fromkeys(shapes, "bf16")))
+    )
+    emitted = emit_fortran(lower(parse_kernel(src, bench_info), native_call=renders_natively), fn_name="f")
+    assert "0.1_c_float" in emitted
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "result", "a", "b", "batched"),
+    [
+        ("int32", "int64", "int64", [[2, 3], [5, 7]], [[3_000_000_000, 1], [1, 4_000_000_000]], False),
+        ("uint8", "int8", "int16", [[200, 100], [1, 2]], [[100, -100], [3, 4]], False),
+        (
+            "int32",
+            "int64",
+            "int64",
+            [[[1, 2], [3, 4]], [[5, 6], [7, 8]]],
+            [[[3_000_000_000, 1], [1, 4_000_000_000]]] * 2,
+            True,
+        ),
+    ],
+    ids=["left-narrower", "neither-operand-holds-the-result", "batched"],
+)
+def test_mixed_width_integer_matmul(left: str, right: str, result: str, a: list, b: list, batched: bool) -> None:
+    """``a @ b`` accumulates in numpy's result dtype: at the left operand's, the wide products wrap. A batched
+    ``t = a @ b`` allocates ``t`` in numpy's result dtype, not the left operand's."""
+    oo.native()
+    n = 2
+    rank = 3 if batched else 2
+    shape = "(" + ", ".join(["N"] * rank) + ")"
+    src = "out[:] = a @ b" if not batched else "t = a @ b\n    out[:] = t"
+    status = oo.run_op(
+        f"import numpy as np\ndef f(a, b, out):\n    {src}\n",
+        "f",
+        {"a": np.array(a, dtype=left), "b": np.array(b, dtype=right)},
+        {"out": (n,) * rank},
+        {"N": n},
+        shapes={"a": shape, "b": shape, "out": shape},
+        backends=("numba",) if batched else ALL,
+        dtypes={"a": left, "b": right, "out": result},
+    )
+    skip_(status, "mixed_width_integer_matmul")
 
 
 def test_complex_dot_no_conjugation() -> None:
@@ -317,21 +320,46 @@ def test_signed_right_shift_arithmetic() -> None:
     skip_(status, "signed_right_shift_arithmetic")
 
 
-def test_int64_floor_division_precision() -> None:
-    """``a // b`` on large int64 operands must divide in DOUBLE, not the default single-precision
-    ``REAL()`` that drops mantissa bits above 2^24. Values near 2^40 expose the single-precision loss."""
+@pytest.mark.parametrize(
+    ("src", "inputs", "dtypes"),
+    [
+        pytest.param(
+            "import numpy as np\ndef f(a, out):\n    out[0] = int(a[0])\n",
+            {"a": np.array([3_000_000_000.0])},
+            {"out": "int64"},
+            id="int-cast-past-2-31",
+        ),
+        pytest.param(
+            "import numpy as np\ndef f(a, out):\n    out[0] = abs(a[0])\n",
+            {"a": np.array([-3_000_000_000], dtype=np.int64)},
+            {"a": "int64", "out": "int64"},
+            id="abs-of-large-magnitude",
+        ),
+        pytest.param(
+            "import numpy as np\ndef f(a, b, out):\n    out[:] = a // b\n",
+            {
+                "a": np.array([1099511627776, 1099511627777, -1099511627776, 999999999999], dtype=np.int64),
+                "b": np.array([7, 7, 7, 3], dtype=np.int64),
+            },
+            {"a": "int64", "b": "int64", "out": "int64"},
+            id="floor-division-precision",
+        ),
+    ],
+)
+def test_int64_floor_division_precision(src: str, inputs: dict[str, np.ndarray], dtypes: dict[str, str]) -> None:
+    """Values beyond 2^31 stay 64-bit. ``int(x)`` must cast to int64, not a 32-bit ``int`` that wraps 3_000_000_000
+    negative; ``abs`` must use ``llabs``, C's 32-bit ``abs`` truncates; ``a // b`` must divide in DOUBLE, not the
+    default single-precision ``REAL()`` that drops mantissa bits above 2^24 (values near 2^40 expose it)."""
     oo.native()
-    src = "import numpy as np\ndef f(a, b, out):\n    out[:] = a // b\n"
-    a = np.array([1099511627776, 1099511627777, -1099511627776, 999999999999], dtype=np.int64)
-    b = np.array([7, 7, 7, 3], dtype=np.int64)
+    n = len(inputs["a"])
     status = oo.run_op(
         src,
         "f",
-        {"a": a, "b": b},
-        {"out": (4,)},
-        {"N": 4},
-        shapes={"a": "(N,)", "b": "(N,)", "out": "(N,)"},
+        inputs,
+        {"out": (n,)},
+        {"N": n},
+        shapes={name: "(N,)" for name in (*inputs, "out")},
         backends=ALL,
-        dtypes={"a": "int64", "b": "int64", "out": "int64"},
+        dtypes=dtypes,
     )
-    skip_(status, "int64_floor_division_precision")
+    skip_(status, "int64_beyond_2_31")

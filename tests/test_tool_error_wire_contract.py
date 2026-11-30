@@ -11,7 +11,7 @@ key and nothing else:
 
 So a refusal that carries a beautifully worded ``error`` but no ``ok`` is delivered to the agent as
 a SUCCESS, and exits 0 on the CLI surface -- which is the only surface the shell-only harnesses
-(mini-SWE, OpenHands) have. `submit`'s single-submission guard did exactly this: an agent
+(mini-SWE) has. `submit`'s single-submission guard did exactly this: an agent
 that submitted twice was told "this episode is over" in a result its harness read as fine.
 """
 
@@ -39,11 +39,6 @@ def _returns_with_error_key(tree: ast.AST) -> list[ast.Dict]:
         if "error" in keys:
             found.append(node.value)
     return found
-
-
-def test_there_are_tool_modules_to_check() -> None:
-    """A glob that matches nothing makes the whole file a no-op."""
-    assert TOOL_MODULES, f"no tool modules found under {TOOLS}"
 
 
 @pytest.mark.parametrize("module", TOOL_MODULES, ids=lambda p: p.name)

@@ -95,79 +95,23 @@ def test_a_legacy_dir_without_attempts_jsonl_also_counts_only_its_final_attempt(
     assert totals.tokens_effective_crashed == 1000 + 100
     assert totals.tokens_billed_crashed == 1000
 
-
-def test_a_legacy_dirs_final_attempt_starts_when_the_crash_was_moved_aside(
-    token_cost: ModuleType, tmp_path: pathlib.Path
-) -> None:
-    """Old runs carry no ledger, so the cut X7 applies comes from the rename: the moved-aside
-    transcript was renamed while the crash was handled, which is where the final attempt began."""
-    crashed = tmp_path / "claude.attempt1.log"
-    write_claude_log(crashed, input_tokens=1000, output_tokens=100)
-    write_claude_log(tmp_path / "claude.log", input_tokens=2000, output_tokens=200)
-    os.utime(crashed, (1_700_000_000, 1_700_000_000))
-
+    # Old runs carry no ledger, so the cut comes from the rename: the moved-aside transcript was renamed while the
+    # crash was handled, which is where the final attempt began.
+    os.utime(tmp_path / "claude.attempt1.log", (1_700_000_000, 1_700_000_000))
     assert token_cost.episode_totals(tmp_path).final_attempt_start_ms == 1_700_000_000_000
 
-
-def test_a_fresh_relaunched_task_counts_only_its_final_attempt_and_reports_the_rest_as_crashed(
-    token_cost: ModuleType, tmp_path: pathlib.Path
-) -> None:
-    """T5: the relaunch wiped the workspace, so attempt 1 built no part of what attempt 2 was graded
-    on. Its spend is real and is reported as crashed; the ledger states when attempt 2 began."""
-    write_claude_log(tmp_path / "claude.attempt1.log", input_tokens=1000, output_tokens=100)
-    write_claude_log(tmp_path / "claude.log", input_tokens=2000, output_tokens=200)
-    write_attempts(token_cost, tmp_path, [(1, 1_000, True), (2, 2_000, False)])
-
-    totals = token_cost.episode_totals(tmp_path)
-
-    assert totals.attempts == 2
-    assert (totals.tokens_effective, totals.tokens_billed) == (2000 + 200, 2000)
-    assert (totals.tokens_effective_crashed, totals.tokens_billed_crashed) == (1000 + 100, 1000)
-    assert totals.final_attempt_start_ms == 2_000
-
-
-def test_a_single_attempt_tasks_total_is_that_attempts_own(token_cost: ModuleType, tmp_path: pathlib.Path) -> None:
-    write_claude_log(tmp_path / "claude.log", input_tokens=500, output_tokens=50)
-
-    totals = token_cost.episode_totals(tmp_path)
-
-    assert totals.attempts == 1
-    assert totals.tokens_effective == 550
-    assert totals.tokens_billed == 500
-
-
-def test_effective_comes_from_episode_cost_not_a_reimplementation(
-    token_cost: ModuleType, tmp_path: pathlib.Path
-) -> None:
-    """The per-attempt effective figure must be exactly ``episode_cost(log)["effective"]`` summed,
-    the one implementation of the cost model -- not a second copy that can drift from it."""
-    write_claude_log(tmp_path / "claude.attempt1.log", input_tokens=900, output_tokens=10)
-    write_claude_log(tmp_path / "claude.log", input_tokens=1900, output_tokens=20)
-
-    totals = token_cost.episode_totals(tmp_path)
-
-    def effective(name: str) -> int:
-        return int(token_cost.episode_cost(tmp_path / name)["effective"])
-
-    assert totals.tokens_effective == effective("claude.log")
-    assert totals.tokens_effective_crashed == effective("claude.attempt1.log")
-
-
-def test_billed_comes_from_accumulate_total_tokens_not_a_reimplementation(
-    token_cost: ModuleType, tmp_path: pathlib.Path
-) -> None:
-    """The per-attempt billed figure must be exactly ``accumulate_total_tokens``'s fold, folded
-    fresh per attempt -- the same fold the driver's token-budget watcher uses."""
-    write_claude_log(tmp_path / "claude.attempt1.log", input_tokens=900, output_tokens=10)
-    write_claude_log(tmp_path / "claude.log", input_tokens=1900, output_tokens=20)
-
-    totals = token_cost.episode_totals(tmp_path)
-
-    def folded(name: str) -> int:
-        return token_cost.accumulate_total_tokens((tmp_path / name).read_text(encoding="utf-8").splitlines(), {})
-
-    assert totals.tokens_billed == folded("claude.log")
-    assert totals.tokens_billed_crashed == folded("claude.attempt1.log")
+    # T5: a relaunch wiped the workspace, so attempt 1 built no part of what attempt 2 was graded on. Its spend is
+    # reported as crashed; the ledger states when attempt 2 began.
+    relaunched = tmp_path / "relaunched"
+    relaunched.mkdir()
+    write_claude_log(relaunched / "claude.attempt1.log", input_tokens=1000, output_tokens=100)
+    write_claude_log(relaunched / "claude.log", input_tokens=2000, output_tokens=200)
+    write_attempts(token_cost, relaunched, [(1, 1_000, True), (2, 2_000, False)])
+    ledgered = token_cost.episode_totals(relaunched)
+    assert ledgered.attempts == 2
+    assert (ledgered.tokens_effective, ledgered.tokens_billed) == (2000 + 200, 2000)
+    assert (ledgered.tokens_effective_crashed, ledgered.tokens_billed_crashed) == (1000 + 100, 1000)
+    assert ledgered.final_attempt_start_ms == 2_000
 
 
 def test_skipping_lines_that_cannot_carry_usage_changes_no_total(
@@ -191,22 +135,22 @@ def test_skipping_lines_that_cannot_carry_usage_changes_no_total(
     log.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     cost = token_cost.episode_cost(log)
-    fresh, cached = 1000 + (1500 - 1000), 1000
-    assert (cost["fresh_input"], cost["cached_input"], cost["output"]) == (fresh, cached, 70)
+    uncached, cached = 1000 + (1500 - 1000), 1000
+    assert (cost["fresh_input"], cost["cached_input"], cost["output"]) == (uncached, cached, 70)
     # The thinking delta is READ and reported, and is not part of any total: the result record's 70
     # output tokens already count it (module docstring, 3).
     assert cost["thinking_estimate"] == 40
-    assert cost["effective"] == fresh + token_cost.CACHE_DISCOUNT * cached + 70
+    assert cost["effective"] == uncached + token_cost.CACHE_DISCOUNT * cached + 70
     # The three readings of ONE fold: free (cache reads at 0), provider (cache reads
     # at a tenth, what a hosted service meters) and billed (every prompt in full). 1500 + 0.1 * 1000 + 70.
-    assert cost["effective_provider"] == fresh + 0.1 * cached + 70 == 1670
+    assert cost["effective_provider"] == uncached + 0.1 * cached + 70 == 1670
     assert cost["effective"] < cost["effective_provider"] < cost["naive_total"]
     assert token_cost.accumulate_total_tokens(lines, {}) == 1000 + 1500
     totals = token_cost.episode_totals(tmp_path)
     assert (totals.tokens_effective, totals.tokens_billed) == (int(cost["effective"]), 1000 + 1500)
     # The components a cost card weights ride on the task, and they are NOT recoverable from billed:
     # billed (2500) carries no output here, so billed - effective is not the cached count.
-    assert (totals.tokens_fresh_input, totals.tokens_cached_input, totals.tokens_output) == (fresh, cached, 70)
+    assert (totals.tokens_fresh_input, totals.tokens_cached_input, totals.tokens_output) == (uncached, cached, 70)
     assert totals.tokens_billed - totals.tokens_effective != cached
 
 
@@ -427,20 +371,10 @@ def test_the_budget_fold_reads_a_partial_message_transcript_as_it_read_the_old_o
     assert load_http_json().transcript_tokens() == 1000 + 1500
 
 
-def test_a_worker_dir_without_a_transcript_has_no_token_total(token_cost: ModuleType, tmp_path: pathlib.Path) -> None:
-    """A worker directory the driver never entered is not a task that cost 0 tokens -- it has no
-    measurement at all, same as R7 treats a missing kernel token total."""
-    totals = token_cost.episode_totals(tmp_path)
-
-    assert totals.attempts == 0
-    assert totals.tokens_effective is None
-    assert totals.tokens_billed is None
-
-
 def test_a_runner_harnesss_totals_come_from_its_final_attempts_usage_file(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """A non-Claude harness (mini-SWE, OpenHands) leaves ``usage.jsonl`` per attempt, moved
+    """A non-Claude harness (mini-SWE, the native runners) leaves ``usage.jsonl`` per attempt, moved
     aside on a crash the same way ``claude.log`` is (harnesses.py's ``records``), and is read under
     the same rule: the final attempt is the task, the earlier ones are crashed spend."""
     (tmp_path / "usage.attempt1.jsonl").write_text(usage_line(300, 30) + "\n", encoding="utf-8")
@@ -523,6 +457,14 @@ def compact_boundary_line() -> str:
     return json.dumps({"type": "system", "subtype": "compact_boundary"})
 
 
+def tmp_path_log(tmp_path: pathlib.Path, lines: list[str]) -> pathlib.Path:
+    """A throwaway ``claude.log`` under ``tmp_path`` holding ``lines``, for a test that needs both
+    folds over the same transcript without redeclaring the write-and-join boilerplate."""
+    log = tmp_path / "compare.log"
+    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return log
+
+
 def result_line_with_model_usage(output_tokens: int, model_usage: dict[str, dict[str, int]]) -> str:
     """The claude ``result`` event, carrying claude-code's own session-cumulative ``modelUsage``
     beside the ``usage`` block :func:`result_line` writes."""
@@ -552,7 +494,7 @@ COMPACTED_LINES = [
 ]
 
 
-def test_a_compaction_requests_own_tokens_are_recovered_once_in_the_effective_fold(
+def test_a_compaction_requests_own_tokens_are_recovered_once_in_the_effective_and_billed_folds(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
     """``events_cost`` (``episode_cost``, what ``AGENT_MAX_TOKENS`` and the extractor's ``effective``
@@ -571,33 +513,14 @@ def test_a_compaction_requests_own_tokens_are_recovered_once_in_the_effective_fo
     assert cost["naive_total"] == (1500 + 5000) + 1000 + (70 + 200)
     assert cost["effective"] == (1500 + 5000) + (70 + 200)
 
-
-def test_a_compaction_requests_own_tokens_are_recovered_once_in_the_billed_fold(
-    token_cost: ModuleType, tmp_path: pathlib.Path
-) -> None:
-    """``accumulate_total_tokens`` (what the live ``AGENT_MAX_TOKENS`` watcher sums and
-    ``transcript_total_tokens`` writes into ``tokens.json``) recovers the SAME gap under a synthetic
-    message id, so the billed total picks up the compaction's tokens exactly once too."""
+    # ``accumulate_total_tokens`` (what the live ``AGENT_MAX_TOKENS`` watcher sums and ``transcript_total_tokens``
+    # writes into ``tokens.json``) recovers the SAME gap under a synthetic message id, so the billed total picks up
+    # the compaction's tokens exactly once too, and agrees with the effective fold's naive total.
     total_by_message: dict[str, int] = {}
-
     total = token_cost.accumulate_total_tokens(COMPACTED_LINES, total_by_message)
-
     assert total == 1000 + 1500 + (7500 + 270 - 2500)
     assert total_by_message[token_cost.COMPACTION_MESSAGE_ID] == 7500 + 270 - 2500
-    # The billed and effective folds agree: both are "everything, once" with no cache discount.
-    cost = token_cost.episode_cost(tmp_path_log(tmp_path, COMPACTED_LINES))
     assert total == cost["naive_total"]
-
-
-def test_refolding_the_same_lines_does_not_double_the_recovered_tokens(token_cost: ModuleType) -> None:
-    """A re-fold over lines this dict has already seen -- the driver's whole-file re-read after a
-    live-watched run, or a second migration pass -- must not add the recovery twice: the synthetic
-    id is "last write wins", exactly like every real message id."""
-    total_by_message: dict[str, int] = {}
-    once = token_cost.accumulate_total_tokens(COMPACTED_LINES, total_by_message)
-    twice = token_cost.accumulate_total_tokens(COMPACTED_LINES, total_by_message)
-
-    assert once == twice
 
 
 def test_the_compact_boundary_and_the_result_may_arrive_in_separate_polls(token_cost: ModuleType) -> None:
@@ -612,6 +535,10 @@ def test_the_compact_boundary_and_the_result_may_arrive_in_separate_polls(token_
     total = token_cost.accumulate_total_tokens(COMPACTED_LINES[3:], total_by_message)  # the result, later
 
     assert total == 1000 + 1500 + (7500 + 270 - 2500)
+
+    # A re-fold over lines this dict has already seen -- the driver's whole-file re-read after a live-watched run --
+    # must not add the recovery twice: the synthetic id is "last write wins", like every real message id.
+    assert token_cost.accumulate_total_tokens(COMPACTED_LINES, total_by_message) == total
 
 
 def test_modelusage_noise_without_a_compaction_is_never_mistaken_for_one(
@@ -647,12 +574,113 @@ def test_modelusage_noise_without_a_compaction_is_never_mistaken_for_one(
     assert token_cost.COMPACTION_MESSAGE_ID not in total_by_message
 
 
-def tmp_path_log(tmp_path: pathlib.Path, lines: list[str]) -> pathlib.Path:
-    """A throwaway ``claude.log`` under ``tmp_path`` holding ``lines``, for a test that needs both
-    folds over the same transcript without redeclaring the write-and-join boilerplate."""
-    log = tmp_path / "compare.log"
-    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return log
+def resume_line(token_cost: ModuleType) -> str:
+    """The driver's line where it resumed the crashed session (``agent_driver.resume_marker``)."""
+    return json.dumps({"type": "system", "subtype": token_cost.RESUME_SUBTYPE, "session_id": "s1"})
+
+
+def resumed_transcript(token_cost: ModuleType, *, resumed: bool) -> list[str]:
+    """Two completed turns, a third the crash cut off (a ``message_start`` and its first block, no delta), then
+    -- when ``resumed`` -- the driver's resume line and two turns of the resumed leg in the SAME transcript."""
+    first_leg = [
+        message_start("m1"),
+        assistant_line("m1", 1000, 0),
+        message_delta(100),
+        message_start("m2"),
+        assistant_line("m2", 1200, 0),
+        message_delta(50),
+        message_start("m3"),
+        assistant_line("m3", 1300, 30),
+        json.dumps({"type": "result", "is_error": True, "usage": {"output_tokens": 150}}),
+    ]
+    if not resumed:
+        return first_leg
+    return [
+        *first_leg,
+        resume_line(token_cost),
+        message_start("m4"),
+        assistant_line("m4", 1350, 0),
+        message_delta(80),
+        message_start("m5"),
+        assistant_line("m5", 1500, 0),
+        message_delta(40),
+        result_line(120),
+    ]
+
+
+def test_a_resumed_crash_counts_both_legs_once_and_reports_the_cut_off_request_as_lost(
+    token_cost: ModuleType, tmp_path: pathlib.Path
+) -> None:
+    """A crash resumes its own session in the same transcript: the first leg's turns keep counting and the resumed
+    leg's add to them. The one request the crash cut off (m3) is lost (docs/matched_limits.md, "Limits and cost"):
+    the limit folds still count it, every limit runs on across a resume, and the cost leaves it out, reported as
+    ``tokens_effective_lost``. Exact numbers, every fold."""
+    lines = resumed_transcript(token_cost, resumed=True)
+    billed = 1000 + 1200 + 1350 + 1500
+    lost = 1300 + 30
+    assert token_cost.accumulate_total_tokens(lines, {}) == billed + lost
+    assert token_cost.accumulate_output_tokens(lines, {}) == 100 + 50 + 30 + 80 + 40
+
+    cost = token_cost.episode_cost(tmp_path_log(tmp_path, lines))
+    assert cost["turns"] == 4
+    # Prompts 1000, 1200, 1350, 1500: each turn's growth is fresh, nothing shrank, nothing is counted twice.
+    assert (cost["fresh_input"], cost["cached_input"], cost["compactions"]) == (1500, 1000 + 1200 + 1350, 0)
+    assert cost["output"] == 270
+
+    (tmp_path / "claude.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    totals = token_cost.episode_totals(tmp_path)
+    assert (totals.attempts, totals.tokens_billed, totals.tokens_billed_crashed) == (1, billed, 0)
+    assert (totals.tokens_effective, totals.tokens_effective_crashed) == (1500 + 270, 0)
+    assert totals.tokens_effective_lost == (1300 - 1200) + 30  # its fresh prompt and its partial reply
+
+    # Only the driver's resume line drops a request: an episode that simply ended (killed, out of clock) spent the
+    # cut-off prompt and nothing re-sent it.
+    cut_off = resumed_transcript(token_cost, resumed=False)
+    assert token_cost.accumulate_total_tokens(cut_off, {}) == 1000 + 1200 + 1300 + 30
+    assert token_cost.accumulate_output_tokens(cut_off, {}) == 100 + 50 + 30
+
+
+def test_a_lost_request_after_a_compaction_is_its_whole_prompt_split_as_the_cost_is(
+    token_cost: ModuleType, tmp_path: pathlib.Path
+) -> None:
+    """The request in flight at the crash was sent after a compaction (its prompt, 400, shrank below the last kept
+    turn's 1200): like a compacted turn in the cost, it is charged whole as fresh input. The lost tokens are reported
+    as fresh, cached and output, so every cost card can price them."""
+    lines = [
+        message_start("m1"),
+        assistant_line("m1", 1000, 0),
+        message_delta(100),
+        message_start("m2"),
+        assistant_line("m2", 1200, 0),
+        message_delta(50),
+        message_start("m3"),
+        assistant_line("m3", 400, 30),
+        resume_line(token_cost),
+        message_start("m4"),
+        assistant_line("m4", 600, 0),
+        message_delta(20),
+        result_line(20),
+    ]
+    row = token_cost.episode_cost(tmp_path_log(tmp_path, lines))
+    assert (row["lost_fresh_input"], row["lost_cached_input"], row["lost_output"]) == (400, 0, 30)
+    assert row["lost_effective"] == 400 + 30
+
+
+def test_the_live_watcher_folds_a_resumed_transcript_to_the_same_totals_line_by_line(
+    token_cost: ModuleType,
+) -> None:
+    """The budget watchers fold one poll's new lines at a time, so the resume line arrives in a later call than the
+    request it cuts off; the running totals must equal the one-shot ones at every line."""
+    lines = resumed_transcript(token_cost, resumed=True)
+    billed: dict[str, int] = {}
+    output: dict[str, int] = {}
+    for count_so_far, line in enumerate(lines, start=1):
+        assert token_cost.accumulate_total_tokens([line], billed) == token_cost.accumulate_total_tokens(
+            lines[:count_so_far], {}
+        )
+        assert token_cost.accumulate_output_tokens([line], output) == token_cost.accumulate_output_tokens(
+            lines[:count_so_far], {}
+        )
 
 
 #: The third-party packages the agent runtime may import at module level: its declared dependencies

@@ -11,8 +11,9 @@ translation unit is the normal output.
 
 import re
 
-from hpcagent_bench.pluto_affine import KNOWN_POLYCC_ISSUES, has_scop, scop_nonaffine_reason
-from hpcagent_bench.pluto_transform import dedupe_scratch_declarations
+from hpcagent_bench.polyhedral.pluto import dedupe_scratch_declarations
+from hpcagent_bench.polyhedral.pluto_affine import has_scop, scop_nonaffine_reason
+from hpcagent_bench.polyhedral.pluto_normalize import isolate_scops
 from hpcagent_bench.translators.numpyto_c.emit import emit_pluto
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR
 from hpcagent_bench.translators.numpyto_common.lowering import lower
@@ -111,25 +112,17 @@ def while_kir() -> KernelIR:
     )
 
 
-def test_no_region_holds_a_construct_pet_cannot_model() -> None:
+def test_a_sized_zeros_kernel_keeps_its_allocation_outside_every_region_and_fills_with_a_loop() -> None:
+    """Splitting must not DROP the prologue -- it moves out of the regions, not out of the kernel.
+    A fill adjacent to compute is spelled as the affine nest it is, so it can stay in."""
     text = emit_pluto(sized_zeros_kir(), fn_name="sz")
     regions = regions_(text)
     assert regions, text
     for body in regions:
         for bad in UNSCOPABLE:
             assert bad not in body, f"{bad} inside a scop region:\n{body}"
-
-
-def test_the_allocation_stays_in_the_translation_unit_outside_every_region() -> None:
-    """Splitting must not DROP the prologue -- it moves out of the regions, not out of the kernel."""
-    text = emit_pluto(sized_zeros_kir(), fn_name="sz")
     assert "malloc(" in text, text
-    assert "malloc(" not in "".join(regions_(text)), text
-
-
-def test_a_body_level_zero_fill_is_a_loop_not_a_memset() -> None:
-    """The desugar: a fill adjacent to compute is spelled as the affine nest it is, so it can stay in."""
-    text = emit_pluto(sized_zeros_kir(), fn_name="sz")
+    assert "malloc(" not in "".join(regions), text
     fill = [ln for ln in text.split("\n") if "__zf" in ln]
     assert fill, text
     assert all("for (" in ln for ln in fill), fill
@@ -140,6 +133,16 @@ def test_a_nest_between_two_others_splits_the_kernel_into_several_regions() -> N
     regions = regions_(text)
     assert len(regions) == 2, f"expected one region per side of the allocation, got {len(regions)}:\n{text}"
     assert all("for (" in body for body in regions), regions
+
+    # Regions never nest, and emitting twice gives byte-identical C.
+    for src_fn, name in ((sized_zeros_kir, "sz"), (two_nests_kir, "tn"), (clamp_kir, "cl"), (while_kir, "wl")):
+        emitted = emit_pluto(src_fn(), fn_name=name)
+        assert emitted == emit_pluto(src_fn(), fn_name=name), name
+        depth = 0
+        for line in emitted.split("\n"):
+            depth += (line.strip() == "#pragma scop") - (line.strip() == "#pragma endscop")
+            assert 0 <= depth <= 1, f"{name}: unbalanced or nested scop markers"
+        assert depth == 0, f"{name}: unterminated scop"
 
 
 def test_an_unmodellable_nest_does_not_cost_its_scopable_neighbours() -> None:
@@ -162,20 +165,6 @@ def test_a_value_dependent_clamp_is_if_converted_and_stays_scoped() -> None:
     assert len(regions) == 1, f"expected one region over the whole kernel:\n{text}"
     assert "if (" not in regions[0], regions
     assert " ? " in regions[0], regions
-
-
-def test_regions_never_nest() -> None:
-    for kir, name in ((sized_zeros_kir(), "sz"), (two_nests_kir(), "tn"), (clamp_kir(), "cl"), (while_kir(), "wl")):
-        depth = 0
-        for line in emit_pluto(kir, fn_name=name).split("\n"):
-            depth += (line.strip() == "#pragma scop") - (line.strip() == "#pragma endscop")
-            assert 0 <= depth <= 1, f"{name}: unbalanced or nested scop markers"
-        assert depth == 0, f"{name}: unterminated scop"
-
-
-def test_emitting_twice_gives_byte_identical_c() -> None:
-    for src_fn, name in ((sized_zeros_kir, "sz"), (two_nests_kir, "tn"), (clamp_kir, "cl"), (while_kir, "wl")):
-        assert emit_pluto(src_fn(), fn_name=name) == emit_pluto(src_fn(), fn_name=name), name
 
 
 def test_the_affine_detector_reads_every_region_not_just_the_first() -> None:
@@ -225,9 +214,17 @@ def test_a_declaration_that_went_out_of_scope_is_not_deduped_against() -> None:
     assert dedupe_scratch_declarations(src).count("int lbp, ubp;") == 2
 
 
-def test_the_registry_names_this_scoping_as_what_avoids_those_bugs() -> None:
-    for issue in ("POLYCC-007", "POLYCC-013"):
-        assert (
-            KNOWN_POLYCC_ISSUES[issue].avoided_by == "hpcagent_bench.translators.numpyto_c.emit.pluto_scop_regions"
-        ), issue
-    assert KNOWN_POLYCC_ISSUES["POLYCC-011"].avoided_by == "hpcagent_bench.pluto_transform.pet_parse_env"
+def test_every_scop_gets_its_own_block_so_polycc_counters_do_not_collide() -> None:
+    """POLYCC-012: polycc declares ``t1..`` where each scop starts; two scops in one block redeclare
+    them in polycc's own re-parse (gem: 'redefinition of t1', rc 1)."""
+    src = (
+        "void f(int N, double *a) {\n"
+        "  #pragma scop\n  for (int i = 0; i < N; ++i) a[i] = 0;\n  #pragma endscop\n"
+        "  a[0] = 1;\n"
+        "  #pragma scop\n  for (int i = 0; i < N; ++i) a[i] += 1;\n  #pragma endscop\n"
+        "}\n"
+    )
+    out = isolate_scops(src)
+    assert out.count("  {\n#pragma scop") == 2, out
+    assert out.count("#pragma endscop\n  }") == 2, out
+    assert "  a[0] = 1;" in out.split("#pragma endscop\n  }")[1], "code between scops stays outside both"

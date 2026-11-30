@@ -5,23 +5,49 @@ from collections.abc import Mapping, Sequence
 
 from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, name_ids, store_
+from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import numpy_submodule_attr
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.common import eigh_call_kind, is_eigh_assign_target
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.kinds import dtype_kind, dtype_table_
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.linalg import cholesky_lines
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.ranks import expr_rank
 
 __all__ = [
+    "EIGH_LIBRARY_MARKER",
     "EighCallHoister",
     "EighInline",
     "EighLoopRewriter",
     "eigh_c_stmts",
     "eigh_jacobi_lines",
+    "eigh_library_lines",
     "eigh_operand_is_real",
     "eigh_stmts",
     "eigh_w_dtype",
+    "kept_eigh_stmts",
+    "library_eigh_call",
     "operand_names",
     "subset_bounds",
 ]
+
+
+def library_eigh_call(node: ast.expr) -> bool:
+    """Whether ``node`` is numpy's own ``linalg.eigh(a[, UPLO])`` / ``linalg.eigvalsh(a[, UPLO])``: the form a backend
+    with an eigensolver library node (dace's ``Eigh``, LAPACK ``syevd``) takes as the call itself."""
+    if not isinstance(node, ast.Call) or len(node.args) != 1:
+        return False
+    if numpy_submodule_attr(node, "linalg") not in ("eigh", "eigvalsh"):
+        return False
+    return all(kw.arg == "UPLO" for kw in node.keywords)
+
+
+def kept_eigh_stmts(node: ast.Assign, temp: str) -> list[ast.stmt]:
+    """A kept :func:`library_eigh_call` with its operand bound to a name first, so the results' extents can be
+    spelled from it (``w`` is ``(temp.shape[0],)``)."""
+    call = node.value
+    if not isinstance(call, ast.Call) or isinstance(call.args[0], ast.Name):
+        return [node]
+    bind = ast.Assign(targets=[ast.Name(id=temp, ctx=ast.Store())], value=call.args[0])
+    call.args[0] = ast.Name(id=temp, ctx=ast.Load())
+    return [ast.fix_missing_locations(ast.copy_location(bind, node)), node]
 
 
 def eigh_w_dtype(is_real: bool, names: tuple[str, str | None], array_dtypes: dict[str, str]) -> str | None:
@@ -42,6 +68,29 @@ def eigh_w_dtype(is_real: bool, names: tuple[str, str | None], array_dtypes: dic
         except KeyError:
             return f"np.{dtypes.canonical(dtype)}"
     return "np.float64"
+
+
+#: ``__eigh_library(w, y, n)``: the Hermitian ``n`` x ``n`` matrix in ``y`` replaced by its unit eigenvector columns,
+#: ``w`` filled with the ascending eigenvalues (numpy's order), which a target renders as LAPACK ``?syevd`` /
+#: ``?heevd`` (lower triangle, numpy's default UPLO) in place of the Jacobi sweeps.
+EIGH_LIBRARY_MARKER = "__eigh_library"
+
+
+def eigh_library_lines(
+    w: str, y: str, c: str, n: str, p: str, is_real: bool = False, w_dtype: str | None = None
+) -> list[str]:
+    """The lines of :func:`eigh_jacobi_lines`'s contract (``w`` ascending eigenvalues, ``y`` eigenvector columns of
+    ``c``) as one :data:`EIGH_LIBRARY_MARKER` call on a copy of ``c``. ``is_real`` is unused: LAPACK picks the
+    routine from ``y``'s dtype."""
+    del is_real
+    return [
+        f"{y} = np.zeros(({n}, {n}), {c}.dtype)",
+        f"for {p}_li in range({n}):",
+        f"    for {p}_lj in range({n}):",
+        f"        {y}[{p}_li, {p}_lj] = {c}[{p}_li, {p}_lj]",
+        f"{w} = np.zeros({n}, {w_dtype or f'{c}.dtype'})",
+        f"{EIGH_LIBRARY_MARKER}({w}, {y}, {n})",
+    ]
 
 
 def eigh_jacobi_lines(
@@ -192,6 +241,7 @@ def eigh_c_stmts(
     eigenvalues_only: bool = False,
     is_real: bool = False,
     w_dtype: str | None = None,
+    lapack: bool = False,
 ) -> list[str]:
     """Explicit-loop lowering of standard/generalized Hermitian ``eigh`` for C/Fortran, which
     have no ``np.linalg`` and no matmul lowering for the ``L^-H`` operand.
@@ -201,7 +251,8 @@ def eigh_c_stmts(
     ``+=``-accumulated; a typed complex zero is spelled ``z - z``.
 
     ``eigenvalues_only`` (eigvalsh) binds only ``w`` and skips the back-transform; ``v`` is
-    ``None``. ``is_real`` must not be set with ``b``: the generalized ``Cm`` takes ``b.dtype``."""
+    ``None``. ``is_real`` must not be set with ``b``: the generalized ``Cm`` takes ``b.dtype``. ``lapack`` replaces
+    the Jacobi solve with :func:`eigh_library_lines` (one LAPACK call); the reduction and back-transform stay."""
     n = f"{a}.shape[0]"
     lines: list[str] = []
     Li = f"{p}_Li"
@@ -246,7 +297,8 @@ def eigh_c_stmts(
             f"    for {p}_cj in range({n}):",
             f"        {cname}[{p}_ci, {p}_cj] = {a}[{p}_ci, {p}_cj]",
         ]
-    lines += eigh_jacobi_lines(f"{p}_wa", f"{p}_ya", cname, n, p, is_real=is_real, w_dtype=w_dtype)
+    solve = eigh_library_lines if lapack else eigh_jacobi_lines
+    lines += solve(f"{p}_wa", f"{p}_ya", cname, n, p, is_real=is_real, w_dtype=w_dtype)
     if eigenvalues_only:
         lines.append(f"{w} = {p}_wa" if lo == "None" else f"{w} = {p}_wa[{lo}:{hi}]")
         return lines
@@ -312,7 +364,7 @@ class EighLoopRewriter(ast.NodeTransformer):
     helper's names are known only through ``kind_tables`` (:func:`module_kind_tables`).
     ``dtypes`` is the declared kind table (manifest arrays and preset scalars)."""
 
-    __slots__ = ("_ctr", "alias_names", "array_dtypes", "declared", "dtypes", "kind_tables")
+    __slots__ = ("_ctr", "alias_names", "array_dtypes", "declared", "dtypes", "keep_library", "kind_tables", "lapack")
 
     def __init__(
         self,
@@ -320,8 +372,14 @@ class EighLoopRewriter(ast.NodeTransformer):
         dtypes: dict[str, str],
         kind_tables: Mapping[str, dict[str, str]] | None = None,
         array_dtypes: dict[str, str] | None = None,
+        keep_library: bool = False,
+        lapack: bool = False,
     ) -> None:
         self.alias_names = alias_names
+        #: The eigensolver step is one EIGH_LIBRARY_MARKER call (LAPACK) in place of the Jacobi sweeps.
+        self.lapack = lapack
+        #: Leave a :func:`library_eigh_call` as it is, for a backend that lowers it to its own library node.
+        self.keep_library = keep_library
         self.declared = dtypes
         self.dtypes = dtypes
         #: Per-function kinds (:func:`module_kind_tables`); ``None`` applies ``dtypes`` to every function.
@@ -350,12 +408,16 @@ class EighLoopRewriter(ast.NodeTransformer):
         return node
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
+        """Rewrite an ``eigh`` or ``eigvalsh`` assignment into the eigensolver loops."""
         self.generic_visit(node)
         if len(node.targets) != 1:
             return node
         hit = eigh_call_kind(node.value, self.alias_names)
         if hit is None:
             return node
+        if self.keep_library and library_eigh_call(node.value):
+            self._ctr += 1
+            return kept_eigh_stmts(node, f"__eigh{self._ctr - 1}_a")
         kind, a_node, b_node, kw = hit
         tgt = node.targets[0]
         # ``w, v = eigh(...)`` or eigenvalues-only ``w = eigvalsh(...)``.
@@ -374,7 +436,17 @@ class EighLoopRewriter(ast.NodeTransformer):
         is_real = b_node is None and eigh_operand_is_real(a_node, b_node, self.dtypes)
         w_dtype = eigh_w_dtype(is_real, (aname, bname), self.array_dtypes)
         lines = pre + eigh_c_stmts(
-            w, v, aname, bname, lo, hi, p, eigenvalues_only=(v is None), is_real=is_real, w_dtype=w_dtype
+            w,
+            v,
+            aname,
+            bname,
+            lo,
+            hi,
+            p,
+            eigenvalues_only=(v is None),
+            is_real=is_real,
+            w_dtype=w_dtype,
+            lapack=self.lapack,
         )
         return [ast.copy_location(st, node) for st in ast.parse("\n".join(lines)).body]
 
@@ -392,6 +464,7 @@ class EighCallHoister(ast.NodeTransformer):
         self._ctr = 0
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Hoist a nested ``eigh`` call into a temporary."""
         self.generic_visit(node)
         if eigh_call_kind(node, self.alias_names) is None:
             return node
@@ -401,6 +474,7 @@ class EighCallHoister(ast.NodeTransformer):
         return name_(name)
 
     def flush(self, node: ast.stmt) -> ast.AST | list[ast.stmt]:
+        """Visit ``node`` and emit its hoisted eigh calls before it; a direct eigh assignment is left alone."""
         # Descending into a direct eigh-assign would hoist its own RHS and hide it from the rewriter.
         if is_eigh_assign_target(node, self.alias_names):
             return node
@@ -417,6 +491,7 @@ class EighCallHoister(ast.NodeTransformer):
         return [*pre, node]
 
     def visit_stmts(self, node: Sequence[ast.stmt]) -> list[ast.stmt]:
+        """Visit a statement list, splicing the hoists."""
         out: list[ast.stmt] = []
         for s in node:
             r = self.visit(s)
@@ -426,6 +501,7 @@ class EighCallHoister(ast.NodeTransformer):
         return out
 
     def visit_While(self, node: ast.While) -> ast.AST:
+        """Hoist out of a while loop's bodies, not its test."""
         # ``node.test`` stays unvisited: a temp hoisted before the loop would freeze a value
         # the condition recomputes each iteration.
         node.body = self.visit_stmts(node.body)
@@ -433,21 +509,27 @@ class EighCallHoister(ast.NodeTransformer):
         return node
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
+        """Hoist out of an assignment."""
         return self.flush(node)
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST | list[ast.stmt]:
+        """Hoist out of an augmented assignment."""
         return self.flush(node)
 
     def visit_Expr(self, node: ast.Expr) -> ast.AST | list[ast.stmt]:
+        """Hoist out of an expression statement."""
         return self.flush(node)
 
     def visit_Return(self, node: ast.Return) -> ast.AST | list[ast.stmt]:
+        """Hoist out of a return."""
         return self.flush(node)
 
     def visit_If(self, node: ast.If) -> ast.AST | list[ast.stmt]:
+        """Hoist out of an ``if``."""
         return self.flush(node)
 
     def visit_For(self, node: ast.For) -> ast.AST | list[ast.stmt]:
+        """Hoist out of a for loop."""
         return self.flush(node)
 
 
@@ -458,7 +540,7 @@ class EighInline(ast.NodeTransformer):
     Runs before :data:`LINALG_HOIST` so the cholesky/inv it emits are lowered for pythran.
     ``dtypes`` is the per-function kind table (:func:`dtype_table_`)."""
 
-    __slots__ = ("_ctr", "alias_names", "array_dtypes", "changed", "dtypes", "ranks")
+    __slots__ = ("_ctr", "alias_names", "array_dtypes", "changed", "dtypes", "keep_library", "keep_uplo", "ranks")
 
     def __init__(
         self,
@@ -466,8 +548,16 @@ class EighInline(ast.NodeTransformer):
         alias_names: set,
         dtypes: dict[str, str],
         array_dtypes: dict[str, str] | None = None,
+        keep_library: bool = False,
+        keep_uplo: bool = True,
     ) -> None:
         self.ranks = ranks
+        #: Leave a :func:`library_eigh_call` as it is, for a backend that lowers it to its own library node or
+        #: calls LAPACK itself (numba's ``np.linalg.eigh``).
+        self.keep_library = keep_library
+        #: Whether the kept call may carry ``UPLO`` (numba's ``eigh`` takes the matrix alone: one with ``UPLO`` is
+        #: lowered).
+        self.keep_uplo = keep_uplo
         self.alias_names = alias_names
         self.dtypes = dtypes
         #: Declared array dtypes, for the eigenvalue width a complex operand cannot spell.
@@ -476,11 +566,19 @@ class EighInline(ast.NodeTransformer):
         self._ctr = 0
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
+        """Lower an ``eigh`` or ``eigvalsh`` assignment."""
         if len(node.targets) != 1:
             return node
         hit = eigh_call_kind(node.value, self.alias_names)
         if hit is None:
             return node
+        if (
+            self.keep_library
+            and library_eigh_call(node.value)
+            and (self.keep_uplo or not isinstance(node.value, ast.Call) or not node.value.keywords)
+        ):
+            self._ctr += 1
+            return kept_eigh_stmts(node, f"__eighk{self._ctr - 1}_a")
         kind, a_node, b_node, kw = hit
         tgt = node.targets[0]
         evo = kw.get("eigvals_only")
@@ -509,10 +607,13 @@ class EighInline(ast.NodeTransformer):
         return [ast.copy_location(s, node) for s in ast.parse("\n".join(lines)).body]
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST:
+        """Leave an augmented assignment unchanged."""
         return node
 
     def visit_Return(self, node: ast.Return) -> ast.AST:
+        """Leave a return unchanged."""
         return node
 
     def visit_Expr(self, node: ast.Expr) -> ast.AST:
+        """Leave an expression statement unchanged."""
         return node

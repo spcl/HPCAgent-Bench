@@ -51,23 +51,21 @@ def read_binding(path: pathlib.Path) -> BindingFile:
 
 
 def write_binding(binding: BindingFile, out_path: pathlib.Path) -> None:
+    """Write ``binding`` as JSON to ``out_path``."""
     write_atomic(out_path, binding.model_dump_json(indent=2, exclude_none=True).encode())
 
 
 def ptr_kind_(dtype: str) -> str:
-    """binding pointer ``kind`` for ``dtype`` from the single dtype registry."""
-    try:
-        return dtypes.ptr_kind(dtype)
-    except KeyError:
-        return "ptr_double"
+    """binding pointer ``kind`` for ``dtype`` from the single dtype registry.
+
+    An unknown dtype is a defect (typo'd manifest, unmapped type): raising beats marshalling
+    the buffer as float64."""
+    return dtypes.ptr_kind(dtype)
 
 
 def scalar_kind_(dtype: str) -> str:
     """binding scalar ``kind`` for ``dtype`` from the single dtype registry."""
-    try:
-        return dtypes.scalar_kind(dtype)
-    except KeyError:
-        return "double"
+    return dtypes.scalar_kind(dtype)
 
 
 def arg_entry(

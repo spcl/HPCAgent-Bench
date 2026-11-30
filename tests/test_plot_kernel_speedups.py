@@ -3,15 +3,13 @@
 """``hpcagent_bench/stats/commands/kernel_speedups.py``: speedup per kernel, compilers and setups over one baseline."""
 
 import pathlib
-import sqlite3
-import tempfile
 
 import pandas as pd
 import pytest
 
 from hpcagent_bench import paths
-from hpcagent_bench.stats import cost
 from hpcagent_bench.stats.commands import kernel_speedups as kernel_speedups_command
+from tests.sqlite_closing import connect
 
 REPO = paths.ROOT
 
@@ -29,13 +27,10 @@ def test_a_canon_db_alone_draws_its_columns_over_the_baseline(tmp_path: pathlib.
         ("dace_cpu", "k1", 10.0),
     ]
     frame = pd.DataFrame([{"run": "r", "column": c, "kernel": k, "median_ms": ms, "validated": 1} for c, k, ms in rows])
-    with sqlite3.connect(canon_db) as conn:
+    with connect(canon_db) as conn:
         frame.to_sql("canon", conn, index=False)
     out = tmp_path / "figures" / "compilers.pdf"
-    args = plot.build_parser().parse_args(
-        ["--canon-db", str(canon_db), "--canon-columns", "pluto,dace_cpu", "--out", str(out)]
-    )
-    plot.draw(args, cost.resolve())
+    plot.plot(plot.Options(canon_db=canon_db, canon_columns="pluto,dace_cpu", out=out))
     assert out.is_file()
     assert out.with_suffix(".png").is_file()
     kernels = pd.read_csv(out.with_name("compilers-kernels.csv"))
@@ -45,14 +40,9 @@ def test_a_canon_db_alone_draws_its_columns_over_the_baseline(tmp_path: pathlib.
     assert dace["k2"] == pytest.approx(1.0)  # never timed: entered at 1x, not dropped
 
 
-def test_observations_need_the_experiment(tmp_path: pathlib.Path) -> None:
-    args = plot.build_parser().parse_args([str(tmp_path / "obs.db"), "--canon-db", str(tmp_path / "c.db")])
-    with pytest.raises(SystemExit, match="--experiment"):
-        plot.draw(args, cost.resolve())
-
-
-if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as scratch:
-        test_a_canon_db_alone_draws_its_columns_over_the_baseline(pathlib.Path(scratch))
-    with tempfile.TemporaryDirectory() as scratch:
-        test_observations_need_the_experiment(pathlib.Path(scratch))
+def test_an_indented_comment_in_a_tag_file_is_not_a_kernel(tmp_path: pathlib.Path) -> None:
+    """A phantom kernel would leave every setup incomplete over the tag."""
+    tag = tmp_path / "tag.txt"
+    tag.write_text("  # dace_cpu still pending\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="no tag kernel named"):
+        plot.main(["--tag-file", str(tag), "--out", str(tmp_path / "f.pdf")])

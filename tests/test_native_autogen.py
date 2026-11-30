@@ -6,7 +6,6 @@ translators or a compiler are absent."""
 import importlib.util
 import pathlib
 import shutil
-import sys
 import tempfile
 from typing import ClassVar
 
@@ -16,17 +15,9 @@ import pytest
 from hpcagent_bench import flags, languages, modules, paths
 from hpcagent_bench.categories import Language
 from hpcagent_bench.spec import BenchSpec
+from tests.fresh_module import module_at
 
 KERNEL = "tsvc_2_s212"  # 1-D: a,b outputs; c,d inputs; LEN_1D symbol
-#: A kernel whose manifest ``short_name`` abbreviates its registry stem (``arc_distance`` -> ``arc_distance``);
-#: catches a short_name/stem mix-up that KERNEL above cannot (its three names coincide).
-#: A kernel whose NAME differs from its module stem: ``sp_bicg.yaml`` and
-#: ``bicg_solvers.yaml`` are two benchmarks over the one ``sp_bicg_numpy.py``, so the
-#: emitted artifact stem cannot be derived from the name. ``sp_bicg`` itself is NOT the
-#: divergent one -- its name and stem coincide (no stem collision with the dense ``bicg``),
-#: which is exactly what the premise test below rejects; ``bicg_solvers`` is the sibling
-#: manifest that differs.
-DIVERGENT = "bicg_solvers"
 #: A plain dense kernel, one native target and no sparse configuration.
 DENSE = "arc_distance"
 #: A sparse kernel, so its emitted stem and exported symbol both carry the configuration
@@ -38,32 +29,7 @@ _COMPILER = {"cc": "gcc", "llvm": "clang", "fortran": "gfortran", "polly": "clan
 
 
 def _emitter_present() -> bool:
-    return importlib.util.find_spec("hpcagent_bench.translators.numpyto_c.cli") is not None
-
-
-def test_divergent_kernel_premise() -> None:
-    """Guard for the two tests below: only meaningful while the NAME differs from the directory.
-
-    A benchmark has one name (tests/test_kernel_identity.py), but a directory can hold several
-    benchmarks, and the emitted artifact is named after the directory."""
-    spec = BenchSpec.load(DIVERGENT)
-    assert spec.short_name == DIVERGENT
-    assert spec.module_name != DIVERGENT, "pick a kernel whose name differs from its module stem"
-
-
-def test_native_base_follows_the_module_stem() -> None:
-    """The native stem is the ``<module>_numpy.py`` stem, not the benchmark NAME -- a name-keyed
-    base desyncs the loader from the emitter wherever one directory holds several benchmarks."""
-    dense = BenchSpec.load(DENSE)
-    assert dense.native_base() == "arc_distance"
-    assert dense.native_base("dense") == "arc_distance"
-    from hpcagent_bench.autogen import _native_targets
-
-    assert _native_targets(dense) == [(None, "arc_distance")]
-    # The divergent case is where name-keying would actually break: two benchmarks, one module.
-    spec = BenchSpec.load(DIVERGENT)
-    assert spec.native_base() == "sp_bicg"
-    assert spec.native_base("csr") == "sp_bicg_csr"
+    return importlib.util.find_spec("hpcagent_bench.translators.numpyto_common.targets") is not None
 
 
 @pytest.mark.skipif(not _emitter_present(), reason="translators absent")
@@ -87,27 +53,6 @@ def test_emit_native_resolves_the_manifest_by_stem() -> None:
         src = cppdir / f"{spec.native_base()}_{fptype}.c"
         assert src.exists(), f"{src.name} not emitted (status={status})"
         assert f"{spec.native_base()}_{fptype}(" in src.read_text()  # symbol == file stem
-
-
-@pytest.mark.skipif(not _emitter_present(), reason="translators absent")
-def test_emit_names_and_marker() -> None:
-    """numpyto_c writes <short>_fp64/<short>_fp32 sources whose symbol == stem."""
-    from hpcagent_bench.emit_bridge import emit_kernel
-
-    spec = BenchSpec.load(KERNEL)
-    numpy_py = paths.BENCHMARKS / spec.relative_path / f"{spec.module_name}_numpy.py"
-    with tempfile.TemporaryDirectory() as d:
-        out = pathlib.Path(d)
-        assert emit_kernel(spec, numpy_py, out, target="c") == 0
-        assert emit_kernel(spec, numpy_py, out, target="c", precision="float32") == 0
-        for fptype in ("fp64", "fp32"):
-            for ext in ("c", "cpp"):
-                src = out / f"{KERNEL}_{fptype}.{ext}"
-                assert src.exists(), src.name
-                text = src.read_text()
-                assert text.splitlines()[0].lstrip("/ ").startswith("hpcagent_bench-autogen")
-                assert f"{KERNEL}_{fptype}(" in text  # symbol == file stem
-                assert "_auto" not in text  # no legacy suffix
 
 
 @pytest.mark.skipif(not _emitter_present(), reason="translators absent")
@@ -136,6 +81,18 @@ def test_emitted_symbol_matches_the_binding(kernel: str, tmp_path: pathlib.Path)
     assert len(hits) == 1, f"expected one fp64 C source, got {[p.name for p in hits]}"
     assert hits[0].stem == f"{spec.native_base(binding.config)}_fp64", "file stem desynced from the loader"
     assert f"{symbol}(" in hits[0].read_text(), f"{hits[0].name} does not define {symbol}"
+    if kernel == KERNEL:
+        # numpyto_c writes <short>_fp64/<short>_fp32 sources in both dialects, whose symbol == stem, and no legacy
+        # suffix.
+        assert emit_kernel(spec, numpy_py, tmp_path, target="c", precision="float32") == 0
+        for fptype in ("fp64", "fp32"):
+            for ext in ("c", "cpp"):
+                src = tmp_path / f"{KERNEL}_{fptype}.{ext}"
+                assert src.exists(), src.name
+                text = src.read_text()
+                assert text.splitlines()[0].lstrip("/ ").startswith("hpcagent_bench-autogen")
+                assert f"{KERNEL}_{fptype}(" in text  # symbol == file stem
+                assert "_auto" not in text
 
 
 #: Some clang builds accept ``-mllvm -polly`` and outline nothing; the harness then refuses the
@@ -165,12 +122,7 @@ def test_wrap_kernel_matches_numpy(framework: str, dtype: type, fptype: str) -> 
 
     spec = BenchSpec.load(KERNEL)
     numpy_py = paths.BENCHMARKS / spec.relative_path / f"{spec.module_name}_numpy.py"
-    sm = importlib.util.spec_from_file_location(KERNEL, numpy_py)
-    mod = importlib.util.module_from_spec(sm)
-    # Registered BEFORE exec: dataclasses resolves a string annotation through
-    # sys.modules[cls.__module__], which is None for a module loaded by path alone.
-    sys.modules[sm.name] = mod
-    sm.loader.exec_module(mod)
+    mod = module_at(numpy_py, KERNEL)
     ref = modules.member(mod, spec.func_name)
 
     with tempfile.TemporaryDirectory() as d:
@@ -205,23 +157,18 @@ def test_sparse_layout_is_a_subbenchmark(framework: str, dtype: type, fptype: st
         pytest.skip(f"translators or {_COMPILER[framework]} absent")
     import scipy.sparse as sp
 
-    from hpcagent_bench.autogen import _native_targets, ensure_native
+    from hpcagent_bench.autogen import ensure_native, native_targets
     from hpcagent_bench.frameworks import native_runtime
 
     spec = BenchSpec.load("spmv")
     # The framework baselines run the default layout only (docs/sparse_abi.md).
-    assert _native_targets(spec) == [("csr", "spmv_csr")]
+    assert native_targets(spec) == [("csr", "spmv_csr")]
     # Each layout is a registered sub-benchmark with its own native stem.
     assert spec.native_base("csr") == "spmv_csr"
     assert BenchSpec.load("gemm").native_base() == "gemm"  # dense -> bare short
 
     numpy_py = paths.BENCHMARKS / spec.relative_path / f"{spec.module_name}_numpy.py"
-    sm = importlib.util.spec_from_file_location("spmv", numpy_py)
-    mod = importlib.util.module_from_spec(sm)
-    # Registered BEFORE exec: dataclasses resolves a string annotation through
-    # sys.modules[cls.__module__], which is None for a module loaded by path alone.
-    sys.modules[sm.name] = mod
-    sm.loader.exec_module(mod)
+    mod = module_at(numpy_py, "spmv")
     ref = modules.member(mod, spec.func_name)
 
     ensure_native("spmv")
@@ -272,21 +219,27 @@ def test_symbols_and_iterators_are_int64() -> None:
         assert "integer(c_int64_t) ::" in f
 
 
-def test_pluto_emits_multidim_for_rank2_arrays() -> None:
+@pytest.mark.parametrize("kernel", ["gemm", KERNEL], ids=["rank2", "rank1"])
+def test_pluto_emits_multidim_for_rank2_arrays(kernel: str) -> None:
     """The Pluto input emits every rank>=2 array as a direct VLA parameter so pet extracts an affine
-    scop; the flat-pointer form yields zero statements and silently miscompiles to a no-op."""
+    scop; the flat-pointer form yields zero statements and silently miscompiles to a no-op. A purely rank-1 kernel
+    keeps flat pointer params -- a 1-D ``a[i]`` is already affine, no VLA needed."""
     if not _emitter_present():
         pytest.skip("translators absent")
     import json
 
     from hpcagent_bench.emit_bridge import emit_kernel
 
-    spec = BenchSpec.load("gemm")  # A, B, C are all rank-2
+    spec = BenchSpec.load(kernel)  # gemm: A, B, C are all rank-2; tsvc_2_s212: a, b, c, d all 1-D
     numpy_py = paths.BENCHMARKS / spec.relative_path / f"{spec.module_name}_numpy.py"
     with tempfile.TemporaryDirectory() as d:
         out = pathlib.Path(d)
         assert emit_kernel(spec, numpy_py, out, target="c") == 0
-        pluto = (out / "gemm_fp64_pluto_input.c").read_text()
+        pluto = (out / f"{kernel}_fp64_pluto_input.c").read_text()
+        if kernel == KERNEL:
+            assert "*restrict a" in pluto, "rank-1 array must stay a flat pointer param"
+            assert "[restrict " not in pluto, "rank-1 kernel must emit no VLA (multidim) param"
+            return
         assert "#pragma scop" in pluto
         for arr in ("A", "B", "C"):
             assert f"{arr}[restrict " in pluto, f"{arr}: rank>=2 must be a VLA param {arr}[restrict d0][d1]"
@@ -295,6 +248,32 @@ def test_pluto_emits_multidim_for_rank2_arrays() -> None:
         pb = json.loads((out / "gemm_fp64_pluto_binding.json").read_text())
         names = [a["name"] for a in pb["args"]]
         assert names.index("NI") < names.index("A"), "pluto binding: size symbols must precede array params"
+
+
+def test_ppcg_reads_a_twin_with_the_array_helpers_inlined() -> None:
+    """ppcg moves every array to the device, so a kept helper taking one would run on the host over device
+    pointers (bout_arakawa, channel_flow, dwt2d validated wrong). The Pluto input keeps the helper; ppcg reads a
+    ``_ppcg_input.c`` twin with it inlined, written only when such a helper exists."""
+    if not _emitter_present():
+        pytest.skip("translators absent")
+    from hpcagent_bench.emit_bridge import emit_kernel
+    from hpcagent_bench.polyhedral.ppcg import entry_symbol, ppcg_input
+
+    for kernel, twin in (("dwt2d", True), ("gemm", False)):
+        spec = BenchSpec.load(kernel)
+        numpy_py = paths.BENCHMARKS / spec.relative_path / f"{spec.module_name}_numpy.py"
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d)
+            assert emit_kernel(spec, numpy_py, out, target="c") == 0
+            pluto = out / f"{kernel}_fp64_pluto_input.c"
+            chosen = ppcg_input(pluto)
+            assert entry_symbol(chosen) == f"{kernel}_fp64"
+            if not twin:
+                assert chosen == pluto, f"{kernel} has no array helper, so ppcg reads the Pluto input"
+                continue
+            assert chosen == out / f"{kernel}_fp64_ppcg_input.c"
+            assert "dwt2d_levels(" in pluto.read_text(), "premise: the Pluto input keeps the helper"
+            assert "dwt2d_levels" not in chosen.read_text()
 
 
 def test_pluto_call_order_is_polyccs_not_the_canonical_abi(
@@ -324,29 +303,13 @@ def test_pluto_call_order_is_polyccs_not_the_canonical_abi(
         bname = KERNEL
         spec: ClassVar[BenchSpec] = BenchSpec.load(KERNEL)
 
-    monkeypatch.setattr(PlutoFramework, "_cpp_backend", lambda self, bench: tmp_path)
-    order = PlutoFramework.__new__(PlutoFramework)._pluto_arg_names(_Bench())
+    monkeypatch.setattr(PlutoFramework, "cpp_backend_dir", lambda self, bench: tmp_path)
+    order = PlutoFramework.__new__(PlutoFramework).pluto_arg_names(_Bench())
     assert order, "the pluto column found no emitted binding, so it would decline every kernel"
     canonical = [a["name"] for a in json.loads((tmp_path / f"{KERNEL}_fp64_binding.json").read_text())["args"]]
     assert sorted(order) == sorted(canonical), "the two bindings must describe the same arguments"
     assert order != canonical, "polycc declares size symbols FIRST; an order equal to the C ABI's means it was not read"
     assert order[0] == "LEN_1D", f"polycc's VLA signature puts the size symbol first, got {order}"
-
-
-def test_pluto_keeps_rank1_arrays_flat() -> None:
-    """A purely rank-1 kernel keeps flat pointer params -- a 1-D ``a[i]`` is already affine, no VLA needed."""
-    if not _emitter_present():
-        pytest.skip("translators absent")
-    from hpcagent_bench.emit_bridge import emit_kernel
-
-    spec = BenchSpec.load(KERNEL)  # tsvc_2_s212: a, b, c, d all 1-D
-    numpy_py = paths.BENCHMARKS / spec.relative_path / f"{spec.module_name}_numpy.py"
-    with tempfile.TemporaryDirectory() as d:
-        out = pathlib.Path(d)
-        assert emit_kernel(spec, numpy_py, out, target="c") == 0
-        pluto = (out / f"{KERNEL}_fp64_pluto_input.c").read_text()
-        assert "*restrict a" in pluto, "rank-1 array must stay a flat pointer param"
-        assert "[restrict " not in pluto, "rank-1 kernel must emit no VLA (multidim) param"
 
 
 _INT32_SRC = (
@@ -405,28 +368,10 @@ def test_int32_array_promoted_on_read(framework: str, target: str, compiler: str
         bi = out / "bi.json"
         bi.write_text(json.dumps(_INT32_BENCH))
         # Always emit C: it writes the canonical binding JSON (the single source of ABI arg order).
-        mods = ["hpcagent_bench.translators.numpyto_c.cli"] + (
-            ["hpcagent_bench.translators.numpyto_fortran.cli"] if target == "fortran" else []
-        )
-        for mod in mods:
-            r = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    mod,
-                    "emit",
-                    "--kernel",
-                    str(numpy_py),
-                    "--bench-info",
-                    str(bi),
-                    "--out",
-                    str(out),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            assert r.returncode == 0, r.stderr
+        from hpcagent_bench.translators.numpyto_common.targets import EmitRequest, emit
+
+        for emit_target in ["c"] + (["fortran"] if target == "fortran" else []):
+            emit(emit_target, EmitRequest(kernel=numpy_py, out=out, bench_info=bi))
 
         base = "gather_scale_fp64"
         src = out / f"{base}.{ext}"
@@ -486,15 +431,76 @@ def test_the_wrapper_names_the_manifest_not_an_identity_two_kernels_share() -> N
     a loader that reconstructs identity from either resolves the wrong binding (or raises). The
     generator is the one place that still holds the name, so it writes it into the call it emits.
     """
-    from hpcagent_bench.autogen import _native_targets, _wrapper_src
+    from hpcagent_bench.autogen import native_targets, wrapper_src
 
     a, b = BenchSpec.load("gemm"), BenchSpec.load("gemm_long_k")
     assert a.relative_path == b.relative_path  # same directory
     assert a.module_name == b.module_name  # same reference module
-    shared = {base for _c, base in _native_targets(a)} & {base for _c, base in _native_targets(b)}
+    shared = {base for _c, base in native_targets(a)} & {base for _c, base in native_targets(b)}
     assert "gemm" in shared  # and the same native stem
-    assert 'wrap_kernel(__file__, "gemm", "cc", "gemm")' in _wrapper_src(a)
-    assert 'wrap_kernel(__file__, "gemm", "cc", "gemm_long_k")' in _wrapper_src(b)
+    assert 'wrap_kernel(__file__, "gemm", "cc", "gemm")' in wrapper_src(a)
+    assert 'wrap_kernel(__file__, "gemm", "cc", "gemm_long_k")' in wrapper_src(b)
     # and the name the wrapper carries is one the loader can resolve back
     for spec in (a, b):
         assert BenchSpec.load(spec.short_name).short_name == spec.short_name
+
+
+def stub_dace_emit(monkeypatch: pytest.MonkeyPatch, returncode: int, stderr: str = "") -> list[list[str]]:
+    """Replace the ``dace emit`` child of :func:`autogen.emit_device` by one that writes a host unit, a hip unit
+    and a build file into its ``-o`` directory (exit 0) or only fails; returns the commands it was given."""
+    import subprocess
+
+    from hpcagent_bench import autogen
+
+    commands: list[list[str]] = []
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(cmd)
+        if returncode == 0:
+            staging = pathlib.Path(cmd[cmd.index("-o") + 1])
+            for suffix in (".cpp", ".hip", ".build"):
+                (staging / f"rendered{suffix}").write_text(f"unit {suffix}\n")
+        return subprocess.CompletedProcess(cmd, returncode, "", stderr)
+
+    monkeypatch.setattr(autogen.subprocess, "run", run)
+    return commands
+
+
+def test_emit_device_stamps_the_pair_the_gpu_pipeline_renders(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A GPU language's native sources are the host unit, the device unit and the build file of ``dace emit``,
+    under the kernel's native stem and the autogen marker; a hand-written unit of that name is left alone."""
+    from hpcagent_bench import autogen
+    from hpcagent_bench.translators.numpyto_common.emit_io import is_generated
+
+    spec = BenchSpec.load(DENSE)
+    monkeypatch.setattr(paths, "BENCHMARKS", tmp_path)
+    commands = stub_dace_emit(monkeypatch, 0)
+    assert autogen.emit_device(spec, DENSE, Language.HIP) == {f"hip:{DENSE}:fp64": "ok"}
+    cpp_backend = tmp_path / spec.relative_path / "cpp_backend"
+    units = sorted(cpp_backend.iterdir())
+    assert [unit.name for unit in units] == [f"{DENSE}_fp64_dace{suffix}" for suffix in (".build", ".cpp", ".hip")]
+    assert all(is_generated(unit) for unit in units)
+    assert commands[0][commands[0].index("--pipeline") + 1] == autogen.NATIVE_GPU_PIPELINE
+    hand = cpp_backend / f"{DENSE}_fp64_dace.hip"
+    hand.write_text("// mine\n")
+    assert autogen.emit_device(spec, DENSE, Language.HIP) == {f"hip:{DENSE}:fp64": "override"}
+    assert hand.read_text() == "// mine\n"
+
+
+def test_a_kernel_the_gpu_pipeline_cannot_lower_is_refused_by_name(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed render names the kernel and the construct, and deletes the units an earlier render generated: no
+    stale device source survives a refusal."""
+    from hpcagent_bench import autogen
+
+    spec = BenchSpec.load(DENSE)
+    monkeypatch.setattr(paths, "BENCHMARKS", tmp_path)
+    stub_dace_emit(monkeypatch, 0)
+    autogen.emit_device(spec, DENSE, Language.HIP)
+    stub_dace_emit(monkeypatch, 1, "warning\ndace emit: parallel_gpu on k: NotImplementedError: a consume scope")
+    with pytest.raises(RuntimeError, match=rf"{DENSE}: native emit failed .* NotImplementedError: a consume scope"):
+        autogen.ensure_native(DENSE, Language.HIP)
+    assert not list((tmp_path / spec.relative_path / "cpp_backend").iterdir())

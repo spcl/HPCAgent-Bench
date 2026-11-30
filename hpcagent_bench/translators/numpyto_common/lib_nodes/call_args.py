@@ -13,6 +13,7 @@ __all__ = [
     "axis_kwarg",
     "axis_literal_or_refuse",
     "const_axis",
+    "const_permutation",
     "eval_axes",
     "kwarg_or_pos",
     "np_call_attr",
@@ -122,6 +123,14 @@ def kwarg_or_pos(args: Sequence[ast.expr], kwargs: list[ast.keyword] | None, pos
     return None
 
 
+def const_permutation(node: ast.expr | None, rank: int) -> list[int] | None:
+    """The constant axes of a ``np.transpose`` tuple, each normalized, or ``None`` unless there is one per axis."""
+    if not isinstance(node, (ast.Tuple, ast.List)) or len(node.elts) != rank:
+        return None
+    axes = [const_axis(element, rank) for element in node.elts]
+    return None if None in axes else [axis for axis in axes if axis is not None]
+
+
 def const_axis(node: ast.expr | None, rank: int) -> int | None:
     """A (possibly negative) constant-int axis normalized to ``[0, rank)``; ``None`` when
     ``node`` is not a plain int constant or the axis is out of range."""
@@ -189,6 +198,7 @@ def parse_einsum_subscripts(spec: str) -> tuple[list[str], str]:
 
 
 def axes_kwarg(kwargs: list[ast.keyword] | None) -> ast.expr:
+    """The ``axes`` keyword's value, or 2."""
     for kw in kwargs or []:
         if kw.arg == "axes":
             return kw.value
@@ -267,6 +277,7 @@ def pad_widths(pad_arg: ast.expr | None, n_axes: int) -> list[tuple[ast.expr, as
 
 
 def axis_kwarg(kwargs: list[ast.keyword] | None) -> ast.expr | None:
+    """The ``axis`` keyword's value, or None."""
     for kw in kwargs or []:
         if kw.arg == "axis":
             return kw.value

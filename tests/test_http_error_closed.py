@@ -10,7 +10,7 @@ silent, so these assert the closed state of the error each client chains, not th
 import http.server
 import threading
 import urllib.error
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 
@@ -41,17 +41,41 @@ def refusing_url_fixture() -> Iterator[str]:
     server.server_close()
 
 
-def test_the_web_search_client_closes_the_refusal_it_reports(refusing_url: str) -> None:
-    with pytest.raises(RuntimeError, match="HTTP 400") as raised:
-        judge_web_search.post_json(refusing_url, {}, 5.0)
+@pytest.mark.parametrize(
+    ("client", "message"),
+    [
+        (lambda url: judge_web_search.post_json(url, {}, 5.0), "HTTP 400"),
+        (lambda url: http_chat_json(url, {}, {}, 5.0, "service unreachable"), "unreachable"),
+    ],
+    ids=["web-search", "chat"],
+)
+def test_the_web_search_client_closes_the_refusal_it_reports(
+    refusing_url: str, client: Callable[[str], object], message: str
+) -> None:
+    with pytest.raises(RuntimeError, match=message) as raised:
+        client(refusing_url)
     cause = raised.value.__cause__
     assert isinstance(cause, urllib.error.HTTPError)
     assert cause.closed
 
 
-def test_the_chat_client_closes_the_refusal_it_reports(refusing_url: str) -> None:
-    with pytest.raises(RuntimeError, match="unreachable") as raised:
-        http_chat_json(refusing_url, {}, {}, 5.0, "service unreachable")
-    cause = raised.value.__cause__
-    assert isinstance(cause, urllib.error.HTTPError)
-    assert cause.closed
+def test_a_reply_that_is_not_json_is_the_documented_runtime_error() -> None:
+    class Html(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = b"<html>Bad Gateway</html>"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Html)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(RuntimeError, match="not JSON"):
+            http_chat_json(f"http://127.0.0.1:{server.server_address[1]}/v1", {}, {}, 5.0, "service unreachable")
+    finally:
+        server.shutdown()
+        server.server_close()

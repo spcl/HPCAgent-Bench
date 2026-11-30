@@ -5,41 +5,43 @@ import copy
 from collections.abc import Callable
 
 from hpcagent_bench.translators.numpyto_common import dtypes
-from hpcagent_bench.translators.numpyto_common.ast_build import name_, store_
+from hpcagent_bench.translators.numpyto_common.ast_build import const_int, expr_of, name_, store_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import numpy_submodule_attr
-from hpcagent_bench.translators.numpyto_common.numpy_desugar.ranks import expr_rank
+from hpcagent_bench.translators.numpyto_common.lib_nodes.fft import supplied
+from hpcagent_bench.translators.numpyto_common.numpy_desugar.ranks import expr_rank, rank_under_tuples
 
 __all__ = ["NATIVE_FFT_BACKENDS", "FftInline", "SubstituteFftCalls", "fft_axes", "fft_inline_stmts", "fft_real_dtype"]
 
 
 def fft_axes(fattr: str, call: ast.Call, rank: int) -> tuple[list[int] | None, bool]:
-    """``(transform_axes, inverse)`` for an ``np.fft.<fattr>`` call; axes are ``None`` when non-constant.
+    """``(transform_axes, inverse)`` for an ``np.fft.<fattr>`` call; axes are ``None`` for a form the DFT loops
+    do not reproduce: a transform length, a ``norm``, non-constant axes, or axes past ``rank``.
 
     ``fft``: one ``axis`` (default last); ``fftn``: ``axes`` (default all); ``fft2``: last two.
     Negative axes wrap modulo ``rank``."""
-    kwargs = {k.arg: k.value for k in call.keywords}
     inverse = fattr.startswith("i")
     base = fattr[1:] if inverse else fattr
-    if base == "fft":
-        ax = kwargs.get("axis") or (call.args[1] if len(call.args) > 1 else None)
-        if ax is None:
-            return [rank - 1], inverse
-        if isinstance(ax, ast.Constant) and isinstance(ax.value, int):
-            return [ax.value % rank], inverse
+    kwargs = {k.arg: k.value for k in call.keywords}
+    slots = dict(zip(("a", "length", "axes", "norm"), call.args, strict=False))
+    length = supplied(kwargs.get("n") or kwargs.get("s") or slots.get("length"))
+    norm = supplied(kwargs.get("norm") or slots.get("norm"))
+    if length is not None or norm is not None:
         return None, inverse
+    axes = supplied(kwargs.get("axis") or kwargs.get("axes") or slots.get("axes"))
+    if base == "fft":
+        if axes is None:
+            return [rank - 1], inverse
+        axis = const_int(axes)
+        return (None if axis is None or not -rank <= axis < rank else [axis % rank]), inverse
     if base == "fft2":
-        return ([rank - 2, rank - 1] if rank >= 2 else None), inverse
+        return ([rank - 2, rank - 1] if rank >= 2 and axes is None else None), inverse
     if base == "fftn":
-        axes = kwargs.get("axes") or (call.args[1] if len(call.args) > 1 else None)
         if axes is None:
             return list(range(rank)), inverse
-        if isinstance(axes, (ast.Tuple, ast.List)) and all(
-            isinstance(e, ast.Constant) and isinstance(e.value, int) for e in axes.elts
-        ):
-            return [
-                e.value % rank for e in axes.elts if isinstance(e, ast.Constant) and isinstance(e.value, int)
-            ], inverse
-        return None, inverse
+        if isinstance(axes, (ast.Tuple, ast.List)):
+            literals = [const_int(e) for e in axes.elts]
+            if all(axis is not None and -rank <= axis < rank for axis in literals):
+                return [axis % rank for axis in literals if axis is not None], inverse
     return None, inverse
 
 
@@ -105,17 +107,29 @@ class FftInline(ast.NodeTransformer):
 
     numba has no ``np.fft``; pythran lacks N-D ``fftn``, so all variants take one code path. A non-Name
     argument, or a transform nested in a larger expression or a ``return``, is bound to a temp first;
-    a non-constant axis spec leaves the call verbatim. Not applied to :data:`NATIVE_FFT_BACKENDS`."""
+    a non-constant axis spec leaves the call verbatim. Not applied to :data:`NATIVE_FFT_BACKENDS`. ``keep_call``
+    (numba) only binds each transform to its own assignment and keeps numpy's call, which the backend runs through
+    its library (numba: ``objmode``) in place of the O(N^2) loop."""
 
-    __slots__ = ("_ctr", "array_dtypes", "changed", "ranks")
+    __slots__ = ("_ctr", "array_dtypes", "changed", "keep_call", "ranks", "tuples")
 
-    def __init__(self, ranks: dict[str, int], array_dtypes: dict[str, str]) -> None:
+    def __init__(
+        self,
+        ranks: dict[str, int],
+        array_dtypes: dict[str, str],
+        keep_call: bool = False,
+        tuples: dict[str, int | None] | None = None,
+    ) -> None:
         self.ranks = ranks
+        #: The scope's shape tuples (:func:`scope_tuple_lengths`): ``col.reshape(shape)`` has ``shape``'s rank.
+        self.tuples = tuples or {}
         self.array_dtypes = array_dtypes
+        self.keep_call = keep_call
         self.changed = False
         self._ctr = 0
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
+        """Inline an ``np.fft`` assignment as a DFT loop nest."""
         self.generic_visit(node)
         if len(node.targets) != 1:
             return node
@@ -137,17 +151,28 @@ class FftInline(ast.NodeTransformer):
         else:
             return node
         arg = call.args[0]
-        rank = expr_rank(arg, self.ranks)
+        rank = rank_under_tuples(arg, self.ranks, self.tuples)
         if rank is None or rank < 1:
             return node
         taxes, inverse = fft_axes(fattr, call, rank)
         if not taxes:
+            return node
+        if self.keep_call:
             return node
         pre: list[ast.stmt] = []
         if isinstance(arg, ast.Name):
             sname = arg.id
         else:
             sname = f"__fti{self._ctr}"
+            if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute) and arg.func.attr == "reshape":
+                # numba reshapes only a C-contiguous array; a helper's parameter may be a strided view
+                # (qe_vexx_k's ``fwfft(result[ii, :, :], batch=npol)``). A contiguous one is not copied.
+                receiver = expr_of(f"np.ascontiguousarray({ast.unparse(arg.func.value)})")
+                arg = ast.Call(
+                    func=ast.Attribute(value=receiver, attr="reshape", ctx=ast.Load()),
+                    args=arg.args,
+                    keywords=arg.keywords,
+                )
             pre = ast.parse(f"{sname} = {ast.unparse(arg)}").body
         real_dtype = fft_real_dtype(sname, tname, self.array_dtypes)
         stmts = fft_inline_stmts(tname, sname, taxes, rank, inverse, self._ctr, alloc, real_dtype)
@@ -189,7 +214,7 @@ class FftInline(ast.NodeTransformer):
         """``return <expr with np.fft.X(a)>`` -> bind the value, lower the binding, return the name.
 
         Left untouched when the lowering leaves any ``np.fft`` call in the binding."""
-        if node.value is None or not any(numpy_submodule_attr(n, "fft") is not None for n in ast.walk(node.value)):
+        if node.value is None or not any(numpy_submodule_attr(n, "fft") is not None for n in walk_nodes(node.value)):
             return node
         name = f"__fret{self._ctr}"
         binding = ast.Assign(targets=[store_(name)], value=copy.deepcopy(node.value))
@@ -197,7 +222,7 @@ class FftInline(ast.NodeTransformer):
         ast.fix_missing_locations(binding)
         lowered = self.visit_Assign(binding)
         stmts = lowered if isinstance(lowered, list) else [lowered]
-        if any(numpy_submodule_attr(n, "fft") is not None for s in stmts for n in ast.walk(s)):
+        if any(numpy_submodule_attr(n, "fft") is not None for s in stmts for n in walk_nodes(s)):
             return node
         return [*stmts, ast.copy_location(ast.Return(value=name_(name)), node)]
 
@@ -211,6 +236,7 @@ class SubstituteFftCalls(ast.NodeTransformer):
         self.visitor = visitor
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Replace an accepted ``np.fft`` call with the name the visitor returns."""
         self.generic_visit(node)
         return self.visitor(node) or node
 

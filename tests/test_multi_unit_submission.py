@@ -12,8 +12,8 @@ import subprocess
 
 import pytest
 
-from hpcagent_bench.categories import Language
 from hpcagent_bench import languages
+from hpcagent_bench.categories import Language
 
 #: Entry + helper for each host language. The helper lives in the SECOND unit and the entry cannot
 #: compute its answer without it, so a build that drops that unit cannot pass by accident.
@@ -113,16 +113,10 @@ def test_every_unit_gets_its_own_compile_step(lang: str, tmp_path: pathlib.Path)
     )
     objects = {a for argv in cmds for a in argv if a.endswith(".o")}
     assert objects == {f"{entry}.o", f"{kernels}.o"}, f"{lang}: object names collide or are missing: {objects}"
-
-
-@pytest.mark.parametrize("lang", LANGS)
-def test_the_link_step_names_every_object(lang: str, tmp_path: pathlib.Path) -> None:
-    """The link argv has to carry BOTH objects. Carrying only the entry's is the defect this file
-    exists for: the link still succeeds, because an undefined symbol is legal in a ``.so``."""
-    entry, kernels = write_units(lang, tmp_path)
-    cmds = languages.build_shared_lib_commands(lang, entry, tmp_path / "libunits.so", extra_sources=[kernels])
+    # The link argv has to carry BOTH objects. Carrying only the entry's is the defect this file exists for: the
+    # link still succeeds, because an undefined symbol is legal in a ``.so``.
     link = cmds[-1]
-    assert f"{entry}.o" in link or f"{entry}.o" in " ".join(link), f"{lang}: link misses the entry object:\n{link}"
+    assert f"{entry}.o" in link, f"{lang}: link misses the entry object:\n{link}"
     assert f"{kernels}.o" in " ".join(link), f"{lang}: link misses the second unit's object:\n{link}"
 
 
@@ -169,3 +163,29 @@ def test_a_gpu_submission_is_the_two_unit_case_the_host_languages_stand_in_for()
         units = languages.source_units(lang, "kern")
         assert len(units) == 2, f"{lang} is a GPU language and must deliver host + device: {units}"
         assert units[0][0] == host, f"{lang}: the first unit must be the host half, got {units[0]}"
+
+
+def test_a_cuda_submission_s_host_half_compiles_as_cuda(tmp_path: pathlib.Path) -> None:
+    """hipcc compiles a HIP submission's host ``.cpp`` as HIP; nvcc compiles a ``.cpp`` as plain host C++, where a
+    host half including cub (as a CPF device form's does) cannot build, so the host half is passed as CUDA."""
+    device, host = tmp_path / "kernel.cu", tmp_path / "kernel.cpp"
+
+    cmds = languages.build_shared_lib_commands(Language.CUDA, device, tmp_path / "libkernel.so", extra_sources=[host])
+
+    compiles = {argv[argv.index("-c") + 1]: argv for argv in cmds if "-c" in argv}
+    host_argv, device_argv = compiles[str(host)], compiles[str(device)]
+    assert host_argv[host_argv.index("-c") - 2 : host_argv.index("-c")] == ["-x", "cu"], host_argv
+    assert "-x" not in device_argv, device_argv
+
+    # The sandbox gives each shared folder's lib as ``-L`` and ``-Wl,-rpath``; nvcc refuses ``-Wl,`` (E1 GPU smoke,
+    # ault25, 2026-11-24: every CUDA submission failed to link), so the CUDA link passes it as ``-Xlinker=``.
+    lib = tmp_path / "shared" / "lib"
+    extra = [f"-L{lib}", f"-Wl,-rpath,{lib}"]
+
+    cuda = languages.build_shared_lib_commands(Language.CUDA, device, tmp_path / "libk.so", extra_link=extra)[-1]
+    c = languages.build_shared_lib_commands(Language.C, tmp_path / "kernel.c", tmp_path / "libc.so", extra_link=extra)[
+        -1
+    ]
+
+    assert f"-Xlinker=-rpath,{lib}" in cuda and not any(flag.startswith("-Wl,") for flag in cuda), cuda
+    assert f"-Wl,-rpath,{lib}" in c, c

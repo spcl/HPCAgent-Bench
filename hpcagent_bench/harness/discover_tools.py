@@ -23,6 +23,7 @@ import yaml
 from hpcagent_agent.coded import Coded
 
 from hpcagent_bench import paths
+from hpcagent_bench.cache_files import write_atomic
 from hpcagent_bench.config import Hardware
 
 __all__ = [
@@ -31,8 +32,8 @@ __all__ = [
     "TOOLSET",
     "TOOLSET_ADAPTER",
     "VERSION_RE",
-    "Detector",
     "DetectResult",
+    "Detector",
     "Evidence",
     "NameList",
     "PlatformInfo",
@@ -53,6 +54,7 @@ __all__ = [
     "main",
     "missing_for_target",
     "print_human",
+    "so_version",
     "toolset",
 ]
 
@@ -146,6 +148,7 @@ class Report(TypedDict):
 
 
 def detect_platform() -> PlatformInfo:
+    """The operating system, machine, distribution and WSL flag of this host."""
     sysname = platform.system()
     info: PlatformInfo = {"system": sysname.lower(), "machine": platform.machine(), "wsl": False, "distro": ""}
     if sysname == "Darwin":
@@ -164,6 +167,7 @@ def detect_platform() -> PlatformInfo:
 
 
 def linux_distro() -> str:
+    """The Linux distribution and version from ``/etc/os-release``."""
     try:
         release = pathlib.Path("/etc/os-release").read_text()
     except OSError:
@@ -189,6 +193,7 @@ def accel_roots() -> list[str]:
 
 @functools.lru_cache(maxsize=1, typed=True)
 def lib_dirs() -> list[str]:
+    """The library directories that exist on this host."""
     dirs = ["/usr/lib", "/usr/local/lib", "/lib", "/usr/lib64", "/lib64", "/opt/homebrew/lib", "/usr/local/opt"]
     dirs += [str(pathlib.Path(r, sub)) for r in accel_roots() for sub in ("lib", "lib64", "targets/x86_64-linux/lib")]
     dirs += [p for p in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep) if p]
@@ -197,6 +202,7 @@ def lib_dirs() -> list[str]:
 
 @functools.lru_cache(maxsize=1, typed=True)
 def include_dirs() -> list[str]:
+    """The include directories that exist on this host."""
     dirs = ["/usr/include", "/usr/local/include", "/opt/homebrew/include"]
     dirs += [str(pathlib.Path(r, "include")) for r in accel_roots()]
     dirs += [p for p in os.environ.get("CPATH", "").split(os.pathsep) if p]
@@ -223,7 +229,8 @@ def ldconfig_index() -> dict[str, str]:
     return index
 
 
-def _run_version(cmd: str, args: list[str] | None) -> str | None:
+def run_version(cmd: str, args: list[str] | None) -> str | None:
+    """The version ``cmd`` prints for the first of ``args`` that yields one, or None."""
     for a in args or []:
         try:
             r = subprocess.run([cmd, a], capture_output=True, text=True, timeout=10, check=False)
@@ -237,6 +244,7 @@ def _run_version(cmd: str, args: list[str] | None) -> str | None:
 
 
 def detect_binary(spec: ToolSpec) -> DetectResult:
+    """Find a tool's binaries on ``PATH`` and their version."""
     found: list[tuple[str, str]] = []
     for name in spec.names:
         path = shutil.which(name)
@@ -248,12 +256,18 @@ def detect_binary(spec: ToolSpec) -> DetectResult:
     return {
         "found": True,
         "path": chosen_path,
-        "version": _run_version(chosen_path, list(spec.version_arg)),
+        "version": run_version(chosen_path, list(spec.version_arg)),
         "variants": [name for name, _ in found],
     }
 
 
+def so_version(path: str) -> tuple[int, ...]:
+    """The numbers in a shared object's file name, so ``.so.10`` ranks above ``.so.9``."""
+    return tuple(int(part) for part in re.findall(r"\d+", pathlib.Path(path).name))
+
+
 def detect_library(spec: ToolSpec) -> DetectResult:
+    """Find a library through pkg-config, then headers and library files."""
     # 1) pkg-config (authoritative; gives a version)
     if shutil.which("pkg-config"):
         for pc in spec.pkgconfig:
@@ -274,7 +288,7 @@ def detect_library(spec: ToolSpec) -> DetectResult:
         for d in lib_dirs():
             hits = [str(path) for pattern in (so, so + ".*") for path in pathlib.Path(d).glob(pattern)]
             if hits:
-                return {"found": True, "via": "libdir", "path": max(hits)}
+                return {"found": True, "via": "libdir", "path": max(hits, key=so_version)}
     # 3) header on the include path
     for hdr in spec.header:
         for d in include_dirs():
@@ -296,6 +310,7 @@ DETECTORS: dict[Detector, Callable[[ToolSpec], DetectResult]] = {
 
 
 def discover() -> Report:
+    """Detect every tool of the toolset on this host."""
     report: Report = {"platform": detect_platform(), "categories": {}}
     for cat, tools in toolset().items():
         out: dict[str, ToolEntry] = {}
@@ -309,15 +324,17 @@ def discover() -> Report:
 
 
 def missing_for_target(report: Report, target: Hardware) -> list[str]:
+    """The tools ``target``'s device family requires that the report did not find."""
     miss: list[str] = []
     for cat in report["categories"].values():
         for tool, res in cat.items():
-            if target.text in res.get("required_on", []) and not res["found"]:
+            if target.device.text in res.get("required_on", []) and not res["found"]:
                 miss.append(tool)
     return miss
 
 
 def print_human(report: Report) -> None:
+    """Print the report for a reader."""
     p = report["platform"]
     wsl = " (WSL)" if p.get("wsl") else ""
     print(f"platform: {p['distro']}{wsl}  [{p['system']}/{p['machine']}]\n")
@@ -341,6 +358,7 @@ def print_human(report: Report) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Command line: report the tools on this host; exit non-zero if one a target requires is missing."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true", help="emit JSON")
     ap.add_argument("--yaml", action="store_true", help="emit YAML")
@@ -359,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
             else yaml.safe_dump(report, sort_keys=False)
         )
         if args.out:
-            pathlib.Path(args.out).write_text(text)
+            write_atomic(pathlib.Path(args.out), text.encode("utf-8"))
             print(f"wrote {args.out}", file=sys.stderr)
         else:
             print(text)

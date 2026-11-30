@@ -27,7 +27,7 @@ import copy
 import itertools
 from collections.abc import Callable, Iterable
 
-from hpcagent_bench.translators.numpyto_common.ast_build import name_, store_
+from hpcagent_bench.translators.numpyto_common.ast_build import name_, store_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.subscripts import base_name
 
 __all__ = [
@@ -57,7 +57,7 @@ CONTEXT_NODES = (ast.Name, ast.Attribute, ast.Subscript, ast.Starred, ast.List, 
 
 def names_read(expr: ast.expr) -> set[str]:
     """Every variable ``expr`` reads, arrays by name."""
-    return {node.id for node in ast.walk(expr) if isinstance(node, ast.Name)}
+    return {node.id for node in walk_nodes(expr) if isinstance(node, ast.Name)}
 
 
 def written(stmts: Iterable[ast.stmt]) -> set[str]:
@@ -105,7 +105,7 @@ def convertible(stmts: Iterable[ast.stmt]) -> bool:
 def load(target: ast.expr) -> ast.expr:
     """``target`` as a read: the value an unselected predicated assignment keeps."""
     node = copy.deepcopy(target)
-    for sub in ast.walk(node):
+    for sub in walk_nodes(node):
         if isinstance(sub, CONTEXT_NODES):
             sub.ctx = ast.Load()
     return node
@@ -117,6 +117,7 @@ def conj(guard: ast.expr | None, test: ast.expr) -> ast.expr:
 
 
 def negate(test: ast.expr) -> ast.expr:
+    """The logical negation of a copy of ``test``."""
     return ast.UnaryOp(op=ast.Not(), operand=copy.deepcopy(test))
 
 
@@ -156,6 +157,7 @@ class Flagger:
         self.flags: list[str] = []
 
     def branch(self, stmts: Iterable[ast.stmt], guard: ast.expr | None) -> list[ast.stmt]:
+        """Flag-convert the ifs of ``stmts`` and predicate the other statements on ``guard``."""
         out: list[ast.stmt] = []
         for stmt in stmts:
             if isinstance(stmt, ast.If):
@@ -165,6 +167,7 @@ class Flagger:
         return out
 
     def split(self, node: ast.If, guard: ast.expr | None) -> list[ast.stmt]:
+        """Replace one ``if`` with a flag assignment and the flag-guarded branches."""
         flag = self.fresh()
         self.flags.append(flag)
         bit = ast.IfExp(test=copy.deepcopy(node.test), body=ast.Constant(1), orelse=ast.Constant(0))
@@ -201,12 +204,14 @@ class IfConverter(ast.NodeTransformer):
         self.fresh = lambda: next(f"{FLAG_PREFIX}{n}" for n in counter if f"{FLAG_PREFIX}{n}" not in taken)
 
     def visit_For(self, node: ast.For) -> ast.For:
+        """Convert the ifs inside a for loop."""
         self.depth += 1
         self.generic_visit(node)
         self.depth -= 1
         return node
 
     def visit_If(self, node: ast.If) -> object:
+        """Convert a value-dependent ``if`` inside a loop when both branches allow it."""
         if self.depth and self.value_dependent(node.test) and convertible(node.body) and convertible(node.orelse):
             return convert(node, self.fresh, self.flags)
         self.generic_visit(node)
@@ -215,7 +220,7 @@ class IfConverter(ast.NodeTransformer):
 
 def if_convert(tree: ast.AST, value_dependent: Callable[[ast.expr], bool]) -> list[str]:
     """Rewrite ``tree`` in place; returns the flag locals introduced, each an integer."""
-    taken = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    taken = {node.id for node in walk_nodes(tree) if isinstance(node, ast.Name)}
     converter = IfConverter(value_dependent, taken)
     converter.visit(tree)
     ast.fix_missing_locations(tree)

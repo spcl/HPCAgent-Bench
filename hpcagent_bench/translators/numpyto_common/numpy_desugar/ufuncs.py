@@ -3,7 +3,13 @@
 import ast
 import copy
 
-from hpcagent_bench.translators.numpyto_common.ast_build import name_, numpy_attribute, numpy_call, range_for
+from hpcagent_bench.translators.numpyto_common.ast_build import (
+    name_,
+    numpy_attribute,
+    numpy_call,
+    range_for,
+    walk_nodes,
+)
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module, numpy_call_attr
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.common import RankedRewritePass, RewritePass
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.hoist import HoistForm, ValueHoist
@@ -37,6 +43,7 @@ class CallFixups(RankedRewritePass):
     __slots__ = ()
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Rewrite the call forms numba and pythran do not support."""
         self.generic_visit(node)
         if (
             isinstance(node.func, ast.Name)
@@ -191,6 +198,7 @@ class FillDiagonalInline(ast.NodeTransformer):
     __slots__ = ()
 
     def visit_Expr(self, node: ast.Expr) -> ast.AST:
+        """Inline ``np.fill_diagonal`` as a loop."""
         call = node.value
         if not (
             isinstance(call, ast.Call)
@@ -235,6 +243,7 @@ class UfuncOutInline(ast.NodeTransformer):
     __slots__ = ()
 
     def rewrite_(self, call: ast.expr) -> ast.stmt | None:
+        """The assignment a ufunc call with ``out=`` stands for, or None."""
         if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and len(call.args) == 2):
             return None
         # ``np.<ufunc>.outer(a, b, out=c)``: an outer product has no BinOp spelling, so the call is
@@ -257,7 +266,7 @@ class UfuncOutInline(ast.NodeTransformer):
         if out is None:
             return None
         target = copy.deepcopy(out)
-        for n in ast.walk(target):
+        for n in walk_nodes(target):
             if isinstance(n, (ast.Name, ast.Subscript, ast.Attribute)):
                 n.ctx = ast.Store()
         if op is not None:
@@ -267,6 +276,7 @@ class UfuncOutInline(ast.NodeTransformer):
         return ast.copy_location(ast.Assign(targets=[target], value=value), call)
 
     def visit_Expr(self, node: ast.Expr) -> ast.stmt:
+        """Rewrite a ufunc call with ``out=`` as an assignment."""
         rw = self.rewrite_(node.value)
         return rw if rw is not None else node
 
@@ -285,6 +295,7 @@ class ComplexAccessorToFunc(ast.NodeTransformer):
         self.conjugate_only = conjugate_only
 
     def np_call(self, fn: str, arg: ast.expr) -> ast.expr:
+        """The call ``np.<fn>(arg)``."""
         self.changed = True
         return ast.copy_location(
             ast.Call(
@@ -296,6 +307,7 @@ class ComplexAccessorToFunc(ast.NodeTransformer):
         )
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Rewrite ``z.conj()`` and ``z.conjugate()`` as ``np.conj(z)``."""
         # Handled at the Call so ``.conjugate`` is not first mistaken for an accessor below;
         # ``np.conj(x)`` (a call with args) is left as-is.
         if (
@@ -309,6 +321,7 @@ class ComplexAccessorToFunc(ast.NodeTransformer):
         return node
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        """Rewrite ``z.real`` and ``z.imag`` as ``np.real(z)`` and ``np.imag(z)``."""
         self.generic_visit(node)
         # Not the ``np.real`` / ``np.imag`` module attribute: that is the function itself.
         if (
@@ -337,13 +350,15 @@ class ElementalUfuncToPrimitive(RewritePass):
       * ``np.logaddexp(a, b)`` -> ``np.maximum(a, b) + np.log(1.0 + np.exp(-np.abs(a - b)))``
         -- ``log1p`` has no Fortran intrinsic; ``exp(-|a-b|)`` is in ``(0, 1]``
         so ``log(1 + .)`` is well-conditioned, agreeing with numpy to a few ulp.
-      * ``np.heaviside(a, b)`` -> ``np.where(a < 0, 0.0, np.where(a == 0, b, 1.0))``.
+      * ``np.heaviside(a, b)`` -> ``np.where(a < 0, 0.0, np.where(a == 0, b, 1.0))``, a NaN ``a``
+        staying NaN. ``logaddexp`` of equal infinities stays that infinity the same way.
 
     Reused operands are deep-copied so no AST node is shared between two positions."""
 
     __slots__ = ()
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Rewrite a two-argument elemental ufunc as primitive operations."""
         self.generic_visit(node)
         f = node.func
         if not (
@@ -361,10 +376,17 @@ class ElementalUfuncToPrimitive(RewritePass):
             onep = ast.BinOp(left=ast.Constant(value=1.0), op=ast.Add(), right=expterm)
             tail = numpy_call("log", [onep])
             head = numpy_call("maximum", [copy.deepcopy(a), copy.deepcopy(b)])
-            return ast.copy_location(ast.BinOp(left=head, op=ast.Add(), right=tail), node)
+            # Equal infinities difference to NaN; numpy answers that infinity.
+            equal = ast.Compare(left=copy.deepcopy(a), ops=[ast.Eq()], comparators=[copy.deepcopy(b)])
+            gap = ast.BinOp(left=copy.deepcopy(a), op=ast.Sub(), right=copy.deepcopy(b))
+            undefined = ast.Compare(left=gap, ops=[ast.NotEq()], comparators=[ast.Constant(value=0.0)])
+            same_inf = ast.BinOp(left=equal, op=ast.BitAnd(), right=undefined)
+            blended = ast.BinOp(left=head, op=ast.Add(), right=tail)
+            return ast.copy_location(numpy_call("where", [same_inf, copy.deepcopy(a), blended]), node)
         if f.attr == "heaviside":
             self.changed = True
+            nan = ast.Compare(left=copy.deepcopy(a), ops=[ast.NotEq()], comparators=[copy.deepcopy(a)])
             inner = numpy_call("where", [cmp_zero(copy.deepcopy(a), ast.Eq()), b, ast.Constant(value=1.0)])
             outer = numpy_call("where", [cmp_zero(a, ast.Lt()), ast.Constant(value=0.0), inner])
-            return ast.copy_location(outer, node)
+            return ast.copy_location(numpy_call("where", [nan, ast.Constant(value=float("nan")), outer]), node)
         return node

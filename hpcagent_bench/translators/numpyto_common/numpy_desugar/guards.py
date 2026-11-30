@@ -1,15 +1,21 @@
 """Control-flow cleanup: validation guards, ``errstate``, ``issubdtype``, dead branches, boolean-op ifs."""
 
 import ast
+import builtins
 import copy
 
+from hpcagent_bench import modules
+from hpcagent_bench.translators.numpyto_common.ast_build import walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module, numpy_call_attr
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.common import RewritePass
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.kinds import dtype_arg_kind, dtype_kind
 
 __all__ = [
     "BOOLOP_CLONE_MAX",
+    "GUARD_MESSAGE",
     "ISSUBDTYPE_CATEGORY",
+    "METADATA_ATTRS",
+    "METADATA_CALLS",
     "BoolOpIfToChain",
     "DeadBranchElim",
     "DropGuards",
@@ -17,6 +23,7 @@ __all__ = [
     "IssubdtypeFold",
     "SpliceErrstate",
     "symbolic_eq_test",
+    "validates_metadata",
 ]
 
 
@@ -31,6 +38,7 @@ class SpliceErrstate(RewritePass):
     __slots__ = ()
 
     def visit_With(self, node: ast.With) -> ast.AST | list[ast.stmt]:
+        """Splice the body of a ``with np.errstate(...)`` block."""
         self.generic_visit(node)
         if len(node.items) != 1 or node.items[0].optional_vars is not None:
             return node
@@ -46,19 +54,66 @@ class SpliceErrstate(RewritePass):
         return node.body
 
 
+#: What a kernel guard raises when its own message is not a constant: numba cannot format one at run time.
+GUARD_MESSAGE = "kernel guard"
+
+#: Reads of an array's metadata; a test holding one validates its input's shape or dtype, never its values.
+METADATA_ATTRS = frozenset({"dtype", "flags", "ndim", "shape"})
+METADATA_CALLS = frozenset({"isinstance", "issubdtype"})
+
+
+def validates_metadata(test: ast.expr) -> bool:
+    """Whether a guard's ``test`` checks shape or dtype rather than data."""
+    for node in walk_nodes(test):
+        if isinstance(node, ast.Attribute) and node.attr in METADATA_ATTRS | METADATA_CALLS:
+            return True
+        if isinstance(node, ast.Name) and node.id in METADATA_CALLS:
+            return True
+    return False
+
+
 class DropGuards(RewritePass):
-    """``raise ...`` / ``assert ...`` -> ``pass``.
+    """``raise ...`` / ``assert ...`` -> ``pass``; ``pass`` keeps an otherwise-empty ``if`` body valid.
 
-    Sound because kernels run on oracle-validated inputs, so input-validation guards never fire.
-    ``pass`` keeps an otherwise-empty ``if`` body valid."""
+    Sound for a validation guard: kernels run on oracle-validated inputs. A guard on data (a CG breakdown, a sanity
+    check) can fire on such inputs, so ``keep_data`` keeps it, with a constant message, for a backend that can raise."""
 
-    __slots__ = ()
+    __slots__ = ("data_tests", "keep_data")
 
-    def visit_Raise(self, node: ast.Raise | ast.Assert) -> ast.stmt:
-        self.changed = True
-        return ast.copy_location(ast.Pass(), node)
+    def __init__(self, keep_data: bool = False) -> None:
+        super().__init__()
+        self.keep_data = keep_data
+        self.data_tests = 0
 
-    visit_Assert = visit_Raise
+    def visit_If(self, node: ast.If) -> ast.AST:
+        """Track whether the guards below sit under a data test."""
+        data = self.keep_data and not validates_metadata(node.test)
+        self.data_tests += data
+        self.generic_visit(node)
+        self.data_tests -= data
+        return node
+
+    def visit_Raise(self, node: ast.Raise) -> ast.stmt:
+        """Replace a ``raise`` with ``pass``, unless it is a builtin exception under a kept data test."""
+        exc = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+        builtin = modules.optional(builtins, exc.id) if isinstance(exc, ast.Name) else None
+        if not (self.data_tests and isinstance(builtin, type) and issubclass(builtin, BaseException)):
+            self.changed = True
+            return ast.copy_location(ast.Pass(), node)
+        if isinstance(node.exc, ast.Call) and not all(isinstance(a, ast.Constant) for a in node.exc.args):
+            self.changed = True
+            node.exc.args = [ast.Constant(value=GUARD_MESSAGE)]
+        return node
+
+    def visit_Assert(self, node: ast.Assert) -> ast.stmt:
+        """Replace an ``assert`` with ``pass``, unless it is a kept data check."""
+        if not (self.keep_data and not validates_metadata(node.test)):
+            self.changed = True
+            return ast.copy_location(ast.Pass(), node)
+        if node.msg is not None and not isinstance(node.msg, ast.Constant):
+            self.changed = True
+            node.msg = ast.Constant(value=GUARD_MESSAGE)
+        return node
 
 
 class DropValidationGuards(ast.NodeTransformer):
@@ -70,6 +125,7 @@ class DropValidationGuards(ast.NodeTransformer):
     __slots__ = ()
 
     def visit_If(self, node: ast.If) -> ast.stmt | None:
+        """Drop an ``if`` whose body only raises, asserts or passes."""
         self.generic_visit(node)
         if not node.orelse and node.body and all(isinstance(s, (ast.Raise, ast.Assert, ast.Pass)) for s in node.body):
             return None
@@ -103,6 +159,7 @@ class IssubdtypeFold(ast.NodeTransformer):
         self.changed = False
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Fold ``np.issubdtype`` on a known kind to a boolean."""
         self.generic_visit(node)
         if numpy_call_attr(node) != "issubdtype" or len(node.args) != 2:
             return node
@@ -121,6 +178,15 @@ class IssubdtypeFold(ast.NodeTransformer):
         return ast.copy_location(ast.Constant(value=(kind in kinds)), node)
 
 
+#: The literals ``is`` compares by identity: one object each.
+SINGLETONS = (None, True, False)
+
+
+def is_singleton(node: ast.expr) -> bool:
+    """A ``None`` / ``True`` / ``False`` literal, by identity: ``0`` and ``1`` compare equal to the booleans."""
+    return isinstance(node, ast.Constant) and any(node.value is literal for literal in SINGLETONS)
+
+
 class DeadBranchElim(RewritePass):
     """Drop the unreachable branch of ``if <const bool>:``, folding ``not`` / ``and`` / ``or`` of constants.
 
@@ -129,6 +195,7 @@ class DeadBranchElim(RewritePass):
     __slots__ = ()
 
     def const_bool(self, node: ast.expr) -> bool | None:
+        """The boolean value of a constant test, or None."""
         if isinstance(node, ast.Constant) and isinstance(node.value, bool):
             return node.value
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
@@ -139,9 +206,21 @@ class DeadBranchElim(RewritePass):
             if isinstance(node.op, ast.And):
                 return False if any(v is False for v in vals) else (True if all(v is True for v in vals) else None)
             return True if any(v is True for v in vals) else (False if all(v is False for v in vals) else None)
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.Is, ast.IsNot)):
+            # ``None is not None`` once a defaulted argument folds (qe_vexx_k's ``coulomb_fac_q``).
+            left, right = node.left, node.comparators[0]
+            if (
+                isinstance(left, ast.Constant)
+                and isinstance(right, ast.Constant)
+                and is_singleton(left)
+                and is_singleton(right)
+            ):
+                same = left.value is right.value
+                return same if isinstance(node.ops[0], ast.Is) else not same
         return None
 
     def visit_If(self, node: ast.If) -> ast.stmt | list[ast.stmt]:
+        """Replace an ``if`` on a constant with its live branch."""
         self.generic_visit(node)
         taken = self.const_bool(node.test)
         if taken is True:
@@ -180,6 +259,7 @@ class BoolOpIfToChain(RewritePass):
     __slots__ = ()
 
     def visit_If(self, node: ast.If) -> ast.AST:
+        """Split an ``if`` on a boolean operation into a chain."""
         self.generic_visit(node)
         test = node.test
         if not isinstance(test, ast.BoolOp) or not any(symbolic_eq_test(v) for v in test.values):

@@ -22,12 +22,15 @@ harness gets -- never the submitting user's real $HOME, so no host ~/.claude set
 plugins or CLAUDE.md can reach it.
 """
 
+import json
 import pathlib
 import shutil
 import subprocess
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from hpcagent_agent import plugins
+from hpcagent_agent.harness import runner_common, subagents
 
 from hpcagent_bench import paths
 from tests.fresh_module import fresh
@@ -74,13 +77,9 @@ MEASURED_NATIVE_DEFAULT = frozenset(
 )
 
 
-def load(name: str) -> ModuleType:
-    return fresh(name)
-
-
 @pytest.fixture(name="driver")
 def driver_fixture() -> ModuleType:
-    return load("agent_driver")
+    return fresh("agent_driver")
 
 
 def fake_context(mcp_config: pathlib.Path) -> SimpleNamespace:
@@ -105,15 +104,6 @@ def test_claude_bare_defaults_true_and_parses_only_the_literal_zero_as_false(
         assert driver.claude_bare() is False, value
 
 
-def test_default_argv_is_byte_identical_to_before_the_knob(
-    driver: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
-) -> None:
-    monkeypatch.delenv("CLAUDE_BARE", raising=False)
-    argv = driver.claude_command(fake_context(tmp_path / "mcp.json"))
-    assert "--bare" in argv
-    assert argv[flag_index(argv, "--tools") + 1] == "Read,Edit,Bash"
-
-
 def test_claude_bare_0_drops_bare_and_serves_the_measured_native_tools(
     driver: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
@@ -124,8 +114,7 @@ def test_claude_bare_0_drops_bare_and_serves_the_measured_native_tools(
     assert tools == driver.CLAUDE_NATIVE_TOOLS
     named = set(tools.split(","))
     assert named <= MEASURED_NATIVE_DEFAULT, "claiming a tool the pinned CLI never actually serves"
-    # No internet, no delegate tool, matching what miniswe/openhands get (harnesses.py:
-    # "No browser or delegate tools" for openhands's TerminalTool + FileEditorTool pair).
+    # No internet, no delegate tool, matching what miniswe gets.
     assert {"WebFetch", "WebSearch", "Task", "Agent"} & named == set()
     # Skill IS the point of this setup: the one native capability a --bare session cannot serve.
     assert "Skill" in named
@@ -135,30 +124,97 @@ def test_claude_bare_0_drops_bare_and_serves_the_measured_native_tools(
     assert not (named & (MEASURED_NATIVE_DEFAULT - {"Bash", "Edit", "NotebookEdit", "Read", "Skill", "Write"}))
 
 
-def test_disallowed_tools_are_unchanged_by_the_knob(
-    driver: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
-) -> None:
-    disallowed_end = ["--disallowedTools", "WebFetch", "WebSearch", "Task", "Agent"]
-    for value in ("1", "0"):
-        monkeypatch.setenv("CLAUDE_BARE", value)
-        argv = driver.claude_command(fake_context(tmp_path / "mcp.json"))
-        assert argv[-len(disallowed_end) :] == disallowed_end, value
+def frozen_argv(driver: ModuleType, monkeypatch: pytest.MonkeyPatch, mcp_config: pathlib.Path) -> list[str]:
+    """``claude_command`` with what the CLI probe and the tool registry answer held fixed."""
+    monkeypatch.setattr(driver, "claude_supports_flag", lambda binary, flag: True)
+    monkeypatch.setattr(driver, "agent_tools", lambda: ("score", "submit"))
+    monkeypatch.delenv("CLAUDE_BARE", raising=False)
+    monkeypatch.delenv("CLAUDE_BIN", raising=False)
+    monkeypatch.delenv("HPCAGENT_BENCH_AGENT_CLAUDE_MODEL", raising=False)
+    monkeypatch.delenv("HPCAGENT_BENCH_AGENT_CLAUDE_MAX_TURNS", raising=False)
+    return driver.claude_command(fake_context(mcp_config))
 
 
-def test_the_only_argv_difference_between_modes_is_bare_and_the_tools_value(
-    driver: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+@pytest.mark.parametrize(
+    ("narrowed", "allowed_bash"),
+    [("", ["Bash"]), ("Read", []), ("Read,Edit,Bash", ["Bash"])],
+    ids=["all", "read", "bash"],
+)
+def test_a_setup_without_subagents_gets_the_command_it_always_got(
+    driver: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    narrowed: str,
+    allowed_bash: list[str],
 ) -> None:
-    """Everything else -- model, max-turns, permission mode, mcp-config, allowedTools, disallowed
-    list -- must stay exactly what a byte-identical setup already relies on."""
-    monkeypatch.setenv("CLAUDE_BARE", "1")
-    bare_argv = driver.claude_command(fake_context(tmp_path / "mcp.json"))
-    monkeypatch.setenv("CLAUDE_BARE", "0")
-    native_argv = driver.claude_command(fake_context(tmp_path / "mcp.json"))
-    stripped_bare = [word for word in bare_argv if word != "--bare"]
-    stripped_bare[flag_index(stripped_bare, "--tools") + 1] = "<tools>"
-    stripped_native = list(native_argv)
-    stripped_native[flag_index(stripped_native, "--tools") + 1] = "<tools>"
-    assert stripped_bare == stripped_native
+    monkeypatch.delenv(subagents.PACKET_AGENTS_ENV, raising=False)
+    monkeypatch.setenv(driver.NATIVE_TOOLS_ENV, narrowed)
+    mcp_config = tmp_path / "mcp.json"
+
+    argv = frozen_argv(driver, monkeypatch, mcp_config)
+
+    assert argv == [
+        "claude",
+        "--bare",
+        "--print",
+        "optimize it",
+        "--model",
+        "hpcagent-bench-llm",
+        "--max-turns",
+        "100000",
+        "--include-partial-messages",
+        "--permission-mode",
+        "bypassPermissions",
+        "--verbose",
+        "--output-format",
+        "stream-json",
+        "--mcp-config",
+        str(mcp_config),
+        "--strict-mcp-config",
+        "--tools",
+        narrowed or "Read,Edit,Bash",
+        "--allowedTools",
+        *allowed_bash,
+        "mcp__hpcagent_bench__score",
+        "mcp__hpcagent_bench__submit",
+        "--disallowedTools",
+        "WebFetch",
+        "WebSearch",
+        "Task",
+        "Agent",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("narrowed", "tools_without", "tools_with"),
+    [("Read", "Read", "Read,Agent"), (None, "Read,Edit,Bash", "Read,Edit,Bash,Agent")],
+    ids=["narrowed", "default"],
+)
+def test_a_subagent_setup_keeps_the_delegate_tool_the_cli_offers_only_outside_bare(
+    driver: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    narrowed: str | None,
+    tools_without: str,
+    tools_with: str,
+) -> None:
+    """Measured on the pinned CLI: --bare offers neither the delegate tool nor the staged agents, whatever --tools
+    says, and a --disallowedTools naming Task or Agent removes the tool. Nothing else of the command changes."""
+    if narrowed is None:
+        monkeypatch.delenv(driver.NATIVE_TOOLS_ENV, raising=False)
+    else:
+        monkeypatch.setenv(driver.NATIVE_TOOLS_ENV, narrowed)
+    monkeypatch.delenv(subagents.PACKET_AGENTS_ENV, raising=False)
+    without = frozen_argv(driver, monkeypatch, tmp_path / "mcp.json")
+    monkeypatch.setenv(subagents.PACKET_AGENTS_ENV, "kernel-optimizer")
+
+    argv = frozen_argv(driver, monkeypatch, tmp_path / "mcp.json")
+
+    assert "--bare" not in argv
+    assert argv[flag_index(argv, "--tools") + 1] == tools_with
+    assert argv[-3:] == ["--disallowedTools", "WebFetch", "WebSearch"]
+    kept = [word for word in without if word not in ("--bare", "Task", "Agent", tools_without)]
+    assert [word for word in argv if word != tools_with] == kept
 
 
 def run_dir_tree(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
@@ -183,6 +239,7 @@ class Recorded:
 
     def __init__(self) -> None:
         self.returncode: int | None = None
+        self.pid = 0
 
     def poll(self) -> int | None:
         return self.returncode
@@ -198,7 +255,9 @@ class Recorded:
         self.returncode = -9
 
 
-def launch_non_bare(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> tuple[list[str], dict[str, str]]:
+def launch_non_bare(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, harness: str = ""
+) -> tuple[list[str], dict[str, str]]:
     """A full CLAUDE_BARE=0 worker through run_agent, argv and env recorded instead of spawned --
     the same shape test_agent_driver_sealed.py proves the sealed HOME with, for the default setup."""
     run_dir, shared, launch_dir = run_dir_tree(tmp_path)
@@ -210,17 +269,16 @@ def launch_non_bare(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> 
         ("SETUP", "setup-c"),
         ("AGENT_NODE_RANK", "0"),
         ("AGENT_START_STAGGER_SECONDS", "0"),
-        ("AGENT_PROMPT_FILE", "prompt.md"),
         ("AGENT_BUILD_FILE", "build-c.md"),
         ("AGENT_SUBMISSION_MODE", "multi"),
         ("VLLM_REPLICA_URLS", "http://n0:8000/v1"),
-        ("CLAUDE_MODEL", "qwen38"),
+        ("HPCAGENT_BENCH_AGENT_CLAUDE_MODEL", "qwen38"),
         ("CLAUDE_BARE", "0"),
     ):
         monkeypatch.setenv(key, value)
-    monkeypatch.delenv("HARNESS", raising=False)
+    monkeypatch.setenv("HPCAGENT_BENCH_AGENT_HARNESS", harness)
     monkeypatch.delenv("HPCAGENT_BENCH_AGENT_DIR", raising=False)
-    driver = load("agent_driver")
+    driver = fresh("agent_driver")
     transcript = (GOLDEN / "logs" / "success.jsonl").read_text(encoding="utf-8")
     seen: list[tuple[list[str], dict[str, str]]] = []
 
@@ -243,7 +301,9 @@ def launch_non_bare(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> 
     )
     monkeypatch.setattr(driver, "agent_cpus", lambda worker_index, agents: [])
     monkeypatch.setattr(driver, "claude_supports_flag", lambda binary, flag: True)
-    monkeypatch.setattr(driver, "promote_at_agent_exit", lambda episode_id, judge_url, kernel="", since_ms=0: "")
+    monkeypatch.setattr(
+        driver, "promote_at_agent_exit", lambda episode_id, judge_url, kernel="", since_ms=0, earlier=None: ""
+    )
     problem = {"id": PROBLEM_INDEX, "kernel": KERNEL, "language": "c", "task": "Optimize it."}
     node_dir = run_dir / "agents" / "node-0"
     driver.run_agent(problem, 0, node_dir, ["http://j0:8800"], PROBLEM_INDEX, 1)
@@ -265,4 +325,49 @@ def test_a_non_bare_worker_gets_the_same_sealed_home_as_every_other_harness(
     assert env["HOME"] != HOST_HOME
     assert (workdir / "home").is_dir()
     assert list((workdir / "home").iterdir()) == [], "freshly created, nothing copied in from any host HOME"
+    assert "--bare" not in argv
+
+
+@pytest.mark.parametrize("harness", ["miniswe", "optimas"])
+def test_a_harness_that_cannot_honor_a_narrowing_ends_the_driver_by_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, harness: str
+) -> None:
+    monkeypatch.setenv(runner_common.NATIVE_TOOLS_ENV, "Read")
+
+    with pytest.raises(SystemExit, match=harness):
+        launch_non_bare(monkeypatch, tmp_path, harness)
+
+
+@pytest.mark.parametrize("harness", ["anthropic", "openai"])
+def test_a_native_runner_starts_on_a_narrowing_it_honors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, harness: str
+) -> None:
+    monkeypatch.setenv(runner_common.NATIVE_TOOLS_ENV, "Read")
+
+    argv, env = launch_non_bare(monkeypatch, tmp_path, harness)
+
+    assert f"hpcagent_agent.harness.run_{harness}" in argv
+    assert env[runner_common.NATIVE_TOOLS_ENV] == "Read", "the runner reads the narrowing from its environment"
+
+
+def test_a_subagent_worker_starts_with_its_api_key_approved_and_a_plain_worker_with_an_empty_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Measured on the pinned CLI: outside --bare, an unapproved ANTHROPIC_API_KEY is "Not logged in", and an approved
+    key is filed under its last 20 characters."""
+    plugin = tmp_path / "plugins" / "subplugin"
+    (plugin / "agents").mkdir(parents=True)
+    (plugin / "plugin.toml").write_text('name = "subplugin"\n')
+    (plugin / "agents" / "helper.md").write_text("---\nname: helper\ndescription: helps\n---\nYou help.\n")
+    monkeypatch.setenv(plugins.USER_PLUGIN_DIRS_ENV, str(tmp_path / "plugins"))
+    monkeypatch.setenv(subagents.PACKET_AGENTS_ENV, "helper")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-" + "0123456789" * 3)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+
+    argv, env = launch_non_bare(monkeypatch, tmp_path)
+
+    home = pathlib.Path(env["HOME"])
+    settings = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
+    assert settings["customApiKeyResponses"]["approved"] == ["01234567890123456789"]
+    assert (home / subagents.AGENTS_DIR / "helper.md").is_file()
     assert "--bare" not in argv

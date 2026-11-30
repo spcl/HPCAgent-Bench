@@ -2,7 +2,7 @@
 
 import ast
 
-from hpcagent_bench.translators.numpyto_common.ast_build import const_int, name_, numpy_attribute
+from hpcagent_bench.translators.numpyto_common.ast_build import const_int, name_, numpy_attribute, walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module, numpy_call_attr
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.common import REDUCE_FNS, RankedRewritePass, RewritePass
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.hoist import HoistForm, HoistTables, ValueHoist
@@ -227,6 +227,9 @@ def hoist_reduce_axis(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:
     hoist.pre.extend(
         reduce_axis_stmts(temp, sname, op, axes, rank, hoist.ctr, keepdims, elem_kind == "float", ddof, elem_kind)
     )
+    # Later passes read the temps' ranks: BroadcastAugAssignSpellOut must see ``vel -= __rdo0 / N`` broadcast.
+    hoist.tables.ranks[sname] = rank
+    hoist.tables.ranks[temp] = rank if keepdims else rank - len(axes)
     hoist.ctr += 1
     return name_(temp)
 
@@ -302,6 +305,7 @@ class KeepdimsToNewaxis(RewritePass):
     __slots__ = ()
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Rewrite ``keepdims=True`` as a newaxis subscript of the reduction."""
         self.generic_visit(node)
         kw = next((k for k in node.keywords if k.arg == "keepdims"), None)
         if kw is None or not node.args or numpy_call_attr(node) not in REDUCE_FNS:
@@ -383,7 +387,7 @@ def masked_reduce_map(fn: ast.AST, ranks: dict[str, int], dtypes: dict[str, str]
     """``{name: (a_Name, mask_ast)}`` for every ``name = a[mask]`` boolean select whose EVERY load is a
     supported masked reduction, so the select can be dropped and each reduction inlined."""
     gathers: dict[str, tuple] = {}
-    for node in ast.walk(fn):
+    for node in walk_nodes(fn):
         if (
             isinstance(node, ast.Assign)
             and len(node.targets) == 1
@@ -395,8 +399,8 @@ def masked_reduce_map(fn: ast.AST, ranks: dict[str, int], dtypes: dict[str, str]
             gathers[node.targets[0].id] = (node.value.value, node.value.slice)
     ok: dict[str, tuple] = {}
     for v, am in gathers.items():
-        loads = sum(1 for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == v and isinstance(n.ctx, ast.Load))
-        reds = sum(1 for n in ast.walk(fn) if masked_reduce_of(n, {v: am}) is not None)
+        loads = sum(1 for n in walk_nodes(fn) if isinstance(n, ast.Name) and n.id == v and isinstance(n.ctx, ast.Load))
+        reds = sum(1 for n in walk_nodes(fn) if masked_reduce_of(n, {v: am}) is not None)
         if reds and reds == loads:
             ok[v] = am
     return ok
@@ -474,6 +478,7 @@ class NormalizeNegativeAxis(RankedRewritePass):
     __slots__ = ()
 
     def operand_rank(self, node: ast.Call) -> int | None:
+        """The rank of a call's operand, or of a sequence operand's first element."""
         # A sequence operand (``np.stack((a, b))``) takes its first element's rank.
         if not node.args:
             return None
@@ -483,6 +488,7 @@ class NormalizeNegativeAxis(RankedRewritePass):
         return expr_rank(a0, self.ranks)
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Rewrite a negative literal ``axis`` as its positive index."""
         self.generic_visit(node)
         op = numpy_call_attr(node)
         adding = op in AXIS_ADDING_OPS
@@ -527,6 +533,7 @@ class UfuncReduceToReducer(RewritePass):
     __slots__ = ()
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Rewrite ``np.<ufunc>.reduce`` as the reducer function."""
         self.generic_visit(node)
         f = node.func
         if (

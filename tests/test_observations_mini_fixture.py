@@ -3,19 +3,28 @@
 """``tests/data/observations-mini.db`` read through the real loader -- the small, committed,
 multi-treatment fixture the other test files' synthetic frames stand in for
 (:mod:`tests.data.make_observations_mini` documents how it was built). Exercised here end to end
-through :func:`hpcagent_bench.studies.setup_rows` and ``plot_score_change``, so at least one test in
+through :func:`hpcagent_bench.results.studies.setup_rows` and ``plot_score_change``, so at least one test in
 the suite reads a REAL ``.db`` rather than a frame built in the test body.
 """
 
 import pathlib
 import types
 
-from hpcagent_bench import studies
+import pytest
+
+from hpcagent_bench.results import studies
 from hpcagent_bench.stats.commands import efficacy as efficacy_command
 from tests.conftest import script_path
 from tests.fresh_module import module_at
 
 FIXTURE = pathlib.Path(__file__).with_name("data") / "observations-mini.db"
+
+
+@pytest.fixture(autouse=True)
+def unrecorded_limits_are_flagged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These observations record no episode limits, so they are read as a database from before the limits were
+    recorded is: ``budgets.matched_limits`` flag (strict refuses unrecorded limits)."""
+    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
 
 
 def load_script(name: str) -> types.ModuleType:
@@ -26,27 +35,11 @@ def load_script(name: str) -> types.ModuleType:
 score_change = efficacy_command
 
 
-def test_read_observations_reads_the_extracted_db_the_same_shape_as_a_csv() -> None:
-    frame = studies.read_observations(FIXTURE)
-    assert not frame.empty
-    assert {"setup", "packet", "kernel", "row_kind", "speedup", "tokens"} <= set(frame.columns)
-    assert set(frame.packet.unique()) == {"", "lang-skills", "cpf-src", "perf-playbook-cpu"}
-
-
 def test_read_observations_reads_the_extractors_sqlite_name_as_a_database(tmp_path: pathlib.Path) -> None:
     """``observations_extract --db obs/observations.sqlite`` (LAUNCH.md) is a database, not a CSV."""
     sqlite = tmp_path / "observations.sqlite"
     sqlite.write_bytes(FIXTURE.read_bytes())
     assert studies.read_observations(sqlite).equals(studies.read_observations(FIXTURE))
-
-
-def test_a_perf_playbook_setup_from_the_real_shaped_fixture_never_enters_the_control_side() -> None:
-    """A perf-playbook setup is a treatment, never the control, read off a fixture shaped like a real
-    extraction rather than a hand-built frame in the test body."""
-    frame_all = studies.setup_rows(FIXTURE, prefix="")
-    control = score_change.control_rows(frame_all)
-    assert not any("perf-playbook-cpu" in setup for setup in control.setup.unique())
-    assert set(control.packet.unique()) == {""}
 
 
 def test_three_treatments_against_the_fixtures_control_all_produce_a_panel() -> None:

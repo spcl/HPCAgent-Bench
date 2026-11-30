@@ -8,7 +8,9 @@ recorded on :data:`http_json.TOKENS_READ_OK`, so a caller IN THIS PROCESS (a dia
 can tell the two apart.
 """
 
+import http.server
 import pathlib
+import threading
 from types import ModuleType
 
 import pytest
@@ -27,54 +29,43 @@ def load_http_json() -> ModuleType:
     return module_at(path, "http_json_token_reads")
 
 
+@pytest.mark.parametrize(("exists", "read_ok"), [(False, False), (True, True)], ids=["missing", "empty_but_readable"])
 def test_a_missing_usage_file_is_flagged_unreadable_though_it_still_counts_zero(
-    capsys: pytest.CaptureFixture[str],
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str], exists: bool, read_ok: bool
 ) -> None:
+    """A real, empty episode must not be confused with one whose file could not be opened at all: a missing file
+    is flagged and named on stderr; a readable file that names no tokens counts zero, stays flagged OK and prints
+    nothing."""
     tools = load_http_json()
-    missing = "/no/such/directory/usage.jsonl"
+    usage = tmp_path / "usage.jsonl" if exists else pathlib.Path("/no/such/directory/usage.jsonl")
+    if exists:
+        usage.write_text("", encoding="utf-8")
 
-    assert tools.usage_jsonl_tokens(missing) == 0
-    assert tools.TOKENS_READ_OK is False
-    assert missing in capsys.readouterr().err
-
-
-def test_a_missing_claude_transcript_is_flagged_unreadable_though_it_still_counts_zero(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    tools = load_http_json()
-    monkeypatch.delenv("HPCAGENT_BENCH_USAGE_PATH", raising=False)
-    missing = "/no/such/directory/claude.log"
-    monkeypatch.setenv("CLAUDE_LOG_PATH", missing)
-
-    assert tools.transcript_tokens() == 0
-    assert tools.TOKENS_READ_OK is False
-    assert missing in capsys.readouterr().err
+    assert tools.usage_jsonl_tokens(str(usage)) == 0
+    assert tools.TOKENS_READ_OK is read_ok
+    err = capsys.readouterr().err
+    assert (str(usage) in err) is (not read_ok)
+    assert read_ok or err
+    assert not read_ok or err == ""
 
 
-def test_a_readable_file_with_no_usable_usage_is_a_real_zero_not_a_read_failure(
-    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A real, empty episode must not be confused with one whose file could not be opened at all:
-    the file IS there and readable, it simply names no tokens, so :data:`TOKENS_READ_OK` stays True
-    and nothing is printed."""
-    tools = load_http_json()
-    empty = tmp_path / "usage.jsonl"
-    empty.write_text("", encoding="utf-8")
-
-    assert tools.usage_jsonl_tokens(str(empty)) == 0
-    assert tools.TOKENS_READ_OK is True
-    assert capsys.readouterr().err == ""
-
-
-def test_transcript_tokens_delegates_the_flag_to_usage_jsonl_tokens_when_set(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("variable", "missing"),
+    [
+        pytest.param("CLAUDE_LOG_PATH", "/no/such/directory/claude.log", id="claude_transcript"),
+        pytest.param("HPCAGENT_BENCH_USAGE_PATH", "/no/such/directory/usage.jsonl", id="runner_usage_file"),
+    ],
+)
+def test_a_missing_token_file_is_flagged_unreadable_though_it_still_counts_zero(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], variable: str, missing: str
 ) -> None:
     """``$HPCAGENT_BENCH_USAGE_PATH`` set means a runner harness, and ``transcript_tokens`` reads
     THAT file instead of the claude transcript -- the observability has to follow whichever file was
     actually (not) read, not always report on ``$CLAUDE_LOG_PATH``."""
     tools = load_http_json()
-    missing = "/no/such/directory/usage.jsonl"
-    monkeypatch.setenv("HPCAGENT_BENCH_USAGE_PATH", missing)
+    monkeypatch.delenv("HPCAGENT_BENCH_USAGE_PATH", raising=False)
+    monkeypatch.delenv("CLAUDE_LOG_PATH", raising=False)
+    monkeypatch.setenv(variable, missing)
 
     assert tools.transcript_tokens() == 0
     assert tools.TOKENS_READ_OK is False
@@ -120,3 +111,39 @@ def test_a_runners_usage_file_is_counted_by_the_drivers_fold(tmp_path: pathlib.P
     usage = tmp_path / "usage.jsonl"
     usage.write_text("".join(lines), encoding="utf-8")
     assert tools.usage_jsonl_tokens(str(usage)) == harnesses.accumulate_usage_tokens(lines, {}) == 185
+
+
+def test_without_a_token_path_there_is_no_agent_and_a_silent_zero(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A tuner or a direct client sets neither path: it has no transcript, so its 0 is real and nothing warns."""
+    tools = load_http_json()
+    monkeypatch.delenv("HPCAGENT_BENCH_USAGE_PATH", raising=False)
+    monkeypatch.delenv("CLAUDE_LOG_PATH", raising=False)
+
+    assert tools.transcript_tokens() == 0
+    assert tools.TOKENS_READ_OK is True
+    assert capsys.readouterr().err == ""
+
+
+class DropsTheCall(http.server.BaseHTTPRequestHandler):
+    """Reads the request, then closes the connection without an answer."""
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.close_connection = True
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+def test_a_connection_dropped_after_the_request_is_classified_and_spends_no_submission() -> None:
+    from hpcagent_agent.tools import submit
+
+    tools = load_http_json()
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), DropsTheCall) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        result = tools.call_json(f"http://127.0.0.1:{server.server_address[1]}/submit", b"{}", 10.0)
+        server.shutdown()
+    assert (result["ok"], result["dropped"]) == (False, True), result
+    assert submit.spends_submission(result) is False

@@ -5,9 +5,11 @@ from collections.abc import Callable, Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import name_
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import (
+    Extent,
     all_integer_operands,
     as_float64,
     broadcast_extents,
+    extent_is_one,
     iter_extent_of,
 )
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import cmp_, first_name, wrap_for_loops
@@ -40,15 +42,38 @@ __all__ = [
     "expand_power",
     "expand_round",
     "expand_sin_arr",
-    "round_to_decimals",
     "expand_sqrt_arr",
     "expand_subtract",
     "expand_tanh",
     "expand_where",
+    "round_to_decimals",
     "unary_call_expander",
     "unary_elementwise",
     "unary_expr_expander",
 ]
+
+
+def has_bounded_slice(node: ast.Subscript) -> bool:
+    """Whether the subscript has a slice with a bound."""
+    axes = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+    return any(isinstance(e, ast.Slice) and (e.lower or e.upper) for e in axes)
+
+
+def broadcast_extent(a: ast.expr, b: ast.expr, shape_table: dict[str, tuple[str, ...]]) -> Extent | None:
+    """The iteration extent of a binary op: the numpy BROADCAST of both operands, not just the first.
+    ``np.maximum(a(M,), B(N, M))`` iterates the full (N, M) output; ``scalarize_at_iters`` then indexes
+    each operand against the full iter nest, reading a size-1/missing leading axis with a constant 0."""
+    ea = iter_extent_of(a, shape_table)
+    eb = iter_extent_of(b, shape_table)
+    if ea is None or eb is None:
+        return ea or eb
+    for operand, own, other in ((a, ea, eb), (b, eb, ea)):
+        stretched = any(
+            extent_is_one(x) and not extent_is_one(y) for x, y in zip(reversed(own), reversed(other), strict=False)
+        )
+        if stretched and isinstance(operand, ast.Subscript) and has_bounded_slice(operand):
+            raise NotImplementedError(f"{ast.unparse(operand)} broadcasts a sliced unit axis")
+    return broadcast_extents(ea, eb)
 
 
 def expand_elementwise(
@@ -69,19 +94,7 @@ def expand_elementwise(
     if len(args) != 2:
         raise NotImplementedError("elementwise needs 2 args")
     a, b = args
-    # The iteration extent is the numpy BROADCAST of both operands, not just the
-    # first: ``np.maximum(a(M,), B(N, M))`` must iterate the full (N, M) output,
-    # so fold both extents through ``broadcast_extents``. ``scalarize_at_iters``
-    # then indexes each operand against the full iter nest, reading a size-1/
-    # missing leading axis with a constant 0.
-    ea = iter_extent_of(a, shape_table)
-    eb = iter_extent_of(b, shape_table)
-    if ea is None:
-        extent = eb
-    elif eb is None:
-        extent = ea
-    else:
-        extent = broadcast_extents(ea, eb)
+    extent = broadcast_extent(a, b, shape_table)
     if extent is None:
         raise NotImplementedError("elementwise: extent unknown for both args")
     iters = [name_(f"__r{i}") for i in range(len(extent))]
@@ -104,18 +117,22 @@ def expand_elementwise(
 
 
 def expand_minimum(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.minimum`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.Call(func=name_("min"), args=[x, y], keywords=[]))
 
 
 def expand_maximum(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.maximum`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.Call(func=name_("max"), args=[x, y], keywords=[]))
 
 
 def expand_add(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.add`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.BinOp(left=x, op=ast.Add(), right=y))
 
 
 def expand_multiply(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.multiply`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.BinOp(left=x, op=ast.Mult(), right=y))
 
 
@@ -130,6 +147,7 @@ def expand_power(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...
 
 
 def expand_subtract(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.subtract`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.BinOp(left=x, op=ast.Sub(), right=y))
 
 
@@ -156,34 +174,42 @@ def expand_divide(
 
 
 def expand_less(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.less`` into loops."""
     return expand_elementwise(t, a, s, cmp_(ast.Lt))
 
 
 def expand_less_equal(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.less_equal`` into loops."""
     return expand_elementwise(t, a, s, cmp_(ast.LtE))
 
 
 def expand_greater(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.greater`` into loops."""
     return expand_elementwise(t, a, s, cmp_(ast.Gt))
 
 
 def expand_greater_equal(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.greater_equal`` into loops."""
     return expand_elementwise(t, a, s, cmp_(ast.GtE))
 
 
 def expand_equal(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.equal`` into loops."""
     return expand_elementwise(t, a, s, cmp_(ast.Eq))
 
 
 def expand_not_equal(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.not_equal`` into loops."""
     return expand_elementwise(t, a, s, cmp_(ast.NotEq))
 
 
 def expand_logical_and(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.logical_and`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.BoolOp(op=ast.And(), values=[x, y]))
 
 
 def expand_logical_or(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.logical_or`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.BoolOp(op=ast.Or(), values=[x, y]))
 
 
@@ -202,26 +228,32 @@ def expand_negative(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, 
 
 
 def expand_tanh(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.tanh`` into loops."""
     return unary_elementwise(t, a, s, lambda x: ast.Call(func=name_("tanh"), args=[x], keywords=[]))
 
 
 def expand_sin_arr(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.sin`` of an array into loops."""
     return unary_elementwise(t, a, s, lambda x: ast.Call(func=name_("sin"), args=[x], keywords=[]))
 
 
 def expand_cos_arr(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.cos`` of an array into loops."""
     return unary_elementwise(t, a, s, lambda x: ast.Call(func=name_("cos"), args=[x], keywords=[]))
 
 
 def expand_exp_arr(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.exp`` of an array into loops."""
     return unary_elementwise(t, a, s, lambda x: ast.Call(func=name_("exp"), args=[x], keywords=[]))
 
 
 def expand_log_arr(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.log`` of an array into loops."""
     return unary_elementwise(t, a, s, lambda x: ast.Call(func=name_("log"), args=[x], keywords=[]))
 
 
 def expand_sqrt_arr(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    """Expand ``np.sqrt`` of an array into loops."""
     return unary_elementwise(t, a, s, lambda x: ast.Call(func=name_("sqrt"), args=[x], keywords=[]))
 
 
@@ -435,9 +467,7 @@ def binary_call_expander(c_name: str) -> Callable:
         if len(args) != 2:
             raise NotImplementedError(f"np.{c_name} needs 2 args")
         a, b = args
-        extent = iter_extent_of(a, shape_table)
-        if extent is None:
-            extent = iter_extent_of(b, shape_table)
+        extent = broadcast_extent(a, b, shape_table)
         if extent is None:
             raise NotImplementedError(f"np.{c_name}: extent unknown")
         iters = [name_(f"__r{i}") for i in range(len(extent))]

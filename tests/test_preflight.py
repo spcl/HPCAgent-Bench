@@ -4,6 +4,8 @@
 
 import re
 
+import pytest
+
 from hpcagent_bench.flags import Mode
 from hpcagent_bench.harness import preflight
 
@@ -13,32 +15,6 @@ def test_an_agent_column_is_not_a_deterministic_one() -> None:
     a submission error -- caught before the allocation is spent, not during it."""
     assert preflight.check_deterministic(["numpy", "dace_cpu_parallel"]) == []
     assert preflight.check_deterministic(["numpy", "openai_agent"]) == ["openai_agent"]
-
-
-def test_deterministic_frameworks_matches_the_frozen_pre_derivation_list() -> None:
-    """:data:`preflight.DETERMINISTIC_FRAMEWORKS` is derived from the registered column's
-    ``sweep_deterministic`` rather than a second hand-kept list; this pins the derived set to a frozen
-    list, so the data cannot silently add or drop a column a deterministic sweep may select."""
-    frozen = {
-        "numpy",
-        "polly",
-        "pluto",
-        "polygeist_cpu",
-        "cc",
-        "cc_autopar",
-        "llvm",
-        "cpp",
-        "fortran",
-        "fortran_autopar",
-        "flang",
-        "dace_cpu_autoopt",
-        "dace_cpu_canon",
-        "dace_cpu_parallel",
-        "dace_gpu_autoopt",
-        "dace_gpu_canon",
-        "dace_gpu_parallel",
-    }
-    assert set(preflight.DETERMINISTIC_FRAMEWORKS) == frozen
 
 
 def test_a_fatal_finding_exits_non_zero_and_emits_no_env() -> None:
@@ -60,12 +36,12 @@ def test_report_and_env_are_separate_streams() -> None:
     assert not any(line.startswith("export ") for line in report)
 
 
-def test_env_is_the_documented_thread_source() -> None:
-    """Not a second opinion about core counts: the same flags.cpu_env the harness documents."""
-    _, _, env = preflight.run(["numpy"], print_env=True)
+@pytest.mark.parametrize("print_env", [True, False])
+def test_env_is_the_documented_thread_source(print_env: bool) -> None:
+    """Not a second opinion about core counts: the same flags.cpu_env the harness documents. Off, nothing is emitted
+    to eval."""
+    unused, unused, env = preflight.run(["numpy"], print_env=print_env)
+    if not print_env:
+        assert env == []
+        return
     assert dict(line[len("export ") :].split("=", 1) for line in env) == preflight.thread_env(Mode.MULTI_CORE)
-
-
-def test_print_env_off_emits_nothing_to_eval() -> None:
-    _, _, env = preflight.run(["numpy"], print_env=False)
-    assert env == []

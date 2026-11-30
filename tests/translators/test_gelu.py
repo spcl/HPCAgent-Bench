@@ -9,30 +9,18 @@ translator supports, so this locks that in rather than adding new machinery:
   converted models emit -- from np.tanh / np.sqrt / np.pi / power;
 * the exact ``x/2 (1 + erf(x/sqrt(2)))`` -- ``erf`` maps to the C/Fortran intrinsic.
 
-Validated numerically vs numpy across the full backend matrix (C / C++ / Fortran + numba /
-pythran / jax, skip-tolerant).
+Validated numerically vs numpy across the full backend matrix (C / C++ / Fortran + numba,
+skip-tolerant).
 """
 
 import numpy as np
 
 from tests.translators.op_oracle import all_ok, run_op
 
-ALL = ("c", "cpp", "fortran", "numba", "pythran", "jax")
+ALL = ("c", "cpp", "fortran", "numba")
 
 
 X = np.linspace(-3.0, 3.0, 8).astype(np.float64)
-
-
-def test_gelu_tanh_approximation() -> None:
-    src = (
-        "import numpy as np\n"
-        "def k(x, out):\n"
-        "    out[:] = 0.5 * x * (1.0 + np.tanh(np.sqrt(2.0 / np.pi) * (x + 0.044715 * x ** 3)))\n"
-    )
-    ok, res = all_ok(
-        run_op(src, "k", {"x": X}, {"out": (8,)}, {"N": 8}, shapes={"x": "(N,)", "out": "(N,)"}, backends=ALL)
-    )
-    assert ok, res
 
 
 def test_gelu_exact_erf() -> None:

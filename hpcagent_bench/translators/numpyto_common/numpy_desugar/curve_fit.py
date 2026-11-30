@@ -2,7 +2,7 @@
 
 import ast
 
-from hpcagent_bench.translators.numpyto_common.ast_build import name_ids
+from hpcagent_bench.translators.numpyto_common.ast_build import name_ids, walk_nodes
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.common import DesugarError, as_stmts
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.constants import fd_step, working_float_dtype
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.lists import fold_list_accumulators
@@ -175,8 +175,9 @@ class CurveFitRewriter(ast.NodeTransformer):
         self.fitted: list[tuple[str, str]] = []
 
     def find_model(self, name: str) -> ast.FunctionDef | None:
+        """The model function ``name`` in the kernel or the module, or None."""
         for scope in (self.kernel, self.tree):
-            for node in ast.walk(scope):
+            for node in walk_nodes(scope):
                 if isinstance(node, ast.FunctionDef) and node.name == name and node is not self.kernel:
                     return node
         return None
@@ -189,7 +190,7 @@ class CurveFitRewriter(ast.NodeTransformer):
             return
         fdef.args.args.append(ast.arg(arg=vp.arg))
         fdef.args.vararg = None
-        for sub in ast.walk(fdef):
+        for sub in walk_nodes(fdef):
             if (
                 isinstance(sub, ast.Subscript)
                 and isinstance(sub.value, ast.Name)
@@ -203,6 +204,7 @@ class CurveFitRewriter(ast.NodeTransformer):
         ast.fix_missing_locations(fdef)
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
+        """Rewrite a ``curve_fit`` assignment into the LM loop nest."""
         call = curve_fit_call(node.value)
         if call is None or len(node.targets) != 1:
             return node
@@ -262,6 +264,7 @@ class NegParamIndexFold(ast.NodeTransformer):
         self.nexpr = nexpr
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
+        """Rewrite a negative constant index of the parameter vector as a positive one."""
         self.generic_visit(node)
         if (
             isinstance(node.value, ast.Name)
@@ -285,7 +288,7 @@ def rewrite_curve_fit(tree: ast.Module, kernel: ast.FunctionDef, precision: str 
     ``precision`` is the working float type, needed here because the step is a
     literal in the emitted body (see :func:`fd_step`); ``None`` keeps fp64.
     """
-    fits = [n for n in ast.walk(kernel) if isinstance(n, ast.Call) and curve_fit_call(n) is not None]
+    fits = [n for n in walk_nodes(kernel) if isinstance(n, ast.Call) and curve_fit_call(n) is not None]
     if not fits:
         return
     # The LM lines index the p0 vector, so it must be an array first -- even a bare display.

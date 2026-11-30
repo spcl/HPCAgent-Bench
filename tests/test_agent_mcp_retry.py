@@ -23,6 +23,8 @@ from tests.problem_facts import problem as problem_line
 
 
 def load_driver(monkeypatch: pytest.MonkeyPatch, **env: str) -> types.ModuleType:
+    # The fake processes have no pid to cap.
+    monkeypatch.setenv("AGENT_MEMORY_CAP_GB", "0")
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     driver = fresh("agent_driver")
@@ -56,6 +58,7 @@ def fake_popen_class(statuses: list[str], seen: list[int] | None = None) -> type
             if seen is not None:
                 seen.append(cls.live)
             self.returncode = None
+            self.pid = 0
             status = statuses[min(cls.spawned - 1, len(statuses) - 1)]
             stdout.write(init_line(status))
             stdout.flush()
@@ -93,23 +96,28 @@ def start(
     monkeypatch.setattr(driver.subprocess, "Popen", fake_popen_class(statuses, seen))
     log_path = tmp_path / "claude.log"
     with log_path.open("w", encoding="utf-8") as log:
-        process, attempts = driver.start_agent(["claude"], tmp_path, {}, log, log_path, _UNPINNED)
+        process, attempts = driver.start_agent(["claude"], tmp_path, {}, log, log_path, _UNPINNED, 0)
     return process, attempts, log_path
 
 
-def test_a_connected_server_is_not_retried(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    driver = load_driver(monkeypatch)
-    _, attempts, _ = start(driver, monkeypatch, tmp_path, ["connected"])
-    assert attempts == 1
-
-
-def test_a_failed_server_is_relaunched_until_it_connects(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+@pytest.mark.parametrize(
+    ("statuses", "attempts"),
+    [
+        pytest.param(["connected"], 1, id="connected_server_is_not_retried"),
+        pytest.param(["failed", "connected"], 2, id="one_failure"),
+        pytest.param(["failed", "failed", "connected"], 3, id="two_failures"),
+    ],
+)
+def test_a_failed_server_is_relaunched_until_it_connects_and_leaves_only_the_connected_transcript(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, statuses: list[str], attempts: int
 ) -> None:
+    """A connected server is not retried. Downstream readers take the LAST result event, so a dead attempt's output
+    must not linger: the surviving transcript is the connected attempt."""
     driver = load_driver(monkeypatch)
-    _, attempts, log_path = start(driver, monkeypatch, tmp_path, ["failed", "failed", "connected"])
-    assert attempts == 3
+    unused, started, log_path = start(driver, monkeypatch, tmp_path, statuses)
+    assert started == attempts
     assert driver.mcp_failed(log_path) is False, "the surviving transcript is the connected attempt"
+    assert log_path.read_text(encoding="utf-8").count('"subtype": "init"') == 1
 
 
 def test_the_retries_are_bounded_and_an_agent_without_its_tools_never_runs(
@@ -121,26 +129,6 @@ def test_the_retries_are_bounded_and_an_agent_without_its_tools_never_runs(
     with pytest.raises(driver.McpUnavailable, match="after 2 attempt"):
         start(driver, monkeypatch, tmp_path, ["failed"])
     assert "MCP still not connected" in (tmp_path / "claude.log").read_text(encoding="utf-8")
-
-
-def test_a_retry_leaves_no_half_transcript(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    """Downstream readers take the LAST result event; a dead attempt's output must not linger."""
-    driver = load_driver(monkeypatch)
-    _, _, log_path = start(driver, monkeypatch, tmp_path, ["failed", "connected"])
-    assert log_path.read_text(encoding="utf-8").count('"subtype": "init"') == 1
-
-
-def test_mcp_failed_distinguishes_not_yet_from_connected(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
-) -> None:
-    driver = load_driver(monkeypatch)
-    log_path = tmp_path / "claude.log"
-    log_path.write_text("", encoding="utf-8")
-    assert driver.mcp_failed(log_path) is None, "no init event yet is not the same as a good one"
-    log_path.write_text(init_line("connected"), encoding="utf-8")
-    assert driver.mcp_failed(log_path) is False
-    log_path.write_text(init_line("failed"), encoding="utf-8")
-    assert driver.mcp_failed(log_path) is True
 
 
 def test_only_so_many_agents_start_at_once(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
@@ -166,6 +154,7 @@ def test_only_so_many_agents_start_at_once(monkeypatch: pytest.MonkeyPatch, tmp_
             with lock:
                 spawned.append(1)
             self.returncode = None
+            self.pid = 0
             release.wait(timeout=30)
             stdout.write(init_line("connected"))
             stdout.flush()
@@ -192,7 +181,7 @@ def test_only_so_many_agents_start_at_once(monkeypatch: pytest.MonkeyPatch, tmp_
         def run(workdir: pathlib.Path = workdir) -> None:
             log_path = workdir / "claude.log"
             with log_path.open("w", encoding="utf-8") as log:
-                driver.start_agent(["claude"], workdir, {}, log, log_path, _UNPINNED)
+                driver.start_agent(["claude"], workdir, {}, log, log_path, _UNPINNED, 0)
 
         threads.append(threading.Thread(target=run))
     for thread in threads:
@@ -222,22 +211,9 @@ def test_a_crash_is_a_fault_but_a_budget_is_not(monkeypatch: pytest.MonkeyPatch,
         assert driver.closing_crashed(code, driver.transcript_closing(log)) is False, (
             f"rc={code} is a budget, not a fault"
         )
-
-
-def test_a_reported_result_is_the_cli_verdict_not_a_crash(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
-) -> None:
-    """A nonzero exit AFTER the CLI wrote its result is that run's answer; relaunching overwrites it."""
-    driver = load_driver(monkeypatch)
-    log = tmp_path / "claude.log"
+    # A nonzero exit AFTER the CLI wrote its result is that run's answer; relaunching overwrites it.
     log.write_text(json.dumps({"type": "result", "subtype": "error_during_execution"}) + "\n", encoding="utf-8")
     assert driver.closing_crashed(1, driver.transcript_closing(log)) is False
-
-
-def test_crash_retries_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("AGENT_CRASH_ATTEMPTS", raising=False)
-    driver = load_driver(monkeypatch)
-    assert 2 <= driver.AGENT_CRASH_ATTEMPTS <= 5
 
 
 def crashing_popen_class(exit_codes: list[int]) -> type:
@@ -264,6 +240,7 @@ def crashing_popen_class(exit_codes: list[int]) -> type:
             # Recorded so a test can assert on exactly what production passed to Popen.
             self.kwargs = {"cwd": cwd, "env": env, "stdout": stdout, "stderr": stderr, "text": text, **kwargs}
             self.returncode = None
+            self.pid = 0
             self.captured = ""
             if isinstance(stdout, int) or stdout is None:
                 # claude_supports_flag's --help probe goes through subprocess.run(capture_output=True,

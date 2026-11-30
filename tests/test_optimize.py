@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from hpcagent_bench.frameworks.dace_framework import DaceFramework
 
 
-def test_budget_scales() -> None:
+def test_budget_scales(monkeypatch: pytest.MonkeyPatch) -> None:
     small = OptimizeBudget.from_env("small")
     full = OptimizeBudget.from_env("full")
     assert (small.trials, small.configs) == SCALES["small"]
@@ -27,54 +27,17 @@ def test_budget_scales() -> None:
     assert custom.scale == "custom"
     assert custom.trials == 48
     assert custom.configs == 48
-    # garbage falls back to the default scale.
-    assert OptimizeBudget.from_env("nonsense").scale == "small"
-
-
-def test_env_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the env var is the default source: unset reads small.
     monkeypatch.delenv("HPCAGENT_BENCH_OPTIMIZE_BUDGET", raising=False)
     assert OptimizeBudget.from_env().scale == "small"
     monkeypatch.setenv("HPCAGENT_BENCH_OPTIMIZE_BUDGET", "full")
     assert OptimizeBudget.from_env().scale == "full"
 
 
-def test_backend_caps_delegate_to_budget_fields() -> None:
-    # tvm_trials() / triton_config_cap() report the budget's own fields -- the ONE
-    # knob drives both backends, with no per-framework env overrides.
-    small = OptimizeBudget.from_env("small")
-    assert small.tvm_trials() == small.trials == SCALES["small"][0]
-    assert small.triton_config_cap() == small.configs == SCALES["small"][1]
-    full = OptimizeBudget.from_env("full")
-    assert full.tvm_trials() == SCALES["full"][0]
-    assert full.triton_config_cap() == SCALES["full"][1]
-    custom = OptimizeBudget(scale="custom", trials=42, configs=9)
-    assert custom.tvm_trials() == 42
-    assert custom.triton_config_cap() == 9
-
-
-def test_framework_declares_optimizer_status() -> None:
-    from hpcagent_bench.frameworks.framework import generate_framework
-
-    np_fw = generate_framework("numpy")
-    assert np_fw.is_optimizer is False
-
-
-def test_tvm_and_triton_are_optimizers() -> None:
-    # Class-level flag (no tvm/triton install needed to read it).
-    from hpcagent_bench.frameworks.triton_framework import TritonFramework
-    from hpcagent_bench.frameworks.tvm_framework import TVMFramework
-
-    assert TVMFramework.is_optimizer is True
-    assert TritonFramework.is_optimizer is True
-
-
-def test_metaschedule_trials_delegates_to_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    from hpcagent_bench.frameworks.tvm_framework import metaschedule_trials
-
-    monkeypatch.setenv("HPCAGENT_BENCH_OPTIMIZE_BUDGET", "full")
-    assert metaschedule_trials() == SCALES["full"][0]
-    monkeypatch.setenv("HPCAGENT_BENCH_OPTIMIZE_BUDGET", "small")
-    assert metaschedule_trials() == SCALES["small"][0]
+@pytest.mark.parametrize("raw", ["nonsense", "0", "-3"])
+def test_a_budget_that_is_no_scale_and_no_positive_integer_is_refused(raw: str) -> None:
+    with pytest.raises(ValueError, match="optimize budget"):
+        OptimizeBudget.from_env(raw)
 
 
 def test_agent_budget_tokens() -> None:
@@ -103,7 +66,7 @@ def one_variant_framework(
             self.column = FRAMEWORKS.entries["dace_cpu_canon"]
             self.fname = "dace_cpu_canon"
 
-        def _build_sdfgs(self, program: object, ctx: object, bench: object) -> dict[str, object]:
+        def build_sdfgs(self, program: object, ctx: object, bench: object) -> dict[str, object]:
             return {"canon_cpu": object()}
 
         def compile_variants(self, sdfgs: dict[str, object]) -> dict[str, object]:

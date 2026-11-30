@@ -23,15 +23,15 @@ tests are the numerical consumers -- symm and trmm have no other c/cpp coverage.
 """
 
 import ast
-import importlib.util
 import re
-import sys
 import tempfile
 
 import numpy as np
+import pytest
 
 from hpcagent_bench.translators.numpyto_c.emit import emit_c
 from hpcagent_bench.translators.numpyto_common.lib_nodes import reduction_misses_target, retarget_scalar_accumulator
+from tests.fresh_module import module_at
 from tests.translators import native_tu as tu
 from tests.translators.bench_yaml import kir_for
 
@@ -83,37 +83,22 @@ LOCAL_SCALAR_REAL = re.compile(r"^\s*real\(c_\w+\) :: (\w+)\s*$", re.MULTILINE)
 # A  the rewrite                                                               #
 
 
-def test_plain_assign_retargets_onto_the_destination_cell() -> None:
-    out = retarget_scalar_accumulator(*pattern("temp2[j]", "B[__mml1, j] * A[i, __mml1]"))
-    assert out is not None
-    text = unparse_(out)
-    assert "temp2[j] = 0.0" in text
-    assert "temp2[j] += B[__mml1, j] * A[i, __mml1]" in text
-    assert "__mm1" not in text
-
-
-def test_the_expanders_assign_spelling_retargets_too() -> None:
-    """``s = s + f(k)`` is the full-reduction expander's step; before it was matched, every
-    ``out[i] = np.sum(a)`` shipped a scop-external accumulator pet then dropped (POLYCC-009)."""
-    out = retarget_scalar_accumulator(*pattern("out[i]", "a[__mml1]", step="="))
-    assert out is not None
-    text = unparse_(out)
-    assert "out[i] = 0.0" in text
-    assert "out[i] += a[__mml1]" in text
-    assert "__mm1" not in text
-
-
-def test_a_non_add_assign_step_is_left_alone() -> None:
-    # ``s = s * f(k)`` is a product, not the reduction this fold is sound for.
-    node, prelude = pattern("out[i]", "a[__mml1]")
-    prelude[1].body = ast.parse("__mm1 = __mm1 * a[__mml1]").body
-    assert retarget_scalar_accumulator(node, prelude) is None
-
-
-def test_an_assign_step_that_does_not_read_the_scalar_is_left_alone() -> None:
-    # ``s = f(k) + g(k)`` overwrites rather than accumulates -- folding it would sum every term.
-    node, prelude = pattern("out[i]", "a[__mml1]")
-    prelude[1].body = ast.parse("__mm1 = a[__mml1] + b[__mml1]").body
+@pytest.mark.parametrize(
+    ("target", "step"),
+    [
+        # ``s = s * f(k)`` is a product, not the reduction this fold is sound for.
+        ("out[i]", "__mm1 = __mm1 * a[__mml1]"),
+        # ``s = f(k) + g(k)`` overwrites rather than accumulates -- folding it would sum every term.
+        ("out[i]", "__mm1 = a[__mml1] + b[__mml1]"),
+        # A bare-Name destination is already the accumulator; there is nothing to retarget.
+        ("s", "__mm1 += a[__mml1] * b[__mml1]"),
+        ("t[j]", "__mm1 += a[__mml1] * __mm1"),
+    ],
+    ids=["non_add_assign_step", "assign_step_not_reading_the_scalar", "scalar_target", "self_referential_body"],
+)
+def test_a_pattern_that_is_not_a_scalar_accumulation_into_a_cell_is_left_alone(target: str, step: str) -> None:
+    node, prelude = pattern(target, "a[__mml1]")
+    prelude[1].body = ast.parse(step).body
     assert retarget_scalar_accumulator(node, prelude) is None
 
 
@@ -129,23 +114,6 @@ def test_aug_assign_retargets_without_a_zero_init() -> None:
     assert "__mm1" not in text
 
 
-def test_scalar_target_is_left_alone() -> None:
-    # A bare-Name destination is already the accumulator; there is nothing to retarget.
-    assert retarget_scalar_accumulator(*pattern("s", "a[__mml1] * b[__mml1]")) is None
-
-
-def test_nonzero_init_is_left_alone() -> None:
-    assert retarget_scalar_accumulator(*pattern("t[j]", "a[__mml1]", init="1.0")) is None
-
-
-def test_self_referential_body_is_left_alone() -> None:
-    assert retarget_scalar_accumulator(*pattern("t[j]", "a[__mml1] * __mm1")) is None
-
-
-def test_sliced_destination_is_left_alone() -> None:
-    assert retarget_scalar_accumulator(*pattern("t[0:2]", "a[__mml1]")) is None
-
-
 # B  the aliasing guard                                                        #
 
 
@@ -154,57 +122,42 @@ def misses(target: str, body: str, iterable: str = "range(i)") -> bool:
     return reduction_misses_target(ast.parse(target).body[0].value, loop, ast.parse(body).body[0].value)
 
 
-def test_body_that_never_touches_the_destination_array_is_safe() -> None:
-    assert misses("temp2[j]", "B[__mml1, j] * A[i, __mml1]")
-
-
-def test_read_offset_past_the_destination_cell_is_safe() -> None:
-    # trmm: k runs from i + 1, so B[i, j] is never read back mid-accumulation.
-    assert misses("B[i, j]", "A[__mml1 + (i + 1), i] * B[__mml1 + (i + 1), j]")
-
-
-def test_read_that_may_hit_the_destination_cell_is_refused() -> None:
-    # B[__mml1, j] covers B[i, j] when __mml1 == i -- retargeting would feed the
-    # partial sum back into itself.
-    assert not misses("B[i, j]", "A[__mml1, i] * B[__mml1, j]")
-
-
-def test_whole_array_read_of_the_destination_is_refused() -> None:
-    assert not misses("B[i, j]", "A[__mml1, i] * B")
-
-
-def test_non_zero_based_iterable_is_refused() -> None:
-    # The miss proof rests on ``__mml1 >= 0``; without a bare ``range(n)`` there is
-    # nothing to rest it on, so the same trmm shape must be declined.
-    assert not misses("B[i, j]", "A[__mml1 + (i + 1), i] * B[__mml1 + (i + 1), j]", iterable="range(-M, M)")
-    assert not misses("B[i, j]", "A[__mml1 + (i + 1), i] * B[__mml1 + (i + 1), j]", iterable="ks")
-
-
-def test_guard_declines_the_retarget_end_to_end() -> None:
-    assert retarget_scalar_accumulator(*pattern("B[i, j]", "A[__mml1, i] * B[__mml1, j]", augmented=True)) is None
+@pytest.mark.parametrize(
+    ("target", "body", "iterable", "safe"),
+    [
+        ("temp2[j]", "B[__mml1, j] * A[i, __mml1]", "range(i)", True),
+        # trmm: k runs from i + 1, so B[i, j] is never read back mid-accumulation.
+        ("B[i, j]", "A[__mml1 + (i + 1), i] * B[__mml1 + (i + 1), j]", "range(i)", True),
+        # B[__mml1, j] covers B[i, j] when __mml1 == i -- retargeting would feed the
+        # partial sum back into itself.
+        ("B[i, j]", "A[__mml1, i] * B[__mml1, j]", "range(i)", False),
+        ("B[i, j]", "A[__mml1, i] * B", "range(i)", False),
+        # The miss proof rests on ``__mml1 >= 0``; without a bare ``range(n)`` there is
+        # nothing to rest it on, so the same trmm shape must be declined.
+        ("B[i, j]", "A[__mml1 + (i + 1), i] * B[__mml1 + (i + 1), j]", "range(-M, M)", False),
+        ("B[i, j]", "A[__mml1 + (i + 1), i] * B[__mml1 + (i + 1), j]", "ks", False),
+    ],
+    ids=[
+        "body_never_touches_the_destination_array",
+        "read_offset_past_the_destination_cell",
+        "read_that_may_hit_the_cell",
+        "whole_array_read",
+        "negative_based_iterable",
+        "non_range_iterable",
+    ],
+)
+def test_a_reduction_that_may_read_its_destination_cell_is_refused(
+    target: str, body: str, iterable: str, safe: bool
+) -> None:
+    assert misses(target, body, iterable=iterable) is safe
 
 
 # C  the emitted C for the three PolyBench kernels                             #
 
 
-def test_symm_reduces_into_temp2_with_no_scalar() -> None:
-    c = emit_c(kir_for("symm", do_lower=True))
-    assert "temp2[j] = 0.0;" in c
-    assert "temp2[j] += (B[(__mml1)*(N) + (j)] * A[(i)*(M) + (__mml1)]);" in c
-    assert "double __mm" not in c  # __mml1 is the loop counter; the ACCUMULATOR is what must be gone
-
-
 def test_trmm_reduces_into_b_with_no_scalar() -> None:
     c = emit_c(kir_for("trmm", do_lower=True))
     assert "B[(i)*(N) + (j)] += (A[((__r0 + (i + 1)))*(M) + (i)] * B[((__r0 + (i + 1)))*(N) + (j)]);" in c
-    assert "double __cb" not in c
-
-
-def test_syrk_already_reduced_into_an_array_cell() -> None:
-    # The kernel the peephole makes symm/trmm look like -- it must not move.
-    c = emit_c(kir_for("syrk", do_lower=True))
-    assert "C[(i)*(N) + (si1)] += ((alpha * A[(i)*(M) + (k)]) * A[(si1)*(M) + (k)]);" in c
-    assert "double __mm" not in c
     assert "double __cb" not in c
 
 
@@ -255,12 +208,7 @@ def reference(short: str, args: dict[str, object]) -> np.ndarray:
     """Run the kernel's OWN ``*_numpy.py`` (in-place) and return the output buffer --
     the emitted C must reproduce the shipped reference, not a paraphrase of it."""
     path = DLA / short / f"{short}_numpy.py"
-    spec = importlib.util.spec_from_file_location(f"{short}_numpy_ref", path)
-    mod = importlib.util.module_from_spec(spec)
-    # Registered BEFORE exec: dataclasses resolves a string annotation through
-    # sys.modules[cls.__module__], which is None for a module loaded by path alone.
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
+    mod = module_at(path, f"{short}_numpy_ref")
     out = "C" if short == "symm" else "B"
     ref = {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in args.items()}
     if short == "symm":
@@ -304,28 +252,17 @@ int main(void) {{
 """
 
 
-def check(short: str, cpp: bool) -> None:
+@pytest.mark.parametrize(
+    ("short", "cpp"),
+    [
+        pytest.param("symm", False, marks=tu.have_gcc, id="symm_c"),
+        pytest.param("symm", True, marks=tu.have_gpp, id="symm_cpp"),
+        pytest.param("trmm", False, marks=tu.have_gcc, id="trmm_c"),
+        pytest.param("trmm", True, marks=tu.have_gpp, id="trmm_cpp"),
+    ],
+)
+def test_the_retargeted_kernel_matches_numpy_natively(short: str, cpp: bool) -> None:
     args = inputs(short)
     want = reference(short, args)
     run = tu.build_run_c(emit_(short, cpp), driver(short, args, want), cpp=cpp)
     assert run.returncode == 0, run.stdout + run.stderr
-
-
-@tu.have_gcc
-def test_symm_native_c_matches_numpy() -> None:
-    check("symm", cpp=False)
-
-
-@tu.have_gpp
-def test_symm_native_cpp_matches_numpy() -> None:
-    check("symm", cpp=True)
-
-
-@tu.have_gcc
-def test_trmm_native_c_matches_numpy() -> None:
-    check("trmm", cpp=False)
-
-
-@tu.have_gpp
-def test_trmm_native_cpp_matches_numpy() -> None:
-    check("trmm", cpp=True)

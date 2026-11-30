@@ -15,7 +15,6 @@ import numpy as np
 import numpy.typing as npt
 
 __all__ = [
-    "DEFAULT_ALPHA",
     "DEFAULT_CI_METHOD",
     "DEFAULT_CONFIDENCE",
     "DEFAULT_MAD_Z",
@@ -23,7 +22,6 @@ __all__ = [
     "MAD_TO_SIGMA",
     "MEANAD_TO_SIGMA",
     "MIN_INTERVAL_SAMPLES",
-    "MIN_PAIRS_FOR_INTERVAL",
     "SIGN_FLIP_DRAWS",
     "SIGN_FLIP_EXACT_MAX_N",
     "FloatArray",
@@ -33,6 +31,7 @@ __all__ = [
     "Statistic",
     "Unusable",
     "bootstrap_ci",
+    "default_alpha",
     "drop_outliers",
     "geomean",
     "geomean_ci",
@@ -42,6 +41,10 @@ __all__ = [
     "mean_interval",
     "mean_ratio_ci",
     "median_ci",
+    "nested_geomean_interval",
+    "percentile_ends",
+    "rep_interval",
+    "rep_replicates",
     "sign_flip_interval",
     "sign_flip_pvalue",
     "sign_flips",
@@ -73,8 +76,11 @@ MEANAD_TO_SIGMA: float = 1.253314
 #: "very bad" (OS-hiccup) samples, not ordinary run-to-run jitter.
 DEFAULT_MAD_Z: float = 5.0
 
-#: Fewest samples a percentile bootstrap of a MEDIAN can say anything about.
-MIN_INTERVAL_SAMPLES: int = 5
+#: Fewest values any interval here is drawn from; below it an interval is withheld (NaN ends, ``"underpowered"``).
+#: Six is the first n where a 95% interval can hold: a two-sided sign-flip test's smallest attainable p at n = 5 is
+#: 0.0625, the order-statistic median interval covers 93.75% at n = 5, and a bootstrap of three values has ten
+#: distinct resamples.
+MIN_INTERVAL_SAMPLES: int = 6
 
 #: Bootstrap median-CI defaults, exposed so callers and docs can report them.
 DEFAULT_CONFIDENCE: float = 0.95
@@ -142,12 +148,11 @@ def median_ci(
     return interval.point, interval.low, interval.high, n_dropped
 
 
-#: Two-sided error rate every interval and test here defaults to.
-DEFAULT_ALPHA: float = 0.05
+def default_alpha() -> float:
+    """``statistics.alpha``: the two-sided error rate every interval and test here defaults to."""
+    from hpcagent_bench import config
 
-#: Below this a two-sided sign-flip test cannot reach ``DEFAULT_ALPHA`` whatever the data says
-#: (its smallest attainable p at n = 5 is 0.0625), so an interval would be decoration.
-MIN_PAIRS_FOR_INTERVAL: int = 6
+    return config.current().statistics.alpha
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,12 +182,14 @@ def bootstrap_ci(
     seed: int = 0,
 ) -> Interval:
     """Non-parametric bootstrap interval for ``statistic`` (a numpy reduction taking ``axis``) of ``samples`` as
-    given; a BCa failure falls back to percentile and SAYS SO in ``method``. Fewer than 3 samples or no spread is a
-    degenerate interval."""
+    given; a BCa failure falls back to percentile and SAYS SO in ``method``. Withheld (NaN ends, ``"underpowered"``)
+    below :data:`MIN_INTERVAL_SAMPLES` samples; no spread is the point alone."""
     x: FloatArray = np.asarray(samples, dtype=np.float64)
     n = int(x.size)
     point = float(statistic(x)) if n else math.nan
-    if n < 3 or float(np.ptp(x)) == 0.0:
+    if n < MIN_INTERVAL_SAMPLES:
+        return Interval(name, point, math.nan, math.nan, confidence, "underpowered", n)
+    if float(np.ptp(x)) == 0.0:
         return Interval(name, point, point, point, confidence, f"bootstrap-{method}", n)
     from scipy.stats import bootstrap  # pyright: ignore[reportMissingTypeStubs, reportUnknownVariableType]
 
@@ -214,12 +221,15 @@ def mean_ratio_ci(
     seed: int = 0,
 ) -> Interval:
     """``mean(numerator) / mean(denominator)`` over paired samples with its paired BCa bootstrap interval (a cost
-    change, SC15); percentile fallback named in ``method``; fewer than 3 pairs or no spread is the point alone."""
+    change, SC15); percentile fallback named in ``method``; withheld below :data:`MIN_INTERVAL_SAMPLES` pairs, and
+    no spread is the point alone."""
     top: FloatArray = np.asarray(numerator, dtype=np.float64)
     bottom: FloatArray = np.asarray(denominator, dtype=np.float64)
     n = int(top.size)
     point = float(np.mean(top) / np.mean(bottom)) if n else math.nan
-    if n < 3 or (float(np.ptp(top)) == 0.0 and float(np.ptp(bottom)) == 0.0):
+    if n < MIN_INTERVAL_SAMPLES:
+        return Interval("mean ratio", point, math.nan, math.nan, confidence, "underpowered", n)
+    if float(np.ptp(top)) == 0.0 and float(np.ptp(bottom)) == 0.0:
         return Interval("mean ratio", point, point, point, confidence, "bootstrap-degenerate", n)
     from scipy.stats import bootstrap  # pyright: ignore[reportMissingTypeStubs, reportUnknownVariableType]
 
@@ -286,40 +296,107 @@ def geomean(values: Samples, unusable: Unusable = Unusable.RAISE) -> float:
     return float(np.exp(math.fsum(np.log(x).tolist()) / x.size))
 
 
-def geomean_ci(values: Samples, confidence: float = 1.0 - DEFAULT_ALPHA) -> Interval:
+def geomean_ci(values: Samples, confidence: float | None = None) -> Interval:
     """Geometric mean and its BCa bootstrap interval, resampled in LOG space (ends asymmetric about the point);
-    fewer than 3 values or no spread is the point alone."""
+    withheld below :data:`MIN_INTERVAL_SAMPLES` values, and no spread is the point alone."""
+    confidence = 1.0 - default_alpha() if confidence is None else confidence
     x: FloatArray = np.asarray(values, dtype=np.float64)
     point = geomean(x)
     logs = bootstrap_ci(np.log(x), np.mean, name="geomean", confidence=confidence)
     return Interval("geomean", point, math.exp(logs.low), math.exp(logs.high), confidence, logs.method, int(x.size))
 
 
-def geomean_interval(values: Samples, confidence: float = 1.0 - DEFAULT_ALPHA) -> Interval:
+def geomean_interval(values: Samples, confidence: float | None = None) -> Interval:
     """The geometric mean and the interval every figure and table draws for it: :func:`geomean_ci`'s
     bootstrap interval, withheld (NaN ends, ``method`` ``"underpowered"``) below
-    :data:`MIN_PAIRS_FOR_INTERVAL` values. An empty set is all NaN."""
+    :data:`MIN_INTERVAL_SAMPLES` values. An empty set is all NaN."""
+    confidence = 1.0 - default_alpha() if confidence is None else confidence
     x: FloatArray = np.asarray(values, dtype=np.float64)
     if x.size == 0:
         return Interval("geomean", math.nan, math.nan, math.nan, confidence, "underpowered", 0)
-    if x.size < MIN_PAIRS_FOR_INTERVAL:
+    if x.size < MIN_INTERVAL_SAMPLES:
         return Interval("geomean", geomean(x), math.nan, math.nan, confidence, "underpowered", int(x.size))
     return geomean_ci(x, confidence=confidence)
 
 
-def mean_ci(values: Samples, confidence: float = 1.0 - DEFAULT_ALPHA) -> Interval:
-    """Arithmetic mean and its BCa bootstrap interval (a COST summary, SC15 Rule 3); fewer than 3 values or no spread
+#: Replicates a timed-run bootstrap draws: per kernel, and per draw of the nested geomean.
+REP_RESAMPLES: int = 2000
+
+#: One timed input's runs: the candidate's, then the credited baseline's, in ns.
+InputReps = tuple[Sequence[float], Sequence[float]]
+
+
+def percentile_ends(values: FloatArray, confidence: float) -> tuple[float, float]:
+    """The two-sided percentile interval of ``values`` at ``confidence``."""
+    tail = 50.0 * (1.0 - confidence)
+    low, high = np.percentile(values, (tail, 100.0 - tail))
+    return float(low), float(high)
+
+
+def rep_replicates(inputs: Sequence[InputReps], draws: int = REP_RESAMPLES, seed: int = 0) -> FloatArray:
+    """``draws`` bootstrap replicates of one answer's S_i from its timed runs. Each replicate resamples both sides'
+    runs of every input with replacement, takes the input's ratio median(baseline) / median(native), and the geomean
+    of the ratios over the inputs, as :func:`hpcagent_bench.stats.score_rule.credit` folds them. No inputs: empty."""
+    if not inputs:
+        return np.empty(0, dtype=np.float64)
+    rng = np.random.default_rng(seed)
+    logs = np.zeros(draws, dtype=np.float64)
+    for native, baseline in inputs:
+        for side, sign in ((np.asarray(baseline, dtype=np.float64), 1.0), (np.asarray(native, dtype=np.float64), -1.0)):
+            drawn = side[rng.integers(0, side.size, size=(draws, side.size))]
+            logs += sign * np.log(np.median(drawn, axis=1))
+    return np.exp(logs / len(inputs))
+
+
+def rep_interval(point: float, replicates: FloatArray, confidence: float | None = None) -> Interval:
+    """``point`` (the recorded S_i) with the percentile interval of its timed-run :func:`rep_replicates`; none
+    (NaN ends, ``method`` ``"no-runs"``) without replicates."""
+    confidence = 1.0 - default_alpha() if confidence is None else confidence
+    if replicates.size == 0:
+        return Interval("S_i", point, math.nan, math.nan, confidence, "no-runs", 0)
+    low, high = percentile_ends(replicates, confidence)
+    return Interval("S_i", point, low, high, confidence, "bootstrap-percentile(runs)", int(replicates.size))
+
+
+def nested_geomean_interval(
+    points: Samples, replicates: Sequence[FloatArray], confidence: float | None = None, seed: int = 0
+) -> Interval:
+    """The geomean of the kernels' ``points`` with a two-level percentile bootstrap: each draw resamples the kernels
+    with replacement, then takes one timed-run replicate of each drawn kernel's S_i (its point where ``replicates``
+    holds none), so the interval carries both the kernel sample and the run-to-run noise. Withheld below
+    :data:`MIN_INTERVAL_SAMPLES` kernels, as :func:`geomean_interval` is."""
+    confidence = 1.0 - default_alpha() if confidence is None else confidence
+    x: FloatArray = np.asarray(points, dtype=np.float64)
+    if x.size < MIN_INTERVAL_SAMPLES:
+        return geomean_interval(x, confidence)
+    draws = REP_RESAMPLES
+    table = np.empty((x.size, draws), dtype=np.float64)
+    for row, (point, drawn) in enumerate(zip(x, replicates, strict=True)):
+        table[row] = drawn[:draws] if drawn.size >= draws else point
+    rng = np.random.default_rng(seed)
+    kernels = rng.integers(0, x.size, size=(draws, x.size))
+    columns = rng.integers(0, draws, size=(draws, x.size))
+    low, high = percentile_ends(np.log(table[kernels, columns]).mean(axis=1), confidence)
+    return Interval(
+        "geomean", geomean(x), math.exp(low), math.exp(high), confidence, "bootstrap-percentile(nested)", int(x.size)
+    )
+
+
+def mean_ci(values: Samples, confidence: float | None = None) -> Interval:
+    """Arithmetic mean and its BCa bootstrap interval (a COST summary, SC15 Rule 3); withheld below :data:`MIN_INTERVAL_SAMPLES` values, and no spread
     is the point alone."""
+    confidence = 1.0 - default_alpha() if confidence is None else confidence
     return bootstrap_ci(np.asarray(values, dtype=np.float64), np.mean, name="mean", confidence=confidence)
 
 
-def mean_interval(values: Samples, confidence: float = 1.0 - DEFAULT_ALPHA) -> Interval:
-    """:func:`mean_ci`, withheld below :data:`MIN_PAIRS_FOR_INTERVAL` values exactly as
+def mean_interval(values: Samples, confidence: float | None = None) -> Interval:
+    """:func:`mean_ci`, withheld below :data:`MIN_INTERVAL_SAMPLES` values exactly as
     :func:`geomean_interval` is. An empty set is all NaN."""
+    confidence = 1.0 - default_alpha() if confidence is None else confidence
     x: FloatArray = np.asarray(values, dtype=np.float64)
     if x.size == 0:
         return Interval("mean", math.nan, math.nan, math.nan, confidence, "underpowered", 0)
-    if x.size < MIN_PAIRS_FOR_INTERVAL:
+    if x.size < MIN_INTERVAL_SAMPLES:
         return Interval("mean", float(np.mean(x)), math.nan, math.nan, confidence, "underpowered", int(x.size))
     return mean_ci(x, confidence=confidence)
 
@@ -382,18 +459,29 @@ def sign_flip_pvalue(differences: Samples, flips: FloatArray) -> float:
     return float(np.mean(flipped >= observed - 1e-12 * max(observed, 1.0)))
 
 
-def sign_flip_interval(differences: Samples, flips: FloatArray, alpha: float = DEFAULT_ALPHA) -> tuple[float, float]:
-    """The shifts ``delta`` the sign-flip test does NOT reject at ``alpha`` on ``differences - delta`` (the interval
-    that inverts :func:`sign_flip_pvalue`), found by bisection; ends hold within the p comparison's 1e-12 tolerance."""
+def sign_flip_interval(differences: Samples, flips: FloatArray, alpha: float | None = None) -> tuple[float, float]:
+    """The shifts ``delta`` the sign-flip test does NOT reject at ``alpha`` on ``differences - delta``, those with a p
+    of at least ``alpha`` (the interval that inverts :func:`sign_flip_pvalue`, so it excludes 0 exactly when that p is
+    below ``alpha``), found by bisection; ends hold within the p comparison's 1e-12 tolerance. Every sign vector's
+    indicator is monotone in ``delta`` on each side of the mean, so the shifts not rejected form one interval."""
+    alpha = default_alpha() if alpha is None else alpha
     x: FloatArray = np.asarray(differences, dtype=np.float64)
     centre = float(np.mean(x))
     span = float(np.ptp(x))
+    # flips @ (x - d) == flips @ x - d * row sums: one matmul, then O(draws) per bisection step.
+    sums: FloatArray = flips @ x
+    weights: FloatArray = flips.sum(axis=1)
+
+    def pvalue(shift: float) -> float:
+        observed = abs(centre - shift)
+        flipped = np.abs(sums - shift * weights) / x.size
+        return float(np.mean(flipped >= observed - 1e-12 * max(observed, 1.0)))
 
     def edge(outer: float) -> float:
         inner = centre
         for _ in range(60):
             middle = (inner + outer) / 2.0
-            if sign_flip_pvalue(x - middle, flips) > alpha:
+            if pvalue(middle) >= alpha:
                 inner = middle
             else:
                 outer = middle

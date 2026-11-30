@@ -11,6 +11,7 @@ from hpcagent_bench.translators.numpyto_common.ast_build import (
     name_ids,
     nested_blocks,
     store_,
+    walk_nodes,
 )
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module, numpy_call_attr
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.common import AUG_OP_SRC, RewritePass
@@ -21,6 +22,7 @@ from hpcagent_bench.translators.numpyto_common.subscripts import is_ellipsis, is
 
 __all__ = [
     "FANCY_GATHER_HOIST",
+    "FANCY_GATHER_HOIST_NAMED",
     "DecomposeRollSlice",
     "FancySliceStoreToLoop",
     "IxWriteToLoop",
@@ -64,6 +66,7 @@ class MgridInline(RewritePass):
     __slots__ = ()
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
+        """Replace an unpacked ``np.mgrid`` with ``arange`` broadcasts."""
         self.generic_visit(node)
         val = node.value
         if not (
@@ -87,14 +90,20 @@ class MgridInline(RewritePass):
 
 
 def fancy_gather_lines(
-    arr: str, elts: Sequence[ast.expr], elt_ranks: list[int | None], driver_rank: int, p: str
+    arr: str, elts: Sequence[ast.expr], elt_ranks: list[int | None], driver_rank: int, p: str, named: bool = False
 ) -> list[str]:
-    """Source lines gathering ``arr[elts]`` point-wise into ``<p>_o``, one loop per driver axis."""
+    """Source lines gathering ``arr[elts]`` point-wise into ``<p>_o``, one loop per driver axis.
+
+    ``named`` (numba) sizes each axis by the entries that span it, the largest when several do, and reads an entry
+    whose axis is 1 at run time at 0 there: numba asserts on the broadcast sum ``x0 * 0 + x1 * 0`` of same-rank
+    entries with unit axes (cp2k_grid_integrate's open mesh), and a name hides its unit axes (ls3df_scf's
+    ``gx = xs[:, None, None]``), which the loops would otherwise read past."""
     iters = [f"{p}_i{k}" for k in range(driver_rank)]
     it = ", ".join(iters)
     # An axis an entry pins to extent 1 is read at 0 in that entry, not at the iterator.
     idx_j = [j for j, r in enumerate(elt_ranks) if (r or 0) >= 1]
     singles = {j: newaxis_singletons(elts[j], driver_rank) for j in idx_j}
+    spans = [[j for j in idx_j if k not in singles[j]] for k in range(driver_rank)]
     pre: list[str] = []
     idx_exprs: list[str] = []
     for j, e in enumerate(elts):
@@ -103,16 +112,31 @@ def fancy_gather_lines(
             continue
         t = f"{p}_x{j}"
         pre.append(f"{t} = {ast.unparse(e)}")
-        idx_exprs.append(f"{t}[{', '.join('0' if k in singles[j] else iters[k] for k in range(driver_rank))}]")
+        at = [
+            "0"
+            if k in singles[j]
+            # Branchless: numba unifies a prange index (uint64) and a literal 0 to float64.
+            else f"{iters[k]} * ({t}.shape[{k}] != 1)"
+            if named and len(spans[k]) > 1
+            else iters[k]
+            for k in range(driver_rank)
+        ]
+        idx_exprs.append(f"{t}[{', '.join(at)}]")
     # Shape by broadcasting the entries, not by naming extents: a symbolic-shape backend
     # cannot prove a re-spelled extent equal to the one the statement already carries.
     driver = f"{p}_x{idx_j[0]}"
-    if any(singles.values()):
-        driver = f"{p}_b"
-        pre.append(f"{driver} = " + " + ".join(f"{p}_x{j} * 0" for j in idx_j))
-    extents = [f"{driver}.shape[{k}]" for k in range(driver_rank)]
+    if named:
+        named_spans = [[f"{p}_x{j}.shape[{k}]" for j in span] for k, span in enumerate(spans)]
+        extents = [("max(" + ", ".join(s) + ")" if len(s) > 1 else s[0]) if s else "1" for s in named_spans]
+        shape = f"({', '.join(extents)},)"
+    else:
+        if any(singles.values()):
+            driver = f"{p}_b"
+            pre.append(f"{driver} = " + " + ".join(f"{p}_x{j} * 0" for j in idx_j))
+        extents = [f"{driver}.shape[{k}]" for k in range(driver_rank)]
+        shape = f"{driver}.shape"
     temp = f"{p}_o"
-    lines = [*pre, f"{temp} = np.empty({driver}.shape, {arr}.dtype)"]
+    lines = [*pre, f"{temp} = np.empty({shape}, {arr}.dtype)"]
     deepen = ""
     for k in range(driver_rank):
         lines.append(f"{deepen}for {iters[k]} in range({extents[k]}):")
@@ -121,7 +145,7 @@ def fancy_gather_lines(
     return lines
 
 
-def hoist_fancy_gather(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:
+def hoist_fancy_gather(node: ast.expr, hoist: ValueHoist, named: bool = False) -> ast.expr | None:
     """A point-wise fancy gather ``A[e0, e1, ...]`` (one entry per axis, >=1 index array) -> the
     temp its gather loop fills. numba supports a single advanced index but not this multi-index form.
 
@@ -150,11 +174,17 @@ def hoist_fancy_gather(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:
         return None  # need >=1 index array; all arrays share the driver rank
     p = f"__gather{hoist.ctr}"
     hoist.ctr += 1
-    hoist.queue(fancy_gather_lines(arr, elts, elt_ranks, arrs[0], p))
+    hoist.queue(fancy_gather_lines(arr, elts, elt_ranks, arrs[0], p, named))
     return name_(f"{p}_o")
 
 
+def hoist_fancy_gather_named(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:
+    """:func:`hoist_fancy_gather` sizing its loops by named extents (numba)."""
+    return hoist_fancy_gather(node, hoist, named=True)
+
+
 FANCY_GATHER_HOIST = HoistForm(frozenset(), (ast.Tuple,), hoist_fancy_gather)
+FANCY_GATHER_HOIST_NAMED = HoistForm(frozenset(), (ast.Tuple,), hoist_fancy_gather_named)
 
 
 class ScalarizeMask(ast.NodeTransformer):
@@ -170,15 +200,18 @@ class ScalarizeMask(ast.NodeTransformer):
         self.ranks = ranks
 
     def sub_(self, value_node: ast.expr) -> ast.Subscript:
+        """``value_node`` indexed by the loop iterators."""
         return ast.Subscript(value=value_node, slice=copy.deepcopy(self.idx_slice), ctx=ast.Load())
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
+        """Replace ``X[mask]`` with ``X`` at the loop iterators."""
         if isinstance(node.ctx, ast.Load) and ast.dump(node.slice) == self.maskdump:
             return self.sub_(node.value)  # X[mask] -> X[idx]; do not recurse into it
         self.generic_visit(node)
         return node
 
     def visit_Name(self, node: ast.Name) -> ast.expr:
+        """Index a full-rank array name by the loop iterators."""
         if isinstance(node.ctx, ast.Load) and self.ranks.get(node.id) == self.arank:
             return self.sub_(node)
         return node
@@ -203,6 +236,7 @@ class MaskedAssignToLoop(ast.NodeTransformer):
         self._ctr = 0
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
+        """Lower a multi-dimensional masked assignment into a guarded loop."""
         self.generic_visit(node)
         if len(node.targets) != 1:
             return node
@@ -219,8 +253,8 @@ class MaskedAssignToLoop(ast.NodeTransformer):
             or (isinstance(idx, ast.UnaryOp) and isinstance(idx.op, ast.Invert))
         )
         if isinstance(idx, ast.Name):
-            # A numeric-kind index array is not a mask (an integer one is a fancy index).
-            if self.ranks.get(idx.id) != arank or dtype_kind(idx, self.dtypes) in ("int", "float", "complex"):
+            # Only a bool-kind array is a mask (an integer one is a fancy index).
+            if self.ranks.get(idx.id) != arank or dtype_kind(idx, self.dtypes) != "bool":
                 return node
         elif struct_mask:
             if expr_rank(idx, self.ranks) != arank:
@@ -260,10 +294,12 @@ class DecomposeRollSlice(ast.NodeTransformer):
         self._n = 0
 
     def fresh_(self) -> str:
+        """A fresh roll temporary name."""
         self._n += 1
         return f"__roll_{self._n}"
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
+        """Route a subscripted ``np.roll`` operand or target through bare-name temporaries."""
         self.generic_visit(node)
         v = node.value
         # ``expand_roll`` reads a positional shift from args[1]; a keyword ``shift=`` roll is
@@ -315,7 +351,7 @@ def ix_unpack_scatters(fn: ast.AST) -> dict[int, list[ast.expr]]:
     a vector reads is rebound, so the first statement storing one ends the search.
     """
     found: dict[int, list[ast.expr]] = {}
-    for parent in ast.walk(fn):
+    for parent in walk_nodes(fn):
         for block in nested_blocks(parent):
             for index, stmt in enumerate(block):
                 if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1):
@@ -327,14 +363,14 @@ def ix_unpack_scatters(fn: ast.AST) -> dict[int, list[ast.expr]]:
                 grids = [e.id for e in unpack.elts if isinstance(e, ast.Name)]
                 if len(grids) != len(vecs):
                     continue
-                watched = set(grids) | {n.id for v in vecs for n in ast.walk(v) if isinstance(n, ast.Name)}
+                watched = set(grids) | {n.id for v in vecs for n in walk_nodes(v) if isinstance(n, ast.Name)}
                 for later in block[index + 1 :]:
                     if any(
                         isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id in watched
-                        for n in ast.walk(later)
+                        for n in walk_nodes(later)
                     ):
                         break
-                    for node in ast.walk(later):
+                    for node in walk_nodes(later):
                         stores = node.targets if isinstance(node, ast.Assign) else []
                         stores = [node.target] if isinstance(node, ast.AugAssign) else stores
                         for target in stores:
@@ -358,11 +394,14 @@ class FancySliceStoreToLoop(ast.NodeTransformer):
     axis before it.
     """
 
-    __slots__ = ("_ctr", "changed", "dtypes", "ranks")
+    __slots__ = ("_ctr", "broadcast", "changed", "dtypes", "ranks")
 
-    def __init__(self, ranks: dict[str, int], dtypes: dict[str, str]) -> None:
+    def __init__(self, ranks: dict[str, int], dtypes: dict[str, str], broadcast: bool = False) -> None:
         self.ranks = ranks
         self.dtypes = dtypes
+        #: numba only: loop over ``len(idx)`` and read the value as numpy broadcasts it (:meth:`value_at`). numba
+        #: neither types a list's ``.shape`` nor bounds-checks; DaCe mis-lowers the guarded read (lulesh).
+        self.broadcast = broadcast
         self.changed = False
         self._ctr = 0
 
@@ -374,7 +413,7 @@ class FancySliceStoreToLoop(ast.NodeTransformer):
         for k, e in enumerate(lead):
             if isinstance(e, ast.Slice):
                 continue
-            names = [n.id for n in ast.walk(e) if isinstance(n, ast.Name)]
+            names = [n.id for n in walk_nodes(e) if isinstance(n, ast.Name)]
             arrs = [n for n in names if self.ranks.get(n) == 1 and dtype_kind(ast.Name(id=n), self.dtypes) != "bool"]
             if not arrs:
                 continue
@@ -386,6 +425,7 @@ class FancySliceStoreToLoop(ast.NodeTransformer):
     def lower_(
         self, node: ast.Assign | ast.AugAssign, target: ast.expr, value: ast.expr, op: str
     ) -> ast.stmt | list[ast.stmt]:
+        """Lower a store through one index array and slices into a loop over the index."""
         if not (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)):
             return node
         lead = list(target.slice.elts) if isinstance(target.slice, ast.Tuple) else [target.slice]
@@ -395,24 +435,52 @@ class FancySliceStoreToLoop(ast.NodeTransformer):
         p = f"__fs{self._ctr}"
         self._ctr += 1
         it = f"{p}_i"
-        idx_name = next(n.id for n in ast.walk(lead[k]) if isinstance(n, ast.Name) and self.ranks.get(n.id) == 1)
+        idx_name = next(n.id for n in walk_nodes(lead[k]) if isinstance(n, ast.Name) and self.ranks.get(n.id) == 1)
         at_iter = SubstituteLoads({idx_name: expr_of(f"{idx_name}[{it}]")}).visit(copy.deepcopy(lead[k]))
         new_lead = [ast.unparse(e) if j != k else ast.unparse(at_iter) for j, e in enumerate(lead)]
         lines = [
             f"{p}_v = {ast.unparse(value)}",
-            f"for {it} in range({idx_name}.shape[0]):",
-            f"    {target.value.id}[{', '.join(new_lead)}] {op} {p}_v[{', '.join([':'] * k + [it])}]",
+            # ``len``: the index may be a list (lulesh's ``corners = [n0, n1, n2, n3]``), which has no ``.shape``.
+            f"for {it} in range(len({idx_name})):" if self.broadcast else f"for {it} in range({idx_name}.shape[0]):",
+            f"    {target.value.id}[{', '.join(new_lead)}] {op} {self.read_at(p, value, target, lead, k, it)}",
         ]
         self.changed = True
         return [ast.copy_location(st, node) for st in ast.parse("\n".join(lines)).body]
 
+    def read_at(self, p: str, value: ast.expr, target: ast.Subscript, lead: Sequence[ast.expr], k: int, it: str) -> str:
+        """The value stored at iteration ``it``: :meth:`value_at` on numba, else read at the carrier's position."""
+        if self.broadcast:
+            return self.value_at(p, value, target, lead, k, it)
+        return f"{p}_v[{', '.join([':'] * k + [it])}]"
+
+    def value_at(
+        self, p: str, value: ast.expr, target: ast.Subscript, lead: Sequence[ast.expr], k: int, it: str
+    ) -> str:
+        """The value stored at iteration ``it``, broadcast as numpy does: the value's axis aligned with the index
+        (the selection's axes right-aligned to the value's) read at ``it``, or at 0 where it has size 1
+        (lulesh's ``areaX[:, None]``); unindexed when the value does not reach that axis."""
+        # Scalars before the carrier drop out of the selection; slices and the carrier each keep an axis.
+        carrier_axis = sum(1 for e in lead[:k] if isinstance(e, ast.Slice))
+        target_rank = self.ranks.get(target.value.id) if isinstance(target.value, ast.Name) else None
+        value_rank = expr_rank(value, self.ranks)
+        offset = 0
+        if target_rank is not None and value_rank is not None:
+            kept = sum(1 for j, e in enumerate(lead) if j == k or isinstance(e, ast.Slice))
+            offset = kept + target_rank - len(lead) - value_rank
+        axis = carrier_axis - offset
+        if axis < 0:
+            return f"{p}_v"
+        return f"{p}_v[{', '.join([':'] * axis + [f'{it} if {p}_v.shape[{axis}] != 1 else 0'])}]"
+
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
+        """Lower a fancy slice assignment into a loop."""
         self.generic_visit(node)
         if len(node.targets) != 1:
             return node
         return self.lower_(node, node.targets[0], node.value, "=")
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST | list[ast.stmt]:
+        """Lower a fancy slice augmented assignment into a loop."""
         self.generic_visit(node)
         op = AUG_OP_SRC.get(type(node.op))
         return node if op is None else self.lower_(node, node.target, node.value, op)
@@ -439,6 +507,7 @@ class IxWriteToLoop(ast.NodeTransformer):
         self.unpacked: dict[int, list[ast.expr]] | None = None
 
     def lower_(self, node: ast.Assign | ast.AugAssign, target: ast.expr, op: str) -> ast.stmt | list[ast.stmt]:
+        """Lower a store through ``np.ix_`` into one loop per index vector."""
         if not (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name)):
             return node
         # Built lazily, after every earlier pass has rewritten the whole body.
@@ -476,12 +545,14 @@ class IxWriteToLoop(ast.NodeTransformer):
         return [ast.copy_location(s, node) for s in ast.parse("\n".join(lines)).body]
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
+        """Lower an ``np.ix_`` assignment into loops."""
         self.generic_visit(node)
         if len(node.targets) != 1:
             return node
         return self.lower_(node, node.targets[0], "=")
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST | list[ast.stmt]:
+        """Lower an ``np.ix_`` augmented assignment into loops."""
         self.generic_visit(node)
         op = AUG_OP_SRC.get(type(node.op))
         return node if op is None else self.lower_(node, node.target, op)

@@ -44,6 +44,7 @@ __all__ = [
     "ell_entries",
     "entry_loops",
     "entry_matmat",
+    "entry_matvec",
     "entry_matvec_t",
     "expand_matmul_bcoo_dense_vec",
     "expand_matmul_bcsr_dense_vec",
@@ -64,16 +65,17 @@ __all__ = [
     "sub_",
     "subscript_",
     "zero_fill",
-    "zero_init_loop",
 ]
 
 
 def range_call(start: ast.expr | None, stop: ast.expr) -> ast.Call:
+    """The call ``range(start, stop)``."""
     args = [start, stop] if start is not None else [stop]
     return ast.Call(func=name_("range"), args=args, keywords=[])
 
 
 def subscript_(base: str, *axes: ast.expr, ctx: ast.expr_context | None = None) -> ast.Subscript:
+    """The subscript ``base[axes]``."""
     if not axes:
         raise ValueError(f"_subscript: empty axes for {base}")
     sl = axes[0] if len(axes) == 1 else ast.Tuple(elts=list(axes), ctx=ast.Load())
@@ -81,24 +83,27 @@ def subscript_(base: str, *axes: ast.expr, ctx: ast.expr_context | None = None) 
 
 
 def add(a: ast.expr, b: ast.expr) -> ast.BinOp:
+    """``a + b``."""
     return ast.BinOp(left=a, op=ast.Add(), right=b)
 
 
 def sub_(a: ast.expr, b: ast.expr) -> ast.BinOp:
+    """``a - b``."""
     return ast.BinOp(left=a, op=ast.Sub(), right=b)
 
 
 def mul(a: ast.expr, b: ast.expr) -> ast.BinOp:
+    """``a * b``."""
     return ast.BinOp(left=a, op=ast.Mult(), right=b)
 
 
-def zero_init_loop(target_id: str, iter_var: str, n_sym: str) -> ast.For:
-    return ast.For(
-        target=store_(iter_var),
-        iter=range_call(None, name_(n_sym)),
-        body=[ast.Assign(targets=[subscript_(target_id, name_(iter_var), ctx=ast.Store())], value=const_(0.0))],
-        orelse=[],
-    )
+def zero_fill(target_id: str, rows: str, cols: str | None = None, *, row: str = "__zi", col: str = "__zc") -> ast.For:
+    """``target[...] = 0`` over a 1-D (``cols`` None) or 2-D extent, walking ``row`` and ``col``."""
+    if cols is None:
+        cell = ast.Assign(targets=[subscript_(target_id, name_(row), ctx=ast.Store())], value=const_(0.0))
+        return range_for(row, [expr_of(rows)], [cell])
+    cell = ast.Assign(targets=[subscript_(target_id, name_(row), name_(col), ctx=ast.Store())], value=const_(0.0))
+    return range_for(row, [expr_of(rows)], [range_for(col, [expr_of(cols)], [cell])])
 
 
 def expand_matmul_csr_csr_dense(
@@ -135,18 +140,7 @@ def expand_matmul_csr_csr_dense(
     b_indices = rhs_buffers["indices"]
     b_data = rhs_buffers["data"]
 
-    # Zero-init the dense temp: for i: for k: M[i, k] = 0.0
-    zero_inner = ast.For(
-        target=store_("__zk"),
-        iter=range_call(None, name_(n_cols_sym)),
-        body=[
-            ast.Assign(
-                targets=[subscript_(target_id, name_("__zi"), name_("__zk"), ctx=ast.Store())], value=const_(0.0)
-            )
-        ],
-        orelse=[],
-    )
-    zero_loop = ast.For(target=store_("__zi"), iter=range_call(None, name_(n_rows_sym)), body=[zero_inner], orelse=[])
+    zero_loop = zero_fill(target_id, n_rows_sym, n_cols_sym, col="__zk")
 
     # M[i, k] += v * B_data[kk]
     accum = ast.AugAssign(
@@ -202,18 +196,7 @@ def expand_matmul_csr_dense_mat(
     a_indptr = lhs_buffers["indptr"]
     a_indices = lhs_buffers["indices"]
     a_data = lhs_buffers["data"]
-    # zero-init
-    zero_inner = ast.For(
-        target=store_("__zc"),
-        iter=range_call(None, name_(n_cols_sym)),
-        body=[
-            ast.Assign(
-                targets=[subscript_(target_id, name_("__zi"), name_("__zc"), ctx=ast.Store())], value=const_(0.0)
-            )
-        ],
-        orelse=[],
-    )
-    zero_loop = ast.For(target=store_("__zi"), iter=range_call(None, name_(n_rows_sym)), body=[zero_inner], orelse=[])
+    zero_loop = zero_fill(target_id, n_rows_sym, n_cols_sym)
     accum = ast.AugAssign(
         target=subscript_(target_id, name_("__i"), name_("__c"), ctx=ast.Store()),
         op=ast.Add(),
@@ -312,13 +295,7 @@ def expand_matmul_jds_dense_vec(
     # fresh local via the lowering's zeros_locals machinery (lowering/shape_reads.py).
     y_perm = "__jds_y_perm"
 
-    # y_perm[i] = 0 for all i.
-    init_loop = ast.For(
-        target=store_("__i"),
-        iter=range_call(None, name_(n_rows_sym)),
-        body=[ast.Assign(targets=[subscript_(y_perm, name_("__i"), ctx=ast.Store())], value=const_(0.0))],
-        orelse=[],
-    )
+    init_loop = zero_fill(y_perm, n_rows_sym, row="__i")
 
     # jd_len = A_jd_ptr[jd + 1] - A_jd_ptr[jd]
     jd_next = subscript_(jd_ptr, ast.BinOp(left=name_("__jd"), op=ast.Add(), right=const_(1)))
@@ -469,7 +446,7 @@ def expand_matmul_csc_dense_vec(
     indptr = lhs_buffers["indptr"]
     indices = lhs_buffers["indices"]
     data = lhs_buffers["data"]
-    init_loop = zero_init_loop(target.id, "__i", n_rows_sym)
+    init_loop = zero_fill(target.id, n_rows_sym, row="__i")
     scatter_target = subscript_(target.id, subscript_(indices, name_("__k")), ctx=ast.Store())
     inner_body: list[ast.stmt] = [
         ast.AugAssign(
@@ -511,7 +488,7 @@ def expand_matmul_coo_dense_vec(
     row = lhs_buffers["row"]
     col = lhs_buffers["col"]
     data = lhs_buffers["data"]
-    init_loop = zero_init_loop(target.id, "__i", n_rows_sym)
+    init_loop = zero_fill(target.id, n_rows_sym, row="__i")
     scatter_target = subscript_(target.id, subscript_(row, name_("__k")), ctx=ast.Store())
     nnz_body: list[ast.stmt] = [
         ast.AugAssign(
@@ -597,7 +574,7 @@ def dia_spmv(
     data = lhs_buffers["data"]
     offsets = lhs_buffers["offsets"]
     out_index, x_index = ("__j", "__i") if transposed else ("__i", "__j")
-    init_loop = zero_init_loop(target.id, out_index, n_cols_sym if transposed else n_rows_sym)
+    init_loop = zero_fill(target.id, n_cols_sym if transposed else n_rows_sym, row=out_index)
     accum = ast.AugAssign(
         target=subscript_(target.id, name_(out_index), ctx=ast.Store()),
         op=ast.Add(),
@@ -705,7 +682,7 @@ def bcsr_spmv(
     indptr = lhs_buffers["indptr"]
     indices = lhs_buffers["indices"]
     data = lhs_buffers["data"]
-    init_loop = zero_init_loop(target.id, "__i", n_out_sym)
+    init_loop = zero_fill(target.id, n_out_sym, row="__i")
     block_row = add(mul(name_("__bi"), name_(block_r_sym)), name_("__r"))
     block_col = add(mul(name_("__bj"), name_(block_c_sym)), name_("__c"))
     out_index, x_index = (block_col, block_row) if transposed else (block_row, block_col)
@@ -765,7 +742,7 @@ def expand_matmul_bcoo_dense_vec(
     row = lhs_buffers["row"]
     col = lhs_buffers["col"]
     data = lhs_buffers["data"]
-    init_loop = zero_init_loop(target.id, "__i", n_rows_sym)
+    init_loop = zero_fill(target.id, n_rows_sym, row="__i")
     out_row = add(mul(name_("__bi"), name_(block_r_sym)), name_("__r"))
     x_col = add(mul(name_("__bj"), name_(block_c_sym)), name_("__c"))
     accum = ast.AugAssign(
@@ -1053,6 +1030,7 @@ class EntryExtents:
 
 
 def assign(name: str, value: ast.expr) -> ast.Assign:
+    """``name = value``."""
     return ast.Assign(targets=[store_(name)], value=value)
 
 
@@ -1062,6 +1040,7 @@ def bind_entry(row: ast.expr, col: ast.expr, value: ast.expr) -> list[ast.stmt]:
 
 
 def csr_entries(bufs: dict[str, str], ext: EntryExtents, inner: list[ast.stmt]) -> list[ast.stmt]:
+    """The loop over a CSR matrix's stored entries around ``inner``."""
     stored = range_for(
         "__ek",
         [subscript_(bufs["indptr"], name_("__ei")), subscript_(bufs["indptr"], add(name_("__ei"), const_(1)))],
@@ -1072,6 +1051,7 @@ def csr_entries(bufs: dict[str, str], ext: EntryExtents, inner: list[ast.stmt]) 
 
 
 def csc_entries(bufs: dict[str, str], ext: EntryExtents, inner: list[ast.stmt]) -> list[ast.stmt]:
+    """The loop over a CSC matrix's stored entries around ``inner``."""
     stored = range_for(
         "__ek",
         [subscript_(bufs["indptr"], name_("__ej")), subscript_(bufs["indptr"], add(name_("__ej"), const_(1)))],
@@ -1082,12 +1062,14 @@ def csc_entries(bufs: dict[str, str], ext: EntryExtents, inner: list[ast.stmt]) 
 
 
 def coo_entries(bufs: dict[str, str], ext: EntryExtents, inner: list[ast.stmt]) -> list[ast.stmt]:
+    """The loop over a COO matrix's stored entries around ``inner``."""
     k = name_("__ek")
     body = bind_entry(subscript_(bufs["row"], k), subscript_(bufs["col"], k), subscript_(bufs["data"], k)) + inner
     return [range_for("__ek", [expr_of(ext.count)], body)]
 
 
 def bcsr_entries(bufs: dict[str, str], ext: EntryExtents, inner: list[ast.stmt]) -> list[ast.stmt]:
+    """The loop over a BCSR matrix's stored entries around ``inner``."""
     r, c = expr_of(ext.block_rows), expr_of(ext.block_cols)
     entry = bind_entry(
         add(mul(name_("__eb"), r), name_("__ea")),
@@ -1104,6 +1086,7 @@ def bcsr_entries(bufs: dict[str, str], ext: EntryExtents, inner: list[ast.stmt])
 
 
 def dia_entries(bufs: dict[str, str], ext: EntryExtents, inner: list[ast.stmt]) -> list[ast.stmt]:
+    """The loop over a DIA matrix's on-matrix entries around ``inner``."""
     column = add(name_("__ei"), name_("__eo"))
     on_matrix = ast.Compare(
         left=const_(0), ops=[ast.LtE(), ast.Lt()], comparators=[name_(ENTRY_COL), expr_of(ext.cols)]
@@ -1124,6 +1107,7 @@ def dia_entries(bufs: dict[str, str], ext: EntryExtents, inner: list[ast.stmt]) 
 
 
 def ell_entries(bufs: dict[str, str], ext: EntryExtents, inner: list[ast.stmt]) -> list[ast.stmt]:
+    """The loop over an ELL matrix's used entries around ``inner``."""
     used = ast.Compare(left=name_(ENTRY_COL), ops=[ast.GtE()], comparators=[const_(0)])
     guarded = ast.If(
         test=used,
@@ -1161,16 +1145,14 @@ def entry_loops(fmt: str, bufs: dict[str, str], ext: EntryExtents, inner: list[a
     return ENTRY_WALKERS[fmt](bufs, ext, inner)
 
 
-def zero_fill(target_id: str, rows: str, cols: str | None = None) -> ast.For:
-    """``target[...] = 0`` over a 1-D (``cols`` None) or 2-D extent."""
-    if cols is None:
-        return range_for(
-            "__zi",
-            [expr_of(rows)],
-            [ast.Assign(targets=[subscript_(target_id, name_("__zi"), ctx=ast.Store())], value=const_(0.0))],
-        )
-    cell = ast.Assign(targets=[subscript_(target_id, name_("__zi"), name_("__zc"), ctx=ast.Store())], value=const_(0.0))
-    return range_for("__zi", [expr_of(rows)], [range_for("__zc", [expr_of(cols)], [cell])])
+def entry_matvec(target_id: str, fmt: str, bufs: dict[str, str], ext: EntryExtents, rhs_name: str) -> list[ast.stmt]:
+    """``y = A @ x`` for any format: each stored ``(r, c, v)`` adds ``v * x[c]`` into ``y[r]``."""
+    accum = ast.AugAssign(
+        target=subscript_(target_id, name_(ENTRY_ROW), ctx=ast.Store()),
+        op=ast.Add(),
+        value=mul(name_(ENTRY_VALUE), subscript_(rhs_name, name_(ENTRY_COL))),
+    )
+    return [zero_fill(target_id, ext.rows), *entry_loops(fmt, bufs, ext, [accum])]
 
 
 def entry_matvec_t(target_id: str, fmt: str, bufs: dict[str, str], ext: EntryExtents, rhs_name: str) -> list[ast.stmt]:

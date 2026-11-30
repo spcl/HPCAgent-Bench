@@ -9,16 +9,17 @@ import pathlib
 import shutil
 import subprocess
 import textwrap
+from collections.abc import Callable
 
 import numpy as np
 import pytest
 
-from hpcagent_bench import ppcg_transform
-from hpcagent_bench.columns import FRAMEWORKS
 from hpcagent_bench.categories import Language
+from hpcagent_bench.columns import FRAMEWORKS
 from hpcagent_bench.frameworks import native_runtime, pluto_framework
 from hpcagent_bench.frameworks.errors import NotSupportedByFramework
-from hpcagent_bench.ppcg_transform import device_resident_host
+from hpcagent_bench.polyhedral import ppcg as ppcg_transform
+from hpcagent_bench.polyhedral.ppcg import device_resident_host
 
 # fixture
 
@@ -84,6 +85,15 @@ PPCG_CHECKED_HOST = textwrap.dedent("""\
         cudaCheckReturn(hipFree(dev_C));
     }
     """)
+
+
+def test_a_device_resident_entry_waits_for_its_kernels_before_it_returns() -> None:
+    """The dropped device-to-host copy was the entry's only wait: without the synchronize, fdtd_2d returned while its
+    kernels ran, the caller read stale outputs and freed buffers under them (hipErrorIllegalAddress)."""
+    rewritten = device_resident_host(PPCG_CHECKED_HOST, "kernel")
+    body = rewritten.rstrip()
+    assert body.endswith(ppcg_transform.DEVICE_SYNC + "}"), rewritten
+    assert rewritten.count("hipDeviceSynchronize") == 1, rewritten
 
 
 def test_device_resident_host_strips_mirror_calls_inside_ppcgs_check_macro() -> None:
@@ -167,40 +177,47 @@ def test_device_resident_host_leaves_a_braceless_if_a_statement_to_guard() -> No
         assert lines[i + 1].strip() == ";", rewritten
 
 
-def test_device_resident_host_declines_a_source_with_no_mirror_to_strip() -> None:
-    """A ppcg host that does not match the mirror shape (e.g. already hand-edited, or a future
-    ppcg version with a different codegen) must fail LOUD, not silently emit ppcg's own text back
-    out as if it had been made device-resident."""
-    with pytest.raises(ValueError, match="dev_"):
-        device_resident_host("void kernel(float *A) { A[0] = 1.0f; }\n", "kernel")
+@pytest.mark.parametrize(
+    ("make_source", "match"),
+    [
+        # A ppcg host that does not match the mirror shape (e.g. already hand-edited, or a future ppcg version with
+        # a different codegen) must fail LOUD, not silently emit ppcg's own text back out as if it had been made
+        # device-resident.
+        (lambda: "void kernel(float *A) { A[0] = 1.0f; }\n", "dev_"),
+        # A mirror that belongs to no parameter is not the shape this rewrite exists for.
+        (lambda: "void kernel(int n) {\n  double *t = 0;\n  double *dev_t;\n  hipFree(dev_t);\n}\n", "dev_"),
+        # Re-running the rewrite on already-rewritten code must decline (there is nothing left to strip) rather
+        # than aliasing an alias.
+        (lambda: device_resident_host(PPCG_HIPIFIED_HOST, "kernel"), None),
+    ],
+    ids=["no_mirror_to_strip", "only_a_local_is_mirrored", "idempotent_on_its_own_output"],
+)
+def test_device_resident_host_declines_a_source_with_no_mirror_to_strip(
+    make_source: Callable[[], str], match: str | None
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        device_resident_host(make_source(), "kernel")
 
 
-def test_device_resident_host_declines_when_only_a_local_is_mirrored() -> None:
-    """A mirror that belongs to no parameter is not the shape this rewrite exists for."""
-    host = "void kernel(int n) {\n  double *t = 0;\n  double *dev_t;\n  hipFree(dev_t);\n}\n"
-    with pytest.raises(ValueError, match="dev_"):
-        device_resident_host(host, "kernel")
+MM_HOST = 'f(1);\nextern "C" void mm_fp64(int64_t N, double (*restrict A)[N], double (*restrict C)[N]) {\n}\n'
 
 
-def test_device_resident_host_is_idempotent_on_its_own_output() -> None:
-    """Re-running the rewrite on already-rewritten code must decline (there is nothing left to
-    strip) rather than aliasing an alias."""
-    once = device_resident_host(PPCG_HIPIFIED_HOST, "kernel")
-    with pytest.raises(ValueError):
-        device_resident_host(once, "kernel")
-
-
-def test_entry_params_reads_vla_and_restrict_parameters() -> None:
-    assert ppcg_transform.entry_params(PPCG_VLA_TRANSIENT_HOST, "s_fp64") == ["N", "a", "aa"]
-    assert ppcg_transform.entry_params(PPCG_VLA_TRANSIENT_HOST, "other") == []
-
-
-def test_entry_params_reads_pointer_to_row_parameters_past_their_own_parenthesis() -> None:
-    """The emitted scop passes a rank-2 array as a pointer to a VLA row; its ``(*restrict A)`` closes a
-    parenthesis inside the list, which must not end it -- else no mirror is found and the ppcg_hip
-    column refuses every rank-2 kernel."""
-    host = 'f(1);\nextern "C" void mm_fp64(int64_t N, double (*restrict A)[N], double (*restrict C)[N]) {\n}\n'
-    assert ppcg_transform.entry_params(host, "mm_fp64") == ["N", "A", "C"]
+@pytest.mark.parametrize(
+    ("host", "name", "expected"),
+    [
+        (PPCG_VLA_TRANSIENT_HOST, "s_fp64", ["N", "a", "aa"]),
+        (PPCG_VLA_TRANSIENT_HOST, "other", []),
+        # The emitted scop passes a rank-2 array as a pointer to a VLA row; its ``(*restrict A)`` closes a
+        # parenthesis inside the list, which must not end it -- else no mirror is found and the ppcg_hip column
+        # refuses every rank-2 kernel.
+        (MM_HOST, "mm_fp64", ["N", "A", "C"]),
+    ],
+    ids=["vla_and_restrict", "unknown_entry", "pointer_to_row_past_its_own_parenthesis"],
+)
+def test_entry_params_reads_pointer_to_row_parameters_past_their_own_parenthesis(
+    host: str, name: str, expected: list[str]
+) -> None:
+    assert ppcg_transform.entry_params(host, name) == expected
 
 
 def test_a_passthrough_is_published_and_declined_not_crashed_on(
@@ -244,7 +261,7 @@ def test_a_passthrough_is_published_and_declined_not_crashed_on(
 
 
 class FakeCupyArray:
-    """Stands in for ``cupy.ndarray``: a type of the ``cupy`` package (what ``_is_device_array`` reads) with
+    """Stands in for ``cupy.ndarray``: a type of the ``cupy`` package (what ``is_device_array`` reads) with
     the ``dtype`` and ``.data.ptr`` integer address ``to_ctypes`` reads -- backed by a real numpy buffer
     so the "device" pointer is dereferenceable and the round trip through ctypes is checkable."""
 
@@ -265,10 +282,10 @@ class FakeCupyArray:
 
 def test_is_device_array_accepts_a_cupy_shaped_object_and_rejects_numpy() -> None:
     host = np.zeros(4, dtype=np.float64)
-    assert native_runtime._is_device_array(FakeCupyArray(host)) is True
-    assert native_runtime._is_device_array(host) is False
-    assert native_runtime._is_device_array(1.5) is False
-    assert native_runtime._is_device_array(3) is False
+    assert native_runtime.is_device_array(FakeCupyArray(host)) is True
+    assert native_runtime.is_device_array(host) is False
+    assert native_runtime.is_device_array(1.5) is False
+    assert native_runtime.is_device_array(3) is False
 
 
 def test_to_ctypes_reads_the_device_arrays_own_pointer() -> None:
@@ -293,13 +310,15 @@ def test_call_selects_fp64_off_a_device_array_too() -> None:
     """The fp64-vs-fp32 symbol choice reads ``a.dtype`` off every arg; a plain
     ``isinstance(a, np.ndarray)`` gate would have silently bound the fp32 symbol whenever every
     ARRAY argument was a device (cupy) one -- which for ppcg_hip is every call."""
-    fake = FakeCupyArray(np.zeros(1, dtype=np.float64))
-    is_double = any(
-        (isinstance(a, np.ndarray) or native_runtime._is_device_array(a))
-        and a.dtype in (np.dtype(np.float64), np.dtype(np.complex128))
-        for a in (fake, 1, 2.0)
-    )
-    assert is_double
+    assert native_runtime.binds_double((FakeCupyArray(np.zeros(1, dtype=np.float64)), 1, 2.0))
+    assert not native_runtime.binds_double((FakeCupyArray(np.zeros(1, dtype=np.float32)), 1, 2.0))
+
+
+def test_an_integer_only_call_binds_fp64() -> None:
+    """CoMet and spgemm pass integer arrays only; the fp32 symbol turned their float temporaries and gemm single."""
+    assert native_runtime.binds_double((np.zeros(4, dtype=np.int64), np.zeros(4, dtype=np.int32), 3))
+    assert native_runtime.binds_double((np.zeros(4, dtype=np.complex128),))
+    assert not native_runtime.binds_double((np.zeros(4, dtype=np.int64), np.zeros(4, dtype=np.complex64)))
 
 
 # PlutoFramework wiring (fake)
@@ -367,17 +386,19 @@ def test_ppcg_hip_copy_func_stages_to_device(monkeypatch: pytest.MonkeyPatch) ->
     assert "stream-sync" in log
 
 
-def test_every_other_pluto_flavor_keeps_the_host_copy() -> None:
+@pytest.mark.parametrize("fname", ["pluto", "ppcg", "ppcg_cuda"])
+def test_every_other_pluto_flavor_keeps_the_host_copy(fname: str) -> None:
     """``ppcg_cuda``/bare ``ppcg`` cannot be exercised on this AMD-only host (ppcg has no AMD
     target of its own for them) and ``pluto`` is a CPU column entirely -- none of the three is
     changed by this fix."""
-    for fname in ("pluto", "ppcg", "ppcg_cuda"):
-        fw = make_pluto(fname)
-        copy = fw.copy_func()
-        arr = np.array([1.0, 2.0])
-        out = copy(arr)
-        assert isinstance(out, np.ndarray)
-        assert out is not arr  # still a COPY, just a host one
+    fw = make_pluto(fname)
+    copy = fw.copy_func()
+    arr = np.array([1.0, 2.0])
+    out = copy(arr)
+    assert isinstance(out, np.ndarray)
+    assert out is not arr  # still a COPY, just a host one
+    if fname == "pluto":
+        assert fw.create_timer(program=None).state is None  # a CPU column keeps the host clock
 
 
 def test_ppcg_hip_timer_uses_device_events(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -396,13 +417,6 @@ def test_ppcg_hip_timer_uses_device_events(monkeypatch: pytest.MonkeyPatch) -> N
     assert result.python >= 0.0
     assert any(e.startswith("record:") for e in log)
     assert any(e.startswith("sync:") for e in log)
-
-
-def test_a_cpu_pluto_column_keeps_the_host_clock() -> None:
-    fw = make_pluto("pluto")
-
-    timer = fw.create_timer(program=None)
-    assert timer.state is None
 
 
 # end-to-end (real hipcc + cupy)
@@ -449,6 +463,7 @@ def test_a_device_pointer_call_runs_a_real_hip_so(tmp_path: pathlib.Path) -> Non
         check=True,
         capture_output=True,
         text=True,
+        timeout=600,
     )
     lib = ctypes.CDLL(str(so))
     n = 4096

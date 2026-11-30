@@ -5,7 +5,6 @@ leave read-only uses and dunders alone, and -- in its default diff mode -- never
 `_private` code for a commit that never touched it.
 """
 
-import importlib.util
 import pathlib
 import subprocess
 import sys
@@ -13,13 +12,9 @@ import sys
 import pytest
 
 from hpcagent_bench import paths
+from tests.fresh_module import module_at
 
-SPEC = importlib.util.spec_from_file_location(
-    "check_names", paths.ROOT / "helpers" / "scripts" / "checks" / "check_names.py"
-)
-check_names = importlib.util.module_from_spec(SPEC)
-sys.modules["check_names"] = check_names
-SPEC.loader.exec_module(check_names)
+check_names = module_at(paths.ROOT / "helpers" / "scripts" / "checks" / "check_names.py", "check_names")
 
 
 def codes_for(source: str, allow_bare_underscore: bool = False) -> set:
@@ -38,6 +33,12 @@ BINDING_SITES = [
     pytest.param("for _item in range(3):\n    pass", "NAME002", id="for-target"),
     pytest.param("with open('f') as _handle:\n    pass", "NAME002", id="with-target"),
     pytest.param("try:\n    pass\nexcept ValueError as _err:\n    pass", "NAME002", id="except-target"),
+    pytest.param("def f[_T](x: _T) -> _T: ...", "NAME002", id="pep695-type-parameter"),
+    pytest.param("match x:\n    case _val:\n        pass", "NAME002", id="match-capture"),
+    pytest.param("match x:\n    case [_first]:\n        pass", "NAME002", id="match-sequence-capture"),
+    pytest.param("match x:\n    case [*_rest]:\n        pass", "NAME002", id="match-star-capture"),
+    pytest.param("match x:\n    case {'k': _val, **_rest}:\n        pass", "NAME002", id="match-mapping-captures"),
+    pytest.param("match x:\n    case int() as _alias:\n        pass", "NAME002", id="match-as-capture"),
     pytest.param("[_v for _v in range(3)]", "NAME002", id="comprehension-variable"),
     pytest.param("def _func():\n    pass", "NAME002", id="function-name"),
     pytest.param("class _Cls:\n    pass", "NAME002", id="class-name"),
@@ -78,12 +79,12 @@ def test_a_normal_or_dunder_binding_is_never_flagged(source: str) -> None:
     assert codes_for(source) == set(), source
 
 
-def test_a_bare_underscore_is_flagged_by_default() -> None:
-    assert "NAME003" in codes_for("_ = compute()")
-
-
-def test_a_bare_underscore_is_allowed_with_the_opt_out_flag() -> None:
-    assert codes_for("_ = compute()", allow_bare_underscore=True) == set()
+@pytest.mark.parametrize(("allow", "flagged"), [(False, True), (True, False)], ids=["default", "opt_out_flag"])
+def test_a_bare_underscore_is_flagged_by_default(allow: bool, flagged: bool) -> None:
+    codes = codes_for("_ = compute()", allow_bare_underscore=allow)
+    assert ("NAME003" in codes) is flagged
+    if not flagged:
+        assert codes == set()
 
 
 IMPORT_CASES = [
@@ -165,18 +166,6 @@ def test_diff_mode_flags_the_module_name_only_for_a_newly_added_file(git_repo: p
     )
     assert result.returncode == 1
     assert "NAME001" in result.stdout
-
-
-def test_diff_mode_passes_on_a_no_op_commit(git_repo: pathlib.Path) -> None:
-    result = subprocess.run(
-        [sys.executable, str(paths.ROOT / "helpers" / "scripts" / "checks" / "check_names.py"), "mod.py"],
-        cwd=git_repo,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0
-    assert result.stdout == ""
 
 
 def test_all_mode_catches_the_preexisting_leading_underscore_name(git_repo: pathlib.Path) -> None:

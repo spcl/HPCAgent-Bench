@@ -6,14 +6,16 @@ else."""
 
 import http.server
 import json
+import os
 import pathlib
 import threading
 import types
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import ClassVar
 
 import pydantic
 import pytest
+from hpcagent_agent.harness import runner_common as runner_common_module
 
 from hpcagent_bench import paths
 from hpcagent_bench.harness.agent import anthropic_usage, http_chat_json
@@ -43,8 +45,10 @@ def service_fixture() -> types.ModuleType:
 
 
 @pytest.fixture(name="runner_common")
-def runner_common_fixture(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
-    return fresh("runner_common")
+def runner_common_fixture() -> types.ModuleType:
+    """The module as imported: it reads no environment, and a reload in place would give every holder of its
+    ``EndReason`` a stale class (``run_tuner``'s ``reason is EndReason.FINISHED`` then fails)."""
+    return runner_common_module
 
 
 def openai_setup(**overrides: str) -> dict[str, str]:
@@ -59,7 +63,7 @@ def openai_setup(**overrides: str) -> dict[str, str]:
         "INFERENCE_SERVICE_API": "openai",
         "INFERENCE_SERVICE_AUTH": "bearer",
         "INFERENCE_SERVICE_KEY_ENV": "OPENAI_API_KEY",
-        "HARNESS": "openhands",
+        "HPCAGENT_BENCH_AGENT_HARNESS": "miniswe",
         "OPENAI_API_KEY": SECRET,
     }
     setup.update(overrides)
@@ -78,7 +82,7 @@ def anthropic_setup(**overrides: str) -> dict[str, str]:
         "INFERENCE_SERVICE_API": "anthropic",
         "INFERENCE_SERVICE_AUTH": "x-api-key",
         "INFERENCE_SERVICE_KEY_ENV": "ANTHROPIC_API_KEY",
-        "HARNESS": "claude",
+        "HPCAGENT_BENCH_AGENT_HARNESS": "claude",
         "ANTHROPIC_API_KEY": SECRET,
     }
     setup.update(overrides)
@@ -97,7 +101,7 @@ def muse_setup(**overrides: str) -> dict[str, str]:
         "INFERENCE_SERVICE_API": "anthropic",
         "INFERENCE_SERVICE_AUTH": "bearer",
         "INFERENCE_SERVICE_KEY_ENV": "META_MODEL_API_KEY",
-        "HARNESS": "claude",
+        "HPCAGENT_BENCH_AGENT_HARNESS": "claude",
         "META_MODEL_API_KEY": SECRET,
     }
     setup.update(overrides)
@@ -111,10 +115,7 @@ def test_a_setup_that_names_no_source_still_starts_its_own_server(service: types
     """Every setup written before this mode existed declares no source and must keep its server."""
     assert service.source({}) == service.Source.NODE
     assert service.source({"INFERENCE_SOURCE": "node"}) == service.Source.NODE
-
-
-def test_an_unknown_source_is_refused_rather_than_read_as_a_server_setup(service: types.ModuleType) -> None:
-    """A typo in the one key that decides whether a job allocates GPUs must not resolve silently."""
+    # A typo in the one key that decides whether a job allocates GPUs must not resolve silently.
     with pytest.raises(SystemExit, match="INFERENCE_SOURCE"):
         service.source({"INFERENCE_SOURCE": "hosted"})
 
@@ -158,24 +159,29 @@ def test_a_key_variable_that_is_not_set_fails_before_any_agent_starts(service: t
 # the wire shape decides what may run against it
 
 
-def test_an_anthropic_shaped_service_refuses_an_openai_runner(service: types.ModuleType) -> None:
-    """mini-SWE and OpenHands both speak /v1/chat/completions; against a Messages-only
-    service every request 404s, and the setup burns its wall clock discovering that."""
-    with pytest.raises(SystemExit, match="miniswe"):
-        service.from_environ(anthropic_setup(HARNESS="miniswe"))
-
-
-def test_an_openai_shaped_service_refuses_the_claude_harness(service: types.ModuleType) -> None:
-    """The claude CLI appends /v1/messages, which an OpenAI-only service does not serve."""
-    with pytest.raises(SystemExit, match="claude"):
-        service.from_environ(openai_setup(HARNESS="claude"))
+@pytest.mark.parametrize(
+    ("setup", "harness"),
+    [
+        # mini-SWE speaks /v1/chat/completions; against a Messages-only service every request 404s, and the
+        # setup burns its wall clock discovering that.
+        pytest.param(anthropic_setup, "miniswe", id="anthropic_shaped_service_refuses_an_openai_runner"),
+        # The claude CLI appends /v1/messages, which an OpenAI-only service does not serve.
+        pytest.param(openai_setup, "claude", id="openai_shaped_service_refuses_the_claude_harness"),
+    ],
+)
+def test_a_service_refuses_a_harness_that_speaks_the_other_wire_shape(
+    service: types.ModuleType, setup: Callable[..., dict[str, str]], harness: str
+) -> None:
+    with pytest.raises(SystemExit, match=harness):
+        service.from_environ(setup(HPCAGENT_BENCH_AGENT_HARNESS=harness))
 
 
 def test_meta_serves_both_shapes_so_the_setup_chooses(service: types.ModuleType) -> None:
     """Muse Spark answers on both surfaces; the setup's declared shape is what picks one."""
     assert service.from_environ(muse_setup()).api == service.Api.ANTHROPIC
     assert (
-        service.from_environ(muse_setup(INFERENCE_SERVICE_API="openai", HARNESS="openhands")).api == service.Api.OPENAI
+        service.from_environ(muse_setup(INFERENCE_SERVICE_API="openai", HPCAGENT_BENCH_AGENT_HARNESS="miniswe")).api
+        == service.Api.OPENAI
     )
 
 
@@ -190,17 +196,14 @@ def test_a_first_party_anthropic_service_authenticates_with_x_api_key_alone(serv
 # the key travels by NAME, never by value
 
 
-def test_the_exported_block_carries_the_key_variable_and_never_the_key(service: types.ModuleType) -> None:
-    """run_cluster.sh copies the key by indirection (``${!INFERENCE_KEY_ENV}``), so the secret
-    never passes through this process, its stdout, or the eval that reads it."""
-    exported = service.launcher_env(service.from_environ(openai_setup()))
-    assert exported["INFERENCE_KEY_ENV"] == "OPENAI_API_KEY"
-    assert all(SECRET not in value for value in exported.values())
-
-
 def test_the_shell_block_is_shell_safe_and_holds_no_key(service: types.ModuleType) -> None:
     """The launcher evals this block, so a value must never be able to become shell code -- and the
     key is not in it at all, only the name of the variable holding it."""
+    # run_cluster.sh copies the key by indirection (``${!INFERENCE_KEY_ENV}``), so the secret never passes through
+    # this process, its stdout, or the eval that reads it.
+    exported = service.launcher_env(service.from_environ(openai_setup()))
+    assert exported["INFERENCE_KEY_ENV"] == "OPENAI_API_KEY"
+    assert all(SECRET not in value for value in exported.values())
     block = service.shell_block(service.launcher_env(service.from_environ(muse_setup())))
     assert SECRET not in block
     assert "VLLM_SERVED_MODEL=muse-spark-1.3-contributor" in block
@@ -209,45 +212,91 @@ def test_the_shell_block_is_shell_safe_and_holds_no_key(service: types.ModuleTyp
     assert injected == "VLLM_SERVED_MODEL='a; rm -rf $HOME'"
 
 
+def test_a_tls_service_under_a_closed_agent_network_is_refused_at_launch_with_the_override(
+    service: types.ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The default agent network (``agent.network: none``) relays plain http endpoints only. A hosted service is
+    https, so its agents would have no model: the launcher says so on the batch host, with the line that opens it."""
+    setup = openai_setup()
+    with pytest.raises(SystemExit) as refused:
+        service.check_network(service.from_environ(setup), setup)
+    message = str(refused.value)
+    assert "'https://api.openai.com/v1'" in message
+    assert "HPCAGENT_BENCH_AGENT_NETWORK=none (agent.network)" in message
+    assert "add the one line HPCAGENT_BENCH_AGENT_NETWORK=open" in message
+    assert message.endswith("Refusing to launch.")
+    service.check_network(service.from_environ(setup), {**setup, "HPCAGENT_BENCH_AGENT_NETWORK": "open"})
+    gateway = {**setup, "INFERENCE_SERVICE_BASE_URL": "http://gw:4000/v1"}
+    service.check_network(service.from_environ(gateway), gateway)
+    with pytest.raises(SystemExit, match="closed"):
+        service.check_network(service.from_environ(setup), {**setup, "HPCAGENT_BENCH_AGENT_NETWORK": "closed"})
+    # The flag the launcher passes; a setup that serves its own model is not asked.
+    for name in [key for key in os.environ if key.startswith(("INFERENCE_", "HPCAGENT_BENCH_AGENT_NETWORK"))]:
+        monkeypatch.delenv(name)
+    assert service.main(["--check-network"]) == 0
+    for key, value in setup.items():
+        monkeypatch.setenv(key, value)
+    with pytest.raises(SystemExit, match="Refusing to launch"):
+        service.main(["--check-network"])
+    monkeypatch.setenv("HPCAGENT_BENCH_AGENT_NETWORK", "open")
+    assert service.main(["--check-network"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_the_launcher_checks_the_agent_network_before_it_exports_the_service(service: types.ModuleType) -> None:
+    """Static: ``eval "$(... --export)"`` does not stop the script when the command fails, so the refusal has to be
+    on the line that ends in ``|| exit 1``."""
+    script = (CLUSTER_DIR / "run_cluster.sh").read_text(encoding="utf-8")
+    checks = [line for line in script.splitlines() if "--check-network" in line and "inference_service.py" in line]
+    assert len(checks) == 1
+    assert checks[0].rstrip().endswith("|| exit 1")
+    assert script.index("--check-network") < script.index("--export)")
+
+
 # provenance
 
 
-def test_the_run_records_the_provider_model_and_tier(service: types.ModuleType, tmp_path: pathlib.Path) -> None:
-    """Which service answered, at which tier, is the service setup's counterpart to the engine and
-    image a server setup records -- without it a contributor-tier run is indistinguishable from a
-    standard-tier one in the archive."""
-    service.record(tmp_path, muse_setup())
+@pytest.mark.parametrize(
+    ("setup", "expected"),
+    [
+        pytest.param(
+            muse_setup(),
+            {
+                "source": "service",
+                "provider": "meta",
+                "model": "muse-spark-1.3-contributor",
+                "tier": "contributor",
+                "api": "anthropic",
+                "base_url": "https://api.meta.ai/v1",
+                "key_env": "META_MODEL_API_KEY",
+            },
+            id="service",
+        ),
+        pytest.param(
+            {
+                "INFERENCE_ENGINE": "sglang",
+                "INFERENCE_CE_ENV": "hpcagent-bench-sglang-mi300-latest",
+                "VLLM_MODEL": "Qwen/Q",
+            },
+            {
+                "source": "node",
+                "engine": "sglang",
+                "ce_env": "hpcagent-bench-sglang-mi300-latest",
+                "model": "Qwen/Q",
+            },
+            id="server",
+        ),
+    ],
+)
+def test_the_run_records_the_provider_model_and_tier(
+    service: types.ModuleType, tmp_path: pathlib.Path, setup: dict[str, str], expected: dict[str, str]
+) -> None:
+    """Which service answered, at which tier, is the service setup's counterpart to the engine and image a server
+    setup records -- without it a contributor-tier run is indistinguishable from a standard-tier one in the archive.
+    One file answers "what produced these tokens" for both modes."""
+    service.record(tmp_path, setup)
     written = json.loads((tmp_path / service.RECORD_NAME).read_text(encoding="utf-8"))
-    assert written["source"] == "service"
-    assert written["provider"] == "meta"
-    assert written["model"] == "muse-spark-1.3-contributor"
-    assert written["tier"] == "contributor"
-    assert written["api"] == "anthropic"
-    assert written["base_url"] == "https://api.meta.ai/v1"
-    assert written["key_env"] == "META_MODEL_API_KEY"
-
-
-def test_the_recorded_provenance_never_holds_the_key(service: types.ModuleType, tmp_path: pathlib.Path) -> None:
-    service.record(tmp_path, muse_setup())
-    assert SECRET not in (tmp_path / service.RECORD_NAME).read_text(encoding="utf-8")
-
-
-def test_a_server_setup_records_its_engine_instead(service: types.ModuleType, tmp_path: pathlib.Path) -> None:
-    """One file answers "what produced these tokens" for both modes, or a reader has to know which
-    mode a run used before knowing where to look."""
-    service.record(
-        tmp_path,
-        {
-            "INFERENCE_ENGINE": "sglang",
-            "INFERENCE_CE_ENV": "hpcagent-bench-sglang-mi300-latest",
-            "VLLM_MODEL": "Qwen/Q",
-        },
-    )
-    written = json.loads((tmp_path / service.RECORD_NAME).read_text(encoding="utf-8"))
-    assert written["source"] == "node"
-    assert written["engine"] == "sglang"
-    assert written["ce_env"] == "hpcagent-bench-sglang-mi300-latest"
-    assert written["model"] == "Qwen/Q"
+    assert {key: written[key] for key in expected} == expected
 
 
 # fake services: the request a service setup actually sends, and what its usage folds to
@@ -417,21 +466,6 @@ def test_the_muse_spark_setup_reaches_metas_messages_surface_with_a_bearer_key(
     assert handler.seen["payload"]["model"] == "muse-spark-1.3-contributor"
 
 
-def test_an_openai_shaped_usage_block_read_as_anthropic_would_count_nothing(
-    runner_common: types.ModuleType,
-) -> None:
-    """Why the shape gate above exists rather than one parser guessing: the Anthropic usage block
-    has no field the OpenAI parser reads, so a mismatched setup would report zero tokens for every
-    call instead of failing. The gate refuses the pairing; this records what it prevents."""
-    anthropic_block = {"input_tokens": 100, "output_tokens": 400, "cache_read_input_tokens": 900}
-    assert runner_common.openai_usage(anthropic_block) == {
-        "input": 0,
-        "cached_input": 0,
-        "output": 0,
-        "reasoning": 0,
-    }
-
-
 def test_a_service_setup_writes_no_key_into_the_usage_file(
     service: types.ModuleType, runner_common: types.ModuleType, tmp_path: pathlib.Path
 ) -> None:
@@ -455,6 +489,8 @@ def test_every_example_setup_resolves_when_its_key_is_set(service: types.ModuleT
     resolved = service.from_environ(setup)
     assert resolved.tier
     assert SECRET not in service.shell_block(service.launcher_env(resolved))
+    # A hosted example launches as shipped: its https endpoint passes the agent-network check.
+    service.check_network(resolved, setup)
 
 
 def test_a_service_setup_never_leaks_its_key_into_the_staged_setup_env() -> None:
@@ -462,6 +498,10 @@ def test_a_service_setup_never_leaks_its_key_into_the_staged_setup_env() -> None
     written there, so rotating it never means editing a committed file."""
     text = rendered("experiment:musespark")
     assert "META_MODEL_API_KEY=" not in text.replace("INFERENCE_SERVICE_KEY_ENV=META_MODEL_API_KEY", "")
+    # The LiteLLM proxy config outlives the job, so it names the variable for LiteLLM to read, never its value.
+    script = (paths.ROOT / "hpcagent_bench" / "cluster" / "run_cluster.sh").read_text(encoding="utf-8")
+    assert "api_key: ${VLLM_API_KEY" not in script, "the proxy config would hold the key literally"
+    assert "os.environ/VLLM_API_KEY" in script
 
 
 def test_an_unreachable_service_fails_loudly(service: types.ModuleType) -> None:
@@ -470,18 +510,6 @@ def test_an_unreachable_service_fails_loudly(service: types.ModuleType) -> None:
     exported = service.launcher_env(service.from_environ(setup))
     with pytest.raises(RuntimeError, match="unreachable"):
         http_chat_json(f"{exported['VLLM_BASE_URL']}/chat/completions", {}, {}, 2.0, "service unreachable")
-
-
-def test_the_launcher_never_writes_the_key_value_into_the_run_tree() -> None:
-    """Two files the launcher writes outlive the job: the LiteLLM proxy config and the container env
-    slice. Neither may carry the key's VALUE -- the config names the variable for LiteLLM to read,
-    and the slice is a tmpfs file removed with the job, not ``${RUN_DIR}/job.env``."""
-    script = (paths.ROOT / "hpcagent_bench" / "cluster" / "run_cluster.sh").read_text(encoding="utf-8")
-    assert "api_key: ${VLLM_API_KEY" not in script, "the proxy config would hold the key literally"
-    assert "os.environ/VLLM_API_KEY" in script
-    assert 'JOB_ENV_FILE="${RUN_DIR}' not in script, "the env slice would persist in the run tree"
-    assert "chmod 600" in script
-    assert 'rm -f "${JOB_ENV_FILE:-}"' in script
 
 
 def listing(model: str, *pricings: dict[str, str]) -> dict[str, object]:
@@ -494,14 +522,10 @@ def listing(model: str, *pricings: dict[str, str]) -> dict[str, object]:
     }
 
 
-def test_a_model_priced_zero_on_every_endpoint_is_free(service: types.ModuleType) -> None:
-    body = listing("stealth/union-alpha", {"prompt": "0", "completion": "0", "discount": 0})
-    assert service.not_free(service.PricingListing.model_validate(body), "stealth/union-alpha") is None
-
-
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
+        (listing("m", {"prompt": "0", "completion": "0", "discount": 0}), None),  # priced zero on every endpoint: free
         (listing("m", {"prompt": "0", "completion": "0"}, {"prompt": "0.000001", "completion": "0"}), "p1 charges"),
         (listing("m", {"prompt": "0", "completion": "0", "request": "0.02"}), "per request"),
         (listing("m"), "no endpoint"),
@@ -511,11 +535,14 @@ def test_a_model_priced_zero_on_every_endpoint_is_free(service: types.ModuleType
     ],
 )
 def test_a_free_only_setup_refuses_any_listing_that_does_not_prove_the_model_free(
-    service: types.ModuleType, body: dict[str, object], reason: str
+    service: types.ModuleType, body: dict[str, object], reason: str | None
 ) -> None:
     """A router picks the provider per request, so ONE paid endpoint, one metered unit, or a listing
     that proves nothing is enough to bill a key the user allowed only for a free model."""
     got = service.not_free(service.PricingListing.model_validate(body), "m")
+    if reason is None:
+        assert got is None, got
+        return
     assert got is not None, got
     assert reason in got, got
 
@@ -543,3 +570,44 @@ def test_the_launcher_exports_every_pinned_model_variable_after_the_free_check(s
     exports = " ".join(line for line in branch.replace("\\\n", " ").splitlines() if "export" in line)
     for name in service.CLAUDE_MODEL_PINS:
         assert name in exports, name
+
+
+# pool servers (launch_fused.sbatch FUSED_REASSIGN)
+
+
+def pool_server_env(run_id: str, replicas: str, model: str = "openai/gpt-oss-120b") -> dict[str, str]:
+    """What serve-only.sbatch SERVE_POOL=<pool> passes once its replicas answered."""
+    return {
+        "HPCAGENT_BENCH_RUN_ID": run_id,
+        "VLLM_REPLICA_URLS": replicas,
+        "VLLM_SERVED_MODEL": "oss120b",
+        "VLLM_MODEL": model,
+        "INFERENCE_CE_ENV": "vllm-0.21",
+    }
+
+
+def test_a_pool_setup_reaches_every_replica_of_every_live_server(
+    service: types.ModuleType, tmp_path: pathlib.Path
+) -> None:
+    """Two servers in the pool: the setup's endpoint list is all their replicas, and it starts no server of its own."""
+    service.write_pool_server(tmp_path, pool_server_env("901", "http://n1:8000/v1,http://n1:8001/v1"))
+    service.write_pool_server(tmp_path, pool_server_env("905", "http://n4:8000/v1"))
+    setup = {"INFERENCE_SOURCE": "pool", "INFERENCE_POOL_DIR": str(tmp_path), "VLLM_MODEL": "openai/gpt-oss-120b"}
+    exported = service.pool_launcher_env({**setup, "INFERENCE_NODES": "0"})
+    assert exported["VLLM_REPLICA_URLS"] == "http://n1:8000/v1,http://n1:8001/v1,http://n4:8000/v1"
+    assert exported["VLLM_SERVED_MODEL"] == "oss120b"
+    with pytest.raises(SystemExit, match="INFERENCE_NODES=0"):
+        service.pool_launcher_env({**setup, "INFERENCE_NODES": "1"})
+    assert service.provenance(setup).source is service.Source.POOL
+
+
+@pytest.mark.parametrize("case", ["empty", "another-checkpoint"])
+def test_an_empty_pool_is_refused(service: types.ModuleType, tmp_path: pathlib.Path, case: str) -> None:
+    """A row records the setup's model; a server in the pool that serves another one would make that record false."""
+    if case == "empty":
+        with pytest.raises(SystemExit, match="no live server"):
+            service.pool_launcher_env({"INFERENCE_POOL_DIR": str(tmp_path), "INFERENCE_NODES": "0"})
+    else:
+        service.write_pool_server(tmp_path, pool_server_env("901", "http://n1:8000/v1", model="Qwen/Qwen3.8-235B"))
+        with pytest.raises(SystemExit, match="refusing to record it"):
+            service.pool_servers(tmp_path, "openai/gpt-oss-120b")

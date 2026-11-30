@@ -19,7 +19,10 @@ import subprocess
 import tomllib
 from typing import Any
 
+import pytest
+
 from hpcagent_bench import paths
+from tests.bash_stub import bash_stub
 
 REPO = paths.ROOT
 SCRIPT = REPO / "hpcagent_bench" / "cluster" / "run_cluster.sh"
@@ -32,12 +35,6 @@ def _function_text() -> str:
     match = ROLE_SRUN.search(SCRIPT.read_text())
     assert match, f"role_srun() not found in {SCRIPT} -- this test runs its shipped text"
     return match.group(0)
-
-
-def _stub(path: pathlib.Path, body: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"#!/usr/bin/env bash\n{body}\n")
-    path.chmod(0o755)
 
 
 REGISTERED_EDF = (
@@ -60,7 +57,7 @@ def run_role_srun(
     marker_dir = tmp_path / "markers"
     marker_dir.mkdir()
     bin_dir = tmp_path / "bin"
-    _stub(bin_dir / "srun", f'printf \'%s\\n\' "$@" >"{marker_dir}/srun-argv"\n')
+    bash_stub(bin_dir, "srun", f'printf \'%s\\n\' "$@" >"{marker_dir}/srun-argv"\n')
 
     run_dir = tmp_path / "run"
     script = "\n".join(
@@ -89,7 +86,6 @@ def run_role_srun(
             "COLOCATE=0",
             "DRY_RUN=0",
             "GRADE_CPUS=4",
-            "JUDGES_PER_NODE=1",
             f". {shlex.quote(str(SEAM))}",
             _function_text(),
             f"role_srun 1 nid001 bench-ce-env '' {shlex.quote(role_flag)}",
@@ -121,29 +117,30 @@ def assert_hooks_off(edf: dict[str, Any]) -> None:
 def assert_hooks_kept(edf: dict[str, Any]) -> None:
     assert comm_hooks(edf) == ("true", "true")
     assert edf["env"]["NCCL_NET"] == "AWS Libfabric"
+    assert edf["env"]["NCCL_NET_PLUGIN"] == "ofi"
 
 
-def test_the_agent_gets_no_comm_hooks(tmp_path: pathlib.Path) -> None:
-    """The agent runs no collective, so its EDF has the hooks and the forced NCCL_NET removed."""
-    assert_hooks_off(run_role_srun(tmp_path, "--agent-node"))
-
-
-def test_single_node_inference_gets_no_comm_hooks(tmp_path: pathlib.Path) -> None:
-    """INFERENCE_NODES=1: no cross-node collective, and a forced NCCL_NET would fail TP init."""
-    assert_hooks_off(run_role_srun(tmp_path, "--vllm-node", inference_nodes=1))
-
-
-def test_multi_node_inference_keeps_the_comm_hooks(tmp_path: pathlib.Path) -> None:
-    """INFERENCE_NODES=4: the collective crosses nodes and needs the fabric plugin."""
-    assert_hooks_kept(run_role_srun(tmp_path, "--vllm-node", inference_nodes=4))
-
-
-def test_replica_inference_on_several_nodes_gets_no_comm_hooks(tmp_path: pathlib.Path) -> None:
-    """INFERENCE_MODE=replicas: a standalone server per node, so no collective crosses nodes however
-    many there are, and the forced NCCL_NET would fail every replica's TP init."""
-    assert_hooks_off(run_role_srun(tmp_path, "--vllm-node", inference_nodes=2, inference_mode="replicas"))
-
-
-def test_the_judge_keeps_the_comm_hooks(tmp_path: pathlib.Path) -> None:
-    """MPI gang ranks reuse the judge's EDF, so it keeps the hooks whatever INFERENCE_NODES is."""
-    assert_hooks_kept(run_role_srun(tmp_path, "--judge-node", inference_nodes=1))
+@pytest.mark.parametrize(
+    ("role_flag", "inference_nodes", "inference_mode", "keeps"),
+    [
+        pytest.param("--agent-node", 1, "pp", False, id="agent"),  # the agent runs no collective
+        # a forced NCCL_NET would fail TP init
+        pytest.param("--vllm-node", 1, "pp", False, id="single_node_inference"),
+        # no cross-node collective
+        pytest.param("--vllm-node", 2, "replicas", False, id="replica_inference_on_several_nodes"),
+        pytest.param("--vllm-node", 4, "pp", True, id="multi_node_inference"),  # the collective crosses nodes
+        pytest.param("--judge-node", 1, "pp", True, id="judge"),  # MPI gang ranks reuse the judge's EDF
+    ],
+)
+def test_a_role_with_no_cross_node_collective_gets_no_comm_hooks(
+    tmp_path: pathlib.Path, role_flag: str, inference_nodes: int, inference_mode: str, keeps: bool
+) -> None:
+    """A role with no cross-node collective gets the hooks and the forced NCCL_NET removed. Replicas are a
+    standalone server per node, so no collective crosses nodes however many there are, and a forced NCCL_NET would
+    fail every replica's TP init. Multi-node inference needs the fabric plugin; the judge keeps the hooks whatever
+    INFERENCE_NODES is."""
+    edf = run_role_srun(tmp_path, role_flag, inference_nodes=inference_nodes, inference_mode=inference_mode)
+    if keeps:
+        assert_hooks_kept(edf)
+    else:
+        assert_hooks_off(edf)

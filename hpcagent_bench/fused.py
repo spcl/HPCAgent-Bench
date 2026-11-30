@@ -38,7 +38,9 @@ from hpcagent_agent.driver.agent_driver import (
 from hpcagent_agent.tools.http_json import WORKER_TOKEN_ENV, WORKER_TOKEN_HEADER
 
 __all__ = [
+    "DEFER_HEADER",
     "JUDGE_SCOPED_PREFIX",
+    "REPLAY_TS_HEADER",
     "RESOLVED_SUFFIX",
     "SETUPS_DIR_ENV",
     "SETUP_HEADER",
@@ -59,6 +61,10 @@ __all__ = [
 
 #: The setup the router resolved, sent router -> upstream only.
 SETUP_HEADER = "X-HPCAgent-Bench-Setup"
+#: Router -> upstream only: this /submit is queued for the post-run grade (``service.submit_grading``).
+DEFER_HEADER = "X-HPCAgent-Bench-Defer"
+#: Replay client -> upstream only: the original time (ms) of a queued /submit, which its grade row keeps.
+REPLAY_TS_HEADER = "X-HPCAgent-Bench-Replay-Ts"
 #: Only these keys of an overlay reach the judge's config scope: every config key's env name
 #: (:func:`hpcagent_bench.config.env_name`) starts with it.
 JUDGE_SCOPED_PREFIX = "HPCAGENT_BENCH_"
@@ -82,6 +88,7 @@ def setups_dir() -> pathlib.Path | None:
 
 
 def fused() -> bool:
+    """Whether this process runs in a fused job."""
     return setups_dir() is not None
 
 
@@ -99,6 +106,7 @@ def read_overlay(directory: str, setup: str) -> tuple[tuple[str, str | None], ..
 
 
 def setup_overlay(setup: str) -> dict[str, str | None]:
+    """The env overlay of ``setup`` in this fused job; refused outside one."""
     directory = setups_dir()
     if directory is None:
         raise FusedRefusal(HTTPStatus.INTERNAL_SERVER_ERROR, "not a fused job")
@@ -111,6 +119,7 @@ def judge_overlay(setup: str) -> dict[str, str | None]:
 
 
 def token_digest(token: str) -> str:
+    """The SHA-256 hex digest of ``token``."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 

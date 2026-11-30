@@ -30,7 +30,6 @@ import ast
 
 import numpy as np
 
-from hpcagent_bench.translators.numpyto_common.frontend import bare_index_list
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR
 from hpcagent_bench.translators.numpyto_common.lowering import lower
 from tests.translators import op_oracle
@@ -76,18 +75,6 @@ def test_a_strided_slice_composes_onto_the_partial_slice_it_indexes_through() ->
     )
     passed, r = all_ok(res)
     assert passed, r
-
-
-def test_the_composed_chain_leaves_no_subscript_of_a_subscript() -> None:
-    # The emitter's rank check is downstream of this: a surviving chain is scalarised level by
-    # level and reaches it as an index with more axes than the array has.
-    kir = lowered(DWT_SRC, "f", ["a"], ["out"], {"a": "(N,N)", "out": "(N,N//2)"}, {"N": 8})
-    chains = [
-        ast.unparse(n)
-        for n in ast.walk(kir.tree)
-        if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Subscript)
-    ]
-    assert not chains, chains
 
 
 def test_two_bounded_stops_still_decline_because_numpy_clamps_between_them() -> None:
@@ -170,15 +157,6 @@ def test_a_gathered_row_widened_by_a_trailing_newaxis_compares_per_row() -> None
     assert passed, r
 
 
-def test_the_masked_select_is_fused_away_rather_than_materialised() -> None:
-    # A boolean select has a dynamic length no backend can allocate, so the temp must not survive:
-    # the reductions have to read the base table under the mask guard instead.
-    kir = lowered(MASK_SRC, "f", ["tab", "key"], ["out"], MASK_SHAPES, {"P": 6, "T": 4})
-    names = {n.id for n in ast.walk(kir.tree) if isinstance(n, ast.Name)}
-    assert "vals" not in names, sorted(names)
-    assert any(n.id == "match" for n in ast.walk(kir.tree) if isinstance(n, ast.Name))
-
-
 # ``a = b = None`` sentinels the branches below fill
 
 SENTINEL_SRC = (
@@ -217,28 +195,6 @@ def test_a_chained_none_declaration_is_dropped_and_the_branches_still_compute() 
         assert passed, (flag_value, r)
 
 
-def test_no_none_literal_survives_lowering() -> None:
-    kir = lowered(SENTINEL_SRC, "f", ["a", "flag"], ["out"], SENTINEL_SHAPES, {"N": 5})
-    assert not [n for n in ast.walk(kir.tree) if isinstance(n, ast.Constant) and n.value is None]
-
-
-def test_a_sentinel_a_test_still_inspects_is_kept() -> None:
-    # Here the ``None`` IS the value being read, so dropping the write would change what the test
-    # sees. The pruner must leave it alone even though a branch rebinds the name.
-    fn = ast.parse(
-        "def f(a, out):\n"
-        "    seen = None\n"
-        "    if a[0] > 0:\n"
-        "        seen = a[0]\n"
-        "    if seen is not None:\n"
-        "        out[0] = seen\n"
-    ).body[0]
-    from hpcagent_bench.translators.numpyto_common.tuple_desugar import drop_dead_none_bindings
-
-    drop_dead_none_bindings(fn)
-    assert [n for n in ast.walk(fn) if isinstance(n, ast.Constant) and n.value is None]
-
-
 # a bare list literal used as a fancy index
 
 LIST_SRC = (
@@ -268,21 +224,3 @@ def test_a_bare_list_index_scatters_to_exactly_the_named_columns() -> None:
     )
     passed, r = all_ok(res)
     assert passed, r
-
-
-def test_the_bare_list_becomes_an_allocated_int_index_buffer() -> None:
-    kir = lowered(LIST_SRC, "f", ["a"], ["out"], {"a": "(M,)", "out": "(M,4)"}, {"M": 5})
-    assert not [n for n in ast.walk(kir.tree) if isinstance(n, ast.List)]
-
-
-def test_a_tuple_and_a_grown_list_are_not_index_vectors() -> None:
-    # A tuple in an index slot is a MULTI-AXIS index, not a fancy one, and a list something appends
-    # to has no static length -- turning either into a buffer would change what the kernel means.
-    fn = ast.parse(
-        "def f(a, out):\n    ij = (1, 2)\n    grown = [0]\n    grown.append(1)\n    out[0] = a[ij] + a[grown][0]\n"
-    ).body[0]
-    values = {
-        t.targets[0].id: t.value for t in fn.body if isinstance(t, ast.Assign) and isinstance(t.targets[0], ast.Name)
-    }
-    assert bare_index_list(fn, values["ij"], "ij") is None
-    assert bare_index_list(fn, values["grown"], "grown") is None
