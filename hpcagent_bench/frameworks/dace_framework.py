@@ -213,14 +213,17 @@ def pin_host_compiler(family: str | None = None) -> str | None:
     """Build dace's C++ with the driver and baseline flags (minus :data:`DACE_SUPPLIED_FLAGS`) a native setup of
     ``family`` uses, so dace-vs-native measures the pipeline, not the compiler; overrides ``~/.dace.conf``.
 
-    :returns: the ``compilers.yaml`` block pinned, or ``None`` when the image has no C++ block for the
-        family (dace's own resolution is kept)."""
-    family = family or os.environ.get(DACE_FAMILY_ENV) or languages.default_family()
+    :returns: the ``compilers.yaml`` block pinned, or ``None`` when the image has no C++ block for the default
+        family (dace's own resolution is kept).
+    :raises RuntimeError: a family named by ``family`` or :data:`DACE_FAMILY_ENV` has no block or driver here; a
+        silent fallback would time another compiler under its name."""
+    requested = family or os.environ.get(DACE_FAMILY_ENV)
+    family = requested or languages.default_family()
     block = languages.compiler_for_family(Language.CPP, family)
-    if block is None:
-        return None
-    driver = languages.resolve_compiler(languages.compiler_driver(block))
+    driver = None if block is None else languages.resolve_compiler(languages.compiler_driver(block))
     if driver is None:
+        if requested:
+            raise RuntimeError(f"dace host compiler family {family!r} requested; this image has no C++ driver for it")
         return None
     if dace.Config.get("compiler", "cpu", "executable") != driver:
         dace.Config.set("compiler", "cpu", "executable", value=driver)
