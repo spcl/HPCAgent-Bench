@@ -853,7 +853,12 @@ def pin_loaded_teams(cpus: set[int], team: int) -> None:
     loaded; one loaded after this call reads :data:`CHILD_BIND_ENV`. A thread that could not bind is refused."""
     cores = sorted(cpus)
     for path in openmp_runtimes.mapped_runtimes():
-        pinned = pin_team(ctypes.CDLL(path), cores, team)
+        try:
+            # The mapped copy only (RTLD_NOLOAD): a path no longer openable has no team in this process to pin.
+            library = ctypes.CDLL(path, mode=os.RTLD_NOLOAD | os.RTLD_LAZY)
+        except OSError:
+            continue
+        pinned = pin_team(library, cores, team)
         if pinned is not None and pinned != list(range(team)):
             raise OpenMPLaunchEnvError(
                 f"{pathlib.PurePath(path).name}: threads {pinned} of a {team}-thread team bound to cores {cores}, "
