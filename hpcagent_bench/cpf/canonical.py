@@ -188,7 +188,10 @@ def imported_dace_checkout() -> pathlib.Path | None:
         installed = pathlib.Path(str(installed_dace().locate_file("dace"))).resolve()
     except metadata.PackageNotFoundError:
         installed = None
-    return package.parent if package != installed else None
+    # Only a git checkout whose top is the package's parent: a dace installed into a virtualenv that lies inside some
+    # other repository (CI's .venv in this one) is no checkout of dace.
+    root = package.parent
+    return root if package != installed and (root / ".git").exists() else None
 
 
 def dace_commit() -> str:
