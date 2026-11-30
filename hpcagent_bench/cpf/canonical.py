@@ -4,6 +4,7 @@
 this module's bytes) and cached; a hit and a fresh entry are both loaded from the stored ``canonical.sdfgz``."""
 
 import importlib
+import importlib.util
 import os
 import pathlib
 import re
@@ -176,9 +177,35 @@ def served_dace_commit() -> str:
     return config.current().cpf.dace_commit.strip() or dace_commit()
 
 
+def imported_dace_checkout() -> pathlib.Path | None:
+    """The git checkout ``import dace`` loads from when that is not the installed distribution (a checkout first on
+    ``PYTHONPATH``), else None. Found without importing dace."""
+    spec = importlib.util.find_spec("dace")
+    if spec is None or spec.origin is None:
+        return None
+    package = pathlib.Path(spec.origin).resolve().parent
+    try:
+        installed = pathlib.Path(str(installed_dace().locate_file("dace"))).resolve()
+    except metadata.PackageNotFoundError:
+        installed = None
+    return package.parent if package != installed else None
+
+
 def dace_commit() -> str:
-    """The installed DaCe's spcl/dace commit (keys every cache entry): what a release records, else the commit its
-    ``direct_url.json`` names (a git install, or an editable checkout's HEAD); refused when neither names one."""
+    """The spcl/dace commit of the DaCe that renders (keys every cache entry and is recorded in each form's
+    manifest): a checkout ``import dace`` loads ahead of the installed one names its HEAD, and must be clean; else the
+    installed DaCe's, what a release records or the commit its ``direct_url.json`` names (a git install, or an
+    editable checkout's HEAD). Refused when none names one: keyed on the installed release, a render by another tree
+    would record a commit that did not produce it."""
+    checkout = imported_dace_checkout()
+    if checkout is not None:
+        head = paths.git_head(checkout)
+        if not head or paths.git_dirty(checkout) is not False:
+            raise RuntimeError(
+                f"dace is imported from {checkout}, which is no clean git checkout: the CPF cache cannot name the "
+                "commit that renders"
+            )
+        return head
     dist = installed_dace()
     record = dist.read_text("direct_url.json")
     commit = released_commit(dist) or (commit_of(DirectUrl.model_validate_json(record)) if record else "")
