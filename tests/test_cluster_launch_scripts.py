@@ -717,3 +717,39 @@ def test_the_judge_narrows_the_variable_its_vendor_runtime_reads(tmp_path: pathl
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == ("0,1|0,1" if nvidia else "0,1|unset")
+
+
+def test_no_cluster_step_claims_smt_siblings() -> None:
+    """A step's --cpus-per-task counts physical cores: never SLURM_CPUS_ON_NODE (192 hardware threads on a 96-core
+    node), and always with --hint=nomultithread (in the statement, the job's own #SBATCH line, or beside the
+    --cpu-bind mask that names its CPUs)."""
+    for path in sorted([*CLUSTER.glob("*.sh"), *CLUSTER.glob("*.sbatch")]):
+        if path.name.startswith("submit"):  # builds the sbatch options of scripts that carry their own #SBATCH --hint
+            continue
+        text = path.read_text()
+        statements = [line for line in text.replace("\\\n", " ").splitlines() if not line.lstrip().startswith("#")]
+        for i, statement in enumerate(statements):
+            if "--cpus-per-task=" not in statement:
+                continue
+            assert "SLURM_CPUS_ON_NODE" not in statement, f"{path.name}: {statement.strip()}"
+            window = " ".join(statements[max(0, i - 2) : i + 3])
+            assert "nomultithread" in window or "mask_cpu" in window or "#SBATCH --hint=nomultithread" in text, (
+                f"{path.name}: {statement.strip()}"
+            )
+
+
+def test_node_step_cores_counts_cores_not_hardware_threads(tmp_path: pathlib.Path) -> None:
+    """192 CPUs on a node of 96 cores (SMT 2) is a 96-core step; a job holding half the CPUs gets half the cores."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    lscpu = bin_dir / "lscpu"
+    lscpu.write_text(
+        '#!/bin/bash\nfor i in $(seq 0 191); do [[ "$*" == *CORE* ]] && echo "$((i % 96)),$((i % 96 / 48))" || echo $i; done\n'
+    )
+    lscpu.chmod(0o755)
+    for on_node, cores in (("192", "96"), ("96", "48"), ("1", "1")):
+        done = bash(
+            f". {CLUSTER / 'container_runtime.sh'}; node_step_cores",
+            env={"PATH": f"{bin_dir}:/usr/bin:/bin", "SLURM_CPUS_ON_NODE": on_node},
+        )
+        assert done.stdout.strip() == cores, done.stderr
