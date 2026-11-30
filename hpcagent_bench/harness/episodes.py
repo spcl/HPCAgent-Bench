@@ -4,13 +4,17 @@
 results DB. :class:`EpisodeRecord` names every key the driver writes, so a renamed key is refused, not read missing."""
 
 import contextlib
+import json
 import pathlib
 import sqlite3
 from collections.abc import Mapping
 from typing import Annotated
 
 import pydantic
+from hpcagent_agent.driver import token_cost
 from hpcagent_agent.driver.agent_driver import CANCELLED_MARKER
+from hpcagent_agent.tools.http_json import EPISODE_FILE
+from hpcagent_agent.tools.mcp_server import SERVED_NAME
 
 from hpcagent_bench import config, fused
 from hpcagent_bench.categories import RecordDevice
@@ -21,14 +25,19 @@ from hpcagent_bench.run_layout import TOKENS_NAME, WORKER_GLOB
 __all__ = [
     "ENDED_BY",
     "PREVIOUS_CRASH",
+    "PROMPT_FILE",
     "RECORD_GLOB",
     "EpisodeRecord",
     "RecordIdentity",
     "RecordLimits",
     "RecordResources",
+    "episode_start",
     "episode_values",
     "fill",
     "ingest",
+    "ledger_values",
+    "model_call_rows",
+    "prompt_values",
     "read_record",
 ]
 
@@ -235,6 +244,9 @@ class EpisodeRecord(pydantic.BaseModel):
     #: An extended episode's harness submission (``owed run --class extend``): ``earlier`` when it was the best score of
     #: the leg before the extension, ``extension`` when of the extension; None for any other episode.
     promoted_leg: str | None = None
+    #: The prompt overlays the episode's prompt was resolved from, in order (``agent_driver.prompt_layers``); empty on
+    #: a record written before it.
+    prompt_layers: tuple[str, ...] = ()
     #: What the agent could reach; None on a record written before these blocks existed.
     agent_network: NetworkRecord | None = None
     #: One base, or a list when the setup names several (``agent.knowledge`` as a list).
@@ -322,6 +334,60 @@ def intervention_values(record: EpisodeRecord) -> dict[str, results_db.Value]:
     }
 
 
+def episode_start(worker_dir: pathlib.Path) -> int | None:
+    """The epoch ms the driver started the episode at (its ``episode.json``, ``agent_driver.write_episode_stamp``);
+    None without."""
+    try:
+        start = json.loads((worker_dir / EPISODE_FILE).read_text(encoding="utf-8")).get("start_ms")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return start if isinstance(start, int) else None
+
+
+def model_call_rows(worker_dir: pathlib.Path, start_ms: int | None) -> list[dict[str, object]]:
+    """The per-model-call ledger of every attempt's transcript under ``worker_dir``, in order
+    (:func:`token_cost.model_calls`): per call its attempt, its index among the attempt's completed calls (a lost
+    call shares the index of the one before it), when it completed and since the episode's start, and its raw
+    counts."""
+    rows: list[dict[str, object]] = []
+    for attempt, transcript in enumerate(token_cost.attempt_transcripts(worker_dir), start=1):
+        try:
+            calls = token_cost.model_calls(transcript)
+        except OSError:
+            continue
+        done = 0
+        for call in calls:
+            done += not call.lost
+            t_ms = None if call.ts_ms is None or start_ms is None else call.ts_ms - start_ms
+            rows.append({"attempt": attempt, "call": done, **call._asdict(), "t_ms": t_ms})
+    return rows
+
+
+#: The worker files the prompt provenance is read from: the prompt as the agent received it, and what its MCP server
+#: served (``mcp_server.SERVED_NAME``).
+PROMPT_FILE = "prompt.txt"
+
+
+def prompt_values(
+    conn: sqlite3.Connection, worker_dir: pathlib.Path, record: EpisodeRecord
+) -> dict[str, results_db.Value]:
+    """The ``episodes`` columns naming the prompt the agent got, each text stored once in ``prompts``."""
+    values: dict[str, results_db.Value] = {"prompt_overlays": ",".join(record.prompt_layers) or None}
+    for column, name in (("prompt_sha256", PROMPT_FILE), ("tools_sha256", SERVED_NAME)):
+        try:
+            values[column] = results_db.store_prompt(conn, (worker_dir / name).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            values[column] = None
+    return values
+
+
+def ledger_values(worker_dir: pathlib.Path) -> dict[str, results_db.Value]:
+    """The ``episodes`` columns of the worker's ledger: its start and its per-model-call rows (JSON)."""
+    start = episode_start(worker_dir)
+    rows = model_call_rows(worker_dir, start)
+    return {"start_ms": start, "model_calls": json.dumps(rows, separators=(",", ":")) if rows else None}
+
+
 def fill(conn: sqlite3.Connection, episode_id: int, values: Mapping[str, results_db.Value]) -> None:
     """Set the episode columns of run ``episode_id`` (the record is their one source)."""
     columns = [name for name, value in values.items() if value is not None]
@@ -354,7 +420,8 @@ def ingest(conn: sqlite3.Connection, job_dir: pathlib.Path) -> tuple[int, int]:
             )
             with scope:
                 episode_id = recording.open_episode_in_job(conn, record.episode_id, job)
-        fill(conn, episode_id, episode_values(record, (path.parent / CANCELLED_MARKER).exists()))
+        values = episode_values(record, (path.parent / CANCELLED_MARKER).exists()) | ledger_values(path.parent)
+        fill(conn, episode_id, values | prompt_values(conn, path.parent, record))
         filled += 1
     # An episode cut off before its record still names its kernel in its grades: the most-graded kernel wins.
     conn.execute(

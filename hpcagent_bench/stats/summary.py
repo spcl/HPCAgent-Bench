@@ -22,6 +22,7 @@ __all__ = [
     "MAD_TO_SIGMA",
     "MEANAD_TO_SIGMA",
     "MIN_INTERVAL_SAMPLES",
+    "MOSES_METHOD",
     "SIGN_FLIP_DRAWS",
     "SIGN_FLIP_EXACT_MAX_N",
     "FloatArray",
@@ -37,12 +38,14 @@ __all__ = [
     "geomean_ci",
     "geomean_interval",
     "log2_change",
+    "mann_whitney_null_counts",
     "mean_ci",
     "mean_interval",
     "mean_ratio_ci",
     "median_ci",
     "nested_geomean_interval",
     "percentile_ends",
+    "ratio_interval",
     "rep_interval",
     "rep_replicates",
     "sign_flip_interval",
@@ -50,6 +53,7 @@ __all__ = [
     "sign_flips",
     "signed_change",
     "signs",
+    "speedup_interval",
     "usable_ratios",
 ]
 
@@ -356,6 +360,75 @@ def rep_interval(point: float, replicates: FloatArray, confidence: float | None 
         return Interval("S_i", point, math.nan, math.nan, confidence, "no-runs", 0)
     low, high = percentile_ends(replicates, confidence)
     return Interval("S_i", point, low, high, confidence, "bootstrap-percentile(runs)", int(replicates.size))
+
+
+#: :attr:`Interval.method` of :func:`speedup_interval`.
+MOSES_METHOD = "mann-whitney-moses(bonferroni)"
+
+
+def mann_whitney_null_counts(m: int, n: int) -> list[int]:
+    """Per ``U`` in ``0..m*n``, how many of the ``C(m+n, m)`` equally likely rank orders of two untied samples of
+    sizes ``m`` and ``n`` give it: the coefficients of the Gaussian binomial ``[m+n choose m]_q``, built one factor
+    ``(1 - q^(n+k)) / (1 - q^k)`` at a time as a power series cut at degree ``m*n`` (exact: the product is a
+    polynomial of that degree), in ``O(m * m * n)`` integer steps."""
+    top = m * n
+    counts = [1] + [0] * top
+    for k in range(1, m + 1):
+        for u in range(top, n + k - 1, -1):
+            counts[u] -= counts[u - n - k]
+        for u in range(k, top + 1):
+            counts[u] += counts[u - k]
+    return counts
+
+
+def ratio_interval(native: Sequence[float], baseline: Sequence[float], alpha: float) -> tuple[float, float] | None:
+    """The two-sided ``1 - alpha`` interval of ``baseline / native`` as a ratio of locations, or None when the runs
+    cannot give one at that level (too few, or a non-positive time).
+
+    Moses' distribution-free interval (Hollander, Wolfe and Chicken, *Nonparametric Statistical Methods*, 3rd ed.,
+    Sec. 4.3), the inversion of the Mann-Whitney test that gates a timed input's credit: under a shift of the log
+    run times, the ``c+1``-th smallest and ``c+1``-th largest of the ``m*n`` pairwise log ratios bound the shift,
+    with ``c`` the largest count whose exact null tail ``P(U <= c)`` is at most ``alpha / 2``. Its coverage is at
+    least ``1 - alpha`` for every run-time distribution, and it reads only the runs already measured."""
+    a = [math.log(x) for x in native if x > 0]
+    b = [math.log(x) for x in baseline if x > 0]
+    if not a or not b or len(a) != len(native) or len(b) != len(baseline):
+        return None
+    counts = mann_whitney_null_counts(len(a), len(b))
+    allowed = alpha / 2 * math.comb(len(a) + len(b), len(a))
+    tail, c = 0, -1
+    for u, count in enumerate(counts):
+        tail += count
+        if tail > allowed:
+            break
+        c = u
+    if c < 0:
+        return None
+    differences = sorted(y - x for x in a for y in b)
+    return math.exp(differences[c]), math.exp(differences[-1 - c])
+
+
+def speedup_interval(inputs: Sequence[InputReps], confidence: float = DEFAULT_CONFIDENCE) -> Interval | None:
+    """The ``confidence`` interval of an answer's speedup, the geomean over its timed inputs of baseline / candidate,
+    from the runs each input already timed (:data:`InputReps`); None when an input has no interval.
+
+    Each input's :func:`ratio_interval` is taken at ``1 - alpha / k`` for ``k`` inputs (Bonferroni): when all ``k``
+    cover their ratios, which happens with probability at least ``1 - alpha``, the geomeans of their ends bound the
+    geomean of the ratios. Exact and deterministic, so the same runs always give the same interval, where a
+    bootstrap of five runs a side would draw from at most five distinct medians and under-cover. It bounds the
+    measured ratio: a speedup the timing test floored to 1.0 has an interval that holds 1.0. ``point`` is the
+    geomean of the inputs' median ratios."""
+    if not inputs:
+        return None
+    alpha = (1.0 - confidence) / len(inputs)
+    ends = [ratio_interval(native, baseline, alpha) for native, baseline in inputs]
+    if any(end is None for end in ends):
+        return None
+    bounded = [end for end in ends if end is not None]
+    point = geomean([float(np.median(baseline)) / float(np.median(native)) for native, baseline in inputs])
+    low = geomean([end[0] for end in bounded])
+    high = geomean([end[1] for end in bounded])
+    return Interval("speedup", point, low, high, confidence, MOSES_METHOD, len(inputs))
 
 
 def nested_geomean_interval(
