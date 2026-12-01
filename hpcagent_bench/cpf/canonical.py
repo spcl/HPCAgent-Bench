@@ -177,6 +177,19 @@ def served_dace_commit() -> str:
     return config.current().cpf.dace_commit.strip() or dace_commit()
 
 
+def pinned_render_refusal() -> str:
+    """Why this process must not render: ``cpf.dace_commit`` pins another dace than the one it imports, so a form
+    rendered here would key on the imported commit and no lookup (keyed on the pin) would serve it; "" when it may."""
+    pin = config.current().cpf.dace_commit.strip()
+    imported = dace_commit() if pin else ""
+    if not pin or pin == imported:
+        return ""
+    return (
+        f"cpf.dace_commit pins dace {pin[:12]}, but this process imports dace {imported[:12]}: a form rendered here "
+        f"would never be served; render with dace {pin[:12]} first"
+    )
+
+
 def imported_dace_checkout() -> pathlib.Path | None:
     """The git checkout ``import dace`` loads from when that is not the installed distribution (a checkout first on
     ``PYTHONPATH``), else None. Found without importing dace."""
