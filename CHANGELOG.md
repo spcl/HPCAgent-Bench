@@ -13,6 +13,9 @@
   (default `$SCRATCH/.hpcagent-bench/key-leases`, one directory per key digest) and waits while every key is full.
   The Swiss AI models set 10: four keys run 40 agents at once, however many jobs share them.
   `INFERENCE_SERVICE_KEY_AGENTS` is now split exactly over the agent nodes (it rounded up: 3 nodes at 20 ran 21).
+- A throttled episode's wait before resuming doubles over refusals in a row (30 s up to 600 s) and starts again
+  at 30 s once a leg takes a turn: it counted every refusal of the episode, so after five every later one
+  waited the full 600 s.
 - The agent driver no longer measures serving throughput: the single-stream probe (`THROUGHPUT_PROBE_REQUESTS`)
   and the `/metrics` sampler (`AGGREGATE_PROBE_SECONDS`) are gone with their `throughput-node*.json` and
   `aggregate-throughput-node*.json` files, which nothing read; the engines log their own throughput.

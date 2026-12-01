@@ -2252,7 +2252,8 @@ def api_timeout(log_path: pathlib.Path) -> bool:
 #: The CLI's closing texts for a request the service refused as throttled (HTTP 429), after the CLI's own retries.
 THROTTLE_MARKS = ("api error: 429", "rate limit")
 
-#: The driver's wait before resuming a throttled session: doubling from the first to the last, seconds.
+#: The driver's wait before resuming a throttled session: doubling from the first to the last, seconds, over the
+#: throttles in a row; a leg that took a turn before it was throttled starts the doubling again.
 THROTTLE_WAITS = (30.0, 600.0)
 
 
@@ -2261,10 +2262,10 @@ def throttled(log_path: pathlib.Path) -> bool:
     return closing_text_has(log_path, THROTTLE_MARKS)
 
 
-def throttle_wait(throttles: int) -> float:
-    """Seconds to wait before resuming after the ``throttles``-th throttled end of an episode (counted from 0)."""
+def throttle_wait(streak: int) -> float:
+    """Seconds to wait before resuming after the ``streak``-th throttled end in a row (counted from 0)."""
     first, last = THROTTLE_WAITS
-    return min(last, first * 2.0 ** min(throttles, 16))
+    return min(last, first * 2.0 ** min(streak, 16))
 
 
 def closing_text_has(log_path: pathlib.Path, marks: tuple[str, ...]) -> bool:
@@ -3157,7 +3158,7 @@ def run_agent(
     reply_cap_continuations = 0
     # Throttled ends of this episode (HTTP 429 after the CLI's retries) and the seconds waited on them: each resumes
     # the session in place after a wait, is no crash attempt, and moves the deadline by the wait.
-    throttles, throttled_seconds = 0, 0.0
+    throttle_streak, throttled_seconds = 0, 0.0
     # The WALL CLOCK is the PROBLEM's (no relaunch gets a new clock). The TOKEN caps run across resumes (a resumed leg
     # appends to the same transcript, its watchers re-read it whole, lost requests included) and start again only on a
     # fresh relaunch, whose lost attempt is void. docs/token_accounting.md states the asymmetry.
@@ -3321,11 +3322,13 @@ def run_agent(
                     if not session:
                         break
                     if held_back:
-                        waited = throttle_wait(throttles)
+                        # Throttled after progress: the service admitted requests again, so the wait restarts.
+                        throttle_streak = 0 if closing.turns > 0 else throttle_streak
+                        waited = throttle_wait(throttle_streak)
                         log.write(f"\nagent_driver: throttled (HTTP 429); waiting {waited:.0f} s, then resuming\n")
                         log.flush()
                         time.sleep(waited)
-                        throttles += 1
+                        throttle_streak += 1
                         throttled_seconds += waited
                         deadline = deadline + waited if deadline else 0.0
                         context = context._replace(deadline=deadline)
