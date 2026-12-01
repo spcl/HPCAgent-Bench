@@ -242,6 +242,43 @@ def test_the_launcher_proxy_turns_an_openai_service_into_anthropic_tool_calls(tm
     assert_no_key_in(tmp_path, upstream_key)
 
 
+class ThrottledService(MockService):
+    """The mock service, refusing its first ``throttled`` calls with HTTP 429 and ``Retry-After: 1``."""
+
+    throttled = 0
+
+    def do_POST(self) -> None:  # noqa: N802 -- the name http.server dispatches to
+        if ThrottledService.throttled <= 0:
+            super().do_POST()
+            return
+        ThrottledService.throttled -= 1
+        self.rfile.read(int(self.headers["Content-Length"]))
+        MockService.seen.append((self.path, "429"))
+        body = json.dumps({"error": {"message": "rate limited", "type": "rate_limit_error"}}).encode()
+        self.send_response(429)
+        self.send_header("Retry-After", "1")
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.mark.integration
+def test_the_launcher_proxy_waits_out_throttling_until_the_call_is_served(tmp_path: pathlib.Path) -> None:
+    """Five 429s in a row, more than LiteLLM retries by default (two): the proxy keeps waiting Retry-After and
+    returns the served reply, so throttling never reaches the agent."""
+    MockService.seen = []
+    ThrottledService.throttled = 5
+    with (
+        serving(ThrottledService) as base_url,
+        slot_proxy(tmp_path, "mock-model", base_url, "sk-slot0") as (url, master_key),
+    ):
+        status, reply = messages(url, "mock-model", master_key)
+    assert status == 200, reply
+    assert tool_inputs(reply) == [{"a": 17, "b": 25}]
+    assert [auth for _, auth in MockService.seen] == ["429"] * 5 + ["Bearer sk-slot0"]
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(
     not (os.environ.get(LIVE_KEY_ENV) and LIVE_BASE_URL),
