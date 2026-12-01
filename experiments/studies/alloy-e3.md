@@ -21,6 +21,8 @@ The keys are every `SWISSAI_RESEARCH_API_KEY` and `SWISSAI_RESEARCH_API_KEY_<n>`
 variable holding a key another one already holds is dropped, and each distinct key serves an equal share of the
 agents through its own proxy. A throttled request (HTTP 429) waits and resumes the episode; it is no crash attempt.
 The site's private env file pins `INFERENCE_SERVICE_BASE_URL`.
+A shell without the keys sets `INFERENCE_SERVICE_KEYS_FILE` to an owner-only file (`chmod 400`, `setfacl -b`) of
+`export SWISSAI_RESEARCH_API_KEY_<n>=...` lines instead.
 
 ```bash
 printf '[plugins.alloy]\npackage = "dace-alloy"\nrepository = "https://github.com/ThrudPrimrose/dace-alloy.git"\ncommit = "<alloy commit>"\nfolder = "alloy/hb_plugin"\n' >"$SCRATCH/alloy-pins.toml"

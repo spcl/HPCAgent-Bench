@@ -4,6 +4,10 @@
 several keys split the agents into equal shares, one proxy per key. The keys reach the proxies only."""
 
 import collections
+import os
+import pathlib
+import re
+import subprocess
 import types
 
 import pytest
@@ -141,3 +145,48 @@ def test_a_starred_key_variable_ignores_unrelated_and_empty_names(service: types
 def test_a_starred_key_variable_with_no_key_set_fails_before_any_agent_starts(service: types.ModuleType) -> None:
     with pytest.raises(SystemExit, match="no SWISSAI_RESEARCH_API_KEY or SWISSAI_RESEARCH_API_KEY_<n> is set"):
         service.from_environ(swissai_setup())
+
+
+def load_keys(keys_file: pathlib.Path, key_env: str, **environ: str) -> subprocess.CompletedProcess[str]:
+    """run_cluster.sh's load_service_keys on ``keys_file``; prints which key variables it set, never a value."""
+    function = re.search(r"^load_service_keys\(\) \{$.*?^\}$", RUN_CLUSTER.read_text(), re.MULTILINE | re.DOTALL)
+    assert function, "load_service_keys() not found in run_cluster.sh"
+    script = f"set -euo pipefail\n{function.group(0)}\nload_service_keys\ncompgen -v | grep '^SWISSAI_' | sort || true"
+    env = {
+        "PATH": os.environ["PATH"],
+        "INFERENCE_SERVICE_KEYS_FILE": str(keys_file),
+        "INFERENCE_SERVICE_KEY_ENV": key_env,
+    }
+    return subprocess.run(["bash", "-c", script], env={**env, **environ}, capture_output=True, text=True, check=False)
+
+
+def owner_only(path: pathlib.Path, text: str, mode: int = 0o400) -> pathlib.Path:
+    path.write_text(text)
+    path.chmod(mode)
+    return path
+
+
+def test_a_keys_file_supplies_the_named_keys_the_launching_shell_lacks(tmp_path: pathlib.Path) -> None:
+    keys = owner_only(
+        tmp_path / "keys.env",
+        f'export SWISSAI_KEY_0="{KEYS[0]}"\nSWISSAI_KEY_1={KEYS[1]}\nSWISSAI_KEY_2=\nSWISSAI_OTHER={KEYS[2]}\n',
+    )
+    done = load_keys(keys, "SWISSAI_KEY*", SWISSAI_KEY_1="from-the-shell")
+    assert done.returncode == 0, done.stderr
+    # The empty key and the unrelated name stay unset; the shell's own value wins.
+    assert done.stdout.split() == ["SWISSAI_KEY_0", "SWISSAI_KEY_1"]
+    assert KEYS[0] not in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("mode", [0o440, 0o604])
+def test_a_keys_file_others_can_read_stops_the_launch(tmp_path: pathlib.Path, mode: int) -> None:
+    keys = owner_only(tmp_path / "keys.env", f"SWISSAI_KEY_0={KEYS[0]}\n", mode)
+    done = load_keys(keys, "SWISSAI_KEY_0")
+    assert done.returncode != 0
+    assert "readable by others" in done.stderr
+    assert "SWISSAI_KEY_0" not in done.stdout
+
+
+def test_the_service_launch_loads_the_keys_file_before_checking_the_model() -> None:
+    text = RUN_CLUSTER.read_text()
+    assert text.index("    load_service_keys || exit 1") < text.index('inference_service.py" --check-model')

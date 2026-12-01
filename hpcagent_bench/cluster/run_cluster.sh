@@ -1148,6 +1148,38 @@ if [[ "${COLOCATE:-0}" == 1 ]]; then
     judge_nodes=("${allocated_nodes[0]}")
 fi
 
+# load_service_keys -- the service keys INFERENCE_SERVICE_KEY_ENV names (NAME, or NAME and NAME_<n> for NAME*), read
+# from INFERENCE_SERVICE_KEYS_FILE when set: ``[export ]NAME=value`` lines, read as data and never sourced, so a job
+# submitted from a shell without the keys still gets them. A variable the launching environment already sets wins.
+# A file another user owns, or one group, others or a named ACL entry may read, stops the launch: it holds keys.
+load_service_keys() {
+    local file="${INFERENCE_SERVICE_KEYS_FILE:-}" entry pattern="" name value
+    local -a entries
+    [[ -n "${file}" ]] || return 0
+    [[ -r "${file}" ]] || { echo "INFERENCE_SERVICE_KEYS_FILE=${file} is not readable" >&2; return 1; }
+    if [[ "$(stat -L -c %U "${file}")" != "$(id -un)" || "$(stat -L -c %a "${file}")" != [46]00 ]] \
+        || getfacl -pc "${file}" 2>/dev/null | grep -qE '^(user|group):[^:]'; then
+        echo "INFERENCE_SERVICE_KEYS_FILE=${file} is readable by others: chmod 400 and setfacl -b it" >&2
+        return 1
+    fi
+    IFS=, read -r -a entries <<<"${INFERENCE_SERVICE_KEY_ENV:-}"
+    for entry in "${entries[@]}"; do
+        entry="${entry// /}"
+        [[ -n "${entry}" ]] || continue
+        if [[ "${entry}" == *"*" ]]; then
+            pattern+="${pattern:+|}${entry%\*}(_[0-9]+)?"
+        else
+            pattern+="${pattern:+|}${entry}"
+        fi
+    done
+    [[ -n "${pattern}" ]] || return 0
+    while IFS='=' read -r name value; do
+        name="${name#export }"
+        value="${value%\"}" value="${value#\"}" value="${value%\'}" value="${value#\'}"
+        [[ -n "${!name:-}" || -z "${value}" ]] || export "${name}=${value}"
+    done < <(grep -E "^(export )?(${pattern})=" "${file}" || true)
+}
+
 join_nodes() {
     local IFS=,
     printf '%s' "$*"
@@ -1209,6 +1241,7 @@ elif [[ "${INFERENCE_SOURCE}" == "service" ]]; then
     # It stops here too when the agent network policy cannot reach the service: an isolated agent
     # (HPCAGENT_BENCH_AGENT_NETWORK none or allowlist, the default) is relayed plain http:// endpoints only, so
     # an https:// service needs HPCAGENT_BENCH_AGENT_NETWORK=open in the setup, stated in the message.
+    load_service_keys || exit 1
     "${HPCAGENT_BENCH_HOST_PYTHON}" "${SCRIPT_DIR}/inference_service.py" --check-model --check-network || exit 1
     service_env="$("${HPCAGENT_BENCH_HOST_PYTHON}" "${SCRIPT_DIR}/inference_service.py" --export)" || exit 1
     eval "${service_env}"
