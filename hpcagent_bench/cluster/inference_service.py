@@ -14,8 +14,9 @@ import os
 import pathlib
 import shlex
 import sys
+import time
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import pydantic
 from hpcagent_agent import network_policy
@@ -401,20 +402,53 @@ def model_list_headers(service: Service, key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
-def check_model(service: Service, environ: Mapping[str, str], timeout: float = 30.0) -> None:
+#: Waits between model-list attempts a throttled or unreachable service gets, doubling from the first to the last,
+#: seconds: the launch waits it out and never refuses on it (user 12-01: a throttled key is retried over time).
+CHECK_WAITS = (30.0, 600.0)
+
+
+def transient(exc: Exception) -> bool:
+    """Whether a model-list failure may pass with time: a 429, a 5xx, or a lost or refused connection."""
+    import urllib.error
+
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    return isinstance(exc, OSError)
+
+
+def check_model(
+    service: Service,
+    environ: Mapping[str, str],
+    timeout: float = 30.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
     """Refuse the launch unless the service lists the setup's exact model to every key the setup names: a model or
-    endpoint that is gone, or a key without access, ends the job before any node starts. The key is read by
-    variable name and never printed."""
+    endpoint that is gone, or a key without access, ends the job before any node starts. A throttled, failing (5xx)
+    or unreachable service is asked again after a doubling wait (:data:`CHECK_WAITS`) for as long as the job runs.
+    The key is read by variable name and never printed."""
     import urllib.request
 
     url = f"{service.base_url.rstrip('/')}/models"
+    first, last = CHECK_WAITS
     for name in key_envs(service):
         request = urllib.request.Request(url, headers=model_list_headers(service, environ[name]))
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                listing = ModelList.model_validate_json(response.read())
-        except (OSError, ValueError) as exc:
-            raise SystemExit(f"cannot list the models of {url} with the key in {name}: {exc}") from exc
+        waits = 0
+        while True:
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    listing = ModelList.model_validate_json(response.read())
+                break
+            except (OSError, ValueError) as exc:
+                if not transient(exc):
+                    raise SystemExit(f"cannot list the models of {url} with the key in {name}: {exc}") from exc
+                wait = min(last, first * 2.0 ** min(waits, 16))
+                print(
+                    f"inference_service: {url} with the key in {name}: {exc}; asking again in {wait:.0f} s",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                sleep(wait)
+                waits += 1
         if (reason := missing_model(listing, service.model)) is not None:
             raise SystemExit(f"{reason} (key {name}); refusing to launch")
 
