@@ -363,9 +363,32 @@ INFERENCE_SERVICE_PROVIDER = 'swissai'
 INFERENCE_SERVICE_MODEL = 'CSCS-Inference/zai-org/GLM-5.3'
 INFERENCE_SERVICE_TIER = 'research'
 INFERENCE_SERVICE_API = 'openai'
-INFERENCE_SERVICE_KEY_ENV = 'SWISSAI_RESEARCH_API_KEY'
+INFERENCE_SERVICE_KEY_ENV = 'SWISSAI_RESEARCH_API_KEY*'
 CONTEXT_LENGTH = 131072
 HPCAGENT_BENCH_OPTIMIZER = 'zai-org/GLM-5.3'
+
+# gpt-oss-120b and Qwen3.8-27B on the Swiss AI research service, as glm53swissai: the Alloy study's two models
+# (experiments/studies/alloy-e3.md) with no inference node. `SWISSAI_RESEARCH_API_KEY*` takes every key the launching
+# environment sets as SWISSAI_RESEARCH_API_KEY or SWISSAI_RESEARCH_API_KEY_<n>, one proxy slot per distinct key.
+[model.oss120bswissai]
+extends = ["service"]
+INFERENCE_SERVICE_PROVIDER = 'swissai'
+INFERENCE_SERVICE_MODEL = 'RCP-AIaaS/openai/gpt-oss-120b'
+INFERENCE_SERVICE_TIER = 'research'
+INFERENCE_SERVICE_API = 'openai'
+INFERENCE_SERVICE_KEY_ENV = 'SWISSAI_RESEARCH_API_KEY*'
+CONTEXT_LENGTH = 131072
+HPCAGENT_BENCH_OPTIMIZER = 'openai/gpt-oss-120b'
+
+[model.qwen38swissai]
+extends = ["service"]
+INFERENCE_SERVICE_PROVIDER = 'swissai'
+INFERENCE_SERVICE_MODEL = 'SwissAI-Research/Qwen/Qwen3.8-27B'
+INFERENCE_SERVICE_TIER = 'research'
+INFERENCE_SERVICE_API = 'openai'
+INFERENCE_SERVICE_KEY_ENV = 'SWISSAI_RESEARCH_API_KEY*'
+CONTEXT_LENGTH = 131072
+HPCAGENT_BENCH_OPTIMIZER = 'Qwen/Qwen3.8-27B'
 
 # gpt-oss-120b on one node, vLLM.
 [model.oss120b]
@@ -589,6 +612,18 @@ AGENTS_PER_NODE = 40
 AGENTS_PER_NODE = 20
 SGLANG_EXTRA_ARGS = '"--trust-remote-code --watchdog-timeout 1800 --kv-cache-dtype fp8_e4m3 --page-size 64 --context-length 262144 --mem-fraction-static 0.57 --max-total-tokens 1500000 --chunked-prefill-size 4096 --max-running-requests 24 --cuda-graph-max-bs-decode 24 --enable-metrics --pre-warm-nccl --reasoning-parser glm45 --tool-call-parser glm47 --dsa-prefill-backend tilelang --dsa-decode-backend tilelang --enable-cache-report"'
 CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS = 1800000
+
+# The Alloy paper's controlled ablation (experiments/studies/alloy-e3.md): the four kernels of tags/alloy-e3.txt,
+# 20 episodes each (REPEAT=20), blind (packet no-score-tool), on the hosted models. The agents and the judge share
+# the GPU site, so the judge's grade on the target GPU is the regrade. llrbase-c's serving and API timeout, a 4 h
+# wall clock.
+[experiment.alloy-e3]
+extends = "llrbase-c"
+[experiment.alloy-e3.env]
+# GH200; submit.sh's LANGUAGES=hip runs the MI300A setups
+LANGUAGE = 'cuda'
+AGENT_TIMEOUT_SECONDS = 14400
+AGENTS_PER_NODE = 20
 
 [experiment.llrbase-fortran]
 extends = "llrbase-c"

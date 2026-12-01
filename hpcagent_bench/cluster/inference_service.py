@@ -12,6 +12,7 @@ import dataclasses
 import enum
 import os
 import pathlib
+import re
 import shlex
 import sys
 import time
@@ -47,6 +48,7 @@ __all__ = [
     "check_network",
     "claude_key_variable",
     "endpoint_launcher_env",
+    "expand_key_env",
     "from_environ",
     "launcher_env",
     "main",
@@ -157,6 +159,33 @@ class Service:
     proxy_port: int = 0
 
 
+def expand_key_env(key_env: str, environ: Mapping[str, str]) -> str:
+    """``key_env`` with each ``NAME*`` entry replaced by the set variables ``NAME`` and ``NAME_<n>`` (``NAME`` first,
+    then by ``n``), dropping one whose key an earlier entry already holds: a site that exports the same key under two
+    names still gets one slot per distinct key. Names listed without ``*`` pass through unchanged."""
+    names: list[str] = []
+    held: set[str] = set()
+    for entry in (name.strip() for name in key_env.split(",") if name.strip()):
+        if not entry.endswith("*"):
+            names.append(entry)
+            held.add(environ.get(entry, "").strip())
+            continue
+        prefix = entry[:-1]
+        pattern = re.compile(rf"{re.escape(prefix)}(?:_(\d+))?")
+        # The suffix of each set variable the pattern matches: None for the bare NAME, which sorts first.
+        suffix = {name: match[1] for name in environ if (match := pattern.fullmatch(name)) and environ[name].strip()}
+        if not suffix:
+            raise SystemExit(f"INFERENCE_SERVICE_KEY_ENV={entry}: no {prefix} or {prefix}_<n> is set")
+        for name in sorted(suffix, key=lambda name: -1 if suffix[name] is None else int(suffix[name])):
+            value = environ[name].strip()
+            if value in held:
+                print(f"{name} holds a key already listed; dropped", file=sys.stderr)
+                continue
+            held.add(value)
+            names.append(name)
+    return ",".join(names)
+
+
 def key_envs(service: Service) -> tuple[str, ...]:
     """The key variables of ``service``, one per key slot, in the order the setup names them."""
     return tuple(name.strip() for name in service.key_env.split(",") if name.strip())
@@ -205,6 +234,7 @@ def required_value(environ: Mapping[str, str], key: str) -> str:
 def from_environ(environ: Mapping[str, str]) -> Service:
     """The setup's service block, fully checked. Raises SystemExit with the offending key."""
     provider, base_url, model, tier, api, auth, key_env = (required_value(environ, key) for key in REQUIRED)
+    key_env = expand_key_env(key_env, environ)
     try:
         wire = Api.parse(api)
     except ValueError as exc:

@@ -21,6 +21,8 @@ SERVED = {
     "oss120b": 131072,
     "musespark": 1048576,
     "glm53swissai": 131072,
+    "oss120bswissai": 131072,
+    "qwen38swissai": 131072,
     "apertus15": 262144,
 }
 
