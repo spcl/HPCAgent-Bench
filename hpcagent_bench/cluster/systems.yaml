@@ -31,7 +31,9 @@ daint.alps:
   cpus_per_task: 288
   gpus_per_node: 4
 # ault (SPCL): CPU-only nodes for agent-only setups, a hosted model (INFERENCE_SOURCE=service) and no judge node.
-# The long and verylong partitions; only ault18/19 (EPYC 7742, 256 cores, 515 GB) take 256 cores.
+# The long and verylong partitions. 256 cores per task lands only on ault18/19 (EPYC 7742, 515 GB), the working nodes
+# there (2026-12-01: ault01-04 and ault17 down or drained, ault11/12 fail at launch with 24/10 cores). The fat nodes
+# ault21/22 mount neither /scratch nor the home directories, so no entry names them.
 ault:
   cluster: ault
   partition: long
