@@ -130,19 +130,21 @@ def test_grade_under_runs_every_shard_as_its_own_step_with_its_own_thread_limit_
 
 @pytest.mark.parametrize("facts", ["false", "true"])
 def test_a_container_step_keeps_the_cpf_key_configuration(tmp_path: pathlib.Path, facts: str) -> None:
-    """A judge container strips the batch environment; the facts choice and DaCe pin must reach its cache lookups."""
+    """A judge container strips the batch environment; the facts choice and DaCe pin must reach its cache lookups,
+    and a dace checkout the job names is imported ahead of the image's."""
     bash_stub(
         tmp_path / "bin",
         "srun",
         '[[ "$1" == --help ]] && exit 0\n'
         'while [[ "$1" == --* ]]; do shift; done\n'
-        'exec env -u HPCAGENT_BENCH_CPF_ARRAY_FACTS -u HPCAGENT_BENCH_CPF_DACE_COMMIT "$@"',
+        "exec env -u HPCAGENT_BENCH_CPF_ARRAY_FACTS -u HPCAGENT_BENCH_CPF_DACE_COMMIT -u HPCAGENT_BENCH_DACE_CHECKOUT "
+        '-u PYTHONPATH "$@"',
     )
     bash_stub(
         tmp_path / "bin",
         "python",
-        "printf 'facts=%s dace=%s argv=%s\\n' \"${HPCAGENT_BENCH_CPF_ARRAY_FACTS:-}\" "
-        '"${HPCAGENT_BENCH_CPF_DACE_COMMIT:-}" "$*"',
+        "printf 'facts=%s dace=%s path=%s argv=%s\\n' \"${HPCAGENT_BENCH_CPF_ARRAY_FACTS:-}\" "
+        '"${HPCAGENT_BENCH_CPF_DACE_COMMIT:-}" "${PYTHONPATH:-}" "$*"',
     )
     done = subprocess.run(
         ["bash", "-c", f". {CLUSTER / 'job_step.sh'}; JOB_STEP_EDF=container job_step -- probe"],
@@ -152,13 +154,14 @@ def test_a_container_step_keeps_the_cpf_key_configuration(tmp_path: pathlib.Path
             "HPCAGENT_BENCH_IMAGE_PYTHON": str(tmp_path / "bin" / "python"),
             "HPCAGENT_BENCH_CPF_ARRAY_FACTS": facts,
             "HPCAGENT_BENCH_CPF_DACE_COMMIT": "candidate",
+            "HPCAGENT_BENCH_DACE_CHECKOUT": "/checkouts/dace",
         },
         capture_output=True,
         text=True,
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == f"facts={facts} dace=candidate argv=-m hpcagent_bench probe"
+    assert done.stdout.strip() == f"facts={facts} dace=candidate path=/checkouts/dace argv=-m hpcagent_bench probe"
 
 
 def test_an_srun_without_oom_kill_step_launches_every_shard_without_it(tmp_path: pathlib.Path) -> None:
