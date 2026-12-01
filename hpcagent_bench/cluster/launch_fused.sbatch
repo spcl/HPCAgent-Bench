@@ -18,6 +18,7 @@
 # <instances>: one run per line, `#` comments; started in file order as nodes free up:
 #   <name> <nodes> <checkout> [KEY=VALUE ...] <env file>             a setup env: services.sbatch <env file>
 #   <name> <nodes> <checkout> [KEY=VALUE ...] -- <command> [args]    anything else, run in <checkout>
+#   @hold                                                             release no node (below)
 #   @serve <name> <nodes> <checkout> SERVE_POOL=<pool> [KEY=VALUE ...] -- <command>
 #                                                                     the server of a pool (below), not a run itself
 # e.g. a grade-under regrade:
@@ -26,10 +27,12 @@
 # A run inherits this job's environment (the submitter's, as sbatch passes it) plus its own KEY=VALUE words: name
 # there what differs between checkouts, the interpreter's import path among them.
 # FUSED_NODES (default the allocation's): the nodes this launcher may use, for a second launcher started as a step
-# (srun --overlap) on nodes the first one's ended runs freed. The first launcher must not reuse them: start it with
-# FUSED_AUTO_FREE=0, no pool, and nothing left queued.
+# (srun --overlap) on nodes the first one's ended runs freed; it releases none of them. The first launcher must not
+# reuse them: give it an @hold line, no pool, and nothing left queued.
 # FUSED_MIN_LEFT_SECONDS (default 3600): a queued run is not started with less than this left in the allocation.
-# FUSED_AUTO_FREE (default 1): once nothing is queued, free nodes but the batch host are released to Slurm.
+# Scheduling is greedy: whenever nodes free up, every queued run that fits starts, in file order; nodes no queued run
+# fits yet wait for the next end. Once nothing is queued, free nodes but the batch host go back to Slurm, unless the
+# file holds an @hold line (a job script that runs another launcher or step on the same nodes afterwards).
 # Each run logs to <instances dir>/logs/<run id>-<name>.{out,err}; this script logs starts and ends. It exits 1 when a
 # run failed.
 # Inference pools: a setup whose env sets INFERENCE_SOURCE=pool and INFERENCE_POOL_DIR=<pool> serves from the live
@@ -55,7 +58,10 @@ done
 MIN_LEFT_S="${FUSED_MIN_LEFT_SECONDS:-3600}"
 POLL_S="${FUSED_POLL_SECONDS:-30}"
 mkdir -p -- "${LOG_DIR}"
-AUTO_FREE="${FUSED_AUTO_FREE:-1}"
+[[ -z "${FUSED_AUTO_FREE:-}" ]] || { echo "launch_fused: FUSED_AUTO_FREE is gone: nodes are always released once nothing is queued; an @hold line keeps them" >&2; exit 2; }
+# A launcher on FUSED_NODES runs as a step on another launcher's nodes, which are not its own to release.
+AUTO_FREE=1
+[[ -z "${FUSED_NODES:-}" ]] || AUTO_FREE=0
 BATCH_HOST="${SLURMD_NODENAME:-$(hostname -s)}"
 
 mapfile -t free_nodes < <(scontrol show hostnames "${FUSED_NODES:-${SLURM_JOB_NODELIST:?not inside an allocation}}")
@@ -82,6 +88,7 @@ REASSIGN="${FUSED_REASSIGN:-0}"
 declare -A template_of serve_count
 pools=() lines=()
 for line in "${queue[@]}"; do
+    [[ "${line}" =~ ^[[:space:]]*@hold[[:space:]]*$ ]] && { AUTO_FREE=0; continue; }
     [[ "${line}" == "@serve "* ]] || { lines+=("${line}"); continue; }
     line="${line#@serve }"
     pool="$(word_value SERVE_POOL "${line}")"
