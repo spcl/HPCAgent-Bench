@@ -180,9 +180,14 @@ def served_dace_commit() -> str:
 def pinned_render_refusal() -> str:
     """Why this process must not render: ``cpf.dace_commit`` pins another dace than the one it imports, so a form
     rendered here would key on the imported commit and no lookup (keyed on the pin) would serve it; "" when it may."""
-    pin = config.current().cpf.dace_commit.strip()
-    imported = dace_commit() if pin else ""
-    if not pin or pin == imported:
+    pin = config.current().cpf.dace_commit
+    if not pin:
+        return ""
+    try:
+        imported = dace_commit()
+    except RuntimeError as error:
+        return f"cpf.dace_commit pins dace {pin[:12]}, and the imported dace names no commit ({error})"
+    if pin == imported:
         return ""
     return (
         f"cpf.dace_commit pins dace {pin[:12]}, but this process imports dace {imported[:12]}: a form rendered here "
