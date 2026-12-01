@@ -26,34 +26,33 @@ __all__ = [
     "CLAUDE_KEY_VARIABLE",
     "CLAUDE_MODEL_PINS",
     "ENDPOINT_FILE_KEY",
-    "FREE_ONLY_KEY",
     "POOL_DIR_KEY",
     "RECORD_NAME",
     "REQUIRED",
     "Api",
     "Auth",
     "EndpointProvenance",
+    "ModelList",
     "NodeProvenance",
     "PoolProvenance",
     "PoolServer",
-    "PricingListing",
     "Provenance",
     "ServedEndpoint",
     "Service",
     "ServiceProvenance",
     "Source",
     "TunerProvenance",
-    "check_free",
+    "check_model",
     "check_network",
     "claude_key_variable",
     "endpoint_launcher_env",
     "from_environ",
     "launcher_env",
     "main",
-    "not_free",
+    "missing_model",
+    "model_list_headers",
     "pool_launcher_env",
     "pool_servers",
-    "pricing_url",
     "provenance",
     "record",
     "required_value",
@@ -126,10 +125,6 @@ CLAUDE_MODEL_PINS = (
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "CLAUDE_CODE_SUBAGENT_MODEL",
 )
-
-#: ``INFERENCE_SERVICE_FREE_ONLY=1``: run only while the provider's own listing prices the model at zero (checked
-#: at launch; a price can appear at any time).
-FREE_ONLY_KEY = "INFERENCE_SERVICE_FREE_ONLY"
 
 #: The block's keys, all required (a missing one is named, not read as "").
 REQUIRED = (
@@ -369,73 +364,52 @@ def endpoint_launcher_env(endpoint: ServedEndpoint) -> dict[str, str]:
     }
 
 
-class Endpoint(pydantic.BaseModel):
-    """One provider serving the model in a :class:`PricingListing`."""
-
-    model_config = pydantic.ConfigDict(extra="ignore", frozen=True)
-
-    provider_name: str = "?"
-    #: Metered unit -> price, as the provider spells it (a string number, or a discount number).
-    pricing: dict[str, str | float] = pydantic.Field(default_factory=dict)
-
-
-class ListingData(pydantic.BaseModel):
-    """One model of an endpoint listing, with its endpoints."""
+class ListedModel(pydantic.BaseModel):
+    """One model of a service's model list."""
 
     model_config = pydantic.ConfigDict(extra="ignore", frozen=True)
 
     id: str
-    endpoints: list[Endpoint] = pydantic.Field(default_factory=list)
 
 
-class PricingListing(pydantic.BaseModel):
-    """The body of :func:`pricing_url` (OpenRouter's ``/models/<id>/endpoints``)."""
+class ModelList(pydantic.BaseModel):
+    """The body of a service's ``GET /models``: OpenAI and Anthropic both answer ``{"data": [{"id": ...}, ...]}``."""
 
     model_config = pydantic.ConfigDict(extra="ignore", frozen=True)
 
-    data: ListingData | None = None
+    data: list[ListedModel] = pydantic.Field(default_factory=list)
 
 
-def pricing_url(service: Service) -> str:
-    """The OpenRouter-style listing of the providers serving ``service.model`` and their prices."""
-    return f"{service.base_url.rstrip('/')}/models/{service.model}/endpoints"
+def missing_model(listing: ModelList, model: str) -> str | None:
+    """Why ``listing`` does not offer ``model`` (the exact identifier), or None when it does."""
+    if any(entry.id == model for entry in listing.data):
+        return None
+    return f"the service does not list {model} among its {len(listing.data)} models"
 
 
-def not_free(listing: PricingListing, model: str) -> str | None:
-    """Why ``listing`` does not show ``model`` as free, or None: every endpoint must price EVERY metered unit at
-    zero; no endpoints or another model's listing is refused."""
-    data = listing.data
-    if data is None or data.id != model:
-        return f"the provider's listing does not describe {model}"
-    if not data.endpoints:
-        return f"the provider lists no endpoint serving {model}"
-    for endpoint in data.endpoints:
-        if not endpoint.pricing:
-            return f"an endpoint for {model} publishes no pricing"
-        for unit, price in endpoint.pricing.items():
-            if unit == "discount":
-                continue
-            try:
-                charged = float(price)
-            except (TypeError, ValueError):
-                return f"{model} prices {unit} as {price!r}, which is not a number"
-            if charged != 0.0:
-                return f"{model} is not free: {endpoint.provider_name} charges {price} per {unit}"
-    return None
+def model_list_headers(service: Service, key: str) -> dict[str, str]:
+    """The headers of a model-list request with ``key``, as the service takes its key (:class:`Auth`)."""
+    if service.auth is Auth.KEY_HEADER:
+        return {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    return {"Authorization": f"Bearer {key}"}
 
 
-def check_free(service: Service, timeout: float = 30.0) -> None:
-    """Refuse the launch unless the provider currently lists ``service.model`` as free."""
+def check_model(service: Service, environ: Mapping[str, str], timeout: float = 30.0) -> None:
+    """Refuse the launch unless the service lists the setup's exact model to every key the setup names: a model or
+    endpoint that is gone, or a key without access, ends the job before any node starts. The key is read by
+    variable name and never printed."""
     import urllib.request
 
-    try:
-        with urllib.request.urlopen(pricing_url(service), timeout=timeout) as response:
-            listing = PricingListing.model_validate_json(response.read())
-    except (OSError, ValueError) as exc:
-        raise SystemExit(f"cannot confirm {service.model} is free ({pricing_url(service)}): {exc}") from exc
-    reason = not_free(listing, service.model)
-    if reason is not None:
-        raise SystemExit(f"{FREE_ONLY_KEY}=1 and {reason}; refusing to launch")
+    url = f"{service.base_url.rstrip('/')}/models"
+    for name in key_envs(service):
+        request = urllib.request.Request(url, headers=model_list_headers(service, environ[name]))
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                listing = ModelList.model_validate_json(response.read())
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"cannot list the models of {url} with the key in {name}: {exc}") from exc
+        if (reason := missing_model(listing, service.model)) is not None:
+            raise SystemExit(f"{reason} (key {name}); refusing to launch")
 
 
 def check_network(service: Service, environ: Mapping[str, str]) -> None:
@@ -650,13 +624,13 @@ def record(run_dir: pathlib.Path, environ: Mapping[str, str]) -> Provenance:
 
 
 def main(argv: list[str]) -> int:
-    """Command line: resolve a setup's inference source, or check it is free and reachable."""
+    """Command line: resolve a setup's inference source, or check that its model is listed and reachable."""
     parser = argparse.ArgumentParser(description="Resolve a setup's inference source.")
     parser.add_argument("--export", action="store_true", help="print the endpoint block for the launcher to eval")
     parser.add_argument(
-        "--check-free",
+        "--check-model",
         action="store_true",
-        help=f"when the setup sets {FREE_ONLY_KEY}=1, fail unless its model is free",
+        help="fail unless a service setup's endpoint lists its exact model to every key",
     )
     parser.add_argument(
         "--check-network",
@@ -675,8 +649,8 @@ def main(argv: list[str]) -> int:
     if args.write_pool is not None:
         print(write_pool_server(args.write_pool, os.environ))
         return 0
-    if args.check_free and os.environ.get(FREE_ONLY_KEY, "").strip() == "1":
-        check_free(from_environ(os.environ))
+    if args.check_model and source(os.environ) is Source.SERVICE:
+        check_model(from_environ(os.environ), os.environ)
     if args.check_network and source(os.environ) is Source.SERVICE:
         check_network(from_environ(os.environ), os.environ)
     if args.record is not None:

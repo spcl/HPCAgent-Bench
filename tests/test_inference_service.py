@@ -510,39 +510,21 @@ def test_an_unreachable_service_fails_loudly(service: types.ModuleType) -> None:
         http_chat_json(f"{exported['VLLM_BASE_URL']}/chat/completions", {}, {}, 2.0, "service unreachable")
 
 
-def listing(model: str, *pricings: dict[str, str]) -> dict[str, object]:
-    """An OpenRouter ``/models/<id>/endpoints`` body, one endpoint per pricing."""
-    return {
-        "data": {
-            "id": model,
-            "endpoints": [{"provider_name": f"p{i}", "pricing": dict(p)} for i, p in enumerate(pricings)],
-        }
-    }
-
-
 @pytest.mark.parametrize(
-    ("body", "reason"),
+    ("ids", "reason"),
     [
-        (listing("m", {"prompt": "0", "completion": "0", "discount": 0}), None),  # priced zero on every endpoint: free
-        (listing("m", {"prompt": "0", "completion": "0"}, {"prompt": "0.000001", "completion": "0"}), "p1 charges"),
-        (listing("m", {"prompt": "0", "completion": "0", "request": "0.02"}), "per request"),
-        (listing("m"), "no endpoint"),
-        (listing("other", {"prompt": "0", "completion": "0"}), "does not describe m"),
-        (listing("m", {}), "no pricing"),
-        (listing("m", {"prompt": "free"}), "not a number"),
+        (["a", "CSCS-Inference/zai-org/GLM-5.3"], None),
+        (["CSCS-Inference/zai-org/GLM-5.3-Flash"], "does not list CSCS-Inference/zai-org/GLM-5.3 among its 1 models"),
+        ([], "among its 0 models"),
     ],
 )
-def test_a_free_only_setup_refuses_any_listing_that_does_not_prove_the_model_free(
-    service: types.ModuleType, body: dict[str, object], reason: str | None
+def test_a_service_setup_launches_only_when_its_exact_model_is_listed(
+    service: types.ModuleType, ids: list[str], reason: str | None
 ) -> None:
-    """A router picks the provider per request, so ONE paid endpoint, one metered unit, or a listing
-    that proves nothing is enough to bill a key the user allowed only for a free model."""
-    got = service.not_free(service.PricingListing.model_validate(body), "m")
-    if reason is None:
-        assert got is None, got
-        return
-    assert got is not None, got
-    assert reason in got, got
+    """A near name (the Flash variant) is another model: the identifier must match exactly."""
+    listing = service.ModelList.model_validate({"object": "list", "data": [{"id": i, "object": "model"} for i in ids]})
+    got = service.missing_model(listing, "CSCS-Inference/zai-org/GLM-5.3")
+    assert got == reason if reason is None else reason in str(got)
 
 
 def test_every_model_the_claude_cli_picks_itself_is_pinned_to_the_setup_model(service: types.ModuleType) -> None:
@@ -558,13 +540,13 @@ def test_every_model_the_claude_cli_picks_itself_is_pinned_to_the_setup_model(se
     )
 
 
-def test_the_launcher_exports_every_pinned_model_variable_after_the_free_check(service: types.ModuleType) -> None:
+def test_the_launcher_exports_every_pinned_model_variable_after_the_model_check(service: types.ModuleType) -> None:
     """Static: an assigned-but-unexported pin never reaches the agents, and a check placed after the
     export block would launch a paid model before refusing it."""
     script = (CLUSTER_DIR / "run_cluster.sh").read_text(encoding="utf-8")
     branch = script[script.index('if [[ "${INFERENCE_SOURCE}" == "service" ]]; then') :]
     branch = branch[: branch.index("else")]
-    assert branch.index("--check-free") < branch.index("--export)")
+    assert branch.index("--check-model") < branch.index("--export)")
     exports = " ".join(line for line in branch.replace("\\\n", " ").splitlines() if "export" in line)
     for name in service.CLAUDE_MODEL_PINS:
         assert name in exports, name
