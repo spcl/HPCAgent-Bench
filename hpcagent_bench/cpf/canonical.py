@@ -4,6 +4,7 @@
 this module's bytes) and cached; a hit and a fresh entry are both loaded from the stored ``canonical.sdfgz``."""
 
 import importlib
+import importlib.util
 import os
 import pathlib
 import re
@@ -169,6 +170,17 @@ def released_commit(dist: metadata.Distribution) -> str:
     return "" if match is None else match.group(1)
 
 
+def imported_commit() -> str:
+    """The ``__commit__`` the dace that ``import dace`` loads records, or "": a tree on ``PYTHONPATH`` shadows the
+    installed release, so its own stamp names what renders."""
+    spec = importlib.util.find_spec("dace")
+    if spec is None or spec.origin is None:
+        return ""
+    version_file = pathlib.Path(spec.origin).parent / "version.py"
+    match = RELEASED_COMMIT.search(version_file.read_text()) if version_file.is_file() else None
+    return "" if match is None else match.group(1)
+
+
 def served_dace_commit() -> str:
     """The dace commit a lookup keys on: ``cpf.dace_commit`` when set, else :func:`dace_commit`. A run whose judge
     image holds one dace thus serves the forms rendered and verified at another (a release candidate not yet on
@@ -177,11 +189,15 @@ def served_dace_commit() -> str:
 
 
 def dace_commit() -> str:
-    """The installed DaCe's spcl/dace commit (keys every cache entry): what a release records, else the commit its
-    ``direct_url.json`` names (a git install, or an editable checkout's HEAD); refused when neither names one."""
+    """The DaCe's spcl/dace commit (keys every cache entry): what the imported tree records, else what the installed
+    release records, else the commit its ``direct_url.json`` names (a git install, or an editable checkout's HEAD); refused when neither names one."""
     dist = installed_dace()
     record = dist.read_text("direct_url.json")
-    commit = released_commit(dist) or (commit_of(DirectUrl.model_validate_json(record)) if record else "")
+    commit = (
+        imported_commit()
+        or released_commit(dist)
+        or (commit_of(DirectUrl.model_validate_json(record)) if record else "")
+    )
     if not commit:
         raise RuntimeError("the installed DaCe names no spcl/dace commit; the CPF cache keys on it")
     return commit
