@@ -42,6 +42,7 @@ LADDERS = {
     "kimi27sglang": "",
     "glm53": "",
     "musespark": "low medium high xhigh max",
+    "glm53swissai": "low medium high xhigh max",
     "apertus15": "",
 }
 
