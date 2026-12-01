@@ -230,3 +230,16 @@ def test_a_test_module_with_a_main_runner_is_refused_and_the_tree_has_none(
     monkeypatch.undo()
     assert refused == ['tests/test_x.py: `if __name__ == "__main__"` runner in a test module (run it with pytest)']
     assert sut.pytest_only(list(sut.tracked())) == []
+
+
+def test_mem_zero_flags_a_batch_script_without_it_except_a_named_site_exemption() -> None:
+    module = rules()
+    exempt = next(iter(module.MEM_ZERO_EXEMPT))
+    header = "#!/bin/bash\n#SBATCH --ntasks=1\n#SBATCH --no-requeue\n"
+    files = {
+        "jobs/missing.sbatch": header + "srun true\n",
+        "jobs/guarded.sbatch": header + "#SBATCH --mem=0\nsrun true\n",
+        exempt: header + "#SBATCH --mem-per-cpu=2500M\nsrun true\n",
+    }
+    module.text_of = files.get
+    assert module.mem_zero(list(files)) == ["jobs/missing.sbatch: batch script without `#SBATCH --mem=0`"]

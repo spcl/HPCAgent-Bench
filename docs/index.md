@@ -129,3 +129,16 @@ serving/oss120b
 
 api/index
 ```
+
+```{toctree}
+:caption: Triton kernel pipeline
+:maxdepth: 1
+:glob:
+
+triton_pipeline/README
+triton_pipeline/STATUS
+triton_pipeline/claims/*
+triton_pipeline/decisions/*
+triton_pipeline/known-issues/*
+triton_pipeline/reports/*
+```
