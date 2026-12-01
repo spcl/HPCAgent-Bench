@@ -74,6 +74,7 @@ __all__ = [
     "claude_events",
     "claude_model_calls",
     "count",
+    "delta_block",
     "delta_total",
     "delta_usage",
     "episode_cost",
@@ -83,6 +84,7 @@ __all__ = [
     "fold_billed_event",
     "fold_compaction_recovery",
     "fold_prompt",
+    "fuller",
     "is_compact_boundary",
     "is_synthetic",
     "is_usage_transcript",
@@ -92,6 +94,7 @@ __all__ = [
     "model_calls",
     "model_usage_totals",
     "numbered_attempts",
+    "prompt_tokens",
     "request_completed",
     "resolve_output",
     "stream_message_id",
@@ -217,6 +220,29 @@ def usage_total(usage: dict[str, object]) -> int | None:
         total += int(value)
         seen = True
     return total if seen else None
+
+
+def prompt_tokens(usage: dict[str, object]) -> int:
+    """One request's prompt as a usage block reports it: every field of :data:`INPUT_FIELDS`."""
+    return sum(count(usage, field) for field in INPUT_FIELDS)
+
+
+def fuller(usage: dict[str, object], other: dict[str, object]) -> dict[str, object]:
+    """``usage`` with ``other``'s input fields when ``other`` reports the larger prompt.
+
+    A request's prompt can arrive in its ``message_start`` (vLLM through LiteLLM) or only in its closing
+    ``message_delta`` (an OpenAI-shaped service through LiteLLM's chat-completions bridge, whose ``message_start`` and
+    therefore every ``assistant`` event of the request say 0): the fullest reading is the request's prompt.
+    """
+    if prompt_tokens(other) <= prompt_tokens(usage):
+        return usage
+    return {**usage, **{field: other[field] for field in INPUT_FIELDS if field in other}}
+
+
+def delta_block(event: dict[str, object]) -> dict[str, object] | None:
+    """The usage block of a ``message_delta`` (either shape, :func:`delta_usage`), else None."""
+    delta = delta_usage(event)
+    return None if delta is None else as_block(delta[0].get("usage"))
 
 
 #: Substrings every event a token fold reads must contain: an ``assistant`` turn, the ``result``
@@ -475,7 +501,11 @@ def track_open_message(event: dict[str, object], by_message: dict[str, int]) -> 
     if request_completed(event):
         note_request_completed(by_message)
         return True
-    if delta_usage(event) is not None:
+    if (usage := delta_block(event)) is not None:
+        # The prompt a service reports only here (:func:`fuller`) still counts toward the cap.
+        for key in open_keys(by_message):
+            message = key[len(OPEN_MESSAGE_KEY) :]
+            by_message[message] = max(by_message.get(message, 0), prompt_tokens(usage))
         return True
     if is_resume(event):
         drop_in_flight(by_message)
@@ -784,7 +814,7 @@ def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
         if started is not None:
             current = started
             usage = as_block(as_block(stream_event_body(event).get("message")).get("usage"))
-            calls.setdefault(started, OpenCall()).prompt = sum(count(usage, field) for field in INPUT_FIELDS)
+            calls.setdefault(started, OpenCall()).prompt = prompt_tokens(usage)
             continue
         if is_resume(event):
             if current in calls and current not in ended:
@@ -797,6 +827,7 @@ def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
         if delta is not None:
             if current in calls:
                 calls[current].series.append(delta[1])
+                calls[current].prompt = max(calls[current].prompt, prompt_tokens(as_block(delta[0].get("usage"))))
             continue
         if event.get("type") != "assistant":
             continue
@@ -806,7 +837,7 @@ def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
             continue
         usage = as_block(message.get("usage"))
         call = calls.setdefault(turn_id, OpenCall())
-        call.prompt = sum(count(usage, field) for field in INPUT_FIELDS) or call.prompt
+        call.prompt = max(prompt_tokens(usage), call.prompt)
         call.output = max(call.output, count(usage, "output_tokens"))
         call.ts_ms = iso_ms(event.get("timestamp")) or call.ts_ms
     ledger: list[ModelCall] = []
@@ -887,8 +918,8 @@ def lost_request(
     if usage is not None:
         order.remove(message)
     series = deltas.pop(message, [])
-    prompt = sum(count(usage, f) for f in INPUT_FIELDS) if usage else started_input.get(message, 0)
-    before = sum(count(per_turn[order[-1]], f) for f in INPUT_FIELDS) if order else 0
+    prompt = max(prompt_tokens(usage) if usage else 0, started_input.get(message, 0))
+    before = prompt_tokens(per_turn[order[-1]]) if order else 0
     generated = max(delta_total(series)[0] if series else 0, count(usage, "output_tokens") if usage else 0)
     fold = fold_prompt(prompt, before)
     return LostTokens(fold.fresh, fold.cached, generated)
@@ -909,6 +940,8 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
     # The requests whose message_stop arrived.
     ended: set[str] = set()
     started_input: dict[str, int] = {}
+    # Input fields a request's message_delta reported, by request.
+    delta_inputs: dict[str, dict[str, object]] = {}
     lost = LostTokens()
     for event in events:
         if is_compact_boundary(event):
@@ -921,7 +954,7 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
         if started is not None:
             current = started
             usage = as_block(as_block(stream_event_body(event).get("message")).get("usage"))
-            started_input[started] = sum(count(usage, f) for f in INPUT_FIELDS)
+            started_input[started] = prompt_tokens(usage)
             continue
         if is_resume(event):
             # The request in flight at the failure left nothing in the resumed context: lost, not cost.
@@ -939,6 +972,13 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
             # than collapsed by the cumulative rule into the largest single one.
             key = current or f"ungrouped-{len(deltas)}"
             deltas.setdefault(key, []).append(delta[1])
+            if current:
+                # A prompt reported only here (:func:`fuller`): the turn's, and a lost request's.
+                closing = as_block(delta[0].get("usage"))
+                delta_inputs[current] = fuller(delta_inputs.get(current, {}), closing)
+                started_input[current] = max(started_input.get(current, 0), prompt_tokens(closing))
+                if current in per_turn:
+                    per_turn[current] = fuller(per_turn[current], closing)
             continue
         if event.get("type") == "result":
             # Output lives HERE and nowhere else: the per-turn assistant events report
@@ -968,13 +1008,13 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
         # turn's usage, so summing the events multiplies a turn by its content-block count.
         if turn_id not in per_turn:
             order.append(turn_id)
-        per_turn[turn_id] = usage
+        per_turn[turn_id] = fuller(usage, delta_inputs.get(turn_id, {}))
 
     fresh = cached = compactions = 0
     previous_input = 0
     for key in order:
         usage = per_turn[key]
-        turn_input = sum(count(usage, f) for f in INPUT_FIELDS)
+        turn_input = prompt_tokens(usage)
         fresh_now, cached_now, compacted = fold_prompt(turn_input, previous_input)
         fresh += fresh_now
         cached += cached_now

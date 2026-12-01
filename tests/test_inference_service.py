@@ -611,3 +611,37 @@ def test_an_empty_pool_is_refused(service: types.ModuleType, tmp_path: pathlib.P
         service.write_pool_server(tmp_path, pool_server_env("901", "http://n1:8000/v1", model="Qwen/Qwen3.8-235B"))
         with pytest.raises(SystemExit, match="refusing to record it"):
             service.pool_servers(tmp_path, "openai/gpt-oss-120b")
+
+
+@pytest.mark.parametrize(("refusals", "refused"), [((429, 503), False), ((401,), True)])
+def test_a_throttled_service_is_asked_again_and_a_refused_key_ends_the_launch(
+    service: types.ModuleType, refusals: tuple[int, ...], refused: bool
+) -> None:
+    """A 429 or 5xx on the model list is waited out (user 12-01: never cancel on throttling); a 401 refuses."""
+    answers = list(refusals)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802  # the stdlib's handler name
+            code = answers.pop(0) if answers else 200
+            body = json.dumps({"data": [{"id": "gpt-6-astra"}]}).encode() if code == 200 else b"{}"
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            del args
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    waits: list[float] = []
+    setup = openai_setup(INFERENCE_SERVICE_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1")
+    try:
+        if refused:
+            with pytest.raises(SystemExit, match="cannot list the models"):
+                service.check_model(service.from_environ(setup), setup, sleep=waits.append)
+        else:
+            service.check_model(service.from_environ(setup), setup, sleep=waits.append)
+    finally:
+        server.shutdown()
+    assert waits == ([] if refused else [30.0, 60.0])

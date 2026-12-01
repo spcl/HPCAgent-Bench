@@ -114,12 +114,12 @@ def test_a_fused_line_wider_than_the_allocation_is_dropped_so_freed_nodes_still_
     assert updates.read_text().strip() == "update JobId=9 NodeList=n1"
 
 
-@pytest.mark.parametrize("auto_free", ["1", "0"])
+@pytest.mark.parametrize("hold", [False, True])
 def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
-    tmp_path: pathlib.Path, auto_free: str
+    tmp_path: pathlib.Path, hold: bool
 ) -> None:
     """Three 1-node runs, nothing queued behind them: a short run's node goes back to Slurm when it ends (the job
-    shrinks to the rest), the batch host never does, and FUSED_AUTO_FREE=0 keeps every node."""
+    shrinks to the rest), the batch host never does, and an @hold line keeps every node."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     updates = tmp_path / "updates.log"
@@ -130,7 +130,10 @@ def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"host 1 {tmp_path} -- true\nslow 1 {tmp_path} -- sleep 1\nshort 1 {tmp_path} -- true\n")
+    instances.write_text(
+        ("@hold\n" if hold else "")
+        + f"host 1 {tmp_path} -- true\nslow 1 {tmp_path} -- sleep 1\nshort 1 {tmp_path} -- true\n"
+    )
     done = bash(
         f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
         env={
@@ -139,12 +142,11 @@ def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
             "SLURM_JOB_NODELIST": "n[1-3]",
             "SLURMD_NODENAME": "n1",
             "FUSED_POLL_SECONDS": "0.1",
-            "FUSED_AUTO_FREE": auto_free,
         },
     )
     assert done.returncode == 0, done.stderr
     released = updates.read_text().splitlines() if updates.exists() else []
-    if auto_free == "0":
+    if hold:
         assert released == []
     else:
         assert released[0] == "update JobId=9 NodeList=n1,n2", released
@@ -171,7 +173,6 @@ def test_a_fused_job_logs_each_runs_own_exit_status(tmp_path: pathlib.Path) -> N
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
             "FUSED_POLL_SECONDS": "0.1",
-            "FUSED_AUTO_FREE": "0",
         },
     )
     assert done.returncode == 1, "a failed run fails the job"
@@ -227,15 +228,17 @@ def run_launcher(instances: pathlib.Path, env: dict[str, str]) -> subprocess.Com
     )
 
 
-@pytest.mark.parametrize("auto_free", ["1", "0"])
-def test_a_fused_pool_server_stops_once_no_setup_serves_from_its_pool(tmp_path: pathlib.Path, auto_free: str) -> None:
+@pytest.mark.parametrize("hold", [False, True])
+def test_a_fused_pool_server_stops_once_no_setup_serves_from_its_pool(tmp_path: pathlib.Path, hold: bool) -> None:
     """The server starts with the pool's first setup; when that setup ends, the server gets TERM instead of holding its
-    nodes, and the job, until the allocation ends, also when free nodes are kept (FUSED_AUTO_FREE=0). A server file
-    another job left in the pool is removed first."""
+    nodes, and the job, until the allocation ends, also when free nodes are kept (@hold). A server file another job
+    left in the pool is removed first."""
     instances, pool, env = pool_fixture(tmp_path, demand=0)
+    if hold:
+        instances.write_text("@hold\n" + instances.read_text())
     (pool / "servers").mkdir(parents=True)
     (pool / "servers" / "7701.json").write_text("{}")
-    done = run_launcher(instances, {**env, "FUSED_AUTO_FREE": auto_free})
+    done = run_launcher(instances, env)
     assert done.returncode == 0, done.stderr
     starts = [line.split()[2] for line in done.stdout.splitlines() if " start " in line]
     assert starts == ["srv-1", "user"], done.stdout
@@ -261,7 +264,7 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
         "SLURM_JOB_NODELIST": "n[1-2]",
         "FUSED_POLL_SECONDS": "0.1",
     }
-    done = run_launcher(instances, {**env, "FUSED_AUTO_FREE": "0"})
+    done = run_launcher(instances, env)
     assert done.returncode == 0, done.stderr
     assert "never started (0 nodes, the launcher has 2): bad 1" in done.stdout
     assert " end good status=0 " in done.stdout
