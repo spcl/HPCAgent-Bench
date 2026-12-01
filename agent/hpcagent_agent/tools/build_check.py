@@ -27,6 +27,7 @@ __all__ = [
     "DESCRIPTION",
     "FORBIDDEN_SOFTHIER_SYMBOLS",
     "MAX_LINES",
+    "OTHER_NOTE",
     "PROMPT",
     "SOFTHIER_FLAGS",
     "SOFTHIER_PRELUDE",
@@ -34,6 +35,7 @@ __all__ = [
     "classify",
     "command_for",
     "cuda_arch_flag",
+    "error_lines",
     "first_class",
     "run",
     "shorten",
@@ -168,23 +170,36 @@ def first_class(line: str) -> str:
     return next((name for name, pattern, note in CLASSES if pattern.search(line)), "")
 
 
-def classify(log: str) -> list[dict[str, str]]:
-    """Every error class the log's error lines show, once each, in :data:`CLASSES` order."""
-    found = {first_class(line) for line in log.splitlines() if "error" in line.lower()}
-    return [{"class": name, "note": note} for name, pattern, note in CLASSES if name in found]
-
-
 #: The compilers' closing tallies ("1 error generated.", "Ptx assembly aborted due to errors"): no content.
 TALLY = re.compile(r"^\d+ errors? (generated|detected)|aborted due to errors")
+
+
+def error_lines(log: str) -> list[str]:
+    """The log's lines that report an error: no include trail, caret line or closing tally."""
+    return [
+        line
+        for line in log.splitlines()
+        if "error" in line.lower() and not line.lstrip().startswith(("In file included", "|")) and not TALLY.match(line)
+    ]
+
+
+#: The note of an error line no class of :data:`CLASSES` matches.
+OTHER_NOTE = "An error none of the kinds above names: read the compiler lines in `errors`."
+
+
+def classify(log: str) -> list[dict[str, str]]:
+    """Every error class the log's error lines show, once each, in :data:`CLASSES` order; an error line no class
+    matches is ``other``, last, so a failed build never answers without a kind."""
+    found = {first_class(line) for line in error_lines(log)}
+    named = [{"class": name, "note": note} for name, pattern, note in CLASSES if name in found]
+    return [*named, {"class": "other", "note": OTHER_NOTE}] if "" in found else named
 
 
 def shorten(log: str, folder: pathlib.Path, source_dir: pathlib.Path | None = None) -> tuple[list[str], int]:
     """The first :data:`MAX_LINES` error lines, paths cut to the file name, a message repeated at other lines kept once
     (ptxas repeats one bad opcode at every use), and how many more."""
     seen: dict[str, str] = {}
-    for line in log.splitlines():
-        if "error" not in line.lower() or line.lstrip().startswith(("In file included", "|")) or TALLY.match(line):
-            continue
+    for line in error_lines(log):
         text = line.replace(f"{folder}/", "")
         if source_dir is not None:
             text = text.replace(f"{source_dir}/", "")
@@ -197,7 +212,9 @@ def shorten(log: str, folder: pathlib.Path, source_dir: pathlib.Path | None = No
 def forbidden_calls(obj: pathlib.Path) -> list[str]:
     """The newlib math symbols a SoftHier object leaves to the linker."""
     nm = shutil.which("riscv32-unknown-elf-nm") or "nm"
-    undefined = subprocess.run([nm, "-u", str(obj)], capture_output=True, text=True, check=False).stdout.split()
+    undefined = subprocess.run(
+        [nm, "-u", str(obj)], capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False
+    ).stdout.split()
     return sorted(set(undefined) & FORBIDDEN_SOFTHIER_SYMBOLS)
 
 
