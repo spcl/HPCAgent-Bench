@@ -3,9 +3,10 @@
 """The key-slot proxy that run_cluster.sh starts for a proxied service, run for real: the pinned LiteLLM, the
 launcher's own config, one Anthropic-format tool call through it.
 
-LiteLLM 1.106 sends an Anthropic ``/v1/messages`` call for an ``openai/`` model to the service's Responses API
-(``/v1/responses``). The integration test puts a local mock of the service behind the proxy, so CI holds no key. The live
-test sends the same call to the hosted service and runs only when the key is in the environment::
+The launcher's config keeps LiteLLM 1.106 on the service's Chat Completions API (``/v1/chat/completions``) for an
+Anthropic ``/v1/messages`` call; without it LiteLLM calls the Responses API, which the service does not serve. The
+integration test puts a local mock of the service behind the proxy, so CI holds no key. The live test sends the
+same call to the hosted service and runs only when the key is in the environment::
 
     SWISSAI_API_KEY=... SWISSAI_BASE_URL=https://<service>/v1 pytest -m integration tests/test_service_proxy.py -k live
 
@@ -141,7 +142,7 @@ def assert_no_key_in(directory: pathlib.Path, key: str) -> None:
 
 
 def fixture_name(path: str) -> str:
-    """The fixture file of an upstream path: ``/v1/responses`` is ``responses.json``."""
+    """The fixture file of an upstream path: ``/v1/chat/completions`` is ``chat-completions.json``."""
     return path.removeprefix("/v1/").strip("/").replace("/", "-") + ".json"
 
 
@@ -238,7 +239,7 @@ def test_the_launcher_proxy_turns_an_openai_service_into_anthropic_tool_calls(tm
         status, reply = messages(url, "mock-model", master_key)
     assert status == 200, reply
     assert tool_inputs(reply) == [{"a": 17, "b": 25}]
-    assert MockService.seen == [("/v1/responses", f"Bearer {upstream_key}")]
+    assert MockService.seen == [("/v1/chat/completions", f"Bearer {upstream_key}")]
     assert_no_key_in(tmp_path, upstream_key)
 
 
