@@ -234,6 +234,13 @@ def from_environ(environ: Mapping[str, str]) -> Service:
     for name in names:
         if not environ.get(name, "").strip():
             raise SystemExit(f"{name} is not set in the launching environment; export the service key there")
+    # One key per slot: a name listed twice, or two names holding the same key, would double that key's load.
+    holder: dict[str, str] = {}
+    for name in names:
+        value = environ[name].strip()
+        if value in holder:
+            raise SystemExit(f"{name} holds the same key as {holder[value]}; list every key once")
+        holder[value] = name
     return resolved
 
 

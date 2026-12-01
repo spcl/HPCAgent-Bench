@@ -156,6 +156,26 @@ def test_a_key_variable_that_is_not_set_fails_before_any_agent_starts(service: t
         service.from_environ(setup)
 
 
+@pytest.mark.parametrize(
+    ("names", "values"),
+    [
+        pytest.param("RESEARCH_KEY,RESEARCH_KEY_0", ("k" * 12, "k" * 12), id="two_names_one_key"),
+        pytest.param("RESEARCH_KEY_0,RESEARCH_KEY_0", ("k" * 12, "k" * 12), id="one_name_twice"),
+    ],
+)
+def test_a_key_serves_one_slot_only(service: types.ModuleType, names: str, values: tuple[str, str]) -> None:
+    """Two slots on one key halve neither its load nor its rate limit; the setup is refused, the value unnamed."""
+    setup = openai_setup(
+        INFERENCE_SERVICE_KEY_ENV=names,
+        HPCAGENT_BENCH_AGENT_HARNESS="claude",
+        RESEARCH_KEY=values[0],
+        RESEARCH_KEY_0=values[1],
+    )
+    with pytest.raises(SystemExit, match="same key as RESEARCH_KEY") as refusal:
+        service.from_environ(setup)
+    assert "k" * 12 not in str(refusal.value)
+
+
 # the wire shape decides what may run against it
 
 
