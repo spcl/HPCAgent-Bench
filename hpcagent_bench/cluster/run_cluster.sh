@@ -1258,6 +1258,12 @@ elif [[ "${INFERENCE_SOURCE}" == "service" ]]; then
         name="${service_key_envs[slot]// /}"
         export "LITELLM_UPSTREAM_KEY_${slot}=${!name}"
     done
+    # The service's per-key cap (INFERENCE_SERVICE_KEY_PARALLEL) is shared through lease files every job of this user
+    # sees (agent/hpcagent_agent/driver/key_slots.py), so two jobs on the same keys never exceed it together.
+    if [[ -n "${INFERENCE_SERVICE_KEY_PARALLEL:-}" ]]; then
+        export INFERENCE_SERVICE_KEY_PARALLEL
+        export INFERENCE_SERVICE_LEASE_DIR="${INFERENCE_SERVICE_LEASE_DIR:-${SCRATCH:-${HOME}}/.hpcagent-bench/key-leases}"
+    fi
     export INFERENCE_SERVICE_PROXIES INFERENCE_SERVICE_BASE_URL INFERENCE_SERVICE_API
     export INFERENCE_KEY_ENV INFERENCE_CLAUDE_KEY_VARIABLE VLLM_API_KEY
     # Every model the claude CLI would otherwise choose by itself, pinned to the setup's model by the

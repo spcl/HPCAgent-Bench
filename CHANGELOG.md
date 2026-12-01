@@ -8,6 +8,11 @@
 - `INFERENCE_SERVICE_KEY_ENV` takes `NAME*`: every set `NAME` and `NAME_<n>`, the bare name first, then by `n`; a
   variable holding a key an earlier one already holds is dropped, so each distinct key gets one proxy slot. The
   Swiss AI service models use `SWISSAI_RESEARCH_API_KEY*`.
+- `INFERENCE_SERVICE_KEY_PARALLEL`: the requests a service admits per key at once, shared by every node, setup and
+  job on that key. Each episode holds one of that many `flock` leases per key under `INFERENCE_SERVICE_LEASE_DIR`
+  (default `$SCRATCH/.hpcagent-bench/key-leases`, one directory per key digest) and waits while every key is full.
+  The Swiss AI models set 10: four keys run 40 agents at once, however many jobs share them.
+  `INFERENCE_SERVICE_KEY_AGENTS` is now split exactly over the agent nodes (it rounded up: 3 nodes at 20 ran 21).
 - `INFERENCE_SERVICE_KEYS_FILE` names an owner-only file (mode 400 or 600, no ACL entry) of `[export ]NAME=value`
   lines: the job reads the keys `INFERENCE_SERVICE_KEY_ENV` names from it (as data, never sourced) when the
   launching shell does not set them, and stops on a file others can read.
