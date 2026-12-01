@@ -270,16 +270,6 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
     assert " end good status=0 " in done.stdout
 
 
-@pytest.mark.parametrize("old", ["FUSED_MIN_LEFT_S", "FUSED_POLL_S"])
-def test_the_launcher_refuses_a_renamed_seconds_knob(tmp_path: pathlib.Path, old: str) -> None:
-    """Read silently, the old name would leave the default: a run started with too little time left, or a slow poll."""
-    instances = tmp_path / "instances.txt"
-    instances.write_text(f"good 1 {tmp_path} -- true\n")
-    done = run_launcher(instances, {"PATH": "/usr/bin:/bin", "SLURM_JOB_ID": "9", old: "1"})
-    assert done.returncode == 2
-    assert f"{old} is renamed {old}ECONDS" in done.stderr
-
-
 def test_a_fused_pool_server_starts_only_with_a_setup_of_its_pool(tmp_path: pathlib.Path) -> None:
     """A server that started before its setups could fit held nodes those setups waited for: it is not started until a
     setup of its pool starts with it, and a setup that cannot fit with its server is dropped at once."""
