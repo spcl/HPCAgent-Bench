@@ -2695,8 +2695,15 @@ def watch_dead_stream(
 
     The CLI's byte watchdog only covers api.anthropic.com, so this is the backstop against a local server."""
     poll_s = max(1.0, min(30.0, threshold_s / 10))
+    # It wakes at the other watchers' pace, so it ends within the driver's join once the process has (a sleeping
+    # watcher outlived its episode and left the process multi-threaded for the next fork), and reads the log every
+    # poll_s.
+    next_read = time.monotonic() + poll_s
     while process.poll() is None:
-        time.sleep(poll_s)
+        time.sleep(min(poll_s, TOKEN_POLL_SECONDS))
+        if time.monotonic() < next_read:
+            continue
+        next_read = time.monotonic() + poll_s
         stalled_for = open_tool_use_stall_seconds(log_path)
         if stalled_for is not None and stalled_for >= threshold_s:
             state["dead_stream"] = True
