@@ -95,10 +95,12 @@ def test_an_error_no_kind_names_is_reported_as_other() -> None:
 def test_a_softhier_kernel_builds_inside_the_host_prelude_and_newlib_math_is_refused(
     bin_dir: pathlib.Path, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    stub(bin_dir, "riscv32-unknown-elf-gcc", 'for a; do o=$a; done; : > "$o"')
-    stub(bin_dir, "riscv32-unknown-elf-nm", 'echo "         U expf"; echo "         U flex_get_core_id"')
+    sdk_bin = tmp_path / "softhier-sdk" / "toolchain" / "install" / "bin"  # the SDK ships its toolchain
+    sdk_bin.mkdir(parents=True)
+    stub(sdk_bin, "riscv32-unknown-elf-gcc", 'for a; do o=$a; done; : > "$o"')
+    stub(sdk_bin, "riscv32-unknown-elf-nm", 'echo "         U expf"; echo "         U flex_get_core_id"')
+    monkeypatch.setenv("PATH", f"{sdk_bin}:{bin_dir}")
     monkeypatch.setenv("LANGUAGE", "softhier")
-    monkeypatch.setenv("SOFTHIER_SDK", "/opt/softhier/softhier-sdk")
     kernel = tmp_path / "kernel.c"
     kernel.write_text("void alloy_kernel(void) {}\n")
 
@@ -107,7 +109,7 @@ def test_a_softhier_kernel_builds_inside_the_host_prelude_and_newlib_math_is_ref
     assert sut["ok"] is False
     assert sut["classes"] == [{"class": "forbidden_call", "note": NOTES["forbidden_call"]}]
     assert sut["errors"] == ["error: the kernel calls newlib math: expf"]
-    assert "-isystem /opt/softhier/softhier-sdk/runtime/runtime/include" in sut["command"]
+    assert f"-isystem {tmp_path}/softhier-sdk/runtime/runtime/include" in sut["command"]
 
 
 def test_a_target_whose_compiler_is_absent_gets_a_readable_refusal(
