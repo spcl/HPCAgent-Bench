@@ -30,6 +30,9 @@
 # (srun --overlap) on nodes the first one's ended runs freed; it releases none of them. The first launcher must not
 # reuse them: give it an @hold line, no pool, and nothing left queued.
 # FUSED_MIN_LEFT_SECONDS (default 3600): a queued run is not started with less than this left in the allocation.
+# A line's own FUSED_LINE_MIN_LEFT=<seconds> word raises that floor for it alone (a long agent run the allocation would
+# cut); it is dropped once less is left. Pool servers keep the job's floor, so a server a running setup lost is still
+# replaced.
 # Scheduling is greedy: whenever nodes free up, every queued run that fits starts, in file order; nodes no queued run
 # fits yet wait for the next end. Once nothing is queued, free nodes but the batch host go back to Slurm, unless the
 # file holds an @hold line (a job script that runs another launcher or step on the same nodes afterwards).
@@ -166,6 +169,13 @@ seconds_left() {
     [[ "${end}" =~ ^[0-9]+$ ]] && echo $((end - $(date +%s))) || echo "${MIN_LEFT_S}"
 }
 
+# seconds_left_known: the seconds left, failing when squeue cannot tell (a line's own floor is then not applied).
+seconds_left_known() {
+    local end
+    end="$(SLURM_TIME_FORMAT=%s squeue -h -j "${SLURM_JOB_ID}" -o %e 2>/dev/null)"
+    [[ "${end}" =~ ^[0-9]+$ ]] && echo $((end - $(date +%s)))
+}
+
 # start <line>: launch the run on the first <nodes> free nodes.
 start() {
     local -a words env=()
@@ -265,7 +275,7 @@ reassign() {
 # Start every queued run that fits, in file order (a big run waiting does not hold back a smaller one behind it); a
 # pool setup whose pool has no server starts one first.
 fill() {
-    local i n pool
+    local i n pool floor left
     local -a waiting=()
     if (( $(seconds_left) < MIN_LEFT_S )); then
         ((${#queue[@]} == 0)) || echo "$(date -Is) not starting ${#queue[@]} run(s): under ${MIN_LEFT_S}s left"
@@ -273,6 +283,11 @@ fill() {
         return
     fi
     for i in "${!queue[@]}"; do
+        floor="$(word_value FUSED_LINE_MIN_LEFT "${queue[i]}")"
+        if [[ "${floor}" =~ ^[0-9]+$ ]] && left="$(seconds_left_known)" && ((left < floor)); then
+            echo "$(date -Is) not starting ${queue[i]%% *}: ${left}s left, under its FUSED_LINE_MIN_LEFT=${floor}"
+            continue
+        fi
         n="$(need "${queue[i]}")"
         if ((n <= ${#free_nodes[@]})); then
             pool="$(needs_server "${queue[i]}")"
