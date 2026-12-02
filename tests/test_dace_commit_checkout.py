@@ -60,6 +60,31 @@ def test_a_dace_installed_inside_another_repository_is_no_checkout(
     assert canonical.imported_dace_checkout() is None
 
 
+def staged_tree(root: pathlib.Path, version: str) -> None:
+    """A ``git archive`` of dace: the package and its ``version.py``, no ``.git``."""
+    (root / "dace").mkdir(parents=True)
+    (root / "dace" / "__init__.py").write_text("")
+    (root / "dace" / "version.py").write_text(version)
+
+
+def test_a_staged_tree_keys_on_the_commit_it_records(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reproducer: an A/B tree staged with ``git archive`` on ``PYTHONPATH`` was keyed on the installed release's
+    commit, so its rows named a commit that did not render them."""
+    staged_tree(tmp_path, f'__version__ = "2.0.0b2"\n__commit__ = "{"c" * 40}"\n')
+    import_from(monkeypatch, tmp_path)
+    assert canonical.imported_dace_checkout() is None
+    assert canonical.dace_commit() == "c" * 40
+
+
+def test_a_staged_tree_that_records_no_commit_is_refused(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staged_tree(tmp_path, '__version__ = "2.0.0b2"\n')
+    import_from(monkeypatch, tmp_path)
+    with pytest.raises(RuntimeError, match="records no __commit__"):
+        canonical.dace_commit()
+
+
 def test_a_pin_to_another_dace_refuses_a_render_and_its_own_commit_does_not(monkeypatch: pytest.MonkeyPatch) -> None:
     """A form rendered under a pin to another commit would key on the imported one, which no lookup serves."""
     monkeypatch.setattr(canonical, "dace_commit", lambda: "a" * 40)

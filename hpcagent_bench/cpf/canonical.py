@@ -162,13 +162,17 @@ def installed_dace() -> metadata.Distribution:
     raise metadata.PackageNotFoundError(DACE_DISTRIBUTIONS[0])
 
 
-def released_commit(dist: metadata.Distribution) -> str:
-    """The spcl/dace commit a dace-extended release records as ``dace.__commit__``, or "" (a checkout records none)."""
-    version_file = pathlib.Path(str(dist.locate_file("dace/version.py")))
+def stamped_commit(version_file: pathlib.Path) -> str:
+    """The spcl/dace commit a ``dace/version.py`` records as ``__commit__``, or "" when it records none."""
     if not version_file.is_file():
         return ""
     match = RELEASED_COMMIT.search(version_file.read_text())
     return "" if match is None else match.group(1)
+
+
+def released_commit(dist: metadata.Distribution) -> str:
+    """The spcl/dace commit a dace-extended release records as ``dace.__commit__``, or "" (a checkout records none)."""
+    return stamped_commit(pathlib.Path(str(dist.locate_file("dace/version.py"))))
 
 
 def served_dace_commit() -> str:
@@ -196,9 +200,9 @@ def pinned_render_refusal() -> str:
     )
 
 
-def imported_dace_checkout() -> pathlib.Path | None:
-    """The git checkout ``import dace`` loads from when that is not the installed distribution (a checkout first on
-    ``PYTHONPATH``), else None. Found without importing dace."""
+def imported_dace_tree() -> pathlib.Path | None:
+    """The folder holding the ``dace`` package ``import dace`` loads when that is not the installed distribution (a
+    tree first on ``PYTHONPATH``), else None. Found without importing dace."""
     spec = importlib.util.find_spec("dace")
     if spec is None or spec.origin is None:
         return None
@@ -207,18 +211,34 @@ def imported_dace_checkout() -> pathlib.Path | None:
         installed = pathlib.Path(str(installed_dace().locate_file("dace"))).resolve()
     except metadata.PackageNotFoundError:
         installed = None
+    return package.parent if package != installed else None
+
+
+def imported_dace_checkout() -> pathlib.Path | None:
+    """The git checkout ``import dace`` loads from when that is not the installed distribution, else None."""
+    root = imported_dace_tree()
     # Only a git checkout whose top is the package's parent: a dace installed into a virtualenv that lies inside some
     # other repository (CI's .venv in this one) is no checkout of dace.
-    root = package.parent
-    return root if package != installed and (root / ".git").exists() else None
+    return root if root is not None and (root / ".git").exists() else None
 
 
 def dace_commit() -> str:
     """The spcl/dace commit of the DaCe that renders (keys every cache entry and is recorded in each form's
-    manifest): a checkout ``import dace`` loads ahead of the installed one names its HEAD, and must be clean; else the
+    manifest): a checkout ``import dace`` loads ahead of the installed one names its HEAD, and must be clean; a staged
+    tree without ``.git`` names the ``__commit__`` its ``dace/version.py`` records; else the
     installed DaCe's, what a release records or the commit its ``direct_url.json`` names (a git install, or an
     editable checkout's HEAD). Refused when none names one: keyed on the installed release, a render by another tree
     would record a commit that did not produce it."""
+    tree = imported_dace_tree()
+    if tree is not None and not (tree / ".git").exists():
+        # A staged tree (``git archive``) names its commit by the stamp a release writes, never the installed one's
+        commit = stamped_commit(tree / "dace" / "version.py")
+        if not commit:
+            raise RuntimeError(
+                f"dace is imported from {tree}, which is no git checkout and records no __commit__ in dace/version.py: "
+                "the CPF cache cannot name the commit that renders"
+            )
+        return commit
     checkout = imported_dace_checkout()
     if checkout is not None:
         head = paths.git_head(checkout)
