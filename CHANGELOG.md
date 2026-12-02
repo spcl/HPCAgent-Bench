@@ -22,6 +22,11 @@
 - New hosted models `oss120bswissai` (gpt-oss-120b) and `qwen38swissai` (Qwen3.8-27B) on the Swiss AI research
   service, and the study `alloy-e3` (tag `alloy-e3`: the four Alloy ablation kernels, 20 blind episodes each, none /
   docs-md / Alloy tool on GH200 CUDA and MI300A HIP; `experiments/studies/alloy-e3.md`).
+- The agent driver holds each agent's processes together under its memory share (`AGENT_MEMORY_CAP_GB`, default 80%
+  of the node's RAM over its agents): once more than half the node's RAM is in use, an agent whose processes sum
+  past their share (resident anonymous memory) loses its largest process to `SIGKILL`, and the agent goes on. The
+  per-process `RLIMIT_DATA` cap alone let 60 agents' test programs fill a 512 GB node and freeze every agent on it.
+  Below half the node's RAM the watcher reads only `/proc/meminfo`, every 2 s.
 
 ### Benchmarks
 
