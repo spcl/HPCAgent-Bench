@@ -98,6 +98,7 @@ class SubkernelLaunchRecord:
     flops: float
     insts: float
     dram_bytes: float
+    weight: float = 1.0
 
 
 @dataclass
@@ -403,6 +404,12 @@ def load_benchmarks(
         bench_name = str(meta.get("benchmark") or os.path.splitext(os.path.basename(csv_path))[0])
         impl_name = str(meta.get("implementation") or "triton")
         expected_subs: List[str] = [str(s) for s in meta.get("subkernels", []) if str(s).strip()]
+        raw_weights = meta.get("subkernel_weights") or {}
+        subkernel_weights: Dict[str, float] = (
+            {str(k): float(v) for k, v in raw_weights.items() if float(v) > 0}
+            if isinstance(raw_weights, dict)
+            else {}
+        )
 
         headers, units, rows = read_ncu_raw_csv(csv_path)
         if not rows:
@@ -467,18 +474,27 @@ def load_benchmarks(
                 print(f"[WARN] No valid compute launches extracted for '{bench_name}'.")
                 continue
 
+        # Apply launch-count weights when auto-discovered minimal sets profile 1 launch per unique kernel
+        if subkernel_weights:
+            prof_counts: Dict[str, int] = {}
+            for r in matched_launches:
+                prof_counts[r.subkernel_name] = prof_counts.get(r.subkernel_name, 0) + 1
+            for r in matched_launches:
+                if r.subkernel_name in subkernel_weights:
+                    r.weight = subkernel_weights[r.subkernel_name] / prof_counts[r.subkernel_name]
+
         all_subkernel_records.extend(matched_launches)
 
         if mode == "dominant":
-            best = max(matched_launches, key=lambda x: x.time_s)
+            best = max(matched_launches, key=lambda x: x.time_s * x.weight)
             selected = [best]
         else:
             selected = matched_launches
 
-        total_time_s = sum(r.time_s for r in selected)
-        total_flops = sum(r.flops for r in selected)
-        total_insts = sum(r.insts for r in selected)
-        total_dram_bytes = sum(r.dram_bytes for r in selected)
+        total_time_s = sum(r.time_s * r.weight for r in selected)
+        total_flops = sum(r.flops * r.weight for r in selected)
+        total_insts = sum(r.insts * r.weight for r in selected)
+        total_dram_bytes = sum(r.dram_bytes * r.weight for r in selected)
         sub_names = list(dict.fromkeys(r.subkernel_name for r in selected))
 
         # Keep numerator units consistent across subkernels:
@@ -586,13 +602,14 @@ def write_subkernels_csv(
     total_time_by_bench: Dict[Tuple[str, str], float] = {}
     for r in sub_records:
         key = (r.benchmark, r.implementation)
-        total_time_by_bench[key] = total_time_by_bench.get(key, 0.0) + r.time_s
+        total_time_by_bench[key] = total_time_by_bench.get(key, 0.0) + r.time_s * r.weight
 
     fieldnames = [
         "benchmark",
         "implementation",
         "launch_idx",
         "subkernel",
+        "weight",
         "time_ms",
         "pct_of_benchmark_time",
         "flops",
@@ -612,14 +629,15 @@ def write_subkernels_csv(
             bw_gbs = (r.dram_bytes / r.time_s) / 1e9 if r.time_s > 0 else 0.0
             roof = min(peak_gflops, peak_gbs * ai)
             pct_roof = 100.0 * perf_gops / roof if roof > 0 else 0.0
-            tot_t = total_time_by_bench.get((r.benchmark, r.implementation), r.time_s)
-            pct_time = 100.0 * r.time_s / tot_t if tot_t > 0 else 100.0
+            tot_t = total_time_by_bench.get((r.benchmark, r.implementation), r.time_s * r.weight)
+            pct_time = 100.0 * (r.time_s * r.weight) / tot_t if tot_t > 0 else 100.0
             writer.writerow(
                 {
                     "benchmark": r.benchmark,
                     "implementation": r.implementation,
                     "launch_idx": r.launch_idx,
                     "subkernel": r.subkernel_name,
+                    "weight": f"{r.weight:g}",
                     "time_ms": f"{r.time_s * 1e3:.4f}",
                     "pct_of_benchmark_time": f"{pct_time:.2f}",
                     "flops": f"{r.flops:.0f}",
