@@ -1,94 +1,74 @@
 # Automated GPU Roofline Analysis (`rooflining/`)
 
-This directory contains an automated, two-pass workflow for profiling `HPCAgent-Bench` Triton benchmarks with **NVIDIA Nsight Compute (`ncu`)** and plotting an end-to-end log-log Roofline chart across multiple benchmarks.
+This directory contains an automated, two-pass workflow for profiling `HPCAgent-Bench` Triton benchmarks with **NVIDIA Nsight Compute (`ncu`)** and plotting both **empirical hardware** and **algorithmic ("by-hand" theoretical)** log-log Roofline charts across all benchmark categories.
 
 ---
 
-## 1. How `ncu` Calculates the Roofline
+## 1. How the Dual Roofline Works
 
 A Roofline plot maps **Achieved Performance** ($\text{Ops}/\text{s}$, Y-axis) against **Arithmetic Intensity** ($\text{Ops}/\text{DRAM Byte}$, X-axis) on a log-log scale.
 
 ### Theoretical Hardware Ceilings (The Roof)
 
-`ncu` queries the target GPU's architectural counters and clock-locked frequencies during profiling to compute the theoretical speed-of-light envelope automatically:
+`ncu` queries the target GPU's architectural counters and clock-locked frequencies during profiling to compute the theoretical speed-of-light envelope per precision (`fp32`, `fp64`, `fp16`):
 
 $$P_{\text{roof}}(I) = \min(\pi,\; \beta \cdot I)$$
 
 * **Compute Ceiling ($\pi$, Peak FLOP/s):**
   $$\pi = (\text{Peak FMA instructions per cycle across all SMs}) \times 2 \times f_{\text{SM}}$$
-  Each fused multiply-add (`FFMA`) executes $2$ floating-point operations ($1\text{ multiply} + 1\text{ add}$). For example, on an **RTX 5060 Ti** ($36\text{ SMs} \times 128\text{ FP32 FMA/cycle} = 4{,}608\text{ FMA/cycle}$ at $f_{\text{SM}} = 2.566\text{ GHz}$), $\pi \approx 23{,}650\text{ GFLOP/s}$ ($23.65\text{ TFLOP/s}$).
+  With `--precision auto`, `plot_roofline.py` resolves each benchmark's executed precision from `.meta.json` (`resolved_dtype`) or `ncu` counters and evaluates `fp32` benchmarks against the FP32 roof and `fp64`-only benchmarks against the FP64 roof.
 * **Memory Bandwidth Ceiling ($\beta$, Peak Bytes/s):**
   $$\beta = (\text{Peak DRAM bytes per cycle}) \times f_{\text{DRAM}}$$
-  On an **RTX 5060 Ti** ($32\text{ bytes/cycle}$ at $f_{\text{DRAM}} = 13.788\text{ GHz}$), $\beta \approx 441.2\text{ GB/s}$.
-* **Ridge Point ($I_{\text{ridge}}$):**
-  $$I_{\text{ridge}} = \frac{\pi}{\beta}$$
-  Kernels to the left of $I_{\text{ridge}}$ are **memory-bound** ($\beta \cdot I < \pi$); kernels to the right are **compute-bound** ($\beta \cdot I > \pi$).
+* **Ridge Point ($I_{\text{ridge}} = \pi / \beta$):**
+  Kernels to the left of $I_{\text{ridge}}$ are **memory-bound**; kernels to the right are **compute-bound**.
 
-### Kernel Coordinates (The Data Points)
+### Empirical vs. Algorithmic Coordinates
 
-For each profiled kernel launch, `ncu` collects hardware SASS instruction counters, DRAM sector traffic, and pure device execution duration (`gpu__time_duration.sum`):
+For each benchmark, `plot_roofline.py --theoretical` computes two points:
 
-* **Floating-Point Operations ($\text{FLOPs}$):**
-  * **CUDA 13.x / Blackwell:** $\text{FLOPs} = \text{op\_fp32\_pred\_on} + 0.5 \times \text{derived\_\_op\_ffma\_pred\_on\_x2}$ (counting every `FADD`/`FMUL` as $1\text{ FLOP}$ and every `FFMA` as $2\text{ FLOPs}$).
-  * **CUDA 12.x:** $\text{FLOPs} = \text{fadd} + \text{fmul} + 2 \times \text{ffma}$.
-  * *(If an entire benchmark performs $0$ floating-point operations—such as integer graph traversal, sorting, or FSM kernels—passing `--allow-inst-fallback` uses total executed thread instructions instead.)*
-* **DRAM Traffic ($\text{Bytes}$):** Read from `dram__bytes.sum` (or `dram__bytes_read.sum + dram__bytes_write.sum`).
-* **End-to-End Aggregation:** When an operation spans multiple subkernels, `plot_roofline.py` aggregates across one complete logical pass (using per-kernel call-count weights $w_i$ when auto-discovered):
-  $$\text{AI}_{\text{e2e}} = \frac{\sum_i w_i \cdot \text{Ops}_i}{\sum_i w_i \cdot \text{DRAM Bytes}_i}, \qquad \text{Perf}_{\text{e2e}} = \frac{\sum_i w_i \cdot \text{Ops}_i}{\sum_i w_i \cdot t_i}$$
+1. **Empirical Hardware Point (`ncu`, filled circle):**
+   $$\left(\frac{W_{\text{ncu}}}{Q_{\text{DRAM}}},\; \frac{W_{\text{ncu}}}{t_{\text{ncu}}}\right)$$
+   Measures how well the compiled Triton/PyTorch binary uses the GPU silicon (aggregated with per-kernel call-count weights $w_i$ in auto-discovery mode).
+2. **Algorithmic Problem Bound (hollow diamond, arrow pointing to empirical):**
+   $$\left(\frac{W_{\text{alg}}}{B_{\min}},\; \frac{W_{\text{alg}}}{t_{\text{alg}}}\right)$$
+   Pairs analytical algorithmic operations ($W_{\text{alg}}$) and compulsory DRAM bytes ($B_{\min}$, auto-computed from materialized array bytes + `inout_args` overrides) against hardware runtime ($t_{\text{ncu}}$ for single-pass / per-cycle scopes, or Pass-1 `full_call_time_s` for non-uniform loops).
+
+Comparing the two yields **Memory Traffic Amplification** ($Q_{\text{DRAM}} / B_{\min}$), **Work Amplification** ($W_{\text{ncu}} / W_{\text{alg}}$), and an automatic `triage_diagnosis` in `roofline_summary.csv`:
+
+| Observation | `triage_diagnosis` | Next Optimization Step |
+| :--- | :--- | :--- |
+| Empirical `% of roof` $< 50\%$ | `Hardware/Codegen-bound` | Tune `BLOCK_SIZE`/`num_warps`/`num_stages`, fix coalescing, or use `tl.dot`. |
+| Empirical `% of roof` $\ge 50\%$ and $Q_{\text{DRAM}} / B_{\min} > 1.5$ | `Memory-traffic/Fusion-bound` | Fuse multi-kernel stages, eliminate temporaries, or improve L2 reuse. |
+| Empirical `% of roof` $\ge 50\%$ and $W_{\text{ncu}} / W_{\text{alg}} > 1.5$ | `Work/Padding-bound` | Cut redundant work/recomputation, tighten block padding, or hoist invariants. |
+| Empirical `% of roof` $\ge 75\%$ and both ratios $\le 1.5$ | `Optimal` | Near both hardware and algorithmic speed-of-light. |
 
 ---
 
 ## 2. Files in `rooflining/`
 
-### `rooflining/profile_roofline.sh` (Slurm Batch Profiler)
-* **File-Driven Benchmark Selection:** Reads the list of benchmarks and target subkernels from an input file passed as `$1` (or `BENCHMARKS_FILE=...`). Validates the file upfront before loading modules or starting `ncu`.
-* **Automatic Environment Setup:** Resolves the `HPCAgent-Bench` project root via `SLURM_SUBMIT_DIR`, loads `cuda/13.4.1` for `ncu`, selects `.venv-x86` or `.venv-arm64` from `uname -m`, defaults to `DTYPE=fp32-if-allowed` (`float32` where allowed, `float64` for `fp64`-only benchmarks), and sets the required ETH cluster Slurm/OpenMP flags.
-* **Two-Pass Profiling (Explicit & Auto-Discover Modes):**
-  * **Explicit mode (`benchmark | k1, k2, ...`):**
-    1. **Pass 1 (Unprofiled):** Runs `hpcagent-bench run-framework` once with `TRITON_CACHE_AUTOTUNING=1` so Triton JIT-compiles and caches the winning autotune configuration in `$TRITON_CACHE_DIR`.
-    2. **Pass 2 (Under `ncu`):** Profiles only the listed subkernels for `CYCLES` logical passes (`--kernel-name "regex:^...$"` + `--launch-count`).
-  * **Auto-discover mode (`benchmark |`):**
-    1. **Pass 1 (Warmup + Discovery):** Runs `rooflining/discover_kernels.py` to warm up Triton and trace one logical `kernel(...)` call with `torch.profiler` (`ProfilerActivity.CUDA`, zero replay), finding the minimal set of unique GPU kernels and their exact launch counts.
-    2. **Pass 2 (Under `ncu`):** Profiles exactly **1 invocation per unique discovered kernel** using `--kernel-id "::regex:^(${joined_regex})$:1"` and records the exact call-count weights in `<benchmark>.meta.json`.
-* **Detailed Logging & Exports:** Saves `<benchmark>.ncu-repz`, `<benchmark>.csv`, `<benchmark>.meta.json`, `<benchmark>.discovered.json` (in auto mode), and a consolidated `profiled_kernels.log` (recording mode, `ncu` filter, expected kernels/weights, every captured CSV launch, and any missing kernels) into `results/ncu_roofline_<job_id>/`, then automatically runs `plot_roofline.py`.
-
-### `rooflining/discover_kernels.py` (Minimal Kernel Set Discovery)
-* Traces one warmed-up benchmark call using `torch.profiler` (CUPTI), filters out `Memcpy`/`Memset` transfers, extracts unqualified base C++ function names matching `ncu`'s `--kernel-name-base function`, and prints a per-kernel summary table (calls, CUDA time ms, `%` time).
-
-### `rooflining/plot_roofline.py` (CSV Aggregator & Roofline Plotter)
-* **Parses `ncu` Raw CSVs:** Automatically handles unit scaling (`ns`/`ms`/`s`, `byte`/`gbyte`, `GHz`), extracts hardware compute/bandwidth ceilings directly from counters, and applies `subkernel_weights` from `.meta.json` when present.
-* **Generates Publication Plots & Tables:**
-  * `roofline_summary.png` & `roofline_summary.pdf`: Log-log roofline plot showing the theoretical ceilings, ridge point, and each benchmark color-coded as memory-bound or compute-bound.
-  * `roofline_summary.csv`: Ranked table with Arithmetic Intensity, achieved GFLOP/s, achieved DRAM GB/s, `% of theoretical roof`, and bottleneck classification.
-  * `roofline_summary_subkernels.csv`: Per-subkernel breakdown including `weight`, weighted runtime share (`pct_of_benchmark_time`), and individual `% of roof`.
-
-### Pre-Built Roofline Input Files
-* **`rooflining/benchmarks_triton_only.txt`:** All 64 benchmarks with explicit `@triton.jit` subkernel names only (excludes PyTorch / cuBLAS / cuSOLVER / CUB calls).
-* **`rooflining/benchmarks_all_kernels.txt`:** All 64 benchmarks capturing all GPU kernel calls in the Triton implementations—explicit subkernels for pure-Triton benchmarks and known PyTorch pairs (e.g. `pagerank | _pagerank_gemv_kernel, reduce_kernel, elementwise_kernel`), and `benchmark |` auto-discovery for benchmarks that invoke PyTorch / cuBLAS / cuSOLVER / CUB ops.
+* **`rooflining/profile_roofline.sh` (Slurm Batch Profiler):**
+  * Reads benchmarks from an input file passed as `$1` (or `BENCHMARKS_FILE=...`) and validates upfront.
+  * Runs **Pass 1** via `discover_kernels.py` to warm up Triton JIT/autotune and record `resolved_dtype`, `category`, `full_call_time_s`, `params`, and `data_stats` (plus the minimal unique GPU kernel set and launch counts when the right side of `|` is empty).
+  * Runs **Pass 2** under `ncu --set roofline`: explicit entries use `--kernel-name "regex:^...$" --launch-count ...`; auto-discovered entries use `--kernel-id "::regex:^...$:1"` (1 invocation per unique kernel).
+  * Continues past individual benchmark failures (logging `[FAIL]` to stdout and `<OUT_DIR>/profiled_kernels.log`) and automatically invokes `plot_roofline.py --precision auto --theoretical --per-category`.
+* **`rooflining/discover_kernels.py` (Warmup, Runtime Stats & Kernel Discovery):**
+  * Supports `--stats-only` (explicit mode) and full `torch.profiler` CUPTI discovery (auto mode).
+* **`rooflining/theoretical_models.py` (Algorithmic Model Registry):**
+  * Contains `ModelSpec` definitions (category, `op_kind`, scope, $W_{\text{alg}}$, `inout_args` / $B_{\min}$, and review `rationale`) for all 64 benchmarks.
+* **`rooflining/plot_roofline.py` (Aggregator & Dual Roofline Plotter):**
+  * Generates:
+    * Overview plots: `<out-prefix>.png/.pdf` (plus `<out-prefix>_fp32` and `<out-prefix>_fp64` when mixed precisions are present).
+    * Per-category plots (`--per-category`): `<out-prefix>_cat_<category>.png/.pdf` (e.g. `dense_linear_algebra`, `graph_traversal`, `structured_grids`, ...).
+    * Tables: `<out-prefix>.csv` (empirical + algorithmic + amplification + triage + rationale) and `<out-prefix>_subkernels.csv`.
+* **Pre-Built Input Files:**
+  * `rooflining/benchmarks_triton_only.txt` — all 64 benchmarks with explicit `@triton.jit` subkernel names only.
+  * `rooflining/benchmarks_all_kernels.txt` — all 64 benchmarks capturing all GPU kernel calls (explicit for pure-Triton/known pairs, auto-discover `|` for PyTorch/cuBLAS/cuSOLVER/CUB benchmarks).
 
 ---
 
-## 3. How to Configure and Run
+## 3. Usage
 
-### Step 1: Input File Format
-
-Each non-comment line uses `"benchmark_name | subkernel_1, subkernel_2, ..."` (inline `#` comments and blank lines are ignored):
-
-```text
-# Explicit subkernels (profiles len(subkernels) * CYCLES matching launches)
-reduce_2d | _row_reduce_kernel
-pagerank  | _pagerank_gemv_kernel, reduce_kernel, elementwise_kernel
-
-# Auto-discover minimal unique GPU kernel set + exact call-count weights
-eigh_generalized |
-```
-
-* **Right side populated:** `ncu` filters strictly to those kernel names and captures `len(subkernels) * CYCLES` launches. If a single logical pass calls a subkernel twice, list it twice (e.g., `rb_sor | _rb_half_sweep, _rb_half_sweep`).
-* **Right side empty (`benchmark |`):** `discover_kernels.py` discovers the minimal unique GPU kernel set and launch counts in 1 warmed-up call; `ncu` profiles 1 invocation of each unique kernel (`--kernel-id ::regex:^...$:1`), and `plot_roofline.py` weights each kernel by its discovered call count.
-
-### Step 2: Run the Slurm Batch Job
-
-From `HPCAgent-Bench/` or `HPCAgent-Bench/rooflining/`:
+### Run on the Slurm Cluster
 
 ```bash
 # Profile only the actual Triton kernels
@@ -98,49 +78,42 @@ sbatch rooflining/profile_roofline.sh rooflining/benchmarks_triton_only.txt
 sbatch rooflining/profile_roofline.sh rooflining/benchmarks_all_kernels.txt
 ```
 
-You can override Slurm resources or environment variables on the command line:
+Override Slurm resources or environment variables as needed:
 
 ```bash
-# Example: ARM64 GB10 node with 2h wall time and explicit output dir
 OUT_DIR=results/ncu_gb10_all \
 sbatch --gpus=gb10:1 --time=02:00:00 \
     rooflining/profile_roofline.sh rooflining/benchmarks_all_kernels.txt
 ```
 
-Supported environment overrides: `BENCHMARKS_FILE`, `FRAMEWORK` (default: `triton`), `PRESET` (default: `M`), `DTYPE` (default: `fp32-if-allowed`), `CYCLES` (default: `1`), `LAUNCH_SKIP` (default: `0`), `CUDA_MODULE` (default: `cuda/13.4.1`), `OUT_DIR`.
+Environment overrides: `BENCHMARKS_FILE`, `FRAMEWORK` (`triton`), `PRESET` (`M`), `DTYPE` (`fp32-if-allowed`), `CYCLES` (`1`), `LAUNCH_SKIP` (`0`), `CUDA_MODULE` (`cuda/13.4.1`), `OUT_DIR`.
 
-Monitor progress and inspect exactly which kernels were profiled:
-
-```bash
-squeue -u $USER
-tail -f ncu_roofline_<job_id>.out
-cat results/ncu_roofline_<job_id>/profiled_kernels.log
-```
-
-### Step 3: Re-Run `plot_roofline.py` Standalone (Login Node)
-
-You can regenerate plots or inspect launch tables anytime on the login node without a GPU:
+### Re-Plot Standalone on the Login Node (No GPU Needed)
 
 ```bash
 cd ~/HPCAgent-Bench/rooflining
 export UV_PROJECT_ENVIRONMENT=../.venv-x86
 
-# End-to-end aggregated roofline (default: --mode sum)
 uv run python plot_roofline.py \
     --input-dir results/ncu_roofline_<job_id> \
     --out-prefix results/ncu_roofline_<job_id>/roofline_summary \
+    --precision auto \
+    --theoretical \
+    --per-category \
     --mode sum \
     --allow-inst-fallback
 ```
 
-#### Useful CLI Flags for `plot_roofline.py`
+#### CLI Flags for `plot_roofline.py`
 
 | Flag | Description |
 | :--- | :--- |
-| `--mode sum` *(default)* | Aggregates Ops, DRAM bytes, and time across all subkernels (applying `subkernel_weights` when present) for an end-to-end operation roofline. |
-| `--mode dominant` | Plots only the single longest-running (weighted) subkernel per benchmark. |
-| `--precision fp32\|fp64\|fp16` | Selects the target floating-point precision counters and compute ceiling (default: `fp32`). |
-| `--allow-inst-fallback` | Uses total thread instructions when a benchmark has `0` floating-point ops (integer/graph/FSM benchmarks). |
-| `--list-kernels` | Prints every captured GPU launch, duration, FLOP/instruction count, and DRAM traffic in each CSV. |
-| `--kernel-filter "<regex>"` | Overrides `.meta.json` subkernel filtering with a custom regular expression. |
-| `--peak-gflops <val>` / `--peak-gbs <val>` | Manually overrides the auto-detected hardware compute or DRAM bandwidth ceilings. |
+| `--precision auto\|fp32\|fp64\|fp16` | Target precision (`auto`, default, selects `fp32`/`fp64` per benchmark from `.meta.json` or counters). |
+| `--theoretical` | Computes algorithmic points ($W_{\text{alg}}, B_{\min}$), amplification ratios, and `triage_diagnosis` from `theoretical_models.py`. |
+| `--view both\|empirical\|algorithmic` | Selects which points to plot when `--theoretical` is enabled (default: `both`). |
+| `--per-category` | Generates one dedicated Roofline plot per benchmark category (`<out-prefix>_cat_<category>.png/.pdf`). |
+| `--mode sum\|dominant` | Aggregates across all matched subkernels (`sum`, default) or picks the single longest weighted launch (`dominant`). |
+| `--allow-inst-fallback` | Falls back to executed thread instructions when an operation has `0` FP ops (integer/graph/FSM benchmarks). |
+| `--list-kernels` | Prints every profiled launch inside each CSV. |
+| `--kernel-filter "<regex>"` | Overrides `.meta.json` subkernel filtering with a custom regex. |
+| `--peak-gflops <val>` / `--peak-gbs <val>` | Manual overrides for GPU peak compute or DRAM bandwidth ceilings. |

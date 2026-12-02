@@ -272,15 +272,16 @@ for entry in "${BENCHMARKS[@]}"; do
         echo "  Mode: explicit (${#SUBKERNELS[@]} subkernel entry/entries): ${SUBKERNELS[*]}"
         echo "=================================================================="
 
-        # --- Pass 1: Unprofiled warmup + autotuning ---
-        echo "--> Pass 1/2: Running unprofiled warmup to cache best Triton autotune config..."
-        if ! uv run hpcagent-bench run-framework \
-            -f "$FRAMEWORK" \
+        # --- Pass 1: Unprofiled warmup + autotuning + runtime stats capture ---
+        echo "--> Pass 1/2: Warming up Triton autotune cache & collecting runtime stats..."
+        if ! uv run python "$DISCOVER_SCRIPT" \
             -b "$kernel" \
+            -f "$FRAMEWORK" \
             -p "$PRESET" \
             -d "$DTYPE" \
-            -r 1; then
-            record_failure "$kernel" "$DISCOVERY_MODE" "Pass 1 warmup failed"
+            --stats-only \
+            --out-json "$DISCOVER_JSON"; then
+            record_failure "$kernel" "$DISCOVERY_MODE" "Pass 1 warmup/stats capture failed"
             continue
         fi
 
@@ -325,11 +326,6 @@ for s in d["subkernels"]:
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 print(json.dumps(d["subkernel_weights"]))
-' "$DISCOVER_JSON")"
-        DISCOVERED_TOTAL_LAUNCHES="$(uv run python -c '
-import json, sys
-d = json.load(open(sys.argv[1], encoding="utf-8"))
-print(d["total_launches"])
 ' "$DISCOVER_JSON")"
 
         # --- Build ncu filtering flags (1st invocation of each unique discovered kernel) ---
@@ -376,21 +372,34 @@ print(d["total_launches"])
         continue
     fi
 
-    # Write sidecar metadata so plot_roofline.py knows the expected subkernels & call-count weights
-    SUBS_JSON="$(uv run python -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "${SUBKERNELS[@]}")"
-    cat > "$META_FILE" <<EOF
-{
-  "benchmark": "$kernel",
-  "implementation": "$FRAMEWORK",
-  "preset": "$PRESET",
-  "dtype": "$DTYPE",
-  "discovery_mode": "$DISCOVERY_MODE",
-  "cycles": $CYCLES,
-  "discovered_total_launches": $DISCOVERED_TOTAL_LAUNCHES,
-  "subkernels": $SUBS_JSON,
-  "subkernel_weights": $SUBKERNEL_WEIGHTS_JSON
+    # Write sidecar metadata merging Pass 1 stats/discovery with ncu manifest
+    uv run python - "$META_FILE" "$DISCOVER_JSON" "$kernel" "$FRAMEWORK" "$PRESET" "$DTYPE" "$DISCOVERY_MODE" "$CYCLES" "${SUBKERNELS[@]}" <<'PY'
+import json, sys
+
+meta_path, disc_path, bench, impl, preset, dtype, mode, cycles = sys.argv[1:9]
+subkernels = sys.argv[9:]
+disc = json.load(open(disc_path, encoding="utf-8"))
+
+meta = {
+    "benchmark": bench,
+    "category": disc.get("category", "unknown"),
+    "implementation": impl,
+    "preset": preset,
+    "dtype": dtype,
+    "resolved_dtype": disc.get("resolved_dtype", dtype),
+    "discovery_mode": mode,
+    "cycles": int(cycles),
+    "full_call_time_s": disc.get("full_call_time_s"),
+    "discovered_total_launches": disc.get("total_launches"),
+    "subkernels": subkernels,
+    "subkernel_weights": disc.get("subkernel_weights", {}) if mode == "auto" else {},
+    "params": disc.get("params", {}),
+    "data_stats": disc.get("data_stats", {}),
 }
-EOF
+with open(meta_path, "w", encoding="utf-8") as f:
+    json.dump(meta, f, indent=2)
+    f.write("\n")
+PY
 
     # Log exact kernels captured in the exported ncu CSV (to stdout and profiled_kernels.log)
     uv run python - "$kernel" "$DISCOVERY_MODE" "$CSV_FILE" "$META_FILE" "$PROFILE_LOG" "$NCU_FILTER_DESC" <<'PY'
@@ -465,6 +474,9 @@ elif [[ -f "$PLOT_SCRIPT" ]]; then
     uv run python "$PLOT_SCRIPT" \
         --input-dir "$OUT_DIR" \
         --out-prefix "${OUT_DIR}/roofline_summary" \
+        --precision auto \
+        --theoretical \
+        --per-category \
         --mode sum \
         --allow-inst-fallback
 else
