@@ -38,6 +38,7 @@ __all__ = [
     "canonical_key",
     "canonical_sdfg",
     "canonicalize_for",
+    "column_key",
     "commit_of",
     "dace_commit",
     "dace_environment",
@@ -478,3 +479,23 @@ def canonical_sdfg(
     if cached:
         phase_clock.credit(entry.seconds, phase_clock.Phase.TRANSFORM)
     return SDFG.from_file(str(cpf_cache.entry_path(cache_root, key) / entry.artefacts[Role.SDFG].name)), cached
+
+
+def column_key(spec: BenchSpec, impl: pathlib.Path, precision: str, target: Target, cache_root: pathlib.Path) -> str:
+    """The canonical entry a dace canon column of ``target`` times ``spec`` from (``DaceFramework.cached_canonical``)
+    and the baseline render phase fills ahead of it (:mod:`hpcagent_bench.cluster.render_pool`): the served dace
+    commit's entry when ``cache_root`` holds it, else the installed dace's, the only one a render may publish under."""
+    keys = [
+        canonical_key(
+            impl,
+            commit,
+            precision,
+            target,
+            small_symbols(spec),
+            nonnegative_symbols(spec),
+            positive_symbols(spec),
+            array_facts.key(spec),
+        )
+        for commit in dict.fromkeys((served_dace_commit(), dace_commit()))
+    ]
+    return next((found for found in keys if cpf_cache.read_entry(cache_root, found) is not None), keys[-1])

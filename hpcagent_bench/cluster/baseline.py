@@ -1,8 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The baseline sweep: one deterministic compiler column over a kernel tag at the graded width (one socket per
-task), as steps ``begin`` (drop the column's earlier rows), ``run`` (task ``r`` of ``n`` times ``kernels[r::n]``)
-and ``finish`` (drop build tree and shard DB); ``all`` with one task. Only a managed ``--out-root`` is cleaned."""
+task), as steps ``begin`` (drop the column's earlier rows), ``render`` (a dace canon column's canonical SDFGs into the
+CPF cache, one kernel per core: :mod:`hpcagent_bench.cluster.render_pool`), ``run`` (every slot times the next kernel
+no other slot of the job claimed, one at a time) and ``finish`` (drop build tree and shard DB); ``all`` with one task.
+Only a managed ``--out-root`` is cleaned."""
 
 import argparse
 import contextlib
@@ -14,6 +16,7 @@ import pathlib
 import resource
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -21,8 +24,9 @@ from collections.abc import Callable, Mapping, Sequence
 from hpcagent_agent.coded import Coded
 
 from hpcagent_bench import flags, paths, run_layout, tags
-from hpcagent_bench.cluster import jobs
+from hpcagent_bench.cluster import jobs, render_pool
 from hpcagent_bench.columns import FRAMEWORKS
+from hpcagent_bench.cpf import cache as cpf_cache
 from hpcagent_bench.cpf import canonical as cpf_canonical
 from hpcagent_bench.precision import DATATYPE_CHOICES, FP32_IF_ALLOWED
 from hpcagent_bench.spec import kernel_datatype
@@ -40,17 +44,20 @@ __all__ = [
     "build_root",
     "cache_environment",
     "check_column",
+    "claims_dir",
     "configure",
     "cores_per_socket",
     "dace_sha",
     "finish",
     "hip_device",
+    "is_canon_column",
     "is_device_column",
     "jit_cache",
     "kernel_limits",
     "rank_environment",
     "read_kernels_file",
     "record_failure",
+    "render",
     "resolve_kernels",
     "run",
     "run_action",
@@ -65,11 +72,13 @@ class Phase(Coded):
 
     #: Drop the column's earlier rows of the run (one task).
     BEGIN = enum.auto()
-    #: Time this task's share of the kernels (all tasks).
+    #: Render a dace canon column's canonical SDFGs into the CPF cache, one kernel per core (one task per node).
+    RENDER = enum.auto()
+    #: Time the kernels, each slot the next one no other slot claimed (all tasks).
     RUN = enum.auto()
     #: Merge and summarize (one task).
     FINISH = enum.auto()
-    #: The three in order, with one task.
+    #: Begin, render, run and finish in order, with one task.
     ALL = enum.auto()
 
 
@@ -132,6 +141,18 @@ def is_device_column(column: str) -> bool:
     return entry is not None and entry.arch is Arch.GPU
 
 
+def is_canon_column(column: str) -> bool:
+    """Whether ``column`` times the canonical SDFG (a dace canon pipeline), which the render phase fills ahead."""
+    entry = FRAMEWORKS.entries.get(FRAMEWORKS.canonical(column))
+    return entry is not None and any(pipeline.startswith("canon_") for pipeline in entry.pipelines)
+
+
+def claims_dir(sweep: "Sweep", phase: Phase) -> pathlib.Path:
+    """Where ``phase``'s workers of this job claim ``sweep``'s kernels: one file per kernel taken."""
+    job = sweep.environ.get("SLURM_JOB_ID") or "local"
+    return sweep.out_root / ".claims" / job / f"{phase.text}-{sweep.column}"
+
+
 def shell_environment(script: pathlib.Path, base: Mapping[str, str]) -> dict[str, str]:
     """``base`` after sourcing ``script`` in bash with everything it assigns exported."""
     done = subprocess.run(
@@ -167,6 +188,9 @@ def cores_per_socket(environ: Mapping[str, str]) -> int:
 def begin(sweep: Sweep) -> int:
     """Delete this column's canon rows of the run (a managed work dir only), so no earlier row survives."""
     print(f"=== column {sweep.column} ===")
+    # The render and run phases claim each kernel once per job: an earlier attempt's claims would skip kernels.
+    for phase in (Phase.RENDER, Phase.RUN):
+        shutil.rmtree(claims_dir(sweep, phase), ignore_errors=True)
     if sweep.managed:
         dropped = canon_db.delete_run(sweep.canon(), sweep.run_label, sweep.column)
         if dropped:
@@ -342,15 +366,15 @@ def rank_environment(sweep: Sweep, rank: jobs.Rank, cpus: set[int]) -> dict[str,
 
 
 def run(sweep: Sweep, rank: jobs.Rank) -> int:
-    """This rank's kernels of ``sweep``, one ``run-framework`` each; exit status is nonzero only when the column's
-    compiler is missing (srun would tear down the siblings)."""
-    mine = jobs.share(sweep.kernels, rank)
+    """Time ``sweep``'s kernels on this rank's slot, one ``run-framework`` at a time: the next kernel no other slot
+    of the job claimed (:func:`render_pool.claim`), so a slow kernel holds one slot and the others keep taking work.
+    The exit status is nonzero only when the column's compiler is missing (srun would tear down the siblings)."""
+    mine: list[str] = []
     sweep.out_root.mkdir(parents=True, exist_ok=True)
     failed = 0
     rows: list[dict[str, object]] = []
-    if not mine:
-        # A rank with fewer kernels than ranks needs no working dace tree: this is a no-op, not a crash.
-        print(f"canon {sweep.column} rank {rank.index}/{rank.size}: no kernels assigned, skipping DaCe/cache setup")
+    if not sweep.kernels:
+        print(f"canon {sweep.column} rank {rank.index}/{rank.size}: no kernels, skipping DaCe/cache setup")
     else:
         # The judge's slot share: a node-shape task's worker gets its NUMA domain, not the task's 96 cores.
         from hpcagent_bench.harness import native_call  # deferred: the grading stack is heavy for the other phases
@@ -387,7 +411,13 @@ def run(sweep: Sweep, rank: jobs.Rank) -> int:
         # The stack every CPU run gets (limits.thread_stack_mb), the canonical baseline included.
         env["OMP_STACKSIZE"] = env.get("CANON_OMP_STACKSIZE", f"{flags.thread_stack_bytes() // BYTES_PER_MIB}M")
         limits = kernel_limits(positive_knob(env, "CANON_KERNEL_MEM_KB", DEFAULT_KERNEL_MEM_KB) * BYTES_PER_KIB, cpus)
-        for kernel in mine:
+        claims = claims_dir(sweep, Phase.RUN)
+        claims.mkdir(parents=True, exist_ok=True)
+        owner = f"{socket.gethostname()}:rank{rank.index}"
+        for kernel in sweep.kernels:
+            if not render_pool.claim(claims, kernel, owner):
+                continue
+            mine.append(kernel)
             command = [
                 python, "-m", "hpcagent_bench.cli", "run-framework", "-b", kernel, "-f", sweep.column,
                 "-p", sweep.preset, "--timeout", str(wall - CHILD_TIMEOUT_HEADROOM_SECONDS), *reports,
@@ -415,6 +445,34 @@ def run(sweep: Sweep, rank: jobs.Rank) -> int:
             shutil.rmtree(local, ignore_errors=True)
     print(summary_line(sweep.column, rank.index, rows, failed))
     return 0
+
+
+def render(sweep: Sweep) -> int:
+    """This task's part of the render phase: a dace canon column's canonical SDFGs into ``$HPCAGENT_BENCH_CPF_CACHE``
+    (the entries the run phase loads, their render seconds credited to each row), one kernel per core of the task,
+    the job's nodes sharing one queue. Any other column, or no cache, has nothing to render."""
+    cache = sweep.environ.get(cpf_cache.CACHE_ENV, "")
+    if not is_canon_column(sweep.column) or not cache or not sweep.kernels:
+        print(f"canon {sweep.column}: no canonical SDFG to render ahead (canon column with {cpf_cache.CACHE_ENV} only)")
+        return 0
+    env = dict(sweep.environ)
+    pool = render_pool.Pool(
+        kernels=sweep.kernels,
+        cache=pathlib.Path(cache),
+        target=cpf_cache.Target.GPU if is_device_column(sweep.column) else cpf_cache.Target.CPU,
+        datatype=sweep.datatype,
+        claims=claims_dir(sweep, Phase.RENDER),
+        scratch=build_root(sweep, jobs.Rank(0, 1)) / "render",
+        opt=sweep.opt,
+        python=env.get("HPCAGENT_BENCH_IMAGE_PYTHON") or sys.executable,
+        environ=env,
+        wall=positive_knob(env, "CANON_KERNEL_TIMEOUT_SEC", 7200),
+        heap_bytes=positive_knob(env, "CANON_KERNEL_MEM_KB", DEFAULT_KERNEL_MEM_KB) * BYTES_PER_KIB,
+    )
+    try:
+        return render_pool.render(pool)
+    finally:
+        shutil.rmtree(pool.scratch, ignore_errors=True)
 
 
 def finish(sweep: Sweep) -> int:
@@ -460,7 +518,7 @@ def configure(parser: argparse.ArgumentParser) -> None:
         "--phase",
         choices=Phase.texts(),
         default=Phase.ALL.text,
-        help="begin (1 task), run (all tasks), finish (1 task)",
+        help="begin (1 task), render (1 task per node), run (all tasks), finish (1 task)",
     )
     parser.add_argument(
         "--opt", type=pathlib.Path, default=None, help="the checkout the kernels run from (default this one)"
@@ -526,14 +584,18 @@ def run_action(args: argparse.Namespace, rank: jobs.Rank) -> int:
     phase = Phase.parse(args.phase)
     if phase is Phase.ALL and rank.size != 1:
         raise SystemExit(
-            f"baseline: {rank.size} tasks: run --phase begin (one task), run (all tasks) and finish (one task) as "
-            "three steps (hpcagent_bench/cluster/baseline.sbatch)"
+            f"baseline: {rank.size} tasks: run --phase begin (one task), render (one task per node), run (all tasks) "
+            "and finish (one task) as four steps (hpcagent_bench/cluster/baseline.sbatch)"
         )
     environ = cache_environment(opt, os.environ) if phase is not Phase.RUN else dict(os.environ)
     kernels = resolve_kernels(args.tag, args.kernels, args.kernels_file) if phase is not Phase.FINISH else ()
     sweep = Sweep(column, args.out_root.resolve(), kernels, args.preset, opt, environ, args.datatype)
     if phase in (Phase.BEGIN, Phase.ALL) and rank.index == 0:
         begin(sweep)
+    if phase in (Phase.RENDER, Phase.ALL):
+        status = render(sweep)
+        if status != 0:
+            return status
     if phase in (Phase.RUN, Phase.ALL):
         status = run(sweep, rank)
         if status != 0:

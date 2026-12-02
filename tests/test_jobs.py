@@ -58,18 +58,6 @@ def test_a_task_that_is_not_a_rank_is_refused(environ: dict[str, str]) -> None:
         jobs.rank_from_environ(environ)
 
 
-@pytest.mark.parametrize("size", [1, 2, 3, 5])
-def test_the_shares_of_all_ranks_are_disjoint_and_hold_every_item(size: int) -> None:
-    items = list(range(11))
-    shares = [jobs.share(items, jobs.Rank(index, size)) for index in range(size)]
-    assert sorted(item for share in shares for item in share) == items
-    assert shares[0] == items[0::size]
-
-
-def test_a_rank_beyond_the_item_count_has_an_empty_share() -> None:
-    assert jobs.share(["a", "b"], jobs.Rank(3, 4)) == []
-
-
 def test_every_action_is_registered_once_and_listed_by_the_cli() -> None:
     names = [action.name for action in jobs.ACTIONS]
     assert len(set(names)) == len(names)

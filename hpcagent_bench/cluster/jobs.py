@@ -60,7 +60,6 @@ __all__ = [
     "run_grade_under",
     "run_prepare",
     "run_slots",
-    "share",
     "slot_width",
     "split_shard",
     "task_slots",
@@ -125,12 +124,6 @@ def adopt_shard(environ: MutableMapping[str, str], shard: Mapping[str, str]) -> 
     for name in MPI_LAUNCHER_VARS:
         environ.pop(name, None)
     environ.update(shard)
-
-
-def share[T](items: Sequence[T], rank: Rank) -> list[T]:
-    """This rank's items: every ``rank.size``-th one from ``rank.index``, so the shares are disjoint and
-    together hold everything, whatever ``len(items)`` is (a rank may get none)."""
-    return list(items[rank.index :: rank.size])
 
 
 def task_slots() -> int:
@@ -425,8 +418,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     relaunch_under_openmp_env(words)
     action = next(candidate for candidate in ACTIONS if candidate.name == args.action)
     rank = rank_from_environ()
-    # A gang worker launches its own ranks on whole nodes: it never splits into slots.
-    slots = 1 if args.action == "grade-under" and args.gangs else task_slots()
+    # A gang worker launches its own ranks on whole nodes, and a baseline render phase pins one worker per core of
+    # the task itself (render_pool): neither splits into slots.
+    whole_task = (args.action == "grade-under" and args.gangs) or (args.action == "baseline" and args.phase == "render")
+    slots = 1 if whole_task else task_slots()
     if slots == 1:
         return action.run(args, rank)
     return run_slots(action, args, rank, slots)
