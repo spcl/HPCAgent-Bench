@@ -86,7 +86,7 @@ sbatch --gpus=gb10:1 --time=02:00:00 \
     rooflining/profile_roofline.sh rooflining/benchmarks_all_kernels.txt
 ```
 
-Environment overrides: `BENCHMARKS_FILE`, `FRAMEWORK` (`triton`), `PRESET` (`M`), `DTYPE` (`fp32-if-allowed`), `CYCLES` (`1`), `LAUNCH_SKIP` (`0`), `CUDA_MODULE` (`cuda/13.4.1`), `OUT_DIR`.
+Environment overrides: `BENCHMARKS_FILE`, `FRAMEWORK` (`triton`), `PRESET` (`M`), `DTYPE` (`fp32-if-allowed`), `CYCLES` (`1`), `LAUNCH_SKIP` (`0`), `TIMING_REPEATS` (`3`), `RUN_REPEATS` (`1`), `NCU_SAMPLES_PER_KERNEL` (`1` = mean-duration invocation; `>1` = stratified quantiles; `0` = all), `CANON_DB`, `CANON_RUN`, `CUDA_MODULE` (`cuda/13.4.1`), `OUT_DIR`.
 
 ### Re-Plot Standalone on the Login Node (No GPU Needed)
 
@@ -101,7 +101,9 @@ uv run python plot_roofline.py \
     --theoretical \
     --per-category \
     --mode sum \
-    --allow-inst-fallback
+    --allow-inst-fallback \
+    --canon-db results/canon.db \
+    --canon-column triton
 ```
 
 #### CLI Flags for `plot_roofline.py`
@@ -109,9 +111,11 @@ uv run python plot_roofline.py \
 | Flag | Description |
 | :--- | :--- |
 | `--precision auto\|fp32\|fp64\|fp16` | Target precision (`auto`, default, selects `fp32`/`fp64` per benchmark from `.meta.json` or counters). |
-| `--theoretical` | Computes algorithmic points ($W_{\text{alg}}, B_{\min}$), amplification ratios, and `triage_diagnosis` from `theoretical_models.py`. |
+| `--theoretical` | Computes algorithmic points ($W_{\text{alg}}, B_{\min}$), amplification ratios, `launch_overhead_ratio`, and `triage_diagnosis` from `theoretical_models.py`. |
 | `--view both\|empirical\|algorithmic` | Selects which points to plot when `--theoretical` is enabled (default: `both`). |
 | `--per-category` | Generates one dedicated Roofline plot per benchmark category (`<out-prefix>_cat_<category>.png/.pdf`). |
+| `--canon-db <path>` | Optional HPCAgent-Bench SQLite results DB (`canon` table) supplying end-to-end `median_ms` wall runtimes (`wall_time_source=canon_db`). |
+| `--canon-run <label>` / `--canon-column <col>` | Optional `run` and framework `column` (default: `triton`) filters for `--canon-db`. |
 | `--mode sum\|dominant` | Aggregates across all matched subkernels (`sum`, default) or picks the single longest weighted launch (`dominant`). |
 | `--allow-inst-fallback` | Falls back to executed thread instructions when an operation has `0` FP ops (integer/graph/FSM benchmarks). |
 | `--list-kernels` | Prints every profiled launch inside each CSV. |

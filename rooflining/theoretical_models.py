@@ -46,6 +46,7 @@ class ModelSpec:
     cycles: Optional[Callable[[Params, Extra], float]] = None
     inout_args: Tuple[str, ...] = ()
     b_min: Optional[Callable[[Params, Extra, ArrayBytes, int], float]] = None
+    uses_vendor_or_torch: bool = False
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,8 @@ class TheoreticalResult:
     alg_gops: float
     can_compare_ratios: bool
     rationale: str
+    time_source: str = "ncu"
+    full_device_time_s: Optional[float] = None
 
 
 DTYPE_ITEMSIZE: Dict[str, int] = {
@@ -270,6 +273,7 @@ THEORETICAL_MODELS: Dict[str, ModelSpec] = {
         op_kind="FLOP",
         scope="full",
         w_alg=lambda p, e: float((32.0 / 3.0 + 32.0) * (p["N"] ** 3)),
+        uses_vendor_or_torch=True,
         rationale="Generalized Hermitian eigh: 2 complex Hermitian eigensolves (~32/3 N^3 real FLOPs) + 4 complex GEMMs (32 N^3 real FLOPs).",
     ),
     "gaussian": ModelSpec(
@@ -302,6 +306,7 @@ THEORETICAL_MODELS: Dict[str, ModelSpec] = {
         op_kind="FLOP",
         scope="full",
         w_alg=lambda p, e: float((8.0 / 3.0) * (p["N"] ** 3)),
+        uses_vendor_or_torch=True,
         rationale="Symmetric dense eigensolve with eigenvectors: (4/3)N^3 Householder tridiagonalization + (4/3)N^3 eigenvector back-transform.",
     ),
     "mixed_precision_ir": ModelSpec(
@@ -309,6 +314,7 @@ THEORETICAL_MODELS: Dict[str, ModelSpec] = {
         op_kind="FLOP",
         scope="non_uniform_loop",
         w_alg=lambda p, e: float((2.0 / 3.0) * (p["N"] ** 3) + 6.0 * (p["N"] ** 2)),
+        uses_vendor_or_torch=True,
         rationale="FP32 LU factorization ((2/3)N^3) dominates over triangular solves and FP64 iterative-refinement residuals (~6 N^2).",
     ),
     "qe_newdxx_g": ModelSpec(
@@ -483,6 +489,7 @@ THEORETICAL_MODELS: Dict[str, ModelSpec] = {
         op_kind="INT_OP",
         scope="full",
         w_alg=lambda p, e: float(2 * p["H"] * p["W"]),
+        uses_vendor_or_torch=True,
         rationale="1 histogram bin increment + 1 LUT remapping op per pixel (2*H*W ops; nbins CDF/LUT work is negligible).",
     ),
     "kmeans": ModelSpec(
@@ -589,6 +596,7 @@ THEORETICAL_MODELS: Dict[str, ModelSpec] = {
             * 2
             * (p["block_size"] ** 3)
         ),
+        uses_vendor_or_torch=True,
         rationale="Sparse block-matrix multiply: expected matching (i,k,j) block triples x 2*block_size^3 FLOPs per dense block GEMM.",
     ),
     "spgemm_hash": ModelSpec(
@@ -600,6 +608,7 @@ THEORETICAL_MODELS: Dict[str, ModelSpec] = {
             * e.get("A_nnz", p.get("nnz_A", 1))
             * (e.get("B_nnz", p.get("nnz_B", 1)) / max(1, p["K"]))
         ),
+        uses_vendor_or_torch=True,
         rationale="Two-pass hash symbolic SpGEMM (count + fill): expected nnz_A*(nnz_B/K) products x ~4 hash/insert int ops x 2 passes.",
     ),
     # --------------------------------------------------------------------------
@@ -775,10 +784,20 @@ def evaluate_theoretical(
     meta: Dict[str, Any],
     ncu_time_s: float,
     repo_root: Optional[Path] = None,
+    wall_time_s_override: Optional[float] = None,
+    wall_time_source: str = "",
 ) -> Optional[TheoreticalResult]:
     """
     Evaluate theoretical algorithmic coordinates (W_alg, B_min, AI_alg, Perf_alg)
     aligned to the profiled scope of `bench_name`.
+
+    - When `wall_time_s_override` (e.g. from HPCAgent-Bench canon DB) is provided,
+      uses that end-to-end wall time with full-problem (W_alg, B_min) for the
+      algorithmic roofline point.
+    - For hybrid PyTorch/vendor-library benchmarks (`uses_vendor_or_torch=True`)
+      profiled in Triton-only explicit mode, uses end-to-end wall time instead of
+      dividing full-problem W_alg by a partial Triton glue kernel's `ncu_time_s`,
+      and disables partial-vs-full amplification ratios.
     """
     spec = THEORETICAL_MODELS.get(bench_name)
     if spec is None:
@@ -820,37 +839,83 @@ def evaluate_theoretical(
     discovery_mode = str(meta.get("discovery_mode") or "explicit")
     has_weights = bool(meta.get("subkernel_weights"))
     profiled_cycles = float(meta.get("cycles") or 1)
-    full_call_time_s = meta.get("full_call_time_s")
-    full_t = float(full_call_time_s) if full_call_time_s is not None and float(full_call_time_s) > 0 else None
+    meta_subs = [str(s) for s in (meta.get("subkernels") or []) if str(s).strip()]
+    is_partial_hybrid = (
+        spec.uses_vendor_or_torch
+        and discovery_mode == "explicit"
+        and bool(meta_subs)
+        and all(s.startswith("_") for s in meta_subs)
+    )
 
-    if spec.scope == "full":
+    full_call_raw = meta.get("full_call_time_s")
+    pass1_full_t = float(full_call_raw) if full_call_raw is not None and float(full_call_raw) > 0 else None
+    e2e_wall_t = wall_time_s_override if (wall_time_s_override is not None and wall_time_s_override > 0) else pass1_full_t
+    e2e_source = wall_time_source if (wall_time_s_override is not None and wall_time_s_override > 0) else ("pass1_cuda_event" if pass1_full_t is not None else "")
+
+    full_device_time_s: Optional[float] = None
+    time_source = "ncu"
+
+    if is_partial_hybrid:
+        # Triton-only explicit profile on a hybrid PyTorch/cuSOLVER benchmark:
+        # never divide full-problem W_alg by a tiny Triton glue kernel's ncu time.
+        if e2e_wall_t is None:
+            return None
+        total_cycles = float(spec.cycles(params, extra)) if (spec.scope == "per_cycle" and spec.cycles is not None) else 1.0
+        w_alg = base_w * total_cycles if spec.scope == "per_cycle" else base_w
+        b_min = base_b * total_cycles if spec.scope == "per_cycle" else base_b
+        time_s = e2e_wall_t
+        time_source = e2e_source or "pass1_cuda_event"
+        can_compare_ratios = False
+    elif spec.scope == "full":
         w_alg = base_w
         b_min = base_b
-        time_s = ncu_time_s
+        full_device_time_s = ncu_time_s
+        if wall_time_s_override is not None and wall_time_s_override > 0:
+            time_s = wall_time_s_override
+            time_source = wall_time_source or "canon_db"
+        else:
+            time_s = ncu_time_s
+            time_source = "ncu"
         can_compare_ratios = True
     elif spec.scope == "per_cycle":
         total_cycles = float(spec.cycles(params, extra)) if spec.cycles is not None else 1.0
         if discovery_mode == "auto" and has_weights:
-            # Weighted ncu totals represent the full call (all iterations).
             w_alg = base_w * total_cycles
             b_min = base_b * total_cycles
-            time_s = ncu_time_s
+            full_device_time_s = ncu_time_s
+            if wall_time_s_override is not None and wall_time_s_override > 0:
+                time_s = wall_time_s_override
+                time_source = wall_time_source or "canon_db"
+            else:
+                time_s = ncu_time_s
+                time_source = "ncu"
             can_compare_ratios = True
         else:
-            # Explicit mode profiled `profiled_cycles` iterations (default 1).
-            w_alg = base_w * profiled_cycles
-            b_min = base_b * profiled_cycles
-            time_s = ncu_time_s
-            can_compare_ratios = True
+            full_device_time_s = ncu_time_s * (total_cycles / max(1.0, profiled_cycles))
+            if wall_time_s_override is not None and wall_time_s_override > 0:
+                w_alg = base_w * total_cycles
+                b_min = base_b * total_cycles
+                time_s = wall_time_s_override
+                time_source = wall_time_source or "canon_db"
+                can_compare_ratios = False
+            else:
+                w_alg = base_w * profiled_cycles
+                b_min = base_b * profiled_cycles
+                time_s = ncu_time_s
+                time_source = "ncu"
+                can_compare_ratios = True
     else:
-        # non_uniform_loop: full-problem W_alg & B_min; use full_call_time_s when available.
+        # non_uniform_loop: full-problem W_alg & B_min against end-to-end wall time
         w_alg = base_w
         b_min = base_b
-        if full_t is not None:
-            time_s = full_t
+        if discovery_mode == "auto" and has_weights:
+            full_device_time_s = ncu_time_s
+        if e2e_wall_t is not None:
+            time_s = e2e_wall_t
+            time_source = e2e_source or "pass1_cuda_event"
         else:
             time_s = ncu_time_s
-        # Only compare Q_DRAM/B_min and W_ncu/W_alg if ncu covered the weighted full call.
+            time_source = "ncu"
         can_compare_ratios = discovery_mode == "auto" and has_weights
 
     alg_ai = w_alg / b_min if b_min > 0 else 0.0
@@ -868,4 +933,6 @@ def evaluate_theoretical(
         alg_gops=alg_gops,
         can_compare_ratios=can_compare_ratios,
         rationale=spec.rationale,
+        time_source=time_source,
+        full_device_time_s=full_device_time_s,
     )

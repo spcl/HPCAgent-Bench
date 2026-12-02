@@ -2,7 +2,7 @@
 #SBATCH --job-name=ncu_roofline
 #SBATCH -A dphpc
 #SBATCH --gpus=5060ti:1            # Switch to gb10:1 for ARM64
-#SBATCH --time=01:00:00
+#SBATCH --time=03:00:00
 #SBATCH --output=ncu_roofline_%j.out
 #SBATCH --error=ncu_roofline_%j.err
 
@@ -160,15 +160,20 @@ echo "Validated $TOTAL_COUNT benchmark entries in $BENCHMARKS_FILE (explicit=$EX
 FRAMEWORK="${FRAMEWORK:-triton}"          # Tag recorded in metadata (can be extended for lib baselines later)
 PRESET="${PRESET:-M}"                     # Preset M gives representative GPU workloads (S is usually too small)
 DTYPE="${DTYPE:-fp32-if-allowed}"         # float32 where allowed, else float64 for fp64-only kernels
-CYCLES="${CYCLES:-1}"                     # Number of full subkernel cycles to capture (default: 1 logical pass)
-LAUNCH_SKIP="${LAUNCH_SKIP:-0}"           # Matching launches to skip before capturing (default: 0; Pass 1 already warms up)
+CYCLES="${CYCLES:-1}"                     # Explicit mode: number of full subkernel cycles to capture (default: 1)
+LAUNCH_SKIP="${LAUNCH_SKIP:-0}"           # Explicit mode: matching launches to skip before capturing (default: 0)
+TIMING_REPEATS="${TIMING_REPEATS:-3}"     # Pass 1: warmed-up CUDA-event runs for median full_call_time_s
+RUN_REPEATS="${RUN_REPEATS:-1}"           # Pass 2: `-r` repetitions passed to `hpcagent-bench run-framework` under ncu
+NCU_SAMPLES_PER_KERNEL="${NCU_SAMPLES_PER_KERNEL:-1}"  # Auto mode: representative invocations per unique kernel (1=mean-duration, >1=quantiles, 0=all)
+CANON_DB="${CANON_DB:-}"                  # Optional HPCAgent-Bench SQLite canon DB for wall runtimes in plot_roofline.py
+CANON_RUN="${CANON_RUN:-}"                # Optional run filter for CANON_DB
 CUDA_MODULE="${CUDA_MODULE:-cuda/13.4.1}"  # Matches Blackwell (5060 Ti / GB10) and .ncu-repz format
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/results/ncu_roofline_${SLURM_JOB_ID:-local}}"
 mkdir -p "$OUT_DIR"
 PROFILE_LOG="${OUT_DIR}/profiled_kernels.log"
 : > "$PROFILE_LOG"
 echo "# Profiled kernels log — $(date -Iseconds)" >> "$PROFILE_LOG"
-echo "# Input file: $BENCHMARKS_FILE (framework=$FRAMEWORK, preset=$PRESET, dtype=$DTYPE)" >> "$PROFILE_LOG"
+echo "# Input file: $BENCHMARKS_FILE (framework=$FRAMEWORK, preset=$PRESET, dtype=$DTYPE, timing_repeats=$TIMING_REPEATS, run_repeats=$RUN_REPEATS, cycles=$CYCLES, samples_per_kernel=$NCU_SAMPLES_PER_KERNEL)" >> "$PROFILE_LOG"
 
 # ==============================================================================
 # 2. Load CUDA Module (provides `ncu`) & Verify
@@ -273,12 +278,13 @@ for entry in "${BENCHMARKS[@]}"; do
         echo "=================================================================="
 
         # --- Pass 1: Unprofiled warmup + autotuning + runtime stats capture ---
-        echo "--> Pass 1/2: Warming up Triton autotune cache & collecting runtime stats..."
+        echo "--> Pass 1/2: Warming up Triton autotune cache & timing $TIMING_REPEATS call(s)..."
         if ! uv run python "$DISCOVER_SCRIPT" \
             -b "$kernel" \
             -f "$FRAMEWORK" \
             -p "$PRESET" \
             -d "$DTYPE" \
+            --timing-repeats "$TIMING_REPEATS" \
             --stats-only \
             --out-json "$DISCOVER_JSON"; then
             record_failure "$kernel" "$DISCOVERY_MODE" "Pass 1 warmup/stats capture failed"
@@ -295,18 +301,51 @@ for entry in "${BENCHMARKS[@]}"; do
         )
         NCU_FILTER_DESC="--kernel-name regex:^(${joined_regex})$ --launch-skip $LAUNCH_SKIP --launch-count $launch_count"
         echo "--> Pass 2/2: Profiling explicit set: $NCU_FILTER_DESC"
+
+        rm -f "${REP_FILE}.ncu-repz" "${REP_FILE}.ncu-rep"
+        if ! ncu --set roofline \
+            --target-processes all \
+            "${NCU_FILTER_ARGS[@]}" \
+            --force-overwrite \
+            -o "$REP_FILE" \
+            uv run hpcagent-bench run-framework \
+                -f "$FRAMEWORK" \
+                -b "$kernel" \
+                -p "$PRESET" \
+                -d "$DTYPE" \
+                -r "$RUN_REPEATS"; then
+            record_failure "$kernel" "$DISCOVERY_MODE" "Pass 2 ncu run failed"
+            continue
+        fi
+
+        if [[ -f "${REP_FILE}.ncu-repz" ]]; then
+            ACTUAL_REP="${REP_FILE}.ncu-repz"
+        elif [[ -f "${REP_FILE}.ncu-rep" ]]; then
+            ACTUAL_REP="${REP_FILE}.ncu-rep"
+        else
+            record_failure "$kernel" "$DISCOVERY_MODE" "no .ncu-repz/.ncu-rep report written (no matching kernels profiled — check .err log)"
+            continue
+        fi
+
+        if ! ncu --import "$ACTUAL_REP" --page raw --csv > "$CSV_FILE"; then
+            rm -f "$CSV_FILE"
+            record_failure "$kernel" "$DISCOVERY_MODE" "ncu --import failed on $ACTUAL_REP"
+            continue
+        fi
     else
         DISCOVERY_MODE="auto"
-        echo "  Mode: auto-discover minimal GPU kernel set (torch.profiler)"
+        echo "  Mode: auto-discover minimal GPU kernel set (torch.profiler, samples_per_kernel=$NCU_SAMPLES_PER_KERNEL)"
         echo "=================================================================="
 
-        # --- Pass 1: Warmup + auto-discover minimal unique kernel set & call counts ---
-        echo "--> Pass 1/2: Warming up & discovering minimal GPU kernel set..."
+        # --- Pass 1: Warmup + timing + auto-discover minimal unique kernel set & representative invocations ---
+        echo "--> Pass 1/2: Warming up, timing $TIMING_REPEATS call(s), & discovering minimal GPU kernel set..."
         if ! uv run python "$DISCOVER_SCRIPT" \
             -b "$kernel" \
             -f "$FRAMEWORK" \
             -p "$PRESET" \
             -d "$DTYPE" \
+            --timing-repeats "$TIMING_REPEATS" \
+            --samples-per-kernel "$NCU_SAMPLES_PER_KERNEL" \
             --out-json "$DISCOVER_JSON"; then
             record_failure "$kernel" "$DISCOVERY_MODE" "Pass 1 auto-discovery failed"
             continue
@@ -322,54 +361,110 @@ for s in d["subkernels"]:
             record_failure "$kernel" "$DISCOVERY_MODE" "auto-discovery found 0 GPU kernels"
             continue
         fi
+
+        # Group discovered kernels by their target invocation spec (most benchmarks have 1 group: ^1$)
+        mapfile -t INV_GROUPS < <(uv run python - "$DISCOVER_JSON" "$LAUNCH_SKIP" <<'PY'
+import json, re, sys
+from collections import defaultdict
+
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+skip = int(sys.argv[2])
+invs_map = d.get("subkernel_invocations") or {}
+groups = defaultdict(list)
+for name in d["subkernels"]:
+    invs = invs_map.get(name) or [1]
+    shifted = tuple(int(v) + skip for v in invs)
+    groups[shifted].append(name)
+
+for shifted, names in groups.items():
+    k_regex = "|".join(re.escape(n) for n in names)
+    inv_regex = "^(" + "|".join(str(v) for v in shifted) + ")$"
+    print(f"{inv_regex}\t{k_regex}")
+PY
+)
         SUBKERNEL_WEIGHTS_JSON="$(uv run python -c '
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 print(json.dumps(d["subkernel_weights"]))
 ' "$DISCOVER_JSON")"
 
-        # --- Build ncu filtering flags (1st invocation of each unique discovered kernel) ---
-        joined_regex="$(uv run python -c 'import re, sys; print("|".join(re.escape(s) for s in sys.argv[1:]))' "${SUBKERNELS[@]}")"
-        inv_nr=$(( LAUNCH_SKIP + 1 ))
-        NCU_FILTER_ARGS=(
-            --kernel-id "::regex:^(${joined_regex})$:${inv_nr}"
-        )
-        NCU_FILTER_DESC="--kernel-id ::regex:^(${joined_regex})$:${inv_nr} (1 launch per unique kernel; weights=$SUBKERNEL_WEIGHTS_JSON)"
-        echo "--> Pass 2/2: Profiling minimal discovered set (${#SUBKERNELS[@]} unique kernels): $NCU_FILTER_DESC"
-    fi
+        NCU_FILTER_DESC=""
+        GROUP_CSVS=()
+        GROUP_FAILED=0
+        rm -f "${REP_FILE}.ncu-repz" "${REP_FILE}.ncu-rep" "${REP_FILE}_g"*.ncu-rep* "${REP_FILE}_g"*.csv
 
-    # Remove any stale report files from previous runs in the same OUT_DIR
-    rm -f "${REP_FILE}.ncu-repz" "${REP_FILE}.ncu-rep"
+        for g_idx in "${!INV_GROUPS[@]}"; do
+            IFS=$'\t' read -r g_inv_regex g_k_regex <<< "${INV_GROUPS[$g_idx]}"
+            g_filter="::regex:^(${g_k_regex})$:${g_inv_regex}"
+            if [[ ${#INV_GROUPS[@]} -eq 1 ]]; then
+                g_rep="$REP_FILE"
+                g_csv="$CSV_FILE"
+            else
+                g_rep="${REP_FILE}_g${g_idx}"
+                g_csv="${REP_FILE}_g${g_idx}.csv"
+            fi
+            NCU_FILTER_DESC="${NCU_FILTER_DESC:+${NCU_FILTER_DESC}; }--kernel-id ${g_filter}"
+            echo "--> Pass 2/2 [group $((g_idx + 1))/${#INV_GROUPS[@]}]: Profiling --kernel-id ${g_filter}"
 
-    if ! ncu --set roofline \
-        --target-processes all \
-        "${NCU_FILTER_ARGS[@]}" \
-        --force-overwrite \
-        -o "$REP_FILE" \
-        uv run hpcagent-bench run-framework \
-            -f "$FRAMEWORK" \
-            -b "$kernel" \
-            -p "$PRESET" \
-            -d "$DTYPE" \
-            -r 1; then
-        record_failure "$kernel" "$DISCOVERY_MODE" "Pass 2 ncu run failed"
-        continue
-    fi
+            if ! ncu --set roofline \
+                --target-processes all \
+                --kernel-id "$g_filter" \
+                --force-overwrite \
+                -o "$g_rep" \
+                uv run hpcagent-bench run-framework \
+                    -f "$FRAMEWORK" \
+                    -b "$kernel" \
+                    -p "$PRESET" \
+                    -d "$DTYPE" \
+                    -r "$RUN_REPEATS"; then
+                record_failure "$kernel" "$DISCOVERY_MODE" "Pass 2 ncu run failed (group $g_idx)"
+                GROUP_FAILED=1
+                break
+            fi
 
-    # Handle both .ncu-repz (CUDA 13.x compressed) and .ncu-rep (uncompressed)
-    if [[ -f "${REP_FILE}.ncu-repz" ]]; then
-        ACTUAL_REP="${REP_FILE}.ncu-repz"
-    elif [[ -f "${REP_FILE}.ncu-rep" ]]; then
-        ACTUAL_REP="${REP_FILE}.ncu-rep"
-    else
-        record_failure "$kernel" "$DISCOVERY_MODE" "no .ncu-repz/.ncu-rep report written (no matching kernels profiled — check .err log)"
-        continue
-    fi
+            if [[ -f "${g_rep}.ncu-repz" ]]; then
+                ACTUAL_REP="${g_rep}.ncu-repz"
+            elif [[ -f "${g_rep}.ncu-rep" ]]; then
+                ACTUAL_REP="${g_rep}.ncu-rep"
+            else
+                record_failure "$kernel" "$DISCOVERY_MODE" "no .ncu-repz/.ncu-rep report written (group $g_idx — check .err log)"
+                GROUP_FAILED=1
+                break
+            fi
 
-    if ! ncu --import "$ACTUAL_REP" --page raw --csv > "$CSV_FILE"; then
-        rm -f "$CSV_FILE"
-        record_failure "$kernel" "$DISCOVERY_MODE" "ncu --import failed on $ACTUAL_REP"
-        continue
+            if ! ncu --import "$ACTUAL_REP" --page raw --csv > "$g_csv"; then
+                rm -f "$g_csv"
+                record_failure "$kernel" "$DISCOVERY_MODE" "ncu --import failed on $ACTUAL_REP"
+                GROUP_FAILED=1
+                break
+            fi
+            GROUP_CSVS+=("$g_csv")
+        done
+
+        [[ "$GROUP_FAILED" -eq 1 ]] && continue
+
+        # Merge multiple invocation-group CSVs into the single <kernel>.csv
+        if [[ ${#GROUP_CSVS[@]} -gt 1 ]]; then
+            uv run python - "$CSV_FILE" "${GROUP_CSVS[@]}" <<'PY'
+import sys
+
+out_csv = sys.argv[1]
+in_csvs = sys.argv[2:]
+header_written = False
+with open(out_csv, "w", encoding="utf-8") as out_f:
+    for path in in_csvs:
+        lines = [ln for ln in open(path, encoding="utf-8", errors="replace") if not ln.startswith("==")]
+        if len(lines) < 3:
+            continue
+        if not header_written:
+            out_f.writelines(lines)
+            header_written = True
+        else:
+            out_f.writelines(lines[2:])
+PY
+            rm -f "${GROUP_CSVS[@]}"
+        fi
+        NCU_FILTER_DESC="${NCU_FILTER_DESC} (weights=${SUBKERNEL_WEIGHTS_JSON})"
     fi
 
     # Write sidecar metadata merging Pass 1 stats/discovery with ncu manifest
@@ -389,10 +484,13 @@ meta = {
     "resolved_dtype": disc.get("resolved_dtype", dtype),
     "discovery_mode": mode,
     "cycles": int(cycles),
+    "timing_repeats": disc.get("timing_repeats"),
     "full_call_time_s": disc.get("full_call_time_s"),
+    "full_call_times_s": disc.get("full_call_times_s"),
     "discovered_total_launches": disc.get("total_launches"),
     "subkernels": subkernels,
     "subkernel_weights": disc.get("subkernel_weights", {}) if mode == "auto" else {},
+    "subkernel_invocations": disc.get("subkernel_invocations", {}) if mode == "auto" else {},
     "params": disc.get("params", {}),
     "data_stats": disc.get("data_stats", {}),
 }
@@ -471,6 +569,11 @@ elif [[ -f "$PLOT_SCRIPT" ]]; then
     echo "=================================================================="
     echo "Generating end-to-end aggregated roofline plot using $PLOT_SCRIPT..."
     echo "=================================================================="
+    PLOT_EXTRA_ARGS=()
+    if [[ -n "$CANON_DB" ]]; then
+        PLOT_EXTRA_ARGS+=(--canon-db "$CANON_DB" --canon-column "$FRAMEWORK")
+        [[ -n "$CANON_RUN" ]] && PLOT_EXTRA_ARGS+=(--canon-run "$CANON_RUN")
+    fi
     uv run python "$PLOT_SCRIPT" \
         --input-dir "$OUT_DIR" \
         --out-prefix "${OUT_DIR}/roofline_summary" \
@@ -478,7 +581,8 @@ elif [[ -f "$PLOT_SCRIPT" ]]; then
         --theoretical \
         --per-category \
         --mode sum \
-        --allow-inst-fallback
+        --allow-inst-fallback \
+        "${PLOT_EXTRA_ARGS[@]}"
 else
     echo "[WARN] Expected $PLOT_SCRIPT not found; skipping automatic plot generation."
 fi
