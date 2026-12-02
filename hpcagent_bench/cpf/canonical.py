@@ -21,7 +21,7 @@ from hpcagent_bench import array_facts, framework_cache, modules, paths, phase_c
 from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.cpf import cache as cpf_cache
 from hpcagent_bench.cpf.cache import RenderVerdict, Role, Target
-from hpcagent_bench.spec import BenchSpec
+from hpcagent_bench.spec import BenchSpec, plugin_module_name
 from hpcagent_bench.support.bindings.contract import binding_from_spec
 from hpcagent_bench.translators.numpyto_common.naming import fptype_tag
 
@@ -231,10 +231,11 @@ def canonical_key(
     nonnegative: frozenset[str] = frozenset(),
     positive: frozenset[str] = frozenset(),
     array_facts: list[object] | None = None,
+    specialize: bool = True,
 ) -> str:
     """The canonical entry of ``program`` at dace ``commit`` for ``target``, keyed on ``small``, ``nonnegative``,
-    ``positive`` and ``array_facts`` (:func:`hpcagent_bench.array_facts.key`) only when set (so other entries keep
-    their key)."""
+    ``positive``, ``array_facts`` (:func:`hpcagent_bench.array_facts.key`) and an unspecialized finalize only when
+    set (so other entries keep their key)."""
     options: dict[str, object] = {
         "precision": fptype_tag(precision),
         "target": target.text,
@@ -249,6 +250,8 @@ def canonical_key(
         options["positive"] = sorted(positive)
     if array_facts is not None:
         options["array_facts"] = array_facts
+    if not specialize:
+        options["specialize"] = False
     return cpf_cache.cache_key("canonical", file_sha256(program), commit, options)
 
 
@@ -288,7 +291,8 @@ PARSE_SIMPLIFY = True
 def parse_program(spec: BenchSpec, impl: pathlib.Path, precision: str) -> "SDFG | RenderFailure":
     """Step 2: the entry program's parsed SDFG, or the ``noprogram`` verdict."""
     bind_precision(precision)
-    module = importlib.import_module(".".join(impl.relative_to(paths.ROOT).with_suffix("").parts))
+    dotted = plugin_module_name(impl) or ".".join(impl.relative_to(paths.ROOT).with_suffix("").parts)
+    module = importlib.import_module(dotted)
     prog = resolve_program(module, impl, spec.func_name)
     if prog is None:
         return RenderFailure(RenderVerdict.NOPROGRAM)
@@ -351,11 +355,13 @@ def canonicalize_for(
     nonnegative: frozenset[str] = frozenset(),
     positive: frozenset[str] = frozenset(),
     stats: dict[str, object] | None = None,
+    specialize: bool = True,
 ) -> None:
     """Step 3, in place: declare ``small``, ``positive`` and ``nonnegative`` symbols (others have unknown sign), canonicalize,
     offload on GPU, then finalize. Without the finalize tail the unit renders SEQUENTIAL; finalize rejects a GPU
     graph never offloaded. A ``stats`` dict is filled with canonicalize's record: the stage that settled each loop
-    and the seconds spent, in total and inside Z3 and isl."""
+    and the seconds spent, in total and inside Z3 and isl. ``specialize=False`` offloads and finalizes without the
+    CPU/GPU specialization passes (dace-extended >= 1.0.6)."""
     from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
 
@@ -369,13 +375,21 @@ def canonicalize_for(
         nonnegative_symbols=sorted(nonnegative),
         stats=stats,
     )
+    # Named only when off: a dace-extended before 1.0.6 has no such option and keeps every specialized key working.
+    unspecialized: dict[str, bool] = {} if specialize else {"specialize": False}
     if target is Target.GPU:
-        offload_to_gpu(sdfg)
-    finalize_for_target(sdfg, target.text, validate=True)
+        offload_to_gpu(sdfg, **unspecialized)
+    finalize_for_target(sdfg, target.text, validate=True, **unspecialized)
 
 
 def produce(
-    spec: BenchSpec, impl: pathlib.Path, key: str, cache_root: pathlib.Path, precision: str, target: Target
+    spec: BenchSpec,
+    impl: pathlib.Path,
+    key: str,
+    cache_root: pathlib.Path,
+    precision: str,
+    target: Target,
+    specialize: bool = True,
 ) -> None:
     """Parse and canonicalize ``impl`` and publish the SDFG, or the ``Exception`` it raised, under ``key`` (a
     timeout or kill is not published, so it is retried)."""
@@ -391,7 +405,14 @@ def produce(
         if isinstance(parsed, RenderFailure):
             cpf_cache.publish(cache_root, key, {**fields, **parsed._asdict()})
             return
-        canonicalize_for(parsed, target, small_symbols(spec), nonnegative_symbols(spec), positive_symbols(spec))
+        canonicalize_for(
+            parsed,
+            target,
+            small_symbols(spec),
+            nonnegative_symbols(spec),
+            positive_symbols(spec),
+            specialize=specialize,
+        )
     except Exception as exc:  # noqa: BLE001 -- a raised error is a verdict worth remembering
         cpf_cache.publish(cache_root, key, {**fields, **failure(exc)._asdict()})
         return
@@ -404,16 +425,23 @@ def produce(
 
 
 def canonical_sdfg(
-    spec: BenchSpec, impl: pathlib.Path, key: str, cache_root: pathlib.Path, precision: str, target: Target
+    spec: BenchSpec,
+    impl: pathlib.Path,
+    key: str,
+    cache_root: pathlib.Path,
+    precision: str,
+    target: Target,
+    specialize: bool = True,
 ) -> "tuple[SDFG | RenderFailure, bool]":
-    """The canonical SDFG under ``key``, always loaded from the cache (produced first on a miss), and whether it was
-    already there; a cached failure comes back as its verdict."""
+    """The canonical SDFG under ``key``, always loaded from the cache (produced first on a miss, finalized with
+    ``specialize``, which ``key`` must name), and whether it was already there; a cached failure comes back as its
+    verdict."""
     from dace import SDFG
 
     entry = cpf_cache.read_entry(cache_root, key)
     cached = entry is not None
     if entry is None:
-        produce(spec, impl, key, cache_root, precision, target)
+        produce(spec, impl, key, cache_root, precision, target, specialize)
         entry = cpf_cache.read_entry(cache_root, key)
     if entry is None:
         raise RuntimeError(f"canonical entry {key} was not published")

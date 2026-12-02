@@ -98,7 +98,7 @@ def test_a_canonicalize_that_raises_is_cached_and_not_run_again(
         parsed.append(impl)
         return object()
 
-    def canonicalize(sdfg: object, target: str, *symbol_sets: frozenset[str]) -> None:
+    def canonicalize(sdfg: object, target: str, *symbol_sets: frozenset[str], specialize: bool = True) -> None:
         raise ValueError("cannot lift")
 
     monkeypatch.setattr(cpf_canonical, "parse_program", parse)
@@ -116,7 +116,7 @@ def test_a_canonicalize_ended_by_a_signal_is_not_cached(
 ) -> None:
     """A timeout ends the child through SIGTERM, which says nothing about the kernel; it must be retried."""
 
-    def canonicalize(sdfg: object, target: str, *symbol_sets: frozenset[str]) -> None:
+    def canonicalize(sdfg: object, target: str, *symbol_sets: frozenset[str], specialize: bool = True) -> None:
         raise SystemExit(143)
 
     monkeypatch.setattr(cpf_canonical, "parse_program", lambda spec, impl, precision: object())

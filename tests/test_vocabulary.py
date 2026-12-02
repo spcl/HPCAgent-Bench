@@ -89,6 +89,7 @@ PINNED_PACKETS = (
     "llm-friendly",
     "cpf-cpu-lean",
     "cpf-gpu-lean",
+    "cpf-gpu-lean-nospec",
     # a plugin's packet registers after every shipped one, so a new shipped packet moves its slot
     "autokernel",
 )

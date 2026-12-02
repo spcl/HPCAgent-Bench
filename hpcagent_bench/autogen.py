@@ -17,7 +17,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 
-from hpcagent_bench import framework_cache, paths, phase_clock
+from hpcagent_bench import framework_cache, phase_clock
 from hpcagent_bench.categories import Language, Track
 from hpcagent_bench.emit_bridge import bench_info_tempfile
 from hpcagent_bench.frameworks.framework import native_column_languages
@@ -117,7 +117,7 @@ def emit_target(target: str, numpy_py: pathlib.Path, kdir: pathlib.Path, bench_i
 
 def emit_targets(spec: BenchSpec, targets: Iterable[str]) -> dict[str, str]:
     """Emit ``targets`` for one spec to their canonical names (override-aware); returns ``{target: status}``."""
-    kdir = paths.BENCHMARKS / spec.relative_path
+    kdir = spec.folder
     numpy_py = kdir / f"{spec.module_name}_numpy.py"
     if not numpy_py.exists():
         return {}
@@ -165,7 +165,7 @@ def ensure(key: str, targets: Iterable[str]) -> None:
     targets = emittable(spec, targets)
     if not targets:
         return
-    kdir = paths.BENCHMARKS / spec.relative_path
+    kdir = spec.folder
     if not (kdir / f"{spec.module_name}_numpy.py").exists():
         return
     with autogen_lock(kdir):
@@ -262,7 +262,7 @@ def emit_native(spec: BenchSpec, langs: Iterable[Language]) -> dict[str, str]:
     from hpcagent_bench.emit_bridge import emit_kernel
     from hpcagent_bench.translators.numpyto_common.emit_io import write_generated
 
-    kdir = paths.BENCHMARKS / spec.relative_path
+    kdir = spec.folder
     numpy_py = kdir / f"{spec.module_name}_numpy.py"
     out: dict[str, str] = {}
     if not numpy_py.exists():
@@ -290,7 +290,7 @@ def device_unit_paths(spec: BenchSpec, lang: Language) -> list[pathlib.Path]:
     the build file, in that order."""
     from hpcagent_bench.translators.numpyto_common.naming import fptype_tag
 
-    cppdir = paths.BENCHMARKS / spec.relative_path / "cpp_backend"
+    cppdir = spec.folder / "cpp_backend"
     (_, base), *_ = native_targets(spec)
     stem = f"{base}_{fptype_tag()}_dace"
     return [*(cppdir / name for _, name in source_units(lang, stem)), cppdir / f"{stem}.build"]
@@ -361,7 +361,7 @@ def ensure_native(key: str, lang: Language | None = None) -> None:
         statuses = emit_device(spec, key, lang)
     else:
         langs = [lang] if lang else sorted(set(NATIVE_FRAMEWORKS.values()), key=lambda one: one.text)
-        with autogen_lock(paths.BENCHMARKS / spec.relative_path):
+        with autogen_lock(spec.folder):
             statuses = emit_native(spec, langs)
     failed = {t: s for t, s in statuses.items() if s.startswith("fail")}
     if failed:

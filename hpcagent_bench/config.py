@@ -932,6 +932,7 @@ class Cpf(Section):
     cache: str
     hints: HintDetail
     form: FormKind
+    specialize: bool
     array_facts: bool
     verified_only: bool
 

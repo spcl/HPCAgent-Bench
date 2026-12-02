@@ -150,7 +150,7 @@ def test_the_detail_reaches_the_render_child(monkeypatch: pytest.MonkeyPatch, tm
     handed: list[object] = []
 
     def fake_prerender_sdfg(*args: object) -> cpf_bridge.RenderRecord:
-        handed.append(args[-1])
+        handed.append(next(arg for arg in args if isinstance(arg, HintDetail)))
         return cpf_bridge.RenderRecord(kernel=KERNEL, verdict=RenderVerdict.OK)
 
     monkeypatch.setattr(cpf_bridge, "prerender_sdfg", fake_prerender_sdfg)
