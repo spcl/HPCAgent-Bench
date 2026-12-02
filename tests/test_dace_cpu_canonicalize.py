@@ -64,6 +64,29 @@ def test_the_canon_column_reads_the_canonical_sdfg_the_cpf_prerender_caches(
     assert loaded.openmp_array_reductions, "the cached graph is not canonical"
 
 
+def test_a_pinned_canon_column_reads_the_canonical_sdfg_rendered_at_the_pin(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With ``HPCAGENT_BENCH_CPF_DACE_COMMIT`` naming the dace a canonical SDFG was rendered at, an image with another
+    dace times that SDFG; without the pin the lookup misses and canonicalizes again under the installed dace's key."""
+    framework = DaceFramework("dace_cpu_canon")
+    framework.set_datatype("float64")
+    bench = cast("Benchmark", types.SimpleNamespace(spec=BenchSpec.load("jacobi_1d")))
+    candidate = cpf_canonical.dace_commit()
+    rendered = framework.cached_canonical(bench, tmp_path)
+    monkeypatch.setattr(cpf_canonical, "dace_commit", lambda: "0" * 40)
+    monkeypatch.setenv("HPCAGENT_BENCH_CPF_DACE_COMMIT", candidate)
+    monkeypatch.setattr(cpf_canonical, "produce", lambda *args: pytest.fail("the pinned entry was not found"))
+    assert framework.cached_canonical(bench, tmp_path).to_json() == rendered.to_json()
+
+    produced: list[str] = []
+    monkeypatch.setattr(cpf_canonical, "produce", lambda spec, impl, key, *rest: produced.append(key))
+    monkeypatch.delenv("HPCAGENT_BENCH_CPF_DACE_COMMIT")
+    with pytest.raises(RuntimeError, match="was not published"):
+        framework.cached_canonical(bench, tmp_path)
+    assert len(produced) == 1, "an unpinned lookup on another dace found the candidate's entry"
+
+
 def test_the_canon_column_drops_a_returned_copy_of_an_argument(monkeypatch: pytest.MonkeyPatch) -> None:
     """vector_stencil_4d_vc returns its ``out_grid`` argument: as in the native bridge, the timed canon column must
     not pay for copying it into ``__return``."""

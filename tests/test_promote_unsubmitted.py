@@ -610,20 +610,3 @@ def test_a_promotion_reads_the_routers_verdict(
     monkeypatch.setattr(promoter.urllib.request, "urlopen", fake_urlopen([], body=verdict))
     item = {"kernel": "gemm", "episode_id": "setup.n0.p1.w1", "language": "c", "source": "void gemm(void){}"}
     assert promoter.promote("http://judge:8800", item, dry_run=False, rank=0).startswith(expected)
-
-
-@pytest.mark.parametrize(
-    ("name", "refused"),
-    [
-        pytest.param("PROMOTE_BUDGET_S", True, id="old-name"),
-        pytest.param("PROMOTE_BUDGET_SECONDS", False, id="seconds-name"),
-    ],
-)
-def test_the_old_budget_name_is_refused_not_ignored(monkeypatch: pytest.MonkeyPatch, name: str, refused: bool) -> None:
-    """PROMOTE_BUDGET_S became PROMOTE_BUDGET_SECONDS; read silently, the old name would leave the 1800 s default."""
-    monkeypatch.setenv(name, "60")
-    if refused:
-        with pytest.raises(SystemExit, match="PROMOTE_BUDGET_S is renamed PROMOTE_BUDGET_SECONDS"):
-            fresh("promote_unsubmitted")
-    else:
-        assert fresh("promote_unsubmitted").PROMOTE_BUDGET_S == 60.0

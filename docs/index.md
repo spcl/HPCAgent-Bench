@@ -57,6 +57,7 @@ containers
 :maxdepth: 1
 
 scoring
+fp_semantics
 grading-known-issues
 data_collection
 measurement_statistics

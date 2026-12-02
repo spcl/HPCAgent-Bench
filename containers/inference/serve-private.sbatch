@@ -44,6 +44,7 @@
 # Connecting from the laptop or from Daint: docs/serving/private-endpoint.md.
 #SBATCH --job-name=serve-private
 #SBATCH --nodes=1
+#SBATCH --hint=nomultithread
 #SBATCH --ntasks=1
 #SBATCH --exclusive
 #SBATCH --mem=0
@@ -79,11 +80,6 @@ use_preset() {  # sets the PRESET_* values; key file, triton cache and run root 
     esac
 }
 
-# Renamed knobs, refused so an old invocation fails loudly instead of serving the defaults.
-for old_new in SERVED_MODEL:VLLM_SERVED_MODEL MODEL_REPO:VLLM_MODEL READY_TIMEOUT:VLLM_READY_TIMEOUT_SECONDS; do
-    old="${old_new%%:*}"
-    [[ -z "${!old:-}" ]] || refuse "${old} is renamed ${old_new#*:}"
-done
 MODE="${MODE:-smoke}"
 DRY_RUN="${DRY_RUN:-0}"
 use_preset

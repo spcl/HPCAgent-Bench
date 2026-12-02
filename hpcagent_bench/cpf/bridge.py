@@ -43,6 +43,7 @@ from hpcagent_bench.cpf.canonical import (
 )
 from hpcagent_bench.dtypes import c_type, canonical, is_storage_only
 from hpcagent_bench.fuzz import safe_eval
+from hpcagent_bench.modules import optional
 from hpcagent_bench.spec import BenchSpec
 from hpcagent_bench.support.bindings.contract import (
     WORKSPACE_NAME,
@@ -580,28 +581,27 @@ class RenderedForm(NamedTuple):
 
 
 def lean_targets() -> frozenset[Target]:
-    """The targets whose lean form the installed dace-extended renders. dace-extended 1.0.5 drops the runtime of a
-    device dialect only (``render(no_boilerplate=True)`` is ignored under a host dialect); one that exports
-    ``NO_BOILERPLATE_DIALECTS`` (1.0.6) names the dialects it covers, host ones included."""
-    from dace.codegen.cpf import render
+    """The targets whose lean form the installed dace-extended renders: every one whose dialect is in
+    ``dace.cpf_lowering.NO_BOILERPLATE_DIALECTS`` (the gpu from dace-extended 1.0.5, the cpu from the release whose
+    host dialect ``STANDALONE_C`` drops the runtime too); a dace without that set renders the gpu one only."""
+    from dace import cpf_lowering
 
-    if "no_boilerplate" not in inspect.signature(render).parameters:
-        return frozenset()
-    try:
-        # exported from dace-extended 1.0.6; 1.0.5 raises ImportError
-        from dace.cpf_lowering import NO_BOILERPLATE_DIALECTS, Dialect  # pyright: ignore[reportAttributeAccessIssue]
-    except ImportError:
+    dialects = optional(cpf_lowering, "NO_BOILERPLATE_DIALECTS", frozenset)
+    if dialects is None:
         return frozenset({Target.GPU})
-    return frozenset({Target.GPU, *((Target.CPU,) if Dialect.STANDALONE in NO_BOILERPLATE_DIALECTS else ())})
+    host = cpf_lowering.Dialect.STANDALONE_C in dialects
+    return frozenset({Target.GPU, Target.CPU}) if host else frozenset({Target.GPU})
 
 
 def lean_refusal(kernel: str, target: Target) -> str:
     """Why the lean form of ``kernel`` cannot be rendered for ``target`` with the installed dace; "" when it can."""
-    if target not in lean_targets():
+    from dace.codegen.cpf import render
+
+    if target not in lean_targets() or "no_boilerplate" not in inspect.signature(render).parameters:
         return (
             f"{kernel}: the lean form for the {target.text} target needs a dace-extended whose render drops the DaCe "
-            f"runtime for it (no_boilerplate: device dialects from dace-extended 1.0.5, host dialects from 1.0.6); "
-            f"this one does not"
+            f"runtime for it (no_boilerplate: device dialects from dace-extended 1.0.5, the host dialect from the "
+            f"release whose NO_BOILERPLATE_DIALECTS holds STANDALONE_C); this one does not"
         )
     return ""
 

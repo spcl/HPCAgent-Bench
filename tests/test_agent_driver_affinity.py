@@ -17,11 +17,15 @@ idle, with every property above still holding.
 """
 
 import ast
+import contextlib
 import os
 import pathlib
 import resource
+import signal
 import subprocess
 import sys
+import threading
+import time
 import types
 from collections.abc import Callable
 from types import ModuleType
@@ -236,3 +240,81 @@ def test_the_agent_cpus_flag_caps_the_share(
     assert len(driver.agent_cpus(0, 4)) == 48
     monkeypatch.delenv(driver.AGENT_CPUS_ENV)
     assert len(driver.agent_cpus(0, 4)) == 48
+
+
+#: An agent process that starts one memory hog (200 MiB written, so resident) and waits; prints the hog's pid.
+HOG_PARENT = (
+    "import subprocess, sys, time\n"
+    "hog = subprocess.Popen([sys.executable, '-c', \"b = b'x' * (200 << 20); import time; time.sleep(60)\"])\n"
+    "print(hog.pid, flush=True)\n"
+    "time.sleep(60)\n"
+)
+
+
+def start_hog_tree(driver: types.ModuleType) -> tuple[subprocess.Popen[bytes], int]:
+    """The agent process and its hog's pid, once the hog holds its 200 MiB."""
+    process = subprocess.Popen([sys.executable, "-c", HOG_PARENT], stdout=subprocess.PIPE)
+    assert process.stdout is not None
+    hog = int(process.stdout.readline())
+    while driver.anonymous_bytes(hog) < 200 << 20:
+        time.sleep(0.05)
+    return process, hog
+
+
+def test_the_process_tree_holds_the_agents_descendants(driver: types.ModuleType) -> None:
+    process, hog = start_hog_tree(driver)
+    try:
+        assert driver.process_tree(process.pid)[0] == process.pid
+        assert hog in driver.process_tree(process.pid)
+    finally:
+        process.kill()
+        os.kill(hog, signal.SIGKILL)
+
+
+def test_a_node_short_of_memory_kills_the_agents_largest_process_over_its_share(
+    driver: types.ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each process is under the per-process cap; together they pass the agent's share. Under pressure the largest
+    (the hog) is killed and the agent itself lives on."""
+    monkeypatch.setattr(driver, "MEMORY_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(driver, "node_memory_in_use", lambda: 1.0)
+    process, hog = start_hog_tree(driver)
+    try:
+        with (tmp_path / "claude.log").open("w") as log:
+            watcher = threading.Thread(target=driver.watch_memory, args=(process, 100 << 20, log), daemon=True)
+            watcher.start()
+            deadline = time.monotonic() + 20
+            while (
+                hog in driver.process_tree(process.pid)
+                and driver.anonymous_bytes(hog) > 0
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
+            assert driver.anonymous_bytes(hog) == 0
+            assert process.poll() is None
+        assert f"killed its largest (pid {hog}" in (tmp_path / "claude.log").read_text()
+    finally:
+        process.kill()
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(hog, signal.SIGKILL)
+
+
+def test_a_node_with_room_leaves_an_agent_over_its_share_alone(
+    driver: types.ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Below the pressure share the watcher reads one file per poll and kills nothing."""
+    monkeypatch.setattr(driver, "MEMORY_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(driver, "node_memory_in_use", lambda: 0.0)
+    process, hog = start_hog_tree(driver)
+    try:
+        with (tmp_path / "claude.log").open("w") as log:
+            threading.Thread(target=driver.watch_memory, args=(process, 100 << 20, log), daemon=True).start()
+            time.sleep(0.5)
+        assert driver.anonymous_bytes(hog) >= 200 << 20
+    finally:
+        process.kill()
+        os.kill(hog, signal.SIGKILL)
+
+
+def test_the_node_memory_in_use_is_a_share(driver: types.ModuleType) -> None:
+    assert 0.0 < driver.node_memory_in_use() < 1.0

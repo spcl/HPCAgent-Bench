@@ -33,7 +33,7 @@ def episode_rows(fresh: float, cached: float, output: float) -> pd.DataFrame:
         pytest.param("api-priced", 1000 + 2000 + 1500, id="api-priced"),
     ],
 )
-def test_billed_card_charges_a_tenth_of_every_re_sent_prefix(card: str, total: float) -> None:
+def test_priced_cards_charge_their_share_of_every_re_sent_prefix(card: str, total: float) -> None:
     """Both cards charge a tenth of every re-sent prefix; ``api-priced`` also weights output five times."""
     priced = cost.priced(episode_rows(fresh=1000.0, cached=20000.0, output=300.0), cost.resolve(card))
     assert priced["tokens"].iloc[0] == pytest.approx(total)

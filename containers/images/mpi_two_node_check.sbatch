@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=mpi-two-node
 #SBATCH --nodes=2
+#SBATCH --hint=nomultithread
 #SBATCH --ntasks-per-node=4
 #SBATCH --exclusive
 #SBATCH --mem=0

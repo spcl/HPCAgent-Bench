@@ -1,6 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=verify-image
 #SBATCH --nodes=1
+#SBATCH --hint=nomultithread
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=24
 #SBATCH --mem=0

@@ -16,23 +16,32 @@ from hpcagent_bench.frameworks.framework import (
     CallPlan,
     KernelImpl,
     KernelResult,
-    load_impl,
     load_rewritten_impl,
 )
 from hpcagent_bench.harness import nested_blas
 
 __all__ = [
     "FASTMATH_FLAVOR",
+    "FP_SEMANTICS_FASTMATH",
+    "FP_SEMANTICS_FLAVOR",
     "IMPL_NAME",
     "NJIT_MODULES",
     "NumbaDispatcher",
     "NumbaFramework",
     "fastmath_source",
+    "fp_semantics_source",
     "is_njit",
 ]
 
 #: The numba column's flavor that compiles every ``njit`` function with ``fastmath=True``.
 FASTMATH_FLAVOR = "fastmath"
+#: The fast-math flags of the plain numba column: the baselines' floating-point semantics (docs/fp_semantics.md),
+#: LLVM's `nnan` and `nsz` and no `ninf`. No `reassoc`, whatever ``flags.fp_associative`` says: with it, numba's
+#: cloudsc missed the oracle (5 of 1416112 elements of pfhpsl, test ratio 502 against 30). A decorator that names its
+#: own ``fastmath`` keeps it.
+FP_SEMANTICS_FASTMATH = "{'nnan', 'nsz'}"
+#: The module suffix the plain column's rewritten copy imports under.
+FP_SEMANTICS_FLAVOR = "fp"
 
 #: The modules an ``njit`` decorator is spelled through (``@njit``, ``@nb.njit``, ``@numba.njit``).
 NJIT_MODULES = frozenset({"nb", "numba"})
@@ -56,9 +65,9 @@ def is_njit(node: ast.expr) -> bool:
     )
 
 
-def fastmath_source(source: str) -> str:
-    """``source`` with ``fastmath=True`` added to every ``njit`` decorator that does not set it: a bare one becomes
-    ``njit(fastmath=True)``, a called one gains the keyword last (a signature argument stays intact)."""
+def fastmath_source(source: str, value: str = "True") -> str:
+    """``source`` with ``fastmath=<value>`` added to every ``njit`` decorator that does not set it: a bare one becomes
+    ``njit(fastmath=<value>)``, a called one gains the keyword last (a signature argument stays intact)."""
     lines = source.splitlines(keepends=True)
     edits: list[tuple[int, int, str]] = []  # (line index, byte column, text inserted there)
     for node in ast.walk(ast.parse(source)):
@@ -75,15 +84,20 @@ def fastmath_source(source: str) -> str:
                 if given:  # right after the last argument, so a trailing comma stays valid
                     last = max(given, key=lambda arg: (arg.end_lineno or 0, arg.end_col_offset or 0))
                     if last.end_lineno is not None and last.end_col_offset is not None:
-                        edits.append((last.end_lineno - 1, last.end_col_offset, ", fastmath=True"))
+                        edits.append((last.end_lineno - 1, last.end_col_offset, f", fastmath={value}"))
                 else:
-                    edits.append((end_line - 1, end_col - 1, "fastmath=True"))
+                    edits.append((end_line - 1, end_col - 1, f"fastmath={value}"))
             elif is_njit(decorator):
-                edits.append((end_line - 1, end_col, "(fastmath=True)"))
+                edits.append((end_line - 1, end_col, f"(fastmath={value})"))
     for line, col, text in sorted(edits, reverse=True):
         raw = lines[line].encode()
         lines[line] = (raw[:col] + text.encode() + raw[col:]).decode()
     return "".join(lines)
+
+
+def fp_semantics_source(source: str) -> str:
+    """``source`` with :data:`FP_SEMANTICS_FASTMATH` on every ``njit`` decorator that names no ``fastmath``."""
+    return fastmath_source(source, FP_SEMANTICS_FASTMATH)
 
 
 class NumbaDispatcher(Protocol):
@@ -186,7 +200,9 @@ class NumbaFramework(Framework):
         try:
             if self.column.flavor == FASTMATH_FLAVOR:
                 return [(load_rewritten_impl(bench, self.column.postfix, FASTMATH_FLAVOR, fastmath_source), IMPL_NAME)]
-            return [(load_impl(bench, self.column.postfix), IMPL_NAME)]
+            return [
+                (load_rewritten_impl(bench, self.column.postfix, FP_SEMANTICS_FLAVOR, fp_semantics_source), IMPL_NAME)
+            ]
         except ModuleNotFoundError as exc:
             if exc.name != bench.impl_module(self.column.postfix):
                 raise

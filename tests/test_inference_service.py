@@ -156,6 +156,26 @@ def test_a_key_variable_that_is_not_set_fails_before_any_agent_starts(service: t
         service.from_environ(setup)
 
 
+@pytest.mark.parametrize(
+    ("names", "values"),
+    [
+        pytest.param("RESEARCH_KEY,RESEARCH_KEY_0", ("k" * 12, "k" * 12), id="two_names_one_key"),
+        pytest.param("RESEARCH_KEY_0,RESEARCH_KEY_0", ("k" * 12, "k" * 12), id="one_name_twice"),
+    ],
+)
+def test_a_key_serves_one_slot_only(service: types.ModuleType, names: str, values: tuple[str, str]) -> None:
+    """Two slots on one key halve neither its load nor its rate limit; the setup is refused, the value unnamed."""
+    setup = openai_setup(
+        INFERENCE_SERVICE_KEY_ENV=names,
+        HPCAGENT_BENCH_AGENT_HARNESS="claude",
+        RESEARCH_KEY=values[0],
+        RESEARCH_KEY_0=values[1],
+    )
+    with pytest.raises(SystemExit, match="same key as RESEARCH_KEY") as refusal:
+        service.from_environ(setup)
+    assert "k" * 12 not in str(refusal.value)
+
+
 # the wire shape decides what may run against it
 
 
@@ -165,8 +185,6 @@ def test_a_key_variable_that_is_not_set_fails_before_any_agent_starts(service: t
         # mini-SWE speaks /v1/chat/completions; against a Messages-only service every request 404s, and the
         # setup burns its wall clock discovering that.
         pytest.param(anthropic_setup, "miniswe", id="anthropic_shaped_service_refuses_an_openai_runner"),
-        # The claude CLI appends /v1/messages, which an OpenAI-only service does not serve.
-        pytest.param(openai_setup, "claude", id="openai_shaped_service_refuses_the_claude_harness"),
     ],
 )
 def test_a_service_refuses_a_harness_that_speaks_the_other_wire_shape(
@@ -512,39 +530,21 @@ def test_an_unreachable_service_fails_loudly(service: types.ModuleType) -> None:
         http_chat_json(f"{exported['VLLM_BASE_URL']}/chat/completions", {}, {}, 2.0, "service unreachable")
 
 
-def listing(model: str, *pricings: dict[str, str]) -> dict[str, object]:
-    """An OpenRouter ``/models/<id>/endpoints`` body, one endpoint per pricing."""
-    return {
-        "data": {
-            "id": model,
-            "endpoints": [{"provider_name": f"p{i}", "pricing": dict(p)} for i, p in enumerate(pricings)],
-        }
-    }
-
-
 @pytest.mark.parametrize(
-    ("body", "reason"),
+    ("ids", "reason"),
     [
-        (listing("m", {"prompt": "0", "completion": "0", "discount": 0}), None),  # priced zero on every endpoint: free
-        (listing("m", {"prompt": "0", "completion": "0"}, {"prompt": "0.000001", "completion": "0"}), "p1 charges"),
-        (listing("m", {"prompt": "0", "completion": "0", "request": "0.02"}), "per request"),
-        (listing("m"), "no endpoint"),
-        (listing("other", {"prompt": "0", "completion": "0"}), "does not describe m"),
-        (listing("m", {}), "no pricing"),
-        (listing("m", {"prompt": "free"}), "not a number"),
+        (["a", "CSCS-Inference/zai-org/GLM-5.3"], None),
+        (["CSCS-Inference/zai-org/GLM-5.3-Flash"], "does not list CSCS-Inference/zai-org/GLM-5.3 among its 1 models"),
+        ([], "among its 0 models"),
     ],
 )
-def test_a_free_only_setup_refuses_any_listing_that_does_not_prove_the_model_free(
-    service: types.ModuleType, body: dict[str, object], reason: str | None
+def test_a_service_setup_launches_only_when_its_exact_model_is_listed(
+    service: types.ModuleType, ids: list[str], reason: str | None
 ) -> None:
-    """A router picks the provider per request, so ONE paid endpoint, one metered unit, or a listing
-    that proves nothing is enough to bill a key the user allowed only for a free model."""
-    got = service.not_free(service.PricingListing.model_validate(body), "m")
-    if reason is None:
-        assert got is None, got
-        return
-    assert got is not None, got
-    assert reason in got, got
+    """A near name (the Flash variant) is another model: the identifier must match exactly."""
+    listing = service.ModelList.model_validate({"object": "list", "data": [{"id": i, "object": "model"} for i in ids]})
+    got = service.missing_model(listing, "CSCS-Inference/zai-org/GLM-5.3")
+    assert got == reason if reason is None else reason in str(got)
 
 
 def test_every_model_the_claude_cli_picks_itself_is_pinned_to_the_setup_model(service: types.ModuleType) -> None:
@@ -560,13 +560,13 @@ def test_every_model_the_claude_cli_picks_itself_is_pinned_to_the_setup_model(se
     )
 
 
-def test_the_launcher_exports_every_pinned_model_variable_after_the_free_check(service: types.ModuleType) -> None:
+def test_the_launcher_exports_every_pinned_model_variable_after_the_model_check(service: types.ModuleType) -> None:
     """Static: an assigned-but-unexported pin never reaches the agents, and a check placed after the
     export block would launch a paid model before refusing it."""
     script = (CLUSTER_DIR / "run_cluster.sh").read_text(encoding="utf-8")
     branch = script[script.index('if [[ "${INFERENCE_SOURCE}" == "service" ]]; then') :]
     branch = branch[: branch.index("else")]
-    assert branch.index("--check-free") < branch.index("--export)")
+    assert branch.index("--check-model") < branch.index("--export)")
     exports = " ".join(line for line in branch.replace("\\\n", " ").splitlines() if "export" in line)
     for name in service.CLAUDE_MODEL_PINS:
         assert name in exports, name
@@ -611,3 +611,37 @@ def test_an_empty_pool_is_refused(service: types.ModuleType, tmp_path: pathlib.P
         service.write_pool_server(tmp_path, pool_server_env("901", "http://n1:8000/v1", model="Qwen/Qwen3.8-235B"))
         with pytest.raises(SystemExit, match="refusing to record it"):
             service.pool_servers(tmp_path, "openai/gpt-oss-120b")
+
+
+@pytest.mark.parametrize(("refusals", "refused"), [((429, 503), False), ((401,), True)])
+def test_a_throttled_service_is_asked_again_and_a_refused_key_ends_the_launch(
+    service: types.ModuleType, refusals: tuple[int, ...], refused: bool
+) -> None:
+    """A 429 or 5xx on the model list is waited out (user 12-01: never cancel on throttling); a 401 refuses."""
+    answers = list(refusals)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802  # the stdlib's handler name
+            code = answers.pop(0) if answers else 200
+            body = json.dumps({"data": [{"id": "gpt-6-astra"}]}).encode() if code == 200 else b"{}"
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            del args
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    waits: list[float] = []
+    setup = openai_setup(INFERENCE_SERVICE_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1")
+    try:
+        if refused:
+            with pytest.raises(SystemExit, match="cannot list the models"):
+                service.check_model(service.from_environ(setup), setup, sleep=waits.append)
+        else:
+            service.check_model(service.from_environ(setup), setup, sleep=waits.append)
+    finally:
+        server.shutdown()
+    assert waits == ([] if refused else [30.0, 60.0])

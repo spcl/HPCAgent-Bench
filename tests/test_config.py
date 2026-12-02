@@ -181,9 +181,17 @@ def test_a_renamed_name_is_an_error_naming_its_new_name(monkeypatch: pytest.Monk
             id="override-unknown",
         ),
         pytest.param(
-            lambda: config.set_override("measurement.repeat", 0), pydantic.ValidationError, "", id="out-of-range"
+            lambda: config.set_override("measurement.repeat", 0),
+            pydantic.ValidationError,
+            "greater than 0",
+            id="out-of-range",
         ),
-        pytest.param(lambda: config.get("measurement.repeats"), KeyError, "", id="get-unknown"),
+        pytest.param(
+            lambda: config.get("measurement.repeats"),
+            KeyError,
+            r"unknown config key 'measurement\.repeats'",
+            id="get-unknown",
+        ),
         pytest.param(
             lambda: config.set_override("measurement.timing_backend", "mannwhitney"),
             pydantic.ValidationError,

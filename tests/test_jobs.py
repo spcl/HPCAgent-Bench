@@ -58,18 +58,6 @@ def test_a_task_that_is_not_a_rank_is_refused(environ: dict[str, str]) -> None:
         jobs.rank_from_environ(environ)
 
 
-@pytest.mark.parametrize("size", [1, 2, 3, 5])
-def test_the_shares_of_all_ranks_are_disjoint_and_hold_every_item(size: int) -> None:
-    items = list(range(11))
-    shares = [jobs.share(items, jobs.Rank(index, size)) for index in range(size)]
-    assert sorted(item for share in shares for item in share) == items
-    assert shares[0] == items[0::size]
-
-
-def test_a_rank_beyond_the_item_count_has_an_empty_share() -> None:
-    assert jobs.share(["a", "b"], jobs.Rank(3, 4)) == []
-
-
 def test_every_action_is_registered_once_and_listed_by_the_cli() -> None:
     names = [action.name for action in jobs.ACTIONS]
     assert len(set(names)) == len(names)
@@ -132,14 +120,14 @@ def test_a_node_task_owns_one_slot_per_numa_domain_and_keeps_every_gpu(
 def test_a_slot_is_as_wide_as_the_widest_domains_physical_cores(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two SMT threads per core, domains of 2 and 4 cores: the launch team is 4, one per physical core of the widest
-    domain, not the logical CPUs (8 or 12) nor the first domain's 2, so every slot narrows it and none raises it."""
-    domains = {0: {0, 1, 2, 3}, 1: {4, 5, 6, 7, 8, 9, 10, 11}}  # cpu c and c + 1 are one core
-    for cpu in range(12):
+    """Two SMT threads per core, two domains of 4 cores: the launch team is 4, one per physical core of a domain, not
+    the logical CPUs of a domain (8) or of the task (16). Domains of unequal size are refused (numa_domains)."""
+    domains = {0: set(range(8)), 1: set(range(8, 16))}  # cpu c and c + 1 are one core
+    for cpu in range(16):
         (tmp_path / f"cpu{cpu}").write_text(f"{cpu - cpu % 2}-{cpu - cpu % 2 + 1}\n")
     monkeypatch.setattr(flags, "SIBLINGS", str(tmp_path / "cpu{cpu}"))
     monkeypatch.setattr(judge_scheduler, "node_cpus", lambda: domains)
-    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(12)))
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(16)))
     assert jobs.slot_width() == 4
 
 

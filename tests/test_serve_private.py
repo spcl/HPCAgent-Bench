@@ -166,22 +166,6 @@ def test_the_launcher_refuses_to_start_without_a_preset(
         assert_untouched(tmp_path, done)
 
 
-@pytest.mark.parametrize(
-    ("old", "new"),
-    [
-        ("SERVED_MODEL", "VLLM_SERVED_MODEL"),
-        ("MODEL_REPO", "VLLM_MODEL"),
-        ("READY_TIMEOUT", "VLLM_READY_TIMEOUT_SECONDS"),
-    ],
-)
-def test_the_launcher_refuses_a_renamed_knob(tmp_path: pathlib.Path, old: str, new: str) -> None:
-    """An invocation that still sets an old name fails instead of serving the default it no longer overrides."""
-    done = launch(tmp_path, "mi300", **{old: "x"})
-    assert done.returncode == 2
-    assert f"{old} is renamed {new}" in done.stderr
-    assert_untouched(tmp_path, done)
-
-
 @pytest.mark.parametrize("preset", PRESETS)
 def test_each_preset_refuses_a_job_on_the_other_partition(tmp_path: pathlib.Path, preset: str) -> None:
     other = OTHER_PARTITION[preset]

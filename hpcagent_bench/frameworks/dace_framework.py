@@ -212,14 +212,17 @@ def pin_host_compiler(family: str | None = None) -> str | None:
     """Build dace's C++ with the driver and baseline flags (minus :data:`DACE_SUPPLIED_FLAGS`) a native setup of
     ``family`` uses, so dace-vs-native measures the pipeline, not the compiler; overrides ``~/.dace.conf``.
 
-    :returns: the ``compilers.yaml`` block pinned, or ``None`` when the image has no C++ block for the
-        family (dace's own resolution is kept)."""
-    family = family or os.environ.get(DACE_FAMILY_ENV) or languages.default_family()
+    :returns: the ``compilers.yaml`` block pinned, or ``None`` when the image has no C++ block for the default
+        family (dace's own resolution is kept).
+    :raises RuntimeError: a family named by ``family`` or :data:`DACE_FAMILY_ENV` has no block or driver here; a
+        silent fallback would time another compiler under its name."""
+    requested = family or os.environ.get(DACE_FAMILY_ENV)
+    family = requested or languages.default_family()
     block = languages.compiler_for_family(Language.CPP, family)
-    if block is None:
-        return None
-    driver = languages.resolve_compiler(languages.compiler_driver(block))
-    if driver is None:
+    driver = None if block is None else languages.resolve_compiler(languages.compiler_driver(block))
+    if block is None or driver is None:
+        if requested:
+            raise RuntimeError(f"dace host compiler family {family!r} requested; this image has no C++ driver for it")
         return None
     if dace.Config.get("compiler", "cpu", "executable") != driver:
         dace.Config.set("compiler", "cpu", "executable", value=driver)
@@ -854,23 +857,19 @@ class DaceFramework(Framework):
     def cached_canonical(self, bench: Benchmark, cache_root: pathlib.Path) -> dace.SDFG:
         """The kernel's canonical SDFG for this device from the CPF cache under ``cache_root``
         (:func:`hpcagent_bench.cpf.canonical.canonical_sdfg`, the entry the CPF prerender renders its forms
-        from), canonicalized and published there on a miss. A cached canonicalize failure raises its error."""
+        from), canonicalized and published there on a miss. A cached canonicalize failure raises its error.
+
+        The lookup keys on the served dace commit (``cpf.dace_commit``, :func:`~hpcagent_bench.cpf.canonical.
+        served_dace_commit`) first, as the form lookup does, so a pinned run measures the release candidate's
+        canonical SDFG; a miss there falls back to the installed dace's key, the only one a render may publish under.
+        """
         spec = bench.spec
         precision = self.datatype or ""
         target = Target.GPU if self.column.arch is Arch.GPU else Target.CPU
         impl = cpf_canonical.emit_program(spec)
         if isinstance(impl, cpf_canonical.RenderFailure):
             raise RuntimeError(f"cached canonicalize: {impl.verdict.text}: {impl.error}")
-        key = cpf_canonical.canonical_key(
-            impl,
-            cpf_canonical.dace_commit(),
-            precision,
-            target,
-            cpf_canonical.small_symbols(spec),
-            cpf_canonical.nonnegative_symbols(spec),
-            cpf_canonical.positive_symbols(spec),
-            array_facts.key(spec),
-        )
+        key = cpf_canonical.column_key(spec, impl, precision, target, cache_root)
         sdfg, cached = cpf_canonical.canonical_sdfg(spec, impl, key, cache_root, precision, target)
         if isinstance(sdfg, cpf_canonical.RenderFailure):
             raise RuntimeError(f"cached canonicalize {key}: {sdfg.verdict.text}: {sdfg.error}")

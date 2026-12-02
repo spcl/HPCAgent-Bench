@@ -86,6 +86,14 @@ def test_a_sibling_generated_during_a_job_keeps_the_tree_fingerprint(translator_
     assert fc.bench_tree_fingerprint() != before, "a new source file must still move the fingerprint"
 
 
+def test_a_triton_sibling_generated_during_a_job_keeps_the_tree_fingerprint(translator_tree: pathlib.Path) -> None:
+    """Parallel Triton renders write untracked siblings that do not change the NumPy-to-SDFG lowering inputs."""
+    before = fc.bench_tree_fingerprint()
+    translator_tree.with_name("gemm_triton.py").write_text("def kernel():\n    pass\n")
+    fc.bench_tree_fingerprint.cache_clear()
+    assert fc.bench_tree_fingerprint() == before
+
+
 @pytest.mark.parametrize(
     "variants",
     [

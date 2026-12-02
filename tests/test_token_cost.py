@@ -703,3 +703,44 @@ def test_the_agent_runtime_imports_the_standard_library_only() -> None:
             if name.split(".")[0] not in sys.stdlib_module_names | AGENT_DEPENDENCIES | {"hpcagent_agent"}
         ]
     assert not outside, outside
+
+
+def closing_delta(output_tokens: int, input_tokens: int, cache_read: int) -> str:
+    """A ``message_delta`` that alone carries its request's prompt, as LiteLLM's chat-completions bridge streams an
+    OpenAI-shaped service's reply (captured 12-01 from the Swiss AI service: its ``message_start`` and so every
+    ``assistant`` event of the request report 0 input)."""
+    return json.dumps(
+        {
+            "type": "stream_event",
+            "event": {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn"},
+                "usage": {
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "cache_read_input_tokens": cache_read,
+                },
+            },
+            "session_id": "s1",
+        }
+    )
+
+
+def test_a_prompt_reported_only_in_the_closing_delta_is_the_requests_prompt(token_cost: ModuleType) -> None:
+    """Every reader takes a request's prompt from its message_delta when its message_start and assistant events say 0:
+    the episode fold, the per-call ledger and the consumed-token cap all see the 1816 and 2400 token prompts."""
+    lines = [
+        message_start("m1"),
+        assistant_line("m1", 0, 0),
+        closing_delta(16, 24, 1792),
+        message_start("m2"),
+        assistant_line("m2", 0, 0),
+        closing_delta(40, 608, 1792),
+        result_line(56),
+    ]
+    events = [event for event in map(token_cost.usage_event, lines) if event is not None]
+
+    cost = token_cost.events_cost(events)
+    assert (cost["fresh_input"], cost["cached_input"], cost["output"]) == (1816 + 584, 1816, 56)
+    assert [call.prompt for call in token_cost.claude_model_calls(events)] == [1816, 2400]
+    assert token_cost.accumulate_total_tokens(lines, {}) == 1816 + 2400

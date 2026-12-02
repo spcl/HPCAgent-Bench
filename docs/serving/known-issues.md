@@ -16,6 +16,7 @@ per-model pages and [`knobs.md`](knobs.md) carry the configuration that avoids t
 | 8 | APU out-of-memory kills without a traceback | log stops, exit by signal | fraction rules in [`knobs.md`](knobs.md#the-mi300a-memory-model) |
 | 9 | gpt-oss-120b vLLM EngineCore segfaults minutes after its first requests | `!!!!!!! Segfault encountered !!!!!!!`, then `EngineDeadError` and HTTP 500 on every request; the run ends with no grades | fixed with issue 10: 4 of 4 runs with the inherited binding crashed, 0 of 6 without it |
 | 10 | A fused launcher started as a one-CPU step passed its CPU binding to every run | inference servers and agents of the run pinned to 2 of 192 cores; vLLM `No available shared memory broadcast block found in 60 seconds` | fixed: `launch_fused.sbatch` unsets `SLURM_CPU_BIND*` |
+| 11 | LiteLLM 1.106 refuses to start a proxy without a master key | a hosted-service setup's agents never reach the model: `LiteLLM proxy refused to start: no master key is set` in `litellm-k<k>.log` | fixed in hb: the service proxies take a random per-job master key |
 
 ## 1. GLM-5.3: RCCL `ncclInternalError` on the pipeline send
 
@@ -211,6 +212,27 @@ and `_VERBOSE`), and every srun that does not name its own `--cpu-bind` applies 
 
 **Fix.** A launcher started as a step unsets `SLURM_CPU_BIND*` before starting its runs, next to its existing
 `SLURM_CPUS_ON_NODE` correction. Test: `tests/test_cluster_launch_scripts.py::test_a_launcher_started_as_a_step_hands_its_runs_the_jobs_cpus_not_the_steps`.
+
+## 11. LiteLLM 1.106 refuses a proxy without a master key
+
+**Setup.** A hosted, OpenAI-format service (the Swiss AI research endpoint, `CSCS-Inference/zai-org/GLM-5.3-Flash`)
+reached by the claude harness through the per-node LiteLLM proxies (`INFERENCE_SERVICE_API=openai`, one proxy per
+key in `INFERENCE_SERVICE_KEY_ENV`). The image pins `litellm[proxy]==1.106.4`.
+
+**What happens.** The proxy exits at start-up: `LiteLLM proxy refused to start: no master key is set, so every
+request would be accepted without authentication.` Earlier LiteLLM releases started without one, and the proxy
+config was written for them. The unit tests passed, because they checked only the config text the launcher
+writes; nothing started the pinned proxy.
+
+**Fix.** `run_cluster.sh` gives the service proxies a random per-job master key (`general_settings.master_key:
+os.environ/VLLM_API_KEY`), which the claude CLI sends as its auth token. The key opens only the loopback proxies;
+the service keys stay with the proxies (`LITELLM_UPSTREAM_KEY_<k>`). Found by the login-node smoke test on
+2026-11-28, before any job ran.
+
+**Lesson.** A change that starts a pinned third-party server must be run once against that pinned version before
+it is trusted: a test of the text it is configured with cannot show that the server accepts it. For the service
+proxies the check is short: start the proxy, send one Anthropic-format request with a tool, and run one claude
+turn through it (one tool call, under a minute).
 
 ## Model behavior that is not infrastructure
 
