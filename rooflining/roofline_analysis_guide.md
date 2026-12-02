@@ -72,11 +72,11 @@ For each captured kernel launch $i$ with weight $w_i = \text{subkernel\_weights}
   * Custom overrides are used where only a slice streams per iteration (`pathfinder`, `hmm_forward`, `chebyshev_filter_subspace`).
 * **Algorithmic Operations ($W_{\text{alg}}$):**
   * Analytical formula per benchmark in [theoretical_models.py](theoretical_models.py) over `(params, data_stats["extra"])`, tagged as `alg_op_kind` = `"FLOP"` or `"INT_OP"` with a `rationale` column exported to `roofline_summary.csv`.
-* **Scope & Time Alignment ($t_{\text{alg}}$):**
-  * `full`: single-pass benchmark → uses `ncu` time $t_{\text{ncu}}$ (or `--canon-db` wall time if provided).
-  * `per_cycle`: uniform iterative loop → matches `CYCLES` in explicit mode, or scales by `total_cycles` (using actual observed sweep count from `subkernel_weights` for early-exit solvers `bellman_ford`/`bfs`) in auto mode.
-  * `non_uniform_loop`: variable-work loop (`gaussian`, `householder_qr`, `mixed_precision_ir`, `smith_waterman`, `needleman_wunsch`, `bitonic_sort`, `sptrsv_level`, `dwt2d_daubechies`) → uses full-problem $(W_{\text{alg}}, B_{\min})$ with end-to-end wall time (`canon_db` if passed, else Pass 1 `full_call_time_s`).
-  * **Hybrid PyTorch/vendor benchmarks in Triton-only runs** (`uses_vendor_or_torch=True`, e.g., `largest_eigenval`, `eigh_generalized`, `histogram_equalization`, `dbcsr`, `spgemm_hash`, `mixed_precision_ir`, `bitonic_sort`): uses end-to-end wall time for the algorithmic point (never dividing full-problem $W_{\text{alg}}$ by a small Triton glue kernel's `t_ncu`) and suppresses partial-vs-full amplification ratios.
+* **Scope & Time Alignment ($t_{\text{alg}}$ via `--alg-time`):**
+  * **`--alg-time wall` (default):** Uses end-to-end wall time (`canon_db` if passed, else Pass 1 `full_call_time_s`) with full-problem $(W_{\text{alg}}, B_{\min})$ across all benchmarks, giving a true end-to-end roofline including Python dispatch, launch gaps, and CPU–GPU syncs (falls back to `t_ncu` only if wall time is missing or an early-exit solver's sweep count wasn't observed in explicit mode).
+  * **`--alg-time ncu`:** Uses locked-clock GPU device time $t_{\text{ncu}}$ (weighted in auto mode) wherever `ncu` covers a valid scope (`full`, `per_cycle`, and auto-weighted `non_uniform_loop`), stripping out host overhead and boost-clock differences to isolate pure traffic & work amplification.
+  * **Amplification ratios (`mem_traffic_amp`, `work_amp`):** Always compare `ncu`'s counters against the exact scope `ncu` profiled (e.g. `CYCLES` iterations in explicit `per_cycle` mode), so ratios remain apples-to-apples even in `--alg-time wall` mode.
+  * **Hybrid PyTorch/vendor benchmarks in Triton-only runs** (`uses_vendor_or_torch=True`, e.g., `largest_eigenval`, `eigh_generalized`, `histogram_equalization`, `dbcsr`, `spgemm_hash`, `mixed_precision_ir`, `bitonic_sort`): always use end-to-end wall time for the algorithmic point (never dividing full-problem $W_{\text{alg}}$ by a small Triton glue kernel's `t_ncu`) and suppress partial-vs-full amplification ratios.
 * **Algorithmic Coordinates & Derived Diagnostics:**
   $$\text{AI}_{\text{alg}} = \frac{W_{\text{alg}}}{B_{\min}}, \qquad \text{Perf}_{\text{alg}} = \frac{W_{\text{alg}}}{t_{\text{alg}}}$$
   $$\text{mem\_traffic\_amp} = \frac{Q_{\text{DRAM}}}{B_{\min}}, \qquad \text{work\_amp} = \frac{W_{\text{ncu}}}{W_{\text{alg}}} \;\; (\text{FLOP benchmarks only})$$
@@ -161,6 +161,7 @@ uv run python plot_roofline.py \
 | :--- | :--- |
 | `--precision auto\|fp32\|fp64\|fp16` | Target precision (`auto`, default, picks `fp32`/`fp64` per benchmark from `.meta.json` or counters). |
 | `--theoretical` | Computes algorithmic points ($W_{\text{alg}}, B_{\min}$), amplification ratios, `launch_overhead_ratio`, and `triage_diagnosis`. |
+| `--alg-time wall\|ncu` | Timer for algorithmic `Perf_alg = W_alg / t_alg`: `wall` (default: end-to-end `canon_db` or Pass 1 CUDA-event time, including host/launch overhead) or `ncu` (locked-clock GPU kernel time only). |
 | `--view both\|empirical\|algorithmic` | Which points to plot when `--theoretical` is enabled (default: `both`). |
 | `--per-category` | Emits one Roofline chart per category (`<out-prefix>_cat_<category>.png/.pdf`). |
 | `--canon-db <path>` | Optional HPCAgent-Bench SQLite DB (`canon` table) for `median_ms` wall runtimes (`wall_time_source=canon_db`). |
