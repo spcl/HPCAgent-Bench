@@ -18,7 +18,6 @@ is_project_root() {
     [[ -f "$1/pyproject.toml" || -d "$1/hpcagent_bench" ]]
 }
 
-# Primary assumption: rooflining/ is one hierarchy level below PROJECT_ROOT
 REPO_ROOT=""
 for base_dir in "$SUBMIT_DIR" "$SCRIPT_DIR" "$(pwd)"; do
     if [[ "$(basename "$base_dir")" == "rooflining" ]]; then
@@ -51,18 +50,31 @@ echo "Project root:   $REPO_ROOT"
 echo "Rooflining dir: $ROOFLINE_DIR"
 
 # ==============================================================================
-# 1. Select HPCAgent-Bench kernels by their framework name (-b <kernel>)
+# 1. Benchmark Tuples: (benchmark_name, [list of actual subkernels to roofline])
+#    Format: "benchmark_name | subkernel_1, subkernel_2, ..."
+#
+#    - benchmark_name: HPCAgent-Bench framework name passed to `-b`
+#    - subkernels:     Comma-separated GPU kernel names that together form one
+#                      logical end-to-end operation. `ncu` profiles 1 call per
+#                      listed subkernel (so `launch-count = len(subkernels)`) and
+#                      `plot_roofline.py` aggregates them into one end-to-end
+#                      roofline point (summed FLOPs, DRAM bytes, and runtime).
+#    - Leave the right side empty ("atax |") to capture all launches up to
+#      FALLBACK_MAX_LAUNCHES.
 # ==============================================================================
-KERNELS=(
-    "reduce_2d"
-    "atax"
-    "pagerank"
-    "bitonic_sort"
-    # Add your remaining HPCAgent-Bench kernel names here
+BENCHMARKS=(
+    "reduce_2d | _row_reduce_kernel"
+    "pagerank  | _pagerank_gemv_kernel, reduce_kernel, elementwise_kernel"
+    "atax      |"
+    # Add your remaining (benchmark_name | subkernel_1, subkernel_2, ...) entries here
 )
 
-PRESET="M"          # Preset M gives representative GPU workloads (S is usually too small)
+FRAMEWORK="triton"          # Tag recorded in metadata (can be extended for lib baselines later)
+PRESET="M"                  # Preset M gives representative GPU workloads (S is usually too small)
 DTYPE="float32"
+CYCLES="${CYCLES:-1}"       # Number of full subkernel cycles to capture (default: 1 logical pass)
+LAUNCH_SKIP="${LAUNCH_SKIP:-0}"  # Matching launches to skip before capturing (default: 0; Pass 1 already warms up)
+FALLBACK_MAX_LAUNCHES="${FALLBACK_MAX_LAUNCHES:-10}"  # Used only when subkernel list is empty
 CUDA_MODULE="${CUDA_MODULE:-cuda/13.4.1}"  # Matches Blackwell (5060 Ti / GB10) and .ncu-repz format
 OUT_DIR="${OUT_DIR:-$REPO_ROOT/results/ncu_roofline_${SLURM_JOB_ID:-local}}"
 mkdir -p "$OUT_DIR"
@@ -105,35 +117,99 @@ export HPCAGENT_BENCH_GRADING_SEAL=false
 export HPCAGENT_BENCH_MEASUREMENT_PARENT_CLOCK=false
 
 # ==============================================================================
-# 4. Two-Pass Workflow per Kernel:
-#    Pass 1 (No Profiler): Warm up JIT & run @triton.autotune to cache the best config
-#    Pass 2 (Under ncu):   Reuse the cached best config and collect roofline counters
+# 4. Helper: Parse "benchmark_name | sub1, sub2, ..." and build ncu filter args
 # ==============================================================================
-for kernel in "${KERNELS[@]}"; do
+trim_ws() {
+    local s="$1"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
+
+# ==============================================================================
+# 5. Two-Pass Workflow per Benchmark Tuple:
+#    Pass 1 (No Profiler): Warm up JIT & run @triton.autotune to cache the best config
+#    Pass 2 (Under ncu):   Profile only the listed subkernels for 1 logical pass
+# ==============================================================================
+for entry in "${BENCHMARKS[@]}"; do
+    # Skip blank or commented lines
+    trimmed_entry="$(trim_ws "$entry")"
+    [[ -z "$trimmed_entry" || "$trimmed_entry" == \#* ]] && continue
+
+    if [[ "$trimmed_entry" == *"|"* ]]; then
+        raw_bench="${trimmed_entry%%|*}"
+        raw_subs="${trimmed_entry#*|}"
+    else
+        raw_bench="$trimmed_entry"
+        raw_subs=""
+    fi
+
+    kernel="$(trim_ws "$raw_bench")"
+    SUBKERNELS=()
+    if [[ -n "$(trim_ws "$raw_subs")" ]]; then
+        IFS=',' read -ra _parts <<< "$raw_subs"
+        for p in "${_parts[@]}"; do
+            item="$(trim_ws "$p")"
+            [[ -n "$item" ]] && SUBKERNELS+=("$item")
+        done
+    fi
+
     echo "=================================================================="
-    echo "[$(date +%H:%M:%S)] Kernel: $kernel (preset=$PRESET, dtype=$DTYPE)"
+    echo "[$(date +%H:%M:%S)] Benchmark: $kernel (framework=$FRAMEWORK, preset=$PRESET, dtype=$DTYPE)"
+    if [[ ${#SUBKERNELS[@]} -gt 0 ]]; then
+        echo "  Target subkernels (${#SUBKERNELS[@]}): ${SUBKERNELS[*]}"
+    else
+        echo "  Target subkernels: <all launches up to $FALLBACK_MAX_LAUNCHES>"
+    fi
     echo "=================================================================="
 
     # --- Pass 1: Unprofiled warmup + autotuning ---
     echo "--> Pass 1/2: Running unprofiled warmup to cache best Triton autotune config..."
     uv run hpcagent-bench run-framework \
-        -f triton \
+        -f "$FRAMEWORK" \
         -b "$kernel" \
         -p "$PRESET" \
         -d "$DTYPE" \
         -r 1
 
-    # --- Pass 2: Profile with NVIDIA Nsight Compute (reusing cached autotune config) ---
-    echo "--> Pass 2/2: Profiling with ncu --set roofline..."
+    # --- Build ncu filtering flags ---
+    NCU_FILTER_ARGS=()
+    if [[ ${#SUBKERNELS[@]} -gt 0 ]]; then
+        # Join subkernels with '|' for exact demangled name matching
+        joined_regex=""
+        for sk in "${SUBKERNELS[@]}"; do
+            if [[ -z "$joined_regex" ]]; then
+                joined_regex="$sk"
+            else
+                joined_regex="${joined_regex}|${sk}"
+            fi
+        done
+        launch_count=$(( ${#SUBKERNELS[@]} * CYCLES ))
+        NCU_FILTER_ARGS+=(
+            --kernel-name "regex:^(${joined_regex})$"
+            --launch-skip "$LAUNCH_SKIP"
+            --launch-count "$launch_count"
+        )
+        echo "--> Pass 2/2: Profiling regex:^(${joined_regex})$ (skip=$LAUNCH_SKIP, count=$launch_count)..."
+    else
+        NCU_FILTER_ARGS+=(
+            --launch-skip "$LAUNCH_SKIP"
+            --launch-count "$FALLBACK_MAX_LAUNCHES"
+        )
+        echo "--> Pass 2/2: Profiling up to $FALLBACK_MAX_LAUNCHES launches (skip=$LAUNCH_SKIP)..."
+    fi
+
     REP_FILE="${OUT_DIR}/${kernel}"
     CSV_FILE="${OUT_DIR}/${kernel}.csv"
+    META_FILE="${OUT_DIR}/${kernel}.meta.json"
 
     ncu --set roofline \
         --target-processes all \
+        "${NCU_FILTER_ARGS[@]}" \
         --force-overwrite \
         -o "$REP_FILE" \
         uv run hpcagent-bench run-framework \
-            -f triton \
+            -f "$FRAMEWORK" \
             -b "$kernel" \
             -p "$PRESET" \
             -d "$DTYPE" \
@@ -147,20 +223,38 @@ for kernel in "${KERNELS[@]}"; do
     fi
 
     ncu --import "$ACTUAL_REP" --page raw --csv > "$CSV_FILE"
-    echo "--> Saved: ${ACTUAL_REP} and ${CSV_FILE}"
+
+    # Write sidecar metadata so plot_roofline.py knows the expected subkernels & implementation tag
+    SUBS_JSON="[]"
+    if [[ ${#SUBKERNELS[@]} -gt 0 ]]; then
+        SUBS_JSON=$(printf '"%s",' "${SUBKERNELS[@]}")
+        SUBS_JSON="[${SUBS_JSON%,}]"
+    fi
+    cat > "$META_FILE" <<EOF
+{
+  "benchmark": "$kernel",
+  "implementation": "$FRAMEWORK",
+  "preset": "$PRESET",
+  "dtype": "$DTYPE",
+  "cycles": $CYCLES,
+  "subkernels": $SUBS_JSON
+}
+EOF
+
+    echo "--> Saved: ${ACTUAL_REP}, ${CSV_FILE}, and ${META_FILE}"
 done
 
 # ==============================================================================
-# 5. Generate Combined Roofline Chart & Summary Table
+# 6. Generate End-to-End Aggregated Roofline Chart & Summary Tables
 # ==============================================================================
 if [[ -f "$PLOT_SCRIPT" ]]; then
     echo "=================================================================="
-    echo "Generating combined roofline plot using $PLOT_SCRIPT..."
+    echo "Generating end-to-end aggregated roofline plot using $PLOT_SCRIPT..."
     echo "=================================================================="
     uv run python "$PLOT_SCRIPT" \
         --input-dir "$OUT_DIR" \
         --out-prefix "${OUT_DIR}/roofline_summary" \
-        --mode dominant \
+        --mode sum \
         --allow-inst-fallback
 else
     echo "[WARN] Expected $PLOT_SCRIPT not found; skipping automatic plot generation."
