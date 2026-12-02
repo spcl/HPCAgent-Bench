@@ -18,9 +18,17 @@ import torch
 import triton
 import triton.language as tl
 
-BLOCK = 256
+CONFIGS = [
+    triton.Config({"BLOCK": 256}, num_warps=4, num_stages=2),
+    triton.Config({"BLOCK": 128}, num_warps=4, num_stages=2),
+    triton.Config({"BLOCK": 512}, num_warps=4, num_stages=2),
+    triton.Config({"BLOCK": 256}, num_warps=8, num_stages=2),
+    triton.Config({"BLOCK": 128}, num_warps=2, num_stages=2),
+    triton.Config({"BLOCK": 1024}, num_warps=8, num_stages=2),
+]
 
 
+@triton.autotune(configs=CONFIGS, key=["M", "R"], cache_results=True)
 @triton.jit
 def stockham_pass_kernel(
     src, dst, scale, Ns, M, R: tl.constexpr, SIGN: tl.constexpr, APPLY_SCALE: tl.constexpr, BLOCK: tl.constexpr
@@ -89,8 +97,8 @@ def transform(src, dst, work, sign, scale):
         last = i == len(rs) - 1
         out = torch.view_as_real(dst) if last else torch.view_as_real(work[i % 2])
         m = n // r
-        stockham_pass_kernel[(triton.cdiv(m, BLOCK),)](
-            cur, out, scale_t, ns, m, R=r, SIGN=sign, APPLY_SCALE=last and scale != 1.0, BLOCK=BLOCK
+        stockham_pass_kernel[lambda meta: (triton.cdiv(m, meta["BLOCK"]),)](
+            cur, out, scale_t, ns, m, R=r, SIGN=sign, APPLY_SCALE=last and scale != 1.0
         )
         cur = out
         ns *= r
