@@ -219,6 +219,19 @@ export HPCAGENT_BENCH_MEASUREMENT_PARENT_CLOCK=false
 #                             kernel (`--kernel-id ::regex:^...$:1`) and record
 #                             call-count weights in `<kernel>.meta.json`
 # ==============================================================================
+SUCCEEDED_BENCHMARKS=()
+FAILED_BENCHMARKS=()
+
+record_failure() {
+    local bench="$1"
+    local mode="$2"
+    local reason="$3"
+    local msg="[FAIL] ${bench} (mode=${mode}): ${reason}"
+    echo "$msg"
+    printf '%s\n\n' "$msg" >> "$PROFILE_LOG"
+    FAILED_BENCHMARKS+=("${bench} (${reason})")
+}
+
 for entry in "${BENCHMARKS[@]}"; do
     # Strip CR, inline/full-line comments, and whitespace
     entry="${entry%$'\r'}"
@@ -261,12 +274,15 @@ for entry in "${BENCHMARKS[@]}"; do
 
         # --- Pass 1: Unprofiled warmup + autotuning ---
         echo "--> Pass 1/2: Running unprofiled warmup to cache best Triton autotune config..."
-        uv run hpcagent-bench run-framework \
+        if ! uv run hpcagent-bench run-framework \
             -f "$FRAMEWORK" \
             -b "$kernel" \
             -p "$PRESET" \
             -d "$DTYPE" \
-            -r 1
+            -r 1; then
+            record_failure "$kernel" "$DISCOVERY_MODE" "Pass 1 warmup failed"
+            continue
+        fi
 
         # --- Build ncu filtering flags (explicit mode) ---
         joined_regex="$(uv run python -c 'import re, sys; print("|".join(re.escape(s) for s in sys.argv[1:]))' "${SUBKERNELS[@]}")"
@@ -285,12 +301,15 @@ for entry in "${BENCHMARKS[@]}"; do
 
         # --- Pass 1: Warmup + auto-discover minimal unique kernel set & call counts ---
         echo "--> Pass 1/2: Warming up & discovering minimal GPU kernel set..."
-        uv run python "$DISCOVER_SCRIPT" \
+        if ! uv run python "$DISCOVER_SCRIPT" \
             -b "$kernel" \
             -f "$FRAMEWORK" \
             -p "$PRESET" \
             -d "$DTYPE" \
-            --out-json "$DISCOVER_JSON"
+            --out-json "$DISCOVER_JSON"; then
+            record_failure "$kernel" "$DISCOVERY_MODE" "Pass 1 auto-discovery failed"
+            continue
+        fi
 
         mapfile -t SUBKERNELS < <(uv run python -c '
 import json, sys
@@ -298,6 +317,10 @@ d = json.load(open(sys.argv[1], encoding="utf-8"))
 for s in d["subkernels"]:
     print(s)
 ' "$DISCOVER_JSON")
+        if [[ ${#SUBKERNELS[@]} -eq 0 ]]; then
+            record_failure "$kernel" "$DISCOVERY_MODE" "auto-discovery found 0 GPU kernels"
+            continue
+        fi
         SUBKERNEL_WEIGHTS_JSON="$(uv run python -c '
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -319,7 +342,10 @@ print(d["total_launches"])
         echo "--> Pass 2/2: Profiling minimal discovered set (${#SUBKERNELS[@]} unique kernels): $NCU_FILTER_DESC"
     fi
 
-    ncu --set roofline \
+    # Remove any stale report files from previous runs in the same OUT_DIR
+    rm -f "${REP_FILE}.ncu-repz" "${REP_FILE}.ncu-rep"
+
+    if ! ncu --set roofline \
         --target-processes all \
         "${NCU_FILTER_ARGS[@]}" \
         --force-overwrite \
@@ -329,16 +355,26 @@ print(d["total_launches"])
             -b "$kernel" \
             -p "$PRESET" \
             -d "$DTYPE" \
-            -r 1
+            -r 1; then
+        record_failure "$kernel" "$DISCOVERY_MODE" "Pass 2 ncu run failed"
+        continue
+    fi
 
     # Handle both .ncu-repz (CUDA 13.x compressed) and .ncu-rep (uncompressed)
     if [[ -f "${REP_FILE}.ncu-repz" ]]; then
         ACTUAL_REP="${REP_FILE}.ncu-repz"
-    else
+    elif [[ -f "${REP_FILE}.ncu-rep" ]]; then
         ACTUAL_REP="${REP_FILE}.ncu-rep"
+    else
+        record_failure "$kernel" "$DISCOVERY_MODE" "no .ncu-repz/.ncu-rep report written (no matching kernels profiled — check .err log)"
+        continue
     fi
 
-    ncu --import "$ACTUAL_REP" --page raw --csv > "$CSV_FILE"
+    if ! ncu --import "$ACTUAL_REP" --page raw --csv > "$CSV_FILE"; then
+        rm -f "$CSV_FILE"
+        record_failure "$kernel" "$DISCOVERY_MODE" "ncu --import failed on $ACTUAL_REP"
+        continue
+    fi
 
     # Write sidecar metadata so plot_roofline.py knows the expected subkernels & call-count weights
     SUBS_JSON="$(uv run python -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "${SUBKERNELS[@]}")"
@@ -403,13 +439,26 @@ with open(log_path, "a", encoding="utf-8") as lf:
     lf.write(text + "\n\n")
 PY
 
+    SUCCEEDED_BENCHMARKS+=("$kernel")
     echo "--> Saved: ${ACTUAL_REP}, ${CSV_FILE}, and ${META_FILE}"
 done
+
+echo "=================================================================="
+echo "Profiling summary: ${#SUCCEEDED_BENCHMARKS[@]} succeeded, ${#FAILED_BENCHMARKS[@]} failed"
+if [[ ${#FAILED_BENCHMARKS[@]} -gt 0 ]]; then
+    echo "Failed benchmarks:"
+    for fb in "${FAILED_BENCHMARKS[@]}"; do
+        echo "  - $fb"
+    done
+fi
+echo "=================================================================="
 
 # ==============================================================================
 # 6. Generate End-to-End Aggregated Roofline Chart & Summary Tables
 # ==============================================================================
-if [[ -f "$PLOT_SCRIPT" ]]; then
+if [[ ${#SUCCEEDED_BENCHMARKS[@]} -eq 0 ]]; then
+    echo "[WARN] No benchmarks succeeded; skipping roofline plot generation."
+elif [[ -f "$PLOT_SCRIPT" ]]; then
     echo "=================================================================="
     echo "Generating end-to-end aggregated roofline plot using $PLOT_SCRIPT..."
     echo "=================================================================="
