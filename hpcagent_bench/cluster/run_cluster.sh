@@ -888,8 +888,13 @@ EOF
     # claude CLI's Anthropic calls to the service's wire format with that slot's key, read from the environment
     # (os.environ/...), never written to the config. The driver stripes the agents over VLLM_REPLICA_URLS, which
     # names these proxies, so each key serves an equal share of the agents. A throttled request (HTTP 429) is retried
-    # by the proxy, after the service's Retry-After, until it is served: throttling never ends an episode, and other
-    # errors keep LiteLLM's default retries. LiteLLM 1.106 bridges an OpenAI-shaped model's /v1/messages calls to the
+    # by the proxy after the service's Retry-After (LiteLLM honours up to 60 s, else backs off at most 8 s), at most 4
+    # times: about 4 min, under every client wall (the CLI's stream-idle floor is 300 s). The 429 then reaches the CLI,
+    # which retries it, and the driver resumes a session the CLI ends throttled (agent_driver.THROTTLE_MARKS), so
+    # throttling never ends an episode. Unbounded proxy retries did harm: LiteLLM 1.106 keeps retrying a request whose
+    # client has left (it watches disconnects only once the stream is open), so every client timeout left a request
+    # retrying for the rest of the job on the account's shared quota (15 requests/min over all keys; job 774025:
+    # 12 agents, no reply for hours). Other errors keep LiteLLM's default retries. LiteLLM 1.106 bridges an OpenAI-shaped model's /v1/messages calls to the
     # Responses API, which an OpenAI-compatible service need not serve (the Swiss AI service closes the stream, 12-01):
     # use_chat_completions_url_for_anthropic_messages keeps them on chat/completions. always_include_stream_usage asks
     # for the streamed reply's usage, which then reaches the claude CLI in the closing message_delta only (token_cost
@@ -909,7 +914,7 @@ model_list:
       api_key: os.environ/LITELLM_UPSTREAM_KEY_${slot}
 router_settings:
   retry_policy:
-    RateLimitErrorRetries: 1000000
+    RateLimitErrorRetries: 4
 general_settings:
   master_key: os.environ/VLLM_API_KEY
   always_include_stream_usage: true
