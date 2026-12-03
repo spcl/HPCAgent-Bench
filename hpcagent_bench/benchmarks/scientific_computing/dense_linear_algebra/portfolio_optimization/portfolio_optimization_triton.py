@@ -23,6 +23,7 @@ NPROG = 2048
         triton.Config({"BR": 32, "BC": 128}, num_warps=4),
     ],
     key=["N"],
+    cache_results=True,
 )
 @triton.jit
 def _risk_kernel(

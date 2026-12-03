@@ -14,6 +14,7 @@ import triton.language as tl
     ],
     key=["N"],
     restore_value=["part_ptr"],
+    cache_results=True
 )
 @triton.jit
 def _nqueens_kernel(

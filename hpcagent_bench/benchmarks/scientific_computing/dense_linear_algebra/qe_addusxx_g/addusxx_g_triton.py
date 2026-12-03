@@ -23,6 +23,7 @@ import triton.language as tl
     ],
     key=["ngms"],
     restore_value=["rho_ptr"],  # rho is read-modify-written; autotune re-runs must not accumulate
+    cache_results=True
 )
 @triton.jit
 def _addusxx_g_kernel(
