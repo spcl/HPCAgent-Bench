@@ -8,6 +8,11 @@
 - `INFERENCE_SERVICE_KEY_ENV` takes `NAME*`: every set `NAME` and `NAME_<n>`, the bare name first, then by `n`; a
   variable holding a key an earlier one already holds is dropped, so each distinct key gets one proxy slot. The
   Swiss AI service models use `SWISSAI_RESEARCH_API_KEY*`.
+- A fused wave's episodes hold their key leases too: each runs in a driver process of its own, which took no key slot,
+  so `INFERENCE_SERVICE_KEY_AGENTS` and `INFERENCE_SERVICE_KEY_PARALLEL` capped nothing there (job 775744 ran 80 Kimi
+  agents, 16 a key, under caps of 2 and 10). The node's share of the setup cap is now held as lease files in the wave's
+  node-local gate directory, one directory per setup, and each process starts on the key its problem index names.
+  Kimi-K3.1-Pro and GLM-5.3-Flash take 40 shared leases a key (they ran 16 a key without one 429).
 - `INFERENCE_SERVICE_KEY_PARALLEL`: the requests a service admits per key at once, shared by every node, setup and
   job on that key. Each episode holds one of that many `flock` leases per key under `INFERENCE_SERVICE_LEASE_DIR`
   (default `$SCRATCH/.hpcagent-bench/key-leases`, one directory per key digest) and waits while every key is full.
