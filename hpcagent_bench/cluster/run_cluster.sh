@@ -895,9 +895,10 @@ EOF
     # throttling never ends an episode. Unbounded proxy retries did harm: LiteLLM 1.106 keeps retrying a request whose
     # client has left (it watches disconnects only once the stream is open), so every client timeout left a request
     # retrying for the rest of the job on the account's shared quota (15 requests/min over all keys; job 774025:
-    # 12 agents, no reply for hours). Other errors keep LiteLLM's default retries. LiteLLM 1.106 bridges an OpenAI-shaped model's /v1/messages calls to the
-    # Responses API, which an OpenAI-compatible service need not serve (the Swiss AI service closes the stream, 12-01):
-    # use_chat_completions_url_for_anthropic_messages keeps them on chat/completions. always_include_stream_usage asks
+    # 12 agents, no reply for hours). Other errors keep LiteLLM's default retries. LiteLLM 1.106 bridges an
+    # OpenAI-shaped model's /v1/messages calls to the Responses API, which an OpenAI-compatible service need not
+    # serve (the Swiss AI service closes the stream, 12-01): use_chat_completions_url_for_anthropic_messages keeps
+    # them on chat/completions. always_include_stream_usage asks
     # for the streamed reply's usage, which then reaches the claude CLI in the closing message_delta only (token_cost
     # reads the prompt there, token_cost.fuller).
     service_proxy_pids=()
