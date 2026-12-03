@@ -108,8 +108,11 @@ queue=("${lines[@]}")
 # that starts no line died on `${#name_of[@]}` (job 762148).
 declare -A name_of=() nodes_of=() run_of=() server_pool=() user_pool=() retired=()
 # FUSED_FIRST_INDEX: a second launcher inside the same job (on the nodes the first one's ended runs freed) numbers
-# its runs on from there, so no run id repeats.
+# its runs on from there. With $SCRATCH set, every launcher of the job also claims each id in one shared directory
+# (mkdir is atomic) and skips an id another launcher took: launchers whose ranges meet never share a run id (774025).
 k=$((${FUSED_FIRST_INDEX:-1} - 1))
+RUN_ID_CLAIMS="${SCRATCH:+${SCRATCH}/.hpcagent-bench-run-ids/${SLURM_JOB_ID}}"
+[[ -z "${RUN_ID_CLAIMS}" ]] || mkdir -p -- "${RUN_ID_CLAIMS}"
 failed=0
 
 # line_pool <line> -> the pool a setup line's env serves from (INFERENCE_SOURCE=pool), empty for any other line.
@@ -196,6 +199,10 @@ start() {
     fi
     k=$((k + 1))
     run_id="${SLURM_JOB_ID}$(printf '%02d' "${k}")"
+    until [[ -z "${RUN_ID_CLAIMS}" ]] || mkdir -- "${RUN_ID_CLAIMS}/${run_id}" 2>/dev/null; do
+        k=$((k + 1))
+        run_id="${SLURM_JOB_ID}$(printf '%02d' "${k}")"
+    done
     slice="$(IFS=,; echo "${free_nodes[*]:0:n}")"
     free_nodes=("${free_nodes[@]:n}")
     echo "$(date -Is) start ${name} run_id=${run_id} nodes=${slice}"

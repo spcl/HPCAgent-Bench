@@ -84,6 +84,33 @@ def test_a_fused_job_runs_each_line_on_its_own_nodes_and_hands_freed_nodes_to_th
     assert starts == ["a", "b", "c"]
 
 
+def test_a_run_id_another_launcher_of_the_job_claimed_is_skipped(tmp_path: pathlib.Path) -> None:
+    """Two launchers of one job whose ranges meet (job 774025: 774025200-203 named two lines each) never share a run
+    id: each claims its ids under $SCRATCH, and an id already claimed is skipped."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    for tool in ("scontrol", "squeue"):
+        (bin_dir / tool).chmod(0o755)
+    scratch = tmp_path / "scratch"
+    (scratch / ".hpcagent-bench-run-ids" / "9" / "901").mkdir(parents=True)
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"a 1 {tmp_path} -- true\nb 1 {tmp_path} -- true\n")
+    done = bash(
+        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SLURM_JOB_ID": "9",
+            "SLURM_JOB_NODELIST": "n[1-2]",
+            "FUSED_POLL_SECONDS": "0.1",
+            "SCRATCH": str(scratch),
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    assert sorted(path.name for path in (tmp_path / "logs").glob("*.out")) == ["902-a.out", "903-b.out"]
+
+
 def test_a_fused_line_wider_than_the_allocation_is_dropped_so_freed_nodes_still_go_back(tmp_path: pathlib.Path) -> None:
     """A 5-node line in a 2-node allocation never starts; left in the queue, it kept every freed node in the job."""
     bin_dir = tmp_path / "bin"
