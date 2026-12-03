@@ -460,8 +460,13 @@ def test_a_returned_value_is_dropped_only_when_the_manifest_does_not_grade_it(
     graded: tuple[str, ...], kept: set[str], tmp_path: pathlib.Path
 ) -> None:
     """An ungraded count has no ABI slot and nothing to lose, but a graded value that only ``__return``
-    carries must stay for the ordered render to refuse, renumbered from slot 0 so the SDFG stays valid."""
+    carries must stay for the ordered render to refuse, renumbered from slot 0 so the SDFG stays valid. The
+    returned ``b`` is canonicalize's to drop (``SDFG.returned_arguments``), as on every canonical SDFG."""
+    from dace.transformation.passes.canonicalize.normalize_returns import NormalizeReturnedArguments
+
     sdfg = parsed_program(COUNTING_PROGRAM_SOURCE, "returns_count", tmp_path)
+    NormalizeReturnedArguments().apply_pass(sdfg, {})
+    assert sdfg.returned_arguments == {"__return_0": "b"}
     cpf_bridge.drop_returned_arguments(sdfg, ["a", "b", "N"], graded, ("b", "count"))
     assert {name for name in sdfg.arrays if name.startswith("__return")} == kept
     sdfg.validate()
