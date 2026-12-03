@@ -888,8 +888,9 @@ EOF
     # claude CLI's Anthropic calls to the service's wire format with that slot's key, read from the environment
     # (os.environ/...), never written to the config. The driver stripes the agents over VLLM_REPLICA_URLS, which
     # names these proxies, so each key serves an equal share of the agents. A throttled request (HTTP 429) is retried
-    # by the proxy after the service's Retry-After (LiteLLM honours up to 60 s, else backs off at most 8 s), at most 4
-    # times: about 4 min, under every client wall (the CLI's stream-idle floor is 300 s). The 429 then reaches the CLI,
+    # by the proxy after the service's Retry-After (LiteLLM honours up to 60 s, else backs off at most 8 s), at most 3
+    # times; LiteLLM also waits once after the last failure, so the 429 is answered within about 4 min (measured 243 s
+    # at Retry-After 60), under every client wall (the CLI's stream-idle floor is 300 s). The 429 then reaches the CLI,
     # which retries it, and the driver resumes a session the CLI ends throttled (agent_driver.THROTTLE_MARKS), so
     # throttling never ends an episode. Unbounded proxy retries did harm: LiteLLM 1.106 keeps retrying a request whose
     # client has left (it watches disconnects only once the stream is open), so every client timeout left a request
@@ -914,7 +915,7 @@ model_list:
       api_key: os.environ/LITELLM_UPSTREAM_KEY_${slot}
 router_settings:
   retry_policy:
-    RateLimitErrorRetries: 4
+    RateLimitErrorRetries: 3
 general_settings:
   master_key: os.environ/VLLM_API_KEY
   always_include_stream_usage: true
