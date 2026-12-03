@@ -2041,23 +2041,35 @@ def write_worklist(args: argparse.Namespace) -> int:
     return 0
 
 
+def episode_keys(path: pathlib.Path) -> set[tuple[object, ...]]:
+    """The ``(job, label)`` of every episode the results DB ``path`` holds; empty when there is no such file."""
+    if not path.is_file():
+        return set()
+    with contextlib.closing(results_db.connect_ro(path)) as conn:
+        return {tuple(row) for row in conn.execute("SELECT job, label FROM episodes")}
+
+
 def apply_shards(
     into: pathlib.Path,
     outputs: Sequence[pathlib.Path],
     on_change: results_db.ProtocolChange = results_db.ProtocolChange.NEW_ROW,
 ) -> int:
     """``apply``: merge the results DBs under ``outputs`` into ``into`` by natural key, then keep one final grade
-    per submission and protocol (:func:`results_db.collapse_finals`); returns the rows merged."""
+    per submission and protocol (:func:`results_db.collapse_finals`); returns the rows merged. One worklist spans
+    many run DBs, so a shard holds regrades of other runs' episodes too: only the episodes ``into`` holds and the
+    rows hanging off them are copied (a regrade never adds an episode), and the others are counted as foreign."""
     shards = sorted({db for out in outputs for db in ([out] if out.is_file() else out.rglob("*.db"))})
+    held = episode_keys(into)
+    foreign = {key for shard in shards for key in episode_keys(shard)} - held
     # A job's results DB sits in its sealed run directory (data_guard.seal): applying is a sanctioned write.
     with data_guard.unsealed(into.resolve().parent):
-        copied = results_db.merge(into, shards)
+        copied = results_db.merge(into, shards, held_only=True)
         with contextlib.closing(results_db.open_db(into)) as conn:
             removed = results_db.collapse_finals(conn, protocols.calibration_stamps(), on_change)
             conn.commit()
     print(
         f"{len(shards)} shard(s) -> {into}: {sum(copied.values())} rows {dict(sorted(copied.items()))}; "
-        f"{removed} superseded final rows rewritten away"
+        f"{len(foreign)} foreign episode(s) skipped; {removed} superseded final rows rewritten away"
     )
     return sum(copied.values())
 

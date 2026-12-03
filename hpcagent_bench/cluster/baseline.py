@@ -592,14 +592,12 @@ def run_action(args: argparse.Namespace, rank: jobs.Rank) -> int:
     sweep = Sweep(column, args.out_root.resolve(), kernels, args.preset, opt, environ, args.datatype)
     if phase in (Phase.BEGIN, Phase.ALL) and rank.index == 0:
         begin(sweep)
-    if phase in (Phase.RENDER, Phase.ALL):
-        status = render(sweep)
-        if status != 0:
-            return status
+    # A failed render is retried by the run, which still goes ahead; the phase still ends nonzero.
+    rendered = render(sweep) if phase in (Phase.RENDER, Phase.ALL) else 0
     if phase in (Phase.RUN, Phase.ALL):
         status = run(sweep, rank)
         if status != 0:
             return status
     if phase in (Phase.FINISH, Phase.ALL) and rank.index == 0:
         finish(sweep)
-    return 0
+    return rendered
