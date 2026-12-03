@@ -905,8 +905,11 @@ def load_benchmarks(
             peak_gflops_by_prec[p_key] = float(np.median(detected_peak_gops[p_key]))
         else:
             peak_gflops_by_prec[p_key] = default_peaks[p_key]
+    # Instruction roofline ceiling = peak thread-slot issue rate (1 inst/cycle per lane,
+    # half of FP32 FMA's 2 FLOPs/cycle per lane).
+    peak_gflops_by_prec["int"] = peak_gflops_by_prec["fp32"] / 2.0
 
-    used_precs = sorted({rec[9] for rec in raw_records})
+    used_precs = sorted({rec[9] for rec in raw_records if rec[6] == "FLOP"})
     for p_key in used_precs:
         if peak_gflops_override is None and not detected_peak_gops[p_key]:
             print(
@@ -931,7 +934,8 @@ def load_benchmarks(
         wall_src,
         theo,
     ) in raw_records:
-        peak_gf = peak_gflops_by_prec[bench_prec]
+        domain = "int" if op_kind == "INST" else bench_prec
+        peak_gf = peak_gflops_by_prec[domain]
         ridge_ai = peak_gf / peak_gbs
         ai = ops / d_bytes
         perf_gops = (ops / t_s) / 1e9
@@ -1021,6 +1025,77 @@ CATEGORY_TITLES: Dict[str, str] = {
     "structured_grids": "Structured Grids",
     "unstructured_grids": "Unstructured Grids",
 }
+
+# Colorblind-friendly categorical palette (Tableau / Okabe-Ito inspired)
+CATEGORY_COLORS: Dict[str, str] = {
+    "backtrack_branch_bound": "#7f7f7f",
+    "combinational_logic": "#bcbd22",
+    "dense_linear_algebra": "#1f77b4",
+    "dynamic_programming": "#ff7f0e",
+    "finite_state_machine": "#8c564b",
+    "graph_traversal": "#2ca02c",
+    "graphical_models": "#e377c2",
+    "map_reduce": "#9467bd",
+    "n_body_methods": "#d62728",
+    "sparse_linear_algebra": "#17becf",
+    "spectral_methods": "#393b79",
+    "structured_grids": "#008080",
+    "unstructured_grids": "#e6550d",
+}
+
+DOMAIN_ORDER: Dict[str, int] = {"fp32": 0, "fp64": 1, "fp16": 2, "int": 3}
+
+DOMAIN_META: Dict[str, Dict[str, str]] = {
+    "fp32": {
+        "label": "FP32",
+        "roof_color": "#1f2937",
+        "unit_short": "FLOP",
+        "rate_g": "GFLOP/s",
+        "rate_t": "TFLOP/s",
+        "x_emp": "Arithmetic Intensity (FP32 FLOP / DRAM Byte)",
+        "y_emp": "Achieved Performance (FP32 GFLOP/s)",
+        "x_alg": "Algorithmic Intensity (FP32 FLOP / Compulsory Byte)",
+        "y_alg": "Useful Performance (FP32 GFLOP/s)",
+    },
+    "fp64": {
+        "label": "FP64",
+        "roof_color": "#5b21b6",
+        "unit_short": "FLOP",
+        "rate_g": "GFLOP/s",
+        "rate_t": "TFLOP/s",
+        "x_emp": "Arithmetic Intensity (FP64 FLOP / DRAM Byte)",
+        "y_emp": "Achieved Performance (FP64 GFLOP/s)",
+        "x_alg": "Algorithmic Intensity (FP64 FLOP / Compulsory Byte)",
+        "y_alg": "Useful Performance (FP64 GFLOP/s)",
+    },
+    "fp16": {
+        "label": "FP16",
+        "roof_color": "#0f766e",
+        "unit_short": "FLOP",
+        "rate_g": "GFLOP/s",
+        "rate_t": "TFLOP/s",
+        "x_emp": "Arithmetic Intensity (FP16 FLOP / DRAM Byte)",
+        "y_emp": "Achieved Performance (FP16 GFLOP/s)",
+        "x_alg": "Algorithmic Intensity (FP16 FLOP / Compulsory Byte)",
+        "y_alg": "Useful Performance (FP16 GFLOP/s)",
+    },
+    "int": {
+        "label": "Integer / Instruction",
+        "roof_color": "#334155",
+        "unit_short": "Inst",
+        "rate_g": "GInst/s",
+        "rate_t": "TInst/s",
+        "x_emp": "Instruction Intensity (Thread Inst / DRAM Byte)",
+        "y_emp": "Achieved Instruction Rate (GInst/s)",
+        "x_alg": "Algorithmic Intensity (Int Op / Compulsory Byte)",
+        "y_alg": "Useful Operation Rate (GIntOp/s)",
+    },
+}
+
+
+def point_domain(p: KernelRooflinePoint) -> str:
+    """Return the hardware ceiling domain ('fp32', 'fp64', 'fp16', or 'int')."""
+    return "int" if p.op_kind == "INST" else p.precision
 
 
 def _fmt_opt(val: Optional[float], spec: str = ".6g") -> str:
@@ -1134,7 +1209,8 @@ def write_subkernels_csv(
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         for r in sub_records:
-            peak_gf = peak_gflops_by_prec.get(r.precision, peak_gflops_by_prec.get("fp32", 20000.0))
+            sub_dom = r.precision if r.flops > 0 else "int"
+            peak_gf = peak_gflops_by_prec.get(sub_dom, peak_gflops_by_prec.get("fp32", 20000.0))
             ops = r.flops if r.flops > 0 else r.insts
             ai = ops / r.dram_bytes if r.dram_bytes > 0 else 0.0
             perf_gops = (ops / r.time_s) / 1e9 if r.time_s > 0 else 0.0
@@ -1163,23 +1239,179 @@ def write_subkernels_csv(
             )
 
 
-def plot_roofline(
+def _format_peak(pk: float, meta: Dict[str, str]) -> str:
+    if pk >= 1000.0:
+        return f"{pk / 1e3:.2f} {meta['rate_t']}"
+    return f"{pk:.0f} {meta['rate_g']}"
+
+
+def _place_labels_non_overlapping(
+    ax: Any,
+    items: List[Tuple[float, float, str]],
+    all_markers_xy: List[Tuple[float, float]],
+    x_min: float,
+    x_max: float,
+    y_min: float,
+    y_max: float,
+    fontsize: float = 8.0,
+) -> None:
+    """
+    Deterministic log-space label placement that avoids overlapping other labels
+    and data markers, adding a subtle leader line whenever a label is displaced.
+    """
+    if not items:
+        return
+
+    lx_min, lx_max = math.log10(x_min), math.log10(x_max)
+    ly_min, ly_max = math.log10(y_min), math.log10(y_max)
+    dx_span = max(1e-6, lx_max - lx_min)
+    dy_span = max(1e-6, ly_max - ly_min)
+
+    def to_uv(x: float, y: float) -> Tuple[float, float]:
+        return ((math.log10(x) - lx_min) / dx_span, (math.log10(y) - ly_min) / dy_span)
+
+    def to_xy(u: float, v: float) -> Tuple[float, float]:
+        return (10 ** (lx_min + u * dx_span), 10 ** (ly_min + v * dy_span))
+
+    marker_uvs = [to_uv(mx, my) for mx, my in all_markers_xy if mx > 0 and my > 0]
+    placed_boxes: List[Tuple[float, float, float, float]] = []
+
+    char_w = 0.0086 * (fontsize / 8.0)
+    box_h = 0.036 * (fontsize / 8.0)
+    pad = 0.008
+
+    # Candidate (du, dv, ha, va) offsets ordered from closest to farthest
+    ring_offsets = [
+        (0.015, 0.014, "left", "bottom"),
+        (0.015, -0.016, "left", "top"),
+        (-0.015, 0.014, "right", "bottom"),
+        (-0.015, -0.016, "right", "top"),
+        (0.0, 0.024, "center", "bottom"),
+        (0.0, -0.026, "center", "top"),
+        (0.032, 0.028, "left", "bottom"),
+        (0.032, -0.030, "left", "top"),
+        (-0.032, 0.028, "right", "bottom"),
+        (-0.032, -0.030, "right", "top"),
+        (0.055, 0.042, "left", "bottom"),
+        (0.055, -0.044, "left", "top"),
+        (-0.055, 0.042, "right", "bottom"),
+        (-0.055, -0.044, "right", "top"),
+        (0.085, 0.055, "left", "bottom"),
+        (0.085, -0.058, "left", "top"),
+        (-0.085, 0.055, "right", "bottom"),
+        (-0.085, -0.058, "right", "top"),
+        (0.0, 0.068, "center", "bottom"),
+        (0.0, -0.072, "center", "top"),
+        (0.11, 0.0, "left", "center"),
+        (-0.11, 0.0, "right", "center"),
+        (0.0, 0.105, "center", "bottom"),
+        (0.0, -0.110, "center", "top"),
+    ]
+
+    # Sort right-to-left or by density? Sorting by y descending handles roof-hugging clusters cleanly.
+    sorted_items = sorted(items, key=lambda it: (-it[1], it[0]))
+
+    for x, y, label in sorted_items:
+        u0, v0 = to_uv(x, y)
+        w = max(0.04, len(label) * char_w)
+
+        best_choice = None
+        best_cost = float("inf")
+
+        for idx_c, (du, dv, ha, va) in enumerate(ring_offsets):
+            tu = u0 + du
+            tv = v0 + dv
+            if ha == "left":
+                x0, x1 = tu, tu + w
+            elif ha == "right":
+                x0, x1 = tu - w, tu
+            else:
+                x0, x1 = tu - 0.5 * w, tu + 0.5 * w
+
+            if va == "bottom":
+                y0, y1 = tv, tv + box_h
+            elif va == "top":
+                y0, y1 = tv - box_h, tv
+            else:
+                y0, y1 = tv - 0.5 * box_h, tv + 0.5 * box_h
+
+            # Keep inside plot bounds (with margin for roof annotations at top)
+            out_penalty = 0.0
+            if x0 < 0.01:
+                out_penalty += 50.0 * (0.01 - x0)
+            if x1 > 0.99:
+                out_penalty += 50.0 * (x1 - 0.99)
+            if y0 < 0.02:
+                out_penalty += 50.0 * (0.02 - y0)
+            if y1 > 0.94:
+                out_penalty += 50.0 * (y1 - 0.94)
+
+            # Overlap penalty against already-placed label boxes
+            box_penalty = 0.0
+            for bx0, by0, bx1, by1 in placed_boxes:
+                ox = max(0.0, min(x1 + pad, bx1) - max(x0 - pad, bx0))
+                oy = max(0.0, min(y1 + pad, by1) - max(y0 - pad, by0))
+                if ox > 0 and oy > 0:
+                    box_penalty += 120.0 * (ox * oy + 0.004)
+
+            # Overlap penalty against data markers
+            mk_penalty = 0.0
+            for mu, mv in marker_uvs:
+                if (x0 - 0.012) <= mu <= (x1 + 0.012) and (y0 - 0.014) <= mv <= (y1 + 0.014):
+                    mk_penalty += 15.0
+
+            dist_penalty = 1.5 * math.hypot(du, dv) + 0.01 * idx_c
+            cost = out_penalty + box_penalty + mk_penalty + dist_penalty
+            if cost < best_cost:
+                best_cost = cost
+                best_choice = (tu, tv, ha, va, (x0, y0, x1, y1), math.hypot(du, dv))
+                if out_penalty == 0.0 and box_penalty == 0.0 and mk_penalty == 0.0:
+                    break
+
+        tu, tv, ha, va, box, dist = best_choice
+        placed_boxes.append(box)
+        tx, ty = to_xy(tu, tv)
+        arrow_kw = (
+            dict(arrowstyle="-", color="#9ca3af", lw=0.65, shrinkA=1, shrinkB=3, alpha=0.8)
+            if dist > 0.038
+            else None
+        )
+        ax.annotate(
+            label,
+            xy=(x, y),
+            xytext=(tx, ty),
+            ha=ha,
+            va=va,
+            fontsize=fontsize,
+            color="#111827",
+            arrowprops=arrow_kw,
+            zorder=8,
+        )
+
+
+def plot_single_domain_roofline(
     points: List[KernelRooflinePoint],
-    peak_gflops_by_prec: Dict[str, float],
+    domain: str,
+    peak_gops: float,
     peak_gbs: float,
     out_prefix: str,
     title: str,
-    view: str = "both",
-    show_theoretical: bool = False,
-) -> None:
+    plot_kind: str = "empirical",  # "empirical", "algorithmic", or "diagnostic" (both with arrows)
+    color_by_category: bool = True,
+    alg_time_mode: str = "wall",
+) -> bool:
+    """
+    Render a clean, single-domain (FP32, FP64, FP16, or Integer/Instruction)
+    GPU Roofline chart. Never mixes precisions or FLOP/INST units on one chart.
+    """
     if not points:
-        return
+        return False
 
-    precs_present = sorted({p.precision for p in points}, key=lambda x: {"fp16": 0, "fp32": 1, "fp64": 2}.get(x, 3))
-    multi_prec = len(precs_present) > 1
-
-    show_emp = view in ("both", "empirical")
-    show_alg = show_theoretical and view in ("both", "algorithmic")
+    meta = DOMAIN_META.get(domain, DOMAIN_META["fp32"])
+    # Never draw unit-mixing arrows on integer/instruction plots
+    eff_kind = "empirical" if (domain == "int" and plot_kind == "diagnostic") else plot_kind
+    show_emp = eff_kind in ("empirical", "diagnostic")
+    show_alg = eff_kind in ("algorithmic", "diagnostic")
 
     ais: List[float] = []
     perfs: List[float] = []
@@ -1192,169 +1424,291 @@ def plot_roofline(
             perfs.append(p.alg_gops)
 
     if not ais or not perfs:
-        return
+        return False
 
-    peaks_here = [peak_gflops_by_prec[pr] for pr in precs_present]
-    max_peak = max(peaks_here)
-    min_peak = min(peaks_here)
-    ridges = [pk / peak_gbs for pk in peaks_here]
+    ridge_ai = peak_gops / peak_gbs
+    x_min = 10 ** math.floor(math.log10(min(min(ais), ridge_ai * 0.04)))
+    x_max = 10 ** math.ceil(math.log10(max(max(ais), ridge_ai * 12.0)))
+    y_min = 10 ** math.floor(math.log10(min(min(perfs), peak_gops * 5e-4)))
+    y_max = peak_gops * 3.0
 
-    x_min = 10 ** math.floor(math.log10(min(min(ais), min(ridges) * 0.05)))
-    x_max = 10 ** math.ceil(math.log10(max(max(ais), max(ridges) * 10.0)))
-    y_min = 10 ** math.floor(math.log10(min(min(perfs), min_peak * 1e-3)))
-    y_max = max_peak * 3.2
+    # Extra width when placing a category legend outside the axes
+    cats_present = sorted({p.category for p in points})
+    external_legend = color_by_category and len(cats_present) > 1 and eff_kind != "diagnostic"
+    fig_w = 12.2 if external_legend else 10.2
+    fig_h = 6.6
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h))
 
-    x_vals = np.logspace(math.log10(x_min), math.log10(x_max), 500)
-    fig, ax = plt.subplots(figsize=(10.5, 6.8))
+    x_vals = np.logspace(math.log10(x_min), math.log10(x_max), 600)
+    roof_vals = np.minimum(peak_gops, peak_gbs * x_vals)
+    roof_color = meta["roof_color"]
 
-    roof_styles = {
-        "fp32": ("#1f2937", "-", 2.4),
-        "fp64": ("#7c3aed", "--", 2.0),
-        "fp16": ("#0f766e", ":", 2.0),
-    }
+    # Subtle shading under memory-bound vs compute-bound regions
+    ax.axvspan(x_min, ridge_ai, color="#eff6ff", alpha=0.35, zorder=0)
+    ax.axvspan(ridge_ai, x_max, color="#fef2f2", alpha=0.25, zorder=0)
 
-    for pr in precs_present:
-        pk = peak_gflops_by_prec[pr]
-        ridge_ai = pk / peak_gbs
-        col, ls, lw = roof_styles.get(pr, ("#1f2937", "-", 2.2))
-        roof_vals = np.minimum(pk, peak_gbs * x_vals)
-        lbl = f"HW Roof ({pr.upper()}: {pk / 1e3:.2f} TFLOP/s)" if pk >= 1000.0 else f"HW Roof ({pr.upper()}: {pk:.0f} GFLOP/s)"
-        ax.loglog(x_vals, roof_vals, color=col, linestyle=ls, linewidth=lw, label=lbl, zorder=2)
-        ax.axvline(ridge_ai, color=col, linestyle="--", linewidth=0.9, alpha=0.45)
+    peak_str = _format_peak(peak_gops, meta)
+    roof_lbl = f"Hardware Roof ({meta['label']}: {peak_str}, DRAM: {peak_gbs:.0f} GB/s)"
+    ax.loglog(x_vals, roof_vals, color=roof_color, linestyle="-", linewidth=2.5, label=roof_lbl, zorder=3)
+    ax.axvline(ridge_ai, color="#6b7280", linestyle="--", linewidth=1.0, alpha=0.6, zorder=2)
 
-        peak_txt = f"Peak {pr.upper()}: {pk / 1e3:.2f} TFLOP/s" if pk >= 1000.0 else f"Peak {pr.upper()}: {pk:.0f} GFLOP/s"
-        ax.text(
-            x_max * 0.85,
-            pk * 1.15,
-            peak_txt,
-            ha="right",
-            fontsize=8.8,
-            fontweight="bold",
-            color=col,
-        )
-        if not multi_prec:
-            ridge_label_y = 10 ** (0.5 * (math.log10(y_min) + math.log10(pk)))
-            ax.text(
-                ridge_ai * 1.15,
-                ridge_label_y,
-                f"Ridge Point\n({ridge_ai:.2f} OP/B)",
-                fontsize=8.8,
-                color="#4b5563",
-                va="center",
-            )
+    # Roof ceiling label
+    ax.text(
+        x_max * 0.88,
+        peak_gops * 1.18,
+        f"Peak {meta['label']}: {peak_str}",
+        ha="right",
+        va="bottom",
+        fontsize=9.2,
+        fontweight="bold",
+        color=roof_color,
+        zorder=4,
+    )
 
-    slope_x = max(x_min * 3.0, min(ridges) * 0.015)
+    # Ridge point label placed cleanly in the open headroom above the roof corner
+    ax.text(
+        ridge_ai * 1.08,
+        peak_gops * 1.18,
+        f"Ridge: {ridge_ai:.2f} {meta['unit_short']}/B",
+        fontsize=8.5,
+        color="#4b5563",
+        va="bottom",
+        ha="left",
+        zorder=4,
+    )
+
+    # Compute true visual angle of the slope-1 DRAM bandwidth line in display coordinates
+    lx_span = math.log10(x_max) - math.log10(x_min)
+    ly_span = math.log10(y_max) - math.log10(y_min)
+    axes_aspect = (fig_h * 0.80) / ((fig_w * (0.72 if external_legend else 0.86)))
+    slope_angle = math.degrees(math.atan2(axes_aspect / ly_span, 1.0 / lx_span))
+    slope_x = 10 ** (math.log10(x_min) + 0.14 * (math.log10(min(ridge_ai, x_max)) - math.log10(x_min)))
     slope_y = peak_gbs * slope_x
-    if y_min < slope_y < min_peak * 0.35:
+    if y_min * 1.5 < slope_y < peak_gops * 0.45:
         ax.text(
             slope_x,
-            slope_y * 1.35,
+            slope_y * 1.25,
             f"Peak DRAM BW: {peak_gbs:.0f} GB/s",
-            fontsize=9.2,
+            fontsize=9.0,
             fontweight="bold",
-            color="#1f2937",
-            rotation=30,
+            color=roof_color,
+            rotation=slope_angle,
             rotation_mode="anchor",
+            zorder=4,
         )
 
-    # Draw connectors between algorithmic (hollow) and empirical (filled) points
-    if show_emp and show_alg:
+    all_markers_xy: List[Tuple[float, float]] = []
+    label_items: List[Tuple[float, float, str]] = []
+
+    if eff_kind == "diagnostic":
+        # Per-category dual view: hollow diamond (Algorithmic Achieved) -> filled circle (Empirical)
         for p in points:
             if p.alg_ai_op_per_byte and p.alg_gops and p.alg_ai_op_per_byte > 0 and p.alg_gops > 0:
                 ax.annotate(
                     "",
                     xy=(p.ai_op_per_byte, p.perf_gops),
                     xytext=(p.alg_ai_op_per_byte, p.alg_gops),
-                    arrowprops=dict(arrowstyle="->", color="#6b7280", lw=0.9, alpha=0.65, shrinkA=4, shrinkB=4),
+                    arrowprops=dict(arrowstyle="->", color="#6b7280", lw=1.0, alpha=0.7, shrinkA=5, shrinkB=5),
                     zorder=4,
                 )
 
-    if show_emp:
         mem_pts = [p for p in points if p.bottleneck == "Memory-bound"]
         cmp_pts = [p for p in points if p.bottleneck == "Compute-bound"]
         if mem_pts:
             ax.scatter(
                 [p.ai_op_per_byte for p in mem_pts],
                 [p.perf_gops for p in mem_pts],
-                s=65,
+                s=72,
                 marker="o",
                 color="#2563eb",
                 edgecolors="white",
-                linewidths=0.7,
+                linewidths=0.8,
                 zorder=6,
-                label=f"Empirical Memory-bound ({len(mem_pts)})",
+                label=f"Empirical — Memory-bound ({len(mem_pts)})",
             )
         if cmp_pts:
             ax.scatter(
                 [p.ai_op_per_byte for p in cmp_pts],
                 [p.perf_gops for p in cmp_pts],
-                s=65,
+                s=72,
                 marker="o",
                 color="#dc2626",
                 edgecolors="white",
-                linewidths=0.7,
+                linewidths=0.8,
                 zorder=6,
-                label=f"Empirical Compute-bound ({len(cmp_pts)})",
+                label=f"Empirical — Compute-bound ({len(cmp_pts)})",
             )
 
-    if show_alg:
         alg_pts = [p for p in points if p.alg_ai_op_per_byte and p.alg_gops and p.alg_ai_op_per_byte > 0 and p.alg_gops > 0]
         if alg_pts:
+            alg_scope_lbl = "End-to-End" if alg_time_mode == "wall" else "Device Time"
             ax.scatter(
                 [p.alg_ai_op_per_byte for p in alg_pts],
                 [p.alg_gops for p in alg_pts],
-                s=62,
+                s=68,
                 marker="D",
                 facecolors="white",
                 edgecolors="#111827",
-                linewidths=1.2,
+                linewidths=1.3,
                 zorder=5,
-                label=f"Algorithmic Bound ({len(alg_pts)})",
+                label=f"Algorithmic Achieved — {alg_scope_lbl} ({len(alg_pts)})",
             )
 
-    # Label anchor points cleanly
-    label_source = sorted(points, key=lambda x: x.ai_op_per_byte if show_emp else (x.alg_ai_op_per_byte or x.ai_op_per_byte))
-    for idx, p in enumerate(label_source):
-        dy = 7 if idx % 2 == 0 else -11
-        suffix_parts = []
-        if multi_prec and p.precision != "fp32":
-            suffix_parts.append(p.precision)
-        if p.op_kind != "FLOP":
-            suffix_parts.append("inst")
-        if len(p.subkernels) > 1:
-            suffix_parts.append(f"{len(p.subkernels)}k")
-        lbl = f"{p.name} ({','.join(suffix_parts)})" if suffix_parts else p.name
+        for p in points:
+            all_markers_xy.append((p.ai_op_per_byte, p.perf_gops))
+            if p.alg_ai_op_per_byte and p.alg_gops:
+                all_markers_xy.append((p.alg_ai_op_per_byte, p.alg_gops))
+            label_items.append((p.ai_op_per_byte, p.perf_gops, p.name))
 
-        if show_emp:
-            ax.annotate(lbl, (p.ai_op_per_byte, p.perf_gops), textcoords="offset points", xytext=(5, dy), fontsize=7.8, color="#111827")
-        elif p.alg_ai_op_per_byte and p.alg_gops:
-            ax.annotate(lbl, (p.alg_ai_op_per_byte, p.alg_gops), textcoords="offset points", xytext=(5, dy), fontsize=7.8, color="#111827")
+    else:
+        # Clean single-point Roofline (Empirical OR Algorithmic)
+        use_alg = eff_kind == "algorithmic"
+        marker_shape = "D" if use_alg else "o"
 
-    prec_label = "/".join(pr.upper() for pr in precs_present)
+        if color_by_category and len(cats_present) > 1:
+            for cat in cats_present:
+                c_pts = [p for p in points if p.category == cat]
+                xs, ys = [], []
+                for p in c_pts:
+                    px = p.alg_ai_op_per_byte if use_alg else p.ai_op_per_byte
+                    py = p.alg_gops if use_alg else p.perf_gops
+                    if px and py and px > 0 and py > 0:
+                        xs.append(px)
+                        ys.append(py)
+                        all_markers_xy.append((px, py))
+                        label_items.append((px, py, p.name))
+                if xs:
+                    ax.scatter(
+                        xs,
+                        ys,
+                        s=66,
+                        marker=marker_shape,
+                        color=CATEGORY_COLORS.get(cat, "#2563eb"),
+                        edgecolors="white",
+                        linewidths=0.75,
+                        zorder=6,
+                        label=f"{CATEGORY_TITLES.get(cat, cat)} ({len(xs)})",
+                    )
+        else:
+            mem_xs, mem_ys, cmp_xs, cmp_ys = [], [], [], []
+            for p in points:
+                px = p.alg_ai_op_per_byte if use_alg else p.ai_op_per_byte
+                py = p.alg_gops if use_alg else p.perf_gops
+                if not (px and py and px > 0 and py > 0):
+                    continue
+                all_markers_xy.append((px, py))
+                label_items.append((px, py, p.name))
+                if px < ridge_ai:
+                    mem_xs.append(px)
+                    mem_ys.append(py)
+                else:
+                    cmp_xs.append(px)
+                    cmp_ys.append(py)
+            if mem_xs:
+                ax.scatter(
+                    mem_xs, mem_ys, s=74, marker=marker_shape, color="#2563eb",
+                    edgecolors="white", linewidths=0.8, zorder=6,
+                    label=f"Memory-bound ({len(mem_xs)})",
+                )
+            if cmp_xs:
+                ax.scatter(
+                    cmp_xs, cmp_ys, s=74, marker=marker_shape, color="#dc2626",
+                    edgecolors="white", linewidths=0.8, zorder=6,
+                    label=f"Compute-bound ({len(cmp_xs)})",
+                )
+
+    lbl_font = 7.4 if len(label_items) > 20 else 8.2
+    _place_labels_non_overlapping(ax, label_items, all_markers_xy, x_min, x_max, y_min, y_max, fontsize=lbl_font)
+
     ax.set_xlim(x_min, x_max)
     ax.set_ylim(y_min, y_max)
-    ax.set_xlabel("Arithmetic Intensity (Ops / DRAM Byte)", fontsize=11)
-    ax.set_ylabel(f"Achieved Performance ({prec_label} GOp/s)", fontsize=11)
-    ax.set_title(title, fontsize=12.5, fontweight="bold")
+    ax.set_xlabel(meta["x_alg"] if eff_kind == "algorithmic" else meta["x_emp"], fontsize=11)
+    ax.set_ylabel(meta["y_alg"] if eff_kind == "algorithmic" else meta["y_emp"], fontsize=11)
+    ax.set_title(title, fontsize=12.5, fontweight="bold", pad=10)
     ax.grid(True, which="major", linestyle="-", alpha=0.35)
-    ax.grid(True, which="minor", linestyle=":", alpha=0.2)
+    ax.grid(True, which="minor", linestyle=":", alpha=0.18)
+
+    if external_legend:
+        ax.legend(loc="upper left", bbox_to_anchor=(1.015, 1.0), frameon=True, fontsize=8.3, borderaxespad=0.0)
+    else:
+        ax.legend(loc="lower right", frameon=True, fontsize=8.5)
+
+    plt.tight_layout()
+    plt.savefig(f"{out_prefix}.png", dpi=220, bbox_inches="tight")
+    plt.savefig(f"{out_prefix}.pdf", bbox_inches="tight")
+    plt.close(fig)
+    return True
+
+
+def plot_launch_overhead(
+    points: List[KernelRooflinePoint],
+    out_prefix: str,
+    threshold: float = 1.25,
+    top_n: int = 25,
+) -> bool:
+    """
+    Plot a horizontal bar chart of benchmarks with non-trivial host/Python/launch
+    overhead (`launch_overhead_ratio = t_wall / t_device`), cleanly separated from
+    the Roofline plots.
+    """
+    ranked = [
+        p for p in points
+        if p.launch_overhead_ratio is not None and p.launch_overhead_ratio > threshold
+    ]
+    if not ranked:
+        return False
+    ranked.sort(key=lambda p: p.launch_overhead_ratio or 0.0, reverse=True)
+    ranked = ranked[:top_n]
+    ranked.reverse()  # highest at top of horizontal bar chart
+
+    fig_h = max(4.2, 0.34 * len(ranked) + 1.5)
+    fig, ax = plt.subplots(figsize=(9.8, fig_h))
+
+    names = [p.name for p in ranked]
+    ratios = [p.launch_overhead_ratio for p in ranked]
+    colors = [CATEGORY_COLORS.get(p.category, "#2563eb") for p in ranked]
+
+    bars = ax.barh(names, ratios, color=colors, edgecolor="white", linewidth=0.6, zorder=3)
+    ax.set_xscale("log")
+    ax.axvline(1.0, color="#1f2937", linestyle="--", linewidth=1.1, label="1.0x (Zero host overhead)", zorder=2)
+
+    max_r = max(ratios)
+    ax.set_xlim(0.8, max_r * 4.2)
+    for bar, p in zip(bars, ranked):
+        r_val = p.launch_overhead_ratio or 1.0
+        wall_ms = (p.full_call_time_s or 0.0) * 1e3
+        ax.text(
+            r_val * 1.08,
+            bar.get_y() + bar.get_height() / 2.0,
+            f"{r_val:.1f}x  (wall {wall_ms:.1f} ms)",
+            va="center",
+            ha="left",
+            fontsize=8.2,
+            color="#111827",
+        )
+
+    ax.set_xlabel("Host / Launch Overhead Ratio (Wall Time / Device Kernel Time, log scale)", fontsize=10.5)
+    ax.set_title("HPCAgent-Bench Triton Kernels — Host & Kernel-Launch Overhead", fontsize=12.2, fontweight="bold")
+    ax.grid(True, axis="x", which="major", linestyle="-", alpha=0.35)
+    ax.grid(True, axis="x", which="minor", linestyle=":", alpha=0.18)
     ax.legend(loc="lower right", frameon=True, fontsize=8.5)
 
     plt.tight_layout()
-    plt.savefig(f"{out_prefix}.png", dpi=200)
-    plt.savefig(f"{out_prefix}.pdf")
+    plt.savefig(f"{out_prefix}.png", dpi=220, bbox_inches="tight")
+    plt.savefig(f"{out_prefix}.pdf", bbox_inches="tight")
     plt.close(fig)
+    return True
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Plot empirical & theoretical GPU Roofline charts from ncu CSV exports.")
+    parser = argparse.ArgumentParser(description="Plot single-domain Empirical & Algorithmic GPU Roofline charts from ncu CSV exports.")
     parser.add_argument("--input-dir", required=True, help="Directory containing per-benchmark <kernel>.csv files from ncu.")
     parser.add_argument("--out-prefix", default="results/roofline_summary", help="Output path prefix for .png, .pdf, and .csv.")
     parser.add_argument(
         "--precision",
         choices=["auto", "fp32", "fp64", "fp16"],
         default="auto",
-        help="Target floating-point precision ('auto' picks fp32/fp64 per benchmark from .meta.json or counters; default: auto).",
+        help="Target floating-point precision ('auto' picks fp32/fp64 per benchmark from counters or .meta.json; default: auto).",
     )
     parser.add_argument("--mode", choices=["sum", "dominant"], default="sum", help="Aggregate all matched subkernels end-to-end ('sum', default) or pick longest launch ('dominant').")
     parser.add_argument("--theoretical", action="store_true", help="Compute algorithmic theoretical points (W_alg, B_min), amplification ratios, and triage diagnosis from theoretical_models.py.")
@@ -1364,11 +1718,11 @@ def main() -> None:
         default="wall",
         help="Timer for algorithmic Perf_alg = W_alg / t_alg: 'wall' (default: end-to-end canon_db or Pass-1 CUDA event time, including host/launch overhead) or 'ncu' (locked-clock GPU kernel time only).",
     )
-    parser.add_argument("--view", choices=["both", "empirical", "algorithmic"], default="both", help="Which points to plot when --theoretical is enabled (default: both).")
-    parser.add_argument("--per-category", action="store_true", help="Also generate one Roofline chart per benchmark category (e.g. dense_linear_algebra, graph_traversal).")
+    parser.add_argument("--view", choices=["both", "empirical", "algorithmic"], default="both", help="Which views to plot: 'both' (separate Emp & Alg overviews + dual per-category diagnostics), 'empirical', or 'algorithmic' (default: both).")
+    parser.add_argument("--per-category", action="store_true", help="Also generate single-domain per-category Roofline charts (<out-prefix>_cat_<category>_<domain>.png/.pdf).")
     parser.add_argument("--kernel-filter", default=None, help="Optional regex to override subkernel filtering across all CSVs.")
     parser.add_argument("--list-kernels", action="store_true", help="Print every profiled launch inside each CSV.")
-    parser.add_argument("--allow-inst-fallback", action="store_true", help="Fallback to executed thread instructions when an operation has 0 FP ops (e.g. integer/graph/FSM benchmarks).")
+    parser.add_argument("--allow-inst-fallback", action="store_true", help="Fallback to executed thread instructions on a dedicated Instruction Roofline when a benchmark has 0 FP ops.")
     parser.add_argument("--peak-gflops", type=float, default=None, help="Optional manual override for GPU peak compute (GFLOP/s).")
     parser.add_argument("--peak-gbs", type=float, default=None, help="Optional manual override for GPU peak DRAM bandwidth (GB/s).")
     parser.add_argument("--canon-db", default=None, help="Optional HPCAgent-Bench SQLite results DB (`canon` table) to supply end-to-end wall runtimes (`median_ms`).")
@@ -1407,61 +1761,98 @@ def main() -> None:
     write_summary_csv(points, summary_csv)
     write_subkernels_csv(sub_records, peak_gflops_by_prec, peak_gbs, subkernels_csv)
 
-    subtitle = "Empirical vs. Algorithmic Roofline" if (args.theoretical and args.view == "both") else (
-        "Algorithmic Roofline" if (args.theoretical and args.view == "algorithmic") else "End-to-End GPU Roofline"
-    )
-    plot_roofline(
-        points,
-        peak_gflops_by_prec,
-        peak_gbs,
-        out_prefix,
-        title=f"HPCAgent-Bench Triton Kernels — {subtitle}",
-        view=args.view,
-        show_theoretical=args.theoretical,
-    )
+    generated_plots: List[str] = []
+    domains_present = sorted({point_domain(p) for p in points}, key=lambda d: DOMAIN_ORDER.get(d, 99))
+    alg_scope_title = "End-to-End Algorithmic Roofline" if args.alg_time == "wall" else "Device-Time Algorithmic Roofline"
 
-    generated_plots = [f"{out_prefix}.png"]
+    # 1. Clean single-domain overview Roofline charts (NEVER mixing FP32, FP64, or INT)
+    for dom in domains_present:
+        dom_pts = [p for p in points if point_domain(p) == dom]
+        dom_meta = DOMAIN_META.get(dom, DOMAIN_META["fp32"])
+        dom_peak = peak_gflops_by_prec[dom]
 
-    # If mixed precisions exist, also emit clean per-precision overview charts
-    precs_present = sorted({p.precision for p in points})
-    if len(precs_present) > 1:
-        for pr in precs_present:
-            pr_pts = [p for p in points if p.precision == pr]
-            pr_prefix = f"{out_prefix}_{pr}"
-            plot_roofline(
-                pr_pts,
-                peak_gflops_by_prec,
-                peak_gbs,
-                pr_prefix,
-                title=f"HPCAgent-Bench Triton Kernels ({pr.upper()}) — {subtitle}",
-                view=args.view,
-                show_theoretical=args.theoretical,
-            )
-            generated_plots.append(f"{pr_prefix}.png")
+        if args.view in ("both", "empirical"):
+            emp_prefix = f"{out_prefix}_emp_{dom}"
+            emp_sub = "Empirical Instruction Roofline" if dom == "int" else "Empirical Hardware Roofline"
+            if plot_single_domain_roofline(
+                dom_pts,
+                domain=dom,
+                peak_gops=dom_peak,
+                peak_gbs=peak_gbs,
+                out_prefix=emp_prefix,
+                title=f"HPCAgent-Bench Triton ({dom_meta['label']}) — {emp_sub}",
+                plot_kind="empirical",
+                color_by_category=True,
+                alg_time_mode=args.alg_time,
+            ):
+                generated_plots.append(f"{emp_prefix}.png")
 
-    # Per-category roofline charts
+        if args.theoretical and args.view in ("both", "algorithmic"):
+            alg_prefix = f"{out_prefix}_alg_{dom}"
+            if plot_single_domain_roofline(
+                dom_pts,
+                domain=dom,
+                peak_gops=dom_peak,
+                peak_gbs=peak_gbs,
+                out_prefix=alg_prefix,
+                title=f"HPCAgent-Bench Triton ({dom_meta['label']}) — {alg_scope_title}",
+                plot_kind="algorithmic",
+                color_by_category=True,
+                alg_time_mode=args.alg_time,
+            ):
+                generated_plots.append(f"{alg_prefix}.png")
+
+    # 2. Single-domain per-category Roofline charts (split by domain whenever a category has multiple)
+    cat_chart_count = 0
     if args.per_category:
         cats = sorted({p.category for p in points})
         for cat in cats:
-            cat_pts = [p for p in points if p.category == cat]
             cat_label = CATEGORY_TITLES.get(cat, cat.replace("_", " ").title())
-            cat_prefix = f"{out_prefix}_cat_{cat}"
-            plot_roofline(
-                cat_pts,
-                peak_gflops_by_prec,
-                peak_gbs,
-                cat_prefix,
-                title=f"{cat_label} — {subtitle}",
-                view=args.view,
-                show_theoretical=args.theoretical,
-            )
-            generated_plots.append(f"{cat_prefix}.png")
+            cat_domains = sorted({point_domain(p) for p in points if p.category == cat}, key=lambda d: DOMAIN_ORDER.get(d, 99))
+            for dom in cat_domains:
+                sub_pts = [p for p in points if p.category == cat and point_domain(p) == dom]
+                dom_meta = DOMAIN_META.get(dom, DOMAIN_META["fp32"])
+                dom_peak = peak_gflops_by_prec[dom]
+                cat_prefix = f"{out_prefix}_cat_{cat}_{dom}"
 
-    peak_summary = ", ".join(f"{pr.upper()}={peak_gflops_by_prec[pr]:.1f} GFLOP/s" for pr in precs_present)
-    print(f"Peak Compute: {peak_summary} | Peak DRAM BW: {peak_gbs:.1f} GB/s")
-    print(f"Plotted {len(points)} benchmarks across {len(generated_plots)} chart(s) -> {summary_csv}, {subkernels_csv}")
+                if args.theoretical and args.view == "both" and dom != "int":
+                    pkind = "diagnostic"
+                    c_sub = "Empirical vs. Algorithmic Roofline"
+                elif args.theoretical and args.view == "algorithmic":
+                    pkind = "algorithmic"
+                    c_sub = alg_scope_title
+                else:
+                    pkind = "empirical"
+                    c_sub = "Empirical Instruction Roofline" if dom == "int" else "Empirical Hardware Roofline"
+
+                if plot_single_domain_roofline(
+                    sub_pts,
+                    domain=dom,
+                    peak_gops=dom_peak,
+                    peak_gbs=peak_gbs,
+                    out_prefix=cat_prefix,
+                    title=f"{cat_label} ({dom_meta['label']}) — {c_sub}",
+                    plot_kind=pkind,
+                    color_by_category=False,
+                    alg_time_mode=args.alg_time,
+                ):
+                    generated_plots.append(f"{cat_prefix}.png")
+                    cat_chart_count += 1
+
+    # 3. Complementary host/launch overhead bar chart
+    if args.theoretical:
+        ovh_prefix = f"{out_prefix}_launch_overhead"
+        if plot_launch_overhead(points, ovh_prefix):
+            generated_plots.append(f"{ovh_prefix}.png")
+
+    peak_summary = ", ".join(
+        f"{DOMAIN_META[d]['label']}={_format_peak(peak_gflops_by_prec[d], DOMAIN_META[d])}"
+        for d in domains_present
+    )
+    print(f"Hardware Ceilings: {peak_summary} | Peak DRAM BW: {peak_gbs:.1f} GB/s")
+    print(f"Plotted {len(points)} benchmarks across {len(generated_plots)} single-domain chart(s) -> {summary_csv}, {subkernels_csv}")
     if args.per_category:
-        print(f"Category charts generated: {len({p.category for p in points})} ({out_prefix}_cat_<category>.png/.pdf)")
+        print(f"Per-category single-domain charts generated: {cat_chart_count} ({out_prefix}_cat_<category>_<domain>.png/.pdf)")
 
 
 if __name__ == "__main__":
