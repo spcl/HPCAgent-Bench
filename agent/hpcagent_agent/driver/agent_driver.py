@@ -1260,6 +1260,7 @@ API_TIMEOUT_MARKS = (
     "response stopped arriving",
     "api error: 5",
     "api error: 429",
+    "request rejected (429)",
     "connection error",
 )
 
@@ -2332,7 +2333,8 @@ def api_timeout(log_path: pathlib.Path) -> bool:
 
 
 #: The CLI's closing texts for a request the service refused as throttled (HTTP 429), after the CLI's own retries.
-THROTTLE_MARKS = ("api error: 429", "rate limit")
+#: Newer CLIs write ``API Error: Request rejected (429) · <the proxy's message>`` (job 775744, 12-03).
+THROTTLE_MARKS = ("api error: 429", "request rejected (429)", "rate limit")
 
 #: The driver's wait before resuming a throttled session: doubling from the first to the last, seconds, over the
 #: throttles in a row; a leg that took a turn before it was throttled starts the doubling again.
