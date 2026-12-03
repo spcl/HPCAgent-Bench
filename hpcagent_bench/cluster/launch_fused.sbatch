@@ -82,6 +82,8 @@ word_value() {
     for word in "${words[@]}"; do [[ "${word}" != "$1="* ]] || { echo "${word#*=}"; return; }; done
 }
 
+# A line that can never start, or is dropped unstarted, fails the job: its experiment did not run.
+dropped=0
 mapfile -t queue < <(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "${INSTANCES}")
 REASSIGN="${FUSED_REASSIGN:-0}"
 # The @serve lines are the pools' server templates (pool -> line), started by fill and reassign, never queued.
@@ -92,7 +94,7 @@ for line in "${queue[@]}"; do
     [[ "${line}" == "@serve "* ]] || { lines+=("${line}"); continue; }
     line="${line#@serve }"
     pool="$(word_value SERVE_POOL "${line}")"
-    [[ -n "${pool}" ]] || { echo "$(date -Is) never started (an @serve line names no SERVE_POOL): ${line}"; continue; }
+    [[ -n "${pool}" ]] || { echo "$(date -Is) never started (an @serve line names no SERVE_POOL): ${line}"; dropped=$((dropped + 1)); continue; }
     template_of[${pool}]="${line}"
     serve_count[${pool}]=0
     pools+=("${pool}")
@@ -286,6 +288,7 @@ fill() {
     local -a waiting=()
     if (( $(seconds_left) < MIN_LEFT_S )); then
         ((${#queue[@]} == 0)) || echo "$(date -Is) not starting ${#queue[@]} run(s): under ${MIN_LEFT_S}s left"
+        dropped=$((dropped + ${#queue[@]}))
         queue=()
         return
     fi
@@ -293,6 +296,7 @@ fill() {
         floor="$(word_value FUSED_LINE_MIN_LEFT "${queue[i]}")"
         if [[ "${floor}" =~ ^[0-9]+$ ]] && left="$(seconds_left_known)" && ((left < floor)); then
             echo "$(date -Is) not starting ${queue[i]%% *}: ${left}s left, under its FUSED_LINE_MIN_LEFT=${floor}"
+            dropped=$((dropped + 1))
             continue
         fi
         n="$(need "${queue[i]}")"
@@ -340,6 +344,7 @@ for line in "${queue[@]}"; do
         fitting+=("${line}")
     else
         echo "$(date -Is) never started (${n} nodes, the launcher has ${total_nodes}): ${line}"
+        dropped=$((dropped + 1))
     fi
 done
 queue=("${fitting[@]}")
@@ -367,4 +372,5 @@ while ((${#name_of[@]})); do
     reassign
     release_free
 done
+((dropped == 0)) || { echo "$(date -Is) ${dropped} line(s) never started" >&2; failed=1; }
 exit "${failed}"

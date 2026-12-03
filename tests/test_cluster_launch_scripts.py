@@ -135,7 +135,7 @@ def test_a_fused_line_wider_than_the_allocation_is_dropped_so_freed_nodes_still_
             "FUSED_POLL_SECONDS": "0.1",
         },
     )
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
     assert "never started (5 nodes, the launcher has 2)" in done.stdout
     assert " start wide " not in done.stdout
     assert updates.read_text().strip() == "update JobId=9 NodeList=n1"
@@ -292,7 +292,7 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
         "FUSED_POLL_SECONDS": "0.1",
     }
     done = run_launcher(instances, env)
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
     assert "never started (0 nodes, the launcher has 2): bad 1" in done.stdout
     assert " end good status=0 " in done.stdout
 
@@ -307,7 +307,7 @@ def test_a_fused_pool_server_starts_only_with_a_setup_of_its_pool(tmp_path: path
     )
     instances.write_text(text + f"wide 3 {tmp_path} {setup}\n")
     done = run_launcher(instances, env)
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
     starts = [line.split()[2] for line in done.stdout.splitlines() if " start " in line]
     assert starts == ["a", "srv-1", "user"], done.stdout
     assert "never started (4 nodes, the launcher has 3)" in done.stdout
