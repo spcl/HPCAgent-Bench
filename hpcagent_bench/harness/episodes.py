@@ -43,6 +43,7 @@ __all__ = [
     "model_call_rows",
     "prompt_values",
     "read_record",
+    "unfinished_end",
 ]
 
 #: Every worker's record under a job directory: ``agents/node-<n>/problem-<p>-worker-<w>/tokens.json``.
@@ -428,10 +429,18 @@ def api_error_end(worker_dir: pathlib.Path) -> bool:
     return event is not None and event.is_error and event.text.startswith(API_ERROR_PREFIX)
 
 
+def unfinished_end(record: EpisodeRecord, worker_dir: pathlib.Path) -> bool:
+    """Whether the episode ``record`` ended never finished: the job did not cancel it, the driver named no end
+    (a returncode outside :data:`ENDED_BY`) and its transcript closed on an API error (:func:`api_error_end`). An
+    episode with no record never finished either (:func:`mark_unfinished`)."""
+    cancelled = (worker_dir / CANCELLED_MARKER).exists() or record.result == CANCELLED_MARKER
+    return not cancelled and record.returncode not in ENDED_BY and api_error_end(worker_dir)
+
+
 def ingest(conn: sqlite3.Connection, job_dir: pathlib.Path) -> tuple[int, int]:
     """Fold every worker record under ``job_dir`` into its job's runs; returns ``(filled, unattributed)``. An
     episode of the job no record ended (:func:`mark_unfinished`), or whose transcript closed on an API error the
-    driver did not name (:func:`api_error_end`, not cancelled), is marked :data:`UNFINISHED_RESULT`.
+    driver did not name (:func:`unfinished_end`), is marked :data:`UNFINISHED_RESULT`.
 
     The setup identity is the record's own, else this process's (scoped to a fused wave's setup)."""
     filled = unattributed = 0
@@ -456,7 +465,7 @@ def ingest(conn: sqlite3.Connection, job_dir: pathlib.Path) -> tuple[int, int]:
         values = episode_values(record, (path.parent / CANCELLED_MARKER).exists()) | ledger_values(path.parent)
         # A record that names no result still ended its episode: '' clears an earlier merge's unfinished mark.
         values["result"] = values["result"] or ""
-        if values["result"] != CANCELLED_MARKER and record.returncode not in ENDED_BY and api_error_end(path.parent):
+        if unfinished_end(record, path.parent):
             values["result"] = UNFINISHED_RESULT
         fill(conn, episode_id, values | prompt_values(conn, path.parent, record))
         ended.add(episode_id)

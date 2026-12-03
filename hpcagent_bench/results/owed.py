@@ -4,9 +4,10 @@
 
 ``owed collect`` reads every job directory under the run roots and holds each setup to the tag runs its launch
 problems staged (:func:`designed_runs`: a relaunch of a reused setup stages only what its earlier runs left owed): a run is delivered when a job graded it (not as a
-``score_error`` or ``adhoc`` grade) or when its latest episode ended without a judge fault after it by the agent's own
-cause (``agent``), by infrastructure past its last allowed attempt (``relaunch_limit``) or by a limit (``limit``): an
-unsolved task, final (docs/matched_limits.md). A grade of an episode the job cancelled delivers nothing: the analysis
+``score_error`` or ``adhoc`` grade) in an episode that finished (one with a driver record that did not close on an
+API error the driver did not name: :func:`hpcagent_bench.harness.episodes.unfinished_end`) or when its latest
+episode ended without a judge fault after it by the agent's own cause (``agent``), by infrastructure past its last
+allowed attempt (``relaunch_limit``) or by a limit (``limit``): an unsolved task, final (docs/matched_limits.md). A grade of an episode the job cancelled delivers nothing: the analysis
 drops such an episode whole (:func:`hpcagent_bench.results.studies.drop_cancelled_episode_rows`). Otherwise it is owed
 as ``infra`` (a repair, while the episode has attempts left under ``AGENT_CRASH_ATTEMPTS``: :func:`infra_attempts`)
 or as ``task`` when a final grade found its task changed since. ``owed run --class`` reruns one setup's owed runs of
@@ -62,7 +63,7 @@ from hpcagent_bench.problem_file import ProblemLine, raw_lines, read_lines
 from hpcagent_bench.results import collect, inventory
 from hpcagent_bench.results.recorded_rows import ADHOC_EPISODE_ID, RERUN_PREFIXES, TASK_CHANGED_PREFIX
 from hpcagent_bench.run_layout import AGENTS_DIRNAME, CLAUDE_LOG, TOKENS_NAME
-from hpcagent_bench.stats.population import HARNESS_FAULT_REASON
+from hpcagent_bench.stats.population import HARNESS_FAULT_REASON, UNFINISHED_RESULT
 
 __all__ = [
     "BUDGET_RETURNCODES",
@@ -264,7 +265,9 @@ def cancelled_runs(job_dir: pathlib.Path) -> set[Run]:
 
 def delivered_at(job_dir: pathlib.Path) -> dict[Run, int]:
     """Every run ``job_dir`` graded with the ``ts_ms`` of its newest such grade (a submission or a refused real
-    attempt; never a judge fault, an operator void or a grade of an episode the job cancelled)."""
+    attempt; never a judge fault, an operator void or a grade of an episode the job cancelled or that never finished:
+    one the job left no record for, or whose record :func:`~hpcagent_bench.harness.episodes.unfinished_end` reads as
+    unfinished, as ingest marks it)."""
     kinds = ", ".join("?" * len(results_db.SUBMIT_KINDS))
     voided = " ".join("and g.reason not like ?" for _ in RERUN_PREFIXES)
     graded = shard_rows(
@@ -281,8 +284,10 @@ def delivered_at(job_dir: pathlib.Path) -> dict[Run, int]:
         ),
     )
     cancelled = cancelled_runs(job_dir)
+    records = latest_records([job_dir])
+    finished = {run for run, (_, path, record) in records.items() if not episodes.unfinished_end(record, path.parent)}
     runs = {Run(str(kernel), int(str(slot))): int(str(ts)) for kernel, slot, ts in graded}
-    return {run: ts for run, ts in runs.items() if run not in cancelled}
+    return {run: ts for run, ts in runs.items() if run in finished and run not in cancelled}
 
 
 def delivered(job_dir: pathlib.Path) -> set[Run]:
@@ -330,11 +335,13 @@ def faulted_at(job_dir: pathlib.Path) -> dict[Run, int]:
     return {Run(str(kernel), int(str(slot))): int(str(ts)) for kernel, slot, ts in rows}
 
 
-def episode_class(cause: str, returncode: int | None, cancelled: bool) -> OwedClass | None:
+def episode_class(cause: str, returncode: int | None, cancelled: bool, unfinished: bool = False) -> OwedClass | None:
     """How an undelivered episode is owed, None when it owes nothing: the agent's own end, a limit and
     infrastructure past the last allowed attempt are an unsolved task, final; anything else infrastructure ended is
-    owed. A record from before causes (``cause`` blank) reads by its returncode."""
-    if cancelled:
+    owed, and so is an episode that never finished (``unfinished``: :func:`~hpcagent_bench.harness.episodes.
+    unfinished_end`), whatever cause its record names. A record from before causes (``cause`` blank) reads by its
+    returncode."""
+    if cancelled or unfinished:
         return OwedClass.INFRA
     if cause in (AttemptCause.AGENT.text, AttemptCause.RELAUNCH_LIMIT.text, AttemptCause.LIMIT.text):
         return None
@@ -363,7 +370,15 @@ def latest_records(job_dirs: Iterable[pathlib.Path]) -> dict[Run, tuple[int, pat
 def latest_classes(job_dirs: Iterable[pathlib.Path]) -> dict[Run, tuple[int, OwedClass | None]]:
     """run -> the start and :func:`episode_class` of its latest episode (:func:`latest_records`)."""
     return {
-        run: (order, episode_class(record.cause, record.returncode, (path.parent / CANCELLED_MARKER).exists()))
+        run: (
+            order,
+            episode_class(
+                record.cause,
+                record.returncode,
+                (path.parent / CANCELLED_MARKER).exists(),
+                episodes.unfinished_end(record, path.parent),
+            ),
+        )
         for run, (order, path, record) in latest_records(job_dirs).items()
     }
 
@@ -420,7 +435,8 @@ NO_RECORD = "none"
 def launch_history(job_dirs: Iterable[pathlib.Path]) -> dict[Run, tuple[int, str]]:
     """run -> (the 1-based launch its next episode is, how its latest one ended) over ``job_dirs``, oldest first.
     A job launched every run of its launch problems and every run it left a record for; a launched run with no
-    record ended as :data:`NO_RECORD`."""
+    record ended as :data:`NO_RECORD`, one whose record never finished (:func:`~hpcagent_bench.harness.episodes.
+    unfinished_end`) as ``unfinished``."""
     history: dict[Run, tuple[int, str]] = {}
     for job_dir in job_dirs:
         problems = launch_problems(job_dir)
@@ -430,7 +446,8 @@ def launch_history(job_dirs: Iterable[pathlib.Path]) -> dict[Run, tuple[int, str
             kernel = kernel_stem(record.kernel or "") if record is not None else ""
             if record is not None and kernel:
                 values = episodes.episode_values(record, (path.parent / CANCELLED_MARKER).exists())
-                ended[Run(kernel, slot_of(record.episode_id))] = str(values["result"] or NO_RECORD)
+                result = UNFINISHED_RESULT if episodes.unfinished_end(record, path.parent) else values["result"]
+                ended[Run(kernel, slot_of(record.episode_id))] = str(result or NO_RECORD)
         for run, result in ended.items():
             history[run] = (history.get(run, (1, ""))[0] + 1, result)
     return history
