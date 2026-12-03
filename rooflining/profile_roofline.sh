@@ -327,7 +327,7 @@ for entry in "${BENCHMARKS[@]}"; do
             continue
         fi
 
-        if ! ncu --import "$ACTUAL_REP" --page raw --csv > "$CSV_FILE"; then
+        if ! ncu --import "$ACTUAL_REP" --page raw --print-units base --csv > "$CSV_FILE"; then
             rm -f "$CSV_FILE"
             record_failure "$kernel" "$DISCOVERY_MODE" "ncu --import failed on $ACTUAL_REP"
             continue
@@ -432,7 +432,7 @@ print(json.dumps(d["subkernel_weights"]))
                 break
             fi
 
-            if ! ncu --import "$ACTUAL_REP" --page raw --csv > "$g_csv"; then
+            if ! ncu --import "$ACTUAL_REP" --page raw --print-units base --csv > "$g_csv"; then
                 rm -f "$g_csv"
                 record_failure "$kernel" "$DISCOVERY_MODE" "ncu --import failed on $ACTUAL_REP"
                 GROUP_FAILED=1
@@ -500,10 +500,13 @@ with open(meta_path, "w", encoding="utf-8") as f:
 PY
 
     # Log exact kernels captured in the exported ncu CSV (to stdout and profiled_kernels.log)
-    uv run python - "$kernel" "$DISCOVERY_MODE" "$CSV_FILE" "$META_FILE" "$PROFILE_LOG" "$NCU_FILTER_DESC" <<'PY'
+    uv run python - "$kernel" "$DISCOVERY_MODE" "$CSV_FILE" "$META_FILE" "$PROFILE_LOG" "$NCU_FILTER_DESC" "$ROOFLINE_DIR" <<'PY'
 import csv, json, sys
 
-bench, mode, csv_path, meta_path, log_path, filter_desc = sys.argv[1:7]
+bench, mode, csv_path, meta_path, log_path, filter_desc, roofline_dir = sys.argv[1:8]
+sys.path.insert(0, roofline_dir)
+from discover_kernels import extract_base_kernel_name
+
 meta = json.load(open(meta_path, encoding="utf-8"))
 expected = list(dict.fromkeys(meta.get("subkernels", [])))
 weights = meta.get("subkernel_weights") or {}
@@ -526,7 +529,10 @@ if len(lines) >= 3:
         dur_u = u_map.get("gpu__time_duration.sum", "")
         captured.append((kname, dur, dur_u))
 
-captured_names = {k for k, _, _ in captured}
+captured_names = set()
+for k, _, _ in captured:
+    captured_names.add(k)
+    captured_names.add(extract_base_kernel_name(k))
 missing = [s for s in expected if s not in captured_names]
 
 summary_lines = [
@@ -535,7 +541,9 @@ summary_lines = [
     f"           captured ({len(captured)} launches):",
 ]
 for i, (kname, dur, dur_u) in enumerate(captured):
-    w_str = f" | weight={weights[kname]}" if kname in weights else ""
+    base = extract_base_kernel_name(kname)
+    w_val = weights.get(kname, weights.get(base))
+    w_str = f" | weight={w_val}" if w_val is not None else ""
     summary_lines.append(f"             [{i:>2}] {kname} ({dur} {dur_u}{w_str})")
 if missing:
     summary_lines.append(f"           [WARN] missing expected kernel(s): {missing}")

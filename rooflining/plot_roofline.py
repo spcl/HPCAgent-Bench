@@ -216,13 +216,61 @@ def read_ncu_raw_csv(csv_path: str) -> Tuple[List[str], Dict[str, str], List[Dic
     return headers, units, rows
 
 
+def extract_base_kernel_name(raw_name: str) -> str:
+    """
+    Strip C++ return types, namespaces, template arguments `<...>`, and
+    parameter lists `(...)` from a demangled GPU kernel signature so it matches
+    `ncu`'s `--kernel-name-base function` and `discover_kernels.py` names.
+    """
+    s = (raw_name or "").strip()
+    if not s:
+        return s
+
+    # 1. Normalize anonymous namespace tokens (including ncu's truncated `unnamed>::`).
+    s = re.sub(r"<?unnamed>::|\(anonymous namespace\)::", "", s)
+
+    # 2. Strip trailing parameter list `(...)` matching from the end.
+    if s.endswith(")"):
+        depth = 0
+        param_start = -1
+        for i in range(len(s) - 1, -1, -1):
+            ch = s[i]
+            if ch == ")":
+                depth += 1
+            elif ch == "(":
+                depth -= 1
+                if depth == 0:
+                    param_start = i
+                    break
+        if param_start > 0:
+            s = s[:param_start].strip()
+
+    # 3. Strip template argument list `<...>` from the first `<` (resilient to
+    # unbalanced `>` inside ncu-demangled lambda signatures).
+    if "<" in s:
+        s = s.split("<", 1)[0].strip()
+
+    # 4. Strip leading return type / qualifiers and namespace prefixes.
+    if "::" in s:
+        s = s.rsplit("::", 1)[-1].strip()
+    if " " in s:
+        s = s.rsplit(" ", 1)[-1].strip()
+
+    return s
+
+
 def _read_metric_total(
     row: Dict[str, str],
     units: Dict[str, str],
     metric_name: str,
     time_s: float,
+    cycles_avg: float = 0.0,
 ) -> float:
-    """Read a counter whether formatted directly, as `.sum`, or as `.sum.per_second * time_s`."""
+    """
+    Read an executed counter whether formatted directly, as `.sum`,
+    as `.sum.per_second * time_s`, or as `.sum.per_cycle_elapsed * cycles_avg`
+    (the format exported by `ncu --set roofline` on CUDA 13.x / Blackwell).
+    """
     if metric_name in row:
         val = parse_number(row.get(metric_name, "0"))
         if val > 0:
@@ -230,6 +278,9 @@ def _read_metric_total(
             if "/second" in u or "/s" in u:
                 base_u = u.split("/")[0]
                 return scale_by_unit(val, base_u, COUNT_SCALE, 1.0) * time_s
+            if "/cycle" in u:
+                base_u = u.split("/")[0]
+                return scale_by_unit(val, base_u, COUNT_SCALE, 1.0) * cycles_avg
             return scale_by_unit(val, u, COUNT_SCALE, 1.0)
 
     sum_col = f"{metric_name}.sum"
@@ -245,6 +296,13 @@ def _read_metric_total(
             u = (units.get(rate_col, "") or "").lower().split("/")[0]
             return scale_by_unit(rate_val, u, COUNT_SCALE, 1.0) * time_s
 
+    cyc_col = f"{metric_name}.sum.per_cycle_elapsed"
+    if cyc_col in row and cycles_avg > 0:
+        cyc_val = parse_number(row.get(cyc_col, "0"))
+        if cyc_val > 0:
+            u = (units.get(cyc_col, "") or "").lower().split("/")[0]
+            return scale_by_unit(cyc_val, u, COUNT_SCALE, 1.0) * cycles_avg
+
     return 0.0
 
 
@@ -259,11 +317,30 @@ def extract_row_metrics(
     """
     k_name = row.get("Kernel Name", "<unknown>")
 
-    # 1. Kernel duration (seconds)
+    # 1. Kernel duration (seconds) + SM/SMSP cycles
+    # Cross-check against `sm__cycles_elapsed.avg / sm__cycles_elapsed.avg.per_second`
+    # so merged multi-group CSVs with differing ms/us unit rows never introduce 1000x errors.
     t_col = "gpu__time_duration.sum"
-    time_s = scale_by_unit(parse_number(row.get(t_col, "0")), units.get(t_col, "ns"), TIME_TO_SEC, 1e-9)
+    raw_time_s = scale_by_unit(parse_number(row.get(t_col, "0")), units.get(t_col, "ns"), TIME_TO_SEC, 1e-9)
 
-    # 2. Floating-point operations (FLOPs) — supports CUDA 13.x Blackwell & CUDA 12.x
+    sm_cycles_avg = parse_number(row.get("sm__cycles_elapsed.avg", "0"))
+    smsp_cycles_avg = parse_number(row.get("smsp__cycles_elapsed.avg", "0")) or sm_cycles_avg
+    sm_freq_col = "sm__cycles_elapsed.avg.per_second"
+    sm_hz = (
+        scale_by_unit(parse_number(row.get(sm_freq_col, "0")), units.get(sm_freq_col, ""), FREQ_TO_HZ, 1.0)
+        if sm_freq_col in row
+        else 0.0
+    )
+    cyc_time_s = (sm_cycles_avg / sm_hz) if (sm_cycles_avg > 0 and sm_hz > 0) else 0.0
+
+    if cyc_time_s > 0 and (raw_time_s <= 0 or max(raw_time_s / cyc_time_s, cyc_time_s / raw_time_s) > 1.5):
+        time_s = cyc_time_s
+    else:
+        time_s = raw_time_s
+
+    # 2. Floating-point operations (FLOPs) — supports CUDA 13.x Blackwell (`--set roofline`) & CUDA 12.x.
+    # IMPORTANT: Never read `derived__sm__sass_thread_inst_executed_op_*fma_pred_on_x2` as executed FLOPs;
+    # in `ncu --set roofline` that column holds hardware PEAK sustained FLOPs/cycle (e.g. 9216 FP32, 144 FP64).
     if precision == "fp64":
         unified_op = "op_fp64_pred_on"
         legacy_ops = ("dadd", "dmul", "dfma")
@@ -277,27 +354,33 @@ def extract_row_metrics(
     flops = 0.0
     peak_inst_col = ""
 
-    for pfx in ("sm__sass_thread_inst_executed", "smsp__sass_thread_inst_executed"):
-        unified_base = f"{pfx}_{unified_op}"
-        u_val = _read_metric_total(row, units, unified_base, time_s)
-        ffma_x2 = _read_metric_total(row, units, f"derived__{pfx}_op_{legacy_ops[2]}_pred_on_x2", time_s)
-        cand_peak = f"{unified_base}.sum.peak_sustained"
-        if cand_peak in row:
+    # 2a. Explicit add/mul/fma executed counters (`.sum`, `.sum.per_second`, or `.sum.per_cycle_elapsed * smsp_cycles`)
+    for pfx in ("smsp__sass_thread_inst_executed_op", "sm__sass_thread_inst_executed_op"):
+        cyc_for_pfx = smsp_cycles_avg if pfx.startswith("smsp__") else sm_cycles_avg
+        add_val = _read_metric_total(row, units, f"{pfx}_{legacy_ops[0]}_pred_on", time_s, cyc_for_pfx)
+        mul_val = _read_metric_total(row, units, f"{pfx}_{legacy_ops[1]}_pred_on", time_s, cyc_for_pfx)
+        fma_val = _read_metric_total(row, units, f"{pfx}_{legacy_ops[2]}_pred_on", time_s, cyc_for_pfx)
+        cand_peak = f"{pfx}_{legacy_ops[2]}_pred_on.sum.peak_sustained"
+        if cand_peak in row and not peak_inst_col:
             peak_inst_col = cand_peak
-        if u_val > 0 or ffma_x2 > 0:
-            flops = u_val + 0.5 * ffma_x2 if u_val > 0 else ffma_x2
+        if (add_val + mul_val + fma_val) > 0:
+            flops = add_val + mul_val + 2.0 * fma_val
             break
 
+    # 2b. Unified `op_fpXX_pred_on` counters (if exported without separate add/mul/fma)
     if flops == 0.0:
-        for pfx in ("sm__sass_thread_inst_executed_op", "smsp__sass_thread_inst_executed_op"):
-            add_val = _read_metric_total(row, units, f"{pfx}_{legacy_ops[0]}_pred_on", time_s)
-            mul_val = _read_metric_total(row, units, f"{pfx}_{legacy_ops[1]}_pred_on", time_s)
-            fma_val = _read_metric_total(row, units, f"{pfx}_{legacy_ops[2]}_pred_on", time_s)
-            cand_peak = f"{pfx}_{legacy_ops[2]}_pred_on.sum.peak_sustained"
+        for pfx in ("sm__sass_thread_inst_executed", "smsp__sass_thread_inst_executed"):
+            cyc_for_pfx = smsp_cycles_avg if pfx.startswith("smsp__") else sm_cycles_avg
+            unified_base = f"{pfx}_{unified_op}"
+            u_val = _read_metric_total(row, units, unified_base, time_s, cyc_for_pfx)
+            cand_peak = f"{unified_base}.sum.peak_sustained"
             if cand_peak in row and not peak_inst_col:
                 peak_inst_col = cand_peak
-            if (add_val + mul_val + fma_val) > 0:
-                flops = add_val + mul_val + 2.0 * fma_val
+            if u_val > 0:
+                # Only use `derived__smsp__...` (executed rate per cycle), never `derived__sm__...` (peak).
+                smsp_fma_x2_col = f"derived__smsp__sass_thread_inst_executed_op_{legacy_ops[2]}_pred_on_x2"
+                extra_fma = parse_number(row.get(smsp_fma_x2_col, "0")) * smsp_cycles_avg if (smsp_fma_x2_col in row and smsp_cycles_avg > 0) else 0.0
+                flops = u_val + 0.5 * extra_fma
                 break
 
     if flops == 0.0:
@@ -305,12 +388,13 @@ def extract_row_metrics(
             "sm__sass_thread_inst_executed_ops_fadd_fmul_ffma_pred_on",
             "smsp__sass_thread_inst_executed_ops_fadd_fmul_ffma_pred_on",
         ):
-            v = _read_metric_total(row, units, comb, time_s)
+            cyc_for_pfx = smsp_cycles_avg if comb.startswith("smsp__") else sm_cycles_avg
+            v = _read_metric_total(row, units, comb, time_s, cyc_for_pfx)
             if v > 0:
                 flops = v
                 break
 
-    # 3. Total executed thread instructions (used only if the entire benchmark has 0 FP ops)
+    # 3. Total executed thread instructions (used only when the entire benchmark has 0 FP ops)
     thread_insts = 0.0
     for inst_col in (
         "sm__sass_thread_inst_executed",
@@ -318,14 +402,33 @@ def extract_row_metrics(
         "sm__inst_executed",
         "smsp__inst_executed",
     ):
-        v = _read_metric_total(row, units, inst_col, time_s)
+        cyc_for_pfx = smsp_cycles_avg if inst_col.startswith("smsp__") else sm_cycles_avg
+        v = _read_metric_total(row, units, inst_col, time_s, cyc_for_pfx)
         if v > 0:
             if inst_col.endswith("sm__inst_executed") or inst_col.endswith("smsp__inst_executed"):
                 v *= 32.0
             thread_insts = v
             break
 
-    # 4. DRAM traffic (bytes)
+    if thread_insts == 0.0 and sm_cycles_avg > 0:
+        # Fallback for `ncu --set roofline`, which exports warp-issue % of peak sustained
+        # (`sm__inst_executed.avg.pct_of_peak_sustained_elapsed`) instead of raw `.sum`.
+        inst_pct = parse_number(row.get("sm__inst_executed.avg.pct_of_peak_sustained_elapsed", "0"))
+        peak_slots_per_cycle = parse_number(row.get("sm__sass_thread_inst_executed_op_ffma_pred_on.sum.peak_sustained", "0"))
+        if inst_pct > 0 and peak_slots_per_cycle > 0:
+            thread_insts = (inst_pct / 100.0) * peak_slots_per_cycle * sm_cycles_avg
+
+    # 4. Theoretical Peak DRAM Bandwidth (GB/s) — needed early to validate DRAM BW units
+    peak_gbs: Optional[float] = None
+    dram_peak_col = "dram__bytes.sum.peak_sustained"
+    dram_freq_col = "dram__cycles_elapsed.avg.per_second"
+    if dram_peak_col in row and dram_freq_col in row:
+        b_per_cycle = scale_by_unit(parse_number(row.get(dram_peak_col, "0")), units.get(dram_peak_col, "byte"), BYTES_TO_B, 1.0)
+        dram_hz = scale_by_unit(parse_number(row.get(dram_freq_col, "0")), units.get(dram_freq_col, ""), FREQ_TO_HZ, 1.0)
+        if b_per_cycle > 0 and dram_hz > 0:
+            peak_gbs = (b_per_cycle * dram_hz) / 1e9
+
+    # 5. DRAM traffic (bytes)
     dram_bytes = 0.0
     if "dram__bytes.sum" in row and parse_number(row.get("dram__bytes.sum", "0")) > 0:
         b_col = "dram__bytes.sum"
@@ -338,16 +441,42 @@ def extract_row_metrics(
             + scale_by_unit(parse_number(row.get(w_col, "0")), units.get(w_col, "byte"), BYTES_TO_B, 1.0)
         )
 
-    if dram_bytes == 0.0 and "dram__bytes.sum.per_second" in row and time_s > 0:
-        bw_col = "dram__bytes.sum.per_second"
-        bw_val = parse_number(row.get(bw_col, "0"))
-        if bw_val > 0:
-            bw_unit = (units.get(bw_col, "gbyte/second") or "gbyte/second").lower().split("/")[0]
-            dram_bytes = scale_by_unit(bw_val, bw_unit, BYTES_TO_B, 1e9) * time_s
+    if dram_bytes == 0.0 and time_s > 0:
+        raw_bw_bps = 0.0
+        if "dram__bytes.sum.per_second" in row:
+            bw_col = "dram__bytes.sum.per_second"
+            bw_val = parse_number(row.get(bw_col, "0"))
+            if bw_val > 0:
+                bw_unit = (units.get(bw_col, "gbyte/second") or "gbyte/second").lower().split("/")[0]
+                raw_bw_bps = scale_by_unit(bw_val, bw_unit, BYTES_TO_B, 1e9)
 
-    # 5. Theoretical Peak Compute (GFLOP/s)
+        # Cross-check against `% of peak sustained` (always unitless `%`) to immune against
+        # Mbyte/s vs Gbyte/s unit mismatches in merged multi-group CSVs.
+        pct_bw_bps = 0.0
+        dram_pct = parse_number(
+            row.get(
+                "gpu__dram_throughput.avg.pct_of_peak_sustained_elapsed",
+                row.get("dram__cycles_active.avg.pct_of_peak_sustained_elapsed", "0"),
+            )
+        )
+        if dram_pct > 0 and peak_gbs is not None and peak_gbs > 0:
+            pct_bw_bps = (dram_pct / 100.0) * (peak_gbs * 1e9)
+
+        if pct_bw_bps > 0 and (raw_bw_bps <= 0 or max(raw_bw_bps / pct_bw_bps, pct_bw_bps / raw_bw_bps) > 1.5):
+            dram_bytes = pct_bw_bps * time_s
+        elif raw_bw_bps > 0:
+            dram_bytes = raw_bw_bps * time_s
+
+    if peak_gbs is None and "dram__bytes.sum.per_second" in row and "dram__throughput.avg.pct_of_peak_sustained_elapsed" in row:
+        achieved_bw_col = "dram__bytes.sum.per_second"
+        pct = parse_number(row.get("dram__throughput.avg.pct_of_peak_sustained_elapsed", "0"))
+        achieved_bw_unit = (units.get(achieved_bw_col, "gbyte/second") or "gbyte/second").lower().split("/")[0]
+        achieved_bps = scale_by_unit(parse_number(row.get(achieved_bw_col, "0")), achieved_bw_unit, BYTES_TO_B, 1e9)
+        if pct > 1.0 and achieved_bps > 0:
+            peak_gbs = (achieved_bps / (pct / 100.0)) / 1e9
+
+    # 6. Theoretical Peak Compute (GFLOP/s)
     peak_gops: Optional[float] = None
-    sm_freq_col = "sm__cycles_elapsed.avg.per_second"
     if not peak_inst_col:
         for cand in (
             f"sm__sass_thread_inst_executed_{unified_op}.sum.peak_sustained",
@@ -358,28 +487,10 @@ def extract_row_metrics(
                 peak_inst_col = cand
                 break
 
-    if peak_inst_col and peak_inst_col in row and sm_freq_col in row:
+    if peak_inst_col and peak_inst_col in row and sm_hz > 0:
         peak_inst_per_cycle = parse_number(row.get(peak_inst_col, "0"))
-        sm_hz = scale_by_unit(parse_number(row.get(sm_freq_col, "0")), units.get(sm_freq_col, ""), FREQ_TO_HZ, 1.0)
-        if peak_inst_per_cycle > 0 and sm_hz > 0:
+        if peak_inst_per_cycle > 0:
             peak_gops = (2.0 * peak_inst_per_cycle * sm_hz) / 1e9
-
-    # 6. Theoretical Peak DRAM Bandwidth (GB/s)
-    peak_gbs: Optional[float] = None
-    dram_peak_col = "dram__bytes.sum.peak_sustained"
-    dram_freq_col = "dram__cycles_elapsed.avg.per_second"
-    if dram_peak_col in row and dram_freq_col in row:
-        b_per_cycle = scale_by_unit(parse_number(row.get(dram_peak_col, "0")), units.get(dram_peak_col, "byte"), BYTES_TO_B, 1.0)
-        dram_hz = scale_by_unit(parse_number(row.get(dram_freq_col, "0")), units.get(dram_freq_col, ""), FREQ_TO_HZ, 1.0)
-        if b_per_cycle > 0 and dram_hz > 0:
-            peak_gbs = (b_per_cycle * dram_hz) / 1e9
-    elif "dram__bytes.sum.per_second" in row and "dram__throughput.avg.pct_of_peak_sustained_elapsed" in row:
-        achieved_bw_col = "dram__bytes.sum.per_second"
-        pct = parse_number(row.get("dram__throughput.avg.pct_of_peak_sustained_elapsed", "0"))
-        achieved_bw_unit = (units.get(achieved_bw_col, "gbyte/second") or "gbyte/second").lower().split("/")[0]
-        achieved_bps = scale_by_unit(parse_number(row.get(achieved_bw_col, "0")), achieved_bw_unit, BYTES_TO_B, 1e9)
-        if pct > 1.0 and achieved_bps > 0:
-            peak_gbs = (achieved_bps / (pct / 100.0)) / 1e9
 
     return k_name, time_s, flops, thread_insts, dram_bytes, peak_gops, peak_gbs
 
@@ -441,6 +552,37 @@ def resolve_benchmark_precision(
     if cli_precision != "auto":
         return cli_precision
 
+    raw_weights = meta.get("subkernel_weights") or {}
+    weights: Dict[str, float] = (
+        {str(k): float(v) for k, v in raw_weights.items() if float(v) > 0}
+        if isinstance(raw_weights, dict)
+        else {}
+    )
+
+    # First inspect actual executed FP32 vs FP64 counters (handles mixed-precision
+    # solvers like `mixed_precision_ir`, whose resolved_dtype is float64 while 99.5%
+    # of executed FLOPs run in FP32 LU factorization).
+    fp64_tot = 0.0
+    fp32_tot = 0.0
+    inst_tot = 0.0
+    for r in rows:
+        k_name = r.get("Kernel Name", "")
+        base = extract_base_kernel_name(k_name)
+        w = weights.get(k_name, weights.get(base, 1.0))
+        _, _, f64, inst64, _, _, _ = extract_row_metrics(r, units, precision="fp64")
+        _, _, f32, inst32, _, _, _ = extract_row_metrics(r, units, precision="fp32")
+        fp64_tot += f64 * w
+        fp32_tot += f32 * w
+        inst_tot += max(inst64, inst32) * w
+
+    # Only override metadata precision from counters when FP ops are non-trivial
+    # (prevents a tiny 1024-op FP64 helper in an integer benchmark from hijacking precision).
+    if max(fp32_tot, fp64_tot) >= max(1e5, 1e-3 * inst_tot):
+        if fp32_tot > 10.0 * fp64_tot:
+            return "fp32"
+        if fp64_tot > 10.0 * fp32_tot:
+            return "fp64"
+
     for key in ("resolved_dtype", "dtype"):
         raw = str(meta.get(key) or "").strip().lower()
         if raw in ("float64", "fp64", "double"):
@@ -450,14 +592,6 @@ def resolve_benchmark_precision(
         if raw in ("float32", "fp32", "float"):
             return "fp32"
 
-    # Ambiguous metadata (e.g. 'fp32-if-allowed' on older files): inspect actual FP counters
-    fp64_tot = 0.0
-    fp32_tot = 0.0
-    for r in rows:
-        _, _, f64, _, _, _, _ = extract_row_metrics(r, units, precision="fp64")
-        _, _, f32, _, _, _, _ = extract_row_metrics(r, units, precision="fp32")
-        fp64_tot += f64
-        fp32_tot += f32
     if fp64_tot > 0 and fp32_tot == 0:
         return "fp64"
     return "fp32"
@@ -623,19 +757,23 @@ def load_benchmarks(
             )
             all_launches.append(rec)
 
-            if sub_regex and not sub_regex.search(k_name):
+            base_name = extract_base_kernel_name(k_name)
+            if sub_regex and not (sub_regex.search(k_name) or sub_regex.search(base_name)):
                 continue
-            # Exclude zero-work launches (e.g. Memcpy/Memset)
-            if (flops > 0 or (allow_inst_fallback and insts > 0)) and d_bytes > 0:
+            # Include all matched compute launches (even tiny L2-only helper kernels with 0 DRAM bytes)
+            if flops > 0 or d_bytes > 0 or (allow_inst_fallback and insts > 0):
                 matched_launches.append(rec)
 
         # Verify every expected subkernel from the tuple was actually captured
         if expected_subs:
-            captured_names = {r.subkernel_name for r in matched_launches}
+            captured_names = set()
+            for r in matched_launches:
+                captured_names.add(r.subkernel_name)
+                captured_names.add(extract_base_kernel_name(r.subkernel_name))
             missing = [s for s in expected_subs if s not in captured_names]
             if missing:
                 print(f"[WARN] '{bench_name}': expected subkernels not found in profiled launches: {missing}")
-                print(f"       Captured launches in CSV: {[r.subkernel_name for r in all_launches]}")
+                print(f"       Captured launches in CSV: {[extract_base_kernel_name(r.subkernel_name) for r in all_launches]}")
 
         if list_kernels or not matched_launches:
             print(f"\n--- Profiled launches in {os.path.basename(csv_path)} (precision={bench_prec}) ---")
@@ -652,11 +790,15 @@ def load_benchmarks(
         # Apply launch-count weights when auto-discovered minimal sets profile 1 launch per unique kernel
         if subkernel_weights:
             prof_counts: Dict[str, int] = {}
+            launch_keys: List[str] = []
             for r in matched_launches:
-                prof_counts[r.subkernel_name] = prof_counts.get(r.subkernel_name, 0) + 1
-            for r in matched_launches:
-                if r.subkernel_name in subkernel_weights:
-                    r.weight = subkernel_weights[r.subkernel_name] / prof_counts[r.subkernel_name]
+                base = extract_base_kernel_name(r.subkernel_name)
+                w_key = r.subkernel_name if r.subkernel_name in subkernel_weights else base
+                launch_keys.append(w_key)
+                prof_counts[w_key] = prof_counts.get(w_key, 0) + 1
+            for r, w_key in zip(matched_launches, launch_keys):
+                if w_key in subkernel_weights:
+                    r.weight = subkernel_weights[w_key] / prof_counts[w_key]
 
         all_subkernel_records.extend(matched_launches)
 
@@ -670,12 +812,27 @@ def load_benchmarks(
         total_flops = sum(r.flops * r.weight for r in selected)
         total_insts = sum(r.insts * r.weight for r in selected)
         total_dram_bytes = sum(r.dram_bytes * r.weight for r in selected)
-        sub_names = list(dict.fromkeys(r.subkernel_name for r in selected))
+        sub_names = list(dict.fromkeys(extract_base_kernel_name(r.subkernel_name) for r in selected))
+
+        if total_dram_bytes <= 0 or total_time_s <= 0:
+            print(f"[WARN] Skipping '{bench_name}': zero DRAM bytes or zero duration.")
+            continue
 
         # Keep numerator units consistent across subkernels:
         # If any subkernel in the operation performs FP math, measure end-to-end FLOPs;
-        # only use INST if the entire operation has 0 FLOPs (integer/graph/FSM benchmarks).
-        if total_flops > 0:
+        # only use INST if the entire operation has 0 FLOPs (or negligible helper FP ops on an INT_OP benchmark).
+        spec_op_kind = (
+            tm.THEORETICAL_MODELS[bench_name].op_kind
+            if (tm is not None and bench_name in tm.THEORETICAL_MODELS)
+            else ""
+        )
+        negligible_int_fp = (
+            allow_inst_fallback
+            and spec_op_kind == "INT_OP"
+            and total_insts > 0
+            and total_flops < 1e-3 * total_insts
+        )
+        if total_flops > 0 and not negligible_int_fp:
             total_ops = total_flops
             op_kind = "FLOP"
         elif allow_inst_fallback and total_insts > 0:

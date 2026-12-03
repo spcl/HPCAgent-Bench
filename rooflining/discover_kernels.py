@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import statistics
 import sys
 from pathlib import Path
@@ -34,7 +35,10 @@ def extract_base_kernel_name(raw_name: str) -> str:
     if not s:
         return s
 
-    # 1. Strip trailing parameter list `(...)` by matching balanced parens from the end.
+    # 1. Normalize anonymous namespace tokens (including ncu's truncated `unnamed>::`).
+    s = re.sub(r"<?unnamed>::|\(anonymous namespace\)::", "", s)
+
+    # 2. Strip trailing parameter list `(...)` by matching balanced parens from the end.
     if s.endswith(")"):
         depth = 0
         param_start = -1
@@ -50,20 +54,12 @@ def extract_base_kernel_name(raw_name: str) -> str:
         if param_start > 0:
             s = s[:param_start].strip()
 
-    # 2. Strip balanced template argument lists `<...>`.
-    out_chars: List[str] = []
-    angle_depth = 0
-    for ch in s:
-        if ch == "<":
-            angle_depth += 1
-        elif ch == ">":
-            if angle_depth > 0:
-                angle_depth -= 1
-        elif angle_depth == 0:
-            out_chars.append(ch)
-    s = "".join(out_chars).strip()
+    # 3. Strip template argument list `<...>` from the first `<` (resilient to
+    # unbalanced `>` inside ncu-demangled lambda signatures).
+    if "<" in s:
+        s = s.split("<", 1)[0].strip()
 
-    # 3. Strip leading return type / qualifiers and namespace prefixes.
+    # 4. Strip leading return type / qualifiers and namespace prefixes.
     if "::" in s:
         s = s.rsplit("::", 1)[-1].strip()
     if " " in s:
