@@ -41,22 +41,24 @@ Who works on which kernels: one file per batch in [claims/](claims/README.md). `
 
 ## Workstreams
 
-Since 2026-12-03 ([decisions/2026-12-03-experiment-best-of-10-vs-pipeline.md](decisions/2026-12-03-experiment-best-of-10-vs-pipeline.md)):
+Since 2026-12-03 ([decisions/2026-12-03-experiment-best-of-10-vs-pipeline.md](decisions/2026-12-03-experiment-best-of-10-vs-pipeline.md),
+[decisions/2026-12-03-hypothesis-chain.md](decisions/2026-12-03-hypothesis-chain.md)):
 
 - **Pipeline and automation**, one person, branch `emre/pipeline-automation`: run the pipeline through LLM APIs with
-  any model, make it portable beyond our clusters, add several hypotheses per round, and improve it. The
-  orchestration (sync, run, measure, roofline, ncu digest) stays plain code; the model writes the kernel, the
-  hypotheses and the revisions. Side B of the experiment waits for this, so a minimal version comes first.
+  any model, make it portable beyond our clusters, run a chain of hypotheses per kernel (each applied to the kernel
+  the previous one produced), and improve it. The orchestration (sync, run, measure, roofline, ncu digest) stays
+  plain code; the model writes the kernel, the hypotheses and the revisions. Side B of the experiment waits for this, so a minimal version comes first.
 - **Analysis by parallelization strategy**, two people: group the kernels the LLMs write by strategy (for example
   tiling, reductions, atomics, fusion, how work is split across blocks). Fix the categories before reading the
   kernels. Inputs: the 14 done kernels now; later side A's 10 samples and side B's tuning history per kernel.
 - **Main experiment**, one person: best of 10 samples of one model against one pipeline run of the same model with
-  several hypotheses, on a few kernels. Design rules in the decision above. Side A can start now.
+  a chain of hypotheses, on a few kernels, plus a blind chain without profiler data. Design rules in the decisions
+  above. Side A can start now.
 - **New kernel batches** (`/triton-batch`): nobody is assigned for now; the 158 open kernels wait.
 
 ## Open questions in the experiment
 
 - Which model, and which few kernels.
 - The exact prompt text.
-- Side B's budget: how many hypotheses per round and how many rounds make about 10 measured kernels, and how a branch
-  is chosen.
+- Side B's stop rules: the exact budget (do fix attempts count as measured versions?), the "close to the roofline"
+  threshold (80% as in the second round?), and whether the 30% ncu-estimate gate still applies to later steps.
