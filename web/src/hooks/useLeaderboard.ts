@@ -20,21 +20,27 @@ function trackMetrics(score: ExportScore): TrackMetrics {
   };
 }
 
-/** One entry per control setup (no condition): the score panels compare models, the ablations compare conditions. */
+/** Group control setups (condition === "") into one row per model across all three tracks. */
 export function modelsOf(board: ExportBoard): ModelEntry[] {
-  const bySetup = new Map<string, ExportScore[]>();
+  const byModel = new Map<string, ExportScore[]>();
   for (const score of board.scores.filter((s) => s.condition === "")) {
-    bySetup.set(score.setup, [...(bySetup.get(score.setup) ?? []), score]);
+    byModel.set(score.model, [...(byModel.get(score.model) ?? []), score]);
   }
-  return [...bySetup.entries()].map(([setup, scores]) => {
-    const token = scores[0].model;
-    const meta = MODELS[token] ?? { name: token, provider: "", harness: "", params_label: "" };
+  return [...byModel.entries()].map(([token, scores]) => {
+    const meta = MODELS[token] ?? {
+      name: token,
+      provider: "",
+      harness: "",
+      params_label: "",
+      color: "#334155",
+    };
     const tracks: Record<string, TrackMetrics> = {};
     for (const track of TRACKS) {
       const score = scores.find((s) => s.track === track.track);
       if (score) tracks[track.id] = trackMetrics(score);
     }
-    return { ...meta, id: token, setup, tracks };
+    const setups = scores.map((s) => s.setup).join(", ");
+    return { ...meta, id: token, setup: setups, tracks };
   });
 }
 
@@ -54,6 +60,7 @@ export function useLeaderboard() {
           ...fixed,
           board: usable,
           models: usable ? modelsOf(usable) : [],
+          treatments: usable ? usable.scores.filter((s) => s.condition !== "") : [],
           token_weights: { in: card.fresh_input, cache: card.cached_input, out: card.output },
         });
       });
