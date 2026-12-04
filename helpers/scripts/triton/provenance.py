@@ -199,10 +199,12 @@ def adapter(
     emitted = {renames.get(name, name): name for name in params}
     for size, value in shape_bindings(params, shapes).items():
         emitted.setdefault(renames.get(size, size), value)
-    unbound = [name for name in host_params if name not in emitted]
+    # The host function allocates and returns its ``__return`` arrays
+    passed = [name for name in host_params if not name.startswith("__return")]
+    unbound = [name for name in passed if name not in emitted]
     if unbound:
         raise ValueError(f"host parameters {unbound} have no NumPy reference counterpart")
-    args = ", ".join(f"{name}=as_cupy({emitted[name]})" for name in host_params)
+    args = ", ".join(f"{name}=as_cupy({emitted[name]})" for name in passed)
     return ADAPTER.format(entry=entry, params=", ".join(params), host=host, args=args)
 
 
