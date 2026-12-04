@@ -123,7 +123,19 @@ def factor_kernel(
 
 
 @triton.jit
-def forward_kernel(L_indptr_ptr, L_indices_ptr, L_to_Lc_ptr, Lc_indptr_ptr, Lc_data_ptr, b_ptr, y_ptr, done_ptr, counter_ptr, N, BLOCK: tl.constexpr):
+def forward_kernel(
+    L_indptr_ptr,
+    L_indices_ptr,
+    L_to_Lc_ptr,
+    Lc_indptr_ptr,
+    Lc_data_ptr,
+    b_ptr,
+    y_ptr,
+    done_ptr,
+    counter_ptr,
+    N,
+    BLOCK: tl.constexpr,
+):
     """Forward substitution ``L y = b`` by rows: y[j] = (b[j] - sum_k L[j, k] y[k]) / L[j, j]."""
     offs = tl.arange(0, BLOCK)
     j = tl.atomic_add(counter_ptr, 1)
@@ -167,7 +179,9 @@ def backward_kernel(Lc_indptr_ptr, Lc_indices_ptr, Lc_data_ptr, y_ptr, done_ptr,
             p = p0 + offs
             live = p < c_end
             row = tl.load(Lc_indices_ptr + p, mask=live, other=0)
-            acc += tl.load(Lc_data_ptr + p, mask=live, other=0.0) * tl.load(y_ptr + row, mask=live, other=0.0, cache_modifier=".cv")
+            acc += tl.load(Lc_data_ptr + p, mask=live, other=0.0) * tl.load(
+                y_ptr + row, mask=live, other=0.0, cache_modifier=".cv"
+            )
         y_col = (tl.load(y_ptr + col) - tl.sum(acc, axis=0)) / tl.load(Lc_data_ptr + c_start)
         tl.debug_barrier()
         tl.store(y_ptr + col, y_col)
@@ -240,9 +254,22 @@ def sparse_cholesky(
             num_warps=FACTOR_WARPS,
         )
         forward_kernel[(programs,)](
-            L_indptr_d, L_indices_d, L_to_Lc_d, Lc_indptr_d, Lc_data_d, b_d, y_d, done[1], counters[1], N, BLOCK=BLOCK, **launch
+            L_indptr_d,
+            L_indices_d,
+            L_to_Lc_d,
+            Lc_indptr_d,
+            Lc_data_d,
+            b_d,
+            y_d,
+            done[1],
+            counters[1],
+            N,
+            BLOCK=BLOCK,
+            **launch,
         )
-        backward_kernel[(programs,)](Lc_indptr_d, Lc_indices_d, Lc_data_d, y_d, done[2], counters[2], N, BLOCK=BLOCK, **launch)
+        backward_kernel[(programs,)](
+            Lc_indptr_d, Lc_indices_d, Lc_data_d, y_d, done[2], counters[2], N, BLOCK=BLOCK, **launch
+        )
 
     write_back(Lc_data, Lc_data_d)
     write_back(y, y_d)

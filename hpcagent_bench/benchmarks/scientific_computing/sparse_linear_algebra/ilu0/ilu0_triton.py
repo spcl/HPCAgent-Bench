@@ -34,7 +34,9 @@ def factor_rows(data, indices, indptr, diagonal, done, counter, N, BLOCK: tl.con
             if column < row:
                 while tl.atomic_add(done + column, 0, sem="acquire") == 0:
                     pass
-                multiplier = tl.sum(tl.where(lanes == p, values, 0.0), axis=0) / tl.load(diagonal + column, cache_modifier=".cv")
+                multiplier = tl.sum(tl.where(lanes == p, values, 0.0), axis=0) / tl.load(
+                    diagonal + column, cache_modifier=".cv"
+                )
                 values = tl.where(lanes == p, multiplier, values)
                 other = tl.load(indptr + column)
                 other_length = tl.load(indptr + column + 1) - other
