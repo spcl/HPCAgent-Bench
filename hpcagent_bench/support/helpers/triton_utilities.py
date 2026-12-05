@@ -1,8 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Generic Triton matrix-multiplication kernels: float32 is from the official tutorial, float64 is
-adapted from it (slower -- no tl.dot support). Neither kernel is specifically tuned."""
+"""Generic Triton matrix-multiplication kernels: float32 is from the official tutorial, float64 is adapted from it
+(tl.dot at IEEE precision, which lowers to fp64 MFMA on MI300A). Neither kernel is specifically tuned."""
 
 import itertools
 import operator
@@ -40,6 +40,7 @@ __all__ = [
     "kernel_compute_stddev",
     "kernel_mean_and_sumsq",
     "last_program",
+    "lower_inverse",
     "matmul",
     "matmul_float32",
     "matmul_float64",
@@ -71,6 +72,20 @@ def persistent_zeros(owner: str, size: int, dtype: torch.dtype, device: torch.de
         found = torch.zeros(size, dtype=dtype, device=device)
         PERSISTENT[key] = found
     return found
+
+
+@triton.jit
+def lower_inverse(factor: tl.tensor, NB: tl.constexpr) -> tl.tensor:
+    """``factor^-1`` of a lower-triangular NB x NB register tile (its strictly upper part must be zero), by forward
+    substitution one row a step: ``X[j, :] = (e_j - factor[j, :] X) / factor[j, j]``."""
+    r = tl.arange(0, NB)
+    inverse = tl.zeros((NB, NB), dtype=factor.dtype)
+    for j in range(NB):
+        row = tl.sum(tl.where(r[:, None] == j, factor, 0.0), axis=0)
+        diagonal = tl.sum(tl.where(r == j, row, 0.0), axis=0)
+        xj = (tl.where(r == j, 1.0, 0.0) - tl.sum(row[:, None] * inverse, axis=0)) / diagonal
+        inverse = tl.where(r[:, None] == j, xj[None, :], inverse)
+    return inverse
 
 
 @triton.jit
@@ -615,9 +630,13 @@ def kernel_compute_stddev(
     tl.store(stddev + tile, stddevs, mask)
 
 
+# Best-first fp64 MFMA tiles, launched in GROUP_M-row groups so neighbouring programs share A and B tiles in L2; at
+# 4096^3 on MI300A 128 x 128 x 32 with 8 warps reaches 50 TF (a 16 x 32 x 16 broadcast-and-sum tile ran 50-100x behind
+# dace_gpu).
 @triton.autotune(
     configs=[
-        triton.Config({"BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 16}),
+        triton.Config({"BLOCK_SIZE_M": m, "BLOCK_SIZE_N": n, "BLOCK_SIZE_K": k}, num_warps=warps)
+        for m, n, k, warps in ((128, 128, 32, 8), (128, 128, 16, 8), (64, 64, 32, 4), (64, 128, 32, 4))
     ],
     key=["M", "N", "K"],
     cache_results=True,
@@ -639,33 +658,36 @@ def matmul_kernel_float64(
     BLOCK_SIZE_M: tl.constexpr,
     BLOCK_SIZE_N: tl.constexpr,
     BLOCK_SIZE_K: tl.constexpr,
+    GROUP_SIZE_M: tl.constexpr = 8,
 ) -> None:
-    """Triton kernel for float64 matrix multiplication."""
-    pid_m = tl.program_id(axis=0)
-    pid_n = tl.program_id(axis=1)
+    """Triton kernel for float64 matrix multiplication (one C tile per program, grouped launch order)."""
+    pid = tl.program_id(axis=0)
+    num_pid_m = tl.cdiv(M, BLOCK_SIZE_M)
+    num_pid_n = tl.cdiv(N, BLOCK_SIZE_N)
+    group = pid // (GROUP_SIZE_M * num_pid_n)
+    first_m = group * GROUP_SIZE_M
+    group_m = min(num_pid_m - first_m, GROUP_SIZE_M)
+    pid_m = first_m + (pid % (GROUP_SIZE_M * num_pid_n)) % group_m
+    pid_n = (pid % (GROUP_SIZE_M * num_pid_n)) // group_m
 
     offs_am = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
     offs_bn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
     offs_k = tl.arange(0, BLOCK_SIZE_K)
 
-    a_ptrs = a_ptr + (offs_am[:, None] * stride_am + offs_k[None, :] * stride_ak)
-    b_ptrs = b_ptr + (offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn)
+    a_ptrs = a_ptr + (offs_am[:, None].to(tl.int64) * stride_am + offs_k[None, :] * stride_ak)
+    b_ptrs = b_ptr + (offs_k[:, None] * stride_bk + offs_bn[None, :].to(tl.int64) * stride_bn)
 
     accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float64)
 
     for k in range(tl.cdiv(K, BLOCK_SIZE_K)):
         a = tl.load(a_ptrs, mask=(offs_am[:, None] < M) & (offs_k[None, :] < K - k * BLOCK_SIZE_K), other=0.0)
         b = tl.load(b_ptrs, mask=(offs_k[:, None] < K - k * BLOCK_SIZE_K) & (offs_bn[None, :] < N), other=0.0)
-
-        accumulator += tl.sum(a[:, :, None] * b[None, :, :], axis=1)
-
+        accumulator += tl.dot(a, b, input_precision="ieee")
         a_ptrs += BLOCK_SIZE_K * stride_ak
         b_ptrs += BLOCK_SIZE_K * stride_bk
 
-    offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-    offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-    c_ptrs = c_ptr + stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
-    c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
+    c_ptrs = c_ptr + offs_am[:, None].to(tl.int64) * stride_cm + offs_bn[None, :] * stride_cn
+    c_mask = (offs_am[:, None] < M) & (offs_bn[None, :] < N)
     tl.store(c_ptrs, accumulator, mask=c_mask)
 
 
@@ -676,10 +698,7 @@ def matmul_float64(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     K, N = b.shape
     c = torch.empty((M, N), device=a.device, dtype=torch.float64)
 
-    grid = lambda META: (
-        triton.cdiv(M, META["BLOCK_SIZE_M"]),
-        triton.cdiv(N, META["BLOCK_SIZE_N"]),
-    )
+    grid = lambda META: (triton.cdiv(M, META["BLOCK_SIZE_M"]) * triton.cdiv(N, META["BLOCK_SIZE_N"]),)
 
     matmul_kernel_float64[grid](
         a,
