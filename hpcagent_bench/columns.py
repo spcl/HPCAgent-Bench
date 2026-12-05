@@ -45,6 +45,7 @@ DACE_STAGES: dict[DaceStage, tuple[str, str]] = {
     DaceStage.CANON: ("canonicalized", "canonicalize"),
     DaceStage.PARALLEL: ("parallel", "parallel"),
     DaceStage.AUTOOPT: ("auto-opt", "auto_optimize"),
+    DaceStage.NORMOPT: ("normalize + auto-opt", "normalize_auto_optimize"),
 }
 DACE_PRECISIONS = frozenset({Precision.FP64, Precision.FP32, Precision.FP16})
 
@@ -636,6 +637,10 @@ add_fastmath("cc_nvhpc", "FAST_MATH_NVHPC")
 add_fastmath("cc_nvhpc_autopar", "NVHPC_CONCUR_FAST")
 add_fastmath("cc_icx", "FAST_MATH")
 add_fastmath("cc_aocc", "FAST_MATH")
+
+# Normalization-only ablation of canonicalize, added last so every earlier slot keeps its colour and marker.
+add_dace(Arch.CPU, DaceStage.NORMOPT)
+add_dace(Arch.GPU, DaceStage.NORMOPT)
 
 
 def register_plugin_flavors() -> None:

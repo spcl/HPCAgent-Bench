@@ -374,6 +374,7 @@ def canonicalize_for(
     nonnegative: frozenset[str] = frozenset(),
     positive: frozenset[str] = frozenset(),
     stats: dict[str, object] | None = None,
+    lift: bool = True,
 ) -> None:
     """Step 3, in place: declare ``small``, ``positive`` and ``nonnegative`` symbols (others have unknown sign), canonicalize,
     offload on GPU, then finalize. Without the finalize tail the unit renders SEQUENTIAL; finalize rejects a GPU
@@ -391,6 +392,8 @@ def canonicalize_for(
         target=target.text,
         nonnegative_symbols=sorted(nonnegative),
         stats=stats,
+        lift=lift,
+        semantic_lifting=lift,
     )
     if target is Target.GPU:
         offload_to_gpu(sdfg)
