@@ -118,7 +118,10 @@ role_mounts() {
         # agent_ro_binds, never experiments/, which holds every setup's .env and problems file.
         # agent* not agent-node: role_srun passes "agent-node", but a caller spelling it "agent"
         # must not silently fall through to the judge's mounts.
-        agent*) printf '%s\n' "${RUN_DIR}" ;;
+        # The key leases (INFERENCE_SERVICE_LEASE_DIR, run_cluster.sh) are shared by every job of this user, so the
+        # agent container sees that directory too: the driver takes its leases there (job 777426 lost every hosted
+        # line to a read-only ${SCRATCH}/.hpcagent-bench).
+        agent*) printf '%s\n' "${RUN_DIR}" ${INFERENCE_SERVICE_LEASE_DIR:+"${INFERENCE_SERVICE_LEASE_DIR}"} ;;
         # The endpoint reads WEIGHTS (HF_HOME) and writes JIT artefacts, never the graded tree.
         # RUN_ROOT holds its log and readiness marker; SCRIPT_DIR because the step re-executes
         # run_cluster.sh from there (see role_srun).
