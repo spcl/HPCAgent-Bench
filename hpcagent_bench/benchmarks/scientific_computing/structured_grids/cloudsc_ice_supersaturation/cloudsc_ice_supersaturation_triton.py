@@ -47,11 +47,11 @@ def ice_supersat_kernel(
     fokoop = tl.load(zfokoop + idx, mask=live, other=0)
     solac = tl.load(zsolac + idx, mask=live, other=0)
 
-    warm = temp >= RTT
+    warm = temp >= tl.full((), RTT, temp.dtype)
     zfac = tl.where(warm, 1.0, cover + fokoop * (1.0 - cover))
-    zfaci = tl.where(warm, 1.0, PTSPHY / RKOOPTAU)
+    zfaci = tl.where(warm, 1.0, tl.full((), PTSPHY / RKOOPTAU, temp.dtype))
 
-    zqp1env = (vapour - cover * qsice) / tl.maximum(1.0 - cover, ZEPSILON)
+    zqp1env = (vapour - cover * qsice) / tl.maximum(1.0 - cover, tl.full((), ZEPSILON, cover.dtype))
     # 1 - RAMIN is below the fp32 ulp at 1, so an fp32 subtraction is 1 and `>` misses cover==1.
     # Numba compares the fp64 difference and treats exact cover==1 as overcast.
     overcast = cover >= tl.full((), 1.0, cover.dtype)
@@ -59,9 +59,9 @@ def ice_supersat_kernel(
     zsup_cl = tl.maximum((1.0 - cover) * (zqp1env - zfac * qsice) / cor, 0.0)
     zsupsat = tl.where(overcast, zsup_oc, zsup_cl)
 
-    condensing = zsupsat > ZEPSEC
-    liquid = condensing & (temp > RTHOMO)
-    frozen = condensing & (temp <= RTHOMO)
+    condensing = zsupsat > tl.full((), ZEPSEC, zsupsat.dtype)
+    liquid = condensing & (temp > tl.full((), RTHOMO, temp.dtype))
+    frozen = condensing & (temp <= tl.full((), RTHOMO, temp.dtype))
 
     qa_v_l = (4 * NCLV + 0) * KLON
     qa_l_v = (0 * NCLV + 4) * KLON
