@@ -203,9 +203,20 @@ def dace_commit() -> str:
     return commit
 
 
+def seed_pipeline() -> str:
+    """The pipeline ``cpf.seed`` selects: ``cpf`` canonicalizes, ``autoopt`` runs only dace's ``auto_optimize``."""
+    value = config.current().cpf.seed
+    if value not in ("cpf", "autoopt"):
+        raise ValueError(f"cpf.seed={value!r}: choose cpf or autoopt")
+    return value
+
+
 def dace_environment() -> dict[str, str]:
-    """The ``DACE_*`` settings that change what dace produces."""
-    return {k: v for k, v in sorted(os.environ.items()) if k.startswith("DACE_") and k not in DACE_PATH_VARIABLES}
+    """The ``DACE_*`` settings that change what dace produces, plus a non-default seed pipeline."""
+    env = {k: v for k, v in sorted(os.environ.items()) if k.startswith("DACE_") and k not in DACE_PATH_VARIABLES}
+    if seed_pipeline() != "cpf":
+        env["cpf.seed"] = seed_pipeline()
+    return env
 
 
 def small_symbols(spec: BenchSpec) -> frozenset[str]:
@@ -385,6 +396,13 @@ def canonicalize_for(
 
     declare_small(sdfg, small)
     declare_positive(sdfg, positive)
+    if seed_pipeline() == "autoopt":
+        from dace import dtypes
+        from dace.transformation.auto import auto_optimize
+
+        device = dtypes.DeviceType.GPU if target is Target.GPU else dtypes.DeviceType.CPU
+        auto_optimize.auto_optimize(sdfg, device, use_gpu_storage=True)
+        return
     canonicalize(
         sdfg,
         validate=True,

@@ -935,6 +935,7 @@ class Cpf(Section):
     array_facts: bool
     verified_only: bool
     dace_commit: str
+    seed: str
 
 
 @functools.lru_cache(maxsize=None, typed=True)
