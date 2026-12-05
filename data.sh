@@ -77,7 +77,9 @@ databases into OUT.db, a new file in the current schema. This is what `hpcagent-
   - Rows with the same identity in several inputs: the one with the latest timestamp wins
     (a tie goes to the later input). Rows with different identities, e.g. the triton rows of one
     file and the numba rows of another, are all kept.
-  - Inputs whose schema version differs from this checkout's are refused (`info` shows it).
+  - Inputs of an older schema version are accepted when their canon table has all the columns this
+    checkout writes (e.g. a database from the pip release, version 40, with a version-42 checkout). Inputs
+    of a newer version, or too old to have those columns, are refused (`info` shows each file's version).
   - OUT.db must not exist, unless --force (it is then deleted and rebuilt).
   - A warning is printed when the result mixes presets or datatypes, because plotting such a file
     puts them in one figure.
@@ -120,12 +122,15 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
-def user_version(path: pathlib.Path) -> int:
+def schema_of(path: pathlib.Path) -> tuple[int, list[str]]:
+    """``(user_version, canon columns merge needs but the file lacks)`` of ``path``, opened read-only."""
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
-        return int(conn.execute("PRAGMA user_version").fetchone()[0])
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        have = {row[1] for row in conn.execute("PRAGMA table_info(canon)")}
     finally:
         conn.close()
+    return version, [name for name in canon_db.COLUMNS if name not in have]
 
 
 force = sys.argv[1] == "1"
@@ -135,9 +140,13 @@ inputs = [pathlib.Path(p) for p in sys.argv[3:]]
 for path in inputs:
     if not path.is_file():
         fail(f"input {path} does not exist")
-    version = user_version(path)
-    if version != SCHEMA_VERSION:
-        fail(f"{path} has schema version {version}, this checkout writes {SCHEMA_VERSION}; refusing to merge it")
+    # Only the canon table is merged. A file of an older schema is fine while its canon table has every column
+    # (e.g. 40 vs 42: the versions between add columns to other tables); a newer one may carry columns we'd drop.
+    version, missing = schema_of(path)
+    if version > SCHEMA_VERSION:
+        fail(f"{path} has schema version {version}, newer than this checkout's {SCHEMA_VERSION}; update the checkout")
+    if missing:
+        fail(f"{path} (schema version {version}) lacks canon column(s) {', '.join(missing)}; too old to merge")
 if out.resolve() in {p.resolve() for p in inputs}:
     fail(f"{out} is also an input; the inputs are never modified")
 if out.exists() and not force:
@@ -224,9 +233,17 @@ for name in sys.argv[1:]:
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        have = {row[1] for row in conn.execute("PRAGMA table_info(canon)")}
     finally:
         conn.close()
-    note = "" if version == SCHEMA_VERSION else f"  (merge needs {SCHEMA_VERSION})"
+    if version > SCHEMA_VERSION:
+        note = f"  (newer than this checkout's {SCHEMA_VERSION}: cannot be merged)"
+    elif [name for name in canon_db.COLUMNS if name not in have]:
+        note = "  (canon table too old: cannot be merged)"
+    elif version < SCHEMA_VERSION:
+        note = f"  (older than this checkout's {SCHEMA_VERSION}: can be merged)"
+    else:
+        note = ""
     print(f"{path}  [schema version {version}{note}]")
     try:
         rows = canon_db.read(path)
