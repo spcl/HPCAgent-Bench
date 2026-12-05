@@ -19,6 +19,7 @@ __all__ = [
     "ROW_BLOCKS",
     "TritonSpMV",
     "csr_rows_product",
+    "csr_rows_product_wide",
     "csr_rows_scatter_transposed",
     "spmv_kernel",
     "spmv_t_kernel",
@@ -97,6 +98,30 @@ def csr_rows_product(
         vals = tl.load(data_ptr + start + j, mask=entry, other=0.0)
         acc += vals * tl.load(x_ptr + cols, mask=entry, other=0.0)
     return acc
+
+
+@triton.jit
+def csr_rows_product_wide(
+    indptr_ptr: tl.tensor,
+    indices_ptr: tl.tensor,
+    data_ptr: tl.tensor,
+    x_ptr: tl.tensor,
+    rows: tl.tensor,
+    mask: tl.tensor,
+    LANES: tl.constexpr,
+) -> tl.tensor:
+    """``(A @ x)[rows]`` with LANES lanes per row reading its entries side by side (coalesced), summed per row."""
+    start = tl.load(indptr_ptr + rows, mask=mask, other=0)
+    length = tl.load(indptr_ptr + rows + 1, mask=mask, other=0) - start
+    lanes = tl.arange(0, LANES)
+    acc = tl.zeros((rows.shape[0], LANES), dtype=x_ptr.dtype.element_ty)  # pyright: ignore[reportAttributeAccessIssue, reportArgumentType, reportGeneralTypeIssues]  # rows is a block; the stubs type shape as tuple[()]
+    for j in range(0, tl.max(length, axis=0), LANES):  # pyright: ignore[reportArgumentType]  # tl.max without indices is a tensor
+        k = j + lanes[None, :]
+        entry = k < length[:, None]
+        cols = tl.load(indices_ptr + start[:, None] + k, mask=entry, other=0)
+        vals = tl.load(data_ptr + start[:, None] + k, mask=entry, other=0.0)
+        acc += vals * tl.load(x_ptr + cols, mask=entry, other=0.0)
+    return tl.sum(acc, axis=1)  # pyright: ignore[reportReturnType]  # tl.sum without indices is a tensor
 
 
 @triton.jit
