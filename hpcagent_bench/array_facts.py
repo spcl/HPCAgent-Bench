@@ -105,11 +105,11 @@ def last_extents(spec: BenchSpec) -> dict[str, str]:
 def validate(spec: BenchSpec) -> None:
     """Raise ``ValueError`` unless every array ``spec``'s facts name is a C-ABI input array, one-dimensional unless
     only ``nonnegative``, ``positive``, ``index32``, ``nondecreasing_last_axis``, ``zero_tail_last_axis``,
-    ``injective_last_axis`` and ``injective_first_axis`` are stated of it or it is a ``hermitian`` group's values,
-    every ``hermitian`` grid extent is a scalar argument, the two arrays of a pair have one extent, every
-    coloring's color array has its index array's extent, every neighbour table of a ``symmetric_adjacency`` is at
-    least two-dimensional, its block table of the same shape, and every segment width names only the kernel's
-    scalar parameters.
+    ``injective_last_axis``, ``injective_first_axis`` and ``symmetric_last_two_axes`` are stated of it or it is a
+    ``hermitian`` group's values, every ``hermitian`` grid extent is a scalar argument, the two arrays of a pair have
+    one extent, a ``symmetric_last_two_axes`` array has two equal last extents, every coloring's color array has its
+    index array's extent, every neighbour table of a ``symmetric_adjacency`` is at least two-dimensional, its block
+    table of the same shape, and every segment width names only the kernel's scalar parameters.
 
     :raises ValueError: Naming the kernel and the offending arrays.
     """
@@ -118,7 +118,8 @@ def validate(spec: BenchSpec) -> None:
         return
     if stray := sorted(set(facts.preconditions) - set(facts.arrays)):
         raise ValueError(f"{spec.short_name}: array_facts preconditions {stray} name no array of arrays")
-    arrays = {arg.name: len(arg.shape or ()) for arg in binding_from_spec(spec).args if arg.kind == "ptr"}
+    shapes = {arg.name: tuple(arg.shape or ()) for arg in binding_from_spec(spec).args if arg.kind == "ptr"}
+    arrays = {name: len(shape) for name, shape in shapes.items()}
     outputs = set(spec.output_args)
     sparse = set(spec.sparse_layouts)
 
@@ -134,11 +135,14 @@ def validate(spec: BenchSpec) -> None:
         ArrayFactKind.ZERO_TAIL_LAST_AXIS,
         ArrayFactKind.INJECTIVE_LAST_AXIS,
         ArrayFactKind.INJECTIVE_FIRST_AXIS,
+        ArrayFactKind.SYMMETRIC_LAST_TWO_AXES,
     }
     tables = {n for t in facts.symmetric_adjacency for n in (t.index, t.block) if n is not None}
     one_dim = set(named(facts)) - tables - {n for n, kinds in facts.arrays.items() if set(kinds) <= any_rank}
     one_dim -= {group.values for group in facts.hermitian}
-    bad = sorted({n for n in named(facts) if not is_input(n)} | {n for n in one_dim if arrays.get(n) != 1})
+    square = {n for n, kinds in facts.arrays.items() if ArrayFactKind.SYMMETRIC_LAST_TWO_AXES in kinds}
+    unsquare = {n for n in square if len(shapes.get(n, ())) < 2 or shapes[n][-1] != shapes[n][-2]}
+    bad = sorted({n for n in named(facts) if not is_input(n)} | {n for n in one_dim if arrays.get(n) != 1} | unsquare)
     scalars = {arg.name for arg in binding_from_spec(spec).args if arg.kind == "scalar"}
     bad += sorted({n for group in facts.hermitian for n in group.grid if n not in scalars})
     sizes = extents(spec)
@@ -151,7 +155,6 @@ def validate(spec: BenchSpec) -> None:
     unequal = [c.color for c in facts.coloring if sizes.get(c.color) != sizes.get(c.index)]
     if unequal:
         raise ValueError(f"{spec.short_name}: array_facts colorings {unequal} differ in extent from their index")
-    shapes = {arg.name: arg.shape for arg in binding_from_spec(spec).args if arg.kind == "ptr"}
     flat = [t.index for t in facts.symmetric_adjacency if arrays.get(t.index, 0) < 2]
     unequal = [t.block for t in facts.symmetric_adjacency if t.block is not None and shapes[t.block] != shapes[t.index]]
     if flat or unequal:
@@ -221,6 +224,8 @@ def dace_facts(spec: BenchSpec) -> dict[str, Any]:
                 declared.append(symbolic.DataFact(symbolic.DataFactKind.POSITIVE))
             elif kind is ArrayFactKind.INDEX32:
                 declared.append(symbolic.DataFact(symbolic.DataFactKind.BOUNDED, zero, sympy.Integer(INDEX32_MAX)))
+            elif kind is ArrayFactKind.SYMMETRIC_LAST_TWO_AXES:
+                declared.append(symbolic.DataFact(symbolic.DataFactKind.SYMMETRIC_LAST_TWO_AXES))
             else:
                 declared.append(symbolic.DataFact(symbolic.DataFactKind.NONNEGATIVE))
         if declared:
@@ -271,6 +276,8 @@ KIND_PROSE: Mapping[ArrayFactKind, str] = {
     ArrayFactKind.ZERO_TAIL_LAST_AXIS: (
         "`{name}` ends in zeros along `{last}` (its last C axis): once an entry of a row is 0, every later entry is 0"
     ),
+    ArrayFactKind.SYMMETRIC_LAST_TWO_AXES: "`{name}` is symmetric in its last two axes: `{name}[..., p, q] == "
+    "{name}[..., q, p]`",
 }
 
 
@@ -357,6 +364,8 @@ def check(facts: ArrayFactsBlock, data: Mapping[str, object]) -> list[str]:
                 holds = bool(((values >= 0) & (values <= INDEX32_MAX)).all())
             elif kind is ArrayFactKind.ZERO_TAIL_LAST_AXIS:
                 holds = not bool(((values[..., :-1] == 0) & (values[..., 1:] != 0)).any())
+            elif kind is ArrayFactKind.SYMMETRIC_LAST_TWO_AXES:
+                holds = values.ndim >= 2 and np.array_equal(values, np.swapaxes(values, -1, -2))
             else:
                 holds = bool((values >= 0).all())
             if not holds:
