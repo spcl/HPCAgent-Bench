@@ -13,7 +13,7 @@ import numpy as np
 
 from hpcagent_bench import config
 from hpcagent_bench.config import Premises
-from hpcagent_bench.manifest_schema import ArrayFactKind, ArrayFactsBlock, HermitianGroup
+from hpcagent_bench.manifest_schema import ArrayFactKind, ArrayFactsBlock, HermitianGroup, PairFactKind
 from hpcagent_bench.spec import BenchSpec
 from hpcagent_bench.support import exact_math
 from hpcagent_bench.support.bindings.contract import binding_from_spec
@@ -60,6 +60,7 @@ def active(spec: BenchSpec) -> ArrayFactsBlock | None:
         or facts.symmetric_adjacency
         or facts.hermitian
         or facts.disjoint_segments
+        or facts.pairs
     )
     if not groups or not config.current().cpf.array_facts:
         return None
@@ -88,6 +89,8 @@ def named(facts: ArrayFactsBlock) -> list[str]:
         names += [table.index] + ([table.block] if table.block is not None else [])
     for entry in facts.hermitian:
         names += [entry.values, entry.plus, entry.minus]
+    for pair in facts.pairs:
+        names += [pair.first, pair.second]
     return names + [group.starts for group in facts.disjoint_segments]
 
 
@@ -102,9 +105,10 @@ def validate(spec: BenchSpec) -> None:
     """Raise ``ValueError`` unless every array ``spec``'s facts name is a C-ABI input array, one-dimensional unless
     only ``nonnegative``, ``positive``, ``index32``, ``nondecreasing_last_axis``, ``zero_tail_last_axis``,
     ``injective_last_axis`` and ``injective_first_axis`` are stated of it or it is a ``hermitian`` group's values,
-    every ``hermitian`` grid extent is a scalar argument, every coloring's color array has its index array's extent, every neighbour table of a
-    ``symmetric_adjacency`` is at least two-dimensional, its block table of the same shape, and every segment width
-    names only the kernel's scalar parameters.
+    every ``hermitian`` grid extent is a scalar argument, the two arrays of a pair have one extent, every
+    coloring's color array has its index array's extent, every neighbour table of a ``symmetric_adjacency`` is at
+    least two-dimensional, its block table of the same shape, and every segment width names only the kernel's
+    scalar parameters.
 
     :raises ValueError: Naming the kernel and the offending arrays.
     """
@@ -134,11 +138,13 @@ def validate(spec: BenchSpec) -> None:
     bad = sorted({n for n in named(facts) if not is_input(n)} | {n for n in one_dim if arrays.get(n) != 1})
     scalars = {arg.name for arg in binding_from_spec(spec).args if arg.kind == "scalar"}
     bad += sorted({n for group in facts.hermitian for n in group.grid if n not in scalars})
+    sizes = extents(spec)
+    bad += [f"{p.first}/{p.second}" for p in facts.pairs if sizes.get(p.first) != sizes.get(p.second)]
     if bad:
         raise ValueError(
-            f"{spec.short_name}: array_facts name {bad}, which are not one-dimensional input arrays (or scalar grid extents)"
+            f"{spec.short_name}: array_facts name {bad}, which are not one-dimensional input arrays (of one extent, "
+            "or scalar grid extents)"
         )
-    sizes = extents(spec)
     unequal = [c.color for c in facts.coloring if sizes.get(c.color) != sizes.get(c.index)]
     if unequal:
         raise ValueError(f"{spec.short_name}: array_facts colorings {unequal} differ in extent from their index")
@@ -163,7 +169,10 @@ def width_names(width: str) -> set[str]:
 def key(spec: BenchSpec) -> list[object] | None:
     """The active facts as JSON-ready data, for cache keys; ``None`` when none are active."""
     facts = active(spec)
-    return None if facts is None else [facts.model_dump(mode="json")]
+    if facts is None:
+        return None
+    # A group kind enters only when stated, so the keys of the facts that predate it stay put
+    return [{k: v for k, v in facts.model_dump(mode="json").items() if v or k in ("arrays", "csr")}]
 
 
 def dace_facts(spec: BenchSpec) -> dict[str, Any]:
@@ -234,6 +243,11 @@ def dace_facts(spec: BenchSpec) -> dict[str, Any]:
         last = cast("sympy.Expr", symbolic.pystr_to_symbolic(f"({sizes[segments.starts]}) - 1"))
         width = cast("sympy.Expr", symbolic.pystr_to_symbolic(segments.width))
         result.setdefault(segments.starts, []).append(symbolic.disjoint_segments(zero, last, width))
+    for pair in facts.pairs:
+        # ``unique`` is the one pair kind
+        result.setdefault(pair.first, []).append(
+            symbolic.DataFact(symbolic.DataFactKind.UNIQUE_PAIRS, segments=pair.second)
+        )
     return result
 
 
@@ -257,6 +271,11 @@ KIND_PROSE: Mapping[ArrayFactKind, str] = {
     ArrayFactKind.ZERO_TAIL_LAST_AXIS: (
         "`{name}` ends in zeros along `{last}` (its last C axis): once an entry of a row is 0, every later entry is 0"
     ),
+}
+
+
+PAIR_PROSE: Mapping[PairFactKind, str] = {
+    PairFactKind.UNIQUE: "no pair (`{first}[e]`, `{second}[e]`) occurs twice",
 }
 
 
@@ -305,6 +324,9 @@ def prose(spec: BenchSpec) -> list[str]:
         f"the segments `[{group.starts}[i], {group.starts}[i] + {group.width})` ascend without overlap: "
         f"`{group.starts}[i] + {group.width} <= {group.starts}[i + 1]`"
         for group in facts.disjoint_segments
+    ]
+    lines += [
+        PAIR_PROSE[kind].format(first=pair.first, second=pair.second) for pair in facts.pairs for kind in pair.kinds
     ]
     return lines
 
@@ -372,6 +394,10 @@ def check(facts: ArrayFactsBlock, data: Mapping[str, object]) -> list[str]:
         starts = np.asarray(data[segments.starts], dtype=np.int64)
         if not bool((np.diff(starts) >= width).all()):
             problems.append(f"the {segments.width}-wide segments of {segments.starts} overlap")
+    for pair in facts.pairs:
+        first, second = np.asarray(data[pair.first]), np.asarray(data[pair.second])
+        if np.unique(np.stack([first, second]), axis=1).shape[1] != first.size:
+            problems.append(f"({pair.first}, {pair.second}) is not {PairFactKind.UNIQUE.text}")
     return problems
 
 
