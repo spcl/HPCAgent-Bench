@@ -22,7 +22,7 @@ __all__ = ["active", "apply_to_program", "check", "dace_facts", "extents", "key"
 def active(spec: BenchSpec) -> ArrayFactsBlock | None:
     """``spec``'s facts when ``cpf.array_facts`` is on and it declares any, else ``None``."""
     facts = spec.array_facts
-    if facts is None or not config.current().cpf.array_facts or not (facts.arrays or facts.csr):
+    if facts is None or not config.current().cpf.array_facts or not (facts.arrays or facts.csr or facts.level_schedule):
         return None
     return facts
 
@@ -41,6 +41,8 @@ def named(facts: ArrayFactsBlock) -> list[str]:
     names = list(facts.arrays)
     for group in facts.csr:
         names += [group.indptr, group.indices] + ([group.values] if group.values is not None else [])
+    for schedule in facts.level_schedule:
+        names += [schedule.indptr, schedule.indices, schedule.order, schedule.levels]
     return names
 
 
@@ -106,6 +108,8 @@ def dace_facts(spec: BenchSpec) -> dict[str, Any]:
             result[name] = declared
     if facts.csr:
         result["csr"] = [(group.indptr, group.indices) for group in facts.csr]
+    if facts.level_schedule:
+        result["level_schedule"] = [(s.indptr, s.indices, s.order, s.levels) for s in facts.level_schedule]
     return result
 
 
@@ -142,6 +146,12 @@ def prose(spec: BenchSpec) -> list[str]:
         f"is nondecreasing and the column indices within each row are distinct"
         for group in facts.csr
     ]
+    lines += [
+        f"`{s.order}` and `{s.levels}` are a valid level schedule of the CSR pattern (`{s.indptr}`, `{s.indices}`): "
+        f"level `l` holds the rows `{s.order}[{s.levels}[l]:{s.levels}[l + 1]]`, no row twice, and every nonzero "
+        f"`(i, j)` with `j != i` of a scheduled row `i` has `j` in an earlier level"
+        for s in facts.level_schedule
+    ]
     return lines
 
 
@@ -172,4 +182,29 @@ def check(facts: ArrayFactsBlock, data: Mapping[str, object]) -> list[str]:
         pairs = np.stack([rows, idx[ptr[0] : ptr[-1]]])
         if np.unique(pairs, axis=1).shape[1] != rows.size:
             problems.append(f"{group.indices} repeats a column within a row of {group.indptr}")
+    for schedule in facts.level_schedule:
+        if not level_schedule_holds(
+            *(np.asarray(data[n]) for n in (schedule.indptr, schedule.indices, schedule.order, schedule.levels))
+        ):
+            problems.append(
+                f"{schedule.order} and {schedule.levels} are not a valid level schedule of {schedule.indices}"
+            )
     return problems
+
+
+def level_schedule_holds(indptr: np.ndarray, indices: np.ndarray, order: np.ndarray, levels: np.ndarray) -> bool:
+    """Whether level ``l`` holding ``order[levels[l]:levels[l + 1]]`` names no row twice and puts every nonzero
+    ``(i, j)``, ``j != i``, of a scheduled row ``i`` in an earlier level (an unscheduled ``j`` is never written)."""
+    rows = indptr.size - 1
+    counts = np.diff(levels)
+    if (counts < 0).any() or levels[0] < 0 or levels[-1] > order.size:
+        return False
+    members = order[levels[0] : levels[-1]]
+    if ((members < 0) | (members >= rows)).any() or np.unique(members).size != members.size:
+        return False
+    level = np.full(rows, -1, dtype=np.int64)
+    level[members] = np.repeat(np.arange(counts.size), counts)
+    owner = np.repeat(np.arange(rows), np.diff(indptr))
+    cols = indices[indptr[0] : indptr[-1]]
+    scheduled = (cols != owner) & (level[owner] >= 0)
+    return bool((level[cols[scheduled]] < level[owner[scheduled]]).all())
