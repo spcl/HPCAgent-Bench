@@ -22,6 +22,8 @@ SPMV_ROWS = 16
 LANES = 16
 ROWS = 256
 WARPS = 4
+#: Resident programs per compute unit of the persistent launch (MI300A cg fuzzed: 1 -> 194 ms, 2 -> 143 ms, 4 -> 157 ms).
+PER_SM = 2
 #: Partial-sum slots per program: p . A p, r . r, b . b.
 SLOTS = tl.constexpr(3)
 
@@ -123,7 +125,7 @@ def conjugate_gradient(A, x, b, max_iter: int, absolute: float, relative: float)
     """CG on the CSR A from x, in place; it stops once ``||r|| < absolute + relative ||b||``."""
     n = int(A.shape[0])
     sms = torch.cuda.get_device_properties(b.device).multi_processor_count
-    programs = max(1, min(sms, triton.cdiv(n, ROWS)))
+    programs = max(1, min(sms * PER_SM, triton.cdiv(n, ROWS)))
     r, p, ap_buffer = (torch.empty_like(b) for _ in range(3))
     partials = torch.empty(programs * SLOTS.value, dtype=b.dtype, device=b.device)
     cg_kernel[(programs,)](
