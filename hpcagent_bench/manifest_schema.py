@@ -345,6 +345,9 @@ class ArrayFactKind(Coded):
     #: ``a[..., i] <= a[..., i + 1]``: every row along the last axis is nondecreasing (on a one-dimensional array,
     #: ``nondecreasing``).
     NONDECREASING_LAST_AXIS = enum.auto()
+    #: ``a[..., i] != a[..., j]`` for ``i != j``: the entries of every row along the last axis are pairwise distinct;
+    #: two rows may share values (on a one-dimensional array, ``injective``).
+    INJECTIVE_LAST_AXIS = enum.auto()
     #: Every entry is ``>= 0``.
     NONNEGATIVE = enum.auto()
 
