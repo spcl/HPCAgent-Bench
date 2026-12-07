@@ -6,10 +6,10 @@ One launch inverts every NB x NB diagonal block of the triangle at once (one pro
 persistent cooperative launch then solves the blocks left-looking, two per step: the program owning a step adds the
 products with the finished steps as their flags come up, forms ``x_f = T_ff^-1 (b_f - sum)``, then ``x_g`` of the
 second block with the coupling ``T_gf x_f`` in registers, and raises one flag, so the serial chain is one flag hop
-per two blocks, with no grid barrier. Explicit inverses of
-128-row blocks lost accuracy at preset L (1.5e-3 relative), 64-row ones do not. :func:`triangular_solve` also takes
-the upper triangle (back substitution) and a unit diagonal, for ludcmp. The first version solved the N rows one
-after another in one program; the second used one grid barrier per two blocks (fuzzed 4.7 ms); the third raised a flag per block (2.7 ms).
+per two blocks, with no grid barrier. Explicit inverses of 128-row blocks lost accuracy at preset L (1.5e-3
+relative), 64-row ones do not. :func:`triangular_solve` also takes the upper triangle (back substitution) and a unit
+diagonal, for ludcmp. The first version solved the N rows one after another in one program; the second used one grid
+barrier per two blocks (fuzzed 4.7 ms); the third raised a flag per block (2.7 ms).
 """
 
 import torch
