@@ -355,6 +355,10 @@ class ArrayFactKind(Coded):
     INJECTIVE_FIRST_AXIS = enum.auto()
     #: Every entry is ``>= 0``.
     NONNEGATIVE = enum.auto()
+    #: Every entry is ``> 0``.
+    POSITIVE = enum.auto()
+    #: Every entry lies in ``[0, 2^31)``: it fits a signed 32-bit index (SciPy's and cuSPARSE's 32-bit CSR indices).
+    INDEX32 = enum.auto()
 
 
 class CsrGroup(ManifestBlock):
