@@ -19,9 +19,6 @@ import triton.language as tl
 GEOM_3D = 3
 #: amrex IndexType NODE.
 NODE = tl.constexpr(1)
-#: Particles per program and its warps.
-BLOCK = 256
-WARPS = 4
 
 
 @triton.jit
@@ -112,6 +109,16 @@ def gather_component(
     return acc
 
 
+# Particles per program and warps are tuned per particle count and order. The outputs are accumulated into, so the
+# autotuner restores them between trials.
+@triton.autotune(
+    [
+        triton.Config({"BLOCK": b}, num_warps=w)
+        for b, w in ((128, 2), (256, 4), (256, 2), (512, 4), (512, 8), (1024, 8))
+    ],
+    key=["N", "O", "OG"],
+    restore_value=["Exp", "Eyp", "Ezp", "Bxp", "Byp", "Bzp"],
+)
 @triton.jit
 def field_gather_kernel(
     xp,
@@ -206,7 +213,7 @@ def warpx_field_gather(
     si, sj, sk = arrays[0].stride(0), arrays[0].stride(1), arrays[0].stride(2)
     # The index types and the grid metadata are read on the device (a no-op move when they are there already).
     small = [t.to(xp.device) for t in (ex_type, ey_type, ez_type, bx_type, by_type, bz_type, dinv, xyzmin, lo)]
-    field_gather_kernel[(triton.cdiv(n, BLOCK),)](
+    field_gather_kernel[lambda meta: (triton.cdiv(n, meta["BLOCK"]),)](
         xp,
         yp,
         zp,
@@ -224,6 +231,4 @@ def warpx_field_gather(
         sk,
         O=o,
         OG=o - int(galerkin_interpolation),
-        BLOCK=BLOCK,
-        num_warps=WARPS,
     )
