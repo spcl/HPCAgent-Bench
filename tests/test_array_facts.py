@@ -209,16 +209,12 @@ def test_the_translation_hands_every_representable_fact_to_dace(kernel: str) -> 
         for name in [*facts.arrays, *(pair.first for pair in facts.pairs)]:
             assert list(sdfg.data_assumptions(name)) == list(expected.get(name, ()))
         for group in facts.csr:
-            symmetric = ["SYMMETRIC_PATTERN"] if group.symmetric else []
             assert [fact.kind.name for fact in sdfg.data_assumptions(group.indptr)] == ["NONDECREASING"]
-            assert [fact.kind.name for fact in sdfg.data_assumptions(group.indices)] == [
-                "SEGMENT_INJECTIVE",
-                *symmetric,
-            ]
+            assert [fact.kind.name for fact in sdfg.data_assumptions(group.indices)] == ["SEGMENT_INJECTIVE"]
             assert {fact.segments for fact in sdfg.data_assumptions(group.indices)} == {group.indptr}
 
 
-EDGES_SITE = hermetic_site("edgefacts", "src", "dst", "ptr", "idx", "y", "N", "E")
+EDGES_SITE = hermetic_site("edgefacts", "src", "dst", "w", "y", "N", "E")
 
 
 def edge_manifest(facts: dict[str, Any]) -> dict[str, Any]:
@@ -226,8 +222,7 @@ def edge_manifest(facts: dict[str, Any]) -> dict[str, Any]:
         "args": {
             "src": {"shape": "(E,)", "dtype": "int64"},
             "dst": {"shape": "(E,)", "dtype": "int64"},
-            "ptr": {"shape": "(N + 1,)", "dtype": "int64"},
-            "idx": {"shape": "(E,)", "dtype": "int64"},
+            "w": {"shape": "(N + 1,)", "dtype": "int64"},
             "y": {"shape": "(N,)", "out": True},
         },
         "parameters": {"S": {"N": 4, "E": 6}},
@@ -235,67 +230,47 @@ def edge_manifest(facts: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-GRAPH_FACTS = {
-    "pairs": [{"first": "src", "second": "dst", "kinds": ["unique", "no_self_loops"]}],
-    "csr": [{"indptr": "ptr", "indices": "idx", "symmetric": True}],
-}
+PAIR_FACTS = {"pairs": [{"first": "src", "second": "dst", "kinds": ["unique"]}]}
 
 
-def test_pair_facts_check_unique_pairs_and_self_loops() -> None:
-    """``pairs``: (first[e], second[e]) unique, first[e] != second[e]; a repeated first entry alone breaks neither."""
+def test_pair_facts_check_unique_pairs() -> None:
+    """``pairs``: no (first[e], second[e]) repeats; a repeated first entry alone does not break it."""
     import numpy as np
 
-    facts = ArrayFactsBlock.model_validate(GRAPH_FACTS)
-    ptr, idx = np.array([0, 1, 3, 4, 4]), np.array([1, 0, 2, 1])
-    good = {"src": np.array([0, 0, 1, 2]), "dst": np.array([1, 2, 2, 0]), "ptr": ptr, "idx": idx}
+    facts = ArrayFactsBlock.model_validate(PAIR_FACTS)
+    good = {"src": np.array([0, 0, 1, 2]), "dst": np.array([1, 2, 2, 0])}
     assert array_facts.check(facts, good) == []
     repeated = {**good, "dst": np.array([1, 1, 2, 0])}
     assert array_facts.check(facts, repeated) == ["(src, dst) is not unique"]
-    loop = {**good, "dst": np.array([1, 2, 1, 0])}
-    assert array_facts.check(facts, loop) == ["(src, dst) is not no_self_loops"]
-
-
-def test_a_symmetric_csr_pattern_holds_column_j_in_row_i_exactly_when_it_holds_i_in_j() -> None:
-    import numpy as np
-
-    facts = ArrayFactsBlock.model_validate({"csr": [{"indptr": "ptr", "indices": "idx", "symmetric": True}]})
-    # rows 0: {1}, 1: {0, 2}, 2: {1}: an undirected path
-    assert array_facts.check(facts, {"ptr": np.array([0, 1, 3, 4]), "idx": np.array([1, 0, 2, 1])}) == []
-    # rows 0: {1}, 1: {2}, 2: {}: a directed path
-    directed = {"ptr": np.array([0, 1, 2, 2]), "idx": np.array([1, 2])}
-    assert array_facts.check(facts, directed) == ["the pattern of ptr/idx is not symmetric"]
 
 
 def test_pairs_name_two_input_arrays_of_one_extent() -> None:
-    spec = BenchSpec.from_dict(edge_manifest(GRAPH_FACTS), EDGES_SITE, source="<test>")
+    spec = BenchSpec.from_dict(edge_manifest(PAIR_FACTS), EDGES_SITE, source="<test>")
     array_facts.validate(spec)
-    bad = edge_manifest({"pairs": [{"first": "src", "second": "ptr", "kinds": ["unique"]}]})
-    with pytest.raises(ValueError, match="src/ptr"):
+    bad = edge_manifest({"pairs": [{"first": "src", "second": "w", "kinds": ["unique"]}]})
+    with pytest.raises(ValueError, match="src/w"):
         array_facts.validate(BenchSpec.from_dict(bad, EDGES_SITE, source="<test>"))
     with pytest.raises(ValueError, match="array_facts"):
         BenchSpec.from_dict(edge_manifest({"pairs": [{"first": "src", "second": "dst", "kinds": []}]}), EDGES_SITE)
+    with pytest.raises(ValueError, match="array_facts"):
+        BenchSpec.from_dict(
+            edge_manifest({"pairs": [{"first": "src", "second": "dst", "kinds": ["no_self_loops"]}]}), EDGES_SITE
+        )
 
 
-def test_pair_and_symmetry_facts_reach_the_prompt_and_dace_as_their_kinds() -> None:
+def test_the_pair_fact_reaches_the_prompt_and_dace_as_unique_pairs() -> None:
     from dace import symbolic
 
-    spec = BenchSpec.from_dict(edge_manifest(GRAPH_FACTS), EDGES_SITE, source="<test>")
+    spec = BenchSpec.from_dict(edge_manifest(PAIR_FACTS), EDGES_SITE, source="<test>")
     with config.overridden("cpf.array_facts", True):
         lines = array_facts.prose(spec)
         declared = array_facts.dace_facts(spec)
     assert "no pair (`src[e]`, `dst[e]`) occurs twice" in lines
-    assert "`src[e] != dst[e]` for every `e` (no pair joins an entry to itself)" in lines
-    assert any("`ptr`/`idx` is symmetric" in line for line in lines)
-    kind = symbolic.DataFactKind
-    assert declared["src"] == [
-        symbolic.DataFact(kind.UNIQUE_PAIRS, segments="dst"),
-        symbolic.DataFact(kind.NO_SELF_LOOPS, segments="dst"),
-    ]
-    assert declared["idx"] == [symbolic.DataFact(kind.SYMMETRIC_PATTERN, segments="ptr")]
+    assert declared["src"] == [symbolic.DataFact(symbolic.DataFactKind.UNIQUE_PAIRS, segments="dst")]
 
 
-def test_the_facts_key_of_a_kernel_without_pairs_or_symmetry_omits_them() -> None:
-    """Old manifests keep their canonical keys: the new keys enter only when stated."""
+def test_the_facts_key_of_a_kernel_without_pairs_omits_them() -> None:
+    """Old manifests keep their canonical keys: the pairs key enters only when stated."""
     spec = BenchSpec.from_dict(manifest(FACTS), SITE, source="<test>")
     with config.overridden("cpf.array_facts", True):
         assert array_facts.key(spec) == [
