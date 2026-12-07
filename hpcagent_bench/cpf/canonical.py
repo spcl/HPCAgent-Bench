@@ -449,11 +449,13 @@ def canonicalize_for(
     nonnegative: frozenset[str] = frozenset(),
     positive: frozenset[str] = frozenset(),
     stats: dict[str, object] | None = None,
+    lift: bool = True,
 ) -> None:
     """Step 3, in place: declare ``small``, ``positive`` and ``nonnegative`` symbols (others have unknown sign), canonicalize,
     offload on GPU, then finalize. Without the finalize tail the unit renders SEQUENTIAL; finalize rejects a GPU
     graph never offloaded. A ``stats`` dict is filled with canonicalize's record: the stage that settled each loop
-    and the seconds spent, in total and inside Z3 and isl."""
+    and the seconds spent, in total and inside Z3 and isl. ``lift`` off skips Stage 2 operator lifting (the E4
+    ablation's no-lift setting)."""
     from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
 
@@ -466,6 +468,8 @@ def canonicalize_for(
         target=target.text,
         nonnegative_symbols=sorted(nonnegative),
         stats=stats,
+        lift=lift,
+        semantic_lifting=lift,
     )
     if target is Target.GPU:
         offload_to_gpu(sdfg)
