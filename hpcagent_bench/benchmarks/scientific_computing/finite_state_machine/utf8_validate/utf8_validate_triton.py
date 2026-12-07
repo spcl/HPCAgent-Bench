@@ -9,7 +9,7 @@ nibbles into one int64, and composing two packed maps is associative. Four launc
 1. ``byte_maps``: the packed map of each of the 256 byte values.
 2. ``span_maps``: every program composes the byte maps of one SPAN of the stream (``tl.associative_scan``, whose
    order is defined, inside tiles of BLOCK bytes, tiles in order).
-3. ``span_starts``: one program scans the span maps from state 0, giving each span's entry state, and zeroes counts.
+3. ``span_starts``: one program scans the span maps from state 0, giving each span's entry state.
 4. ``span_counts``: every program scans its span again from its entry state and counts the bytes after which the
    state is 0 or 1; one atomic add per counter and program.
 
@@ -82,7 +82,7 @@ def span_maps(data, maps, spans, n, SPAN: tl.constexpr, BLOCK: tl.constexpr):
 
 
 @triton.jit(do_not_specialize=["nspans"])
-def span_starts(spans, starts, counts, nspans, BLOCK: tl.constexpr):
+def span_starts(spans, starts, nspans, BLOCK: tl.constexpr):
     state = tl.zeros((), dtype=tl.int64)
     for first in range(0, nspans, BLOCK):
         offs = first + tl.arange(0, BLOCK)
@@ -94,11 +94,9 @@ def span_starts(spans, starts, counts, nspans, BLOCK: tl.constexpr):
         tl.store(starts + offs + 1, ends, mask=live)
         state = last_of(ends, BLOCK)
     tl.store(starts, 0)
-    tl.store(counts, 0)
-    tl.store(counts + 1, 0)
 
 
-# restore_value: counts are atomically added into, so every trial must start from the zeros span_starts stored.
+# restore_value: counts are atomically added into (the kernel adds, as the loop does), so trials must not add.
 @triton.autotune(
     configs=block_configs(((4096, 8), (2048, 4), (2048, 8), (1024, 4))),
     key=["n"],
@@ -162,8 +160,8 @@ def chunk_scan(end, count0, count1, counts, nchunks, ns):
         acc0 += tl.load(count0 + c * ns + state)
         acc1 += tl.load(count1 + c * ns + state)
         state = tl.load(end + c * ns + state)
-    tl.store(counts, acc0)
-    tl.store(counts + 1, acc1)
+    tl.store(counts, tl.load(counts) + acc0)
+    tl.store(counts + 1, tl.load(counts + 1) + acc1)
 
 
 def utf8_validate(
@@ -171,7 +169,6 @@ def utf8_validate(
 ) -> None:
     n = int(N)
     if n <= 0:
-        counts.zero_()
         return
     byte_class = byte_class.contiguous()
     trans = trans.contiguous()
@@ -193,5 +190,5 @@ def utf8_validate(
     starts = torch.empty(nspans + 1, dtype=torch.int64, device=device)
     byte_maps[(1,)](byte_class, trans, maps, ns, width, num_warps=4)
     span_maps[(nspans,)](data, maps, spans, n, SPAN=SPAN)
-    span_starts[(1,)](spans, starts, counts, nspans, BLOCK=STARTS_BLOCK, num_warps=8)
+    span_starts[(1,)](spans, starts, nspans, BLOCK=STARTS_BLOCK, num_warps=8)
     span_counts[(nspans,)](data, maps, starts, counts, n, SPAN=SPAN)
