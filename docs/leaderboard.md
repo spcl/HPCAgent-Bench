@@ -26,10 +26,13 @@ mean, interval, median and per-kernel speedups. `schema_version` changes when th
 
 ## The site
 
-`web/` is a Vite + React page. Its fixed content (the paper, the tracks and the ablation findings) is
-`web/src/content.ts`; everything per model comes from `web/public/data/leaderboard.json`. Three panels, one per track (ML, LLR, SC), rank the
-control setups (no condition) by geometric mean and print the interval, the solved count and the tokens per task
-beside it, weighted by the export's own cost card. Without an exported file each panel says so and shows no model.
+`web/` is a Vite + React page. Its fixed metadata (paper details, tracks, cost cards matching
+`hpcagent_bench/envs/cost_models.yaml`, pooled intervention ablations, and reconstructed A/A study distributions) lives
+in `web/src/content.ts`; every per-model score and per-kernel result loads from `web/public/data/leaderboard.json`.
+The leaderboard groups control setups per model across all three tracks (LLR, SC, ML) with `TABLE`, `PARETO`, and
+`WAFFLE` views, live token-cost weighting (`billed`, `api-priced`, `effective`, `total`, or custom weights), and a
+cost-vs-score winner table. Below the scores, the page walks through the intervention efficacy protocol, pooled
+ablation verdicts, reporting templates, and run-to-run A/A variance.
 
 ```sh
 cd web && npm ci && npm run dev        # preview at http://localhost:5173

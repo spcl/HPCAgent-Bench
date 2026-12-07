@@ -233,13 +233,13 @@ def test_each_slot_worker_builds_dace_in_its_own_rank_folder(
     assert os.environ["PMI_RANK"] == "0"  # the parent task keeps its own launcher rank
 
 
-@pytest.mark.parametrize(("failing", "status"), [({4}, 0), ({3, 4, 5}, 7)])
-def test_a_partial_ok_task_fails_only_when_every_worker_did(
+@pytest.mark.parametrize(("failing", "status"), [({4}, 7), ({3, 4, 5}, 7)])
+def test_a_task_fails_when_any_of_its_workers_did(
     monkeypatch: pytest.MonkeyPatch, failing: set[int], status: int
 ) -> None:
     for name in ("HPCAGENT_BENCH_JUDGE_GPUS_PER_NODE", "HPCAGENT_BENCH_JUDGE_CPU_SLOTS_PER_NODE"):
         monkeypatch.setenv(name, "")  # run_slots exports the slot shape; restored after the test
-    action = jobs.Action("x", "", lambda parser: None, lambda args, rank: 7 * (rank.index in failing), partial_ok=True)
+    action = jobs.Action("x", "", lambda parser: None, lambda args, rank: 7 * (rank.index in failing))
     assert jobs.run_slots(action, object(), jobs.Rank(1, 2), 3) == status  # type: ignore[arg-type]
 
 

@@ -23,10 +23,11 @@ import pathlib
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
 import numpy as np
+import sympy
 
 from hpcagent_bench import modules, paths
 from hpcagent_bench.cpf.bridge import generated_renames
@@ -162,13 +163,48 @@ def entry_parameters(spec: BenchSpec) -> list[str]:
     raise ValueError(f"{source} defines no {spec.func_name}")
 
 
-def adapter(entry: str, params: Sequence[str], host: str, host_params: Sequence[str], renames: dict[str, str]) -> str:
-    """The baseline entry: torch in, the generated host function over CuPy views, torch out."""
+def shape_bindings(params: Sequence[str], shapes: Mapping[str, str]) -> dict[str, str]:
+    """``{size: expression}`` for each size an argument's declared extent ``size + c`` pins (``rowptr: (NV + 1,)``
+    binds ``NV`` to ``rowptr.shape[0] - 1``); the first argument that pins a size wins."""
+    bound: dict[str, str] = {}
+    for array, shape in shapes.items():
+        if array not in params:
+            continue
+        node = ast.parse(shape.strip(), mode="eval").body
+        for axis, extent in enumerate(node.elts if isinstance(node, ast.Tuple) else [node]):
+            names = {name.id for name in ast.walk(extent) if isinstance(name, ast.Name)}
+            if len(names) != 1:
+                continue
+            size = names.pop()
+            symbol = sympy.Symbol(size)
+            offset = sympy.sympify(ast.unparse(extent), locals={size: symbol}) - symbol
+            if not offset.is_Integer:
+                continue
+            value = int(offset)
+            sign = "-" if value > 0 else "+"
+            bound.setdefault(size, f"{array}.shape[{axis}]" + (f" {sign} {abs(value)}" if value else ""))
+    return bound
+
+
+def adapter(
+    entry: str,
+    params: Sequence[str],
+    host: str,
+    host_params: Sequence[str],
+    renames: dict[str, str],
+    shapes: Mapping[str, str],
+) -> str:
+    """The baseline entry: torch in, the generated host function over CuPy views, torch out. A size the NumPy
+    reference does not take is read from the extent of an argument it sizes."""
     emitted = {renames.get(name, name): name for name in params}
-    unbound = [name for name in host_params if name not in emitted]
+    for size, value in shape_bindings(params, shapes).items():
+        emitted.setdefault(renames.get(size, size), value)
+    # The host function allocates and returns its ``__return`` arrays
+    passed = [name for name in host_params if not name.startswith("__return")]
+    unbound = [name for name in passed if name not in emitted]
     if unbound:
         raise ValueError(f"host parameters {unbound} have no NumPy reference counterpart")
-    args = ", ".join(f"{name}=as_cupy({emitted[name]})" for name in host_params)
+    args = ", ".join(f"{name}=as_cupy({emitted[name]})" for name in passed)
     return ADAPTER.format(entry=entry, params=", ".join(params), host=host, args=args)
 
 
@@ -186,13 +222,21 @@ def ruff_format(text: str) -> str:
     return subprocess.run(command, input=text, capture_output=True, text=True, check=True).stdout
 
 
-def normalize(sources: Sources, entry: str, params: Sequence[str], renames: dict[str, str], origin: str) -> str:
+def normalize(
+    sources: Sources,
+    entry: str,
+    params: Sequence[str],
+    renames: dict[str, str],
+    origin: str,
+    shapes: Mapping[str, str] | None = None,
+) -> str:
     """One self-contained module in the baseline contract: prelude, kernels, host, and the ``entry`` adapter."""
     host_def = next(
         node for node in ast.parse(sources.body).body if isinstance(node, ast.FunctionDef) and node.name == sources.host
     )
     host_params = [arg.arg for arg in host_def.args.args]
-    text = sources.prelude + "\n\n" + sources.body + adapter(entry, params, sources.host, host_params, renames)
+    host = adapter(entry, params, sources.host, host_params, renames, shapes or {})
+    text = sources.prelude + "\n\n" + sources.body + host
     tree = ast.parse(text)
     tree.body.insert(0, ast.Import(names=[ast.alias(name="torch")]))
     tree = prune_unused(tree, entry)
@@ -273,7 +317,9 @@ def record(kernel: str, work: pathlib.Path, dest: pathlib.Path, check: bool) -> 
     origin = (folder / f"{spec.module_name}_numpy.py").relative_to(paths.ROOT)
     renames = generated_renames(folder / f"{spec.module_name}_dace.py")
     try:
-        text = normalize(read_sources(work, kernel), spec.func_name, entry_parameters(spec), renames, str(origin))
+        shapes = spec.init.shapes if spec.init else {}
+        sources = read_sources(work, kernel)
+        text = normalize(sources, spec.func_name, entry_parameters(spec), renames, str(origin), shapes)
     except (OSError, ValueError, SyntaxError, subprocess.CalledProcessError) as exc:
         row["error"] = f"{type(exc).__name__}: {exc}"[:400]
         return row

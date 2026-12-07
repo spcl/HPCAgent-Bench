@@ -1,22 +1,71 @@
 @import "tailwindcss";
 
 @theme {
-  --color-paper: #faf9f6;
+  --color-ink: #0a0e17;
+  --color-surface: #f5f7fa;
+  --color-cobalt: #0f4c81;
+  --color-rule: #dfe4ec;
 }
 
 @layer base {
   html {
-    /* 17px: every rem-based size on the page scales with it. */
-    font-size: 106.25%;
+    font-size: 100%;
   }
   body {
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    line-height: 1.6;
-    background-color: #faf9f6;
-    color: #18181b;
+    line-height: 1.58;
+    background-color: #ffffff;
+    color: var(--color-ink);
   }
   .font-mono-num {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
     font-variant-numeric: tabular-nums;
   }
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible {
+    outline: 2px solid var(--color-cobalt);
+    outline-offset: 2px;
+  }
+}
+
+/* Hairline coordinate grid behind the compact header */
+.bg-tech-grid {
+  background-image:
+    linear-gradient(to right, rgba(15, 23, 42, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.04) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+/* Blend-in scroll reveal for protocol steps */
+.reveal-step {
+  opacity: 0;
+  transform: translateY(18px);
+  transition:
+    opacity 560ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 560ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+.reveal-step.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal-step {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}
+
+.data-scroll::-webkit-scrollbar {
+  height: 6px;
+}
+.data-scroll::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+.data-scroll::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
 }

@@ -19,11 +19,12 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import pydantic
 
 from hpcagent_bench import array_facts, config, framework_cache, modules, paths, phase_clock
-from hpcagent_bench.cache_files import file_sha256
+from hpcagent_bench.cache_files import file_sha256, sha256_hex
 from hpcagent_bench.cpf import cache as cpf_cache
 from hpcagent_bench.cpf.cache import RenderVerdict, Role, Target
 from hpcagent_bench.spec import BenchSpec
 from hpcagent_bench.support.bindings.contract import binding_from_spec
+from hpcagent_bench.translators.numpyto_common.emit_io import generated_text, is_override
 from hpcagent_bench.translators.numpyto_common.naming import fptype_tag
 
 __all__ = [
@@ -50,6 +51,7 @@ __all__ = [
     "parse_program",
     "produce",
     "program_name",
+    "program_sha256",
     "resolve_program",
 ]
 
@@ -299,7 +301,7 @@ def positive_symbols(spec: BenchSpec) -> frozenset[str]:
 
 
 def canonical_key(
-    program: pathlib.Path,
+    program_digest: str,
     commit: str,
     precision: str,
     target: Target,
@@ -308,9 +310,9 @@ def canonical_key(
     positive: frozenset[str] = frozenset(),
     array_facts: list[object] | None = None,
 ) -> str:
-    """The canonical entry of ``program`` at dace ``commit`` for ``target``, keyed on ``small``, ``nonnegative``,
-    ``positive`` and ``array_facts`` (:func:`hpcagent_bench.array_facts.key`) only when set (so other entries keep
-    their key)."""
+    """The canonical entry of the program whose bytes hash to ``program_digest`` (:func:`program_sha256`) at dace
+    ``commit`` for ``target``, keyed on ``small``, ``nonnegative``, ``positive`` and ``array_facts``
+    (:func:`hpcagent_bench.array_facts.key`) only when set (so other entries keep their key)."""
     options: dict[str, object] = {
         "precision": fptype_tag(precision),
         "target": target.text,
@@ -325,7 +327,7 @@ def canonical_key(
         options["positive"] = sorted(positive)
     if array_facts is not None:
         options["array_facts"] = array_facts
-    return cpf_cache.cache_key("canonical", file_sha256(program), commit, options)
+    return cpf_cache.cache_key("canonical", program_digest, commit, options)
 
 
 def emit_program(spec: BenchSpec) -> pathlib.Path | RenderFailure:
@@ -336,6 +338,26 @@ def emit_program(spec: BenchSpec) -> pathlib.Path | RenderFailure:
     if status.startswith("fail"):
         return RenderFailure(RenderVerdict.NOEMIT, status)
     return spec.sibling("_dace.py")
+
+
+def program_sha256(spec: BenchSpec) -> str | RenderFailure:
+    """The sha256 of the program :func:`emit_program` writes (a hand-written sibling's own bytes), rendered in
+    memory, or the ``noemit`` verdict. A cache lookup keys on it, so it neither writes the checkout nor reads a file
+    every other process of the checkout rewrites: keyed on the written file, ``stage`` missed when that file was
+    rewritten or could not be written between ``check`` and it (#263)."""
+    from hpcagent_bench import autogen
+    from hpcagent_bench.emit_bridge import bench_info_tempfile
+
+    sibling = spec.sibling("_dace.py")
+    if is_override(sibling):
+        return file_sha256(sibling)
+    numpy_py = spec.sibling("_numpy.py")
+    try:
+        with bench_info_tempfile(spec) as bench_info:
+            text = generated_text(autogen.dace_program_text(numpy_py, bench_info), source=numpy_py.name)
+    except Exception as exc:  # noqa: BLE001 -- the refusal is the verdict, as autogen.emit_targets reports it
+        return RenderFailure(RenderVerdict.NOEMIT, f"fail: {type(exc).__name__}: {exc}")
+    return sha256_hex(text.encode())
 
 
 def bind_precision(precision: str | None) -> None:
@@ -505,9 +527,10 @@ def column_key(spec: BenchSpec, impl: pathlib.Path, precision: str, target: Targ
     """The canonical entry a dace canon column of ``target`` times ``spec`` from (``DaceFramework.cached_canonical``)
     and the baseline render phase fills ahead of it (:mod:`hpcagent_bench.cluster.render_pool`): the served dace
     commit's entry when ``cache_root`` holds it, else the installed dace's, the only one a render may publish under."""
+    program = file_sha256(impl)
     keys = [
         canonical_key(
-            impl,
+            program,
             commit,
             precision,
             target,

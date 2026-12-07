@@ -82,6 +82,8 @@ word_value() {
     for word in "${words[@]}"; do [[ "${word}" != "$1="* ]] || { echo "${word#*=}"; return; }; done
 }
 
+# A line that can never start, or is dropped unstarted, fails the job: its experiment did not run.
+dropped=0
 mapfile -t queue < <(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "${INSTANCES}")
 REASSIGN="${FUSED_REASSIGN:-0}"
 # The @serve lines are the pools' server templates (pool -> line), started by fill and reassign, never queued.
@@ -92,7 +94,7 @@ for line in "${queue[@]}"; do
     [[ "${line}" == "@serve "* ]] || { lines+=("${line}"); continue; }
     line="${line#@serve }"
     pool="$(word_value SERVE_POOL "${line}")"
-    [[ -n "${pool}" ]] || { echo "$(date -Is) never started (an @serve line names no SERVE_POOL): ${line}"; continue; }
+    [[ -n "${pool}" ]] || { echo "$(date -Is) never started (an @serve line names no SERVE_POOL): ${line}"; dropped=$((dropped + 1)); continue; }
     template_of[${pool}]="${line}"
     serve_count[${pool}]=0
     pools+=("${pool}")
@@ -108,8 +110,11 @@ queue=("${lines[@]}")
 # that starts no line died on `${#name_of[@]}` (job 762148).
 declare -A name_of=() nodes_of=() run_of=() server_pool=() user_pool=() retired=()
 # FUSED_FIRST_INDEX: a second launcher inside the same job (on the nodes the first one's ended runs freed) numbers
-# its runs on from there, so no run id repeats.
+# its runs on from there. With $SCRATCH set, every launcher of the job also claims each id in one shared directory
+# (mkdir is atomic) and skips an id another launcher took: launchers whose ranges meet never share a run id (774025).
 k=$((${FUSED_FIRST_INDEX:-1} - 1))
+RUN_ID_CLAIMS="${SCRATCH:+${SCRATCH}/.hpcagent-bench-run-ids/${SLURM_JOB_ID}}"
+[[ -z "${RUN_ID_CLAIMS}" ]] || mkdir -p -- "${RUN_ID_CLAIMS}"
 failed=0
 
 # line_pool <line> -> the pool a setup line's env serves from (INFERENCE_SOURCE=pool), empty for any other line.
@@ -196,6 +201,10 @@ start() {
     fi
     k=$((k + 1))
     run_id="${SLURM_JOB_ID}$(printf '%02d' "${k}")"
+    until [[ -z "${RUN_ID_CLAIMS}" ]] || mkdir -- "${RUN_ID_CLAIMS}/${run_id}" 2>/dev/null; do
+        k=$((k + 1))
+        run_id="${SLURM_JOB_ID}$(printf '%02d' "${k}")"
+    done
     slice="$(IFS=,; echo "${free_nodes[*]:0:n}")"
     free_nodes=("${free_nodes[@]:n}")
     echo "$(date -Is) start ${name} run_id=${run_id} nodes=${slice}"
@@ -279,6 +288,7 @@ fill() {
     local -a waiting=()
     if (( $(seconds_left) < MIN_LEFT_S )); then
         ((${#queue[@]} == 0)) || echo "$(date -Is) not starting ${#queue[@]} run(s): under ${MIN_LEFT_S}s left"
+        dropped=$((dropped + ${#queue[@]}))
         queue=()
         return
     fi
@@ -286,6 +296,7 @@ fill() {
         floor="$(word_value FUSED_LINE_MIN_LEFT "${queue[i]}")"
         if [[ "${floor}" =~ ^[0-9]+$ ]] && left="$(seconds_left_known)" && ((left < floor)); then
             echo "$(date -Is) not starting ${queue[i]%% *}: ${left}s left, under its FUSED_LINE_MIN_LEFT=${floor}"
+            dropped=$((dropped + 1))
             continue
         fi
         n="$(need "${queue[i]}")"
@@ -333,6 +344,7 @@ for line in "${queue[@]}"; do
         fitting+=("${line}")
     else
         echo "$(date -Is) never started (${n} nodes, the launcher has ${total_nodes}): ${line}"
+        dropped=$((dropped + 1))
     fi
 done
 queue=("${fitting[@]}")
@@ -360,4 +372,5 @@ while ((${#name_of[@]})); do
     reassign
     release_free
 done
+((dropped == 0)) || { echo "$(date -Is) ${dropped} line(s) never started" >&2; failed=1; }
 exit "${failed}"

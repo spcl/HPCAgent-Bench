@@ -264,20 +264,33 @@ class ThrottledService(MockService):
         self.wfile.write(body)
 
 
+def rate_limit_retries() -> int:
+    """The 429 retries the launcher's slot config grants (``RateLimitErrorRetries``)."""
+    retries = re.search(r"RateLimitErrorRetries: (\d+)", launcher_config("mock-model", "http://unused/v1", 0))
+    assert retries is not None, "the slot config no longer bounds the rate-limit retries"
+    return int(retries.group(1))
+
+
 @pytest.mark.integration
-def test_the_launcher_proxy_waits_out_throttling_until_the_call_is_served(tmp_path: pathlib.Path) -> None:
-    """Five 429s in a row, more than LiteLLM retries by default (two): the proxy keeps waiting Retry-After and
-    returns the served reply, so throttling never reaches the agent."""
+@pytest.mark.parametrize("beyond", [0, 1], ids=["within-retries", "beyond-retries"])
+def test_the_launcher_proxy_waits_out_throttling_only_up_to_its_retries(tmp_path: pathlib.Path, beyond: int) -> None:
+    """The proxy waits Retry-After and retries a 429 as often as the config grants, so that much throttling never
+    reaches the agent; one 429 more reaches the client, so no throttled request outlives its caller."""
+    retries = rate_limit_retries()
     MockService.seen = []
-    ThrottledService.throttled = 5
+    ThrottledService.throttled = retries + beyond
     with (
         serving(ThrottledService) as base_url,
         slot_proxy(tmp_path, "mock-model", base_url, "sk-slot0") as (url, master_key),
     ):
         status, reply = messages(url, "mock-model", master_key)
+    if beyond:
+        assert status == 429, reply
+        assert [auth for _, auth in MockService.seen] == ["429"] * (retries + 1)
+        return
     assert status == 200, reply
     assert tool_inputs(reply) == [{"a": 17, "b": 25}]
-    assert [auth for _, auth in MockService.seen] == ["429"] * 5 + ["Bearer sk-slot0"]
+    assert [auth for _, auth in MockService.seen] == ["429"] * retries + ["Bearer sk-slot0"]
 
 
 @pytest.mark.integration

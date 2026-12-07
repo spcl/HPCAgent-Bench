@@ -3,6 +3,7 @@
 """A job waits for its judges' in-flight /submit grades before it folds its results DB and stops them."""
 
 import json
+import pathlib
 import threading
 import time
 from collections.abc import Iterator
@@ -68,6 +69,15 @@ def test_the_drain_waits_for_the_last_grade_to_finish(rank: Rank) -> None:
 def test_a_grade_still_running_at_the_deadline_is_reported_lost(rank: Rank) -> None:
     rank.running = 2
     assert not merge_results.drain([rank.url], time.time(), poll=0.1)
+
+
+def test_a_merge_that_lost_grades_at_the_drain_exits_nonzero(rank: Rank, tmp_path: pathlib.Path) -> None:
+    """The DB is still written, but a run whose /submit grades were lost must not read as complete in sacct."""
+    rank.running = 1
+    run = tmp_path / "123"
+    (run / "judge" / "rank-0").mkdir(parents=True)
+    argv = [str(run), "--out", str(tmp_path / "out.db"), "--drain-url", rank.url, "--drain-deadline", str(time.time())]
+    assert merge_results.main(argv) == merge_results.GRADES_LOST_EXIT
 
 
 def test_a_router_error_is_not_drained(rank: Rank) -> None:

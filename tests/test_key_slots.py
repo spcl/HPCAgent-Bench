@@ -71,3 +71,19 @@ def test_a_service_cap_without_a_lease_dir_stops_the_driver() -> None:
     environ = {"INFERENCE_SERVICE_PROXIES": "1", "INFERENCE_KEY_ENV": "K0", "INFERENCE_SERVICE_KEY_PARALLEL": "10"}
     with pytest.raises(SystemExit, match="needs INFERENCE_SERVICE_LEASE_DIR"):
         key_slots.from_environ(environ)
+
+
+def test_a_fused_wave_holds_the_node_cap_in_files_shared_by_its_processes(tmp_path: pathlib.Path) -> None:
+    """A fused wave runs each episode in a process of its own (two KeySlots here), so the node's share of the setup cap
+    (1 a key) is held in lease files under the setup's node-local directory: a third episode waits for one to end, and
+    each process starts on the key its problem index names, so the episodes stripe over the keys."""
+    environ = {"INFERENCE_SERVICE_PROXIES": "2", "INFERENCE_KEY_ENV": "K0,K1", "INFERENCE_SERVICE_KEY_AGENTS": "1"}
+    first, second, third = (
+        key_slots.from_environ(environ, local_root=tmp_path / "setup", first=index) for index in (1, 2, 3)
+    )
+    assert first is not None and second is not None and third is not None
+    with first.lease() as slot, second.lease() as other:
+        assert (slot, other) == (1, 0)
+        assert third.claim() is None
+    claimed = third.claim()
+    assert claimed is not None and claimed[0] == 1

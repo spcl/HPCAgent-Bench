@@ -1,0 +1,237 @@
+/* Copyright 2026 ETH Zurich and the HPCAgent-Bench authors. */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Full dynamic-width layout over sphinx_rtd_theme. */
+
+:root {
+  --hpc-ink: #0a0e17;
+  --hpc-body: #1e293b;
+  --hpc-muted: #475569;
+  --hpc-border: #dfe4ec;
+  --hpc-surface: #f5f7fa;
+  --hpc-accent: #0f4c81;
+  --hpc-accent-hover: #0a355c;
+  --hpc-sidebar-bg: #0b1120;
+  --hpc-sidebar-w: 296px;
+}
+
+/* Remove sphinx_rtd_theme's hardcoded 800px left-pinned cap */
+.wy-grid-for-nav {
+  display: flex;
+  min-height: 100vh;
+  width: 100%;
+  background: #ffffff;
+}
+
+.wy-nav-side {
+  width: var(--hpc-sidebar-w);
+  background: var(--hpc-sidebar-bg);
+  border-right: 1px solid #1e293b;
+  padding-bottom: 2.5rem;
+}
+
+.wy-side-scroll {
+  width: calc(var(--hpc-sidebar-w) + 20px);
+}
+
+.wy-menu-vertical {
+  width: var(--hpc-sidebar-w);
+}
+
+.wy-side-nav-search {
+  background-color: #060a14;
+  border-bottom: 1px solid #1e293b;
+  padding: 1.15rem 1rem;
+}
+
+.wy-side-nav-search > a {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-size: 1.05rem;
+  color: #ffffff;
+}
+
+.wy-side-nav-search input[type="text"] {
+  border-radius: 2px;
+  border: 1px solid #334155;
+  background: #111a2e;
+  color: #f8fafc;
+  box-shadow: none;
+  padding: 0.45rem 0.75rem;
+}
+
+.wy-side-nav-search input[type="text"]::placeholder {
+  color: #94a3b8;
+}
+
+.wy-nav-content-wrap {
+  flex: 1 1 auto;
+  margin-left: var(--hpc-sidebar-w);
+  background: #ffffff;
+  min-width: 0;
+}
+
+.wy-nav-content {
+  max-width: min(1480px, 100%) !important;
+  width: 100% !important;
+  margin: 0 auto !important;
+  padding: 2rem clamp(1.5rem, 3.5vw, 3.75rem) 4rem !important;
+  background: #ffffff;
+  color: var(--hpc-ink);
+}
+
+/* Keep prose at a comfortable measure while tables, code blocks, and diagrams expand dynamically */
+.rst-content p,
+.rst-content ul,
+.rst-content ol {
+  max-width: 90ch;
+  line-height: 1.66;
+  color: var(--hpc-body);
+}
+
+.rst-content td p,
+.rst-content th p,
+.rst-content .admonition p {
+  max-width: none;
+}
+
+.rst-content h1,
+.rst-content h2,
+.rst-content h3,
+.rst-content h4 {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color: var(--hpc-ink);
+  letter-spacing: -0.02em;
+}
+
+.rst-content h1 {
+  border-bottom: 1px solid var(--hpc-border);
+  padding-bottom: 0.65rem;
+  margin-bottom: 1.25rem;
+}
+
+.rst-content h2 {
+  margin-top: 2.25rem;
+  border-bottom: 1px solid #eef2f6;
+  padding-bottom: 0.35rem;
+}
+
+.rst-content a {
+  color: var(--hpc-accent);
+}
+
+.rst-content a:hover {
+  color: var(--hpc-accent-hover);
+}
+
+/* Full-width responsive tables for dense reference docs (scoring, mpi_patterns, matched_limits) */
+.wy-table-responsive {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 1.25rem 0 1.75rem;
+  border: 1px solid var(--hpc-border);
+  border-radius: 2px;
+}
+
+.wy-table-responsive table {
+  width: 100%;
+  margin-bottom: 0 !important;
+  border: 0 !important;
+}
+
+.wy-table-responsive table td,
+.wy-table-responsive table th {
+  white-space: normal !important;
+  padding: 0.58rem 0.85rem !important;
+  vertical-align: top;
+  font-size: 0.89rem;
+}
+
+.rst-content table.docutils thead th {
+  background: var(--hpc-surface);
+  color: var(--hpc-ink);
+  border-bottom: 1px solid var(--hpc-border);
+  font-weight: 600;
+}
+
+.rst-content div[class^="highlight"],
+.rst-content pre.literal-block {
+  border: 1px solid var(--hpc-border);
+  border-radius: 2px;
+  background: var(--hpc-surface);
+  max-width: 100%;
+}
+
+.rst-content div[class^="highlight"] pre,
+.rst-content pre.literal-block {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 0.84rem;
+  line-height: 1.55;
+  padding: 0.95rem 1.15rem;
+}
+
+.rst-content code.literal,
+.rst-content tt.literal {
+  color: #0f4c81;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-radius: 2px;
+  padding: 0.08rem 0.35rem;
+  font-size: 0.85em;
+}
+
+/* API autodoc headers */
+.rst-content dl.py > dt {
+  background: var(--hpc-surface) !important;
+  border-top: 2px solid var(--hpc-accent) !important;
+  color: var(--hpc-ink) !important;
+  padding: 0.5rem 0.75rem !important;
+  display: block !important;
+}
+
+.wy-menu-vertical p.caption {
+  color: #94a3b8;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-top: 0.75rem;
+}
+
+.wy-menu-vertical a {
+  color: #cbd5e1;
+  font-size: 0.87rem;
+}
+
+.wy-menu-vertical a:hover {
+  background-color: #162136;
+  color: #ffffff;
+}
+
+.wy-menu-vertical li.current > a {
+  background: #162136;
+  color: #ffffff;
+  border-left: 3px solid #38bdf8;
+  border-top: 0;
+  border-bottom: 0;
+}
+
+.wy-breadcrumbs {
+  border-bottom: 1px solid var(--hpc-border);
+  padding-bottom: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+
+.wy-breadcrumbs li {
+  font-size: 0.85rem;
+}
+
+@media screen and (max-width: 768px) {
+  .wy-grid-for-nav {
+    display: block;
+  }
+  .wy-nav-content-wrap {
+    margin-left: 0;
+  }
+  .wy-nav-top {
+    background: var(--hpc-sidebar-bg);
+  }
+}

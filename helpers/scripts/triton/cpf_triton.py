@@ -22,7 +22,7 @@ import sys
 import traceback
 from collections.abc import Iterator, Sequence
 
-from hpcagent_bench import array_facts, modules, paths
+from hpcagent_bench import modules, paths
 from hpcagent_bench.cpf import canonical as cpf_canonical
 from hpcagent_bench.cpf.bridge import generated_renames
 from hpcagent_bench.cpf.cache import Target
@@ -32,31 +32,9 @@ PRECISION = "float64"
 EXTENSIONS = {"cuda": "cu", "hip": "hip"}
 
 
-def canonical_of(spec: BenchSpec, cache_root: pathlib.Path) -> object:
-    """The GPU canonical SDFG exactly as ``DaceFramework.cached_canonical`` builds it, or the failure's text."""
-    impl = cpf_canonical.emit_program(spec)
-    if isinstance(impl, cpf_canonical.RenderFailure):
-        return f"emit: {impl.verdict.text}: {impl.error}"
-    key = cpf_canonical.canonical_key(
-        impl,
-        cpf_canonical.dace_commit(),
-        PRECISION,
-        Target.GPU,
-        cpf_canonical.small_symbols(spec),
-        cpf_canonical.nonnegative_symbols(spec),
-        cpf_canonical.positive_symbols(spec),
-        array_facts.key(spec),
-    )
-    sdfg = cpf_canonical.canonical_sdfg(spec, impl, key, cache_root, PRECISION, Target.GPU)[0]
-    if isinstance(sdfg, cpf_canonical.RenderFailure):
-        return f"canonicalize: {sdfg.verdict.text}: {sdfg.error}"
-    return sdfg
-
-
-def tile_input(spec: BenchSpec) -> object:
-    """The SDFG a tile backend vectorizes: canonicalized and offloaded, without ``finalize_for_target``, whose GPU
-    stage specializes the kernels for CUDA threads (thread-block tiles, warp partials, ``__syncthreads``)."""
-    from dace.transformation.passes.canonicalize.finalize import offload_to_gpu
+def canonicalized(spec: BenchSpec) -> object:
+    """The kernel parsed and canonicalized for the GPU once, as ``canonicalize_for`` does, before any offload; or the
+    failing step's text. The canonical render and the tile input are both offloaded from it."""
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
 
     impl = cpf_canonical.emit_program(spec)
@@ -68,9 +46,34 @@ def tile_input(spec: BenchSpec) -> object:
     cpf_canonical.declare_small(sdfg, cpf_canonical.small_symbols(spec))
     cpf_canonical.declare_positive(sdfg, cpf_canonical.positive_symbols(spec))
     nonnegative = sorted(cpf_canonical.nonnegative_symbols(spec))
-    canonicalize(sdfg, target=Target.GPU.text, nonnegative_symbols=nonnegative)  # pyright: ignore[reportArgumentType]
-    offload_to_gpu(sdfg, tile_programs=True)  # pyright: ignore[reportArgumentType]
+    try:
+        canonicalize(sdfg, validate=True, validate_all=False, target=Target.GPU.text, nonnegative_symbols=nonnegative)  # pyright: ignore[reportArgumentType]
+    except Exception as exc:  # noqa: BLE001 -- a raised error is a verdict, never fixed here
+        return f"canonicalize: {type(exc).__name__}: {exc}"[:400]
     return sdfg
+
+
+def canonical_of(canonical: object) -> object:
+    """The GPU canonical SDFG: a copy of ``canonical`` offloaded and finalized as ``canonicalize_for`` does; or the
+    failure's text."""
+    from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
+
+    sdfg = copy.deepcopy(canonical)
+    try:
+        offload_to_gpu(sdfg)  # pyright: ignore[reportArgumentType]
+        finalize_for_target(sdfg, Target.GPU.text, validate=True)  # pyright: ignore[reportArgumentType]
+    except Exception as exc:  # noqa: BLE001 -- a raised error is a verdict, never fixed here
+        return f"canonicalize: {type(exc).__name__}: {exc}"[:400]
+    return sdfg
+
+
+def tile_input(canonical: object) -> object:
+    """The SDFG a tile backend vectorizes: ``canonical`` offloaded in place, without ``finalize_for_target``, whose GPU
+    stage specializes the kernels for CUDA threads (thread-block tiles, warp partials, ``__syncthreads``)."""
+    from dace.transformation.passes.canonicalize.finalize import offload_to_gpu
+
+    offload_to_gpu(canonical, tile_programs=True)  # pyright: ignore[reportArgumentType]
+    return canonical
 
 
 def parallel_form(sdfg: object, hints: str) -> dict[str, object]:
@@ -192,7 +195,9 @@ def dump_kernel(name: str, out: pathlib.Path, width: int) -> dict[str, object]:
     folder = out / name
     folder.mkdir(parents=True, exist_ok=True)
     summary: dict[str, object] = {"kernel": name}
-    sdfg = canonical_of(spec, out / "cpf-cache")
+    # One canonicalize, offloaded twice: lulesh's alone takes over 20 minutes
+    base = canonicalized(spec)
+    sdfg = base if isinstance(base, str) else canonical_of(base)
     if isinstance(sdfg, str):
         summary["canonical"] = sdfg
         return summary
@@ -209,10 +214,7 @@ def dump_kernel(name: str, out: pathlib.Path, width: int) -> dict[str, object]:
         summary["canonical"] = f"render: {type(exc).__name__}: {exc}"[:400]
         summary["form"] = parallel_form(sdfg, "")
     try:
-        tiled = tile_input(spec)
-        if isinstance(tiled, str):
-            summary["triton"] = tiled
-            return summary
+        tiled = tile_input(base)
         widths = (width,) * map_rank(tiled)
         try:
             candidate = copy.deepcopy(tiled)

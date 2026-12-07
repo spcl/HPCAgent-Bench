@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """MAX_NODES in hpcagent_bench/cluster/submit_common.sh: plan_waves splits the setups of one submit call into waves
 whose summed node count is at most MAX_NODES, and submit_waves chains every wave afterany on all jobs of the previous
-one and afterok on the prepare and golden jobs. A stub ``sbatch`` numbers its jobs and records each agent job's name
+one and afterany on the prepare and golden jobs. A stub ``sbatch`` numbers its jobs and records each agent job's name
 and dependency; nothing reaches Slurm."""
 
 import pathlib
@@ -152,7 +152,7 @@ def test_a_dry_run_prints_the_waves_and_submits_nothing(tmp_path: pathlib.Path) 
 def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_path: pathlib.Path) -> None:
     """One prepare job renders numba and each setup's reference language (C for hip, which has no CPU reference of
     its own) in the judge image the setups name; one golden job per language grades the references after it; the
-    wave waits on all of them beside DEPEND_ON, and a job a failure cancels says so."""
+    wave waits on all of them beside DEPEND_ON, each to end however it ends: no prep job's failure cancels a job."""
     root = tree(tmp_path)
     bash_stub(root / "bin", "sbatch", CHAIN_SBATCH)
     edf = root / "edf"
@@ -177,9 +177,9 @@ def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_pa
     goldens = [line for line in done.stdout.splitlines() if line.startswith("submitted goldens-")]
     assert goldens == ["submitted goldens-wave-c -> 102;cluster", "submitted goldens-wave-hip -> 103;cluster"]
     chain = [line.split() for line in (root / "sbatch.chain").read_text().splitlines()]
-    assert [dependency for _, _, dependency in chain] == ["afterany:77,afterok:101:102:103"] * 2
-    assert all("--kill-on-invalid-dep=yes" in line for line in calls if "--dependency=afterok:" in line), calls
-    assert "--dependency=afterok:101" in calls[1], calls
+    assert [dependency for _, _, dependency in chain] == ["afterany:77:101:102:103"] * 2
+    assert not [line for line in calls if "--kill-on-invalid-dep" in line or "afterok" in line], calls
+    assert "--dependency=afterany:101" in calls[1], calls
     # the prep jobs' values ride sbatch's environment, never --export (Slurm cancels such a job at its start)
     prep = [line for line in calls if "prepare.sbatch" in line]
     assert len(prep) == 3, calls
@@ -217,7 +217,7 @@ def test_a_second_submit_waits_on_the_prep_jobs_the_first_queued(tmp_path: pathl
         "submitted goldens-wave-hip -> 101;cluster"
     ]
     chain = [line.split() for line in (root / "sbatch.chain").read_text().splitlines()]
-    assert {dependency for _, _, dependency in chain} == {"afterany:77,afterok:55:56:101"}
+    assert {dependency for _, _, dependency in chain} == {"afterany:77:55:56:101"}
 
 
 def slurm_outcome(dependency: str, states: dict[str, str]) -> str:
@@ -256,16 +256,15 @@ def two_wave_dry_run(tmp_path_factory: pytest.TempPathFactory) -> str:
 # One worker takes all four replays, so the module fixture's dry run happens once under --dist loadgroup.
 @pytest.mark.xdist_group(name="two_wave_dry_run")
 @pytest.mark.parametrize(
-    ("failed", "survivors"),
-    [("prepare-wave", 0), ("goldens-wave-c", 0), ("goldens-wave-hip", 0), ("wave-qwen38-c", 2)],
+    "failed",
+    ["prepare-wave", "goldens-wave-c", "goldens-wave-hip", "wave-qwen38-c"],
     ids=["prepare", "first-golden", "last-golden", "wave-job"],
 )
-def test_the_dependencies_a_dry_run_prints_stop_every_wave_on_a_failed_prep_job(
-    two_wave_dry_run: str, failed: str, survivors: int
+def test_the_dependencies_a_dry_run_prints_run_every_wave_after_a_failed_prep_job(
+    two_wave_dry_run: str, failed: str
 ) -> None:
-    """Replay of the printed dependencies in submission order over one job failing: a failed prepare or golden job
-    cancels the wave after the first too, which afterany on the cancelled wave alone would have started; a failed wave
-    job stops nothing."""
+    """Replay of the printed dependencies in submission order over one job failing: a prepare or golden job that
+    failed on one kernel cancels no wave (the wave drops what it cannot stage), and a failed wave job stops nothing."""
     states = {"prepare-wave": "FAILED" if failed == "prepare-wave" else "COMPLETED"}
     waves = {}
     for line in two_wave_dry_run.splitlines():
@@ -277,7 +276,7 @@ def test_the_dependencies_a_dry_run_prints_stop_every_wave_on_a_failed_prep_job(
         if job["setup"]:
             waves[name] = outcome
     assert len(waves) == 2, two_wave_dry_run
-    assert sum(outcome == "RUN" for outcome in waves.values()) == survivors, waves
+    assert set(waves.values()) == {"RUN"}, waves
 
 
 def transient_then_ok_sbatch(failures: int, message: str) -> str:

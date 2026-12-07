@@ -84,6 +84,33 @@ def test_a_fused_job_runs_each_line_on_its_own_nodes_and_hands_freed_nodes_to_th
     assert starts == ["a", "b", "c"]
 
 
+def test_a_run_id_another_launcher_of_the_job_claimed_is_skipped(tmp_path: pathlib.Path) -> None:
+    """Two launchers of one job whose ranges meet (job 774025: 774025200-203 named two lines each) never share a run
+    id: each claims its ids under $SCRATCH, and an id already claimed is skipped."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    for tool in ("scontrol", "squeue"):
+        (bin_dir / tool).chmod(0o755)
+    scratch = tmp_path / "scratch"
+    (scratch / ".hpcagent-bench-run-ids" / "9" / "901").mkdir(parents=True)
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"a 1 {tmp_path} -- true\nb 1 {tmp_path} -- true\n")
+    done = bash(
+        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SLURM_JOB_ID": "9",
+            "SLURM_JOB_NODELIST": "n[1-2]",
+            "FUSED_POLL_SECONDS": "0.1",
+            "SCRATCH": str(scratch),
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    assert sorted(path.name for path in (tmp_path / "logs").glob("*.out")) == ["902-a.out", "903-b.out"]
+
+
 def test_a_fused_line_wider_than_the_allocation_is_dropped_so_freed_nodes_still_go_back(tmp_path: pathlib.Path) -> None:
     """A 5-node line in a 2-node allocation never starts; left in the queue, it kept every freed node in the job."""
     bin_dir = tmp_path / "bin"
@@ -108,7 +135,7 @@ def test_a_fused_line_wider_than_the_allocation_is_dropped_so_freed_nodes_still_
             "FUSED_POLL_SECONDS": "0.1",
         },
     )
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
     assert "never started (5 nodes, the launcher has 2)" in done.stdout
     assert " start wide " not in done.stdout
     assert updates.read_text().strip() == "update JobId=9 NodeList=n1"
@@ -265,7 +292,7 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
         "FUSED_POLL_SECONDS": "0.1",
     }
     done = run_launcher(instances, env)
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
     assert "never started (0 nodes, the launcher has 2): bad 1" in done.stdout
     assert " end good status=0 " in done.stdout
 
@@ -280,7 +307,7 @@ def test_a_fused_pool_server_starts_only_with_a_setup_of_its_pool(tmp_path: path
     )
     instances.write_text(text + f"wide 3 {tmp_path} {setup}\n")
     done = run_launcher(instances, env)
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
     starts = [line.split()[2] for line in done.stdout.splitlines() if " start " in line]
     assert starts == ["a", "srv-1", "user"], done.stdout
     assert "never started (4 nodes, the launcher has 3)" in done.stdout
