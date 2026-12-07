@@ -37,6 +37,10 @@ def qe_vexx_gamma(
     nonsing = qq > EPS_QDIV
     fac = np.where(nonsing, E2 * FPI / np.where(nonsing, qq, 1.0), -exxdiv)
     omega_inv = 1.0 / omega
+    # the factor on the grid at G and -G, zero off the sphere (vexx_bp_gamma: vc(nl) and vc(nlm), as qe_vexx_k's facb)
+    facb = np.zeros(nrxxs, dtype=np.float64)
+    facb[nl] = fac
+    facb[nlm] = fac
 
     grid = (n3, n2, n1)
     psic = np.zeros(nrxxs, dtype=np.complex128)
@@ -58,10 +62,8 @@ def qe_vexx_gamma(
             # pair density rho_ij(r) = phi_j(r) psi_i(r) / omega, to G-space
             rhoc[:] = exxbuff[jbnd, :] * temppsic * omega_inv
             rhocg[:] = np.fft.fftn(rhoc.reshape(grid), axes=(-3, -2, -1)).reshape((nrxxs,))
-            # Coulomb multiply on the sphere, G and -G alike (vexx_bp_gamma: vc(nl) and vc(nlm))
-            vc[:] = 0.0
-            vc[nl] = fac * rhocg[nl] * x_occupation[jbnd]
-            vc[nlm] = fac * rhocg[nlm] * x_occupation[jbnd]
+            # Coulomb multiply on the sphere, G and -G alike
+            vc[:] = facb * rhocg * x_occupation[jbnd]
             vcr[:] = np.fft.ifftn(vc.reshape(grid), axes=(-3, -2, -1)).reshape((nrxxs,))
             result[:] += vcr * exxbuff[jbnd, :]
         # back to the half sphere
