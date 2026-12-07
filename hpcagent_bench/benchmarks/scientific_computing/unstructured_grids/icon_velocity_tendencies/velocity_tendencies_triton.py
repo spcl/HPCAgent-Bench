@@ -174,6 +174,146 @@ def w_con_kernel(
             tl.store(ddt_w_adv + half, adv, mask=mask)
 
 
+@triton.jit
+def rbf_vt(vn, qi, qb, rbf, b, k, p, mask, nb_e, nproma, nlev, w_sb, w_sn, w_sp):
+    """vt at level k: sum_n rbf[b, p, n] * vn[qb[n, b, p], k, qi[n, b, p]] over the four quad edges."""
+    acc = tl.zeros(p.shape, dtype=tl.float64)
+    for n in range(4):
+        v = gathered(vn, qi, qb, n, b, k, p, mask, nb_e, nproma, nlev * nproma, nproma)
+        acc += v * tl.load(rbf + b * w_sb + n * w_sn + p * w_sp, mask=mask, other=0.0)
+    return acc
+
+
+@triton.autotune(configs=block_configs(STREAM_BLOCKS), key=["nlev", "nproma", "LVN_ONLY", "NESTED"])
+@triton.jit
+def predictor_edge_kernel(
+    vt,
+    vn_ie,
+    z_kin_hor_e,
+    z_vt_ie,
+    z_w_concorr_me,
+    vn,
+    qi,
+    qb,
+    rbf,
+    wgtfac_e,
+    wgtfacq_e,
+    vn_ie_ubc,
+    ddxn,
+    ddxt,
+    dt_linintp_ubc: tl.float64,
+    nlev,
+    nproma,
+    nb_e,
+    nf,
+    w_sb,
+    w_sn,
+    w_sp,
+    LVN_ONLY: tl.constexpr,
+    NESTED: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    """The predictor's edge prologue at every edge and half level: vt (RBF reconstruction), the interface values
+    vn_ie and z_vt_ie, the kinetic energy z_kin_hor_e and the contravariant correction z_w_concorr_me."""
+    bk = tl.program_id(0).to(tl.int64)
+    b = bk // (nlev + 1)
+    k = bk % (nlev + 1)
+    p = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    mask = p < nproma
+    full = (b * nlev + k) * nproma + p
+    half = (b * (nlev + 1) + k) * nproma + p
+    if k < nlev:
+        vtk = rbf_vt(vn, qi, qb, rbf, b, k, p, mask, nb_e, nproma, nlev, w_sb, w_sn, w_sp)
+        vnk = tl.load(vn + full, mask=mask, other=0.0)
+        tl.store(vt + full, vtk, mask=mask)
+        tl.store(z_kin_hor_e + full, 0.5 * ((vnk * vnk) + (vtk * vtk)), mask=mask)
+        if k >= nf - 1:
+            cor = vnk * tl.load(ddxn + full, mask=mask, other=0.0) + vtk * tl.load(ddxt + full, mask=mask, other=0.0)
+            tl.store(z_w_concorr_me + full, cor, mask=mask)
+        if k == 0:
+            if NESTED:
+                ubc = b * 2 * nproma + p
+                top = tl.load(vn_ie_ubc + ubc, mask=mask, other=0.0) + dt_linintp_ubc * tl.load(
+                    vn_ie_ubc + ubc + nproma, mask=mask, other=0.0
+                )
+            else:
+                top = vnk
+            tl.store(vn_ie + half, top, mask=mask)
+            tl.store(z_vt_ie + half, vtk, mask=mask)
+        else:
+            we = tl.load(wgtfac_e + half, mask=mask, other=0.0)
+            tl.store(vn_ie + half, we * vnk + (1.0 - we) * tl.load(vn + full - nproma, mask=mask, other=0.0), mask=mask)
+            if not LVN_ONLY:
+                vtm = rbf_vt(vn, qi, qb, rbf, b, k - 1, p, mask, nb_e, nproma, nlev, w_sb, w_sn, w_sp)
+                tl.store(z_vt_ie + half, we * vtk + (1.0 - we) * vtm, mask=mask)
+    else:
+        q3 = b * 3 * nproma + p
+        bottom = (
+            tl.load(wgtfacq_e + q3, mask=mask, other=0.0) * tl.load(vn + full - nproma, mask=mask, other=0.0)
+            + tl.load(wgtfacq_e + q3 + nproma, mask=mask, other=0.0)
+            * tl.load(vn + full - 2 * nproma, mask=mask, other=0.0)
+            + tl.load(wgtfacq_e + q3 + 2 * nproma, mask=mask, other=0.0)
+            * tl.load(vn + full - 3 * nproma, mask=mask, other=0.0)
+        )
+        tl.store(vn_ie + half, bottom, mask=mask)
+
+
+@triton.autotune(configs=block_configs(STREAM_BLOCKS), key=["nlev", "nproma", "DEEP"])
+@triton.jit
+def v_grad_w_kernel(
+    z_v_grad_w,
+    w,
+    z_w_v,
+    vn_ie,
+    z_vt_ie,
+    eci,
+    ecb,
+    evi,
+    evb,
+    inv_dual,
+    inv_prim,
+    tang,
+    fn_e,
+    ft_e,
+    gradh_ifc,
+    invr_ifc,
+    nlev,
+    nproma,
+    nb_e,
+    DEEP: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    """z_v_grad_w at every edge and full level: the horizontal gradient of w along the edge normal and tangent."""
+    bk = tl.program_id(0).to(tl.int64)
+    b = bk // nlev
+    k = bk % nlev
+    p = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    mask = p < nproma
+    hl = (nlev + 1) * nproma
+    w_e = gathered(w, eci, ecb, 0, b, k, p, mask, nb_e, nproma, hl, nproma) - gathered(
+        w, eci, ecb, 1, b, k, p, mask, nb_e, nproma, hl, nproma
+    )
+    w_v = gathered(z_w_v, evi, evb, 0, b, k, p, mask, nb_e, nproma, hl, nproma) - gathered(
+        z_w_v, evi, evb, 1, b, k, p, mask, nb_e, nproma, hl, nproma
+    )
+    e = b * nproma + p
+    half = (b * (nlev + 1) + k) * nproma + p
+    vie = tl.load(vn_ie + half, mask=mask, other=0.0)
+    zvt = tl.load(z_vt_ie + half, mask=mask, other=0.0)
+    out = (
+        vie * tl.load(inv_dual + e, mask=mask, other=0.0) * w_e
+        + zvt * tl.load(inv_prim + e, mask=mask, other=0.0) * tl.load(tang + e, mask=mask, other=0.0) * w_v
+    )
+    if DEEP:
+        ir = tl.load(invr_ifc + k)
+        out = (
+            out * tl.load(gradh_ifc + k)
+            + vie * (vie * ir - tl.load(ft_e + e, mask=mask, other=0.0))
+            + zvt * (zvt * ir + tl.load(fn_e + e, mask=mask, other=0.0))
+        )
+    tl.store(z_v_grad_w + (b * nlev + k) * nproma + p, out, mask=mask)
+
+
 @triton.autotune(configs=block_configs(STREAM_BLOCKS), key=["nlev", "nproma", "DEEP", "HAS_COR"])
 @triton.jit
 def vn_tendency_kernel(
@@ -384,52 +524,69 @@ def velocity_tendencies(
     ddxn = p_metrics_ddxn_z_full
     ddxt = p_metrics_ddxt_z_full
 
+    nb_e, nproma_e = vn.shape[0], vn.shape[2]
     if istep == 1:
-        vt[:] = neighbour_sum(vn, qi, qb, rbf, (rbf.stride(0), rbf.stride(2), rbf.stride(1)))
-        # The reference's level loops, each as one slice operation over its levels (nflatlev_jg >= 1).
-        we = wgtfac_e[:, 1:nlev, :]
-        vn_ie[:, 1:nlev, :] = we * vn[:, 1:nlev, :] + (1.0 - we) * vn[:, : nlev - 1, :]
-        z_kin_hor_e[:, 1:nlev, :] = 0.5 * (
-            (vn[:, 1:nlev, :] * vn[:, 1:nlev, :]) + (vt[:, 1:nlev, :] * vt[:, 1:nlev, :])
-        )
-        if not lvn_only:
-            z_vt_ie[:, 1:nlev, :] = we * vt[:, 1:nlev, :] + (1.0 - we) * vt[:, : nlev - 1, :]
-        flat = slice(nf - 1, nlev)
-        z_w_concorr_me[:, flat, :] = vn[:, flat, :] * ddxn[:, flat, :] + vt[:, flat, :] * ddxt[:, flat, :]
-        if not l_vert_nested:
-            vn_ie[:, 0, :] = vn[:, 0, :]
-        else:
-            vn_ie[:, 0, :] = vn_ie_ubc[:, 0, :] + dt_linintp_ubc * vn_ie_ubc[:, 1, :]
-        z_vt_ie[:, 0, :] = vt[:, 0, :]
-        z_kin_hor_e[:, 0, :] = 0.5 * ((vn[:, 0, :] * vn[:, 0, :]) + (vt[:, 0, :] * vt[:, 0, :]))
-        vn_ie[:, nlevp1 - 1, :] = (
-            wgtfacq_e[:, 0, :] * vn[:, nlev - 1, :]
-            + wgtfacq_e[:, 1, :] * vn[:, nlev - 2, :]
-            + wgtfacq_e[:, 2, :] * vn[:, nlev - 3, :]
+        # The reference's level loops of the predictor, every level of every edge in one launch (nflatlev_jg >= 1).
+        predictor_edge_kernel[lambda meta: (nb_e * nlevp1, triton.cdiv(nproma_e, meta["BLOCK"]))](
+            vt,
+            vn_ie,
+            z_kin_hor_e,
+            z_vt_ie,
+            z_w_concorr_me,
+            vn,
+            qi.contiguous(),
+            qb.contiguous(),
+            rbf,
+            wgtfac_e,
+            wgtfacq_e,
+            vn_ie_ubc,
+            ddxn,
+            ddxt,
+            dt_linintp_ubc,
+            nlev,
+            nproma_e,
+            nb_e,
+            nf,
+            rbf.stride(0),
+            rbf.stride(2),
+            rbf.stride(1),
+            LVN_ONLY=lvn_only,
+            NESTED=l_vert_nested,
         )
 
     eci = p_patch_edges_cell_idx
     ecb = p_patch_edges_cell_blk
     evi = p_patch_edges_vertex_idx
     evb = p_patch_edges_vertex_blk
-    inv_dual = p_patch_edges_inv_dual_edge_length[:, None, :]
     inv_prim = p_patch_edges_inv_primal_edge_length[:, None, :]
     tang = p_patch_edges_tangent_orientation[:, None, :]
-    fn_e = p_patch_edges_fn_e[:, None, :]
     ft_e = p_patch_edges_ft_e[:, None, :]
-    z_v_grad_w = torch.zeros((vn.shape[0], nlev, vn.shape[2]), dtype=vn_ie.dtype)
+    # Read only when the vertical-velocity tendency runs (not lvn_only); a placeholder otherwise.
+    z_v_grad_w = vn
     if not lvn_only:
-        w_e = gather(w, eci, ecb, 0)[:, :nlev] - gather(w, eci, ecb, 1)[:, :nlev]
-        w_v = gather(z_w_v, evi, evb, 0)[:, :nlev] - gather(z_w_v, evi, evb, 1)[:, :nlev]
-        z_v_grad_w = vn_ie[:, :nlev] * inv_dual * w_e + z_vt_ie[:, :nlev] * inv_prim * tang * w_v
-        if ldeepatmo:
-            gradh_ifc = p_metrics_deepatmo_gradh_ifc[:nlev][None, :, None]
-            invr_ifc = p_metrics_deepatmo_invr_ifc[:nlev][None, :, None]
-            z_v_grad_w = (
-                z_v_grad_w * gradh_ifc
-                + vn_ie[:, :nlev] * (vn_ie[:, :nlev] * invr_ifc - ft_e)
-                + z_vt_ie[:, :nlev] * (z_vt_ie[:, :nlev] * invr_ifc + fn_e)
-            )
+        z_v_grad_w = torch.empty((nb_e, nlev, nproma_e), dtype=vn_ie.dtype)
+        v_grad_w_kernel[lambda meta: (nb_e * nlev, triton.cdiv(nproma_e, meta["BLOCK"]))](
+            z_v_grad_w,
+            w,
+            z_w_v,
+            vn_ie,
+            z_vt_ie,
+            eci.contiguous(),
+            ecb.contiguous(),
+            evi.contiguous(),
+            evb.contiguous(),
+            p_patch_edges_inv_dual_edge_length,
+            p_patch_edges_inv_primal_edge_length,
+            p_patch_edges_tangent_orientation,
+            p_patch_edges_fn_e,
+            p_patch_edges_ft_e,
+            p_metrics_deepatmo_gradh_ifc,
+            p_metrics_deepatmo_invr_ifc,
+            nlev,
+            nproma_e,
+            nb_e,
+            DEEP=ldeepatmo,
+        )
 
     cei = p_patch_cells_edge_idx
     ceb = p_patch_cells_edge_blk
@@ -550,7 +707,6 @@ def velocity_tendencies(
     geofac_grdiv = p_int_geofac_grdiv
     area_edge = p_patch_edges_area_edge
     if not lextra_diffu:
-        nb_e, nproma_e = vn.shape[0], vn.shape[2]
         vn_tendency_kernel[lambda meta: (nb_e * nlev, triton.cdiv(nproma_e, meta["BLOCK"]))](
             ddt_vn_apc[t],
             ddt_vn_cor[t],
