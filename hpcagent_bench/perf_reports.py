@@ -249,7 +249,7 @@ def shown_nodes(root: CallNode, total: int, min_percent: float, limit: int) -> t
     return kept, False
 
 
-def stacks(data: pathlib.Path) -> list[list[tuple[str, str]]]:
+def stacks(data: pathlib.Path, timeout: float = PERF_SCRIPT_TIMEOUT_S) -> list[list[tuple[str, str]]]:
     """Every recorded sample as one root-to-leaf ``[(symbol, dso), ...]`` stack.
 
     Reads ``perf script``'s per-sample blocks (a header line with the comm, then one indented
@@ -263,12 +263,10 @@ def stacks(data: pathlib.Path) -> list[list[tuple[str, str]]]:
             capture_output=True,
             text=True,
             check=False,
-            timeout=PERF_SCRIPT_TIMEOUT_S,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired as wedged:
-        raise PerfUnavailable(
-            "timed_out", f"perf script on {data.name} ran past {PERF_SCRIPT_TIMEOUT_S:g}s"
-        ) from wedged
+        raise PerfUnavailable("timed_out", f"perf script on {data.name} ran past {timeout:g}s") from wedged
     if proc.returncode != 0:
         raise PerfUnavailable("perf_record_failed", f"perf script failed on {data.name}: {proc.stderr.strip()[-400:]}")
     out: list[list[tuple[str, str]]] = []
@@ -320,10 +318,10 @@ def fold(recorded: Sequence[Sequence[tuple[str, str]]]) -> tuple[CallNode, int]:
     return root, len(recorded)
 
 
-def call_graph(data: pathlib.Path) -> tuple[CallNode, int]:
-    """The folded call graph of a recording. Raises :class:`PerfUnavailable` (``no_samples``)
-    when nothing was sampled -- an empty tree would read as "no hotspots"."""
-    recorded = stacks(data)
+def call_graph(data: pathlib.Path, timeout: float = PERF_SCRIPT_TIMEOUT_S) -> tuple[CallNode, int]:
+    """The folded call graph of a recording, its ``perf script`` replay capped at ``timeout`` seconds. Raises
+    :class:`PerfUnavailable` (``no_samples``) when nothing was sampled -- an empty tree would read as "no hotspots"."""
+    recorded = stacks(data, timeout)
     if not recorded:
         raise PerfUnavailable(
             "no_samples",

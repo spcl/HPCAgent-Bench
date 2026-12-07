@@ -12,6 +12,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import NotRequired, TypedDict
@@ -47,6 +48,8 @@ __all__ = [
     "INSTRUMENT_OUTPUT_LIMIT",
     "JUDGE_LAUNCH_FAULTS",
     "MODULE",
+    "PROFILE_REPS",
+    "PROFILE_SWEEP_S",
     "REQUEST_ADAPTER",
     "RESULT_PREFIX",
     "WORKLOAD_ADAPTER",
@@ -107,6 +110,7 @@ __all__ = [
     "run_plain",
     "run_workload",
     "seeded_data",
+    "sweep_within",
     "tail",
     "thread_result",
     "thread_sweep",
@@ -115,6 +119,16 @@ __all__ = [
 
 #: Thread counts profiled when the request names none, clamped to this process's physical cores.
 DEFAULT_THREADS = (1, 2, 4)
+
+#: Timed reps of a profile, papi count or per-thread count when the request names none. A profile explains where time
+#: goes, it does not grade: a few reps show that, and each rep of a slow kernel at XL costs the agent minutes under
+#: ``perf`` (``--call-graph=dwarf`` writes gigabytes per thread count).
+PROFILE_REPS = 3
+
+#: Seconds a ``linuxperf`` thread sweep may take, all thread counts together. The counts run fastest first (most
+#: threads first); a count that does not fit is skipped and named, so the agent gets the finished counts instead of
+#: nothing.
+PROFILE_SWEEP_S = 600.0
 
 #: Marks the child's one machine-readable stdout line.
 RESULT_PREFIX = "HPCAGENT_BENCH_PROFILE "
@@ -249,6 +263,7 @@ class ProfilePayload(TypedDict):
     rising: list[RisingRow]
     counters: CounterPayload | None
     configs: list[ConfigRow]
+    skipped_threads: NotRequired[list[int]]
     text: NotRequired[str]
 
 
@@ -580,8 +595,10 @@ def profile_once(
     timeout: float,
     frequency: int,
     min_percent: float,
+    script_timeout: float = perf_reports.PERF_SCRIPT_TIMEOUT_S,
 ) -> ThreadRun:
-    """Record ONE thread configuration under ``perf`` and fold it into a :class:`ThreadRun`."""
+    """Record ONE thread configuration under ``perf`` and fold it into a :class:`ThreadRun`; its replay is capped at
+    ``script_timeout`` seconds."""
     env = {**os.environ, **flags.cpu_env(Mode.MULTI_CORE, threads=threads)}
     data = root / f"perf-{threads}t.data"
     argv = child_argv(request_file, threads=threads)
@@ -597,7 +614,7 @@ def profile_once(
             f"profiled run at {threads} thread(s) failed (exit {proc.returncode}): "
             f"{(proc.stderr or proc.stdout).strip()[-600:]}"
         )
-    graph, samples = perf_reports.call_graph(data)
+    graph, samples = perf_reports.call_graph(data, script_timeout)
     spots = flat_rows(perf_reports.hotspots(graph, samples))
     # Uncapped for the share: outlined work can sit past the reported top ten.
     kernel_pct = kernel_share(flat_rows(perf_reports.hotspots(graph, samples, limit=100_000)), symbol)
@@ -854,6 +871,9 @@ def render_report(payload: ProfilePayload) -> str:
         for row in payload["scalability"]
     )
     lines.append(f"  representative: {payload['representative']} thread(s) -- fastest configuration")
+    if "skipped_threads" in payload:
+        skipped = ", ".join(str(n) for n in payload["skipped_threads"])
+        lines.append(f"  not profiled: {skipped} thread(s) -- past the {PROFILE_SWEEP_S:g}s profile budget")
     if payload["rising"]:
         lines.append("")
         lines.append("  self% share RISING with threads (does not scale):")
@@ -895,7 +915,13 @@ def count_submission(
     threads = route_threads(threads)
     counter_gate(task, counter_group)
     with measured_build(
-        submission, task, name="count_request.json", preset=preset, datatype=datatype, reps=reps, debug=True
+        submission,
+        task,
+        name="count_request.json",
+        preset=preset,
+        datatype=datatype,
+        reps=reps or PROFILE_REPS,
+        debug=True,
     ) as measured:
         if not isinstance(measured, MeasuredBuild):
             return measured
@@ -929,7 +955,13 @@ def count_threads_submission(
     """Per-thread counts (``tool="papi"`` with ``per_thread``) at one thread count."""
     threads = route_threads(threads)
     with measured_build(
-        submission, task, name="per_thread_request.json", preset=preset, datatype=datatype, reps=reps, debug=True
+        submission,
+        task,
+        name="per_thread_request.json",
+        preset=preset,
+        datatype=datatype,
+        reps=reps or PROFILE_REPS,
+        debug=True,
     ) as measured:
         if not isinstance(measured, MeasuredBuild):
             return measured
@@ -949,6 +981,41 @@ def count_threads_submission(
         return payload
 
 
+def sweep_within(
+    measured: MeasuredBuild, counts: Sequence[int], *, min_percent: float, budget: float
+) -> tuple[list[ThreadRun], list[int]]:
+    """Profile ``counts`` most threads first within ``budget`` seconds: ``(runs by thread count, skipped counts)``.
+
+    A count whose recording or replay runs past what is left is skipped, and so is every count after it. The first
+    count gets the whole budget; when even it does not fit, its ``timed_out`` refusal is the answer."""
+    start = time.monotonic()
+    runs: list[ThreadRun] = []
+    skipped: list[int] = []
+    for n in sorted(counts, reverse=True):
+        left = budget - (time.monotonic() - start)
+        if skipped or (runs and left <= 0):
+            skipped.append(n)
+            continue
+        try:
+            runs.append(
+                profile_once(
+                    measured.root,
+                    measured.request,
+                    n,
+                    symbol=measured.symbol,
+                    timeout=min(measured.backstop, left),
+                    frequency=perf_reports.PERF_FREQUENCY,
+                    min_percent=min_percent,
+                    script_timeout=min(perf_reports.PERF_SCRIPT_TIMEOUT_S, left),
+                )
+            )
+        except perf_reports.PerfUnavailable as exc:
+            if not runs or exc.cause != "timed_out":
+                raise
+            skipped.append(n)
+    return sorted(runs, key=lambda run: run.threads), skipped
+
+
 def profile_submission(
     submission: Submission,
     task: Task,
@@ -960,8 +1027,10 @@ def profile_submission(
     min_percent: float = 1.0,
     counters: bool = False,
     counter_group: str = DEFAULT_COUNTER_GROUP,
+    sweep_s: float = PROFILE_SWEEP_S,
 ) -> ProfilePayload | BuildFailure:
-    """Build, run and profile ``submission`` at each thread count; returns the profile payload.
+    """Build, run and profile ``submission`` at each thread count that fits in ``sweep_s``; returns the profile
+    payload, the counts that did not fit named in it.
 
     Raises :class:`PerfUnavailable` (no sampling) or, with ``counters``, :class:`PapiUnavailable` / ``ValueError``,
     all before compiling; ``RuntimeError`` when the profiled run fails. A build failure is a normal answer."""
@@ -970,22 +1039,17 @@ def profile_submission(
         counter_gate(task, counter_group)
     counts = thread_sweep(threads)
     with measured_build(
-        submission, task, name="profile_request.json", preset=preset, datatype=datatype, reps=reps, debug=True
+        submission,
+        task,
+        name="profile_request.json",
+        preset=preset,
+        datatype=datatype,
+        reps=reps or PROFILE_REPS,
+        debug=True,
     ) as measured:
         if not isinstance(measured, MeasuredBuild):
             return measured
-        runs = [
-            profile_once(
-                measured.root,
-                measured.request,
-                n,
-                symbol=measured.symbol,
-                timeout=measured.backstop,
-                frequency=perf_reports.PERF_FREQUENCY,
-                min_percent=min_percent,
-            )
-            for n in counts
-        ]
+        runs, skipped = sweep_within(measured, counts, min_percent=min_percent, budget=sweep_s)
         representative = min(runs, key=lambda r: r.elapsed_ns).threads
         counted = (
             count_metrics(
@@ -1004,6 +1068,7 @@ def profile_submission(
             reps=measured.reps,
             representative=representative,
             min_percent=min_percent,
+            skipped=skipped,
         )
 
 
@@ -1018,8 +1083,10 @@ def profile_payload(
     reps: int,
     representative: int,
     min_percent: float,
+    skipped: Sequence[int] = (),
 ) -> ProfilePayload:
-    """The sweep as the route answers it, rendering included, built from the runs alone."""
+    """The sweep as the route answers it, rendering included, built from the runs alone; ``skipped`` names the thread
+    counts the sweep's time budget left out."""
     base_ns = runs[0].elapsed_ns
     payload: ProfilePayload = {
         "build_ok": True,
@@ -1057,6 +1124,8 @@ def profile_payload(
             for r in runs
         ],
     }
+    if skipped:
+        payload["skipped_threads"] = sorted(skipped)
     payload["text"] = render_report(payload)
     return payload
 
