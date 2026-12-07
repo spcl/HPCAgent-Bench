@@ -346,6 +346,9 @@ class ArrayFactKind(Coded):
     NONDECREASING_LAST_AXIS = enum.auto()
     #: Every entry is ``>= 0``.
     NONNEGATIVE = enum.auto()
+    #: ``a[..., i] == 0`` implies ``a[..., i + 1] == 0``: every row along the last axis ends in exact zeros (QE's band
+    #: occupations past the last occupied band).
+    ZERO_TAIL_LAST_AXIS = enum.auto()
 
 
 class CsrGroup(ManifestBlock):
