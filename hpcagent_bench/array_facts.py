@@ -22,7 +22,7 @@ __all__ = ["active", "apply_to_program", "check", "dace_facts", "extents", "key"
 def active(spec: BenchSpec) -> ArrayFactsBlock | None:
     """``spec``'s facts when ``cpf.array_facts`` is on and it declares any, else ``None``."""
     facts = spec.array_facts
-    if facts is None or not config.current().cpf.array_facts or not (facts.arrays or facts.csr):
+    if facts is None or not config.current().cpf.array_facts or not (facts.arrays or facts.csr or facts.coloring):
         return None
     return facts
 
@@ -41,12 +41,15 @@ def named(facts: ArrayFactsBlock) -> list[str]:
     names = list(facts.arrays)
     for group in facts.csr:
         names += [group.indptr, group.indices] + ([group.values] if group.values is not None else [])
+    for coloring in facts.coloring:
+        names += [coloring.color, coloring.index]
     return names
 
 
 def validate(spec: BenchSpec) -> None:
     """Raise ``ValueError`` unless every array ``spec``'s facts name is a C-ABI input array, one-dimensional unless
-    only ``nonnegative`` and ``nondecreasing_last_axis`` are stated of it.
+    only ``nonnegative`` and ``nondecreasing_last_axis`` are stated of it, and every coloring's color array has its
+    index array's extent.
 
     :raises ValueError: Naming the kernel and the offending arrays.
     """
@@ -66,6 +69,10 @@ def validate(spec: BenchSpec) -> None:
     bad = sorted({n for n in named(facts) if not is_input(n)} | {n for n in one_dim if arrays.get(n) != 1})
     if bad:
         raise ValueError(f"{spec.short_name}: array_facts name {bad}, which are not one-dimensional input arrays")
+    sizes = extents(spec)
+    unequal = [c.color for c in facts.coloring if sizes.get(c.color) != sizes.get(c.index)]
+    if unequal:
+        raise ValueError(f"{spec.short_name}: array_facts colorings {unequal} differ in extent from their index")
 
 
 def key(spec: BenchSpec) -> list[object] | None:
@@ -106,6 +113,9 @@ def dace_facts(spec: BenchSpec) -> dict[str, Any]:
             result[name] = declared
     if facts.csr:
         result["csr"] = [(group.indptr, group.indices) for group in facts.csr]
+    for coloring in facts.coloring:
+        fact = symbolic.DataFact(symbolic.DataFactKind.COLOR_INJECTIVE, segments=coloring.color)
+        result.setdefault(coloring.index, []).append(fact)
     return result
 
 
@@ -142,6 +152,10 @@ def prose(spec: BenchSpec) -> list[str]:
         f"is nondecreasing and the column indices within each row are distinct"
         for group in facts.csr
     ]
+    lines += [
+        f"`{c.color}` is a coloring (nonnegative): no two positions of one color hold the same `{c.index}` value"
+        for c in facts.coloring
+    ]
     return lines
 
 
@@ -172,4 +186,8 @@ def check(facts: ArrayFactsBlock, data: Mapping[str, object]) -> list[str]:
         pairs = np.stack([rows, idx[ptr[0] : ptr[-1]]])
         if np.unique(pairs, axis=1).shape[1] != rows.size:
             problems.append(f"{group.indices} repeats a column within a row of {group.indptr}")
+    for coloring in facts.coloring:
+        color, index = np.asarray(data[coloring.color]), np.asarray(data[coloring.index])
+        if (color < 0).any() or np.unique(np.stack([color, index]), axis=1).shape[1] != index.size:
+            problems.append(f"{coloring.index} repeats a value within a color of {coloring.color}")
     return problems
