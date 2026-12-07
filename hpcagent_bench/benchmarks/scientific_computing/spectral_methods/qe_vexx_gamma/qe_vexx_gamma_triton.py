@@ -127,7 +127,9 @@ def qe_vexx_gamma(
     # Coulomb factor on the stored sphere, then on the grid at G and -G (equal, so the half grid carries it as is)
     qq = lib(cupy.sum(dev(g * g), axis=1)) * tpiba2
     nonsing = qq > EPS_QDIV
-    fac = torch.where(nonsing, E2 * FPI / torch.where(nonsing, qq, torch.ones_like(qq)), torch.full_like(qq, -float(exxdiv)))
+    fac = torch.where(
+        nonsing, E2 * FPI / torch.where(nonsing, qq, torch.ones_like(qq)), torch.full_like(qq, -float(exxdiv))
+    )
     nl64, nlm64 = nl.to(torch.int64), nlm.to(torch.int64)
     facb = torch.zeros(nrxxs, dtype=rdt, device=device)
     facb[nl64] = fac
