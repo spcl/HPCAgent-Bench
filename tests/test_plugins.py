@@ -383,6 +383,28 @@ def test_a_post_route_answers_its_own_episode_only(
         routes.route("score", methods=(HTTPMethod.POST,))(lambda judge, request: None)
 
 
+def test_a_post_route_serves_an_mcp_handshake_and_listing_without_an_episode_folder(
+    make_judge: Callable[..., tuple[Any, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A judge-served packet's tools are listed while the driver renders the prompt, before any episode (or its
+    folder) exists: the handshake and ``tools/list`` pass; a ``tools/call`` still needs its episode."""
+
+    def answer(judge: routes.Judge, request: routes.RouteRequest) -> None:
+        judge.reply(HTTPStatus.OK, JudgeError(error=str(request.body.get("method"))))
+
+    monkeypatch.setitem(service.ROUTES, "probe_mcp", routes.Route(answer, frozenset({HTTPMethod.POST})))
+    monkeypatch.setattr(
+        service, "unrecordable", lambda episode_id: service.Refusal(HTTPStatus.FORBIDDEN, JudgeError(error="no folder"))
+    )
+    url = make_judge(RunConfig())[1]
+    for method in ("initialize", "tools/list"):
+        status, answer = post(f"{url}/probe_mcp", {"jsonrpc": "2.0", "id": 1, "method": method, "rank": 0})
+        assert (status, answer["error"]) == (HTTPStatus.OK, method)
+    assert post(f"{url}/probe_mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "rank": 0})[0] == (
+        HTTPStatus.FORBIDDEN
+    )
+
+
 FAST_PROFILES = [
     (None, Preset.L, Preset.L),
     ("M", Preset.L, Preset.M),
