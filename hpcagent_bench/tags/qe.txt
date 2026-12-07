@@ -3,5 +3,4 @@ qe_addusxx_g
 qe_cegterg
 qe_newdxx_g
 qe_vexx_k
-qe_vexx_k_tail
 qe_vloc_psi_k_acc

@@ -362,9 +362,6 @@ class ArrayFactKind(Coded):
     POSITIVE = enum.auto()
     #: Every entry lies in ``[0, 2^31)``: it fits a signed 32-bit index (SciPy's and cuSPARSE's 32-bit CSR indices).
     INDEX32 = enum.auto()
-    #: ``a[..., i] == 0`` implies ``a[..., i + 1] == 0``: every row along the last axis ends in exact zeros (QE's band
-    #: occupations past the last occupied band).
-    ZERO_TAIL_LAST_AXIS = enum.auto()
     #: ``a[..., p, q] == a[..., q, p]``: symmetric in its last two axes (rank two or more, the two extents equal).
     SYMMETRIC_LAST_TWO_AXES = enum.auto()
 
