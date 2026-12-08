@@ -84,28 +84,63 @@ word_value() {
 
 # A line that can never start, or is dropped unstarted, fails the job: its experiment did not run.
 dropped=0
-mapfile -t queue < <(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "${INSTANCES}")
 REASSIGN="${FUSED_REASSIGN:-0}"
 # The @serve lines are the pools' server templates (pool -> line), started by fill and reassign, never queued.
-declare -A template_of serve_count
-pools=() lines=()
-for line in "${queue[@]}"; do
-    [[ "${line}" =~ ^[[:space:]]*@hold[[:space:]]*$ ]] && { AUTO_FREE=0; continue; }
-    [[ "${line}" == "@serve "* ]] || { lines+=("${line}"); continue; }
-    line="${line#@serve }"
-    pool="$(word_value SERVE_POOL "${line}")"
-    [[ -n "${pool}" ]] || { echo "$(date -Is) never started (an @serve line names no SERVE_POOL): ${line}"; dropped=$((dropped + 1)); continue; }
-    template_of[${pool}]="${line}"
-    serve_count[${pool}]=0
-    pools+=("${pool}")
-    # A server file another job left (a server killed before its EXIT trap) would route episodes to a dead URL.
-    for stale in "${pool}"/servers/*.json; do
-        [[ -e "${stale}" && ! "$(basename "${stale}")" =~ ^${SLURM_JOB_ID}[0-9]{2,}\.json$ ]] || continue
-        echo "$(date -Is) removed ${stale}: another job's server"
-        rm -f -- "${stale}"
+declare -A template_of=() serve_count=()
+pools=() queue=()
+# FUSED_INBOX (default <instances>.inbox): a directory of further lines files in the same format. Every round reads the
+# files put there since (each is taken once, moved to <inbox>/taken/), so a running job takes new work instead of
+# releasing its nodes. FUSED_RELEASE_GRACE_SECONDS (default 1800): free nodes go back to Slurm only after nothing was
+# queued for that long, the time to drop a file into the inbox.
+INBOX="${FUSED_INBOX:-${INSTANCES}.inbox}"
+GRACE_S="${FUSED_RELEASE_GRACE_SECONDS:-1800}"
+mkdir -p -- "${INBOX}/taken"
+idle_since=0
+
+# take_lines <file>: queue the file's runs and register its @serve templates; a line wider than the launcher's nodes
+# (with its pool's server), or malformed, can never start, and a queue it stays in never empties: dropped at once.
+take_lines() {
+    local line pool stale n
+    local -a raw=()
+    mapfile -t raw < <(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$1")
+    for line in "${raw[@]}"; do
+        [[ "${line}" =~ ^[[:space:]]*@hold[[:space:]]*$ ]] && { AUTO_FREE=0; continue; }
+        [[ "${line}" == "@serve "* ]] || continue
+        line="${line#@serve }"
+        pool="$(word_value SERVE_POOL "${line}")"
+        [[ -n "${pool}" ]] || { echo "$(date -Is) never started (an @serve line names no SERVE_POOL): ${line}"; dropped=$((dropped + 1)); continue; }
+        [[ -n "${template_of[${pool}]:-}" ]] || { serve_count[${pool}]=0; pools+=("${pool}"); }
+        template_of[${pool}]="${line}"
+        # A server file another job left (a server killed before its EXIT trap) would route episodes to a dead URL.
+        for stale in "${pool}"/servers/*.json; do
+            [[ -e "${stale}" && ! "$(basename "${stale}")" =~ ^${SLURM_JOB_ID}[0-9]{2,}\.json$ ]] || continue
+            echo "$(date -Is) removed ${stale}: another job's server"
+            rm -f -- "${stale}"
+        done
     done
-done
-queue=("${lines[@]}")
+    for line in "${raw[@]}"; do
+        [[ "${line}" =~ ^[[:space:]]*@hold[[:space:]]*$ || "${line}" == "@serve "* ]] && continue
+        n="$(need "${line}")"
+        if (( n >= 1 && n <= total_nodes )); then
+            queue+=("${line}")
+        else
+            echo "$(date -Is) never started (${n} nodes, the launcher has ${total_nodes}): ${line}"
+            dropped=$((dropped + 1))
+        fi
+    done
+}
+
+# read_inbox: take every lines file dropped into the inbox since the last round, oldest first.
+read_inbox() {
+    local file taken
+    while IFS= read -r file; do
+        [[ -n "${file}" ]] || continue
+        taken="${INBOX}/taken/$(date +%Y%m%d-%H%M%S)-$(basename "${file}")"
+        mv -- "${file}" "${taken}" || continue
+        echo "$(date -Is) inbox: ${taken}"
+        take_lines "${taken}"
+    done < <(find "${INBOX}" -maxdepth 1 -type f ! -name '.*' -printf '%T@ %p\n' 2>/dev/null | sort -n | cut -d' ' -f2-)
+}
 # Assigned empty: bash 4.4 (the compute nodes') counts an unassigned array as unbound under `set -u`, so a launcher
 # that starts no line died on `${#name_of[@]}` (job 762148).
 declare -A name_of=() nodes_of=() run_of=() server_pool=() user_pool=() retired=()
@@ -311,9 +346,13 @@ fill() {
     queue=("${waiting[@]}")
 }
 
-# Release every free node but the batch host once nothing is queued: a queued run may still need the nodes until then.
+# Release every free node but the batch host once nothing was queued for GRACE_S: a queued or inbox run may still need them.
 release_free() {
-    [[ "${AUTO_FREE}" == 1 && "${HOLD:-0}" == 0 ]] && ((${#queue[@]} == 0 && ${#free_nodes[@]})) || return 0
+    [[ "${AUTO_FREE}" == 1 && "${HOLD:-0}" == 0 ]] && ((${#queue[@]} == 0 && ${#free_nodes[@]})) || { idle_since=0; return 0; }
+    # Nothing queued: wait GRACE_S for an inbox file before giving the free nodes back.
+    ((idle_since)) || idle_since=$(date +%s)
+    (($(date +%s) - idle_since >= GRACE_S)) || return 0
+    idle_since=0
     local node kept_host=""
     local -a drop=() keep=() current
     for node in "${free_nodes[@]}"; do
@@ -334,26 +373,17 @@ release_free() {
     fi
 }
 
-# A malformed line, or one wider than the launcher's nodes (with its pool's server), can never start, and a queue it
-# stays in never empties, so no node would ever be released: it is dropped at once.
 total_nodes=${#free_nodes[@]}
-fitting=()
-for line in "${queue[@]}"; do
-    n="$(need "${line}")"
-    if (( n >= 1 && n <= total_nodes )); then
-        fitting+=("${line}")
-    else
-        echo "$(date -Is) never started (${n} nodes, the launcher has ${total_nodes}): ${line}"
-        dropped=$((dropped + 1))
-    fi
-done
-queue=("${fitting[@]}")
+take_lines "${INSTANCES}"
+read_inbox
 
 fill
 reassign
 release_free
-while ((${#name_of[@]})); do
+# Runs while a run is running, or free nodes wait out the grace for inbox work.
+while ((${#name_of[@]} || idle_since)); do
     sleep "${POLL_S}"
+    read_inbox
     for pid in "${!name_of[@]}"; do
         kill -0 "${pid}" 2>/dev/null && continue
         # The status before any expansion of the echo: its $(date) would reset $? to 0.
