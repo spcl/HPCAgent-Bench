@@ -149,6 +149,7 @@ results/*
 !results/plots/
 results/plots/*
 !results/plots/.gitkeep
+!results/euler-cpu-baseline/
 # Every SQLite database (results, shards, canon) is data, never source; the fixtures tests read are the exception.
 *.db
 *.db-*
