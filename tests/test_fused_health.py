@@ -6,7 +6,6 @@ import json
 import pathlib
 import sqlite3
 import subprocess
-import tempfile
 
 from hpcagent_bench import paths
 from hpcagent_bench.cluster import fused_health
@@ -167,18 +166,3 @@ def test_the_launcher_records_attempts_notes_and_state(tmp_path: pathlib.Path) -
     assert ends["claim"]["note"] == "claimed" and ends["claim"]["status"] == "1"
     state = fused_health.read_state(logs)
     assert state.running == () and state.queued == ()
-
-
-if __name__ == "__main__":
-    for test in (
-        test_only_a_line_whose_latest_attempt_failed_is_a_failure,
-        test_a_line_dropped_unstarted_is_a_failure,
-        test_an_idle_node_while_lines_wait_is_one_warning,
-        test_a_baseline_row_that_fails_validation_is_one_warning,
-        test_key_errors_are_counted_per_slot_without_key_values,
-        test_the_launcher_records_attempts_notes_and_state,
-    ):
-        with tempfile.TemporaryDirectory() as scratch:
-            test(pathlib.Path(scratch))
-    test_a_stuck_child_is_one_warning()
-    print("ok")

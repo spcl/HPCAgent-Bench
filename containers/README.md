@@ -202,12 +202,13 @@ storage config on `/dev/shm` is created on first use if the account has none.
 
 ```bash
 export SBATCH_ACCOUNT=<project> SBATCH_PARTITION=normal
-cd <checkout under $SCRATCH>/containers/images
+export PATH="$HOME/.local/bin:$PATH"              # uv: a Daint batch shell does not have it on PATH
+cd <checkout under $SCRATCH>                      # the checkout root: the job takes it from SLURM_SUBMIT_DIR
 
-sbatch build_and_verify.sbatch vllm-cuda          # < 1 h
-sbatch build_and_verify.sbatch judge-agent-cuda   # up to 24 h cold
+sbatch containers/images/build_and_verify.sbatch vllm-cuda          # < 1 h
+sbatch containers/images/build_and_verify.sbatch judge-agent-cuda   # up to 24 h cold
 
-./registry.sh promote --all                       # renders this host's EDFs (ce_platform)
+containers/images/registry.sh promote --all       # renders this host's EDFs (ce_platform)
 ```
 
 `judge-agent-cuda` carries the CUDA counterparts of `judge-agent-amd`: nvcc, cuBLAS/cuFFT/cuSOLVER/
