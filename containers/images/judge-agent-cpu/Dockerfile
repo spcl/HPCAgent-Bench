@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 # hpcagent-bench-judge-agent-cpu -- a LIGHTWEIGHT judge and agent image for CPU-only runs, on the
 # architecture of the host that builds it (x86_64 or aarch64). Build context is the repository root:
@@ -369,7 +371,8 @@ RUN set -eux; \
       || { echo "bare gcc is $(gcc -dumpfullversion) at $(command -v gcc), not gcc ${GCC_VERSION}" >&2; exit 1; }; \
     [ "$(g++ -dumpfullversion)" = "${GCC_VERSION}" ]; \
     [ "$(gfortran -dumpfullversion)" = "${GCC_VERSION}" ]; \
-    clang++ -v -E -x c++ /dev/null 2>&1 | grep -q '^Selected GCC installation: /opt/gcc/' \
+    # clang prints the install dir as configured: /opt/gcc's resolved spack prefix (aarch64) or /opt/gcc itself
+    clang++ -v -E -x c++ /dev/null 2>&1 | grep -qE "^Selected GCC installation: ($(readlink -f /opt/gcc)|/opt/gcc)/" \
       || { echo "clang++ does not take /opt/gcc's libstdc++" >&2; exit 1; }; \
     for driver in clang clang++ flang opt mlir-opt mlir-translate; do \
       case "$(command -v "${driver}")" in \
