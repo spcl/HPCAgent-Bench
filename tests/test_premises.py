@@ -92,6 +92,11 @@ def test_small_is_below_its_bound_and_every_other_size_at_or_above_it() -> None:
         spec_of({"K": [{"small": {"below": 4}}]}, k_preset=4)
     with pytest.raises(ValueError, match="every size not declared small at 64 or above, but {'N': "):
         spec_of({"K": ["small"]})  # the fuzz range of N starts far below 64
+    # N fuzzes over [4, 8]; draws resample until ``N >= 8`` holds, so that floor is what the check sees.
+    with pytest.raises(ValueError, match="at 8 or above, but {'N': 4}"):
+        spec_of({"K": [{"small": {"below": 8}}]})
+    floored = manifest({"K": [{"small": {"below": 8}}]}) | {"fuzz": {"constraints": ["N >= 8"]}}
+    assert BenchSpec.from_dict(floored, SITE, source="<test>").premises
 
 
 HOLDS: list[tuple[str, dict[str, Any], Any, dict[str, Any], bool]] = [

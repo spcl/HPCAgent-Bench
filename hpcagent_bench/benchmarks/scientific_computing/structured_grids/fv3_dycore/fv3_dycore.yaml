@@ -44,8 +44,8 @@ memory_cap_gb: 10
 # sizes, and about 150 s is the cap.
 parameters:
   S:
-    ni: 32
-    nj: 32
+    ni: 58
+    nj: 58
     nk: 8
     nsteps: 3
   M:
