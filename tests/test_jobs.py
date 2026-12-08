@@ -17,7 +17,7 @@ from dace.sdfg.sdfg import build_folder_root
 from hpcagent_bench import flags, paths
 from hpcagent_bench.cluster import jobs, systems
 from hpcagent_bench.frameworks import dace_framework
-from hpcagent_bench.harness import grade_under, judge_scheduler, prepare
+from hpcagent_bench.harness import grade_under, judge_scheduler, native_slot, prepare
 
 REPO = paths.ROOT
 
@@ -198,9 +198,8 @@ def test_a_node_task_runs_one_worker_per_slot_each_its_own_rank_and_device(
     out.mkdir()
 
     def record(args: object, rank: jobs.Rank) -> int:
-        from hpcagent_bench.harness import native_call
 
-        (out / f"{rank.index}").write_text(f"{rank.size} {native_call.assigned_device()}", encoding="utf-8")
+        (out / f"{rank.index}").write_text(f"{rank.size} {native_slot.assigned_device()}", encoding="utf-8")
         return 0
 
     action = jobs.Action("record", "", lambda parser: None, record)
@@ -431,9 +430,8 @@ def test_a_task_launched_with_the_openmp_environment_runs_in_place(
     monkeypatch: pytest.MonkeyPatch, thread_limit: int | None
 ) -> None:
     from hpcagent_bench import flags
-    from hpcagent_bench.harness import native_call
 
-    monkeypatch.setattr(native_call, "launch_env_problems", list)
+    monkeypatch.setattr(native_slot, "launch_env_problems", list)
     if thread_limit is not None:
         monkeypatch.setattr(flags, "cpus_owned", lambda: thread_limit)
         monkeypatch.setenv("OMP_THREAD_LIMIT", str(thread_limit))
@@ -446,10 +444,9 @@ def test_a_task_launched_without_it_starts_again_with_libgomps_defaults(monkeypa
     import resource
 
     from hpcagent_bench import flags
-    from hpcagent_bench.harness import native_call
 
     answers = iter([["OMP_THREAD_LIMIT=None is below 96"], []])
-    monkeypatch.setattr(native_call, "launch_env_problems", lambda: next(answers))
+    monkeypatch.setattr(native_slot, "launch_env_problems", lambda: next(answers))
     monkeypatch.setattr(resource, "getrlimit", lambda _which: (8 << 20, resource.RLIM_INFINITY))
     limits: list[tuple[int, int]] = []
     monkeypatch.setattr(resource, "setrlimit", lambda _which, pair: limits.append(pair))
@@ -466,12 +463,10 @@ def test_a_task_launched_without_it_starts_again_with_libgomps_defaults(monkeypa
 def test_a_launch_the_relaunch_cannot_repair_is_refused_not_looped(monkeypatch: pytest.MonkeyPatch) -> None:
     import resource
 
-    from hpcagent_bench.harness import native_call
-
-    monkeypatch.setattr(native_call, "launch_env_problems", lambda: ["the stack limit is 1, not its hard limit 2"])
+    monkeypatch.setattr(native_slot, "launch_env_problems", lambda: ["the stack limit is 1, not its hard limit 2"])
     monkeypatch.setattr(resource, "setrlimit", lambda *_args: None)
     monkeypatch.setattr(os, "execv", lambda *args: pytest.fail(f"relaunched: {args}"))
-    with pytest.raises(native_call.OpenMPLaunchEnvError):
+    with pytest.raises(native_slot.OpenMPLaunchEnvError):
         jobs.relaunch_under_openmp_env(["prepare"])
 
 
@@ -482,9 +477,8 @@ def test_a_task_holding_the_batch_shells_whole_node_thread_limit_starts_again_wi
     under it gave every graded child 84 GiB more RLIMIT_DATA (the stacks of 168 threads it does not own) and left a
     team sized past its cores unclamped. The job task restarts with its own 24."""
     from hpcagent_bench import flags
-    from hpcagent_bench.harness import native_call
 
-    monkeypatch.setattr(native_call, "launch_env_problems", list)
+    monkeypatch.setattr(native_slot, "launch_env_problems", list)
     monkeypatch.setattr(flags, "cpus_owned", lambda: 24)
     monkeypatch.setenv("OMP_THREAD_LIMIT", "192")
     monkeypatch.setattr(resource, "setrlimit", lambda *limits: None)

@@ -22,6 +22,9 @@ from hpcagent_bench.harness import (
     grade_verify,
     grading,
     native_call,
+    native_core,
+    native_failures,
+    rep_checks,
     sandbox,
     scoring,
     scoring_scaling,
@@ -97,18 +100,18 @@ def region_fds() -> list[int]:
     return found
 
 
-def public_data() -> native_call.KernelData:
+def public_data() -> native_failures.KernelData:
     return {"x": np.arange(SIZE, dtype=np.float64), "y": np.full(SIZE, 5.0)}
 
 
-def plus_one(run: int, outputs: native_call.OutputMap) -> native_call.RepVerdict:
-    """``y == x + 1`` for the public data, as a :class:`native_call.RepVerdict`."""
+def plus_one(run: int, outputs: native_failures.OutputMap) -> rep_checks.RepVerdict:
+    """``y == x + 1`` for the public data, as a :class:`rep_checks.RepVerdict`."""
     error = float(np.max(np.abs(outputs["y"] - (np.arange(SIZE, dtype=np.float64) + 1.0))))
     return (error == 0.0, error, "" if error == 0.0 else f"run {run} is off by {error:g}")
 
 
 def measure(
-    source: str, checks: native_call.RepChecks | None, reps: int = 5, timeout: float = 60.0, parent: bool = True
+    source: str, checks: rep_checks.RepChecks | None, reps: int = 5, timeout: float = 60.0, parent: bool = True
 ) -> native_call.IsolatedCall:
     """``parent`` False: the child's clock, whose reps reach the parent through the shared regions."""
     with config.overridden("measurement.parent_clock", parent):
@@ -130,7 +133,7 @@ def measure(
 def test_a_wrong_third_rep_gets_the_verdicts_grading_the_spilled_reps_gave() -> None:
     spilled = measure(WRONG_ON_RUNS_3_AND_5, None)
     graded_at_the_end = [plus_one(run, out) for run, out in enumerate(spilled.timed_outputs, 1)]
-    checks = native_call.RepChecks(plus_one)
+    checks = rep_checks.RepChecks(plus_one)
     shared = measure(WRONG_ON_RUNS_3_AND_5, checks)
     assert checks.ran
     assert checks.verdicts == graded_at_the_end
@@ -141,7 +144,7 @@ def test_a_wrong_third_rep_gets_the_verdicts_grading_the_spilled_reps_gave() -> 
 
 @pytest.mark.sealed
 def test_the_last_reps_outputs_are_kept_when_asked() -> None:
-    checks = native_call.RepChecks(plus_one, keep_last=True)
+    checks = rep_checks.RepChecks(plus_one, keep_last=True)
     shared = measure(WRONG_ON_RUNS_3_AND_5, checks)
     assert len(shared.timed_outputs) == 1
     assert np.array_equal(shared.outputs["y"], np.full(SIZE, -2.0)), "run 5 is the last timed rep"
@@ -155,17 +158,17 @@ def test_one_reps_outputs_are_held_at_a_time(monkeypatch: pytest.MonkeyPatch, tm
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     held: list[tuple[int, int]] = []
 
-    def look(run: int, outputs: native_call.OutputMap) -> native_call.RepVerdict:
+    def look(run: int, outputs: native_failures.OutputMap) -> rep_checks.RepVerdict:
         spilled = list(tmp_path.rglob("*.npy"))
         # By file, not descriptor: a map of the region holds a descriptor of its own.
         regions = {os.fstat(fd).st_ino: os.fstat(fd).st_size for fd in region_fds()}
         held.append((len(spilled), sum(regions.values())))
         return plus_one(run, outputs)
 
-    measure(WRONG_ON_RUNS_3_AND_5, native_call.RepChecks(look), parent=False)
+    measure(WRONG_ON_RUNS_3_AND_5, rep_checks.RepChecks(look), parent=False)
     assert held == [(0, SIZE * 8)] * 5
     held.clear()
-    measure(WRONG_ON_RUNS_3_AND_5, native_call.RepChecks(look))
+    measure(WRONG_ON_RUNS_3_AND_5, rep_checks.RepChecks(look))
     assert held == [(0, 0)] * 5
 
     spilled = measure(WRONG_ON_RUNS_3_AND_5, None)
@@ -175,11 +178,11 @@ def test_one_reps_outputs_are_held_at_a_time(monkeypatch: pytest.MonkeyPatch, tm
 
 @pytest.mark.sealed
 def test_an_in_place_output_starts_every_rep_from_its_initial_values() -> None:
-    def from_five(run: int, outputs: native_call.OutputMap) -> native_call.RepVerdict:
+    def from_five(run: int, outputs: native_failures.OutputMap) -> rep_checks.RepVerdict:
         error = float(np.max(np.abs(outputs["y"] - (np.arange(SIZE, dtype=np.float64) + 5.0))))
         return (error == 0.0, error, "")
 
-    checks = native_call.RepChecks(from_five)
+    checks = rep_checks.RepChecks(from_five)
     measure(ACCUMULATES, checks)
     assert [ok for ok, _err, _detail in checks.verdicts] == [True] * 5
 
@@ -193,14 +196,14 @@ def test_the_code_under_test_cannot_change_a_rep_while_it_is_checked(
     monkeypatch.setenv("HPCAGENT_BENCH_GRADING_SEAL", sealed)
     seen: list[float] = []
 
-    def hold_still(run: int, outputs: native_call.OutputMap) -> native_call.RepVerdict:
+    def hold_still(run: int, outputs: native_failures.OutputMap) -> rep_checks.RepVerdict:
         first = np.array(outputs["y"])
         time.sleep(0.2)
         assert np.array_equal(first, outputs["y"]), f"run {run}'s outputs changed while it was checked"
         seen.append(float(np.asarray(outputs["y"][:1]).view(np.int64)[0]))
         return (True, 0.0, "")
 
-    checks = native_call.RepChecks(hold_still)
+    checks = rep_checks.RepChecks(hold_still)
     measure(SCRIBBLES, checks, parent=False)
     assert len(checks.verdicts) == 5
     assert all(not isinstance(verdict, Exception) for verdict in checks.verdicts), checks.verdicts
@@ -211,18 +214,18 @@ def test_the_code_under_test_cannot_change_a_rep_while_it_is_checked(
 def test_a_child_that_fails_before_its_reps_is_reported_not_waited_on() -> None:
     """The regions go to the child once it reaches its reps; one that dies before reports its own failure."""
     with pytest.raises(RuntimeError, match="raised at import"):
-        measure("raise RuntimeError('raised at import')\n", native_call.RepChecks(plus_one), timeout=30.0)
+        measure("raise RuntimeError('raised at import')\n", rep_checks.RepChecks(plus_one), timeout=30.0)
 
 
 @pytest.mark.sealed
 def test_the_time_a_rep_is_held_does_not_count_against_the_call() -> None:
     """Two reps held 1.5 s each, against a 1 s per-rep budget (a 2 s batch): the call still succeeds."""
 
-    def slow(run: int, outputs: native_call.OutputMap) -> native_call.RepVerdict:
+    def slow(run: int, outputs: native_failures.OutputMap) -> rep_checks.RepVerdict:
         time.sleep(1.5)
         return plus_one(run, outputs)
 
-    checks = native_call.RepChecks(slow)
+    checks = rep_checks.RepChecks(slow)
     call = native_call.call_isolated(
         write_kernel("def kern(x, y):\n    y[:] = x + 1.0\n"),
         BINDING,
@@ -241,15 +244,15 @@ def test_the_time_a_rep_is_held_does_not_count_against_the_call() -> None:
 
 def test_a_reference_timing_keeps_one_spill_file(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
     """``keep_timed_outputs=False`` drops every rep's outputs but the last; their spill files go with them."""
-    monkeypatch.setattr(native_call, "KEEP_TIMED_OUTPUTS", False)
-    monkeypatch.setattr(native_call, "FOLLOWUP_SPILL_ROOT", str(tmp_path))
+    monkeypatch.setattr(native_failures.CHILD, "keep_timed_outputs", False)
+    monkeypatch.setattr(native_failures.CHILD, "followup_spill_root", str(tmp_path))
 
     def call_with(
-        src: native_call.KernelData, warming: bool, is_followup: bool = False
-    ) -> tuple[native_call.OutputMap | None, int]:
+        src: native_failures.KernelData, warming: bool, is_followup: bool = False
+    ) -> tuple[native_failures.OutputMap | None, int]:
         return (None if warming else {"y": np.zeros(SIZE)}), 1000
 
-    timed, _samples, _extras = native_call.sampled_calls(call_with, {}, None, 5, 1, 0.0, None, (), "probe")
+    timed, unused_samples, unused_extras = native_core.sampled_calls(call_with, {}, None, 5, 1, 0.0, None, (), "probe")
     assert len(timed) == 1
     assert [p.name for p in tmp_path.glob("*.npy")] == [pathlib.Path(timed[0]["y"].path).name]
 
@@ -267,7 +270,7 @@ def score_with(monkeypatch: pytest.MonkeyPatch, checked: bool) -> grade_records.
         *_a: object,
         reps: int = 1,
         followups: tuple[object, ...] = (),
-        checks: native_call.RepChecks | None = None,
+        checks: rep_checks.RepChecks | None = None,
         **_kw: object,
     ) -> native_call.IsolatedCall:
         timed = tuple({"C": np.full(1, float(run))} for run in range(1, max(1, reps) + 1))
@@ -276,7 +279,7 @@ def score_with(monkeypatch: pytest.MonkeyPatch, checked: bool) -> grade_records.
             checks.verdicts.extend(checks.check(run, out) for run, out in enumerate(timed, 1))
             checks.ran = True
             timed = (timed[-1],) if checks.keep_last else ()
-        probes = native_call.CallProbes()
+        probes = native_failures.CallProbes()
         return native_call.IsolatedCall(
             timed[-1] if timed else {}, [1000] * max(1, reps), probes, [{} for _ in followups], timed
         )
