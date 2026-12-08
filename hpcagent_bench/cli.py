@@ -862,6 +862,13 @@ def cmd_clean(args: argparse.Namespace) -> int:
     return clean_main(args.forwarded)
 
 
+def cmd_health(args: argparse.Namespace) -> int:
+    """The current problems of a fused job (:mod:`hpcagent_bench.cluster.fused_health`)."""
+    from hpcagent_bench.cluster.fused_health import main as health_main
+
+    return health_main(args.forwarded)
+
+
 def cmd_serve_bench(args: argparse.Namespace) -> int:
     """Benchmark a served configuration (:mod:`hpcagent_bench.cluster.serve_bench`)."""
     from hpcagent_bench.cluster.serve_bench import main as serve_bench_main
@@ -1457,6 +1464,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cl.set_defaults(func=cmd_clean)
 
+    he = sub.add_parser("health", help="the current problems of a fused job, from its launcher's record")
+    he.add_argument(
+        "forwarded",
+        nargs=argparse.REMAINDER,
+        metavar="<logs dir> [--runs-root DIR] ...",
+        help="forwarded to hpcagent_bench.cluster.fused_health.main(); see 'hpcagent-bench health --help'",
+    )
+    he.set_defaults(func=cmd_health)
+
     sb = sub.add_parser("serve-bench", help="benchmark a served configuration with an agent-shaped load")
     sb.add_argument(
         "forwarded",
@@ -1501,6 +1517,7 @@ FORWARDED = {
     "collect": cmd_collect,
     "compare": cmd_compare,
     "extract": cmd_extract,
+    "health": cmd_health,
     "job": cmd_job,
     "owed": cmd_owed,
     "plot": cmd_plot,

@@ -38,6 +38,13 @@
 # file holds an @hold line (a job script that runs another launcher or step on the same nodes afterwards).
 # Each run logs to <instances dir>/logs/<run id>-<name>.{out,err}; this script logs starts and ends. It exits 1 when a
 # run failed.
+# The record `hpcagent-bench health` reads: logs/events.jsonl (one JSON object per queued, start, end, dropped and
+# released event; each start carries the line's attempt number, so a requeued line's latest attempt is known) and
+# logs/state.json (rewritten every round: free nodes, queued lines, running lines). A run finds its note file in
+# FUSED_NOTE_FILE: a line that exits at once by design writes `claimed` (another launcher has the work) or
+# `handed-off` (a guard passed it on), and an owner who stops a run on purpose writes `cancelled` there before the
+# kill; the end event carries the note, and the report counts none of them as a failure. A line's
+# FUSED_SUPERSEDES=<name>[,<name>] word marks the lines it replaces (a fixed copy under a new name).
 # Inference pools: a setup whose env sets INFERENCE_SOURCE=pool and INFERENCE_POOL_DIR=<pool> serves from the live
 # servers of that pool, which the @serve line naming SERVE_POOL=<pool> starts (serve-only.sbatch SERVE_POOL); its
 # agent driver re-reads the pool for every episode. A pool setup starts together with a server when its pool has none
@@ -58,6 +65,16 @@ LOG_DIR="$(dirname -- "${INSTANCES}")/logs"
 MIN_LEFT_S="${FUSED_MIN_LEFT_SECONDS:-3600}"
 POLL_S="${FUSED_POLL_SECONDS:-30}"
 mkdir -p -- "${LOG_DIR}"
+EVENTS="${LOG_DIR}/events.jsonl"
+STATE="${LOG_DIR}/state.json"
+# event <kind> [key=value ...]: append one JSON object to EVENTS. Values are single words (names, run ids, node lists).
+event() {
+    local kind="$1" pair out
+    shift
+    out="{\"t\": \"$(date -Is)\", \"job\": \"${SLURM_JOB_ID:-}\", \"event\": \"${kind}\""
+    for pair in "$@"; do out+=", \"${pair%%=*}\": \"${pair#*=}\""; done
+    printf '%s}\n' "${out}" >>"${EVENTS}"
+}
 [[ -z "${FUSED_AUTO_FREE:-}" ]] || { echo "launch_fused: FUSED_AUTO_FREE is gone: nodes are always released once nothing is queued; an @hold line keeps them" >&2; exit 2; }
 # A launcher on FUSED_NODES runs as a step on another launcher's nodes, which are not its own to release.
 AUTO_FREE=1
@@ -108,7 +125,7 @@ take_lines() {
         [[ "${line}" == "@serve "* ]] || continue
         line="${line#@serve }"
         pool="$(word_value SERVE_POOL "${line}")"
-        [[ -n "${pool}" ]] || { echo "$(date -Is) never started (an @serve line names no SERVE_POOL): ${line}"; dropped=$((dropped + 1)); continue; }
+        [[ -n "${pool}" ]] || { echo "$(date -Is) never started (an @serve line names no SERVE_POOL): ${line}"; event dropped name="${line%% *}" reason=no-pool; dropped=$((dropped + 1)); continue; }
         [[ -n "${template_of[${pool}]:-}" ]] || { serve_count[${pool}]=0; pools+=("${pool}"); }
         template_of[${pool}]="${line}"
         # A server file another job left (a server killed before its EXIT trap) would route episodes to a dead URL.
@@ -123,8 +140,10 @@ take_lines() {
         n="$(need "${line}")"
         if (( n >= 1 && n <= total_nodes )); then
             queue+=("${line}")
+            event queued name="${line%% *}" nodes="${n}"
         else
             echo "$(date -Is) never started (${n} nodes, the launcher has ${total_nodes}): ${line}"
+            event dropped name="${line%% *}" reason=too-wide
             dropped=$((dropped + 1))
         fi
     done
@@ -143,7 +162,7 @@ read_inbox() {
 }
 # Assigned empty: bash 4.4 (the compute nodes') counts an unassigned array as unbound under `set -u`, so a launcher
 # that starts no line died on `${#name_of[@]}` (job 762148).
-declare -A name_of=() nodes_of=() run_of=() server_pool=() user_pool=() retired=()
+declare -A name_of=() nodes_of=() run_of=() server_pool=() user_pool=() retired=() started_at=() attempt_of=()
 # FUSED_FIRST_INDEX: a second launcher inside the same job (on the nodes the first one's ended runs freed) numbers
 # its runs on from there. With $SCRATCH set, every launcher of the job also claims each id in one shared directory
 # (mkdir is atomic) and skips an id another launcher took: launchers whose ranges meet never share a run id (774025).
@@ -201,6 +220,7 @@ start_server() {
     serve_count[$1]=$((serve_count[$1] + 1))
     start "${line%% *}-${serve_count[$1]} ${line#* }"
     server_pool[$!]="$1"
+    event server name="${line%% *}-${serve_count[$1]}" pool="$1"
 }
 
 seconds_left() {
@@ -242,8 +262,13 @@ start() {
     done
     slice="$(IFS=,; echo "${free_nodes[*]:0:n}")"
     free_nodes=("${free_nodes[@]:n}")
+    attempt_of[${name}]=$((${attempt_of[${name}]:-0} + 1))
     echo "$(date -Is) start ${name} run_id=${run_id} nodes=${slice}"
+    event start name="${name}" run_id="${run_id}" nodes="${slice}" attempt="${attempt_of[${name}]}" \
+        kind="$([[ "${words[0]}" == bash && "${words[1]}" == */services.sbatch ]] && echo setup || echo command)" \
+        supersedes="$(word_value FUSED_SUPERSEDES "$1")"
     (
+        export FUSED_NOTE_FILE="${LOG_DIR}/${run_id}-${name}.note"
         # The run sees its slice as its whole allocation; srun still places its steps inside this job.
         export HPCAGENT_BENCH_RUN_ID="${run_id}" SLURM_JOB_NODELIST="${slice}" SLURM_NODELIST="${slice}"
         export SLURM_JOB_NUM_NODES="${n}" SLURM_NNODES="${n}" SLURM_NTASKS="${n}" SLURM_NPROCS="${n}"
@@ -258,6 +283,7 @@ start() {
         exec "${words[@]}"
     ) >"${LOG_DIR}/${run_id}-${name}.out" 2>"${LOG_DIR}/${run_id}-${name}.err" &
     name_of[$!]="${name}"
+    started_at[$!]="$(date +%s)"
     nodes_of[$!]="${slice}"
     run_of[$!]="${run_id}"
     local pool
@@ -323,6 +349,7 @@ fill() {
     local -a waiting=()
     if (( $(seconds_left) < MIN_LEFT_S )); then
         ((${#queue[@]} == 0)) || echo "$(date -Is) not starting ${#queue[@]} run(s): under ${MIN_LEFT_S}s left"
+        for i in "${!queue[@]}"; do event dropped name="${queue[i]%% *}" reason=min-left; done
         dropped=$((dropped + ${#queue[@]}))
         queue=()
         return
@@ -331,6 +358,7 @@ fill() {
         floor="$(word_value FUSED_LINE_MIN_LEFT "${queue[i]}")"
         if [[ "${floor}" =~ ^[0-9]+$ ]] && left="$(seconds_left_known)" && ((left < floor)); then
             echo "$(date -Is) not starting ${queue[i]%% *}: ${left}s left, under its FUSED_LINE_MIN_LEFT=${floor}"
+            event dropped name="${queue[i]%% *}" reason=line-min-left
             dropped=$((dropped + 1))
             continue
         fi
@@ -366,11 +394,26 @@ release_free() {
     done
     if scontrol update JobId="${SLURM_JOB_ID}" NodeList="$(IFS=,; echo "${keep[*]}")" >/dev/null; then
         echo "$(date -Is) released ${drop[*]}"
+        event released nodes="$(IFS=,; echo "${drop[*]}")"
         free_nodes=(${kept_host:+"${kept_host}"})
     else
         echo "$(date -Is) could not release ${drop[*]}; keeping every node from here on" >&2
         AUTO_FREE=0
     fi
+}
+
+# write_state: STATE as of now (tmp + mv, so a reader never sees half a file).
+write_state() {
+    local pid sep="" running="" queued="" i
+    for pid in "${!name_of[@]}"; do
+        running+="${sep}{\"name\": \"${name_of[${pid}]}\", \"run_id\": \"${run_of[${pid}]}\", \"nodes\": \"${nodes_of[${pid}]}\", \"since\": ${started_at[${pid}]}, \"attempt\": ${attempt_of[${name_of[${pid}]}]:-1}, \"server\": $([[ -n "${server_pool[${pid}]:-}" ]] && echo true || echo false)}"
+        sep=", "
+    done
+    sep=""
+    for i in "${!queue[@]}"; do queued+="${sep}\"${queue[i]%% *}\""; sep=", "; done
+    printf '{"t": %s, "job": "%s", "hold": %s, "free": "%s", "queued": [%s], "running": [%s]}\n' "$(date +%s)" \
+        "${SLURM_JOB_ID:-}" "$([[ "${AUTO_FREE}" == 1 ]] && echo false || echo true)" "$(IFS=,; echo "${free_nodes[*]}")" \
+        "${queued}" "${running}" >"${STATE}.tmp" && mv -f -- "${STATE}.tmp" "${STATE}"
 }
 
 total_nodes=${#free_nodes[@]}
@@ -380,6 +423,7 @@ read_inbox
 fill
 reassign
 release_free
+write_state
 # Runs while a run is running, or free nodes wait out the grace for inbox work.
 while ((${#name_of[@]} || idle_since)); do
     sleep "${POLL_S}"
@@ -390,17 +434,22 @@ while ((${#name_of[@]} || idle_since)); do
         wait "${pid}"
         status=$?
         echo "$(date -Is) end ${name_of[${pid}]} status=${status} nodes=${nodes_of[${pid}]}"
+        note="$(head -c 64 -- "${LOG_DIR}/${run_of[${pid}]}-${name_of[${pid}]}.note" 2>/dev/null | head -1 | tr -cd 'a-z-')"
+        [[ -n "${note}" || -z "${retired[${pid}]:-}" ]] || note=stopped
+        event end name="${name_of[${pid}]}" run_id="${run_of[${pid}]}" status="${status}" note="${note}" \
+            nodes="${nodes_of[${pid}]}"
         ((status == 0)) || [[ -n "${retired[${pid}]:-}" ]] || failed=1
         # A server killed before its EXIT trap leaves its file; no setup may stripe onto it.
         [[ -z "${server_pool[${pid}]:-}" ]] || rm -f -- "${server_pool[${pid}]}/servers/${run_of[${pid}]}.json"
         IFS=, read -r -a back <<<"${nodes_of[${pid}]}"
         free_nodes+=("${back[@]}")
         unset "name_of[${pid}]" "nodes_of[${pid}]" "run_of[${pid}]" "server_pool[${pid}]" "user_pool[${pid}]" \
-            "retired[${pid}]"
+            "retired[${pid}]" "started_at[${pid}]"
     done
     fill
     reassign
     release_free
+    write_state
 done
 ((dropped == 0)) || { echo "$(date -Is) ${dropped} line(s) never started" >&2; failed=1; }
 exit "${failed}"

@@ -8,6 +8,11 @@
 - `launch_fused.sbatch` reads the lines files dropped into `FUSED_INBOX` (default `<instances>.inbox`) every round,
   so new work lands on nodes a running job still holds, and releases free nodes only after nothing was queued for
   `FUSED_RELEASE_GRACE_SECONDS` (default 1800; the launcher tests set 0).
+- `hpcagent-bench health <logs dir>` (#291): the current problems of a fused job, one line each, from the launcher's
+  new record (`logs/events.jsonl`, `logs/state.json`): lines whose latest attempt failed or never started, idle nodes
+  while lines wait, a command line stuck at one busy core, `canon` rows that failed validation, and rate-limit and
+  auth errors per key slot. Requeued and superseded lines (`FUSED_SUPERSEDES`), owner cancels and claim or guard
+  exits (`FUSED_NOTE_FILE`) are not failures. It replaces the workspace's `experiments/job_health.py`.
 
 ## 1.0.6 (2026-12-07)
 
