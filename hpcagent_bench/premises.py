@@ -312,24 +312,45 @@ def bounded_validate(ctx: Context) -> str | None:
     return None
 
 
-def small_validate(ctx: Context) -> str | None:
-    """A small symbol is a size, never a scale axis, and every preset and its fuzz range stay below ``below``."""
+def size_ranges(spec: "BenchSpec", name: str) -> list[tuple[int | float, int | float]]:
+    """The bounds of size ``name`` in every preset and its fuzz range (statically unbounded ones left out)."""
     from hpcagent_bench.spec import fuzz_bounds  # deferred: spec imports this module's users
 
+    fuzzed = fuzz.resolve_ranges(spec.parameters, config_names=frozenset(spec.config))
+    ranges = [fuzz_bounds(preset[name]) for preset in spec.parameters.values() if name in preset]
+    if name in fuzzed:
+        ranges.append(fuzz_bounds(fuzzed[name]))
+    return [bounds for bounds in ranges if bounds is not None]
+
+
+def small_validate(ctx: Context) -> str | None:
+    """``small(s)`` means ``1 <= s < below <= N`` for every size ``N`` not declared small (dace drops ``s >= N``):
+    ``s`` is a size, never a scale axis, below ``below`` in every preset and fuzz range, and every other size that
+    is not declared small starts at ``below`` or above in every preset and fuzz range."""
     spec = ctx.spec
-    if ctx.subject not in {name for preset in spec.parameters.values() for name in preset} - spec.config_names:
+    sizes = {name for preset in spec.parameters.values() for name in preset} - spec.config_names
+    if ctx.subject not in sizes:
         return "small applies to a size symbol"
     if ctx.subject in spec.scale_axes:
         return "a small symbol is never a scale axis"
     below = number(ctx.params["below"])
     if below is None or below < 2:
         return "small needs below >= 2"
-    fuzzed = fuzz.resolve_ranges(spec.parameters, config_names=frozenset(spec.config))
-    ranges = [fuzz_bounds(preset[ctx.subject]) for preset in spec.parameters.values() if ctx.subject in preset]
-    if ctx.subject in fuzzed:
-        ranges.append(fuzz_bounds(fuzzed[ctx.subject]))
-    wide = [bounds for bounds in ranges if bounds is not None and not (bounds[0] >= 1 and bounds[1] < below)]
-    return f"small needs 1 <= {ctx.subject} < {below:g} in every preset and fuzz range (got {wide})" if wide else None
+    wide = [bounds for bounds in size_ranges(spec, ctx.subject) if not (bounds[0] >= 1 and bounds[1] < below)]
+    if wide:
+        return f"small needs 1 <= {ctx.subject} < {below:g} in every preset and fuzz range (got {wide})"
+    small = {subject for subject, uses in (spec.premises or {}).items() if any(use.name == "small" for use in uses)}
+    under = {
+        name: low
+        for name in sorted(sizes - small)
+        if (low := min((bounds[0] for bounds in size_ranges(spec, name)), default=below)) < below
+    }
+    if under:
+        return (
+            f"small({ctx.subject}) needs every size not declared small at {below:g} or above, but {under} start "
+            f"lower: declare them small, lower below, or raise them"
+        )
+    return None
 
 
 def segment_injective_validate(ctx: Context) -> str | None:

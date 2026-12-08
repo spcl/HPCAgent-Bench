@@ -32,7 +32,7 @@ SITE = hermetic_site("premisetest", "perm", "ptr", "idx", "grid", "x", "N", "NNZ
 LEAN = pathlib.Path(paths.ROOT) / "lean" / "Premises.lean"
 
 
-def manifest(block: dict[str, Any], k_preset: int = 4) -> dict[str, Any]:
+def manifest(block: dict[str, Any], k_preset: int = 3) -> dict[str, Any]:
     return {
         "args": {
             "perm": {"shape": "(N,)", "dtype": "int64"},
@@ -51,11 +51,11 @@ BLOCK = {
     "ptr": ["nondecreasing"],
     "idx": [{"segment_injective": {"segments": "ptr"}}],
     "grid": [{"bounded": {"low": -1.0, "high": 1.0}}],
-    "K": [{"small": {"note": "the rows"}}],
+    "K": [{"small": {"note": "the rows", "below": 4}}],
 }
 
 
-def spec_of(block: dict[str, Any], k_preset: int = 4) -> BenchSpec:
+def spec_of(block: dict[str, Any], k_preset: int = 3) -> BenchSpec:
     return BenchSpec.from_dict(manifest(block, k_preset), SITE, source="<test>")
 
 
@@ -85,12 +85,13 @@ def test_a_bad_premise_use_is_refused_at_load(block: dict[str, Any], message: st
         spec_of(block)
 
 
-def test_small_holds_every_preset_below_its_bound() -> None:
-    assert premises.symbol_facts(spec_of({"K": ["small"]})).small == {"K"}
-    with pytest.raises(ValueError, match="small needs 1 <= K < 64"):
-        spec_of({"K": ["small"]}, k_preset=64)
+def test_small_is_below_its_bound_and_every_other_size_at_or_above_it() -> None:
+    """``small(K)`` reads ``1 <= K < below <= N`` for every size ``N`` not declared small (dace drops ``K >= N``)."""
+    assert premises.symbol_facts(spec_of({"K": [{"small": {"below": 4}}]})).small == {"K"}
     with pytest.raises(ValueError, match="small needs 1 <= K < 4"):
-        spec_of({"K": [{"small": {"below": 4}}]})
+        spec_of({"K": [{"small": {"below": 4}}]}, k_preset=4)
+    with pytest.raises(ValueError, match="every size not declared small at 64 or above, but {'N': "):
+        spec_of({"K": ["small"]})  # the fuzz range of N starts far below 64
 
 
 HOLDS: list[tuple[str, dict[str, Any], Any, dict[str, Any], bool]] = [
@@ -193,7 +194,7 @@ def test_a_violated_premise_raises_naming_every_failure() -> None:
     }
     premises.check(spec, good)
     with pytest.raises(premises.PremiseViolation, match="perm violates permutation; K violates small"):
-        premises.check(spec, {**good, "perm": np.array([1, 1, 2]), "K": 64})
+        premises.check(spec, {**good, "perm": np.array([1, 1, 2]), "K": 4})
     with pytest.raises(premises.PremiseViolation, match="idx violates segment_injective"):
         premises.check(spec, {**good, "idx": np.array([4, 5, 5])})
 
@@ -217,7 +218,7 @@ def test_the_premises_are_stated_and_handed_to_dace_only_with_the_toggle_on() ->
             "the entries of `idx` are pairwise distinct within each segment [`ptr`[r], `ptr`[r + 1]) "
             "(the column indices of one CSR row)",
             "every entry of `grid` is in [-1.0, 1.0]",
-            "`K` (the rows) is small: 1 <= `K` < 64, far below the sizes not declared small",
+            "`K` (the rows) is small: 1 <= `K` < 4, far below the sizes not declared small",
         ]
         facts = premises.symbol_facts(spec)
         assert facts.small == {"K"} and "K" in facts.positive and "K" in facts.nonnegative
