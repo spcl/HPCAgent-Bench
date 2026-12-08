@@ -34,8 +34,8 @@ from dace.codegen.instrumentation.report import DurationEvent
 from dace.frontend.python.parser import DaceProgram
 from dace.transformation.dataflow import MapCollapse
 
-from hpcagent_bench import array_facts, languages, modules, paths, phase_clock
 from hpcagent_bench import flags as bench_flags
+from hpcagent_bench import languages, modules, paths, phase_clock, premises
 from hpcagent_bench.categories import Language
 from hpcagent_bench.cpf import bridge as cpf_bridge
 from hpcagent_bench.cpf import canonical as cpf_canonical
@@ -401,12 +401,8 @@ class PipelineContext:
     :meth:`DaceFramework.optimize`."""
 
     device: dace_dtypes.DeviceType
-    #: The size symbols the manifest declares small (``public.scales``), declared before ``canonicalize``.
-    small: frozenset[str] = frozenset()
-    #: The symbols ``canonicalize`` may treat as non-negative (:func:`cpf_canonical.nonnegative_symbols`).
-    nonnegative: frozenset[str] = frozenset()
-    #: The size symbols ``canonicalize`` may treat as positive (:func:`cpf_canonical.positive_symbols`).
-    positive: frozenset[str] = frozenset()
+    #: The small, non-negative and positive symbols, declared before ``canonicalize`` (:func:`premises.symbol_facts`).
+    symbols: premises.SymbolFacts = premises.NO_SYMBOL_FACTS
     #: Run on the offloaded program before ``finalize_for_target`` tiles its device maps by their blocks: a tuner
     #: sets each map's ``gpu_block_size`` here. GPU pipelines only.
     offloaded: Callable[[dace.SDFG], None] | None = None
@@ -506,10 +502,11 @@ def pipeline_canonicalize(sdfg: dace.SDFG, ctx: PipelineContext) -> None:
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
 
     target = "gpu" if ctx.device is dace_dtypes.DeviceType.GPU else "cpu"
-    cpf_canonical.declare_small(sdfg, ctx.small)
-    cpf_canonical.declare_positive(sdfg, ctx.positive)
+    cpf_canonical.declare_symbols(sdfg, ctx.symbols)
     # One validate of the result; validate_all would re-validate after every stage (a bisect aid).
-    canonicalize(sdfg, target=target, validate=True, validate_all=False, nonnegative_symbols=sorted(ctx.nonnegative))
+    canonicalize(
+        sdfg, target=target, validate=True, validate_all=False, nonnegative_symbols=sorted(ctx.symbols.nonnegative)
+    )
     if target == "gpu":
         offload_to_gpu(sdfg)
         if ctx.offloaded is not None:
@@ -780,29 +777,26 @@ class DaceFramework(Framework):
         if importlib.util.find_spec(module) is None:
             raise NotSupportedByFramework(self.fname, bench.spec.short_name, f"no {module.rpartition('.')[2]}.py")
         program: DaceProgram = modules.member(importlib.import_module(module), bench.spec.func_name, DaceProgram)
-        array_facts.apply_to_program(bench.spec, program)
+        premises.apply_to_program(bench.spec, program)
         return program
 
     def import_kernel(self, bench: Benchmark) -> DaceProgram:
-        """Import the kernel module and return the ``@dace.program``, carrying the kernel's active array facts."""
+        """Import the kernel module and return the ``@dace.program``, carrying the kernel's active premises."""
         self.ensure_impls(bench)
         program: DaceProgram = modules.member(self.kernel_module(bench), bench.spec.func_name, DaceProgram)
-        array_facts.apply_to_program(bench.spec, program)
+        premises.apply_to_program(bench.spec, program)
         return program
 
     def build_context(
         self, spec: BenchSpec | None = None, offloaded: Callable[[dace.SDFG], None] | None = None
     ) -> PipelineContext:
-        """The record the pipelines run against: this flavor's device, ``spec``'s small, non-negative and positive
-        symbols (none without a spec), ``offloaded`` (:attr:`PipelineContext.offloaded`), and the opt-in residuals
+        """The record the pipelines run against: this flavor's device, ``spec``'s symbol facts (none without a spec), ``offloaded`` (:attr:`PipelineContext.offloaded`), and the opt-in residuals
         from the environment (:func:`~hpcagent_bench.frameworks.dace_options.from_env`), off unless named."""
         device = dace_dtypes.DeviceType.GPU if self.column.arch is Arch.GPU else dace_dtypes.DeviceType.CPU
         options = from_env()
         return PipelineContext(
             device=device,
-            small=cpf_canonical.small_symbols(spec) if spec is not None else frozenset(),
-            nonnegative=cpf_canonical.nonnegative_symbols(spec) if spec is not None else frozenset(),
-            positive=cpf_canonical.positive_symbols(spec) if spec is not None else frozenset(),
+            symbols=premises.symbol_facts(spec),
             offloaded=offloaded,
             maximal=options.maximal,
             remove_transients=options.remove_transients,
@@ -814,7 +808,7 @@ class DaceFramework(Framework):
 
     def sdfg_fingerprint(self, bench: Benchmark) -> str:
         """Freshness key for a kernel's cached base SDFG: the numpy reference, the generated
-        ``<module>_dace.py``, the precision, the active array facts, the DaCe tree
+        ``<module>_dace.py``, the precision, the premises (:func:`premises.key`), the DaCe tree
         (:func:`framework_cache.dace_tree_fingerprint`) and the HPCAgent-Bench tree
         (:func:`framework_cache.bench_tree_fingerprint`)."""
         from hpcagent_bench import cache_files, framework_cache, paths
@@ -827,9 +821,7 @@ class DaceFramework(Framework):
             if p.exists():
                 parts.append(p.read_bytes())
         parts.append(str(self.datatype).encode())
-        facts = array_facts.key(bench.spec)
-        if facts is not None:
-            parts.append(json.dumps(facts, sort_keys=True).encode())
+        parts.append(json.dumps(premises.key(bench.spec), sort_keys=True).encode())
         parts.append(framework_cache.dace_tree_fingerprint().encode())
         parts.append(framework_cache.bench_tree_fingerprint().encode())
         return cache_files.sha256_hex(b"\x00".join(parts))

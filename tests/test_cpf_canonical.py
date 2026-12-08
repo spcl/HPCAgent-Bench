@@ -11,6 +11,7 @@ import dace
 import numpy as np
 import pytest
 
+from hpcagent_bench import premises
 from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.cpf import cache as cpf_cache
 from hpcagent_bench.cpf import canonical as cpf_canonical
@@ -24,15 +25,15 @@ class FakeSpec:
 
     def __init__(self, short_name: str) -> None:
         self.short_name = short_name
-        self.public = None  # no public block: no small symbols (cpf_canonical.small_symbols)
+        self.public = None
 
 
 @pytest.fixture(autouse=True)
 def no_sign_facts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """:class:`FakeSpec` has no binding to read integer scalars from: these tests key and produce entries
-    without non-negative symbols, as a kernel declaring none would."""
-    monkeypatch.setattr(cpf_canonical, "nonnegative_symbols", lambda spec: frozenset())
-    monkeypatch.setattr(cpf_canonical, "positive_symbols", lambda spec: frozenset())
+    """:class:`FakeSpec` has no binding or presets to read symbols from: these tests key and produce entries
+    without premises, as a kernel declaring none would."""
+    monkeypatch.setattr(premises, "symbol_facts", lambda spec: premises.SymbolFacts())
+    monkeypatch.setattr(premises, "key", lambda spec: {})
 
 
 def program(tmp_path: pathlib.Path, text: str = PROGRAM) -> pathlib.Path:
@@ -161,7 +162,7 @@ def test_a_stats_dict_records_the_stage_that_settled_each_loop() -> None:
     settled by a named stage or left remaining, and the solver seconds are reported."""
     sdfg = doubled.to_sdfg(simplify=False)
     stats: dict[str, object] = {}
-    cpf_canonical.canonicalize_for(sdfg, Target.CPU, nonnegative=frozenset({"N"}), stats=stats)
+    cpf_canonical.canonicalize_for(sdfg, Target.CPU, premises.SymbolFacts(nonnegative=frozenset({"N"})), stats=stats)
     settled, remaining = stats["settled"], stats["remaining"]
     assert isinstance(settled, list) and settled, stats
     assert isinstance(remaining, list)
