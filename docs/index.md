@@ -50,6 +50,7 @@ prompts
 writing_an_agent
 jobs
 sample_sc_triton
+triton-sc-audit
 containers
 ```
 
