@@ -14,7 +14,7 @@ import pytest
 from hpcagent_bench import config
 from hpcagent_bench.anticheat import Effect, Finding, Judgement
 from hpcagent_bench.categories import Language, SourceMode
-from hpcagent_bench.harness import recording, results_db, results_schema
+from hpcagent_bench.harness import record_identity, recording, results_db, results_schema
 from hpcagent_bench.harness.envelope import Submission
 from hpcagent_bench.harness.grade_records import Score
 from hpcagent_bench.harness.outcomes import RunStatus
@@ -91,7 +91,7 @@ def _joined(db: str, table: str, columns: tuple[str, ...] = IDENTITY) -> list[tu
 def test_the_identity_lives_on_setups_and_nowhere_else(tmp_path: pathlib.Path) -> None:
     """One fact per condition. Repeated onto every grade it could disagree between grades of one
     run, and nothing would say which copy was right."""
-    conn = recording.connect(str(tmp_path / "r.db"))
+    conn = record_identity.connect(str(tmp_path / "r.db"))
     try:
         setups = {r[1] for r in conn.execute("PRAGMA table_info(setups)")}
         assert set(IDENTITY) | {"language"} <= setups
@@ -131,7 +131,7 @@ def test_the_recorded_packet_is_the_packet_column_whatever_the_language_says(tmp
     config.set_override("record.language", "hip-perf-playbook-amd")
     config.set_override("record.packet", "lang-skills")
     try:
-        assert recording.packet_tag() == "lang-skills"
+        assert record_identity.packet_tag() == "lang-skills"
     finally:
         config.clear_override("record.language")
         config.clear_override("record.packet")
@@ -167,7 +167,7 @@ def test_an_untagged_run_stores_the_empty_default(tmp_path: pathlib.Path) -> Non
     finally:
         config.clear_override("record.study")
     assert _runs(db, ("study", "model", "setup", "harness")) == [
-        ("", "", recording.ADHOC_EPISODE_ID, results_schema.DEFAULT_HARNESS)
+        ("", "", record_identity.ADHOC_EPISODE_ID, results_schema.DEFAULT_HARNESS)
     ]
 
 
@@ -272,7 +272,7 @@ def test_a_setup_that_declares_no_language_records_none_rather_than_the_request(
 def test_a_local_episode_records_the_local_job(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Outside Slurm an episode's job is :data:`results_schema.LOCAL_JOB`, never NULL: ``(job, label)`` is its
     whole identity, and a second episode of that label is the same one."""
-    monkeypatch.delenv(recording.JOB_ENV, raising=False)
+    monkeypatch.delenv(record_identity.JOB_ENV, raising=False)
     db = str(tmp_path / "r.db")
     recording.record_call(
         _score(), Task(KERNEL, SourceMode.RESTRICTED, Language.C), status=RunStatus.OK, route="score", path=db
@@ -340,7 +340,7 @@ def test_the_harness_comes_from_the_launcher_env(tmp_path: pathlib.Path, monkeyp
     # Inside the container the tree has no repository, so git cannot answer and every run recorded a NULL commit;
     # the commit record_identity.sh stamps is the only record of which code ran.
     db = str(tmp_path / "commit.db")
-    monkeypatch.delenv(recording.SNAPSHOT_COMMIT_ENV, raising=False)
+    monkeypatch.delenv(record_identity.SNAPSHOT_COMMIT_ENV, raising=False)
     monkeypatch.setenv("HPCAGENT_BENCH_RECORD_COMMIT", "c4227a166")
     recording.record_call(
         _score(), Task(KERNEL, SourceMode.RESTRICTED, Language.C), status=RunStatus.OK, route="score", path=db
@@ -351,16 +351,16 @@ def test_the_harness_comes_from_the_launcher_env(tmp_path: pathlib.Path, monkeyp
     # stamp names the commit it was planned at and the snapshot names the code that ran. The snapshot is read raw:
     # an all-digit short sha must not come back as an int.
     db = str(tmp_path / "job-commit.db")
-    monkeypatch.setenv(recording.SNAPSHOT_COMMIT_ENV, "012345678")
+    monkeypatch.setenv(record_identity.SNAPSHOT_COMMIT_ENV, "012345678")
     recording.record_call(
         _score(), Task(KERNEL, SourceMode.RESTRICTED, Language.C), status=RunStatus.OK, route="score", path=db
     )
     assert commits_of(db) == [("012345678",)]
 
     # A checkout with no git HEAD exports an EMPTY snapshot commit, and the planned one stands.
-    monkeypatch.setenv(recording.SNAPSHOT_COMMIT_ENV, " ")
-    assert recording.snapshot_commit() is None
-    assert recording.commit_tag() == "c4227a166"
+    monkeypatch.setenv(record_identity.SNAPSHOT_COMMIT_ENV, " ")
+    assert record_identity.snapshot_commit() is None
+    assert record_identity.commit_tag() == "c4227a166"
 
 
 def _harness_db(db: str, monkeypatch: pytest.MonkeyPatch) -> None:

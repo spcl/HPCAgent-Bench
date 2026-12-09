@@ -5,7 +5,7 @@
 A distributed run cannot share one SQLite file: WAL needs a ``-shm`` mapping that Lustre/NFS do not
 provide, and rollback-journal locking over them is unreliable. Each rank therefore writes its own
 persistent shard and the shards are merged afterwards by natural key (:func:`results_merge.merge`, through
-:func:`recording.aggregate`).
+:func:`record_identity.aggregate`).
 """
 
 import contextlib
@@ -20,7 +20,7 @@ from hpcagent_bench import cli
 from hpcagent_bench.cluster import merge_results
 from hpcagent_bench.harness import (
     grade_under,
-    recording,
+    record_identity,
     results_db,
     results_merge,
     results_rewrite,
@@ -41,7 +41,7 @@ def seed_shard(
     run belongs to -- so the shard has to hold that row or the merged DB describes grades nothing
     can attribute. ``timestamp`` stamps the sweep rows: two shards' sweeps ran at different times."""
     setup = run.split(".", maxsplit=1)[0]
-    with contextlib.closing(recording.connect(path)) as conn:
+    with contextlib.closing(record_identity.connect(path)) as conn:
         results_db.ensure_setup(conn, results_db.Setup(setup, language, "cpu", study="agg", model="stub-model"))
         episode_id = results_db.ensure_episode(conn, setup, run, results_schema.LOCAL_JOB)
         for kernel in kernels:
@@ -78,18 +78,20 @@ def test_shard_paths_order_numerically(tmp_path: pathlib.Path) -> None:
     """Shard 10 must merge after shard 9, which a lexical sort gets wrong; the base and unrelated files are no shard."""
     base = str(tmp_path / "hpcagent_bench.db")
     for shard in (0, 2, 9, 10):
-        pathlib.Path(recording.shard_db_path(shard, base)).open("w").close()
+        pathlib.Path(record_identity.shard_db_path(shard, base)).open("w").close()
     for unrelated in (base, str(tmp_path / "hpcagent_benchX.db"), str(tmp_path / "other1.db")):
         pathlib.Path(unrelated).open("w").close()
-    assert recording.shard_paths(base) == [recording.shard_db_path(s, base) for s in (0, 2, 9, 10)]
+    assert record_identity.shard_paths(base) == [record_identity.shard_db_path(s, base) for s in (0, 2, 9, 10)]
 
 
 def test_aggregate_merges_every_table_and_reassigns_ids(tmp_path: pathlib.Path) -> None:
     base = str(tmp_path / "hpcagent_bench.db")
-    seed_shard(recording.shard_db_path(0, base), run="r0", kernels=["gemm", "jacobi_2d"], language="c")
-    seed_shard(recording.shard_db_path(1, base), run="r1", kernels=["gemm", "spmv"], language="fortran", timestamp=2)
+    seed_shard(record_identity.shard_db_path(0, base), run="r0", kernels=["gemm", "jacobi_2d"], language="c")
+    seed_shard(
+        record_identity.shard_db_path(1, base), run="r1", kernels=["gemm", "spmv"], language="fortran", timestamp=2
+    )
 
-    recording.aggregate(base)
+    record_identity.aggregate(base)
 
     # Every grade is its own natural key; the runs and setups keep one row per key.
     assert len(submissions(base)) == 4
@@ -119,9 +121,9 @@ def test_two_ranks_of_one_run_merge_instead_of_colliding(tmp_path: pathlib.Path)
     ranks is one grade too."""
     base = str(tmp_path / "hpcagent_bench.db")
     for rank in (0, 1):
-        seed_shard(recording.shard_db_path(rank, base), run="llr2-c.n0.p3.w1", kernels=["gemm"], language="c")
+        seed_shard(record_identity.shard_db_path(rank, base), run="llr2-c.n0.p3.w1", kernels=["gemm"], language="c")
 
-    recording.aggregate(base)
+    record_identity.aggregate(base)
 
     assert _count(base, "episodes") == 1
     assert len(submissions(base)) == 1
@@ -132,14 +134,14 @@ def test_two_ranks_of_one_run_merge_instead_of_colliding(tmp_path: pathlib.Path)
 def test_aggregate_refuses_a_shard_holding_a_table_outside_the_schema(tmp_path: pathlib.Path) -> None:
     """There is one schema: a shard carrying any other table (an older writer's) is refused, never folded in."""
     base = str(tmp_path / "hpcagent_bench.db")
-    current, other = recording.shard_db_path(0, base), recording.shard_db_path(1, base)
+    current, other = record_identity.shard_db_path(0, base), record_identity.shard_db_path(1, base)
     seed_shard(current, run="r0", kernels=["gemm"])
     seed_shard(other, run="r1", kernels=["spmv"])
     with contextlib.closing(sqlite3.connect(other)) as conn, conn:
         conn.execute("CREATE TABLE results (id INTEGER PRIMARY KEY, framework TEXT)")
 
     with pytest.raises(results_schema.SchemaVersionError, match="outside"):
-        recording.aggregate(base)
+        record_identity.aggregate(base)
 
 
 def test_a_failed_merge_step_raises_its_own_error(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,13 +164,13 @@ def test_a_failed_merge_step_raises_its_own_error(tmp_path: pathlib.Path, monkey
 def test_aggregate_carries_the_sources_inside_the_db(tmp_path: pathlib.Path) -> None:
     """A source is a row of the DB, so the merged file holds the text itself: no store beside it."""
     base = str(tmp_path / "hpcagent_bench.db")
-    shard = recording.shard_db_path(0, base)
+    shard = record_identity.shard_db_path(0, base)
     seed_shard(shard, run="r0", kernels=["gemm"])
-    with contextlib.closing(recording.connect(shard)) as conn:
+    with contextlib.closing(record_identity.connect(shard)) as conn:
         results_db.store_source(conn, 1, "host", "c", "optimize this")
         conn.commit()
 
-    recording.aggregate(base)
+    record_identity.aggregate(base)
 
     with results_db.reading(base) as conn:
         texts = conn.execute("SELECT s.text FROM grade_sources gs JOIN sources s USING (hash)").fetchall()
@@ -180,11 +182,11 @@ def test_aggregate_cut_short_by_a_corrupt_shard_leaves_no_partial_aggregate(tmp_
     """The merge commits once per shard: built in place, a failure on shard 1 left shard 0's rows as an
     aggregate newer than every shard, which a reader then took as current."""
     base = str(tmp_path / "hpcagent_bench.db")
-    seed_shard(recording.shard_db_path(0, base), run="r0", kernels=["gemm"])
-    pathlib.Path(recording.shard_db_path(1, base)).write_bytes(b"truncated by an OOM-killed rank")
+    seed_shard(record_identity.shard_db_path(0, base), run="r0", kernels=["gemm"])
+    pathlib.Path(record_identity.shard_db_path(1, base)).write_bytes(b"truncated by an OOM-killed rank")
 
     with pytest.raises(sqlite3.DatabaseError):
-        recording.aggregate(base)
+        record_identity.aggregate(base)
 
     assert not pathlib.Path(base).exists()
     assert not list(tmp_path.glob("*.tmp*"))
@@ -256,7 +258,7 @@ def test_a_re_merge_after_grade_under_apply_keeps_the_applied_finals(
     seed_shard(str(shard), run="r0", kernels=["gemm"], with_canon=False)
     final = {"preset": "S", "datatype": "float64", "source_mode": "restricted", "task_hash": "test-task"}
     final |= {"build_ok": 1, "correct": 1, "speedup": 1.5, "credited_speedup": 1.5}
-    with contextlib.closing(recording.connect(str(shard))) as conn:
+    with contextlib.closing(record_identity.connect(str(shard))) as conn:
         (submit, episode) = conn.execute("SELECT id, episode_id FROM grades WHERE ts_ms = 1").fetchone()
         live = final | {"of_grade_id": submit, "timing_reduction": timing.FINAL_GRADE_REDUCTION}
         results_db.add_grade(conn, episode, "gemm", "final", ts_ms=1, values=live)
@@ -357,7 +359,7 @@ def test_a_single_writer_run_still_writes_a_shard(monkeypatch: pytest.MonkeyPatc
     config.set_override("record.db_path", str(tmp_path / "hpcagent_bench.db"))
     config.set_override("record.allow_memory_db", True)
     try:
-        assert recording.db_path() == recording.shard_db_path(0, recording.base_db_path())
+        assert record_identity.db_path() == record_identity.shard_db_path(0, record_identity.base_db_path())
     finally:
         config.clear_override("record.db_path")
         config.clear_override("record.allow_memory_db")
@@ -367,7 +369,7 @@ def test_db_shard_falls_back_to_the_launcher_rank(monkeypatch: pytest.MonkeyPatc
     """A job that forgets the explicit variable still shards, rather than sharing one file."""
     monkeypatch.delenv("HPCAGENT_BENCH_DB_SHARD", raising=False)
     monkeypatch.setenv("SLURM_PROCID", "7")
-    assert recording.db_shard() == 7
+    assert record_identity.db_shard() == 7
 
 
 def test_memory_backed_storage_is_refused(tmp_path: pathlib.Path) -> None:
@@ -380,7 +382,7 @@ def test_memory_backed_storage_is_refused(tmp_path: pathlib.Path) -> None:
         (
             d
             for d in (tmp_path, pathlib.Path(tempfile.gettempdir()), pathlib.Path("/dev/shm"))
-            if recording.memory_backed_fstype(str(d)) is not None
+            if record_identity.memory_backed_fstype(str(d)) is not None
         ),
         None,
     )
@@ -388,7 +390,7 @@ def test_memory_backed_storage_is_refused(tmp_path: pathlib.Path) -> None:
     config.set_override("record.db_path", str(memory_dir / "hpcagent_bench.db"))
     try:
         with config.overridden("record.allow_memory_db", False), pytest.raises(ValueError, match="memory-backed"):
-            recording.base_db_path()
+            record_identity.base_db_path()
     finally:
         config.clear_override("record.db_path")
 
@@ -425,7 +427,7 @@ def test_aggregate_db_cli_without_sources_scans_beside_the_destination(
     assert cli.main(["aggregate-db", "--db", dest]) == 0
     assert "nothing to aggregate" in capsys.readouterr().out
     assert not pathlib.Path(dest).exists()
-    seed_shard(recording.shard_db_path(0, dest), run="s0.r0", kernels=["gemm"])
-    seed_shard(recording.shard_db_path(1, dest), run="s1.r1", kernels=["gemm"], timestamp=2)
+    seed_shard(record_identity.shard_db_path(0, dest), run="s0.r0", kernels=["gemm"])
+    seed_shard(record_identity.shard_db_path(1, dest), run="s1.r1", kernels=["gemm"], timestamp=2)
     assert cli.main(["aggregate-db", "--db", dest]) == 0
     assert _count(dest, "grades") == 4

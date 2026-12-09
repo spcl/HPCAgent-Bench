@@ -39,7 +39,7 @@ from hpcagent_agent.tools.http_json import IDENTITY_ENV
 
 from hpcagent_bench import experiments, paths
 from hpcagent_bench.cache_files import file_sha256
-from hpcagent_bench.harness import recording, results_db, results_rewrite, results_schema, sandbox
+from hpcagent_bench.harness import record_identity, results_db, results_rewrite, results_schema, sandbox
 from hpcagent_bench.results import convert_v0, data_guard, run_identity, transcripts
 from hpcagent_bench.run_layout import (
     AGENTS_DIRNAME,
@@ -513,7 +513,7 @@ def worker_dirs(job_dir: pathlib.Path, labels: Iterable[str]) -> dict[str, pathl
     claimed = set(recorded.values())
     found: dict[str, pathlib.Path] = {}
     for label in labels:
-        match = recording.LABEL.fullmatch(label)
+        match = record_identity.LABEL.fullmatch(label)
         if match is None:
             continue
         composed = (
@@ -538,7 +538,7 @@ def missing_transcripts(
     """For the episodes the job DB ``db`` records in its own job: the worker directories that hold no file, and
     unless ``full`` (a copy of transcript extracts) the extracts that are missing or unreadable."""
     job_dir = job_dir_of(db)
-    if job_dir is None or (job := recording.job_of_dir(job_dir)) == results_schema.LOCAL_JOB:
+    if job_dir is None or (job := record_identity.job_of_dir(job_dir)) == results_schema.LOCAL_JOB:
         return []
     folders = set(worker_dirs(job_dir, (label for episode_job, label in episodes if episode_job == job)).values())
     missing = {f for f in folders if not any(p.is_file() for p in f.rglob("*"))}

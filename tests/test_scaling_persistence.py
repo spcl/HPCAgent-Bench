@@ -13,7 +13,7 @@ from sqlite3 import Connection
 import pytest
 
 from hpcagent_bench.categories import Language, SourceMode
-from hpcagent_bench.harness import metric, recording, results_db, results_schema
+from hpcagent_bench.harness import metric, record_identity, recording, results_db, results_schema
 from hpcagent_bench.harness.envelope import Submission
 from hpcagent_bench.harness.grade_records import Score
 from hpcagent_bench.harness.mpi_sizing import ScalingLaw
@@ -74,7 +74,7 @@ def the_grade(conn: Connection) -> int:
 
 
 def record(db: pathlib.Path, curve: metric.ScalingScore | None, mode: ScalingLaw, **kw: object) -> int:
-    with contextlib.closing(recording.connect(str(db))) as conn:
+    with contextlib.closing(record_identity.connect(str(db))) as conn:
         return recording.record_scaling(conn, the_grade(conn), curve, mode, **kw)  # type: ignore[arg-type]
 
 
@@ -186,7 +186,7 @@ def test_shards_merge_their_curves_without_duplicating_a_grade(tmp_path: pathlib
     a, b, dest = tmp_path / "a.db", tmp_path / "b.db", tmp_path / "all.db"
     record(a, strong_curve(), ScalingLaw.STRONG)
     record(b, strong_curve(), ScalingLaw.STRONG)  # the same grade seen by two shards
-    recording.aggregate(str(dest), [str(a), str(b)])
+    record_identity.aggregate(str(dest), [str(a), str(b)])
     assert rows(dest, "SELECT COUNT(*) AS n FROM scaling_points") == [{"n": 4}]
 
 

@@ -19,7 +19,7 @@ from hpcagent_agent.tools.mcp_server import SERVED_NAME
 
 from hpcagent_bench import config, fused
 from hpcagent_bench.categories import RecordDevice
-from hpcagent_bench.harness import recording, results_db, results_schema
+from hpcagent_bench.harness import record_identity, results_db, results_schema
 from hpcagent_bench.kernel_key import kernel_stem
 from hpcagent_bench.run_layout import CLAUDE_LOG, TOKENS_NAME, WORKER_GLOB
 from hpcagent_bench.stats.population import UNFINISHED_RESULT
@@ -95,18 +95,18 @@ class RecordIdentity(pydantic.BaseModel):
     #: '' = the served default, as the merging process's ``record.temperature`` reads it.
     temperature: str
 
-    def of_setup(self, setup: str) -> recording.Identity:
-        """This identity as :func:`recording.identity` gives the judge's, for ``setup``."""
-        return recording.Identity(
+    def of_setup(self, setup: str) -> record_identity.Identity:
+        """This identity as :func:`record_identity.identity` gives the judge's, for ``setup``."""
+        return record_identity.Identity(
             study=self.study or None,
             model=self.model or None,
             language=self.language or None,
             device=self.device or RecordDevice.CPU,
-            packet=recording.packet_key(self.packet),
+            packet=record_identity.packet_key(self.packet),
             setup=setup or None,
             harness=self.harness or None,
             tag_version=self.tag_version,
-            temperature=float(self.temperature) if self.temperature else recording.temperature_tag(),
+            temperature=float(self.temperature) if self.temperature else record_identity.temperature_tag(),
         )
 
 
@@ -446,15 +446,15 @@ def ingest(conn: sqlite3.Connection, job_dir: pathlib.Path) -> tuple[int, int]:
     The setup identity is the record's own, else this process's (scoped to a fused wave's setup)."""
     filled = unattributed = 0
     ended: set[int] = set()
-    job = recording.job_of_dir(job_dir)
+    job = record_identity.job_of_dir(job_dir)
     for path in sorted(job_dir.glob(RECORD_GLOB)):
         record = read_record(path)
         if record is None or not record.episode_id:
             unattributed += 1
             continue
         if record.identity is not None:
-            who = record.identity.of_setup(recording.setup_of(record.episode_id))
-            episode_id = recording.open_episode_in_job(conn, record.episode_id, job, who=who)
+            who = record.identity.of_setup(record_identity.setup_of(record.episode_id))
+            episode_id = record_identity.open_episode_in_job(conn, record.episode_id, job, who=who)
         else:
             scope = (
                 config.scoped_environment(fused.judge_overlay(record.setup))
@@ -462,7 +462,7 @@ def ingest(conn: sqlite3.Connection, job_dir: pathlib.Path) -> tuple[int, int]:
                 else contextlib.nullcontext()
             )
             with scope:
-                episode_id = recording.open_episode_in_job(conn, record.episode_id, job)
+                episode_id = record_identity.open_episode_in_job(conn, record.episode_id, job)
         values = episode_values(record, (path.parent / CANCELLED_MARKER).exists()) | ledger_values(path.parent)
         # A record that names no result still ended its episode: '' clears an earlier merge's unfinished mark.
         values["result"] = values["result"] or ""
