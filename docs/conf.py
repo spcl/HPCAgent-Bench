@@ -16,7 +16,6 @@ autodoc_member_order = "bysource"
 myst_heading_anchors = 4
 exclude_patterns = ["_build"]
 html_theme = "sphinx_rtd_theme"
-html_static_path = ["_static"]
 html_theme_options = {"collapse_navigation": True}
 html_show_sourcelink = True
 html_title = "HPCAgent-Bench Documentation"
