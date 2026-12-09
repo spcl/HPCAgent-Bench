@@ -36,9 +36,9 @@ export function DocsAndQuickstart({ paper }: { paper: PaperMeta }) {
           >
             <div className="flex items-center justify-between gap-3">
               <h3 className="text-base font-bold text-ink">{title}</h3>
-              <ArrowUpRight className="h-5 w-5 shrink-0 text-slate-400 transition group-hover:text-cobalt" />
+              <ArrowUpRight className="h-5 w-5 shrink-0 text-stone-400 transition group-hover:text-accent" />
             </div>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">{desc}</p>
+            <p className="mt-2 text-sm leading-relaxed text-stone-600">{desc}</p>
           </a>
         ))}
       </div>

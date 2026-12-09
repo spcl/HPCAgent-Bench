@@ -8,38 +8,34 @@ const STEPS = [
     title: "Benchmark corpus",
     emphasis: "Representative tasks",
     detail: "ML · SciComp · LLR",
-    tone: "ice",
   },
   {
     icon: ListChecks,
     title: "Select an experiment",
     emphasis: "One controlled setup",
     detail: "Optimizer · task · agent",
-    tone: "sage",
   },
   {
     icon: Workflow,
     title: "Orchestrate runs",
     emphasis: "Repeatable episodes",
     detail: "Tools · skills · containers",
-    tone: "sand",
   },
   {
     icon: ShieldCheck,
     title: "Evaluate externally",
     emphasis: "Independent results",
     detail: "Judge + inference servers",
-    tone: "apricot",
   },
 ] as const;
 
 export function BenchmarkOverview({ corpusKernels }: { corpusKernels: number }) {
   return (
-    <figure className="architecture-figure" aria-labelledby="architecture-caption">
+    <figure className="architecture-figure" aria-label="Benchmark workflow">
       <ol className="architecture-flow">
-        {STEPS.map(({ icon: Icon, title, emphasis, detail, tone }, index) => (
+        {STEPS.map(({ icon: Icon, title, emphasis, detail }, index) => (
           <li key={title}>
-            <div className={`architecture-card ${tone}`}>
+            <div className="architecture-card">
               <span className="architecture-step">0{index + 1}</span>
               <Icon aria-hidden="true" />
               <h2>{title}</h2>
@@ -50,9 +46,6 @@ export function BenchmarkOverview({ corpusKernels }: { corpusKernels: number }) 
           </li>
         ))}
       </ol>
-      <figcaption id="architecture-caption">
-        Agents infer on separate model servers; an external judge verifies correctness, speed, and token cost.
-      </figcaption>
     </figure>
   );
 }
