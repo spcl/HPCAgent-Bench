@@ -13,7 +13,7 @@ import pathlib
 import pytest
 
 from hpcagent_bench.harness import results_db
-from hpcagent_bench.results import extract
+from hpcagent_bench.results import extract, extract_regrades, extract_rows
 from tests.sqlite_closing import connect
 
 #: A schema version no reader opens: neither the current one nor a legacy one.
@@ -31,7 +31,7 @@ def test_a_results_db_of_another_schema_version_is_refused_by_name(tmp_path: pat
     with connect(db) as conn:
         conn.execute(f"PRAGMA user_version = {FOREIGN_VERSION}")
     with pytest.raises(ValueError, match=r"results\.db"):
-        extract.results_database(db)
+        extract_rows.results_database(db)
 
 
 def test_a_sqlite_file_with_no_results_tables_is_skipped_in_silence(
@@ -40,7 +40,7 @@ def test_a_sqlite_file_with_no_results_tables_is_skipped_in_silence(
     db = tmp_path / "other.db"
     with connect(db) as conn:
         conn.execute("CREATE TABLE unrelated (x INTEGER)")
-    assert not extract.results_database(db)
+    assert not extract_rows.results_database(db)
     assert capsys.readouterr().err == ""
 
 
@@ -49,7 +49,7 @@ def test_a_truncated_regrade_shard_is_named(tmp_path: pathlib.Path) -> None:
     shard = results_file(tmp_path / "shard.db")
     shard.write_bytes(shard.read_bytes()[:4096])
     with pytest.raises(ValueError, match=r"shard\.db"):
-        extract.load_final_regrades([str(shard)])
+        extract_regrades.load_final_regrades([str(shard)])
 
 
 def test_a_db_that_fails_mid_read_stops_the_extraction_by_name(tmp_path: pathlib.Path) -> None:
@@ -59,6 +59,6 @@ def test_a_db_that_fails_mid_read_stops_the_extraction_by_name(tmp_path: pathlib
     with connect(db) as conn:
         conn.execute(f"PRAGMA user_version = {results_db.SCHEMA_VERSION}")
         conn.execute("CREATE TABLE unrelated (x INTEGER)")
-    database = extract.Database(db, "root", tmp_path, "1")
+    database = extract_rows.Database(db, "root", tmp_path, "1")
     with pytest.raises(ValueError, match=r"results\.db"):
         extract.read_all([database], extract.Options(runs=(), benchmarks=tmp_path, threads=1))

@@ -24,7 +24,7 @@ pytest.importorskip("numpy")
 
 import pandas as pd
 
-from hpcagent_bench.results import extract, studies
+from hpcagent_bench.results import extract, extract_rows, studies
 from hpcagent_bench.stats import population
 from tests import results_seed
 from tests.fresh_module import module_at
@@ -126,10 +126,10 @@ def extracted(tmp_path: pathlib.Path, schema_before_causes: bool = False, **fiel
     merge_results.merge(job_dir, out)
     if schema_before_causes:
         results_seed.as_version(out, 24)
-    database = extract.Database(out, "r", out.parent, str(JOB))
-    rows = extract.read_db(database, "", frozenset(), 0).observations
+    database = extract_rows.Database(out, "r", out.parent, str(JOB))
+    rows = extract_rows.read_db(database, "", frozenset(), 0).observations
     observations = tmp_path / "observations.db"
-    assert extract.write_db(observations, extract.OBSERVATION_FIELDS, rows) == 2  # the submission and the task
+    assert extract_rows.write_db(observations, extract.OBSERVATION_FIELDS, rows) == 2  # the submission and the task
     return studies.read_observations(observations)
 
 

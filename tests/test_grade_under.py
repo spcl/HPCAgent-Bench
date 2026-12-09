@@ -67,7 +67,7 @@ def load(name: str, relative: str) -> types.ModuleType:
     return module_at(REPO / relative, name)
 
 
-from hpcagent_bench.results import extract
+from hpcagent_bench.results import extract, extract_regrades, extract_rows
 
 if TYPE_CHECKING:
     import argparse
@@ -607,13 +607,23 @@ def test_main_keeps_a_submission_no_final_grade_retimed_on_record_uncredited(
 ) -> None:
     """A live grade under an older protocol is neither refused nor dropped: the extraction keeps it
     as recorded, and the reader credits only final grades (``timing.credited_protocol``)."""
-    fake_db = extract.Database(path=tmp_path / "d.db", run_root="root", job_dir=tmp_path, job="j1")
-    result = extract.DbResult(observations=[{**obs(1, 3.0, ""), "run_root": "root", "job": "j1"}], sources=[])
-    monkeypatch.setattr(extract, "discover_databases", lambda globs, skip=(): [fake_db])
-    monkeypatch.setattr(extract, "manifest_kernels", lambda bench_root: {})
-    monkeypatch.setattr(extract, "read_db", lambda *args, **kwargs: result)
-    monkeypatch.setattr(extract, "load_regrades", lambda files: {})
-    monkeypatch.setattr(extract, "load_final_regrades", lambda files: {})
+    fake_db = extract_rows.Database(path=tmp_path / "d.db", run_root="root", job_dir=tmp_path, job="j1")
+    result = extract_rows.DbResult(observations=[{**obs(1, 3.0, ""), "run_root": "root", "job": "j1"}], sources=[])
+    stub_discover_databases = lambda globs, skip=(): [fake_db]
+    for module in (extract, extract_rows):
+        monkeypatch.setattr(module, "discover_databases", stub_discover_databases)
+    stub_manifest_kernels = lambda bench_root: {}
+    for module in (extract, extract_rows):
+        monkeypatch.setattr(module, "manifest_kernels", stub_manifest_kernels)
+    stub_read_db = lambda *args, **kwargs: result
+    for module in (extract, extract_rows):
+        monkeypatch.setattr(module, "read_db", stub_read_db)
+    stub_load_regrades = lambda files: {}
+    for module in (extract, extract_regrades):
+        monkeypatch.setattr(module, "load_regrades", stub_load_regrades)
+    stub_load_final_regrades = lambda files: {}
+    for module in (extract, extract_regrades):
+        monkeypatch.setattr(module, "load_final_regrades", stub_load_final_regrades)
     argv = [
         "--runs",
         "unused",
@@ -1151,11 +1161,11 @@ def episode_call(db: str) -> dict[str, Any]:
 def test_a_graded_promotion_becomes_the_episodes_tagged_answer(verified: int, record: str, speedup: object) -> None:
     """A promotion that fails the held-out inputs stays unsolved, as an attempt with its reason."""
     db = "/r/631272/judge/rank-0/hpcagent_bench0.db"
-    rows, counts = extract.apply_promotions([episode_call(db)], promotion_regrade(db, verified))
+    rows, counts = extract_regrades.apply_promotions([episode_call(db)], promotion_regrade(db, verified))
     new = rows[-1]
     assert (new["row_kind"], new["optimizer"], new["speedup"], new["ts_ms"]) == (
         record,
-        extract.PROMOTED_TAG,
+        extract_regrades.PROMOTED_TAG,
         speedup,
         20,
     )
@@ -1178,14 +1188,14 @@ def test_a_graded_promotion_becomes_the_episodes_tagged_answer(verified: int, re
 def test_a_promotion_never_lands_on_an_episode_that_already_submitted(later: dict[str, Any]) -> None:
     db = "/r/631272/judge/rank-0/hpcagent_bench0.db"
     submitted = {**episode_call(db), **later}
-    rows, counts = extract.apply_promotions([episode_call(db), submitted], promotion_regrade(db, 1))
+    rows, counts = extract_regrades.apply_promotions([episode_call(db), submitted], promotion_regrade(db, 1))
     assert len(rows) == 2
     assert counts["promotion_skipped"] == 1
 
 
 def test_a_plain_regrade_is_never_read_as_a_promotion() -> None:
     db = "/r/631272/judge/rank-0/hpcagent_bench0.db"
-    rows, _ = extract.apply_promotions([episode_call(db)], promotion_regrade(db, 1, promoted=0))
+    rows, unused = extract_regrades.apply_promotions([episode_call(db)], promotion_regrade(db, 1, promoted=0))
     assert len(rows) == 1
 
 
