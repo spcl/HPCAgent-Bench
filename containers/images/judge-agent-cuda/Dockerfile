@@ -260,6 +260,9 @@ RUN set -eux; \
          done;; \
     esac; \
     [ -e "/usr/lib/${multiarch}/libcutensor.so" ] || ln -s "${lib}" "/usr/lib/${multiarch}/libcutensor.so"; \
+    # The NGC base's AWS EFA libfabric (/opt/amazon/efa) predates FABRIC_1.9, so a loader entry for it makes every \
+    # MPICH link fail (libmpi.so: undefined fi_getinfo@FABRIC_1.9). EFA is AWS-only: drop the entry, keep the file. \
+    grep -l '/opt/amazon' /etc/ld.so.conf.d/* 2>/dev/null | xargs -r rm -f; \
     ldconfig; \
     rm -rf /var/lib/apt/lists/*; \
     ncu --version | grep -F "${NSIGHT_COMPUTE_PKG#nsight-compute-}"; \
@@ -1031,6 +1034,9 @@ RUN set -eux; \
     printf '%s\n' '#include <mpi.h>' 'int main(int argc, char **argv) {' \
       '  int size = 0; MPI_Init(&argc, &argv); MPI_Comm_size(MPI_COMM_WORLD, &size);' \
       '  MPI_Finalize(); return size > 0 ? 0 : 1; }' > /tmp/mpi_probe.c; \
+    if ldd /opt/view/lib/libmpi.so | grep -E 'libfabric\.so.* => /opt/amazon/'; then \
+      echo "libmpi resolves the AWS EFA libfabric (no FABRIC_1.9): a loader entry for /opt/amazon is back" >&2; exit 1; \
+    fi; \
     mpicc.mpich /tmp/mpi_probe.c -o /tmp/mpi_probe; \
     rm -f /tmp/mpi_probe.c /tmp/mpi_probe
 
