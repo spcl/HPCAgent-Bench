@@ -47,7 +47,7 @@ function EffectPoint({
   format: (value: number) => string;
   neutral: number;
 }) {
-  const color = code === "d" ? (value >= neutral ? "#007d68" : "#c44e52") : code === "e" ? "#0072b2" : "#7a8187";
+  const color = code === "d" ? (value >= neutral ? "#007d68" : "#c44e52") : code === "e" ? "#416f83" : "#7a8187";
   const cx = scale(value);
   const verdict = code === "d" ? "different" : code === "e" ? "equivalent" : "inconclusive";
   return (
@@ -84,7 +84,7 @@ function RatioScale({ left, top, width, height }: { left: number; top: number; w
   const position = (value: number) => left + ((Math.log2(value) - MIN_LOG) / (MAX_LOG - MIN_LOG)) * width;
   return (
     <g>
-      <rect x={position(1 / 1.2)} y={top} width={position(1.2) - position(1 / 1.2)} height={height} fill="#eef2f7" />
+      <rect x={position(1 / 1.2)} y={top} width={position(1.2) - position(1 / 1.2)} height={height} fill="#f7f1e5" />
       {RATIO_TICKS.map((tick) => (
         <line
           key={tick}
@@ -92,7 +92,7 @@ function RatioScale({ left, top, width, height }: { left: number; top: number; w
           x2={position(tick)}
           y1={top}
           y2={top + height}
-          stroke={tick === 1 ? "#737b81" : "#d5dce5"}
+          stroke={tick === 1 ? "#737b81" : "#dce3e5"}
           strokeDasharray={tick === 1 ? "4 4" : undefined}
         />
       ))}
@@ -116,7 +116,7 @@ function SolveScale({ left, top, width, height }: { left: number; top: number; w
   const position = (value: number) => left + ((value - MIN_SOLVE) / (MAX_SOLVE - MIN_SOLVE)) * width;
   return (
     <g>
-      <rect x={position(-10)} y={top} width={position(10) - position(-10)} height={height} fill="#eef2f7" />
+      <rect x={position(-10)} y={top} width={position(10) - position(-10)} height={height} fill="#f7f1e5" />
       {SOLVE_TICKS.map((tick) => (
         <line
           key={tick}
@@ -124,7 +124,7 @@ function SolveScale({ left, top, width, height }: { left: number; top: number; w
           x2={position(tick)}
           y1={top}
           y2={top + height}
-          stroke={tick === 0 ? "#737b81" : "#d5dce5"}
+          stroke={tick === 0 ? "#737b81" : "#dce3e5"}
           strokeDasharray={tick === 0 ? "4 4" : undefined}
         />
       ))}

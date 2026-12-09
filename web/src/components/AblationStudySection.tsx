@@ -1,23 +1,17 @@
 // Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from "react";
-import type { AblationEntry, Verdict, VerdictCode } from "../types/leaderboard";
+import type { AblationEntry, Verdict } from "../types/leaderboard";
 import { AblationForestPlot } from "./AblationForestPlot";
 import { CostWeightSensitivityChart } from "./CostWeightSensitivityChart";
 import { ArrowLink, Section } from "./ui";
 
 export const VERDICT_STYLES: Record<Verdict, string> = {
-  better: "bg-emerald-50 text-emerald-900 border-emerald-700/30",
-  worse: "bg-rose-50 text-rose-900 border-rose-700/30",
-  tradeoff: "bg-amber-50 text-amber-950 border-amber-700/30",
-  equivalent: "bg-slate-100 text-slate-800 border-slate-300",
-  inconclusive: "bg-sky-50 text-sky-900 border-sky-700/30",
-};
-
-const CODE_STYLES: Record<VerdictCode, string> = {
-  d: "bg-ink text-white",
-  e: "bg-slate-200 text-slate-800",
-  i: "bg-white text-slate-600 border border-slate-300",
+  better: "border-[#bdd8c4] bg-[#eef6ed] text-[#285d3b]",
+  worse: "border-[#e5c5bd] bg-[#fbefea] text-[#874735]",
+  tradeoff: "border-[#e3d3a7] bg-[#faf4e3] text-[#6f5720]",
+  equivalent: "border-[#d8ddd2] bg-[#f1f3ed] text-[#4d5c4d]",
+  inconclusive: "border-[#cbdde5] bg-[#edf4f7] text-[#365f70]",
 };
 
 export function VerdictBadge({ ab }: { ab: AblationEntry }) {
@@ -30,7 +24,7 @@ export function VerdictBadge({ ab }: { ab: AblationEntry }) {
 
 export function AblationStudySection({ ablations, docsUrl }: { ablations: AblationEntry[]; docsUrl: string }) {
   const [filter, setFilter] = useState<"all" | Verdict>("all");
-  const [viewMode, setViewMode] = useState<"plot" | "table">("plot");
+  const [viewMode, setViewMode] = useState<"plot" | "table">("table");
   const visible = filter === "all" ? ablations : ablations.filter((ablation) => ablation.verdict === filter);
 
   return (
@@ -41,7 +35,7 @@ export function AblationStudySection({ ablations, docsUrl }: { ablations: Ablati
       title="Keep /score feedback. Performance Toolkit cuts tokens 1.21×."
       aside={
         <div className="segmented-control" role="group" aria-label="Ablation result view">
-          {(["plot", "table"] as const).map((mode) => (
+          {(["table", "plot"] as const).map((mode) => (
             <button key={mode} type="button" aria-pressed={viewMode === mode} onClick={() => setViewMode(mode)}>
               {mode === "plot" ? "Forest plot" : "Exact values"}
             </button>
@@ -82,6 +76,7 @@ export function AblationStudySection({ ablations, docsUrl }: { ablations: Ablati
         {viewMode === "plot" ? (
           <AblationForestPlot items={visible} />
         ) : (
+          <>
           <div
             className="data-scroll mt-2 overflow-x-auto border border-rule bg-white"
             role="region"
@@ -91,12 +86,12 @@ export function AblationStudySection({ ablations, docsUrl }: { ablations: Ablati
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Intervention and scope</th>
-                  <th>Speed ρS [95% CI]</th>
-                  <th>Solve ΔR [95% CI]</th>
-                  <th>Cost ρC at (1, 0.1, 1) [95% CI]</th>
+                  <th>Intervention (Scope)</th>
+                  <th>Speed ρ_S [95% CI]</th>
+                  <th>Solve ΔR</th>
+                  <th>Cost ρ_C @ (1,0.1,1)</th>
                   <th>R / S / C</th>
-                  <th>Assessment</th>
+                  <th>Verdict</th>
                 </tr>
               </thead>
               <tbody>
@@ -105,29 +100,22 @@ export function AblationStudySection({ ablations, docsUrl }: { ablations: Ablati
                     <th scope="row">
                       <strong>{ablation.intervention}</strong>
                       <span className="table-subtitle">{ablation.scope}</span>
-                      {ablation.note && <p className="mt-1 max-w-md text-xs text-slate-600">{ablation.note}</p>}
                     </th>
                     <td className="font-mono-num whitespace-nowrap">
                       <strong>{ablation.speed_ratio}</strong>
-                      <span className="table-subtitle">[{ablation.speed_ci}]</span>
+                      <span className="table-interval">[{ablation.speed_ci}]</span>
                     </td>
                     <td className="font-mono-num text-xs whitespace-nowrap">{ablation.solve_delta}</td>
                     <td className="font-mono-num whitespace-nowrap">
                       <strong>{ablation.cost_ratio}</strong>
-                      <span className="table-subtitle">[{ablation.cost_ci}]</span>
+                      <span className="table-interval">[{ablation.cost_ci}]</span>
                     </td>
                     <td className="whitespace-nowrap">
-                      <div className="flex gap-1 font-mono-num text-[11px] font-bold">
-                        {ablation.verdict_rsc.map((code, index) => (
-                          <span
-                            key={`${ablation.id}-${index}`}
-                            title={code === "d" ? "Different" : code === "e" ? "Equivalent" : "Inconclusive"}
-                            aria-label={`${["Solve rate", "Speed", "Cost"][index]}: ${code === "d" ? "Different" : code === "e" ? "Equivalent" : "Inconclusive"}`}
-                            className={`inline-flex h-5 w-5 items-center justify-center ${CODE_STYLES[code]}`}
-                          >
-                            {code}
-                          </span>
-                        ))}
+                      <div
+                        className="rsc-codes"
+                        aria-label={ablation.verdict_rsc.map((code, index) => `${["Solve rate", "Speed", "Cost"][index]}: ${code === "d" ? "Different" : code === "e" ? "Equivalent" : "Inconclusive"}`).join("; ")}
+                      >
+                        <span aria-hidden="true">{ablation.verdict_rsc.join(" / ")}</span>
                       </div>
                     </td>
                     <td className="whitespace-nowrap">
@@ -138,6 +126,17 @@ export function AblationStudySection({ ablations, docsUrl }: { ablations: Ablati
               </tbody>
             </table>
           </div>
+          {visible.some((ablation) => ablation.note) && (
+            <details className="intervention-notes">
+              <summary>Intervention notes</summary>
+              <ul>
+                {visible.filter((ablation) => ablation.note).map((ablation) => (
+                  <li key={ablation.id}><strong>{ablation.intervention}:</strong> {ablation.note}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+          </>
         )}
       </div>
 

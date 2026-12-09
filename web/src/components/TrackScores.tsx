@@ -216,7 +216,7 @@ function ParetoView({
                     strokeDasharray={v === 1 ? "4 3" : undefined}
                     strokeWidth={v === 1 ? 1.2 : 1}
                   />
-                  <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="10" fill="#475569" fontFamily="monospace">
+                  <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="10" fill="#475569" fontFamily="Liberation Mono, monospace">
                     {v.toFixed(1)}×
                   </text>
                 </g>
@@ -227,7 +227,7 @@ function ParetoView({
               return (
                 <g key={v}>
                   <line x1={x} x2={x} y1={pad.top} y2={H - pad.bottom} stroke="#eef2f6" />
-                  <text x={x} y={H - pad.bottom + 16} textAnchor="middle" fontSize="10" fill="#475569" fontFamily="monospace">
+                  <text x={x} y={H - pad.bottom + 16} textAnchor="middle" fontSize="10" fill="#475569" fontFamily="Liberation Mono, monospace">
                     {fmtTok(v)}
                   </text>
                 </g>
@@ -240,7 +240,7 @@ function ParetoView({
               fontSize="10.5"
               fontWeight="700"
               fill="#334155"
-              fontFamily="monospace"
+              fontFamily="Liberation Mono, monospace"
             >
               MEAN WEIGHTED TOKENS PER TASK AT w = {weightLabel} (LOG SCALE, LOWER IS CHEAPER)
             </text>
@@ -252,7 +252,7 @@ function ParetoView({
               fontSize="10.5"
               fontWeight="700"
               fill="#334155"
-              fontFamily="monospace"
+              fontFamily="Liberation Mono, monospace"
             >
               GEOMEAN SPEEDUP
             </text>
@@ -330,7 +330,7 @@ function ParetoView({
                       fontSize="9.5"
                       fontWeight={p.isControl ? "700" : "600"}
                       fill="#0a0e17"
-                      fontFamily="monospace"
+                      fontFamily="Liberation Mono, monospace"
                     >
                       {p.label}
                     </text>
@@ -747,9 +747,10 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                         <span style={{ color: track.accent_hex }}>
                           <TrackIcon trackId={track.id} />
                         </span>
-                        <span className="min-w-0 flex-1">
+                        <span className="min-w-0 flex-1" title={track.name}>
                           <span className="block text-base font-bold uppercase text-ink">{track.short_name}</span>
-                          <span className="block text-sm font-medium text-slate-600">{track.name}</span>
+                          <span className="sr-only">{track.name}</span>
+                          <span className="block text-xs font-normal normal-case text-slate-600">Speedup [{confidence}% CI]</span>
                         </span>
                         <button
                           type="button"
@@ -760,9 +761,6 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                         >
                           {isSorted ? "↓ Sorted" : "↕ Sort"}
                         </button>
-                      </div>
-                      <div className="mt-2 text-xs font-normal text-slate-600">
-                        Speedup [{confidence}% CI] · solved · weighted tokens
                       </div>
                     </th>
                   );
@@ -781,19 +779,19 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                   const isOpen = expandedModel === model.id;
                   return (
                     <tr key={model.id} className="align-top transition hover:bg-slate-50/80">
-                      <th scope="row" className="px-5 py-5">
+                      <th scope="row" className="px-5 py-4">
                         <div className="flex items-center gap-2">
                           <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: model.color }} />
                           <span className="text-base font-bold text-ink">{model.name}</span>
                         </div>
-                        <div className="mt-1 text-sm text-slate-600">{model.provider} · {model.params_label}</div>
-                        <div className="mt-0.5 text-sm text-slate-600">{model.harness}</div>
+                        <div className="mt-1 text-xs leading-relaxed text-slate-600">{model.provider} · {model.harness}</div>
+                        {isOpen && <div className="mt-1 text-xs text-slate-600">{model.params_label}</div>}
                         <button
                           type="button"
                           aria-expanded={isOpen}
                           aria-label={`${isOpen ? "Hide" : "Show"} raw token components for ${model.name}`}
                           onClick={() => setExpandedModel(isOpen ? null : model.id)}
-                          className="mt-3 inline-flex min-h-7 items-center text-sm font-semibold text-cobalt hover:underline"
+                          className="mt-1.5 inline-flex min-h-7 items-center text-xs font-semibold text-cobalt hover:underline"
                         >
                           {isOpen ? "Hide token components ↑" : "Token components ↓"}
                         </button>
@@ -811,7 +809,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                         const isBest = Math.abs(tm.geomean_speedup - maxSpeedByTrack[track.id]) < 1e-6;
                         const solved = Math.round(tm.success_rate * tm.kernels);
                         return (
-                          <td key={track.id} className={`border-l border-slate-100 px-5 py-5 ${isBest ? "score-best-cell" : ""}`}>
+                          <td key={track.id} className={`border-l border-slate-100 px-5 py-4 ${isBest ? "score-best-cell" : ""}`}>
                             <div className="flex items-baseline justify-between gap-3">
                               <span className="font-mono-num text-xl font-bold text-ink">{fmtX(tm.geomean_speedup)}</span>
                               {isBest && <span className="score-best">Best</span>}

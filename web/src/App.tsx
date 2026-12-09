@@ -22,7 +22,7 @@ export default function App() {
     );
   }
   return (
-    <div className="min-h-screen bg-white text-ink">
+    <div className="min-h-screen bg-[#fffefc] text-ink">
       <a href="#main-content" className="skip-link">Skip to main content</a>
       <Navbar paper={data.paper} />
       <main id="main-content" tabIndex={-1}>

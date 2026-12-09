@@ -2,12 +2,46 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 @import "tailwindcss";
 
+@font-face {
+  font-family: "Liberation Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/LiberationSans-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Liberation Sans";
+  font-style: normal;
+  font-weight: 600 800;
+  font-display: swap;
+  src: url("/fonts/LiberationSans-Bold.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Liberation Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/LiberationMono-Regular.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Liberation Mono";
+  font-style: normal;
+  font-weight: 600 800;
+  font-display: swap;
+  src: url("/fonts/LiberationMono-Bold.ttf") format("truetype");
+}
+
 @theme {
-  --color-ink: #0a0e17;
-  --color-paper: #ffffff;
-  --color-surface: #f5f7fa;
-  --color-cobalt: #0f4c81;
-  --color-rule: #dfe4ec;
+  --color-ink: #2f3b46;
+  --color-paper: #fffefc;
+  --color-surface: #faf7f0;
+  --color-cobalt: #416f83;
+  --color-rule: #dce3e5;
+  --font-sans: "Liberation Sans", Arial, sans-serif;
+  --font-mono: "Liberation Mono", monospace;
 }
 
 @layer base {
@@ -18,7 +52,7 @@
 
   body {
     margin: 0;
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: "Liberation Sans", Arial, sans-serif;
     line-height: 1.6;
     background: var(--color-paper);
     color: var(--color-ink);
@@ -26,9 +60,9 @@
 
   h1,
   h2 {
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    font-weight: 750;
-    letter-spacing: -0.035em;
+    font-family: "Liberation Sans", Arial, sans-serif;
+    font-weight: 700;
+    letter-spacing: -0.025em;
   }
 
   h3,
@@ -50,18 +84,18 @@
   pre:focus-visible,
   .data-scroll:focus-visible,
   [role="button"]:focus-visible {
-    outline: 2px solid #0072b2;
+    outline: 2px solid var(--color-cobalt);
     outline-offset: 3px;
   }
 
   ::selection {
-    background: #d8edf3;
-    color: #17252e;
+    background: #e4eff3;
+    color: var(--color-ink);
   }
 }
 
 .font-mono-num {
-  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-family: "Liberation Mono", monospace;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.015em;
 }
@@ -94,22 +128,22 @@
 
 .hero {
   border-bottom: 1px solid var(--color-rule);
-  background: #ffffff;
-  padding-block: clamp(3rem, 6vw, 5rem);
+  background: var(--color-paper);
+  padding-block: clamp(2.75rem, 5vw, 4rem);
 }
 
 .hero h1 {
-  max-width: 19ch;
-  font-size: clamp(2.55rem, 5.4vw, 4.75rem);
-  line-height: 1.06;
+  max-width: 25ch;
+  font-size: clamp(2.35rem, 4.3vw, 3.8rem);
+  line-height: 1.1;
   text-wrap: balance;
 }
 
 .hero-lead {
-  max-width: 62ch;
-  margin-top: 1.35rem;
-  color: #475569;
-  font-size: clamp(1.05rem, 1.8vw, 1.2rem);
+  max-width: 72ch;
+  margin-top: 1.1rem;
+  color: #566872;
+  font-size: clamp(1.02rem, 1.6vw, 1.15rem);
   line-height: 1.65;
 }
 
@@ -117,7 +151,92 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
-  margin-top: 1.75rem;
+  margin-top: 1.5rem;
+}
+
+.architecture-figure {
+  margin-top: 2.5rem;
+}
+
+.architecture-flow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2.75rem;
+}
+
+.architecture-flow > li {
+  position: relative;
+  min-width: 0;
+}
+
+.architecture-card {
+  position: relative;
+  height: 100%;
+  min-height: 10.5rem;
+  border: 1px solid;
+  border-radius: 8px;
+  padding: 1.15rem;
+}
+
+.architecture-card.ice { border-color: #d2e2e8; background: #edf4f7; }
+.architecture-card.sage { border-color: #d6e3d3; background: #eef4ea; }
+.architecture-card.sand { border-color: #e7dcc6; background: #f7f1e5; }
+.architecture-card.apricot { border-color: #eed7c7; background: #fff0e5; }
+
+.architecture-card > svg:not(.architecture-arrow) {
+  width: 1.8rem;
+  height: 1.8rem;
+  stroke-width: 1.5;
+}
+
+.architecture-card.ice > svg { color: #416f83; }
+.architecture-card.sage > svg { color: #5e7d68; }
+.architecture-card.sand > svg { color: #856d38; }
+.architecture-card.apricot > svg { color: #956043; }
+
+.architecture-step {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  color: #5a6970;
+  font-family: "Liberation Mono", monospace;
+  font-size: 0.75rem;
+}
+
+.architecture-card h2 {
+  margin-top: 0.8rem;
+  font-size: 1.05rem;
+  letter-spacing: 0;
+}
+
+.architecture-card strong {
+  display: block;
+  margin-top: 0.35rem;
+  color: #365665;
+  font-size: 0.95rem;
+}
+
+.architecture-card p {
+  margin-top: 0.3rem;
+  color: #5d6b71;
+  font-size: 0.83rem;
+  line-height: 1.45;
+}
+
+.architecture-arrow {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 0.7rem);
+  width: 1.3rem;
+  color: #9babb2;
+  transform: translateY(-50%);
+}
+
+.architecture-figure figcaption {
+  margin-top: 1rem;
+  color: #66757c;
+  font-size: 0.85rem;
+  text-align: center;
 }
 
 .button {
@@ -135,27 +254,29 @@
 }
 
 .button-primary {
-  background: var(--color-ink);
+  border-color: var(--color-cobalt);
+  background: var(--color-cobalt);
   color: #ffffff;
 }
 
 .button-primary:hover {
-  border-color: #006b8f;
-  background: #006b8f;
+  border-color: #31596a;
+  background: #31596a;
 }
 
 .button-secondary {
-  background: transparent;
-  color: var(--color-ink);
+  border-color: #b8cbd3;
+  background: #ffffff;
+  color: #365f70;
 }
 
 .button-secondary:hover {
-  background: #ffffff;
+  background: #edf4f7;
 }
 
 .section-frame {
   border-bottom: 1px solid var(--color-rule);
-  background: #ffffff;
+  background: var(--color-paper);
   padding-block: clamp(3rem, 6vw, 4.5rem);
 }
 
@@ -278,7 +399,7 @@
 .paired-design li {
   min-height: 7rem;
   border-top: 2px solid var(--color-cobalt);
-  background: #f3f8fc;
+  background: #edf4f7;
   padding: 1.1rem;
 }
 
@@ -307,13 +428,13 @@
 }
 
 .paired-arms b {
-  border: 1px solid #b8c9d8;
+  border: 1px solid #d5e1e5;
   background: #ffffff;
   padding: 0.45rem 0.55rem;
 }
 
 .paired-arms b + b {
-  border-color: #7ea6c6;
+  border-color: #9fbec9;
   color: var(--color-cobalt);
 }
 
@@ -399,7 +520,7 @@
 }
 
 .mcnemar-grid .test-cell {
-  background: #eaf3fb;
+  background: #edf4f7;
   color: var(--color-cobalt);
   font-weight: 750;
 }
@@ -438,8 +559,8 @@
 }
 
 .bootstrap-visual li {
-  border-left: 2px solid #7ea6c6;
-  background: #f3f8fc;
+  border-left: 2px solid #9fbec9;
+  background: #edf4f7;
   padding: 0.55rem 0.7rem;
   color: #334155;
   font-size: 0.95rem;
@@ -455,8 +576,8 @@
 
 .claim-guide {
   margin-top: 1.5rem;
-  border-left: 3px solid var(--color-cobalt);
-  background: #f3f8fc;
+  border-left: 3px solid #c98b64;
+  background: #fff0e5;
   padding: 1.25rem;
 }
 
@@ -473,7 +594,7 @@
 }
 
 .claim-guide li {
-  border-top: 1px solid #b8c9d8;
+  border-top: 1px solid #d5e1e5;
   padding-top: 0.65rem;
   color: #334155;
   font-size: 0.95rem;
@@ -484,7 +605,7 @@
   display: block;
   margin-bottom: 0.25rem;
   color: var(--color-cobalt);
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: "Liberation Mono", monospace;
   font-size: 0.875rem;
 }
 
@@ -536,13 +657,13 @@
 }
 
 .filter-button[aria-pressed="true"] {
-  border-color: #0072b2;
+  border-color: #416f83;
   color: var(--color-ink);
   font-weight: 700;
 }
 
 .filter-button:hover {
-  color: #006b8f;
+  color: #416f83;
 }
 
 .score-table > thead > tr > th:first-child,
@@ -582,7 +703,7 @@
   background: #ffffff;
   padding: 0.25rem 0.45rem;
   color: #526075;
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: "Liberation Mono", monospace;
   font-size: 0.75rem;
   font-weight: 650;
   white-space: nowrap;
@@ -595,7 +716,7 @@
 }
 
 .score-best-cell {
-  background: #f3f8fc;
+  background: #edf4f7;
 }
 
 .score-best {
@@ -607,25 +728,34 @@
 }
 
 .score-result-meta {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
-  margin-top: 0.9rem;
-  border-top: 1px solid var(--color-rule);
-  padding-top: 0.65rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.45rem;
+  margin-top: 0.45rem;
+  font-size: 0.8rem;
+}
+
+.score-result-meta > div {
+  display: flex;
+  gap: 0.25rem;
+  align-items: baseline;
+}
+
+.score-result-meta > div + div::before {
+  color: #9aa49e;
+  content: "·";
 }
 
 .score-result-meta dt {
-  color: #526075;
+  color: #5b6b73;
   font-size: 0.75rem;
 }
 
 .score-result-meta dd {
-  margin-top: 0.1rem;
-  color: #334155;
-  font-family: "SFMono-Regular", Consolas, monospace;
-  font-size: 0.875rem;
-  font-weight: 650;
+  color: #3d4c55;
+  font-family: "Liberation Mono", monospace;
+  font-size: 0.8rem;
+  font-weight: 600;
 }
 
 .cost-controls {
@@ -670,8 +800,8 @@
 }
 
 .track-code {
-  color: #0072b2;
-  font-family: "SFMono-Regular", Consolas, monospace;
+  color: #416f83;
+  font-family: "Liberation Mono", monospace;
 }
 
 .figure-caption {
@@ -710,8 +840,18 @@
 
 .chart-tooltip dd {
   color: var(--color-ink);
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: "Liberation Mono", monospace;
   text-align: right;
+}
+
+.recharts-wrapper,
+.recharts-surface {
+  font-family: "Liberation Sans", Arial, sans-serif;
+}
+
+.recharts-cartesian-axis-tick-value,
+.recharts-label {
+  font-family: "Liberation Mono", monospace;
 }
 
 .forest-plot,
@@ -758,7 +898,7 @@
 
 .cost-series-selector button[aria-pressed="true"] {
   border-color: var(--color-cobalt);
-  background: #f3f8fc;
+  background: #edf4f7;
   color: var(--color-ink);
 }
 
@@ -804,7 +944,7 @@
 
 .cost-point-values dd {
   margin-top: 0.35rem;
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: "Liberation Mono", monospace;
 }
 
 .cost-point-values dd strong {
@@ -814,7 +954,7 @@
 
 .forest-heading {
   fill: #3d4b54;
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-family: "Liberation Sans", Arial, sans-serif;
   font-size: 13px;
   font-weight: 700;
 }
@@ -822,20 +962,20 @@
 .forest-tick,
 .forest-subtitle {
   fill: #636c72;
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: "Liberation Mono", monospace;
   font-size: 11px;
 }
 
 .forest-label {
   fill: #2d3a43;
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-family: "Liberation Sans", Arial, sans-serif;
   font-size: 12px;
   font-weight: 650;
 }
 
 .forest-value {
   fill: #46545d;
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: "Liberation Mono", monospace;
   font-size: 11px;
 }
 
@@ -884,7 +1024,7 @@
 
 .cost-definitions dt {
   color: #263740;
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: "Liberation Mono", monospace;
   font-size: 1.05rem;
   font-weight: 700;
 }
@@ -895,15 +1035,19 @@
 
 .data-table {
   width: 100%;
-  min-width: 940px;
+  min-width: 1080px;
   border-collapse: collapse;
   text-align: left;
   font-size: 0.9rem;
 }
 
+.data-table thead th:not(:first-child) {
+  white-space: nowrap;
+}
+
 .data-table th {
-  border-bottom: 1px solid #bfc3c2;
-  background: #edf2f7;
+  border-bottom: 1px solid #bdc9cd;
+  background: var(--color-surface);
   padding: 0.75rem;
   color: #4f5c64;
   font-size: 0.875rem;
@@ -917,7 +1061,7 @@
 
 .data-table td,
 .data-table tbody th {
-  vertical-align: top;
+  vertical-align: middle;
   border-bottom: 1px solid #e2e8f0;
   background: transparent;
   padding: 0.85rem 0.75rem;
@@ -931,7 +1075,7 @@
 }
 
 .data-table tbody tr:hover {
-  background: #f8fafc;
+  background: #fff8f1;
 }
 
 .data-table td > strong,
@@ -942,9 +1086,47 @@
 .table-subtitle {
   display: block;
   margin-top: 0.18rem;
-  color: #64748b;
+  color: #68757b;
   font-size: 0.8rem;
   font-weight: 400;
+}
+
+.table-interval {
+  margin-left: 0.45rem;
+  color: #5e6b70;
+  font-size: 0.82rem;
+  font-weight: 400;
+}
+
+.rsc-codes {
+  color: #46545d;
+  font-family: "Liberation Mono", monospace;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.intervention-notes {
+  margin-top: 0.75rem;
+  border: 1px solid var(--color-rule);
+  background: var(--color-paper);
+  padding: 0.65rem 0.85rem;
+  color: #5c696f;
+  font-size: 0.875rem;
+}
+
+.intervention-notes summary {
+  min-height: 1.75rem;
+  color: #365f70;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.intervention-notes ul {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.65rem;
+  padding-left: 1.25rem;
+  list-style: disc;
 }
 
 .score-values {
@@ -967,7 +1149,7 @@
 .score-values dd {
   margin-top: 0.12rem;
   color: #526075;
-  font-family: "SFMono-Regular", Consolas, monospace;
+  font-family: "Liberation Mono", monospace;
   font-size: 0.8rem;
   line-height: 1.5;
 }
@@ -997,6 +1179,15 @@
 }
 
 @media (max-width: 1023px) {
+  .architecture-flow {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+
+  .architecture-arrow {
+    display: none;
+  }
+
   .overflow-hint {
     display: block;
   }
@@ -1017,6 +1208,14 @@
 }
 
 @media (max-width: 767px) {
+  .architecture-flow {
+    grid-template-columns: 1fr;
+  }
+
+  .architecture-card {
+    min-height: 0;
+  }
+
   .score-table > thead > tr > th:first-child,
   .score-table > tbody > tr > :first-child {
     width: 10rem;
@@ -1083,7 +1282,7 @@
 
 @media (max-width: 420px) {
   .hero h1 {
-    font-size: 2.45rem;
+    font-size: 2.15rem;
   }
 
 }

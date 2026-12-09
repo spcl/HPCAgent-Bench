@@ -16,7 +16,7 @@ export function Navbar({ paper }: { paper: PaperMeta }) {
     <header className="sticky top-0 z-40 border-b border-rule bg-white/95 backdrop-blur-sm">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-y-1 px-4 py-2.5 sm:px-8">
         <a href="#" aria-label="HPCAgent-Bench home" className="flex min-h-8 items-center gap-2.5 whitespace-nowrap">
-          <span className="font-mono-num text-sm font-bold tracking-tight text-ink sm:text-base">HPCAgent-Bench</span>
+          <span className="text-sm font-bold tracking-tight text-ink sm:text-base">HPCAgent-Bench</span>
           <span className="font-mono-num hidden border-l border-slate-300 pl-2.5 text-[11px] text-slate-500 lg:inline">
             SPCL · ETH ZURICH
           </span>

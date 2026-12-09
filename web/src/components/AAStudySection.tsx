@@ -100,7 +100,7 @@ function AAInteractivePlot({
               stroke={isOne ? "#0a0e17" : "#e2e8f0"}
               strokeWidth={isOne ? 1.4 : 1}
             />
-            <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="13" fill="#475569" fontFamily="monospace">
+            <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="13" fill="#475569" fontFamily="Liberation Mono, monospace">
               {fmtSpeedTick(t)}
             </text>
           </g>
@@ -114,7 +114,7 @@ function AAInteractivePlot({
         fontSize="13"
         fontWeight="700"
         fill="#0a0e17"
-        fontFamily="monospace"
+        fontFamily="Liberation Mono, monospace"
       >
         SPEEDUP (LOG)
       </text>
@@ -127,7 +127,7 @@ function AAInteractivePlot({
             return (
               <g key={`t-${t}`}>
                 <line x1={pad.left} x2={W - pad.right} y1={y} y2={y} stroke="#e2e8f0" strokeWidth="1" />
-                <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="13" fill="#475569" fontFamily="monospace">
+                <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="13" fill="#475569" fontFamily="Liberation Mono, monospace">
                   {fmtTokTick(t)}
                 </text>
               </g>
@@ -141,7 +141,7 @@ function AAInteractivePlot({
             fontSize="13"
             fontWeight="700"
             fill="#0a0e17"
-            fontFamily="monospace"
+            fontFamily="Liberation Mono, monospace"
           >
             BILLED TOK (1,0.1,1)
           </text>
@@ -154,7 +154,7 @@ function AAInteractivePlot({
         return (
           <g key={`p-${pct}`}>
             <line x1={pad.left} x2={W - pad.right} y1={y} y2={y} stroke="#e2e8f0" strokeWidth="1" />
-            <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="13" fill="#64748b" fontFamily="monospace">
+            <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="13" fill="#64748b" fontFamily="Liberation Mono, monospace">
               {pct}%
             </text>
           </g>
@@ -168,7 +168,7 @@ function AAInteractivePlot({
         fontSize="13"
         fontWeight="700"
         fill="#0a0e17"
-        fontFamily="monospace"
+        fontFamily="Liberation Mono, monospace"
       >
         SOLVED
       </text>
@@ -190,7 +190,7 @@ function AAInteractivePlot({
                 strokeWidth="1.2"
               />
             )}
-            <text x={xMid} y={18} textAnchor="middle" fontSize="14" fontWeight="700" fill="#0a0e17" fontFamily="monospace">
+            <text x={xMid} y={18} textAnchor="middle" fontSize="14" fontWeight="700" fill="#0a0e17" fontFamily="Liberation Mono, monospace">
               {t === 0 ? "T = 0 (Greedy)" : "T = 1 (Default Sampling)"}
             </text>
           </g>
@@ -212,11 +212,11 @@ function AAInteractivePlot({
                 fontSize="13"
                 fontWeight="700"
                 fill="#0a0e17"
-                fontFamily="monospace"
+                fontFamily="Liberation Mono, monospace"
               >
                 {k.label}
               </text>
-              <text x={cx} y={solvedTop + solvedH + 35} textAnchor="middle" fontSize="11.5" fill="#64748b" fontFamily="monospace">
+              <text x={cx} y={solvedTop + solvedH + 35} textAnchor="middle" fontSize="11.5" fill="#64748b" fontFamily="Liberation Mono, monospace">
                 {k.domain}
               </text>
 
@@ -301,7 +301,7 @@ function AAInteractivePlot({
                         fontSize="13"
                         fontWeight="700"
                         fill="#be123c"
-                        fontFamily="monospace"
+                        fontFamily="Liberation Mono, monospace"
                       >
                         ×
                       </text>
@@ -362,7 +362,7 @@ function AAInteractivePlot({
                       fontSize="11"
                       fontWeight="700"
                       fill="#334155"
-                      fontFamily="monospace"
+                      fontFamily="Liberation Mono, monospace"
                     >
                       {g.solved}
                     </text>
