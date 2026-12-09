@@ -200,6 +200,14 @@ ce_gpu_args() {
     fi
 }
 
+# The mirror and GPU-device mounts plus the base-image cache, as INPUT_ARGS (sglang, vllm).
+ce_standard_inputs() {
+    ce_mirror_args
+    ce_gpu_args
+    ce_cache_base_image
+    INPUT_ARGS=("${MIRROR_ARGS[@]}" "${GPU_ARGS[@]}")
+}
+
 # Prints this host's images.env platform: amd, gh200, nvidia-x86 or cpu. CE_PLATFORM wins; otherwise the GPU devices
 # of a compute node, or on a login node what Slurm schedules here (gpu_arch.env names the AMD partitions), with the CPU
 # family telling the two NVIDIA images apart.

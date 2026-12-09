@@ -29,7 +29,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from http import HTTPStatus
 from typing import Any, NamedTuple, NotRequired, TextIO, TypedDict, cast
 
-from hpcagent_agent import knowledge, network_policy, plugins, prompt_blocks, submission_mode
+from hpcagent_agent import knowledge, network_policy, plugins, prompt_blocks, submission_mode, timeouts
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.driver import (
     harnesses,
@@ -3731,7 +3731,7 @@ def main() -> int:
         # run_agent and every fused child read the list from here: a replica that failed readiness gets no worker.
         os.environ["VLLM_REPLICA_URLS"] = ",".join(ready_replicas)
 
-    judge_timeout = float(os.environ.get("JUDGE_READY_TIMEOUT_SECONDS", "300"))
+    judge_timeout = timeouts.ready_timeout(os.environ)
     for rank, judge in enumerate(judges):
         wait_for_json(f"judge {rank}", f"{judge}/health", judge_timeout)
     gateway_base = os.environ.get("ANTHROPIC_BASE_URL", "").rstrip("/")

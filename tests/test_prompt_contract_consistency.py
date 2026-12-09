@@ -151,7 +151,7 @@ def driver_module() -> types.ModuleType:
 #: tool directory, not a package, and the drift this guards against is in the FLAGS the generator
 #: emits -- importing it is what makes the placeholders single-sourced with the file it wrote.
 GENERATOR = paths.ROOT / "helpers/scripts/gen_build_fragments.py"
-gen = module_at(GENERATOR, "gen_build_fragments")
+gen = module_at(GENERATOR)
 
 #: A markdown code block's continued shell line, as the fragment folds it.
 _FOLD_RE = re.compile(r"\\\n\s*")

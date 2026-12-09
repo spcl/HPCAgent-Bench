@@ -781,3 +781,27 @@ def test_node_step_cores_counts_cores_not_hardware_threads(tmp_path: pathlib.Pat
             env={"PATH": f"{bin_dir}:/usr/bin:/bin", "SLURM_CPUS_ON_NODE": on_node},
         )
         assert done.stdout.strip() == cores, done.stderr
+
+
+def test_env_value_reads_the_last_assignment_of_a_key(tmp_path: pathlib.Path) -> None:
+    """env_layers.sh env_value is what the submit path reads a staged env with: a later assignment wins, as
+    sourcing the file reads it, and a key the file never sets reads empty."""
+    env = tmp_path / "setup.env"
+    env.write_text("A=1\nB=x=y\nA=2\n", encoding="utf-8")
+    done = bash(
+        f". {CLUSTER / 'env_layers.sh'}; printf '[%s]' "
+        f'"$(env_value {quote(str(env))} A)" "$(env_value {quote(str(env))} B)" '
+        f'"$(env_value {quote(str(env))} MISSING)"',
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "[2][x=y][]"
+
+
+def test_lang_device_marks_offload_setups_and_gpu_languages() -> None:
+    """submit_common.sh lang_device is the device rule submit.sh stages variant names and prepare renders with:
+    gpu for an offload setup or a GPU language, else cpu."""
+    source = f". {CLUSTER / 'submit_common.sh'}; lang_device"
+    assert bash(f"{source} c").stdout.strip() == "cpu"
+    assert bash(f"{source} cuda").stdout.strip() == "gpu"
+    assert bash(f"{source} triton-device").stdout.strip() == "gpu"
+    assert bash(f"{source} c", env={"OFFLOAD": "openmp"}).stdout.strip() == "gpu"

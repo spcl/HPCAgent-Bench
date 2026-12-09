@@ -70,6 +70,15 @@ submit_options() {
         || { echo "${FUNCNAME[1]}: account root is not a project account: pass --account or set SBATCH_ACCOUNT" >&2; return 2; }
 }
 
+# lang_device <lang> -- the device a <lang> setup runs on: gpu for an offload setup or a GPU language, else cpu.
+lang_device() {
+    if [[ -z "${OFFLOAD:-}" && ! "$1" =~ ^(hip|cuda|triton|triton-device)$ ]]; then
+        printf 'cpu\n'
+    else
+        printf 'gpu\n'
+    fi
+}
+
 # parse_job_flags "$@" -- the job flags of a submitter: --system, --account, --partition, --gpus-per-node, --hardware,
 # --mem (the job's node memory), --time (the job's time limit, else computed from the tag) and --nice, and the
 # resource limits --agent-memory-gb, --agent-cpus, --container-memory, --container-cpus, each as `--flag value` or
@@ -147,7 +156,7 @@ refuse_if_queue_references() {
             return 2
         fi
         [[ -n "${problems_path}" && -f "${cef}" ]] || continue
-        pf=$(sed -n 's/^PROBLEMS_FILE=//p' "${cef}" | tail -n 1)
+        pf=$(env_value "${cef}" PROBLEMS_FILE)
         [[ -z "${pf}" || "${pf}" == /* ]] || pf="$(dirname -- "${cef}")/${pf}"
         if [[ -n "${pf}" && "${pf}" == "${problems_path}" ]]; then
             echo "refusing to write ${problems_path}: job ${jid} is PENDING/RUNNING and reads it via ${cef}" >&2
@@ -234,8 +243,8 @@ apply_hardware() {
     gpus="$(job_options --require gpus_per_node --print gpus_per_node)" || return 2
     pin_env_kv "${env}" "GPUS_PER_NODE=${gpus}" || return 2
     hardware="$(job_options --print hardware)" || return 2
-    base="$(sed -n 's/^HPCAGENT_BENCH_BASE_HARDWARE=//p' "${env}" | tail -1)"
-    runtime="$(sed -n 's/^CONTAINER_RUNTIME=//p' "${env}" | tail -1)"
+    base="$(env_value "${env}" HPCAGENT_BENCH_BASE_HARDWARE)"
+    runtime="$(env_value "${env}" CONTAINER_RUNTIME)"
     if [[ -z "${hardware}" ]]; then
         [[ "${runtime:-ce}" != ce ]] || {
             echo "apply_hardware: no hardware; the EDF names carry it: pass --hardware <hardware> (or --system <s>), or set HPCAGENT_BENCH_HARDWARE" >&2
@@ -248,14 +257,14 @@ apply_hardware() {
     # Only a model served on our nodes (INFERENCE_SOURCE node, the default) has a per-hardware serving layer; a
     # hosted service and a tuner (none) run no engine, so the hardware layer alone moves them.
     local served=(--model "${model}") pins source
-    source="$(sed -n 's/^INFERENCE_SOURCE=//p' "${env}" | tail -1)"
+    source="$(env_value "${env}" INFERENCE_SOURCE)"
     [[ "${source:-node}" == node ]] || served=()
     pins="$(env_spec hardware "${hardware}" "${served[@]}")" || { echo "apply_hardware: ${model} has no ${hardware} config" >&2; return 2; }
     sed -i -E "s/^([A-Z_]*CE_ENV=.*)-${base}-/\1-${hardware}-/" "${env}"
     while IFS= read -r kv; do
         [[ -z "${kv}" ]] || pin_env_kv "${env}" "${kv}" || return 2
     done <<<"${pins}"
-    study="$(sed -n 's/^HPCAGENT_BENCH_RECORD_STUDY=//p' "${env}" | tail -1)"
+    study="$(env_value "${env}" HPCAGENT_BENCH_RECORD_STUDY)"
     if [[ "${study}" != *"${hardware}"* ]]; then
         [[ -z "${RECORD_STUDY_GIVEN:-}" ]] || {
             echo "apply_hardware: study '${study}' does not name ${hardware}; ${hardware} rows need their own study" >&2
@@ -291,7 +300,7 @@ apply_release() {
 # bailed gate leaves neither a staged nor a final file looking complete.
 finalize_staged_env() {
     local staged="$1" env="$2" kv
-    apply_hardware "${staged}" "$(sed -n 's/^HPCAGENT_BENCH_RECORD_MODEL=//p' "${staged}" | tail -1)" \
+    apply_hardware "${staged}" "$(env_value "${staged}" HPCAGENT_BENCH_RECORD_MODEL)" \
         || { rm -f "${staged}"; return 2; }
     # The submitter's own pins win over the hardware layer's (AGENTS_PER_NODE=20 stays 20 on a gh200 layer of 40).
     for kv in "${@:3}"; do pin_env_kv "${staged}" "${kv}" || { rm -f "${staged}"; return 2; }; done
@@ -320,7 +329,7 @@ job_code_tree() {
     local checkout="$1" commit
     [[ "$(git -C "${checkout}" rev-parse --show-toplevel 2>/dev/null)" -ef "${checkout}" ]] || return 0
     refuse_unready_checkout "${checkout}" || return 2
-    commit="$(sed -n 's/^HPCAGENT_BENCH_RECORD_COMMIT=//p' "$2" | tail -n 1)"
+    commit="$(env_value "$2" HPCAGENT_BENCH_RECORD_COMMIT)"
     gc_code_trees "${checkout}"
     freeze_code_tree "${checkout}" "${commit:-HEAD}"
 }
@@ -451,7 +460,7 @@ submit_pack_job() {
     local env="$1" job="$2" root option pack_jid
     shift 2
     [[ "${PACK_AFTER:-1}" == 1 ]] || return 0
-    root=$(sed -n 's/^RUN_ROOT=//p' "${env}" | tail -1)
+    root=$(env_value "${env}" RUN_ROOT)
     if [[ -n "${root}" ]]; then root=$(eval "printf '%s' \"${root}\"") || return 2; else root="${SUBMIT_REPO_DIR}/results/cluster"; fi
     local -a args=(--parsable --dependency="afterany:${job}" --nice="${NICE:-${HPCAGENT_BENCH_NICE:-0}}"
         --time="${PACK_TIME:-02:00:00}" --job-name="runs-pack-${job}" --output="${HPCAGENT_BENCH_SCRATCH}/logs/runs-pack-%j.out")
