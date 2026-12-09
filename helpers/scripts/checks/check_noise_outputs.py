@@ -30,17 +30,15 @@ and fails on a flagged output the file does not record; ``--write`` records what
 Exit status: 0 when no new case was found, 1 otherwise."""
 
 import argparse
-import concurrent.futures
-import json
+import functools
 import pathlib
-import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
+from helpers.scripts.checks._output_sweep import Flags, load_known, new_cases, sweep
 from helpers.scripts.checks.check_degenerate_outputs import reference_outputs
-from helpers.scripts.checks.check_small_outputs import load_known, new_cases
 from hpcagent_bench import dtypes as dtype_registry
 from hpcagent_bench.categories import Preset
 from hpcagent_bench.frameworks.test import kernel_tolerances
@@ -57,15 +55,23 @@ from hpcagent_bench.precision import (
 from hpcagent_bench.spec import KERNELS, BenchSpec, load_spec, measured_fingerprint
 from hpcagent_bench.support.bindings.contract import graded_datatype
 
-__all__ = ["CLASSES", "KNOWN_PATH", "PRECISIONS", "classify", "main", "measure", "terms_norm"]
+__all__ = [
+    "CLASSES",
+    "KNOWN_PATH",
+    "PRECISIONS",
+    "classify",
+    "load_known",
+    "main",
+    "measure",
+    "new_cases",
+    "terms_norm",
+]
 
 PRECISIONS = (Precision.FP64, Precision.FP32, Precision.BF16)
 CLASSES = ("noise", "zero", "format_fails")
 #: The known cases: ``{kernel: {"fingerprint": str, "outputs": {output: {precision: [class, ...]}}}}``.
 KNOWN_PATH = pathlib.Path(__file__).with_name("noise_outputs.json")
 DEFAULT_SEEDS = (0, 1, 2)
-
-type Flags = dict[str, dict[str, list[str]]]
 
 
 def classify(ref: np.ndarray, growth: float, terms: float, format_ok: bool) -> list[str]:
@@ -195,38 +201,18 @@ def measured(name: str, preset: Preset, seeds: Sequence[int]) -> tuple[str, str,
 
 
 def run_check(args: argparse.Namespace) -> int:
-    known = load_known(KNOWN_PATH)
-    names = args.kernels or sorted(KERNELS)
-    if not args.all and not args.kernels:
-        names = [name for name in names if known.get(name, {}).get("fingerprint") != measured_fingerprint(name)]
     preset, seeds = Preset[args.preset], tuple(args.seeds)
-    with concurrent.futures.ProcessPoolExecutor(max_workers=args.jobs) as pool:
-        results = list(pool.map(measured, names, [preset] * len(names), [seeds] * len(names)))
-    failed = False
-    for name, fingerprint, flags in results:
-        if isinstance(flags, str):
-            print(f"ERROR {name}: {flags}", file=sys.stderr)
-            failed = True
-            continue
-        fresh = new_cases(flags, known.get(name, {}).get("outputs", {}))
-        for case in fresh:
-            print(f"NEW   {name} {case}")
-        failed |= bool(fresh) and not args.write
-        if args.write:
-            known[name] = {"fingerprint": fingerprint, "outputs": flags}
-    for name, entry in sorted(known.items()):
-        for output, by_precision in sorted(entry["outputs"].items()):
-            for precision, classes in sorted(by_precision.items()):
-                print(f"known {name} {output} {precision} {' '.join(classes)}")
-    if args.write:
-        KNOWN_PATH.write_text(json.dumps(known, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-    if failed:
-        print(
-            "check_noise_outputs: a reference output at rounding-noise level is not recorded. Repair the kernel's "
-            "input generator, or record the case with `check --write` and say why in the change.",
-            file=sys.stderr,
-        )
-    return int(failed)
+    return sweep(
+        args,
+        tool="check_noise_outputs",
+        known_path=KNOWN_PATH,
+        hint=(
+            "a reference output at rounding-noise level is not recorded. Repair the kernel's "
+            "input generator, or record the case with `check --write` and say why in the change."
+        ),
+        names=args.kernels or sorted(KERNELS),
+        measure_one=functools.partial(measured, preset=preset, seeds=seeds),
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
