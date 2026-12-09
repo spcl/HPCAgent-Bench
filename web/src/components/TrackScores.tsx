@@ -1,7 +1,6 @@
 // Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { type KeyboardEvent, useMemo, useRef, useState } from "react";
-import { AgentScoreCharts } from "./AgentScoreCharts";
+import { lazy, Suspense, type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { MODELS, WEIGHT_PRESETS } from "../content";
 import {
   weightedScoreTokens,
@@ -11,6 +10,8 @@ import {
   type TokenWeights,
 } from "../types/leaderboard";
 import { ArrowLink, Section } from "./ui";
+
+const AgentScoreCharts = lazy(() => import("./AgentScoreCharts").then((module) => ({ default: module.AgentScoreCharts })));
 
 const fmtX = (x: number) => `${x >= 10 ? x.toFixed(1) : x.toFixed(2)}×`;
 const fmtTok = (m: number | null) => {
@@ -77,7 +78,7 @@ function ParetoView({
           label: m.name,
           sub: "Control (no packet)",
           isControl: true,
-          color: m.color,
+          color: "var(--color-ink)",
           cost,
           speedup: tm.geomean_speedup,
           ciLow: tm.ci_low ?? tm.geomean_speedup,
@@ -100,7 +101,7 @@ function ParetoView({
               label: `${meta?.name ?? s.model} (${s.condition})`,
               sub: `Treatment: ${s.condition}`,
               isControl: false,
-              color: meta?.color ?? "#475569",
+              color: "var(--color-accent)",
               cost,
               speedup: s.geomean,
               ciLow: s.ci_low,
@@ -164,14 +165,14 @@ function ParetoView({
               className={`border px-3 py-1 font-semibold transition ${
                 trackId === t.id
                   ? "border-ink bg-ink text-white"
-                  : "border-slate-300 bg-white text-slate-700 hover:border-ink"
+                  : "border-stone-300 bg-white text-stone-700 hover:border-ink"
               }`}
             >
               {t.short_name} · {t.name}
             </button>
           ))}
         </div>
-        <label className="font-mono-num inline-flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+        <label className="font-mono-num inline-flex cursor-pointer items-center gap-2 text-sm text-stone-700">
           <input
             type="checkbox"
             checked={showTreatments}
@@ -212,11 +213,11 @@ function ParetoView({
                     x2={W - pad.right}
                     y1={y}
                     y2={y}
-                    stroke={v === 1 ? "#0a0e17" : "#e2e8f0"}
+                    stroke={v === 1 ? "var(--color-ink)" : "var(--color-rule)"}
                     strokeDasharray={v === 1 ? "4 3" : undefined}
                     strokeWidth={v === 1 ? 1.2 : 1}
                   />
-                  <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="10" fill="#475569" fontFamily="Liberation Mono, monospace">
+                  <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="10" fill="var(--color-ink)" fontFamily="Liberation Mono, monospace">
                     {v.toFixed(1)}×
                   </text>
                 </g>
@@ -226,8 +227,8 @@ function ParetoView({
               const x = xPos(v);
               return (
                 <g key={v}>
-                  <line x1={x} x2={x} y1={pad.top} y2={H - pad.bottom} stroke="#eef2f6" />
-                  <text x={x} y={H - pad.bottom + 16} textAnchor="middle" fontSize="10" fill="#475569" fontFamily="Liberation Mono, monospace">
+                  <line x1={x} x2={x} y1={pad.top} y2={H - pad.bottom} stroke="var(--color-rule)" />
+                  <text x={x} y={H - pad.bottom + 16} textAnchor="middle" fontSize="10" fill="var(--color-ink)" fontFamily="Liberation Mono, monospace">
                     {fmtTok(v)}
                   </text>
                 </g>
@@ -239,7 +240,7 @@ function ParetoView({
               textAnchor="middle"
               fontSize="10.5"
               fontWeight="700"
-              fill="#334155"
+              fill="var(--color-ink)"
               fontFamily="Liberation Mono, monospace"
             >
               MEAN WEIGHTED TOKENS PER TASK AT w = {weightLabel} (LOG SCALE, LOWER IS CHEAPER)
@@ -251,7 +252,7 @@ function ParetoView({
               textAnchor="middle"
               fontSize="10.5"
               fontWeight="700"
-              fill="#334155"
+              fill="var(--color-ink)"
               fontFamily="Liberation Mono, monospace"
             >
               GEOMEAN SPEEDUP
@@ -260,7 +261,7 @@ function ParetoView({
             {frontier.length >= 2 && (
               <polyline
                 fill="none"
-                stroke="#0a0e17"
+                stroke="var(--color-ink)"
                 strokeWidth="1.6"
                 strokeDasharray="6 4"
                 points={frontier.map((p) => `${xPos(p.cost)},${yPos(p.speedup)}`).join(" ")}
@@ -308,7 +309,7 @@ function ParetoView({
                       cy={cy}
                       r={active ? 7 : 5.5}
                       fill={p.color}
-                      stroke={onFrontier ? "#0a0e17" : "#ffffff"}
+                      stroke={onFrontier ? "var(--color-ink)" : "#ffffff"}
                       strokeWidth={onFrontier ? 2 : 1.2}
                     />
                   ) : (
@@ -329,7 +330,7 @@ function ParetoView({
                       textAnchor={labelAnchor}
                       fontSize="9.5"
                       fontWeight={p.isControl ? "700" : "600"}
-                      fill="#0a0e17"
+                      fill="var(--color-ink)"
                       fontFamily="Liberation Mono, monospace"
                     >
                       {p.label}
@@ -343,31 +344,31 @@ function ParetoView({
         </div>
 
         <div className="border border-rule bg-surface p-4 lg:col-span-3" role="region" aria-label="Pareto inspector">
-          <div className="font-mono-num text-sm font-bold tracking-wider text-cobalt uppercase">
+          <div className="font-mono-num text-sm font-bold tracking-wider text-accent uppercase">
             Pareto Inspector ({track.short_name})
           </div>
           {hovered ? (
             <div className="mt-2 space-y-2 font-mono-num text-sm">
               <div className="font-sans text-sm font-bold text-ink">{hovered.label}</div>
-              <div className="text-sm text-slate-600">{hovered.sub}</div>
+              <div className="text-sm text-stone-600">{hovered.sub}</div>
               <div className="grid grid-cols-2 gap-2 pt-2">
                 <div className="border border-rule bg-white p-2">
-                  <div className="text-sm text-slate-600">SPEEDUP</div>
+                  <div className="text-sm text-stone-600">SPEEDUP</div>
                   <div className="text-sm font-bold text-ink">{fmtX(hovered.speedup)}</div>
                 </div>
                 <div className="border border-rule bg-white p-2">
-                  <div className="text-sm text-slate-600">COST</div>
-                  <div className="text-sm font-bold text-cobalt">{fmtTok(hovered.cost)}</div>
+                  <div className="text-sm text-stone-600">COST</div>
+                  <div className="text-sm font-bold text-accent">{fmtTok(hovered.cost)}</div>
                 </div>
               </div>
-              <div className="border border-rule bg-white p-2 text-sm text-slate-700">
+              <div className="border border-rule bg-white p-2 text-sm text-stone-700">
                 {confidence}% CI: [{fmtX(hovered.ciLow)}, {fmtX(hovered.ciHigh)}] · Solved: {hovered.solved}/{hovered.kernels}
               </div>
             </div>
           ) : (
-            <p className="mt-2 text-sm text-slate-600">Hover or click any point to inspect its coordinates.</p>
+            <p className="mt-2 text-sm text-stone-600">Hover or click any point to inspect its coordinates.</p>
           )}
-          <div className="mt-4 space-y-1 border-t border-rule pt-3 font-mono-num text-sm text-slate-600">
+          <div className="mt-4 space-y-1 border-t border-rule pt-3 font-mono-num text-sm text-stone-600">
             <div>● Solid circle: Control setup</div>
             <div>□ Open square: Treatment setup</div>
             <div>- - Dashed line: Cost-speed frontier</div>
@@ -379,13 +380,13 @@ function ParetoView({
 }
 
 function kernelColor(solved: boolean, speedup: number): string {
-  if (!solved) return "#e2e8f0";
-  if (speedup < 1.0) return "#fda4af";
-  if (speedup < 1.5) return "#cbd5e1";
-  if (speedup < 3.0) return "#7dd3fc";
-  if (speedup < 8.0) return "#0284c7";
-  if (speedup < 20.0) return "#0f4c81";
-  return "#065f46";
+  if (!solved) return "var(--color-rule)";
+  if (speedup < 1.0) return "#fff0e5";
+  if (speedup < 1.5) return "#f5d7c5";
+  if (speedup < 3.0) return "#e8b398";
+  if (speedup < 8.0) return "#cc8662";
+  if (speedup < 20.0) return "#8f4f35";
+  return "#713b28";
 }
 
 /** Responsive per-kernel coverage and speedup heatmap over leaderboard.json per_kernel entries. */
@@ -463,33 +464,42 @@ function WaffleView({
               className={`border px-3 py-1 font-semibold transition ${
                 trackId === t.id
                   ? "border-ink bg-ink text-white"
-                  : "border-slate-300 bg-white text-slate-700 hover:border-ink"
+                  : "border-stone-300 bg-white text-stone-700 hover:border-ink"
               }`}
             >
               {t.short_name} ({data.models.find((m) => m.tracks[t.id])?.tracks[t.id]?.kernels ?? "n/a"})
             </button>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-2 font-mono-num text-sm text-slate-600">
+        <div className="flex flex-wrap items-center gap-2 font-mono-num text-sm text-stone-600">
           {[
             ["Not observed", "#ffffff"],
-            ["Unsolved", "#e2e8f0"],
-            ["<1×", "#fda4af"],
-            ["1–1.5×", "#cbd5e1"],
-            ["1.5–3×", "#7dd3fc"],
-            ["3–8×", "#0284c7"],
-            ["8–20×", "#0f4c81"],
-            ["20×+", "#065f46"],
+            ["Unsolved", "var(--color-rule)"],
+            ["<1×", "#fff0e5"],
+            ["1–1.5×", "#f5d7c5"],
+            ["1.5–3×", "#e8b398"],
+            ["3–8×", "#cc8662"],
+            ["8–20×", "#8f4f35"],
+            ["20×+", "#713b28"],
           ].map(([label, hex]) => (
             <span key={label} className="inline-flex items-center gap-1">
-              <span className="inline-block h-3 w-3 border border-slate-300/60" style={{ backgroundColor: hex }} />
+              <span
+                className={`inline-block h-3 w-3 border ${
+                  label === "Unsolved"
+                    ? "border-dashed border-ink"
+                    : label === "Not observed"
+                      ? "border-dashed border-rule"
+                      : "border-rule"
+                }`}
+                style={{ backgroundColor: hex }}
+              />
               {label}
             </span>
           ))}
         </div>
       </div>
 
-      <p className="mt-4 text-sm text-slate-600">Use arrow keys to move between kernel cells.</p>
+      <p className="mt-4 text-sm text-stone-600">Use arrow keys to move between kernel cells.</p>
       <div
         ref={gridRef}
         className="mt-2 space-y-3"
@@ -497,7 +507,7 @@ function WaffleView({
         aria-label={`${track.name} per-kernel results`}
       >
         {models.length === 0 || kernels.length === 0 ? (
-          <p className="text-sm text-slate-600">No exported per-kernel scores for this track.</p>
+          <p className="text-sm text-stone-600">No exported per-kernel scores for this track.</p>
         ) : (
           models.map((m, modelIndex) => (
             <div key={m.id} className="grid items-center gap-2 lg:grid-cols-12">
@@ -524,7 +534,9 @@ function WaffleView({
                       }}
                       onKeyDown={(event) => moveFocus(event, cellIndex)}
                       title={`${kName} (${m.name}): ${result}`}
-                      className={`h-6 w-full transition ${selected ? "ring-2 ring-ink ring-offset-1" : ""} ${rec ? "" : "border border-dashed border-slate-400"}`}
+                      className={`h-6 w-full transition ${selected ? "ring-2 ring-ink ring-offset-1" : ""} ${
+                        rec ? (solved ? "" : "border border-dashed border-ink") : "border border-dashed border-rule"
+                      }`}
                       style={{ backgroundColor: rec ? kernelColor(solved, spd) : "#ffffff" }}
                       aria-label={`${kName} ${m.name}: ${result}`}
                     />
@@ -539,16 +551,16 @@ function WaffleView({
       {activeName && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-rule bg-surface px-4 py-2.5 font-mono-num text-sm">
           <div>
-            <span className="text-slate-600">KERNEL: </span>
+            <span className="text-stone-600">KERNEL: </span>
             <span className="font-bold text-ink">{activeName}</span>
           </div>
           <div className="flex flex-wrap gap-4">
             {models.map((m) => {
               const rec = lookup.get(activeName)?.[m.id];
               return (
-                <span key={m.id} className="text-slate-700">
+                <span key={m.id} className="text-stone-700">
                   {m.name}:{" "}
-                  <strong className={!rec ? "text-slate-600" : rec.solved ? "text-ink" : "text-rose-700"}>
+                  <strong className={!rec ? "text-stone-600" : rec.solved ? "text-ink" : "text-accent"}>
                     {rec ? (rec.solved ? fmtX(rec.speedup) : "Unsolved") : "Not observed"}
                   </strong>
                 </span>
@@ -602,7 +614,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
       eyebrow="Agent scores"
       title="Read speedups together with token costs"
       aside={
-        <div role="group" aria-label="Leaderboard view" className="flex items-center gap-1 border border-slate-300 bg-white p-0.5 font-mono-num text-sm">
+        <div role="group" aria-label="Leaderboard view" className="flex items-center gap-1 border border-stone-300 bg-white p-0.5 font-mono-num text-sm">
           {(
             [
               ["table", "Score table"],
@@ -617,7 +629,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
               aria-pressed={viewMode === mode}
               onClick={() => setViewMode(mode)}
               className={`px-3 py-1 font-semibold transition ${
-                viewMode === mode ? "bg-ink text-white" : "text-slate-600 hover:text-ink"
+                viewMode === mode ? "bg-ink text-white" : "text-stone-600 hover:text-ink"
               }`}
             >
               {label}
@@ -627,7 +639,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
       }
     >
       {data.loadError && (
-        <div role="alert" className="mt-6 border-l-4 border-rose-700 bg-rose-50 p-4 text-sm text-rose-950">
+        <div role="alert" className="mt-6 border-l-4 border-accent bg-surface p-4 text-sm text-ink">
           <h3 className="font-bold">Agent scores are unavailable.</h3>
           <p className="mt-1">{data.loadError} The protocol and supporting paper results below are still available.</p>
           <p className="mt-2 text-sm">
@@ -641,7 +653,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
       {board && viewMode !== "waffle" && (
       <div className="cost-controls">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="text-sm font-semibold text-slate-700">
+          <div className="text-sm font-semibold text-stone-700">
             Token weights <span className="font-mono-num">(fresh, cached, output)</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -656,11 +668,11 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                   className={`font-mono-num border px-2.5 py-1.5 text-sm font-medium transition ${
                     active
                       ? "border-ink bg-ink text-white"
-                      : "border-slate-300 bg-white text-slate-700 hover:border-ink"
+                      : "border-stone-300 bg-white text-stone-700 hover:border-ink"
                   }`}
                 >
                   {preset.shortLabel}{" "}
-                  <span className={active ? "text-slate-300" : "text-slate-600"}>{preset.label}</span>
+                  <span className={active ? "text-stone-300" : "text-stone-600"}>{preset.label}</span>
                 </button>
               );
             })}
@@ -670,8 +682,8 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
               onClick={() => setPresetId("custom")}
               className={`font-mono-num border px-2.5 py-1.5 text-sm font-medium transition ${
                 presetId === "custom"
-                  ? "border-cobalt bg-cobalt text-white"
-                  : "border-slate-300 bg-white text-slate-700 hover:border-ink"
+                  ? "border-accent bg-accent text-white"
+                  : "border-stone-300 bg-white text-stone-700 hover:border-ink"
               }`}
             >
               custom
@@ -681,7 +693,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
         {presetId === "custom" && (
           <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-rule pt-3 text-sm">
             {(["in", "cache", "out"] as const).map((k) => (
-              <label key={k} className="font-mono-num flex items-center gap-2 text-slate-700">
+              <label key={k} className="font-mono-num flex items-center gap-2 text-stone-700">
                 <span>w_{k}:</span>
                 <input
                   type="number"
@@ -694,7 +706,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                       [k]: Math.max(0, Number.parseFloat(e.target.value) || 0),
                     }))
                   }
-                  className="w-20 border border-slate-300 bg-white px-2 py-1 text-ink"
+                  className="w-20 border border-stone-300 bg-white px-2 py-1 text-ink"
                 />
               </label>
             ))}
@@ -704,7 +716,9 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
       )}
 
       {board && viewMode === "overview" && (
-        <AgentScoreCharts data={data} weights={activeWeights} weightLabel={activeWeightLabel} />
+        <Suspense fallback={<p className="mt-6 text-sm text-stone-600" role="status">Loading charts…</p>}>
+          <AgentScoreCharts data={data} weights={activeWeights} weightLabel={activeWeightLabel} />
+        </Suspense>
       )}
       {board && viewMode === "pareto" && (
         <ParetoView
@@ -744,13 +758,13 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                       className="border-l border-rule px-5 py-4"
                     >
                       <div className="track-heading">
-                        <span style={{ color: track.accent_hex }}>
+                        <span className="text-accent">
                           <TrackIcon trackId={track.id} />
                         </span>
                         <span className="min-w-0 flex-1" title={track.name}>
                           <span className="block text-base font-bold uppercase text-ink">{track.short_name}</span>
                           <span className="sr-only">{track.name}</span>
-                          <span className="block text-xs font-normal normal-case text-slate-600">Speedup [{confidence}% CI]</span>
+                          <span className="block text-xs font-normal normal-case text-stone-600">Speedup [{confidence}% CI]</span>
                         </span>
                         <button
                           type="button"
@@ -767,10 +781,10 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                 })}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200">
+            <tbody className="divide-y divide-stone-200">
               {sortedModels.length === 0 ? (
                 <tr>
-                  <td colSpan={data.tracks.length + 1} className="px-4 py-8 text-center text-slate-600">
+                  <td colSpan={data.tracks.length + 1} className="px-4 py-8 text-center text-stone-600">
                     No exported scores found in <code>public/data/leaderboard.json</code>.
                   </td>
                 </tr>
@@ -778,20 +792,20 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                 sortedModels.map((model) => {
                   const isOpen = expandedModel === model.id;
                   return (
-                    <tr key={model.id} className="align-top transition hover:bg-slate-50/80">
+                    <tr key={model.id} className="align-top transition hover:bg-stone-50/80">
                       <th scope="row" className="px-5 py-4">
                         <div className="flex items-center gap-2">
-                          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: model.color }} />
+                          <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-accent" />
                           <span className="text-base font-bold text-ink">{model.name}</span>
                         </div>
-                        <div className="mt-1 text-xs leading-relaxed text-slate-600">{model.provider} · {model.harness}</div>
-                        {isOpen && <div className="mt-1 text-xs text-slate-600">{model.params_label}</div>}
+                        <div className="mt-1 text-xs leading-relaxed text-stone-600">{model.provider} · {model.harness}</div>
+                        {isOpen && <div className="mt-1 text-xs text-stone-600">{model.params_label}</div>}
                         <button
                           type="button"
                           aria-expanded={isOpen}
                           aria-label={`${isOpen ? "Hide" : "Show"} raw token components for ${model.name}`}
                           onClick={() => setExpandedModel(isOpen ? null : model.id)}
-                          className="mt-1.5 inline-flex min-h-7 items-center text-xs font-semibold text-cobalt hover:underline"
+                          className="mt-1.5 inline-flex min-h-7 items-center text-xs font-semibold text-accent hover:underline"
                         >
                           {isOpen ? "Hide token components ↑" : "Token components ↓"}
                         </button>
@@ -800,7 +814,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                         const tm = model.tracks[track.id];
                         if (!tm || tm.geomean_speedup == null) {
                           return (
-                            <td key={track.id} className="border-l border-slate-100 px-4 py-4 text-slate-600">
+                            <td key={track.id} className="border-l border-stone-100 px-4 py-4 text-stone-600">
                               -
                             </td>
                           );
@@ -809,13 +823,13 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                         const isBest = Math.abs(tm.geomean_speedup - maxSpeedByTrack[track.id]) < 1e-6;
                         const solved = Math.round(tm.success_rate * tm.kernels);
                         return (
-                          <td key={track.id} className={`border-l border-slate-100 px-5 py-4 ${isBest ? "score-best-cell" : ""}`}>
+                          <td key={track.id} className={`border-l border-stone-100 px-5 py-4 ${isBest ? "score-best-cell" : ""}`}>
                             <div className="flex items-baseline justify-between gap-3">
                               <span className="font-mono-num text-xl font-bold text-ink">{fmtX(tm.geomean_speedup)}</span>
                               {isBest && <span className="score-best">Best</span>}
                             </div>
                             {tm.ci_low != null && tm.ci_high != null && (
-                              <div className="font-mono-num mt-0.5 text-sm text-slate-600">
+                              <div className="font-mono-num mt-0.5 text-sm text-stone-600">
                                 [{fmtX(tm.ci_low)}, {fmtX(tm.ci_high)}]
                               </div>
                             )}
@@ -830,7 +844,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                               </div>
                             </dl>
                             {isOpen && (
-                              <dl className="mt-3 border-t border-rule pt-3 font-mono-num text-sm text-slate-600">
+                              <dl className="mt-3 border-t border-rule pt-3 font-mono-num text-sm text-stone-600">
                                 <div className="flex justify-between gap-3"><dt>Fresh</dt><dd>{fmtTok(tm.mean_t_in_m)}</dd></div>
                                 <div className="flex justify-between gap-3"><dt>Cached</dt><dd>{fmtTok(tm.mean_t_cache_m)}</dd></div>
                                 <div className="flex justify-between gap-3"><dt>Output</dt><dd>{fmtTok(tm.mean_t_out_m)}</dd></div>

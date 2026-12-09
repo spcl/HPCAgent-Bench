@@ -80,7 +80,7 @@ export function modelsOf(board: ExportBoard): ModelEntry[] {
       provider: "",
       harness: "",
       params_label: "",
-      color: "#334155",
+      color: "#35312e",
     };
     const tracks: Record<string, TrackMetrics> = {};
     for (const track of TRACKS) {
