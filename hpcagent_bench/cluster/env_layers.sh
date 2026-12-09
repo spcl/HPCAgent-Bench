@@ -19,6 +19,9 @@ env_spec() {
 # render_env <entry|file> -- the flat KEY=VALUE env an experiments.toml entry or an env file stands for.
 render_env() { env_spec render "$1"; }
 
+# env_value <file> <key> -- <key>'s last value in <file> (a later assignment wins, as sourcing the file reads it).
+env_value() { sed -n "s/^$2=//p" "$1" | tail -n 1; }
+
 # publish_readonly <tmp> <dest> -- makes <tmp> read-only and hard-links it to <dest>, which must not
 # exist or must already hold the same bytes; <tmp> is removed either way. ln never replaces a file.
 publish_readonly() {
@@ -41,10 +44,10 @@ publish_readonly() {
 snapshot_env() {
     local env="$1" setup="$2" dir="${3:-.rendered}" problems setups stem tmp
     [[ -f "${env}" ]] || { echo "snapshot_env: no such env ${env}" >&2; return 2; }
-    problems="$(sed -n 's/^PROBLEMS_FILE=//p' "${env}" | tail -1)"
+    problems="$(env_value "${env}" PROBLEMS_FILE)"
     [[ -z "${problems}" || -f "${problems}" ]] \
         || { echo "snapshot_env: ${env} names a missing PROBLEMS_FILE ${problems}" >&2; return 2; }
-    setups="$(sed -n 's/^SETUPS_FILE=//p' "${env}" | tail -1)"
+    setups="$(env_value "${env}" SETUPS_FILE)"
     [[ -z "${setups}" || -f "${setups}" ]] \
         || { echo "snapshot_env: ${env} names a missing SETUPS_FILE ${setups}" >&2; return 2; }
     stem="${dir}/${setup}-$(date -u +%Y%m%dT%H%M%SZ)-$(cat -- "${env}" ${problems:+"${problems}"} ${setups:+"${setups}"} | sha256sum | cut -c1-12)"
