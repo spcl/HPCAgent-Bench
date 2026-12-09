@@ -22,6 +22,7 @@ from typing import IO, Any, cast
 
 import pydantic
 
+from hpcagent_agent import timeouts
 from hpcagent_agent.coded import Coded
 
 __all__ = [
@@ -137,31 +138,28 @@ CONTEXT_OVERFLOW_MARKS = ("maximum context length", "longer than the model's con
 #: The reply cap when the launcher named none.
 DEFAULT_MAX_OUTPUT_TOKENS = 32768
 #: The judge's answer deadline when the setup names none, the tools' own default.
-DEFAULT_JUDGE_TIMEOUT_SECONDS = 300
+DEFAULT_JUDGE_TIMEOUT_SECONDS = timeouts.DEFAULT_JUDGE_TIMEOUT_S
 #: Seconds a judge call is waited on past the judge's own deadline.
-JUDGE_CALL_MARGIN_SECONDS = 300
+JUDGE_CALL_MARGIN_SECONDS = timeouts.JUDGE_CALL_MARGIN_S
 
 
 def judge_call_timeout(environ: Mapping[str, str]) -> int:
     """Seconds a runner waits on one judge call: the judge wait (``$HPCAGENT_BENCH_TIMEOUTS_JUDGE_S``) plus a margin,
     so the judge answers first."""
-    judge = int(float(environ.get("HPCAGENT_BENCH_TIMEOUTS_JUDGE_S", "") or DEFAULT_JUDGE_TIMEOUT_SECONDS))
-    return judge + JUDGE_CALL_MARGIN_SECONDS
+    return timeouts.judge_call_timeout(environ)
 
 
 def terminal_call_timeout(environ: Mapping[str, str]) -> int:
     """Seconds a runner waits on one terminal judge call (``/submit``): the tool's own wait
     (:func:`hpcagent_agent.tools.http_json.terminal_timeout`) plus the margin, so the tool answers first."""
-    from hpcagent_agent.tools import http_json  # deferred: http_json imports the driver, which imports this module
-
-    return int(http_json.terminal_timeout(environ)) + JUDGE_CALL_MARGIN_SECONDS
+    return timeouts.terminal_call_timeout(environ)
 
 
 def mcp_call_timeout(environ: Mapping[str, str]) -> int:
     """Seconds a runner's MCP session waits on one tool call: the longest judge wait, a terminal route's
     (:func:`terminal_call_timeout`); every tool bounds its other judge calls at ``HPCAGENT_BENCH_TIMEOUTS_JUDGE_S``
     itself."""
-    return max(judge_call_timeout(environ), terminal_call_timeout(environ))
+    return timeouts.mcp_call_timeout(environ)
 
 
 def shell_call_timeout(command: str, environ: Mapping[str, str]) -> int:
