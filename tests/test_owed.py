@@ -19,7 +19,7 @@ from hpcagent_bench import paths, run_layout, tags
 from hpcagent_bench.harness import recording, results_db
 from hpcagent_bench.problem_file import ProblemLine, read_lines
 from hpcagent_bench.results import owed
-from hpcagent_bench.results.recorded_rows import ADHOC_EPISODE_ID
+from hpcagent_bench.results.recorded_rows import ADHOC_EPISODE_ID, RERUN_PREFIXES
 from hpcagent_bench.stats.population import HARNESS_FAULT_REASON
 from tests.bash_stub import bash_stub
 
@@ -1072,3 +1072,17 @@ def test_a_retiming_final_whose_task_changed_owes_no_rerun() -> None:
     )
     rows = conn.execute(owed.TASK_CHANGED_FINALS, ("task: %", ADHOC_EPISODE_ID)).fetchall()
     assert rows == [("s", 0, "k", 10)]
+
+
+def test_rerun_predicate_binds_prefixes_never_embeds_them() -> None:
+    """Every rerun-prefix test rides bound patterns: the fragment holds marks alone, so a quote in a prefix
+    still matches and can never break out of a literal."""
+    for negated in (True, False):
+        fragment, params = owed.rerun_predicate("g.reason", negated=negated)
+        assert "'" not in fragment and fragment.count("?") == len(params) == len(RERUN_PREFIXES)
+    fragment, params = owed.rerun_predicate("g.reason", negated=True)
+    with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE g(reason TEXT)")
+        conn.executemany("INSERT INTO g VALUES (?)", [("infra: o'brien",), ("fine",)])
+        kept = [row[0] for row in conn.execute(f"SELECT reason FROM g WHERE {fragment}", params)]
+    assert kept == ["fine"]
