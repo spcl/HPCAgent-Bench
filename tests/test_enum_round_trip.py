@@ -14,7 +14,7 @@ from hpcagent_bench import config
 from hpcagent_bench.categories import RecordDevice
 from hpcagent_bench.cli import build_parser
 from hpcagent_bench.config import Execution
-from hpcagent_bench.export import harbor
+from hpcagent_bench.export import harbor, harbor_layout
 from hpcagent_bench.harness import recording
 
 
@@ -48,8 +48,10 @@ def test_the_execution_argument_is_the_member_text(execution: Execution) -> None
         build_parser().parse_args(["agent", "stub", "--execution", repr(execution)])
 
 
-@pytest.mark.parametrize(("flag", "kind"), [("--group", harbor.Group), ("--layout", harbor.Layout)])
-def test_harbor_generate_parses_group_and_layout_spellings(flag: str, kind: type[harbor.Group | harbor.Layout]) -> None:
+@pytest.mark.parametrize(("flag", "kind"), [("--group", harbor_layout.Group), ("--layout", harbor_layout.Layout)])
+def test_harbor_generate_parses_group_and_layout_spellings(
+    flag: str, kind: type[harbor_layout.Group | harbor_layout.Layout]
+) -> None:
     """Each member's spelling is accepted and parses back to the member."""
     for member in kind:
         args = harbor.build_parser().parse_args(["generate", "--out", "x", flag, member.text])

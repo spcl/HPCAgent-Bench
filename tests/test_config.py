@@ -266,10 +266,10 @@ def test_the_agent_worker_count_honours_an_override_over_the_environment(monkeyp
 
 def test_harbor_images_follow_an_override_made_after_import() -> None:
     """The images were bound into module constants at import, so an override never reached them."""
-    from hpcagent_bench.export import harbor
+    from hpcagent_bench.export import harbor_layout
 
     with config.overridden("images.cpu.agent", "registry.example/agent:test"):
-        assert harbor.images_for(Hardware.CPU)[0] == "registry.example/agent:test"
+        assert harbor_layout.images_for(Hardware.CPU)[0] == "registry.example/agent:test"
 
 
 # readers take the model defaults
