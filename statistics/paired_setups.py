@@ -30,7 +30,7 @@ from typing import NamedTuple
 
 import pandas as pd
 
-from hpcagent_bench import config, study_tags
+from hpcagent_bench import config, config_codes, study_tags
 from hpcagent_bench.results import studies
 from hpcagent_bench.results.observation_columns import RowKind
 from hpcagent_bench.stats import choices, cost, limits, population, score_rule, significance, summary
@@ -1125,7 +1125,7 @@ def main(argv: list[str]) -> int:
 
     # Both setups of a pair must run the same kernels (budgets.matched_tasks): strict refuses a pair that did not,
     # flag notes it and pairs over the kernels both ran.
-    tasks_checked = limits.tasks_mode() is not config.MatchedLimits.OFF
+    tasks_checked = limits.tasks_mode() is not config_codes.MatchedLimits.OFF
     limits.announce(lambda: limits.check_tasks(pairs, served))
 
     tokens = tokens_by_setup_kernel(observations)
@@ -1135,7 +1135,7 @@ def main(argv: list[str]) -> int:
     # Unequal limits confound the intervention with the budget: every pair states whether its setups' recorded
     # limits are identical, and budgets.matched_limits = strict refuses one where they are not shown to be. Under
     # off nothing is read, noted or added, so the tables are the ones a release without the limits wrote.
-    limits_reported = limits.mode() is not config.MatchedLimits.OFF
+    limits_reported = limits.mode() is not config_codes.MatchedLimits.OFF
     episode_limits = limits.setup_limits(observations[observations.setup.isin(setups)]) if limits_reported else {}
     limits.announce(lambda: limits.check(pairs, episode_limits))
     limits.announce(lambda: limits.check_grading(pairs, limits.setup_gradings(observations)))
@@ -1154,7 +1154,11 @@ def main(argv: list[str]) -> int:
         *(EQUIVALENCE_COLUMNS if margin is not None else ()),
         *(EPISODE_COLUMNS if args.episodes else ()),
         # a table reduced by another rule than the published one always names it
-        *(("repeat_rule",) if not args.episodes and population.repeat_rule() is not config.Repeats.MEDIAN_ANY else ()),
+        *(
+            ("repeat_rule",)
+            if not args.episodes and population.repeat_rule() is not config_codes.Repeats.MEDIAN_ANY
+            else ()
+        ),
     ]
 
     episodes = population.episode_logs(observations[observations.setup.isin(setups)]) if args.episodes else None

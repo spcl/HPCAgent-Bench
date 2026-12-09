@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-from hpcagent_bench import cli, config, modules, paths, prompt_build
+from hpcagent_bench import cli, config, config_schema, modules, paths, prompt_build
 from hpcagent_bench.harness.prompts import PromptConfig
 from tests.tracked_files import tracked_files
 
@@ -40,14 +40,14 @@ def doc_text() -> list[tuple[pathlib.Path, str]]:
 def test_prompt_config_fields_are_the_prompt_keys() -> None:
     """A PromptConfig field with no ``prompt.*`` key cannot be configured, and a key with no field is never read."""
     fields = {f.name for f in dataclasses.fields(PromptConfig)}
-    assert fields | NON_FIELD_PROMPT_KEYS == set(config.Prompt.model_fields)
+    assert fields | NON_FIELD_PROMPT_KEYS == set(config_schema.Prompt.model_fields)
 
 
 @pytest.mark.parametrize(
     ("section", "files", "fields"),
     [
         ("prompt", "md|txt|json", {f.name for f in dataclasses.fields(PromptConfig)} | NON_FIELD_PROMPT_KEYS),
-        ("attempts", "jsonl", set(config.Attempts.model_fields)),
+        ("attempts", "jsonl", set(config_schema.Attempts.model_fields)),
     ],
 )
 def test_docs_name_no_prompt_key_that_does_not_exist(section: str, files: str, fields: set[str]) -> None:

@@ -14,10 +14,10 @@ import pytest
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.network_policy import AgentNetwork, Unsealed
 
-from hpcagent_bench import config, containers, flags, languages_compilers, paths, seal, spec_parse
+from hpcagent_bench import config, config_schema, containers, flags, languages_compilers, paths, seal, spec_parse
 from hpcagent_bench.api import InputMode, Oracle
 from hpcagent_bench.categories import Baseline, Denominator, RecordDevice, Residency
-from hpcagent_bench.config import AgentRootfs, BaselineRace, ContainerRuntime, Execution, Hardware, ScalingLaw
+from hpcagent_bench.config_codes import AgentRootfs, BaselineRace, ContainerRuntime, Execution, Hardware, ScalingLaw
 from hpcagent_bench.harness import (
     agent,
     baseline_race,
@@ -384,7 +384,7 @@ def test_the_agent_driver_defaults_match_the_model() -> None:
 
 def test_config_yaml_names_exactly_the_model_keys() -> None:
     """``config.yaml`` alone validates: every key the models declare is present and no other key is."""
-    config.Settings.model_validate(config.yaml_defaults())
+    config_schema.Settings.model_validate(config_schema.yaml_defaults())
 
 
 @pytest.mark.smoke

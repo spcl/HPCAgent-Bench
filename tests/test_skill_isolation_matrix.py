@@ -15,7 +15,7 @@ import pytest
 from hpcagent_bench import packets, paths
 from hpcagent_bench import study_tags as tags
 from hpcagent_bench.categories import Language, SourceMode
-from hpcagent_bench.config import RequestCapability
+from hpcagent_bench.config_schema import RequestCapability
 from hpcagent_bench.vocabulary import PacketDevice
 from tests.fresh_module import fresh
 from tests.mcp_stdio import served_tools, tool_names

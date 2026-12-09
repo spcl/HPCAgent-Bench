@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from hpcagent_agent.coded import Coded
 
-from hpcagent_bench import config
+from hpcagent_bench import config, config_codes
 from hpcagent_bench.results.observation_columns import RowKind
 from hpcagent_bench.stats import population
 
@@ -305,7 +305,7 @@ def compare(setup_a: SetupLimits, setup_b: SetupLimits) -> LimitsMatch:
     return LimitsMatch.IDENTICAL
 
 
-def mode() -> config.MatchedLimits:
+def mode() -> config_codes.MatchedLimits:
     """``budgets.matched_limits``: what :func:`check` does with a pair that is not :attr:`LimitsMatch.IDENTICAL`."""
     return config.current().budgets.matched_limits
 
@@ -327,7 +327,7 @@ def check(pairs: Iterable[tuple[str, str]], by_setup: Mapping[str, SetupLimits])
     ``budgets.matched_limits = strict`` raises :class:`MismatchedLimitsError` with those notes instead: a comparison
     made under unequal limits measures the budget together with the intervention. Under ``off`` there is no check
     and no note."""
-    if mode() is config.MatchedLimits.OFF:
+    if mode() is config_codes.MatchedLimits.OFF:
         return []
     notes: list[str] = []
     for setup_a, setup_b in pairs:
@@ -347,7 +347,7 @@ def check(pairs: Iterable[tuple[str, str]], by_setup: Mapping[str, SetupLimits])
 
 def enforced(notes: list[str]) -> list[str]:
     """``notes``, or under ``budgets.matched_limits = strict`` their refusal."""
-    if notes and mode() is config.MatchedLimits.STRICT:
+    if notes and mode() is config_codes.MatchedLimits.STRICT:
         raise MismatchedLimitsError(
             "budgets.matched_limits = strict refuses a comparison whose limits are not shown identical:\n"
             + "\n".join(notes)
@@ -359,7 +359,7 @@ def check_table(table: "pd.DataFrame", source: object) -> list[str]:
     """:func:`check` for a pairs table that states its own verdicts (the ``limits_match`` column
     ``statistics/paired_setups.py`` writes): one note per pair it does not call identical. A table without the
     column (written under ``off``, or before the limits were recorded) shows nothing about its pairs."""
-    if mode() is config.MatchedLimits.OFF:
+    if mode() is config_codes.MatchedLimits.OFF:
         return []
     if "limits_match" not in table.columns:
         return enforced([f"{source} states no limits_match: its pairs' limits are not shown identical"])
@@ -376,7 +376,7 @@ class MismatchedTasksError(MismatchedLimitsError):
     """A comparison ``budgets.matched_tasks = strict`` refuses: its two setups did not run the same kernels."""
 
 
-def tasks_mode() -> config.MatchedLimits:
+def tasks_mode() -> config_codes.MatchedLimits:
     """``budgets.matched_tasks``: what :func:`check_tasks` does with a pair whose setups ran different kernels."""
     return config.current().budgets.matched_tasks
 
@@ -385,7 +385,7 @@ def check_tasks(pairs: Iterable[tuple[str, str]], served: Mapping[str, Collectio
     """One note per pair whose two setups did not run the same kernels (``served``: each setup's kernels), naming
     how many each ran alone and the first few. ``budgets.matched_tasks = strict`` raises
     :class:`MismatchedTasksError` with those notes instead; ``off`` makes no check."""
-    if tasks_mode() is config.MatchedLimits.OFF:
+    if tasks_mode() is config_codes.MatchedLimits.OFF:
         return []
     notes: list[str] = []
     for setup_a, setup_b in pairs:
@@ -397,7 +397,7 @@ def check_tasks(pairs: Iterable[tuple[str, str]], served: Mapping[str, Collectio
             f"{setup_a},{setup_b} ran different kernels ({len(ran_a & ran_b)} shared): "
             f"only {setup_a} {len(only_a)} {only_a[:5]}; only {setup_b} {len(only_b)} {only_b[:5]}"
         )
-    if notes and tasks_mode() is config.MatchedLimits.STRICT:
+    if notes and tasks_mode() is config_codes.MatchedLimits.STRICT:
         raise MismatchedTasksError(
             "budgets.matched_tasks = strict refuses a comparison whose setups ran different kernels:\n"
             + "\n".join(notes)
@@ -425,7 +425,7 @@ def check_grading(pairs: Iterable[tuple[str, str]], gradings: Mapping[str, froze
     whose recorded settings differ; one with a grade that records none (a database before schema 30) is only noted.
     ``off`` makes no check."""
     mode_ = config.current().budgets.matched_grading
-    if mode_ is config.MatchedLimits.OFF:
+    if mode_ is config_codes.MatchedLimits.OFF:
         return []
     notes: list[str] = []
     differ: list[str] = []
@@ -439,7 +439,7 @@ def check_grading(pairs: Iterable[tuple[str, str]], gradings: Mapping[str, froze
             note = f"pair {setup_a},{setup_b} -- graded under different settings: {sorted(seen_a)} vs {sorted(seen_b)}"
             notes.append(note)
             differ.append(note)
-    if differ and mode_ is config.MatchedLimits.STRICT:
+    if differ and mode_ is config_codes.MatchedLimits.STRICT:
         raise MismatchedGradingError(
             "budgets.matched_grading = strict refuses a comparison graded under different settings:\n"
             + "\n".join(differ)
@@ -450,7 +450,7 @@ def check_grading(pairs: Iterable[tuple[str, str]], gradings: Mapping[str, froze
 def check_task_table(table: "pd.DataFrame", source: object) -> list[str]:
     """:func:`check_tasks` for a pairs table that states its own ``same_task_set``; a table without the column
     shows nothing about its pairs' kernels, which is noted."""
-    if tasks_mode() is config.MatchedLimits.OFF:
+    if tasks_mode() is config_codes.MatchedLimits.OFF:
         return []
     if "same_task_set" not in table.columns:
         return [f"{source} states no same_task_set: its pairs' kernels are not shown identical"]
@@ -459,7 +459,7 @@ def check_task_table(table: "pd.DataFrame", source: object) -> list[str]:
     shown = table["same_task_set"].map(lambda value: str(value).strip().lower() in ("true", "1", "1.0"))
     unequal = table.loc[~shown, ["setup_a", "setup_b"]].drop_duplicates()
     notes = [f"{a},{b} ran different kernels ({source})" for a, b in unequal.itertuples(index=False, name=None)]
-    if notes and tasks_mode() is config.MatchedLimits.STRICT:
+    if notes and tasks_mode() is config_codes.MatchedLimits.STRICT:
         raise MismatchedTasksError(
             "budgets.matched_tasks = strict refuses a comparison whose setups ran different kernels:\n"
             + "\n".join(notes)
@@ -500,7 +500,7 @@ def pooled(observations: "pd.DataFrame") -> SetupLimits:
 def sides(label: str, treated: "pd.DataFrame", control: "pd.DataFrame") -> dict[str, str]:
     """A command line's check of one comparison given as its two sides' rows: ``{"limits_match": verdict}`` for
     its table row, after :func:`announce`; ``{}`` under ``off``."""
-    if mode() is config.MatchedLimits.OFF:
+    if mode() is config_codes.MatchedLimits.OFF:
         return {}
     by_side = {f"{label} treated": pooled(treated), f"{label} control": pooled(control)}
     announce(lambda: check([(f"{label} treated", f"{label} control")], by_side))
@@ -510,7 +510,7 @@ def sides(label: str, treated: "pd.DataFrame", control: "pd.DataFrame") -> dict[
 def task_sides(label: str, treated: "pd.DataFrame", control: "pd.DataFrame") -> dict[str, bool]:
     """:func:`check_tasks` of one comparison given as its two sides' rows (the kernels each has a record for):
     ``{"same_task_set": ...}`` for its table row, after :func:`announce`; ``{}`` under ``off``."""
-    if tasks_mode() is config.MatchedLimits.OFF:
+    if tasks_mode() is config_codes.MatchedLimits.OFF:
         return {}
     served = {
         f"{label} {side}": frozenset(rows["kernel"].dropna().astype(str))

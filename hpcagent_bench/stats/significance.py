@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from hpcagent_agent.coded import Coded
 
-from hpcagent_bench import config
+from hpcagent_bench import config, config_codes
 from hpcagent_bench.registry import Kind, RegistryError
 
 if TYPE_CHECKING:
@@ -229,7 +229,7 @@ def level(alpha: float | None = None) -> float:
 def families(legs: Sequence[object]) -> list[list[int]]:
     """The indices of each correction family among tests labelled by ``legs``, as ``statistics.correction_family``
     defines them: one family of every test (``family``), or one per leg (``family-leg``), in first-seen order."""
-    each_leg = config.current().statistics.correction_family is config.CorrectionFamily.FAMILY_LEG
+    each_leg = config.current().statistics.correction_family is config_codes.CorrectionFamily.FAMILY_LEG
     groups: dict[object, list[int]] = {}
     for index, leg in enumerate(legs):
         groups.setdefault(leg if each_leg else None, []).append(index)
