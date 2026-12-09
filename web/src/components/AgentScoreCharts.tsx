@@ -18,6 +18,7 @@ import {
 } from "recharts";
 import type { LeaderboardData, ModelEntry, TokenWeights, TrackMeta } from "../types/leaderboard";
 import { weightedTokens } from "../types/leaderboard";
+import { formatSpeedup, formatTokens } from "../format";
 
 const SPEED_TICKS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32];
 const POINT_SHAPES = ["circle", "triangle", "square"] as const;
@@ -37,15 +38,6 @@ interface ScoreRow {
 
 function ModelPointShape(props: ScatterShapeProps) {
   return <Symbols {...props} type={POINT_SHAPES[props.index % POINT_SHAPES.length]} />;
-}
-
-function formatSpeedup(value: number) {
-  return `${value >= 10 ? value.toFixed(1) : value.toFixed(2)}×`;
-}
-
-function formatTokens(millions: number | null) {
-  if (millions == null) return "Not recorded";
-  return millions >= 1 ? `${millions.toFixed(2)}M` : `${Math.round(millions * 1000)}K`;
 }
 
 function ScoreTooltip({ active, payload, confidence }: TooltipContentProps & { confidence: number }) {
@@ -74,7 +66,7 @@ function ScoreTooltip({ active, payload, confidence }: TooltipContentProps & { c
         </div>
         <div>
           <dt>Weighted tokens</dt>
-          <dd>{formatTokens(row.cost)}</dd>
+          <dd>{formatTokens(row.cost, "Not recorded")}</dd>
         </div>
       </dl>
     </div>
@@ -174,7 +166,7 @@ function TrackChart({ track, rows, confidence }: { track: TrackMeta; rows: Score
           <div key={row.modelName}>
             <dt>{row.modelName}</dt>
             <dd>
-              {row.solved}/{row.kernels} solved · {formatTokens(row.cost)} tokens
+              {row.solved}/{row.kernels} solved · {formatTokens(row.cost, "Not recorded")} tokens
             </dd>
           </div>
         ))}

@@ -632,6 +632,16 @@ def test_kernel_share_counts_the_work_openmp_outlined_out_of_the_symbol() -> Non
     )
 
 
+def test_as_float_converts_numbers_and_names_its_field_on_garbage() -> None:
+    """The request reader's float: numbers convert, anything else raises naming the field."""
+    assert profiling.as_float(2) == 2.0
+    assert profiling.as_float("3.5", "speedup") == 3.5
+    with pytest.raises(TypeError, match="speedup"):
+        profiling.as_float(None, "speedup")
+    with pytest.raises((TypeError, ValueError)):
+        profiling.as_float("xyz")
+
+
 def fake_measured(tmp_path: pathlib.Path, backstop_reps: int = 3) -> profiling.MeasuredBuild:
     return profiling.MeasuredBuild(tmp_path, tmp_path / "req.json", "k_fp64", backstop_reps, 0, 100.0)
 

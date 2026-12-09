@@ -10,14 +10,12 @@ import {
   type TokenWeights,
 } from "../types/leaderboard";
 import { ArrowLink, Section } from "./ui";
+import { formatSpeedup, formatTokens } from "../format";
 
 const AgentScoreCharts = lazy(() => import("./AgentScoreCharts").then((module) => ({ default: module.AgentScoreCharts })));
 
-const fmtX = (x: number) => `${x >= 10 ? x.toFixed(1) : x.toFixed(2)}×`;
-const fmtTok = (m: number | null) => {
-  if (m == null) return "n/a";
-  return m >= 1 ? `${m.toFixed(2)}M` : `${(m * 1000).toFixed(0)}K`;
-};
+const fmtX = formatSpeedup;
+const fmtTok = (m: number | null) => formatTokens(m, "n/a");
 
 type ViewMode = "overview" | "table" | "pareto" | "waffle";
 
