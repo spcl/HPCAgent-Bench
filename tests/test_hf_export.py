@@ -17,6 +17,7 @@ from collections.abc import Callable, Sequence
 import pydantic
 import pytest
 
+from hpcagent_bench import cli, cli_commands
 from hpcagent_bench.export import hf as hf_export
 from hpcagent_bench.export.hf import ExportRow
 from hpcagent_bench.spec import KERNELS, BenchSpec
@@ -164,7 +165,6 @@ def test_build_rows_uses_select_keys_not_stem_select(monkeypatch: pytest.MonkeyP
 
 
 def export_args(tmp_path: pathlib.Path, *extra: str) -> "object":
-    from hpcagent_bench import cli
 
     return cli.build_parser().parse_args(
         ["export-hf", "--selector", "loop_level_reasoning/tsvc_2_s212", "--out", str(tmp_path / "ds"), *extra]
@@ -241,7 +241,6 @@ def test_export_builds_once_and_pushes_the_validated_folder(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One build feeds the written folder, and the push uploads exactly that folder."""
-    from hpcagent_bench import cli
     from hpcagent_bench.export import hf as H
 
     captured: dict = {}
@@ -272,7 +271,7 @@ def test_export_builds_once_and_pushes_the_validated_folder(
     monkeypatch.setattr(H, "build_rows", counting_build)
     monkeypatch.setattr(H, "push_folder", fake_push)
     monkeypatch.setenv("HF_TOKEN", "hf_test")
-    assert cli.cmd_export_hf(export_args(tmp_path, "--push", "org/demo")) == 0
+    assert cli_commands.cmd_export_hf(export_args(tmp_path, "--push", "org/demo")) == 0
     assert captured["builds"] == 1
     assert captured["out_dir"] == tmp_path / "ds"
     assert captured["ids"] == ["tsvc_2_s212"]
@@ -283,20 +282,18 @@ def test_export_builds_once_and_pushes_the_validated_folder(
 
 
 def test_export_push_private_flag_reaches_the_push(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from hpcagent_bench import cli
     from hpcagent_bench.export import hf as H
 
     captured: dict[str, bool | None] = {}
     monkeypatch.setattr(H, "push_folder", lambda *a, private=None, **k: captured.__setitem__("private", private))
     monkeypatch.setenv("HF_TOKEN", "hf_test")
-    assert cli.cmd_export_hf(export_args(tmp_path, "--push", "org/demo", "--private")) == 0
+    assert cli_commands.cmd_export_hf(export_args(tmp_path, "--push", "org/demo", "--private")) == 0
     assert captured["private"] is True
 
 
 def test_a_release_push_tags_the_card_and_loads_back_from_the_hub_at_that_tag(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hpcagent_bench import cli
     from hpcagent_bench.export import hf as H
 
     pushed: dict[str, object] = {}
@@ -309,7 +306,7 @@ def test_a_release_push_tags_the_card_and_loads_back_from_the_hub_at_that_tag(
     monkeypatch.setattr(H, "push_folder", lambda *a, **k: pushed.update(k) or "hub-sha")
     monkeypatch.setattr(H, "load_back", fake_load_back)
     monkeypatch.setenv("HF_TOKEN", "hf_test")
-    assert cli.cmd_export_hf(export_args(tmp_path, "--push", "org/demo", "--release-tag", "v0.5.0")) == 0
+    assert cli_commands.cmd_export_hf(export_args(tmp_path, "--push", "org/demo", "--release-tag", "v0.5.0")) == 0
     assert pushed["release_tag"] == "v0.5.0"
     assert pushed["source_commit"] == hf_export.paths.git_head()
     assert 'revision="v0.5.0"' in (tmp_path / "ds" / "README.md").read_text()
@@ -320,7 +317,6 @@ def test_a_release_push_tags_the_card_and_loads_back_from_the_hub_at_that_tag(
 def test_a_release_that_does_not_load_back_from_the_hub_exits_3(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, failure: list[str] | OSError
 ) -> None:
-    from hpcagent_bench import cli
     from hpcagent_bench.export import hf as H
 
     def fake_load_back(source: object, counts: dict[str, int], revision: str | None = None) -> list[str]:
@@ -334,7 +330,7 @@ def test_a_release_that_does_not_load_back_from_the_hub_exits_3(
     monkeypatch.setattr(H, "load_back", fake_load_back)
     monkeypatch.setenv("HF_TOKEN", "hf_test")
     with contextlib.redirect_stderr(io.StringIO()) as err:
-        assert cli.cmd_export_hf(export_args(tmp_path, "--push", "org/demo", "--release-tag", "v0.5.0")) == 3
+        assert cli_commands.cmd_export_hf(export_args(tmp_path, "--push", "org/demo", "--release-tag", "v0.5.0")) == 3
     assert "publish a new patch tag" in err.getvalue()
 
 
@@ -356,7 +352,6 @@ def test_a_release_tag_is_a_v_prefixed_release_or_pre_release() -> None:
 def test_a_bad_release_request_is_refused_before_building(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, extra: tuple[str, ...], token: str | None
 ) -> None:
-    from hpcagent_bench import cli
     from hpcagent_bench.export import hf as H
 
     if token is None:
@@ -364,7 +359,7 @@ def test_a_bad_release_request_is_refused_before_building(
     else:
         monkeypatch.setenv("HF_TOKEN", token)
     monkeypatch.setattr(H, "build_rows", lambda *a, **k: pytest.fail("built rows for a bad release request"))
-    assert cli.cmd_export_hf(export_args(tmp_path, *extra)) == 2
+    assert cli_commands.cmd_export_hf(export_args(tmp_path, *extra)) == 2
     assert not (tmp_path / "ds").exists()
 
 
@@ -372,19 +367,17 @@ def test_a_dry_run_release_writes_the_tagged_card_and_uploads_nothing(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Without --push a release tag only stamps the card, so the owner can inspect the exact v1.1.0 folder offline."""
-    from hpcagent_bench import cli
     from hpcagent_bench.export import hf as H
 
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.setattr(H, "push_folder", lambda *a, **k: pytest.fail("a dry run pushed"))
-    assert cli.cmd_export_hf(export_args(tmp_path, "--release-tag", "v1.1.0")) == 0
+    assert cli_commands.cmd_export_hf(export_args(tmp_path, "--release-tag", "v1.1.0")) == 0
     assert 'revision="v1.1.0"' in (tmp_path / "ds" / "README.md").read_text()
     assert (tmp_path / "ds" / "data").is_dir()
 
 
 def test_invalid_export_fails_and_never_pushes(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A row that fails validation stops the release before the upload."""
-    from hpcagent_bench import cli
     from hpcagent_bench.export import hf as H
 
     real_build = H.build_rows
@@ -394,18 +387,17 @@ def test_invalid_export_fails_and_never_pushes(tmp_path: pathlib.Path, monkeypat
     monkeypatch.setattr(H, "push_folder", lambda *a, **k: pytest.fail("pushed an invalid dataset"))
     monkeypatch.setenv("HF_TOKEN", "hf_test")
     with contextlib.redirect_stderr(io.StringIO()) as err:
-        assert cli.cmd_export_hf(export_args(tmp_path, "--push", "org/demo")) == 1
+        assert cli_commands.cmd_export_hf(export_args(tmp_path, "--push", "org/demo")) == 1
     assert "empty numpy_reference" in err.getvalue()
 
 
 def test_bad_selector_is_a_clean_error_not_a_traceback(tmp_path: pathlib.Path) -> None:
     """A mistyped selector exits non-zero with a readable message and writes nothing."""
-    from hpcagent_bench import cli
 
     out = tmp_path / "x"
     args = cli.build_parser().parse_args(["export-hf", "--selector", "no_such_kernel_zzz", "--out", str(out)])
     with contextlib.redirect_stderr(io.StringIO()) as printed:
-        assert cli.cmd_export_hf(args) == 2
+        assert cli_commands.cmd_export_hf(args) == 2
     err = printed.getvalue()
     assert "no_such_kernel_zzz" in err
     assert "Traceback" not in err
