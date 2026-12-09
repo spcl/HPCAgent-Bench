@@ -1250,8 +1250,13 @@ RUN set -eux; \
     echo "no fabric library in /opt/ofi-sdk, /opt/ofi or /opt/aws-ofi-nccl -- the node supplies them"
 ENV LD_LIBRARY_PATH=${LD_LIBRARY_PATH}:/opt/ofi-fallback/lib
 # MPI's libfabric resolves to the fallback without any hook, and tcp at least is there (verbs needs a device).
-RUN /opt/ofi-sdk/bin/fi_info -l | grep -q '^tcp' \
-    && ldd /opt/view/lib/libmpi.so | grep -q '/opt/ofi-fallback/lib/libfabric\.so\.1'
+# LD_LIBRARY_PATH is searched before ld.so.cache, so neither the Ubuntu libfabric (no FABRIC_1.9) nor the NGC
+# base's /opt/amazon copy can win here; this is the no-hook path ault and a plain apptainer take.
+RUN set -eux; \
+    /opt/ofi-sdk/bin/fi_info -l | grep -q '^tcp'; \
+    ldd /opt/view/lib/libmpi.so | grep -E 'libfabric\.so'; \
+    ldd /opt/view/lib/libmpi.so | grep -q '/opt/ofi-fallback/lib/libfabric\.so\.1' \
+      || { echo "without the CE hook libmpi must resolve /opt/ofi-fallback's libfabric (FABRIC_1.9)" >&2; exit 1; }
 
 # LD_PRELOAD and PYTHONSAFEPATH last, after every RUN, for the reasons judge-agent-amd gives: the
 # first would preload mimalloc into the build's own steps, the second changes python's import path.
