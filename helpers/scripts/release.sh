@@ -8,8 +8,9 @@
 #   helpers/scripts/release.sh --without-green-ci  # the same before CI finished (warns)
 #   helpers/scripts/release.sh --dry-run           # build and smoke-test the next version; change nothing
 #
-# Order: bump the versions, commit and tag locally, build + check + smoke-test the dists, upload them to PyPI, and
-# only then push main and the tag and create the GitHub release. A failure before the upload leaves nothing pushed:
+# Order: bump the versions (unless pyproject.toml already holds an untagged version), commit and tag locally, build
+# + check + smoke-test the dists, upload them to PyPI, and only then push main and the tag and create the GitHub
+# release. A failure before the upload leaves nothing pushed:
 # `git reset --hard origin/main && git tag -d vX.Y.Z` undoes it. The CHANGELOG's top "## Unreleased" section (or a
 # staged "## X.Y.Z (unreleased)") becomes "## X.Y.Z (<today's date>)". Needs gh, uv and the checkout's .venv
 # (uv sync); TWINE_USER and TWINE_TOKEN in the environment.
@@ -45,7 +46,12 @@ fi
 
 old="$("${PY}" -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
 [[ "${old}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "version '${old}' is not X.Y.Z"
-new="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+# A version with no tag yet was staged ahead (a minor bump, say) and is released as written; else the patch moves.
+if git rev-parse -q --verify "refs/tags/v${old}" >/dev/null; then
+    new="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+else
+    new="${old}"
+fi
 tag="v${new}"
 git rev-parse -q --verify "refs/tags/${tag}" >/dev/null && die "tag ${tag} exists already"
 echo "=== hpcagent-bench ${old} -> ${new} ==="

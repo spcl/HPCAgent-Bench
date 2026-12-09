@@ -71,10 +71,11 @@ def test_checkout_changelog_has_a_releasable_top_section() -> None:
     with (paths.ROOT / "pyproject.toml").open("rb") as handle:
         old = tomllib.load(handle)["project"]["version"]
     major, minor, patch = (int(part) for part in old.split("."))
-    new = f"{major}.{minor}.{patch + 1}"
+    # release.sh releases an untagged version as written, else the next patch; CI clones carry no tags, so both pass.
+    staged = (f"## {old} (unreleased)", f"## {major}.{minor}.{patch + 1} (unreleased)", "## Unreleased")
     top = next(
         line
         for line in (paths.ROOT / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
         if line.startswith("## ")
     )
-    assert top in (f"## {new} (unreleased)", "## Unreleased"), top
+    assert top in staged, top
