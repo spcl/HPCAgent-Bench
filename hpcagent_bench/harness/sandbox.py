@@ -25,7 +25,16 @@ from typing import TYPE_CHECKING, Self
 import pydantic
 from hpcagent_agent.driver.promote_unsubmitted import AGENT_FOLDERS_LOG
 
-from hpcagent_bench import config, flags, languages, run_layout, seal
+from hpcagent_bench import (
+    config,
+    flags,
+    languages,
+    languages_build,
+    languages_libraries,
+    languages_offload,
+    run_layout,
+    seal,
+)
 from hpcagent_bench.cache_files import replacing
 from hpcagent_bench.categories import Language, SourceMode
 from hpcagent_bench.flags import Mode
@@ -263,8 +272,8 @@ TOOLCHAIN_RUNTIME_LIBRARIES: frozenset[str] = frozenset({"m", "pthread", "stdc++
 def catalog_linkable_names(lang: Language) -> frozenset[str]:
     """The bare ``-l`` names the advertised catalog entries for ``lang`` resolve to."""
     names: set[str] = set()
-    for entry in languages.available_libraries(lang):
-        names.update(t[2:] for t in languages.library_build_flags(lang, [entry])[1] if t.startswith("-l"))
+    for entry in languages_build.available_libraries(lang):
+        names.update(t[2:] for t in languages_build.library_build_flags(lang, [entry])[1] if t.startswith("-l"))
     return frozenset(names)
 
 
@@ -305,13 +314,13 @@ def catalog_refusal(names: Sequence[str], lang: Language, context: str = "") -> 
     Each must be offered for ``lang`` on this host, and have a variant for the submission's OpenMP ``context``."""
     if not names:
         return None
-    unoffered = [name for name in names if not languages.library_offered(name, lang, context)]
+    unoffered = [name for name in names if not languages_build.library_offered(name, lang, context)]
     if not unoffered:
         return None
-    unserved = [why for name in unoffered if (why := languages.library_served(name, context))]
+    unserved = [why for name in unoffered if (why := languages_build.library_served(name, context))]
     if unserved:
         return "'startup.load' refused: " + "; ".join(unserved)
-    offered = ", ".join(languages.available_libraries(lang, context)) or "(none for this language)"
+    offered = ", ".join(languages_build.available_libraries(lang, context)) or "(none for this language)"
     return (
         f"'startup.load' names {', '.join(unoffered)}, not on the advertised catalog for {lang.text!r}; "
         f"on offer here: {offered}"
@@ -556,7 +565,7 @@ def finalize_build(
         cwd,
         artifact,
         (as_exe, devices, folder),
-        lambda: languages.run_build_commands(cmds, cwd, plan),
+        lambda: languages_build.run_build_commands(cmds, cwd, plan),
     )
     commands = tuple(shlex.join(cmd) for cmd in cmds)
     if failed:
@@ -640,7 +649,7 @@ def submission_omp_context(submission: Submission) -> str:
 def compiled_omp_context(language: Language, compiler: str | None) -> str:
     """The OpenMP context of ``language`` built with family ``compiler``; the default for a rejected request."""
     try:
-        toolchain = languages.submission_toolchain(language, compiler, vendor=OFFLOAD_VENDOR)
+        toolchain = languages_build.submission_toolchain(language, compiler, vendor=OFFLOAD_VENDOR)
     except KeyError:
         return omp_context.DEFAULT_CONTEXT
     return omp_context.context_for_toolchain(toolchain)
@@ -706,11 +715,11 @@ class Sandbox:
             # round trips of the arrays it did not place on the host.
             placed = submission.requests.host_arrays()
             residency_error = (
-                languages.python_device_refusal(
+                languages_offload.python_device_refusal(
                     submission.source_texts(),
                     [arg.name for arg in self.binding.args if arg.kind == "ptr" and arg.name not in placed],
                 )
-                if languages.python_device_setup() and not submission.reference
+                if languages_offload.python_device_setup() and not submission.reference
                 else ""
             )
             if residency_error:
@@ -747,21 +756,22 @@ class Sandbox:
             return BuildResult(False, None, link_error)
         # A transferring ``map`` over an ABI array would copy inside the timed section and still verify: refused.
         residency_error = (
-            languages.offload_device_refusal(
+            languages_offload.offload_device_refusal(
                 submission.source_texts(), [arg.name for arg in self.binding.args if arg.kind == "ptr"]
             )
-            if languages.offload_setup_language(submission.language) and languages.offload_device_residency()
+            if languages_offload.offload_setup_language(submission.language)
+            and languages_offload.offload_device_residency()
             else ""
         )
         if residency_error:
             return BuildResult(False, None, residency_error)
 
         agent_compile, agent_link = agent_build(submission.build, self.source_mode)
-        catalog_compile, catalog_link = languages.library_build_flags(
+        catalog_compile, catalog_link = languages_build.library_build_flags(
             submission.language, submission.requests.startup.load, omp
         )
         # Offload flags go on both argvs: a link without --offload-arch yields a host-only .so that still verifies.
-        offload = languages.agent_offload_flags()
+        offload = languages_offload.agent_offload_flags()
         debug_flags = flags.DEBUG_SYMBOLS if debug else []
         folders = library_dirs(root)
         extra_compile = [
@@ -776,16 +786,18 @@ class Sandbox:
         extra_link = [
             *library_link_flags(folders),
             *offload,
-            *languages.agent_offload_link_flags(),
+            *languages_offload.agent_offload_link_flags(),
             *judge_link,
             *agent_link,
             *catalog_link,
         ]
         try:
-            toolchain = languages.submission_toolchain(submission.language, submission.compiler, vendor=OFFLOAD_VENDOR)
+            toolchain = languages_build.submission_toolchain(
+                submission.language, submission.compiler, vendor=OFFLOAD_VENDOR
+            )
             if report:
                 extra_compile = extra_compile + shlex.split(toolchain.report_flags)
-            cmds = languages.build_shared_lib_commands(
+            cmds = languages_build.build_shared_lib_commands(
                 submission.language,
                 src,
                 lib,
@@ -850,13 +862,13 @@ class Sandbox:
             # The ``mpi`` catalog library's flags plus an rpath; an overridden wrapper is taken as is.
             override = (cc_override or {}).get(Language.C)
             if override:
-                gpu_compile, gpu_link = languages.mpi_wrapper_flags(override)
+                gpu_compile, gpu_link = languages_libraries.mpi_wrapper_flags(override)
             else:
-                catalog_mpi = languages.library_tokens("mpi", submission.language)
+                catalog_mpi = languages_libraries.library_tokens("mpi", submission.language)
                 gpu_compile, gpu_link = list(catalog_mpi[0]), list(catalog_mpi[1])
                 if not gpu_link:
-                    wrappers = languages.load_libraries()["mpi"].mpi_wrapper
-                    gpu_compile, gpu_link = languages.mpich_wrapper_flags(wrappers)
+                    wrappers = languages_libraries.load_libraries()["mpi"].mpi_wrapper
+                    gpu_compile, gpu_link = languages_libraries.mpich_wrapper_flags(wrappers)
 
         driver_src = self.root / f"{short}_mpi_driver.{driver_ext}"
         # The driver converts each requested (host) tile around every call.
@@ -889,14 +901,14 @@ class Sandbox:
             return BuildResult(False, None, link_error)
 
         agent_compile, agent_link = agent_build(submission.build, self.source_mode)
-        catalog_compile, catalog_link = languages.library_build_flags(
+        catalog_compile, catalog_link = languages_build.library_build_flags(
             submission.language, submission.requests.startup.load
         )
         folders = library_dirs(root)
         extra_compile = [*(f"-I{folder}/include" for folder in folders), *gpu_compile, *agent_compile, *catalog_compile]
         extra_link = [*library_link_flags(folders), *gpu_link, *agent_link, *list(catalog_link)]
         try:
-            cmds = languages.build_mpi_executable_commands(
+            cmds = languages_build.build_mpi_executable_commands(
                 kernel_sources,
                 driver_src,
                 exe,

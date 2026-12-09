@@ -4,7 +4,7 @@
 EXACT measured build, written under ``<reports_root>/<kernel>/`` with a manifest.
 
 Real compiles use the Fortran block: the login node's DEFAULT ``gcc``/``g++`` are 7.5 (too old for
-the ``cc``/``cpp`` blocks' ``-std=c23``/``-std=c++20``), but :func:`languages.resolve_compiler`
+the ``cc``/``cpp`` blocks' ``-std=c23``/``-std=c++20``), but :func:`languages_compilers.resolve_compiler`
 does not stop at the default name -- it walks past a too-old driver to a versioned sibling
 (``COMPILER_MIN_MAJOR``), and this host also has ``gcc-14``/``g++-14``, so ``cc``/``cpp`` build here
 too (exercised directly by ``run-framework`` in the real-run section of this change, not by these
@@ -22,7 +22,7 @@ import types
 
 import pytest
 
-from hpcagent_bench import languages, opt_reports, paths
+from hpcagent_bench import languages_build, opt_reports, paths
 from hpcagent_bench.categories import Language
 from hpcagent_bench.frameworks import native_runtime
 
@@ -103,7 +103,7 @@ def test_the_report_compile_uses_the_columns_own_compiler_and_flags(
     backend: pathlib.Path, bench_stub: types.SimpleNamespace, tmp_path: pathlib.Path
 ) -> None:
     """The argv this module actually ran (recorded in ``opt_report.txt``'s ``$ <argv>`` banner) must
-    be the SAME compiler + baseline + extra flags :func:`languages.build_kernel_lib_commands` -- the
+    be the SAME compiler + baseline + extra flags :func:`languages_build.build_kernel_lib_commands` -- the
     function the TIMED build itself calls -- resolves for this column, modulo the ``-S``/``-o``
     swap and the appended report flags. A hand-typed or drifted flag set here would pass every
     OTHER test (the .s file still gets written) while silently describing a build nobody timed."""
@@ -119,7 +119,7 @@ def test_the_report_compile_uses_the_columns_own_compiler_and_flags(
         # TIMED build's own compile argv of that exact source -- the ground truth this module must
         # reproduce (with -S/asm-out standing in for -c/obj-out, and the report flags appended).
         src = next(pathlib.Path(tok) for tok in argv if tok.endswith(".f90"))
-        expected = languages.build_kernel_lib_commands(
+        expected = languages_build.build_kernel_lib_commands(
             [(Language.FORTRAN, src)], tmp_path / "throwaway.so", build_dir=tmp_path, compiler=None, extra_flags=""
         )[0]
         assert argv[0] == expected[0], "wrong compiler driver"
@@ -153,9 +153,9 @@ def test_the_timed_build_is_unchanged_when_opt_reports_is_on(
 @pytest.mark.parametrize(
     ("framework", "built", "no_channel", "reason"),
     [
-        # A family :data:`languages.REPORT_REFS` wires no flags for (``nvcc``, the MPI wrappers) must not read as "the
+        # A family :data:`languages_libraries.REPORT_REFS` wires no flags for (``nvcc``, the MPI wrappers) must not read as "the
         # harness forgot to check" -- an explicit reason, not an empty directory. Forced via
-        # :func:`languages.report_flags` rather than by finding a REAL such native column, because every
+        # :func:`languages_libraries.report_flags` rather than by finding a REAL such native column, because every
         # C/C++/Fortran column this table has today (gcc/llvm/nvhpc) DOES have one.
         pytest.param("fortran", True, True, "no optimization-report channel", id="no-report-channel"),
         # ``--opt-reports`` is documented as C/C++/Fortran only; a framework outside
@@ -180,7 +180,7 @@ def test_a_compiler_with_no_report_channel_records_a_reason(
     if built:
         request.getfixturevalue("backend")
     if no_channel:
-        monkeypatch.setattr(opt_reports.languages, "report_flags", lambda lang, compiler=None: "")
+        monkeypatch.setattr(opt_reports.languages_libraries, "report_flags", lambda lang, compiler=None: "")
 
     manifest = opt_reports.emit_kernel_reports(bench_stub, framework, tmp_path / "reports")
 
