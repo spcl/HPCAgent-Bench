@@ -16,7 +16,7 @@ export default function App() {
 
   if (!data) {
     return (
-      <div className="font-mono-num flex min-h-screen items-center justify-center text-xs text-slate-500">
+      <div className="font-mono-num flex min-h-screen items-center justify-center text-xs text-stone-500">
         Loading benchmark data…
       </div>
     );

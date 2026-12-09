@@ -1,22 +1,32 @@
 // Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { AblationEntry, Verdict } from "../types/leaderboard";
 import { AblationForestPlot } from "./AblationForestPlot";
-import { CostWeightSensitivityChart } from "./CostWeightSensitivityChart";
 import { ArrowLink, Section } from "./ui";
 
+const CostWeightSensitivityChart = lazy(() => import("./CostWeightSensitivityChart").then((module) => ({ default: module.CostWeightSensitivityChart })));
+
 export const VERDICT_STYLES: Record<Verdict, string> = {
-  better: "border-[#bdd8c4] bg-[#eef6ed] text-[#285d3b]",
-  worse: "border-[#e5c5bd] bg-[#fbefea] text-[#874735]",
-  tradeoff: "border-[#e3d3a7] bg-[#faf4e3] text-[#6f5720]",
-  equivalent: "border-[#d8ddd2] bg-[#f1f3ed] text-[#4d5c4d]",
-  inconclusive: "border-[#cbdde5] bg-[#edf4f7] text-[#365f70]",
+  better: "border-rule bg-[#fff0e5] text-accent",
+  worse: "border-rule bg-[#fff0e5] text-accent",
+  tradeoff: "border-rule bg-[#fff0e5] text-accent",
+  equivalent: "border-rule bg-[#fff0e5] text-accent",
+  inconclusive: "border-rule bg-[#fff0e5] text-accent",
+};
+
+const VERDICT_SYMBOLS: Record<Verdict, string> = {
+  better: "+",
+  worse: "−",
+  tradeoff: "±",
+  equivalent: "=",
+  inconclusive: "?",
 };
 
 export function VerdictBadge({ ab }: { ab: AblationEntry }) {
   return (
     <span className={`inline-block border px-2 py-0.5 font-mono-num text-[11px] ${VERDICT_STYLES[ab.verdict]}`}>
+      <span aria-hidden="true" className="mr-1">{VERDICT_SYMBOLS[ab.verdict]}</span>
       {ab.verdict_label}
     </span>
   );
@@ -25,7 +35,21 @@ export function VerdictBadge({ ab }: { ab: AblationEntry }) {
 export function AblationStudySection({ ablations, docsUrl }: { ablations: AblationEntry[]; docsUrl: string }) {
   const [filter, setFilter] = useState<"all" | Verdict>("all");
   const [viewMode, setViewMode] = useState<"plot" | "table">("table");
+  const [loadCostChart, setLoadCostChart] = useState(false);
+  const costResultsRef = useRef<HTMLDivElement>(null);
   const visible = filter === "all" ? ablations : ablations.filter((ablation) => ablation.verdict === filter);
+
+  useEffect(() => {
+    const element = costResultsRef.current;
+    if (!element) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) return;
+      setLoadCostChart(true);
+      observer.disconnect();
+    }, { rootMargin: "600px" });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <Section
@@ -65,7 +89,7 @@ export function AblationStudySection({ ablations, docsUrl }: { ablations: Ablati
             </button>
           ))}
         </div>
-        <span className="text-xs text-slate-600">
+        <span className="text-xs text-stone-600">
           Verdicts follow the order <span className="font-mono-num">solve / speed / cost</span>:{" "}
           <span className="font-mono-num">d = different · e = equivalent · i = inconclusive</span>.
         </span>
@@ -113,6 +137,7 @@ export function AblationStudySection({ ablations, docsUrl }: { ablations: Ablati
                     <td className="whitespace-nowrap">
                       <div
                         className="rsc-codes"
+                        role="img"
                         aria-label={ablation.verdict_rsc.map((code, index) => `${["Solve rate", "Speed", "Cost"][index]}: ${code === "d" ? "Different" : code === "e" ? "Equivalent" : "Inconclusive"}`).join("; ")}
                       >
                         <span aria-hidden="true">{ablation.verdict_rsc.join(" / ")}</span>
@@ -140,7 +165,7 @@ export function AblationStudySection({ ablations, docsUrl }: { ablations: Ablati
         )}
       </div>
 
-      <div className="cost-results">
+      <div className="cost-results" ref={costResultsRef}>
         <div className="cost-explanation">
           <span className="eyebrow">Paper Figure 6</span>
           <h3>Token accounting changes cost conclusions</h3>
@@ -171,10 +196,16 @@ export function AblationStudySection({ ablations, docsUrl }: { ablations: Ablati
             </div>
           </dl>
           <ArrowLink href={`${docsUrl}token_accounting.html`}>Token accounting</ArrowLink>
-          <span className="mx-3 text-slate-300" aria-hidden="true">·</span>
+          <span className="mx-3 text-stone-300" aria-hidden="true">·</span>
           <ArrowLink href={`${docsUrl}measurement_statistics.html`}>Statistical tests and code</ArrowLink>
         </div>
-        <CostWeightSensitivityChart />
+        {loadCostChart ? (
+          <Suspense fallback={<div className="cost-sensitivity min-h-96" role="status">Loading cost chart…</div>}>
+            <CostWeightSensitivityChart />
+          </Suspense>
+        ) : (
+          <div className="cost-sensitivity min-h-96" role="status">Loading cost chart…</div>
+        )}
       </div>
     </Section>
   );

@@ -19,7 +19,7 @@ export function Section({
   title: string;
   lead?: ReactNode;
   aside?: ReactNode;
-  /** Alternating cool-slate band against white sections. */
+  /** Alternating warm-stone band against white sections. */
   band?: boolean;
   /** Full analytical width (max-w-7xl) by default for tables and SVG plots. */
   wide?: boolean;
@@ -46,7 +46,7 @@ export function ArrowLink({ href, children }: { href: string; children: ReactNod
   return (
     <a
       href={href}
-      className="inline-flex min-h-7 items-center gap-1 text-sm font-semibold text-cobalt hover:underline"
+      className="inline-flex min-h-7 items-center gap-1 text-sm font-semibold text-accent hover:underline"
     >
       {children}
       <ArrowUpRight className="h-3.5 w-3.5" />
@@ -68,20 +68,21 @@ export function CopyBlock({ title, text }: { title: string; text: string }) {
   return (
     <div className="min-w-0 border border-rule bg-white">
       <div className="flex items-center justify-between gap-2 border-b border-rule bg-surface px-4 py-2">
-        <h3 className="font-mono-num text-xs font-semibold tracking-wider text-slate-800 uppercase">{title}</h3>
+        <h3 className="font-mono-num text-xs font-semibold tracking-wider text-ink uppercase">{title}</h3>
         <button
           type="button"
           onClick={copy}
-          className="font-mono-num inline-flex min-h-8 items-center gap-1.5 border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:border-ink hover:text-ink"
+          className="font-mono-num inline-flex min-h-8 items-center gap-1.5 border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:border-ink hover:text-ink"
         >
-          {status === "copied" ? <Check className="h-3.5 w-3.5 text-emerald-700" /> : <Copy className="h-3.5 w-3.5" />}
+          {status === "copied" ? <Check className="h-3.5 w-3.5 text-accent" /> : <Copy className="h-3.5 w-3.5" />}
           <span aria-live="polite">{status === "copied" ? "Copied" : status === "failed" ? "Copy failed · Retry" : "Copy"}</span>
         </button>
       </div>
       <pre
         tabIndex={0}
+        role="region"
         aria-label={`${title} code`}
-        className="font-mono-num overflow-x-auto bg-[#f7f8fa] p-4 text-sm leading-relaxed text-slate-800"
+        className="font-mono-num overflow-x-auto bg-surface p-4 text-sm leading-relaxed text-ink"
       >
         {text}
       </pre>

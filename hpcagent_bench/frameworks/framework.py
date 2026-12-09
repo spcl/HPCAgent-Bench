@@ -310,6 +310,10 @@ class CallPlan:
         impl = self.impl
         if isinstance(impl, RetainingImpl):
             impl.release_retained()
+        # Drop the previous call's arrays before placing the new ones, so a device holds one set at a time.
+        self._mutable = {}
+        self._call = ((), {})
+        self.result = None
         placed: dict[str, AnyArray] = {}
         for name in self.array_inputs():
             # Read every call: a timed repeat redraws the inputs (``init.revalue``).

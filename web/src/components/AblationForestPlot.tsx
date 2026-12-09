@@ -34,7 +34,6 @@ function EffectPoint({
   y,
   scale,
   format,
-  neutral,
 }: {
   entry: AblationEntry;
   code: VerdictCode;
@@ -45,9 +44,8 @@ function EffectPoint({
   y: number;
   scale: (value: number) => number;
   format: (value: number) => string;
-  neutral: number;
 }) {
-  const color = code === "d" ? (value >= neutral ? "#007d68" : "#c44e52") : code === "e" ? "#416f83" : "#7a8187";
+  const color = code === "d" ? "var(--color-accent)" : "var(--color-ink)";
   const cx = scale(value);
   const verdict = code === "d" ? "different" : code === "e" ? "equivalent" : "inconclusive";
   return (
@@ -57,9 +55,9 @@ function EffectPoint({
       <line x1={scale(low)} x2={scale(low)} y1={y - 3} y2={y + 3} stroke={color} strokeWidth={1.3} />
       <line x1={scale(high)} x2={scale(high)} y1={y - 3} y2={y + 3} stroke={color} strokeWidth={1.3} />
       {code === "e" ? (
-        <rect x={cx - 4} y={y - 4} width={8} height={8} transform={`rotate(45 ${cx} ${y})`} fill="#ffffff" stroke={color} strokeWidth={1.8} />
+        <rect x={cx - 4} y={y - 4} width={8} height={8} transform={`rotate(45 ${cx} ${y})`} fill="var(--color-surface)" stroke={color} strokeWidth={1.8} />
       ) : (
-        <circle cx={cx} cy={y} r={4.4} fill={code === "d" ? color : "#ffffff"} stroke={color} strokeWidth={1.8} />
+        <circle cx={cx} cy={y} r={4.4} fill={code === "d" ? color : "var(--color-surface)"} stroke={color} strokeWidth={1.8} />
       )}
       <text x={x} y={y - 9} textAnchor="middle" className="forest-value">
         {format(value)}
@@ -84,7 +82,7 @@ function RatioScale({ left, top, width, height }: { left: number; top: number; w
   const position = (value: number) => left + ((Math.log2(value) - MIN_LOG) / (MAX_LOG - MIN_LOG)) * width;
   return (
     <g>
-      <rect x={position(1 / 1.2)} y={top} width={position(1.2) - position(1 / 1.2)} height={height} fill="#f7f1e5" />
+      <rect x={position(1 / 1.2)} y={top} width={position(1.2) - position(1 / 1.2)} height={height} fill="#faf7f0" />
       {RATIO_TICKS.map((tick) => (
         <line
           key={tick}
@@ -92,7 +90,7 @@ function RatioScale({ left, top, width, height }: { left: number; top: number; w
           x2={position(tick)}
           y1={top}
           y2={top + height}
-          stroke={tick === 1 ? "#737b81" : "#dce3e5"}
+          stroke={tick === 1 ? "var(--color-ink)" : "var(--color-rule)"}
           strokeDasharray={tick === 1 ? "4 4" : undefined}
         />
       ))}
@@ -116,7 +114,7 @@ function SolveScale({ left, top, width, height }: { left: number; top: number; w
   const position = (value: number) => left + ((value - MIN_SOLVE) / (MAX_SOLVE - MIN_SOLVE)) * width;
   return (
     <g>
-      <rect x={position(-10)} y={top} width={position(10) - position(-10)} height={height} fill="#f7f1e5" />
+      <rect x={position(-10)} y={top} width={position(10) - position(-10)} height={height} fill="#faf7f0" />
       {SOLVE_TICKS.map((tick) => (
         <line
           key={tick}
@@ -124,7 +122,7 @@ function SolveScale({ left, top, width, height }: { left: number; top: number; w
           x2={position(tick)}
           y1={top}
           y2={top + height}
-          stroke={tick === 0 ? "#737b81" : "#dce3e5"}
+          stroke={tick === 0 ? "var(--color-ink)" : "var(--color-rule)"}
           strokeDasharray={tick === 0 ? "4 4" : undefined}
         />
       ))}
@@ -184,7 +182,7 @@ export function AblationForestPlot({ items }: { items: AblationEntry[] }) {
           <SolveAxis left={solveLeft} width={solveWidth} />
           <RatioAxis left={costLeft} width={costWidth} title="Cost ratio ρC" />
           <text x={labelX} y={12} className="forest-heading">Intervention</text>
-          <line x1={labelX} x2={width - labelX} y1={43} y2={43} stroke="#a8b0ba" />
+          <line x1={labelX} x2={width - labelX} y1={43} y2={43} stroke="var(--color-rule)" />
           <RatioScale left={speedLeft} top={top} width={ratioWidth} height={items.length * rowHeight} />
           <SolveScale left={solveLeft} top={top} width={solveWidth} height={items.length * rowHeight} />
           <RatioScale left={costLeft} top={top} width={costWidth} height={items.length * rowHeight} />
@@ -201,9 +199,9 @@ export function AblationForestPlot({ items }: { items: AblationEntry[] }) {
                 <text x={labelX} y={y + 13} className="forest-subtitle">
                   {entry.comparisons} paired {entry.comparisons === 1 ? "comparison" : "comparisons"}
                 </text>
-                <EffectPoint entry={entry} code={entry.verdict_rsc[1]} value={entry.speed_ratio_num} low={entry.speed_ci_low} high={entry.speed_ci_high} x={speedLeft + ratioWidth / 2} y={y} scale={speedScale} format={formatRatio} neutral={1} />
-                <EffectPoint entry={entry} code={entry.verdict_rsc[0]} value={solve} low={solveLow} high={solveHigh} x={solveLeft + solveWidth / 2} y={y} scale={solveScale} format={formatSolve} neutral={0} />
-                <EffectPoint entry={entry} code={entry.verdict_rsc[2]} value={entry.cost_ratio_num} low={entry.cost_ci_low} high={entry.cost_ci_high} x={costLeft + costWidth / 2} y={y} scale={costScale} format={formatRatio} neutral={1} />
+                <EffectPoint entry={entry} code={entry.verdict_rsc[1]} value={entry.speed_ratio_num} low={entry.speed_ci_low} high={entry.speed_ci_high} x={speedLeft + ratioWidth / 2} y={y} scale={speedScale} format={formatRatio} />
+                <EffectPoint entry={entry} code={entry.verdict_rsc[0]} value={solve} low={solveLow} high={solveHigh} x={solveLeft + solveWidth / 2} y={y} scale={solveScale} format={formatSolve} />
+                <EffectPoint entry={entry} code={entry.verdict_rsc[2]} value={entry.cost_ratio_num} low={entry.cost_ci_low} high={entry.cost_ci_high} x={costLeft + costWidth / 2} y={y} scale={costScale} format={formatRatio} />
               </g>
             );
           })}
