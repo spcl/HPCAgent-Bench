@@ -17,7 +17,7 @@ import ast
 
 import pytest
 
-from hpcagent_bench.translators.numpyto_c.dace_emit import views_of_written_bases, written_through
+from hpcagent_bench.translators.numpyto_c.dace.views import views_of_written_bases, written_through
 
 # The daubechies shape, minimised: bind a view of `out`, read it, then write disjoint slices of
 # `out` through a TUPLE target -- which is how the four quadrant stores are spelled.

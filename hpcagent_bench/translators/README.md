@@ -15,7 +15,7 @@ lowering sits in `numpyto_common`:
 | shared frontend | `numpyto_common/`      |
 | helpers shared by several backends | `numpyto_common/emit_helpers/` |
 | C / C++ / Pluto | `numpyto_c/`           |
-| DaCe            | `numpyto_c/dace_emit.py` |
+| DaCe            | `numpyto_c/dace/` |
 | Fortran         | `numpyto_fortran/`     |
 | Numba           | `numpyto_numba/`       |
 
@@ -101,7 +101,7 @@ x 3 targets -> bindings). Idempotent. The bench-info JSON is what
 ## CUDA / HIP
 
 The CUDA / HIP reference is not a NumpyToX backend: it is DaCe's parallel GPU pipeline over the DaCe sibling
-(``numpyto_c/dace_emit.py``) -- ``pipeline_parallel`` (simplify, then ``ParallelizeLoops`` and map fusion),
+(``numpyto_c/dace/``) -- ``pipeline_parallel`` (simplify, then ``ParallelizeLoops`` and map fusion),
 ``offload_to_gpu`` (every argument array in GPU global memory) and the experimental CUDA/HIP codegen -- rendered as
 a self-contained host / device pair whose ``extern "C"`` entry takes device-resident pointers
 (``hpcagent_bench/docs/abi_contract.md`` Sec. 10):
