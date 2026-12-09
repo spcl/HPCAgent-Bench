@@ -15,6 +15,7 @@ carry to MI300X.
 | [`mi200-endpoint.md`](mi200-endpoint.md) | the same server in BF16 on an mi200 node, and the one-command ping test that checks it from anywhere |
 | [`mi200-experiments.md`](mi200-experiments.md) | a whole setup on mi200 (inference, agents, judge) for qwen38 and oss120b: `submit.sh --system beverin-mi200` |
 | [`cross-partition.md`](cross-partition.md) | an experiment's serving on mi300, keyed (`serve-only.sbatch ACCESS=alps`), for a setup whose agents and judge run on mi200 |
+| [`swiss-ai-research.md`](swiss-ai-research.md) | the hosted Swiss AI research service: model blocks, the variables a service launch needs (the base URL is per setup), keys, and the account-wide rate limit |
 | [`extending-private-inference.md`](extending-private-inference.md) | contributors: the private launcher's security contract, new presets, access paths, engines |
 
 The authoritative launch line per model is the render of `experiment:<model>`
