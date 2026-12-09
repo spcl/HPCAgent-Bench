@@ -23,11 +23,12 @@ export default function App() {
   }
   return (
     <div className="min-h-screen bg-white text-ink">
+      <a href="#main-content" className="skip-link">Skip to main content</a>
       <Navbar paper={data.paper} />
-      <main>
-        <Hero data={data} />
-        <TrackScores data={data} />
+      <main id="main-content" tabIndex={-1}>
+        <Hero corpusKernels={data.paper.corpus_kernels} />
         <EfficacyProtocolSection docsUrl={data.paper.docs_url} />
+        <TrackScores data={data} />
         <AblationStudySection ablations={data.ablations} docsUrl={data.paper.docs_url} />
         <AAStudySection />
         <DifficultyAgreementSection tracks={data.tracks} />
