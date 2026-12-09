@@ -45,7 +45,7 @@ export function CostWeightSensitivityChart() {
             aria-pressed={series.id === item.id}
             onClick={() => setSeriesId(item.id)}
           >
-            <span className="cost-series-mark" style={{ backgroundColor: item.color }} aria-hidden="true" />
+            <span className="cost-series-mark" style={{ backgroundColor: "var(--color-accent)" }} aria-hidden="true" />
             <span>{item.label}</span>
             <small>{item.model}</small>
           </button>
@@ -55,12 +55,12 @@ export function CostWeightSensitivityChart() {
       <div className="h-[290px] w-full" aria-hidden="true">
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={rows} margin={{ top: 28, right: 28, bottom: 8, left: 8 }} accessibilityLayer={false}>
-            <CartesianGrid vertical={false} stroke="#e7e5df" />
+            <CartesianGrid vertical={false} stroke="var(--color-rule)" />
             <XAxis
               dataKey="name"
               tickLine={false}
-              axisLine={{ stroke: "#a8a59d" }}
-              tick={{ fill: "#3f4a52", fontSize: 13 }}
+              axisLine={{ stroke: "var(--color-ink)" }}
+              tick={{ fill: "var(--color-ink)", fontSize: 13 }}
             />
             <YAxis
               scale="log"
@@ -69,28 +69,28 @@ export function CostWeightSensitivityChart() {
               allowDataOverflow
               tickLine={false}
               axisLine={false}
-              tick={{ fill: "#526075", fontSize: 12 }}
+              tick={{ fill: "var(--color-ink)", fontSize: 12 }}
               tickFormatter={(value: number) => `${value}×`}
               label={{
                 value: "cost ratio ρC (log scale)",
                 angle: -90,
                 position: "insideLeft",
-                fill: "#526075",
+                fill: "var(--color-ink)",
                 fontSize: 12,
               }}
             />
-            <ReferenceLine y={1} stroke="#4b5560" strokeDasharray="4 4" />
+            <ReferenceLine y={1} stroke="var(--color-ink)" strokeDasharray="4 4" />
             <Line
               type="linear"
               dataKey="ratio"
               name={`${series.label} · ${series.model}`}
-              stroke={series.color}
+              stroke="var(--color-accent)"
               strokeWidth={2.5}
-              dot={{ fill: series.color, stroke: "#ffffff", strokeWidth: 1.5, r: 5 }}
+              dot={{ fill: "var(--color-accent)", stroke: "#ffffff", strokeWidth: 1.5, r: 5 }}
               isAnimationActive={false}
             >
-              <ErrorBar dataKey="error" stroke={series.color} strokeWidth={1.6} width={8} />
-              <LabelList dataKey="label" position="top" fill="#25333d" fontSize={13} fontWeight={700} />
+              <ErrorBar dataKey="error" stroke="var(--color-accent)" strokeWidth={1.6} width={8} />
+              <LabelList dataKey="label" position="top" fill="var(--color-ink)" fontSize={13} fontWeight={700} />
             </Line>
           </LineChart>
         </ResponsiveContainer>

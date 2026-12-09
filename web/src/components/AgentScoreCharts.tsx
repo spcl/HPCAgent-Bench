@@ -9,15 +9,18 @@ import {
   ResponsiveContainer,
   Scatter,
   ScatterChart,
+  Symbols,
   Tooltip,
   XAxis,
   YAxis,
+  type ScatterShapeProps,
   type TooltipContentProps,
 } from "recharts";
 import type { LeaderboardData, ModelEntry, TokenWeights, TrackMeta } from "../types/leaderboard";
 import { weightedTokens } from "../types/leaderboard";
 
 const SPEED_TICKS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32];
+const POINT_SHAPES = ["circle", "triangle", "square"] as const;
 
 interface ScoreRow {
   modelId: string;
@@ -30,6 +33,10 @@ interface ScoreRow {
   solved: number;
   kernels: number;
   cost: number | null;
+}
+
+function ModelPointShape(props: ScatterShapeProps) {
+  return <Symbols {...props} type={POINT_SHAPES[props.index % POINT_SHAPES.length]} />;
 }
 
 function formatSpeedup(value: number) {
@@ -124,15 +131,15 @@ function TrackChart({ track, rows, confidence }: { track: TrackMeta; rows: Score
       <div className="h-[240px] w-full" role="img" aria-label={`${track.name} agent scores and confidence intervals`}>
         <ResponsiveContainer width="100%" height="100%">
           <ScatterChart data={rows} margin={{ top: 30, right: 18, bottom: 4, left: 0 }}>
-            <CartesianGrid vertical={false} stroke="#e7e5df" />
+            <CartesianGrid vertical={false} stroke="var(--color-rule)" />
             <XAxis
               dataKey="modelId"
               type="category"
               allowDuplicatedCategory={false}
               tickFormatter={(id: string) => rows.find((row) => row.modelId === id)?.modelName ?? id}
-              axisLine={{ stroke: "#a8a59d" }}
+              axisLine={{ stroke: "var(--color-ink)" }}
               tickLine={false}
-              tick={{ fill: "#3f4a52", fontSize: 12 }}
+              tick={{ fill: "var(--color-ink)", fontSize: 12 }}
               padding={{ left: 28, right: 28 }}
             />
             <YAxis
@@ -144,20 +151,20 @@ function TrackChart({ track, rows, confidence }: { track: TrackMeta; rows: Score
               tickLine={false}
               axisLine={false}
               width={42}
-              tick={{ fill: "#687078", fontSize: 11 }}
+              tick={{ fill: "var(--color-ink)", fontSize: 11 }}
               tickFormatter={(value: number) => `${value}×`}
             />
             <Tooltip
               content={(props) => <ScoreTooltip {...props} confidence={confidence} />}
-              cursor={{ stroke: "#d5d2cb", strokeDasharray: "3 3" }}
+              cursor={{ stroke: "var(--color-rule)", strokeDasharray: "3 3" }}
             />
-            <ReferenceLine y={1} stroke="#6c7378" strokeDasharray="4 4" />
-            <Scatter dataKey="speedup" name="Geometric-mean speedup" isAnimationActive={false}>
+            <ReferenceLine y={1} stroke="var(--color-ink)" strokeDasharray="4 4" />
+            <Scatter dataKey="speedup" name="Geometric-mean speedup" shape={ModelPointShape} isAnimationActive={false}>
               {rows.map((row) => (
-                <Cell key={row.modelName} fill={row.color} stroke="#ffffff" strokeWidth={1.5} r={6} />
+                <Cell key={row.modelName} fill="var(--color-accent)" stroke="#ffffff" strokeWidth={1.5} r={6} />
               ))}
-              <ErrorBar dataKey="error" direction="y" width={7} stroke="#25333d" strokeWidth={1.4} />
-              <LabelList dataKey="label" position="top" fill="#25333d" fontSize={11} fontWeight={650} />
+              <ErrorBar dataKey="error" direction="y" width={7} stroke="var(--color-ink)" strokeWidth={1.4} />
+              <LabelList dataKey="label" position="top" fill="var(--color-ink)" fontSize={11} fontWeight={650} />
             </Scatter>
           </ScatterChart>
         </ResponsiveContainer>
