@@ -389,10 +389,10 @@ def test_a_post_route_serves_an_mcp_handshake_and_listing_without_an_episode_fol
     """A judge-served packet's tools are listed while the driver renders the prompt, before any episode (or its
     folder) exists: the handshake and ``tools/list`` pass; a ``tools/call`` still needs its episode."""
 
-    def answer(judge: routes.Judge, request: routes.RouteRequest) -> None:
+    def echo_method(judge: routes.Judge, request: routes.RouteRequest) -> None:
         judge.reply(HTTPStatus.OK, JudgeError(error=str(request.body.get("method"))))
 
-    monkeypatch.setitem(service.ROUTES, "probe_mcp", routes.Route(answer, frozenset({HTTPMethod.POST})))
+    monkeypatch.setitem(service.ROUTES, "probe_mcp", routes.Route(echo_method, frozenset({HTTPMethod.POST})))
     monkeypatch.setattr(
         service, "unrecordable", lambda episode_id: service.Refusal(HTTPStatus.FORBIDDEN, JudgeError(error="no folder"))
     )
@@ -407,6 +407,8 @@ def test_a_post_route_serves_an_mcp_handshake_and_listing_without_an_episode_fol
     assert post(f"{url}/probe_mcp", {"jsonrpc": "2.0", "id": 3, "method": ["tools/list"], "rank": 0})[0] == (
         HTTPStatus.FORBIDDEN
     )
+    # Outside a JSON-RPC envelope a listing method skips nothing: the judge cannot tell which routes speak MCP
+    assert post(f"{url}/probe_mcp", {"method": "tools/list", "rank": 0})[0] == HTTPStatus.FORBIDDEN
 
 
 FAST_PROFILES = [

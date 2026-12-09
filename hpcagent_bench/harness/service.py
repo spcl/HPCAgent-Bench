@@ -2017,7 +2017,7 @@ class JudgeHandler(BaseHTTPRequestHandler):
         fields = {str(key): value for key, value in cast("dict[object, object]", body).items()}
         episode_id = fields.get("episode_id")
         # an MCP route's handshake and tool listing record nothing, so they need no episode folder (MCP_UNRECORDED)
-        listing = is_mcp_unrecorded(fields.get("method"))
+        listing = is_mcp_unrecorded(fields)
         untrusted = None if listing else unrecordable(episode_id if isinstance(episode_id, str) else None)
         if untrusted is not None:
             return self.reply(*untrusted)
