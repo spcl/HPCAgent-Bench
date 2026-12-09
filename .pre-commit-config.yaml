@@ -5,7 +5,7 @@
 #   on commit:  runs automatically over staged files
 #
 # The single hook delegates to helpers/scripts/checks/check_format.py --fix -- the SAME script
-# the CI `format-check` job runs in check mode -- so local and CI share one
+# unit[0]'s Phase 0 lint step runs in check mode -- so local and CI share one
 # routing table (ruff format for .py, clang-format for C/C++, fprettify for Fortran,
 # all at 120 cols) and one skip policy (*_generated.*, plus the NATIVE references under
 # hpcagent_bench/benchmarks/, which are transcriptions). check_format owns the skip logic,

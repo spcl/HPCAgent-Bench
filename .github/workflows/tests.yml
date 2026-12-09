@@ -7,9 +7,10 @@ name: CI
 #
 # Budget: every job fits in 45 minutes (tests/test_ci_coverage.py enforces it); split work across
 # matrix legs rather than raising a cap. Step caps sit under the job cap so a hang fails a step and
-# the finish step still runs. The whole run fits one wave of hosted runners (13 jobs, then `coverage`),
-# each filled to about 35-40 minutes: short work rides as extra steps on a runner with room (one step
-# per corpus slice where a sweep is split), rather than as its own job that pays a setup and a runner.
+# the finish step still runs. The whole run fits one wave of hosted runners (12 jobs, 19 runners with
+# matrix legs, then `coverage`), each filled to about 35-40 minutes: short work rides as extra steps on
+# a runner with room (one step per corpus slice where a sweep is split), rather than as its own job
+# that pays a setup and a runner.
 # A rider is a matrix-leg field (`perf`, `native_fp64`, `native_fp32`, `floor`) its steps test.
 #
 # The unit sweep DISCOVERS its files: `ls tests/test_*.py` minus .github/dedicated_tests.txt, which
@@ -41,12 +42,12 @@ env:
 # commit twice.
 on:
   push:
-    branches: [ main, extended, ci-fix ]
+    branches: [ main ]
     tags: [ "v*" ]
   pull_request:
-    branches: [ main, extended, ci-fix, "release-*" ]
+    branches: [ main, "release-*" ]
   merge_group:
-    branches: [ main, extended, ci-fix ]
+    branches: [ main ]
   workflow_dispatch:
     inputs:
       gpu:
@@ -191,10 +192,10 @@ jobs:
           files="$SWEEP_FILES"
           echo "$files" | wc -w | xargs echo "sweeping files:"
           # -v names each test as it starts: a step cap is a SIGKILL and prints no summary.
-          # -m "(papi or not papi) ..." selects the papi hardware group this job installed; "not integration"
-          # leaves the integration-marked tests to the `integration` job, which runs every one of them.
+          # "not integration" leaves the integration-marked tests to the `integration` job, which runs every
+          # one of them; the papi-marked ones run here against the PAPI this job installed.
           python -m pytest -p no:cacheprovider -rfEs -n auto --dist loadgroup --durations=0 --durations-min=5 -v \
-            -m "(papi or not papi) and not integration" --timeout=600 --timeout-method=thread $files
+            -m "not integration" --timeout=600 --timeout-method=thread $files
 
       - uses: ./.github/actions/finish
         if: always()
