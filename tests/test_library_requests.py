@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from hpcagent_bench import languages
+from hpcagent_bench import languages, languages_build, languages_compilers, languages_libraries
 from hpcagent_bench.categories import Language
 
 
@@ -19,7 +19,7 @@ def test_every_entry_declares_a_coherent_route_and_what_the_tool_needs() -> None
     carry pkg AND link: the .pc is preferred and the bare -l is the fallback for an image that
     packages the same library without one. A header-only entry may carry pkg too -- that is where
     its -I comes from -- but never link, because there is nothing to link."""
-    for name, entry in languages.load_libraries().items():
+    for name, entry in languages_libraries.load_libraries().items():
         fields = entry.model_dump()
         routes = [k for k in ("pkg", "toolset", "link", "header_only") if fields[k]]
         assert routes, f"{name} names no resolution route"
@@ -39,9 +39,9 @@ def test_every_catalog_entry_yields_only_include_paths_link_names_and_rpaths() -
     OpenMP on for its whole translation unit by requesting a library, which is the matrix's call. Link tokens are
     only paths, names and rpath, and nothing here is on the loader path, so a -L without its rpath builds fine and
     fails to LOAD -- a runtime error with no visible cause."""
-    for name in languages.load_libraries():
+    for name in languages_libraries.load_libraries():
         for lang in (Language.C, Language.CPP, Language.FORTRAN):
-            compile_tokens, link_tokens = languages.library_tokens(name, lang)
+            compile_tokens, link_tokens = languages_libraries.library_tokens(name, lang)
             assert all(t.startswith("-I") for t in compile_tokens), (name, lang, compile_tokens)
             assert not any("openmp" in t for t in compile_tokens + link_tokens), (name, lang)
             for token in link_tokens:
@@ -52,16 +52,16 @@ def test_every_catalog_entry_yields_only_include_paths_link_names_and_rpaths() -
 
 def test_language_gate_withholds_a_cpp_only_library() -> None:
     """tbb is C++ only; offering it to a C agent is a build error scored against the agent."""
-    assert languages.library_tokens("tbb", Language.C) == ((), ())
-    assert "tbb" not in languages.available_libraries(Language.C)
-    assert "tbb" not in languages.available_libraries(Language.FORTRAN)
-    assert languages.library_tokens("definitely-not-a-library", Language.C) == ((), ())
-    assert languages.library_build_flags(Language.C, ["definitely-not-a-library"]) == ((), ())
+    assert languages_libraries.library_tokens("tbb", Language.C) == ((), ())
+    assert "tbb" not in languages_build.available_libraries(Language.C)
+    assert "tbb" not in languages_build.available_libraries(Language.FORTRAN)
+    assert languages_libraries.library_tokens("definitely-not-a-library", Language.C) == ((), ())
+    assert languages_build.library_build_flags(Language.C, ["definitely-not-a-library"]) == ((), ())
 
 
 def test_two_names_on_one_shared_object_do_not_duplicate_the_link() -> None:
     """blas and lapack are both openblas here; requesting both must not repeat -lopenblas."""
-    unused_compile, link = languages.library_build_flags(Language.C, ["blas", "lapack"])
+    unused_compile, link = languages_build.library_build_flags(Language.C, ["blas", "lapack"])
     assert len(link) == len(set(link))
     assert sum(1 for t in link if t == "-lopenblas") <= 1
 
@@ -69,35 +69,35 @@ def test_two_names_on_one_shared_object_do_not_duplicate_the_link() -> None:
 def test_python_delivery_is_never_given_library_flags() -> None:
     """Python-delivered work (a module, triton, tvm) has no harness-owned link line; its own
     import system is the library mechanism, so a request there resolves to nothing."""
-    for name in languages.load_libraries():
-        assert languages.library_tokens(name, Language.PYTHON) == ((), ())
-    assert languages.library_build_flags(Language.PYTHON, ["blas", "lapack", "fftw"]) == ((), ())
-    assert languages.available_libraries(Language.PYTHON) == ()
+    for name in languages_libraries.load_libraries():
+        assert languages_libraries.library_tokens(name, Language.PYTHON) == ((), ())
+    assert languages_build.library_build_flags(Language.PYTHON, ["blas", "lapack", "fftw"]) == ((), ())
+    assert languages_build.available_libraries(Language.PYTHON) == ()
     for lang in languages.LANG_EXT:
-        assert set(languages.available_libraries(lang)) <= set(languages.load_libraries())
+        assert set(languages_build.available_libraries(lang)) <= set(languages_libraries.load_libraries())
     for lang in ("python", "julia", ""):
-        assert languages.available_libraries(lang) == ()
+        assert languages_build.available_libraries(lang) == ()
 
 
 def test_toolkit_entries_point_at_the_discovery_table() -> None:
     """ROCm and CUDA ship no pkg-config files; their compilers search their own toolkit instead.
     The link name is derived from toolset.yaml so one library is spelled once in the tree."""
-    for name, entry in languages.load_libraries().items():
+    for name, entry in languages_libraries.load_libraries().items():
         if not entry.toolset:
             continue
-        tokens = languages.toolset_link_tokens(entry.toolset)
+        tokens = languages_libraries.toolset_link_tokens(entry.toolset)
         assert tokens, (name, tokens)
         assert all(t.startswith("-l") for t in tokens), (name, tokens)
         for lang in entry.langs:
-            _compile, link = languages.library_tokens(name, lang)
+            unused_compile, link = languages_libraries.library_tokens(name, lang)
             assert not any(t.startswith(("-L", "-Wl,-rpath,")) for t in link), (name, link)
 
 
 def test_toolset_link_tokens_strips_lib_and_suffix() -> None:
-    assert languages.toolset_link_tokens("hip_libraries.hiptensor") == ("-lhiptensor",)
-    assert languages.toolset_link_tokens("cuda_libraries.cutensor") == ("-lcutensor",)
-    assert languages.toolset_link_tokens("cuda_libraries.cub") == ()
-    assert languages.toolset_link_tokens("nope.nothing") == ()
+    assert languages_libraries.toolset_link_tokens("hip_libraries.hiptensor") == ("-lhiptensor",)
+    assert languages_libraries.toolset_link_tokens("cuda_libraries.cutensor") == ("-lcutensor",)
+    assert languages_libraries.toolset_link_tokens("cuda_libraries.cub") == ()
+    assert languages_libraries.toolset_link_tokens("nope.nothing") == ()
 
 
 #: A minimal use of each library that must compile, link, load and return a known answer. Real
@@ -144,18 +144,18 @@ def test_a_requested_library_actually_builds_links_and_loads(name: str, tmp_path
     library through the built object, which is the step that would catch it.
     """
     _header, decl, body, expected = LIBRARY_PROBES[name]
-    compile_tokens, link_tokens = languages.library_build_flags(Language.C, [name])
+    compile_tokens, link_tokens = languages_build.library_build_flags(Language.C, [name])
     if not link_tokens:
         # Not offered here -- then it must be offered NOWHERE, or the task text could promise it.
-        assert name not in languages.available_libraries(Language.C)
+        assert name not in languages_build.available_libraries(Language.C)
         return
     src = tmp_path / "probe.c"
     src.write_text(f"#include <stddef.h>\n{decl}\nint probe(void) {{ {body} }}\n")
     out = tmp_path / "libprobe.so"
-    commands = languages.build_shared_lib_commands(
+    commands = languages_build.build_shared_lib_commands(
         Language.C, src, out, extra_compile=compile_tokens, extra_link=link_tokens
     )
-    failed, log = languages.run_build_commands(commands, tmp_path)
+    failed, log = languages_build.run_build_commands(commands, tmp_path)
     assert not failed, f"{name} was offered but its build failed:\n{log}"
     assert out.exists(), f"{name} built without producing {out}"
     lib = ctypes.CDLL(str(out))
@@ -174,11 +174,11 @@ def test_a_requested_library_actually_builds_links_and_loads(name: str, tmp_path
 
 def test_a_bare_link_route_never_invents_a_search_path() -> None:
     """A library on the compiler's own default path needs no -L, and so no rpath either."""
-    for name, entry in languages.load_libraries().items():
+    for name, entry in languages_libraries.load_libraries().items():
         if entry.pkg or not entry.link:
             continue
         for lang in entry.langs:
-            compile_tokens, link = languages.library_tokens(name, lang)
+            compile_tokens, link = languages_libraries.library_tokens(name, lang)
             assert not compile_tokens, (name, compile_tokens)
             assert all(t.startswith("-l") for t in link), (name, link)
 
@@ -187,14 +187,14 @@ def test_a_header_only_library_is_offered_without_link_tokens() -> None:
     """eigen is the case the link probe cannot decide: no .so exists, and the only thing that can
     fail is whether the header resolves. Its -I is the point -- the headers are under
     /usr/include/eigen3, so advertising eigen without it promises a build that does not compile."""
-    entry = languages.load_libraries()["eigen"]
+    entry = languages_libraries.load_libraries()["eigen"]
     assert entry.header_only is True
-    compile_tokens, link_tokens = languages.library_tokens("eigen", Language.CPP)
+    compile_tokens, link_tokens = languages_libraries.library_tokens("eigen", Language.CPP)
     assert link_tokens == ()
     assert all(t.startswith("-I") for t in compile_tokens), compile_tokens
-    if languages.library_offered("eigen", Language.CPP):
-        assert languages.library_compiles(Language.CPP, compile_tokens, "Eigen/Dense")
-        assert "eigen" in languages.available_libraries(Language.CPP)
+    if languages_build.library_offered("eigen", Language.CPP):
+        assert languages_libraries.library_compiles(Language.CPP, compile_tokens, "Eigen/Dense")
+        assert "eigen" in languages_build.available_libraries(Language.CPP)
 
 
 def fake_mpi_prefix(root: pathlib.Path, mpich: bool) -> pathlib.Path:
@@ -203,7 +203,7 @@ def fake_mpi_prefix(root: pathlib.Path, mpich: bool) -> pathlib.Path:
     lib.mkdir(parents=True)
     (lib / "libmpi.so").write_bytes(b"")
     if mpich:
-        (lib / languages.MPICH_MARKER).write_bytes(b"")
+        (lib / languages_libraries.MPICH_MARKER).write_bytes(b"")
     return lib
 
 
@@ -219,20 +219,22 @@ def test_mpi_resolves_from_the_first_mpich_wrapper_like_findmpi(
         "mpicc.mpich": (["-I/ompi/include"], [f"-L{ompi}", "-lmpi"]),
         "mpicc": (["-I/mpich/include"], ["-L/opt/rocm/lib", f"-L{mpich}", "-lmpi"]),
     }
-    monkeypatch.setattr(languages, "mpi_wrapper_flags", lambda wrapper: lines.get(wrapper, ([], [])))
-    monkeypatch.setattr(languages, "library_links", lambda lang, tokens: True)
-    languages.library_tokens.cache_clear()
+    monkeypatch.setattr(languages_libraries, "mpi_wrapper_flags", lambda wrapper: lines.get(wrapper, ([], [])))
+    stub_library_links = lambda lang, tokens: True
+    for module in (languages_libraries, languages_build):
+        monkeypatch.setattr(module, "library_links", stub_library_links)
+    languages_libraries.library_tokens.cache_clear()
     try:
-        got = languages.library_tokens("mpi", Language.HIP)
+        got = languages_libraries.library_tokens("mpi", Language.HIP)
     finally:
-        languages.library_tokens.cache_clear()
+        languages_libraries.library_tokens.cache_clear()
     assert got[0] == ("-I/mpich/include",)
     assert got[1][:3] == (f"-L{mpich}", "-L/opt/rocm/lib", "-lmpi")
     assert f"-Wl,-rpath,{mpich}" in got[1]
     assert f"-L{ompi}" not in got[1]
     # No MPICH wrapper at all resolves to nothing.
-    monkeypatch.setattr(languages, "mpi_wrapper_flags", lambda wrapper: (["-I/x"], [f"-L{ompi}", "-lmpi"]))
-    assert languages.mpich_wrapper_flags(("mpicc.mpich", "mpicc")) == ([], [])
+    monkeypatch.setattr(languages_libraries, "mpi_wrapper_flags", lambda wrapper: (["-I/x"], [f"-L{ompi}", "-lmpi"]))
+    assert languages_libraries.mpich_wrapper_flags(("mpicc.mpich", "mpicc")) == ([], [])
 
 
 def test_libraries_yaml_has_no_duplicate_keys() -> None:
@@ -254,17 +256,19 @@ def test_libraries_yaml_has_no_duplicate_keys() -> None:
 
 
 def test_mpi_without_its_wrapper_falls_back_to_pkg_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(languages, "mpi_wrapper_flags", lambda wrapper: ([], []))
-    monkeypatch.setattr(languages, "library_links", lambda lang, tokens: True)
+    monkeypatch.setattr(languages_libraries, "mpi_wrapper_flags", lambda wrapper: ([], []))
+    stub_library_links = lambda lang, tokens: True
+    for module in (languages_libraries, languages_build):
+        monkeypatch.setattr(module, "library_links", stub_library_links)
     answers = {"--cflags": ("-I/pc/include",), "--libs": ("-L/pc/lib", "-lmpi")}
-    monkeypatch.setattr(
-        languages, "pkg_config_answer", lambda pkgs, what, context="": answers[what] if pkgs == ("mpich",) else None
-    )
-    languages.library_tokens.cache_clear()
+    stub_pkg_config_answer = lambda pkgs, what, context="": answers[what] if pkgs == ("mpich",) else None
+    for module in (languages_libraries, languages_build):
+        monkeypatch.setattr(module, "pkg_config_answer", stub_pkg_config_answer)
+    languages_libraries.library_tokens.cache_clear()
     try:
-        got = languages.library_tokens("mpi", Language.C)
+        got = languages_libraries.library_tokens("mpi", Language.C)
     finally:
-        languages.library_tokens.cache_clear()
+        languages_libraries.library_tokens.cache_clear()
     assert got == (("-I/pc/include",), ("-L/pc/lib", "-lmpi", "-Wl,-rpath,/pc/lib"))
 
 
@@ -272,9 +276,9 @@ def test_a_cuda_trial_link_spells_the_rpath_as_nvcc_takes_it(monkeypatch: pytest
     """nvcc refuses ``-Wl,-rpath``: a trial link that passed it raw refused OpenBLAS on the CUDA track, so a CUDA
     submission asking ``startup.load`` for blas or lapack (ls3df_scf's CPF form) failed to build."""
     seen: list[list[str]] = []
-    monkeypatch.setattr(
-        languages, "probe_succeeds", lambda argv, source=None, env=None: seen.append(list(argv)) or True
-    )
-    languages.library_links.cache_clear()
-    assert languages.library_links(Language.CUDA, ("-L/opt/blas", "-lopenblas", "-Wl,-rpath,/opt/blas"))
+    stub_probe_succeeds = lambda argv, source=None, env=None: seen.append(list(argv)) or True
+    for module in (languages_compilers, languages_libraries):
+        monkeypatch.setattr(module, "probe_succeeds", stub_probe_succeeds)
+    languages_libraries.library_links.cache_clear()
+    assert languages_libraries.library_links(Language.CUDA, ("-L/opt/blas", "-lopenblas", "-Wl,-rpath,/opt/blas"))
     assert seen[0][-3:] == ["-L/opt/blas", "-lopenblas", "-Xlinker=-rpath,/opt/blas"]

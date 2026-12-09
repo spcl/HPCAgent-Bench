@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """An OpenMP shared library still LOADS after it links (LLVM >= 17 keeps ``libomp.so`` in a triple libdir with no
-RUNPATH): :func:`languages.driver_library_dir` with stub drivers, plus a link-and-load test."""
+RUNPATH): :func:`languages_libraries.driver_library_dir` with stub drivers, plus a link-and-load test."""
 
 import ctypes
 import pathlib
@@ -9,7 +9,7 @@ import stat
 
 import pytest
 
-from hpcagent_bench import languages
+from hpcagent_bench import languages, languages_build, languages_compilers, languages_libraries
 from hpcagent_bench.categories import Language
 from tests.own_process import isolated
 
@@ -41,8 +41,8 @@ def test_a_runtime_in_a_libdir_no_loader_searches_earns_an_rpath(tmp_path: pathl
     libdir.mkdir(parents=True)
     (libdir / "libomp.so").write_bytes(b"")
     cc = stub_driver(tmp_path, libdir / "libomp.so")
-    languages.driver_library_dir.cache_clear()
-    assert languages.driver_library_dir(cc, ("libomp.so",)) == str(libdir)
+    languages_libraries.driver_library_dir.cache_clear()
+    assert languages_libraries.driver_library_dir(cc, ("libomp.so",)) == str(libdir)
 
 
 @pytest.mark.parametrize("resident", [True, False], ids=["in-a-loader-directory", "driver-cannot-place-it"])
@@ -55,7 +55,7 @@ def test_a_runtime_the_loader_already_finds_earns_none(
         loader_dir.mkdir()
         library = loader_dir / "libgomp.so"
         library.write_bytes(b"")
-        monkeypatch.setattr(languages, "DEFAULT_LOADER_DIRS", (str(loader_dir.resolve()),))
+        monkeypatch.setattr(languages_libraries, "DEFAULT_LOADER_DIRS", (str(loader_dir.resolve()),))
         cc = stub_driver(tmp_path, library)
         name = "libgomp.so"
     else:
@@ -63,8 +63,8 @@ def test_a_runtime_the_loader_already_finds_earns_none(
         monkeypatch.delenv("LIBRARY_PATH", raising=False)
         cc = stub_driver(tmp_path, "libomp.so")
         name = "libomp.so"
-    languages.driver_library_dir.cache_clear()
-    assert languages.driver_library_dir(cc, (name,)) == ""
+    languages_libraries.driver_library_dir.cache_clear()
+    assert languages_libraries.driver_library_dir(cc, (name,)) == ""
 
 
 def test_a_library_only_library_path_can_reach_is_still_named(
@@ -77,25 +77,25 @@ def test_a_library_only_library_path_can_reach_is_still_named(
     (viewdir / "libmimalloc.so").write_bytes(b"")
     cc = stub_driver(tmp_path, "libmimalloc.so")  # what a driver answers when it cannot place it
     monkeypatch.setenv("LIBRARY_PATH", f"/nonexistent:{viewdir}")
-    languages.driver_library_dir.cache_clear()
-    assert languages.driver_library_dir(cc, ("libmimalloc.so",)) == str(viewdir)
-    languages.driver_library_dir.cache_clear()
+    languages_libraries.driver_library_dir.cache_clear()
+    assert languages_libraries.driver_library_dir(cc, ("libmimalloc.so",)) == str(viewdir)
+    languages_libraries.driver_library_dir.cache_clear()
 
 
 @pytest.mark.parametrize("block", ["clang", "gcc"])
 @isolated
 def test_an_openmp_shared_library_loads_after_it_links(tmp_path: pathlib.Path, block: str) -> None:
-    blocks = languages.compiler_names()
+    blocks = languages_compilers.compiler_names()
     if block not in blocks:
         pytest.skip(f"no {block!r} block in compilers.yaml")
     cc = languages.compiler_driver(block)
-    if languages.resolve_compiler(cc) is None:
+    if languages_compilers.resolve_compiler(cc) is None:
         pytest.skip(f"{cc} is not installed on this host")
     src = tmp_path / "omp_probe.c"
     src.write_text(OMP_TU)
     lib = tmp_path / "libomp_probe.so"
-    cmds = languages.build_shared_lib_commands(Language.C, src, lib, compiler=block)
-    failed, log = languages.run_build_commands(cmds, tmp_path)
+    cmds = languages_build.build_shared_lib_commands(Language.C, src, lib, compiler=block)
+    failed, log = languages_build.run_build_commands(cmds, tmp_path)
     assert not failed, log
     assert lib.exists(), log
     # The environment is deliberately NOT the one the build ran under: a graded .so is dlopen'd by

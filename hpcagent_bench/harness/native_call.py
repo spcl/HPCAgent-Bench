@@ -39,7 +39,16 @@ from cffi import FFI
 from relayout.convert import Conversion
 from relayout.layout import IndexMap
 
-from hpcagent_bench import config, flags, languages, modules, osinfo, paths, seal
+from hpcagent_bench import (
+    config,
+    flags,
+    languages_build,
+    languages_offload,
+    modules,
+    osinfo,
+    paths,
+    seal,
+)
 from hpcagent_bench.categories import Language
 from hpcagent_bench.dtypes import c_type, is_storage_only, storage_typedef
 from hpcagent_bench.frameworks.forked import RunResult, exception_header, run_forked
@@ -684,7 +693,7 @@ def assigned_device() -> int | None:
 #: so one is set per vendor (:data:`NARROWING_ENV`) and the rest removed.
 VISIBLE_DEVICE_ENV: tuple[str, ...] = osinfo.VISIBLE_DEVICE_ENV
 
-#: The variable that narrows a child to one GPU, per :func:`languages.offload_vendor`.
+#: The variable that narrows a child to one GPU, per :func:`languages_build.offload_vendor`.
 NARROWING_ENV: dict[str, str] = {"amd": "ROCR_VISIBLE_DEVICES", "nvidia": "CUDA_VISIBLE_DEVICES"}
 
 
@@ -699,7 +708,7 @@ def restrict_visible_device(env: MutableMapping[str, str], index: int | None, ve
     chosen = devices[slot % len(devices)] if devices else str(slot)
     for name in VISIBLE_DEVICE_ENV:
         env.pop(name, None)
-    env[NARROWING_ENV[vendor or languages.offload_vendor()]] = chosen
+    env[NARROWING_ENV[vendor or languages_build.offload_vendor()]] = chosen
     return chosen
 
 
@@ -729,7 +738,7 @@ def grading_cpus(slot: int | None) -> set[int]:
         if key not in groups or cpu < groups[key]:
             groups[key] = cpu
     cores = set(groups.values())
-    # Must agree with languages.grading_ncores on the share count (judge_scheduler.slot_shares).
+    # Must agree with languages_compilers.grading_ncores on the share count (judge_scheduler.slot_shares).
     nslots = judge_slots()
     if slot is None or nslots < 2 or slot >= nslots:
         return cores
@@ -1730,7 +1739,7 @@ def call_native_impl(
     signature = f"void {sym}({', '.join(marshal.params)});"
     ffi.cdef(" ".join(part for part in (marshal.typedefs, signature, SETTLE_DECLS) if part))
     # Before the dlopen: HSA reads HSA_XNACK at initialisation (an xnack+ target with it off faults).
-    os.environ.update(languages.offload_runtime_env())
+    os.environ.update(languages_offload.offload_runtime_env())
     lib = ffi.dlopen(str(lib_path))
     try:
         fn = kernel_entry(ffi, lib, sym)
@@ -2546,7 +2555,7 @@ def host_only_grade(device: bool) -> bool:
     """Whether this grade must not reach a GPU at all: the CPU-track refusal test.
 
     Not ``not device``: OpenMP-offload setups and host-resident python setups declaring a GPU keep their devices."""
-    return not device and not languages.offload_model() and setup_declared_host_only() is not False
+    return not device and not languages_offload.offload_model() and setup_declared_host_only() is not False
 
 
 def mapped_device_runtimes(exclude: Sequence[str] = ()) -> tuple[str, ...]:
@@ -2696,7 +2705,7 @@ def native_call_worker(
     # Both before any device runtime loads: HSA_XNACK is read at HSA initialisation, and the child must see one GPU.
     device_index = -1
     if gpu_graded:
-        os.environ.update(languages.offload_runtime_env())
+        os.environ.update(languages_offload.offload_runtime_env())
         device_index = device_ordinal(restrict_visible_device(os.environ, device_id))
         device_id = 0
         # Imported before the kernel loads: its event functions are watched from here on.

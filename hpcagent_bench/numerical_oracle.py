@@ -28,7 +28,14 @@ import pydantic
 from hpcagent_agent.coded import Coded
 
 # The polycc invocation the TIMED pluto column builds from, imported so this gate validates the same binary.
-from hpcagent_bench import dtypes, flags, languages, modules, paths
+from hpcagent_bench import (
+    dtypes,
+    flags,
+    languages_build,
+    languages_compilers,
+    modules,
+    paths,
+)
 from hpcagent_bench.categories import Language, Oracle, Preset, Track
 from hpcagent_bench.frameworks.errors import NotSupportedByFramework
 from hpcagent_bench.frameworks.forked import die_with_parent
@@ -162,7 +169,7 @@ def library_flags(library: str, langs: Sequence[Language]) -> tuple[dict[str, li
     """``library``'s compile and link tokens per language text, as every production build resolves them (pkg-config);
     split because the link tokens must follow the source (:func:`native_build_command`). -std= comes from
     compilers.yaml: the oracle accepts exactly the standard the harness builds with."""
-    groups = {lang.text: languages.library_build_flags(lang, [library]) for lang in langs}
+    groups = {lang.text: languages_build.library_build_flags(lang, [library]) for lang in langs}
     return (
         {lang: list(found[0]) for lang, found in groups.items()},
         {lang: list(found[1]) for lang, found in groups.items()},
@@ -201,11 +208,19 @@ LINK = {
 }
 
 COMPILE = {
-    "c": ["gcc", "-O2", languages.std_flag(Language.C), "-shared", "-fPIC", *BLAS_CFLAGS["c"], *FFTW_CFLAGS["c"]],
+    "c": [
+        "gcc",
+        "-O2",
+        languages_compilers.std_flag(Language.C),
+        "-shared",
+        "-fPIC",
+        *BLAS_CFLAGS["c"],
+        *FFTW_CFLAGS["c"],
+    ],
     "cpp": [
         "g++",
         "-O2",
-        languages.std_flag(Language.CPP),
+        languages_compilers.std_flag(Language.CPP),
         "-shared",
         "-fPIC",
         *BLAS_CFLAGS["cpp"],
@@ -216,7 +231,7 @@ COMPILE = {
         "-O2",
         "-ffree-form",
         "-ffree-line-length-none",
-        languages.std_flag(Language.FORTRAN),
+        languages_compilers.std_flag(Language.FORTRAN),
         "-shared",
         "-fPIC",
         *FFTW_CFLAGS["fortran"],
@@ -231,13 +246,13 @@ NATIVE_LOW_OPT: dict[str, str] = {"cloudsc": "-O0", "lulesh": "-O0"}
 
 def compile_command(backend: str, short: str) -> list[str]:
     """``COMPILE[backend]`` with ``short``'s optimization override (only the level token is swapped), its driver
-    resolved as the graded builds resolve it (:func:`languages.resolve_compiler`: a default gcc below the floor gives
+    resolved as the graded builds resolve it (:func:`languages_compilers.resolve_compiler`: a default gcc below the floor gives
     way to the newest ``gcc-<major>`` on PATH)."""
     driver, *flags = COMPILE[backend]
     level = NATIVE_LOW_OPT.get(short)
     if level is not None:
         flags = [level if part == "-O2" else part for part in flags]
-    return [languages.resolve_compiler(driver) or driver, *flags]
+    return [languages_compilers.resolve_compiler(driver) or driver, *flags]
 
 
 def native_build_command(
@@ -249,7 +264,7 @@ def native_build_command(
 ) -> list[str]:
     """Full argv that builds ``src`` into the loadable shared object ``so``, the library group AFTER the source
     (``--as-needed`` drops a ``-l`` listed before the object needing it); its rpaths written as DT_RUNPATH, as the
-    graded builds' (:func:`languages.new_dtags_flag`)."""
+    graded builds' (:func:`languages_libraries.new_dtags_flag`)."""
     return [
         *compile_command(backend, short),
         *extra_compile,
@@ -258,7 +273,7 @@ def native_build_command(
         str(so),
         *LINK[backend],
         *(
-            languages.lapacke_link_for(Language.CPP if backend == "cpp" else Language.C, [src])
+            languages_build.lapacke_link_for(Language.CPP if backend == "cpp" else Language.C, [src])
             if backend in BLAS_LDFLAGS
             else ()
         ),

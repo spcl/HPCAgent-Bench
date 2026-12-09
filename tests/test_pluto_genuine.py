@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from hpcagent_bench import languages_build, languages_offload
 from hpcagent_bench.categories import Language, Preset
 from hpcagent_bench.frameworks import native_runtime
 from hpcagent_bench.frameworks.benchmark import Benchmark
@@ -235,18 +236,20 @@ def test_the_ppcg_column_follows_the_local_gpu_toolchain(monkeypatch: pytest.Mon
 
     ``ppcg_cuda`` and ``ppcg_hip`` MEAN the vendor they are named for on every host: flipping the probe
     moves the derived column, never the named ones, so a result row says which GPU produced it."""
-    from hpcagent_bench import languages
+    from hpcagent_bench import languages, languages_compilers
     from hpcagent_bench.polyhedral import ppcg as ppcg_transform
 
     scop = pathlib.Path("/tmp/x_fp64_pluto_input.c")
     for backend, ext, compiler in ((Language.HIP, "hip", "hipcc"), (Language.CUDA, "cu", "nvcc")):
-        monkeypatch.setattr(languages, "gpu_backend", lambda backend=backend: backend)
+        stub_gpu_backend = lambda backend=backend: backend
+        for module in (languages_offload, languages_build):
+            monkeypatch.setattr(module, "gpu_backend", stub_gpu_backend)
         monkeypatch.setattr(ppcg_transform, "gpu_backend", lambda backend=backend: backend)
         assert [p.name for p in ppcg_transform.transformed_paths(scop)] == [
             f"x_fp64_pluto_input_host.{ext}",
             f"x_fp64_pluto_input_kernel.{ext}",
         ]
-        assert languages.compiler_for_lang(languages.load_compilers(), backend)[0] == compiler
+        assert languages_compilers.compiler_for_lang(languages.load_compilers(), backend)[0] == compiler
         for named, named_ext in ((Language.CUDA, "cu"), (Language.HIP, "hip")):
             assert [p.name for p in ppcg_transform.transformed_paths(scop, named)] == [
                 f"x_fp64_pluto_input_host.{named_ext}",

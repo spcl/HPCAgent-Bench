@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from hpcagent_bench import flags, languages, modules
+from hpcagent_bench import flags, languages_compilers, modules
 from hpcagent_bench.categories import Language
 
 # A trivial program per language whose result depends on an FP loop, so the optimizer can't delete it.
@@ -30,7 +30,7 @@ _CC_CASES = [
 
 # Fortran: GNU (gfortran, GCC baseline) + LLVM (flang, FLANG_BASELINE). Driver name ->
 # path resolution (versioned spellings, the flang/flang-new rename) is
-# languages.resolve_compiler's job, not this test's -- it just names the driver.
+# languages_compilers.resolve_compiler's job, not this test's -- it just names the driver.
 _FORT_SRC = (
     "program t\n  real(8) :: x\n  integer :: i\n  x = 1.0d0\n"
     "  do i = 1, 1000\n    x = x * 1.0000001d0\n  end do\n"
@@ -60,7 +60,7 @@ def test_cpu_baseline_compiles_and_runs(name: str, exe: str, baseline: str, ext:
 
 @pytest.mark.parametrize(("name", "baseline"), _FORTRAN_CASES, ids=[c[0] for c in _FORTRAN_CASES])
 def test_fortran_baseline_compiles_and_runs(name: str, baseline: str) -> None:
-    exe = languages.resolve_compiler(name)
+    exe = languages_compilers.resolve_compiler(name)
     if exe is None:
         pytest.skip(f"{name} not installed")
     with tempfile.TemporaryDirectory() as d:
@@ -110,7 +110,8 @@ def test_every_shared_library_block_compiles_position_independent(monkeypatch: p
     nvcc counts through ``-Xcompiler``: the flag is for the host compiler, and there is no
     device-side equivalent -- relocatable device code is ``-dc``, a different thing.
     """
-    from hpcagent_bench.languages import Mode, resolve_baseline
+    from hpcagent_bench.flags import Mode
+    from hpcagent_bench.languages_compilers import resolve_baseline
 
     # A hip block appends the GPU's arch, which a GPU-less host does not guess; PIC does not depend on it.
     monkeypatch.setenv("HPCAGENT_BENCH_GFX", "gfx942")
@@ -207,9 +208,9 @@ def make_fake_driver(directory: pathlib.Path, name: str) -> None:
 def fake_path(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
     """PATH holding only ``tmp_path``, so a real toolchain cannot mask the assertion."""
     monkeypatch.setenv("PATH", str(tmp_path))
-    languages.resolve_compiler.cache_clear()
+    languages_compilers.resolve_compiler.cache_clear()
     yield tmp_path
-    languages.resolve_compiler.cache_clear()
+    languages_compilers.resolve_compiler.cache_clear()
 
 
 def test_a_driver_below_its_floor_is_not_resolved(fake_path: pathlib.Path) -> None:
@@ -222,8 +223,8 @@ def test_a_driver_below_its_floor_is_not_resolved(fake_path: pathlib.Path) -> No
     """
     for name, floor in (("gcc", 14), ("flang", 20)):
         make_fake_driver(fake_path, f"{name}-{floor - 1}")
-        languages.resolve_compiler.cache_clear()
-        assert languages.resolve_compiler(name) is None, (
+        languages_compilers.resolve_compiler.cache_clear()
+        assert languages_compilers.resolve_compiler(name) is None, (
             f"{name}-{floor - 1} resolved despite a floor of {floor}; it cannot build what the "
             f"compilers.yaml block pins"
         )
@@ -248,7 +249,7 @@ def test_resolve_compiler_picks_the_driver_the_site_means(
 ) -> None:
     for driver in drivers:
         make_fake_driver(fake_path, driver)
-    assert languages.resolve_compiler(name) == str(fake_path / expected)
+    assert languages_compilers.resolve_compiler(name) == str(fake_path / expected)
 
 
 #: Blocks that pin no ``-std=`` and are RIGHT not to, each for a stated reason. Anything else that
