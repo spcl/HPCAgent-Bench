@@ -28,7 +28,7 @@ Paste the judge reply or the relevant lines of the log (in a code block).
 
 **Environment (please complete the following information):**
  - `hpcagent-bench --version` / commit: [e.g. hpcagent-bench 0.2.0, abc1234]
- - Image tag: [e.g. judge-amd-latest, or "no container"]
+ - Image tag: [e.g. judge-agent-amd-latest, or "no container"]
  - Partition / GPU: [e.g. mi300, mi200, nvgpu, or CPU only]
  - OS: [e.g. Ubuntu 24.04]
  - Python version: [e.g. 3.12]
