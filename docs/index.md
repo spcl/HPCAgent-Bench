@@ -36,6 +36,7 @@ If you use HPCAgent-Bench, cite us:
 
 concepts
 launch
+operator_docs
 ```
 
 ```{toctree}
