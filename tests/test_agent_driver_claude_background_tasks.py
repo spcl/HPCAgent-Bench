@@ -15,6 +15,7 @@ import pathlib
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from hpcagent_agent.driver import driver_launch
 
 from tests.fresh_module import fresh
 
@@ -34,5 +35,5 @@ def test_claude_runs_with_background_tasks_off_whatever_the_submitter_exported(
     if exported is not None:
         base["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = exported
     context = SimpleNamespace(replica_root="http://n0:8000", workdir=tmp_path)
-    environment = driver.claude_env(context, base)
+    environment = driver_launch.claude_env(context, base)
     assert environment["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"

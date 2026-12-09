@@ -25,7 +25,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from typing import Any, NamedTuple
 
 import pydantic
-from hpcagent_agent.driver.agent_driver import CANCELLED_MARKER
+from hpcagent_agent.driver.driver_records import CANCELLED_MARKER
 from hpcagent_agent.driver.promote_unsubmitted import PROMOTED_TAG
 
 from hpcagent_bench import config, protocols

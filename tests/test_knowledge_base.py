@@ -10,6 +10,7 @@ from types import ModuleType
 
 import pytest
 from hpcagent_agent import knowledge
+from hpcagent_agent.driver import driver_env, driver_prompt, driver_records, driver_sandbox
 from hpcagent_agent.tools import knowledge_read, knowledge_search, mcp_server, registry
 
 from hpcagent_bench import study_tags
@@ -287,22 +288,22 @@ def test_the_driver_takes_a_base_and_its_packet_together_or_not_at_all(
     driver: ModuleType, base_dir: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A base no tool serves, or tools with no base, would put an intervention in the record the agent never had."""
-    assert driver.setup_knowledge() == ()
+    assert driver_sandbox.setup_knowledge() == ()
     monkeypatch.setenv(knowledge.KEY, str(base_dir))
     with pytest.raises(SystemExit, match="lacks `knowledge`"):
-        driver.setup_knowledge()
+        driver_sandbox.setup_knowledge()
     monkeypatch.setenv(registry.PACKET_TOOLS_ENV, KB_TOOLS[registry.PACKET_TOOLS_ENV])
-    driver.tool_registry.cache_clear()
-    assert [base.manifest.name for base in driver.setup_knowledge()] == ["sample-isa"]
+    driver_env.tool_registry.cache_clear()
+    assert [base.manifest.name for base in driver_sandbox.setup_knowledge()] == ["sample-isa"]
     monkeypatch.delenv(knowledge.KEY)
     with pytest.raises(SystemExit, match=r"agent\.knowledge"):
-        driver.setup_knowledge()
+        driver_sandbox.setup_knowledge()
     (base_dir / "notes.txt").write_text("changed\n", encoding="utf-8")
     knowledge.load.cache_clear()
     monkeypatch.setenv(knowledge.KEY, str(base_dir))
     with pytest.raises(SystemExit, match="content_hash"):
-        driver.setup_knowledge()
-    driver.tool_registry.cache_clear()
+        driver_sandbox.setup_knowledge()
+    driver_env.tool_registry.cache_clear()
 
 
 def test_the_episode_record_names_the_base_and_the_ingest_model_reads_it(
@@ -311,12 +312,12 @@ def test_the_episode_record_names_the_base_and_the_ingest_model_reads_it(
     monkeypatch.setenv(knowledge.KEY, str(base_dir))
     workdir = tmp_path / "worker"
     workdir.mkdir()
-    declared = driver.mcp_setup_env(workdir)
+    declared = driver_prompt.mcp_setup_env(workdir)
     assert declared[knowledge.KEY] == str(base_dir)
-    assert declared[knowledge.USAGE_ENV] == str(workdir / driver.KNOWLEDGE_USAGE_NAME)
+    assert declared[knowledge.USAGE_ENV] == str(workdir / driver_records.KNOWLEDGE_USAGE_NAME)
     knowledge.log_usage("knowledge_search", 120, declared)
-    network = driver.open_worker_network(workdir, {"judge": "http://j0:8800"})
-    driver.write_cost_record(
+    network = driver_sandbox.open_worker_network(workdir, {"judge": "http://j0:8800"})
+    driver_records.write_cost_record(
         workdir / "tokens.json",
         {"id": 1, "kernel": "k"},
         0,
@@ -324,7 +325,7 @@ def test_the_episode_record_names_the_base_and_the_ingest_model_reads_it(
         10,
         1,
         "success",
-        interventions=driver.episode_interventions(network, [knowledge.load(base_dir)], workdir),
+        interventions=driver_prompt.episode_interventions(network, [knowledge.load(base_dir)], workdir),
     )
     record = episodes.read_record(workdir / "tokens.json")
     assert record is not None, "the ingest model refuses the record the driver writes"
@@ -336,7 +337,9 @@ def test_the_episode_record_names_the_base_and_the_ingest_model_reads_it(
         calls=1,
         returned_chars=120,
     )
-    assert driver.KNOWLEDGE_USAGE_NAME in driver.RELAUNCH_KEEPS, "a relaunch must not forget the calls made so far"
+    assert driver_records.KNOWLEDGE_USAGE_NAME in driver_records.RELAUNCH_KEEPS, (
+        "a relaunch must not forget the calls made so far"
+    )
 
 
 def test_the_command_line_prints_the_hash_and_checks_a_base(
