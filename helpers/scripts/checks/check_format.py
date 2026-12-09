@@ -10,8 +10,8 @@ Routing by extension:
   * Fortran (.f90 .F90 ...)   -> fprettify  (.fprettify.rc, line-length 120)
 
 Scope: by default the files changed versus ``--base`` (merge-base with
-``origin/main``) plus any staged/working-tree edits, so the CI ``format-check``
-job and a local run agree. ``--all`` checks every tracked source file.
+``origin/main``) plus any staged/working-tree edits, so unit[0]'s Phase 0 lint
+step and a local run agree. ``--all`` checks every tracked source file.
 
 Generated sources are never style-gated (``*_generated.*``). NATIVE kernel references under
 ``hpcagent_bench/benchmarks/`` are not either: those C / C++ / Fortran files are faithful
