@@ -5,6 +5,54 @@ import { ABLATIONS, MODELS, PAPER, TRACKS } from "../content";
 import type { ExportBoard, ExportScore, LeaderboardData, ModelEntry, TrackMetrics } from "../types/leaderboard";
 
 const MILLION = 1e6;
+const toMillions = (tokens: number | null) => (tokens == null ? null : tokens / MILLION);
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+const isNumber = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+const isNullableNumber = (value: unknown) => value === null || isNumber(value);
+const isString = (value: unknown) => typeof value === "string";
+const hasFields = (record: Record<string, unknown>, fields: string[], valid: (value: unknown) => boolean) =>
+  fields.every((field) => valid(record[field]));
+
+function validKernel(value: unknown): boolean {
+  return isRecord(value) && isString(value.kernel) && isNumber(value.speedup) && typeof value.solved === "boolean";
+}
+
+function validScore(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    hasFields(value, ["setup", "model", "condition", "track", "denominator"], isString) &&
+    hasFields(value, ["kernels", "solved", "geomean", "ci_low", "ci_high", "median"], isNumber) &&
+    hasFields(
+      value,
+      ["tokens_per_task", "fresh_input_per_task", "cached_input_per_task", "output_per_task"],
+      isNullableNumber,
+    ) &&
+    Array.isArray(value.per_kernel) &&
+    value.per_kernel.every(validKernel)
+  );
+}
+
+/** Validate the JSON trust boundary before any component reads nested score fields. */
+export function parseLeaderboard(value: unknown): ExportBoard {
+  const valid =
+    isRecord(value) &&
+    value.schema_version === 2 &&
+    hasFields(value, ["score_rule", "policy"], isString) &&
+    isNumber(value.confidence) &&
+    isRecord(value.cost) &&
+    isString(value.cost.key) &&
+    hasFields(value.cost, ["fresh_input", "cached_input", "output"], isNumber) &&
+    Array.isArray(value.selections) &&
+    value.selections.every(
+      (selection) => isRecord(selection) && hasFields(selection, ["experiment", "language"], isString),
+    ) &&
+    Array.isArray(value.sources) &&
+    value.sources.every(isString) &&
+    Array.isArray(value.scores) &&
+    value.scores.every(validScore);
+  if (!valid) throw new Error("The score export does not have the expected schema version 2 structure.");
+  return value as unknown as ExportBoard;
+}
 
 function trackMetrics(score: ExportScore): TrackMetrics {
   return {
@@ -13,9 +61,9 @@ function trackMetrics(score: ExportScore): TrackMetrics {
     ci_high: score.ci_high,
     success_rate: score.kernels ? score.solved / score.kernels : 0,
     kernels: score.kernels,
-    mean_t_in_m: score.fresh_input_per_task / MILLION,
-    mean_t_cache_m: score.cached_input_per_task / MILLION,
-    mean_t_out_m: score.output_per_task / MILLION,
+    mean_t_in_m: toMillions(score.fresh_input_per_task),
+    mean_t_cache_m: toMillions(score.cached_input_per_task),
+    mean_t_out_m: toMillions(score.output_per_task),
     per_kernel: score.per_kernel,
   };
 }
@@ -36,8 +84,9 @@ export function modelsOf(board: ExportBoard): ModelEntry[] {
     };
     const tracks: Record<string, TrackMetrics> = {};
     for (const track of TRACKS) {
-      const score = scores.find((s) => s.track === track.track);
-      if (score) tracks[track.id] = trackMetrics(score);
+      const matching = scores.filter((score) => score.track === track.track);
+      if (matching.length > 1) throw new Error(`The export has duplicate control scores for ${token} on ${track.name}.`);
+      if (matching[0]) tracks[track.id] = trackMetrics(matching[0]);
     }
     const setups = scores.map((s) => s.setup).join(", ");
     return { ...meta, id: token, setup: setups, tracks };
@@ -49,21 +98,34 @@ export function useLeaderboard() {
   useEffect(() => {
     let active = true;
     const fixed = { paper: PAPER, tracks: TRACKS, ablations: ABLATIONS };
-    fetch("./data/leaderboard.json")
-      .then((res) => (res.ok ? (res.json() as Promise<ExportBoard>) : null))
-      .catch(() => null)
-      .then((board) => {
+    const fallback = (loadError: string): LeaderboardData => ({
+      ...fixed,
+      board: null,
+      models: [],
+      treatments: [],
+      token_weights: { in: 1, cache: 0.1, out: 1 },
+      loadError,
+    });
+    const load = async () => {
+      try {
+        const response = await fetch("./data/leaderboard.json");
+        if (!response.ok) throw new Error(`The score export returned HTTP ${response.status}.`);
+        const board = parseLeaderboard(await response.json());
         if (!active) return;
-        const usable = board !== null && board.schema_version === 2 ? board : null;
-        const card = usable?.cost ?? { fresh_input: 1, cached_input: 0.1, output: 1 };
+        const card = board.cost;
         setData({
           ...fixed,
-          board: usable,
-          models: usable ? modelsOf(usable) : [],
-          treatments: usable ? usable.scores.filter((s) => s.condition !== "") : [],
+          board,
+          models: modelsOf(board),
+          treatments: board.scores.filter((score) => score.condition !== ""),
           token_weights: { in: card.fresh_input, cache: card.cached_input, out: card.output },
+          loadError: null,
         });
-      });
+      } catch (error) {
+        if (active) setData(fallback(error instanceof Error ? error.message : "The score export could not be read."));
+      }
+    };
+    void load();
     return () => {
       active = false;
     };

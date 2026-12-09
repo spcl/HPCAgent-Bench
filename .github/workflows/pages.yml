@@ -1,3 +1,6 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 name: Pages
 
 # The project site on GitHub Pages: the leaderboard (web/, a Vite + React app that reads
@@ -45,6 +48,7 @@ jobs:
       - name: Assemble the site
         run: |
           npm ci --prefix web
+          npm test --prefix web
           npm run build --prefix web
           mkdir -p site
           cp -r web/dist/. site/
