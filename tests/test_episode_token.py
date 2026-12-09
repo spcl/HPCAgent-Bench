@@ -8,7 +8,7 @@ import pathlib
 import tempfile
 import threading
 
-from hpcagent_agent.driver import agent_driver
+from hpcagent_agent.driver import driver_env
 from hpcagent_agent.tools import http_json
 
 
@@ -29,7 +29,7 @@ def test_identity_env_carries_the_token_of_its_own_episode() -> None:
     with tempfile.TemporaryDirectory() as run_dir:
         saved = with_run_dir(pathlib.Path(run_dir))
         try:
-            identity = agent_driver.identity_env(3, 1)
+            identity = driver_env.identity_env(3, 1)
             secret = (pathlib.Path(run_dir) / http_json.EPISODE_SECRET_NAME).read_bytes()
         finally:
             restore(saved)
@@ -44,7 +44,9 @@ def test_every_driver_of_a_job_reads_one_secret() -> None:
         saved = with_run_dir(pathlib.Path(run_dir))
         try:
             seen: list[bytes | None] = []
-            threads = [threading.Thread(target=lambda: seen.append(agent_driver.episode_secret())) for _ in range(8)]
+            threads = [
+                threading.Thread(target=lambda: seen.append(driver_env.episode_secret())) for unused_index in range(8)
+            ]
             for thread in threads:
                 thread.start()
             for thread in threads:

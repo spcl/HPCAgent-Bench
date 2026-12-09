@@ -60,5 +60,5 @@ setup_walltime() {
     printf '%02d:00:00\n' "${hours}"
 }
 
-# No .env compaction key: agent_driver.claude_context_env computes the compaction trigger from the
+# No .env compaction key: driver_launch.claude_context_env computes the compaction trigger from the
 # served window. See docs/token_accounting.md#context-compaction.

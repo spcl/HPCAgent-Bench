@@ -20,12 +20,19 @@ from types import ModuleType
 from typing import TextIO
 
 import pytest
-from hpcagent_agent.driver import promote_unsubmitted
+from hpcagent_agent.driver import (
+    agent_driver,
+    driver_env,
+    driver_launch,
+    driver_records,
+    driver_sandbox,
+    promote_unsubmitted,
+)
 
 from hpcagent_bench import paths
 from hpcagent_bench.harness.episodes import EpisodeRecord
 from tests import results_seed
-from tests.fresh_module import module_at
+from tests.fresh_module import module_at, set_in_driver
 
 REPO = paths.ROOT
 FIXTURES = REPO / "tests" / "fixtures" / "claude_driver_golden"
@@ -129,26 +136,29 @@ def run_agent(
     shutil.copytree(FIXTURES / "templates", root / "shared")
     with capture.isolated(root, env):
         driver = capture.load_driver(DRIVER)
-        driver.subprocess = types.SimpleNamespace(
-            Popen=spawn,
-            STDOUT=subprocess.STDOUT,
-            TimeoutExpired=subprocess.TimeoutExpired,
-            SubprocessError=subprocess.SubprocessError,
-            run=subprocess.run,
+        set_in_driver(
+            "subprocess",
+            types.SimpleNamespace(
+                Popen=spawn,
+                STDOUT=subprocess.STDOUT,
+                TimeoutExpired=subprocess.TimeoutExpired,
+                SubprocessError=subprocess.SubprocessError,
+                run=subprocess.run,
+            ),
         )
-        driver.agent_cpus = lambda worker_index, agents: []
-        driver.claude_supports_flag = lambda binary, flag: True
-        driver.TOKEN_POLL_SECONDS = 0.01
-        driver.AGENT_CRASH_RELAUNCH = driver.CrashRelaunch.parse(crash_relaunch)
+        set_in_driver("agent_cpus", lambda worker_index, agents: [])
+        set_in_driver("claude_supports_flag", lambda binary, flag: True)
+        set_in_driver("TOKEN_POLL_SECONDS", 0.01)
+        set_in_driver("AGENT_CRASH_RELAUNCH", driver_records.CrashRelaunch.parse(crash_relaunch))
         if start_watchers is not None:
-            driver.start_watchers = start_watchers
+            set_in_driver("start_watchers", start_watchers)
         if throttle_waits is not None:
-            driver.THROTTLE_WAITS = throttle_waits
+            set_in_driver("THROTTLE_WAITS", throttle_waits)
         problem = {"id": 7, "kernel": capture.KERNEL, "language": "c", "task": capture.TASK}
         if infra_attempts:
             problem["infra_attempts"] = infra_attempts
         problem.update(stamps or {})
-        driver.run_agent(problem, 2, capture.NODE_DIR, list(capture.JUDGES), 7, 3)
+        agent_driver.run_agent(problem, 2, capture.NODE_DIR, list(capture.JUDGES), 7, 3)
     return driver
 
 
@@ -173,7 +183,7 @@ def test_the_crash_resumes_its_session_in_the_same_folder_with_its_work(
     (first_argv, first_cwd), (second_argv, second_cwd) = launches
     assert "--resume" not in first_argv
     assert second_argv[second_argv.index("--resume") + 1] == SESSION
-    assert driver.CRASH_RESUME_PROMPT in second_argv
+    assert driver_env.CRASH_RESUME_PROMPT in second_argv
     assert second_cwd == first_cwd
     assert (root / first_cwd / "kernel.c").read_text(encoding="utf-8") == "the work so far\n"
     workdir = root / capture.WORKDIR
@@ -274,10 +284,10 @@ def test_an_extension_resumes_the_timed_out_session_in_its_own_folder_and_counts
         stdout.flush()
         return capture.RecordedProcess(0)
 
-    driver = run_agent(tmp_path, spawn, extension_env(tmp_path, "100"), stamps=EXTEND)
+    run_agent(tmp_path, spawn, extension_env(tmp_path, "100"), stamps=EXTEND)
     ((argv, cwd),) = launches
     assert argv[argv.index("--resume") + 1] == SESSION
-    assert driver.CRASH_RESUME_PROMPT in argv
+    assert driver_env.CRASH_RESUME_PROMPT in argv
     assert cwd == pathlib.Path("shared") / "agent-5"
     assert (tmp_path / cwd / "kernel.c").read_text(encoding="utf-8") == "the work so far\n"
     assert not (tmp_path / "resume").exists() or not any((tmp_path / "resume").iterdir())
@@ -372,12 +382,10 @@ def test_a_crashed_runner_resumes_from_its_checkpoint_and_counts_both_legs(tmp_p
     """A runner resumes with ``--resume-prompt`` on its own command (every runner shares this path), its usage file
     kept and appended to, so the task's tokens are both legs' calls, each once."""
     launches: list[list[str]] = []
-    driver = run_agent(
-        tmp_path, runner_spawner(launches), (*capture.BASE_ENV, ("HPCAGENT_BENCH_AGENT_HARNESS", "anthropic"))
-    )
+    run_agent(tmp_path, runner_spawner(launches), (*capture.BASE_ENV, ("HPCAGENT_BENCH_AGENT_HARNESS", "anthropic")))
     assert len(launches) == 2
     assert "--resume-prompt" not in launches[0]
-    assert launches[1][launches[1].index("--resume-prompt") + 1] == driver.CRASH_RESUME_PROMPT
+    assert launches[1][launches[1].index("--resume-prompt") + 1] == driver_env.CRASH_RESUME_PROMPT
     workdir = tmp_path / capture.NODE_DIR / "problem-7-worker-2"
     record = json.loads((workdir / "tokens.json").read_text(encoding="utf-8"))
     calls = [call for leg, _, _ in RUNNER_LEGS for call in leg]
@@ -419,30 +427,30 @@ def ledger_causes(root: pathlib.Path) -> list[tuple[bool, str]]:
 
 def test_attempt_cause_names_every_end_the_driver_tells_apart() -> None:
     """The cause table of docs/matched_limits.md, row by row."""
-    from hpcagent_agent.driver import agent_driver, harnesses, token_cost
+    from hpcagent_agent.driver import harnesses, token_cost
 
     def closing(**flags: bool) -> harnesses.Closing:
         recorded = flags.pop("recorded", True)
         return harnesses.Closing(recorded, "success", 1, **{"context_overflow": False, "api_timeout": False, **flags})
 
-    cause = agent_driver.AttemptCause
+    cause = driver_records.AttemptCause
     cases = {
-        (agent_driver.RC_TIMEOUT, closing()): cause.LIMIT,
-        (agent_driver.RC_TOKEN_BUDGET, closing(recorded=False)): cause.LIMIT,
+        (driver_records.RC_TIMEOUT, closing()): cause.LIMIT,
+        (driver_records.RC_TOKEN_BUDGET, closing(recorded=False)): cause.LIMIT,
         (0, closing()): cause.AGENT,
-        (agent_driver.RC_SUBMITTED, closing(recorded=False)): cause.AGENT,
+        (driver_records.RC_SUBMITTED, closing(recorded=False)): cause.AGENT,
         (1, closing(context_overflow=True)): cause.AGENT,
         (1, closing(model_error=True)): cause.AGENT,
         (1, closing(api_timeout=True)): cause.INFRA,
-        (agent_driver.RC_API_TIMEOUT, closing(recorded=False)): cause.INFRA,
-        (agent_driver.RC_MCP_UNAVAILABLE, closing(recorded=False)): cause.INFRA,
+        (driver_records.RC_API_TIMEOUT, closing(recorded=False)): cause.INFRA,
+        (driver_records.RC_MCP_UNAVAILABLE, closing(recorded=False)): cause.INFRA,
         (1, closing(output_cap=True)): cause.AGENT,
-        (agent_driver.RC_OUTPUT_CAP, closing(recorded=False)): cause.AGENT,
+        (driver_records.RC_OUTPUT_CAP, closing(recorded=False)): cause.AGENT,
         (1, closing()): cause.AGENT,
         (0, closing(recorded=False)): cause.AGENT,
         (1, closing(recorded=False)): cause.INFRA,
     }
-    assert {key: agent_driver.attempt_cause(*key) for key in cases} == cases
+    assert {key: driver_records.attempt_cause(*key) for key in cases} == cases
     assert cause.INFRA.text == token_cost.VOID_CAUSE
 
 
@@ -532,11 +540,11 @@ def test_a_session_cut_at_the_reply_cap_continues_in_place_as_often_as_it_happen
     record counts the continuations."""
     legs = [(capped_leg("msg_a1", "msg_a2"), 1), (capped_leg("msg_c1", "msg_c2"), 1), (RESUMED_LEG, 0)]
     launches: list[tuple[list[str], pathlib.Path]] = []
-    driver = run_agent(tmp_path, legs_spawner(legs, launches))
+    run_agent(tmp_path, legs_spawner(legs, launches))
     assert len(launches) == 3
     for argv, _ in launches[1:]:
         assert argv[argv.index("--resume") + 1] == SESSION
-        assert driver.REPLY_CAP_CONTINUE_PROMPT in argv
+        assert driver_env.REPLY_CAP_CONTINUE_PROMPT in argv
     assert ledger_causes(tmp_path) == [(False, "agent")], "one attempt: no crash attempt spent"
     record = json.loads((tmp_path / capture.WORKDIR / "tokens.json").read_text(encoding="utf-8"))
     assert (record["cause"], record["resumes"], record["reply_cap_continuations"]) == ("agent", 0, 2)
@@ -553,8 +561,8 @@ def test_infrastructure_past_the_last_allowed_attempt_ends_the_episode_as_relaun
     ends unsolved with cause ``relaunch_limit``, which ``owed`` never reruns."""
     lost = [init_line(), *turn("msg_a1", 1000, 100), result("API Error: Connection error.", is_error=True, turns=1)]
     launches: list[tuple[list[str], pathlib.Path]] = []
-    driver = run_agent(tmp_path, repeating_spawner([lost], launches))
-    assert len(launches) == driver.AGENT_CRASH_ATTEMPTS == 4
+    run_agent(tmp_path, repeating_spawner([lost], launches))
+    assert len(launches) == driver_env.AGENT_CRASH_ATTEMPTS == 4
     record = json.loads((tmp_path / capture.WORKDIR / "tokens.json").read_text(encoding="utf-8"))
     assert (record["cause"], record["resumes"], record["fresh_relaunches"]) == ("relaunch_limit", 3, 0)
     assert record["limits"]["crash_attempts"] == 4
@@ -568,8 +576,8 @@ def test_attempts_an_earlier_launch_lost_count_against_the_episodes_attempt_limi
     cap."""
     lost = [init_line(), *turn("msg_a1", 1000, 100), result("API Error: Connection error.", is_error=True, turns=1)]
     launches: list[tuple[list[str], pathlib.Path]] = []
-    driver = run_agent(tmp_path, repeating_spawner([lost], launches), crash_relaunch=crash_relaunch, infra_attempts=1)
-    assert len(launches) == driver.AGENT_CRASH_ATTEMPTS - 1 == 3
+    run_agent(tmp_path, repeating_spawner([lost], launches), crash_relaunch=crash_relaunch, infra_attempts=1)
+    assert len(launches) == driver_env.AGENT_CRASH_ATTEMPTS - 1 == 3
     assert ledger_causes(tmp_path)[-1] == (False, "relaunch_limit")
     record = json.loads((tmp_path / capture.WORKDIR / "tokens.json").read_text(encoding="utf-8"))
     assert (record["cause"], record["infra_attempts"]) == ("relaunch_limit", 1)
@@ -587,9 +595,9 @@ def test_a_runner_run_ended_on_a_reply_cut_at_the_reply_cap_continues_and_counts
     checkpoint with the standard continuation, no crash attempt spent, and the cut call is cost like any other."""
     legs: tuple[RunnerLeg, ...] = (([(1000, 100), (1200, 32768)], "output_cap", 1), ([(1350, 80)], "finished", 0))
     launches: list[list[str]] = []
-    driver = run_agent(tmp_path, runner_spawner(launches, legs), RUNNER_ENV)
+    run_agent(tmp_path, runner_spawner(launches, legs), RUNNER_ENV)
     assert len(launches) == 2
-    assert launches[1][launches[1].index("--resume-prompt") + 1] == driver.REPLY_CAP_CONTINUE_PROMPT
+    assert launches[1][launches[1].index("--resume-prompt") + 1] == driver_env.REPLY_CAP_CONTINUE_PROMPT
     record = runner_record(tmp_path)
     assert (record["cause"], record["resumes"], record["reply_cap_continuations"]) == ("agent", 0, 1)
     assert record["tokens"] == 1000 + 100 + 1200 + 32768 + 1350 + 80
@@ -660,16 +668,16 @@ def failing_mcp(fails: Callable[[int], bool]) -> Callable[[ModuleType], None]:
     """A hook for :func:`run_agent_with`: the agent's n-th start (1-based) fails its MCP when ``fails(n)``."""
 
     def patch(driver: ModuleType) -> None:
-        real = driver.start_agent
+        real = driver_launch.start_agent
         starts: list[int] = []
 
         def start_agent(*args: object, **kwargs: object) -> object:
             starts.append(1)
             if fails(len(starts)):
-                raise driver.McpUnavailable("no MCP")
+                raise driver_sandbox.McpUnavailable("no MCP")
             return real(*args, **kwargs)
 
-        driver.start_agent = start_agent
+        set_in_driver("start_agent", start_agent)
 
     return patch
 
@@ -681,19 +689,22 @@ def run_agent_with(
     shutil.copytree(FIXTURES / "templates", root / "shared")
     with capture.isolated(root, env):
         driver = capture.load_driver(DRIVER)
-        driver.subprocess = types.SimpleNamespace(
-            Popen=spawn,
-            STDOUT=subprocess.STDOUT,
-            TimeoutExpired=subprocess.TimeoutExpired,
-            SubprocessError=subprocess.SubprocessError,
-            run=subprocess.run,
+        set_in_driver(
+            "subprocess",
+            types.SimpleNamespace(
+                Popen=spawn,
+                STDOUT=subprocess.STDOUT,
+                TimeoutExpired=subprocess.TimeoutExpired,
+                SubprocessError=subprocess.SubprocessError,
+                run=subprocess.run,
+            ),
         )
-        driver.agent_cpus = lambda worker_index, agents: []
-        driver.claude_supports_flag = lambda binary, flag: True
-        driver.TOKEN_POLL_SECONDS = 0.01
+        set_in_driver("agent_cpus", lambda worker_index, agents: [])
+        set_in_driver("claude_supports_flag", lambda binary, flag: True)
+        set_in_driver("TOKEN_POLL_SECONDS", 0.01)
         patch(driver)
         problem = {"id": 7, "kernel": capture.KERNEL, "language": "c", "task": capture.TASK}
-        driver.run_agent(problem, 2, capture.NODE_DIR, list(capture.JUDGES), 7, 3)
+        agent_driver.run_agent(problem, 2, capture.NODE_DIR, list(capture.JUDGES), 7, 3)
     return driver
 
 
@@ -743,8 +754,8 @@ def test_fresh_mode_voids_each_lost_attempt_restarts_the_token_count_and_is_boun
 
     lost = [init_line(), *turn("msg_a1", 1000, 100), result("API Error: Connection error.", is_error=True, turns=1)]
     launches: list[tuple[list[str], pathlib.Path]] = []
-    driver = run_agent(tmp_path, repeating_spawner([lost], launches), crash_relaunch=crash_relaunch)
-    assert len(launches) == driver.AGENT_CRASH_ATTEMPTS == 4
+    run_agent(tmp_path, repeating_spawner([lost], launches), crash_relaunch=crash_relaunch)
+    assert len(launches) == driver_env.AGENT_CRASH_ATTEMPTS == 4
     assert ledger_causes(tmp_path) == [(True, "infra"), (True, "infra"), (True, "infra"), (False, "relaunch_limit")]
     record = json.loads((tmp_path / capture.WORKDIR / "tokens.json").read_text(encoding="utf-8"))
     assert (record["fresh_relaunches"], record["resumes"]) == (3, 0)
@@ -757,9 +768,9 @@ def test_a_token_limit_hit_by_the_lost_request_in_a_resumed_leg_trips(tmp_path: 
     """The lost request counts against AGENT_MAX_TOKENS: the fold the live watcher runs over the resumed transcript
     (the crashed leg's kept requests 1000 + 1200, the lost request 1300, the resumed leg's 1350 + 1500) passes a 6000
     cap only with the lost request."""
-    from hpcagent_agent.driver import agent_driver, token_cost
+    from hpcagent_agent.driver import token_cost
 
-    lines = [*CRASHED_LEG, agent_driver.resume_marker(SESSION, 1, 2).strip(), *RESUMED_LEG]
+    lines = [*CRASHED_LEG, driver_records.resume_marker(SESSION, 1, 2).strip(), *RESUMED_LEG]
     with_lost = token_cost.accumulate_total_tokens(lines, {})
     assert with_lost == 1000 + 1200 + 1300 + 1350 + 1500 > 6000
     assert with_lost - 1300 < 6000
@@ -832,10 +843,10 @@ def test_an_episode_a_limit_stopped_without_a_submit_has_its_best_correct_score_
     monkeypatch.setattr(promote_unsubmitted, "judge_rank", lambda judge: 0)
     launches: list[tuple[list[str], pathlib.Path]] = []
     env = (*capture.BASE_ENV, ("RUN_DIR", str(tmp_path)))
-    driver = run_agent(tmp_path, scoring_spawner(tmp_path, grades, launches), env, token_limit_watchers)
-    assert driver.AGENT_AUTO_SUBMIT is driver.AutoSubmit.BEST_SCORED
+    run_agent(tmp_path, scoring_spawner(tmp_path, grades, launches), env, token_limit_watchers)
+    assert driver_records.AGENT_AUTO_SUBMIT is driver_records.AutoSubmit.BEST_SCORED
     record = json.loads((tmp_path / capture.WORKDIR / "tokens.json").read_text(encoding="utf-8"))
-    assert (record["cause"], record["returncode"]) == ("limit", driver.RC_TOKEN_BUDGET)
+    assert (record["cause"], record["returncode"]) == ("limit", driver_records.RC_TOKEN_BUDGET)
     assert record["limits"]["auto_submit"] == "best_scored"
     assert [item["source"] for item in posted] == ([submitted] if submitted else [])
 

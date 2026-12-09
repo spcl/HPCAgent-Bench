@@ -424,7 +424,7 @@ def test_the_container_tool_and_the_analysis_agree_on_a_calls_prompt(
 def test_a_compaction_charges_the_rebuilt_prompt_as_fresh_and_is_counted(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """the claude setups compact proactively (agent_driver.claude_context_env). After a
+    """the claude setups compact proactively (driver_launch.claude_context_env). After a
     compaction the prompt is SHORTER than the previous one and shares no prefix with it -- a full
     cache miss -- so the whole rebuilt prompt is fresh, not charged at zero (max(0, 400 - 1500))."""
     lines = [
@@ -575,7 +575,7 @@ def test_modelusage_noise_without_a_compaction_is_never_mistaken_for_one(
 
 
 def resume_line(token_cost: ModuleType) -> str:
-    """The driver's line where it resumed the crashed session (``agent_driver.resume_marker``)."""
+    """The driver's line where it resumed the crashed session (``driver_records.resume_marker``)."""
     return json.dumps({"type": "system", "subtype": token_cost.RESUME_SUBTYPE, "session_id": "s1"})
 
 

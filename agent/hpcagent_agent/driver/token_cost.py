@@ -175,7 +175,7 @@ class AttemptLine(pydantic.BaseModel):
     resumed: bool = False
 
 
-#: The ledger ``cause`` of an attempt lost to infrastructure (``agent_driver.AttemptCause.INFRA``): its tokens are
+#: The ledger ``cause`` of an attempt lost to infrastructure (``driver_records.AttemptCause.INFRA``): its tokens are
 #: void, never in the cost. Any other cause, or none (a ledger from before causes), counts.
 VOID_CAUSE = "infra"
 
@@ -263,7 +263,7 @@ USAGE_EVENT_MARKERS: tuple[str, ...] = (
 )
 
 #: The driver's own line in a claude transcript where it resumed the SAME session after a crash
-#: (``agent_driver.resume_marker``): the next leg continues this transcript's context and its counts. The
+#: (``driver_records.resume_marker``): the next leg continues this transcript's context and its counts. The
 #: request in flight at the failure (a ``message_start`` with no ``message_stop``) left nothing in the resumed
 #: context: every fold drops it at this line and reports it as LOST (:data:`LOST_MESSAGE_KEY`, ``lost_effective``),
 #: never in the cost and never hidden. A reply the server cut at the reply cap completed (its ``message_stop``) and
@@ -634,7 +634,7 @@ def fold_prompt(prompt: int, previous: int) -> PromptFold:
 
     A transcript only grows, so the fresh part of call N is what exceeds call N-1 and the rest was
     served from cache. A prompt SHORTER than the previous one is a context compaction (claude-code
-    2.1.197 proactively compacts before a served window overflows, ``agent_driver.claude_context_env``):
+    2.1.197 proactively compacts before a served window overflows, ``driver_launch.claude_context_env``):
     the transcript was replaced by a summary, so the rebuilt prompt shares no prefix with the last
     one and is a full cache miss -- the whole prompt is fresh, nothing is cached, and the event is
     counted so a task can say how often it compacted. Without this rule a compaction charged the
@@ -665,7 +665,7 @@ def usage_episode_cost(path: pathlib.Path) -> CostRow:
         return usage_lines_cost(list(handle))
 
 
-#: A runner transcript's driver line where it resumed the runner (``agent_driver.usage_resume_marker``): ``lost``
+#: A runner transcript's driver line where it resumed the runner (``driver_records.usage_resume_marker``): ``lost``
 #: says what the failure lost, ``in_flight`` (a call that died before returning: the line carries at least the
 #: prompt it sent, counted against the limits and reported lost, never cost), else nothing.
 USAGE_RESUME_KEY = "driver_resume"

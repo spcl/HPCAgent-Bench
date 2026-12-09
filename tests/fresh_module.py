@@ -63,6 +63,13 @@ WHERE: dict[str, str] = {
 }
 
 
+#: The driver modules a fresh ``agent_driver`` executes anew first, lowest layer first: each reads the
+#: environment at import time, and ``agent_driver`` binds names from all of them.
+DRIVER_LAYERS = tuple(
+    f"hpcagent_agent.driver.{name}"
+    for name in ("driver_problems", "driver_env", "driver_records", "driver_sandbox", "driver_launch", "driver_prompt")
+)
+
 #: Modules :func:`fresh` executed under a test's environment, which :func:`restore_freshened` executes again.
 FRESHENED: list[str] = []
 
@@ -71,10 +78,24 @@ def fresh(name: str) -> ModuleType:
     """``name`` (a dotted module, or a bare name from :data:`WHERE`) executed anew under the current
     environment. Reloaded in place when already imported, so a sibling holding it sees the new state."""
     dotted = WHERE.get(name, name)
-    if dotted not in FRESHENED:
-        FRESHENED.append(dotted)
-    loaded = sys.modules.get(dotted)
-    return importlib.reload(loaded) if loaded is not None else importlib.import_module(dotted)
+    layers = DRIVER_LAYERS if dotted == WHERE["agent_driver"] else ()
+    module = None
+    for each in (*layers, dotted):
+        if each not in FRESHENED:
+            FRESHENED.append(each)
+        loaded = sys.modules.get(each)
+        module = importlib.reload(loaded) if loaded is not None else importlib.import_module(each)
+    assert module is not None
+    return module
+
+
+def set_in_driver(name: str, value: object) -> None:
+    """``name`` set to ``value`` in every driver module that binds it (a split module calls its own binding).
+    Only after :func:`fresh` loaded the driver: :func:`restore_freshened` executes the modules again, undoing it."""
+    bound = [module for module in map(sys.modules.get, (*DRIVER_LAYERS, WHERE["agent_driver"])) if name in vars(module)]
+    assert bound, f"no driver module binds {name}"
+    for module in bound:
+        setattr(module, name, value)
 
 
 def restore_freshened() -> None:

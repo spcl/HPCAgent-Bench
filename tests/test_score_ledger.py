@@ -12,7 +12,7 @@ import urllib.request
 
 import numpy as np
 import pytest
-from hpcagent_agent.driver import agent_driver, token_cost
+from hpcagent_agent.driver import driver_records, token_cost
 from hpcagent_agent.tools import http_json
 
 from hpcagent_bench import config
@@ -201,7 +201,7 @@ def test_the_tools_report_the_start_and_start_source_the_driver_stamped(tmp_path
     (folder / "k_reference.c").write_text(start, encoding="utf-8")
     (folder / "k_reference.py").write_text("# the NumPy reference, never a start\n", encoding="utf-8")
 
-    agent_driver.write_episode_stamp(workdir, folder, "k", 2.0)
+    driver_records.write_episode_stamp(workdir, folder, "k", 2.0)
 
     report = http_json.call_report({"AGENT_SUBMISSION_MARKER": str(workdir / ".submission-spent")})
     assert report["start_source_hash"] == hashlib.sha256(start.encode()).hexdigest()

@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """C6-live: ``experiments/harnesses.call_tokens`` / ``accumulate_usage_tokens`` are the LIVE
-``AGENT_MAX_TOKENS`` enforcement path for the non-claude harnesses (mini-SWE, the native runners) -- ``agent_driver.watch_token_budget`` calls ``harness.fold_tokens``, which for a runner
+``AGENT_MAX_TOKENS`` enforcement path for the non-claude harnesses (mini-SWE, the native runners) -- ``driver_launch.watch_token_budget`` calls ``harness.fold_tokens``, which for a runner
 IS ``accumulate_usage_tokens`` (``harnesses.runner``). Nothing exercised either function directly
 before this file; ``token_cost``'s stream-json fold (``accumulate_total_tokens``,
 ``usage_total``) has a full suite in ``tests/test_agent_driver_budget.py`` and this one mirrors it
@@ -83,7 +83,7 @@ def test_accumulate_usage_tokens_keys_calls_by_position_not_by_content(harnesses
 
 
 def test_accumulate_usage_tokens_running_total_survives_across_polls(harnesses: ModuleType) -> None:
-    """The watcher polls ``usage.jsonl`` repeatedly as it grows (agent_driver.watch_token_budget),
+    """The watcher polls ``usage.jsonl`` repeatedly as it grows (driver_launch.watch_token_budget),
     handing this fold only the NEW lines each time but the SAME ``total_by_call`` dict, so the
     running total must accumulate across calls rather than resetting to just the latest batch."""
     lines = [line({"input": 100, "output": 20}), line({"input": 200, "cached_input": 50, "output": 30})]

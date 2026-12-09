@@ -376,10 +376,10 @@ def test_a_choice_key_offers_exactly_what_its_reader_accepts(dotted: str, values
 
 def test_the_agent_driver_defaults_match_the_model() -> None:
     """The agent driver imports the standard library only, so it restates two defaults."""
-    from hpcagent_agent.driver import agent_driver
+    from hpcagent_agent.driver import driver_env
 
-    assert config.default_value("grading.allow_agent_build_tokens") is agent_driver.BUILD_TOKENS_DEFAULT
-    assert RecordDevice.CPU.text == agent_driver.RECORD_DEVICE_DEFAULT
+    assert config.default_value("grading.allow_agent_build_tokens") is driver_env.BUILD_TOKENS_DEFAULT
+    assert RecordDevice.CPU.text == driver_env.RECORD_DEVICE_DEFAULT
 
 
 def test_config_yaml_names_exactly_the_model_keys() -> None:

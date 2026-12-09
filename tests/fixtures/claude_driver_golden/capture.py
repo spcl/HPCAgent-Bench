@@ -4,7 +4,6 @@
 
 import contextlib
 import io
-import itertools
 import json
 import os
 import pathlib
@@ -15,7 +14,7 @@ import types
 from collections.abc import Callable, Iterator
 from typing import NamedTuple, TextIO
 
-from tests.fresh_module import module_at
+from tests.fresh_module import fresh
 
 HERE = pathlib.Path(__file__).resolve().parent
 TEMPLATES = HERE / "templates"
@@ -86,8 +85,6 @@ RETURN_CODES = (0, 1, 123, 124, 125, 126, 127, 137)
 #: Running totals of success.jsonl are 5120, 5300, 11412, 11508, 18780, 19190 by assistant line.
 TOKEN_BUDGETS = (5000, 5200, 11411, 11500, 19189, 19190)
 
-LOADS = itertools.count()
-
 
 def as_json(value: object) -> object:
     """``value`` as it reads back from a golden file, so tuples and lists compare equal."""
@@ -95,7 +92,10 @@ def as_json(value: object) -> object:
 
 
 def load_driver(path: pathlib.Path) -> types.ModuleType:
-    return module_at(path, f"agent_driver_golden_{next(LOADS)}")
+    """The driver package executed anew under the current environment (``path`` names its entry module); the
+    conftest executes it once more after the test, so whatever :func:`set_in_driver` set does not leak."""
+    assert path.stem == "agent_driver", path
+    return fresh("agent_driver")
 
 
 @contextlib.contextmanager

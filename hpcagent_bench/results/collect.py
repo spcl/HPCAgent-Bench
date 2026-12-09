@@ -34,7 +34,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 
 from hpcagent_agent.coded import Coded
-from hpcagent_agent.driver.agent_driver import MCP_SERVER_NAME
+from hpcagent_agent.driver.driver_env import MCP_SERVER_NAME
 from hpcagent_agent.tools.http_json import IDENTITY_ENV
 
 from hpcagent_bench import experiments, paths
