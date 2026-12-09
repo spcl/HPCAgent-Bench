@@ -104,7 +104,9 @@ def chunk_kernel(data, tables, partial, first_len, chunk, crc_init, lanes, BLOCK
 
 
 # One program folds every group: only the warps are tuned.
-@triton.autotune(configs=[triton.Config({}, num_warps=w) for w in (4, 1, 2, 8)], key=["lanes", "group"])
+@triton.autotune(
+    configs=[triton.Config({}, num_warps=w) for w in (4, 1, 2, 8)], key=["lanes", "group"], restore_value=["partial"]
+)
 @triton.jit
 def fold_kernel(partial, tables, out, lanes, group, xorout, reflect_out, BLOCK: tl.constexpr):
     """One program: lane g folds partial[g group : (g + 1) group] with Z_chunk, then lane 0 folds the group results

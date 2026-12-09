@@ -37,6 +37,7 @@ def edge(i, rmin, rmax, step, npt):
     ],
     key=["N", "npt"],
     cache_results=True,
+    restore_value=["partial_counts", "partial_sums"],
 )
 @triton.jit
 def bin_kernel(
