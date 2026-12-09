@@ -18,7 +18,7 @@ import pytest
 from hpcagent_bench import flags, osinfo
 from hpcagent_bench.categories import Language, Preset
 from hpcagent_bench.flags import Mode
-from hpcagent_bench.harness import papi, profiling
+from hpcagent_bench.harness import papi, papi_threads, profiling
 from tests.papi_probe import CAN_COUNT, PAPI_LIBRARY, armable
 
 #: Needs libpapi: the ``papi`` hardware group (tests/conftest.py), deselected unless -m names it.
@@ -361,7 +361,7 @@ def test_availability_comes_from_papi_and_is_a_strict_subset_of_the_presets() ->
     events = papi.available_events()
     if not CAN_COUNT:
         assert events == ()
-        assert papi.perf_event_reason()[0] == "events_unsupported"
+        assert papi_threads.perf_event_reason()[0] == "events_unsupported"
         return
     assert all(name.startswith("PAPI_") for name in events)
     # Availability is per-CPU, so the only safe universal claim is that SOMETHING is unavailable:
@@ -523,7 +523,7 @@ def test_a_threaded_kernel_is_counted_on_every_thread_and_degrades_out_loud(monk
 
     # fp_ops is thread-count invariant, so two threads oversubscribed on one core still check it.
     threads = max(2, min(4, flags.ncores()))
-    for key, value in {**flags.cpu_env(Mode.MULTI_CORE, threads=threads), **papi.PINNED_ENV}.items():
+    for key, value in {**flags.cpu_env(Mode.MULTI_CORE, threads=threads), **papi_threads.PINNED_ENV}.items():
         monkeypatch.setenv(key, value)  # set BEFORE the .so loads, which is when OpenMP reads them
 
     spec = BenchSpec.load("gemm")
@@ -583,7 +583,7 @@ SMT_TOPOLOGY = {cpu: f"{cpu % 8},{cpu % 8 + 8}" for cpu in range(16)}
 
 
 def thread_row(tid: int, cycles: int, instructions: int, *, cpus: tuple[int, int] = (0, 8)) -> dict:
-    """One :func:`papi.per_thread_rows` row, as the caveats and the render consume it."""
+    """One :func:`papi_threads.per_thread_rows` row, as the caveats and the render consume it."""
     return {
         "tid": tid,
         "cycles": cycles,
@@ -601,32 +601,32 @@ def thread_row(tid: int, cycles: int, instructions: int, *, cpus: tuple[int, int
 def test_a_wide_affinity_mask_is_never_read_as_one_cpu() -> None:
     """Linux writes affinity as RANGES. Read a 16-cpu mask as one cpu and the report calls a
     freely migrating thread pinned -- the one direction this must never be wrong in."""
-    assert papi.cpu_list("0-3,8,12-13") == (0, 1, 2, 3, 8, 12, 13)
-    assert papi.cpu_list("5") == (5,)
-    assert len(papi.cpu_list("0-15")) == 16
-    assert papi.cpu_list("") == ()
+    assert papi_threads.cpu_list("0-3,8,12-13") == (0, 1, 2, 3, 8, 12, 13)
+    assert papi_threads.cpu_list("5") == (5,)
+    assert len(papi_threads.cpu_list("0-15")) == 16
+    assert papi_threads.cpu_list("") == ()
 
 
 def test_pinning_is_confinement_to_ONE_CORE_not_to_one_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
     """Measured, not hypothetical: PINNED_ENV sets OMP_PLACES=cores, so on an SMT box each
     OpenMP thread's place is a whole core -- TWO cpus. A one-cpu test calls that unpinned and
     warns about a migration that cannot happen, while missing the mask that spans two cores."""
-    monkeypatch.setattr(papi, "sibling_group", lambda cpu: SMT_TOPOLOGY[cpu])
-    assert papi.core_of((0, 8)) == "0,8", "two siblings of one core are one core"
-    assert papi.core_of((0,)) == "0,8"
-    assert papi.core_of((0, 1)) is None, "two distinct cores are not a pin"
-    assert papi.core_of(range(16)) is None
+    monkeypatch.setattr(papi_threads, "sibling_group", lambda cpu: SMT_TOPOLOGY[cpu])
+    assert papi_threads.core_of((0, 8)) == "0,8", "two siblings of one core are one core"
+    assert papi_threads.core_of((0,)) == "0,8"
+    assert papi_threads.core_of((0, 1)) is None, "two distinct cores are not a pin"
+    assert papi_threads.core_of(range(16)) is None
 
-    monkeypatch.setattr(papi, "thread_cpus", lambda tid: (0, 8) if tid == 7 else tuple(range(16)))
-    assert papi.placement(7) == {"cpus": [0, 8], "pinned": True, "core": "0,8"}
-    assert papi.placement(9)["pinned"] is False
-    assert papi.placement(9)["core"] is None
+    monkeypatch.setattr(papi_threads, "thread_cpus", lambda tid: (0, 8) if tid == 7 else tuple(range(16)))
+    assert papi_threads.placement(7) == {"cpus": [0, 8], "pinned": True, "core": "0,8"}
+    assert papi_threads.placement(9)["pinned"] is False
+    assert papi_threads.placement(9)["core"] is None
 
     # A thread that exited between the run and the probe has no placement, not one guessed as cpu 0.
     monkeypatch.undo()
     monkeypatch.setattr(papi, "TASK_DIR", pathlib.Path("/nonexistent/task"))
-    assert papi.thread_cpus(1) == ()
-    assert papi.placement(1) == {"cpus": [], "pinned": False, "core": None}
+    assert papi_threads.thread_cpus(1) == ()
+    assert papi_threads.placement(1) == {"cpus": [], "pinned": False, "core": None}
 
 
 @pytest.mark.parametrize(
@@ -660,41 +660,41 @@ def test_cpi_and_ipc_are_reciprocals_and_both_are_labelled(
 ) -> None:
     """The arithmetic the deliverable is about. CPI = cycles/instructions, IPC its reciprocal; a reader who inverts
     the wrong one gets a plausible number and no way to notice."""
-    monkeypatch.setattr(papi, "placement", lambda tid: {"cpus": [0], "pinned": True, "core": "0,8"})
-    rows = papi.per_thread_rows(counted, cycle_terms, ("PAPI_TOT_INS",))
+    monkeypatch.setattr(papi_threads, "placement", lambda tid: {"cpus": [0], "pinned": True, "core": "0,8"})
+    rows = papi_threads.per_thread_rows(counted, cycle_terms, ("PAPI_TOT_INS",))
     for field, expected in want.items():
         assert [row[field] for row in rows] == expected
     for row in rows:
         if row["cpi"] is not None:
             assert row["cpi"] * row["ipc"] == pytest.approx(1.0)
-    assert papi.fmt(None) == "--"
-    assert papi.fmt(0.0) == "0.0000"
+    assert papi_threads.fmt(None) == "--"
+    assert papi_threads.fmt(0.0) == "0.0000"
 
 
 def test_imbalance_is_max_over_mean_and_reads_as_wasted_span() -> None:
     """The figure that actually matters. Balanced is 1.0; N threads at N means one does it all;
     wasted_fraction is the share of the region's span the other threads spent finished."""
-    assert papi.imbalance([100, 100, 100, 100])["max_over_mean"] == 1.0
-    assert papi.imbalance([100, 100, 100, 100])["wasted_fraction"] == 0.0
-    skewed = papi.imbalance([100, 200, 300, 400])
+    assert papi_threads.imbalance([100, 100, 100, 100])["max_over_mean"] == 1.0
+    assert papi_threads.imbalance([100, 100, 100, 100])["wasted_fraction"] == 0.0
+    skewed = papi_threads.imbalance([100, 200, 300, 400])
     assert skewed["max_over_mean"] == pytest.approx(1.6)  # 400 / 250
     assert skewed["wasted_fraction"] == pytest.approx(0.375)  # 1 - 250/400
-    assert skewed["formula"] == papi.IMBALANCE_FORMULA
-    assert papi.imbalance([0, 0]) is None
-    assert papi.imbalance([]) is None
+    assert skewed["formula"] == papi_threads.IMBALANCE_FORMULA
+    assert papi_threads.imbalance([0, 0]) is None
+    assert papi_threads.imbalance([]) is None
 
 
 def test_an_idle_thread_is_excluded_from_the_imbalance_denominator(monkeypatch: pytest.MonkeyPatch) -> None:
     """A measured regression: the counted set is every thread of the PROCESS, which includes
     threads that are not in the OpenMP pool. Averaging four balanced workers with one idle
     stranger reported a perfectly balanced kernel as 1.25x imbalanced."""
-    monkeypatch.setattr(papi, "placement", lambda tid: {"cpus": [0], "pinned": True, "core": "0,8"})
+    monkeypatch.setattr(papi_threads, "placement", lambda tid: {"cpus": [0], "pinned": True, "core": "0,8"})
     counted = ((11, (100, 100)), (12, (0, 0)), (13, (100, 100)), (14, (100, 100)), (15, (100, 100)))
-    rows = papi.per_thread_rows(counted, ("PAPI_TOT_CYC",), ("PAPI_TOT_INS",))
+    rows = papi_threads.per_thread_rows(counted, ("PAPI_TOT_CYC",), ("PAPI_TOT_INS",))
     working = [row for row in rows if row["participated"]]
     assert len(working) == 4
-    assert papi.imbalance([row["cycles"] for row in working])["max_over_mean"] == 1.0
-    assert papi.imbalance([row["cycles"] for row in rows])["max_over_mean"] == 1.25, "the bug this rules out"
+    assert papi_threads.imbalance([row["cycles"] for row in working])["max_over_mean"] == 1.0
+    assert papi_threads.imbalance([row["cycles"] for row in rows])["max_over_mean"] == 1.25, "the bug this rules out"
 
 
 def test_every_trap_that_fired_is_named_and_no_other(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
@@ -703,19 +703,21 @@ def test_every_trap_that_fired_is_named_and_no_other(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(flags, "smt_enabled", lambda: True)
     governor = tmp_path / "scaling_governor"
     governor.write_text("performance\n")
-    monkeypatch.setattr(papi, "GOVERNOR_SYSFS", governor)
+    monkeypatch.setattr(papi_threads, "GOVERNOR_SYSFS", governor)
     clean = [thread_row(11, 100, 100, cpus=(0, 8)), thread_row(12, 100, 100, cpus=(1, 9))]
-    notes = papi.measurement_caveats(clean, [], multiplexed=False, budget=5, events=2)
+    notes = papi_threads.measurement_caveats(clean, [], multiplexed=False, budget=5, events=2)
     assert len(notes) == 1
     assert notes[0].startswith("SMT is enabled machine-wide")
 
     collided = [thread_row(11, 100, 100, cpus=(0, 8)), thread_row(12, 100, 100, cpus=(0, 8))]
-    text = " ".join(papi.measurement_caveats(collided, [], multiplexed=False, budget=5, events=2))
+    text = " ".join(papi_threads.measurement_caveats(collided, [], multiplexed=False, budget=5, events=2))
     assert "SMT: thread(s) 11, 12" in text, "two threads on one core double-count that core"
 
     governor.write_text("schedutil\n")
     loose = [thread_row(11, 100, 100, cpus=(0, 1)), thread_row(12, 100, 100, cpus=(2, 3))]
-    text = " ".join(papi.measurement_caveats(loose, [thread_row(13, 0, 0)], multiplexed=True, budget=1, events=2))
+    text = " ".join(
+        papi_threads.measurement_caveats(loose, [thread_row(13, 0, 0)], multiplexed=True, budget=1, events=2)
+    )
     assert "UNPINNED: thread(s) 11, 12" in text
     assert "OMP_PLACES" in text
     assert "IDLE: thread(s) 13" in text
@@ -727,10 +729,10 @@ def test_every_trap_that_fired_is_named_and_no_other(monkeypatch: pytest.MonkeyP
     assert "MULTIPLEX" in text.upper()
 
     # A container without sysfs must not read as 'the clock was fixed'.
-    monkeypatch.setattr(papi, "GOVERNOR_SYSFS", pathlib.Path("/nonexistent/scaling_governor"))
+    monkeypatch.setattr(papi_threads, "GOVERNOR_SYSFS", pathlib.Path("/nonexistent/scaling_governor"))
     monkeypatch.setattr(flags, "smt_enabled", lambda: False)
-    assert papi.governor() == ""
-    notes = papi.measurement_caveats([thread_row(11, 1, 1)], [], multiplexed=False, budget=5, events=2)
+    assert papi_threads.governor() == ""
+    notes = papi_threads.measurement_caveats([thread_row(11, 1, 1)], [], multiplexed=False, budget=5, events=2)
     assert any("no cpufreq governor is readable" in note for note in notes)
 
 
@@ -739,19 +741,19 @@ def test_the_perf_event_gate_is_reported_by_name(monkeypatch: pytest.MonkeyPatch
     too -- and PAPI's own error for it is PAPI_ESYS at PAPI_start, which reads like a broken
     install. Same two causes perf_reports uses, so one handler covers both."""
     sysctl = tmp_path / "perf_event_paranoid"
-    monkeypatch.setattr(papi, "PARANOID_SYSCTL", sysctl)
+    monkeypatch.setattr(papi_threads, "PARANOID_SYSCTL", sysctl)
     monkeypatch.setattr(osinfo, "IS_LINUX", True)
     # Pinned so the SYSCTL branch is what this asserts: the events probe below it is the sibling
     # test's subject, and on a host with no PMU it would answer first and mask the open-gate case.
-    monkeypatch.setattr(papi, "available_events", lambda: ("PAPI_TOT_CYC",))
-    assert papi.perf_event_reason()[0] == "no_perf_events"
+    monkeypatch.setattr(papi_threads, "available_events", lambda: ("PAPI_TOT_CYC",))
+    assert papi_threads.perf_event_reason()[0] == "no_perf_events"
     sysctl.write_text("3\n")
-    cause, message = papi.perf_event_reason()
+    cause, message = papi_threads.perf_event_reason()
     assert cause == "perf_event_paranoid"
     assert "CAP_PERFMON" in message
     sysctl.write_text("2\n")
-    assert papi.perf_event_reason() is None
-    assert {"no_perf_events", "perf_event_paranoid"} <= set(papi.CAUSES)
+    assert papi_threads.perf_event_reason() is None
+    assert {"no_perf_events", "perf_event_paranoid"} <= set(papi_threads.CAUSES)
 
 
 def test_an_open_gate_with_no_countable_event_is_still_refused_by_name(
@@ -766,21 +768,21 @@ def test_an_open_gate_with_no_countable_event_is_still_refused_by_name(
     """
     sysctl = tmp_path / "perf_event_paranoid"
     sysctl.write_text("2\n")
-    monkeypatch.setattr(papi, "PARANOID_SYSCTL", sysctl)
+    monkeypatch.setattr(papi_threads, "PARANOID_SYSCTL", sysctl)
     monkeypatch.setattr(osinfo, "IS_LINUX", True)
-    monkeypatch.setattr(papi, "available_events", lambda: ())
-    cause, message = papi.perf_event_reason()
+    monkeypatch.setattr(papi_threads, "available_events", lambda: ())
+    cause, message = papi_threads.perf_event_reason()
     assert cause == "events_unsupported"
     assert "PMU" in message
-    assert cause in papi.CAUSES
+    assert cause in papi_threads.CAUSES
     # A machine that CAN count is not gated: the events probe must not become a blanket skip.
-    monkeypatch.setattr(papi, "available_events", lambda: ("PAPI_TOT_CYC",))
-    assert papi.perf_event_reason() is None
+    monkeypatch.setattr(papi_threads, "available_events", lambda: ("PAPI_TOT_CYC",))
+    assert papi_threads.perf_event_reason() is None
 
 
 def test_a_python_submission_is_refused_by_cause_before_anything_runs() -> None:
     """No native call to bracket, and its threads are not the parallelism to measure."""
-    report = papi.count_per_thread("/nonexistent.so", None, {}, Language.PYTHON)
+    report = papi_threads.count_per_thread("/nonexistent.so", None, {}, Language.PYTHON)
     assert report["cause"] == "not_native"
     assert report["aggregate"] is None
     assert report["threads"] == []
@@ -791,8 +793,8 @@ def test_a_python_submission_is_refused_by_cause_before_anything_runs() -> None:
 def test_a_dead_per_thread_child_is_decoded_into_a_cause(monkeypatch: pytest.MonkeyPatch) -> None:
     """The isolation contract, per-thread edition: the child dying is a named cause, not an
     exception the caller has to guess the meaning of, and not an empty table."""
-    monkeypatch.setattr(papi, "per_thread_worker", segfaulting_worker)
-    report = papi.count_per_thread("/nonexistent.so", None, {}, Language.C, rep_timeout=5.0)
+    monkeypatch.setattr(papi_threads, "per_thread_worker", segfaulting_worker)
+    report = papi_threads.count_per_thread("/nonexistent.so", None, {}, Language.C, rep_timeout=5.0)
     assert report["cause"] == "run_failed"
     assert "SIGSEGV" in report["missing"]
     assert report["imbalance"] is None
@@ -809,7 +811,7 @@ def test_the_rendered_report_carries_the_labels_the_numbers_need() -> None:
         "imbalance": {
             "max_over_mean": 1.5,
             "wasted_fraction": 0.3333,
-            "formula": papi.IMBALANCE_FORMULA,
+            "formula": papi_threads.IMBALANCE_FORMULA,
             "reading": "1.0 is perfectly balanced",
             "critical_tid": 12,
         },
@@ -820,7 +822,7 @@ def test_the_rendered_report_carries_the_labels_the_numbers_need() -> None:
         "multiplexed": False,
         "caveats": ["UNPINNED: thread(s) 11 may run on more than one CORE"],
     }
-    text = papi.render_thread_report(report)
+    text = papi_threads.render_thread_report(report)
     assert "CPI = cycles / instructions" in text
     assert "IPC = instructions / cycles" in text
     assert "reciprocals" in text
@@ -847,7 +849,7 @@ def test_a_multiplexed_report_says_so_in_the_headline() -> None:
         "multiplexed": True,
         "caveats": [],
     }
-    assert "MULTIPLEXED ESTIMATES" in papi.render_thread_report(report)
+    assert "MULTIPLEXED ESTIMATES" in papi_threads.render_thread_report(report)
 
 
 #: The same gemm as :data:`OPENMP_GEMM` with the work SKEWED across the static schedule: row ``i``
@@ -865,7 +867,7 @@ def openmp_threads(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
     """Put this process in the counted configuration: N threads, pinned, env set BEFORE the .so
     loads (which is when the OpenMP runtime reads it). Yields the thread count."""
     threads = min(4, flags.ncores())
-    for key, value in {**flags.cpu_env(Mode.MULTI_CORE, threads=threads), **papi.PINNED_ENV}.items():
+    for key, value in {**flags.cpu_env(Mode.MULTI_CORE, threads=threads), **papi_threads.PINNED_ENV}.items():
         monkeypatch.setenv(key, value)
     # numpy's OpenMP-flavour OpenBLAS has loaded libgomp already, which read OMP_NUM_THREADS then (the image's
     # core count): the pool this process's forked children inherit takes the API call, not the env.
@@ -915,7 +917,7 @@ def test_the_per_thread_report_recovers_a_KNOWN_work_distribution(openmp_threads
         with Sandbox(binding) as sandbox:
             built = sandbox.build(Submission(language=Language.C, source=source), debug=True)
             assert built.ok, built.log[-2000:]
-            reports[name] = papi.count_per_thread(
+            reports[name] = papi_threads.count_per_thread(
                 built.lib, binding, data, Language.C, reps=1, warmup=1, rep_timeout=300.0
             )
 
@@ -974,18 +976,21 @@ def test_a_serial_kernel_is_refused_as_not_openmp_rather_than_reported_balanced(
     # Library threads are real parallel work; the refusal under test is about a kernel that starts
     # none. A hosted runner cannot arm a counter and never gets here.
     assert "#pragma" not in SERIAL_GEMM, "the serial fixture still carries the OpenMP pragma"
-    have_cpi = armable(*papi.PER_THREAD_METRICS)  # before the patch below empties the event set
+    have_cpi = armable(*papi_threads.PER_THREAD_METRICS)  # before the patch below empties the event set
     binding = binding_from_spec(BenchSpec.load("gemm"))
     with Sandbox(binding) as sandbox:
         built = sandbox.build(Submission(language=Language.C, source=SERIAL_GEMM), debug=True)
         assert built.ok, built.log[-2000:]
         data = data_seeded("gemm", Preset.S, "float64", 42)
-        report = papi.count_per_thread(
+        report = papi_threads.count_per_thread(
             built.lib, binding, data=data, lang=Language.C, reps=1, warmup=1, rep_timeout=300.0
         )
         # A machine with no countable event at all, forced. The patch crosses the fork.
+        monkeypatch.setattr(papi_threads, "available_events", lambda: ())
         monkeypatch.setattr(papi, "available_events", lambda: ())
-        starved = papi.count_per_thread(built.lib, binding, data=data, lang=Language.C, reps=1, rep_timeout=300.0)
+        starved = papi_threads.count_per_thread(
+            built.lib, binding, data=data, lang=Language.C, reps=1, rep_timeout=300.0
+        )
     assert starved["cause"] == "events_unsupported"
     assert starved["imbalance"] is None
     assert "[events_unsupported]" in starved["text"]

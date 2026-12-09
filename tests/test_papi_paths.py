@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 import pytest
 
 from hpcagent_bench.categories import Language
-from hpcagent_bench.harness import papi
+from hpcagent_bench.harness import papi, papi_threads
 from hpcagent_bench.harness.native_failures import RepTiming
 
 #: Thread ids of the fake process's workers. The calling thread is always ``os.getpid()``.
@@ -152,8 +152,8 @@ def count(metric: str = "cycles", *, reps: int = 2, warmup: int = 1) -> papi.Met
     return papi.counting_worker("/fake.so", None, {}, Language.C, None, metric, reps, warmup, 1.0, 0)
 
 
-def per_thread(*, reps: int = 2, warmup: int = 1) -> papi.PerThreadReport:
-    return papi.per_thread_report("/fake.so", None, {}, Language.C, None, reps, warmup, 1.0, 0)
+def per_thread(*, reps: int = 2, warmup: int = 1) -> papi_threads.PerThreadReport:
+    return papi_threads.per_thread_report("/fake.so", None, {}, Language.C, None, reps, warmup, 1.0, 0)
 
 
 def transient_worker(lib: ScriptedPapi) -> Callable[[], tuple[int, ...]]:
@@ -200,7 +200,7 @@ def test_a_known_one_two_three_four_split_comes_back_as_its_rows_and_its_imbalan
     lib = ScriptedPapi(one_two_three_four)
     install(monkeypatch, lib)
     monkeypatch.setattr(papi, "thread_ids", lambda: (os.getpid(), *WORKERS))
-    monkeypatch.setattr(papi, "placement", lambda tid: {"cpus": [0], "pinned": True, "core": str(tid)})
+    monkeypatch.setattr(papi_threads, "placement", lambda tid: {"cpus": [0], "pinned": True, "core": str(tid)})
     report = per_thread(reps=3)
     assert "missing" not in report, report
     rows = report["threads"]
