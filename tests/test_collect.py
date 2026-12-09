@@ -15,7 +15,7 @@ import pytest
 
 from hpcagent_bench import run_layout
 from hpcagent_bench.categories import SourceMode
-from hpcagent_bench.harness import grade_under_final, grade_under_setups, results_db, sandbox
+from hpcagent_bench.harness import grade_under_final, grade_under_setups, results_db, results_schema, sandbox
 from hpcagent_bench.results import collect, convert_v0, data_guard, transcripts
 from hpcagent_bench.results.collect import DataSource
 from tests.sqlite_closing import connect
@@ -268,7 +268,7 @@ def graded_run(runs: pathlib.Path) -> tuple[str, str, str]:
         (agent / name).write_bytes(data)
     library_hash = hashlib.sha256((agent / "libgemm.so").read_bytes()).hexdigest()
     agent_libs = sandbox.library_digest(agent)
-    with contextlib.closing(results_db.open_db(job / "judge" / "rank-0" / "hpcagent_bench0.db")) as conn:
+    with contextlib.closing(results_schema.open_db(job / "judge" / "rank-0" / "hpcagent_bench0.db")) as conn:
         results_db.ensure_setup(conn, results_db.Setup("s", "c", "cpu"))
         episode = results_db.ensure_episode(conn, "s", "s.n0.p0.w0", 901)
         grade, _ = results_db.add_grade(conn, episode, "gemm", "submit", ts_ms=1, values=STAMP)
@@ -465,7 +465,9 @@ def test_archive_removes_nothing_when_a_root_holds_a_grade_the_copy_lacks(
     graded_run(sources / "runs")
     out = tmp_path / "data"
     collect.copy(roots(sources), out)
-    with contextlib.closing(results_db.open_db(sources / "runs/camp-1/901/judge/rank-0/hpcagent_bench0.db")) as conn:
+    with contextlib.closing(
+        results_schema.open_db(sources / "runs/camp-1/901/judge/rank-0/hpcagent_bench0.db")
+    ) as conn:
         episode = results_db.ensure_episode(conn, "s", "s.n0.p0.w0", 901)
         grade, _ = results_db.add_grade(conn, episode, "gemm", "submit", ts_ms=4, values=STAMP)
         results_db.store_source(conn, grade, "host", "c", "a later answer")
@@ -496,7 +498,7 @@ def test_a_results_db_row_written_after_the_copy_keeps_its_root(
     out = tmp_path / "data"
     collect.copy(roots(sources), out)
     shard = sources / "runs/camp-1/901/judge/rank-0/hpcagent_bench0.db"
-    with contextlib.closing(results_db.open_db(shard)) as conn:
+    with contextlib.closing(results_schema.open_db(shard)) as conn:
         conn.execute(change)
         conn.commit()
     assert f"{shard}: 1 {table} row(s) not in the copy" in collect.uncopied(out)

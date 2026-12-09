@@ -16,7 +16,7 @@ import pathlib
 from hpcagent_agent.driver import driver_records
 
 from hpcagent_bench.cluster import merge_results
-from hpcagent_bench.harness import episodes, results_db
+from hpcagent_bench.harness import episodes, results_db, results_schema
 from hpcagent_bench.results import extract as extract_llr40
 from hpcagent_bench.results import studies
 from tests.results_seed import STAMP as GRADE_STAMP
@@ -55,7 +55,7 @@ def shard(job_dir: pathlib.Path, rank: int, label: str, ts_ms: int) -> None:
     path = job_dir / "judge" / f"rank-{rank}" / f"hpcagent_bench{rank}.db"
     path.parent.mkdir(parents=True)
     setup = label.split(".", maxsplit=1)[0]
-    with contextlib.closing(results_db.open_db(path)) as conn:
+    with contextlib.closing(results_schema.open_db(path)) as conn:
         results_db.ensure_setup(conn, results_db.Setup(setup, "c", "cpu", study="llr40", model="stub-model"))
         run = results_db.ensure_episode(conn, setup, label, JOB)
         values = {
@@ -144,7 +144,7 @@ def test_a_record_naming_no_run_is_counted_not_attributed(tmp_path: pathlib.Path
     out = job_dir / "results.db"
     merge_results.merge(job_dir, out)
 
-    with contextlib.closing(results_db.open_db(out)) as conn:
+    with contextlib.closing(results_schema.open_db(out)) as conn:
         assert episodes.ingest(conn, job_dir) == (1, 1)
     assert len(episode_rows(out)) == 1
 

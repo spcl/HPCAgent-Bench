@@ -99,6 +99,13 @@ def set_in_driver(name: str, value: object) -> None:
         setattr(module, name, value)
 
 
+def get_in_driver(name: str) -> object:
+    """The driver's binding of ``name``, from whichever split driver module binds it; only after :func:`fresh`."""
+    bound = [module for module in map(sys.modules.get, (*DRIVER_LAYERS, WHERE["agent_driver"])) if name in vars(module)]
+    assert bound, f"no driver module binds {name}"
+    return vars(bound[0])[name]
+
+
 def restore_freshened() -> None:
     """Execute every module :func:`fresh` loaded once more, under the environment the test has given back: a
     module-level constant one test's environment set (the submit tool's spent marker) must not reach the next."""

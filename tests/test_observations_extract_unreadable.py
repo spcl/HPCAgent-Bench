@@ -12,17 +12,17 @@ import pathlib
 
 import pytest
 
-from hpcagent_bench.harness import results_db
+from hpcagent_bench.harness import results_schema
 from hpcagent_bench.results import extract, extract_regrades, extract_rows
 from tests.sqlite_closing import connect
 
 #: A schema version no reader opens: neither the current one nor a legacy one.
-FOREIGN_VERSION = results_db.SCHEMA_VERSION + 1
+FOREIGN_VERSION = results_schema.SCHEMA_VERSION + 1
 
 
 def results_file(path: pathlib.Path) -> pathlib.Path:
     """An empty results DB of the current schema at ``path``."""
-    results_db.open_db(path).close()
+    results_schema.open_db(path).close()
     return path
 
 
@@ -57,7 +57,7 @@ def test_a_db_that_fails_mid_read_stops_the_extraction_by_name(tmp_path: pathlib
     fails on the first query."""
     db = tmp_path / "results.db"
     with connect(db) as conn:
-        conn.execute(f"PRAGMA user_version = {results_db.SCHEMA_VERSION}")
+        conn.execute(f"PRAGMA user_version = {results_schema.SCHEMA_VERSION}")
         conn.execute("CREATE TABLE unrelated (x INTEGER)")
     database = extract_rows.Database(db, "root", tmp_path, "1")
     with pytest.raises(ValueError, match=r"results\.db"):

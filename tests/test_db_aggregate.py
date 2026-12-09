@@ -4,7 +4,7 @@
 
 A distributed run cannot share one SQLite file: WAL needs a ``-shm`` mapping that Lustre/NFS do not
 provide, and rollback-journal locking over them is unreliable. Each rank therefore writes its own
-persistent shard and the shards are merged afterwards by natural key (:func:`results_db.merge`, through
+persistent shard and the shards are merged afterwards by natural key (:func:`results_merge.merge`, through
 :func:`recording.aggregate`).
 """
 
@@ -18,7 +18,15 @@ import pytest
 
 from hpcagent_bench import cli
 from hpcagent_bench.cluster import merge_results
-from hpcagent_bench.harness import grade_under, recording, results_db, timing
+from hpcagent_bench.harness import (
+    grade_under,
+    recording,
+    results_db,
+    results_merge,
+    results_rewrite,
+    results_schema,
+    timing,
+)
 from hpcagent_bench.results import data_guard
 from hpcagent_bench.run_layout import MERGE_FAILED_NAME, MERGED_DB_NAME
 from tests.results_rows import attempts, submissions
@@ -35,7 +43,7 @@ def seed_shard(
     setup = run.split(".", maxsplit=1)[0]
     with contextlib.closing(recording.connect(path)) as conn:
         results_db.ensure_setup(conn, results_db.Setup(setup, language, "cpu", study="agg", model="stub-model"))
-        episode_id = results_db.ensure_episode(conn, setup, run, results_db.LOCAL_JOB)
+        episode_id = results_db.ensure_episode(conn, setup, run, results_schema.LOCAL_JOB)
         for kernel in kernels:
             stamp = {
                 "preset": "S",
@@ -130,7 +138,7 @@ def test_aggregate_refuses_a_shard_holding_a_table_outside_the_schema(tmp_path: 
     with contextlib.closing(sqlite3.connect(other)) as conn, conn:
         conn.execute("CREATE TABLE results (id INTEGER PRIMARY KEY, framework TEXT)")
 
-    with pytest.raises(results_db.SchemaVersionError, match="outside"):
+    with pytest.raises(results_schema.SchemaVersionError, match="outside"):
         recording.aggregate(base)
 
 
@@ -138,17 +146,17 @@ def test_a_failed_merge_step_raises_its_own_error(tmp_path: pathlib.Path, monkey
     """DETACH after a failed step raised "database src is locked" in place of the error that stopped it."""
     shard = tmp_path / "shard.db"
     seed_shard(str(shard), run="r0", kernels=["gemm"], with_canon=False)
-    real = results_db.merge_rows
+    real = results_merge.merge_rows
 
-    def failing(conn: sqlite3.Connection, table: str, ids: results_db.IdMap) -> int:
+    def failing(conn: sqlite3.Connection, table: str, ids: results_merge.IdMap) -> int:
         copied = real(conn, table, ids)
         if table == "grades":
             raise RuntimeError("original failure")
         return copied
 
-    monkeypatch.setattr(results_db, "merge_rows", failing)
+    monkeypatch.setattr(results_merge, "merge_rows", failing)
     with pytest.raises(RuntimeError, match="original failure"):
-        results_db.merge(tmp_path / "merged.db", [shard])
+        results_merge.merge(tmp_path / "merged.db", [shard])
 
 
 def test_aggregate_carries_the_sources_inside_the_db(tmp_path: pathlib.Path) -> None:
@@ -204,8 +212,8 @@ def test_a_re_merge_keeps_a_graded_source_only_its_results_db_holds(tmp_path: pa
     seed_shard(str(tmp_path / "judge" / "rank-0" / "hpcagent_bench0.db"), run="r0", kernels=["gemm"])
     out = tmp_path / "results.db"
     merge_results.merge(tmp_path, out)
-    with contextlib.closing(results_db.open_db(out)) as conn:
-        episode = results_db.ensure_episode(conn, "r0", "r0", results_db.LOCAL_JOB)
+    with contextlib.closing(results_schema.open_db(out)) as conn:
+        episode = results_db.ensure_episode(conn, "r0", "r0", results_schema.LOCAL_JOB)
         stamp = {"preset": "S", "datatype": "float64", "source_mode": "restricted", "task_hash": "test-task"}
         grade, _ = results_db.add_grade(conn, episode, "gemm", "promoted", ts_ms=3, values=stamp)
         digest = results_db.store_source(conn, grade, "host", "c", "the promoted answer")
@@ -233,13 +241,13 @@ def graded(path: pathlib.Path) -> list[tuple[object, ...]]:
 @pytest.mark.parametrize(
     ("stamp", "on_change"),
     [
-        (timing.FINAL_GRADE_REDUCTION, results_db.ProtocolChange.NEW_ROW),
-        ("mwd-v3", results_db.ProtocolChange.NEW_ROW),
-        ("mwd-v3", results_db.ProtocolChange.REPLACE),
+        (timing.FINAL_GRADE_REDUCTION, results_rewrite.ProtocolChange.NEW_ROW),
+        ("mwd-v3", results_rewrite.ProtocolChange.NEW_ROW),
+        ("mwd-v3", results_rewrite.ProtocolChange.REPLACE),
     ],
 )
 def test_a_re_merge_after_grade_under_apply_keeps_the_applied_finals(
-    tmp_path: pathlib.Path, stamp: str, on_change: results_db.ProtocolChange
+    tmp_path: pathlib.Path, stamp: str, on_change: results_rewrite.ProtocolChange
 ) -> None:
     """``grade-under apply`` rewrote the shard's final grade of a submission (``collapse_finals``) into the
     regrade's; merging the job again (to fold in a late episode record) succeeds and keeps exactly the finals the
@@ -256,10 +264,10 @@ def test_a_re_merge_after_grade_under_apply_keeps_the_applied_finals(
     out = tmp_path / "results.db"
     merge_results.merge(tmp_path, out)
     regrade = tmp_path / "regrade" / "regrade-cells-0.db"
-    with contextlib.closing(results_db.open_db(regrade)) as conn:
+    with contextlib.closing(results_schema.open_db(regrade)) as conn:
         with results_db.reading(out) as source:
             (submit,) = source.execute("SELECT id FROM grades WHERE ts_ms = 1 AND kind = 'submit'").fetchone()
-        copied = results_db.copy_grade(out, submit, conn)
+        copied = results_rewrite.copy_grade(out, submit, conn)
         (episode,) = conn.execute("SELECT episode_id FROM grades WHERE id = ?", (copied,)).fetchone()
         values = final | {"of_grade_id": copied, "speedup": 3.0, "credited_speedup": 3.0, "timing_reduction": stamp}
         results_db.add_grade(conn, episode, "gemm", "final", ts_ms=50, values=values)
@@ -282,14 +290,14 @@ def test_grade_under_apply_copies_only_the_episodes_its_target_holds(
     final |= {"build_ok": 1, "correct": 1, "speedup": 3.0, "credited_speedup": 3.0}
     outs = {}
     regrade = tmp_path / "regrade" / "regrade-cells-0.db"
-    with contextlib.closing(results_db.open_db(regrade)) as conn:
+    with contextlib.closing(results_schema.open_db(regrade)) as conn:
         for run in ("r0", "r1"):
             seed_shard(str(tmp_path / run / "judge" / "rank-0" / "hpcagent_bench0.db"), run=run, kernels=["gemm"])
             outs[run] = tmp_path / run / "results.db"
             merge_results.merge(tmp_path / run, outs[run])
             with results_db.reading(outs[run]) as source:
                 (submit,) = source.execute("SELECT id FROM grades WHERE ts_ms = 1 AND kind = 'submit'").fetchone()
-            copied = results_db.copy_grade(outs[run], submit, conn)
+            copied = results_rewrite.copy_grade(outs[run], submit, conn)
             (episode,) = conn.execute("SELECT episode_id FROM grades WHERE id = ?", (copied,)).fetchone()
             results_db.add_grade(conn, episode, "gemm", "final", ts_ms=50, values=final | {"of_grade_id": copied})
         conn.commit()

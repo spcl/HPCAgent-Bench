@@ -35,7 +35,7 @@ from collections.abc import Iterator, Mapping, Sequence
 import pydantic
 
 from hpcagent_bench import experiments, run_layout
-from hpcagent_bench.harness import results_db
+from hpcagent_bench.harness import results_db, results_schema
 from hpcagent_bench.results import data_guard, inventory
 
 __all__ = [
@@ -62,9 +62,9 @@ __all__ = [
 ]
 
 #: ``run_uid`` of a row whose run is not known: the column's default, and what a row from before schema 40 holds.
-UNKNOWN_UID = results_db.UNKNOWN_RUN_UID
+UNKNOWN_UID = results_schema.UNKNOWN_RUN_UID
 #: The uid of the run a process writes for (``run_cluster.sh`` exports it; the container steps inherit it).
-UID_ENV = results_db.RUN_UID_ENV
+UID_ENV = results_schema.RUN_UID_ENV
 #: More folders :func:`locate` searches, ``os.pathsep`` separated, before ``$SCRATCH`` and ``$HOME``.
 ROOTS_ENV = "HPCAGENT_BENCH_RUN_ROOTS"
 #: The tables whose rows carry ``run_uid``.
@@ -321,8 +321,8 @@ def fill_rows(db: pathlib.Path, run_uid: str, where: Mapping[str, str] | None = 
     """Set ``run_uid`` on the rows of ``db`` that hold :data:`UNKNOWN_UID` (and, per table of ``where``, match its SQL
     condition, ``?`` bound to nothing); the file is upgraded to the current schema first. The number of rows set."""
     changed = 0
-    with contextlib.closing(results_db.open_db(db, journal="DELETE")) as conn, conn:
-        present = results_db.table_names(conn)
+    with contextlib.closing(results_schema.open_db(db, journal="DELETE")) as conn, conn:
+        present = results_schema.table_names(conn)
         for table in TABLES:
             if table not in present or (where is not None and table not in where):
                 continue
@@ -433,7 +433,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         case _:
             try:
                 adopted = adopt(args.roots, args.db)
-            except (OSError, sqlite3.Error, results_db.SchemaVersionError) as failed:
+            except (OSError, sqlite3.Error, results_schema.SchemaVersionError) as failed:
                 print(f"runs adopt: {failed}", file=sys.stderr)
                 return 1
             for run_dir, record, filled in adopted:

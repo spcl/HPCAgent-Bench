@@ -13,7 +13,7 @@ import tarfile
 import pytest
 
 from hpcagent_bench import run_layout
-from hpcagent_bench.harness import results_db
+from hpcagent_bench.harness import results_schema
 from hpcagent_bench.results import run_identity
 from hpcagent_bench.support.collect import canon_db
 from tests import results_seed
@@ -153,7 +153,7 @@ def test_adopt_gives_old_runs_a_uid_and_fills_their_rows_and_a_pooled_db(tmp_pat
     assert uids(own, "episodes") == [record.run_uid] and uids(own, "grades") == [record.run_uid]
     assert sorted(uids(pooled, "canon")) == sorted([record.run_uid, run_identity.UNKNOWN_UID])
     with contextlib.closing(sqlite3.connect(own)) as conn:
-        assert results_db.schema_version(conn) == results_db.SCHEMA_VERSION
+        assert results_schema.schema_version(conn) == results_schema.SCHEMA_VERSION
     assert run_identity.adopt([folder]) == [(folder, record, 0)]
 
 

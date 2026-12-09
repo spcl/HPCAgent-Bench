@@ -16,7 +16,7 @@ from hpcagent_agent.driver.promote_unsubmitted import PROMOTED_TAG
 
 from hpcagent_bench import config, protocols
 from hpcagent_bench.categories import Residency
-from hpcagent_bench.harness import db_json, denominator, grade_verify, recording, results_db, timing
+from hpcagent_bench.harness import db_json, denominator, grade_verify, recording, results_db, results_schema, timing
 from hpcagent_bench.harness.native_failures import TimingProbe
 from hpcagent_bench.kernel_key import current_name
 from hpcagent_bench.results import recorded_rows
@@ -235,7 +235,7 @@ def rederived_cell_suspect(cell: dict[str, Any]) -> int:
 
 def job_of(episode_job: object) -> str:
     """The job a row belongs to: its episode's Slurm job, ``""`` for a local run (never where the DB lies)."""
-    return "" if episode_job in (None, results_db.LOCAL_JOB) else str(episode_job)
+    return "" if episode_job in (None, results_schema.LOCAL_JOB) else str(episode_job)
 
 
 def judgement_flagged(grade: Mapping[str, Any]) -> bool:
@@ -270,14 +270,14 @@ ORDER BY p.ts_ms, p.id
 @contextlib.contextmanager
 def reading_named(path: str | pathlib.Path) -> Iterator[sqlite3.Connection]:
     """``path`` open for reading; a truncated or corrupt file or another schema version, on opening it or in the
-    block, fails as a :class:`ValueError` naming it (:class:`~hpcagent_bench.harness.results_db.NoResultsError`
+    block, fails as a :class:`ValueError` naming it (:class:`~hpcagent_bench.harness.results_schema.NoResultsError`
     passes as it is)."""
     try:
         with results_db.reading(path, finished=results_db.finished_db(path)) as conn:
             yield conn
-    except results_db.NoResultsError:
+    except results_schema.NoResultsError:
         raise
-    except (sqlite3.Error, results_db.SchemaVersionError) as exc:
+    except (sqlite3.Error, results_schema.SchemaVersionError) as exc:
         raise ValueError(f"{path}: {exc}") from exc
 
 

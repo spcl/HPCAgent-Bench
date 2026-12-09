@@ -22,6 +22,9 @@ from hpcagent_bench.harness import (
     hidden_seeds,
     native_slot,
     results_db,
+    results_merge,
+    results_rewrite,
+    results_schema,
 )
 from hpcagent_bench.harness.grade_records import GradeMemos
 from hpcagent_bench.harness.grade_under_final import (
@@ -118,7 +121,7 @@ def write_regrade(
     path: pathlib.Path, item: Item, kind: str, values: Mapping[str, Any], cells: Sequence[Mapping[str, Any]] = ()
 ) -> int:
     """Write the ``kind`` grade of ``item`` into results DB ``path`` beside a copy of the original; returns its id."""
-    with contextlib.closing(results_db.open_db(path)) as conn:
+    with contextlib.closing(results_schema.open_db(path)) as conn:
         grade_id = add_regrade(conn, item, kind, values)
         results_db.add_cells(conn, grade_id, cells)
         conn.commit()
@@ -128,7 +131,7 @@ def write_regrade(
 def add_regrade(conn: sqlite3.Connection, item: Item, kind: str, values: Mapping[str, Any]) -> int:
     """:func:`write_regrade` into an open results DB, without cells, recording the current task fingerprint."""
     node, commit = shard_provenance()
-    original = results_db.copy_grade(pathlib.Path(item.db), item.grade_id, conn)
+    original = results_rewrite.copy_grade(pathlib.Path(item.db), item.grade_id, conn)
     base = conn.execute(
         "SELECT episode_id, kernel, preset, datatype, source_mode FROM grades WHERE id = ?", (original,)
     ).fetchone()
@@ -406,10 +409,10 @@ def main(argv: list[str] | None = None) -> int:
     applying.add_argument("outputs", nargs="*", type=pathlib.Path, help="shard DBs or their --out-dir")
     applying.add_argument(
         "--on-protocol-change",
-        type=results_db.ProtocolChange.parse,
-        choices=list(results_db.ProtocolChange),
-        metavar="{" + ",".join(results_db.ProtocolChange.texts()) + "}",
-        default=results_db.ProtocolChange.NEW_ROW,
+        type=results_rewrite.ProtocolChange.parse,
+        choices=list(results_rewrite.ProtocolChange),
+        metavar="{" + ",".join(results_rewrite.ProtocolChange.texts()) + "}",
+        default=results_rewrite.ProtocolChange.NEW_ROW,
         help="a regrade under another protocol than the final row it re-timed: new-row (default) keeps both "
         "rows, replace deletes the old one. Same protocol, or an old row with no protocol name: always the same row",
     )
@@ -577,10 +580,10 @@ def episode_keys(path: pathlib.Path) -> set[tuple[object, ...]]:
 def apply_shards(
     into: pathlib.Path,
     outputs: Sequence[pathlib.Path],
-    on_change: results_db.ProtocolChange = results_db.ProtocolChange.NEW_ROW,
+    on_change: results_rewrite.ProtocolChange = results_rewrite.ProtocolChange.NEW_ROW,
 ) -> int:
     """``apply``: merge the results DBs under ``outputs`` into ``into`` by natural key, then keep one final grade
-    per submission and protocol (:func:`results_db.collapse_finals`); returns the rows merged. One worklist spans
+    per submission and protocol (:func:`results_rewrite.collapse_finals`); returns the rows merged. One worklist spans
     many run DBs, so a shard holds regrades of other runs' episodes too: only the episodes ``into`` holds and the
     rows hanging off them are copied (a regrade never adds an episode), and the others are counted as foreign."""
     shards = sorted({db for out in outputs for db in ([out] if out.is_file() else out.rglob("*.db"))})
@@ -588,9 +591,9 @@ def apply_shards(
     foreign = {key for shard in shards for key in episode_keys(shard)} - held
     # A job's results DB sits in its sealed run directory (data_guard.seal): applying is a sanctioned write.
     with data_guard.unsealed(into.resolve().parent):
-        copied = results_db.merge(into, shards, held_only=True)
-        with contextlib.closing(results_db.open_db(into)) as conn:
-            removed = results_db.collapse_finals(conn, protocols.calibration_stamps(), on_change)
+        copied = results_merge.merge(into, shards, held_only=True)
+        with contextlib.closing(results_schema.open_db(into)) as conn:
+            removed = results_rewrite.collapse_finals(conn, protocols.calibration_stamps(), on_change)
             conn.commit()
     print(
         f"{len(shards)} shard(s) -> {into}: {sum(copied.values())} rows {dict(sorted(copied.items()))}; "

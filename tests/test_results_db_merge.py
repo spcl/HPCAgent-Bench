@@ -10,7 +10,7 @@ import pathlib
 
 import pytest
 
-from hpcagent_bench.harness import results_db
+from hpcagent_bench.harness import results_db, results_merge, results_rewrite, results_schema
 from hpcagent_bench.support.collect import canon_db
 from tests import results_seed
 from tests.results_seed import STAMP as GRADE_STAMP
@@ -21,9 +21,9 @@ SETUP = "exp-model-c"
 def one_grade(path: pathlib.Path, *, temperature: float, tokens: int, speedup: float, study: str | None = None) -> None:
     """A file holding ``SETUP`` at ``temperature`` of ``study``, its local episode with ``tokens`` output tokens
     and one correct submission credited ``speedup``."""
-    with contextlib.closing(results_db.open_db(path)) as conn:
+    with contextlib.closing(results_schema.open_db(path)) as conn:
         results_db.ensure_setup(conn, results_db.Setup(SETUP, "c", "cpu", study=study, temperature=temperature))
-        episode = results_db.ensure_episode(conn, SETUP, "L", results_db.LOCAL_JOB)
+        episode = results_db.ensure_episode(conn, SETUP, "L", results_schema.LOCAL_JOB)
         conn.execute("UPDATE episodes SET output_tokens = ? WHERE id = ?", (tokens, episode))
         values = {"build_ok": 1, "correct": 1, "credited_speedup": speedup, "requests": json.dumps({"startup": {}})}
         results_db.add_grade(conn, episode, "gemm", "submit", ts_ms=1, values=GRADE_STAMP | values)
@@ -34,11 +34,11 @@ def test_only_an_episodes_unset_counters_fill_from_a_later_copy(tmp_path: pathli
     """Two copies of one grade merge to one row; the episode's token count still at 0 takes the copy's."""
     one_grade(tmp_path / "a.db", temperature=1.0, tokens=0, speedup=2.0)
     one_grade(tmp_path / "b.db", temperature=1.0, tokens=500, speedup=2.0)
-    results_db.merge(tmp_path / "m.db", [tmp_path / "a.db", tmp_path / "b.db"])
+    results_merge.merge(tmp_path / "m.db", [tmp_path / "a.db", tmp_path / "b.db"])
     with results_db.reading(tmp_path / "m.db") as conn:
         assert [tuple(row) for row in conn.execute("SELECT credited_speedup FROM grades")] == [(2.0,)]
         assert [tuple(row) for row in conn.execute("SELECT job, output_tokens FROM episodes")] == [
-            (results_db.LOCAL_JOB, 500)
+            (results_schema.LOCAL_JOB, 500)
         ]
 
 
@@ -58,16 +58,16 @@ def test_two_copies_of_one_key_that_disagree_are_refused(
     """Keeping one copy would graft the other's cells onto it, or file a setup under the wrong study."""
     one_grade(tmp_path / "a.db", **{"temperature": 1.0, "tokens": 0, "speedup": 2.0, **first})  # type: ignore[arg-type]
     one_grade(tmp_path / "b.db", **{"temperature": 1.0, "tokens": 0, "speedup": 2.0, **second})  # type: ignore[arg-type]
-    with pytest.raises(results_db.MergeConflict, match=table):
-        results_db.merge(tmp_path / "m.db", [tmp_path / "a.db", tmp_path / "b.db"])
+    with pytest.raises(results_merge.MergeConflict, match=table):
+        results_merge.merge(tmp_path / "m.db", [tmp_path / "a.db", tmp_path / "b.db"])
 
 
 def two_finals_one_ms(path: pathlib.Path, submissions: int) -> None:
     """``submissions`` correct submissions of one episode and kernel, then the final grade of the LAST one,
     stamped at ms 10 (each regrade file holds every submission, as ``copy_grade`` writes them)."""
-    with contextlib.closing(results_db.open_db(path)) as conn:
+    with contextlib.closing(results_schema.open_db(path)) as conn:
         results_db.ensure_setup(conn, results_db.Setup(SETUP, "c", "cpu"))
-        episode = results_db.ensure_episode(conn, SETUP, "L", results_db.LOCAL_JOB)
+        episode = results_db.ensure_episode(conn, SETUP, "L", results_schema.LOCAL_JOB)
         submits = [
             results_db.add_grade(conn, episode, "gemm", "submit", ts_ms=ts, values=GRADE_STAMP)[0]
             for ts in range(1, submissions + 1)
@@ -83,7 +83,7 @@ def test_finals_of_two_submissions_stamped_in_one_ms_stay_two_rows(tmp_path: pat
     grade's key holds the submission it re-timed, so both finals and their cells survive the merge."""
     two_finals_one_ms(tmp_path / "a.db", 1)
     two_finals_one_ms(tmp_path / "b.db", 2)
-    results_db.merge(tmp_path / "m.db", [tmp_path / "a.db", tmp_path / "b.db"])
+    results_merge.merge(tmp_path / "m.db", [tmp_path / "a.db", tmp_path / "b.db"])
     with results_db.reading(tmp_path / "m.db") as conn:
         finals = conn.execute(
             "SELECT g.speedup, o.ts_ms, (SELECT COUNT(*) FROM grade_cells c WHERE c.grade_id = g.id)"
@@ -103,9 +103,9 @@ def test_add_grade_stores_the_request_canonically(tmp_path: pathlib.Path) -> Non
         "{}": "",
         '{"startup": {"load": []}}': "",
     }
-    with contextlib.closing(results_db.open_db(tmp_path / "a.db")) as conn:
+    with contextlib.closing(results_schema.open_db(tmp_path / "a.db")) as conn:
         results_db.ensure_setup(conn, results_db.Setup(SETUP, "c", "cpu"))
-        episode = results_db.ensure_episode(conn, SETUP, "L", results_db.LOCAL_JOB)
+        episode = results_db.ensure_episode(conn, SETUP, "L", results_schema.LOCAL_JOB)
         for ts, raw in enumerate(sent, start=1):
             results_db.add_grade(conn, episode, "gemm", "score", ts_ms=ts, values=GRADE_STAMP | {"requests": raw})
         stored = [row[0] for row in conn.execute("SELECT requests FROM grades ORDER BY ts_ms")]
@@ -119,9 +119,9 @@ def test_a_later_canon_measurement_wins_whatever_file_order(tmp_path: pathlib.Pa
     canon_db.record(tmp_path / "new.db", [row | {"median_ms": 1.0, "ts_ms": 2_000}])
     canon_db.record(tmp_path / "old.db", [row | {"median_ms": None, "status": "crash", "ts_ms": 1_000}])
     for order in ([tmp_path / "old.db", tmp_path / "new.db"], [tmp_path / "new.db", tmp_path / "old.db"]):
-        results_db.merge(tmp_path / "m.db", order)
+        results_merge.merge(tmp_path / "m.db", order)
         assert [(r["status"], r["median_ms"]) for r in canon_db.read(tmp_path / "m.db")] == [("ok", 1.0)]
-        results_db.remove_db(tmp_path / "m.db")
+        results_rewrite.remove_db(tmp_path / "m.db")
 
 
 #: One baseline sweep's canon rows: (column, median_ms).
@@ -148,8 +148,8 @@ def sweep_file(path: pathlib.Path) -> None:
 def test_a_sweep_carried_by_two_files_is_copied_once(tmp_path: pathlib.Path) -> None:
     sweep_file(tmp_path / "a.db")
     sweep_file(tmp_path / "b.db")
-    results_db.merge(tmp_path / "m.db", [tmp_path / "a.db", tmp_path / "b.db"])
-    results_db.merge(tmp_path / "m.db", [tmp_path / "a.db"])
+    results_merge.merge(tmp_path / "m.db", [tmp_path / "a.db", tmp_path / "b.db"])
+    results_merge.merge(tmp_path / "m.db", [tmp_path / "a.db"])
     rows = canon_db.read(tmp_path / "m.db")
     assert sorted((row["column"], row["median_ms"]) for row in rows) == sorted(SWEEP)
 
@@ -157,22 +157,25 @@ def test_a_sweep_carried_by_two_files_is_copied_once(tmp_path: pathlib.Path) -> 
 def test_a_merge_keeps_the_destinations_wal_journal(tmp_path: pathlib.Path) -> None:
     """A judge may hold the destination open: leaving WAL would need it alone."""
     one_grade(tmp_path / "a.db", temperature=1.0, tokens=1, speedup=1.5)
-    with contextlib.closing(results_db.open_db(tmp_path / "m.db")) as live:
-        results_db.merge(tmp_path / "m.db", [tmp_path / "a.db"])
+    with contextlib.closing(results_schema.open_db(tmp_path / "m.db")) as live:
+        results_merge.merge(tmp_path / "m.db", [tmp_path / "a.db"])
         assert live.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
 
 
 def test_copy_grade_refuses_a_re_time_of_a_re_time(tmp_path: pathlib.Path) -> None:
     """A final grade or regrade re-times a submission; one naming another re-time is a caller's bug."""
     one_grade(tmp_path / "a.db", temperature=1.0, tokens=1, speedup=1.5)
-    with contextlib.closing(results_db.open_db(tmp_path / "a.db")) as conn:
+    with contextlib.closing(results_schema.open_db(tmp_path / "a.db")) as conn:
         final = results_db.add_grade(conn, 1, "gemm", "final", ts_ms=2, values=GRADE_STAMP | {"of_grade_id": 1})[0]
         again = results_db.add_grade(conn, 1, "gemm", "regrade", ts_ms=3, values=GRADE_STAMP | {"of_grade_id": final})[
             0
         ]
         conn.commit()
-    with contextlib.closing(results_db.open_db(tmp_path / "d.db")) as dest, pytest.raises(ValueError, match="final"):
-        results_db.copy_grade(tmp_path / "a.db", again, dest)
+    with (
+        contextlib.closing(results_schema.open_db(tmp_path / "d.db")) as dest,
+        pytest.raises(ValueError, match="final"),
+    ):
+        results_rewrite.copy_grade(tmp_path / "a.db", again, dest)
 
 
 def test_copy_grade_reads_a_numeric_column_an_old_file_lacks_as_null(tmp_path: pathlib.Path) -> None:
@@ -180,8 +183,8 @@ def test_copy_grade_reads_a_numeric_column_an_old_file_lacks_as_null(tmp_path: p
     copies into a current STRICT file: the regrade of an old run's submission."""
     graded = results_seed.submission(tmp_path / "a.db", "setup.n0.p1.w1", "gemm", 1)
     results_seed.as_version(tmp_path / "a.db", 25)
-    with contextlib.closing(results_db.open_db(tmp_path / "d.db")) as dest:
-        copied = results_db.copy_grade(tmp_path / "a.db", graded, dest)
+    with contextlib.closing(results_schema.open_db(tmp_path / "d.db")) as dest:
+        copied = results_rewrite.copy_grade(tmp_path / "a.db", graded, dest)
         row = dest.execute(
             "SELECT strict_small_sign_margin, strict_small_l2_factor, kernel FROM grades WHERE id = ?", (copied,)
         ).fetchone()
@@ -193,27 +196,27 @@ def test_reading_leaves_a_finished_db_alone_and_sees_what_a_running_writer_holds
 ) -> None:
     """Analysis must not write into a finished run folder, and rows a live judge committed sit in its -wal."""
     db = tmp_path / "results.db"
-    results_db.open_db(db).close()
+    results_schema.open_db(db).close()
     with results_db.reading(db, finished=results_db.finished_db(db)) as conn:
-        assert results_db.schema_version(conn) == results_db.SCHEMA_VERSION
+        assert results_schema.schema_version(conn) == results_schema.SCHEMA_VERSION
     assert [path.name for path in tmp_path.iterdir()] == [db.name], "a read left a sidecar beside a finished DB"
 
-    with contextlib.closing(results_db.open_db(db)) as writer:
+    with contextlib.closing(results_schema.open_db(db)) as writer:
         with writer:
             writer.execute("PRAGMA user_version = 0")
         with contextlib.closing(results_db.connect_ro(db)) as conn:
-            assert results_db.schema_version(conn) == 0, "the file alone misses what the -wal holds"
+            assert results_schema.schema_version(conn) == 0, "the file alone misses what the -wal holds"
         with contextlib.closing(results_db.connect_ro(db, finished=True)) as conn:
-            assert results_db.schema_version(conn) == 0, "a -wal left by a dead writer still holds rows"
+            assert results_schema.schema_version(conn) == 0, "a -wal left by a dead writer still holds rows"
 
 
 def test_a_reader_keeps_its_snapshot_while_a_short_writer_closes_with_no_wal_at_open(tmp_path: pathlib.Path) -> None:
     """A writer that opens after the reader rewrites the file at its close, while the reader is on its second query."""
     db = tmp_path / "hpcagent_bench0.db"
-    results_db.open_db(db).close()
+    results_schema.open_db(db).close()
     with results_db.reading(db) as reader:
         reader.execute("BEGIN")
         reader.execute("SELECT count(*) FROM sqlite_master").fetchone()
-        with contextlib.closing(results_db.open_db(db)) as writer, writer:
+        with contextlib.closing(results_schema.open_db(db)) as writer, writer:
             writer.executemany("INSERT INTO sources VALUES (?, ?)", ((str(n), "x" * 8192) for n in range(64)))
         assert reader.execute("SELECT count(*) FROM sources").fetchone()[0] == 0

@@ -28,7 +28,7 @@ import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 
 from hpcagent_bench import run_layout
-from hpcagent_bench.harness import recording, results_db
+from hpcagent_bench.harness import recording, results_db, results_schema
 from hpcagent_bench.kernel_key import current_name
 
 __all__ = [
@@ -68,10 +68,10 @@ def store_dir(shard: pathlib.Path) -> pathlib.Path:
 
 
 def job_of_shard(shard: pathlib.Path) -> int:
-    """The Slurm job of a shard at ``<run root>/<job>/judge/rank-<n>/``; :data:`results_db.LOCAL_JOB` elsewhere."""
+    """The Slurm job of a shard at ``<run root>/<job>/judge/rank-<n>/``; :data:`results_schema.LOCAL_JOB` elsewhere."""
     if run_layout.RANK_DIR.fullmatch(shard.parent.name) and shard.parent.parent.name == run_layout.JUDGE_DIRNAME:
         return recording.job_of_dir(shard.parents[2])
-    return results_db.LOCAL_JOB
+    return results_schema.LOCAL_JOB
 
 
 def index_texts(roots: Iterable[pathlib.Path]) -> dict[str, pathlib.Path]:
@@ -107,14 +107,14 @@ def reading_v0(shard: pathlib.Path) -> Iterator[sqlite3.Connection]:
             uri = f"{shard.resolve().as_uri()}?immutable=1"
         with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
             conn.row_factory = sqlite3.Row
-            if results_db.schema_version(conn) != 0 or not results_db.table_names(conn) >= V0_TABLES:
+            if results_schema.schema_version(conn) != 0 or not results_schema.table_names(conn) >= V0_TABLES:
                 raise ValueError(f"{shard} is not a pre-release judge shard")
             yield conn
 
 
-def grade_values(row: Mapping[str, results_db.Value], credited: bool) -> dict[str, results_db.Value]:
+def grade_values(row: Mapping[str, results_schema.Value], credited: bool) -> dict[str, results_schema.Value]:
     """The ``grades`` columns of one ``submissions`` (``credited``) or ``attempts`` row."""
-    common: dict[str, results_db.Value] = {
+    common: dict[str, results_schema.Value] = {
         "preset": row["preset"],
         "datatype": row["datatype"],
         "source_mode": row["source_mode"],
@@ -154,8 +154,8 @@ def convert(
     texts = texts or {}
     counts: collections.Counter[str] = collections.Counter()
     job = job_of_shard(shard)
-    with reading_v0(shard) as old, contextlib.closing(results_db.open_db(out)) as new:
-        tables = results_db.table_names(old)
+    with reading_v0(shard) as old, contextlib.closing(results_schema.open_db(out)) as new:
+        tables = results_schema.table_names(old)
         episodes: dict[str, int] = {}
         for run in old.execute("SELECT * FROM runs ORDER BY rowid"):
             counts["runs"] += 1
@@ -165,7 +165,7 @@ def convert(
                     setup=run["arm"],
                     language=run["language"] or "",
                     device=run["device"],
-                    harness=run["harness"] or results_db.DEFAULT_HARNESS,  # NULL = the arm named none
+                    harness=run["harness"] or results_schema.DEFAULT_HARNESS,  # NULL = the arm named none
                     study=run["experiment"],
                     model=run["model"],
                     packet=run["packet"],
