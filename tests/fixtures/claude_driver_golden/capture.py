@@ -14,6 +14,8 @@ import types
 from collections.abc import Callable, Iterator
 from typing import NamedTuple, TextIO
 
+from hpcagent_agent.driver import token_fold
+
 from tests.fresh_module import fresh, get_in_driver, set_in_driver
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -266,14 +268,14 @@ def fold(driver_path: pathlib.Path, root: pathlib.Path) -> object:
     """The token fold over success.jsonl line by line and whole, and every log's totals and cost."""
     lines = (LOGS / "success.jsonl").read_text(encoding="utf-8").splitlines()
     with isolated(root, BASE_ENV):
-        driver = load_driver(driver_path)
+        load_driver(driver_path)
         total_by_message: dict[str, int] = {}
-        running = [driver.token_cost.accumulate_total_tokens([line], total_by_message) for line in lines]
+        running = [token_fold.accumulate_total_tokens([line], total_by_message) for line in lines]
         return as_json(
             {
                 "running_total_by_line": running,
                 "total_by_message": total_by_message,
-                "whole": driver.token_cost.accumulate_total_tokens(lines, {}),
+                "whole": token_fold.accumulate_total_tokens(lines, {}),
                 "missing_transcript": get_in_driver("transcript_total_tokens")(root / "absent.log"),
                 "logs": {
                     name: {

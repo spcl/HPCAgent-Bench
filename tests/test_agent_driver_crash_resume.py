@@ -27,6 +27,7 @@ from hpcagent_agent.driver import (
     driver_records,
     driver_sandbox,
     promote_unsubmitted,
+    token_fold,
 )
 
 from hpcagent_bench import paths
@@ -750,7 +751,6 @@ def test_fresh_mode_voids_each_lost_attempt_restarts_the_token_count_and_is_boun
 ) -> None:
     """``AGENT_CRASH_RELAUNCH=fresh``: every infrastructure end restarts from nothing, its tokens void, the token
     count starting over (each attempt's transcript is its own), until AGENT_CRASH_ATTEMPTS: ``relaunch_limit``."""
-    from hpcagent_agent.driver import token_cost
 
     lost = [init_line(), *turn("msg_a1", 1000, 100), result("API Error: Connection error.", is_error=True, turns=1)]
     launches: list[tuple[list[str], pathlib.Path]] = []
@@ -760,7 +760,7 @@ def test_fresh_mode_voids_each_lost_attempt_restarts_the_token_count_and_is_boun
     record = json.loads((tmp_path / capture.WORKDIR / "tokens.json").read_text(encoding="utf-8"))
     assert (record["fresh_relaunches"], record["resumes"]) == (3, 0)
     assert record["tokens_effective_void"] == 3 * (1000 + 100)
-    one = token_cost.accumulate_total_tokens(lost, {})
+    one = token_fold.accumulate_total_tokens(lost, {})
     assert record["tokens"] == one, "the last attempt's count, not the sum of all four"
 
 
@@ -768,10 +768,9 @@ def test_a_token_limit_hit_by_the_lost_request_in_a_resumed_leg_trips(tmp_path: 
     """The lost request counts against AGENT_MAX_TOKENS: the fold the live watcher runs over the resumed transcript
     (the crashed leg's kept requests 1000 + 1200, the lost request 1300, the resumed leg's 1350 + 1500) passes a 6000
     cap only with the lost request."""
-    from hpcagent_agent.driver import token_cost
 
     lines = [*CRASHED_LEG, driver_records.resume_marker(SESSION, 1, 2).strip(), *RESUMED_LEG]
-    with_lost = token_cost.accumulate_total_tokens(lines, {})
+    with_lost = token_fold.accumulate_total_tokens(lines, {})
     assert with_lost == 1000 + 1200 + 1300 + 1350 + 1500 > 6000
     assert with_lost - 1300 < 6000
 

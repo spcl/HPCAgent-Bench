@@ -17,7 +17,7 @@ from hpcagent_agent.driver import (
     harnesses,
     promote_unsubmitted,
     stream_idle_timeout,
-    token_cost,
+    token_fold,
 )
 from hpcagent_agent.driver.driver_env import (
     AGENT_MCP_ATTEMPTS,
@@ -53,7 +53,7 @@ from hpcagent_agent.driver.driver_sandbox import (
     terminate,
 )
 from hpcagent_agent.driver.harnesses import Closing, Context, Harness
-from hpcagent_agent.driver.token_cost import as_block
+from hpcagent_agent.driver.token_fold import as_block
 from hpcagent_agent.harness import runner_common, subagents
 
 __all__ = [
@@ -176,7 +176,7 @@ class ResultEvent(NamedTuple):
 
 def leg_start(event: dict[str, object]) -> bool:
     """Whether ``event`` opens a leg of the transcript: the CLI's ``init`` line or the driver's resume line."""
-    return event.get("type") == "system" and event.get("subtype") in ("init", token_cost.RESUME_SUBTYPE)
+    return event.get("type") == "system" and event.get("subtype") in ("init", token_fold.RESUME_SUBTYPE)
 
 
 def closing_record(log_path: pathlib.Path) -> dict[str, object] | None:
@@ -399,7 +399,7 @@ def watch_token_budget(
     log_path: pathlib.Path,
     max_tokens: int,
     state: AgentState,
-    fold: Callable[[list[str], dict[str, int]], int] = token_cost.accumulate_total_tokens,
+    fold: Callable[[list[str], dict[str, int]], int] = token_fold.accumulate_total_tokens,
 ) -> None:
     """Kill ``process`` once its transcript reports more than ``max_tokens`` total tokens (``fold`` reads it)."""
     offset = 0
@@ -480,8 +480,8 @@ def harness_spec(name: str) -> Harness:
         mcp_gate=True,
         command=claude_command,
         env=claude_env,
-        fold_tokens=token_cost.accumulate_total_tokens,
-        fold_output_tokens=token_cost.accumulate_output_tokens,
+        fold_tokens=token_fold.accumulate_total_tokens,
+        fold_output_tokens=token_fold.accumulate_output_tokens,
         closing=claude_closing,
         resume_point=claude_session,
         resume=resume_command,

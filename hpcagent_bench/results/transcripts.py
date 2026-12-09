@@ -42,8 +42,8 @@ import shutil
 import subprocess
 from collections.abc import Callable, Iterator, Sequence
 
-from hpcagent_agent.driver import harnesses, token_cost
-from hpcagent_agent.driver.token_cost import as_block, as_list
+from hpcagent_agent.driver import harnesses, token_cost, token_fold
+from hpcagent_agent.driver.token_fold import as_block, as_list
 from hpcagent_agent.harness import run_miniswe, run_openhands, runner_common
 
 from hpcagent_bench import canary
@@ -279,7 +279,7 @@ class Request:
     started: dict[str, object] = dataclasses.field(default_factory=dict[str, object])
     usage: dict[str, object] = dataclasses.field(default_factory=dict[str, object])
     deltas: list[int] = dataclasses.field(default_factory=list[int])
-    #: The fullest input its ``message_delta`` readings reported (:func:`token_cost.fuller`).
+    #: The fullest input its ``message_delta`` readings reported (:func:`token_fold.fuller`).
     closing: dict[str, object] = dataclasses.field(default_factory=dict[str, object])
     after: int = 0
     ts: object = None
@@ -293,13 +293,13 @@ def claude_usage(message_id: str, request: Request) -> Record:
     """One request's usage record, read as :func:`token_cost.events_cost` reads it: its input from the last
     ``assistant`` usage (else its ``message_start``) or its ``message_delta`` when that reports more, its output from its ``message_delta`` readings (else that
     usage). Claude Code's ``output`` includes the thinking, so there is no ``reasoning``."""
-    usage = token_cost.fuller(request.usage or request.started, request.closing)
-    output = token_cost.delta_total(request.deltas)[0] if request.deltas else token_cost.count(usage, "output_tokens")
+    usage = token_fold.fuller(request.usage or request.started, request.closing)
+    output = token_fold.delta_total(request.deltas)[0] if request.deltas else token_fold.count(usage, "output_tokens")
     record: Record = {
         "kind": "usage",
         "id": message_id,
-        "input": token_cost.count(usage, "input_tokens") + token_cost.count(usage, "cache_creation_input_tokens"),
-        "cached_input": token_cost.count(usage, "cache_read_input_tokens"),
+        "input": token_fold.count(usage, "input_tokens") + token_fold.count(usage, "cache_creation_input_tokens"),
+        "cached_input": token_fold.count(usage, "cache_read_input_tokens"),
         "output": output,
     }
     if request.lost:
@@ -324,18 +324,18 @@ class Requests:
 
     def stream(self, event: dict[str, object], after: int) -> None:
         """A ``message_start``, ``message_delta`` or ``message_stop``, grouped under the last ``message_start``."""
-        opened = token_cost.stream_message_id(event)
+        opened = token_fold.stream_message_id(event)
         if opened is not None:
             self.current = opened
-            message = as_block(token_cost.stream_event_body(event).get("message"))
+            message = as_block(token_fold.stream_event_body(event).get("message"))
             self.by_id.setdefault(opened, Request()).started = as_block(message.get("usage"))
         if not self.current:
             return
         request = self.by_id.setdefault(self.current, Request())
-        if (delta := token_cost.delta_usage(event)) is not None:
+        if (delta := token_fold.delta_usage(event)) is not None:
             request.deltas.append(delta[1])
-            request.closing = token_cost.fuller(request.closing, as_block(delta[0].get("usage")))
-        request.completed = request.completed or token_cost.request_completed(event)
+            request.closing = token_fold.fuller(request.closing, as_block(delta[0].get("usage")))
+        request.completed = request.completed or token_fold.request_completed(event)
         request.after = after
 
     def resume(self) -> None:
@@ -356,7 +356,7 @@ def stream_event_records(event: dict[str, object], records: list[Record], reques
     the content; a user message's records; a request's stream events and every other event whole, but the content-block
     deltas and the tool heartbeats."""
     kind = event.get("type")
-    body = token_cost.stream_event_body(event).get("type")
+    body = token_fold.stream_event_body(event).get("type")
     if kind == "assistant":
         message = as_block(event.get("message"))
         stripped = {key: value for key, value in message.items() if key != "content"}
@@ -372,10 +372,10 @@ def stream_event_records(event: dict[str, object], records: list[Record], reques
         requests.stream(event, len(records))
     elif event.get("subtype") == THINKING_SUBTYPE and records and thinking(records[-1]):
         last = as_block(records[-1]["event"])
-        delta = token_cost.count(last, "estimated_tokens_delta") + token_cost.count(event, "estimated_tokens_delta")
+        delta = token_fold.count(last, "estimated_tokens_delta") + token_fold.count(event, "estimated_tokens_delta")
         records[-1] = {"kind": "event", "event": {**event, "estimated_tokens_delta": delta}}
     elif not (kind == "stream_event" or kind in DROPPED_EVENTS or str(body).startswith("content_block")):
-        if token_cost.is_resume(event):
+        if token_fold.is_resume(event):
             requests.resume()
             records.append({"kind": "attempt"})
         records.append({"kind": "event", "event": event})
@@ -596,10 +596,10 @@ def openhands_usages(files: Sequence[pathlib.Path]) -> dict[str, list[Record]]:
                         continue  # the recorder writes a response once
                     last = response
                     counts = runner_common.usage_line(
-                        token_cost.count(usage, "prompt_tokens"),
-                        token_cost.count(usage, "cache_read_tokens"),
-                        token_cost.count(usage, "completion_tokens"),
-                        token_cost.count(usage, "reasoning_tokens"),
+                        token_fold.count(usage, "prompt_tokens"),
+                        token_fold.count(usage, "cache_read_tokens"),
+                        token_fold.count(usage, "completion_tokens"),
+                        token_fold.count(usage, "reasoning_tokens"),
                     )
                     found.setdefault(response, []).append({"kind": "usage", "id": response, "llm": llm, **counts})
     return found
@@ -728,7 +728,7 @@ def unattributed(worker: pathlib.Path, records: list[Record]) -> list[Record]:
 
 def usage_key(record: dict[str, object]) -> tuple[int, ...]:
     """The token usage of a record, as a key that detects repeats."""
-    return tuple(token_cost.count(record, field) for field in harnesses.CONSUMED_FIELDS)
+    return tuple(token_fold.count(record, field) for field in harnesses.CONSUMED_FIELDS)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

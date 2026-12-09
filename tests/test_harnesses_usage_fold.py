@@ -55,7 +55,7 @@ def test_call_tokens_treats_missing_and_junk_fields_as_absent_not_zero(
     harnesses: ModuleType, record: dict, expected: int | None
 ) -> None:
     """A record with none of the four fields is ``None`` -- a line worth skipping, not a call that
-    cost nothing -- exactly the distinction ``token_cost.usage_total`` draws for the claude side
+    cost nothing -- exactly the distinction ``token_fold.usage_total`` draws for the claude side
     (``tests/test_agent_driver_budget.py::test_usage_total_treats_missing_and_junk_fields_as_zero``).
     A junk or boolean field is dropped rather than crashing the fold or being counted as its truthy
     integer value."""
@@ -71,7 +71,7 @@ def line(record: dict) -> str:
 
 def test_accumulate_usage_tokens_keys_calls_by_position_not_by_content(harnesses: ModuleType) -> None:
     """A claude transcript's turns share a ``message.id`` and the driver dedupes on it
-    (``token_cost.accumulate_total_tokens``); usage.jsonl has no such id -- ONE LINE IS ONE CALL --
+    (``token_fold.accumulate_total_tokens``); usage.jsonl has no such id -- ONE LINE IS ONE CALL --
     so two identical lines are two calls, each counted, never folded into one by their being equal.
     A runner that re-wrote the same call twice (a retried request logged both times, say) would be
     double-counted here, which is the behaviour a future ``message.id``-style dedupe must not add
@@ -99,7 +99,7 @@ def test_accumulate_usage_tokens_running_total_survives_across_polls(harnesses: 
 
 def test_accumulate_usage_tokens_skips_non_object_and_malformed_lines(harnesses: ModuleType) -> None:
     """A half-written tail while the runner is mid-append, and a stray non-JSON line, cost nothing
-    and do not raise -- the same tolerance ``token_cost.accumulate_total_tokens`` has for a
+    and do not raise -- the same tolerance ``token_fold.accumulate_total_tokens`` has for a
     partially flushed claude transcript."""
     total_by_call: dict[str, int] = {}
     lines = [

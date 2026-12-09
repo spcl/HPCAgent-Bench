@@ -12,7 +12,7 @@ import types
 from types import ModuleType
 
 import pytest
-from hpcagent_agent.driver import agent_driver, driver_launch, driver_prompt, driver_records, driver_sandbox
+from hpcagent_agent.driver import agent_driver, driver_launch, driver_prompt, driver_records, driver_sandbox, token_fold
 
 from tests.fresh_module import fresh
 from tests.problem_facts import problem as problem_line
@@ -129,7 +129,7 @@ def test_the_output_fold_counts_generated_tokens_only(driver: types.ModuleType) 
         assistant_line("m2", usage(input_tokens=9000, output_tokens=30)),
         assistant_line("m2", usage(input_tokens=9000, output_tokens=30), block="tool_use"),
     ]
-    assert driver.token_cost.accumulate_output_tokens(lines, {}) == 150
+    assert token_fold.accumulate_output_tokens(lines, {}) == 150
 
 
 def test_the_output_fold_carries_an_open_message_across_polls(driver: types.ModuleType) -> None:
@@ -139,8 +139,8 @@ def test_the_output_fold_carries_an_open_message_across_polls(driver: types.Modu
     )
     bare = json.dumps({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 77}}})
     folded: dict[str, int] = {}
-    driver.token_cost.accumulate_output_tokens([start], folded)
-    assert driver.token_cost.accumulate_output_tokens([bare], folded) == 77
+    token_fold.accumulate_output_tokens([start], folded)
+    assert token_fold.accumulate_output_tokens([bare], folded) == 77
 
 
 def test_a_runner_usage_file_counts_output_and_reasoning(driver: types.ModuleType) -> None:
@@ -162,13 +162,13 @@ def test_an_exceeded_output_budget_is_the_token_budget_end(
 def test_turns_accumulate_and_the_last_usage_per_id_wins(driver: types.ModuleType) -> None:
     seen: dict[str, int] = {}
     first = [assistant_line("msg_1", usage(input_tokens=1000, output_tokens=100))]
-    assert driver.token_cost.accumulate_total_tokens(first, seen) == 1100
+    assert token_fold.accumulate_total_tokens(first, seen) == 1100
     # the second event of msg_1 carries the turn's FINAL, larger count
     later = [
         assistant_line("msg_1", usage(input_tokens=1000, output_tokens=250)),
         assistant_line("msg_2", usage(input_tokens=2000, cache_read=500, output_tokens=300)),
     ]
-    assert driver.token_cost.accumulate_total_tokens(later, seen) == 1250 + 2800
+    assert token_fold.accumulate_total_tokens(later, seen) == 1250 + 2800
     assert seen == {"msg_1": 1250, "msg_2": 2800}
 
 
@@ -188,7 +188,7 @@ def test_usage_total_treats_missing_and_junk_fields_as_zero(
 ) -> None:
     """A usage block from an older CLI, or one served without caching, still counts what it has;
     a block with no numeric field at all is None -- a line to ignore, not a turn costing zero."""
-    assert driver.token_cost.usage_total(block) == expected
+    assert token_fold.usage_total(block) == expected
 
 
 def test_non_assistant_and_malformed_lines_are_skipped(driver: types.ModuleType) -> None:
@@ -206,7 +206,7 @@ def test_non_assistant_and_malformed_lines_are_skipped(driver: types.ModuleType)
         assistant_line("msg_1", usage(input_tokens=1000, output_tokens=42)),
         '{"type": "result", "subtype": "success"}',
     ]
-    assert driver.token_cost.accumulate_total_tokens(lines, seen) == 1042
+    assert token_fold.accumulate_total_tokens(lines, seen) == 1042
     assert seen == {"msg_1": 1042}
 
 

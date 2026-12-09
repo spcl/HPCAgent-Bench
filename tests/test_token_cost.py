@@ -11,6 +11,7 @@ import sys
 from types import ModuleType
 
 import pytest
+from hpcagent_agent.driver import token_fold
 
 from hpcagent_bench import paths
 from tests.fresh_module import fresh, module_at
@@ -145,7 +146,7 @@ def test_skipping_lines_that_cannot_carry_usage_changes_no_total(
     # at a tenth, what a hosted service meters) and billed (every prompt in full). 1500 + 0.1 * 1000 + 70.
     assert cost["effective_provider"] == uncached + 0.1 * cached + 70 == 1670
     assert cost["effective"] < cost["effective_provider"] < cost["naive_total"]
-    assert token_cost.accumulate_total_tokens(lines, {}) == 1000 + 1500
+    assert token_fold.accumulate_total_tokens(lines, {}) == 1000 + 1500
     totals = token_cost.episode_totals(tmp_path)
     assert (totals.tokens_effective, totals.tokens_billed) == (int(cost["effective"]), 1000 + 1500)
     # The components a cost card weights ride on the task, and they are NOT recoverable from billed:
@@ -367,7 +368,7 @@ def test_the_budget_fold_reads_a_partial_message_transcript_as_it_read_the_old_o
     monkeypatch.delenv("HPCAGENT_BENCH_USAGE_PATH", raising=False)
     monkeypatch.setenv("CLAUDE_LOG_PATH", str(log))
 
-    assert token_cost.accumulate_total_tokens(lines, {}) == 1000 + 1500
+    assert token_fold.accumulate_total_tokens(lines, {}) == 1000 + 1500
     assert load_http_json().transcript_tokens() == 1000 + 1500
 
 
@@ -517,9 +518,9 @@ def test_a_compaction_requests_own_tokens_are_recovered_once_in_the_effective_an
     # writes into ``tokens.json``) recovers the SAME gap under a synthetic message id, so the billed total picks up
     # the compaction's tokens exactly once too, and agrees with the effective fold's naive total.
     total_by_message: dict[str, int] = {}
-    total = token_cost.accumulate_total_tokens(COMPACTED_LINES, total_by_message)
+    total = token_fold.accumulate_total_tokens(COMPACTED_LINES, total_by_message)
     assert total == 1000 + 1500 + (7500 + 270 - 2500)
-    assert total_by_message[token_cost.COMPACTION_MESSAGE_ID] == 7500 + 270 - 2500
+    assert total_by_message[token_fold.COMPACTION_MESSAGE_ID] == 7500 + 270 - 2500
     assert total == cost["naive_total"]
 
 
@@ -529,16 +530,16 @@ def test_the_compact_boundary_and_the_result_may_arrive_in_separate_polls(token_
     closing result line even exists. The sentinel that says "a compaction happened" has to survive
     across those calls for the recovery to ever fire."""
     total_by_message: dict[str, int] = {}
-    token_cost.accumulate_total_tokens(COMPACTED_LINES[:3], total_by_message)  # up to compact_boundary
-    assert token_cost.COMPACTION_MESSAGE_ID not in total_by_message, "nothing to recover yet"
+    token_fold.accumulate_total_tokens(COMPACTED_LINES[:3], total_by_message)  # up to compact_boundary
+    assert token_fold.COMPACTION_MESSAGE_ID not in total_by_message, "nothing to recover yet"
 
-    total = token_cost.accumulate_total_tokens(COMPACTED_LINES[3:], total_by_message)  # the result, later
+    total = token_fold.accumulate_total_tokens(COMPACTED_LINES[3:], total_by_message)  # the result, later
 
     assert total == 1000 + 1500 + (7500 + 270 - 2500)
 
     # A re-fold over lines this dict has already seen -- the driver's whole-file re-read after a live-watched run --
     # must not add the recovery twice: the synthetic id is "last write wins", like every real message id.
-    assert token_cost.accumulate_total_tokens(COMPACTED_LINES, total_by_message) == total
+    assert token_fold.accumulate_total_tokens(COMPACTED_LINES, total_by_message) == total
 
 
 def test_modelusage_noise_without_a_compaction_is_never_mistaken_for_one(
@@ -569,14 +570,14 @@ def test_modelusage_noise_without_a_compaction_is_never_mistaken_for_one(
     assert (cost["fresh_input"], cost["cached_input"], cost["output"]) == (1500, 1000, 70)
 
     total_by_message: dict[str, int] = {}
-    total = token_cost.accumulate_total_tokens(lines, total_by_message)
+    total = token_fold.accumulate_total_tokens(lines, total_by_message)
     assert total == 1000 + 1500
-    assert token_cost.COMPACTION_MESSAGE_ID not in total_by_message
+    assert token_fold.COMPACTION_MESSAGE_ID not in total_by_message
 
 
 def resume_line(token_cost: ModuleType) -> str:
     """The driver's line where it resumed the crashed session (``driver_records.resume_marker``)."""
-    return json.dumps({"type": "system", "subtype": token_cost.RESUME_SUBTYPE, "session_id": "s1"})
+    return json.dumps({"type": "system", "subtype": token_fold.RESUME_SUBTYPE, "session_id": "s1"})
 
 
 def resumed_transcript(token_cost: ModuleType, *, resumed: bool) -> list[str]:
@@ -618,8 +619,8 @@ def test_a_resumed_crash_counts_both_legs_once_and_reports_the_cut_off_request_a
     lines = resumed_transcript(token_cost, resumed=True)
     billed = 1000 + 1200 + 1350 + 1500
     lost = 1300 + 30
-    assert token_cost.accumulate_total_tokens(lines, {}) == billed + lost
-    assert token_cost.accumulate_output_tokens(lines, {}) == 100 + 50 + 30 + 80 + 40
+    assert token_fold.accumulate_total_tokens(lines, {}) == billed + lost
+    assert token_fold.accumulate_output_tokens(lines, {}) == 100 + 50 + 30 + 80 + 40
 
     cost = token_cost.episode_cost(tmp_path_log(tmp_path, lines))
     assert cost["turns"] == 4
@@ -636,8 +637,8 @@ def test_a_resumed_crash_counts_both_legs_once_and_reports_the_cut_off_request_a
     # Only the driver's resume line drops a request: an episode that simply ended (killed, out of clock) spent the
     # cut-off prompt and nothing re-sent it.
     cut_off = resumed_transcript(token_cost, resumed=False)
-    assert token_cost.accumulate_total_tokens(cut_off, {}) == 1000 + 1200 + 1300 + 30
-    assert token_cost.accumulate_output_tokens(cut_off, {}) == 100 + 50 + 30
+    assert token_fold.accumulate_total_tokens(cut_off, {}) == 1000 + 1200 + 1300 + 30
+    assert token_fold.accumulate_output_tokens(cut_off, {}) == 100 + 50 + 30
 
 
 def test_a_lost_request_after_a_compaction_is_its_whole_prompt_split_as_the_cost_is(
@@ -675,10 +676,10 @@ def test_the_live_watcher_folds_a_resumed_transcript_to_the_same_totals_line_by_
     billed: dict[str, int] = {}
     output: dict[str, int] = {}
     for count_so_far, line in enumerate(lines, start=1):
-        assert token_cost.accumulate_total_tokens([line], billed) == token_cost.accumulate_total_tokens(
+        assert token_fold.accumulate_total_tokens([line], billed) == token_fold.accumulate_total_tokens(
             lines[:count_so_far], {}
         )
-        assert token_cost.accumulate_output_tokens([line], output) == token_cost.accumulate_output_tokens(
+        assert token_fold.accumulate_output_tokens([line], output) == token_fold.accumulate_output_tokens(
             lines[:count_so_far], {}
         )
 
@@ -738,9 +739,9 @@ def test_a_prompt_reported_only_in_the_closing_delta_is_the_requests_prompt(toke
         closing_delta(40, 608, 1792),
         result_line(56),
     ]
-    events = [event for event in map(token_cost.usage_event, lines) if event is not None]
+    events = [event for event in map(token_fold.usage_event, lines) if event is not None]
 
     cost = token_cost.events_cost(events)
     assert (cost["fresh_input"], cost["cached_input"], cost["output"]) == (1816 + 584, 1816, 56)
     assert [call.prompt for call in token_cost.claude_model_calls(events)] == [1816, 2400]
-    assert token_cost.accumulate_total_tokens(lines, {}) == 1816 + 2400
+    assert token_fold.accumulate_total_tokens(lines, {}) == 1816 + 2400

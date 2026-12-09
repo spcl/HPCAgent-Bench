@@ -154,7 +154,7 @@ Pricing a compaction:
   counts these per episode as `compactions`.
 - **Compaction request.** claude-code never emits it as an assistant event; only the
   session-cumulative `result.modelUsage` includes it. After a `compact_boundary` event,
-  `token_cost.fold_compaction_recovery` charges the gap between `modelUsage` and the visible-turn fold
+  `token_fold.fold_compaction_recovery` charges the gap between `modelUsage` and the visible-turn fold
   as fresh input plus output. The per-request fold (`accumulate_total_tokens`, what
   `AGENT_MAX_TOKENS` enforces) and the component fold (`events_cost`) share this code, so a compaction
   counts once in both.
