@@ -215,7 +215,7 @@ stop is reported in `tokens_lost`. `fresh` starts a new episode from nothing: th
 void. The classes allow: `infra` either (default `resume`; a record with no wall clock or no session is told to run
 `--mode fresh`), `task` only `fresh` (the session saw the old task), `extend` only `resume` (below).
 
-**One attempt cap per episode.** `owed.infra_attempts` counts, for a run's latest launch, the attempts its
+**One attempt cap per episode.** `owed_classes.infra_attempts` counts, for a run's latest launch, the attempts its
 episode lost to infrastructure: what that launch carried in (`infra_attempts`, which `owed run --class infra` stamps
 on every problem) plus its own attempts (the first, each resume and each fresh relaunch). A launch whose job ended
 before the driver wrote a record is named only by its launch problems and counts its one attempt, so a lost job
