@@ -15,8 +15,8 @@ icon_edge_grad_w
 icon_stencil
 icon_zekinh_interpolation
 knn_bruteforce
-mesh_scatter
 matrix_add
+mesh_scatter
 omen_windowed_contraction
 particle_drift_kick
 stream_triad
