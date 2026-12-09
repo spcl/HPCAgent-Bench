@@ -33,7 +33,16 @@ import pandas as pd
 from hpcagent_bench import config, config_codes, study_tags
 from hpcagent_bench.results import studies
 from hpcagent_bench.results.observation_columns import RowKind
-from hpcagent_bench.stats import choices, cost, limits, population, score_rule, significance, summary
+from hpcagent_bench.stats import (
+    choices,
+    cost,
+    limits,
+    population,
+    population_answers,
+    score_rule,
+    significance,
+    summary,
+)
 
 #: Order every episode's graded rows are read in; ``attempt_index`` breaks a same-millisecond tie in
 #: the order the agent made the submissions.
@@ -446,9 +455,9 @@ def graded_rows(observations: pd.DataFrame, setups: list[str]) -> pd.DataFrame:
 
 def best_by_setup_kernel(observations: pd.DataFrame) -> pd.DataFrame:
     """One row per ``(setup, kernel)``: the setup's FINAL answer
-    (:func:`~hpcagent_bench.stats.population.setup_kernel_answers`), reruns told apart by
+    (:func:`~hpcagent_bench.stats.population_answers.setup_kernel_answers`), reruns told apart by
     :data:`~hpcagent_bench.stats.population.EPISODE_KEY`."""
-    return population.setup_kernel_answers(observations, SUBMISSION_ORDER)
+    return population_answers.setup_kernel_answers(observations, SUBMISSION_ORDER)
 
 
 def served_by_setup(observations: pd.DataFrame) -> dict[str, frozenset[str]]:
@@ -459,12 +468,14 @@ def served_by_setup(observations: pd.DataFrame) -> dict[str, frozenset[str]]:
 
 def tokens_by_setup_kernel(observations: pd.DataFrame) -> dict[tuple[str, str], float]:
     """``(setup, kernel) -> tokens spent`` from the ``task`` rows' effective tokens
-    (:func:`~hpcagent_bench.stats.population.kernel_tokens`); ``calls.tokens`` is never a cost here."""
-    totals = population.kernel_tokens(observations, ("setup", "kernel"))
+    (:func:`~hpcagent_bench.stats.population_answers.kernel_tokens`); ``calls.tokens`` is never a cost here."""
+    totals = population_answers.kernel_tokens(observations, ("setup", "kernel"))
     return {(str(setup), str(kernel)): float(spend) for (setup, kernel), spend in totals.items()}
 
 
-def episode_columns(setups: tuple[str, str], kernels: Sequence[str], logs: population.EpisodeLogs) -> dict[str, object]:
+def episode_columns(
+    setups: tuple[str, str], kernels: Sequence[str], logs: population_answers.EpisodeLogs
+) -> dict[str, object]:
     """:data:`EPISODE_COLUMNS` of one leg over its ``kernels``."""
     left, right = ([logs.get((setup, kernel), ()) for kernel in kernels] for setup in setups)
     within, between = significance.variance_components(left, right)
@@ -480,13 +491,13 @@ def episode_columns(setups: tuple[str, str], kernels: Sequence[str], logs: popul
 
 def setup_aggregates(
     best: pd.DataFrame, served: dict[str, frozenset[str]], baseline: str, policy: population.KernelPolicy = POLICY
-) -> dict[str, population.SetupAggregate]:
+) -> dict[str, population_answers.SetupAggregate]:
     """``{setup: aggregate}`` under ``policy``, each carrying the exact kernels behind it."""
-    out: dict[str, population.SetupAggregate] = {}
+    out: dict[str, population_answers.SetupAggregate] = {}
     for setup, group in best.groupby("setup"):
         solved = {str(row.kernel): float(row.speedup) for row in group.itertuples()}
         tag_kernels = served.get(str(setup), frozenset(solved))
-        out[str(setup)] = population.aggregate_setup(str(setup), baseline, solved, tag_kernels, policy)
+        out[str(setup)] = population_answers.aggregate_setup(str(setup), baseline, solved, tag_kernels, policy)
     return out
 
 
@@ -505,17 +516,17 @@ def paired_leg(differences: list[float], n_pairs: int) -> Leg:
     return Leg(significance.paired(differences), n_pairs, summary.signs(differences), tuple(differences))
 
 
-def score_leg(left: population.SetupAggregate, right: population.SetupAggregate) -> Leg:
+def score_leg(left: population_answers.SetupAggregate, right: population_answers.SetupAggregate) -> Leg:
     """The speedup leg over the kernels BOTH setups solved."""
-    aligned = population.align([left, right])
-    return paired_leg(population.log_differences(aligned[0], aligned[1]), aligned[0].n)
+    aligned = population_answers.align([left, right])
+    return paired_leg(population_answers.log_differences(aligned[0], aligned[1]), aligned[0].n)
 
 
 def shared_token_kernels(
     left: str, right: str, tokens: dict[tuple[str, str], float], excluded: Collection[str] = ()
 ) -> list[str]:
     """The kernels BOTH setups have a token total for, less ``excluded`` (a side's run infrastructure ended:
-    :func:`~hpcagent_bench.stats.population.infrastructure_ended`), sorted -- the cost leg's population (P2)."""
+    :func:`~hpcagent_bench.stats.population_answers.infrastructure_ended`), sorted -- the cost leg's population (P2)."""
     return sorted({k[1] for k in tokens if k[0] == left} & {k[1] for k in tokens if k[0] == right} - set(excluded))
 
 
@@ -553,7 +564,7 @@ def warn_missing_tokens(
 
 def pair_rows(
     pairs: list[tuple[str, str]],
-    table: dict[str, population.SetupAggregate],
+    table: dict[str, population_answers.SetupAggregate],
     tokens: dict[tuple[str, str], float],
     tag_kernels: list[str],
     family: str,
@@ -562,8 +573,8 @@ def pair_rows(
     populations: bool = False,
     equivalence_margin: float | None = None,
     rate_margin: float | None = None,
-    episodes: population.LegLogs | None = None,
-    sensitivity: dict[str, population.SetupAggregate] | None = None,
+    episodes: population_answers.LegLogs | None = None,
+    sensitivity: dict[str, population_answers.SetupAggregate] | None = None,
     infra_ended: frozenset[tuple[str, str]] = frozenset(),
 ) -> list[dict[str, object]]:
     """One row per leg per pair, with the family's corrected verdicts already applied.
@@ -572,9 +583,9 @@ def pair_rows(
     checked against; without it every setup was served ``tag``. ``populations`` adds
     :data:`POPULATION_COLUMNS`; an ``equivalence_margin`` (a ratio above 1) adds both those and
     :data:`EQUIVALENCE_COLUMNS` (the solve-rate equivalence only with a ``rate_margin``); ``episodes``
-    (:func:`~hpcagent_bench.stats.population.episode_logs`) adds :data:`EPISODE_COLUMNS`; ``sensitivity`` (the
+    (:func:`~hpcagent_bench.stats.population_answers.episode_logs`) adds :data:`EPISODE_COLUMNS`; ``sensitivity`` (the
     setups' aggregates under the other kernel policy) adds :data:`SENSITIVITY_COLUMNS`. None of them changes
-    any other value of a row. ``infra_ended`` (:func:`~hpcagent_bench.stats.population.infrastructure_ended`) is left
+    any other value of a row. ``infra_ended`` (:func:`~hpcagent_bench.stats.population_answers.infrastructure_ended`) is left
     out of the tokens leg of every pair one of whose setups it names."""
     populations = populations or equivalence_margin is not None
     rows: list[dict[str, object]] = []
@@ -585,7 +596,7 @@ def pair_rows(
         # solved-or-not is paired over the kernels BOTH setups ran, never one only a single setup ran
         both_ran = kernels_a & kernels_b
         ended_a, ended_b = ({k for s, k in infra_ended if s == setup} & both_ran for setup in (setup_a, setup_b))
-        gap = population.coverage(left, right, tag_kernels=both_ran, within=both_ran)
+        gap = population_answers.coverage(left, right, tag_kernels=both_ran, within=both_ran)
         coverage = significance.paired_proportion(significance.Discordant(gap.n_only_left, gap.n_only_right))
         if served is not None:
             warn_missing_tokens(setup_a, setup_b, kernels_a & kernels_b, tokens)
@@ -635,7 +646,7 @@ def pair_rows(
             }
         legs = [(significance.Leg.SPEEDUP, score_leg(left, right))]
         leg_kernels = {
-            significance.Leg.SPEEDUP: population.common_kernels([left, right]),
+            significance.Leg.SPEEDUP: population_answers.common_kernels([left, right]),
             significance.Leg.TOKENS: shared_token_kernels(setup_a, setup_b, tokens, ended_a | ended_b),
         }
         cost = cost_leg(setup_a, setup_b, tokens, ended_a | ended_b)
@@ -685,12 +696,14 @@ def pair_rows(
     return rows
 
 
-def sensitivity_columns(left: population.SetupAggregate, right: population.SetupAggregate) -> dict[str, object]:
+def sensitivity_columns(
+    left: population_answers.SetupAggregate, right: population_answers.SetupAggregate
+) -> dict[str, object]:
     """:data:`SENSITIVITY_COLUMNS` of one pair: its speedup ratio and interval over the other policy's kernels."""
     change = score_leg(left, right).change
     return {
         "sensitivity_policy": left.policy.text,
-        "sensitivity_n_pairs": len(population.common_kernels([left, right])),
+        "sensitivity_n_pairs": len(population_answers.common_kernels([left, right])),
         "sensitivity_rho": math.exp(change.estimate),
         "sensitivity_ci_low": math.exp(change.low) if math.isfinite(change.low) else math.nan,
         "sensitivity_ci_high": math.exp(change.high) if math.isfinite(change.high) else math.nan,
@@ -799,9 +812,9 @@ def episode_usage(observations: pd.DataFrame) -> pd.DataFrame:
     """Per setup: tasks, and score calls, submit calls and accepted submissions per task (spec section 9), over the
     latest run of each slot, calls of ANY status counted; and beside the cost, ``tokens_void``, what infrastructure
     lost over the setup's run slots, and ``share_tokens_void``, its fraction of everything they spent
-    (:func:`~hpcagent_bench.stats.population.slot_tokens`)."""
+    (:func:`~hpcagent_bench.stats.population_answers.slot_tokens`)."""
     key = ["setup", *population.EPISODE_KEY]
-    selected = population.latest_episodes(observations)
+    selected = population_answers.latest_episodes(observations)
     route = selected["route"].astype(str) if "route" in selected.columns else pd.Series("", index=selected.index)
     is_episode = selected.row_kind == RowKind.EPISODE.text
     recorded = (
@@ -832,10 +845,10 @@ def episode_usage(observations: pd.DataFrame) -> pd.DataFrame:
         submit_calls_per_episode=("submit_calls", "mean"),
         accepted_submissions_per_episode=("accepted_submissions", "mean"),
     )
-    # a frame of judge calls alone has no task row to cost (population.episode_tokens refuses it)
+    # a frame of judge calls alone has no task row to cost (population_answers.episode_tokens refuses it)
     tasks = bool((observations.row_kind == RowKind.EPISODE.text).any())
-    slots = population.slot_tokens(observations if tasks else observations.iloc[:0], ("setup", "kernel"))
-    spent = slots.groupby("setup").agg(tokens=("tokens", "sum"), tokens_void=(population.VOID_COLUMN, "sum"))
+    slots = population_answers.slot_tokens(observations if tasks else observations.iloc[:0], ("setup", "kernel"))
+    spent = slots.groupby("setup").agg(tokens=("tokens", "sum"), tokens_void=(population_answers.VOID_COLUMN, "sum"))
     totals = totals.join(spent)
     totals["tokens_void"] = totals.tokens_void.fillna(0.0)
     everything = totals.tokens + totals.tokens_void
@@ -852,7 +865,7 @@ def floored_geomean(values: summary.Samples) -> tuple[float, float, float]:
 def setup_rows(
     best: pd.DataFrame,
     graded: pd.DataFrame,
-    table: dict[str, population.SetupAggregate],
+    table: dict[str, population_answers.SetupAggregate],
     served: dict[str, frozenset[str]],
     tokens: dict[tuple[str, str], float],
     usage: pd.DataFrame,
@@ -1156,12 +1169,12 @@ def main(argv: list[str]) -> int:
         # a table reduced by another rule than the published one always names it
         *(
             ("repeat_rule",)
-            if not args.episodes and population.repeat_rule() is not config_codes.Repeats.MEDIAN_ANY
+            if not args.episodes and population_answers.repeat_rule() is not config_codes.Repeats.MEDIAN_ANY
             else ()
         ),
     ]
 
-    episodes = population.episode_logs(observations[observations.setup.isin(setups)]) if args.episodes else None
+    episodes = population_answers.episode_logs(observations[observations.setup.isin(setups)]) if args.episodes else None
     # the speedup leg over the other kernel population, descriptive (SENSITIVITY_COLUMNS)
     other = next(policy for policy in population.KernelPolicy if policy != args.policy)
     sensitivity = setup_aggregates(best, served, baseline, other)
@@ -1178,7 +1191,7 @@ def main(argv: list[str]) -> int:
         rate_margin=rate_margin,
         episodes=episodes,
         sensitivity=sensitivity,
-        infra_ended=population.infrastructure_ended(observations[observations.setup.isin(setups)]),
+        infra_ended=population_answers.infrastructure_ended(observations[observations.setup.isin(setups)]),
     )
     pair_frame = (
         pd.DataFrame(rows)
@@ -1186,7 +1199,7 @@ def main(argv: list[str]) -> int:
             cost_model=card.key,
             score_rule=score_rule.SCORE_RULE,
             kernel_policy=args.policy.text,
-            repeat_rule=population.repeat_rule().text,
+            repeat_rule=population_answers.repeat_rule().text,
         )
         .reindex(columns=pair_columns)
     )

@@ -41,7 +41,7 @@ import pandas as pd
 from hpcagent_agent.coded import Coded
 
 from hpcagent_bench import study_tags
-from hpcagent_bench.stats import palette, population, reliability, summary
+from hpcagent_bench.stats import palette, population, population_answers, reliability, summary
 from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.figures import efficacy
 from hpcagent_bench.stats.figures import per_kernel as pk
@@ -196,9 +196,9 @@ def kernel_of_key(key: str) -> str:
 
 
 def run_costs(frame: pd.DataFrame, runs: pd.DataFrame) -> pd.DataFrame:
-    """``runs`` (:func:`population.designed_runs`) with each run's ``tokens``: its episode row's total
-    (:func:`population.episode_tokens`), already priced by the caller; NaN where none was recorded."""
-    tokens = population.episode_tokens(frame).loc[:, [*population.EPISODE_KEY, "tokens"]]
+    """``runs`` (:func:`population_answers.designed_runs`) with each run's ``tokens``: its episode row's total
+    (:func:`population_answers.episode_tokens`), already priced by the caller; NaN where none was recorded."""
+    tokens = population_answers.episode_tokens(frame).loc[:, [*population.EPISODE_KEY, "tokens"]]
     return runs.merge(tokens, on=list(population.EPISODE_KEY), how="left")
 
 
@@ -291,12 +291,12 @@ def draw_groups(
         )  # fmt: skip
 
 
-def run_mark(state: population.RunState) -> tuple[bool, bool]:
+def run_mark(state: population_answers.RunState) -> tuple[bool, bool]:
     """A run dot's ``(filled, delivered)`` for :func:`~hpcagent_bench.stats.style.point_mark`: solved filled,
     unsolved hollow with the cross over it at 1x -- the per-kernel figure's convention
     (:func:`hpcagent_bench.stats.figures.per_kernel.draw_runs`); an owed run is a "?" instead and never
     reaches this."""
-    solved = state == population.RunState.SOLVED
+    solved = state == population_answers.RunState.SOLVED
     return solved, solved
 
 
@@ -305,7 +305,7 @@ def draw_runs(ax: matplotlib.axes.Axes, cell: pk.KernelCell, x: float, color: st
     unsolved hollow and crossed at 1x (:func:`run_mark`), a run owed its final grade a "?"."""
     size = RUN_MARK_PT**2
     for run, dx in zip(cell.runs, pk.dodge_offsets(len(cell.runs), pk.RUN_SPREAD * width), strict=True):
-        if run.state == population.RunState.OWED:
+        if run.state == population_answers.RunState.OWED:
             plotstyle.pending_mark(ax, x + dx, run.value, plotstyle.MUTED, size=pk.OWED_SCALE * size)
         else:
             filled, delivered = run_mark(run.state)
@@ -373,10 +373,10 @@ def draw_rates(
     out of the label: their "?" marks show them, and a ``+N?`` suffix ran into the kernel names below."""
     for one, offset in zip(series, pk.dodge_offsets(len(series), DODGE_SPAN), strict=True):
         for cell in one.cells:
-            graded = [run for run in cell.runs if run.state != population.RunState.OWED]
+            graded = [run for run in cell.runs if run.state != population_answers.RunState.OWED]
             if not graded:
                 continue
-            solved = sum(run.state == population.RunState.SOLVED for run in graded)
+            solved = sum(run.state == population_answers.RunState.SOLVED for run in graded)
             x, rate = x_of[cell.kernel] + offset, 100.0 * solved / len(graded)
             plotstyle.point_mark(ax, x, rate, one.color, "o", True, size=RATE_MARK_PT**2)
             below = rate > COUNT_BELOW
@@ -388,7 +388,7 @@ def draw_rates(
 
 
 def key_entries(
-    series: Sequence[pk.Series], states: set[population.RunState], mode: Mode, compact: bool = False
+    series: Sequence[pk.Series], states: set[population_answers.RunState], mode: Mode, compact: bool = False
 ) -> list[matplotlib.artist.Artist]:
     """The models, the ``mode`` statistic, and the run states the figure actually draws; ``compact`` for the
     one-column figure."""
@@ -404,7 +404,7 @@ def key_entries(
     entries.append(matplotlib.patches.Patch(facecolor=plotstyle.MUTED, alpha=pk.RUN_BOX_ALPHA, label=summary_label))
     if mode == Mode.VIOLIN:
         entries.append(matplotlib.lines.Line2D([], [], color=plotstyle.INK, linewidth=CI_LINE_WIDTH, label=CI_LABEL))
-    if population.RunState.UNSOLVED in states:
+    if population_answers.RunState.UNSOLVED in states:
         # The key entry mirrors the per-kernel figure's cross (per_kernel.status_handles): the mark an
         # unsolved run draws is hollow with the cross over it, and the cross is what names the state.
         entries.append(
@@ -413,7 +413,7 @@ def key_entries(
                 markeredgewidth=pk.CROSS_EDGE_WIDTH, markersize=mark, label=UNSOLVED_LABEL,
             )
         )  # fmt: skip
-    if population.RunState.OWED in states:
+    if population_answers.RunState.OWED in states:
         owed = plotstyle.pending_legend_mark(mark)
         owed.set_label(OWED_LABEL)
         entries.append(owed)

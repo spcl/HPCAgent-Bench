@@ -7,7 +7,7 @@
         --pair best:llr40-dace_cpu_canon_alloy_speculative-c --out results/alloy-llr40
 
 A series is a canon-sweep column (``--canon-db``, :mod:`hpcagent_bench.stats.canon`) or a setup of an observations
-table (its answered slots, :func:`hpcagent_bench.stats.population.answered_episodes`); ``best`` is the per-kernel
+table (its answered slots, :func:`hpcagent_bench.stats.population_answers.answered_episodes`); ``best`` is the per-kernel
 fastest of ``--best-of``, whose winner each kernel row names. Per pair ``A:B`` over the same kernels: B's wins / ties / losses against A, a tie being a
 time ratio inside the noise band (``--band``, else the wider run-to-run range of the two cells, at least
 :data:`NOISE_FLOOR`); the paired geomean of ``t_B / t_A`` with its bootstrap interval
@@ -28,7 +28,7 @@ import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas ships n
 
 from hpcagent_bench import paths, tags
 from hpcagent_bench.results import studies
-from hpcagent_bench.stats import choices, population
+from hpcagent_bench.stats import choices, population, population_answers
 from hpcagent_bench.stats.summary import geomean, geomean_interval
 
 __all__ = [
@@ -114,7 +114,7 @@ def setup_series(observations: pd.DataFrame) -> Series:
     """The observations' setups as series: each answered slot's native time is one run of its cell; a kernel the
     setup has any row for is attempted."""
     samples: dict[str, dict[str, list[float]]] = collections.defaultdict(lambda: collections.defaultdict(list))
-    answered = population.answered_episodes(observations)
+    answered = population_answers.answered_episodes(observations)
     for setup, kernel, native_ns in zip(answered["setup"], answered["kernel"], answered["native_ns"], strict=True):
         if native_ns is not None and math.isfinite(float(native_ns)) and float(native_ns) > 0:
             samples[str(setup)][str(kernel)].append(float(native_ns) / 1.0e6)

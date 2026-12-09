@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from hpcagent_bench import study_tags
-from hpcagent_bench.stats import population, summary
+from hpcagent_bench.stats import population, population_answers, summary
 from hpcagent_bench.stats import style as plotstyle
 
 __all__ = [
@@ -168,12 +168,12 @@ CHROME_PAD_IN: float = 0.04
 
 
 class Run(NamedTuple):
-    """One run of a designed repeat (:func:`population.designed_runs`): its number, its value (S_i when
+    """One run of a designed repeat (:func:`population_answers.designed_runs`): its number, its value (S_i when
     solved, :data:`population.NOT_DELIVERED` when unsolved or owed) and its state."""
 
     number: int
     value: float
-    state: population.RunState
+    state: population_answers.RunState
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -584,8 +584,8 @@ def box_cells(
 
 def run_count_label(runs: Sequence[Run]) -> str:
     """``solved/graded``, then ``+N?`` for the owed runs."""
-    solved = sum(run.state == population.RunState.SOLVED for run in runs)
-    owed = sum(run.state == population.RunState.OWED for run in runs)
+    solved = sum(run.state == population_answers.RunState.SOLVED for run in runs)
+    owed = sum(run.state == population_answers.RunState.OWED for run in runs)
     label = f"{solved}/{len(runs) - owed}"
     return f"{label} +{owed}?" if owed else label
 
@@ -597,10 +597,10 @@ def draw_runs(
     value, unsolved hollow and crossed at 1x, owed a "?" at 1x -- and :func:`run_count_label` above."""
     size = RUN_MARK_PT**2
     for run, dx in zip(cell.runs, dodge_offsets(len(cell.runs), RUN_SPREAD * width), strict=True):
-        if run.state == population.RunState.OWED:
+        if run.state == population_answers.RunState.OWED:
             plotstyle.pending_mark(ax, x + dx, population.NOT_DELIVERED, plotstyle.MUTED, size=OWED_SCALE * size)
         else:
-            solved = run.state == population.RunState.SOLVED
+            solved = run.state == population_answers.RunState.SOLVED
             plotstyle.point_mark(ax, x + dx, run.value, color, "o", True, size=size, delivered=solved)
     top = max(run.value for run in cell.runs if usable(run.value))
     ax.annotate(
@@ -825,7 +825,7 @@ def status_handles(metrics: Sequence[Metric]) -> list[matplotlib.artist.Artist]:
     cells = [cell for metric in metrics for cell in metric.cells]
     states = {run.state for cell in cells for run in cell.runs}
     handles: list[matplotlib.artist.Artist] = []
-    if any(not cell.delivered and not cell.pending for cell in cells) or population.RunState.UNSOLVED in states:
+    if any(not cell.delivered and not cell.pending for cell in cells) or population_answers.RunState.UNSOLVED in states:
         handles.append(
             matplotlib.lines.Line2D(
                 [],
@@ -840,7 +840,7 @@ def status_handles(metrics: Sequence[Metric]) -> list[matplotlib.artist.Artist]:
         )
     if any(cell.pending for cell in cells):
         handles.append(plotstyle.pending_legend_mark(LEGEND_MARK_PT))
-    if population.RunState.OWED in states:
+    if population_answers.RunState.OWED in states:
         owed = plotstyle.pending_legend_mark(LEGEND_MARK_PT)
         owed.set_label(OWED_LABEL)
         handles.append(owed)
@@ -998,7 +998,7 @@ def fit_canvas(
 
 
 def run_cells(runs: pd.DataFrame, kernels: Sequence[str]) -> tuple[KernelCell, ...]:
-    """One cell per kernel of ``kernels`` that ONE setup's :func:`population.designed_runs` rows ran: its
+    """One cell per kernel of ``kernels`` that ONE setup's :func:`population_answers.designed_runs` rows ran: its
     runs in run order, and its graded runs' values (unsolved at 1x) as the episodes its box is over."""
     cells: list[KernelCell] = []
     for kernel in kernels:
@@ -1010,17 +1010,17 @@ def run_cells(runs: pd.DataFrame, kernels: Sequence[str]) -> tuple[KernelCell, .
         made = tuple(
             Run(
                 int(index),
-                float(value) if state == population.RunState.SOLVED else population.NOT_DELIVERED,
+                float(value) if state == population_answers.RunState.SOLVED else population.NOT_DELIVERED,
                 state,
             )
             for index, value, state in zip(
                 mine[population.SLOT_COLUMN].tolist(),
                 mine["speedup"].tolist(),
-                mine[population.RUN_STATE_COLUMN].tolist(),
+                mine[population_answers.RUN_STATE_COLUMN].tolist(),
                 strict=True,
             )
         )
-        graded = tuple(sorted(run.value for run in made if run.state != population.RunState.OWED))
+        graded = tuple(sorted(run.value for run in made if run.state != population_answers.RunState.OWED))
         cells.append(KernelCell(kernel, graded, runs=made))
     return tuple(cells)
 

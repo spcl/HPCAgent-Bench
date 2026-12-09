@@ -5,7 +5,7 @@
 An episode's cost is every token the agent spent on its own account; tokens lost to infrastructure are not
 charged. The driver records each attempt's cause (``agent``, ``limit``, ``infra``; ``unclassified`` on older ledgers;
 tests/test_agent_driver_crash_resume.py covers the driver side); the episode row carries the final attempt's
-``cause`` and the void earlier attempts' ``void_effective_tokens``, and ``population.slot_tokens`` costs a run slot
+``cause`` and the void earlier attempts' ``void_effective_tokens``, and ``population_answers.slot_tokens`` costs a run slot
 from its launches' causes. One test per row of the rule, the cost tables, and a database from before causes.
 
 THE FIXTURE IS THE PRODUCTION SHAPE end to end once (sqlite): a driver record merged into a results DB, extracted,
@@ -25,7 +25,7 @@ pytest.importorskip("numpy")
 import pandas as pd
 
 from hpcagent_bench.results import extract, extract_rows, studies
-from hpcagent_bench.stats import population
+from hpcagent_bench.stats import population_answers
 from tests import results_seed
 from tests.fresh_module import module_at
 
@@ -148,9 +148,9 @@ def test_the_episode_row_carries_the_cause_and_the_void_tokens_apart_from_the_co
     (row,) = frame[frame.row_kind == "episode"].to_dict("records")
     assert (row["tokens"], row["tokens_crashed"], row["tokens_void"]) == (FINAL_TOKENS, CRASHED_TOKENS, VOID_TOKENS)
     assert row["episode_cause"] == "agent"
-    episodes = population.episode_tokens(frame)
+    episodes = population_answers.episode_tokens(frame)
     assert episodes.tokens.tolist() == [COUNTED_TOKENS]
-    assert episodes[population.VOID_COLUMN].tolist() == [VOID_TOKENS]
+    assert episodes[population_answers.VOID_COLUMN].tolist() == [VOID_TOKENS]
 
 
 def test_a_database_from_before_causes_loads_and_reads_as_the_former_default(tmp_path: pathlib.Path) -> None:
@@ -160,8 +160,8 @@ def test_a_database_from_before_causes_loads_and_reads_as_the_former_default(tmp
     (row,) = frame[frame.row_kind == "episode"].to_dict("records")
     assert row["tokens_void"] == 0
     assert row["episode_cause"] in ("", None) or pd.isna(row["episode_cause"])
-    assert population.kernel_tokens(frame).to_dict() == {KERNEL: COUNTED_TOKENS}
-    assert population.slot_tokens(frame)[population.VOID_COLUMN].tolist() == [0.0]
+    assert population_answers.kernel_tokens(frame).to_dict() == {KERNEL: COUNTED_TOKENS}
+    assert population_answers.slot_tokens(frame)[population_answers.VOID_COLUMN].tolist() == [0.0]
 
 
 # -- the rules on frames of the production shape ---------------------------------
@@ -225,13 +225,13 @@ def test_rule_2_the_agents_own_failure_is_counted_and_stands_unsolved() -> None:
     place is one attempt counted once: it leaves one transcript and nothing void, so the task row's tokens are the
     cost."""
     frame = submissions([task("w0", FINAL_TOKENS, "agent", 10, tokens_crashed=CRASHED_TOKENS)])
-    assert population.kernel_tokens(frame).to_dict() == {"k": COUNTED_TOKENS}
-    assert population.slot_tokens(frame)[population.VOID_COLUMN].tolist() == [0.0]
+    assert population_answers.kernel_tokens(frame).to_dict() == {"k": COUNTED_TOKENS}
+    assert population_answers.slot_tokens(frame)[population_answers.VOID_COLUMN].tolist() == [0.0]
 
     resumed = submissions([answer(10), task("w0", FINAL_TOKENS, "agent", 10, tokens_crashed=0, tokens_void=0)])
-    slots = population.slot_tokens(resumed)
+    slots = population_answers.slot_tokens(resumed)
     assert slots.tokens.tolist() == [FINAL_TOKENS]
-    assert slots[population.VOID_COLUMN].tolist() == [0.0]
+    assert slots[population_answers.VOID_COLUMN].tolist() == [0.0]
 
 
 def test_rule_4_an_infra_launch_is_void_and_reported_beside_its_rerun() -> None:
@@ -240,8 +240,8 @@ def test_rule_4_an_infra_launch_is_void_and_reported_beside_its_rerun() -> None:
     are reported beside it. A launch stopped by its token cap (cause limit) and a later launch of the slot that
     answered both count."""
     limited = submissions([task("w0", 400.0, "limit", 10), answer(30), task("w0", FINAL_TOKENS, "agent", 30)])
-    assert population.kernel_tokens(limited).to_dict() == {"k": 400.0 + FINAL_TOKENS}
-    assert population.slot_tokens(limited)[population.VOID_COLUMN].tolist() == [0.0]
+    assert population_answers.kernel_tokens(limited).to_dict() == {"k": 400.0 + FINAL_TOKENS}
+    assert population_answers.slot_tokens(limited)[population_answers.VOID_COLUMN].tolist() == [0.0]
 
     faulted = {
         "row_kind": "attempt",
@@ -261,13 +261,13 @@ def test_rule_4_an_infra_launch_is_void_and_reported_beside_its_rerun() -> None:
             task("w0", FINAL_TOKENS, "agent", 30, tokens_void=VOID_TOKENS),
         ]
     )
-    (slot,) = population.slot_tokens(frame).to_dict("records")
+    (slot,) = population_answers.slot_tokens(frame).to_dict("records")
     assert slot["tokens"] == FINAL_TOKENS
-    assert slot[population.VOID_COLUMN] == 400.0 + 200.0 + VOID_TOKENS
-    point = population.kernel_medians(frame)
+    assert slot[population_answers.VOID_COLUMN] == 400.0 + 200.0 + VOID_TOKENS
+    point = population_answers.kernel_medians(frame)
     assert point is not None
     assert point["tokens"] == pytest.approx(FINAL_TOKENS)
-    assert point[population.VOID_SHARE_COLUMN] == pytest.approx(630.0 / (FINAL_TOKENS + 630.0))
+    assert point[population_answers.VOID_SHARE_COLUMN] == pytest.approx(630.0 / (FINAL_TOKENS + 630.0))
 
 
 def test_a_launch_without_a_cause_or_rerun_for_a_changed_task_is_left_out_as_before() -> None:
@@ -285,8 +285,8 @@ def test_a_launch_without_a_cause_or_rerun_for_a_changed_task_is_left_out_as_bef
     frame = submissions(
         [task("w0", 400.0, "", 10), task("w0", 200.0, "agent", 20), changed, answer(30), task("w0", 100.0, "", 30)]
     )
-    (slot,) = population.slot_tokens(frame).to_dict("records")
-    assert (slot["tokens"], slot[population.VOID_COLUMN]) == (100.0, 0.0)
+    (slot,) = population_answers.slot_tokens(frame).to_dict("records")
+    assert (slot["tokens"], slot[population_answers.VOID_COLUMN]) == (100.0, 0.0)
 
 
 # -- the cost tables report the void share ------------------------------------
