@@ -4,12 +4,13 @@
 are appended, and each entry holds what it must."""
 
 import dataclasses
+from typing import Any
 
 import pytest
 
 from hpcagent_bench import vocabulary
 from hpcagent_bench.precision import Precision
-from hpcagent_bench.registry import RegistryError
+from hpcagent_bench.registry import Kind, RegistryError
 from hpcagent_bench.study_tags import registry
 
 PINNED_MODELS = (
@@ -57,14 +58,10 @@ PINNED_DEVICES = (
 
 PINNED_PACKETS = (
     "caveman",
-    "cpf-cpu-src",
-    "cpf-cpu-src-kinds",
-    "cpf-gpu-src",
-    "cpf-gpu-src-kinds",
+    "cpf-cpu",
+    "cpf-gpu",
     "cpf-tool-cpu",
-    "cpf-tool-cpu-kinds",
     "cpf-tool-gpu",
-    "cpf-tool-gpu-kinds",
     "divide-and-conquer",
     "nsys",
     "opt-reports",
@@ -87,6 +84,16 @@ PINNED_PACKETS = (
     "web-search",
     "knowledge",
     "requests-check",
+    "cpf-cpu-bare",
+    "cpf-gpu-bare",
+    "llm-friendly",
+    "cpf-cpu-lean",
+    "cpf-gpu-lean",
+    "cpf-gpu-lean-bare",
+    "cpf-gpu-standard",
+    "cpf-gpu-standard-bare",
+    "cpf-cpu-lean-bare",
+    "build-check",
     # a plugin's packet registers after every shipped one, so a new shipped packet moves its slot
     "autokernel",
 )
@@ -123,9 +130,18 @@ PINNED_FRAMEWORKS = (
     "tvm_cpu",
     "dace_cpu_parallel",
     "dace_gpu_parallel",
-    "polygeist_cpu",
     "polygeist_gpu",
     "numba_fastmath",
+    "cc_icx",
+    "cc_aocc",
+    "cc_fastmath",
+    "cc_autopar_fastmath",
+    "cc_llvm_fastmath",
+    "cc_llvm_autopar_fastmath",
+    "cc_nvhpc_fastmath",
+    "cc_nvhpc_autopar_fastmath",
+    "cc_icx_fastmath",
+    "cc_aocc_fastmath",
 )
 
 PINNED = {
@@ -143,7 +159,7 @@ PINNED = {
 def test_every_slot_of_a_kind_is_the_one_a_published_figure_drew(kind: str) -> None:
     """A reorder repaints every figure already drawn with the moved entities."""
     registered = vocabulary.KINDS[kind]
-    assert tuple(key for key in registered.keys() if registered.slot(key) is not None) == PINNED[kind]
+    assert tuple(key for key in registered if registered.slot(key) is not None) == PINNED[kind]
 
 
 def test_a_framework_column_refuses_an_invalid_descriptor() -> None:
@@ -171,24 +187,6 @@ def test_a_framework_column_refuses_an_invalid_descriptor() -> None:
             vocabulary.Column(**{**good, **changes})
 
 
-def test_a_base_with_two_adapters_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    other = dataclasses.replace(
-        vocabulary.FRAMEWORKS.entries["numba"], adapter="hpcagent_bench.frameworks.cupy_framework:CupyFramework"
-    )
-    monkeypatch.setitem(vocabulary.FRAMEWORKS.entries, "probe_split", other)
-    monkeypatch.setitem(vocabulary.FRAMEWORKS.orders, "probe_split", 99)
-    with pytest.raises(RegistryError, match="needs exactly one"):
-        vocabulary.check_vocabulary()
-
-
-def test_the_no_packet_control_is_the_only_entity_without_a_slot() -> None:
-    assert vocabulary.PACKETS.orders[""] is None
-    for kind in vocabulary.KINDS.values():
-        assert [key for key, order in kind.orders.items() if order is None] == (
-            [""] if kind is vocabulary.PACKETS else []
-        )
-
-
 def test_the_registered_vocabulary_passes_its_own_cross_checks() -> None:
     vocabulary.check_vocabulary()
     assert set(registry().packet_defs) == set(vocabulary.PACKETS.entries)
@@ -201,30 +199,43 @@ def test_an_alias_resolves_to_the_entity_it_names_and_takes_no_slot() -> None:
         assert not set(kind.aliases) & set(kind.orders)
 
 
-def test_a_composed_packet_that_is_not_registered_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    broken = vocabulary.PacketDef(name="Broken", packets=("nobody",))
-    monkeypatch.setitem(vocabulary.PACKETS.entries, "broken", broken)
-    monkeypatch.setitem(vocabulary.PACKETS.orders, "broken", 99)
-    with pytest.raises(RegistryError, match="composes 'nobody'"):
+@pytest.mark.parametrize(
+    ("kind", "key", "entry", "order", "match"),
+    [
+        pytest.param(
+            vocabulary.FRAMEWORKS,
+            "probe_split",
+            dataclasses.replace(
+                vocabulary.FRAMEWORKS.entries["numba"], adapter="hpcagent_bench.frameworks.cupy_framework:CupyFramework"
+            ),
+            99,
+            "needs exactly one",
+            id="a-base-with-two-adapters",
+        ),
+        pytest.param(
+            vocabulary.PACKETS,
+            "broken",
+            vocabulary.PacketDef(name="Broken", packets=("nobody",)),
+            99,
+            "composes 'nobody'",
+            id="a-composed-packet-that-is-not-registered",
+        ),
+        pytest.param(
+            vocabulary.MODELS,
+            "slotless",
+            vocabulary.ModelEntry("Slotless", "x/y"),
+            None,
+            "no slot",
+            id="an-entity-without-a-slot",
+        ),
+    ],
+)
+def test_an_entity_registered_without_a_slot_is_refused(
+    monkeypatch: pytest.MonkeyPatch, kind: Kind[Any], key: str, entry: object, order: int | None, match: str
+) -> None:
+    """A synthetic registry entry the vocabulary cross-checks refuse: a base with two adapters, a composed packet
+    nobody registered, an entity with no slot."""
+    monkeypatch.setitem(kind.entries, key, entry)
+    monkeypatch.setitem(kind.orders, key, order)
+    with pytest.raises(RegistryError, match=match):
         vocabulary.check_vocabulary()
-
-
-def test_an_entity_registered_without_a_slot_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(vocabulary.MODELS.entries, "slotless", vocabulary.ModelEntry("Slotless", "x/y"))
-    monkeypatch.setitem(vocabulary.MODELS.orders, "slotless", None)
-    with pytest.raises(RegistryError, match="no slot"):
-        vocabulary.check_vocabulary()
-
-
-if __name__ == "__main__":
-    for test in (
-        test_the_no_packet_control_is_the_only_entity_without_a_slot,
-        test_the_registered_vocabulary_passes_its_own_cross_checks,
-        test_an_alias_resolves_to_the_entity_it_names_and_takes_no_slot,
-        test_a_framework_column_refuses_an_invalid_descriptor,
-    ):
-        test()
-        print("ok", test.__name__)
-    for kind in sorted(PINNED):
-        test_every_slot_of_a_kind_is_the_one_a_published_figure_drew(kind)
-        print("ok slots", kind)

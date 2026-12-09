@@ -4,7 +4,7 @@ import ast
 import copy
 from collections.abc import Callable, Sequence
 
-from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for, store_, walk_nodes
+from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for, reads_any, store_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import shape_exprs_equal
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import iter_extent_of, span_multiple_of
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
@@ -30,9 +30,9 @@ from hpcagent_bench.translators.numpyto_common.lowering.overlap import (
 )
 from hpcagent_bench.translators.numpyto_common.lowering.shape_harvest import is_scalar_helper_call
 from hpcagent_bench.translators.numpyto_common.lowering.shape_reads import is_newaxis, negative_literal_offset
-from hpcagent_bench.translators.numpyto_common.parallelism import index_exprs
 from hpcagent_bench.translators.numpyto_common.lowering.slice_scalarize import SliceToScalarRewriter
 from hpcagent_bench.translators.numpyto_common.lowering.views import refuse_scalarising_a_contraction
+from hpcagent_bench.translators.numpyto_common.parallelism import index_exprs
 from hpcagent_bench.translators.numpyto_common.subscripts import has_slice_subscript
 
 __all__ = [
@@ -117,12 +117,14 @@ class SliceFusion(ast.NodeTransformer):
         self.overlap_temps: dict[str, tuple[tuple[str, ...], str]] = {}
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
+        """Fuse a slice assignment into one loop."""
         self.generic_visit(node)
         if len(node.targets) != 1:
             return node
         return self.rewrite_(node.targets[0], node.value, aug_op=None) or node
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST | list[ast.stmt]:
+        """Fuse a slice augmented assignment into one loop."""
         self.generic_visit(node)
         return self.rewrite_(node.target, node.value, aug_op=node.op) or node
 
@@ -237,6 +239,7 @@ class SliceFusion(ast.NodeTransformer):
         return body[0] if len(body) == 1 else body
 
     def axis_length(self, array_name: str, axis: int) -> ast.expr:
+        """The length of axis ``axis`` of ``array_name``; an unknown shape is refused."""
         shape = self.array_shapes.get(array_name)
         if shape is None or axis >= len(shape):
             raise NotImplementedError(
@@ -333,11 +336,13 @@ class HoistInvariantSelfReads(ast.NodeTransformer):
         self._by_source: dict[str, str] = {}
 
     def visit_IfExp(self, node: ast.IfExp | ast.BoolOp) -> ast.AST:
+        """Leave conditional reads unhoisted."""
         return node
 
     visit_BoolOp = visit_IfExp
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        """Stage a loop-invariant element read of the written array into a temporary."""
         self.generic_visit(node)
         if not self.is_invariant_element(node):
             return node
@@ -366,7 +371,7 @@ class HoistInvariantSelfReads(ast.NodeTransformer):
             if isinstance(dim, ast.Attribute) and dim.attr == "newaxis":
                 return False
             # An index ARRAY makes the read a gather, whose result is not one element.
-            if any(isinstance(n, ast.Name) and n.id in self.array_shapes for n in walk_nodes(dim)):
+            if reads_any(dim, self.array_shapes):
                 return False
         return True
 
@@ -413,6 +418,7 @@ class LiftFreshArrayFromSlices(ast.NodeTransformer):
         return self.new_locals
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
+        """Lift a slice-valued assignment to a fresh array into an allocation and a fused loop."""
         self.generic_visit(node)
         if len(node.targets) != 1:
             return node

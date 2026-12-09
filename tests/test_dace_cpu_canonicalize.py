@@ -16,6 +16,7 @@ from hpcagent_bench.cpf.cache import CACHE_ENV as CPF_CACHE_ENV
 from hpcagent_bench.frameworks import Benchmark
 from hpcagent_bench.frameworks.dace_framework import DaceFramework, pipeline_canonicalize
 from hpcagent_bench.spec import BenchSpec
+from tests.optional_imports import needs_returned_arguments
 
 
 @dace.program
@@ -30,6 +31,14 @@ def make_base_sdfg() -> dace.SDFG:
 
 
 def test_cpu_canonicalize_runs_the_fork_canonicalize_pipeline(base_sdfg: dace.SDFG) -> None:
+    import dace.transformation.auto.auto_optimize as dace_auto_opt
+
+    # The control: auto_optimize never sets the marker, or a True default would make the check below vacuous.
+    dace_auto_opt.auto_optimize(copy.deepcopy(base_sdfg), dace.dtypes.DeviceType.CPU, symbols={})
+    assert not any(sd.openmp_array_reductions for sd in base_sdfg.all_sdfgs_recursive()), (
+        "openmp_array_reductions is already set before canonicalize runs, so it cannot tell the "
+        "two pipelines apart -- pick a different marker"
+    )
     ctx = DaceFramework("dace_cpu_canon").build_context()
     assert ctx.device is dace.dtypes.DeviceType.CPU, "dace_cpu_canon did not resolve to the CPU device"
 
@@ -37,17 +46,6 @@ def test_cpu_canonicalize_runs_the_fork_canonicalize_pipeline(base_sdfg: dace.SD
 
     assert all(sd.openmp_array_reductions for sd in base_sdfg.all_sdfgs_recursive()), (
         "the CPU canon flavor did not go through canonicalize; it is being scored on auto_optimize under the same name"
-    )
-
-
-def test_auto_optimize_alone_does_not_set_the_marker(base_sdfg: dace.SDFG) -> None:
-    """The control: without it, a True default would make the test above vacuous."""
-    import dace.transformation.auto.auto_optimize as dace_auto_opt
-
-    dace_auto_opt.auto_optimize(copy.deepcopy(base_sdfg), dace.dtypes.DeviceType.CPU, symbols={})
-    assert not any(sd.openmp_array_reductions for sd in base_sdfg.all_sdfgs_recursive()), (
-        "openmp_array_reductions is already set before canonicalize runs, so it cannot tell the "
-        "two pipelines apart -- pick a different marker"
     )
 
 
@@ -67,9 +65,33 @@ def test_the_canon_column_reads_the_canonical_sdfg_the_cpf_prerender_caches(
     assert loaded.openmp_array_reductions, "the cached graph is not canonical"
 
 
+def test_a_pinned_canon_column_reads_the_canonical_sdfg_rendered_at_the_pin(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With ``HPCAGENT_BENCH_CPF_DACE_COMMIT`` naming the dace a canonical SDFG was rendered at, an image with another
+    dace times that SDFG; without the pin the lookup misses and canonicalizes again under the installed dace's key."""
+    framework = DaceFramework("dace_cpu_canon")
+    framework.set_datatype("float64")
+    bench = cast("Benchmark", types.SimpleNamespace(spec=BenchSpec.load("jacobi_1d")))
+    candidate = cpf_canonical.dace_commit()
+    rendered = framework.cached_canonical(bench, tmp_path)
+    monkeypatch.setattr(cpf_canonical, "dace_commit", lambda: "0" * 40)
+    monkeypatch.setenv("HPCAGENT_BENCH_CPF_DACE_COMMIT", candidate)
+    monkeypatch.setattr(cpf_canonical, "produce", lambda *args: pytest.fail("the pinned entry was not found"))
+    assert framework.cached_canonical(bench, tmp_path).to_json() == rendered.to_json()
+
+    produced: list[str] = []
+    monkeypatch.setattr(cpf_canonical, "produce", lambda spec, impl, key, *rest: produced.append(key))
+    monkeypatch.delenv("HPCAGENT_BENCH_CPF_DACE_COMMIT")
+    with pytest.raises(RuntimeError, match="was not published"):
+        framework.cached_canonical(bench, tmp_path)
+    assert len(produced) == 1, "an unpinned lookup on another dace found the candidate's entry"
+
+
 def test_the_canon_column_drops_a_returned_copy_of_an_argument(monkeypatch: pytest.MonkeyPatch) -> None:
     """vector_stencil_4d_vc returns its ``out_grid`` argument: as in the native bridge, the timed canon column must
     not pay for copying it into ``__return``."""
+    needs_returned_arguments()
     monkeypatch.delenv(CPF_CACHE_ENV, raising=False)
     framework = DaceFramework("dace_cpu_canon")
     framework.set_datatype("float64")

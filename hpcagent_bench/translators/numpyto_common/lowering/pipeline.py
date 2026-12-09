@@ -16,8 +16,8 @@ from hpcagent_bench.translators.numpyto_common.frontend import (
 )
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR, descs, stamp_symbol_assumptions
 from hpcagent_bench.translators.numpyto_common.lib_nodes.array_methods import ArrayMethodRewriter
-from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import DIM_IDENT_RE
 from hpcagent_bench.translators.numpyto_common.lib_nodes.blas import BLAS_GEMM_MARKER, BLAS_GEMM_STRIDED_MARKER
+from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import DIM_IDENT_RE
 from hpcagent_bench.translators.numpyto_common.lib_nodes.fft import FFT_LIBRARY_MARKER, FFTN_LIBRARY_MARKER
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import const_or_name
 from hpcagent_bench.translators.numpyto_common.lib_nodes.linalg import reset_temp_counters
@@ -55,7 +55,6 @@ from hpcagent_bench.translators.numpyto_common.lowering.constructors import (
     MgridLowering,
     ZerosRewriter,
 )
-from hpcagent_bench.translators.numpyto_common.lowering.fft_grid import FftGridReshapeRewriter
 from hpcagent_bench.translators.numpyto_common.lowering.forward_subst import (
     ForwardSubstituteInvariantScalars,
     SelfAssignDropper,
@@ -67,7 +66,7 @@ from hpcagent_bench.translators.numpyto_common.lowering.masks import (
     collect_bool_names,
 )
 from hpcagent_bench.translators.numpyto_common.lowering.mathfuncs import MathRewriter
-from hpcagent_bench.translators.numpyto_common.lowering.reshape_attr import ShapeAttrToReshape
+from hpcagent_bench.translators.numpyto_common.lowering.nonzero_rows import NonzeroRowsToGuardedLoop
 from hpcagent_bench.translators.numpyto_common.lowering.scatter import ScatterAtRewriter
 from hpcagent_bench.translators.numpyto_common.lowering.shape_harvest import collect_dim_aliases, harvest_local_shapes
 from hpcagent_bench.translators.numpyto_common.lowering.shape_reads import (
@@ -86,7 +85,6 @@ from hpcagent_bench.translators.numpyto_common.lowering.signature import (
 from hpcagent_bench.translators.numpyto_common.lowering.slice_fusion import LiftFreshArrayFromSlices, SliceFusion
 from hpcagent_bench.translators.numpyto_common.lowering.ssa import ssa_rename_reassigned
 from hpcagent_bench.translators.numpyto_common.lowering.sugar import (
-    DaceMapRewriter,
     MembershipToComparisons,
     UnrollConstRangeComprehension,
 )
@@ -100,7 +98,7 @@ from hpcagent_bench.translators.numpyto_common.lowering.views import (
     PadImplicitTrailingSlices,
     fold_slice_view_aliases,
     fold_subarray_aliases,
-    write_back_reshape_views,
+    write_back_views,
 )
 from hpcagent_bench.translators.numpyto_common.lowering.whole_array import WholeArrayAssignRewriter
 from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
@@ -166,6 +164,7 @@ class LoweringContext:
         "inl_defs",
         "iter_rewriter",
         "kir",
+        "lapack_library",
         "lib_rewriter",
         "lib_shape_table",
         "local_dtypes",
@@ -176,6 +175,7 @@ class LoweringContext:
         "scalar_temps",
         "shapes",
         "sibling_scalar_helpers",
+        "sort_library",
         "tree",
         "wa_rewriter",
         "zeros",
@@ -197,6 +197,10 @@ class LoweringContext:
         self.fft_library: bool = False
         #: Target renders a batched / N-D np.fft.* as FFTN_LIBRARY_MARKER; see :func:`lower`.
         self.fft_library_nd: bool = False
+        #: Target renders np.sort / np.argsort as SORT_LIBRARY_MARKER; see :func:`lower`.
+        self.sort_library: bool = False
+        #: Target renders np.linalg.solve as SOLVE_LIBRARY_MARKER (LAPACK ?gesv); see :func:`lower`.
+        self.lapack_library: bool = False
         #: By-value scalar helpers this IR can call but does not itself list -- a HELPER body's
         #: own IR carries no helper list, so its siblings are handed down by :func:`lower`.
         self.sibling_scalar_helpers: set[str] = set()
@@ -298,6 +302,10 @@ def lp_normalize_calls(ctx: LoweringContext) -> None:
     # as a loop (np.concatenate's im2col taps), and no later pass can see through one.
     UnrollConstRangeComprehension().visit(tree)
     MembershipToComparisons().visit(tree)
+    # Before any pass sizes a local: a data-dependent np.nonzero selection has no extent, its row loop does.
+    seed_ranks = {name: len(shape) for name, shape in ash.items()}
+    seed_ranks.update((desc.name, 0) for desc in descs(ctx.kir.scalars, ctx.kir.symbols))
+    NonzeroRowsToGuardedLoop(tree, seed_ranks).run()
     # ``X = alloc(...) if cond else None`` -> ``X = alloc(...)`` before the zeros
     # harvester runs, so the conditionally-allocated buffer is seen as a plain local
     # (the backends have no ``None``; reads are guarded by the same ``cond``).
@@ -350,7 +358,6 @@ def lp_normalize_calls(ctx: LoweringContext) -> None:
     MathRewriter(
         set(ash.keys()) | set(ctx.lib_shape_table.keys()), defer_array_capable=True, user_functions=user_functions(ctx)
     ).visit(tree)
-    DaceMapRewriter().visit(tree)
     # ``a = b = v``: ``v`` once -- a temp for a scalar, one name for an array's one buffer.
     chain_ranks = {name: len(shape) for name, shape in ash.items()}
     chain_ranks.update((desc.name, 0) for desc in descs(ctx.kir.scalars, ctx.kir.symbols))
@@ -401,10 +408,6 @@ def lp_pre_libnode_normalize(ctx: LoweringContext) -> None:
     # pair of per-element init loops -- before the main harvest so the resulting
     # fresh arrays get their shape registered like any other local.
     MgridLowering().visit(tree)
-    ast.fix_missing_locations(tree)
-    # Pre-pass: rewrite ``x.shape = expr`` -> ``x = np.reshape(x, expr)``. Handles
-    # chained ``Xi.shape = Yi.shape = expr`` too. Mandelbrot2 canonical uses this.
-    ShapeAttrToReshape().visit(tree)
     ast.fix_missing_locations(tree)
     # Forward-substitute a shape-tuple local (``shp = (Lb, Lb, Lb, nstate)`` --
     # the seed-time fold of a declared-array-based ``shp = Y.shape``) into its uses
@@ -612,20 +615,14 @@ def lp_normalize_index_access(ctx: LoweringContext) -> None:
 
 
 def lp_libnode_expand(ctx: LoweringContext) -> None:
-    """FFT-grid + reshape normalisation, then the LibNode expander (reductions /
+    """Reshape normalisation, then the LibNode expander (reductions /
     matmul / linalg); a second free-name promotion for structural scalars."""
     tree = ctx.tree
-    # Flat-grid FFT idiom (vexx invfft/fwfft: reshape-to-grid -> fftn over the
-    # grid axes -> reshape-back) -> materialised reshape + fft temps, so the
-    # reshape/DFT expanders below see bare Names with known shapes.
-    FftGridReshapeRewriter(ctx.lib_shape_table, ctx.local_dtypes, [0]).visit(tree)
-    ast.fix_missing_locations(tree)
-    # Normalize ``X.reshape(a, b)`` method form to ``np.reshape(X, (a, b))``
-    # AFTER the FFT idiom match (which consumes its own reshape chains) so the
+    # Normalize ``X.reshape(a, b)`` method form to ``np.reshape(X, (a, b))`` so the
     # single expand_reshape path serves lulesh's varargs spelling.
     ReshapeMethodRewriter().visit(tree)
-    # A reshape is lowered as a copy; a store through the reshaped name must still reach the array it views.
-    write_back_reshape_views(tree, ctx.lib_shape_table)
+    # A reshape or a slice view is lowered as a copy; a store through the view must still reach the array it views.
+    write_back_views(tree, ctx.lib_shape_table)
     # ... and the reduction methods, for the same reason: one function-form path per op instead of
     # a receiver-shape special case in every expander.
     ArrayMethodRewriter(set(ctx.original_kir.sparse or {})).visit(tree)
@@ -661,6 +658,8 @@ def lp_libnode_expand(ctx: LoweringContext) -> None:
         opmath=ctx.kir.opmath,
         fft_library=ctx.fft_library,
         fft_library_nd=ctx.fft_library_nd,
+        sort_library=ctx.sort_library,
+        lapack_library=ctx.lapack_library,
         extent_values={
             name: value
             for name, value in {**ctx.kir.pinned_consts, **ctx.kir.shape_only_consts}.items()
@@ -1352,6 +1351,8 @@ def lower(
     scalar_helpers: set[str] | None = None,
     fft_library_nd: bool = False,
     blas_complex: bool = False,
+    sort_library: bool = False,
+    lapack_library: bool = False,
 ) -> KernelIR:
     """Return a lowered copy of ``kir`` ready for backend emission.
 
@@ -1386,6 +1387,10 @@ def lower(
     with no BLAS_GEMM_MARKER renderer (Fortran, numba) can still opt into this one.
     ``fft_library_nd`` (numpyto_c only) also renders a batched / N-D transform as
     :data:`lib_nodes.FFTN_LIBRARY_MARKER` -- one ``fftw_plan_many_dft`` -- instead of the naive loop.
+    ``sort_library`` renders ``np.sort`` / ``np.argsort`` along the last axis as
+    :data:`lib_nodes.SORT_LIBRARY_MARKER` (qsort / std::sort / Fortran qsort); without it only a 1-D
+    ``np.sort`` lowers (DaCe). ``lapack_library`` (numpyto_c only) renders ``np.linalg.solve`` as
+    :data:`lib_nodes.SOLVE_LIBRARY_MARKER` -- LAPACK ``?gesv`` -- instead of the Gauss-Jordan loop nest.
 
     Set :data:`INVARIANT_ENV` in the environment to run
     :func:`assert_lowering_invariants` after every phase.
@@ -1400,6 +1405,8 @@ def lower(
     ctx.blas_complex = blas_complex
     ctx.fft_library = fft_library
     ctx.fft_library_nd = fft_library_nd
+    ctx.sort_library = sort_library
+    ctx.lapack_library = lapack_library
     ctx.sibling_scalar_helpers = set(scalar_helpers or ())
     for name_, phase in LOWER_PHASES:
         phase(ctx)

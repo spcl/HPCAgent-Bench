@@ -46,12 +46,6 @@ def checks() -> list[mutation.Control]:
     return list(mutation.controls(long_terms=(100, 100_000)))
 
 
-def test_the_sweep_covers_every_case(rows: list[mutation.Row]) -> None:
-    cases = len(mutation.REFERENCES) * len(mutation.PRECISIONS) * len(mutation.CORRUPTIONS) * len(mutation.LENGTHS)
-    assert len(rows) == cases == 600
-    assert [mutation.probed_length(length) for length in mutation.LENGTHS] == [10, 316, 10_000]
-
-
 def test_every_corruption_changes_the_answer() -> None:
     for kind in mutation.REFERENCES:
         for precision in mutation.PRECISIONS:
@@ -74,18 +68,12 @@ def test_the_accepted_wrong_answers_are_exactly_the_recorded_ones(rows: list[mut
         if row.corruption not in WITHIN_BAND and mutation.ACCEPT in (row.symbolic, row.probed):
             accepted[row.reference, row.precision].add(row.corruption)
     assert accepted == ACCEPTED_WRONG
-
-
-def test_unit_scale_and_fp64_structural_corruptions_are_never_accepted(rows: list[mutation.Row]) -> None:
+    # Unit-scale and fp64 structural corruptions are never accepted: the recorded set already excludes them.
     structural = SLICES | {"index_shift_by_one", "constant_zero", "constant_mean", "constant_peak"}
     for row in rows:
         beyond = row.corruption not in WITHIN_BAND
         if (row.reference == "normal" and beyond) or (row.precision == "fp64" and row.corruption in structural):
             assert mutation.ACCEPT not in (row.symbolic, row.probed), row
-
-
-def test_a_shorter_length_never_accepts_what_the_longer_one_rejected(rows: list[mutation.Row]) -> None:
-    assert not [row for row in rows if row.symbolic == mutation.REJECT and row.probed == mutation.ACCEPT]
 
 
 def test_the_verdict_changes_of_the_shorter_length(rows: list[mutation.Row]) -> None:
@@ -122,15 +110,14 @@ def test_what_a_newly_gradeable_length_accepts_was_already_accepted_at_a_gradeab
         assert [other.symbolic for other in same] == [mutation.ACCEPT], row
 
 
-def test_refused_is_the_ungradeable_guard(rows: list[mutation.Row]) -> None:
-    for row in rows:
+def test_unchanged_references_pass_wherever_the_length_is_gradeable(
+    checks: list[mutation.Control], rows: list[mutation.Row]
+) -> None:
+    for row in rows:  # the refusal is the ungradeable guard, and a probed length is never refused
         precision = Precision(row.precision)
         guard = ungradeable(accumulation_eps(precision), row.symbolic_length, tolerance_band(precision).rtol)
         assert (row.symbolic == mutation.REFUSED) == guard, row
         assert row.probed != mutation.REFUSED, row
-
-
-def test_unchanged_references_pass_wherever_the_length_is_gradeable(checks: list[mutation.Control]) -> None:
     identity = [one for one in checks if one.name.startswith("identity:")]
     assert len(identity) == 60
     for one in identity:

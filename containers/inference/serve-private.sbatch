@@ -44,6 +44,7 @@
 # Connecting from the laptop or from Daint: docs/serving/private-endpoint.md.
 #SBATCH --job-name=serve-private
 #SBATCH --nodes=1
+#SBATCH --hint=nomultithread
 #SBATCH --ntasks=1
 #SBATCH --exclusive
 #SBATCH --mem=0
@@ -96,14 +97,16 @@ ACCESS="${ACCESS:-tunnel}"
 REPO="${REPO:-$(git -C "${SLURM_SUBMIT_DIR:-${PWD}}" rev-parse --show-toplevel 2>/dev/null || true)}"
 GATE="${REPO}/containers/inference/verify-tools-reasoning.py"
 [[ -n "${REPO}" && -f "${GATE}" ]] || refuse "no checkout: set REPO or submit from inside one"
+# shellcheck source=private_endpoint.sh
+. "${REPO}/containers/inference/private_endpoint.sh"
 
 KEY_FILE="${KEY_FILE:-${HOME}/.config/hpcagent-bench/${PRESET}-endpoint.key}"
 EDF="${EDF:-${PRESET_EDF}}"
 LEGS="${LEGS:-${PRESET_LEGS}}"
-MODEL_REPO="${MODEL_REPO:-${PRESET_MODEL}}"
-SERVED_MODEL="${SERVED_MODEL:-hpcagent-bench-vllm}"
+VLLM_MODEL="${VLLM_MODEL:-${PRESET_MODEL}}"
+VLLM_SERVED_MODEL="${VLLM_SERVED_MODEL:-hpcagent-bench-vllm}"
 API_PORT="${API_PORT:-30000}"
-READY_TIMEOUT="${READY_TIMEOUT:-3600}"
+VLLM_READY_TIMEOUT_SECONDS="${VLLM_READY_TIMEOUT_SECONDS:-3600}"
 LOAD_CONCURRENCY="${LOAD_CONCURRENCY:-16}"
 REASONING_EFFORT="${REASONING_EFFORT:-}"
 # Operator words placed before --host/--port; they may not name the host, port, key or config.
@@ -118,28 +121,6 @@ MONITOR_PID=""
 # The interpreter of the preset's image, which runs the tools gate.
 declare -A IMAGE_PYTHON=([sglang]=/opt/venv/bin/python3 [vllm]=/usr/bin/python3)
 ENGINE_PYTHON="${IMAGE_PYTHON[${PRESET_ENGINE}]}"
-
-# Sets API_KEY, unexported, so srun --export=ALL never carries it.
-read_key_file() {
-    local mode
-    [[ -f "${KEY_FILE}" ]] || refuse "no key file ${KEY_FILE}; create it as the header shows"
-    mode="$(stat -c %a -- "${KEY_FILE}")"
-    [[ "${mode}" == 600 ]] || refuse "key file ${KEY_FILE} is mode ${mode}, not 600"
-    [[ "$(stat -c %u -- "${KEY_FILE}")" == "$(id -u)" ]] || refuse "key file ${KEY_FILE} is not owned by $(id -un)"
-    API_KEY="$(tr -d '\n' < "${KEY_FILE}")"
-    [[ ${#API_KEY} -ge 32 ]] || refuse "key in ${KEY_FILE} is shorter than 32 characters"
-    [[ "${API_KEY}" =~ ^[A-Za-z0-9._~+/=-]+$ ]] || refuse "key in ${KEY_FILE} has characters outside [A-Za-z0-9._~+/=-]"
-}
-
-validate_extra_args() {
-    local word
-    for word in ${EXTRA_ARGS}; do
-        case "${word}" in
-            --host*|--port*|--api*|--admin*|--config*|--tokenizer-worker*|--enable-metrics*)
-                refuse "EXTRA_ARGS may not set ${word%%=*}" ;;
-        esac
-    done
-}
 
 parse_leg() {  # sets LEG_TP and LEG_FRAC
     [[ "$1" =~ ^tp(1|2|4|8):(0\.[0-9]+)$ ]] || refuse "leg '$1' is not tp<1|2|4|8>:<0.fraction>"
@@ -156,38 +137,19 @@ use_access() {  # sets BIND_HOST and METRICS_FLAGS
     fi
     # sglang serves /metrics without the key, so off the loopback metrics stay off.
     METRICS_FLAGS=()
-    [[ "${SERVED_MODEL}${KEY_FILE}${NODE}" != *[\"\\]* ]] \
-        || refuse "ACCESS=alps: SERVED_MODEL, KEY_FILE and the node name may not contain a quote or a backslash"
+    [[ "${VLLM_SERVED_MODEL}${KEY_FILE}${NODE}" != *[\"\\]* ]] \
+        || refuse "ACCESS=alps: VLLM_SERVED_MODEL, KEY_FILE and the node name may not contain a quote or a backslash"
     local iface="${HPCAGENT_BENCH_BIND_IFACE:-}"
     [[ -n "${iface}" ]] || refuse "ACCESS=alps: set HPCAGENT_BENCH_BIND_IFACE (site layer) to the interface to bind"
     BIND_HOST="$(ip -4 -o addr show dev "${iface}" 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }')"
     [[ "${BIND_HOST}" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || refuse "ACCESS=alps: ${NODE} has no ${iface} IPv4 address"
 }
 
-make_private_dir() {
-    local acl
-    (umask 077 && mkdir -p -- "$1")
-    chmod 700 -- "$1"
-    # Scratch default ACLs (group:csstaff r-x) are inherited and beat umask.
-    if command -v setfacl >/dev/null 2>&1; then setfacl -b -- "$1" 2>/dev/null || true; fi
-    [[ "$(stat -c %a -- "$1")" == 700 ]] || refuse "$1 is not mode 700"
-    if command -v getfacl >/dev/null 2>&1; then
-        acl="$(getfacl -cp -- "$1" 2>/dev/null || true)"
-        if grep -qvE '^(user|group|other)::|^$' <<< "${acl}"; then refuse "$1 still carries extended ACL entries"; fi
-    fi
-}
-
-write_secret() {  # write_secret <file> <line>: printf is a builtin, so the content never reaches argv
-    (umask 077 && printf '%s\n' "$2" > "$1")
-    chmod 600 -- "$1"
-    [[ "$(stat -c %a -- "$1")" == 600 ]] || refuse "$1 is not mode 600"
-}
-
 sglang_argv() {  # sglang_argv <tp> <fraction> <port>: sets SERVER_ARGV
     # shellcheck disable=SC2206 # EXTRA_ARGS is an operator word list
     SERVER_ARGV=(/opt/venv/bin/python3 -m sglang.launch_server
         --config "${RUN_DIR}/sglang-auth.yaml"
-        --model-path "${MODEL_REPO}" --served-model-name "${SERVED_MODEL}"
+        --model-path "${VLLM_MODEL}" --served-model-name "${VLLM_SERVED_MODEL}"
         --tp-size "$1" --mem-fraction-static "$2" "${PRESET_FLAGS[@]}"
         --chat-template "${REPO}/containers/inference/chat-template-qwen38.jinja" --trust-remote-code --language-only --kv-cache-dtype fp8_e4m3
         --watchdog-timeout 1800 --context-length 262144 --mamba-full-memory-ratio 0.5 --max-running-requests 128
@@ -202,7 +164,7 @@ vllm_argv() {  # vllm_argv <tp> <fraction> <port>: sets SERVER_ARGV
     # shellcheck disable=SC2016,SC2206 # single quotes: expanded by the inner bash; EXTRA_ARGS is a word list
     SERVER_ARGV=(bash -c 'VLLM_API_KEY="$(cat "$1")"; export VLLM_API_KEY; shift; exec "$@"' key-loader
         "${RUN_DIR}/api.key"
-        /usr/bin/python3 -m vllm.entrypoints.cli.main serve "${MODEL_REPO}" --served-model-name "${SERVED_MODEL}"
+        /usr/bin/python3 -m vllm.entrypoints.cli.main serve "${VLLM_MODEL}" --served-model-name "${VLLM_SERVED_MODEL}"
         --tensor-parallel-size "$1" --gpu-memory-utilization "$2" "${PRESET_FLAGS[@]}"
         --chat-template "${REPO}/containers/inference/chat-template-qwen38.jinja" --trust-remote-code
         --max-model-len 262144 --max-num-seqs 128
@@ -221,7 +183,7 @@ without_key() {  # filter stdin: drop any line carrying the key (sglang logs ser
 
 wait_ready() {  # wait_ready <port> <dir>
     local deadline code
-    deadline=$(($(date +%s) + READY_TIMEOUT))
+    deadline=$(($(date +%s) + VLLM_READY_TIMEOUT_SECONDS))
     while :; do
         code="$(curl -s -o /dev/null -w '%{http_code}' "http://${BIND_HOST}:$1/health" || true)"
         [[ "${code}" == 200 ]] && return 0
@@ -231,7 +193,7 @@ wait_ready() {  # wait_ready <port> <dir>
             return 1
         fi
         if (($(date +%s) > deadline)); then
-            echo "not ready within ${READY_TIMEOUT}s" >&2
+            echo "not ready within ${VLLM_READY_TIMEOUT_SECONDS}s" >&2
             return 1
         fi
         sleep 15
@@ -245,26 +207,14 @@ record_memory() {  # record_memory <dir>
     cat "$1/memory.txt"
 }
 
-http_status() {  # http_status <port> <body> [header-file]
-    local auth=()
-    [[ $# -lt 3 ]] || auth=(-H "@$3")
-    curl -s -o /dev/null -w '%{http_code}' --max-time 600 -H 'Content-Type: application/json' "${auth[@]}" \
-        --data-binary "@$2" "http://${BIND_HOST}:$1/v1/chat/completions" || true
-}
-
 auth_checks() {  # auth_checks <port> <dir>
-    local closed open
-    closed="$(http_status "$1" "${RUN_DIR}/hello.json")"
-    open="$(http_status "$1" "${RUN_DIR}/hello.json" "${RUN_DIR}/auth.header")"
-    printf 'unauthenticated POST: %s (want 401)\nauthenticated POST:   %s (want 200)\n' "${closed}" "${open}" \
-        | tee "$2/auth.txt"
-    [[ "${closed}" == 401 && "${open}" == 200 ]]
+    private_auth_check "http://${BIND_HOST}:$1" "${RUN_DIR}/hello.json" "${RUN_DIR}/auth.header" | tee "$2/auth.txt"
 }
 
 tools_gate() {  # tools_gate <port> <dir>
     local rc=0
     srun --overlap --ntasks=1 --cpus-per-task=4 --export=ALL --environment="${EDF}" \
-        "${ENGINE_PYTHON}" "${GATE}" --base "http://${BIND_HOST}:$1" --model "${SERVED_MODEL}" \
+        "${ENGINE_PYTHON}" "${GATE}" --base "http://${BIND_HOST}:$1" --model "${VLLM_SERVED_MODEL}" \
         --api-key-file "${RUN_DIR}/api.key" --reasoning-effort "${REASONING_EFFORT}" \
         > "$2/tools-reasoning.out" 2>&1 || rc=$?
     cat "$2/tools-reasoning.out"
@@ -353,7 +303,7 @@ On your laptop, while this job runs (docs/serving/private-endpoint.md):
   ssh -N -J ${hops} -L 127.0.0.1:$1:127.0.0.1:$1 ${USER:-$(id -un)}@${node}
   curl -s http://127.0.0.1:$1/v1/chat/completions -H 'Content-Type: application/json' \\
     -H "@\$HOME/.config/hpcagent-bench/${header_name}" \\
-    -d '{"model": "${SERVED_MODEL}", "max_tokens": 128, "messages": [{"role": "user", "content": "Say hi."}]}'
+    -d '{"model": "${VLLM_SERVED_MODEL}", "max_tokens": 128, "messages": [{"role": "user", "content": "Say hi."}]}'
 Stop: Ctrl-C the tunnel, then scancel ${SLURM_JOB_ID:-<jobid>}.
 Do not share the key, the header file or this endpoint with anyone, project members included.
 EOF
@@ -362,7 +312,7 @@ EOF
 write_endpoint_file() {  # write_endpoint_file <port>: what alps-endpoint.sh reads; the key path, never the key
     local url="http://${BIND_HOST}:$1/v1"
     (umask 077 && printf '{"url": "%s", "served_model": "%s", "key_file": "%s", "node": "%s", "job_id": "%s"}\n' \
-        "${url}" "${SERVED_MODEL}" "${KEY_FILE}" "${NODE}" "${SLURM_JOB_ID:-dry-run}" > "${RUN_DIR}/endpoint.json")
+        "${url}" "${VLLM_SERVED_MODEL}" "${KEY_FILE}" "${NODE}" "${SLURM_JOB_ID:-dry-run}" > "${RUN_DIR}/endpoint.json")
 }
 
 alps_help() {  # alps_help <port>: how your own jobs elsewhere on Alps connect; never the key
@@ -402,34 +352,33 @@ cleanup() {
     rm -f -- "${RUN_DIR}/sglang-auth.yaml" "${RUN_DIR}/api.key" "${RUN_DIR}/auth.header"
 }
 
-read_key_file
-validate_extra_args
+private_key "${KEY_FILE}"
+# shellcheck disable=SC2086 # EXTRA_ARGS is an operator word list
+private_refuse_words EXTRA_ARGS ${EXTRA_ARGS}
 use_access
 read -r -a LEG_SPECS <<< "${LEGS}"
 ((${#LEG_SPECS[@]} > 0)) || refuse "LEGS is empty"
 for spec in "${LEG_SPECS[@]}"; do parse_leg "${spec}"; done
 [[ "${MODE}" == smoke ]] || LEG_SPECS=("${LEG_SPECS[0]}")
-[[ -d "${HF_HOME}/hub/models--${MODEL_REPO//\//--}" ]] || refuse "no ${MODEL_REPO} under ${HF_HOME}/hub"
+[[ -d "${HF_HOME}/hub/models--${VLLM_MODEL//\//--}" ]] || refuse "no ${VLLM_MODEL} under ${HF_HOME}/hub"
 # Partition table, image stamp and rocminfo agree before any secret is written or weights load.
 [[ "${DRY_RUN}" == 1 ]] || bash "${REPO}/containers/images/gpu_arch_check.sh" "${EDF}"
 
-make_private_dir "${RUN_DIR}"
+private_dir "${RUN_DIR}"
 trap cleanup EXIT
 # scancel sends TERM: leave through the EXIT trap so the secret files go.
 trap 'exit 143' TERM INT
-[[ "${PRESET_ENGINE}" != sglang ]] || write_secret "${RUN_DIR}/sglang-auth.yaml" "api-key: \"${API_KEY}\""
-write_secret "${RUN_DIR}/api.key" "${API_KEY}"
-write_secret "${RUN_DIR}/auth.header" "Authorization: Bearer ${API_KEY}"
+private_secrets "${RUN_DIR}"
 printf '{"model": "%s", "messages": [{"role": "user", "content": "Say hi."}], "max_tokens": 16}\n' \
-    "${SERVED_MODEL}" > "${RUN_DIR}/hello.json"
+    "${VLLM_SERVED_MODEL}" > "${RUN_DIR}/hello.json"
 filler="$(printf 'The kernel iterates over the array and accumulates into the result buffer. %.0s' {1..200})"
 printf '{"model": "%s", "messages": [{"role": "user", "content": "%s Explain loop tiling."}], "max_tokens": 256, "ignore_eos": true}\n' \
-    "${SERVED_MODEL}" "${filler}" > "${RUN_DIR}/load.json"
+    "${VLLM_SERVED_MODEL}" "${filler}" > "${RUN_DIR}/load.json"
 
 cat <<EOF
 job:      ${SLURM_JOB_ID:-dry run}
 preset:   ${PRESET} (partition ${PRESET_PARTITION}), mode ${MODE}
-model:    ${MODEL_REPO} as "${SERVED_MODEL}" (HF_HOME=${HF_HOME})
+model:    ${VLLM_MODEL} as "${VLLM_SERVED_MODEL}" (HF_HOME=${HF_HOME})
 image:    ${EDF}
 engine:   ${PRESET_ENGINE}, env ${PRESET_ENV[*]}
 access:   ${ACCESS}, --host ${BIND_HOST}

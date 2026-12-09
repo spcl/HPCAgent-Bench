@@ -5,9 +5,8 @@
 A comparison of two setups attributes their difference to the intervention, which holds only when both were allowed
 to spend the same: the same consumed-token cap, the same output-token cap and the same wall clock on every episode
 the comparison reads. The driver records the limits it enforced with each episode (``episodes.token_limit``,
-``output_token_limit``, ``time_limit_s``, where the token limits came from, the setup's ``RESUBMISSION``, and the
-scale and ``launch_kind`` of a resubmission); the extractor carries
-them on the episode row. :func:`setup_limits` reduces them per setup over the episodes an aggregate reads
+``output_token_limit``, ``time_limit_s``, where the token limits came from and the run protocol around them); the
+extractor carries them on the episode row. :func:`setup_limits` reduces them per setup over the episodes an aggregate reads
 (``population.latest_episodes``), :func:`compare` gives a pair its :class:`LimitsMatch`, and :func:`check` applies
 ``budgets.matched_limits``: ``flag`` reports, ``strict`` refuses, ``off`` makes no check and adds no column. The same
 module checks the task set (``budgets.matched_tasks``, :func:`check_tasks`): both setups ran the same kernels.
@@ -38,31 +37,35 @@ if TYPE_CHECKING:
     import pandas as pd
 
 __all__ = [
-    "LAUNCH_KIND_COLUMN",
+    "EXTENDED_SOURCE",
     "LIMIT_COLUMNS",
     "PAIR_COLUMNS",
     "PROTOCOL_COLUMNS",
     "REPAIR_COLUMNS",
-    "RESUBMIT_KIND",
-    "SCALE_COLUMNS",
     "SETUP_COLUMNS",
+    "TIMEOUT_RESULT",
     "Cut",
     "Limits",
     "LimitsMatch",
+    "MismatchedGradingError",
     "MismatchedLimitsError",
     "MismatchedTasksError",
     "SetupLimits",
     "announce",
+    "as_extended",
     "check",
+    "check_grading",
     "check_table",
     "check_task_table",
     "check_tasks",
+    "common_token_limits",
     "compare",
     "mode",
     "pair_columns",
     "pooled",
-    "setup_columns",
     "settings_block",
+    "setup_columns",
+    "setup_gradings",
     "setup_limits",
     "sides",
     "task_sides",
@@ -72,44 +75,33 @@ __all__ = [
 
 #: The episode-row columns that hold the limits an episode ran under, in :class:`Limits` field order.
 LIMIT_COLUMNS: tuple[str, str, str] = ("episode_token_limit", "episode_output_token_limit", "episode_time_limit_s")
-#: The episode-row columns that hold the scales its submission applied to its setup's own limits.
-SCALE_COLUMNS: tuple[str, str] = ("episode_token_scale", "episode_time_scale")
 #: The episode-row columns that hold the run protocol it ran under, in :class:`Limits` field order after the limits:
-#: where the token limits came from (``common`` or ``experiment``) and the setup's ``RESUBMISSION``.
+#: where the token limits came from (``common`` or ``experiment``), the repair and the auto-submission.
 PROTOCOL_COLUMNS: tuple[str, ...] = (
     "episode_limits_source",
-    "episode_resubmission",
     "episode_crash_relaunch",
     "episode_crash_attempts",
-    "episode_reply_cap_resumes",
+    "episode_reply_cap",
+    "episode_auto_submit",
 )
 #: The episode-row columns of what infrastructure repair cost a setup, totalled per setup in the settings sidecar.
 REPAIR_COLUMNS: tuple[str, ...] = ("episode_resumes", "episode_fresh_relaunches", "tokens_lost")
-#: The episode-row column that says why ``owed run`` launched it (``resubmit``: a second chance under RESUBMISSION).
-LAUNCH_KIND_COLUMN = "episode_launch_kind"
-RESUBMIT_KIND = "resubmit"
 #: What :func:`setup_columns` adds to a per-setup table.
 SETUP_COLUMNS: tuple[str, ...] = (
     "limits",
     "limits_unrecorded_episodes",
-    "extended_episodes",
-    "resubmitted_episodes",
 )
 #: What :func:`pair_columns` adds to a pairs table.
 PAIR_COLUMNS: tuple[str, ...] = (
     "limits_match",
     "limits_a",
     "limits_b",
-    "n_extended_a",
-    "n_extended_b",
-    "n_resubmitted_a",
-    "n_resubmitted_b",
 )
 
 
 class Limits(NamedTuple):
     """The limits one episode ran under (0 = no cap) and the run protocol around them: two episodes whose limits
-    came from different places or whose setups resubmit differently did not run under the same rules."""
+    came from different places or whose setups repair differently did not run under the same rules."""
 
     #: Consumed tokens; resumes included.
     tokens: int
@@ -119,13 +111,14 @@ class Limits(NamedTuple):
     seconds: int
     #: ``common`` or ``experiment`` (an experiment overrode a token limit); ``""`` = not recorded.
     source: str = ""
-    #: The setup's ``RESUBMISSION`` (``off`` or ``<k>x``); ``""`` = not recorded.
-    resubmission: str = ""
-    #: How infrastructure failures were repaired: ``AGENT_CRASH_RELAUNCH``, ``AGENT_CRASH_ATTEMPTS`` and
-    #: ``AGENT_REPLY_CAP_RESUMES``; ``""`` = not recorded.
+    #: How infrastructure failures were repaired: ``AGENT_CRASH_RELAUNCH`` and ``AGENT_CRASH_ATTEMPTS``; ``""`` = not
+    #: recorded.
     crash_relaunch: str = ""
     crash_attempts: str = ""
-    reply_cap_resumes: str = ""
+    #: Every request's reply cap (``CLAUDE_CODE_MAX_OUTPUT_TOKENS``) and what the harness submits for an episode with
+    #: no /submit of its own (``AGENT_AUTO_SUBMIT``); ``""`` = not recorded (schema 27 and earlier).
+    reply_cap: str = ""
+    auto_submit: str = ""
 
     @property
     def caps(self) -> tuple[int, int, int]:
@@ -134,15 +127,18 @@ class Limits(NamedTuple):
 
     @property
     def protocol(self) -> tuple[str, ...]:
-        """The run protocol around them; all blank on a record from before schema 27."""
-        return tuple(self[3:])
+        """The run protocol around them that a comparison holds equal: where the limits came from, the reply cap and
+        the auto-submission; all blank on a record from before schema 27. How infrastructure failures were repaired
+        (``crash_relaunch``, ``crash_attempts``) changes no agent's budget: recorded and stated, never compared."""
+        return (self.source, self.reply_cap, self.auto_submit)
 
     @property
     def protocol_recorded(self) -> bool:
+        """Whether the limits come from a recorded protocol."""
         return bool(self.source)
 
     def text(self) -> str:
-        """``tokens=<n> output_tokens=<n> seconds=<n> [source=<s> resubmission=<r> crash_relaunch=<m> ...]``, as a
+        """``tokens=<n> output_tokens=<n> seconds=<n> [source=<s> crash_relaunch=<m> ...]``, as a
         table cell states it (the protocol fields only where recorded)."""
         return " ".join(f"{name}={value}" for name, value in zip(self._fields, self, strict=True) if value != "")
 
@@ -171,13 +167,6 @@ class SetupLimits:
     counts: Mapping[Limits, int] = field(default_factory=dict)
     #: Episodes that record no limits.
     unrecorded: int = 0
-    #: Episodes whose limits were scaled above their setup's own (a resubmission at k > 1).
-    extended: int = 0
-    #: Episodes that record no scale: ``extended`` says nothing about them.
-    unscaled: int = 0
-    #: Episodes a resubmission ran (``launch_kind = resubmit``): their answer is a second chance's. Their k-times
-    #: limits are no limits of the setup's own, so they are in no entry of ``counts``.
-    resubmitted: int = 0
     #: Episodes whose limits are recorded but not the run protocol around them (schema 26 and earlier).
     protocol_unrecorded: int = 0
     #: What infrastructure repair cost: resumes, fresh relaunches and the lost tokens, summed.
@@ -188,7 +177,7 @@ class SetupLimits:
     @property
     def episodes(self) -> int:
         """Every episode counted."""
-        return sum(self.counts.values()) + self.unrecorded + self.resubmitted
+        return sum(self.counts.values()) + self.unrecorded
 
     def text(self) -> str:
         """The distinct limits, most episodes first, ``; ``-joined, each with its episode count when there are
@@ -223,49 +212,75 @@ def protocol_texts(frame: "pd.DataFrame", column: str) -> "pd.Series":
     return values.map(lambda value: value[: -len(".0")] if value.endswith(".0") else value)
 
 
+#: ``episode_limits_source`` of an episode an extension continued to a longer wall clock (``owed run --class extend``).
+EXTENDED_SOURCE = "extended"
+#: ``episode_result`` of an episode the wall clock stopped.
+TIMEOUT_RESULT = "timeout"
+
+
+def common_token_limits() -> tuple[int, int]:
+    """``[common]``'s consumed- and generated-token limits (experiments/experiments.toml)."""
+    from hpcagent_bench.cluster import env_spec  # lazy: it reads experiments.toml
+
+    common = env_spec.TABLES["common"]
+    return int(common["AGENT_MAX_TOKENS"]), int(common["AGENT_MAX_OUTPUT_TOKENS"])
+
+
+def as_extended(ran: list[tuple[Limits, str]]) -> list[Limits]:
+    """One setup's episode limits (with each episode's result), read under the setup's extension
+    (docs/matched_limits.md#extending-a-timed-out-episode): when every extended episode ran to one time limit ``T``
+    under ``[common]``'s token limits, each reads as a ``[common]`` episode at ``T``, and so does every ``[common]``
+    episode under the same token limits, reply cap and auto-submission that ended before ``T`` by anything but the wall
+    clock (it would have ended the same at ``T``). Anything else keeps its own limits and differs as before: a timeout
+    left unextended, another token limit, another protocol, extensions to different time limits."""
+    extended = {key for key, _ in ran if key.source == EXTENDED_SOURCE}
+    if not extended or len({key.seconds for key in extended}) > 1:
+        return [key for key, _ in ran]
+    common = common_token_limits()
+    if any((key.tokens, key.output_tokens) != common for key in extended):
+        return [key for key, _ in ran]
+    seconds = next(iter(extended)).seconds
+    rules = {(key.reply_cap, key.auto_submit) for key in extended}
+
+    def read(key: Limits, result: str) -> Limits:
+        if key.source == EXTENDED_SOURCE:
+            return key._replace(source="common")
+        same = key.source == "common" and (key.tokens, key.output_tokens) == common
+        if same and (key.reply_cap, key.auto_submit) in rules and key.seconds < seconds and result != TIMEOUT_RESULT:
+            return key._replace(seconds=seconds)
+        return key
+
+    return [read(key, result) for key, result in ran]
+
+
 def setup_limits(observations: "pd.DataFrame") -> dict[str, SetupLimits]:
     """Per setup of ``observations``: the limits its episodes recorded, over the run of each (kernel, slot) the
     aggregates read (``population.latest_episodes``), so the check is over the episodes the comparison is made of. A
-    resubmission's k-times limits are left out of the setup's limits (it is counted as ``resubmitted``; its setting
-    is in every other episode's ``resubmission``). A setup with no episode row maps to an empty :class:`SetupLimits`."""
+    setup with no episode row maps to an empty :class:`SetupLimits`."""
     setups = sorted(observations["setup"].dropna().astype(str).unique())
     selected = population.latest_episodes(observations)
     episodes = selected.loc[selected["row_kind"] == RowKind.EPISODE.text]
     episodes = episodes.drop_duplicates(["setup", *population.EPISODE_KEY])
     limits = [integers(episodes, column) for column in LIMIT_COLUMNS]
     protocol = [protocol_texts(episodes, column) for column in PROTOCOL_COLUMNS]
+    results = texts(episodes, "episode_result")
     repair = [integers(episodes, column).fillna(0) for column in REPAIR_COLUMNS]
-    resubmitted = texts(episodes, LAUNCH_KIND_COLUMN) == RESUBMIT_KIND
-    scales = [integers(episodes, column) for column in SCALE_COLUMNS]
-    recorded = limits[0].notna() & limits[1].notna() & limits[2].notna() & ~resubmitted
-    scaled = scales[0].notna() & scales[1].notna()
-    extended = (scales[0].fillna(1) > 1) | (scales[1].fillna(1) > 1)
+    recorded = limits[0].notna() & limits[1].notna() & limits[2].notna()
     owner = episodes["setup"].astype(str)
     out: dict[str, SetupLimits] = {}
     for setup in setups:
         mine = owner == setup
-        counts: dict[Limits, int] = {}
         rows = mine & recorded
-        for values in zip(*(column[rows] for column in limits), *(column[rows] for column in protocol), strict=True):
-            tokens, output_tokens, seconds, *rules = values
-            source, resubmission, crash_relaunch, crash_attempts, reply_cap_resumes = (str(rule) for rule in rules)
-            key = Limits(
-                int(tokens),
-                int(output_tokens),
-                int(seconds),
-                source,
-                resubmission,
-                crash_relaunch,
-                crash_attempts,
-                reply_cap_resumes,
+        ran = [
+            (Limits(int(tokens), int(output_tokens), int(seconds), *(str(rule) for rule in rules)), str(result))
+            for tokens, output_tokens, seconds, *rules, result in zip(
+                *(column[rows] for column in limits), *(column[rows] for column in protocol), results[rows], strict=True
             )
-            counts[key] = counts.get(key, 0) + 1
+        ]
+        counts = dict(collections.Counter(as_extended(ran)))
         out[setup] = SetupLimits(
             counts=counts,
-            unrecorded=int((mine & ~recorded & ~resubmitted).sum()),
-            extended=int((mine & extended).sum()),
-            unscaled=int((mine & ~scaled).sum()),
-            resubmitted=int((mine & resubmitted).sum()),
+            unrecorded=int((mine & ~recorded).sum()),
             protocol_unrecorded=sum(count for key, count in counts.items() if not key.protocol_recorded),
             resumes=int(repair[0][mine].sum()),
             fresh_relaunches=int(repair[1][mine].sum()),
@@ -390,6 +405,48 @@ def check_tasks(pairs: Iterable[tuple[str, str]], served: Mapping[str, Collectio
     return notes
 
 
+class MismatchedGradingError(MismatchedLimitsError):
+    """A comparison ``budgets.matched_grading = strict`` refuses: its setups were graded under different settings."""
+
+
+def setup_gradings(observations: "pd.DataFrame") -> dict[str, frozenset[str]]:
+    """Setup -> the grading settings its verdict rows record (observation column ``grading``; '' = not recorded)."""
+    if "grading" not in observations.columns or "row_kind" not in observations.columns:
+        return {}
+    verdicts = observations.loc[observations["row_kind"].isin((RowKind.SUBMISSION.text, RowKind.ATTEMPT.text))]
+    return {
+        str(setup): frozenset(group["grading"].fillna("").astype(str)) for setup, group in verdicts.groupby("setup")
+    }
+
+
+def check_grading(pairs: Iterable[tuple[str, str]], gradings: Mapping[str, frozenset[str]]) -> list[str]:
+    """One note per pair whose setups' grades are not shown to share one set of grading settings
+    (:func:`setup_gradings`). ``budgets.matched_grading = strict`` raises :class:`MismatchedGradingError` for a pair
+    whose recorded settings differ; one with a grade that records none (a database before schema 30) is only noted.
+    ``off`` makes no check."""
+    mode_ = config.current().budgets.matched_grading
+    if mode_ is config.MatchedLimits.OFF:
+        return []
+    notes: list[str] = []
+    differ: list[str] = []
+    for setup_a, setup_b in pairs:
+        seen_a, seen_b = gradings.get(setup_a, frozenset({""})), gradings.get(setup_b, frozenset({""}))
+        if seen_a | seen_b == {""}:
+            continue  # neither side records its settings (a database before schema 30): nothing to compare
+        if "" in seen_a | seen_b:
+            notes.append(f"pair {setup_a},{setup_b} -- grading settings not recorded for every grade")
+        elif len(seen_a | seen_b) > 1:
+            note = f"pair {setup_a},{setup_b} -- graded under different settings: {sorted(seen_a)} vs {sorted(seen_b)}"
+            notes.append(note)
+            differ.append(note)
+    if differ and mode_ is config.MatchedLimits.STRICT:
+        raise MismatchedGradingError(
+            "budgets.matched_grading = strict refuses a comparison graded under different settings:\n"
+            + "\n".join(differ)
+        )
+    return notes
+
+
 def check_task_table(table: "pd.DataFrame", source: object) -> list[str]:
     """:func:`check_tasks` for a pairs table that states its own ``same_task_set``; a table without the column
     shows nothing about its pairs' kernels, which is noted."""
@@ -433,9 +490,6 @@ def pooled(observations: "pd.DataFrame") -> SetupLimits:
     return SetupLimits(
         counts=dict(counts),
         unrecorded=sum(part.unrecorded for part in parts),
-        extended=sum(part.extended for part in parts),
-        unscaled=sum(part.unscaled for part in parts),
-        resubmitted=sum(part.resubmitted for part in parts),
         protocol_unrecorded=sum(part.protocol_unrecorded for part in parts),
         resumes=sum(part.resumes for part in parts),
         fresh_relaunches=sum(part.fresh_relaunches for part in parts),
@@ -466,51 +520,37 @@ def task_sides(label: str, treated: "pd.DataFrame", control: "pd.DataFrame") -> 
     return {"same_task_set": len(set(served.values())) == 1}
 
 
-def extended_count(limits: SetupLimits) -> int | None:
-    """The setup's episodes run under scaled limits; None when no episode records a scale (not known, never 0)."""
-    return None if limits.episodes == limits.unscaled else limits.extended
-
-
 def setup_columns(frame: "pd.DataFrame", by_setup: Mapping[str, SetupLimits]) -> "pd.DataFrame":
-    """``frame`` (one row per ``setup``) with :data:`SETUP_COLUMNS`: the limits its episodes ran under, how many
-    episodes record none, how many ran under scaled limits and how many were resubmissions."""
+    """``frame`` (one row per ``setup``) with :data:`SETUP_COLUMNS`: the limits its episodes ran under and how many
+    episodes record none."""
     found = [by_setup.get(str(setup), SetupLimits()) for setup in frame["setup"]]
     return frame.assign(
         limits=[limits.text() for limits in found],
         limits_unrecorded_episodes=[limits.unrecorded for limits in found],
-        extended_episodes=[extended_count(limits) for limits in found],
-        resubmitted_episodes=[limits.resubmitted for limits in found],
     )
 
 
 def pair_columns(frame: "pd.DataFrame", by_setup: Mapping[str, SetupLimits]) -> "pd.DataFrame":
     """``frame`` (rows naming ``setup_a`` and ``setup_b``) with :data:`PAIR_COLUMNS`: the pair's
-    :class:`LimitsMatch`, both setups' limits and their scaled and resubmitted episode counts."""
+    :class:`LimitsMatch` and both setups' limits."""
     found_a = [by_setup.get(str(setup), SetupLimits()) for setup in frame["setup_a"]]
     found_b = [by_setup.get(str(setup), SetupLimits()) for setup in frame["setup_b"]]
     return frame.assign(
         limits_match=[compare(a, b).text for a, b in zip(found_a, found_b, strict=True)],
         limits_a=[limits.text() for limits in found_a],
         limits_b=[limits.text() for limits in found_b],
-        n_extended_a=[extended_count(limits) for limits in found_a],
-        n_extended_b=[extended_count(limits) for limits in found_b],
-        n_resubmitted_a=[limits.resubmitted for limits in found_a],
-        n_resubmitted_b=[limits.resubmitted for limits in found_b],
     )
 
 
 def settings_block(by_setup: Mapping[str, SetupLimits]) -> dict[str, dict[str, object]]:
     """Per setup, what a table's settings sidecar states about the rules its episodes ran under: each recorded set of
-    limits with its run protocol (source, resubmission, crash relaunch mode, attempt and reply-cap bounds) and
-    episode count; the episodes that record none, ran under scaled limits, were resubmissions (whose answer is a
-    second chance's) or record no run protocol; and what infrastructure repair cost (resumes, fresh relaunches,
-    lost tokens)."""
+    limits with its run protocol (source, crash relaunch mode, attempt bound, reply cap, auto-submit) and episode
+    count; the episodes that record none or record no run protocol; and what infrastructure repair cost (resumes,
+    fresh relaunches, lost tokens)."""
     return {
         setup: {
             "limits": [dict(limits._asdict(), episodes=count) for limits, count in sorted(found.counts.items())],
             "unrecorded_episodes": found.unrecorded,
-            "extended_episodes": extended_count(found),
-            "resubmitted_episodes": found.resubmitted,
             "protocol_unrecorded_episodes": found.protocol_unrecorded,
             "resumes": found.resumes,
             "fresh_relaunches": found.fresh_relaunches,

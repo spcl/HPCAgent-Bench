@@ -43,22 +43,16 @@ def _fake_report() -> dict[str, Any]:
     }
 
 
-def test_condenses_platform_string_from_distro_system_and_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_report_condenses_to_the_platform_string_and_the_found_compilers_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only found entries survive; libraries found on the host are not condensed (the prompt's library list is
+    the request catalog per language family, not what the host probe found)."""
     monkeypatch.setattr(discover_tools, "discover", _fake_report)
     result = resources.available_resources()
     assert result["platform"] == "ubuntu 24.04 [linux/x86_64]"
-
-
-def test_only_found_entries_survive_condensation(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(discover_tools, "discover", _fake_report)
-    result = resources.available_resources()
     assert result["compilers"] == [{"name": "gcc", "version": "13.2.0"}]
-
-
-def test_libraries_found_on_the_host_are_not_condensed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The prompt's library list is the request catalog per language family, not what the host probe found.
-    monkeypatch.setattr(discover_tools, "discover", _fake_report)
-    assert set(resources.available_resources()) == {"platform", "compilers"}
+    assert set(result) == {"platform", "compilers"}
 
 
 def test_empty_report_condenses_to_empty_lists(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -77,7 +71,7 @@ def test_discovery_failure_degrades_instead_of_raising(monkeypatch: pytest.Monke
     assert resources.available_resources() == {"platform": "unknown", "compilers": []}
 
 
-def test_result_is_cached_across_calls_until_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_result_is_cached_across_calls(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
 
     def counting_discover() -> dict[str, Any]:
@@ -88,16 +82,3 @@ def test_result_is_cached_across_calls_until_refresh(monkeypatch: pytest.MonkeyP
     resources.available_resources()
     resources.available_resources()
     assert len(calls) == 1, "second call should have hit the lru_cache, not re-probed"
-
-
-def test_refresh_drops_the_cache_and_reprobes(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = []
-
-    def counting_discover() -> dict[str, Any]:
-        calls.append(1)
-        return _fake_report()
-
-    monkeypatch.setattr(discover_tools, "discover", counting_discover)
-    resources.available_resources()
-    resources.refresh()
-    assert len(calls) == 2, "refresh() must force a fresh probe, not serve the stale cached entry"

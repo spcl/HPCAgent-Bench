@@ -83,7 +83,7 @@ build inside the container dies with it. `run_cluster.sh` keeps one cache per ai
 arch on scratch, `$JIT_CACHE_ROOT/.aiter/aiter-<version>-<gfx>` (`AITER_JIT_DIR`, and `AITER_ROOT_DIR`
 for template ops such as `pa_ragged`), seeded once from the image prebuild of the same arch. The first
 server compiles, every later server and node loads the `.so`: aiter installs a module by atomic copy
-and serialises builders on the lock. A lock older than an hour is removed at launch, because aiter
+and serializes builders on the lock. A lock older than an hour is removed at launch, because aiter
 never breaks a lock held by another host. `GPU_ARCHS` is the node's arch, so a serve-time build
 compiles one arch.
 
@@ -112,6 +112,11 @@ and does not run there.
 Do not set `--enable-hierarchical-cache` or `--hicache-ratio`. On an APU the "host" tier is the pool
 the KV cache already lives in, so it allocates a second KV copy in the same memory and the server
 dies to the OOM killer with no traceback. No `experiments/` env sets it.
+
+`--hicache-size 32` (an explicit host tier instead of a ratio) starts, and is slower: Kimi K2.7 at 20 agents
+gave 0.62 output tok/s per agent and a 464 s median time to first token, against 1.9 tok/s and 152 s
+without it on the same pool (jobs 747589 and 747586, 2026-11-17). Moving KV between the two tiers of one
+memory costs more than the extra hits save. Do not measure it again.
 
 ## Both parsers, always
 

@@ -34,13 +34,19 @@ the image does not keep (the launch gate at the end of the agent stage).
 
 AMD and CUDA stay separate images: different base, architecture, compiler (`hipcc` vs `nvcc`), cupy
 build and library backends. Every judge/agent image uses its base's Python 3.12 (no second
-interpreter). Python installs only through `uv sync --frozen --inexact` from `uv.lock`, so numpy, scipy,
+interpreter). Python installs only through `uv sync --frozen` from `uv.lock`, so numpy, scipy,
 pandas and astunparse are the versions the lock (and the host venv) grades with, recorded in
-`/usr/local/share/image-provenance`; an image skips only what its base provides its own build of (ROCm or NGC
-torch and triton). The workspace member `agent/` is linked at `/opt/hpcagent-bench/agent`. The host venv and CI
+`/usr/local/share/image-provenance`. Every image syncs `--exact` into its own `/opt/venv`: on AMD that also removes
+the base's torch and triton, and on CUDA it keeps the NGC base's system Python, and the packages NGC ships outside
+the lock, off the launch venv's `.pth` (the CUDA image's next build). The workspace member `agent/` is linked at `/opt/hpcagent-bench/agent`. The host venv and CI
 run a newer Python: a result that differs between host and container can be the interpreter.
 
 ## Toolchain (every judge/agent image)
+
+The tables in this section and the next describe the GPU images (`judge-agent-amd`, `judge-agent-cuda`).
+`judge-agent-cpu` is lightweight on purpose and carries a subset, listed under "Platform notes": binary LLVM 22 from
+apt, no Open MPI, no ppcg, no PETSc, SLEPc, hypre or MAGMA. No kernel needs those to grade (`jfnk_bratu` names PETSc
+only as provenance).
 
 | what | requirement |
 |---|---|
@@ -69,7 +75,8 @@ Each is hard-gated by linking a binary that carries a device image (`nvc -acc` m
 Missing libraries become link errors at grading time. Source of truth for DaCe:
 `dace/libraries/*/environments/`; for agents: `hpcagent_bench/envs/libraries.yaml`.
 
-* **All images:** OpenBLAS, LAPACK, ScaLAPACK, tblis, HPTT, FFTW3, MPI, TBB, mimalloc, libmvec,
+* **All images:** OpenBLAS, LAPACK, ScaLAPACK, tblis, HPTT, FFTW3, MPI, TBB, mimalloc, libmvec, SLEEF 3.8 (shared
+  and static, `lib/install-sleef.sh`),
   ska_sort, Eigen, HDF5, PyTorch.
 * **GPU judge/agent images:** MAGMA, SuiteSparse, SuperLU and SuperLU_DIST, MUMPS, STRUMPACK, PETSc
   and SLEPc (GPU-enabled in the llvm context, asserted `PETSC_HAVE_HIP`/`PETSC_HAVE_CUDA` and not MPIUNI), hypre,
@@ -92,8 +99,8 @@ and prints the locked numpy/scipy/pandas/astunparse versions.
   base's CUDA major, and AMD's ROCm 7.2 wheels (a flat index in `[tool.uv.index]`) on AMD.
 * torch and triton: the lock's, from PyTorch's index on CPU and CUDA (cpu, cu132) and AMD's repo.radeon.com ROCm 7.2
   page on AMD, whose torch links the image's `/opt/rocm` rather than bundling a second HIP runtime and RCCL.
-* dace: `spcl/dace@extended` at the release pin (`[tool.uv.sources] dace` in `pyproject.toml`), installed by the
-  launch venv: a moved pin needs no rebuild.
+* dace: DaCe extended as the PyPI release `dace-extended` that `uv.lock` holds, installed by the launch venv: a
+  moved pin needs no rebuild.
 * islpy and z3 back `WavefrontSkew` and the `LoopToMap` dependence proof. islpy is a hard import of
   `dace.sdfg.analysis.polyhedral_isl`, so importing it is the check; the z3 gate fails closed and silent, so
   the build asserts `smt_dependence.has_z3()`, not merely the import.
@@ -136,6 +143,12 @@ in a prefix the Dockerfile controls (a copy in the image would be found first).
   must match the image's CUDA major.
 * `judge-agent-*` build a providerless libfabric only for MPICH to link against, and delete it
   before the image ships: bound by RPATH it would win over the node's and abort `MPI_Init`.
+* `judge-agent-cpu` EDFs: `com.hooks.cxi.enabled` and the GH200 EDFs' `FI_CXI_*` settings. MPICH builds against
+  a compile-only libfabric (`/opt/ofi-sdk`, fabrics `sockets,tcp`) whose library is deleted before the image ships, and
+  `/opt/ofi-fallback` (verbs, shm, tcp) sits last on `LD_LIBRARY_PATH` for a host without the hook, so the node's
+  libfabric is found first. Measured on Daint (job 5430088, 2 nodes x 1 rank, the image of build 5429444):
+  provider `cxi` and a correct host allreduce with and without the hook and the `FI_CXI_*` settings. The earlier
+  image (job 5428698) ran on `sockets`: its `libmpi.so` RPATHed spack's libfabric 2.6.0, which has no cxi provider.
 * `FI_PROVIDER=cxi` goes on inference EDFs only; MPICH inherits it and aborts.
 * A missing `aws_ofi_nccl` hook does not fail: NCCL/RCCL fall back to TCP sockets over `hsn*` and are
   merely slow. Multi-node checks assert `NET/OFI` in the log, never just a correct result.
@@ -144,6 +157,12 @@ in a prefix the Dockerfile controls (a copy in the image would be found first).
 
 `build.sh` (and so `build_and_verify.sbatch`) sources `build_common.sh`, which sets two defaults,
 each an environment knob:
+
+* **The whole node.** `build_and_verify.sbatch` takes its node exclusively, so every `make -j"$(nproc)"` step uses
+  all its cores (288 on a GH200 node, 96 on MI300A). spack's job budget, `SPACK_BUILD_JOBS`, defaults to the cores,
+  at most one job per `CE_GB_PER_BUILD_JOB` (8) GB of memory (`ce_spack_jobs`): 64 on a 512 GB MI300A or mi200 node,
+  where more jobs OOM-killed llvm's and petsc's links, and about 108 on an 870 GB GH200 node. The budget does not enter
+  the image's fingerprint. A cold `judge-agent-cuda` build can need more than the script's 12 h: pass `--time`.
 
 * **Caches on (`CE_BUILD_CACHE=1`, `CE_LAYER_CACHE=1`).** Every finished step also goes to a layer registry on scratch
   (`${JIT_CACHE_ROOT}/container-layers`), so a failed build resumes from its last good layer on any node; past
@@ -190,6 +209,13 @@ look for:
 | RCCL plugin | the hook's plugin is selected (`NET/OFI`, not `NET/Socket`) |
 | PETSc GPU | `PETSC_HAVE_HIP` in the llvm context's `petscconf.h` |
 
+A one-node verify cannot see the fabric across nodes: the cross-node `MPI_Init` assertion of a `~pci` hwloc (756270)
+passed every one-node check. Before a judge/agent image is promoted, `mpi_two_node_check.sbatch` runs it under its
+production EDF on two nodes and passes only when one communicator spans both, a host and a GPU-aware allreduce of
+device buffers return the expected sums, and MPICH opened provider `cxi` (GH200: 5415884, 5428698; mi300: 758676).
+At build time each GPU image also requires `libmpi.so` itself to NEED the vendor runtime (`libcuda.so.1`,
+`libamdhip64.so`): `ldd` is transitive, and an MPL built without GPU support passes it.
+
 On MI300A (an APU) a device-pointer exchange succeeds even without GPU-aware MPI, so the verdict
 comes from the query and the libraries `libmpi.so` links, not from the data. The GPU-aware query is
 `MPIX_GPU_query_support` in MPICH's `mpi.h`; Open MPI's is `MPIX_Query_rocm_support` in
@@ -222,9 +248,24 @@ cuTENSOR come from NVIDIA's arm64/sbsa apt repos; NVHPC compiles against the CUD
 Compute 2026.3.0 is installed to match the toolkit; Nsight Systems 2026.5.1 is the base's. The NGC base's
 HPC-X Open MPI stays off `PATH`. No MKL, likwid or msr-tools (x86 only).
 
-**judge-agent-cpu.** Binary packages only (about an hour). gcc 16 from the ubuntu-toolchain-r PPA
-snapshot `16-20260315-1ubuntu1~24~ppa1`; clang/flang 22 from apt.llvm.org with Polly; Debian's
-OpenBLAS (openmp) owns the generic BLAS/LAPACK names; MPICH only (the build fails if Open MPI
-arrives); torch is the CPU wheel. Absent by design: ROCm, CUDA, spack, the distributed and GPU
-solvers, NVHPC, ppcg, cupy, triton; a column that needs one declines. Its gcc 16 is a different
+**judge-agent-cpu.** Binary packages except gcc and the MPI stack (minutes, not hours, from the shared buildcache).
+gcc 16.2.0 from spack in `/opt/gcc`, the GPU images' release (the ubuntu-toolchain-r PPA has only a pre-release
+snapshot for noble); clang/flang 22.1.8 (the GPU images' LLVM release) from apt.llvm.org, pinned to its exact package, with Polly (host OpenMP only, no
+offload, no MLIR); spack builds MPICH `~slurm` with ScaLAPACK, HDF5, Scotch and MUMPS, and the same pinned OpenBLAS
+as the GPU images, into `/opt/view` once, through the shared buildcache; MPICH only (the build fails if Open MPI
+arrives); torch is the CPU wheel. Absent by design: ROCm, CUDA, GPU-aware MPI, PETSc, SLEPc, hypre, MAGMA and the
+other distributed solvers, NVHPC, ppcg (GPU-only), cupy, triton; a column that needs one declines. Its gcc 16.2.0 is a different
 build from beverin's: compare numbers within one image, never across the two.
+
+## Platform differences by design
+
+These differ between the images on purpose; aligning them would break the platform they serve.
+
+| difference | where | why |
+|---|---|---|
+| Polygeist | AMD only | its column (`polygeist_gpu`) lowers through ROCDL, which targets AMD GPUs only |
+| NVHPC | CUDA only | the only OpenACC compiler |
+| `MPIR_CVAR_ENABLE_GPU` and a stub `libcuda` at build time | CUDA only | the build machine has no CUDA driver |
+| `FI_MR_CACHE_MONITOR` | `disabled` on AMD, `userfaultfd` on CUDA, unset on CPU | the memory-registration monitor each platform's fabric stack supports |
+| netstack hook annotation | AMD only | a beverin site setting: the hook's host mode does not land there (see the AMD EDF) |
+| hwloc `+pci` | required in the AMD and CUDA spack configs, `^hwloc +pci` in the CPU MPICH spec | MPICH finds the cxi NIC by its PCI bus id; every EDF also preloads the distro `libhwloc.so.15` |

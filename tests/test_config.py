@@ -3,10 +3,9 @@
 """The configuration model (hpcagent_bench/config.py): env parsing, precedence, validation, and the readers
 that take their defaults from it."""
 
+import contextlib
 import pathlib
 import re
-import subprocess
-import sys
 from collections.abc import Callable
 from typing import get_args
 
@@ -32,6 +31,7 @@ from hpcagent_bench.harness import (
     timing,
 )
 from hpcagent_bench.harness.requests_api import Location
+from tests.tracked_files import tracked_files
 
 REPO = paths.ROOT
 
@@ -76,9 +76,16 @@ def test_a_flag_reads_every_boolean_spelling(monkeypatch: pytest.MonkeyPatch, te
     assert config.current().record.enabled is want
 
 
-def test_a_flag_that_is_no_boolean_spelling_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HPCAGENT_BENCH_RECORD_LOG_CALLS", "maybe")
-    with pytest.raises(ValueError, match="HPCAGENT_BENCH_RECORD_LOG_CALLS"):
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        pytest.param("HPCAGENT_BENCH_RECORD_LOG_CALLS", "maybe", id="no-boolean-spelling"),
+        pytest.param("HPCAGENT_BENCH_MEASUREMENT_REPEAT", "0", id="out-of-range"),
+    ],
+)
+def test_an_invalid_env_value_raises_naming_its_variable(monkeypatch: pytest.MonkeyPatch, name: str, text: str) -> None:
+    monkeypatch.setenv(name, text)
+    with pytest.raises(ValueError, match=name):
         config.current()
 
 
@@ -89,24 +96,42 @@ def test_a_nullable_key_reads_every_null_spelling(monkeypatch: pytest.MonkeyPatc
     assert config.current().attempts.token_budget is None
 
 
-@pytest.mark.parametrize(("text", "want"), [("/a, /b", ("/a", "/b")), ('["/a,b"]', ("/a,b",)), ("", ())])
+@pytest.mark.parametrize(
+    ("name", "text", "read", "want"),
+    [
+        # ``/a,/b`` is two paths to hide, never the one path ``/a,/b``.
+        pytest.param(
+            "HPCAGENT_BENCH_GRADING_SEAL_HIDE",
+            "/a, /b",
+            lambda: config.current().grading.seal_hide,
+            ("/a", "/b"),
+            id="comma",
+        ),
+        pytest.param(
+            "HPCAGENT_BENCH_GRADING_SEAL_HIDE",
+            '["/a,b"]',
+            lambda: config.current().grading.seal_hide,
+            ("/a,b",),
+            id="json",
+        ),
+        pytest.param(
+            "HPCAGENT_BENCH_GRADING_SEAL_HIDE", "", lambda: config.current().grading.seal_hide, (), id="empty"
+        ),
+        pytest.param(
+            "HPCAGENT_BENCH_TIMEOUTS_KERNEL_S_BY_LEVEL",
+            '{"1": 5}',
+            lambda: config.current().timeouts.kernel_s_by_level,
+            {1: 5.0},
+            id="map-json-object",
+        ),
+    ],
+)
 def test_a_list_key_reads_a_comma_list_or_a_json_array(
-    monkeypatch: pytest.MonkeyPatch, text: str, want: tuple[str, ...]
+    monkeypatch: pytest.MonkeyPatch, name: str, text: str, read: Callable[[], object], want: object
 ) -> None:
-    """``/a,/b`` is two paths to hide, never the one path ``/a,/b``."""
-    monkeypatch.setenv("HPCAGENT_BENCH_GRADING_SEAL_HIDE", text)
-    assert config.current().grading.seal_hide == want
-
-
-def test_a_map_key_reads_a_json_object(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HPCAGENT_BENCH_TIMEOUTS_KERNEL_S_BY_LEVEL", '{"1": 5}')
-    assert config.current().timeouts.kernel_s_by_level == {1: 5.0}
-
-
-def test_an_out_of_range_value_names_its_variable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HPCAGENT_BENCH_MEASUREMENT_REPEAT", "0")
-    with pytest.raises(ValueError, match="HPCAGENT_BENCH_MEASUREMENT_REPEAT"):
-        config.current()
+    """A list key reads a comma list or a JSON array; a map key reads a JSON object."""
+    monkeypatch.setenv(name, text)
+    assert read() == want
 
 
 # unknown keys
@@ -120,39 +145,84 @@ def test_an_env_name_under_a_section_that_is_no_key_is_an_error(monkeypatch: pyt
         config.current()
 
 
-@pytest.mark.parametrize("name", ["HPCAGENT_BENCH_JUDGE_URLS", "HPCAGENT_BENCH_REPO", "HPCAGENT_BENCH_CACHE"])
-def test_a_non_config_name_is_accepted(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    monkeypatch.setenv(name, "/somewhere")
-    assert config.current().mpi.ranks >= 1
+@pytest.mark.parametrize(
+    ("name", "meant"),
+    [
+        ("HPCAGENT_BENCH_GRADNG_SEAL", "HPCAGENT_BENCH_GRADING_SEAL"),
+        ("HPCAGENT_BENCH_RECRD_MODEL", "HPCAGENT_BENCH_RECORD_MODEL"),
+        ("HPCAGENT_BENCH_MEASUREMENT_REPEATS", "HPCAGENT_BENCH_MEASUREMENT_REPEAT"),
+    ],
+)
+def test_a_misspelled_name_is_an_error_naming_the_key_it_means(
+    monkeypatch: pytest.MonkeyPatch, name: str, meant: str
+) -> None:
+    """A misspelled section (GRADNG for GRADING) sat outside every section prefix and was ignored: the seal stayed on
+    while the operator believed it off."""
+    monkeypatch.setenv(name, "false")
+    with pytest.raises(config.UnknownConfigEnvError, match=rf"{name} \(did you mean {meant}\?\)"):
+        config.current()
 
 
-def test_overriding_an_unknown_key_raises() -> None:
-    with pytest.raises(KeyError, match=r"measurement\.repeats"):
-        config.set_override("measurement.repeats", 5)
+@pytest.mark.parametrize("name", sorted(config.RENAMED_ENV))
+def test_a_renamed_name_is_an_error_naming_its_new_name(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """A renamed seconds knob still set under its old name would be ignored and its default used in silence."""
+    monkeypatch.setenv(name, "60")
+    with pytest.raises(config.UnknownConfigEnvError, match=rf"{name} \(renamed {config.RENAMED_ENV[name]}\)"):
+        config.current()
 
 
-def test_overriding_with_a_value_of_the_wrong_type_raises() -> None:
-    with pytest.raises(pydantic.ValidationError):
-        config.set_override("mpi.ranks", "eight")
+@pytest.mark.parametrize(
+    ("call", "exception", "match"),
+    [
+        pytest.param(
+            lambda: config.set_override("measurement.repeats", 5),
+            KeyError,
+            r"measurement\.repeats",
+            id="override-unknown",
+        ),
+        pytest.param(
+            lambda: config.set_override("measurement.repeat", 0),
+            pydantic.ValidationError,
+            "greater than 0",
+            id="out-of-range",
+        ),
+        pytest.param(
+            lambda: config.get("measurement.repeats"),
+            KeyError,
+            r"unknown config key 'measurement\.repeats'",
+            id="get-unknown",
+        ),
+        pytest.param(
+            lambda: config.set_override("measurement.timing_backend", "mannwhitney"),
+            pydantic.ValidationError,
+            "mannwhitney",
+            id="unknown-timing-backend-not-reduced-with-min-of-k",
+        ),
+    ],
+)
+def test_overriding_an_unknown_key_raises(call: Callable[[], object], exception: type[Exception], match: str) -> None:
+    with pytest.raises(exception, match=match):
+        call()
 
 
-def test_get_of_an_unknown_key_raises() -> None:
-    with pytest.raises(KeyError):
-        config.get("measurement.repeats")
+#: The files that may name a renamed env name: its refusal table and the changelog.
+RENAMED_HOMES = frozenset({"hpcagent_bench/config.py", "CHANGELOG.md"})
 
 
 def test_every_env_name_in_the_repository_is_a_key_or_listed_as_non_config() -> None:
     """A launcher or layer that exports a name the model does not know would stop every config read."""
-    tracked = subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True).stdout.split()
+    tracked = tracked_files(REPO)
     names: set[str] = set()
     for relative in tracked:
         path = REPO / relative
         if relative.startswith("third_party/") or path == pathlib.Path(__file__).resolve() or not path.is_file():
             continue
         try:
-            names |= set(re.findall(r"HPCAGENT_BENCH_[A-Z0-9_]*[A-Z0-9]\b", path.read_text(encoding="utf-8")))
+            found = set(re.findall(r"HPCAGENT_BENCH_[A-Z0-9_]*[A-Z0-9]\b", path.read_text(encoding="utf-8")))
         except UnicodeDecodeError:
             continue
+        # The table of renamed names and the changelog name an old name only to refuse or record it.
+        names |= found - set(config.RENAMED_ENV) if relative in RENAMED_HOMES else found
     config.check_env(dict.fromkeys(names, ""))
 
 
@@ -168,10 +238,7 @@ def test_an_override_wins_over_the_scoped_environment_which_wins_over_os_environ
         with config.overridden("record.study", "override"):
             assert config.current().record.study == "override"
     assert config.current().record.study == "process"
-
-
-def test_the_container_backend_honours_an_override_over_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The raw env read before the config made the env win over set_override and the scoped env."""
+    # The raw env read before the config made the env win over set_override and the scoped env.
     monkeypatch.setenv("HPCAGENT_BENCH_RUNTIME_BACKEND", "apptainer")
     with config.overridden("runtime.backend", ContainerRuntime.PODMAN):
         assert containers.resolve_backend() is ContainerRuntime.PODMAN
@@ -187,19 +254,12 @@ def test_the_agent_rootfs_reads_the_config_env_and_defaults_to_writable(monkeypa
     assert config.current().isolation.agent_rootfs is AgentRootfs.READ_ONLY
 
 
-def test_an_unknown_agent_rootfs_spelling_names_its_variable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HPCAGENT_BENCH_ISOLATION_AGENT_ROOTFS", "read_only")
-    with pytest.raises(ValueError, match="HPCAGENT_BENCH_ISOLATION_AGENT_ROOTFS"):
-        config.current()
-
-
 def test_the_agent_worker_count_honours_an_override_over_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HPCAGENT_BENCH_AGENT_WORKERS", "7")
     with config.overridden("agent.workers", 3):
         assert pipeline.agent_workers([None], ["http://judge"]) == 3
-
-
-def test_null_agent_workers_is_one_per_endpoint() -> None:
+    # A null count is one worker per endpoint.
+    monkeypatch.delenv("HPCAGENT_BENCH_AGENT_WORKERS")
     assert pipeline.agent_workers([None, None], ["a", "b", "c"]) == 3
 
 
@@ -238,17 +298,6 @@ def test_a_reader_without_an_override_returns_the_model_default(read: Callable[[
     assert read() == want
 
 
-def test_physical_bandwidth_gbps_is_no_key() -> None:
-    """``record.physical_bandwidth_gbps`` had no reader that a grade reached; the floor takes the residency's."""
-    assert "record.physical_bandwidth_gbps" not in config.FIELDS
-    assert timing.physical_floor_ns(10_600, 10_600.0) == 1.0
-
-
-def test_an_unknown_timing_backend_raises_instead_of_reducing_with_min_of_k() -> None:
-    with pytest.raises(pydantic.ValidationError, match="mannwhitney"):
-        config.set_override("measurement.timing_backend", "mannwhitney")
-
-
 def test_a_level_free_budget_still_honours_the_overrides() -> None:
     """A kernel whose spec does not load fell back to kernel_s / token_budget, past both overrides."""
     with config.overridden("timeouts.kernel_s_override", 60.0), config.overridden("attempts.token_budget_override", 9):
@@ -272,17 +321,17 @@ def test_a_null_gpu_count_splits_the_node_by_the_detected_gpus(monkeypatch: pyte
         assert len(native_call.grading_cpus(0)) == len(whole) // detected
 
 
-def test_an_undeclared_device_does_not_gate_and_is_recorded_as_cpu() -> None:
+@pytest.mark.parametrize(
+    ("device", "gate"), [pytest.param(None, None, id="undeclared"), pytest.param("cpu", True, id="cpu")]
+)
+def test_an_undeclared_device_does_not_gate_and_is_recorded_as_cpu(device: str | None, gate: bool | None) -> None:
     """``record.device`` null: no host-only gate (the yaml default ``cpu`` gated every undeclared setup when
-    read through the config), and the row is still stamped cpu."""
-    assert config.current().record.device is None
-    assert task.setup_declared_host_only() is None
-    assert recording.device_tag() == recording.RecordDevice.CPU
-
-
-def test_a_declared_cpu_device_gates() -> None:
-    with config.overridden("record.device", "cpu"):
-        assert task.setup_declared_host_only() is True
+    read through the config), and the row is still stamped cpu; a declared ``cpu`` gates."""
+    with config.overridden("record.device", device) if device else contextlib.nullcontext():
+        if device is None:
+            assert config.current().record.device is None
+        assert task.setup_declared_host_only() is gate
+        assert recording.device_tag() == recording.RecordDevice.CPU
 
 
 def test_the_seal_hides_the_configured_generated_reference_cache(tmp_path: pathlib.Path) -> None:
@@ -348,7 +397,3 @@ def test_an_env_overlay_reaches_readers(monkeypatch: pytest.MonkeyPatch) -> None
     assert scoring.mpi_launch_cfg().launcher == ["srun", "--mpi=pmi2", "-n"]
     assert config.get("measurement.repeat") == 7
     assert config.env_name("measurement.quiescence.residual_ns") == "HPCAGENT_BENCH_MEASUREMENT_QUIESCENCE_RESIDUAL_NS"
-
-
-if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q"]))

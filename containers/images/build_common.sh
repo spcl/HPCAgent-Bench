@@ -11,6 +11,9 @@
 #   CE_LAYER_CACHE=1  keep podman's layers between jobs in a registry on scratch (ce_layer_registry), so a
 #                     failed build on any node resumes from its last unchanged step; 0 does not.
 #   CE_LAYER_CACHE_GB the registry's size cap (default 300): past it the next build starts it empty.
+#   SPACK_BUILD_JOBS  spack's job budget (default ce_spack_jobs: the node's cores, at most one job per
+#                     CE_GB_PER_BUILD_JOB GB of its memory, default 8: 64 on a 512 GB MI300A or mi200 node, where
+#                     more OOM-killed llvm's and petsc's links; about 108 on an 870 GB GH200 node).
 
 # No core dumps: they land in the CWD on an inode-quota filesystem.
 ulimit -c 0
@@ -90,11 +93,19 @@ ce_layer_registry() {
         mkdir -p "${tools}" && mv -f "${staging}/registry" "${tools}/registry" && rm -rf "${staging}"
     fi
     mkdir -p "${store}"
+    # Every build sharing the store holds a shared lock on this fd for its life (the shell and its registry keep it
+    # open), so the wipe takes the lock exclusively and skips when another build is using the store.
+    exec {CE_LAYER_LOCK_FD}>>"${store}.lock"
     if (( $(du -sm "${store}" | cut -f1) > CE_LAYER_CACHE_GB * 1024 )); then
-        echo "layer registry ${store} is past ${CE_LAYER_CACHE_GB} GB: starting it empty" >&2
-        mv "${store}" "${store}.old.$$" && rm -rf "${store}.old.$$"
-        mkdir -p "${store}"
+        if flock -xn "${CE_LAYER_LOCK_FD}"; then
+            echo "layer registry ${store} is past ${CE_LAYER_CACHE_GB} GB: starting it empty" >&2
+            mv "${store}" "${store}.old.$$" && rm -rf "${store}.old.$$"
+            mkdir -p "${store}"
+        else
+            echo "layer registry ${store} is past ${CE_LAYER_CACHE_GB} GB, but another build uses it: not wiping" >&2
+        fi
     fi
+    flock -s "${CE_LAYER_LOCK_FD}"
     printf 'version: 0.1\nlog:\n  level: warn\nstorage:\n  filesystem:\n    rootdirectory: %s\nhttp:\n  addr: 127.0.0.1:%s\n' \
         "${store}" "${CE_LAYER_PORT}" > "${conf}"
     "${tools}/registry" serve "${conf}" > "${CE_TMPFS}/layer-registry.log" 2>&1 &
@@ -283,7 +294,7 @@ ce_spack_target() {
 }
 
 # Caches the base image on scratch as a `dir:` tree (plain files; the podman layer store cannot live
-# on scratch, which rejects user xattrs) and rewrites BASE_IMAGE to it on a hit. A miss pulls and
+# on scratch, which rejects user xattrs) and rewrites BASE_IMAGE to it once it exists. A miss pulls and
 # copies out through a staging dir, so racing builds never leave a half-written cache entry.
 # ce_dockerfile_base <Dockerfile>: the Dockerfile's own `ARG BASE_IMAGE=` default (a tag@digest that may
 # continue on the next line), so a build script never restates it.
@@ -305,11 +316,15 @@ ce_cache_base_image() {
         mkdir -p "${BASE_CACHE}"
         rm -rf "${staging}"
         if podman push -q "${BASE_IMAGE}" "dir:${staging}"; then
+            # This build reads the copy too: BASE_IMAGE is a build arg in every RUN step's cache key, so a first
+            # build from the registry name and a second from dir: would share no layer.
             if [[ -f "${base_dir}/manifest.json" ]]; then
                 rm -rf "${staging}"
                 printf 'base image was cached by a concurrent build\n'
+                BASE_IMAGE="dir:${base_dir}"
             elif mv -T "${staging}" "${base_dir}"; then
                 printf 'base image cached to %s\n' "${base_dir}"
+                BASE_IMAGE="dir:${base_dir}"
             else
                 rm -rf "${staging}"
                 printf 'base image could not be published; this build is unaffected\n'
@@ -322,11 +337,12 @@ ce_cache_base_image() {
 }
 
 # The build's identity before it runs: sha256 over the Dockerfile through the target's stage, the
-# build args, the base image reference and the git blobs of every path those stages COPY from the
-# context. A path COPY reads that differs from git makes the inputs unknown (exit 1): no pull.
+# build args, the base image reference and the git blobs of every path those stages COPY or RUN
+# --mount=type=bind from the context. A path they read that differs from git, an untracked file
+# under one included, makes the inputs unknown (exit 1): no pull.
 #   ce_build_fingerprint <dockerfile> <target|""> <podman build args>   (only --build-arg values count)
 ce_build_fingerprint() {
-    local dockerfile="$1" target="$2" context prefix
+    local dockerfile="$1" target="$2" context prefix dirty
     shift 2
     context="${CE_REPO_DIR}"
     # Instructions are matched uppercase at the line start: heredoc Python has `from` lines too.
@@ -334,20 +350,34 @@ ce_build_fingerprint() {
         {print}
         /^FROM[[:space:]]/ && t != "" && toupper($(NF-1)) == "AS" && $NF == t {done = 1}' "${dockerfile}")"
     local -a srcs
-    mapfile -t srcs < <(awk '/^COPY[[:space:]]/ {
+    # A bind mount's source (default: the context root) is read like a COPY's, but the pins (pyproject.toml,
+    # uv.lock, agent/pyproject.toml) are keyed by IMAGE_PYTHON_LOCK (ce_lock_keys), which moves only with what
+    # the image builds from them. A bind from= another stage or image reads nothing from the context.
+    mapfile -t srcs < <(awk '/^(COPY|RUN)[[:space:]]/ {
         while (/\\[[:space:]]*$/ && (getline more) > 0) { sub(/\\[[:space:]]*$/, ""); $0 = $0 " " more }
-        if ($0 !~ /--from=/) for (i = 2; i < NF; i++) if ($i !~ /^--/) print $i }' <<<"${prefix}")
-    if (( ${#srcs[@]} )) && ! git -C "${context}" diff --quiet HEAD -- "${srcs[@]}" 2>/dev/null; then
-        echo "build inputs differ from git (uncommitted edits under: ${srcs[*]}); no pull" >&2
-        return 1
+        if ($1 == "COPY") { if ($0 !~ /--from=/) for (i = 2; i < NF; i++) if ($i !~ /^--/) print $i; next }
+        for (i = 2; i <= NF; i++) {
+            if ($i !~ /^--mount=/ || $i !~ /type=bind/ || $i ~ /[=,]from=/) continue
+            n = split(substr($i, 9), kv, ","); src = "."
+            for (j = 1; j <= n; j++) if (kv[j] ~ /^(source|src)=/) src = substr(kv[j], index(kv[j], "=") + 1)
+            if (src != "pyproject.toml" && src != "uv.lock" && src != "agent/pyproject.toml") print src
+        } }' <<<"${prefix}")
+    # status, not diff: an untracked file under a source is built in and in no git blob.
+    if (( ${#srcs[@]} )); then
+        dirty="$(git -C "${context}" status --porcelain -- "${srcs[@]}" 2>/dev/null)" || dirty="git status failed"
+        if [[ -n "${dirty}" ]]; then
+            echo "build inputs differ from git (uncommitted or untracked under: ${srcs[*]}); no pull" >&2
+            return 1
+        fi
     fi
     {
         printf '%s\n' "${prefix}"
         printf 'target=%s\nbase=%s\n' "${target}" "${BASE_IMAGE_REF:-${BASE_IMAGE:-}}"
         local prev="" arg
         for arg in "$@"; do
-            [[ "${prev}" != --build-arg || "${arg}" == BASE_IMAGE=* || "${arg}" == BASE_IMAGE_REF=* ]] \
-                || printf '%s\n' "${arg}"
+            # SPACK_BUILD_JOBS sizes the build to its node and changes nothing in the image.
+            [[ "${prev}" != --build-arg || "${arg}" == BASE_IMAGE=* || "${arg}" == BASE_IMAGE_REF=* \
+                || "${arg}" == SPACK_BUILD_JOBS=* ]] || printf '%s\n' "${arg}"
             prev="${arg}"
         done | sort
         (( ${#srcs[@]} == 0 )) || git -C "${context}" ls-files -s -- "${srcs[@]}"
@@ -365,8 +395,9 @@ ce_registry_label() {
     command -v jq >/dev/null && command -v curl >/dev/null || return 1
     if [[ "${host}" == docker.io ]]; then
         host=registry-1.docker.io
-        [[ -z "${REGISTRY_USER:-}" || -z "${REGISTRY_TOKEN:-}" ]] || login=(-u "${REGISTRY_USER}:${REGISTRY_TOKEN}")
-        token="$(curl -fsS "${login[@]}" \
+        # The credentials go through a config on stdin: argv is readable by every user of the node (ps).
+        [[ -z "${REGISTRY_USER:-}" || -z "${REGISTRY_TOKEN:-}" ]] || login=(-K -)
+        token="$(printf 'user = "%s:%s"\n' "${REGISTRY_USER:-}" "${REGISTRY_TOKEN:-}" | curl -fsS "${login[@]}" \
             "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${path}:pull" \
             | jq -r .token)" || return 1
         auth=(-H "Authorization: Bearer ${token}")
@@ -556,6 +587,8 @@ ce_squash_image() {
 # After a successful `podman build`: digest sidecar, squashfs, OCI archive, optional push.
 ce_export_image() {
     local image_tag="$1" output_sqsh="$2"
+    # A pass belongs to the image it verified: a promote must never take a candidate this export is rewriting.
+    rm -f -- "${output_sqsh}.verified"
 
     # The digest is the build's identity; results tables cite it, never a tag.
     podman image inspect --format '{{.Digest}}' "${image_tag}" > "${output_sqsh}.digest"
@@ -586,18 +619,6 @@ ce_build_args() {
     for name in "$@"; do BUILD_ARGS+=(--build-arg "${name}=${!name}"); done
 }
 
-# Exports DACE_COMMIT and RELAYOUT_COMMIT, the release's pins (pyproject.toml [tool.uv.sources]): the commits the git
-# mirror must hold for the build's launch gate (the image carries neither; a job installs them,
-# containers/images/lib/launch_venv.sh).
-ce_pin_commits() {
-    DACE_COMMIT="$("${CE_REPO_DIR}/helpers/scripts/pins.sh" dace)"
-    RELAYOUT_COMMIT="$("${CE_REPO_DIR}/helpers/scripts/pins.sh" relayout)"
-    [[ "${DACE_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || { echo "could not resolve spcl/dace@${DACE_COMMIT}" >&2; return 2; }
-    [[ "${RELAYOUT_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || { echo "could not resolve relayout@${RELAYOUT_COMMIT}" >&2; return 2; }
-    export DACE_COMMIT RELAYOUT_COMMIT
-    printf 'dace @ %s, relayout @ %s\n' "${DACE_COMMIT}" "${RELAYOUT_COMMIT}"
-}
-
 # ce_lock_digest <uv export flags>: a digest of the locked packages a `uv sync` with those flags installs, whatever
 # else uv.lock and pyproject.toml hold.
 ce_lock_digest() {
@@ -620,12 +641,17 @@ ce_lock_keys() {
     printf 'image python lock %s\n' "${IMAGE_PYTHON_LOCK}"
 }
 
-# Exports LIBFABRIC_REF (default v2.6.0) and LIBFABRIC_COMMIT, the tag resolved to its commit here so
-# the sha is the cache key and the Dockerfile asserts it: a git tag is mutable. libfabric is only
-# spack MPICH's compile-time link target; the netstack hook supplies the runtime one.
+# Exports LIBFABRIC_REF (default v2.6.0) and LIBFABRIC_COMMIT: the environment's, else the image's Dockerfile pin
+# (`ARG LIBFABRIC_COMMIT=<sha>` in build.sh's IMAGE_DIR), else the tag resolved to its commit here. The sha is the
+# cache key and the Dockerfile asserts it: a git tag is mutable, so a pinned Dockerfile is never overridden by
+# whatever the tag points at today. libfabric is only spack MPICH's compile-time link target; the netstack hook
+# supplies the runtime one.
 ce_libfabric_commit() {
     local url=https://github.com/ofiwg/libfabric.git
     LIBFABRIC_REF="${LIBFABRIC_REF:-v2.6.0}"
+    if [[ -z "${LIBFABRIC_COMMIT:-}" && -f "${IMAGE_DIR:-}/Dockerfile" ]]; then
+        LIBFABRIC_COMMIT="$(sed -n 's/^ARG LIBFABRIC_COMMIT=\([0-9a-f]\{40\}\)[[:space:]]*$/\1/p' "${IMAGE_DIR}/Dockerfile" | head -1)"
+    fi
     if [[ -z "${LIBFABRIC_COMMIT:-}" ]]; then
         # ^{} dereferences an annotated tag to its commit.
         LIBFABRIC_COMMIT="$(git ls-remote "${url}" "refs/tags/${LIBFABRIC_REF}^{}" | cut -f1)"
@@ -634,6 +660,17 @@ ce_libfabric_commit() {
     [[ -n "${LIBFABRIC_COMMIT}" ]] || { echo "could not resolve ${LIBFABRIC_REF} in ${url}" >&2; return 2; }
     export LIBFABRIC_REF LIBFABRIC_COMMIT
     printf 'libfabric %s @ %s\n' "${LIBFABRIC_REF}" "${LIBFABRIC_COMMIT}"
+}
+
+# ce_spack_jobs: sets SPACK_BUILD_JOBS (unless given) to the build node's cores, capped at one job per
+# CE_GB_PER_BUILD_JOB GB of its memory: llvm's and petsc's link steps need several GB each.
+ce_spack_jobs() {
+    local cores mem_gb
+    cores="$(nproc)"
+    mem_gb=$(( $(awk '/^MemTotal:/ {print $2}' "${CE_MEMINFO:-/proc/meminfo}") / 1024 / 1024 ))
+    : "${SPACK_BUILD_JOBS:=$(( cores < mem_gb / ${CE_GB_PER_BUILD_JOB:-8} ? cores : mem_gb / ${CE_GB_PER_BUILD_JOB:-8} ))}"
+    (( SPACK_BUILD_JOBS >= 1 )) || SPACK_BUILD_JOBS=1
+    printf 'spack build jobs %s (%s cores, %s GB)\n' "${SPACK_BUILD_JOBS}" "${cores}" "${mem_gb}"
 }
 
 # Exports MARCH, the -march of SPACK_TARGET (ce_spack_target): native for a native build.
@@ -652,6 +689,16 @@ ce_require_arch() {
     [[ "$(uname -m)" == "$1" ]] || { echo "this image builds on $1; this node is $(uname -m)" >&2; return 2; }
 }
 
+# ce_site_root <glob> -- the last (highest-sorting) directory matching <glob> with the driver path the glob ends in,
+# printed without that driver; nothing when none is installed. A site compiler (icx, NVHPC) lives under
+# ${HPCAGENT_BENCH_SITE_COMPILERS:-${SCRATCH}/site-compilers} (containers/images/lib/install-{icx,nvhpc}.sh).
+ce_site_root() {
+    local found
+    found="$(compgen -G "$1" | sort -V | tail -n 1)"
+    [[ -n "${found}" && -x "${found}" ]] && dirname -- "$(dirname -- "${found}")"
+    return 0
+}
+
 # ce_render_edf <template under containers/images/> <image .sqsh> <partition|-> [preload lib] [mount]...
 # Prints the EDF a job mounts: the production template with SCRATCH, the checkout (a judge EDF mounts it
 # at the package hook), the checkout's data bind mounts (helpers/scripts/cache_env.sh) plus any extra mount, the partition's GPU arch, the host's multiarch lib dir and the image filled in, and
@@ -659,6 +706,11 @@ ce_require_arch() {
 # verify_image.sbatch verifies an image under exactly what production mounts.
 ce_render_edf() {
     local template="${CE_IMAGES_DIR}/$1" image="$2" partition="$3" preload="${4:-}" arch="" mounts
+    local site="${HPCAGENT_BENCH_SITE_COMPILERS:-${SCRATCH:?}/site-compilers}" icx_root="" nvhpc_root=""
+    if grep -qF '# <site_icx_root>' "${template}"; then  # the AMD judge: its prefixes, roots and mounts
+        icx_root="$(ce_site_root "${site}/icx/compiler/*/bin/icx")"
+        nvhpc_root="$(ce_site_root "${site}/nvhpc/Linux_$(uname -m)/*/compilers/bin/nvc")"
+    fi
     shift 3
     [[ $# -eq 0 ]] || shift
     # shellcheck source=../../helpers/scripts/cache_env.sh
@@ -666,6 +718,8 @@ ce_render_edf() {
     mounts="$(hpcagent_bench_edf_mounts)"
     local mount
     for mount in "$@"; do mounts+=", \"${mount}\""; done
+    # A site compiler's prefix, only once it is installed.
+    for mount in ${icx_root:+"${site}/icx"} ${nvhpc_root:+"${site}/nvhpc"}; do mounts+=", \"${mount}:${mount}\""; done
     if grep -qF '${GPU_ARCH}' "${template}"; then
         arch="$(ce_partition_arch "${partition}")" || return 1
     fi
@@ -683,5 +737,7 @@ ce_render_edf() {
         -e "s|\${GPU_ARCH}|${arch}|g" \
         -e "s|\${MULTIARCH}|$(uname -m)-linux-gnu|g" \
         -e "s|^image = .*|image = \"${image}\"|" \
+        -e "s|^# <site_icx_root>$|${icx_root:+HPCAGENT_BENCH_ICX_ROOT = \"${icx_root}\"}|" \
+        -e "s|^# <site_nvhpc_root>$|${nvhpc_root:+HPCAGENT_BENCH_NVHPC_ROOT = \"${nvhpc_root}\"}|" \
         "${preload_edit[@]}" "${template}"
 }

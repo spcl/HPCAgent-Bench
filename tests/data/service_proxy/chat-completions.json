@@ -1,0 +1,29 @@
+{
+  "source": "hand-written from the OpenAI Chat Completions API schema; SWISSAI_RECORD=1 on the live test of tests/test_service_proxy.py replaces it with the service's own reply",
+  "path": "/v1/chat/completions",
+  "status": 200,
+  "body": {
+    "id": "chatcmpl_mock",
+    "object": "chat.completion",
+    "created": 0,
+    "model": "mock-model",
+    "choices": [
+      {
+        "index": 0,
+        "finish_reason": "tool_calls",
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_0",
+              "type": "function",
+              "function": {"name": "add", "arguments": "{\"a\": 17, \"b\": 25}"}
+            }
+          ]
+        }
+      }
+    ],
+    "usage": {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30}
+  }
+}

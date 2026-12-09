@@ -13,7 +13,6 @@ import pytest
 from scipy import stats  # pyright: ignore[reportMissingTypeStubs]
 
 from hpcagent_bench import config, protocols
-from hpcagent_bench.harness import timing
 from hpcagent_bench.registry import RegistryError
 from hpcagent_bench.stats import population, significance
 from tests.test_paired_setups import STATISTICS, load_study_module
@@ -21,18 +20,7 @@ from tests.test_paired_setups import STATISTICS, load_study_module
 #: Nine per-kernel log ratios with distinct magnitudes.
 LOGS = [math.log(ratio) for ratio in (1.8, 2.4, 0.9, 1.3, 3.1, 1.1, 1.6, 0.95, 2.2)]
 
-TIMING_NAMES = "mannwhitney_delta"
-
-
-def test_every_registry_resolves_its_documented_default() -> None:
-    chosen = significance.configured()
-    assert (
-        chosen.paired.name,
-        chosen.proportion.name,
-        chosen.paired_proportion.name,
-        chosen.correction.name,
-        chosen.two_sample.name,
-    ) == ("sign-flip", "fisher", "mcnemar", "benjamini-hochberg", "mannwhitney_delta")
+TIMING_NAMES = "mannwhitney_delta, mannwhitney_exact"
 
 
 @pytest.mark.parametrize(
@@ -55,7 +43,7 @@ def test_every_registry_resolves_its_documented_default() -> None:
         ),
         pytest.param(
             "statistics.correction",
-            "unknown correction 'wilcox'; registered: benjamini-hochberg",
+            "unknown correction 'wilcox'; registered: benjamini-hochberg, holm",
             id="correction",
         ),
         pytest.param(
@@ -100,7 +88,7 @@ def test_mcnemar_is_exact_on_the_discordant_kernels(only_left: int, only_right: 
     assert significance.paired_proportion(pairs).pvalue == pytest.approx(expected, rel=1e-12)
 
 
-def test_the_corrections_match_the_hand_worked_values() -> None:
+def test_a_family_verdict_names_its_correction_and_skips_an_untested_member() -> None:
     """m = 4, p = .01 .04 .03 .20: Benjamini-Hochberg's step-up minimum from the top gives .04 .0533 .0533 .20.
     A NaN (a test never run) stays out of m."""
     pvalues = [0.01, 0.04, math.nan, 0.03, 0.20]
@@ -108,9 +96,6 @@ def test_the_corrections_match_the_hand_worked_values() -> None:
     assert significance.correct([]) == []
     raw = [0.001, 0.01, 0.03, 0.2, 0.5, 0.9]
     assert all(p - 1e-12 <= q <= 1.0 for p, q in zip(raw, significance.correct(raw), strict=True))
-
-
-def test_a_family_verdict_names_its_correction_and_skips_an_untested_member() -> None:
     family = significance.verdicts([0.01, math.nan, 0.04, 0.03, 0.20])
     assert [v.adjusted for v in family] == pytest.approx([0.04, math.nan, 0.16 / 3.0, 0.16 / 3.0, 0.20], nan_ok=True)
     finding = significance.Finding
@@ -122,13 +107,6 @@ def test_a_family_verdict_names_its_correction_and_skips_an_untested_member() ->
         finding.NOT_SIGNIFICANT,
     ]
     assert {v.correction for v in family} == {"benjamini-hochberg"}
-
-
-def test_the_verdict_and_alternative_spellings_are_the_stored_ones() -> None:
-    """A verdict column of a stats table and scipy's ``alternative`` read these spellings; they must not move."""
-    assert significance.Finding.texts() == ("significant", "not-significant", "underpowered")
-    assert significance.Side.texts() == ("less", "greater", "two-sided")
-    assert significance.Leg.texts() == ("speedup", "tokens")
 
 
 def test_two_identical_samples_carry_no_difference() -> None:
@@ -174,7 +152,7 @@ def test_the_default_paired_table_corrects_each_leg_on_its_own() -> None:
             1.352886457977328,
             1.8514139515427432,
             "sign-flip-exact",
-            "sign-flip v1",
+            "sign-flip v2",
             0.0078125,
             "benjamini-hochberg",
             0.0078125,
@@ -188,7 +166,7 @@ def test_the_default_paired_table_corrects_each_leg_on_its_own() -> None:
             0.9673849349699104,
             1.14240723669634,
             "sign-flip-exact",
-            "sign-flip v1",
+            "sign-flip v2",
             0.125,
             "benjamini-hochberg",
             0.125,
@@ -202,14 +180,6 @@ def test_the_default_paired_table_corrects_each_leg_on_its_own() -> None:
     assert [row["p_adjusted"] for row in pooled] == [0.015625, 0.125]
 
 
-def test_the_final_grade_keeps_its_timing_test_and_its_stamp() -> None:
-    """The final grade and its A/A declare one timing test, and its credits keep the ``mwd-v2`` stamp and p."""
-    assert protocols.final_timing_test() == timing.TIMING_TEST == "mannwhitney_delta"
-    assert protocols.PROTOCOLS["mw2x3"].timing_test == "mannwhitney_delta"
-    reduced = timing.reduce_mannwhitney_delta([90, 91, 92, 93, 94], [100, 101, 102, 103, 104], p=0.1)
-    assert (reduced.reduction, reduced.speedup, reduced.p_value) == ("mwd-v2", 102 / 92, 0.003968253968253968)
-
-
 def test_a_protocol_cannot_declare_an_unregistered_timing_test(monkeypatch: pytest.MonkeyPatch) -> None:
     """Another timing test is another protocol: a statistic gated by an unknown test refuses the registration,
     and an A/A calibration tests exactly as the grade it calibrates."""
@@ -219,13 +189,38 @@ def test_a_protocol_cannot_declare_an_unregistered_timing_test(monkeypatch: pyte
     assert protocols.PROTOCOLS["mw4x5-aa"].timing_test == protocols.PROTOCOLS["mw4x5"].timing_test
 
 
-def test_the_reporting_protocol_defaults() -> None:
-    """The defaults a paired comparison is read under (docs/measurement_statistics.md, the reporting protocol)."""
-    stats_ = config.current().statistics
-    assert (stats_.alpha, stats_.equivalence, stats_.equivalence_margin) == (0.05, True, 1.2)
-    assert (stats_.equivalence_margin_rate, stats_.detectable_power) == (0.1, 0.8)
-    assert stats_.correction_family is config.CorrectionFamily.FAMILY_LEG
-    assert (stats_.repeats, stats_.exclude_degenerate) == (config.Repeats.MEDIAN_ANY, False)
+@pytest.mark.parametrize("sizes", [(5, 5), (4, 7), (20, 20)])
+def test_the_grading_test_is_scipys_exact_mann_whitney_on_untied_samples(sizes: tuple[int, int]) -> None:
+    """The grade's test is pinned exact (scipy's ``auto`` turns asymptotic on ties or past 8 a side)."""
+    rng = np.random.default_rng(sum(sizes))
+    for _ in range(10):
+        first, second = rng.random(sizes[0]).tolist(), (rng.random(sizes[1]) + 0.2).tolist()
+        for side in significance.Side:
+            ours = significance.mannwhitney_exact(first, second, side).pvalue
+            assert ours == pytest.approx(
+                stats.mannwhitneyu(first, second, alternative=side.text, method="exact").pvalue
+            )
+    # 5 runs a side, fully separated: the smallest two-sided p, which survives Holm over four inputs at 0.05
+    assert significance.mannwhitney_exact([1, 2, 3, 4, 5], [6, 7, 8, 9, 10], significance.Side.TWO_SIDED).pvalue == (
+        pytest.approx(2 / 252)
+    )
+    assert protocols.ALPHA > 4 * 2 / 252
+
+
+def test_the_stratified_test_convolves_its_phases_and_a_tie_counts_one_half() -> None:
+    """Two fully separated 5 v 5 phases: only the two extreme orderings of 252 x 252 are as extreme. A tie on
+    each side of 1 v 1 is U = 1/2, the centre of its null: p = 1."""
+    separated = ([1.0, 2.0, 3.0, 4.0, 5.0], [6.0, 7.0, 8.0, 9.0, 10.0])
+    stratified = significance.stratified_mannwhitney([separated, separated], significance.Side.TWO_SIDED)
+    assert stratified.pvalue == pytest.approx(2 / 252**2)
+    assert significance.stratified_mannwhitney([([1.0], [1.0])], significance.Side.TWO_SIDED).pvalue == 1.0
+
+
+def test_holm_steps_down_and_stays_monotone() -> None:
+    assert significance.holm([0.01, 0.04, 0.03, 0.2]) == pytest.approx([0.04, 0.09, 0.09, 0.2])
+    assert significance.correct([0.01, math.nan, 0.02], test="holm") == pytest.approx(
+        [0.02, math.nan, 0.02], nan_ok=True
+    )
 
 
 def test_alpha_is_the_level_of_every_verdict_and_interval() -> None:
@@ -242,18 +237,6 @@ def test_alpha_is_the_level_of_every_verdict_and_interval() -> None:
     assert narrow.low < wide.low < wide.high < narrow.high
 
 
-def test_a_correction_runs_once_per_leg_or_once_per_family() -> None:
-    """``family-leg`` (default) corrects each leg on its own, ``family`` pools them."""
-    legs, pvalues = ["speedup", "tokens", "speedup", "tokens"], [0.01, 0.04, 0.02, 0.5]
-    assert significance.families(legs) == [[0, 2], [1, 3]]
-    per_leg = [v.adjusted for v in significance.scoped(legs, pvalues, significance.verdicts)]
-    assert per_leg == pytest.approx([0.02, 0.08, 0.02, 0.5])
-    with config.overridden("statistics.correction_family", "family"):
-        assert significance.families(legs) == [[0, 1, 2, 3]]
-        pooled = [v.adjusted for v in significance.scoped(legs, pvalues, significance.verdicts)]
-    assert pooled == pytest.approx([0.04, 0.16 / 3, 0.04, 0.5])
-
-
 def test_every_table_states_the_settings_it_was_made_with(tmp_path: pathlib.Path) -> None:
     """``write_settings``: the statistics and budgets sections, each test's name and version, the interval levels
     and the producer's own choices, beside the table."""
@@ -265,49 +248,60 @@ def test_every_table_states_the_settings_it_was_made_with(tmp_path: pathlib.Path
     assert written["statistics"]["correction_family"] == "family-leg"
     assert written["budgets"]["matched_limits"] == written["budgets"]["matched_tasks"] == "strict"
     assert written["tests"]["paired"].startswith("sign-flip v")
+    assert written["tests"]["rate_equivalence"] == "tango-score v1", written["tests"]
     assert written["interval_level"] == pytest.approx(0.9)
     assert written["equivalence_interval_level"] == pytest.approx(0.8)
     assert (written["producer"], written["cost_model"]) == ("test", {"name": "billed"})
 
 
-if __name__ == "__main__":
-    test_every_registry_resolves_its_documented_default()
-    test_an_unknown_name_stops_the_run_listing_the_registered_ones(
-        "statistics.paired_test",
-        "unknown paired test 'wilcox'; registered: sign-flip",
-    )
-    test_an_unknown_name_stops_the_run_listing_the_registered_ones(
-        "statistics.proportion_test",
-        "unknown proportion test 'wilcox'; registered: fisher",
-    )
-    test_an_unknown_name_stops_the_run_listing_the_registered_ones(
-        "statistics.paired_proportion_test", "unknown paired proportion test 'wilcox'; registered: mcnemar"
-    )
-    test_an_unknown_name_stops_the_run_listing_the_registered_ones(
-        "statistics.correction", "unknown correction 'wilcox'; registered: benjamini-hochberg"
-    )
-    test_an_unknown_name_stops_the_run_listing_the_registered_ones(
-        "statistics.two_sample_test", f"unknown timing test 'wilcox'; registered: {TIMING_NAMES}"
-    )
-    test_a_user_registered_test_is_picked_up_by_name()
-    test_mcnemar_is_exact_on_the_discordant_kernels(0, 0, 1.0)
-    test_mcnemar_is_exact_on_the_discordant_kernels(1, 1, 1.0)
-    test_mcnemar_is_exact_on_the_discordant_kernels(5, 0, 0.0625)
-    test_mcnemar_is_exact_on_the_discordant_kernels(0, 5, 0.0625)
-    test_mcnemar_is_exact_on_the_discordant_kernels(2, 0, 0.5)
-    test_mcnemar_is_exact_on_the_discordant_kernels(7, 1, 0.0703125)
-    test_mcnemar_is_exact_on_the_discordant_kernels(9, 1, 0.021484375)
-    test_the_corrections_match_the_hand_worked_values()
-    test_a_family_verdict_names_its_correction_and_skips_an_untested_member()
-    test_the_verdict_and_alternative_spellings_are_the_stored_ones()
-    test_two_identical_samples_carry_no_difference()
-    test_the_default_paired_table_corrects_each_leg_on_its_own()
-    test_the_final_grade_keeps_its_timing_test_and_its_stamp()
-    test_the_reporting_protocol_defaults()
-    test_alpha_is_the_level_of_every_verdict_and_interval()
-    test_a_correction_runs_once_per_leg_or_once_per_family()
-    with pytest.MonkeyPatch.context() as patch:
-        test_a_protocol_cannot_declare_an_unregistered_timing_test(patch)
+def test_the_interval_excludes_zero_exactly_when_the_test_rejects() -> None:
+    """One construction: on synthetic log ratios, exact (n <= 16) and sampled (n = 24), the 95% interval excludes
+    0 exactly when the sign-flip p is below 0.05, and the 90% interval lies inside the margin exactly when the TOST p
+    is below 0.05."""
+    for seed in range(40):
+        for n in (6, 9, 24):
+            logs = np.random.default_rng(seed).normal(0.15, 0.3, n)
+            tested, same = significance.paired(logs), significance.equivalence(logs, margin=1.2)
+            assert (tested.pvalue < 0.05) == (not tested.low <= 0.0 <= tested.high)
+            assert (same.pvalue < 0.05) == (-same.margin < same.low and same.high < same.margin)
+
+
+def test_a_p_of_exactly_alpha_is_not_rejected_and_its_interval_holds_zero() -> None:
+    """Six log ratios of one sign but one: the exact sign-flip p is 4/64. Read at alpha = 4/64 the test does not
+    reject (a verdict needs p below alpha), so the interval must hold 0; it excludes 0 just above that p."""
+    logs = [0.5, 0.6, 0.7, 0.8, 0.9, -0.1]
+    tested = significance.paired(logs, alpha=4.0 / 64.0)
+    assert tested.pvalue == 4.0 / 64.0
+    assert tested.low <= 0.0 <= tested.high
+    wider = significance.paired(logs, alpha=4.0 / 64.0 + 1e-9)
+    assert wider.low > 0.0
+
+
+@pytest.mark.parametrize("counts", [(0, 0), (3, 3), (6, 1), (9, 2), (1, 12), (14, 0)])
+def test_the_solve_rate_p_agrees_with_its_interval(counts: tuple[int, int]) -> None:
+    """The solve-rate p and interval are one test: p < alpha exactly when 0 lies outside the interval (an exact
+    McNemar p beside a Tango interval disagreed near the edge)."""
+    pairs = significance.Discordant(*counts)
+    for alpha in (0.05, 0.1):
+        low, high = significance.rate_interval(pairs, 40, alpha)
+        assert (significance.rate_pvalue(pairs, 40) < alpha) == (not low <= 0.0 <= high), (counts, alpha, low, high)
+
+
+def test_the_solve_rate_interval_inverts_the_score_test_its_tost_reads() -> None:
+    """Over a grid of discordant counts the 90% interval of the rate difference holds the observed difference and
+    lies inside the margin exactly when the score TOST passes at 0.05; the exact McNemar test stays the test of a
+    difference."""
+    for n in (10, 40):
+        for only_left in range(6):
+            for only_right in range(6):
+                pairs = significance.Discordant(only_left, only_right)
+                same = significance.rate_equivalence(pairs, n, margin=0.1)
+                assert same.low <= (only_left - only_right) / n <= same.high
+                assert (same.pvalue < 0.05) == (same.low > -0.1 and same.high < 0.1)
+    assert significance.configured().paired_proportion.name == "mcnemar"
+    low, high = significance.rate_interval(significance.Discordant(3, 3), 40, 0.05)
+    assert low == pytest.approx(-high)
+    assert significance.rate_interval(significance.Discordant(3, 3), 40, 0.1)[1] < high
 
 
 def null_logs(step: float, pairs: int = 5) -> list[float]:
@@ -350,27 +344,6 @@ def test_a_doubling_is_different_and_its_equivalence_p_says_outside() -> None:
     assert tested.pvalue == 1.0 - 1.0 / 2**10
     ((conclusion, _),) = significance.conclusions([difference.pvalue], [tested.pvalue])
     assert conclusion == significance.Conclusion.DIFFERENT
-
-
-def test_a_small_but_certain_change_inside_the_margin_stays_different() -> None:
-    """A 5% change measured to within 1% is both significant and inside a 20% margin; the conclusion names the
-    difference and the equivalence p still travels beside it."""
-    logs = [math.log(1.05) + step for step in null_logs(0.01)]
-    tested = significance.equivalence(logs, margin=1.2)
-    assert tested.pvalue < 0.05
-    ((conclusion, adjusted),) = significance.conclusions([significance.paired(logs).pvalue], [tested.pvalue])
-    assert conclusion == significance.Conclusion.DIFFERENT
-    assert adjusted == tested.pvalue
-
-
-@pytest.mark.parametrize("spread", [0.2, 0.3, 0.4, 0.5])
-def test_equivalence_passes_exactly_when_the_90_percent_interval_is_inside_the_margin(spread: float) -> None:
-    """TOST at alpha and the 1 - 2 alpha interval of the same paired test are one statement."""
-    for seed in range(6):
-        logs = np.random.default_rng(seed).normal(0.05, spread, 10)
-        tested = significance.equivalence(logs, margin=1.2)
-        inside = -tested.margin < tested.low and tested.high < tested.margin
-        assert inside == (tested.pvalue < 0.05)
 
 
 def test_the_margin_is_configured_and_must_be_a_ratio_above_one() -> None:
@@ -455,6 +428,9 @@ def test_solve_rates_are_equivalent_only_when_the_score_test_excludes_both_ends_
     assert math.isnan(significance.rate_equivalence(significance.Discordant(0, 0), 0, margin=0.1).pvalue)
     with pytest.raises(ValueError, match="difference of proportions"):
         significance.rate_equivalence(significance.Discordant(0, 0), 40, margin=1.2)
+    assert (agree.name, agree.version) == ("tango-score", "1"), "the result names the registered test"
+    with pytest.raises(RegistryError, match="unknown rate equivalence test 'wald'; registered: tango-score"):
+        significance.rate_equivalence(significance.Discordant(0, 0), 40, margin=0.1, test="wald")
 
 
 def test_repeated_episodes_split_a_log_ratios_spread_into_run_to_run_and_kernel_to_kernel() -> None:

@@ -6,6 +6,7 @@ import dataclasses
 import functools
 import itertools
 import logging
+import math
 import re
 from collections.abc import Callable, Iterable, Sequence
 from typing import NamedTuple
@@ -15,18 +16,21 @@ from hpcagent_bench.translators.numpyto_common import frontend as common_fronten
 from hpcagent_bench.translators.numpyto_common.ast_build import (
     RenameNames,
     SubstituteLoads,
+    const_float,
     const_int,
     expr_of,
     literal_loads,
     name_,
-    nested_blocks,
     numpy_attribute,
+    numpy_call,
+    reads_any,
     set_field,
+    statement_lists,
     store_,
     walk_nodes,
 )
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module, numpy_submodule_attr
-from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_RE
+from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_RE, split_top_level
 from hpcagent_bench.translators.numpyto_common.frontend import PinnedValue, field_nodes, fold_shape_expr
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, KernelIR, ScalarDesc, descs, shape_dimension_symbols
 from hpcagent_bench.translators.numpyto_common.lib_nodes import shape_exprs_equal, sympify_shape
@@ -47,7 +51,6 @@ from hpcagent_bench.translators.numpyto_common.numpy_desugar import (
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.reductions import DACE_NATIVE_REDUCE_FNS, reduce_call_parts
 from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common.parallelism import load_names
-from hpcagent_bench.translators.numpyto_common.subscripts import is_full_slice
 from hpcagent_bench.translators.numpyto_common.statement_desugar import (
     DesugarArrayIteration,
     Spelled,
@@ -55,6 +58,7 @@ from hpcagent_bench.translators.numpyto_common.statement_desugar import (
     SplitTupleUnpack,
     is_scalar_literal,
 )
+from hpcagent_bench.translators.numpyto_common.subscripts import is_full_slice
 
 __all__ = [
     "ALLOCATION_CALLS",
@@ -171,7 +175,6 @@ __all__ = [
     "inplace_update_targets",
     "inserts_axis",
     "is_float_expr",
-    "selects_everything",
     "is_literal_one",
     "is_negative_one",
     "is_shape_subscript",
@@ -209,6 +212,7 @@ __all__ = [
     "retired_unused_symbols",
     "returns_removed",
     "scan_size_assigns",
+    "selects_everything",
     "settled_ranks",
     "shape_argument",
     "shape_base_ids",
@@ -219,9 +223,6 @@ __all__ = [
     "sole_reaching_bindings",
     "spell_aranges_with_named_lengths",
     "splice_before_rebind",
-    "split_top_level",
-    "statement_blocks",
-    "statement_lists",
     "statements_touching",
     "stored_through",
     "substituted_extent",
@@ -262,6 +263,7 @@ class ShapeToSymbol(ast.NodeTransformer):
         self.arr_shapes = arr_shapes
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
+        """Replace a constant-index ``.shape`` read of a known array with its symbolic extent."""
         self.generic_visit(node)
         v = node.value
         if (
@@ -296,6 +298,7 @@ class SplitTupleAssign(SplitTupleUnpack):
     __slots__ = ()
 
     def values(self, targets: Sequence[ast.expr], value: ast.expr) -> Spelled | None:
+        """Spell a ``.shape`` unpacking as one ``.shape[k]`` read per name; other values as the base class does."""
         if not (isinstance(value, ast.Attribute) and value.attr == "shape"):
             return super().values(targets, value)
         # Re-reading ``.shape`` per name is free: it is resolved to declared extents below, and
@@ -321,6 +324,7 @@ class SplitTupleAssign(SplitTupleUnpack):
         return prelude, reads
 
     def temp_name(self, position: int) -> str:
+        """The name of the current tuple temporary."""
         return f"__hpcagent_bench_tuple{self.temps}"
 
 
@@ -333,6 +337,7 @@ class DropSymbolAssign(ast.NodeTransformer):
         self.symbols = set(symbols)
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | None:
+        """Drop an assignment to a declared size symbol."""
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in self.symbols:
             return None
         return node
@@ -357,6 +362,7 @@ class ResolveZeros(ast.NodeTransformer):
         self.allocated: dict[str, tuple[str, ...]] = {}  # name -> last-allocated shape
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | None:
+        """Resolve a zeros-marker allocation to its explicit NumPy call."""
         if not (
             len(node.targets) == 1
             and isinstance(node.targets[0], ast.Name)
@@ -434,6 +440,7 @@ class AnnotateEmptyDtype(ast.NodeTransformer):
         self.dtype_expr = dtype_expr
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Add the default dtype to a bare ``np.empty(shape)``."""
         self.generic_visit(node)
         if not (
             isinstance(node.func, ast.Attribute) and node.func.attr == "empty" and is_numpy_module(node.func.value)
@@ -479,6 +486,7 @@ class FillOutputParamRealloc(ast.NodeTransformer):
         self.shapes = shapes
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | None:
+        """Rewrite a re-allocation of an output parameter into a fill of it."""
         self.generic_visit(node)
         if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
             return node
@@ -527,11 +535,11 @@ def dace_dtype(tag: str) -> str:
     mapped = DTYPE_TO_DACE.get(tag) or DTYPE_TO_DACE.get(dtypes.storage_dtype(tag))
     if mapped is not None:
         return mapped
-    # float16/float128 and the fp8 pair have no dace spelling of their own here: like float64 and
+    # float16/float128, bfloat16 and the fp8 pair have no dace spelling of their own here: like float64 and
     # float32 they compute through the precision-driven float global.
     if tag.startswith("complex"):
         return "dc_complex_float"
-    if tag.startswith("float"):
+    if tag.startswith(("float", "bfloat")):
         return "dc_float"
     raise ValueError(
         f"dace emit: cannot map dtype {tag!r} (not in _DTYPE_TO_DACE and not a float "
@@ -545,6 +553,7 @@ class FloorDivToIntFloor(ast.NodeTransformer):
     __slots__ = ()
 
     def visit_BinOp(self, node: ast.BinOp) -> ast.expr:
+        """Rewrite ``a // b`` as ``dc.symbolic.int_floor(a, b)``."""
         self.generic_visit(node)
         if not isinstance(node.op, ast.FloorDiv):
             return node
@@ -625,6 +634,78 @@ def array_annotation(arr: ArrayDesc, helper: bool = False) -> str:
 #: Map framework precision globals (np_float/np_complex) to the dace globals the module imports.
 FRAMEWORK_DTYPE_TO_DACE = {"np_float": "dc_float", "np_complex": "dc_complex_float"}
 
+#: A float allocation dtype, as the precision global an opmath dace program declares it in.
+COMPUTE_TO_PRECISION = {
+    "float32": "np_float",
+    "float64": "np_float",
+    "complex64": "np_complex",
+    "complex128": "np_complex",
+}
+
+
+class PrecisionAllocations(ast.NodeTransformer):
+    """In an opmath kernel, allocate float buffers in the run precision.
+
+    The frontend gives a bf16 / fp8 kernel's helper temporaries the compute dtype (``float32``), which is what the C
+    emitters declare them as, and numpy's natural ``float64`` to a value whose dtype it does not track (a mean over a
+    reduction temporary). The dace program computes in the precision global throughout, and its helpers are declared
+    in it too, so neither buffer binds them (dist_mlp_tp's ``logsumexp_rows``, gemm_max_subtract_gelu's ``_gelu``).
+    No machine_learning reference asks for a float width on purpose."""
+
+    __slots__ = ()
+
+    def visit_Call(self, node: ast.Call) -> ast.Call:
+        """Give a float allocation the run precision's dtype."""
+        self.generic_visit(node)
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ("empty", "zeros", "ones", "full"):
+            # ``np.full`` takes the dtype third, the others second; the reduction lowering passes it positionally.
+            position = 2 if node.func.attr == "full" else 1
+            if len(node.args) > position:
+                node.args[position] = self.precision(node.args[position])
+            for keyword in node.keywords:
+                if keyword.arg == "dtype":
+                    keyword.value = self.precision(keyword.value)
+        return node
+
+    @staticmethod
+    def precision(dtype: ast.expr) -> ast.expr:
+        """``np.float32`` / ``np.float64`` (complex alike) -> the precision global; any other dtype as it is."""
+        if isinstance(dtype, ast.Attribute) and dtype.attr in COMPUTE_TO_PRECISION:
+            return ast.copy_location(ast.Name(id=COMPUTE_TO_PRECISION[dtype.attr], ctx=ast.Load()), dtype)
+        return dtype
+
+
+#: numpy math on a literal -> the ``math`` function giving the same double.
+LITERAL_MATH = {"sqrt": math.sqrt, "exp": math.exp, "log": math.log}
+
+
+class FoldLiteralMath(ast.NodeTransformer):
+    """In an opmath kernel, fold ``np.sqrt(2.0)`` (``exp``, ``log``) on a number literal into the Python float it is.
+
+    numpy returns a strong ``float64`` scalar there, so ``x / np.sqrt(2.0)`` is float64 even for a float32 ``x``
+    (NEP 50) and the dace program computes the rest of the expression wide; a helper declared in the precision
+    global then refuses the result (conv2d_gelu_gap's ``_adaptive_avg_pool2d``). PyTorch, which the
+    machine_learning track is graded against, takes the constant as a Python float: a weak operand."""
+
+    __slots__ = ()
+
+    def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Fold a NumPy math call on a number literal into its float value."""
+        self.generic_visit(node)
+        func = node.func
+        if (
+            isinstance(func, ast.Attribute)
+            and func.attr in LITERAL_MATH
+            and is_numpy_module(func.value)
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            literal = const_float(node.args[0])
+            literal = const_int(node.args[0]) if literal is None else literal
+            if literal is not None and (func.attr == "exp" or literal > 0):
+                return ast.copy_location(ast.Constant(value=LITERAL_MATH[func.attr](literal)), node)
+        return node
+
 
 class RewriteFrameworkDtype(ast.NodeTransformer):
     """Rewrite leaked np_float/np_complex tokens to the dace precision global; tracks complex usage for the import."""
@@ -635,6 +716,7 @@ class RewriteFrameworkDtype(ast.NodeTransformer):
         self.used_complex = False
 
     def visit_Name(self, node: ast.Name) -> ast.expr:
+        """Map a framework dtype token to its DaCe global, noting complex use."""
         mapped = FRAMEWORK_DTYPE_TO_DACE.get(node.id)
         if mapped is None:
             return node
@@ -685,6 +767,7 @@ class RewriteBuiltinDtype(ast.NodeTransformer):
         self.float_dtype = float_dtype
 
     def visit_keyword(self, node: ast.keyword) -> ast.keyword:
+        """Respell a builtin ``dtype=`` argument the way DaCe accepts it."""
         self.generic_visit(node)
         if node.arg != "dtype" or not isinstance(node.value, ast.Name):
             return node
@@ -705,6 +788,7 @@ class TernaryValueHoister(ast.NodeTransformer):
         self.prelude = prelude
 
     def visit_IfExp(self, node: ast.IfExp) -> ast.expr:
+        """Hoist a ternary to a temporary assigned by an if/else in the prelude."""
         self.generic_visit(node)  # hoist any nested ternary first
         tmp = f"__hpcagent_bench_ternary{self.owner.ctr}"
         self.owner.ctr += 1
@@ -760,10 +844,12 @@ class DesugarTernary(ast.NodeTransformer):
         return cast[0], cast[1]
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.stmt:
+        """Desugar the ternaries of the function body."""
         node.body = self.process_body_(node.body)
         return node
 
     def visit_For(self, node: ast.For | ast.While | ast.If) -> ast.stmt:
+        """Desugar the ternaries of the loop or branch bodies."""
         node.body = self.process_body_(node.body)
         node.orelse = self.process_body_(node.orelse)
         return node
@@ -772,6 +858,7 @@ class DesugarTernary(ast.NodeTransformer):
     visit_If = visit_For
 
     def process_body_(self, stmts: Sequence[ast.stmt]) -> list[ast.stmt]:
+        """Desugar the ternaries of one statement list."""
         out: list[ast.stmt] = []
         for stmt in stmts:
             if isinstance(stmt, (ast.For, ast.While, ast.If)):
@@ -804,6 +891,7 @@ class MethodReceiverHoister(ast.NodeTransformer):
         self.prelude = prelude
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Bind a method call's non-name receiver to a temporary in the prelude."""
         self.generic_visit(node)  # innermost receiver first, so a chain unwinds bottom-up
         if not isinstance(node.func, ast.Attribute):
             return node
@@ -838,10 +926,12 @@ class BindMethodReceiver(ast.NodeTransformer):
         self.ctr = 0
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.stmt:
+        """Bind the method receivers of the function body."""
         node.body = self.process_body(node.body)
         return node
 
     def visit_For(self, node: ast.For | ast.While | ast.If) -> ast.stmt:
+        """Bind the method receivers of the loop or branch bodies."""
         node.body = self.process_body(node.body)
         node.orelse = self.process_body(node.orelse)
         return node
@@ -850,6 +940,7 @@ class BindMethodReceiver(ast.NodeTransformer):
     visit_If = visit_For
 
     def process_body(self, stmts: Sequence[ast.stmt]) -> list[ast.stmt]:
+        """Bind the method receivers of one statement list, each prelude before its statement."""
         out: list[ast.stmt] = []
         for stmt in stmts:
             prelude: list[ast.stmt] = []
@@ -891,6 +982,7 @@ class DropIdentityAsarray(ast.NodeTransformer):
         self.ranks = ranks
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Drop an identity ``np.asarray`` of an array."""
         self.generic_visit(node)
         if not (
             isinstance(node.func, ast.Attribute)
@@ -918,6 +1010,7 @@ class DesugarChainedCompare(ast.NodeTransformer):
     __slots__ = ()
 
     def visit_Compare(self, node: ast.Compare) -> ast.expr:
+        """Split a chained comparison into a conjunction of single comparisons."""
         self.generic_visit(node)
         if len(node.ops) < 2:
             return node
@@ -931,14 +1024,9 @@ class DesugarChainedCompare(ast.NodeTransformer):
         return ast.copy_location(ast.BoolOp(op=ast.And(), values=links), node)
 
 
-def is_negative_one(node: ast.expr) -> bool:
-    """``-1`` reaches the AST as a USub over a Constant, never as a negative literal."""
-    return (
-        isinstance(node, ast.UnaryOp)
-        and isinstance(node.op, ast.USub)
-        and isinstance(node.operand, ast.Constant)
-        and node.operand.value == 1
-    )
+def is_negative_one(node: ast.expr | None) -> bool:
+    """``-1``, which reaches the AST as a USub over a Constant (:func:`const_int` reads either spelling)."""
+    return const_int(node) == -1
 
 
 def reshape_target(node: ast.Call) -> tuple[str | None, list[ast.expr]]:
@@ -966,6 +1054,7 @@ class ResolveInferredReshape(ast.NodeTransformer):
         self.arr_shapes = arr_shapes
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Replace a reshape's ``-1`` with the inferred extent."""
         self.generic_visit(node)
         base, args = reshape_target(node)
         if base not in self.arr_shapes or not args:
@@ -1002,6 +1091,7 @@ class NormalizeReshape(ast.NodeTransformer):
     __slots__ = ()
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Respell a reshape as a tuple shape, or ``ravel`` for a bare ``-1``."""
         self.generic_visit(node)
         base, args = reshape_target(node)
         # A resolved base already proves the callee is ``<receiver>.reshape``.
@@ -1032,16 +1122,33 @@ FRESH_ARRAY_CALLS = frozenset(
 )
 
 
-def ordered_reshape_source(value: ast.expr) -> str | None:
-    """The source name of ``src.reshape(...)`` or ``np.reshape(src, ...)`` with a non-C ``order=``, else None."""
+def reshape_source(value: ast.expr) -> ast.expr | None:
+    """The array ``src.reshape(...)`` or ``np.reshape(src, ...)`` reshapes, else None."""
     if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr == "reshape"):
         return None
-    order = next((keyword.value for keyword in value.keywords if keyword.arg == "order"), None)
-    if not (isinstance(order, ast.Constant) and order.value != "C"):
+    if is_numpy_module(value.func.value):
+        return value.args[0] if value.args else None
+    return value.func.value
+
+
+def reshape_order_is_c(value: ast.expr) -> bool:
+    """Whether a reshape call keeps numpy's default C order, the one dace answers with a View."""
+    keywords = value.keywords if isinstance(value, ast.Call) else []
+    order = next((keyword.value for keyword in keywords if keyword.arg == "order"), None)
+    return not (isinstance(order, ast.Constant) and order.value != "C")
+
+
+def ordered_reshape_source(value: ast.expr) -> str | None:
+    """The source name of ``src.reshape(...)`` or ``np.reshape(src, ...)`` with a non-C ``order=``, else None."""
+    source = reshape_source(value)
+    if not isinstance(source, ast.Name) or reshape_order_is_c(value):
         return None
-    numpy_form = is_numpy_module(value.func.value)
-    source = (value.args[0] if value.args else None) if numpy_form else value.func.value
-    return source.id if isinstance(source, ast.Name) else None
+    return source.id
+
+
+def copy_of(value: ast.expr) -> ast.Call:
+    """``np.copy(value)`` at ``value``'s location: a plain array where dace would hold a View."""
+    return ast.copy_location(numpy_call("copy", [value]), value)
 
 
 def stored_through(root: ast.AST, name: str) -> bool:
@@ -1080,12 +1187,6 @@ def fresh_binding_index(block: Sequence[ast.stmt], at: int, name: str) -> int | 
     return None
 
 
-def statement_blocks(root: ast.AST) -> Iterable[list[ast.stmt]]:
-    """Every statement list under ``root``: bodies, else branches and finally blocks."""
-    for node in walk_nodes(root):
-        yield from (block for block in nested_blocks(node) if block)
-
-
 class MaterializeWrittenReshape(ast.NodeTransformer):
     """Copy a non-C-order reshape that is later written through, when its source is private to it.
 
@@ -1101,12 +1202,14 @@ class MaterializeWrittenReshape(ast.NodeTransformer):
     __slots__ = ()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
-        for block in statement_blocks(node):
+        """Materialize the written reshapes of every statement list of the function."""
+        for block in statement_lists(node):
             for at, stmt in enumerate(block):
                 self.materialize(node, block, at, stmt)
         return node
 
     def materialize(self, fn: ast.FunctionDef, block: Sequence[ast.stmt], at: int, stmt: ast.stmt) -> None:
+        """Copy the reshape ``stmt`` binds if it is later written through and its source is private to it."""
         if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)):
             return
         source = ordered_reshape_source(stmt.value)
@@ -1118,7 +1221,7 @@ class MaterializeWrittenReshape(ast.NodeTransformer):
         rebound = any(isinstance(use.ctx, ast.Store) for use in name_uses(block[start + 1 : at + 1], source))
         if rebound or len(name_uses(block[start : at + 1], source)) != len(name_uses([fn], source)):
             return
-        stmt.value = ast.copy_location(ast.Call(func=expr_of("np.copy"), args=[stmt.value], keywords=[]), stmt.value)
+        stmt.value = copy_of(stmt.value)
 
 
 class DesugarUnreplacedCalls(ast.NodeTransformer):
@@ -1136,6 +1239,7 @@ class DesugarUnreplacedCalls(ast.NodeTransformer):
         return f"({text}).ravel()" if (expr_rank(node, self.ranks) or 1) > 1 else f"({text})"
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Rewrite a NumPy call DaCe has no replacement for."""
         self.generic_visit(node)
         if not (isinstance(node.func, ast.Attribute) and is_numpy_module(node.func.value) and not node.keywords):
             return node
@@ -1176,6 +1280,7 @@ class DesugarContractionFreeEinsum(ast.NodeTransformer):
         return ", ".join(":" if ch in operand else "None" for ch in out)
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Rewrite a contraction-free two-operand einsum as a broadcast product."""
         self.generic_visit(node)
         if not (
             isinstance(node.func, ast.Attribute)
@@ -1210,35 +1315,82 @@ class DesugarContractionFreeEinsum(ast.NodeTransformer):
 
 
 class DesugarReverseSlice(ast.NodeTransformer):
-    """Rewrite x[::-1] to np.flip(x) -- dace rejects negative-stride subscripts."""
+    """Rewrite a reversed read to the positive-step slice it reverses, flipped -- dace rejects negative-stride subscripts.
+
+    ``x[::-1]`` -> ``np.flip(x, axis=0)``; ``x[a:b, ::-1]`` -> ``np.flip(x[a:b, :], axis=1)``; ``x[u:l:-1]`` reads
+    ``x[l + 1:u + 1]`` backwards. Only step ``-1`` over literal non-negative bounds is rewritten: a negative bound
+    counts from the end, which the ascending spelling would not. An integer index before a reversed axis drops
+    its axis, so the flip's axis counts it out; any other non-slice element there (an index array, ``None``,
+    ``...``) could change the numbering, and the subscript stays as written. A STORE through a reversed slice
+    stays too, and dace refuses it loudly.
+    """
 
     __slots__ = ()
 
     @staticmethod
-    def is_neg_one(node: ast.expr | None) -> bool:
-        # ``-1`` parses to ``UnaryOp(USub, Constant(1))``, not ``Constant(-1)``.
-        if isinstance(node, ast.Constant):
-            return node.value == -1
-        return (
-            isinstance(node, ast.UnaryOp)
-            and isinstance(node.op, ast.USub)
-            and isinstance(node.operand, ast.Constant)
-            and node.operand.value == 1
+    def ascending(reverse: ast.Slice) -> ast.Slice | None:
+        """The positive-step slice holding the elements ``reverse`` (step -1) reads, or None when a bound is not a
+        literal non-negative int."""
+        upper, lower = (None if bound is None else const_int(bound) for bound in (reverse.lower, reverse.upper))
+        if (reverse.lower is not None and (upper is None or upper < 0)) or (
+            reverse.upper is not None and (lower is None or lower < 0)
+        ):
+            return None
+        # x[u:l:-1] reads u, u - 1, ..., l + 1
+        return ast.Slice(
+            lower=None if lower is None else ast.Constant(value=lower + 1),
+            upper=None if upper is None else ast.Constant(value=upper + 1),
         )
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
+        """Rewrite a reversed slice read as the flipped positive-step slice."""
         self.generic_visit(node)
-        sl = node.slice
-        if isinstance(sl, ast.Slice) and sl.lower is None and sl.upper is None and self.is_neg_one(sl.step):
-            # ``axis=0`` is not decoration: ``x[::-1]`` reverses the FIRST axis only, while a bare
-            # ``np.flip`` reverses every one of them. The two agree at rank 1 and diverge above it.
-            flip = ast.Call(
-                func=numpy_attribute("flip"),
-                args=[node.value],
-                keywords=[ast.keyword(arg="axis", value=ast.Constant(value=0))],
-            )
-            return ast.copy_location(flip, node)
-        return node
+        if not isinstance(node.ctx, ast.Load):
+            return node
+        elements = list(node.slice.elts) if isinstance(node.slice, ast.Tuple) else [node.slice]
+        positive: list[ast.expr] = []
+        axes: list[int] = []
+        axis = 0
+        numbering_known = True
+        for element in elements:
+            if isinstance(element, ast.Slice) and is_negative_one(element.step):
+                ascending = self.ascending(element)
+                if ascending is None or not numbering_known:
+                    return node
+                positive.append(ascending)
+                axes.append(axis)
+                axis += 1
+            elif isinstance(element, ast.Slice):
+                positive.append(element)
+                axis += 1
+            else:
+                # An int literal drops its axis; anything else may be an index array or a new axis.
+                positive.append(element)
+                numbering_known = numbering_known and const_int(element) is not None
+        if not axes:
+            return node
+        # Trailing whole-axis slices select nothing: ``x[1:3, :, :]`` is ``x[1:3]``, and ``x[:, :]`` is ``x``.
+        while (
+            positive
+            and isinstance(positive[-1], ast.Slice)
+            and not (positive[-1].lower or positive[-1].upper or positive[-1].step)
+        ):
+            positive.pop()
+        source = node.value
+        if positive:
+            index = ast.Tuple(elts=positive, ctx=ast.Load()) if len(positive) > 1 else positive[0]
+            source = ast.Subscript(value=node.value, slice=index, ctx=ast.Load())
+        # ``axis`` is not decoration: ``x[::-1]`` reverses the FIRST axis only, while a bare ``np.flip`` reverses
+        # every one of them. The two agree at rank 1 and diverge above it.
+        flip_axis = (
+            ast.Constant(value=axes[0])
+            if len(axes) == 1
+            else ast.Tuple(elts=[ast.Constant(value=a) for a in axes], ctx=ast.Load())
+        )
+        flip = ast.Call(
+            func=numpy_attribute("flip"), args=[source], keywords=[ast.keyword(arg="axis", value=flip_axis)]
+        )
+        return ast.fix_missing_locations(ast.copy_location(flip, node))
 
 
 class DivisibleStridedSpan(ast.NodeTransformer):
@@ -1262,6 +1414,7 @@ class DivisibleStridedSpan(ast.NodeTransformer):
     __slots__ = ()
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        """Respell each strided slice's stop so its length divides by the step."""
         self.generic_visit(node)
         elements = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
         for element in elements:
@@ -1331,6 +1484,7 @@ class DivisibleStridedSpan(ast.NodeTransformer):
 
 
 def is_literal_one(node: ast.expr) -> bool:
+    """Whether ``node`` is the integer literal 1."""
     return isinstance(node, ast.Constant) and node.value == 1 and not isinstance(node.value, bool)
 
 
@@ -1363,6 +1517,7 @@ class FlipReplacer(ast.NodeTransformer):
         self.prelude = prelude
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Replace a materializable ``np.flip`` with a reversing-copy workspace."""
         self.generic_visit(node)  # innermost flips first (their copy loop precedes the outer's)
         spec = self.owner.match_dynamic_flip(node)
         if spec is None:
@@ -1383,6 +1538,7 @@ class MaterializeDynamicFlip(ast.NodeTransformer):
         self.workspaces: dict[str, tuple[str, str]] = {}  # ws name -> (extent token, dtype expr)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.stmt:
+        """Materialize the function's dynamic flips and declare their workspaces."""
         node.body = self.process_body_(node.body)
         if not self.workspaces:
             return node
@@ -1404,6 +1560,7 @@ class MaterializeDynamicFlip(ast.NodeTransformer):
         return node
 
     def visit_For(self, node: ast.For | ast.While | ast.If) -> ast.stmt:
+        """Materialize the dynamic flips of the loop or branch bodies."""
         node.body = self.process_body_(node.body)
         node.orelse = self.process_body_(node.orelse)
         return node
@@ -1412,6 +1569,7 @@ class MaterializeDynamicFlip(ast.NodeTransformer):
     visit_If = visit_For
 
     def process_body_(self, stmts: Sequence[ast.stmt]) -> list[ast.stmt]:
+        """Materialize the dynamic flips of one statement list, each copy loop before its statement."""
         out: list[ast.stmt] = []
         for stmt in stmts:
             if isinstance(stmt, (ast.For, ast.While, ast.If)):
@@ -1450,6 +1608,7 @@ class MaterializeDynamicFlip(ast.NodeTransformer):
         return base, arg.slice.lower, hi
 
     def materialize(self, spec: tuple[str, ast.expr | None, ast.expr], prelude: list[ast.stmt]) -> ast.expr:
+        """Add the reversing-copy loop of one flip to the prelude and return its workspace read."""
         base, lo, hi = spec
         ws, fi = f"__hpcagent_bench_flip{self.ctr}", f"__hpcagent_bench_fi{self.ctr}"
         self.ctr += 1
@@ -1583,18 +1742,21 @@ class PointwiseScatterToLoop(ast.NodeTransformer):
         self.ctr = 0
 
     def visit_Module(self, node: ast.Module) -> ast.Module:
+        """Collect the module's arange identities, then lower its scatters."""
         if not self.identities:
             self.identities = arange_identities(node)
         self.generic_visit(node)
         return node
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
+        """Collect the function's arange identities, then lower its scatters."""
         if not self.identities:
             self.identities = arange_identities(node)
         self.generic_visit(node)
         return node
 
     def lower(self, node: ast.Assign | ast.AugAssign, target: ast.expr, op: str) -> ast.stmt | list[ast.stmt]:
+        """Lower a store through index arrays into the explicit point-wise loop."""
         if not (
             isinstance(target, ast.Subscript)
             and isinstance(target.value, ast.Name)
@@ -1643,12 +1805,14 @@ class PointwiseScatterToLoop(ast.NodeTransformer):
         return [ast.copy_location(stmt, node) for stmt in ast.parse("\n".join(lines)).body]
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
+        """Lower an index-array assignment into a loop."""
         self.generic_visit(node)
         if len(node.targets) != 1:
             return node
         return self.lower(node, node.targets[0], "=")
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.stmt | list[ast.stmt]:
+        """Lower an index-array augmented assignment into a loop."""
         self.generic_visit(node)
         op = AUG_OP_SRC.get(type(node.op))
         return node if op is None else self.lower(node, node.target, op)
@@ -1674,6 +1838,7 @@ class DesugarAugAssign(ast.NodeTransformer):
         self.counter = 0
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.stmt | list[ast.stmt]:
+        """Rewrite ``t op= v`` as ``t = t op v``."""
         prelude: list[ast.stmt] = []
         store = self.store(node.target, prelude)
         if store is None:
@@ -1740,6 +1905,7 @@ class DesugarAugAssign(ast.NodeTransformer):
         return name_(name)
 
     def store(self, target: ast.expr, prelude: list[ast.stmt]) -> ast.Name | ast.Subscript | None:
+        """The store target an augmented assignment is rewritten to, or None to keep it."""
         if isinstance(target, ast.Name):
             rank = self.ranks.get(target.id)
             if rank is None:
@@ -1829,11 +1995,13 @@ class DropRedundantSliceStore(ast.NodeTransformer):
     __slots__ = ()
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt:
+        """Trim the redundant full-slice stores of the targets."""
         self.generic_visit(node)
         node.targets = [self.trim(target) for target in node.targets]
         return node
 
     def trim(self, target: ast.expr) -> ast.expr:
+        """Strip trailing full slices from a chained subscript store."""
         while (
             isinstance(target, ast.Subscript)
             and isinstance(target.value, ast.Subscript)
@@ -1858,6 +2026,7 @@ class DropAliasAssign(ast.NodeTransformer):
         self.names = set(names)
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | None:
+        """Drop an assignment to an inlined alias."""
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in self.names:
             return None
         return node
@@ -1899,14 +2068,22 @@ def bare_alias_binding(node: ast.stmt, symbols: frozenset[str] = frozenset()) ->
     return None if value.id in symbols else target.id
 
 
+def reshape_view_binding(node: ast.stmt) -> str | None:
+    """The bound name of ``name = np.reshape(other, ..)`` in C order, which dace answers with a View of
+    ``other``. convolutional_vision_transformer binds ``tokens`` so before its layer loop and rebinds it
+    to each layer's output (``Cannot reassign View``). ``out = out.reshape(..)`` rebinds the name it
+    reads and is not counted: dace accepts that one."""
+    if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
+        return None
+    source = reshape_source(node.value)
+    if not isinstance(source, ast.Name) or source.id == node.targets[0].id:
+        return None
+    return node.targets[0].id if reshape_order_is_c(node.value) else None
+
+
 def view_binding(node: ast.stmt, symbols: frozenset[str] = frozenset()) -> str | None:
-    """Either spelling that leaves dace holding a View: a kept-dimension slice or a bare alias."""
-    return view_slice_binding(node) or bare_alias_binding(node, symbols)
-
-
-def statement_lists(root: ast.AST) -> list[list[ast.stmt]]:
-    """Every statement list in the subtree -- the blocks a name's live range can be confined to."""
-    return [block for parent in walk_nodes(root) for block in nested_blocks(parent) if block]
+    """Any spelling that leaves dace holding a View: a kept-dimension slice, a bare alias or a reshape."""
+    return view_slice_binding(node) or bare_alias_binding(node, symbols) or reshape_view_binding(node)
 
 
 #: numpy calls that build a FRESH buffer, so the name they bind is a new array rather than a rebind
@@ -2000,12 +2177,7 @@ def copy_view_bindings(fn: ast.FunctionDef, names: set[str], symbols: frozenset[
     for block in statement_lists(fn):
         for stmt in block:
             if isinstance(stmt, ast.Assign) and view_binding(stmt, symbols) in names:
-                copied = ast.Call(
-                    func=numpy_attribute("copy"),
-                    args=[stmt.value],
-                    keywords=[],
-                )
-                stmt.value = ast.copy_location(copied, stmt.value)
+                stmt.value = copy_of(stmt.value)
 
 
 def views_of_written_bases(fn: ast.FunctionDef) -> set[str]:
@@ -2174,17 +2346,20 @@ class ReachingBindings:
         self.block(fn.body, frozenset({UNBOUND}))
 
     def record(self, node: ast.AST, state: frozenset[int]) -> None:
+        """Record that ``state``'s bindings reach each read of the name under ``node``."""
         for sub in walk_nodes(node):
             if isinstance(sub, ast.Name) and sub.id == self.name:
                 self.reached[id(sub)] = self.reached.get(id(sub), frozenset()) | state
 
     def block(self, stmts: Sequence[ast.stmt], state: frozenset[int]) -> frozenset[int]:
+        """Propagate the reaching bindings through a statement list."""
         for stmt in stmts:
             if id(stmt) in self.touching:
                 state = self.statement(stmt, state)
         return state
 
     def statement(self, stmt: ast.stmt, state: frozenset[int]) -> frozenset[int]:
+        """Propagate the reaching bindings through one statement."""
         if isinstance(stmt, ast.Assign) and id(stmt) in self.bindings:
             self.record(stmt.value, state)
             return frozenset({id(stmt)})
@@ -2203,6 +2378,7 @@ class ReachingBindings:
         return frozenset() if isinstance(stmt, (ast.Return, ast.Raise)) else state
 
     def loop(self, stmt: ast.For | ast.While, state: frozenset[int]) -> frozenset[int]:
+        """Propagate the reaching bindings through a loop until they settle."""
         if isinstance(stmt, ast.For):
             self.record(stmt.iter, state)
         outer = (self.breaks, self.continues)
@@ -2320,6 +2496,7 @@ class RebindVersioner:
         self.subtree: dict[int, set[int]] = {}
 
     def node_ids(self, stmt: ast.AST) -> set[int]:
+        """The ids of the nodes under ``stmt``, cached."""
         found = self.subtree.get(id(stmt))
         if found is None:
             found = self.subtree[id(stmt)] = {id(node) for node in walk_nodes(stmt)}
@@ -2553,6 +2730,7 @@ class ResolveShapeReads(ast.NodeTransformer):
         return node
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
+        """Replace a ``.shape[k]`` read with the extent in effect."""
         if isinstance(node.value, ast.Attribute) and node.value.attr == "shape":
             # ``x.shape[k]`` is resolved below as one extent; the bare ``x.shape`` inside it is not visited.
             node.value.value = self.visit(node.value.value)
@@ -2578,6 +2756,7 @@ class ResolveShapeReads(ast.NodeTransformer):
         return node
 
     def generic_visit(self, node: ast.AST) -> ast.AST:
+        """Keep a known array's own extents in ``np.empty(x.shape)``; visit other nodes as usual."""
         # ``np.empty(x.shape, ...)`` of an array dace knows takes the descriptor's own extents: spelled by inference,
         # they can differ in form from what dace derives for x's other readers (cp2k_grid_integrate's ``2 * s + 1``
         # against its arange's ``(s + 1) - (-s)``), and the broadcasts against those readers stop matching.
@@ -2608,10 +2787,12 @@ class ResolveShapeReads(ast.NodeTransformer):
         return ast.copy_location(ast.parse(f"({spelled})", mode="eval").body, node)
 
     def visit_Name(self, node: ast.Name) -> ast.expr:
+        """Replace a read of a shape-tuple name with its extents."""
         spelled = self.shape_tuples.get(node.id) if isinstance(node.ctx, ast.Load) else None
         return node if spelled is None else ast.copy_location(copy.deepcopy(spelled), node)
 
     def visit_Assign(self, node: ast.Assign) -> ast.Assign | None:
+        """Resolve the value's shape reads, then record the shape the assignment binds."""
         reads_shape = isinstance(node.value, ast.Attribute) and node.value.attr == "shape"
         for target in node.targets:
             if isinstance(target, ast.Name):
@@ -2719,6 +2900,7 @@ class ResolveShapeReads(ast.NodeTransformer):
         return [[n], [n, n]]
 
     def infer(self, node: ast.expr) -> list[str] | None:
+        """The symbolic shape of an expression, or None if it cannot be inferred."""
         if is_scalar_literal(node):
             return []  # rank 0: a literal broadcasts against anything and decides no extent
         if isinstance(node, ast.Name):
@@ -2903,6 +3085,7 @@ class ResolveShapeReads(ast.NodeTransformer):
         return [base[axis] for axis in order]
 
     def transposed(self, args: Sequence[ast.expr]) -> list[str] | None:
+        """The shape of a transpose of the first argument."""
         base = self.infer(args[0])
         if base is None:
             return None
@@ -2970,11 +3153,20 @@ class BroadcastScalarWhere(ResolveShapeReads):
 
     Inference is the base class's, which poisons on an unknown operand: ``x @ w + bias`` taking
     ``bias``'s rank-1 shape is a miscompile for a fill and for a ``.shape`` read alike.
+
+    A float literal fills in ``float_dtype`` when given: an opmath kernel computes in the precision
+    global, and numpy's dtype-less ``np.full(shape, -1.0)`` is float64, which no helper declared in
+    that precision binds (conv2d_gelu_gap's ``_adaptive_avg_pool2d``).
     """
 
-    __slots__ = ()
+    __slots__ = ("float_dtype",)
+
+    def __init__(self, shapes: dict[str, list[str]], float_dtype: str | None = None) -> None:
+        super().__init__(shapes)
+        self.float_dtype = float_dtype
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Broadcast a scalar ``np.where`` branch to the condition's shape."""
         self.generic_visit(node)  # innermost first: a nested where is filled before it is measured
         if not (
             isinstance(node.func, ast.Attribute)
@@ -3006,7 +3198,9 @@ class BroadcastScalarWhere(ResolveShapeReads):
                 return node
         extents = ", ".join(shape) + ("," if len(shape) == 1 else "")
         fill = scalars[0]
-        node.args[fill] = ast.parse(f"np.full(({extents}), {ast.unparse(node.args[fill])})", mode="eval").body
+        value = node.args[fill]
+        dtype = f", dtype={self.float_dtype}" if self.float_dtype and const_float(value) is not None else ""
+        node.args[fill] = ast.parse(f"np.full(({extents}), {ast.unparse(value)}{dtype})", mode="eval").body
         return ast.fix_missing_locations(node)
 
 
@@ -3109,6 +3303,7 @@ class CopyScalarAlias(ResolveShapeReads):
         return super().infer(node)
 
     def visit_Assign(self, node: ast.Assign) -> ast.Assign | None:
+        """Copy a scalar alias assignment so the two names stop sharing a container."""
         visited = super().visit_Assign(node)
         if visited is None:
             return None
@@ -3243,6 +3438,7 @@ class HoistCompoundExtents(ast.NodeTransformer):
         self.plan: list[tuple[int, str, ast.expr]] = []  # statement index to define before, name, expression
 
     def collect(self, fn_ast: ast.FunctionDef) -> None:
+        """Collect the compound extents of the function's shapes that need a name."""
         defined = set(self.known)
         for index, stmt in enumerate(fn_ast.body):
             for node in walk_nodes(stmt):
@@ -3261,6 +3457,7 @@ class HoistCompoundExtents(ast.NodeTransformer):
                     defined.update(t.id for t in node.targets if isinstance(t, ast.Name))
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Replace each named compound extent of a shape argument with its name."""
         self.generic_visit(node)
         # Collected from reshape, but substituted in EVERY shape: the allocation and the reshape
         # must name the same symbol or DaCe cannot see they are the same extent -- measured, it
@@ -3472,9 +3669,13 @@ def scan_size_assigns(
                 if nm not in first_rhs:
                     first_rhs[nm] = node.value
                     order.append(nm)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in targets:
-            if id(node) not in plain:
-                mutated.add(node.id)
+        elif (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Store)
+            and node.id in targets
+            and id(node) not in plain
+        ):
+            mutated.add(node.id)
     order = [nm for nm in order if nm not in mutated]
     first_rhs = {nm: first_rhs[nm] for nm in order}
     # Ordered: the caller PREPENDS one ``<nm>_iter = <nm>`` statement per reassigned name to the
@@ -3546,9 +3747,7 @@ def mintable_int_locals(fn_ast: ast.FunctionDef, symbols: set[str], known: set[s
         grown = {
             nm
             for nm in order
-            if nm not in cand
-            and is_symbol_expr(first_rhs[nm], atoms)
-            and any(isinstance(sub, ast.Name) and sub.id in atoms for sub in walk_nodes(first_rhs[nm]))
+            if nm not in cand and is_symbol_expr(first_rhs[nm], atoms) and reads_any(first_rhs[nm], atoms)
         }
         if not grown:
             return cand
@@ -3575,6 +3774,7 @@ class StripIdentityIntCasts(ast.NodeTransformer):
         self.symbols = symbols
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Drop an ``int(...)`` of an integer symbol expression."""
         self.generic_visit(node)
         if (
             isinstance(node.func, ast.Name)
@@ -3661,6 +3861,7 @@ class LowerCallsDaceCannotReplace(ast.NodeTransformer):
         self.changed = False
 
     def temp(self, stem: str) -> str:
+        """A fresh temporary name with ``stem``."""
         self.counter += 1
         return f"__{stem}{self.counter - 1}"
 
@@ -3685,15 +3886,18 @@ class LowerCallsDaceCannotReplace(ast.NodeTransformer):
         return out
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        """Lower the calls of the function body."""
         node.body = self.block(node.body)
         return node
 
     def visit_For(self, node: ast.For) -> ast.AST:
+        """Lower the calls of a for loop's iterable and bodies."""
         node.iter = self.visit(node.iter)
         node.body, node.orelse = self.block(node.body), self.block(node.orelse)
         return node
 
     def visit_While(self, node: ast.While | ast.If) -> ast.AST:
+        """Lower the calls of a while or if test and bodies; a while test that hoists a call is refused."""
         hoisted = len(self.prelude)
         node.test = self.visit(node.test)
         if isinstance(node, ast.While) and len(self.prelude) > hoisted:
@@ -3750,6 +3954,7 @@ class LowerCallsDaceCannotReplace(ast.NodeTransformer):
         return name
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Lower a NumPy call DaCe cannot replace through its handler."""
         self.generic_visit(node)
         name = np_call_attr(node.func)
         handlers: dict[str, Callable[[ast.Call], ast.expr | None]] = {
@@ -4158,6 +4363,7 @@ class NameExtentExpression(ast.NodeTransformer):
         self.minted = minted
 
     def visit_BinOp(self, node: ast.BinOp) -> ast.expr:
+        """Replace a minted extent expression with its symbol name."""
         self.generic_visit(node)
         name = self.minted.get(ast.unparse(node))
         if name is None:
@@ -4351,6 +4557,7 @@ class SplitReassignedSize(ast.NodeTransformer):
         return node
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | None:
+        """Drop a reassigned size symbol's defining assignment; rename it in a reassignment."""
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in self.names:
             nm = node.targets[0].id
             if nm not in self.defined_ and id(node) in self._droppable:
@@ -4360,6 +4567,7 @@ class SplitReassignedSize(ast.NodeTransformer):
         return node
 
     def visit_Name(self, node: ast.Name) -> ast.expr:
+        """Rename a reassigned size symbol to ``<name>_iter``."""
         if node.id in self.names:
             node.id = f"{node.id}_iter"
         return node
@@ -4412,7 +4620,7 @@ def names_logical_sparse(kir: KernelIR) -> bool:
     if not kir.sparse:
         return False
     logical = set(kir.sparse)
-    return any(isinstance(n, ast.Name) and n.id in logical for n in walk_nodes(kir.tree))
+    return reads_any(kir.tree, logical)
 
 
 def called_helpers(body: Sequence[ast.stmt], helpers: list[KernelIR]) -> OrderedSet[str]:
@@ -4666,7 +4874,9 @@ def render_program(
     params: list[str] = []
     for arg in kir.input_args:
         if arg in arrays:
-            params.append(f"{arg}: {array_annotation(arrays[arg], helper=nested)}")
+            # An opmath (machine-learning) kernel's helper follows the run precision like the kernel itself: its
+            # single-precision parameters are the compute dtype of a bf16 / fp8 argument, not a deliberate float32.
+            params.append(f"{arg}: {array_annotation(arrays[arg], helper=nested and not kir.opmath)}")
         elif arg in scalars and arg not in shape_scalars:
             params.append(f"{arg}: {dace_dtype(scalars[arg].dtype)}")
         # symbols (and scalars promoted to symbols): skip (declared at module scope below)
@@ -4677,6 +4887,8 @@ def render_program(
 
     # Desugar the body with the same pass numba uses for feature parity; falls back to verbatim on parse failure.
     fn_ast = desugared_function(kir)
+    if kir.opmath:
+        fn_ast = FoldLiteralMath().visit(PrecisionAllocations().visit(fn_ast))
     # Rewrite leaked np_float/np_complex tokens to the dace precision global the module binds.
     framework_dtype = RewriteFrameworkDtype()
     fn_ast = framework_dtype.visit(fn_ast)
@@ -4764,7 +4976,7 @@ def render_program(
     fn_ast = ResolveShapeReads(value_shapes).visit(fn_ast)
     ast.fix_missing_locations(fn_ast)
     # dace sizes np.where from its branches: give a two-scalar where the condition's shape, or it refuses.
-    fn_ast = BroadcastScalarWhere(value_shapes).visit(fn_ast)
+    fn_ast = BroadcastScalarWhere(value_shapes, "dc_float" if kir.opmath else None).visit(fn_ast)
     ast.fix_missing_locations(fn_ast)
     # Inline a shape scalar that's a pure symbolic alias of an existing dc.symbol, rather than promoting a fresh one.
     # Induction variables count as symbols here and NOWHERE else: they are atoms the inliner may fold
@@ -4971,6 +5183,7 @@ def inline_exposed_aliases(
 
 
 def without_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
+    """``body`` without a leading docstring."""
     if (
         body
         and isinstance(body[0], ast.Expr)
@@ -5009,6 +5222,8 @@ def materialized_helper_args(
 
 
 class ProgramParts(NamedTuple):
+    """The parts of an emitted DaCe program: its name, parameters, body and size symbols."""
+
     name: str
     params: list[str]
     body: list[ast.stmt]
@@ -5304,7 +5519,7 @@ def refuse_captured_parameters(
             continue  # respelled onto a name the descriptors do not already spell
         if pname in binding.constants and pinned.get(pname) == binding.constants[pname]:
             continue  # both spellings are the same pinned knob, so one value serves both
-        if common_frontend.HELPERS_KEPT_DISABLED:
+        if common_frontend.HELPERS_KEPT_DISABLED.get():
             # The inlined form is where a refusal would land, and this helper is still here: it
             # resisted inlining, so refusing again only loses the kernel. It is emitted unrespelled.
             continue
@@ -5489,23 +5704,6 @@ def declared_extents(rendered: RenderedProgram) -> list[str]:
     return out
 
 
-def split_top_level(text: str) -> list[str]:
-    """``text`` cut on the commas that are not inside brackets, which is one entry per dimension."""
-    parts: list[str] = []
-    depth = 0
-    start = 0
-    for index, char in enumerate(text):
-        if char in "([":
-            depth += 1
-        elif char in ")]":
-            depth -= 1
-        elif char == "," and depth == 0:
-            parts.append(text[start:index])
-            start = index + 1
-    parts.append(text[start:])
-    return [p.strip() for p in parts if p.strip()]
-
-
 def extent_pins(extent: str, symbol: str) -> bool:
     """Whether ``extent`` determines ``symbol`` -- two values for it give two different extents.
 
@@ -5627,7 +5825,7 @@ def refuse_unsound_callee(
       ``stride`` as runtime ``dc.int64`` scalars and then SIZES a tap span with them, so the extent
       is data-dependent inside the body while the signature itself is solvable.
     """
-    if common_frontend.HELPERS_KEPT_DISABLED:
+    if common_frontend.HELPERS_KEPT_DISABLED.get():
         return
     unsolvable = unsolvable_signature_symbols(rendered)
     if unsolvable:
@@ -5880,6 +6078,37 @@ def symbol_declarations(kir: KernelIR, helpers: list[KernelIR], symbol_names: li
     return decls
 
 
+def size_assertions(constraints: Sequence[str], rendered: RenderedProgram) -> list[str]:
+    """``assert <constraint>`` for each manifest constraint over the program's symbols alone, in its emitted
+    spelling: dace proves extents with it (unet_softmax pools ``height`` by 16 and upsamples back to ``height // 8``,
+    one extent only because 16 divides ``height``). A pinned config knob reads as its value; a constraint naming
+    anything else (a free knob, a scalar) is left out."""
+    symbols = set(rendered.symbol_names)
+    asserted = []
+    for constraint in constraints:
+        test = PinnedValues(rendered.pinned).visit(ast.parse(constraint, mode="eval").body)
+        functions = {id(call.func) for call in ast.walk(test) if isinstance(call, ast.Call)}
+        names = [n for n in ast.walk(test) if isinstance(n, ast.Name) and id(n) not in functions]
+        for name in names:
+            name.id = rendered.renames.get(name.id, name.id)
+        if names and all(name.id in symbols for name in names):
+            asserted.append(f"assert {ast.unparse(test)}")
+    return asserted
+
+
+class PinnedValues(ast.NodeTransformer):
+    """Each name of a pinned config knob replaced by the knob's value."""
+
+    def __init__(self, pinned: dict[str, PinnedValue]) -> None:
+        self.pinned = pinned
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        """Replace a pinned knob's name with its value."""
+        if node.id not in self.pinned:
+            return node
+        return ast.copy_location(ast.Constant(self.pinned[node.id]), node)
+
+
 def emit_dace(kir: KernelIR, fn_name: str | None = None) -> str:
     """Return the source of a ``<short>_dace.py`` module for ``kir``.
 
@@ -5951,6 +6180,8 @@ def emit_dace(kir: KernelIR, fn_name: str | None = None) -> str:
         out.append("")
         out.append("@dc.program")
         out.append(f"def {rendered.name}({', '.join(rendered.params)}):")
+        if rendered is main:
+            out += ["    " + line for line in size_assertions(kir.constraints, main)]
         if not rendered.body:
             out.append("    pass")
         else:

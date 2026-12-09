@@ -15,6 +15,8 @@ action (:func:`split_shard`). The actions:
 * ``baselines``: only the reference grades of ``prepare``: every kernel's baselines and goldens for /score and
   /submit, timed once and reused until its kernel, init or seed changes (a judge also fills what is missing);
 * ``baseline``: the deterministic compiler columns over a tag (:mod:`hpcagent_bench.cluster.baseline`);
+* ``retune`` (not an action: it runs on the login node) edits a pending job's env with a backup and a ledger entry
+  (:mod:`hpcagent_bench.cluster.retune`);
 * ``submit`` (not an action: it runs on the login node) starts any job script with the node shape of the system it
   runs on around what its ``#SBATCH`` header pins, from flags, the environment or ``systems.yaml``
   (:mod:`hpcagent_bench.cluster.systems`).
@@ -33,11 +35,11 @@ from hpcagent_bench import osinfo, paths
 
 __all__ = [
     "ACTIONS",
+    "FORWARDING",
     "KFD_NODES_DIR",
     "NVIDIA_GPUS_DIR",
-    "FORWARDING",
-    "Action",
     "SHARD_OPTIONS",
+    "Action",
     "Rank",
     "add_repo",
     "adopt_shard",
@@ -49,14 +51,16 @@ __all__ = [
     "export_slots",
     "launch_problems",
     "main",
+    "narrow_devices",
     "node_has_gpus",
+    "node_is_nvidia",
     "rank_from_environ",
     "relaunch_under_openmp_env",
     "run_baseline",
     "run_grade_under",
     "run_prepare",
-    "share",
     "run_slots",
+    "slot_width",
     "split_shard",
     "task_slots",
 ]
@@ -108,14 +112,18 @@ def split_shard(words: Sequence[str]) -> tuple[dict[str, str], list[str]]:
 def adopt_shard(environ: MutableMapping[str, str], shard: Mapping[str, str]) -> None:
     """Make this task read as the shard :func:`split_shard` named: every reader of its rank (:func:`rank_from_environ`,
     the results-DB shard, DaCe's per-rank build folder, :func:`bind_task`'s GPU) then sees what a task of one N-task
-    step would. A no-op without shard options."""
+    step would. A no-op without shard options.
+
+    The one-task step's launcher also names its rank (``PMI_RANK=0`` under Cray's ``cray_shasta`` plugin), and DaCe
+    and :func:`~hpcagent_bench.frameworks.dace_framework.mpi_rank` read that before ``SLURM_PROCID``: it goes, or
+    every shard would share rank 0's build folder and load a library another shard is still writing."""
+    if not shard:
+        return
+    from hpcagent_bench.frameworks.utilities import MPI_LAUNCHER_VARS  # deferred: it imports NumPy
+
+    for name in MPI_LAUNCHER_VARS:
+        environ.pop(name, None)
     environ.update(shard)
-
-
-def share[T](items: Sequence[T], rank: Rank) -> list[T]:
-    """This rank's items: every ``rank.size``-th one from ``rank.index``, so the shares are disjoint and
-    together hold everything, whatever ``len(items)`` is (a rank may get none)."""
-    return list(items[rank.index :: rank.size])
 
 
 def task_slots() -> int:
@@ -130,24 +138,38 @@ def task_slots() -> int:
     return max(1, len(native_call.numa_nodes(cores)))
 
 
-#: Where the NVIDIA driver lists its GPUs, and the KFD topology (one node per CPU or AMD GPU agent).
-NVIDIA_GPUS_DIR = pathlib.Path("/proc/driver/nvidia/gpus")
-KFD_NODES_DIR = pathlib.Path("/sys/class/kfd/kfd/topology/nodes")
+def slot_width() -> int:
+    """One grading slot's width: the physical cores of this task's widest NUMA domain (one slot per domain,
+    :func:`task_slots`), the team its runtimes load at, which every slot's child narrows to its own cores and none
+    must raise (``native_call.check_loaded_team``); ``job_step.sh`` counts the same in the shell. 0 when the
+    affinity cannot be read."""
+    from hpcagent_bench.harness import judge_scheduler, native_call
+
+    return max((len(domain) for domain in judge_scheduler.numa_domains(native_call.grading_cpus(None))), default=0)
+
+
+#: Where the NVIDIA driver lists its GPUs, and the KFD topology (:func:`osinfo.driver_gpu_count`).
+NVIDIA_GPUS_DIR = osinfo.NVIDIA_GPUS_DIR
+KFD_NODES_DIR = osinfo.KFD_NODES_DIR
 
 
 def node_has_gpus() -> bool:
     """Whether a GPU driver lists a device on this node: read from procfs/sysfs, never by loading a runtime (a slot
     worker forked from this process must not inherit one)."""
-    if NVIDIA_GPUS_DIR.is_dir() and any(NVIDIA_GPUS_DIR.iterdir()):
-        return True
-    for properties in KFD_NODES_DIR.glob("*/properties"):
-        try:
-            fields = dict(line.split(maxsplit=1) for line in properties.read_text().splitlines() if " " in line)
-        except OSError:
-            continue
-        if fields.get("simd_count", "0").strip() != "0":
-            return True
-    return False
+    return osinfo.driver_gpu_count(NVIDIA_GPUS_DIR, KFD_NODES_DIR) > 0
+
+
+def node_is_nvidia() -> bool:
+    """Whether the NVIDIA driver lists a GPU on this node (procfs, no runtime loaded)."""
+    return NVIDIA_GPUS_DIR.is_dir() and any(NVIDIA_GPUS_DIR.iterdir())
+
+
+def narrow_devices(environ: MutableMapping[str, str], devices: str) -> None:
+    """Give the task ``devices``: ROCR_VISIBLE_DEVICES, and on an NVIDIA node CUDA_VISIBLE_DEVICES, which the CUDA
+    runtime reads instead (``run_cluster.sh`` narrow_judge_devices)."""
+    environ["ROCR_VISIBLE_DEVICES"] = devices
+    if node_is_nvidia():
+        environ["CUDA_VISIBLE_DEVICES"] = devices
 
 
 def export_slots(environ: MutableMapping[str, str], slots: int) -> None:
@@ -174,13 +196,14 @@ def bind_task(environ: MutableMapping[str, str], repo: pathlib.Path) -> None:
         own = range(int(local) * slots, (int(local) + 1) * slots)
         inherited = [device.strip() for device in osinfo.inherited_visible(environ).split(",") if device.strip()]
         if len(inherited) >= own.stop:
-            environ["ROCR_VISIBLE_DEVICES"] = ",".join(inherited[index] for index in own)
+            narrow_devices(environ, ",".join(inherited[index] for index in own))
         elif not inherited:
-            environ["ROCR_VISIBLE_DEVICES"] = ",".join(str(index) for index in own)
+            narrow_devices(environ, ",".join(str(index) for index in own))
     export_slots(environ, slots if slots > 1 else 0)
-    cores = environ.get("SLURM_CPUS_PER_TASK")
-    if cores:
-        environ.setdefault("OMP_NUM_THREADS", cores)
+    # job_step.sh names the width before the interpreter loads a runtime; a launch that did not has them loaded at
+    # their default (every logical CPU), which the graded child narrows, and its own children read this.
+    if width := slot_width():
+        environ.setdefault("OMP_NUM_THREADS", str(width))
     environ.setdefault("HPCAGENT_BENCH_HIDDEN_TESTS", str(repo / paths.HIDDEN_TESTS_REL))
     if "HPCAGENT_BENCH_SNAPSHOT_COMMIT" not in environ:
         environ["HPCAGENT_BENCH_SNAPSHOT_COMMIT"] = paths.git_head(repo)
@@ -194,10 +217,10 @@ class Action:
     summary: str
     configure: Callable[[argparse.ArgumentParser], None]
     run: Callable[[argparse.Namespace, Rank], int]
-    partial_ok: bool = False  # a task fails only when all its workers did
 
 
 def add_repo(parser: argparse.ArgumentParser) -> None:
+    """Add ``--repo`` (the checkout that grades the job) to ``parser``."""
     parser.add_argument(
         "--repo",
         type=pathlib.Path,
@@ -210,6 +233,7 @@ def add_repo(parser: argparse.ArgumentParser) -> None:
 
 
 def configure_grade_under(parser: argparse.ArgumentParser) -> None:
+    """Add the ``grade-under`` job's arguments to ``parser``."""
     parser.add_argument("worklist", type=pathlib.Path, help="the worklist (hpcagent-bench grade-under worklist)")
     parser.add_argument("--out-dir", required=True, type=pathlib.Path, help="where each rank's shard DB goes")
     parser.add_argument("--out-name", default="", help="the shard DB's file name (default regrade-cells-<rank>.db)")
@@ -270,6 +294,7 @@ def run_grade_under(args: argparse.Namespace, rank: Rank) -> int:
 
 
 def configure_prepare(parser: argparse.ArgumentParser) -> None:
+    """Add the ``prepare`` job's arguments to ``parser``."""
     parser.add_argument(
         "prepare_args",
         nargs=argparse.REMAINDER,
@@ -279,6 +304,7 @@ def configure_prepare(parser: argparse.ArgumentParser) -> None:
 
 
 def run_prepare(args: argparse.Namespace, rank: Rank) -> int:
+    """Run :mod:`hpcagent_bench.harness.prepare` as this rank's share."""
     from hpcagent_bench.harness import prepare
 
     # The grade step stores into the judge store only under the checkout's commit, as a run's judge does.
@@ -290,12 +316,14 @@ def run_prepare(args: argparse.Namespace, rank: Rank) -> int:
 
 
 def configure_baseline(parser: argparse.ArgumentParser) -> None:
+    """Add the ``baseline`` job's arguments to ``parser``."""
     from hpcagent_bench.cluster import baseline
 
     baseline.configure(parser)
 
 
 def run_baseline(args: argparse.Namespace, rank: Rank) -> int:
+    """Run the baseline job as this rank's share."""
     from hpcagent_bench.cluster import baseline
 
     return baseline.run_action(args, rank)
@@ -303,7 +331,7 @@ def run_baseline(args: argparse.Namespace, rank: Rank) -> int:
 
 ACTIONS: tuple[Action, ...] = (
     Action("grade-under", "grade a worklist under a grade protocol", configure_grade_under, run_grade_under),
-    Action("prepare", "fill the caches an experiment reads", configure_prepare, run_prepare, partial_ok=True),
+    Action("prepare", "fill the caches an experiment reads", configure_prepare, run_prepare),
     Action("baseline", "the compiler columns over a tag", configure_baseline, run_baseline),
 )
 
@@ -346,6 +374,7 @@ def relaunch_under_openmp_env(words: Sequence[str]) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """The parser of ``hpcagent-bench job``, one subcommand per job."""
     parser = argparse.ArgumentParser(
         prog="hpcagent-bench job",
         description=__doc__,
@@ -373,6 +402,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from hpcagent_bench.cluster import systems
 
         return systems.main(words[1:])
+    if words[:1] == ["retune"]:
+        from hpcagent_bench.cluster import retune
+
+        return retune.main(words[1:])
     if words[:1] == ["options"]:
         from hpcagent_bench.cluster import systems
 
@@ -384,8 +417,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     relaunch_under_openmp_env(words)
     action = next(candidate for candidate in ACTIONS if candidate.name == args.action)
     rank = rank_from_environ()
-    # A gang worker launches its own ranks on whole nodes: it never splits into slots.
-    slots = 1 if args.action == "grade-under" and args.gangs else task_slots()
+    # A gang worker launches its own ranks on whole nodes, and a baseline render phase pins one worker per core of
+    # the task itself (render_pool): neither splits into slots.
+    whole_task = (args.action == "grade-under" and args.gangs) or (args.action == "baseline" and args.phase == "render")
+    slots = 1 if whole_task else task_slots()
     if slots == 1:
         return action.run(args, rank)
     return run_slots(action, args, rank, slots)
@@ -406,15 +441,18 @@ def run_slots(action: Action, args: argparse.Namespace, rank: Rank, slots: int) 
     for worker in workers:
         worker.join()
     failing = sum(worker.exitcode != 0 for worker in workers)
-    if action.partial_ok and 0 < failing < slots:
+    if failing:
         print(f"job {action.name}: {failing} of {slots} workers FAILED", file=sys.stderr, flush=True)
-        return 0
     return next((worker.exitcode or 1 for worker in workers if worker.exitcode != 0), 0)
 
 
 def run_slot(action: Action, args: argparse.Namespace, rank: Rank, slot: int) -> None:
-    """Worker ``slot`` of :func:`run_slots`: ``action`` as ``rank`` on the slot's cores and device."""
+    """Worker ``slot`` of :func:`run_slots`: ``action`` as ``rank`` on the slot's cores and device. The worker's
+    environment names its own rank, as a shard's does (:func:`adopt_shard`): the forked workers inherit the task's
+    launcher rank (``PMI_RANK=0`` under ``cray_shasta``), which DaCe reads first for its per-rank build folder, so
+    without it every worker would build into rank 0's folder and load a library a sibling is still writing."""
     from hpcagent_bench.harness import native_call  # deferred: the grading stack is heavy for the other actions
 
+    adopt_shard(os.environ, {"SLURM_PROCID": str(rank.index), "SLURM_NTASKS": str(rank.size)})
     native_call.set_assigned_device(slot)
     raise SystemExit(action.run(args, rank))

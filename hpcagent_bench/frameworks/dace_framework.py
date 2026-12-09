@@ -8,6 +8,7 @@ NumPy reference and returns it as a compiled SDFG (see DaceFramework.optimize)."
 import contextlib
 import copy
 import importlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -18,7 +19,7 @@ import time
 import traceback
 import warnings
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from types import ModuleType
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -34,10 +35,10 @@ from dace.frontend.python.parser import DaceProgram
 from dace.transformation.dataflow import MapCollapse
 
 from hpcagent_bench import array_facts, languages, modules, paths, phase_clock
-from hpcagent_bench.cpf import bridge as cpf_bridge
-from hpcagent_bench.cpf import canonical as cpf_canonical
 from hpcagent_bench import flags as bench_flags
 from hpcagent_bench.categories import Language
+from hpcagent_bench.cpf import bridge as cpf_bridge
+from hpcagent_bench.cpf import canonical as cpf_canonical
 from hpcagent_bench.cpf.cache import CACHE_ENV as CPF_CACHE_ENV
 from hpcagent_bench.cpf.cache import Target
 from hpcagent_bench.frameworks import Benchmark, Framework
@@ -69,6 +70,9 @@ from hpcagent_bench.vocabulary import Arch
 if TYPE_CHECKING:
     from dace.frontend.python.common import SDFGClosure
 
+#: The postfix of a kernel's distributed DaCe reference, ``<module>_dace_mpi.py``, beside its ``_mpi.py`` twin.
+DISTRIBUTED_POSTFIX = "dace_mpi"
+
 __all__ = [
     "ABSENT_PINS_REPORTED",
     "BUILD_CACHE_PINS",
@@ -76,6 +80,7 @@ __all__ = [
     "DACE_FAMILY_ENV",
     "DACE_PIPELINES",
     "DACE_SUPPLIED_FLAGS",
+    "DISTRIBUTED_POSTFIX",
     "GPU_RESIDENT_STORAGE",
     "NEW_GPU_OFFLOADING",
     "PARALLEL_CODEGEN",
@@ -86,7 +91,6 @@ __all__ = [
     "READABLE_CODEGEN",
     "SINGLE_STREAM",
     "STRICT_FP_FLAG",
-    "strict_fp_args",
     "DaceFramework",
     "DeviceStagingModule",
     "PipelineContext",
@@ -115,6 +119,7 @@ __all__ = [
     "row_major_copy",
     "stage_device_arguments",
     "stage_to_device",
+    "strict_fp_args",
     "timed_compile",
 ]
 
@@ -207,14 +212,17 @@ def pin_host_compiler(family: str | None = None) -> str | None:
     """Build dace's C++ with the driver and baseline flags (minus :data:`DACE_SUPPLIED_FLAGS`) a native setup of
     ``family`` uses, so dace-vs-native measures the pipeline, not the compiler; overrides ``~/.dace.conf``.
 
-    :returns: the ``compilers.yaml`` block pinned, or ``None`` when the image has no C++ block for the
-        family (dace's own resolution is kept)."""
-    family = family or os.environ.get(DACE_FAMILY_ENV) or languages.default_family()
+    :returns: the ``compilers.yaml`` block pinned, or ``None`` when the image has no C++ block for the default
+        family (dace's own resolution is kept).
+    :raises RuntimeError: a family named by ``family`` or :data:`DACE_FAMILY_ENV` has no block or driver here; a
+        silent fallback would time another compiler under its name."""
+    requested = family or os.environ.get(DACE_FAMILY_ENV)
+    family = requested or languages.default_family()
     block = languages.compiler_for_family(Language.CPP, family)
-    if block is None:
-        return None
-    driver = languages.resolve_compiler(languages.compiler_driver(block))
-    if driver is None:
+    driver = None if block is None else languages.resolve_compiler(languages.compiler_driver(block))
+    if block is None or driver is None:
+        if requested:
+            raise RuntimeError(f"dace host compiler family {family!r} requested; this image has no C++ driver for it")
         return None
     if dace.Config.get("compiler", "cpu", "executable") != driver:
         dace.Config.set("compiler", "cpu", "executable", value=driver)
@@ -258,8 +266,8 @@ BUILD_CACHE_PINS = (
     ("compiler", "command_cache", True),
 )
 
-#: The DaCe build-cache directory name under :func:`hpcagent_bench.paths.node_tmpfs_root` (or ``~/.cache/dace``
-#: when the node tmpfs is not writable), used when ``DACE_BUILD_CACHE_DIR`` is unset.
+#: The DaCe build-cache directory name under :func:`hpcagent_bench.paths.jit_cache_root`, used when
+#: ``DACE_BUILD_CACHE_DIR`` is unset. A disk folder: /dev/shm and a tmpfs /tmp take the run's RAM.
 DACE_BUILD_CACHE_NAME = "dace_build_cache"
 
 #: Pins already reported absent (one notice per process).
@@ -337,12 +345,7 @@ def pin_per_rank_build_dirs() -> None:
         dace.Config.set("cache_distaware", value=True)
     cache_root = os.environ.get("DACE_BUILD_CACHE_DIR")
     if cache_root is None:
-        tmpfs = paths.node_tmpfs_root(DACE_BUILD_CACHE_NAME)
-        try:
-            tmpfs.mkdir(parents=True, exist_ok=True)
-            cache_root = str(tmpfs)
-        except OSError:
-            cache_root = str(pathlib.Path.home() / ".cache" / "dace" / DACE_BUILD_CACHE_NAME)
+        cache_root = str(paths.jit_cache_root() / DACE_BUILD_CACHE_NAME)
     # An operator-set root is partitioned per rank too, like the build folder.
     root = pathlib.Path(cache_root)
     if root.name != f"rank{rank}":
@@ -430,7 +433,7 @@ class SdfgPipeline:
     config: tuple[tuple[tuple[str, ...], str | bool], ...] = ()
 
 
-def _fusion_round(sdfg: dace.SDFG) -> object:
+def fusion_round(sdfg: dace.SDFG) -> object:
     """One maximal-fusion round -- FuseMaps, MapCollapse, StateFusionExtended, the three stages that feed each
     other -- returning ``hash_sdfg()`` for :func:`~hpcagent_bench.frameworks.dace_options.iterate_to_fixpoint`."""
     from dace.transformation.dataflow import MapCollapse
@@ -454,8 +457,8 @@ def pipeline_parallel(sdfg: dace.SDFG, ctx: PipelineContext) -> None:
     from dace.transformation.pass_pipeline import Pipeline
     from dace.transformation.passes.fuse_maps import FuseMaps
     from dace.transformation.passes.length_one_array_scalar_conversion import ConvertLengthOneArraysToScalars
-    from dace.transformation.passes.parallelization_prep import ShortLoopUnroll
     from dace.transformation.passes.parallelization.parallelize_loops import ParallelizeLoops
+    from dace.transformation.passes.parallelization_prep import ShortLoopUnroll
     from dace.transformation.passes.scalar_fission import ScalarFission
     from dace.transformation.passes.unique_loop_iterators import UniqueLoopIterators
 
@@ -475,7 +478,7 @@ def pipeline_parallel(sdfg: dace.SDFG, ctx: PipelineContext) -> None:
     sdfg.apply_transformations_repeated(StateFusionExtended)
     if ctx.maximal:
         # Fusion to a fixed point: a round that leaves the hash where the previous round left it ends the loop.
-        iterate_to_fixpoint(lambda: _fusion_round(sdfg), sdfg.hash_sdfg, cap=MAXIMAL_FUSION_CAP)
+        iterate_to_fixpoint(lambda: fusion_round(sdfg), sdfg.hash_sdfg, cap=MAXIMAL_FUSION_CAP)
     else:
         for _ in range(PARALLEL_FUSION_ROUNDS):
             # FuseMaps: vertical and horizontal (maps sharing only an input) fusion to a fixed point.
@@ -643,9 +646,13 @@ class DeviceStagingModule(DeviceArrayModule, Protocol):
 
     ndarray: type
 
-    def asarray(self, a: AnyArray, /) -> ArrayLike: ...
+    def asarray(self, a: AnyArray, /) -> ArrayLike:
+        """Copy ``a`` to the device."""
+        ...
 
-    def asnumpy(self, a: AnyArray, /) -> np.ndarray: ...
+    def asnumpy(self, a: AnyArray, /) -> np.ndarray:
+        """Copy ``a`` back to a host NumPy array."""
+        ...
 
 
 def device_staging_module() -> DeviceStagingModule:
@@ -736,6 +743,7 @@ class DaceFramework(Framework):
         return scored
 
     def copy_func(self) -> CopyFunc:
+        """The input copy: to the device for a GPU column, row-major on the host otherwise."""
         # Every GPU flavor needs the device copy, not just ``dace_gpu``.
         if self.column.arch is not Arch.GPU:
             return row_major_copy
@@ -747,6 +755,7 @@ class DaceFramework(Framework):
         return cp_copy_func
 
     def copy_back_func(self) -> CopyFunc:
+        """The output copy: device arrays back to the host for a GPU column."""
         # cupy refuses an implicit device-to-host conversion, so a GPU flavor's device output comes back
         # through ``asnumpy``; a host array is already where it belongs.
         if self.column.arch is not Arch.GPU:
@@ -757,11 +766,22 @@ class DaceFramework(Framework):
     # Pipeline assembly
 
     def autogen_targets(self) -> Sequence[str]:
+        """The auto-generated sibling targets this framework needs."""
         return ("dace",)
 
     def kernel_module(self, bench: Benchmark) -> ModuleType:
         """The generated kernel module; repeat calls are a ``sys.modules`` hit, not a re-import."""
         return importlib.import_module(bench.impl_module(self.column.postfix))
+
+    def import_distributed_kernel(self, bench: Benchmark) -> DaceProgram:
+        """The ``@dace.program`` of the kernel's distributed reference, ``<module>_dace_mpi.py``: a program over the
+        local tile whose exchanges are communication nodes. A kernel without that file is not supported."""
+        module = bench.impl_module(DISTRIBUTED_POSTFIX)
+        if importlib.util.find_spec(module) is None:
+            raise NotSupportedByFramework(self.fname, bench.spec.short_name, f"no {module.rpartition('.')[2]}.py")
+        program: DaceProgram = modules.member(importlib.import_module(module), bench.spec.func_name, DaceProgram)
+        array_facts.apply_to_program(bench.spec, program)
+        return program
 
     def import_kernel(self, bench: Benchmark) -> DaceProgram:
         """Import the kernel module and return the ``@dace.program``, carrying the kernel's active array facts."""
@@ -802,7 +822,7 @@ class DaceFramework(Framework):
         kdir = paths.BENCHMARKS / bench.spec.relative_path
         module = bench.spec.module_name
         parts: list[bytes] = []
-        for name in (f"{module}_numpy.py", f"{module}_dace.py"):
+        for name in (f"{module}_numpy.py", f"{module}_dace.py", f"{module}_{DISTRIBUTED_POSTFIX}.py"):
             p = kdir / name
             if p.exists():
                 parts.append(p.read_bytes())
@@ -837,35 +857,42 @@ class DaceFramework(Framework):
     def cached_canonical(self, bench: Benchmark, cache_root: pathlib.Path) -> dace.SDFG:
         """The kernel's canonical SDFG for this device from the CPF cache under ``cache_root``
         (:func:`hpcagent_bench.cpf.canonical.canonical_sdfg`, the entry the CPF prerender renders its forms
-        from), canonicalized and published there on a miss. A cached canonicalize failure raises its error."""
+        from), canonicalized and published there on a miss. A cached canonicalize failure raises its error.
+
+        The lookup keys on the served dace commit (``cpf.dace_commit``, :func:`~hpcagent_bench.cpf.canonical.
+        served_dace_commit`) first, as the form lookup does, so a pinned run measures the release candidate's
+        canonical SDFG; a miss there falls back to the installed dace's key, the only one a render may publish under.
+        """
         spec = bench.spec
         precision = self.datatype or ""
         target = Target.GPU if self.column.arch is Arch.GPU else Target.CPU
         impl = cpf_canonical.emit_program(spec)
         if isinstance(impl, cpf_canonical.RenderFailure):
             raise RuntimeError(f"cached canonicalize: {impl.verdict.text}: {impl.error}")
-        key = cpf_canonical.canonical_key(
-            impl,
-            cpf_canonical.dace_commit(),
-            precision,
-            target,
-            cpf_canonical.small_symbols(spec),
-            cpf_canonical.nonnegative_symbols(spec),
-            cpf_canonical.positive_symbols(spec),
-            array_facts.key(spec),
-        )
+        key = cpf_canonical.column_key(spec, impl, precision, target, cache_root)
         sdfg, cached = cpf_canonical.canonical_sdfg(spec, impl, key, cache_root, precision, target)
         if isinstance(sdfg, cpf_canonical.RenderFailure):
             raise RuntimeError(f"cached canonicalize {key}: {sdfg.verdict.text}: {sdfg.error}")
         print(f"DaCe optimize: canonical SDFG {'loaded from' if cached else 'published to'} the CPF cache ({key})")
         return sdfg
 
-    def build_sdfgs(self, ct_impl: DaceProgram, ctx: PipelineContext, bench: Benchmark) -> dict[str, dace.SDFG]:
+    def build_sdfgs(
+        self, ct_impl: DaceProgram, ctx: PipelineContext, bench: Benchmark, distributed: bool = False
+    ) -> dict[str, dace.SDFG]:
         """Run the pipeline this flavor scores on a copy of the base SDFG (:meth:`build_with_cache`); a
         failing pipeline is logged and skipped. A canon pipeline reads the canonical SDFG the CPF prerender
-        cached (:meth:`cached_canonical`) when ``$HPCAGENT_BENCH_CPF_CACHE`` names a cache root."""
-        base_sdfg = self.build_with_cache(bench, self.device_tag(), lambda: ct_impl.to_sdfg(simplify=False))
-        canonical_root = os.environ.get(CPF_CACHE_ENV, "")
+        cached (:meth:`cached_canonical`) when ``$HPCAGENT_BENCH_CPF_CACHE`` names a cache root.
+
+        :param distributed: a distributed task: the pipelines run on the kernel's ``<module>_dace_mpi.py``
+            (:meth:`import_distributed_kernel`) in place of ``ct_impl``, cached under their own tag; the CPF cache,
+            which holds the single-node form, is not read.
+        """
+        postfix = DISTRIBUTED_POSTFIX if distributed else self.column.postfix
+        if distributed:
+            ct_impl = self.import_distributed_kernel(bench)
+        tag = f"{self.device_tag()}_mpi" if distributed else self.device_tag()
+        base_sdfg = self.build_with_cache(bench, tag, lambda: ct_impl.to_sdfg(simplify=False))
+        canonical_root = "" if distributed else os.environ.get(CPF_CACHE_ENV, "")
         produced: dict[str, dace.SDFG] = {}
         for name in self.scored_pipelines():
             pipe = pipeline_named(name)
@@ -885,7 +912,7 @@ class DaceFramework(Framework):
                     # As the native bridge does: a returned copy of an argument is a copy the ABI has no slot for.
                     spec = bench.spec
                     renames = self.arg_renames(bench)
-                    impl = paths.BENCHMARKS / spec.relative_path / f"{spec.module_name}_{self.column.postfix}.py"
+                    impl = paths.BENCHMARKS / spec.relative_path / f"{spec.module_name}_{postfix}.py"
                     cpf_bridge.drop_returned_arguments(
                         sdfg,
                         [renames.get(name, name) for name in spec.input_args],
@@ -1155,6 +1182,7 @@ class DaceFramework(Framework):
         return bind_free_symbols(impl.sdfg, recipes, args, values, bound)
 
     def set_datatype(self, datatype: str | None) -> None:
+        """Bind the DaCe float and complex types of ``datatype``'s precision."""
         super().set_datatype(datatype)
         # Remember the request so verify() uses the matching tolerance band.
         self.datatype = datatype

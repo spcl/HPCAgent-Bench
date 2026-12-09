@@ -1,8 +1,10 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 name: "HPCAgent-Bench CI setup"
 description: >
   Python, the native toolchain (GCC 16, LLVM 22, OpenBLAS, FFTW, LAPACKE), and the project's `cpu`
-  environment from uv.lock (dace at the pinned spcl/dace@extended commit), one `uv sync` per job.
-  Optionally a per-job ccache and the vendor compilers. Pair with ./.github/actions/finish at the end of a job.
+  environment from uv.lock (DaCe extended as the locked dace-extended release), one `uv sync` per job.
+  Optionally a per-job ccache. Pair with ./.github/actions/finish at the end of a job.
 
 inputs:
   python-version:
@@ -19,10 +21,6 @@ inputs:
     description: >
       Cache key for a restored ccache (unique per job and matrix leg); empty disables it.
       ./.github/actions/finish saves it under the same key.
-    required: false
-    default: ""
-  vendor-compilers:
-    description: "'' (none) or 'nvhpc' (nvc, nvc++, nvfortran)."
     required: false
     default: ""
 
@@ -45,6 +43,14 @@ runs:
         fi
         echo "apparmor_restrict_unprivileged_userns: $(cat "$knob" 2>/dev/null || echo absent)"
 
+    - name: Coverage data outside the checkout
+      shell: bash
+      run: |
+        # A sealed judge child sees the checkout (and /tmp) read-only or private, so coverage's per-process data file
+        # goes where every child, the sealed ones under their own user included, can write it.
+        mkdir -p -m 1777 "$RUNNER_TEMP/coverage"
+        echo "COVERAGE_FILE=$RUNNER_TEMP/coverage/.coverage" >> "$GITHUB_ENV"
+
     - name: Native toolchain + OpenBLAS + FFTW
       shell: bash
       run: |
@@ -52,7 +58,7 @@ runs:
         # libtbb-dev: without it libstdc++'s par/par_unseq policies silently run sequentially.
         # wget + lsb-release: the LLVM step needs both; the bare ubuntu image has neither.
         sudo apt-get update
-        sudo apt-get install -y build-essential gfortran pkg-config libopenblas-dev libfftw3-dev \
+        sudo apt-get install -y -o Acquire::Retries=5 build-essential gfortran pkg-config libopenblas-dev libfftw3-dev \
           liblapacke-dev ninja-build ccache libtbb-dev wget lsb-release
         # The BLAS root the graded image exports; the CPF render refuses to run without it.
         blas=$(gcc -print-file-name=libopenblas.so)
@@ -110,7 +116,9 @@ runs:
         # so a retry only downloads the missing ones.
         for attempt in 1 2 3 4 5; do
           [ "$installed" = 1 ] && break
-          sudo apt-get update
+          # A PPA answering 503 makes `apt-get update` exit 100 under set -e, which ended the step before any retry
+          # or the cached debs (dace-numeric[1] of e1fdef7d7); the install below fails on its own if the index is short.
+          sudo apt-get update || true
           sudo apt-get install -y -o Acquire::Retries=5 -o APT::Keep-Downloaded-Packages=true "gcc-${GCC_MAJOR}" "g++-${GCC_MAJOR}" \
             "gfortran-${GCC_MAJOR}" "libstdc++-${GCC_MAJOR}-dev" && installed=1 && break
           if [ "$attempt" = 5 ]; then
@@ -181,23 +189,6 @@ runs:
           || { echo "::error::clang++ cannot compile a <cstdint> TU -- its selected GCC install has no libstdc++ headers"; \
                clang++ -v -x c++ -E /dev/null 2>&1 | grep -i 'selected gcc installation' >&2; exit 1; }
 
-    - name: Vendor compilers (${{ inputs.vendor-compilers }})
-      if: ${{ inputs.vendor-compilers != '' }}
-      shell: bash
-      env:
-        INSTALL_NVHPC: ${{ inputs.vendor-compilers == 'nvhpc' && '1' || '0' }}
-      run: |
-        # test_parallelism_dispatch.py needs nvc++.
-        set -euo pipefail
-        for attempt in 1 2 3; do
-          sudo env "INSTALL_NVHPC=${INSTALL_NVHPC}" sh .github/scripts/install-extra-toolchains.sh && break
-          if [ "$attempt" = 3 ]; then
-            echo "::error::vendor compiler install failed 3 times (NVHPC apt endpoint down)"
-            exit 1
-          fi
-          sleep $((attempt * 10))
-        done
-
     - name: ccache (per-uarch key)
       if: ${{ inputs.ccache != '' }}
       shell: bash
@@ -205,9 +196,11 @@ runs:
         # -march=native hashes identically on every runner, so the key carries the CPU model and
         # flags: a foreign-uarch hit SIGILLs.
         set -euo pipefail
+        # Under the cache home: a sealed build's root is read-only but for its private cover of the cache home
+        # (seal.cache_home), so it compiles through a cache of its own instead of failing on a shared one.
         echo "/usr/lib/ccache" >> "$GITHUB_PATH"
-        echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
-        CCACHE_DIR="$HOME/.ccache" ccache --set-config max_size=1G
+        echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+        CCACHE_DIR="$HOME/.cache/ccache" ccache --set-config max_size=1G
         cpu_key=$(awk -F': ' '/^(model name|flags)/ {print $2}' /proc/cpuinfo | head -2 | sha256sum | cut -c1-12)
         test -n "$cpu_key" || { echo "could not derive a CPU key" >&2; exit 1; }
         echo "CPU_KEY=$cpu_key" >> "$GITHUB_ENV"
@@ -218,7 +211,7 @@ runs:
       if: ${{ inputs.ccache != '' }}
       uses: actions/cache/restore@v5
       with:
-        path: ~/.ccache
+        path: ~/.cache/ccache
         key: ${{ env.CCACHE_KEY }}-${{ github.run_id }}
         restore-keys: ${{ env.CCACHE_KEY }}-
     - name: ccache reset counters
@@ -241,21 +234,58 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        # The `cpu` extra is the complete install (frameworks, judge, agent clients, dev tools), torch from
-        # PyTorch's CPU index and dace at the pinned commit, exactly as uv.lock records them.
+        # Everything the tests import: the `cpu` extra (frameworks, judge, agent clients, dev tools; torch from
+        # PyTorch's CPU index, dace-extended from PyPI), the `gym` extra and the `harbor` group, exactly as uv.lock
+        # records them. A missing one turns its tests into silent skips.
         # shellcheck disable=SC2086 -- sync-args is a flag list
-        uv sync --frozen --extra cpu --python "$(command -v python)" ${{ inputs.sync-args }}
+        uv sync --frozen --extra cpu --extra gym --group harbor --all-packages --python "$(command -v python)" ${{ inputs.sync-args }}
         echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
         echo "VIRTUAL_ENV=$PWD/.venv" >> "$GITHUB_ENV"
-        # dace must be the pinned commit: a dependency that caps dace would otherwise swap in a PyPI release.
+        # DaCe must be the locked dace-extended release alone: upstream dace in its place would grade on other code.
         .venv/bin/python - "$(helpers/scripts/pins.sh)" <<'PY'
         import sys
+        from importlib import metadata
+        from hpcagent_bench import dace_guard
         from hpcagent_bench.cpf import canonical as cpf_canonical
-        got = cpf_canonical.dace_commit()
+        if problem := dace_guard.dace_problem():
+            sys.exit(problem)
+        got = metadata.version("dace-extended")
         if got != sys.argv[1]:
-            sys.exit(f"dace is {got}, not the pin {sys.argv[1]}")
-        print(f"dace @ {got}")
+            sys.exit(f"dace-extended is {got}, not the locked {sys.argv[1]}")
+        print(f"dace-extended {got} @ {cpf_canonical.dace_commit()}")
         PY
+
+    # The comment sanitizer's tree-sitter grammars download from GitHub on first use, inside a test; a 503 there
+    # failed the agent-bench phase (run 45533530203). They are cached per lockfile and fetched, with retries, here.
+    - name: tree-sitter grammars restore
+      id: ts-grammars
+      uses: actions/cache/restore@v5
+      with:
+        path: ~/.cache/tree-sitter-language-pack
+        key: tree-sitter-grammars-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}
+
+    - name: tree-sitter grammars (python, c, cpp, fortran)
+      shell: bash
+      run: |
+        set -euo pipefail
+        for attempt in 1 2 3 4 5; do
+          # download() can return without fetching (an unreadable manifest), so a parser of each grammar must load;
+          # a failed attempt clears the cache, or the broken manifest is saved and restored for every later run.
+          if .venv/bin/python -c 'import tree_sitter_language_pack as t; g = ["python", "c", "cpp", "fortran"]; t.download(g); [t.get_parser(n) for n in g]'; then
+            exit 0
+          fi
+          .venv/bin/python -c 'import tree_sitter_language_pack as t; t.clean_cache()' || rm -rf ~/.cache/tree-sitter-language-pack
+          sleep $((attempt * 20))
+        done
+        echo "::error::the tree-sitter grammars did not download in 5 attempts"
+        exit 1
+
+    - name: tree-sitter grammars save
+      if: steps.ts-grammars.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: ~/.cache/tree-sitter-language-pack
+        key: tree-sitter-grammars-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock') }}
 
     # One OpenMP runtime per process, as in the images: a wheel's bundled libgomp (torch, scikit-learn)
     # becomes a link to the compiler's, or a grading child that maps both is a harness fault.

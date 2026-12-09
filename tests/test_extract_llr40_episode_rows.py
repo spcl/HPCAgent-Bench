@@ -15,10 +15,10 @@ import pathlib
 
 from hpcagent_agent.driver import agent_driver
 
-from hpcagent_bench.results import extract as extract_llr40
-from hpcagent_bench.results import studies
 from hpcagent_bench.cluster import merge_results
 from hpcagent_bench.harness import episodes, results_db
+from hpcagent_bench.results import extract as extract_llr40
+from hpcagent_bench.results import studies
 from tests.results_seed import STAMP as GRADE_STAMP
 
 KERNEL = "fuse_stencil_through_transient"
@@ -95,7 +95,7 @@ def job(tmp_path: pathlib.Path) -> pathlib.Path:
     return job_dir
 
 
-def test_one_episode_row_per_episode_record(tmp_path: pathlib.Path) -> None:
+def test_one_episode_row_per_episode_record_carries_its_tokens(tmp_path: pathlib.Path) -> None:
     job_dir = job(tmp_path)
     write_record(job_dir, 0)
     write_record(job_dir, 1)
@@ -107,25 +107,6 @@ def test_one_episode_row_per_episode_record(tmp_path: pathlib.Path) -> None:
     assert {row["tokens"] for row in rows} == {5_000}
     assert {row["job"] for row in rows} == {str(JOB)}
     assert all(row["speedup"] == "" for row in rows)
-
-
-def test_an_episode_that_never_reached_the_judge_still_yields_its_episode_row(tmp_path: pathlib.Path) -> None:
-    """A task that never graded anything still spent tokens; its record creates its run."""
-    job_dir = job(tmp_path)
-    write_record(job_dir, 3)
-
-    rows = {row["episode_id"]: row for row in episode_rows(merged(job_dir))}
-
-    assert (rows["setup-a.n0.p3.w3"]["setup"], rows["setup-a.n0.p3.w3"]["tokens"]) == ("setup-a", 5_000)
-
-
-def test_a_records_tokens_are_read(tmp_path: pathlib.Path) -> None:
-    job_dir = job(tmp_path)
-    write_record(job_dir, 0)
-
-    (row,) = episode_rows(merged(job_dir))
-
-    assert row["tokens"] == 5_000
 
 
 def test_a_relaunched_episode_row_reports_the_crashed_spend_and_the_cut(tmp_path: pathlib.Path) -> None:

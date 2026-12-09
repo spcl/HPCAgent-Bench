@@ -14,7 +14,7 @@ import pydantic
 from hpcagent_bench import paths
 from hpcagent_bench.vocabulary import PACKETS, PacketDef, PacketDevice, PacketPhase
 
-__all__ = ["SHIPPED", "SHIPPED_KEYS", "PacketTable", "definition", "merged_table", "register_shipped", "shipped_pages"]
+__all__ = ["SHIPPED", "PacketTable", "definition", "merged_table", "register_shipped", "shipped_pages"]
 
 #: The shipped packets' tables.
 SHIPPED = paths.PACKAGE / "packets.toml"
@@ -23,7 +23,8 @@ SHIPPED = paths.PACKAGE / "packets.toml"
 class PacketTable(pydantic.BaseModel):
     """One ``[packets.<key>]`` table (``docs/extending/packets.md``). ``skills`` default to the page named like the key
     when its source ships one; ``overlays`` are prompt overlay references (``docs/prompts.md``); ``extends`` names a
-    table of the same file whose fields this one starts from; ``agent`` names the plugin phases the agent runs."""
+    table of the same file whose fields this one starts from; ``agent`` names the plugin phases the agent runs;
+    ``harness`` the harness its setups run on (none: any)."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
@@ -33,6 +34,7 @@ class PacketTable(pydantic.BaseModel):
     skills: tuple[str, ...] = ()
     packets: tuple[str, ...] = ()
     tools: tuple[str, ...] = ()
+    mcp: tuple[str, ...] = ()
     agents: tuple[str, ...] = ()
     env: dict[str, str] = pydantic.Field(default_factory=dict[str, str])
     overlays: tuple[str, ...] = ()
@@ -41,6 +43,7 @@ class PacketTable(pydantic.BaseModel):
     frozen: str = ""
     marker: str = ""
     short: str = ""
+    harness: str = ""
 
 
 def merged_table(
@@ -92,9 +95,11 @@ def definition(
     tools: tuple[str, ...] | None = None,
     phases: tuple[PacketPhase, ...] = (),
     workflow: str = "",
+    route: str = "",
 ) -> PacketDef:
     """The packet ``key``'s table declares; ``pages`` are the pages its source ships (the default ``skills``), and
-    ``tools``, ``phases`` and ``workflow`` what a plugin's phases derive (``tools`` None: the table's own)."""
+    ``tools``, ``phases`` and ``workflow`` what a plugin's phases derive (``tools`` None: the table's own); ``route``
+    the judge route of a plugin packet's tools."""
     skills = table.skills or ((key,) if key in pages else ())
     return PacketDef(
         name=table.name,
@@ -103,6 +108,7 @@ def definition(
         env=tuple(table.env.items()),
         prompt_overlays=table.overlays,
         tools=table.tools if tools is None else tools,
+        mcp=table.mcp,
         agents=table.agents,
         device=table.device,
         frozen=table.frozen,
@@ -110,6 +116,8 @@ def definition(
         short=table.short,
         phases=phases,
         workflow=workflow,
+        route=route,
+        harness=table.harness,
     )
 
 
@@ -131,5 +139,5 @@ def register_shipped(path: pathlib.Path = SHIPPED) -> tuple[str, ...]:
     return tuple(checked)
 
 
-#: The shipped packet keys, registered on import.
-SHIPPED_KEYS = register_shipped()
+#: Register the shipped packet keys on import.
+register_shipped()

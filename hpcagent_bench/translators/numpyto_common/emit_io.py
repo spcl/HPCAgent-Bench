@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Shared output helper for the per-language emitter CLIs.
 
 ONE canonical file per (kernel, framework): ``<short>_<framework>.<ext>``
@@ -24,6 +26,7 @@ __all__ = [
     "DACE_MARKERS",
     "assemble_python_module",
     "first_line",
+    "generated_text",
     "is_generated",
     "is_override",
     "write_generated",
@@ -109,13 +112,18 @@ def write_generated(out_path: str | pathlib.Path, src: str, *, line_comment: str
     p = pathlib.Path(out_path)
     if is_override(p):
         return "override"
+    write_atomic(p, generated_text(src, line_comment=line_comment, source=source).encode())
+    return "ok"
+
+
+def generated_text(src: str, *, line_comment: str = "# ", source: str = "") -> str:
+    """The text :func:`write_generated` writes for ``src``: the marker line, then ``src``."""
     note = (
         f"{line_comment}{AUTO_MARKER} -- generated from {source or 'the numpy reference'}; "
         f"edit the numpy reference and regenerate, or delete this line to keep "
         f"local edits as a hand override.\n"
     )
-    write_atomic(p, (note + src).encode())
-    return "ok"
+    return note + src
 
 
 def write_python_sibling(

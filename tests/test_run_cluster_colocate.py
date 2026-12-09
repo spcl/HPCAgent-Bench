@@ -138,7 +138,7 @@ def mask_bits(mask: str) -> set[int]:
 def test_colocate_runs_three_overlapping_steps_on_one_node_with_disjoint_cpus(tmp_path: pathlib.Path) -> None:
     """COLOCATE=1 DRY_RUN=1 on a 1-node allocation: all three roles name that node, overlap instead
     of --exclusive, take --mem=0, and are bound to disjoint CPUs. The judge gets the 24 first threads
-    of the last socket, the agent 8 cores of the socket below, inference every other core; the
+    of the last socket, the agent 8 cores of the socket below, inference every other core, one thread per core; the
     judge's port pair moves off 8800."""
     env_file = cluster_tree(tmp_path, {"INFERENCE_NODES": "1", "AGENT_NODES": "0", "JUDGE_NODES": "0", "COLOCATE": "1"})
     result = run_cluster(tmp_path, env_file, DRY_RUN="1")
@@ -171,6 +171,9 @@ def test_colocate_runs_three_overlapping_steps_on_one_node_with_disjoint_cpus(tm
     assert lines["--agent-node"].split()[-2].endswith("/.agent-launch/1/run_cluster.sh"), lines["--agent-node"]
     assert "CLUSTER_ENV_FILE=" in lines["--agent-node"], lines["--agent-node"]
     assert not [role for role in ("--judge-node", "--vllm-node") if ".agent-launch" in lines[role]]
+    # One thread per core, never an SMT sibling (CPUs 96-191), and each step asks for exactly the cores it is bound to.
     assert masks["--judge-node"] == set(range(72, 96))
-    assert masks["--agent-node"] == set(range(48, 56)) | set(range(144, 152))
-    assert masks["--vllm-node"] == set(range(192)) - set(range(72, 96)) - set(range(168, 192)) - masks["--agent-node"]
+    assert masks["--agent-node"] == set(range(48, 56))
+    assert masks["--vllm-node"] == set(range(96)) - masks["--judge-node"] - masks["--agent-node"]
+    for role, line in lines.items():
+        assert f"--cpus-per-task={len(masks[role])} " in line + " ", line

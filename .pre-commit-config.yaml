@@ -12,6 +12,11 @@
 # so any skipped file pre-commit happens to pass through is left untouched -- the hook is
 # safe to run repo-wide.
 repos:
+  # Secret scan of the staged changes under .gitleaks.toml (default rules; BibTeX and known fixtures allowlisted).
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.2
+    hooks:
+      - id: gitleaks
   - repo: local
     hooks:
       - id: hpcagent_bench-format
@@ -21,6 +26,13 @@ repos:
         require_serial: true
         # Extensions check_format can route; the skip policy lives in that script.
         files: '\.([cC]|cc|cpp|cxx|hpp|hh|hxx|[hH]|py|[fF]|[fF]90|[fF]03|[fF]08|[fF]95|[fF]or)$'
+      # Service keys: no value of a key variable (environment or ~/.config/hpcagent/secrets/*.env) and no literal
+      # assigned to a SWISSAI_/CSCS_ API key variable in any committed text file. Names a file and line, never a value.
+      - id: hpcagent_bench-secrets
+        name: no service key values or literal key assignments
+        entry: python3 helpers/scripts/checks/check_secrets.py
+        language: system
+        types: [text]
       # Copyright / SPDX header on the CORE package (scope + skip policy live in the
       # script: hpcagent_bench/ minus benchmarks/ + translators/, plus helpers/scripts/ tests/).
       - id: hpcagent_bench-headers
@@ -34,21 +46,39 @@ repos:
         files: '\.py$'
       # Static types: mypy and pyright on the package and the agent, under pyproject.toml's [tool.mypy] and
       # [tool.pyright]. The benchmark references are task text agents read, so neither checker edits them into
-      # another task; tests and scripts join the scope once they are clean.
+      # another task; tests and scripts join the scope once they are clean. Both run on the checkout's interpreter
+      # (run_hook.sh), at the locked versions: a mypy or pyright earlier on PATH (a user install on an older Python)
+      # parses the code under another grammar and reports syntax errors CI never sees.
       - id: hpcagent_bench-mypy
         name: mypy (package + agent)
-        entry: mypy
+        entry: bash helpers/scripts/checks/run_hook.sh -m mypy
         language: system
         require_serial: true
         files: '^(hpcagent_bench|agent)/.*\.py$'
         exclude: '^hpcagent_bench/benchmarks/'
       - id: hpcagent_bench-pyright
         name: pyright (package + agent)
-        entry: pyright
+        entry: bash helpers/scripts/checks/run_hook.sh -m pyright
         language: system
         require_serial: true
         files: '^(hpcagent_bench|agent)/.*\.py$'
         exclude: '^hpcagent_bench/benchmarks/'
+      # The kernels are task text, so no formatter or fixer touches them; this hook only fails on rules that are
+      # always a bug (undefined or redefined names, mutable defaults, useless expressions) and never rewrites.
+      - id: hpcagent_bench-kernel-lint
+        name: ruff real-bug rules on the benchmark kernels (no fixes)
+        entry: ruff check --isolated --no-fix --no-cache --select F821,F811,F632,F822,F823,B006,B008,B015,B018
+        language: system
+        files: '^hpcagent_bench/benchmarks/.*\.py$'
+      # clang-tidy under .clang-tidy on the repo's own C/C++ (not the kernels' original sources). Manual stage, not
+      # CI: `pre-commit run --hook-stage manual hpcagent_bench-clang-tidy --all-files`. signed-bitwise is off: the
+      # OpenMP probe's `failed |= (cond) << CHECK_X` is its idiom.
+      - id: hpcagent_bench-clang-tidy
+        name: clang-tidy (repo C/C++, manual)
+        entry: bash -c 'uvx --from clang-tidy==23.1.4 clang-tidy --quiet --checks=-*-signed-bitwise "$@" -- -fopenmp' --
+        language: system
+        stages: [manual]
+        files: '^(containers/images/lib|tests/ports)/.*\.(c|cc|cpp|h|hpp)$'
       # The gate at the end of an image Dockerfile is python in a heredoc, so no python hook sees
       # it and a name typed once and never bound costs the whole build.
       - id: hpcagent_bench-dockerfile-python
@@ -106,7 +136,7 @@ repos:
         # suffix. It is .sbatch, .sh, any shebang naming a shell (hpcagent-bench-tool has
         # no suffix at all), and any .py that EMITS an SBATCH header.
       # Repo-wide rules over tracked files (helpers/scripts/checks/check_repo_rules.py lists them): the
-      # PYTHONHASHSEED homes, no import-path edits, the one container-runtime seam, --no-requeue,
+      # PYTHONHASHSEED homes, no import-path edits, the one container-runtime seam, --no-requeue, --mem=0,
       # .scratch and .gitignore hygiene, no gfx arch outside gpu_arch.env, no literal optimization
       # flags outside flags.py, no hardcoded site or user values. Checks the staged files; the
       # allowlists are checked against the whole tree.
@@ -132,6 +162,16 @@ repos:
         language: system
         require_serial: true
         files: '\.py$'
+      # Lint (ruff check, [tool.ruff.lint] select): pyflakes F, pycodestyle E/W, isort I, sorted __all__ RUF022,
+      # bugbear B, pyupgrade UP, simplify SIM. --fix applies the safe fixes only. The image tree is excluded:
+      # its files are COPY'd into container builds, so a lint rewrite would bust their layer caches.
+      - id: hpcagent_bench-ruff-lint
+        name: ruff check (F, E, W, I, RUF022, B, UP, SIM)
+        entry: ruff check --fix --force-exclude --no-cache
+        language: system
+        require_serial: true
+        files: '\.py$'
+        exclude: '^containers/images/'
       # No prompt material may name a benchmark kernel: a page written while looking at one
       # kernel teaches that kernel's shape, and the score then measures how well the packet was
       # fitted to the corpus rather than how well the agent optimizes -- invisibly, because the
@@ -151,6 +191,8 @@ repos:
         entry: python helpers/scripts/checks/check_names.py
         language: system
         files: '\.py$'
+        # Generated sources keep their generator's names (DaCe's _loop_it_0); format and lint skip them too.
+        exclude: '_generated\.py$'
       # Scientific-computing kernel names follow <app>_<computation>[_<variant>], and no two manifests run
       # the same computation under different names unless kernel_names_allowlist.txt declares the pair.
       - id: hpcagent_bench-kernel-names

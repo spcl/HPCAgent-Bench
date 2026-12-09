@@ -10,14 +10,14 @@ name: CI
 # the finish step still runs. The whole run fits one wave of hosted runners (13 jobs, then `coverage`),
 # each filled to about 35-40 minutes: short work rides as extra steps on a runner with room (one step
 # per corpus slice where a sweep is split), rather than as its own job that pays a setup and a runner.
-# A rider is a matrix-leg field (`perf`, `native_fp64`, `floor`) its steps test.
+# A rider is a matrix-leg field (`perf`, `native_fp64`, `native_fp32`, `floor`) its steps test.
 #
 # The unit sweep DISCOVERS its files: `ls tests/test_*.py` minus .github/dedicated_tests.txt, which
 # lists the files a dedicated phase below runs instead. tests/test_ci_coverage.py fails when a file
 # runs nowhere.
 #
-# tests/test_e2e_numerical.py is split by HPCAGENT_BENCH_E2E_BACKENDS: numba on `e2e`, pluto and
-# c/cpp/fortran fp32 on `native`, c/cpp/fortran fp64 on integration[1]. Its runs use --dist loadgroup because a stem's backends share one
+# tests/test_e2e_numerical.py is split by HPCAGENT_BENCH_E2E_BACKENDS: numba on `e2e`, pluto on `native`,
+# c/cpp/fortran fp32 on integration[0], c/cpp/fortran fp64 on integration[1]. Its runs use --dist loadgroup because a stem's backends share one
 # per-process build.
 #
 # --timeout-method=thread on sweeps that fork: the signal method cannot leave a with-block whose child is wedged, or a C call.
@@ -63,10 +63,12 @@ on:
         type: string
         default: amd or rocm or judge_image or ppcg
 
-# Keyed by branch: a push to a release branch and its PR to main share one group, so only the newest run survives.
+# Keyed by branch. A pull request keeps only its newest run. A push never cancels the run in progress: on a branch
+# pushed every few minutes (main) every run would be cancelled before it ends. GitHub keeps one run going and the
+# newest push pending per group, so each run that starts completes, on the latest commit at its start.
 concurrency:
   group: ${{github.workflow}}-${{github.head_ref || github.ref_name}}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit:
@@ -76,9 +78,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The full sweep on the latest release, in four shards (one of three ran past 33 min: the round-robin deals
-        # files, not minutes). Shard 0 also runs the requires-python floor (the images' interpreter, a second
-        # environment, 4 min: lint, import every module, collect) and the docs build.
+        # The full sweep on the latest release, in four shards dealt by measured runtime (.github/scripts/deal_shards.py).
+        # Shard 0 also runs the requires-python floor (the images' interpreter, a second environment, 4 min: lint,
+        # import every module, collect) and the docs build.
         include:
           - { shard: 0, floor: true }
           - { shard: 1 }
@@ -93,30 +95,19 @@ jobs:
           # The lint step diffs against the merge base.
           fetch-depth: 0
 
-      # Dealt before setup: nvc++ (a multi-minute install) goes only to the shards whose files include
-      # its consumers (test_parallelism_dispatch.py, test_autopar_probe.py's stdpar probe), wherever the
-      # round-robin puts them this commit.
-      - name: Setup -- deal this shard's files (round-robin over the discovered sweep)
+      - name: Setup -- deal this shard's files (by measured runtime over the discovered sweep)
         id: sweep
         run: |
-          excl=$(mktemp)
-          grep -vE '^\s*(#|$)' .github/dedicated_tests.txt > "$excl"
-          # Round-robin over the sorted list, so the shards partition it.
-          files=$(ls tests/test_*.py | grep -vxF -f "$excl" | awk 'NR % 4 == ${{ matrix.shard }}' | tr '\n' ' ')
-          test -n "$files" || { echo 'unit sweep selected no files'; exit 1; }
+          # Weighted by .github/unit_durations.json, so the shards finish together; every shard computes the
+          # same partition.
+          files=$(python3 .github/scripts/deal_shards.py ${{ matrix.shard }} 4)
           echo "files=$files" >> "$GITHUB_OUTPUT"
-          case " $files " in
-            *" tests/test_parallelism_dispatch.py "*|*" tests/test_autopar_probe.py "*)
-              echo "vendor-compilers=nvhpc" >> "$GITHUB_OUTPUT" ;;
-          esac
 
       - uses: ./.github/actions/setup
         with:
-          # harbor: test_harbor.py checks task.toml against Harbor's own model. docs: the floor leg
-          # also builds docs/.
-          sync-args: ${{ matrix.floor && '--group harbor --all-packages --extra docs' || '--group harbor --all-packages' }}
+          # docs: the floor leg also builds docs/ (harbor and gym come with every job's setup).
+          sync-args: ${{ matrix.floor && '--extra docs' || '' }}
           ccache: unit-${{ matrix.shard }}
-          vendor-compilers: ${{ steps.sweep.outputs.vendor-compilers }}
 
       # Format (ruff / clang-format / fprettify) and ruff's pyupgrade rules at the py312 floor, on
       # the files the change touches. Once, on the floor leg.
@@ -142,9 +133,9 @@ jobs:
           floor = tuple(int(part) for part in os.environ["FLOOR_PYTHON"].split("."))
           assert sys.version_info[:2] == floor, f"the floor environment runs {sys.version}, not {floor}"
           # Packages of extras this leg does not install: the GPU ones (the amd/nvidia extras and the
-          # ROCm base image ship them). A module that needs one is
+          # ROCm base image ship them) and gymnasium (the gym extra). A module that needs one is
           # skipped by name, never silently: any other missing module still fails the leg.
-          NOT_INSTALLED = {"triton", "cupy"}
+          NOT_INSTALLED = {"triton", "cupy", "gymnasium"}
           names = [m.name for m in pkgutil.walk_packages(hpcagent_bench.__path__, "hpcagent_bench.")
                    if ".benchmarks." not in m.name]
           names += [m.name for m in pkgutil.walk_packages(hpcagent_agent.__path__, "hpcagent_agent.")]
@@ -193,7 +184,7 @@ jobs:
 
       - name: Phase 1 -- unit sweep (every test file no other phase claims)
         if: ${{ !cancelled() }}
-        timeout-minutes: 33
+        timeout-minutes: 38
         env:
           SWEEP_FILES: ${{ steps.sweep.outputs.files }}
         run: |
@@ -202,7 +193,7 @@ jobs:
           # -v names each test as it starts: a step cap is a SIGKILL and prints no summary.
           # -m "(papi or not papi) ..." selects the papi hardware group this job installed; "not integration"
           # leaves the integration-marked tests to the `integration` job, which runs every one of them.
-          python -m pytest -p no:cacheprovider -rfEs -n auto --dist loadgroup --durations=25 -v \
+          python -m pytest -p no:cacheprovider -rfEs -n auto --dist loadgroup --durations=0 --durations-min=5 -v \
             -m "(papi or not papi) and not integration" --timeout=600 --timeout-method=thread $files
 
       - uses: ./.github/actions/finish
@@ -281,7 +272,7 @@ jobs:
           HPCAGENT_BENCH_E2E_BACKENDS: ${{ matrix.leg.backend }}
           HPCAGENT_BENCH_E2E_SHARD: ${{ matrix.leg.shard || '' }}
         run: |
-          python -m pytest -p no:cacheprovider -rfEs -n ${{ matrix.leg.workers }} --dist loadgroup --durations=25 \
+          python -m pytest -p no:cacheprovider -rfEs -n ${{ matrix.leg.workers }} --dist loadgroup --durations=0 --durations-min=5 \
             --timeout=900 tests/test_e2e_numerical.py
       # The perf gate's other groups (see `perf`): reports, does not block.
       - name: Perf gate [${{ matrix.leg.perf }}]
@@ -302,63 +293,18 @@ jobs:
         with:
           coverage: e2e-${{ strategy.job-index }}
 
-  # The first-class user plugins (.github/user-plugins.toml), the only place the benchmark meets them: each repository
-  # cloned at its pinned commit, its package installed into this environment by the plugin's own [install] command,
-  # and every episode its [ci] block names run through the tuner harness against a judge, which must grade the
-  # submission correct (tests/test_user_plugin_episodes.py; a stub agent drives a packet's tools like an agent).
-  user-plugin-names:
-    if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-ci') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      plugins: ${{ steps.names.outputs.plugins }}
-    steps:
-      - uses: actions/checkout@v5
-      - id: names
-        run: |
-          echo "plugins=$(python3 -c 'import json, tomllib; print(json.dumps(sorted(tomllib.load(open(".github/user-plugins.toml", "rb"))["plugins"])))')" >> "$GITHUB_OUTPUT"
-
-  user-plugins:
-    if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-ci') }}
-    needs: user-plugin-names
-    name: user-plugins[${{ matrix.plugin }}] (pinned, stub episodes)
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        # one job per plugin .github/user-plugins.toml pins; the benchmark names none of them
-        plugin: ${{ fromJSON(needs.user-plugin-names.outputs.plugins) }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          submodules: recursive
-      - uses: ./.github/actions/setup
-        with:
-          ccache: user-plugins
-      - name: Setup -- the user plugins at their pins, installed
-        run: |
-          dirs="$(python helpers/scripts/user_plugins.py checkout "$RUNNER_TEMP/user-plugins" ${{ matrix.plugin }})"
-          echo "HPCAGENT_BENCH_USER_PLUGIN_DIRS=$dirs" >> "$GITHUB_ENV"
-          HPCAGENT_BENCH_USER_PLUGIN_DIRS="$dirs" python -m hpcagent_bench.plugins install
-      - name: Stub episodes and every packet's prompts
-        timeout-minutes: 35
-        run: |
-          python -m pytest -p no:cacheprovider -p tests.no_silent_skips -rfEs -v --timeout=1800 --durations=0 \
-            -m user_plugins \
-            tests/test_user_plugin_episodes.py
-
   # The @pytest.mark.integration tests under tests/ (build and run real artifacts). The translator
   # tree's half of the marker runs in `translators`. Three shards: the one Phase 6 step measured
   # 30m05s (kernelbench_translation 904 s, the from-source OpenBLAS test 556 s, the rest < 40 s
   # each). Shard 0 names test_kernelbench_translation.py and carries the container launch and
   # packaging steps; shard 2 names the every-kernel public-answer sweep (xdist); shard 1 sweeps tests/
   # with both files --ignore'd,
-  # builds OpenBLAS, and carries the c/cpp/fortran fp64 e2e sweep in two halves (about 9 min each)
+  # builds OpenBLAS, and carries the c/cpp/fortran fp64 e2e sweep in two halves (about 9 min each).
+  # Shard 0 (about 6 min) also carries `native`'s c/cpp/fortran fp32 sweep and the emitted references
   # (test_ci_coverage.py::test_the_integration_shards_partition_tests_dir).
   integration:
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-ci') }}
-    name: integration[${{ matrix.shard.id }}]${{ matrix.shard.native_fp64 && ' + e2e[c,cpp,fortran] fp64' || '' }} (build/run real artifacts)
+    name: integration[${{ matrix.shard.id }}]${{ matrix.shard.native_fp64 && ' + e2e[c,cpp,fortran] fp64' || '' }}${{ matrix.shard.native_fp32 && ' + e2e[c,cpp,fortran] fp32 + references' || '' }} (build/run real artifacts)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -366,6 +312,7 @@ jobs:
         shard:
           - id: 0
             openblas: false
+            native_fp32: true
             select: >-
               tests/test_kernelbench_translation.py
           - id: 1
@@ -391,24 +338,30 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           ccache: integration-${{ matrix.shard.id }}
+      # The test installs under openblas-openmp-<toolchain id>; the cache path and key must name the same directory,
+      # or the save finds no path and every run rebuilds OpenBLAS (about 600 s).
+      - name: Setup -- the from-source OpenBLAS toolchain id
+        id: blas-toolchain
+        if: ${{ matrix.shard.openblas }}
+        run: echo "id=$(python -c 'from tests.test_dace_openblas_link import toolchain_id; print(toolchain_id())')" >> "$GITHUB_OUTPUT"
       # Keyed by CPU_KEY: the build is not DYNAMIC_ARCH.
       - name: Setup -- restore the from-source OpenBLAS
         id: openblas
         if: ${{ matrix.shard.openblas }}
         uses: actions/cache/restore@v5
         with:
-          path: ${{ github.workspace }}/.openblas-cache/openblas-openmp/install
-          key: openblas-openmp-v0.3.29-${{ runner.os }}-${{ env.CPU_KEY }}
+          path: ${{ github.workspace }}/.openblas-cache/openblas-openmp-${{ steps.blas-toolchain.outputs.id }}/install
+          key: openblas-openmp-v0.3.29-${{ runner.os }}-${{ env.CPU_KEY }}-${{ steps.blas-toolchain.outputs.id }}
 
       - name: Phase 6 -- integration-marked tests under tests/
         if: ${{ !cancelled() }}
-        timeout-minutes: 23
+        timeout-minutes: 35
         # test_dace_numeric_agreement.py has no integration test, but collecting it emits the whole
         # corpus at import time; dace-numeric runs it. tests/translators/ is the `translators` job's.
         env:
           PYTEST_ADDOPTS: ${{ env.PYTEST_ADDOPTS }} ${{ matrix.shard.workers }}
         run: |
-          python -m pytest -p no:cacheprovider -rfEs --timeout=1500 --timeout-method=thread --durations=25 \
+          python -m pytest -p no:cacheprovider -rfEs --timeout=1500 --timeout-method=thread --durations=0 --durations-min=5 \
             --ignore=tests/test_dace_numeric_agreement.py --ignore=tests/translators \
             -m integration ${{ matrix.shard.select }}
 
@@ -416,8 +369,8 @@ jobs:
         if: ${{ always() && matrix.shard.openblas && steps.openblas.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v5
         with:
-          path: ${{ github.workspace }}/.openblas-cache/openblas-openmp/install
-          key: openblas-openmp-v0.3.29-${{ runner.os }}-${{ env.CPU_KEY }}
+          path: ${{ github.workspace }}/.openblas-cache/openblas-openmp-${{ steps.blas-toolchain.outputs.id }}/install
+          key: openblas-openmp-v0.3.29-${{ runner.os }}-${{ env.CPU_KEY }}-${{ steps.blas-toolchain.outputs.id }}
 
       - name: Setup -- Apptainer (sudoless install script)
         if: ${{ matrix.shard.id == 0 }}
@@ -465,7 +418,27 @@ jobs:
               -p no:cacheprovider -rfEs --rootdir . -k "$harness" test_runner_resume_smoke.py)
           done
 
-      - name: Phase 5 -- e2e numerical sweep [c, cpp, fortran] @ S, fp64, WHOLE gated corpus [shard 0/2]
+      # fp64 leaves apply_precision a no-op; fp32 exercises the narrow-float lowering. The coverage
+      # slice suffices because it is chosen by emitter paths reached. fp16 stays in test_fp16.py.
+      - name: Phase 5b -- e2e numerical sweep [c, cpp, fortran] @ S, fp32
+        if: ${{ matrix.shard.native_fp32 && !cancelled() }}
+        timeout-minutes: 9
+        env:
+          HPCAGENT_BENCH_E2E_BACKENDS: "c,cpp,fortran"
+          HPCAGENT_BENCH_E2E_PRECISION: "fp32"
+          # The per-push slice on a dispatched run too: the e2e job's fp64 legs sweep the whole corpus.
+          HPCAGENT_BENCH_E2E_SUBSET: "1"
+        run: |
+          python -m pytest -q -p no:cacheprovider -rfEs -n auto --dist loadgroup --timeout=600 tests/test_e2e_numerical.py
+
+      - name: Phase 5e -- emitted references are well-formed and share one ABI
+        if: ${{ matrix.shard.native_fp32 && !cancelled() }}
+        # 8 minutes cut it off on a slow runner (one xdist group, so it runs serially); 7 measured.
+        timeout-minutes: 12
+        run: |
+          python -m pytest -q -p no:cacheprovider -rfEs --timeout=900 tests/test_generated_references.py
+
+      - name: Phase 5 -- e2e numerical sweep [c, cpp, fortran] @ S, fp64, per-push slice (whole corpus when dispatched) [shard 0/2]
         if: ${{ matrix.shard.native_fp64 && !cancelled() }}
         timeout-minutes: 15
         env:
@@ -473,7 +446,7 @@ jobs:
           HPCAGENT_BENCH_E2E_SHARD: "0/2"
         run: |
           python -m pytest -q -p no:cacheprovider -rfEs -n auto --dist loadgroup --timeout=600 tests/test_e2e_numerical.py
-      - name: Phase 5 -- e2e numerical sweep [c, cpp, fortran] @ S, fp64, WHOLE gated corpus [shard 1/2]
+      - name: Phase 5 -- e2e numerical sweep [c, cpp, fortran] @ S, fp64, per-push slice (whole corpus when dispatched) [shard 1/2]
         if: ${{ matrix.shard.native_fp64 && !cancelled() }}
         timeout-minutes: 15
         env:
@@ -497,8 +470,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Two legs: the op suite (20+ min) and the integration-marked tree with agent-bench (about 25 min); one
-        # runner holding both ran past its step caps.
+        # Two legs: the op suite (20+ min) and the integration-marked tree with agent-bench and the generated llr40
+        # numba (about 20 min); one runner holding both ran past its step caps.
         leg:
           - id: ops
           - id: tree
@@ -518,7 +491,7 @@ jobs:
         if: ${{ !cancelled() && matrix.leg.id == 'ops' }}
         timeout-minutes: 35
         run: |
-          python -m pytest -p no:cacheprovider -rfsxX -n auto --durations=25 --timeout=1500 \
+          python -m pytest -p no:cacheprovider -rfsxX -n auto --durations=0 --durations-min=5 --timeout=1500 \
             --ignore=tests/translators/test_pluto_no_helper_calls_in_scop.py \
             -m "not integration" tests/translators/
       - name: Phase 6t -- integration-marked tests under the translator tree
@@ -527,7 +500,7 @@ jobs:
         env:
           HPCAGENT_BENCH_TRANSLATOR_CORPUS_SHARD: ${{ matrix.leg.shard }}
         run: |
-          python -m pytest -p no:cacheprovider -rfEs -v --timeout=1300 --timeout-method=thread --durations=25 \
+          python -m pytest -p no:cacheprovider -rfEs -v --timeout=1300 --timeout-method=thread --durations=0 --durations-min=5 \
             -m integration ${{ matrix.leg.select }}
       - name: Phase 3 -- agent-bench (tools + no-op/BLAS optimizers, both modes, in-proc judge)
         if: ${{ !cancelled() && matrix.leg.id == 'tree' }}
@@ -541,6 +514,15 @@ jobs:
             tests/test_harbor.py \
             tests/test_optimizer_plugin.py \
             tests/test_agent_bench.py
+      # The numpyto-numba emit of every llr40 kernel, run against numpy in fresh interpreters on
+      # 24 threads: 4-6 min on two workers. Dealt into the unit sweep it put a shard past the job's 45 min cap; the
+      # tree leg (10 min) has the room.
+      - name: Phase 3n -- generated numba of llr40 (one parallel build, numpy's answer)
+        if: ${{ !cancelled() && matrix.leg.id == 'tree' }}
+        timeout-minutes: 20
+        run: |
+          python -m pytest -p no:cacheprovider -rfEs -n auto --durations=0 --durations-min=5 --timeout=600 --timeout-method=thread \
+            tests/test_numba_generated_llr40.py
       - uses: ./.github/actions/finish
         if: always()
         with:
@@ -607,13 +589,15 @@ jobs:
           coverage: dace-frontend-${{ matrix.index }}
 
   # Native codegen: the only runner that builds Pluto (codegen frameworks + fp16, the polycc-gated
-  # tests, e2e[pluto], opt reports), then the two-unit build line, the CLI -> DB -> plot integration
-  # sweep, the c/cpp/fortran fp32 e2e sweep and the emitted references (their fp64 sweep rides on
-  # integration[1]). About 38 minutes; the step caps leave a hung step room for the finish step.
+  # tests, e2e[pluto], opt reports), then the two-unit build line and the CLI -> DB -> plot integration
+  # sweep (its polly column uses the clang the Pluto build installs). The c/cpp/fortran fp32 sweep and
+  # the emitted references ride on integration[0], the fp64 sweep on integration[1]. About 34 minutes.
   native:
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-ci') }}
-    name: native (frameworks + pluto + e2e[pluto] + e2e[c,cpp,fortran] fp32 + references + integration sweep)
+    name: native (frameworks + pluto + e2e[pluto] + integration sweep)
     runs-on: ubuntu-24.04
+    # 41-45 min on green runs (11-23) before the fp32 sweep and references moved to integration[0]; a Pluto
+    # build (8-14 min) runs only on a cache miss (#270), and e2e[pluto] is most of what is left.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
@@ -622,15 +606,43 @@ jobs:
           # the tvm_cpu framework column
           ccache: native
 
+      # The build tree and the install prefix, cached together (polycc bakes absolute build-tree paths), keyed on
+      # the recipe (its commit pin and flags), the clang major and the GCC it is pinned to.
+      - name: Setup -- restore the from-source Pluto
+        id: pluto
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cache/pluto
+          key: pluto-${{ runner.os }}-clang17-gcc14-${{ hashFiles('containers/images/lib/build-pluto.sh') }}
+
       - name: Setup -- build Pluto against LLVM/clang 17
         # The judge-agent images' recipe. clang 17 cannot read GCC 15+ libstdc++ headers, so it is
-        # pinned to the runner's GCC 14; kernels are compiled by the normal toolchain.
+        # pinned to the runner's GCC 14; kernels are compiled by the normal toolchain. On a cache hit
+        # the recipe installs its apt packages and smoke-runs the restored polycc; it builds nothing.
         timeout-minutes: 14
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends libstdc++-14-dev
-          sudo env PLUTO_SRC="$RUNNER_TEMP/pluto" PLUTO_GCC_INSTALL_DIR=/usr/lib/gcc/x86_64-linux-gnu/14 \
-            sh containers/images/lib/build-pluto.sh
+          # libstdc++-14-dev comes from the GCC PPA, which answers 503 intermittently (2026-11-17); apt keeps
+          # the debs it fetched, so a retry downloads only the missing ones.
+          apt=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          for attempt in 1 2 3 4; do
+            sudo apt-get "${apt[@]}" install -y --no-install-recommends libstdc++-14-dev && break
+            [ "$attempt" = 4 ] && exit 1
+            sleep $((attempt * 15))
+          done
+          pluto="$HOME/.cache/pluto"
+          sudo env PLUTO_SRC="$pluto/src" PLUTO_PREFIX="$pluto/prefix" \
+            PLUTO_GCC_INSTALL_DIR=/usr/lib/gcc/x86_64-linux-gnu/14 sh containers/images/lib/build-pluto.sh
+          # Built as root: the runner user's cache save has to read every file.
+          sudo chown -R "$(id -u):$(id -g)" "$pluto"
+          echo "$pluto/prefix/bin" >> "$GITHUB_PATH"
+
+      - name: Save the from-source Pluto
+        if: ${{ steps.pluto.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.cache/pluto
+          key: pluto-${{ runner.os }}-clang17-gcc14-${{ hashFiles('containers/images/lib/build-pluto.sh') }}
 
       - name: Phase 4 -- codegen frameworks + fp16 (build + run + validate a kernel)
         if: ${{ !cancelled() }}
@@ -686,19 +698,6 @@ jobs:
         run: |
           python -m pytest -q -p no:cacheprovider -rfEs --timeout=1800 tests/test_integration_sweep.py
 
-      # fp64 leaves apply_precision a no-op; fp32 exercises the narrow-float lowering. The coverage
-      # slice suffices because it is chosen by emitter paths reached. fp16 stays in test_fp16.py.
-      - name: Phase 5b -- e2e numerical sweep [c, cpp, fortran] @ S, fp32
-        if: ${{ !cancelled() }}
-        timeout-minutes: 9
-        env:
-          HPCAGENT_BENCH_E2E_BACKENDS: "c,cpp,fortran"
-          HPCAGENT_BENCH_E2E_PRECISION: "fp32"
-          # The per-push slice on a dispatched run too: the e2e job's fp64 legs sweep the whole corpus.
-          HPCAGENT_BENCH_E2E_SUBSET: "1"
-        run: |
-          python -m pytest -q -p no:cacheprovider -rfEs -n auto --dist loadgroup --timeout=600 tests/test_e2e_numerical.py
-
       # The KernelBench ratchet itself is integration-marked and runs in `integration`.
       - name: Phase 5c -- kernelbench corpus size pin
         if: ${{ !cancelled() }}
@@ -706,13 +705,6 @@ jobs:
         run: |
           python -m pytest -q -p no:cacheprovider -rfEs --timeout=2400 -m "not integration" \
             tests/test_kernelbench_translation.py
-
-      - name: Phase 5e -- emitted references are well-formed and share one ABI
-        if: ${{ !cancelled() }}
-        # 8 minutes cut it off on a slow runner (one xdist group, so it runs serially); 7 measured.
-        timeout-minutes: 12
-        run: |
-          python -m pytest -q -p no:cacheprovider -rfEs --timeout=900 tests/test_generated_references.py
 
       - uses: ./.github/actions/finish
         if: always()
@@ -793,10 +785,19 @@ jobs:
             tests/test_mpi_driver_matrix_and_timing.py \
             tests/test_mpi_shard_torch_real_launch.py \
             tests/test_mpi_shard_driver_cpu_gloo_real_launch.py \
-            tests/test_mpi_scaling_curve_real_timing.py \
             tests/test_torch_dist_curve.py \
             tests/test_mpi_requesting_judge_distribution.py \
             tests/test_mpi_dtensor_layout_parity.py
+
+      # The DaCe form of each distributed reference against its mpi4py twin, and the distributed /profile's PMPI
+      # shim, on real ranks.
+      - name: Phase 3d -- DaCe distributed references + the distributed profile's PMPI shim
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        run: |
+          python -m pytest -q -p no:cacheprovider -p tests.no_silent_skips -rfEs --timeout=1200 \
+            tests/test_dace_mpi_reference_real_launch.py \
+            tests/test_distributed_profile.py
 
       # Every mlscale-part2 reference through the real ML rank driver on gloo at P = 1, 2, 4.
       - name: Phase 3c -- mlscale-part2 references through the real ML rank driver (gloo)
@@ -841,7 +842,7 @@ jobs:
           # Uninstrumented: the job's coverage addopts stay out of this step.
           PYTEST_ADDOPTS: ""
         run: |
-          python -m pytest -q -p no:cacheprovider -rfEs -n auto --durations=25 \
+          python -m pytest -q -p no:cacheprovider -rfEs -n auto --durations=0 --durations-min=5 \
             --timeout=900 --forked tests/ports/cegterg/
 
       - name: Phase 2c -- benchmark reference validation (numpy vs naive loop / GT4Py DSL / physics)
@@ -894,8 +895,9 @@ jobs:
         with:
           coverage: mpi
 
-  # The generated DaCe corpus still computes what numpy computes: a C++ build and a run per kernel. One runner per
-  # half of the corpus (about 20 minutes each): both halves on one runner ran past their caps.
+  # The generated DaCe corpus still computes what numpy computes: a C++ build and a run per kernel. A push runs the
+  # e2e per-push slice (about 100 kernels; dace-frontend parses the rest), a dispatched run every gated kernel. One
+  # runner per half (the whole corpus took about 20 minutes a half; both halves on one runner ran past the caps).
   dace-numeric:
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-ci') }}
     name: dace-numeric[${{ matrix.index }}] (the generated DaCe corpus vs numpy)
@@ -995,14 +997,14 @@ jobs:
         run: |
           sh agent/harness/install_tools.sh "$HOME/.local" uv
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # A stale image is a warning: the images are rebuilt and pushed off CI (containers/images/registry.sh).
       - name: Compare each image's fingerprint with its published label
         shell: bash
         run: |
-          status=0
           for image in judge-agent-amd judge-agent-cpu judge-agent-cuda sglang vllm; do
-            containers/images/build.sh "${image}" --drift | tee -a "$GITHUB_STEP_SUMMARY" || status=1
+            containers/images/build.sh "${image}" --drift | tee -a "$GITHUB_STEP_SUMMARY" \
+              || echo "::warning::${image}: the published image was built from other inputs; rebuild and push it"
           done
-          exit "${status}"
 
   coverage:
     if: ${{!cancelled()}}

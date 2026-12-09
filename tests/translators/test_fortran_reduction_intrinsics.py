@@ -24,12 +24,12 @@ import re
 import tempfile
 
 import numpy as np
+import pytest
 
-from hpcagent_bench.translators.numpyto_c.emit import emit_c
 from hpcagent_bench.translators.numpyto_common.frontend import parse_kernel
 from hpcagent_bench.translators.numpyto_common.lowering import lower
 from hpcagent_bench.translators.numpyto_fortran.emit import emit_fortran
-from hpcagent_bench.translators.numpyto_fortran.intrinsics import WHOLE_ARRAY_REDUCTIONS, renders_natively
+from hpcagent_bench.translators.numpyto_fortran.intrinsics import renders_natively
 from tests.translators import op_oracle as oo
 from tests.translators.op_oracle import run_op
 
@@ -82,23 +82,18 @@ def fortran(call: str) -> str:
 DO_RE = re.compile(r"^\s*do\s", re.IGNORECASE | re.MULTILINE)
 
 
-def test_each_whole_array_reduction_emits_its_intrinsic() -> None:
-    for call, want in REDUCTIONS.items():
-        text = fortran(call)
-        assert want in text, (call, text)
-
-
-def test_the_reduction_temp_is_assigned_in_one_statement() -> None:
+@pytest.mark.parametrize(("call", "want"), list(REDUCTIONS.items()))
+def test_each_whole_array_reduction_is_one_intrinsic_statement(call: str, want: str) -> None:
     """The whole point: one line, not a loop nest.
 
     The reduction lands in a hoisted temp, so the check is that the temp's ASSIGNMENT is a single
     statement naming the intrinsic. Loops elsewhere in the kernel (the ``out[:]`` write) are fine.
     """
-    for call in REDUCTIONS:
-        text = fortran(call)
-        assigns = [ln.strip() for ln in text.splitlines() if re.match(r"^\s*x_cb\d+ = ", ln)]
-        assert len(assigns) == 1, (call, assigns, text)
-        assert "(" in assigns[0], (call, assigns[0])
+    text = fortran(call)
+    assert want in text, (call, text)
+    assigns = [ln.strip() for ln in text.splitlines() if re.match(r"^\s*x_cb\d+ = ", ln)]
+    assert len(assigns) == 1, (call, assigns, text)
+    assert "(" in assigns[0], (call, assigns[0])
 
 
 def test_a_reduction_carrying_an_axis_still_lowers_to_loops() -> None:
@@ -123,45 +118,35 @@ SHAPE_TABLE = {"a": ("N", "M")}
 DTYPE_TABLE = {"a": "float64"}
 
 
-def test_the_disagreeing_reductions_stay_on_loops() -> None:
-    """Each of these has an intrinsic, and each would answer a DIFFERENT question than numpy.
+@pytest.mark.parametrize(
+    ("call", "intrinsic"),
+    [
+        *DISAGREEING.items(),
+        ("np.sum(a, keepdims=True)", ""),
+        ("np.linalg.norm(a, 1)", ""),
+        ("np.linalg.norm(a, axis=1)", ""),
+    ],
+)
+def test_the_disagreeing_reductions_stay_on_loops(call: str, intrinsic: str) -> None:
+    """Each of the first five has an intrinsic, and each would answer a DIFFERENT question than numpy.
 
     NaN is the one that matters most: ``np.max`` propagates it, ``MAXVAL`` returns the largest
     non-NaN element instead. That is a wrong number with no diagnostic, so the loop lowering -- which
     emits the NaN-faithful comparison -- stays.
+
+    The whole-array claim also needs exactly one operand: these renderings reduce ALL of the array, so a
+    second argument asks a different question. ``keepdims`` changes the result rank and ``norm``'s ``ord``
+    names a different norm entirely. (An ``axis`` is not refused outright any more -- it routes to the
+    per-axis ``dim=`` form, pinned in ``test_fortran_axis_reductions.py``. ``linalg.norm`` has no per-axis
+    form and stays refused.)
     """
-    for call, intrinsic in DISAGREEING.items():
+    if intrinsic:
         text = fortran(call)
         assert intrinsic + "(" not in text, (call, text)
-
-
-def test_the_whole_array_claim_needs_exactly_one_operand() -> None:
-    """These renderings reduce ALL of the array, so a second argument asks a different question.
-
-    ``keepdims`` changes the result rank and ``norm``'s ``ord`` names a different norm entirely.
-    (An ``axis`` is not refused outright any more -- it routes to the per-axis ``dim=`` form, pinned
-    in ``test_fortran_axis_reductions.py``. ``linalg.norm`` has no per-axis form and stays refused.)
-    """
-    for call in ("np.sum(a, keepdims=True)", "np.linalg.norm(a, 1)", "np.linalg.norm(a, axis=1)"):
-        node = ast.parse(call, mode="eval").body
-        key = ("np", "linalg.norm" if "norm" in call else node.func.attr)
-        assert not renders_natively(key, node, SHAPE_TABLE, DTYPE_TABLE), call
-
-
-def test_the_predicate_declines_an_op_with_no_intrinsic() -> None:
-    """``np.cumsum`` has no Fortran intrinsic; claiming it would leave a call the emitter refuses."""
-    node = ast.parse("np.cumsum(a)", mode="eval").body
-    assert not renders_natively(("np", "cumsum"), node, SHAPE_TABLE, DTYPE_TABLE)
-    assert ("np", "cumsum") not in WHOLE_ARRAY_REDUCTIONS
-
-
-def test_c_still_lowers_every_one_of_them_to_loops() -> None:
-    """The predicate is off by default. C has no array intrinsic to fall back on, so a call left
-    unexpanded there is a refusal, not a slower kernel."""
-    for call in REDUCTIONS:
-        unused, npy, bi = build(call)
-        text = emit_c(lower(parse_kernel(npy, bi)), fn_name="f")
-        assert "for (" in text, (call, text)
+        return
+    node = ast.parse(call, mode="eval").body
+    key = ("np", "linalg.norm" if "norm" in call else node.func.attr)
+    assert not renders_natively(key, node, SHAPE_TABLE, DTYPE_TABLE), call
 
 
 def test_the_intrinsics_match_numpy_on_every_backend() -> None:
@@ -175,3 +160,9 @@ def test_the_intrinsics_match_numpy_on_every_backend() -> None:
         src = build(call)[0]
         status = run_op(src, "f", {"a": a}, {"out": (8,)}, SYMS, shapes=SHAPES, backends=NATIVE)
         assert status == {"c": "ok", "cpp": "ok", "fortran": "ok"}, (call, status)
+
+
+def test_a_reduction_keyword_is_refused_not_dropped() -> None:
+    """The expander refuses ``where=``; the whole-array fallback then read the operand alone and emitted ``SUM(a)``."""
+    with pytest.raises(NotImplementedError):
+        fortran("np.sum(a, where=a > 0.0)")

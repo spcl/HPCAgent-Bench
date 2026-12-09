@@ -36,6 +36,7 @@ from hpcagent_bench.translators.numpyto_common.ast_build import (
     const_int,
     map_statement_lists,
     name_,
+    reads_any,
     set_field,
     store_,
     walk_nodes,
@@ -165,21 +166,19 @@ class Env:
         self.kinds: dict[str, str] = dict(kinds or {})
 
     def copy(self) -> "Env":
+        """A copy for one branch."""
         return Env(self.tuples, self.bound, self.kinds)
 
     def invalidate(self, names: OrderedSet | list[str]) -> None:
+        """Forget ``names`` and every recorded tuple that reads one."""
         for name in names:
             self.tuples.pop(name, None)
             self.kinds.pop(name, None)
             self.bound.discard(name)
         # A recorded element reading a rebound name no longer means what it meant.
-        stale = [key for key, elts in self.tuples.items() if reads_any(elts, names)]
+        stale = [key for key, elts in self.tuples.items() if any(reads_any(e, names) for e in elts)]
         for key in stale:
             del self.tuples[key]
-
-
-def reads_any(elements: list[ast.expr], names: OrderedSet | list[str]) -> bool:
-    return any(isinstance(n, ast.Name) and n.id in names for e in elements for n in walk_nodes(e))
 
 
 def is_index_element(node: ast.expr) -> bool:
@@ -256,7 +255,16 @@ def const_value(node: ast.expr) -> object:
 NO_VALUE = object()
 
 
+def exact_tuple(node: ast.expr) -> tuple[object, ...] | None:
+    """The values of a tuple display of int/bool/str literals (compared exactly), else ``None``."""
+    if not isinstance(node, ast.Tuple):
+        return None
+    values = tuple(const_value(e) for e in node.elts)
+    return values if all(isinstance(v, (bool, int, str)) for v in values) else None
+
+
 def static_bool(node: ast.expr) -> bool | None:
+    """The boolean value of a constant expression, or None."""
     v = const_value(node)
     return None if v is NO_VALUE else bool(v)
 
@@ -356,7 +364,9 @@ class TupleDesugar:
         if isinstance(node, ast.Name) and node.id in env.tuples:
             return list(env.tuples[node.id])
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            left, right = self.tuple_of(node.left, env), self.tuple_of(node.right, env)
+            # A concatenated list is a sequence built at compile time, never an array literal:
+            # ``[(0, 0), (0, 0)] + [(p, p) for i in range(3)]`` is np.pad's pad-width list.
+            left, right = self.concat_operand(node.left, env), self.concat_operand(node.right, env)
             return None if left is None or right is None else left + right
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
             # `is not None`, never `or`: a 0-repeat is the empty tuple, which is falsy but correct.
@@ -387,6 +397,12 @@ class TupleDesugar:
             if sliced is not None:
                 return sliced
         return self.shape_tuple(node)
+
+    def concat_operand(self, node: ast.expr, env: Env) -> list[ast.expr] | None:
+        """The elements one side of a ``+`` concatenation contributes: a compile-time tuple's, or a
+        list literal's of any kind."""
+        elements = self.tuple_of(node, env)
+        return list(node.elts) if elements is None and isinstance(node, ast.List) else elements
 
     def slice_of(self, node: ast.Subscript, env: Env) -> list[ast.expr] | None:
         """``x.shape[2:]`` -- a SLICE of a compile-time tuple is still one.
@@ -480,6 +496,7 @@ class TupleDesugar:
 
     # -- expression folding ------------------------------------------------- #
     def fold(self, node: ast.expr, env: Env) -> ast.expr:
+        """Fold an expression against ``env``."""
         folded = Folder(self, env).visit(node)
         if not isinstance(folded, ast.expr):
             raise TypeError(f"folding an expression yields an expression, got {type(folded).__name__}")
@@ -487,12 +504,14 @@ class TupleDesugar:
 
     # -- statements --------------------------------------------------------- #
     def run(self, stmts: Sequence[ast.stmt], env: Env, linear: bool = True) -> list[ast.stmt]:
+        """Interpret a statement list against ``env``."""
         out: list[ast.stmt] = []
         for stmt in stmts:
             out.extend(self.statement(stmt, env, linear))
         return out
 
     def statement(self, stmt: ast.stmt, env: Env, linear: bool) -> list[ast.stmt]:
+        """Interpret one statement against ``env``."""
         if isinstance(stmt, ast.If):
             return self.branch(stmt, env, linear)
         if isinstance(stmt, (ast.For, ast.While)):
@@ -520,6 +539,7 @@ class TupleDesugar:
         return [stmt]
 
     def assign(self, stmt: ast.Assign, target: ast.Name, env: Env, linear: bool) -> list[ast.stmt]:
+        """Interpret an assignment, recording a tuple binding on a straight line."""
         name = target.id
         stmt.value = self.fold(stmt.value, env)
         elts = self.tuple_of(stmt.value, env)
@@ -642,6 +662,7 @@ class TupleDesugar:
             self.ranks[name] = rank
 
     def branch(self, stmt: ast.If, env: Env, linear: bool) -> list[ast.stmt]:
+        """Interpret an ``if``: the live branch when the test is constant, else both on copies."""
         stmt.test = self.fold(stmt.test, env)
         taken = static_bool(stmt.test)
         if taken is not None:
@@ -652,6 +673,7 @@ class TupleDesugar:
         return [stmt]
 
     def loop(self, stmt: ast.For | ast.While, env: Env) -> list[ast.stmt]:
+        """Interpret a loop with the names its body rebinds forgotten."""
         if isinstance(stmt, ast.For):
             stmt.iter = self.fold(stmt.iter, env)
         elif isinstance(stmt, ast.While):
@@ -675,9 +697,11 @@ class Folder(ast.NodeTransformer):
         self.env = env
 
     def visit(self, node: ast.AST) -> ast.AST:
+        """Leave a materialized tuple alone; fold anything else."""
         return node if id(node) in self.interp.materialized else super().visit(node)
 
     def materialize(self, elts: Sequence[ast.expr], at: ast.expr) -> ast.Tuple:
+        """A fresh tuple literal of ``elts`` at ``at``, marked materialized."""
         memo: dict[int, object] = {}
         out = ast.copy_location(ast.Tuple(elts=[copy.deepcopy(e, memo) for e in elts], ctx=ast.Load()), at)
         materialized = self.interp.materialized
@@ -689,12 +713,14 @@ class Folder(ast.NodeTransformer):
         return out
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
+        """Replace a load of a tuple-bound name with its tuple."""
         elts = self.env.tuples.get(node.id)
         if elts is None or not isinstance(node.ctx, ast.Load):
             return node
         return self.materialize(elts, node)
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        """Fold a subscript of a known tuple."""
         self.generic_visit(node)
         # After folding, never before: the index is often ``(slice(None),) + built`` and only
         # becomes a tuple of slice() calls once the concatenation has folded.
@@ -725,6 +751,7 @@ class Folder(ast.NodeTransformer):
         return [copy.deepcopy(e) for e in elts[slice(*bounds)]]
 
     def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
+        """Fold tuple concatenation and repetition, and integer arithmetic."""
         self.generic_visit(node)
         if isinstance(node.op, (ast.Add, ast.Mult)):
             elts = self.interp.tuple_of(node, self.env)
@@ -734,6 +761,7 @@ class Folder(ast.NodeTransformer):
         return node if folded is None else ast.copy_location(folded, node)
 
     def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.AST:
+        """Fold a signed integer literal."""
         self.generic_visit(node)
         value = const_int(node.operand)
         if value is None or not isinstance(node.op, (ast.USub, ast.UAdd)):
@@ -741,6 +769,7 @@ class Folder(ast.NodeTransformer):
         return ast.copy_location(ast.Constant(value=-value if isinstance(node.op, ast.USub) else value), node)
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Fold ``isinstance``, ``tuple``, ``len`` and similar calls on known tuples."""
         if isinstance(node.func, ast.Name) and node.func.id == "isinstance" and len(node.args) == 2:
             folded = self.isinstance_(node)
             if folded is not None:
@@ -802,6 +831,7 @@ class Folder(ast.NodeTransformer):
         return None if decided is None else ast.copy_location(ast.Constant(value=decided), node)
 
     def visit_Compare(self, node: ast.Compare) -> ast.AST:
+        """Fold a decidable ``is None`` or tuple comparison."""
         self.generic_visit(node)
         if len(node.ops) != 1:
             return node
@@ -827,6 +857,11 @@ class Folder(ast.NodeTransformer):
                 return ast.copy_location(ast.Constant(value=decide(lv, rv)), node)
             if isinstance(node.ops[0], (ast.Eq, ast.NotEq)) and isinstance(lv, str) and isinstance(rv, str):
                 return ast.copy_location(ast.Constant(value=decide(lv, rv)), node)
+            # Tuple equality is exact element-wise equality: ``output_size == (1, 1, 1)`` once a
+            # literal tuple argument has been bound in.
+            lt, rt = exact_tuple(left), exact_tuple(right)
+            if isinstance(node.ops[0], (ast.Eq, ast.NotEq)) and lt is not None and rt is not None:
+                return ast.copy_location(ast.Constant(value=decide(lt, rt)), node)
         return node
 
     def is_none(self, left: ast.expr, right: ast.expr) -> bool | None:
@@ -841,6 +876,7 @@ class Folder(ast.NodeTransformer):
         return False if isinstance(left, ast.Name) and left.id in self.env.bound else None
 
     def visit_IfExp(self, node: ast.IfExp) -> ast.AST:
+        """Replace a conditional expression on a constant with its live branch."""
         self.generic_visit(node)
         taken = static_bool(node.test)
         return node if taken is None else (node.body if taken else node.orelse)
@@ -892,6 +928,7 @@ def slice_calls_to_slices(index: ast.expr) -> ast.expr:
 
 
 def as_slice(node: ast.expr) -> ast.Slice | None:
+    """The slice a ``slice(...)`` call spells, or None."""
     if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)

@@ -16,9 +16,10 @@ import dataclasses
 import importlib
 import os
 import pathlib
+import re
 import shlex
 from collections.abc import Iterable, Iterator
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from hpcagent_bench.frameworks.dace_options import DacePipelineOptions, from_env
 
@@ -51,7 +52,7 @@ class DaceEmitUnavailable(ImportError):
     """Dace is not importable in this interpreter: ``dace emit`` skips (exit 2) instead of failing."""
 
 
-class _CodeObject(Protocol):
+class CodeObjectLike(Protocol):
     """The one slice of a dace ``CodeObject`` the writer reads: a name, its code, and the language, which is the
     file extension dace itself uses for the file (``cpp``, ``h``, ``cu``)."""
 
@@ -75,7 +76,7 @@ def default_pipeline_for(target: str) -> str:
     return "parallel_cpu" if target == "cpu" else "parallel_gpu"
 
 
-def write_code_objects(objects: Iterable[_CodeObject], out_dir: str | os.PathLike[str]) -> list[pathlib.Path]:
+def write_code_objects(objects: Iterable[CodeObjectLike], out_dir: str | os.PathLike[str]) -> list[pathlib.Path]:
     """Write each code object as ``<name>.<language>`` under ``out_dir`` (created); a repeated (name, language)
     pair gets ``-2``, ``-3``, ... appended to its stem, so dace's frame and device units never overwrite each
     other. :returns: the written paths, in input order."""
@@ -94,7 +95,7 @@ def write_code_objects(objects: Iterable[_CodeObject], out_dir: str | os.PathLik
 
 
 @contextlib.contextmanager
-def _pipeline_config(config: Iterable[tuple[tuple[str, ...], str | bool]]) -> Iterator[None]:
+def pipeline_config(config: Iterable[tuple[tuple[str, ...], str | bool]]) -> Iterator[None]:
     """The pipeline's code-generator configuration, applied for the duration and restored afterwards (an
     inspection command must not leak process-global config). A key the ``DACE_*`` environment names keeps that
     value, exactly as :func:`hpcagent_bench.frameworks.dace_framework.apply_pipeline_config` reads it; a key this
@@ -165,7 +166,7 @@ def emit_program_sources(
         )
     sdfg = copy.deepcopy(sdfg)
     sdfg.name = name or f"{sdfg.name}_{pipe.name}"  # pyright: ignore[reportAttributeAccessIssue]  # dace types Property, not its str
-    with _pipeline_config(pipe.config), _backend_config(target):
+    with pipeline_config(pipe.config), backend_config(target):
         try:
             pipe.transform(sdfg, ctx)
             if gpu:
@@ -185,6 +186,23 @@ def emit_program_sources(
         except Exception as exc:  # noqa: BLE001 -- every pipeline/codegen failure is reported, not raised past the CLI
             raise DaceEmitError(f"{pipe.name} on {sdfg.name}: {type(exc).__name__}: {exc}") from exc
     return write_code_objects(objects, out_dir)
+
+
+#: The head of a GPU pair's ``.build`` unit: what the pair needs besides its two sources (:func:`build_needs`).
+BUILD_HEADER = (
+    "# {entry}: device pointers for the arrays, workspace bytes {workspace}, libraries {libraries}.\n"
+    "# The offload architecture is the emitting host's; on another GPU, run `dace emit` there.\n"
+)
+BUILD_HEADER_RE = re.compile(r"^# \S+: device pointers for the arrays, workspace bytes (.+), libraries (.+)\.$", re.M)
+
+
+def build_needs(build: str) -> tuple[str | None, tuple[str, ...]]:
+    """``(workspace bytes, libraries)`` a ``.build`` unit's :data:`BUILD_HEADER` names; ``None`` for no workspace."""
+    found = BUILD_HEADER_RE.search(build)
+    if found is None:
+        raise ValueError("a GPU pair's .build unit carries no build header")
+    workspace, libraries = found.groups()
+    return (None if workspace == "0" else workspace), (() if libraries == "none" else tuple(libraries.split(", ")))
 
 
 def device_units(spec: "BenchSpec", sdfg: "SDFG", target: str) -> list[Unit]:
@@ -219,10 +237,8 @@ def device_units(spec: "BenchSpec", sdfg: "SDFG", target: str) -> list[Unit]:
         build = "\n".join(shlex.join(argv) for argv in commands)
     except (KeyError, FileNotFoundError) as exc:
         build = f"# no {target} compiler is configured on this host: {exc}"
-    header = (
-        f"# {form.entry}: device pointers for the arrays, workspace bytes {form.workspace_bytes}, "
-        f"libraries {', '.join(form.libraries) or 'none'}.\n"
-        "# The offload architecture is the emitting host's; on another GPU, run `dace emit` there.\n"
+    header = BUILD_HEADER.format(
+        entry=form.entry, workspace=form.workspace_bytes, libraries=", ".join(form.libraries) or "none"
     )
     return [
         Unit(name, form.code, pathlib.Path(host).suffix[1:]),
@@ -232,7 +248,7 @@ def device_units(spec: "BenchSpec", sdfg: "SDFG", target: str) -> list[Unit]:
 
 
 @contextlib.contextmanager
-def _backend_config(target: str) -> Iterator[None]:
+def backend_config(target: str) -> Iterator[None]:
     """``compiler.cuda.backend`` pointed at the emit target for the duration (dace autodetects otherwise, and an
     autodetect on a GPU-less host refuses to run at all)."""
     import dace
@@ -301,7 +317,7 @@ def emit_kernel_sources(
         module = importlib.import_module(bench.impl_module("dace"))
     except ImportError as exc:
         raise DaceEmitError(f"the generated dace module for {bench_key} did not import: {exc}") from exc
-    from hpcagent_bench.frameworks.dace_framework import DaceProgram
+    from dace.frontend.python.parser import DaceProgram
 
     program = modules.member(module, bench.spec.func_name, DaceProgram)
     if not isinstance(program, DaceProgram):

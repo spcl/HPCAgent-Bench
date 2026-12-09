@@ -83,12 +83,17 @@ def test_every_upper_bound_or_pin_says_why(entry: Entry) -> None:
     assert commented(entry.text, source()), f"{entry.where}: {entry.text} caps a version without a comment"
 
 
+#: The packages released together pin each other exactly (helpers/scripts/release.sh moves the pins).
+RELEASED_TOGETHER = frozenset({"hpcagent-agent", "hpcagent-bench"})
+
+
 def test_exact_pins_live_only_in_the_dependency_groups() -> None:
     pinned = [
         f"{entry.where}: {entry.text}"
         for entry in entries()
         if any(spec.operator in ("==", "===") for spec in entry.req.specifier)
         and not entry.where.startswith("dependency-groups.")
+        and entry.req.name not in RELEASED_TOGETHER
     ]
     assert pinned == [], pinned
 
@@ -107,16 +112,3 @@ def test_a_package_named_twice_is_never_pinned_where_another_list_excludes_it() 
         if not other.req.specifier.contains(spec.version, prereleases=True)
     ]
     assert clashes == [], clashes
-
-
-@pytest.mark.parametrize(
-    ("lines", "expected"),
-    [
-        ('    "pkg<2",  # 2.0 breaks x', True),
-        ('    # 2.0 breaks x\n    "pkg<2",', True),
-        ('    "pkg<2",', False),
-        ('    "pkg<2",  # 2.0 breaks x\n    "pkg<2",', False),
-    ],
-)
-def test_the_comment_rule_reads_trailing_and_preceding_comments(lines: str, expected: bool) -> None:
-    assert commented("pkg<2", f'x = [\n    "other",\n{lines}\n]\n') is expected

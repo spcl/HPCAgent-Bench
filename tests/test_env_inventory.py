@@ -30,7 +30,9 @@ def test_the_inventory_of_this_tree(tmp_path: pathlib.Path, capsys: pytest.Captu
 
     run_dir = table["RUN_DIR"]
     assert 10 <= int(run_dir[1]) <= 20, "the F10 table says RUN_DIR reads 14 times in python"
-    assert 60 <= int(run_dir[2]) <= 120, "the F10 table says RUN_DIR appears 92 times in shell"
+    assert 60 <= int(run_dir[2]) <= 160, (
+        "the F10 table counted RUN_DIR 92 times in shell (123 on 11-20, the launch stamp)"
+    )
     assert run_dir[5] == "project"
     assert table["SLURM_JOB_ID"][5] == "vendor"
     for name in (
@@ -40,19 +42,23 @@ def test_the_inventory_of_this_tree(tmp_path: pathlib.Path, capsys: pytest.Captu
         "HPCAGENT_BENCH_NCORES",
         "HPCAGENT_BENCH_REPO",
     ):
-        assert 1 <= int(table[name][1]) + int(table[name][2]), f"{name} must appear in the inventory"
+        assert int(table[name][1]) + int(table[name][2]) >= 1, f"{name} must appear in the inventory"
         assert table[name][3] or table[name][4], f"{name} must carry a first-read location"
 
     summary = capsys.readouterr().err
     scoped = re.search(r"the F10 scope\): (\d+) distinct, (\d+) project", summary)
     assert scoped is not None, f"no F10-scope totals in the summary: {summary}"
-    assert 140 <= int(scoped.group(1)) <= 190, "distinct python names of hpcagent_bench/ + agent/ (the scan said 164)"
-    assert 110 <= int(scoped.group(2)) <= 145, (
+    # 191 on 11-20: XLA_PYTHON_CLIENT_PREALLOCATE (JAX must not take 75% of an MI300A node's memory per process)
+    # 196 on 12-01: the service key slots (INFERENCE_SERVICE_KEY_AGENTS, AGENT_NODES read by key_slots, 24cfd5c45)
+    assert 140 <= int(scoped.group(1)) <= 210, "distinct python names of hpcagent_bench/ + agent/ (the scan said 196)"
+    # 146 on 11-22: INFERENCE_POOL_DIR (launch_fused inference pools, f15ccab9b)
+    assert 110 <= int(scoped.group(2)) <= 150, (
         "project-specific python names of hpcagent_bench/ + agent/ (the scan said 127)"
     )
     shell = re.search(r"shell, whole tree: (\d+) distinct", summary)
     assert shell is not None
-    assert 430 <= int(shell.group(1)) <= 560, "distinct ${NAME} over the tree's shell"
+    # 601 on 11-23: WEIGHTS_STRIPE_COUNT and WEIGHTS_STRIPE_SIZE (weights layout on FAST_SCRATCH, 4f502851f)
+    assert 430 <= int(shell.group(1)) <= 610, "distinct ${NAME} over the tree's shell"
 
 
 def test_the_project_split_is_prefix_and_name_based() -> None:

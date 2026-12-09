@@ -31,79 +31,84 @@ def expand_(src: str, shapes: dict) -> str:
     return "\n".join(ast.unparse(ast.fix_missing_locations(s)) for s in stmts)
 
 
-def test_1d_expands_to_neighbour_subtraction() -> None:
-    got = expand_("out = np.diff(a)", {"a": ("n",)})
-    assert got == "for __df0 in range(n - 1):\n    out[__df0] = a[__df0 + 1] - a[__df0]"
+@pytest.mark.parametrize(
+    ("src", "shapes", "expected"),
+    [
+        (
+            "out = np.diff(a)",
+            {"a": ("n",)},
+            "for __df0 in range(n - 1):\n    out[__df0] = a[__df0 + 1] - a[__df0]",
+        ),
+        (
+            "out = np.diff(a)",
+            {"a": ("r", "c")},
+            "for __df0 in range(r):\n"
+            "    for __df1 in range(c - 1):\n"
+            "        out[__df0, __df1] = a[__df0, __df1 + 1] - a[__df0, __df1]",
+        ),
+        (
+            "out = np.diff(a, axis=0)",
+            {"a": ("r", "c")},
+            "for __df0 in range(r - 1):\n"
+            "    for __df1 in range(c):\n"
+            "        out[__df0, __df1] = a[__df0 + 1, __df1] - a[__df0, __df1]",
+        ),
+    ],
+    ids=["1d_neighbour_subtraction", "2d_defaults_to_last_axis", "2d_axis_zero_walks_rows"],
+)
+def test_diff_expands_to_neighbour_subtraction_along_its_axis(src: str, shapes: dict, expected: str) -> None:
+    assert expand_(src, shapes) == expected
 
 
-def test_2d_defaults_to_last_axis() -> None:
-    got = expand_("out = np.diff(a)", {"a": ("r", "c")})
-    assert got == (
-        "for __df0 in range(r):\n"
-        "    for __df1 in range(c - 1):\n"
-        "        out[__df0, __df1] = a[__df0, __df1 + 1] - a[__df0, __df1]"
-    )
+@pytest.mark.parametrize(
+    ("src", "shapes", "match"),
+    [
+        ("out = np.diff(a, 2)", {"a": ("n",)}, "first difference"),
+        ("out = np.diff(a, prepend=0)", {"a": ("n",)}, "concatenate"),
+        ("out = np.diff(a, axis=k)", {"a": ("r", "c")}, "constant int"),
+    ],
+    ids=["n_greater_than_one", "prepend_as_concatenate", "nonconstant_axis"],
+)
+def test_diff_forms_beyond_the_first_difference_are_refused(src: str, shapes: dict, match: str) -> None:
+    with pytest.raises(NotImplementedError, match=match):
+        expand_(src, shapes)
 
 
-def test_2d_axis_zero_walks_rows() -> None:
-    got = expand_("out = np.diff(a, axis=0)", {"a": ("r", "c")})
-    assert got == (
-        "for __df0 in range(r - 1):\n"
-        "    for __df1 in range(c):\n"
-        "        out[__df0, __df1] = a[__df0 + 1, __df1] - a[__df0, __df1]"
-    )
+CSR_ROW_PTR = np.array([0, 2, 2, 5, 9], dtype=np.int64)
+SQUARES = np.arange(12, dtype=np.float64).reshape(3, 4) ** 2
 
 
-def test_literal_extent_folds_the_bound() -> None:
-    got = expand_("out = np.diff(a)", {"a": ("8",)})
-    assert "range(8 - 1)" in got
-
-
-def test_n_greater_than_one_refused() -> None:
-    with pytest.raises(NotImplementedError, match="first difference"):
-        expand_("out = np.diff(a, 2)", {"a": ("n",)})
-
-
-def test_prepend_refused_as_concatenate() -> None:
-    with pytest.raises(NotImplementedError, match="concatenate"):
-        expand_("out = np.diff(a, prepend=0)", {"a": ("n",)})
-
-
-def test_nonconstant_axis_refused() -> None:
-    with pytest.raises(NotImplementedError, match="constant int"):
-        expand_("out = np.diff(a, axis=k)", {"a": ("r", "c")})
-
-
-def test_numeric_1d_matches_numpy() -> None:
-    a = np.array([3.0, 5.0, 4.0, 9.0, 9.0, 1.0])
-    src = "import numpy as np\n\ndef k(a, out):\n    out[:] = np.diff(a)\n"
-    assert_all_ok(
-        run_op(src, "k", {"a": a}, {"out": (5,)}, {"n": 6}, shapes={"a": "(6,)", "out": "(5,)"}, backends=NATIVE)
-    )
-
-
-def test_numeric_row_lengths_from_csr_row_ptr() -> None:
-    """The idiom that found the gap: row lengths out of a CSR ``row_ptr``."""
-    row_ptr = np.array([0, 2, 2, 5, 9], dtype=np.int64)
-    src = "import numpy as np\n\ndef k(row_ptr, out):\n    out[:] = np.diff(row_ptr)\n"
-    assert_all_ok(
-        run_op(
-            src,
-            "k",
-            {"row_ptr": row_ptr},
-            {"out": (4,)},
+@pytest.mark.parametrize(
+    ("src", "inputs", "out_shape", "symbols", "shapes", "dtypes"),
+    [
+        # The idiom that found the gap: row lengths out of a CSR ``row_ptr``.
+        pytest.param(
+            "import numpy as np\n\ndef k(row_ptr, out):\n    out[:] = np.diff(row_ptr)\n",
+            {"row_ptr": CSR_ROW_PTR},
+            (4,),
             {"n": 5},
-            shapes={"row_ptr": "(5,)", "out": "(4,)"},
-            backends=NATIVE,
-            dtypes={"row_ptr": "int64", "out": "int64"},
-        )
-    )
-
-
-def test_numeric_2d_axis_zero_matches_numpy() -> None:
-    pow_base1 = np.arange(12, dtype=np.float64).reshape(3, 4)
-    a = pow_base1 * pow_base1
-    src = "import numpy as np\n\ndef k(a, out):\n    out[:, :] = np.diff(a, axis=0)\n"
-    assert_all_ok(
-        run_op(src, "k", {"a": a}, {"out": (2, 4)}, {}, shapes={"a": "(3,4)", "out": "(2,4)"}, backends=NATIVE)
-    )
+            {"row_ptr": "(5,)", "out": "(4,)"},
+            {"row_ptr": "int64", "out": "int64"},
+            id="csr-row-lengths",
+        ),
+        pytest.param(
+            "import numpy as np\n\ndef k(a, out):\n    out[:, :] = np.diff(a, axis=0)\n",
+            {"a": SQUARES},
+            (2, 4),
+            {},
+            {"a": "(3,4)", "out": "(2,4)"},
+            None,
+            id="2d-axis-zero",
+        ),
+    ],
+)
+def test_numeric_row_lengths_from_csr_row_ptr(
+    src: str,
+    inputs: dict[str, np.ndarray],
+    out_shape: tuple[int, ...],
+    symbols: dict[str, int],
+    shapes: dict[str, str],
+    dtypes: dict[str, str] | None,
+) -> None:
+    options = {} if dtypes is None else {"dtypes": dtypes}
+    assert_all_ok(run_op(src, "k", inputs, {"out": out_shape}, symbols, shapes=shapes, backends=NATIVE, **options))

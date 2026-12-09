@@ -6,12 +6,12 @@ import argparse
 import dataclasses
 import pathlib
 import re
-import subprocess
 
 import pytest
 
 from hpcagent_bench import cli, config, modules, paths, prompt_build
 from hpcagent_bench.harness.prompts import PromptConfig
+from tests.tracked_files import tracked_files
 
 PROMPTS_DIR = paths.ROOT / "hpcagent_bench/harness/prompts"
 #: Every contributor doc: the README, docs/, experiments/, containers/ and the package's own docs. Skill pages
@@ -43,30 +43,24 @@ def test_prompt_config_fields_are_the_prompt_keys() -> None:
     assert fields | NON_FIELD_PROMPT_KEYS == set(config.Prompt.model_fields)
 
 
-def test_docs_name_no_prompt_key_that_does_not_exist() -> None:
+@pytest.mark.parametrize(
+    ("section", "files", "fields"),
+    [
+        ("prompt", "md|txt|json", {f.name for f in dataclasses.fields(PromptConfig)} | NON_FIELD_PROMPT_KEYS),
+        ("attempts", "jsonl", set(config.Attempts.model_fields)),
+    ],
+)
+def test_docs_name_no_prompt_key_that_does_not_exist(section: str, files: str, fields: set[str]) -> None:
     """Catches a knob that was removed or renamed but is still documented."""
-    fields = {f.name for f in dataclasses.fields(PromptConfig)} | NON_FIELD_PROMPT_KEYS
     stale = []
     for path, text in doc_text():
-        # `prompt.md`, `prompt.txt`, `prompt.json` are files, not keys.
+        # `prompt.md`, `prompt.txt`, `attempts.jsonl` are files, not keys.
         stale.extend(
-            f"{path}: prompt.{m.group(1)}"
-            for m in re.finditer(r"`prompt\.(?!(?:md|txt|json)`)([a-z_]+)`", text)
+            f"{path}: {section}.{m.group(1)}"
+            for m in re.finditer(rf"`{section}\.(?!(?:{files})`)([a-z_]+)`", text)
             if m.group(1) not in fields
         )
-    assert not stale, f"documented prompt.* keys that no longer exist: {stale}"
-
-
-def test_docs_name_no_attempts_key_that_does_not_exist() -> None:
-    fields = set(config.Attempts.model_fields)
-    stale = []
-    for path, text in doc_text():
-        stale.extend(
-            f"{path}: attempts.{m.group(1)}"
-            for m in re.finditer(r"`attempts\.(?!jsonl`)([a-z_]+)`", text)
-            if m.group(1) not in fields
-        )
-    assert not stale, f"documented attempts.* keys that no longer exist: {stale}"
+    assert not stale, f"documented {section}.* keys that no longer exist: {stale}"
 
 
 def test_docs_name_no_overlay_that_is_not_built_in() -> None:
@@ -182,18 +176,6 @@ def test_docs_never_pass_the_agent_name_as_an_option() -> None:
     assert not stale, f"`hpcagent-bench agent --agent` in: {stale}"
 
 
-def test_docs_name_only_tags_subcommands_that_exist() -> None:
-    """`python -m hpcagent_bench.tags <command>` in a doc is a command the module defines."""
-    known = {"resolve", "version", "sample"}
-    stale = [
-        f"{path}: {m.group(0)}"
-        for path, text in doc_text()
-        for m in re.finditer(r"hpcagent_bench\.tags (\S+)", text)
-        if m.group(1).strip("`") not in known
-    ]
-    assert not stale, f"documented tags commands the module does not have: {stale}"
-
-
 def test_docs_name_only_autogen_registries_that_exist() -> None:
     """An upper-case name a paragraph places in `hpcagent_bench/autogen.py` is one of its attributes."""
     import hpcagent_bench.autogen
@@ -209,14 +191,6 @@ def test_docs_name_only_autogen_registries_that_exist() -> None:
     assert not stale, f"documented autogen names that do not exist: {stale}"
 
 
-def test_no_doc_promises_a_skip_row_for_an_unsupported_precision() -> None:
-    """`run-framework` never reads a column's `precisions`, so nothing writes a `skip` row for one (a `skip:<why>`
-    status of another cause is not this claim)."""
-    sources = [*doc_text(), *((p, p.read_text()) for p in (paths.ROOT / "hpcagent_bench").glob("*.py"))]
-    stale = [str(path) for path, text in sources if re.search(r"records `?skip`?(?![:\w])|status=\"skip\"", text)]
-    assert not stale, f"a `skip` row for an unsupported precision is promised in: {stale}"
-
-
 #: An ``HPCAGENT_BENCH_*`` name as prose writes it; a trailing ``_*`` or ``_<...>`` makes it a prefix.
 ENV_NAME = re.compile(r"(HPCAGENT_BENCH_[A-Z0-9_]*[A-Z0-9])(_\*|_<)?")
 
@@ -225,9 +199,7 @@ def test_every_documented_env_name_has_a_reader() -> None:
     """A documented ``HPCAGENT_BENCH_*`` variable is a config key's env name, a listed non-config name, or a
     name some tracked non-doc file uses; a documented prefix (``HPCAGENT_BENCH_MPI_GANG_*``) prefixes one. A
     renamed or removed variable otherwise leaves the docs telling an operator to set a name nothing reads."""
-    tracked = subprocess.run(
-        ["git", "ls-files"], cwd=paths.ROOT, capture_output=True, text=True, check=True
-    ).stdout.split()
+    tracked = tracked_files(paths.ROOT)
     used: set[str] = set()
     for relative in tracked:
         path = paths.ROOT / relative

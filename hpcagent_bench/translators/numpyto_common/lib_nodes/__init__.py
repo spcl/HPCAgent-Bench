@@ -48,6 +48,7 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.fft import (
 )
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import const_, const_or_name, reads_complex, slice_axes
 from hpcagent_bench.translators.numpyto_common.lib_nodes.linalg import (
+    SOLVE_LIBRARY_MARKER,
     expand_linalg_det,
     expand_linalg_inv,
     expand_linalg_norm,
@@ -76,7 +77,7 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.rewriter import (
 )
 from hpcagent_bench.translators.numpyto_common.lib_nodes.scalarize import scalarize_at_iters
 from hpcagent_bench.translators.numpyto_common.lib_nodes.scans import expand_cumprod, expand_cumsum, expand_diff
-from hpcagent_bench.translators.numpyto_common.lib_nodes.sorting import expand_median
+from hpcagent_bench.translators.numpyto_common.lib_nodes.sorting import SORT_LIBRARY_MARKER, expand_median
 from hpcagent_bench.translators.numpyto_common.lib_nodes.triangular import (
     expand_diag,
     expand_diagonal,
@@ -91,6 +92,8 @@ __all__ = [
     "FFTN_LIBRARY_MARKER",
     "FFT_LIBRARY_MARKER",
     "NP_CALL_EXPANDERS",
+    "SOLVE_LIBRARY_MARKER",
+    "SORT_LIBRARY_MARKER",
     "CallHoister",
     "arange_count",
     "broadcast_extents",

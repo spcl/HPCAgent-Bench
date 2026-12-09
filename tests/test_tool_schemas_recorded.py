@@ -11,20 +11,22 @@ from hpcagent_agent.tools import registry
 
 from tests.fresh_module import fresh
 
-#: ``canonical_parallel_form.INPUT_SCHEMA`` as 123060f79 wrote it by hand.
+#: ``canonical_parallel_form.INPUT_SCHEMA`` as 123060f79 wrote it by hand, with the GPU dialect stated correctly.
 RECORDED_CPF: dict[str, Any] = {
     "type": "object",
     "properties": {
         "dialect": {
             "type": "string",
-            "description": "Which dialect to render the form in: 'c' or 'c++' on a CPU task, 'hip' (the "
-            "device form) on a GPU task, which gets the hip form whatever it asks. Optional; defaults to "
-            "the run's language when that is one of these, hip for cuda, and c++ otherwise. The "
-            "parallelism facts are the same either way.",
+            "description": "Which dialect to render the form in: 'c' or 'c++' on a CPU task. A GPU task gets "
+            "the device form in its own language, hip or cuda, whatever it asks. Optional; defaults to the "
+            "run's language when that is c or c++, and c++ for any other CPU language. The parallelism facts "
+            "are the same either way.",
             "enum": ["c", "c++", "hip"],
         },
     },
     "required": [],
+    # An argument the schema does not name is refused, never dropped (a misspelling would vanish silently).
+    "additionalProperties": False,
 }
 #: ``search.INPUT_SCHEMA`` as 123060f79 wrote it by hand, with the bounds 04bcac402 added.
 RECORDED_SEARCH: dict[str, Any] = {
@@ -40,6 +42,7 @@ RECORDED_SEARCH: dict[str, Any] = {
         },
     },
     "required": ["query"],
+    "additionalProperties": False,
 }
 
 
@@ -79,7 +82,3 @@ def test_an_unknown_dialect_and_a_search_without_a_query_are_still_refused() -> 
     assert cpf({"dialect": "fortran"})["ok"] is False
     assert search({"limit": 3})["ok"] is False
     assert search({"query": "q", "limit": "many"})["ok"] is False
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-q"])

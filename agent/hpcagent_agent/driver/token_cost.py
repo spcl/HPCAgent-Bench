@@ -27,6 +27,8 @@ study and ``billed`` to compare with per-request API pricing. Neither is convert
 import argparse
 import collections
 import csv
+import dataclasses
+import datetime
 import itertools
 import json
 import pathlib
@@ -34,6 +36,8 @@ import re
 import sys
 from collections.abc import Callable, Iterator
 from typing import NamedTuple, cast
+
+import pydantic
 
 __all__ = [
     "ATTEMPTS_NAME",
@@ -47,7 +51,6 @@ __all__ = [
     "OPEN_MESSAGE_KEY",
     "PROVIDER_CACHE_DISCOUNT",
     "SYNTHETIC_MODEL",
-    "TRUNCATED_STOP_REASON",
     "USAGE_EVENT_MARKERS",
     "USAGE_FIELDS",
     "USAGE_JSONL_SOURCE",
@@ -56,17 +59,22 @@ __all__ = [
     "AttemptTotals",
     "CostRow",
     "EpisodeTotals",
+    "ModelCall",
+    "OpenCall",
     "PromptFold",
     "ResolvedOutput",
     "accumulate_output_tokens",
     "accumulate_total_tokens",
     "as_block",
+    "as_list",
     "attempt_ledger",
     "attempt_totals",
     "attempt_transcripts",
     "billed_total",
     "claude_events",
+    "claude_model_calls",
     "count",
+    "delta_block",
     "delta_total",
     "delta_usage",
     "episode_cost",
@@ -76,19 +84,24 @@ __all__ = [
     "fold_billed_event",
     "fold_compaction_recovery",
     "fold_prompt",
+    "fuller",
     "is_compact_boundary",
     "is_synthetic",
     "is_usage_transcript",
+    "iso_ms",
     "lost_total",
     "main",
+    "model_calls",
     "model_usage_totals",
     "numbered_attempts",
-    "request_end",
+    "prompt_tokens",
+    "request_completed",
     "resolve_output",
     "stream_message_id",
     "transcripts",
     "usage_episode_cost",
     "usage_event",
+    "usage_model_calls",
     "usage_prompt_tokens",
     "usage_total",
 ]
@@ -144,6 +157,24 @@ ATTEMPT_MARKER = re.compile(r"\.attempt(\d+)\.")
 #: attempt ran, how it ended, its cause, and whether the driver wiped the agent's state after it.
 ATTEMPTS_NAME = "attempts.jsonl"
 
+
+class AttemptLine(pydantic.BaseModel):
+    """One line of the driver's ``attempts.jsonl``: an attempt that ended, when it began and ended (epoch ms, the
+    judge's ``ts`` unit), how (``returncode``, ``crashed``, :class:`AttemptCause` ``cause``), whether its workspace was
+    cleared for a fresh relaunch, and whether its session continues in the next leg (``resumed``)."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="ignore")
+
+    attempt: int = 0
+    start_ms: int = 0
+    end_ms: int = 0
+    returncode: int | None = None
+    crashed: bool = False
+    cleared: bool = False
+    cause: str = ""
+    resumed: bool = False
+
+
 #: The ledger ``cause`` of an attempt lost to infrastructure (``agent_driver.AttemptCause.INFRA``): its tokens are
 #: void, never in the cost. Any other cause, or none (a ledger from before causes), counts.
 VOID_CAUSE = "infra"
@@ -160,6 +191,11 @@ def as_block(raw: object) -> dict[str, object]:
     if not isinstance(raw, dict):
         return {}
     return {str(key): value for key, value in cast("dict[object, object]", raw).items()}
+
+
+def as_list(raw: object) -> list[object]:
+    """One parsed JSON array with the weakest TRUE statement about its members; anything else reads as empty."""
+    return cast("list[object]", raw) if isinstance(raw, list) else []
 
 
 def count(block: dict[str, object], key: str) -> int:
@@ -186,6 +222,29 @@ def usage_total(usage: dict[str, object]) -> int | None:
     return total if seen else None
 
 
+def prompt_tokens(usage: dict[str, object]) -> int:
+    """One request's prompt as a usage block reports it: every field of :data:`INPUT_FIELDS`."""
+    return sum(count(usage, field) for field in INPUT_FIELDS)
+
+
+def fuller(usage: dict[str, object], other: dict[str, object]) -> dict[str, object]:
+    """``usage`` with ``other``'s input fields when ``other`` reports the larger prompt.
+
+    A request's prompt can arrive in its ``message_start`` (vLLM through LiteLLM) or only in its closing
+    ``message_delta`` (an OpenAI-shaped service through LiteLLM's chat-completions bridge, whose ``message_start`` and
+    therefore every ``assistant`` event of the request say 0): the fullest reading is the request's prompt.
+    """
+    if prompt_tokens(other) <= prompt_tokens(usage):
+        return usage
+    return {**usage, **{field: other[field] for field in INPUT_FIELDS if field in other}}
+
+
+def delta_block(event: dict[str, object]) -> dict[str, object] | None:
+    """The usage block of a ``message_delta`` (either shape, :func:`delta_usage`), else None."""
+    delta = delta_usage(event)
+    return None if delta is None else as_block(delta[0].get("usage"))
+
+
 #: Substrings every event a token fold reads must contain: an ``assistant`` turn, the ``result``
 #: record, a ``thinking_tokens`` delta, a request's ``message_start``, ``message_delta`` and ``message_stop``, a proactive
 #: ``compact_boundary``, the driver's resume line. A line with none of them --
@@ -205,9 +264,10 @@ USAGE_EVENT_MARKERS: tuple[str, ...] = (
 
 #: The driver's own line in a claude transcript where it resumed the SAME session after a crash
 #: (``agent_driver.resume_marker``): the next leg continues this transcript's context and its counts. The
-#: request in flight at the failure (a ``message_start`` with no ``message_stop``, or one the server cut at the
-#: reply cap) left nothing in the resumed context: every fold drops it at this line and reports it as LOST
-#: (:data:`LOST_MESSAGE_KEY`, ``lost_effective``), never in the cost and never hidden.
+#: request in flight at the failure (a ``message_start`` with no ``message_stop``) left nothing in the resumed
+#: context: every fold drops it at this line and reports it as LOST (:data:`LOST_MESSAGE_KEY`, ``lost_effective``),
+#: never in the cost and never hidden. A reply the server cut at the reply cap completed (its ``message_stop``) and
+#: stays in the context the CLI continues from: counted like any other.
 RESUME_SUBTYPE = "driver_resume"
 
 
@@ -301,24 +361,10 @@ def stream_message_id(event: dict[str, object]) -> str | None:
     return str(found) if isinstance(found, str) and found else None
 
 
-#: A request's ``stop_reason`` when the server cut its reply at the reply cap (``max_tokens``): it failed, like a
-#: request the connection lost.
-TRUNCATED_STOP_REASON = "max_tokens"
-
-
-def request_end(event: dict[str, object]) -> bool | None:
-    """How ``event`` ends the request in flight: True for its ``message_stop`` (completed), False for a
-    ``message_delta`` whose ``stop_reason`` is :data:`TRUNCATED_STOP_REASON` (failed), None for anything else.
-    Either shape: the raw stream event or the CLI's ``stream_event`` envelope around it."""
-    inner = stream_event_body(event)
-    if inner.get("type") == "message_stop":
-        return True
-    if (
-        inner.get("type") == "message_delta"
-        and as_block(inner.get("delta")).get("stop_reason") == TRUNCATED_STOP_REASON
-    ):
-        return False
-    return None
+def request_completed(event: dict[str, object]) -> bool:
+    """Whether ``event`` is the ``message_stop`` that completes the request in flight, in either shape: the raw
+    stream event or the CLI's ``stream_event`` envelope around it."""
+    return stream_event_body(event).get("type") == "message_stop"
 
 
 def delta_total(series: list[int]) -> tuple[int, str]:
@@ -420,19 +466,18 @@ OPEN_MESSAGE_KEY = "open-message:"
 #: :func:`lost_total`, excluded from every other total.
 LOST_MESSAGE_KEY = "lost-message:"
 
-#: :data:`OPEN_MESSAGE_KEY` states: streaming, completed (its ``message_stop``), failed (cut at the reply cap).
-OPEN, COMPLETED, TRUNCATED = 0, 1, -1
+#: :data:`OPEN_MESSAGE_KEY` states: streaming, completed (its ``message_stop``).
+OPEN, COMPLETED = 0, 1
 
 
 def open_keys(by_message: dict[str, int]) -> list[str]:
     return [key for key in by_message if key.startswith(OPEN_MESSAGE_KEY)]
 
 
-def note_request_end(by_message: dict[str, int], completed: bool) -> None:
-    """Mark the open request completed or truncated; a truncated one stays truncated."""
+def note_request_completed(by_message: dict[str, int]) -> None:
+    """Mark the open request completed."""
     for key in open_keys(by_message):
-        if by_message[key] != TRUNCATED:
-            by_message[key] = COMPLETED if completed else TRUNCATED
+        by_message[key] = COMPLETED
 
 
 def drop_in_flight(by_message: dict[str, int]) -> None:
@@ -453,11 +498,14 @@ def track_open_message(event: dict[str, object], by_message: dict[str, int]) -> 
             del by_message[key]
         by_message[OPEN_MESSAGE_KEY + opened] = OPEN
         return True
-    end = request_end(event)
-    if end is not None:
-        note_request_end(by_message, end)
+    if request_completed(event):
+        note_request_completed(by_message)
         return True
-    if delta_usage(event) is not None:
+    if (usage := delta_block(event)) is not None:
+        # The prompt a service reports only here (:func:`fuller`) still counts toward the cap.
+        for key in open_keys(by_message):
+            message = key[len(OPEN_MESSAGE_KEY) :]
+            by_message[message] = max(by_message.get(message, 0), prompt_tokens(usage))
         return True
     if is_resume(event):
         drop_in_flight(by_message)
@@ -527,10 +575,10 @@ def accumulate_output_tokens(lines: list[str], output_by_message: dict[str, int]
             message_id = named if isinstance(named, str) and named else (open_ids[0] if open_ids else "")
             if message_id:
                 output_by_message[message_id] = max(reading[1], output_by_message.get(message_id, 0))
-        end = request_end(event)
-        if end is not None:
-            note_request_end(output_by_message, end)
-        if reading is not None or end is not None:
+        completed = request_completed(event)
+        if completed:
+            note_request_completed(output_by_message)
+        if reading is not None or completed:
             continue
         if event.get("type") == "assistant":
             message = as_block(event.get("message"))
@@ -556,7 +604,7 @@ class PromptFold(NamedTuple):
 
 
 class LostTokens(NamedTuple):
-    """The requests a failure lost (in flight, or cut at the reply cap), split as the cost fold splits a call, so
+    """The requests a failure lost (in flight), split as the cost fold splits a call, so
     every cost card can price them: inside every limit, outside the cost."""
 
     fresh_input: int = 0
@@ -618,9 +666,8 @@ def usage_episode_cost(path: pathlib.Path) -> CostRow:
 
 
 #: A runner transcript's driver line where it resumed the runner (``agent_driver.usage_resume_marker``): ``lost``
-#: says what the failure lost, ``previous`` (the call before it was cut at the reply cap: its line moves from the
-#: cost to the lost tokens) or ``in_flight`` (a call that died before returning: the line carries at least the
-#: prompt it sent, counted against the limits and reported lost). Neither is ever cost.
+#: says what the failure lost, ``in_flight`` (a call that died before returning: the line carries at least the
+#: prompt it sent, counted against the limits and reported lost, never cost), else nothing.
 USAGE_RESUME_KEY = "driver_resume"
 
 
@@ -644,11 +691,6 @@ def usage_lines_cost(lines: list[str]) -> CostRow:
     """:func:`usage_episode_cost` over the lines of a usage.jsonl."""
     records = usage_records(lines)
     lost_calls = {
-        index - 1
-        for index, record in enumerate(records)
-        if record.get(USAGE_RESUME_KEY) is not None and record.get("lost") == "previous" and index > 0
-    }
-    lost_calls |= {
         index
         for index, record in enumerate(records)
         if record.get(USAGE_RESUME_KEY) is not None and record.get("lost") == "in_flight"
@@ -686,6 +728,137 @@ def usage_lines_cost(lines: list[str]) -> CostRow:
         "effective_provider": fresh + PROVIDER_CACHE_DISCOUNT * cached + output,
         **lost.row(),
     }
+
+
+class ModelCall(NamedTuple):
+    """One model call of a transcript, as the per-call ledger (``model_calls`` in the results DB) keeps it: raw counts,
+    no weights. ``prompt`` is the call's whole prompt; ``fresh_input`` and ``cached_input`` split it under the
+    perfect-prefix model the episode cost uses (:func:`fold_prompt`); ``output`` is every generated token, reasoning
+    included, and ``reasoning`` the part of it that was reasoning (exact in a runner's usage.jsonl, the client's
+    estimate in a claude transcript). ``ts_ms`` is when the call completed (None where the transcript has no time);
+    ``lost`` marks a request in flight at a failure: never in the cost, always in the limits."""
+
+    ts_ms: int | None
+    prompt: int
+    fresh_input: int
+    cached_input: int
+    output: int
+    reasoning: int
+    lost: bool = False
+
+
+def usage_model_calls(lines: list[str]) -> list[ModelCall]:
+    """:class:`ModelCall` per line of a runner's usage.jsonl, folded as :func:`usage_lines_cost` folds them."""
+    records = usage_records(lines)
+    calls: list[ModelCall] = []
+    previous = 0
+    for record in records:
+        lost = record.get(USAGE_RESUME_KEY) is not None
+        if lost and record.get("lost") != "in_flight":
+            continue
+        prompt = usage_prompt_tokens(record)
+        fold = fold_prompt(prompt, previous)
+        reasoning = count(record, "reasoning")
+        stamp = record.get("ts_ms")
+        ts_ms = int(stamp) if isinstance(stamp, int | float) and not isinstance(stamp, bool) else None
+        calls.append(
+            ModelCall(ts_ms, prompt, fold.fresh, fold.cached, count(record, "output") + reasoning, reasoning, lost)
+        )
+        if not lost:
+            previous = prompt
+    return calls
+
+
+def iso_ms(value: object) -> int | None:
+    """An ISO 8601 timestamp (a claude event's ``timestamp``) as epoch ms; None when absent or unreadable."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.UTC)
+    return int(moment.timestamp() * 1000)
+
+
+@dataclasses.dataclass(slots=True)
+class OpenCall:
+    """A claude request while its events are read: its prompt, output readings, reasoning estimate and time."""
+
+    prompt: int = 0
+    series: list[int] = dataclasses.field(default_factory=list)
+    output: int = 0
+    reasoning: int = 0
+    ts_ms: int | None = None
+    lost: bool = False
+
+
+def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
+    """:class:`ModelCall` per request of a claude transcript's :func:`claude_events`, in the order they opened.
+
+    A request is grouped by the id its ``message_start`` opens (its prompt from that usage, else the assistant
+    event's), its output from its ``message_delta`` readings (:func:`delta_total`, else the assistant usage), its
+    reasoning from the ``thinking_tokens`` estimates that arrive while it is open, and its time from its last
+    assistant event. A request open at a driver resume is lost. A compaction's own request, which no event shows
+    as a turn, is not in the ledger (the episode cost recovers it from ``modelUsage``)."""
+    calls: dict[str, OpenCall] = {}
+    current = ""
+    ended: set[str] = set()
+    for event in events:
+        if event.get("subtype") == "thinking_tokens":
+            if current in calls:
+                calls[current].reasoning += count(event, "estimated_tokens_delta")
+            continue
+        started = stream_message_id(event)
+        if started is not None:
+            current = started
+            usage = as_block(as_block(stream_event_body(event).get("message")).get("usage"))
+            calls.setdefault(started, OpenCall()).prompt = prompt_tokens(usage)
+            continue
+        if is_resume(event):
+            if current in calls and current not in ended:
+                calls[current].lost = True
+            current = ""
+            continue
+        if request_completed(event) and current:
+            ended.add(current)
+        delta = delta_usage(event)
+        if delta is not None:
+            if current in calls:
+                calls[current].series.append(delta[1])
+                calls[current].prompt = max(calls[current].prompt, prompt_tokens(as_block(delta[0].get("usage"))))
+            continue
+        if event.get("type") != "assistant":
+            continue
+        message = as_block(event.get("message"))
+        turn_id = message.get("id")
+        if not isinstance(turn_id, str) or not turn_id or is_synthetic(message):
+            continue
+        usage = as_block(message.get("usage"))
+        call = calls.setdefault(turn_id, OpenCall())
+        call.prompt = max(prompt_tokens(usage), call.prompt)
+        call.output = max(call.output, count(usage, "output_tokens"))
+        call.ts_ms = iso_ms(event.get("timestamp")) or call.ts_ms
+    ledger: list[ModelCall] = []
+    previous = 0
+    for call in calls.values():
+        fold = fold_prompt(call.prompt, previous)
+        output = delta_total(call.series)[0] if call.series else call.output
+        ledger.append(
+            ModelCall(call.ts_ms, call.prompt, fold.fresh, fold.cached, output, min(call.reasoning, output), call.lost)
+        )
+        if not call.lost:
+            previous = call.prompt
+    return ledger
+
+
+def model_calls(path: pathlib.Path) -> list[ModelCall]:
+    """The per-call ledger of one attempt's transcript: a runner's usage.jsonl or a claude stream-json log."""
+    if is_usage_transcript(path):
+        with path.open(errors="replace") as handle:
+            return usage_model_calls(list(handle))
+    return claude_model_calls(claude_events(path))
 
 
 def is_usage_transcript(path: pathlib.Path) -> bool:
@@ -745,8 +918,8 @@ def lost_request(
     if usage is not None:
         order.remove(message)
     series = deltas.pop(message, [])
-    prompt = sum(count(usage, f) for f in INPUT_FIELDS) if usage else started_input.get(message, 0)
-    before = sum(count(per_turn[order[-1]], f) for f in INPUT_FIELDS) if order else 0
+    prompt = max(prompt_tokens(usage) if usage else 0, started_input.get(message, 0))
+    before = prompt_tokens(per_turn[order[-1]]) if order else 0
     generated = max(delta_total(series)[0] if series else 0, count(usage, "output_tokens") if usage else 0)
     fold = fold_prompt(prompt, before)
     return LostTokens(fold.fresh, fold.cached, generated)
@@ -764,9 +937,11 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
     wall_ms = api_ms = 0
     compacted_by_cli = False
     model_usage_event: dict[str, object] | None = None
-    # Per request: True once its message_stop arrived, False once the server cut it at the reply cap.
-    ended: dict[str, bool] = {}
+    # The requests whose message_stop arrived.
+    ended: set[str] = set()
     started_input: dict[str, int] = {}
+    # Input fields a request's message_delta reported, by request.
+    delta_inputs: dict[str, dict[str, object]] = {}
     lost = LostTokens()
     for event in events:
         if is_compact_boundary(event):
@@ -779,18 +954,17 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
         if started is not None:
             current = started
             usage = as_block(as_block(stream_event_body(event).get("message")).get("usage"))
-            started_input[started] = sum(count(usage, f) for f in INPUT_FIELDS)
+            started_input[started] = prompt_tokens(usage)
             continue
         if is_resume(event):
             # The request in flight at the failure left nothing in the resumed context: lost, not cost.
-            if current and not ended.get(current):
+            if current and current not in ended:
                 taken = lost_request(current, per_turn, order, deltas, started_input)
                 lost = lost.plus(*taken)
             current = ""
             continue
-        end = request_end(event)
-        if end is not None and current and ended.get(current) is not False:
-            ended[current] = end
+        if request_completed(event) and current:
+            ended.add(current)
         delta = delta_usage(event)
         if delta is not None:
             # Grouped under the message_start that opened this request. Without one -- a CLI that
@@ -798,6 +972,13 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
             # than collapsed by the cumulative rule into the largest single one.
             key = current or f"ungrouped-{len(deltas)}"
             deltas.setdefault(key, []).append(delta[1])
+            if current:
+                # A prompt reported only here (:func:`fuller`): the turn's, and a lost request's.
+                closing = as_block(delta[0].get("usage"))
+                delta_inputs[current] = fuller(delta_inputs.get(current, {}), closing)
+                started_input[current] = max(started_input.get(current, 0), prompt_tokens(closing))
+                if current in per_turn:
+                    per_turn[current] = fuller(per_turn[current], closing)
             continue
         if event.get("type") == "result":
             # Output lives HERE and nowhere else: the per-turn assistant events report
@@ -827,13 +1008,13 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
         # turn's usage, so summing the events multiplies a turn by its content-block count.
         if turn_id not in per_turn:
             order.append(turn_id)
-        per_turn[turn_id] = usage
+        per_turn[turn_id] = fuller(usage, delta_inputs.get(turn_id, {}))
 
     fresh = cached = compactions = 0
     previous_input = 0
     for key in order:
         usage = per_turn[key]
-        turn_input = sum(count(usage, f) for f in INPUT_FIELDS)
+        turn_input = prompt_tokens(usage)
         fresh_now, cached_now, compacted = fold_prompt(turn_input, previous_input)
         fresh += fresh_now
         cached += cached_now
@@ -966,7 +1147,7 @@ class EpisodeTotals(NamedTuple):
     tokens_output: int | None = None
     tokens_effective_void: int = 0
     cause: str = ""
-    #: The requests lost at a failure (in flight, or cut at the reply cap), over every attempt: reported, not cost.
+    #: The requests lost at a failure (in flight), over every attempt: reported, not cost.
     tokens_effective_lost: int = 0
     tokens_lost_fresh_input: int = 0
     tokens_lost_cached_input: int = 0
@@ -984,7 +1165,7 @@ class AttemptTotals(NamedTuple):
     fresh_input: int
     cached_input: int
     output: int
-    #: The requests lost at a failure (in flight, or cut at the reply cap), left out of every reading above.
+    #: The requests lost at a failure (in flight), left out of every reading above.
     lost: LostTokens = LostTokens()
 
     def minus(self, other: "AttemptTotals") -> "AttemptTotals":
@@ -1050,22 +1231,20 @@ def attempt_totals(log: pathlib.Path, before_last_leg: bool = False) -> AttemptT
     )
 
 
-def attempt_ledger(worker_dir: pathlib.Path) -> list[dict[str, object]]:
-    """The driver's ``attempts.jsonl`` records, in file order; empty when there is no readable one."""
+def attempt_ledger(worker_dir: pathlib.Path) -> list[AttemptLine]:
+    """The driver's ``attempts.jsonl`` lines, in file order; empty when there is no readable one."""
     path = worker_dir / ATTEMPTS_NAME
     if not path.is_file():
         return []
-    records: list[dict[str, object]] = []
+    records: list[AttemptLine] = []
     with path.open(errors="replace") as handle:
         for line in handle:
             if not line.startswith("{"):
                 continue
             try:
-                block = as_block(json.loads(line))
+                records.append(AttemptLine.model_validate_json(line))
             except ValueError:
                 continue  # a half-written tail is one lost attempt line, not an unreadable task
-            if block:
-                records.append(block)
     return records
 
 
@@ -1078,10 +1257,9 @@ def final_attempt_start(worker_dir: pathlib.Path, logs: list[pathlib.Path]) -> i
     next began. Either way the number is in the judge's own ``ts`` unit, so a grade can be told to
     belong to the final attempt or to a wiped one (X7).
     """
-    for block in reversed(attempt_ledger(worker_dir)):
-        start = block.get("start_ms")
-        if isinstance(start, int) and start > 0:
-            return start
+    for line in reversed(attempt_ledger(worker_dir)):
+        if line.start_ms > 0:
+            return line.start_ms
     renamed = [log for log in logs if ATTEMPT_MARKER.search(log.name)]
     return int(renamed[-1].stat().st_mtime * 1000) if renamed else 0
 
@@ -1099,12 +1277,12 @@ def episode_totals(worker_dir: pathlib.Path) -> EpisodeTotals:
     """
     logs = attempt_transcripts(worker_dir)
     ledger = attempt_ledger(worker_dir)
-    cause = str(ledger[-1].get("cause") or "") if ledger else ""
+    cause = ledger[-1].cause if ledger else ""
     if not logs:
         return EpisodeTotals(0, None, None, 0, 0, 0, cause=cause)
     per_attempt = [attempt_totals(log) for log in logs]
     final = per_attempt[-1]
-    cleared = [block.get("cause") for block in ledger if block.get("cleared") is True]
+    cleared = [line.cause for line in ledger if line.cleared]
     counted: list[AttemptTotals] = []
     void: list[AttemptTotals] = []
     for index, (log, attempt) in enumerate(zip(logs[:-1], per_attempt, strict=False)):
@@ -1133,7 +1311,7 @@ def episode_totals(worker_dir: pathlib.Path) -> EpisodeTotals:
         tokens_lost_fresh_input=sum(part.fresh_input for part in lost),
         tokens_lost_cached_input=sum(part.cached_input for part in lost),
         tokens_lost_output=sum(part.output for part in lost),
-        resumes=sum(block.get("resumed") is True for block in ledger),
+        resumes=sum(line.resumed for line in ledger),
         fresh_relaunches=len(cleared),
     )
 

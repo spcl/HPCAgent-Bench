@@ -1,6 +1,9 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Helper inlining: inlinable forms, the inliner, static-flag guards, constant-list loop unrolling."""
 
 import ast
+import collections
 import copy
 from collections.abc import Sequence
 
@@ -25,6 +28,7 @@ __all__ = [
     "SubstNames",
     "collect_assigned_names",
     "collect_inlinable_helpers",
+    "computes",
     "constant_truth",
     "flatten_nested_helpers",
     "fold_constant_branches",
@@ -456,6 +460,7 @@ class LoopVarSubst(ast.NodeTransformer):
         self.single = target.id if isinstance(target, ast.Name) else None
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Splat a substituted literal tuple or list into the call's positional arguments."""
         self.generic_visit(node)
         # After substitution ``*f`` has become ``*(c0, c1, ...)`` (a Starred over a
         # literal tuple/list) -- splat it into the call's positional args.
@@ -470,6 +475,7 @@ class LoopVarSubst(ast.NodeTransformer):
         return node
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
+        """Replace a load of the loop variable with its element."""
         if isinstance(node.ctx, ast.Load):
             if node.id in self.map:
                 return copy.deepcopy(self.map[node.id])
@@ -511,6 +517,7 @@ class ConstListLoopUnroller(ast.NodeTransformer):
         self.consumed: set[str] = set()
 
     def visit_For(self, node: ast.For) -> ast.stmt | list[ast.stmt]:
+        """Unroll a for loop over a constant list into one body per element."""
         self.generic_visit(node)
         if node.orelse or has_loop_control(node.body):
             return node
@@ -542,12 +549,15 @@ class ConstListLoopUnroller(ast.NodeTransformer):
 
 
 class DropListBindings(ast.NodeTransformer):
+    """Drop the bindings of unrolled constant lists."""
+
     __slots__ = ("names",)
 
     def __init__(self, names: set[str]) -> None:
         self.names = names
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | None:
+        """Drop a constant-list binding of one of ``names``."""
         if (
             len(node.targets) == 1
             and isinstance(node.targets[0], ast.Name)
@@ -599,11 +609,13 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
         self._taken: set[str] = set()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        """Reserve the function's names, then hoist the helper calls of its body."""
         self._taken |= {n.id for n in walk_nodes(node) if isinstance(n, ast.Name)}
         node.body = self.rewrite_stmt_list(node.body)
         return node
 
     def visit_For(self, node: ast.For | ast.While) -> ast.AST:
+        """Hoist the helper calls of the loop bodies."""
         node.body = self.rewrite_stmt_list(node.body)
         node.orelse = self.rewrite_stmt_list(node.orelse)
         return node
@@ -611,6 +623,7 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
     visit_While = visit_For
 
     def visit_If(self, node: ast.If) -> ast.AST:
+        """Hoist the helper calls of the test, placed before the ``if``, and of the branches."""
         node.test = self.rewrite_expr(node.test)
         # The test's hoisted ``__hcall<n> = helper(..)`` Assigns are queued in
         # ``self._pending`` for the CALLER's rewrite_stmt_list to place BEFORE this
@@ -626,6 +639,7 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
         return node
 
     def rewrite_stmt_list(self, stmts: Sequence[ast.stmt]) -> list[ast.stmt]:
+        """Hoist the nested helper calls of a statement list, each before its statement."""
         out: list[ast.stmt] = []
         for stmt in stmts:
             # Skip the "Assign of a direct helper Call" form -- the
@@ -699,6 +713,15 @@ def is_multi_stmt_return_form(fn: ast.FunctionDef) -> bool:
     return isinstance(last, ast.Return) and last.value is not None
 
 
+def computes(arg: ast.expr) -> bool:
+    """Whether evaluating ``arg`` does work on a value (an operator or a call over a name), as opposed to naming a
+    value or a view of one (``a``, ``a[i]``, ``a.T``), which a reader can repeat for free. A constant (``-1``) is
+    never bound: a parameter like ``axis`` must stay a literal."""
+    nodes = list(ast.walk(arg))
+    works = any(isinstance(n, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.BoolOp, ast.Call, ast.IfExp)) for n in nodes)
+    return works and any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) for n in nodes)
+
+
 class InlineHelpers(ast.NodeTransformer):
     """Substitute calls to recognised helpers with their inline body.
 
@@ -729,6 +752,7 @@ class InlineHelpers(ast.NodeTransformer):
         self._counter = counter if counter is not None else [0]
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
+        """Inline a helper call assigned to a target."""
         self.generic_visit(node)
         if (
             len(node.targets) == 1
@@ -764,6 +788,15 @@ class InlineHelpers(ast.NodeTransformer):
                     rename[ln] = name_(f"{prefix}{ln}")
                     if ln in arg_map:
                         reassigned_params.append(ln)
+                # A computed argument (``softmax_rows(x @ w.T)``) read more than once is evaluated once, as Python
+                # does, into a prefixed local: substituted, every read recomputed it into a transient of its own.
+                reads = collections.Counter(
+                    n.id for s in body for n in ast.walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+                )
+                for pn_, arg_ in arg_map.items():
+                    if pn_ not in local_names and reads[pn_] > 1 and computes(arg_):
+                        rename[pn_] = name_(f"{prefix}{pn_}")
+                        reassigned_params.append(pn_)
                 # Substitute throughout the helper body and the return
                 # expression.
                 renamer = SubstNames(rename)
@@ -806,6 +839,7 @@ class InlineHelpers(ast.NodeTransformer):
         return node
 
     def visit_Expr(self, node: ast.Expr) -> ast.stmt | list[ast.stmt] | None:
+        """Inline a void helper called as a statement."""
         # Void helper call as a statement -- ``helper(arr, ...)`` with
         # no return value. Inline the helper body (parameters renamed)
         # in place of the call statement.
@@ -872,6 +906,7 @@ class InlineHelpers(ast.NodeTransformer):
         return new_body
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST | None:
+        """Inline the calls in a function, and drop a helper definition once inlined."""
         # Recurse so calls inside the def (and the kernel body) are inlined,
         # then DROP any nested helper def whose calls we just inlined -- a
         # backend cannot emit a Python ``def``. The kernel itself is never in
@@ -882,6 +917,7 @@ class InlineHelpers(ast.NodeTransformer):
         return node
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Inline a single-expression helper call in place."""
         self.generic_visit(node)
         if not (isinstance(node.func, ast.Name) and node.func.id in self.helpers):
             return node
@@ -917,6 +953,7 @@ class InlineHelpers(ast.NodeTransformer):
 
 
 def is_store(node: ast.Name | ast.Subscript) -> bool:
+    """Whether ``node`` is stored to."""
     return isinstance(node.ctx, ast.Store)
 
 
@@ -957,10 +994,10 @@ def collect_assigned_names(stmts: Sequence[ast.stmt]) -> OrderedSet[str]:
 class SubstNames(ast.NodeTransformer):
     """Replace ``Name(p)`` references with the call-site expression /
     renamed local. Load-context substitution deep-copies the AST so
-    multiple substitutions don't share state; Store-context only
-    renames when the substitution target is itself a Name (so local
-    renames work but a param-arg replacement on a Store context is
-    silently rejected to keep AST validity)."""
+    multiple substitutions don't share state; Store-context renames
+    when the substitution target is a Name (the local-rename case) or
+    becomes the call site's subscript (``p += x`` on ``helper(a[s:e])``);
+    any other replacement is not a valid target and is left alone."""
 
     __slots__ = ("subst",)
 
@@ -968,13 +1005,19 @@ class SubstNames(ast.NodeTransformer):
         self.subst = subst
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
+        """Replace a parameter reference with its call-site expression or renamed local."""
         if node.id not in self.subst:
             return node
         repl = self.subst[node.id]
         if isinstance(node.ctx, ast.Load):
             return ast.fix_missing_locations(ast.parse(ast.unparse(repl), mode="eval").body)
-        # Store / Del context: only rename if the replacement is a
-        # bare Name -- that's the per-helper local-rename case.
+        # Store / Del context: a bare Name is the per-helper local-rename case.
         if isinstance(repl, ast.Name):
             return ast.Name(id=repl.id, ctx=node.ctx)
+        # ``p += x`` on a parameter bound to a slice of the caller's array updates that slice in place,
+        # as numpy's view does; the bare name wrote the caller's whole array (or a name it lacks).
+        if isinstance(repl, ast.Subscript):
+            target = copy.deepcopy(repl)
+            target.ctx = node.ctx
+            return ast.fix_missing_locations(target)
         return node

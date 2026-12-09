@@ -6,7 +6,9 @@ A single- or blind-submission ``/submit`` that passed every request check is app
 (:func:`queue_path`) and answered as spent; the episode ends. After the run, :func:`replay` posts each queued body
 to a judge's ``/submit`` again with its original time (:data:`~hpcagent_bench.fused.REPLAY_TS_HEADER`), so the grade
 runs through the same handler and its row reads as if graded inline. A replayed entry is listed in the queue's
-``.done`` file, so a replay resumes where an earlier one stopped. A queued body is self-contained: its sources are
+``.done`` file, so a replay resumes where an earlier one stopped. Replays on several judge nodes given the same
+queues and a shared claims directory each take the next entry no node holds (:class:`~hpcagent_bench.harness.claims.ClaimQueue`),
+so one rank's long queue no longer waits on one node while the others sit idle. A queued body is self-contained: its sources are
 inline and a prebuilt library is a judge-owned copy in the queue's spool (:func:`spool`), never an agent's file."""
 
 import contextlib
@@ -25,6 +27,8 @@ from http import HTTPStatus
 import httpx
 
 from hpcagent_bench import fused
+from hpcagent_bench.cache_files import append_line, replacing
+from hpcagent_bench.harness import claims
 
 __all__ = [
     "DONE_SUFFIX",
@@ -35,7 +39,6 @@ __all__ = [
     "ReplayReport",
     "append",
     "freeze",
-    "thaw",
     "pending",
     "queue_path",
     "read",
@@ -44,6 +47,7 @@ __all__ = [
     "spool",
     "spool_dir",
     "spooled",
+    "thaw",
 ]
 
 #: The queue beside a rank's results DB: ``hpcagent_bench0.db`` -> ``hpcagent_bench0.deferred.jsonl``.
@@ -87,17 +91,9 @@ def queue_path() -> pathlib.Path:
 
 
 def append(path: pathlib.Path, entry: DeferredSubmit) -> None:
-    """Append ``entry`` to ``path`` as one JSON line, flushed to disk before the answer goes out; a torn last line
-    (a judge killed mid-write) is ended first, so the new entry stays readable."""
-    line = json.dumps(dataclasses.asdict(entry), sort_keys=True) + "\n"
+    """Append ``entry`` to ``path`` as one JSON line (:func:`append_line`), on disk before the answer goes out."""
     with QUEUE_LOCK:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a+b") as handle:
-            size = handle.seek(0, os.SEEK_END)
-            torn = size > 0 and os.pread(handle.fileno(), 1, size - 1) != b"\n"
-            handle.write((b"\n" if torn else b"") + line.encode("utf-8"))
-            handle.flush()
-            os.fsync(handle.fileno())
+        append_line(path, json.dumps(dataclasses.asdict(entry), sort_keys=True))
 
 
 #: The write bits :func:`freeze` clears.
@@ -152,13 +148,10 @@ def spool(queue: pathlib.Path, library: pathlib.Path) -> pathlib.Path:
     target = spool_dir(queue) / f"{hashlib.sha256(data).hexdigest()}.so"
     if target.is_file():
         return target
-    target.parent.mkdir(parents=True, exist_ok=True)
-    scratch = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    with scratch.open("wb") as handle:
+    with replacing(target) as scratch, scratch.open("wb") as handle:
         handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
-    scratch.replace(target)
     return target
 
 
@@ -210,16 +203,37 @@ def replayed_ts_ms(header: str) -> int | None:
     return int(text) if text.isdigit() else None
 
 
-def replay(queues: Sequence[pathlib.Path], judge_url: str, workers: int) -> ReplayReport:
-    """Grade every pending entry of ``queues`` on the judge at ``judge_url``, ``workers`` at a time.
+def replay(
+    queues: Sequence[pathlib.Path], judge_url: str, workers: int, claims_dir: pathlib.Path | None = None
+) -> ReplayReport:
+    """Grade every pending entry of ``queues`` on the judge at ``judge_url``, ``workers`` at a time; with
+    ``claims_dir``, only the entries this replay claims there first (other nodes' replays share it).
 
     A 200 is a recorded grade and marks the entry done; anything else leaves it pending for the next replay."""
     lock = threading.Lock()
     work = [(queue, entry) for queue in queues for entry in pending(queue)]
     skipped = sum(len(read(queue)) for queue in queues) - len(work)
     failed: list[str] = []
+    shared = None if claims_dir is None else claims.ClaimQueue(claims_dir, claims.job_tag())
 
     def grade(item: tuple[pathlib.Path, DeferredSubmit]) -> bool:
+        if shared is None:
+            return post(item)
+        key = claims.item_key(item[0].resolve(), item[1].request_id)
+        claim = shared.take(key)
+        if claim is None:
+            return False  # another node grades it, or graded it
+        with claims.heartbeat(claim):
+            ok = post(item)
+        if ok:
+            shared.finish(key, claim)
+        else:
+            # Left for the replay after the job: another node retrying it now would most likely fail the same way.
+            claims.create_exclusive(shared.closed(key))
+            claim.unlink()
+        return ok
+
+    def post(item: tuple[pathlib.Path, DeferredSubmit]) -> bool:
         queue, entry = item
         headers = {"Content-Type": "application/json", fused.REPLAY_TS_HEADER: str(entry.ts_ms)}
         if entry.setup:
@@ -239,8 +253,8 @@ def replay(queues: Sequence[pathlib.Path], judge_url: str, workers: int) -> Repl
         # Thawed first: a done entry is never replayed again, so nothing would thaw its folder afterwards.
         if entry.folder:
             thaw(pathlib.Path(entry.folder))
-        with lock, queue.with_name(queue.name + DONE_SUFFIX).open("a", encoding="utf-8") as handle:
-            handle.write(entry.request_id + "\n")
+        with lock:
+            append_line(queue.with_name(queue.name + DONE_SUFFIX), entry.request_id)
         return True
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:

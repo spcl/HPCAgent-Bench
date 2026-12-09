@@ -12,13 +12,11 @@ server arguments they describe.
 import re
 import subprocess
 import sys
-import types
 
 import pytest
 
 from hpcagent_bench import paths
 from tests.env_render import BASES, rendered
-from tests.fresh_module import fresh
 
 REPO = paths.ROOT
 CLUSTER_DIR = REPO / "hpcagent_bench" / "cluster"
@@ -31,30 +29,12 @@ COMMON_VARS = (
     "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS",
     "CLAUDE_STREAM_IDLE_TIMEOUT_MS",
     "API_FORCE_IDLE_TIMEOUT",
-    "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
 )
-
-#: The launcher's default for each of them. The idle watchdog is the wall that fires first in Claude
-#: Code 2.1.197; its default is DERIVED (hpcagent_agent.driver.stream_idle_timeout) from the setup's own
-#: CONTEXT_LENGTH and AGENTS_PER_NODE rather than copied, but every setup that named neither still
-#: lands on 1800000 ms, the CLI's ceiling for it -- see test_stream_idle_timeout.py.
-LAUNCHER_DEFAULTS = {
-    "API_TIMEOUT_MS": "3600000",
-    "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS": '$("${HPCAGENT_BENCH_IMAGE_PYTHON}" -m hpcagent_agent.driver.stream_idle_timeout)',
-    # The byte watchdog above is installed only for api.anthropic.com. Against SGLang/vLLM the walls
-    # that fire are the SSE-event watchdog (floor 300 s) and Bun's own ~300 s fetch socket timeout,
-    # which the CLI lifts only when API_FORCE_IDLE_TIMEOUT is falsy -- both unset cut streams at
-    # 4-5 min of silence mid tool_use ("API Error: The operation timed out.").
-    # The event watchdog takes the SAME derived number, never a second one.
-    "CLAUDE_STREAM_IDLE_TIMEOUT_MS": "${CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS}",
-    "API_FORCE_IDLE_TIMEOUT": "0",
-    "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "32768",
-}
 
 #: The rungs each model's server accepts, lowest first, whether that server is a local SGLang/vLLM
 #: job or a hosted provider API. Qwen's chat template raises on anything outside low/medium/xhigh --
 #: it has no `high` -- and GPT-OSS's stops at high; Kimi and GLM have no ladder at all. The launcher
-#: resolves AGENT_EFFORT from these, so a .env that also spelled a rung would be a second source of
+#: resolves HPCAGENT_BENCH_AGENT_EFFORT from these, so a .env that also spelled a rung would be a second source of
 #: truth for the one thing a ladder exists to decide.
 LADDERS = {
     "qwen38": "low medium xhigh",
@@ -62,30 +42,16 @@ LADDERS = {
     "kimi27sglang": "",
     "glm53": "",
     "musespark": "low medium high xhigh max",
-    "apertus15": "",
-}
-
-#: What the policy resolves each ladder to: xhigh where the ladder has it, else its top rung, else
-#: no field at all.
-RESOLVED = {
-    "qwen38": "xhigh",
-    "oss120b": "high",
-    "kimi27sglang": "",
-    "glm53": "",
-    "musespark": "xhigh",
+    "glm53swissai": "low medium high xhigh max",
+    "oss120bswissai": "low medium high xhigh max",
+    "qwen38swissai": "low medium high xhigh max",
+    "glm53flashswissai": "low medium high xhigh max",
+    "kimik31swissai": "low medium high xhigh max",
     "apertus15": "",
 }
 
 #: The experiment base of every model (experiments.toml ``experiment:<model>``).
 BASE_ENVS = [name for name in BASES if name.startswith("experiment:")]
-
-
-def load_effort() -> types.ModuleType:
-    """``agent/hpcagent_agent/driver/effort.py``, loaded by path: it ships in the agent image, not the package."""
-    return fresh("effort")
-
-
-effort = load_effort()
 
 
 def env_values(name: str) -> dict[str, str]:
@@ -122,13 +88,6 @@ def test_a_base_env_sets_none_of_the_common_client_settings(path: str, name: str
     assert name not in env_values(path), f"{path} repeats the launcher's {name}"
 
 
-@pytest.mark.parametrize("name", COMMON_VARS)
-def test_the_launcher_exports_each_common_setting_with_its_default(name: str) -> None:
-    """The .env files do not carry these, so the launcher's default IS what every setup runs at."""
-    default = LAUNCHER_DEFAULTS[name]
-    assert f'export {name}="${{{name}:-{default}}}"' in LAUNCHER.read_text(encoding="utf-8")
-
-
 @pytest.mark.parametrize("path", ENGINE_BASE_ENVS)
 def test_a_base_env_names_the_context_window_its_server_is_started_with(path: str) -> None:
     """The harnesses size their prompt budget off CONTEXT_LENGTH; an engine started with a different
@@ -147,17 +106,10 @@ def test_a_base_env_declares_the_ladder_its_server_accepts_and_no_rung(path: str
     """The .env states what the SERVER accepts; the launcher states which rung of it to take. A .env
     that also spelled the rung is how oss120b and qwen38 came to be compared at rungs nobody had
     written down together. A model with no ladder declares an empty one rather than omitting the key,
-    because a MISSING AGENT_EFFORT still defaults to xhigh in agent_driver.py."""
+    because a MISSING HPCAGENT_BENCH_AGENT_EFFORT still defaults to xhigh in agent_driver.py."""
     values = env_values(path)
-    assert "AGENT_EFFORT" not in values, f"{path} spells a rung the launcher resolves"
-    assert values.get("EFFORT_LADDER") == LADDERS[path.removeprefix("experiment:")]
-
-
-@pytest.mark.parametrize("path", BASE_ENVS)
-def test_the_policy_resolves_each_declared_ladder_to_the_rung_that_model_runs_at(path: str) -> None:
-    """The ladders are only right if the rung they resolve to is the one the experiment meant to run."""
-    model = path.removeprefix("experiment:")
-    assert effort.resolve(env_values(path)["EFFORT_LADDER"]) == RESOLVED[model]
+    assert "HPCAGENT_BENCH_AGENT_EFFORT" not in values, f"{path} spells a rung the launcher resolves"
+    assert values.get("HPCAGENT_BENCH_AGENT_EFFORT_LADDER") == LADDERS[path.removeprefix("experiment:")]
 
 
 def test_every_cli_idle_wall_resolves_to_the_one_derived_value() -> None:
@@ -166,12 +118,11 @@ def test_every_cli_idle_wall_resolves_to_the_one_derived_value() -> None:
     reads "0" as falsy and then passes ``timeout: false`` to fetch). A 262144-token qwen38 setup at 40
     agents per node derives the CLI's 30-minute ceiling."""
     names = ("CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS", "CLAUDE_STREAM_IDLE_TIMEOUT_MS", "API_FORCE_IDLE_TIMEOUT")
-    lines = [
-        line.strip()
-        for line in LAUNCHER.read_text(encoding="utf-8").splitlines()
-        if line.strip().startswith(tuple(f"export {name}=" for name in names))
-    ]
-    assert len(lines) == len(names)
+    launcher = LAUNCHER.read_text(encoding="utf-8").splitlines()
+    first = next(i for i, line in enumerate(launcher) if f'"${{{names[0]}:-}}"' in line)
+    last = next(i for i, line in enumerate(launcher) if line.strip().startswith(f"export {names[-1]}="))
+    lines = [line.strip() for line in launcher[first : last + 1]]
+    assert all(any(line.startswith(f"export {name}") for line in lines) for name in names), lines
     script = "\n".join([*lines, *(f'echo "{name}=${{{name}}}"' for name in names)])
     done = subprocess.run(
         ["bash", "-c", script],

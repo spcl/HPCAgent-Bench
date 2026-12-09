@@ -21,6 +21,8 @@ import stat
 
 import pydantic
 
+from hpcagent_bench.cache_files import write_atomic
+
 __all__ = ["CAP_BYTES", "FOLDER", "NAME", "TABLE", "PluginRecord", "archive", "found", "keep", "read"]
 
 LOG = logging.getLogger(__name__)
@@ -45,18 +47,23 @@ class PluginRecord(pydantic.BaseModel):
 
 
 def keep(folder: pathlib.Path, plugin: str, schema_version: int, data: pydantic.JsonValue) -> pathlib.Path:
-    """Write ``plugin``'s record into the episode folder ``folder``, replacing an earlier one; returns its path. A
-    record over :data:`CAP_BYTES` or an unusable plugin name is a ``ValueError``."""
+    """
+    Write a plugin's record into an episode folder, replacing an earlier one.
+
+    :param folder: the episode folder.
+    :param plugin: the plugin name, which names the record file.
+    :param schema_version: the version of the plugin's record schema.
+    :param data: the record's JSON data.
+    :return: the path of the written record.
+    :raises ValueError: if ``plugin`` cannot name a file or the record is over :data:`CAP_BYTES`.
+    """
     if not NAME.fullmatch(plugin):
         raise ValueError(f"plugin name {plugin!r} cannot name a record file")
     text = PluginRecord(schema_version=schema_version, data=data).model_dump_json()
     if len(text.encode("utf-8")) > CAP_BYTES:
         raise ValueError(f"{plugin}'s record is {len(text.encode('utf-8'))} bytes, over the {CAP_BYTES}-byte cap")
     path = folder / FOLDER / f"{plugin}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    staged = path.with_name(f".{path.name}.{os.getpid()}")
-    staged.write_text(text, encoding="utf-8")
-    staged.replace(path)
+    write_atomic(path, text.encode("utf-8"))
     return path
 
 

@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.frontend.axes import reject_symbolic_axis, reject_unsupported_slices
-from hpcagent_bench.translators.numpyto_common.frontend.body_rewrites import native_desugar
+from hpcagent_bench.translators.numpyto_common.frontend.body_rewrites import FoldSliceLocals, native_desugar
 from hpcagent_bench.translators.numpyto_common.frontend.callsite import (
     ReplaceStmts,
     build_callsite_stmts,
@@ -24,6 +24,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_params import (
     infer_helper_params,
     mark_written_outputs,
     reject_subscripted_scalar_params,
+    rename_shadowing_bindings,
     widen_counting_scalar_params,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.helper_shapes import (
@@ -299,6 +300,7 @@ class HelperKirBuilder:
         self.generation = 0
 
     def build(self) -> list[KernelIR]:
+        """Build the kernel IR of each helper that survives inlining."""
         self.helper_defs = collect_called_helper_defs(self.tree, self.kernel_fn)
         if not self.helper_defs:
             return []
@@ -377,6 +379,7 @@ class HelperKirBuilder:
         fold_default_args(
             hfn, [a.arg for a in hfn.args.args[: len(call.args)]] + [kw.arg for kw in call.keywords if kw.arg]
         )
+        rename_shadowing_bindings(hfn, call.args, owner_fn, oarr_by)
         pnames = [a.arg for a in hfn.args.args]
         return Site(
             hdef=hdef,
@@ -404,6 +407,7 @@ class HelperKirBuilder:
         osca_by: dict[str, ScalarDesc],
         osym_by: dict[str, SymbolDesc],
     ) -> dict[str, ArrayDesc]:
+        """The local arrays of the helper calls in ``owner_fn``, cached per owner structure and scope."""
         key = (structure_key(owner_fn), self.generation, desc_key(oarr_by), desc_key(osca_by), desc_key(osym_by))
         chased = self.local_arrays.get(key)
         if chased is None:
@@ -412,6 +416,7 @@ class HelperKirBuilder:
         return chased
 
     def build_helper(self, site: Site) -> None:
+        """Build the kernel IR of the helper called at ``site``, its shapes taken from that call."""
         returned = helper_return_array_shape(site.lhs, site.oarr_by, site.owner_fn)
         # Every extent comes off the first call site, so an argument rebound to another shape
         # elsewhere makes the inference unsound.
@@ -520,6 +525,7 @@ class HelperKirBuilder:
         ]
 
     def scope_of(self, owner: ast.FunctionDef) -> tuple[list[ArrayDesc], list[ScalarDesc], list[SymbolDesc]]:
+        """The arrays, scalars and symbols in scope of ``owner``."""
         for fn, a, sc, sy in self.scopes:
             if fn is owner:
                 return a, sc, sy
@@ -555,6 +561,8 @@ class HelperKirBuilder:
             # A built owner never passes through the loop again, so its spliced tuples fold here.
             oa, osc, osy = self.scope_of(owner)
             desugar_helper_tuples(owner, oa, osc, osy)
+            # The spliced ``src, dst = (slice(..), slice(..))`` binds windows only once split.
+            FoldSliceLocals().apply(owner)
             reject_symbolic_axis(owner)
             reject_unsupported_slices(owner)
             self.rewrote(owner)

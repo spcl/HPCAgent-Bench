@@ -92,6 +92,9 @@ def sole_local_binding(hfn: ast.FunctionDef, name: str) -> ast.expr | None:
     ``hfn``'s OWN scope only. A nested def is a separate scope that may reuse the name -- resnet101
     binds ``oh`` in ``_conv2d`` and again in the 1x1 helper nested inside it -- and an ``ast.walk``
     counts both, calls the name ambiguous, and refuses a call the caller could make.
+
+    A tuple unpack of a tuple binds each name to its own element (``kd, kh, kw = k, k, k`` in
+    convt3d_bn_avgpool_avgpool's pool); any other unpack binds it to nothing the caller can name.
     """
     found: list[ast.expr] = []
     for node in scope_nodes(hfn):
@@ -99,6 +102,14 @@ def sole_local_binding(hfn: ast.FunctionDef, name: str) -> ast.expr | None:
             target = node.targets[0]
             if isinstance(target, ast.Name) and target.id == name:
                 found.append(node.value)
+            elif isinstance(target, (ast.Tuple, ast.List)):
+                at = [i for i, elt in enumerate(target.elts) if isinstance(elt, ast.Name) and elt.id == name]
+                if not at:
+                    continue
+                value = node.value
+                if not (isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts)):
+                    return None
+                found.extend(value.elts[i] for i in at)
         elif isinstance(node, (ast.AugAssign, ast.For)):
             bound = node.target
             if isinstance(bound, ast.Name) and bound.id == name:
@@ -278,6 +289,17 @@ def caller_side_shape(
     return out
 
 
+#: A float64 (complex128) helper parameter follows the run's precision: the dace emitter declares it ``dc_float``.
+#: Its call temporaries are spelled with the precision aliases, which every emitter resolves; ``np.float64``
+#: in a bf16 or fp32 dace program is a float64 buffer that the helper refuses.
+PRECISION_ALLOC_DTYPE = {"float64": "np_float", "complex128": "np_complex"}
+
+
+def alloc_dtype(dtype: str) -> str:
+    """The ``dtype=`` spelling of a call temporary of ``dtype``."""
+    return PRECISION_ALLOC_DTYPE.get(dtype, f"np.{dtype}")
+
+
 def build_callsite_stmts(
     lhs: ast.expr,
     name: str,
@@ -322,7 +344,7 @@ def build_callsite_stmts(
         if info is not None and not isinstance(arg, ast.Name):
             shp, dt = info
             atmp = f"__harg_{hidx}_{k}"
-            pre.append(f"{atmp} = np.empty(({', '.join(shp)},), dtype=np.{dt})")
+            pre.append(f"{atmp} = np.empty(({', '.join(shp)},), dtype={alloc_dtype(dt)})")
             pre.append(f"{atmp}[:] = {ast.unparse(arg)}")
             call_srcs.append(atmp)
         else:
@@ -341,13 +363,13 @@ def build_callsite_stmts(
             reads = {ident for src in call_srcs for ident in IDENT_RE.findall(src)}
             call_srcs.append(lhs.id)
             if lhs.id not in live_buffers and lhs.id not in reads:
-                pre.append(f"{lhs.id} = np.empty(({', '.join(hret_shape)},), dtype=np.{hret_dtype})")
+                pre.append(f"{lhs.id} = np.empty(({', '.join(hret_shape)},), dtype={alloc_dtype(hret_dtype)})")
         return ast.parse("\n".join([*pre, f"{name}({', '.join(call_srcs)})"])).body
     tmp = f"__hret_tmp_{hidx}"
     call_srcs.append(tmp)
     lines = [
         *pre,
-        f"{tmp} = np.empty(({', '.join(hret_shape)},), dtype=np.{hret_dtype})",
+        f"{tmp} = np.empty(({', '.join(hret_shape)},), dtype={alloc_dtype(hret_dtype)})",
         f"{name}({', '.join(call_srcs)})",
         f"{ast.unparse(lhs)} = {tmp}",
     ]
@@ -407,6 +429,7 @@ class ReplaceStmts(ast.NodeTransformer):
         self.mapping = mapping
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
+        """Replace a mapped assignment with its statements."""
         repl = self.mapping.get(id(node))
         if repl is None:
             return node

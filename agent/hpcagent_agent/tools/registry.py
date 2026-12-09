@@ -27,6 +27,7 @@ __all__ = [
     "OVERRIDES",
     "PACKET_TOOLS_ENV",
     "REGISTRY",
+    "SKILL_DIR_DEFAULT",
     "SKILL_DIR_ENV",
     "Hints",
     "InputSchema",
@@ -54,6 +55,8 @@ Run = Callable[[dict[str, Any]], dict[str, Any]]
 PACKET_TOOLS_ENV = "HPCAGENT_BENCH_PACKET_TOOLS"
 #: Where the launcher stages exactly the pages a setup's problems name.
 SKILL_DIR_ENV = "AGENT_SKILL_DIR"
+#: The skill folder when the environment names none: make_problems.SKILL_DIR, where the launcher mounts it.
+SKILL_DIR_DEFAULT = "/skills"
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -80,7 +83,7 @@ class Setup:
     @classmethod
     def read(cls, environ: Mapping[str, str] = os.environ) -> "Setup":
         """The setup ``environ`` describes."""
-        skill_dir = pathlib.Path(environ.get(SKILL_DIR_ENV, "/skills"))
+        skill_dir = pathlib.Path(environ.get(SKILL_DIR_ENV, SKILL_DIR_DEFAULT))
         return cls(
             language=http_json.task_language(environ),
             language_enforced=http_json.language_is_enforced(environ),
@@ -128,10 +131,11 @@ class Hints:
 @dataclasses.dataclass(frozen=True, slots=True)
 class Spec:
     """What a tool shows the model: its description, its input model, its prompt bullet (``""``: none) and its MCP
-    annotations."""
+    annotations. ``input`` may instead be a JSON schema: the tool's server validates the call itself (a plugin's
+    judge MCP tool, :mod:`hpcagent_agent.judge_mcp`)."""
 
     description: str
-    input: type[pydantic.BaseModel]
+    input: type[pydantic.BaseModel] | dict[str, Any]
     prompt: str = ""
     hints: Hints = Hints()
 
@@ -189,7 +193,7 @@ class InputSchema(pydantic.json_schema.GenerateJsonSchema):
 def wire_form(schema: Any) -> Any:  # noqa: ANN401
     """``schema`` in :data:`KEY_ORDER` without pydantic's ``title`` keys (they only repeat the field names)."""
     if isinstance(schema, list):
-        return [wire_form(value) for value in cast("list[Any]", schema)]
+        return [wire_form(value) for value in schema]
     if not isinstance(schema, dict):
         return schema
     node = cast("dict[str, Any]", schema)
@@ -266,6 +270,7 @@ def override(name: str, build: str, description: str) -> None:
 
     def spec(setup: Setup) -> Spec:
         replaced = core.spec_for(setup)
+        assert isinstance(replaced.input, type), "a core tool declares a pydantic input"
         fields: dict[str, Any] = {
             key: (field.annotation, field) for key, field in replaced.input.model_fields.items() if key not in code
         }
@@ -325,7 +330,12 @@ def served(setup: Setup, order: tuple[str, ...] = ()) -> dict[str, Served]:
         if not offered(entry, setup) or reaches_outside(entry, setup):
             continue
         spec = entry.spec_for(setup)
-        tools[name] = Served(
-            name, spec.description, schema_of(spec.input), spec.prompt, validated(spec.input, entry.run), spec.hints
-        )
+        if isinstance(spec.input, dict):
+            tools[name] = Served(
+                name, spec.description, wire_form({"required": [], **spec.input}), spec.prompt, entry.run, spec.hints
+            )
+        else:
+            tools[name] = Served(
+                name, spec.description, schema_of(spec.input), spec.prompt, validated(spec.input, entry.run), spec.hints
+            )
     return tools

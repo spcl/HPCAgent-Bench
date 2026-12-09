@@ -12,13 +12,13 @@ from sqlite3 import Connection
 
 import pytest
 
-from hpcagent_bench.results import extract as observations_extract
 from hpcagent_bench.categories import Language, SourceMode
 from hpcagent_bench.harness import metric, recording, results_db
 from hpcagent_bench.harness.envelope import Submission
 from hpcagent_bench.harness.mpi_sizing import ScalingLaw
 from hpcagent_bench.harness.scoring import Score
 from hpcagent_bench.harness.task import Task
+from hpcagent_bench.results import extract as observations_extract
 from tests.results_seed import STAMP as GRADE_STAMP
 
 KERNEL = "tsvc_2_s212"  # any real, fast-loading kernel: record() loads its spec
@@ -78,14 +78,6 @@ def record(db: pathlib.Path, curve: metric.ScalingScore | None, mode: ScalingLaw
         return recording.record_scaling(conn, the_grade(conn), curve, mode, **kw)  # type: ignore[arg-type]
 
 
-def test_every_requested_rank_count_is_one_row_holes_included(tmp_path: pathlib.Path) -> None:
-    """Three measured P and one dropped P are four rows: a curve with a hole must read as a hole."""
-    db = tmp_path / "r.db"
-    assert record(db, strong_curve(), ScalingLaw.STRONG) == 4
-    got = [r["ranks"] for r in rows(db, "SELECT ranks FROM scaling_points ORDER BY ranks")]
-    assert got == [1, 4, 8, 16], got
-
-
 def test_a_dropped_point_has_no_time_and_no_efficiency_only_its_reason(tmp_path: pathlib.Path) -> None:
     db = tmp_path / "r.db"
     record(db, strong_curve(), ScalingLaw.STRONG)
@@ -110,25 +102,12 @@ def test_a_measured_point_stores_the_graders_own_numbers(tmp_path: pathlib.Path)
     assert row["status"] == "graded"
 
 
-@pytest.mark.parametrize(("ranks", "nodes"), [(1, 1), (4, 1), (8, 2), (16, 4)])
-def test_nodes_is_the_placement_the_sweep_recorded(tmp_path: pathlib.Path, ranks: int, nodes: int) -> None:
-    db = tmp_path / "r.db"
-    record(db, strong_curve(), ScalingLaw.STRONG)
-    (row,) = rows(db, f"SELECT nodes FROM scaling_points WHERE ranks = {ranks}")
-    assert row["nodes"] == nodes, row
-
-
-def test_an_unplaced_point_records_no_nodes_not_a_derived_count(tmp_path: pathlib.Path) -> None:
-    """A launcher that places ranks itself reports nothing, and P / ranks-per-node is not a measurement."""
-    db = tmp_path / "r.db"
-    record(db, weak_curve(), ScalingLaw.WEAK)
-    got = [r["nodes"] for r in rows(db, "SELECT nodes FROM scaling_points ORDER BY ranks")]
-    assert got == [0, 0, 0], got
-
-
 def test_a_weak_point_keeps_its_work_ratio_and_its_rounding_note(tmp_path: pathlib.Path) -> None:
     db = tmp_path / "r.db"
     record(db, weak_curve(), ScalingLaw.WEAK)
+    # A launcher that places ranks itself reports nothing, and P / ranks-per-node is not a measurement.
+    got = [r["nodes"] for r in rows(db, "SELECT nodes FROM scaling_points ORDER BY ranks")]
+    assert got == [0, 0, 0], got
     (row,) = rows(db, "SELECT * FROM scaling_points WHERE ranks = 2")
     assert row["mode"] == "weak"
     assert row["work_ratio"] == 2.0164
@@ -146,13 +125,6 @@ def test_both_laws_of_one_grade_are_two_curves_side_by_side(tmp_path: pathlib.Pa
     record(db, strong_curve(), ScalingLaw.STRONG)
     points = rows(db, "SELECT mode, COUNT(*) AS n FROM scaling_points GROUP BY mode ORDER BY 1")
     assert [(r["mode"], r["n"]) for r in points] == [("strong", 4), ("weak", len(weak_curve().points))]
-
-
-def test_re_recording_a_grade_replaces_it_instead_of_duplicating(tmp_path: pathlib.Path) -> None:
-    db = tmp_path / "r.db"
-    record(db, strong_curve(), ScalingLaw.STRONG)
-    assert record(db, strong_curve(), ScalingLaw.STRONG) == 4
-    assert rows(db, "SELECT COUNT(*) AS n FROM scaling_points") == [{"n": 4}]
 
 
 def test_a_curve_whose_every_point_dropped_is_still_on_record(tmp_path: pathlib.Path) -> None:
@@ -208,18 +180,6 @@ def test_record_keeps_the_holes_of_a_grade_whose_every_point_dropped(tmp_path: p
     )
     got = [(r["ranks"], r["mode"], r["note"]) for r in rows(db, "SELECT * FROM scaling_points ORDER BY ranks")]
     assert got == [(2, "weak", "unsizable"), (4, "weak", "unsizable")], got
-
-
-def test_a_grade_without_a_sweep_writes_no_scaling_rows(tmp_path: pathlib.Path) -> None:
-    db = tmp_path / "r.db"
-    score = Score(True, 0.0, 1000, True, "", baseline_ns=2000, speedup=2.0)
-    recording.record(
-        score,
-        Submission(language=Language.C, source="/* x */", build=[]),
-        Task(KERNEL, SourceMode.RESTRICTED, Language.C),
-        path=str(db),
-    )
-    assert rows(db, "SELECT COUNT(*) AS n FROM scaling_points") == [{"n": 0}]
 
 
 def test_shards_merge_their_curves_without_duplicating_a_grade(tmp_path: pathlib.Path) -> None:

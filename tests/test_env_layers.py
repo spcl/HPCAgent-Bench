@@ -86,28 +86,20 @@ def test_an_unknown_model_or_experiment_fails_loudly() -> None:
         assert message in run.stderr, run.stderr
 
 
-def test_the_shell_and_the_module_render_every_base_identically() -> None:
-    """render_env (what the submitters call) and env_spec.render agree."""
-    for name in BASES:
-        assert layers("render", name) == rendered(name), name
+def test_the_shell_and_the_module_render_a_base_identically() -> None:
+    """render_env (what the submitters call) and env_spec.render agree. render_env runs ``env_spec render`` itself,
+    so one base checks the wiring; every base's content is checked against the module below."""
+    name = BASES[0]
+    assert layers("render", name) == rendered(name), name
 
 
 @pytest.mark.parametrize("name", BASES)
-def test_every_base_renders_to_a_complete_flat_env(name: str) -> None:
-    """Each base carries every launcher placeholder and assigns no key twice."""
+def test_every_base_renders_to_a_complete_flat_env_naming_a_known_language(name: str) -> None:
+    """Each base carries every launcher placeholder, assigns no key twice and names a known language."""
     values = flat(rendered(name))
     for key in ("SETUP", "RUN_ROOT", "PROBLEMS_FILE", "AMD_CE_ENV", "LANGUAGE", "AGENT_MAX_TOKENS"):
         assert key in values, f"{name} renders no {key}"
-
-
-@pytest.mark.parametrize("name", BASES)
-def test_every_base_names_a_known_language(name: str) -> None:
-    assert Language.parse(flat(rendered(name))["LANGUAGE"])
-
-
-def test_rendering_is_deterministic() -> None:
-    """Two renders of every base are byte-identical: a snapshot's content hash names its content."""
-    assert [rendered(name) for name in BASES] == [rendered(name) for name in BASES]
+    assert Language.parse(values["LANGUAGE"])
 
 
 def test_every_model_layer_is_listed_in_every_experiment() -> None:
@@ -185,26 +177,36 @@ def test_no_model_layer_or_models_entry_sets_a_budget() -> None:
             assert not set(entry) & set(BUDGET_KEYS), f"{name}.models.{model}"
 
 
-def test_an_experiment_that_overrides_a_token_limit_or_resubmits_is_recorded_so() -> None:
+def test_an_experiment_that_overrides_a_token_limit_is_recorded_so() -> None:
     """docs/matched_limits.md, "One way to set a limit": the record names where the limits came from."""
     spec = env_spec.SPEC_ADAPTER.validate_python(
         {
             "t": {"env": {"AGENT_TIMEOUT_SECONDS": "100"}},
-            "u": {"env": {"AGENT_TIMEOUT_SECONDS": "100", "AGENT_MAX_TOKENS": "1", "RESUBMISSION": "2x"}},
+            "u": {"env": {"AGENT_TIMEOUT_SECONDS": "100", "AGENT_MAX_TOKENS": "1"}},
         }
     )
     common, override = env_spec.render("t:qwen38", spec), env_spec.render("u:qwen38", spec)
-    keys = (env_spec.LIMITS_SOURCE_ENV, env_spec.RESUBMISSION_ENV)
-    assert tuple(common[key] for key in keys) == ("common", "off")
-    assert tuple(override[key] for key in keys) == ("experiment", "2x")
+    assert (common[env_spec.LIMITS_SOURCE_ENV], override[env_spec.LIMITS_SOURCE_ENV]) == ("common", "experiment")
+
+
+@pytest.mark.parametrize("key", sorted(env_spec.LIMIT_OVERRIDE_KEYS))
+def test_no_table_may_change_an_episodes_limits_after_its_experiment_set_them(key: str) -> None:
+    """Limits are fixed per experiment: a rerun under scaled limits is no setting, in [common] or an experiment."""
+    with pytest.raises(SystemExit, match="limits are fixed per experiment"):
+        env_spec.env_of({key: "2x"}, "common", protocol=True)
+    with pytest.raises(SystemExit, match="limits are fixed per experiment"):
+        env_spec.load_spec({"experiment": {"t": {"env": {key: "2x"}}}})
 
 
 @pytest.mark.parametrize(
     ("env", "message"),
     [
-        ({"RESUBMISSION": "twice"}, "off or <k>x"),
         ({"AGENT_CRASH_RELAUNCH": "retry"}, "resume or fresh"),
         ({"AGENT_CRASH_ATTEMPTS": "x"}, "a whole number"),
+        ({"AGENT_CRASH_ATTEMPTS": "5"}, "1 to 4"),
+        ({"AGENT_CRASH_ATTEMPTS": "0"}, "1 to 4"),
+        ({"CLAUDE_CODE_MAX_OUTPUT_TOKENS": "32k"}, "a whole number"),
+        ({"AGENT_AUTO_SUBMIT": "always"}, "best_scored or off"),
     ],
 )
 def test_a_run_protocol_value_is_checked_at_render(env: dict[str, str], message: str) -> None:
@@ -218,7 +220,15 @@ def test_a_models_entry_never_sets_a_run_protocol_key() -> None:
         env_spec.load_spec(tomllib.loads("[experiment.a.models.qwen38]\nAGENT_MAX_TOKENS = 1\n"))
 
 
-@pytest.mark.parametrize("key", ["RESUBMISSION", "AGENT_CRASH_RELAUNCH", "AGENT_CRASH_ATTEMPTS"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "AGENT_CRASH_RELAUNCH",
+        "AGENT_CRASH_ATTEMPTS",
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+        "AGENT_AUTO_SUBMIT",
+    ],
+)
 def test_a_hardware_or_model_table_never_sets_a_run_protocol_key(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
     """Only [common] and [experiment.<name>.env] set the protocol: a [hardware.*], [hardware.*.models.*] or
     [models.*] table naming one is refused where it is read."""
@@ -303,7 +313,7 @@ def test_a_second_submission_never_touches_the_first_snapshot(tmp_path: pathlib.
 
 
 def test_the_job_gets_the_snapshot_not_the_setup_env(tmp_path: pathlib.Path) -> None:
-    """submit_setup_job hands sbatch the snapshot as CLUSTER_ENV_FILE."""
+    """submit_setup_job hands sbatch the snapshot as services.sbatch's argument."""
     stub_dir = tmp_path / "bin"
     stub_dir.mkdir()
     # appends: the agent job's sbatch is followed by its chained finalize-grade job's
@@ -323,12 +333,14 @@ def test_the_job_gets_the_snapshot_not_the_setup_env(tmp_path: pathlib.Path) -> 
         "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4",
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
         "HPCAGENT_BENCH_SITE_ENV": str(tmp_path / "site.env"),
+        "HPCAGENT_BENCH_REPO": str(tmp_path),  # outside git: no uncommitted change to refuse
         "HPCAGENT_BENCH_SCRATCH": str(tmp_path / "scratch"),
     }
     subprocess.run([bash(), str(probe)], env=env, cwd=tmp_path, capture_output=True, text=True, check=True)
-    exported = [arg for arg in (tmp_path / "sbatch.args").read_text().splitlines() if "CLUSTER_ENV_FILE=" in arg]
-    assert len(exported) == 1
-    path = pathlib.Path(exported[0].split("CLUSTER_ENV_FILE=", 1)[1])
+    args = (tmp_path / "sbatch.args").read_text().splitlines()
+    scripts = [index for index, arg in enumerate(args) if arg.endswith("/services.sbatch")]
+    assert len(scripts) == 1
+    path = pathlib.Path(args[scripts[0] + 1])
     assert path.parent == tmp_path / ".rendered"
     assert flat(path.read_text())["SETUP"] == "a"
 

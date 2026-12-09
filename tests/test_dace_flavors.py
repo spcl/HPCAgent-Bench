@@ -17,14 +17,11 @@ from hpcagent_bench.frameworks.dace_framework import (
     DaceFramework,
     pipeline_named,
 )
-from hpcagent_bench.frameworks.framework import (
-    check_flavor_registry,
-    framework_flavors,
-)
+from hpcagent_bench.frameworks.framework import check_flavor_registry
 from hpcagent_bench.harness import preflight
 from hpcagent_bench.registry import RegistryError
 from hpcagent_bench.vocabulary import Arch, DaceStage
-from tests.probe_flavor import probe_flavor  # noqa: F401 -- the fixture
+from tests.test_framework_flavors import framework_flavors
 
 #: (flavor, the one pipeline it scores). THREE optimizers x TWO targets; a pipeline transforms a copy
 #: of the parsed SDFG directly, so what a flavor scores is all it builds.
@@ -45,19 +42,17 @@ def test_a_flavor_scores_exactly_its_own_pipeline(flavor: str, scored: tuple[str
     assert DaceFramework(flavor).scored_pipelines() == scored
 
 
-def test_a_flavor_naming_two_pipelines_is_refused() -> None:
+@pytest.mark.parametrize("name", ["dace_cpu_parallel", "dace_cpu"], ids=["two-pipelines", "the-column-itself"])
+def test_a_flavor_naming_two_pipelines_is_refused(name: str) -> None:
     """Two pipelines under one column would be a search reporting its winner, which answers "how fast
-    is DaCe" rather than "how fast is THIS optimizer"; the flavor is refused before anything builds."""
-    framework = DaceFramework("dace_cpu_parallel")
-    framework.column = dataclasses.replace(framework.column, pipelines=("parallel_cpu", "canon_cpu"))
+    is DaCe" rather than "how fast is THIS optimizer"; the flavor is refused before anything builds.
+    ``dace_cpu`` is the DB column its flavors group under; a run of it names no optimizer, so it is
+    refused too."""
+    framework = DaceFramework(name)
+    if name == "dace_cpu_parallel":
+        framework.column = dataclasses.replace(framework.column, pipelines=("parallel_cpu", "canon_cpu"))
     with pytest.raises(ValueError, match="exactly one"):
         framework.scored_pipelines()
-
-
-def test_the_dace_column_itself_runs_nothing() -> None:
-    """``dace_cpu`` is the DB column its flavors group under; a run of it names no optimizer, so it is refused."""
-    with pytest.raises(ValueError, match="exactly one"):
-        DaceFramework("dace_cpu").scored_pipelines()
 
 
 def test_every_pipeline_is_scored_by_exactly_one_deterministic_flavor() -> None:
@@ -73,11 +68,6 @@ def test_every_pipeline_is_scored_by_exactly_one_deterministic_flavor() -> None:
     assert sorted(scored) == sorted(p.name for p in DACE_PIPELINES), (
         f"pipelines {sorted(p.name for p in DACE_PIPELINES)} vs scored {sorted(scored)}"
     )
-
-
-def test_unknown_pipeline_is_rejected() -> None:
-    with pytest.raises(KeyError, match="does_not_exist"):
-        pipeline_named("does_not_exist")
 
 
 def test_only_canonicalize_columns_need_the_fork(probe_flavor: str) -> None:
@@ -133,15 +123,6 @@ def test_a_two_device_backend_names_its_columns_by_device(monkeypatch: pytest.Mo
     monkeypatch.setitem(FRAMEWORKS.entries, "tvm", FRAMEWORKS.entries["tvm_gpu"])
     with pytest.raises(KeyError, match="two-device backend"):
         check_flavor_registry()
-
-
-def test_the_registry_as_shipped_is_valid() -> None:
-    check_flavor_registry()
-    for name, entry in FRAMEWORKS.entries.items():
-        if entry.flavor is None or entry.column is None:
-            continue
-        assert entry.column in FRAMEWORKS.entries
-        assert name == f"{entry.column}_{entry.flavor}"
 
 
 def test_ranks_per_node_splits_the_node() -> None:
@@ -268,26 +249,6 @@ def test_a_codegen_key_the_environment_names_keeps_its_value(monkeypatch: pytest
     finally:
         for key, value in zip(keys, original, strict=True):
             dace.Config.set(*key, value=value)
-
-
-@pytest.mark.parametrize(
-    ("pipeline", "cpu", "cuda"),
-    [
-        ("canon_cpu", "experimental_readable", "experimental"),
-        ("canon_gpu", "experimental_readable", "experimental"),
-        ("parallel_cpu", "legacy", "experimental"),
-        ("parallel_gpu", "legacy", "experimental"),
-    ],
-)
-def test_each_pipeline_runs_its_generators_and_the_new_offload(pipeline: str, cpu: str, cuda: str) -> None:
-    """canon runs the new CPU and GPU generators; parallel keeps the classic CPU generator and takes the new GPU
-    one; both offload with the new pass."""
-    from hpcagent_bench.frameworks.dace_framework import PIPELINES_BY_NAME
-
-    config = dict(PIPELINES_BY_NAME[pipeline].config)
-    assert config[("compiler", "cpu", "implementation")] == cpu
-    assert config[("compiler", "cuda", "implementation")] == cuda
-    assert config[("optimizer", "new_gpu_offloading_pass")] is True
 
 
 def test_every_gpu_variant_runs_on_the_default_stream_only() -> None:

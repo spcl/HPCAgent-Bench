@@ -10,7 +10,6 @@ import pathlib
 import shlex
 import subprocess
 import sys
-import tempfile
 from collections.abc import Callable, Mapping
 
 import pytest
@@ -47,27 +46,23 @@ def test_the_shipped_systems_name_every_shape_field_a_job_needs() -> None:
         assert set(entry.given()) & set(systems.GPU_FIELDS), f"{name} names no GPU count"
 
 
-def test_a_system_supplies_the_shape_when_nothing_overrides_it() -> None:
-    resolved = systems.resolve("daint.alps", {}, {})
-    assert resolved.system == "daint.alps"
-    assert resolved.values["cpus_per_task"] == SHIPPED["daint.alps"].cpus_per_task
-    assert resolved.values["partition"] == SHIPPED["daint.alps"].partition
-
-
 def test_the_environment_overrides_the_system_and_a_flag_overrides_the_environment() -> None:
     environ = {"HPCAGENT_BENCH_JOB_CPUS_PER_TASK": "7", "SBATCH_PARTITION": "envpart"}
     assert systems.resolve("beverin", {}, environ).values["cpus_per_task"] == "7"
     assert systems.resolve("beverin", {"cpus_per_task": "9"}, environ).values["cpus_per_task"] == "9"
     assert systems.resolve("beverin", {}, environ).values["partition"] == "envpart"
-
-
-def test_an_explicit_gpus_per_task_displaces_the_systems_gpus_per_node() -> None:
+    # An explicit gpus_per_task displaces the system's gpus_per_node.
     values = systems.resolve("beverin", {"gpus_per_task": "1"}, {}).values
     assert values["gpus_per_task"] == "1"
     assert "gpus_per_node" not in values
     values = systems.resolve("beverin", {}, {}).values
     assert "gpus_per_node" in values
     assert "gpus_per_task" not in values
+    # The hardware is its flag, then its variable, then the system's.
+    assert systems.resolve("beverin", {}, {}).hardware == "mi300"
+    assert systems.resolve("beverin", {}, {"HPCAGENT_BENCH_HARDWARE": "mi200"}).hardware == "mi200"
+    assert systems.resolve("beverin", {"hardware": "x"}, {"HPCAGENT_BENCH_HARDWARE": "mi200"}).hardware == "x"
+    assert systems.resolve(None, {}, {}).hardware == ""
 
 
 def test_the_cluster_name_picks_the_system_and_an_unknown_cluster_picks_none() -> None:
@@ -78,9 +73,7 @@ def test_the_cluster_name_picks_the_system_and_an_unknown_cluster_picks_none() -
     assert systems.resolve(None, {"partition": "mi200"}, {"SLURM_CLUSTER_NAME": "beverin"}).system == "beverin-mi200"
     unserved = systems.resolve(None, {"partition": "debug"}, {"HPCAGENT_BENCH_SYSTEM": "beverin"})
     assert (unserved.system, unserved.values["gpus_per_node"]) == ("beverin", "4")
-
-
-def test_a_cluster_with_no_entry_runs_from_flags_and_the_environment_alone() -> None:
+    # A cluster with no entry runs from flags and the environment alone.
     resolved = systems.resolve(
         None, {"gpus_per_node": "2"}, {"SBATCH_ACCOUNT": "proj", "SBATCH_PARTITION": "gpu"}, systems.JOB_FIELDS
     )
@@ -96,6 +89,14 @@ def test_a_cluster_with_no_entry_runs_from_flags_and_the_environment_alone() -> 
     assert systems.resolve(None, {}, {}).values == {}
 
 
+def test_ault_runs_agent_only_setups_on_cpu_nodes_and_its_partition_picks_the_entry() -> None:
+    resolved = systems.resolve(None, {}, {"SLURM_CLUSTER_NAME": "ault"}, systems.JOB_FIELDS)
+    assert (resolved.system, resolved.values["partition"], resolved.values["gpus_per_node"]) == ("ault", "long", "0")
+    assert resolved.extras["max_time_hours"] == "23"
+    verylong = systems.resolve(None, {"partition": "verylong"}, {"SLURM_CLUSTER_NAME": "ault"})
+    assert (verylong.system, verylong.extras["max_time_hours"]) == ("ault-verylong", "47")
+
+
 def test_a_systems_file_adds_a_system(tmp_path: pathlib.Path) -> None:
     extra = tmp_path / "systems.yaml"
     extra.write_text("mycluster:\n  partition: gpu\n  ntasks_per_node: 2\n  cpus_per_task: 32\n  gpus_per_task: 1\n")
@@ -107,14 +108,9 @@ def test_a_systems_file_adds_a_system(tmp_path: pathlib.Path) -> None:
         "1",
     )
     assert systems.resolve("beverin", {}, environ).system == "beverin"  # the shipped ones stay
-
-
-def test_an_unknown_system_names_the_known_ones() -> None:
+    # An unknown system names the known ones, and a missing required field names its flag and its variable.
     with pytest.raises(SystemExit, match="beverin"):
         systems.resolve("nowhere", {}, {})
-
-
-def test_a_missing_required_field_names_its_flag_and_its_variable() -> None:
     with pytest.raises(SystemExit, match=r"no account: pass --account or set \$SBATCH_ACCOUNT"):
         systems.resolve(None, {"gpus_per_node": "4"}, {}, systems.JOB_FIELDS, systems.JOB_REQUIRED)
     with pytest.raises(
@@ -135,13 +131,6 @@ def test_the_experiment_job_takes_only_its_own_fields_and_a_systems_gpu_count_fi
     assert resolved.hardware == "mi200"
 
 
-def test_the_hardware_is_its_flag_then_its_variable_then_the_systems() -> None:
-    assert systems.resolve("beverin", {}, {}).hardware == "mi300"
-    assert systems.resolve("beverin", {}, {"HPCAGENT_BENCH_HARDWARE": "mi200"}).hardware == "mi200"
-    assert systems.resolve("beverin", {"hardware": "x"}, {"HPCAGENT_BENCH_HARDWARE": "mi200"}).hardware == "x"
-    assert systems.resolve(None, {}, {}).hardware == ""
-
-
 def test_the_longest_time_limit_is_the_systems_unless_set_and_has_no_default() -> None:
     assert systems.resolve("beverin", {}, {}).extras["max_time_hours"] == "23"
     assert systems.resolve("beverin", {"max_time_hours": "5"}, {}).extras["max_time_hours"] == "5"
@@ -156,7 +145,9 @@ def printed(argv: list[str]) -> str:
     return out.getvalue()
 
 
-def test_the_options_command_prints_one_option_per_line_or_the_hardware(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_options_command_prints_one_option_per_line_or_the_hardware(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
     monkeypatch.setattr(systems, "site_environment", site_environment({"SBATCH_ACCOUNT": "proj"}))
     lines = printed(["--system", "beverin", "--partition", "gpu"]).splitlines()
     assert lines == ["--partition=gpu", "--account=proj", "--gpus-per-node=4"]
@@ -164,31 +155,34 @@ def test_the_options_command_prints_one_option_per_line_or_the_hardware(monkeypa
     assert printed(["--print", "max_time_hours"]) == "\n"
     with pytest.raises(SystemExit, match="--gpus-per-node"):
         systems.options_main([])
-
-
-def test_print_names_one_resolved_value_and_require_refuses_it_unset(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`--print` answers one value (empty when unset); `--require` makes unset an error naming flag and variable."""
-    monkeypatch.setattr(systems, "site_environment", site_environment({}))
-    assert printed(["--print", "gpus_per_node"]) == "\n"
-    with pytest.raises(SystemExit, match=r"--gpus-per-node or set \$HPCAGENT_BENCH_JOB_GPUS_PER_NODE"):
-        systems.options_main(["--print", "gpus_per_node", "--require", "gpus_per_node"])
-    assert printed(["--system", "beverin-mi200", "--print", "gpus_per_node", "--require", "gpus_per_node"]) == "8\n"
-
-
-def test_the_sbatch_command_puts_the_options_before_the_script_and_keeps_its_arguments() -> None:
+    # The sbatch command puts the options before the script and keeps its arguments.
     command = systems.sbatch_command("job.sbatch", {"cpus_per_task": "5", "nice": "100"}, ["a", "--aa"])
     assert command == ["sbatch", "--cpus-per-task=5", "--nice=100", "job.sbatch", "a", "--aa"]
-
-
-def test_mem_flag_reaches_sbatch(tmp_path: pathlib.Path) -> None:
-    """--mem is an sbatch option like any field: the flag beats the script's pinned --mem (services.sbatch takes the
-    whole node by default), the variable fills a script that pins none, and nothing is passed when nothing sets it."""
+    # --mem is an sbatch option like any field: the flag beats the script's pinned --mem (services.sbatch takes the
+    # whole node by default), the variable fills a script that pins none, and nothing is passed when nothing sets it.
     script = job_script(tmp_path, "#SBATCH --mem=0")
     assert not [word for word in dry_run(tmp_path, script)[1] if word.startswith("--mem")], "a pin is not repeated"
     assert "--mem=400G" in dry_run(tmp_path, "--mem", "400G", script)[1]
     assert "--mem=32G" in dry_run(tmp_path, "--mem=32G", script)[1]
     bare = job_script(tmp_path)
     assert "--mem=16G" in dry_run(tmp_path, bare, HPCAGENT_BENCH_JOB_MEM="16G")[1]
+
+
+def test_print_names_one_resolved_value_and_require_refuses_it_unset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """`--print` answers one value (empty when unset); `--require` makes unset an error naming flag and variable."""
+    monkeypatch.setattr(systems, "site_environment", site_environment({}))
+    assert printed(["--print", "gpus_per_node"]) == "\n"
+    with pytest.raises(SystemExit, match=r"--gpus-per-node or set \$HPCAGENT_BENCH_JOB_GPUS_PER_NODE"):
+        systems.options_main(["--print", "gpus_per_node", "--require", "gpus_per_node"])
+    assert printed(["--system", "beverin-mi200", "--print", "gpus_per_node", "--require", "gpus_per_node"]) == "8\n"
+    # `--print` repeats: the submitter reads several values with one interpreter instead of five.
+    extra = tmp_path / "systems.yaml"
+    extra.write_text("ours:\n  hardware: gfx\n")
+    site = site_environment({systems.SYSTEMS_FILE: str(extra), "HPCAGENT_BENCH_SYSTEM": "ours"})
+    monkeypatch.setattr(systems, "site_environment", site)
+    assert printed(["--print", "hardware", "--print", "mem"]).splitlines() == ["gfx", ""]
 
 
 def test_a_resource_extra_is_its_flag_then_its_variable_then_the_systems(
@@ -209,30 +203,35 @@ def test_a_resource_extra_is_its_flag_then_its_variable_then_the_systems(
     )
 
 
-def test_repeated_print_names_print_one_value_per_line(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    """`--print` repeats: the submitter reads several values with one interpreter instead of five."""
-    extra = tmp_path / "systems.yaml"
-    extra.write_text("ours:\n  hardware: gfx\n")
-    site = site_environment({systems.SYSTEMS_FILE: str(extra), "HPCAGENT_BENCH_SYSTEM": "ours"})
-    monkeypatch.setattr(systems, "site_environment", site)
-    assert printed(["--print", "hardware", "--print", "mem"]).splitlines() == ["gfx", ""]
-
-
-def test_job_submit_exports_the_resolved_resource_extras(tmp_path: pathlib.Path) -> None:
-    """The four resource limits are the job's own values: `job submit` forwards every set one under its variable
-    (sbatch's --export), so a system's entry or a flag reaches the job without the submitting shell setting it."""
+def test_job_submit_forwards_the_resolved_resource_extras_through_sbatchs_environment(tmp_path: pathlib.Path) -> None:
+    """The four resource limits are the job's own values: `job submit` sets every set one under its variable in
+    sbatch's environment (forwarded by sbatch's default), never as --export (Slurm cancels such a job at its start),
+    so a system's entry or a flag reaches the job without the submitting shell setting it."""
     script = job_script(tmp_path)
     command = dry_run(
         tmp_path, "--agent-memory-gb", "24", "--agent-cpus", "8",
         "--container-memory", "200G", "--container-cpus", "32", script,
     )[1]  # fmt: skip
-    assert (
-        "--export=ALL,AGENT_MEMORY_CAP_GB=24,HPCAGENT_BENCH_AGENT_CPUS=8,"
-        "HPCAGENT_BENCH_CONTAINER_MEMORY=200G,HPCAGENT_BENCH_CONTAINER_CPUS=32"
-    ) in command
-    assert not [word for word in dry_run(tmp_path, script)[1] if word.startswith("--export")], (
-        "an unset limit is not exported"
-    )
+    assert command[: command.index("sbatch")] == [
+        "env",
+        "AGENT_MEMORY_CAP_GB=24",
+        "HPCAGENT_BENCH_AGENT_CPUS=8",
+        "HPCAGENT_BENCH_CONTAINER_MEMORY=200G",
+        "HPCAGENT_BENCH_CONTAINER_CPUS=32",
+    ]
+    unset = dry_run(tmp_path, script)[1]
+    assert unset[0] == "sbatch", "an unset limit is not forwarded"
+    assert not [word for word in command + unset if word.startswith("--export")]
+
+
+def test_job_submit_holds_the_job_with_the_flag_or_submit_shs_hold_knob(tmp_path: pathlib.Path) -> None:
+    """sbatch reads no SBATCH_HOLD, so a held submission is sbatch's own --hold: from `job submit --hold`, or from
+    HOLD=1, the knob submit.sh and the launch ledger already set; neither holds nothing."""
+    script = job_script(tmp_path)
+    for args, knobs in ((("--hold",), {}), ((), {"HOLD": "1"})):
+        assert dry_run(tmp_path, *args, script, **knobs)[1][:2] == ["sbatch", "--hold"], (args, knobs)
+    assert "--hold" not in dry_run(tmp_path, script, HOLD="0")[1]
+    assert "--hold" not in dry_run(tmp_path, script)[1]
 
 
 def dry_run(tmp_path: pathlib.Path, *args: str, **knobs: str) -> tuple[str, list[str]]:
@@ -244,7 +243,7 @@ def dry_run(tmp_path: pathlib.Path, *args: str, **knobs: str) -> tuple[str, list
     inherited = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("SBATCH_", "SLURM_", "HPCAGENT_BENCH_")) and key != "ROLE"
+        if not key.startswith(("SBATCH_", "SLURM_", "HPCAGENT_BENCH_")) and key not in ("ROLE", "HOLD")
     }
     environ = inherited | {
         "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
@@ -312,6 +311,8 @@ def test_an_image_job_runs_on_its_roles_partition_unless_a_flag_or_a_system_name
     tmp_path: pathlib.Path,
 ) -> None:
     build = "containers/images/build_and_verify.sbatch"
+    # The header takes the node exclusively and names no CPU count: the job owns every core, so the system's count
+    # (which could name a slice of the node) is not passed.
     assert dry_run(tmp_path, build, "vllm") == (
         "beverin",
         ["sbatch", "--partition=mi300", "--account=proj", "--gpus-per-node=4", "--nice=100", build, "vllm"],
@@ -323,35 +324,3 @@ def test_an_image_job_runs_on_its_roles_partition_unless_a_flag_or_a_system_name
     system, command = dry_run(tmp_path, "--system", "beverin-mi200", build, "judge-agent-amd")
     assert system == "beverin-mi200", command
     assert "--partition=mi200" in command, command
-
-
-if __name__ == "__main__":
-    test_the_shipped_systems_name_every_shape_field_a_job_needs()
-    test_a_system_supplies_the_shape_when_nothing_overrides_it()
-    test_the_environment_overrides_the_system_and_a_flag_overrides_the_environment()
-    test_an_explicit_gpus_per_task_displaces_the_systems_gpus_per_node()
-    test_the_cluster_name_picks_the_system_and_an_unknown_cluster_picks_none()
-    test_a_cluster_with_no_entry_runs_from_flags_and_the_environment_alone()
-    test_a_systems_file_adds_a_system(pathlib.Path(tempfile.mkdtemp()))
-    test_an_unknown_system_names_the_known_ones()
-    test_a_missing_required_field_names_its_flag_and_its_variable()
-    test_the_experiment_job_takes_only_its_own_fields_and_a_systems_gpu_count_fills_the_rest()
-    test_the_hardware_is_its_flag_then_its_variable_then_the_systems()
-    test_the_longest_time_limit_is_the_systems_unless_set_and_has_no_default()
-    with pytest.MonkeyPatch.context() as patch:
-        test_the_options_command_prints_one_option_per_line_or_the_hardware(patch)
-    with pytest.MonkeyPatch.context() as patch:
-        test_print_names_one_resolved_value_and_require_refuses_it_unset(patch)
-    test_the_sbatch_command_puts_the_options_before_the_script_and_keeps_its_arguments()
-    test_mem_flag_reaches_sbatch(pathlib.Path(tempfile.mkdtemp()))
-    with pytest.MonkeyPatch.context() as patch:
-        test_a_resource_extra_is_its_flag_then_its_variable_then_the_systems(patch, pathlib.Path(tempfile.mkdtemp()))
-    with pytest.MonkeyPatch.context() as patch:
-        test_repeated_print_names_print_one_value_per_line(patch, pathlib.Path(tempfile.mkdtemp()))
-    test_job_submit_exports_the_resolved_resource_extras(pathlib.Path(tempfile.mkdtemp()))
-    test_a_script_keeps_the_fields_its_header_pins_and_the_system_fills_the_rest(pathlib.Path(tempfile.mkdtemp()))
-    test_a_flag_beats_the_header_which_beats_our_variables_but_not_slurms(pathlib.Path(tempfile.mkdtemp()))
-    test_a_partition_picks_the_system_of_the_cluster_that_serves_it(pathlib.Path(tempfile.mkdtemp()))
-    test_an_image_job_runs_on_its_roles_partition_unless_a_flag_or_a_system_names_another(
-        pathlib.Path(tempfile.mkdtemp())
-    )

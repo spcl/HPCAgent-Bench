@@ -23,9 +23,10 @@
 #                                   builds against the vendor stack, so nothing downstream of it
 #                                   may invalidate it
 #   7  OpenMPI, tblis, HPTT, PAPI, Pluto
-#   8  python frameworks            moves with pyproject.toml (the `amdgpu` extra)
-#   9  dace @ extended              moves whenever the branch moves
-#  10  final gate (harnesses install and tool scripts are bound at launch)
+#   8  the image's own Python       numpy, scipy, mpi4py and cupy, built from source against this image
+#                                   (step 11); every other locked package -- torch, triton, dace, ... -- is
+#                                   installed at job start (launch_venv.sh), so a moved pin needs no rebuild
+#   9  final gate (harnesses install and tool scripts are bound at launch)
 #
 # ROCm 7.2.0 is the GLOBAL pin: SGLang consumes a vendor prebuilt already tagged rocm720, so
 # everything else matches it. AMD tags the .0 release without a patch digit -- `rocm7.2_*` IS
@@ -224,7 +225,7 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
       python3 python3-venv python3-dev \
       build-essential gcc g++ gfortran \
-      gdb valgrind util-linux hwloc msr-tools numactl heaptrack likwid strace ltrace binutils \
+      gdb valgrind util-linux hwloc msr-tools numactl heaptrack strace ltrace binutils \
       ca-certificates git curl wget openssh-client gnupg ripgrep fd-find jq less tree htop \
       unzip vim nano file bzip2 xz-utils patch diffutils gzip gawk \
       automake autoconf libtool bison flex texinfo gettext \
@@ -321,8 +322,8 @@ RUN set -eux; \
 # joins its continuation lines into ONE line, which would flatten a heredoc body, and BuildKit's
 # native heredoc form is not something every podman on this cluster supports.
 #
-# build_jobs is capped at 64 rather than left at nproc: llvm's and petsc's link steps at
-# 192-way parallelism are what turn a long build into an OOM-killed one. spack's own
+# build_jobs is capped at SPACK_BUILD_JOBS (build_common.sh ce_spack_jobs: the node's cores, one job per 8 GB): llvm's
+# and petsc's link steps at 192-way parallelism are what turn a long build into an OOM-killed one. spack's own
 # default of min(nproc, 16) is the other direction, and costs hours here.
 # The package repo is fetched HERE rather than left to spack. Spack clones a `git:` repo entry
 # in-process, so that clone goes through no retry of any kind, and a rate-limited GitHub kills
@@ -349,6 +350,8 @@ RUN set -eux; \
 # The hpcagent overlay repo (containers/images/lib/spack-overlay) sits ahead of builtin: its openblas keeps
 # runtime dispatch whole (no NO_AVX512 under +dynamic_dispatch). OpenBLAS is pinned to 0.3.30:
 # 0.3.34 segfaults row-major dgemm at M >= 8192, K >= 512 in its Haswell/Zen kernels (blas_gate.sh).
+# spack's global job budget; build.sh passes it (ce_spack_jobs).
+ARG SPACK_BUILD_JOBS=64
 COPY containers/images/lib/spack-overlay /opt/spack-overlay
 RUN set -eux; \
     git init -q "${SPACK_ROOT}"; \
@@ -357,7 +360,7 @@ RUN set -eux; \
     git -C "${SPACK_ROOT}" checkout -q FETCH_HEAD; \
     mkdir -p "${SPACK_ROOT}/etc/spack" /var/spack-stage "${SPACK_USER_CACHE_PATH}"; \
     build_jobs="$(nproc)"; \
-    if [ "${build_jobs}" -gt 64 ]; then build_jobs=64; fi; \
+    if [ "${build_jobs}" -gt "${SPACK_BUILD_JOBS}" ]; then build_jobs="${SPACK_BUILD_JOBS}"; fi; \
     git init -q /opt/spack-packages; \
     git -C /opt/spack-packages remote add origin https://github.com/spack/spack-packages.git; \
     gitretry -C /opt/spack-packages fetch -q --depth 1 origin "${SPACK_PACKAGES_REF}"; \
@@ -469,12 +472,16 @@ RUN set -eux; \
 # spack.yaml is WRITTEN, not built up by `spack config add`: a fresh environment has `view: true`,
 # a bool, and the first `config add view:default:...` walks into it and dies with `argument of
 # type 'bool' is not iterable` -- forty minutes after the gcc build it sits behind.
+# The spec names the variants: a bare gcc@16.2.0 also matches the external gcc spack detected, and `location -i`
+# refuses an ambiguous spec ("matches multiple packages").
 RUN set -eux; \
     spack="${SPACK_ROOT}/bin/spack"; \
-    "${spack}" install --fail-fast "gcc@${GCC_VERSION} +graphite +binutils"; \
-    "${spack}" compiler find --scope site "$("${spack}" location -i "gcc@${GCC_VERSION}")"; \
-    ln -sfn "$("${spack}" location -i "gcc@${GCC_VERSION}")" /opt/gcc; \
-    spack-cache-push "gcc@${GCC_VERSION}"; \
+    gcc_spec="gcc@${GCC_VERSION} +graphite +binutils"; \
+    "${spack}" install --fail-fast "${gcc_spec}"; \
+    gcc_prefix="$("${spack}" location -i "${gcc_spec}")"; \
+    "${spack}" compiler find --scope site "${gcc_prefix}"; \
+    ln -sfn "${gcc_prefix}" /opt/gcc; \
+    spack-cache-push "${gcc_spec}"; \
     mkdir -p "${SPACK_ENV_DIR}"; \
     printf '%s\n' \
       'spack:' \
@@ -492,6 +499,10 @@ RUN set -eux; \
       '      require: ["precision=float,double,long_double +mpi +openmp ldflags=-L/opt/gcc/lib64"]' \
       '    yaksa:' \
       "      require: [\"amdgpu_target=$(echo "${ROCM_ARCH}" | tr ";" ",")\"]" \
+      '    # hwloc +pci: MPICH finds the cxi NIC by its PCI bus id; a ~pci hwloc (a cached build was reused, as' \
+      '    # for libfabric below) asserts in MPI_Init at mpir_hwtopo.c io_device on every cross-node launch.' \
+      '    hwloc:' \
+      '      require: ["+pci"]' \
       '    # libfabric: OURS. Two separate mechanisms had to be closed to make that stick, and' \
       '    # each one silently produced an MPI that could not reach Slingshot.' \
       '    #' \
@@ -770,6 +781,10 @@ RUN set -eux; \
       esac; \
     done; \
     mpichversion | tee /tmp/mpichversion.txt; \
+    # The hwloc MPI links must see PCI devices, or MPI_Init asserts on the NIC lookup across nodes.
+    hw="$(ldd /opt/view/lib/libmpi.so | awk '/libhwloc/ {print $3}')"; \
+    { ldd "${hw}" | grep -q libpciaccess || ls "$(dirname "${hw}")"/hwloc/hwloc_pci.so >/dev/null 2>&1; } \
+      || { echo "MPI links ${hw:-no hwloc}, built without PCI support: cross-node MPI_Init would assert" >&2; exit 1; }; \
     # WHICH libfabric does this MPI actually link? Without this check cross-node MPI can run on
     # sockets undetected: a libfabric with providers
     # `psm3 sockets verbs` satisfies every check about MPICH itself. RPATH is what decides, so
@@ -802,6 +817,11 @@ RUN set -eux; \
     ldd "${libmpi}" | grep -qiE 'libamdhip64|libhsa-runtime64' \
       || { echo "${libmpi} links no ROCm runtime -- GPU buffers would go through host staging at best" >&2; \
            ldd "${libmpi}" >&2; exit 1; }; \
+    # ldd is transitive: a dependency that links ROCm satisfies it. MPICH's own GPU layer NEEDs the HIP runtime;
+    # judge-agent-cuda's MPL built without CUDA under a configure line that said CUDA, and only the query said NO.
+    readelf -d "${libmpi}" | grep -qE 'NEEDED.*libamdhip64\.so' \
+      || { echo "${libmpi} NEEDs no libamdhip64: MPL built without HIP, MPIX_GPU_query_support will say NO" >&2; \
+           exit 1; }; \
     test -f /opt/rocm/include/rccl/rccl.h || { echo "missing rccl.h" >&2; exit 1; }; \
     ls /opt/rocm/lib/librccl.so* >/dev/null \
       || { echo "librccl.so missing -- device collectives unavailable" >&2; exit 1; }; \
@@ -934,6 +954,28 @@ RUN set -eux; \
         || { echo "PAPI was built without the ${component} component" >&2; exit 1; }; \
     done
 
+# likwid from source, not Ubuntu's package. That package predates the MI300A CPU (family 0x19, model 0x90): likwid-perfctr
+# answers "Unsupported AMD Zen Processor" and knows no group. The model is in likwid after 5.5.1 (55575b48f7, "Add AMD
+# MI300A (Zen4)"), so a master commit is pinned. ACCESSMODE=perf_event: a container reaches no MSR, and the kernel's
+# perf_event interface is the one likwid can count through (live on the mi300 judge image, job 750681: Zen4 detected,
+# FLOPS_DP counted). No daemon and no frequency module, both need MSRs. The build only checks the binary runs: the
+# groups depend on the CPU of the node that builds the image.
+ARG LIKWID_REF=653ba0a01a4ce4bb6eeac66aa2a2ffb947239ea5
+RUN set -eux; \
+    git init -q /tmp/likwid; \
+    git -C /tmp/likwid remote add origin https://github.com/RRZE-HPC/likwid.git; \
+    gitretry -C /tmp/likwid fetch -q --depth 1 origin "${LIKWID_REF}"; \
+    git -C /tmp/likwid checkout -q FETCH_HEAD; \
+    cd /tmp/likwid; \
+    sed -i -e 's#^PREFIX ?= .*#PREFIX ?= /usr/local#' -e 's#^ACCESSMODE = .*#ACCESSMODE = perf_event#' \
+      -e 's#^BUILDDAEMON = .*#BUILDDAEMON = false#' -e 's#^BUILDFREQ = .*#BUILDFREQ = false#' config.mk; \
+    make -j"$(nproc)"; \
+    make install; \
+    cd /; \
+    rm -rf /tmp/likwid; \
+    ldconfig; \
+    likwid-perfctr -v
+
 # ---------------------------------------------------------------------------------------------
 # 10. Pluto -- polycc, the polyhedral source-to-source tool the `pluto` framework shells out to,
 # built against distro clang 17 by containers/images/lib/build-pluto.sh (which says why).
@@ -962,18 +1004,19 @@ RUN PLUTO_CLANG_MAJOR="${PLUTO_CLANG_MAJOR}" sh /build-pluto.sh && rm -rf /build
 # Ubuntu packages `libisl23` as a build dependency of gcc's Graphite pass. That copy shares ppcg's
 # isl's SONAME but predates `isl_id_set_alloc`, so at RUN time ppcg would die with a symbol lookup
 # error unless something puts /opt/ppcg-install/lib ahead of LD_LIBRARY_PATH. That "something" is
-# hpcagent_bench.ppcg_transform.ppcg_run_env, which every ppcg invocation goes through -- the
+# hpcagent_bench.polyhedral.ppcg.ppcg_run_env, which every ppcg invocation goes through -- the
 # smoke test below exercises the SAME fix, not a build-time-only workaround, so a green image
 # build is actually evidence the run-time path works too.
 #
-# PIN THE COMMIT once a build has been verified end-to-end -- ppcg has no tagged releases, so
-# `master` is a moving target and an unpinned clone here would make two builds of "the same" image
-# silently measure two different transforms.
+# The commit is pinned and must stay set: ppcg has no tagged releases, so `master` is a moving
+# target and an unpinned clone would make two builds of "the same" image measure two different
+# transforms. An empty PPCG_COMMIT fails the build.
 ARG PPCG_COMMIT=7cbf785210cdc1bd68fd277d2ecf7dd824da874a
 RUN set -eux; \
     gitretry clone --recursive https://repo.or.cz/ppcg.git /opt/ppcg; \
-    if [ -n "${PPCG_COMMIT}" ]; then git -C /opt/ppcg checkout "${PPCG_COMMIT}"; \
-      gitretry -C /opt/ppcg submodule update --init --recursive; fi; \
+    [ -n "${PPCG_COMMIT}" ] || { echo "PPCG_COMMIT is empty: pin a verified ppcg commit" >&2; exit 1; }; \
+    git -C /opt/ppcg checkout "${PPCG_COMMIT}"; \
+    gitretry -C /opt/ppcg submodule update --init --recursive; \
     cd /opt/ppcg; \
     ./autogen.sh; \
     ./configure --prefix=/opt/ppcg-install --with-clang-prefix="/usr/lib/llvm-${PLUTO_CLANG_MAJOR}" \
@@ -1229,7 +1272,7 @@ RUN set -eux; \
 
 # ---------------------------------------------------------------------------------------------
 # 13d. Polygeist -- cgeist + polygeist-opt (+ Polymer's Pluto scheduler, + MLIR's ROCm runtime) for the
-# polygeist_cpu / polygeist_gpu columns (hpcagent_bench/polyhedral/polygeist.py), from the hpcagent overlay's
+# polygeist_gpu column (hpcagent_bench/polyhedral/polygeist.py), from the hpcagent overlay's
 # `polygeist` package (which says why that source and that patch).
 #
 # Built against the environment's llvm by HASH, not by version: a standalone root concretized by version alone
@@ -1304,6 +1347,11 @@ RUN set -eux; \
     esac; \
     rm -f omp_probe.c libompprobe.so libgompprobe.so
 
+# SLEEF, shared and static (lib/install-sleef.sh): the vector math library Alloy's matrix offers beside libmvec; a
+# scope that picks it links a private copy from the static archive.
+COPY containers/images/lib/install-sleef.sh /tmp/install-sleef.sh
+RUN set -eux; /tmp/install-sleef.sh /usr/local; rm -f /tmp/install-sleef.sh
+
 COPY containers/images/lib/stdpar-gate.sh /stdpar-gate.sh
 COPY containers/images/lib/parallelizer-gate.sh /parallelizer-gate.sh
 RUN set -eux; \
@@ -1314,6 +1362,7 @@ RUN set -eux; \
     ln -sf "${mimalloc_so}" /usr/local/lib/libmimalloc.so; \
     ldconfig; \
     ls /usr/lib/x86_64-linux-gnu/libmvec.so.1; \
+    ls /usr/local/lib/libsleef.a /usr/local/lib/libsleefgnuabi.a /usr/local/lib/libsleefgnuabi.so; \
     for tool in polycc ppcg hipify-perl rocprofv3 rocprof-sys-sample \
                 rocprof-compute perf hipcc amdclang mpicc mpicc.mpich mpicxx.mpich \
                 mpifort.mpich pkg-config cmake ninja nm objdump gcc clang flang; do \
@@ -1346,14 +1395,14 @@ RUN set -eux; \
 # library on disk maps another family's runtime. containers/images/verify_image.py runs the same in a job.
 COPY containers/images/lib/openmp_gate.py containers/images/lib/omp_contexts.sh \
      containers/images/lib/openmp_probe.c containers/images/lib/openmp_probe.f90 containers/images/lib/judge_proxy_gate.py /tmp/one-openmp/
-# The gate's venv installs hpcagent-agent editable, and uv_build needs its module root; an agent step binds the
-# real agent/ over /opt/hpcagent-bench-agent, so the stub lives only for this step.
+# The gate's venv installs hpcagent-agent editable, and uv_build needs its module root and its README; an agent step
+# binds the real agent/ over /opt/hpcagent-bench-agent, so the stub lives only for this step.
 # The OpenMP catalog (hpcagent_bench/openmp/catalog.py) is measured here, once per image, into /opt/omp/catalog.json
 # where every job reads it. hpcagent_bench and the agent package are bind-mounted for this step only: no layer
 # carries them.
 RUN --mount=type=bind,source=hpcagent_bench,target=/hb-src/hpcagent_bench \
     --mount=type=bind,source=agent/hpcagent_agent,target=/hb-src/hpcagent_agent \
-    mkdir -p /opt/hpcagent-bench-agent/hpcagent_agent && touch /opt/hpcagent-bench-agent/hpcagent_agent/__init__.py \
+    mkdir -p /opt/hpcagent-bench-agent/hpcagent_agent && touch /opt/hpcagent-bench-agent/hpcagent_agent/__init__.py /opt/hpcagent-bench-agent/README.md \
     && HPCAGENT_BENCH_LAUNCH_ROOT=/opt/launch-gate UV_CACHE_DIR=/uv-cache /opt/launch/launch_venv.sh sh -eux -c '\
     python3 -c "import torch, glob, os; assert torch.version.hip, \"torch lost its HIP build\"; \
       lib = os.path.join(os.path.dirname(torch.__file__), \"lib\"); \
@@ -1391,7 +1440,7 @@ RUN --mount=type=bind,source=hpcagent_bench,target=/hb-src/hpcagent_bench \
     python3 /tmp/one-openmp/openmp_gate.py context --context gnu --wheels --torch; \
     python3 /tmp/one-openmp/openmp_gate.py context --context llvm --blas-in-context; \
     cd /hb-src && PYTHONDONTWRITEBYTECODE=1 python3 -m hpcagent_bench.openmp.catalog --write /opt/omp/catalog.json --check' \
-    && rm -rf /opt/launch-gate /tmp/one-openmp /opt/hpcagent-bench-agent/hpcagent_agent \
+    && rm -rf /opt/launch-gate /tmp/one-openmp /opt/hpcagent-bench-agent/hpcagent_agent /opt/hpcagent-bench-agent/README.md \
     && { mountpoint -q /uv-cache || rm -rf /uv-cache; }
 
 # LIBXSMM (dace's small-GEMM lowering; agents link -lxsmm): the last build step, so a change to it rebuilds

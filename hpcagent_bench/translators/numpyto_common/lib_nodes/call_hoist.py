@@ -63,6 +63,7 @@ __all__ = [
     "reshape_name_shape",
     "reshape_tuple_shape",
     "routed_extent",
+    "scan_shape",
     "values_operand_shape",
 ]
 
@@ -158,8 +159,8 @@ def leading_count_shape(
 
 def named_operand_shape(position: int) -> Callable[..., RuleResult]:
     """A rule for an op whose result has the declared shape of its Name operand at ``position``:
-    ``np.linalg.inv``, ``cholesky``, the ``np.fft`` transforms, ``roll``, ``tril``, ``triu`` (first
-    operand) and ``np.linalg.solve`` (x has b's shape)."""
+    ``np.linalg.inv``, ``cholesky``, the ``np.fft`` transforms, ``roll``, ``tril``, ``triu``, ``sort``,
+    ``argsort`` (first operand) and ``np.linalg.solve`` (x has b's shape)."""
 
     def rule(
         hoister: "CallHoister", op: str, args: Sequence[ast.expr], keywords: list[ast.keyword] | None
@@ -337,6 +338,20 @@ def diagonal_shape(
     return UNHANDLED
 
 
+def scan_shape(
+    hoister: "CallHoister", op: str, args: Sequence[ast.expr], keywords: list[ast.keyword] | None
+) -> RuleResult:
+    """``np.cumsum`` / ``np.cumprod`` of a known Name keep its shape along an axis (or over a 1-D
+    operand); without an axis an N-D operand flattens, which the scan expander refuses anyway. Unsized,
+    an inline ``np.cumsum(m, axis=0)[rows, cols]`` stayed buried in the subscript and reached the emitter."""
+    if not (args and isinstance(args[0], ast.Name)):
+        return UNHANDLED
+    shape = hoister.shape_table.get(args[0].id)
+    if not shape or (len(shape) > 1 and kwarg_or_pos(args, keywords, 1, "axis") is None):
+        return UNHANDLED
+    return tuple(shape)
+
+
 #: ``(ops, rule)`` in the order :meth:`CallHoister.derive_output_shape` tries them; the first rule
 #: covering the op that does not answer :data:`UNHANDLED` sizes the hoisted temp.
 OUTPUT_SHAPE_RULES: tuple[tuple[frozenset[str] | set[str], Callable[..., RuleResult]], ...] = (
@@ -352,13 +367,14 @@ OUTPUT_SHAPE_RULES: tuple[tuple[frozenset[str] | set[str], Callable[..., RuleRes
     (frozenset({"fft.fftn", "fft.ifftn", "fft.fft", "fft.ifft"}), named_operand_shape(0)),
     (frozenset({"fft.fftfreq"}), leading_count_shape),
     (frozenset({"diag"}), routed_extent),
-    (frozenset({"roll", "linalg.cholesky", "tril", "triu"}), named_operand_shape(0)),
+    (frozenset({"roll", "linalg.cholesky", "tril", "triu", "sort", "argsort"}), named_operand_shape(0)),
     (frozenset({"swapaxes", "expand_dims", "squeeze", "moveaxis"}), routed_extent),
     (frozenset({"reshape"}), reshape_name_shape),
     (frozenset({"concatenate"}), concatenate_shape),
     (ELEMENTWISE_SHAPE_OPS, elementwise_shape),
     (frozenset({"hstack"}), hstack_shape),
     (frozenset({"diff"}), diff_shape),
+    (frozenset({"cumsum", "cumprod"}), scan_shape),
     (frozenset({"transpose", "triu", "flip"}), permuted_shape),
     (
         frozenset({"sum", "max", "min", "mean", "prod", "std", "var", "argmax", "argmin", "linalg.norm"}),
@@ -408,6 +424,8 @@ SPILL_FIRST_OPERAND: frozenset[tuple[str, str]] = frozenset(
             "expand_dims",
             "squeeze",
             "moveaxis",
+            "sort",
+            "argsort",
         )
     }
     | {("np", "fft.fftn"), ("np", "fft.ifftn"), ("np", "fft.fft"), ("np", "fft.ifft")}
@@ -464,7 +482,7 @@ FFT_TRANSFORMS = frozenset({"fft.fftn", "fft.ifftn", "fft.fft", "fft.ifft"})
 #: Shape-preserving ops whose result inherits the source array's dtype: ``Xiv = np.reshape(Xi,
 #: (xn * yn,))`` with ``Xi`` int64 keeps Xiv int64, not the default double.
 SHAPE_PRESERVING_OPS = frozenset(
-    {"reshape", "repeat", "copy", "array", "asarray", "ascontiguousarray", "transpose", "flip"}
+    {"reshape", "repeat", "copy", "array", "asarray", "ascontiguousarray", "transpose", "flip", "sort"}
 )
 
 
@@ -531,6 +549,7 @@ class CallHoister(ast.NodeTransformer):
         return reads_complex(expr, self.local_dtypes)
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Hoist a registered NumPy call out of its expression into a temporary."""
         self.visit_call_children(node)
         self.hoist_argument_matmuls(node)
         key = numpy_call_key(node)
@@ -663,12 +682,20 @@ class CallHoister(ast.NodeTransformer):
 
     def type_array_temp(self, temp: str, op: str, node: ast.Call) -> None:
         """The element dtype of an array temp, where it is not the double default: ``argmax`` /
-        ``argmin`` produce int64 indices; complex operands (and every ``np.fft`` transform, even of
+        ``argmin`` / ``argsort`` produce int64 indices; complex operands (and every ``np.fft`` transform, even of
         a real input) give complex128; a shape-preserving op inherits its source's dtype; an
         all-integer elementwise ufunc, or an ``np.where`` over integer VALUES (the condition's dtype
         is ignored), stays int64 rather than round-tripping through a double."""
-        if op in {"argmax", "argmin"}:
+        if op in {"argmax", "argmin", "argsort"}:
             self.local_dtypes[temp] = "int64"
+        if op in {"cumsum", "cumprod"} and node.args and isinstance(node.args[0], ast.Name):
+            # numpy accumulates a bool or integer operand in the platform integer. A float scan runs in the
+            # accumulator dtype (float32 for a half or fp8 operand), so the store into the narrow output rounds once
+            # instead of every step stalling in a narrow temp.
+            src_dt = self.local_dtypes.get(node.args[0].id)
+            if src_dt is not None:
+                widened = src_dt in {"bool", "bool_"} or dtypes.is_integer(src_dt)
+                self.local_dtypes[temp] = "int64" if widened else dtypes.accumulator_dtype(src_dt)
         if self.infer_complex(node) or op in FFT_TRANSFORMS:
             self.local_dtypes[temp] = "complex128"
         if op in SHAPE_PRESERVING_OPS and node.args and temp not in self.local_dtypes:

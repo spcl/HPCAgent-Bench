@@ -4,7 +4,14 @@ import ast
 import copy
 from typing import cast
 
-from hpcagent_bench.translators.numpyto_common.ast_build import const_int, name_, store_, walk_nodes
+from hpcagent_bench.translators.numpyto_common.ast_build import (
+    const_int,
+    name_,
+    reads_any,
+    statement_lists,
+    store_,
+    walk_nodes,
+)
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import numpy_call_attr
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.common import (
     DesugarError,
@@ -47,6 +54,7 @@ class DiffToSliceDifference(RewritePass):
     __slots__ = ()
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Rewrite ``np.diff(p)`` as ``p[1:] - p[:-1]``."""
         self.generic_visit(node)
         if numpy_call_attr(node) != "diff" or len(node.args) != 1 or node.keywords:
             return node
@@ -75,6 +83,7 @@ class StripAstypeCopyKwarg(RewritePass):
     __slots__ = ()
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Drop the ``copy`` keyword of ``astype``."""
         self.generic_visit(node)
         if (
             isinstance(node.func, ast.Attribute)
@@ -136,6 +145,7 @@ class SegmentSumInline(RewritePass):
             self.changed = True
 
     def generic_visit(self, node: ast.AST) -> ast.AST:
+        """Inline the segment sums of every statement list under ``node``."""
         # Any statement list under the statement: inlined helpers put the pair inside the solver's loops.
         while any(self.rewrite_block(self.fn, body) for body in statement_lists(node)):
             self.changed = True
@@ -221,7 +231,7 @@ def may_write(stmt: ast.stmt, names: set[str]) -> bool:
                 return True
         if isinstance(node, ast.Call):
             operands = [node.func, *node.args, *(k.value for k in node.keywords)]
-            if any(isinstance(n, ast.Name) and n.id in names for o in operands for n in walk_nodes(o)):
+            if any(reads_any(o, names) for o in operands):
                 return True
     return False
 
@@ -267,19 +277,6 @@ def element_at(expr: ast.expr, j: ast.Name, ranks: dict[str, int]) -> ast.expr |
     return found[0] if found is not None and found[1] else None
 
 
-def statement_lists(node: ast.AST) -> list[list[ast.stmt]]:
-    """Every non-empty statement list in ``node``: bodies, else branches and finally blocks."""
-    lists: list[list[ast.stmt]] = []
-    for holder in walk_nodes(node):
-        if isinstance(holder, (ast.FunctionDef, ast.For, ast.While, ast.If, ast.With, ast.Try, ast.ExceptHandler)):
-            lists.append(holder.body)
-        if isinstance(holder, (ast.For, ast.While, ast.If, ast.Try)):
-            lists.append(holder.orelse)
-        if isinstance(holder, ast.Try):
-            lists.append(holder.finalbody)
-    return [stmts for stmts in lists if stmts]
-
-
 class RepeatCountsInline(RankedRewritePass):
     """``np.repeat(src, np.diff(p))`` -> a prefix-sum fill loop.
 
@@ -292,6 +289,7 @@ class RepeatCountsInline(RankedRewritePass):
     __slots__ = ()
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
+        """Inline the ``np.repeat`` by ``np.diff`` counts of an assignment as a fill loop."""
         self.generic_visit(node)
         calls = [
             n
@@ -342,6 +340,7 @@ class BincountInline(RankedRewritePass):
     __slots__ = ()
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
+        """Inline the ``np.bincount`` calls of an assignment as scatter-add loops."""
         self.generic_visit(node)
         calls = [
             n for n in walk_nodes(node.value) if isinstance(n, ast.Call) and numpy_call_attr(n) == "bincount" and n.args
@@ -385,6 +384,7 @@ class AddAtInline(RankedRewritePass):
     __slots__ = ()
 
     def visit_Expr(self, node: ast.Expr) -> ast.AST | list[ast.stmt]:
+        """Inline an ``np.<op>.at`` statement as a scatter loop."""
         self.generic_visit(node)
         call = node.value
         if not isinstance(call, ast.Call):
@@ -466,6 +466,7 @@ class SearchsortedMaterialize(RewritePass):
     __slots__ = ()
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
+        """Make the sorted operand of each ``np.searchsorted`` contiguous."""
         self.generic_visit(node)
         calls = [
             n

@@ -13,7 +13,6 @@ from hpcagent_bench.cache_files import write_atomic
 from hpcagent_bench.translators.numpyto_c.pluto_predicate import if_convert
 from hpcagent_bench.translators.numpyto_common import dtypes, operators, parallelism
 from hpcagent_bench.translators.numpyto_common.ast_build import (
-    const_int,
     line_of,
     name_,
     refuse_negative_int_power,
@@ -26,6 +25,7 @@ from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import (
     is_numpy_module,
 )
 from hpcagent_bench.translators.numpyto_common.emit_helpers.pinned import pinned_knobs
+from hpcagent_bench.translators.numpyto_common.emit_helpers.sort import sort_call
 from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import (
     IDENT_RE,
     loop_target_names,
@@ -46,6 +46,8 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes import (
     BLAS_GEMM_STRIDED_MARKER,
     FFT_LIBRARY_MARKER,
     FFTN_LIBRARY_MARKER,
+    SOLVE_LIBRARY_MARKER,
+    SORT_LIBRARY_MARKER,
 )
 from hpcagent_bench.translators.numpyto_common.limits import FIXPOINT_ROUNDS
 from hpcagent_bench.translators.numpyto_common.lowering import (
@@ -55,6 +57,7 @@ from hpcagent_bench.translators.numpyto_common.lowering import (
     walk_complex,
 )
 from hpcagent_bench.translators.numpyto_common.lowering.shape_reads import negative_literal_offset
+from hpcagent_bench.translators.numpyto_common.numpy_desugar.eigh import EIGH_LIBRARY_MARKER
 from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common.statement_desugar import binding_names
 from hpcagent_bench.translators.numpyto_common.subscripts import is_full_slice
@@ -97,6 +100,7 @@ __all__ = [
     "PLUTO_UNSCOPABLE_RE",
     "RESERVED_C_NAMES",
     "RESPELLING_SUFFIX",
+    "SORT_HELPER_CALL_RE",
     "STACK_BUDGET_BYTES",
     "STDLIB_STRING_NAMES",
     "CBodyEmitter",
@@ -164,8 +168,11 @@ __all__ = [
     "respelled_parameters",
     "respelled_shape",
     "respelled_unit",
+    "sort_helpers",
+    "sort_includes",
     "spelled_names",
     "unit_stride_offset",
+    "used_sorts",
     "value_dependent_test",
     "write_arith_header",
     "zero_fill_stmt",
@@ -174,12 +181,16 @@ __all__ = [
 
 @lru_cache(maxsize=None, typed=True)
 def c_type_(dtype: str) -> str:
+    """The C type of NumPy ``dtype``; ``double`` when none is recorded."""
     # dtype -> C type mapping lives in numpyto_common.dtypes (canonical int is int64_t);
     # a fixed, module-level static table, so the mapping is pure -- cached per emitted kernel.
+    if not dtype:
+        return "double"  # no dtype recorded: the float default
     try:
         return dtypes.c_type(dtype)
     except KeyError:
-        return "double"
+        # A typo or an unregistered dtype declared as double would compile and compute the wrong width.
+        raise NotImplementedError(f"no C type for dtype {dtype!r}") from None
 
 
 #: bare-name calls whose RESULT is an integer whatever the argument's dtype (see is_int_cast).
@@ -228,7 +239,9 @@ def pluto_call_free(name: str, args: str, hoisted: dict[str, str] | None = None)
 
 
 #: Constructs pet cannot model; the whole scop one lands in is rejected (POLYCC-007, POLYCC-013).
-PLUTO_UNSCOPABLE_RE = re.compile(r"\b(?:malloc|calloc|realloc|free|memset|memcpy|memmove|while)\s*\(")
+PLUTO_UNSCOPABLE_RE = re.compile(
+    r"\b(?:malloc|calloc|realloc|free|memset|memcpy|memmove|while|npb_(?:arg)?sort_\w+)\s*\("
+)
 
 #: pet DROPS a statement whose only write is a scop-external scalar (POLYCC-009), so a loop-less
 #: region would lose it and buy no schedule.
@@ -602,16 +615,23 @@ class CBodyEmitter(BaseEmitter):
         return any(self.scalar_ctypes.get(n, "").startswith(("double", "float")) for n in IDENT_RE.findall(cond))
 
     def emit_stmt(self, node: ast.stmt, indent: str) -> str:
-        """Base dispatch, plus one override: FFT_LIBRARY_MARKER needs several C statements (plan,
+        """Base dispatch, plus the library markers: FFT_LIBRARY_MARKER needs several C statements (plan,
         execute, destroy, an optional normalize loop -- see :meth:`emit_fft_library`), which the
-        base ``ast.Expr`` case (one expression, one ``;``) cannot hold. Every other statement kind
-        is unchanged."""
+        base ``ast.Expr`` case (one expression, one ``;``) cannot hold, and SORT_LIBRARY_MARKER calls a
+        prelude helper (:meth:`emit_sort_library`). Every other statement kind is unchanged."""
         if (
             isinstance(node, ast.Expr)
             and isinstance(node.value, ast.Call)
             and isinstance(node.value.func, ast.Name)
-            and node.value.func.id in (FFT_LIBRARY_MARKER, FFTN_LIBRARY_MARKER)
+            and node.value.func.id
+            in (FFT_LIBRARY_MARKER, FFTN_LIBRARY_MARKER, SORT_LIBRARY_MARKER, SOLVE_LIBRARY_MARKER, EIGH_LIBRARY_MARKER)
         ):
+            if node.value.func.id == EIGH_LIBRARY_MARKER:
+                return self.emit_eigh_library(node.value, indent)
+            if node.value.func.id == SOLVE_LIBRARY_MARKER:
+                return self.emit_solve_library(node.value, indent)
+            if node.value.func.id == SORT_LIBRARY_MARKER:
+                return self.emit_sort_library(node.value, indent)
             if node.value.func.id == FFTN_LIBRARY_MARKER:
                 return self.emit_fftn_library(node.value, indent)
             return self.emit_fft_library(node.value, indent)
@@ -624,6 +644,7 @@ class CBodyEmitter(BaseEmitter):
         return super().emit_stmt(node, indent)
 
     def emit_for(self, node: ast.For, indent: str) -> str:
+        """Emit a range loop as a C ``for``, with its OpenMP pragma where the loop allows one."""
         var, lo, hi, step = self.range_loop_bounds(node)
         args = parallelism.range_args(node)
 
@@ -695,6 +716,7 @@ class CBodyEmitter(BaseEmitter):
         return ""
 
     def emit_while(self, node: ast.While, indent: str) -> str:
+        """Emit a C ``while`` loop."""
         body = self.emit_block(node.body, indent + "  ")
         return f"{indent}while ({self.emit_expr(node.test)}) {{\n{body}\n{indent}}}"
 
@@ -715,6 +737,7 @@ class CBodyEmitter(BaseEmitter):
         return in_branch + list(self.heap_locals)
 
     def emit_return(self, node: ast.Return, indent: str) -> str:
+        """Emit a return: dropped in the kernel, a C return that frees live heap locals in a helper."""
         # In the (void) kernel a return is dropped; in a HELPER function it's a real C return.
         mode = self.return_mode
         if mode is None:
@@ -763,6 +786,7 @@ class CBodyEmitter(BaseEmitter):
         return "\n".join([self.emit_assign(assign, indent), *frees, f"{indent}return;"])
 
     def emit_if(self, node: ast.If, indent: str) -> str:
+        """Emit a C ``if``, keeping only the deferred allocations both branches make."""
         hoisted = self.declare_inline_locals_before(node, indent)
         # Each branch starts from the allocations made before the ``if``; after it, only those both paths made hold.
         before = dict(self._deferred_alloc_size)
@@ -864,6 +888,7 @@ class CBodyEmitter(BaseEmitter):
         return fill_loop_stmt(name, list(dims), size, "1" if kind in ("ones", "ones_like") else "0", indent)
 
     def emit_assign(self, node: ast.Assign, indent: str) -> str:
+        """Emit one assignment as C statements."""
         if len(node.targets) != 1:
             raise NotImplementedError("chained assignment not supported")
         target = node.targets[0]
@@ -975,6 +1000,7 @@ class CBodyEmitter(BaseEmitter):
         return "\n".join(lines)
 
     def emit_augassign(self, node: ast.AugAssign, indent: str) -> str:
+        """Emit an augmented assignment; ``//=`` and ``%=`` expand to their NumPy-semantics helpers."""
         # // and % have no C compound operator with numpy semantics (// needs int_floor,
         # % needs python_mod's divisor sign). Expand ``t //= v`` / ``t %= v`` to ``t = t <op> v``
         # and route the RHS through the BinOp emitter, which applies the right helper (and any
@@ -1033,9 +1059,11 @@ class CBodyEmitter(BaseEmitter):
     # expression-level
 
     def wrap_narrow(self, text: str, wrap: str) -> str:
+        """``text`` cast to the C type of ``wrap``."""
         return f"(({c_type_(wrap)})({text}))"
 
     def emit_expr_inner(self, node: ast.expr) -> str:
+        """Emit one expression as C."""
         if isinstance(node, ast.Constant):
             return self.emit_constant(node.value)
         if isinstance(node, ast.Name):
@@ -1096,6 +1124,7 @@ class CBodyEmitter(BaseEmitter):
         raise NotImplementedError(f"literal {v!r}")
 
     def emit_unaryop(self, node: ast.UnaryOp) -> str:
+        """Emit a unary operation; ``~`` on a boolean is logical negation."""
         # ~x on a boolean operand is numpy logical negation, not bitwise NOT -- emit ! so a 0/1 bool inverts to 1/0.
         if isinstance(node.op, ast.Invert) and self.operand_is_bool(node.operand):
             return f"(!{self.emit_expr(node.operand)})"
@@ -1105,6 +1134,7 @@ class CBodyEmitter(BaseEmitter):
         return f"({op}{self.emit_expr(node.operand)})"
 
     def emit_binop(self, node: ast.BinOp) -> str:
+        """Emit a binary operation with NumPy semantics for power, floor division and modulo."""
         # a ** b -> pow(a, b); on a complex base, a**2 -> a*a (cheaper), any other exponent -> cpow(a, k).
         if isinstance(node.op, ast.Pow):
             if self.is_complex_operand(node.left):
@@ -1206,6 +1236,7 @@ class CBodyEmitter(BaseEmitter):
                 node.slice = self.dim_minus_k(shape[0], k, sl)
 
     def emit_subscript(self, node: ast.Subscript) -> str:
+        """Emit a subscript as a flattened C index."""
         # numpy negative index a[-1] -> explicit a[N-1]; done first so flatten/chained paths below see it normalized.
         self.normalize_negative_indices(node)
         # Fold a constant-index subscript of a tuple literal: (n,)[0] -> n.
@@ -1338,6 +1369,7 @@ class CBodyEmitter(BaseEmitter):
         return self.emit_expr(node)
 
     def emit_call(self, node: ast.Call) -> str:
+        """Emit a call as its C function or intrinsic."""
         if isinstance(node.func, ast.Name):
             return self.emit_name_call(node, node.func.id)
         # np.X(arg) / arr.X(...): handle passthrough/identity intrinsics that survived lowering.
@@ -1499,6 +1531,22 @@ class CBodyEmitter(BaseEmitter):
             return f"{self.math_name('hypot')}({self.emit_expr(node.args[0])}, {self.emit_expr(node.args[1])})"
         return None
 
+    def blas_gemm_routine(self, operands: Sequence[str]) -> tuple[str, str, str, str]:
+        """``(routine, alpha, beta, declarations)`` of the CBLAS gemm over ``operands`` (a, b, out), read from their
+        declared element types: ``s``/``d`` gemm for real operands at the kernel's float, ``c``/``z`` for complex
+        ones. A complex gemm takes ``alpha`` and ``beta`` by pointer, so ``declarations`` binds them to ``{re, im}``
+        arrays (valid C and C++, which has no compound literals) in a block around the call. Mixed real and complex
+        operands raise here: :meth:`emit_blas_gemm` widens the real ones first, the strided marker never has them."""
+        f32 = self.is_float32_kernel()
+        complex_ = [self.is_complex_name(name) for name in operands]
+        if not any(complex_):
+            return ("cblas_sgemm", "1.0f", "0.0f", "") if f32 else ("cblas_dgemm", "1.0", "0.0", "")
+        if not all(complex_):
+            raise NotImplementedError(f"gemm over mixed real and complex operands {list(operands)}")
+        real = "float" if f32 else "double"
+        declarations = f"const {real} __gemm_one[2] = {{1, 0}}, __gemm_zero[2] = {{0, 0}}; "
+        return ("cblas_cgemm" if f32 else "cblas_zgemm"), "__gemm_one", "__gemm_zero", declarations
+
     def emit_blas_gemm(self, node: ast.Call) -> str:
         """Render the dense 2-D GEMM marker as a CBLAS call.
 
@@ -1510,17 +1558,52 @@ class CBodyEmitter(BaseEmitter):
             raise NotImplementedError("the gemm marker takes three array names")
         a, b, out = operands
         m, n, k = (self.emit_expr(arg) for arg in node.args[3:])
-        f32 = self.is_float32_kernel()
-        gemm = "cblas_sgemm" if f32 else "cblas_dgemm"
-        one, zero = ("1.0f", "0.0f") if f32 else ("1.0", "0.0")
+        if self.is_complex_name(out) and not (self.is_complex_name(a) and self.is_complex_name(b)):
+            return self.emit_widened_gemm(a, b, out, (m, n, k))
+        gemm, one, zero, declarations = self.blas_gemm_routine(operands)
         # Explicit (blasint) casts: blasint is 32-bit unless OpenBLAS was built INTERFACE64, while
         # every extent here is int64_t, so the implicit narrowing is a -Wconversion diagnostic. Only
         # single extents are passed (never their product), and no corpus dimension approaches 2**31.
         dims = ", ".join(f"(blasint)({e})" for e in (m, n, k))
-        return (
+        call = (
             f"{gemm}(CblasRowMajor, CblasNoTrans, CblasNoTrans, {dims}, "
             f"{one}, {a}, (blasint)({k}), {b}, (blasint)({n}), {zero}, {out}, (blasint)({n}))"
         )
+        return f"{{ {declarations}{call}; }}" if declarations else call
+
+    def is_complex_name(self, name: str) -> bool:
+        """Whether ``name`` has a complex dtype."""
+        return str(self.name_dtype(name) or "").startswith("complex")
+
+    def emit_widened_gemm(self, a: str, b: str, out: str, extents: tuple[str, str, str]) -> str:
+        """A dense gemm with a real and a complex operand (``A @ B`` with one side real, numpy's promotion): each real
+        operand is copied into a complex scratch of the output's element type, then the complex gemm runs. CBLAS
+        has no mixed gemm; the copy is O(size) beside the O(m n k) product."""
+        m, n, k = extents
+        wide = c_type_(str(self.name_dtype(out)))
+        lines, scratch = [], []
+        args = []
+        for name, size in ((a, f"({m}) * ({k})"), (b, f"({k}) * ({n})")):
+            if self.is_complex_name(name):
+                args.append(name)
+                continue
+            tmp = f"__gemm_wide_{name}"
+            nbytes = byte_count(size, wide)
+            lines += [
+                f"{wide} *{tmp} = ({wide} *)malloc({nbytes});",
+                alloc_check(tmp, nbytes, ""),
+                f"for (int64_t __gemm_i = 0; __gemm_i < {size}; ++__gemm_i) {tmp}[__gemm_i] = ({wide})({name}[__gemm_i]);",
+            ]
+            args.append(tmp)
+            scratch.append(tmp)
+        gemm, one, zero, declarations = self.blas_gemm_routine([out, out, out])
+        dims = ", ".join(f"(blasint)({e})" for e in (m, n, k))
+        lines.append(
+            f"{declarations}{gemm}(CblasRowMajor, CblasNoTrans, CblasNoTrans, {dims}, "
+            f"{one}, {args[0]}, (blasint)({k}), {args[1]}, (blasint)({n}), {zero}, {out}, (blasint)({n}));"
+        )
+        lines += [f"free({tmp});" for tmp in scratch]
+        return "{ " + " ".join(lines) + " }"
 
     def emit_blas_gemm_strided(self, node: ast.Call) -> str:
         """Render the strided gemm marker (see BLAS_GEMM_STRIDED_MARKER) as one CBLAS call, each operand the
@@ -1530,16 +1613,78 @@ class CBodyEmitter(BaseEmitter):
         if len(buffers) != 3 or len(trans) != 2 or len(node.args) != 14:
             raise NotImplementedError("the strided gemm marker takes three array names and two 0/1 literals")
         m, n, k, lda, ldb, ldc, *offsets = (self.emit_expr(arg) for arg in (*node.args[3:6], *node.args[8:]))
-        f32 = self.is_float32_kernel()
-        gemm = "cblas_sgemm" if f32 else "cblas_dgemm"
-        one, zero = ("1.0f", "0.0f") if f32 else ("1.0", "0.0")
+        gemm, one, zero, declarations = self.blas_gemm_routine(buffers)
         ta, tb = ("CblasTrans" if t else "CblasNoTrans" for t in trans)
         a, b, out = (f"({buf} + ({off}))" for buf, off in zip(buffers, offsets, strict=True))
         # (blasint) casts as in emit_blas_gemm: every extent and leading dimension is one int64_t.
         dims = ", ".join(f"(blasint)({e})" for e in (m, n, k))
-        return (
+        call = (
             f"{gemm}(CblasRowMajor, {ta}, {tb}, {dims}, {one}, {a}, (blasint)({lda}), {b}, (blasint)({ldb}), "
             f"{zero}, {out}, (blasint)({ldc}))"
+        )
+        return f"{{ {declarations}{call}; }}" if declarations else call
+
+    def emit_eigh_library(self, node: ast.Call, indent: str) -> str:
+        """Render the eigh marker (see EIGH_LIBRARY_MARKER) as one LAPACKE ``?syevd`` / ``?heevd``: ``y`` (n x n,
+        row-major) holds the Hermitian matrix and is overwritten by the eigenvector columns, ``w`` by the ascending
+        eigenvalues."""
+        w, y, n_node = node.args
+        if not isinstance(w, ast.Name) or not isinstance(y, ast.Name):
+            raise NotImplementedError("eigh library call: operands must be Names")
+        dtype = self.dtype_for_name(y.id) or ""
+        routines = {
+            "float32": ("ssyevd", "float"),
+            "float64": ("dsyevd", "double"),
+            "complex64": ("cheevd", "lapack_complex_float"),
+            "complex128": ("zheevd", "lapack_complex_double"),
+        }
+        if dtype not in routines:
+            raise NotImplementedError(f"eigh library call: no LAPACK routine for dtype {dtype!r}")
+        routine, ctype = routines[dtype]
+        n = self.emit_expr(n_node)
+        return "\n".join(
+            [
+                f"{indent}{{",
+                f"{indent}  /* {w.id}, {y.id} = eigh(A): A {y.id} = {y.id} diag({w.id}) for the Hermitian n x n A, n = {n}; "
+                f"eigenvalues ascending, eigenvectors in the columns; LAPACK {routine} (lower triangle) */",
+                f"{indent}  lapack_int __eig_n = (lapack_int)({n});",
+                f"{indent}  LAPACKE_{routine}(LAPACK_ROW_MAJOR, 'V', 'L', __eig_n, ({ctype} *)({y.id}), __eig_n, {w.id});",
+                f"{indent}}}",
+            ]
+        )
+
+    def emit_solve_library(self, node: ast.Call, indent: str) -> str:
+        """Render the solve marker (see SOLVE_LIBRARY_MARKER) as one LAPACKE ``?gesv`` on the row-major working copies:
+        ``aw`` (n x n, overwritten by its LU factors) and ``x`` (the right-hand side, overwritten by the solution)."""
+        aw, x, n_node, nrhs_node = node.args
+        if not isinstance(aw, ast.Name) or not isinstance(x, ast.Name):
+            raise NotImplementedError("np.linalg.solve library call: operands must be Names")
+        dtype = self.dtype_for_name(aw.id) or self.dtype_for_name(x.id) or ""
+        routines = {
+            "float32": ("s", "float"),
+            "float64": ("d", "double"),
+            "complex64": ("c", "lapack_complex_float"),
+            "complex128": ("z", "lapack_complex_double"),
+        }
+        if dtype not in routines:
+            raise NotImplementedError(f"np.linalg.solve library call: no LAPACK routine for dtype {dtype!r}")
+        letter, ctype = routines[dtype]
+        n, nrhs = self.emit_expr(n_node), self.emit_expr(nrhs_node)
+        return "\n".join(
+            [
+                f"{indent}{{",
+                f"{indent}  /* {x.id} = solve(A, B): A {x.id} = B for the n x n A, n = {n}, nrhs = {nrhs}; "
+                f"LAPACK {letter}gesv (LU with partial pivoting) */",
+                f"{indent}  lapack_int __sol_n = (lapack_int)({n});",
+                f"{indent}  lapack_int *__sol_ipiv = (lapack_int *)malloc((size_t)__sol_n * sizeof(lapack_int));",
+                alloc_check("__sol_ipiv", "(size_t)__sol_n * sizeof(lapack_int)", f"{indent}  "),
+                (
+                    f"{indent}  LAPACKE_{letter}gesv(LAPACK_ROW_MAJOR, __sol_n, (lapack_int)({nrhs}), ({ctype} *)({aw.id}), "
+                    f"__sol_n, __sol_ipiv, ({ctype} *)({x.id}), (lapack_int)({nrhs}));"
+                ),
+                f"{indent}  free(__sol_ipiv);",
+                f"{indent}}}",
+            ]
         )
 
     def emit_fft_library(self, node: ast.Call, indent: str) -> str:
@@ -1652,6 +1797,21 @@ class CBodyEmitter(BaseEmitter):
             ]
         lines += [f"{indent}  }}", f"{indent}}}"]
         return "\n".join(lines)
+
+    def emit_sort_library(self, node: ast.Call, indent: str) -> str:
+        """Render the sort marker as one call to the ``npb_[arg]sort_<ctype>`` helper :func:`sort_helpers` defines
+        (qsort in C, std::sort / std::stable_sort in C++). The casts flatten a Pluto VLA to the helper's pointer."""
+        sort = sort_call(node)
+        ctype, out_ctype = (
+            c_type_(self.dtype_for_name(name) or default_float_dtype(self.kir)) for name in (sort.src, sort.out)
+        )
+        if out_ctype != (c_type_("int64") if sort.argsort else ctype) or not ctype.isidentifier():
+            raise NotImplementedError(f"{sort.helper}: {sort.out} ({out_ctype}) cannot hold {sort.src} ({ctype})")
+        rows = " * ".join(f"(int64_t)({self.emit_expr(e)})" for e in sort.rows) or "(int64_t)1"
+        return (
+            f"{indent}{sort.helper}_{ctype}(({out_ctype} *)({sort.out}), (const {ctype} *)({sort.src}), {rows}, "
+            f"(int64_t)({self.emit_expr(sort.n)}));"
+        )
 
     def emit_true_divide(self, node: ast.BinOp) -> str:
         """numpy ``/`` mixing a float and a Python int yields the FLOAT's own precision -- NEP 50
@@ -1850,6 +2010,7 @@ class CBodyEmitter(BaseEmitter):
         return isinstance(node, ast.Call)  # a lowered call returns a value
 
     def array_names(self) -> set[str]:
+        """The names of the kernel's arrays and zeros locals."""
         return {a.name for a in self.kir.arrays} | set(self.kir.zeros_locals)
 
     def is_complex_operand(self, node: ast.expr) -> bool:
@@ -1920,6 +2081,7 @@ class CBodyEmitter(BaseEmitter):
         return fn
 
     def dtype_for_name(self, name: str) -> str | None:
+        """The dtype of a local or array ``name``, or None."""
         local_dtypes = self.kir.local_dtypes
         dt = local_dtypes.get(name)
         if dt is None:
@@ -2474,6 +2636,7 @@ class LocalGroups:
 
     @staticmethod
     def of(kir: KernelIR, implicit: list[tuple[str, str]]) -> "LocalGroups":
+        """Sort a kernel's zeros locals into parameter fills, loop locals and function-top locals."""
         params = set(kir.param_order())
         loop_iters = loop_target_names(kir.tree)
         computed_scalars: set[str] = {n for n, unused in implicit} | set(kir.int_locals)
@@ -2514,6 +2677,7 @@ class FunctionTopDecls:
         self.stack_used = 0
 
     def declare(self, name: str, shape: tuple[str, ...], c_type: str) -> None:
+        """Declare one function-top local, on the stack or the heap by its size."""
         indent = self.indent
         size = flat_size(shape)
         stack_bytes = literal_stack_bytes(size, c_type)
@@ -2725,7 +2889,11 @@ C_HEADER = (
     "/* Python ``%`` returns sign of divisor; C returns sign of dividend. Same\n"
     " * type-dispatch as int_floor: integer operands use the exact integer form,\n"
     " * floating operands numpy's npy_remainder (see python_fmod). */\n"
-    "static inline NPB_HD int64_t __npb_mod_i(int64_t a, int64_t b) { return (a % b + b) % b; }\n"
+    "/* Not (a % b + b) % b, which overflows once |b| > INT64_MAX / 2. */\n"
+    "static inline NPB_HD int64_t __npb_mod_i(int64_t a, int64_t b) {\n"
+    "    int64_t r = a % b;\n"
+    "    return (r != 0 && ((r < 0) != (b < 0))) ? r + b : r;\n"
+    "}\n"
     "/* Floating-point ``%``: numpy's floored modulo takes the sign of the\n"
     " * divisor, which integer ``python_mod`` cannot express on doubles.\n"
     " * Mirrors numpy ``npy_remainder`` (fmod + sign-of-divisor fixup). */\n"
@@ -2903,7 +3071,8 @@ CPP_ARITH = (
     "template <class A, class B>\n"
     "constexpr NPB_HD auto python_mod(A a, B b) {\n"
     "    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {\n"
-    "        return (a % b + b) % b;\n"
+    "        const auto r = a % b;\n"
+    "        return (r != 0 && ((r < 0) != (b < 0))) ? r + b : r;\n"
     "    } else {\n"
     "        double m = std::fmod(static_cast<double>(a), static_cast<double>(b));\n"
     "        if (m != 0.0 && ((b < 0.0) != (m < 0.0))) m += static_cast<double>(b);\n"
@@ -2930,6 +3099,18 @@ def blas_include(body: str) -> str:
     return "#include <cblas.h>\n" if "cblas_" in body else ""
 
 
+def lapack_include(body: str) -> str:
+    """``#include <lapacke.h>`` when this body calls a LAPACKE routine (OpenBLAS ships it), else nothing. Its complex
+    types are the kernel's own ``_Complex`` ones (LAPACK_COMPLEX_CUSTOM): the default pulls in <complex.h>, whose bare
+    ``I`` macro would collide with a kernel variable named ``I``."""
+    if "LAPACKE_" not in body:
+        return ""
+    return (
+        "#define LAPACK_COMPLEX_CUSTOM\n#define lapack_complex_float float _Complex\n"
+        "#define lapack_complex_double double _Complex\n#include <lapacke.h>\n"
+    )
+
+
 def fftw_include(body: str) -> str:
     """``#include <fftw3.h>`` when this body calls fftw(f)_plan_dft_1d / _plan_many_dft, else nothing.
 
@@ -2937,6 +3118,92 @@ def fftw_include(body: str) -> str:
     needs no wrapper either.
     """
     return "#include <fftw3.h>\n" if "_plan_dft_1d(" in body or "_plan_many_dft(" in body else ""
+
+
+#: A call :meth:`CBodyEmitter.emit_sort_library` emitted: group 1 ``arg`` for an argsort, group 2 the element ctype.
+SORT_HELPER_CALL_RE = re.compile(r"\bnpb_(arg)?sort_(\w+)\(")
+
+
+def used_sorts(text: str) -> set[tuple[bool, str]]:
+    """``(argsort, ctype)`` of every sort helper ``text`` calls."""
+    return {(bool(m.group(1)), m.group(2)) for m in SORT_HELPER_CALL_RE.finditer(text)}
+
+
+def sort_includes(text: str, cpp: bool) -> str:
+    """The C++ headers the sort helpers use, outside the ``extern "C"`` block (C's are in its header)."""
+    return "#include <algorithm>\n#include <numeric>\n" if cpp and used_sorts(text) else ""
+
+
+def sort_helpers(text: str, cpp: bool) -> str:
+    """The ``npb_[arg]sort_<ctype>(out, src, rows, n)`` helpers ``text`` calls: each ``n``-long row of ``src`` sorted
+    ascending, NaN last as numpy, into ``out`` -- the values, or for argsort the int64 indices with ties in index
+    order (stable). C sorts with ``qsort``, argsort through (value, index) pairs; C++ with ``std::sort`` and an
+    index ``std::stable_sort``."""
+    used = used_sorts(text)
+    out = []
+    for t in sorted({ctype for unused, ctype in used}):
+        isnan = "std::isnan" if cpp else "isnan"
+        # NaN last for float keys; an integer key has no NaN, and C's isnan refuses one.
+        integer = t.startswith(("int", "uint")) or t in ("bool", "char")
+        less = "a < b" if integer else f"!{isnan}(a) && ({isnan}(b) || a < b)"
+        out.append(f"static inline int npb_sort_less_{t}(const {t} a, const {t} b) {{\n    return {less};\n}}\n")
+        if cpp:
+            if (False, t) in used:
+                out.append(
+                    f"static void npb_sort_{t}({t} *out, const {t} *src, int64_t rows, int64_t n) {{\n"
+                    "    if (out != src) std::copy(src, src + rows * n, out);\n"
+                    f"    for (int64_t r = 0; r < rows; ++r) std::sort(out + r * n, out + (r + 1) * n, npb_sort_less_{t});\n"
+                    "}\n"
+                )
+            if (True, t) in used:
+                out.append(
+                    f"static void npb_argsort_{t}(int64_t *out, const {t} *src, int64_t rows, int64_t n) {{\n"
+                    "    for (int64_t r = 0; r < rows; ++r) {\n"
+                    f"        const {t} *keys = src + r * n;\n"
+                    "        std::iota(out + r * n, out + (r + 1) * n, int64_t{0});\n"
+                    "        std::stable_sort(out + r * n, out + (r + 1) * n,\n"
+                    f"                         [keys](int64_t a, int64_t b) {{ return npb_sort_less_{t}(keys[a], keys[b]); }});\n"
+                    "    }\n"
+                    "}\n"
+                )
+            continue
+        out.append(
+            f"static int npb_sort_cmp_{t}(const void *pa, const void *pb) {{\n"
+            f"    const {t} a = *(const {t} *)pa, b = *(const {t} *)pb;\n"
+            f"    return npb_sort_less_{t}(b, a) - npb_sort_less_{t}(a, b);\n"
+            "}\n"
+        )
+        if (False, t) in used:
+            out.append(
+                f"static void npb_sort_{t}({t} *out, const {t} *src, int64_t rows, int64_t n) {{\n"
+                f"    if (out != src) memcpy(out, src, (size_t)(rows * n) * sizeof({t}));\n"
+                f"    for (int64_t r = 0; r < rows; ++r) qsort(out + r * n, (size_t)n, sizeof({t}), npb_sort_cmp_{t});\n"
+                "}\n"
+            )
+        if (True, t) in used:
+            pair = f"npb_sort_pair_{t}"
+            out.append(
+                f"typedef struct {{\n    {t} v;\n    int64_t i;\n}} {pair};\n"
+                f"static int npb_argsort_cmp_{t}(const void *pa, const void *pb) {{\n"
+                f"    const {pair} *a = (const {pair} *)pa, *b = (const {pair} *)pb;\n"
+                f"    const int c = npb_sort_cmp_{t}(&a->v, &b->v);\n"
+                "    return c != 0 ? c : (a->i > b->i) - (a->i < b->i);\n"
+                "}\n"
+                f"static void npb_argsort_{t}(int64_t *out, const {t} *src, int64_t rows, int64_t n) {{\n"
+                f"    {pair} *pairs = ({pair} *)malloc((size_t)n * sizeof({pair}));\n"
+                f'    __npb_alloc_check(pairs, (size_t)n * sizeof({pair}), "argsort pairs");\n'
+                "    for (int64_t r = 0; r < rows; ++r) {\n"
+                "        for (int64_t j = 0; j < n; ++j) {\n"
+                "            pairs[j].v = src[r * n + j];\n"
+                "            pairs[j].i = j;\n"
+                "        }\n"
+                f"        qsort(pairs, (size_t)n, sizeof({pair}), npb_argsort_cmp_{t});\n"
+                "        for (int64_t j = 0; j < n; ++j) out[r * n + j] = pairs[j].i;\n"
+                "    }\n"
+                "    free(pairs);\n"
+                "}\n"
+            )
+    return "".join(out)
 
 
 CPP_HEADER = CPP_ARITH + '\nextern "C" {\n'
@@ -3514,14 +3781,17 @@ class ReservedNameRespelling(ast.NodeTransformer):
         self.helpers = helpers
 
     def visit_Name(self, node: ast.Name) -> ast.Name:
+        """Respell a reserved name."""
         node.id = self.respellings.get(node.id, node.id)
         return node
 
     def visit_arg(self, node: ast.arg) -> ast.arg:
+        """Respell a reserved parameter name."""
         node.arg = self.respellings.get(node.arg, node.arg)
         return node
 
     def visit_Call(self, node: ast.Call) -> ast.Call:
+        """Respell a call's arguments, and its callee only if it is a helper."""
         if isinstance(node.func, ast.Name) and node.func.id not in self.helpers:
             node.args = [self.visit(arg) for arg in node.args]
             node.keywords = [self.visit(keyword) for keyword in node.keywords]
@@ -3664,17 +3934,20 @@ def c_family_source(
     body = emit_body(kir, indent="        ", parallel=parallel)
     consts = pinned_const_block(kir)
     prelude, epilogue, footer = (CPP_PRELUDE, CPP_EPILOGUE, CPP_FOOTER) if cpp else (C_PRELUDE, C_EPILOGUE, "")
+    calls = helpers + body
     return (
-        f"{header}{blas_include(body)}{fftw_include(body)}{fp8_prelude(kir)}\n{consts}{helpers}{signature} {{\n"
-        f"{prelude}{body}\n{epilogue}}}\n{footer}"
+        f"{sort_includes(calls, cpp)}{header}{blas_include(body)}{lapack_include(body)}{fftw_include(body)}{fp8_prelude(kir)}"
+        f"{sort_helpers(calls, cpp)}\n{consts}{helpers}{signature} {{\n{prelude}{body}\n{epilogue}}}\n{footer}"
     )
 
 
 def emit_c(kir: KernelIR, fn_name: str | None = None) -> str:
+    """Emit the kernel as C source."""
     return c_family_source(kir, fn_name or f"{kir.kernel_name}_d_c", C_HEADER, cpp=False)
 
 
 def emit_cpp(kir: KernelIR, fn_name: str | None = None) -> str:
+    """Emit the kernel as C++ source."""
     return c_family_source(kir, fn_name or f"{kir.kernel_name}_d", CPP_HEADER, cpp=True)
 
 
@@ -3717,6 +3990,7 @@ def emit_pluto_signature(kir: KernelIR, fn_name: str, multidim: set[str]) -> str
 
 
 def emit_pluto(kir: KernelIR, fn_name: str | None = None) -> str:
+    """Emit the kernel as C for Pluto: affine array parameters, loop nests inside ``#pragma scop``."""
     name = fn_name or f"{kir.kernel_name}_d_pluto"
     kir = c_spelling(kir)
     # Rank>=2 array params are direct VLA parameters so polycc/pet see affine references; rank-1 stays flat/cast-view.
@@ -3729,7 +4003,8 @@ def emit_pluto(kir: KernelIR, fn_name: str | None = None) -> str:
     free_block = (frees + "\n") if frees else ""
     # A helper the frontend could not inline (it returns an array, ...) is a plain C function; its calls stay
     # outside every scop (CBodyEmitter.pluto_unscopable).
+    helpers = emit_c_helpers(kir)
     return (
-        f"{C_HEADER}{fp8_prelude(kir)}\n{pinned_const_block(kir)}{emit_c_helpers(kir)}{signature} {{\n{C_PRELUDE}"
-        f"{decl_block}{body}\n{free_block}{C_EPILOGUE}}}\n"
+        f"{C_HEADER}{fp8_prelude(kir)}{sort_helpers(helpers + body, cpp=False)}\n{pinned_const_block(kir)}{helpers}"
+        f"{signature} {{\n{C_PRELUDE}{decl_block}{body}\n{free_block}{C_EPILOGUE}}}\n"
     )

@@ -13,6 +13,7 @@ from hpcagent_bench import framework_cache as fc
 from hpcagent_bench.categories import Language
 from hpcagent_bench.harness import agent
 from hpcagent_bench.spec import BenchSpec
+from hpcagent_bench.translators.numpyto_common import emit_io
 
 KERNEL = "loop_level_reasoning/tsvc_2_s235/tsvc_2_s235"
 
@@ -73,22 +74,42 @@ def test_a_translator_source_change_forces_a_reemit(translator_tree: pathlib.Pat
     assert fresh != stale
 
 
-def test_the_key_names_the_target_backend(tmp_path: pathlib.Path) -> None:
-    kernel_py = tmp_path / "k_numpy.py"
-    kernel_py.write_text("def kernel(A):\n    return A\n")
-    keys = {
-        agent.generated_cache_key("k", language, kernel_py) for language in (Language.C, Language.CPP, Language.FORTRAN)
-    }
-    assert len(keys) == 3
+def test_a_sibling_generated_during_a_job_keeps_the_tree_fingerprint(translator_tree: pathlib.Path) -> None:
+    """Outside a git checkout the fingerprint reads the package's files; a job writes generated siblings between two
+    readers of one key (render, then verify), and git ignores them in a checkout."""
+    before = fc.bench_tree_fingerprint()
+    emit_io.write_generated(translator_tree.with_name("gemm_dace.py"), "x = 1\n", source="gemm_numpy.py")
+    fc.bench_tree_fingerprint.cache_clear()  # the next step of the job is a new process
+    assert fc.bench_tree_fingerprint() == before
+    translator_tree.with_name("hand_written.py").write_text("x = 1\n")
+    fc.bench_tree_fingerprint.cache_clear()
+    assert fc.bench_tree_fingerprint() != before, "a new source file must still move the fingerprint"
 
 
-def test_the_key_names_the_abi_the_emitter_is_fed(tmp_path: pathlib.Path) -> None:
-    """The bench_info is part of the key: an ML kernel whose arrays moved to bf16 (``ml.datatype``) is
-    not served the fp64 lowering cached before the move."""
+def test_a_triton_sibling_generated_during_a_job_keeps_the_tree_fingerprint(translator_tree: pathlib.Path) -> None:
+    """Parallel Triton renders write untracked siblings that do not change the NumPy-to-SDFG lowering inputs."""
+    before = fc.bench_tree_fingerprint()
+    translator_tree.with_name("gemm_triton.py").write_text("def kernel():\n    pass\n")
+    fc.bench_tree_fingerprint.cache_clear()
+    assert fc.bench_tree_fingerprint() == before
+
+
+@pytest.mark.parametrize(
+    "variants",
+    [
+        pytest.param([(Language.C, b""), (Language.CPP, b""), (Language.FORTRAN, b"")], id="target-backend"),
+        pytest.param([(Language.C, b'{"dtype": "float64"}'), (Language.C, b'{"dtype": "bf16"}')], id="abi"),
+    ],
+)
+def test_the_key_names_the_abi_the_emitter_is_fed(
+    tmp_path: pathlib.Path, variants: list[tuple[Language, bytes]]
+) -> None:
+    """The key names the target backend, and the bench_info is part of it: an ML kernel whose arrays moved to bf16
+    (``ml.datatype``) is not served the fp64 lowering cached before the move."""
     kernel_py = tmp_path / "k_numpy.py"
     kernel_py.write_text("def kernel(A):\n    return A\n")
-    fp64 = agent.generated_cache_key("k", Language.C, kernel_py, b'{"dtype": "float64"}')
-    bf16 = agent.generated_cache_key("k", Language.C, kernel_py, b'{"dtype": "bf16"}')
-    assert fp64 != bf16
-    relu = BenchSpec.load("machine_learning/relu")
-    assert b'"bfloat16"' in agent.emitted_bench_info(relu)
+    keys = {agent.generated_cache_key("k", language, kernel_py, info) for language, info in variants}
+    assert len(keys) == len(variants)
+    if variants[0][1]:
+        relu = BenchSpec.load("machine_learning/relu")
+        assert b'"bfloat16"' in agent.emitted_bench_info(relu)

@@ -11,6 +11,7 @@ failed check exports nothing.
 import collections.abc
 import http.server
 import json
+import os
 import pathlib
 import shutil
 import socket
@@ -114,6 +115,9 @@ def source(
         "PATH": f"{stub}:{pathlib.Path(sys.executable).parent}:/usr/bin:/bin",
         "HOME": str(tmp_path),
         "EXPECTED_KEY": KEY,
+        # The platform's loader path, no input of the script: in the judge image the CXI hook's ld.so.conf.d entry
+        # resolves /usr/bin/curl to a libcurl whose libldap is absent unless the EDF's LD_LIBRARY_PATH comes first.
+        **{name: os.environ[name] for name in ("LD_LIBRARY_PATH",) if name in os.environ},
     }
     return subprocess.run(
         ["bash", "-c", REPORT, "bash", str(SCRIPT), str(endpoint)],
@@ -132,28 +136,51 @@ def closed_port_url() -> str:
     return f"http://127.0.0.1:{port}/v1"
 
 
-def test_a_live_endpoint_exports_its_url_model_and_key(tmp_path: pathlib.Path, server: FakeSglang) -> None:
+def test_a_live_endpoint_exports_its_url_model_and_key_and_the_key_reaches_neither_curls_argv_nor_any_output(
+    tmp_path: pathlib.Path, server: FakeSglang
+) -> None:
+    """The key travels in the request header only: ps shows every process's argv to every user on the node."""
     done = source(tmp_path, server.url)
     assert done.stdout.splitlines()[-2:] == ["key=exported", f"url={server.url} model={MODEL} rc=0"], done.stderr
     assert server.requests == [
         ("GET", "/v1/models", f"Bearer {KEY}"),
         ("POST", "/v1/chat/completions", f"Bearer {KEY}"),
     ]
-
-
-def test_the_key_reaches_neither_curls_argv_nor_any_output(tmp_path: pathlib.Path, server: FakeSglang) -> None:
-    """ps shows every process's argv to every user on the node."""
-    done = source(tmp_path, server.url)
     argv = (tmp_path / "curl-argv").read_text(encoding="utf-8").splitlines()
     assert len(argv) == 2, argv
     assert [line for line in argv if KEY in line] == []
     assert KEY not in done.stdout + done.stderr
 
 
-def test_a_wrong_key_exports_nothing_and_names_the_401(tmp_path: pathlib.Path, server: FakeSglang) -> None:
-    done = source(tmp_path, server.url, key="0" * 64)
+@pytest.mark.parametrize(
+    ("fault", "message", "requested"),
+    [
+        pytest.param("wrong-key", "answered 401", None, id="a-wrong-key-names-the-401"),
+        pytest.param("other-model", f"want 200 listing {MODEL}", ["/v1/models"], id="an-unlisted-served-model"),
+        pytest.param(
+            "no-choice", "chat/completions answered 200, want 200 with a choice", None, id="a-chat-with-no-choice"
+        ),
+        pytest.param("unreachable", "answered 000", None, id="an-unreachable-endpoint"),
+    ],
+)
+def test_a_wrong_key_exports_nothing_and_names_the_401(
+    tmp_path: pathlib.Path, server: FakeSglang, fault: str, message: str, requested: list[str] | None
+) -> None:
+    key = KEY
+    url = server.url
+    if fault == "wrong-key":
+        key = "0" * 64
+    elif fault == "other-model":
+        server.listed_model = "some-other-model"
+    elif fault == "no-choice":
+        server.chat_choices = []
+    else:
+        url = closed_port_url()
+    done = source(tmp_path, url, key=key)
     assert done.stdout.splitlines()[-2:] == ["key=absent", "url= model= rc=1"]
-    assert "answered 401" in done.stderr
+    assert message in done.stderr
+    if requested is not None:
+        assert [path for unused, path, unused in server.requests] == requested
 
 
 @pytest.mark.parametrize("mode", [0o644, 0o640, 0o400])
@@ -164,29 +191,6 @@ def test_a_key_file_that_is_not_mode_600_is_refused_before_any_request(
     assert done.stdout.splitlines()[-2:] == ["key=absent", "url= model= rc=2"]
     assert "must exist, be owned by you and be mode 600" in done.stderr
     assert server.requests == []
-
-
-def test_an_endpoint_that_does_not_list_the_served_model_exports_nothing(
-    tmp_path: pathlib.Path, server: FakeSglang
-) -> None:
-    server.listed_model = "some-other-model"
-    done = source(tmp_path, server.url)
-    assert done.stdout.splitlines()[-2:] == ["key=absent", "url= model= rc=1"]
-    assert f"want 200 listing {MODEL}" in done.stderr
-    assert [path for _, path, _ in server.requests] == ["/v1/models"]
-
-
-def test_an_endpoint_whose_chat_returns_no_choice_exports_nothing(tmp_path: pathlib.Path, server: FakeSglang) -> None:
-    server.chat_choices = []
-    done = source(tmp_path, server.url)
-    assert done.stdout.splitlines()[-2:] == ["key=absent", "url= model= rc=1"]
-    assert "chat/completions answered 200, want 200 with a choice" in done.stderr
-
-
-def test_an_unreachable_endpoint_exports_nothing(tmp_path: pathlib.Path) -> None:
-    done = source(tmp_path, closed_port_url())
-    assert done.stdout.splitlines()[-2:] == ["key=absent", "url= model= rc=1"]
-    assert "answered 000" in done.stderr
 
 
 def test_a_missing_endpoint_file_says_the_serving_job_may_have_ended(tmp_path: pathlib.Path) -> None:

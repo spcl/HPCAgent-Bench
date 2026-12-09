@@ -23,6 +23,8 @@ def relayed_status(sig: int) -> int:
             child = os.fork()
             if child == 0:
                 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+                if sig != signal.SIGKILL:  # a handler inherited from the test runner (xdist's SIGTERM) would catch it
+                    signal.signal(sig, signal.SIG_DFL)
                 os.kill(os.getpid(), sig)
                 os._exit(0)
             seal.relay(child)
@@ -37,9 +39,3 @@ def test_a_relay_dies_by_its_childs_signal(sig: int) -> None:
     status = relayed_status(sig)
     assert os.WIFSIGNALED(status), f"relay exited {os.waitstatus_to_exitcode(status)} instead of dying by {sig}"
     assert os.WTERMSIG(status) == sig
-
-
-if __name__ == "__main__":
-    test_a_relay_dies_by_its_childs_signal(signal.SIGKILL)
-    test_a_relay_dies_by_its_childs_signal(signal.SIGTERM)
-    test_a_relay_dies_by_its_childs_signal(signal.SIGSEGV)

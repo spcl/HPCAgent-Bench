@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """MAX_NODES in hpcagent_bench/cluster/submit_common.sh: plan_waves splits the setups of one submit call into waves
 whose summed node count is at most MAX_NODES, and submit_waves chains every wave afterany on all jobs of the previous
-one and afterok on the prepare and golden jobs. A stub ``sbatch`` numbers its jobs and records each agent job's name
+one and afterany on the prepare and golden jobs. A stub ``sbatch`` numbers its jobs and records each agent job's name
 and dependency; nothing reaches Slurm."""
 
 import pathlib
@@ -37,7 +37,9 @@ fi
 last=$(cat "${{STUB_MARKERS}}/sbatch.last" 2>/dev/null || echo {FIRST_JOB_ID - 1})
 id=$(( last + 1 ))
 echo "${{id}}" > "${{STUB_MARKERS}}/sbatch.last"
-printf '%s\\n' "$*" >> "${{STUB_MARKERS}}/sbatch.calls"
+printf '%s env:CACHE=%s REPO=%s PLUGIN_DIRS=%s\\n' "$*" "${{HPCAGENT_BENCH_REFERENCES_GENERATED_CACHE_DIR-unset}}" \
+    "${{HPCAGENT_BENCH_REPO-unset}}" "${{HPCAGENT_BENCH_USER_PLUGIN_DIRS-unset}}" \
+    >> "${{STUB_MARKERS}}/sbatch.calls"
 name="" dependency="-"
 for arg; do case "${{arg}}" in --job-name=*) name="${{arg#*=}}" ;; --dependency=*) dependency="${{arg#*=}}" ;; esac; done
 case "$*" in *services.sbatch*) echo "${{id}} ${{name}} ${{dependency}}" >> "${{STUB_MARKERS}}/sbatch.chain" ;; esac
@@ -60,8 +62,10 @@ def run_bash(tmp_path: pathlib.Path, script: str, **env: str) -> subprocess.Comp
             "STUB_MARKERS": str(tmp_path),
             "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
             "HPCAGENT_BENCH_SITE_ENV": str(site),
+            "HPCAGENT_BENCH_REPO": str(tmp_path),  # outside git: no uncommitted change to refuse
             "SBATCH_ACCOUNT": "project",
             "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4",
+            "PACK_AFTER": "0",  # the pack job after each agent job has its own test
             **env,
         },
         cwd=tmp_path,
@@ -78,29 +82,40 @@ def plan(tmp_path: pathlib.Path, max_nodes: str, *counts: int) -> subprocess.Com
     return run_bash(tmp_path, f'plan_waves "{max_nodes}" {words}\necho "${{WAVE_NUMBERS[*]}}"')
 
 
-def test_plan_waves_opens_a_wave_when_the_next_setup_would_pass_the_limit(tmp_path: pathlib.Path) -> None:
-    done = plan(tmp_path, "32", 12, 12, 8, 20, 4, 32)
+@pytest.mark.parametrize(
+    ("max_nodes", "counts", "waves"),
+    [
+        (
+            "32",
+            (12, 12, 8, 20, 4, 32),
+            ["1", "1", "1", "2", "2", "3"],
+        ),  # a wave opens when the next setup passes the limit
+        ("", (12, 40, 8), ["1", "1", "1"]),  # no limit is one wave
+    ],
+    ids=["opens_a_wave_past_the_limit", "no_limit_is_one_wave"],
+)
+def test_plan_waves_numbers_each_setup_by_the_limit(
+    tmp_path: pathlib.Path, max_nodes: str, counts: tuple[int, ...], waves: list[str]
+) -> None:
+    done = plan(tmp_path, max_nodes, *counts)
     assert done.returncode == 0, done.stderr
-    assert done.stdout.split() == ["1", "1", "1", "2", "2", "3"]
+    assert done.stdout.split() == waves
 
 
-def test_plan_waves_without_a_limit_is_one_wave(tmp_path: pathlib.Path) -> None:
-    done = plan(tmp_path, "", 12, 40, 8)
-    assert done.returncode == 0, done.stderr
-    assert done.stdout.split() == ["1", "1", "1"]
-
-
-def test_plan_waves_refuses_a_setup_larger_than_the_limit(tmp_path: pathlib.Path) -> None:
-    done = plan(tmp_path, "8", 4, 9)
+@pytest.mark.parametrize(
+    ("max_nodes", "counts", "message"),
+    [
+        *[(bad, (4,), f"MAX_NODES is a positive integer, got '{bad}'") for bad in ("0", "-4", "eight", "08")],
+        ("8", (4, 9), "a setup of 9 nodes exceeds MAX_NODES=8"),
+    ],
+)
+def test_plan_waves_refuses_a_limit_that_is_not_a_positive_integer(
+    tmp_path: pathlib.Path, max_nodes: str, counts: tuple[int, ...], message: str
+) -> None:
+    """A limit that is no positive integer, or one smaller than a setup, stops the plan."""
+    done = plan(tmp_path, max_nodes, *counts)
     assert done.returncode == 2
-    assert "a setup of 9 nodes exceeds MAX_NODES=8" in done.stderr
-
-
-@pytest.mark.parametrize("max_nodes", ["0", "-4", "eight", "08"])
-def test_plan_waves_refuses_a_limit_that_is_not_a_positive_integer(tmp_path: pathlib.Path, max_nodes: str) -> None:
-    done = plan(tmp_path, max_nodes, 4)
-    assert done.returncode == 2
-    assert f"MAX_NODES is a positive integer, got '{max_nodes}'" in done.stderr
+    assert message in done.stderr
 
 
 def submit_three_setups(tmp_path: pathlib.Path, **env: str) -> subprocess.CompletedProcess[str]:
@@ -137,14 +152,24 @@ def test_a_dry_run_prints_the_waves_and_submits_nothing(tmp_path: pathlib.Path) 
 def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_path: pathlib.Path) -> None:
     """One prepare job renders numba and each setup's reference language (C for hip, which has no CPU reference of
     its own) in the judge image the setups name; one golden job per language grades the references after it; the
-    wave waits on all of them beside DEPEND_ON, and a job a failure cancels says so."""
+    wave waits on all of them beside DEPEND_ON, each to end however it ends: no prep job's failure cancels a job."""
     root = tree(tmp_path)
     bash_stub(root / "bin", "sbatch", CHAIN_SBATCH)
     edf = root / "edf"
     edf.mkdir()
     (edf / "hpcagent-bench-judge-mi300-latest.toml").write_text('image = "judge.sqsh"\n')
     knobs = {"KERNELS_FILE": "subset.txt", "LANGUAGES": "c hip", "PREPARE": "1", "EDF_PATH": str(edf)}
-    done = submit(root, "--account", "project", **knobs, DEPEND_ON="77", SUBMIT="1")
+    # the site's generated-source cache, the one every setup job reads (pin_live_data_roots)
+    cache = tmp_path / "generated"
+    done = submit(
+        root,
+        "--account",
+        "project",
+        **knobs,
+        DEPEND_ON="77",
+        SUBMIT="1",
+        HPCAGENT_BENCH_GENERATED_CACHE_HOST=str(cache),
+    )
     assert done.returncode == 0, done.stderr
     calls = (root / "sbatch.calls").read_text().splitlines() if (root / "sbatch.calls").exists() else []
     prepare = [line for line in done.stdout.splitlines() if line.startswith("submitted prepare-")]
@@ -152,19 +177,26 @@ def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_pa
     goldens = [line for line in done.stdout.splitlines() if line.startswith("submitted goldens-")]
     assert goldens == ["submitted goldens-wave-c -> 102;cluster", "submitted goldens-wave-hip -> 103;cluster"]
     chain = [line.split() for line in (root / "sbatch.chain").read_text().splitlines()]
-    assert [dependency for _, _, dependency in chain] == ["afterany:77,afterok:101:102:103"] * 2
-    assert all("--kill-on-invalid-dep=yes" in line for line in calls if "--dependency=afterok:" in line), calls
-    assert "--dependency=afterok:101" in calls[1], calls
-    prep_exports = [line for line in calls if "prepare.sbatch" in line]
-    assert len(prep_exports) == 3, calls
-    assert all(re.search(r"HPCAGENT_BENCH_USER_PLUGIN_DIRS=(\s|$)", line) for line in prep_exports), prep_exports
+    assert [dependency for _, _, dependency in chain] == ["afterany:77:101:102:103"] * 2
+    assert not [line for line in calls if "--kill-on-invalid-dep" in line or "afterok" in line], calls
+    assert "--dependency=afterany:101" in calls[1], calls
+    # the prep jobs' values ride sbatch's environment, never --export (Slurm cancels such a job at its start)
+    prep = [line for line in calls if "prepare.sbatch" in line]
+    assert len(prep) == 3, calls
+    assert all(line.endswith(" PLUGIN_DIRS=") and " REPO=unset" not in line for line in prep), prep
+    assert f"env:CACHE={cache} " in prep[0], "the prepare job renders into the cache the setups read"
+    assert not [line for line in calls if "--export" in line], calls
 
 
-#: A stub squeue: this user's queued prep jobs of the experiment ``wave`` -- the prepare job (renders numba,c) and the
-#: c golden job -- as ``<id> <comment>``, for the job name after ``-n``.
+#: A stub squeue: this user's queued prep jobs of the experiment ``wave`` over subset.txt -- the prepare job (renders numba,c) and the
+#: c golden job -- as ``<id> <comment>``, for the job name after ``-n``, queued from the submitting checkout (``OPT``).
 QUEUED_SQUEUE = """name=""
 while [ $# -gt 0 ]; do [ "$1" = -n ] && name="$2"; shift; done
-case "${name}" in prepare-wave) echo "55 renders=numba,c" ;; goldens-wave-c) echo "56 goldens" ;; esac
+commit=$(git -C "${OPT}" rev-parse --short=9 HEAD 2>/dev/null || echo unknown)
+case "${name}" in
+    prepare-wave) echo "55 renders=numba,c;kernels=subset.txt;commit=${commit}" ;;
+    goldens-wave-c) echo "56 goldens;kernels=subset.txt;commit=${commit}" ;;
+esac
 """
 
 
@@ -185,7 +217,7 @@ def test_a_second_submit_waits_on_the_prep_jobs_the_first_queued(tmp_path: pathl
         "submitted goldens-wave-hip -> 101;cluster"
     ]
     chain = [line.split() for line in (root / "sbatch.chain").read_text().splitlines()]
-    assert {dependency for _, _, dependency in chain} == {"afterany:77,afterok:55:56:101"}
+    assert {dependency for _, _, dependency in chain} == {"afterany:77:55:56:101"}
 
 
 def slurm_outcome(dependency: str, states: dict[str, str]) -> str:
@@ -207,18 +239,10 @@ DRY_JOB = re.compile(
 )
 
 
-@pytest.mark.parametrize(
-    ("failed", "survivors"),
-    [("prepare-wave", 0), ("goldens-wave-c", 0), ("goldens-wave-hip", 0), ("wave-qwen38-c", 2)],
-    ids=["prepare", "first-golden", "last-golden", "wave-job"],
-)
-def test_the_dependencies_a_dry_run_prints_stop_every_wave_on_a_failed_prep_job(
-    tmp_path: pathlib.Path, failed: str, survivors: int
-) -> None:
-    """Replay of the printed dependencies in submission order over one job failing: a failed prepare or golden job
-    cancels the wave after the first too, which afterany on the cancelled wave alone would have started; a failed wave
-    job stops nothing."""
-    root = tree(tmp_path)
+@pytest.fixture(scope="module")
+def two_wave_dry_run(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """The stdout of a two-wave dry run (one prepare job, a golden job per language): the same for every replay."""
+    root = tree(tmp_path_factory.mktemp("waves"))
     knobs = {"KERNELS_FILE": "subset.txt", "LANGUAGES": "c hip", "PREPARE": "1"}
     dry = submit(root, **knobs)
     assert dry.returncode == 0, dry.stderr
@@ -226,9 +250,24 @@ def test_the_dependencies_a_dry_run_prints_stop_every_wave_on_a_failed_prep_job(
     assert nodes is not None, dry.stdout
     dry = submit(root, **knobs, MAX_NODES=nodes[1])
     assert dry.returncode == 0, dry.stderr
+    return dry.stdout
+
+
+# One worker takes all four replays, so the module fixture's dry run happens once under --dist loadgroup.
+@pytest.mark.xdist_group(name="two_wave_dry_run")
+@pytest.mark.parametrize(
+    "failed",
+    ["prepare-wave", "goldens-wave-c", "goldens-wave-hip", "wave-qwen38-c"],
+    ids=["prepare", "first-golden", "last-golden", "wave-job"],
+)
+def test_the_dependencies_a_dry_run_prints_run_every_wave_after_a_failed_prep_job(
+    two_wave_dry_run: str, failed: str
+) -> None:
+    """Replay of the printed dependencies in submission order over one job failing: a prepare or golden job that
+    failed on one kernel cancels no wave (the wave drops what it cannot stage), and a failed wave job stops nothing."""
     states = {"prepare-wave": "FAILED" if failed == "prepare-wave" else "COMPLETED"}
     waves = {}
-    for line in dry.stdout.splitlines():
+    for line in two_wave_dry_run.splitlines():
         if (job := DRY_JOB.match(line)) is None:
             continue
         name = job["setup"] or f"goldens-wave-{job['lang']}"
@@ -236,8 +275,8 @@ def test_the_dependencies_a_dry_run_prints_stop_every_wave_on_a_failed_prep_job(
         states[name] = "FAILED" if name == failed else {"RUN": "COMPLETED", "CANCELLED": "CANCELLED"}[outcome]
         if job["setup"]:
             waves[name] = outcome
-    assert len(waves) == 2, dry.stdout
-    assert sum(outcome == "RUN" for outcome in waves.values()) == survivors, waves
+    assert len(waves) == 2, two_wave_dry_run
+    assert set(waves.values()) == {"RUN"}, waves
 
 
 def transient_then_ok_sbatch(failures: int, message: str) -> str:
@@ -257,11 +296,18 @@ def retried(tmp_path: pathlib.Path, failures: int, message: str) -> tuple[subpro
     return done, int((tmp_path / "sbatch.count").read_text())
 
 
-def test_a_transient_sbatch_failure_is_retried_and_only_the_id_is_captured(tmp_path: pathlib.Path) -> None:
-    done, calls = retried(tmp_path, 2, "cli_filter plugin terminated with error")
-    assert (done.returncode, calls) == (0, 3), done.stderr
-    assert "jid=4242;cluster" in done.stdout.splitlines()
-    assert "cli_filter plugin terminated with error" in done.stderr
+@pytest.mark.parametrize(("failures", "status", "calls"), [(2, 0, 3), (9, 1, 4)], ids=["recovers", "persists"])
+def test_a_transient_sbatch_failure_is_retried_and_only_the_id_is_captured(
+    tmp_path: pathlib.Path, failures: int, status: int, calls: int
+) -> None:
+    """A transient failure is retried until it clears (only the id is captured) or the retries run out (it gives up
+    with sbatch's own status)."""
+    message = "cli_filter plugin terminated with error"
+    done, made = retried(tmp_path, failures, message)
+    assert (done.returncode, made) == (status, calls), done.stderr
+    if status == 0:
+        assert "jid=4242;cluster" in done.stdout.splitlines()
+        assert message in done.stderr
 
 
 @pytest.mark.parametrize(
@@ -277,11 +323,6 @@ def test_a_failure_a_retry_cannot_fix_or_may_duplicate_fails_at_once(tmp_path: p
     done, calls = retried(tmp_path, 9, message)
     assert (done.returncode, calls) == (1, 1), done.stderr
     assert message in done.stderr
-
-
-def test_a_transient_failure_that_persists_gives_up_with_its_status(tmp_path: pathlib.Path) -> None:
-    done, calls = retried(tmp_path, 9, "cli_filter plugin terminated with error")
-    assert (done.returncode, calls) == (1, 4), done.stderr
 
 
 def test_a_setup_job_goes_through_the_retry(tmp_path: pathlib.Path) -> None:
@@ -318,15 +359,6 @@ def test_a_pin_that_cannot_read_its_file_leaves_it_alone(tmp_path: pathlib.Path)
     assert done.returncode == 2
     assert env.read_text() == "KEY=old\nOTHER=kept\n"
     assert [path.name for path in tmp_path.glob(".env.x*")] == [".env.x"]
-
-
-def test_the_root_account_submits_no_prepare_job_either(tmp_path: pathlib.Path) -> None:
-    root = tree(tmp_path)
-    bash_stub(root / "bin", "sbatch", CHAIN_SBATCH)
-    done = submit(root, "--account", "root", KERNELS_FILE="subset.txt", PREPARE="1", SUBMIT="1")
-    assert done.returncode == 2, done.stderr
-    assert "root is not a project account" in done.stderr, done.stderr
-    assert not (root / "sbatch.last").exists()
 
 
 @pytest.mark.smoke

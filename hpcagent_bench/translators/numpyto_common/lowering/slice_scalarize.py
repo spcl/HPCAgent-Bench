@@ -66,11 +66,13 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         ]
 
     def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
+        """Scalarize the operands of a binary operation."""
         node.left = self.maybe_subscriptify(self.visit(node.left))
         node.right = self.maybe_subscriptify(self.visit(node.right))
         return node
 
     def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.AST:
+        """Scalarize the operand of a unary operation."""
         # A bare array Name nested in a unary op (``-ft_e``) must be
         # subscriptified too -- otherwise it stays a whole-array operand inside
         # the per-element store (ICON ddt_vn_cor's ``clin * (-ft_e)``).
@@ -78,6 +80,7 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         return node
 
     def visit_Compare(self, node: ast.Compare) -> ast.AST:
+        """Scalarize the operands of a comparison."""
         # Same rule as BinOp: ``(cj_list == ci_sh)[:, None, None]`` left ``cj_list`` a whole-array
         # operand inside a per-element store, which C++ rejects outright as a pointer/integer
         # comparison and C compiles into a silent pointer compare.
@@ -86,10 +89,12 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         return node
 
     def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
+        """Scalarize the operands of a boolean operation."""
         node.values = [self.maybe_subscriptify(self.visit(v)) for v in node.values]
         return node
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Scalarize the arguments of an elementwise call."""
         # Same rule as BinOp/UnaryOp for the ARGUMENTS of an elementwise ufunc:
         # ``out[:] = np.maximum(y, 0)`` on a whole-array ``y`` emitted
         # ``__npb_fmax(y, 0)`` -- the array POINTER where the element belongs, which
@@ -265,6 +270,7 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         return binop(iv, ast.Sub(), copy.deepcopy(start))
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
+        """Replace a slice subscript with its scalar subscript at the loop iterators."""
         if not isinstance(node.value, ast.Name):
             reshaped = self.computed_base_reshape(node)
             if reshaped is not None:
@@ -468,7 +474,13 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         # Adjacent index arrays broadcast into ONE block of result axes (separated ones were front-placed above).
         run_rank = max((self.advanced_rank(d) for d in dims), default=0)
         block: list[tuple[ast.Name, ast.expr]] | None = None
-        align = max(0, len(lhs_slice_iters) - run_rank - basic_axis_count(dims))
+        # Source axes past the last index are implicit full slices, result axes like any other:
+        # ``t[:, -1]`` on a 5-D temp has four, and leaving the three trailing ones out of the
+        # alignment bound its ``:`` to the innermost iter.
+        source_axes_consumed = sum(1 for d in dims if not (isinstance(d, ast.Constant) and d.value is None))
+        source_shape = self.array_shapes.get(rhs_name)
+        implicit = max(0, len(source_shape) - source_axes_consumed) if source_shape is not None else 0
+        align = max(0, len(lhs_slice_iters) - run_rank - basic_axis_count(dims) - implicit)
         idx_nodes: list[ast.expr] = []
         rhs_slice_idx = 0
         # ``axis`` below is the SOURCE axis a dim reads, not its position in ``dims``: a newaxis
@@ -519,14 +531,12 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         # the source array has 4 axes -- the 4th axis is implicit (all
         # of it). Pad ``idx_nodes`` with the remaining LHS iters so the
         # emitted Subscript covers every source axis.
-        source_axes_consumed = sum(1 for d in dims if not (isinstance(d, ast.Constant) and d.value is None))
-        source_shape = self.array_shapes.get(rhs_name)
         if source_shape is not None:
-            while source_axes_consumed < len(source_shape) and rhs_slice_idx < len(lhs_slice_iters):
-                ivar_node, unused = lhs_slice_iters[rhs_slice_idx]
+            while source_axes_consumed < len(source_shape) and align + rhs_slice_idx < len(lhs_slice_iters):
+                ivar_node, lhs_start = lhs_slice_iters[align + rhs_slice_idx]
                 rhs_slice_idx += 1
                 source_axes_consumed += 1
-                idx_nodes.append(name_(ivar_node.id))
+                idx_nodes.append(self.iter_minus_start(ivar_node, lhs_start))
         new_slice = idx_nodes[0] if len(idx_nodes) == 1 else ast.Tuple(elts=idx_nodes, ctx=ast.Load())
         return ast.Subscript(value=node.value, slice=new_slice, ctx=node.ctx)
 

@@ -4,8 +4,10 @@
 this module's bytes) and cached; a hit and a fresh entry are both loaded from the stored ``canonical.sdfgz``."""
 
 import importlib
+import importlib.util
 import os
 import pathlib
+import re
 import tempfile
 import time
 import urllib.parse
@@ -16,12 +18,13 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pydantic
 
-from hpcagent_bench import array_facts, framework_cache, modules, paths, phase_clock
+from hpcagent_bench import array_facts, config, framework_cache, modules, paths, phase_clock
+from hpcagent_bench.cache_files import file_sha256, sha256_hex
 from hpcagent_bench.cpf import cache as cpf_cache
-from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.cpf.cache import RenderVerdict, Role, Target
 from hpcagent_bench.spec import BenchSpec
 from hpcagent_bench.support.bindings.contract import binding_from_spec
+from hpcagent_bench.translators.numpyto_common.emit_io import generated_text, is_override
 from hpcagent_bench.translators.numpyto_common.naming import fptype_tag
 
 __all__ = [
@@ -36,6 +39,7 @@ __all__ = [
     "canonical_key",
     "canonical_sdfg",
     "canonicalize_for",
+    "column_key",
     "commit_of",
     "dace_commit",
     "dace_environment",
@@ -47,6 +51,7 @@ __all__ = [
     "parse_program",
     "produce",
     "program_name",
+    "program_sha256",
     "resolve_program",
 ]
 
@@ -144,12 +149,112 @@ def commit_of(record: DirectUrl | Mapping[str, Any]) -> str:
     return ""
 
 
+#: DaCe extended's distribution, then a developer's DaCe checkout (spcl/dace installs as ``dace``).
+DACE_DISTRIBUTIONS = ("dace-extended", "dace")
+RELEASED_COMMIT = re.compile(r'^__commit__ = "([0-9a-f]{40})"$', re.MULTILINE)
+
+
+def installed_dace() -> metadata.Distribution:
+    """The installed DaCe: the dace-extended release, else a ``dace`` checkout; PackageNotFoundError when neither."""
+    for name in DACE_DISTRIBUTIONS:
+        try:
+            return metadata.distribution(name)
+        except metadata.PackageNotFoundError:
+            continue
+    raise metadata.PackageNotFoundError(DACE_DISTRIBUTIONS[0])
+
+
+def stamped_commit(version_file: pathlib.Path) -> str:
+    """The spcl/dace commit a ``dace/version.py`` records as ``__commit__``, or "" when it records none."""
+    if not version_file.is_file():
+        return ""
+    match = RELEASED_COMMIT.search(version_file.read_text())
+    return "" if match is None else match.group(1)
+
+
+def released_commit(dist: metadata.Distribution) -> str:
+    """The spcl/dace commit a dace-extended release records as ``dace.__commit__``, or "" (a checkout records none)."""
+    return stamped_commit(pathlib.Path(str(dist.locate_file("dace/version.py"))))
+
+
+def served_dace_commit() -> str:
+    """The dace commit a lookup keys on: ``cpf.dace_commit`` when set, else :func:`dace_commit`. A run whose judge
+    image holds one dace thus serves the forms rendered and verified at another (a release candidate not yet on
+    PyPI); renders still key on the installed dace."""
+    return config.current().cpf.dace_commit.strip() or dace_commit()
+
+
+def pinned_render_refusal() -> str:
+    """Why this process must not render: ``cpf.dace_commit`` pins another dace than the one it imports, so a form
+    rendered here would key on the imported commit and no lookup (keyed on the pin) would serve it; "" when it may."""
+    pin = config.current().cpf.dace_commit
+    if not pin:
+        return ""
+    try:
+        imported = dace_commit()
+    except RuntimeError as error:
+        return f"cpf.dace_commit pins dace {pin[:12]}, and the imported dace names no commit ({error})"
+    if pin == imported:
+        return ""
+    return (
+        f"cpf.dace_commit pins dace {pin[:12]}, but this process imports dace {imported[:12]}: a form rendered here "
+        f"would never be served; render with dace {pin[:12]} first"
+    )
+
+
+def imported_dace_tree() -> pathlib.Path | None:
+    """The folder holding the ``dace`` package ``import dace`` loads when that is not the installed distribution (a
+    tree first on ``PYTHONPATH``), else None. Found without importing dace."""
+    spec = importlib.util.find_spec("dace")
+    if spec is None or spec.origin is None:
+        return None
+    package = pathlib.Path(spec.origin).resolve().parent
+    try:
+        installed = pathlib.Path(str(installed_dace().locate_file("dace"))).resolve()
+    except metadata.PackageNotFoundError:
+        installed = None
+    return package.parent if package != installed else None
+
+
+def imported_dace_checkout() -> pathlib.Path | None:
+    """The git checkout ``import dace`` loads from when that is not the installed distribution, else None."""
+    root = imported_dace_tree()
+    # Only a git checkout whose top is the package's parent: a dace installed into a virtualenv that lies inside some
+    # other repository (CI's .venv in this one) is no checkout of dace.
+    return root if root is not None and (root / ".git").exists() else None
+
+
 def dace_commit() -> str:
-    """The installed dace's commit (keys every cache entry); refused when none is recorded."""
-    record = metadata.distribution("dace").read_text("direct_url.json")
-    commit = commit_of(DirectUrl.model_validate_json(record)) if record else ""
+    """The spcl/dace commit of the DaCe that renders (keys every cache entry and is recorded in each form's
+    manifest): a checkout ``import dace`` loads ahead of the installed one names its HEAD, and must be clean; a staged
+    tree without ``.git`` names the ``__commit__`` its ``dace/version.py`` records; else the
+    installed DaCe's, what a release records or the commit its ``direct_url.json`` names (a git install, or an
+    editable checkout's HEAD). Refused when none names one: keyed on the installed release, a render by another tree
+    would record a commit that did not produce it."""
+    tree = imported_dace_tree()
+    if tree is not None and not (tree / ".git").exists():
+        # A staged tree (``git archive``) names its commit by the stamp a release writes, never the installed one's
+        commit = stamped_commit(tree / "dace" / "version.py")
+        if not commit:
+            raise RuntimeError(
+                f"dace is imported from {tree}, which is no git checkout and records no __commit__ in dace/version.py: "
+                "the CPF cache cannot name the commit that renders"
+            )
+        return commit
+    checkout = imported_dace_checkout()
+    if checkout is not None:
+        head = paths.git_head(checkout)
+        if not head or paths.git_dirty(checkout) is not False:
+            raise RuntimeError(
+                f"dace is imported from {checkout}, which is no clean git checkout: the CPF cache cannot name the "
+                "commit that renders"
+            )
+        return head
+    dist = installed_dace()
+    record = dist.read_text("direct_url.json")
+    commit = released_commit(dist) or (commit_of(DirectUrl.model_validate_json(record)) if record else "")
     if not commit:
-        raise RuntimeError("the installed dace names no git commit (direct_url.json); the CPF cache keys on its commit")
+        raise RuntimeError("the installed DaCe names no spcl/dace commit; the CPF cache keys on it")
     return commit
 
 
@@ -196,7 +301,7 @@ def positive_symbols(spec: BenchSpec) -> frozenset[str]:
 
 
 def canonical_key(
-    program: pathlib.Path,
+    program_digest: str,
     commit: str,
     precision: str,
     target: Target,
@@ -205,9 +310,9 @@ def canonical_key(
     positive: frozenset[str] = frozenset(),
     array_facts: list[object] | None = None,
 ) -> str:
-    """The canonical entry of ``program`` at dace ``commit`` for ``target``, keyed on ``small``, ``nonnegative``,
-    ``positive`` and ``array_facts`` (:func:`hpcagent_bench.array_facts.key`) only when set (so other entries keep
-    their key)."""
+    """The canonical entry of the program whose bytes hash to ``program_digest`` (:func:`program_sha256`) at dace
+    ``commit`` for ``target``, keyed on ``small``, ``nonnegative``, ``positive`` and ``array_facts``
+    (:func:`hpcagent_bench.array_facts.key`) only when set (so other entries keep their key)."""
     options: dict[str, object] = {
         "precision": fptype_tag(precision),
         "target": target.text,
@@ -222,7 +327,7 @@ def canonical_key(
         options["positive"] = sorted(positive)
     if array_facts is not None:
         options["array_facts"] = array_facts
-    return cpf_cache.cache_key("canonical", file_sha256(program), commit, options)
+    return cpf_cache.cache_key("canonical", program_digest, commit, options)
 
 
 def emit_program(spec: BenchSpec) -> pathlib.Path | RenderFailure:
@@ -232,7 +337,27 @@ def emit_program(spec: BenchSpec) -> pathlib.Path | RenderFailure:
     status = autogen.emit_targets(spec, ["dace"]).get("dace", "")
     if status.startswith("fail"):
         return RenderFailure(RenderVerdict.NOEMIT, status)
-    return paths.BENCHMARKS / spec.relative_path / f"{spec.module_name}_dace.py"
+    return spec.sibling("_dace.py")
+
+
+def program_sha256(spec: BenchSpec) -> str | RenderFailure:
+    """The sha256 of the program :func:`emit_program` writes (a hand-written sibling's own bytes), rendered in
+    memory, or the ``noemit`` verdict. A cache lookup keys on it, so it neither writes the checkout nor reads a file
+    every other process of the checkout rewrites: keyed on the written file, ``stage`` missed when that file was
+    rewritten or could not be written between ``check`` and it (#263)."""
+    from hpcagent_bench import autogen
+    from hpcagent_bench.emit_bridge import bench_info_tempfile
+
+    sibling = spec.sibling("_dace.py")
+    if is_override(sibling):
+        return file_sha256(sibling)
+    numpy_py = spec.sibling("_numpy.py")
+    try:
+        with bench_info_tempfile(spec) as bench_info:
+            text = generated_text(autogen.dace_program_text(numpy_py, bench_info), source=numpy_py.name)
+    except Exception as exc:  # noqa: BLE001 -- the refusal is the verdict, as autogen.emit_targets reports it
+        return RenderFailure(RenderVerdict.NOEMIT, f"fail: {type(exc).__name__}: {exc}")
+    return sha256_hex(text.encode())
 
 
 def bind_precision(precision: str | None) -> None:
@@ -323,16 +448,25 @@ def canonicalize_for(
     small: frozenset[str] = frozenset(),
     nonnegative: frozenset[str] = frozenset(),
     positive: frozenset[str] = frozenset(),
+    stats: dict[str, object] | None = None,
 ) -> None:
     """Step 3, in place: declare ``small``, ``positive`` and ``nonnegative`` symbols (others have unknown sign), canonicalize,
     offload on GPU, then finalize. Without the finalize tail the unit renders SEQUENTIAL; finalize rejects a GPU
-    graph never offloaded."""
+    graph never offloaded. A ``stats`` dict is filled with canonicalize's record: the stage that settled each loop
+    and the seconds spent, in total and inside Z3 and isl."""
     from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
 
     declare_small(sdfg, small)
     declare_positive(sdfg, positive)
-    canonicalize(sdfg, validate=True, validate_all=False, target=target.text, nonnegative_symbols=sorted(nonnegative))
+    canonicalize(
+        sdfg,
+        validate=True,
+        validate_all=False,
+        target=target.text,
+        nonnegative_symbols=sorted(nonnegative),
+        stats=stats,
+    )
     if target is Target.GPU:
         offload_to_gpu(sdfg)
     finalize_for_target(sdfg, target.text, validate=True)
@@ -387,3 +521,24 @@ def canonical_sdfg(
     if cached:
         phase_clock.credit(entry.seconds, phase_clock.Phase.TRANSFORM)
     return SDFG.from_file(str(cpf_cache.entry_path(cache_root, key) / entry.artefacts[Role.SDFG].name)), cached
+
+
+def column_key(spec: BenchSpec, impl: pathlib.Path, precision: str, target: Target, cache_root: pathlib.Path) -> str:
+    """The canonical entry a dace canon column of ``target`` times ``spec`` from (``DaceFramework.cached_canonical``)
+    and the baseline render phase fills ahead of it (:mod:`hpcagent_bench.cluster.render_pool`): the served dace
+    commit's entry when ``cache_root`` holds it, else the installed dace's, the only one a render may publish under."""
+    program = file_sha256(impl)
+    keys = [
+        canonical_key(
+            program,
+            commit,
+            precision,
+            target,
+            small_symbols(spec),
+            nonnegative_symbols(spec),
+            positive_symbols(spec),
+            array_facts.key(spec),
+        )
+        for commit in dict.fromkeys((served_dace_commit(), dace_commit()))
+    ]
+    return next((found for found in keys if cpf_cache.read_entry(cache_root, found) is not None), keys[-1])

@@ -1,38 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``model_of`` is a CONSUMED function: the figure scripts call it only when they run, so no import
-fails when it goes. The parametrised cases below are that consumer, and name the callers so whoever
-moves it knows who pays.
-"""
-
-import importlib
+"""``model_of`` resolves a setup name to the model that ran it."""
 
 import pytest
 
-from hpcagent_bench import paths, study_tags
-
-#: The scripts that call it. A figure that cannot resolve its model draws every setup as one series.
-CALLERS = (
-    "hpcagent_bench/stats/commands/efficacy.py",
-    "hpcagent_bench/results/studies.py",
-)
-
-
-def test_model_of_exists_and_is_importable() -> None:
-    """The bare existence check: losing it is an AttributeError at figure time and nothing else."""
-    module = importlib.import_module("hpcagent_bench.study_tags")
-    assert callable(module.model_of)
-
-
-@pytest.mark.parametrize("script", CALLERS)
-def test_every_caller_still_reaches_it(script: str) -> None:
-    """Whoever moves this next finds out here, with the caller named, instead of in a figure run."""
-    source = (paths.ROOT / script).read_text(encoding="utf-8")
-    assert "model_of" in source, f"{script} no longer calls model_of; drop it from CALLERS"
-    assert "study_tags.model_of" in source, (
-        f"{script} calls model_of through something other than study_tags, which is how the "
-        "last copy drifted out of the registry"
-    )
+from hpcagent_bench import study_tags
 
 
 @pytest.mark.parametrize(
@@ -44,27 +16,17 @@ def test_every_caller_still_reaches_it(script: str) -> None:
         ("glm53llr20-glm53-c", "glm53"),
         ("llr4-qwen30b-c", "other"),
         ("", "other"),
+        # Dash-bounded tokens: the language ``c`` must not match inside ``kimi27sglang``, nor a
+        # model inside a longer word.
+        ("llr40-kimi27sglang-c", "kimi27sglang"),
+        ("prefix-notglm53here-c", "other"),
+        ("llr40-oss120bx-c", "other"),
+        ("xoss120b-c", "other"),
+        ("something-entirely-new", "other"),  # an unrecognised setup gets the explicit "other"
     ],
 )
 def test_a_setup_resolves_to_the_model_that_ran_it(setup: str, expected: str) -> None:
     assert study_tags.model_of(setup) == expected
-
-
-def test_a_language_token_cannot_match_inside_a_model_name() -> None:
-    """THE dash-bounded case. A substring search for the language ``c`` finds one inside
-    ``kimi27sglang``, and the same search for a MODEL finds ``glm53`` inside a longer word. The
-    match is on whole dash-delimited tokens, so neither can happen."""
-    assert study_tags.model_of("llr40-kimi27sglang-c") == "kimi27sglang"
-    assert study_tags.model_of("prefix-notglm53here-c") == "other"
-    assert study_tags.model_of("llr40-oss120bx-c") == "other"
-    assert study_tags.model_of("xoss120b-c") == "other"
-
-
-def test_the_fallback_is_a_registered_word_and_not_a_fragment() -> None:
-    """An unrecognised setup gets the explicit ``other``, never a half-parsed token that the palette
-    would then colour and label as though it were a model."""
-    assert study_tags.model_of("something-entirely-new") == "other"
-    assert study_tags.model_of("something-entirely-new", unknown="") == ""
 
 
 def test_registry_order_decides_when_a_setup_names_two_models() -> None:
@@ -74,3 +36,19 @@ def test_registry_order_decides_when_a_setup_names_two_models() -> None:
     first, second = order[0], order[1]
     assert study_tags.model_of(f"x-{second}-{first}-c") == first
     assert study_tags.model_of(f"x-{first}-{second}-c") == first
+
+
+@pytest.mark.parametrize(
+    ("setup", "expected"),
+    [
+        ("llr40-qwen38-c-cpf-src", "cpf-cpu"),
+        ("cpf-llr40-hip-qwen38-hip-cpf-src", "cpf-gpu"),
+        ("llr40-qwen38-hip-cpf-src-bare", "cpf-gpu-bare"),
+        ("llr40-qwen38-hip-cpf-tool", "cpf-tool-gpu"),
+        ("llr40-qwen38-hip-cpf-gpu-src", "cpf-gpu"),
+        ("llr40-qwen38-hip-cpf-gpu-lean", "cpf-gpu-lean"),
+    ],
+)
+def test_a_setup_name_before_the_cpf_rename_reads_as_the_packet_it_ran(setup: str, expected: str) -> None:
+    """A device-neutral spelling (``cpf-src``) ran the GPU packet on a device language and the CPU one elsewhere."""
+    assert study_tags.packet_of(setup) == expected

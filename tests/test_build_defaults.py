@@ -89,38 +89,54 @@ def fingerprint(repo: pathlib.Path, target: str, *args: str, base: str = "docker
     return done.stdout.strip()
 
 
-def test_the_fingerprint_is_stable_for_the_same_inputs(repo: pathlib.Path) -> None:
-    assert fingerprint(repo, "agent", "--build-arg", "ROCM_ARCH=gfx90a") == fingerprint(
-        repo, "agent", "--build-arg", "ROCM_ARCH=gfx90a"
+@pytest.mark.parametrize(
+    ("left_args", "left_base", "right_args", "right_base"),
+    [
+        pytest.param(
+            ("--build-arg", "ROCM_ARCH=gfx90a"),
+            "docker.io/x/base@sha256:1",
+            ("--build-arg", "ROCM_ARCH=gfx942"),
+            "docker.io/x/base@sha256:1",
+            id="build-arg",
+        ),
+        pytest.param((), "docker.io/x/base@sha256:1", (), "docker.io/x/base@sha256:2", id="base-image-reference"),
+    ],
+)
+def test_a_build_arg_moves_the_fingerprint(
+    repo: pathlib.Path, left_args: tuple[str, ...], left_base: str, right_args: tuple[str, ...], right_base: str
+) -> None:
+    assert fingerprint(repo, "agent", *left_args, base=left_base) != fingerprint(
+        repo, "agent", *right_args, base=right_base
     )
 
 
-def test_a_build_arg_moves_the_fingerprint(repo: pathlib.Path) -> None:
-    assert fingerprint(repo, "agent", "--build-arg", "ROCM_ARCH=gfx90a") != fingerprint(
-        repo, "agent", "--build-arg", "ROCM_ARCH=gfx942"
-    )
-
-
-def test_mounts_and_a_local_base_copy_do_not_move_the_fingerprint(repo: pathlib.Path) -> None:
-    """A cache mount or ce_cache_base_image's dir: rewrite is where the bytes come from, not what they are."""
-    plain = fingerprint(repo, "agent", "--build-arg", "ROCM_ARCH=gfx90a")
-    mounted = fingerprint(
-        repo,
-        "agent",
-        "-v",
-        "/somewhere:/uv-cache:rw",
-        "--build-arg",
-        "ROCM_ARCH=gfx90a",
-        "--build-arg",
-        "BASE_IMAGE=dir:/cache/base",
-    )
-    assert mounted == plain
-
-
-def test_the_base_image_reference_moves_the_fingerprint(repo: pathlib.Path) -> None:
-    assert fingerprint(repo, "agent", base="docker.io/x/base@sha256:1") != fingerprint(
-        repo, "agent", base="docker.io/x/base@sha256:2"
-    )
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        pytest.param(
+            ("--build-arg", "ROCM_ARCH=gfx90a"),
+            (
+                "-v",
+                "/somewhere:/uv-cache:rw",
+                "--build-arg",
+                "ROCM_ARCH=gfx90a",
+                "--build-arg",
+                "BASE_IMAGE=dir:/cache/base",
+            ),
+            id="cache-mount-and-local-base-copy",
+        ),
+        pytest.param(
+            ("--build-arg", "SPACK_BUILD_JOBS=64"), ("--build-arg", "SPACK_BUILD_JOBS=108"), id="spack-job-budget"
+        ),
+    ],
+)
+def test_where_the_bytes_come_from_and_how_fast_they_build_do_not_move_the_fingerprint(
+    repo: pathlib.Path, left: tuple[str, ...], right: tuple[str, ...]
+) -> None:
+    """A cache mount or ce_cache_base_image's dir: rewrite is where the bytes come from, not what they are. The spack
+    job budget sizes the build to its node; the image it builds is the same, so a GH200 build and an MI300A build of
+    one checkout pull and resume from each other's layers."""
+    assert fingerprint(repo, "agent", *left) == fingerprint(repo, "agent", *right)
 
 
 def test_a_committed_edit_to_a_copied_file_moves_only_the_stages_that_copy_it(repo: pathlib.Path) -> None:
@@ -133,26 +149,55 @@ def test_a_committed_edit_to_a_copied_file_moves_only_the_stages_that_copy_it(re
     assert after["judge"] != before["judge"]
 
 
-def test_an_uncommitted_edit_to_a_copied_file_makes_the_inputs_unknown(repo: pathlib.Path) -> None:
-    """The fingerprint reads git blobs; a dirty file would be built but not fingerprinted."""
-    (repo / "containers" / "images" / "lib" / "agent.sh").write_text("echo edited\n", encoding="utf-8")
-    done = bash('ce_build_fingerprint "$(dirname "$1")/Dockerfile" agent', repo)
+@pytest.mark.parametrize(
+    ("path", "content", "stage", "untouched_stage"),
+    [
+        pytest.param(
+            ("containers", "images", "lib", "agent.sh"), "echo edited\n", "agent", None, id="uncommitted-edit"
+        ),
+        pytest.param(("pkg", "new.py"), "Y = 1\n", "judge", "agent", id="untracked-file"),
+    ],
+)
+def test_an_uncommitted_edit_to_a_copied_file_makes_the_inputs_unknown(
+    repo: pathlib.Path, path: tuple[str, ...], content: str, stage: str, untouched_stage: str | None
+) -> None:
+    """The fingerprint reads git blobs; a dirty file, or a new one under a copied path (the judge stage copies pkg/),
+    would be built but not fingerprinted."""
+    (repo.joinpath(*path)).write_text(content, encoding="utf-8")
+    done = bash(f'ce_build_fingerprint "$(dirname "$1")/Dockerfile" {stage}', repo)
     assert done.returncode == 1, done.stdout
     assert "no pull" in done.stderr
+    if untouched_stage is not None:
+        assert bash(f'ce_build_fingerprint "$(dirname "$1")/Dockerfile" {untouched_stage}', repo).returncode == 0
 
 
-def test_a_source_on_a_copy_continuation_line_is_a_build_input(repo: pathlib.Path) -> None:
-    """Every line of a COPY names sources, so an edit to any of them moves the fingerprint or blocks the pull."""
-    dockerfile = repo / "containers" / "images" / "Dockerfile"
-    dockerfile.write_text(
-        "FROM ${BASE_IMAGE} AS agent\nCOPY containers/images/lib/agent.sh \\\n     pkg/mod.py /opt/\n", encoding="utf-8"
-    )
-    git(repo, "commit", "-qam", "continuation")
+@pytest.mark.parametrize(
+    ("dockerfile", "named"),
+    [
+        pytest.param(
+            "FROM ${BASE_IMAGE} AS agent\nCOPY containers/images/lib/agent.sh \\\n     pkg/mod.py /opt/\n",
+            "pkg/mod.py",
+            id="copy-continuation-line",
+        ),
+        pytest.param(
+            "FROM ${BASE_IMAGE} AS agent\nRUN --mount=type=bind,source=pkg,target=/src \\\n    cp -r /src /opt/pkg\n",
+            "pkg",
+            id="bind-mounted-source",
+        ),
+    ],
+)
+def test_a_source_a_stage_reads_beyond_a_one_line_copy_is_a_build_input(
+    repo: pathlib.Path, dockerfile: str, named: str
+) -> None:
+    """Every line of a COPY names sources, so an edit to any of them moves the fingerprint or blocks the pull. A RUN
+    step that binds pkg/ bakes what it reads into its layer (the OpenMP catalog), as a COPY would."""
+    (repo / "containers" / "images" / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+    git(repo, "commit", "-qam", "dockerfile")
     before = fingerprint(repo, "agent")
     (repo / "pkg" / "mod.py").write_text("X = 2\n", encoding="utf-8")
     done = bash('ce_build_fingerprint "$(dirname "$1")/Dockerfile" agent', repo)
     assert done.returncode == 1, done.stdout
-    assert "pkg/mod.py" in done.stderr
+    assert named in done.stderr
     git(repo, "commit", "-qam", "edit")
     assert fingerprint(repo, "agent") != before
 
@@ -205,7 +250,7 @@ def test_only_a_package_the_image_installs_moves_its_fingerprint_with_the_lock(
     git(tmp_path, "commit", "-qam", "a wheel and the release move")
     assert agent_fingerprint() == before
     # A harness bump: what the launch hook installs, from uv.lock and the npm lock, and the playwright crawl4ai drives.
-    for package in ("litellm", "mini-swe-agent", "optimas-ai", "openai-agents", "anthropic", "playwright"):
+    for package in ("litellm", "mini-swe-agent", "openai-agents", "anthropic", "playwright"):
         move_locked(lock, package)
     npm_lock = tmp_path / "agent" / "harness" / "node" / "package-lock.json"
     npm_lock.parent.mkdir(parents=True)
@@ -288,21 +333,54 @@ def test_a_layer_registry_that_cannot_start_costs_the_resume_not_the_build(
     assert "only on this node" in done.stdout
 
 
-def test_the_cache_knob_off_mounts_no_build_cache(repo: pathlib.Path) -> None:
-    done = bash('ce_cache_args spack uv >/dev/null; printf "%s" "${#CACHE_ARGS[@]}"', repo, {"CE_BUILD_CACHE": "0"})
-    assert (done.returncode, done.stdout) == (0, "0"), done.stderr
-
-
-def test_the_cache_knob_on_mounts_the_spack_and_pip_caches(repo: pathlib.Path, tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize("knob", ["0", "1"], ids=["off", "on"])
+def test_the_cache_knob_on_mounts_the_spack_and_pip_caches(
+    repo: pathlib.Path, tmp_path: pathlib.Path, knob: str
+) -> None:
     done = bash(
-        'ce_cache_args spack-buildcache uv-cache/gfx90a >/dev/null; printf "%s\\n" "${CACHE_ARGS[@]}"',
+        "ce_cache_args spack-buildcache uv-cache/gfx90a >/dev/null; "
+        'printf "%s\\n" "${CACHE_ARGS[@]+"${CACHE_ARGS[@]}"}"',
         repo,
-        {"SCRATCH": str(tmp_path)},
+        {"SCRATCH": str(tmp_path), "CE_BUILD_CACHE": knob},
     )
     assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines() == [
+    mounts = [
         "-v",
         f"{tmp_path}/spack-buildcache:/spack-buildcache:rw",
         "-v",
         f"{tmp_path}/uv-cache/gfx90a:/uv-cache:rw",
     ]
+    # off mounts no build cache
+    assert [line for line in done.stdout.splitlines() if line] == (mounts if knob == "1" else [])
+
+
+@pytest.mark.parametrize(
+    ("cores", "mem_gb", "jobs"),
+    [(96, 512, 64), (288, 870, 108), (16, 512, 16)],
+    ids=["mi300a-512gb", "gh200-870gb", "few-cores"],
+)
+def test_spack_builds_with_the_nodes_cores_one_job_per_8_gb(
+    tmp_path: pathlib.Path, repo: pathlib.Path, cores: int, mem_gb: int, jobs: int
+) -> None:
+    """A fixed 64 left two thirds of a 288-core GH200 node idle; the node's cores without a cap OOM-killed llvm's
+    and petsc's links on a 512 GB MI300A node at 96 jobs. The budget is the cores, at most one job per 8 GB."""
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text(f"MemTotal:       {mem_gb * 1024 * 1024} kB\n", encoding="utf-8")
+    done = bash(
+        f'nproc() {{ echo {cores}; }}; ce_spack_jobs >/dev/null; echo "${{SPACK_BUILD_JOBS}}"',
+        repo,
+        {"CE_MEMINFO": str(meminfo)},
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == str(jobs)
+
+
+def test_a_dockerfile_libfabric_pin_is_the_commit_the_build_passes(repo: pathlib.Path) -> None:
+    """The tag is mutable: with a pinned Dockerfile the build must pass the pin, never what the tag resolves to now."""
+    images = repo / "containers" / "images"
+    # No commit of v2.6.0: a resolution against the remote could not return it.
+    pin = "0123456789abcdef0123456789abcdef01234567"
+    (images / "Dockerfile").write_text(f"FROM x AS agent\nARG LIBFABRIC_COMMIT={pin}\n", encoding="utf-8")
+    done = bash('ce_libfabric_commit >/dev/null && echo "$LIBFABRIC_COMMIT"', repo, {"IMAGE_DIR": str(images)})
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == pin

@@ -8,10 +8,10 @@ from hpcagent_bench.translators.numpyto_common.parallelism import index_exprs
 from hpcagent_bench.translators.numpyto_common.subscripts import base_name, is_full_slice
 
 __all__ = [
-    "PARFOR_UNSAFE_CALLS",
-    "RouteUnsafeCalls",
-    "REORDERING_OPS",
     "MATERIALIZE_BASE",
+    "PARFOR_UNSAFE_CALLS",
+    "REORDERING_OPS",
+    "RouteUnsafeCalls",
     "abs_offset",
     "has_unmaterializable_overlap",
     "has_unroutable_unsafe_call",
@@ -19,23 +19,25 @@ __all__ = [
     "materializable_store",
     "materialize_overlapping_stores",
     "numpy_aliases",
+    "overlapping_reads",
+    "overlapping_slice_store",
+    "parfor_unsafe_calls",
     "provably_disjoint",
     "reordered",
     "reshape_bound_names",
     "reshape_operand",
     "routable_call",
     "route_parfor_unsafe_calls",
-    "overlapping_reads",
-    "overlapping_slice_store",
-    "parfor_unsafe_calls",
     "spell_out_overlapping_augassigns",
     "spell_out_reshape_augassigns",
     "spelled_out_augassign",
 ]
 
 #: Whole-array calls the parfor pass answers differently from numpy (numba 0.65+): ``max`` / ``min`` drop
-#: NaN, and a rectangular ``eye(m, n)`` fused with a following parallel loop is read back as square.
-PARFOR_UNSAFE_CALLS = frozenset({"max", "min", "amax", "amin", "eye", "identity"})
+#: NaN, a rectangular ``eye(m, n)`` fused with a following parallel loop is read back as square, and
+#: ``linspace`` computes ``start + delta * (i / div)`` with no pinned endpoint where numpy computes
+#: ``i * (delta / div) + start`` and ends on ``stop``, a last-bit difference on some samples.
+PARFOR_UNSAFE_CALLS = frozenset({"max", "min", "amax", "amin", "eye", "identity", "linspace"})
 
 
 def parfor_unsafe_calls(tree: ast.AST) -> list[ast.Call]:
@@ -79,6 +81,7 @@ class RouteUnsafeCalls(ast.NodeTransformer):
         self.helpers: dict[tuple[str, str, int, tuple[str, ...]], tuple[str, str]] = {}
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Route a parfor-unsafe call to the serial module function."""
         self.generic_visit(node)
         func = node.func
         if not (isinstance(func, ast.Attribute) and func.attr in PARFOR_UNSAFE_CALLS and routable_call(node)):

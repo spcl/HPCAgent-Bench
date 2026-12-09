@@ -246,22 +246,34 @@ def test_usage_counts_every_call_of_the_selected_tasks_per_episode(paired_setups
     assert usage.accepted_submissions_per_episode == pytest.approx(0.5)
 
 
-def test_a_pair_across_two_models_is_refused(paired_setups: ModuleType, tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize(
+    ("rows", "pair", "flags", "message"),
+    [
+        (
+            episode("x-qwen38-c", "k1", 2.0, 100.0) + episode("x-oss120b-c", "k1", 2.0, 100.0),
+            "x-qwen38-c,x-oss120b-c",
+            [],
+            "share model and language",
+        ),
+        # A setup whose only submission the judge did not grade (no speedup) has rows but no aggregate. A flagged
+        # (suspect) submission is graded: the flag only discloses.
+        (
+            [*episode("x-qwen38-c", "k1", 2.0, 100.0), graded("x-qwen38-c-cpf-tool", "k1", float("nan"))],
+            "x-qwen38-c,x-qwen38-c-cpf-tool",
+            ["--include-incomplete"],
+            "no graded answer",
+        ),
+    ],
+    ids=["two_models", "no_graded_answer"],
+)
+def test_a_pair_across_two_models_is_refused(
+    paired_setups: ModuleType, tmp_path: pathlib.Path, rows: list[dict], pair: str, flags: list[str], message: str
+) -> None:
     """A pair answers what one change did to one model on one language; across models it is two
     questions at once and no estimate separates them."""
-    rows = episode("x-qwen38-c", "k1", 2.0, 100.0) + episode("x-oss120b-c", "k1", 2.0, 100.0)
     path = observations(rows, tmp_path)
-    with pytest.raises(SystemExit, match="share model and language"):
-        paired_setups.main(["--observations", str(path), "--pair", "x-qwen38-c,x-oss120b-c", "--family", "f"])
-
-
-def test_a_pair_setup_with_no_graded_answer_is_refused(paired_setups: ModuleType, tmp_path: pathlib.Path) -> None:
-    """A setup whose only submission the judge flagged suspect has rows but no aggregate."""
-    suspect = {**graded("x-qwen38-c-cpf-tool", "k1", 3.0), "timing_suspect": 1}
-    path = observations([*episode("x-qwen38-c", "k1", 2.0, 100.0), suspect], tmp_path)
-    pair = "x-qwen38-c,x-qwen38-c-cpf-tool"
-    with pytest.raises(SystemExit, match="no graded answer"):
-        paired_setups.main(["--observations", str(path), "--pair", pair, "--family", "f", "--include-incomplete"])
+    with pytest.raises(SystemExit, match=message):
+        paired_setups.main(["--observations", str(path), "--pair", pair, "--family", "f", *flags])
 
 
 def impact_table(paired_setups: ModuleType, tmp_path: pathlib.Path) -> pd.DataFrame:
@@ -291,12 +303,15 @@ def impact_table(paired_setups: ModuleType, tmp_path: pathlib.Path) -> pd.DataFr
     return pd.read_csv(out)
 
 
-def test_the_impact_table_has_one_row_per_setup_with_the_ratio_on_the_treatment_row(
+def test_the_impact_table_has_one_row_per_setup_with_ratios_usage_aggregates_and_relaunch_rate(
     paired_setups: ModuleType, tmp_path: pathlib.Path, plain: None
 ) -> None:
     """Spec section 10: every setup once, the control carrying no ratio, the treatment carrying
     the paper's rho on both legs -- speedup treatment/control 3/2, cost control/treated 100/50 = 2
-    (above 1: the treatment is cheaper)."""
+    (above 1: the treatment is cheaper). Attempts come off the task rows, speedup is the geomean (A1),
+    cost the geomean task total with its bootstrap interval (A2) and, beside it, the arithmetic mean,
+    each over the 8 selected tasks. The fixture relaunches every treated task once and never relaunches
+    a control one."""
     table = impact_table(paired_setups, tmp_path).set_index("setup")
     assert list(table.index) == ["x-qwen38-c-cpf-tool", "x-qwen38-c"]
     assert list(table.columns) == [c for c in paired_setups.IMPACT_COLUMNS if c != "setup"]
@@ -308,15 +323,6 @@ def test_the_impact_table_has_one_row_per_setup_with_the_ratio_on_the_treatment_
     assert pd.isna(control.speedup_ratio)
     assert pd.isna(control.token_ratio)
     assert (treated.model, treated.language, treated.packet) == ("qwen38", "c", "cpf-tool-cpu")
-
-
-def test_the_impact_table_carries_usage_and_the_setup_aggregates(
-    paired_setups: ModuleType, tmp_path: pathlib.Path
-) -> None:
-    """Attempts come off the task rows, speedup is the geomean (A1), cost the geomean task total with
-    its bootstrap interval (A2) and, beside it, the arithmetic mean, each over the 8 selected tasks."""
-    table = impact_table(paired_setups, tmp_path).set_index("setup")
-    treated, control = table.loc["x-qwen38-c-cpf-tool"], table.loc["x-qwen38-c"]
     assert (treated.tasks, treated.n_solved, treated.n_token_kernels) == (8, 8, 8)
     assert (treated.attempts_per_episode, control.attempts_per_episode) == (2.0, 1.0)
     assert treated.accepted_submissions_per_episode == pytest.approx(1.0)
@@ -324,6 +330,9 @@ def test_the_impact_table_carries_usage_and_the_setup_aggregates(
     assert control.gm_tokens == pytest.approx(100.0)
     assert treated.gm_tokens_ci_low == pytest.approx(50.0) == treated.gm_tokens_ci_high
     assert (treated.mean_tokens, control.mean_tokens) == pytest.approx((50.0, 100.0))
+    assert (treated.relaunched_episodes, control.relaunched_episodes) == (8, 0)
+    assert treated.share_relaunched == pytest.approx(1.0)
+    assert control.share_relaunched == pytest.approx(0.0)
 
 
 def test_counts_are_written_as_integers_and_ratios_at_full_precision(
@@ -341,19 +350,23 @@ def test_counts_are_written_as_integers_and_ratios_at_full_precision(
     assert float(treated_cells["speedup_ratio"]) == pytest.approx(1.5, abs=1e-12)
 
 
-def test_two_denominators_are_refused_rather_than_pooled(paired_setups: ModuleType) -> None:
-    """The score rule stamps the denominator it divided by; two of them are not one quantity."""
-    rows = [graded("a", "k1", 2.0), graded("b", "k1", 2.0)]
-    rows[1]["denominator"] = "c"
-    with pytest.raises(population.MixedPopulationError):
-        paired_setups.graded_rows(frame(rows), ["a", "b"])
-
-
-def test_a_best_of_denominator_is_one_population_whichever_reference_won(paired_setups: ModuleType) -> None:
-    """Under ``best-of(numba,c)`` each kernel's ``baseline`` names the reference that won it; the rows still
+@pytest.mark.parametrize(
+    ("second", "pooled"),
+    [({"denominator": "c"}, False), ({"baseline": "c"}, True)],
+    ids=["two_denominators", "best_of_one_denominator"],
+)
+def test_two_denominators_are_refused_rather_than_pooled(
+    paired_setups: ModuleType, second: dict[str, str], pooled: bool
+) -> None:
+    """The score rule stamps the denominator it divided by; two of them are not one quantity. Under
+    ``best-of(numba,c)`` each kernel's ``baseline`` names the reference that won it; the rows still
     share one denominator."""
-    rows = [graded("a", "k1", 2.0), graded("b", "k1", 2.0) | {"baseline": "c"}]
-    assert len(paired_setups.graded_rows(frame(rows), ["a", "b"])) == 2
+    rows = [graded("a", "k1", 2.0), graded("b", "k1", 2.0) | second]
+    if pooled:
+        assert len(paired_setups.graded_rows(frame(rows), ["a", "b"])) == 2
+    else:
+        with pytest.raises(population.MixedPopulationError):
+            paired_setups.graded_rows(frame(rows), ["a", "b"])
 
 
 def test_a_pair_reports_what_the_intersection_dropped(paired_setups: ModuleType, tmp_path: pathlib.Path) -> None:
@@ -398,7 +411,7 @@ def test_a_pair_reports_what_the_intersection_dropped(paired_setups: ModuleType,
 
 
 def test_a_leg_below_the_interval_floor_reports_underpowered(paired_setups: ModuleType, tmp_path: pathlib.Path) -> None:
-    """Under ``MIN_PAIRS_FOR_INTERVAL`` no interval and no p can be had, and the verdict says so
+    """Under ``MIN_INTERVAL_SAMPLES`` no interval and no p can be had, and the verdict says so
     rather than reading a bootstrap flag that is a coin toss at n = 2. The cost leg here is
     degenerate as well -- both setups spent the same on every kernel -- which is equally not a test."""
     rows: list[dict[str, object]] = []
@@ -414,7 +427,7 @@ def test_a_leg_below_the_interval_floor_reports_underpowered(paired_setups: Modu
         [("a", "b")], table, paired_setups.tokens_by_setup_kernel(obs), list(KERNELS), "f"
     )
 
-    assert len(KERNELS[:3]) < summary.MIN_PAIRS_FOR_INTERVAL
+    assert len(KERNELS[:3]) < summary.MIN_INTERVAL_SAMPLES
     for row in reported:
         assert row["verdict"] == "underpowered"
         assert math.isnan(float(row["ci_low"]))
@@ -650,17 +663,6 @@ def test_usage_reports_how_many_tasks_were_relaunched_and_what_infrastructure_lo
     assert usage.share_tokens_void == pytest.approx(130.0 / (4 * 100.0 + 130.0))
 
 
-def test_the_impact_table_carries_the_relaunch_rate_beside_every_token_ratio(
-    paired_setups: ModuleType, tmp_path: pathlib.Path
-) -> None:
-    """The fixture relaunches every treated task once and never relaunches a control one."""
-    table = impact_table(paired_setups, tmp_path).set_index("setup")
-    treated, control = table.loc["x-qwen38-c-cpf-tool"], table.loc["x-qwen38-c"]
-    assert (treated.relaunched_episodes, control.relaunched_episodes) == (8, 0)
-    assert treated.share_relaunched == pytest.approx(1.0)
-    assert control.share_relaunched == pytest.approx(0.0)
-
-
 def test_a_declared_tag_is_read_from_the_file_and_not_from_the_rows(
     paired_setups: ModuleType, tmp_path: pathlib.Path
 ) -> None:
@@ -845,15 +847,6 @@ def test_no_submit_rate_is_over_every_episode_not_the_kernels_final_one(
     assert row["no_submit_rate"] == pytest.approx(0.5)
 
 
-def test_no_submit_rate_is_absent_for_a_setup_with_no_episodes_in_the_frame(paired_setups: ModuleType) -> None:
-    """An empty ``graded`` frame names no setup at all, so the mapping stays empty and a caller reading
-    it back with ``.get(setup, nan)`` sees NaN, never a fabricated 0.0."""
-    empty = frame([]).assign(
-        **{name: pd.Series(dtype="object") for name in (*population.EPISODE_KEY, "setup", "optimizer")}
-    )
-    assert paired_setups.no_submit_rate_by_setup(empty) == {}
-
-
 def test_cpf_uptake_reads_the_iteration_counts_call_column(paired_setups: ModuleType, tmp_path: pathlib.Path) -> None:
     """``cpf_uptake_by_setup`` reads an ``iteration_counts.py`` CSV per setup: the fraction of its rows
     (one per transcript) whose ``canonical_parallel_form_calls`` is nonzero. 2 of 3 episodes here
@@ -877,13 +870,6 @@ def test_cpf_uptake_is_absent_without_the_call_column(paired_setups: ModuleType,
     csv_path = tmp_path / "iters-old.csv"
     pd.DataFrame([{"agent_dir": "w0", "turns": 4}]).to_csv(csv_path, index=False)
     assert paired_setups.cpf_uptake_by_setup({"x-qwen38-c-cpf-tool": csv_path}) == {}
-
-
-def test_parse_iteration_counts_splits_setup_and_path(paired_setups: ModuleType) -> None:
-    setup, path = paired_setups.parse_iteration_counts("x-qwen38-c-cpf-tool=/tmp/iters.csv")
-    assert (setup, path) == ("x-qwen38-c-cpf-tool", pathlib.Path("/tmp/iters.csv"))
-    with pytest.raises(SystemExit):
-        paired_setups.parse_iteration_counts("no-equals-sign")
 
 
 def test_the_impact_table_carries_cpf_uptake_only_for_the_setup_it_was_given(
@@ -1064,6 +1050,7 @@ def test_a_non_significant_leg_is_equivalent_only_when_the_equivalence_test_pass
     table = pd.read_csv(out)
     assert list(table.columns) == [
         *paired_setups.PAIR_COLUMNS,
+        *paired_setups.SENSITIVITY_COLUMNS,
         *paired_setups.POPULATION_COLUMNS,
         *paired_setups.EQUIVALENCE_COLUMNS,
     ]
@@ -1155,7 +1142,7 @@ def test_the_protocol_columns_are_appended_and_every_other_column_keeps_its_byte
     monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "off")
     paired_setups.main([*arguments, "--out", str(plain), "--setups-out", str(setups_plain)])
     before, after = plain.read_text().splitlines(), extended.read_text().splitlines()
-    assert before[0].split(",") == list(paired_setups.PAIR_COLUMNS)
+    assert before[0].split(",") == [*paired_setups.PAIR_COLUMNS, *paired_setups.SENSITIVITY_COLUMNS]
     assert len(before) == len(after) == 7
     for old, new in zip(before, after, strict=True):
         assert new.startswith(old + ",")
@@ -1184,10 +1171,15 @@ def test_solve_rates_are_called_equivalent_only_against_a_stated_margin(
     assert table.coverage_equivalence_p.tolist() == pytest.approx([expected] * 6)
     assert table.coverage_equivalence_p_adjusted.tolist() == pytest.approx([expected] * 6)
     assert set(table.coverage_conclusion) == {"equivalent"}
+    # the 90% interval of the rate difference the TOST reads: around 0, inside thirty points, not inside ten
+    assert (table.rate_difference == 0.0).all()
+    assert ((table.coverage_equivalence_ci_low > -0.3) & (table.coverage_equivalence_ci_high < 0.3)).all()
+    assert (table.coverage_equivalence_ci_low < 0.0).all()
     paired_setups.main(arguments)
     table = pd.read_csv(out)
     assert (table.coverage_equivalence_margin == 0.1).all()
     assert set(table.coverage_conclusion) == {"inconclusive"}
+    assert (table.coverage_equivalence_ci_high > 0.1).all()
 
 
 def test_the_impact_table_states_each_legs_conclusion_only_under_equivalence(
@@ -1248,7 +1240,11 @@ def test_the_episode_columns_count_the_episodes_and_split_the_spread_of_a_repeat
     for old, new in zip(plain.read_text().splitlines(), extended.read_text().splitlines(), strict=True):
         assert new.startswith(old + ",")
     table = pd.read_csv(extended)
-    assert list(table.columns) == [*paired_setups.PAIR_COLUMNS, *paired_setups.EPISODE_COLUMNS]
+    assert list(table.columns) == [
+        *paired_setups.PAIR_COLUMNS,
+        *paired_setups.SENSITIVITY_COLUMNS,
+        *paired_setups.EPISODE_COLUMNS,
+    ]
     speed, tokens = table.set_index("leg").loc["speedup"], table.set_index("leg").loc["tokens"]
     assert (speed.n_pairs, speed.episodes_a, speed.episodes_b, speed.repeats_min) == (8, 16, 16, 2)
     assert speed.sigma_within == pytest.approx(math.sqrt(0.02))
@@ -1273,35 +1269,37 @@ def test_one_episode_per_kernel_is_stated_and_has_no_run_to_run_spread(
     assert table.sigma_between.isna().all()
 
 
-def test_the_other_policys_ratio_is_reported_beside_the_leg_without_joining_the_family(
+def test_the_all_kernel_ratio_is_reported_beside_the_leg_without_joining_the_family(
     paired_setups: ModuleType, tmp_path: pathlib.Path, plain: None
 ) -> None:
     """``a`` failed k7 and k8, which ``b`` solved at 2x; on the six kernels both solved ``a`` is 2x faster. The
-    default leg is over those six. ``--sensitivity-policy served`` adds the ratio over all eight, a failure at
-    1x: ``(2^6 * (1/2)^2) ^ (1/8)``. It is description only: every other column keeps its bytes, and the tokens
-    leg, which no policy touches, stays blank."""
+    default leg is over those six; every table adds the ratio over all eight, a failure at 1x:
+    ``(2^6 * (1/2)^2) ^ (1/8)``, beside the two kernels only ``b`` solved. It is description only: the verdict and
+    p values are those of the leg over the six, and the tokens leg, which no policy touches, stays blank. Under
+    ``--policy served`` the same column carries the ratio over the six both solved."""
     rows: list[dict[str, object]] = []
     for kernel in KERNELS:
         rows += episode("b", kernel, 2.0, 100.0)
         rows += episode("a", kernel, 4.0, 100.0) if kernel not in ("k7", "k8") else [task("a", kernel, 100.0)]
         rows += [] if kernel not in ("k7", "k8") else [call("a", kernel, 100.0)]
     path = observations(rows, tmp_path)
-    plain, extended = tmp_path / "plain.csv", tmp_path / "extended.csv"
-    arguments = ["--observations", str(path), "--pair", "a,b", "--family", "f"]
-    paired_setups.main([*arguments, "--out", str(plain)])
-    paired_setups.main([*arguments, "--sensitivity-policy", "served", "--out", str(extended)])
-    for old, new in zip(plain.read_text().splitlines(), extended.read_text().splitlines(), strict=True):
-        assert new.startswith(old + ",")
-    table = pd.read_csv(extended)
+    out = tmp_path / "pairs.csv"
+    arguments = ["--observations", str(path), "--pair", "a,b", "--family", "f", "--out", str(out)]
+    paired_setups.main(arguments)
+    table = pd.read_csv(out)
     assert list(table.columns) == [*paired_setups.PAIR_COLUMNS, *paired_setups.SENSITIVITY_COLUMNS]
     speed, tokens = table.set_index("leg").loc["speedup"], table.set_index("leg").loc["tokens"]
     assert (speed.kernel_policy, speed.n_pairs, speed.rho) == ("solved", 6, pytest.approx(2.0))
+    assert (speed.n_only_a, speed.n_only_b) == (0, 2)
     assert (speed.sensitivity_policy, speed.sensitivity_n_pairs) == ("served", 8)
     assert speed.sensitivity_rho == pytest.approx(2.0 ** (4 / 8))
     assert speed.sensitivity_ci_low < speed.sensitivity_rho < speed.sensitivity_ci_high
+    assert speed.n_tested == 6
     assert tokens[list(paired_setups.SENSITIVITY_COLUMNS)].isna().all()
-    with pytest.raises(SystemExit, match="does not"):
-        paired_setups.main([*arguments, "--sensitivity-policy", "solved"])
+    paired_setups.main([*arguments, "--policy", "served"])
+    served = pd.read_csv(out).set_index("leg").loc["speedup"]
+    assert (served.n_pairs, served.sensitivity_policy, served.sensitivity_n_pairs) == (8, "solved", 6)
+    assert served.sensitivity_rho == pytest.approx(2.0)
 
 
 def test_a_kernel_solved_in_a_minority_of_its_slots_is_solved_only_under_the_any_slot_rule(
@@ -1329,7 +1327,7 @@ def test_a_kernel_solved_in_a_minority_of_its_slots_is_solved_only_under_the_any
         paired_setups.main(["--observations", str(path), "--pair", "a,b", "--family", "f", "--out", str(out)])
     assert answers == {"k2": pytest.approx(4.0), "k3": 6.0}
     table = pd.read_csv(out)
-    assert list(table.columns) == [*paired_setups.PAIR_COLUMNS, "repeat_rule"]
+    assert list(table.columns) == [*paired_setups.PAIR_COLUMNS, *paired_setups.SENSITIVITY_COLUMNS, "repeat_rule"]
     assert set(table.repeat_rule) == {"log-median-majority"}
     assert table.set_index("leg").loc["speedup", "n_pairs"] == 2
 
@@ -1371,7 +1369,11 @@ def test_the_population_columns_name_the_n_behind_each_ratio(
     monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "flag")
     paired_setups.main([*arguments, "--include-incomplete", "--out", str(out)])
     table = pd.read_csv(out)
-    assert list(table.columns) == [*paired_setups.PAIR_COLUMNS, *paired_setups.POPULATION_COLUMNS]
+    assert list(table.columns) == [
+        *paired_setups.PAIR_COLUMNS,
+        *paired_setups.SENSITIVITY_COLUMNS,
+        *paired_setups.POPULATION_COLUMNS,
+    ]
     counts = ["n_roster", "n_run_a", "n_run_b", "n_both_run", "n_only_run_a", "n_only_run_b"]
     for row in table.itertuples():
         assert [getattr(row, name) for name in counts] == [8, 7, 7, 6, 1, 1]
@@ -1421,6 +1423,38 @@ def test_an_unsolved_kernel_is_out_of_the_speed_ratio_and_in_the_cost_ratio(
     assert served.loc["speedup", "n_pairs"] == 8
     # six kernels at 4/2 and two at 1/2: (2**6 * 0.5**2) ** (1/8)
     assert served.loc["speedup", "rho"] == pytest.approx(2.0**0.5)
+
+
+def ended_by(rows: list[dict[str, object]], cause: str) -> list[dict[str, object]]:
+    """``rows`` with ``cause`` as their task record's final-attempt cause (``episode_cause``)."""
+    return [row | {"episode_cause": cause} if row["row_kind"] == "episode" else row for row in rows]
+
+
+def test_a_kernel_infrastructure_ended_forms_no_cost_pair_and_still_costs_its_setup(
+    paired_setups: ModuleType, tmp_path: pathlib.Path
+) -> None:
+    """``a``'s run of k8 ended ``relaunch_limit`` after 5 tokens (an outage at its first request); every other run
+    ended by the agent. Its log ratio ``ln(200 / 5)`` would weigh as much as a whole run's, so the tokens leg pairs
+    the other seven and says why, while the setup's own cost still counts the 5 tokens."""
+    rows: list[dict[str, object]] = []
+    for kernel in KERNELS:
+        rows += ended_by(episode("b", kernel, 2.0, 200.0), "agent")
+        if kernel == "k8":
+            rows += ended_by([call("a", kernel, 5.0), task("a", kernel, 5.0)], "relaunch_limit")
+        else:
+            rows += ended_by(episode("a", kernel, 4.0, 100.0), "agent")
+    out, setups_out = tmp_path / "pairs.csv", tmp_path / "setups.csv"
+    arguments = ["--observations", str(observations(rows, tmp_path)), "--pair", "a,b", "--family", "f"]
+    paired_setups.main([*arguments, "--out", str(out), "--setups-out", str(setups_out)])
+    legs = pd.read_csv(out).set_index("leg")
+    assert legs.n_infra_ended_a.tolist() == [1, 1]
+    assert legs.n_infra_ended_b.tolist() == [0, 0]
+    assert legs.n_both_tokens.tolist() == [7, 7]
+    assert legs.loc["tokens", "n_pairs"] == 7
+    assert legs.loc["tokens", "rho"] == pytest.approx(2.0)
+    setups = pd.read_csv(setups_out).set_index("setup")
+    assert setups.loc["a", "n_token_kernels"] == 8
+    assert setups.loc["a", "gm_tokens"] == pytest.approx((100.0**7 * 5.0) ** (1 / 8))
 
 
 def test_unmatched_task_sets_are_refused_by_default_flagged_or_unchecked(

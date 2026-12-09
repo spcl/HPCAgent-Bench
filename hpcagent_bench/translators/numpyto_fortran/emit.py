@@ -28,6 +28,7 @@ from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import (
     is_numpy_module,
 )
 from hpcagent_bench.translators.numpyto_common.emit_helpers.pinned import pinned_knobs
+from hpcagent_bench.translators.numpyto_common.emit_helpers.sort import sort_call
 from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import (
     IDENT_RE,
     loop_target_names,
@@ -47,6 +48,7 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes import (
     BLAS_GEMM_MARKER,
     BLAS_GEMM_STRIDED_MARKER,
     FFT_LIBRARY_MARKER,
+    SORT_LIBRARY_MARKER,
 )
 from hpcagent_bench.translators.numpyto_common.lowering import (
     MATH_INTRINSIC_NAMES,
@@ -83,8 +85,10 @@ __all__ = [
     "ONE_OPERAND_CALLS",
     "PURE_INT_CASTS",
     "PURE_VIEW_FNS",
+    "QSORT_INTERFACE",
     "REAL_ARG_INTRINSICS",
     "SHAPE_TOKEN_INTRINSICS",
+    "SORT_MARKER_NAMES",
     "SYMBOL_INT_TAG",
     "TWO_OPERAND_CALLS",
     "UNARY_MATH_ATTRS",
@@ -155,9 +159,12 @@ __all__ = [
     "shape_token_uses_unknown",
     "sign_helper",
     "signature_decls",
+    "sort_helper_name",
+    "sort_helpers",
     "supplies_no_values",
     "symbol_decl",
     "to_fortran_shape_token",
+    "type_suffix",
     "unprotected",
     "value_assignments",
     "wrap_fortran_line",
@@ -176,6 +183,7 @@ INT_CONV_INTRINSIC: dict[str, str] = {"int": "INT"}
 
 
 def fortran_type(dtype: str) -> str:
+    """The Fortran type of NumPy ``dtype``; ``real(c_double)`` for one without a kind."""
     # Single dtype registry (numpyto_common.dtypes); int is int64 (canonical).
     # Dtypes with no Fortran kind (float16/128, complex256) fall back to double.
     try:
@@ -485,9 +493,106 @@ def floordiv_real_helper(dk: str) -> str:
 """
 
 
+def type_suffix(ftype: str) -> str:
+    """A Fortran type spec as an identifier suffix (``real(c_double)`` -> ``real_c_double``)."""
+    return "_".join(re.findall(r"[a-z0-9]+", ftype.lower()))
+
+
 def gemm_helper_name(ftype: str) -> str:
     """``npb_gemm_<type>`` for a Fortran type spec (``real(c_double)`` -> ``npb_gemm_real_c_double``)."""
-    return "npb_gemm_" + "_".join(re.findall(r"[a-z0-9]+", ftype.lower()))
+    return "npb_gemm_" + type_suffix(ftype)
+
+
+def sort_helper_name(argsort: bool, ftype: str) -> str:
+    """``npb_sort_<type>`` / ``npb_argsort_<type>`` for the element type spec of the sorted keys."""
+    return ("npb_argsort_" if argsort else "npb_sort_") + type_suffix(ftype)
+
+
+QSORT_INTERFACE = """
+        interface
+            subroutine qsort(base, nmemb, size, compar) bind(C, name="qsort")
+                import :: c_ptr, c_size_t, c_funptr
+                type(c_ptr), value :: base
+                integer(c_size_t), value :: nmemb, size
+                type(c_funptr), value :: compar
+            end subroutine qsort
+        end interface"""
+
+
+def sort_helpers(used: set[tuple[bool, str]]) -> str:
+    """Contained ``npb_[arg]sort_<type>(out, src, rows, n)`` for each ``(argsort, key type)`` the body sorts: every
+    ``n``-long row of ``src`` (rows are contiguous, arrays being declared with reversed dims) sorted ascending, NaN last
+    as numpy, by C ``qsort`` through ``iso_c_binding``. An argsort sorts (value, 0-based index) pairs whose ties fall
+    in index order, so its int64 indices are a stable argsort."""
+    ik = fortran_type("int64")
+    out = []
+    for ftype in sorted({ftype for unused, ftype in used}):
+        less, cmp = (f"npb_sort_{role}_{type_suffix(ftype)}" for role in ("less", "cmp"))
+        # NaN last for real keys; an integer key has no NaN, and ieee_is_nan takes reals only.
+        real = not ftype.startswith("integer")
+        nan_use = "\n        use, intrinsic :: ieee_arithmetic, only: ieee_is_nan" if real else ""
+        order = ".not. ieee_is_nan(a) .and. (ieee_is_nan(b) .or. a < b)" if real else "a < b"
+        out.append(f"""
+    pure integer(c_int) function {less}(a, b){nan_use}
+        {ftype}, intent(in) :: a, b
+        {less} = merge(1_c_int, 0_c_int, {order})
+    end function {less}
+
+    integer(c_int) function {cmp}(a, b) bind(C)
+        {ftype}, intent(in) :: a, b
+        {cmp} = {less}(b, a) - {less}(a, b)
+    end function {cmp}
+""")
+        if (False, ftype) in used:
+            name = sort_helper_name(False, ftype)
+            out.append(f"""
+    subroutine {name}(out, src, rows, n)
+        {ik}, intent(in) :: rows, n
+        {ftype}, intent(in) :: src(*)
+        {ftype}, intent(inout), target :: out(*)
+        {ik} :: r{QSORT_INTERFACE}
+        out(1:rows * n) = src(1:rows * n)
+        if (n == 0) return
+        do r = 0, rows - 1
+            call qsort(c_loc(out(r * n + 1)), int(n, c_size_t), c_sizeof(out(1)), c_funloc({cmp}))
+        end do
+    end subroutine {name}
+""")
+        if (True, ftype) in used:
+            name = sort_helper_name(True, ftype)
+            pair_cmp = f"npb_argsort_cmp_{type_suffix(ftype)}"
+            pair = f"""
+        type, bind(C) :: npb_sort_pair
+            {ftype} :: v
+            {ik} :: i
+        end type npb_sort_pair"""
+            out.append(f"""
+    subroutine {name}(out, src, rows, n)
+        {ik}, intent(in) :: rows, n
+        {ftype}, intent(in) :: src(*)
+        {ik}, intent(inout) :: out(*){pair}
+        type(npb_sort_pair), allocatable, target :: pairs(:)
+        {ik} :: r, j{QSORT_INTERFACE}
+        if (n == 0) return
+        allocate(pairs(n))
+        do r = 0, rows - 1
+            do j = 1, n
+                pairs(j) = npb_sort_pair(src(r * n + j), j - 1)
+            end do
+            call qsort(c_loc(pairs), int(n, c_size_t), c_sizeof(pairs(1)), c_funloc({pair_cmp}))
+            out(r * n + 1:r * n + n) = pairs(:)%i
+        end do
+    end subroutine {name}
+
+    integer(c_int) function {pair_cmp}(a, b) bind(C){pair}
+        type(npb_sort_pair), intent(in) :: a, b
+        {pair_cmp} = {cmp}(a%v, b%v)
+        if ({pair_cmp} == 0) then
+            {pair_cmp} = merge(1_c_int, 0_c_int, a%i > b%i) - merge(1_c_int, 0_c_int, a%i < b%i)
+        end if
+    end function {pair_cmp}
+""")
+    return "".join(out)
 
 
 def gemm_helper(ftype: str) -> str:
@@ -524,6 +629,7 @@ def gemm_helper(ftype: str) -> str:
 
 
 def double_kind() -> str:
+    """The ISO_C_BINDING kind of a 64-bit real."""
     # ISO_C_BINDING kind token for a 64-bit real, pulled from the registry (never
     # hardcoded); forces the FloorDiv divide into double regardless of kernel kind.
     rest = fortran_type("float64").partition("(")[2]
@@ -581,6 +687,8 @@ FFT_MARKER_NAMES = frozenset({FFT_LIBRARY_MARKER, "x_" + FFT_LIBRARY_MARKER.lstr
 #: BLAS_GEMM_MARKER / BLAS_GEMM_STRIDED_MARKER, each with its renamed alias (as FFT_MARKER_NAMES).
 GEMM_MARKER_NAMES = frozenset({BLAS_GEMM_MARKER, "x_" + BLAS_GEMM_MARKER.lstrip("_")})
 GEMM_STRIDED_MARKER_NAMES = frozenset({BLAS_GEMM_STRIDED_MARKER, "x_" + BLAS_GEMM_STRIDED_MARKER.lstrip("_")})
+#: SORT_LIBRARY_MARKER with its renamed alias (as FFT_MARKER_NAMES).
+SORT_MARKER_NAMES = frozenset({SORT_LIBRARY_MARKER, "x_" + SORT_LIBRARY_MARKER.lstrip("_")})
 
 #: numpy min/max family that needs int-literal-vs-real promotion before renaming to MAX/MIN.
 #: Fortran caps an identifier at 63 characters (F2003 onward, and what -std=f2018 enforces).
@@ -617,6 +725,7 @@ BITWISE_INT_CALL_NAMES = frozenset({"IAND", "IOR", "IEOR", "ISHFT", "NOT"})
 
 
 def array_decl(arr: ArrayDesc) -> str:
+    """The Fortran declaration of an array dummy, its shape reversed."""
     intent = "intent(inout)" if arr.is_output else "intent(in)"
     base = fortran_type(arr.dtype)
     # Fortran rank-N array declaration a(N), aa(N, M), with REVERSED shape so
@@ -629,6 +738,7 @@ def array_decl(arr: ArrayDesc) -> str:
 
 
 def scalar_decl(name: str, dtype: str, is_output: bool, assigned: bool = False) -> str:
+    """The Fortran declaration of a scalar dummy, by value unless it is an output."""
     base = fortran_type(dtype)
     # Input scalars are passed BY VALUE so the C-ABI matches C/C++ (a bind(C)
     # scalar without value would be a C pointer). An output scalar stays by reference.
@@ -686,6 +796,7 @@ def fortran_literal(value: float) -> str:
 
 
 def symbol_decl(name: str, assigned: bool = False) -> str:
+    """The Fortran declaration of a size symbol dummy."""
     # Shape symbols are int64 passed by value, normally intent(in); but a kernel
     # may recompute a size symbol it also receives, and Fortran forbids intent(in)
     # on the LHS, so drop it -- the value attribute keeps the ABI unchanged.
@@ -774,6 +885,9 @@ def logical_locals_(kir: KernelIR) -> set[str]:
     bool_sources = {a.name for a in kir.arrays if a.dtype in ("bool", "bool_")}
     # A DECLARED array carries the dtype of its own descriptor; a copy must never retype it.
     declared = {a.name for a in kir.arrays if a.dtype not in ("bool", "bool_")}
+    # Nor a local the lowering typed: ``np.cumsum(mask)`` counts in int64, and its first element is a
+    # plain copy of the mask, which made the running count LOGICAL and saturate at 1.
+    declared |= {nm for nm, dt in kir.local_dtypes.items() if dt not in ("bool", "bool_")}
     changed = True
     while changed:
         changed = False
@@ -917,16 +1031,21 @@ def index_aliases(kir: KernelIR, seeds: set[str]) -> set[str]:
     ``+ 1`` the seam had already applied. The ``np.empty`` that precedes such a fill is skipped
     because it supplies no values; ``np.zeros`` is NOT skipped, since a zero that survives the
     fill is a real 0-based value the suppression would turn into an out-of-bounds subscript.
+
+    A kernel array never qualifies: the seam hands it over and takes it back in the base its
+    manifest declares, so an output filled only from index reads (streamcluster's ``assign_out``)
+    and not declared ``index_array`` leaves 0-based.
     """
     if not seeds:
         return set()  # nothing declared -- do not walk the tree at all
     assigns = value_assignments(kir.tree)
+    params = {a.name for a in kir.arrays}
     tainted = set(seeds)
     changed = True
     while changed:
         changed = False
         for name, values in assigns.items():
-            if name in tainted:
+            if name in tainted or name in params:
                 continue
             if all(pure_index_root(v, tainted) is not None for v in values):
                 tainted.add(name)
@@ -1012,14 +1131,15 @@ class FortranBodyEmitter(BaseEmitter):
         "_rk",
         "_size1_arrays",
         "_used_fftw",
-        "_used_gemm",
         "_used_floordiv_int",
         "_used_floordiv_real",
+        "_used_gemm",
         "_used_ieee",
         "_used_libm",
         "_used_nan_minmax",
         "_used_round_even",
         "_used_sign",
+        "_used_sort",
         "array_shapes",
         "index_arrays",
         "inline_alloc_locals",
@@ -1037,6 +1157,7 @@ class FortranBodyEmitter(BaseEmitter):
     fp8_names = FORTRAN_FP8_NAMES
 
     def emit_stmt(self, node: ast.stmt, indent: str) -> str:
+        """Emit one statement; a helper subroutine call statement becomes ``call``."""
         # A bare helper-subroutine call statement (an out-param call, or a VOID helper that writes
         # only through its array dummies) emits as call h(args); a scalar helper's X = h(...) still
         # routes through emit_assign.
@@ -1051,6 +1172,8 @@ class FortranBodyEmitter(BaseEmitter):
         ):
             return self.emit_fftw(node.value, indent)
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
+            if node.value.func.id in SORT_MARKER_NAMES:
+                return self.emit_sort(node.value, indent)
             if node.value.func.id in GEMM_MARKER_NAMES:
                 return self.emit_gemm(node.value, indent)
             if node.value.func.id in GEMM_STRIDED_MARKER_NAMES:
@@ -1062,7 +1185,7 @@ class FortranBodyEmitter(BaseEmitter):
             and fortran_safe(node.value.func.id) in self._helper_out
         ):
             name = fortran_safe(node.value.func.id)
-            call_args = [self.emit_expr(a) for a in node.value.args]
+            call_args = [self.emit_helper_arg(a) for a in node.value.args]
             # Coerced for the same reason the X = h(...) path coerces: the dummy's declared KIND is
             # the authority, and a predicate actual is LOGICAL(4) against a logical(c_bool) dummy.
             types = self._helper_param_types.get(name)
@@ -1098,7 +1221,27 @@ class FortranBodyEmitter(BaseEmitter):
         args = [ta, tb, m, n, k, a, lda, oa, b, ldb, ob, out, ldc, oc]
         return f"{indent}call {gemm_helper_name(ftype)}({', '.join(args)})"
 
+    def emit_sort(self, node: ast.Call, indent: str) -> str:
+        """The sort marker (see SORT_LIBRARY_MARKER) as a call to the contained ``npb_[arg]sort_<type>``
+        (:func:`sort_helpers`), which sorts each row with C ``qsort``."""
+        sort = sort_call(node)
+        out, src = fortran_safe(sort.out), fortran_safe(sort.src)
+        ftype, out_ftype = (
+            fortran_type(dt)
+            if (dt := self._local_elem_dtypes.get(name) or self.name_dtype(name))
+            else f"real({self._rk})"
+            for name in (src, out)
+        )
+        if out_ftype != (fortran_type("int64") if sort.argsort else ftype):
+            raise NotImplementedError(f"np.sort: {out} ({out_ftype}) cannot hold {src} ({ftype}) sorted")
+        self._used_sort.add((sort.argsort, ftype))
+        ik = fortran_type("int64").partition("(")[2].rstrip(")")
+        rows = " * ".join(f"int({self.emit_expr(e)}, {ik})" for e in sort.rows) or f"1_{ik}"
+        n = f"int({self.emit_expr(sort.n)}, {ik})"
+        return f"{indent}call {sort_helper_name(sort.argsort, ftype)}({out}, {src}, {rows}, {n})"
+
     def emit_return(self, node: ast.Return, indent: str) -> str:
+        """Emit a return: in a helper, the value goes to the out-parameter first."""
         # In a HELPER subroutine the returned value is written to the out-param
         # return_mode (Fortran has no by-value return in this scheme), then a bare return.
         mode = self.return_mode
@@ -1204,6 +1347,8 @@ class FortranBodyEmitter(BaseEmitter):
         self._used_fftw: set[str] = set()
         # Element types (Fortran type specs) of the strided gemms the body calls (see :meth:`emit_gemm_strided`).
         self._used_gemm: set[str] = set()
+        # (argsort, key type spec) of the sorts the body calls (see :meth:`emit_sort`).
+        self._used_sort: set[tuple[bool, str]] = set()
         # Whether the body calls np.round/np.rint -- lowered to a contained npb_round_even helper
         # (not inline, which repeats the argument six times).
         self._used_round_even = False
@@ -1236,6 +1381,7 @@ class FortranBodyEmitter(BaseEmitter):
         self._int_kinds: dict[str, str] = {}
 
     def emit_for(self, node: ast.For, indent: str) -> str:
+        """Emit a range loop as a Fortran ``do`` loop."""
         target = node.target
         if not isinstance(target, ast.Name):
             raise NotImplementedError("only single-name for-target supported")
@@ -1287,10 +1433,12 @@ class FortranBodyEmitter(BaseEmitter):
         return f"{omp_prefix}{indent}do {var} = {lo}, {upper}, {step}\n{body}\n{indent}end do"
 
     def emit_while(self, node: ast.While, indent: str) -> str:
+        """Emit a Fortran ``do while`` loop."""
         body = self.emit_block(node.body, indent + "    ")
         return f"{indent}do while ({self.emit_expr(node.test)})\n{body}\n{indent}end do"
 
     def emit_if(self, node: ast.If, indent: str) -> str:
+        """Emit a Fortran ``if`` with its ``else if`` chain."""
         cond = self.emit_logical_test(node.test)
         then = self.emit_block(node.body, indent + "    ")
         out = [f"{indent}if ({cond}) then", then]
@@ -1425,7 +1573,8 @@ class FortranBodyEmitter(BaseEmitter):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in INT_EXTRACTING_CALLS:
                 return True
             if isinstance(n, ast.Name):
-                return n.id in int_uses
+                # A declared integer local (an ``np.all``/``np.any`` 0/1 accumulator) is a flag too.
+                return n.id in int_uses or n.id in self._int_kinds
             return False
 
         # if arr[i]: where arr is an int parameter flag.
@@ -1434,6 +1583,7 @@ class FortranBodyEmitter(BaseEmitter):
         return cond
 
     def emit_assign(self, node: ast.Assign, indent: str) -> str:
+        """Emit one assignment as Fortran statements."""
         if len(node.targets) != 1:
             raise NotImplementedError("chained assignment not supported")
         target = node.targets[0]
@@ -1476,10 +1626,22 @@ class FortranBodyEmitter(BaseEmitter):
         if fns is not None:  # fp8 target: demote the real(c_float) RHS to the byte
             rhs = f"{fns.demote}({rhs})"
         # Rebase a value entering an index array. Skipped when the RHS is an index read plus integers
-        # (``path[t] = perm[k] + 1`` is already one-based); that shape would double.
-        if self.writes_index_array(target) and not self.reads_index_array(node.value):
-            rhs = f"({rhs}) + 1"
+        # (``path[t] = perm[k] + 1`` is already one-based); that shape would double. The mirror: an
+        # index read leaving for a location that is NOT an index goes back to numpy's 0-based value.
+        if self.writes_index_array(target):
+            if not self.reads_index_array(node.value):
+                rhs = f"({rhs}) + 1"
+        elif self.carries_index_value(node.value):
+            rhs = f"({rhs}) - 1"
         return f"{indent}{lhs} = {unprotected(rhs)}"
+
+    def emit_helper_arg(self, node: ast.expr) -> str:
+        """One actual argument of a helper call. A whole array is passed as it is stored: the dummy
+        is declared in the array's own dtype, so an fp8 / bf16 array is never wrapped in the
+        promote a value READ takes (a scalar conversion applied to an array is a rank mismatch)."""
+        if isinstance(node, ast.Name) and node.id in self.array_shapes and node.id not in self._size1_arrays:
+            return node.id
+        return self.emit_expr(node)
 
     def emit_helper_call_assign(self, node: ast.Assign, target: ast.expr, indent: str) -> str:
         """``X = helper(args)`` with helper emitted as a subroutine taking its result through an
@@ -1491,10 +1653,10 @@ class FortranBodyEmitter(BaseEmitter):
             raise NotImplementedError("a helper call assignment calls a named helper")
         name = fortran_safe(call.func.id)
         slot = self._helper_ret_slot[name]
-        call_args = [self.emit_expr(a) for a in call.args]
+        call_args = [self.emit_helper_arg(a) for a in call.args]
         call_args.insert(slot, self.emit_expr(target))
         # ABI-aligned with call_args now that the result sits in its slot; the result dummy is
-        # intent(out) and must stay a bare name, so it is never wrapped.
+        # intent(inout) and must stay a bare name, so it is never wrapped.
         types = self._helper_param_types.get(name)
         if types is not None:
             call_args = [
@@ -1559,6 +1721,7 @@ class FortranBodyEmitter(BaseEmitter):
         return ""  # local declared in prelude (empty / scratch)
 
     def emit_augassign(self, node: ast.AugAssign, indent: str) -> str:
+        """Emit an augmented assignment as ``x = x op v``."""
         lhs = self.emit_expr(node.target)
         rhs = self.emit_expr(node.value)
         fp8 = self.store_fns(node.target)
@@ -1688,6 +1851,20 @@ class FortranBodyEmitter(BaseEmitter):
             f"single base and must not carry index_array in its manifest at all."
         )
 
+    def carries_index_value(self, node: ast.expr) -> bool:
+        """``node`` is one index-array value, plus or minus integers, so it holds the delivered base.
+
+        Stored into a buffer or local that is not an index (``assign_out[i] = feasible[c]``, a token
+        id written to an output, a local that also takes 0-based values), the value must leave that
+        base, or it lands one high and the seam, which rebases only index buffers, returns it one
+        high. Unlike :meth:`reads_index_array` this never refuses: any other mix is emitted as written.
+        """
+        if not self.index_arrays:
+            return False  # the common case: no declared index arrays, no walk
+        node = peel_int_casts(node)
+        hits = self.index_reads(node)
+        return len(hits) == 1 and self.additive_index_chain(node, hits[0])
+
     def writes_index_array(self, target: ast.expr) -> bool:
         """``target`` STORES into a buffer whose elements are subscripts (Sec. 7 ``index_array``).
 
@@ -1717,6 +1894,7 @@ class FortranBodyEmitter(BaseEmitter):
         return None
 
     def emit_expr_inner(self, node: ast.expr) -> str:
+        """Emit one expression as Fortran."""
         if isinstance(node, ast.Constant):
             return self.emit_constant(node.value)
         if isinstance(node, ast.Name):
@@ -1752,6 +1930,7 @@ class FortranBodyEmitter(BaseEmitter):
         raise NotImplementedError(f"expression {type(node).__name__} (line {line_of(node)})")
 
     def emit_constant(self, v: object) -> str:
+        """Emit a literal with the kernel's real kind."""
         if isinstance(v, bool):
             return ".true." if v else ".false."
         # Parenthesise NEGATIVE literals: gfortran rejects a unary minus immediately following a
@@ -1779,6 +1958,7 @@ class FortranBodyEmitter(BaseEmitter):
         raise NotImplementedError(f"literal {v!r}")
 
     def emit_name_read(self, node: ast.Name) -> str:
+        """Emit a name read; ``INFINITY`` and ``NAN`` become ``ieee_value``."""
         # np.inf/np.nan were lowered to the C99 INFINITY/NAN names; Fortran has
         # no such macro, so express them as the kind-matched ieee_value.
         if node.id == "INFINITY":
@@ -1793,6 +1973,7 @@ class FortranBodyEmitter(BaseEmitter):
         return self.promote_name_read(node, access)
 
     def emit_unaryop(self, node: ast.UnaryOp) -> str:
+        """Emit a unary operation; ``~`` on a logical is ``.not.``."""
         if isinstance(node.op, ast.Invert):
             # ~x on a boolean operand is numpy logical negation, not bitwise NOT
             # -- emit .not.; on an integer operand it stays Fortran NOT(x).
@@ -1810,6 +1991,7 @@ class FortranBodyEmitter(BaseEmitter):
         raise NotImplementedError(f"unary {type(node.op).__name__}")
 
     def emit_binop(self, node: ast.BinOp) -> str:
+        """Emit a binary operation with NumPy semantics for power, floor division and modulo."""
         # Pow: Fortran has ** for both integer and real exponents.
         if isinstance(node.op, ast.Pow):
             if self.expr_is_integer(node.left) and self.expr_is_integer(node.right):
@@ -1863,6 +2045,7 @@ class FortranBodyEmitter(BaseEmitter):
         return f"({self.as_numeric_operand(node.left)} {op} {self.as_numeric_operand(node.right)})"
 
     def emit_floordiv(self, node: ast.BinOp) -> str:
+        """Emit ``a // b`` with NumPy's flooring semantics."""
         if self.expr_is_integer(node.left) and self.expr_is_integer(node.right):
             # Integer //: Fortran / truncates toward zero but numpy // floors
             # toward -inf. Cast both operands to one kind, then correct the
@@ -1933,6 +2116,7 @@ class FortranBodyEmitter(BaseEmitter):
         return n.id not in self.kir.zeros_locals
 
     def emit_compare(self, node: ast.Compare) -> str:
+        """Emit a comparison; a logical compared with 0 becomes the logical itself."""
         # <LOGICAL> != 0 / == 0 is a truthiness test on a boolean operand.
         # Fortran has no LOGICAL-vs-0 comparison, so emit the logical directly/negated.
         if len(node.ops) == 1 and isinstance(node.ops[0], (ast.Eq, ast.NotEq)):
@@ -2037,6 +2221,7 @@ class FortranBodyEmitter(BaseEmitter):
         return False
 
     def emit_subscript(self, node: ast.Subscript) -> str:
+        """Emit a subscript with 1-based, reversed indices; a boolean mask becomes ``PACK``."""
         # Boolean-mask indexing arr[mask] -> Fortran PACK(arr, mask). Detect by
         # looking at the slice slot for a Name resolving to a known-logical local.
         if (
@@ -2242,6 +2427,7 @@ class FortranBodyEmitter(BaseEmitter):
         return None
 
     def emit_call(self, node: ast.Call) -> str:
+        """Emit a call as its Fortran intrinsic or helper call."""
         if isinstance(node.func, ast.Name):
             return self.emit_name_call(node)
         # np.X(args) / arr.X(args): map common numpy calls to Fortran intrinsics so
@@ -2330,6 +2516,9 @@ class FortranBodyEmitter(BaseEmitter):
             if per_axis is not None:
                 return per_axis
         if args_e and attr in ONE_OPERAND_CALLS:
+            if attr in WHOLE_ARRAY_REDUCTIONS and (len(node.args) > 1 or node.keywords):
+                # The whole-array form reads the operand alone; dropping axis/where/dtype/out changes the result.
+                raise NotImplementedError(f"np.{attr} with an axis or keyword the per-axis lowering did not take")
             return ONE_OPERAND_CALLS[attr].format(args_e[0])
         if len(args_e) >= 2 and attr in TWO_OPERAND_CALLS:
             return TWO_OPERAND_CALLS[attr].format(args_e[0], args_e[1])
@@ -2436,6 +2625,7 @@ class FortranBodyEmitter(BaseEmitter):
         return f"MERGE({self.real_promoted(args_e[1], lit1, cast1)}, {self.real_promoted(args_e[2], lit2, cast2)}, {args_e[0]})"
 
     def real_promoted(self, arg_emit: str, lit: int | None, cast: ast.expr | None) -> str:
+        """An intrinsic argument promoted to the real kind."""
         if lit is not None:
             return f"{lit}.0_{self._rk}"
         if cast is not None:
@@ -2903,6 +3093,7 @@ class HoistIfExpVisitor(ast.NodeTransformer):
         self.temps: dict[str, tuple[ast.expr, ast.expr]] = {}
 
     def visit_IfExp(self, node: ast.IfExp) -> ast.Name:
+        """Hoist a conditional expression into a temporary assigned by an ``if``."""
         self.generic_visit(node)  # hoist a NESTED IfExp (in test/body/orelse) before this one
         name = f"__ifexp{self.counter}"
         self.counter += 1
@@ -3111,6 +3302,7 @@ class FortranRenameTemps(ast.NodeTransformer):
         self.marker_loop_scopes: dict[str, list[tuple[str, str]]] = {}
 
     def safe_(self, name: str) -> str:
+        """The Fortran-safe spelling of ``name``, case-insensitive collisions resolved."""
         renamed = fortran_safe(name)
         # Apply case-insensitive collision rewrite AFTER the leading-underscore strip.
         renamed_ci = renamed.lower()
@@ -3122,6 +3314,7 @@ class FortranRenameTemps(ast.NodeTransformer):
         return renamed
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
+        """Respell a name, resolving a loop target to its innermost unique loop variable."""
         # Inside an active loop body, references to the loop target name resolve to the
         # innermost binding (Fortran does not allow the same DO variable in nested loops).
         #
@@ -3133,6 +3326,7 @@ class FortranRenameTemps(ast.NodeTransformer):
         return ast.copy_location(ast.Name(id=self.safe_(node.id), ctx=node.ctx), node)
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST:
+        """Respell an assignment, recording the loop scopes of an allocation marker."""
         marker = is_alloc_marker(node)
         self.generic_visit(node)
         if marker and isinstance(node.targets[0], ast.Name):
@@ -3140,6 +3334,7 @@ class FortranRenameTemps(ast.NodeTransformer):
         return node
 
     def visit_For(self, node: ast.For) -> ast.AST:
+        """Give a for loop's variable a unique name for its body."""
         # Visit the iterable before the loop variable is in scope.
         self.visit(node.iter)
         if isinstance(node.target, ast.Name):
@@ -3169,8 +3364,33 @@ def emit_fortran_omp(kir: KernelIR, fn_name: str | None = None) -> str:
     return emit_fortran(kir, fn_name, parallel=True)
 
 
+def is_uint64(dtype: str) -> bool:
+    """Whether ``dtype`` is uint64."""
+    try:
+        return dtypes.canonical(dtype.removesuffix("_")) == "uint64"
+    except KeyError:
+        return False
+
+
+def refuse_uint64(kir: KernelIR) -> None:
+    """Fortran has no unsigned integer. A uint8/16/32 value fits a nonnegative int64 (masked on read,
+    wrapped on store), but a uint64 above 2**63 - 1 fits no signed kind: integer(c_int64_t) keeps its
+    bits and compares, divides and converts it as a negative number. Refuse it instead."""
+    named = [*(a.dtype for a in kir.arrays), *(s.dtype for s in kir.scalars), *kir.local_dtypes.values()]
+    for node in walk_nodes(kir.tree):
+        if isinstance(node, ast.Attribute) and is_numpy_module(node.value):
+            named.append(node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            named.append(node.value)
+    if any(is_uint64(dt) for dt in named if dt):
+        raise NotImplementedError(f"Fortran has no unsigned integer type for uint64 in {kir.kernel_name}")
+    for helper in kir.helpers:
+        refuse_uint64(helper)
+
+
 def emit_fortran(kir: KernelIR, fn_name: str | None = None, parallel: bool = False) -> str:
     """Emit a self-contained Fortran subroutine with timing wrapper."""
+    refuse_uint64(kir)
     name = fn_name or f"{kir.kernel_name}_d_auto"
     TupleTargetSplitter().visit(kir.tree)
     # ABI parameter order (what the binding JSON, and every caller, uses). param_order() sorts
@@ -3555,7 +3775,7 @@ def fftw_interface(used_fftw: set[str]) -> str:
 
 def contained_procedures(kir: KernelIR, body_emitter: "FortranBodyEmitter", helpers_src: str) -> str:
     """The CONTAINS section: fp8 helpers, the kept kernel helpers, each numpy-semantics helper the
-    body used (round half-to-even, NaN-propagating min / max, sign, floor division) and its strided gemms."""
+    body used (round half-to-even, NaN-propagating min / max, sign, floor division), its strided gemms and sorts."""
     contained = fp8_contained(kir) + helpers_src
     if body_emitter._used_round_even:
         contained += round_even_helper(body_emitter._rk)
@@ -3569,7 +3789,7 @@ def contained_procedures(kir: KernelIR, body_emitter: "FortranBodyEmitter", help
         contained += floordiv_real_helper(double_kind())
     for ftype in sorted(body_emitter._used_gemm):
         contained += gemm_helper(ftype)
-    return contained
+    return contained + sort_helpers(body_emitter._used_sort)
 
 
 def collect_implicit_locals(kir: KernelIR) -> list[tuple[str, str]]:
@@ -3880,6 +4100,7 @@ class HoistHelperCallVisitor(ast.NodeTransformer):
         self.temps: dict[str, str] = {}
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Hoist a kept-helper call into a temporary."""
         # Children first, so a helper call nested in another helper's arguments is hoisted ahead
         # of the outer one and the two temps are assigned in evaluation order.
         self.generic_visit(node)
@@ -3955,11 +4176,14 @@ def rename_helper_to_fortran_safe(hkir: KernelIR, siblings: list[KernelIR]) -> t
     """
     case_map = fortran_case_map(hkir)
     htree = copy.deepcopy(hkir.tree)
-    # Fortran-only IfExp->if/else hoist (see hoist_ifexp_stmts), same as the top-level kernel tree.
+    # The kernel tree's steps, in its order: tuple targets split, IfExp->if/else hoist (see
+    # hoist_ifexp_stmts), nested helper calls lifted, then the rename.
+    TupleTargetSplitter().visit(htree)
     htree.body, ifexp_temps = hoist_ifexp(htree.body)
     hcall_temps: dict[str, str] = {}
     htree.body = hoist_nested_helper_calls(htree.body, {h.kernel_name for h in siblings}, [0], hcall_temps)
-    FortranRenameTemps(case_map=case_map).visit(htree)
+    renamer = FortranRenameTemps(case_map=case_map)
+    renamer.visit(htree)
     ast.fix_missing_locations(htree)
 
     def safe(n: str) -> str:
@@ -3982,8 +4206,14 @@ def rename_helper_to_fortran_safe(hkir: KernelIR, siblings: list[KernelIR]) -> t
         symbols=r_symbols,
         input_args=[safe(p) for p in hkir.input_args],
         return_kind=r_return,
+        # A temp sized by an enclosing loop's iterator names the renamed DO variable (rebind_loop_tokens).
         zeros_locals={
-            safe(k): tuple(fortran_safe_token(t, case_map) for t in v) if v else v for k, v in hkir.zeros_locals.items()
+            safe(k): tuple(
+                rebind_loop_tokens(fortran_safe_token(t, case_map), renamer.marker_loop_scopes.get(safe(k))) for t in v
+            )
+            if v
+            else v
+            for k, v in hkir.zeros_locals.items()
         },
         zeros_fills={safe(k): v for k, v in hkir.zeros_fills.items()},
         reassign_shapes={
@@ -4026,7 +4256,10 @@ def emit_fortran_helper(
         # A real result follows the KERNEL's float precision, exactly as collect_implicit_locals
         # types the caller's hoisted temp.
         ret_dtype = "int64" if helper_returns_int(hkir) else dtypes.accumulator_dtype(kernel_float_dtype(hkir))
-        ret_decl = f"{fortran_type(ret_dtype)}, intent(out) :: {ret_name}"
+        # inout, not out: ``acc = log_plus(acc, x)`` passes ``acc`` as the result AND as a value
+        # argument, and gfortran clobbers an intent(out) actual before it evaluates the value copy
+        # (ctc_loss read garbage at -O1/-O2, right at -O0).
+        ret_decl = f"{fortran_type(ret_dtype)}, intent(inout) :: {ret_name}"
     decls = helper_dummy_decls(hkir)
     if ret_decl:
         decls.append(ret_decl)
@@ -4147,6 +4380,7 @@ def merge_used_procedures(parent: "FortranBodyEmitter", be: "FortranBodyEmitter"
     parent._used_sign |= be._used_sign
     parent._used_floordiv_real |= be._used_floordiv_real
     parent._used_gemm |= be._used_gemm
+    parent._used_sort |= be._used_sort
 
 
 #: Physical-line budget for emitted Fortran. gfortran free-form rejects any
@@ -4199,6 +4433,7 @@ def format_subroutine(
     use_ieee: bool = False,
     contained: str = "",
 ) -> str:
+    """The text of the Fortran subroutine with its declarations, body and contained helpers."""
     param_list = ", ".join(params)
     decl_block = "\n".join(f"    {d}" for d in decls)
     iter_block = "\n".join(iter_decls)

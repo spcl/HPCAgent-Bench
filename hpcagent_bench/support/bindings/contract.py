@@ -28,8 +28,8 @@ from hpcagent_bench.translators.numpyto_common.lowering.signature import ArrayUs
 from hpcagent_bench.translators.numpyto_common.naming import entry_symbol
 
 __all__ = [
-    "CXX_COMPLEX_TYPE",
     "ABI_TAG",
+    "CXX_COMPLEX_TYPE",
     "DEFAULT_FLOAT_DTYPE",
     "DEFAULT_SYMBOL_DTYPE",
     "INDEX_BASE",
@@ -279,14 +279,17 @@ class Binding:
     #: The default symbol the harness binds against (the C leg).
     @property
     def symbol(self) -> str:
+        """The C symbol, or ``<kernel>_fp64`` if none is named."""
         return self.symbols.get(Language.C, f"{self.kernel}_fp64")
 
     @property
     def pointers(self) -> tuple[Arg, ...]:
+        """The pointer arguments."""
         return tuple(a for a in self.args if a.kind == "ptr")
 
     @property
     def scalars(self) -> tuple[Arg, ...]:
+        """The scalar arguments."""
         return tuple(a for a in self.args if a.kind == "scalar")
 
     def document(self) -> BindingDocument:
@@ -503,10 +506,14 @@ def reference_writes(relative_path: str, module_name: str, func_name: str) -> fr
                     continue
                 callee = call.func.id
                 for pname, arg in zip(params[callee], call.args, strict=False):
-                    if pname in written[callee] and isinstance(arg, ast.Name) and arg.id in params[name]:
-                        if arg.id not in written[name]:
-                            written[name].add(arg.id)
-                            grew = True
+                    if (
+                        pname in written[callee]
+                        and isinstance(arg, ast.Name)
+                        and arg.id in params[name]
+                        and arg.id not in written[name]
+                    ):
+                        written[name].add(arg.id)
+                        grew = True
         if not grew:
             break
     return frozenset(written.get(func_name, ()))

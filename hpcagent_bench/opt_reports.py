@@ -105,13 +105,17 @@ MANIFEST_ADAPTER: pydantic.TypeAdapter[KernelReportManifest] = pydantic.TypeAdap
 
 
 def write_manifest(out_dir: pathlib.Path, manifest: KernelReportManifest) -> pathlib.Path:
+    """Write ``manifest`` as ``manifest.json`` under ``out_dir``; return its path."""
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "manifest.json"
     path.write_text(json.dumps(MANIFEST_ADAPTER.dump_python(manifest, mode="json"), indent=2, sort_keys=True) + "\n")
     return path
 
 
-def _declined(kernel: str, framework: str, compiler: str, extra_flags: str, reason: str) -> KernelReportManifest:
+def declined_manifest(
+    kernel: str, framework: str, compiler: str, extra_flags: str, reason: str
+) -> KernelReportManifest:
+    """The manifest of a kernel whose report was declined for ``reason``."""
     return KernelReportManifest(
         kernel=kernel,
         framework=framework,
@@ -176,7 +180,7 @@ def emit_kernel_reports(bench: Benchmark, framework: str, reports_root: pathlib.
     out_dir = pathlib.Path(reports_root) / kernel
 
     if framework not in NATIVE_COLUMNS:
-        manifest = _declined(
+        manifest = declined_manifest(
             kernel,
             framework,
             "",
@@ -196,12 +200,12 @@ def emit_kernel_reports(bench: Benchmark, framework: str, reports_root: pathlib.
         native_runtime.assert_autopar_capable(framework, kernel)
         source_paths = [p for p in native_runtime.native_sources(cpp_backend, kernel, framework) if p.exists()]
     except NotSupportedByFramework as exc:
-        manifest = _declined(kernel, framework, compiler_override or "", extra_flags, f"column declined: {exc}")
+        manifest = declined_manifest(kernel, framework, compiler_override or "", extra_flags, f"column declined: {exc}")
         write_manifest(out_dir, manifest)
         return manifest
 
     if not source_paths:
-        manifest = _declined(
+        manifest = declined_manifest(
             kernel,
             framework,
             compiler_override or "",

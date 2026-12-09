@@ -12,6 +12,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tomllib
 
 import pytest
 
@@ -27,12 +28,14 @@ JUDGE_AGENT_DOCKERFILES: tuple[str, ...] = (
 LAUNCH_CHECK: pathlib.Path = CE_IMAGES / "tools_launch_check.py"
 #: Image paths the tool code is bound at; a recipe names them only to install the package hook.
 TOOL_MOUNTS: tuple[str, ...] = ("/opt/hpcagent-bench-agent", "/opt/hpcagent-bench-judge")
-#: The launch gate's editable install of hpcagent-agent needs a module root under the agent mount: an empty
-#: package the same RUN creates and removes (:func:`test_the_launch_gate_stub_never_outlives_its_run`).
+#: The launch gate's editable install of hpcagent-agent needs a module root and the readme its pyproject names under
+#: the agent mount: an empty package and an empty README the same RUN creates and removes
+#: (:func:`test_the_launch_gate_stub_never_outlives_its_run`).
 GATE_STUB_CREATE = (
     "mkdir -p /opt/hpcagent-bench-agent/hpcagent_agent && touch /opt/hpcagent-bench-agent/hpcagent_agent/__init__.py"
+    " /opt/hpcagent-bench-agent/README.md"
 )
-GATE_STUB_REMOVE = "/opt/hpcagent-bench-agent/hpcagent_agent \\"
+GATE_STUB_REMOVE = "/opt/hpcagent-bench-agent/hpcagent_agent /opt/hpcagent-bench-agent/README.md \\"
 #: The kinds of recipe line that may name a tool mount: the hook's pyproject, the workspace link to it and the
 #: launch gate's stub.
 HOOK_LINE: re.Pattern[str] = re.compile(
@@ -74,6 +77,14 @@ def test_no_judge_agent_image_creates_or_reads_a_tool_mount(dockerfile: str) -> 
     code = [line.strip() for line in recipe(dockerfile).splitlines() if not line.lstrip().startswith("#")]
     lines = [line for line in code if HOOK_LINE.fullmatch(line) is None]
     assert [mount for mount in TOOL_MOUNTS if any(mount in line for line in lines)] == []
+
+
+@pytest.mark.parametrize("dockerfile", JUDGE_AGENT_DOCKERFILES)
+# Reproducer: the judge-agent-cuda gate failed "failed to open file /opt/hpcagent-bench/agent/README.md" (Daint 5455921)
+def test_the_launch_gate_stub_holds_the_readme_the_agents_pyproject_names(dockerfile: str) -> None:
+    readme = tomllib.loads((ROOT / "agent" / "pyproject.toml").read_text(encoding="utf-8"))["project"]["readme"]
+    assert f"/opt/hpcagent-bench-agent/{readme}" in GATE_STUB_CREATE.split()
+    assert GATE_STUB_CREATE in recipe(dockerfile), dockerfile
 
 
 @pytest.mark.parametrize("dockerfile", JUDGE_AGENT_DOCKERFILES)
@@ -125,13 +136,11 @@ def test_verify_image_binds_the_checkout_agent_tree_and_runs_its_checks_from_rep
     assert 'REPO="${REPO:-${SLURM_SUBMIT_DIR:?' in text
     assert '"${REPO}/agent:/opt/hpcagent-bench-agent"' in text
     assert 'python3 "${REPO}/containers/images/tools_launch_check.py"' in text
-    assert "exit $(( rc + sc + mpi_rc + tools_rc ))" in text
+    assert "exit $(( rc + sc + mpi_rc + tools_rc > 0 ))" in text
     assert "/hpcagent-bench}" not in text, "a hard-coded checkout path"
-
-
-def test_build_and_verify_hands_its_checkout_to_verify_image() -> None:
-    text = (CE_IMAGES / "build_and_verify.sbatch").read_text(encoding="utf-8")
-    assert re.search(r'REPO="\$\{REPO\}" bash "\$\{REPO\}/containers/images/verify_image\.sbatch"', text)
+    # build_and_verify hands its checkout to verify_image.
+    build = (CE_IMAGES / "build_and_verify.sbatch").read_text(encoding="utf-8")
+    assert re.search(r'REPO="\$\{REPO\}" bash "\$\{REPO\}/containers/images/verify_image\.sbatch"', build)
 
 
 def launch_check(agent_dir: pathlib.Path, web_search: pathlib.Path) -> subprocess.CompletedProcess[str]:
@@ -149,16 +158,20 @@ def fake_checkout(root: pathlib.Path, registry: str) -> tuple[pathlib.Path, path
     return agent_dir, web_search
 
 
-def test_the_launch_check_passes_when_the_bound_registry_lists_a_tool(tmp_path: pathlib.Path) -> None:
-    agent_dir, web_search = fake_checkout(tmp_path, 'import json\nprint(json.dumps({"allowed_tools": ["score"]}))\n')
+@pytest.mark.parametrize(
+    ("tools", "passes"),
+    [('["score"]', True), ("[]", False)],
+    ids=["a-registry-listing-a-tool", "a-registry-offering-none"],
+)
+def test_the_launch_check_passes_when_the_bound_registry_lists_a_tool(
+    tmp_path: pathlib.Path, tools: str, passes: bool
+) -> None:
+    agent_dir, web_search = fake_checkout(tmp_path, f'import json\nprint(json.dumps({{"allowed_tools": {tools}}}))\n')
     result = launch_check(agent_dir, web_search)
-    assert result.returncode == 0, result.stderr
-    assert "agent tools: score" in result.stdout
-
-
-def test_the_launch_check_fails_naming_the_registry_that_offers_no_tools(tmp_path: pathlib.Path) -> None:
-    agent_dir, web_search = fake_checkout(tmp_path, 'import json\nprint(json.dumps({"allowed_tools": []}))\n')
-    result = launch_check(agent_dir, web_search)
-    assert result.returncode != 0
-    assert str(agent_dir / "hpcagent_agent" / "tools" / "mcp_server.py") in result.stderr
-    assert "offers no tools" in result.stderr
+    if passes:
+        assert result.returncode == 0, result.stderr
+        assert "agent tools: score" in result.stdout
+    else:
+        assert result.returncode != 0
+        assert str(agent_dir / "hpcagent_agent" / "tools" / "mcp_server.py") in result.stderr
+        assert "offers no tools" in result.stderr

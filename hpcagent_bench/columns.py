@@ -17,8 +17,10 @@ __all__ = [
     "FRAMEWORKS",
     "IEEE_PRECISIONS",
     "add_dace",
+    "add_fastmath",
     "add_flavor",
     "dace_column",
+    "fastmath",
     "flavored",
 ]
 
@@ -98,6 +100,26 @@ def flavored(base_key: str, key: str, display: str, full_name: str, optimizer: s
         column=base.column or base_key,
         flavor=f"{base.flavor}_{key}" if base.flavor else key,
     )
+
+
+def fastmath(base_key: str, flags: str) -> Column:
+    """``base_key``'s C column built with the fast-math delta ``flags`` (a :mod:`hpcagent_bench.flags` constant name)
+    after its own flags: the flavor ``<base_key>_fastmath``, graded against the same tolerance as every column."""
+    base = FRAMEWORKS[base_key]
+    return dataclasses.replace(
+        base,
+        display=f"{base.display} (fastmath)",
+        full_name=f"{base.full_name} fastmath",
+        sweep_deterministic=False,
+        flags=flags,
+        column=base_key,
+        flavor="fastmath",
+    )
+
+
+def add_fastmath(base_key: str, flags: str) -> None:
+    """Register :func:`fastmath` under ``<base_key>_fastmath``."""
+    FRAMEWORKS.add(f"{base_key}_fastmath", fastmath(base_key, flags))
 
 
 def add_flavor(base_key: str, key: str, display: str, full_name: str, optimizer: str) -> str:
@@ -532,27 +554,7 @@ add_dace(Arch.CPU, DaceStage.PARALLEL)
 add_dace(Arch.GPU, DaceStage.PARALLEL)
 
 
-# Polygeist lowers the C target to affine MLIR, Polymer reschedules it with Pluto, MLIR parallelizes it to OpenMP.
-FRAMEWORKS.add(
-    "polygeist_cpu",
-    Column(
-        display="Polygeist",
-        adapter="hpcagent_bench.frameworks.pluto_framework:PlutoFramework",
-        base="pluto",
-        full_name="Polyhedral CPU (Polygeist)",
-        postfix="cpp",
-        arch=Arch.CPU,
-        sweep_deterministic=True,
-        precisions=IEEE_PRECISIONS,
-        language="c",
-        compiler="clang-polygeist",
-        flags="POLYGEIST_PAR",
-        transform=Transform.POLYGEIST,
-    ),
-)
-
-
-# The same affine MLIR mapped to GPU blocks and threads through ROCDL; arrays stay where the caller allocated them.
+# Polygeist lowers the C target to affine MLIR, mapped to GPU blocks and threads through ROCDL; arrays stay where the caller allocated them.
 FRAMEWORKS.add(
     "polygeist_gpu",
     Column(
@@ -587,6 +589,53 @@ FRAMEWORKS.add(
         flavor="fastmath",
     ),
 )
+
+
+# Intel icx and AMD AOCC on the C source, at clang's flags and OpenMP; no autopar variants (icx has no
+# auto-parallelizer, AOCC's is not comparable). An absent driver is tool_missing (native_runtime.missing_compiler).
+FRAMEWORKS.add(
+    "cc_icx",
+    Column(
+        display="Intel icx",
+        adapter="hpcagent_bench.frameworks.native_framework:NativeFramework",
+        base="native",
+        full_name="C (icx)",
+        postfix="cpp",
+        arch=Arch.CPU,
+        sweep_deterministic=False,
+        precisions=IEEE_PRECISIONS,
+        language="c",
+        compiler="icx",
+    ),
+)
+
+
+FRAMEWORKS.add(
+    "cc_aocc",
+    Column(
+        display="AMD AOCC",
+        adapter="hpcagent_bench.frameworks.native_framework:NativeFramework",
+        base="native",
+        full_name="C (AOCC clang)",
+        postfix="cpp",
+        arch=Arch.CPU,
+        sweep_deterministic=False,
+        precisions=IEEE_PRECISIONS,
+        language="c",
+        compiler="aocc",
+    ),
+)
+
+
+# Fast-math sibling of each cc_* column (#262): the compiler's fast-math flag after the column's own flags.
+add_fastmath("cc", "FAST_MATH")
+add_fastmath("cc_autopar", "GCC_AUTOPAR_FAST")
+add_fastmath("cc_llvm", "FAST_MATH")
+add_fastmath("cc_llvm_autopar", "POLLY_PAR_FAST")
+add_fastmath("cc_nvhpc", "FAST_MATH_NVHPC")
+add_fastmath("cc_nvhpc_autopar", "NVHPC_CONCUR_FAST")
+add_fastmath("cc_icx", "FAST_MATH")
+add_fastmath("cc_aocc", "FAST_MATH")
 
 
 def register_plugin_flavors() -> None:

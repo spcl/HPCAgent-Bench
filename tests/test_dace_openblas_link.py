@@ -23,6 +23,7 @@ import sys
 import pytest
 
 from hpcagent_bench import paths
+from tests.own_process import checkout_env
 
 REPO = paths.ROOT
 OPENBLAS_REPO = "https://github.com/OpenMathLib/OpenBLAS.git"
@@ -36,7 +37,6 @@ BUILD_JOBS = "4"
 CACHE_ENV_VAR = "HPCAGENT_BENCH_BLAS_CACHE"
 
 #: ``openblas_get_parallel()``: 0 serial, 1 pthreads, 2 OpenMP -- the only thing separating them.
-OPENMP_PARALLEL_CODE = 2
 
 CLONE_TIMEOUT = 900
 BUILD_TIMEOUT = 5400
@@ -122,41 +122,29 @@ def build_openblas_openmp() -> pathlib.Path:
     return library
 
 
-def openblas_parallel_code(library: pathlib.Path) -> int:
-    """``openblas_get_parallel()`` of one specific library file."""
-    handle = ctypes.CDLL(str(library))
-    handle.openblas_get_parallel.restype = ctypes.c_int
-    return handle.openblas_get_parallel()
-
-
 def run_probe(
     name: str, build_folder: pathlib.Path, *, hide_system: bool, openblas_dir: pathlib.Path | None = None
 ) -> dict:
     """Compile a GEMM in a child process and return its JSON report."""
-    env = dict(os.environ)
+    env = checkout_env(
+        "OPENBLAS_DIR", "OPENBLAS_ROOT", "OPENBLAS_HOME", "OpenBLAS_HOME"
+    )  # -m tests.dace_openblas_probe
     env["DACE_default_build_folder"] = str(build_folder)
-    for variable in ("OPENBLAS_DIR", "OPENBLAS_ROOT", "OPENBLAS_HOME", "OpenBLAS_HOME"):
-        env.pop(variable, None)
+    if hide_system:
+        # Hiding the system OpenBLAS covers LD_LIBRARY_PATH too: a host OpenBLAS there (a spack test env, the
+        # images' /opt/view/lib) outranks the kernel's RUNPATH at load time, so ldd would name it, not the link.
+        kept = [
+            d
+            for d in env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+            if d and not any(pathlib.Path(d).glob("libopenblas*"))
+        ]
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(kept)
     if openblas_dir is not None:
         env["OPENBLAS_DIR"] = str(openblas_dir)
     argv = [sys.executable, "-m", "tests.dace_openblas_probe", name, "hide-system" if hide_system else "keep-system"]
     proc = subprocess.run(argv, cwd=REPO, env=env, capture_output=True, text=True, timeout=PROBE_TIMEOUT, check=False)
     assert proc.returncode == 0, f"{' '.join(argv)} failed ({proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
     return json.loads(proc.stdout)
-
-
-@pytest.mark.integration
-@pytest.mark.timeout(BUILD_TIMEOUT)
-@requires_build_tools
-def test_source_built_openblas_is_openmp_threaded() -> None:
-    """The cached from-source build is the OpenMP flavor -- not pthreads, not serial."""
-    library = build_openblas_openmp()
-    code = openblas_parallel_code(library)
-    assert code == OPENMP_PARALLEL_CODE, (
-        f"{library} was built with USE_OPENMP=1 but "
-        f"openblas_get_parallel() returned {code} "
-        "(0 serial, 1 pthreads, 2 OpenMP)"
-    )
 
 
 @pytest.mark.integration

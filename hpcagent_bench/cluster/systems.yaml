@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The job shape of each system: the sbatch words that differ between machines (hpcagent_bench/cluster/systems.py).
 # `hpcagent-bench job submit --system <name>` fills a field from one entry only when nothing above sets it: a flag,
 # SBATCH_PARTITION / SBATCH_ACCOUNT, the job script's own #SBATCH line, then HPCAGENT_BENCH_JOB_<FIELD> (or the site
@@ -30,3 +32,21 @@ daint.alps:
   ntasks_per_node: 1
   cpus_per_task: 288
   gpus_per_node: 4
+# ault (SPCL): CPU-only nodes for agent-only setups, a hosted model (INFERENCE_SOURCE=service) and no judge node.
+# The long and verylong partitions. 128 cores per task (the physical cores of ault18/19, 2 x EPYC 7742, 515 GB; no
+# SMT) fits the working nodes there (2026-12-01: ault01-04 and ault17 down or drained, ault11/12 fail at launch
+# with 24/10 cores). The fat nodes ault21/22 mount neither /scratch nor the home directories, so no entry names them.
+ault:
+  cluster: ault
+  partition: long
+  max_time_hours: 23
+  ntasks_per_node: 1
+  cpus_per_task: 128
+  gpus_per_node: 0
+ault-verylong:
+  cluster: ault
+  partition: verylong
+  max_time_hours: 47
+  ntasks_per_node: 1
+  cpus_per_task: 128
+  gpus_per_node: 0

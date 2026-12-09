@@ -3,7 +3,10 @@
 """A framework column's build time split into the canon table's phases (``<phase>_time``), cached work included.
 
 Time inside :func:`measuring` that no :func:`phase` marks is ``TRANSFORM``; a cache hit adds the seconds producing the
-artifact took (:func:`credit`). Measurements and marks are per context (:mod:`contextvars`)."""
+artifact took (:func:`credit`). A framework declares the phases it has (``Framework.build_phases``); the others are
+not timed. Reported, the phases are optimize (``TRANSFORM``), tune (``TUNE``, the compiles of a search included) and
+compile (``CODEGEN`` plus ``COMPILE``) (:data:`hpcagent_bench.stats.canon.REPORTED_PHASES`). Measurements and marks
+are per context (:mod:`contextvars`)."""
 
 import contextlib
 import contextvars
@@ -14,13 +17,26 @@ from collections.abc import Iterator
 
 from hpcagent_agent.coded import Coded
 
-__all__ = ["MARKS", "PHASES", "RUNNING", "Clock", "Mark", "Phase", "credit", "measuring", "phase", "shift"]
+__all__ = [
+    "MARKS",
+    "PHASES",
+    "RUNNING",
+    "Clock",
+    "Mark",
+    "Phase",
+    "credit",
+    "measuring",
+    "phase",
+    "shift",
+    "unmeasured",
+]
 
 
 class Phase(Coded):
     """A build phase; its spelling names the canon column ``<phase>_time``."""
 
     TRANSFORM = enum.auto()
+    TUNE = enum.auto()
     CODEGEN = enum.auto()
     COMPILE = enum.auto()
 
@@ -86,6 +102,22 @@ def phase(name: Phase) -> Iterator[None]:
         for clock in RUNNING.get():
             clock.seconds[name] += own
             clock.marked_wall += own
+        outer = MARKS.get()
+        if outer:
+            outer[-1].nested += elapsed
+
+
+@contextlib.contextmanager
+def unmeasured() -> Iterator[None]:
+    """Leave the enclosed block out of every phase: a check of the host's toolchain (is the compiler installed, does
+    it parallelize at all), which a process pays once and which is no part of building the kernel."""
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        elapsed = time.perf_counter() - started
+        for clock in RUNNING.get():
+            clock.marked_wall += elapsed
         outer = MARKS.get()
         if outer:
             outer[-1].nested += elapsed

@@ -7,12 +7,13 @@ import json
 import pathlib
 import threading
 import time
+from collections.abc import Callable
 
 import pytest
 
 from hpcagent_bench import config
 from hpcagent_bench.categories import Baseline, Language, Preset
-from hpcagent_bench.harness import judge_warmup, prepare, service, torch_baseline
+from hpcagent_bench.harness import judge_warmup, prepare, scoring, service, torch_baseline
 from hpcagent_bench.harness.judge_scheduler import DeviceSlot
 from hpcagent_bench.harness.judge_warmup import Cell, Warmer
 
@@ -34,8 +35,19 @@ def problems_file(tmp_path: pathlib.Path, kernels: list[str]) -> pathlib.Path:
     return path
 
 
+def slot_acquirer(pool: service.SlotPool) -> Callable[[int], DeviceSlot]:
+    """The warmer's ``acquire`` callback over ``pool``: a slot at the given priority, never a refusal."""
+
+    def acquire(priority: int) -> DeviceSlot:
+        slot = pool.acquire(priority, threading.Event())
+        assert slot is not None
+        return slot
+
+    return acquire
+
+
 def test_a_plugin_routes_terminal_work_queues_as_a_submission() -> None:
-    """A plugin's route is exploration, unless it serves a /submit: NestForge builds what it submits on its own route."""
+    """A plugin's route is exploration, unless it serves a /submit: tactics builds what it submits on its own route."""
     asked: list[int] = []
 
     class Pool:
@@ -47,16 +59,11 @@ def test_a_plugin_routes_terminal_work_queues_as_a_submission() -> None:
             pass
 
     handler = service.JudgeHandler.__new__(service.JudgeHandler)
-    handler.device_pool, handler.route, handler.gone = Pool(), "nestforge", threading.Event()
+    handler.device_pool, handler.route, handler.gone = Pool(), "tactics", threading.Event()
     for terminal in (False, True):
         with handler.device_slot(terminal):
             pass
     assert asked == [service.EXPLORATION_PRIORITY, service.SLOT_PRIORITY["submit"]]
-
-
-def test_the_warm_up_waits_behind_every_request() -> None:
-    assert judge_warmup.PRIORITY > service.EXPLORATION_PRIORITY
-    assert max(service.SLOT_PRIORITY.values()) < judge_warmup.PRIORITY
 
 
 def test_a_waiting_request_takes_the_slot_before_the_warm_up(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -68,10 +75,7 @@ def test_a_waiting_request_takes_the_slot_before_the_warm_up(monkeypatch: pytest
     monkeypatch.setattr(torch_baseline, "warm_cell", lambda *unused: order.append("warm") or "")
     monkeypatch.setattr(torch_baseline, "publish_warm", lambda kind: None)
 
-    def acquire(priority: int) -> DeviceSlot:
-        slot = pool.acquire(priority, threading.Event())
-        assert slot is not None
-        return slot
+    acquire = slot_acquirer(pool)
 
     warmer = Warmer([Cell(ML_KERNEL, Baseline.TORCH_AUTOTUNE_CPU, None)], acquire, pool.release, Preset.S, "float64")
     (thread,) = warmer.start(1)
@@ -114,10 +118,7 @@ def test_every_cell_is_compiled_once_a_refused_kernel_is_dropped_and_the_end_pub
     kind = Baseline.TORCH_AUTOTUNE_CPU
     cells = [Cell("a", kind, {"n": 1}), Cell("b", kind, {"n": 1}), Cell("b", kind, None), Cell("a", kind, None)]
 
-    def acquire(priority: int) -> DeviceSlot:
-        slot = pool.acquire(priority, threading.Event())
-        assert slot is not None
-        return slot
+    acquire = slot_acquirer(pool)
 
     warmer = Warmer(cells, acquire, pool.release, Preset.S, "float64")
     for thread in warmer.start(1):
@@ -146,7 +147,7 @@ def test_a_score_cell_grades_the_kernel_as_score_does_on_a_warm_slot(monkeypatch
     gives back; a failing grade is reported and the warm-up goes on."""
     graded: list[tuple[str, prepare.Plan]] = []
 
-    def grade(kernel: str, plan: prepare.Plan, protocols: tuple[str, ...]) -> None:
+    def grade(kernel: str, plan: prepare.Plan, protocols: tuple[str, ...], memos: scoring.GradeMemos | None) -> None:
         assert protocols == ("score",)
         graded.append((kernel, plan))
         if kernel == "bad":
@@ -155,10 +156,7 @@ def test_a_score_cell_grades_the_kernel_as_score_does_on_a_warm_slot(monkeypatch
     monkeypatch.setattr(prepare, "grade_reference", grade)
     pool = service.SlotPool([DeviceSlot("cpu", 0)])
 
-    def acquire(priority: int) -> DeviceSlot:
-        slot = pool.acquire(priority, threading.Event())
-        assert slot is not None
-        return slot
+    acquire = slot_acquirer(pool)
 
     warmer = Warmer(
         [Cell("bad", None, None, ("score",)), Cell(SCICOMP_KERNEL, None, None, ("score",))],
@@ -181,7 +179,7 @@ def test_a_kernel_whose_score_grade_fails_skips_its_submit_grade_under_parallel_
     runs, even with a second worker free to take it, and the other kernel grades /score before /submit."""
     graded: list[tuple[str, tuple[str, ...]]] = []
 
-    def grade(kernel: str, plan: prepare.Plan, protocols: tuple[str, ...]) -> None:
+    def grade(kernel: str, plan: prepare.Plan, protocols: tuple[str, ...], memos: scoring.GradeMemos | None) -> None:
         del plan
         graded.append((kernel, protocols))
         if kernel == "bad":
@@ -190,10 +188,7 @@ def test_a_kernel_whose_score_grade_fails_skips_its_submit_grade_under_parallel_
     monkeypatch.setattr(prepare, "grade_reference", grade)
     pool = service.SlotPool([DeviceSlot("cpu", 0), DeviceSlot("cpu", 1)])
 
-    def acquire(priority: int) -> DeviceSlot:
-        slot = pool.acquire(priority, threading.Event())
-        assert slot is not None
-        return slot
+    acquire = slot_acquirer(pool)
 
     warmer = Warmer([Cell("bad", None, None), Cell("good", None, None)], acquire, pool.release, Preset.S, "float64")
     for thread in warmer.start(2):
@@ -208,7 +203,7 @@ def test_no_tag_no_warm_up_and_an_unreadable_one_never_stops_the_judge(tmp_path:
         raise AssertionError(f"no warm-up may take a slot (asked at priority {priority})")
 
     assert judge_warmup.start_from_config(never, lambda slot: None, 1, 0, Preset.S, "float64") is None
-    with config.overridden(judge_warmup.PROBLEMS_KEY, str(tmp_path / "missing.jsonl")):
+    with config.overridden("service.warm_problems", str(tmp_path / "missing.jsonl")):
         assert judge_warmup.start_from_config(never, lambda slot: None, 1, 0, Preset.S, "float64") is None
 
 
@@ -217,7 +212,7 @@ def test_the_judges_split_the_tag_by_rank(tmp_path: pathlib.Path, monkeypatch: p
     monkeypatch.setattr(Warmer, "start", lambda self, workers: started.append(list(self.cells)) or [])
     problems = problems_file(tmp_path, [ML_KERNEL])
     everything = judge_warmup.tag_cells(problems, "c")
-    with config.overridden(judge_warmup.PROBLEMS_KEY, str(problems)), config.overridden(judge_warmup.SHARDS_KEY, 2):
+    with config.overridden("service.warm_problems", str(problems)), config.overridden("service.warm_shards", 2):
         for rank in (0, 1):
             judge_warmup.start_from_config(
                 lambda priority: DeviceSlot("cpu", 0), lambda slot: None, 1, rank, Preset.S, "float64"

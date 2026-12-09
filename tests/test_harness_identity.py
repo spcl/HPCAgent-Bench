@@ -6,12 +6,14 @@ A setup env that names no harness must stamp exactly what it stamped before the 
 every experiment submitted today goes through ``record_identity`` with seven arguments.
 """
 
+import os
 import pathlib
-import re
 import shutil
 import subprocess
+import sys
 
 import pytest
+from hpcagent_agent.driver import harnesses
 
 from hpcagent_bench import paths, study_tags
 
@@ -41,37 +43,29 @@ def stamp(env: pathlib.Path, *harness: str, script: pathlib.Path = SCRIPT) -> su
     identity = ("harness-focus20", "qwen38", "c", "cpu", "", "harness-focus20-qwen38-claude")
     return subprocess.run(
         ["bash", "-c", '. "$0" && record_identity "$@"', str(script), str(env), *identity, *harness],
+        env={**os.environ, "HPCAGENT_BENCH_HOST_PYTHON": sys.executable},
         capture_output=True,
         text=True,
         check=False,
     )
 
 
-@pytest.mark.parametrize("harness", [(), ("",)], ids=["omitted", "empty"])
+@pytest.mark.parametrize(
+    ("harness", "extra_lines"),
+    [
+        pytest.param((), [], id="omitted"),
+        pytest.param(("",), [], id="empty"),
+        pytest.param(("miniswe",), ["HPCAGENT_BENCH_RECORD_HARNESS=miniswe"], id="miniswe"),
+    ],
+)
 def test_a_setup_that_names_no_harness_stamps_what_it_did_before(
-    tmp_path: pathlib.Path, harness: tuple[str, ...]
+    tmp_path: pathlib.Path, harness: tuple[str, ...], extra_lines: list[str]
 ) -> None:
+    """A named harness adds its own line; none, or an empty one, adds nothing."""
     env = tmp_path / ".env.setup"
     done = stamp(env, *harness)
     assert done.returncode == 0, done.stderr
-    assert env.read_text().splitlines() == [*PRE_HARNESS_LINES, COMMIT_LINE]
-
-
-def test_a_named_harness_is_stamped(tmp_path: pathlib.Path) -> None:
-    env = tmp_path / ".env.setup"
-    done = stamp(env, "miniswe")
-    assert done.returncode == 0, done.stderr
-    assert env.read_text().splitlines() == [*PRE_HARNESS_LINES, "HPCAGENT_BENCH_RECORD_HARNESS=miniswe", COMMIT_LINE]
-
-
-def test_the_submitting_checkout_commit_is_stamped(tmp_path: pathlib.Path) -> None:
-    """agent is mounted from the submitting tree, so its commit is the code the setup ran; the
-    judge cannot resolve it because the container sees the tree without its repository."""
-    env = tmp_path / ".env.setup"
-    done = stamp(env)
-    assert done.returncode == 0, done.stderr
-    assert COMMIT_LINE.removeprefix("HPCAGENT_BENCH_RECORD_COMMIT=")
-    assert env.read_text().splitlines()[-1] == COMMIT_LINE
+    assert env.read_text().splitlines() == [*PRE_HARNESS_LINES, *extra_lines, COMMIT_LINE]
 
 
 def test_a_script_outside_a_git_checkout_stamps_no_commit_rather_than_a_guess(tmp_path: pathlib.Path) -> None:
@@ -92,24 +86,9 @@ def test_an_unknown_harness_is_refused_before_anything_is_stamped(tmp_path: path
 
 
 def test_every_harness_the_launcher_accepts_has_a_display_name() -> None:
-    """Two lists of one closed set: a harness added to one and not the other is either refused at
-    submit or drawn under its raw tag."""
-    accepted = re.search(r'^\s*""\|([a-z|]+)\)', SCRIPT.read_text(), re.MULTILINE)
-    assert accepted is not None, f"no harness case in {SCRIPT}"
-    assert sorted(accepted.group(1).split("|")) == sorted(study_tags.names("harnesses"))
-
-
-@pytest.mark.parametrize(
-    ("harness", "want"),
-    [
-        ("claude", "Claude Code"),
-        ("miniswe", "mini-SWE-agent"),
-        ("brand-new-harness", "brand-new-harness"),
-    ],
-)
-def test_a_harness_is_spelled_by_the_registry(harness: str, want: str) -> None:
-    assert study_tags.harness_name(harness) == want
-
-
-def test_the_harness_study_has_a_display_name() -> None:
-    assert study_tags.display_name("harness20") == "Agent Harness Comparison, Claude Native@20"
+    """The launcher accepts what the driver's registry knows; a harness it accepts and the vocabulary lacks would be
+    drawn under its raw tag."""
+    assert sorted(harnesses.names()) == sorted(study_tags.names("harnesses"))
+    assert study_tags.harness_name("claude") == "Claude Code"
+    assert study_tags.harness_name("miniswe") == "mini-SWE-agent"
+    assert study_tags.harness_name("brand-new-harness") == "brand-new-harness"

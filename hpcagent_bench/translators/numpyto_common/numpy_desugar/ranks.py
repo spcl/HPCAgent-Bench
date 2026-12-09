@@ -1,6 +1,7 @@
 """Static rank (and tuple-length) inference over a function body."""
 
 import ast
+import copy
 from collections.abc import Callable, Iterator, Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import const_int, walk_nodes
@@ -16,15 +17,18 @@ from hpcagent_bench.translators.numpyto_common.numpy_desugar.common import (
     LIKE_CTORS,
     REDUCE_FNS,
     SHAPE_CTORS,
+    name_store_counts,
     reachable_functions,
     tuple_len,
 )
 from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
+from hpcagent_bench.translators.numpyto_common.parallelism import enclosing_blocks
 from hpcagent_bench.translators.numpyto_common.subscripts import is_ellipsis, is_newaxis
 
 __all__ = [
     "NP_CALL_RANKS",
     "RANK_HANDLERS",
+    "active_call_returns",
     "active_tuple_lengths",
     "agreed_param_ranks",
     "attribute_rank",
@@ -34,12 +38,12 @@ __all__ = [
     "build_tuple_lengths",
     "call_rank",
     "call_return_rank",
+    "call_site_ranks",
     "compare_rank",
     "constant_rank",
     "diag_rank",
     "drop_rank_conflicts",
     "einsum_rank",
-    "outer_rank",
     "expand_dims_rank",
     "expr_rank",
     "extent_tokens",
@@ -59,13 +63,18 @@ __all__ = [
     "np_fallthrough_rank",
     "np_reshape_rank",
     "one_axis_rank",
+    "outer_rank",
     "param_body_rank_evidence",
+    "positional_keywords",
     "rank_table",
+    "rank_under_tuples",
     "reduce_call_rank",
     "reshape_args_rank",
     "return_rank",
+    "scope_tuple_lengths",
     "shape_ctor_rank",
     "shape_table",
+    "split_helpers_by_ndim",
     "squeeze_rank",
     "subscript_rank",
     "take_rank",
@@ -83,6 +92,10 @@ __all__ = [
 #: Tuple-shape lengths known to :func:`expr_rank` while :func:`rank_table` iterates, so ``.reshape(name)``
 #: reports the tuple's length instead of the rank-1 guess a bare Name gets.
 active_tuple_lengths: dict[str, int | None] | None = None
+
+#: Helper return ranks known to :func:`expr_rank` while :func:`rank_table` iterates, so a helper call inside a
+#: larger expression (lulesh's ``0.5 * (c(x, n3) + c(x, n2))``) has its rank, not the constant's.
+active_call_returns: dict[str, int] | None = None
 
 
 def newaxis_singletons(value: ast.expr, rank: int) -> frozenset:
@@ -131,19 +144,29 @@ def expr_rank(value: ast.AST, ranks: dict[str, int]) -> int | None:
 
 
 def name_rank(value: ast.Name, ranks: dict[str, int]) -> int | None:
+    """The rank of a name from the table."""
     return ranks.get(value.id)
 
 
 def constant_rank(value: ast.Constant, ranks: dict[str, int]) -> int | None:
+    """The rank of a number literal: 0."""
     return 0 if isinstance(value.value, (bool, int, float, complex)) else None
 
 
 def attribute_rank(value: ast.Attribute, ranks: dict[str, int]) -> int | None:
-    # ``A.T`` reverses the axes, keeping the rank.
-    return expr_rank(value.value, ranks) if value.attr == "T" else None
+    """The rank of ``A.T``, ``A.real`` and ``A.imag``: the rank of ``A``."""
+    # ``A.T`` reverses the axes and the complex parts are elementwise views: each keeps the rank.
+    return expr_rank(value.value, ranks) if value.attr in ("T", "real", "imag") else None
+
+
+def ifexp_rank(value: ast.IfExp, ranks: dict[str, int]) -> int | None:
+    """The rank of ``a if c else b``: the branches' shared rank, else unknown."""
+    body, orelse = expr_rank(value.body, ranks), expr_rank(value.orelse, ranks)
+    return body if body == orelse else None
 
 
 def binop_rank(value: ast.BinOp, ranks: dict[str, int]) -> int | None:
+    """The rank of a binary operation, by matmul or broadcast rules."""
     lr = expr_rank(value.left, ranks)
     rr = expr_rank(value.right, ranks)
     if isinstance(value.op, ast.MatMult):
@@ -156,21 +179,25 @@ def binop_rank(value: ast.BinOp, ranks: dict[str, int]) -> int | None:
 
 
 def unaryop_rank(value: ast.UnaryOp, ranks: dict[str, int]) -> int | None:
+    """The rank of a unary operation: its operand's."""
     return expr_rank(value.operand, ranks)
 
 
 def list_rank(value: ast.List, ranks: dict[str, int]) -> int | None:
+    """The rank of a list literal: one more than its elements'."""
     # ``np.array([a, b])``: a list literal adds one axis over its elements' rank.
     return 1 + max((expr_rank(e, ranks) or 0) for e in value.elts) if value.elts else 1
 
 
 def compare_rank(value: ast.Compare, ranks: dict[str, int]) -> int | None:
+    """The rank of a comparison: its operands' largest."""
     # A boolean mask keeps its operands' rank.
     rs = [expr_rank(value.left, ranks)] + [expr_rank(c, ranks) for c in value.comparators]
     return max([r for r in rs if r is not None], default=None)
 
 
 def boolop_rank(value: ast.BoolOp, ranks: dict[str, int]) -> int | None:
+    """The rank of a boolean operation: its operands' largest."""
     rs = [expr_rank(v, ranks) for v in value.values]
     return max([r for r in rs if r is not None], default=None)
 
@@ -208,7 +235,8 @@ def name_index_rank(base: int, index: ast.Name, ranks: dict[str, int]) -> int | 
 
     A Name of unknown or zero rank is a scalar (a loop iterator) and drops one axis. An array index may be
     a gather (adds ``rank - 1`` axes) or a boolean mask (removes them); the two readings agree only for a
-    rank-1 index, so any higher rank is unknown rather than guessed.
+    rank-1 index. An index of more axes than ``a`` is no mask (numpy raises), so it gathers (cfd's ``density[neigh]``,
+    a 2-D table into a 1-D array); any other rank is unknown rather than guessed.
     """
     idx_rank = ranks.get(index.id)
     if idx_rank is None or idx_rank < 1:
@@ -217,6 +245,7 @@ def name_index_rank(base: int, index: ast.Name, ranks: dict[str, int]) -> int | 
 
 
 def subscript_rank(value: ast.Subscript, ranks: dict[str, int]) -> int | None:
+    """The rank of a subscript."""
     base = expr_rank(value.value, ranks)
     if base is None:
         return None
@@ -237,18 +266,23 @@ def subscript_rank(value: ast.Subscript, ranks: dict[str, int]) -> int | None:
 
 
 def call_rank(value: ast.Call, ranks: dict[str, int]) -> int | None:
+    """The rank of a call."""
     func = value.func
     is_abs = isinstance(func, ast.Name) and func.id == "abs"
+    if numpy_submodule_attr(value, "fft") in ("fftfreq", "rfftfreq"):
+        return 1  # the sample frequencies of a length: 1-D whatever ``n`` is
     if value.args and (is_abs or numpy_submodule_attr(value, "fft")):
         return expr_rank(value.args[0], ranks)  # builtin abs is elementwise; fft/ifft/fftn... preserve rank
     attr = numpy_call_attr(value)
     if attr is None:
-        return method_call_rank(value, ranks)
+        helper = call_return_rank(value, active_call_returns or {})
+        return method_call_rank(value, ranks) if helper is None else helper
     handler = NP_CALL_RANKS.get(attr)
     return np_fallthrough_rank(value, attr, ranks) if handler is None else handler(value, attr, ranks)
 
 
 def ufunc_rank(value: ast.Call, ranks: dict[str, int]) -> int | None:
+    """The rank of an elementwise ufunc call: its arguments' largest."""
     # Remaining np.<fn>(...) are elementwise/broadcasting ufuncs (abs, sqrt, exp, less, minimum,
     # where, conj, ...) -> max of arg ranks. Rank-changing ops have their own handler.
     rs = [expr_rank(a, ranks) for a in value.args]
@@ -307,10 +341,12 @@ def reshape_args_rank(value: ast.Call, undecided: Callable[[], int | None]) -> i
 
 
 def one_axis_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | None:
+    """The rank of ``np.arange`` or ``np.linspace``: 1."""
     return 1  # np.arange / np.linspace are always 1-D
 
 
 def reduce_call_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | None:
+    """The rank of a reduction, by its axis and ``keepdims``."""
     if not value.args:
         return np_fallthrough_rank(value, attr, ranks)
     base = expr_rank(value.args[0], ranks)
@@ -330,6 +366,7 @@ def reduce_call_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int |
 
 
 def shape_ctor_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | None:
+    """The rank of a shape constructor such as ``np.zeros``."""
     if value.args:
         a0 = value.args[0]
         n = tuple_len(a0)
@@ -348,6 +385,7 @@ def first_arg_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | N
 
 
 def np_reshape_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | None:
+    """The rank of ``np.reshape``."""
     n = tuple_len(value.args[1]) if len(value.args) >= 2 else None
     if n is None and len(value.args) >= 2 and const_int(value.args[1]) is not None:
         n = 1  # ``np.reshape(a, -1)``: one integer extent is one axis
@@ -355,6 +393,7 @@ def np_reshape_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | 
 
 
 def diag_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | None:
+    """The rank of ``np.diag``: 2 from 1, 1 from 2."""
     # 2-D in extracts the diagonal (1-D out), 1-D in builds the matrix (2-D out).
     if not value.args:
         return np_fallthrough_rank(value, attr, ranks)
@@ -363,6 +402,7 @@ def diag_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | None:
 
 
 def take_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | None:
+    """The rank of ``np.take``."""
     # ``np.take(a, idx, axis=k)`` replaces axis k by the INDEX's own rank, so a scalar index drops it.
     if len(value.args) < 2:
         return np_fallthrough_rank(value, attr, ranks)
@@ -376,6 +416,7 @@ def take_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | None:
 
 
 def expand_dims_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | None:
+    """The rank of ``np.expand_dims``."""
     if not value.args:
         return np_fallthrough_rank(value, attr, ranks)
     base = expr_rank(value.args[0], ranks)
@@ -383,6 +424,7 @@ def expand_dims_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int |
 
 
 def squeeze_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | None:
+    """The rank of ``np.squeeze``."""
     if not value.args:
         return np_fallthrough_rank(value, attr, ranks)
     base = expr_rank(value.args[0], ranks)
@@ -391,12 +433,14 @@ def squeeze_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | Non
 
 
 def matmul_call_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | None:
+    """The rank of ``np.matmul``."""
     if len(value.args) != 2:
         return np_fallthrough_rank(value, attr, ranks)
     return expr_rank(ast.BinOp(left=value.args[0], op=ast.MatMult(), right=value.args[1]), ranks)
 
 
 def tensordot_rank(value: ast.Call, attr: str, ranks: dict[str, int]) -> int | None:
+    """The rank of ``np.tensordot``."""
     # A contraction, not a broadcast: each operand loses its contracted axes.
     if len(value.args) < 2:
         return np_fallthrough_rank(value, attr, ranks)
@@ -452,6 +496,7 @@ RANK_HANDLERS: dict[type, Callable[..., int | None]] = {
     ast.BoolOp: boolop_rank,
     ast.Subscript: subscript_rank,
     ast.Call: call_rank,
+    ast.IfExp: ifexp_rank,
 }
 
 
@@ -471,6 +516,48 @@ def tensordot_contracted(value: ast.Call) -> int | None:
             return len(first.elts)
         return None if const_int(first) is None else 1
     return None
+
+
+def element_key(helper: str, position: int) -> str:
+    """The ``call_returns`` key of element ``position`` of the tuple ``helper`` returns."""
+    return f"{helper}[{position}]"
+
+
+def call_unpack_bindings(tree: ast.AST) -> list[tuple[str, str]]:
+    """``(name, element key)`` of every ``a, b = helper(...)`` under ``tree`` (nbody's ``dx, dy, dz, dist2 =
+    pairwise_sep(pos)``), keyed as :func:`helper_return_ranks` records a helper's tuple elements."""
+    out: list[tuple[str, str]] = []
+    for node in walk_nodes(tree):
+        if not (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Tuple)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+        ):
+            continue
+        for i, elt in enumerate(node.targets[0].elts):
+            if isinstance(elt, ast.Name):
+                out.append((elt.id, element_key(node.value.func.id, i)))
+    return out
+
+
+def tuple_return_ranks(fn: ast.FunctionDef, ranks: dict[str, int]) -> list[int | None] | None:
+    """Per element, the rank of the tuple every ``return`` of ``fn`` spells out with one length, None for an element
+    of unknown rank; None when the returns are no such tuples."""
+    values = [n.value for n in walk_nodes(fn) if isinstance(n, ast.Return) and n.value is not None]
+    if not values or not all(isinstance(v, ast.Tuple) for v in values):
+        return None
+    lengths = {len(v.elts) for v in values if isinstance(v, ast.Tuple)}
+    if len(lengths) != 1:
+        return None
+    # Rank 0 is no evidence: the table gives it to names built from unranked ones (``8.0 * (fj * cj)``).
+    out: list[int | None] = []
+    for i in range(lengths.pop()):
+        found = {expr_rank(v.elts[i], ranks) for v in values if isinstance(v, ast.Tuple)}
+        rank = found.pop() if len(found) == 1 else None
+        out.append(rank if rank is not None and rank >= 1 else None)
+    return out
 
 
 def call_return_rank(value: ast.expr, call_returns: dict[str, int]) -> int | None:
@@ -579,20 +666,36 @@ def shape_table(tree: ast.AST, seed: dict[str, tuple[str, ...]]) -> dict[str, tu
     return table
 
 
-def rank_table(tree: ast.AST, seed: dict[str, int], call_returns: dict[str, int] | None = None) -> dict[str, int]:
+def rank_table(
+    tree: ast.AST,
+    seed: dict[str, int],
+    call_returns: dict[str, int] | None = None,
+    index_arrays: frozenset[str] = frozenset(),
+) -> dict[str, int]:
     """Propagate ndim across straight-line assignments to a fixpoint. ``call_returns`` (``{helper:
-    return_ndim}``) gives a local bound to a helper call that helper's return rank."""
-    global active_tuple_lengths
+    return_ndim}``) gives a local bound to a helper call that helper's return rank. ``index_arrays`` names integer
+    arrays, so ``x[idx]`` gathers (cfd's ``momentum[neigh]``) where :func:`name_index_rank` cannot tell it from a
+    mask."""
+    global active_tuple_lengths, active_call_returns
     ranks = dict(seed)
+    outer_returns, active_call_returns = active_call_returns, call_returns
     # The tree does not change while the table converges: index its bindings once, not every round.
     bindings, first_values = name_binding_index(tree)
+    unpacked = call_unpack_bindings(tree) if call_returns else []
     for unused in range(FIXPOINT_ROUNDS):
         changed = False
         active_tuple_lengths = tuple_lengths(bindings, first_values, ranks, seed)
         for name, value in bindings:
             r = expr_rank(value, ranks)
+            if r is None and index_arrays:
+                r = gather_rank(value, ranks, index_arrays)
             if r is None and call_returns is not None:
                 r = call_return_rank(value, call_returns)
+            if r is not None and ranks.get(name) != r:
+                ranks[name] = r
+                changed = True
+        for name, key in unpacked:
+            r = call_returns.get(key) if call_returns else None
             if r is not None and ranks.get(name) != r:
                 ranks[name] = r
                 changed = True
@@ -601,7 +704,22 @@ def rank_table(tree: ast.AST, seed: dict[str, int], call_returns: dict[str, int]
     active_tuple_lengths = tuple_lengths(bindings, first_values, ranks, seed)
     drop_rank_conflicts(tree, ranks, seed)
     active_tuple_lengths = None
+    active_call_returns = outer_returns
     return ranks
+
+
+def gather_rank(value: ast.expr, ranks: dict[str, int], index_arrays: frozenset[str]) -> int | None:
+    """Rank of ``x[idx]`` for an integer index array ``idx``: ``x``'s rank less one, plus ``idx``'s."""
+    if not (
+        isinstance(value, ast.Subscript)
+        and isinstance(value.slice, ast.Name)
+        and value.slice.id in index_arrays
+        and (base := expr_rank(value.value, ranks)) is not None
+        and (idx := ranks.get(value.slice.id)) is not None
+        and base >= 1
+    ):
+        return None
+    return base - 1 + idx
 
 
 def drop_rank_conflicts(tree: ast.AST, ranks: dict[str, int], seed: dict[str, int]) -> None:
@@ -711,6 +829,27 @@ def build_tuple_lengths(
     return tuple_lengths(bindings, first_values, ranks, seed_ranks)
 
 
+def scope_tuple_lengths(tree: ast.Module, fn: ast.FunctionDef, ranks: dict[str, int]) -> dict[str, int | None]:
+    """:func:`build_tuple_lengths` for ``fn``, reading a name it never binds from the functions enclosing it: a
+    nested helper's ``shape = (batch,) + grid`` sizes ``grid`` from the kernel's ``grid = (n3, n2, n1)``."""
+    bindings, first_values = name_binding_index(fn)
+    for outer in walk_nodes(tree):
+        if isinstance(outer, ast.FunctionDef) and outer is not fn and any(n is fn for n in walk_nodes(outer)):
+            first_values = name_binding_index(outer)[1] | first_values
+    return tuple_lengths(bindings, first_values, ranks, None)
+
+
+def rank_under_tuples(value: ast.expr, ranks: dict[str, int], lengths: dict[str, int | None]) -> int | None:
+    """:func:`expr_rank` with ``lengths`` as the known shape tuples, so ``x.reshape(shape)`` has ``shape``'s length."""
+    global active_tuple_lengths
+    prev = active_tuple_lengths
+    active_tuple_lengths = lengths
+    try:
+        return expr_rank(value, ranks)
+    finally:
+        active_tuple_lengths = prev
+
+
 def name_binding_index(tree: ast.AST) -> tuple[list[tuple[str, ast.expr]], dict[str, ast.expr]]:
     """Every single-Name ``name = value`` under ``tree`` in ``ast.walk`` order, and each name's first one
     in a module, function or class body.
@@ -765,8 +904,9 @@ def tuple_valued(value: ast.expr, assigns: dict[str, ast.expr], visited: frozens
 
 def param_body_rank_evidence(fn: ast.FunctionDef) -> dict[str, int]:
     """Lower bounds on a helper's param ranks from how its BODY uses each param: ``p.shape[k]`` implies
-    rank >= k+1, a tuple subscript ``p[:, a:b, c]`` rank >= its non-newaxis entry count. Unlike call-site
-    ranks, these cannot be poisoned by a flow-insensitive table passing a later-reshaped local."""
+    rank >= k+1, a tuple subscript ``p[:, a:b, c]`` rank >= its non-newaxis entry count, a slice ``p[a:b]`` rank
+    >= 1. Unlike call-site ranks, these cannot be poisoned by a flow-insensitive table passing a later-reshaped
+    local."""
     params = {a.arg for a in fn.args.args}
     ev: dict[str, int] = {}
 
@@ -783,31 +923,34 @@ def param_body_rank_evidence(fn: ast.FunctionDef) -> dict[str, int]:
                     bump(v.value.id, k + 1)  # p.shape[k] -> rank >= k+1
             elif isinstance(v, ast.Name) and isinstance(node.slice, ast.Tuple):
                 bump(v.id, sum(0 if is_newaxis(e) else 1 for e in node.slice.elts))
+            elif isinstance(v, ast.Name) and isinstance(node.slice, ast.Slice):
+                bump(v.id, 1)  # p[a:b] -> rank >= 1 (lulesh's ``determ[:] = volo * v``)
     return ev
 
 
 def return_rank(fn: ast.FunctionDef, ranks: dict[str, int], seed_ranks: dict[str, int] | None = None) -> int | None:
     """Rank of ``fn``'s returned value (the max over its ``return`` statements),
     given a rank table for its body -- so a caller can propagate it."""
-    global active_tuple_lengths
-    prev = active_tuple_lengths
-    active_tuple_lengths = build_tuple_lengths(fn, ranks, seed_ranks=seed_ranks)
-    try:
-        rs = [expr_rank(n.value, ranks) for n in walk_nodes(fn) if isinstance(n, ast.Return) and n.value is not None]
-        known = [r for r in rs if r is not None]
-        return max(known) if known else None
-    finally:
-        active_tuple_lengths = prev
+    lengths = build_tuple_lengths(fn, ranks, seed_ranks=seed_ranks)
+    rs = [
+        rank_under_tuples(n.value, ranks, lengths)
+        for n in walk_nodes(fn)
+        if isinstance(n, ast.Return) and n.value is not None
+    ]
+    known = [r for r in rs if r is not None]
+    return max(known) if known else None
 
 
 def infer_param_ranks(
-    funcs: list[ast.FunctionDef], kernel_name: str, kir_seed: dict[str, int]
+    funcs: list[ast.FunctionDef], kernel_name: str, kir_seed: dict[str, int], tuples: bool = False
 ) -> dict[str, dict[str, int]]:
     """Per-function ``{param: ndim}`` seeds, iterated to a fixpoint so helper-to-helper calls resolve.
 
     The kernel's params come from ``kir_seed``; a helper's from its positional call sites and the body
     lower bounds of :func:`param_body_rank_evidence`, merged by MAX: a smaller conflicting value only
-    comes from a flow-insensitive mix-up (a reshaped local passed on), never from the param's real rank."""
+    comes from a flow-insensitive mix-up (a reshaped local passed on), never from the param's real rank.
+
+    ``tuples`` (numba) also ranks the names a helper's returned tuple unpacks into (:func:`call_unpack_bindings`)."""
     by_name = {fn.name: fn for fn in funcs}
     params = {fn.name: [a.arg for a in fn.args.args] for fn in funcs}
     seeds: dict[str, dict[str, int]] = {fn.name: dict(param_body_rank_evidence(fn)) for fn in funcs}
@@ -819,7 +962,12 @@ def infer_param_ranks(
             if fn.name == kernel_name:
                 base.update(kir_seed)
             ranks = rank_table(fn, base, call_returns=ret_rank)
-            rr = return_rank(fn, ranks, seed_ranks=base)
+            elements = tuple_return_ranks(fn, ranks) if tuples else None
+            for i, element in enumerate(elements or []):
+                if element is not None and ret_rank.get(element_key(fn.name, i)) != element:
+                    ret_rank[element_key(fn.name, i)] = element
+                    changed = True
+            rr = None if elements is not None else return_rank(fn, ranks, seed_ranks=base)
             if rr is not None and ret_rank.get(fn.name) != rr:
                 ret_rank[fn.name] = rr
                 changed = True
@@ -852,10 +1000,116 @@ def helper_return_ranks(
             seed = dict(param_ranks.get(fn.name, {}))
             if fn.name == kernel_name:
                 seed.update(kernel_seed)
-            rank = return_rank(fn, rank_table(fn, seed, call_returns=returns), seed_ranks=seed)
+            table = rank_table(fn, seed, call_returns=returns)
+            elements = tuple_return_ranks(fn, table)
+            if elements is not None:
+                returns.update({element_key(fn.name, i): r for i, r in enumerate(elements) if r is not None})
+                continue
+            rank = return_rank(fn, table, seed_ranks=seed)
             if rank is not None:
                 returns[fn.name] = rank
     return returns
+
+
+def call_site_ranks(
+    funcs: list[ast.FunctionDef],
+    kernel_name: str,
+    param_ranks: dict[str, dict[str, int]],
+    kernel_seed: dict[str, int],
+    returns: dict[str, int],
+) -> list[tuple[ast.Call, dict[str, int | None]]]:
+    """Every call of a function in ``funcs`` that the kernel reaches, with the rank it passes each parameter, by
+    name: positional or keyword, ``None`` for an unreadable rank, a parameter left at its default, or any parameter
+    of a call with a starred argument."""
+    by_name = {fn.name: fn for fn in funcs}
+    reachable = reachable_functions(funcs, kernel_name)
+    out: list[tuple[ast.Call, dict[str, int | None]]] = []
+    for fn in funcs:
+        if fn.name not in reachable:
+            continue
+        seed = dict(param_ranks.get(fn.name, {}))
+        if fn.name == kernel_name:
+            seed.update(kernel_seed)
+        ranks = rank_table(fn, seed, call_returns=returns)
+        for node in walk_nodes(fn):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in by_name):
+                continue
+            params = [a.arg for a in by_name[node.func.id].args.args]
+            starred = any(isinstance(a, ast.Starred) for a in node.args)
+            bound = dict(zip(params, node.args, strict=False)) | {k.arg: k.value for k in node.keywords if k.arg}
+            out.append((node, {p: None if starred or p not in bound else expr_rank(bound[p], ranks) for p in params}))
+    return out
+
+
+def split_helpers_by_ndim(
+    tree: ast.Module,
+    kernel_name: str,
+    param_ranks: dict[str, dict[str, int]],
+    kernel_seed: dict[str, int],
+    returns: dict[str, int],
+) -> bool:
+    """Clone a helper per rank its call sites pass a parameter it tests with ``.ndim`` (numba only): qe_vexx_k's
+    ``invfft(col, batch=None)`` takes a vector at one site and a batch of rows at another and builds
+    ``grid if col.ndim == 1 else (batch,) + grid``; numba types both arms and cannot unify them. Each clone's call
+    sites agree, so :class:`~hpcagent_bench.translators.numpyto_common.numpy_desugar.numba.NdimFold` keeps the arm
+    that runs. Only a helper whose name is never read except as a callee, that never calls itself, whose tested
+    parameters are never rebound, and whose every call passes them a known rank."""
+    funcs = [n for n in walk_nodes(tree) if isinstance(n, ast.FunctionDef)]
+    by_name = {fn.name: fn for fn in funcs}
+    sites: dict[str, list[tuple[ast.Call, dict[str, int | None]]]] = {}
+    for call, passed in call_site_ranks(funcs, kernel_name, param_ranks, kernel_seed, returns):
+        assert isinstance(call.func, ast.Name)
+        sites.setdefault(call.func.id, []).append((call, passed))
+    callees = {id(call.func) for calls in sites.values() for call, unused in calls}
+    escaped = {n.id for n in walk_nodes(tree) if isinstance(n, ast.Name) and n.id in by_name and id(n) not in callees}
+    changed = False
+    for name, calls in sites.items():
+        fn = by_name[name]
+        stores = name_store_counts(fn)
+        tested = sorted(
+            {
+                n.value.id
+                for n in walk_nodes(fn)
+                if isinstance(n, ast.Attribute) and n.attr == "ndim" and isinstance(n.value, ast.Name)
+            }
+            & {a.arg for a in fn.args.args if stores.get(a.arg) == 1}
+        )
+        keys = [tuple(passed[p] for p in tested) for unused, passed in calls]
+        if name in escaped or name == kernel_name or not tested or len(set(keys)) < 2:
+            continue
+        if any(None in key for key in keys) or any(
+            isinstance(c.func, ast.Name) and c.func.id == name for c in walk_nodes(fn) if isinstance(c, ast.Call)
+        ):
+            continue
+        path = enclosing_blocks(tree, fn)
+        if path is None:
+            continue
+        body, at, unused_owner = path[-1]
+        clones: dict[tuple[int | None, ...], str] = {}
+        for (call, unused), key in zip(calls, keys, strict=True):
+            if key not in clones:
+                clone = copy.deepcopy(fn)
+                clone.name = f"{name}_r{'_'.join(map(str, key))}"
+                clones[key] = clone.name
+                at += 1
+                body.insert(at, clone)
+            call.func = ast.Name(id=clones[key], ctx=ast.Load())
+            positional_keywords(call, [a.arg for a in fn.args.args])
+        body.remove(fn)  # every call now names a clone
+        changed = True
+    return changed
+
+
+def positional_keywords(call: ast.Call, params: list[str]) -> None:
+    """Pass ``call``'s keyword arguments by position when, with its positionals, they fill a prefix of ``params``:
+    numba inlines a nested function's call and reads a keyword argument as its default (qe_vexx_k's
+    ``invfft(tg, batch=my_n)`` saw ``batch`` as ``None``)."""
+    named = {k.arg: k.value for k in call.keywords}
+    count = len(call.args) + len(named)
+    if None in named or set(named) != set(params[len(call.args) : count]):
+        return
+    call.args = [*call.args, *(named[p] for p in params[len(call.args) : count])]
+    call.keywords = []
 
 
 def agreed_param_ranks(
@@ -872,25 +1126,13 @@ def agreed_param_ranks(
     ``x.ndim == 2`` test answered for both. A parameter only reaches here when every reachable site
     passes it one known rank, and never for a helper whose name escapes as a value."""
     by_name = {fn.name: fn for fn in funcs}
-    reachable = reachable_functions(funcs, kernel_name)
     callee_names: set[int] = set()
     observed: dict[tuple[str, str], set[int | None]] = {}
-    for fn in funcs:
-        if fn.name not in reachable:
-            continue
-        seed = dict(param_ranks.get(fn.name, {}))
-        if fn.name == kernel_name:
-            seed.update(kernel_seed)
-        ranks = rank_table(fn, seed, call_returns=returns)
-        for node in walk_nodes(fn):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in by_name):
-                continue
-            callee_names.add(id(node.func))
-            unreadable = bool(node.keywords) or any(isinstance(a, ast.Starred) for a in node.args)
-            params = [a.arg for a in by_name[node.func.id].args.args]
-            for i, pname in enumerate(params):
-                rank = None if unreadable or i >= len(node.args) else expr_rank(node.args[i], ranks)
-                observed.setdefault((node.func.id, pname), set()).add(rank)
+    for node, passed in call_site_ranks(funcs, kernel_name, param_ranks, kernel_seed, returns):
+        callee_names.add(id(node.func))
+        assert isinstance(node.func, ast.Name)
+        for pname, rank in passed.items():
+            observed.setdefault((node.func.id, pname), set()).add(rank)
     escaped = {n.id for n in walk_nodes(ast.Module(body=list(funcs), type_ignores=[])) if isinstance(n, ast.Name)}
     escaped = {name for name in escaped if name in by_name} - {
         n.func.id

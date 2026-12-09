@@ -52,7 +52,7 @@ def new_job() -> str:
 def job_tag() -> str:
     """This job's claim namespace, shared by its shards: ``SLURM_JOB_ID``, else :func:`new_job`. A later job retries
     what an earlier one gave up on."""
-    return os.environ.get("SLURM_JOB_ID") or new_job()
+    return os.environ.get("HPCAGENT_BENCH_RUN_ID") or os.environ.get("SLURM_JOB_ID") or new_job()
 
 
 def item_key(*parts: object) -> str:
@@ -110,12 +110,15 @@ class ClaimQueue:
         (self.root / self.job).mkdir(parents=True, exist_ok=True)
 
     def done(self, key: str) -> pathlib.Path:
+        """The marker of a finished ``key``."""
         return self.root / f"{key}.done"
 
     def claim(self, key: str, attempt: int) -> pathlib.Path:
+        """This job's claim of ``key`` for ``attempt``."""
         return self.root / self.job / f"{key}.{attempt}"
 
     def closed(self, key: str) -> pathlib.Path:
+        """This job's marker that ``key`` is closed."""
         return self.root / self.job / f"{key}.closed"
 
     def settled(self, key: str) -> bool:
@@ -167,6 +170,7 @@ class Held[ItemT]:
     finished: bool = False
 
     def finish(self) -> None:
+        """Mark the held claim finished."""
         self.finished = True
 
 

@@ -628,6 +628,7 @@ class MatmulHoister(ast.NodeTransformer):
         self.pre_stmts: list[ast.stmt] = []
 
     def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
+        """Hoist a dense or sparse ``A @ B`` into a temporary filled by its loop nest."""
         self.generic_visit(node)
         if isinstance(node.op, ast.MatMult):
             # Sparse path: both operands are logical sparse arrays.
@@ -669,7 +670,8 @@ class MatmulHoister(ast.NodeTransformer):
 
         Integer, boolean and complex matmuls have no real-BLAS equivalent and keep the loop nest; complex
         ones reach the gemm of a ``blas_complex`` target. A complex literal anywhere in the subtree counts,
-        matching how the caller tags the temp.
+        matching how the caller tags the temp. A real operand next to a complex one reaches the gemm too: Fortran's
+        MATMUL takes it as is, the C emitter widens the real operand to complex first (``emit_widened_gemm``).
         """
         for sub_node in walk_nodes(node):
             if isinstance(sub_node, ast.Constant) and isinstance(sub_node.value, complex) and not self.blas_complex:

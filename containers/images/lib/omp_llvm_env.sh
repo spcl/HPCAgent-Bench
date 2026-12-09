@@ -104,7 +104,8 @@ requires() {
             petsc="+rocm amdgpu_target=${gpu}"
         else
             superlu_dist="+cuda cuda_arch=${CUDA_ARCHS}"
-            strumpack="~rocm +cuda cuda_arch=${CUDA_ARCHS}"
+            # ~slate, as the gnu env: gcc 16 emits assembly for slate that its assembler rejects on aarch64.
+            strumpack="~rocm ~slate +cuda cuda_arch=${CUDA_ARCHS}"
             magma="~rocm +cuda cuda_arch=${CUDA_ARCHS}"
             sundials="~rocm +cuda cuda_arch=${CUDA_ARCHS}"
             petsc="+cuda cuda_arch=${CUDA_ARCHS}"
@@ -145,6 +146,8 @@ if [ -n "${SPACK_TARGET}" ]; then
     sed -i "s/^\\( *require: \\[\\\"%.*\\)\\]\$/\\1, \\\"target=${SPACK_TARGET}\\\"]/" "${yaml}"
 fi
 "${spack}" -e "${OMP_LLVM_ENV_DIR}" concretize -f | tail -60
+# The image's localcache mirror autopushes without an index, and install finds binaries only by index.
+[ ! -d /spack-buildcache ] || "${spack}" buildcache update-index /spack-buildcache || true
 "${spack}" -e "${OMP_LLVM_ENV_DIR}" install --fail-fast
 if [ -d /spack-buildcache ]; then
     "${spack}" -e "${OMP_LLVM_ENV_DIR}" buildcache push --unsigned --update-index /spack-buildcache || true

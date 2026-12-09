@@ -7,7 +7,14 @@ from types import NotImplementedType
 from typing import Any
 
 from hpcagent_bench.translators.numpyto_common import dtypes
-from hpcagent_bench.translators.numpyto_common.ast_build import name_, numpy_attribute, range_for, store_, walk_nodes
+from hpcagent_bench.translators.numpyto_common.ast_build import (
+    name_,
+    numpy_attribute,
+    range_for,
+    reads_any,
+    store_,
+    walk_nodes,
+)
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
 from hpcagent_bench.translators.numpyto_common.frontend import fold_shape_expr, substitute_inlined_scalar_defs
 from hpcagent_bench.translators.numpyto_common.lib_nodes.constructors import MESHGRID_AXIS_KW, expand_meshgrid
@@ -297,6 +304,7 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         value: ast.expr,
         op: ast.operator | None = None,
     ) -> list[ast.stmt]:
+        """The per-element loop nest of a whole-array assignment to ``target``; empty if it does not apply."""
         shape = self.shape_table.get(target.id)
         if not shape:
             return []
@@ -526,9 +534,7 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         idx_names = bare_index_arrays(lead, name, self.shape_table)
         if not idx_names:
             return []
-        carriers = [
-            k for k, e in enumerate(lead) if any(isinstance(n, ast.Name) and n.id in idx_names for n in walk_nodes(e))
-        ]
+        carriers = [k for k, e in enumerate(lead) if reads_any(e, idx_names)]
         if slice_axes and len(carriers) != 1:
             # Two advanced positions broadcast into ONE result axis block; this loop gives each its
             # own iter, which is a different (wrong) pairing.
@@ -549,7 +555,7 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
                 )
         extent = self.shape_table[idx_name0][0]
         it = "__sc0"
-        rhs_carries_index = any(isinstance(n, ast.Name) and n.id in idx_names for n in walk_nodes(value))
+        rhs_carries_index = reads_any(value, idx_names)
         new_lead, plan = self.scatter_plan(lead, name, slice_axes, carriers, idx_names, extent, rhs_carries_index)
         iters = [i for i, unused in plan]
         bounds = [b for unused, b in plan]
@@ -610,6 +616,7 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         )
 
     def ix_iters(self, prefix: str, k: int) -> list[str]:
+        """``k`` fresh open-mesh iterator names."""
         self._ix_ctr += 1
         return [f"{prefix}{self._ix_ctr}_{d}" for d in range(k)]
 
@@ -726,6 +733,7 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         return out_stmts
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt] | None:
+        """Lower a whole-array assignment into per-element loops."""
         self.generic_visit(node)
         if len(node.targets) != 1:
             return node
@@ -1187,6 +1195,7 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         return True
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST | list[ast.stmt]:
+        """Lower a whole-array augmented assignment or open-mesh scatter-add into loops."""
         self.generic_visit(node)
         if isinstance(node.target, ast.Name) and node.target.id in self.shape_table:
             expanded = self.expand_(node.target, node.value, node.op)
@@ -1298,6 +1307,7 @@ class IndexArraysAtIter(ast.NodeTransformer):
         self.it = it
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
+        """Index an index-array name at the iterator."""
         if node.id in self.idx_names:
             return ast.Subscript(
                 value=name_(node.id),
