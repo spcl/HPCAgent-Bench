@@ -403,6 +403,10 @@ def test_a_post_route_serves_an_mcp_handshake_and_listing_without_an_episode_fol
     assert post(f"{url}/probe_mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "rank": 0})[0] == (
         HTTPStatus.FORBIDDEN
     )
+    # A non-string method (unhashable once raised in the set lookup) is no listing: it takes the episode checks
+    assert post(f"{url}/probe_mcp", {"jsonrpc": "2.0", "id": 3, "method": ["tools/list"], "rank": 0})[0] == (
+        HTTPStatus.FORBIDDEN
+    )
 
 
 FAST_PROFILES = [
