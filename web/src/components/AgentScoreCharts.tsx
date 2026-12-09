@@ -124,7 +124,7 @@ function TrackChart({ track, rows, confidence }: { track: TrackMeta; rows: Score
   return (
     <figure className="score-chart">
       <figcaption>
-        <span className="track-code">{track.short_name}</span>
+        <span className="track-code" style={{ color: track.accent_hex }}>{track.short_name}</span>
         <span>{track.name}</span>
         <small>{coverage}</small>
       </figcaption>
@@ -161,7 +161,7 @@ function TrackChart({ track, rows, confidence }: { track: TrackMeta; rows: Score
             <ReferenceLine y={1} stroke="var(--color-ink)" strokeDasharray="4 4" />
             <Scatter dataKey="speedup" name="Geometric-mean speedup" shape={ModelPointShape} isAnimationActive={false}>
               {rows.map((row) => (
-                <Cell key={row.modelName} fill="var(--color-accent)" stroke="#ffffff" strokeWidth={1.5} r={6} />
+                <Cell key={row.modelName} fill={row.color} stroke="#ffffff" strokeWidth={1.5} r={6} />
               ))}
               <ErrorBar dataKey="error" direction="y" width={7} stroke="var(--color-ink)" strokeWidth={1.4} />
               <LabelList dataKey="label" position="top" fill="var(--color-ink)" fontSize={11} fontWeight={650} />

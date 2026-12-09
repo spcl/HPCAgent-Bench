@@ -29,8 +29,8 @@ export default function App() {
         <Hero corpusKernels={data.paper.corpus_kernels} />
         <EfficacyProtocolSection docsUrl={data.paper.docs_url} />
         <TrackScores data={data} />
-        <AblationStudySection ablations={data.ablations} docsUrl={data.paper.docs_url} />
         <AAStudySection />
+        <AblationStudySection ablations={data.ablations} docsUrl={data.paper.docs_url} />
         <DifficultyAgreementSection tracks={data.tracks} />
         <DocsAndQuickstart paper={data.paper} />
       </main>

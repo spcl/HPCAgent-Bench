@@ -6,8 +6,8 @@ import type { PaperMeta } from "../types/leaderboard";
 const ANCHORS: [string, string][] = [
   ["#protocol", "Protocol"],
   ["#scores", "Agent scores"],
-  ["#ablations", "Interventions"],
   ["#aa-study", "Variability"],
+  ["#ablations", "Interventions"],
   ["#difficulty", "Transfer"],
 ];
 

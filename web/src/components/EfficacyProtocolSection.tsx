@@ -6,22 +6,22 @@ import { ArrowLink, Section } from "./ui";
 const STEPS = [
   {
     icon: Repeat2,
-    title: "Run enough samples!",
+    title: "Run enough samples",
     detail: "Power the study for the effect you claim.",
   },
   {
     icon: FlaskConical,
-    title: "Run paired tests!",
+    title: "Run paired tests",
     detail: "McNemar: solved · sign-flip: speed and cost",
   },
   {
     icon: ListChecks,
-    title: "Predeclare every comparison!",
+    title: "Predeclare every comparison",
     detail: "Benjamini–Hochberg · declared families",
   },
   {
     icon: Coins,
-    title: "Report token consumption!",
+    title: "Report token consumption",
     detail: "Fresh · cached · output",
   },
 ];
@@ -39,7 +39,7 @@ export function EfficacyProtocolSection({ docsUrl }: { docsUrl: string }) {
     <Section
       id="protocol"
       eyebrow="The protocol"
-      title="Run experiments that can detect a difference!"
+      title="Run experiments that can detect a difference"
       lead="Change one condition, keep kernels and limits matched, and test the paired outcomes before making a claim."
       aside={<ArrowLink href={`${docsUrl}extending/protocol.html`}>Full protocol</ArrowLink>}
     >

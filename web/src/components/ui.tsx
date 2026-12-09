@@ -19,7 +19,7 @@ export function Section({
   title: string;
   lead?: ReactNode;
   aside?: ReactNode;
-  /** Alternating warm-stone band against white sections. */
+  /** Alternating cool-neutral band against warm-paper sections. */
   band?: boolean;
   /** Full analytical width (max-w-7xl) by default for tables and SVG plots. */
   wide?: boolean;
@@ -34,7 +34,7 @@ export function Section({
             <h2 className="section-title">{title}</h2>
             {lead && <p className="section-lead">{lead}</p>}
           </div>
-          {aside && <div className="shrink-0">{aside}</div>}
+          {aside && <div className="min-w-0 max-w-full shrink-0">{aside}</div>}
         </div>
         {children}
       </div>
@@ -54,7 +54,7 @@ export function ArrowLink({ href, children }: { href: string; children: ReactNod
   );
 }
 
-export function CopyBlock({ title, text }: { title: string; text: string }) {
+export function CopyBlock({ title, text, language }: { title: string; text: string; language: "bash" | "bibtex" }) {
   const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
   const copy = async () => {
     try {
@@ -66,13 +66,16 @@ export function CopyBlock({ title, text }: { title: string; text: string }) {
     }
   };
   return (
-    <div className="min-w-0 border border-rule bg-white">
-      <div className="flex items-center justify-between gap-2 border-b border-rule bg-surface px-4 py-2">
-        <h3 className="font-mono-num text-xs font-semibold tracking-wider text-ink uppercase">{title}</h3>
+    <div className={`copy-block copy-block-${language} min-w-0 border border-rule bg-white`}>
+      <div className="copy-block-header flex items-center justify-between gap-2 border-b border-rule bg-surface px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <h3 className="font-mono-num text-xs font-semibold tracking-wider text-ink uppercase">{title}</h3>
+          <span className="copy-language">{language === "bash" ? "Bash" : "BibTeX"}</span>
+        </div>
         <button
           type="button"
           onClick={copy}
-          className="font-mono-num inline-flex min-h-8 items-center gap-1.5 border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:border-ink hover:text-ink"
+          className="font-mono-num inline-flex min-h-8 shrink-0 items-center gap-1.5 border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:border-ink hover:text-ink"
         >
           {status === "copied" ? <Check className="h-3.5 w-3.5 text-accent" /> : <Copy className="h-3.5 w-3.5" />}
           <span aria-live="polite">{status === "copied" ? "Copied" : status === "failed" ? "Copy failed · Retry" : "Copy"}</span>
@@ -81,8 +84,8 @@ export function CopyBlock({ title, text }: { title: string; text: string }) {
       <pre
         tabIndex={0}
         role="region"
-        aria-label={`${title} code`}
-        className="font-mono-num overflow-x-auto bg-surface p-4 text-sm leading-relaxed text-ink"
+        aria-label={`${title} ${language} code`}
+        className="copy-code font-mono-num overflow-x-auto bg-paper p-4 text-sm leading-relaxed text-ink"
       >
         {text}
       </pre>

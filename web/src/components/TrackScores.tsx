@@ -78,7 +78,7 @@ function ParetoView({
           label: m.name,
           sub: "Control (no packet)",
           isControl: true,
-          color: "var(--color-ink)",
+          color: m.color,
           cost,
           speedup: tm.geomean_speedup,
           ciLow: tm.ci_low ?? tm.geomean_speedup,
@@ -101,7 +101,7 @@ function ParetoView({
               label: `${meta?.name ?? s.model} (${s.condition})`,
               sub: `Treatment: ${s.condition}`,
               isControl: false,
-              color: "var(--color-accent)",
+              color: meta?.color ?? "var(--color-secondary)",
               cost,
               speedup: s.geomean,
               ciLow: s.ci_low,
@@ -162,11 +162,12 @@ function ParetoView({
               type="button"
               aria-pressed={trackId === t.id}
               onClick={() => setTrackId(t.id)}
-              className={`border px-3 py-1 font-semibold transition ${
-                trackId === t.id
-                  ? "border-ink bg-ink text-white"
-                  : "border-stone-300 bg-white text-stone-700 hover:border-ink"
-              }`}
+              className="border px-3 py-1 font-semibold transition"
+              style={{
+                borderColor: t.accent_hex,
+                backgroundColor: trackId === t.id ? t.accent_hex : "#ffffff",
+                color: trackId === t.id ? "#ffffff" : t.accent_hex,
+              }}
             >
               {t.short_name} · {t.name}
             </button>
@@ -177,7 +178,7 @@ function ParetoView({
             type="checkbox"
             checked={showTreatments}
             onChange={(e) => setShowTreatments(e.target.checked)}
-            className="accent-ink"
+            className="accent-accent"
           />
           Overlay treatment runs from leaderboard.json
         </label>
@@ -379,14 +380,19 @@ function ParetoView({
   );
 }
 
-function kernelColor(solved: boolean, speedup: number): string {
+const HEATMAP_RED = [180, 45, 45] as const;
+const HEATMAP_YELLOW = [242, 201, 76] as const;
+const HEATMAP_GREEN = [32, 125, 70] as const;
+
+function mixHeatmapColor(start: readonly number[], end: readonly number[], amount: number): string {
+  const channels = start.map((channel, index) => Math.round(channel + (end[index] - channel) * amount));
+  return `rgb(${channels.join(", ")})`;
+}
+
+export function kernelColor(solved: boolean, speedup: number): string {
   if (!solved) return "var(--color-rule)";
-  if (speedup < 1.0) return "#fff0e5";
-  if (speedup < 1.5) return "#f5d7c5";
-  if (speedup < 3.0) return "#e8b398";
-  if (speedup < 8.0) return "#cc8662";
-  if (speedup < 20.0) return "#8f4f35";
-  return "#713b28";
+  if (speedup < 1) return mixHeatmapColor(HEATMAP_RED, HEATMAP_YELLOW, Math.max(0, speedup));
+  return mixHeatmapColor(HEATMAP_YELLOW, HEATMAP_GREEN, Math.min(1, Math.log2(Math.max(1, speedup)) / 3));
 }
 
 /** Responsive per-kernel coverage and speedup heatmap over leaderboard.json per_kernel entries. */
@@ -461,39 +467,30 @@ function WaffleView({
                 setHoveredKernel(null);
                 setFocusedIndex(0);
               }}
-              className={`border px-3 py-1 font-semibold transition ${
-                trackId === t.id
-                  ? "border-ink bg-ink text-white"
-                  : "border-stone-300 bg-white text-stone-700 hover:border-ink"
-              }`}
+              className="border px-3 py-1 font-semibold transition"
+              style={{
+                borderColor: t.accent_hex,
+                backgroundColor: trackId === t.id ? t.accent_hex : "#ffffff",
+                color: trackId === t.id ? "#ffffff" : t.accent_hex,
+              }}
             >
               {t.short_name} ({data.models.find((m) => m.tracks[t.id])?.tracks[t.id]?.kernels ?? "n/a"})
             </button>
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-2 font-mono-num text-sm text-stone-600">
-          {[
-            ["Not observed", "#ffffff"],
-            ["Unsolved", "var(--color-rule)"],
-            ["<1×", "#fff0e5"],
-            ["1–1.5×", "#f5d7c5"],
-            ["1.5–3×", "#e8b398"],
-            ["3–8×", "#cc8662"],
-            ["8–20×", "#8f4f35"],
-            ["20×+", "#713b28"],
-          ].map(([label, hex]) => (
-            <span key={label} className="inline-flex items-center gap-1">
-              <span
-                className={`inline-block h-3 w-3 border ${
-                  label === "Unsolved"
-                    ? "border-dashed border-ink"
-                    : label === "Not observed"
-                      ? "border-dashed border-rule"
-                      : "border-rule"
-                }`}
-                style={{ backgroundColor: hex }}
-              />
-              {label}
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-block h-3 w-3 border border-dashed border-rule bg-white" />
+            Not observed
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-block h-3 w-3 border border-dashed border-ink" style={{ backgroundColor: kernelColor(false, 1) }} />
+            Unsolved
+          </span>
+          {[0, 0.5, 1, 2, 4, 8].map((speedup) => (
+            <span key={speedup} className="inline-flex items-center gap-1">
+              <span className="inline-block h-3 w-3 border border-rule" style={{ backgroundColor: kernelColor(true, speedup) }} />
+              {speedup === 0 ? "0×" : speedup === 8 ? "8×+" : `${speedup}×`}
             </span>
           ))}
         </div>
@@ -614,7 +611,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
       eyebrow="Agent scores"
       title="Read speedups together with token costs"
       aside={
-        <div role="group" aria-label="Leaderboard view" className="flex items-center gap-1 border border-stone-300 bg-white p-0.5 font-mono-num text-sm">
+        <div role="group" aria-label="Leaderboard view" className="grid w-full grid-cols-2 items-center gap-1 border border-stone-300 bg-white p-0.5 font-mono-num text-sm sm:flex sm:w-auto">
           {(
             [
               ["table", "Score table"],
@@ -629,7 +626,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
               aria-pressed={viewMode === mode}
               onClick={() => setViewMode(mode)}
               className={`px-3 py-1 font-semibold transition ${
-                viewMode === mode ? "bg-ink text-white" : "text-stone-600 hover:text-ink"
+                viewMode === mode ? "bg-accent text-white" : "text-stone-600 hover:text-ink"
               }`}
             >
               {label}
@@ -667,12 +664,12 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                   onClick={() => setPresetId(preset.id)}
                   className={`font-mono-num border px-2.5 py-1.5 text-sm font-medium transition ${
                     active
-                      ? "border-ink bg-ink text-white"
+                      ? "border-accent bg-accent text-white"
                       : "border-stone-300 bg-white text-stone-700 hover:border-ink"
                   }`}
                 >
                   {preset.shortLabel}{" "}
-                  <span className={active ? "text-stone-300" : "text-stone-600"}>{preset.label}</span>
+                  <span className={active ? "text-accent-soft" : "text-stone-600"}>{preset.label}</span>
                 </button>
               );
             })}
@@ -758,11 +755,11 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                       className="border-l border-rule px-5 py-4"
                     >
                       <div className="track-heading">
-                        <span className="text-accent">
+                        <span style={{ color: track.accent_hex }}>
                           <TrackIcon trackId={track.id} />
                         </span>
                         <span className="min-w-0 flex-1" title={track.name}>
-                          <span className="block text-base font-bold uppercase text-ink">{track.short_name}</span>
+                          <span className="block text-base font-bold uppercase" style={{ color: track.accent_hex }}>{track.short_name}</span>
                           <span className="sr-only">{track.name}</span>
                           <span className="block text-xs font-normal normal-case text-stone-600">Speedup [{confidence}% CI]</span>
                         </span>
@@ -795,11 +792,13 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                     <tr key={model.id} className="align-top transition hover:bg-stone-50/80">
                       <th scope="row" className="px-5 py-4">
                         <div className="flex items-center gap-2">
-                          <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-accent" />
+                          {model.logo ? (
+                            <img className="model-logo" src={model.logo} alt="" width={28} height={28} />
+                          ) : (
+                            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: model.color }} />
+                          )}
                           <span className="text-base font-bold text-ink">{model.name}</span>
                         </div>
-                        <div className="mt-1 text-xs leading-relaxed text-stone-600">{model.provider} · {model.harness}</div>
-                        {isOpen && <div className="mt-1 text-xs text-stone-600">{model.params_label}</div>}
                         <button
                           type="button"
                           aria-expanded={isOpen}

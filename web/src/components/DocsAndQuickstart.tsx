@@ -43,8 +43,8 @@ export function DocsAndQuickstart({ paper }: { paper: PaperMeta }) {
         ))}
       </div>
       <div className="mt-6 grid gap-6">
-        <CopyBlock title="Quickstart" text={QUICKSTART} />
-        <CopyBlock title="BibTeX" text={paper.bibtex} />
+        <CopyBlock title="Quickstart" text={QUICKSTART} language="bash" />
+        <CopyBlock title="BibTeX" text={paper.bibtex} language="bibtex" />
       </div>
     </Section>
   );

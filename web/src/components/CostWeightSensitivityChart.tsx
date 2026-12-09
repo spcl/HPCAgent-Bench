@@ -45,7 +45,7 @@ export function CostWeightSensitivityChart() {
             aria-pressed={series.id === item.id}
             onClick={() => setSeriesId(item.id)}
           >
-            <span className="cost-series-mark" style={{ backgroundColor: "var(--color-accent)" }} aria-hidden="true" />
+            <span className="cost-series-mark" style={{ backgroundColor: item.color }} aria-hidden="true" />
             <span>{item.label}</span>
             <small>{item.model}</small>
           </button>
@@ -84,12 +84,12 @@ export function CostWeightSensitivityChart() {
               type="linear"
               dataKey="ratio"
               name={`${series.label} · ${series.model}`}
-              stroke="var(--color-accent)"
+              stroke={series.color}
               strokeWidth={2.5}
-              dot={{ fill: "var(--color-accent)", stroke: "#ffffff", strokeWidth: 1.5, r: 5 }}
+              dot={{ fill: series.color, stroke: "#ffffff", strokeWidth: 1.5, r: 5 }}
               isAnimationActive={false}
             >
-              <ErrorBar dataKey="error" stroke="var(--color-accent)" strokeWidth={1.6} width={8} />
+              <ErrorBar dataKey="error" stroke={series.color} strokeWidth={1.6} width={8} />
               <LabelList dataKey="label" position="top" fill="var(--color-ink)" fontSize={13} fontWeight={700} />
             </Line>
           </LineChart>

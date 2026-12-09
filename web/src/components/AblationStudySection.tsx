@@ -8,11 +8,11 @@ import { ArrowLink, Section } from "./ui";
 const CostWeightSensitivityChart = lazy(() => import("./CostWeightSensitivityChart").then((module) => ({ default: module.CostWeightSensitivityChart })));
 
 export const VERDICT_STYLES: Record<Verdict, string> = {
-  better: "border-rule bg-[#fff0e5] text-accent",
-  worse: "border-rule bg-[#fff0e5] text-accent",
-  tradeoff: "border-rule bg-[#fff0e5] text-accent",
-  equivalent: "border-rule bg-[#fff0e5] text-accent",
-  inconclusive: "border-rule bg-[#fff0e5] text-accent",
+  better: "border-[#a8c8b2] bg-[#eef6ed] text-[#285d3b]",
+  worse: "border-[#dbb1a4] bg-[#fbefea] text-[#874735]",
+  tradeoff: "border-[#d5bd7f] bg-[#faf4e3] text-[#6f5720]",
+  equivalent: "border-[#bdc7b8] bg-[#f1f3ed] text-[#4d5c4d]",
+  inconclusive: "border-[#a9c5d3] bg-[#edf4f7] text-[#365f70]",
 };
 
 const VERDICT_SYMBOLS: Record<Verdict, string> = {
@@ -28,6 +28,20 @@ export function VerdictBadge({ ab }: { ab: AblationEntry }) {
     <span className={`inline-block border px-2 py-0.5 font-mono-num text-[11px] ${VERDICT_STYLES[ab.verdict]}`}>
       <span aria-hidden="true" className="mr-1">{VERDICT_SYMBOLS[ab.verdict]}</span>
       {ab.verdict_label}
+    </span>
+  );
+}
+
+function SpeedRatioFigure({ ratio }: { ratio: number }) {
+  const position = 50 + Math.log2(Math.max(0.5, Math.min(2, ratio))) * 50;
+  const direction = ratio < 1 ? "down" : ratio > 1 ? "up" : "neutral";
+  return (
+    <span className="speed-ratio-figure" data-direction={direction} aria-hidden="true">
+      <span className="speed-ratio-baseline" />
+      <span
+        className={`speed-ratio-fill ${direction}`}
+        style={{ left: `${Math.min(50, position)}%`, width: `${Math.abs(50 - position)}%` }}
+      />
     </span>
   );
 }
@@ -128,6 +142,7 @@ export function AblationStudySection({ ablations, docsUrl }: { ablations: Ablati
                     <td className="font-mono-num whitespace-nowrap">
                       <strong>{ablation.speed_ratio}</strong>
                       <span className="table-interval">[{ablation.speed_ci}]</span>
+                      <SpeedRatioFigure ratio={ablation.speed_ratio_num} />
                     </td>
                     <td className="font-mono-num text-xs whitespace-nowrap">{ablation.solve_delta}</td>
                     <td className="font-mono-num whitespace-nowrap">

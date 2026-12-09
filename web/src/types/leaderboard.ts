@@ -76,6 +76,8 @@ export interface ModelMeta {
   harness: string;
   params_label: string;
   color: string;
+  /** Optional decorative provider logo; the adjacent text remains the accessible label. */
+  logo?: string;
 }
 
 /** One track of a model as the page shows it; token means in millions per task. */

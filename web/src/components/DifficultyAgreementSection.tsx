@@ -9,7 +9,7 @@ function CorrelationBar({ t }: { t: TrackMeta }) {
   return (
     <div>
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
-        <span className="font-mono-num font-bold text-ink">
+        <span className="font-mono-num font-bold" style={{ color: t.accent_hex }}>
           {t.short_name} · {t.name}
         </span>
         <span className="font-mono-num text-sm font-semibold text-ink">
@@ -18,8 +18,8 @@ function CorrelationBar({ t }: { t: TrackMeta }) {
       </div>
       <div className="relative mt-2 h-4 w-full border border-rule bg-stone-100" aria-hidden="true">
         <div
-          className="absolute top-0 h-full bg-accent"
-          style={{ left: `${left}%`, width: `${width}%` }}
+          className="absolute top-0 h-full"
+          style={{ left: `${left}%`, width: `${width}%`, backgroundColor: t.accent_hex }}
         />
       </div>
     </div>

@@ -14,8 +14,8 @@ const KERNELS = [
 ];
 
 const MODEL_COLOR: Record<AAStudyGroup["model"], string> = {
-  "Qwen3.8-27B": "var(--color-ink)",
-  "OSS-120B": "var(--color-accent)",
+  "Qwen3.8-27B": "#0F4C81",
+  "OSS-120B": "#A34D08",
 };
 
 const SPEED_TICKS = [1 / 32, 1 / 8, 1, 8, 64, 128];
@@ -416,7 +416,7 @@ export function AAStudySection() {
                   type="checkbox"
                   checked={showDots}
                   onChange={(e) => setShowDots(e.target.checked)}
-                  className="accent-ink"
+                  className="accent-accent"
                 />
                 Episode dots
               </label>
@@ -425,7 +425,7 @@ export function AAStudySection() {
                   type="checkbox"
                   checked={showTokens}
                   onChange={(e) => setShowTokens(e.target.checked)}
-                  className="accent-ink"
+                  className="accent-accent"
                 />
                 Billed tokens panel
               </label>
@@ -445,7 +445,7 @@ export function AAStudySection() {
                   onClick={() => changeTemperature(val)}
                   className={`border px-3 py-1.5 transition ${
                     tempFilter === val
-                      ? "border-ink bg-ink text-white"
+                      ? "border-accent bg-accent text-white"
                       : "border-stone-300 bg-white text-stone-700 hover:border-ink"
                   }`}
                 >
@@ -549,9 +549,9 @@ export function AAStudySection() {
                   <tr key={row.strategy} className="hover:bg-stone-50">
                     <th scope="row" className="px-3 py-3 text-left font-sans font-medium text-ink">{row.strategy}</th>
                     <td className="border-l border-stone-100 px-3 py-3 text-stone-700">{row.qwenRuns}</td>
-                    <td className="px-3 py-3 font-semibold text-ink">{row.qwenMedian}</td>
+                    <td className="px-3 py-3 font-semibold text-accent">{row.qwenMedian}</td>
                     <td className="border-l border-stone-100 px-3 py-3 text-stone-700">{row.ossRuns}</td>
-                    <td className="px-3 py-3 font-semibold text-accent">{row.ossMedian}</td>
+                    <td className="px-3 py-3 font-semibold text-secondary">{row.ossMedian}</td>
                   </tr>
                 ))}
               </tbody>

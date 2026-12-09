@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import exportedJson from "../../public/data/leaderboard.json";
 import { chartRows, speedDomain } from "../components/AgentScoreCharts";
+import { kernelColor } from "../components/TrackScores";
 import { TRACKS } from "../content";
 import { weightedTokens, type ExportBoard, type ExportScore } from "../types/leaderboard";
 import { modelsOf, parseLeaderboard } from "./useLeaderboard";
@@ -83,6 +84,14 @@ describe("leaderboard export validation", () => {
 });
 
 describe("leaderboard view data", () => {
+  it("centers the speedup heatmap on yellow at baseline, with red slowdowns and green speedups", () => {
+    expect(kernelColor(true, 0)).toBe("rgb(180, 45, 45)");
+    expect(kernelColor(true, 1)).toBe("rgb(242, 201, 76)");
+    expect(kernelColor(true, 8)).toBe("rgb(32, 125, 70)");
+    expect(kernelColor(true, 20)).toBe("rgb(32, 125, 70)");
+    expect(kernelColor(false, 8)).toBe("var(--color-rule)");
+  });
+
   it("uses controls, excludes treatments, and names unknown models by their export token", () => {
     const models = modelsOf(
       board([

@@ -34,6 +34,7 @@ function EffectPoint({
   y,
   scale,
   format,
+  neutral,
 }: {
   entry: AblationEntry;
   code: VerdictCode;
@@ -44,8 +45,9 @@ function EffectPoint({
   y: number;
   scale: (value: number) => number;
   format: (value: number) => string;
+  neutral: number;
 }) {
-  const color = code === "d" ? "var(--color-accent)" : "var(--color-ink)";
+  const color = code === "d" ? (value >= neutral ? "#0D7368" : "#A33A32") : code === "e" ? "#0F4C81" : "#637787";
   const cx = scale(value);
   const verdict = code === "d" ? "different" : code === "e" ? "equivalent" : "inconclusive";
   return (
@@ -82,7 +84,7 @@ function RatioScale({ left, top, width, height }: { left: number; top: number; w
   const position = (value: number) => left + ((Math.log2(value) - MIN_LOG) / (MAX_LOG - MIN_LOG)) * width;
   return (
     <g>
-      <rect x={position(1 / 1.2)} y={top} width={position(1.2) - position(1 / 1.2)} height={height} fill="#faf7f0" />
+      <rect x={position(1 / 1.2)} y={top} width={position(1.2) - position(1 / 1.2)} height={height} fill="var(--color-surface)" />
       {RATIO_TICKS.map((tick) => (
         <line
           key={tick}
@@ -114,7 +116,7 @@ function SolveScale({ left, top, width, height }: { left: number; top: number; w
   const position = (value: number) => left + ((value - MIN_SOLVE) / (MAX_SOLVE - MIN_SOLVE)) * width;
   return (
     <g>
-      <rect x={position(-10)} y={top} width={position(10) - position(-10)} height={height} fill="#faf7f0" />
+      <rect x={position(-10)} y={top} width={position(10) - position(-10)} height={height} fill="var(--color-surface)" />
       {SOLVE_TICKS.map((tick) => (
         <line
           key={tick}
@@ -199,9 +201,9 @@ export function AblationForestPlot({ items }: { items: AblationEntry[] }) {
                 <text x={labelX} y={y + 13} className="forest-subtitle">
                   {entry.comparisons} paired {entry.comparisons === 1 ? "comparison" : "comparisons"}
                 </text>
-                <EffectPoint entry={entry} code={entry.verdict_rsc[1]} value={entry.speed_ratio_num} low={entry.speed_ci_low} high={entry.speed_ci_high} x={speedLeft + ratioWidth / 2} y={y} scale={speedScale} format={formatRatio} />
-                <EffectPoint entry={entry} code={entry.verdict_rsc[0]} value={solve} low={solveLow} high={solveHigh} x={solveLeft + solveWidth / 2} y={y} scale={solveScale} format={formatSolve} />
-                <EffectPoint entry={entry} code={entry.verdict_rsc[2]} value={entry.cost_ratio_num} low={entry.cost_ci_low} high={entry.cost_ci_high} x={costLeft + costWidth / 2} y={y} scale={costScale} format={formatRatio} />
+                <EffectPoint entry={entry} code={entry.verdict_rsc[1]} value={entry.speed_ratio_num} low={entry.speed_ci_low} high={entry.speed_ci_high} x={speedLeft + ratioWidth / 2} y={y} scale={speedScale} format={formatRatio} neutral={1} />
+                <EffectPoint entry={entry} code={entry.verdict_rsc[0]} value={solve} low={solveLow} high={solveHigh} x={solveLeft + solveWidth / 2} y={y} scale={solveScale} format={formatSolve} neutral={0} />
+                <EffectPoint entry={entry} code={entry.verdict_rsc[2]} value={entry.cost_ratio_num} low={entry.cost_ci_low} high={entry.cost_ci_high} x={costLeft + costWidth / 2} y={y} scale={costScale} format={formatRatio} neutral={1} />
               </g>
             );
           })}
