@@ -386,7 +386,8 @@ def test_a_post_route_answers_its_own_episode_only(
 
 
 FAST_PROFILES = [
-    (None, Preset.L, Preset.L),
+    (None, Preset.L, Preset.M),
+    (None, Preset.S, Preset.S),
     ("M", Preset.L, Preset.M),
     ("S", Preset.XL, Preset.S),
     ("L", Preset.L, Preset.L),
