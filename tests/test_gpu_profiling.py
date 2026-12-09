@@ -17,7 +17,7 @@ import pytest
 
 from hpcagent_bench import paths
 from hpcagent_bench.categories import Language, Preset, Residency, SourceMode
-from hpcagent_bench.harness import gpu_profiling, native_call, profiling, sandbox, tools
+from hpcagent_bench.harness import gpu_profile_stats, gpu_profiling, native_call, profiling, sandbox, tools
 from hpcagent_bench.harness.envelope import Submission
 from hpcagent_bench.harness.profile_wire import DeviceTraceReport
 from hpcagent_bench.harness.service_requests import ServiceConfig
@@ -127,11 +127,13 @@ TOTALS_ONLY_STATS = (
 
 
 def sections() -> dict[str, list[dict[str, str]]]:
-    return {name: gpu_profiling.parse_csv(text) for name, text in gpu_profiling.split_reports(NSYS_STATS).items()}
+    return {
+        name: gpu_profile_stats.parse_csv(text) for name, text in gpu_profile_stats.split_reports(NSYS_STATS).items()
+    }
 
 
 def rocprof_sections() -> dict[str, list[dict[str, str]]]:
-    return {name: gpu_profiling.parse_csv(text) for name, text in ROCPROF_CSVS.items()}
+    return {name: gpu_profile_stats.parse_csv(text) for name, text in ROCPROF_CSVS.items()}
 
 
 def write_rocprof(outdir: pathlib.Path, csvs: dict, *, nested: bool = False) -> pathlib.Path:
@@ -147,7 +149,7 @@ def write_rocprof(outdir: pathlib.Path, csvs: dict, *, nested: bool = False) -> 
 def test_split_reports_keys_each_csv_by_its_report_id() -> None:
     """The banner's title is prose that nsys has reworded across releases; the parenthesised id is
     the contract, so it is what keys the sections."""
-    found = gpu_profiling.split_reports(NSYS_STATS)
+    found = gpu_profile_stats.split_reports(NSYS_STATS)
     assert list(found) == list(gpu_profiling.REPORTS)
     assert found[gpu_profiling.KERNEL_REPORT].lstrip().startswith("Time (%)")
 
@@ -155,14 +157,14 @@ def test_split_reports_keys_each_csv_by_its_report_id() -> None:
 def test_parse_csv_drops_the_lines_nsys_interleaves_with_the_table() -> None:
     """A 'Processing ...' line read as a header renames every column; a 'SKIPPED' line read as a
     row becomes a kernel that took no time."""
-    assert gpu_profiling.parse_csv("Processing [x.sqlite] with [y.py]...\n") == []
-    assert gpu_profiling.parse_csv("SKIPPED: report.sqlite does not contain CUDA kernel data.\n") == []
-    rows = gpu_profiling.parse_csv("Processing [x]...\nA,B\n1,2\n")
+    assert gpu_profile_stats.parse_csv("Processing [x.sqlite] with [y.py]...\n") == []
+    assert gpu_profile_stats.parse_csv("SKIPPED: report.sqlite does not contain CUDA kernel data.\n") == []
+    rows = gpu_profile_stats.parse_csv("Processing [x]...\nA,B\n1,2\n")
     assert rows == [{"A": "1", "B": "2"}]
 
 
 def test_kernel_stats_rank_hottest_first_and_keep_the_mean() -> None:
-    kernels, omitted = gpu_profiling.kernel_stats(sections()[gpu_profiling.KERNEL_REPORT])
+    kernels, omitted = gpu_profile_stats.kernel_stats(sections()[gpu_profiling.KERNEL_REPORT])
     assert omitted == 0
     assert [k["name"] for k in kernels][:2] == [
         "gemm_fp64_kernel(double *, double *, int)",
@@ -175,7 +177,7 @@ def test_kernel_stats_rank_hottest_first_and_keep_the_mean() -> None:
 
 def test_kernel_stats_prunes_below_min_percent_but_counts_what_it_dropped() -> None:
     """A shorter list with no note reads as a machine that only ran two kernels."""
-    kernels, omitted = gpu_profiling.kernel_stats(sections()[gpu_profiling.KERNEL_REPORT], min_percent=1.0)
+    kernels, omitted = gpu_profile_stats.kernel_stats(sections()[gpu_profiling.KERNEL_REPORT], min_percent=1.0)
     assert [k["name"] for k in kernels] == ["gemm_fp64_kernel(double *, double *, int)", "scale_kernel(double *, int)"]
     assert omitted == 1
 
@@ -194,38 +196,40 @@ def test_find_locates_a_column_nsys_renamed_between_releases() -> None:
             "Name": "k",
         }
     ]
-    kernels, _omitted = gpu_profiling.kernel_stats(legacy)
+    kernels = gpu_profile_stats.kernel_stats(legacy)[0]
     assert (kernels[0]["instances"], kernels[0]["mean_ns"], kernels[0]["time_pct"]) == (4, 250.0, 100.0)
     assert (kernels[0]["min_ns"], kernels[0]["max_ns"]) == (200, 300)
-    assert gpu_profiling.unit_of("Total (MB)") == "MB"
-    assert gpu_profiling.unit_of("Count") == ""
+    assert gpu_profile_stats.unit_of("Total (MB)") == "MB"
+    assert gpu_profile_stats.unit_of("Count") == ""
 
 
 def test_memory_stats_join_the_time_report_to_the_size_report() -> None:
     """Time without volume cannot be turned into a bandwidth, which is the only reading either
     number supports on its own."""
     parsed = sections()
-    memory = gpu_profiling.memory_stats(parsed[gpu_profiling.MEM_TIME_REPORT], parsed[gpu_profiling.MEM_SIZE_REPORT])
+    memory = gpu_profile_stats.memory_stats(
+        parsed[gpu_profiling.MEM_TIME_REPORT], parsed[gpu_profiling.MEM_SIZE_REPORT]
+    )
     assert [m["direction"] for m in memory] == ["h2d", "d2h"]
     h2d = memory[0]
     assert (h2d["count"], h2d["total_ns"], h2d["total"], h2d["unit"]) == (48, 2411520, 402.653, "MB")
-    memory = gpu_profiling.memory_stats(parsed[gpu_profiling.MEM_TIME_REPORT], [])
+    memory = gpu_profile_stats.memory_stats(parsed[gpu_profiling.MEM_TIME_REPORT], [])
     assert memory[0]["total"] is None
     assert memory[0]["unit"] is None
     assert memory[0]["total_ns"] == 2411520, "the time half is still known"
 
 
 def test_direction_normalizes_both_spellings_nsys_uses() -> None:
-    assert gpu_profiling.direction("[CUDA memcpy HtoD]") == "h2d"
-    assert gpu_profiling.direction("[CUDA memcpy Device-to-Host]") == "d2h"
-    assert gpu_profiling.direction("[CUDA memcpy DtoD]") == "d2d"
-    assert gpu_profiling.direction("[CUDA memset]") == "memset"
-    assert gpu_profiling.direction("[CUDA Unified Memory prefetch]") == "other"
+    assert gpu_profile_stats.direction("[CUDA memcpy HtoD]") == "h2d"
+    assert gpu_profile_stats.direction("[CUDA memcpy Device-to-Host]") == "d2h"
+    assert gpu_profile_stats.direction("[CUDA memcpy DtoD]") == "d2d"
+    assert gpu_profile_stats.direction("[CUDA memset]") == "memset"
+    assert gpu_profile_stats.direction("[CUDA Unified Memory prefetch]") == "other"
 
 
 def test_launch_configs_collapse_repeated_launches_of_one_geometry() -> None:
     """One row per launch is thousands of rows saying the same thing; what varies is the geometry."""
-    configs = gpu_profiling.launch_configs(sections()[gpu_profiling.TRACE_REPORT])
+    configs = gpu_profile_stats.launch_configs(sections()[gpu_profiling.TRACE_REPORT])
     assert len(configs) == 2, f"a memcpy row was read as a launch: {configs}"
     gemm = configs[0]
     assert gemm["launches"] == 2
@@ -255,7 +259,7 @@ def test_launch_configs_report_a_column_the_trace_lacks_as_absent_not_zero(
     """A trace without Reg/Trd or a SMem column has not measured it. Read as 0, the row says the
     kernel used no registers or no shared memory; the AMD reader already answers null there."""
     trace = f'{header}\n{cells},"gemm_fp64_kernel(double *, double *, int)"\n'
-    (config,) = gpu_profiling.launch_configs(gpu_profiling.parse_csv(trace))
+    (config,) = gpu_profile_stats.launch_configs(gpu_profile_stats.parse_csv(trace))
     assert (config["blocks"], config["threads_per_block"], config["warps_per_block"]) == (4096, 256, 8)
     assert config["registers_per_thread"] == registers
     assert (config["shared_memory"], config["shared_memory_unit"]) == (None, None), (
@@ -268,26 +272,26 @@ def test_nsys_check_names_every_cause_it_can_refuse_for(
 ) -> None:
     """Each reason the GPU cannot be profiled is a distinct machine-readable cause, and each
     message names the fix -- an unnamed refusal is what an empty profile already looks like."""
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.nsys_check(Language.HIP)
     assert ei.value.cause == "rocprof_unsupported"
     assert "rocprof" in str(ei.value)
 
     monkeypatch.setattr(gpu_profiling.osinfo, "IS_LINUX", False)
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.nsys_check(Language.CUDA)
     assert ei.value.cause == "not_linux"
 
     monkeypatch.setattr(gpu_profiling.osinfo, "IS_LINUX", True)
     monkeypatch.setattr(gpu_profiling.shutil, "which", lambda _name: None)
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.nsys_check(Language.CUDA)
     assert ei.value.cause == "nsys_missing"
     assert "nsight-systems" in str(ei.value)
 
     monkeypatch.setattr(gpu_profiling.shutil, "which", lambda _name: "/usr/bin/nsys")
     monkeypatch.setattr(gpu_profiling, "NVIDIA_DEVICE", tmp_path / "nvidiactl")
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.nsys_check(Language.CUDA)
     assert ei.value.cause == "no_gpu"
     assert "--gpus all" in str(ei.value)
@@ -325,7 +329,7 @@ def test_nsys_stats_names_the_upgrade_when_no_known_report_came_back(
     that launched nothing."""
     monkeypatch.setattr(gpu_profiling, "nsys_check", lambda _lang: "/usr/bin/nsys")
     monkeypatch.setattr(gpu_profiling.subprocess, "run", lambda *a, **k: completed(1, stdout=stdout, stderr=stderr))
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.nsys_stats(tmp_path / "gpu-profile.nsys-rep", language=Language.CUDA, timeout=5.0)
     assert ei.value.cause == "nsys_report_missing"
     if upgrade_hint:
@@ -371,7 +375,9 @@ def test_every_raised_cause_is_declared() -> None:
     is a 503 nobody can look up. The compute profilers raise the same exception from their own module."""
     from hpcagent_bench.harness import compute_profiling
 
-    source = "".join(pathlib.Path(module.__file__).read_text() for module in (gpu_profiling, compute_profiling))
+    source = "".join(
+        pathlib.Path(module.__file__).read_text() for module in (gpu_profiling, gpu_profile_stats, compute_profiling)
+    )
     raised = set(re.findall(r'GpuProfilerUnavailable\(\s*\n?\s*"(\w+)"', source))
     raised |= {
         cause
@@ -384,7 +390,7 @@ def test_every_raised_cause_is_declared() -> None:
 
 def test_render_report_shows_the_device_host_split_and_the_geometry() -> None:
     parsed = sections()
-    kernels, omitted = gpu_profiling.kernel_stats(parsed[gpu_profiling.KERNEL_REPORT], 1.0)
+    kernels, omitted = gpu_profile_stats.kernel_stats(parsed[gpu_profiling.KERNEL_REPORT], 1.0)
     payload = {
         "kernel": "gemm",
         "language": "cuda",
@@ -403,10 +409,10 @@ def test_render_report_shows_the_device_host_split_and_the_geometry() -> None:
         "launch_count": 48,
         "kernels": kernels,
         "kernels_omitted": omitted,
-        "memory": gpu_profiling.memory_stats(
+        "memory": gpu_profile_stats.memory_stats(
             parsed[gpu_profiling.MEM_TIME_REPORT], parsed[gpu_profiling.MEM_SIZE_REPORT]
         ),
-        "launches": gpu_profiling.launch_configs(parsed[gpu_profiling.TRACE_REPORT]),
+        "launches": gpu_profile_stats.launch_configs(parsed[gpu_profiling.TRACE_REPORT]),
         "ranges": [],
     }
     text = gpu_profiling.render_report(payload)
@@ -610,8 +616,8 @@ def test_kernel_stats_read_rocprofv3_columns_into_exactly_the_nsys_rows() -> Non
     """The point of sharing the reader: the two tools spell the same seven quantities differently
     (Calls/Instances, TotalDurationNs/Total Time (ns), Percentage/Time (%)), and the /profile row
     must not be able to tell which one measured it."""
-    amd, omitted = gpu_profiling.kernel_stats(rocprof_sections()[gpu_profiling.KERNEL_STATS_CSV])
-    nvidia, _omitted = gpu_profiling.kernel_stats(sections()[gpu_profiling.KERNEL_REPORT])
+    amd, omitted = gpu_profile_stats.kernel_stats(rocprof_sections()[gpu_profiling.KERNEL_STATS_CSV])
+    nvidia = gpu_profile_stats.kernel_stats(sections()[gpu_profiling.KERNEL_REPORT])[0]
     assert omitted == 0
     assert len(amd) == 3
     assert [sorted(row) for row in amd] == [sorted(row) for row in nvidia], "the row schemas diverged"
@@ -620,7 +626,7 @@ def test_kernel_stats_read_rocprofv3_columns_into_exactly_the_nsys_rows() -> Non
     assert (hot["instances"], hot["total_ns"], hot["mean_ns"]) == (24, 10650240, 443760.0)
     assert (hot["min_ns"], hot["max_ns"], hot["time_pct"]) == (441120, 449280, 88.7)
     # A report without per-kernel min/max: a 0 ns minimum is a MEASUREMENT, so an absent column reads as None.
-    kernels, _omitted = gpu_profiling.kernel_stats(gpu_profiling.parse_csv(TOTALS_ONLY_STATS))
+    kernels = gpu_profile_stats.kernel_stats(gpu_profile_stats.parse_csv(TOTALS_ONLY_STATS))[0]
     assert kernels[0]["min_ns"] is None
     assert kernels[0]["max_ns"] is None
     assert kernels[0]["total_ns"] == 10650240, "what the report DOES carry is still read"
@@ -629,7 +635,7 @@ def test_kernel_stats_read_rocprofv3_columns_into_exactly_the_nsys_rows() -> Non
 def test_memory_stats_read_rocprofs_underscored_operation_names() -> None:
     """rocprof spells a copy MEMORY_COPY_HOST_TO_DEVICE where nsys spells it Host-to-Device; both
     must land in the same h2d row or 'how much did I move each way' is unanswerable across vendors."""
-    memory = gpu_profiling.memory_stats(rocprof_sections()[gpu_profiling.MEMORY_STATS_CSV], [])
+    memory = gpu_profile_stats.memory_stats(rocprof_sections()[gpu_profiling.MEMORY_STATS_CSV], [])
     assert [m["direction"] for m in memory] == ["h2d", "d2h"]
     assert (memory[0]["count"], memory[0]["total_ns"], memory[0]["mean_ns"]) == (48, 2411520, 50240.0)
     # rocprofv3 times the copies and does not size them: a 0 MB transfer that took 2.4 ms is not an answer.
@@ -641,8 +647,8 @@ def test_rocprof_launch_configs_divide_the_hsa_grid_into_blocks() -> None:
     """HSA counts a grid in WORK-ITEMS, CUDA in BLOCKS. Passing Grid_Size_X through would report
     16384 blocks where the dispatch had 64 -- a 256x error that reads as a real geometry."""
     parsed = rocprof_sections()
-    configs = gpu_profiling.rocprof_launch_configs(
-        parsed[gpu_profiling.KERNEL_TRACE_CSV], gpu_profiling.wavefront_size(parsed[gpu_profiling.AGENT_INFO_CSV])
+    configs = gpu_profile_stats.rocprof_launch_configs(
+        parsed[gpu_profiling.KERNEL_TRACE_CSV], gpu_profile_stats.wavefront_size(parsed[gpu_profiling.AGENT_INFO_CSV])
     )
     assert len(configs) == 2
     gemm = configs[0]
@@ -657,7 +663,7 @@ def test_rocprof_launch_configs_divide_the_hsa_grid_into_blocks() -> None:
     assert gemm["registers_per_thread"] == 64
     assert "VGPR" in gpu_profiling.AMD_OCCUPANCY_NOTE
     # The /profile response schema is vendor-independent: the rows carry the same fields as the nsys reader's.
-    nvidia = gpu_profiling.launch_configs(sections()[gpu_profiling.TRACE_REPORT])
+    nvidia = gpu_profile_stats.launch_configs(sections()[gpu_profiling.TRACE_REPORT])
     assert sorted(gemm) == sorted(nvidia[0])
 
 
@@ -665,7 +671,7 @@ def test_rocprof_launch_configs_report_what_the_trace_never_carries_as_absent() 
     """Without an agent report the wavefront width is unknown, so it comes back null rather than
     being guessed. What the trace DOES carry is reported alongside it."""
     parsed = rocprof_sections()
-    configs = gpu_profiling.rocprof_launch_configs(parsed[gpu_profiling.KERNEL_TRACE_CSV], None)
+    configs = gpu_profile_stats.rocprof_launch_configs(parsed[gpu_profiling.KERNEL_TRACE_CSV], None)
     assert configs[0]["warps_per_block"] is None, "an unknown wavefront width must not be guessed at 32 or 64"
     assert configs[0]["threads_per_block"] == 256, "what the trace DOES carry is still reported"
 
@@ -673,13 +679,13 @@ def test_rocprof_launch_configs_report_what_the_trace_never_carries_as_absent() 
 def test_rocprof_launch_configs_read_lds_under_either_column_spelling() -> None:
     """rocprofiler-sdk renamed `Group_Segment_Size` to `LDS_Block_Size`. A reader pinned to one
     spelling reads the other generation's 1 KB workgroup as 0 B -- a budget it says is free."""
-    modern = gpu_profiling.rocprof_launch_configs(rocprof_sections()[gpu_profiling.KERNEL_TRACE_CSV], 64)
-    legacy = gpu_profiling.rocprof_launch_configs(gpu_profiling.parse_csv(LEGACY_KERNEL_TRACE), 64)
+    modern = gpu_profile_stats.rocprof_launch_configs(rocprof_sections()[gpu_profiling.KERNEL_TRACE_CSV], 64)
+    legacy = gpu_profile_stats.rocprof_launch_configs(gpu_profile_stats.parse_csv(LEGACY_KERNEL_TRACE), 64)
     assert (modern[0]["shared_memory"], modern[0]["shared_memory_unit"]) == (1024, "B")
     assert (legacy[0]["shared_memory"], legacy[0]["shared_memory_unit"]) == (1024, "B")
     assert legacy[0]["registers_per_thread"] is None, "the older trace has no register column, and none is not zero"
     # A trace with neither LDS spelling has not measured LDS: 0 B would say the workgroup used none.
-    configs = gpu_profiling.rocprof_launch_configs(gpu_profiling.parse_csv(NO_LDS_KERNEL_TRACE), 64)
+    configs = gpu_profile_stats.rocprof_launch_configs(gpu_profile_stats.parse_csv(NO_LDS_KERNEL_TRACE), 64)
     assert configs[0]["shared_memory"] is None
     assert configs[0]["shared_memory_unit"] is None, "a unit on an absent quantity reads as a measurement"
 
@@ -695,26 +701,26 @@ def test_rocprof_check_names_every_cause_it_can_refuse_for(
     monkeypatch.setattr(gpu_profiling, "rocm_agents", lambda *a, **k: ["gfx942"])
 
     monkeypatch.setattr(gpu_profiling.osinfo, "IS_LINUX", False)
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.rocprof_check()
     assert ei.value.cause == "not_linux"
 
     monkeypatch.setattr(gpu_profiling.osinfo, "IS_LINUX", True)
     monkeypatch.setattr(gpu_profiling.shutil, "which", which_map(()))
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.rocprof_check()
     assert ei.value.cause == "rocprof_missing"
     assert "rocprofv3" in str(ei.value)
 
     monkeypatch.setattr(gpu_profiling.shutil, "which", which_map(("rocprofv3",)))
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.rocprof_check()
     assert ei.value.cause == "no_amd_gpu"
     assert "--device /dev/kfd" in str(ei.value)
 
     kfd.write_text("")
     deny_kfd(monkeypatch, kfd, allowed=False)
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.rocprof_check()
     assert ei.value.cause == "kfd_permission_denied"
     assert "render" in str(ei.value)
@@ -725,7 +731,7 @@ def test_rocprof_check_names_every_cause_it_can_refuse_for(
 
     # The deprecated rocprof answers with a different schema (no launch geometry), so it is refused.
     monkeypatch.setattr(gpu_profiling.shutil, "which", which_map(("rocprof",)))
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.rocprof_check()
     assert ei.value.cause == "rocprof_missing"
 
@@ -733,14 +739,14 @@ def test_rocprof_check_names_every_cause_it_can_refuse_for(
 def test_rocm_agents_separate_a_missing_runtime_from_a_missing_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
     """'ROCm is not installed here' and 'ROCm is installed and sees no GPU' need opposite actions."""
     monkeypatch.setattr(gpu_profiling.shutil, "which", lambda _name: None)
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.rocm_agents()
     assert ei.value.cause == "rocminfo_missing"
     assert "/opt/rocm/bin" in str(ei.value)
 
     monkeypatch.setattr(gpu_profiling.shutil, "which", which_map(("rocminfo",)))
     monkeypatch.setattr(gpu_profiling.subprocess, "run", lambda *a, **k: completed(0, stdout=ROCMINFO_CPU_ONLY))
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.rocm_agents()
     assert ei.value.cause == "no_amd_gpu"
     assert "CPU agent" in str(ei.value)
@@ -776,17 +782,17 @@ def test_rocprof_reports_name_which_kind_of_nothing_came_back(tmp_path: pathlib.
     """Three different silences: the device was refused, the tool died, or the tool ran and wrote
     no report. They have three different fixes, so they get three different causes."""
     denied = gpu_profiling.rocprof_reports
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         denied(tmp_path, tool="rocprofv3", proc=completed(1, stderr="rocr: unable to open /dev/kfd: Permission denied"))
     assert ei.value.cause == "kfd_permission_denied"
     assert "render" in str(ei.value)
 
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         denied(tmp_path, tool="rocprofv3", proc=completed(134, stderr="terminate called after throwing an instance"))
     assert ei.value.cause == "rocprof_failed"
     assert "134" in str(ei.value)
 
-    with pytest.raises(gpu_profiling.GpuProfilerUnavailable) as ei:
+    with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         denied(tmp_path, tool="rocprofv3", proc=completed(0, stdout="done"))
     assert ei.value.cause == "rocprof_report_missing"
     assert gpu_profiling.KERNEL_STATS_CSV in str(ei.value)
@@ -796,7 +802,7 @@ def test_render_report_marks_the_amd_fields_that_have_no_counterpart() -> None:
     """An absent field printed as 0 reads as a kernel using no registers; printed as None it reads
     as a bug. It is '--', and the note says which tool would answer."""
     parsed = rocprof_sections()
-    kernels, omitted = gpu_profiling.kernel_stats(parsed[gpu_profiling.KERNEL_STATS_CSV], 1.0)
+    kernels, omitted = gpu_profile_stats.kernel_stats(parsed[gpu_profiling.KERNEL_STATS_CSV], 1.0)
     payload = {
         "kernel": "gemm",
         "language": "hip",
@@ -815,9 +821,9 @@ def test_render_report_marks_the_amd_fields_that_have_no_counterpart() -> None:
         "launch_count": 48,
         "kernels": kernels,
         "kernels_omitted": omitted,
-        "memory": gpu_profiling.memory_stats(parsed[gpu_profiling.MEMORY_STATS_CSV], []),
-        "launches": gpu_profiling.rocprof_launch_configs(parsed[gpu_profiling.KERNEL_TRACE_CSV], None),
-        "ranges": gpu_profiling.range_stats(gpu_profiling.parse_csv(MARKER_STATS)),
+        "memory": gpu_profile_stats.memory_stats(parsed[gpu_profiling.MEMORY_STATS_CSV], []),
+        "launches": gpu_profile_stats.rocprof_launch_configs(parsed[gpu_profiling.KERNEL_TRACE_CSV], None),
+        "ranges": gpu_profile_stats.range_stats(gpu_profile_stats.parse_csv(MARKER_STATS)),
     }
     text = gpu_profiling.render_report(payload)
     assert f"traced by rocprofv3 ({gpu_profiling.ROCPROF_TRACE})" in text
@@ -860,7 +866,7 @@ int main(void) {
 
 def test_range_stats_read_the_marker_summary_rocprofv3_writes() -> None:
     """One row per range name with its push count and host durations, largest total first."""
-    ranges = gpu_profiling.range_stats(gpu_profiling.parse_csv(MARKER_STATS))
+    ranges = gpu_profile_stats.range_stats(gpu_profile_stats.parse_csv(MARKER_STATS))
     assert ranges == [
         {"name": "alpha", "count": 1, "total_ns": 549993, "mean_ns": 549993.0, "min_ns": 549993, "max_ns": 549993},
         {"name": "beta", "count": 3, "total_ns": 84641, "mean_ns": 28213.7, "min_ns": 27321, "max_ns": 28890},
@@ -878,7 +884,7 @@ def test_a_trace_with_ranges_reads_the_marker_summary_beside_the_kernels(
     csvs = {**ROCPROF_CSVS, gpu_profiling.MARKER_STATS_CSV: MARKER_STATS} if with_ranges else ROCPROF_CSVS
     write_rocprof(tmp_path, csvs, nested=with_ranges)
     reports = gpu_profiling.rocprof_reports(tmp_path, tool="rocprofv3", proc=completed(0))
-    assert [r["name"] for r in gpu_profiling.range_stats(reports[gpu_profiling.MARKER_STATS_CSV])] == names
+    assert [r["name"] for r in gpu_profile_stats.range_stats(reports[gpu_profiling.MARKER_STATS_CSV])] == names
 
 
 def fake_rocm(root: pathlib.Path, *, header: bool = True) -> str:
@@ -947,7 +953,7 @@ def test_rocprofv3_records_two_roctx_ranges_on_a_real_amd_node(tmp_path: pathlib
     assert proc.returncode == 0, proc.stderr
     marker = gpu_profiling.rocprof_csv(tmp_path / "out", gpu_profiling.MARKER_STATS_CSV)
     assert marker is not None, proc.stderr
-    ranges = gpu_profiling.range_stats(gpu_profiling.parse_csv(marker.read_text()))
+    ranges = gpu_profile_stats.range_stats(gpu_profile_stats.parse_csv(marker.read_text()))
     assert [(r["name"], r["count"]) for r in ranges] == [("alpha", 1), ("beta", 3)]
     assert all(r["total_ns"] > 0 for r in ranges)
 
@@ -1014,8 +1020,8 @@ def test_the_amd_occupancy_note_promises_no_agent_report_column_the_payload_does
     searches the rows for; it named three agent-report columns no payload field carries."""
     header = ROCPROF_CSVS[gpu_profiling.AGENT_INFO_CSV].splitlines()[0]
     columns = [name.strip('"') for name in header.split(",")]
-    returned = gpu_profiling.GpuPayload.__required_keys__ | gpu_profiling.GpuPayload.__optional_keys__
-    returned |= gpu_profiling.LaunchRow.__required_keys__
+    returned = gpu_profile_stats.GpuPayload.__required_keys__ | gpu_profile_stats.GpuPayload.__optional_keys__
+    returned |= gpu_profile_stats.LaunchRow.__required_keys__
     note = gpu_profiling.AMD_OCCUPANCY_NOTE
     promised = [col for col in columns if re.search(rf"\b{re.escape(col)}\b", note) and col not in returned]
     assert not promised, f"AMD_OCCUPANCY_NOTE names agent-report columns the payload never returns: {promised}"
