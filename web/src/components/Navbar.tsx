@@ -15,12 +15,20 @@ export function Navbar({ paper }: { paper: PaperMeta }) {
   return (
     <header className="sticky top-0 z-40 border-b border-rule bg-white/95 backdrop-blur-sm">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-y-1 px-4 py-2.5 sm:px-8">
-        <a href="./" className="flex min-h-8 items-center gap-2.5 whitespace-nowrap">
-          <span className="text-sm font-bold tracking-tight text-ink sm:text-base">HPCAgent-Bench</span>
-          <span className="font-mono-num hidden border-l border-stone-300 pl-2.5 text-[11px] text-stone-500 lg:inline">
-            SPCL · ETH ZURICH
-          </span>
-        </a>
+        <div className="flex min-h-8 items-center gap-2.5 whitespace-nowrap">
+          <a href="./" className="flex min-h-8 items-center text-sm font-bold tracking-tight text-ink sm:text-base">
+            HPCAgent-Bench
+          </a>
+          <a
+            href="https://spcl.inf.ethz.ch/"
+            target="_blank"
+            rel="noreferrer"
+            aria-label="SPCL website (opens in a new tab)"
+            className="font-mono-num hidden min-h-8 items-center border-l border-stone-300 pl-2.5 text-[11px] text-stone-500 hover:text-accent hover:underline lg:inline-flex"
+          >
+            SPCL
+          </a>
+        </div>
         <nav aria-label="Primary" className="flex flex-wrap items-center gap-3 text-xs font-medium text-stone-600 sm:gap-5">
           {ANCHORS.map(([href, label]) => (
             <a key={href} href={href} className="hidden min-h-8 items-center transition hover:text-ink md:inline-flex">

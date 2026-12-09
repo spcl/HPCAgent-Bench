@@ -56,6 +56,7 @@ export function ArrowLink({ href, children }: { href: string; children: ReactNod
 
 export function CopyBlock({ title, text, language }: { title: string; text: string; language: "bash" | "bibtex" }) {
   const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const statusLabel = status === "copied" ? "Copied" : status === "failed" ? "Copy failed · Retry" : "Copy";
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(text);
@@ -75,10 +76,11 @@ export function CopyBlock({ title, text, language }: { title: string; text: stri
         <button
           type="button"
           onClick={copy}
+          aria-label={`${statusLabel} · ${title} ${language} code`}
           className="font-mono-num inline-flex min-h-8 shrink-0 items-center gap-1.5 border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:border-ink hover:text-ink"
         >
           {status === "copied" ? <Check className="h-3.5 w-3.5 text-accent" /> : <Copy className="h-3.5 w-3.5" />}
-          <span aria-live="polite">{status === "copied" ? "Copied" : status === "failed" ? "Copy failed · Retry" : "Copy"}</span>
+          <span aria-live="polite">{statusLabel}</span>
         </button>
       </div>
       <pre
