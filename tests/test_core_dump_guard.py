@@ -20,7 +20,7 @@ import pytest
 from hpcagent_bench import core_dumps, paths
 from tests.fresh_module import module_at
 
-check_core_dumps = module_at(paths.ROOT / "helpers" / "scripts" / "checks" / "check_core_dumps.py", "check_core_dumps")
+check_core_dumps = module_at(paths.ROOT / "helpers" / "scripts" / "checks" / "check_core_dumps.py")
 
 CHECKER = paths.ROOT / "helpers" / "scripts" / "checks" / "check_core_dumps.py"
 
