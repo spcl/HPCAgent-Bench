@@ -135,6 +135,11 @@ class Benchmark:
         """
         if params_override is not None:
             as_preset = preset if isinstance(preset, Preset) else Preset.parse(str(preset))
+            # sizes drawn from earlier data arrive as ``np.integer``; downstream shape code takes plain
+            # integers, so normalize at the boundary (a ``bool`` is neither and stays refused below)
+            params_override = {
+                name: int(value) if isinstance(value, np.integer) else value for name, value in params_override.items()
+            }
             rung = self.spec.parameters.get(as_preset.text, {})
             if as_preset is Preset.FUZZED:
                 # Ranges are not sizes: judge the merged draw against the anchor rung's concrete values.
@@ -155,7 +160,7 @@ class Benchmark:
             bad = sizing.constraint_violations(self.spec, as_preset, merged)
             if bad:
                 raise ValueError(f"{self.bname}: params_override breaks {bad}")
-            return dict(params_override)
+            return dict(merged)
         if preset is Preset.FUZZED:
             return fuzz.sample_params(
                 sizing.shape_presets(self.spec, self.spec.parameters),
