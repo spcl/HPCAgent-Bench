@@ -1992,7 +1992,8 @@ def staged_ends(staged: Staged, inward: bool) -> tuple["ArrayBuffer", "ArrayBuff
 
 def staged_conversion(staged: Staged) -> Conversion:
     """The layout conversion of a staged argument."""
-    assert staged.layout is not None
+    if staged.layout is None:
+        raise ValueError(f"staged argument {staged.name!r} has no layout to convert")
     return precision_casts.layout_conversion(staged.name, staged.layout, staged.logical_dtype, staged.stored_dtype)
 
 

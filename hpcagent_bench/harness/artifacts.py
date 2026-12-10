@@ -221,7 +221,8 @@ def zst_tar(path: pathlib.Path, mode: Literal["r", "w"], threads: int = 0) -> It
             command, stdin=subprocess.PIPE if mode == "w" else None, stdout=out or subprocess.PIPE
         )
         stream = process.stdin if mode == "w" else process.stdout
-        assert stream is not None
+        if stream is None:
+            raise RuntimeError(f"artifacts: zstd gave no stream to {mode} {path}")
         try:
             with tarfile.open(fileobj=stream, mode="w|" if mode == "w" else "r|") as tar:
                 yield tar
@@ -259,7 +260,8 @@ def source_prints(sources: Iterable[tuple[str, Source]], workspaces: tarfile.Tar
     found: dict[str, Print] = {}
     for name, source in sources:
         if isinstance(source, tarfile.TarInfo):
-            assert workspaces is not None
+            if workspaces is None:
+                raise ValueError(f"workspace member {name!r} needs the workspace archive")
             fingerprint = tar_print(source, workspaces.extractfile(source) if source.isreg() else None)
         elif source.is_symlink():
             fingerprint = (0, f"->{os.readlink(source)}")
@@ -300,7 +302,8 @@ def as_file(member: tarfile.TarInfo, workspaces: tarfile.TarFile) -> tarfile.Tar
 def head_of(source: Source, workspaces: tarfile.TarFile | None) -> bytes:
     """The first :data:`SNIFF_BYTES` of the regular file ``source``, on disk or in ``workspaces``."""
     if isinstance(source, tarfile.TarInfo):
-        assert workspaces is not None
+        if workspaces is None:
+            raise ValueError(f"workspace member {source.name!r} needs the workspace archive")
         data = workspaces.extractfile(source)
         return data.read(SNIFF_BYTES) if data is not None else b""
     with source.open("rb") as data:
@@ -380,7 +383,8 @@ def write_tar(target: pathlib.Path, entries: Sequence[tuple[str, Source]], run_d
         )
         for name, source in entries:
             if isinstance(source, tarfile.TarInfo):
-                assert workspaces is not None
+                if workspaces is None:
+                    raise ValueError(f"workspace member {name!r} needs the workspace archive")
                 tar.addfile(writable(source), workspaces.extractfile(source) if source.isfile() else None)
                 continue
             info = writable(tar.gettarinfo(source, arcname=name))

@@ -55,16 +55,23 @@ def test_a_process_confined_to_one_cpu_reads_one_core_whatever_the_environment_s
         assert flags.ncores() == flags.physical_cores(full), "affinity was not restored"
 
 
-@pytest.mark.parametrize(("value", "exact"), [("3", 3), ("0", None), ("-4", None), ("", None), ("many", None)], ids=str)
-def test_a_bogus_override_is_ignored_rather_than_obeyed(
-    monkeypatch: pytest.MonkeyPatch, value: str, exact: int | None
-) -> None:
-    """HPCAGENT_BENCH_LIMITS_CORES=0 must not size a thread pool to zero; a valid value wins outright."""
+@pytest.mark.parametrize(("value", "exact"), [("3", 3), ("", None)], ids=str)
+def test_an_override_is_obeyed_or_absent(monkeypatch: pytest.MonkeyPatch, value: str, exact: int | None) -> None:
+    """A valid value wins outright; an empty one is unset and falls back to the detected share."""
     monkeypatch.setenv("HPCAGENT_BENCH_LIMITS_CORES", value)
     if exact is not None:
         assert flags.ncores() == exact
     else:
         assert flags.ncores() >= 1
+
+
+@pytest.mark.parametrize("value", ["0", "-4", "many"])
+def test_a_bogus_override_is_refused_explicitly(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """A value that cannot size a thread pool is a configuration error, refused where it is read -- not a
+    silently ignored hint (0 must never size a pool to zero either)."""
+    monkeypatch.setenv("HPCAGENT_BENCH_LIMITS_CORES", value)
+    with pytest.raises(ValueError, match="LIMITS_CORES"):
+        flags.ncores()
 
 
 def test_smt_siblings_collapse_to_one_core() -> None:
