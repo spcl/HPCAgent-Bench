@@ -20,6 +20,7 @@ import pytest
 import yaml
 
 from hpcagent_bench import paths, tags
+from hpcagent_bench.problem_file import read_lines
 from tests.bash_stub import bash_stub
 from tests.env_render import SPEC_INPUTS, env_spec
 
@@ -131,7 +132,7 @@ JOB_ENV = {"HPCAGENT_BENCH_HARDWARE": "mi300", "HPCAGENT_BENCH_JOB_GPUS_PER_NODE
 
 #: The explicit run every test submits unless it names its own: one model over the llr40 tag as
 #: study ``wave`` (recorded under the tag, like the old TAG-laid runs).
-DEFAULT_RUN = {
+DEFAULT_RUN: dict[str, object] = {
     "base": "experiment",
     "kernels": {"tag": "llr40"},
     "models": ["qwen38"],
@@ -140,7 +141,7 @@ DEFAULT_RUN = {
 
 
 def yaml_run(
-    root: pathlib.Path, mapping: dict | None = None, name: str = "run.yaml", **overrides: object
+    root: pathlib.Path, mapping: dict[str, object] | None = None, name: str = "run.yaml", **overrides: object
 ) -> pathlib.Path:
     """Write an experiment YAML over ``DEFAULT_RUN`` into the temp checkout's experiments/."""
     doc = {**DEFAULT_RUN, **(mapping or {}), **overrides}
@@ -152,8 +153,8 @@ def yaml_run(
 def submit(
     root: pathlib.Path,
     *flags: str,
-    run: dict | pathlib.Path | None = None,
-    cwd: pathlib.Path | None = None,
+    run: dict[str, object] | pathlib.Path | None = None,
+    cwd: pathlib.Path | str | None = None,
     **knobs: str | None,
 ) -> subprocess.CompletedProcess[str]:
     """The copied submit.sh over ``run`` (a mapping over ``DEFAULT_RUN``, or a YAML path; the default
@@ -162,7 +163,7 @@ def submit(
     if run is None:
         run = DEFAULT_RUN
     run_file = yaml_run(root, run) if isinstance(run, dict) else run
-    env = {k: v for k, v in os.environ.items() if k not in KNOBS and not k.startswith("SLURM_")}
+    env: dict[str, str | None] = {k: v for k, v in os.environ.items() if k not in KNOBS and not k.startswith("SLURM_")}
     env.update(
         PATH=f"{root / 'bin'}:{env['PATH']}",
         STUB_MARKERS=str(root),
@@ -174,10 +175,10 @@ def submit(
     )
     # PREPARE=0 unless a test names it: the wave prepare job has a test of its own (test_submit_waves.py).
     env.update({"PREPARE": "0", **JOB_ENV, **knobs})
-    env = {key: value for key, value in env.items() if value is not None}
+    clean_env = {key: value for key, value in env.items() if value is not None}
     return subprocess.run(
         ["bash", str(root / "hpcagent_bench" / "cluster" / "submit.sh"), "--experiment", str(run_file), *flags],
-        env=env,
+        env=clean_env,
         capture_output=True,
         text=True,
         cwd=cwd,
@@ -329,7 +330,7 @@ def test_the_yaml_kernel_selector_clears_inherited_selectors(
 ) -> None:
     """An ambient selector cannot replace or redirect the YAML's explicit kernel set."""
     root = tree(tmp_path)
-    done = submit(root, run={"kernels": selector}, **ambient)
+    done = submit(root, run={"kernels": selector}, TAG=ambient.get("TAG"), KERNELS=ambient.get("KERNELS"))
     assert done.returncode == 0, done.stderr
     assert sorted(kernels(root, staged(root, setup))) == sorted(expected or tags.kernels_of("llr40"))
 
@@ -341,6 +342,21 @@ def test_a_relative_experiment_path_starts_at_the_callers_directory(tmp_path: pa
     done = submit(root, run=pathlib.Path("experiments/run.yaml"), cwd=root)
     assert done.returncode == 0, done.stderr
     assert sorted(kernels(root, setup_env(root, "wave-qwen38-c"))) == sorted(SUBSET)
+
+
+def test_the_validated_yaml_local_kernel_list_is_the_generated_problem_set(tmp_path: pathlib.Path) -> None:
+    """A same-named list in experiments/ cannot replace the list validated beside the YAML."""
+    root = tree(tmp_path / "checkout")
+    yaml_dir = tmp_path / "yaml"
+    yaml_dir.mkdir()
+    (yaml_dir / "choices.txt").write_text("gemm\n", encoding="utf-8")
+    (root / "experiments" / "choices.txt").write_text("\n".join(SUBSET) + "\n", encoding="utf-8")
+    source = yaml_dir / "run.yaml"
+    source.write_text(yaml.safe_dump({**DEFAULT_RUN, "kernels": {"file": "choices.txt"}}), encoding="utf-8")
+    done = submit(root, run=source)
+    assert done.returncode == 0, done.stderr
+    env = staged(root, "wave-qwen38-c-choices")
+    assert kernels(root, env) == ["gemm"]
 
 
 def test_submit_directives_never_reach_the_job(tmp_path: pathlib.Path) -> None:
@@ -385,12 +401,26 @@ def test_extra_env_in_the_yaml_never_moves_a_limit(tmp_path: pathlib.Path) -> No
     assert not list((root / "experiments").glob(".env.*"))
 
 
-def test_settings_in_the_yaml_land_in_the_staged_env(tmp_path: pathlib.Path) -> None:
-    """The YAML's typed settings are pinned into every staged setup under their canonical names."""
+def test_yaml_settings_are_resolved_before_problems_and_staged_env(tmp_path: pathlib.Path) -> None:
+    """The request offer, prompt facts and final snapshot all read the YAML's effective settings."""
     root = tree(tmp_path)
-    done = submit(root, run={"kernels": {"file": "subset.txt"}, "settings": {"measurement": {"repeat": 7}}})
+    settings: dict[str, object] = {
+        "requests": {"allow": ["load", "layout"]},
+        "grading": {"fp_checks": {"enabled": ["strict_small_sign"]}},
+        "mpi": {"compilers": {"c": "gcc"}},
+    }
+    done = submit(root, run={"kernels": {"file": "subset.txt"}, "packets": ["lang-skills"], "settings": settings})
     assert done.returncode == 0, done.stderr
-    assert setup_env(root, "wave-qwen38-c")["HPCAGENT_BENCH_MEASUREMENT_REPEAT"] == "7"
+    env = setup_env(root, "wave-qwen38-c-lang-skills")
+    assert env["HPCAGENT_BENCH_REQUESTS_ALLOW"] == "load,layout"
+    assert json.loads(env["HPCAGENT_BENCH_GRADING_FP_CHECKS_ENABLED"]) == ["strict_small_sign"]
+    assert json.loads(env["HPCAGENT_BENCH_MPI_COMPILERS"]) == {"c": "gcc"}
+    problems = read_lines(root / "experiments" / env["PROBLEMS_FILE"])
+    assert len(problems) == len(SUBSET)
+    for problem in problems:
+        assert problem.request_actions["startup"] == ["load"]
+        assert {"zip", "unzip"} <= set(problem.request_actions["operations"])
+        assert "must keep their sign" in problem.prompt_facts["GRADING"]
 
 
 def test_a_named_harness_is_recorded_and_reads_its_own_prompt(tmp_path: pathlib.Path) -> None:
@@ -534,6 +564,26 @@ def test_an_invalid_experiment_file_fails_before_staging(tmp_path: pathlib.Path)
     assert not (root / "sbatch.calls").exists()
 
 
+def test_a_failed_overlay_producer_stops_before_staging(tmp_path: pathlib.Path) -> None:
+    """Overlay generation is a checked producer, not process substitution whose status is discarded."""
+    root = tree(tmp_path)
+    host = bash_stub(
+        root / "bin",
+        "host-python",
+        f'''if [[ "$1" == -c && "${{@: -1}}" == */overlay.yaml ]]; then
+    echo "forced overlay producer failure" >&2
+    exit 17
+fi
+exec {sys.executable} "$@"''',
+    )
+    done = submit(root, run={"kernels": {"file": "subset.txt"}}, SUBMIT="1", HPCAGENT_BENCH_HOST_PYTHON=str(host))
+    assert done.returncode != 0
+    assert "forced overlay producer failure" in done.stderr
+    assert not list((root / "experiments").glob(".env.*"))
+    assert not list((root / "experiments").glob("problems-*"))
+    assert not (root / "sbatch.calls").exists()
+
+
 @pytest.mark.parametrize(
     "flag",
     [
@@ -639,7 +689,7 @@ def test_explicit_yaml_beats_an_explicit_flag_which_beats_the_environment(tmp_pa
     common = {"kernels": {"file": "subset.txt"}, "experiment": "prec"}
     proceeding = {"SUBMIT": "1", "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": None}
 
-    def partition(*flags: str, run: dict | None = None, **knobs: str | None) -> str:
+    def partition(*flags: str, run: dict[str, object] | None = None, **knobs: str | None) -> str:
         done = submit(root, "--account", "p", *flags, run={**common, **(run or {})}, **{**proceeding, **knobs})
         assert done.returncode == 0, done.stderr
         (found,) = [arg for arg in sbatch_args(root) if arg.startswith("--partition=")]
@@ -701,7 +751,7 @@ def test_a_submitted_setup_reads_a_snapshot_and_chains_its_finalize_grade(tmp_pa
 
 
 def submit_mi200(
-    root: pathlib.Path, model: str, run: dict | None = None, **knobs: str
+    root: pathlib.Path, model: str, run: dict[str, object] | None = None, **knobs: str
 ) -> subprocess.CompletedProcess[str]:
     """One ``model`` setup submitted to the mi200 hardware as study ``x-mi200``, unless overridden. The
     two-kernel subset stands in for the llr40 tag, so its study is named explicitly, as the old
@@ -778,7 +828,7 @@ def test_recording_setups_are_not_submitted_on_the_public_seeds(tmp_path: pathli
     ids=["hosted-model", "tuner", "setup-name-carries-the-hardware", "served-model"],
 )
 def test_a_setup_lands_on_mi200_and_takes_the_serving_layer_its_model_needs(
-    tmp_path: pathlib.Path, model: str, run: dict, setup: str, expected: dict[str, str]
+    tmp_path: pathlib.Path, model: str, run: dict[str, object], setup: str, expected: dict[str, str]
 ) -> None:
     root = tree(tmp_path)
     done = submit_mi200(root, model, run)

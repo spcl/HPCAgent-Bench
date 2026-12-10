@@ -70,6 +70,7 @@ from hpcagent_bench.stats.figures.efficacy.layout import (
     leg_centres,
     leg_runs,
     measure_row_config,
+    measure_samples,
     measure_value,
     mode_labels,
     name_layout,
@@ -539,6 +540,9 @@ def draw_setup(
     its interval. Returns the values the axis has to hold and the interval's drawn top (NaN when none is drawn)."""
     filled, shape, colour = mark
     value, low, high = measure_value(point, measure)
+    relative_cost = config.mode is Mode.RELATIVE and measure is Measure.COST
+    selected_mark = Mark.SCATTER if relative_cost and config.mark is Mark.VIOLIN else config.mark
+    samples = () if relative_cost else measure_samples(point, measure)
     if interval_kernels(point, measure) < config.min_interval_kernels:
         low, high = math.nan, math.nan
     line = IntervalStyle(config.interval_width, config.cost_linestyle if measure is Measure.COST else "-",
@@ -547,11 +551,13 @@ def draw_setup(
     count = measure is Measure.COST and config.mode is Mode.ABSOLUTE
     base = bounds[0] if count and math.isfinite(bounds[0]) else 0.0
     low, high = draw_estimate(
-        ax, Estimate(x, value, low, high), palette.Look(colour, shape), filled, config.mark, line, bounds=bounds,
-        size=config.mark_size, width=config.bar_width, base=base,
+        ax, Estimate(x, value, low, high, samples), palette.Look(colour, shape), filled, selected_mark, line,
+        bounds=bounds, size=config.mark_size, width=config.bar_width, base=base, log10=count,
     )  # fmt: skip
     held = [v for v in (value, low, high) if math.isfinite(v)]
-    if config.mark is Mark.BAR and count and math.isfinite(value):
+    if selected_mark is Mark.VIOLIN:
+        held.extend(sample for sample in samples if math.isfinite(sample) and (not count or sample > 0.0))
+    if selected_mark is Mark.BAR and count and math.isfinite(value):
         held.append(base)
     return held, high
 

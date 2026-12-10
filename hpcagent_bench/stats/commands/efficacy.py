@@ -75,6 +75,7 @@ __all__ = [
     "points",
     "report",
     "safe_pairs_table",
+    "safe_samples_table",
     "same_card",
     "same_policy",
     "same_protocol",
@@ -117,7 +118,7 @@ class Options:
     out: pathlib.Path = paths.ROOT / paths.PLOTS_DIR / "score_change.pdf"
     table: pathlib.Path | None = None
     mode: marks.Mode = marks.Mode.ABSOLUTE
-    mark: marks.Mark = marks.Mark.SCATTER
+    mark: marks.Mark = marks.Mark.VIOLIN
     cost_model: str = cost.DEFAULT_COST_MODEL
     cost_models: pathlib.Path | None = None
 
@@ -624,10 +625,13 @@ def figure_from_pairs(args: Options, source: pathlib.Path, config: efficacy_figu
     efficacy_figures.pairs_table(frame, args.speedup_over, card).to_csv(
         args.table_path.with_name(f"{args.table_path.stem}-absolute{args.table_path.suffix}"), index=False
     )
+    efficacy_figures.samples_table(frame, args.speedup_over, card).to_csv(
+        args.table_path.with_name(f"{args.table_path.stem}-samples{args.table_path.suffix}"), index=False
+    )
     written = write_dot_rows(args, config, frame, stats, args.intervention, card)
     report(args.intervention, stats)
     print(f"table  -> {args.table_path}")
-    print(f"figure -> {written} (+ .png)")
+    print(f"figure -> {written.with_suffix('.pdf')} (+ .png)")
     return written
 
 
@@ -646,6 +650,21 @@ def safe_pairs_table(
         return pd.DataFrame()
 
 
+def safe_samples_table(
+    frame: pd.DataFrame,
+    label: str,
+    over: population.KernelPolicy = efficacy_figures.SPEEDUP_OVER,
+    card: cost.CostModel | None = None,
+) -> pd.DataFrame:
+    """:func:`~hpcagent_bench.stats.figures.efficacy.samples_table` with the same mixed-population tolerance as
+    :func:`safe_pairs_table`; a skipped informational export never changes the figure."""
+    try:
+        return efficacy_figures.samples_table(frame, over, card)
+    except population.MixedPopulationError as error:
+        print(f"{label}: -samples table skipped ({error})", file=sys.stderr)
+        return pd.DataFrame()
+
+
 def write_panel_tables(
     table: pathlib.Path,
     suffix: str,
@@ -654,7 +673,7 @@ def write_panel_tables(
     over: population.KernelPolicy = efficacy_figures.SPEEDUP_OVER,
     card: cost.CostModel | None = None,
 ) -> None:
-    """One panel's stats/points CSVs beside the figure, ``stats``/``frame`` either the single-
+    """One panel's stats/points/per-kernel-samples CSVs beside the figure, ``stats``/``frame`` either the single-
     treatment shape or the ``{treatment: table}`` one :func:`build_multi_comparison` returns -- a
     multi-treatment panel writes ONE combined CSV per file, a ``packet`` column telling the rows
     apart (the same shape a caller merging several single-treatment CSVs by hand would build)."""
@@ -673,12 +692,22 @@ def write_panel_tables(
             ],
             ignore_index=True,
         )
+        combined_samples = pd.concat(
+            [
+                safe_samples_table(one_frame, str(name), over, card).assign(packet=name)
+                for name, one_frame in frame.items()
+                if not one_frame.empty
+            ],
+            ignore_index=True,
+        )
     elif isinstance(stats, pd.DataFrame) and isinstance(frame, pd.DataFrame):
         combined_stats, combined_points = stats, safe_pairs_table(frame, suffix or "panel", over, card)
+        combined_samples = safe_samples_table(frame, suffix or "panel", over, card)
     else:
         raise TypeError("stats and frame must both be one table or both a {treatment: table} map")
     combined_stats.to_csv(table.with_name(f"{table.stem}{suffix}{table.suffix}"), index=False)
     combined_points.to_csv(table.with_name(f"{table.stem}{suffix}-absolute{table.suffix}"), index=False)
+    combined_samples.to_csv(table.with_name(f"{table.stem}{suffix}-samples{table.suffix}"), index=False)
 
 
 def report(treatment: str, stats: pd.DataFrame) -> None:
@@ -923,8 +952,9 @@ def build_parser() -> argparse.ArgumentParser:
         "no-packet control is its 1x, the treated mark its change, the control's own level in a baseline band",
     )  # fmt: skip
     choices.add_argument(
-        parser, "--mark", marks.Mark, marks.Mark.SCATTER,
-        "scatter: a marker at each estimate; bar: a bar to each estimate; both with the same 95%% interval",
+        parser, "--mark", marks.Mark, marks.Mark.VIOLIN,
+        "violin (default): a per-kernel density behind each estimate's marker; scatter: the marker alone; bar: a bar "
+        "to each estimate; all with the same 95%% interval. Relative token changes stay scatter under violin",
     )  # fmt: skip
     cost.add_arguments(parser)
     return parser
@@ -1035,7 +1065,7 @@ def figure_from_comparisons(
         for name, one_stats in stats.items() if isinstance(stats, dict) else ((treatment, stats),):
             report(f"{title}/{name}", one_stats)
     print(f"table  -> {args.table_path}")
-    print(f"figure -> {written} (+ .png)")
+    print(f"figure -> {written.with_suffix('.pdf')} (+ .png)")
     return written
 
 
@@ -1070,6 +1100,9 @@ def figure_from_treatments(
         efficacy_figures.pairs_table(frame, args.speedup_over, card).to_csv(
             args.table_path.with_name(f"{args.table_path.stem}{suffix}-absolute{args.table_path.suffix}"), index=False
         )
+        efficacy_figures.samples_table(frame, args.speedup_over, card).to_csv(
+            args.table_path.with_name(f"{args.table_path.stem}{suffix}-samples{args.table_path.suffix}"), index=False
+        )
         panels.append((packets.label(treatment), treatment, stats, frame))
     if not panels:
         raise SystemExit(f"no treatment of {treatments} produced a comparison for experiment {args.experiment!r}")
@@ -1082,7 +1115,7 @@ def figure_from_treatments(
     for _title, treatment, stats, _frame in panels:
         report(treatment, stats)
     print(f"table  -> {args.table_path}")
-    print(f"figure -> {written} (+ .png)")
+    print(f"figure -> {written.with_suffix('.pdf')} (+ .png)")
     return written
 
 
@@ -1106,30 +1139,32 @@ def unused_flags(args: Options) -> list[str]:
     return [flag for flag, is_set in given.items() if is_set]
 
 
-def plot(args: Options) -> pathlib.Path:
-    """Draw the figure ``args`` describe to ``out`` (a ``.png`` beside it) and write its stats tables at ``table``
-    (default: ``out`` with ``.csv``); returns the figure's path. The route is ``comparison`` when given, else
+def plot(options: Options) -> tuple[pathlib.Path, ...]:
+    """Draw the figure ``options`` describe to ``out`` (a ``.png`` beside it) and write its stats tables at ``table``
+    (default: ``out`` with ``.csv``); returns the actual ``.pdf`` path. The route is ``comparison`` when given, else
     ``pairs_csv``, else ``experiment`` with each ``treatment``."""
-    if not args.observations:
+    if not options.observations:
         raise SystemExit("pass at least one observations file")
-    unused = unused_flags(args)
+    unused = unused_flags(options)
     if unused:
-        route = "--comparison" if args.comparison else "--pairs-csv" if args.pairs_csv is not None else "--experiment"
+        route = (
+            "--comparison" if options.comparison else "--pairs-csv" if options.pairs_csv is not None else "--experiment"
+        )
         raise SystemExit(f"{', '.join(unused)}: not read on the {route} route; drop it")
     significance.configured()  # an unknown test name stops here, before any data is read
-    card = cost.resolve(args.cost_model, args.cost_models)
-    row_width = ROW_WIDTHS[args.row_width]
-    config = figure_config(args, row_width)
+    card = cost.resolve(options.cost_model, options.cost_models)
+    row_width = ROW_WIDTHS[options.row_width]
+    config = figure_config(options, row_width)
     started = math.floor(time.time())  # whole seconds: a filesystem may keep mtimes no finer
-    if args.comparison:
-        figure = figure_from_comparisons(args, config, card, row_width)
-    elif args.pairs_csv is not None:
-        figure = figure_from_pairs(args, args.pairs_csv, config)
+    if options.comparison:
+        figure = figure_from_comparisons(options, config, card, row_width)
+    elif options.pairs_csv is not None:
+        figure = figure_from_pairs(options, options.pairs_csv, config)
     else:
-        figure = figure_from_treatments(args, config, card, row_width)
-    # every table this run wrote (the stats table, its -absolute and per-panel tables, the comparators) gets the
-    # settings it was made with beside it
-    table = args.table_path
+        figure = figure_from_treatments(options, config, card, row_width)
+    # every table this run wrote (the stats table, its -absolute, -samples and per-panel tables, the comparators)
+    # gets the settings it was made with beside it
+    table = options.table_path
     for written in sorted(table.parent.glob(f"{table.stem}*{table.suffix}")):
         if written.stat().st_mtime >= started:
             significance.write_settings(
@@ -1137,11 +1172,11 @@ def plot(args: Options) -> pathlib.Path:
                 producer="hpcagent-bench plot efficacy",
                 cost_model=dataclasses.asdict(card),
                 score_rule=score_rule.SCORE_RULE,
-                kernel_policy=args.speedup_over.text,
-                pairs_csv=str(args.pairs_csv) if args.pairs_csv is not None else None,
-                comparison=list(args.comparison) if args.comparison else None,
+                kernel_policy=options.speedup_over.text,
+                pairs_csv=str(options.pairs_csv) if options.pairs_csv is not None else None,
+                comparison=list(options.comparison) if options.comparison else None,
             )
-    return figure
+    return (figure.with_suffix(".pdf"),)
 
 
 def main(argv: list[str] | None = None) -> None:

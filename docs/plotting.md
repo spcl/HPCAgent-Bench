@@ -85,13 +85,22 @@ x axis groups by delivery (C | Fortran, HIP | Triton | OpenMP), models side by s
 
 - `--mode absolute` (default) draws control and treated marks; `--mode relative` draws each treated setup's change
   over its own control, with a band printing the control's absolute level.
-- `--mark scatter` (default) or `bar`; `--row-width` sizes the row; `--no-success-row` drops the solved row.
+- `--mark violin` (default) draws a per-kernel density behind each estimate and its unchanged interval; `scatter`
+  draws only the estimate marker, and `bar` draws a bar from the reference. Densities need at least three samples and
+  some variation: fewer than three samples, or a constant population, keeps the estimate and interval without a body.
+  Axis spans include the sample extremes.
+  Speedup violins use log2 absolute speedups (paired treated/control log2 ratios in relative mode), absolute token
+  violins use positive raw spends, and comparators use their filtered log2 speedups. Relative token changes are the
+  exception: they stay scatter under `violin`, because their ratio-of-means estimate has no per-kernel-ratio density.
+  `--row-width` sizes the row; `--no-success-row` drops the solved row.
 - `*` / `+` mark a significant speedup / token change after Benjamini-Hochberg within the panel.
 
 `--comparison` takes one `key=value;...` spec per panel: `treatment=<packet>` or `pairs=<csv>` (from
 `paired_setups.py`), plus `title`, `intervention`, `observations`, `control-label`, `placeholders`, `pending`,
 `difference`, `comparators=<csv>` and `comparator-set=pluto:C,...` (compiler marks on the speedup and solved
-rows only).
+rows only). Beside each summary table, `<table>-samples.csv` records the exact per-kernel violin inputs, with the
+same model/delivery (and per-panel packet) discriminators and masks as the reduction; comparator samples remain in
+their source comparator CSV.
 
 ```bash
 hpcagent-bench plot efficacy scored.csv blind.csv --pairs-csv blind_vs_scored.csv \
@@ -158,8 +167,9 @@ hpcagent-bench compare --observations llr40.csv --canon-db canon.db --best-of cc
 ## From Python
 
 Each command module has an `Options` dataclass, one field per flag (`--pairs-csv` is `pairs_csv`) at the flag's
-default, and a `plot(options)` that the command line itself calls; it writes the same files and returns the
-figure's path. Paths are `pathlib.Path`, closed choices their enum member.
+default, and a `plot(options)` that the command line itself calls. It writes the same files and returns a tuple of
+the actual `.pdf` paths (one except for multi-figure scaling commands); the lower-level figure libraries retain
+their suffix-free output-stem contracts. Paths are `pathlib.Path`, closed choices their enum member.
 
 ```python
 import pathlib
@@ -167,16 +177,16 @@ from hpcagent_bench.stats.commands import efficacy, kernel_runs, kernel_speedups
 from hpcagent_bench.stats.figures import marks
 
 obs = pathlib.Path("data/llr40.csv")
-efficacy.plot(efficacy.Options(
+efficacy_pdfs = efficacy.plot(efficacy.Options(
     observations=[obs], pairs_csv=pathlib.Path("data/skills_pairs.csv"), intervention="lang-skills",
     mode=marks.Mode.RELATIVE, out=pathlib.Path("figures/skills-relative.pdf")))
-kernel_speedups.plot(kernel_speedups.Options(
+speedup_pdfs = kernel_speedups.plot(kernel_speedups.Options(
     observations=obs, experiment="llr40", language="hip", tag_file=pathlib.Path("hpcagent_bench/tags/llr40.txt"),
     include_incomplete=True, out=pathlib.Path("figures/llr40-hip.pdf")))
-kernel_runs.plot(kernel_runs.Options(
+run_pdfs = kernel_runs.plot(kernel_runs.Options(
     observations=pathlib.Path("data/temperature3.db"), experiment="temperature3", tag="temperature3",
     conditions=("t0", ""), out=pathlib.Path("figures/temperature3.pdf")))
-scaling.plot(scaling.Options(
+scaling_pdfs = scaling.plot(scaling.Options(
     observations=pathlib.Path("data/mlscale20.db"), experiment="mlscale", figure=scaling.Figure.EFFICIENCY,
     out=pathlib.Path("figures/scaling")))
 ```

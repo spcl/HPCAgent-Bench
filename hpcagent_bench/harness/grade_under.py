@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, NotRequired, TypedDict
 
 import pydantic
 import pydantic.dataclasses
@@ -118,6 +118,7 @@ __all__ = [
     "GradingCutsFile",
     "Item",
     "Launch",
+    "LaunchDocument",
     "Scaling",
     "Scorer",
     "SetupEnvMissing",
@@ -388,6 +389,21 @@ class SetupEnvMissing(LookupError):
     """A recorded setup whose grading keys cannot be rebuilt: no env file, and ``submit.sh`` cannot stage it."""
 
 
+class LaunchDocument(TypedDict):
+    """The optional and required fields of the YAML document staging one recorded launch."""
+
+    base: str
+    kernels: dict[str, str]
+    models: list[str]
+    languages: list[str]
+    packets: list[str]
+    experiment: str
+    offload: NotRequired[str]
+    offload_residency: NotRequired[str]
+    harnesses: NotRequired[list[str]]
+    setup_suffix: NotRequired[str]
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class Launch:
     """The ``submit.sh`` knobs a recorded setup was staged with, read back from its name (packet dropped: no packet
@@ -411,11 +427,11 @@ class Launch:
         harness = f"-{self.harness}" if self.harness else ""
         return f"{self.experiment}-{self.model}-{self.language}{offload}{harness}{self.suffix}"
 
-    def run_doc(self) -> dict[str, Any]:
+    def run_doc(self) -> LaunchDocument:
         """This launch as an experiment YAML mapping: what :func:`staged_env` writes for
         ``submit.sh --experiment`` (the packet stays dropped: no packet carries a key a
         final grade reads)."""
-        doc: dict[str, Any] = {
+        doc: LaunchDocument = {
             "base": self.base,
             "kernels": {"tag": self.tag},
             "models": [self.model],
@@ -431,21 +447,6 @@ class Launch:
         if self.suffix:
             doc["setup_suffix"] = self.suffix
         return doc
-
-    def knobs(self) -> dict[str, str]:
-        """The environment ``submit.sh`` reads them from."""
-        return {
-            "BASE": self.base,
-            "TAG": self.tag,
-            "EXPERIMENT": self.experiment,
-            "MODELS": self.model,
-            "LANGUAGES": self.language,
-            "PACKETS": "none",
-            "OFFLOAD": self.offload,
-            "OFFLOAD_RESIDENCY": self.residency.text,
-            "SETUP_SUFFIX": self.suffix,
-            **({"HARNESSES": self.harness} if self.harness else {}),
-        }
 
 
 def launch_of(setup: str) -> Launch | None:
@@ -577,8 +578,9 @@ def on_track(kernel: str, track: Track) -> bool:
 
 
 #: A grade an operator voided for a rerun: never credited, so never graded again (bound patterns, never literals:
-#: a quote in a prefix cannot break out). Every query embedding it passes :data:`NOT_VOIDED_PARAMS` first.
+#: a quote in a prefix cannot break out). Every query passes its predicates' bound parameters in SQL order.
 NOT_VOIDED, NOT_VOIDED_PARAMS = owed.rerun_predicate("g.reason", negated=True)
+PROMOTION_NOT_VOIDED, PROMOTION_NOT_VOIDED_PARAMS = owed.rerun_predicate("p.reason", negated=True)
 SUBMIT_NOT_VOIDED, SUBMIT_NOT_VOIDED_PARAMS = owed.rerun_predicate("s.reason", negated=True)
 
 #: Every correct submission of a results DB (a correct, ungated submit grade, or a credited promotion), keyed by the
@@ -593,7 +595,7 @@ FROM grades g
 JOIN episodes r ON r.id = g.episode_id
 JOIN setups a ON a.setup = r.setup
 LEFT JOIN grades p ON p.of_grade_id = g.id AND p.kind = '{PROMOTION_KIND}' AND p.credited_speedup > 0
-    AND NOT EXISTS (SELECT 1 FROM scaling_grades s WHERE s.grade_id = p.id)
+    AND {PROMOTION_NOT_VOIDED} AND NOT EXISTS (SELECT 1 FROM scaling_grades s WHERE s.grade_id = p.id)
 LEFT JOIN grade_sources gs ON gs.grade_id = g.id AND gs.part = 'host'
 WHERE {NOT_VOIDED}
   AND ((g.kind IN {results_db.SUBMIT_KINDS} AND g.correct = 1 AND g.reason = '') OR p.id IS NOT NULL)
@@ -605,7 +607,10 @@ ORDER BY r.job, r.label, g.kernel, g.ts_ms
 def credited_rows(db: pathlib.Path) -> list[dict[str, Any]]:
     """:data:`CREDITED_SUBMISSIONS` of ``db``, one dict per row, ``db`` included."""
     with results_db.reading(db, finished=results_db.finished_db(db)) as conn:
-        return [{**dict(row), "db": str(db)} for row in conn.execute(CREDITED_SUBMISSIONS, NOT_VOIDED_PARAMS)]
+        return [
+            {**dict(row), "db": str(db)}
+            for row in conn.execute(CREDITED_SUBMISSIONS, (*PROMOTION_NOT_VOIDED_PARAMS, *NOT_VOIDED_PARAMS))
+        ]
 
 
 #: The uncredited submissions of the kernels named by ``{kernels}``; :func:`stale_rows` keeps those before the cut.
@@ -740,8 +745,9 @@ def spent(conn: sqlite3.Connection, run: int, kernel: str, since_ms: int) -> boo
         return True
     promoted = conn.execute(
         f"SELECT 1 FROM grades p JOIN grades o ON o.id = p.of_grade_id WHERE o.episode_id = ? AND o.kernel = ? "
-        f"AND o.ts_ms >= ? AND p.kind = '{PROMOTION_KIND}' AND p.status != '{ERROR_STATUS}'",
-        (run, kernel, since_ms),
+        f"AND o.ts_ms >= ? AND p.kind = '{PROMOTION_KIND}' AND p.status != '{ERROR_STATUS}' "
+        f"AND {PROMOTION_NOT_VOIDED}",
+        (run, kernel, since_ms, *PROMOTION_NOT_VOIDED_PARAMS),
     ).fetchone()
     return promoted is not None
 

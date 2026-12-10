@@ -136,6 +136,7 @@ __all__ = [
     "leg_rank",
     "leg_runs",
     "measure_row_config",
+    "measure_samples",
     "measure_value",
     "mode_labels",
     "name_layout",
@@ -161,6 +162,7 @@ __all__ = [
     "row_label",
     "row_label_fit",
     "row_verdict",
+    "samples_table",
     "setup_points",
     "setup_rows",
     "speedup_row_label",
@@ -196,10 +198,11 @@ class FigureConfig:
     #: Where a mark sits (:class:`Mode`); relative mode prints the control's own level in a baseline band
     #: (:func:`draw_baseline_band`): speedup as a geomean of paired ratios, tokens as a ratio of arithmetic means.
     mode: Mode = Mode.ABSOLUTE
-    #: How a speedup or token estimate is drawn: a marker (:attr:`Mark.SCATTER`) or a bar from the row's reference
-    #: (:attr:`Mark.BAR`), either with the same 95% interval.
-    mark: Mark = Mark.SCATTER
-    #: A bar's width under :attr:`Mark.BAR`, in category units: at most ``2 * dodge`` so a pair never overlaps.
+    #: How a speedup or token estimate is drawn: a sample density (:attr:`Mark.VIOLIN`, default), a marker
+    #: (:attr:`Mark.SCATTER`), or a bar (:attr:`Mark.BAR`), each with the same 95% interval. Relative token changes
+    #: stay scatter under VIOLIN: their estimate is a ratio of means, not a location for per-kernel ratios.
+    mark: Mark = Mark.VIOLIN
+    #: A bar or violin body's width, in category units: at most ``2 * dodge`` so a pair never overlaps.
     bar_width: float = 0.24
     #: A legend SWATCH's own size, points, and how far matplotlib scales it past that.
     legend_marker_pt: float = 9.0
@@ -417,6 +420,7 @@ def reduce_pair(
         control_tokens=float(paired.control_tokens[priced].median()),
         treated_tokens=float(paired.treated_tokens[priced].median()),
         token_kernels=int(priced.sum()),
+        x_samples=tuple(np.log2(score_ratio[timed]).tolist()),
     )
 
 
@@ -704,6 +708,7 @@ def relative_point(
         x=pair.x, x_low=pair.x_low, x_high=pair.x_high,
         y=math.log2(pair.y), y_low=math.log2(pair.y_low), y_high=math.log2(pair.y_high),
         kernels=pair.kernels, token_kernels=pair.token_kernels, solved=points[1].solved, served=points[1].served,
+        x_samples=pair.x_samples,
     )  # fmt: skip
 
 
@@ -997,6 +1002,12 @@ def measure_value(point: SetupPoint, measure: Measure) -> tuple[float, float, fl
     return point.x, point.x_low, point.x_high
 
 
+def measure_samples(point: SetupPoint, measure: Measure) -> tuple[float, ...]:
+    """The samples behind ``point``'s violin on ``measure``: log2 speedups or positive raw absolute tokens.
+    Relative token changes have no such population in :class:`SetupPoint`: their ratio of means stays a scatter."""
+    return point.y_samples if measure is Measure.COST else point.x_samples
+
+
 #: How far past the data a border may snap to the next tick, as a fraction of one tick step, and the
 #: pad a border keeps from the data when it does not snap.
 SNAP_REACH: float = 0.5
@@ -1267,7 +1278,7 @@ def comparator_point(comparator: Comparator) -> SetupPoint:
         x_low=summary.log2_change(speed.low) if math.isfinite(speed.low) else math.nan,
         x_high=summary.log2_change(speed.high) if math.isfinite(speed.high) else math.nan,
         y=math.nan, y_low=math.nan, y_high=math.nan, kernels=int(values.size), token_kernels=0,
-        solved=int(values.size), served=comparator.served,
+        solved=int(values.size), served=comparator.served, x_samples=tuple(np.log2(values).tolist()),
     )  # fmt: skip
 
 
@@ -1514,3 +1525,45 @@ def pairs_table(
     rules.require_costs(table, "cost_ratio", ["control_tokens", "treated_tokens"])
     rules.require_interval(table, "score_change", "score_change_low", "score_change_high", count="kernels")
     return rules.require_interval(table, "cost_ratio", "cost_ratio_low", "cost_ratio_high", count="token_kernels")
+
+
+def samples_table(
+    frame: pd.DataFrame,
+    over: population.KernelPolicy = SPEEDUP_OVER,
+    card: cost_models.CostModel | None = None,
+) -> pd.DataFrame:
+    """The per-kernel violin inputs behind ``frame``: absolute log2 speedups, paired log2 treated/control ratios,
+    and positive raw absolute token spends. Speedups outside :func:`speedup_mask` and token pairs outside the
+    reduction's positive finite mask are blank, so the CSV selects exactly the drawn populations."""
+    rows: list[pd.DataFrame] = []
+    for model, leg, pair in setup_groups(frame):
+        paired = paired_kernels(*skill_halves(pair), card)
+        if paired.empty:
+            continue
+        timed = speedup_mask(paired, over)
+        control_tokens = paired.control_tokens.to_numpy(dtype=float)
+        treated_tokens = paired.treated_tokens.to_numpy(dtype=float)
+        priced = (
+            np.isfinite(control_tokens) & (control_tokens > 0.0) & np.isfinite(treated_tokens) & (treated_tokens > 0.0)
+        )
+        if not priced.any():
+            continue
+        control_speedups = paired.control_speedup.to_numpy(dtype=float)
+        treated_speedups = paired.treated_speedup.to_numpy(dtype=float)
+        one = pd.DataFrame(
+            {
+                "model": model,
+                "leg": leg,
+                "kernel": paired.index.astype(str),
+                "control_speedup_log2": np.log2(control_speedups),
+                "treated_speedup_log2": np.log2(treated_speedups),
+                "speedup_change_log2": np.log2(treated_speedups / control_speedups),
+                "control_tokens": control_tokens,
+                "treated_tokens": treated_tokens,
+            }
+        )
+        speedup_columns = ["control_speedup_log2", "treated_speedup_log2", "speedup_change_log2"]
+        one.loc[~timed, speedup_columns] = math.nan
+        one.loc[~priced, ["control_tokens", "treated_tokens"]] = math.nan
+        rows.append(one)
+    return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()

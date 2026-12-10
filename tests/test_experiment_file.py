@@ -6,6 +6,7 @@ settings, launch/overlay serialization, secrets, immutable state and the compile
 import dataclasses
 import pathlib
 import shlex
+from typing import cast
 
 import pytest
 import yaml
@@ -23,46 +24,49 @@ from hpcagent_bench.cluster.experiment import (
 
 EXAMPLES = sorted((paths.ROOT / "experiments" / "examples").glob("*.yaml"))
 
-MINIMAL = {"base": "experiment", "kernels": {"tag": "llr40"}, "models": ["qwen38"]}
+MINIMAL: dict[str, object] = {"base": "experiment", "kernels": {"tag": "llr40"}, "models": ["qwen38"]}
 
 
-def write_run(tmp_path: pathlib.Path, mapping: dict) -> pathlib.Path:
+def write_run(tmp_path: pathlib.Path, mapping: dict[str, object]) -> pathlib.Path:
     """An experiment file holding ``mapping``."""
     path = tmp_path / "run.yaml"
     path.write_text(yaml.safe_dump(mapping, sort_keys=True), encoding="utf-8")
     return path
 
 
-def run_ok(tmp_path: pathlib.Path, mapping: dict | None = None, **overrides: object) -> Compiler:
+def run_ok(tmp_path: pathlib.Path, mapping: dict[str, object] | None = None, **overrides: object) -> Compiler:
     """``mapping`` (over ``MINIMAL``) compiled."""
     return load_run(write_run(tmp_path, {**MINIMAL, **(mapping or {}), **overrides}))
 
 
-def run_raw(tmp_path: pathlib.Path, mapping: dict) -> Compiler:
+def run_raw(tmp_path: pathlib.Path, mapping: dict[str, object]) -> Compiler:
     """``mapping`` compiled exactly as given (no defaults merged)."""
     return load_run(write_run(tmp_path, mapping))
 
 
-def raw_err(tmp_path: pathlib.Path, mapping: dict) -> str:
+def raw_err(tmp_path: pathlib.Path, mapping: dict[str, object]) -> str:
     """The compile error of ``mapping`` exactly as given."""
     with pytest.raises(ExperimentCompileError) as caught:
         run_raw(tmp_path, mapping)
     return str(caught.value)
 
 
-def run_err(tmp_path: pathlib.Path, mapping: dict | None = None, **overrides: object) -> str:
+def run_err(tmp_path: pathlib.Path, mapping: dict[str, object] | None = None, **overrides: object) -> str:
     """The compile error of ``mapping`` (over ``MINIMAL``)."""
     with pytest.raises(ExperimentCompileError) as caught:
         run_ok(tmp_path, mapping, **overrides)
     return str(caught.value)
 
 
-def compiled(tmp_path: pathlib.Path, mapping: dict | None = None, **overrides: object) -> tuple[Compiler, str, dict]:
+def compiled(
+    tmp_path: pathlib.Path, mapping: dict[str, object] | None = None, **overrides: object
+) -> tuple[Compiler, str, experiment.OverlayDoc]:
     """``mapping`` compiled to launch + overlay files; returns (compiler, launch text, overlay doc)."""
     source = write_run(tmp_path, {**MINIMAL, **(mapping or {}), **overrides})
     launch, overlay = tmp_path / "launch.sh", tmp_path / "overlay.yaml"
     compiler = compile_file(source, launch, overlay)
-    return compiler, launch.read_text(encoding="utf-8"), yaml.safe_load(overlay.read_text(encoding="utf-8"))
+    doc = cast("experiment.OverlayDoc", yaml.safe_load(overlay.read_text(encoding="utf-8")))
+    return compiler, launch.read_text(encoding="utf-8"), doc
 
 
 def launch_env_of(text: str) -> dict[str, str]:
@@ -167,6 +171,17 @@ def test_a_kernels_file_resolves_relative_to_the_yaml(tmp_path: pathlib.Path) ->
     compiler = run_ok(tmp_path, {"kernels": {"file": "kernels.txt"}})
     assert compiler.kernels == ("file", "kernels.txt")
     assert compiler.staged == ("gemm",)
+
+
+def test_compilation_freezes_the_validated_kernel_list(tmp_path: pathlib.Path) -> None:
+    source = tmp_path / "kernels.txt"
+    source.write_text("gemm\n", encoding="utf-8")
+    _, launch, _ = compiled(tmp_path, {"kernels": {"file": "kernels.txt"}})
+    snapshot = pathlib.Path(launch_env_of(launch)["KERNELS_FILE"])
+    assert snapshot.name == source.name
+    assert snapshot != source
+    source.write_text("tsvc_2_s115\n", encoding="utf-8")
+    assert snapshot.read_text(encoding="utf-8") == "gemm\n"
 
 
 # models catalog: experiments.toml models and the tuner registry
@@ -337,9 +352,11 @@ def test_false_zero_and_null_round_trip(tmp_path: pathlib.Path) -> None:
     env = launch_env_of(text)
     assert (env["HPCAGENT_BENCH_GRADING_SEAL"], env["HPCAGENT_BENCH_FUZZ_SIZE_CAP"]) == ("false", "0")
     assert env["HPCAGENT_BENCH_ATTEMPTS_TOKEN_BUDGET"] == "null"
-    assert doc["settings"]["grading"]["seal"] is False
-    assert doc["settings"]["fuzz"]["size_cap"] == 0
-    assert doc["settings"]["attempts"]["token_budget"] is None
+    assert doc["settings"] == {
+        "grading": {"seal": False},
+        "fuzz": {"size_cap": 0},
+        "attempts": {"token_budget": None},
+    }
 
 
 def test_lists_and_maps_keep_their_shape(tmp_path: pathlib.Path) -> None:
@@ -347,18 +364,35 @@ def test_lists_and_maps_keep_their_shape(tmp_path: pathlib.Path) -> None:
         tmp_path,
         {"settings": {"grading": {"seal_hide": ["/a", "/b"]}, "mpi": {"env": {"FOO": "bar"}}}},
     )
-    assert doc["settings"]["grading"]["seal_hide"] == ["/a", "/b"]
-    assert doc["settings"]["mpi"]["env"] == {"FOO": "bar"}
+    assert doc["settings"] == {"grading": {"seal_hide": ["/a", "/b"]}, "mpi": {"env": {"FOO": "bar"}}}
     assert config.parse_env("grading.seal_hide", launch_env_of(text)["HPCAGENT_BENCH_GRADING_SEAL_HIDE"]) == (
         "/a",
         "/b",
     )
 
 
+def test_multiple_coded_capabilities_serialize_as_text(tmp_path: pathlib.Path) -> None:
+    _, text, doc = compiled(tmp_path, {"settings": {"requests": {"allow": ["load", "layout"]}}})
+    allow = launch_env_of(text)["HPCAGENT_BENCH_REQUESTS_ALLOW"]
+    assert allow == "load,layout"
+    assert config.parse_env("requests.allow", allow) == (
+        config.RequestCapability.LOAD,
+        config.RequestCapability.LAYOUT,
+    )
+    assert doc["settings"] == {"requests": {"allow": ["load", "layout"]}}
+
+
+def test_nested_coded_map_keys_and_values_recursively_become_text() -> None:
+    value: experiment.ConfigValue = {"nested": {config.RequestCapability.LOAD: [config.RequestCapability.CAST]}}
+    assert experiment.jsonable(value) == {"nested": {"load": ["cast"]}}
+    frozen = experiment.freeze_value(value)
+    assert experiment.unfreeze_plain(frozen) == {"nested": {"load": ["cast"]}}
+
+
 def test_a_literal_dollar_brace_survives_verbatim(tmp_path: pathlib.Path) -> None:
     _, text, doc = compiled(tmp_path, {"settings": {"cache": {"disk_results_dir": "${SCRATCH}/judge"}}})
     assert launch_env_of(text)["HPCAGENT_BENCH_CACHE_DISK_RESULTS_DIR"] == "${SCRATCH}/judge"
-    assert doc["settings"]["cache"]["disk_results_dir"] == "${SCRATCH}/judge"
+    assert doc["settings"] == {"cache": {"disk_results_dir": "${SCRATCH}/judge"}}
 
 
 # secrets: refs travel, material never does
@@ -473,6 +507,27 @@ def test_compile_writes_both_outputs(tmp_path: pathlib.Path, capsys: pytest.Capt
     assert experiment.main(["compile", str(source), "--launch", str(launch), "--overlay", str(overlay)]) == 0
     assert launch.is_file() and overlay.is_file()
     assert "compiled" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "error", [TypeError("uncoded value"), ValueError("unfreezable value")], ids=["type-error", "value-error"]
+)
+def test_a_serialization_failure_is_a_field_specific_compile_error(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    def broken_serializer(validated: experiment.ConfigValue) -> str:
+        raise error
+
+    monkeypatch.setattr(experiment, "env_text_of", broken_serializer)
+    source = write_run(tmp_path, {**MINIMAL, "settings": {"measurement": {"repeat": 7}}})
+    assert experiment.main(["compile", str(source), "--launch", "l", "--overlay", "o"]) == 2
+    err = capsys.readouterr().err
+    assert "settings.measurement.repeat" in err
+    assert str(error) in err
+    assert "Traceback" not in err
 
 
 def test_compile_of_a_missing_file_exits_two(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:

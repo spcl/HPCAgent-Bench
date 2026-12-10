@@ -161,7 +161,9 @@ def test_record_identity_refuses_a_half_stamped_setup(tmp_path: pathlib.Path) ->
     assert not env.exists() or "RECORD_" not in env.read_text()
 
 
-def test_a_kernel_tick_carries_the_manifest_name_and_falls_back_to_the_identifier() -> None:
+def test_a_kernel_tick_carries_the_manifest_name_and_falls_back_to_the_identifier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A kernel tick draws the manifest's (short) name, never the folder stem: "heat_3d" is what a
     results row joins on and "Heat-3D" is what a reader can expand. An identifier no manifest
     claims still gets a tick -- an experiment that adds a kernel must not break a figure."""
@@ -170,23 +172,21 @@ def test_a_kernel_tick_carries_the_manifest_name_and_falls_back_to_the_identifie
     drawn = {
         kernel: per_kernel.kernel_tick_label(kernel) for kernel in ("heat_3d", "qe_addusxx_g", "kernel_nobody_declared")
     }
-    # A name longer than the short-name limit folds onto a second line; the words are unchanged.
-    assert drawn["heat_3d"] == study_tags.kernel_short_display_name("heat_3d") != "heat_3d"
-    assert drawn["qe_addusxx_g"].replace("\n", " ") == study_tags.kernel_short_display_name("qe_addusxx_g")
+    assert drawn["heat_3d"] == "Heat-3D"
+    assert drawn["qe_addusxx_g"].replace("\n", " ") == "QE Aug Charge"
     assert drawn["kernel_nobody_declared"].replace("\n", "") == "kernel_nobody_declared"
-    # A manifest that declares no ``short-name`` still draws: its ``name``, folded at the limit.
-    names, short_names = study_tags.manifest_names()
-    kernel = next(k for k in sorted(names) if k not in short_names and len(names[k]) > study_tags.SHORT_NAME_MAX)
-    assert study_tags.kernel_short_display_name(kernel) == names[kernel]
-    assert per_kernel.kernel_tick_label(kernel).replace("\n", " ") == names[kernel]
-    assert per_kernel.compact_tick_label(kernel).replace("\n", " ") == study_tags.kernel_compact_display_name(kernel)
+    assert per_kernel.compact_tick_label("argmax_with_index") == "Argmax"
+    monkeypatch.setattr(study_tags, "manifest_names", lambda: ({"synthetic": "A Much Longer Kernel Name"}, {}))
+    assert study_tags.kernel_short_display_name("synthetic") == "A Much Longer Kernel Name"
+    assert per_kernel.kernel_tick_label("synthetic").replace("\n", " ") == "A Much Longer Kernel Name"
+    assert per_kernel.compact_tick_label("synthetic").replace("\n", " ") == "A Much Longer Kernel Name"
 
 
-def test_every_short_name_fits_and_no_two_benchmarks_share_one() -> None:
-    """A ``short-name`` exists to fit a text-width axis; one past the limit, or one shared by two
+def test_every_benchmark_has_a_unique_short_name_that_fits() -> None:
+    """A ``short-name`` exists to fit a text-width axis; one missing or past the limit, or one shared by two
     kernels, fails that axis the same way a long or shared ``name`` fails a wide one. Two kernels under one tick
-    is a figure that reads as one kernel measured twice; the full names are free-form prose in 679 separate files,
-    so nothing but this check keeps them apart."""
+    is a figure that reads as one kernel measured twice; the full names are free-form prose in one manifest per
+    benchmark, so nothing but this check keeps them apart."""
     by_name: dict[str, list[str]] = {}
     for kernel, name in study_tags.kernel_names().items():
         by_name.setdefault(name, []).append(kernel)
@@ -195,6 +195,10 @@ def test_every_short_name_fits_and_no_two_benchmarks_share_one() -> None:
         f"{name!r}: {kernels}" for name, kernels in sorted(shared_names.items())
     )
     names, short_names = study_tags.manifest_names()
+    kernels = {key.rsplit("/", 1)[-1] for key in spec.KERNELS}
+    assert names.keys() == short_names.keys() == kernels, (
+        "every registry kernel needs a name and an authored short-name"
+    )
     too_long = {kernel: short for kernel, short in short_names.items() if len(short) > study_tags.SHORT_NAME_MAX}
     assert not too_long, f"short-name over {study_tags.SHORT_NAME_MAX} characters: {too_long}"
     drawn: dict[str, list[str]] = {}

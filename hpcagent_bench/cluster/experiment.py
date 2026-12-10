@@ -30,7 +30,7 @@ import re
 import shlex
 import sys
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, NotRequired, TypedDict, cast
 
 import yaml
 from hpcagent_agent.coded import Coded
@@ -43,8 +43,14 @@ __all__ = [
     "ALLOW_TOP",
     "SECRET_KEY",
     "Compiler",
+    "ConfigValue",
     "ExperimentCompileError",
+    "FrozenMap",
+    "FrozenValue",
+    "JsonValue",
+    "OverlayDoc",
     "Setting",
+    "YamlValue",
     "compile_file",
     "freeze_value",
     "is_secret_ref",
@@ -124,6 +130,44 @@ SECRET_KEY = re.compile(r"secret|api[_-]?key|token|password|private[_-]?key", re
 #: One ``${VAR}``, ``$VAR``, ``VAR`` or ``VAR*`` reference (``VAR1,VAR2`` lists allowed).
 #: Shell fallback operators are deliberately excluded: their fallback could itself be key material.
 SECRET_REF = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\*?")
+
+
+type Scalar = None | bool | int | float | str
+type ConfigValue = (
+    Scalar | enum.Enum | list[ConfigValue] | tuple[ConfigValue, ...] | Mapping[str | int | Coded, ConfigValue]
+)
+type JsonValue = Scalar | list[JsonValue] | dict[str, JsonValue]
+type YamlValue = Scalar | list[YamlValue] | dict[str | int, YamlValue]
+type PinValue = str | int
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class FrozenMap:
+    """An immutable mapping of text/integer keys to frozen config values."""
+
+    entries: tuple[tuple[str | int, "FrozenValue"], ...]
+
+
+type FrozenValue = Scalar | tuple[FrozenValue, ...] | FrozenMap
+
+
+class OverlayKernels(TypedDict):
+    """The validated kernel selector and the names it resolved to."""
+
+    tag: NotRequired[str]
+    file: NotRequired[str]
+    staged: list[str]
+
+
+class OverlayDoc(TypedDict):
+    """The known fields of the typed YAML overlay consumed by the launcher."""
+
+    base: str
+    kernels: OverlayKernels
+    models: list[str]
+    packets: list[str]
+    settings: dict[str, YamlValue]
+    resources: dict[str, PinValue]
 
 
 class ExperimentCompileError(ValueError):
@@ -322,7 +366,7 @@ def check_mapping(path: pathlib.Path, field: str, value: object, allowed: frozen
     return dict(value)
 
 
-def check_resources(path: pathlib.Path, value: object) -> dict[str, Any]:
+def check_resources(path: pathlib.Path, value: object) -> dict[str, PinValue]:
     """``resources`` with safe values (counts are non-negative integers, names are non-empty)."""
     resources = check_mapping(path, "resources", value, ALLOW_RESOURCES)
     counts = {
@@ -346,7 +390,7 @@ def check_resources(path: pathlib.Path, value: object) -> dict[str, Any]:
     return resources
 
 
-def check_scheduler(path: pathlib.Path, value: object) -> dict[str, Any]:
+def check_scheduler(path: pathlib.Path, value: object) -> dict[str, PinValue]:
     """``scheduler`` with safe values and a system the cluster catalog names."""
     from hpcagent_bench.cluster import systems
 
@@ -372,8 +416,8 @@ def section_paths() -> frozenset[str]:
     return frozenset(found)
 
 
-def freeze_value(value: object) -> object:
-    """A validated config value as immutable plain data (enums to text, mappings to pairs)."""
+def freeze_value(value: ConfigValue) -> FrozenValue:
+    """A validated config value as immutable plain data (coded values to text, mappings to :class:`FrozenMap`)."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, Coded):
@@ -381,7 +425,7 @@ def freeze_value(value: object) -> object:
     if isinstance(value, enum.Enum):
         return value.name
     if isinstance(value, Mapping):
-        frozen: list[tuple[object, object]] = []
+        frozen: list[tuple[str | int, FrozenValue]] = []
         for key, item in value.items():
             if isinstance(key, Coded):
                 frozen.append((key.text, freeze_value(item)))
@@ -389,36 +433,44 @@ def freeze_value(value: object) -> object:
                 frozen.append((key, freeze_value(item)))
             else:
                 raise ValueError(f"unfreezable mapping key {key!r}")
-        return tuple(frozen)
+        return FrozenMap(tuple(frozen))
     if isinstance(value, (list, tuple)):
         return tuple(freeze_value(item) for item in value)
     raise ValueError(f"unfreezable value {value!r}")
 
 
-def unfreeze_plain(frozen: object) -> object:
-    """Frozen plain data back to YAML-plain data (tuples to lists, pairs stay pairs)."""
+def unfreeze_plain(frozen: FrozenValue) -> YamlValue:
+    """Frozen plain data back to YAML-plain data (tuples to lists, frozen maps to dictionaries)."""
+    if isinstance(frozen, FrozenMap):
+        return {key: unfreeze_plain(item) for key, item in frozen.entries}
     if isinstance(frozen, tuple):
         return [unfreeze_plain(item) for item in frozen]
     return frozen
 
 
-def unfreeze_value(kind: str, frozen: object) -> object:
-    """Frozen setting data back to YAML-plain data (``map`` pairs to a mapping, ``seq`` to a list)."""
-    if kind == "map" and isinstance(frozen, tuple):
-        return {key: unfreeze_plain(item) for key, item in frozen}
+def unfreeze_value(kind: str, frozen: FrozenValue) -> YamlValue:
+    """Frozen setting data back to YAML-plain data (``map`` to a mapping, ``seq`` to a list)."""
+    if kind == "map" and isinstance(frozen, FrozenMap):
+        return {key: unfreeze_plain(item) for key, item in frozen.entries}
     return unfreeze_plain(frozen)
 
 
-def jsonable(value: object) -> object:
-    """Frozen plain data as JSON data (tuples to lists)."""
-    if isinstance(value, tuple):
-        return [jsonable(item) for item in value]
+def jsonable(value: ConfigValue) -> JsonValue:
+    """A validated config value as JSON data, converting every nested coded key and value to text."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Coded):
+        return value.text
+    if isinstance(value, enum.Enum):
+        return value.name
     if isinstance(value, Mapping):
-        return {str(key): jsonable(item) for key, item in value.items()}
-    return value
+        return {str(jsonable(key)): jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [jsonable(item) for item in value]
+    raise TypeError(f"no JSON representation for {value!r}")
 
 
-def env_text_of(validated: object) -> str:
+def env_text_of(validated: ConfigValue) -> str:
     """A validated config value as env text (``${...}`` passes through verbatim)."""
     if validated is None:
         return "null"
@@ -435,9 +487,11 @@ def env_text_of(validated: object) -> str:
     if isinstance(validated, enum.Enum):
         return validated.name
     if isinstance(validated, (list, tuple)):
-        return json.dumps([jsonable(item) for item in validated], sort_keys=True)
-    if isinstance(validated, Mapping):
-        return json.dumps({str(key): jsonable(validated[key]) for key in validated}, sort_keys=True)
+        coded = tuple(item for item in validated if isinstance(item, Coded))
+        if len(coded) == len(validated):
+            return ",".join(item.text for item in coded)
+    if isinstance(validated, (list, tuple, Mapping)):
+        return json.dumps(jsonable(validated), sort_keys=True)
     raise ValueError(f"no env text for {validated!r}")
 
 
@@ -461,17 +515,20 @@ def setting_text(dotted: str, value: object) -> str:
     """``value`` as the env text of config leaf ``dotted`` (validated; ``ValueError`` naming the key).
 
     Explicit typed values keep their spelling (``False`` -> ``false``, ``0`` -> ``0``, ``None`` ->
-    ``null``), literal ``${...}`` passes through verbatim, and lists/maps render as JSON. The text
-    parses back to the validated value; anything else (an unknown key, a wrong type, a drift)
+    ``null``), literal ``${...}`` passes through verbatim, coded sequences use the launcher's CSV form, and other
+    lists/maps render as JSON. The text parses back to the validated value; anything else (an unknown key, wrong type, drift)
     raises instead of falling back.
     """
     if dotted not in config.FIELDS:
         raise ValueError(f"unknown config key {suggest_key(dotted, sorted(config.FIELDS))!r}")
     try:
-        validated = config.validate_value(dotted, value)
+        validated = cast("ConfigValue", config.validate_value(dotted, value))
     except Exception as exc:
         raise ValueError(f"{dotted}: {exc}") from exc
-    text = env_text_of(validated)
+    try:
+        text = env_text_of(validated)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{dotted}: cannot serialize setting: {exc}") from exc
     try:
         back = config.parse_env(dotted, text)
     except ValueError as exc:
@@ -499,8 +556,9 @@ def check_settings(path: pathlib.Path, settings: object) -> list["Setting"]:
                 # A leaf (scalar, list or map): one typed value, validated whole.
                 try:
                     text = setting_text(dotted, item)
-                    validated = config.validate_value(dotted, item)
-                except ValueError as exc:
+                    validated = cast("ConfigValue", config.validate_value(dotted, item))
+                    frozen = freeze_value(validated)
+                except (TypeError, ValueError) as exc:
                     raise fail_at(path, f"settings.{dotted}", str(exc)) from exc
                 refuse_secret_value(
                     path, f"settings.{dotted}", dotted, validated if isinstance(validated, str) else item
@@ -512,7 +570,7 @@ def check_settings(path: pathlib.Path, settings: object) -> list["Setting"]:
                     if isinstance(validated, (list, tuple))
                     else "scalar"
                 )
-                found.append(Setting(key=dotted, kind=kind, value=freeze_value(validated), text=text))
+                found.append(Setting(key=dotted, kind=kind, value=frozen, text=text))
                 continue
             if isinstance(item, dict):
                 if dotted not in sections:
@@ -535,7 +593,7 @@ class Setting:
 
     key: str
     kind: str
-    value: object
+    value: FrozenValue
     text: str
 
 
@@ -560,19 +618,20 @@ class Compiler:
     temperatures: tuple[str, ...]
     pinned: tuple[tuple[str, object], ...]
     extra_env: tuple[tuple[str, str], ...]
-    resources: tuple[tuple[str, object], ...]
-    scheduler: tuple[tuple[str, object], ...]
+    resources: tuple[tuple[str, PinValue], ...]
+    scheduler: tuple[tuple[str, PinValue], ...]
     settings: tuple[Setting, ...]
     explicit: tuple[str, ...] = ()
 
-    def launch_lines(self) -> list[str]:
+    def launch_lines(self, kernels_file: pathlib.Path | None = None) -> list[str]:
         """Shell assignments (``KEY=<shlex.quote(value)>``) the launcher sources: the required
         run selection always, and a defaulted key only when the file sets it explicitly."""
         lines = [f"BASE={shlex.quote(self.base)}"]
         kind, name = self.kernels
+        kernels_name = str(kernels_file) if kernels_file is not None else name
         # The explicit YAML selector must not inherit another selector from the submitter's environment.
         lines.append(f"TAG={shlex.quote(name if kind == 'tag' else '')}")
-        lines.append(f"KERNELS_FILE={shlex.quote(name if kind == 'file' else '')}")
+        lines.append(f"KERNELS_FILE={shlex.quote(kernels_name if kind == 'file' else '')}")
         lines.append("KERNELS=")
         lines.append(f"MODELS={shlex.quote(' '.join(self.models))}")
         if "languages" in self.explicit:
@@ -608,18 +667,28 @@ class Compiler:
             lines.append(f"EXTRA_ENV_KV={shlex.quote(words)}")
         return lines
 
-    def overlay_doc(self) -> dict[str, Any]:
+    def overlay_doc(self) -> OverlayDoc:
         """The overlay YAML doc: typed ``settings`` plus explicit resources and staged kernels."""
-        nested: dict[str, Any] = {}
+        nested: dict[str, YamlValue] = {}
         for setting in self.settings:
-            node = nested
+            node: dict[str, YamlValue] = nested
             *trail, leaf = setting.key.split(".")
             for part in trail:
-                node = node.setdefault(part, {})
+                if part not in node:
+                    node[part] = {}
+                child = node[part]
+                assert isinstance(child, dict)
+                node = cast("dict[str, YamlValue]", child)
             node[leaf] = unfreeze_value(setting.kind, setting.value)
+        kind, name = self.kernels
+        kernels: OverlayKernels = (
+            {"tag": name, "staged": sorted(self.staged)}
+            if kind == "tag"
+            else {"file": name, "staged": sorted(self.staged)}
+        )
         return {
             "base": self.base,
-            "kernels": {self.kernels[0]: self.kernels[1], "staged": sorted(self.staged)},
+            "kernels": kernels,
             "models": list(self.models),
             "packets": list(self.packets),
             "settings": nested,
@@ -760,19 +829,29 @@ def load_run(path: pathlib.Path) -> Compiler:
 
 
 def compile_file(path: pathlib.Path, launch: pathlib.Path, overlay: pathlib.Path) -> Compiler:
-    """Compile ``path`` to ``launch`` (shell) and ``overlay`` (typed YAML)."""
+    """Compile ``path`` to ``launch`` (shell), ``overlay`` (typed YAML) and a frozen kernel list."""
     compiler = load_run(path)
-    launch_text = "\n".join(compiler.launch_lines()) + "\n"
-    seen = [line.split("=", 1)[0] for line in compiler.launch_lines()]
+    # Keep the source list's basename for setup suffixes, but consume only this private immutable copy.
+    kernels_file = launch.parent / "kernels" / pathlib.Path(compiler.kernels[1]).name
+    lines = compiler.launch_lines(kernels_file)
+    launch_text = "\n".join(lines) + "\n"
+    seen = [line.split("=", 1)[0] for line in lines]
     if len(set(seen)) != len(seen):
         raise ExperimentCompileError(f"{path}: launch names an env key twice")
-    overlay_text = yaml.safe_dump(compiler.overlay_doc(), default_flow_style=False, sort_keys=True)
+    try:
+        overlay_text = yaml.safe_dump(compiler.overlay_doc(), default_flow_style=False, sort_keys=True)
+    except (TypeError, ValueError) as exc:
+        raise ExperimentCompileError(f"{path}: overlay: cannot serialize compiled settings: {exc}") from exc
     if yaml.safe_load(overlay_text) != compiler.overlay_doc():
         raise ExperimentCompileError(f"{path}: overlay round-trip mismatch")
     written: list[pathlib.Path] = []
     try:
         launch.parent.mkdir(parents=True, exist_ok=True)
         overlay.parent.mkdir(parents=True, exist_ok=True)
+        if compiler.kernels[0] == "file":
+            kernels_file.parent.mkdir(parents=True, exist_ok=True)
+            kernels_file.write_text("".join(f"{name}\n" for name in compiler.staged), encoding="utf-8")
+            written.append(kernels_file)
         launch.write_text(launch_text, encoding="utf-8")
         written.append(launch)
         overlay.write_text(overlay_text, encoding="utf-8")

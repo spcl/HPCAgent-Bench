@@ -30,7 +30,8 @@ def test_a_canon_db_alone_draws_its_columns_over_the_baseline(tmp_path: pathlib.
     with connect(canon_db) as conn:
         frame.to_sql("canon", conn, index=False)
     out = tmp_path / "figures" / "compilers.pdf"
-    plot.plot(plot.Options(canon_db=canon_db, canon_columns="pluto,dace_cpu", out=out))
+    written = plot.plot(plot.Options(canon_db=canon_db, canon_columns="pluto,dace_cpu", out=out))
+    assert written == (out,)
     assert out.is_file()
     assert out.with_suffix(".png").is_file()
     kernels = pd.read_csv(out.with_name("compilers-kernels.csv"))

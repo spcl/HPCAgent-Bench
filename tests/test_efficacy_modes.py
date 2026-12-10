@@ -6,8 +6,10 @@ import dataclasses
 import math
 import pathlib
 
+import matplotlib.pyplot as plt
 import pandas as pd
 import pytest
+from matplotlib.collections import PathCollection, PolyCollection
 
 from hpcagent_bench.stats import summary
 from hpcagent_bench.stats.figures import efficacy, marks
@@ -61,6 +63,27 @@ def test_relative_mode_draws_one_mark_per_column_and_the_baseline_band(
     config = dataclasses.replace(base, mode=marks.Mode.RELATIVE)
     out = efficacy.figure_dot_row([("Blind", "no-score", stats, frame)], tmp_path / "dots.pdf", config=config)
     assert pathlib.Path(out).with_suffix(".pdf").exists()
+
+
+def test_relative_token_changes_stay_scatter_under_the_violin_default() -> None:
+    """The ratio of means is not the location of the differently distributed per-kernel token ratios."""
+    frame = fixtures.one_setup_raw(off_tokens=1000.0, on_tokens=500.0)
+    (row,) = efficacy.relative_rows(frame)
+    series = efficacy.reduce_pair(*efficacy.skill_halves(frame))
+    assert series is not None
+    assert row.treated.y == pytest.approx(math.log2(series.y))
+    assert row.treated.y_samples == ()
+    fig, ax = plt.subplots()
+    config = dataclasses.replace(efficacy.DEFAULT_CONFIG, mode=marks.Mode.RELATIVE, mark=marks.Mark.VIOLIN)
+    efficacy.draw_measure_row(ax, [row], efficacy.Measure.COST, "s", {}, config)
+    assert not [collection for collection in ax.collections if isinstance(collection, PolyCollection)]
+    offsets = [
+        tuple(offset)
+        for collection in ax.collections
+        if isinstance(collection, PathCollection)
+        for offset in collection.get_offsets()
+    ]
+    assert offsets == [(0.0, row.treated.y), (0.0, row.treated.y)]  # the marker and its white underlay
 
 
 def test_a_row_of_stub_columns_draws_with_no_key(tmp_path: pathlib.Path) -> None:

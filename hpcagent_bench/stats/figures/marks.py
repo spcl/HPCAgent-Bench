@@ -1,13 +1,16 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The options a speedup figure shares (:class:`Mode`, :class:`Mark`) and :func:`draw_estimate`, the one
-primitive that draws a point estimate with its interval under either mark. Text spellings live in
+primitive that draws a point estimate with its interval under every mark. Text spellings live in
 :mod:`hpcagent_agent.coded` (the ``Coded`` base of every closed category)."""
 
 import enum
 import math
-from typing import NamedTuple
+from collections.abc import Sequence
+from typing import NamedTuple, cast
 
+import matplotlib.collections
+import numpy as np
 from hpcagent_agent.coded import Coded
 from matplotlib.axes import Axes
 from matplotlib.typing import LineStyleType
@@ -23,6 +26,8 @@ __all__ = [
     "Mode",
     "draw_estimate",
     "draw_interval",
+    "draw_violin",
+    "violin_values",
 ]
 
 
@@ -42,6 +47,8 @@ class Mark(Coded):
     SCATTER = enum.auto()
     #: A bar from the axis reference to the estimate.
     BAR = enum.auto()
+    #: A sample-density body behind the estimate's marker.
+    VIOLIN = enum.auto()
 
 
 #: How many lightness steps (:func:`~hpcagent_bench.stats.palette.darken`) darker than its bar a bar's interval is.
@@ -49,12 +56,14 @@ BAR_INTERVAL_DARKEN: int = 2
 
 
 class Estimate(NamedTuple):
-    """One drawn point estimate and its interval, in axis units (``low``/``high`` NaN: no interval)."""
+    """One drawn point estimate and its interval, in axis units (``low``/``high`` NaN: no interval), plus the
+    samples behind its optional violin."""
 
     x: float
     value: float
     low: float
     high: float
+    samples: tuple[float, ...] = ()
 
 
 class IntervalStyle(NamedTuple):
@@ -81,6 +90,44 @@ def draw_interval(
     return bottom, top
 
 
+def violin_values(samples: Sequence[float], *, log10: bool = False, min_samples: int = 3) -> np.ndarray:
+    """The finite samples a KDE can draw, in density coordinates: log10-transformed when ``log10`` is true.
+    Fewer than ``min_samples`` values and a constant population have no density and return an empty array."""
+    values = np.asarray(samples, dtype=np.float64)
+    values = values[np.isfinite(values) & (values > 0.0)] if log10 else values[np.isfinite(values)]
+    values = np.log10(values) if log10 else values
+    if values.size < min_samples or np.ptp(values) == 0.0:
+        return np.empty(0, dtype=np.float64)
+    return values
+
+
+def draw_violin(
+    ax: Axes,
+    samples: Sequence[float],
+    x: float,
+    colour: str,
+    width: float,
+    *,
+    log10: bool = False,
+    min_samples: int = 3,
+    alpha: float = 0.22,
+    line_width: float = 0.6,
+) -> None:
+    """A violin of ``samples`` at ``x``, optionally estimated over their log10 values for a raw-value log axis;
+    no body below ``min_samples`` or for a constant population."""
+    values = violin_values(samples, log10=log10, min_samples=min_samples)
+    if values.size == 0:
+        return
+    parts = ax.violinplot([values], positions=[x], widths=width, showextrema=False)
+    for body in cast("list[matplotlib.collections.PolyCollection]", parts["bodies"]):
+        if log10:
+            for path in body.get_paths():
+                vertices = np.asarray(path.vertices, dtype=np.float64)
+                vertices[:, 1] = np.power(10.0, vertices[:, 1])
+                path.vertices = vertices
+        body.set(facecolor=colour, edgecolor=colour, alpha=alpha, linewidth=line_width, zorder=style.FILL_Z)
+
+
 def draw_estimate(
     ax: Axes,
     estimate: Estimate,
@@ -93,13 +140,14 @@ def draw_estimate(
     size: float = 74.0,
     width: float = 0.24,
     base: float = 0.0,
+    log10: bool = False,
 ) -> tuple[float, float]:
     """``estimate`` as ``mark`` in ``look``, with its interval (when both ends are finite) cut to ``bounds``.
 
     :data:`Mark.SCATTER` draws ``look.marker`` at the value (hollow unless ``filled``, area ``size``);
     :data:`Mark.BAR` a bar ``width`` wide from ``base`` to the value, its interval :data:`BAR_INTERVAL_DARKEN`
-    steps darker. Returns the interval ends drawn, NaN when
-    none is."""
+    steps darker; :data:`Mark.VIOLIN` adds a ``width``-wide density of ``estimate.samples`` behind that marker.
+    Returns the interval ends drawn, NaN when none is."""
     drawn = (math.nan, math.nan)
     if math.isfinite(estimate.low) and math.isfinite(estimate.high):
         # Over a filled bar of its own colour the interval would vanish: a bar's is drawn two steps darker.
@@ -113,5 +161,7 @@ def draw_estimate(
             edgecolor=look.colour, linewidth=line.width, zorder=style.FILL_Z,
         )  # fmt: skip
     else:
+        if mark is Mark.VIOLIN:
+            draw_violin(ax, estimate.samples, estimate.x, look.colour, width, log10=log10)
         style.point_mark(ax, estimate.x, estimate.value, look.colour, look.marker, filled, size=size)
     return drawn
