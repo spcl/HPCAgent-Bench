@@ -360,7 +360,12 @@ xGMI regardless.
 (`docker.io/spcleth/hpcagent-bench`); a push replaces the tag, and the digest pins a version.
 `--check` runs every registry gate (10 GB per layer, 100 GB per image, portable flavor, `-latest`
 tag) and sends nothing. Credentials come only from the environment. With `trivy` on `PATH` the preflight also writes a
-CVE report beside the archive (`.scan.txt`, its first line the digest); it informs and never refuses. A push that
+CVE report beside the archive (`.scan.txt`, its first line the digest); it informs and never refuses. Neither cluster
+ships trivy: `sh containers/images/install_trivy.sh` installs the pinned binary in `$HOME/.local/bin`, which
+`registry.sbatch` puts on `PATH`. `registry.sh scan <tag>... | --all` reports on the images as users pull them: trivy
+reads each tag from the registry, so it needs no local image and covers the other cluster's tags too. Each report lands
+in `$CE_IMAGES/cve/<tag>.scan.txt` (its first line `<repo>:<tag>@<digest>`, then HIGH and CRITICAL findings) beside the
+full `<tag>.scan.json`; the release notes link the reports of the release's images. A push that
 succeeded replaces the archive with a `.pushed` marker naming the tag and digest, and a role whose marker names its
 target counts as done, so `push --all` resumes after a partial failure.
 

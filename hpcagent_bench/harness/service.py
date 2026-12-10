@@ -2744,7 +2744,8 @@ def make_server(
 
     def acquire(priority: int) -> DeviceSlot:
         slot = pool.acquire(priority, threading.Event())  # never abandoned
-        assert slot is not None
+        if slot is None:
+            raise RuntimeError("the device pool returned no slot for a never-abandoned acquire")
         return slot
 
     handler = type(
