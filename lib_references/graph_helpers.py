@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import inspect
 from typing import Any
 
 import torch
@@ -50,22 +49,33 @@ def make_sg_graph(
     is_symmetric: bool = False,
     vertices_array: Any = None,
 ) -> Any:
+    """Build a pylibcugraph.SGGraph across RAPIDS 24/25/26 Cython signatures without inspect.signature."""
     props = pylibcugraph.GraphProperties(is_symmetric=is_symmetric, is_multigraph=False)
-    sig = inspect.signature(pylibcugraph.SGGraph)
-    kwargs: dict[str, Any] = {
+    base: dict[str, Any] = {
         "resource_handle": handle,
         "graph_properties": props,
-        "src_array": srcs,
-        "dst_array": dsts,
         "store_transposed": False,
         "renumber": False,
         "do_expensive_check": False,
     }
     if weights is not None:
-        kwargs["weight_array"] = weights
-    if vertices_array is not None and "vertices_array" in sig.parameters:
-        kwargs["vertices_array"] = vertices_array
-    return pylibcugraph.SGGraph(**kwargs)
+        base["weight_array"] = weights
+
+    # Try modern RAPIDS 25/26 names (src_or_offset_array/dst_or_index_array) first, then legacy names.
+    candidates: list[dict[str, Any]] = [
+        {"src_or_offset_array": srcs, "dst_or_index_array": dsts, **({"vertices_array": vertices_array} if vertices_array is not None else {})},
+        {"src_or_offset_array": srcs, "dst_or_index_array": dsts},
+        {"src_array": srcs, "dst_array": dsts, **({"vertices_array": vertices_array} if vertices_array is not None else {})},
+        {"src_array": srcs, "dst_array": dsts},
+    ]
+    last_exc: Exception | None = None
+    for extra in candidates:
+        try:
+            return pylibcugraph.SGGraph(**base, **extra)
+        except TypeError as exc:
+            last_exc = exc
+    assert last_exc is not None
+    raise last_exc
 
 
 def extract_edges_chunked(
