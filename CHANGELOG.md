@@ -21,6 +21,17 @@
   correct there does NOT mean correct at the graded size, and it never finalizes anything (read-only, idempotent).
 - The cluster router (`cluster/judge_service.py`) relays the new route name instead of 404ing.
 
+### Containers
+
+- CVE reports for published images (#269): `containers/images/install_trivy.sh` installs a pinned trivy (0.77.0,
+  sha256-checked) in `$HOME/.local/bin`, which `registry.sbatch` now puts on `PATH`, and `registry.sh scan <tag>... |
+  --all` writes a report per published tag as the registry serves it (`$CE_IMAGES/cve/<tag>.scan.txt`, first line
+  ref@digest). Reports stay informational; nothing refuses a push.
+- `containers/images/published_mpi_check.sbatch` (#265): the two-node MPI check on an image as users get it. It pulls
+  the role's tag from the registry next to the live image, compares the served digest with the role's `.pushed` marker,
+  runs `mpi_two_node_check.sbatch` under the production EDF pointed at the pull, and appends one line (tag, digest,
+  marker match, verdict) to `$CE_IMAGES/published-check/mpi-two-node.log`. Run by hand after each push on each cluster.
+
 ## Unreleased
 
 ### Benchmark
