@@ -19,6 +19,8 @@
 #   ROLE=judge-cuda sbatch -A <account> -p normal containers/images/published_mpi_check.sbatch   # Daint, GH200
 #   ROLE=judge-cpu sbatch -A <account> -p normal containers/images/published_mpi_check.sbatch    # Daint, aarch64
 #
+# As a line of a fused job (launch_fused.sbatch) set REPO: the launcher points SLURM_SUBMIT_DIR at its own checkout.
+#
 # One line per run is appended to $CE_IMAGES/published-check/mpi-two-node.log: date, job, tag, served digest, whether
 # it matches the marker, and the check's verdict.
 set -uo pipefail
@@ -41,7 +43,11 @@ edf_src="${EDF_PATH%%:*}/${edf_name}.toml"
 dir="${CE_IMAGES}/published-check"
 mkdir -p "${dir}"
 out="${dir}/${tag}.sqsh"
-OUT="${out}" bash "${here}/registry.sh" pull "${ROLE}" || { echo "PUBLISHED-MPI FAIL: pull of ${tag}" >&2; exit 1; }
+# On the first node of this allocation (or of a fused line's slice, whose launcher runs this script on its own node):
+# the pull moves tens of GB through podman and /dev/shm.
+mapfile -t nodes < <(scontrol show hostnames "${SLURM_JOB_NODELIST:?not inside an allocation}")
+OUT="${out}" srun -N1 -n1 -w "${nodes[0]}" -c "${SLURM_CPUS_ON_NODE:-8}" bash "${here}/registry.sh" pull "${ROLE}" \
+    || { echo "PUBLISHED-MPI FAIL: pull of ${tag}" >&2; exit 1; }
 served="$(<"${out}.digest")"
 marker="${CE_IMAGES}/${sqsh%.sqsh}.pushed"
 recorded="$(cut -d' ' -f2 "${marker}" 2>/dev/null || true)"
