@@ -25,11 +25,11 @@ Before a launch, run the release smoke suite on the login node from the checkout
 
 ## Binding rules
 
-- **At most 36 nodes in flight**, shared with the other team on the machine. `MAX_NODES=<n>` caps one `submit.sh`
-  call at `n` nodes (section 0).
+- **At most 36 nodes in flight**, shared with the other team on the machine. The `scheduler` block's
+  `max_nodes` caps one launch at `n` nodes (section 0).
 - **Partition `mi300`.** The `beverin` entry names it; `--partition <p>` or `SBATCH_PARTITION` overrides it. The
-  hardware (`--hardware`, `HPCAGENT_BENCH_HARDWARE`, or the system's) is separate: another hardware needs a
-  `[hardware.<hardware>]` layer (mi200: section 0, `--system beverin-mi200`).
+  hardware is separate: it is the YAML's `resources` block (another hardware needs a
+  `[hardware.<hardware>]` layer; mi200: section 0, `--system beverin-mi200`).
 - **Never pass `--nodes` by hand.** `setup_nodes.sh` sums `INFERENCE_NODES + AGENT_NODES +
   JUDGE_NODES` from the setup's `.env`; `services.sbatch` exits 2 when the allocation disagrees.
 - **One account per experiment.** Pass `--account <project>` to `submit.sh`, or export `SBATCH_ACCOUNT` (or set it in
@@ -41,21 +41,27 @@ Before a launch, run the release smoke suite on the login node from the checkout
 
 ## 0. Submit a setup
 
-`submit.sh` stages every MODELS x LANGUAGES x PACKETS x HARNESSES setup of one `experiments.toml` experiment
-(`BASE`) over one tag (`TAG` or `KERNELS_FILE`) and, with `SUBMIT=1`, submits each as a read-only
-snapshot `.rendered/<setup>-<UTC time>-<hash>.env`. Its header comment lists its knobs (environment) and its job
-flags: `--system`, `--account`, `--partition`, `--gpus-per-node`, `--hardware`, `--time`, `--nice`. A flag beats its
-environment variable, which beats the system's `systems.yaml` entry; without `--system`, a partition picks the entry
-of the same cluster that serves it (`--partition mi200` on Beverin is `beverin-mi200`). A missing required value
-(account, GPUs per node) is an error naming its flag and variable. All of it resolves in `hpcagent-bench job options`, the one resolver.
+A launch is one YAML file: it names the `experiments.toml` base, the kernels (a `tag` or a
+`file`), the models, and the resources, scheduler and settings blocks. Shipped launches live in
+`examples/` (GH200 A/A one- and two-kernel, MI300 LLR40/SciComp40, self-hosted Kimi,
+hosted Kimi single-key and key-pool). `--experiment` names the file and is required; the only flags
+beside it are `--system`, `--account`, `--partition` and `--nice`; there is no global `--config`.
+The YAML owns every field it sets, including the required base, kernels and models, so ambient selectors cannot
+redirect the run. Resolution order is YAML, then explicit flags, then the environment, then defaults. A missing required
+value (account, GPUs per node) is an error naming its YAML field or scheduler/environment alternative, and an unknown model, packet,
+language or setting is an error naming the file and field: nothing falls back to another run. With
+`SUBMIT=1` each setup is submitted as a read-only snapshot
+`.rendered/<setup>-<UTC time>-<hash>.env`; without it, the run is a dry run printing the staged plan.
 
 ```bash
-J="--system beverin --account <project>"
-TAG=llr40 ../hpcagent_bench/cluster/submit.sh $J                                 # dry run: env + problems per setup
-TAG=llr40 MODELS="qwen38 oss120b" LANGUAGES="c hip" PACKETS="none lang-skills" SUBMIT=1 ../hpcagent_bench/cluster/submit.sh $J
-BASE=harness TAG=harness20 HARNESSES="claude miniswe" SUBMIT=1 ../hpcagent_bench/cluster/submit.sh $J
-BASE=mlscale TAG=mlscale20 LANGUAGES=hip SUBMIT=1 ../hpcagent_bench/cluster/submit.sh $J --nice 1500
+J="--account <project>"
+../hpcagent_bench/cluster/submit.sh --experiment examples/mi300-llr40.yaml --system beverin $J   # dry run
+SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment examples/gh200-aa-one-kernel.yaml --account <project>
 ```
+
+Hosted keys travel by key-var reference only (`INFERENCE_SERVICE_KEY_ENV`, or `INFERENCE_SERVICE_KEYS_FILE`
+for a shell without the keys): the YAML names the variable, never the key, and the existing key-pool
+behavior holds (`SWISSAI_RESEARCH_API_KEY*` expansion, dedup of repeated keys, one proxy per key).
 
 **New runs grade with the `strict_small_l2` check on** (the default of `grading.fp_checks`; `relative_atol` and
 `strict_small_sign` stay off), recorded per grade in `grades.gates` and `grades.strict_small` ([docs/matched_limits.md](../docs/matched_limits.md)): never mix such a run into a
@@ -70,7 +76,7 @@ with no `/submit` of its own has its best correct `/score` submitted); an experi
 every staged env records the outcome. A launch that must keep the defaults checks the stamp in every staged env:
 
 ```bash
-grep -LxE 'HPCAGENT_BENCH_RECORD_LIMITS_SOURCE=common' experiments/.env.* # prints the envs that override a limit
+grep -LxE 'HPCAGENT_BENCH_RECORD_LIMITS_SOURCE=common' .env.* # prints the envs that override a limit
 ```
 
 An arm that overrides a limit reads as unmatched against one that does not (`budgets.matched_limits`).
@@ -78,32 +84,31 @@ An arm that overrides a limit reads as unmatched against one that does not (`bud
 **A new campaign takes a fresh run root.** A setup's `RUN_ROOT` is
 `$SCRATCH/hpcagent-bench-runs/<EXPERIMENT>-<STAMP>`, `STAMP` defaulting to today's date (`YYYYMMDD`). Every job folds
 into its own `$RUN_ROOT/<jobid>/results.db`, so no job appends into another job's database; but every job under one
-run root is one campaign to `owed` (`collect` counts their deliveries, `run` numbers the launches over them). A
-relaunch of an experiment whose root already holds results (the rc runs: `llr40-20261111v1rc`,
-`scicomp40-20261111v1rc`, ...) names a STAMP no earlier launch used, checked before submitting:
+run root is one campaign to `owed` (`collect` counts their deliveries, `run` numbers the launches over them).
+A relaunch needs a stamp no earlier launch used. The YAML's `experiment` and `stamp` fields name that root. Check it before
+submitting:
 
 ```bash
-STAMP=$(date +%Y%m%d)v1; EXPERIMENT=llr40
-ls -d "$SCRATCH/hpcagent-bench-runs/$EXPERIMENT-$STAMP" 2>/dev/null && echo "run root taken: pick another STAMP"
-STAMP=$STAMP TAG=llr40 MODELS=qwen38 SUBMIT=1 ../hpcagent_bench/cluster/submit.sh $J
+ls -d "$SCRATCH/hpcagent-bench-runs/<EXPERIMENT>-<STAMP>" 2>/dev/null && echo "run root taken: pick another stamp"
+SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment <run>.yaml $J
 ```
 
 `--nice` (`NICE`) defaults to the site layer's `HPCAGENT_BENCH_NICE`; a pending job gains priority
-with age, so submit the families that must finish first first. `--time` replaces the time limit computed from the
-tag.
+with age, so submit the families that must finish first first. `scheduler.time` replaces the time limit computed from
+the tag.
 
-`MAX_NODES=<n>` splits the setups of one call, in staging order, into waves whose node counts (`setup_nodes`) sum to at
-most `n`; every job of a wave depends `afterany` on every job of the previous wave, the first wave on `DEPEND_ON`, and
-every wave `afterany` on the call's prepare and golden jobs (the golden jobs `afterany` on the prepare job). A prepare or
-golden job with a failed kernel, named in its log, ends nonzero but cancels no wave: what it left missing is computed
-at grade time, and a kernel the wave's staging cannot stage (`materialize_shared.sh: no signature`) starts no episode,
-so its runs stay owed (`hpcagent-bench owed`).
+`scheduler.max_nodes` splits the setups of one call, in staging order, into waves whose node counts (`setup_nodes`) sum
+to at most `n`; every job of a wave depends `afterany` on every job of the previous wave, the first wave on
+`scheduler.depend_on`, and every wave `afterany` on the call's prepare and golden jobs (the golden jobs `afterany` on the
+prepare job). A prepare or golden job with a failed kernel, named in its log, ends nonzero but cancels no wave: what it
+left missing is computed at grade time, and a kernel the wave's staging cannot stage
+(`materialize_shared.sh: no signature`) starts no episode, so its runs stay owed (`hpcagent-bench owed`).
 A setup of more than `n` nodes is refused. The dry run prints each wave (`wave <i>/<count>: <nodes> nodes`) before its
-setups. `REPEAT=<k>` runs `k` agents per kernel in each setup's job (default the base's `SUBMIT_REPEAT`, else 1).
+setups. `repeat: <k>` runs `k` agents per kernel in each setup's job (default the base's `SUBMIT_REPEAT`, else 1).
 
 ```bash
-BASE=git-scicomp TAG=gitscicomp10 MODELS="qwen38 oss120b" LANGUAGES=c PACKETS="none repo" REPEAT=5 MAX_NODES=32 \
-    ../hpcagent_bench/cluster/submit.sh $J                                       # dry run: prints the waves
+# <run>.yaml sets repeat: 5 and scheduler.max_nodes: 32.
+../hpcagent_bench/cluster/submit.sh --experiment <run>.yaml $J  # dry run: prints the waves
 ```
 
 One existing env file, no wrapper:
@@ -122,21 +127,21 @@ or split the tag. A smoke
 run is the same command with a short `--time`. Check the queue and budget first:
 `squeue -u "$USER" -o "%.10i %.30j %.9T %.10M %.5D %R"`.
 
-**mi200 (overflow, or a declared mi200 study; never pooled with mi300 data).** The `mi200` hardware (`--hardware mi200`, or `--system beverin-mi200`,
-whose entry also names partition `mi200` and 8 GCDs per node) swaps every `*_CE_ENV` to its `-mi200-` EDF, pins
-`[hardware.mi200]` (and its `models` tables) and `GPUS_PER_NODE`. The recorded study names `mi200` (default `<TAG>-mi200`; a `RECORD_STUDY` you pass must name it); qwen38 and oss120b have an
-mi200 serving layer. A study may run on mi200 as its hardware of record when it says so (its own study name, e.g.
+**mi200 (overflow, or a declared mi200 study; never pooled with mi300 data).** Set `resources.hardware: mi200`,
+or pass `--system beverin-mi200` (whose entry also names partition `mi200` and 8 GCDs per node). This swaps every
+`*_CE_ENV` to its `-mi200-` EDF, pins `[hardware.mi200]` (and its `models` tables) and `GPUS_PER_NODE`. The recorded
+study names `mi200` (default `<TAG>-mi200`; an explicit `record_study` must name it); qwen38 and oss120b have an mi200
+serving layer. A study may run on mi200 as its hardware of record when it says so (its own study name, e.g.
 `cpf-ml40-mi200`): its rows stay in that study and are never pooled with an mi300 one. A model mi200 cannot serve
 (kimi27sglang) runs its agents and judge there against the keyed endpoint of a serving job on mi300
 (`INFERENCE_SOURCE=endpoint`, [`docs/serving/cross-partition.md`](../docs/serving/cross-partition.md)); the row records
 mi200, the judge's hardware.
 
 ```bash
-EXPERIMENT=harness20-mi200 BASE=harness TAG=harness20 HARNESSES=claude SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --system beverin-mi200 --account <project>
-# kimi27sglang served on mi300 (serve-only.sbatch ACCESS=alps), agents and judge on mi200
-EXTRA_ENV_KV="INFERENCE_SOURCE=endpoint INFERENCE_NODES=0 INFERENCE_ENDPOINT_FILE=$SCRATCH/inference-server/<serving jobid>/endpoint.json" \
-    BASE=mlgpu40 TAG=ml40 MODELS=kimi27sglang LANGUAGES=hip RECORD_STUDY=cpf-ml40-mi200 SUBMIT=1 \
-    ../hpcagent_bench/cluster/submit.sh --system beverin-mi200 --account <project>
+SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment <harness20-mi200>.yaml --system beverin-mi200 --account <project>
+# The second YAML selects kimi27sglang on ml40, sets INFERENCE_SOURCE=endpoint and INFERENCE_NODES=0,
+# and points INFERENCE_ENDPOINT_FILE at the mi300 serving job's endpoint.json.
+SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment <kimi-on-mi200>.yaml --system beverin-mi200 --account <project>
 ```
 
 **A frozen campaign** sets `CE_IMAGE_RELEASE=v<N>` for every submission: every `*_CE_ENV` gains `-v<N>`, the EDFs
@@ -156,8 +161,8 @@ plus half again.
 | kimi27sglang | 20 (`[model.kimi27sglang]`) | 72000 | 2 |
 
 Agents stop at `AGENT_TIMEOUT_SECONDS`, not at the job's wall clock. One inference server does not
-carry 120 qwen38 agents (decode slows until the setup records almost nothing); split a long list with
-`KERNELS_FILE` instead.
+carry 120 qwen38 agents (decode slows until the setup records almost nothing); split a long list with a
+`kernels.file` selection instead.
 
 **A pp model is split for you.** A model that sets `AGENTS_PER_PIPELINE` (kimi27sglang, glm53) is submitted as one job per
 pipeline's agents: `ceil(problems / AGENTS_PER_PIPELINE)` jobs named `<setup>-p<k>`, each with `INFERENCE_REPLICAS=1`, the
@@ -169,7 +174,6 @@ run directories of their own under one run root, so `owed` and `extract` pool th
 fewer stays one job and is pinned to one pipeline. Why one pipeline per job: 40 agents on one pipeline evict each other's
 conversations from the radix cache (46% cache hits against 90% at 20), and a failed pipeline costs one job, not the setup.
 `SPLIT_PIPELINES=0` keeps the old single job (then `INFERENCE_REPLICAS` pipelines in it).
-
 **Reservations.** A submit reads `scontrol show reservation` and avoids every reservation that starts later, may hold
 nodes of the job's partition and does not list the submitter's user or account (`hpcagent_bench/cluster/reservations.py`).
 Reservations longer than 7 days (the standing ones) are ignored. A job ends at least 10 minutes before such a reservation
@@ -358,7 +362,7 @@ Judge shards written before the cancel stay under `$RUN_ROOT/<jobid>/judge/`.
 
 ## 6. ML scaling (`mlscale20`)
 
-Two jobs per result. The **agent job** (`BASE=mlscale ../hpcagent_bench/cluster/submit.sh`, section 0) runs the `dist_*`
+Two jobs per result. The **agent job** (`submit.sh --experiment <mlscale>.yaml`, section 0) runs the `dist_*`
 kernels in HIP, single submission; each grade runs strong and weak scaling at P = 1, 2, 4 from one
 build. The **grade job** is `hpcagent-bench job grade-under` in its gang shape
 ([docs/jobs.md](../docs/jobs.md#grade-under)): `grade-under worklist` asks every submission whose task scales
@@ -380,21 +384,23 @@ GANG_NODES=4 JUDGE_EDF=~/.edf/<judge>.toml hpcagent-bench job submit --nodes 16 
 
 Three arms on the kernels tactics has reference moves for, in `cpp` and `hip`, compared per kernel: the model
 writing source, tactics' reference moves with no model (the plugin's `tactics_reference` flavor, a tuner), and
-the model driving tactics (`PACKETS=tactics`; its packet submits the library `finalize` builds). The plugin is
+the model driving tactics (`packets: [tactics]`; its packet submits the library `finalize` builds). The plugin is
 the tactics release the study's own pins file names (docs/extending/plugins.md, "Pinning a plugin for a study"),
 checked out once; `submit.sh` pins the exported `HPCAGENT_BENCH_USER_PLUGIN_DIRS` into every setup it stages.
+
+All three YAML files use `base: tactics` and the `tactics12` kernel tag.
 
 ```bash
 printf '[plugins.tactics]\npackage = "dace-tactics"\nversion = "0.1.2"\nfolder = "plugin/tactics"\n' >"$SCRATCH/tactics12-pins.toml"
 export HPCAGENT_BENCH_USER_PLUGIN_DIRS=$(python helpers/scripts/user_plugins.py --pins "$SCRATCH/tactics12-pins.toml" \
     checkout "$SCRATCH/user-plugins" tactics)
 J="--system beverin --account <project>"
-BASE=tactics TAG=tactics12 MODELS=qwen38 LANGUAGES="cpp hip" PACKETS="none tactics" SUBMIT=1 \
-    ../hpcagent_bench/cluster/submit.sh $J
-BASE=tactics TAG=tactics12 MODELS=dace_cpu_canon_tactics_reference LANGUAGES=cpp SUBMIT=1 \
-    ../hpcagent_bench/cluster/submit.sh $J
-BASE=tactics TAG=tactics12 MODELS=dace_gpu_canon_tactics_reference LANGUAGES=hip SUBMIT=1 \
-    ../hpcagent_bench/cluster/submit.sh $J
+# tactics-model.yaml: models [qwen38], languages [cpp, hip], packets [none, tactics].
+SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment tactics-model.yaml $J
+# tactics-cpu.yaml: models [dace_cpu_canon_tactics_reference], languages [cpp], packets [none].
+SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment tactics-cpu.yaml $J
+# tactics-gpu.yaml: models [dace_gpu_canon_tactics_reference], languages [hip], packets [none].
+SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment tactics-gpu.yaml $J
 ```
 
 Submit the `hip` arms only once tactics keeps a GPU kernel's inputs on the device (its libraries take host
@@ -438,7 +444,7 @@ pointers today), and `icon_aes_graupel` only on a dace extended that starts its 
   `CONTEXT_LENGTH` and `AGENTS_PER_NODE` (`stream_idle_timeout.py`).
 - **`verdicts:` in the run report** is utilization advice, not scoring.
 - **Harness smokes** need about 2 h wall clock.
-- **The run-protocol smoke** (`BASE=smoke-protocol`, one real model) lowers the reply cap to 2048 and the wall clock
+- **The run-protocol smoke** (`base: smoke-protocol`, one real model) lowers the reply cap to 2048 and the wall clock
   to 1 h in its own experiment table, the one sanctioned place besides `[common]`. Proof of the continuation:
   `episodes.reply_cap = 2048`, `reply_cap_continuations > 0` (its cut replies are in `effective_tokens`, never in `lost_*`). Proof of the harness's
   submission: an episode with `auto_submit = 'best_scored'`, a `grades` row of `kind = 'promoted'` and none of

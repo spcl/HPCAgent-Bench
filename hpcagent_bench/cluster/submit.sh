@@ -1,79 +1,18 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Stage, and with SUBMIT=1 submit, the setups of one study: every MODELS x LANGUAGES x PACKETS x
-# HARNESSES combination of one experiments.toml experiment (BASE) over one tag (TAG or KERNELS_FILE). Each
-# setup is one services.sbatch job reading a read-only snapshot of its .env and problems file.
+# Stage the setups of one explicit experiment YAML; SUBMIT=1 (or scheduler.submit) submits each as one
+# services.sbatch job reading a read-only snapshot of its .env and problems file.
 #
-#   TAG=llr40 ./submit.sh --gpus-per-node 4                        # dry run: env + problems
-#   TAG=llr40 MODELS="qwen38 oss120b" LANGUAGES="c hip" PACKETS="none lang-skills" SUBMIT=1 \
-#       ./submit.sh --account <project> --partition <partition> --gpus-per-node 4
+#   hpcagent_bench/cluster/submit.sh --experiment experiments/examples/mi300-llr40.yaml --account <project>
+#   SUBMIT=1 hpcagent_bench/cluster/submit.sh --experiment experiments/examples/mi300-llr40.yaml --account <project>
 #
-# Job flags, each also an environment variable and a systems.yaml field, resolved in that order (flag, variable,
-# system) by `hpcagent-bench job options` (hpcagent_bench/cluster/systems.py); a missing required one is an error
-# naming its flag and variable. docs/configuration.md#job-shape-per-system lists them:
-#   --system S          a systems.yaml entry ($HPCAGENT_BENCH_SYSTEM; else the one of $SLURM_CLUSTER_NAME; else none)
-#   --account A         required to submit; refuses root          ($SBATCH_ACCOUNT)
-#   --partition P       optional, else the cluster's default      ($SBATCH_PARTITION)
-#   --gpus-per-node G   required; every role's GPU split divides it ($HPCAGENT_BENCH_JOB_GPUS_PER_NODE)
-#   --hardware P         the GPU generation whose images and serving layers the setups use ($HPCAGENT_BENCH_HARDWARE);
-#                       the base hardware ([common]) needs none unless the EDF names must be renamed
-#   --mem M             the job's node memory, an sbatch option (else the job script's own #SBATCH line)
-#   --agent-memory-gb / --agent-cpus / --container-memory / --container-cpus   the resource limits each setup's
-#                       job applies through its environment (RESOURCE_ENV below) and records with it; a limit
-#                       unset leaves the runtime's default (the agent cap is then a share of the node's RAM)
-#   --time T, --nice N  the sbatch time limit (else computed from the tag) and priority offset
-#
-# Knobs (environment):
-#   BASE              experiments.toml experiment (default experiment): budget, submission mode, grading keys.
-#                     Its SUBMIT_* keys are read here and never reach the job: SUBMIT_REPEAT,
-#                     SUBMIT_DEVICE (the recorded device).
-#   TAG | KERNELS_FILE   the tag: hpcagent_bench/tags/<tag>.txt, or one kernel per line
-#   MODELS            space-separated (default qwen38)
-#   LANGUAGES         space-separated (default: the base's LANGUAGE)
-#   PACKETS           space-separated packet specs, `none` for the control (default none)
-#   LIBRARIES_OF      a CPF packet: the control loads the libraries its form of each kernel calls (requests.allow
-#                     gains load) and its task says so, so the arms differ in the form alone (default empty: none)
-#   HARNESSES         claude (default), miniswe, optimas, anthropic, openai
-#   TEMPERATURES      sampling temperatures the serving engine applies, `default` for the model's own
-#                     (1.0 for every served model; default `default`). A setup at another value is
-#                     named -t<value> and records it in setups.temperature.
-#   OFFLOAD, OFFLOAD_RESIDENCY   a directive-offload setup: OFFLOAD=openmp, residency host|device
-#   EXPERIMENT, RECORD_STUDY, STAMP   setup and run-root name, recorded study (default TAG, <TAG>-<hardware> off the base hardware)
-#   REPEAT            agents per kernel, each its own slot (default the base's SUBMIT_REPEAT, else 1); REPEAT=5
-#                     runs every kernel of the tag five times in one job
-#   AGENTS_PER_NODE, AGENT_NODES, JUDGE_NODES   node counts pinned into every setup over the base's own
-#   DEADLINE          a wave deadline: it only ever shortens AGENT_TIMEOUT_SECONDS
-#   EXTRA_ENV_KV      KEY=VALUE words pinned into every setup (never a run-protocol key: refuse_protocol_pins);
-#                     SETUP_SUFFIX names such a variant
-#   SUBMIT=1, DEPEND_ON, BEGIN, NICE, HOLD=1, TIME_LIMIT   the sbatch side (submit_common.sh); NICE and
-#                     TIME_LIMIT are what --nice and --time set
-#   MAX_NODES         the most nodes the jobs of one wave hold together (positive integer; default empty: one
-#                     wave). The setups are split, in staging order, into waves whose node counts sum to at most
-#                     MAX_NODES; each wave's jobs depend afterany on every job of the previous wave, the first wave's
-#                     on DEPEND_ON. A setup of more than MAX_NODES nodes is refused. The dry run prints the waves and
-#                     each job's dependency, with job names in place of ids.
-#   PREPARE=0         submit no wave prepare job. By default one prepare job (prepare.sbatch --renders) renders what
-#                     the staged setups read -- numba, each setup's reference language (C for a language without a
-#                     CPU reference of its own), cpf-<device> for a CPF packet, plus the words of RENDERS (dace-sdfg)
-#                     -- and every wave waits on it to end (afterany). A job's log names the kernels that failed; a job
-#                     with any failed kernel, or one stopped at its walltime, ends nonzero but cancels no wave: a
-#                     wave's judges compute what is missing, and a kernel its staging could not stage (materialize_
-#                     shared.sh) starts no episode, which stays owed (hpcagent-bench owed).
-#   GOLDENS=0         submit no golden prep jobs. By default (with PREPARE) one job per staged language
-#                     (prepare.sbatch --steps grade on GOLDEN_NODES nodes, default 2) grades each kernel's reference
-#                     as /score and /submit grade it, after the render job, so no agent's grade pays the cold
-#                     reference cost; they wait on the render job, and every wave on them, to end (afterany). A
-#                     prepare job of the same experiment and renders, or a golden job of the same experiment and
-#                     language, that is still queued or running is waited on instead of queued again. Both load no user plugin: they grade references,
-#                     whose caches no plugin keys, and no plugin package is installed into their image.
-#   JOINT=1           run every staged setup in ONE job with one inference server and one judge
-#                     (hpcagent_bench/cluster/fuse_setups.py; docs/launch.md, Several setups in one job): the setups
-#                     must agree on every job-level key (model, serving, judge, node shape, limits), and none may be
-#                     split into parts. The job is named JOINT_NAME (default joint-<first setup>), its time limit is
-#                     the longest setup's, and each setup's records keep the setup's own name.
-#   ENV_ONLY=<dir>    stage each setup's .env alone, into <dir>: no problems file, no form check, no job. What a
-#                     regrade reads a recorded setup's grading keys from (hpcagent_bench.harness.grade_under)
+# --experiment is required. The only other flags are --system, --account, --partition and --nice;
+# experiment selections, resources and the remaining scheduler controls belong in the YAML. Resolution is
+# YAML, then explicit flags, then the environment, then defaults. A relative YAML path starts at the caller's
+# directory; its kernels.file starts at the YAML's directory. experiment.py validates every name before staging.
+# experiments/LAUNCH.md describes submissions and waves; docs/configuration.md describes scheduler resources.
+# ENV_ONLY=<dir> is the internal regrade interface; JOINT=1 stages the documented fused-judge mode.
 set -euo pipefail
 ulimit -c 0
 CLUSTER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -82,7 +21,8 @@ CLUSTER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CHECKOUT="$(cd -- "${CLUSTER_DIR}/../.." && pwd)"
 OPT=${OPT:-${CHECKOUT}}
 # The setups' generated files (.env.<setup>, problems-*.jsonl, .rendered/) live in experiments/, next to
-# the experiments.toml they render from; every relative path below is relative to it.
+# the experiments.toml they render from. Keep the caller's directory for a relative --experiment path.
+CALLER_DIR="${PWD}"
 cd -- "${CHECKOUT}/experiments"
 . "${OPT}/hpcagent_bench/cluster/env.sh"
 . "${CLUSTER_DIR}/setup_nodes.sh"
@@ -91,12 +31,50 @@ cd -- "${CHECKOUT}/experiments"
 . "${CLUSTER_DIR}/submit_common.sh"
 . "${CLUSTER_DIR}/container_runtime.sh"
 parse_job_flags "$@" || exit 2
+compile_experiment || exit 2
+# YAML wins over the environment: the launch assignments overwrite it.
+# shellcheck disable=SC1090
+set -a; . "${COMPILED_LAUNCH}"; set +a
+# YAML wins over explicit flags: a scheduler value the YAML sets displaces the flag.
+for _key in HPCAGENT_BENCH_SYSTEM SBATCH_ACCOUNT SBATCH_PARTITION NICE; do
+    if grep -qs "^${_key}=" "${COMPILED_LAUNCH}"; then
+        case "${_key}" in
+            HPCAGENT_BENCH_SYSTEM) _flag="--system" ;;
+            SBATCH_ACCOUNT) _flag="--account" ;;
+            SBATCH_PARTITION) _flag="--partition" ;;
+            NICE) _flag="--nice" ;;
+        esac
+        _kept=()
+        _skip=0
+        for _word in "${JOB_FLAGS[@]:-}"; do
+            if (( _skip )); then _skip=0; continue; fi
+            if [[ "${_word}" == "${_flag}" ]]; then _skip=1; continue; fi
+            if [[ "${_word}" == "${_flag}="* ]]; then continue; fi
+            _kept+=("${_word}")
+        done
+        JOB_FLAGS=("${_kept[@]:-}")
+        [[ "${_key}" != NICE ]] || NICE="$(grep -s "^NICE=" "${COMPILED_LAUNCH}" | tail -n 1 | cut -d= -f2- | tr -d "'")"
+    fi
+done
+unset _key _flag _kept _skip _word
 
 BASE=${BASE:-experiment}
 TAG=${TAG:-}
 KERNELS_FILE=${KERNELS_FILE:-}
-[[ -n "${TAG}${KERNELS_FILE}" ]] || { echo "set TAG or KERNELS_FILE" >&2; exit 2; }
-[[ -z "${KERNELS_FILE}" || -s "${KERNELS_FILE}" ]] || { echo "KERNELS_FILE ${KERNELS_FILE} is missing or empty" >&2; exit 2; }
+KERNELS=${KERNELS:-}
+if [[ -n "${KERNELS}" && -z "${KERNELS_FILE}" ]]; then
+    KERNELS_FILE="$(mktemp "${PWD}/.kernels-XXXXXX.txt")"
+    tr ',' '\n' <<<"${KERNELS}" | sed '/^[[:space:]]*$/d' >"${KERNELS_FILE}"
+fi
+[[ -n "${TAG}${KERNELS_FILE}" ]] || { echo "set tag, kernels_file or kernels in ${EXPERIMENT_FILE}" >&2; exit 2; }
+if [[ -n "${KERNELS_FILE}" ]]; then
+    if [[ "${KERNELS_FILE}" != /* && ! -f "${KERNELS_FILE}" ]]; then
+        _yaml_dir="$(dirname -- "${EXPERIMENT_FILE}")"
+        [[ -f "${_yaml_dir}/${KERNELS_FILE}" ]] || { echo "KERNELS_FILE ${KERNELS_FILE} is missing or empty" >&2; exit 2; }
+        KERNELS_FILE="${_yaml_dir}/${KERNELS_FILE}"
+    fi
+    [[ -s "${KERNELS_FILE}" ]] || { echo "KERNELS_FILE ${KERNELS_FILE} is missing or empty" >&2; exit 2; }
+fi
 MODELS=${MODELS:-qwen38}
 LANGUAGES=${LANGUAGES:-base}
 PACKETS=${PACKETS:-none}
@@ -323,6 +301,34 @@ stage_setup() {
     refuse_protocol_pins "${extra[@]}" || { rm -f "${staged}"; return 2; }
     for kv in "${kvs[@]}" "${user_kvs[@]}"; do pin_env_kv "${staged}" "${kv}" || return 2; done
     stage_resources "${staged}" || { rm -f "${staged}"; return 2; }
+    # Overlay settings: the experiment YAML's typed config leaves, as canonical
+    # HPCAGENT_BENCH_* names, so the staged env records them with typed defaults.
+    if [[ -n "${COMPILED_OVERLAY:-}" && -f "${COMPILED_OVERLAY}" ]]; then
+        while IFS= read -r kv; do
+            [[ -n "${kv}" ]] || continue
+            pin_env_kv "${staged}" "${kv}" || { rm -f "${staged}"; return 2; }
+        done < <("${HPCAGENT_BENCH_HOST_PYTHON}" -c '
+import sys, yaml
+from hpcagent_bench import config
+from hpcagent_bench.cluster.experiment import setting_text
+try:
+    doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
+except Exception as exc:
+    print(f"overlay {sys.argv[1]}: {exc}", file=sys.stderr)
+    raise SystemExit(2)
+def walk(node, prefix=""):
+    for key, value in (node or {}).items():
+        dotted = f"{prefix}.{key}" if prefix else key
+        if isinstance(value, dict):
+            walk(value, dotted)
+        elif dotted in config.FIELDS:
+            print(f"{config.env_name(dotted)}={setting_text(dotted, value)}")
+        else:
+            print(f"overlay {sys.argv[1]}: unknown config key {dotted!r}", file=sys.stderr)
+            raise SystemExit(2)
+walk(doc.get("settings") or {})
+' "${COMPILED_OVERLAY}") || { rm -f "${staged}"; return 2; }
+    fi
     local record_lang="${lang}${residency:+-${OFFLOAD}-device}" record_device
     record_device=$(base_value "${flat}" SUBMIT_DEVICE)
     # A tuner setup's harness is its layer's (tuner), whatever --harnesses named.
