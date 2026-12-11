@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 import pytest
@@ -199,7 +199,7 @@ def cost_of(key: str) -> float:
     return PARSE_COST.get(key.rsplit("/", 1)[0], 1.0)
 
 
-def shard_of(keys: list[str]) -> list[str]:
+def shard_of(keys: list[str], cost: Callable[[str], float] = cost_of) -> list[str]:
     """The slice of ``keys`` :data:`PARSE_SHARD` names, or all of them when it names none.
 
     The :data:`TIMEOUT_REASONS` entries are dealt FIRST and separately, one per shard, because
@@ -207,10 +207,12 @@ def shard_of(keys: list[str]) -> list[str]:
     :data:`PARSE_TIMEOUT_S` are 45 minutes of pure timeout on one container.
 
     Everything else is dealt LONGEST FIRST onto whichever shard carries the least so far, by
-    :func:`cost_of`. That is what balances the corpus -- a plain round-robin left 30.5 minutes on
-    one shard and 8.9 on another (see :data:`PARSE_COST`). Ties fall to the shard holding the fewest
-    kernels and then to the lowest index, so a corpus with nothing costed in it -- the partition
-    tests below -- still deals round-robin.
+    ``cost`` -- :func:`cost_of` (emit plus parse) unless the caller deals by another measure of
+    the same sweep's work, as the lowering gate does with its own measured seconds. That is what
+    balances the corpus -- a plain round-robin left 30.5 minutes on one shard and 8.9 on another
+    (see :data:`PARSE_COST`). Ties fall to the shard holding the fewest kernels and then to the
+    lowest index, so a corpus with nothing costed in it -- the partition tests below -- still
+    deals round-robin.
     """
     if not PARSE_SHARD:
         return keys
@@ -221,17 +223,17 @@ def shard_of(keys: list[str]) -> list[str]:
     if n < 1 or not 0 <= i < n:
         raise ValueError(f"HPCAGENT_BENCH_DACE_PARSE_SHARD={PARSE_SHARD!r}: index must be in [0, {n})")
     timeouts = [k for k in keys if REFUSED.get(k.rsplit("/", 1)[0]) in TIMEOUT_REASONS]
-    rest = sorted((k for k in keys if k not in frozenset(timeouts)), key=lambda k: (-cost_of(k), k))
+    rest = sorted((k for k in keys if k not in frozenset(timeouts)), key=lambda k: (-cost(k), k))
     load, held = [0.0] * n, [0] * n
     mine: list[str] = []
     for at, key in enumerate(timeouts):
-        load[at % n] += cost_of(key)
+        load[at % n] += cost(key)
         held[at % n] += 1
         if at % n == i:
             mine.append(key)
     for key in rest:
         at = min(range(n), key=lambda s: (load[s], held[s], s))
-        load[at] += cost_of(key)
+        load[at] += cost(key)
         held[at] += 1
         if at == i:
             mine.append(key)
