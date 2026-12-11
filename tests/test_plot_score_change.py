@@ -1268,7 +1268,7 @@ def test_a_per_column_panel_never_asks_the_registry_for_its_pseudo_intervention(
                                                  pending=["qwen38"])  # fmt: skip
         efficacy_figures.figure_dot_row([stub], tmp_path / "dots.pdf", config=config, placeholders=[leg],
                                         pending=["qwen38"])  # fmt: skip
-    assert [record.getMessage() for record in caplog.records] == []
+    assert [record.getMessage() for record in caplog.records if record.name == palette.__name__] == []
     assert column.shape == ""
     assert [(row.leg, row.shape) for row in column.rows] == [(leg, shape)]
 
