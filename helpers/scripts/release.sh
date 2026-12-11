@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Patch release vX.Y.Z -> vX.Y.(Z+1) of hpcagent-bench and hpcagent-agent (this repository only; every other
+# Patch release vX.Y.Z -> vX.Y.(Z+1) (--minor: vX.(Y+1).0) of hpcagent-bench and hpcagent-agent (this repository only; every other
 # package releases from its own repository).
 #
 #   helpers/scripts/release.sh                     # release a clean main equal to origin/main with green CI
 #   helpers/scripts/release.sh --without-green-ci  # the same before CI finished (warns)
 #   helpers/scripts/release.sh --dry-run           # build and smoke-test the next version; change nothing
+#   helpers/scripts/release.sh --minor             # minor release vX.(Y+1).0; combines with the flags above
 #
-# Order: bump the versions (unless pyproject.toml already holds an untagged version), commit and tag locally, build
+# Order: move our packages' `>=` pins to their newest PyPI releases (in the release commit, no pull request), bump the versions (unless pyproject.toml already holds an untagged version), commit and tag locally, build
 # + check + smoke-test the dists, upload them to PyPI, and only then push main and the tag and create the GitHub
 # release. A failure before the upload leaves nothing pushed:
 # `git reset --hard origin/main && git tag -d vX.Y.Z` undoes it. The CHANGELOG's top "## Unreleased" section (or a
@@ -26,11 +27,13 @@ PY="${root}/.venv/bin/python"
 
 dry=0
 without_ci=0
+minor=0
 for arg in "$@"; do
     case "${arg}" in
         --dry-run) dry=1 ;;
         --without-green-ci) without_ci=1 ;;
-        *) die "usage: $0 [--dry-run] [--without-green-ci]" ;;
+        --minor) minor=1 ;;
+        *) die "usage: $0 [--minor] [--dry-run] [--without-green-ci]" ;;
     esac
 done
 
@@ -47,7 +50,9 @@ fi
 old="$("${PY}" -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
 [[ "${old}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "version '${old}' is not X.Y.Z"
 # A version with no tag yet was staged ahead (a minor bump, say) and is released as written; else the patch moves.
-if git rev-parse -q --verify "refs/tags/v${old}" >/dev/null; then
+if git rev-parse -q --verify "refs/tags/v${old}" >/dev/null && ((minor)); then
+    new="${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1)).0"
+elif git rev-parse -q --verify "refs/tags/v${old}" >/dev/null; then
     new="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
 else
     new="${old}"
@@ -55,6 +60,60 @@ fi
 tag="v${new}"
 git rev-parse -q --verify "refs/tags/${tag}" >/dev/null && die "tag ${tag} exists already"
 echo "=== hpcagent-bench ${old} -> ${new} ==="
+
+# Our packages' `>=` bounds rise to their newest PyPI releases, and a [tool.uv.sources] git pin of one of them goes; the
+# bumps ride in the release commit (same rule as helpers/release_patch.sh of our other repositories).
+bumps="$("${PY}" - 0 <<'EOF'
+import json
+import pathlib
+import re
+import sys
+import time
+import tomllib
+import urllib.error
+import urllib.request
+
+OURS = ["dace-extended", "dace-fortran", "fp-arena", "dace-relayout", "dace-alloy", "dace-tactics", "hpcagent-bench"]
+dry = sys.argv[1] == "1"
+path = pathlib.Path("pyproject.toml")
+text = path.read_text()
+own = tomllib.loads(text)["project"]["name"]
+
+
+def newest(name: str) -> str:
+    """The newest PyPI version of ``name``, or "" while it has none (the query string skips the CDN's stale copy)."""
+    try:
+        with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/json?fresh={time.time_ns()}") as reply:
+            return json.load(reply)["info"]["version"]
+    except urllib.error.HTTPError:
+        return ""
+
+
+for name in OURS:
+    if name == own:
+        continue
+    bound = re.compile(rf'(["\']{re.escape(name)}(?:\[[^\]]*\])?>=)([0-9][0-9.]*)')
+    source = re.compile(rf'^{re.escape(name)} = \{{ git = "([^"]+)", (?:rev|tag|branch) = "([^"]+)" \}}\n', re.MULTILINE)
+    if not bound.search(text) and not source.search(text):
+        continue
+    version = newest(name)
+    if not version:
+        continue
+    for match in bound.finditer(text):
+        if match.group(2) != version:
+            print(f"{name}>={match.group(2)} -> >={version}")
+    text = bound.sub(rf"\g<1>{version}", text)
+    match = source.search(text)
+    if match is not None:
+        print(f"{name} source git {match.group(2)[:12]} -> PyPI {version}")
+        text = text[: match.start()] + text[match.end() :]
+# A sources table left empty goes too, with the comment lines right above it
+text = re.sub(r"(?:^#[^\n]*\n)*^\[tool\.uv\.sources\]\n(?=\n|\[|\Z)", "", text, flags=re.MULTILINE)
+if not dry:
+    path.write_text(text)
+EOF
+)"
+[[ -z "${bumps}" ]] || printf '=== our packages: newest releases ===\n%s\n' "${bumps}"
 
 # The three versions, and the exact pins of the packages released together (an install never pairs two releases).
 for file in pyproject.toml agent/pyproject.toml adapters/hpcagent_bench/pyproject.toml; do
@@ -67,7 +126,7 @@ for expect in "pyproject.toml:^version = \"${new}\"$" "agent/pyproject.toml:^ver
     "adapters/hpcagent_bench/pyproject.toml:\"hpcagent-bench==${new}\""; do
     grep -q "${expect#*:}" "${expect%%:*}" || die "${expect%%:*} lacks ${expect#*:}"
 done
-uv lock -q
+uv lock -q ${bumps:+--refresh}
 # The Harbor adapter's committed metadata carries the version (tests/test_harbor_adapter_registry.py).
 uv run -q python -m hpcagent_bench.export.harbor metadata > adapters/hpcagent_bench/adapter_metadata.json
 if grep -q "^## ${new} (unreleased)$" CHANGELOG.md; then
@@ -78,7 +137,7 @@ else
     die "CHANGELOG.md has neither '## Unreleased' nor '## ${new} (unreleased)' on its own line"
 fi
 git add -A
-git commit -q -m "Release ${tag}"
+git commit -q -m "Release ${tag}" ${bumps:+-m "${bumps}"}
 git tag -a "${tag}" -m "hpcagent-bench ${new}"
 
 # Build from the tagged commit (git archive: untracked files never reach a wheel), check, smoke-test.
