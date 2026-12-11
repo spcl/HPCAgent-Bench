@@ -161,8 +161,9 @@ TOKEN_KEYS = ("AGENT_MAX_TOKENS", "AGENT_MAX_OUTPUT_TOKENS")
 
 def test_no_model_layer_or_models_entry_sets_a_budget() -> None:
     """The wall clock lives on the experiment only, the token limits on [common] only: a model-level budget would
-    split a track by model, and no experiment here overrides a token limit (one that did would be recorded as
-    ``limits_source=experiment`` and match no other arm, docs/matched_limits.md)."""
+    split a track by model. An experiment that overrides a token limit is recorded as ``limits_source=experiment``
+    and matches no other arm (docs/matched_limits.md). tactics-phases is the one
+    experiment that does: its 20 h episodes need 400M consumed tokens (owner, 2026-12-11)."""
     assert all(str(env_spec.TABLES["common"].get(key, "")).isdigit() for key in TOKEN_KEYS)
     assert not set(env_spec.TABLES["tuner"]) & set(BUDGET_KEYS), "tuner"
     for kind in ("layer", "model", "requests"):
@@ -171,8 +172,10 @@ def test_no_model_layer_or_models_entry_sets_a_budget() -> None:
     for name, table in env_spec.TABLES["hardware"].items():
         for where, entry in [(name, table), *((f"{name}.models.{m}", e) for m, e in table.get("models", {}).items())]:
             assert not set(entry) & set(BUDGET_KEYS), f"hardware.{where}"
-    for name, experiment in env_spec.load_spec().items():
-        assert not set(experiment.env) & set(TOKEN_KEYS), f"experiment.{name}.env"
+    spec = env_spec.load_spec()
+    overriding = {name for name, experiment in spec.items() if set(experiment.env) & set(TOKEN_KEYS)}
+    assert overriding == {"tactics-phases"}, "experiments that override a token limit"
+    for name, experiment in spec.items():
         for model, entry in experiment.models.items():
             assert not set(entry) & set(BUDGET_KEYS), f"{name}.models.{model}"
 
