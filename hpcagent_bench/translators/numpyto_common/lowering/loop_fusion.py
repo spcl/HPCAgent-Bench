@@ -419,6 +419,12 @@ class LoopFusion:
         self.used: set[str] = set(params) | self.blocked
         for t in self.tables:
             self.used |= set(t)
+        # Per-scan caches (rebuilt before each greedy pass; a fusion mutates the tree):
+        # every Load name in the function, and the stored names of each top-level statement.
+        # Without them each candidate pair re-walks the whole tree -- quadratic on the
+        # largest lowered kernels, which is what stalled the corpus-wide lowering sweep.
+        self.loads_by_name: dict[str, list[ast.Name]] = {}
+        self.stores_by_stmt: dict[int, set[str]] = {}
 
     def fresh(self, prefix: str) -> str:
         while True:
@@ -435,6 +441,14 @@ class LoopFusion:
         changed = True
         while changed:
             changed = False
+            self.loads_by_name = {}
+            for n in walk_nodes(tree):
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                    self.loads_by_name.setdefault(n.id, []).append(n)
+            self.stores_by_stmt = {
+                id(s): {n.id for n in walk_nodes(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+                for s in tree.body
+            }
             for i, stmt in enumerate(tree.body):
                 producer = parse_nest(stmt)
                 if producer is None or producer.is_reduction:
@@ -473,7 +487,7 @@ class LoopFusion:
         in_consumer = {id(n) for n in walk_nodes(consumer.node) if isinstance(n, ast.Name)}
         prod_store = store_subscript(producer.tail[0])
         prod_base_id = id(prod_store.value) if prod_store is not None else -1
-        if any(id(n) not in in_consumer and id(n) != prod_base_id for n in loads(tree, pn)):
+        if any(id(n) not in in_consumer and id(n) != prod_base_id for n in self.loads_by_name.get(pn, [])):
             return False
         subscript_bases = {
             id(sub.value)
@@ -492,7 +506,7 @@ class LoopFusion:
         for stmt in tree.body:
             if stmt is producer.node or is_alloc_marker(stmt, pn):
                 continue
-            if any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id == pn for n in walk_nodes(stmt)):
+            if pn in self.stores_by_stmt.get(id(stmt), ()):
                 return False
         # Producer dependences: no self-read (discounting the store target's own base name),
         # no read of the consumer's output (fused, it would see per-iteration fresh values),
