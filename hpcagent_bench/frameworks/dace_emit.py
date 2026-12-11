@@ -21,6 +21,7 @@ import shlex
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Protocol
 
+from hpcagent_bench import premises
 from hpcagent_bench.frameworks.dace_options import DacePipelineOptions, from_env
 
 if TYPE_CHECKING:
@@ -156,14 +157,7 @@ def emit_program_sources(
         remove_transients=opts.remove_transients,
     )
     if spec is not None:
-        from hpcagent_bench.cpf import canonical
-
-        ctx = dataclasses.replace(
-            ctx,
-            small=canonical.small_symbols(spec),
-            nonnegative=canonical.nonnegative_symbols(spec),
-            positive=canonical.positive_symbols(spec),
-        )
+        ctx = dataclasses.replace(ctx, symbols=premises.symbol_facts(spec))
     sdfg = copy.deepcopy(sdfg)
     sdfg.name = name or f"{sdfg.name}_{pipe.name}"  # pyright: ignore[reportAttributeAccessIssue]  # dace types Property, not its str
     with pipeline_config(pipe.config), backend_config(target):
@@ -276,7 +270,7 @@ def emit_kernel_sources(
     generated ``@dace.program`` fresh (the on-disk SDFG cache is neither read nor written), and
     :func:`emit_program_sources` it. ``out_dir`` defaults to the kernel's ``.cache/emit/<pipeline>/``. ``frame``
     writes DaCe's frame units for a GPU target too, not the self-contained pair."""
-    from hpcagent_bench import array_facts, modules
+    from hpcagent_bench import modules
     from hpcagent_bench.autogen import ensure as autogen_ensure
     from hpcagent_bench.spec import KERNELS
 
@@ -322,7 +316,7 @@ def emit_kernel_sources(
     program = modules.member(module, bench.spec.func_name, DaceProgram)
     if not isinstance(program, DaceProgram):
         raise DaceEmitError(f"{bench.impl_module('dace')} names no @dace.program {bench.spec.func_name!r}")
-    array_facts.apply_to_program(bench.spec, program)
+    premises.apply_to_program(bench.spec, program)
     sdfg = program.to_sdfg(simplify=False)
     if standalone:
         from hpcagent_bench.cpf.canonical import fold_closure_arrays

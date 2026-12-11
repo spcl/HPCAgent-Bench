@@ -11,11 +11,14 @@ project = "HPCAgent-Bench"
 copyright = "2026 ETH Zurich and the HPCAgent-Bench authors"  # noqa: A001
 author = "SPCL @ ETH Zurich"
 
-extensions = ["myst_parser", "sphinx_rtd_theme", "sphinx.ext.autodoc"]
+extensions = ["myst_parser", "sphinx_rtd_theme", "sphinxcontrib.jquery", "sphinx.ext.autodoc"]
 autodoc_member_order = "bysource"
 myst_heading_anchors = 4
 exclude_patterns = ["_build"]
 html_theme = "sphinx_rtd_theme"
+html_theme_options = {"collapse_navigation": True}
+html_show_sourcelink = True
+html_title = "HPCAgent-Bench Documentation"
 
 REPO_URL = "https://github.com/spcl/HPCAgent-Bench/blob/main"
 LINK = re.compile(r"\]\((?!https?:|mailto:|#)([^)\s]+)\)")

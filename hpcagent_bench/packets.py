@@ -49,12 +49,12 @@ __all__ = [
     "expand_token",
     "fill_placeholder",
     "has_part",
-    "hue_order",
     "label",
     "lead",
     "leaves",
     "libraries_enabled",
     "main",
+    "packet_hue_order",
     "packet_lines",
     "page_applies",
     "page_file",
@@ -467,14 +467,14 @@ def control_label(treatments: Iterable[str]) -> str:
     return "No Packet"
 
 
-def hue_order() -> tuple[str, ...]:
+def packet_hue_order() -> tuple[str, ...]:
     """Registered packet keys in hue-assignment order, control dropped."""
     return tuple(tag for tag in tags.order("packets") if tag)
 
 
 def lead(parts: tuple[str, ...]) -> str:
     """The part that decides the hue: the earliest of ``parts`` in registry order (unregistered last, by name)."""
-    known = hue_order()
+    known = packet_hue_order()
 
     def rank(name: str) -> tuple[int, str]:
         return (known.index(name), "") if name in known else (len(known), name)

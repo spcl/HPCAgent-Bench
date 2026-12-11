@@ -89,6 +89,14 @@ def test_the_cluster_name_picks_the_system_and_an_unknown_cluster_picks_none() -
     assert systems.resolve(None, {}, {}).values == {}
 
 
+def test_ault_runs_agent_only_setups_on_cpu_nodes_and_its_partition_picks_the_entry() -> None:
+    resolved = systems.resolve(None, {}, {"SLURM_CLUSTER_NAME": "ault"}, systems.JOB_FIELDS)
+    assert (resolved.system, resolved.values["partition"], resolved.values["gpus_per_node"]) == ("ault", "long", "0")
+    assert resolved.extras["max_time_hours"] == "23"
+    verylong = systems.resolve(None, {"partition": "verylong"}, {"SLURM_CLUSTER_NAME": "ault"})
+    assert (verylong.system, verylong.extras["max_time_hours"]) == ("ault-verylong", "47")
+
+
 def test_a_systems_file_adds_a_system(tmp_path: pathlib.Path) -> None:
     extra = tmp_path / "systems.yaml"
     extra.write_text("mycluster:\n  partition: gpu\n  ntasks_per_node: 2\n  cpus_per_task: 32\n  gpus_per_task: 1\n")

@@ -70,8 +70,9 @@ PIECE_SHIFT_1 = np.uint64(reference.PIECE_BITS)
 PIECE_SHIFT_2 = np.uint64(2 * reference.PIECE_BITS)
 PIECE_MASK = np.uint64(reference.PIECE_MASK)
 WORDS = np.uint64(reference.NORMAL_WORDS)
-SCALE_21 = 0.5**reference.PIECE_BITS
-CENTRE = reference.PIECES * (1.0 - SCALE_21) / 2.0
+#: The normal draw's unit and centre: the reference's own, so the bits match.
+SCALE_21 = reference.NORMAL_SCALE
+CENTRE = reference.NORMAL_CENTRE
 
 
 @numba.njit(inline="always", cache=True)
@@ -167,7 +168,7 @@ def uniform(
     out: np.ndarray, first: int, seed: int, stream: int, block: int = BLOCK, threads: int | None = None
 ) -> np.ndarray:
     """Fill the float32 or float64 ``out`` with the uniform draw of the flat indices ``first`` onward."""
-    mantissa = reference.F64_BITS if out.dtype == np.float64 else reference.F32_BITS
+    mantissa = reference.mantissa_bits(out.dtype)
     arguments = (np.uint64(reference.key(seed, stream)), np.uint64(reference.WORD_BITS - mantissa), 0.5**mantissa)
     return run(uniform_kernel, out, first, arguments, block, threads)
 

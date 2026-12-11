@@ -36,7 +36,9 @@ class FakeDist:
 
 
 def installs(monkeypatch: pytest.MonkeyPatch, dists: dict[str, FakeDist]) -> None:
-    """Make ``metadata.distribution`` see exactly ``dists``."""
+    """Make ``metadata.distribution`` see exactly ``dists``, and ``import dace`` load the installed one (the runner's
+    real dace is no tree of its own: :func:`canonical.dace_commit` would read its stamp, not the fake's)."""
+    monkeypatch.setattr(canonical, "imported_dace_tree", lambda: None)
 
     def distribution(name: str) -> FakeDist:
         if name not in dists:

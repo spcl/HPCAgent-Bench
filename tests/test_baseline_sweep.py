@@ -24,7 +24,7 @@ import threading
 import pytest
 
 from hpcagent_bench import paths
-from hpcagent_bench.cluster import baseline, jobs
+from hpcagent_bench.cluster import baseline, jobs, render_pool
 from hpcagent_bench.cpf import canonical as cpf_canonical
 from hpcagent_bench.support.collect import canon_db
 
@@ -127,30 +127,46 @@ def canon_rows(sweep: baseline.Sweep) -> dict[str, dict]:
     return {str(row["kernel"]): row for row in canon_db.read(sweep.canon(), column=sweep.column)}
 
 
-# the rank split
+# the shared queue
 
 
-@pytest.mark.parametrize("size", [1, 2, 3, 4, 7])
-def test_the_ranks_split_a_tag_disjointly_and_completely(size: int) -> None:
-    tag_kernels = [f"k{index}" for index in range(10)]
-    shares = [jobs.share(tag_kernels, jobs.Rank(index, size)) for index in range(size)]
-    assert sorted(name for share in shares for name in share) == sorted(tag_kernels)
-    assert all(not set(a) & set(b) for i, a in enumerate(shares) for b in shares[i + 1 :])
+def test_slots_claiming_one_queue_time_every_kernel_once(tmp_path: pathlib.Path) -> None:
+    """The run phase has no fixed share: each slot times the next kernel no other slot of the job claimed, so a slow
+    kernel holds one slot while the others keep taking work, and still no kernel is timed twice or left out."""
+    opt = stub_checkout(tmp_path, WRITING_CLI)
+    sweep = sweep_of(tmp_path, opt, ("a", "b", "c"))
+    claims = baseline.claims_dir(sweep, baseline.Phase.RUN)
+    claims.mkdir(parents=True)
+    assert render_pool.claim(claims, "b", "another-node:rank1")
+    assert baseline.run(sweep, jobs.Rank(0, 2)) == 0
+    assert baseline.run(sweep, jobs.Rank(1, 2)) == 0
+    assert sorted(canon_rows(sweep)) == ["a", "c"]
+    assert sorted(path.name for path in claims.iterdir()) == ["a", "b", "c"]
 
 
-def test_a_rank_with_no_kernels_is_a_no_op_that_needs_no_dace_tree(
+def test_begin_drops_an_earlier_attempts_claims(tmp_path: pathlib.Path) -> None:
+    """A rerun of the column in the same job must not read its kernels as taken."""
+    sweep = sweep_of(tmp_path, stub_checkout(tmp_path, WRITING_CLI), ("a",))
+    for phase in (baseline.Phase.RENDER, baseline.Phase.RUN):
+        baseline.claims_dir(sweep, phase).mkdir(parents=True)
+        assert render_pool.claim(baseline.claims_dir(sweep, phase), "a", "earlier")
+    baseline.begin(sweep)
+    assert not any(baseline.claims_dir(sweep, phase).exists() for phase in (baseline.Phase.RENDER, baseline.Phase.RUN))
+
+
+def test_a_sweep_with_no_kernels_is_a_no_op_that_needs_no_dace_tree(
     tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """3 kernels over 4 ranks leave rank 3 empty. It must neither crash nor need a working checkout or a results
-    DB: a nonzero task exit makes ``srun`` tear down the sibling ranks that already have rows."""
+    """A rank must neither crash nor need a working checkout or a results DB when there is nothing to time: a
+    nonzero task exit makes ``srun`` tear down the sibling ranks that already have rows."""
     out_root = tmp_path / "out"
     out_root.mkdir()
     empty = tmp_path / "opt"
     empty.mkdir()
-    sweep = baseline.Sweep("stubcol", out_root, ("a", "b", "c"), "fuzzed", empty, {})
+    sweep = baseline.Sweep("stubcol", out_root, (), "fuzzed", empty, {})
     assert baseline.run(sweep, jobs.Rank(3, 4)) == 0
     out = capsys.readouterr().out
-    assert "no kernels assigned" in out
+    assert "no kernels" in out
     assert "0 rows" in out
 
 
@@ -266,7 +282,7 @@ def test_a_slot_worker_times_each_kernel_pinned_to_its_numa_domain_with_one_thre
     monkeypatch.setattr(judge_scheduler, "NUMA_NODE_ROOT", tmp_path / "numa")
     monkeypatch.setattr(native_call, "judge_slots", lambda: 4)
     opt = stub_checkout(tmp_path, PLACEMENT_CLI)
-    sweep = sweep_of(tmp_path, opt, ("k0", "k1", "k2", "k3"), managed=False)  # rank 2 of 4 times k2
+    sweep = sweep_of(tmp_path, opt, ("k0", "k1", "k2", "k3"), managed=False)  # rank 2 of 4, alone, claims them all
     native_call.set_assigned_device(2)
     try:
         assert baseline.run(sweep, jobs.Rank(2, 4)) == 0

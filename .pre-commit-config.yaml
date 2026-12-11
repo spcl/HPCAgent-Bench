@@ -5,7 +5,7 @@
 #   on commit:  runs automatically over staged files
 #
 # The single hook delegates to helpers/scripts/checks/check_format.py --fix -- the SAME script
-# the CI `format-check` job runs in check mode -- so local and CI share one
+# unit[0]'s Phase 0 lint step runs in check mode -- so local and CI share one
 # routing table (ruff format for .py, clang-format for C/C++, fprettify for Fortran,
 # all at 120 cols) and one skip policy (*_generated.*, plus the NATIVE references under
 # hpcagent_bench/benchmarks/, which are transcriptions). check_format owns the skip logic,
@@ -26,6 +26,13 @@ repos:
         require_serial: true
         # Extensions check_format can route; the skip policy lives in that script.
         files: '\.([cC]|cc|cpp|cxx|hpp|hh|hxx|[hH]|py|[fF]|[fF]90|[fF]03|[fF]08|[fF]95|[fF]or)$'
+      # Service keys: no value of a key variable (environment or ~/.config/hpcagent/secrets/*.env) and no literal
+      # assigned to a SWISSAI_/CSCS_ API key variable in any committed text file. Names a file and line, never a value.
+      - id: hpcagent_bench-secrets
+        name: no service key values or literal key assignments
+        entry: python3 helpers/scripts/checks/check_secrets.py
+        language: system
+        types: [text]
       # Copyright / SPDX header on the CORE package (scope + skip policy live in the
       # script: hpcagent_bench/ minus benchmarks/ + translators/, plus helpers/scripts/ tests/).
       - id: hpcagent_bench-headers

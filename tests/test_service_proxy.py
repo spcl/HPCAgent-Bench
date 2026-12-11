@@ -3,9 +3,10 @@
 """The key-slot proxy that run_cluster.sh starts for a proxied service, run for real: the pinned LiteLLM, the
 launcher's own config, one Anthropic-format tool call through it.
 
-LiteLLM 1.106 sends an Anthropic ``/v1/messages`` call for an ``openai/`` model to the service's Responses API
-(``/v1/responses``). The integration test puts a local mock of the service behind the proxy, so CI holds no key. The live
-test sends the same call to the hosted service and runs only when the key is in the environment::
+The launcher's config keeps LiteLLM 1.106 on the service's Chat Completions API (``/v1/chat/completions``) for an
+Anthropic ``/v1/messages`` call; without it LiteLLM calls the Responses API, which the service does not serve. The
+integration test puts a local mock of the service behind the proxy, so CI holds no key. The live test sends the
+same call to the hosted service and runs only when the key is in the environment::
 
     SWISSAI_API_KEY=... SWISSAI_BASE_URL=https://<service>/v1 pytest -m integration tests/test_service_proxy.py -k live
 
@@ -141,7 +142,7 @@ def assert_no_key_in(directory: pathlib.Path, key: str) -> None:
 
 
 def fixture_name(path: str) -> str:
-    """The fixture file of an upstream path: ``/v1/responses`` is ``responses.json``."""
+    """The fixture file of an upstream path: ``/v1/chat/completions`` is ``chat-completions.json``."""
     return path.removeprefix("/v1/").strip("/").replace("/", "-") + ".json"
 
 
@@ -238,8 +239,58 @@ def test_the_launcher_proxy_turns_an_openai_service_into_anthropic_tool_calls(tm
         status, reply = messages(url, "mock-model", master_key)
     assert status == 200, reply
     assert tool_inputs(reply) == [{"a": 17, "b": 25}]
-    assert MockService.seen == [("/v1/responses", f"Bearer {upstream_key}")]
+    assert MockService.seen == [("/v1/chat/completions", f"Bearer {upstream_key}")]
     assert_no_key_in(tmp_path, upstream_key)
+
+
+class ThrottledService(MockService):
+    """The mock service, refusing its first ``throttled`` calls with HTTP 429 and ``Retry-After: 1``."""
+
+    throttled = 0
+
+    def do_POST(self) -> None:  # noqa: N802 -- the name http.server dispatches to
+        if ThrottledService.throttled <= 0:
+            super().do_POST()
+            return
+        ThrottledService.throttled -= 1
+        self.rfile.read(int(self.headers["Content-Length"]))
+        MockService.seen.append((self.path, "429"))
+        body = json.dumps({"error": {"message": "rate limited", "type": "rate_limit_error"}}).encode()
+        self.send_response(429)
+        self.send_header("Retry-After", "1")
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def rate_limit_retries() -> int:
+    """The 429 retries the launcher's slot config grants (``RateLimitErrorRetries``)."""
+    retries = re.search(r"RateLimitErrorRetries: (\d+)", launcher_config("mock-model", "http://unused/v1", 0))
+    assert retries is not None, "the slot config no longer bounds the rate-limit retries"
+    return int(retries.group(1))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("beyond", [0, 1], ids=["within-retries", "beyond-retries"])
+def test_the_launcher_proxy_waits_out_throttling_only_up_to_its_retries(tmp_path: pathlib.Path, beyond: int) -> None:
+    """The proxy waits Retry-After and retries a 429 as often as the config grants, so that much throttling never
+    reaches the agent; one 429 more reaches the client, so no throttled request outlives its caller."""
+    retries = rate_limit_retries()
+    MockService.seen = []
+    ThrottledService.throttled = retries + beyond
+    with (
+        serving(ThrottledService) as base_url,
+        slot_proxy(tmp_path, "mock-model", base_url, "sk-slot0") as (url, master_key),
+    ):
+        status, reply = messages(url, "mock-model", master_key)
+    if beyond:
+        assert status == 429, reply
+        assert [auth for _, auth in MockService.seen] == ["429"] * (retries + 1)
+        return
+    assert status == 200, reply
+    assert tool_inputs(reply) == [{"a": 17, "b": 25}]
+    assert [auth for _, auth in MockService.seen] == ["429"] * retries + ["Bearer sk-slot0"]
 
 
 @pytest.mark.integration

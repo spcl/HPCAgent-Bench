@@ -12,10 +12,12 @@ import dataclasses
 import enum
 import os
 import pathlib
+import re
 import shlex
 import sys
+import time
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import pydantic
 from hpcagent_agent import network_policy
@@ -26,34 +28,34 @@ __all__ = [
     "CLAUDE_KEY_VARIABLE",
     "CLAUDE_MODEL_PINS",
     "ENDPOINT_FILE_KEY",
-    "FREE_ONLY_KEY",
     "POOL_DIR_KEY",
     "RECORD_NAME",
     "REQUIRED",
     "Api",
     "Auth",
     "EndpointProvenance",
+    "ModelList",
     "NodeProvenance",
     "PoolProvenance",
     "PoolServer",
-    "PricingListing",
     "Provenance",
     "ServedEndpoint",
     "Service",
     "ServiceProvenance",
     "Source",
     "TunerProvenance",
-    "check_free",
+    "check_model",
     "check_network",
     "claude_key_variable",
     "endpoint_launcher_env",
+    "expand_key_env",
     "from_environ",
     "launcher_env",
     "main",
-    "not_free",
+    "missing_model",
+    "model_list_headers",
     "pool_launcher_env",
     "pool_servers",
-    "pricing_url",
     "provenance",
     "record",
     "required_value",
@@ -127,10 +129,6 @@ CLAUDE_MODEL_PINS = (
     "CLAUDE_CODE_SUBAGENT_MODEL",
 )
 
-#: ``INFERENCE_SERVICE_FREE_ONLY=1``: run only while the provider's own listing prices the model at zero (checked
-#: at launch; a price can appear at any time).
-FREE_ONLY_KEY = "INFERENCE_SERVICE_FREE_ONLY"
-
 #: The block's keys, all required (a missing one is named, not read as "").
 REQUIRED = (
     "INFERENCE_SERVICE_PROVIDER",
@@ -159,6 +157,33 @@ class Service:
     #: The loopback port of key slot 0's proxy when the claude harness reaches the service through the per-node
     #: LiteLLM proxies (:func:`proxied`), slot k on ``proxy_port + k``; 0 when the agents reach it directly.
     proxy_port: int = 0
+
+
+def expand_key_env(key_env: str, environ: Mapping[str, str]) -> str:
+    """``key_env`` with each ``NAME*`` entry replaced by the set variables ``NAME`` and ``NAME_<n>`` (``NAME`` first,
+    then by ``n``), dropping one whose key an earlier entry already holds: a site that exports the same key under two
+    names still gets one slot per distinct key. Names listed without ``*`` pass through unchanged."""
+    names: list[str] = []
+    held: set[str] = set()
+    for entry in (name.strip() for name in key_env.split(",") if name.strip()):
+        if not entry.endswith("*"):
+            names.append(entry)
+            held.add(environ.get(entry, "").strip())
+            continue
+        prefix = entry[:-1]
+        pattern = re.compile(rf"{re.escape(prefix)}(?:_(\d+))?")
+        # The suffix of each set variable the pattern matches: None for the bare NAME, which sorts first.
+        suffix = {name: match[1] for name in environ if (match := pattern.fullmatch(name)) and environ[name].strip()}
+        if not suffix:
+            raise SystemExit(f"INFERENCE_SERVICE_KEY_ENV={entry}: no {prefix} or {prefix}_<n> is set")
+        for name in sorted(suffix, key=lambda name: -1 if suffix[name] is None else int(suffix[name])):
+            value = environ[name].strip()
+            if value in held:
+                print(f"{name} holds a key already listed; dropped", file=sys.stderr)
+                continue
+            held.add(value)
+            names.append(name)
+    return ",".join(names)
 
 
 def key_envs(service: Service) -> tuple[str, ...]:
@@ -209,6 +234,7 @@ def required_value(environ: Mapping[str, str], key: str) -> str:
 def from_environ(environ: Mapping[str, str]) -> Service:
     """The setup's service block, fully checked. Raises SystemExit with the offending key."""
     provider, base_url, model, tier, api, auth, key_env = (required_value(environ, key) for key in REQUIRED)
+    key_env = expand_key_env(key_env, environ)
     try:
         wire = Api.parse(api)
     except ValueError as exc:
@@ -239,6 +265,13 @@ def from_environ(environ: Mapping[str, str]) -> Service:
     for name in names:
         if not environ.get(name, "").strip():
             raise SystemExit(f"{name} is not set in the launching environment; export the service key there")
+    # One key per slot: a name listed twice, or two names holding the same key, would double that key's load.
+    holder: dict[str, str] = {}
+    for name in names:
+        value = environ[name].strip()
+        if value in holder:
+            raise SystemExit(f"{name} holds the same key as {holder[value]}; list every key once")
+        holder[value] = name
     return resolved
 
 
@@ -369,73 +402,85 @@ def endpoint_launcher_env(endpoint: ServedEndpoint) -> dict[str, str]:
     }
 
 
-class Endpoint(pydantic.BaseModel):
-    """One provider serving the model in a :class:`PricingListing`."""
-
-    model_config = pydantic.ConfigDict(extra="ignore", frozen=True)
-
-    provider_name: str = "?"
-    #: Metered unit -> price, as the provider spells it (a string number, or a discount number).
-    pricing: dict[str, str | float] = pydantic.Field(default_factory=dict)
-
-
-class ListingData(pydantic.BaseModel):
-    """One model of an endpoint listing, with its endpoints."""
+class ListedModel(pydantic.BaseModel):
+    """One model of a service's model list."""
 
     model_config = pydantic.ConfigDict(extra="ignore", frozen=True)
 
     id: str
-    endpoints: list[Endpoint] = pydantic.Field(default_factory=list)
 
 
-class PricingListing(pydantic.BaseModel):
-    """The body of :func:`pricing_url` (OpenRouter's ``/models/<id>/endpoints``)."""
+class ModelList(pydantic.BaseModel):
+    """The body of a service's ``GET /models``: OpenAI and Anthropic both answer ``{"data": [{"id": ...}, ...]}``."""
 
     model_config = pydantic.ConfigDict(extra="ignore", frozen=True)
 
-    data: ListingData | None = None
+    data: list[ListedModel] = pydantic.Field(default_factory=list)
 
 
-def pricing_url(service: Service) -> str:
-    """The OpenRouter-style listing of the providers serving ``service.model`` and their prices."""
-    return f"{service.base_url.rstrip('/')}/models/{service.model}/endpoints"
+def missing_model(listing: ModelList, model: str) -> str | None:
+    """Why ``listing`` does not offer ``model`` (the exact identifier), or None when it does."""
+    if any(entry.id == model for entry in listing.data):
+        return None
+    return f"the service does not list {model} among its {len(listing.data)} models"
 
 
-def not_free(listing: PricingListing, model: str) -> str | None:
-    """Why ``listing`` does not show ``model`` as free, or None: every endpoint must price EVERY metered unit at
-    zero; no endpoints or another model's listing is refused."""
-    data = listing.data
-    if data is None or data.id != model:
-        return f"the provider's listing does not describe {model}"
-    if not data.endpoints:
-        return f"the provider lists no endpoint serving {model}"
-    for endpoint in data.endpoints:
-        if not endpoint.pricing:
-            return f"an endpoint for {model} publishes no pricing"
-        for unit, price in endpoint.pricing.items():
-            if unit == "discount":
-                continue
-            try:
-                charged = float(price)
-            except (TypeError, ValueError):
-                return f"{model} prices {unit} as {price!r}, which is not a number"
-            if charged != 0.0:
-                return f"{model} is not free: {endpoint.provider_name} charges {price} per {unit}"
-    return None
+def model_list_headers(service: Service, key: str) -> dict[str, str]:
+    """The headers of a model-list request with ``key``, as the service takes its key (:class:`Auth`)."""
+    if service.auth is Auth.KEY_HEADER:
+        return {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    return {"Authorization": f"Bearer {key}"}
 
 
-def check_free(service: Service, timeout: float = 30.0) -> None:
-    """Refuse the launch unless the provider currently lists ``service.model`` as free."""
+#: Waits between model-list attempts a throttled or unreachable service gets, doubling from the first to the last,
+#: seconds: the launch waits it out and never refuses on it (user 12-01: a throttled key is retried over time).
+CHECK_WAITS = (30.0, 600.0)
+
+
+def transient(exc: Exception) -> bool:
+    """Whether a model-list failure may pass with time: a 429, a 5xx, or a lost or refused connection."""
+    import urllib.error
+
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    return isinstance(exc, OSError)
+
+
+def check_model(
+    service: Service,
+    environ: Mapping[str, str],
+    timeout: float = 30.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Refuse the launch unless the service lists the setup's exact model to every key the setup names: a model or
+    endpoint that is gone, or a key without access, ends the job before any node starts. A throttled, failing (5xx)
+    or unreachable service is asked again after a doubling wait (:data:`CHECK_WAITS`) for as long as the job runs.
+    The key is read by variable name and never printed."""
     import urllib.request
 
-    try:
-        with urllib.request.urlopen(pricing_url(service), timeout=timeout) as response:
-            listing = PricingListing.model_validate_json(response.read())
-    except (OSError, ValueError) as exc:
-        raise SystemExit(f"cannot confirm {service.model} is free ({pricing_url(service)}): {exc}") from exc
-    reason = not_free(listing, service.model)
-    if reason is not None:
-        raise SystemExit(f"{FREE_ONLY_KEY}=1 and {reason}; refusing to launch")
+    url = f"{service.base_url.rstrip('/')}/models"
+    first, last = CHECK_WAITS
+    for name in key_envs(service):
+        request = urllib.request.Request(url, headers=model_list_headers(service, environ[name]))
+        waits = 0
+        while True:
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    listing = ModelList.model_validate_json(response.read())
+                break
+            except (OSError, ValueError) as exc:
+                if not transient(exc):
+                    raise SystemExit(f"cannot list the models of {url} with the key in {name}: {exc}") from exc
+                wait = min(last, first * 2.0 ** min(waits, 16))
+                print(
+                    f"inference_service: {url} with the key in {name}: {exc}; asking again in {wait:.0f} s",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                sleep(wait)
+                waits += 1
+        if (reason := missing_model(listing, service.model)) is not None:
+            raise SystemExit(f"{reason} (key {name}); refusing to launch")
 
 
 def check_network(service: Service, environ: Mapping[str, str]) -> None:
@@ -650,13 +695,13 @@ def record(run_dir: pathlib.Path, environ: Mapping[str, str]) -> Provenance:
 
 
 def main(argv: list[str]) -> int:
-    """Command line: resolve a setup's inference source, or check it is free and reachable."""
+    """Command line: resolve a setup's inference source, or check that its model is listed and reachable."""
     parser = argparse.ArgumentParser(description="Resolve a setup's inference source.")
     parser.add_argument("--export", action="store_true", help="print the endpoint block for the launcher to eval")
     parser.add_argument(
-        "--check-free",
+        "--check-model",
         action="store_true",
-        help=f"when the setup sets {FREE_ONLY_KEY}=1, fail unless its model is free",
+        help="fail unless a service setup's endpoint lists its exact model to every key",
     )
     parser.add_argument(
         "--check-network",
@@ -675,8 +720,8 @@ def main(argv: list[str]) -> int:
     if args.write_pool is not None:
         print(write_pool_server(args.write_pool, os.environ))
         return 0
-    if args.check_free and os.environ.get(FREE_ONLY_KEY, "").strip() == "1":
-        check_free(from_environ(os.environ))
+    if args.check_model and source(os.environ) is Source.SERVICE:
+        check_model(from_environ(os.environ), os.environ)
     if args.check_network and source(os.environ) is Source.SERVICE:
         check_network(from_environ(os.environ), os.environ)
     if args.record is not None:

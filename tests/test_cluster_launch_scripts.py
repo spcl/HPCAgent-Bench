@@ -72,6 +72,7 @@ def test_a_fused_job_runs_each_line_on_its_own_nodes_and_hands_freed_nodes_to_th
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-4]",
             "FUSED_POLL_SECONDS": "0.1",
+            "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
     assert done.returncode == 0, done.stderr
@@ -82,6 +83,34 @@ def test_a_fused_job_runs_each_line_on_its_own_nodes_and_hands_freed_nodes_to_th
     assert len((logs / "903-c.out").read_text().split()[1].split(",")) == 3
     starts = [line.split()[2] for line in done.stdout.splitlines() if " start " in line]
     assert starts == ["a", "b", "c"]
+
+
+def test_a_run_id_another_launcher_of_the_job_claimed_is_skipped(tmp_path: pathlib.Path) -> None:
+    """Two launchers of one job whose ranges meet (job 774025: 774025200-203 named two lines each) never share a run
+    id: each claims its ids under $SCRATCH, and an id already claimed is skipped."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    for tool in ("scontrol", "squeue"):
+        (bin_dir / tool).chmod(0o755)
+    scratch = tmp_path / "scratch"
+    (scratch / ".hpcagent-bench-run-ids" / "9" / "901").mkdir(parents=True)
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"a 1 {tmp_path} -- true\nb 1 {tmp_path} -- true\n")
+    done = bash(
+        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SLURM_JOB_ID": "9",
+            "SLURM_JOB_NODELIST": "n[1-2]",
+            "FUSED_POLL_SECONDS": "0.1",
+            "FUSED_RELEASE_GRACE_SECONDS": "0",
+            "SCRATCH": str(scratch),
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    assert sorted(path.name for path in (tmp_path / "logs").glob("*.out")) == ["902-a.out", "903-b.out"]
 
 
 def test_a_fused_line_wider_than_the_allocation_is_dropped_so_freed_nodes_still_go_back(tmp_path: pathlib.Path) -> None:
@@ -106,20 +135,21 @@ def test_a_fused_line_wider_than_the_allocation_is_dropped_so_freed_nodes_still_
             "SLURMD_NODENAME": "n1",
             "UPDATES": str(updates),
             "FUSED_POLL_SECONDS": "0.1",
+            "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
     assert "never started (5 nodes, the launcher has 2)" in done.stdout
     assert " start wide " not in done.stdout
     assert updates.read_text().strip() == "update JobId=9 NodeList=n1"
 
 
-@pytest.mark.parametrize("auto_free", ["1", "0"])
+@pytest.mark.parametrize("hold", [False, True])
 def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
-    tmp_path: pathlib.Path, auto_free: str
+    tmp_path: pathlib.Path, hold: bool
 ) -> None:
     """Three 1-node runs, nothing queued behind them: a short run's node goes back to Slurm when it ends (the job
-    shrinks to the rest), the batch host never does, and FUSED_AUTO_FREE=0 keeps every node."""
+    shrinks to the rest), the batch host never does, and an @hold line keeps every node."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     updates = tmp_path / "updates.log"
@@ -130,7 +160,10 @@ def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"host 1 {tmp_path} -- true\nslow 1 {tmp_path} -- sleep 1\nshort 1 {tmp_path} -- true\n")
+    instances.write_text(
+        ("@hold\n" if hold else "")
+        + f"host 1 {tmp_path} -- true\nslow 1 {tmp_path} -- sleep 1\nshort 1 {tmp_path} -- true\n"
+    )
     done = bash(
         f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
         env={
@@ -139,12 +172,12 @@ def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
             "SLURM_JOB_NODELIST": "n[1-3]",
             "SLURMD_NODENAME": "n1",
             "FUSED_POLL_SECONDS": "0.1",
-            "FUSED_AUTO_FREE": auto_free,
+            "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
     assert done.returncode == 0, done.stderr
     released = updates.read_text().splitlines() if updates.exists() else []
-    if auto_free == "0":
+    if hold:
         assert released == []
     else:
         assert released[0] == "update JobId=9 NodeList=n1,n2", released
@@ -171,7 +204,7 @@ def test_a_fused_job_logs_each_runs_own_exit_status(tmp_path: pathlib.Path) -> N
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
             "FUSED_POLL_SECONDS": "0.1",
-            "FUSED_AUTO_FREE": "0",
+            "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
     assert done.returncode == 1, "a failed run fails the job"
@@ -212,6 +245,7 @@ def pool_fixture(tmp_path: pathlib.Path, demand: int) -> tuple[pathlib.Path, pat
         "SLURM_JOB_NODELIST": "n[1-3]",
         "SLURMD_NODENAME": "n1",
         "FUSED_POLL_SECONDS": "0.1",
+        "FUSED_RELEASE_GRACE_SECONDS": "0",
     }
     return instances, pool, env
 
@@ -227,15 +261,17 @@ def run_launcher(instances: pathlib.Path, env: dict[str, str]) -> subprocess.Com
     )
 
 
-@pytest.mark.parametrize("auto_free", ["1", "0"])
-def test_a_fused_pool_server_stops_once_no_setup_serves_from_its_pool(tmp_path: pathlib.Path, auto_free: str) -> None:
+@pytest.mark.parametrize("hold", [False, True])
+def test_a_fused_pool_server_stops_once_no_setup_serves_from_its_pool(tmp_path: pathlib.Path, hold: bool) -> None:
     """The server starts with the pool's first setup; when that setup ends, the server gets TERM instead of holding its
-    nodes, and the job, until the allocation ends, also when free nodes are kept (FUSED_AUTO_FREE=0). A server file
-    another job left in the pool is removed first."""
+    nodes, and the job, until the allocation ends, also when free nodes are kept (@hold). A server file another job
+    left in the pool is removed first."""
     instances, pool, env = pool_fixture(tmp_path, demand=0)
+    if hold:
+        instances.write_text("@hold\n" + instances.read_text())
     (pool / "servers").mkdir(parents=True)
     (pool / "servers" / "7701.json").write_text("{}")
-    done = run_launcher(instances, {**env, "FUSED_AUTO_FREE": auto_free})
+    done = run_launcher(instances, env)
     assert done.returncode == 0, done.stderr
     starts = [line.split()[2] for line in done.stdout.splitlines() if " start " in line]
     assert starts == ["srv-1", "user"], done.stdout
@@ -260,21 +296,12 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
         "SLURM_JOB_ID": "9",
         "SLURM_JOB_NODELIST": "n[1-2]",
         "FUSED_POLL_SECONDS": "0.1",
+        "FUSED_RELEASE_GRACE_SECONDS": "0",
     }
-    done = run_launcher(instances, {**env, "FUSED_AUTO_FREE": "0"})
-    assert done.returncode == 0, done.stderr
+    done = run_launcher(instances, env)
+    assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
     assert "never started (0 nodes, the launcher has 2): bad 1" in done.stdout
     assert " end good status=0 " in done.stdout
-
-
-@pytest.mark.parametrize("old", ["FUSED_MIN_LEFT_S", "FUSED_POLL_S"])
-def test_the_launcher_refuses_a_renamed_seconds_knob(tmp_path: pathlib.Path, old: str) -> None:
-    """Read silently, the old name would leave the default: a run started with too little time left, or a slow poll."""
-    instances = tmp_path / "instances.txt"
-    instances.write_text(f"good 1 {tmp_path} -- true\n")
-    done = run_launcher(instances, {"PATH": "/usr/bin:/bin", "SLURM_JOB_ID": "9", old: "1"})
-    assert done.returncode == 2
-    assert f"{old} is renamed {old}ECONDS" in done.stderr
 
 
 def test_a_fused_pool_server_starts_only_with_a_setup_of_its_pool(tmp_path: pathlib.Path) -> None:
@@ -287,7 +314,7 @@ def test_a_fused_pool_server_starts_only_with_a_setup_of_its_pool(tmp_path: path
     )
     instances.write_text(text + f"wide 3 {tmp_path} {setup}\n")
     done = run_launcher(instances, env)
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
     starts = [line.split()[2] for line in done.stdout.splitlines() if " start " in line]
     assert starts == ["a", "srv-1", "user"], done.stdout
     assert "never started (4 nodes, the launcher has 3)" in done.stdout
@@ -348,6 +375,7 @@ def test_a_launcher_started_as_a_step_hands_its_runs_the_jobs_cpus_not_the_steps
             "SLURM_CPU_BIND": "quiet,mask_cpu:1000000000000000000000001",
             "SLURM_CPU_BIND_LIST": "1000000000000000000000001",
             "FUSED_POLL_SECONDS": "0.1",
+            "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
     assert done.returncode == 0, done.stderr
@@ -753,3 +781,27 @@ def test_node_step_cores_counts_cores_not_hardware_threads(tmp_path: pathlib.Pat
             env={"PATH": f"{bin_dir}:/usr/bin:/bin", "SLURM_CPUS_ON_NODE": on_node},
         )
         assert done.stdout.strip() == cores, done.stderr
+
+
+def test_env_value_reads_the_last_assignment_of_a_key(tmp_path: pathlib.Path) -> None:
+    """env_layers.sh env_value is what the submit path reads a staged env with: a later assignment wins, as
+    sourcing the file reads it, and a key the file never sets reads empty."""
+    env = tmp_path / "setup.env"
+    env.write_text("A=1\nB=x=y\nA=2\n", encoding="utf-8")
+    done = bash(
+        f". {CLUSTER / 'env_layers.sh'}; printf '[%s]' "
+        f'"$(env_value {quote(str(env))} A)" "$(env_value {quote(str(env))} B)" '
+        f'"$(env_value {quote(str(env))} MISSING)"',
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "[2][x=y][]"
+
+
+def test_lang_device_marks_offload_setups_and_gpu_languages() -> None:
+    """submit_common.sh lang_device is the device rule submit.sh stages variant names and prepare renders with:
+    gpu for an offload setup or a GPU language, else cpu."""
+    source = f". {CLUSTER / 'submit_common.sh'}; lang_device"
+    assert bash(f"{source} c").stdout.strip() == "cpu"
+    assert bash(f"{source} cuda").stdout.strip() == "gpu"
+    assert bash(f"{source} triton-device").stdout.strip() == "gpu"
+    assert bash(f"{source} c", env={"OFFLOAD": "openmp"}).stdout.strip() == "gpu"

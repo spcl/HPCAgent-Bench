@@ -188,16 +188,20 @@ def build(
     frame = population.condition_rows(
         cost.priced(pd.concat([studies.read_observations(path) for path in observations], ignore_index=True), card)
     )
-    scores = [
-        score
-        for selection in selections
-        for setup, (model, condition) in sorted(
-            setup_names.candidate_setups(
-                frame, setup_names.setup_pattern(selection.experiment, selection.language)
-            ).items()
-        )
-        for score in track_scores(frame.loc[frame["setup"] == setup], setup, model, condition, policy)
-    ]
+    scores: list[TrackScore] = []
+    for selection in selections:
+        selected = [
+            score
+            for setup, (model, condition) in sorted(
+                setup_names.candidate_setups(
+                    frame, setup_names.setup_pattern(selection.experiment, selection.language)
+                ).items()
+            )
+            for score in track_scores(frame.loc[frame["setup"] == setup], setup, model, condition, policy)
+        ]
+        if not selected:
+            raise ValueError(f"no setup for {selection.experiment}:{selection.language} has a scored track")
+        scores.extend(selected)
     return Leaderboard(
         selections=tuple(selections),
         score_rule=score_rule.SCORE_RULE,
@@ -241,7 +245,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     cost.add_arguments(parser)
     args = parser.parse_args(argv)
     card = cost.resolve(args.cost_model, args.cost_models)
-    board = build(args.observations, args.experiment, population.KernelPolicy.parse(args.policy), card)
+    try:
+        board = build(args.observations, args.experiment, population.KernelPolicy.parse(args.policy), card)
+    except ValueError as error:
+        sys.stderr.write(f"leaderboard: {error}\n")
+        return 1
     if not board.scores:
         sys.stderr.write(f"leaderboard: no setup of {args.experiment!r} has a scored track\n")
         return 1

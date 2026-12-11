@@ -20,7 +20,7 @@ from tests.test_paired_setups import STATISTICS, load_study_module
 #: Nine per-kernel log ratios with distinct magnitudes.
 LOGS = [math.log(ratio) for ratio in (1.8, 2.4, 0.9, 1.3, 3.1, 1.1, 1.6, 0.95, 2.2)]
 
-TIMING_NAMES = "mannwhitney_delta"
+TIMING_NAMES = "mannwhitney_delta, mannwhitney_exact"
 
 
 @pytest.mark.parametrize(
@@ -43,7 +43,7 @@ TIMING_NAMES = "mannwhitney_delta"
         ),
         pytest.param(
             "statistics.correction",
-            "unknown correction 'wilcox'; registered: benjamini-hochberg",
+            "unknown correction 'wilcox'; registered: benjamini-hochberg, holm",
             id="correction",
         ),
         pytest.param(
@@ -187,6 +187,40 @@ def test_a_protocol_cannot_declare_an_unregistered_timing_test(monkeypatch: pyte
     with pytest.raises(RegistryError, match="unknown timing test 'welch'"):
         protocols.protocol("probe", protocols.Role.GRADE, protocols.Statistic.MEDIAN, inputs=1, repeat=5)
     assert protocols.PROTOCOLS["mw4x5-aa"].timing_test == protocols.PROTOCOLS["mw4x5"].timing_test
+
+
+@pytest.mark.parametrize("sizes", [(5, 5), (4, 7), (20, 20)])
+def test_the_grading_test_is_scipys_exact_mann_whitney_on_untied_samples(sizes: tuple[int, int]) -> None:
+    """The grade's test is pinned exact (scipy's ``auto`` turns asymptotic on ties or past 8 a side)."""
+    rng = np.random.default_rng(sum(sizes))
+    for _ in range(10):
+        first, second = rng.random(sizes[0]).tolist(), (rng.random(sizes[1]) + 0.2).tolist()
+        for side in significance.Side:
+            ours = significance.mannwhitney_exact(first, second, side).pvalue
+            assert ours == pytest.approx(
+                stats.mannwhitneyu(first, second, alternative=side.text, method="exact").pvalue
+            )
+    # 5 runs a side, fully separated: the smallest two-sided p, which survives Holm over four inputs at 0.05
+    assert significance.mannwhitney_exact([1, 2, 3, 4, 5], [6, 7, 8, 9, 10], significance.Side.TWO_SIDED).pvalue == (
+        pytest.approx(2 / 252)
+    )
+    assert protocols.ALPHA > 4 * 2 / 252
+
+
+def test_the_stratified_test_convolves_its_phases_and_a_tie_counts_one_half() -> None:
+    """Two fully separated 5 v 5 phases: only the two extreme orderings of 252 x 252 are as extreme. A tie on
+    each side of 1 v 1 is U = 1/2, the centre of its null: p = 1."""
+    separated = ([1.0, 2.0, 3.0, 4.0, 5.0], [6.0, 7.0, 8.0, 9.0, 10.0])
+    stratified = significance.stratified_mannwhitney([separated, separated], significance.Side.TWO_SIDED)
+    assert stratified.pvalue == pytest.approx(2 / 252**2)
+    assert significance.stratified_mannwhitney([([1.0], [1.0])], significance.Side.TWO_SIDED).pvalue == 1.0
+
+
+def test_holm_steps_down_and_stays_monotone() -> None:
+    assert significance.holm([0.01, 0.04, 0.03, 0.2]) == pytest.approx([0.04, 0.09, 0.09, 0.2])
+    assert significance.correct([0.01, math.nan, 0.02], test="holm") == pytest.approx(
+        [0.02, math.nan, 0.02], nan_ok=True
+    )
 
 
 def test_alpha_is_the_level_of_every_verdict_and_interval() -> None:
