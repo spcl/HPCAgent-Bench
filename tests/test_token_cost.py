@@ -72,7 +72,7 @@ def usage_line(call_input: int, output: int, reasoning: int = 0) -> str:
 def load_http_json() -> ModuleType:
     """The container's ``http_json`` tool, loaded the way the container does: by path, stdlib only."""
     path = REPO / "agent" / "hpcagent_agent" / "tools" / "http_json.py"
-    return module_at(path, "http_json")
+    return module_at(path)
 
 
 def test_a_legacy_dir_without_attempts_jsonl_also_counts_only_its_final_attempt(

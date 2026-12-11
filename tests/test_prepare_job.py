@@ -72,8 +72,8 @@ def test_the_prepared_grade_is_the_one_the_judge_store_serves(
         assert conn.execute("SELECT count(*) FROM baseline_timings").fetchone()[0], "no baseline race stored"
 
 
-@pytest.mark.parametrize(("broken", "status"), [({"k1"}, 0), ({"k1", "k2"}, 1)])
-def test_a_task_fails_only_when_its_whole_share_failed(
+@pytest.mark.parametrize(("broken", "status"), [({"k1"}, 1), ({"k1", "k2"}, 1)])
+def test_a_task_fails_when_any_kernel_of_its_share_failed(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, broken: set[str], status: int
 ) -> None:
     def sources(kernel: str, plan: Plan) -> None:
@@ -179,7 +179,7 @@ def test_renders_render_each_kernel_and_each_cpf_target_and_grade_nothing(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Per-kernel renders run per kernel of the task's share; each cpf target renders the share once, never verified;
-    a failed render is reported and the job goes on."""
+    a failed render is reported, the job goes on, and the task ends nonzero."""
     from hpcagent_bench.cpf import prerender as cpf_prerender
     from hpcagent_bench.cpf import verify as cpf_verify
 
@@ -198,7 +198,7 @@ def test_renders_render_each_kernel_and_each_cpf_target_and_grade_nothing(
     kernels = tmp_path / "kernels.txt"
     kernels.write_text("k1\nk2\nk3\n", encoding="utf-8")
     argv = ["--kernels-file", str(kernels), "--renders", "numba,c,fortran,cpf-cpu,cpf-gpu", "--cpf-cache", "C"]
-    assert prepare.main([*argv, "--rank", "0", "--ranks", "2"]) == 0
+    assert prepare.main([*argv, "--rank", "0", "--ranks", "2"]) == 1
     assert rendered == [("k1", "numba"), ("k1", "c"), ("k3", "numba"), ("k3", "c"), ("k3", "fortran")]
     assert targets == ["cpu", "gpu"]
 

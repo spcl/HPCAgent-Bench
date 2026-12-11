@@ -12,7 +12,7 @@ from typing import Annotated
 
 import pydantic
 from hpcagent_agent.driver import token_cost
-from hpcagent_agent.driver.agent_driver import CANCELLED_MARKER
+from hpcagent_agent.driver.agent_driver import CANCELLED_MARKER, result_event
 from hpcagent_agent.tools.http_json import EPISODE_FILE
 from hpcagent_agent.tools.mcp_server import SERVED_NAME
 
@@ -20,9 +20,11 @@ from hpcagent_bench import config, fused
 from hpcagent_bench.categories import RecordDevice
 from hpcagent_bench.harness import recording, results_db
 from hpcagent_bench.kernel_key import kernel_stem
-from hpcagent_bench.run_layout import TOKENS_NAME, WORKER_GLOB
+from hpcagent_bench.run_layout import CLAUDE_LOG, TOKENS_NAME, WORKER_GLOB
+from hpcagent_bench.stats.population import UNFINISHED_RESULT
 
 __all__ = [
+    "API_ERROR_PREFIX",
     "ENDED_BY",
     "PREVIOUS_CRASH",
     "PROMPT_FILE",
@@ -31,14 +33,17 @@ __all__ = [
     "RecordIdentity",
     "RecordLimits",
     "RecordResources",
+    "api_error_end",
     "episode_start",
     "episode_values",
     "fill",
     "ingest",
     "ledger_values",
+    "mark_unfinished",
     "model_call_rows",
     "prompt_values",
     "read_record",
+    "unfinished_end",
 ]
 
 #: Every worker's record under a job directory: ``agents/node-<n>/problem-<p>-worker-<w>/tokens.json``.
@@ -55,6 +60,10 @@ ENDED_BY: dict[int, str] = {
     #: The agent never ran: its MCP server did not connect (``stats.population.NOT_STARTED_RESULTS``).
     122: "mcp_unavailable",
 }
+
+#: How the CLI's closing text starts when it gave up on a request the service refused or lost after its own retries
+#: (``API Error: Request rejected (429) ...``): the agent did not end the run, so it never finished.
+API_ERROR_PREFIX = "API Error"
 
 #: ``previous_attempt_result`` of an attempt that ended on a returncode :data:`ENDED_BY` does not name.
 PREVIOUS_CRASH = "crash"
@@ -243,6 +252,9 @@ class EpisodeRecord(pydantic.BaseModel):
     reply_cap_continuations: Count | None = None
     #: Seconds the driver waited out throttled (HTTP 429) ends, which moved its deadline; None on an older record.
     throttled_seconds: float | None = None
+    #: The NAME of the environment variable holding the service key the episode leased (never its value); '' on a
+    #: local endpoint or a record written before per-key leases.
+    inference_key: str = ""
     #: An extended episode's harness submission (``owed run --class extend``): ``earlier`` when it was the best score of
     #: the leg before the extension, ``extension`` when of the extension; None for any other episode.
     promoted_leg: str | None = None
@@ -401,11 +413,41 @@ def fill(conn: sqlite3.Connection, episode_id: int, values: Mapping[str, results
         )
 
 
+def mark_unfinished(conn: sqlite3.Connection, job: int, ended: set[int]) -> int:
+    """Set ``result`` to :data:`UNFINISHED_RESULT` on every episode of ``job`` outside ``ended`` (the ones a driver
+    record filled) that holds no result: its driver died, or the job was killed, before the record was written, so
+    the episode never ended. Returns how many were marked."""
+    rows = conn.execute("SELECT id FROM episodes WHERE job = ? AND result = ''", (job,)).fetchall()
+    unfinished = [int(row[0]) for row in rows if int(row[0]) not in ended]
+    conn.executemany(
+        "UPDATE episodes SET result = ? WHERE id = ?", [(UNFINISHED_RESULT, episode) for episode in unfinished]
+    )
+    return len(unfinished)
+
+
+def api_error_end(worker_dir: pathlib.Path) -> bool:
+    """Whether the worker's transcript closed on an error whose text is an :data:`API_ERROR_PREFIX` (the CLI
+    gave up on the service); False without a closing event."""
+    event = result_event(worker_dir / CLAUDE_LOG)
+    return event is not None and event.is_error and event.text.startswith(API_ERROR_PREFIX)
+
+
+def unfinished_end(record: EpisodeRecord, worker_dir: pathlib.Path) -> bool:
+    """Whether the episode ``record`` ended never finished: the job did not cancel it, the driver named no end
+    (a returncode outside :data:`ENDED_BY`) and its transcript closed on an API error (:func:`api_error_end`). An
+    episode with no record never finished either (:func:`mark_unfinished`)."""
+    cancelled = (worker_dir / CANCELLED_MARKER).exists() or record.result == CANCELLED_MARKER
+    return not cancelled and record.returncode not in ENDED_BY and api_error_end(worker_dir)
+
+
 def ingest(conn: sqlite3.Connection, job_dir: pathlib.Path) -> tuple[int, int]:
-    """Fold every worker record under ``job_dir`` into its job's runs; returns ``(filled, unattributed)``.
+    """Fold every worker record under ``job_dir`` into its job's runs; returns ``(filled, unattributed)``. An
+    episode of the job no record ended (:func:`mark_unfinished`), or whose transcript closed on an API error the
+    driver did not name (:func:`unfinished_end`), is marked :data:`UNFINISHED_RESULT`.
 
     The setup identity is the record's own, else this process's (scoped to a fused wave's setup)."""
     filled = unattributed = 0
+    ended: set[int] = set()
     job = recording.job_of_dir(job_dir)
     for path in sorted(job_dir.glob(RECORD_GLOB)):
         record = read_record(path)
@@ -424,8 +466,14 @@ def ingest(conn: sqlite3.Connection, job_dir: pathlib.Path) -> tuple[int, int]:
             with scope:
                 episode_id = recording.open_episode_in_job(conn, record.episode_id, job)
         values = episode_values(record, (path.parent / CANCELLED_MARKER).exists()) | ledger_values(path.parent)
+        # A record that names no result still ended its episode: '' clears an earlier merge's unfinished mark.
+        values["result"] = values["result"] or ""
+        if unfinished_end(record, path.parent):
+            values["result"] = UNFINISHED_RESULT
         fill(conn, episode_id, values | prompt_values(conn, path.parent, record))
+        ended.add(episode_id)
         filled += 1
+    mark_unfinished(conn, job, ended)
     # An episode cut off before its record still names its kernel in its grades: the most-graded kernel wins.
     conn.execute(
         "UPDATE episodes SET kernel = (SELECT g.kernel FROM grades g WHERE g.episode_id = episodes.id"

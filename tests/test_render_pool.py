@@ -72,6 +72,18 @@ def test_a_kernel_another_node_claimed_is_not_rendered_here(
     assert re.findall(r"^CHILD (\S+)", capfd.readouterr().out, re.MULTILINE) == ["b"]
 
 
+def test_a_kernel_that_fails_to_render_fails_the_pool_and_the_others_still_render(
+    tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    pool = pool_of(tmp_path, ("bad", "good"))
+    (tmp_path / "child.py").write_text(REPORTING_CHILD + "sys.exit(kernel == 'bad')\n")
+    assert render_pool.render(pool) == 1
+    out = capfd.readouterr().out
+    assert sorted(re.findall(r"^CHILD (\S+)", out, re.MULTILINE)) == ["bad", "good"]
+    assert re.search(r"^render bad \(cpu\) on \S+: exit 1 ", out, re.MULTILINE)
+    assert re.search(r"^render good \(cpu\) on \S+: ok ", out, re.MULTILINE)
+
+
 def test_the_queue_holds_unknown_kernels_first_then_the_slowest(tmp_path: pathlib.Path) -> None:
     """A render never timed may be the slow one; of the rest, the slowest starts first so it does not end last."""
     cache = tmp_path / "cache"

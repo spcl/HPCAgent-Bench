@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Helper inlining: inlinable forms, the inliner, static-flag guards, constant-list loop unrolling."""
 
 import ast
@@ -992,10 +994,10 @@ def collect_assigned_names(stmts: Sequence[ast.stmt]) -> OrderedSet[str]:
 class SubstNames(ast.NodeTransformer):
     """Replace ``Name(p)`` references with the call-site expression /
     renamed local. Load-context substitution deep-copies the AST so
-    multiple substitutions don't share state; Store-context only
-    renames when the substitution target is itself a Name (so local
-    renames work but a param-arg replacement on a Store context is
-    silently rejected to keep AST validity)."""
+    multiple substitutions don't share state; Store-context renames
+    when the substitution target is a Name (the local-rename case) or
+    becomes the call site's subscript (``p += x`` on ``helper(a[s:e])``);
+    any other replacement is not a valid target and is left alone."""
 
     __slots__ = ("subst",)
 
@@ -1009,8 +1011,13 @@ class SubstNames(ast.NodeTransformer):
         repl = self.subst[node.id]
         if isinstance(node.ctx, ast.Load):
             return ast.fix_missing_locations(ast.parse(ast.unparse(repl), mode="eval").body)
-        # Store / Del context: only rename if the replacement is a
-        # bare Name -- that's the per-helper local-rename case.
+        # Store / Del context: a bare Name is the per-helper local-rename case.
         if isinstance(repl, ast.Name):
             return ast.Name(id=repl.id, ctx=node.ctx)
+        # ``p += x`` on a parameter bound to a slice of the caller's array updates that slice in place,
+        # as numpy's view does; the bare name wrote the caller's whole array (or a name it lacks).
+        if isinstance(repl, ast.Subscript):
+            target = copy.deepcopy(repl)
+            target.ctx = node.ctx
+            return ast.fix_missing_locations(target)
         return node

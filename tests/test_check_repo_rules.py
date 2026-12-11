@@ -15,7 +15,7 @@ from tests.fresh_module import module_at
 
 
 def rules() -> types.ModuleType:
-    return module_at(paths.ROOT / "helpers" / "scripts" / "checks" / "check_repo_rules.py", "check_repo_rules")
+    return module_at(paths.ROOT / "helpers" / "scripts" / "checks" / "check_repo_rules.py")
 
 
 def test_the_import_path_pattern_tells_an_edit_from_a_read() -> None:

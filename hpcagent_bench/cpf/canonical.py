@@ -18,12 +18,12 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pydantic
 
-from hpcagent_bench import array_facts, config, framework_cache, modules, paths, phase_clock
-from hpcagent_bench.cache_files import file_sha256
+from hpcagent_bench import config, framework_cache, modules, paths, phase_clock, premises
+from hpcagent_bench.cache_files import file_sha256, sha256_hex
 from hpcagent_bench.cpf import cache as cpf_cache
 from hpcagent_bench.cpf.cache import RenderVerdict, Role, Target
 from hpcagent_bench.spec import BenchSpec, plugin_module_name
-from hpcagent_bench.support.bindings.contract import binding_from_spec
+from hpcagent_bench.translators.numpyto_common.emit_io import generated_text, is_override
 from hpcagent_bench.translators.numpyto_common.naming import fptype_tag
 
 __all__ = [
@@ -50,6 +50,7 @@ __all__ = [
     "parse_program",
     "produce",
     "program_name",
+    "program_sha256",
     "resolve_program",
 ]
 
@@ -261,74 +262,28 @@ def dace_environment() -> dict[str, str]:
     return {k: v for k, v in sorted(os.environ.items()) if k.startswith("DACE_") and k not in DACE_PATH_VARIABLES}
 
 
-def small_symbols(spec: BenchSpec) -> frozenset[str]:
-    """The size symbols the manifest declares small for every configuration (``public.scales``)."""
-    return spec.public.small_symbols() if spec.public is not None else frozenset()
-
-
-def nonnegative_symbols(spec: BenchSpec) -> frozenset[str]:
-    """The symbols canonicalize may treat as non-negative: sizes, config knobs and integer scalar arguments, minus
-    ``public.negative`` (what the prompt tells the agent)."""
-    sizes = {name for preset in spec.parameters.values() for name in preset}
-    integer_scalars = {
-        arg.name
-        for arg in binding_from_spec(spec).args
-        if arg.kind == "scalar" and arg.dtype.startswith(("int", "uint"))
-    }
-    negative = set(spec.public.negative) if spec.public is not None else set()
-    return frozenset((sizes | set(spec.config_names) | integer_scalars) - negative)
-
-
-def positive_symbols(spec: BenchSpec) -> frozenset[str]:
-    """The size symbols canonicalize may treat as positive: at least 1 in every preset and over the whole fuzz range,
-    minus ``public.negative``."""
-    from hpcagent_bench import fuzz
-    from hpcagent_bench.spec import fuzz_bounds
-
-    sizes = {name for preset in spec.parameters.values() for name in preset} - spec.config_names
-    fuzzed = fuzz.resolve_ranges(spec.parameters, config_names=frozenset(spec.config))
-    negative = set(spec.public.negative) if spec.public is not None else set()
-    positive = set()
-    for name in sizes - negative:
-        bounds = [fuzz_bounds(preset[name]) for preset in spec.parameters.values() if name in preset]
-        if name in fuzzed:
-            bounds.append(fuzz_bounds(fuzzed[name]))
-        if all(bound is not None and bound[0] >= 1 for bound in bounds):
-            positive.add(name)
-    return frozenset(positive)
-
-
 def canonical_key(
-    program: pathlib.Path,
+    program_digest: str,
     commit: str,
     precision: str,
     target: Target,
-    small: frozenset[str] = frozenset(),
-    nonnegative: frozenset[str] = frozenset(),
-    positive: frozenset[str] = frozenset(),
-    array_facts: list[object] | None = None,
+    premise_key: dict[str, object] | None = None,
     specialize: bool = True,
 ) -> str:
-    """The canonical entry of ``program`` at dace ``commit`` for ``target``, keyed on ``small``, ``nonnegative``,
-    ``positive``, ``array_facts`` (:func:`hpcagent_bench.array_facts.key`) and an unspecialized finalize only when
-    set (so other entries keep their key)."""
+    """The canonical entry of the program whose bytes hash to ``program_digest`` (:func:`program_sha256`) at dace
+    ``commit`` for ``target``, keyed on the kernel's premises (:func:`hpcagent_bench.premises.key`) when given and
+    on an unspecialized finalize only when set (so other entries keep their key)."""
     options: dict[str, object] = {
         "precision": fptype_tag(precision),
         "target": target.text,
         "dace_env": dace_environment(),
         "producer": framework_cache.bench_tree_fingerprint(),
     }
-    if small:
-        options["small"] = sorted(small)
-    if nonnegative:
-        options["nonnegative"] = sorted(nonnegative)
-    if positive:
-        options["positive"] = sorted(positive)
-    if array_facts is not None:
-        options["array_facts"] = array_facts
+    if premise_key is not None:
+        options["premises"] = premise_key
     if not specialize:
         options["specialize"] = False
-    return cpf_cache.cache_key("canonical", file_sha256(program), commit, options)
+    return cpf_cache.cache_key("canonical", program_digest, commit, options)
 
 
 def emit_program(spec: BenchSpec) -> pathlib.Path | RenderFailure:
@@ -339,6 +294,26 @@ def emit_program(spec: BenchSpec) -> pathlib.Path | RenderFailure:
     if status.startswith("fail"):
         return RenderFailure(RenderVerdict.NOEMIT, status)
     return spec.sibling("_dace.py")
+
+
+def program_sha256(spec: BenchSpec) -> str | RenderFailure:
+    """The sha256 of the program :func:`emit_program` writes (a hand-written sibling's own bytes), rendered in
+    memory, or the ``noemit`` verdict. A cache lookup keys on it, so it neither writes the checkout nor reads a file
+    every other process of the checkout rewrites: keyed on the written file, ``stage`` missed when that file was
+    rewritten or could not be written between ``check`` and it (#263)."""
+    from hpcagent_bench import autogen
+    from hpcagent_bench.emit_bridge import bench_info_tempfile
+
+    sibling = spec.sibling("_dace.py")
+    if is_override(sibling):
+        return file_sha256(sibling)
+    numpy_py = spec.sibling("_numpy.py")
+    try:
+        with bench_info_tempfile(spec) as bench_info:
+            text = generated_text(autogen.dace_program_text(numpy_py, bench_info), source=numpy_py.name)
+    except Exception as exc:  # noqa: BLE001 -- the refusal is the verdict, as autogen.emit_targets reports it
+        return RenderFailure(RenderVerdict.NOEMIT, f"fail: {type(exc).__name__}: {exc}")
+    return sha256_hex(text.encode())
 
 
 def bind_precision(precision: str | None) -> None:
@@ -372,7 +347,7 @@ def parse_program(spec: BenchSpec, impl: pathlib.Path, precision: str) -> "SDFG 
     prog = resolve_program(module, impl, spec.func_name)
     if prog is None:
         return RenderFailure(RenderVerdict.NOPROGRAM)
-    array_facts.apply_to_program(spec, prog)
+    premises.apply_to_program(spec, prog)
     sdfg = prog.to_sdfg(simplify=PARSE_SIMPLIFY)
     fold_closure_arrays(prog, sdfg)
     return sdfg
@@ -406,34 +381,25 @@ def parse_kernel(spec: BenchSpec, numpy_py: pathlib.Path, precision: str) -> "SD
     return impl if isinstance(impl, RenderFailure) else parse_program(spec, impl, precision)
 
 
-def declare_small(sdfg: "SDFG", small: frozenset[str]) -> None:
-    """Declare each of the ``small`` symbols the SDFG has small (nested SDFGs inherit it)."""
+def declare_symbols(sdfg: "SDFG", facts: premises.SymbolFacts) -> None:
+    """Declare the ``small`` and ``positive`` symbols of ``facts`` the SDFG has (nested SDFGs inherit them); the
+    non-negative ones go to ``canonicalize`` itself."""
     from dace import symbolic
 
-    for name in sorted(small):
-        if name in sdfg.symbols:
-            sdfg.set_symbol_scale(name, symbolic.Scale.SMALL)
-
-
-def declare_positive(sdfg: "SDFG", positive: frozenset[str]) -> None:
-    """Declare each of the ``positive`` symbols the SDFG has positive (nested SDFGs inherit it)."""
-    from dace import symbolic
-
-    for name in sorted(positive):
-        if name in sdfg.symbols:
-            sdfg.set_symbol_assumptions(name, frozenset({symbolic.Predicate.POSITIVE}))
+    for name in sorted(facts.small & set(sdfg.symbols)):
+        sdfg.set_symbol_scale(name, symbolic.Scale.SMALL)
+    for name in sorted(facts.positive & set(sdfg.symbols)):
+        sdfg.set_symbol_assumptions(name, frozenset({symbolic.Predicate.POSITIVE}))
 
 
 def canonicalize_for(
     sdfg: "SDFG",
     target: Target,
-    small: frozenset[str] = frozenset(),
-    nonnegative: frozenset[str] = frozenset(),
-    positive: frozenset[str] = frozenset(),
+    symbols: premises.SymbolFacts = premises.NO_SYMBOL_FACTS,
     stats: dict[str, object] | None = None,
     specialize: bool = True,
 ) -> None:
-    """Step 3, in place: declare ``small``, ``positive`` and ``nonnegative`` symbols (others have unknown sign), canonicalize,
+    """Step 3, in place: declare the ``symbols`` facts (other symbols have unknown sign), canonicalize,
     offload on GPU, then finalize. Without the finalize tail the unit renders SEQUENTIAL; finalize rejects a GPU
     graph never offloaded. A ``stats`` dict is filled with canonicalize's record: the stage that settled each loop
     and the seconds spent, in total and inside Z3 and isl. ``specialize=False`` offloads and finalizes without the
@@ -441,14 +407,13 @@ def canonicalize_for(
     from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
 
-    declare_small(sdfg, small)
-    declare_positive(sdfg, positive)
+    declare_symbols(sdfg, symbols)
     canonicalize(
         sdfg,
         validate=True,
         validate_all=False,
         target=target.text,
-        nonnegative_symbols=sorted(nonnegative),
+        nonnegative_symbols=sorted(symbols.nonnegative),
         stats=stats,
     )
     # Named only when off: a dace-extended before 1.0.6 has no such option and keeps every specialized key working.
@@ -481,14 +446,7 @@ def produce(
         if isinstance(parsed, RenderFailure):
             cpf_cache.publish(cache_root, key, {**fields, **parsed._asdict()})
             return
-        canonicalize_for(
-            parsed,
-            target,
-            small_symbols(spec),
-            nonnegative_symbols(spec),
-            positive_symbols(spec),
-            specialize=specialize,
-        )
+        canonicalize_for(parsed, target, premises.symbol_facts(spec), specialize=specialize)
     except Exception as exc:  # noqa: BLE001 -- a raised error is a verdict worth remembering
         cpf_cache.publish(cache_root, key, {**fields, **failure(exc)._asdict()})
         return
@@ -533,16 +491,14 @@ def column_key(spec: BenchSpec, impl: pathlib.Path, precision: str, target: Targ
     """The canonical entry a dace canon column of ``target`` times ``spec`` from (``DaceFramework.cached_canonical``)
     and the baseline render phase fills ahead of it (:mod:`hpcagent_bench.cluster.render_pool`): the served dace
     commit's entry when ``cache_root`` holds it, else the installed dace's, the only one a render may publish under."""
+    program = file_sha256(impl)
     keys = [
         canonical_key(
-            impl,
+            program,
             commit,
             precision,
             target,
-            small_symbols(spec),
-            nonnegative_symbols(spec),
-            positive_symbols(spec),
-            array_facts.key(spec),
+            premises.key(spec),
         )
         for commit in dict.fromkeys((served_dace_commit(), dace_commit()))
     ]

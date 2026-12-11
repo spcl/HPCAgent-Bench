@@ -11,6 +11,8 @@ import dace
 import numpy as np
 import pytest
 
+from hpcagent_bench import premises
+from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.cpf import cache as cpf_cache
 from hpcagent_bench.cpf import canonical as cpf_canonical
 from hpcagent_bench.cpf.cache import RenderVerdict, Target
@@ -23,15 +25,15 @@ class FakeSpec:
 
     def __init__(self, short_name: str) -> None:
         self.short_name = short_name
-        self.public = None  # no public block: no small symbols (cpf_canonical.small_symbols)
+        self.public = None
 
 
 @pytest.fixture(autouse=True)
 def no_sign_facts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """:class:`FakeSpec` has no binding to read integer scalars from: these tests key and produce entries
-    without non-negative symbols, as a kernel declaring none would."""
-    monkeypatch.setattr(cpf_canonical, "nonnegative_symbols", lambda spec: frozenset())
-    monkeypatch.setattr(cpf_canonical, "positive_symbols", lambda spec: frozenset())
+    """:class:`FakeSpec` has no binding or presets to read symbols from: these tests key and produce entries
+    without premises, as a kernel declaring none would."""
+    monkeypatch.setattr(premises, "symbol_facts", lambda spec: premises.SymbolFacts())
+    monkeypatch.setattr(premises, "key", lambda spec: {})
 
 
 def program(tmp_path: pathlib.Path, text: str = PROGRAM) -> pathlib.Path:
@@ -52,8 +54,8 @@ def program(tmp_path: pathlib.Path, text: str = PROGRAM) -> pathlib.Path:
 def test_the_canonical_key_moves_with_the_program_the_commit_the_precision_and_the_target(
     tmp_path: pathlib.Path, text: str, commit: str, precision: str, target: Target
 ) -> None:
-    base = cpf_canonical.canonical_key(program(tmp_path), "commit", "fp64", Target.CPU)
-    assert cpf_canonical.canonical_key(program(tmp_path, text), commit, precision, target) != base
+    base = cpf_canonical.canonical_key(file_sha256(program(tmp_path)), "commit", "fp64", Target.CPU)
+    assert cpf_canonical.canonical_key(file_sha256(program(tmp_path, text)), commit, precision, target) != base
 
 
 @pytest.mark.parametrize(
@@ -104,7 +106,7 @@ def test_a_canonicalize_that_raises_is_cached_and_not_run_again(
     monkeypatch.setattr(cpf_canonical, "parse_program", parse)
     monkeypatch.setattr(cpf_canonical, "canonicalize_for", canonicalize)
     impl, cache = program(tmp_path), tmp_path / "cache"
-    key = cpf_canonical.canonical_key(impl, "commit", "fp64", Target.CPU)
+    key = cpf_canonical.canonical_key(file_sha256(impl), "commit", "fp64", Target.CPU)
     verdict = cpf_canonical.RenderFailure(RenderVerdict.FAIL, "ValueError: cannot lift")
     assert cpf_canonical.canonical_sdfg(FakeSpec("k"), impl, key, cache, "fp64", Target.CPU) == (verdict, False)
     assert cpf_canonical.canonical_sdfg(FakeSpec("k"), impl, key, cache, "fp64", Target.CPU) == (verdict, True)
@@ -122,7 +124,7 @@ def test_a_canonicalize_ended_by_a_signal_is_not_cached(
     monkeypatch.setattr(cpf_canonical, "parse_program", lambda spec, impl, precision: object())
     monkeypatch.setattr(cpf_canonical, "canonicalize_for", canonicalize)
     impl, cache = program(tmp_path), tmp_path / "cache"
-    key = cpf_canonical.canonical_key(impl, "commit", "fp64", Target.CPU)
+    key = cpf_canonical.canonical_key(file_sha256(impl), "commit", "fp64", Target.CPU)
     with pytest.raises(SystemExit):
         cpf_canonical.canonical_sdfg(FakeSpec("k"), impl, key, cache, "fp64", Target.CPU)
     assert cpf_cache.read_entry(cache, key) is None
@@ -160,7 +162,7 @@ def test_a_stats_dict_records_the_stage_that_settled_each_loop() -> None:
     settled by a named stage or left remaining, and the solver seconds are reported."""
     sdfg = doubled.to_sdfg(simplify=False)
     stats: dict[str, object] = {}
-    cpf_canonical.canonicalize_for(sdfg, Target.CPU, nonnegative=frozenset({"N"}), stats=stats)
+    cpf_canonical.canonicalize_for(sdfg, Target.CPU, premises.SymbolFacts(nonnegative=frozenset({"N"})), stats=stats)
     settled, remaining = stats["settled"], stats["remaining"]
     assert isinstance(settled, list) and settled, stats
     assert isinstance(remaining, list)

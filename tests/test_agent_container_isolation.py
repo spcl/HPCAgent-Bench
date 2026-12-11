@@ -120,6 +120,16 @@ def test_agent_edf_does_not_mount_the_repo_or_the_studies(tmp_path: pathlib.Path
     assert all(mount.endswith(":ro") for mount in bound), bound
 
 
+def test_agent_edf_mounts_the_key_lease_directory(tmp_path: pathlib.Path) -> None:
+    """The driver takes its per-key leases (INFERENCE_SERVICE_KEY_PARALLEL) in a directory every job of the user
+    shares; without the mount it cannot create it and every hosted agent step dies (job 777426)."""
+    leases = tmp_path / "scratch" / ".hpcagent-bench" / "key-leases"
+    leases.mkdir(parents=True)
+    rendered = render(tmp_path, "agent-node", extra_env={"INFERENCE_SERVICE_LEASE_DIR": str(leases)})
+    assert f"{leases}:{leases}" in mounts(rendered)
+    assert str(leases) not in render(tmp_path / "plain", "agent-node")
+
+
 @pytest.mark.parametrize("role", ["agent-node", "judge-node"])
 def test_every_benchmark_role_runs_the_checkouts_launch_hook(tmp_path: pathlib.Path, role: str) -> None:
     """An image built before a change to its ENTRYPOINT (the plugins' installs) runs this job's hook."""

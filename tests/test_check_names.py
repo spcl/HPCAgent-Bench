@@ -14,7 +14,7 @@ import pytest
 from hpcagent_bench import paths
 from tests.fresh_module import module_at
 
-check_names = module_at(paths.ROOT / "helpers" / "scripts" / "checks" / "check_names.py", "check_names")
+check_names = module_at(paths.ROOT / "helpers" / "scripts" / "checks" / "check_names.py")
 
 
 def codes_for(source: str, allow_bare_underscore: bool = False) -> set:

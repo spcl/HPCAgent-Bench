@@ -93,8 +93,12 @@ def test_compile_failure_status_carries_the_compiler_error(monkeypatch: pytest.M
     real = subprocess.run
 
     def fake(cmd: list, *a: object, **k: object) -> subprocess.CompletedProcess:
-        # The driver is resolved (a path, or gcc-<major>), so match its program name
-        if cmd and pathlib.Path(str(cmd[0])).name.split("-")[0] in ("gcc", "g++", "gfortran"):
+        # The driver is resolved (a path, or gcc-<major>), so match its program name. Only the kernel's build
+        # (``-o <lib>.so``) fails: the patch is process-wide, and a failed toolchain probe (the BLAS trial link)
+        # would be cached for every later test in this worker.
+        argv = [str(token) for token in cmd] if isinstance(cmd, list) else []
+        output = argv[argv.index("-o") + 1] if "-o" in argv[:-1] else ""
+        if output.endswith(".so") and pathlib.Path(argv[0]).name.split("-")[0] in ("gcc", "g++", "gfortran"):
             return _proc(stderr="prog.c:3:1: error: unknown type name 'nope'")
         return real(cmd, *a, **k)
 

@@ -840,11 +840,20 @@ def test_an_episode_a_limit_stopped_without_a_submit_has_its_best_correct_score_
     assert [item["source"] for item in posted] == ([submitted] if submitted else [])
 
 
-def test_a_throttled_end_waits_resumes_and_costs_no_attempt(tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "API Error: 429 rate limit exceeded",
+        # The newer CLI's text, behind a litellm proxy (job 775744): it ended 39 episodes before this mark.
+        "API Error: Request rejected (429) · litellm.RateLimitError: RateLimitError: OpenAIException - "
+        "Rate limit of 15 requests per minute exceeded. Retry after 60 seconds.",
+    ],
+)
+def test_a_throttled_end_waits_resumes_and_costs_no_attempt(tmp_path: pathlib.Path, refusal: str) -> None:
     """The CLI ends on HTTP 429 on the episode's last allowed attempt: the driver waits, resumes the session without
     counting an attempt (a crash there would end the episode as relaunch_limit), the task counts both legs' tokens,
     and the record states the wait."""
-    throttled_leg = [*CRASHED_LEG[:-1], result("API Error: 429 rate limit exceeded", is_error=True, turns=3)]
+    throttled_leg = [*CRASHED_LEG[:-1], result(refusal, is_error=True, turns=3)]
     launches: list[tuple[list[str], pathlib.Path]] = []
 
     def spawn(command: list[str], cwd: pathlib.Path, env: dict[str, str], stdout: TextIO, stderr: int) -> object:

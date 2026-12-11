@@ -157,6 +157,38 @@ def test_a_registry_action_with_no_or_an_unknown_role_fails(tmp_path: pathlib.Pa
     assert done.returncode == 2, done.stdout + done.stderr
 
 
+FAKE_TRIVY = """#!/bin/sh
+# Records each `trivy image` reference; writes the JSON a remote scan would, with one HIGH finding.
+if [ "$1" = convert ]; then echo "table"; exit 0; fi
+for last; do :; done
+out=""; prev=""
+for arg; do [ "$prev" = --output ] && out="$arg"; prev="$arg"; done
+echo "$last" >> "$SCAN_LOG"
+printf '{"Metadata":{"RepoDigests":["%s@sha256:abc"]},"Results":[{"Vulnerabilities":[{"Severity":"HIGH"}]}]}' \\
+    "${last%%:*}" > "$out"
+"""
+
+
+def test_scan_all_reads_every_published_tag_from_the_registry(tmp_path: pathlib.Path) -> None:
+    """#269: both CPU architectures are scanned, and the x86_64 NVIDIA tags keep their name (no arch swap)."""
+    bin_dir, log = tmp_path / "bin", tmp_path / "scanned"
+    bin_dir.mkdir()
+    (bin_dir / "trivy").write_text(FAKE_TRIVY, encoding="utf-8")
+    (bin_dir / "trivy").chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "SCRATCH": str(tmp_path)}
+    env |= {"CE_IMAGES": str(tmp_path / "ce"), "SCAN_LOG": str(log), "REGISTRY_REPO": "example.org/hb"}
+    done = subprocess.run(
+        ["bash", str(CE / "registry.sh"), "scan", "--all"], capture_output=True, text=True, check=False, env=env
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    tags = {line.removeprefix("example.org/hb:") for line in log.read_text(encoding="utf-8").split()}
+    assert {"judge-cpu-x86_64-latest", "judge-cpu-aarch64-latest", "judge-nvidia-x86_64-latest"} <= tags, tags
+    assert "judge-nvidia-aarch64-latest" not in tags, tags
+    report = (tmp_path / "ce" / "cve" / "judge-amd-latest.scan.txt").read_text(encoding="utf-8")
+    assert report.splitlines()[0] == "example.org/hb:judge-amd-latest@sha256:abc", report
+    assert "judge-amd-latest@sha256:abc: CRITICAL 0 HIGH 1" in done.stdout, done.stdout
+
+
 def load(path: pathlib.Path, name: str) -> ModuleType:
     return module_at(path, name)
 

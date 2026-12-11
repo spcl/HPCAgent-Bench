@@ -53,7 +53,7 @@ def unrecorded_limits_are_flagged(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(name="paired_setups")
 def paired_setups_fixture() -> types.ModuleType:
-    return module_at(STATISTICS / "paired_setups.py", "paired_setups")
+    return module_at(STATISTICS / "paired_setups.py")
 
 
 # -- the sqlite fixture: the production path ----------------------------------

@@ -9,7 +9,9 @@ fewest running episodes on this node. Two caps bound a key's load, and an episod
 key is at one of them:
 
 * ``INFERENCE_SERVICE_KEY_AGENTS``: the episodes one key serves at once over the whole setup, split exactly over
-  its ``AGENT_NODES`` nodes (node r takes ``cap // nodes``, plus one when ``r < cap % nodes``).
+  its ``AGENT_NODES`` nodes (node r takes ``cap // nodes``, plus one when ``r < cap % nodes``). A fused wave runs each
+  episode in a driver process of its own, so there the node's share is held as lease files in a node-local directory
+  of the setup (``local_root``), which every process of the setup on the node sees.
 * ``INFERENCE_SERVICE_KEY_PARALLEL``: what the service admits per key, shared by every node, setup and job that
   uses the key. Each key has that many lease files under ``INFERENCE_SERVICE_LEASE_DIR`` (a directory named by a
   digest of the key, never by its value); an episode holds one under ``flock`` for its whole run, so a crashed
@@ -67,44 +69,67 @@ def node_share(cap: int, nodes: int, rank: int) -> int:
 class KeySlots:
     """Per-node leases on the key slots of one setup; safe to share between the driver's worker threads."""
 
-    __slots__ = ("cap", "changed", "leased", "leases", "names")
+    __slots__ = ("cap", "changed", "first", "leased", "leases", "local", "names")
 
-    def __init__(self, names: Sequence[str], cap: int, leases: GlobalLeases | None = None) -> None:
+    def __init__(
+        self,
+        names: Sequence[str],
+        cap: int,
+        leases: GlobalLeases | None = None,
+        local: GlobalLeases | None = None,
+        first: int = 0,
+    ) -> None:
         #: The key variables, slot k serving through the k-th proxy.
         self.names = tuple(names)
         #: The most episodes one key serves at once on this node; 0 = no cap.
         self.cap = cap
         #: The service's per-key cap, shared with every other holder of the keys; None = not declared.
         self.leases = leases
+        #: This node's cap held as lease files every driver process of the setup on the node sees (a fused wave);
+        #: None = the cap is counted in this process.
+        self.local = local
+        #: The slot tried first on a tie: a fused wave's process starts at its problem's index, so its episodes
+        #: stripe over the keys as one process's threads do.
+        self.first = first
         self.leased = [0] * len(self.names)
         self.changed = threading.Condition()
 
-    def claim(self) -> tuple[int, int | None] | None:
-        """The least-busy slot under this node's cap whose key has a free shared lease (the lowest slot on a tie),
-        counted as leased, with that lease; None when there is none."""
+    def claim(self) -> tuple[int, tuple[int, ...]] | None:
+        """The least-busy slot under this node's cap whose key has a free shared lease (from :attr:`first` on a
+        tie), counted as leased, with the lease files it holds; None when there is none."""
+        count = len(self.names)
         with self.changed:
-            order = sorted(range(len(self.names)), key=lambda slot: (self.leased[slot], slot))
+            order = sorted(range(count), key=lambda slot: (self.leased[slot], (slot - self.first) % count))
             for slot in order:
-                if self.cap and self.leased[slot] >= self.cap:
+                if self.local is None and self.cap and self.leased[slot] >= self.cap:
                     continue
-                fd = None if self.leases is None else self.leases.try_acquire(slot)
-                if self.leases is not None and fd is None:
-                    continue
-                self.leased[slot] += 1
-                return slot, fd
+                held: list[int] = []
+                for leases in (self.local, self.leases):
+                    if leases is None:
+                        continue
+                    fd = leases.try_acquire(slot)
+                    if fd is None:
+                        break
+                    held.append(fd)
+                else:
+                    self.leased[slot] += 1
+                    return slot, tuple(held)
+                for fd in held:
+                    os.close(fd)
         return None
 
     @contextlib.contextmanager
     def lease(self) -> Iterator[int]:
         """Hold a key slot for one episode: waits while every key is at this node's cap or at the service's."""
+        shared = self.leases is not None or self.local is not None
         while (claimed := self.claim()) is None:
             with self.changed:
-                self.changed.wait(None if self.leases is None else LEASE_POLL_SECONDS)
-        slot, fd = claimed
+                self.changed.wait(LEASE_POLL_SECONDS if shared else None)
+        slot, fds = claimed
         try:
             yield slot
         finally:
-            if fd is not None:
+            for fd in fds:
                 os.close(fd)  # closing the file drops its flock
             with self.changed:
                 self.leased[slot] -= 1
@@ -121,16 +146,22 @@ def global_leases(names: Sequence[str], environ: Mapping[str, str]) -> GlobalLea
         raise SystemExit(
             "INFERENCE_SERVICE_KEY_PARALLEL needs INFERENCE_SERVICE_LEASE_DIR, a directory every node sees"
         )
-    digests = tuple(
+    return GlobalLeases(pathlib.Path(root), parallel, key_digests(names, environ))
+
+
+def key_digests(names: Sequence[str], environ: Mapping[str, str]) -> tuple[str, ...]:
+    """Per slot, a digest of its key's value (of its variable when the value is unseen): a lease directory name."""
+    return tuple(
         hashlib.sha256((environ.get(f"{PROXY_KEY_PREFIX}{slot}", "").strip() or name).encode()).hexdigest()[:16]
         for slot, name in enumerate(names)
     )
-    return GlobalLeases(pathlib.Path(root), parallel, digests)
 
 
-def from_environ(environ: Mapping[str, str]) -> KeySlots | None:
+def from_environ(environ: Mapping[str, str], local_root: pathlib.Path | None = None, first: int = 0) -> KeySlots | None:
     """The node's key slots when the setup reaches its service through per-key proxies
-    (``INFERENCE_SERVICE_PROXIES`` > 0), else None (a served model or a direct service)."""
+    (``INFERENCE_SERVICE_PROXIES`` > 0), else None (a served model or a direct service). ``local_root``: a node-local
+    directory of this setup where the node's cap is held as lease files (a fused wave's processes); ``first``: the
+    slot tried first on a tie."""
     proxies = int(environ.get("INFERENCE_SERVICE_PROXIES", "0").strip() or 0)
     if proxies <= 0:
         return None
@@ -141,4 +172,5 @@ def from_environ(environ: Mapping[str, str]) -> KeySlots | None:
     nodes = max(1, int(environ.get("AGENT_NODES", "1").strip() or 1))
     rank = int(environ.get("AGENT_NODE_RANK", environ.get("SLURM_PROCID", "0")).strip() or 0)
     cap = max(1, node_share(per_setup, nodes, rank)) if per_setup > 0 else 0
-    return KeySlots(names, cap, global_leases(names, environ))
+    local = None if local_root is None or cap == 0 else GlobalLeases(local_root, cap, key_digests(names, environ))
+    return KeySlots(names, cap, global_leases(names, environ), local, first)
