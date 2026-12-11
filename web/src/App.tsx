@@ -16,20 +16,21 @@ export default function App() {
 
   if (!data) {
     return (
-      <div className="font-mono-num flex min-h-screen items-center justify-center text-xs text-slate-500">
+      <div className="font-mono-num flex min-h-screen items-center justify-center text-xs text-stone-500">
         Loading benchmark data…
       </div>
     );
   }
   return (
-    <div className="min-h-screen bg-white text-ink">
+    <div className="min-h-screen bg-[#fffefc] text-ink">
+      <a href="#main-content" className="skip-link">Skip to main content</a>
       <Navbar paper={data.paper} />
-      <main>
-        <Hero data={data} />
-        <TrackScores data={data} />
+      <main id="main-content" tabIndex={-1}>
+        <Hero corpusKernels={data.paper.corpus_kernels} />
         <EfficacyProtocolSection docsUrl={data.paper.docs_url} />
-        <AblationStudySection ablations={data.ablations} docsUrl={data.paper.docs_url} />
+        <TrackScores data={data} />
         <AAStudySection />
+        <AblationStudySection ablations={data.ablations} docsUrl={data.paper.docs_url} />
         <DifficultyAgreementSection tracks={data.tracks} />
         <DocsAndQuickstart paper={data.paper} />
       </main>

@@ -21,10 +21,10 @@ export interface ExportScore {
   ci_low: number;
   ci_high: number;
   median: number;
-  tokens_per_task: number;
-  fresh_input_per_task: number;
-  cached_input_per_task: number;
-  output_per_task: number;
+  tokens_per_task: number | null;
+  fresh_input_per_task: number | null;
+  cached_input_per_task: number | null;
+  output_per_task: number | null;
   per_kernel: ExportKernel[];
 }
 
@@ -76,6 +76,8 @@ export interface ModelMeta {
   harness: string;
   params_label: string;
   color: string;
+  /** Optional decorative provider logo; the adjacent text remains the accessible label. */
+  logo?: string;
 }
 
 /** One track of a model as the page shows it; token means in millions per task. */
@@ -85,9 +87,9 @@ export interface TrackMetrics {
   ci_high: number | null;
   success_rate: number;
   kernels: number;
-  mean_t_in_m: number;
-  mean_t_cache_m: number;
-  mean_t_out_m: number;
+  mean_t_in_m: number | null;
+  mean_t_cache_m: number | null;
+  mean_t_out_m: number | null;
   per_kernel: ExportKernel[];
 }
 
@@ -164,14 +166,6 @@ export interface CostWeightSensitivityRow {
   total: { ratio: number; low: number; high: number };
 }
 
-export interface TransferRow {
-  language: string;
-  skipped: string;
-  correct: string;
-  spearman: string;
-  gain: string;
-}
-
 export interface PaperMeta {
   title: string;
   arxiv_id: string;
@@ -193,15 +187,24 @@ export interface LeaderboardData {
   board: ExportBoard | null;
   treatments: ExportScore[];
   token_weights: TokenWeights;
+  loadError: string | null;
 }
 
-/** Weighted tokens per task (M) of one track. */
-export function weightedTokens(tm: TrackMetrics, w: TokenWeights): number {
+/** Weighted tokens per task (M) of one track, or null when its token ledger is incomplete. */
+export function weightedTokens(tm: TrackMetrics, w: TokenWeights): number | null {
+  if (tm.mean_t_in_m == null || tm.mean_t_cache_m == null || tm.mean_t_out_m == null) return null;
   return w.in * tm.mean_t_in_m + w.cache * tm.mean_t_cache_m + w.out * tm.mean_t_out_m;
 }
 
-/** Weighted tokens per task (M) of a raw ExportScore record. */
-export function weightedScoreTokens(score: ExportScore, w: TokenWeights): number {
+/** Weighted tokens per task (M) of a raw ExportScore record, or null without a complete ledger. */
+export function weightedScoreTokens(score: ExportScore, w: TokenWeights): number | null {
+  if (
+    score.fresh_input_per_task == null ||
+    score.cached_input_per_task == null ||
+    score.output_per_task == null
+  ) {
+    return null;
+  }
   return (
     (w.in * score.fresh_input_per_task +
       w.cache * score.cached_input_per_task +
