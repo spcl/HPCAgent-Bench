@@ -398,12 +398,14 @@ def canonicalize_for(
     symbols: premises.SymbolFacts = premises.NO_SYMBOL_FACTS,
     stats: dict[str, object] | None = None,
     specialize: bool = True,
+    lift: bool = True,
 ) -> None:
     """Step 3, in place: declare the ``symbols`` facts (other symbols have unknown sign), canonicalize,
     offload on GPU, then finalize. Without the finalize tail the unit renders SEQUENTIAL; finalize rejects a GPU
     graph never offloaded. A ``stats`` dict is filled with canonicalize's record: the stage that settled each loop
     and the seconds spent, in total and inside Z3 and isl. ``specialize=False`` offloads and finalizes without the
-    CPU/GPU specialization passes (dace-extended >= 1.0.6)."""
+    CPU/GPU specialization passes (dace-extended >= 1.0.6); ``lift`` off skips Stage 2 operator lifting (the E4
+    ablation's no-lift setting)."""
     from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
 
@@ -415,6 +417,8 @@ def canonicalize_for(
         target=target.text,
         nonnegative_symbols=sorted(symbols.nonnegative),
         stats=stats,
+        lift=lift,
+        semantic_lifting=lift,
     )
     # Named only when off: a dace-extended before 1.0.6 has no such option and keeps every specialized key working.
     unspecialized: dict[str, bool] = {} if specialize else {"specialize": False}

@@ -167,6 +167,7 @@ __all__ = [
     "protocol_grade",
     "protocol_inputs",
     "read_worklist",
+    "recorded_env_files",
     "recorded_setup",
     "run_cells_shard",
     "run_shard",
@@ -483,8 +484,15 @@ def staged_env(setup: str) -> pathlib.Path:
 
 
 def env_files(setup: str, env_dirs: Iterable[pathlib.Path]) -> Iterator[pathlib.Path]:
-    """The env files that describe ``setup``, best first: named for it, a launch's render recording it as
-    ``SETUP``, then what ``submit.sh`` stages today."""
+    """The env files that describe ``setup``, best first: :func:`recorded_env_files`, then what ``submit.sh`` stages
+    today."""
+    yield from recorded_env_files(setup, env_dirs)
+    yield staged_env(setup)
+
+
+def recorded_env_files(setup: str, env_dirs: Iterable[pathlib.Path]) -> Iterator[pathlib.Path]:
+    """The env files a run left for ``setup`` in ``env_dirs``, best first: named for it, then a launch's render
+    recording it as ``SETUP``."""
     dirs = list(env_dirs)
     names = env_names(setup)
     for directory in dirs:
@@ -497,7 +505,6 @@ def env_files(setup: str, env_dirs: Iterable[pathlib.Path]) -> Iterator[pathlib.
             for path in sorted(directory.glob(f".env.{name}-*")):
                 if path.is_file() and recorded_setup(path) in names:
                     yield path
-    yield staged_env(setup)
 
 
 def setup_env(setup: str, env_dirs: Iterable[pathlib.Path]) -> dict[str, str]:
