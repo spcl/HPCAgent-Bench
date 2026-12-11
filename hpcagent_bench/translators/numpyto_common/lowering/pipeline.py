@@ -1219,6 +1219,11 @@ LOWER_PHASES: list[tuple[str, Callable[["LoweringContext"], None]]] = [
     ("whole-array-and-zeros", lp_whole_array_and_zeros),
     ("slice-normalize-and-lift", lp_slice_normalize_and_lift),
     ("slice-fusion-and-resolve", lp_slice_fusion_and_resolve),
+    # Contract before loop fusion as well as after it (below): loop fusion inserts scalar
+    # assignments into a producer nest's body, after which the nest is no longer the perfect
+    # nest contraction recognises, so a single-read tap-sized temporary would survive fusion
+    # and still be allocated at full size.
+    ("contract-elementwise-temporaries-early", lp_contract_elementwise_temporaries),
     ("loop-fusion", lp_loop_fusion),
     ("forward-substitute-invariant-scalars", lp_forward_substitute_invariant_scalars),
     ("scalarized-math-rename", lp_scalarized_math_rename),
