@@ -5,10 +5,10 @@ import copy
 from collections.abc import Callable
 
 from hpcagent_bench.translators.numpyto_common import dtypes
-from hpcagent_bench.translators.numpyto_common.ast_build import const_int, name_, store_, walk_nodes
+from hpcagent_bench.translators.numpyto_common.ast_build import const_int, expr_of, name_, store_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import numpy_submodule_attr
 from hpcagent_bench.translators.numpyto_common.lib_nodes.fft import supplied
-from hpcagent_bench.translators.numpyto_common.numpy_desugar.ranks import expr_rank
+from hpcagent_bench.translators.numpyto_common.numpy_desugar.ranks import expr_rank, rank_under_tuples
 
 __all__ = ["NATIVE_FFT_BACKENDS", "FftInline", "SubstituteFftCalls", "fft_axes", "fft_inline_stmts", "fft_real_dtype"]
 
@@ -107,17 +107,29 @@ class FftInline(ast.NodeTransformer):
 
     numba has no ``np.fft``; pythran lacks N-D ``fftn``, so all variants take one code path. A non-Name
     argument, or a transform nested in a larger expression or a ``return``, is bound to a temp first;
-    a non-constant axis spec leaves the call verbatim. Not applied to :data:`NATIVE_FFT_BACKENDS`."""
+    a non-constant axis spec leaves the call verbatim. Not applied to :data:`NATIVE_FFT_BACKENDS`. ``keep_call``
+    (numba) only binds each transform to its own assignment and keeps numpy's call, which the backend runs through
+    its library (numba: ``objmode``) in place of the O(N^2) loop."""
 
-    __slots__ = ("_ctr", "array_dtypes", "changed", "ranks")
+    __slots__ = ("_ctr", "array_dtypes", "changed", "keep_call", "ranks", "tuples")
 
-    def __init__(self, ranks: dict[str, int], array_dtypes: dict[str, str]) -> None:
+    def __init__(
+        self,
+        ranks: dict[str, int],
+        array_dtypes: dict[str, str],
+        keep_call: bool = False,
+        tuples: dict[str, int | None] | None = None,
+    ) -> None:
         self.ranks = ranks
+        #: The scope's shape tuples (:func:`scope_tuple_lengths`): ``col.reshape(shape)`` has ``shape``'s rank.
+        self.tuples = tuples or {}
         self.array_dtypes = array_dtypes
+        self.keep_call = keep_call
         self.changed = False
         self._ctr = 0
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
+        """Inline an ``np.fft`` assignment as a DFT loop nest."""
         self.generic_visit(node)
         if len(node.targets) != 1:
             return node
@@ -139,17 +151,28 @@ class FftInline(ast.NodeTransformer):
         else:
             return node
         arg = call.args[0]
-        rank = expr_rank(arg, self.ranks)
+        rank = rank_under_tuples(arg, self.ranks, self.tuples)
         if rank is None or rank < 1:
             return node
         taxes, inverse = fft_axes(fattr, call, rank)
         if not taxes:
+            return node
+        if self.keep_call:
             return node
         pre: list[ast.stmt] = []
         if isinstance(arg, ast.Name):
             sname = arg.id
         else:
             sname = f"__fti{self._ctr}"
+            if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute) and arg.func.attr == "reshape":
+                # numba reshapes only a C-contiguous array; a helper's parameter may be a strided view
+                # (qe_vexx_k's ``fwfft(result[ii, :, :], batch=npol)``). A contiguous one is not copied.
+                receiver = expr_of(f"np.ascontiguousarray({ast.unparse(arg.func.value)})")
+                arg = ast.Call(
+                    func=ast.Attribute(value=receiver, attr="reshape", ctx=ast.Load()),
+                    args=arg.args,
+                    keywords=arg.keywords,
+                )
             pre = ast.parse(f"{sname} = {ast.unparse(arg)}").body
         real_dtype = fft_real_dtype(sname, tname, self.array_dtypes)
         stmts = fft_inline_stmts(tname, sname, taxes, rank, inverse, self._ctr, alloc, real_dtype)
@@ -213,6 +236,7 @@ class SubstituteFftCalls(ast.NodeTransformer):
         self.visitor = visitor
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
+        """Replace an accepted ``np.fft`` call with the name the visitor returns."""
         self.generic_visit(node)
         return self.visitor(node) or node
 

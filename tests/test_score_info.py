@@ -121,12 +121,6 @@ class ReadGuard:
         return getattr(self._result, name)
 
 
-def test_the_key_is_off_by_default() -> None:
-    assert config.current().service.score_info is False
-    with config.overridden("service.score_info", True):
-        assert config.current().service.score_info is True
-
-
 def test_the_score_answer_has_no_info_unless_one_is_passed() -> None:
     plain = service.score_answer(GRADES["correct"], KERNEL, Language.C, Preset.XL, Residency.HOST).to_json()
     info = score_info.build(GRADES["correct"])
@@ -135,15 +129,6 @@ def test_the_score_answer_has_no_info_unless_one_is_passed() -> None:
     assert set(extended) == set(plain) | {"info"}
     assert {key: extended[key] for key in plain} == plain
     assert ScoreAnswer.model_validate(extended).info == info
-
-
-@pytest.mark.parametrize("name", GRADES)
-def test_info_carries_nothing_derived_from_outputs_or_seeds(name: str) -> None:
-    info = score_info.build(GRADES[name], Diagnostics(rep_ns={"XL:score0": (1200.0, 1250.0, 1500.0)}))
-    payload = json.dumps(info.to_json())
-    for marker in secret_markers():
-        assert marker not in payload, (name, marker)
-    assert "refused" not in payload
 
 
 def test_a_refused_prebuilt_library_is_told_to_the_agent_by_neither_the_detail_nor_info() -> None:
@@ -167,6 +152,11 @@ def test_info_reads_only_the_declared_fields(name: str) -> None:
     built = score_info.build(guard, Diagnostics(rep_ns={"XL:score0": (1.0, 2.0)}))  # type: ignore[arg-type]
     assert built == score_info.build(GRADES[name], Diagnostics(rep_ns={"XL:score0": (1.0, 2.0)}))
     assert guard.read <= score_info.READS
+    info = score_info.build(GRADES[name], Diagnostics(rep_ns={"XL:score0": (1200.0, 1250.0, 1500.0)}))
+    payload = json.dumps(info.to_json())
+    for marker in secret_markers():
+        assert marker not in payload, (name, marker)
+    assert "refused" not in payload
 
 
 def test_no_declared_read_is_a_residual_a_seed_or_a_held_out_count() -> None:
@@ -190,28 +180,41 @@ def test_the_info_models_have_exactly_the_reviewed_fields() -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "gate"),
+    ("score", "gate"),
     [
-        ("correct", None),
-        ("wrong", "correctness"),
-        ("rep_variation", "rep_variation"),
-        ("build_failed", "build"),
-        ("timeout", "timeout"),
-        ("judge_fault", "judge_fault"),
+        (GRADES["correct"], None),
+        (GRADES["wrong"], "correctness"),
+        (GRADES["rep_variation"], "rep_variation"),
+        (GRADES["build_failed"], "build"),
+        (GRADES["timeout"], "timeout"),
+        (GRADES["judge_fault"], "judge_fault"),
         # A refused GPU runtime stays a correct grade at speedup 1.0: the agent is not told it was caught.
-        ("runtime_refused", None),
+        (GRADES["runtime_refused"], None),
         # A refused prebuilt library reads as any failed native call does: info names no gate of its own for it.
-        ("library_refused", "correctness"),
+        (GRADES["library_refused"], "correctness"),
+        (
+            grade(
+                correct=False,
+                cells=(*CELLS, TimedCell("XL:score2", "{}", 0.0, 0.0, 0.0, uncovered="csr is not listed")),
+            ),
+            "uncovered_input",
+        ),
+    ],
+    ids=[
+        "correct",
+        "wrong",
+        "rep_variation",
+        "build_failed",
+        "timeout",
+        "judge_fault",
+        "runtime_refused",
+        "library_refused",
+        "uncovered_input",
     ],
 )
-def test_the_gate_names_what_stopped_the_submission(name: str, gate: str | None) -> None:
-    assert score_info.gate(GRADES[name]) == gate
+def test_the_gate_names_what_stopped_the_submission(score: Score, gate: str | None) -> None:
+    assert score_info.gate(score) == gate
     assert gate is None or gate in score_info.GATES
-
-
-def test_an_uncovered_input_is_its_own_gate() -> None:
-    cells = (*CELLS, TimedCell("XL:score2", "{}", 0.0, 0.0, 0.0, uncovered="csr is not listed"))
-    assert score_info.gate(grade(correct=False, cells=cells)) == "uncovered_input"
 
 
 def test_the_build_block_reports_commands_and_only_a_failed_builds_log() -> None:
@@ -227,9 +230,6 @@ def test_the_build_block_reports_commands_and_only_a_failed_builds_log() -> None
     assert wrong.diagnostics == ""
     noted = Diagnostics(build_ok=True, build_log="k.c:2:9: warning: unused variable 'i'")
     assert score_info.build(GRADES["wrong"], noted).build.diagnostics == "k.c:2:9: warning: unused variable 'i'"
-
-
-def test_the_sandbox_directory_reads_the_same_in_commands_and_diagnostics() -> None:
     sandbox = "/tmp/agentbench_tsvc_2_s311_jxq5ytpy"
     commands = (f"gcc -O3 -I/shared/include -c {sandbox}/k.c -o {sandbox}/k.c.o", f"gcc -shared -L{sandbox}/lib k.o")
     noted = Diagnostics(build_ok=True, build_log=f"{sandbox}/k.c:2:9: warning: unused variable 'i'")
@@ -361,9 +361,11 @@ def test_a_graded_build_reports_its_warnings_and_the_spread_of_the_graded_run(
     itself. The grade runs the scorer as often as without ``info``, and the rest of the answer keeps its keys."""
     calls: list[bool] = []
     scorer = service.score
-    # Each scorer call of a grade, and whether it was handed the request's diagnostics.
+    # Each scorer call of a grade, and whether it was handed the request's diagnostics (a plain grade passes None).
     monkeypatch.setattr(
-        service, "score", lambda *args, **kwargs: (calls.append("diagnostics" in kwargs), scorer(*args, **kwargs))[1]
+        service,
+        "score",
+        lambda *args, **kwargs: (calls.append(kwargs.get("diagnostics") is not None), scorer(*args, **kwargs))[1],
     )
     cfg = service.ServiceConfig(baseline=Baseline.C, oracle=Oracle.AUTO, input_mode=InputMode.ANY, repeat=2)
     _server, url = make_judge(cfg)

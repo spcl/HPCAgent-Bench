@@ -13,7 +13,7 @@ import pathlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import ModuleType
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any
 
 import numpy as np
 import pydantic
@@ -35,8 +35,8 @@ __all__ = [
     "TORCH_SATURATING",
     "TORCH_STORAGE_DTYPES",
     "TORCH_UPCAST_DTYPES",
-    "UPCAST_COMPUTE",
     "UNREAD",
+    "UPCAST_COMPUTE",
     "VARIADIC_KINDS",
     "Binding",
     "MapRow",
@@ -65,8 +65,8 @@ __all__ = [
     "instantiate",
     "manifest_init_value",
     "mapping",
-    "none_as_empty",
     "model_class",
+    "none_as_empty",
     "our_name",
     "pair_positionally",
     "qualified_argument",
@@ -80,8 +80,8 @@ __all__ = [
     "submodule_root",
     "to_declared",
     "to_torch",
-    "torch_named",
     "torch_dtype",
+    "torch_named",
     "unstacked",
     "upstream_init_values",
     "upstream_module",
@@ -116,7 +116,7 @@ INT_VIEW_BY_ITEMSIZE: dict[int, type[np.integer[Any]]] = {2: np.int16, 1: np.uin
 #: Storage-only formats torch STORES but cannot compute in (no fp8 matmul, conv or elementwise kernel on the CPU,
 #: and on the GPU only ``_scaled_mm``): numpy name -> torch dtype name. Such an array enters the reference as a
 #: float32 copy -- every fp8 value is exact in float32 -- the model runs in float32, the precision fp8 accumulates
-#: in (:data:`hpcagent_bench.precision._ACCUMULATION_PRECISION`), and each output is rounded back to the declared
+#: in (:data:`hpcagent_bench.precision.ACCUMULATION_PRECISION`), and each output is rounded back to the declared
 #: format by torch's own cast (round-to-nearest-even; e4m3fn saturates to +-448, e5m2 overflows to +-inf), the
 #: semantics the emitted C/C++ demote implements (:func:`to_declared`). Before this table an fp8 grade had no
 #: oracle at all: ``torch.from_numpy`` refuses an ``ml_dtypes`` array.

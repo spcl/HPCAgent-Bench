@@ -35,12 +35,82 @@ __all__ = ["MAX_JOBS", "main", "report_name", "summarize"]
 
 #: Configurations one ``serve-bench submit`` call submits (no sbatch spam).
 MAX_JOBS = 3
-WORDS = (
-    "array index loop kernel memory stride tile block thread warp vector reduce scatter gather buffer device host "
-    "compile profile latency bandwidth cache register shared global atomic barrier stream event launch grid offset "
-    "float double integer pointer struct return value function module import numpy matrix tensor shape dtype axis "
-    "the of and to in is that for it as with was on be by this are or from at an but not have has which"
-).split()
+WORDS = [
+    "array",
+    "index",
+    "loop",
+    "kernel",
+    "memory",
+    "stride",
+    "tile",
+    "block",
+    "thread",
+    "warp",
+    "vector",
+    "reduce",
+    "scatter",
+    "gather",
+    "buffer",
+    "device",
+    "host",
+    "compile",
+    "profile",
+    "latency",
+    "bandwidth",
+    "cache",
+    "register",
+    "shared",
+    "global",
+    "atomic",
+    "barrier",
+    "stream",
+    "event",
+    "launch",
+    "grid",
+    "offset",
+    "float",
+    "double",
+    "integer",
+    "pointer",
+    "struct",
+    "return",
+    "value",
+    "function",
+    "module",
+    "import",
+    "numpy",
+    "matrix",
+    "tensor",
+    "shape",
+    "dtype",
+    "axis",
+    "the",
+    "of",
+    "and",
+    "to",
+    "in",
+    "is",
+    "that",
+    "for",
+    "it",
+    "as",
+    "with",
+    "was",
+    "on",
+    "be",
+    "by",
+    "this",
+    "are",
+    "or",
+    "from",
+    "at",
+    "an",
+    "but",
+    "not",
+    "have",
+    "has",
+    "which",
+]
 #: Tokens per word of :data:`WORDS` (measured on the served tokenizers).
 TOKENS_PER_WORD = 1.3
 #: Agents of one pipeline start over this many seconds, as the agents of a job do not send their first prompt together.
@@ -49,6 +119,7 @@ type Record = dict[str, Any]
 
 
 def report_name(name: str) -> str:
+    """The report file name of bench ``name``."""
     return f"bench-{name}.json"
 
 
@@ -60,6 +131,7 @@ def text(rng: random.Random, tokens: int) -> str:
 async def conversation(
     client: httpx.AsyncClient, args: argparse.Namespace, agent: int, stop_at: float, records: list[Record]
 ) -> None:
+    """Run one synthetic agent's multi-turn conversation until ``stop_at``, appending a record per turn."""
     rng = random.Random(1000 * args.seed_base + agent)
     messages = [{"role": "system", "content": f"agent {agent}. " + text(rng, args.prefix_tokens)}]
     turn = 0
@@ -116,6 +188,7 @@ async def conversation(
 
 
 def percentile(values: list[float], q: float) -> float:
+    """The ``q`` quantile of sorted ``values`` (nearest rank), or 0.0 if empty."""
     return values[min(len(values) - 1, int(q * len(values)))] if values else 0.0
 
 
@@ -142,6 +215,7 @@ def summarize(records: list[Record], seconds: float, concurrency: int) -> dict[s
 
 
 async def phase(args: argparse.Namespace, concurrency: int) -> dict[str, Any]:
+    """Run ``concurrency`` conversations for the phase's duration and summarize them."""
     records: list[Record] = []
     limits = httpx.Limits(max_connections=concurrency + 8, max_keepalive_connections=concurrency + 8)
     async with httpx.AsyncClient(timeout=httpx.Timeout(3600, connect=30), limits=limits) as client:
@@ -226,6 +300,7 @@ def submit(model: str, configs: Sequence[str], concurrency: Sequence[int], secon
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Command line of ``hpcagent-bench serve-bench``: submit, run or report serving benchmarks."""
     parser = argparse.ArgumentParser(prog="hpcagent-bench serve-bench", description=(__doc__ or "").split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     queued = sub.add_parser("submit", help="submit one serve-only job per configuration")

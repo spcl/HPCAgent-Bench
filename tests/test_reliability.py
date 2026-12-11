@@ -25,22 +25,21 @@ def settled_runs() -> pd.DataFrame:
         pytest.param(0, 20, 0.0, 0.168433, id="none-solved"),
         pytest.param(10, 20, 0.271958, 0.728042, id="half-solved"),
         pytest.param(20, 20, 0.831567, 1.0, id="all-solved"),
+        pytest.param(0, 0, math.nan, math.nan, id="no-runs"),  # no runs give no solve rate
     ],
 )
 def test_the_solve_rate_interval_is_the_exact_clopper_pearson_one(
     solved: int, runs: int, low: float, high: float
 ) -> None:
     rate = reliability.clopper_pearson(solved, runs)
+    if runs == 0:
+        assert math.isnan(rate.point)
+        assert math.isnan(rate.low)
+        assert math.isnan(rate.high)
+        return
     assert rate.point == solved / runs
     assert (rate.low, rate.high) == pytest.approx((low, high), abs=1e-6)
     assert (rate.method, rate.n) == ("clopper-pearson", runs)
-
-
-def test_no_runs_give_no_solve_rate() -> None:
-    rate = reliability.clopper_pearson(0, 0)
-    assert math.isnan(rate.point)
-    assert math.isnan(rate.low)
-    assert math.isnan(rate.high)
 
 
 @pytest.mark.parametrize(
@@ -73,7 +72,7 @@ def test_each_cell_rate_is_its_planned_solved_count_over_its_runs() -> None:
     cells = {(cell.setup, cell.kernel): cell for cell in reliability.cell_reliability(settled_runs())}
     assert len(cells) == len(stub.PLAN) - 1
     for key, cell in cells.items():
-        assert (cell.rate.n, cell.solved_median.n) == (stub.RUNS, stub.PLAN[key].solved), key
+        assert (cell.rate.n, cell.solved_median.n) == (stub.RUNS, stub.SOLVED[key]), key
 
 
 def test_the_scored_median_counts_unsolved_runs_at_one_x() -> None:
@@ -117,21 +116,3 @@ def test_a_comparison_over_an_owed_cell_is_refused() -> None:
     runs = population.designed_runs(stub.stub_observations())
     with pytest.raises(reliability.OwedRunsError):
         reliability.compare_setups(runs, stub.OWED_CELL[0], stub.SETUPS[0])
-
-
-if __name__ == "__main__":
-    test_the_solve_rate_interval_is_the_exact_clopper_pearson_one(0, 20, 0.0, 0.168433)
-    test_the_solve_rate_interval_is_the_exact_clopper_pearson_one(10, 20, 0.271958, 0.728042)
-    test_the_solve_rate_interval_is_the_exact_clopper_pearson_one(20, 20, 0.831567, 1.0)
-    test_no_runs_give_no_solve_rate()
-    test_the_median_interval_takes_the_narrowest_order_statistics_with_95_percent_coverage(5, None)
-    test_the_median_interval_takes_the_narrowest_order_statistics_with_95_percent_coverage(6, (1, 6))
-    test_the_median_interval_takes_the_narrowest_order_statistics_with_95_percent_coverage(20, (6, 15))
-    test_the_median_interval_of_twenty_runs_spans_their_sixth_to_fifteenth_value()
-    test_a_cell_with_an_owed_run_is_refused_by_name()
-    test_each_cell_rate_is_its_planned_solved_count_over_its_runs()
-    test_the_scored_median_counts_unsolved_runs_at_one_x()
-    test_the_table_has_one_full_precision_row_per_cell()
-    test_the_comparison_runs_fisher_on_each_kernels_solve_counts()
-    test_a_setup_compared_with_itself_finds_no_difference()
-    test_a_comparison_over_an_owed_cell_is_refused()

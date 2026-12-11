@@ -49,7 +49,6 @@ __all__ = [
     "hypercube_grid",
     "is_partition",
     "kernel_ndims",
-    "local_exchange",
     "local_shape",
     "logical_cells",
     "owned_count",
@@ -85,16 +84,19 @@ class Grid:
 
     @property
     def nranks(self) -> int:
+        """The number of ranks in the grid."""
         return math.prod(self.dims)
 
     def coords_of(self, rank: int) -> tuple[int, ...]:
         """Row-major rank -> grid coordinates."""
-        return tuple((rank // stride) % self.dims[i] for i, stride in enumerate(self._strides()))
+        return tuple((rank // stride) % self.dims[i] for i, stride in enumerate(self.rank_strides()))
 
     def rank_of(self, coords: Sequence[int]) -> int:
-        return int(sum(c * s for c, s in zip(coords, self._strides(), strict=False)))
+        """The rank at grid coordinates ``coords``."""
+        return int(sum(c * s for c, s in zip(coords, self.rank_strides(), strict=False)))
 
-    def _strides(self) -> list[int]:
+    def rank_strides(self) -> list[int]:
+        """The row-major rank stride of each grid axis."""
         strides = [1] * len(self.dims)
         for i in range(len(self.dims) - 2, -1, -1):
             strides[i] = strides[i + 1] * self.dims[i + 1]
@@ -128,6 +130,7 @@ def owned_indices(n: int, axis: AxisDist, grid: Grid, coords: Sequence[int]) -> 
 
 
 def axis_index_lists(shape: Sequence[int], dist: ArrayDist, grid: Grid, coords: Sequence[int]) -> list[np.ndarray]:
+    """The indices each axis of an array owns at grid ``coords``."""
     if len(dist.axes) != len(shape):
         raise ValueError(f"ArrayDist has {len(dist.axes)} axes but the array has {len(shape)} dimension(s)")
     return [owned_indices(n, ax, grid, coords) for n, ax in zip(shape, dist.axes, strict=False)]
@@ -727,11 +730,6 @@ def replication_refusal(
 #: An all-to-all over the ranks of one launch: this rank's one flat ``uint8`` block per destination rank in, the
 #: block every rank sent this one out (by source rank). Every rank calls it with one block per rank.
 Exchange = Callable[[list[np.ndarray]], list[np.ndarray]]
-
-
-def local_exchange(blocks: list[np.ndarray]) -> list[np.ndarray]:
-    """The :data:`Exchange` of a single rank: its one block, sent to itself."""
-    return blocks
 
 
 def held_whole(dist: ArrayDist) -> bool:

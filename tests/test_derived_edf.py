@@ -82,24 +82,6 @@ FI_PROVIDER = "cxi"
 """
 
 
-def test_the_shared_mount_lands_in_a_copy_that_is_still_valid_toml(tmp_path: pathlib.Path) -> None:
-    edf_dir = tmp_path / "edf"
-    write_edf(edf_dir, "bench", MULTILINE_EDF)
-
-    proc, shared_dir = run_derived_edf(tmp_path, "bench", edf_dir)
-
-    assert proc.returncode == 0, proc.stderr
-    derived = pathlib.Path(proc.stdout)
-    assert derived == tmp_path / "run/edf/bench.judge.toml"
-    parsed = tomllib.loads(derived.read_text())
-    assert f"{shared_dir}:/shared" in parsed["mounts"]
-    assert f"{tmp_path}/run/{GENERATED_MOUNT}" in parsed["mounts"]
-    assert AGENT_MOUNT not in parsed["mounts"], "the judge is not an agent"
-    assert parsed["image"] == "docker://example/hpcagent-bench:latest"
-    assert parsed["env"] == {"FI_PROVIDER": "cxi"}
-    assert (edf_dir / "bench.toml").read_text() == MULTILINE_EDF, "the registered EDF must not be rewritten"
-
-
 def test_two_roles_get_two_files(tmp_path: pathlib.Path) -> None:
     """The reason the role is in the path at all. Judge and agent are launched from the same
     AMD_CE_ENV, and role_srun backgrounds the judge's srun before the agent's rewrite starts -- so a
@@ -128,9 +110,7 @@ def test_a_missing_edf_exits_2(tmp_path: pathlib.Path) -> None:
     assert "bench.toml" in proc.stderr
     assert "not found" in proc.stderr
 
-
-def test_a_single_line_mounts_block_exits_2(tmp_path: pathlib.Path) -> None:
-    edf_dir = tmp_path / "edf"
+    # A single-line mounts block is refused too.
     write_edf(edf_dir, "bench", 'image = "docker://example/hpcagent-bench:latest"\nmounts = ["/scratch:/scratch"]\n')
 
     proc, _ = run_derived_edf(tmp_path, "bench", edf_dir)
@@ -165,6 +145,20 @@ def test_the_mounts_already_in_the_edf_are_replaced_not_inherited(tmp_path: path
     assert AGENT_MOUNT not in judge_mounts
     assert AGENT_MOUNT in agent_mounts
     assert not [m for m in agent_mounts if m.endswith(GENERATED_MOUNT)], "the cache is a judge mount"
+
+    # The shared mount lands in a copy that is still valid TOML, and the registered EDF stays as it was.
+    write_edf(edf_dir, "multi", MULTILINE_EDF)
+    proc, shared_dir = run_derived_edf(tmp_path, "multi", edf_dir)
+    assert proc.returncode == 0, proc.stderr
+    derived = pathlib.Path(proc.stdout)
+    assert derived == tmp_path / "run/edf/multi.judge.toml"
+    parsed = tomllib.loads(derived.read_text())
+    assert f"{shared_dir}:/shared" in parsed["mounts"]
+    assert f"{tmp_path}/run/{GENERATED_MOUNT}" in parsed["mounts"]
+    assert AGENT_MOUNT not in parsed["mounts"], "the judge is not an agent"
+    assert parsed["image"] == "docker://example/hpcagent-bench:latest"
+    assert parsed["env"] == {"FI_PROVIDER": "cxi"}
+    assert (edf_dir / "multi.toml").read_text() == MULTILINE_EDF, "the registered EDF must not be rewritten"
 
 
 @pytest.mark.parametrize(
@@ -253,26 +247,6 @@ def test_only_the_agent_container_is_read_only_and_it_gets_the_nodes_tmp(tmp_pat
     assert "/dev/shm:/opt/node-shm" in agent_edf["mounts"] and "/dev/shm:/opt/node-shm" in judge_edf["mounts"]
 
 
-if __name__ == "__main__":
-    import tempfile
-
-    def fresh() -> pathlib.Path:
-        return pathlib.Path(tempfile.mkdtemp())
-
-    test_the_shared_mount_lands_in_a_copy_that_is_still_valid_toml(fresh())
-    test_two_roles_get_two_files(fresh())
-    test_a_missing_edf_exits_2(fresh())
-    test_a_single_line_mounts_block_exits_2(fresh())
-    test_the_mounts_already_in_the_edf_are_replaced_not_inherited(fresh())
-    test_every_role_that_runs_the_judge_image_mounts_the_checkout_where_its_install_looks(fresh(), "judge-node", True)
-    test_every_role_that_runs_the_judge_image_mounts_the_checkout_where_its_install_looks(fresh(), "extract-node", True)
-    test_every_role_that_runs_the_judge_image_mounts_the_checkout_where_its_install_looks(fresh(), "agent-node", False)
-    test_every_role_that_runs_the_judge_image_mounts_the_checkout_where_its_install_looks(fresh(), "vllm-node", False)
-    test_edf_with_checkout_points_the_package_mount_at_the_tree_under_test(fresh())
-    test_edf_with_checkout_refuses_an_edf_with_no_package_mount(fresh())
-    test_only_the_agent_container_is_read_only_and_it_gets_the_nodes_tmp(fresh())
-
-
 def test_a_plugin_with_an_install_root_binds_that_root_and_names_itself_inside_it(tmp_path: pathlib.Path) -> None:
     """The judge's launch venv builds a plugin's package from its [install] root, so the root is what is bound; a
     plugin without one binds its own folder, as before."""
@@ -314,3 +288,42 @@ def test_a_plugin_with_an_install_root_binds_that_root_and_names_itself_inside_i
         f"{plain.resolve()}:/opt/hpcagent-bench-plugins/plain",
         f"{tooled.parents[1].resolve()}:/opt/hpcagent-bench-plugins/tooled",
     ]
+
+
+def test_parallel_callers_in_one_shell_write_separate_temporaries(tmp_path: pathlib.Path) -> None:
+    """run_cluster.sh grades deferred submits with one backgrounded judge-container call per rank; every subshell
+    shares $$, so a temporary named by it was one file for all of them and the ranks cut each other's EDF."""
+    edf_dir = tmp_path / "edf"
+    write_edf(edf_dir, "bench", MULTILINE_EDF)
+    run_dir = tmp_path / "run"
+    script = "\n".join(
+        [
+            "set -uo pipefail",
+            f"RUN_DIR={shlex.quote(str(run_dir))}",
+            f"SHARED_HOST_DIR={shlex.quote(str(run_dir / 'shared'))}",
+            "SHARED_MOUNT=/shared",
+            f"EDF_PATH={shlex.quote(str(edf_dir))}",
+            f"HPCAGENT_BENCH_REPO={shlex.quote(str(REPO_ROOT))}",
+            f"SCRIPT_DIR={shlex.quote(str(REPO_ROOT / 'hpcagent_bench' / 'cluster'))}",
+            f"RUN_ROOT={shlex.quote(str(run_dir))}",
+            f"SCRATCH={shlex.quote(str(tmp_path))}",
+            f"FAST_SCRATCH={shlex.quote(str(tmp_path / 'fast'))}",
+            f"JIT_CACHE_ROOT={shlex.quote(str(tmp_path / '.hpcagentbench-cache'))}",
+            "AGENT_PAYLOAD_MOUNT=/opt/hpcagent-bench-agent",
+            f"AGENT_LAUNCH_DIR={shlex.quote(str(run_dir / '.agent-launch'))}",
+            'CONTAINER_MOUNTS=""',
+            f"GENERATED_CACHE_HOST={shlex.quote(str(run_dir / 'generated'))}",
+            "GENERATED_CACHE_MOUNT=/opt/generated",
+            f". {shlex.quote(str(SCRIPT))}",
+            "fails=0",
+            "for round in $(seq 10); do",
+            "    for i in 1 2 3 4; do (derived_edf bench judge >/dev/null 2>&1) & done",
+            '    for job in $(jobs -p); do wait "${job}" || fails=$((fails + 1)); done',
+            "done",
+            'echo "${fails}"',
+        ]
+    )
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+    assert proc.stdout.strip() == "0", proc.stderr
+    parsed = tomllib.loads((run_dir / "edf/bench.judge.toml").read_text())
+    assert f"{run_dir / 'shared'}:/shared" in parsed["mounts"]

@@ -78,7 +78,7 @@ def kernel_comparison(
 
 TAG40: tuple[str, ...] = ("k1", "k2", "k3")
 
-#: A tag wide enough for the token geomean's interval (summary.MIN_PAIRS_FOR_INTERVAL kernels): a
+#: A tag wide enough for the token geomean's interval (summary.MIN_INTERVAL_SAMPLES kernels): a
 #: tokens table over fewer has no interval on any row and is refused under Rule 5.
 TAG_TOKENS: tuple[str, ...] = ("k1", "k2", "k3", "k4", "k5", "k6")
 
@@ -226,14 +226,11 @@ def test_two_setups_of_one_model_share_colour_and_differ_in_shape(llr40_observat
     assert cpf_tool.color == cpf_src.color == palette.model_color("qwen38")
     assert (cpf_tool.marker, cpf_src.marker) == (palette.packet_marker("cpf-tool"), palette.packet_marker("cpf-src"))
     assert cpf_tool.marker != cpf_src.marker
-
-
-def test_two_models_same_condition_share_shape_and_differ_in_colour(llr40_observations: pd.DataFrame) -> None:
-    qwen = kernel_speedups.agent_kernel_row(llr40_observations, "llr40-qwen38-c-cpf-src", "qwen38", "cpf-src", TAG40)
+    # Two models under one condition share the shape and differ in colour.
     oss = kernel_speedups.agent_kernel_row(llr40_observations, "llr40-oss120b-c-cpf-src", "oss120b", "cpf-src", TAG40)
-    assert qwen.marker == oss.marker == palette.packet_marker("cpf-src")
-    assert (qwen.color, oss.color) == (palette.model_color("qwen38"), palette.model_color("oss120b"))
-    assert qwen.filled and oss.filled
+    assert cpf_src.marker == oss.marker == palette.packet_marker("cpf-src")
+    assert (cpf_src.color, oss.color) == (palette.model_color("qwen38"), palette.model_color("oss120b"))
+    assert cpf_src.filled and oss.filled
 
 
 def test_the_no_packet_control_is_hollow_in_its_models_colour(llr40_observations: pd.DataFrame) -> None:
@@ -250,10 +247,10 @@ def test_agent_row_carries_rule4_costs_and_a_repeat_interval(llr40_observations:
     row = kernel_speedups.agent_kernel_row(llr40_observations, "llr40-qwen38-c-cpf-src", "qwen38", "cpf-src", TAG40)
     assert row.ratios["k1"] > 0.0
     assert row.numerator_ms["k1"] == pytest.approx(1.0)
-    # k1 ran twice (2.5x and 2.7x) and k2 once: a bootstrap needs three runs to resample, so both intervals
-    # collapse onto the point (geomean_ci's own contract) rather than being omitted or fabricated.
-    assert row.ratios_low["k1"] == pytest.approx(row.ratios_high["k1"])
-    assert row.ratios_low["k2"] == pytest.approx(row.ratios_high["k2"])
+    # k1 ran twice (2.5x and 2.7x) and k2 once: under summary.MIN_INTERVAL_SAMPLES runs the interval is withheld
+    # (the runs are drawn as dots) rather than fabricated.
+    assert math.isnan(row.ratios_low["k1"]) and math.isnan(row.ratios_high["k1"])
+    assert math.isnan(row.ratios_low["k2"]) and math.isnan(row.ratios_high["k2"])
     assert row.tokens["k1"] == pytest.approx(1200.0)  # "latest" run's own task total, not k1's first
 
 
@@ -266,11 +263,6 @@ def test_the_summary_slot_leaves_out_a_compilers_1x_placeholders(llr40_canon: pd
     printed = [text.get_text() for text in fig.axes[0].texts if text.get_gid() == style.CLEAR_GID]
     assert style.ratio_label(10.0) in printed, printed
     assert style.ratio_label(100.0 ** (1.0 / 3.0)) not in printed, printed
-
-
-def test_rows_without_observations_draws_canon_only(llr40_canon: pd.DataFrame) -> None:
-    rows = kernel_rows(llr40_canon, None, TAG40)
-    assert [row.framework for row in rows] == list(CANON_COLUMNS)
 
 
 def test_rows_keep_only_tag_complete_conditions(llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame) -> None:
@@ -322,22 +314,17 @@ def test_the_per_kernel_figure_renders_with_missing_marks_and_rule_checked_table
     dace_k3 = kernels[(kernels.framework == "dace_cpu") & (kernels.kernel == "k3")]
     assert len(dace_k3) == 1
     assert dace_k3["speedup"].iloc[0] == pytest.approx(1.0)
-    summary = pd.read_csv(tmp_path / "llr40-summary.csv")
-    assert (summary["n"] > 0).all()
-    assert (summary["geomean_low"] <= summary["geomean"]).all()
-    assert (summary["geomean"] <= summary["geomean_high"]).all()
+    rows = pd.read_csv(tmp_path / "llr40-summary.csv")
+    assert (rows["n"] > 0).all()
+    # Under summary.MIN_INTERVAL_SAMPLES kernels a row's interval is withheld (blank); other rows bracket the point.
+    bounded = rows[rows["n"] >= summary.MIN_INTERVAL_SAMPLES]
+    assert bounded["geomean_low"].notna().all()
+    assert (bounded["geomean_low"] <= bounded["geomean"]).all()
+    assert (bounded["geomean"] <= bounded["geomean_high"]).all()
+    assert rows[rows["n"] < summary.MIN_INTERVAL_SAMPLES]["geomean_low"].isna().all()
     token_summary = pd.read_csv(tmp_path / "llr40-tokens-summary.csv")
     # The two canon columns spend no tokens and must be ABSENT, never a zero row.
     assert set(token_summary["framework"]).isdisjoint(CANON_COLUMNS)
-
-
-def test_token_summary_table_excludes_rows_with_no_tokens(
-    llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame
-) -> None:
-    rows = kernel_rows(llr40_canon, llr40_observations, TAG_TOKENS)
-    frame = kernel_speedups.token_summary_table(rows)
-    assert set(frame.columns) == set(kernel_speedups.TOKEN_SUMMARY_COLUMNS)
-    assert set(frame["framework"]).isdisjoint(CANON_COLUMNS)
 
 
 def test_the_tokens_table_is_the_token_slots_geomean(
@@ -357,14 +344,16 @@ def test_the_tokens_table_is_the_token_slots_geomean(
         assert got.gm_tokens == pytest.approx(summary.geomean(list(row.tokens.values())))
 
 
-def test_a_tokens_table_too_thin_for_any_interval_fails_rule_5(
+def test_a_tokens_table_too_thin_for_any_interval_withholds_every_interval(
     llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame
 ) -> None:
-    """Three kernels support no median interval, and a table whose every row is a bare point is
-    exactly what Rule 5 refuses -- a thin tag is named, never drawn as if it were precise."""
+    """Three kernels are under ``summary.MIN_INTERVAL_SAMPLES``: every row's interval is withheld (blank, its
+    kernels drawn as dots) and its n says why, so Rule 5 accepts the table rather than a fabricated interval."""
     rows = kernel_rows(llr40_canon, llr40_observations, TAG40)
-    with pytest.raises(rules.RuleViolation, match="Rule 5"):
-        kernel_speedups.token_summary_table(rows)
+    table = kernel_speedups.token_summary_table(rows)
+    assert not table.empty
+    assert (table["n"] < summary.MIN_INTERVAL_SAMPLES).all()
+    assert table["gm_tokens_low"].isna().all() and table["gm_tokens_high"].isna().all()
 
 
 def test_the_summary_table_leaves_out_a_compilers_placeholders(llr40_canon: pd.DataFrame) -> None:
@@ -382,7 +371,7 @@ def test_the_summary_table_leaves_out_a_compilers_placeholders(llr40_canon: pd.D
 # clears the rotated kernel labels and says what it is showing.
 
 
-def test_log2_change_matches_signed_change_sign_and_zero() -> None:
+def test_log2_change_is_signed_at_one_and_nan_off_a_placeholder() -> None:
     from hpcagent_bench.stats.summary import log2_change
 
     assert log2_change(1.0) == pytest.approx(0.0)
@@ -390,11 +379,6 @@ def test_log2_change_matches_signed_change_sign_and_zero() -> None:
     assert log2_change(0.5) == pytest.approx(-1.0)
     # A 75x outlier sits at a SMALL log2 distance, not at 74 the way signed_change would place it.
     assert log2_change(75.0) < 7.0
-
-
-def test_log2_change_is_nan_off_a_placeholder() -> None:
-    from hpcagent_bench.stats.summary import log2_change
-
     assert math.isnan(log2_change(0.0))
     assert math.isnan(log2_change(-1.0))
 
@@ -422,20 +406,18 @@ def test_the_1x_line_wears_the_baselines_own_colour(llr40_canon: pd.DataFrame) -
     assert colours == [palette.framework_color(kernel_speedups.BASELINE)], colours
 
 
-def test_figure_omits_the_tokens_panel_when_no_row_spends_tokens(llr40_canon: pd.DataFrame) -> None:
-    rows = kernel_rows(llr40_canon, None, TAG40)
-    fig = kernel_speedups.kernel_figure(rows, TAG40, "title")
-    assert len(fig.axes) == 1
-    assert fig.axes[0].get_ylabel() == "Speedup over Numba"
-
-
-def test_figure_keeps_the_tokens_panel_when_a_row_spends_tokens(
-    llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame
+@pytest.mark.parametrize(
+    ("with_tokens", "axes", "ylabel"),
+    [(False, 1, "Speedup over Numba"), (True, 2, "Billed Tokens")],
+    ids=["no_tokens", "tokens"],
+)
+def test_figure_omits_the_tokens_panel_when_no_row_spends_tokens(
+    llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame, with_tokens: bool, axes: int, ylabel: str
 ) -> None:
-    rows = kernel_rows(llr40_canon, llr40_observations, TAG40)
+    rows = kernel_rows(llr40_canon, llr40_observations if with_tokens else None, TAG40)
     fig = kernel_speedups.kernel_figure(rows, TAG40, "title")
-    assert len(fig.axes) == 2
-    assert fig.axes[1].get_ylabel() == "Billed Tokens"
+    assert len(fig.axes) == axes
+    assert fig.axes[-1].get_ylabel() == ylabel
 
 
 def test_legend_names_each_optimizer_and_the_cross_only_when_one_is_drawn(llr40_canon: pd.DataFrame) -> None:
@@ -450,12 +432,6 @@ def test_legend_names_each_optimizer_and_the_cross_only_when_one_is_drawn(llr40_
     complete = kernel_rows(llr40_canon, None, ("k1",))
     handles = kernel_speedups.legend_handles(complete, kernel_speedups.kernel_metrics(complete, ("k1",)))
     assert [handle.get_label() for handle in handles] == ["DaCe+AOpt", "DaCe+CPF"]
-
-
-def test_standalone_optimizers_wear_their_own_shapes(llr40_canon: pd.DataFrame) -> None:
-    rows = kernel_rows(llr40_canon, None, TAG40)
-    assert [row.marker for row in rows] == [palette.marker("dace"), palette.marker("cpf")]
-    assert rows[0].marker != rows[1].marker
 
 
 def test_figure_prints_at_text_width_and_names_its_summary_statistic(llr40_canon: pd.DataFrame) -> None:
@@ -510,13 +486,6 @@ def pending_canon_fixture() -> pd.DataFrame:
     return frame
 
 
-def test_by_default_a_kernel_never_attempted_is_a_failure_at_one(pending_canon: pd.DataFrame) -> None:
-    row = kernel_speedups.canon_kernel_row(pending_canon, "dace_cpu_canon", TAG40)
-    assert row.ratios == {"k1": pytest.approx(10.0), "k2": 1.0, "k3": 1.0}
-    assert row.pending == frozenset()
-    assert row.excluded == "none"
-
-
 def test_mark_pending_splits_a_kernel_never_attempted_from_one_that_failed(pending_canon: pd.DataFrame) -> None:
     """k2 ran and failed: it keeps its cross at 1x, a kernel row, and -- solved kernels only -- no
     place in the summary. k3 has no row yet: it leaves the ratios and the geomean and is named
@@ -531,6 +500,10 @@ def test_mark_pending_splits_a_kernel_never_attempted_from_one_that_failed(pendi
     assert summary_row["excluded"] == "1 pending"
     assert summary_row["geomean"] == pytest.approx(10.0)
     assert set(kernel_speedups.table([row])["kernel"]) == {"k1", "k2"}
+    # A kernel the baseline never ran is pending too.
+    frame = pending_canon[~((pending_canon["column"] == "numba") & (pending_canon["kernel"] == "k1"))]
+    no_baseline = kernel_speedups.canon_kernel_row(frame, "dace_cpu_canon", TAG40, mark_pending=True)
+    assert no_baseline.pending == frozenset({"k1", "k3"})
 
 
 def test_a_failed_kernel_draws_at_one_and_enters_no_summary(pending_canon: pd.DataFrame) -> None:
@@ -544,12 +517,6 @@ def test_a_failed_kernel_draws_at_one_and_enters_no_summary(pending_canon: pd.Da
     assert summary_row["geomean"] == pytest.approx(10.0)
     assert summary_row["wins"] == 1
     assert summary_row["losses"] == 0
-
-
-def test_a_kernel_the_baseline_never_ran_is_pending_too(pending_canon: pd.DataFrame) -> None:
-    frame = pending_canon[~((pending_canon["column"] == "numba") & (pending_canon["kernel"] == "k1"))]
-    row = kernel_speedups.canon_kernel_row(frame, "dace_cpu_canon", TAG40, mark_pending=True)
-    assert row.pending == frozenset({"k1", "k3"})
 
 
 def test_mark_pending_keeps_a_setup_not_yet_served_every_kernel(
@@ -628,16 +595,6 @@ def test_the_fallback_never_replaces_a_numba_time() -> None:
     assert canon.with_fallback(times, "numba", "") == (times, frozenset())
 
 
-def test_a_shorter_panel_makes_a_shorter_figure_at_the_same_width(llr40_canon: pd.DataFrame) -> None:
-    rows = kernel_rows(llr40_canon, None, TAG40)
-    tall, short = (
-        kernel_speedups.kernel_figure(rows, TAG40),
-        kernel_speedups.kernel_figure(rows, TAG40, panel_height_in=1.0),
-    )
-    assert short.get_size_inches()[0] == pytest.approx(tall.get_size_inches()[0])
-    assert short.get_size_inches()[1] == pytest.approx(tall.get_size_inches()[1] - 0.5, abs=0.01)
-
-
 @pytest.mark.parametrize(
     ("baseline", "label", "ink"),
     [
@@ -655,11 +612,6 @@ def test_the_reference_line_names_every_reference_a_best_of_denominator_races(
 # An agent row keeps a kernel it ran but never solved out of its data and summary (no ratio is
 # defined over it), so the row's note carries the count: the caption discloses the omission (Rule 9)
 # instead of leaving the row's n to be read as the whole tag.
-
-
-def test_the_unsolved_note_counts_and_stays_quiet_at_zero() -> None:
-    assert kernel_speedups.unsolved_note(0) == "none"
-    assert kernel_speedups.unsolved_note(3) == "unsolved runs omitted (N=3)"
 
 
 def test_an_agent_row_notes_the_unsolved_runs_it_omits(

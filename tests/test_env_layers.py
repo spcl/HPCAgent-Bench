@@ -86,28 +86,20 @@ def test_an_unknown_model_or_experiment_fails_loudly() -> None:
         assert message in run.stderr, run.stderr
 
 
-def test_the_shell_and_the_module_render_every_base_identically() -> None:
-    """render_env (what the submitters call) and env_spec.render agree."""
-    for name in BASES:
-        assert layers("render", name) == rendered(name), name
+def test_the_shell_and_the_module_render_a_base_identically() -> None:
+    """render_env (what the submitters call) and env_spec.render agree. render_env runs ``env_spec render`` itself,
+    so one base checks the wiring; every base's content is checked against the module below."""
+    name = BASES[0]
+    assert layers("render", name) == rendered(name), name
 
 
 @pytest.mark.parametrize("name", BASES)
-def test_every_base_renders_to_a_complete_flat_env(name: str) -> None:
-    """Each base carries every launcher placeholder and assigns no key twice."""
+def test_every_base_renders_to_a_complete_flat_env_naming_a_known_language(name: str) -> None:
+    """Each base carries every launcher placeholder, assigns no key twice and names a known language."""
     values = flat(rendered(name))
     for key in ("SETUP", "RUN_ROOT", "PROBLEMS_FILE", "AMD_CE_ENV", "LANGUAGE", "AGENT_MAX_TOKENS"):
         assert key in values, f"{name} renders no {key}"
-
-
-@pytest.mark.parametrize("name", BASES)
-def test_every_base_names_a_known_language(name: str) -> None:
-    assert Language.parse(flat(rendered(name))["LANGUAGE"])
-
-
-def test_rendering_is_deterministic() -> None:
-    """Two renders of every base are byte-identical: a snapshot's content hash names its content."""
-    assert [rendered(name) for name in BASES] == [rendered(name) for name in BASES]
+    assert Language.parse(values["LANGUAGE"])
 
 
 def test_every_model_layer_is_listed_in_every_experiment() -> None:

@@ -52,6 +52,32 @@ def test_a_second_submit_of_one_episodes_kernel_is_refused_before_the_judge_sees
     assert "refused a second /submit" in capfd.readouterr().err, "the refusal is not in the judge log"
 
 
+def test_a_spent_submission_stays_spent_across_a_router_restart(
+    router: tuple[ModuleType, "TestClient"], monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """The ledger lived in the router's memory: a router restarted inside the job forgot every spent kernel, and a
+    second /submit was graded and recorded. It is kept under the run dir, so a new router reads it."""
+    module, client = router
+    monkeypatch.setenv("RUN_DIR", str(tmp_path))
+    assert client.post("/submit", json=body()).status_code == 200
+    monkeypatch.setattr(module.app.state, "spent_submissions", module.SpendLedger())  # the restarted router's
+    assert client.post("/submit", json=body()).status_code == 409
+    assert upstream_routes() == ["/submit"], "the second submission reached the judge"
+
+
+def test_a_released_submission_is_free_again_after_a_restart(
+    router: tuple[ModuleType, "TestClient"], monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """A grade the judge never made spends nothing, and that must survive the restart too."""
+    module, _ = router
+    monkeypatch.setenv("RUN_DIR", str(tmp_path))
+    key = (EPISODE_ID, "dist_softmax")
+    ledger = module.SpendLedger()
+    assert ledger.spend(key)
+    ledger.release(key)
+    assert module.SpendLedger().spend(key)
+
+
 def test_the_kernel_is_matched_by_its_short_name(router: tuple[ModuleType, "TestClient"]) -> None:
     """The judge takes the registry key or its last segment; a second spelling is not a second kernel."""
     _, client = router
@@ -74,11 +100,26 @@ def test_score_is_never_limited(router: tuple[ModuleType, "TestClient"]) -> None
     assert [client.post("/score", json=body()).status_code for _ in range(3)] == [200] * 3
 
 
-def test_a_request_the_judge_refuses_leaves_the_submission_unspent(router: tuple[ModuleType, "TestClient"]) -> None:
+@pytest.mark.parametrize(
+    ("status", "reply"),
+    [
+        pytest.param(400, {"error": "a 'hip' submission needs 'device_source'"}, id="refused-400"),
+        # The judge's 500 ``cause: judge_fault`` (its grade raised before anything was recorded) graded
+        # nothing: a transient OOM must not end a single-submission episode with no answer on file.
+        pytest.param(
+            500, {"error": "score failed for 'dist_softmax': OOM", "cause": "judge_fault"}, id="judge-fault-500"
+        ),
+    ],
+)
+def test_a_request_the_judge_refuses_leaves_the_submission_unspent(
+    router: tuple[ModuleType, "TestClient"], status: int, reply: dict[str, str]
+) -> None:
     """A 4xx is the body's own fault and nothing was graded -- the tool spends nothing on it either."""
     _, client = router
-    StubJudge.replies.append((400, {"error": "a 'hip' submission needs 'device_source'"}))
-    assert client.post("/submit", json=body()).status_code == 400
+    StubJudge.replies.append((status, reply))
+    first = client.post("/submit", json=body())
+    assert first.status_code == status
+    assert first.json().get("cause") == reply.get("cause")
     assert client.post("/submit", json=body()).status_code == 200
     assert upstream_routes() == ["/submit", "/submit"]
 
@@ -95,20 +136,6 @@ def test_a_judge_fault_still_spends_the_submission(router: tuple[ModuleType, "Te
     StubJudge.replies.append((500, {"error": "grade failed"}))
     assert client.post("/submit", json=body()).status_code == 500
     assert client.post("/submit", json=body()).status_code == 409
-
-
-def test_a_500_the_judge_names_its_own_fault_leaves_the_submission_unspent(
-    router: tuple[ModuleType, "TestClient"],
-) -> None:
-    """The judge's 500 ``cause: judge_fault`` (its grade raised before anything was recorded) graded
-    nothing: a transient OOM must not end a single-submission episode with no answer on file."""
-    _, client = router
-    StubJudge.replies.append((500, {"error": "score failed for 'dist_softmax': OOM", "cause": "judge_fault"}))
-    first = client.post("/submit", json=body())
-    assert first.status_code == 500
-    assert first.json()["cause"] == "judge_fault"
-    assert client.post("/submit", json=body()).status_code == 200
-    assert upstream_routes() == ["/submit", "/submit"]
 
 
 def test_the_judge_names_a_grade_that_raised_as_its_own_fault(
@@ -224,7 +251,7 @@ def test_a_sibling_episode_cannot_be_spent_without_its_token(
     secret = b"job-secret"
     (tmp_path / http_json.EPISODE_SECRET_NAME).write_bytes(secret)
     monkeypatch.setenv("RUN_DIR", str(tmp_path))
-    monkeypatch.setattr(module, "EPISODE_SECRET", [])
+    monkeypatch.setattr(module.app.state, "episode_secret", module.EpisodeSecret())
     sibling = f"{SETUP}.n0.p4.w0"
     mine = {http_json.EPISODE_TOKEN_HEADER: http_json.episode_token(secret, EPISODE_ID)}
     assert client.post("/submit", json=body(episode_id=sibling), headers=mine).status_code == 403
@@ -235,10 +262,12 @@ def test_a_sibling_episode_cannot_be_spent_without_its_token(
     assert client.post("/submit", json=body(episode_id=sibling), headers=theirs).status_code == 200
 
 
-def test_a_run_without_episode_tokens_checks_none(router: tuple[ModuleType, "TestClient"]) -> None:
+def test_a_run_without_episode_tokens_checks_none(
+    router: tuple[ModuleType, "TestClient"], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A local ``serve`` (no RUN_DIR secret) grades a body by its episode_id alone, as before."""
     module, client = router
-    module.EPISODE_SECRET.clear()
+    monkeypatch.setattr(module.app.state, "episode_secret", module.EpisodeSecret())
     assert client.post("/submit", json=body()).status_code == 200
 
 
@@ -255,12 +284,13 @@ def test_a_non_ascii_token_header_is_a_403_not_a_fault(
     secret = b"job-secret"
     (tmp_path / http_json.EPISODE_SECRET_NAME).write_bytes(secret)
     monkeypatch.setenv("RUN_DIR", str(tmp_path))
-    monkeypatch.setattr(module, "EPISODE_SECRET", [])
+    monkeypatch.setattr(module.app.state, "episode_secret", module.EpisodeSecret())
     request = Request(
         {
             "type": "http",
             "method": "POST",
             "headers": [(http_json.EPISODE_TOKEN_HEADER.lower().encode(), "café".encode("latin-1"))],
+            "app": module.app,  # as the ASGI server's scope carries it
         }
     )
     with pytest.raises(HTTPException) as refused:

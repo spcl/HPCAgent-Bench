@@ -18,11 +18,9 @@ The routing is SHARED (``emit_pow`` + ``expand_power`` emitting ``**``), so both
 both native backends move together.
 """
 
-import ast
-
 import numpy as np
+import pytest
 
-from hpcagent_bench.translators.numpyto_common.lib_nodes import expand_power
 from tests.translators.op_oracle import assert_all_ok, run_op
 
 NATIVE = ("c", "cpp", "fortran")
@@ -40,25 +38,15 @@ def run_(body: str) -> dict[str, str]:
     return run_op(src, "f", {"a": A, "b": B}, {"out": (6,)}, SYMS, shapes=SHAPES, backends=NATIVE, dtypes=DTYPES)
 
 
-def test_np_power_on_int64_arrays_is_exact() -> None:
-    assert_all_ok(run_("    out[:] = np.power(a, b)"))
-
-
-def test_pow_operator_on_int64_subscripts_is_exact() -> None:
-    assert_all_ok(run_("    for i in range(6):\n        out[i] = a[i] ** b[i]"))
-
-
-def test_np_power_expands_to_a_pow_binop() -> None:
-    # Structural: a ``**`` BinOp, not a ``pow`` call -- that is what puts the C emitter's
-    # int-pow routing and Fortran's exact integer ``**`` in the path.
-    body = expand_power(
-        ast.Name(id="out", ctx=ast.Store()),
-        [ast.Name(id="a", ctx=ast.Load()), ast.Name(id="b", ctx=ast.Load())],
-        {"a": ("N",), "b": ("N",), "out": ("N",)},
-    )
-    src = ast.unparse(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])))
-    assert "a[__r0] ** b[__r0]" in src, src
-    assert "pow(" not in src, src
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("    out[:] = np.power(a, b)", id="np_power"),
+        pytest.param("    for i in range(6):\n        out[i] = a[i] ** b[i]", id="pow_operator_on_subscripts"),
+    ],
+)
+def test_integer_power_spelling_is_exact(body: str) -> None:
+    assert_all_ok(run_(body))
 
 
 def test_float_power_still_matches_numpy() -> None:

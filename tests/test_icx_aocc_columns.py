@@ -10,7 +10,6 @@ import pytest
 
 from hpcagent_bench import flags, languages
 from hpcagent_bench.categories import Language
-from hpcagent_bench.columns import FRAMEWORKS
 from hpcagent_bench.flags import Mode
 from hpcagent_bench.frameworks import native_runtime
 from hpcagent_bench.frameworks.errors import ToolMissing, decline_kind
@@ -20,8 +19,11 @@ AOCC_ROOT = "HPCAGENT_BENCH_AOCC_ROOT"
 
 
 @pytest.fixture(autouse=True)
-def fresh_resolution() -> Iterator[None]:
-    """Driver lookups are memoized per name; each test sets its own PATH and AOCC root."""
+def fresh_resolution(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Driver lookups are memoized per name; each test sets its own PATH and install roots. Every root starts unset:
+    the AMD judge's EDF names the site icx and NVHPC, and a set root wins over the fake drivers on PATH."""
+    for variable, _ in languages.COMPILER_ROOT_ENV.values():
+        monkeypatch.delenv(variable, raising=False)
     languages.resolve_compiler.cache_clear()
     languages.driver_major.cache_clear()
     yield
@@ -36,18 +38,6 @@ def fake_driver(directory: pathlib.Path, name: str, version: str) -> pathlib.Pat
     driver.write_text(f"#!/bin/sh\necho {version}\n")
     driver.chmod(0o755)
     return driver
-
-
-def test_the_columns_are_c_columns_forcing_their_own_block() -> None:
-    for name, block, driver in (("cc_icx", "icx", "icx"), ("cc_aocc", "aocc", "aoc")):
-        column = FRAMEWORKS.entries[name]
-        assert column.language == "c"
-        assert column.compiler == block
-        assert column.flags is None and column.autopar_gate is None, f"{name} has no autopar variant"
-        assert languages.resolved_compiler_for(Language.C, column.compiler).name == block
-        assert languages.compiler_driver(block) == driver
-    assert "cc_icx_autopar" not in FRAMEWORKS.entries
-    assert "cc_aocc_autopar" not in FRAMEWORKS.entries
 
 
 def test_no_submission_family_builds_with_icx_or_aocc() -> None:
@@ -66,12 +56,21 @@ def test_aocc_passes_clangs_flags_and_icx_only_adds_the_precise_fp_model() -> No
     for mode in (Mode.SINGLE_CORE, Mode.MULTI_CORE):
         assert languages.resolve_baseline(aocc, mode) == serial
         tokens = languages.resolve_baseline(icx, mode).split()
-        # icx defaults to -fp-model=fast; precise must come before the relax knobs so they win.
-        assert tokens[0] == "-fp-model=precise"
-        assert flags.OPT_LEVEL in tokens and flags.ARCH_NATIVE in tokens and "-fopenmp" in tokens
-        assert "-ffp-contract=fast" in tokens and "-ffast-math" not in tokens
+        # icx defaults to -fp-model=fast; precise must come before the relax knobs so they win. The rest is clang's
+        # line, its -fopenmp=libomp included: icx's own -fopenmp links libiomp5, a second OpenMP runtime.
+        assert tokens == ["-fp-model=precise", *serial.split()]
+        assert flags.OPENMP_CLANG in tokens and "-ffast-math" not in tokens
     assert icx.compile[1:] == clang.compile[1:] and aocc.compile[1:] == clang.compile[1:]
-    assert icx.link[1:] == clang.link[1:] and aocc.link[1:] == clang.link[1:]
+    assert aocc.link[1:] == clang.link[1:]
+
+
+def test_an_icx_library_needs_nothing_of_the_icx_prefix_at_run_time() -> None:
+    """icx writes no RUNPATH to its prefix, so a library linking Intel's libimf dies at dlopen. -static-intel links
+    them in, and an explicit -lm is what icx turns into a DYNAMIC libimf, so the link line has none."""
+    clang = languages.compiler_block("clang")
+    icx = languages.compiler_block("icx")
+    assert "-static-intel" in icx.link and "-lm" not in icx.link
+    assert [t for t in icx.link if t != "-static-intel"] == [t for t in clang.link if t != "-lm"]
 
 
 def test_the_icx_build_runs_icx(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -109,11 +108,22 @@ def test_a_set_aocc_root_without_a_usable_clang_resolves_nothing(
     assert languages.resolve_compiler("aoc") is None
 
 
-def test_without_a_root_aocc_is_its_aoc_on_path(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    aoc = fake_driver(tmp_path / "bin", "aoc", "21.1.8")
-    monkeypatch.setenv("PATH", str(aoc.parent))
-    monkeypatch.delenv(AOCC_ROOT, raising=False)
-    assert languages.resolve_compiler("aoc") == str(aoc)
+@pytest.mark.parametrize(
+    ("driver", "variable"), [("icx", "HPCAGENT_BENCH_ICX_ROOT"), ("nvc", "HPCAGENT_BENCH_NVHPC_ROOT")]
+)
+def test_a_site_install_root_names_the_driver_over_path(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, driver: str, variable: str
+) -> None:
+    """icx and nvc are site installs the AMD judge mounts (install-{icx,nvhpc}.sh print the root): the root wins,
+    and a root without the driver resolves nothing rather than the one on PATH."""
+    on_path = fake_driver(tmp_path / "path", driver, "1.0")
+    rooted = fake_driver(tmp_path / "site" / "bin", driver, "2.0")
+    monkeypatch.setenv("PATH", str(on_path.parent))
+    monkeypatch.setenv(variable, str(rooted.parent.parent))
+    assert languages.resolve_compiler(driver) == str(rooted)
+    languages.resolve_compiler.cache_clear()
+    monkeypatch.setenv(variable, str(tmp_path / "empty"))
+    assert languages.resolve_compiler(driver) is None
 
 
 @pytest.mark.parametrize("column", ["cc_icx", "cc_aocc"])
@@ -122,7 +132,6 @@ def test_an_absent_driver_is_tool_missing(column: str, tmp_path: pathlib.Path, m
     fake_driver(tmp_path / "bin", "clang", "22.1.8")
     fake_driver(tmp_path / "bin", "gcc", "16.2.0")
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
-    monkeypatch.delenv(AOCC_ROOT, raising=False)
     with pytest.raises(ToolMissing, match="is not installed") as absent:
         native_runtime.ensure_built(tmp_path / "cpp_backend", "probe", column)
     assert decline_kind(absent.value) == "tool_missing"

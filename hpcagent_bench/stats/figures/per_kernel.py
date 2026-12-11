@@ -17,7 +17,6 @@ import matplotlib.artist
 import matplotlib.axes
 import matplotlib.figure
 import matplotlib.lines
-import matplotlib.patches
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -193,12 +192,16 @@ class KernelCell:
     pending: bool = False
     #: Every run of a designed repeat, in run order; ``episodes`` then holds the GRADED runs' values.
     runs: tuple[Run, ...] = ()
+    #: Timed-run bootstrap replicates of the cell's S_i (:func:`summary.rep_replicates`); empty = none kept.
+    replicates: tuple[float, ...] = ()
 
     @property
     def n(self) -> int:
+        """The number of episodes."""
         return len(self.episodes)
 
     def median(self) -> float:
+        """The median episode value, or NaN if there is none."""
         return float(np.median(self.episodes)) if self.episodes else math.nan
 
 
@@ -220,12 +223,15 @@ def kernel_cells(
     low: Mapping[str, float] | None = None,
     high: Mapping[str, float] | None = None,
     pending: frozenset[str] = frozenset(),
+    replicates: Mapping[str, tuple[float, ...]] | None = None,
 ) -> tuple[KernelCell, ...]:
     """One single-value cell per kernel of ``kernels`` from a ``kernel -> value`` map: a missing value is an
     undelivered :data:`~hpcagent_bench.stats.population.NOT_DELIVERED` cell under ``fill`` (else left out);
-    ``low``/``high`` give an interval where ``low < high``; ``pending`` kernels are pending cells."""
+    ``low``/``high`` give an interval where ``low < high``; ``pending`` kernels are pending cells; ``replicates``
+    carry each kernel's timed-run S_i draws into the summary."""
     delivered = delivered or {}
     low, high = low or {}, high or {}
+    replicates = replicates or {}
     cells: list[KernelCell] = []
     for kernel in kernels:
         value = values.get(kernel, math.nan)
@@ -233,7 +239,12 @@ def kernel_cells(
             cells.append(KernelCell(kernel, (population.NOT_DELIVERED,), delivered=False, pending=True))
         elif usable(value):
             interval = kernel_interval(low.get(kernel, math.nan), high.get(kernel, math.nan))
-            cells.append(KernelCell(kernel, (float(value),), delivered.get(kernel, True), interval=interval))
+            cells.append(
+                KernelCell(
+                    kernel, (float(value),), delivered.get(kernel, True), interval=interval,
+                    replicates=replicates.get(kernel, ()),
+                )
+            )  # fmt: skip
         elif fill:
             cells.append(KernelCell(kernel, (population.NOT_DELIVERED,), delivered=False))
     return tuple(cells)
@@ -273,9 +284,17 @@ def kernel_medians(cells: Sequence[KernelCell]) -> np.ndarray:
 
 
 def summary_geomean(cells: Sequence[KernelCell]) -> tuple[float, float, float]:
-    """``(geomean, low, high)`` over the plotted kernels' own medians, with its 95% log-t interval
-    (:func:`hpcagent_bench.stats.summary.geomean_interval`)."""
-    interval = summary.geomean_interval(kernel_medians(cells))
+    """``(geomean, low, high)`` over the plotted kernels' own medians, with its 95% bootstrap interval, withheld below
+    :data:`~hpcagent_bench.stats.summary.MIN_INTERVAL_SAMPLES` kernels: nested over the kernels and their timed
+    runs when any kernel kept its runs (:func:`~hpcagent_bench.stats.summary.nested_geomean_interval`), else BCa over
+    the kernels (:func:`~hpcagent_bench.stats.summary.geomean_interval`)."""
+    summarized = [cell for cell in cells if cell.delivered and not cell.flagged and math.isfinite(cell.median())]
+    points = kernel_medians(cells)
+    if any(cell.replicates for cell in summarized):
+        drawn = [np.asarray(cell.replicates if cell.n == 1 else (), dtype=np.float64) for cell in summarized]
+        interval = summary.nested_geomean_interval(points, drawn)
+    else:
+        interval = summary.geomean_interval(points)
     return interval.point, interval.low, interval.high
 
 
@@ -473,6 +492,10 @@ def draw_ci(
         point, low, high = cell_point(cell, log2_space)
         if math.isfinite(low) and math.isfinite(high) and low < high:
             ax.vlines(x, low, high, color=one.color, linewidth=type_.line_width, alpha=0.6, zorder=INTERVAL_Z)
+        elif cell.n > 1:
+            # Too few episodes for an interval (summary.MIN_INTERVAL_SAMPLES): each one is drawn instead.
+            for value, dx in zip(cell.episodes, dodge_offsets(cell.n, RUN_SPREAD * BOX_WIDTH), strict=True):
+                plotstyle.point_mark(ax, x + dx, value, one.color, "o", True, size=RUN_MARK_PT**2)
         plotstyle.point_mark(ax, x, point, one.color, one.marker, one.filled, size=size)
 
 

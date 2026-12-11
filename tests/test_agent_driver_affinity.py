@@ -17,11 +17,15 @@ idle, with every property above still holding.
 """
 
 import ast
+import contextlib
 import os
 import pathlib
 import resource
+import signal
 import subprocess
 import sys
+import threading
+import time
 import types
 from collections.abc import Callable
 from types import ModuleType
@@ -46,53 +50,39 @@ def node_fixture(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], None]:
     return mask
 
 
-def test_the_whole_node_is_dealt_out_and_no_two_agents_share_a_cpu(
+def test_the_node_is_dealt_disjointly_completely_evenly_and_across_sockets(
     driver: types.ModuleType, node: Callable[[int], None]
 ) -> None:
     """Disjoint and complete: an agent that shares a CPU is contending with a peer, and a CPU no
-    agent holds is a quarter of a socket the setup paid for and did not use."""
+    agent holds is a quarter of a socket the setup paid for and did not use.
+
+    Even: 40 into 192 leaves a remainder; the shares may differ by one CPU and no more, or the agents
+    that sort last are systematically slower than the ones that sort first.
+
+    Spread: consecutive CPU ids are siblings and same-socket neighbours. A contiguous block would put
+    the early workers on socket 0 and hand whole sockets to whoever sorted last; dealing spreads
+    every worker instead."""
     node(192)
     shares = [driver.agent_cpus(i, 40) for i in range(40)]
     flat = [cpu for share in shares for cpu in share]
     assert len(flat) == len(set(flat)), "two agents were dealt the same CPU"
     assert sorted(flat) == list(range(192)), "some CPUs went to no agent"
-
-
-def test_the_shares_stay_even_when_the_count_does_not_divide(
-    driver: types.ModuleType, node: Callable[[int], None]
-) -> None:
-    """40 into 192 leaves a remainder; the shares may differ by one CPU and no more, or the agents
-    that sort last are systematically slower than the ones that sort first."""
-    node(192)
-    sizes = {len(driver.agent_cpus(i, 40)) for i in range(40)}
+    sizes = {len(share) for share in shares}
     assert max(sizes) - min(sizes) <= 1, f"uneven shares: {sorted(sizes)}"
+    assert len(shares[0]) > 1
+    assert shares[0] != list(range(shares[0][0], shares[0][0] + len(shares[0]))), "share is a contiguous block"
+    assert len({cpu // 48 for cpu in shares[0]}) > 1, "share never leaves one socket"
 
 
-def test_a_share_is_spread_across_sockets_not_packed_into_one(
-    driver: types.ModuleType, node: Callable[[int], None]
+@pytest.mark.parametrize(("cpus", "agents"), [(8, 40), (192, 0)], ids=["fewer_cpus_than_agents", "no_agents"])
+def test_there_is_no_share_to_give_when_the_node_cannot_be_divided(
+    driver: types.ModuleType, node: Callable[[int], None], cpus: int, agents: int
 ) -> None:
-    """Consecutive CPU ids are siblings and same-socket neighbours. A contiguous block would put
-    the early workers on socket 0 and hand whole sockets to whoever sorted last; dealing spreads
-    every worker instead."""
-    node(192)
-    share = driver.agent_cpus(0, 40)
-    assert len(share) > 1
-    assert share != list(range(share[0], share[0] + len(share))), "share is a contiguous block"
-    assert len({cpu // 48 for cpu in share}) > 1, "share never leaves one socket"
-
-
-def test_fewer_cpus_than_agents_leaves_them_unpinned(driver: types.ModuleType, node: Callable[[int], None]) -> None:
-    """There is no share to give. Dealing anyway would put several agents on one CPU, which is
-    worse than the mask they already inherit -- so the caller is told to leave the process alone."""
-    node(8)
-    assert driver.agent_cpus(0, 40) == []
-
-
-def test_a_nonsense_worker_count_is_refused_rather_than_dividing_by_it(
-    driver: types.ModuleType, node: Callable[[int], None]
-) -> None:
-    node(192)
-    assert driver.agent_cpus(0, 0) == []
+    """With fewer CPUs than agents, dealing anyway would put several agents on one CPU, which is
+    worse than the mask they already inherit -- so the caller is told to leave the process alone.
+    A nonsense worker count is refused rather than divided by."""
+    node(cpus)
+    assert driver.agent_cpus(0, agents) == []
 
 
 def test_an_unreadable_mask_is_not_fatal(driver: types.ModuleType) -> None:
@@ -115,28 +105,32 @@ def test_an_unreadable_mask_is_not_fatal(driver: types.ModuleType) -> None:
     assert result == []
 
 
-def test_pinning_a_process_that_already_exited_is_survivable(driver: types.ModuleType, tmp_path: pathlib.Path) -> None:
-    """``pin`` runs on a child that may have died during startup. It logs and returns; an agent
-    that cannot be pinned is not an agent that must be abandoned."""
-    with subprocess.Popen([sys.executable, "-c", "pass"]) as dead:
-        dead.wait()
-    log_path = tmp_path / "claude.log"
-    with pathlib.Path(log_path).open("w") as log:
-        driver.pin(dead, [0, 1], 0, log)
-    assert "could not pin" in log_path.read_text()
-
-
-def test_no_cpus_means_no_syscall_and_no_log_noise(driver: types.ModuleType, tmp_path: pathlib.Path) -> None:
-    """The unpinned path is the normal one on a small machine; it must not write a warning per
-    agent into a transcript that readers parse."""
+@pytest.mark.parametrize(
+    ("exited", "cpus", "logged"),
+    [(True, [0, 1], "could not pin"), (False, [], "")],
+    ids=["process_already_exited", "no_cpus"],
+)
+def test_no_cpus_means_no_syscall_and_no_log_noise(
+    driver: types.ModuleType, tmp_path: pathlib.Path, exited: bool, cpus: list[int], logged: str
+) -> None:
+    """``pin`` runs on a child that may have died during startup: it logs and returns, since an agent that
+    cannot be pinned is not an agent that must be abandoned. The unpinned path is the normal one on a small
+    machine; it must not write a warning per agent into a transcript that readers parse."""
 
     class Dead:
         pid = -1
 
     log_path = tmp_path / "claude.log"
-    with pathlib.Path(log_path).open("w") as log:
-        driver.pin(Dead(), [], 0, log)
-    assert log_path.read_text() == ""
+    if exited:
+        with subprocess.Popen([sys.executable, "-c", "pass"]) as dead:
+            dead.wait()
+            with log_path.open("w") as log:
+                driver.pin(dead, cpus, 0, log)
+    else:
+        with log_path.open("w") as log:
+            driver.pin(Dead(), cpus, 0, log)
+    text = log_path.read_text()
+    assert logged in text if logged else text == ""
 
 
 def test_the_node_is_dealt_over_the_agents_it_runs_not_the_pool_it_declares() -> None:
@@ -228,15 +222,6 @@ def test_the_memory_share_divides_the_node_over_its_agents_unless_named(
     assert driver.agent_memory_cap(4) == 0
 
 
-def test_agent_memory_flag_sets_cap(driver: types.ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
-    """--agent-memory-gb exports ``AGENT_MEMORY_CAP_GB``, the variable the cap already reads: the named GiB wins
-    over the node's RAM share for any agent count, and 0 switches the cap off."""
-    monkeypatch.setenv(driver.AGENT_MEMORY_CAP_ENV, "24")
-    assert driver.agent_memory_cap(4) == 24 * 2**30
-    monkeypatch.setenv(driver.AGENT_MEMORY_CAP_ENV, "0")
-    assert driver.agent_memory_cap(4) == 0
-
-
 def test_the_agent_cpus_flag_caps_the_share(
     driver: types.ModuleType, node: Callable[[int], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -255,3 +240,81 @@ def test_the_agent_cpus_flag_caps_the_share(
     assert len(driver.agent_cpus(0, 4)) == 48
     monkeypatch.delenv(driver.AGENT_CPUS_ENV)
     assert len(driver.agent_cpus(0, 4)) == 48
+
+
+#: An agent process that starts one memory hog (200 MiB written, so resident) and waits; prints the hog's pid.
+HOG_PARENT = (
+    "import subprocess, sys, time\n"
+    "hog = subprocess.Popen([sys.executable, '-c', \"b = b'x' * (200 << 20); import time; time.sleep(60)\"])\n"
+    "print(hog.pid, flush=True)\n"
+    "time.sleep(60)\n"
+)
+
+
+def start_hog_tree(driver: types.ModuleType) -> tuple[subprocess.Popen[bytes], int]:
+    """The agent process and its hog's pid, once the hog holds its 200 MiB."""
+    process = subprocess.Popen([sys.executable, "-c", HOG_PARENT], stdout=subprocess.PIPE)
+    assert process.stdout is not None
+    hog = int(process.stdout.readline())
+    while driver.anonymous_bytes(hog) < 200 << 20:
+        time.sleep(0.05)
+    return process, hog
+
+
+def test_the_process_tree_holds_the_agents_descendants(driver: types.ModuleType) -> None:
+    process, hog = start_hog_tree(driver)
+    try:
+        assert driver.process_tree(process.pid)[0] == process.pid
+        assert hog in driver.process_tree(process.pid)
+    finally:
+        process.kill()
+        os.kill(hog, signal.SIGKILL)
+
+
+def test_a_node_short_of_memory_kills_the_agents_largest_process_over_its_share(
+    driver: types.ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each process is under the per-process cap; together they pass the agent's share. Under pressure the largest
+    (the hog) is killed and the agent itself lives on."""
+    monkeypatch.setattr(driver, "MEMORY_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(driver, "node_memory_in_use", lambda: 1.0)
+    process, hog = start_hog_tree(driver)
+    try:
+        with (tmp_path / "claude.log").open("w") as log:
+            watcher = threading.Thread(target=driver.watch_memory, args=(process, 100 << 20, log), daemon=True)
+            watcher.start()
+            deadline = time.monotonic() + 20
+            while (
+                hog in driver.process_tree(process.pid)
+                and driver.anonymous_bytes(hog) > 0
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
+            assert driver.anonymous_bytes(hog) == 0
+            assert process.poll() is None
+        assert f"killed its largest (pid {hog}" in (tmp_path / "claude.log").read_text()
+    finally:
+        process.kill()
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(hog, signal.SIGKILL)
+
+
+def test_a_node_with_room_leaves_an_agent_over_its_share_alone(
+    driver: types.ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Below the pressure share the watcher reads one file per poll and kills nothing."""
+    monkeypatch.setattr(driver, "MEMORY_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(driver, "node_memory_in_use", lambda: 0.0)
+    process, hog = start_hog_tree(driver)
+    try:
+        with (tmp_path / "claude.log").open("w") as log:
+            threading.Thread(target=driver.watch_memory, args=(process, 100 << 20, log), daemon=True).start()
+            time.sleep(0.5)
+        assert driver.anonymous_bytes(hog) >= 200 << 20
+    finally:
+        process.kill()
+        os.kill(hog, signal.SIGKILL)
+
+
+def test_the_node_memory_in_use_is_a_share(driver: types.ModuleType) -> None:
+    assert 0.0 < driver.node_memory_in_use() < 1.0

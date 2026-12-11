@@ -23,8 +23,8 @@
 #SBATCH --job-name=build-verify-image
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-# 96 physical cores; SMT siblings add no compute.
-#SBATCH --cpus-per-task=96
+# The whole node: every physical core builds (SMT siblings add no compute); ce_spack_jobs sizes spack by its memory.
+#SBATCH --exclusive
 #SBATCH --hint=nomultithread
 #SBATCH --mem=0
 #SBATCH --time=12:00:00
@@ -38,6 +38,16 @@ ulimit -c 0
 SCRATCH="${SCRATCH:?set SCRATCH}"
 REPO="${REPO:-${SLURM_SUBMIT_DIR:?submit from the checkout root or set REPO}}"
 IMAGE="${1:?usage: build_and_verify.sbatch <image directory under containers/images>}"
+# Fail in seconds, not hours in: the checkout root (a submit from containers/images makes REPO wrong) and uv
+# (a build keys the image by uv export; a non-login batch shell may not have it on PATH).
+[[ -f "${REPO}/containers/images/images.env" ]] \
+    || { echo "FATAL: ${REPO} is not the checkout root: submit from it or set REPO" >&2; exit 2; }
+[[ "${VERIFY_ONLY:-0}" == 1 ]] || command -v uv >/dev/null \
+    || { echo "FATAL: uv is not on PATH in the batch job: export PATH before sbatch" >&2; exit 2; }
+# A judge verifies through the checkout's KernelBench (launch_venv.sh refuses an empty one), so an
+# uninitialised submodule would fail verification only after the whole build.
+[[ "${IMAGE}" != judge-agent-* || -d "${REPO}/third_party/KernelBench/KernelBench" ]] \
+    || { echo "FATAL: third_party/KernelBench is empty: git submodule update --init third_party/KernelBench" >&2; exit 2; }
 # No flavor asked for: the portable image, pulled only when the published tag's build inputs equal this
 # checkout's (CE_PULL=1; CE_PULL=only would pull a stale image for a branch that changes the Dockerfile), and only
 # when that fails the native flavor for this machine (an image whose names carry no flavor, the serving
@@ -87,6 +97,11 @@ for role in ${roles}; do
         failed=$((failed + 1))
     fi
 done
-[[ "${failed}" -eq 0 ]] || { echo "${failed} role(s) FAILED verification; nothing to promote" >&2; exit 1; }
+if [[ "${failed}" -gt 0 ]]; then
+    # The roles ship together: a passing sibling of a failed role must not promote on its own.
+    for role in ${roles}; do rm -f "${CE_IMAGES}/$(ce_image "${role}" candidate).verified"; done
+    echo "${failed} role(s) FAILED verification; nothing to promote" >&2
+    exit 1
+fi
 echo "BUILT AND VERIFIED: ${roles//$'\n'/ }. They keep their candidate names; promote with"
 echo "  CE_IMAGE_FLAVOR=${CE_IMAGE_FLAVOR} containers/images/registry.sh promote ${roles//$'\n'/ }"

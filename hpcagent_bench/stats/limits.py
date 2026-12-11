@@ -63,8 +63,8 @@ __all__ = [
     "mode",
     "pair_columns",
     "pooled",
-    "setup_columns",
     "settings_block",
+    "setup_columns",
     "setup_gradings",
     "setup_limits",
     "sides",
@@ -134,6 +134,7 @@ class Limits(NamedTuple):
 
     @property
     def protocol_recorded(self) -> bool:
+        """Whether the limits come from a recorded protocol."""
         return bool(self.source)
 
     def text(self) -> str:

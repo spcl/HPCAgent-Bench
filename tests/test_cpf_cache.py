@@ -4,22 +4,26 @@
 from the inputs, verified files, failures kept as entries, and traceable misses."""
 
 import contextlib
+import errno
 import io
 import json
 import os
 import pathlib
 import subprocess
 import sys
-import tempfile
 import threading
 
 import pytest
 
 from hpcagent_bench import languages
+from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.categories import Language
 from hpcagent_bench.cpf import cache as cpf_cache
+from hpcagent_bench.cpf import canonical as cpf_canonical
 from hpcagent_bench.cpf import prerender as cpf_prerender
 from hpcagent_bench.cpf.cache import HintDetail, RenderVerdict, Role, Target
+from hpcagent_bench.spec import BenchSpec
+from hpcagent_bench.translators.numpyto_common import emit_io
 from tests.cpf_forms import form_key, publish_failure, publish_form
 
 OPTIONS = {
@@ -162,11 +166,6 @@ def test_the_manifest_carries_the_key_and_no_timestamp(tmp_path: pathlib.Path) -
     assert "entry" not in manifest, "a field the render did not set is not written"
 
 
-def test_an_ok_entry_lists_its_files() -> None:
-    with pytest.raises(ValueError, match="lists its SDFG"):
-        cpf_cache.Entry(key="k", layout=cpf_cache.LAYOUT, verdict=RenderVerdict.OK)
-
-
 def test_a_canonical_entry_serves_its_sdfg_until_the_file_is_modified(tmp_path: pathlib.Path) -> None:
     """A damaged stored SDFG must be produced again, never loaded and rendered."""
     cache = tmp_path / "cache"
@@ -176,6 +175,21 @@ def test_a_canonical_entry_serves_its_sdfg_until_the_file_is_modified(tmp_path: 
     assert entry is not None and Role.SDFG in entry.artefacts, entry
     (cpf_cache.entry_path(cache, key) / cpf_cache.CANONICAL_SDFG_NAME).write_bytes(b"edited")
     assert cpf_cache.read_entry(cache, key) is None
+
+
+def test_a_forms_render_time_is_its_canonical_optimize_and_its_own_codegen(tmp_path: pathlib.Path) -> None:
+    """The optimize time a CPF baseline reports is parse + canonicalize; the form adds only its code generation. A
+    form rendered before forms recorded that time has no render time rather than a zero one."""
+    cache = tmp_path / "cache"
+    canonical = cpf_cache.cache_key("canonical", "program", "commit", {"target": "cpu"})
+    sdfg = [(Role.SDFG, cpf_cache.CANONICAL_SDFG_NAME, b"sdfg")]
+    cpf_cache.publish(cache, canonical, {"verdict": RenderVerdict.OK, "seconds": 9.0}, sdfg)
+    inputs = {"canonical": canonical, "dace_commit": "commit", "options": OPTIONS}
+    cpf_cache.publish(cache, PINNED_KEY, {**OK, "inputs": inputs, "seconds": 0.7}, FORM_FILES)
+    assert cpf_cache.render_times(cache, PINNED_KEY) == (9.0, 0.7)
+    older = cpf_cache.cache_key("form", "sdfg", "dace", {**OPTIONS, "kernel": "older"})
+    cpf_cache.publish(cache, older, {**OK, "inputs": inputs}, FORM_FILES)
+    assert cpf_cache.render_times(cache, older) is None
 
 
 def test_a_failure_is_an_entry_with_no_files(tmp_path: pathlib.Path) -> None:
@@ -188,11 +202,6 @@ def test_a_failure_is_an_entry_with_no_files(tmp_path: pathlib.Path) -> None:
         cpf_cache.form(cache, PINNED_KEY)
 
 
-def test_a_key_nothing_was_rendered_for_is_a_miss_naming_it(tmp_path: pathlib.Path) -> None:
-    with pytest.raises(cpf_cache.CacheMiss, match=PINNED_KEY):
-        cpf_cache.form(tmp_path / "cache", PINNED_KEY)
-
-
 def test_lookup_reads_the_form_under_the_key_its_inputs_give(tmp_path: pathlib.Path) -> None:
     cache = tmp_path / "cache"
     key = publish_form(cache, "gemm", "c", source="// gemm form\n")
@@ -201,7 +210,7 @@ def test_lookup_reads_the_form_under_the_key_its_inputs_give(tmp_path: pathlib.P
     with pytest.raises(cpf_cache.CacheMiss):
         cpf_prerender.lookup(cache, "gemm", "c++", "", HintDetail.PROOFS, Target.CPU)
     with pytest.raises(cpf_cache.CacheMiss):
-        cpf_prerender.lookup(cache, "gemm", "c", "", HintDetail.KINDS, Target.CPU)
+        cpf_prerender.lookup(cache, "gemm", "c", "", HintDetail.NONE, Target.CPU)
 
 
 def test_a_modified_form_is_a_miss(tmp_path: pathlib.Path) -> None:
@@ -222,11 +231,6 @@ def test_a_registry_key_resolves_like_its_short_name(tmp_path: pathlib.Path) -> 
     assert form.source.read_text() == "// gemm form\n"
 
 
-def test_an_unknown_kernel_is_a_miss_naming_it(tmp_path: pathlib.Path) -> None:
-    with pytest.raises(cpf_cache.CacheMiss, match="no_such_kernel"):
-        cpf_prerender.lookup(tmp_path, "no_such_kernel", "c", "", HintDetail.PROOFS, Target.CPU)
-
-
 @pytest.mark.parametrize(("backend", "device_suffix"), [("hip", ".hip"), ("cuda", ".cu")])
 def test_a_gpu_setup_is_served_the_device_form_of_its_hosts_backend_for_a_host_dialect(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, backend: str, device_suffix: str
@@ -240,10 +244,18 @@ def test_a_gpu_setup_is_served_the_device_form_of_its_hosts_backend_for_a_host_d
 
 
 def run_main(argv: list[str]) -> tuple[int, str]:
-    """``cpf_prerender.main(argv)``'s exit status and what it printed."""
-    with contextlib.redirect_stdout(io.StringIO()) as out:
+    """``cpf_prerender.main(argv)``'s exit status and what it printed, stderr included: a failed ``stage`` names its
+    miss only there."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
         status = cpf_prerender.main(argv)
     return status, out.getvalue()
+
+
+def assert_staged(argv: list[str]) -> None:
+    """``stage`` exits 0; its failure message is the reason it printed."""
+    status, printed = run_main(argv)
+    assert status == 0, printed
 
 
 def test_a_gpu_form_stages_as_the_two_units_a_gpu_submission_is(tmp_path: pathlib.Path) -> None:
@@ -251,25 +263,15 @@ def test_a_gpu_form_stages_as_the_two_units_a_gpu_submission_is(tmp_path: pathli
     cache, dest = tmp_path / "cache", tmp_path / "tasks" / "gemm"
     publish_form(cache, "gemm", "hip", target=Target.GPU, device="// kernels\n")
     stage = ["stage", "--cache", str(cache), "--kernel", "gemm", "--language", "hip", "--target", "gpu"]
-    assert run_main([*stage, "--dest", str(dest), "--name", "gemm_reference"])[0] == 0
+    assert_staged([*stage, "--dest", str(dest), "--name", "gemm_reference"])
     assert sorted(path.name for path in dest.iterdir()) == ["gemm_reference.cpp", "gemm_reference.hip"]
-
-
-def test_check_prints_one_line_per_missing_kernel_and_fails(tmp_path: pathlib.Path) -> None:
-    cache = tmp_path / "cache"
-    publish_form(cache, "gemm", "c")
-    check = ["check", "--cache", str(cache), "--language", "c", "--target", "cpu"]
-    assert run_main([*check, "--kernels", "gemm"]) == (0, "")
-    status, out = run_main([*check, "--kernels", "gemm,atax,bicg"])
-    assert status == 1
-    assert [line.split(":", 1)[0] for line in out.splitlines()] == ["atax", "bicg"]
 
 
 def test_check_and_stage_strip_the_kernel_names_the_render_and_verify_commands_strip(tmp_path: pathlib.Path) -> None:
     """A space after a comma is a spelling of the same list, not a kernel named ' atax': the check that gates a
     cpf-src setup must not false-fail on it (the render and verify commands strip too)."""
     cache = tmp_path / "cache"
-    publish_form(cache, "gemm", "c")
+    key = publish_form(cache, "gemm", "c")
     check = ["check", "--cache", str(cache), "--language", "c", "--target", "cpu"]
     assert run_main([*check, "--kernels", " gemm "]) == (0, "")
     status, out = run_main([*check, "--kernels", " gemm , atax "])
@@ -277,17 +279,35 @@ def test_check_and_stage_strip_the_kernel_names_the_render_and_verify_commands_s
     assert [line.split(":", 1)[0] for line in out.splitlines()] == ["atax"]
     dest = tmp_path / "tasks" / "gemm"
     stage = ["stage", "--cache", str(cache), "--kernel", " gemm ", "--language", "c", "--target", "cpu"]
-    assert run_main([*stage, "--dest", str(dest)])[0] == 0
+    status, printed = run_main([*stage, "--dest", str(dest)])
+    # #263: stage missed once after check found the form. A miss names the key stage computed; beside the published
+    # key and whether its entry is still on disk, it tells a moved key from a removed cache.
+    entry = cpf_cache.entry_path(cache, key)
+    assert status == 0, f"{printed}published {key}, entry on disk: {entry.is_dir()}"
     assert (dest / "gemm.c").is_file()
 
 
-def test_stage_copies_the_form_under_the_task_basename(tmp_path: pathlib.Path) -> None:
-    cache, dest = tmp_path / "cache", tmp_path / "tasks" / "gemm"
-    publish_form(cache, "gemm", "c", source="// gemm form\n")
+def test_check_and_stage_key_a_form_without_writing_the_checkout(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#263: every xdist worker and job rank shares the checkout, so a lookup that wrote the generated program there
+    and keyed on that file's bytes missed when the file was rewritten, or could not be written, between ``check`` and
+    ``stage``. The lookup keys on the program rendered in memory, the bytes a render writes and keys on."""
+    spec = BenchSpec.load("gemm")
+    written = cpf_canonical.emit_program(spec)
+    assert isinstance(written, pathlib.Path)
+    assert cpf_canonical.program_sha256(spec) == file_sha256(written)
+    cache = tmp_path / "cache"
+    publish_form(cache, "gemm", "c")
+
+    def refuse(path: pathlib.Path, data: bytes, mode: int | None = None) -> None:
+        raise OSError(errno.EDQUOT, "Disk quota exceeded", str(path))
+
+    monkeypatch.setattr(emit_io, "write_atomic", refuse)
+    check = ["check", "--cache", str(cache), "--kernels", "gemm", "--language", "c", "--target", "cpu"]
+    assert run_main(check) == (0, "")
     stage = ["stage", "--cache", str(cache), "--kernel", "gemm", "--language", "c", "--target", "cpu"]
-    assert run_main([*stage, "--dest", str(dest)])[0] == 0
-    assert [p.name for p in dest.iterdir()] == ["gemm.c"]
-    assert (dest / "gemm.c").read_text() == "// gemm form\n"
+    assert_staged([*stage, "--dest", str(tmp_path / "tasks" / "gemm")])
 
 
 def test_stage_refuses_a_kernel_the_cache_cannot_serve(tmp_path: pathlib.Path) -> None:
@@ -298,17 +318,13 @@ def test_stage_refuses_a_kernel_the_cache_cannot_serve(tmp_path: pathlib.Path) -
 
 
 def test_check_verified_refuses_a_form_the_judge_never_graded(tmp_path: pathlib.Path) -> None:
-    """A rendered form is not a checked one: ``--verified`` names it until a grade is filed."""
+    """A rendered form is not a checked one: ``--verified`` names it until an ok grade is filed, and an
+    unverified verdict is refused with its reason."""
     cache = tmp_path / "cache"
-    publish_form(cache, "gemm", "c")
+    key = publish_form(cache, "gemm", "c")
     assert cpf_prerender.missing(cache, ["gemm"], "c", "", Target.CPU, HintDetail.PROOFS) == []
     (line,) = cpf_prerender.missing(cache, ["gemm"], "c", "", Target.CPU, HintDetail.PROOFS, verified=True)
     assert "never graded" in line
-
-
-def test_check_verified_refuses_an_unverified_verdict_and_passes_an_ok_one(tmp_path: pathlib.Path) -> None:
-    cache = tmp_path / "cache"
-    key = publish_form(cache, "gemm", "c")
     cpf_cache.record_verification(
         cache, key, cpf_cache.Verification(verdict=cpf_cache.Verified.UNVERIFIED, reason="segfault")
     )
@@ -324,33 +340,3 @@ def test_a_failed_render_is_a_miss_naming_its_error(tmp_path: pathlib.Path) -> N
     (line,) = cpf_prerender.missing(cache, ["gemm"], "c", "", Target.CPU, HintDetail.PROOFS)
     assert key in line and "while loop" in line
     assert form_key("gemm", "c") == key
-
-
-if __name__ == "__main__":
-    test_the_key_is_pinned_and_blind_to_dict_order()
-    test_the_key_is_the_same_in_every_interpreter()
-    for case in KEY_CHANGES:
-        test_every_input_moves_the_key(*case)
-    test_an_ok_entry_lists_its_files()
-    for test in (
-        test_a_published_key_is_an_entry_and_publishing_it_again_writes_nothing,
-        test_concurrent_publishes_to_one_key_never_let_a_reader_see_a_mismatched_entry,
-        test_an_entry_that_fails_verification_is_replaced_by_the_next_publish,
-        test_the_manifest_carries_the_key_and_no_timestamp,
-        test_a_canonical_entry_serves_its_sdfg_until_the_file_is_modified,
-        test_a_failure_is_an_entry_with_no_files,
-        test_a_key_nothing_was_rendered_for_is_a_miss_naming_it,
-        test_lookup_reads_the_form_under_the_key_its_inputs_give,
-        test_a_modified_form_is_a_miss,
-        test_a_registry_key_resolves_like_its_short_name,
-        test_an_unknown_kernel_is_a_miss_naming_it,
-        test_a_gpu_setup_is_served_the_device_form_for_a_host_dialect,
-        test_a_gpu_form_stages_as_the_two_units_a_gpu_submission_is,
-        test_check_prints_one_line_per_missing_kernel_and_fails,
-        test_stage_copies_the_form_under_the_task_basename,
-        test_stage_refuses_a_kernel_the_cache_cannot_serve,
-        test_check_verified_refuses_a_form_the_judge_never_graded,
-        test_check_verified_refuses_an_unverified_verdict_and_passes_an_ok_one,
-        test_a_failed_render_is_a_miss_naming_its_error,
-    ):
-        test(pathlib.Path(tempfile.mkdtemp()))

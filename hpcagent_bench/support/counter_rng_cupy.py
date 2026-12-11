@@ -37,8 +37,8 @@ __device__ inline unsigned long long counter_hash(unsigned long long index, unsi
 }}
 """
 
-SCALE_21 = 0.5**reference.PIECE_BITS
-CENTRE = reference.PIECES * (1.0 - SCALE_21) / 2.0
+SCALE_21 = reference.NORMAL_SCALE
+CENTRE = reference.NORMAL_CENTRE
 
 UNIFORM = cp.ElementwiseKernel(
     "uint64 first, uint64 key, uint32 shift, float64 scale",
@@ -75,7 +75,7 @@ INTEGERS = cp.ElementwiseKernel(
 
 def uniform(out: cp.ndarray, first: int, seed: int, stream: int) -> cp.ndarray:
     """Fill the float32 or float64 ``out`` with the uniform draw of the flat indices ``first`` onward."""
-    mantissa = reference.F64_BITS if out.dtype == np.float64 else reference.F32_BITS
+    mantissa = reference.mantissa_bits(out.dtype)
     UNIFORM(
         np.uint64(first), np.uint64(reference.key(seed, stream)), np.uint32(reference.WORD_BITS - mantissa),
         0.5**mantissa, out,

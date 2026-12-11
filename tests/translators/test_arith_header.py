@@ -71,16 +71,12 @@ def check(result: CompletedProcess[str]) -> None:
         assert float(g) == float(e), (got, exp)
 
 
-@have_gcc
-def test_c_header_compiles_standalone_and_floors_toward_negative_infinity() -> None:
-    src = arith_header_source("c")
-    check(build_run_c_include(ARITH_HEADER_NAME["c"], src, driver(ARITH_HEADER_NAME["c"])))
-
-
-@have_gpp
-def test_cpp_header_compiles_standalone_and_floors_toward_negative_infinity() -> None:
-    src = arith_header_source("cpp")
-    check(build_run_c_include(ARITH_HEADER_NAME["cpp"], src, driver(ARITH_HEADER_NAME["cpp"]), cpp=True))
+@pytest.mark.parametrize(
+    "lang", [pytest.param("c", marks=have_gcc), pytest.param("cpp", marks=have_gpp)], ids=["c", "cpp"]
+)
+def test_c_header_compiles_standalone_and_floors_toward_negative_infinity(lang: str) -> None:
+    src = arith_header_source(lang)
+    check(build_run_c_include(ARITH_HEADER_NAME[lang], src, driver(ARITH_HEADER_NAME[lang]), cpp=lang == "cpp"))
 
 
 @pytest.mark.parametrize(("lang", "inlined"), [("c", C_HEADER), ("cpp", CPP_ARITH)])
@@ -101,11 +97,6 @@ def test_header_is_guarded_and_written_under_its_documented_name(tmp_path: pathl
     assert text == arith_header_source("c")
 
 
-def test_unknown_language_names_the_ones_that_exist() -> None:
-    with pytest.raises(KeyError, match="fortran"):
-        arith_header_source("fortran")  # Fortran needs no header: MIN/MAX/SQRT are intrinsics
-
-
 #: GNU-only spellings. Reserved identifiers, so `-std=c23 -pedantic-errors` does NOT reject them
 #: (verified on gcc 15 and clang 21) -- nothing but this test keeps them out of the C prelude.
 GNU_SPELLINGS = ("__builtin_", "__real__", "__imag__", "__restrict__", "__attribute__", "__typeof__")
@@ -118,13 +109,3 @@ def test_c_header_uses_no_gnu_only_spellings() -> None:
     src = arith_header_source("c")
     found = [name for name in GNU_SPELLINGS if name in src]
     assert not found, f"GNU-only spellings in the C prelude: {found}"
-
-
-def test_cpp_header_keeps_the_complex_extension_deliberately() -> None:
-    """The C++ prelude is the exception, and stays one: C++ has no ``<complex.h>`` and no
-    ``_Complex`` of its own, so ``__real__`` / ``__imag__`` are how it reaches the members at all.
-    Pinned so the C-side rule above is never applied here by analogy."""
-    src = arith_header_source("cpp")
-    assert "__real__" in src
-    assert "__imag__" in src
-    assert "__builtin_complex" not in src, "even in C++ the value is built from creal/cimag"

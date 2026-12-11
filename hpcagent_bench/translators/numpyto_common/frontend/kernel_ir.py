@@ -149,6 +149,7 @@ class Signature:
 
     @classmethod
     def read(cls, bench_info: pathlib.Path) -> "Signature":
+        """Read the signature from a ``bench_info`` file."""
         bench = load_bench_info(bench_info)
         parameters = dict(bench.parameters)
         return cls(
@@ -185,6 +186,7 @@ class Signature:
         self.dtypes_raw = {rename.get(k, k): v for k, v in self.dtypes_raw.items()}
 
     def sign_of(self, name: str) -> str:
+        """The sign of symbol ``name`` from its bindings."""
         return symbol_sign_from_bindings(name, self.parameters, self.scalars, self.config_values)
 
 
@@ -196,6 +198,7 @@ def build_kernel_ir(
     keep_helpers: bool = False,
     open_mesh_grids: bool = True,
     library_eigh: bool = False,
+    lapack_eigh: bool = False,
 ) -> KernelIR:
     """Build a :class:`KernelIR` from ``numpy_py`` + ``bench_info``.
 
@@ -208,10 +211,12 @@ def build_kernel_ir(
         dace refuses the packed form, so its path passes False.
     :param library_eigh: keep numpy's ``linalg.eigh`` / ``eigvalsh`` calls for a backend with an eigensolver library
         node (dace) instead of lowering them to the Jacobi loop nest.
+    :param lapack_eigh: lower ``eigh`` / ``eigvalsh`` with its eigensolver step as one EIGH_LIBRARY_MARKER call (LAPACK
+        ``?syevd`` / ``?heevd``, numpyto_c) in place of the Jacobi sweeps.
     :raises ValueError: when the JSON lacks required fields or has no function ``func_name``.
     """
     sig = Signature.read(bench_info)
-    tree, fn = parse_module(numpy_py, sig, open_mesh_grids, library_eigh)
+    tree, fn = parse_module(numpy_py, sig, open_mesh_grids, library_eigh, lapack_eigh)
     # First: the rebuilt CSR loops then go through every pass below like the body's own code.
     rebuild_pattern_arrays(fn, sig.bench.rebuild)
     strip_framework_dtype_rebinding(fn)
@@ -286,7 +291,7 @@ def build_kernel_ir(
 
 
 def parse_module(
-    numpy_py: pathlib.Path, sig: Signature, open_mesh_grids: bool, library_eigh: bool = False
+    numpy_py: pathlib.Path, sig: Signature, open_mesh_grids: bool, library_eigh: bool = False, lapack_eigh: bool = False
 ) -> tuple[ast.Module, ast.FunctionDef]:
     """Parse the kernel module and apply the module-wide rewrites that must precede inlining."""
     tree = ast.parse(numpy_py.read_text(), filename=str(numpy_py))
@@ -307,7 +312,9 @@ def parse_module(
     array_kinds = {name: kind for name, dt in sig.dtypes_raw.items() if (kind := kind_of_dtype_str(dt)) is not None}
     declared_kinds = {**scalar_kinds, **array_kinds}
     kind_tables = module_kind_tables(tree, sig.func_name, declared_kinds)
-    EighLoopRewriter(eigh_aliases, declared_kinds, kind_tables, sig.dtypes_raw, keep_library=library_eigh).visit(tree)
+    EighLoopRewriter(
+        eigh_aliases, declared_kinds, kind_tables, sig.dtypes_raw, keep_library=library_eigh, lapack=lapack_eigh
+    ).visit(tree)
     NonFiniteNormalizer().visit(tree)
     ast.fix_missing_locations(tree)
     fn = find_function(tree, sig.func_name)
@@ -380,6 +387,8 @@ def inline_helpers(
 
 @dataclasses.dataclass(slots=True)
 class InlineCounters:
+    """The counters that keep inlined and hoisted temporaries unique."""
+
     inl: list[int] = dataclasses.field(default_factory=lambda: [0])
     hcall: list[int] = dataclasses.field(default_factory=lambda: [0])
 
@@ -549,6 +558,7 @@ def declare_arguments(src: ArgumentSources) -> tuple[list[SymbolDesc], list[Arra
 
 
 def array_desc(arg: str, src: ArgumentSources, index_names: set[str], fallback_shape: str | None) -> ArrayDesc:
+    """The descriptor of array argument ``arg``."""
     sig = src.sig
     if arg in src.returned_shapes:
         # A returned output: shape and dtype come from its assignment, not from the manifest.

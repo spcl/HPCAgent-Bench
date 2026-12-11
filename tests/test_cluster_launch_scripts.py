@@ -71,17 +71,283 @@ def test_a_fused_job_runs_each_line_on_its_own_nodes_and_hands_freed_nodes_to_th
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-4]",
-            "FUSED_POLL_S": "0.1",
+            "FUSED_POLL_SECONDS": "0.1",
+            "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
     assert done.returncode == 0, done.stderr
     logs = tmp_path / "logs"
-    assert (logs / "9-a.out").read_text() == "901 n1,n2 2 x\n"
-    assert (logs / "9-b.out").read_text() == "902 n3,n4 2 \n"
-    assert (logs / "9-c.out").read_text().split()[0] == "903"
-    assert len((logs / "9-c.out").read_text().split()[1].split(",")) == 3
+    assert (logs / "901-a.out").read_text() == "901 n1,n2 2 x\n"
+    assert (logs / "902-b.out").read_text() == "902 n3,n4 2 \n"
+    assert (logs / "903-c.out").read_text().split()[0] == "903"
+    assert len((logs / "903-c.out").read_text().split()[1].split(",")) == 3
     starts = [line.split()[2] for line in done.stdout.splitlines() if " start " in line]
     assert starts == ["a", "b", "c"]
+
+
+def test_a_run_id_another_launcher_of_the_job_claimed_is_skipped(tmp_path: pathlib.Path) -> None:
+    """Two launchers of one job whose ranges meet (job 774025: 774025200-203 named two lines each) never share a run
+    id: each claims its ids under $SCRATCH, and an id already claimed is skipped."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    for tool in ("scontrol", "squeue"):
+        (bin_dir / tool).chmod(0o755)
+    scratch = tmp_path / "scratch"
+    (scratch / ".hpcagent-bench-run-ids" / "9" / "901").mkdir(parents=True)
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"a 1 {tmp_path} -- true\nb 1 {tmp_path} -- true\n")
+    done = bash(
+        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SLURM_JOB_ID": "9",
+            "SLURM_JOB_NODELIST": "n[1-2]",
+            "FUSED_POLL_SECONDS": "0.1",
+            "FUSED_RELEASE_GRACE_SECONDS": "0",
+            "SCRATCH": str(scratch),
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    assert sorted(path.name for path in (tmp_path / "logs").glob("*.out")) == ["902-a.out", "903-b.out"]
+
+
+def test_a_fused_line_wider_than_the_allocation_is_dropped_so_freed_nodes_still_go_back(tmp_path: pathlib.Path) -> None:
+    """A 5-node line in a 2-node allocation never starts; left in the queue, it kept every freed node in the job."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scontrol").write_text(
+        '#!/bin/bash\n[[ "$1" == update ]] && { echo "$*" >>"$UPDATES"; exit 0; }\nprintf \'n%s\\n\' 1 2\n'
+    )
+    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%N* ]] && echo "n[1-2]" || echo 4102444800\n')
+    for tool in ("scontrol", "squeue"):
+        (bin_dir / tool).chmod(0o755)
+    updates = tmp_path / "updates.txt"
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"wide 5 {tmp_path} -- true\na 1 {tmp_path} -- sleep 0.3\n")
+    done = bash(
+        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SLURM_JOB_ID": "9",
+            "SLURM_JOB_NODELIST": "n[1-2]",
+            "SLURMD_NODENAME": "n1",
+            "UPDATES": str(updates),
+            "FUSED_POLL_SECONDS": "0.1",
+            "FUSED_RELEASE_GRACE_SECONDS": "0",
+        },
+    )
+    assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
+    assert "never started (5 nodes, the launcher has 2)" in done.stdout
+    assert " start wide " not in done.stdout
+    assert updates.read_text().strip() == "update JobId=9 NodeList=n1"
+
+
+@pytest.mark.parametrize("hold", [False, True])
+def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
+    tmp_path: pathlib.Path, hold: bool
+) -> None:
+    """Three 1-node runs, nothing queued behind them: a short run's node goes back to Slurm when it ends (the job
+    shrinks to the rest), the batch host never does, and an @hold line keeps every node."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    updates = tmp_path / "updates.log"
+    (bin_dir / "scontrol").write_text(
+        f'#!/bin/bash\n[[ "$1" == update ]] && {{ echo "$*" >>{updates}; exit 0; }}\nprintf \'n%s\\n\' 1 2 3\n'
+    )
+    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%N* ]] && echo "n[1-3]" || echo 4102444800\n')
+    for tool in ("scontrol", "squeue"):
+        (bin_dir / tool).chmod(0o755)
+    instances = tmp_path / "instances.txt"
+    instances.write_text(
+        ("@hold\n" if hold else "")
+        + f"host 1 {tmp_path} -- true\nslow 1 {tmp_path} -- sleep 1\nshort 1 {tmp_path} -- true\n"
+    )
+    done = bash(
+        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SLURM_JOB_ID": "9",
+            "SLURM_JOB_NODELIST": "n[1-3]",
+            "SLURMD_NODENAME": "n1",
+            "FUSED_POLL_SECONDS": "0.1",
+            "FUSED_RELEASE_GRACE_SECONDS": "0",
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    released = updates.read_text().splitlines() if updates.exists() else []
+    if hold:
+        assert released == []
+    else:
+        assert released[0] == "update JobId=9 NodeList=n1,n2", released
+        assert all("n1" in line.split("NodeList=")[1] for line in released), "the batch host is never released"
+
+
+def test_a_fused_job_logs_each_runs_own_exit_status(tmp_path: pathlib.Path) -> None:
+    """The end line of a run carries the run's exit status, not that of the $(date) on the same line, and a failed run
+    fails the launcher (a job whose runs all failed must not show COMPLETED)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    for tool in ("scontrol", "squeue"):
+        (bin_dir / tool).chmod(0o755)
+    fails = tmp_path / "fails.sh"
+    fails.write_text("exit 3\n")
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"ok 1 {tmp_path} -- true\nfails 1 {tmp_path} -- bash {fails}\n")
+    done = bash(
+        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SLURM_JOB_ID": "9",
+            "SLURM_JOB_NODELIST": "n[1-2]",
+            "FUSED_POLL_SECONDS": "0.1",
+            "FUSED_RELEASE_GRACE_SECONDS": "0",
+        },
+    )
+    assert done.returncode == 1, "a failed run fails the job"
+    ends = {line.split()[2]: line.split()[3] for line in done.stdout.splitlines() if " end " in line}
+    assert ends == {"ok": "status=0", "fails": "status=3"}, done.stdout
+
+
+def pool_fixture(tmp_path: pathlib.Path, demand: int) -> tuple[pathlib.Path, pathlib.Path, dict[str, str]]:
+    """Stub Slurm, a pool server that registers itself until TERM, and a setup (env file) serving from the pool that
+    reports ``demand`` unstarted episodes and ends once the pool has two servers or after 3 s."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scontrol").write_text("#!/bin/bash\n[[ \"$1\" == update ]] && exit 0\nprintf 'n%s\\n' 1 2 3\n")
+    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%N* ]] && echo "n[1-3]" || echo 4102444800\n')
+    for tool in ("scontrol", "squeue"):
+        (bin_dir / tool).chmod(0o755)
+    pool = tmp_path / "pool"
+    server = tmp_path / "server.sh"
+    server.write_text(
+        'mkdir -p "$SERVE_POOL/servers"; f="$SERVE_POOL/servers/$HPCAGENT_BENCH_RUN_ID.json"\n'
+        'trap \'rm -f "$f"; exit 143\' TERM\necho {} >"$f"\nfor i in $(seq 300); do sleep 0.1; done\n'
+    )
+    services = tmp_path / "hpcagent_bench" / "cluster" / "services.sbatch"
+    services.parent.mkdir(parents=True)
+    (tmp_path / "experiments").mkdir()
+    services.write_text(
+        '. "$1"; d="$INFERENCE_POOL_DIR/runs/$HPCAGENT_BENCH_RUN_ID/pool-demand"; mkdir -p "$d"\n'
+        f'echo {demand} >"$d/node-0"\n'
+        'for i in $(seq 30); do (($(ls "$INFERENCE_POOL_DIR/servers" | wc -l) < 2)) || exit 0; sleep 0.1; done\n'
+    )
+    setup = tmp_path / ".env.setup"
+    setup.write_text(f"INFERENCE_SOURCE=pool\nINFERENCE_POOL_DIR={pool}\n")
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"@serve srv 1 {tmp_path} SERVE_POOL={pool} -- bash {server}\nuser 1 {tmp_path} {setup}\n")
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "SLURM_JOB_ID": "9",
+        "SLURM_JOB_NODELIST": "n[1-3]",
+        "SLURMD_NODENAME": "n1",
+        "FUSED_POLL_SECONDS": "0.1",
+        "FUSED_RELEASE_GRACE_SECONDS": "0",
+    }
+    return instances, pool, env
+
+
+def run_launcher(instances: pathlib.Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(CLUSTER / "launch_fused.sbatch"), str(instances)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("hold", [False, True])
+def test_a_fused_pool_server_stops_once_no_setup_serves_from_its_pool(tmp_path: pathlib.Path, hold: bool) -> None:
+    """The server starts with the pool's first setup; when that setup ends, the server gets TERM instead of holding its
+    nodes, and the job, until the allocation ends, also when free nodes are kept (@hold). A server file another job
+    left in the pool is removed first."""
+    instances, pool, env = pool_fixture(tmp_path, demand=0)
+    if hold:
+        instances.write_text("@hold\n" + instances.read_text())
+    (pool / "servers").mkdir(parents=True)
+    (pool / "servers" / "7701.json").write_text("{}")
+    done = run_launcher(instances, env)
+    assert done.returncode == 0, done.stderr
+    starts = [line.split()[2] for line in done.stdout.splitlines() if " start " in line]
+    assert starts == ["srv-1", "user"], done.stdout
+    assert "removed " in done.stdout and "7701.json: another job's server" in done.stdout
+    assert " stop srv-1: no running setup serves from " in done.stdout
+    assert list((pool / "servers").iterdir()) == []
+
+
+def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_path: pathlib.Path) -> None:
+    """``bad 1`` has no checkout: start() read past its words under set -u and the launcher died, ending the job and
+    every run in it."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    for tool in ("scontrol", "squeue"):
+        (bin_dir / tool).chmod(0o755)
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"bad 1\ngood 1 {tmp_path} -- true\n")
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "SLURM_JOB_ID": "9",
+        "SLURM_JOB_NODELIST": "n[1-2]",
+        "FUSED_POLL_SECONDS": "0.1",
+        "FUSED_RELEASE_GRACE_SECONDS": "0",
+    }
+    done = run_launcher(instances, env)
+    assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
+    assert "never started (0 nodes, the launcher has 2): bad 1" in done.stdout
+    assert " end good status=0 " in done.stdout
+
+
+def test_a_fused_pool_server_starts_only_with_a_setup_of_its_pool(tmp_path: pathlib.Path) -> None:
+    """A server that started before its setups could fit held nodes those setups waited for: it is not started until a
+    setup of its pool starts with it, and a setup that cannot fit with its server is dropped at once."""
+    instances, pool, env = pool_fixture(tmp_path, demand=0)
+    setup = tmp_path / ".env.setup"
+    text = instances.read_text().replace(
+        f"user 1 {tmp_path} {setup}", f"a 2 {tmp_path} -- sleep 0.5\nuser 2 {tmp_path} {setup}"
+    )
+    instances.write_text(text + f"wide 3 {tmp_path} {setup}\n")
+    done = run_launcher(instances, env)
+    assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
+    starts = [line.split()[2] for line in done.stdout.splitlines() if " start " in line]
+    assert starts == ["a", "srv-1", "user"], done.stdout
+    assert "never started (4 nodes, the launcher has 3)" in done.stdout
+
+
+def test_a_fused_pool_server_that_ends_under_running_setups_is_replaced(tmp_path: pathlib.Path) -> None:
+    """The first server registers and dies without its EXIT trap: its file is removed, so no episode stripes onto a dead
+    URL, and a new server starts for the setup still running."""
+    instances, pool, env = pool_fixture(tmp_path, demand=0)
+    crash = tmp_path / "crash.sh"
+    crash.write_text(
+        f'[[ -e {tmp_path}/crashed ]] || {{ touch {tmp_path}/crashed; mkdir -p "$SERVE_POOL/servers"\n'
+        'echo {} >"$SERVE_POOL/servers/$HPCAGENT_BENCH_RUN_ID.json"; exit 1; }\n'
+        f"exec bash {tmp_path / 'server.sh'}\n"
+    )
+    instances.write_text(instances.read_text().replace(f"bash {tmp_path / 'server.sh'}", f"bash {crash}"))
+    done = run_launcher(instances, env)
+    assert done.returncode == 1, "the crashed server is a failed run"
+    assert "replace the server of " in done.stdout, done.stdout
+    assert " start srv-2 " in done.stdout
+    assert list((pool / "servers").iterdir()) == []
+
+
+def test_a_fused_pool_grows_on_free_nodes_while_its_setups_have_unstarted_episodes(tmp_path: pathlib.Path) -> None:
+    """Under FUSED_REASSIGN=1, nothing queued and a free node: the pool whose setup reports unstarted episodes gets a
+    second server, which the setup then sees. FUSED_REASSIGN=0 (the default) only stops servers."""
+    instances, pool, env = pool_fixture(tmp_path, demand=5)
+    done = run_launcher(instances, {**env, "FUSED_REASSIGN": "1"})
+    assert done.returncode == 0, done.stderr
+    assert "reassign: 5 unstarted episode(s) for " in done.stdout, done.stdout
+    assert " start srv-2 " in done.stdout
+    assert (tmp_path / "logs" / "902-user.err").read_text() == ""
+    assert list((pool / "servers").iterdir()) == []
 
 
 def test_a_launcher_started_as_a_step_hands_its_runs_the_jobs_cpus_not_the_steps(tmp_path: pathlib.Path) -> None:
@@ -108,11 +374,45 @@ def test_a_launcher_started_as_a_step_hands_its_runs_the_jobs_cpus_not_the_steps
             "SLURM_CPUS_ON_NODE": "2",
             "SLURM_CPU_BIND": "quiet,mask_cpu:1000000000000000000000001",
             "SLURM_CPU_BIND_LIST": "1000000000000000000000001",
-            "FUSED_POLL_S": "0.1",
+            "FUSED_POLL_SECONDS": "0.1",
+            "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
     assert done.returncode == 0, done.stderr
-    assert (tmp_path / "logs" / "9-a.out").read_text() == "cpus=192 bind=unset list=unset\n"
+    assert (tmp_path / "logs" / "901-a.out").read_text() == "cpus=192 bind=unset list=unset\n"
+
+
+@pytest.mark.parametrize(
+    ("run_id", "nodelists"),
+    [("901", ["--nodelist=n3", "--nodelist=n[3-4]", "--nodelist=n9"]), ("", ["", "", "--nodelist=n9"])],
+)
+def test_a_fused_runs_helper_steps_stay_on_its_own_nodes(
+    tmp_path: pathlib.Path, run_id: str, nodelists: list[str]
+) -> None:
+    """srun places a step on any node of the job, so a helper step of a fused run (baseline, prepare) that names no
+    nodes could land on another run's slice: it runs on the run's own nodes, a one-task step on the first of them."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "srun").write_text(
+        '#!/bin/bash\n[[ "$1" == --help ]] && exit 0\necho "$*" | tr "\\n" " " >>"$SRUN_LOG"\necho >>"$SRUN_LOG"\n'
+    )
+    (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 3 4\n")
+    for tool in ("srun", "scontrol"):
+        (bin_dir / tool).chmod(0o755)
+    log = tmp_path / "srun.log"
+    done = bash(
+        f". {quote(str(CLUSTER / 'job_step.sh'))}; job_step --ntasks=1 -- a; job_step --mem=0 -- b; "
+        "job_step --nodelist=n9 -- c",
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "SRUN_LOG": str(log),
+            "SLURM_JOB_NODELIST": "n[3-4]",
+            "HPCAGENT_BENCH_RUN_ID": run_id,
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    steps = log.read_text().splitlines()
+    assert [next((w for w in step.split() if w.startswith("--nodelist=")), "") for step in steps] == nodelists
 
 
 @pytest.mark.parametrize(("left_s", "stopped"), [(600, True), (7200, False)])
@@ -158,6 +458,20 @@ def test_serve_only_reads_the_agents_readiness_key_first() -> None:
     assert (
         bash(f'{line}\necho "${{READY_TIMEOUT}}"', env={"VLLM_READY_TIMEOUT_SECONDS": "3600"}).stdout.strip() == "3600"
     )
+
+
+def test_a_second_gang_job_on_one_out_dir_names_every_file_by_its_gang_offset() -> None:
+    """Two grade-under runs in one Slurm job (GANG_OFFSET) share SLURM_JOB_ID; a file named by the job id alone (the
+    judge EDF did) is removed by whichever run ends first, under the other run's next launch. The id is the run's
+    (HPCAGENT_BENCH_RUN_ID, so two fused runs differ too), else the job's."""
+    script = (CLUSTER / "grade-under.sbatch").read_text()
+    assert 'run="${HPCAGENT_BENCH_RUN_ID:-${SLURM_JOB_ID}}"' in script
+    gang_part = script[script.index("gang_offset=${GANG_OFFSET:-0}") :]
+    named = [line for line in gang_part.splitlines() if "${out}/" in line and "${run}" in line]
+    assert named, "the gang path names no per-job file"
+    for line in named:
+        assert "gang_offset" in line, line
+    assert 'tag="${run}-$((gang_offset + g))"' in gang_part
 
 
 def test_grade_under_cleanup_survives_a_relay_that_already_died(tmp_path: pathlib.Path) -> None:
@@ -341,6 +655,15 @@ def test_staging_refuses_more_agents_than_the_pipelines_serve(tmp_path: pathlib.
     assert ("pipelines of 20" in done.stderr) is not bool(nodes)
 
 
+def test_staging_counts_a_repeated_key_as_the_job_sourcing_the_env_does(tmp_path: pathlib.Path) -> None:
+    """services.sbatch sources the env, so the LAST assignment of a key is the job's: a staged node count read from an
+    earlier one would allocate a job that refuses to start."""
+    staged = tmp_path / ".env.some-setup"
+    staged.write_text("INFERENCE_NODES=2\nAGENT_NODES=3\nJUDGE_NODES=1\nAGENT_NODES=1\n")
+    done = bash(f"set -euo pipefail\n. {CLUSTER / 'setup_nodes.sh'}\nsetup_nodes {staged}")
+    assert (done.returncode, done.stdout.strip()) == (0, "4"), done.stderr
+
+
 @pytest.mark.parametrize(
     ("recorded", "snapshot", "refused"),
     [("0123456789", "0123456789abcdef", False), ("", "0123456789abcdef", False), ("0123456789", "fedcba987654", True)],
@@ -422,3 +745,63 @@ def test_the_judge_narrows_the_variable_its_vendor_runtime_reads(tmp_path: pathl
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == ("0,1|0,1" if nvidia else "0,1|unset")
+
+
+def test_no_cluster_step_claims_smt_siblings() -> None:
+    """A step's --cpus-per-task counts physical cores: never SLURM_CPUS_ON_NODE (192 hardware threads on a 96-core
+    node), and always with --hint=nomultithread (in the statement, the job's own #SBATCH line, or beside the
+    --cpu-bind mask that names its CPUs)."""
+    for path in sorted([*CLUSTER.glob("*.sh"), *CLUSTER.glob("*.sbatch")]):
+        if path.name.startswith("submit"):  # builds the sbatch options of scripts that carry their own #SBATCH --hint
+            continue
+        text = path.read_text()
+        statements = [line for line in text.replace("\\\n", " ").splitlines() if not line.lstrip().startswith("#")]
+        for i, statement in enumerate(statements):
+            if "--cpus-per-task=" not in statement:
+                continue
+            assert "SLURM_CPUS_ON_NODE" not in statement, f"{path.name}: {statement.strip()}"
+            window = " ".join(statements[max(0, i - 2) : i + 3])
+            assert "nomultithread" in window or "mask_cpu" in window or "#SBATCH --hint=nomultithread" in text, (
+                f"{path.name}: {statement.strip()}"
+            )
+
+
+def test_node_step_cores_counts_cores_not_hardware_threads(tmp_path: pathlib.Path) -> None:
+    """192 CPUs on a node of 96 cores (SMT 2) is a 96-core step; a job holding half the CPUs gets half the cores."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    lscpu = bin_dir / "lscpu"
+    lscpu.write_text(
+        '#!/bin/bash\nfor i in $(seq 0 191); do [[ "$*" == *CORE* ]] && echo "$((i % 96)),$((i % 96 / 48))" || echo $i; done\n'
+    )
+    lscpu.chmod(0o755)
+    for on_node, cores in (("192", "96"), ("96", "48"), ("1", "1")):
+        done = bash(
+            f". {CLUSTER / 'container_runtime.sh'}; node_step_cores",
+            env={"PATH": f"{bin_dir}:/usr/bin:/bin", "SLURM_CPUS_ON_NODE": on_node},
+        )
+        assert done.stdout.strip() == cores, done.stderr
+
+
+def test_env_value_reads_the_last_assignment_of_a_key(tmp_path: pathlib.Path) -> None:
+    """env_layers.sh env_value is what the submit path reads a staged env with: a later assignment wins, as
+    sourcing the file reads it, and a key the file never sets reads empty."""
+    env = tmp_path / "setup.env"
+    env.write_text("A=1\nB=x=y\nA=2\n", encoding="utf-8")
+    done = bash(
+        f". {CLUSTER / 'env_layers.sh'}; printf '[%s]' "
+        f'"$(env_value {quote(str(env))} A)" "$(env_value {quote(str(env))} B)" '
+        f'"$(env_value {quote(str(env))} MISSING)"',
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "[2][x=y][]"
+
+
+def test_lang_device_marks_offload_setups_and_gpu_languages() -> None:
+    """submit_common.sh lang_device is the device rule submit.sh stages variant names and prepare renders with:
+    gpu for an offload setup or a GPU language, else cpu."""
+    source = f". {CLUSTER / 'submit_common.sh'}; lang_device"
+    assert bash(f"{source} c").stdout.strip() == "cpu"
+    assert bash(f"{source} cuda").stdout.strip() == "gpu"
+    assert bash(f"{source} triton-device").stdout.strip() == "gpu"
+    assert bash(f"{source} c", env={"OFFLOAD": "openmp"}).stdout.strip() == "gpu"

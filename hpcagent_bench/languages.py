@@ -24,11 +24,11 @@ import pydantic
 import yaml
 
 from hpcagent_bench import config, flags, modules, osinfo, paths, seal
-from hpcagent_bench.openmp import context as omp_context
 from hpcagent_bench.categories import Language
 from hpcagent_bench.config import VectCostModel
 from hpcagent_bench.flags import Mode
 from hpcagent_bench.harness import discover_tools
+from hpcagent_bench.openmp import context as omp_context
 from hpcagent_bench.spec import BenchSpec
 
 __all__ = [
@@ -80,6 +80,7 @@ __all__ = [
     "OPENMP_RUNTIME_SONAMES",
     "PIC_FLAG",
     "PIC_FLAG_CUDA",
+    "PIN_ONLY_FAMILIES",
     "PROBE_INPUT_LANG",
     "PYTHON_DEVICE_ENV",
     "PYTHON_DEVICE_LANGUAGE",
@@ -110,6 +111,7 @@ __all__ = [
     "build_kernel_lib_commands",
     "build_mpi_executable_commands",
     "build_shared_lib_commands",
+    "c_header_flags",
     "compile_variant",
     "compiler_block",
     "compiler_driver",
@@ -133,6 +135,8 @@ __all__ = [
     "flag_constant",
     "gpu_backend",
     "grading_ncores",
+    "lapacke_link_for",
+    "lapacke_link_tokens",
     "library_build_flags",
     "library_compiles",
     "library_linkable",
@@ -167,6 +171,7 @@ __all__ = [
     "offload_target",
     "offload_vendor",
     "openmp_link_for_block",
+    "pinnable_families",
     "pkg_config_answer",
     "probe_succeeds",
     "python_device_refusal",
@@ -301,6 +306,12 @@ COMPILER_FAMILIES = {
     "nvhpc": "nvhpc",
 }
 
+#: Families a setup may pin (``build.compiler.<lang>``) and a submission may not request: site compilers no image
+#: carries (containers/images/lib/install-icx.sh), kept out of :data:`COMPILER_FAMILIES` and so out of the task text.
+PIN_ONLY_FAMILIES = {
+    "intel": "intel-oneapi-compilers",
+}
+
 #: Config key a setup pins a language's toolchain family with.
 FAMILY_PIN_KEY = "build.compiler.{lang}"
 
@@ -320,6 +331,11 @@ def family_names() -> tuple[str, ...]:
     return tuple(COMPILER_FAMILIES)
 
 
+def pinnable_families() -> tuple[str, ...]:
+    """Every family a setup may pin: the requestable ones, then :data:`PIN_ONLY_FAMILIES`."""
+    return (*family_names(), *PIN_ONLY_FAMILIES)
+
+
 def default_family() -> str:
     """The family used when neither a setup nor a submission names one."""
     return family_names()[0]
@@ -328,9 +344,12 @@ def default_family() -> str:
 def resolve_family(lang: Language, requested: str | None = None) -> str:
     """The toolchain family for ``lang``: setup pin beats the submission's ``requested``, which beats the default."""
     pin = family_pin(lang)
-    for value, origin in ((pin, FAMILY_PIN_KEY.format(lang=lang.text)), (requested or "", "submission 'compiler'")):
-        if value and value not in COMPILER_FAMILIES:
-            raise KeyError(f"unknown compiler {value!r} from {origin}; expected one of {family_names()}")
+    for value, origin, allowed in (
+        (pin, FAMILY_PIN_KEY.format(lang=lang.text), pinnable_families()),
+        (requested or "", "submission 'compiler'", family_names()),
+    ):
+        if value and value not in allowed:
+            raise KeyError(f"unknown compiler {value!r} from {origin}; expected one of {allowed}")
     if pin and requested and pin != requested:
         logging.getLogger(__name__).info(
             "compiler pin %s=%s overrides the submitted %r", FAMILY_PIN_KEY.format(lang=lang.text), pin, requested
@@ -346,9 +365,9 @@ def compiler_for_family(lang: Language, family: str) -> str | None:
     """The ``compilers.yaml`` block that builds ``lang`` with ``family`` (matched on ``install.spack``), or ``None``.
 
     MPI wrapper blocks are skipped; the FIRST match wins (so ``clang`` beats ``clang-pluto``)."""
-    spack = COMPILER_FAMILIES.get(family)
+    spack = COMPILER_FAMILIES.get(family) or PIN_ONLY_FAMILIES.get(family)
     if spack is None:
-        raise KeyError(f"unknown compiler family {family!r}; expected one of {family_names()}")
+        raise KeyError(f"unknown compiler family {family!r}; expected one of {pinnable_families()}")
     for name, block in load_compilers().items():
         if block.lang != lang or block.mpi:
             continue
@@ -846,7 +865,7 @@ def gpu_backend() -> Language:
     """``cuda`` on an NVIDIA host, ``hip`` on an AMD one, as DaCe's ``get_gpu_backend`` decides it: its
     ``compiler.cuda.backend`` setting, else the device tool that answers (``nvidia-smi``, ``rocm-smi``), else the
     toolchain. A ``hipcc`` alone does not make a host AMD: Debian ships one without ROCm."""
-    configured = os.environ.get("DACE_compiler_cuda_backend", "")
+    configured = os.environ.get("DACE_compiler_cuda_backend", "")  # noqa: SIM112 -- DaCe's own spelling of this setting's variable
     if configured in ("cuda", "hip"):
         return Language.parse(configured)
     for tool, backend in (("nvidia-smi", Language.CUDA), ("rocm-smi", Language.HIP)):
@@ -1085,9 +1104,14 @@ COMPILER_MIN_MAJOR: dict[str, int] = {
 }
 
 #: Driver -> (env var naming an install root, the driver below it), tried before PATH. AOCC's C driver is a ``clang``
-#: that must never be confused with LLVM's; when the root is set, only that root counts.
+#: that must never be confused with LLVM's; icx and NVHPC are site installs no image carries
+#: (containers/images/lib/install-{aocc,icx,nvhpc}.sh print the root). When the root is set, only that root counts.
 COMPILER_ROOT_ENV: dict[str, tuple[str, str]] = {
     "aoc": ("HPCAGENT_BENCH_AOCC_ROOT", "bin/clang"),
+    "icx": ("HPCAGENT_BENCH_ICX_ROOT", "bin/icx"),
+    "nvc": ("HPCAGENT_BENCH_NVHPC_ROOT", "bin/nvc"),
+    "nvc++": ("HPCAGENT_BENCH_NVHPC_ROOT", "bin/nvc++"),
+    "nvfortran": ("HPCAGENT_BENCH_NVHPC_ROOT", "bin/nvfortran"),
 }
 
 
@@ -1261,7 +1285,7 @@ def link_lang_for(langs: set[Language]) -> Language:
 def baseline_flags(lang: Language) -> str:
     """The resolved single-core baseline compile flags for ``lang`` (``{baseline}``), shown to the agent so a
     self-compiled submission can match them."""
-    _, block = compiler_for_lang(load_compilers(), lang)
+    block = compiler_for_lang(load_compilers(), lang).block
     return resolve_baseline(block, Mode.SINGLE_CORE)
 
 
@@ -1274,7 +1298,7 @@ def baseline_flags_for_block(name: str) -> str:
 
 def std_flag(lang: Language) -> str:
     """The ``-std=`` flag ``lang`` compiles with, so oracles and probes use the harness's own standard."""
-    _, block = compiler_for_lang(load_compilers(), lang)
+    block = compiler_for_lang(load_compilers(), lang).block
     for token in block.compile:
         if token.startswith("-std="):
             return token
@@ -1452,7 +1476,7 @@ def mimalloc_link_for_block(block: CompilerBlock, cc: str | None = None) -> tupl
 def mimalloc_link_flags(lang: Language) -> tuple[str, ...]:
     """Allocator LINK arguments for ``lang`` on this host, or ``()`` (probe-gated: an unresolvable ``-lmimalloc``
     would fail every build)."""
-    _cname, block = compiler_for_lang(load_compilers(), lang)
+    block = compiler_for_lang(load_compilers(), lang).block
     return mimalloc_link_for_block(block)
 
 
@@ -1461,7 +1485,7 @@ def stdpar_link_flags(lang: Language) -> tuple[str, ...]:
 
     ``()`` unless the block's ``stdpar_link_ref`` backend really is this toolchain's; without the backend the
     policies degrade to serial, never a link error."""
-    _cname, block = compiler_for_lang(load_compilers(), lang)
+    block = compiler_for_lang(load_compilers(), lang).block
     return stdpar_link_for_block(block)
 
 
@@ -1610,9 +1634,10 @@ def pkg_config_answer(pkgs: tuple[str, ...], what: str, context: str = "") -> tu
 def library_links(lang: Language, link_tokens: tuple[str, ...]) -> bool:
     """Does ``lang``'s compiler actually resolve ``link_tokens`` here? Asked by LINKING (a ``.pc`` may outlive its
     ``.so``); unlike :func:`library_linkable`, it sees pkg-config prefixes."""
-    _cname, block = compiler_for_lang(load_compilers(), lang)
+    block = compiler_for_lang(load_compilers(), lang).block
     exe = resolve_compiler(block.cc) or block.cc
-    argv = [exe, "-x", PROBE_INPUT_LANG.get(lang, "c"), "-", "-o", os.devnull, *link_tokens]
+    # Spelled as the build spells them: nvcc refuses the ``-Wl,-rpath`` a pkg-config library carries.
+    argv = [exe, "-x", PROBE_INPUT_LANG.get(lang, "c"), "-", "-o", os.devnull, *linker_flags(block, link_tokens)]
     return probe_succeeds(argv, "int main(void){return 0;}\n")
 
 
@@ -1620,7 +1645,7 @@ def library_links(lang: Language, link_tokens: tuple[str, ...]) -> bool:
 def library_compiles(lang: Language, compile_tokens: tuple[str, ...], header: str) -> bool:
     """Does ``header`` resolve for ``lang`` with these tokens? Asked by preprocessing (``-E``): the header-only
     counterpart of :func:`library_links`."""
-    _cname, block = compiler_for_lang(load_compilers(), lang)
+    block = compiler_for_lang(load_compilers(), lang).block
     exe = resolve_compiler(block.cc) or block.cc
     try:
         r = subprocess.run(
@@ -1689,7 +1714,7 @@ def library_offered(name: str, lang: Language, context: str = "") -> bool:
         return False
     if not entry.header_only:
         return any(library_tokens(name, lang, context))
-    compile_tokens, _link = library_tokens(name, lang, context)
+    compile_tokens = library_tokens(name, lang, context)[0]
     return bool(entry.headers) and library_compiles(lang, compile_tokens, entry.headers[0])
 
 
@@ -1725,9 +1750,10 @@ DEVICE_DRIVER_FAMILY: Mapping[str, str] = types.MappingProxyType({"hipcc": "llvm
 
 
 def block_family(block: CompilerBlock) -> str:
-    """The toolchain family of a ``compilers.yaml`` block, or ``""`` (nvcc, the MPI wrappers)."""
+    """The toolchain family of a ``compilers.yaml`` block, a pin-only one included, or ``""`` (nvcc, the MPI
+    wrappers)."""
     spack = block.install.spack
-    for family, name in COMPILER_FAMILIES.items():
+    for family, name in (*COMPILER_FAMILIES.items(), *PIN_ONLY_FAMILIES.items()):
         if name == spack:
             return family
     return DEVICE_DRIVER_FAMILY.get(block.cc, "")
@@ -1772,14 +1798,7 @@ def family_report_flags(family: str) -> str:
 def report_flags(lang: Language, *, compiler: str | None = None) -> str:
     """The optimization-report flags for ``lang`` (or a ``compiler`` block); ``""`` for a compiler with no report
     channel."""
-    compilers = load_compilers()
-    if compiler is not None:
-        if compiler not in compilers:
-            raise KeyError(f"no such compiler {compiler!r} in compilers.yaml")
-        block = compilers[compiler]
-    else:
-        _, block = compiler_for_lang(compilers, lang)
-    return family_report_flags(block_family(block))
+    return family_report_flags(block_family(resolved_compiler_for(lang, compiler).block))
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -1804,7 +1823,7 @@ def submission_toolchain(lang: Language, requested: str | None = None, *, vendor
     compilers = load_compilers()
     name = compiler_for_family(lang, resolve_family(lang, requested))
     if name is None:
-        name, _ = compiler_for_lang(compilers, lang)
+        name = compiler_for_lang(compilers, lang).name
     block = compilers[name]
     model = offload_model()
     leg_driver = offload_build_driver(model, vendor, lang) if model else ""
@@ -1854,13 +1873,7 @@ def compile_variant(
     if lang not in LANG_EXT:
         raise unknown_language(lang)
 
-    compilers = load_compilers()
-    if compiler is not None:
-        if compiler not in compilers:
-            raise KeyError(f"no such compiler {compiler!r} in compilers.yaml")
-        block = compilers[compiler]
-    else:
-        compiler, block = compiler_for_lang(compilers, lang)
+    block = resolved_compiler_for(lang, compiler).block
 
     if src is None:
         variants = [p for (vl, p) in discover_variants(spec) if vl == lang]
@@ -1934,10 +1947,7 @@ def build_kernel_lib_commands(
         langs_present.add(lang)
 
     # A forced compiler wins the link driver too; else the runtime-priority order.
-    if forced is not None:
-        link_block = forced
-    else:
-        _, link_block = compiler_for_lang(compilers, link_lang_for(langs_present))
+    link_block = forced if forced is not None else compiler_for_lang(compilers, link_lang_for(langs_present)).block
     link_subst = subst_map(link_block.cc, objs=" ".join(objs), lib=out_so)
     link_argv = render_argv(link_block.link, link_subst)
     link_argv.append(new_dtags_flag(link_block))
@@ -1952,6 +1962,8 @@ def build_kernel_lib_commands(
     if langs_present & set(ALWAYS_LINKED_LANGS):
         lang = Language.CPP if Language.CPP in langs_present else Language.C
         link_argv.extend(f for f in library_build_flags(lang, ALWAYS_LINKED_LIBRARIES)[1] if f not in link_argv)
+        lapacke = lapacke_link_for(lang, [pathlib.Path(source[1]) for source in sources])
+        link_argv.extend(f for f in lapacke if f not in link_argv)
     if langs_present & set(FFT_LINKED_LANGS):
         lang = (
             Language.CPP
@@ -2031,7 +2043,7 @@ def build_mpi_executable_commands(
     objs: list[str] = []
     langs_present = set()
     for lang, given in sources:
-        _, block = compiler_for_lang(compilers, lang, mpi=True)
+        block = compiler_for_lang(compilers, lang, mpi=True).block
         src = pathlib.Path(given)
         obj = build_dir / f"{src.name}.o"
         subst = subst_map(
@@ -2051,7 +2063,7 @@ def build_mpi_executable_commands(
         langs_present.add(lang)
 
     link_lang = link_lang_for(langs_present)
-    _, link_block = compiler_for_lang(compilers, link_lang, mpi=True)
+    link_block = compiler_for_lang(compilers, link_lang, mpi=True).block
     link_cc = cc_override.get(link_lang, str(link_block.cc))
     link_subst = subst_map(link_cc, objs=" ".join(objs), exe=out_exe)
     link_argv = render_argv(link_block.link, link_subst)
@@ -2061,7 +2073,7 @@ def build_mpi_executable_commands(
     if prebuilt is not None:
         rpath = f"-Xlinker=-rpath={prebuilt.parent}" if link_block.cuda else f"-Wl,-rpath,{prebuilt.parent}"
         link_argv.extend([str(prebuilt), rpath])
-    link_argv.extend(extra_link)  # -l/-L on the link step
+    link_argv.extend(linker_flags(link_block, extra_link))  # -l/-L on the link step
     cmds.append(link_argv)
     if kernel_lib is not None:
         # The same link line over the kernel objects only (the driver object is last), as a shared library.
@@ -2070,7 +2082,7 @@ def build_mpi_executable_commands(
         lib_argv.insert(1, "-shared")
         lib_argv.append(new_dtags_flag(link_block))
         lib_argv.extend(link_block.link_extra or [])
-        lib_argv.extend(extra_link)
+        lib_argv.extend(linker_flags(link_block, extra_link))
         cmds.append(lib_argv)
     return cmds
 
@@ -2078,6 +2090,12 @@ def build_mpi_executable_commands(
 #: Position-independent code for the sharded kernel library; nvcc forwards host flags explicitly.
 PIC_FLAG = "-fPIC"
 PIC_FLAG_CUDA = "-Xcompiler=-fPIC"
+
+
+def linker_flags(block: CompilerBlock, flags: Sequence[str]) -> list[str]:
+    """``flags`` as ``block``'s link driver takes them: nvcc refuses ``-Wl,a,b`` as an unknown option and passes
+    ``-Xlinker=a,b`` (split at the commas, as gcc splits ``-Wl``) to the host linker."""
+    return [f"-Xlinker={flag[4:]}" if block.cuda and flag.startswith("-Wl,") else flag for flag in flags]
 
 
 def new_dtags_flag(block: CompilerBlock) -> str:
@@ -2094,6 +2112,22 @@ ALWAYS_LINKED_LANGS = (Language.C, Language.CPP, Language.LLVM_IR, Language.MLIR
 ALWAYS_LINKED_LIBRARIES = ("blas",)
 
 
+def lapacke_link_tokens(lang: Language) -> tuple[str, ...]:
+    """The link tokens of LAPACKE, the C interface the translator's ``LAPACKE_?gesv`` / ``?syevd`` calls go through,
+    placed after BLAS. Ubuntu's OpenBLAS ships without it (liblapacke-dev carries it); a spack OpenBLAS has it
+    built in, so a host where ``-llapacke`` does not link gets nothing and BLAS answers the calls."""
+    libs = pkg_config_answer(("lapacke",), "--libs")
+    link = tuple(t for t in libs if t.startswith(LIBRARY_LINK_PREFIXES)) if libs else ()
+    link = link or ("-llapacke",)
+    return (*link, *rpath_tokens(link)) if library_links(lang, link) else ()
+
+
+def lapacke_link_for(lang: Language, sources: Iterable[pathlib.Path]) -> tuple[str, ...]:
+    """:func:`lapacke_link_tokens` when one of ``sources`` calls a ``LAPACKE_`` routine, else nothing."""
+    calls = any(src.is_file() and "LAPACKE_" in src.read_text(encoding="utf-8", errors="replace") for src in sources)
+    return lapacke_link_tokens(lang) if calls else ()
+
+
 def linked_blas(lang: Language, sources: Iterable[pathlib.Path]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """BLAS's ``(compile, link)`` tokens for a ``lang`` build of ``sources`` (:data:`ALWAYS_LINKED_LIBRARIES`).
 
@@ -2101,7 +2135,7 @@ def linked_blas(lang: Language, sources: Iterable[pathlib.Path]) -> tuple[tuple[
         with an undefined symbol, so the build stops here, naming why, instead of at ``dlopen``."""
     tokens = library_build_flags(lang, ALWAYS_LINKED_LIBRARIES)
     if tokens[1]:
-        return tokens
+        return tokens[0], (*tokens[1], *lapacke_link_for(lang, sources))
     for src in sources:
         if src.is_file() and "cblas_" in src.read_text(encoding="utf-8", errors="replace"):
             raise RuntimeError(
@@ -2116,6 +2150,12 @@ FFT_LINKED_LANGS = (Language.C, Language.CPP, Language.FORTRAN, Language.LLVM_IR
 
 #: Libraries every C/C++/Fortran build links (``fftw`` resolves to fftw3).
 FFT_LINKED_LIBRARIES = ("fftw",)
+
+
+def c_header_flags() -> tuple[str, ...]:
+    """The compile tokens that find the headers a C reference may include (cblas.h, fftw3.h), as the C build finds
+    them: :data:`ALWAYS_LINKED_LIBRARIES` then :data:`FFT_LINKED_LIBRARIES`, de-duplicated."""
+    return library_build_flags(Language.C, (*ALWAYS_LINKED_LIBRARIES, *FFT_LINKED_LIBRARIES))[0]
 
 
 def build_shared_lib_commands(
@@ -2146,13 +2186,7 @@ def build_shared_lib_commands(
         fft_compile, fft_link = library_build_flags(lang, FFT_LINKED_LIBRARIES)
         extra_compile = [*extra_compile, *fft_compile]
         extra_link = [*extra_link, *fft_link]
-    compilers = load_compilers()
-    if compiler is not None:
-        if compiler not in compilers:
-            raise KeyError(f"no such compiler {compiler!r} in compilers.yaml")
-        block = compilers[compiler]
-    else:
-        compiler, block = compiler_for_lang(compilers, lang)
+    block = resolved_compiler_for(lang, compiler).block
 
     src = pathlib.Path(src)
     out_so = pathlib.Path(out_so)
@@ -2190,7 +2224,7 @@ def build_shared_lib_commands(
         link_argv.extend(f for f in mimalloc_link_for_block(block, cc) if f not in link_argv)
         cmds.append(link_argv)
     if extra_link:
-        cmds[-1].extend(extra_link)  # the final argv produces the .so
+        cmds[-1].extend(linker_flags(block, extra_link))  # the final argv produces the .so
     return cmds
 
 

@@ -98,20 +98,16 @@ def test_a_login_node_takes_its_platform_from_slurm(
 
 
 @pytest.mark.parametrize("platform", sorted(RENDERED))
-def test_a_platform_renders_its_roles_onto_its_own_images(tmp_path: pathlib.Path, platform: str) -> None:
+def test_a_platform_renders_its_roles_onto_its_own_images_and_nothing_of_another(
+    tmp_path: pathlib.Path, platform: str
+) -> None:
+    """A Daint checkout has no beverin images; rendering them there would only report failures."""
     done = install(tmp_path, platform, [image for _, _, image in RENDERED[platform]])
     assert done.returncode == 0, done.stderr
     for edf, _, image in RENDERED[platform]:
         rendered = tomllib.loads((tmp_path / "edf" / f"{edf}.toml").read_text(encoding="utf-8"))
         assert rendered["image"] == str(tmp_path / "ce" / image), (edf, rendered["image"])
         assert "<hpcagent_bench_edf_mounts>" not in rendered["mounts"], edf
-
-
-@pytest.mark.parametrize("platform", sorted(RENDERED))
-def test_a_platform_renders_nothing_of_another(tmp_path: pathlib.Path, platform: str) -> None:
-    """A Daint checkout has no beverin images; rendering them there would only report failures."""
-    done = install(tmp_path, platform, [image for _, _, image in RENDERED[platform]])
-    assert done.returncode == 0, done.stderr
     names = {path.stem for path in (tmp_path / "edf").glob("*.toml")}
     assert names == {edf for edf, _, _ in RENDERED[platform]}, names
 
@@ -149,6 +145,48 @@ def test_promotion_moves_exactly_the_candidates_the_builds_write(tmp_path: pathl
     for _, _, image in RENDERED[platform]:
         assert f"-> {image}" in done.stdout, done.stdout
         assert (ce / image).is_file(), image
+
+
+@pytest.mark.parametrize("argv", [["promote"], ["promote", "judge-agnet-amd"], ["prune", "no-such-role"]])
+def test_a_registry_action_with_no_or_an_unknown_role_fails(tmp_path: pathlib.Path, argv: list[str]) -> None:
+    """A mistyped role read as "no candidate" and exited 0: the operator saw success and nothing moved."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "SCRATCH": str(tmp_path), "CE_IMAGES": str(tmp_path)}
+    done = subprocess.run(
+        ["bash", str(CE / "registry.sh"), *argv], capture_output=True, text=True, check=False, env=env
+    )
+    assert done.returncode == 2, done.stdout + done.stderr
+
+
+FAKE_TRIVY = """#!/bin/sh
+# Records each `trivy image` reference; writes the JSON a remote scan would, with one HIGH finding.
+if [ "$1" = convert ]; then echo "table"; exit 0; fi
+for last; do :; done
+out=""; prev=""
+for arg; do [ "$prev" = --output ] && out="$arg"; prev="$arg"; done
+echo "$last" >> "$SCAN_LOG"
+printf '{"Metadata":{"RepoDigests":["%s@sha256:abc"]},"Results":[{"Vulnerabilities":[{"Severity":"HIGH"}]}]}' \\
+    "${last%%:*}" > "$out"
+"""
+
+
+def test_scan_all_reads_every_published_tag_from_the_registry(tmp_path: pathlib.Path) -> None:
+    """#269: both CPU architectures are scanned, and the x86_64 NVIDIA tags keep their name (no arch swap)."""
+    bin_dir, log = tmp_path / "bin", tmp_path / "scanned"
+    bin_dir.mkdir()
+    (bin_dir / "trivy").write_text(FAKE_TRIVY, encoding="utf-8")
+    (bin_dir / "trivy").chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "SCRATCH": str(tmp_path)}
+    env |= {"CE_IMAGES": str(tmp_path / "ce"), "SCAN_LOG": str(log), "REGISTRY_REPO": "example.org/hb"}
+    done = subprocess.run(
+        ["bash", str(CE / "registry.sh"), "scan", "--all"], capture_output=True, text=True, check=False, env=env
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    tags = {line.removeprefix("example.org/hb:") for line in log.read_text(encoding="utf-8").split()}
+    assert {"judge-cpu-x86_64-latest", "judge-cpu-aarch64-latest", "judge-nvidia-x86_64-latest"} <= tags, tags
+    assert "judge-nvidia-aarch64-latest" not in tags, tags
+    report = (tmp_path / "ce" / "cve" / "judge-amd-latest.scan.txt").read_text(encoding="utf-8")
+    assert report.splitlines()[0] == "example.org/hb:judge-amd-latest@sha256:abc", report
+    assert "judge-amd-latest@sha256:abc: CRITICAL 0 HIGH 1" in done.stdout, done.stdout
 
 
 def load(path: pathlib.Path, name: str) -> ModuleType:
@@ -190,8 +228,51 @@ def test_the_amd_judge_holds_likwid_and_the_gh200_judge_does_not_ask_for_it(
 ) -> None:
     """likwid is part of the AMD image's profiler set (Ubuntu packages it for amd64 only, so the aarch64 GH200 image
     has none): the AMD judge's verify fails without likwid-perfctr, the GH200 judge's never asks for it."""
-    targets = {check.target for check in verify.checks(profile) if check.kind == "exe"}
+    targets = {check.target for check in verify.checks(profile) if check.kind == "profiler"}
     assert ("likwid-perfctr" in targets) is checked, targets
+
+
+PAPI_COMPONENTS = """\
+Available components and hardware information.
+Compiled-in components:
+Name:   perf_event              Linux perf_event CPU counters
+Name:   rocm_smi                AMD GPU System Management Interface via rocm_smi_lib
+Name:   rocm                    GPU events and metrics via AMD ROCm-PL API
+   \\-> Disabled: no device
+Name:   cuda                    CUDA events and metrics via NVIDIA CUpti interfaces
+   \\-> Disabled: no device
+
+Active components:
+Name:   perf_event              Linux perf_event CPU counters
+Name:   rocm_smi                AMD GPU System Management Interface via rocm_smi_lib
+"""
+
+
+@pytest.mark.parametrize(
+    ("component", "device", "ok"), [("rocm", True, False), ("rocm", False, True), ("cuda", True, False)]
+)
+def test_a_papi_component_counts_only_when_active_and_by_its_exact_name(
+    verify: ModuleType, monkeypatch: pytest.MonkeyPatch, component: str, device: bool, ok: bool
+) -> None:
+    """``rocm_smi`` active is not ``rocm`` active, and a disabled component fails where its GPU is present."""
+    monkeypatch.setattr(verify.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(verify, "run", lambda cmd, timeout: (0, PAPI_COMPONENTS))
+    monkeypatch.setattr(verify.os.path, "exists", lambda path: device)
+    assert verify.papi_has_component(component)[0] is ok
+
+
+@pytest.mark.parametrize("profile", ["judge", "judge-cuda", "judge-cpu"])
+def test_every_profiler_check_runs_the_tool(verify: ModuleType, profile: str) -> None:
+    """A profiler on PATH that exits non-zero (a wrapper missing its binary) fails its check."""
+    profilers = [check for check in verify.checks(profile) if check.group == "profiler"]
+    assert profilers and all(check.kind in ("profiler", "papi-component") for check in profilers), profilers
+    assert all(check.target in verify.PROFILER_ARGS for check in profilers if check.kind == "profiler")
+
+
+def test_a_profiler_that_exits_non_zero_fails(verify: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(verify.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(verify, "run", lambda cmd, timeout: (1, "perf not found for kernel 6.6"))
+    assert verify.profiler_runs("perf") == (False, "rc=1: perf not found for kernel 6.6")
 
 
 def test_the_gh200_serving_profile_checks_the_engine_and_the_hook_fabric(verify: ModuleType) -> None:

@@ -9,11 +9,12 @@ per family under :func:`context_root` (default ``/opt/omp``), each a directory `
 
 ``gnu``    (gcc, g++, gfortran; also the image default)  libgomp of the image's gcc, and the
            OpenMP-linking libraries built by it.
-``llvm``   (clang, clang++, flang, hipcc, amdclang, Polly, OpenMP offload, numba)  LLVM's
+``llvm``   (clang, clang++, flang, hipcc, amdclang, Polly, OpenMP offload, numba, icx)  LLVM's
            libomp, and the same libraries rebuilt with clang. ``libgomp.so.1`` is a link to libomp INSIDE this
            directory only: numba's OpenMP pool and any other GOMP-ABI code resolve to libomp there, and
            nowhere else.
-``nvhpc``  (nvc, nvc++, nvfortran ``-mp``; CUDA image only)  libnvomp and NVHPC's own BLAS/LAPACK.
+``nvhpc``  (nvc, nvc++, nvfortran ``-mp``)  libnvomp and NVHPC's own BLAS/LAPACK: on the CUDA image under
+           the root; for a site NVHPC (the AMD judge) inside its install (:data:`SITE_CONTEXT`).
 
 ``lib/`` of a context holds everything a process of that family must load first; ``view/`` is the
 prefix its OpenMP-linking catalog libraries are built into (pkg-config, headers, libraries).
@@ -76,6 +77,7 @@ __all__ = [
     "context_runtime",
     "context_view",
     "declared_refusal",
+    "image_contexts",
     "library_refusal",
     "numba_omp_pool_launched",
     "prepend_path",
@@ -95,8 +97,9 @@ CONTEXTS: tuple[str, ...] = (GNU, LLVM, NVHPC)
 #: What a process is when nothing names a context: the image's own environment IS the gnu context.
 DEFAULT_CONTEXT = GNU
 
-#: Toolchain family (:data:`hpcagent_bench.languages.COMPILER_FAMILIES`) -> context.
-FAMILY_CONTEXT: Mapping[str, str] = {"gcc": GNU, "llvm": LLVM, "nvhpc": NVHPC}
+#: Toolchain family (:func:`hpcagent_bench.languages.pinnable_families`) -> context. The intel pin (icx) links LLVM's
+#: libomp (``flags.CPU_BASELINE_ICX``), so it runs in the llvm context.
+FAMILY_CONTEXT: Mapping[str, str] = {"gcc": GNU, "llvm": LLVM, "nvhpc": NVHPC, "intel": LLVM}
 
 #: OpenMP runtime a library may declare it runs on alone (``openmp:`` in libraries.yaml) -> its context.
 RUNTIME_CONTEXT: Mapping[str, str] = {"libgomp": GNU, "libomp": LLVM, "libnvomp": NVHPC}
@@ -107,6 +110,11 @@ NUMBA_LAYER: Mapping[str, str] = {GNU: "omp", LLVM: "omp", NVHPC: "workqueue"}
 
 #: Config key naming the directory that holds the context directories.
 ROOT_KEY = "runtime.omp_context_root"
+
+#: A context a site compiler's install carries for an image built without it: context -> (the variable naming the
+#: driver's root, :data:`hpcagent_bench.languages.COMPILER_ROOT_ENV`; the directory below it). NVHPC's is written by
+#: ``containers/images/lib/nvhpc_context.sh``.
+SITE_CONTEXT: Mapping[str, tuple[str, str]] = {NVHPC: ("HPCAGENT_BENCH_NVHPC_ROOT", "omp-context")}
 
 #: Config key naming the catalog file (:data:`CATALOG_FILE` in the context root when empty).
 CATALOG_KEY = "runtime.omp_catalog"
@@ -137,7 +145,9 @@ class HasFamily(Protocol):
     """What :func:`context_for_toolchain` reads off :class:`hpcagent_bench.languages.Toolchain`."""
 
     @property
-    def family(self) -> str: ...
+    def family(self) -> str:
+        """The toolchain family."""
+        ...
 
 
 def context_for_toolchain(toolchain: HasFamily) -> str:
@@ -184,13 +194,29 @@ def context_root() -> pathlib.Path:
 
 
 def context_dir(context: str) -> pathlib.Path | None:
-    """``<root>/<context>`` when this host has it, else ``None`` (no such context here). ``""`` is the
-    default context, the image's own environment."""
+    """``<root>/<context>`` when this host has it, else the site install's (:func:`site_context_dir`), else
+    ``None`` (no such context here). ``""`` is the default context, the image's own environment."""
     context = context or DEFAULT_CONTEXT
     if context not in CONTEXTS:
         raise KeyError(f"unknown OpenMP context {context!r}; expected one of {CONTEXTS}")
     path = context_root() / context
-    return path if path.is_dir() else None
+    return path if path.is_dir() else site_context_dir(context)
+
+
+def image_contexts() -> tuple[str, ...]:
+    """The contexts under :func:`context_root`: the image's own, which its build measures into the catalog. A site
+    compiler's context (:func:`site_context_dir`) is none of them: it is mounted after the image was built, so the
+    catalog has no record of it and a host carrying only that one has no catalog."""
+    root = context_root()
+    return tuple(context for context in CONTEXTS if (root / context).is_dir())
+
+
+def site_context_dir(context: str) -> pathlib.Path | None:
+    """The ``context`` a site compiler's install carries (:data:`SITE_CONTEXT`), or ``None``."""
+    variable, below = SITE_CONTEXT.get(context, ("", ""))
+    root = os.environ.get(variable, "") if variable else ""
+    path = pathlib.Path(root, below) if root else None
+    return path if path is not None and path.is_dir() else None
 
 
 def context_view(context: str) -> pathlib.Path | None:
@@ -202,7 +228,7 @@ def context_view(context: str) -> pathlib.Path | None:
 def spawn_needed(context: str) -> bool:
     """Whether a child of ``context`` needs a fresh interpreter: the loader fixed the parent's runtime
     at exec, so a parent in the default context forks only default children, and a parent a plugin's
-    context started (a NestForge tuner, on libomp) forks none: a libgomp reference would join its libomp."""
+    context started (a tactics tuner, on libomp) forks none: a libgomp reference would join its libomp."""
     contexts = {context or DEFAULT_CONTEXT, os.environ.get(CONTEXT_ENV) or DEFAULT_CONTEXT}
     return contexts != {DEFAULT_CONTEXT} and context_dir(context) is not None
 
@@ -243,7 +269,9 @@ def context_env(context: str, base: Mapping[str, str] | None = None) -> dict[str
     lib = root / "lib"
     context = context or DEFAULT_CONTEXT
     # A child of a plugin's context inherits that context's directory, whose libraries would come first.
+    sites = [site_context_dir(other) for other in CONTEXTS if other != context]
     others = {str(context_root() / other / "lib") for other in CONTEXTS if other != context}
+    others |= {str(site / "lib") for site in sites if site is not None}
     inherited = [item for item in env.get("LD_LIBRARY_PATH", "").split(os.pathsep) if item not in others]
     return {
         "LD_LIBRARY_PATH": prepend_path([str(lib)] if lib.is_dir() else [], os.pathsep.join(inherited)),
@@ -322,10 +350,11 @@ def catalog_path() -> pathlib.Path:
 
 
 def catalog_record() -> Catalog | None:
-    """The catalog record, or ``None`` on a host without OpenMP contexts (a login node, CI), which has nothing to
-    refuse. A host with contexts and no readable catalog raises :class:`CatalogMissing`: the image build writes it
-    (``python3 -m hpcagent_bench.openmp.catalog --write``), so a missing one is an image built without it."""
-    if not any(context_dir(context) for context in CONTEXTS):
+    """The catalog record, or ``None`` on a host without the image's OpenMP contexts (:func:`image_contexts`: a login
+    node, CI, also with a site compiler's context), which has nothing to refuse. A host with them and no readable
+    catalog raises :class:`CatalogMissing`: the image build writes it (``python3 -m hpcagent_bench.openmp.catalog
+    --write``), so a missing one is an image built without it."""
+    if not image_contexts():
         return None
     path = catalog_path()
     try:

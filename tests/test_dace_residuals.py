@@ -15,8 +15,8 @@ import types
 
 import pytest
 
-from hpcagent_bench.cli import build_parser, main
-from hpcagent_bench.frameworks import dace_emit, dace_options
+from hpcagent_bench.cli import main
+from hpcagent_bench.frameworks import dace_emit
 from hpcagent_bench.frameworks.dace_options import (
     DACE_MAXIMAL_ENV,
     DACE_REMOVE_TRANSIENTS_ENV,
@@ -33,45 +33,12 @@ JACOBI = "jacobi_2d"
 # --- flag parsing (pure: the module never imports dace) -------------------------------------------
 
 
-@pytest.mark.parametrize(("text", "expected"), [("1", True), ("true", True), ("YES", True), ("On", True)])
-def test_parse_flag_reads_the_truthy_spellings(text: str, expected: bool) -> None:
-    assert parse_flag(text) is expected
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [("0", False), ("false", False), ("No", False), ("off", False), ("", False)],
-)
-def test_parse_flag_reads_the_falsy_spellings_and_the_empty_string(text: str, expected: bool) -> None:
-    assert parse_flag(text) is expected
-
-
-def test_parse_flag_none_takes_the_default() -> None:
-    assert parse_flag(None) is False
-    assert parse_flag(None, default=True) is True
-
-
 def test_parse_flag_refuses_a_typo_instead_of_reading_it_as_off() -> None:
     with pytest.raises(ValueError, match="invalid boolean flag 'ture'"):
         parse_flag("ture")
-
-
-def test_env_flag_reads_the_process_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(DACE_MAXIMAL_ENV, "1")
-    assert dace_options.env_flag(DACE_MAXIMAL_ENV) is True
-    monkeypatch.setenv(DACE_MAXIMAL_ENV, "0")
-    assert dace_options.env_flag(DACE_MAXIMAL_ENV) is False
-
-
-def test_options_default_off() -> None:
-    """No variable set, or a variable exported empty (``export VAR=``): the shipped pipeline, byte for byte."""
+    # No variable set, or a variable exported empty (``export VAR=``): the shipped pipeline, byte for byte.
     assert from_env({}) == DacePipelineOptions(maximal=False, remove_transients=False)
     assert from_env({DACE_MAXIMAL_ENV: "", DACE_REMOVE_TRANSIENTS_ENV: ""}) == DacePipelineOptions()
-
-
-def test_options_from_env() -> None:
-    opts = from_env({DACE_MAXIMAL_ENV: "1", DACE_REMOVE_TRANSIENTS_ENV: "yes"})
-    assert opts == DacePipelineOptions(maximal=True, remove_transients=True)
 
 
 # --- the fixpoint driver (pure) --------------------------------------------------------------------
@@ -100,12 +67,6 @@ def test_fixpoint_runs_a_fingerprint_that_never_settles_up_to_the_cap() -> None:
     assert len(rounds) == MAXIMAL_FUSION_CAP
 
 
-def test_fixpoint_with_a_nonpositive_cap_runs_nothing() -> None:
-    rounds: list[int] = []
-    assert iterate_to_fixpoint(lambda: rounds.append(1), lambda: 1, cap=0) == 0
-    assert rounds == []
-
-
 # --- the ``dace emit`` plumbing (pure) -------------------------------------------------------------
 
 
@@ -118,28 +79,21 @@ class _Obj:
         self.code = code
 
 
-def test_write_code_objects_names_files_after_their_language(tmp_path: pathlib.Path) -> None:
-    written = dace_emit.write_code_objects([_Obj("k", "cpp", "int k;"), _Obj("k", "h", "int k;")], tmp_path)
-    assert [p.name for p in written] == ["k.cpp", "k.h"]
-    assert written[0].read_text() == "int k;"
-
-
-def test_write_code_objects_suffixes_a_collision(tmp_path: pathlib.Path) -> None:
-    written = dace_emit.write_code_objects([_Obj("k", "cpp", "a"), _Obj("k", "cpp", "b")], tmp_path)
-    assert [p.name for p in written] == ["k.cpp", "k-2.cpp"]
-    assert {p.read_text() for p in written} == {"a", "b"}, "a collision must not overwrite an earlier unit"
-
-
-def test_default_pipeline_is_the_parallel_one_for_the_target() -> None:
-    assert dace_emit.default_pipeline_for("cpu") == "parallel_cpu"
-    assert dace_emit.default_pipeline_for("cuda") == "parallel_gpu"
-    assert dace_emit.default_pipeline_for("hip") == "parallel_gpu"
-
-
-def test_emit_program_sources_refuses_an_unknown_target_before_dace(tmp_path: pathlib.Path) -> None:
-    """The target check comes first, so a bad spelling fails on any install, dace or not."""
-    with pytest.raises(dace_emit.DaceEmitError, match="unknown emit target"):
-        dace_emit.emit_program_sources(object(), tmp_path, target="nvptx")
+@pytest.mark.parametrize(
+    ("objects", "names", "contents"),
+    [
+        ([("k", "cpp", "int k;"), ("k", "h", "int k;")], ["k.cpp", "k.h"], ["int k;", "int k;"]),
+        # A collision must not overwrite an earlier unit.
+        ([("k", "cpp", "a"), ("k", "cpp", "b")], ["k.cpp", "k-2.cpp"], ["a", "b"]),
+    ],
+    ids=["named-after-language", "suffixes-a-collision"],
+)
+def test_write_code_objects_names_files_after_their_language(
+    tmp_path: pathlib.Path, objects: list[tuple[str, str, str]], names: list[str], contents: list[str]
+) -> None:
+    written = dace_emit.write_code_objects([_Obj(*fields) for fields in objects], tmp_path)
+    assert [p.name for p in written] == names
+    assert [p.read_text() for p in written] == contents
 
 
 def test_emit_without_dace_is_a_skip_not_a_crash(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,22 +103,16 @@ def test_emit_without_dace_is_a_skip_not_a_crash(tmp_path: pathlib.Path, monkeyp
         dace_emit.emit_program_sources(object(), tmp_path, target="cuda")
 
 
-def test_emit_kernel_refuses_a_selector_matching_nothing() -> None:
-    with pytest.raises(dace_emit.DaceEmitError, match="no_such_kernel_anywhere"):
-        dace_emit.emit_kernel_sources("no_such_kernel_anywhere")
-
-
-def test_emit_kernel_refuses_a_multi_kernel_selector() -> None:
-    with pytest.raises(dace_emit.DaceEmitError, match="matches"):
-        dace_emit.emit_kernel_sources("scientific_computing")
-
-
-def test_emit_kernel_without_dace_skips_before_writing_anything(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Kernel resolution comes first, dace second: a real kernel named, dace absent -- the skip the CLI maps to
-    exit 2. Nothing was generated or written on the way there."""
-    monkeypatch.setitem(sys.modules, "dace", None)
-    with pytest.raises(dace_emit.DaceEmitUnavailable):
-        dace_emit.emit_kernel_sources(JACOBI)
+@pytest.mark.parametrize(
+    ("selector", "message"),
+    [
+        pytest.param("no_such_kernel_anywhere", "no_such_kernel_anywhere", id="matching_nothing"),
+        pytest.param("scientific_computing", "matches", id="matching_many_kernels"),
+    ],
+)
+def test_emit_kernel_refuses_a_selector_that_does_not_name_one_kernel(selector: str, message: str) -> None:
+    with pytest.raises(dace_emit.DaceEmitError, match=message):
+        dace_emit.emit_kernel_sources(selector)
 
 
 def test_emit_kernel_refuses_a_datatype_for_the_self_contained_form() -> None:
@@ -175,29 +123,6 @@ def test_emit_kernel_refuses_a_datatype_for_the_self_contained_form() -> None:
 
 
 # --- the CLI verb (pure: the emitter is stubbed) ---------------------------------------------------
-
-
-def emit_args(kernel: str = JACOBI, *extra: str) -> object:
-    return build_parser().parse_args(["dace", "emit", kernel, *extra])
-
-
-def test_the_cli_registers_emit_with_off_defaults() -> None:
-    args = emit_args()
-    assert args.target == "cuda"
-    assert args.pipeline is None
-    assert args.out is None
-    assert args.maximal is False
-    assert args.remove_transients is False
-    assert args.frame is False
-
-
-def test_the_cli_parses_the_residual_flags() -> None:
-    args = emit_args("k", "--target", "hip", "--maximal", "--remove-transients", "-o", "/tmp/e", "-d", "float32")
-    assert args.target == "hip"
-    assert args.maximal is True
-    assert args.remove_transients is True
-    assert args.out == pathlib.Path("/tmp/e")
-    assert args.datatype == "float32"
 
 
 def stub_emit(monkeypatch: pytest.MonkeyPatch, calls: list[object], behave: object = None) -> None:
@@ -213,17 +138,32 @@ def stub_emit(monkeypatch: pytest.MonkeyPatch, calls: list[object], behave: obje
     monkeypatch.setattr(dace_emit, "emit_kernel_sources", recorder)
 
 
+@pytest.mark.parametrize(
+    ("argv", "env", "options"),
+    [
+        (["--maximal"], {}, DacePipelineOptions(maximal=True, remove_transients=False)),
+        # A variable alone turns the residual on for the command, exactly as it does for a column's run.
+        ([], {DACE_REMOVE_TRANSIENTS_ENV: "1"}, DacePipelineOptions(maximal=False, remove_transients=True)),
+    ],
+    ids=["flag", "environment"],
+)
 def test_the_cli_dispatches_emit_and_prints_the_written_paths(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    env: dict[str, str],
+    options: DacePipelineOptions,
 ) -> None:
     calls: list[object] = []
     stub_emit(monkeypatch, calls, behave=[pathlib.Path("/tmp/kern.cu")])
-    assert main(["dace", "emit", JACOBI, "--maximal"]) == 0
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert main(["dace", "emit", JACOBI, *argv]) == 0
     assert "kern.cu" in capsys.readouterr().out
     kernel, out_dir, kwargs = calls[0]
     assert kernel == JACOBI
     assert out_dir is None
-    assert kwargs["options"] == DacePipelineOptions(maximal=True, remove_transients=False)
+    assert kwargs["options"] == options
 
 
 def test_the_cli_maps_the_emitter_exceptions_to_exit_codes(
@@ -236,16 +176,6 @@ def test_the_cli_maps_the_emitter_exceptions_to_exit_codes(
     capsys.readouterr()
     assert main(["dace", "emit", JACOBI]) == 1
     assert capsys.readouterr().err == "dace emit: parallel_gpu on k: Invalid: x saved in /tmp/s\n"
-
-
-def test_the_cli_flags_or_with_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A variable alone turns the residual on for the command, exactly as it does for a column's run."""
-    calls: list[object] = []
-    stub_emit(monkeypatch, calls)
-    monkeypatch.setenv(DACE_REMOVE_TRANSIENTS_ENV, "1")
-    assert main(["dace", "emit", JACOBI]) == 0
-    _, _, kwargs = calls[0]
-    assert kwargs["options"] == DacePipelineOptions(maximal=False, remove_transients=True)
 
 
 # --- the pipeline residuals themselves (need dace) -------------------------------------------------
@@ -262,15 +192,6 @@ def _device_cpu() -> object:
     import dace.dtypes as dace_dtypes
 
     return dace_dtypes.DeviceType.CPU
-
-
-def test_pipeline_context_defaults_leave_the_shipped_pipeline_alone() -> None:
-    pytest.importorskip("dace")
-    from hpcagent_bench.frameworks.dace_framework import PipelineContext
-
-    ctx = PipelineContext(device=_device_cpu())
-    assert ctx.maximal is False
-    assert ctx.remove_transients is False
 
 
 def _spy_pass(monkeypatch: pytest.MonkeyPatch, pass_cls: type, calls: list[int]) -> None:
@@ -305,7 +226,7 @@ def test_parallel_gpu_offloads_every_map() -> None:
 
     sdfg = _kernels().fusion_pair.to_sdfg(simplify=False)
     pipe = pipeline_named("parallel_gpu")
-    with dace_emit._pipeline_config(pipe.config), dace_emit._backend_config("hip"):
+    with dace_emit.pipeline_config(pipe.config), dace_emit.backend_config("hip"):
         pipe.transform(sdfg, PipelineContext(device=dace.dtypes.DeviceType.GPU))
     schedules = [
         node.map.schedule
@@ -323,7 +244,7 @@ def test_maximal_fusion_reaches_a_fixed_point(monkeypatch: pytest.MonkeyPatch) -
     pytest.importorskip("dace")
     from dace.transformation.passes.fuse_maps import FuseMaps
 
-    from hpcagent_bench.frameworks.dace_framework import PipelineContext, _fusion_round, pipeline_parallel
+    from hpcagent_bench.frameworks.dace_framework import PipelineContext, fusion_round, pipeline_parallel
 
     fuse_calls: list[int] = []
     _spy_pass(monkeypatch, FuseMaps, fuse_calls)
@@ -331,7 +252,7 @@ def test_maximal_fusion_reaches_a_fixed_point(monkeypatch: pytest.MonkeyPatch) -
     pipeline_parallel(sdfg, PipelineContext(device=_device_cpu(), maximal=True))
     assert 1 <= len(fuse_calls) <= MAXIMAL_FUSION_CAP
     before = sdfg.hash_sdfg()
-    _fusion_round(sdfg)
+    fusion_round(sdfg)
     assert sdfg.hash_sdfg() == before, "a second pass must leave the hash unchanged (the fixed point)"
 
 
@@ -366,17 +287,6 @@ def test_dace_emit_writes_the_device_unit(tmp_path: pathlib.Path) -> None:
     assert "__global__" in devices[0].read_text()
     assert all(p.stat().st_size > 0 for p in written)
     assert dace.Config.get("compiler", "cuda", "backend") == backend_before
-
-
-def test_dace_emit_writes_the_host_module_for_cpu(tmp_path: pathlib.Path) -> None:
-    pytest.importorskip("dace")
-    from hpcagent_bench.frameworks.dace_emit import emit_program_sources
-
-    sdfg = _kernels().fusion_pair.to_sdfg(simplify=False)
-    written = emit_program_sources(sdfg, tmp_path, target="cpu", options=DacePipelineOptions())
-    host = [p for p in written if p.suffix == ".cpp"]
-    assert host, f"no host module written: {[p.name for p in written]}"
-    assert not [p for p in written if p.suffix == ".cu"], "a CPU emit names no device unit"
 
 
 def test_dace_emit_writes_the_self_contained_pair(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:

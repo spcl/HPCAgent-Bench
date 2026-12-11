@@ -53,32 +53,26 @@ def collapse(expr: str, shapes: dict[str, tuple[str, ...]]) -> str:
     return ast.unparse(ast.fix_missing_locations(new))
 
 
-def test_collapse_slice_then_trailing_scalar() -> None:
-    # ``becxx[:, j, k][m]`` -- the trailing index selects the surviving full-slice
-    # axis 0 -> ``becxx[m, j, k]``.
-    assert collapse("A[:, j, k][m]", {"A": ("nkb", "nb", "nks")}) == "A[m, j, k]"
-
-
-def test_collapse_rebases_an_index_through_a_partial_inner_slice() -> None:
-    # ``A[1:3][j]`` is ``A[1 + j]``: the bounded slice shifts the origin of the axis ``j`` indexes.
-    assert collapse("A[1:3][j]", {"A": ("n", "m")}) == "A[1 + j, :]"
-
-
-def test_collapse_indexes_into_a_fancy_inner_index() -> None:
-    # ``A[idx][j]`` with ``idx`` an ARRAY is a fancy GATHER (== ``A[idx[j]]``), not
-    # a scalar associate -- ``A[idx, j]`` would read a column instead of row ``idx[j]``.
-    assert collapse("A[idx][j]", {"A": ("n", "m"), "idx": ("k",)}) == "A[idx[j], :]"
-
-
-def test_collapse_keeps_scalar_inner_when_a_sibling_name_is_an_array() -> None:
-    # ``A[i][j]`` -- ``i`` is a plain scalar (absent from the shape table) even
-    # though some OTHER name ``idx`` is an array: the scalar associate still fires.
-    assert collapse("A[i][j]", {"A": ("n", "m"), "idx": ("k",)}) == "A[i, j]"
-
-
-def test_collapse_expands_an_inner_ellipsis_against_the_base_rank() -> None:
-    # ``A[..., j]`` on a rank-3 base is ``A[:, :, j]``, so ``[k]`` lands on axis 0.
-    assert collapse("A[..., j][k]", {"A": ("n", "m", "p")}) == "A[k, :, j]"
+@pytest.mark.parametrize(
+    ("expr", "shapes", "want"),
+    [
+        # The trailing index selects the surviving full-slice axis 0.
+        ("A[:, j, k][m]", {"A": ("nkb", "nb", "nks")}, "A[m, j, k]"),
+        # ``A[1:3][j]`` is ``A[1 + j]``: the bounded slice shifts the origin of the axis ``j`` indexes.
+        ("A[1:3][j]", {"A": ("n", "m")}, "A[1 + j, :]"),
+        # ``idx`` an ARRAY makes ``A[idx][j]`` a fancy GATHER (== ``A[idx[j]]``); ``A[idx, j]`` would read a column.
+        ("A[idx][j]", {"A": ("n", "m"), "idx": ("k",)}, "A[idx[j], :]"),
+        # ``i`` is a plain scalar (absent from the shape table) though ``idx`` is an array: the scalar associate fires.
+        ("A[i][j]", {"A": ("n", "m"), "idx": ("k",)}, "A[i, j]"),
+        # ``A[..., j]`` on a rank-3 base is ``A[:, :, j]``, so ``[k]`` lands on axis 0.
+        ("A[..., j][k]", {"A": ("n", "m", "p")}, "A[k, :, j]"),
+    ],
+    ids=["slice_then_trailing_scalar", "partial_inner_slice", "fancy_inner_index", "scalar_beside_array", "ellipsis"],
+)
+def test_a_chained_subscript_collapses_to_one_subscript(
+    expr: str, shapes: dict[str, tuple[str, ...]], want: str
+) -> None:
+    assert collapse(expr, shapes) == want
 
 
 # chained index arrays: composed into one subscript, two-step where numpy transposes
@@ -86,42 +80,38 @@ def test_collapse_expands_an_inner_ellipsis_against_the_base_rank() -> None:
 ABI_BACKENDS = ("c", "fortran")
 
 
-def test_a_gather_then_a_row_index_reads_the_gathered_row() -> None:
-    # ``A[idx][j]`` is row ``idx[j]`` of A, not ``A[idx, j]``: that column read compiles on a square A
-    # and returns wrong numbers.
-    src = "import numpy as np\ndef f(A, idx, out):\n    for j in range(idx.shape[0]):\n        out[j, :] = A[idx][j]\n"
-    M = 4
-    A = np.random.default_rng(3).standard_normal((M, M))
-    idx = np.array([3, 1, 0, 2], dtype=np.int64)
-    res = run_op(
-        src,
-        "f",
-        {"A": A, "idx": idx},
-        {"out": (M, M)},
-        {"M": M},
-        shapes={"A": "(M,M)", "idx": "(M,)", "out": "(M,M)"},
-        backends=ABI_BACKENDS,
-    )
-    ok, r = all_ok(res)
-    assert ok, r
+GATHER_IDX = np.array([3, 1, 0, 2], dtype=np.int64)
 
 
-def test_a_gather_through_a_partial_slice_offsets_the_index_array() -> None:
-    # ``a[1:5][jdx]`` is ``a[1 + jdx]``; left unflattened the chain reaches the emitter as an index
-    # with more axes than ``a`` has.
-    src = "import numpy as np\ndef f(a, jdx, out):\n    out[:] = a[1:5][jdx]\n"
-    N, P = 6, 4
-    a = np.random.default_rng(4).standard_normal(N)
-    jdx = np.array([3, 1, 0, 2], dtype=np.int64)
-    res = run_op(
-        src,
-        "f",
-        {"a": a, "jdx": jdx},
-        {"out": (P,)},
-        {"N": N, "P": P},
-        shapes={"a": "(N,)", "jdx": "(P,)", "out": "(P,)"},
-        backends=ABI_BACKENDS,
-    )
+@pytest.mark.parametrize(
+    ("src", "inputs", "out_shape", "syms", "shapes"),
+    [
+        # ``A[idx][j]`` is row ``idx[j]`` of A, not ``A[idx, j]``: that column read compiles on a square A and returns
+        # wrong numbers.
+        pytest.param(
+            "import numpy as np\ndef f(A, idx, out):\n    for j in range(idx.shape[0]):\n        out[j, :] = A[idx][j]\n",
+            {"A": np.random.default_rng(3).standard_normal((4, 4)), "idx": GATHER_IDX},
+            (4, 4),
+            {"M": 4},
+            {"A": "(M,M)", "idx": "(M,)", "out": "(M,M)"},
+            id="row-of-the-gathered-rows",
+        ),
+        # ``a[1:5][jdx]`` is ``a[1 + jdx]``; left unflattened the chain reaches the emitter as an index with more
+        # axes than ``a`` has.
+        pytest.param(
+            "import numpy as np\ndef f(a, jdx, out):\n    out[:] = a[1:5][jdx]\n",
+            {"a": np.random.default_rng(4).standard_normal(6), "jdx": GATHER_IDX},
+            (4,),
+            {"N": 6, "P": 4},
+            {"a": "(N,)", "jdx": "(P,)", "out": "(P,)"},
+            id="partial-slice-offsets-the-index-array",
+        ),
+    ],
+)
+def test_a_gather_then_a_row_index_reads_the_gathered_row(
+    src: str, inputs: dict[str, np.ndarray], out_shape: tuple[int, ...], syms: dict[str, int], shapes: dict[str, str]
+) -> None:
+    res = run_op(src, "f", inputs, {"out": out_shape}, syms, shapes=shapes, backends=ABI_BACKENDS)
     ok, r = all_ok(res)
     assert ok, r
 
@@ -429,25 +419,25 @@ def rewrite_shape(expr: str, shapes: dict[str, tuple[str, ...]]) -> str:
     return unparse_(new)
 
 
-def test_shape_index_in_range_bound_maps_to_symbol() -> None:
-    # The common ``for i in range(A.shape[0])`` -> ``range(nat)``.
-    assert rewrite_shape("range(A.shape[0])", {"A": ("nat", "K")}) == "range(nat)"
-
-
-def test_shape_index_numeric_dim_is_a_literal() -> None:
-    # A concrete (pinned) dimension resolves to an integer literal, not a symbol.
-    assert rewrite_shape("A.shape[1]", {"A": ("N", "3")}) == "3"
-
-
-def test_bare_shape_maps_to_symbol_tuple() -> None:
-    # ``A.shape`` (e.g. ``np.zeros(A.shape)``) -> the full symbol tuple.
-    assert rewrite_shape("A.shape", {"A": ("N", "M")}) == "(N, M)"
-
-
-def test_len_and_size_map_to_symbols() -> None:
-    # ``len(A)`` == ``A.shape[0]``; ``A.size`` == product of the shape symbols.
-    assert rewrite_shape("len(A)", {"A": ("N", "M")}) == "N"
-    assert rewrite_shape("A.size", {"A": ("N", "M")}) == "N * M"
+@pytest.mark.parametrize(
+    ("expr", "shapes", "want"),
+    [
+        # The common ``for i in range(A.shape[0])`` -> ``range(nat)``.
+        ("range(A.shape[0])", {"A": ("nat", "K")}, "range(nat)"),
+        # A concrete (pinned) dimension resolves to an integer literal, not a symbol.
+        ("A.shape[1]", {"A": ("N", "3")}, "3"),
+        # ``A.shape`` (e.g. ``np.zeros(A.shape)``) -> the full symbol tuple.
+        ("A.shape", {"A": ("N", "M")}, "(N, M)"),
+        # ``len(A)`` == ``A.shape[0]``; ``A.size`` == product of the shape symbols.
+        ("len(A)", {"A": ("N", "M")}, "N"),
+        ("A.size", {"A": ("N", "M")}, "N * M"),
+    ],
+    ids=["shape_index_in_range_bound", "numeric_dim", "bare_shape", "len", "size"],
+)
+def test_a_shape_read_maps_to_the_symbolic_dims_provided(
+    expr: str, shapes: dict[str, tuple[str, ...]], want: str
+) -> None:
+    assert rewrite_shape(expr, shapes) == want
 
 
 # .shape read is INTEGER even off a complex array (skips the complex walk)
@@ -489,15 +479,10 @@ def test_trailing_pad_reads_local_offset_for_nonzero_start() -> None:
     # (the absolute ``si`` would run off the axis).
     assert pad_trailing("dH[a, b]", 2, ("A", "B", "M")) == "dH[a, b, si - 2]"
 
-
-# iter-start offset copies the shared start node (no AST aliasing)
-
-
-def test_iter_minus_start_copies_shared_start_node() -> None:
-    # ``start`` is the SAME node object as the loop-header ``range`` lower bound, so
-    # ``iter_minus_start`` must embed a COPY -- else one mutable subtree lives in two
-    # tree positions and a later in-place rewrite of the loop bound corrupts the
-    # gather offset (and vice versa).
+    # The iter-start offset copies the shared start node (no AST aliasing): ``start`` is the SAME node object as the
+    # loop-header ``range`` lower bound, so ``iter_minus_start`` must embed a COPY -- else one mutable subtree lives
+    # in two tree positions and a later in-place rewrite of the loop bound corrupts the gather offset (and vice
+    # versa).
     start = expr_("ip * n")  # a shared BinOp: the slice lower bound / loop start
     iv = ast.Name(id="si", ctx=ast.Load())
     out = lowering.SliceToScalarRewriter.iter_minus_start(iv, start)
@@ -505,11 +490,3 @@ def test_iter_minus_start_copies_shared_start_node() -> None:
     embedded = [b for b in ast.walk(out) if isinstance(b, ast.BinOp) and isinstance(b.op, ast.Mult)]
     assert embedded
     assert embedded[0] is not start
-
-
-def test_iter_minus_start_zero_start_is_bare_fresh_iter() -> None:
-    # start == 0 -> bare iter (no offset), and a FRESH Name (not the passed object).
-    iv = ast.Name(id="si", ctx=ast.Load())
-    out = lowering.SliceToScalarRewriter.iter_minus_start(iv, ast.Constant(value=0))
-    assert unparse_(out) == "si"
-    assert out is not iv

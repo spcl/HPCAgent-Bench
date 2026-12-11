@@ -6,7 +6,7 @@ Lowered as a lib-node expander so the fresh output local is declared like any ot
 gather target; the index-array detection is taught the ``np.take`` form so ``idx`` is
 typed int (C rejects a float subscript). Validated numerically vs numpy across the full
 backend matrix (C / C++ / Fortran + numba, skip-tolerant), for the flat and
-axis forms and an intermediate-local operand. ``test_take_negative_axis`` subsumes the
+axis forms and an intermediate-local operand. the ``negative_axis`` case subsumes the
 positive last-axis gather (``-1`` normalizes to it).
 
 Note the index-length symbol is ``NIDX`` (not ``K``): Fortran is case-insensitive, so a
@@ -15,13 +15,14 @@ unrelated to take, avoided here by naming.
 """
 
 import numpy as np
+import pytest
 
 from tests.translators.op_oracle import all_ok, run_op
 
 ALL = ("c", "cpp", "fortran", "numba")
 
 
-def test_take_flat_1d() -> None:
+def take_flat() -> dict[str, str]:
     a = np.arange(8, dtype=np.float64)
     idx = np.array([3, 1, 4, 1], dtype=np.int64)
     src = (
@@ -31,18 +32,15 @@ def test_take_flat_1d() -> None:
         "    for i in range(out.shape[0]):\n"
         "        out[i] = b[i]\n"
     )
-    ok, res = all_ok(
-        run_op(
-            src,
-            "take_op",
-            {"a": a, "idx": idx},
-            {"out": (4,)},
-            {"N": 8, "NIDX": 4},
-            shapes={"a": "(N,)", "idx": "(NIDX,)", "out": "(NIDX,)"},
-            backends=ALL,
-        )
+    return run_op(
+        src,
+        "take_op",
+        {"a": a, "idx": idx},
+        {"out": (4,)},
+        {"N": 8, "NIDX": 4},
+        shapes={"a": "(N,)", "idx": "(NIDX,)", "out": "(NIDX,)"},
+        backends=ALL,
     )
-    assert ok, res
 
 
 def take_axis(axis: int, out_shape: tuple[int, int], out_sym: str) -> dict[str, str]:
@@ -67,13 +65,14 @@ def take_axis(axis: int, out_shape: tuple[int, int], out_sym: str) -> dict[str, 
     )
 
 
-def test_take_axis0_row_gather() -> None:
-    ok, res = all_ok(take_axis(0, (3, 4), "(NIDX, N)"))
-    assert ok, res
-
-
-def test_take_negative_axis() -> None:
-    ok, res = all_ok(take_axis(-1, (3, 3), "(M, NIDX)"))
+@pytest.mark.parametrize(
+    ("axis", "out_shape", "out_sym"),
+    [(None, (4,), "(NIDX,)"), (0, (3, 4), "(NIDX, N)"), (-1, (3, 3), "(M, NIDX)")],
+    ids=["flat_1d", "axis0_row_gather", "negative_axis"],
+)
+def test_take_along_an_axis_matches_numpy(axis: int | None, out_shape: tuple[int, ...], out_sym: str) -> None:
+    """``np.take`` flat (``axis=None``) or along an axis matches numpy on every backend."""
+    ok, res = all_ok(take_flat() if axis is None else take_axis(axis, out_shape, out_sym))
     assert ok, res
 
 

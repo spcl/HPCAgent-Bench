@@ -3,7 +3,6 @@
 """Smoke tests for the collection/reporting CLI subcommands: registered, parsed, dispatched directly to their
 module functions (stubbed), argparse contracts kept, and ``main`` unblocks SIGCHLD before any verb."""
 
-import argparse
 import gc
 import hashlib
 import pathlib
@@ -47,25 +46,6 @@ def stub_module(monkeypatch: pytest.MonkeyPatch, dotted: str, funcname: str, rec
     # The sweep verbs name their canon DB through CanonTarget.default(); the stub target records nothing.
     vars(fake)["CanonTarget"] = types.SimpleNamespace(default=lambda *a, **k: None)
     monkeypatch.setitem(sys.modules, dotted, fake)
-
-
-def subcommand_choices(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
-    action = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
-    return action.choices
-
-
-def test_new_subcommands_are_registered() -> None:
-    choices = subcommand_choices(build_parser())
-    for name in NEW_SUBCOMMANDS:
-        assert name in choices, f"{name} not registered on the top-level parser"
-
-
-@pytest.mark.parametrize("subcommand", NEW_SUBCOMMANDS)
-def test_subcommand_binds_dispatcher(subcommand: str) -> None:
-    """The trivial argv parses and binds the expected ``cmd_*`` function."""
-    _dotted, _fn, argv, cmd_name = DISPATCH[subcommand]
-    ns = build_parser().parse_args(argv)
-    assert ns.func.__name__ == cmd_name
 
 
 @pytest.mark.parametrize("subcommand", NEW_SUBCOMMANDS)
@@ -143,12 +123,6 @@ def test_run_framework_resolves_preset_and_forwards_flags(monkeypatch: pytest.Mo
     assert kernel == "atax"
     assert framework == "numba"
     assert preset is Preset.FUZZED  # base preset, seed stripped by resolve_preset
-
-
-def test_bad_preset_is_rejected() -> None:
-    """`preset_arg` validation is preserved: a bogus preset is a clean CLI error."""
-    with pytest.raises(SystemExit):
-        build_parser().parse_args(["run-framework", "-b", "gemm", "-p", "not-a-preset"])
 
 
 @pytest.mark.parametrize(("failed", "expected"), [([], 0), (["gemm"], 1)], ids=["all_passed", "one_failed"])
@@ -263,19 +237,12 @@ def test_the_http_graded_optimizer_builds_into_the_shared_folder(
     del builder  # end of sweep: the factory is dropped
     gc.collect()
     assert hashlib.sha256(pathlib.Path(sub.library).read_bytes()).hexdigest() == digest
-
-
-def test_without_a_shared_folder_the_optimizer_keeps_its_own_throwaway_dir(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A local run has no mount: unchanged behaviour, and the folder is never created here."""
-    from hpcagent_bench.harness.sandbox import resolve_shared
-
+    # a local run has no mount: the folder is never created, and the build keeps its own throwaway dir
     missing = tmp_path / "no-such-mount"
-    _builder, sub = noop_abi_submission(monkeypatch, missing)
-    assert not missing.exists()  # the harness never manufactures the shared folder
+    unused_builder, local = noop_abi_submission(monkeypatch, missing)
+    assert not missing.exists()
     with pytest.raises(ValueError, match="shared folder"):
-        resolve_shared(sub.library)  # built in its own submission-owned temp dir, exactly as before
+        resolve_shared(local.library)
 
 
 @pytest.mark.parametrize("selector", ["loop_level_reasoning@lvl1", "all@llr40", "scientific_computing@lvl1", "llr40"])

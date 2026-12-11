@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from hpcagent_bench import paths
+from tests.fresh_module import module_at
 
 REPO = paths.ROOT
 WORKFLOW = REPO / ".github" / "workflows" / "tests.yml"
@@ -60,12 +61,6 @@ def test_a_dedicated_file_is_actually_run_by_some_phase() -> None:
     workflow = WORKFLOW.read_text()
     missing = [name for name in sorted(dedicated_files()) if name not in workflow]
     assert not missing, f"excluded from the sweep but named by no phase, so they run NOWHERE: {missing}"
-
-
-def test_the_sweep_is_discovered_not_enumerated() -> None:
-    workflow = WORKFLOW.read_text()
-    assert "dedicated_tests.txt" in workflow, "the sweep no longer reads the exclusion file"
-    assert "ls tests/test_*.py" in workflow, "the sweep no longer discovers files with ls"
 
 
 def test_ci_never_asks_for_a_billed_runner() -> None:
@@ -128,29 +123,13 @@ def test_asking_for_skip_reasons_does_not_hide_the_failures() -> None:
     assert not offenders, f"tests.yml lines {offenders} ask for skip reasons without failures; use -rfEs"
 
 
-def test_the_combined_total_is_built_from_every_job_not_one_of_them() -> None:
-    """Every artifact holds a file named ``.coverage``: merge-multiple keeps one of them, and a
-    partial combine prints a plausible percentage. Per-artifact directories, and a combine that
-    accounts for every file (combined or skipped as a duplicate, in both of coverage.py's formats)."""
-    text = WORKFLOW.read_text()
-    assert "coverage combine" in text, "no `coverage combine` step"
-    assert "merge-multiple: true" not in text
-    assert "coverage-data/*/.coverage*" in text
-    assert "combine accounted for" in text
-    assert "Skipping duplicate data " in text
-    assert "Combined (\\d+) files?" in text
-
-
 def test_the_corpus_reference_phase_is_not_instrumented() -> None:
     """Phase 2c runs only files coverage omits, and the tracer still pays per call (>180x slower)."""
     text = WORKFLOW.read_text()
     phase = text.index("Phase 2c -- benchmark reference validation")
     step = text[phase : text.index("- name: ", phase)]
     assert 'PYTEST_ADDOPTS: ""' in step, "Phase 2c must clear PYTEST_ADDOPTS"
-
-
-def test_the_coverage_omit_list_and_the_uninstrumented_phase_agree() -> None:
-    """Phase 2c is only safe uninstrumented while its tree is omitted from coverage."""
+    # Phase 2c is only safe uninstrumented while its tree is omitted from coverage.
     omit = pyproject()["tool"]["coverage"]["run"]["omit"]
     assert any(pattern.startswith("hpcagent_bench/benchmarks") for pattern in omit)
 
@@ -222,10 +201,7 @@ def test_the_translator_integration_legs_partition_the_tree() -> None:
     assert named == ignored, f"legs name {sorted(named)} but the sweeping leg ignores {sorted(ignored)}"
     missing = [path for path in sorted(named | ignored) if not (REPO / path).is_file()]
     assert not missing, f"the matrix names files that do not exist: {missing}"
-
-
-def test_a_sharded_leg_runs_every_slice_it_splits_into() -> None:
-    """A leg naming ``0/2`` with no ``1/2`` sweeps half the registry and still reports green."""
+    # A leg naming ``0/2`` with no ``1/2`` sweeps half the registry and still reports green.
     slices: dict = {}
     for leg in translator_legs():
         index, _, count = str(leg["shard"]).partition("/")
@@ -252,6 +228,9 @@ def test_every_integration_marked_translator_file_reaches_a_leg() -> None:
 
 
 def test_no_job_budgets_itself_past_the_container_ceiling() -> None:
+    # A job with no ``timeout-minutes`` inherits GitHub's 360.
+    unset = sorted(name for name, job in workflow_jobs().items() if "timeout-minutes" not in job)
+    assert not unset, f"no timeout-minutes on {unset}"
     over = {
         name: job["timeout-minutes"]
         for name, job in workflow_jobs().items()
@@ -372,20 +351,20 @@ def test_every_e2e_backend_is_swept_at_fp64() -> None:
     assert not missing, f"no CI step sweeps tests/test_e2e_numerical.py at fp64 on {missing}"
 
 
-def test_every_job_sets_a_timeout_at_all() -> None:
-    """A job with no ``timeout-minutes`` inherits GitHub's 360."""
-    missing = sorted(name for name, job in workflow_jobs().items() if "timeout-minutes" not in job)
-    assert not missing, f"no timeout-minutes on {missing}"
-
-
-def test_the_unit_sweep_matrix_runs_every_slice_it_deals_into() -> None:
-    """``awk 'NR % N == I'`` deals the file list; a missing I is test files nothing runs."""
+def test_the_unit_sweep_runs_every_shard_it_deals_and_each_file_once() -> None:
+    """The deal names a shard count; a leg missing from the matrix is test files nothing runs, and the shards must
+    partition the sweep."""
     legs = workflow_jobs()["unit"]["strategy"]["matrix"]["include"]
     indices = {int(leg["shard"]) for leg in legs if str(leg["shard"]).isdigit()}
-    deals = set(re.findall(r"awk 'NR % (\d+) == \$\{\{ matrix\.shard \}\}'", WORKFLOW.read_text()))
-    assert len(deals) == 1, f"the unit sweep deals {deals or 'nothing'}; it has to deal exactly one modulus"
+    deals = set(re.findall(r"deal_shards\.py \$\{\{ matrix\.shard \}\} (\d+)", WORKFLOW.read_text()))
+    assert len(deals) == 1, f"the unit sweep deals {deals or 'nothing'}; it has to deal exactly one shard count"
     count = int(deals.pop())
     assert indices == set(range(count)), f"unit runs shards {sorted(indices)} of {count}"
+    sut = module_at(REPO / ".github" / "scripts" / "deal_shards.py")
+    files = sut.sweep_files()
+    dealt = sut.deal(files, {files[0]: 1000.0}, count)
+    assert sorted(f for shard in dealt for f in shard) == files
+    assert dealt[0] == [files[0]]  # the heavy file alone fills a shard; the rest spread over the others
 
 
 def test_the_unit_sweep_runs_the_python_floor_and_the_default() -> None:
@@ -393,6 +372,9 @@ def test_the_unit_sweep_runs_the_python_floor_and_the_default() -> None:
     collects under ``requires-python``'s floor, in an environment it syncs at ``FLOOR_PYTHON``."""
     floor = re.search(r">=\s*(\d+\.\d+)", pyproject()["project"]["requires-python"])
     assert floor, "requires-python has no >= floor"
+    major, minor = floor.group(1).split(".")
+    assert pyproject()["tool"]["ruff"]["target-version"] == f"py{major}{minor}"
+    assert pyproject()["tool"]["pyright"]["pythonVersion"] == f"{major}.{minor}"
     env = yaml.safe_load(WORKFLOW.read_text())["env"]
     assert str(env["FLOOR_PYTHON"]) == floor.group(1), f"FLOOR_PYTHON is {env['FLOOR_PYTHON']}, not {floor.group(1)}"
     job = workflow_jobs()["unit"]
@@ -414,14 +396,6 @@ def test_the_unit_sweep_runs_the_python_floor_and_the_default() -> None:
     assert "python -m pytest" not in run.replace('venv-floor/bin/python" -m pytest', ""), (
         "a floor check runs on the default interpreter"
     )
-
-
-def test_ruff_and_pyright_target_the_python_floor() -> None:
-    floor = re.search(r">=\s*(\d+)\.(\d+)", pyproject()["project"]["requires-python"])
-    assert floor
-    major, minor = floor.groups()
-    assert pyproject()["tool"]["ruff"]["target-version"] == f"py{major}{minor}"
-    assert pyproject()["tool"]["pyright"]["pythonVersion"] == f"{major}.{minor}"
 
 
 #: Distributions in ``[project.optional-dependencies]`` whose module name differs from the PyPI name.

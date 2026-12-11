@@ -35,11 +35,11 @@ from hpcagent_bench import osinfo, paths
 
 __all__ = [
     "ACTIONS",
+    "FORWARDING",
     "KFD_NODES_DIR",
     "NVIDIA_GPUS_DIR",
-    "FORWARDING",
-    "Action",
     "SHARD_OPTIONS",
+    "Action",
     "Rank",
     "add_repo",
     "adopt_shard",
@@ -59,7 +59,6 @@ __all__ = [
     "run_baseline",
     "run_grade_under",
     "run_prepare",
-    "share",
     "run_slots",
     "slot_width",
     "split_shard",
@@ -125,12 +124,6 @@ def adopt_shard(environ: MutableMapping[str, str], shard: Mapping[str, str]) -> 
     for name in MPI_LAUNCHER_VARS:
         environ.pop(name, None)
     environ.update(shard)
-
-
-def share[T](items: Sequence[T], rank: Rank) -> list[T]:
-    """This rank's items: every ``rank.size``-th one from ``rank.index``, so the shares are disjoint and
-    together hold everything, whatever ``len(items)`` is (a rank may get none)."""
-    return list(items[rank.index :: rank.size])
 
 
 def task_slots() -> int:
@@ -224,10 +217,10 @@ class Action:
     summary: str
     configure: Callable[[argparse.ArgumentParser], None]
     run: Callable[[argparse.Namespace, Rank], int]
-    partial_ok: bool = False  # a task fails only when all its workers did
 
 
 def add_repo(parser: argparse.ArgumentParser) -> None:
+    """Add ``--repo`` (the checkout that grades the job) to ``parser``."""
     parser.add_argument(
         "--repo",
         type=pathlib.Path,
@@ -240,6 +233,7 @@ def add_repo(parser: argparse.ArgumentParser) -> None:
 
 
 def configure_grade_under(parser: argparse.ArgumentParser) -> None:
+    """Add the ``grade-under`` job's arguments to ``parser``."""
     parser.add_argument("worklist", type=pathlib.Path, help="the worklist (hpcagent-bench grade-under worklist)")
     parser.add_argument("--out-dir", required=True, type=pathlib.Path, help="where each rank's shard DB goes")
     parser.add_argument("--out-name", default="", help="the shard DB's file name (default regrade-cells-<rank>.db)")
@@ -300,6 +294,7 @@ def run_grade_under(args: argparse.Namespace, rank: Rank) -> int:
 
 
 def configure_prepare(parser: argparse.ArgumentParser) -> None:
+    """Add the ``prepare`` job's arguments to ``parser``."""
     parser.add_argument(
         "prepare_args",
         nargs=argparse.REMAINDER,
@@ -309,6 +304,7 @@ def configure_prepare(parser: argparse.ArgumentParser) -> None:
 
 
 def run_prepare(args: argparse.Namespace, rank: Rank) -> int:
+    """Run :mod:`hpcagent_bench.harness.prepare` as this rank's share."""
     from hpcagent_bench.harness import prepare
 
     # The grade step stores into the judge store only under the checkout's commit, as a run's judge does.
@@ -320,12 +316,14 @@ def run_prepare(args: argparse.Namespace, rank: Rank) -> int:
 
 
 def configure_baseline(parser: argparse.ArgumentParser) -> None:
+    """Add the ``baseline`` job's arguments to ``parser``."""
     from hpcagent_bench.cluster import baseline
 
     baseline.configure(parser)
 
 
 def run_baseline(args: argparse.Namespace, rank: Rank) -> int:
+    """Run the baseline job as this rank's share."""
     from hpcagent_bench.cluster import baseline
 
     return baseline.run_action(args, rank)
@@ -333,7 +331,7 @@ def run_baseline(args: argparse.Namespace, rank: Rank) -> int:
 
 ACTIONS: tuple[Action, ...] = (
     Action("grade-under", "grade a worklist under a grade protocol", configure_grade_under, run_grade_under),
-    Action("prepare", "fill the caches an experiment reads", configure_prepare, run_prepare, partial_ok=True),
+    Action("prepare", "fill the caches an experiment reads", configure_prepare, run_prepare),
     Action("baseline", "the compiler columns over a tag", configure_baseline, run_baseline),
 )
 
@@ -376,6 +374,7 @@ def relaunch_under_openmp_env(words: Sequence[str]) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """The parser of ``hpcagent-bench job``, one subcommand per job."""
     parser = argparse.ArgumentParser(
         prog="hpcagent-bench job",
         description=__doc__,
@@ -418,8 +417,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     relaunch_under_openmp_env(words)
     action = next(candidate for candidate in ACTIONS if candidate.name == args.action)
     rank = rank_from_environ()
-    # A gang worker launches its own ranks on whole nodes: it never splits into slots.
-    slots = 1 if args.action == "grade-under" and args.gangs else task_slots()
+    # A gang worker launches its own ranks on whole nodes, and a baseline render phase pins one worker per core of
+    # the task itself (render_pool): neither splits into slots.
+    whole_task = (args.action == "grade-under" and args.gangs) or (args.action == "baseline" and args.phase == "render")
+    slots = 1 if whole_task else task_slots()
     if slots == 1:
         return action.run(args, rank)
     return run_slots(action, args, rank, slots)
@@ -440,9 +441,8 @@ def run_slots(action: Action, args: argparse.Namespace, rank: Rank, slots: int) 
     for worker in workers:
         worker.join()
     failing = sum(worker.exitcode != 0 for worker in workers)
-    if action.partial_ok and 0 < failing < slots:
+    if failing:
         print(f"job {action.name}: {failing} of {slots} workers FAILED", file=sys.stderr, flush=True)
-        return 0
     return next((worker.exitcode or 1 for worker in workers if worker.exitcode != 0), 0)
 
 

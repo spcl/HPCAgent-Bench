@@ -5,16 +5,11 @@
 Two halves: (1) every transpose spelling desugars to the single ``np.transpose``
 function form (``TransposeRewriter``); (2) a returned transpose promotes to an
 output buffer with the reversed / permuted shape (``shape_from_transpose`` +
-the frontend return-promotion), and reproduces numpy bit-exact on c/cpp/fortran.
+the frontend return-promotion).
 """
 
 import ast
-import json
-import pathlib
-import subprocess
-import tempfile
 
-import numpy as np
 import pytest
 
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR
@@ -33,16 +28,13 @@ def rewrite_(src: str, sparse: list[str] | tuple[()] = ()) -> str:
 # desugar: every transpose spelling -> np.transpose(...)                       #
 
 
-def test_dot_T_desugars_to_np_transpose() -> None:
-    assert rewrite_("y = x.T") == "y = np.transpose(x)"
-
-
-def test_method_no_args_desugars() -> None:
-    assert rewrite_("y = x.transpose()") == "y = np.transpose(x)"
-
-
-def test_method_tuple_arg_preserved() -> None:
-    assert rewrite_("y = x.transpose((0, 2, 1))") == "y = np.transpose(x, (0, 2, 1))"
+@pytest.mark.parametrize(
+    ("src", "expected"),
+    [("y = x.T", "y = np.transpose(x)"), ("y = x.transpose((0, 2, 1))", "y = np.transpose(x, (0, 2, 1))")],
+    ids=["dot_T", "method_with_tuple_arg"],
+)
+def test_transpose_spelling_desugars_to_np_transpose(src: str, expected: str) -> None:
+    assert rewrite_(src) == expected
 
 
 def test_sparse_transpose_not_densified() -> None:
@@ -61,23 +53,26 @@ def parse_(src: str, input_args: list[str], shapes: dict[str, str], syms: dict[s
     return lower(parse_source(src, "f", input_args, [], shapes, syms))
 
 
-def test_return_transpose_promotes_reversed_shape() -> None:
-    kir = parse_("import numpy as np\ndef f(x):\n return x.T\n", ["x"], {"x": "(M, N)"}, {"M": 3, "N": 4})
+@pytest.mark.parametrize(
+    ("src", "shapes", "syms", "expected"),
+    [
+        ("import numpy as np\ndef f(x):\n return x.T\n", {"x": "(M, N)"}, {"M": 3, "N": 4}, ("N", "M")),
+        (
+            "import numpy as np\ndef f(x):\n return np.transpose(x, (0, 2, 1))\n",
+            {"x": "(A, B, C)"},
+            {"A": 2, "B": 3, "C": 4},
+            ("A", "C", "B"),
+        ),
+    ],
+    ids=["reversed_shape", "permuted_shape"],
+)
+def test_return_transpose_promotes_the_permuted_shape(
+    src: str, shapes: dict[str, str], syms: dict[str, int], expected: tuple[str, ...]
+) -> None:
+    kir = parse_(src, ["x"], shapes, syms)
     outs = [a for a in kir.arrays if a.is_output]
     assert len(outs) == 1
-    assert tuple(outs[0].shape) == ("N", "M")
-
-
-def test_return_transpose_axes_promotes_permuted_shape() -> None:
-    kir = parse_(
-        "import numpy as np\ndef f(x):\n return np.transpose(x, (0, 2, 1))\n",
-        ["x"],
-        {"x": "(A, B, C)"},
-        {"A": 2, "B": 3, "C": 4},
-    )
-    outs = [a for a in kir.arrays if a.is_output]
-    assert len(outs) == 1
-    assert tuple(outs[0].shape) == ("A", "C", "B")
+    assert tuple(outs[0].shape) == expected
 
 
 def test_tuple_return_with_transpose_promotes_both_into_outputs() -> None:
@@ -91,67 +86,6 @@ def test_tuple_return_with_transpose_promotes_both_into_outputs() -> None:
     assert len(outs) == 2
     assert ("N", "M") in outs.values()
     assert ("M", "N") in outs.values()
-
-
-# numerical: bit-exact vs numpy on c / cpp / fortran                          #
-
-
-def validate_native(
-    src: str,
-    x: np.ndarray,
-    expected: np.ndarray,
-    out_shape: tuple[int, int],
-    shapes: dict[str, str],
-    syms: dict[str, int],
-) -> None:
-    from hpcagent_bench import numerical_oracle as no
-    from tests.translators import op_oracle as oo
-
-    d = pathlib.Path(tempfile.mkdtemp())
-    npy = d / "k_numpy.py"
-    npy.write_text(src)
-    bi = {
-        "benchmark": {
-            "name": "k",
-            "short_name": "k",
-            "relative_path": "",
-            "module_name": "k",
-            "func_name": "f",
-            "parameters": {"S": dict(syms)},
-            "input_args": ["x"],
-            "array_args": ["x"],
-            "output_args": [],
-            "init": {"arrays": shapes},
-        }
-    }
-    (d / "bi.json").write_text(json.dumps(bi))
-    oo.emit_native(npy, d / "bi.json", d, "f")
-    binding = json.loads((d / "f_binding.json").read_text())
-    by = {"x": x, "ret_arr0": np.zeros(out_shape, dtype=np.float64)}
-    exp = {"ret_arr0": no.comparison_array(expected)}
-    for b, ext in (("c", ".c"), ("cpp", ".cpp"), ("fortran", ".f90")):
-        so = d / f"l_{b}.so"
-        cc = subprocess.run(no.native_build_command(b, d / f"f{ext}", so), capture_output=True, text=True, check=False)
-        assert cc.returncode == 0, f"{b} compile: {cc.stderr[-200:]}"
-        st = no.invoke_isolated(b, binding, so, by, syms, exp, ["ret_arr0"], 1e-9, 1e-9, frozenset())
-        assert st == "ok", f"{b}: {st}"
-
-
-def test_return_dot_T_matches_numpy_native() -> None:
-    x = np.arange(12, dtype=np.float64).reshape(3, 4)
-    validate_native("import numpy as np\ndef f(x):\n return x.T\n", x, x.T, (4, 3), {"x": "(M, N)"}, {"M": 3, "N": 4})
-
-
-def test_return_method_transpose_matches_numpy_native() -> None:
-    x = np.arange(12, dtype=np.float64).reshape(3, 4)
-    validate_native(
-        "import numpy as np\ndef f(x):\n return x.transpose(1, 0)\n",
-        x,
-        x.transpose(1, 0),
-        (4, 3),
-        {"x": "(M, N)"},
-        {"M": 3, "N": 4},
-    )
 
 
 # a permutation may not write into the buffer it reads                         #

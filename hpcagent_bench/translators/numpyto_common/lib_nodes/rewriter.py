@@ -53,6 +53,7 @@ def call_expander(
     element_dtypes: dict[str, str] | None = None,
     opmath: bool = False,
     sort_library: bool = False,
+    lapack_library: bool = False,
 ) -> list[ast.stmt]:
     """Adapter: pass ``keywords``/``local_dtypes``/``fresh_local_allocs``/``library`` to
     expanders that accept them, else call with the legacy signature. The two
@@ -93,6 +94,8 @@ def call_expander(
         extras["opmath"] = opmath
     if "sort_library" in params:
         extras["sort_library"] = sort_library
+    if "lapack_library" in params:
+        extras["lapack_library"] = lapack_library
     return expander(target, args, shape_table, **extras)
 
 
@@ -364,6 +367,7 @@ class LibNodeRewriter(ast.NodeTransformer):
         "fft_library_nd",
         "fresh_local_allocs",
         "known_arrays",
+        "lapack_library",
         "local_dtypes",
         "matmul_temps",
         "native_call",
@@ -394,6 +398,7 @@ class LibNodeRewriter(ast.NodeTransformer):
         blas_complex: bool = False,
         opmath: bool = False,
         sort_library: bool = False,
+        lapack_library: bool = False,
     ) -> None:
         self.shape_table = shape_table
         #: The kernel's arithmetic on narrow floats (:attr:`KernelIR.opmath`), for the expanders that read it.
@@ -421,6 +426,8 @@ class LibNodeRewriter(ast.NodeTransformer):
         self.fft_library_nd = fft_library_nd
         #: Target renders np.sort / np.argsort as SORT_LIBRARY_MARKER (C, C++, Fortran).
         self.sort_library = sort_library
+        #: Target renders np.linalg.solve as SOLVE_LIBRARY_MARKER (LAPACK ?gesv, numpyto_c only).
+        self.lapack_library = lapack_library
         #: Target's "I render this numpy call myself" predicate. A call it claims is left
         #: UNEXPANDED so the emitter can use its own intrinsic -- Fortran's SUM/MAXVAL/NORM2 --
         #: instead of the loop nest every target would otherwise get. Default: claims nothing.
@@ -464,6 +471,7 @@ class LibNodeRewriter(ast.NodeTransformer):
         return self.blas_float if self.blas else None
 
     def hoist_value(self, value: ast.expr) -> tuple[ast.expr, list[ast.stmt]]:
+        """Hoist the library calls and matmuls out of ``value``; return it and the hoisted statements."""
         # First hoist registered library-node calls, so e.g. ``A[i, j] -=
         # np.dot(A[i, :j], A[j, :j])`` becomes ``__cb1 = np.dot(...); A[i, j]
         # -= __cb1`` -- the next matmul hoist + expansion passes then handle
@@ -587,6 +595,7 @@ class LibNodeRewriter(ast.NodeTransformer):
             self.local_dtypes[target_id] = "complex128"
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
+        """Lower an assignment whose value holds library calls."""
         # Captured BEFORE any rewriting: once the RHS is hoisted its arguments are temps, and the
         # note is meant to read as the numpy the kernel was written in.
         numpy_text = ast.unparse(node.value)
@@ -706,6 +715,7 @@ class LibNodeRewriter(ast.NodeTransformer):
             element_dtypes=self.native_dtypes,
             opmath=self.opmath,
             sort_library=self.sort_library,
+            lapack_library=self.lapack_library,
         )
 
     def target_renders(self, key: tuple[str, str] | None, call: ast.Call) -> bool:
@@ -786,9 +796,11 @@ class LibNodeRewriter(ast.NodeTransformer):
         return out
 
     def visit_If(self, node: ast.If) -> ast.AST | list[ast.stmt]:
+        """Hoist a library call out of an ``if`` test."""
         return self.hoist_test_call(node)
 
     def visit_While(self, node: ast.While) -> ast.AST | list[ast.stmt]:
+        """Refuse a while test that would hoist a library call above the loop."""
         hoisted = self.hoist_test_call(node)
         if isinstance(hoisted, list):
             raise NotImplementedError(
@@ -811,6 +823,7 @@ class LibNodeRewriter(ast.NodeTransformer):
         return node
 
     def visit_AugAssign(self, node: ast.AugAssign) -> ast.AST | list[ast.stmt]:
+        """Lower an augmented assignment whose value holds library calls."""
         self.generic_visit(node)
         node.value, prelude = self.hoist_value(node.value)
         prelude = self.lower_prelude_calls(prelude)

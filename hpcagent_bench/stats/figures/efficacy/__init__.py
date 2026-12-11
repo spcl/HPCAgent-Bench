@@ -8,7 +8,7 @@ shared categorical X of (LLM, delivery) columns (:func:`figure_setup_dots` for o
 HOLLOW and the packet setup FILLED, each over the kernels the two setups share (:func:`paired_kernels`;
 SC15 Rule 4: a ratio ships with the costs it was taken over). The speedup row holds
 ``log2(ratio)`` over the experiment baseline (:func:`hpcagent_bench.stats.summary.log2_change` of
-:func:`~hpcagent_bench.stats.summary.geomean_ci`), ticks read back in ratios
+:func:`~hpcagent_bench.stats.summary.geomean_interval`, none below six kernels), ticks read back in ratios
 (:func:`~hpcagent_bench.stats.style.log2_ratio_tick`); the cost row a per-kernel token count on a
 log10 axis. Every interval is a 95% interval, cut at :attr:`FigureConfig.interval_reach` past the
 outermost mark. NOTHING IS JOINED BY A LINE: a mark is one measurement, not a trend.
@@ -255,14 +255,13 @@ from hpcagent_bench.stats.figures.efficacy.reduce import (
 )
 
 __all__ = [
-    "SETUP_DOTS_ROW_HEIGHT_IN",
     "BASELINE_BAND_FRACTION",
     "BASELINE_BAND_TYPE",
     "BASELINE_HEADROOM_FRACTION",
     "CATEGORY_TICK_PT",
     "CHAR_EM",
-    "CONTROL_MARKER",
     "CONCLUSION_COLUMNS",
+    "CONTROL_MARKER",
     "COST_SIG_LABEL",
     "COST_SIG_MARK",
     "DEFAULT_CONFIG",
@@ -296,6 +295,7 @@ __all__ = [
     "SCORE_SIG_LABEL",
     "SCORE_SIG_MARK",
     "SERVED_SPEEDUP_LABEL",
+    "SETUP_DOTS_ROW_HEIGHT_IN",
     "SHORT_NAMES",
     "SHORT_ROW_IN",
     "SHORT_ROW_TOKEN_SUBS",

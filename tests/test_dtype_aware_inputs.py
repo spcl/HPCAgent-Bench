@@ -10,7 +10,6 @@ import ml_dtypes
 import numpy as np
 import pytest
 
-from hpcagent_bench import dtypes
 from hpcagent_bench.categories import Preset
 from hpcagent_bench.frameworks.benchmark import Benchmark
 from hpcagent_bench.frameworks.utilities import compare_arrays
@@ -26,12 +25,6 @@ FIRST_WEIGHT_BOUND = weight_domain("he", (64, 3, 3, 3), (0, 1))[1]
 SEED = 7
 
 
-@pytest.mark.parametrize("dtype", [ml_dtypes.bfloat16, ml_dtypes.float8_e4m3fn, ml_dtypes.float8_e5m2, np.float16])
-def test_every_float_format_is_a_float(dtype: type) -> None:
-    assert dtypes.is_float_dtype(dtype)
-    assert not dtypes.is_float_dtype(np.int16)
-
-
 def test_a_bf16_array_keeps_its_declared_domain() -> None:
     """vgg16's image is declared in [-1, 1] and its first filter at its He bound: at bf16 as at fp64."""
     data = Benchmark(DOMAINED_KERNEL).get_data(preset=Preset.S, datatype="bf16", input_seed=SEED)
@@ -41,11 +34,7 @@ def test_a_bf16_array_keeps_its_declared_domain() -> None:
     assert image.min() >= -1.0
     assert image.max() <= 1.0
     assert np.abs(weight).max() <= FIRST_WEIGHT_BOUND * (1 + dtype_eps(ml_dtypes.bfloat16))
-
-
-def test_a_bf16_output_gets_its_own_eps_floor() -> None:
-    """Two bf16 arrays one ULP apart at a large magnitude agree under the eps floor of their format --
-    the floor that was zero while bf16 counted as no float."""
+    # a bf16 output gets its own eps floor: two arrays one ULP apart at a large magnitude agree under it
     want = np.full(4096, 256.0, dtype=ml_dtypes.bfloat16)
     have = (want.astype(np.float32) + 2.0).astype(ml_dtypes.bfloat16)
     ok, _error, detail = compare_arrays(want, have, rtol=0.0, atol=1e-6)
@@ -81,10 +70,7 @@ def test_the_ml_default_is_a_unit_activation_and_fan_in_weights() -> None:
     low, high = ml_default_domain(False, (96, 3, 11, 11))
     assert high == pytest.approx(1.0 / math.sqrt(3 * 11 * 11))
     assert low == -high
-
-
-def test_an_undomained_ml_kernel_is_fed_as_a_network() -> None:
-    """Its first array (the activation) spans [-1, 1]; its filter stays within its declared He bound."""
+    # an undomained ML kernel is fed as a network: its activation spans [-1, 1], its filter stays within its He bound
     data = Benchmark(UNDOMAINED_KERNEL).get_data(preset=Preset.S, datatype="float64", input_seed=SEED)
     activation, weight = data["x"], data["conv_weight"]
     assert np.abs(activation).max() <= UNIT_HALF_RANGE

@@ -129,6 +129,7 @@ class NarrowFloatLiterals(ast.NodeTransformer):
     __slots__ = ()
 
     def visit_Compare(self, node: ast.Compare) -> ast.expr:
+        """Narrow the float literals of a comparison's non-literal operands only."""
         kept = [
             v if operators.folded_float_constant(v) is not None else self.visit(v)
             for v in (node.left, *node.comparators)
@@ -138,9 +139,13 @@ class NarrowFloatLiterals(ast.NodeTransformer):
         return node
 
     def visit(self, node: ast.AST) -> ast.AST:
-        if isinstance(node, ast.expr) and not isinstance(node, ast.Compare):
-            if operators.folded_float_constant(node) is not None:
-                return ast.parse(f"np.float32({ast.unparse(node)})", mode="eval").body
+        """Wrap a float literal in ``np.float32``."""
+        if (
+            isinstance(node, ast.expr)
+            and not isinstance(node, ast.Compare)
+            and operators.folded_float_constant(node) is not None
+        ):
+            return ast.parse(f"np.float32({ast.unparse(node)})", mode="eval").body
         return super().visit(node)
 
 
@@ -183,7 +188,8 @@ def emit_numba(numpy_source: str, fastmath: bool = False, kir: KernelIR | None =
             numpy_source = narrow_float_literals(numpy_source)
     numpy_source = rewrite_lstsq_rcond(numpy_source)
     ranks = {} if kir is None else {array.name: len(array.shape) for array in kir.arrays}
-    numpy_source, uses_objmode = rewrite_fft_to_objmode(numpy_source, ranks)
+    complex_type = "complex64" if kir is not None and declares_float32(kir) else "complex128"
+    numpy_source, uses_objmode = rewrite_fft_to_objmode(numpy_source, ranks, complex_type)
     numpy_source = spell_out_overlapping_augassigns(numpy_source)
     parallel = emits_parallel(numpy_source)
     copier = None

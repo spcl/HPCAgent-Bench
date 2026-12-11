@@ -3,6 +3,7 @@
 """A job waits for its judges' in-flight /submit grades before it folds its results DB and stops them."""
 
 import json
+import pathlib
 import threading
 import time
 from collections.abc import Iterator
@@ -70,14 +71,21 @@ def test_a_grade_still_running_at_the_deadline_is_reported_lost(rank: Rank) -> N
     assert not merge_results.drain([rank.url], time.time(), poll=0.1)
 
 
+def test_a_merge_that_lost_grades_at_the_drain_exits_nonzero(rank: Rank, tmp_path: pathlib.Path) -> None:
+    """The DB is still written, but a run whose /submit grades were lost must not read as complete in sacct."""
+    rank.running = 1
+    run = tmp_path / "123"
+    (run / "judge" / "rank-0").mkdir(parents=True)
+    argv = [str(run), "--out", str(tmp_path / "out.db"), "--drain-url", rank.url, "--drain-deadline", str(time.time())]
+    assert merge_results.main(argv) == merge_results.GRADES_LOST_EXIT
+
+
 def test_a_router_error_is_not_drained(rank: Rank) -> None:
     """The router's 502 (its upstream judge did not answer /health) says nothing about grades in flight."""
     rank.raw = (502, json.dumps(JudgeError(error="upstream judge did not answer").to_json()).encode())
     assert merge_results.in_flight(rank.url) is None
     assert not merge_results.drain([rank.url], time.time(), poll=0.1)
-
-
-def test_a_malformed_body_is_not_drained(rank: Rank) -> None:
+    # A malformed body says nothing about grades in flight either.
     for body in (b"<html>busy</html>", b"{}", b'{"in_flight": 0}', b'{"submits_in_flight": "x"}'):
         rank.raw = (200, body)
         assert merge_results.in_flight(rank.url) is None, body
@@ -86,20 +94,3 @@ def test_a_malformed_body_is_not_drained(rank: Rank) -> None:
 def test_a_rank_that_does_not_answer_is_drained() -> None:
     """A dead rank cannot finish a grade: waiting on it would only spend the fold's reserve."""
     assert merge_results.in_flight("http://127.0.0.1:9/in-flight") == 0
-
-
-if __name__ == "__main__":
-    test_a_submit_is_counted_while_it_is_served_and_nothing_else_is()
-    test_a_rank_that_does_not_answer_is_drained()
-    for case in (
-        test_the_drain_waits_for_the_last_grade_to_finish,
-        test_a_grade_still_running_at_the_deadline_is_reported_lost,
-        test_a_router_error_is_not_drained,
-        test_a_malformed_body_is_not_drained,
-    ):
-        served = Rank()
-        try:
-            case(served)
-        finally:
-            served.server.shutdown()
-            served.server.server_close()

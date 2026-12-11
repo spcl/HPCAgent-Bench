@@ -14,6 +14,8 @@ these pin the rewrites, which a callback warning several frames deep does not na
 
 import ast
 
+import pytest
+
 from hpcagent_bench.translators.numpyto_common.numpy_desugar import (
     BincountInline,
     DiffToSliceDifference,
@@ -32,15 +34,18 @@ def apply(pass_obj: ast.NodeTransformer, src: str) -> str:
     return ast.unparse(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])))
 
 
-def test_diff_becomes_the_slice_difference() -> None:
-    """The identity numpy documents, and the only form these backends trace natively."""
-    assert apply(DiffToSliceDifference(), "d = np.diff(p)") == "d = p[1:] - p[:-1]"
-
-
-def test_bincount_without_minlength_is_left_standing() -> None:
-    """The result length would be ``idx.max() + 1`` -- data, not a shape we may invent."""
-    src = "h = np.bincount(idx)"
-    assert apply(BincountInline({"idx": 1}), src) == src
+@pytest.mark.parametrize(
+    ("make_pass", "src", "expected"),
+    [
+        # The identity numpy documents, and the only form these backends trace natively.
+        (DiffToSliceDifference, "d = np.diff(p)", "d = p[1:] - p[:-1]"),
+        # ``copy`` decides whether numpy MAY alias, never what the values are; dace takes no such arg.
+        (StripAstypeCopyKwarg, "y = x.astype(np.float32, copy=False)", "y = x.astype(np.float32)"),
+    ],
+    ids=["diff_becomes_the_slice_difference", "astype_copy_kwarg_is_dropped"],
+)
+def test_diff_becomes_the_slice_difference(make_pass: type[ast.NodeTransformer], src: str, expected: str) -> None:
+    assert apply(make_pass(), src) == expected
 
 
 def test_per_element_repeat_walks_a_running_offset() -> None:
@@ -53,12 +58,15 @@ def test_per_element_repeat_walks_a_running_offset() -> None:
     assert "np.zeros(p[-1] - p[0]" in out, out
 
 
-def test_a_per_element_count_that_is_not_a_difference_is_left_standing() -> None:
-    """Only a first difference telescopes; any other count needs a sum we cannot derive here."""
-    src = "r = np.repeat(v, counts)"
-    assert apply(RepeatCountsInline({"v": 1, "counts": 1}), src) == src
-
-
-def test_astype_copy_kwarg_is_dropped() -> None:
-    """``copy`` decides whether numpy MAY alias, never what the values are; dace takes no such arg."""
-    assert apply(StripAstypeCopyKwarg(), "y = x.astype(np.float32, copy=False)") == "y = x.astype(np.float32)"
+@pytest.mark.parametrize(
+    ("pass_obj", "src"),
+    [
+        # The result length would be ``idx.max() + 1`` -- data, not a shape we may invent.
+        (BincountInline({"idx": 1}), "h = np.bincount(idx)"),
+        # Only a first difference telescopes; any other count needs a sum we cannot derive here.
+        (RepeatCountsInline({"v": 1, "counts": 1}), "r = np.repeat(v, counts)"),
+    ],
+    ids=["bincount_without_minlength", "per_element_count_that_is_not_a_difference"],
+)
+def test_a_form_whose_extent_is_data_is_left_standing(pass_obj: ast.NodeTransformer, src: str) -> None:
+    assert apply(pass_obj, src) == src

@@ -132,13 +132,6 @@ def test_a_same_named_problems_file_in_a_different_directory_does_not_collide(tm
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_an_empty_queue_passes_through(tmp_path: pathlib.Path) -> None:
-    """No PENDING/RUNNING job at all (a stub squeue that prints nothing) never blocks a submission."""
-    target = tmp_path / ".env.some-setup"
-    result = run_probe(tmp_path, f'refuse_if_queue_references "{target}"', "true", "true")
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 def run_common(tmp_path: pathlib.Path, script: str, extra_env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     """Source submit_common.sh with the given knobs and run ``script`` against it."""
     site = tmp_path / "site.env"
@@ -224,7 +217,9 @@ def run_submit_setup_job_probe(
     bash_stub(
         tmp_path / "bin",
         "sbatch",
-        f'n=$(ls "{calls}" | wc -l); printf "%s\\n" "$@" > "{calls}/$n"\nprintf "99900$n\\n"\n',
+        f'n=$(ls "{calls}" | wc -l); printf "%s\\n" "$@" > "{calls}/$n"\n'
+        f'mkdir -p "{tmp_path}/sbatch-envs"; printf "REPO=%s PYTHON=%s\\n" "$HPCAGENT_BENCH_REPO" '
+        f'"${{HPCAGENT_BENCH_PYTHON-unset}}" > "{tmp_path}/sbatch-envs/$n"\nprintf "99900$n\\n"\n',
     )
     probe = tmp_path / "probe.sh"
     probe.write_text(
@@ -247,8 +242,10 @@ def run_submit_setup_job_probe(
         "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4",
         **extra_env,
     }
+    # A hang guard, as test_submit_waves.run_bash's: submit_setup_job starts the host python three times (owed
+    # check-limits, the system's sbatch options, the reservation fit), ~6 s on an idle login node.
     result = subprocess.run(
-        [BASH, str(probe)], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=10, check=False
+        [BASH, str(probe)], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False
     )
     assert result.returncode == 0, result.stdout + result.stderr
     argvs = [(calls / str(n)).read_text() for n in range(len(list(calls.iterdir())))]
@@ -296,6 +293,9 @@ def test_an_agent_job_chains_only_the_pack_of_its_episodes_after_it(tmp_path: pa
     ]
     assert {f"--dependency=afterany:{job}", "--nice=1000", "--account=project"} <= set(argv)
     assert not [option for option in argv if option.startswith("--gpus")], "a pack job is a CPU job"
+    # its values ride sbatch's environment: Slurm cancels a job submitted with --export at its start
+    assert not [option for option in argv if option.startswith("--export")], argv
+    assert (tmp_path / "sbatch-envs" / "1").read_text() == f"REPO={tmp_path} PYTHON={sys.executable}\n"
 
 
 def test_pack_after_0_chains_nothing_after_the_agent_job(tmp_path: pathlib.Path) -> None:

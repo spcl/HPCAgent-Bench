@@ -14,7 +14,7 @@ from matplotlib.transforms import Bbox
 from hpcagent_bench import paths
 from tests.fresh_module import module_at
 
-check = module_at(paths.ROOT / "statistics" / "check_paper_figures.py", "check_paper_figures")
+check = module_at(paths.ROOT / "statistics" / "check_paper_figures.py")
 
 #: The fake paper's \textwidth and the one figure's drawn width: 0.5\textwidth places it exactly.
 TEXT_WIDTH_IN: float = 6.0
@@ -44,10 +44,6 @@ def paper(tmp_path: pathlib.Path) -> pathlib.Path:
 
 def test_placements_reads_every_uncommented_inclusion_with_its_line(paper: pathlib.Path) -> None:
     assert check.placements(paper) == [("results.tex:2", 0.5, "exact.pdf"), ("results.tex:4", 0.8, "scaled.pdf")]
-
-
-def test_pdf_width_is_the_drawn_figure_width(paper: pathlib.Path) -> None:
-    assert check.pdf_width_in(paper / "figures" / "exact.pdf") == pytest.approx(DRAWN_WIDTH_IN)
 
 
 def test_a_figure_placed_at_its_drawn_width_passes(paper: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:

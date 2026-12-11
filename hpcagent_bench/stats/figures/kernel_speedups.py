@@ -5,11 +5,12 @@
 (:mod:`hpcagent_bench.stats.rules`)."""
 
 import dataclasses
+import json
 import logging
 import math
 import pathlib
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 
 import matplotlib.figure
 import numpy as np
@@ -20,7 +21,7 @@ from matplotlib.lines import Line2D
 from hpcagent_bench import packets, study_tags
 from hpcagent_bench.harness import denominator
 from hpcagent_bench.results.observation_columns import RowKind
-from hpcagent_bench.stats import canon, palette, population, rules, style
+from hpcagent_bench.stats import canon, palette, population, rules, style, summary
 from hpcagent_bench.stats.figures import per_kernel, setup_names
 from hpcagent_bench.stats.summary import geomean_ci, signed_change, usable_ratios
 
@@ -35,11 +36,13 @@ __all__ = [
     "Row",
     "agent_kernel_row",
     "answer_ratios",
+    "answer_replicates",
     "baseline_color",
     "baseline_label",
     "baseline_references",
     "canon_kernel_row",
     "canon_label",
+    "canon_replicates",
     "distinct_canon_labels",
     "fallback_note",
     "kernel_comparison",
@@ -51,6 +54,7 @@ __all__ = [
     "pending_note",
     "require_one_sweep",
     "row_color",
+    "run_intervals",
     "sign_test",
     "solved_ratios",
     "summary_table",
@@ -93,6 +97,7 @@ class Row:
     pending: frozenset[str] = frozenset()  # kernels not attempted yet (mark_pending only)
     filled: bool = True  # hollow = the no-packet control (palette.CONTROL_MARKER)
     spends_tokens: bool = False  # an agent's row (agent_kernel_row): no token total is a missing one, not none spent
+    replicates: dict[str, tuple[float, ...]] = dataclasses.field(default_factory=dict)  # timed-run S_i draws
 
 
 def sign_test(ratios: Mapping[str, float]) -> tuple[int, int]:
@@ -221,14 +226,44 @@ def canon_kernel_row(
         unattempted_kernels(canon_frame, column, kernels, baseline, baseline_fallback) if mark_pending else frozenset()
     )
     ratios, delivered = canon.tag_speedups(times, baseline, column, [k for k in kernels if k not in pending])
+    replicates = canon_replicates(
+        canon_frame, times, (*references, baseline_fallback), baseline, column, [k for k in ratios if delivered[k]]
+    )
+    ratios_low: dict[str, float] = {}
+    ratios_high: dict[str, float] = {}
+    run_intervals(ratios, replicates, replicates, ratios_low, ratios_high)
     nan = math.nan
     numerator_ms = {k: base.get(k, nan) for k in ratios}
     denominator_ms = {k: cur.get(k, nan) for k in ratios}
     notes = [note for note in (pending_note(pending), fallback_note(substituted, baseline_fallback)) if note != "none"]
     return Row(
         column, canon_label(column), ratios, numerator_ms, denominator_ms, "; ".join(notes) or "none",
-        palette.framework_color(column), palette.framework_marker(column), delivered=delivered, pending=pending,
+        palette.framework_color(column), palette.framework_marker(column), ratios_low, ratios_high,
+        delivered=delivered, pending=pending, replicates=replicates,
     )  # fmt: skip
+
+
+def canon_replicates(
+    canon_frame: pd.DataFrame,
+    times: Mapping[str, Mapping[str, float]],
+    references: Sequence[str],
+    baseline: str,
+    column: str,
+    kernels: Sequence[str],
+) -> dict[str, tuple[float, ...]]:
+    """Each kernel's timed-run bootstrap replicates of its canon speedup (:func:`summary.rep_replicates`, one input),
+    where both sides kept their runs. The baseline's runs are those of the reference column that timed it: the one
+    whose median is the baseline's time for that kernel."""
+    reps = canon.read_reps(canon_frame)
+    out: dict[str, tuple[float, ...]] = {}
+    for kernel in kernels:
+        base_ms = times[baseline][kernel]
+        timed_by = [c for c in (baseline, *references) if c and times.get(c, {}).get(kernel) == base_ms]
+        base = next((reps[c][kernel] for c in timed_by if kernel in reps.get(c, {})), ())
+        own = reps.get(column, {}).get(kernel, ())
+        if base and own:
+            out[kernel] = tuple(summary.rep_replicates([(own, base)]).tolist())
+    return out
 
 
 def require_one_sweep(canon_frame: pd.DataFrame, columns: Collection[str], kernels: Sequence[str]) -> None:
@@ -314,6 +349,11 @@ def agent_kernel_row(
     kernels = set(tag_kernels)
     ratios, numerator_ms, denominator_ms = answer_ratios(answers, kernels)
     ratios_low, ratios_high = kernel_intervals(subset, ratios.keys(), setup)
+    replicates = answer_replicates(answers, ratios.keys())
+    # Under three episodes the episode bootstrap collapses onto the point: the timed runs' interval (run-to-run noise
+    # only) is drawn instead.
+    collapsed = [k for k in replicates if not ratios_low.get(k, math.nan) < ratios_high.get(k, math.nan)]
+    run_intervals(ratios, replicates, collapsed, ratios_low, ratios_high)
     raw_tokens, tokens_low, tokens_high = setup_names.setup_tokens(subset, setup)
     del tokens_low, tokens_high  # under "latest" both are empty; a repeat's own range is not this figure's concern
     tokens = {k: v for k, v in raw_tokens.items() if k in kernels}
@@ -327,7 +367,7 @@ def agent_kernel_row(
     return Row(
         setup, label, ratios, numerator_ms, denominator_ms, "; ".join(notes) or "none",
         palette.model_color(model), palette.packet_marker(condition), ratios_low, ratios_high, tokens,
-        pending=pending, filled=bool(condition), spends_tokens=True,
+        pending=pending, filled=bool(condition), spends_tokens=True, replicates=replicates,
     )  # fmt: skip
 
 
@@ -349,6 +389,33 @@ def answer_ratios(
         numerator_ms[kernel] = float(baseline_ns) / 1.0e6
         denominator_ms[kernel] = float(native_ns) / 1.0e6
     return ratios, numerator_ms, denominator_ms
+
+
+def run_intervals(
+    ratios: Mapping[str, float],
+    replicates: Mapping[str, tuple[float, ...]],
+    kernels: Iterable[str],
+    low: dict[str, float],
+    high: dict[str, float],
+) -> None:
+    """Set ``kernels``' interval ends in ``low`` / ``high`` from their timed-run replicates
+    (:func:`summary.rep_interval`)."""
+    for kernel in kernels:
+        interval = summary.rep_interval(ratios[kernel], np.asarray(replicates[kernel]))
+        low[kernel], high[kernel] = interval.low, interval.high
+
+
+def answer_replicates(answers: pd.DataFrame, kernels: Collection[str]) -> dict[str, tuple[float, ...]]:
+    """Each of ``kernels``' timed-run bootstrap replicates of its answer's S_i (:func:`summary.rep_replicates`), for
+    the answers whose final grade kept its runs."""
+    if population.CELL_REPS_COLUMN not in answers.columns:
+        return {}
+    replicates: dict[str, tuple[float, ...]] = {}
+    for name, reps in answers[population.CELL_REPS_COLUMN].items():
+        kernel = str(name)
+        if kernel in kernels and isinstance(reps, str) and reps:
+            replicates[kernel] = tuple(summary.rep_replicates(json.loads(reps)).tolist())
+    return replicates
 
 
 def kernel_intervals(
@@ -410,7 +477,7 @@ def kernel_rows(
         LOG.warning(
             "dropping %s (%d/%d tag kernels); --include-incomplete keeps it", setup, dropped[setup], len(tag_kernels)
         )
-    # A condition may be spelled with a packet alias (``cpf-src``); the setups carry the canonical key.
+    # A condition may be spelled with a retired packet key (``cpf-src``); the setups carry the current key.
     wanted = None if conditions is None else {packets.canonical(condition) for condition in conditions}
     kept = [setup for setup in kept if wanted is None or candidates[setup][1] in wanted]
     treatments = sorted({candidates[setup][1] for setup in kept} - {""})
@@ -479,7 +546,7 @@ def kernel_metrics(
             row.label,
             per_kernel.kernel_cells(
                 row.ratios, kernels, delivered=row.delivered, low=row.ratios_low, high=row.ratios_high,
-                pending=row.pending,
+                pending=row.pending, replicates=row.replicates,
             ),
             row_color(row),
             row.marker,
@@ -557,7 +624,7 @@ def kernel_figure(
 
 def token_summary_table(rows: Sequence[Row]) -> pd.DataFrame:
     """Each token-spending row's GEOMEAN spend over its served kernels with a task total, with the figure's 95%
-    interval (blank under ``summary.MIN_PAIRS_FOR_INTERVAL`` kernels; all-blank fails Rule 5). Non-spending rows are
+    interval (blank under ``summary.MIN_INTERVAL_SAMPLES`` kernels, which Rule 5 accepts). Non-spending rows are
     ABSENT."""
     records: list[dict[str, object]] = []
     for row in rows:

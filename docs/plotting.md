@@ -15,10 +15,10 @@ A figure that breaks one of these is wrong.
 3. **Statistics per Hoefler and Belli**, paired per kernel: a speedup is the geomean of per-kernel ratios with a
    95% BCa bootstrap interval (`summary.geomean_ci`); a token cost is an arithmetic mean, a cost change a ratio of
    means with a paired bootstrap interval (`summary.mean_ratio_ci`). Intervals need 6 kernels
-   (`summary.MIN_PAIRS_FOR_INTERVAL`). No trend lines; the table carries raw milliseconds and tokens; speedup and
+   (`summary.MIN_INTERVAL_SAMPLES`). No trend lines; the table carries raw milliseconds and tokens; speedup and
    tokens never share an axis.
 4. **Colour = model, shape = treatment**, by name, never by list position:
-   - colour is the LLM (`palette.model_color`); several marks of one model wear its shades
+   - color is the LLM (`palette.model_color`); several marks of one model wear its shades
      (`palette.model_shade`), its control `palette.CONTROL_SHADE` lighter; compilers take `palette.framework_color`;
    - shape is the treatment from the registry's `shapes:` pool (`palette.harness_marker`, `palette.packet_marker`),
      a packet may pin one with `marker:`; two treatments never share a shape;

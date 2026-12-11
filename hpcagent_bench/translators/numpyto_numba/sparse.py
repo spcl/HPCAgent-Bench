@@ -3,7 +3,7 @@
 import ast
 from collections.abc import Sequence
 
-from hpcagent_bench.translators.numpyto_common.ast_build import name_, set_field, store_, walk_nodes
+from hpcagent_bench.translators.numpyto_common.ast_build import name_, reads_any, set_field, store_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR, SparseArrayDesc
 from hpcagent_bench.translators.numpyto_common.numpy_desugar import expr_rank, rank_table
 from hpcagent_bench.translators.numpyto_common.sparse_emit import (
@@ -179,6 +179,7 @@ class SparseMatmulRewriter(ast.NodeTransformer):
         self.pre: list[ast.stmt] = []
 
     def block(self, stmts: Sequence[ast.stmt]) -> list[ast.stmt]:
+        """Visit a statement list, each statement's hoisted loops before it."""
         out = []
         for stmt in stmts:
             outer, self.pre = self.pre, []
@@ -189,6 +190,7 @@ class SparseMatmulRewriter(ast.NodeTransformer):
         return out
 
     def generic_visit(self, node: ast.AST) -> ast.AST:
+        """Visit the fields of ``node``, statement lists through :meth:`block`."""
         for field, value in ast.iter_fields(node):
             if isinstance(value, list) and any(isinstance(v, ast.stmt) for v in value):
                 set_field(node, field, self.block(value))
@@ -199,6 +201,7 @@ class SparseMatmulRewriter(ast.NodeTransformer):
         return node
 
     def visit_While(self, node: ast.While) -> ast.AST:
+        """Refuse a sparse matmul in a while test."""
         # A while TEST is re-evaluated per iteration; splicing its matvec above the loop would
         # compute it once and then spin on a stale value.
         for sub in walk_nodes(node.test):
@@ -209,6 +212,7 @@ class SparseMatmulRewriter(ast.NodeTransformer):
         return self.generic_visit(node)
 
     def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
+        """Replace a sparse matmul with a dense temporary filled by its loop nest."""
         self.generic_visit(node)
         if not isinstance(node.op, ast.MatMult):
             return node
@@ -236,6 +240,7 @@ class SparseMatmulRewriter(ast.NodeTransformer):
         return name
 
     def alloc(self, temp: str, data_buffer: str, extents: tuple[str, ...]) -> ast.stmt:
+        """The zeros allocation of a matmul temporary."""
         shape = extents[0] if len(extents) == 1 else "({})".format(", ".join(extents))
         return ast.parse(f"{temp} = np.zeros({shape}, dtype={data_buffer}.dtype)").body[0]
 
@@ -364,7 +369,7 @@ def rewrite_sparse_matmuls(numpy_source: str, kir: KernelIR) -> str | None:
         rewriter.visit(fn)
     except SparseLoweringRefused:
         return None
-    if any(isinstance(n, ast.Name) and n.id in kir.sparse for n in walk_nodes(fn)):
+    if reads_any(fn, kir.sparse):
         return None  # a logical sparse name survived; it would still reach numba as a scipy object
     lead = 1 if fn.body and isinstance(fn.body[0], ast.Expr) and isinstance(fn.body[0].value, ast.Constant) else 0
     prologue = [ast.parse(f"{name} = {expr}").body[0] for name, expr in rewriter.bounds.items()]

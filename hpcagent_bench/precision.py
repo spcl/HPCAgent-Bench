@@ -19,13 +19,15 @@ from dataclasses import dataclass
 
 import ml_dtypes
 import numpy as np
-from numpy.typing import DTypeLike
 from relayout.ops import Precision
+
+from hpcagent_bench.strict_small import dtype_eps
 
 __all__ = [
     "DATATYPE_ALIAS",
     "DATATYPE_CHOICES",
     "DTYPES",
+    "FP32_IF_ALLOWED",
     "SAFE_MAGNITUDE",
     "TOLERANCE_MATRIX",
     "Precision",
@@ -53,6 +55,10 @@ __all__ = [
 #: (NOT the :class:`Precision` values ``fp32`` / ``fp64``), so this is an authored
 #: list rather than ``[p.value for p in Precision]``.
 DATATYPE_CHOICES = ("float32", "float64", "fp16", "bf16", "fp8_e4m3", "fp8_e5m2")
+
+#: ``run-framework -d`` value that runs each kernel in fp32 where its manifest's ``allowed_precisions`` name fp32, else
+#: in fp64 (:func:`hpcagent_bench.support.collect.sweep.kernel_datatype`).
+FP32_IF_ALLOWED = "fp32-if-allowed"
 
 #: Mapping from :class:`Precision` to its numpy realization.
 DTYPES: dict[Precision, type] = {
@@ -161,18 +167,6 @@ def machine_eps(precision: Precision) -> float:
     return dtype_eps(numpy_dtype(precision))
 
 
-def dtype_eps(dtype: DTypeLike) -> float:
-    """Machine epsilon of a floating ``dtype``, the ml_dtypes formats included.
-
-    ``numpy.finfo`` refuses them: ml_dtypes 0.6 reports ``float8_e5m2`` with dtype kind ``f``, so a
-    ``kind == "f"`` guard in front of ``np.finfo`` raised ``not compatible with finfo`` in the middle
-    of validating an fp8 output."""
-    try:
-        return float(np.finfo(dtype).eps)
-    except (TypeError, ValueError):
-        return float(ml_dtypes.finfo(dtype).eps)
-
-
 def smallest_normal(precision: Precision) -> float:
     """The smallest positive normal value of ``precision`` (``np.finfo``, else ``ml_dtypes.finfo``, as
     :func:`dtype_eps`)."""
@@ -192,7 +186,7 @@ def derived_band(precision: Precision) -> ToleranceBand:
     ``[1e-11, 0.25]`` so a very coarse format never asks for a meaningless > O(1)
     band; ``atol`` is two decimal orders tighter, but never below one ULP of the
     format -- an absolute tolerance finer than the format's own resolution is
-    unsatisfiable (see :data:`_BAND_OVERRIDES`), and two decimal orders is a lot to
+    unsatisfiable (see :data:`BAND_OVERRIDES`), and two decimal orders is a lot to
     give away when the whole mantissa is three bits. :data:`TOLERANCE_MATRIX` pins the
     corpus-validated band over this default where a format's real kernels need a
     different floor.
@@ -224,7 +218,7 @@ def derived_band(precision: Precision) -> ToleranceBand:
 #: ``conditioning_by_precision``. A
 #: tighter rtol also refuses more fp32 XL grades (``eps32 * sqrt(l) >= rtol``, :func:`ungradeable`):
 #: 130 kernels at 1e-3, 158 at 5e-4, 162 at sqrt(eps32).
-_BAND_OVERRIDES: dict[Precision, ToleranceBand] = {
+BAND_OVERRIDES: dict[Precision, ToleranceBand] = {
     Precision.FP64: ToleranceBand(1e-9, 1e-11),
     Precision.FP32: ToleranceBand(1e-3, 1e-5),
     Precision.FP16: ToleranceBand(1e-2, 1e-3),
@@ -265,7 +259,7 @@ def atol_below_one_ulp() -> dict[Precision, tuple[float, float]]:
 #: string) and total over ``Precision``, so a run resolves to a concrete precision
 #: and looks the band up here -- there is no untyped ``None`` default that could let
 #: fp32 data fall through to fp64's tight band.
-TOLERANCE_MATRIX: dict[Precision, ToleranceBand] = {p: _BAND_OVERRIDES.get(p, derived_band(p)) for p in Precision}
+TOLERANCE_MATRIX: dict[Precision, ToleranceBand] = {p: BAND_OVERRIDES.get(p, derived_band(p)) for p in Precision}
 
 
 def tolerance_band(precision: Precision) -> ToleranceBand:
@@ -292,7 +286,7 @@ class UngradeableTolerance(RuntimeError):
 #: ``gamma_{l-1}``, stagnating past ``l u ~ 1``). fp8 has no arithmetic of its own -- PyTorch's fp8 GEMM
 #: (``_scaled_mm``) and MFMA accumulate it in fp32 (Blanchard, Higham, Lopez, Mary, Pranesh 2020, SISC 42(3)
 #: C124-C141). fp64/fp32 accumulate in their own precision. Total over :class:`Precision` for the same reason :data:`TOLERANCE_MATRIX` is.
-_ACCUMULATION_PRECISION: dict[Precision, Precision] = {
+ACCUMULATION_PRECISION: dict[Precision, Precision] = {
     Precision.FP64: Precision.FP64,
     Precision.FP32: Precision.FP32,
     Precision.FP16: Precision.FP16,
@@ -304,18 +298,18 @@ _ACCUMULATION_PRECISION: dict[Precision, Precision] = {
 
 def accumulation_eps(precision: Precision) -> float:
     """Unit roundoff of the precision ``precision`` ACCUMULATES in
-    (:data:`_ACCUMULATION_PRECISION`), i.e. ``eps_acc(p)`` -- NOT :func:`machine_eps` of the
+    (:data:`ACCUMULATION_PRECISION`), i.e. ``eps_acc(p)`` -- NOT :func:`machine_eps` of the
     format itself, which is the precision it is only STORED in. ``eps_acc * sqrt(l)`` is the
     growth factor a length-``l`` accumulation's backward error is bounded by (Higham & Mary 2019,
     SISC 41(5) A2815-A2835); ``l`` is the contracted extent
     (:func:`hpcagent_bench.harness.grading.contracted_extent`), not the output's own size.
     """
-    return machine_eps(_ACCUMULATION_PRECISION[precision])
+    return machine_eps(ACCUMULATION_PRECISION[precision])
 
 
 def reassociates(eps_acc: float) -> bool:
     """Whether an accumulation in unit ``eps_acc`` is a format at least as fine as fp32, whose error is
-    reassociation drift; a coarser one (bf16, fp16: :data:`_ACCUMULATION_PRECISION`) accumulates
+    reassociation drift; a coarser one (bf16, fp16: :data:`ACCUMULATION_PRECISION`) accumulates
     natively as a tree."""
     return eps_acc <= machine_eps(Precision.FP32)
 

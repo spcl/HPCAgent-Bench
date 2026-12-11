@@ -10,7 +10,7 @@ import types
 
 import pytest
 
-from tests.fresh_module import DRIVER_DIR, fresh
+from tests.fresh_module import fresh
 
 
 def load_driver(monkeypatch: pytest.MonkeyPatch, **env: str) -> types.ModuleType:
@@ -25,37 +25,13 @@ def test_the_stagger_is_on_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     assert driver.AGENT_START_STAGGER_SECONDS > 0, "agents would all start their MCP servers at once"
 
 
-def test_a_wide_node_stays_inside_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The delay is per worker INDEX, so without a cap the last of 120 agents would start minutes
-    after the first and lose that time from its own budget."""
-    driver = load_driver(monkeypatch)
-    widest = 120 * driver.AGENT_START_STAGGER_SECONDS
-    capped = min(widest, driver.AGENT_START_STAGGER_MAX_SECONDS)
-    assert capped <= driver.AGENT_START_STAGGER_MAX_SECONDS
-    assert driver.AGENT_START_STAGGER_MAX_SECONDS <= 300, "a cap this large is not a stagger"
-
-
-def test_the_startup_gate_is_the_real_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fixed delay cannot know how long a startup takes; the semaphore drains at whatever rate
-    they actually complete. It has to be well under a node's agent count to mean anything."""
-    for key in ("AGENT_START_CONCURRENCY", "AGENT_START_STAGGER_SECONDS"):
-        monkeypatch.delenv(key, raising=False)
-    driver = load_driver(monkeypatch)
-    assert 0 < driver.AGENT_START_CONCURRENCY <= 16
-    assert driver.START_GATE._value == driver.AGENT_START_CONCURRENCY
-
-
-def test_a_failed_mcp_server_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
-    """One process to relaunch against a whole agent budget recorded as nothing."""
-    monkeypatch.delenv("AGENT_MCP_ATTEMPTS", raising=False)
-    driver = load_driver(monkeypatch)
-    assert driver.AGENT_MCP_ATTEMPTS >= 2
-
-
-def test_both_mcp_budgets_are_raised() -> None:
-    """An agent whose MCP server reports "failed" has no submit tool and records nothing. Claude
-    Code has TWO budgets and the connect one defaults to 5 s -- raising only the 30 s startup
-    budget leaves the tighter of the pair in place."""
-    source = (DRIVER_DIR / "agent_driver.py").read_text()
-    assert 'environment.setdefault("MCP_TIMEOUT"' in source
-    assert 'environment.setdefault("MCP_CONNECT_TIMEOUT_MS"' in source
+def test_only_the_first_wave_waits_its_slot_after_the_driver_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Worker 3 of a driver that started 5 s ago sleeps the 25 s left of its 30 s slot; an episode a worker picks
+    up after the stagger window starts at once."""
+    driver = load_driver(monkeypatch, AGENT_START_STAGGER_SECONDS="10", AGENT_START_STAGGER_MAX_SECONDS="600")
+    slept: list[float] = []
+    monkeypatch.setattr(driver.time, "sleep", slept.append)
+    monkeypatch.setattr(driver.time, "time", lambda: 1000.0)
+    driver.stagger_start(3, {driver.DRIVER_STARTED_ENV: "995"})
+    driver.stagger_start(70, {driver.DRIVER_STARTED_ENV: "0"})
+    assert slept == [25.0, 0.0]

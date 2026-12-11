@@ -7,6 +7,8 @@ rather than raising (``tests/test_display_names.py`` guards that)."""
 import dataclasses
 import functools
 import re
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Annotated
 
 import pydantic
@@ -30,6 +32,9 @@ __all__ = [
     "KEYED_FIELDS",
     "OFFLOAD_DELIVERY_NAME",
     "OFFLOAD_SETUP_TOKEN",
+    "OLD_GPU_LANGUAGES",
+    "OLD_GPU_SPELLINGS",
+    "OLD_PACKET_KEYS",
     "REGISTRY",
     "SHORT_NAME_MAX",
     "STUDIES",
@@ -211,6 +216,29 @@ def registered(kind: str) -> Names:
     return {key: entry_name(block.entries[key]) for key in block}
 
 
+#: The packet keys (and setup-name spellings) of rows recorded before the CPF packets were renamed, to the key each
+#: reads as now, so a report groups old and new rows of one treatment. Not a registered alias: a new launch names the
+#: current key, and the device-neutral spellings (``cpf-src``) were read as the CPU packet.
+OLD_PACKET_KEYS: Mapping[str, str] = MappingProxyType(
+    {
+        "cpf-cpu-src": "cpf-cpu",
+        "cpf-gpu-src": "cpf-gpu",
+        "cpf-cpu-src-bare": "cpf-cpu-bare",
+        "cpf-gpu-src-bare": "cpf-gpu-bare",
+        "cpf-src": "cpf-cpu",
+        "cpf-src-bare": "cpf-cpu-bare",
+        "cpf-tool": "cpf-tool-cpu",
+    }
+)
+#: The device-neutral spellings above, which a setup name of a device language spelled for the GPU packet
+#: (``...-hip-cpf-src`` ran ``cpf-gpu-src``): :func:`packet_of` reads them as this key there.
+OLD_GPU_SPELLINGS: Mapping[str, str] = MappingProxyType(
+    {"cpf-src": "cpf-gpu", "cpf-src-bare": "cpf-gpu-bare", "cpf-tool": "cpf-tool-gpu"}
+)
+#: The languages whose setups took the GPU packet of a device-neutral spelling (``packets.DEVICE_LANGUAGES``).
+OLD_GPU_LANGUAGES: frozenset[str] = frozenset({"hip", "cuda"})
+
+
 @functools.lru_cache(maxsize=1, typed=True)
 def registry() -> Registry:
     """The code-registered vocabulary plus the two yaml files' pools and run-level data (cached); the plugins' packets
@@ -248,14 +276,23 @@ def slot(kind: str, tag: str) -> int | None:
     resolved = canonical(kind, tag)
     block = KINDS.get(kind)
     if block is not None:
-        return block.slot(resolved) if resolved in block.keys() else None
+        return block.slot(resolved) if resolved in block.keys() else None  # noqa: SIM118 -- Kind.keys() is exact; `in` also resolves aliases
     known = tuple(names(kind))
     return known.index(resolved) if resolved in known else None
 
 
-def canonical(kind: str, tag: str) -> str:
-    """``tag`` with an alias resolved (so a spelling never gets its own colour or legend entry); unregistered passes."""
-    return registry().aliases.get(kind, {}).get(str(tag), str(tag))
+def aliases_of(kind: str, historical: bool = True) -> Mapping[str, str]:
+    """``{spelling: tag}`` of a kind's aliases; ``historical`` adds the packet keys retired by a rename
+    (:data:`OLD_PACKET_KEYS`), which only a report of past rows reads."""
+    found = registry().aliases.get(kind, {})
+    return {**OLD_PACKET_KEYS, **found} if historical and kind == "packets" else found
+
+
+def canonical(kind: str, tag: str, historical: bool = True) -> str:
+    """``tag`` with an alias resolved (so a spelling never gets its own colour or legend entry); unregistered passes.
+    A retired packet key reads as its current one unless ``historical`` is False; a launch refuses it
+    (:func:`hpcagent_bench.packets.resolve`)."""
+    return aliases_of(kind, historical).get(str(tag), str(tag))
 
 
 #: Entity kind -> the registry field holding its names; an unknown kind gets an empty block (figures keep drawing).
@@ -329,7 +366,7 @@ def packet_parts(packet: str) -> tuple[str, ...]:
 @functools.lru_cache(maxsize=None, typed=True)
 def dash_spellings(kind: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """``(tag, its dash-bounded spellings)`` of every ``kind`` entry in registry order, aliases included."""
-    aliases = registry().aliases.get(kind, {})
+    aliases = aliases_of(kind)
     return tuple(
         (tag, tuple(f"-{name}-" for name in (tag, *(a for a, target in aliases.items() if target == tag))))
         for tag in order(kind)
@@ -368,7 +405,7 @@ def setup_suffix(setup: str) -> str:
 @functools.lru_cache(maxsize=1, typed=True)
 def packet_spellings() -> tuple[tuple[str, str], ...]:
     """``(packet, dash-bounded spelling)`` for every packet and packet alias, longest spelling first."""
-    aliases = registry().aliases.get("packets", {})
+    aliases = aliases_of("packets")
     rows = [(alias, target) for alias, target in aliases.items() if target]
     rows += [(packet, packet) for packet in order("packets") if packet]
     return tuple((target, f"-{spelling}-") for spelling, target in sorted(rows, key=lambda row: -len(row[0])))
@@ -380,6 +417,9 @@ def packet_of(setup: str, unknown: str = "") -> str:
     suffix = setup_suffix(setup)
     for packet, spelling in packet_spellings():
         if spelling in suffix:
+            neutral = spelling.strip("-")
+            if neutral in OLD_GPU_SPELLINGS and language_of(setup) in OLD_GPU_LANGUAGES:
+                return OLD_GPU_SPELLINGS[neutral]
             return packet
     return unknown
 
@@ -446,6 +486,102 @@ COMPACT_NAMES: dict[str, str] = {
     "versioned_distance_update": "Dist Upd",
     "wf_diff_skew": "Wave Skew",
     "wf_triangular": "Tri Wave",
+    # LLR kernels on the LLR-wide CPF vs source figure (CPF paper, 11-24).
+    "argmax_value": "Argmax Val",
+    "argmin_value": "Argmin Val",
+    "column_scan_nlev_nproma": "ColScan LN",
+    "column_scan_nproma_nlev": "ColScan NL",
+    "cond_reduce_guarded_quotient": "Guard Quot",
+    "cond_reduce_guarded_window": "Guard Win",
+    "cond_reduce_sym": "Cond Red.",
+    "config_select_branch": "Cfg Branch",
+    "disjoint_halves_gather": "Halves Gth",
+    "ecrad_clamped_reduction": "Clamp Red.",
+    "ext_break_post_body": "Brk Post",
+    "ext_floordiv_offset": "FloorDiv",
+    "ext_floordiv_offset_m": "FloorDiv M",
+    "ext_gather_load": "Gath. Load",
+    "ext_modular_wrap": "Mod Wrap",
+    "ext_scatter_store": "Scat Store",
+    "ext_strided_load_2": "Ld Str 2",
+    "ext_strided_load_ssym": "Ld Str K",
+    "ext_strided_store_2": "St Str 2",
+    "ext_strided_store_ssym": "St Str K",
+    "ext_tile_2d_sym": "Tile2D K",
+    "ext_unrolled_counter_sum": "Unr. Count",
+    "fission_dep_const_offset": "Fis Dep C",
+    "fission_dep_sym_offset": "Fis Dep K",
+    "fission_dep_then_indep": "Fis Dep+In",
+    "fission_gather_2body": "Fis Gath.",
+    "fission_indep_2body": "Fis Indep",
+    "fission_scatter_2body": "Fis Scat.",
+    "fuse_physics_into_scan": "Phys Scan",
+    "guarded_dep_affine_split": "Guard Aff.",
+    "halo_broadcast": "Halo Bcast",
+    "heat3d_tiled_const": "Heat3D C",
+    "heat3d_tiled_sym": "Heat3D K",
+    "indirect_gather_3nbr": "Gath. 3Nbr",
+    "jacobi2d_double_tiled_const": "J2D 2Til C",
+    "jacobi2d_double_tiled_sym": "J2D 2Til K",
+    "jacobi2d_tiled_const": "J2D Til C",
+    "jacobi2d_tiled_sym": "J2D Til K",
+    "jacobi_2d_tile_2lvl_too_big": "J2D Big2L",
+    "jacobi_2d_tile_4lvl_silly": "J2D 4Lvl",
+    "jacobi_2d_tile_swapped_dims": "J2D Swap",
+    "jacobi_2d_tile_w7": "J2D W7",
+    "loop_to_map_disjoint_strided": "L2M Disj.",
+    "loop_to_map_overlap_seq": "L2M Ovlp",
+    "loop_to_map_threshold_gather": "L2M Thresh",
+    "masked_store_const": "Mask St C",
+    "masked_store_sym": "Mask St K",
+    "mat_scaled_add": "Mat Sc Add",
+    "move_if_data_dep_nest": "Move If",
+    "quasi_affine_floor_div_scatter": "QA FDiv Sc",
+    "quasi_affine_mod_k_stripe": "QA Mod K",
+    "quasi_affine_pairwise_sum": "QA Pair",
+    "quasi_affine_reduce_even": "QA Even",
+    "reduce_inner_carry": "Inr Carry",
+    "reroll_gather": "Reroll Gth",
+    "reroll_saxpy7": "Reroll AX7",
+    "safety_column_stencil": "Col Stncl",
+    "safety_map_of_scans": "Map Scans",
+    "scan_levels_k1": "Lvl Scan 1",
+    "scan_levels_k32": "Lvl Scan32",
+    "scan_levels_k4": "Lvl Scan 4",
+    "scan_multi_5carry": "Scan 5Car",
+    "scan_multi_carry": "Scan MCar",
+    "scan_strided_2": "Scan Str 2",
+    "scan_strided_sym": "Scan Str K",
+    "thomas_solve": "Thomas",
+    "transc_log_sincos_sum": "Log SinCos",
+    "twin_reduction_shared_stencil": "Twin Red.",
+    "unroll_body_plus_remainder": "Unr. Rem.",
+    "unroll_partial_5_then_12": "Unr. 5+12",
+    "unroll_reduction_11_accs": "Unr. 11Acc",
+    "unrolled_dense": "Unr. Dense",
+    "unrolled_indirect": "Unr. Indir",
+    "unrolled_unit_step2": "Unr. Step2",
+    "vertical_flux_prefix_scan": "Flux Scan",
+    "wavefront_2d": "Wave 2D",
+    "wf_north_west": "Wave NW",
+    # CPF spelling families (cpf-workspace experiments/E5-spellings), not bench kernels.
+    "add_one": "Add One",
+    "gather_saxpy": "Gath. AXPY",
+    "half_shift_add": "Half Shift",
+    "heat3d_tiled_sweep": "Heat3D",
+    "indirect_add": "Indir. Add",
+    "jacobi2d_sweep_copy": "J2D Copy",
+    "jacobi2d_tiled_sweep": "J2D Tiled",
+    "jacobi2d_two_sweeps": "J2D Two",
+    "masked_copy": "Mask Copy",
+    "saxpy": "SAXPY",
+    "scale_by_two": "Scale x2",
+    "scatter": "Scatter",
+    "shift_add": "Shift Add",
+    "stride2_recurrence": "Str2 Rec.",
+    "strided_load": "Str. Load",
+    "strided_store": "Str. Store",
+    "sum": "Sum",
 }
 
 

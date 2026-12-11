@@ -49,21 +49,15 @@ __all__ = [
     "CATEGORY_TICK_PT",
     "CHAR_EM",
     "CONTROL_MARKER",
-    "Comparator",
     "DEFAULT_CONFIG",
     "DOT_ROW_HEIGHT_IN",
-    "DifferenceKey",
-    "DotColumn",
     "EXTRA_MARKERS",
     "FEW_KERNELS_NOTE",
-    "FigureConfig",
     "GROUPED_BY_DELIVERY",
     "GROUP_STEP",
     "LABEL_CHARS_PER_PT",
     "LINE_BAND",
     "MAX_X_TICKS",
-    "Measure",
-    "Mode",
     "MEASURES",
     "MEASURE_HEIGHT",
     "MEASURE_LABELS",
@@ -77,7 +71,6 @@ __all__ = [
     "PANEL_NAME_GID",
     "PAPER_CONFIG",
     "PER_COLUMN_TREATMENTS",
-    "Panel",
     "RELATIVE_LABELS",
     "SERVED_SPEEDUP_LABEL",
     "SHORT_NAMES",
@@ -88,13 +81,20 @@ __all__ = [
     "STAGGER_TICK_SHARE",
     "SUCCESS_HEADROOM",
     "SUCCESS_TICKS",
-    "SetupRow",
     "TICK_ALIASES",
     "TICK_LABEL_CLEARANCE_IN",
     "TITLE_ACRONYMS",
     "TITLE_SMALL_WORDS",
     "TREATMENT_NAMES",
     "VERDICT_MARKS",
+    "Comparator",
+    "DifferenceKey",
+    "DotColumn",
+    "FigureConfig",
+    "Measure",
+    "Mode",
+    "Panel",
+    "SetupRow",
     "alias_footnotes",
     "baseline_text",
     "category_tick",
@@ -238,7 +238,7 @@ class FigureConfig:
     interval_reach: float = 4.0
     #: The fewest kernels a dot-row mark's interval is drawn from; below it the key says why
     #: (:data:`FEW_KERNELS_NOTE`).
-    min_interval_kernels: int = summary.MIN_PAIRS_FOR_INTERVAL
+    min_interval_kernels: int = summary.MIN_INTERVAL_SAMPLES
     grid_width: float = 0.7
     spine_width: float = 0.8
     #: Join a setup to its own no-packet twin with a faint segment (:func:`draw_measure_row`).
@@ -396,7 +396,7 @@ def reduce_pair(
     timed = speedup_mask(paired, over)
     if not priced.any() or not timed.any():
         return None
-    score = summary.geomean_ci(score_ratio[timed])
+    score = summary.geomean_interval(score_ratio[timed])
     # A cost change is a ratio of arithmetic means (SC15: costs summarize with the arithmetic mean).
     cost = summary.mean_ratio_ci(
         paired.treated_tokens.to_numpy(dtype=float)[priced], paired.control_tokens.to_numpy(dtype=float)[priced]
@@ -1256,9 +1256,9 @@ class Comparator:
 
 
 def comparator_point(comparator: Comparator) -> SetupPoint:
-    """The comparator's one mark: the geomean of its valid kernels' speedups with its 95% log-t
-    interval (:func:`~hpcagent_bench.stats.summary.geomean_interval`, none below
-    :data:`~hpcagent_bench.stats.summary.MIN_PAIRS_FOR_INTERVAL` kernels), and its solved share."""
+    """The comparator's one mark: the geomean of its valid kernels' speedups with its 95% BCa
+    bootstrap interval (:func:`~hpcagent_bench.stats.summary.geomean_interval`, none below
+    :data:`~hpcagent_bench.stats.summary.MIN_INTERVAL_SAMPLES` kernels), and its solved share."""
     values = np.asarray(comparator.speedups, dtype=float)
     values = values[np.isfinite(values) & (values > 0.0)]
     speed = summary.geomean_interval(values)
@@ -1512,5 +1512,5 @@ def pairs_table(
         return table
     rules.require_costs(table, "score_change", ["baseline_ns", "native_ns"])
     rules.require_costs(table, "cost_ratio", ["control_tokens", "treated_tokens"])
-    rules.require_interval(table, "score_change", "score_change_low", "score_change_high")
-    return rules.require_interval(table, "cost_ratio", "cost_ratio_low", "cost_ratio_high")
+    rules.require_interval(table, "score_change", "score_change_low", "score_change_high", count="kernels")
+    return rules.require_interval(table, "cost_ratio", "cost_ratio_low", "cost_ratio_high", count="token_kernels")

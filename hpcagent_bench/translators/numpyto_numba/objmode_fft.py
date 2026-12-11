@@ -10,7 +10,8 @@ __all__ = ["OBJMODE_FFT_FUNCS", "FftObjmodeRewriter", "rewrite_fft_to_objmode"]
 
 #: ``np.fft.<attr>`` names rewritten to an ``objmode`` call. ``fft``/``ifft`` only (the single-axis
 #: form fft_1d.yaml uses) -- ``fftn``/``ifftn`` (fft_3d, ls3df_scf, vloc_psi_k_acc,
-#: bout_hasegawa_wakatani, cegterg, vexx_k: every OTHER np.fft user in the corpus) is untouched.
+#: bout_hasegawa_wakatani, cegterg, vexx_k: every OTHER np.fft user in the corpus) is untouched: an objmode result
+#: has one declared dtype, so a float32 run of a float64 kernel would mix precisions downstream (1.1).
 OBJMODE_FFT_FUNCS = frozenset({"fft", "ifft"})
 
 
@@ -23,19 +24,23 @@ class FftObjmodeRewriter(ast.NodeTransformer):
     operand ``ranks`` cannot rank stays a plain call, which numba refuses.
     """
 
-    __slots__ = ("ranks", "used")
+    __slots__ = ("complex_type", "ranks", "used")
 
-    def __init__(self, ranks: dict[str, int]) -> None:
+    def __init__(self, ranks: dict[str, int], complex_type: str = "complex128") -> None:
         self.ranks = ranks
+        #: numpy's result dtype: complex64 for a float32 kernel (NumPy 2 keeps single precision), else complex128.
+        self.complex_type = complex_type
         self.used = False
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        """Rewrite the function with its own rank table."""
         outer, self.ranks = self.ranks, rank_table(node, self.ranks)
         self.generic_visit(node)
         self.ranks = outer
         return node
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
+        """Run an FFT assignment in object mode through a typed temporary."""
         self.generic_visit(node)
         call = node.value
         if not (
@@ -61,7 +66,9 @@ class FftObjmodeRewriter(ast.NodeTransformer):
                         func=name_("objmode"),
                         args=[],
                         keywords=[
-                            ast.keyword(arg=tmp, value=ast.Constant(value=f"complex128[{','.join(':' * rank)}]"))
+                            ast.keyword(
+                                arg=tmp, value=ast.Constant(value=f"{self.complex_type}[{','.join(':' * rank)}]")
+                            )
                         ],
                     ),
                     optional_vars=None,
@@ -73,12 +80,12 @@ class FftObjmodeRewriter(ast.NodeTransformer):
         return [with_block, assign_back]
 
 
-def rewrite_fft_to_objmode(src: str, ranks: dict[str, int]) -> tuple[str, bool]:
+def rewrite_fft_to_objmode(src: str, ranks: dict[str, int], complex_type: str = "complex128") -> tuple[str, bool]:
     """``src`` with every ``np.fft.fft``/``ifft`` assignment of a ranked operand routed through ``objmode`` (see
     :class:`FftObjmodeRewriter`). Returns ``(rewritten_src, used)`` -- ``used`` tells the caller
     whether to add the ``objmode`` import."""
     tree = ast.parse(src)
-    rewriter = FftObjmodeRewriter(ranks)
+    rewriter = FftObjmodeRewriter(ranks, complex_type)
     tree = rewriter.visit(tree)
     if not rewriter.used:
         return src, False
