@@ -25,6 +25,7 @@ SERVED = {
     "qwen38swissai": 131072,
     "glm53flashswissai": 131072,
     "kimik31swissai": 131072,
+    "kimik31mxfp4swissai": 131072,
     "apertus15": 262144,
 }
 
