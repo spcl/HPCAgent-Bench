@@ -94,6 +94,7 @@ PINNED_PACKETS = (
     "cpf-gpu-standard-bare",
     "cpf-cpu-lean-bare",
     "build-check",
+    "cpf-gpu-lean-nospec",
     # a plugin's packet registers after every shipped one, so a new shipped packet moves its slot
     "autokernel",
 )

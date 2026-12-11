@@ -945,6 +945,7 @@ class Cpf(Section):
     hints: HintDetail
     form: FormKind
     premises: bool
+    specialize: bool
     verified_only: bool
     dace_commit: Annotated[str, AfterValidator(full_commit_or_empty)]
 
