@@ -1,6 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Array contraction: an elementwise scratch temporary read once is recomputed at its read, never stored.
+"""Array contraction: an elementwise scratch temporary is recomputed at its read, never stored. Read once, any pure
+expression qualifies. Read several times, only a tiny one does (``MAX_RECOMPUTE_OPS``).
 
 Slice fusion leaves every whole-array statement as its own loop nest over its own local, so a NumPy chain such as
 ``ix_b[:] = ix; g = vol[ix_b, ...]; s = np.sum(w * g, axis=...)`` allocates every intermediate at full size. In
@@ -28,6 +29,9 @@ REAL_DTYPES = frozenset(
 
 #: Fill kinds whose elements exist before the producer writes them: a read outside its range sees them.
 FILLED_KINDS = frozenset({"zeros", "zeros_like", "ones", "ones_like", "full", "full_like"})
+
+#: Most operations an expression may have to be recomputed at each of several reads (``pos[i, k] - pos[j, k]`` has 3).
+MAX_RECOMPUTE_OPS = 3
 
 
 def is_cast(call: ast.Call) -> bool:
@@ -150,6 +154,62 @@ class Substitute(ast.NodeTransformer):
         return copy.deepcopy(value) if value is not None else node
 
 
+def op_count(expr: ast.expr) -> int:
+    """Operations ``expr`` evaluates: arithmetic, comparisons, selections and element reads."""
+    return sum(
+        isinstance(node, (ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp, ast.Subscript))
+        for node in walk_nodes(expr)
+    )
+
+
+def slice_index(read: ast.Subscript) -> list[ast.expr]:
+    """The index expressions of one subscript."""
+    return list(read.slice.elts) if isinstance(read.slice, ast.Tuple) else [read.slice]
+
+
+def read_path(
+    block: list[ast.stmt], position: int, read: ast.Subscript, params: list[str], rhs: ast.expr
+) -> list[ast.AST] | None:
+    """The nodes from the statement after the producer down to ``read`` when ``read`` may recompute ``rhs``
+    (one index per loop variable, nothing ``rhs`` reads written in between, no math call multiplied by extra
+    loops), else ``None``."""
+    index = slice_index(read)
+    if len(index) != len(params) or any(isinstance(elt, ast.Slice) for elt in index):
+        return None
+    later = next(
+        (
+            (offset, path)
+            for offset, other in enumerate(block[position + 1 :], position + 1)
+            if (path := path_to(other, read))
+        ),
+        None,
+    )
+    if later is None:
+        return None
+    offset, path = later
+    written = set().union(*(stored_names(other) for other in block[position + 1 : offset + 1]))
+    if written & (names_read(rhs) - set(params)):
+        return None
+    # Loops the read sits in and the producer does not: a math call there runs once per extra iteration.
+    extra = {node.target.id for node in path if isinstance(node, ast.For) and isinstance(node.target, ast.Name)}
+    used = set().union(*(names_read(elt) for elt in index))
+    if has_call(rhs) and extra - used:
+        return None
+    return path
+
+
+def recompute(read: ast.Subscript, parent: ast.AST, params: list[str], rhs: ast.expr, dtype: str | None) -> None:
+    """Replace ``read`` (a child of ``parent``) by ``rhs`` at the read's indices."""
+    value = Substitute(dict(zip(params, slice_index(read), strict=True))).visit(copy.deepcopy(rhs))
+    if dtype is not None and dtypes.is_integer(dtype):
+        value = ast.Call(func=numpy_attribute(dtype), args=[value], keywords=[])
+    for field, child in ast.iter_fields(parent):
+        if child is read:
+            set_field(parent, field, value)
+        elif isinstance(child, list):
+            set_field(parent, field, [value if item is read else item for item in child])
+
+
 def contract_once(kir: KernelIR, protected: set[str]) -> str | None:
     """Contract the first temporary that qualifies; its name, or ``None``."""
     tree = kir.tree
@@ -176,41 +236,18 @@ def contract_once(kir: KernelIR, protected: set[str]) -> str | None:
                 continue
             allocations = [other for other in block[:position] if is_allocation(other, name)]
             reads = loads.get(name, [])
-            # Every mention is an allocation, the producer's store or the one read.
-            if len(reads) != 1 or mentions[name] != len(allocations) + 2 or name in names_read(rhs):
+            # Every mention is an allocation, the producer's store or a read.
+            if not reads or mentions[name] != len(allocations) + 1 + len(reads) or name in names_read(rhs):
                 continue
-            read = reads[0]
-            index = read.slice.elts if isinstance(read.slice, ast.Tuple) else [read.slice]
-            if len(index) != len(params) or any(isinstance(elt, ast.Slice) for elt in index):
+            # A temporary read more than once is recomputed at each read: only a tiny expression pays for that.
+            if len(reads) > 1 and op_count(rhs) > MAX_RECOMPUTE_OPS:
                 continue
-            later = next(
-                (
-                    (offset, path)
-                    for offset, other in enumerate(block[position + 1 :], position + 1)
-                    if (path := path_to(other, read))
-                ),
-                None,
-            )
-            if later is None:
+            paths = [read_path(block, position, read, params, rhs) for read in reads]
+            if any(path is None for path in paths):
                 continue
-            offset, path = later
-            written = set().union(*(stored_names(other) for other in block[position + 1 : offset + 1]))
-            if written & (names_read(rhs) - set(params)):
-                continue
-            # Loops the read sits in and the producer does not: a math call there runs once per extra iteration.
-            extra = {node.target.id for node in path if isinstance(node, ast.For) and isinstance(node.target, ast.Name)}
-            used = set().union(*(names_read(elt) for elt in index))
-            if has_call(rhs) and extra - used:
-                continue
-            value = Substitute(dict(zip(params, index, strict=True))).visit(copy.deepcopy(rhs))
-            if dtype is not None and dtypes.is_integer(dtype):
-                value = ast.Call(func=numpy_attribute(dtype), args=[value], keywords=[])
-            parent = path[-2]
-            for field, child in ast.iter_fields(parent):
-                if child is read:
-                    set_field(parent, field, value)
-                elif isinstance(child, list):
-                    set_field(parent, field, [value if item is read else item for item in child])
+            for read, path in zip(reads, paths, strict=True):
+                assert path is not None
+                recompute(read, path[-2], params, rhs, dtype)
             block[:] = [other for other in block if other is not stmt and not any(other is a for a in allocations)]
             return name
     return None
@@ -222,12 +259,12 @@ def names_read(expr: ast.AST) -> set[str]:
 
 
 def contract_elementwise_temporaries(kir: KernelIR) -> list[str]:
-    """Recompute, at its one read, every scratch local a perfect loop nest fills elementwise from a pure
+    """Recompute, at each read, every scratch local a perfect loop nest fills elementwise from a pure
     expression, and drop the local; repeated to a fixed point, so a chain folds into its last consumer.
 
     A temporary qualifies when it is a function-local scratch array (not a parameter, not filled by its
     constructor, never reshaped), its producer writes ``T[v0, ..., vk]`` at exactly the nest's variables, the
-    one read indexes every axis, and nothing the producer read is written before the read. A read in loops the
+    reads index every axis, and nothing the producer read is written before a read. A read in loops the
     producer is not in recomputes the expression per extra iteration; that is allowed only for call-free
     expressions (index arithmetic, products, gathers), so a contraction never multiplies a math call.
 
