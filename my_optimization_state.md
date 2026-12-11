@@ -33,7 +33,7 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 
 ---
 
-## Per-Kernel Breakdown: GPU Algorithmic Changes & Library Reference Rationale
+## Per-Kernel Breakdown: GPU Algorithmic Changes, Library Reference Rationale & Roofline Ceiling
 
 ### 1. `gaussian` (`dense_linear_algebra`, FP32, $N = 6{,}307$)
 * **Algorithmic Changes (NumPy/Numba → GPU Triton):**
@@ -42,6 +42,9 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 * **Library Reference (`gaussian_lib.py`, `21.99 ms`, Triton = `0.47x` of Lib):**
   * *What & why:* **NVIDIA cuSOLVER + cuBLAS** (`cusolverDnSgetrf(..., devIpiv=NULL)` + `cublasStrsm`, timed-only, with thin `~1.2 ms` `cublasSgeam` row↔col transpose and lower-triangle zeroing).
   * *Why it makes sense:* Passing `devIpiv=NULL` disables pivoting to compute the **exact** unpivoted $A = LU$ factorization required by the benchmark, and `cublasStrsm` applies $L^{-1}b$. No single cuSOLVER call exists for row-major forward-elimination-only, so this is the exact minimal library composition. The `2.11x` gap reflects cuSOLVER's fused `__shared__` panel LU (zero Python launch loop) and native SASS `SGEMM`.
+* **Optimization State & Roofline Gap (`44.2%` Emp / `15.9%` Alg FP32 Roof — Pure-Triton Ceiling):**
+  * *Why we cannot optimize further in pure Triton:* Rounds 2–4 experimentally proved the exact Pareto limit of blocked LU in Triton: 2-level recursion (`NB=256/32`) regressed to `83.0 ms` from Python launch overhead (`1,083` launches); larger `NB=128` regressed to `55.1 ms` because the sequential $O(N^2 \cdot \text{NB})$ panel/TRSM time doubled (`38.2 ms`); and swizzled `128×128` GEMM + strip TRSM regressed to `51.4 ms` from tile-tail waste on shrinking `(N - k) × (N - k)` submatrices.
+  * *Explaining the roofline gap:* The `15.9%` Algorithmic roof (`46.5 ms` vs. `~7.2 ms` ideal FP32 compute floor) comes from three unavoidable costs: (1) `~20 ms` in sequential `NB=64` diagonal/TRSM panels (low parallelism on `64`-wide strips, Amdahl's law), (2) `~4–5 ms` of Python dispatch latency across `393` sequential launches, and (3) `~22 ms` in FP32 `tl.dot` trailing GEMMs (`44.2%` Emp roof because Triton's FP32 `tl.dot` without TF32 trails cuBLAS's hand-tuned SASS `SGEMM` and suffers shrinking-matrix occupancy drops as `k → N`).
 
 ### 2. `reduce_2d` (`dense_linear_algebra`, FP32, $23{,}169 \times 23{,}169$)
 * **Algorithmic Changes (NumPy/Numba → GPU Triton):**
@@ -50,6 +53,9 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 * **Library Reference (`reduce_2d_lib.py`, `5.16 ms`, Triton = `0.97x` of Lib):**
   * *What & why:* **Direct single library call** to **NVIDIA CUB (CCCL)** `cub::DeviceSegmentedReduce::Sum` (timed-only) using a zero-memory Thrust strided offset iterator (`i -> i * M`).
   * *Why it makes sense:* Exact row-wise FP32 reduction with zero extra HBM offset traffic. Triton matches NVIDIA CUB within `3.3%`.
+* **Optimization State & Roofline Gap (`96.6%` Emp / `91.9%` Alg Roof — Hardware DRAM Ceiling):**
+  * *Why we cannot optimize further:* Already saturating `424 GB/s` out of the RTX 5060 Ti's `448 GB/s` theoretical GDDR7 peak (`mem_traffic_amp = 1.002x`, matching NVIDIA CUB `5.16 ms` within `0.17 ms`).
+  * *Explaining the roofline gap:* The tiny `3.4%` Empirical gap (`8.1%` Algorithmic gap) is strictly physical GDDR7 refresh/ECC/controller efficiency overhead plus `~0.15 ms` kernel launch/tail drain across `23,169` rows (`4.8 ms` absolute theoretical DRAM floor for `2.147 GB`).
 
 ### 3. `seissol_batched_gemm` (`dense_linear_algebra`, FP32, `batch = 454,500`, `(84, 9) @ (9, 9)`)
 * **Algorithmic Changes (NumPy/Numba → GPU Triton):**
@@ -58,6 +64,9 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 * **Library Reference (`seissol_batched_gemm_lib.py`, `18.19 ms`, Triton = `1.71x` of Lib):**
   * *What & why:* **Direct single library call** to **NVIDIA cuBLASLt** `cublasLtMatmul` (`CUBLAS_COMPUTE_32F` strict IEEE FP32, `beta=1.0`, zero copies) with heuristic autotuning across row- and col-major layouts in `prepare_untimed` (mirroring `@triton.autotune`).
   * *Why it makes sense (and why Triton wins `1.71x`):* Reshaping contiguous `(B, 84, 9)` to `(84B, 9)` is an exact single tall-skinny GEMM. Precompiled cuBLASLt tiles waste `44%–72%` of lanes and lose 16 B alignment on tiny non-power-of-2 `N = K = 9`, achieving only `234 GB/s`—empirically reproducing why SeisSol built its own JIT code generator (`GemmForge`).
+* **Optimization State & Roofline Gap (`90.3%` Emp / `87.5%` Alg Roof — Hardware DRAM Ceiling):**
+  * *Why we cannot optimize further:* Purely DRAM-bandwidth bound (`AI = 1.5 FLOP/B` over `4.12 GB` compulsory read `I` + read-modify-write `Q`), achieving `396 GB/s` with `mem_traffic_amp = 0.997x` (optimal zero-redundancy traffic) and beating autotuned NVIDIA cuBLASLt by `1.71x`.
+  * *Explaining the roofline gap:* The `~10%` gap to the `9.2 ms` (`448 GB/s`) peak DRAM floor comes from simultaneous read+write GDDR7 bus turnaround (`2.75 GB` read + `1.37 GB` write) and unaligned `9`-float (`36 B`) row strides crossing 128 B cache-line boundaries (note `work_amp = 3.16x` from `16×16` `tl.dot` padding is completely hidden under DRAM bandwidth!).
 
 ### 4. `smith_waterman` (`dynamic_programming`, INT32, $N = 32{,}270$)
 * **Algorithmic Changes (NumPy/Numba → GPU Triton):**
@@ -66,6 +75,9 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 * **Library Reference (`smith_waterman_lib.py`, `23.59 ms`†, Triton = `0.41x` of Lib):**
   * *What & why:* **Native CUDA C++ `64×64` `__shared__` persistent atomic-ticket wavefront + Blackwell hardware DPX `__vimax3_s32`** (timed-only; restored R1 over slower R2 `37.24 ms` `32×64` 1-warp variant).
   * *Why it makes sense:* **No maintained CUDA 13 bioinformatics library writes the full 4.17 GB `(N+1)×(N+1)` DP table** (`CUDASW++ 4.0`, `GASAL2`, `ADEPT`, `MASA-CUDAlign` are score-only or batched short-read). This native CUDA+DPX kernel solves the exact full-table problem and cleanly isolates the `2.43x` hardware-feature gap (user `__shared__` 2D arrays + single-cycle DPX `__vimax3_s32` unavailable in Triton).
+* **Optimization State & Roofline Gap (`18.3%` Emp / `17.0%` Alg INT Roof — Pure-Triton Ceiling):**
+  * *Why we cannot optimize further in pure Triton:* Iter 3 already drove DRAM amplification down to `1.15x` (near-optimal coalesced writeback of `4.17 GB`), eliminated launch overhead (`0.94x`), and cut instructions/IntOp from `36.3 → 11.2`. Any further speedup requires (1) user-managed `__shared__` 2D tiles (so anti-diagonal reads/writes never hit L1/L2 `ad_buf` address generation), (2) warp-level register shuffles (`__shfl_up_sync`), and (3) Blackwell hardware DPX (`__vimax3_s32`)—all of which Triton does not expose (directly proven by our native CUDA+DPX reference hitting `23.59 ms`).
+  * *Explaining the roofline gap:* The `17.0%` Algorithmic roof (`57.3 ms` vs. `~9.7 ms` theoretical floor) splits cleanly into: (1) the `~2.4x` pure-Triton vs. CUDA+DPX instruction/L1-staging gap (`57.3 ms → 23.6 ms`, `11.2` SASS inst/IntOp + anti-diagonal ramp-up/ramp-down occupancy loss at corners of the `32k×32k` matrix), and (2) the remaining `23.6 ms → 9.7 ms` gap from sequential tile-to-tile synchronization (`__syncthreads` / `__threadfence` per `64×64` tile) on top of the `9.3 ms` compulsory `4.17 GB` DRAM writeback floor.
 
 ### 5. `needleman_wunsch` (`dynamic_programming`, INT32, $N = 32{,}270$)
 * **Algorithmic Changes (NumPy/Numba → GPU Triton):**
@@ -74,6 +86,9 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 * **Library Reference (`needleman_wunsch_lib.py`, `23.55 ms`†, Triton = `0.46x` of Lib):**
   * *What & why:* **Rodinia-style native CUDA C++ `64×64` `__shared__` persistent wavefront + Blackwell DPX `__vimax3_s32`** (timed-only; restored R1 over slower R2 `37.26 ms`).
   * *Why it makes sense:* Matches the literal upstream Rodinia CUDA `nw` full-table problem upgraded with modern DPX and single-launch wavefront scheduling (no maintained CUDA 13 bio-library outputs the 4.17 GB table), isolating the `2.17x` `__shared__` + DPX ceiling.
+* **Optimization State & Roofline Gap (`20.6%` Emp / `19.0%` Alg INT Roof — Pure-Triton Ceiling):**
+  * *Why we cannot optimize further in pure Triton:* Identical structural ceiling to `smith_waterman` (`1.15x` DRAM amp, `0.94x` launch overhead, `12.8` SASS inst/IntOp); slightly faster than SW (`51.2` vs. `57.3 ms`) only because it omits the `max(0, ·)` floor.
+  * *Explaining the roofline gap:* Same exact decomposition as `smith_waterman`: `51.2 ms → 23.6 ms` (`2.17x`) is the missing `__shared__` + Blackwell DPX `__vimax3_s32` gap, and `23.6 ms → 9.7 ms` is wavefront corner ramp-up/down + tile-level synchronization overhead over the `9.3 ms` `4.17 GB` DRAM writeback floor.
 
 ### 6. `pagerank` (`graph_traversal`, FP32, $N = 22{,}819$, 100 sweeps)
 * **Algorithmic Changes (NumPy/Numba → GPU Triton):**
@@ -82,6 +97,9 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 * **Library Reference (`pagerank_lib.py`, `488.76 ms`, Triton = `0.99x` of Lib):**
   * *What & why:* **Direct NVIDIA library calls** (`100× cublasSgemv` + `100× cub::DeviceReduce::Sum`, timed-only) plus two tiny `<0.5%` 1D epilogue kernels (`add_teleport`, `normalize_rank` avoiding host sync).
   * *Why it makes sense:* Exact dense power iteration without changing data representation (unlike `cugraph.pagerank`, which requires sparse CSR). Triton matches cuBLAS within `1.2%`.
+* **Optimization State & Roofline Gap (`96.1%` Emp / `96.2%` Alg Roof — Dense Hardware DRAM Ceiling):**
+  * *Why we cannot optimize further (within dense GEMV):* Streaming `100 × 2.083 GB = 208.3 GB` through DRAM at `422 GB/s` (`mem_traffic_amp = 1.002x`, `launch_overhead = 1.00x`) hits `96.2%` of the `465 ms` physical DRAM floor and matches NVIDIA cuBLAS (`488.8 ms`) within `1.2%`.
+  * *Explaining the roofline gap:* The tiny `3.8%` gap to `100%` is purely physical GDDR7 sustained-vs-peak efficiency plus `~2 ms` of `100×` L1-normalization vector sweeps. *(Only changing the data representation inside the call to sparse CSR on the 15%-dense input could beat the dense roofline—intentionally noted as future potential only.)*
 
 ### 7. `bellman_ford` (`graph_traversal`, FP32, $N = 30{,}000$, dense 15% edges = `135M`)
 * **Algorithmic Changes (NumPy/Numba → GPU Triton):**
@@ -90,6 +108,9 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 * **Library Reference (`bellman_ford_lib.py`, `10.06 ms`, Triton = `0.91x` of Lib):**
   * *What & why:* **CUDA C++ + NVIDIA CUB** (`cub::DeviceSelect::Flagged` frontier compaction + 4×-unrolled coalesced dense row-min, timed-only).
   * *Why it makes sense:* No GPU library offers dense tropical `(min, +)` GEMV. In Round 1 we tested **RAPIDS `pylibcugraph.sssp`** on pre-converted CSR and measured **`2,077.29 ms`** (+ `4.53 s` dense→CSR prep) because `cugraph.sssp` is designed for sparse low-degree graphs and suffers catastrophic `4,500`-way `atomicMin` contention on `135M` edges over `30k` vertices. Replacing cuGraph with dense CUDA+CUB gives a true, zero-caveat dense-input ceiling (`206×` faster than cuGraph), and Triton is within `9.7%` of it.
+* **Optimization State & Roofline Gap (`95.7%` Emp / `301%`* Alg Roof — Near Hardware DRAM Floor):**
+  * *Why we cannot optimize further:* On a 15%-dense random graph with weights in `[1, 10]`, ~96% of vertices improve on Sweep 2, forcing Sweep 3 to read `~3.45 GB` of the `3.6 GB` dense matrix (`3.45 GB / 448 GB/s = 7.7 ms` hard physical floor; `~8.9 ms` total across all 4 sweeps). Our Triton kernel already streams at `425 GB/s` (`95.7%` Emp roof) and trails native CUDA+CUB (`10.06 ms`) by less than `1.0 ms` (`9.7%`), which is purely PyTorch's `torch.nonzero` frontier compaction vs. CUB `DeviceSelect::Flagged`. Note converting dense→CSR inside the call costs `>10.4–18.5 ms`—slower than solving directly in dense form!
+  * *Explaining the roofline gap:* Empirical roof is already saturated (`95.7%`); Algorithmic roof reads `301%` (`>100%`) solely because the roofline model's $B_{\min}$ assumes full-matrix dense sweeps whereas frontier compaction skips inactive rows (`mem_traffic_amp = 0.15x` relative to full sweeps).
 
 ### 8. `bfs` (`graph_traversal`, INT64, $N = 30{,}000$, dense 15% edges = `135M`)
 * **Algorithmic Changes (NumPy/Numba → GPU Triton):**
@@ -98,6 +119,9 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 * **Library Reference (`bfs_lib.py`, `0.170 ms`, Triton = `0.40x` of Lib):**
   * *What & why:* **Single-launch CUDA C++ cooperative push/pull dense BFS** (`cudaLaunchCooperativeKernel` + `__any_sync` warp early-exit, timed-only).
   * *Why it makes sense:* No prebuilt GPU library runs dense-matrix BFS. In Round 1 we tested **RAPIDS `pylibcugraph.bfs`** on pre-converted CSR and measured **`12.90 ms`** (+ `1.46 s` dense→CSR prep) because directed graphs disable cuGraph's direction optimization, forcing push-only traversal over `135M` CSR edges (`540 MB`). Native cooperative CUDA solves the exact dense problem (`76×` faster than cuGraph) and cleanly isolates Triton's `~0.26–0.38 ms` Python launch floor.
+* **Optimization State & Roofline Gap (`44.0%` Emp / `3630%`* Alg Roof — Python/Triton Launch-Floor Ceiling):**
+  * *Why we cannot optimize further in Python/Triton:* Actual GPU kernel execution is already **`53 µs`** (`0.053 ms` in NCU, 1 single kernel launch!). The remaining **`0.376 ms` (`88%` of wall time!)** is the irreducible Python + Triton cooperative-kernel dispatch latency (proven by native C++ `bfs_lib.py` running in `0.170 ms` with the exact same algorithm).
+  * *Explaining the roofline gap:* Empirical roof is `44.0%` only because the kernel finishes in `53 µs`—too short to fill all DRAM pipelines across all 36 SMs before early-exiting after `~10 MB` of reads. Algorithmic roof exceeds `100%` (`3630%`) because pull-mode early exit skips `99.86%` of the `7.2 GB` dense matrix (`mem_traffic_amp = 0.0014x`).
 
 ### 9. `triangle_count` (`graph_traversal`, INT64, directed CSR DAG: `NV=158k`, `NE=10.1M`)
 * **Algorithmic Changes (NumPy/Numba → GPU Triton):**
@@ -106,6 +130,9 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 * **Library Reference (`triangle_count_lib.py`, `13.33 ms`, Triton = `0.54x` of Lib):**
   * *What & why:* **Exact upstream GraphAIBench CUDA kernel** `triangle_bs_warp_edge` (1 warp per edge, cooperative 32-sample `__shared__` cache, 2-phase binary search, `__shfl_down_sync` warp reduction, timed-only).
   * *Why it makes sense:* `triangle_count_numpy.py` was literally ported from `GraphAIBench`'s `bs_warp_edge.cuh`. In Round 1 we tested **RAPIDS `pylibcugraph.triangle_count`**, which took **`168.55 ms`** (+ `410 ms` DAG symmetrization) because cuGraph requires an undirected `2×`-edge graph (`20.2M` edges) and performs per-vertex atomic counting. Upstream `triangle_bs_warp_edge` is `12.6×` faster, needs zero untimed symmetrization, and cleanly measures the `1.86x` gap from Triton lacking cooperative per-warp `__shared__` caches and warp-ballot reductions.
+* **Optimization State & Roofline Gap (`64.2%` Emp / `1.55%` Alg INT Roof — Pure-Triton Ceiling):**
+  * *Why we cannot optimize further in pure Triton:* Iter 2 already pushes the RTX 5060 Ti's integer instruction pipeline to **`7.52 TInst/s` (`64.7%` of theoretical INT32 issue peak!)** with `num_warps=1` (zero idle warps) and `int32` arithmetic. Closing the `1.86x` gap to upstream GraphAIBench CUDA (`13.33 ms`) requires per-warp cooperative 32-sample `__shared__` caching (`cache[warp_id][lane]`) and warp-level `__ballot_sync` / merge-path intersections, which core Triton cannot express.
+  * *Explaining the roofline gap:* The stark split between **`64.2%` Emp Roof** and **`1.55%` Alg Roof** (`146.7` SASS inst/IntOp, `8.79x` DRAM amp) is a textbook algorithmic/accounting gap: the algorithmic model counts ideal linear merge $O(d_u + d_v)$ (`1` comparison per element), whereas warp-vectorized binary search performs $O(d_{\min} \log d_{\max})$ loop iterations with predicated masking across divergent list lengths (`147` SASS instructions per algorithmic op, hitting `64.7%` of physical INT issue peak!).
 
 ### 10. `sptrsv_level` (`sparse_linear_algebra`, FP64, CSR `boneS10`, $N = 915\text{k}$, $\text{NNZ}_L = 28.2\text{M}$, `2,367` levels)
 * **Algorithmic Changes (NumPy/Numba → GPU Triton):**
@@ -114,6 +141,9 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 * **Library Reference (`sptrsv_level_lib.py`, `9.17 ms`, Triton = `0.58x` of Lib):**
   * *What & why:* **Direct single library call** to **NVIDIA cuSPARSE** (`cusparseSpSV_analysis` once in `prepare_untimed`, `cusparseSpSV_solve` timed, `cleanup_untimed` teardown).
   * *Why it makes sense:* Exact match to the benchmark's amortized analysis/solve contract (`sptrsv_level_analyze` runs outside timing in `initialize()`). The `6.58 ms` gap (`1.72x`) matches `2,367 × ~2.6 µs` global `grid_sync` barriers in Triton vs. cuSPARSE's thread/warp-level sync-free spin-wait.
+* **Optimization State & Roofline Gap (`22.1%` Emp / `7.21%` Alg FP64 Roof — Pure-Triton Ceiling):**
+  * *Why we cannot optimize further in pure Triton:* Launch overhead is already eliminated (`0.992x`) and DRAM traffic is at the theoretical minimum (`mem_traffic_amp = 1.032x`, zero redundant matrix reads). Beating `15.75 ms` requires **synchronization-free thread/warp-level spin-waiting** on per-row atomic dependency counters (Liu et al. 2016 / CapelliniSpTRSV 2020 / cuSPARSE `SpSV` `9.17 ms`) so ready rows fire asynchronously without global barriers—impossible in CTA-synchronous Triton.
+  * *Explaining the roofline gap:* The `7.21%` Algorithmic roof (`15.75 ms` vs. `1.09 ms` ideal DRAM streaming floor for `480 MB`) is **entirely dependence-latency and barrier-bound**, NOT bandwidth-bound: `Oberwolfach/boneS10` has `2,367` sequential levels (average only `386` rows/level across `36` SMs, many narrow tail levels with `<50` rows!). Executing `2,367` global `grid_sync` barriers alone costs `~6.5 ms` (`15.75 - 9.17 = 6.58 ms`), and the remaining `~9 ms` (even in cuSPARSE!) is serialized dependency-chain latency + irregular `x[col]` L2-coherent gathers.
 
 ### 11. `dbcsr` (`sparse_linear_algebra`, FP64, $574 \times 574 \times 574$ blocks of `22×22`, ~16.6% block density)
 * **Algorithmic Changes (NumPy/Numba → GPU Triton):**
@@ -122,6 +152,9 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 * **Library Reference (`dbcsr_lib.py`, `757.72 ms`, Triton = `1.97x` of Lib):**
   * *What & why:* **NVIDIA cuBLAS** double-buffered outer-product `cublasDgemm((n_A(k)·22) × 22 @ 22 × (n_B(k)·22))` overlapped across two CUDA streams with race-free scatter-add into `C` (timed-only; upgraded from Round 1's `1192.6 ms` tiny-block `cublasDgemmBatched`).
   * *Why it makes sense (and why Triton wins `1.97x`):* CUDA 12/13 removed legacy `bsrgemm2` and `cusparseSpMM` BSR only supports `BSR × Dense` (`6×` extra FLOPs), so outer-product `cublasDgemm` is the strongest pure-cuBLAS zero-waste-FLOP baseline. Yet it must write `20 GB` of intermediate `P_k`, read `20 GB` back, and do `40 GB` of strided unaligned `C` RMWs (`47×` more output traffic than our output-stationary Triton kernel)—empirically reproducing why CP2K built its own JIT small-matrix library (`libsmm_acc`).
+* **Optimization State & Roofline Gap (`94.0%` Emp / `83.5%` Alg FP64 Roof — Hardware FP64 Ceiling):**
+  * *Why we cannot optimize further in pure Triton:* Saturating **`94.0%` of the RTX 5060 Ti's empirical FP64 DFMA peak** (`364 GFLOP/s` theoretical peak → `309 ms` absolute FP64 hardware speed-of-light for `112.65 GFLOP`), while beating NVIDIA cuBLAS by `1.97x`.
+  * *Explaining the roofline gap:* The entire `~16.5%` Algorithmic gap (`309 ms → 373–385 ms`) is **100% accounted for by irreducible power-of-2 padding** in Triton: `tl.arange` requires power-of-2 dimensions, so tiling `bs = 22` with `SUB = 8` covers `24 × 24` (`work_amp = (24/22)^2 = 1.190x` → `309 ms × 1.190 = 368 ms`, matching our measured time to within `2–4%`!). Only non-power-of-2 exact `22×22` CUDA register codegen (`libsmm_acc`) can recover that last `19%`.
 
 ### 12. `spgemm_hash` (`sparse_linear_algebra`, INT64, boolean CSR $262\text{k} \times 262\text{k}$, `nnz_A=3.67M`, `nnz_B=4.19M`)
 * **Algorithmic Changes (NumPy/Numba → GPU Triton):**
@@ -130,6 +163,9 @@ Tracks the finalized optimization snapshot, algorithmic transformations (NumPy/N
 * **Library Reference (`spgemm_hash_lib.py`, `32.92 ms`, Triton = `0.78x` of Lib):**
   * *What & why:* **Direct NVIDIA cuSPARSE** `cusparseSpGEMM` (`workEstimation` + `compute` + `copy`, `CUSPARSE_INDEX_32I`, timed-only, with `~0.5 ms` `i64↔i32` cast and cached dummy `fp32` ones).
   * *Why it makes sense:* Standard readily available CUDA 13 CSR SpGEMM library (caveat: computes dummy `fp32` values in addition to boolean structure; exact boolean-only upstream library is `cuBool`, built from source). Being within `28%` (`0.78x`) of closed-source cuSPARSE without `__shared__` `atomicCAS` confirms pure-Triton optimality.
+* **Optimization State & Roofline Gap (`30.2%` Emp / `2.99%` Alg INT Roof — Pure-Triton Ceiling):**
+  * *Why we cannot optimize further in pure Triton:* Binned `tl.sort` is already at `80.2%` of DRAM roof (`4.9 ms`), leaving `~36 ms` in the two vectorized L2 hash passes. Round 4 (`NUM_CTAS = 72`) experimentally proved the hard **L2-capacity vs. L2-latency Pareto limit** in Triton: shrinking scratch tables to fit L2 cut DRAM traffic `2.9×` (`5.26 → 1.81 GB`), **but** running only `2` warps/SM starved pointer-chasing latency hiding and regressed wall time to `93.2 ms` (`2.27×` slower)! Breaking past `~41–42 ms` requires **per-warp `__shared__` hash tables with shared-memory `atomicCAS`** (`nsparse` / `cuSPARSE` `32.9 ms`), which core Triton cannot express.
+  * *Explaining the roofline gap:* The `30.2%` Empirical roof reflects pointer-chasing stalls on random open-addressing hash probes in L2/DRAM (`mem_traffic_amp = 9.76x` from scratch hash tables spilling beyond the 32 MB L2 at `NUM_CTAS = 256` to keep 8 warps/SM active). The `2.99%` Algorithmic roof reflects `92.4` SASS instructions per algorithmic hash probe (predicated lane masking across variable-length CSR rows + hash/wrap/probe loop control + post-hash sorting).
 
 ---
 
