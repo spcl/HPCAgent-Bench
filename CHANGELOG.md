@@ -105,6 +105,10 @@
 - Camera-ready selections: tags `llr40b` and `llr80b` (a second per-level LLR draw, 24 + 16, seed 1, without
   `llr40`, for the camera-ready LLR80) and model `kimik31mxfp4swissai` (Kimi-K3.1-Pro mxfp4 on Swiss AI keys 1-5).
 
+- The fused-job judge sizing key `JUDGE_AGENTS_PER_NODE` is renamed `AGENTS_PER_JUDGE_NODE` (agents per judge
+  node, `[common]` default 40; `fuse_setups.judge_nodes` reads it as the divisor for the agents running at
+  once). The old spelling is still accepted as a fallback when the new name is unset, so envs rendered before
+  the rename still size judge nodes; the new name wins when both are set.
 ### Judge
 
 - New route `POST /correctness-check`: the cheap correctness-only smoke gate beside `/score`, always served (not
