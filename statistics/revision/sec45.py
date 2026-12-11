@@ -36,37 +36,53 @@ def tables(tag: str, setups: list[str]) -> dict[str, dict[str, float]]:
         print(f"note: {s} incomplete on {tag}", file=sys.stderr)
     baseline = population.rows_denominator(ps.graded_rows(obs, setups), label="family")
     table = ps.setup_aggregates(ps.best_by_setup_kernel(obs), ps.served_by_setup(obs), baseline, ps.POLICY)
-    return {s: dict(zip(a.kernels, a.values)) for s, a in table.items()}
+    return {s: dict(zip(a.kernels, a.values, strict=True)) for s, a in table.items()}
 
 
 def paired(logs: list[float]) -> dict[str, object]:
     import math
 
     r = significance.paired(logs)
-    return {"n": len(logs), "ratio": math.exp(r.estimate), "ci_low": math.exp(r.low), "ci_high": math.exp(r.high),
-            "p": ps.tested_p(r), "method": r.method}
+    return {
+        "n": len(logs),
+        "ratio": math.exp(r.estimate),
+        "ci_low": math.exp(r.low),
+        "ci_high": math.exp(r.high),
+        "p": ps.tested_p(r),
+        "method": r.method,
+    }
 
 
 def pair(t: dict[str, dict[str, float]], a: str, b: str) -> dict[str, object]:
     import math
 
     shared = sorted(t[a].keys() & t[b].keys())
-    return {"a": a, "b": b, "solved_a": len(t[a]), "solved_b": len(t[b]),
-            **paired([math.log(t[a][k] / t[b][k]) for k in shared])}
+    return {
+        "a": a,
+        "b": b,
+        "solved_a": len(t[a]),
+        "solved_b": len(t[b]),
+        **paired([math.log(t[a][k] / t[b][k]) for k in shared]),
+    }
 
 
 observations = ps.load_observations(OBS)
 OUT.mkdir(parents=True, exist_ok=True)
 langs = ("c", "fortran", "hip", "triton-device")
-llr = tables("llr40.txt", [f"{R}-{m}-{l}" for m in MODELS for l in langs])
+llr = tables("llr40.txt", [f"{R}-{m}-{lang}" for m in MODELS for lang in langs])
 sc = tables("scicomp40.txt", [f"{S}-{m}-c" for m in MODELS])
-pd.DataFrame([{"setup": s, "kernel": k, "speedup": v} for t in (llr, sc) for s, d in t.items() for k, v in d.items()]
-             ).to_csv(OUT / "per-kernel.csv", index=False)
+pd.DataFrame(
+    [{"setup": s, "kernel": k, "speedup": v} for t in (llr, sc) for s, d in t.items() for k, v in d.items()]
+).to_csv(OUT / "per-kernel.csv", index=False)
 
 rows = []
-for name, t, fmt in (("LLR C", llr, f"{R}-{{}}-c"), ("LLR Fortran", llr, f"{R}-{{}}-fortran"), ("SC C", sc, f"{S}-{{}}-c")):
+for name, t, fmt in (
+    ("LLR C", llr, f"{R}-{{}}-c"),
+    ("LLR Fortran", llr, f"{R}-{{}}-fortran"),
+    ("SC C", sc, f"{S}-{{}}-c"),
+):
     for i, m1 in enumerate(MODELS):
-        for m2 in MODELS[i + 1:]:
+        for m2 in MODELS[i + 1 :]:
             a, b = t[fmt.format(m1)], t[fmt.format(m2)]
             shared = sorted(a.keys() & b.keys())
             rho, p = spearmanr([a[k] for k in shared], [b[k] for k in shared])
@@ -76,8 +92,10 @@ print(pd.DataFrame(rows).round(3).to_string(index=False))
 
 import math  # noqa: E402
 
-rows = [pair(llr, f"{R}-qwen38-{l}", f"{R}-{m}-{l}") for l in ("c", "hip") for m in ("kimi27sglang", "oss120b")]
-q, o = (lambda l: llr[f"{R}-qwen38-{l}"]), (lambda l: llr[f"{R}-oss120b-{l}"])
+rows = [
+    pair(llr, f"{R}-qwen38-{lang}", f"{R}-{m}-{lang}") for lang in ("c", "hip") for m in ("kimi27sglang", "oss120b")
+]
+q, o = (lambda lang: llr[f"{R}-qwen38-{lang}"]), (lambda lang: llr[f"{R}-oss120b-{lang}"])
 both = sorted(q("c").keys() & o("c").keys() & q("hip").keys() & o("hip").keys())
 diff = [math.log(q("hip")[k] / o("hip")[k]) - math.log(q("c")[k] / o("c")[k]) for k in both]
 rows.append({"a": "qwen/oss HIP", "b": "qwen/oss C", **paired(diff)})
@@ -96,8 +114,14 @@ for name, lang in (("pluto", "c"), ("ppcg_hip", "hip")):
     for m in MODELS:
         agent = llr[f"{R}-{m}-{lang}"]
         shared = sorted(agent.keys() & set(ref.index))
-        rows.append({"comparator": name, "model": m, "compiled": len(ref), "tag_compiled": len(set(ref.index) & set(
-            ps.declared_tag(TAGS / "llr40.txt", observations))),
-                     **paired([math.log(agent[k] / ref[k]) for k in shared])})
+        rows.append(
+            {
+                "comparator": name,
+                "model": m,
+                "compiled": len(ref),
+                "tag_compiled": len(set(ref.index) & set(ps.declared_tag(TAGS / "llr40.txt", observations))),
+                **paired([math.log(agent[k] / ref[k]) for k in shared]),
+            }
+        )
 pd.DataFrame(rows).to_csv(OUT / "4-comparators.csv", index=False)
 print(pd.DataFrame(rows).round(4).to_string(index=False))

@@ -1,6 +1,7 @@
 """Table 18 rows (tables/all_comparisons.tex body) from the paired_setups.py CSVs of pairs50*.sh.
 
 Usage: python gen_table18.py PAIRS_DIR RCCL_CSV > rows.tex. CPF rows are v1 (never rerun) and copied verbatim."""
+
 import csv
 import pathlib
 import sys
@@ -35,9 +36,11 @@ def cells(path: pathlib.Path) -> list[tuple[str, str, str]]:
         dr = 100.0 * float(sp["rate_difference"])
         verdicts = "/".join(x[0] for x in (sp["coverage_conclusion"], sp["conclusion"], tk["conclusion"]))
         f = lambda x: f"{float(x):.2f}"  # noqa: E731
-        body = (f"{sp['n_roster']} & {sp['n_b']}/{sp['n_a']} & {'0' if dr == 0 else f'{dr:+.1f}'} & "
-                f"{f(sp['rho'])} [{f(sp['ci_low'])}, {f(sp['ci_high'])}] & {f(tk['rho'])} [{f(tk['ci_low'])}, {f(tk['ci_high'])}] & "
-                f"{verdicts} & {f(sp['mde_ratio'])} & {f(tk['mde_ratio'])} \\\\")
+        body = (
+            f"{sp['n_roster']} & {sp['n_b']}/{sp['n_a']} & {'0' if dr == 0 else f'{dr:+.1f}'} & "
+            f"{f(sp['rho'])} [{f(sp['ci_low'])}, {f(sp['ci_high'])}] & {f(tk['rho'])} [{f(tk['ci_low'])}, {f(tk['ci_high'])}] & "
+            f"{verdicts} & {f(sp['mde_ratio'])} & {f(tk['mde_ratio'])} \\\\"
+        )
         model, lang = model_lang(a)
         out.append((model, lang, body))
     return out
@@ -64,7 +67,7 @@ def main() -> None:
     lines += rows("Perf.\\ toolkit", "SciComp40", d / "sc40-toolkit.csv")
     names = ["mini-SWE-agent", "OpenHands", "AutoKernel"]
     for i, r in enumerate(rows("Harness", "Harness20", d / "harness20.csv")):
-        lines.append(names[i % 3] + r[len("Harness"):])
+        lines.append(names[i % 3] + r[len("Harness") :])
     lines += rows("Terse", "LLR", d / "terse-llr.csv")
     lines += rows("Terse", "Harness20", d / "terse-harness20.csv")
     lines += rows("RCCL hints", "MLScale", rccl)

@@ -1,5 +1,9 @@
 #!/bin/bash
 # Extract every setup of the held November final.db (Harness20, Terse-LLR, Blind vs open) into one obs DB.
+
+# A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
+# SUBMITTER's core limit, so the floor has to be set here.
+ulimit -c 0
 X=${X:-$HOME/rv/ana1118}
 D=$X/out/xfinal-1125
 mkdir -p $D

@@ -1,5 +1,9 @@
 #!/bin/bash
 # Harness20, Terse (Harness20 + LLR) and Blind vs open rows: final.db extraction + the rerun obs.
+
+# A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
+# SUBMITTER's core limit, so the floor has to be set here.
+ulimit -c 0
 X=${X:-$HOME/rv/ana1118}
 A=$X/out/out-ault-1050-abi
 F=$X/out/xfinal-1125/obs-final-all.db

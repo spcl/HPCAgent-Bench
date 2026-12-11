@@ -1,5 +1,9 @@
 #!/bin/bash
 # Table 18 rows at 50M from the one-limit reruns (obs of out-ault-1050-abi). One family per experiment (BH within it).
+
+# A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
+# SUBMITTER's core limit, so the floor has to be set here.
+ulimit -c 0
 X=${X:-$HOME/rv/ana1118}
 A=$X/out/out-ault-1050-abi
 D=$X/out/pairs50-1125
