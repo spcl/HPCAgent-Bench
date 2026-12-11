@@ -177,6 +177,10 @@ def loads(node: ast.AST, name: str) -> list[ast.Name]:
     return [n for n in walk_nodes(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id == name]
 
 
+def loads_all(node: ast.AST) -> list[ast.Name]:
+    return [n for n in walk_nodes(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
+
+
 def read_bases(node: ast.AST) -> set[str]:
     return {
         base
@@ -395,7 +399,7 @@ class LoopFusion:
     ``local_dtypes`` loses the producer's entry and gains the fused scalar's.
     """
 
-    __slots__ = ("blocked", "counter", "local_dtypes", "params", "tables", "used")
+    __slots__ = ("blocked", "counter", "header_loads", "local_dtypes", "params", "stmt_names", "tables", "used")
 
     def __init__(
         self,
@@ -418,6 +422,30 @@ class LoopFusion:
         self.used: set[str] = set(params) | self.blocked
         for t in self.tables:
             self.used |= set(t)
+        #: Load and store Names per top-level statement, by identity: ``apply`` replaces the fused statements and
+        #: never edits another, so a guard reads the function's names without walking it once per attempt.
+        self.stmt_names: dict[int, tuple[ast.stmt, dict[str, list[ast.Name]], set[str]]] = {}
+        #: Load Names outside the function body (arguments, decorators, return annotation).
+        self.header_loads: dict[str, list[ast.Name]] = {}
+
+    def names_of(self, stmt: ast.stmt) -> tuple[dict[str, list[ast.Name]], set[str]]:
+        """The Load Names of ``stmt`` by id, and the ids it stores."""
+        cached = self.stmt_names.get(id(stmt))
+        if cached is None or cached[0] is not stmt:
+            loaded: dict[str, list[ast.Name]] = {}
+            stored: set[str] = set()
+            for n in walk_nodes(stmt):
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                    loaded.setdefault(n.id, []).append(n)
+                elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                    stored.add(n.id)
+            cached = (stmt, loaded, stored)
+            self.stmt_names[id(stmt)] = cached
+        return cached[1], cached[2]
+
+    def tree_loads(self, tree: ast.FunctionDef, name: str) -> list[ast.Name]:
+        """``loads(tree, name)`` from the per-statement cache."""
+        return [*self.header_loads.get(name, ()), *(n for s in tree.body for n in self.names_of(s)[0].get(name, ()))]
 
     def fresh(self, prefix: str) -> str:
         while True:
@@ -430,6 +458,13 @@ class LoopFusion:
     def run(self, tree: ast.FunctionDef) -> int:
         """Fuse greedily to a fixpoint over ``tree.body``; returns the fusion count."""
         self.used |= {n.id for n in walk_nodes(tree) if isinstance(n, ast.Name)}
+        self.header_loads = {}
+        for field_name, value in ast.iter_fields(tree):
+            if field_name != "body":
+                for part in value if isinstance(value, list) else [value]:
+                    if isinstance(part, ast.AST):
+                        for n in loads_all(part):
+                            self.header_loads.setdefault(n.id, []).append(n)
         fusions = 0
         changed = True
         while changed:
@@ -442,6 +477,9 @@ class LoopFusion:
                     fusions += 1
                     changed = True
                     break
+        if fusions:
+            # The fused nests are new nodes: one fix at the end, not a whole-tree walk per fusion.
+            ast.fix_missing_locations(tree)
         return fusions
 
     def try_fuse(self, tree: ast.FunctionDef, i: int, producer: Nest) -> bool:
@@ -472,7 +510,7 @@ class LoopFusion:
         in_consumer = {id(n) for n in walk_nodes(consumer.node) if isinstance(n, ast.Name)}
         prod_store = store_subscript(producer.tail[0])
         prod_base_id = id(prod_store.value) if prod_store is not None else -1
-        if any(id(n) not in in_consumer and id(n) != prod_base_id for n in loads(tree, pn)):
+        if any(id(n) not in in_consumer and id(n) != prod_base_id for n in self.tree_loads(tree, pn)):
             return False
         subscript_bases = {
             id(sub.value)
@@ -491,7 +529,7 @@ class LoopFusion:
         for stmt in tree.body:
             if stmt is producer.node or is_alloc_marker(stmt, pn):
                 continue
-            if any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id == pn for n in walk_nodes(stmt)):
+            if pn in self.names_of(stmt)[1]:
                 return False
         # Producer dependences: no self-read (discounting the store target's own base name),
         # no read of the consumer's output (fused, it would see per-iteration fresh values),
@@ -642,4 +680,3 @@ class LoopFusion:
         dtype = self.local_dtypes.pop(pn, None)
         if dtype:
             self.local_dtypes[tmp] = dtype
-        ast.fix_missing_locations(tree)

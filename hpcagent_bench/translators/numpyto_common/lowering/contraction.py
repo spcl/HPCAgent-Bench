@@ -150,70 +150,124 @@ class Substitute(ast.NodeTransformer):
         return copy.deepcopy(value) if value is not None else node
 
 
-def contract_once(kir: KernelIR, protected: set[str]) -> str | None:
-    """Contract the first temporary that qualifies; its name, or ``None``."""
-    tree = kir.tree
-    mentions: Counter[str] = Counter()
-    loads: dict[str, list[ast.Subscript]] = {}
-    for node in walk_nodes(tree):
-        if isinstance(node, ast.Name):
-            mentions[node.id] += 1
-        elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and isinstance(node.ctx, ast.Load):
-            loads.setdefault(node.value.id, []).append(node)
-    for block in blocks(tree):
-        for position, stmt in enumerate(block):
-            found = producer(stmt)
-            if found is None:
+class NameIndex:
+    """Every Name mention count and every loaded ``T[...]`` of a tree, kept current as contractions edit the tree, so a
+    pass walks the whole tree once instead of once per contraction (quadratic on a network kernel's 100k nodes)."""
+
+    __slots__ = ("loads", "mentions")
+
+    def __init__(self, tree: ast.AST) -> None:
+        self.mentions: Counter[str] = Counter()
+        self.loads: dict[str, list[ast.Subscript]] = {}
+        self.add(tree)
+
+    def add(self, subtree: ast.AST) -> None:
+        """Count the names and loads in ``subtree``, now part of the tree."""
+        for node in walk_nodes(subtree):
+            if isinstance(node, ast.Name):
+                self.mentions[node.id] += 1
+            elif (
+                isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and isinstance(node.ctx, ast.Load)
+            ):
+                self.loads.setdefault(node.value.id, []).append(node)
+
+    def remove(self, subtree: ast.AST) -> None:
+        """Uncount the names and loads in ``subtree``, cut from the tree."""
+        gone: dict[str, set[int]] = {}
+        for node in walk_nodes(subtree):
+            if isinstance(node, ast.Name):
+                self.mentions[node.id] -= 1
+            elif (
+                isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and isinstance(node.ctx, ast.Load)
+            ):
+                gone.setdefault(node.value.id, set()).add(id(node))
+        for name, ids in gone.items():
+            self.loads[name] = [node for node in self.loads[name] if id(node) not in ids]
+
+
+def contract_at(
+    kir: KernelIR, protected: set[str], block: list[ast.stmt], position: int, index: NameIndex
+) -> tuple[str, int] | None:
+    """Contract the temporary ``block[position]`` produces, if it qualifies: its name and the number of its
+    allocations removed ahead of ``position``, or ``None``."""
+    found = producer(block[position])
+    if found is None:
+        return None
+    stmt = block[position]
+    name, params, rhs = found
+    # One shape for its life: a reassigned local is several arrays under one name
+    if name in protected or name not in kir.zeros_locals or len(kir.reassign_shapes.get(name, ())) > 1:
+        return None
+    if kir.zeros_fills.get(name) in FILLED_KINDS or not is_pure(rhs):
+        return None
+    dtype = kir.local_dtypes.get(name)
+    if dtype is not None and dtype not in REAL_DTYPES:
+        return None
+    allocations = [other for other in block[:position] if is_allocation(other, name)]
+    reads = index.loads.get(name, [])
+    # Every mention is an allocation, the producer's store or the one read.
+    if len(reads) != 1 or index.mentions[name] != len(allocations) + 2 or name in names_read(rhs):
+        return None
+    read = reads[0]
+    subscript = read.slice.elts if isinstance(read.slice, ast.Tuple) else [read.slice]
+    if len(subscript) != len(params) or any(isinstance(elt, ast.Slice) for elt in subscript):
+        return None
+    later = next(
+        (
+            (offset, path)
+            for offset, other in enumerate(block[position + 1 :], position + 1)
+            if (path := path_to(other, read))
+        ),
+        None,
+    )
+    if later is None:
+        return None
+    offset, path = later
+    written = set().union(*(stored_names(other) for other in block[position + 1 : offset + 1]))
+    if written & (names_read(rhs) - set(params)):
+        return None
+    # Loops the read sits in and the producer does not: a math call there runs once per extra iteration.
+    extra = {node.target.id for node in path if isinstance(node, ast.For) and isinstance(node.target, ast.Name)}
+    used = set().union(*(names_read(elt) for elt in subscript))
+    if has_call(rhs) and extra - used:
+        return None
+    value = Substitute(dict(zip(params, subscript, strict=True))).visit(copy.deepcopy(rhs))
+    if dtype is not None and dtypes.is_integer(dtype):
+        value = ast.Call(func=numpy_attribute(dtype), args=[value], keywords=[])
+    for gone in (stmt, *allocations, read):
+        index.remove(gone)
+    index.add(value)
+    parent = path[-2]
+    for field, child in ast.iter_fields(parent):
+        if child is read:
+            set_field(parent, field, value)
+        elif isinstance(child, list):
+            set_field(parent, field, [value if item is read else item for item in child])
+    block[:] = [other for other in block if other is not stmt and not any(other is a for a in allocations)]
+    return name, len(allocations)
+
+
+def contract_pass(kir: KernelIR, protected: set[str]) -> list[str]:
+    """One sweep over every statement list, contracting each temporary that qualifies when the sweep reaches it."""
+    index = NameIndex(kir.tree)
+    contracted: list[str] = []
+    for block in list(blocks(kir.tree)):
+        position = 0
+        while position < len(block):
+            done = contract_at(kir, protected, block, position, index)
+            if done is None:
+                position += 1
                 continue
-            name, params, rhs = found
-            # One shape for its life: a reassigned local is several arrays under one name
-            if name in protected or name not in kir.zeros_locals or len(kir.reassign_shapes.get(name, ())) > 1:
-                continue
-            if kir.zeros_fills.get(name) in FILLED_KINDS or not is_pure(rhs):
-                continue
-            dtype = kir.local_dtypes.get(name)
-            if dtype is not None and dtype not in REAL_DTYPES:
-                continue
-            allocations = [other for other in block[:position] if is_allocation(other, name)]
-            reads = loads.get(name, [])
-            # Every mention is an allocation, the producer's store or the one read.
-            if len(reads) != 1 or mentions[name] != len(allocations) + 2 or name in names_read(rhs):
-                continue
-            read = reads[0]
-            index = read.slice.elts if isinstance(read.slice, ast.Tuple) else [read.slice]
-            if len(index) != len(params) or any(isinstance(elt, ast.Slice) for elt in index):
-                continue
-            later = next(
-                (
-                    (offset, path)
-                    for offset, other in enumerate(block[position + 1 :], position + 1)
-                    if (path := path_to(other, read))
-                ),
-                None,
-            )
-            if later is None:
-                continue
-            offset, path = later
-            written = set().union(*(stored_names(other) for other in block[position + 1 : offset + 1]))
-            if written & (names_read(rhs) - set(params)):
-                continue
-            # Loops the read sits in and the producer does not: a math call there runs once per extra iteration.
-            extra = {node.target.id for node in path if isinstance(node, ast.For) and isinstance(node.target, ast.Name)}
-            used = set().union(*(names_read(elt) for elt in index))
-            if has_call(rhs) and extra - used:
-                continue
-            value = Substitute(dict(zip(params, index, strict=True))).visit(copy.deepcopy(rhs))
-            if dtype is not None and dtypes.is_integer(dtype):
-                value = ast.Call(func=numpy_attribute(dtype), args=[value], keywords=[])
-            parent = path[-2]
-            for field, child in ast.iter_fields(parent):
-                if child is read:
-                    set_field(parent, field, value)
-                elif isinstance(child, list):
-                    set_field(parent, field, [value if item is read else item for item in child])
-            block[:] = [other for other in block if other is not stmt and not any(other is a for a in allocations)]
-            return name
-    return None
+            name, removed_before = done
+            # The producer left ``block[position]``: the next statement now sits there, behind the removed allocations.
+            position -= removed_before
+            contracted.append(name)
+            kir.zeros_locals.pop(name, None)
+            kir.zeros_fills.pop(name, None)
+            kir.reassign_shapes.pop(name, None)
+            kir.local_dtypes.pop(name, None)
+            kir.int_locals = [other for other in kir.int_locals if other != name]
+    return contracted
 
 
 def names_read(expr: ast.AST) -> set[str]:
@@ -235,11 +289,6 @@ def contract_elementwise_temporaries(kir: KernelIR) -> list[str]:
     """
     protected = {array.name for array in kir.arrays} | set(kir.input_args)
     contracted: list[str] = []
-    while (name := contract_once(kir, protected)) is not None:
-        contracted.append(name)
-        kir.zeros_locals.pop(name, None)
-        kir.zeros_fills.pop(name, None)
-        kir.reassign_shapes.pop(name, None)
-        kir.local_dtypes.pop(name, None)
-        kir.int_locals = [other for other in kir.int_locals if other != name]
+    while done := contract_pass(kir, protected):
+        contracted.extend(done)
     return contracted
