@@ -43,6 +43,10 @@
   to another run. Hosted keys travel by key-var reference only (`INFERENCE_SERVICE_KEY_ENV`,
   `INFERENCE_SERVICE_KEYS_FILE`); the existing `SWISSAI_RESEARCH_API_KEY*` expansion, dedup and per-key proxies are
   unchanged.
+- The fused-job judge sizing key `JUDGE_AGENTS_PER_NODE` is renamed `AGENTS_PER_JUDGE_NODE` (agents per judge
+  node, `[common]` default 40; `fuse_setups.judge_nodes` reads it as the divisor for the agents running at
+  once). The old spelling is still accepted as a fallback when the new name is unset, so envs rendered before
+  the rename still size judge nodes; the new name wins when both are set.
 
 ## Unreleased
 
