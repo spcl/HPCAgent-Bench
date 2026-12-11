@@ -45,11 +45,8 @@ KNOWN_NOT_YET_INTRINSIC = {
     "where": "MERGE is rendered, but the claim only fires when both branches are float Names.",
     "ceil": "Fortran CEILING returns INTEGER; numpy ceil returns a float, so it needs a REAL() wrap.",
     "floor": (
-        "Elementwise contraction (#312) folds the single-read floor temporary into its consumer, so the "
-        "call reaches the emitter scalarised, where it is spelled by the deliberate aint-adjust formula "
-        "(numpyto_fortran/emit.py: FLOOR returns INTEGER and can overflow; the adjust never does) instead "
-        "of the whole-array FLOOR claim. Numerics are unchanged; restoring the intrinsic needs the claim "
-        "to survive contraction, which is a #312 follow-up decision, not a fusion-time redesign."
+        "Fortran FLOOR returns INTEGER and overflows past the integer kind; numpy floor returns a float "
+        "and never does, so floor is spelled by the AINT adjust (numpyto_fortran/emit.py), not FLOOR."
     ),
     "matmul": "MATMUL; lowering loop-lowers @ uniformly for every backend.",
     "tensordot": "MATMUL after RESHAPE where the axes pair up.",
