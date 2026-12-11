@@ -179,7 +179,7 @@ class NestFusion:
     scalar's.
     """
 
-    __slots__ = ("arrays", "blocked", "counter", "local_dtypes", "params", "tables", "used")
+    __slots__ = ("arrays", "blocked", "counter", "footprints", "local_dtypes", "locals", "params", "tables", "used")
 
     def __init__(
         self,
@@ -201,6 +201,8 @@ class NestFusion:
         self.counter = 0
         self.used: set[str] = set(params) | self.blocked
         self.arrays: set[str] = set()
+        self.locals: set[str] = set()
+        self.footprints: dict[int, tuple[ast.stmt, Footprint]] = {}
 
     def local_arrays(self) -> set[str]:
         return {name for table in self.tables for name in table} - self.params - self.blocked
@@ -216,12 +218,13 @@ class NestFusion:
     def run(self, tree: ast.FunctionDef) -> int:
         """Fuse, interchange and contract to a fixpoint over ``tree.body``; returns the rewrite count."""
         self.used |= {n.id for n in walk_nodes(tree) if isinstance(n, ast.Name)}
-        self.arrays = self.local_arrays() | self.params
+        self.locals = self.local_arrays()
+        self.footprints.clear()
+        self.arrays = self.locals | self.params
         for table in self.tables:
             self.used |= set(table)
         count = self.process(tree.body)
-        while self.contract_once(tree):
-            count += 1
+        count += self.contract_all(tree)
         ast.fix_missing_locations(tree)
         return count
 
@@ -229,26 +232,42 @@ class NestFusion:
         count = 0
         while self.interchange_to_fuse(stmts):
             count += 1
-        while self.fuse_once(stmts):
-            count += 1
+        count += self.fuse_all(stmts)
         for stmt in stmts:
             if isinstance(stmt, ast.For):
                 count += self.process(stmt.body)
         return count
 
-    def fuse_once(self, stmts: list[ast.stmt]) -> bool:
-        keys = [header(s) if isinstance(s, ast.For) else None for s in stmts]
-        for b in range(len(stmts) - 1, 0, -1):
-            if keys[b] is None:
+    def fuse_all(self, stmts: list[ast.stmt]) -> int:
+        """One left-to-right sweep: each loop tries to absorb the nearest earlier loop of the same header; a merged
+        loop is tried again as a consumer. Every merge removes a loop, so the sweep ends."""
+        count = 0
+        b = 1
+        while b < len(stmts):
+            later = stmts[b]
+            key = header(later) if isinstance(later, ast.For) else None
+            fused = None
+            for a in range(b - 1, -1, -1) if key is not None else ():
+                earlier = stmts[a]
+                if isinstance(earlier, ast.For) and header(earlier) == key:
+                    fused = self.fuse_pair(stmts, a, b)
+                    if fused is not None:
+                        break
+            if fused is None:
+                b += 1
                 continue
-            for a in range(b - 1, -1, -1):
-                if keys[a] != keys[b]:
-                    continue
-                fused = self.fuse_pair(stmts, a, b)
-                if fused is not None:
-                    stmts[:] = fused
-                    return True
-        return False
+            stmts[:] = fused
+            count += 1
+            b = max(b - 1, 1)
+        return count
+
+    def foot(self, stmt: ast.stmt) -> Footprint:
+        """The footprint of ``stmt``, computed once: a statement is never mutated, a merge builds a new one."""
+        cached = self.footprints.get(id(stmt))
+        if cached is None or cached[0] is not stmt:
+            cached = (stmt, footprint([stmt], self.arrays))
+            self.footprints[id(stmt)] = cached
+        return cached[1]
 
     def interchange_to_fuse(self, stmts: list[ast.stmt]) -> bool:
         """Interchange one reduction loop when that lets an earlier loop fuse into it; commit only on success."""
@@ -272,10 +291,12 @@ class NestFusion:
         key = header(first)
         if key is None or key != header(second):
             return None
-        fa, fb = footprint([first], self.arrays), footprint([second], self.arrays)
+        fa, fb = self.foot(first), self.foot(second)
+        if not fa.writes & fb.reads & self.locals:
+            return None
         if not self.pair_legal(first, second, fa, fb):
             return None
-        if any(not independent(fa, footprint([between], self.arrays)) for between in stmts[a + 1 : b]):
+        if any(not independent(fa, self.foot(between)) for between in stmts[a + 1 : b]):
             return None
         var = self.merged_var(fa, fb, loop_var(first), loop_var(second))
         bodies = [
@@ -298,7 +319,7 @@ class NestFusion:
         if fa.jumps or fb.jumps or not binds_once(first) or not binds_once(second):
             return False
         arrays = self.arrays
-        if not fa.writes & fb.reads & self.local_arrays():
+        if not fa.writes & fb.reads & self.locals:
             return False
         for name in (fa.writes & (fb.reads | fb.writes)) | (fb.writes & fa.reads):
             if name not in arrays or name in fa.bare or name in fb.bare:
@@ -324,7 +345,7 @@ class NestFusion:
         # A Name stored or read in the loop header of j must not be k (a triangular nest cannot swap).
         if any(isinstance(n, ast.Name) and n.id == kvar for n in walk_nodes(inner.iter)):
             return None
-        if fp.writes - self.local_arrays() - self.params or fp.jumps or fi.jumps:
+        if fp.writes - self.locals - self.params or fp.jumps or fi.jumps:
             return None
         for name in fp.writes | fi.writes:
             if name in fp.bare or name in fi.bare:
@@ -338,43 +359,41 @@ class NestFusion:
         j_loop = ast.For(target=store_(loop_var(inner)), iter=copy.deepcopy(inner.iter), body=[k_loop], orelse=[])
         return init_loop, j_loop
 
-    def contract_once(self, tree: ast.FunctionDef) -> bool:
-        """Contract one local array to a scalar; ``True`` when one qualified."""
+    def contract_all(self, tree: ast.FunctionDef) -> int:
+        """Contract, in one sweep, every local array that lives inside a single loop body; the count.
+
+        Contracting one array changes no other array's mention count, so one count taken up front stays valid."""
         mentions = Counter(n.id for n in walk_nodes(tree) if isinstance(n, ast.Name))
         mentions.subtract(Counter(name for n in walk_nodes(tree) if (name := marker_name(n)) is not None))
-        return self.contract_in(tree, tree.body, [], mentions)
+        gone: set[str] = set()
+        self.contract_in(tree.body, [], mentions, gone)
+        if gone:
+            for block in statement_lists(tree):
+                block[:] = [s for s in block if marker_name(s) not in gone]
+        return len(gone)
 
-    def contract_in(
-        self, tree: ast.FunctionDef, stmts: list[ast.stmt], chain: list[str], mentions: Counter[str]
-    ) -> bool:
+    def contract_in(self, stmts: list[ast.stmt], chain: list[str], mentions: Counter[str], gone: set[str]) -> None:
         for stmt in stmts:
-            if not isinstance(stmt, ast.For) or not isinstance(stmt.target, ast.Name):
-                continue
-            inner_chain = [*chain, stmt.target.id]
-            if self.contract_loop(tree, stmt, inner_chain, mentions) or self.contract_in(
-                tree, stmt.body, inner_chain, mentions
-            ):
-                return True
-        return False
+            if isinstance(stmt, ast.For) and isinstance(stmt.target, ast.Name):
+                inner_chain = [*chain, stmt.target.id]
+                self.contract_loop(stmt, inner_chain, mentions, gone)
+                self.contract_in(stmt.body, inner_chain, mentions, gone)
 
-    def contract_loop(self, tree: ast.FunctionDef, loop: ast.For, chain: list[str], mentions: Counter[str]) -> bool:
-        """Contract the first local array that lives only inside ``loop``'s body; ``mentions`` excludes markers."""
+    def contract_loop(self, loop: ast.For, chain: list[str], mentions: Counter[str], gone: set[str]) -> None:
+        """Contract every local array that lives only inside ``loop``'s body; ``mentions`` excludes markers."""
         inside = Counter(n.id for s in loop.body for n in walk_nodes(s) if isinstance(n, ast.Name))
-        for name in sorted(self.local_arrays() & inside.keys()):
+        for name in sorted((self.locals - gone) & inside.keys()):
             if inside[name] != mentions[name] or not self.confined(loop, chain, name):
                 continue
             scalar = self.fresh()
             rewriter = ScalarRewriter(name, scalar)
             loop.body[:] = [rewriter.visit(s) for s in loop.body]
-            for block in statement_lists(tree):
-                block[:] = [s for s in block if not is_alloc_marker(s, name)]
+            gone.add(name)
             for table in self.tables:
                 table.pop(name, None)
             dtype = self.local_dtypes.pop(name, None)
             if dtype:
                 self.local_dtypes[scalar] = dtype
-            return True
-        return False
 
     def declared_ranks(self, name: str) -> set[int]:
         """Ranks the shape tables give ``name``: every table entry that is a flat shape tuple."""
