@@ -34,6 +34,23 @@ def test_the_import_path_pattern_tells_an_edit_from_a_read() -> None:
         assert not edit.search(text), text
 
 
+def test_archival_revision_scripts_are_exempt_from_hashseed_and_import_path() -> None:
+    """The statistics/revision/ scripts set PYTHONHASHSEED/PYTHONPATH by design (archival,
+    offline); both rules pass them, while a non-archival path is not exempt."""
+    module = rules()
+    assert module.is_archival("statistics/revision/all_rows.py")
+    assert module.is_archival("statistics/revision/pairs50.sh")
+    assert not module.is_archival("statistics/paired_setups.py")
+    assert not module.is_archival("statistics/revisionx/all_rows.py")
+    assert module.hash_seed(["statistics/revision/pairs50.sh", "statistics/revision/xfinal.sh"]) == []
+    assert (
+        module.import_path(
+            ["statistics/revision/all_rows.py", "statistics/revision/sec45.py", "statistics/revision/pairs50.sh"]
+        )
+        == []
+    )
+
+
 def test_the_site_scan_catches_every_kind_of_hit() -> None:
     module = rules()
     files = {
