@@ -27,7 +27,7 @@ export function Section({
 }) {
   return (
     <section id={id} className={`section-frame${band ? " band" : ""}`}>
-      <div className="site-shell" style={wide ? undefined : { maxWidth: "64rem" }}>
+      <div className={`site-shell${wide ? "" : " narrow"}`}>
         <div className="section-header">
           <div>
             {eyebrow && <span className="eyebrow">{eyebrow}</span>}
