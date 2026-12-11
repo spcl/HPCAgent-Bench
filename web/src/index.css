@@ -35,25 +35,26 @@
 }
 
 @theme {
-  --color-ink: #1d2b36;
+  /* Warm neutrals + terracotta accent: the 8b2184cc76 palette that 5eec1aed1c replaced with cobalt blue-grey. */
+  --color-ink: #35312e;
   --color-paper: #fffefc;
-  --color-surface: #f5f7fa;
-  --color-accent: #0f4c81;
-  --color-accent-soft: #e5eff6;
-  --color-accent-border: #7896af;
-  --color-accent-dark: #0a365e;
+  --color-surface: #faf7f0;
+  --color-accent: #8f4f35;
+  --color-accent-soft: #fff0e5;
+  --color-accent-border: #d7b5a2;
+  --color-accent-dark: #713b28;
   --color-secondary: #a34d08;
   --color-secondary-soft: #fff0df;
-  --color-rule: #cbd5dd;
-  --color-muted: #4e6070;
-  --color-stone-50: #f7f9fb;
-  --color-stone-100: #e6edf2;
-  --color-stone-200: #cbd5dd;
-  --color-stone-300: #a8b7c4;
-  --color-stone-400: #637787;
-  --color-stone-500: #536979;
-  --color-stone-600: #405565;
-  --color-stone-700: #2e4353;
+  --color-rule: #e4ded5;
+  --color-muted: #6b625b;
+  --color-stone-50: #faf7f0;
+  --color-stone-100: #f3ede3;
+  --color-stone-200: #e4ded5;
+  --color-stone-300: #cfc0ae;
+  --color-stone-400: #998675;
+  --color-stone-500: #6b625b;
+  --color-stone-600: #554b44;
+  --color-stone-700: #35312e;
   --font-sans: "Liberation Sans", Arial, sans-serif;
   --font-mono: "Liberation Mono", monospace;
 }
@@ -142,7 +143,7 @@
 
 .copy-block .copy-block-header,
 .copy-block .copy-code {
-  background: #f1f3f5;
+  background: var(--color-stone-100);
 }
 
 .skip-link {
@@ -218,10 +219,31 @@
   position: relative;
   height: 100%;
   min-height: 10.5rem;
-  border: 1px solid #a9c5d8;
+  border: 1px solid #eed7c7;
   border-radius: 8px;
-  background: #eaf3fa;
+  background: #fff0e5;
   padding: 1.15rem;
+}
+
+/* Four pastel tones restored from 318f73936b; text shades keep >= 4.5:1 on their tint. */
+.architecture-card.ice {
+  border-color: #d2e2e8;
+  background: #edf4f7;
+}
+
+.architecture-card.sage {
+  border-color: #d6e3d3;
+  background: #eef4ea;
+}
+
+.architecture-card.sand {
+  border-color: #e7dcc6;
+  background: #f7f1e5;
+}
+
+.architecture-card.apricot {
+  border-color: #eed7c7;
+  background: #fff0e5;
 }
 
 .architecture-card > svg:not(.architecture-arrow) {
@@ -229,6 +251,26 @@
   height: 1.8rem;
   color: var(--color-accent);
   stroke-width: 1.5;
+}
+
+.architecture-card.ice > svg:not(.architecture-arrow),
+.architecture-card.ice strong {
+  color: #365f70;
+}
+
+.architecture-card.sage > svg:not(.architecture-arrow),
+.architecture-card.sage strong {
+  color: #3f6134;
+}
+
+.architecture-card.sand > svg:not(.architecture-arrow),
+.architecture-card.sand strong {
+  color: #6f5720;
+}
+
+.architecture-card.apricot > svg:not(.architecture-arrow),
+.architecture-card.apricot strong {
+  color: #8f4f35;
 }
 
 .architecture-step {
@@ -895,7 +937,7 @@
   border-radius: 3px;
   background: rgb(255 255 255 / 98%);
   padding: 0.7rem 0.8rem;
-  box-shadow: 0 8px 22px -16px rgb(29 43 54 / 65%);
+  box-shadow: 0 8px 22px -16px rgb(53 49 46 / 65%);
   color: var(--color-muted);
   font-size: 0.85rem;
 }
@@ -1188,7 +1230,7 @@
   min-width: 7rem;
   height: 0.45rem;
   margin-top: 0.5rem;
-  background: #e5e7eb;
+  background: var(--color-stone-100);
 }
 
 .speed-ratio-baseline {

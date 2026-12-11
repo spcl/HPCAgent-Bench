@@ -19,7 +19,7 @@ export function Section({
   title: string;
   lead?: ReactNode;
   aside?: ReactNode;
-  /** Alternating cool-neutral band against warm-paper sections. */
+  /** Alternating warm-cream band against paper sections. */
   band?: boolean;
   /** Full analytical width (max-w-7xl) by default for tables and SVG plots. */
   wide?: boolean;
@@ -54,7 +54,7 @@ export function ArrowLink({ href, children }: { href: string; children: ReactNod
   );
 }
 
-export function CopyBlock({ title, text, language }: { title: string; text: string; language: "bash" | "bibtex" }) {
+export function CopyBlock({ title, text, language }: { title: string; text: string; language: "bash" | "bibtex" | "yaml" }) {
   const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
   const statusLabel = status === "copied" ? "Copied" : status === "failed" ? "Copy failed · Retry" : "Copy";
   const copy = async () => {
@@ -71,7 +71,7 @@ export function CopyBlock({ title, text, language }: { title: string; text: stri
       <div className="copy-block-header flex items-center justify-between gap-2 border-b border-rule bg-surface px-4 py-2">
         <div className="flex min-w-0 items-center gap-2.5">
           <h3 className="font-mono-num text-xs font-semibold tracking-wider text-ink uppercase">{title}</h3>
-          <span className="copy-language">{language === "bash" ? "Bash" : "BibTeX"}</span>
+          <span className="copy-language">{language === "bash" ? "Bash" : language === "yaml" ? "YAML" : "BibTeX"}</span>
         </div>
         <button
           type="button"

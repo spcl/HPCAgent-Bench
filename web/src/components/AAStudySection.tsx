@@ -555,7 +555,7 @@ export function AAStudySection() {
                   <tr key={row.strategy} className="hover:bg-stone-50">
                     <th scope="row" className="px-3 py-3 text-left font-sans font-medium text-ink">{row.strategy}</th>
                     <td className="border-l border-stone-100 px-3 py-3 text-stone-700">{row.qwenRuns}</td>
-                    <td className="px-3 py-3 font-semibold text-accent">{row.qwenMedian}</td>
+                    <td className="px-3 py-3 font-semibold" style={{ color: MODEL_COLOR["Qwen3.8-27B"] }}>{row.qwenMedian}</td>
                     <td className="border-l border-stone-100 px-3 py-3 text-stone-700">{row.ossRuns}</td>
                     <td className="px-3 py-3 font-semibold text-secondary">{row.ossMedian}</td>
                   </tr>
