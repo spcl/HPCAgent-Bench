@@ -630,7 +630,7 @@ def guarded_fact(kind: str, **kwargs: object) -> "list[DataFact]":
     from dace import symbolic  # deferred: dace is heavy and only the dace hooks need it
 
     fact_kind = getattr(symbolic.DataFactKind, kind, None)
-    return [] if fact_kind is None else [symbolic.DataFact(fact_kind, **kwargs)]  # type: ignore[arg-type]
+    return [] if fact_kind is None else [symbolic.DataFact(fact_kind, **kwargs)]  # pyright: ignore[reportArgumentType]
 
 
 def injective_last_axis_dace(ctx: Context) -> "list[DataFact]":
