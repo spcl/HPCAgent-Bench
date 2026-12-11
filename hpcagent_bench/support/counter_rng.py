@@ -24,6 +24,8 @@ __all__ = [
     "MIX_SHIFT_3",
     "MULTIPLIER_1",
     "MULTIPLIER_2",
+    "NORMAL_CENTRE",
+    "NORMAL_SCALE",
     "NORMAL_WORDS",
     "PIECES",
     "PIECE_BITS",
@@ -36,6 +38,7 @@ __all__ = [
     "integers",
     "integers_field",
     "key",
+    "mantissa_bits",
     "mix",
     "normal",
     "normal_field",
@@ -62,6 +65,10 @@ NORMAL_WORDS = 4
 PIECE_BITS = 21
 PIECE_MASK = (1 << PIECE_BITS) - 1
 PIECES = 12
+#: The unit of a normal draw's integer sum (one piece is ``2**-21`` of a unit) and its centre (twelve uniform pieces,
+#: so the mean is ``PIECES / 2`` pieces): one definition for the reference and both fast backends, so the bits match.
+NORMAL_SCALE = 0.5**PIECE_BITS
+NORMAL_CENTRE = PIECES * (1.0 - NORMAL_SCALE) / 2.0
 #: Elements per block of the reference ``*_field`` builder on numpy without a fast backend (temporaries stay in
 #: cache).
 BLOCK = 1 << 16
@@ -126,8 +133,13 @@ def normal(
         for piece in range(PIECES // NORMAL_WORDS):
             part = (hashed >> xp.uint64(piece * PIECE_BITS)) & xp.uint64(PIECE_MASK)
             total += part
-    centre = PIECES * (1.0 - 0.5**PIECE_BITS) / 2.0
-    return (total.astype(xp.float64) * (0.5**PIECE_BITS) - centre).astype(dtype, copy=False)
+    return (total.astype(xp.float64) * NORMAL_SCALE - NORMAL_CENTRE).astype(dtype, copy=False)
+
+
+def mantissa_bits(dtype: DTypeLike) -> int:
+    """Mantissa bits a fast backend's uniform draw keeps at ``dtype``: 53 for float64, 24 otherwise (the float
+    holds them exactly). The backends only fill float32 or float64; the reference keeps its own rule."""
+    return F64_BITS if np.dtype(dtype) == np.dtype(np.float64) else F32_BITS
 
 
 def integers(

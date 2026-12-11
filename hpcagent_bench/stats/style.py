@@ -315,6 +315,16 @@ def apply() -> None:
             "legend.fontsize": LABEL_PT,
             "text.color": INK,
             "savefig.bbox": "tight",
+            # Every paper figure: Liberation Sans text, Liberation Mono code; mathtext too, so no DejaVu glyph leaks in.
+            "font.family": "sans-serif",
+            "font.sans-serif": ["Liberation Sans"],
+            "font.monospace": ["Liberation Mono"],
+            "mathtext.fontset": "custom",
+            "mathtext.rm": "Liberation Sans",
+            "mathtext.sf": "Liberation Sans",
+            "mathtext.it": "Liberation Sans:italic",
+            "mathtext.bf": "Liberation Sans:bold",
+            "mathtext.tt": "Liberation Mono",
             "pdf.fonttype": 42,  # embed as TrueType so the PDF's text stays selectable
             "ps.fonttype": 42,
         }

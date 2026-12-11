@@ -31,7 +31,7 @@ from numpy.typing import DTypeLike, NDArray
 from hpcagent_bench.support import counter_rng, exact_math
 from hpcagent_bench.support.array_module import module_of
 
-__all__ = ["OPEN_FLOOR", "SEED_BITS", "CounterGenerator", "Draw", "Shape", "Size", "shape_of"]
+__all__ = ["OPEN_FLOOR", "SEED_BITS", "CounterGenerator", "Draw", "Shape", "Size", "broadcast_size", "shape_of"]
 
 #: Bits of a seed drawn from fresh entropy (a non-negative int64).
 SEED_BITS = 63
@@ -56,6 +56,13 @@ def shape_of(size: Size) -> tuple[int, ...]:
     if isinstance(size, (int, np.integer)):
         return (int(size),)
     return tuple(int(extent) for extent in size)
+
+
+def broadcast_size(size: Size, first: Operand, second: Operand) -> Size:
+    """``size``, or the broadcast of two array arguments when it is ``None`` (numpy's rule for ``low``/``high``)."""
+    if size is None and (np.ndim(first) or np.ndim(second)):
+        return np.broadcast_shapes(np.shape(first), np.shape(second))
+    return size
 
 
 @dataclasses.dataclass(slots=True)
@@ -109,8 +116,7 @@ class CounterGenerator:
     def uniform(self, low: Operand = 0.0, high: Operand = 1.0, size: Size = None) -> Draw:
         """Uniform in [low, high): ``low + (high - low) * u``, as numpy computes it. ``low``/``high`` may be arrays
         (then ``size`` defaults to their broadcast shape)."""
-        if size is None and (np.ndim(low) or np.ndim(high)):
-            size = np.broadcast_shapes(np.shape(low), np.shape(high))
+        size = broadcast_size(size, low, high)
         unit = counter_rng.uniform_field(shape_of(size), self.seed, self.next_stream(), self.xp)
         return self.scalar_or_array(low + (high - low) * unit, size)
 
@@ -137,8 +143,7 @@ class CounterGenerator:
 
     def normal(self, loc: Operand = 0.0, scale: Operand = 1.0, size: Size = None) -> Draw:
         """``loc + scale * z``; ``loc``/``scale`` may be arrays."""
-        if size is None and (np.ndim(loc) or np.ndim(scale)):
-            size = np.broadcast_shapes(np.shape(loc), np.shape(scale))
+        size = broadcast_size(size, loc, scale)
         unit = counter_rng.normal_field(shape_of(size), self.seed, self.next_stream(), self.xp)
         return self.scalar_or_array(loc + scale * unit, size)
 

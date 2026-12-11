@@ -4,7 +4,7 @@
 import { useState } from "react";
 import { AA_STUDY_GROUPS, KMP_STRATEGIES } from "../content";
 import type { AAStudyGroup } from "../types/leaderboard";
-import { ScrollReveal, Section } from "./ui";
+import { Section } from "./ui";
 
 const KERNELS = [
   { id: "scan_affine_decay", label: "scan", domain: "LLR · C" },
@@ -15,7 +15,7 @@ const KERNELS = [
 
 const MODEL_COLOR: Record<AAStudyGroup["model"], string> = {
   "Qwen3.8-27B": "#0F4C81",
-  "OSS-120B": "#D97706",
+  "OSS-120B": "#A34D08",
 };
 
 const SPEED_TICKS = [1 / 32, 1 / 8, 1, 8, 64, 128];
@@ -44,7 +44,7 @@ function AAInteractivePlot({
   onSelect: (g: AAStudyGroup) => void;
 }) {
   const temps: (0 | 1)[] = tempFilter === "both" ? [0, 1] : [tempFilter];
-  const W = tempFilter === "both" ? 860 : 540;
+  const W = 860;
   const pad = { top: 32, right: 20, bottom: 52, left: 62 };
   const speedH = 178;
   const tokTop = pad.top + speedH + 22;
@@ -74,7 +74,18 @@ function AAInteractivePlot({
   const slotW = plotW / totalSlots;
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full select-none" role="img" aria-label="Reconstructed 3-panel A/A study plot">
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      className="h-auto w-full select-none"
+      style={{ minWidth: W }}
+      role="group"
+      aria-labelledby="aa-plot-title aa-plot-description"
+    >
+      <title id="aa-plot-title">A/A run-to-run variation</title>
+      <desc id="aa-plot-description">
+        Speedup, billed tokens, and solve rates for repeated identical episodes. Each model group is a button; focus
+        it or press Enter or Space to inspect its exact values.
+      </desc>
       {/* Panel 1: Speedup */}
       {SPEED_TICKS.map((t) => {
         const y = ySpeed(t);
@@ -86,10 +97,10 @@ function AAInteractivePlot({
               x2={W - pad.right}
               y1={y}
               y2={y}
-              stroke={isOne ? "#0a0e17" : "#e2e8f0"}
+              stroke={isOne ? "var(--color-ink)" : "var(--color-rule)"}
               strokeWidth={isOne ? 1.4 : 1}
             />
-            <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="9.5" fill="#475569" fontFamily="monospace">
+            <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="13" fill="var(--color-ink)" fontFamily="Liberation Mono, monospace">
               {fmtSpeedTick(t)}
             </text>
           </g>
@@ -100,10 +111,10 @@ function AAInteractivePlot({
         y={pad.top + speedH / 2}
         transform={`rotate(-90 15 ${pad.top + speedH / 2})`}
         textAnchor="middle"
-        fontSize="10"
+        fontSize="13"
         fontWeight="700"
-        fill="#0a0e17"
-        fontFamily="monospace"
+        fill="var(--color-ink)"
+        fontFamily="Liberation Mono, monospace"
       >
         SPEEDUP (LOG)
       </text>
@@ -115,8 +126,8 @@ function AAInteractivePlot({
             const y = yTok(t);
             return (
               <g key={`t-${t}`}>
-                <line x1={pad.left} x2={W - pad.right} y1={y} y2={y} stroke="#e2e8f0" strokeWidth="1" />
-                <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="9.5" fill="#475569" fontFamily="monospace">
+                <line x1={pad.left} x2={W - pad.right} y1={y} y2={y} stroke="var(--color-rule)" strokeWidth="1" />
+                <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="13" fill="var(--color-ink)" fontFamily="Liberation Mono, monospace">
                   {fmtTokTick(t)}
                 </text>
               </g>
@@ -127,10 +138,10 @@ function AAInteractivePlot({
             y={tokTop + tokH / 2}
             transform={`rotate(-90 15 ${tokTop + tokH / 2})`}
             textAnchor="middle"
-            fontSize="9.5"
+            fontSize="13"
             fontWeight="700"
-            fill="#0a0e17"
-            fontFamily="monospace"
+            fill="var(--color-ink)"
+            fontFamily="Liberation Mono, monospace"
           >
             BILLED TOK (1,0.1,1)
           </text>
@@ -142,8 +153,8 @@ function AAInteractivePlot({
         const y = ySolved(pct);
         return (
           <g key={`p-${pct}`}>
-            <line x1={pad.left} x2={W - pad.right} y1={y} y2={y} stroke="#e2e8f0" strokeWidth="1" />
-            <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="9.5" fill="#64748b" fontFamily="monospace">
+            <line x1={pad.left} x2={W - pad.right} y1={y} y2={y} stroke="var(--color-rule)" strokeWidth="1" />
+            <text x={pad.left - 8} y={y + 3.5} textAnchor="end" fontSize="13" fill="var(--color-ink)" fontFamily="Liberation Mono, monospace">
               {pct}%
             </text>
           </g>
@@ -154,10 +165,10 @@ function AAInteractivePlot({
         y={solvedTop + solvedH / 2}
         transform={`rotate(-90 15 ${solvedTop + solvedH / 2})`}
         textAnchor="middle"
-        fontSize="9.5"
+        fontSize="13"
         fontWeight="700"
-        fill="#0a0e17"
-        fontFamily="monospace"
+        fill="var(--color-ink)"
+        fontFamily="Liberation Mono, monospace"
       >
         SOLVED
       </text>
@@ -174,13 +185,13 @@ function AAInteractivePlot({
                 x2={xStart}
                 y1={12}
                 y2={solvedTop + solvedH + 6}
-                stroke="#64748b"
+                stroke="var(--color-ink)"
                 strokeDasharray="5 4"
                 strokeWidth="1.2"
               />
             )}
-            <text x={xMid} y={18} textAnchor="middle" fontSize="11" fontWeight="700" fill="#0a0e17" fontFamily="monospace">
-              {t === 0 ? "T = 0 (Greedy)" : "T = 1 (Default Sampling)"}
+            <text x={xMid} y={18} textAnchor="middle" fontSize="14" fontWeight="700" fill="var(--color-ink)" fontFamily="Liberation Mono, monospace">
+              {t === 0 ? "T = 0 (Greedy decoding)" : "T = 1 (Default sampling)"}
             </text>
           </g>
         );
@@ -198,14 +209,14 @@ function AAInteractivePlot({
                 x={cx}
                 y={solvedTop + solvedH + 22}
                 textAnchor="middle"
-                fontSize="10"
+                fontSize="13"
                 fontWeight="700"
-                fill="#0a0e17"
-                fontFamily="monospace"
+                fill="var(--color-ink)"
+                fontFamily="Liberation Mono, monospace"
               >
                 {k.label}
               </text>
-              <text x={cx} y={solvedTop + solvedH + 35} textAnchor="middle" fontSize="8.8" fill="#64748b" fontFamily="monospace">
+              <text x={cx} y={solvedTop + solvedH + 35} textAnchor="middle" fontSize="11.5" fill="var(--color-ink)" fontFamily="Liberation Mono, monospace">
                 {k.domain}
               </text>
 
@@ -234,20 +245,28 @@ function AAInteractivePlot({
                 return (
                   <g
                     key={g.model}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${g.model}, ${g.kernelLabel}, T=${g.temperature}: ${g.solved}/${g.total} solved; median speedup ${g.median.toFixed(2)}×; interquartile range ${g.q1.toFixed(2)}× to ${g.q3.toFixed(2)}×; median billed tokens ${g.billedTokensMedianM.toFixed(3)} million`}
                     onMouseEnter={() => onSelect(g)}
+                    onFocus={() => onSelect(g)}
                     onClick={() => onSelect(g)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onSelect(g);
+                      }
+                    }}
                     className="cursor-pointer"
                   >
-                    {isSelected && (
-                      <rect
-                        x={gx - 12}
-                        y={pad.top}
-                        width={24}
-                        height={solvedTop + solvedH - pad.top}
-                        fill={color}
-                        fillOpacity="0.07"
-                      />
-                    )}
+                    <rect
+                      x={gx - 14}
+                      y={pad.top}
+                      width={28}
+                      height={solvedTop + solvedH - pad.top}
+                      fill={color}
+                      fillOpacity={isSelected ? 0.07 : 0}
+                    />
 
                     {/* Panel 1: Speedup box + whiskers + dots + unsolved x markers at 1x */}
                     <line x1={gx} x2={gx} y1={ySpeed(g.max)} y2={ySpeed(g.min)} stroke={color} strokeWidth={isSelected ? 1.8 : 1.2} />
@@ -279,15 +298,15 @@ function AAInteractivePlot({
                         x={gx}
                         y={ySpeed(1) + 3.5}
                         textAnchor="middle"
-                        fontSize="10"
+                        fontSize="13"
                         fontWeight="700"
-                        fill="#be123c"
-                        fontFamily="monospace"
+                        fill={color}
+                        fontFamily="Liberation Mono, monospace"
                       >
                         ×
                       </text>
                     )}
-                    <line x1={gx - 7} x2={gx + 7} y1={ySpeed(g.median)} y2={ySpeed(g.median)} stroke="#0a0e17" strokeWidth="2.1" />
+                    <line x1={gx - 7} x2={gx + 7} y1={ySpeed(g.median)} y2={ySpeed(g.median)} stroke="var(--color-ink)" strokeWidth="2.1" />
 
                     {/* Panel 2: Billed tokens */}
                     {showTokens && g.billedTokensM.length > 0 && (
@@ -321,7 +340,7 @@ function AAInteractivePlot({
                           x2={gx + 7}
                           y1={yTok(g.billedTokensMedianM)}
                           y2={yTok(g.billedTokensMedianM)}
-                          stroke="#0a0e17"
+                          stroke="var(--color-ink)"
                           strokeWidth="2.0"
                         />
                       </>
@@ -340,10 +359,10 @@ function AAInteractivePlot({
                       x={gx}
                       y={barY - 4}
                       textAnchor="middle"
-                      fontSize="8.2"
+                      fontSize="11"
                       fontWeight="700"
-                      fill="#334155"
-                      fontFamily="monospace"
+                      fill="var(--color-ink)"
+                      fontFamily="Liberation Mono, monospace"
                     >
                       {g.solved}
                     </text>
@@ -367,62 +386,67 @@ export function AAStudySection() {
     AA_STUDY_GROUPS.find((g) => g.kernel === "kmp" && g.model === "Qwen3.8-27B" && g.temperature === 1) ??
     AA_STUDY_GROUPS[0];
   const [selected, setSelected] = useState<AAStudyGroup>(defaultGroup);
+  const changeTemperature = (next: "both" | 0 | 1) => {
+    setTempFilter(next);
+    if (next === "both" || next === selected.temperature) return;
+    const nextGroup =
+      AA_STUDY_GROUPS.find(
+        (group) => group.temperature === next && group.kernel === selected.kernel && group.model === selected.model,
+      ) ?? AA_STUDY_GROUPS.find((group) => group.temperature === next);
+    if (nextGroup) setSelected(nextGroup);
+  };
 
   return (
     <Section
       id="aa-study"
       band
-      eyebrow="Reconstructed Figure 2 · Section 4.1.1 (Tables 12–13)"
-      title="A/A study: run-to-run variance across 20 identical episodes"
-      lead="Native SVG reconstruction of 305 solved speedup runs and 303 billed-token runs across 4 kernels, 2 models, and T ∈ {0, 1}. Hover or click any group to inspect quantiles and log-SD."
+      eyebrow="Run-to-run variability"
+      title="Identical prompts still produce different algorithms"
+      lead="Twenty repeats per group. Select a group to inspect its speed and token distribution."
     >
-      <ScrollReveal>
+      <>
         <div className="mt-6 border border-rule bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-4">
-            <div className="flex flex-wrap items-center gap-4 font-mono-num text-xs">
-              <span className="inline-flex items-center gap-1.5 font-bold text-ink">
-                <span className="h-3 w-3 bg-[#0F4C81]" /> Qwen3.8-27B
-              </span>
-              <span className="inline-flex items-center gap-1.5 font-bold text-ink">
-                <span className="h-3 w-3 bg-[#D97706]" /> OSS-120B
-              </span>
-              <span className="font-bold text-rose-700">× Unsolved (at 1×)</span>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+            <div className="flex flex-wrap items-center gap-4 font-mono-num text-sm">
+              <span className="inline-flex items-center gap-1.5 font-bold text-ink">Qwen3.8-27B (left)</span>
+              <span className="inline-flex items-center gap-1.5 font-bold text-ink">OSS-120B (right)</span>
+              <span className="font-bold text-ink">× Unsolved (at 1×)</span>
+              <label className="inline-flex min-h-7 cursor-pointer items-center gap-1.5 text-stone-700">
                 <input
                   type="checkbox"
                   checked={showDots}
                   onChange={(e) => setShowDots(e.target.checked)}
-                  className="accent-ink"
+                  className="accent-accent"
                 />
                 Episode dots
               </label>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+              <label className="inline-flex min-h-7 cursor-pointer items-center gap-1.5 text-stone-700">
                 <input
                   type="checkbox"
                   checked={showTokens}
                   onChange={(e) => setShowTokens(e.target.checked)}
-                  className="accent-ink"
+                  className="accent-accent"
                 />
                 Billed tokens panel
               </label>
             </div>
-            <div role="group" aria-label="Temperature filter" className="flex items-center gap-1 font-mono-num text-xs">
+            <div role="group" aria-label="Temperature filter" className="flex flex-wrap items-center gap-1 font-mono-num text-sm">
               {(
                 [
                   ["both", "T=0 & T=1"],
                   [1, "T=1 (Default)"],
-                  [0, "T=0 (Greedy)"],
+                  [0, "T=0 (Greedy decoding)"],
                 ] as const
               ).map(([val, label]) => (
                 <button
                   key={String(val)}
                   type="button"
                   aria-pressed={tempFilter === val}
-                  onClick={() => setTempFilter(val)}
-                  className={`border px-2.5 py-1 transition ${
+                  onClick={() => changeTemperature(val)}
+                  className={`border px-3 py-1.5 transition ${
                     tempFilter === val
-                      ? "border-ink bg-ink text-white"
-                      : "border-slate-300 bg-white text-slate-700 hover:border-ink"
+                      ? "border-accent bg-accent text-white"
+                      : "border-stone-300 bg-white text-stone-700 hover:border-ink"
                   }`}
                 >
                   {label}
@@ -431,8 +455,14 @@ export function AAStudySection() {
             </div>
           </div>
 
-          <div className="mt-4 grid gap-6 lg:grid-cols-12">
-            <div className="lg:col-span-8">
+          <div className="mt-5 grid gap-5">
+            <p className="overflow-hint">↔ Scroll for all temperatures and kernels.</p>
+            <div
+              className="data-scroll min-w-0 overflow-x-auto"
+              role="region"
+              aria-label="A/A variability plot; scroll horizontally for all temperatures and kernels"
+              tabIndex={0}
+            >
               <AAInteractivePlot
                 tempFilter={tempFilter}
                 showDots={showDots}
@@ -442,21 +472,20 @@ export function AAStudySection() {
               />
             </div>
 
-            <div className="flex flex-col justify-between border border-rule bg-surface p-4 lg:col-span-4">
+            <div className="flex flex-col justify-between border border-rule bg-surface p-5">
               <div>
-                <div className="font-mono-num text-[10.5px] font-bold tracking-wider text-slate-500 uppercase">
+                <div className="font-mono-num text-sm font-bold tracking-wider text-stone-600 uppercase">
                   Group Inspector ({selected.solved} / {selected.total} solved)
                 </div>
                 <div className="mt-1 flex items-center gap-2">
-                  <span className="h-3 w-3" style={{ backgroundColor: MODEL_COLOR[selected.model] }} />
-                  <h3 className="text-base font-bold text-ink">
+                  <h3 className="text-lg font-bold text-ink">
                     {selected.model} · {selected.kernelLabel}
                   </h3>
                 </div>
-                <div className="font-mono-num mt-0.5 text-xs text-slate-600">
+                <div className="font-mono-num mt-0.5 text-sm text-stone-600">
                   {selected.domain} · Temperature T = {selected.temperature}
                 </div>
-                <dl className="mt-4 grid grid-cols-2 gap-2 font-mono-num text-xs">
+                <dl className="mt-4 grid grid-cols-2 gap-2 font-mono-num text-sm sm:grid-cols-3 lg:grid-cols-6">
                   {[
                     ["Median Speedup", `${selected.median.toFixed(2)}×`],
                     ["Min – Max", `${selected.min}× – ${selected.max}×`],
@@ -471,24 +500,22 @@ export function AAStudySection() {
                     ["SD_ln (Tokens)", selected.tokensSdLn.toFixed(2)],
                   ].map(([k, v]) => (
                     <div key={k} className="border border-rule bg-white p-2.5">
-                      <dt className="text-[10px] text-slate-500 uppercase">{k}</dt>
-                      <dd className="mt-0.5 text-sm font-bold text-ink">{v}</dd>
+                      <dt className="text-xs text-stone-600 uppercase">{k}</dt>
+                      <dd className="mt-0.5 text-base font-bold text-ink">{v}</dd>
                     </div>
                   ))}
                 </dl>
                 {selected.tokensMedianTable12M == null && (
-                  <p className="mt-2 font-mono-num text-[10.5px] text-slate-500">
-                    *Table 12 omits raw total-token median for gelu because relaunched episodes restart their count; plot shows Fig. 2 billed tokens.
+                  <p className="mt-2 text-sm text-stone-600">
+                    *GELU uses the plotted billed-token median because relaunches reset raw totals.
                   </p>
                 )}
               </div>
-              <p className="mt-4 border-t border-rule pt-3 text-xs leading-relaxed text-slate-600">
-                <span className="font-semibold text-ink">Power limit:</span> With{" "}
-                <span className="font-mono-num">SD_ln</span> up to{" "}
-                <span className="font-mono-num font-semibold">1.73</span>, one episode per kernel over{" "}
-                <span className="font-mono-num">n = 40</span> kernels at 80% power detects speed effects of{" "}
-                <span className="font-mono-num font-semibold">1.3–2.0×</span> and cost effects of{" "}
-                <span className="font-mono-num font-semibold">≥ 1.4×</span>.
+              <p className="mt-4 border-t border-rule pt-3 text-sm leading-relaxed text-stone-600">
+                <span className="font-semibold text-ink">Power guide · original three-kernel study:</span> With 40
+                kernels, 80% power starts at <span className="font-mono-num font-semibold">1.3×</span> for OSS-120B,
+                <span className="font-mono-num font-semibold"> 2.0×</span> for Qwen3.8-27B, and
+                <span className="font-mono-num font-semibold"> 1.4×</span> for token cost.
               </p>
             </div>
           </div>
@@ -497,39 +524,41 @@ export function AAStudySection() {
         {/* Table 13 */}
         <div className="mt-6 border border-rule bg-white p-5">
           <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-baseline">
-            <h3 className="text-sm font-bold text-ink">
-              Table 13 · Algorithmic divergence on <code className="font-mono-num">kmp</code> (T = 1, 20 runs)
-            </h3>
-            <span className="font-mono-num text-[11px] text-slate-500">
-              Identical prompts yield 6 distinct algorithms spanning 0.51× to 99.5×
-            </span>
+            <h3 className="text-lg font-bold text-ink">Six algorithms from one KMP prompt</h3>
+            <span className="font-mono-num text-sm text-stone-600">20 runs · T = 1 · 0.51×–99.5×</span>
           </div>
-          <div className="data-scroll mt-3 overflow-x-auto">
-            <table className="w-full border-collapse text-left font-mono-num text-xs">
+          <p className="overflow-hint mt-3">↔ Scroll for both models.</p>
+          <div
+            className="data-scroll mt-2 overflow-x-auto"
+            role="region"
+            aria-label="Algorithmic divergence table; scroll horizontally for both models"
+            tabIndex={0}
+          >
+            <table className="w-full border-collapse text-left font-mono-num text-sm">
               <thead>
-                <tr className="border-b border-rule bg-surface text-[10.5px] text-slate-600 uppercase">
-                  <th className="px-3 py-2">Implemented Optimization</th>
-                  <th className="border-l border-rule px-3 py-2">Qwen3.8-27B Runs</th>
-                  <th className="px-3 py-2">Qwen Median</th>
-                  <th className="border-l border-rule px-3 py-2">OSS-120B Runs</th>
-                  <th className="px-3 py-2">OSS Median</th>
+                <tr className="border-b border-rule bg-surface text-xs text-stone-600 uppercase">
+                  <th scope="col" className="px-3 py-3">Implemented Optimization</th>
+                  <th scope="col" className="border-l border-rule px-3 py-3">Qwen3.8-27B Runs</th>
+                  <th scope="col" className="px-3 py-3">Qwen Median</th>
+                  <th scope="col" className="border-l border-rule px-3 py-3">OSS-120B Runs</th>
+                  <th scope="col" className="px-3 py-3">OSS Median</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-stone-100">
                 {KMP_STRATEGIES.map((row) => (
-                  <tr key={row.strategy} className="hover:bg-slate-50">
-                    <td className="px-3 py-2 font-sans font-medium text-ink">{row.strategy}</td>
-                    <td className="border-l border-slate-100 px-3 py-2 text-slate-700">{row.qwenRuns}</td>
-                    <td className="px-3 py-2 font-semibold text-cobalt">{row.qwenMedian}</td>
-                    <td className="border-l border-slate-100 px-3 py-2 text-slate-700">{row.ossRuns}</td>
-                    <td className="px-3 py-2 font-semibold text-amber-800">{row.ossMedian}</td>
+                  <tr key={row.strategy} className="hover:bg-stone-50">
+                    <th scope="row" className="px-3 py-3 text-left font-sans font-medium text-ink">{row.strategy}</th>
+                    <td className="border-l border-stone-100 px-3 py-3 text-stone-700">{row.qwenRuns}</td>
+                    <td className="px-3 py-3 font-semibold text-accent">{row.qwenMedian}</td>
+                    <td className="border-l border-stone-100 px-3 py-3 text-stone-700">{row.ossRuns}</td>
+                    <td className="px-3 py-3 font-semibold text-secondary">{row.ossMedian}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         </div>
-      </ScrollReveal>
+      </>
     </Section>
   );
 }
