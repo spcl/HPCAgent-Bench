@@ -8,6 +8,7 @@
 #
 #SBATCH --job-name=preflight-image
 #SBATCH --nodes=1
+#SBATCH --hint=nomultithread
 #SBATCH --exclusive
 #SBATCH --mem=0
 #SBATCH --time=00:15:00

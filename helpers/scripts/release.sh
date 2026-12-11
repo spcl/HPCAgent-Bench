@@ -8,10 +8,12 @@
 #   helpers/scripts/release.sh --without-green-ci  # the same before CI finished (warns)
 #   helpers/scripts/release.sh --dry-run           # build and smoke-test the next version; change nothing
 #
-# Order: bump the versions, commit and tag locally, build + check + smoke-test the dists, upload them to PyPI, and
-# only then push main and the tag and create the GitHub release. A failure before the upload leaves nothing pushed:
-# `git reset --hard origin/main && git tag -d vX.Y.Z` undoes it. The CHANGELOG section "## X.Y.Z (unreleased)" gets the
-# day's date. Needs gh, uv and the checkout's .venv (uv sync); TWINE_USER and TWINE_TOKEN in the environment.
+# Order: bump the versions (unless pyproject.toml already holds an untagged version), commit and tag locally, build
+# + check + smoke-test the dists, upload them to PyPI, and only then push main and the tag and create the GitHub
+# release. A failure before the upload leaves nothing pushed:
+# `git reset --hard origin/main && git tag -d vX.Y.Z` undoes it. The CHANGELOG's top "## Unreleased" section (or a
+# staged "## X.Y.Z (unreleased)") becomes "## X.Y.Z (<today's date>)". Needs gh, uv and the checkout's .venv
+# (uv sync); TWINE_USER and TWINE_TOKEN in the environment.
 set -euo pipefail
 ulimit -c 0
 
@@ -44,7 +46,12 @@ fi
 
 old="$("${PY}" -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
 [[ "${old}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "version '${old}' is not X.Y.Z"
-new="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+# A version with no tag yet was staged ahead (a minor bump, say) and is released as written; else the patch moves.
+if git rev-parse -q --verify "refs/tags/v${old}" >/dev/null; then
+    new="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+else
+    new="${old}"
+fi
 tag="v${new}"
 git rev-parse -q --verify "refs/tags/${tag}" >/dev/null && die "tag ${tag} exists already"
 echo "=== hpcagent-bench ${old} -> ${new} ==="
@@ -63,8 +70,13 @@ done
 uv lock -q
 # The Harbor adapter's committed metadata carries the version (tests/test_harbor_adapter_registry.py).
 uv run -q python -m hpcagent_bench.export.harbor metadata > adapters/hpcagent_bench/adapter_metadata.json
-grep -q "^## ${new} (unreleased)$" CHANGELOG.md || die "CHANGELOG.md has no '## ${new} (unreleased)' section"
-sed -i "s/^## ${new} (unreleased)$/## ${new} ($(date +%F))/" CHANGELOG.md
+if grep -q "^## ${new} (unreleased)$" CHANGELOG.md; then
+    sed -i "s/^## ${new} (unreleased)$/## ${new} ($(date +%F))/" CHANGELOG.md
+elif grep -q "^## Unreleased$" CHANGELOG.md; then
+    sed -i "s/^## Unreleased$/## ${new} ($(date +%F))/" CHANGELOG.md
+else
+    die "CHANGELOG.md has neither '## Unreleased' nor '## ${new} (unreleased)' on its own line"
+fi
 git add -A
 git commit -q -m "Release ${tag}"
 git tag -a "${tag}" -m "hpcagent-bench ${new}"

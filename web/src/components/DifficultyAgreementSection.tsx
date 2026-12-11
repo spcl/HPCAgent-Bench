@@ -3,30 +3,22 @@
 import type { TrackMeta } from "../types/leaderboard";
 import { Section } from "./ui";
 
-const POINTS = [
-  "Models agree on which loop kernels are hard.",
-  "They disagree on scientific and ML kernels.",
-  "Rankings flip across tracks: Kimi K2.7 leads on LLR in C, Qwen3.8-27B leads 2.31× on 4-GPU ML.",
-  "1-GPU ML rankings predict 4 GPUs (0.92 to 0.98), not 16 GPUs on 4 nodes (0.31 to 0.44).",
-];
-
-/** The range of the rank correlation of two models' per-kernel difficulty on one track. */
 function CorrelationBar({ t }: { t: TrackMeta }) {
   const left = t.rank_corr_low * 100;
-  const width = Math.max(6, (t.rank_corr_high - t.rank_corr_low) * 100);
+  const width = (t.rank_corr_high - t.rank_corr_low) * 100;
   return (
     <div>
-      <div className="flex items-baseline justify-between text-sm">
-        <span className="font-semibold" style={{ color: t.accent_hex }}>
-          {t.short_name}
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
+        <span className="font-mono-num font-bold" style={{ color: t.accent_hex }}>
+          {t.short_name} · {t.name}
         </span>
-        <span className="font-mono-num text-zinc-800">
-          ρ {t.rank_corr_low.toFixed(2)} to {t.rank_corr_high.toFixed(2)}
+        <span className="font-mono-num text-sm font-semibold text-ink">
+          r_s = {t.rank_corr_low.toFixed(2)} – {t.rank_corr_high.toFixed(2)}
         </span>
       </div>
-      <div className="relative mt-1.5 h-2.5 w-full rounded-full bg-stone-100">
+      <div className="relative mt-2 h-4 w-full border border-rule bg-stone-100" aria-hidden="true">
         <div
-          className="absolute top-0 h-full rounded-full"
+          className="absolute top-0 h-full"
           style={{ left: `${left}%`, width: `${width}%`, backgroundColor: t.accent_hex }}
         />
       </div>
@@ -36,24 +28,30 @@ function CorrelationBar({ t }: { t: TrackMeta }) {
 
 export function DifficultyAgreementSection({ tracks }: { tracks: TrackMeta[] }) {
   return (
-    <Section id="difficulty" band eyebrow="Finding 1" title="Do models agree on which kernels are hard?">
-      <div className="mt-6 grid gap-8 md:grid-cols-2">
-        <ul className="list-disc space-y-2 pl-5 text-zinc-700">
-          {POINTS.map((p) => (
-            <li key={p}>{p}</li>
-          ))}
-        </ul>
-        <div className="space-y-4">
+    <Section
+      id="difficulty"
+      eyebrow="Cross-Track Agreement · Section 4.3"
+      title="How similarly do models rank kernel difficulty?"
+      lead="Between-model agreement is strongest on LLR, weaker on Scientific Computing, and most variable on Machine Learning."
+      wide={false}
+    >
+      <figure className="mx-auto mt-8 max-w-3xl border border-rule bg-surface p-5 sm:p-7">
+        <figcaption className="mb-6">
+          <h3 className="text-lg font-bold text-ink">Which kernels do models find difficult?</h3>
+          <p className="mt-1 text-sm leading-relaxed text-stone-600">
+            Each interval shows the range of pairwise Spearman rank correlations between models.
+          </p>
+        </figcaption>
+        <div className="space-y-5">
           {tracks.map((t) => (
             <CorrelationBar key={t.id} t={t} />
           ))}
-          <div className="font-mono-num flex justify-between text-[11px] text-zinc-400">
-            <span>0</span>
-            <span>rank correlation</span>
-            <span>1</span>
-          </div>
         </div>
-      </div>
+        <div className="font-mono-num mt-5 flex justify-between gap-3 border-t border-rule pt-3 text-sm text-stone-600" aria-hidden="true">
+          <span>0.00 · different ordering</span>
+          <span>1.00 · same ordering</span>
+        </div>
+      </figure>
     </Section>
   );
 }

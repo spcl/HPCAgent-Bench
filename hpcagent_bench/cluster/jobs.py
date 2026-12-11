@@ -60,7 +60,6 @@ __all__ = [
     "run_grade_under",
     "run_prepare",
     "run_slots",
-    "share",
     "slot_width",
     "split_shard",
     "task_slots",
@@ -125,12 +124,6 @@ def adopt_shard(environ: MutableMapping[str, str], shard: Mapping[str, str]) -> 
     for name in MPI_LAUNCHER_VARS:
         environ.pop(name, None)
     environ.update(shard)
-
-
-def share[T](items: Sequence[T], rank: Rank) -> list[T]:
-    """This rank's items: every ``rank.size``-th one from ``rank.index``, so the shares are disjoint and
-    together hold everything, whatever ``len(items)`` is (a rank may get none)."""
-    return list(items[rank.index :: rank.size])
 
 
 def task_slots() -> int:
@@ -224,7 +217,6 @@ class Action:
     summary: str
     configure: Callable[[argparse.ArgumentParser], None]
     run: Callable[[argparse.Namespace, Rank], int]
-    partial_ok: bool = False  # a task fails only when all its workers did
 
 
 def add_repo(parser: argparse.ArgumentParser) -> None:
@@ -339,7 +331,7 @@ def run_baseline(args: argparse.Namespace, rank: Rank) -> int:
 
 ACTIONS: tuple[Action, ...] = (
     Action("grade-under", "grade a worklist under a grade protocol", configure_grade_under, run_grade_under),
-    Action("prepare", "fill the caches an experiment reads", configure_prepare, run_prepare, partial_ok=True),
+    Action("prepare", "fill the caches an experiment reads", configure_prepare, run_prepare),
     Action("baseline", "the compiler columns over a tag", configure_baseline, run_baseline),
 )
 
@@ -425,8 +417,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     relaunch_under_openmp_env(words)
     action = next(candidate for candidate in ACTIONS if candidate.name == args.action)
     rank = rank_from_environ()
-    # A gang worker launches its own ranks on whole nodes: it never splits into slots.
-    slots = 1 if args.action == "grade-under" and args.gangs else task_slots()
+    # A gang worker launches its own ranks on whole nodes, and a baseline render phase pins one worker per core of
+    # the task itself (render_pool): neither splits into slots.
+    whole_task = (args.action == "grade-under" and args.gangs) or (args.action == "baseline" and args.phase == "render")
+    slots = 1 if whole_task else task_slots()
     if slots == 1:
         return action.run(args, rank)
     return run_slots(action, args, rank, slots)
@@ -447,9 +441,8 @@ def run_slots(action: Action, args: argparse.Namespace, rank: Rank, slots: int) 
     for worker in workers:
         worker.join()
     failing = sum(worker.exitcode != 0 for worker in workers)
-    if action.partial_ok and 0 < failing < slots:
+    if failing:
         print(f"job {action.name}: {failing} of {slots} workers FAILED", file=sys.stderr, flush=True)
-        return 0
     return next((worker.exitcode or 1 for worker in workers if worker.exitcode != 0), 0)
 
 

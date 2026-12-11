@@ -19,7 +19,7 @@ def test_the_inventory_of_this_tree(tmp_path: pathlib.Path, capsys: pytest.Captu
     """The TSV has the six columns, names the knobs the cleanup tracks with sane read counts, and its F10-scope
     totals land near the numbers the cleanup was scoped from (python 164 distinct / 127 project-specific,
     shell 462 an upper bound)."""
-    check = module_at(SCRIPT, "check_env_vars")
+    check = module_at(SCRIPT)
     out = tmp_path / "env_vars.tsv"
     assert check.main(["--root", str(paths.ROOT), "--out", str(out)]) == 0
 
@@ -49,7 +49,8 @@ def test_the_inventory_of_this_tree(tmp_path: pathlib.Path, capsys: pytest.Captu
     scoped = re.search(r"the F10 scope\): (\d+) distinct, (\d+) project", summary)
     assert scoped is not None, f"no F10-scope totals in the summary: {summary}"
     # 191 on 11-20: XLA_PYTHON_CLIENT_PREALLOCATE (JAX must not take 75% of an MI300A node's memory per process)
-    assert 140 <= int(scoped.group(1)) <= 195, "distinct python names of hpcagent_bench/ + agent/ (the scan said 164)"
+    # 196 on 12-01: the service key slots (INFERENCE_SERVICE_KEY_AGENTS, AGENT_NODES read by key_slots, 24cfd5c45)
+    assert 140 <= int(scoped.group(1)) <= 210, "distinct python names of hpcagent_bench/ + agent/ (the scan said 196)"
     # 146 on 11-22: INFERENCE_POOL_DIR (launch_fused inference pools, f15ccab9b)
     assert 110 <= int(scoped.group(2)) <= 150, (
         "project-specific python names of hpcagent_bench/ + agent/ (the scan said 127)"
@@ -62,7 +63,7 @@ def test_the_inventory_of_this_tree(tmp_path: pathlib.Path, capsys: pytest.Captu
 
 def test_the_project_split_is_prefix_and_name_based() -> None:
     """Vendor stacks and generic shell names are outside the cleanup's moving set; everything else is in it."""
-    check = module_at(SCRIPT, "check_env_vars")
+    check = module_at(SCRIPT)
     for name in ("SLURM_JOB_ID", "OMP_NUM_THREADS", "CUDA_VISIBLE_DEVICES", "UV_INDEX", "LD_LIBRARY_PATH", "PATH"):
         assert not check.is_project(name)
     for name in ("RUN_DIR", "AGENT_EFFORT", "HPCAGENT_BENCH_NCORES", "JUDGE_TIMEOUT_SECONDS", "PROBLEMS_FILE"):

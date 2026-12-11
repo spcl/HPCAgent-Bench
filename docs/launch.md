@@ -170,11 +170,40 @@ sbatch --nodes=10 --time=12:00:00 --account=<a> --partition=<p> --gpus-per-node=
 
 Each run logs to `<instances dir>/logs/<run id>-<name>.{out,err}`, and the launcher's own log records every start and
 end with its exit status; the launcher exits 1 when a run failed. A queued run is not started with less than `FUSED_MIN_LEFT_SECONDS` (default 3600) seconds left in
-the allocation. `FUSED_AUTO_FREE=0` keeps the free nodes until the job ends. A second launcher can run as a step on
-nodes the first one freed: `FUSED_NODES=<nodes> FUSED_FIRST_INDEX=<k> srun --overlap -c1 -N1 bash
-hpcagent_bench/cluster/launch_fused.sbatch <instances>`, with `FUSED_FIRST_INDEX` past the first launcher's last run
-so that no run id repeats. The first launcher still counts those nodes as its own, so it must not start anything on
-them: run it with `FUSED_AUTO_FREE=0`, no pool, and nothing left queued.
+the allocation. Scheduling is greedy: whenever nodes free up, every queued run that fits starts, in file order, and
+nodes no queued run fits yet wait for the next end. Every round the launcher also takes the lines files dropped into
+`FUSED_INBOX` (default `<instances>.inbox`; each file is moved to `<inbox>/taken/` once read), so a running job takes
+new work on the nodes it holds. Once nothing was queued for `FUSED_RELEASE_GRACE_SECONDS` (default 1800), free nodes
+(all but the batch host) go back to Slurm. An `@hold` line in the instances file keeps them until the job ends, for a job script that runs more
+work on the same nodes after the launcher. A second launcher can run as a step on nodes the first one freed:
+`FUSED_NODES=<nodes> FUSED_FIRST_INDEX=<k> srun --overlap -c1 -N1 bash hpcagent_bench/cluster/launch_fused.sbatch
+<instances>`, with `FUSED_FIRST_INDEX` past the first launcher's last run so that no run id repeats; it releases no
+node. The first launcher still counts those nodes as its own, so it must not start anything on them: give it an
+`@hold` line, no pool, and nothing left queued.
+
+#### Job health
+
+`hpcagent-bench health <instances dir>/logs [--runs-root <runs root>] [--db <results db>]` prints the current
+problems of a fused job, one line each, then one summary line, and exits 1 when there is one. It reads the record
+the launcher keeps next to the run logs: `events.jsonl` (every queued, start, end, dropped and released event; a start
+carries the line's attempt number) and `state.json` (rewritten every round: free nodes, queued lines, running runs).
+
+| Level | Problem |
+|---|---|
+| FAIL | a line whose latest attempt ended with a non-zero status, or that never started |
+| WARN | a free node without a run for `--idle-minutes` (30) while lines wait |
+| WARN | a command line running for `--stuck-minutes` (60) whose nodes all report a load of at most `--stuck-load` (1.5): one child busy, the other workers idle |
+| WARN | `canon` rows that ran but failed validation (`validated = 0`), per database and column |
+| WARN / FAIL | rate-limit / auth errors per inference key slot, counted in the agent nodes' per-key proxy logs (no key value is printed) |
+
+Only the latest attempt of a line counts: a line queued again under the same name, or replaced by a fixed copy whose
+`FUSED_SUPERSEDES=<name>[,<name>]` word names it, is no longer a failure once its successor succeeds. A run that stops
+as intended says so in the note file the launcher names in `FUSED_NOTE_FILE`: `claimed` (another launcher has its
+work), `handed-off` (a guard passed it on), or `cancelled`, which the owner writes before stopping a run on purpose
+(`echo cancelled > <logs>/<run id>-<name>.note`). A server the launcher stops is noted `stopped`. `--history` lists
+every attempt. The report only stats files, reads logs, opens databases read-only and asks `scontrol` for node
+loads, so it runs on a login node. The idle and stuck checks run only while the launcher is alive (a `state.json`
+newer than ten minutes).
 
 #### Inference pools
 

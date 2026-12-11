@@ -1,6 +1,6 @@
 // Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The pieces every section shares: its frame and heading, a copyable code block, an arrow link.
+// Shared layout primitives: Section frame, CopyBlock, ArrowLink.
 import { ArrowUpRight, Check, Copy } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
@@ -11,6 +11,7 @@ export function Section({
   lead,
   aside,
   band = false,
+  wide = true,
   children,
 }: {
   id?: string;
@@ -18,20 +19,22 @@ export function Section({
   title: string;
   lead?: ReactNode;
   aside?: ReactNode;
-  /** A white band across the page instead of the paper background. */
+  /** Alternating cool-neutral band against warm-paper sections. */
   band?: boolean;
+  /** Full analytical width (max-w-7xl) by default for tables and SVG plots. */
+  wide?: boolean;
   children: ReactNode;
 }) {
   return (
-    <section id={id} className={band ? "border-y border-stone-200 bg-white" : ""}>
-      <div className="mx-auto max-w-5xl px-5 py-12">
-        <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
+    <section id={id} className={`section-frame${band ? " band" : ""}`}>
+      <div className="site-shell" style={wide ? undefined : { maxWidth: "64rem" }}>
+        <div className="section-header">
           <div>
-            {eyebrow && <p className="font-mono-num text-xs font-medium tracking-wide text-blue-700 uppercase">{eyebrow}</p>}
-            <h2 className="mt-1.5 text-2xl font-bold tracking-tight text-zinc-950">{title}</h2>
-            {lead && <p className="mt-2 max-w-3xl text-base leading-relaxed text-zinc-600">{lead}</p>}
+            {eyebrow && <span className="eyebrow">{eyebrow}</span>}
+            <h2 className="section-title">{title}</h2>
+            {lead && <p className="section-lead">{lead}</p>}
           </div>
-          {aside}
+          {aside && <div className="min-w-0 max-w-full shrink-0">{aside}</div>}
         </div>
         {children}
       </div>
@@ -41,35 +44,51 @@ export function Section({
 
 export function ArrowLink({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <a href={href} className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline">
+    <a
+      href={href}
+      className="inline-flex min-h-7 items-center gap-1 text-sm font-semibold text-accent hover:underline"
+    >
       {children}
       <ArrowUpRight className="h-3.5 w-3.5" />
     </a>
   );
 }
 
-export function CopyBlock({ title, text }: { title: string; text: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    void navigator.clipboard.writeText(text).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    });
+export function CopyBlock({ title, text, language }: { title: string; text: string; language: "bash" | "bibtex" }) {
+  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const statusLabel = status === "copied" ? "Copied" : status === "failed" ? "Copy failed · Retry" : "Copy";
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("copied");
+      setTimeout(() => setStatus("idle"), 1800);
+    } catch {
+      setStatus("failed");
+    }
   };
   return (
-    <div className="rounded-lg border border-stone-200 bg-paper p-5">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-lg font-semibold text-zinc-950">{title}</h3>
+    <div className={`copy-block copy-block-${language} min-w-0 border border-rule bg-white`}>
+      <div className="copy-block-header flex items-center justify-between gap-2 border-b border-rule bg-surface px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <h3 className="font-mono-num text-xs font-semibold tracking-wider text-ink uppercase">{title}</h3>
+          <span className="copy-language">{language === "bash" ? "Bash" : "BibTeX"}</span>
+        </div>
         <button
           type="button"
           onClick={copy}
-          className="inline-flex items-center gap-1.5 rounded border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-stone-50"
+          aria-label={`${statusLabel} · ${title} ${language} code`}
+          className="font-mono-num inline-flex min-h-8 shrink-0 items-center gap-1.5 border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:border-ink hover:text-ink"
         >
-          {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-          {copied ? "Copied" : "Copy"}
+          {status === "copied" ? <Check className="h-3.5 w-3.5 text-accent" /> : <Copy className="h-3.5 w-3.5" />}
+          <span aria-live="polite">{statusLabel}</span>
         </button>
       </div>
-      <pre className="font-mono-num mt-3 overflow-x-auto rounded border border-stone-200 bg-white p-3.5 text-[11px] leading-relaxed text-zinc-800">
+      <pre
+        tabIndex={0}
+        role="region"
+        aria-label={`${title} ${language} code`}
+        className="copy-code font-mono-num overflow-x-auto bg-paper p-4 text-sm leading-relaxed text-ink"
+      >
         {text}
       </pre>
     </div>

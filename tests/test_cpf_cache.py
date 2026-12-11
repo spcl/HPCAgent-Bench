@@ -4,6 +4,7 @@
 from the inputs, verified files, failures kept as entries, and traceable misses."""
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -15,10 +16,14 @@ import threading
 import pytest
 
 from hpcagent_bench import languages
+from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.categories import Language
 from hpcagent_bench.cpf import cache as cpf_cache
+from hpcagent_bench.cpf import canonical as cpf_canonical
 from hpcagent_bench.cpf import prerender as cpf_prerender
 from hpcagent_bench.cpf.cache import HintDetail, RenderVerdict, Role, Target
+from hpcagent_bench.spec import BenchSpec
+from hpcagent_bench.translators.numpyto_common import emit_io
 from tests.cpf_forms import form_key, publish_failure, publish_form
 
 OPTIONS = {
@@ -280,6 +285,29 @@ def test_check_and_stage_strip_the_kernel_names_the_render_and_verify_commands_s
     entry = cpf_cache.entry_path(cache, key)
     assert status == 0, f"{printed}published {key}, entry on disk: {entry.is_dir()}"
     assert (dest / "gemm.c").is_file()
+
+
+def test_check_and_stage_key_a_form_without_writing_the_checkout(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#263: every xdist worker and job rank shares the checkout, so a lookup that wrote the generated program there
+    and keyed on that file's bytes missed when the file was rewritten, or could not be written, between ``check`` and
+    ``stage``. The lookup keys on the program rendered in memory, the bytes a render writes and keys on."""
+    spec = BenchSpec.load("gemm")
+    written = cpf_canonical.emit_program(spec)
+    assert isinstance(written, pathlib.Path)
+    assert cpf_canonical.program_sha256(spec) == file_sha256(written)
+    cache = tmp_path / "cache"
+    publish_form(cache, "gemm", "c")
+
+    def refuse(path: pathlib.Path, data: bytes, mode: int | None = None) -> None:
+        raise OSError(errno.EDQUOT, "Disk quota exceeded", str(path))
+
+    monkeypatch.setattr(emit_io, "write_atomic", refuse)
+    check = ["check", "--cache", str(cache), "--kernels", "gemm", "--language", "c", "--target", "cpu"]
+    assert run_main(check) == (0, "")
+    stage = ["stage", "--cache", str(cache), "--kernel", "gemm", "--language", "c", "--target", "cpu"]
+    assert_staged([*stage, "--dest", str(tmp_path / "tasks" / "gemm")])
 
 
 def test_stage_refuses_a_kernel_the_cache_cannot_serve(tmp_path: pathlib.Path) -> None:

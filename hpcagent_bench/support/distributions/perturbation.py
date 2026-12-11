@@ -50,6 +50,7 @@ __all__ = [
     "STREAM_SALT",
     "Perturbation",
     "resolve",
+    "stream_key",
 ]
 
 #: The low 32 bits of a draw's seed, which seed its per-stream generator beside the salt.
@@ -69,6 +70,11 @@ STREAM_SALT = 0x5EED_E770
 
 #: Salt of :meth:`Perturbation.redraw`'s stream, distinct from the error's so a redraw never replays it.
 REDRAW_SALT = 0x5EED_D2A3
+
+
+def stream_key(seed: int, salt: int) -> int:
+    """``seed``'s low 32 bits keyed by ``salt``: a perturbation stream that never replays the initializer's ``rng``."""
+    return counter_rng.key(int(seed) & SEED_MASK, salt)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +124,7 @@ class Perturbation:
         salted seed -- so the same draw always gets the same error, on the host and on the device."""
         if self.scale == 0.0:
             return xp.zeros(shape, dtype=dtype)
-        unit = counter_rng.normal_field(shape, counter_rng.key(self.seed & SEED_MASK, STREAM_SALT), int(stream), xp)
+        unit = counter_rng.normal_field(shape, stream_key(self.seed, STREAM_SALT), int(stream), xp)
         return ((self.scale * magnitude) * unit).astype(dtype, copy=False)
 
     def reseed(self, seed: int) -> int:
@@ -159,9 +165,7 @@ class Perturbation:
             return array
         magnitude = xp.abs(array[mask].astype(xp.float64))
         low, high = float(magnitude.min()), float(magnitude.max())
-        unit = counter_rng.uniform_field(
-            array.shape, counter_rng.key(self.seed & SEED_MASK, REDRAW_SALT), int(stream), xp
-        )
+        unit = counter_rng.uniform_field(array.shape, stream_key(self.seed, REDRAW_SALT), int(stream), xp)
         fresh = xp.sign(array.astype(xp.float64)) * (low + (high - low) * unit)
         array[mask] = fresh[mask].astype(array.dtype, copy=False)
         return array

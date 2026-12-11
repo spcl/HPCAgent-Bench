@@ -86,9 +86,8 @@ class NameVisitor(ast.NodeVisitor):
         self.flag_binding(node.name, node.lineno, node.col_offset + 1)
         self.generic_visit(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.flag_binding(node.name, node.lineno, node.col_offset + 1)
-        self.generic_visit(node)
+    # An async def binds its name the same way; alias rather than repeat.
+    visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.flag_binding(node.name, node.lineno, node.col_offset + 1)
@@ -98,13 +97,9 @@ class NameVisitor(ast.NodeVisitor):
         self.flag_binding(node.name, node.lineno, node.col_offset + 1)
         self.generic_visit(node)
 
-    def visit_ParamSpec(self, node: ast.ParamSpec) -> None:
-        self.flag_binding(node.name, node.lineno, node.col_offset + 1)
-        self.generic_visit(node)
-
-    def visit_TypeVarTuple(self, node: ast.TypeVarTuple) -> None:
-        self.flag_binding(node.name, node.lineno, node.col_offset + 1)
-        self.generic_visit(node)
+    # Every other type-parameter form binds its name the same way.
+    visit_ParamSpec = visit_TypeVar
+    visit_TypeVarTuple = visit_TypeVar
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
         if node.name:

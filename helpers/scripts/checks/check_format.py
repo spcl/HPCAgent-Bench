@@ -10,8 +10,8 @@ Routing by extension:
   * Fortran (.f90 .F90 ...)   -> fprettify  (.fprettify.rc, line-length 120)
 
 Scope: by default the files changed versus ``--base`` (merge-base with
-``origin/main``) plus any staged/working-tree edits, so the CI ``format-check``
-job and a local run agree. ``--all`` checks every tracked source file.
+``origin/main``) plus any staged/working-tree edits, so unit[0]'s Phase 0 lint
+step and a local run agree. ``--all`` checks every tracked source file.
 
 Generated sources are never style-gated (``*_generated.*``). NATIVE kernel references under
 ``hpcagent_bench/benchmarks/`` are not either: those C / C++ / Fortran files are faithful
@@ -143,6 +143,13 @@ CHECKERS: dict[str, tuple[Callable[[str, bool], bool], str]] = {
 TOOLS: dict[str, str] = {"py": "ruff", "cpp": "clang-format", "fortran": "fprettify"}
 
 
+def ruff_json(cmd: list[str]) -> list[dict]:
+    """Parsed rows of a ``ruff ... --output-format json`` run (``[]`` when it prints nothing)."""
+    out = repo_run(cmd)
+    require_ruff_verdict(out)
+    return json.loads(out.stdout or "[]")
+
+
 def ruff_offenders(rels: list[str], fix: bool) -> list[str]:
     """Files ``ruff format`` would rewrite, reformatted in place first when ``fix``.
 
@@ -152,14 +159,12 @@ def ruff_offenders(rels: list[str], fix: bool) -> list[str]:
     if not rels:
         return []
     check = ["ruff", "format", "--check", "--output-format", "json", "--line-length", str(PY_LINE_LENGTH), *rels]
-    out = repo_run(check)
-    require_ruff_verdict(out)
     # json, not the prose. ruff's concise/full output changed shape between releases -- 0.16.5 emits
     # "unformatted: File would be reformatted" with the path on a following "--> path:line:col"
     # line, so a parser keyed on "Would reformat:" finds NOTHING and the gate passes every file
     # silently, in check AND in --fix. Measured on 0.16.5: prose parser 0 offenders, json parser 1.
     try:
-        offenders = sorted({entry["filename"] for entry in json.loads(out.stdout or "[]")})
+        offenders = sorted({entry["filename"] for entry in ruff_json(check)})
     except json.JSONDecodeError:
         # `--output-format` is PREVIEW-GATED on the formatter, so a ruff that does not honour it
         # prints prose here ("1 file already formatted") and the parse above dies -- taking the
@@ -186,9 +191,7 @@ def pyupgrade_offenders(rels: list[str], fix: bool) -> list[str]:
     cmd = ["ruff", "check", "--select", "UP", "--target-version", PY_TARGET, "--output-format", "json"]
     if fix:
         repo_run([*cmd, "--fix", *rels])
-    out = repo_run([*cmd, *rels])
-    require_ruff_verdict(out)
-    return sorted({os.path.relpath(entry["filename"], REPO_ROOT) for entry in json.loads(out.stdout or "[]")})
+    return sorted({os.path.relpath(entry["filename"], REPO_ROOT) for entry in ruff_json([*cmd, *rels])})
 
 
 def main(argv: list[str] | None = None) -> int:

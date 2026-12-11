@@ -322,6 +322,14 @@ def sin_cos_series(r: Array, xp: ModuleType) -> tuple[Array, Array]:
     return r * horner(r2, SIN_COEFFICIENTS, xp), horner(r2, COS_COEFFICIENTS, xp)
 
 
+def select_quadrant(s: Array, c: Array, quadrant: Array, xp: ModuleType, cosine: bool = False) -> Array:
+    """``sin`` (``cosine`` false) or ``cos`` from a reduced ``(s, c, quadrant)`` triple: the Taylor pair the
+    quadrant selects, one exact ``where`` per quadrant (the same selection :func:`trig_loop` makes)."""
+    if cosine:
+        return xp.where(quadrant == 0.0, c, xp.where(quadrant == 1.0, -s, xp.where(quadrant == 2.0, -c, s)))
+    return xp.where(quadrant == 0.0, s, xp.where(quadrant == 1.0, c, xp.where(quadrant == 2.0, -s, -c)))
+
+
 def sin(x: ArrayLike, xp: ModuleType | None = None) -> Array:
     """``sin x``, for ``|x| < 2**20`` (larger arguments lose the reduction's exactness)."""
     xp = array_module(x, xp=xp)
@@ -329,7 +337,7 @@ def sin(x: ArrayLike, xp: ModuleType | None = None) -> Array:
         return host_loop(trig_loop, value, False)
     r, quadrant = reduce_half_pi(x, xp)
     s, c = sin_cos_series(r, xp)
-    return xp.where(quadrant == 0.0, s, xp.where(quadrant == 1.0, c, xp.where(quadrant == 2.0, -s, -c)))
+    return select_quadrant(s, c, quadrant, xp)
 
 
 def cos(x: ArrayLike, xp: ModuleType | None = None) -> Array:
@@ -339,7 +347,7 @@ def cos(x: ArrayLike, xp: ModuleType | None = None) -> Array:
         return host_loop(trig_loop, value, True)
     r, quadrant = reduce_half_pi(x, xp)
     s, c = sin_cos_series(r, xp)
-    return xp.where(quadrant == 0.0, c, xp.where(quadrant == 1.0, -s, xp.where(quadrant == 2.0, -c, s)))
+    return select_quadrant(s, c, quadrant, xp, cosine=True)
 
 
 def tanh(x: ArrayLike, xp: ModuleType | None = None) -> Array:

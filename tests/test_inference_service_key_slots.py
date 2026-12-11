@@ -4,6 +4,10 @@
 several keys split the agents into equal shares, one proxy per key. The keys reach the proxies only."""
 
 import collections
+import os
+import pathlib
+import re
+import subprocess
 import types
 
 import pytest
@@ -95,9 +99,94 @@ def test_the_proxy_configs_read_each_key_from_the_environment() -> None:
     assert "api_key: os.environ/LITELLM_UPSTREAM_KEY_${slot}" in script
     # LiteLLM >= 1.106 refuses to start without a master key; the proxies take the job's random one.
     assert "master_key: os.environ/VLLM_API_KEY" in script
+    # Without these LiteLLM 1.106 sends the claude CLI's calls to the Responses API, which an OpenAI-compatible
+    # service need not serve, and streams them without usage, so an episode's tokens read as zero (measured 12-01).
+    assert "use_chat_completions_url_for_anthropic_messages: true" in script
+    assert "always_include_stream_usage: true" in script
 
 
 def test_no_worker_inherits_a_proxy_key() -> None:
     driver = fresh("agent_driver")
     assert not driver.agent_env_allowed("LITELLM_UPSTREAM_KEY_0")
     assert not driver.agent_env_allowed("LITELLM_UPSTREAM_KEY_12")
+
+
+def swissai_setup(**keys: str) -> dict[str, str]:
+    """An OpenAI-only service setup whose keys are every set SWISSAI_RESEARCH_API_KEY and SWISSAI_RESEARCH_API_KEY_<n>."""
+    return {**keyed_setup(keys=0, INFERENCE_SERVICE_KEY_ENV="SWISSAI_RESEARCH_API_KEY*"), **keys}
+
+
+def test_a_starred_key_variable_takes_the_bare_name_then_every_numbered_one(service: types.ModuleType) -> None:
+    setup = swissai_setup(
+        SWISSAI_RESEARCH_API_KEY_10=KEYS[2], SWISSAI_RESEARCH_API_KEY=KEYS[0], SWISSAI_RESEARCH_API_KEY_2=KEYS[1]
+    )
+    exported = service.launcher_env(service.from_environ(setup))
+    assert exported["INFERENCE_KEY_ENV"] == (
+        "SWISSAI_RESEARCH_API_KEY,SWISSAI_RESEARCH_API_KEY_2,SWISSAI_RESEARCH_API_KEY_10"
+    )
+    assert exported["INFERENCE_SERVICE_PROXIES"] == "3"
+
+
+def test_a_starred_key_variable_drops_a_name_holding_a_key_already_taken(service: types.ModuleType) -> None:
+    setup = swissai_setup(
+        SWISSAI_RESEARCH_API_KEY=KEYS[0], SWISSAI_RESEARCH_API_KEY_0=KEYS[0], SWISSAI_RESEARCH_API_KEY_1=KEYS[1]
+    )
+    exported = service.launcher_env(service.from_environ(setup))
+    assert exported["INFERENCE_KEY_ENV"] == "SWISSAI_RESEARCH_API_KEY,SWISSAI_RESEARCH_API_KEY_1"
+
+
+def test_a_starred_key_variable_ignores_unrelated_and_empty_names(service: types.ModuleType) -> None:
+    setup = swissai_setup(
+        SWISSAI_RESEARCH_API_KEY_0=KEYS[0], SWISSAI_RESEARCH_API_KEY_1="", SWISSAI_RESEARCH_API_KEY_OLD=KEYS[1]
+    )
+    assert service.launcher_env(service.from_environ(setup))["INFERENCE_KEY_ENV"] == "SWISSAI_RESEARCH_API_KEY_0"
+
+
+def test_a_starred_key_variable_with_no_key_set_fails_before_any_agent_starts(service: types.ModuleType) -> None:
+    with pytest.raises(SystemExit, match="no SWISSAI_RESEARCH_API_KEY or SWISSAI_RESEARCH_API_KEY_<n> is set"):
+        service.from_environ(swissai_setup())
+
+
+def load_keys(keys_file: pathlib.Path, key_env: str, **environ: str) -> subprocess.CompletedProcess[str]:
+    """run_cluster.sh's load_service_keys on ``keys_file``; prints which key variables it set, never a value."""
+    function = re.search(r"^load_service_keys\(\) \{$.*?^\}$", RUN_CLUSTER.read_text(), re.MULTILINE | re.DOTALL)
+    assert function, "load_service_keys() not found in run_cluster.sh"
+    script = f"set -euo pipefail\n{function.group(0)}\nload_service_keys\ncompgen -v | grep '^SWISSAI_' | sort || true"
+    env = {
+        "PATH": os.environ["PATH"],
+        "INFERENCE_SERVICE_KEYS_FILE": str(keys_file),
+        "INFERENCE_SERVICE_KEY_ENV": key_env,
+    }
+    return subprocess.run(["bash", "-c", script], env={**env, **environ}, capture_output=True, text=True, check=False)
+
+
+def owner_only(path: pathlib.Path, text: str, mode: int = 0o400) -> pathlib.Path:
+    path.write_text(text)
+    path.chmod(mode)
+    return path
+
+
+def test_a_keys_file_supplies_the_named_keys_the_launching_shell_lacks(tmp_path: pathlib.Path) -> None:
+    keys = owner_only(
+        tmp_path / "keys.env",
+        f'export SWISSAI_KEY_0="{KEYS[0]}"\nSWISSAI_KEY_1={KEYS[1]}\nSWISSAI_KEY_2=\nSWISSAI_OTHER={KEYS[2]}\n',
+    )
+    done = load_keys(keys, "SWISSAI_KEY*", SWISSAI_KEY_1="from-the-shell")
+    assert done.returncode == 0, done.stderr
+    # The empty key and the unrelated name stay unset; the shell's own value wins.
+    assert done.stdout.split() == ["SWISSAI_KEY_0", "SWISSAI_KEY_1"]
+    assert KEYS[0] not in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("mode", [0o440, 0o604])
+def test_a_keys_file_others_can_read_stops_the_launch(tmp_path: pathlib.Path, mode: int) -> None:
+    keys = owner_only(tmp_path / "keys.env", f"SWISSAI_KEY_0={KEYS[0]}\n", mode)
+    done = load_keys(keys, "SWISSAI_KEY_0")
+    assert done.returncode != 0
+    assert "readable by others" in done.stderr
+    assert "SWISSAI_KEY_0" not in done.stdout
+
+
+def test_the_service_launch_loads_the_keys_file_before_checking_the_model() -> None:
+    text = RUN_CLUSTER.read_text()
+    assert text.index("    load_service_keys || exit 1") < text.index('inference_service.py" --check-model')

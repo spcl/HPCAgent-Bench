@@ -68,7 +68,7 @@ def test_the_formatter_leaves_the_header_byte_for_byte(tmp_path: Path) -> None:
     """The OTHER pre-commit fixer must not disturb the header: ruff reformats the mangled body but
     the shebang + header lines come out identical to what went in."""
     ruff = shutil.which("ruff")
-    assert ruff, "ruff must be installed (the format pre-commit hook + CI format-check both require it)"
+    assert ruff, "ruff must be installed (the format pre-commit hook + unit[0]'s lint step both require it)"
     f = tmp_path / "mod.py"
     top = "#!/usr/bin/env python\n" + HEADER[0] + "\n" + HEADER[1] + "\n"
     f.write_text(top + "import   os,sys\ndef  f( x ):\n        return x+1\n", encoding="utf-8")

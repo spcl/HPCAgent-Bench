@@ -169,6 +169,21 @@ def test_a_kernel_the_setup_never_started_is_excluded_while_one_it_started_and_f
     assert "unstarted" in set(frame.kernel), "the unstarted kernel's rows stay in the data"
 
 
+def test_every_row_of_an_episode_that_never_ended_is_left_out_of_what_ran() -> None:
+    """An unfinished episode (no driver record) is no run: its graded answer goes with it; a finished episode's
+    rows on the same kernel stay."""
+    frame = submissions(
+        [
+            {"kernel": "cut", "row_kind": "submission", "speedup": 4.0, "ts_ms": 10, "episode_id": "w0"},
+            {"kernel": "cut", "row_kind": "episode", "tokens": 5e4, "speedup": math.nan, "ts_ms": 10, "episode_id": "w0", "episode_result": "unfinished"},
+            {"kernel": "kept", "row_kind": "submission", "speedup": 2.0, "ts_ms": 10, "episode_id": "w1"},
+            {"kernel": "kept", "row_kind": "episode", "tokens": 5e4, "speedup": math.nan, "ts_ms": 10, "episode_id": "w1", "episode_result": "success"},
+        ]
+    )  # fmt: skip
+    kept = population.ran_rows(frame)
+    assert sorted(zip(kept.kernel, kept.row_kind, strict=True)) == [("kept", "episode"), ("kept", "submission")]
+
+
 def test_a_solved_and_a_served_aggregate_do_not_divide() -> None:
     """ "How good when it works" and "how good overall" are different questions. A table may report
     both and must never form one number from one of each."""

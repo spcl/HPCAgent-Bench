@@ -9,6 +9,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16
+#SBATCH --hint=nomultithread
 #SBATCH --gpus-per-node=0
 #SBATCH --mem=0
 #SBATCH --time=12:00:00

@@ -106,6 +106,14 @@ def test_the_omp_catalog_step_binds_the_checkout_and_no_layer_copies_it(dockerfi
 
 
 @pytest.mark.parametrize("dockerfile", JUDGE_AGENT_DOCKERFILES)
+def test_libxsmm_is_installed_before_the_omp_catalog_records_what_links(dockerfile: str) -> None:
+    """Reproducer 12-08 (Daint 5568427): LIBXSMM was built after the catalog step, so judge-cuda shipped
+    ``libxsmm: null`` and its catalog record differed from a fresh scan of the finished image."""
+    text = recipe(dockerfile)
+    assert text.index("build-libxsmm.sh /build-libxsmm.sh") < text.index("hpcagent_bench.openmp.catalog --write")
+
+
+@pytest.mark.parametrize("dockerfile", JUDGE_AGENT_DOCKERFILES)
 def test_a_judge_agent_image_copies_only_harness_build_inputs_from_containers_agent(dockerfile: str) -> None:
     text = recipe(dockerfile)
     assert any(source.startswith("agent/harness/") for source in copy_sources(text)), dockerfile
