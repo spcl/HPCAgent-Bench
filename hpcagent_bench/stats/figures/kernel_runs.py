@@ -27,23 +27,20 @@ import re
 import statistics
 import textwrap
 from collections.abc import Sequence
-from typing import cast
 
 import matplotlib.artist
 import matplotlib.axes
-import matplotlib.collections
 import matplotlib.figure
 import matplotlib.lines
 import matplotlib.patches
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 from hpcagent_agent.coded import Coded
 
 from hpcagent_bench import study_tags
 from hpcagent_bench.stats import palette, population, reliability, summary
 from hpcagent_bench.stats import style as plotstyle
-from hpcagent_bench.stats.figures import efficacy
+from hpcagent_bench.stats.figures import efficacy, marks
 from hpcagent_bench.stats.figures import per_kernel as pk
 
 __all__ = [
@@ -315,16 +312,17 @@ def draw_runs(ax: matplotlib.axes.Axes, cell: pk.KernelCell, x: float, color: st
 def draw_violin(ax: matplotlib.axes.Axes, cell: pk.KernelCell, x: float, color: str, width: float) -> None:
     """A violin of ``cell``'s graded runs, its density estimated over their logarithms so it keeps its
     shape on the log axis; none when the runs are too few or all equal."""
-    values = np.log10(np.asarray(cell.episodes, dtype=np.float64))
-    if cell.n < pk.MIN_EPISODES_FOR_SPREAD or np.ptp(values) == 0.0:
-        return
-    parts = ax.violinplot([values], positions=[x], widths=width, showextrema=False)
-    for body in cast("list[matplotlib.collections.PolyCollection]", parts["bodies"]):
-        for path in body.get_paths():
-            vertices = np.asarray(path.vertices, dtype=np.float64)
-            vertices[:, 1] = np.power(10.0, vertices[:, 1])
-            path.vertices = vertices
-        body.set(facecolor=color, edgecolor=color, alpha=pk.RUN_BOX_ALPHA, linewidth=pk.BOX_LINE_WIDTH)
+    marks.draw_violin(
+        ax,
+        cell.episodes,
+        x,
+        color,
+        width,
+        log10=True,
+        min_samples=pk.MIN_EPISODES_FOR_SPREAD,
+        alpha=pk.RUN_BOX_ALPHA,
+        line_width=pk.BOX_LINE_WIDTH,
+    )
 
 
 def draw_interval(

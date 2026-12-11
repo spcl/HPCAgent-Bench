@@ -5,6 +5,8 @@ parser's flags at the parser's defaults, and its parser refuses a single-valued 
 
 import dataclasses
 import importlib
+import inspect
+import pathlib
 import types
 
 import pytest
@@ -40,6 +42,13 @@ def test_options_are_the_flags_at_their_defaults(figure: plot.Figure, capsys: py
         parser.parse_args([*REQUIRED[figure], "--experiment", "a", "--experiment=b"])
     assert "--experiment given 2 times" in capsys.readouterr().err
     assert parser.prog == f"hpcagent-bench plot {figure.text}"
+
+
+@pytest.mark.parametrize("figure", list(plot.Figure))
+def test_plot_returns_actual_pdf_paths(figure: plot.Figure) -> None:
+    signature = inspect.signature(command(figure).plot)
+    assert list(signature.parameters) == ["options"]
+    assert signature.return_annotation == tuple[pathlib.Path, ...]
 
 
 def test_efficacy_refuses_a_flag_its_route_never_reads() -> None:

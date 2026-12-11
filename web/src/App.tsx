@@ -16,8 +16,9 @@ export default function App() {
 
   if (!data) {
     return (
-      <div className="font-mono-num flex min-h-screen items-center justify-center text-xs text-stone-500">
-        Loading benchmark data…
+      <div className="loading-screen" role="status" aria-live="polite">
+        <span className="loading-mark" aria-hidden="true" />
+        <span>Loading benchmark data…</span>
       </div>
     );
   }

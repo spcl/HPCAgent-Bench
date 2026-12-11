@@ -864,10 +864,12 @@ def as_text(raw: str | bytes | None) -> str:
 
 
 def tail(text: str, limit: int = INSTRUMENT_OUTPUT_LIMIT) -> tuple[str, bool]:
-    """``(text, truncated)`` with at most ``limit`` bytes kept, from the END."""
-    if len(text) <= limit:
+    """``(text, truncated)`` with at most ``limit`` UTF-8 bytes kept as whole characters, from the END."""
+    encoded = text.encode()
+    if len(encoded) <= limit:
         return text, False
-    return text[-limit:], True
+    suffix = encoded[-limit:] if limit > 0 else b""
+    return suffix.decode(errors="ignore"), True
 
 
 def count_metrics(

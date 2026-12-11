@@ -99,7 +99,7 @@ Each field is resolved in this order, the first that sets it winning (`hpcagent_
 | GPUs per node | `--gpus-per-node` | `HPCAGENT_BENCH_JOB_GPUS_PER_NODE` | `gpus_per_node` |
 | GPUs per task | `--gpus-per-task` | `HPCAGENT_BENCH_JOB_GPUS_PER_TASK` | `gpus_per_task` |
 | node memory | `--mem` | `HPCAGENT_BENCH_JOB_MEM` | `mem` |
-| hardware (`submit.sh` only, not an sbatch option) | `--hardware` | `HPCAGENT_BENCH_HARDWARE` | `hardware` |
+| hardware (experiment YAML `resources.hardware`; not an sbatch option) | -- | `HPCAGENT_BENCH_HARDWARE` | `hardware` |
 | longest partition time (`submit.sh` only) | -- (`job options --max-time-hours`) | `HPCAGENT_BENCH_MAX_TIME_HOURS` | `max_time_hours` |
 | one agent's memory (GiB) | `--agent-memory-gb` | `AGENT_MEMORY_CAP_GB` | `agent_memory_gb` |
 | one agent's CPUs | `--agent-cpus` | `HPCAGENT_BENCH_AGENT_CPUS` | `agent_cpus` |
@@ -118,14 +118,17 @@ serves it (`--partition mi200` on Beverin is `beverin-mi200`: 8 GPUs, 64 cores p
 the same shape named by `HPCAGENT_BENCH_SYSTEMS_FILE` (its entries add to or replace the shipped ones). An image build or verify job runs on its role's `images.env` partition, as if
 its header named it, unless `--system` names a machine ([containers/README.md](../containers/README.md#amd-beverin)).
 
-The experiment submitter (`hpcagent_bench/cluster/submit.sh`) resolves the same way, through the same code
-(`hpcagent-bench job options`): `--partition`, `--account`, `--gpus-per-node`, `--system` and `--hardware` over their
-variables over the system's entry. Its node count is the sum of its roles and its time limit comes from the tag
-(`--time` overrides it), so neither is resolved. An experiment cannot run without an account and a GPU count: a
-missing one is an error naming its flag and its variable (`--account` / `SBATCH_ACCOUNT`, `--gpus-per-node` /
-`HPCAGENT_BENCH_JOB_GPUS_PER_NODE`). The partition may stay unset, which is the cluster's default partition. The
-hardware (`--hardware`, `HPCAGENT_BENCH_HARDWARE`, the entry's `hardware`) is not an `sbatch` option: it names
-the GPU generation whose images and serving layers the experiment uses ([below](#hardware-is-not-a-site-value)).
+The experiment submitter (`hpcagent_bench/cluster/submit.sh`) takes one YAML file (`--experiment`, required;
+shipped launches in `experiments/examples/`) and only `--system`, `--account`, `--partition` and `--nice`
+beside it: every other setting lives in the YAML, and there is no global `--config`. Resolution order is YAML,
+then explicit flags, then the environment, then defaults. Its node count is the sum of its roles; its time limit
+comes from the tag unless `scheduler.time` sets it. An experiment cannot run without an account and a GPU count: a
+missing one is an error naming its flag and its variable (`--account` / `SBATCH_ACCOUNT`; GPUs per node from the
+YAML's `resources`, the environment or the system's entry). The partition may stay unset, which is the cluster's
+default partition. An unknown model, packet, language or setting is an error naming the file and field, never a
+fallback to another run. The hardware (the YAML's `resources`, the entry's `hardware`) is not an `sbatch` option:
+it names the GPU generation whose images and serving layers the experiment uses
+([below](#hardware-is-not-a-site-value)).
 
 ### Resource limits
 
@@ -212,11 +215,12 @@ job log, and canon columns stamp `dace <sha>` into `record.build` and `canon.db`
 
 ## Hardware is not a site value
 
-`mi300` and `mi200` in image and EDF names (`hpcagent-bench-agent-mi300-latest`), in `--hardware mi200` and in
+`mi300` and `mi200` in image and EDF names (`hpcagent-bench-agent-mi300-latest`), in `resources.hardware: mi200` and in
 `[hardware.mi200]` name a GPU generation, not a site's Slurm partition: they select the image
 built for that architecture and its serving layers. The partition that hardware sits in (`--partition`) and the
-GPUs per node (`--gpus-per-node`) are job-shape values, so a cluster whose MI250X partition is called `gpu` runs
-`submit.sh --hardware mi200 --partition gpu --gpus-per-node 8`, or names the three in a `systems.yaml` entry.
+GPUs per node (`resources.gpus_per_node`) are job-shape values, so a cluster whose MI250X partition is called `gpu` sets
+`resources.hardware: mi200` and `resources.gpus_per_node: 8` in its YAML and launches with `--partition gpu`, or names
+the three in a `systems.yaml` entry.
 
 The Container Engine names its images by EDF, and the EDF name carries the hardware. `[common]` names the
 EDFs of its base hardware (`HPCAGENT_BENCH_BASE_HARDWARE=mi300`); `submit.sh` pins `HPCAGENT_BENCH_HARDWARE` and, for

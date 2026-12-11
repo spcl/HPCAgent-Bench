@@ -311,6 +311,51 @@
   padding-block: clamp(3rem, 6vw, 4.5rem);
 }
 
+.site-shell.narrow {
+  max-width: 64rem;
+}
+
+.loading-screen {
+  display: flex;
+  min-height: 100vh;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  color: var(--color-muted);
+  font-family: "Liberation Mono", monospace;
+  font-size: 0.875rem;
+}
+
+.loading-mark {
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid var(--color-accent-border);
+  border-top-color: var(--color-accent);
+  border-radius: 50%;
+  animation: loading-turn 0.8s linear infinite;
+}
+
+@keyframes loading-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.chart-panel {
+  margin-top: 1.25rem;
+  border: 1px solid var(--color-rule);
+  background: #ffffff;
+  padding: 1.25rem;
+}
+
+.model-key-dot {
+  width: 0.65rem;
+  height: 0.65rem;
+  flex-shrink: 0;
+  border: 1px solid var(--color-ink);
+  border-radius: 50%;
+}
+
 .section-frame.band {
   background: var(--color-surface);
 }
@@ -1357,6 +1402,20 @@
 
   .section-frame {
     padding-block: 3rem;
+  }
+
+  .chart-panel,
+  .mt-6.chart-panel {
+    margin-top: 1.25rem;
+    padding: 0.85rem;
+  }
+
+  .chart-inspector {
+    padding: 0.85rem;
+  }
+
+  .mobile-section-nav a {
+    min-height: 2.75rem;
   }
 }
 

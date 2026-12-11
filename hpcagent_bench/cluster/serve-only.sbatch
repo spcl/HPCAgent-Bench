@@ -337,8 +337,8 @@ model name: ${VLLM_SERVED_MODEL}
 key file:   ${KEY_FILE}
 server log: ${RUN_DIR}/server-0.log (in a mode-700 dir: it prints the key)
 
-A setup of yours on another partition reads it (docs/serving/cross-partition.md):
-  EXTRA_ENV_KV="INFERENCE_SOURCE=endpoint INFERENCE_NODES=0 INFERENCE_ENDPOINT_FILE=${RUN_DIR}/endpoint.json" submit.sh ...
+A setup of yours on another partition reads it (docs/serving/cross-partition.md). In its YAML set:
+  extra_env: {INFERENCE_SOURCE: endpoint, INFERENCE_NODES: "0", INFERENCE_ENDPOINT_FILE: ${RUN_DIR}/endpoint.json}
 It stays up until this job ends, which deletes endpoint.json first; scancel ${SLURM_JOB_ID} to stop it.
 Only your own jobs: do not share the key, endpoint.json or these URLs with anyone, project members included.
 EOF

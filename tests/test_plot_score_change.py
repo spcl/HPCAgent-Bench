@@ -165,6 +165,29 @@ def one_setup_stats(
     }])  # fmt: skip
 
 
+def test_reductions_carry_immutable_violin_populations_without_changing_their_estimates() -> None:
+    frame = one_setup_raw(off_speedup=2.0, on_speedup=4.0, off_tokens=1000.0, on_tokens=500.0)
+    control, treated = efficacy_figures.skill_halves(frame)
+    paired = efficacy_figures.paired_kernels(control, treated)
+    timed = efficacy_figures.speedup_mask(paired)
+    series = efficacy_figures.reduce_pair(control, treated)
+    points = efficacy_figures.setup_points(control, treated)
+    change = efficacy_figures.relative_point(control, treated)
+    assert series is not None and points is not None and change is not None
+    control_point, treated_point = points
+    assert isinstance(series.x_samples, tuple)
+    assert isinstance(control_point.x_samples, tuple) and isinstance(control_point.y_samples, tuple)
+    np.testing.assert_allclose(control_point.x_samples, np.log2(paired.control_speedup.to_numpy()[timed]))
+    np.testing.assert_allclose(treated_point.x_samples, np.log2(paired.treated_speedup.to_numpy()[timed]))
+    np.testing.assert_allclose(
+        series.x_samples, np.log2((paired.treated_speedup / paired.control_speedup).to_numpy()[timed])
+    )
+    np.testing.assert_allclose(change.x_samples, series.x_samples)
+    np.testing.assert_allclose(control_point.y_samples, paired.control_tokens)
+    np.testing.assert_allclose(treated_point.y_samples, paired.treated_tokens)
+    assert series.x == pytest.approx(float(np.mean(series.x_samples)))
+
+
 def test_a_raw_threshold_that_would_have_starred_a_point_does_not_survive_the_correction() -> None:
     """One cell reaching p = 2/64 = 0.031 on its own (six kernels, all faster: the smallest exact sign-flip p)
     is what a per-row ``p < 0.05`` reads as a finding. It is one of twelve tests on the figure, and
@@ -876,7 +899,7 @@ def test_the_experiment_route_reads_every_observations_file(
     only in the second file is paired against the control the first one holds."""
     monkeypatch.setattr(
         efficacy_figures, "figure_setup_dots",
-        lambda *args, **kwargs: args[2],  # the drawing itself is not this test's concern
+        lambda *args, **kwargs: args[3].with_suffix(""),  # the drawing itself is not this test's concern
     )  # fmt: skip
     control = [{**row, "language": "c", "packet": ""} for row in observation_rows("exp-qwen38-c", 2.0, 1000.0)]
     treated = [
@@ -886,16 +909,16 @@ def test_the_experiment_route_reads_every_observations_file(
     pd.DataFrame(control).to_csv(blind, index=False)
     pd.DataFrame(treated).to_csv(scored, index=False)
 
-    old_argv = sys.argv
-    sys.argv = [
-        "hpcagent-bench-plot-efficacy", str(scored), str(blind), "--experiment", "exp", "--treatment", "skills",
-        "--out", str(tmp_path / "fig.pdf"), "--table", str(tmp_path / "table.csv"),
-    ]  # fmt: skip
-    try:
-        plot.main()
-    finally:
-        sys.argv = old_argv
+    options = plot.build_parser().parse_args(
+        [
+            str(scored), str(blind), "--experiment", "exp", "--treatment", "skills",
+            "--out", str(tmp_path / "fig.pdf"), "--table", str(tmp_path / "table.csv"),
+        ],
+        namespace=plot.Options(),
+    )  # fmt: skip
+    written = plot.plot(options)
 
+    assert written == (tmp_path / "fig.pdf",)
     stats = pd.read_csv(tmp_path / "table.csv")
     assert list(stats.model) == ["qwen38"]
     assert list(stats.leg) == ["C"]
@@ -912,8 +935,15 @@ def test_write_panel_tables_merges_a_multi_treatment_panel_into_one_packet_tagge
     plot.write_panel_tables(table, "-cpu", stats, frame)
     written = pd.read_csv(table.with_name("table-cpu.csv"))
     absolute = pd.read_csv(table.with_name("table-cpu-absolute.csv"))
+    samples = pd.read_csv(table.with_name("table-cpu-samples.csv"))
     assert set(written.packet) == {"skills", "cpf-tool"}
     assert set(absolute.packet) == {"skills", "cpf-tool"}
+    assert set(samples.packet) == {"skills", "cpf-tool"}
+    for packet, one_frame in frame.items():
+        drawn = samples.loc[samples.packet == packet].drop(columns="packet").reset_index(drop=True)
+        pd.testing.assert_frame_equal(
+            drawn, efficacy_figures.samples_table(one_frame), check_exact=False, check_dtype=False
+        )
 
 
 def test_a_kernel_without_a_token_total_keeps_its_speed_up_and_the_table_says_n() -> None:
@@ -936,6 +966,12 @@ def test_a_kernel_without_a_token_total_keeps_its_speed_up_and_the_table_says_n(
     table = efficacy_figures.pairs_table(frame.assign(baseline_ns=2.0e6, native_ns=1.0e6))
     assert table.token_kernels.tolist() == [series.token_kernels]
     assert table.kernels.tolist() == [KERNELS]
+    samples = efficacy_figures.samples_table(frame)
+    assert samples.speedup_change_log2.notna().sum() == KERNELS
+    assert samples.control_speedup_log2.notna().sum() == KERNELS
+    assert samples.control_tokens.notna().sum() == series.token_kernels
+    assert samples.treated_tokens.notna().sum() == series.token_kernels
+    np.testing.assert_allclose(samples.speedup_change_log2.dropna(), series.x_samples)
 
 
 def solved_and_failed_pair() -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -981,10 +1017,18 @@ def test_by_default_a_wrong_answer_is_no_speedup_and_counts_against_the_success_
     assert 2.0**control.x == pytest.approx(control_x)
     assert 2.0**treated.x == pytest.approx(treated_x)
     assert control.kernels == kernels
+    assert len(control.x_samples) == control.kernels
+    assert len(treated.x_samples) == treated.kernels
+    assert len(control.y_samples) == control.token_kernels
     if over is None:
         assert treated.kernels == kernels
     if solved is not None:
         assert (control.solved, control.served, treated.solved, treated.served) == solved
+    policy = efficacy_figures.SPEEDUP_OVER if over is None else over
+    samples = efficacy_figures.samples_table(pd.concat(pair), over=policy)
+    assert samples.control_speedup_log2.notna().sum() == kernels
+    assert samples.treated_speedup_log2.notna().sum() == kernels
+    assert samples.speedup_change_log2.notna().sum() == kernels
 
 
 def drawn_dot_row(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, measures: tuple[Measure, ...]) -> Figure:
@@ -1376,6 +1420,7 @@ def test_a_comparators_mark_is_the_geomean_over_its_valid_kernels_and_its_solved
     point = efficacy_figures.comparator_point(pluto)
     assert 2.0**point.x == pytest.approx(4.0)
     assert (point.solved, point.served) == (2, 4)
+    assert point.x_samples == (1.0, 3.0)
     assert math.isnan(point.y)  # a comparator spends no tokens
 
 

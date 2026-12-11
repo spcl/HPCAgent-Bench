@@ -4,7 +4,6 @@
 ``<!-- sample: <name> -->`` line, checked here against the code that would read it."""
 
 import re
-import shlex
 import tomllib
 
 import yaml
@@ -57,8 +56,12 @@ def test_the_sample_study_entries_parse_and_point_at_the_sample_files() -> None:
 
 
 def test_the_sample_submit_names_the_sample_base_and_tag() -> None:
-    words = dict(word.split("=", 1) for word in shlex.split(SAMPLES["submit budget4"]) if "=" in word)
-    assert (words["BASE"], words["TAG"]) == (*tomllib.loads(SAMPLES["experiments.toml"])["experiment"], "budget4")
+    sample = yaml.safe_load(SAMPLES["submit budget4"])
+    assert (sample["base"], sample["kernels"]) == (
+        *tomllib.loads(SAMPLES["experiments.toml"])["experiment"],
+        {"tag": "budget4"},
+    )
+    assert (sample["models"], sample["languages"]) == (["oss120b", "qwen38"], ["c"])
 
 
 def test_the_sample_grading_protocol_registers() -> None:

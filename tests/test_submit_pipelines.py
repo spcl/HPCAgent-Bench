@@ -13,7 +13,7 @@ from hpcagent_bench.cluster import env_spec
 from tests.bash_stub import bash_stub
 from tests.test_submit import submit, tree
 
-KIMI = {"MODELS": "kimi27sglang", "LANGUAGES": "c", "SUBMIT": "1"}
+KIMI_RUN: dict[str, object] = {"models": ["kimi27sglang"], "languages": ["c"]}
 ACCOUNT = ("--account", "test-account")
 
 
@@ -27,7 +27,7 @@ def test_forty_problems_of_a_pp_model_submit_two_jobs_of_one_pipeline_each(
 ) -> None:
     root = tree(tmp_path)
     extra = {} if split is None else {"SPLIT_PIPELINES": split}
-    done = submit(root, *ACCOUNT, **extra, **KIMI)
+    done = submit(root, *ACCOUNT, run=KIMI_RUN, SUBMIT="1", **extra)
     assert done.returncode == 0, done.stderr
     jobs = calls(root)
     if split == "0":
@@ -57,7 +57,7 @@ def test_an_experiment_that_would_run_into_a_reservation_begins_after_it(tmp_pat
         "Nodes=nid[1-9] PartitionName=mi300 Users=root Accounts=(null)"
     )
     bash_stub(root / "bin", "scontrol", f"echo '{listing}'")
-    done = submit(root, *ACCOUNT, RESERVATION_FIT="1", **KIMI)
+    done = submit(root, *ACCOUNT, run=KIMI_RUN, RESERVATION_FIT="1", SUBMIT="1")
     assert done.returncode == 0, done.stderr
     assert f"begins {end:{stamp}}" in done.stdout
     first = calls(root)[0]

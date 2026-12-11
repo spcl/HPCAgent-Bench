@@ -16,19 +16,30 @@ setup runs episodes. The samples below are checked by `tests/test_protocol_sampl
 
 ## Extending a study: no file changes
 
-`submit.sh` stages every `MODELS x LANGUAGES x PACKETS x HARNESSES x TEMPERATURES` combination of one experiment
-(`BASE`) over one tag. A new treatment on an existing study is one more value of a knob. Run from
-`experiments/` with the venv active (`uv sync`; `. ../.venv/bin/activate`). Without `SUBMIT=1` it is a dry
-run that only renders each setup's `.env.<setup>` and problems file:
+`submit.sh` stages every `models x languages x packets x harnesses x temperatures` combination of one experiment
+YAML (`base`) over one kernel selection. A new treatment on an existing study is one more value of a YAML list.
+Run from `experiments/` with the venv active (`uv sync`; `. ../.venv/bin/activate`). Without `scheduler.submit: true`
+it is a dry run that only renders each setup's `.env.<setup>` and problems file:
+
+```yaml
+# scicomp-packet.yaml
+base: scicomp
+kernels: {tag: scicomp40}
+models: [oss120b, qwen38]
+languages: [c]
+packets: [none, perf-playbook-cpu]
+```
 
 ```bash
 J="--system beverin --account <project>"
-S="BASE=scicomp TAG=scicomp40 LANGUAGES=c"
-
-env $S MODELS="oss120b qwen38" PACKETS="none perf-playbook-cpu" ../hpcagent_bench/cluster/submit.sh $J   # a packet
-env $S MODELS=glm53 ../hpcagent_bench/cluster/submit.sh $J                                              # a model
-env $S MODELS=oss120b TEMPERATURES="default 0 1.5" ../hpcagent_bench/cluster/submit.sh $J               # temperatures
-env $S MODELS=oss120b REPEAT=5 ../hpcagent_bench/cluster/submit.sh $J                                   # 5 agents per kernel
+../hpcagent_bench/cluster/submit.sh --experiment scicomp-packet.yaml $J  # a packet
+# Reuse that YAML with only the change named in each comment:
+# scicomp-model.yaml: models [glm53], packets [none].
+../hpcagent_bench/cluster/submit.sh --experiment scicomp-model.yaml $J
+# scicomp-temperatures.yaml: models [oss120b], packets [none], temperatures [default, 0, 1.5].
+../hpcagent_bench/cluster/submit.sh --experiment scicomp-temperatures.yaml $J
+# scicomp-repeat.yaml: models [oss120b], packets [none], repeat 5.
+../hpcagent_bench/cluster/submit.sh --experiment scicomp-repeat.yaml $J
 ```
 
 Each combination is one setup, `<experiment>-<model>-<language>[-<packet>][-<harness>][-t<T>]`, and records
@@ -40,9 +51,8 @@ is compared with the control setup the comparison names (`statistics/paired_setu
 - A model that does not exist yet: [inference.md](inference.md).
 - A harness that does not exist yet: [agent-harness.md](agent-harness.md).
 
-`EXTRA_ENV_KV="KEY=VALUE ..." SETUP_SUFFIX=-x` pins keys into a one-off setup, but a regrade re-renders a
-setup's grading keys from its `BASE` (`ENV_ONLY`) and never sees them. Anything a result depends on belongs
-in an experiment.
+The YAML's `extra_env` map pins additional keys into a one-off setup, and `setup_suffix` distinguishes its name. The
+staged `.env` and regrade overlay preserve them; as before, anything a result depends on belongs in its experiment.
 
 ## Defining a study
 
@@ -84,7 +94,7 @@ The submission mode is one key, `AGENT_SUBMISSION_MODE` (`multi`, `single`, or `
 [prompts.md](../prompts.md#submission-modes). Every
 agent runs with the judge tools (`score`, `submit`, ...). An agent whose MCP server does not connect is
 stopped (`McpUnavailable`, recorded as rc 122), never run without them. The sampling temperature is the model's
-`generation_config.json` value unless `TEMPERATURES` overrides it per setup.
+`generation_config.json` value unless the YAML's `temperatures` list overrides it per setup.
 
 **3. The study**: three entries in `hpcagent_bench/envs/studies.yaml`:
 - `studies` names the study.
@@ -108,11 +118,21 @@ study_baselines:
 gives the command that runs it:
 
 <!-- sample: submit budget4 -->
-```bash
-BASE=budget TAG=budget4 MODELS="oss120b qwen38" LANGUAGES=c SUBMIT=1 ../hpcagent_bench/cluster/submit.sh $J
+```yaml
+# budget4.yaml
+base: budget
+kernels: {tag: budget4}
+models: [oss120b, qwen38]
+languages: [c]
 ```
 
-`EXPERIMENT` and `RECORD_STUDY` default to `TAG`, so a study named after its tag needs neither.
+Launch it from `experiments/`:
+
+```bash
+SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment budget4.yaml $J
+```
+
+`experiment` and `record_study` default to the kernel tag, so a study named after its tag needs neither.
 
 **5. Check and launch.** Dry-run the command without `SUBMIT=1` and read one rendered `.env.<setup>`. Then
 run the tests that hold the study files together:
