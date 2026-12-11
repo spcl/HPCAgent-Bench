@@ -65,6 +65,25 @@
   auth errors per key slot. Requeued and superseded lines (`FUSED_SUPERSEDES`), owner cancels and claim or guard
   exits (`FUSED_NOTE_FILE`) are not failures. It replaces the workspace's `experiments/job_health.py`.
 
+### Translators
+
+- Loop fusion in the NumPy-to-C lowering (#272): a new `loop-fusion` phase right after
+  `slice-fusion-and-resolve` greedily merges consecutive loop nests whose iteration counts are
+  provably equal -- matching is by normalized count, so `0:N:1`, `1:N+1:1` and `0:2N:2` (after
+  exact division) fuse into one canonical `0:count:1` loop with each side's low/step folded
+  into its index expressions, while a non-divisible span keeps its original step
+  (`0:N:2` stays `0:N:2`). The producer's output becomes a scalar local in the consumer body
+  and, when nothing else reads it, its buffer and shape-table entries are dropped. Fusion is
+  refused whenever a count, an affine read relation, or a dependence cannot be proved;
+  shifted/transposed reads, read-after-write hazards and second consumers all stay unfused.
+  No loop interchange is emitted and no producer is fused into a matmul consumer (a BLAS
+  matmul keeps its operand materialized), so `nbody` keeps its materialized operands and
+  `force_lj` at XL still allocates `dpos` (N x N x 3): removing it needs an `i,k,j -> i,j,k`
+  interchange, a separate future decision. `warpx_field_gather`'s gather temporaries are
+  unaffected where their consumers are not consecutive same-count nests. This changes the
+  generated C of many kernels: every C, cc_autopar and polly baseline column must be rerun
+  and the tree fingerprint has moved.
+
 ## 1.0.6 (2026-12-07)
 
 ### Experiments

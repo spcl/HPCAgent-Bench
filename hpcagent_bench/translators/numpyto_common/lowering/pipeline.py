@@ -60,6 +60,7 @@ from hpcagent_bench.translators.numpyto_common.lowering.forward_subst import (
     SelfAssignDropper,
 )
 from hpcagent_bench.translators.numpyto_common.lowering.hoisting import ComputedIndexCallHoister, MethodCallRewriter
+from hpcagent_bench.translators.numpyto_common.lowering.loop_fusion import LoopFusion
 from hpcagent_bench.translators.numpyto_common.lowering.masks import (
     BooleanMaskReductionRewriter,
     BooleanMaskRewriter,
@@ -118,6 +119,7 @@ __all__ = [
     "lower",
     "lp_forward_substitute_invariant_scalars",
     "lp_libnode_expand",
+    "lp_loop_fusion",
     "lp_lower_helpers",
     "lp_normalize_calls",
     "lp_normalize_index_access",
@@ -1104,6 +1106,20 @@ def lp_slice_fusion_and_resolve(ctx: LoweringContext) -> None:
     fold_local_shape_attr_tokens([ctx.arrays_shapes, shapes, ctx.zeros_locals], ctx.kir.reassign_shapes)
 
 
+def lp_loop_fusion(ctx: LoweringContext) -> None:
+    """Greedy loop fusion (#272): merge consecutive nests whose iteration counts provably
+    agree (``0:N:1`` ~ ``1:N+1:1`` ~ ``0:2N:2``) and whose reads are affine-consistent,
+    contracting a producer read nowhere else. Runs right after slice fusion, where
+    whole-array statements are explicit ``for`` nests; before forward substitution, which
+    must not replay a name the fusion has just folded into a loop body."""
+    fused = LoopFusion(
+        params={a.name for a in ctx.kir.arrays} | set(ctx.kir.sparse or {}),
+        shape_tables=[ctx.shapes, ctx.zeros_locals, ctx.lib_shape_table, ctx.kir.zeros_fills, ctx.kir.reassign_shapes],
+        local_dtypes=ctx.local_dtypes,
+    )
+    fused.run(ctx.tree)
+
+
 def lp_promote_true_division(ctx: LoweringContext) -> None:
     """Promote all-integer ``/`` to a floating divide (numpy true division).
 
@@ -1193,6 +1209,7 @@ LOWER_PHASES: list[tuple[str, Callable[["LoweringContext"], None]]] = [
     ("whole-array-and-zeros", lp_whole_array_and_zeros),
     ("slice-normalize-and-lift", lp_slice_normalize_and_lift),
     ("slice-fusion-and-resolve", lp_slice_fusion_and_resolve),
+    ("loop-fusion", lp_loop_fusion),
     ("forward-substitute-invariant-scalars", lp_forward_substitute_invariant_scalars),
     ("scalarized-math-rename", lp_scalarized_math_rename),
     ("lower-helpers", lp_lower_helpers),
