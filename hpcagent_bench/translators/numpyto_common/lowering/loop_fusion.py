@@ -399,7 +399,17 @@ class LoopFusion:
     ``local_dtypes`` loses the producer's entry and gains the fused scalar's.
     """
 
-    __slots__ = ("blocked", "counter", "header_loads", "local_dtypes", "params", "stmt_names", "tables", "used")
+    __slots__ = (
+        "blocked",
+        "counter",
+        "header_loads",
+        "loads_at",
+        "local_dtypes",
+        "params",
+        "stores_at",
+        "tables",
+        "used",
+    )
 
     def __init__(
         self,
@@ -422,30 +432,32 @@ class LoopFusion:
         self.used: set[str] = set(params) | self.blocked
         for t in self.tables:
             self.used |= set(t)
-        #: Load and store Names per top-level statement, by identity: ``apply`` replaces the fused statements and
-        #: never edits another, so a guard reads the function's names without walking it once per attempt.
-        self.stmt_names: dict[int, tuple[ast.stmt, dict[str, list[ast.Name]], set[str]]] = {}
+        #: Per name, the top-level statements (by identity) that load it, with those Load Names, and that store it.
+        #: ``apply`` replaces the fused statements and never edits another, so it keeps both current and a guard
+        #: reads the function's names without walking it once per attempt.
+        self.loads_at: dict[str, dict[int, list[ast.Name]]] = {}
+        self.stores_at: dict[str, dict[int, ast.stmt]] = {}
         #: Load Names outside the function body (arguments, decorators, return annotation).
         self.header_loads: dict[str, list[ast.Name]] = {}
 
-    def names_of(self, stmt: ast.stmt) -> tuple[dict[str, list[ast.Name]], set[str]]:
-        """The Load Names of ``stmt`` by id, and the ids it stores."""
-        cached = self.stmt_names.get(id(stmt))
-        if cached is None or cached[0] is not stmt:
-            loaded: dict[str, list[ast.Name]] = {}
-            stored: set[str] = set()
-            for n in walk_nodes(stmt):
-                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
-                    loaded.setdefault(n.id, []).append(n)
-                elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
-                    stored.add(n.id)
-            cached = (stmt, loaded, stored)
-            self.stmt_names[id(stmt)] = cached
-        return cached[1], cached[2]
+    def index(self, stmt: ast.stmt) -> None:
+        """Record the Load and Store Names of ``stmt``, now in the function body."""
+        for n in walk_nodes(stmt):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                self.loads_at.setdefault(n.id, {}).setdefault(id(stmt), []).append(n)
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                self.stores_at.setdefault(n.id, {})[id(stmt)] = stmt
 
-    def tree_loads(self, tree: ast.FunctionDef, name: str) -> list[ast.Name]:
-        """``loads(tree, name)`` from the per-statement cache."""
-        return [*self.header_loads.get(name, ()), *(n for s in tree.body for n in self.names_of(s)[0].get(name, ()))]
+    def unindex(self, stmt: ast.stmt) -> None:
+        """Forget ``stmt``, cut from the function body."""
+        for n in walk_nodes(stmt):
+            if isinstance(n, ast.Name):
+                self.loads_at.get(n.id, {}).pop(id(stmt), None)
+                self.stores_at.get(n.id, {}).pop(id(stmt), None)
+
+    def tree_loads(self, name: str) -> list[ast.Name]:
+        """``loads(tree, name)`` from the index."""
+        return [*self.header_loads.get(name, ()), *(n for ns in self.loads_at.get(name, {}).values() for n in ns)]
 
     def fresh(self, prefix: str) -> str:
         while True:
@@ -459,6 +471,10 @@ class LoopFusion:
         """Fuse greedily to a fixpoint over ``tree.body``; returns the fusion count."""
         self.used |= {n.id for n in walk_nodes(tree) if isinstance(n, ast.Name)}
         self.header_loads = {}
+        self.loads_at = {}
+        self.stores_at = {}
+        for stmt in tree.body:
+            self.index(stmt)
         for field_name, value in ast.iter_fields(tree):
             if field_name != "body":
                 for part in value if isinstance(value, list) else [value]:
@@ -510,7 +526,7 @@ class LoopFusion:
         in_consumer = {id(n) for n in walk_nodes(consumer.node) if isinstance(n, ast.Name)}
         prod_store = store_subscript(producer.tail[0])
         prod_base_id = id(prod_store.value) if prod_store is not None else -1
-        if any(id(n) not in in_consumer and id(n) != prod_base_id for n in self.tree_loads(tree, pn)):
+        if any(id(n) not in in_consumer and id(n) != prod_base_id for n in self.tree_loads(pn)):
             return False
         subscript_bases = {
             id(sub.value)
@@ -526,11 +542,10 @@ class LoopFusion:
         ):
             return False
         # No other assignment to the producer may exist besides its allocation marker(s).
-        for stmt in tree.body:
-            if stmt is producer.node or is_alloc_marker(stmt, pn):
-                continue
-            if pn in self.names_of(stmt)[1]:
-                return False
+        if any(
+            stmt is not producer.node and not is_alloc_marker(stmt, pn) for stmt in self.stores_at.get(pn, {}).values()
+        ):
+            return False
         # Producer dependences: no self-read (discounting the store target's own base name),
         # no read of the consumer's output (fused, it would see per-iteration fresh values),
         # no consumer write of the producer, and no cross-read of either nest's scalar temps.
@@ -671,6 +686,9 @@ class LoopFusion:
                 current = canonical_for(pl, [current] if current else fused_body)
         assert current is not None
         body = tree.body
+        for gone in (body[i], body[j], *(s for s in body if is_alloc_marker(s, pn))):
+            self.unindex(gone)
+        self.index(current)
         body[j] = current
         del body[i]
         # Contract the producer: drop its allocation marker(s) and shape-table entries.
