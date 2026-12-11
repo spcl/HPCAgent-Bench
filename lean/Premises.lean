@@ -16,6 +16,8 @@ def nondecreasing [LE α] (a : Fin n → α) : Prop := ∀ i j, i ≤ j → a i 
 
 def nondecreasing_last_axis [LE α] (a : Fin m → Fin n → α) : Prop := ∀ r i j, i ≤ j → a r i ≤ a r j
 
+def symmetric_last_two_axes (a : Fin n → Fin n → α) : Prop := ∀ i j, a i j = a j i
+
 def nonnegative [LE α] [OfNat α 0] (a : Fin n → α) : Prop := ∀ i, 0 ≤ a i
 
 def positive [LT α] [OfNat α 0] (a : Fin n → α) : Prop := ∀ i, 0 < a i
