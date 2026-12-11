@@ -82,9 +82,10 @@ requires() {
         '      require: [openblas]' \
         '    lapack:' \
         '      require: [openblas]' \
-        "    # the gnu env's MPICH: with mpi unnamed, spack reused a cached mpilander for ScaLAPACK (5572682)" \
+        "    # the gnu env's MPICH (mpich@4 +fortran): with mpi unnamed, spack reused a cached mpilander for ScaLAPACK" \
+        "    # (5572682); with a bare [mpich] it built a new mpich@5 ~fortran that ScaLAPACK cannot use (5598064)" \
         '    mpi:' \
-        '      require: [mpich]' \
+        "      require: ['mpich@4 +fortran']" \
         '    openblas:' \
         '      variants: threads=openmp +fortran +dynamic_dispatch' \
         "      require: ${openblas_require}"

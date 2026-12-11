@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 #SBATCH --job-name=mpi-two-node
 #SBATCH --nodes=2
 #SBATCH --hint=nomultithread
@@ -13,8 +15,8 @@
 #   EDF=hpcagent-bench-judge-amd-latest sbatch -A <account> -p mi300 containers/images/mpi_two_node_check.sbatch
 #   EDF=... sbatch -A <account> -p normal containers/images/mpi_two_node_check.sbatch       # GH200 (Daint)
 #
-# Passes when one COMM_WORLD spans two distinct nodes, a host and a GPU-aware allreduce of device buffers return
-# the expected sums, and rank 0's MPICH opened libfabric provider cxi. One-node verifies miss what this catches:
+# Passes when one COMM_WORLD spans two distinct nodes, a host and a GPU-aware allreduce of device buffers (a second
+# host allreduce in a CPU image, which has neither hipcc nor the CUDA headers) return the expected sums, and rank 0's MPICH opened libfabric provider cxi. One-node verifies miss what this catches:
 # the cross-node MPI_Init assertion of a ~pci hwloc (756270) and a silent tcp fallback.
 set -uo pipefail
 
@@ -32,6 +34,8 @@ cpus=$(( ${SLURM_CPUS_ON_NODE:-8} / ${SLURM_NTASKS_PER_NODE:-4} ))
 srun -N1 -n1 -w "${nodes[0]}" -c 8 --environment="${EDF}" bash -c "
     cd '${work}' && if command -v hipcc >/dev/null; then
         hipcc -x hip -I/opt/view/include mpi_two_node.c -L/opt/view/lib -lmpi -o mpi_two_node.x
+    elif [ ! -f \"\${CUDA_HOME:-/usr/local/cuda}/include/cuda_runtime.h\" ]; then
+        mpicc -DHOST_ONLY mpi_two_node.c -o mpi_two_node.x
     else
         mpicc -DUSE_CUDA -I\"\${CUDA_HOME:-/usr/local/cuda}/include\" mpi_two_node.c -L\"\${CUDA_HOME:-/usr/local/cuda}/lib64\" -lcudart -o mpi_two_node.x
     fi" || { echo "MPI2N FAIL: the probe did not build"; exit 1; }
