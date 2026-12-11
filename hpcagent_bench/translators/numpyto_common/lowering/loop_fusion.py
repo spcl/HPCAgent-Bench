@@ -116,7 +116,7 @@ def compose_var(index: Affine, var: str, var_affine: Affine) -> Affine | None:
     return norm(const, coeffs)
 
 
-@dataclass
+@dataclass(slots=True)
 class Axis:
     var: str
     low: Affine
@@ -124,7 +124,7 @@ class Axis:
     step: int
 
 
-@dataclass
+@dataclass(slots=True)
 class Plan:
     emitted: str  # fresh canonical loop variable for this axis
     mode: str  # "t": 0:count:1 (perfect division); "v": 0:span:step (step kept)
@@ -139,7 +139,12 @@ def subscript_base(node: ast.AST) -> str | None:
 
 
 def store_subscript(stmt: ast.stmt) -> ast.Subscript | None:
-    target = stmt.targets[0] if isinstance(stmt, ast.Assign) else getattr(stmt, "target", None)
+    if isinstance(stmt, ast.Assign):
+        target = stmt.targets[0]
+    elif isinstance(stmt, ast.AugAssign | ast.For | ast.AsyncFor):
+        target = stmt.target
+    else:
+        target = None
     return target if isinstance(target, ast.Subscript) and subscript_base(target) is not None else None
 
 
@@ -201,7 +206,7 @@ def is_alloc_marker(stmt: ast.stmt, name: str | None = None) -> bool:
     )
 
 
-@dataclass
+@dataclass(slots=True)
 class Nest:
     """A flattened ``for`` nest: axes outermost-first, the innermost body's statement list."""
 
@@ -389,6 +394,8 @@ class LoopFusion:
     are the shared name -> shape dicts whose producer entries are dropped on contraction;
     ``local_dtypes`` loses the producer's entry and gains the fused scalar's.
     """
+
+    __slots__ = ("blocked", "counter", "local_dtypes", "params", "tables", "used")
 
     def __init__(
         self,

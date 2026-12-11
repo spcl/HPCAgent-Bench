@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Iterator
 
 from hpcagent_bench.translators.numpyto_common import dtypes
-from hpcagent_bench.translators.numpyto_common.ast_build import numpy_attribute, walk_nodes
+from hpcagent_bench.translators.numpyto_common.ast_build import numpy_attribute, set_field, walk_nodes
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR
 from hpcagent_bench.translators.numpyto_common.lowering.forward_subst import fwd_subst_is_pure
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.ssa import ZEROS_MARKER
@@ -115,9 +115,13 @@ def producer(stmt: ast.stmt) -> tuple[str, list[str], ast.expr] | None:
 def blocks(node: ast.AST) -> Iterator[list[ast.stmt]]:
     """Every statement list in ``node``."""
     for inner in walk_nodes(node):
-        for field in ("body", "orelse", "finalbody"):
-            value = vars(inner).get(field)
-            if isinstance(value, list) and value and isinstance(value[0], ast.stmt):
+        for field, value in ast.iter_fields(inner):
+            if (
+                field in ("body", "orelse", "finalbody")
+                and isinstance(value, list)
+                and value
+                and isinstance(value[0], ast.stmt)
+            ):
                 yield value
 
 
@@ -204,9 +208,9 @@ def contract_once(kir: KernelIR, protected: set[str]) -> str | None:
             parent = path[-2]
             for field, child in ast.iter_fields(parent):
                 if child is read:
-                    setattr(parent, field, value)
+                    set_field(parent, field, value)
                 elif isinstance(child, list):
-                    setattr(parent, field, [value if item is read else item for item in child])
+                    set_field(parent, field, [value if item is read else item for item in child])
             block[:] = [other for other in block if other is not stmt and not any(other is a for a in allocations)]
             return name
     return None

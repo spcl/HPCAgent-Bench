@@ -629,8 +629,11 @@ def guarded_fact(kind: str, **kwargs: object) -> "list[DataFact]":
     keywords (``segments``, ``partners``, ``grid``)."""
     from dace import symbolic  # deferred: dace is heavy and only the dace hooks need it
 
-    fact_kind = getattr(symbolic.DataFactKind, kind, None)
-    return [] if fact_kind is None else [symbolic.DataFact(fact_kind, **kwargs)]  # pyright: ignore[reportArgumentType]
+    try:
+        fact_kind = symbolic.DataFactKind[kind]
+    except KeyError:
+        return []
+    return [symbolic.DataFact(fact_kind, **kwargs)]  # pyright: ignore[reportArgumentType]
 
 
 def injective_last_axis_dace(ctx: Context) -> "list[DataFact]":
@@ -657,8 +660,9 @@ def unique_pairs_dace(ctx: Context) -> "list[DataFact]":
 def disjoint_segments_dace(ctx: Context) -> "list[DataFact]":
     from dace import symbolic  # deferred: dace is heavy and only the dace hooks need it
 
-    fn = getattr(symbolic, "disjoint_segments", None)
-    if fn is None:  # the pinned dace has no disjoint_segments helper yet
+    try:
+        fn = symbolic.disjoint_segments  # pyright: ignore[reportAttributeAccessIssue]  # absent in the pinned dace
+    except AttributeError:  # the pinned dace has no disjoint_segments helper yet
         return []
     width = cast("sympy.Expr", symbolic.pystr_to_symbolic(str(ctx.params["width"])))
     return [fn(zero(), last_index(ctx), width)]
@@ -672,7 +676,7 @@ def symmetric_adjacency_dace(ctx: Context) -> "list[DataFact]":
 def hermitian_dace(ctx: Context) -> "list[DataFact]":
     from dace import symbolic  # deferred: dace is heavy and only the dace hooks need it
 
-    if getattr(symbolic.DataFactKind, "HERMITIAN", None) is None:
+    if "HERMITIAN" not in symbolic.DataFactKind.__members__:
         return []
     grid = tuple(cast("sympy.Expr", symbolic.pystr_to_symbolic(n)) for n in grid_names(ctx.params))
     return guarded_fact(

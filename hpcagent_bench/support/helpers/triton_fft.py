@@ -197,7 +197,7 @@ def stockham_pass_kernel(
         tl.store(dst + offsets, tile, mask=mask[:, None, None])
 
 
-@functools.cache
+@functools.lru_cache(maxsize=None, typed=True)
 def unit_roots(r: int, sign: int, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
     """(cos, sin) of sign 2 pi m / r for m < r, interleaved, computed on the host in fp64 and kept on the device once
     per radix and direction."""
@@ -205,7 +205,7 @@ def unit_roots(r: int, sign: int, dtype: torch.dtype, device: torch.device) -> t
     return torch.tensor([v for a in angles for v in (math.cos(a), math.sin(a))], dtype=dtype, device=device)
 
 
-@functools.cache
+@functools.lru_cache(maxsize=None, typed=True)
 def fft_radices(n: int) -> tuple[tuple[int, int], ...]:
     """The pass radices (R1, R2) of n: the prime factors (4s first, then 2, 3, 5, 7, ...) in order, grouped greedily
     into stages R1, R2 <= MAX_STAGE with R1 R2 <= MAX_RADIX (R2 = 1 when nothing is left)."""
@@ -235,7 +235,7 @@ def fft_radices(n: int) -> tuple[tuple[int, int], ...]:
     return tuple(passes)
 
 
-@functools.cache
+@functools.lru_cache(maxsize=None, typed=True)
 def scale_tensor(scale: float, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
     return torch.tensor([scale], dtype=dtype, device=device)
 
