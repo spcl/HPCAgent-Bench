@@ -17,6 +17,14 @@ Legality is refuse-don't-guess throughout: no loop interchange or permutation (a
 the producer pairs only with axis ``i`` of the consumer), no fusion into a matmul-shaped nest,
 no fusion when a trip count, an index relation, or a dependence cannot be proved from the AST
 alone. A refused pair is simply left unfused.
+
+Indexing base: the canonical loops emitted here are ordinary AST ``range`` loops, which carry
+Python semantics (0-based, stop-exclusive) on every target. Both native emitters preserve the
+loop variable's values exactly -- C ``for (t = 0; t < count; ...)``, Fortran
+``do t = 0, (count) - 1`` (inclusive end) -- and Fortran adds a uniform ``+ 1`` at each
+subscript, so trip counts and affine index expressions (``2*t``, ``1 + t``) denote the same
+elements per target. Fusion must never emit target-specific bounds; if an emitter ever
+normalized a loop to 1-based values, every non-identity affine index here would shift.
 """
 
 import ast
