@@ -739,7 +739,12 @@ jobs:
       # setup so mpi4py builds against it.
       - name: Setup -- OpenMPI
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends openmpi-bin libopenmpi-dev python3-dev
+          # As in .github/actions/setup: drop the runner's unneeded Microsoft source (its noble repo
+          # 403s/is unsigned, 2026-12-11 run 48815021109 unit[2]) and tolerate a failed refresh; the
+          # install remains the gate on a short index.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update || true
+          sudo apt-get install -y --no-install-recommends openmpi-bin libopenmpi-dev python3-dev
       - uses: ./.github/actions/setup
         with:
           sync-args: "--no-binary-package mpi4py"
