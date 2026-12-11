@@ -13,9 +13,11 @@ A run file names ``base`` (an ``experiments.toml`` experiment), ``kernels`` (exa
 writes ``LAUNCH`` (shell assignments the launcher sources) and ``OVERLAY`` (typed YAML preserving
 explicit values, literal ``${...}``, lists/maps and ``false``/``0``/``null`` with round-trip
 equality). Anything invalid raises a meaningful error naming file and field, before any staging or
-submission. Compiler state is immutable. Secrets never enter the YAML or the outputs: hosted keys
-travel by key-var reference (``${VAR}``, ``VAR``, ``VAR*``), the existing wildcard/key-file
-mechanism.
+submission. Compiler state is immutable. A value under a secret- or carrier-named key
+(``*_API_KEY``, ``*_KEY_ENV``, ``*_KEY_FILE``, ``passwd``, ...) is refused unless it is empty or a
+key-var reference (``${VAR}``, ``VAR``, ``VAR*``): hosted keys travel by reference, never by
+material. A bare alphanumeric string is indistinguishable from a variable name, so material spelled
+like one would pass that check: never write key material in a run file.
 """
 
 import argparse
@@ -24,6 +26,7 @@ import dataclasses
 import difflib
 import enum
 import json
+import math
 import os
 import pathlib
 import re
@@ -32,6 +35,7 @@ import sys
 from collections.abc import Mapping
 from typing import Any, NotRequired, TypedDict, cast
 
+import pydantic
 import yaml
 from hpcagent_agent.coded import Coded
 
@@ -124,8 +128,30 @@ ALLOW_SCHEDULER = frozenset(
     }
 )
 
-#: A key naming one of these carries key material unless its value is a key-var reference.
-SECRET_KEY = re.compile(r"secret|api[_-]?key|token|password|private[_-]?key", re.IGNORECASE)
+#: A key naming one of these carries key material, or names the carrier that holds it, unless its
+#: value is a key-var reference. The carrier spellings (``*_KEY_ENV``, ``*_KEYS_FILE``,
+#: ``*_KEY_FILE``) and a bare trailing ``key`` (``OPENAI_KEY``) are included so a literal under a
+#: carrier is refused; a value that is itself a variable name still parses as a reference and passes.
+SECRET_KEY = re.compile(
+    r"secret|api[_-]?key|access[_-]?key|token|password|passwd|passphrase|credential|private[_-]?key"
+    r"|(?<![A-Za-z0-9])keys?[_-](env|file)(?![A-Za-z0-9])|(?<![A-Za-z0-9])keys?$",
+    re.IGNORECASE,
+)
+
+
+class _StrictLoader(yaml.SafeLoader):
+    """``yaml.SafeLoader`` refusing a mapping that repeats a key (PyYAML silently keeps the last)."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        seen: set[tuple[str, str]] = set()
+        for key_node, _value in node.value:
+            if isinstance(key_node, yaml.ScalarNode):
+                ident = (key_node.tag, key_node.value)
+                if ident in seen:
+                    raise yaml.YAMLError(f"duplicate key {key_node.value!r} at line {key_node.start_mark.line + 1}")
+                seen.add(ident)
+        return yaml.SafeLoader.construct_mapping(self, node, deep=deep)
+
 
 #: One ``${VAR}``, ``$VAR``, ``VAR`` or ``VAR*`` reference (``VAR1,VAR2`` lists allowed).
 #: Shell fallback operators are deliberately excluded: their fallback could itself be key material.
@@ -228,7 +254,7 @@ def check_str_list(path: pathlib.Path, field: str, value: object) -> list[str]:
 
 
 def check_temperatures(path: pathlib.Path, value: object) -> list[str]:
-    """``temperatures`` as sampling temperatures (``default`` for the model's own, else a number)."""
+    """``temperatures`` as sampling temperatures (``default`` for the model's own, else a finite number in [0, 2])."""
     if not isinstance(value, list) or not value:
         raise fail_at(path, "temperatures", "must be a non-empty list of 'default' or numbers")
     names: list[str] = []
@@ -236,16 +262,22 @@ def check_temperatures(path: pathlib.Path, value: object) -> list[str]:
         if isinstance(item, bool):
             raise fail_at(path, "temperatures", f"{item!r} is 'default' or a number")
         if isinstance(item, (int, float)):
-            names.append(str(item))
+            number, name = float(item), str(item)
         elif isinstance(item, str) and item:
-            if item != "default":
+            if item == "default":
+                number, name = None, item
+            else:
                 try:
-                    float(item)
+                    number, name = float(item), item
                 except ValueError:
                     raise fail_at(path, "temperatures", f"{item!r} is 'default' or a number") from None
-            names.append(item)
         else:
             raise fail_at(path, "temperatures", f"{item!r} is 'default' or a number")
+        if number is not None and not (math.isfinite(number) and 0 <= number <= 2):
+            raise fail_at(path, "temperatures", f"{item!r} is 'default' or a finite number in [0, 2]")
+        names.append(name)
+    if len(set(names)) != len(names):
+        raise fail_at(path, "temperatures", "must not repeat a temperature")
     return names
 
 
@@ -288,7 +320,16 @@ def stage_kernels(path: pathlib.Path, selector: tuple[str, str]) -> tuple[str, .
             candidate = path.parent / candidate
         if not candidate.is_file():
             raise fail_at(path, "kernels.file", f"no kernels file {str(candidate)!r}")
-        return tuple(tag_mod.stems(tag_mod.kernel_list_keys(str(candidate))))
+        # An owed list lines each ``<kernel> [<slot>]`` (results.owed.Run.line): accept the slot,
+        # validated as an integer >= 1, and stage the kernel names (the run's repeat carries slots).
+        names: list[str] = []
+        for token in tag_mod.split_names(candidate.read_text(encoding="utf-8")):
+            parts = token.split()
+            if len(parts) == 1 or (len(parts) == 2 and parts[1].isdigit() and int(parts[1]) >= 1):
+                names.append(parts[0])
+            else:
+                raise fail_at(path, "kernels.file", f"bad line {token!r} in {candidate}: want <kernel> [<slot> >= 1]")
+        return tuple(tag_mod.stems(tag_mod.kernel_keys(names, str(candidate))))
     except (KeyError, ValueError, OSError) as exc:
         if isinstance(exc, ExperimentCompileError):
             raise
@@ -319,6 +360,8 @@ def check_languages(path: pathlib.Path, value: object) -> list[str]:
     unknown = [name for name in names if name not in valid]
     if unknown:
         raise fail_at(path, "languages", f"unknown language(s) {unknown}; known: {sorted(valid)}")
+    if len(set(names)) != len(names):
+        raise fail_at(path, "languages", "must not repeat a language")
     return names
 
 
@@ -340,6 +383,8 @@ def check_packets(path: pathlib.Path, value: object) -> list[str]:
             definition = definitions.get(token)
             if definition is not None and definition.frozen:
                 raise fail_at(path, "packets", f"packet {token!r} is frozen: {definition.frozen}")
+    if len(set(specs)) != len(specs):
+        raise fail_at(path, "packets", "must not repeat a packet")
     return specs
 
 
@@ -352,6 +397,8 @@ def check_harnesses(path: pathlib.Path, value: object) -> list[str]:
     unknown = [name for name in names if name not in valid]
     if unknown:
         raise fail_at(path, "harnesses", f"unknown harness(es) {unknown}; known: {sorted(valid)}")
+    if len(set(names)) != len(names):
+        raise fail_at(path, "harnesses", "must not repeat a harness")
     return names
 
 
@@ -403,6 +450,9 @@ def check_scheduler(path: pathlib.Path, value: object) -> dict[str, PinValue]:
         known = systems.load_systems(os.environ)
         if str(system) not in known:
             raise fail_at(path, "scheduler.system", f"no system {system!r}; known: {sorted(known)}")
+    for flag in ("hold", "submit"):
+        if flag in scheduler and str(scheduler[flag]) not in ("0", "1"):
+            raise fail_at(path, f"scheduler.{flag}", "must be 0 or 1")
     return scheduler
 
 
@@ -424,6 +474,8 @@ def freeze_value(value: ConfigValue) -> FrozenValue:
         return value.text
     if isinstance(value, enum.Enum):
         return value.name
+    if isinstance(value, pydantic.BaseModel):
+        return freeze_value(cast("ConfigValue", value.model_dump(mode="json")))
     if isinstance(value, Mapping):
         frozen: list[tuple[str | int, FrozenValue]] = []
         for key, item in value.items():
@@ -463,6 +515,8 @@ def jsonable(value: ConfigValue) -> JsonValue:
         return value.text
     if isinstance(value, enum.Enum):
         return value.name
+    if isinstance(value, pydantic.BaseModel):
+        return jsonable(cast("ConfigValue", value.model_dump(mode="json")))
     if isinstance(value, Mapping):
         return {str(jsonable(key)): jsonable(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -511,6 +565,23 @@ def same_value(first: object, second: object) -> bool:
     return bool(first == second)
 
 
+def _holds_control_char(value: object) -> bool:
+    """Whether any string in ``value`` (mapping keys included) holds a newline, CR or NUL."""
+    if isinstance(value, str):
+        return any(char in value for char in "\n\r\0")
+    if isinstance(value, Coded):
+        return _holds_control_char(value.text)
+    if isinstance(value, enum.Enum):
+        return _holds_control_char(value.name)
+    if isinstance(value, pydantic.BaseModel):
+        return _holds_control_char(value.model_dump(mode="json"))
+    if isinstance(value, Mapping):
+        return any(_holds_control_char(key) or _holds_control_char(item) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_holds_control_char(item) for item in value)
+    return False
+
+
 def setting_text(dotted: str, value: object) -> str:
     """``value`` as the env text of config leaf ``dotted`` (validated; ``ValueError`` naming the key).
 
@@ -521,10 +592,14 @@ def setting_text(dotted: str, value: object) -> str:
     """
     if dotted not in config.FIELDS:
         raise ValueError(f"unknown config key {suggest_key(dotted, sorted(config.FIELDS))!r}")
+    if _holds_control_char(value):
+        raise ValueError(f"{dotted}: control character (newline, CR or NUL) in setting value")
     try:
         validated = cast("ConfigValue", config.validate_value(dotted, value))
     except Exception as exc:
         raise ValueError(f"{dotted}: {exc}") from exc
+    if _holds_control_char(validated):
+        raise ValueError(f"{dotted}: control character (newline, CR or NUL) in setting value")
     try:
         text = env_text_of(validated)
     except (TypeError, ValueError) as exc:
@@ -735,7 +810,7 @@ def scheduler_env(key: str) -> str:
 def load_run(path: pathlib.Path) -> Compiler:
     """Read, validate and freeze run file ``path`` (immutable :class:`Compiler`)."""
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = yaml.load(path.read_text(encoding="utf-8"), Loader=_StrictLoader)
     except FileNotFoundError as exc:
         raise ExperimentCompileError(f"{path}: no such experiment file") from exc
     except yaml.YAMLError as exc:
@@ -783,6 +858,13 @@ def load_run(path: pathlib.Path) -> Compiler:
                 raise fail_at(path, key, "must be an integer >= 1")
         elif not isinstance(item, str) or not item:
             raise fail_at(path, key, "must be a non-empty string")
+        elif key == "offload_residency" and item not in ("host", "device"):
+            raise fail_at(path, key, "must be 'host' or 'device'")
+        elif key == "offload":
+            from hpcagent_bench.languages import OFFLOAD_MODELS
+
+            if item not in OFFLOAD_MODELS:
+                raise fail_at(path, key, f"must be one of {sorted(OFFLOAD_MODELS)}")
         pinned.append((key, item))
     extra: list[tuple[str, str]] = []
     if "extra_env" in raw:

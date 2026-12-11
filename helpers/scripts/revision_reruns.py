@@ -644,7 +644,8 @@ def command(run_file: pathlib.Path, ceiling: pathlib.Path) -> str:
 def run_doc(setup: Mapping[str, object], base: str, kernels_file: pathlib.Path, slots: int) -> dict[str, object]:
     """The rerun experiment YAML of ``setup``: its revision ``base`` over the owed ``kernels_file``,
     under its own name and study, with its own packet and harness (the rerun runs the setup's own
-    agent prompt)."""
+    agent prompt). ``kernels_file`` sits beside the YAML, so only its basename travels: a relative
+    ``--out`` would otherwise be joined onto the YAML's directory again at compile."""
     packet = str(setup.get("packet") or "") or "none"
     harness = str(setup.get("harness") or "") or "claude"
     experiment, suffix = naming(setup)
@@ -652,7 +653,7 @@ def run_doc(setup: Mapping[str, object], base: str, kernels_file: pathlib.Path, 
     study = str(setup.get("study") or "")
     doc: dict[str, object] = {
         "base": base,
-        "kernels": {"file": str(kernels_file)},
+        "kernels": {"file": kernels_file.name},
         "models": [model],
         "languages": [language],
         "packets": [packet],
@@ -726,7 +727,7 @@ def write(out: pathlib.Path, slots: Sequence[Slot], dbs: Sequence[pathlib.Path])
             kernels, ceiling = out / "owed" / f"{name}.txt", out / "owed" / f"{name}.limits.env"
             kernels.write_text("".join(f"{one.kernel}{'' if one.slot == 1 else f' {one.slot}'}\n" for one in owed))
             ceiling.write_text("".join(f"{CEILING_KEYS[k]}={v}\n" for k, v in own.items() if isinstance(v, int)))
-            repeat = max(collections.Counter(one.kernel for one in owed).values())
+            repeat = max(one.slot for one in owed)
             run_file = out / "owed" / f"{name}.yaml"
             run_file.write_text(yaml.safe_dump(run_doc(row, base, kernels, repeat), sort_keys=True), encoding="utf-8")
             line["command"] = command(run_file, ceiling)

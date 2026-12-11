@@ -718,6 +718,24 @@ def test_explicit_yaml_account_beats_an_explicit_flag(tmp_path: pathlib.Path) ->
     assert "--account=yaml-acct" in sbatch_args(root), sbatch_args(root)
 
 
+def test_yaml_system_with_only_the_system_flag_leaves_no_empty_job_flag(tmp_path: pathlib.Path) -> None:
+    """B1: the YAML sets system (and account); the only job flag is --system. Stripping it must
+    leave JOB_FLAGS empty, not one empty word for `job options` to refuse (exit 2)."""
+    root = tree(tmp_path)
+    done = submit(
+        root, "--system", "beverin",
+        run={
+            "kernels": {"file": "subset.txt"},
+            "scheduler": {"system": "beverin", "account": "yaml-acct"},
+        },
+        SUBMIT="1", HPCAGENT_BENCH_JOB_GPUS_PER_NODE=None,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    args = sbatch_args(root)
+    assert "--account=yaml-acct" in args, args
+    assert "--partition=mi300" in args, args
+
+
 def test_a_submitted_setup_reads_a_snapshot_and_chains_its_finalize_grade(tmp_path: pathlib.Path) -> None:
     """The job gets a read-only snapshot of the setup env, a CPF view exported by the caller does not
     reach it, and the fast-submit mode chains the finalize grade on it."""
