@@ -1,15 +1,25 @@
 <!doctype html>
+<!-- Copyright 2026 ETH Zurich and the HPCAgent-Bench authors. -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <html lang="en" class="scroll-smooth">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>HPCAgent-Bench | Sound Benchmarking of Code-Optimizing Agents</title>
+    <meta name="theme-color" content="#fffefc" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <link rel="preload" href="./fonts/LiberationSans-Bold.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href="data:," />
+    <title>HPCAgent-Bench | How to Benchmark Code-Optimizing Agents</title>
     <meta
       name="description"
       content="HPCAgent-Bench: 722 kernels across Loop-Level Reasoning, Scientific Computing, and Machine Learning, with paired intervention efficacy testing and explicit weighted token cost."
     />
   </head>
-  <body class="bg-white text-ink antialiased selection:bg-sky-100 selection:text-sky-950">
+  <body class="bg-[#fffefc] text-ink antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

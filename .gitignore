@@ -1,3 +1,6 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # Every group below is output of a tool, never source. tests/test_ignore_rules.py pins one
 # representative path per group, and that no tracked file matches a rule.
 
@@ -225,4 +228,5 @@ experiments/mwd-final-*/
 # The static site (web/): npm install and vite build output.
 web/node_modules/
 web/dist/
+web/*.tsbuildinfo
 tests/data/*.db.lock

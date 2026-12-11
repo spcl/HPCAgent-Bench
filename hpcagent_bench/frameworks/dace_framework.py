@@ -101,6 +101,7 @@ __all__ = [
     "bind_free_symbols",
     "dc_complex_float",
     "dc_float",
+    "device_copy_func",
     "device_staging_module",
     "enforce_gpu_residency",
     "local_gpu_arch",
@@ -582,7 +583,6 @@ CLASSIC_CODEGEN: tuple[tuple[tuple[str, ...], str | bool], ...] = (
     (("compiler", "cuda", "implementation"), "legacy"),
     (("compiler", "emit_tree_reductions"), False),
     (("compiler", "cpu", "explicit_copy"), False),
-    (("compiler", "cpu", "codegen_params", "const_scalar_abi"), "by_ref"),
     NEW_GPU_OFFLOADING,
 )
 #: The classic CPU generator and the new GPU one: the knobs the classic CPU generator reads keep
@@ -592,18 +592,16 @@ PARALLEL_CODEGEN: tuple[tuple[tuple[str, ...], str | bool], ...] = (
     (("compiler", "cuda", "implementation"), "experimental"),
     (("compiler", "emit_tree_reductions"), False),
     (("compiler", "cpu", "explicit_copy"), False),
-    (("compiler", "cpu", "codegen_params", "const_scalar_abi"), "by_ref"),
     NEW_GPU_OFFLOADING,
 )
-#: Stated for canon too (the experimental generators ignore them) to keep the key sets identical. A read-only
-#: scalar binds by value: a ``const double&`` may alias the arrays a loop stores to, so it is reloaded every
-#: iteration (fdtd_2d -21%, heat_3d -12%, fv3_dycore -12% on mi300).
+#: Stated for canon too (the experimental generators ignore them) to keep the key sets identical.
+#: The ``codegen_params`` scalar-ABI axis (``const_scalar_abi``/``heap_ptr_restrict``/``scalar_decl``)
+#: is gone on the extended tree, so there is no scalar ABI left to state here.
 READABLE_CODEGEN: tuple[tuple[tuple[str, ...], str | bool], ...] = (
     (("compiler", "cpu", "implementation"), "experimental_readable"),
     (("compiler", "cuda", "implementation"), "experimental"),
     (("compiler", "emit_tree_reductions"), True),
     (("compiler", "cpu", "explicit_copy"), True),
-    (("compiler", "cpu", "codegen_params", "const_scalar_abi"), "by_value"),
     NEW_GPU_OFFLOADING,
 )
 
@@ -678,6 +676,16 @@ def stage_to_device(cupy: DeviceStagingModule, arr: AnyArray) -> ArrayLike:
     return darr
 
 
+def device_copy_func() -> CopyFunc:
+    """A per-run host-to-device copy through the staging module: what :meth:`copy_func` returns for GPU columns."""
+    cupy = device_staging_module()
+
+    def cp_copy_func(arr: AnyArray) -> AnyArray:
+        return stage_to_device(cupy, arr)
+
+    return cp_copy_func
+
+
 def stage_device_arguments(sdfg: dace.SDFG, kwargs: dict[str, ArgValue], cupy: DeviceStagingModule) -> None:
     """Stage to the device, in place, every host array in ``kwargs`` whose descriptor is device-resident
     (e.g. a sparse array's expanded ``A_data`` / ``A_indices`` / ``A_indptr`` buffers, which the
@@ -744,12 +752,7 @@ class DaceFramework(Framework):
         # Every GPU flavor needs the device copy, not just ``dace_gpu``.
         if self.column.arch is not Arch.GPU:
             return row_major_copy
-        cupy = device_staging_module()
-
-        def cp_copy_func(arr: AnyArray) -> AnyArray:
-            return stage_to_device(cupy, arr)
-
-        return cp_copy_func
+        return device_copy_func()
 
     def copy_back_func(self) -> CopyFunc:
         """The output copy: device arrays back to the host for a GPU column."""
