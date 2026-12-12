@@ -120,11 +120,11 @@ def series_label(item: str) -> tuple[str, str]:
     return key, label
 
 
-def plot(options: Options) -> pathlib.Path:
-    """Draw the figure ``options`` describe and write its tables; returns the figure's path without suffix (the
-    ``.pdf`` and ``.png`` and the ``-kernels.csv``, ``-summary.csv`` and ``-tokens-summary.csv`` tables start with
-    it). One row per canon column and per ``experiment`` setup over the tag; without ``canon_db`` only the setups
-    are drawn, over the kernels of ``tag_file``."""
+def plot(options: Options) -> tuple[pathlib.Path, ...]:
+    """Draw the figure ``options`` describe and write its tables; returns the actual ``.pdf`` path (a ``.png`` and
+    the ``-kernels.csv``, ``-summary.csv`` and ``-tokens-summary.csv`` tables are written beside it). One row per
+    canon column and per ``experiment`` setup over the tag; without ``canon_db`` only the setups are drawn, over the
+    kernels of ``tag_file``."""
     if options.canon_db is None and options.canon_columns:
         raise SystemExit("--canon-columns needs --canon-db")
     if options.canon_db is None and options.tag_file is None:
@@ -182,9 +182,10 @@ def plot(options: Options) -> pathlib.Path:
         )
     except ValueError as refused:
         raise SystemExit(str(refused)) from refused
-    print(f"figure -> {stem}.pdf (+ .png)")
+    figure = stem.with_suffix(".pdf")
+    print(f"figure -> {figure} (+ .png)")
     print(f"tables -> {stem}-kernels.csv, {stem}-summary.csv")
-    return stem
+    return (figure,)
 
 
 def main(argv: list[str] | None = None) -> None:

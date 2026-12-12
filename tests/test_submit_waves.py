@@ -158,14 +158,15 @@ def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_pa
     edf = root / "edf"
     edf.mkdir()
     (edf / "hpcagent-bench-judge-mi300-latest.toml").write_text('image = "judge.sqsh"\n')
-    knobs = {"KERNELS_FILE": "subset.txt", "LANGUAGES": "c hip", "PREPARE": "1", "EDF_PATH": str(edf)}
     # the site's generated-source cache, the one every setup job reads (pin_live_data_roots)
     cache = tmp_path / "generated"
     done = submit(
         root,
         "--account",
         "project",
-        **knobs,
+        run={"kernels": {"file": "subset.txt"}, "languages": ["c", "hip"]},
+        PREPARE="1",
+        EDF_PATH=str(edf),
         DEPEND_ON="77",
         SUBMIT="1",
         HPCAGENT_BENCH_GENERATED_CACHE_HOST=str(cache),
@@ -207,8 +208,11 @@ def test_a_second_submit_waits_on_the_prep_jobs_the_first_queued(tmp_path: pathl
     edf = root / "edf"
     edf.mkdir()
     (edf / "hpcagent-bench-judge-mi300-latest.toml").write_text('image = "judge.sqsh"\n')
-    knobs = {"KERNELS_FILE": "subset.txt", "LANGUAGES": "c hip", "PREPARE": "1", "EDF_PATH": str(edf)}
-    done = submit(root, "--account", "project", **knobs, DEPEND_ON="77", SUBMIT="1")
+    done = submit(
+        root, "--account", "project",
+        run={"kernels": {"file": "subset.txt"}, "languages": ["c", "hip"]},
+        PREPARE="1", EDF_PATH=str(edf), DEPEND_ON="77", SUBMIT="1",
+    )  # fmt: skip
     assert done.returncode == 0, done.stderr
     lines = done.stdout.splitlines()
     assert "queued prepare-wave -> 55: renders numba,c (reused)" in lines
@@ -243,12 +247,12 @@ DRY_JOB = re.compile(
 def two_wave_dry_run(tmp_path_factory: pytest.TempPathFactory) -> str:
     """The stdout of a two-wave dry run (one prepare job, a golden job per language): the same for every replay."""
     root = tree(tmp_path_factory.mktemp("waves"))
-    knobs = {"KERNELS_FILE": "subset.txt", "LANGUAGES": "c hip", "PREPARE": "1"}
-    dry = submit(root, **knobs)
+    run = {"kernels": {"file": "subset.txt"}, "languages": ["c", "hip"]}
+    dry = submit(root, run=run, PREPARE="1")
     assert dry.returncode == 0, dry.stderr
     nodes = re.search(r"^prepared \S+ \((\d+) nodes", dry.stdout, re.MULTILINE)
     assert nodes is not None, dry.stdout
-    dry = submit(root, **knobs, MAX_NODES=nodes[1])
+    dry = submit(root, run=run, PREPARE="1", MAX_NODES=nodes[1])
     assert dry.returncode == 0, dry.stderr
     return dry.stdout
 
@@ -367,14 +371,18 @@ def test_submit_sh_splits_a_study_into_chained_waves(tmp_path: pathlib.Path) -> 
     afterany on both jobs of the first."""
     root = tree(tmp_path)
     bash_stub(root / "bin", "sbatch", CHAIN_SBATCH)
-    knobs = {"KERNELS_FILE": "subset.txt", "LANGUAGES": "c hip", "PACKETS": "none lang-skills"}
-    dry = submit(root, **knobs)
+    run = {
+        "kernels": {"file": "subset.txt"},
+        "languages": ["c", "hip"],
+        "packets": ["none", "lang-skills"],
+    }
+    dry = submit(root, run=run)
     assert dry.returncode == 0, dry.stderr
     nodes = {int(count) for count in re.findall(r"^prepared \S+ \((\d+) nodes", dry.stdout, re.MULTILINE)}
     assert len(nodes) == 1, dry.stdout
     max_nodes = str(2 * nodes.pop())
 
-    done = submit(root, "--account", "project", **knobs, MAX_NODES=max_nodes, DEPEND_ON="77", SUBMIT="1")
+    done = submit(root, "--account", "project", run=run, MAX_NODES=max_nodes, DEPEND_ON="77", SUBMIT="1")
     assert done.returncode == 0, done.stderr
     headers = [line for line in done.stdout.splitlines() if line.startswith("wave ")]
     assert headers == [

@@ -57,7 +57,11 @@ runs:
         # ninja: dace only replays cached compile commands under the Ninja generator.
         # libtbb-dev: without it libstdc++'s par/par_unseq policies silently run sequentially.
         # wget + lsb-release: the LLVM step needs both; the bare ubuntu image has neither.
-        sudo apt-get update
+        # The runner image's Microsoft source (packages.microsoft.com noble) 403s/is unsigned
+        # (2026-12-11, unit[2] of run 48815021109 died here in setup, exit 100); we install nothing
+        # from it, so drop it and let the install below be the gate on a short index (as at the PPA).
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+        sudo apt-get update || true
         sudo apt-get install -y -o Acquire::Retries=5 build-essential gfortran pkg-config libopenblas-dev libfftw3-dev \
           liblapacke-dev ninja-build ccache libtbb-dev wget lsb-release
         # The BLAS root the graded image exports; the CPF render refuses to run without it.
@@ -83,7 +87,9 @@ runs:
         set -euo pipefail
         GCC_MAJOR=16
         if ! command -v add-apt-repository >/dev/null 2>&1; then
-          sudo apt-get update -qq
+          # Tolerant update (as below): a flaky source must not end the step under set -e before the
+          # install, which fails on its own if the index is short.
+          sudo apt-get update -qq || true
           sudo apt-get install -y --no-install-recommends software-properties-common
         fi
         command -v add-apt-repository >/dev/null 2>&1 || {
@@ -169,7 +175,8 @@ runs:
         echo "deb http://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-${LLVM_MAJOR} main" \
           | sudo tee /etc/apt/sources.list.d/llvm.list > /dev/null
         for attempt in 1 2 3; do
-          sudo apt-get update
+          # Tolerant update: a failed refresh must reach the install/retry below, not end the step.
+          sudo apt-get update || true
           sudo apt-get install -y -o Acquire::Retries=5 "clang-${LLVM_MAJOR}" "flang-${LLVM_MAJOR}" \
             "libomp-${LLVM_MAJOR}-dev" "llvm-${LLVM_MAJOR}" && break
           if [ "$attempt" = 3 ]; then

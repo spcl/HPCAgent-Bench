@@ -82,6 +82,7 @@ shapes:
   - [11, 0, 0]
   - [12, 1, 0]
   - [12, 2, 0]
+  - [12, 0, 0]
 
 # How much lighter each packet BEYOND the lead makes the colour, so `cpf-cpu` and
 # `cpf-cpu+lang-skills` read as one treatment family at two strengths. Large enough to read as a

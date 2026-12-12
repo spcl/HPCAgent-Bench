@@ -194,9 +194,9 @@ def draw(curves: list[scaling.Curve], args: Options) -> list[pathlib.Path]:
     return written
 
 
-def plot(options: Options) -> list[pathlib.Path]:
+def plot(options: Options) -> tuple[pathlib.Path, ...]:
     """Draw the figures ``options`` describe under ``out`` and write ``table`` (and ``<table>-dropped``); returns
-    each figure's path without suffix (a ``.pdf`` and a ``.png`` each)."""
+    each figure's actual ``.pdf`` path (a ``.png`` is written beside it)."""
     if options.observations is None:
         raise SystemExit("pass the observations file")
     frame = load(options.observations, options.experiment, options.setups, not options.no_torch_dist)
@@ -214,10 +214,10 @@ def plot(options: Options) -> list[pathlib.Path]:
 
     write_tables(curves, options.table)
     report(curves)
-    written = draw(curves, options)
-    for path in written:
-        print(f"figure -> {path}.pdf (+ .png)")
-    return written
+    figures = tuple(stem.with_suffix(".pdf") for stem in draw(curves, options))
+    for path in figures:
+        print(f"figure -> {path} (+ .png)")
+    return figures
 
 
 def main(argv: list[str] | None = None) -> None:

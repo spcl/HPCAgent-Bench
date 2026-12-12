@@ -265,6 +265,14 @@ def packet_note(spec: str, language: str, stem: str, module: str) -> str:
     env = dict(packets.resolve(spec, language, fill=False).env)
     if "CPF_DROPIN_DIR" not in env:
         return ""
+    # The setup's specialization (cpf.specialize) decides which canonical entry every form key below names.
+    named = {cpf_cache.SPECIALIZE_ENV: env[cpf_cache.SPECIALIZE_ENV]} if cpf_cache.SPECIALIZE_ENV in env else {}
+    with config.scoped_environment(named):
+        return dropin_note(spec, language, stem, module, env)
+
+
+def dropin_note(spec: str, language: str, stem: str, module: str, env: Mapping[str, str]) -> str:
+    """:func:`packet_note` for a packet whose resolved ``env`` stages a drop-in."""
     hints, form = packet_hints(env), packet_form(env)
     if stem and not dropin_staged(spec, language, stem, env, hints, form):
         return ""

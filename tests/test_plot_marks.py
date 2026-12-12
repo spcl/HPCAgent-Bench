@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The speedup figure's two marks (scatter, bar) draw the same interval, and a framework column registered at
-runtime plots in its own slot's colour and marker."""
+"""The speedup figure's scatter, bar and violin forms draw the same estimate and interval, and a framework column
+registered at runtime plots in its own slot's colour and marker."""
 
 import dataclasses
 
@@ -9,11 +9,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
-from matplotlib.collections import LineCollection, PathCollection
+from matplotlib.collections import LineCollection, PathCollection, PolyCollection
 from matplotlib.patches import Rectangle
 
 from hpcagent_bench import vocabulary
 from hpcagent_bench.stats import palette
+from hpcagent_bench.stats.commands import efficacy as efficacy_command
 from hpcagent_bench.stats.figures import efficacy, kernel_speedups, marks
 from tests import test_plot_score_change as fixtures
 
@@ -64,6 +65,14 @@ def flat(pairs: list[tuple[float, ...]]) -> list[float]:
     return [float(value) for pair in pairs for value in pair]
 
 
+def test_violin_is_the_default_at_every_public_configuration_layer() -> None:
+    parsed = efficacy_command.build_parser().parse_args([], namespace=efficacy_command.Options())
+    assert efficacy_command.Options().mark is marks.Mark.VIOLIN
+    assert parsed.mark is marks.Mark.VIOLIN
+    assert efficacy.DEFAULT_CONFIG.mark is marks.Mark.VIOLIN
+    assert efficacy.PAPER_CONFIG.mark is marks.Mark.VIOLIN
+
+
 def test_the_scatter_form_draws_a_marker_at_each_estimate_and_its_ci_as_the_error_bar() -> None:
     rows, ax, config = drawn_speedup_row(marks.Mark.SCATTER)
     expected = expected_intervals(rows, config)
@@ -90,6 +99,45 @@ def test_the_bar_form_draws_one_bar_per_estimate_and_its_ci_as_the_error_bar() -
     )
     assert flat(bars) == pytest.approx(flat(expected))
     assert all(patch.get_y() == 0.0 for patch in ax.patches if isinstance(patch, Rectangle) and patch.get_width() < 1.0)
+
+
+def test_the_violin_form_keeps_each_estimate_and_ci_and_uses_the_bar_body_width() -> None:
+    rows, ax, config = drawn_speedup_row(marks.Mark.VIOLIN)
+    assert flat(drawn_intervals(ax)) == pytest.approx(flat(expected_intervals(rows, config)))
+    values = sorted(efficacy.measure_value(point, "speedup")[0] for row in rows for point in (row.control, row.treated))
+    offsets = [tuple(o) for c in ax.collections if isinstance(c, PathCollection) for o in c.get_offsets()]
+    assert sorted({y for unused_x, y in offsets}) == pytest.approx(values)
+    bodies = [collection for collection in ax.collections if isinstance(collection, PolyCollection)]
+    assert len(bodies) == 2 * len(rows)
+    for body in bodies:
+        vertices = np.concatenate([path.vertices for path in body.get_paths()])
+        assert np.ptp(vertices[:, 0]) == pytest.approx(config.bar_width)
+    samples = [sample for row in rows for point in (row.control, row.treated) for sample in point.x_samples]
+    assert ax.get_ylim()[0] <= min(samples)
+    assert ax.get_ylim()[1] >= max(samples)
+
+
+@pytest.mark.parametrize(
+    "samples",
+    [(), (1.0, 2.0), (2.0, 2.0, 2.0)],
+    ids=["empty", "two-samples", "constant"],
+)
+def test_a_violin_without_enough_spread_still_draws_its_marker_and_interval(samples: tuple[float, ...]) -> None:
+    fig, ax = plt.subplots()
+    estimate = marks.Estimate(0.0, 1.0, 0.5, 1.5, samples)
+    look = palette.Look("#1f77b4", "o")
+    line = marks.IntervalStyle(1.0, "-", 2.0)
+    drawn = marks.draw_estimate(ax, estimate, look, True, marks.Mark.VIOLIN, line)
+    assert drawn == pytest.approx((0.5, 1.5))
+    assert not [collection for collection in ax.collections if isinstance(collection, PolyCollection)]
+    offsets = [
+        tuple(offset)
+        for collection in ax.collections
+        if isinstance(collection, PathCollection)
+        for offset in collection.get_offsets()
+    ]
+    assert offsets == [(0.0, 1.0), (0.0, 1.0)]  # ``point_mark``'s white underlay, then its marker
+    assert len(drawn_intervals(ax)) == 1
 
 
 def test_a_framework_column_registered_at_runtime_gets_its_own_look_and_plots() -> None:

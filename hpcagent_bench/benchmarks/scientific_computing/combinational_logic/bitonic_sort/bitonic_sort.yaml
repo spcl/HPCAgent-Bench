@@ -1,6 +1,7 @@
 # HPCAgent-Bench benchmark manifest -- adding a benchmark: see README.md.
 # provenance: {kind: original}
 name: Bitonic Sort
+short-name: Bitonic Sort
 level: 2
 parameters:
   S:

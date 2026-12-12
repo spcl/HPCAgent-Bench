@@ -1,0 +1,4 @@
+# Tactics Phases, batch 1 of 2 (experiments/studies/tactics-phases.md).
+poisson_cg_3d
+mg_vcycle
+fv3_dycore

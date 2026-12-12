@@ -65,7 +65,7 @@ export function Navbar({ paper }: { paper: PaperMeta }) {
       </div>
       <nav
         aria-label="Section jumps"
-        className="data-scroll flex items-center gap-4 overflow-x-auto border-t border-stone-100 bg-surface px-4 py-1.5 font-mono-num text-xs text-stone-600 md:hidden"
+        className="data-scroll mobile-section-nav flex items-center gap-4 overflow-x-auto border-t border-stone-100 bg-surface px-4 font-mono-num text-xs text-stone-600 md:hidden"
       >
         {ANCHORS.map(([href, label]) => (
           <a key={href} href={href} className="inline-flex min-h-7 shrink-0 items-center font-medium hover:text-ink">

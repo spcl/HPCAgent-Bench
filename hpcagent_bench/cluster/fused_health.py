@@ -123,6 +123,9 @@ class Limits:
     stuck_load: float = 1.5
 
 
+DEFAULT_LIMITS = Limits()
+
+
 def split_nodes(text: str) -> tuple[str, ...]:
     """The node names of a comma-separated list."""
     return tuple(node for node in text.split(",") if node)
@@ -326,7 +329,7 @@ def report(
     log_dir: pathlib.Path,
     runs_roots: Sequence[pathlib.Path],
     databases: Sequence[pathlib.Path],
-    limits: Limits = Limits(),
+    limits: Limits = DEFAULT_LIMITS,
     now: float | None = None,
 ) -> tuple[list[Problem], list[str]]:
     """The current problems and one summary line per state."""

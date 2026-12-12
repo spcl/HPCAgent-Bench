@@ -369,13 +369,15 @@ def test_every_series_gets_one_summary_slot_and_one_settled_value_label() -> Non
 @pytest.mark.parametrize(
     "kernel",
     [
-        pytest.param("conv2d_gn_tanh_hswish_res_lse", id="hyphenated"),
-        pytest.param("argmax_over_a_dimension", id="spaced"),
+        pytest.param("a-very-long-fallback-kernel-name", id="hyphenated"),
+        pytest.param("a very long fallback kernel name", id="spaced"),
     ],
 )
 def test_kernel_tick_label_folds_a_long_fallback_name_without_dropping_a_character(kernel: str) -> None:
     """A kernel with no short name falls back to its full name; unfolded, one long rotated name
-    deepens the whole band, and cut ("2-D Jacobi stencil..") it no longer names one kernel."""
+    deepens the whole band, and cut ("2-D Jacobi stencil..") it no longer names one kernel. Every corpus
+    kernel now carries a short-name (tests/test_display_names.py), so the fallback is exercised with names
+    absent from the manifest, which :func:`kernel_display_name` returns unchanged."""
     name = study_tags.kernel_display_name(kernel)
     assert len(name) > study_tags.SHORT_NAME_MAX
     lines = pk.kernel_tick_label(kernel).split("\n")

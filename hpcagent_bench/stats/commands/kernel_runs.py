@@ -87,9 +87,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def plot(options: Options) -> pathlib.Path:
+def plot(options: Options) -> tuple[pathlib.Path, ...]:
     """Draw the figure ``options`` describe to ``out`` (a ``.png`` and the ``.csv`` of every run drawn beside it,
-    the reliability statistics to ``table`` when named); returns ``out``."""
+    the reliability statistics to ``table`` when named); returns the actual ``.pdf`` path."""
     if options.observations is None or options.out is None:
         raise SystemExit("pass the observations db and --out")
     out = options.out
@@ -123,12 +123,13 @@ def plot(options: Options) -> pathlib.Path:
     states = runs[population.RUN_STATE_COLUMN].map(lambda state: state.text)
     drawn = runs.assign(condition=runs["setup"].map(kernel_runs.condition_of), **{population.RUN_STATE_COLUMN: states})
     drawn.to_csv(out.with_suffix(".csv"), index=False)
-    print(f"{len(runs)} runs -> {out} (+ .png, .csv)")
+    figure = out.with_suffix(".pdf")
+    print(f"{len(runs)} runs -> {figure} (+ .png, .csv)")
     if table is not None and options.table is not None:
         options.table.parent.mkdir(parents=True, exist_ok=True)
         table.to_csv(options.table, index=False)
         print(f"reliability -> {options.table}")
-    return out
+    return (figure,)
 
 
 def main(argv: list[str] | None = None) -> None:

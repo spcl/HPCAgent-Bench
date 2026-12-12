@@ -35,7 +35,9 @@ rerun under that experiment, with the setup's name and study.
     python helpers/scripts/revision_reruns.py hold --db <results.db> --into <analysis.db> [--env-dir <dir>]
 
 writes ``<dir>/owed/<setup>.txt`` (one ``<kernel> [<slot>]`` per owed slot: the reruns launch only from it),
-``<dir>/owed/<setup>.limits.env`` (the setup's own limits, the rerun's ``LIMITS_CEILING``), ``<dir>/slots.jsonl``
+``<dir>/owed/<setup>.limits.env`` (the setup's own limits, the rerun's ``LIMITS_CEILING``),
+``<dir>/owed/<setup>.yaml`` (the rerun's experiment file: its revision base over the owed list, under
+its own name and study), ``<dir>/slots.jsonl``
 (every slot's class and reason) and ``<dir>/summary.jsonl`` (per setup: counts, own limits, base, command), and prints
 the counts and the commands. A database from before user_version 22 records no limits: its slots are counted as
 ``limits unrecorded`` and cannot be selected as having run under larger ones."""
@@ -52,6 +54,8 @@ import subprocess
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
+
+import yaml
 
 from hpcagent_bench import paths, spec, tags
 from hpcagent_bench.cluster import env_spec
@@ -630,27 +634,40 @@ def base_for(study: str, setup: str) -> str:
     return REUSED[study][setup.endswith("-multi")] if study in REUSED else ""
 
 
-def command(
-    setup: Mapping[str, object], base: str, kernels_file: pathlib.Path, ceiling: pathlib.Path, slots: int
-) -> str:
-    """The ``submit.sh`` line that reruns ``setup``'s owed slots from ``kernels_file``, held to ``ceiling``."""
+def command(run_file: pathlib.Path, ceiling: pathlib.Path) -> str:
+    """The ``submit.sh`` line that reruns owed slots from the experiment YAML beside the owed list,
+    held to ``ceiling``. Job flags (``$J``: ``SUBMIT=1``, the account, the partition) stay on the
+    command line; every experiment setting travels in the YAML."""
+    return f"LIMITS_CEILING={ceiling} ../hpcagent_bench/cluster/submit.sh --experiment {run_file} $J"
+
+
+def run_doc(setup: Mapping[str, object], base: str, kernels_file: pathlib.Path, slots: int) -> dict[str, object]:
+    """The rerun experiment YAML of ``setup``: its revision ``base`` over the owed ``kernels_file``,
+    under its own name and study, with its own packet and harness (the rerun runs the setup's own
+    agent prompt). ``kernels_file`` sits beside the YAML, so only its basename travels: a relative
+    ``--out`` would otherwise be joined onto the YAML's directory again at compile."""
     packet = str(setup.get("packet") or "") or "none"
+    harness = str(setup.get("harness") or "") or "claude"
     experiment, suffix = naming(setup)
-    knobs = [
-        f"BASE={base or '<not a reused study: no revision experiment>'}",
-        f"KERNELS_FILE={kernels_file}",
-        f"LIMITS_CEILING={ceiling}",
-        f"EXPERIMENT={experiment}",
-        f"RECORD_STUDY={setup.get('study')}",
-        *([f"SETUP_SUFFIX={suffix}"] if suffix else []),
-        f"MODELS={setup.get('model')}",
-        f"LANGUAGES={setup.get('language')}",
-        f"PACKETS={packet}",
-        f"HARNESSES={setup.get('harness')}",
-    ]
+    model, language = str(setup.get("model")), str(setup.get("language"))
+    study = str(setup.get("study") or "")
+    doc: dict[str, object] = {
+        "base": base,
+        "kernels": {"file": kernels_file.name},
+        "models": [model],
+        "languages": [language],
+        "packets": [packet],
+        "harnesses": [harness],
+    }
+    if experiment:
+        doc["experiment"] = experiment
+    if study:
+        doc["record_study"] = study
+    if suffix:
+        doc["setup_suffix"] = suffix
     if slots > 1:
-        knobs.append(f"REPEAT={slots}")
-    return " ".join(knobs) + " ../hpcagent_bench/cluster/submit.sh $J"
+        doc["repeat"] = slots
+    return doc
 
 
 def naming(setup: Mapping[str, object]) -> tuple[str, str]:
@@ -710,8 +727,10 @@ def write(out: pathlib.Path, slots: Sequence[Slot], dbs: Sequence[pathlib.Path])
             kernels, ceiling = out / "owed" / f"{name}.txt", out / "owed" / f"{name}.limits.env"
             kernels.write_text("".join(f"{one.kernel}{'' if one.slot == 1 else f' {one.slot}'}\n" for one in owed))
             ceiling.write_text("".join(f"{CEILING_KEYS[k]}={v}\n" for k, v in own.items() if isinstance(v, int)))
-            repeat = max(collections.Counter(one.kernel for one in owed).values())
-            line["command"] = command(row, base, kernels, ceiling, repeat)
+            repeat = max(one.slot for one in owed)
+            run_file = out / "owed" / f"{name}.yaml"
+            run_file.write_text(yaml.safe_dump(run_doc(row, base, kernels, repeat), sort_keys=True), encoding="utf-8")
+            line["command"] = command(run_file, ceiling)
         lines.append(line)
     (out / "summary.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
     return lines

@@ -9,8 +9,10 @@ entry carries its reason and must still name a tracked file:
 * ``hash-seed``: PYTHONHASHSEED=0 is set in exactly four places, the job environment
   (hpcagent_bench/cluster/env.sh), CI's workflow env, the images' entrypoint
   (containers/images/lib/launch_venv.sh) and the verifier image, whose grader never passes that entrypoint, because
-  dace hashes iteration order into generated code.
+  dace hashes iteration order into generated code. The archival paper-revision scripts under
+  ``statistics/revision/`` are exempt (see :data:`ARCHIVAL_PREFIX`): offline, hashseed/PYTHONPATH by design.
 * ``import-path``: no file edits ``sys.path`` or ``PYTHONPATH``; the packages are installed.
+  The same ``statistics/revision/`` archival scripts are exempt for the same reason.
 * ``no-requeue``: every submittable batch script carries ``#SBATCH --no-requeue``: a NODE_FAIL
   requeue reruns the job id into the same run directory and stacks duplicate rows.
 * ``mem-zero``: every submittable batch script carries ``#SBATCH --mem=0``: without it the job's memory follows its
@@ -108,6 +110,18 @@ def stale(allow: Iterable[str], rule: str) -> list[str]:
     return [f"{rel}: allowlisted for {rule} but untracked" for rel in allow if rel not in set(tracked())]
 
 
+#: Archival paper-revision scripts (Tables 18/19, Section 4.5): offline one-offs run from a
+#: checkout/copied tree inside a container, so they set PYTHONHASHSEED=0 and PYTHONPATH /
+#: ``sys.path`` by design, as recorded when they were archived. Exempt from ``hash-seed``
+#: and ``import-path`` only; every other rule still applies to them.
+ARCHIVAL_PREFIX = "statistics/revision/"
+
+
+def is_archival(rel: str) -> bool:
+    """Whether ``rel`` is one of the archival paper-revision scripts."""
+    return rel.startswith(ARCHIVAL_PREFIX)
+
+
 # hash-seed
 
 HASH_SEED = re.compile(r"PYTHONHASHSEED\s*[=:]\s*['\"]?0|[\"']PYTHONHASHSEED[\"']\s*(:|\]\s*=(?!=))")
@@ -122,7 +136,7 @@ HASH_SEED_HOMES = {
 def hash_seed(files: list[str]) -> list[str]:
     out = []
     for rel in files:
-        if rel in HASH_SEED_HOMES or rel == SELF or rel.startswith("tests/") or rel.endswith(".md"):
+        if rel in HASH_SEED_HOMES or rel == SELF or is_archival(rel) or rel.startswith("tests/") or rel.endswith(".md"):
             continue
         text = text_of(rel)
         if text is not None and HASH_SEED.search(text):
@@ -159,7 +173,7 @@ def import_path(files: list[str]) -> list[str]:
     out = stale(IMPORT_PATH_ALLOW, "import-path")
     for rel in files:
         text = text_of(rel)
-        if rel != SELF and rel not in IMPORT_PATH_ALLOW and text is not None:
+        if rel != SELF and rel not in IMPORT_PATH_ALLOW and not is_archival(rel) and text is not None:
             out += [
                 f"{hit}: edits the import path" for hit in line_hits(rel, text, IMPORT_PATH_EDIT, skip_comments=True)
             ]
@@ -435,6 +449,11 @@ SITE_ALLOW = {
     "tests/test_iteration_counts.py": "fixtures of recorded keys",
     "tests/test_harbor_images.py": "asserts a generated Harbor task names no storage mount",
     "tests/test_check_repo_rules.py": "synthetic offenders for this check",
+    "experiments/examples/mi300-llr40.yaml::beverin": "the worked MI300 launch selects its shipped system",
+    "experiments/examples/mi300-scicomp40.yaml::beverin": "the worked MI300 launch selects its shipped system",
+    "experiments/examples/mi300-kimi-selfhosted.yaml::beverin": "the worked MI300 launch selects its shipped system",
+    "experiments/examples/hosted-kimi-single-key.yaml::beverin": "the worked MI300 launch selects its shipped system",
+    "experiments/examples/hosted-kimi-multi-key.yaml::beverin": "the worked MI300 launch selects its shipped system",
     "containers/inference/serve-private.sbatch::PRESET_PARTITION=mi300": (
         "MI300A serving recipe: the preset is the hardware, checked against its partition"
     ),

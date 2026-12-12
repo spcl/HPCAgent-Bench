@@ -85,6 +85,8 @@ class Series:
     treated_tokens: float
     #: Kernels the token leg (``y``) is over: those of ``kernels`` with a task total on both sides.
     token_kernels: int
+    #: The paired per-kernel treated/control speedup ratios behind ``x``, as log2 values for its violin.
+    x_samples: tuple[float, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -104,6 +106,10 @@ class SetupPoint:
     #: Kernels this setup answered correctly, of the ``served`` ones of its pair: the success rate.
     solved: int = 0
     served: int = 0
+    #: The setup's absolute speedups over ``timed``, as log2 values for its violin.
+    x_samples: tuple[float, ...] = ()
+    #: The setup's positive raw token spends over ``priced`` for its absolute-cost violin.
+    y_samples: tuple[float, ...] = ()
 
 
 def per_kernel_ci(values: "np.ndarray") -> tuple[float, float, float]:
@@ -127,7 +133,8 @@ def setup_point(
     population), and how many of the pair's kernels it solved."""
     values = speedup.to_numpy(dtype=float)[timed]
     speed = summary.geomean_interval(values) if values.size else None
-    spend, spend_low, spend_high = per_kernel_ci(tokens.to_numpy(dtype=float)[priced])
+    spends = tokens.to_numpy(dtype=float)[priced]
+    spend, spend_low, spend_high = per_kernel_ci(spends)
     return SetupPoint(
         x=summary.log2_change(speed.point) if speed else math.nan,
         x_low=summary.log2_change(speed.low) if speed else math.nan,
@@ -139,6 +146,8 @@ def setup_point(
         token_kernels=int(priced.sum()),
         solved=int(np.sum(solved)),
         served=len(tokens),
+        x_samples=tuple(np.log2(values[np.isfinite(values) & (values > 0.0)]).tolist()),
+        y_samples=tuple(spends[np.isfinite(spends) & (spends > 0.0)].tolist()),
     )
 
 

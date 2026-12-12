@@ -151,7 +151,7 @@ function ParetoView({
   const hovered = points.find((p) => p.key === hoveredKey) ?? frontier[frontier.length - 1] ?? null;
 
   return (
-    <div className="mt-5 border border-rule bg-white p-5">
+    <div className="chart-panel">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-3.5">
         <div className="flex flex-wrap items-center gap-1.5 font-mono-num text-sm">
           {data.tracks.map((t) => (
@@ -452,7 +452,7 @@ function WaffleView({
   };
 
   return (
-    <div className="mt-5 border border-rule bg-white p-5">
+    <div className="chart-panel">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-3.5">
         <div className="flex flex-wrap items-center gap-1.5 font-mono-num text-sm">
           {data.tracks.map((t) => (
@@ -637,10 +637,15 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
         <div role="alert" className="mt-6 border-l-4 border-accent bg-surface p-4 text-sm text-ink">
           <h3 className="font-bold">Agent scores are unavailable.</h3>
           <p className="mt-1">{data.loadError} The protocol and supporting paper results below are still available.</p>
-          <p className="mt-2 text-sm">
-            Check <code>web/public/data/leaderboard.json</code> or regenerate it with{" "}
-            <code>hpcagent-bench leaderboard</code>.
-          </p>
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <button type="button" className="button button-secondary" onClick={() => window.location.reload()}>
+              Reload scores
+            </button>
+            <p className="text-sm">
+              Check <code>web/public/data/leaderboard.json</code> or regenerate it with{" "}
+              <code>hpcagent-bench leaderboard</code>.
+            </p>
+          </div>
         </div>
       )}
 
@@ -791,7 +796,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                       <th scope="row" className="px-5 py-4">
                         <div className="flex items-center gap-2">
                           {model.logo ? (
-                            <img className="model-logo" src={model.logo} alt="" width={28} height={28} />
+                            <img className="model-logo" src={model.logo} alt="" width={28} height={28} loading="lazy" />
                           ) : (
                             <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: model.color }} />
                           )}

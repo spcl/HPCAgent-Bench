@@ -405,11 +405,17 @@ export function AAStudySection() {
       lead="Twenty repeats per group. Select a group to inspect its speed and token distribution."
     >
       <>
-        <div className="mt-6 border border-rule bg-white p-5">
+        <div className="mt-6 chart-panel">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule pb-4">
             <div className="flex flex-wrap items-center gap-4 font-mono-num text-sm">
-              <span className="inline-flex items-center gap-1.5 font-bold text-ink">Qwen3.8-27B (left)</span>
-              <span className="inline-flex items-center gap-1.5 font-bold text-ink">OSS-120B (right)</span>
+              <span className="inline-flex items-center gap-1.5 font-bold text-ink">
+                <span className="model-key-dot" style={{ backgroundColor: MODEL_COLOR["Qwen3.8-27B"] }} aria-hidden="true" />
+                Qwen3.8-27B (left)
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-bold text-ink">
+                <span className="model-key-dot" style={{ backgroundColor: MODEL_COLOR["OSS-120B"] }} aria-hidden="true" />
+                OSS-120B (right)
+              </span>
               <span className="font-bold text-ink">× Unsolved (at 1×)</span>
               <label className="inline-flex min-h-7 cursor-pointer items-center gap-1.5 text-stone-700">
                 <input
@@ -472,7 +478,7 @@ export function AAStudySection() {
               />
             </div>
 
-            <div className="flex flex-col justify-between border border-rule bg-surface p-5">
+            <div className="chart-inspector flex flex-col justify-between border border-rule bg-surface p-5">
               <div>
                 <div className="font-mono-num text-sm font-bold tracking-wider text-stone-600 uppercase">
                   Group Inspector ({selected.solved} / {selected.total} solved)
@@ -522,7 +528,7 @@ export function AAStudySection() {
         </div>
 
         {/* Table 13 */}
-        <div className="mt-6 border border-rule bg-white p-5">
+        <div className="mt-6 chart-panel">
           <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-baseline">
             <h3 className="text-lg font-bold text-ink">Six algorithms from one KMP prompt</h3>
             <span className="font-mono-num text-sm text-stone-600">20 runs · T = 1 · 0.51×–99.5×</span>
@@ -549,7 +555,7 @@ export function AAStudySection() {
                   <tr key={row.strategy} className="hover:bg-stone-50">
                     <th scope="row" className="px-3 py-3 text-left font-sans font-medium text-ink">{row.strategy}</th>
                     <td className="border-l border-stone-100 px-3 py-3 text-stone-700">{row.qwenRuns}</td>
-                    <td className="px-3 py-3 font-semibold text-accent">{row.qwenMedian}</td>
+                    <td className="px-3 py-3 font-semibold" style={{ color: MODEL_COLOR["Qwen3.8-27B"] }}>{row.qwenMedian}</td>
                     <td className="border-l border-stone-100 px-3 py-3 text-stone-700">{row.ossRuns}</td>
                     <td className="px-3 py-3 font-semibold text-secondary">{row.ossMedian}</td>
                   </tr>

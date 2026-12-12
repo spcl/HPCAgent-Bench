@@ -263,13 +263,17 @@ TABLE = GATHER_RNG.standard_normal((3, 2, 5))
 GATHER_SYMS = {"M": 3, "P": 4, "J": 5, "X": 2, "Y": 5, "Q": 3}
 COUNT_SHAPES = {"counts": "(M,)", "mat": "(P,)", "lim": "(J,)"}
 
+# The lowered forms name the writer nest's variables (__w*, and __lft*/__lfv* where loop fusion
+# folded the producer in): elementwise contraction (#312) and loop fusion (#319) fold the gather
+# temporary into its consumer, so there is no separate __r* reader nest to name. The numeric
+# run_op check in check_chain_case is what proves each gather still reads the right row.
 NEWAXIS_GATHERS = {
     "xsbench-two-statements": ChainCase(
         "valid = lim[None, :] < counts[mat][:, None]\n    out[:, :] = np.where(valid, conc, 0.0)",
         {"counts": COUNTS, "mat": MAT, "lim": LIM, "conc": GATHER_RNG.standard_normal((4, 5))},
         {**COUNT_SHAPES, "conc": "(P,J)"},
         (4, 5),
-        "valid[si0, si1] = lim[si1] < counts[mat[si0]]",
+        "__lfv3 = lim[__lft2] < counts[mat[__lft1]]",
     ),
     "rank-3-base": ChainCase(
         "out[:, :, :, :] = B[mat][:, None] + 1.0",
@@ -283,21 +287,21 @@ NEWAXIS_GATHERS = {
         {"B": TABLE, "mat": MAT},
         {"B": "(M,X,Y)", "mat": "(P,)"},
         (4, 1, 2, 5),
-        "1.0 if B[mat[__r0], __r2, __r3] > 0.0 else -1.0",
+        "1.0 if B[mat[__w0], __w2, __w3] > 0.0 else -1.0",
     ),
     "inside-a-2d-index-on-where": ChainCase(
         "out[:, :, :] = np.where(x[aj][:, None, :] > 0.5, 1.0, 0.0)",
         {"x": np.array([0.2, 0.9, 0.6]), "aj": np.array([[2, 0, 1], [1, 1, 0], [0, 2, 2], [2, 1, 0]], dtype=np.int64)},
         {"x": "(M,)", "aj": "(P,Q)"},
         (4, 1, 3),
-        "1.0 if x[aj[__r0, __r2]] > 0.5 else 0.0",
+        "1.0 if x[aj[__w0, __w2]] > 0.5 else 0.0",
     ),
     "inside-the-index-on-where": ChainCase(
         "out[:, :] = np.where(lim[None, :] < counts[mat[:, None]], 1.0, 0.0)",
         {"counts": COUNTS, "mat": MAT, "lim": LIM},
         COUNT_SHAPES,
         (4, 5),
-        "1.0 if lim[__r1] < counts[mat[__r0]] else 0.0",
+        "1.0 if lim[__w1] < counts[mat[__w0]] else 0.0",
     ),
     "newaxis-before-the-gathered-axis": ChainCase(
         "out[:, :] = counts[mat][None, :] + lim[:, None]",

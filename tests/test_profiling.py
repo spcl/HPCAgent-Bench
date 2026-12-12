@@ -153,6 +153,14 @@ def test_tail_keeps_the_end_and_admits_the_cut() -> None:
     assert profiling.tail("abcdef", 4) == ("cdef", True)
 
 
+def test_tail_limits_utf8_bytes_without_splitting_a_character() -> None:
+    """The API cap and its truncation flag count encoded bytes, while the returned text stays valid Unicode."""
+    text, truncated = profiling.tail("é" * 65_536, 65_536)
+    assert (text, truncated) == ("é" * 32_768, True)
+    assert len(text.encode()) == 65_536
+    assert profiling.tail("aébc", 3) == ("bc", True)
+
+
 def test_thread_sweep_clamps_to_the_slot_not_the_node(monkeypatch: pytest.MonkeyPatch) -> None:
     """A judge slot holds 24 of the node's cores; a 32-thread run there fails the grading-width check (HTTP 500)."""
     monkeypatch.setattr(profiling, "grading_cpus", lambda unused_slot: set(range(24)))

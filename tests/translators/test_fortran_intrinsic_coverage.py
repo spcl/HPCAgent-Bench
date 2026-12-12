@@ -44,6 +44,10 @@ KNOWN_NOT_YET_INTRINSIC = {
     "roll": "CSHIFT, with the shift NEGATED -- numpy rolls toward higher indices, CSHIFT toward lower.",
     "where": "MERGE is rendered, but the claim only fires when both branches are float Names.",
     "ceil": "Fortran CEILING returns INTEGER; numpy ceil returns a float, so it needs a REAL() wrap.",
+    "floor": (
+        "Fortran FLOOR returns INTEGER and overflows past the integer kind; numpy floor returns a float "
+        "and never does, so floor is spelled by the AINT adjust (numpyto_fortran/emit.py), not FLOOR."
+    ),
     "matmul": "MATMUL; lowering loop-lowers @ uniformly for every backend.",
     "tensordot": "MATMUL after RESHAPE where the axes pair up.",
     "moveaxis": "Lowers to loops for every backend now; the Fortran RESHAPE form is not wired.",
