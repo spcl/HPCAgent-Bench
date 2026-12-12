@@ -61,6 +61,16 @@ esac
 "${spack}" compiler find --scope site "${llvm_prefix}"
 mkdir -p "${OMP_LLVM_ENV_DIR}"
 
+# The gnu env's MPICH, required by hash: with mpi unnamed, spack reused a cached mpilander for ScaLAPACK (5572682);
+# with a bare [mpich] it built a new mpich@5 ~fortran that ScaLAPACK cannot use (5598064); with 'mpich@4 +fortran'
+# it built a new mpich@4.3.2 whose Fortran was flang, and its configure failed "Incompatible Fortran and C Object
+# File Types" (beverin 800980). Exactly one installed MPICH is the one to reuse.
+mpich_hash="$("${spack}" find --format '{hash}' 'mpich@4 +fortran')"
+[ "$(printf '%s\n' "${mpich_hash}" | grep -c .)" = 1 ] || {
+    echo "omp_llvm_env.sh: expected exactly one installed mpich@4 +fortran, found: ${mpich_hash:-none}" >&2
+    exit 1
+}
+
 # Every package of the environment that is built with llvm, with its requirement.
 requires() {
     for name in "$@"; do
@@ -82,10 +92,8 @@ requires() {
         '      require: [openblas]' \
         '    lapack:' \
         '      require: [openblas]' \
-        "    # the gnu env's MPICH (mpich@4 +fortran): with mpi unnamed, spack reused a cached mpilander for ScaLAPACK" \
-        "    # (5572682); with a bare [mpich] it built a new mpich@5 ~fortran that ScaLAPACK cannot use (5598064)" \
         '    mpi:' \
-        "      require: ['mpich@4 +fortran']" \
+        "      require: ['mpich/${mpich_hash}']" \
         '    openblas:' \
         '      variants: threads=openmp +fortran +dynamic_dispatch' \
         "      require: ${openblas_require}"
