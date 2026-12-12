@@ -133,6 +133,5 @@ def lavamd(
             neighbor_list.shape[1],
             BLOCK_I=4,
             BLOCK_J=128,
-            num_warps=4,
             enable_fp_fusion=False,
         )
