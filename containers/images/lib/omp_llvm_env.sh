@@ -61,15 +61,18 @@ esac
 "${spack}" compiler find --scope site "${llvm_prefix}"
 mkdir -p "${OMP_LLVM_ENV_DIR}"
 
-# The gnu env's MPICH, required by hash: with mpi unnamed, spack reused a cached mpilander for ScaLAPACK (5572682);
-# with a bare [mpich] it built a new mpich@5 ~fortran that ScaLAPACK cannot use (5598064); with 'mpich@4 +fortran'
-# it built a new mpich@4.3.2 whose Fortran was flang, and its configure failed "Incompatible Fortran and C Object
-# File Types" (beverin 800980). Exactly one installed MPICH is the one to reuse.
+# The gnu env's MPICH, as an external the llvm env cannot rebuild: with mpi unnamed, spack reused a cached mpilander
+# for ScaLAPACK (5572682); with a bare [mpich] it built a new mpich@5 ~fortran that ScaLAPACK cannot use (5598064);
+# with 'mpich@4 +fortran' it built a new mpich@4.3.2 whose Fortran was flang, and its configure failed "Incompatible
+# Fortran and C Object File Types" (beverin 800980); the installed hash itself could not be reused under the llvm
+# requirements (beverin 802925, "cannot satisfy a requirement for package 'mpi'"). Exactly one installed MPICH.
 mpich_hash="$("${spack}" find --format '{hash}' 'mpich@4 +fortran')"
 [ "$(printf '%s\n' "${mpich_hash}" | grep -c .)" = 1 ] || {
     echo "omp_llvm_env.sh: expected exactly one installed mpich@4 +fortran, found: ${mpich_hash:-none}" >&2
     exit 1
 }
+mpich_version="$("${spack}" find --format '{version}' "/${mpich_hash}")"
+mpich_prefix="$("${spack}" location -i "/${mpich_hash}")"
 
 # Every package of the environment that is built with llvm, with its requirement.
 requires() {
@@ -93,7 +96,12 @@ requires() {
         '    lapack:' \
         '      require: [openblas]' \
         '    mpi:' \
-        "      require: ['mpich/${mpich_hash}']" \
+        '      require: [mpich]' \
+        '    mpich:' \
+        '      buildable: false' \
+        '      externals:' \
+        "      - spec: mpich@${mpich_version} +fortran" \
+        "        prefix: ${mpich_prefix}" \
         '    openblas:' \
         '      variants: threads=openmp +fortran +dynamic_dispatch' \
         "      require: ${openblas_require}"
