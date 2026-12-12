@@ -89,3 +89,25 @@ def test_the_folded_stencil_computes_what_numpy_computes(tmp_path: pathlib.Path)
     ]
     ctypes.CDLL(str(so)).f(*args)
     np.testing.assert_allclose(buffers["out"], reference(buffers), rtol=1e-12, atol=1e-12)
+
+
+def pairwise_read_by_two_reductions(rhs: str) -> KernelIR:
+    """``d`` is N x N and read by two reductions, one of them across its rows."""
+    src = (
+        "import numpy as np\n"
+        "def f(a, out, out2):\n"
+        f"    d = {rhs}\n"
+        "    out[:] = np.sum(d * d, axis=1)\n"
+        "    out2[:] = np.sum(d, axis=0)\n"
+    )
+    shapes = {"a": "(N,)", "out": "(N,)", "out2": "(N,)"}
+    return lower(parse_source(src, "f", ["a"], ["out", "out2"], shapes, {"N": 8}))
+
+
+def test_a_tiny_temporary_read_several_times_is_recomputed_at_each_read() -> None:
+    assert "d" not in pairwise_read_by_two_reductions("a[:, None] - a[None, :]").zeros_locals
+
+
+def test_a_costly_temporary_read_several_times_is_kept() -> None:
+    costly = "np.exp(a[:, None] - a[None, :]) * a[None, :] + a[:, None] * a[None, :]"
+    assert "d" in pairwise_read_by_two_reductions(costly).zeros_locals

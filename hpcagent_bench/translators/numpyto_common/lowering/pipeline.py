@@ -8,6 +8,7 @@ import operator
 import os
 import re
 from collections.abc import Callable, Sequence
+from typing import Any
 
 from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import walk_nodes
@@ -70,6 +71,7 @@ from hpcagent_bench.translators.numpyto_common.lowering.masks import (
     collect_bool_names,
 )
 from hpcagent_bench.translators.numpyto_common.lowering.mathfuncs import MathRewriter
+from hpcagent_bench.translators.numpyto_common.lowering.nest_fusion import NestFusion
 from hpcagent_bench.translators.numpyto_common.lowering.nonzero_rows import NonzeroRowsToGuardedLoop
 from hpcagent_bench.translators.numpyto_common.lowering.scatter import ScatterAtRewriter
 from hpcagent_bench.translators.numpyto_common.lowering.shape_harvest import collect_dim_aliases, harvest_local_shapes
@@ -1116,12 +1118,17 @@ def lp_loop_fusion(ctx: LoweringContext) -> None:
     contracting a producer read nowhere else. Runs right after slice fusion, where
     whole-array statements are explicit ``for`` nests; before forward substitution, which
     must not replay a name the fusion has just folded into a loop body."""
-    fused = LoopFusion(
-        params={a.name for a in ctx.kir.arrays} | set(ctx.kir.sparse or {}),
-        shape_tables=[ctx.shapes, ctx.zeros_locals, ctx.lib_shape_table, ctx.kir.zeros_fills, ctx.kir.reassign_shapes],
-        local_dtypes=ctx.local_dtypes,
-    )
-    fused.run(ctx.tree)
+    params = {a.name for a in ctx.kir.arrays} | set(ctx.kir.sparse or {})
+    tables: list[dict[str, Any]] = [
+        ctx.shapes,
+        ctx.zeros_locals,
+        ctx.lib_shape_table,
+        ctx.kir.zeros_fills,
+        ctx.kir.reassign_shapes,
+    ]
+    LoopFusion(params=params, shape_tables=tables, local_dtypes=ctx.local_dtypes).run(ctx.tree)
+    # Then the chains it leaves: reduction consumers and producers, and arrays read by two nests.
+    NestFusion(params=params, shape_tables=tables, local_dtypes=ctx.local_dtypes).run(ctx.tree)
 
 
 def lp_promote_true_division(ctx: LoweringContext) -> None:
