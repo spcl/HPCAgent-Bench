@@ -163,6 +163,9 @@ def test_the_launch_venv_links_its_wheels_to_the_one_runtime_after_syncing() -> 
     assert launch.index("uv sync") < launch.index('one_openmp.sh" --link-only')
 
 
+#: The hash the fake spack reports for the gnu environment's installed MPICH.
+GNU_MPICH_HASH = "liqk74gl3gm7bid3ewawamnlq7dhsuaw"
+
 #: The variant of containers/images/lib/omp_llvm_env.sh each image runs.
 LLVM_ENV_VARIANT = {"judge-agent-amd": "rocm", "judge-agent-cpu": "cpu", "judge-agent-cuda": "cuda"}
 
@@ -171,7 +174,9 @@ def llvm_environment(variant: str, tmp_path: pathlib.Path) -> dict:
     """The spack.yaml omp_llvm_env.sh writes for ``variant``, run against a spack that does nothing."""
     spack = tmp_path / "spack" / "bin" / "spack"
     spack.parent.mkdir(parents=True)
-    spack.write_text('#!/bin/sh\ncase "$1" in location) echo /fake/llvm ;; esac\n', encoding="utf-8")
+    spack.write_text(
+        f'#!/bin/sh\ncase "$1" in location) echo /fake/llvm ;; find) echo {GNU_MPICH_HASH} ;; esac\n', encoding="utf-8"
+    )
     spack.chmod(0o755)
     env = {
         "PATH": os.environ["PATH"],
@@ -206,6 +211,8 @@ def test_every_image_builds_the_llvm_variants_with_runpath_and_clang_only_where_
     packages = env["packages"]
     assert packages["blas"]["require"] == ["openblas"], "a spack BLAS provider left open picks MKL from the image"
     assert packages["lapack"]["require"] == ["openblas"]
+    # beverin 800980: 'mpich@4 +fortran' let spack build a second MPICH with flang, whose configure failed
+    assert packages["mpi"]["require"] == [f"mpich/{GNU_MPICH_HASH}"], "the llvm env reuses the gnu MPICH by hash"
     llvm_required = {
         name for name, entry in packages.items() if any("llvm" in str(item) for item in entry.get("require", []))
     }
