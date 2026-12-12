@@ -56,7 +56,7 @@ def initialize(
         side += 1
     spacing = chain_length * along + CHAIN_GAP
     molecule = xp.arange(n_molecules)[:, None]
-    x = xp.empty((3, n_molecules, chain_length), dtype=np.float64)
+    x = xp.zeros((3, n_molecules, chain_length), dtype=np.float64)
     x[0] = rot_x + spacing * (molecule // (side * side))
     x[1] = rot_y * cos_p + spacing * ((molecule // side) % side)
     x[2] = rot_y * sin_p + spacing * (molecule % side)
@@ -79,7 +79,7 @@ def initialize(
     local_start = [0] + [2 * c - 1 for c in range(1, bonds)]
     local_neighbours = [k for c in range(bonds) for k in (c - 1, c + 1) if 0 <= k < bonds]
     offsets = xp.arange(n_molecules)[:, None]
-    blnr = xp.empty((ncons + 1,), dtype=np.int32)
+    blnr = xp.zeros((ncons + 1,), dtype=np.int32)
     blnr[:ncons] = (offsets * couplings + xp.asarray(local_start)[None, :]).reshape(ncons)
     blnr[ncons] = n_molecules * couplings
     blbnb = (offsets * bonds + xp.asarray(local_neighbours)[None, :]).reshape(n_molecules * couplings)
