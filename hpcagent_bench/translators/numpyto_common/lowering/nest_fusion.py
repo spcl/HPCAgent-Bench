@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, statement_lists, store_, walk_nodes
+from hpcagent_bench.translators.numpyto_common.ir import numpy_origin, tag_numpy_origin
 from hpcagent_bench.translators.numpyto_common.lowering.loop_fusion import (
     Substitutor,
     is_alloc_marker,
@@ -154,6 +155,13 @@ def marker_name(stmt: ast.AST) -> str | None:
     if isinstance(stmt, ast.Assign) and is_alloc_marker(stmt) and isinstance(stmt.targets[0], ast.Name):
         return stmt.targets[0].id
     return None
+
+
+def carry_notes(sources: Sequence[ast.stmt], target: ast.stmt) -> None:
+    """Give ``target`` the numpy-origin notes of the loops it replaces (a note rides on its statement)."""
+    notes = list(dict.fromkeys(note for stmt in sources if (note := numpy_origin(stmt)) is not None))
+    if notes:
+        tag_numpy_origin([target], "; ".join(notes))
 
 
 class ScalarRewriter(ast.NodeTransformer):
@@ -304,6 +312,7 @@ class NestFusion:
             for loop in (first, second)
         ]
         merged = ast.For(target=store_(var), iter=copy.deepcopy(first.iter), body=[*bodies[0], *bodies[1]], orelse=[])
+        carry_notes([first, second], merged)
         return [*stmts[:a], *stmts[a + 1 : b], merged, *stmts[b + 1 :]]
 
     def merged_var(self, fa: Footprint, fb: Footprint, avar: str, bvar: str) -> str:
@@ -357,6 +366,7 @@ class NestFusion:
         init_loop = ast.For(target=store_(kvar), iter=copy.deepcopy(loop.iter), body=inits, orelse=[])
         k_loop = ast.For(target=store_(kvar), iter=copy.deepcopy(loop.iter), body=inner.body, orelse=[])
         j_loop = ast.For(target=store_(loop_var(inner)), iter=copy.deepcopy(inner.iter), body=[k_loop], orelse=[])
+        carry_notes([loop], init_loop)
         return init_loop, j_loop
 
     def contract_all(self, tree: ast.FunctionDef) -> int:
