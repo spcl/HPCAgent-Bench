@@ -1,6 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Array contraction: an elementwise scratch temporary read once is recomputed at its read, never stored.
+"""Array contraction: an elementwise scratch temporary is recomputed at its read, never stored. Read once, any pure
+expression qualifies. Read several times, only a tiny one does (``MAX_RECOMPUTE_OPS``).
 
 Slice fusion leaves every whole-array statement as its own loop nest over its own local, so a NumPy chain such as
 ``ix_b[:] = ix; g = vol[ix_b, ...]; s = np.sum(w * g, axis=...)`` allocates every intermediate at full size. In
@@ -28,6 +29,9 @@ REAL_DTYPES = frozenset(
 
 #: Fill kinds whose elements exist before the producer writes them: a read outside its range sees them.
 FILLED_KINDS = frozenset({"zeros", "zeros_like", "ones", "ones_like", "full", "full_like"})
+
+#: Most operations an expression may have to be recomputed at each of several reads (``pos[i, k] - pos[j, k]`` has 3).
+MAX_RECOMPUTE_OPS = 3
 
 
 def is_cast(call: ast.Call) -> bool:
@@ -185,31 +189,26 @@ class NameIndex:
             self.loads[name] = [node for node in self.loads[name] if id(node) not in ids]
 
 
-def contract_at(
-    kir: KernelIR, protected: set[str], block: list[ast.stmt], position: int, index: NameIndex
-) -> tuple[str, int] | None:
-    """Contract the temporary ``block[position]`` produces, if it qualifies: its name and the number of its
-    allocations removed ahead of ``position``, or ``None``."""
-    found = producer(block[position])
-    if found is None:
-        return None
-    stmt = block[position]
-    name, params, rhs = found
-    # One shape for its life: a reassigned local is several arrays under one name
-    if name in protected or name not in kir.zeros_locals or len(kir.reassign_shapes.get(name, ())) > 1:
-        return None
-    if kir.zeros_fills.get(name) in FILLED_KINDS or not is_pure(rhs):
-        return None
-    dtype = kir.local_dtypes.get(name)
-    if dtype is not None and dtype not in REAL_DTYPES:
-        return None
-    allocations = [other for other in block[:position] if is_allocation(other, name)]
-    reads = index.loads.get(name, [])
-    # Every mention is an allocation, the producer's store or the one read.
-    if len(reads) != 1 or index.mentions[name] != len(allocations) + 2 or name in names_read(rhs):
-        return None
-    read = reads[0]
-    subscript = read.slice.elts if isinstance(read.slice, ast.Tuple) else [read.slice]
+def op_count(expr: ast.expr) -> int:
+    """Operations ``expr`` evaluates: arithmetic, comparisons, selections and element reads."""
+    return sum(
+        isinstance(node, (ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp, ast.Subscript))
+        for node in walk_nodes(expr)
+    )
+
+
+def slice_index(read: ast.Subscript) -> list[ast.expr]:
+    """The index expressions of one subscript."""
+    return list(read.slice.elts) if isinstance(read.slice, ast.Tuple) else [read.slice]
+
+
+def read_path(
+    block: list[ast.stmt], position: int, read: ast.Subscript, params: list[str], rhs: ast.expr
+) -> list[ast.AST] | None:
+    """The nodes from the statement after the producer down to ``read`` when ``read`` may recompute ``rhs``
+    (one index per loop variable, nothing ``rhs`` reads written in between, no math call multiplied by extra
+    loops), else ``None``."""
+    subscript = slice_index(read)
     if len(subscript) != len(params) or any(isinstance(elt, ast.Slice) for elt in subscript):
         return None
     later = next(
@@ -231,18 +230,57 @@ def contract_at(
     used = set().union(*(names_read(elt) for elt in subscript))
     if has_call(rhs) and extra - used:
         return None
-    value = Substitute(dict(zip(params, subscript, strict=True))).visit(copy.deepcopy(rhs))
+    return path
+
+
+def recompute(read: ast.Subscript, parent: ast.AST, params: list[str], rhs: ast.expr, dtype: str | None) -> ast.expr:
+    """Replace ``read`` (a child of ``parent``) by ``rhs`` at the read's indices; the replacement."""
+    value = Substitute(dict(zip(params, slice_index(read), strict=True))).visit(copy.deepcopy(rhs))
     if dtype is not None and dtypes.is_integer(dtype):
         value = ast.Call(func=numpy_attribute(dtype), args=[value], keywords=[])
-    for gone in (stmt, *allocations, read):
-        index.remove(gone)
-    index.add(value)
-    parent = path[-2]
     for field, child in ast.iter_fields(parent):
         if child is read:
             set_field(parent, field, value)
         elif isinstance(child, list):
             set_field(parent, field, [value if item is read else item for item in child])
+    return value
+
+
+def contract_at(
+    kir: KernelIR, protected: set[str], block: list[ast.stmt], position: int, index: NameIndex
+) -> tuple[str, int] | None:
+    """Contract the temporary ``block[position]`` produces, if it qualifies: its name and the number of its
+    allocations removed ahead of ``position``, or ``None``."""
+    found = producer(block[position])
+    if found is None:
+        return None
+    stmt = block[position]
+    name, params, rhs = found
+    # One shape for its life: a reassigned local is several arrays under one name
+    if name in protected or name not in kir.zeros_locals or len(kir.reassign_shapes.get(name, ())) > 1:
+        return None
+    if kir.zeros_fills.get(name) in FILLED_KINDS or not is_pure(rhs):
+        return None
+    dtype = kir.local_dtypes.get(name)
+    if dtype is not None and dtype not in REAL_DTYPES:
+        return None
+    allocations = [other for other in block[:position] if is_allocation(other, name)]
+    reads = list(index.loads.get(name, []))
+    # Every mention is an allocation, the producer's store or a read.
+    if not reads or index.mentions[name] != len(allocations) + 1 + len(reads) or name in names_read(rhs):
+        return None
+    # A temporary read more than once is recomputed at each read: only a tiny expression pays for that.
+    if len(reads) > 1 and op_count(rhs) > MAX_RECOMPUTE_OPS:
+        return None
+    paths = [read_path(block, position, read, params, rhs) for read in reads]
+    if any(path is None for path in paths):
+        return None
+    for gone in (stmt, *allocations):
+        index.remove(gone)
+    for read, path in zip(reads, paths, strict=True):
+        assert path is not None
+        index.remove(read)
+        index.add(recompute(read, path[-2], params, rhs, dtype))
     block[:] = [other for other in block if other is not stmt and not any(other is a for a in allocations)]
     return name, len(allocations)
 

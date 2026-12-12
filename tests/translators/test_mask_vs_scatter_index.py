@@ -12,6 +12,8 @@ a node-index set of length ``edgeNodes**2`` declared ``(numNode,)``). ``collect_
 the one criterion both mask rewriters use.
 """
 
+import re
+
 from hpcagent_bench.translators.numpyto_c.emit import emit_c
 from hpcagent_bench.translators.numpyto_common.lowering import lower
 from tests.translators.op_oracle import parse_source
@@ -41,5 +43,8 @@ def test_a_mask_computed_in_the_kernel_is_still_a_mask() -> None:
     a raw array subscript and the C will not compile."""
     src = "import numpy as np\ndef f(out, src, horizon):\n m = np.less(src, horizon)\n out[m] = 0.0\n"
     c = emit_c_(src, ["out", "src", "horizon"], {"out": "(N,)", "src": "(N,)"}, {"N": 8}, {})
-    assert "if (m[" in c, f"a kernel-computed np.less mask did not lower to a guard:\n{c}"
+    # Nest fusion may merge producer and consumer and contract ``m`` to the scalar ``__nfsN``: still a guard on the mask.
+    assert re.search(r"if \((m\[[^]]+\]|__nfs\d+)\)", c), (
+        f"a kernel-computed np.less mask did not lower to a guard:\n{c}"
+    )
     assert "out[m]" not in c, f"mask left as a raw array subscript (will not compile):\n{c}"
