@@ -88,6 +88,24 @@ else
     fail=1
 fi
 
+# A CUDA image's MPICH NEEDs the driver's libcuda.so.1. On a node with no NVIDIA driver (the cpu check of the
+# nvidia-x86 images on an AMD build node) the toolkit stub stands in for it, by soname, so the host-memory checks
+# below still link and run; the CUDA side of MPICH is then untested here, and the summary says so.
+if [[ "${platform}" == cpu ]] && ldd "$(dirname "${mpicc_path}")/../lib/libmpi.so" 2>/dev/null \
+        | grep -q 'libcuda\.so\.1 => not found'; then
+    stub=/usr/local/cuda/lib64/stubs/libcuda.so
+    if [[ ! -f "${stub}" ]]; then
+        say libcuda FAIL "MPICH needs libcuda.so.1, no driver here and no toolkit stub at ${stub}"
+        exit 1
+    fi
+    mkdir "${work}/driver"
+    ln -s "${stub}" "${work}/driver/libcuda.so.1"
+    # The stub's cuInit fails, so MPICH is told there is no GPU rather than left to abort on it.
+    export LD_LIBRARY_PATH="${work}/driver${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" MPIR_CVAR_ENABLE_GPU=0
+    say libcuda STUB "no NVIDIA driver on this node: MPICH links and runs against the toolkit stub"
+    skipped+=("MPICH's CUDA path (stub libcuda.so.1, no driver)")
+fi
+
 # ---------------------------------------------------------------- 1. multi-rank, one COMM_WORLD
 cat >"${work}/world.c" <<'C'
 #include <mpi.h>

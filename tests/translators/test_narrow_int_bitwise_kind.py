@@ -40,3 +40,32 @@ def test_a_narrow_int_array_masks_against_a_literal_on_every_backend() -> None:
             )
         )
         assert ok, (tag, res)
+
+
+#: int4_gemm's unpack after nest fusion inlines ``packed = w[i].astype(np.int32)`` into ``packed & 15``: the operand
+#: is then a cast, not the int32 temp, and the literal still has to take the cast's kind.
+CAST_SRC = (
+    "import numpy as np\n"
+    "def f(codes, out):\n"
+    "    for i in range(out.shape[0]):\n"
+    "        out[i] = codes[i].astype(np.int32) & 15\n"
+)
+
+
+def test_a_literal_masked_against_an_int32_cast_takes_the_cast_kind() -> None:
+    """Regression: the literal took the int64 kind of the narrow read UNDER the cast, and gfortran refused
+    ``IAND(INT(..., c_int32_t), 15_c_int64_t)``: ``Arguments of 'iand' have different kind type parameters``."""
+    codes = np.arange(-8, 8, dtype=np.int8)
+    ok, res = all_ok(
+        run_op(
+            CAST_SRC,
+            "f",
+            {"codes": codes},
+            {"out": (16,)},
+            {"N": 16},
+            shapes={"codes": "(N,)", "out": "(N,)"},
+            backends=ALL,
+            dtypes={"codes": "int8", "out": "int64"},
+        )
+    )
+    assert ok, res

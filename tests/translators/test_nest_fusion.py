@@ -150,6 +150,20 @@ def test_unrelated_loops_stay_apart() -> None:
     assert run(src, {})[2] == 0
 
 
+def test_a_write_only_array_is_not_contracted() -> None:
+    """Regression: cloudsc's ``llflag`` (declared float, set True, never read) became a scalar that lost the logical
+    element type the Fortran emitter infers from the array's stores, and ``x_nfs6 = .true.`` failed to compile."""
+    src = (
+        "def f(x, y, out, out2):\n"
+        f"    p = {MARKER}()\n"
+        "    for i in range(N):\n"
+        "        p[i] = True\n"
+        "        out[i] = x[i]\n"
+    )
+    tree, unused_table, unused_count = run(src, {"p": ("N",)})
+    assert "p" in names(tree), ast.unparse(tree)
+
+
 @pytest.mark.parametrize(
     ("read", "why"),
     [
