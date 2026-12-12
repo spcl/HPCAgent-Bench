@@ -262,9 +262,14 @@ RUN set -eux; \
     # site-scope declaration or a cached spack build let MPICH link spack's own, cxi-less libfabric). The version
     # alone does not exclude the cache: its libfabric is 2.6.0 too (fabrics:=sockets,tcp,udp) and buildable:false
     # still allows reuse, so MPICH came back RPATH-bound to it (5428897). The exact fabric set is ours alone.
+    # c, cxx, fortran: required, not only preferred (site scope, above, where gcc 16 does not exist yet). On
+    # aarch64 a preference let spack pair the LLVM flang with gcc, and MPICH's configure refused the mix
+    # ("Incompatible Fortran and C Object File Types", Daint 5608246).
     printf '%s\n' 'spack:' \
       '  concretizer:' '    unify: true' \
       '  packages:' \
+      '    c:' "      require: [gcc@${GCC_MAJOR}]" '    cxx:' "      require: [gcc@${GCC_MAJOR}]" \
+      '    fortran:' "      require: [gcc@${GCC_MAJOR}]" \
       '    libfabric:' \
       "      require: [\"@${ofi_version} fabrics:=sockets,tcp\"]" \
       '      externals:' \
