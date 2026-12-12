@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Move images between this machine and the registry, and make a verified candidate live.
 #
 #   registry.sh promote <role>... | --all     rename each role's verified candidate over its live name
@@ -52,8 +54,17 @@ gb() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1073741824 }'; }
 scan_archive() {
     local report="${1%.oci.tar}.scan.txt"
     command -v trivy >/dev/null || { echo "  no CVE report: trivy is not on PATH"; return 0; }
+    local layout ok=0
     printf '%s\n' "$2" > "${report}"
-    if trivy image --quiet --input "$1" --scanners vuln --severity HIGH,CRITICAL >> "${report}"; then
+    # trivy reads an OCI image as a layout directory, not as the tar podman saves, so unpack it beside the archive.
+    layout="$(mktemp -d "${1%.oci.tar}.layout.XXXXXX")"
+    if tar -xf "$1" -C "${layout}" && trivy image --quiet --input "${layout}" \
+            --cache-dir "${TRIVY_CACHE_DIR:-${SCRATCH:?}/trivy-cache}" --scanners vuln --severity HIGH,CRITICAL \
+            >> "${report}"; then
+        ok=1
+    fi
+    rm -rf -- "${layout}"
+    if [ "${ok}" = 1 ]; then
         echo "  CVE report ${report}: $(grep -c 'CRITICAL' "${report}" || true) lines name a CRITICAL"
     else
         echo "  WARNING: trivy failed on ${1##*/}; no CVE report" >&2
