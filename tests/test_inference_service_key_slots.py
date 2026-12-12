@@ -11,6 +11,7 @@ import subprocess
 import types
 
 import pytest
+from hpcagent_agent.driver import driver_env
 
 from hpcagent_bench import paths
 from tests.fresh_module import fresh
@@ -106,9 +107,9 @@ def test_the_proxy_configs_read_each_key_from_the_environment() -> None:
 
 
 def test_no_worker_inherits_a_proxy_key() -> None:
-    driver = fresh("agent_driver")
-    assert not driver.agent_env_allowed("LITELLM_UPSTREAM_KEY_0")
-    assert not driver.agent_env_allowed("LITELLM_UPSTREAM_KEY_12")
+    fresh("agent_driver")
+    assert not driver_env.agent_env_allowed("LITELLM_UPSTREAM_KEY_0")
+    assert not driver_env.agent_env_allowed("LITELLM_UPSTREAM_KEY_12")
 
 
 def swissai_setup(**keys: str) -> dict[str, str]:

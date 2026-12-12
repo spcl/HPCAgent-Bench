@@ -11,6 +11,7 @@ import sys
 from types import ModuleType
 
 import pytest
+from hpcagent_agent.driver import driver_records
 
 from hpcagent_bench import paths
 from tests.fresh_module import fresh
@@ -54,10 +55,10 @@ def test_the_reminder_names_the_paths_the_packet_staged(driver: ModuleType, lang
     without. Demanding every indexed page appear here would make the reminder a second copy of the
     index, which is the thing it exists instead of."""
     task = task_text(language, skills=True)
-    packet_paths = {path for path, _name in driver.SKILL_PAGE_PATH.findall(task)}
+    packet_paths = {path for path, unused_name in driver_records.SKILL_PAGE_PATH.findall(task)}
     assert packet_paths, "the packet listed no page paths"
-    reminder = driver.skill_reminder(task, language)
-    reminded = {path for path, _name in driver.SKILL_PAGE_PATH.findall(reminder)}
+    reminder = driver_records.skill_reminder(task, language)
+    reminded = {path for path, unused_name in driver_records.SKILL_PAGE_PATH.findall(reminder)}
     assert reminded, "the reminder names no page path"
     stray = sorted(reminded - packet_paths)
     assert not stray, f"the reminder names page(s) the packet never listed: {stray}"
@@ -65,7 +66,7 @@ def test_the_reminder_names_the_paths_the_packet_staged(driver: ModuleType, lang
 
 def test_a_no_skills_task_gets_no_reminder(driver: ModuleType) -> None:
     """The control setup must not be handed half the treatment."""
-    assert driver.skill_reminder(task_text("c", skills=False), "c") == ""
+    assert driver_records.skill_reminder(task_text("c", skills=False), "c") == ""
 
 
 def packet_task_text(
@@ -108,9 +109,9 @@ def test_the_cpf_reminder_names_the_page_the_packet_staged(driver: ModuleType) -
     """Same join the rest of this file pins: a path the agent cannot hand to Read costs it a turn
     discovering the path, so the reminder must quote the staged path verbatim."""
     task = packet_task_text("cpf-tool-cpu")
-    staged = {name: path for path, name in driver.SKILL_PAGE_PATH.findall(task)}
+    staged = {name: path for path, name in driver_records.SKILL_PAGE_PATH.findall(task)}
     assert "cpf-tool-cpu" in staged, "the cpf-tool-cpu packet staged no cpf-tool-cpu page"
-    assert staged["cpf-tool-cpu"] in driver.skill_reminder(task, "c")
+    assert staged["cpf-tool-cpu"] in driver_records.skill_reminder(task, "c")
 
 
 # (language, device) -> the pages the closing reminder must name, and nothing else of those kinds.
@@ -156,9 +157,9 @@ def test_the_reminder_names_exactly_the_setups_own_pages(
     task = (
         task_text(language, skills=True, image=image) if packet is None else packet_task_text(packet, language, image)
     )
-    staged = {name: path for path, name in driver.SKILL_PAGE_PATH.findall(task)}
-    reminder = driver.skill_reminder(task, language, device)
-    named = {name for unused_path, name in driver.SKILL_PAGE_PATH.findall(reminder)}
+    staged = {name: path for path, name in driver_records.SKILL_PAGE_PATH.findall(task)}
+    reminder = driver_records.skill_reminder(task, language, device)
+    named = {name for unused_path, name in driver_records.SKILL_PAGE_PATH.findall(reminder)}
     assert named == want, (
         f"{packet or language}/{device}: reminder names {sorted(named)}, the setup's own pages are {sorted(want)}"
     )
@@ -176,7 +177,7 @@ def test_the_cpf_src_drop_in_setup_keeps_its_prompt(driver: ModuleType, tmp_path
     publish_form(tmp_path, "argmax_value", verified=True)
     task = packet_task_text("cpf-cpu", cpf_cache=tmp_path)
     assert "Canonical Parallel Form (CPF)" in task, "no drop-in announced: the test misses the drop-in setup"
-    assert driver.skill_reminder(task, "c") == ""
+    assert driver_records.skill_reminder(task, "c") == ""
 
 
 @pytest.mark.parametrize("harness", ["miniswe", "optimas", "anthropic", "openai", "claude"])
@@ -186,7 +187,7 @@ def test_a_harness_without_a_read_tool_is_not_told_to_use_one(driver: ModuleType
     prompt is the one every recorded skills setup ran with; the harness switch must leave its wording
     byte-identical."""
     task = packet_task_text("divide-and-conquer", harness=harness)
-    reminder = driver.skill_reminder(task, "c", "cpu", harness)
+    reminder = driver_records.skill_reminder(task, "c", "cpu", harness)
     assert reminder, "the divide-and-conquer setup lost its reminder on a runner harness"
     if harness == "claude":
         assert "Open one with Read when its trigger fires" in task

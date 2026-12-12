@@ -128,7 +128,7 @@ def test_a_scoped_environment_overrides_and_unsets_only_inside_its_context(monke
         other.start()
         other.join()
         assert seen == ["job-level"], "a scope leaked into another request's thread"
-        # A protocol's scope inside a fused request's setup scope (grade_under.protocol_grade under
+        # A protocol's scope inside a fused request's setup scope (grade_under_final.protocol_grade under
         # JudgeHandler.setup_scope) adds its keys; the setup's own keys still resolve from the setup.
         with config.scoped_environment({"HPCAGENT_BENCH_MEASUREMENT_REPEAT": "5"}):
             assert config.current().record.setup == "setup-setup"

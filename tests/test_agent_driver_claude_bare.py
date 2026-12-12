@@ -30,6 +30,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 from hpcagent_agent import plugins
+from hpcagent_agent.driver import agent_driver, driver_env, driver_launch, driver_prompt, driver_sandbox
 from hpcagent_agent.harness import runner_common, subagents
 
 from hpcagent_bench import paths
@@ -95,23 +96,23 @@ def test_claude_bare_defaults_true_and_parses_only_the_literal_zero_as_false(
     driver: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("CLAUDE_BARE", raising=False)
-    assert driver.claude_bare() is True
+    assert driver_launch.claude_bare() is True
     for value in ("1", "", "yes", "true"):  # anything but a stripped "0" keeps today's behaviour
         monkeypatch.setenv("CLAUDE_BARE", value)
-        assert driver.claude_bare() is True, value
+        assert driver_launch.claude_bare() is True, value
     for value in ("0", " 0 "):  # whitespace is stripped before the comparison
         monkeypatch.setenv("CLAUDE_BARE", value)
-        assert driver.claude_bare() is False, value
+        assert driver_launch.claude_bare() is False, value
 
 
 def test_claude_bare_0_drops_bare_and_serves_the_measured_native_tools(
     driver: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     monkeypatch.setenv("CLAUDE_BARE", "0")
-    argv = driver.claude_command(fake_context(tmp_path / "mcp.json"))
+    argv = driver_launch.claude_command(fake_context(tmp_path / "mcp.json"))
     assert "--bare" not in argv
     tools = argv[flag_index(argv, "--tools") + 1]
-    assert tools == driver.CLAUDE_NATIVE_TOOLS
+    assert tools == driver_launch.CLAUDE_NATIVE_TOOLS
     named = set(tools.split(","))
     assert named <= MEASURED_NATIVE_DEFAULT, "claiming a tool the pinned CLI never actually serves"
     # No internet, no delegate tool, matching what miniswe gets.
@@ -126,13 +127,17 @@ def test_claude_bare_0_drops_bare_and_serves_the_measured_native_tools(
 
 def frozen_argv(driver: ModuleType, monkeypatch: pytest.MonkeyPatch, mcp_config: pathlib.Path) -> list[str]:
     """``claude_command`` with what the CLI probe and the tool registry answer held fixed."""
-    monkeypatch.setattr(driver, "claude_supports_flag", lambda binary, flag: True)
-    monkeypatch.setattr(driver, "agent_tools", lambda: ("score", "submit"))
+    stub_claude_supports_flag = lambda binary, flag: True
+    for module in (driver_env, driver_launch):
+        monkeypatch.setattr(module, "claude_supports_flag", stub_claude_supports_flag)
+    stub_agent_tools = lambda: ("score", "submit")
+    for module in (driver_env, driver_launch):
+        monkeypatch.setattr(module, "agent_tools", stub_agent_tools)
     monkeypatch.delenv("CLAUDE_BARE", raising=False)
     monkeypatch.delenv("CLAUDE_BIN", raising=False)
     monkeypatch.delenv("HPCAGENT_BENCH_AGENT_CLAUDE_MODEL", raising=False)
     monkeypatch.delenv("HPCAGENT_BENCH_AGENT_CLAUDE_MAX_TURNS", raising=False)
-    return driver.claude_command(fake_context(mcp_config))
+    return driver_launch.claude_command(fake_context(mcp_config))
 
 
 @pytest.mark.parametrize(
@@ -148,7 +153,7 @@ def test_a_setup_without_subagents_gets_the_command_it_always_got(
     allowed_bash: list[str],
 ) -> None:
     monkeypatch.delenv(subagents.PACKET_AGENTS_ENV, raising=False)
-    monkeypatch.setenv(driver.NATIVE_TOOLS_ENV, narrowed)
+    monkeypatch.setenv(driver_launch.NATIVE_TOOLS_ENV, narrowed)
     mcp_config = tmp_path / "mcp.json"
 
     argv = frozen_argv(driver, monkeypatch, mcp_config)
@@ -201,9 +206,9 @@ def test_a_subagent_setup_keeps_the_delegate_tool_the_cli_offers_only_outside_ba
     """Measured on the pinned CLI: --bare offers neither the delegate tool nor the staged agents, whatever --tools
     says, and a --disallowedTools naming Task or Agent removes the tool. Nothing else of the command changes."""
     if narrowed is None:
-        monkeypatch.delenv(driver.NATIVE_TOOLS_ENV, raising=False)
+        monkeypatch.delenv(driver_launch.NATIVE_TOOLS_ENV, raising=False)
     else:
-        monkeypatch.setenv(driver.NATIVE_TOOLS_ENV, narrowed)
+        monkeypatch.setenv(driver_launch.NATIVE_TOOLS_ENV, narrowed)
     monkeypatch.delenv(subagents.PACKET_AGENTS_ENV, raising=False)
     without = frozen_argv(driver, monkeypatch, tmp_path / "mcp.json")
     monkeypatch.setenv(subagents.PACKET_AGENTS_ENV, "kernel-optimizer")
@@ -278,7 +283,7 @@ def launch_non_bare(
         monkeypatch.setenv(key, value)
     monkeypatch.setenv("HPCAGENT_BENCH_AGENT_HARNESS", harness)
     monkeypatch.delenv("HPCAGENT_BENCH_AGENT_DIR", raising=False)
-    driver = fresh("agent_driver")
+    fresh("agent_driver")
     transcript = (GOLDEN / "logs" / "success.jsonl").read_text(encoding="utf-8")
     seen: list[tuple[list[str], dict[str, str]]] = []
 
@@ -288,25 +293,27 @@ def launch_non_bare(
         stdout.flush()
         return Recorded()
 
-    monkeypatch.setattr(
-        driver,
-        "subprocess",
-        SimpleNamespace(
-            Popen=spawn,
-            STDOUT=subprocess.STDOUT,
-            TimeoutExpired=subprocess.TimeoutExpired,
-            SubprocessError=subprocess.SubprocessError,
-            run=subprocess.run,
-        ),
+    stub_subprocess = SimpleNamespace(
+        Popen=spawn,
+        STDOUT=subprocess.STDOUT,
+        TimeoutExpired=subprocess.TimeoutExpired,
+        SubprocessError=subprocess.SubprocessError,
+        run=subprocess.run,
     )
-    monkeypatch.setattr(driver, "agent_cpus", lambda worker_index, agents: [])
-    monkeypatch.setattr(driver, "claude_supports_flag", lambda binary, flag: True)
-    monkeypatch.setattr(
-        driver, "promote_at_agent_exit", lambda episode_id, judge_url, kernel="", since_ms=0, earlier=None: ""
-    )
+    for module in (driver_env, driver_sandbox, driver_launch, driver_prompt, agent_driver):
+        monkeypatch.setattr(module, "subprocess", stub_subprocess)
+    stub_agent_cpus = lambda worker_index, agents: []
+    for module in (driver_sandbox, agent_driver):
+        monkeypatch.setattr(module, "agent_cpus", stub_agent_cpus)
+    stub_claude_supports_flag = lambda binary, flag: True
+    for module in (driver_env, driver_launch):
+        monkeypatch.setattr(module, "claude_supports_flag", stub_claude_supports_flag)
+    stub_promote_at_agent_exit = lambda episode_id, judge_url, kernel="", since_ms=0, earlier=None: ""
+    for module in (driver_launch, agent_driver):
+        monkeypatch.setattr(module, "promote_at_agent_exit", stub_promote_at_agent_exit)
     problem = {"id": PROBLEM_INDEX, "kernel": KERNEL, "language": "c", "task": "Optimize it."}
     node_dir = run_dir / "agents" / "node-0"
-    driver.run_agent(problem, 0, node_dir, ["http://j0:8800"], PROBLEM_INDEX, 1)
+    agent_driver.run_agent(problem, 0, node_dir, ["http://j0:8800"], PROBLEM_INDEX, 1)
     assert len(seen) == 1, seen
     return seen[0]
 

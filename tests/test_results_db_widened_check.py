@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A results database written before ``grades.denominator`` admitted ``triton-gpu`` (user_version 28) takes a
 ``triton-gpu`` grade once opened for writing or merged into: its CHECK is widened in place, its rows, indexes and
-references kept (``results_db.WIDENED``)."""
+references kept (``results_schema.WIDENED``)."""
 
 import contextlib
 import pathlib
@@ -10,11 +10,11 @@ import sqlite3
 
 import pytest
 
-from hpcagent_bench.harness import results_db
+from hpcagent_bench.harness import results_merge, results_schema
 from tests import results_seed
 
 OLD_VERSION = 28
-(TABLE, OLD_CHECK, NEW_CHECK) = results_db.WIDENED[29][0]
+(TABLE, OLD_CHECK, NEW_CHECK) = results_schema.WIDENED[29][0]
 LABEL = "setup.n0.p1.w1"
 TRITON = "triton-gpu"
 
@@ -28,7 +28,7 @@ def stored_sql(db: pathlib.Path, kind: str) -> dict[str, str]:
 
 def as_version_28(db: pathlib.Path) -> None:
     """Make ``db`` a file as user_version 28 wrote it: ``grades.denominator`` without ``triton-gpu``, and none of the
-    columns later versions added (``results_db.ADDED``)."""
+    columns later versions added (``results_schema.ADDED``)."""
     results_seed.as_version(db, OLD_VERSION)
     with contextlib.closing(sqlite3.connect(db)) as conn:
         conn.execute("PRAGMA writable_schema = ON")
@@ -59,7 +59,7 @@ def test_opening_an_old_file_for_writing_widens_the_check_and_keeps_everything(t
     indexes, triggers = stored_sql(db, "index"), stored_sql(db, "trigger")
     results_seed.submission(db, LABEL, "atax", 2, denominator=TRITON)
     with contextlib.closing(sqlite3.connect(db)) as conn:
-        assert results_db.schema_version(conn) == results_db.SCHEMA_VERSION
+        assert results_schema.schema_version(conn) == results_schema.SCHEMA_VERSION
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert denominators(db) == [("gemm", "c"), ("atax", TRITON)]
@@ -74,7 +74,7 @@ def test_a_merge_into_an_old_file_takes_triton_gpu_rows(tmp_path: pathlib.Path) 
     dest = old_db(tmp_path / "campaign.db")
     source = tmp_path / "triton.db"
     results_seed.submission(source, "triton.n0.p1.w1", "atax", 3, denominator=TRITON)
-    copied = results_db.merge(dest, [source])
+    copied = results_merge.merge(dest, [source])
     assert copied["grades"] == 1
     assert denominators(dest) == [("gemm", "c"), ("atax", TRITON)]
 
@@ -82,7 +82,7 @@ def test_a_merge_into_an_old_file_takes_triton_gpu_rows(tmp_path: pathlib.Path) 
     old_source = old_db(tmp_path / "old.db")
     current = tmp_path / "new.db"
     results_seed.submission(current, "triton.n0.p1.w1", "atax", 3, denominator=TRITON)
-    results_db.merge(current, [old_source])
+    results_merge.merge(current, [old_source])
     assert sorted(denominators(current)) == [("atax", TRITON), ("gemm", "c")]
 
 
@@ -94,7 +94,7 @@ def test_a_check_with_neither_text_is_refused_and_the_file_unchanged(tmp_path: p
         cookie = int(conn.execute("PRAGMA schema_version").fetchone()[0])
         conn.execute(f"PRAGMA schema_version = {cookie + 1}")
         conn.commit()
-    with pytest.raises(results_db.SchemaVersionError, match="no CHECK text"):
-        results_db.open_db(db)
+    with pytest.raises(results_schema.SchemaVersionError, match="no CHECK text"):
+        results_schema.open_db(db)
     with contextlib.closing(sqlite3.connect(db)) as conn:
-        assert results_db.schema_version(conn) == OLD_VERSION
+        assert results_schema.schema_version(conn) == OLD_VERSION

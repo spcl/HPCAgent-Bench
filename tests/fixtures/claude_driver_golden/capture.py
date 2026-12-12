@@ -4,7 +4,6 @@
 
 import contextlib
 import io
-import itertools
 import json
 import os
 import pathlib
@@ -15,7 +14,9 @@ import types
 from collections.abc import Callable, Iterator
 from typing import NamedTuple, TextIO
 
-from tests.fresh_module import module_at
+from hpcagent_agent.driver import token_fold
+
+from tests.fresh_module import fresh, get_in_driver, set_in_driver
 
 HERE = pathlib.Path(__file__).resolve().parent
 TEMPLATES = HERE / "templates"
@@ -86,8 +87,6 @@ RETURN_CODES = (0, 1, 123, 124, 125, 126, 127, 137)
 #: Running totals of success.jsonl are 5120, 5300, 11412, 11508, 18780, 19190 by assistant line.
 TOKEN_BUDGETS = (5000, 5200, 11411, 11500, 19189, 19190)
 
-LOADS = itertools.count()
-
 
 def as_json(value: object) -> object:
     """``value`` as it reads back from a golden file, so tuples and lists compare equal."""
@@ -95,7 +94,10 @@ def as_json(value: object) -> object:
 
 
 def load_driver(path: pathlib.Path) -> types.ModuleType:
-    return module_at(path, f"agent_driver_golden_{next(LOADS)}")
+    """The driver package executed anew under the current environment (``path`` names its entry module); the
+    conftest executes it once more after the test, so whatever :func:`set_in_driver` set does not leak."""
+    assert path.stem == "agent_driver", path
+    return fresh("agent_driver")
 
 
 @contextlib.contextmanager
@@ -186,16 +188,19 @@ def run_claude(
     summary = io.StringIO()
     with isolated(root, env):
         driver = load_driver(driver_path)
-        driver.subprocess = types.SimpleNamespace(
-            Popen=spawner(attempts, launches),
-            STDOUT=subprocess.STDOUT,
-            TimeoutExpired=subprocess.TimeoutExpired,
-            SubprocessError=subprocess.SubprocessError,
-            run=subprocess.run,
+        set_in_driver(
+            "subprocess",
+            types.SimpleNamespace(
+                Popen=spawner(attempts, launches),
+                STDOUT=subprocess.STDOUT,
+                TimeoutExpired=subprocess.TimeoutExpired,
+                SubprocessError=subprocess.SubprocessError,
+                run=subprocess.run,
+            ),
         )
-        driver.agent_cpus = no_cpus
-        driver.claude_supports_flag = accepts_flag
-        driver.TOKEN_POLL_SECONDS = 0.01
+        set_in_driver("agent_cpus", no_cpus)
+        set_in_driver("claude_supports_flag", accepts_flag)
+        set_in_driver("TOKEN_POLL_SECONDS", 0.01)
         problem = {"id": 7, "kernel": KERNEL, "language": "c", "task": TASK}
         with contextlib.redirect_stdout(summary):
             returncode = driver.run_agent(problem, 2, NODE_DIR, list(JUDGES), 7, 3)
@@ -243,16 +248,17 @@ def classify(driver_path: pathlib.Path, root: pathlib.Path, log_name: str) -> ob
     """How the driver reads one recorded transcript's ending."""
     path = LOGS / log_name
     with isolated(root, BASE_ENV):
-        driver = load_driver(driver_path)
-        event = driver.result_event(path)
+        load_driver(driver_path)
+        event = get_in_driver("result_event")(path)
         return as_json(
             {
                 "result_event": None if event is None else list(event),
-                "final_result": driver.final_result(path),
-                "context_overflow": driver.context_overflow(path),
-                "api_timeout": driver.api_timeout(path),
+                "final_result": get_in_driver("final_result")(path),
+                "context_overflow": get_in_driver("context_overflow")(path),
+                "api_timeout": get_in_driver("api_timeout")(path),
                 "crashed": {
-                    str(code): driver.closing_crashed(code, driver.transcript_closing(path)) for code in RETURN_CODES
+                    str(code): get_in_driver("closing_crashed")(code, get_in_driver("transcript_closing")(path))
+                    for code in RETURN_CODES
                 },
             }
         )
@@ -262,19 +268,19 @@ def fold(driver_path: pathlib.Path, root: pathlib.Path) -> object:
     """The token fold over success.jsonl line by line and whole, and every log's totals and cost."""
     lines = (LOGS / "success.jsonl").read_text(encoding="utf-8").splitlines()
     with isolated(root, BASE_ENV):
-        driver = load_driver(driver_path)
+        load_driver(driver_path)
         total_by_message: dict[str, int] = {}
-        running = [driver.token_cost.accumulate_total_tokens([line], total_by_message) for line in lines]
+        running = [token_fold.accumulate_total_tokens([line], total_by_message) for line in lines]
         return as_json(
             {
                 "running_total_by_line": running,
                 "total_by_message": total_by_message,
-                "whole": driver.token_cost.accumulate_total_tokens(lines, {}),
-                "missing_transcript": driver.transcript_total_tokens(root / "absent.log"),
+                "whole": token_fold.accumulate_total_tokens(lines, {}),
+                "missing_transcript": get_in_driver("transcript_total_tokens")(root / "absent.log"),
                 "logs": {
                     name: {
-                        "transcript_total_tokens": driver.transcript_total_tokens(LOGS / name),
-                        "cost_breakdown": driver.cost_breakdown(LOGS / name),
+                        "transcript_total_tokens": get_in_driver("transcript_total_tokens")(LOGS / name),
+                        "cost_breakdown": get_in_driver("cost_breakdown")(LOGS / name),
                     }
                     for name in LOG_NAMES
                 },
@@ -316,11 +322,11 @@ def budget_trip(driver_path: pathlib.Path, root: pathlib.Path, max_tokens: int) 
     """watch_token_budget over success.jsonl as it is written: the line it kills after, and its count."""
     lines = (LOGS / "success.jsonl").read_text(encoding="utf-8").splitlines()
     with isolated(root, BASE_ENV):
-        driver = load_driver(driver_path)
-        driver.TOKEN_POLL_SECONDS = 0.0
+        load_driver(driver_path)
+        set_in_driver("TOKEN_POLL_SECONDS", 0.0)
         process = GrowingTranscript(root / "claude.log", lines)
         state: dict[str, object] = {"tokens": 0, "exceeded": False}
-        driver.watch_token_budget(process, root / "claude.log", max_tokens, state)
+        get_in_driver("watch_token_budget")(process, root / "claude.log", max_tokens, state)
         return as_json(
             {"exceeded": state["exceeded"], "tokens": state["tokens"], "killed_after_line": process.killed_after}
         )

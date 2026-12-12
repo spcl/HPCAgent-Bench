@@ -28,7 +28,7 @@ def dtype_globals(tmp_path: pathlib.Path) -> Iterator[None]:
     ``Framework.set_datatype`` writes MODULE globals that every framework and every numpy reference
     reads, so a test that leaves them at fp32 changes what later tests in the same worker compute.
     The DB override is the same pair ``test_db_aggregate`` uses -- ``allow_memory_db`` because
-    pytest's ``tmp_path`` is tmpfs on most runners, which :func:`recording.base_db_path` otherwise
+    pytest's ``tmp_path`` is tmpfs on most runners, which :func:`record_identity.base_db_path` otherwise
     (correctly) refuses.
     """
     before = (framework.np_float, framework.np_complex)

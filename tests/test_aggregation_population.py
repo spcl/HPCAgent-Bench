@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from hpcagent_bench.harness import timing
-from hpcagent_bench.stats import population
+from hpcagent_bench.stats import population, population_answers
 
 
 def submissions(rows: list[dict[str, object]]) -> pd.DataFrame:
@@ -92,10 +92,10 @@ def test_rows_without_a_denominator_fall_back_to_their_baseline() -> None:
 def test_two_setups_graded_against_different_references_do_not_divide() -> None:
     """The ratio of two setups is a statement about the setups. Divided across denominators it is partly
     a statement about which reference each was measured against, and nothing in the number says so."""
-    left = population.aggregate_setup("a", "c", {"k": 90.0}, ["k"], population.KernelPolicy.SOLVED)
-    right = population.aggregate_setup("b", "numba", {"k": 2.0}, ["k"], population.KernelPolicy.SOLVED)
+    left = population_answers.aggregate_setup("a", "c", {"k": 90.0}, ["k"], population.KernelPolicy.SOLVED)
+    right = population_answers.aggregate_setup("b", "numba", {"k": 2.0}, ["k"], population.KernelPolicy.SOLVED)
     with pytest.raises(population.MixedPopulationError, match="mixes baseline denominators"):
-        population.ratio(left, right)
+        population_answers.ratio(left, right)
 
 
 # Defect 2: a setup comparison is over one kernel set, and it says which.
@@ -103,24 +103,24 @@ def test_a_setup_comparison_is_computed_over_one_kernel_set() -> None:
     """Each setup's geomean was over whatever it solved, so ranking the setups ranked coverage too:
     across the 21 llr40 setups ``corr(log geomean, n_kernels)`` was -0.30, meaning solving more
     kernels LOWERED the score. Two aggregates over different sets must not divide at all."""
-    left = population.aggregate_setup(
+    left = population_answers.aggregate_setup(
         "a", "c", {"k1": 2.0, "k2": 8.0}, ["k1", "k2", "k3"], population.KernelPolicy.SOLVED
     )
-    right = population.aggregate_setup(
+    right = population_answers.aggregate_setup(
         "b", "c", {"k1": 4.0, "k3": 3.0}, ["k1", "k2", "k3"], population.KernelPolicy.SOLVED
     )
     with pytest.raises(population.MixedPopulationError, match="different kernel sets"):
-        population.ratio(left, right)
-    matched_left, matched_right = population.align([left, right])
+        population_answers.ratio(left, right)
+    matched_left, matched_right = population_answers.align([left, right])
     assert matched_left.kernels == matched_right.kernels == ("k1",)
-    assert population.ratio(matched_left, matched_right) == pytest.approx(0.5)
+    assert population_answers.ratio(matched_left, matched_right) == pytest.approx(0.5)
 
 
 def test_a_served_policy_scores_a_non_delivery_at_one_rather_than_dropping_it() -> None:
     """Non-delivery is a real outcome of the setup: the agent died or never verified anything and the
     baseline stands. Dropping it makes the geomean an average over the kernels the setup happened to
     manage, which is why a setup that reached the hard kernels scored lower for doing so."""
-    setup = population.aggregate_setup(
+    setup = population_answers.aggregate_setup(
         "a", "c", {"k1": 4.0, "k2": 4.0}, ["k1", "k2", "k3", "k4"], population.KernelPolicy.SERVED
     )
     assert setup.kernels == ("k1", "k2", "k3", "k4")
@@ -133,7 +133,9 @@ def test_the_served_tag_is_what_the_setup_was_given_not_the_full_tag() -> None:
     """A kernel the setup never saw is a scheduling fact. Entering one at 1.0 would score a setup on
     how long its job ran: a setup cut early is served only a few of the tag's kernels."""
     with pytest.raises(population.MixedPopulationError, match="never served"):
-        population.aggregate_setup("a", "c", {"k1": 4.0, "k9": 2.0}, ["k1", "k2"], population.KernelPolicy.SERVED)
+        population_answers.aggregate_setup(
+            "a", "c", {"k1": 4.0, "k9": 2.0}, ["k1", "k2"], population.KernelPolicy.SERVED
+        )
 
 
 # a kernel whose episode never started (its MCP server never connected) leaves the setup's population; one whose
@@ -151,7 +153,7 @@ def test_a_kernel_the_setup_never_started_is_excluded_while_one_it_started_and_f
         ]
     )  # fmt: skip
     kept = population.condition_rows(frame)
-    answers = population.kernel_answers(kept, policy=population.KernelPolicy.SERVED)
+    answers = population_answers.kernel_answers(kept, policy=population.KernelPolicy.SERVED)
     assert answers.speedup.to_dict() == {
         "blind": 1.0,
         "scored": 1.0,
@@ -159,7 +161,7 @@ def test_a_kernel_the_setup_never_started_is_excluded_while_one_it_started_and_f
         "timed-out": 1.0,
         "wrong": 1.0,
     }
-    assert answers[population.SOLVED_COLUMN].to_dict() == {
+    assert answers[population_answers.SOLVED_COLUMN].to_dict() == {
         "blind": False,
         "scored": False,
         "solved": True,
@@ -187,16 +189,16 @@ def test_every_row_of_an_episode_that_never_ended_is_left_out_of_what_ran() -> N
 def test_a_solved_and_a_served_aggregate_do_not_divide() -> None:
     """ "How good when it works" and "how good overall" are different questions. A table may report
     both and must never form one number from one of each."""
-    solved = population.aggregate_setup("a", "c", {"k1": 4.0}, ["k1", "k2"], population.KernelPolicy.SOLVED)
-    overall = population.aggregate_setup("b", "c", {"k1": 4.0}, ["k1", "k2"], population.KernelPolicy.SERVED)
+    solved = population_answers.aggregate_setup("a", "c", {"k1": 4.0}, ["k1", "k2"], population.KernelPolicy.SOLVED)
+    overall = population_answers.aggregate_setup("b", "c", {"k1": 4.0}, ["k1", "k2"], population.KernelPolicy.SERVED)
     with pytest.raises(population.MixedPopulationError, match="not comparable"):
-        population.ratio(solved, overall)
+        population_answers.ratio(solved, overall)
 
 
 def test_an_aggregate_states_the_population_behind_its_number() -> None:
     """A headline number with no n and no denominator cannot be checked, and the published per-setup
     table had neither: a reader could not tell 36 kernels against numba from 19 against C."""
-    setup = population.aggregate_setup(
+    setup = population_answers.aggregate_setup(
         "a", "numba", {"k1": 4.0, "k2": 1.0}, ["k1", "k2", "k3"], population.KernelPolicy.SERVED
     )
     assert setup.label() == "geomean over 3 kernels vs numba (served; 2 solved)"
@@ -206,9 +208,13 @@ def test_an_intersection_reports_what_it_dropped() -> None:
     """``efficacy`` intersects four mappings and counts only what it kept, and the survivors are not
     a fair sample: on one llr40 skills pair the two kernels that survive carry a before-geomean 181%
     above the setup's own four, so the pairing reported the easy half as the whole."""
-    left = population.aggregate_setup("a", "c", {"k1": 2.0, "k2": 2.0}, ["k1", "k2"], population.KernelPolicy.SOLVED)
-    right = population.aggregate_setup("b", "c", {"k2": 2.0, "k3": 2.0}, ["k2", "k3"], population.KernelPolicy.SOLVED)
-    gap = population.coverage(left, right, tag_kernels=["k1", "k2", "k3", "k4"])
+    left = population_answers.aggregate_setup(
+        "a", "c", {"k1": 2.0, "k2": 2.0}, ["k1", "k2"], population.KernelPolicy.SOLVED
+    )
+    right = population_answers.aggregate_setup(
+        "b", "c", {"k2": 2.0, "k3": 2.0}, ["k2", "k3"], population.KernelPolicy.SOLVED
+    )
+    gap = population_answers.coverage(left, right, tag_kernels=["k1", "k2", "k3", "k4"])
     assert (gap.n_both, gap.n_only_left, gap.n_only_right, gap.n_neither) == (1, 1, 1, 1)
     assert gap.only_left == ("k1",)
     assert gap.only_right == ("k3",)
@@ -218,11 +224,13 @@ def test_a_setup_that_solved_nothing_delivers_no_kernel() -> None:
     """``aggregate_setup`` records no delivered kernel when nothing was solved: reading that empty
     record as "everything delivered" let a zero-solve setup enter a coverage comparison (and an
     ``align()`` restriction) as if it had verified every kernel it served."""
-    setup = population.aggregate_setup("a", "c", {}, ["k1", "k2"], population.KernelPolicy.SERVED)
+    setup = population_answers.aggregate_setup("a", "c", {}, ["k1", "k2"], population.KernelPolicy.SERVED)
     assert setup.delivered_kernels() == frozenset()
     assert setup.restricted_to(["k1"]).n_solved == 0
-    solved = population.aggregate_setup("b", "c", {"k1": 2.0, "k2": 2.0}, ["k1", "k2"], population.KernelPolicy.SOLVED)
-    gap = population.coverage(solved, setup, tag_kernels=["k1", "k2"])
+    solved = population_answers.aggregate_setup(
+        "b", "c", {"k1": 2.0, "k2": 2.0}, ["k1", "k2"], population.KernelPolicy.SOLVED
+    )
+    gap = population_answers.coverage(solved, setup, tag_kernels=["k1", "k2"])
     assert (gap.n_both, gap.n_only_left, gap.n_only_right, gap.n_neither) == (0, 2, 0, 0)
 
 
@@ -359,7 +367,7 @@ def test_graded_episode_rows_keeps_every_episodes_own_final_answer() -> None:
             {"episode_id": "w1", "speedup": 5.0, "ts_ms": 3, "attempt_index": 1},
         ]
     )
-    episodes = population.graded_episode_rows(rows, ("ts_ms", "attempt_index"))
+    episodes = population_answers.graded_episode_rows(rows, ("ts_ms", "attempt_index"))
     assert sorted(episodes.speedup.tolist()) == [3.0, 5.0]
     # A zero is a measurement that did not happen: an episode whose last row failed to grade must not beat one
     # that delivered.
@@ -369,7 +377,7 @@ def test_graded_episode_rows_keeps_every_episodes_own_final_answer() -> None:
             {"episode_id": "w0", "speedup": 0.0, "ts_ms": 2, "attempt_index": 2},
         ]
     )
-    assert population.graded_episode_rows(zero, ("ts_ms", "attempt_index")).speedup.tolist() == [4.0]
+    assert population_answers.graded_episode_rows(zero, ("ts_ms", "attempt_index")).speedup.tolist() == [4.0]
     # A grade that never scored has speedup 0 and no stamp; it is not a second reduction beside the timed rows.
     untimed = submissions(
         [
@@ -377,7 +385,7 @@ def test_graded_episode_rows_keeps_every_episodes_own_final_answer() -> None:
             {"episode_id": "w1", "speedup": 0.5, "ts_ms": 2, **FINAL},
         ]
     )
-    assert population.graded_episode_rows(untimed, ("ts_ms", "attempt_index")).speedup.tolist() == [0.5]
+    assert population_answers.graded_episode_rows(untimed, ("ts_ms", "attempt_index")).speedup.tolist() == [0.5]
 
 
 def test_a_suspect_final_submission_scores_its_measurement_not_an_earlier_answer() -> None:
@@ -390,9 +398,9 @@ def test_a_suspect_final_submission_scores_its_measurement_not_an_earlier_answer
             {"row_kind": "submission", "speedup": 90.0, "ts_ms": 2, "attempt_index": 2, "timing_suspect": 1},
         ]
     )
-    served = population.kernel_answers(rows)
+    served = population_answers.kernel_answers(rows)
     assert served.speedup.tolist() == [90.0]
-    assert served[population.SOLVED_COLUMN].tolist() == [True]
+    assert served[population_answers.SOLVED_COLUMN].tolist() == [True]
 
 
 def rerun(first: dict[str, object], second: dict[str, object]) -> pd.DataFrame:
@@ -418,7 +426,7 @@ def test_the_latest_dated_run_answers_whatever_its_speedup(first_ts: int, second
         {"row_kind": "submission", "speedup": 9.0, "ts_ms": first_ts},
         {"row_kind": "submission", "speedup": 3.0, "ts_ms": second_ts},
     )
-    assert population.kernel_answers(rows).speedup.tolist() == [answer]
+    assert population_answers.kernel_answers(rows).speedup.tolist() == [answer]
 
 
 def test_a_rerun_that_verified_nothing_leaves_the_kernel_unanswered() -> None:
@@ -429,10 +437,10 @@ def test_a_rerun_that_verified_nothing_leaves_the_kernel_unanswered() -> None:
         {"row_kind": "submission", "speedup": 9.0, "ts_ms": 10, "timing_reduction": "mwd-v2"},
         {"row_kind": "call", "tokens": 50.0, "ts_ms": 20},
     )
-    served = population.kernel_answers(rows)
+    served = population_answers.kernel_answers(rows)
     assert served.speedup.tolist() == [population.NOT_DELIVERED]
-    assert served[population.DELIVERED_COLUMN].tolist() == [False]
-    assert population.kernel_answers(rows, policy=population.KernelPolicy.SOLVED).empty
+    assert served[population_answers.DELIVERED_COLUMN].tolist() == [False]
+    assert population_answers.kernel_answers(rows, policy=population.KernelPolicy.SOLVED).empty
 
 
 def test_a_run_with_a_text_job_among_numeric_ones_is_chosen_not_refused() -> None:
@@ -441,14 +449,14 @@ def test_a_run_with_a_text_job_among_numeric_ones_is_chosen_not_refused() -> Non
     turned every key into NaN and the merge refused the slice."""
     rows = submissions([{"row_kind": "call", "tokens": 50.0, "ts_ms": 20}])
     rows["job"] = pd.Series(["db"], dtype=object, index=rows.index)
-    assert population.latest_episodes(rows).job.tolist() == ["db"]
+    assert population_answers.latest_episodes(rows).job.tolist() == ["db"]
 
 
 FINAL = {"timing_reduction": timing.FINAL_GRADE_REDUCTION}
 
 
 def chosen_job(rows: pd.DataFrame) -> list[object]:
-    return sorted(population.latest_episodes(rows).job.unique())
+    return sorted(population_answers.latest_episodes(rows).job.unique())
 
 
 @pytest.mark.parametrize(
@@ -509,9 +517,9 @@ def test_the_latest_valid_answer_across_runs_is_the_kernels_answer(
     if job is not None:
         assert chosen_job(rows) == job
     if answer is not None:
-        assert population.kernel_answers(rows).speedup.tolist() == answer
+        assert population_answers.kernel_answers(rows).speedup.tolist() == answer
     if not_answer is not None:
-        assert population.kernel_answers(rows).speedup.tolist() != not_answer
+        assert population_answers.kernel_answers(rows).speedup.tolist() != not_answer
 
 
 def test_a_superseded_live_submission_does_not_mix_with_its_episodes_final_answer() -> None:
@@ -526,7 +534,7 @@ def test_a_superseded_live_submission_does_not_mix_with_its_episodes_final_answe
             {"episode_id": "w1", "speedup": 5.0, "ts_ms": 4, "timing_reduction": v2},
         ]
     )
-    answers = population.graded_episode_rows(rows, order=("ts_ms",))
+    answers = population_answers.graded_episode_rows(rows, order=("ts_ms",))
     assert answers[population.RAW_SPEEDUP_COLUMN].tolist() == [4.0, 5.0]
     assert answers["timing_reduction"].tolist() == [v2, v2]
     # An episode whose newest submission carries an older final pass's stamp has no answer beside the one the
@@ -537,7 +545,7 @@ def test_a_superseded_live_submission_does_not_mix_with_its_episodes_final_answe
             {"episode_id": "w1", "speedup": 5.0, "ts_ms": 2, "timing_reduction": "mok-v1"},
         ]
     )
-    assert population.graded_episode_rows(older, order=("ts_ms",)).episode_id.tolist() == ["w0"]
+    assert population_answers.graded_episode_rows(older, order=("ts_ms",)).episode_id.tolist() == ["w0"]
 
 
 def test_each_kernel_answer_keeps_the_stamp_it_was_graded_under() -> None:
@@ -550,7 +558,7 @@ def test_each_kernel_answer_keeps_the_stamp_it_was_graded_under() -> None:
             {"row_kind": "call", "kernel": "k3", "ts_ms": 3, "timing_reduction": ""},
         ]
     )
-    answers = population.kernel_answers(rows)
+    answers = population_answers.kernel_answers(rows)
     assert answers.speedup.to_dict() == {"k1": 2.0, "k2": 3.0, "k3": population.NOT_DELIVERED}
     assert answers.timing_reduction.to_dict() == {
         "k1": FINAL["timing_reduction"],
@@ -562,7 +570,7 @@ def test_each_kernel_answer_keeps_the_stamp_it_was_graded_under() -> None:
 def test_picking_the_latest_run_without_timestamps_refuses_to_guess() -> None:
     rows = submissions([{"row_kind": "submission", "speedup": 4.0}])
     with pytest.raises(population.MixedPopulationError, match="ts_ms"):
-        population.latest_episodes(rows)
+        population_answers.latest_episodes(rows)
 
 
 @pytest.mark.parametrize(
@@ -590,7 +598,7 @@ def test_designed_repeats_answer_with_the_median_and_carry_one_real_runs_row(
             for i, value in enumerate(speedups)
         ]
     )
-    answers = population.setup_kernel_answers(rows)
+    answers = population_answers.setup_kernel_answers(rows)
     assert (answers.speedup.tolist(), answers.source_path.tolist()) == ([median], [carrier])
 
 
@@ -605,9 +613,9 @@ def test_only_the_final_grade_is_credited_and_an_old_protocol_only_episode_has_n
             {"episode_id": "w2", "speedup": 7.0, "ts_ms": 3, **FINAL},
         ]
     )
-    best = population.graded_episode_rows(rows, ("ts_ms", "attempt_index"))
+    best = population_answers.graded_episode_rows(rows, ("ts_ms", "attempt_index"))
     assert best.episode_id.tolist() == ["w1", "w2"]
-    assert population.graded_episode_rows(rows[rows.episode_id == "w0"], ("ts_ms", "attempt_index")).empty
+    assert population_answers.graded_episode_rows(rows[rows.episode_id == "w0"], ("ts_ms", "attempt_index")).empty
 
 
 def test_an_episode_whose_last_submission_was_never_final_graded_has_no_answer() -> None:
@@ -619,7 +627,7 @@ def test_an_episode_whose_last_submission_was_never_final_graded_has_no_answer()
             {"episode_id": "w0", "speedup": 5.0, "ts_ms": 2, "timing_reduction": "mwd-v2"},
         ]
     )
-    assert population.graded_episode_rows(rows, ("ts_ms", "attempt_index")).empty
+    assert population_answers.graded_episode_rows(rows, ("ts_ms", "attempt_index")).empty
 
 
 def test_an_episode_whose_final_grade_is_unsolved_answers_nothing() -> None:
@@ -632,7 +640,7 @@ def test_an_episode_whose_final_grade_is_unsolved_answers_nothing() -> None:
             {"episode_id": "w1", "row_kind": "submission", "speedup": 5.0, "ts_ms": 3, **FINAL},
         ]
     )
-    assert population.answered_episodes(rows).episode_id.tolist() == ["w1"]
+    assert population_answers.answered_episodes(rows).episode_id.tolist() == ["w1"]
 
 
 def test_a_later_submit_the_live_judge_refused_is_the_answer() -> None:
@@ -652,7 +660,7 @@ def test_a_later_submit_the_live_judge_refused_is_the_answer() -> None:
             },
         ]
     )
-    assert population.answered_episodes(rows).episode_id.tolist() == ["w1"]
+    assert population_answers.answered_episodes(rows).episode_id.tolist() == ["w1"]
 
 
 def test_a_frame_with_no_reduction_column_is_refused_by_default() -> None:
@@ -660,7 +668,7 @@ def test_a_frame_with_no_reduction_column_is_refused_by_default() -> None:
     rows = submissions([{"episode_id": "w0", "speedup": 3.0, "ts_ms": 1}]).drop(columns=["timing_reduction"])
     assert "timing_reduction" not in rows.columns
     with pytest.raises(population.MixedPopulationError, match="no 'timing_reduction' column"):
-        population.graded_episode_rows(rows, ("ts_ms", "attempt_index"))
+        population_answers.graded_episode_rows(rows, ("ts_ms", "attempt_index"))
 
 
 def test_the_score_change_figure_scores_graded_rows_and_costs_task_rows() -> None:
@@ -676,8 +684,8 @@ def test_the_score_change_figure_scores_graded_rows_and_costs_task_rows() -> Non
             {"row_kind": "episode", "episode_id": "w0", "speedup": None, "ts_ms": 0, "tokens": 1200.0},
         ]
     )
-    assert population.kernel_answers(rows).speedup.tolist() == [7.0]
-    assert population.kernel_tokens(rows).tolist() == [1200.0]
+    assert population_answers.kernel_answers(rows).speedup.tolist() == [7.0]
+    assert population_answers.kernel_tokens(rows).tolist() == [1200.0]
 
 
 def kernel_slice(kernels: int) -> pd.DataFrame:
@@ -716,7 +724,7 @@ def kernel_slice(kernels: int) -> pd.DataFrame:
 def test_a_setup_point_carries_its_interval_and_the_costs_behind_its_speed_up(kernels: int) -> None:
     """SC15 Rules 4 and 5: a median of nondeterministic ratios travels with its interval and with the
     two times the ratio is a quotient of; over too few kernels it withholds the interval."""
-    point = population.kernel_medians(kernel_slice(kernels))
+    point = population_answers.kernel_medians(kernel_slice(kernels))
     assert point is not None
     if kernels == 3:
         assert pd.isna(point["log2_speedup_low"])
@@ -729,7 +737,7 @@ def test_a_setup_point_carries_its_interval_and_the_costs_behind_its_speed_up(ke
 
 def test_a_setup_point_reports_the_geometric_mean_speed_up_not_the_median() -> None:
     """An "overall speedup" is a ratio statistic, and the geometric mean is the one this repo
-    reports under that name everywhere else (:class:`population.SetupAggregate`); a median of
+    reports under that name everywhere else (:class:`population_answers.SetupAggregate`); a median of
     per-kernel speedups equals it only when the values are symmetric, which three kernels stuck at
     1.0x and one at 1000x are not."""
     rows = submissions(
@@ -742,7 +750,7 @@ def test_a_setup_point_reports_the_geometric_mean_speed_up_not_the_median() -> N
             for i in range(4)
         ]
     )
-    point = population.kernel_medians(rows)
+    point = population_answers.kernel_medians(rows)
     assert point is not None
     expected_geomean = (1.0 * 1.0 * 1.0 * 1000.0) ** 0.25
     assert point["log2_speedup"] == pytest.approx(math.log2(expected_geomean))
@@ -760,8 +768,8 @@ def test_a_rerun_kernels_token_spend_is_its_latest_runs_total_not_the_sum() -> N
             {"row_kind": "episode", "run_root": "2", "job": "2", "episode_id": "w0", "tokens": 200.0, "ts_ms": 30},
         ]
     )
-    assert population.kernel_tokens(rows).to_dict() == {"k": 200.0}
-    assert population.kernel_tokens(rows, ("setup", "kernel")).to_dict() == {("a", "k"): 200.0}
+    assert population_answers.kernel_tokens(rows).to_dict() == {"k": 200.0}
+    assert population_answers.kernel_tokens(rows, ("setup", "kernel")).to_dict() == {("a", "k"): 200.0}
 
 
 def test_a_tasks_cost_is_its_task_record_never_its_call_rows() -> None:
@@ -773,7 +781,7 @@ def test_a_tasks_cost_is_its_task_record_never_its_call_rows() -> None:
             {"row_kind": "episode", "episode_id": "w0", "tokens": 2500.0, "ts_ms": 1},
         ]
     )
-    assert population.kernel_tokens(rows).to_dict() == {"k": 2500.0}
+    assert population_answers.kernel_tokens(rows).to_dict() == {"k": 2500.0}
 
 
 def test_a_frame_with_call_rows_and_no_task_records_is_refused_for_cost() -> None:
@@ -781,7 +789,7 @@ def test_a_frame_with_call_rows_and_no_task_records_is_refused_for_cost() -> Non
     attempt's running count as the task's spend, so it is refused and names the re-extraction."""
     rows = submissions([{"row_kind": "call", "episode_id": "w0", "tokens": 900.0, "ts_ms": 5}])
     with pytest.raises(population.MixedPopulationError, match="no episode records"):
-        population.kernel_tokens(rows)
+        population_answers.kernel_tokens(rows)
 
 
 def test_a_start_time_tie_picks_the_same_latest_task_whatever_the_row_order() -> None:
@@ -791,8 +799,8 @@ def test_a_start_time_tie_picks_the_same_latest_task_whatever_the_row_order() ->
         {"row_kind": "submission", "run_root": "r", "job": "2", "episode_id": "w0", "speedup": 3.0, "ts_ms": 10},
         {"row_kind": "submission", "run_root": "r", "job": "1", "episode_id": "w0", "speedup": 9.0, "ts_ms": 10},
     ]
-    forward = population.kernel_answers(submissions(rows)).speedup.tolist()
-    backward = population.kernel_answers(submissions(rows[::-1])).speedup.tolist()
+    forward = population_answers.kernel_answers(submissions(rows)).speedup.tolist()
+    backward = population_answers.kernel_answers(submissions(rows[::-1])).speedup.tolist()
     assert forward == backward == [3.0]
 
 
@@ -806,7 +814,7 @@ def test_designed_repeats_charge_a_kernel_its_median_run() -> None:
             {"row_kind": "episode", "episode_id": "w2", "slot": 3, "tokens": 250.0, "ts_ms": 12},
         ]
     )
-    assert population.kernel_tokens(rows).to_dict() == {"k": 250.0}
+    assert population_answers.kernel_tokens(rows).to_dict() == {"k": 250.0}
 
 
 def test_episode_tokens_keeps_every_tasks_own_total_before_the_kernel_reduction() -> None:
@@ -820,7 +828,7 @@ def test_episode_tokens_keeps_every_tasks_own_total_before_the_kernel_reduction(
             {"row_kind": "episode", "episode_id": "w1", "tokens": 200.0, "ts_ms": 1},
         ]
     )
-    episodes = population.episode_tokens(rows)
+    episodes = population_answers.episode_tokens(rows)
     assert sorted(episodes.tokens.tolist()) == [200.0, 300.0]
 
 
@@ -833,10 +841,10 @@ def test_a_kernel_the_slice_was_served_and_never_answered_is_present_at_one() ->
             {"kernel": "k2", "row_kind": "call", "tokens": 50.0, "ts_ms": 20},
         ]
     )
-    answers = population.kernel_answers(rows)
+    answers = population_answers.kernel_answers(rows)
     assert answers.index.tolist() == ["k1", "k2"]
     assert answers.speedup.tolist() == [4.0, 1.0]
-    assert answers[population.DELIVERED_COLUMN].tolist() == [True, False]
+    assert answers[population_answers.DELIVERED_COLUMN].tolist() == [True, False]
 
 
 @pytest.mark.parametrize(
@@ -855,9 +863,9 @@ def test_a_genuine_attempt_is_delivered_and_a_harness_fault_stays_a_placeholder(
             {"kernel": "k2", "row_kind": "call", "tokens": 50.0, "ts_ms": 20},
         ]
     )
-    answers = population.kernel_answers(rows)
+    answers = population_answers.kernel_answers(rows)
     assert answers.speedup.tolist() == [population.NOT_DELIVERED, population.NOT_DELIVERED]
-    assert answers[population.DELIVERED_COLUMN].tolist() == [delivered, False]
+    assert answers[population_answers.DELIVERED_COLUMN].tolist() == [delivered, False]
 
 
 def test_a_submission_wins_over_a_genuine_attempt_on_the_same_kernel() -> None:
@@ -869,10 +877,10 @@ def test_a_submission_wins_over_a_genuine_attempt_on_the_same_kernel() -> None:
             {"kernel": "k1", "row_kind": "submission", "speedup": 3.0, "ts_ms": 10},
         ]
     )
-    answers = population.kernel_answers(rows)
+    answers = population_answers.kernel_answers(rows)
     assert answers.index.tolist() == ["k1"]
     assert answers.speedup.tolist() == [3.0]
-    assert answers[population.DELIVERED_COLUMN].tolist() == [True]
+    assert answers[population_answers.DELIVERED_COLUMN].tolist() == [True]
 
 
 def test_the_costs_behind_a_ratio_come_from_the_delivered_kernels_only() -> None:
@@ -886,7 +894,7 @@ def test_the_costs_behind_a_ratio_come_from_the_delivered_kernels_only() -> None
             {"kernel": "k2", "row_kind": "episode", "tokens": 50.0, "ts_ms": 5},
         ]
     )
-    point = population.kernel_medians(rows)
+    point = population_answers.kernel_medians(rows)
     assert point is not None
     assert (point["kernels"], point["delivered"]) == (2, 1)
     assert point["baseline_ns"] == pytest.approx(100.0)

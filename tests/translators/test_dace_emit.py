@@ -30,48 +30,57 @@ import pytest
 
 from hpcagent_bench.frameworks import generate_framework
 from hpcagent_bench.spec import BenchSpec
-from hpcagent_bench.translators.numpyto_c.dace_emit import (
-    AnnotateEmptyDtype,
-    BindMethodReceiver,
-    BroadcastScalarWhere,
-    DesugarChainedCompare,
-    DesugarContractionFreeEinsum,
-    DesugarReverseSlice,
-    DesugarTernary,
-    DesugarUnreplacedCalls,
-    DivisibleStridedSpan,
-    DropIdentityAsarray,
-    FoldLiteralMath,
+from hpcagent_bench.translators.numpyto_c.dace.emit import emit_dace, size_assertions
+from hpcagent_bench.translators.numpyto_c.dace.extents import (
     LowerCallsDaceCannotReplace,
-    MaterializeWrittenReshape,
-    NormalizeReshape,
-    PointwiseScatterToLoop,
-    RenderedProgram,
-    ResolveInferredReshape,
-    ResolveShapeReads,
-    RewriteBuiltinDtype,
-    RewriteFrameworkDtype,
-    SplitReassignedSize,
-    SplitTupleAssign,
-    array_annotation,
-    copy_view_bindings,
-    dace_chained_assign_split,
-    emit_dace,
-    float_names,
     freeze_pinned_extent_scalars,
     freeze_shape_only_parameters,
+)
+from hpcagent_bench.translators.numpyto_c.dace.render import RenderedProgram
+from hpcagent_bench.translators.numpyto_c.dace.reshape import (
+    DesugarContractionFreeEinsum,
+    DesugarReverseSlice,
+    DesugarUnreplacedCalls,
+    DivisibleStridedSpan,
+    MaterializeWrittenReshape,
+    NormalizeReshape,
+    ResolveInferredReshape,
+)
+from hpcagent_bench.translators.numpyto_c.dace.rewrites import (
+    AnnotateEmptyDtype,
+    BindMethodReceiver,
+    DesugarChainedCompare,
+    DesugarTernary,
+    DropIdentityAsarray,
+    FoldLiteralMath,
+    RewriteBuiltinDtype,
+    RewriteFrameworkDtype,
+    SplitTupleAssign,
+    array_annotation,
+)
+from hpcagent_bench.translators.numpyto_c.dace.shape_reads import (
+    BroadcastScalarWhere,
+    ResolveShapeReads,
+    float_names,
+    widen_int_seeds,
+)
+from hpcagent_bench.translators.numpyto_c.dace.symbols import (
+    SplitReassignedSize,
     inline_slice_only_extents,
+    plan_size_promotion,
+    sliced_extents,
+)
+from hpcagent_bench.translators.numpyto_c.dace.views import (
+    PointwiseScatterToLoop,
+    copy_view_bindings,
+    dace_chained_assign_split,
     loop_target_ranks,
     mixed_view_names,
-    plan_size_promotion,
-    size_assertions,
-    sliced_extents,
     uniquify_nested_loop_targets,
     value_binding,
     version_reallocations,
     version_rebound_names,
     version_rebound_views,
-    widen_int_seeds,
 )
 from hpcagent_bench.translators.numpyto_common.frontend import (
     emit_with_inline_fallback,
@@ -98,7 +107,7 @@ def emitted_renames(src: str) -> dict:
     """``{manifest name: emitted name}`` the emitted module exports, or ``{}``.
 
     An argument spelled like a sympy callable cannot be a dace variable, so the emitter renames it
-    and records the map (see dace_emit.sympy_reserved). Signature checks resolve through this."""
+    and records the map (see dace.symbols.sympy_reserved). Signature checks resolve through this."""
     for node in ast.parse(src).body:
         if isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "__hpcagent_bench_renames__" for t in node.targets
@@ -1216,14 +1225,14 @@ def test_a_desugar_failure_is_logged_with_the_kernel_it_dropped(
 ) -> None:
     """lulesh lost its whole desugar to one wrong einsum rank and nothing said so. The verbatim
     fallback stays, but it has to name the kernel and the exception that sent it there."""
-    from hpcagent_bench.translators.numpyto_c import dace_emit
+    from hpcagent_bench.translators.numpyto_c.dace import render
 
     def refuse(*args: object, **kwargs: object) -> str:
         raise ValueError("probe refusal")
 
-    monkeypatch.setattr(dace_emit, "desugar_for_python_backend", refuse)
+    monkeypatch.setattr(render, "desugar_for_python_backend", refuse)
     kir = kir_for("crc16")
-    with caplog.at_level("WARNING", logger="hpcagent_bench.translators.numpyto_c.dace_emit"):
+    with caplog.at_level("WARNING", logger="hpcagent_bench.translators.numpyto_c.dace.render"):
         emit_dace(kir)
     messages = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
     assert any("probe refusal" in message and kir.kernel_name in message for message in messages), messages

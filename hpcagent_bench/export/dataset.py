@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from hpcagent_bench import experiments, paths
 from hpcagent_bench.cache_files import replacing
-from hpcagent_bench.results import data_guard, studies
+from hpcagent_bench.results import data_guard, extract_rows, studies
 from hpcagent_bench.results import extract as observations_extract
 from hpcagent_bench.results.observation_columns import OBSERVATION_FIELDS
 from hpcagent_bench.stats import databases
@@ -191,7 +191,7 @@ def write_db(frame: "pd.DataFrame", path: pathlib.Path) -> pathlib.Path:
     names = [name for name in OBSERVATION_FIELDS if name in frame.columns]
     extra = [name for name in frame.columns if name not in names]
     rows = frame.to_dict("records")
-    observations_extract.write_db(path, [*names, *extra], rows)
+    extract_rows.write_db(path, [*names, *extra], rows)
     return path
 
 
@@ -225,8 +225,8 @@ def build(
     :class:`~hpcagent_bench.results.data_guard.ProtectedPathError` before anything is read."""
     selection = experiments.resolve(study, root)
     sources = [
-        *observations_extract.source_roots([str(db) for db in dbs] or selection.run_globs()),
-        *observations_extract.direct_inputs(paths.BENCHMARKS, regrades, platform_regrades),
+        *extract_rows.source_roots([str(db) for db in dbs] or selection.run_globs()),
+        *extract_rows.direct_inputs(paths.BENCHMARKS, regrades, platform_regrades),
     ]
     data_guard.check_output(out, sources)
     if csv_out is not None:
@@ -266,7 +266,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--platform-regrades",
         action="append",
         default=[],
-        type=observations_extract.platform_glob,
+        type=extract_rows.platform_glob,
         metavar="PLATFORM=GLOB",
         help="final-grade regrade DBs re-timing the answers on another machine (gh200=<glob>); each adds a "
         "second row per answer stamped with that platform; repeatable",

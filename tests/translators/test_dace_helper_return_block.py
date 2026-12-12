@@ -18,7 +18,8 @@ what makes the text assertions here worth more than a frontend gate.
 
 import ast
 
-from hpcagent_bench.translators.numpyto_c.dace_emit import emit_dace, without_valueless_returns
+from hpcagent_bench.translators.numpyto_c.dace.emit import emit_dace
+from hpcagent_bench.translators.numpyto_c.dace.render import without_valueless_returns
 from tests.translators.op_oracle import parse_source
 
 #: A helper the emitter must KEEP: it returns a whole array, and its two call sites have different

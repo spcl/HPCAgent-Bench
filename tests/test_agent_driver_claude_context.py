@@ -9,6 +9,7 @@ import pathlib
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from hpcagent_agent.driver import driver_env, driver_launch, driver_sandbox
 
 from tests.env_render import BASES, rendered
 from tests.fresh_module import fresh
@@ -93,7 +94,7 @@ def test_every_setup_env_gives_claude_its_models_window_capped_at_256k(driver: M
     values = env_values(path)
     served = SERVED[model_of(path)]
     assert driver.harnesses.served_context(values) == served
-    assert driver.claude_context_env(values) == EXPECTED[min(served, 262144)]
+    assert driver_launch.claude_context_env(values) == EXPECTED[min(served, 262144)]
 
 
 @pytest.mark.parametrize(("window", "configured"), sorted(TRIGGERS))
@@ -105,7 +106,7 @@ def test_the_trigger_leaves_the_reply_reserve_and_one_turn_under_the_window(
     the trigger still fits with its reply reserved, and so does the compaction request after one more
     turn of 12% of the window. The truncated percentage may place the trigger a token or two early,
     never late."""
-    environment = driver.claude_context_env(
+    environment = driver_launch.claude_context_env(
         {"CONTEXT_LENGTH": str(window), "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(configured)}
     )
     reply, wanted = TRIGGERS[window, configured]
@@ -120,7 +121,7 @@ def test_claude_env_carries_the_context_variables_over_whatever_the_submitter_ex
     submitting shell leaked (the driver copies os.environ) does not survive."""
     context = SimpleNamespace(replica_root="http://n0:8000", workdir=tmp_path)
     base = {"VLLM_EXTRA_ARGS": "--max-model-len 131072", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "900000"}
-    environment = driver.claude_env(context, base)
+    environment = driver_launch.claude_env(context, base)
     assert {name: environment[name] for name in EXPECTED[131072]} == EXPECTED[131072]
 
 
@@ -130,14 +131,14 @@ def test_only_a_direct_llm_mode_points_claude_at_the_replica(
 ) -> None:
     """``AGENT_LLM_MODE`` (unset is direct) is read as an :class:`LlmMode`; through the proxy the launcher names
     the endpoint, so the replica root must not override it, and a misspelled mode stops the launch."""
-    assert driver.LlmMode.texts() == ("direct", "litellm")
+    assert driver_sandbox.LlmMode.texts() == ("direct", "litellm")
     monkeypatch.setenv("AGENT_LLM_MODE", mode)
     context = SimpleNamespace(replica_root="http://n0:8000", workdir=tmp_path)
-    environment = driver.claude_env(context, {})
+    environment = driver_launch.claude_env(context, {})
     assert (environment.get("ANTHROPIC_BASE_URL") == "http://n0:8000") is direct
     monkeypatch.setenv("AGENT_LLM_MODE", "LiteLLM")
     with pytest.raises(ValueError, match="one of direct, litellm"):
-        driver.claude_env(context, {})
+        driver_launch.claude_env(context, {})
 
 
 def test_the_argv_never_carries_autocompact_even_where_a_cli_would_accept_it(
@@ -146,6 +147,8 @@ def test_the_argv_never_carries_autocompact_even_where_a_cli_would_accept_it(
     """CLAUDE_AUTOCOMPACT never becomes --autocompact, an option 2.1.197 does not have. The
     environment above is the one mechanism."""
     monkeypatch.setenv("CLAUDE_AUTOCOMPACT", "200144")
-    monkeypatch.setattr(driver, "claude_supports_flag", lambda binary, flag: True)
-    argv = driver.claude_command(SimpleNamespace(prompt="optimize it", mcp_config=tmp_path / "mcp.json"))
+    stub_claude_supports_flag = lambda binary, flag: True
+    for module in (driver_env, driver_launch):
+        monkeypatch.setattr(module, "claude_supports_flag", stub_claude_supports_flag)
+    argv = driver_launch.claude_command(SimpleNamespace(prompt="optimize it", mcp_config=tmp_path / "mcp.json"))
     assert "--autocompact" not in argv

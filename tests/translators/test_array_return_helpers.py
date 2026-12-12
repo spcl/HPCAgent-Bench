@@ -272,7 +272,7 @@ def test_dace_call_temporaries_follow_the_run_precision() -> None:
     # (``Argument "__hret_0" ... is declared bfloat16 but "__hret_tmp_0" holds float64``).
     import re
 
-    from hpcagent_bench.translators.numpyto_c.dace_emit import emit_dace
+    from hpcagent_bench.translators.numpyto_c.dace.emit import emit_dace
 
     src = emit_dace(helper_kir(DTYPE_OF_SRC, ""), fn_name="f")
     assert re.search(r"__hret_tmp_0 = np\.(empty|zeros)\(.*dtype=dc_float\)", src), src
@@ -291,7 +291,7 @@ def test_a_machine_learning_helper_and_its_buffers_follow_the_run_precision(kern
     # dace program computes in the precision global throughout; an explicit float64 CAST in index arithmetic stays.
     import re
 
-    from hpcagent_bench.translators.numpyto_c.dace_emit import emit_dace
+    from hpcagent_bench.translators.numpyto_c.dace.emit import emit_dace
     from tests.translators.bench_yaml import kir_for
 
     src = emit_dace(kir_for(kernel, do_lower=True), fn_name=kernel)

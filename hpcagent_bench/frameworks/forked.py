@@ -524,7 +524,7 @@ def child_main[ResultT](
         try:
             # put() only enqueues; pickling runs in the feeder thread, so an unpicklable or oversized
             # payload surfaces in the parent as "child exited 0 with no result" (large payloads
-            # spill to disk: native_call.spill_outputs). This except covers put() itself failing.
+            # spill to disk: native_failures.spill_outputs). This except covers put() itself failing.
             q.put((Message.OK, out))
         except Exception:  # noqa: BLE001 -- queue unusable -> success without a payload
             q.put((Message.OK, None))

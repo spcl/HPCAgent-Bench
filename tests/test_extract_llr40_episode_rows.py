@@ -13,10 +13,10 @@ import contextlib
 import json
 import pathlib
 
-from hpcagent_agent.driver import agent_driver
+from hpcagent_agent.driver import driver_records
 
 from hpcagent_bench.cluster import merge_results
-from hpcagent_bench.harness import episodes, results_db
+from hpcagent_bench.harness import episodes, results_db, results_schema
 from hpcagent_bench.results import extract as extract_llr40
 from hpcagent_bench.results import studies
 from tests.results_seed import STAMP as GRADE_STAMP
@@ -55,7 +55,7 @@ def shard(job_dir: pathlib.Path, rank: int, label: str, ts_ms: int) -> None:
     path = job_dir / "judge" / f"rank-{rank}" / f"hpcagent_bench{rank}.db"
     path.parent.mkdir(parents=True)
     setup = label.split(".", maxsplit=1)[0]
-    with contextlib.closing(results_db.open_db(path)) as conn:
+    with contextlib.closing(results_schema.open_db(path)) as conn:
         results_db.ensure_setup(conn, results_db.Setup(setup, "c", "cpu", study="llr40", model="stub-model"))
         run = results_db.ensure_episode(conn, setup, label, JOB)
         values = {
@@ -126,10 +126,10 @@ def test_a_relaunched_episode_row_reports_the_crashed_spend_and_the_cut(tmp_path
 def test_an_episode_the_job_cancelled_is_flagged_on_its_row(tmp_path: pathlib.Path) -> None:
     """T6/X8: an agent still running when the job went down ends ``cancelled``, and the flag has to
     reach the row -- the analysis drops the task off it. The driver writes no closing subtype then
-    (``result`` '') and leaves its marker file beside the record (``agent_driver.mark_cancelled``)."""
+    (``result`` '') and leaves its marker file beside the record (``driver_records.mark_cancelled``)."""
     job_dir = job(tmp_path)
     record = write_record(job_dir, 0, result="", returncode=143)
-    agent_driver.mark_cancelled(record.parent, 143)
+    driver_records.mark_cancelled(record.parent, 143)
     write_record(job_dir, 1)
 
     rows = {row["episode_id"]: row["episode_cancelled"] for row in episode_rows(merged(job_dir))}
@@ -144,7 +144,7 @@ def test_a_record_naming_no_run_is_counted_not_attributed(tmp_path: pathlib.Path
     out = job_dir / "results.db"
     merge_results.merge(job_dir, out)
 
-    with contextlib.closing(results_db.open_db(out)) as conn:
+    with contextlib.closing(results_schema.open_db(out)) as conn:
         assert episodes.ingest(conn, job_dir) == (1, 1)
     assert len(episode_rows(out)) == 1
 

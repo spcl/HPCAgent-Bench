@@ -22,7 +22,17 @@ from typing import ClassVar
 import pydantic
 import pytest
 from hpcagent_agent import network_policy
-from hpcagent_agent.driver import net_relay
+from hpcagent_agent.driver import (
+    agent_driver,
+    driver_env,
+    driver_launch,
+    driver_problems,
+    driver_prompt,
+    driver_records,
+    driver_sandbox,
+    harnesses,
+    net_relay,
+)
 from hpcagent_agent.network_policy import AgentNetwork, Enforcement
 from hpcagent_agent.tools import mcp_server, registry
 
@@ -148,7 +158,7 @@ def test_a_tool_is_withheld_for_what_it_declares_not_for_its_name() -> None:
 
 
 def fake_context(driver: ModuleType, tmp_path: pathlib.Path) -> object:
-    return driver.Context(
+    return harnesses.Context(
         harness="claude",
         workdir=tmp_path,
         prompt="Optimize it.",
@@ -168,14 +178,16 @@ def test_claude_is_never_handed_a_web_tool_a_packet_names_under_an_isolating_pol
     driver: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     """A packet may narrow the built-in tools; naming WebFetch there must not hand an isolated agent the web."""
-    monkeypatch.setattr(driver, "claude_supports_flag", lambda binary, flag: True)
-    monkeypatch.setenv(driver.NATIVE_TOOLS_ENV, "Read,WebFetch,Bash,WebSearch")
-    argv = driver.claude_command(fake_context(driver, tmp_path))
+    stub_claude_supports_flag = lambda binary, flag: True
+    for module in (driver_env, driver_launch):
+        monkeypatch.setattr(module, "claude_supports_flag", stub_claude_supports_flag)
+    monkeypatch.setenv(driver_launch.NATIVE_TOOLS_ENV, "Read,WebFetch,Bash,WebSearch")
+    argv = driver_launch.claude_command(fake_context(driver, tmp_path))
     assert argv[argv.index("--tools") + 1] == "Read,Bash"
     denied = argv[argv.index("--disallowedTools") + 1 :]
     assert denied[:2] == ["WebFetch", "WebSearch"]
     monkeypatch.setenv(network_policy.KEY, "open")
-    opened = driver.claude_command(fake_context(driver, tmp_path))
+    opened = driver_launch.claude_command(fake_context(driver, tmp_path))
     assert opened[opened.index("--tools") + 1] == "Read,WebFetch,Bash,WebSearch"
     # Still denied by name: an open network changes the namespace and the packet tools, not the CLI's own browsing.
     assert opened[opened.index("--disallowedTools") + 1 :][:2] == ["WebFetch", "WebSearch"]
@@ -188,16 +200,16 @@ def test_the_seal_gets_a_network_namespace_exactly_when_the_worker_is_relayed(
     workdir = run_dir / "agents" / "node-0" / "problem-0-worker-0"
     monkeypatch.setenv("RUN_DIR", str(run_dir))
     monkeypatch.setenv("HPCAGENT_BENCH_SHARED_DIR", str(tmp_path / "shared"))
-    on_host = driver.seal_argv(workdir, tmp_path / "shared" / "agent-0", [])
-    assert on_host[: len(driver.SEAL_UNSHARE)] == list(driver.SEAL_UNSHARE)
+    on_host = driver_sandbox.seal_argv(workdir, tmp_path / "shared" / "agent-0", [])
+    assert on_host[: len(driver_sandbox.SEAL_UNSHARE)] == list(driver_sandbox.SEAL_UNSHARE)
     assert {"--net", "--net-dir"} & set(on_host) == set()
-    relayed = driver.seal_argv(workdir, tmp_path / "shared" / "agent-0", [], 0, 2)
-    assert relayed[: len(driver.SEAL_UNSHARE) + 1] == [*driver.SEAL_UNSHARE, "--net"]
+    relayed = driver_sandbox.seal_argv(workdir, tmp_path / "shared" / "agent-0", [], 0, 2)
+    assert relayed[: len(driver_sandbox.SEAL_UNSHARE) + 1] == [*driver_sandbox.SEAL_UNSHARE, "--net"]
     assert relayed[relayed.index("--net-dir") + 1] == str(workdir / ".net")
     assert relayed[relayed.index("--net-endpoints") + 1] == "2"
     assert relayed[-1] == "--"
     # An isolated worker with nothing relayed still gets its own namespace: zero endpoints is not "open".
-    assert "--net" in driver.seal_argv(workdir, tmp_path / "shared" / "agent-0", [], 0, 0)
+    assert "--net" in driver_sandbox.seal_argv(workdir, tmp_path / "shared" / "agent-0", [], 0, 0)
 
 
 @pytest.mark.parametrize(
@@ -233,9 +245,9 @@ def test_an_open_or_unsealed_worker_keeps_its_urls_and_the_record_says_how_far_t
         monkeypatch.setenv(key, value)
     if enforcement is None:
         with pytest.raises(SystemExit, match="cannot be enforced on an unsealed run"):
-            driver.open_worker_network(tmp_path / "w", services)
+            driver_sandbox.open_worker_network(tmp_path / "w", services)
         return
-    worker = driver.open_worker_network(tmp_path / "w", services)
+    worker = driver_sandbox.open_worker_network(tmp_path / "w", services)
     assert worker.enforcement is enforcement
     assert (worker.urls, worker.relayed) == (services, None)
     assert worker.record()["policy"] == policy
@@ -253,7 +265,9 @@ def test_a_sealed_worker_dials_the_relay_and_the_relay_reaches_only_the_allowlis
     monkeypatch.setenv(network_policy.ALLOW_ENV, "mirror.example:8080")
     workdir = tmp_path / "agents" / "node-0" / ("problem-0-worker-0-" + "x" * 120)
     port = judge.rsplit(":", 1)[1]
-    network = driver.open_worker_network(workdir, {"judge": f"{judge}/", "model": "http://n0:8000", "same": judge})
+    network = driver_sandbox.open_worker_network(
+        workdir, {"judge": f"{judge}/", "model": "http://n0:8000", "same": judge}
+    )
     try:
         assert network.enforcement is Enforcement.NAMESPACE
         assert network.allowed == (f"127.0.0.1:{port}", "n0:8000", "mirror.example:8080")
@@ -263,7 +277,7 @@ def test_a_sealed_worker_dials_the_relay_and_the_relay_reaches_only_the_allowlis
             "model": "http://127.0.0.1:20001",
             "same": "http://127.0.0.1:20000",
         }
-        assert network.env == {driver.NETWORK_RELAYS_ENV: "mirror.example:8080=127.0.0.1:20002"}
+        assert network.env == {driver_sandbox.NETWORK_RELAYS_ENV: "mirror.example:8080=127.0.0.1:20002"}
         assert network.record() == {
             "policy": "allowlist",
             "enforcement": "namespace",
@@ -288,7 +302,7 @@ def test_a_tls_endpoint_ends_the_driver_instead_of_running_unisolated(
 ) -> None:
     monkeypatch.setenv("RUN_DIR", str(tmp_path))
     with pytest.raises(SystemExit, match=r"agent\.network: open"):
-        driver.open_worker_network(tmp_path / "w", {"judge": "http://j0:8800", "model": "https://api.example"})
+        driver_sandbox.open_worker_network(tmp_path / "w", {"judge": "http://j0:8800", "model": "https://api.example"})
 
 
 @pytest.mark.parametrize(
@@ -354,25 +368,31 @@ def test_the_driver_refuses_a_tls_model_before_it_waits_on_any_service(
     monkeypatch.setenv("INFERENCE_SOURCE", "service")
     monkeypatch.delenv("HPCAGENT_BENCH_AGENT_HARNESS", raising=False)
     waited: list[str] = []
-    monkeypatch.setattr(driver, "wait_for_json", lambda name, *_: waited.append(name))
-    monkeypatch.setattr(driver, "wait_for_ready_replicas", lambda replicas, *_: waited.append("vllm") or replicas)
+    stub_wait_for_json = lambda name, *rest: waited.append(name)
+    for module in (driver_problems, agent_driver):
+        monkeypatch.setattr(module, "wait_for_json", stub_wait_for_json)
+    stub_wait_for_ready_replicas = lambda replicas, *rest: waited.append("vllm") or replicas
+    for module in (driver_problems, agent_driver):
+        monkeypatch.setattr(module, "wait_for_ready_replicas", stub_wait_for_ready_replicas)
     with pytest.raises(SystemExit, match=rf"agent_driver: {network_policy.KEY}=none .*{network_policy.KEY}=open"):
-        driver.main()
+        agent_driver.main()
     assert waited == []
     # The same setup with the override gets past the check (and here ends at its empty problem list).
     monkeypatch.setenv(network_policy.KEY, "open")
-    monkeypatch.setattr(driver, "load_problems", list)
-    assert driver.main() == 2
+    stub_load_problems = list
+    for module in (driver_problems, agent_driver):
+        monkeypatch.setattr(module, "load_problems", stub_load_problems)
+    assert agent_driver.main() == 2
     assert waited
     # The check itself: an unsealed run is left alone, a plain-http setup passes, a misspelled policy is named.
     monkeypatch.delenv(network_policy.KEY, raising=False)
     monkeypatch.delenv("RUN_DIR", raising=False)
-    driver.refuse_unreachable_services(["https://api.example"])
+    driver_sandbox.refuse_unreachable_services(["https://api.example"])
     monkeypatch.setenv("RUN_DIR", str(tmp_path))
-    driver.refuse_unreachable_services(["http://j0:8800", "http://n0:8000"])
+    driver_sandbox.refuse_unreachable_services(["http://j0:8800", "http://n0:8000"])
     monkeypatch.setenv(network_policy.KEY, "closed")
     with pytest.raises(SystemExit, match=r"agent_driver: .*closed"):
-        driver.refuse_unreachable_services(["http://j0:8800"])
+        driver_sandbox.refuse_unreachable_services(["http://j0:8800"])
 
 
 def test_a_tuner_worker_has_no_model_to_relay(
@@ -381,15 +401,15 @@ def test_a_tuner_worker_has_no_model_to_relay(
     """A tuner setup's model root is empty; relaying it would end every sealed tuner under the default policy."""
     monkeypatch.setenv("RUN_DIR", str(tmp_path))
     monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
-    services = driver.worker_services("http://j0:8800", "", "tuner")
+    services = driver_sandbox.worker_services("http://j0:8800", "", "tuner")
     assert services == {"judge": "http://j0:8800"}
-    network = driver.open_worker_network(tmp_path / "w", services)
+    network = driver_sandbox.open_worker_network(tmp_path / "w", services)
     try:
         assert network.urls == {"judge": "http://127.0.0.1:20000"}
         assert network.allowed == ("j0:8800",)
     finally:
         network.close()
-    assert driver.worker_services("http://j0:8800", "http://n0:8000", "miniswe") == {
+    assert driver_sandbox.worker_services("http://j0:8800", "http://n0:8000", "miniswe") == {
         "judge": "http://j0:8800",
         "model": "http://n0:8000",
     }
@@ -399,22 +419,25 @@ def test_the_mcp_server_is_told_the_policy_only_when_the_setup_names_one(
     driver: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     """An unset key leaves ``mcp.json`` as every recorded setup had it (the server's own default is ``none``)."""
-    assert driver.mcp_setup_env(tmp_path) == {}
+    assert driver_prompt.mcp_setup_env(tmp_path) == {}
     monkeypatch.setenv(network_policy.KEY, "open")
-    assert driver.mcp_setup_env(tmp_path) == {network_policy.KEY: "open"}
+    assert driver_prompt.mcp_setup_env(tmp_path) == {network_policy.KEY: "open"}
     # The same rule for the /score info switch: the tool describes ``info`` exactly where the setup turns it on.
     monkeypatch.setenv("HPCAGENT_BENCH_SERVICE_SCORE_INFO", "true")
-    assert driver.mcp_setup_env(tmp_path) == {network_policy.KEY: "open", "HPCAGENT_BENCH_SERVICE_SCORE_INFO": "true"}
+    assert driver_prompt.mcp_setup_env(tmp_path) == {
+        network_policy.KEY: "open",
+        "HPCAGENT_BENCH_SERVICE_SCORE_INFO": "true",
+    }
 
 
 def test_the_episode_record_carries_the_policy_and_the_ingest_model_reads_it(
     driver: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     monkeypatch.setenv(registry.PACKET_TOOLS_ENV, "search")
-    driver.tool_registry.cache_clear()
-    network = driver.open_worker_network(tmp_path, {"judge": "http://j0:8800", "model": "http://n0:8000"})
+    driver_env.tool_registry.cache_clear()
+    network = driver_sandbox.open_worker_network(tmp_path, {"judge": "http://j0:8800", "model": "http://n0:8000"})
     path = tmp_path / "tokens.json"
-    driver.write_cost_record(
+    driver_records.write_cost_record(
         path,
         {"id": 1, "kernel": "k"},
         0,
@@ -422,7 +445,7 @@ def test_the_episode_record_carries_the_policy_and_the_ingest_model_reads_it(
         10,
         1,
         "success",
-        interventions=driver.episode_interventions(network, None, tmp_path),
+        interventions=driver_prompt.episode_interventions(network, None, tmp_path),
     )
     written = json.loads(path.read_text(encoding="utf-8"))
     assert written["agent_network"] == {
@@ -436,7 +459,7 @@ def test_the_episode_record_carries_the_policy_and_the_ingest_model_reads_it(
     assert record.agent_network == episodes.NetworkRecord(
         policy="none", enforcement="tools", allowed=(), withheld_tools=("search",)
     )
-    driver.tool_registry.cache_clear()
+    driver_env.tool_registry.cache_clear()
 
 
 #: A worker in the namespaces the seal's first stage enters, plus the network one: it starts the relay's inner half
@@ -475,6 +498,7 @@ def namespace_refusal() -> str:
 #: What a sealed worker reports of its network and of a knowledge base staged in the shared mount.
 SEALED_WORKER = """
 import json, pathlib, socket, sys, urllib.request
+from hpcagent_agent.driver import agent_driver, driver_env, driver_launch, driver_prompt, driver_records, driver_sandbox
 relayed, direct, document = sys.argv[1:4]
 seen = {"relayed": urllib.request.urlopen(relayed, timeout=10).read().decode()}
 try:
@@ -520,9 +544,9 @@ def test_a_worker_sealed_by_the_driver_reaches_its_judge_only_and_reads_its_know
         monkeypatch.setenv("RUN_DIR", str(run_dir))
         monkeypatch.setenv("HPCAGENT_BENCH_SHARED_DIR", str(shared))
         monkeypatch.setenv("HOME", "/root")
-        network = driver.open_worker_network(workdir, {"judge": judge})
+        network = driver_sandbox.open_worker_network(workdir, {"judge": judge})
         try:
-            argv = driver.seal_argv(workdir, folder, [], 0, network.relayed)
+            argv = driver_sandbox.seal_argv(workdir, folder, [], 0, network.relayed)
             done = subprocess.run(
                 [*argv, sys.executable, "-c", SEALED_WORKER, network.urls["judge"], judge, str(document)],
                 capture_output=True,
@@ -629,7 +653,7 @@ def test_the_driver_filters_the_model_but_not_the_judge(
 ) -> None:
     """The judge serves /score, /submit and /profile; only the inference services are held to /v1/."""
     monkeypatch.setenv("RUN_DIR", str(tmp_path))
-    network = driver.open_worker_network(tmp_path / "w", {"judge": judge, "model": f"http://{engine.text}"})
+    network = driver_sandbox.open_worker_network(tmp_path / "w", {"judge": judge, "model": f"http://{engine.text}"})
     sockets = tmp_path / "w" / net_relay.DIR_NAME
     try:
         assert exchange(sockets, 0, b"GET /score HTTP/1.0\r\n\r\n").endswith(BODY)

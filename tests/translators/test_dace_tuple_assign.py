@@ -16,7 +16,7 @@ import ast
 
 import pytest
 
-from hpcagent_bench.translators.numpyto_c.dace_emit import SplitTupleAssign
+from hpcagent_bench.translators.numpyto_c.dace.rewrites import SplitTupleAssign
 
 
 def split(source: str) -> str:

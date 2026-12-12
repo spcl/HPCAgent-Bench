@@ -10,7 +10,7 @@ from typing import Any, ClassVar
 
 import pytest
 
-from hpcagent_bench import modules
+from hpcagent_bench import cli_commands, modules
 from hpcagent_bench.columns import FRAMEWORKS
 from hpcagent_bench.frameworks.dace_framework import (
     DACE_PIPELINES,
@@ -18,7 +18,7 @@ from hpcagent_bench.frameworks.dace_framework import (
     pipeline_named,
 )
 from hpcagent_bench.frameworks.framework import check_flavor_registry
-from hpcagent_bench.harness import preflight
+from hpcagent_bench.harness import preflight, record_identity
 from hpcagent_bench.registry import RegistryError
 from hpcagent_bench.vocabulary import Arch, DaceStage
 from tests.test_framework_flavors import framework_flavors
@@ -175,14 +175,12 @@ def test_cmd_run_framework_summarize_maps_to_the_0_1_2_contract(
 ) -> None:
     """The CLI keeps summarize's verdict three-way: 0 all green, 1 a real measurement with known failures,
     2 the sweep produced nothing. A CI gate that tolerates case 1 must never also tolerate case 2."""
-    from hpcagent_bench import cli
-    from hpcagent_bench.harness import recording
     from hpcagent_bench.support.collect import canon_db
 
-    monkeypatch.setattr(recording, "aggregate", lambda *a, **k: 0)
+    monkeypatch.setattr(record_identity, "aggregate", lambda *a, **k: 0)
 
     def verdict(db: str, run: str | None = None) -> int:
-        return cli.cmd_run_framework(types.SimpleNamespace(summarize=[db], canon_run=run))
+        return cli_commands.cmd_run_framework(types.SimpleNamespace(summarize=[db], canon_run=run))
 
     empty = tmp_path / "empty.db"
     assert verdict(empty) == 2

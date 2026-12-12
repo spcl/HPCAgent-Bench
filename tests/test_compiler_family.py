@@ -4,13 +4,23 @@
 
 import os
 import pathlib
+import subprocess
 import types
 from collections.abc import Iterator
 from unittest import mock
 
 import pytest
 
-from hpcagent_bench import config, flags, languages, modules
+from hpcagent_bench import (
+    config,
+    flags,
+    languages,
+    languages_build,
+    languages_compilers,
+    languages_libraries,
+    languages_offload,
+    modules,
+)
 from hpcagent_bench.categories import Baseline, Language, Preset, SourceMode
 from hpcagent_bench.flags import Mode
 from hpcagent_bench.harness import grade_records, grading, sandbox, scoring
@@ -86,7 +96,7 @@ def test_the_intel_pin_builds_c_with_icx_and_its_reference_too(
     build with the icx block, so the speedup does not credit the compiler."""
     config.set_override("build.compiler.c", "intel")
     assert languages.resolve_family(Language.C) == "intel"
-    assert languages.compiler_for_lang(languages.load_compilers(), Language.C).name == "icx"
+    assert languages_compilers.compiler_for_lang(languages.load_compilers(), Language.C).name == "icx"
     submission = Submission(language=Language.C, source="void gemm() {}\n")
     unused_result, cmds = sandbox_build(monkeypatch, submission)
     assert "icx" in drivers_in(cmds[0])
@@ -96,7 +106,7 @@ def test_the_intel_pin_builds_c_with_icx_and_its_reference_too(
 def test_an_intel_pin_on_a_language_icx_does_not_build_is_an_error(reset_pin: None) -> None:
     config.set_override("build.compiler.cpp", "intel")
     with pytest.raises(KeyError, match="intel"):
-        languages.compiler_for_lang(languages.load_compilers(), Language.CPP)
+        languages_compilers.compiler_for_lang(languages.load_compilers(), Language.CPP)
 
 
 # Task F: a submission's 'compiler' field reaches the build argv
@@ -224,9 +234,9 @@ def test_two_families_in_one_setup_do_not_share_a_cached_baseline(monkeypatch: p
 
 
 def test_the_pin_moves_the_baseline_flags_the_agent_is_shown(reset_pin: None) -> None:
-    assert flags.CPU_BASELINE_GCC in languages.baseline_flags(Language.CPP)
+    assert flags.CPU_BASELINE_GCC in languages_compilers.baseline_flags(Language.CPP)
     config.set_override("build.compiler.cpp", "llvm")
-    assert flags.CPU_BASELINE_CLANG in languages.baseline_flags(Language.CPP)
+    assert flags.CPU_BASELINE_CLANG in languages_compilers.baseline_flags(Language.CPP)
 
 
 def test_a_pin_naming_a_family_this_image_lacks_is_an_error(reset_pin: None, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,12 +246,12 @@ def test_a_pin_naming_a_family_this_image_lacks_is_an_error(reset_pin: None, mon
     assert languages.compiler_for_family(Language.FORTRAN, "unbuilt") is None
     config.set_override("build.compiler.fortran", "unbuilt")
     with pytest.raises(KeyError, match="unbuilt"):
-        languages.compiler_for_lang(languages.load_compilers(), Language.FORTRAN)
+        languages_compilers.compiler_for_lang(languages.load_compilers(), Language.FORTRAN)
 
 
 def test_the_mpi_lookup_ignores_the_pin(reset_pin: None) -> None:
     config.set_override("build.compiler.c", "llvm")
-    name, block = languages.compiler_for_lang(languages.load_compilers(), Language.C, mpi=True)
+    name, block = languages_compilers.compiler_for_lang(languages.load_compilers(), Language.C, mpi=True)
     assert block.mpi
     assert name
 
@@ -265,7 +275,7 @@ def test_dace_builds_with_the_compiler_the_cpp_column_resolves() -> None:
 
     block = languages.compiler_for_family(Language.CPP, languages.resolve_family(Language.CPP))
     assert block, "compilers.yaml wires no cpp block for the default family"
-    expected = languages.resolve_compiler(languages.compiler_driver(block))
+    expected = languages_compilers.resolve_compiler(languages.compiler_driver(block))
     assert expected, f"the cpp column's driver for {block!r} is not on PATH"
     keys = (("compiler", "cpu", "executable"), ("compiler", "cpu", "args"), ("compiler", "linker", "args"))
     saved = {key: dace.Config.get(*key) for key in keys}
@@ -275,9 +285,9 @@ def test_dace_builds_with_the_compiler_the_cpp_column_resolves() -> None:
     finally:
         for key, value in saved.items():
             dace.Config.set(*key, value=value)
-    assert languages.driver_major(host) == languages.driver_major(expected), (
-        f"dace builds with {host} (major {languages.driver_major(host)}) but the cpp column builds "
-        f"with {expected} (major {languages.driver_major(expected)}): pin_host_compiler must pin "
+    assert languages_compilers.driver_major(host) == languages_compilers.driver_major(expected), (
+        f"dace builds with {host} (major {languages_compilers.driver_major(host)}) but the cpp column builds "
+        f"with {expected} (major {languages_compilers.driver_major(expected)}): pin_host_compiler must pin "
         "compiler.cpu.executable to the cpp column's driver -- a baseline built by a different "
         "compiler than the submission is not a baseline."
     )
@@ -294,9 +304,9 @@ def test_gcc_has_no_offload_path_left() -> None:
     Checked on all three tables a leg needs: an entry in any one of them is a way back in. (The
     build this repo pins is configured ``--enable-offload-targets=nvptx-none`` only, so on an AMD
     box it could not offload even if it were trusted to.)"""
-    assert not [family for family, _ in languages.OFFLOAD_REFS if family == "gcc"]
-    assert "gcc" not in languages.OFFLOAD_FAMILY.values()
-    drivers = set(languages.OFFLOAD_BUILD_DRIVER.values())
+    assert not [family for family, unused_flags in languages_offload.OFFLOAD_REFS if family == "gcc"]
+    assert "gcc" not in languages_offload.OFFLOAD_FAMILY.values()
+    drivers = set(languages_offload.OFFLOAD_BUILD_DRIVER.values())
     assert not drivers & {"gcc", "g++", "gfortran"}, f"a gcc driver is wired as an offload leg: {drivers}"
     leftovers = [
         name for name in modules.members(flags) if "GCC" in name and ("OMP_TARGET" in name or "OPENACC" in name)
@@ -311,12 +321,12 @@ def test_a_compile_does_not_inherit_the_callers_search_paths() -> None:
     so an exported ``$HOME/.local/lib`` makes the link fail on a path nobody configured. Measured
     on this cluster: with the variable cleared the same command links and the region runs on the
     device. The include variables are the same hazard applied to headers."""
-    assert set(languages.OFFLOAD_ENV_STRIP) >= {"LIBRARY_PATH", "CPATH"}
+    assert set(languages_offload.OFFLOAD_ENV_STRIP) >= {"LIBRARY_PATH", "CPATH"}
     with mock.patch.dict(
         os.environ, {"LIBRARY_PATH": "/home/x/.local/lib", "CPATH": "/home/x/include", "PATH": "/usr/bin"}
     ):
-        env = languages.toolchain_env()
-        for leaked in languages.OFFLOAD_ENV_STRIP:
+        env = languages_offload.toolchain_env()
+        for leaked in languages_offload.OFFLOAD_ENV_STRIP:
             assert leaked not in env, f"{leaked} survived into the toolchain environment"
         assert env["PATH"] == "/usr/bin", "stripping the search paths must not disturb the rest"
 
@@ -331,27 +341,29 @@ def test_the_amd_offload_driver_is_found_in_rocm_not_on_path(tmp_path: pathlib.P
     driver.write_text("#!/bin/sh\n")
     driver.chmod(0o755)
     with mock.patch.dict(os.environ, {"ROCM_PATH": str(root)}):
-        assert languages.rocm_driver("amdclang") == str(driver)
-        assert languages.rocm_driver("nvc") == "", "only what ROCm actually ships resolves here"
+        assert languages_offload.rocm_driver("amdclang") == str(driver)
+        assert languages_offload.rocm_driver("nvc") == "", "only what ROCm actually ships resolves here"
 
 
 def test_a_capability_off_the_ladder_clamps_down_and_never_up(monkeypatch: pytest.MonkeyPatch) -> None:
     """A device whose capability names no rung must clamp to the newest rung AT OR BELOW it, and a
     device below every rung must yield nothing. Selecting an arch ABOVE the device links fine --
     ptxas accepts any capability it knows -- and then ships a fatbin the GPU has no image in."""
-    monkeypatch.setattr(languages, "offload_probe", lambda model, vendor, arch, *, run: True)
+    monkeypatch.setattr(languages_offload, "offload_probe", lambda model, vendor, arch, *, run: True)
 
     monkeypatch.setattr(flags, "detect_sm", lambda: "sm_61")
-    languages.offload_arch.cache_clear()
-    assert languages.offload_arch("openmp", "nvidia") == "sm_60"
+    languages_offload.offload_arch.cache_clear()
+    assert languages_offload.offload_arch("openmp", "nvidia") == "sm_60"
 
     seen = []
     monkeypatch.setattr(flags, "detect_sm", lambda: "sm_35")
-    monkeypatch.setattr(languages, "offload_probe", lambda model, vendor, arch, *, run: seen.append(arch) or True)
-    languages.offload_arch.cache_clear()
-    assert languages.offload_arch("openmp", "nvidia") == ""
+    monkeypatch.setattr(
+        languages_offload, "offload_probe", lambda model, vendor, arch, *, run: seen.append(arch) or True
+    )
+    languages_offload.offload_arch.cache_clear()
+    assert languages_offload.offload_arch("openmp", "nvidia") == ""
     assert not seen, f"probed an arch newer than the device: {seen}"
-    languages.offload_arch.cache_clear()
+    languages_offload.offload_arch.cache_clear()
 
 
 def test_the_amd_probe_never_substitutes_another_target(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -364,11 +376,11 @@ def test_the_amd_probe_never_substitutes_another_target(monkeypatch: pytest.Monk
         seen.append(arch)
         return False
 
-    monkeypatch.setattr(languages, "offload_probe", probe)
-    languages.offload_arch.cache_clear()
-    assert languages.offload_arch("openmp", "amd") == ""
+    monkeypatch.setattr(languages_offload, "offload_probe", probe)
+    languages_offload.offload_arch.cache_clear()
+    assert languages_offload.offload_arch("openmp", "amd") == ""
     assert seen == ["gfx1103"], f"the amd leg probed more than its own target: {seen}"
-    languages.offload_arch.cache_clear()
+    languages_offload.offload_arch.cache_clear()
 
 
 def test_only_the_link_probe_walks_the_ladder(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -381,11 +393,11 @@ def test_only_the_link_probe_walks_the_ladder(monkeypatch: pytest.MonkeyPatch) -
         runs.append((arch, run))
         return not run
 
-    monkeypatch.setattr(languages, "offload_probe", probe)
-    languages.offload_arch.cache_clear()
-    assert languages.offload_arch("openmp", "nvidia") == ""
+    monkeypatch.setattr(languages_offload, "offload_probe", probe)
+    languages_offload.offload_arch.cache_clear()
+    assert languages_offload.offload_arch("openmp", "nvidia") == ""
     assert runs == [("sm_89", False), ("sm_89", True)], f"the ladder kept walking after a run failure: {runs}"
-    languages.offload_arch.cache_clear()
+    languages_offload.offload_arch.cache_clear()
 
 
 def test_a_leg_driver_is_pinned_by_path_not_by_path_order(
@@ -396,9 +408,9 @@ def test_a_leg_driver_is_pinned_by_path_not_by_path_order(
     pin.write_text("#!/bin/sh\nexit 0\n")
     pin.chmod(0o755)
     monkeypatch.setenv("HPCAGENT_BENCH_OFFLOAD_CC_LLVM_AMD", str(pin))
-    assert languages.offload_driver("openmp", "amd") == str(pin)
+    assert languages_offload.offload_driver("openmp", "amd") == str(pin)
     monkeypatch.setenv("HPCAGENT_BENCH_OFFLOAD_CC_LLVM_AMD", str(tmp_path / "absent"))
-    assert languages.offload_driver("openmp", "amd") == ""
+    assert languages_offload.offload_driver("openmp", "amd") == ""
 
 
 def test_a_pinned_toolchain_carries_its_own_runtime_path(
@@ -414,8 +426,8 @@ def test_a_pinned_toolchain_carries_its_own_runtime_path(
     driver.write_text("#!/bin/sh\nexit 0\n")
     driver.chmod(0o755)
     monkeypatch.setenv("HPCAGENT_BENCH_OFFLOAD_CC_LLVM_NVIDIA", str(driver))
-    assert languages.offload_runtime_rpath("openmp", "nvidia") == f"-Wl,-rpath,{prefix / 'lib'}"
-    assert languages.offload_flags("openmp", "nvidia", arch="sm_89").endswith(f"-Wl,-rpath,{prefix / 'lib'}")
+    assert languages_offload.offload_runtime_rpath("openmp", "nvidia") == f"-Wl,-rpath,{prefix / 'lib'}"
+    assert languages_offload.offload_flags("openmp", "nvidia", arch="sm_89").endswith(f"-Wl,-rpath,{prefix / 'lib'}")
 
 
 def test_a_system_toolchain_gets_no_rpath(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
@@ -426,30 +438,30 @@ def test_a_system_toolchain_gets_no_rpath(monkeypatch: pytest.MonkeyPatch, tmp_p
     driver.chmod(0o755)
     monkeypatch.setenv("HPCAGENT_BENCH_OFFLOAD_CC_LLVM_NVIDIA", str(driver))
     # No sibling lib/ next to a bare driver, so nothing to point at.
-    assert languages.offload_runtime_rpath("openmp", "nvidia") == ""
+    assert languages_offload.offload_runtime_rpath("openmp", "nvidia") == ""
     monkeypatch.setenv("HPCAGENT_BENCH_OFFLOAD_CC_LLVM_NVIDIA", "/usr/bin/clang")
-    assert languages.offload_runtime_rpath("openmp", "nvidia") == ""
+    assert languages_offload.offload_runtime_rpath("openmp", "nvidia") == ""
     monkeypatch.delenv("HPCAGENT_BENCH_OFFLOAD_CC_LLVM_NVIDIA")
-    assert languages.offload_runtime_rpath("openmp", "nvidia") == "", "an unpinned driver earned an rpath"
+    assert languages_offload.offload_runtime_rpath("openmp", "nvidia") == "", "an unpinned driver earned an rpath"
 
 
 def test_an_explicit_arch_overrides_the_probe() -> None:
-    assert "sm_80" in languages.offload_flags("openmp", "nvidia", arch="sm_80")
-    assert "gfx90a" in languages.offload_flags("openmp", "amd", arch="gfx90a")
-    assert languages.offload_arch_spelling("nvhpc", "sm_89") == "cc89"
-    assert languages.offload_arch_spelling("llvm", "sm_89") == "sm_89"
-    assert languages.offload_arch_spelling("nvhpc", "gfx942") == "gfx942"
-    assert languages.offload_flags("openacc", "nvidia", arch="sm_89") == "-acc -gpu=cc89"
-    assert languages.offload_flags("openacc", "amd", arch="gfx942") == "", "an unsupported leg renders nothing"
+    assert "sm_80" in languages_offload.offload_flags("openmp", "nvidia", arch="sm_80")
+    assert "gfx90a" in languages_offload.offload_flags("openmp", "amd", arch="gfx90a")
+    assert languages_offload.offload_arch_spelling("nvhpc", "sm_89") == "cc89"
+    assert languages_offload.offload_arch_spelling("llvm", "sm_89") == "sm_89"
+    assert languages_offload.offload_arch_spelling("nvhpc", "gfx942") == "gfx942"
+    assert languages_offload.offload_flags("openacc", "nvidia", arch="sm_89") == "-acc -gpu=cc89"
+    assert languages_offload.offload_flags("openacc", "amd", arch="gfx942") == "", "an unsupported leg renders nothing"
 
 
 def test_no_offload_flag_set_is_left_unrendered() -> None:
-    for (family, vendor), models in languages.OFFLOAD_REFS.items():
+    for (family, vendor), models in languages_offload.OFFLOAD_REFS.items():
         for model in models:
-            rendered = languages.offload_flags(model, vendor, arch="sm_80" if vendor == "nvidia" else "gfx942")
+            rendered = languages_offload.offload_flags(model, vendor, arch="sm_80" if vendor == "nvidia" else "gfx942")
             assert rendered
             assert "{arch}" not in rendered
-            assert languages.OFFLOAD_FAMILY[model] == family
+            assert languages_offload.OFFLOAD_FAMILY[model] == family
 
 
 @pytest.mark.parametrize(
@@ -461,7 +473,7 @@ def test_no_offload_flag_set_is_left_unrendered() -> None:
 )
 def test_an_unknown_offload_selector_is_rejected(vendor: str, model: str) -> None:
     with pytest.raises(KeyError):
-        languages.offload_flags(model, vendor, arch="sm_80")
+        languages_offload.offload_flags(model, vendor, arch="sm_80")
 
 
 # <execution> policies must link on EVERY C++ build path
@@ -471,7 +483,7 @@ def test_an_unknown_offload_selector_is_rejected(vendor: str, model: str) -> Non
 def tbb_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pretend this host's libstdc++ dispatches <execution> into TBB, so the link-side assertion
     is about the BUILD PATH rather than about what happens to be installed on the runner."""
-    monkeypatch.setattr(languages, "stdpar_backend_is_tbb", lambda cc: True)
+    monkeypatch.setattr(languages_libraries, "stdpar_backend_is_tbb", lambda cc: True)
 
 
 def test_the_multi_source_kernel_link_carries_the_stdpar_runtime(tbb_backend: None, tmp_path: pathlib.Path) -> None:
@@ -480,7 +492,7 @@ def test_the_multi_source_kernel_link_carries_the_stdpar_runtime(tbb_backend: No
     main.write_text("int helper(); int main() { return helper(); }")
     helper.write_text("int helper() { return 0; }")
     sources = [(Language.CPP, main), (Language.CPP, helper)]
-    link = languages.build_kernel_lib_commands(sources, tmp_path / "libk.so")[-1]
+    link = languages_build.build_kernel_lib_commands(sources, tmp_path / "libk.so")[-1]
     assert flags.STDPAR_LINK_TBB in link
     assert link.count(flags.STDPAR_LINK_TBB) == 1, "the runtime is never linked twice"
 
@@ -489,31 +501,33 @@ def test_a_non_tbb_stdpar_runtime_is_linked_without_asking_the_tbb_probe(monkeyp
     """The probe asks `__has_include(<tbb/tbb.h>)`, which says nothing about nvhpc. nvc++ compiles
     with `-stdpar` unconditionally, so gating its LINK on that answer produced a .so that built
     clean and then failed to dlopen on `__acc_compiled`."""
-    monkeypatch.setattr(languages, "stdpar_backend_is_tbb", lambda cc: False)
+    monkeypatch.setattr(languages_libraries, "stdpar_backend_is_tbb", lambda cc: False)
     blocks = languages.load_compilers()
     nvhpc = [b for b in blocks.values() if b.stdpar_link_ref == "STDPAR_LINK_NVHPC"]
     assert nvhpc, "no compilers.yaml block declares STDPAR_LINK_NVHPC"
     for block in nvhpc:
-        assert languages.stdpar_link_for_block(block) == ("-stdpar=multicore",)
+        assert languages_libraries.stdpar_link_for_block(block) == ("-stdpar=multicore",)
     tbb = [b for b in blocks.values() if b.stdpar_link_ref == "STDPAR_LINK_TBB"]
     assert tbb, "no compilers.yaml block declares STDPAR_LINK_TBB"
     for block in tbb:
-        assert languages.stdpar_link_for_block(block) == ()
+        assert languages_libraries.stdpar_link_for_block(block) == ()
 
 
 def test_the_stdpar_probe_resolves_the_driver_first(monkeypatch: pytest.MonkeyPatch) -> None:
-    languages.stdpar_backend_is_tbb.cache_clear()
+    languages_libraries.stdpar_backend_is_tbb.cache_clear()
     spawned = []
 
     def fake_run(argv: list[str], **kwargs: int | str) -> None:
         spawned.append(argv[0])
         raise OSError("not spawned in this test")
 
-    monkeypatch.setattr(languages.subprocess, "run", fake_run)
-    monkeypatch.setattr(languages, "resolve_compiler", lambda name: f"/opt/bin/{name}-13")
-    languages.stdpar_backend_is_tbb("g++")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    stub_resolve_compiler = lambda name: f"/opt/bin/{name}-13"
+    for module in (languages_offload, languages_compilers, languages_libraries):
+        monkeypatch.setattr(module, "resolve_compiler", stub_resolve_compiler)
+    languages_libraries.stdpar_backend_is_tbb("g++")
     assert spawned == ["/opt/bin/g++-13"]
-    languages.stdpar_backend_is_tbb.cache_clear()
+    languages_libraries.stdpar_backend_is_tbb.cache_clear()
 
 
 # FP policy: the baselines relax and reassociate, and rewrite nothing else
@@ -605,8 +619,8 @@ def test_the_licensed_copy_leaves_the_shared_flags_module_alone(licensed_flags: 
     """
     assert licensed_flags is not flags, "the licensed copy must not be the shared module"
     assert flags.Mode is Mode, "reloading flags rebinds Mode and breaks every `is` comparison on it"
-    cname, block = languages.compiler_for_lang(languages.load_compilers(), Language.C)
-    assert "-ftree-parallelize-loops" in languages.resolve_baseline(block, Mode.MULTI_CORE)
+    cname, block = languages_compilers.compiler_for_lang(languages.load_compilers(), Language.C)
+    assert "-ftree-parallelize-loops" in languages_compilers.resolve_baseline(block, Mode.MULTI_CORE)
 
 
 @pytest.mark.parametrize("name", _GRADED_BASELINES)
@@ -669,7 +683,7 @@ def test_every_baseline_relaxes_the_same_way_on_host_and_device() -> None:
 def mimalloc_links_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pretend this host resolves ``-lmimalloc``, so the assertion is about the BUILD PATH rather
     than about what happens to be installed on the runner."""
-    monkeypatch.setattr(languages, "mimalloc_links", lambda cc, tokens, offload: True)
+    monkeypatch.setattr(languages_libraries, "mimalloc_links", lambda cc, tokens, offload: True)
 
 
 def test_the_baseline_link_carries_the_allocator_the_submission_links(
@@ -681,8 +695,8 @@ def test_the_baseline_link_carries_the_allocator_the_submission_links(
     makes it worth pinning rather than leaving to the environment."""
     src = tmp_path / "k.cpp"
     src.write_text("int main() { return 0; }")
-    baseline = languages.build_kernel_lib_commands([(Language.CPP, src)], tmp_path / "libk.so")[-1]
-    submission = languages.build_shared_lib_commands(Language.CPP, src, tmp_path / "libs.so")[-1]
+    baseline = languages_build.build_kernel_lib_commands([(Language.CPP, src)], tmp_path / "libk.so")[-1]
+    submission = languages_build.build_shared_lib_commands(Language.CPP, src, tmp_path / "libs.so")[-1]
     assert flags.LINK_MIMALLOC in baseline
     assert flags.LINK_MIMALLOC in submission
     assert baseline.count(flags.LINK_MIMALLOC) == 1, "the allocator is never linked twice on the baseline"
@@ -693,11 +707,11 @@ def test_a_host_without_the_library_links_it_on_neither_side(
 ) -> None:
     """Probe-gated both sides: an unresolvable -lmimalloc fails EVERY build, so a host without the
     library must produce a clean link line on the baseline exactly as it does on the submission."""
-    monkeypatch.setattr(languages, "mimalloc_links", lambda cc, tokens, offload: False)
+    monkeypatch.setattr(languages_libraries, "mimalloc_links", lambda cc, tokens, offload: False)
     src = tmp_path / "k.cpp"
     src.write_text("int main() { return 0; }")
-    baseline = languages.build_kernel_lib_commands([(Language.CPP, src)], tmp_path / "libk.so")[-1]
-    submission = languages.build_shared_lib_commands(Language.CPP, src, tmp_path / "libs.so")[-1]
+    baseline = languages_build.build_kernel_lib_commands([(Language.CPP, src)], tmp_path / "libk.so")[-1]
+    submission = languages_build.build_shared_lib_commands(Language.CPP, src, tmp_path / "libs.so")[-1]
     assert flags.LINK_MIMALLOC not in baseline
     assert flags.LINK_MIMALLOC not in submission
 
@@ -714,11 +728,11 @@ def test_the_allocator_probe_asks_in_the_environment_the_build_uses(
     properties: the probe is handed an env with LIBRARY_PATH removed, and it is handed the SAME
     tokens that end up on the link line, ``-L`` included.
     """
-    monkeypatch.setenv(languages.OFFLOAD_MODEL_ENV, "openmp")
+    monkeypatch.setenv(languages_offload.OFFLOAD_MODEL_ENV, "openmp")
     monkeypatch.setenv("LIBRARY_PATH", str(tmp_path))
     # Named directly: whether a driver can place the .so is driver_library_dir's own question and
     # it has its own tests. This one is about what the probe is HANDED.
-    monkeypatch.setattr(languages, "driver_library_dir", lambda cc, sonames: str(tmp_path))
+    monkeypatch.setattr(languages_libraries, "driver_library_dir", lambda cc, sonames: str(tmp_path))
     monkeypatch.setenv("LIBRARY_PATH", "/opt/view/lib")
     seen = {}
 
@@ -727,9 +741,9 @@ def test_the_allocator_probe_asks_in_the_environment_the_build_uses(
         seen["offload"] = offload
         return True
 
-    monkeypatch.setattr(languages, "mimalloc_links", record)
+    monkeypatch.setattr(languages_libraries, "mimalloc_links", record)
     block = languages.compiler_block("gcc").model_copy(update={"cc": "cc", "mimalloc_link_ref": "LINK_MIMALLOC"})
-    emitted = languages.mimalloc_link_for_block(block)
+    emitted = languages_libraries.mimalloc_link_for_block(block)
 
     assert seen["tokens"] == emitted, "probed tokens must be the emitted tokens"
     assert f"-L{tmp_path}" in emitted, "the view directory the build loses must be named"
@@ -738,7 +752,7 @@ def test_the_allocator_probe_asks_in_the_environment_the_build_uses(
     # quietly put LIBRARY_PATH back: the probe asks for the offload environment, and that
     # environment is one without LIBRARY_PATH in it.
     assert seen["offload"] is True, "an offload probe must ask for the offload environment"
-    assert "LIBRARY_PATH" not in languages.toolchain_env(), "that environment must lose LIBRARY_PATH"
+    assert "LIBRARY_PATH" not in languages_offload.toolchain_env(), "that environment must lose LIBRARY_PATH"
 
 
 def test_an_offload_link_that_cannot_resolve_the_allocator_drops_it(
@@ -747,10 +761,10 @@ def test_an_offload_link_that_cannot_resolve_the_allocator_drops_it(
     """Dropping is the correct outcome, not a failure: mimalloc is preloaded container-wide, so a
     build that cannot link it still runs under it, while an unresolvable -lmimalloc fails the
     build outright -- and on the REFERENCE side that scores every call score_error."""
-    monkeypatch.setenv(languages.OFFLOAD_MODEL_ENV, "openmp")
-    monkeypatch.setattr(languages, "mimalloc_links", lambda cc, tokens, offload: False)
+    monkeypatch.setenv(languages_offload.OFFLOAD_MODEL_ENV, "openmp")
+    monkeypatch.setattr(languages_libraries, "mimalloc_links", lambda cc, tokens, offload: False)
     block = languages.compiler_block("gcc").model_copy(update={"cc": "cc", "mimalloc_link_ref": "LINK_MIMALLOC"})
-    assert languages.mimalloc_link_for_block(block) == ()
+    assert languages_libraries.mimalloc_link_for_block(block) == ()
 
 
 def test_no_fortran_compiler_declares_the_allocator(mimalloc_links: None) -> None:
@@ -764,7 +778,7 @@ def test_no_fortran_compiler_declares_the_allocator(mimalloc_links: None) -> Non
     fortran = {name: b for name, b in blocks.items() if b.lang is Language.FORTRAN}
     assert fortran, "fixture guard: no fortran blocks found, the assertion below would be vacuous"
     assert [n for n, b in fortran.items() if b.mimalloc_link_ref] == []
-    assert languages.mimalloc_link_flags(Language.FORTRAN) == ()
+    assert languages_libraries.mimalloc_link_flags(Language.FORTRAN) == ()
     # The build section's allocator paragraph is probe-gated and the Fortran probe returns (), so a
     # host that CAN resolve -lmimalloc still must not promise it to a Fortran agent.
     from hpcagent_bench.harness.prompts import build_prompt

@@ -23,6 +23,7 @@ from types import ModuleType
 from typing import ClassVar
 
 import pytest
+from hpcagent_agent.driver import agent_driver, driver_problems
 
 from tests.fresh_module import fresh
 
@@ -41,11 +42,17 @@ def test_a_replica_that_failed_readiness_is_dropped_from_the_list_workers_read(
     """run_agent and a fused child read the replicas from the environment after readiness has passed."""
     monkeypatch.setenv("VLLM_REPLICA_URLS", ",".join(REPLICAS))
     monkeypatch.setenv("JUDGE_BASE_URL", "http://judge:8080")
-    monkeypatch.setattr(driver, "wait_for_ready_replicas", lambda replicas, _timeout, _headers: replicas[1:])
-    monkeypatch.setattr(driver, "wait_for_json", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(driver, "load_problems", list)
-    assert driver.main() == 2  # no problems: everything up to dispatch has run
-    assert driver.vllm_urls() == REPLICAS[1:]
+    stub_wait_for_ready_replicas = lambda replicas, timeout, headers: replicas[1:]
+    for module in (driver_problems, agent_driver):
+        monkeypatch.setattr(module, "wait_for_ready_replicas", stub_wait_for_ready_replicas)
+    stub_wait_for_json = lambda *args, **kwargs: None
+    for module in (driver_problems, agent_driver):
+        monkeypatch.setattr(module, "wait_for_json", stub_wait_for_json)
+    stub_load_problems = list
+    for module in (driver_problems, agent_driver):
+        monkeypatch.setattr(module, "load_problems", stub_load_problems)
+    assert agent_driver.main() == 2  # no problems: everything up to dispatch has run
+    assert driver_problems.vllm_urls() == REPLICAS[1:]
 
 
 def test_a_late_replica_does_not_abort_the_run(driver: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -54,8 +61,8 @@ def test_a_late_replica_does_not_abort_the_run(driver: ModuleType, monkeypatch: 
         if replica.startswith("http://b:"):
             raise TimeoutError("still capturing CUDA graphs")
 
-    monkeypatch.setattr(driver, "wait_for_engine", probe)
-    assert driver.wait_for_ready_replicas(REPLICAS, 1.0, {}) == ["http://a:8000", "http://c:8000"]
+    monkeypatch.setattr(driver_problems, "wait_for_engine", probe)
+    assert driver_problems.wait_for_ready_replicas(REPLICAS, 1.0, {}) == ["http://a:8000", "http://c:8000"]
 
 
 def test_no_ready_replica_is_still_a_failure(driver: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -66,9 +73,9 @@ def test_no_ready_replica_is_still_a_failure(driver: ModuleType, monkeypatch: py
     def probe(name: str, replica: str, timeout: float, headers: dict[str, str] | None = None) -> None:
         raise TimeoutError("never came up")
 
-    monkeypatch.setattr(driver, "wait_for_engine", probe)
+    monkeypatch.setattr(driver_problems, "wait_for_engine", probe)
     with pytest.raises(TimeoutError, match="no vLLM replica became ready"):
-        driver.wait_for_ready_replicas(REPLICAS, 1.0, {})
+        driver_problems.wait_for_ready_replicas(REPLICAS, 1.0, {})
 
 
 def test_ready_replicas_come_back_in_replica_order(driver: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -79,8 +86,8 @@ def test_ready_replicas_come_back_in_replica_order(driver: ModuleType, monkeypat
         if replica.startswith("http://a:"):
             time.sleep(0.2)
 
-    monkeypatch.setattr(driver, "wait_for_engine", probe)
-    assert driver.wait_for_ready_replicas(REPLICAS, 1.0, {}) == REPLICAS
+    monkeypatch.setattr(driver_problems, "wait_for_engine", probe)
+    assert driver_problems.wait_for_ready_replicas(REPLICAS, 1.0, {}) == REPLICAS
 
 
 class FakeEngineHandler(http.server.BaseHTTPRequestHandler):
@@ -121,11 +128,11 @@ def test_a_replica_stuck_before_health_is_not_returned_as_ready(driver: ModuleTy
     ready_server, ready_url = start_fake_engine(200)
     stuck_server, stuck_url = start_fake_engine(503)
     try:
-        assert driver.wait_for_ready_replicas([ready_url, stuck_url], 1.0, {}) == [ready_url]
+        assert driver_problems.wait_for_ready_replicas([ready_url, stuck_url], 1.0, {}) == [ready_url]
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             with pytest.raises(TimeoutError, match="never warmed up") as raised:
-                driver.wait_for_engine("replica", stuck_url, 1.0)
+                driver_problems.wait_for_engine("replica", stuck_url, 1.0)
             # The traceback holds the driver's frame and so its last_error; drop both, then collect,
             # so an unclosed reply is finalized while the warnings are still being recorded.
             raised.value.__traceback__ = None
@@ -149,11 +156,11 @@ def test_a_pool_setup_reads_the_pools_servers_for_each_episode(
     monkeypatch.setenv("INFERENCE_SOURCE", "pool")
     monkeypatch.setenv("INFERENCE_POOL_DIR", str(tmp_path / "pool"))
     monkeypatch.setenv("VLLM_REPLICA_URLS", "http://a:8000")
-    assert driver.vllm_urls() == ["http://a:8000"]
+    assert driver_problems.vllm_urls() == ["http://a:8000"]
     (servers / "905.json").write_text(json.dumps({"replicas": ["http://b:8000", "http://c:8000"]}))
-    assert driver.vllm_urls() == ["http://a:8000", "http://b:8000", "http://c:8000"]
+    assert driver_problems.vllm_urls() == ["http://a:8000", "http://b:8000", "http://c:8000"]
     (servers / "901.json").unlink()
-    assert driver.vllm_urls() == ["http://b:8000", "http://c:8000"]
+    assert driver_problems.vllm_urls() == ["http://b:8000", "http://c:8000"]
 
 
 def test_a_pool_setup_reports_its_unstarted_episodes(
@@ -161,10 +168,10 @@ def test_a_pool_setup_reports_its_unstarted_episodes(
 ) -> None:
     """The launcher reads RUN_DIR/pool-demand to pick the pool a freed node serves; other setups write nothing."""
     monkeypatch.setenv("RUN_DIR", str(tmp_path))
-    driver.write_pool_demand(0, 7)
+    driver_problems.write_pool_demand(0, 7)
     assert not (tmp_path / "pool-demand").exists()
     monkeypatch.setenv("INFERENCE_SOURCE", "pool")
-    driver.write_pool_demand(0, 7)
-    driver.write_pool_demand(0, 3)
+    driver_problems.write_pool_demand(0, 7)
+    driver_problems.write_pool_demand(0, 3)
     assert [path.name for path in (tmp_path / "pool-demand").iterdir()] == ["node-0"]
     assert (tmp_path / "pool-demand" / "node-0").read_text() == "3\n"

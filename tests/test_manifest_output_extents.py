@@ -46,7 +46,7 @@ EXTENT_KNOBS: list[tuple[str, dict[str, list[int]]]] = [
 
 def extent_pairs(key: str) -> list[tuple[str, list[str], list[str]]]:
     """``(array, declared extents, body extents)`` for every whole-array output copy ``key`` performs."""
-    from hpcagent_bench.translators.numpyto_c import dace_emit
+    from hpcagent_bench.translators.numpyto_c.dace import helper_calls, render
     from hpcagent_bench.translators.numpyto_common.frontend import emit_with_inline_fallback, parse_kernel
 
     spec = BenchSpec.load(key)
@@ -55,10 +55,10 @@ def extent_pairs(key: str) -> list[tuple[str, list[str], list[str]]]:
     def rendered() -> list[tuple[str, list[str], list[str]]]:
         with bench_info_tempfile(spec) as info:
             kir = parse_kernel(reference, pathlib.Path(str(info)))
-        main = dace_emit.render_program(kir, kir.kernel_name)
-        dace_emit.render_helper_closure(kir, main)
+        main = render.render_program(kir, kir.kernel_name)
+        helper_calls.render_helper_closure(kir, main)
         declared = {array.name: tuple(array.shape) for array in kir.arrays}
-        written = dace_emit.output_write_extents(main, declared, kir.pinned_consts or {})
+        written = helper_calls.output_write_extents(main, declared, kir.pinned_consts or {})
         return [(name, target, source) for name, _workspace, target, source in written]
 
     # As the emit drivers do: a helper the emitter refuses to keep is inlined and rendered again.

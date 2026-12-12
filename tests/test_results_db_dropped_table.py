@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``disqualifications``, a table no code ever wrote, left the schema in user_version 36 (results_db.DROPPED): a new
+"""``disqualifications``, a table no code ever wrote, left the schema in user_version 36 (results_schema.DROPPED): a new
 file has no such table, an older file with it empty drops it when opened for writing and merges as any older file
 does, and a file that somehow holds a row of it is refused, unchanged, rather than lose the row."""
 
@@ -11,7 +11,7 @@ import sqlite3
 
 import pytest
 
-from hpcagent_bench.harness import results_db
+from hpcagent_bench.harness import results_db, results_merge, results_rewrite, results_schema
 from tests import results_seed
 
 #: The version that dropped the table, and the one before it.
@@ -21,12 +21,12 @@ BEFORE = DROPPED_IN - 1
 
 def tables(path: pathlib.Path) -> set[str]:
     with contextlib.closing(sqlite3.connect(path)) as conn:
-        return results_db.table_names(conn)
+        return results_schema.table_names(conn)
 
 
 def version(path: pathlib.Path) -> int:
     with contextlib.closing(sqlite3.connect(path)) as conn:
-        return results_db.schema_version(conn)
+        return results_schema.schema_version(conn)
 
 
 def old_file(path: pathlib.Path, withdrawn: bool = False) -> pathlib.Path:
@@ -56,8 +56,8 @@ def test_an_older_file_holds_the_empty_table_and_reads_as_it_is(tmp_path: pathli
 def test_opening_an_older_file_for_writing_drops_the_empty_table(tmp_path: pathlib.Path) -> None:
     path = old_file(tmp_path / "results.db")
 
-    with contextlib.closing(results_db.open_db(path)) as conn:
-        assert results_db.schema_version(conn) == results_db.SCHEMA_VERSION
+    with contextlib.closing(results_schema.open_db(path)) as conn:
+        assert results_schema.schema_version(conn) == results_schema.SCHEMA_VERSION
 
     assert "disqualifications" not in tables(path)
     assert grade_count(path) == 1
@@ -66,7 +66,7 @@ def test_opening_an_older_file_for_writing_drops_the_empty_table(tmp_path: pathl
 def test_an_older_source_with_the_empty_table_merges_into_a_new_file(tmp_path: pathlib.Path) -> None:
     source, merged = old_file(tmp_path / "shard.db"), tmp_path / "merged.db"
 
-    counts = results_db.merge(merged, [source])
+    counts = results_merge.merge(merged, [source])
 
     assert counts["grades"] == 1 and "disqualifications" not in counts
     assert "disqualifications" not in tables(merged)
@@ -75,17 +75,17 @@ def test_an_older_source_with_the_empty_table_merges_into_a_new_file(tmp_path: p
     # the mirror direction: a new source merges into an older file
     dest, new_source = old_file(tmp_path / "results.db"), tmp_path / "new-shard.db"
     results_seed.score(new_source, "setup.n0.p1.w2", "gemm", 2, 3.0)
-    results_db.merge(dest, [new_source])
+    results_merge.merge(dest, [new_source])
     assert grade_count(dest) == 2
-    assert "disqualifications" not in tables(dest) and version(dest) == results_db.SCHEMA_VERSION
+    assert "disqualifications" not in tables(dest) and version(dest) == results_schema.SCHEMA_VERSION
 
 
 def test_an_older_file_with_a_withdrawn_grade_is_refused_and_left_as_it_was(tmp_path: pathlib.Path) -> None:
     path = old_file(tmp_path / "results.db", withdrawn=True)
     before = path.read_bytes()
 
-    with pytest.raises(results_db.SchemaVersionError, match="disqualifications"):
-        results_db.open_db(path)
+    with pytest.raises(results_schema.SchemaVersionError, match="disqualifications"):
+        results_schema.open_db(path)
 
     assert version(path) == BEFORE and "disqualifications" in tables(path)
     with contextlib.closing(sqlite3.connect(path)) as conn:
@@ -97,6 +97,6 @@ def test_an_older_file_with_a_withdrawn_grade_is_refused_and_left_as_it_was(tmp_
     results_seed.score(merged, "setup.n0.p1.w2", "gemm", 2, 3.0)
     kept = tmp_path / "kept.db"
     shutil.copy(merged, kept)
-    with pytest.raises(results_db.SchemaVersionError, match="disqualifications"):
-        results_db.merge(merged, [withdrawn_source])
-    assert results_db.held_rows(merged) == results_db.held_rows(kept)
+    with pytest.raises(results_schema.SchemaVersionError, match="disqualifications"):
+        results_merge.merge(merged, [withdrawn_source])
+    assert results_rewrite.held_rows(merged) == results_rewrite.held_rows(kept)

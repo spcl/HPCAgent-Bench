@@ -16,7 +16,7 @@ import pytest
 from matplotlib.markers import MarkerStyle
 
 from hpcagent_bench import paths, study_tags
-from hpcagent_bench.stats import palette, population
+from hpcagent_bench.stats import palette, population_answers
 from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.figures import kernel_runs, per_kernel
 from tests import repeat_runs_stub as stub
@@ -49,7 +49,7 @@ def stub_observations() -> pd.DataFrame:
 
 
 def costed_runs(frame: pd.DataFrame) -> pd.DataFrame:
-    return kernel_runs.run_costs(frame, population.designed_runs(frame))
+    return kernel_runs.run_costs(frame, population_answers.designed_runs(frame))
 
 
 @pytest.mark.parametrize(
@@ -126,7 +126,7 @@ def test_unsolved_runs_draw_the_cross_at_1x_like_the_per_kernel_figure() -> None
     run: the cross overlay is style.point_mark's ``delivered=False`` mark, so it is counted by its
     own marker path (the transformed path is what a scatter stores)."""
     runs = costed_runs(stub_observations())
-    unsolved = int((runs[population.RUN_STATE_COLUMN] == population.RunState.UNSOLVED).sum())
+    unsolved = int((runs[population_answers.RUN_STATE_COLUMN] == population_answers.RunState.UNSOLVED).sum())
     assert unsolved, "the stub must carry unsolved runs, or this test proves nothing"
     fig = kernel_runs.kernel_runs_figure(runs, list(stub.KERNELS), allow_owed=True)
     styled = MarkerStyle("x")
@@ -142,7 +142,7 @@ def test_unsolved_runs_draw_the_cross_at_1x_like_the_per_kernel_figure() -> None
 def test_the_key_names_the_unsolved_cross_like_the_per_kernel_figure() -> None:
     """The key's unsolved entry is the cross itself, drawn and edged as per_kernel.status_handles
     draws it, so what a reader cannot read off the axes is keyed."""
-    states = {population.RunState.SOLVED, population.RunState.UNSOLVED}
+    states = {population_answers.RunState.SOLVED, population_answers.RunState.UNSOLVED}
     (entry,) = [
         handle for handle in kernel_runs.key_entries([], states, kernel_runs.Mode.BOX)
         if handle.get_label() == kernel_runs.UNSOLVED_LABEL
@@ -165,7 +165,7 @@ def test_the_script_writes_the_figure_and_the_runs_behind_it(tmp_path: pathlib.P
     table = pd.read_csv(tmp_path / "temperature.csv", keep_default_na=False)
     assert sorted(table["condition"].unique()) == ["", "t0", "t1.5"]
     assert len(table) == len(SUFFIXES) * len(stub.SETUPS) * len(stub.KERNELS) * stub.RUNS
-    assert set(table[population.RUN_STATE_COLUMN]) <= set(population.RunState.texts())
+    assert set(table[population_answers.RUN_STATE_COLUMN]) <= set(population_answers.RunState.texts())
 
 
 @pytest.mark.parametrize(

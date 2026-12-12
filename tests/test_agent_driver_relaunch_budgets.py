@@ -30,7 +30,7 @@ from typing import TextIO
 import pytest
 
 from hpcagent_bench import paths
-from tests.fresh_module import module_at
+from tests.fresh_module import module_at, set_in_driver
 
 REPO = paths.ROOT
 FIXTURES = REPO / "tests" / "fixtures" / "claude_driver_golden"
@@ -162,15 +162,18 @@ def test_a_relaunch_waits_only_the_remaining_wall_clock_not_a_fresh_one(
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     with capture.isolated(tmp_path, run_env(AGENT_TIMEOUT_SECONDS="100")):
         driver = capture.load_driver(DRIVER)
-        driver.subprocess = types.SimpleNamespace(
-            Popen=spawn,
-            STDOUT=subprocess.STDOUT,
-            TimeoutExpired=subprocess.TimeoutExpired,
-            SubprocessError=subprocess.SubprocessError,
-            run=subprocess.run,
+        set_in_driver(
+            "subprocess",
+            types.SimpleNamespace(
+                Popen=spawn,
+                STDOUT=subprocess.STDOUT,
+                TimeoutExpired=subprocess.TimeoutExpired,
+                SubprocessError=subprocess.SubprocessError,
+                run=subprocess.run,
+            ),
         )
-        driver.agent_cpus = lambda worker_index, agents: []
-        driver.claude_supports_flag = lambda binary, flag: True
+        set_in_driver("agent_cpus", lambda worker_index, agents: [])
+        set_in_driver("claude_supports_flag", lambda binary, flag: True)
         problem = {"id": 7, "kernel": capture.KERNEL, "language": "c", "task": capture.TASK}
         returncode = driver.run_agent(problem, 2, capture.NODE_DIR, list(capture.JUDGES), 7, 3)
 
@@ -262,16 +265,19 @@ def test_a_relaunch_starts_the_token_cap_from_zero_not_the_crashed_attempts_coun
     launches: list[int] = []
     with capture.isolated(tmp_path, run_env(AGENT_MAX_TOKENS=str(TOKEN_RESET_CAP))):
         driver = capture.load_driver(DRIVER)
-        driver.subprocess = types.SimpleNamespace(
-            Popen=slow_spawner(launches),
-            STDOUT=subprocess.STDOUT,
-            TimeoutExpired=subprocess.TimeoutExpired,
-            SubprocessError=subprocess.SubprocessError,
-            run=subprocess.run,
+        set_in_driver(
+            "subprocess",
+            types.SimpleNamespace(
+                Popen=slow_spawner(launches),
+                STDOUT=subprocess.STDOUT,
+                TimeoutExpired=subprocess.TimeoutExpired,
+                SubprocessError=subprocess.SubprocessError,
+                run=subprocess.run,
+            ),
         )
-        driver.agent_cpus = lambda worker_index, agents: []
-        driver.claude_supports_flag = lambda binary, flag: True
-        driver.TOKEN_POLL_SECONDS = 0.01
+        set_in_driver("agent_cpus", lambda worker_index, agents: [])
+        set_in_driver("claude_supports_flag", lambda binary, flag: True)
+        set_in_driver("TOKEN_POLL_SECONDS", 0.01)
         problem = {"id": 7, "kernel": capture.KERNEL, "language": "c", "task": capture.TASK}
         returncode = driver.run_agent(problem, 2, capture.NODE_DIR, list(capture.JUDGES), 7, 3)
 

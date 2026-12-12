@@ -10,7 +10,7 @@ and the guard stopped noticing".
 import ctypes.util
 
 from hpcagent_bench import osinfo
-from hpcagent_bench.harness import papi
+from hpcagent_bench.harness import papi, papi_threads
 
 #: The environment predicate the skips key on. A name, not an exception: PAPI is a system
 #: library, so its absence is a property of the host that can be stated before anything is run.
@@ -26,7 +26,7 @@ def can_count() -> bool:
     if not (osinfo.IS_LINUX and PAPI_LIBRARY):
         return False
     try:
-        return papi.perf_event_reason() is None and bool(papi.available_events())
+        return papi_threads.perf_event_reason() is None and bool(papi.available_events())
     except papi.PapiUnavailable:
         return False
 
