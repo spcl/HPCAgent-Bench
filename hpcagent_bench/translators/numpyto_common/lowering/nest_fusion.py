@@ -433,6 +433,10 @@ class NestFusion:
             elts = slice_elts(sub)
             if [e.id if isinstance(e, ast.Name) else None for e in elts] != expected:
                 return False
+        # A write-only array is a dead store, not a temp passed through the loop: contracted, its scalar loses the
+        # element type the emitter infers from the array's stores (cloudsc's llflag, declared float and set True).
+        if not any(isinstance(sub.ctx, ast.Load) for sub in accesses):
+            return False
         first = next(s for s in loop.body if any(isinstance(n, ast.Name) and n.id == name for n in walk_nodes(s)))
         if not (isinstance(first, ast.Assign) and len(first.targets) == 1 and subscript_base(first.targets[0]) == name):
             return False

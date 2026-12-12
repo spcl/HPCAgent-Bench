@@ -2719,6 +2719,13 @@ class FortranBodyEmitter(BaseEmitter):
         # the operand's own kind is not reported.
         if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "int":
             return SYMBOL_INT_TAG
+        # An outer numpy integer cast (``x.astype(np.int32)`` lowers to ``np.int32(x)``) fixes the kind the same way,
+        # whatever the operand reads: nest fusion substitutes such a cast for the int32 temp it used to be read from.
+        if isinstance(expr, ast.Call):
+            func = expr.func
+            callee = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+            if callee in NUMPY_INT_CASTS:
+                return self.int_tag(callee)
         for sub in walk_nodes(expr):
             # A NESTED int(..) cast (max(0, int(..))) resets the same way.
             if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "int":
