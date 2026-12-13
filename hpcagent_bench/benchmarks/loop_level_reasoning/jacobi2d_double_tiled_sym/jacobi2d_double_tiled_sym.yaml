@@ -20,6 +20,7 @@ parameters:
     LEN_2D: 16136
     T1: 64
     T2: 8
+trip_counts: [T1, T2]
 args:
   a: (LEN_2D,LEN_2D)
   b: {shape: "(LEN_2D,LEN_2D)", out: true}

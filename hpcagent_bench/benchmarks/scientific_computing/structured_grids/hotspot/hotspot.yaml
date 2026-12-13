@@ -36,6 +36,7 @@ parameters:
     cz: 0.02
     cpow: 1.0
     amb: 80.0
+trip_counts: [niter]
 args:
   temp: {shape: "(N, N)", partitioned: true}
   power: {shape: "(N, N)", partitioned: true}

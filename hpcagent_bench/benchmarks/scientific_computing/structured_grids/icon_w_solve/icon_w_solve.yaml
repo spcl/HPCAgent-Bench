@@ -27,6 +27,7 @@ parameters:
     NLEV: 90
     NPROMA: 2148960
     nsteps: 4
+trip_counts: [nsteps]
 args:
   z_alpha: (NLEV + 1, NPROMA)
   z_beta: (NLEV, NPROMA)

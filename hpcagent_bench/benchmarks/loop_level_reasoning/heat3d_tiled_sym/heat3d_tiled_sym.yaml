@@ -16,6 +16,7 @@ parameters:
   XL:
     LEN_3D: 638
     T: 8
+trip_counts: [T]
 args:
   a: (LEN_3D,LEN_3D,LEN_3D)
   b: {shape: "(LEN_3D,LEN_3D,LEN_3D)", out: true}

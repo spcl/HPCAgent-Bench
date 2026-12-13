@@ -47,6 +47,7 @@ config:
   horizon:
     value: 2.0
     selects: tolerance
+trip_counts: [maxiter]
 args:
   # The sampled region, drawn per seed by the initializer.
   xmin: {}

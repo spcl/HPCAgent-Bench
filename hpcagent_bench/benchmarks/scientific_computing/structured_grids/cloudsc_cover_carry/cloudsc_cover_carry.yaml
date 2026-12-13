@@ -28,6 +28,7 @@ parameters:
     KLEV: 137
     KLON: 1425451
     nsteps: 4
+trip_counts: [nsteps]
 args:
   za: (KLEV, KLON)
   zaorig: (KLEV, KLON)

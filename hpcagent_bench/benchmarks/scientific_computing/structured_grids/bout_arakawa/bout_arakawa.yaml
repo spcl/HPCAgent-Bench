@@ -37,6 +37,7 @@ parameters:
     NY: 175
     NZ: 1182
     nsteps: 10
+trip_counts: [nsteps]
 args:
   dx: {shape: "(NX, NY)", partitioned: true}
   dz: {shape: "(NX, NY)", partitioned: true}

@@ -48,6 +48,7 @@ parameters:
     NY: 209
     NZ: 232
     nsteps: 45
+trip_counts: [nsteps]
 args:
   B0: (NX, NY, 1)
   B0phi_ydown: (NX, NY, NZ)

@@ -16,6 +16,7 @@ parameters:
   XL:
     N: 5191
     TSTEPS: 20
+trip_counts: [TSTEPS]
 args:
   A: {shape: "(N,N)", out: true}
   B: {shape: "(N,N)", out: true}

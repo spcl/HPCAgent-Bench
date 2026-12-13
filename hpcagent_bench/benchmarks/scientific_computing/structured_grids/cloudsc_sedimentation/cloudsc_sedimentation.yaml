@@ -28,6 +28,7 @@ parameters:
     KLEV: 137
     KLON: 759132
     nsteps: 2
+trip_counts: [nsteps]
 args:
   za: (KLEV, KLON)
   zdtgdp: (KLEV, KLON)
