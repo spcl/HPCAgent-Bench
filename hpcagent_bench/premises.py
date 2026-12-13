@@ -53,7 +53,7 @@ from hpcagent_bench.support.bindings.contract import binding_from_spec
 if TYPE_CHECKING:
     import sympy
     from dace.frontend.python.parser import DaceProgram
-    from dace.symbolic_facts import DataFact
+    from dace.symbolic_facts import Premise
 
     from hpcagent_bench.spec import BenchSpec
 
@@ -73,7 +73,7 @@ __all__ = [
     "active",
     "apply_to_program",
     "check",
-    "dace_facts",
+    "dace_premises",
     "duplicate_entries",
     "key",
     "lookup",
@@ -156,7 +156,7 @@ class PremiseSpec:
     :ivar params: The parameters it takes, with their defaults (``None``: optional, unset).
     :ivar required: The parameters a use must set.
     :ivar rank_one: Applies only to one-dimensional arrays.
-    :ivar dace: The ``dace.symbolic.DataFact`` list dace is told for an array subject.
+    :ivar dace: The ``dace.symbolic.Premise`` list dace is told for an array subject.
     :ivar validate: A static check against the manifest; returns the problem, or ``None``.
     :ivar shape_inputs: ``(value, params, data) -> value``: reshapes a drawn array to satisfy the premise before the
         check (for a premise a declarative draw cannot express).
@@ -171,7 +171,7 @@ class PremiseSpec:
     params: Mapping[str, Scalar | None] = field(default_factory=lambda: MappingProxyType({}))
     required: frozenset[str] = frozenset()
     rank_one: bool = False
-    dace: Callable[[Context], "list[DataFact]"] | None = None
+    dace: Callable[[Context], "list[Premise]"] | None = None
     validate: Callable[[Context], str | None] | None = None
     shape_inputs: Callable[[object, Mapping[str, Scalar | None], Mapping[str, object]], object] | None = None
     violator: Callable[[np.ndarray, np.random.Generator], np.ndarray] | None = None
@@ -268,13 +268,14 @@ def last_index(ctx: Context) -> "sympy.Expr":
     return cast("sympy.Expr", symbolic.pystr_to_symbolic(f"({ctx.shape[0]}) - 1"))
 
 
-def data_fact(
-    kind: str, lo: "sympy.Expr | None" = None, hi: "sympy.Expr | None" = None, segments: str | None = None
-) -> "DataFact":
-    """``dace.symbolic.DataFact(DataFactKind.<kind>, lo, hi, segments=segments)``."""
+def dace_premise(
+    kind: str, lo: "sympy.Expr | None" = None, hi: "sympy.Expr | None" = None, **kwargs: object
+) -> "Premise":
+    """``dace.symbolic.Premise(PremiseKind.<kind>, lo, hi, **kwargs)``; ``kwargs`` are ``Premise`` fields
+    (``segments``, ``width``, ``partners``, ``grid``)."""
     from dace import symbolic  # deferred: dace is heavy and only the dace hooks need it
 
-    return symbolic.DataFact(symbolic.DataFactKind[kind], lo, hi, segments=segments)
+    return symbolic.Premise(symbolic.PremiseKind[kind], lo, hi, **kwargs)  # pyright: ignore[reportArgumentType]
 
 
 def zero() -> "sympy.Expr":
@@ -594,96 +595,73 @@ def hermitian_validate(ctx: Context) -> str | None:
     return None
 
 
-def bounded_dace(ctx: Context) -> "list[DataFact]":
+def bounded_dace(ctx: Context) -> "list[Premise]":
     import sympy  # deferred: only the dace hooks need it
 
     low, high = (
         None if side is None else cast("sympy.Expr", sympy.sympify(side))
         for side in (ctx.params.get("low"), ctx.params.get("high"))
     )
-    return [data_fact("BOUNDED", low, high)]
+    return [dace_premise("BOUNDED", low, high)]
 
 
-def nondecreasing_dace(ctx: Context) -> "list[DataFact]":
-    return [data_fact("NONDECREASING", zero(), last_index(ctx))]
+def nondecreasing_dace(ctx: Context) -> "list[Premise]":
+    return [dace_premise("NONDECREASING", zero(), last_index(ctx))]
 
 
-def nondecreasing_last_axis_dace(ctx: Context) -> "list[DataFact]":
+def nondecreasing_last_axis_dace(ctx: Context) -> "list[Premise]":
     # dace states no per-row order of an N-D array: the prompt states it alone
     return nondecreasing_dace(ctx) if len(ctx.shape) == 1 else []
 
 
-def permutation_dace(ctx: Context) -> "list[DataFact]":
+def permutation_dace(ctx: Context) -> "list[Premise]":
     from dace import symbolic  # deferred: dace is heavy and only the dace hooks need it
 
     return [symbolic.permutation(zero(), last_index(ctx))]
 
 
-def segment_injective_dace(ctx: Context) -> "list[DataFact]":
-    return [data_fact("SEGMENT_INJECTIVE", segments=str(ctx.params["segments"]))]
+def segment_injective_dace(ctx: Context) -> "list[Premise]":
+    return [dace_premise("SEGMENT_INJECTIVE", segments=str(ctx.params["segments"]))]
 
 
-def guarded_fact(kind: str, **kwargs: object) -> "list[DataFact]":
-    """``[DataFact(DataFactKind.<kind>, **kwargs)]``, or none while the pinned dace has no such kind: the
-    prompt and the input check state the premise alone, as ``level_schedule`` does. ``kwargs`` are ``DataFact``
-    keywords (``segments``, ``partners``, ``grid``)."""
+def injective_last_axis_dace(ctx: Context) -> "list[Premise]":
+    # one-dimensional gets INJECTIVE (its rows are its entries)
+    return [dace_premise("INJECTIVE")] if len(ctx.shape) == 1 else [dace_premise("ROW_INJECTIVE")]
+
+
+def injective_first_axis_dace(ctx: Context) -> "list[Premise]":
+    return [dace_premise("INJECTIVE")] if len(ctx.shape) == 1 else [dace_premise("COLUMN_INJECTIVE")]
+
+
+def symmetric_last_two_axes_dace(ctx: Context) -> "list[Premise]":
+    return [dace_premise("SYMMETRIC_LAST_TWO_AXES")]
+
+
+def color_injective_dace(ctx: Context) -> "list[Premise]":
+    return [dace_premise("COLOR_INJECTIVE", segments=str(ctx.params["color"]))]
+
+
+def unique_pairs_dace(ctx: Context) -> "list[Premise]":
+    return [dace_premise("UNIQUE_PAIRS", segments=str(ctx.params["second"]))]
+
+
+def disjoint_segments_dace(ctx: Context) -> "list[Premise]":
     from dace import symbolic  # deferred: dace is heavy and only the dace hooks need it
 
-    try:
-        fact_kind = symbolic.DataFactKind[kind]
-    except KeyError:
-        return []
-    return [symbolic.DataFact(fact_kind, **kwargs)]  # pyright: ignore[reportArgumentType]
-
-
-def injective_last_axis_dace(ctx: Context) -> "list[DataFact]":
-    # one-dimensional gets INJECTIVE (its rows are its entries); an N-D row kind needs a newer dace
-    return [data_fact("INJECTIVE")] if len(ctx.shape) == 1 else guarded_fact("ROW_INJECTIVE")
-
-
-def injective_first_axis_dace(ctx: Context) -> "list[DataFact]":
-    return [data_fact("INJECTIVE")] if len(ctx.shape) == 1 else guarded_fact("COLUMN_INJECTIVE")
-
-
-def symmetric_last_two_axes_dace(ctx: Context) -> "list[DataFact]":
-    return guarded_fact("SYMMETRIC_LAST_TWO_AXES")
-
-
-def color_injective_dace(ctx: Context) -> "list[DataFact]":
-    return guarded_fact("COLOR_INJECTIVE", segments=str(ctx.params["color"]))
-
-
-def unique_pairs_dace(ctx: Context) -> "list[DataFact]":
-    return guarded_fact("UNIQUE_PAIRS", segments=str(ctx.params["second"]))
-
-
-def disjoint_segments_dace(ctx: Context) -> "list[DataFact]":
-    from dace import symbolic  # deferred: dace is heavy and only the dace hooks need it
-
-    try:
-        fn = symbolic.disjoint_segments  # pyright: ignore[reportAttributeAccessIssue]  # absent in the pinned dace
-    except AttributeError:  # the pinned dace has no disjoint_segments helper yet
-        return []
     width = cast("sympy.Expr", symbolic.pystr_to_symbolic(str(ctx.params["width"])))
-    return [fn(zero(), last_index(ctx), width)]
+    return [symbolic.disjoint_segments(zero(), last_index(ctx), width)]
 
 
-def symmetric_adjacency_dace(ctx: Context) -> "list[DataFact]":
+def symmetric_adjacency_dace(ctx: Context) -> "list[Premise]":
     block = ctx.params.get("block")
-    return guarded_fact("SYMMETRIC_ADJACENCY", segments=None if block is None else str(block))
+    return [dace_premise("SYMMETRIC_ADJACENCY", segments=None if block is None else str(block))]
 
 
-def hermitian_dace(ctx: Context) -> "list[DataFact]":
+def hermitian_dace(ctx: Context) -> "list[Premise]":
     from dace import symbolic  # deferred: dace is heavy and only the dace hooks need it
 
-    if "HERMITIAN" not in symbolic.DataFactKind.__members__:
-        return []
     grid = tuple(cast("sympy.Expr", symbolic.pystr_to_symbolic(n)) for n in grid_names(ctx.params))
-    return guarded_fact(
-        "HERMITIAN",
-        partners=(str(ctx.params["plus"]), str(ctx.params["minus"])),
-        grid=grid,
-    )
+    return [dace_premise("HERMITIAN", partners=(str(ctx.params["plus"]), str(ctx.params["minus"])), grid=grid)]
 
 
 def symmetric_adjacency_prompt(ctx: Context) -> str:
@@ -757,7 +735,7 @@ BUILTINS = (
         prompt={Subject.ARRAY: "the entries of {subject} are pairwise distinct"},
         holds=injective_holds,
         rank_one=True,
-        dace=lambda ctx: [data_fact("INJECTIVE")],
+        dace=lambda ctx: [dace_premise("INJECTIVE")],
         violator=duplicate_entries,
     ),
     PremiseSpec(
@@ -780,14 +758,14 @@ BUILTINS = (
         lean="def nonnegative [LE α] [OfNat α 0] (a : Fin n → α) : Prop := ∀ i, 0 ≤ a i",
         prompt={Subject.ARRAY: "every entry of {subject} is non-negative", Subject.SYMBOL: "{subject} is non-negative"},
         holds=nonnegative_holds,
-        dace=lambda ctx: [data_fact("NONNEGATIVE")],
+        dace=lambda ctx: [dace_premise("NONNEGATIVE")],
     ),
     PremiseSpec(
         name="positive",
         lean="def positive [LT α] [OfNat α 0] (a : Fin n → α) : Prop := ∀ i, 0 < a i",
         prompt={Subject.ARRAY: "every entry of {subject} is positive", Subject.SYMBOL: "{subject} is positive"},
         holds=positive_holds,
-        dace=lambda ctx: [data_fact("NONNEGATIVE")],  # dace has no positive kind; non-negative is what it uses
+        dace=lambda ctx: [dace_premise("POSITIVE")],
     ),
     PremiseSpec(
         name="bounded",
@@ -839,7 +817,8 @@ BUILTINS = (
         params=MappingProxyType({"levels": None, "indptr": None, "indices": None}),
         required=frozenset({"levels", "indptr", "indices"}),
         rank_one=True,
-        # shortcut: prompt and input check only; hand dace LEVEL_SCHEDULE once a dace-extended release has that kind
+        # prompt and input check only: dace's LEVEL_SCHEDULE is two premises, on the order and on `indices`, and the
+        # dace hook hands premises of its own subject alone
         validate=level_schedule_validate,
     ),
     PremiseSpec(
@@ -1068,18 +1047,18 @@ def key(spec: "BenchSpec") -> dict[str, object]:
     }
 
 
-def dace_facts(spec: "BenchSpec") -> "dict[str, list[DataFact]]":
+def dace_premises(spec: "BenchSpec") -> "dict[str, list[Premise]]":
     """The active array premises as ``@dace.program(facts=...)`` takes them."""
-    result: dict[str, list[DataFact]] = {}
+    result: dict[str, list[Premise]] = {}
     for premise, ctx in active(spec):
-        if ctx.kind is Subject.ARRAY and premise.dace is not None and (facts := premise.dace(ctx)):
-            result.setdefault(ctx.subject, []).extend(facts)
+        if ctx.kind is Subject.ARRAY and premise.dace is not None and (handed := premise.dace(ctx)):
+            result.setdefault(ctx.subject, []).extend(handed)
     return result
 
 
 def apply_to_program(spec: "BenchSpec", program: "DaceProgram") -> None:
     """Set ``program``'s facts to ``spec``'s active array premises before it is parsed."""
-    program.facts = dace_facts(spec)
+    program.facts = dace_premises(spec)
 
 
 def shape_inputs(spec: "BenchSpec", data: dict[str, object]) -> None:

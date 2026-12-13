@@ -386,10 +386,6 @@ class PipelineContext:
     #: :data:`~hpcagent_bench.frameworks.dace_options.MAXIMAL_FUSION_CAP`) instead of the fixed
     #: :data:`PARALLEL_FUSION_ROUNDS` rounds of (FuseMaps, MapCollapse). The ``parallel`` pipelines only; OFF.
     maximal: bool = False
-    #: Prune transient descriptors nothing references any more, right after ``simplify`` (the fork's
-    #: PruneUnreferencedTransients; absent on a tree without the canonicalize package). The ``parallel``
-    #: pipelines only; OFF.
-    remove_transients: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -422,9 +418,8 @@ def pipeline_parallel(sdfg: dace.SDFG, ctx: PipelineContext) -> None:
     """The parallelization pipeline, CPU or GPU, following CloudSC's stage list (minus its Fortran-specific steps).
 
     ``UniqueLoopIterators`` matters for correctness (shared iterator names make ``LoopToMap`` refuse merged
-    siblings); on GPU the offload runs last. Two residuals are opt-in via the context (default OFF, so the
-    measured pipeline is unchanged): ``remove_transients`` prunes unreferenced transient descriptors after
-    ``simplify``, and ``maximal`` repeats the fusion round until the SDFG's hash is stable."""
+    siblings); on GPU the offload runs last. One residual is opt-in via the context (default OFF, so the
+    measured pipeline is unchanged): ``maximal`` repeats the fusion round until the SDFG's hash is stable."""
     from dace.transformation.interstate.state_fusion_with_happens_before import StateFusionExtended
     from dace.transformation.pass_pipeline import Pipeline
     from dace.transformation.passes.fuse_maps import FuseMaps
@@ -441,10 +436,6 @@ def pipeline_parallel(sdfg: dace.SDFG, ctx: PipelineContext) -> None:
     # ScalarFission needs its analysis pass; the Pipeline resolves depends_on() first.
     Pipeline([ScalarFission()]).apply_pass(sdfg, {})
     sdfg.simplify()
-    if ctx.remove_transients:
-        from dace.transformation.passes.canonicalize.prune_unreferenced_transients import PruneUnreferencedTransients
-
-        PruneUnreferencedTransients().apply_pass(sdfg, {})
     sdfg.apply_transformations_repeated(StateFusionExtended)
     ParallelizeLoops().apply_pass(sdfg, {})
     sdfg.apply_transformations_repeated(StateFusionExtended)
@@ -777,7 +768,6 @@ class DaceFramework(Framework):
             symbols=premises.symbol_facts(spec),
             offloaded=offloaded,
             maximal=options.maximal,
-            remove_transients=options.remove_transients,
         )
 
     def device_tag(self) -> str:

@@ -154,7 +154,6 @@ def emit_program_sources(
     ctx = PipelineContext(
         device=dace.dtypes.DeviceType.GPU if gpu else dace.dtypes.DeviceType.CPU,
         maximal=opts.maximal,
-        remove_transients=opts.remove_transients,
     )
     if spec is not None:
         ctx = dataclasses.replace(ctx, symbols=premises.symbol_facts(spec))

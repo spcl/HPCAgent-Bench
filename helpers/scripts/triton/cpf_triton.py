@@ -6,7 +6,7 @@
 
 Per kernel, under ``WORK/<kernel>/``: ``canonical.<ext>`` (+ ``canonical_device.<ext>``), the CPF render of the
 GPU canonical SDFG with one ``// par`` / ``// seq`` hint per loop and map; ``triton.py``, the kernel text of the
-canonicalized, offloaded SDFG (without the CUDA tail of ``finalize_for_target``) after ``VectorizeGPU`` compiled under ``compiler.backend=python`` and
+canonicalized, offloaded SDFG (without the CUDA tail of ``finalize_for_target``) after ``VectorizeGPUMultiDim`` compiled under ``compiler.backend=python`` and
 ``compiler.python.tile_dialect=triton``; and ``summary.json``: the parallel form, each step's verdict, and whether
 the generated program matched the NumPy reference at preset S. ``WORK/summary.json`` collects every kernel. DaCe
 builds go to ``WORK/build``; a step that raises is recorded with its error, never fixed here.
@@ -187,7 +187,7 @@ def run_against_numpy(spec: BenchSpec, compiled: object) -> str:
 def dump_kernel(name: str, out: pathlib.Path, width: int) -> dict[str, object]:
     from dace.codegen.cpf import render
     from dace.transformation.passes.vectorization.config import VectorizeConfig
-    from dace.transformation.passes.vectorization.vectorize_gpu import VectorizeGPU
+    from dace.transformation.passes.vectorization.vectorize_multi_dim import VectorizeGPUMultiDim
 
     from hpcagent_bench.cpf.cache import device_dialect
 
@@ -218,7 +218,7 @@ def dump_kernel(name: str, out: pathlib.Path, width: int) -> dict[str, object]:
         widths = (width,) * map_rank(tiled)
         try:
             candidate = copy.deepcopy(tiled)
-            VectorizeGPU(VectorizeConfig(widths=widths, tile_programs=True)).apply_pass(candidate, {})
+            VectorizeGPUMultiDim(VectorizeConfig(widths=widths, tile_programs=True)).apply_pass(candidate, {})
         except NotImplementedError as exc:
             # A map of lower rank than the widest one refuses K-dim tiles (VectorizeMultiDim tiles one rank per
             # call), so every map takes a one-dim tile instead
@@ -226,7 +226,7 @@ def dump_kernel(name: str, out: pathlib.Path, width: int) -> dict[str, object]:
                 raise
             widths = (width,)
             candidate = copy.deepcopy(tiled)
-            VectorizeGPU(VectorizeConfig(widths=widths, tile_programs=True)).apply_pass(candidate, {})
+            VectorizeGPUMultiDim(VectorizeConfig(widths=widths, tile_programs=True)).apply_pass(candidate, {})
         tiled = candidate
         summary["widths"] = list(widths)
         libraries = gpu_library_nodes(tiled)

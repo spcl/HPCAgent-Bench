@@ -5,7 +5,6 @@ prune) and the ``hpcagent-bench dace emit`` command. Everything here is OFF by d
 are unchanged -- so the pure-plumbing tests run on any install, and every test that needs dace skips when the
 harness venv does not carry it."""
 
-import copy
 import pathlib
 import re
 import shlex
@@ -19,7 +18,6 @@ from hpcagent_bench.cli import main
 from hpcagent_bench.frameworks import dace_emit
 from hpcagent_bench.frameworks.dace_options import (
     DACE_MAXIMAL_ENV,
-    DACE_REMOVE_TRANSIENTS_ENV,
     MAXIMAL_FUSION_CAP,
     DacePipelineOptions,
     from_env,
@@ -37,8 +35,8 @@ def test_parse_flag_refuses_a_typo_instead_of_reading_it_as_off() -> None:
     with pytest.raises(ValueError, match="invalid boolean flag 'ture'"):
         parse_flag("ture")
     # No variable set, or a variable exported empty (``export VAR=``): the shipped pipeline, byte for byte.
-    assert from_env({}) == DacePipelineOptions(maximal=False, remove_transients=False)
-    assert from_env({DACE_MAXIMAL_ENV: "", DACE_REMOVE_TRANSIENTS_ENV: ""}) == DacePipelineOptions()
+    assert from_env({}) == DacePipelineOptions(maximal=False)
+    assert from_env({DACE_MAXIMAL_ENV: ""}) == DacePipelineOptions()
 
 
 # --- the fixpoint driver (pure) --------------------------------------------------------------------
@@ -141,9 +139,9 @@ def stub_emit(monkeypatch: pytest.MonkeyPatch, calls: list[object], behave: obje
 @pytest.mark.parametrize(
     ("argv", "env", "options"),
     [
-        (["--maximal"], {}, DacePipelineOptions(maximal=True, remove_transients=False)),
+        (["--maximal"], {}, DacePipelineOptions(maximal=True)),
         # A variable alone turns the residual on for the command, exactly as it does for a column's run.
-        ([], {DACE_REMOVE_TRANSIENTS_ENV: "1"}, DacePipelineOptions(maximal=False, remove_transients=True)),
+        ([], {DACE_MAXIMAL_ENV: "1"}, DacePipelineOptions(maximal=True)),
     ],
     ids=["flag", "environment"],
 )
@@ -254,23 +252,6 @@ def test_maximal_fusion_reaches_a_fixed_point(monkeypatch: pytest.MonkeyPatch) -
     before = sdfg.hash_sdfg()
     fusion_round(sdfg)
     assert sdfg.hash_sdfg() == before, "a second pass must leave the hash unchanged (the fixed point)"
-
-
-def test_remove_transients_runs_only_when_flagged(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Assembly contract: the fork's PruneUnreferencedTransients is the pass the flag gates -- absent from the
-    default pipeline, applied once by the flagged one."""
-    pytest.importorskip("dace")
-    from dace.transformation.passes.canonicalize.prune_unreferenced_transients import PruneUnreferencedTransients
-
-    from hpcagent_bench.frameworks.dace_framework import PipelineContext, pipeline_parallel
-
-    calls: list[int] = []
-    _spy_pass(monkeypatch, PruneUnreferencedTransients, calls)
-    base = _kernels().fusion_pair.to_sdfg(simplify=False)
-    pipeline_parallel(copy.deepcopy(base), PipelineContext(device=_device_cpu()))
-    assert calls == [], "the prune ran without the flag"
-    pipeline_parallel(copy.deepcopy(base), PipelineContext(device=_device_cpu(), remove_transients=True))
-    assert len(calls) == 1, "the flagged pipeline runs the prune exactly once"
 
 
 def test_dace_emit_writes_the_device_unit(tmp_path: pathlib.Path) -> None:

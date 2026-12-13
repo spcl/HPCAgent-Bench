@@ -303,7 +303,7 @@ def test_premises_are_on_by_default() -> None:
 def test_the_premises_are_stated_and_handed_to_dace_only_with_the_toggle_on() -> None:
     spec = spec_of(BLOCK)
     with config.overridden("cpf.premises", False):
-        assert premises.prose(spec) == [] and premises.dace_facts(spec) == {}
+        assert premises.prose(spec) == [] and premises.dace_premises(spec) == {}
         assert premises.key(spec)["declared"] == [] and premises.symbol_facts(spec).small == frozenset()
     with config.overridden("cpf.premises", True):
         assert premises.prose(spec) == [
@@ -317,10 +317,10 @@ def test_the_premises_are_stated_and_handed_to_dace_only_with_the_toggle_on() ->
         ]
         facts = premises.symbol_facts(spec)
         assert facts.small == {"K"} and "K" in facts.positive and "K" in facts.nonnegative
-        dace = premises.dace_facts(spec)
+        dace = premises.dace_premises(spec)
         assert set(dace) == {"perm", "ptr", "idx", "grid"}
-        assert [fact.kind.name for fact in dace["idx"]] == ["SEGMENT_INJECTIVE"]  # pyright: ignore[reportAttributeAccessIssue]
-        assert [fact.kind.name for fact in dace["grid"]] == ["BOUNDED"]  # pyright: ignore[reportAttributeAccessIssue]
+        assert [premise.kind.name for premise in dace["idx"]] == ["SEGMENT_INJECTIVE"]
+        assert [premise.kind.name for premise in dace["grid"]] == ["BOUNDED"]
 
 
 def test_the_prompt_states_the_premises_as_a_list() -> None:
@@ -397,13 +397,12 @@ def test_nondecreasing_last_axis_is_stated_but_not_handed_to_dace_on_a_matrix() 
     spec = BenchSpec.load("qe_cegterg")
     with config.overridden("cpf.premises", True):
         assert "`g2kin` is nondecreasing along `npwx` (its last C axis; each row sorted)" in premises.prose(spec)
-        assert "g2kin" not in premises.dace_facts(spec)
+        assert "g2kin" not in premises.dace_premises(spec)
 
 
-def test_symmetric_last_two_axes_is_stated_not_handed_to_dace_and_declared_by_the_qe_kernels() -> None:
+def test_symmetric_last_two_axes_is_stated_handed_to_dace_and_declared_by_the_qe_kernels() -> None:
     """``symmetric_last_two_axes`` (``a[..., p, q] == a[..., q, p]``; QE's packed pair index ``ijtoh`` and the
-    ``deeq``/``qq`` that make H and S Hermitian): the prompt states it, dace-extended 1.0.8 has no such fact kind,
-    so it is prompt-and-check only (the ``level_schedule`` shortcut)."""
+    ``deeq``/``qq`` that make H and S Hermitian): the prompt states it and dace is told SYMMETRIC_LAST_TWO_AXES."""
     declared = {
         "qe_addusxx_g": ("ijtoh",),
         "qe_newdxx_g": ("ijtoh",),
@@ -417,7 +416,8 @@ def test_symmetric_last_two_axes_is_stated_not_handed_to_dace_and_declared_by_th
             for array in arrays:
                 sentence = f"`{array}` is symmetric in its last two axes: `{array}`[..., p, q] == `{array}`[..., q, p]"
                 assert sentence in prose
-                assert array not in premises.dace_facts(spec)
+                handed = premises.dace_premises(spec)[array]
+                assert [premise.kind.name for premise in handed] == ["SYMMETRIC_LAST_TWO_AXES"]
 
 
 def test_the_trip_counts_the_validator_admits_declare_small() -> None:
@@ -480,8 +480,8 @@ def test_the_translation_hands_every_representable_premise_to_dace(kernel: str) 
     with config.overridden("cpf.premises", True):
         sdfg = cpf_canonical.parse_program(spec, impl, "fp64")
         assert not isinstance(sdfg, cpf_canonical.RenderFailure)
-        for name, facts in premises.dace_facts(spec).items():
-            assert list(sdfg.data_assumptions(name)) == facts
+        for name, declared in premises.dace_premises(spec).items():
+            assert list(sdfg.data_assumptions(name)) == declared
 
 
 # --- inputs.premises: the violator grade over a withheld premise ---------------------------------------------
@@ -733,19 +733,16 @@ def test_the_cli_forwards_regrade_premises(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_injective_last_axis_is_stated_for_qe_cegterg_and_injective_on_a_vector() -> None:
     """Each row along the last axis has distinct entries, rows may share values (qe_cegterg's ``nlk``); dace gets
-    ``ROW_INJECTIVE`` once its pin has that kind, and ``INJECTIVE`` on a vector."""
+    ``ROW_INJECTIVE``, and ``INJECTIVE`` on a vector."""
     spec = BenchSpec.load("qe_cegterg")
     with config.overridden("cpf.premises", True):
         assert any(line.startswith("the entries of each row of `nlk` along `npwx`") for line in premises.prose(spec))
-        declared = premises.dace_facts(spec).get("nlk", [])
+        declared = premises.dace_premises(spec).get("nlk", [])
         from dace import symbolic
 
-        if hasattr(symbolic.DataFactKind, "ROW_INJECTIVE"):
-            assert declared == [symbolic.DataFact(symbolic.DataFactKind.ROW_INJECTIVE)]
-        else:  # the pinned dace states no row kind: the prompt and the check state it alone
-            assert declared == []
+        assert declared == [symbolic.Premise(symbolic.PremiseKind.ROW_INJECTIVE)]
         vector = spec_of({"perm": ["injective_last_axis"]})
-        assert [fact.kind.name for fact in premises.dace_facts(vector)["perm"]] == ["INJECTIVE"]
+        assert [premise.kind.name for premise in premises.dace_premises(vector)["perm"]] == ["INJECTIVE"]
 
 
 def test_injective_first_axis_is_stated_for_lulesh_and_injective_on_a_vector() -> None:
@@ -753,20 +750,17 @@ def test_injective_first_axis_is_stated_for_lulesh_and_injective_on_a_vector() -
     spec = BenchSpec.load("lulesh")
     with config.overridden("cpf.premises", True):
         assert any(line.startswith("the entries of each column of `nodelist`") for line in premises.prose(spec))
-        declared = premises.dace_facts(spec).get("nodelist", [])
+        declared = premises.dace_premises(spec).get("nodelist", [])
         from dace import symbolic
 
-        if hasattr(symbolic.DataFactKind, "COLUMN_INJECTIVE"):
-            assert declared == [symbolic.DataFact(symbolic.DataFactKind.COLUMN_INJECTIVE)]
-        else:
-            assert declared == []
+        assert declared == [symbolic.Premise(symbolic.PremiseKind.COLUMN_INJECTIVE)]
         vector = spec_of({"perm": ["injective_first_axis"]})
-        assert [fact.kind.name for fact in premises.dace_facts(vector)["perm"]] == ["INJECTIVE"]
+        assert [premise.kind.name for premise in premises.dace_premises(vector)["perm"]] == ["INJECTIVE"]
 
 
 def test_symmetric_last_two_axes_is_stated_for_the_qe_pair_tables() -> None:
     """``a[..., p, q] == a[..., q, p]`` (QE's packed pair index ``ijtoh``, symmetric by ``init_us_1``); dace
-    receives it once its pin has the kind."""
+    receives it as ``SYMMETRIC_LAST_TWO_AXES``."""
     for kernel in ("qe_addusxx_g", "qe_newdxx_g"):
         spec = BenchSpec.load(kernel)
         with config.overridden("cpf.premises", True):
@@ -775,11 +769,8 @@ def test_symmetric_last_two_axes_is_stated_for_the_qe_pair_tables() -> None:
             )
             from dace import symbolic
 
-            declared = premises.dace_facts(spec).get("ijtoh", [])
-            if hasattr(symbolic.DataFactKind, "SYMMETRIC_LAST_TWO_AXES"):
-                assert declared == [symbolic.DataFact(symbolic.DataFactKind.SYMMETRIC_LAST_TWO_AXES)]
-            else:
-                assert declared == []
+            declared = premises.dace_premises(spec).get("ijtoh", [])
+            assert declared == [symbolic.Premise(symbolic.PremiseKind.SYMMETRIC_LAST_TWO_AXES)]
 
 
 def test_a_coloring_is_validated_checked_and_stated() -> None:
@@ -815,11 +806,8 @@ def test_a_coloring_is_validated_checked_and_stated() -> None:
         ]
         from dace import symbolic
 
-        declared = premises.dace_facts(spec).get("idx", [])
-        if hasattr(symbolic.DataFactKind, "COLOR_INJECTIVE"):
-            assert declared == [symbolic.DataFact(symbolic.DataFactKind.COLOR_INJECTIVE, segments="color")]
-        else:
-            assert declared == []
+        declared = premises.dace_premises(spec).get("idx", [])
+        assert declared == [symbolic.Premise(symbolic.PremiseKind.COLOR_INJECTIVE, segments="color")]
 
 
 def test_disjoint_segments_is_validated_checked_and_stated() -> None:
@@ -846,11 +834,8 @@ def test_unique_pairs_is_stated_for_coo_todense() -> None:
         assert "no pair (`rows`[e], `cols`[e]) occurs twice" in premises.prose(spec)
         from dace import symbolic
 
-        declared = premises.dace_facts(spec).get("rows", [])
-        if hasattr(symbolic.DataFactKind, "UNIQUE_PAIRS"):
-            assert declared == [symbolic.DataFact(symbolic.DataFactKind.UNIQUE_PAIRS, segments="cols")]
-        else:
-            assert declared == []
+        declared = premises.dace_premises(spec).get("rows", [])
+        assert declared == [symbolic.Premise(symbolic.PremiseKind.UNIQUE_PAIRS, segments="cols")]
 
 
 def test_symmetric_adjacency_is_stated_for_icon_scatter() -> None:
@@ -860,11 +845,8 @@ def test_symmetric_adjacency_is_stated_for_icon_scatter() -> None:
         assert any("symmetric neighbour table" in line for line in premises.prose(spec))
         from dace import symbolic
 
-        declared = premises.dace_facts(spec).get("nbr_idx", [])
-        if hasattr(symbolic.DataFactKind, "SYMMETRIC_ADJACENCY"):
-            assert declared == [symbolic.DataFact(symbolic.DataFactKind.SYMMETRIC_ADJACENCY, segments="nbr_blk")]
-        else:
-            assert declared == []
+        declared = premises.dace_premises(spec).get("nbr_idx", [])
+        assert declared == [symbolic.Premise(symbolic.PremiseKind.SYMMETRIC_ADJACENCY, segments="nbr_blk")]
 
 
 def test_hermitian_is_stated_for_qe_vexx_gamma() -> None:
@@ -874,13 +856,9 @@ def test_hermitian_is_stated_for_qe_vexx_gamma() -> None:
     with config.overridden("cpf.premises", True):
         prose = premises.prose(spec)
         assert any("gamma-point half" in line and "`psi`" in line for line in prose)
-        from dace import symbolic
 
-        declared = premises.dace_facts(spec).get("psi", [])
-        if hasattr(symbolic.DataFactKind, "HERMITIAN"):
-            assert [fact.partners for fact in declared] == [("nl", "nlm")]
-        else:
-            assert declared == []
+        declared = premises.dace_premises(spec).get("psi", [])
+        assert [premise.partners for premise in declared] == [("nl", "nlm")]
 
 
 def test_cg_indices_are_bounded_to_int32() -> None:
@@ -888,7 +866,8 @@ def test_cg_indices_are_bounded_to_int32() -> None:
     spec = BenchSpec.load("cg")
     with config.overridden("cpf.premises", True):
         assert "every entry of `A_indices` is in [0, 2147483647]" in premises.prose(spec)
-        facts = premises.dace_facts(spec)["A_indices"]
-        assert [fact.kind.name for fact in facts] == ["SEGMENT_INJECTIVE", "BOUNDED"]
-        bounded = facts[1]
-        assert (int(bounded.lo), int(bounded.hi)) == (0, 2**31 - 1)  # pyright: ignore[reportAttributeAccessIssue]
+        declared = premises.dace_premises(spec)["A_indices"]
+        assert [premise.kind.name for premise in declared] == ["SEGMENT_INJECTIVE", "BOUNDED"]
+        bounded = declared[1]
+        assert bounded.lo is not None and bounded.hi is not None
+        assert (int(bounded.lo), int(bounded.hi)) == (0, 2**31 - 1)

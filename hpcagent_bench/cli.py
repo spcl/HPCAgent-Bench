@@ -500,7 +500,6 @@ def build_parser() -> argparse.ArgumentParser:
     dsub = dc.add_subparsers(dest="dace_cmd", required=True)
     from hpcagent_bench.frameworks.dace_options import (
         DACE_MAXIMAL_ENV,
-        DACE_REMOVE_TRANSIENTS_ENV,
         MAXIMAL_FUSION_CAP,
     )
 
@@ -538,13 +537,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="repeat the (FuseMaps, MapCollapse, StateFusionExtended) round until the SDFG's hash is stable "
         f"(cap {MAXIMAL_FUSION_CAP}) instead of the fixed two rounds; also {DACE_MAXIMAL_ENV}=1",
-    )
-    de.add_argument(
-        "--remove-transients",
-        action="store_true",
-        default=False,
-        help="prune transient descriptors nothing references any more, after simplify; "
-        f"also {DACE_REMOVE_TRANSIENTS_ENV}=1",
     )
     de.add_argument(
         "--frame",

@@ -1,11 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The opt-in SDFG-pipeline residuals shared by the DaCe framework and the ``dace emit`` command: the
-fusion-to-a-fixpoint stage (:data:`DACE_MAXIMAL_ENV`) and the unreferenced-transient prune
-(:data:`DACE_REMOVE_TRANSIENTS_ENV`). Both default OFF -- the shipped pipelines are measured with the
-fixed :data:`~hpcagent_bench.frameworks.dace_framework.PARALLEL_FUSION_ROUNDS` rounds and no prune, so an
-environment that merely defines the variables, or a config that leaves them empty, changes nothing.
+"""The opt-in SDFG-pipeline residual shared by the DaCe framework and the ``dace emit`` command: the
+fusion-to-a-fixpoint stage (:data:`DACE_MAXIMAL_ENV`). It defaults OFF -- the shipped pipelines are measured with
+the fixed :data:`~hpcagent_bench.frameworks.dace_framework.PARALLEL_FUSION_ROUNDS` rounds, so an environment that
+merely defines the variable, or a config that leaves it empty, changes nothing.
 
 This module is imported by modules that import dace, so it must never import dace itself."""
 
@@ -15,7 +14,6 @@ from dataclasses import dataclass
 
 __all__ = [
     "DACE_MAXIMAL_ENV",
-    "DACE_REMOVE_TRANSIENTS_ENV",
     "MAXIMAL_FUSION_CAP",
     "DacePipelineOptions",
     "env_flag",
@@ -27,10 +25,6 @@ __all__ = [
 #: Environment flag for the maximal-fusion stage: repeat (FuseMaps, MapCollapse, StateFusionExtended) until the
 #: SDFG's hash is stable instead of the fixed two (FuseMaps, MapCollapse) rounds.
 DACE_MAXIMAL_ENV = "HPCAGENT_BENCH_DACE_MAXIMAL"
-
-#: Environment flag for the transient-removal pass: prune transient descriptors no node, memlet, symbol or code
-#: string names any more (the fork's PruneUnreferencedTransients), right after ``simplify``.
-DACE_REMOVE_TRANSIENTS_ENV = "HPCAGENT_BENCH_DACE_REMOVE_TRANSIENTS"
 
 #: Upper bound on maximal-fusion rounds. The fixpoint normally arrives well before this; the cap exists so a
 #: pass pair that never settles (a hash that keeps changing without converging) terminates regardless.
@@ -62,22 +56,17 @@ def env_flag(name: str, *, default: bool = False, environ: Mapping[str, str] | N
 
 @dataclass(frozen=True, slots=True)
 class DacePipelineOptions:
-    """The two opt-in pipeline residuals, as :func:`from_env` parses them and the ``dace emit`` CLI flags
-    override them. Both OFF: a :class:`~hpcagent_bench.frameworks.dace_framework.PipelineContext` built from the
+    """The opt-in pipeline residual, as :func:`from_env` parses it and the ``dace emit`` CLI flag overrides it.
+    OFF: a :class:`~hpcagent_bench.frameworks.dace_framework.PipelineContext` built from the
     defaults runs the shipped pipeline, byte for byte."""
 
     #: Fusion to a fixed point instead of the fixed two rounds.
     maximal: bool = False
-    #: The unreferenced-transient prune after ``simplify``.
-    remove_transients: bool = False
 
 
 def from_env(environ: Mapping[str, str] | None = None) -> DacePipelineOptions:
-    """The options the environment turns on (:data:`DACE_MAXIMAL_ENV`, :data:`DACE_REMOVE_TRANSIENTS_ENV`)."""
-    return DacePipelineOptions(
-        maximal=env_flag(DACE_MAXIMAL_ENV, environ=environ),
-        remove_transients=env_flag(DACE_REMOVE_TRANSIENTS_ENV, environ=environ),
-    )
+    """The options the environment turns on (:data:`DACE_MAXIMAL_ENV`)."""
+    return DacePipelineOptions(maximal=env_flag(DACE_MAXIMAL_ENV, environ=environ))
 
 
 def iterate_to_fixpoint(round_fn: Callable[[], object], fingerprint_fn: Callable[[], object], *, cap: int) -> int:
