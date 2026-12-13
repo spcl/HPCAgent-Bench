@@ -681,6 +681,7 @@ def kernel_comparison(
     )
     rows = [dataclasses.replace(row, label=(labels or {}).get(row.framework, row.label)) for row in rows]
     write_tables(rows, out)
+    print_intervals(rows, baseline)
     tokens = token_summary_table(rows)
     if not tokens.empty:
         tokens.to_csv(out.with_name(f"{out.name}-tokens-summary.csv"), index=False)
@@ -697,3 +698,27 @@ def write_tables(rows: Sequence[Row], stem: pathlib.Path) -> tuple[pathlib.Path,
     table(rows).to_csv(per_kernel, index=False)
     summary_table(rows).to_csv(per_row, index=False)
     return per_kernel, per_row
+
+
+def print_intervals(rows: Sequence[Row], baseline: str) -> None:
+    """Print, per row and kernel, the speedup and the confidence interval the figure draws around it (stdout).
+
+    The ends are the rows' ``ratios_low`` / ``ratios_high``, the very values :func:`kernel_figure` hands to
+    ``per_kernel.kernel_cells``: a bar is drawn only where both ends are finite and ``low < high`` (``drawn``).
+    No interval means no timed runs were kept for a side (``reps_ms``) or there is no spread in them."""
+    confidence = 100.0 * (1.0 - summary.default_alpha())
+    for row in rows:
+        kernels = sorted(row.ratios)
+        if not kernels:
+            continue
+        width = max(len("kernel"), *(len(k) for k in kernels))
+        print(f"\n{row.label}: speedup over {baseline} with its {confidence:g}% confidence interval")
+        print(f"  {'kernel':<{width}}  {'speedup':>12}  {'ci_low':>12}  {'ci_high':>12}  drawn")
+        for kernel in kernels:
+            ratio = row.ratios[kernel]
+            low = row.ratios_low.get(kernel, math.nan)
+            high = row.ratios_high.get(kernel, math.nan)
+            drawn = math.isfinite(low) and math.isfinite(high) and low < high
+            ends = (f"{low:>12.6g}", f"{high:>12.6g}") if drawn else (f"{'-':>12}", f"{'-':>12}")
+            note = "" if row.delivered.get(kernel, True) else "  (not delivered: 1x placeholder)"
+            print(f"  {kernel:<{width}}  {ratio:>12.6g}  {ends[0]}  {ends[1]}  {'yes' if drawn else 'no'}{note}")
