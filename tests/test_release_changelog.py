@@ -8,6 +8,7 @@ takes the EXACT heading block out of the script (never retyped) and runs only th
 
 import datetime
 import pathlib
+import re
 import subprocess
 import tomllib
 
@@ -66,16 +67,21 @@ def test_neither_heading_dies_naming_both(tmp_path: pathlib.Path) -> None:
     assert "## Unreleased" in done.stderr and "## 1.0.7 (unreleased)" in done.stderr
 
 
+# Reproducer: release.sh dates the top heading to ``## X.Y.Z (YYYY-MM-DD)`` on the release commit itself; rejecting
+# that heading made tag CI (v1.1.0 run 49169175908) fail unit[1] and skip the HF dataset release push.
 def test_checkout_changelog_has_a_releasable_top_section() -> None:
-    """The repo's own CHANGELOG opens with a heading the gate accepts, so the next release does not die there."""
+    """The repo's own CHANGELOG opens with a heading the gate accepts (or the dated heading of the current release
+    commit itself), so neither a tagged release commit nor the next release dies there."""
     with (paths.ROOT / "pyproject.toml").open("rb") as handle:
         old = tomllib.load(handle)["project"]["version"]
     major, minor, patch = (int(part) for part in old.split("."))
     # release.sh releases an untagged version as written, else the next patch; CI clones carry no tags, so both pass.
+    # On the tagged release commit itself, release.sh has just dated ``## {old} (YYYY-MM-DD)``.
     staged = (f"## {old} (unreleased)", f"## {major}.{minor}.{patch + 1} (unreleased)", "## Unreleased")
     top = next(
         line
         for line in (paths.ROOT / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
         if line.startswith("## ")
     )
-    assert top in staged, top
+    released = bool(re.fullmatch(rf"## {re.escape(old)} \(\d{{4}}-\d{{2}}-\d{{2}}\)", top))
+    assert top in staged or released, top
