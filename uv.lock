@@ -1354,7 +1354,7 @@ wheels = [
 
 [[package]]
 name = "dace-extended"
-version = "1.1.1"
+version = "1.0.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astunparse" },
@@ -1370,15 +1370,16 @@ dependencies = [
     { name = "ordered-set" },
     { name = "packaging" },
     { name = "ply" },
+    { name = "pygments" },
     { name = "pyyaml" },
     { name = "scikit-build" },
     { name = "sympy" },
     { name = "typing-extensions" },
     { name = "z3-solver" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/76/21/a41f91aaff537b0fe7d8e4a25141521a469d0fc34ff86496f6d1becf1a22/dace_extended-1.1.1.tar.gz", hash = "sha256:b1d7b6a221158f6c766875b7bbb852bad81a95fd8bcb42cc18be1c319f019ebb", size = 9761870, upload-time = "2026-12-13T09:00:13.97Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/98/e4021b2b4a1d6e835b746bf939fe65d80cbf40fe072dd4e3c140aadaf6f8/dace_extended-1.0.8.tar.gz", hash = "sha256:f024306e9309885973d9feac06935bd3c305aae401c33c97be4edbcdc2f192e7", size = 9658429, upload-time = "2026-12-03T20:09:16.043Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cc/17/75822e88faa6e6eb52e089fbb8080411144cf2dd5266943c77b3920a7990/dace_extended-1.1.1-py3-none-any.whl", hash = "sha256:7aecdd4d5318eb9b27f8e32eed13b6102b9c63a7efc060056982b3a4b8ed523d", size = 10690170, upload-time = "2026-12-13T09:00:10.389Z" },
+    { url = "https://files.pythonhosted.org/packages/99/57/58a361d80bec5509403f6d4ef38f1715246dfe2a9e9655eb7ad669943f33/dace_extended-1.0.8-py3-none-any.whl", hash = "sha256:5da043d95ccbaa20e839d17a49142332d509f82622633c0228e5044f2751e1e2", size = 10608217, upload-time = "2026-12-03T20:09:13.308Z" },
 ]
 
 [[package]]
@@ -2435,7 +2436,7 @@ requires-dist = [
     { name = "cuda-tile", marker = "extra == 'nvgpu'" },
     { name = "cupy", marker = "platform_machine == 'x86_64' and extra == 'amdgpu'" },
     { name = "cupy-cuda13x", marker = "extra == 'nvgpu'" },
-    { name = "dace-extended", specifier = ">=1.1.1" },
+    { name = "dace-extended", specifier = ">=1.0.8" },
     { name = "dace-relayout", specifier = ">=0.1.2" },
     { name = "datasets", specifier = ">=2.17" },
     { name = "einops" },
