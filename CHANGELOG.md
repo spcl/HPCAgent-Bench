@@ -30,6 +30,11 @@
 
 ### Cluster launch
 
+- `submit.sh --submit` launches one fused job by default: every setup of the YAML is a line of one
+  `launch_fused.sbatch` allocation, as wide as all setups or `scheduler.max_nodes`, as long as the launcher's greedy
+  schedule needs (refused past the system's `max_time_hours`), after the prepare and golden jobs, with one pack job
+  for its runs (`runs pack --job`). Each line starts only with its whole wall clock left. `scheduler.fused: 0` keeps
+  one job per setup in waves.
 - The experiment YAML is the only channel of a run key in `submit.sh`: it drops an exported `LANGUAGES`, `PACKETS`,
   `HARNESSES`, `TEMPERATURES`, `REPEAT`, `HOLD`, `DEADLINE` and the rest of the run keys, and takes the code's default
   for a key the YAML omits. `libraries_of` and `scheduler.deadline` are the YAML keys of the two that had none.

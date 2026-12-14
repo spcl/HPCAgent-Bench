@@ -341,9 +341,10 @@ def test_an_unquoted_scheduler_time_is_refused(tmp_path: pathlib.Path) -> None:
     assert run_ok(tmp_path, {"scheduler": {"time": "12:00:00"}}).scheduler == (("time", "12:00:00"),)
 
 
-def test_scheduler_hold_is_zero_or_one(tmp_path: pathlib.Path) -> None:
-    assert "scheduler.hold" in run_err(tmp_path, {"scheduler": {"hold": "yes"}})
-    assert "scheduler.hold" in run_err(tmp_path, {"scheduler": {"hold": 2}})
+@pytest.mark.parametrize("key", ["hold", "fused"])
+def test_scheduler_switches_are_zero_or_one(tmp_path: pathlib.Path, key: str) -> None:
+    assert f"scheduler.{key}" in run_err(tmp_path, {"scheduler": {key: "yes"}})
+    assert f"scheduler.{key}" in run_err(tmp_path, {"scheduler": {key: 2}})
     assert run_ok(tmp_path, {"scheduler": {"hold": 0}}).scheduler == (("hold", 0),)
 
 

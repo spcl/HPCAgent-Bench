@@ -301,3 +301,57 @@ def test_an_agent_job_chains_only_the_pack_of_its_episodes_after_it(tmp_path: pa
 def test_pack_after_0_chains_nothing_after_the_agent_job(tmp_path: pathlib.Path) -> None:
     _, _, others = run_submit_setup_job_probe(tmp_path, {"PACK_AFTER": "0"})
     assert others == []
+
+
+def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp_path: pathlib.Path) -> None:
+    """scheduler.fused (the default): two setups become two lines of one launch_fused.sbatch job, as wide as both and
+    as long as the longer, after the prep jobs; each line waits for its own whole wall clock. One pack job packs every
+    run of that job (<job id><k>) under the setups' run root once it ends."""
+    for name, nodes in (("a", 1), ("b", 2)):
+        (tmp_path / f".env.{name}").write_text(
+            f"INFERENCE_NODES={nodes}\nAGENT_NODES=1\nJUDGE_NODES=1\nRUN_ROOT=${{SCRATCH:?}}/runs/exp\n"
+        )
+    calls = tmp_path / "sbatch-calls"
+    calls.mkdir()
+    bash_stub(
+        tmp_path / "bin",
+        "sbatch",
+        f'n=$(ls "{calls}" | wc -l); printf "%s\\n" "$@" > "{calls}/$n"\nprintf "99900$n\\n"\n',
+    )
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        "set -eu\n"
+        f". {CLUSTER_DIR / 'setup_nodes.sh'}\n"
+        f". {CLUSTER_DIR / 'submit_common.sh'}\n"
+        f'cd "{tmp_path}"\n'
+        f'WAVE_ENVS=("{tmp_path}/.env.a" "{tmp_path}/.env.b") WAVE_SETUPS=(a b) WAVE_WALLTIMES=(02:00:00 05:00:00)\n'
+        'plan_fused ""\nsubmit_fused "" "" "77:78"\n'
+    )
+    (tmp_path / "site.env").write_text("")
+    env = {
+        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+        "USER": "tester",
+        "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
+        "HPCAGENT_BENCH_SITE_ENV": str(tmp_path / "site.env"),
+        "SUBMITTING": "1",
+        "HPCAGENT_BENCH_REPO": str(tmp_path),  # outside git: no frozen tree, the lines run this checkout
+        "SBATCH_ACCOUNT": "project",
+        "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4",
+        "SCRATCH": str(tmp_path),
+        "EXPERIMENT": "exp",
+        "PACK_AFTER": "1",
+    }
+    result = subprocess.run(
+        [BASH, str(probe)], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    launcher, pack = ((calls / str(n)).read_text().splitlines() for n in range(2))
+    instances = pathlib.Path(launcher[-1])
+    assert launcher[-2] == str(CLUSTER_DIR / "launch_fused.sbatch")
+    assert {"--nodes=7", "--time=05:00:00", "--dependency=afterany:77:78", "--job-name=fused-exp"} <= set(launcher)
+    assert [line.split()[:4] for line in instances.read_text().splitlines()] == [
+        ["a", "3", str(tmp_path), "FUSED_LINE_MIN_LEFT=7200"],
+        ["b", "4", str(tmp_path), "FUSED_LINE_MIN_LEFT=18000"],
+    ]
+    assert pack[-5:] == [str(CLUSTER_DIR / "pack.sbatch"), "--remove-loose", "--job", "999000", f"{tmp_path}/runs/exp"]
+    assert "--dependency=afterany:999000" in pack

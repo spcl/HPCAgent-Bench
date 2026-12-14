@@ -5,9 +5,10 @@
 
     fused_plan.py <instances> [--max-nodes N] [--max-hours H] < lines
 
-Each stdin line is one staged setup, tab-separated: ``<name> <nodes> <walltime> <checkout> <env file>``. The
-instances file gets one launcher line per setup, in input order, each with ``FUSED_LINE_MIN_LEFT`` set to its
-walltime: a setup never starts without its whole wall clock. The allocation is ``--max-nodes`` nodes (every setup at
+Each stdin line is one staged setup, tab-separated: ``<name> <nodes> <walltime> <checkout> <words> <env file>``,
+``<words>`` the line's own space-separated ``KEY=VALUE`` words (may be empty). The instances file gets one launcher
+line per setup, in input order, each with ``FUSED_LINE_MIN_LEFT`` set to its walltime: a setup never starts without
+its whole wall clock. The allocation is ``--max-nodes`` nodes (every setup at
 once when unset) and the makespan of the launcher's own greedy schedule on them: whenever nodes free up, every
 queued line that fits starts, in file order. Prints ``nodes=<N>`` and ``time=<HH:MM:SS>``. A setup wider than the
 allocation, or a makespan past ``--max-hours``, is refused.
@@ -33,24 +34,27 @@ class Line(BaseModel):
     nodes: PositiveInt
     seconds: PositiveInt
     checkout: pathlib.Path
+    words: tuple[str, ...]
     env: pathlib.Path
 
     def text(self) -> str:
         """The instances-file line."""
-        return f"{self.name} {self.nodes} {self.checkout} FUSED_LINE_MIN_LEFT={self.seconds} {self.env}\n"
+        words = " ".join((f"FUSED_LINE_MIN_LEFT={self.seconds}", *self.words))
+        return f"{self.name} {self.nodes} {self.checkout} {words} {self.env}\n"
 
 
 def parse(rows: Sequence[str]) -> list[Line]:
     """The setups of the tab-separated ``rows``."""
     lines = []
     for row in rows:
-        name, nodes, walltime, checkout, env = row.rstrip("\n").split("\t")
+        name, nodes, walltime, checkout, words, env = row.rstrip("\n").split("\t")
         lines.append(
             Line(
                 name=name,
                 nodes=int(nodes),
                 seconds=seconds_of(walltime),
                 checkout=pathlib.Path(checkout),
+                words=tuple(words.split()),
                 env=pathlib.Path(env),
             )
         )

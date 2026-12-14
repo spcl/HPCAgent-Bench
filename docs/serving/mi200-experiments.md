@@ -67,7 +67,8 @@ itself (`scheduler.deadline`, `AGENT_TIMEOUT_SECONDS`), because every row uses t
 - **Its own study.** mi200 rows are a different hardware of record. Give them their own `record_study` and never
   mix them into an mi300 study's tables.
 - **Node budget.** The partition has 13 nodes; at 3 nodes per setup, at most 4 setups run at once. Check
-  `sinfo -p mi200` and `squeue -p mi200` first, and use `scheduler.max_nodes: 12` to split a larger study into waves.
+  `sinfo -p mi200` and `squeue -p mi200` first, and use `scheduler.max_nodes: 12` to run a larger study on a 12-node fused job, its setups
+  queued for the nodes the earlier ones free.
 - **Reservations.** Slurm never starts a job that would overlap a reservation, and maintenance reserves the mi200
   nodes too (`scontrol show res`). Pick `scheduler.time` so the job ends before the next one, with an hour or two left
   to copy the run data off.

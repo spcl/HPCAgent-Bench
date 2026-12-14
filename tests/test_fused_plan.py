@@ -10,8 +10,8 @@ import pytest
 from hpcagent_bench.cluster import fused_plan
 
 
-def row(name: str, nodes: int, walltime: str) -> str:
-    return f"{name}\t{nodes}\t{walltime}\t/code\t/site/.rendered/{name}.env\n"
+def row(name: str, nodes: int, walltime: str, words: str = "") -> str:
+    return f"{name}\t{nodes}\t{walltime}\t/code\t{words}\t/site/.rendered/{name}.env\n"
 
 
 def test_every_setup_at_once_takes_the_longest_walltime() -> None:
@@ -42,8 +42,11 @@ def test_a_makespan_past_the_time_limit_is_refused() -> None:
 def test_each_line_carries_its_walltime_as_its_start_floor(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A setup never starts without its whole wall clock: launch_fused.sbatch drops it instead."""
-    monkeypatch.setattr("sys.stdin", io.StringIO(row("a", 2, "1-01:00:00")))
+    """A setup never starts without its whole wall clock: launch_fused.sbatch drops it instead. Its own words (the
+    frozen tree's interpreter) follow."""
+    monkeypatch.setattr("sys.stdin", io.StringIO(row("a", 2, "1-01:00:00", "HPCAGENT_BENCH_HOST_PYTHON=/code/py")))
     assert fused_plan.main([str(tmp_path / "instances.txt"), "--max-hours", "48"]) == 0
-    assert (tmp_path / "instances.txt").read_text() == "a 2 /code FUSED_LINE_MIN_LEFT=90000 /site/.rendered/a.env\n"
+    assert (tmp_path / "instances.txt").read_text() == (
+        "a 2 /code FUSED_LINE_MIN_LEFT=90000 HPCAGENT_BENCH_HOST_PYTHON=/code/py /site/.rendered/a.env\n"
+    )
     assert capsys.readouterr().out == "nodes=2\ntime=25:00:00\n"
