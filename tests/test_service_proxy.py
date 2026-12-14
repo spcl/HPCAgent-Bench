@@ -117,11 +117,13 @@ def slot_proxy(
         log.close()
 
 
-def messages(url: str, model: str, token: str | None) -> tuple[int, dict[str, object]]:
+def messages(
+    url: str, model: str, token: str | None, extra: dict[str, object] | None = None
+) -> tuple[int, dict[str, object]]:
     headers = {"content-type": "application/json", "anthropic-version": "2023-06-01"}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
-    body = json.dumps({"model": model, **ADD_REQUEST}).encode()
+    body = json.dumps({"model": model, **ADD_REQUEST, **(extra or {})}).encode()
     request = urllib.request.Request(f"{url}/v1/messages", data=body, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=180) as answer:
@@ -151,9 +153,10 @@ class MockService(http.server.BaseHTTPRequestHandler):
     a path without one with 404, so a LiteLLM that changes its upstream call fails here first."""
 
     seen: list[tuple[str, str]] = []
+    bodies: list[dict[str, object]] = []
 
     def do_POST(self) -> None:  # noqa: N802 -- the name http.server dispatches to
-        json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        MockService.bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         MockService.seen.append((self.path, self.headers.get("Authorization", "")))
         fixture = FIXTURES / fixture_name(self.path)
         recorded = json.loads(fixture.read_text()) if fixture.is_file() else {"status": 404, "body": {}}
@@ -241,6 +244,22 @@ def test_the_launcher_proxy_turns_an_openai_service_into_anthropic_tool_calls(tm
     assert tool_inputs(reply) == [{"a": 17, "b": 25}]
     assert MockService.seen == [("/v1/chat/completions", f"Bearer {upstream_key}")]
     assert_no_key_in(tmp_path, upstream_key)
+
+
+@pytest.mark.integration
+def test_the_launcher_proxy_passes_the_xhigh_rung_through(tmp_path: pathlib.Path) -> None:
+    """Regression: LiteLLM clamped the claude CLI's adaptive xhigh request to reasoning_effort high, which a Qwen3.8
+    service refuses. The ladder (effort.py) picks the rung, so the service receives xhigh."""
+    MockService.seen, MockService.bodies = [], []
+    with (
+        serving(MockService) as base_url,
+        slot_proxy(tmp_path, "mock-model", base_url, "sk-slot0") as (url, master_key),
+    ):
+        status, reply = messages(
+            url, "mock-model", master_key, {"thinking": {"type": "adaptive"}, "output_config": {"effort": "xhigh"}}
+        )
+    assert status == 200, reply
+    assert [body.get("reasoning_effort") for body in MockService.bodies] == ["xhigh"]
 
 
 class ThrottledService(MockService):
