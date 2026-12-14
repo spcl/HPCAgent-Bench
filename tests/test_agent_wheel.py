@@ -5,11 +5,11 @@ texts, with no checkout behind them. The release smoke (``helpers/scripts/releas
 The CI unit sweep runs this file, so it is also the guard that both built wheels resolve every built-in packet's agent
 and task prompt from a temporary directory, with the checkout off the import path."""
 
-import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import sysconfig
 import zipfile
 
 from hpcagent_agent import prompt_blocks
@@ -40,19 +40,18 @@ def test_the_agent_wheel_ships_and_resolves_every_prompt_text(tmp_path: pathlib.
         assert prompt_blocks.render(prompt_build.resolve_layers([name], agent=shipped)).strip(), name
 
 
-#: Run from a temporary directory with the extracted wheels first on ``PYTHONPATH`` (``argv[1]`` names them): resolves
-#: the agent and the task prompt of every built-in packet, which fails if a text, YAML or template the prompts read is not shipped.
+#: Resolves the agent and the task prompt of every built-in packet from the installed wheels (``argv[1]`` is the venv
+#: they sit in), which fails if a text, YAML or template the prompts read is not shipped.
 RESOLVE_PACKETS = """
 import sys
 
-site = sys.argv[1]
 from hpcagent_agent import prompt_blocks
 
 from hpcagent_bench import prompt_build, vocabulary
 from hpcagent_bench.harness import prompt_config
 
 for module in (prompt_blocks, prompt_build):
-    assert module.__file__.startswith(site), f"{module.__name__} imported from {module.__file__}, not the wheel"
+    assert module.__file__.startswith(sys.argv[1]), f"{module.__name__} imported from {module.__file__}, not the wheel"
 prompt_build.resolve_layers([])  # registers the shipped packets
 for packet in sorted(vocabulary.PACKETS.entries):
     assert prompt_blocks.render(prompt_build.resolve_layers([], packet)).strip(), packet
@@ -63,21 +62,20 @@ print(len(vocabulary.PACKETS.entries))
 
 
 def test_the_built_wheels_resolve_every_packets_prompts_without_the_checkout(tmp_path: pathlib.Path) -> None:
-    dist, site, cwd = tmp_path / "dist", tmp_path / "site", tmp_path / "cwd"
+    """Both wheels, installed (not editable) into a fresh venv that borrows only this environment's dependencies
+    through a ``.pth``, run from a temporary directory."""
+    uv = str(shutil.which("uv"))
+    dist, venv, cwd = tmp_path / "dist", tmp_path / "venv", tmp_path / "cwd"
     cwd.mkdir()
     for project in (paths.ROOT, paths.ROOT / "agent"):
-        subprocess.run(
-            [str(shutil.which("uv")), "build", "-q", "--wheel", "--out-dir", str(dist), str(project)], check=True
-        )
-    for wheel in dist.glob("*.whl"):
-        zipfile.ZipFile(wheel).extractall(site)
+        subprocess.run([uv, "build", "-q", "--wheel", "--out-dir", str(dist), str(project)], check=True)
+    subprocess.run([uv, "venv", "-q", "--python", sys.executable, str(venv)], check=True)
+    python = venv / "bin" / "python"
+    subprocess.run([uv, "pip", "install", "-q", "--no-deps", "--python", str(python), *dist.glob("*.whl")], check=True)
+    (venv_site,) = venv.glob("lib/python*/site-packages")
+    (venv_site / "dependencies.pth").write_text(sysconfig.get_paths()["purelib"] + "\n", encoding="utf-8")
     done = subprocess.run(
-        [sys.executable, "-P", "-c", RESOLVE_PACKETS, str(site)],
-        cwd=cwd,
-        env={**os.environ, "PYTHONPATH": str(site)},
-        capture_output=True,
-        text=True,
-        check=False,
+        [str(python), "-P", "-c", RESOLVE_PACKETS, str(venv)], cwd=cwd, capture_output=True, text=True, check=False
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert int(done.stdout.split()[-1]) > 1
