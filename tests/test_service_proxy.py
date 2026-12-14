@@ -69,7 +69,7 @@ def launcher_config(model: str, base_url: str, slot: int) -> str:
     """The slot config exactly as run_agent_node writes it: the heredoc of run_cluster.sh, expanded."""
     heredoc = re.search(r'cat >"\$\{slot_config\}" <<EOF\n(.*?)\nEOF\n', RUN_CLUSTER.read_text(), re.S)
     assert heredoc is not None, "run_cluster.sh no longer writes the slot config as a heredoc"
-    values = {"VLLM_SERVED_MODEL": model, "wire": "openai", "INFERENCE_SERVICE_BASE_URL": base_url, "slot": str(slot)}
+    values = {"VLLM_SERVED_MODEL": model, "wire": "openai", "api_base": base_url, "forward": "false", "slot": str(slot)}
     return re.sub(r"\$\{(\w+)\}", lambda name: values[name.group(1)], heredoc.group(1)) + "\n"
 
 

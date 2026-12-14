@@ -30,6 +30,11 @@
 
 ### Cluster launch
 
+- New hosted models `museember11opencode` (Muse Ember 1.1, free) and `musespark13opencode` (Muse Spark 1.3,
+  contributor tier) on an OpenCode Go subscription, keys `OPENCODE_API_KEY` or a pool of `OPENCODE_API_KEY_<n>`
+  (`OPENCODE_API_KEY*`). The per-key proxies of an Anthropic-shaped service take its base without `/v1` and forward
+  the CLI's session header. `kimik31swissai` and both models have figure names, and the model marker pool has three
+  more shapes (no existing model or optimizer changes shape).
 - `submit.sh --submit` launches one fused job by default: every setup of the YAML is a line of one
   `launch_fused.sbatch` allocation, as wide as all setups or `scheduler.max_nodes`, as long as the launcher's greedy
   schedule needs (refused past the system's `max_time_hours`), after the prepare and golden jobs, with one pack job
