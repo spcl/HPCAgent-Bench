@@ -234,6 +234,22 @@ def test_a_dry_run_stages_every_setup_and_submits_nothing(wave: pathlib.Path) ->
     assert not (wave / "sbatch.calls").exists()
 
 
+def test_a_site_directory_holds_the_staged_setups_not_the_checkout(tmp_path: pathlib.Path) -> None:
+    """With HPCAGENT_BENCH_EXPERIMENTS_DIR set, the setups stage next to that site's experiments.toml."""
+    root = tree(tmp_path / "checkout")
+    site = tmp_path / "site"
+    site.mkdir()
+    for name in ("experiments.toml", "models.yaml", "studies.yaml"):
+        shutil.copy2(REPO / "experiments" / name, site / name)
+    done = submit(
+        root, "--account", "project", run={"kernels": {"file": "subset.txt"}, "languages": ["c"]},
+        HPCAGENT_BENCH_EXPERIMENTS_DIR=str(site),
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert [path.name for path in site.glob(".env.*")] == [".env.wave-qwen38-c-subset"]
+    assert not list((root / "experiments").glob(".env.*"))
+
+
 def test_setups_of_one_language_differ_only_in_their_setup_keys(wave: pathlib.Path) -> None:
     for language in ("c", "hip"):
         control, treated = (

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Render a base env flat from ``experiments/experiments.toml``: ``KEY=VALUE`` lines.
+"""Render a base env flat from the bench's ``protocol.toml`` and the site's ``experiments.toml``: ``KEY=VALUE`` lines.
 
     env_spec.py render experiment:qwen38      # the experiment for model qwen38
     env_spec.py render scicomp                # experiment "scicomp", no model: its budget keys
@@ -10,7 +10,7 @@
     env_spec.py serve                         # serve-only.sbatch's overrides
     env_spec.py list                          # every experiment:model a submitter can render
 
-An experiment:model renders, lowest precedence first: ``[common]``, the requests preset the experiment chain names
+An experiment:model renders, lowest precedence first: ``[common]``, ``[site]``, the requests preset the experiment chain names
 (``requests``; ``default`` when none does), the experiment's ``env``, the model's layers (``extends``, parents first,
 each once) and its ``[model.<model>]`` table, the experiment's ``models.<model>``. An experiment that ``extends``
 another applies the parent's ``env`` (and ``models`` entry) before its own. A later key keeps its first position.
@@ -30,16 +30,35 @@ from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, StringConstrai
 
 from hpcagent_bench import paths
 
-#: The one experiment configuration file.
+#: The bench's run protocol and shared defaults: ``[common]``, ``[requests.*]``, the generic ``[layer.*]``,
+#: ``[tuner]`` and ``[serve]``.
+PROTOCOL_SPEC = pathlib.Path(__file__).with_name("protocol.toml")
+#: The site's experiment configuration file: ``[site]``, its own layers, models, hardware and experiments.
 SPEC = paths.EXPERIMENTS_DIR / "experiments.toml"
+#: The tables only :data:`PROTOCOL_SPEC` sets.
+BENCH_TABLES: frozenset[str] = frozenset({"common", "requests", "tuner", "serve"})
+#: The tables a site may leave out.
+SITE_TABLES: tuple[str, ...] = ("site", "layer", "model", "bench", "hardware", "experiment")
 ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 #: The requests preset a setup gets when no experiment of its chain names one.
 DEFAULT_REQUESTS = "default"
 #: The table key that names a layer's parents; every other key of a layer table is an env key.
 EXTENDS = "extends"
 
-#: Every table of :data:`SPEC`, read once at import (the enums below are its names).
-TABLES: dict[str, Any] = tomllib.loads(SPEC.read_text(encoding="utf-8"))
+
+def merged_tables(bench: dict[str, Any], site: dict[str, Any]) -> dict[str, Any]:
+    """``site`` over ``bench``: a site setting a :data:`BENCH_TABLES` table or redefining a bench layer is refused."""
+    if owned := sorted(BENCH_TABLES & set(site)):
+        raise SystemExit(f"env_spec: {SPEC} sets [{'], ['.join(owned)}]: {PROTOCOL_SPEC.name} owns them")
+    if clash := sorted(set(bench["layer"]) & set(site.get("layer", {}))):
+        raise SystemExit(f"env_spec: {SPEC} redefines bench layer(s) {clash} of {PROTOCOL_SPEC.name}")
+    return bench | {name: {} for name in SITE_TABLES} | site | {"layer": bench["layer"] | site.get("layer", {})}
+
+
+#: Every table of :data:`PROTOCOL_SPEC` and :data:`SPEC`, read once at import (the enums below are its names).
+TABLES: dict[str, Any] = merged_tables(
+    tomllib.loads(PROTOCOL_SPEC.read_text(encoding="utf-8")), tomllib.loads(SPEC.read_text(encoding="utf-8"))
+)
 
 #: One member per ``[model.<model>]``: adding a model is adding its table.
 Model = enum.Enum(  # type: ignore[misc]  # members come from the spec file, so mypy cannot list them
@@ -242,9 +261,10 @@ def tuner_names() -> frozenset[str]:
 
 
 def track_env(lineage: list[Experiment]) -> dict[str, str]:
-    """``[common]``, then the requests preset, the premises toggle, the gate set and every ``env`` of ``lineage``."""
+    """``[common]``, ``[site]``, then the requests preset, the premises toggle, the gate set and every ``env`` of
+    ``lineage``."""
     common = env_of(TABLES["common"], "common", protocol=True)
-    env = dict(common)
+    env = common | env_of(TABLES["site"], "site")
     env.update(requests_env(lineage))
     env.update(premises_env(lineage))
     env.update(gates_env(lineage))
@@ -301,7 +321,7 @@ def render_experiment(name: str, model: str, spec: dict[str, Experiment]) -> dic
 
 
 def render_track(name: str, spec: dict[str, Experiment]) -> dict[str, str]:
-    """Experiment ``name`` without a model: ``[common]`` and the experiment chain's ``env``.
+    """Experiment ``name`` without a model: ``[common]``, ``[site]`` and the experiment chain's ``env``.
 
     Budgets are per track, never per model, so this is where a submitter reads them."""
     return track_env(experiment_chain(name, spec))
@@ -341,12 +361,12 @@ def targets(spec: dict[str, Experiment] | None = None) -> list[str]:
 
 def staged_refusal(staged: Mapping[str, str], target: str, packet: Mapping[str, str]) -> str:
     """Why staged setup env ``staged`` breaks the run protocol of ``target`` (``<experiment>:<model>``); "" when it
-    keeps it: each :data:`PROTOCOL_KEYS` value is what experiments.toml renders for ``target``, or the submission mode
+    keeps it: each :data:`PROTOCOL_KEYS` value is what env_spec renders for ``target``, or the submission mode
     the setup's packet env ``packet`` sets (the blind packet's): a packet, a plugin's included, never changes the
     limits. A deadline that cuts the wall clock is refused."""
     want = render(target) | {key: value for key, value in packet.items() if key == "AGENT_SUBMISSION_MODE"}
     off = [
-        f"{key}={staged.get(key, '(unset)')}, experiments.toml {want.get(key, '(unset)')}"
+        f"{key}={staged.get(key, '(unset)')}, rendered {want.get(key, '(unset)')}"
         for key in sorted(PROTOCOL_KEYS)
         if staged.get(key) != want.get(key)
     ]

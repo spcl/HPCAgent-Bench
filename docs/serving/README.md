@@ -187,7 +187,7 @@ colon-dash):
 Deleting a key turns the default **on**. To omit a flag, assign it empty (GLM-5.3 does this). When
 templating a flag, use the dash form.
 
-**Layers, last assignment wins.** `[common]` < `experiments.toml` experiment < `[model.<m>]` < `experiments.toml` `models.<m>`
+**Layers, last assignment wins.** `[common]` < `[site]` < `experiments.toml` experiment < `[model.<m>]` < `experiments.toml` `models.<m>`
 ([Env layers](../../experiments/README.md#env-layers)); a layer can override a key, never unset it.
 Render one with `hpcagent_bench/cluster/env_layers.sh render experiment:<m>`. `serve-only.sbatch` sources the render, then
 `[serve]` (zero judge and agent nodes, `RUN_ROOT`) and an optional `SERVE_ENV_FILE`, under `set -a`.
