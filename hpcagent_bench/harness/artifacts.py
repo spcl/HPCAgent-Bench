@@ -800,8 +800,21 @@ def submit_command(args: argparse.Namespace) -> list[str]:
         "submit",
         str(script),
         *(["--remove-loose"] if args.remove_loose else []),
+        *(["--job", args.job] if args.job else []),
         *(str(data_guard.real(run_dir)) for run_dir in args.run_dir),
     ]
+
+
+def fused_runs(roots: Sequence[pathlib.Path], job: str) -> list[pathlib.Path]:
+    """The run directories fused job ``job`` left under ``roots``: ``<root>/<job><k>``, k two digits
+    (launch_fused.sbatch's run ids). A root holding none is refused."""
+    runs = []
+    for root in roots:
+        found = sorted(root.glob(f"{job}[0-9][0-9]"))
+        if not found:
+            raise SystemExit(f"runs pack: {root} holds no run of job {job}")
+        runs += found
+    return runs
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -810,6 +823,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     pack = sub.add_parser("pack", help="archive every ended episode of run directories (a Slurm job)")
     pack.add_argument("run_dir", type=pathlib.Path, nargs="+")
+    pack.add_argument(
+        "--job", help="a fused job's id: each run_dir is a run root, and every run of that job under it is packed"
+    )
     pack.add_argument(
         "--remove-loose",
         action="store_true",
@@ -861,7 +877,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             threads = 0 if in_job() else politely()
             status = 0
             # Every run directory is packed whatever an earlier one did; each failure is printed, the exit is 1.
-            for run_dir in args.run_dir:
+            for run_dir in fused_runs(args.run_dir, args.job) if args.job else args.run_dir:
                 try:
                     report(pack_run(run_dir, remove_loose=args.remove_loose, threads=threads), "packed")
                 except PackFailed as failed:

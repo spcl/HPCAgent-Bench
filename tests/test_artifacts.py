@@ -474,3 +474,14 @@ def test_a_sealed_run_directory_is_packed_and_sealed_again(tmp_path: pathlib.Pat
     assert (directory / artifacts.EPISODE_JSON).is_file()
     assert sorted(path.name for path in (run / WORKER).iterdir()) == ["attempts.jsonl", "tokens.json"]
     assert not os.access(run, os.W_OK), "the pack seals the run directory again"
+
+
+def test_a_fused_jobs_runs_are_found_under_each_run_root(tmp_path: pathlib.Path) -> None:
+    """One pack job follows a fused job: its runs are <root>/<job><k>, named only once the launcher started them."""
+    roots = [tmp_path / "a", tmp_path / "b"]
+    for root, names in zip(roots, (["90001", "90003", "800001"], ["90002"]), strict=True):
+        for name in names:
+            (root / name).mkdir(parents=True)
+    assert artifacts.fused_runs(roots, "900") == [roots[0] / "90001", roots[0] / "90003", roots[1] / "90002"]
+    with pytest.raises(SystemExit, match="holds no run of job 800"):
+        artifacts.fused_runs([roots[1]], "800")
