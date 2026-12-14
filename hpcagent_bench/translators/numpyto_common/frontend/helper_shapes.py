@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Kept helpers: return shapes and the caller locals a helper call binds."""
 
 import ast
@@ -19,6 +21,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_params import (
 )
 from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import bind_call_constants, literal_call_arg
 from hpcagent_bench.translators.numpyto_common.frontend.shapes import assigns_to, local_array_def, resolve_array_ref
+from hpcagent_bench.translators.numpyto_common.frontend.tuple_helpers import desugar_helper_tuples
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, ScalarDesc, SymbolDesc, descs
 from hpcagent_bench.translators.numpyto_common.lib_nodes import iter_extent_of
 
@@ -28,6 +31,7 @@ __all__ = [
     "call_specialized_body",
     "desc_key",
     "extent_operands_resolved",
+    "extent_table",
     "helper_call_local",
     "helper_call_local_arrays",
     "helper_return_array_shape",
@@ -36,6 +40,7 @@ __all__ = [
     "name_assign",
     "plain_local_array",
     "propagate_local_extents",
+    "rank_folded_copy",
     "reads_no_array",
     "scalar_value_names",
     "statements_in_order",
@@ -86,7 +91,12 @@ def statements_in_order(body: Sequence[ast.stmt], nested: bool = False) -> Itera
             yield from statements_in_order(stmt.body, True)
 
 
-def propagate_local_extents(hfn: ast.FunctionDef, table: dict[str, tuple[str, ...]]) -> None:
+def propagate_local_extents(
+    hfn: ast.FunctionDef,
+    table: dict[str, tuple[str, ...]],
+    callee_locals: Mapping[str, ArrayDesc] | None = None,
+    helper_names: frozenset[str] = frozenset(),
+) -> None:
     """Extend ``table`` with each local of ``hfn`` that :func:`iter_extent_of` can size.
 
     Statement order matters: a local is sized against the names bound before it, so one sweep
@@ -98,6 +108,11 @@ def propagate_local_extents(hfn: ast.FunctionDef, table: dict[str, tuple[str, ..
     the helper sized off its INPUT. Only when that is the name's ONLY binding: two branches sizing
     it differently would leave whichever ran last, and a wrong extent allocates a wrong buffer
     instead of declining.
+
+    A local bound to a call of another user helper has the CALLEE's return extent, which
+    ``callee_locals`` (:func:`helper_call_local_arrays` over ``hfn``) holds when it resolved. Sizing it
+    like an ufunc would answer with its arguments' extent, a wrong buffer that no check sees, so a
+    helper-call local that did not resolve is left out of the table instead.
     """
     stmts = [(st, nested) for st, nested in statements_in_order(hfn.body) if name_assign(st)]
     assigns = [(st, nested) for st, nested in stmts if isinstance(st, ast.Assign)]
@@ -118,6 +133,17 @@ def propagate_local_extents(hfn: ast.FunctionDef, table: dict[str, tuple[str, ..
     for stmt, target, nested in named:
         name = target.id
         if nested and (bindings.get(name, 0) != 1 or name not in needed):
+            continue
+        if (
+            isinstance(stmt.value, ast.Call)
+            and isinstance(stmt.value.func, ast.Name)
+            and stmt.value.func.id in helper_names
+        ):
+            resolved = None if callee_locals is None else callee_locals.get(name)
+            if resolved is None:
+                table.pop(name, None)
+            else:
+                table[name] = tuple(str(d) for d in resolved.shape)
             continue
         ext = iter_extent_of(stmt.value, table)
         if ext is None:
@@ -222,6 +248,77 @@ def call_specialized_body(hfn: ast.FunctionDef, pnames: list[str], args: Sequenc
     return probe
 
 
+def rank_folded_copy(
+    hfn: ast.FunctionDef,
+    arrays: list[ArrayDesc],
+    scalars: list[ScalarDesc],
+    symbols: list[SymbolDesc],
+    helper_defs: Sequence[ast.FunctionDef],
+) -> ast.FunctionDef:
+    """A COPY of ``hfn`` with what its parameters' ranks decide folded (``x.ndim``, the tuples built from it).
+
+    Sizing a return reads the reduction axes off the body, and ``axes = tuple(range(2, x.ndim))`` is a
+    literal only once ``x`` has a rank, which the call site gives. A ``return other_helper(...)`` is
+    bound to a local first (:func:`lift_helper_returns`), so the callee's own return extent sizes it."""
+    folded = copy.deepcopy(hfn)
+    desugar_helper_tuples(folded, arrays, scalars, symbols)
+    lift_helper_returns(folded, frozenset(h.name for h in helper_defs))
+    return folded
+
+
+def lift_helper_returns(hfn: ast.FunctionDef, helper_names: frozenset[str]) -> None:
+    """``return h(...)`` -> ``__hreturn<k> = h(...)`` + ``return __hreturn<k>`` for each user helper ``h``.
+
+    An extent sweep sizes a local bound from a helper call through that helper's return; a call
+    sitting in a ``return`` has no local to carry the answer, and read as an ufunc it was sized
+    like its arguments."""
+    lifted = 0
+
+    class Lift(ast.NodeTransformer):
+        __slots__ = ()
+
+        def visit_Return(self, node: ast.Return) -> ast.stmt | list[ast.stmt]:
+            nonlocal lifted
+            value = node.value
+            if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in helper_names):
+                return node
+            name = f"__hreturn{lifted}"
+            lifted += 1
+            bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
+            ret = ast.Return(value=ast.Name(id=name, ctx=ast.Load()))
+            return [ast.copy_location(bind, node), ast.copy_location(ret, node)]
+
+    Lift().visit(hfn)
+    ast.fix_missing_locations(hfn)
+
+
+def extent_table(
+    hfn: ast.FunctionDef,
+    arrays: list[ArrayDesc],
+    scalars: list[ScalarDesc],
+    symbols: list[SymbolDesc],
+    helper_defs: Sequence[ast.FunctionDef],
+) -> dict[str, tuple[str, ...]]:
+    """The extents of ``hfn``'s array parameters and of every local that can be sized, in the helper's names.
+
+    ``helper_defs`` are the helpers ``hfn`` may call (never ``hfn`` itself, which bounds the recursion): a local
+    bound from one has the callee's return extent."""
+    table = {a.name: tuple(str(s) for s in a.shape) for a in arrays}
+    names = frozenset(h.name for h in helper_defs)
+    called = names & {n.func.id for n in walk_nodes(hfn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    callee_locals: dict[str, ArrayDesc] = {}
+    if called:
+        callee_locals = helper_call_local_arrays(
+            hfn,
+            [h for h in helper_defs if h.name in called],
+            {a.name: a for a in arrays},
+            {s.name: s for s in scalars},
+            {s.name: s for s in symbols},
+        )
+    propagate_local_extents(hfn, table, callee_locals, names)
+    return table
+
+
 def helper_returns_rank0(
     hfn: ast.FunctionDef,
     pnames: list[str],
@@ -230,6 +327,7 @@ def helper_returns_rank0(
     sca_by: dict[str, ScalarDesc],
     sym_by: dict[str, SymbolDesc],
     fn: ast.FunctionDef | None = None,
+    helper_defs: Sequence[ast.FunctionDef] = (),
 ) -> bool:
     """Whether every RETURN of ``hfn`` is PROVABLY rank 0 -- a reduction, array in and scalar out.
 
@@ -245,9 +343,10 @@ def helper_returns_rank0(
     arrays, scalars, symbols = infer_helper_params(pnames, args, arr_by, sca_by, sym_by, fn)
     if not arrays:
         return False
+    hfn = rank_folded_copy(hfn, arrays, scalars, symbols, helper_defs)
+    returns = [n.value for n in walk_nodes(hfn) if isinstance(n, ast.Return) and n.value is not None]
     scalar_names = scalar_value_names(hfn, {d.name for d in descs(scalars, symbols)})
-    table = {a.name: tuple(str(s) for s in a.shape) for a in arrays}
-    propagate_local_extents(hfn, table)
+    table = extent_table(hfn, arrays, scalars, symbols, helper_defs)
     if any(not extent_operands_resolved(value, table, scalar_names) for value in returns):
         return False
     return all(iter_extent_of(value, table) is None for value in returns)
@@ -261,6 +360,7 @@ def helper_return_shape_from_body(
     sca_by: dict[str, ScalarDesc],
     sym_by: dict[str, SymbolDesc],
     fn: ast.FunctionDef | None = None,
+    helper_defs: Sequence[ast.FunctionDef] = (),
 ) -> ReturnArray | None:
     """``(shape_strings, dtype)`` for a helper whose RETURN EXPRESSION is array-valued.
 
@@ -279,12 +379,13 @@ def helper_return_shape_from_body(
     arrays, scalars, symbols = infer_helper_params(pnames, args, arr_by, sca_by, sym_by, fn)
     if not arrays:
         return None
+    hfn = rank_folded_copy(hfn, arrays, scalars, symbols, helper_defs)
+    returns = [n.value for n in walk_nodes(hfn) if isinstance(n, ast.Return) and n.value is not None]
     scalar_names = scalar_value_names(hfn, {d.name for d in descs(scalars, symbols)})
-    table = {a.name: tuple(str(s) for s in a.shape) for a in arrays}
     # A return expression is built from the helper's own locals (mamba2's
     # ``return seg + np.triu(__full1, 1)``), not from its parameters directly, so sizing it needs
     # those locals too -- propagated forward, since each is sized against the ones before it.
-    propagate_local_extents(hfn, table)
+    table = extent_table(hfn, arrays, scalars, symbols, helper_defs)
     if any(not extent_operands_resolved(value, table, scalar_names) for value in returns):
         # ``iter_extent_of`` answers a BinOp with the operand it COULD size when the other comes
         # back None. That is a serviceable broadcast hint and a wrong allocation: mamba2's
@@ -469,7 +570,8 @@ def helper_call_local(
     # beside the caller's ``od``) respelled the pooled extent as the caller's unpooled one.
     rename_shadowing_bindings(hfn, call.args, owner_fn, known, site_held)
     pnames = [a.arg for a in hfn.args.args]
-    returned = helper_return_shape_from_body(hfn, pnames, call.args, known, sca_by, sym_by, owner_fn)
+    others = [h for h in hdefs.values() if h.name != callee.id]
+    returned = helper_return_shape_from_body(hfn, pnames, call.args, known, sca_by, sym_by, owner_fn, others)
     if returned is None:
         return None
     shape, dtype = returned

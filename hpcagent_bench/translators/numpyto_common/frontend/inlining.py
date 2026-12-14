@@ -652,6 +652,7 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
                 and isinstance(stmt.value.func, ast.Name)
                 and stmt.value.func.id in self.multi_stmt
             ):
+                out.extend(self.hoisted_arguments(stmt.value))
                 out.append(stmt)
                 continue
             # Same skip for a helper called as a bare STATEMENT: its value is discarded, so
@@ -665,6 +666,7 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
                 and isinstance(stmt.value.func, ast.Name)
                 and stmt.value.func.id in self.multi_stmt
             ):
+                out.extend(self.hoisted_arguments(stmt.value))
                 out.append(stmt)
                 continue
             # Recurse into nested control flow first.
@@ -675,6 +677,17 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
             self._pending = []
             out.append(visited)
         return out
+
+    def hoisted_arguments(self, call: ast.Call) -> list[ast.stmt]:
+        """The assignments of the helper calls nested in ``call``'s arguments, which now read their temps.
+
+        The call itself stays the statement's value, but its arguments are evaluated first, so a helper
+        call among them (``maxpool2d(np.maximum(conv2d(x, ...), 0.0), ...)``) is an ordinary hoist."""
+        call.args = [self.rewrite_expr(arg) for arg in call.args]
+        for kw in call.keywords:
+            kw.value = self.rewrite_expr(kw.value)
+        hoisted, self._pending = self._pending, []
+        return hoisted
 
     def rewrite_expr(self, expr: ast.expr) -> ast.expr:
         """Walk ``expr``; replace every multi-stmt helper Call with a

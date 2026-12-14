@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Kept helpers: per-call-signature specialisation and compile-time argument binding."""
 
 import ast
@@ -19,10 +21,83 @@ __all__ = [
     "drop_unreachable_after_return",
     "literal_call_arg",
     "literal_key",
+    "positional_helper_calls",
     "rewrite_returns_to_outparam",
     "specialise_helper_by_call_signature",
+    "strip_integer_casts",
     "substitute_names",
 ]
+
+
+def positional_helper_calls(trees: Sequence[ast.AST], helpers: Sequence[ast.FunctionDef]) -> None:
+    """Spell every call of a kept helper positionally: keywords move to their parameter's slot and a
+    parameter skipped before a later keyword takes its default.
+
+    One spelling is what every later step reads: the call-constant binding and the specialisation key
+    zip ``call.args`` against the parameters, so ``_softmax(x, axis=1)`` left ``axis`` out of both and
+    the helper kept a runtime axis. A parameter beyond the last passed one stays unpassed, which
+    :func:`fold_default_args` already folds. A keyword no positional parameter carries (keyword-only,
+    ``**kwargs``) is left alone.
+    """
+    params = {h.name: h for h in helpers}
+    for tree in trees:
+        for node in walk_nodes(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in params):
+                continue
+            hargs = params[node.func.id].args
+            pnames = [a.arg for a in hargs.args]
+            defaults: dict[str, ast.expr] = dict(
+                zip(pnames[len(pnames) - len(hargs.defaults) :], hargs.defaults, strict=True)
+            )
+            given = {
+                kw.arg: kw.value for kw in node.keywords if kw.arg in pnames and kw.arg not in pnames[: len(node.args)]
+            }
+            if not given:
+                continue
+            last = max(pnames.index(name) for name in given)
+            slots = [given.get(pn, defaults.get(pn)) for pn in pnames[len(node.args) : last + 1]]
+            if any(slot is None for slot in slots):
+                continue
+            node.args.extend(copy.deepcopy(slot) for slot in slots if slot is not None)
+            node.keywords = [kw for kw in node.keywords if kw.arg not in given]
+
+
+class StripIntegerCasts(ast.NodeTransformer):
+    """``int(n)`` -> ``n`` where ``n`` is already integer-typed, inside the arguments of one helper's calls."""
+
+    __slots__ = ("integers",)
+
+    def __init__(self, integers: frozenset[str]) -> None:
+        self.integers = integers
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Drop the cast around an integer name, after the arguments underneath it."""
+        self.generic_visit(node)
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "int"
+            and len(node.args) == 1
+            and not node.keywords
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id in self.integers
+        ):
+            return node.args[0]
+        return node
+
+
+def strip_integer_casts(owner: ast.FunctionDef, helper_names: frozenset[str], integers: frozenset[str]) -> None:
+    """Remove ``int(...)`` around integer names in the arguments of calls to kept helpers.
+
+    A cast of an integer is the integer. Left in, the cast's text reaches the extents derived from
+    the argument (``int(conv_padding)`` inside ``(h + 2 * int(conv_padding)) // ...``) and ``int``
+    is read as a shape symbol no caller holds.
+    """
+    cast = StripIntegerCasts(integers)
+    for node in walk_nodes(owner):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in helper_names:
+            node.args = [cast.visit(arg) for arg in node.args]
+            for kw in node.keywords:
+                kw.value = cast.visit(kw.value)
 
 
 def call_arg_key(arg: ast.expr, kernel_fn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> ConstArg | tuple[str, ...]:
@@ -167,14 +242,18 @@ def literal_call_arg(arg: ast.expr) -> bool:
 
     A literal TUPLE is as compile-time as a scalar literal and has to be treated the same way:
     ``_adaptive_avg_pool3d(h3, (1, 1, 1), ...)`` guards its whole body on ``output_size == (1, 1, 1)``
-    and indexes ``output_size[0]``. Left a plain parameter, the tuple branch never folds -- the helper
+    and indexes ``output_size[0]``. A tuple of caller names (``_group_norm(.., (dim1, dim2))``) has a fixed
+    length and rank effect too, so it folds the same way; the names it carries reach the body as shape
+    symbols. Left a plain parameter, the tuple branch never folds -- the helper
     then indexes what the call site typed as a scalar (refused outright), and its two surviving
     returns disagree on extent, which sizes the pool's out-param at its INPUT's shape.
     """
     if isinstance(arg, ast.Constant):
         return True
     return (
-        isinstance(arg, (ast.Tuple, ast.List)) and bool(arg.elts) and all(isinstance(e, ast.Constant) for e in arg.elts)
+        isinstance(arg, (ast.Tuple, ast.List))
+        and bool(arg.elts)
+        and all(isinstance(e, (ast.Constant, ast.Name)) for e in arg.elts)
     )
 
 

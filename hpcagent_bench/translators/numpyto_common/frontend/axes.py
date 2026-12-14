@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Axis handling: axis-reshaping calls to indexing, structural constants, runtime-axis dispatch."""
 
 import ast
@@ -7,7 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from hpcagent_bench.translators.numpyto_common.ast_build import RenameNames, const_int, literal_loads, name_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.frontend.manifest import preset_constant_symbols
 from hpcagent_bench.translators.numpyto_common.lib_nodes import slice_axes
-from hpcagent_bench.translators.numpyto_common.numpy_desugar import REDUCE_FNS, expr_rank
+from hpcagent_bench.translators.numpyto_common.numpy_desugar import REDUCE_FNS, expr_rank, rank_table
 from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common.subscripts import index_slot, is_full_slice, is_newaxis
 
@@ -563,7 +565,78 @@ def axis_index_spaces(fn: ast.FunctionDef, ranks: dict[str, int]) -> dict[int, i
 AxisChoice = tuple[str, int]
 
 
-def runtime_axis_dispatch(fn: ast.FunctionDef, scalars: frozenset[str], ranks: dict[str, int]) -> AxisChoice | None:
+def axis_slot_spaces(fn: ast.FunctionDef, ranks: dict[str, int]) -> dict[int, int | None]:
+    """``id(axis node) -> the axis count it addresses`` for every axis argument of a structural call in ``fn``.
+
+    The count is the operand's rank (plus the axis a result-inserting call adds); ``None`` when the operand's
+    rank is not known, which reveals nothing."""
+    spaces: dict[int, int | None] = {}
+    for node in walk_nodes(fn):
+        if not isinstance(node, ast.Call):
+            continue
+        axis = axis_argument(node)
+        if axis is None:
+            continue
+        name = np_attr_name(node)
+        operand = expr_rank(node.args[0], ranks) if node.args else None
+        if operand is not None and isinstance(node.args[0], (ast.List, ast.Tuple)) and name in SEQUENCE_OPERAND_FNS:
+            operand -= 1  # the list literal counts itself as an axis; the elements are the operand
+        insert = 1 if name in AXIS_INSERTS else 0
+        spaces[id(axis)] = None if operand is None else operand + insert
+    return spaces
+
+
+def helper_call_ranks(
+    helper: ast.FunctionDef, call: ast.Call, ranks: dict[str, int]
+) -> tuple[list[str], dict[str, int]]:
+    """The helper's parameter names and the ranks of its array parameters at ``call`` (and of its locals)."""
+    params = [a.arg for a in helper.args.args]
+    seeded = {
+        param: rank
+        for param, arg in zip(params, call.args, strict=False)
+        if (rank := expr_rank(arg, ranks)) is not None
+    }
+    return params, rank_table(helper, seeded)
+
+
+def parameter_axis_space(helper: ast.FunctionDef, param: str, ranks: dict[str, int]) -> int | None:
+    """The one axis count ``helper`` reads its parameter ``param`` as, or ``None``.
+
+    ``None`` when some read is not an axis (a value, a loop bound), when two reads disagree on the count, or
+    when no read reveals one. Only then may a caller's runtime axis be substituted by a literal on the way in:
+    a negative axis and its normalised form agree only where every read is an axis of the same rank."""
+    axis_spaces = axis_slot_spaces(helper, ranks)
+    index_spaces = axis_index_spaces(helper, ranks)
+    uses = [n for n in walk_nodes(helper) if isinstance(n, ast.Name) and n.id == param and isinstance(n.ctx, ast.Load)]
+    if not uses or not all(id(u) in axis_spaces or id(u) in index_spaces for u in uses):
+        return None
+    counts = {space for u in uses if (space := axis_spaces.get(id(u), index_spaces.get(id(u)))) is not None}
+    return counts.pop() if len(counts) == 1 else None
+
+
+def helper_axis_arguments(
+    fn: ast.FunctionDef, helpers: Mapping[str, ast.FunctionDef], ranks: dict[str, int]
+) -> dict[int, tuple[str, int | None]]:
+    """``id(argument node) -> (name, axis count)`` for each bare name ``fn`` passes a kept helper as an axis.
+
+    A name is passed as an axis when the helper's parameter at that position is read only as one
+    (:func:`parameter_axis_space`). The count is ``None`` for a helper whose parameter is not an axis, so the
+    caller's dispatch refuses a name used that way."""
+    found: dict[int, tuple[str, int | None]] = {}
+    for node in walk_nodes(fn):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in helpers):
+            continue
+        helper = helpers[node.func.id]
+        params, helper_ranks = helper_call_ranks(helper, node, ranks)
+        for param, arg in zip(params, node.args, strict=False):
+            if isinstance(arg, ast.Name):
+                found[id(arg)] = (arg.id, parameter_axis_space(helper, param, helper_ranks))
+    return found
+
+
+def runtime_axis_dispatch(
+    fn: ast.FunctionDef, scalars: frozenset[str], ranks: dict[str, int], helpers: Mapping[str, ast.FunctionDef]
+) -> AxisChoice | None:
     """``(name, rank)`` of the one runtime axis to specialise over, or ``None``.
 
     What the manifest happens to set the axis to is deliberately NOT a condition. An argument that
@@ -576,9 +649,10 @@ def runtime_axis_dispatch(fn: ast.FunctionDef, scalars: frozenset[str], ranks: d
     whole body, not a convenience:
 
     * ONE name only -- the branch count is ``rank`` per dispatched name, so two would multiply.
-    * Every use of it is an AXIS: an axis slot, or an index into ``x.shape`` / a per-axis list.
-      Only there do ``-1`` and ``rank - 1`` denote the same thing, which is what lets one branch
-      serve both spellings.
+    * Every use of it is an AXIS: an axis slot, an index into ``x.shape`` / a per-axis list, or an
+      argument a kept helper reads only as an axis (the helper then receives the literal, and gets
+      its own specialised copy). Only there do ``-1`` and ``rank - 1`` denote the same thing, which
+      is what lets one branch serve both spellings.
     * Every use that reveals an axis COUNT reveals the same one. That count is the branch count and
       what a negative axis resolves against, so a body mixing two rank spaces has no single
       dispatch and keeps the refusal.
@@ -588,34 +662,32 @@ def runtime_axis_dispatch(fn: ast.FunctionDef, scalars: frozenset[str], ranks: d
     """
     if any(isinstance(node, ast.Return) and node.value is not None for node in walk_nodes(fn)):
         return None
+    axis_spaces = axis_slot_spaces(fn, ranks)
+    through_helpers = helper_axis_arguments(fn, helpers, ranks)
     axis_names: OrderedSet[str] = OrderedSet()
-    axis_spaces: dict[int, int | None] = {}
     for node in walk_nodes(fn):
-        if not isinstance(node, ast.Call):
-            continue
-        axis = axis_argument(node)
-        if axis is None:
-            continue
-        name = np_attr_name(node)
-        operand = expr_rank(node.args[0], ranks) if node.args else None
-        if operand is not None and isinstance(node.args[0], (ast.List, ast.Tuple)) and name in SEQUENCE_OPERAND_FNS:
-            operand -= 1  # the list literal counts itself as an axis; the elements are the operand
-        insert = 1 if name in AXIS_INSERTS else 0
-        axis_spaces[id(axis)] = None if operand is None else operand + insert
+        axis = axis_argument(node) if isinstance(node, ast.Call) else None
         if isinstance(axis, ast.Name) and axis.id in scalars:
             axis_names.add(axis.id)
+    for name, space in through_helpers.values():
+        if name in scalars and space is not None:
+            axis_names.add(name)
     if len(axis_names) != 1:
         return None
     name = next(iter(axis_names))
     index_spaces = axis_index_spaces(fn, ranks)
     uses = [n for n in walk_nodes(fn) if isinstance(n, ast.Name) and n.id == name]
-    if not all(id(u) in axis_spaces or id(u) in index_spaces for u in uses):
+    if not all(id(u) in axis_spaces or id(u) in index_spaces or id(u) in through_helpers for u in uses):
         return None
     # An operand whose rank the table does not know reveals nothing and is skipped; one that
     # disagrees is a second rank space and refuses the dispatch.
     counts = {index_spaces[id(u)] for u in uses if id(u) in index_spaces}
     for u in uses:
         space = axis_spaces.get(id(u))
+        if space is None and id(u) in through_helpers:
+            space = through_helpers[id(u)][1]
+            if space is None:
+                return None  # a helper that reads the name as something other than an axis
         if space is not None:
             counts.add(space)
     if len(counts) != 1:

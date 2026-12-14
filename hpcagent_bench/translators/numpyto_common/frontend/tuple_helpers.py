@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tuple-returning helpers folded into templated expressions spliced at each call."""
 
 import ast
@@ -44,7 +46,7 @@ def desugar_helper_tuples(
     ``isinstance(value, tuple)`` cannot decide and the dead guard branch survives -- which then
     disqualifies the tuple-returning shape :func:`tuple_template_for_call` looks for.
     """
-    ranks = {a.name: len(a.shape) for a in arrays}
+    ranks = rank_table(hfn, {a.name: len(a.shape) for a in arrays})
     # ScalarDesc.dtype is already canonicalized (see ScalarDesc.__post_init__), so a plain name-shape
     # check is exact here -- same split the emitters use, not a guess.
     int_scalars = frozenset(s.name for s in scalars if dtypes.is_integer(s.dtype)) | frozenset(s.name for s in symbols)

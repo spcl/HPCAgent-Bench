@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """One :class:`KernelIR` per helper that survives inlining."""
 
 import ast
@@ -44,6 +46,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import
     literal_key,
     rewrite_returns_to_outparam,
     specialise_helper_by_call_signature,
+    strip_integer_casts,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import HoistMultiStmtHelpers, unroll_const_list_loops
 from hpcagent_bench.translators.numpyto_common.frontend.module_constants import (
@@ -304,10 +307,16 @@ class HelperKirBuilder:
         self.helper_defs = collect_called_helper_defs(self.tree, self.kernel_fn)
         if not self.helper_defs:
             return []
+        integers = frozenset(
+            {s.name for s in self.parent.scalars if dtypes.is_integer(s.dtype)} | {s.name for s in self.parent.symbols}
+        )
+        strip_integer_casts(self.kernel_fn, frozenset(h.name for h in self.helper_defs), integers)
         # Lift helper calls nested in expressions into assignments: the assignment target is what
         # classifies the return as an array.
-        HoistMultiStmtHelpers({h.name: h for h in self.helper_defs}).visit(self.kernel_fn)
-        ast.fix_missing_locations(self.kernel_fn)
+        hoist = HoistMultiStmtHelpers({h.name: h for h in self.helper_defs})
+        for owner in (self.kernel_fn, *self.helper_defs):
+            hoist.visit(owner)
+            ast.fix_missing_locations(owner)
         self.hidx_of = {id(h): i for i, h in enumerate(self.helper_defs)}
         pending = collections.deque(helpers_callers_first(self.helper_defs, self.kernel_fn))
         while pending:
@@ -334,7 +343,13 @@ class HelperKirBuilder:
     def split_by_call_signature(self, hdef: ast.FunctionDef) -> list[ast.FunctionDef]:
         """One clone of ``hdef`` per further set of constant arguments its calls pass, among the kernel and the
         helpers built so far (its callers, all built before it); the clones follow it in ``helper_defs``."""
-        owners = [(fn, {a.name: a for a in arrays}) for fn, arrays, unused_scalars, unused_symbols in self.scopes]
+        owners = []
+        for fn, arrays, scalars, symbols in self.scopes:
+            arr_by = {a.name: a for a in arrays}
+            # A local bound from another helper's call has that helper's return extent, which no resolver
+            # reads off its arguments: keyed by a guess, two sites of different shapes shared one body.
+            arr_by.update(self.chased_locals(fn, arr_by, {s.name: s for s in scalars}, {s.name: s for s in symbols}))
+            owners.append((fn, arr_by))
         clones = specialise_helper_by_call_signature(self.tree, hdef, owners)
         at = self.helper_defs.index(hdef)
         for offset, clone in enumerate(clones, start=1):
@@ -436,26 +451,29 @@ class HelperKirBuilder:
         native_desugar(site.hfn)
         unroll_const_list_loops(site.hfn)
         if returned is None or target_shape_is_the_call_itself(site.owner_fn, site.lhs, site.oarr_by, site.hdef.name):
-            returned = self.return_shape_from_body(site, returned)
+            returned = self.return_shape_from_body(site, returned, self.helper_defs)
         if returned is None:
             self.build_by_value(site)
         else:
             self.build_array_return(site, *returned)
 
     @staticmethod
-    def return_shape_from_body(site: Site, returned: ReturnArray | None) -> ReturnArray | None:
+    def return_shape_from_body(
+        site: Site, returned: ReturnArray | None, helper_defs: Sequence[ast.FunctionDef]
+    ) -> ReturnArray | None:
         """The helper body's own answer when the call-site target says nothing: it wins when it sizes
         the return, when the target gave nothing, or when every return is provably rank 0 (a
         reduction must stay by-value even though the target guess broadcast it)."""
         probe = call_specialized_body(site.hfn, site.pnames, site.call.args)
+        others = [h for h in helper_defs if h is not site.hdef]
         from_body = helper_return_shape_from_body(
-            probe, site.pnames, site.call.args, site.oarr_by, site.osca_by, site.osym_by, site.owner_fn
+            probe, site.pnames, site.call.args, site.oarr_by, site.osca_by, site.osym_by, site.owner_fn, others
         )
         if (
             from_body is not None
             or returned is None
             or helper_returns_rank0(
-                probe, site.pnames, site.call.args, site.oarr_by, site.osca_by, site.osym_by, site.owner_fn
+                probe, site.pnames, site.call.args, site.oarr_by, site.osca_by, site.osym_by, site.owner_fn, others
             )
         ):
             return from_body
@@ -597,9 +615,15 @@ class HelperKirBuilder:
     ) -> None:
         """Shape symbols the helper's array params name but the call does not pass become parameters,
         appended to every call. A caller can only pass a symbol it holds (its own shapes included)."""
-        for owner, unused in calls:
+        for owner, call in calls:
             oa, osc, osy = self.scope_of(owner)
-            held = {sy.name for sy in osy} | {a.name for a in oa} | {sc.name for sc in osc} | set(shape_symbols(oa))
+            held = (
+                {sy.name for sy in osy}
+                | {a.name for a in oa}
+                | {sc.name for sc in osc}
+                | set(shape_symbols(oa))
+                | held_before(owner, call)
+            )
             absent = [sy for sy in extra_syms if sy not in held]
             if absent:
                 raise NotImplementedError(
@@ -648,7 +672,11 @@ class HelperKirBuilder:
         # Shape symbols the array params name that no argument passes; a sibling caller must hold them.
         extra_syms = sorted(s for s in shape_symbols(arrays) if s not in set(pnames))
         if extra_syms and site.owner_fn is not self.kernel_fn:
-            held = site.held_names()
+            held = (
+                site.held_names() | held_before(site.owner_fn, site.assign)
+                if site.assign is not None
+                else site.held_names()
+            )
             absent = [sy for sy in extra_syms if sy not in held]
             if absent:
                 raise NotImplementedError(
@@ -684,9 +712,12 @@ class HelperKirBuilder:
                 hret_dtype=hret_dtype,
                 inout=inout_param is not None,
             )
-            for sidx, assign in enumerate(site.assigns):
-                if isinstance(assign.value, ast.Call):
-                    self.rewrite_array_call_site(site, spec, sidx, assign)
+            sidx = 0
+            for caller in self.callers_of(site):
+                for assign in caller.assigns:
+                    if isinstance(assign.value, ast.Call):
+                        self.rewrite_array_call_site(caller, spec, sidx, assign)
+                        sidx += 1
 
     @staticmethod
     def inout_param_(
@@ -712,6 +743,41 @@ class HelperKirBuilder:
             )
         desc.is_output = True
         return inout_param
+
+    def callers_of(self, site: Site) -> list[Site]:
+        """``site`` and the same helper's call sites in every OTHER scope, each as a :class:`Site` of its own owner.
+
+        The body is built once, from the first site, but every scope that calls it (the kernel, a sibling
+        helper, a clone of the sibling) has its own call statements to respell into the array-return ABI,
+        against its own descriptors."""
+        callers = [site]
+        for owner_fn, oarrays, oscalars, osymbols in self.scopes:
+            if owner_fn is site.owner_fn:
+                continue
+            unused_call, unused_assign, assigns_of = helper_call_sites(owner_fn)
+            assigns = assigns_of.get(site.hdef.name, [])
+            if not assigns:
+                continue
+            oarr_by = {a.name: a for a in oarrays}
+            osca_by = {sc.name: sc for sc in oscalars}
+            osym_by = {sy.name: sy for sy in osymbols}
+            oarr_by.update(copy.deepcopy(self.chased_locals(owner_fn, oarr_by, osca_by, osym_by)))
+            callers.append(
+                dataclasses.replace(
+                    site,
+                    owner_fn=owner_fn,
+                    oarrays=oarrays,
+                    oscalars=oscalars,
+                    osymbols=osymbols,
+                    oarr_by=oarr_by,
+                    osca_by=osca_by,
+                    osym_by=osym_by,
+                    assign=assigns[0],
+                    assigns=assigns,
+                    lhs=assigns[0].targets[0],
+                )
+            )
+        return callers
 
     def rewrite_array_call_site(self, site: Site, spec: ArraySpec, sidx: int, assign: ast.Assign) -> None:
         """Queue the caller-side statements for one ``X = h(...)`` site. The body is specialised on the
