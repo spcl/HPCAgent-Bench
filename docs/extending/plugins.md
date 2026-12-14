@@ -304,7 +304,10 @@ replacement to the packets that list it, so one packet's tiered tool never leaks
 A route is a `@route` handler. Route code imports the benchmark through one module, `hpcagent_bench.plugin_api`:
 `route`, `RouteRequest`, `EpisodeStore`, `Judge`, `DeviceSlot`, the wire types `JudgeAnswer` and `JudgeError` (with
 `JUDGE_FAULT_CAUSE` as the `cause` of a failure that is the judge's own), `agent_root` (an episode's folder),
-`Target` and `canonical_parallel_form_target` (CPU or GPU). A plugin that declares
+`Target` and `canonical_parallel_form_target` (CPU or GPU). The same module carries what a plugin's own tests need:
+`make_server` and `ServiceConfig` (a judge to serve), `agent_folder_run` (the folder a run gives an episode),
+`resolve_layers`, `task_blocks`, `render_prompt` and `register_plugins` (the prompts a packet resolves to) and
+`overridden_config`. A plugin that declares
 
 ```toml
 api = 1
