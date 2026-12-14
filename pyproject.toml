@@ -47,7 +47,8 @@ dependencies = [
     # numpy 2: the references are graded under its NEP 50 scalar promotion; 2.3.2 is the first
     # release with Python 3.14 wheels.
     "numpy>=2.3.2",
-    "scipy",
+    # 1.15: stats.bootstrap takes rng= (stats/summary.py).
+    "scipy>=1.15",
     "pandas",
     "matplotlib",
     "ml_dtypes",
@@ -168,7 +169,8 @@ dev = [
     "pytest-cov",
     "pytest-mpi",
     "coverage",
-    "ruff",
+    # 0.17: `ruff format --check --output-format json` (helpers/scripts/checks/check_format.py).
+    "ruff>=0.17",
     "mypy",
     "pyright",
     "fprettify",
