@@ -796,17 +796,13 @@ def holm(pvalues: Sequence[float]) -> list[float]:
 type Stratum = tuple[Sequence[float], Sequence[float]]
 
 
-@functools.lru_cache(maxsize=None, typed=True)
+@functools.cache
 def u_null(m: int, n: int) -> tuple[int, ...]:
     """The exact null distribution of the Mann-Whitney U of samples of ``m`` and ``n`` without ties: the number of
-    orderings at each U = 0 .. m n, by the recurrence f(u; m, n) = f(u - n; m - 1, n) + f(u; m, n - 1)."""
-    if m == 0 or n == 0:
-        return (1,)
-    fewer_first, fewer_second = u_null(m - 1, n), u_null(m, n - 1)
-    return tuple(
-        (fewer_first[u - n] if 0 <= u - n < len(fewer_first) else 0) + (fewer_second[u] if u < len(fewer_second) else 0)
-        for u in range(m * n + 1)
-    )
+    orderings at each U = 0 .. m n (:func:`~hpcagent_bench.stats.summary.mann_whitney_null_counts`)."""
+    from hpcagent_bench.stats.summary import mann_whitney_null_counts
+
+    return tuple(mann_whitney_null_counts(m, n))
 
 
 def doubled_u(first: Sequence[float], second: Sequence[float]) -> int:
