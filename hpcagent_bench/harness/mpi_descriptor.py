@@ -48,7 +48,6 @@ __all__ = [
     "held_whole",
     "hypercube_grid",
     "is_partition",
-    "kernel_ndims",
     "local_shape",
     "logical_cells",
     "owned_count",
@@ -378,13 +377,6 @@ def binding_ndims(binding: "Binding") -> dict[str, int]:
     return {name: len(shape) for name, shape in binding_shapes(binding).items()}
 
 
-def kernel_ndims(mpi_block: dict | None, binding: "Binding") -> dict[str, int]:
-    """Each array's rank for lowering a layout: the binding's declarative shapes, with the manifest's
-    ``mpi.arrays`` block filling a legacy kernel's shapeless pointers."""
-    manifest = (mpi_block or {}).get("arrays") or {}
-    return {**{name: len(shape) for name, shape in manifest.items()}, **binding_ndims(binding)}
-
-
 def binding_shapes(binding: "Binding") -> dict[str, Sequence[str]]:
     """The declarative shape of every pointer that has one -- the array_shapes map the
     distribution builders take."""
@@ -488,8 +480,7 @@ class Descriptor:
         ndims: Mapping[str, int] | None = None,
     ) -> "Descriptor":
         """Lower + semantically validate ``submission.requests`` (grid + layout) against binding and the fixed
-        ranks. ``ndims`` is each array's rank (default: the binding's shapes; :func:`kernel_ndims` adds a
-        legacy kernel's manifest shapes)."""
+        ranks. ``ndims`` is each array's rank (default: the binding's shapes; :func:`binding_ndims`)."""
         if not submission.requests.distributed:
             raise ValueError(
                 "the requests name no startup.grid, so nothing says how the arrays spread over the ranks; add "
