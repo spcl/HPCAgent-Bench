@@ -113,15 +113,17 @@ def canon_series(frame: pd.DataFrame) -> Series:
 def setup_series(observations: pd.DataFrame) -> Series:
     """The observations' setups as series: each answered slot's native time is one run of its cell; a kernel the
     setup has any row for is attempted."""
-    samples: dict[str, dict[str, list[float]]] = collections.defaultdict(lambda: collections.defaultdict(list))
     answered = population_answers.answered_episodes(observations)
-    for setup, kernel, native_ns in zip(answered["setup"], answered["kernel"], answered["native_ns"], strict=True):
-        if native_ns is not None and math.isfinite(float(native_ns)) and float(native_ns) > 0:
-            samples[str(setup)][str(kernel)].append(float(native_ns) / 1.0e6)
-    attempted: dict[str, set[str]] = collections.defaultdict(set)
-    for setup, kernel in zip(observations["setup"].astype(str), observations["kernel"].astype(str), strict=True):
-        attempted[setup].add(kernel)
-    return Series({k: dict(v) for k, v in samples.items()}, dict(attempted))
+    native_ms = np.asarray(pd.to_numeric(answered["native_ns"], errors="coerce"), dtype=np.float64) / 1.0e6
+    usable = answered.assign(native_ms=native_ms)[np.isfinite(native_ms) & (native_ms > 0)]
+    samples = {
+        str(setup): {
+            str(kernel): [float(ms) for ms in times] for kernel, times in group.groupby("kernel", sort=False).native_ms
+        }
+        for setup, group in usable.groupby("setup", sort=False)
+    }
+    names = observations["kernel"].astype(str).groupby(observations["setup"].astype(str), sort=False)
+    return Series(samples, {str(setup): set(kernels) for setup, kernels in names})
 
 
 def fastest(series: Series, members: Sequence[str]) -> dict[str, Cell]:
