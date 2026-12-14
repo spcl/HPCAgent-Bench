@@ -44,7 +44,9 @@
 # FUSED_NOTE_FILE: a line that exits at once by design writes `claimed` (another launcher has the work) or
 # `handed-off` (a guard passed it on), and an owner who stops a run on purpose writes `cancelled` there before the
 # kill; the end event carries the note, and the report counts none of them as a failure. A line's
-# FUSED_SUPERSEDES=<name>[,<name>] word marks the lines it replaces (a fixed copy under a new name).
+# FUSED_SUPERSEDES=<name>[,<name>] word marks the lines it replaces (a fixed copy under a new name). A line's
+# FUSED_AFTER=<name>[,<name>] word holds it until every named line ended, however it ended (a prepare or golden job
+# before the setups that read their caches); a name no earlier line carries can never be met: dropped at once.
 # Inference pools: a setup whose env sets INFERENCE_SOURCE=pool and INFERENCE_POOL_DIR=<pool> serves from the live
 # servers of that pool, which the @serve line naming SERVE_POOL=<pool> starts (serve-only.sbatch SERVE_POOL); its
 # agent driver re-reads the pool for every episode. A pool setup starts together with a server when its pool has none
@@ -105,6 +107,8 @@ REASSIGN="${FUSED_REASSIGN:-0}"
 # The @serve lines are the pools' server templates (pool -> line), started by fill and reassign, never queued.
 declare -A template_of=() serve_count=()
 pools=() queue=()
+# Every line name taken so far, and those whose run ended: FUSED_AFTER's two sets.
+declare -A taken_name=() ended_name=()
 # FUSED_INBOX (default <instances>.inbox): a directory of further lines files in the same format. Every round reads the
 # files put there since (each is taken once, moved to <inbox>/taken/), so a running job takes new work instead of
 # releasing its nodes. FUSED_RELEASE_GRACE_SECONDS (default 1800): free nodes go back to Slurm only after nothing was
@@ -138,8 +142,13 @@ take_lines() {
     for line in "${raw[@]}"; do
         [[ "${line}" =~ ^[[:space:]]*@hold[[:space:]]*$ || "${line}" == "@serve "* ]] && continue
         n="$(need "${line}")"
-        if (( n >= 1 && n <= total_nodes )); then
+        if ! after_known "${line}"; then
+            echo "$(date -Is) never started (FUSED_AFTER names a line no earlier line is): ${line}"
+            event dropped name="${line%% *}" reason=unknown-after
+            dropped=$((dropped + 1))
+        elif (( n >= 1 && n <= total_nodes )); then
             queue+=("${line}")
+            taken_name[${line%% *}]=1
             event queued name="${line%% *}" nodes="${n}"
         else
             echo "$(date -Is) never started (${n} nodes, the launcher has ${total_nodes}): ${line}"
@@ -147,6 +156,20 @@ take_lines() {
             dropped=$((dropped + 1))
         fi
     done
+}
+
+# after_known <line> / after_met <line>: every FUSED_AFTER name of the line was taken earlier / has ended.
+after_known() {
+    local name
+    local -a names
+    IFS=, read -r -a names <<<"$(word_value FUSED_AFTER "$1")"
+    for name in "${names[@]}"; do [[ -n "${taken_name[${name}]:-}" ]] || return 1; done
+}
+after_met() {
+    local name
+    local -a names
+    IFS=, read -r -a names <<<"$(word_value FUSED_AFTER "$1")"
+    for name in "${names[@]}"; do [[ -n "${ended_name[${name}]:-}" ]] || return 1; done
 }
 
 # read_inbox: take every lines file dropped into the inbox since the last round, oldest first.
@@ -250,9 +273,9 @@ start() {
         words=("${words[@]:1}")
         workdir="${checkout}"
     else
-        # A setup env reads its problems file relative to experiments/, as submit.sh launches it.
+        # A setup env reads its problems file relative to the site directory, as submit.sh launches it.
         words=(bash "${checkout}/hpcagent_bench/cluster/services.sbatch" "$(realpath "${words[0]}")")
-        workdir="${checkout}/experiments"
+        workdir="${HPCAGENT_BENCH_EXPERIMENTS_DIR:-${checkout}/experiments}"
     fi
     k=$((k + 1))
     run_id="${SLURM_JOB_ID}$(printf '%02d' "${k}")"
@@ -274,7 +297,7 @@ start() {
         export SLURM_JOB_NUM_NODES="${n}" SLURM_NNODES="${n}" SLURM_NTASKS="${n}" SLURM_NPROCS="${n}"
         export SLURM_TASKS_PER_NODE="1(x${n})" SLURM_JOB_NAME="${name}"
         export HPCAGENT_BENCH_REPO="${checkout}" CLUSTER_SCRIPT_DIR="${checkout}/hpcagent_bench/cluster"
-        export SLURM_SUBMIT_DIR="${checkout}/experiments"
+        export SLURM_SUBMIT_DIR="${HPCAGENT_BENCH_EXPERIMENTS_DIR:-${checkout}/experiments}"
         # The CPF view a setup asks for is pinned in its env; the submitter's own must not leak in (submit_setup_job).
         unset CPF_DROPIN_DIR HPCAGENT_BENCH_SERVICE_CANONICAL_PARALLEL_FORM_DIR HPCAGENT_BENCH_CPF_HINTS \
             HPCAGENT_BENCH_CPF_FORM HPCAGENT_BENCH_CPF_VERIFIED_ONLY
@@ -363,7 +386,7 @@ fill() {
             continue
         fi
         n="$(need "${queue[i]}")"
-        if ((n <= ${#free_nodes[@]})); then
+        if after_met "${queue[i]}" && ((n <= ${#free_nodes[@]})); then
             pool="$(needs_server "${queue[i]}")"
             [[ -z "${pool}" ]] || start_server "${pool}"
             start "${queue[i]}"
@@ -438,6 +461,7 @@ while ((${#name_of[@]} || idle_since)); do
         [[ -n "${note}" || -z "${retired[${pid}]:-}" ]] || note=stopped
         event end name="${name_of[${pid}]}" run_id="${run_of[${pid}]}" status="${status}" note="${note}" \
             nodes="${nodes_of[${pid}]}"
+        ended_name[${name_of[${pid}]}]=1
         ((status == 0)) || [[ -n "${retired[${pid}]:-}" ]] || failed=1
         # A server killed before its EXIT trap leaves its file; no setup may stripe onto it.
         [[ -z "${server_pool[${pid}]:-}" ]] || rm -f -- "${server_pool[${pid}]}/servers/${run_of[${pid}]}.json"

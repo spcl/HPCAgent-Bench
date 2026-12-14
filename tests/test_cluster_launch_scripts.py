@@ -304,6 +304,44 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
     assert " end good status=0 " in done.stdout
 
 
+def test_a_fused_line_waits_for_the_lines_its_fused_after_names(tmp_path: pathlib.Path) -> None:
+    """``setup`` names ``prep`` and ``gold`` in FUSED_AFTER: it starts only once both ended, though a node was free from
+    the start; ``gold`` fails, and ``setup`` still starts (the wait is for an end, however it ended). ``orphan`` names a
+    line no earlier line is and is dropped at once, failing the job."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2 3\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    for tool in ("scontrol", "squeue"):
+        (bin_dir / tool).chmod(0o755)
+    instances = tmp_path / "instances.txt"
+    instances.write_text(
+        f"prep 1 {tmp_path} -- sleep 0.5\n"
+        f"gold 1 {tmp_path} FUSED_AFTER=prep -- false\n"
+        f"setup 1 {tmp_path} FUSED_AFTER=prep,gold -- true\n"
+        f"orphan 1 {tmp_path} FUSED_AFTER=later -- true\n"
+    )
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "SLURM_JOB_ID": "9",
+        "SLURM_JOB_NODELIST": "n[1-3]",
+        "FUSED_POLL_SECONDS": "0.1",
+        "FUSED_RELEASE_GRACE_SECONDS": "0",
+    }
+    done = run_launcher(instances, env)
+    assert done.returncode == 1, done.stderr
+    order = [line.split()[1:3] for line in done.stdout.splitlines() if " start " in line or " end " in line]
+    assert order == [
+        ["start", "prep"],
+        ["end", "prep"],
+        ["start", "gold"],
+        ["end", "gold"],
+        ["start", "setup"],
+        ["end", "setup"],
+    ], done.stdout
+    assert "never started (FUSED_AFTER names a line no earlier line is): orphan" in done.stdout
+
+
 def test_a_fused_pool_server_starts_only_with_a_setup_of_its_pool(tmp_path: pathlib.Path) -> None:
     """A server that started before its setups could fit held nodes those setups waited for: it is not started until a
     setup of its pool starts with it, and a setup that cannot fit with its server is dropped at once."""
