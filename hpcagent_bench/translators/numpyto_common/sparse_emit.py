@@ -12,7 +12,7 @@ lowered loop nest (incl. output zero-init). Routed from
 * ``shape_table`` -- hoister's symbolic-dimension dict, passed through.
 
 Raises :class:`NotImplementedError` for unimplemented combinations so the
-hoister falls back to the dense path or reports an actionable error.
+hoister reports an actionable error at parse time.
 """
 
 import ast

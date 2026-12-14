@@ -326,14 +326,10 @@ async def crawl_with_crawl4ai(
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 crawl_results = await collect_arun_many(crawler, [result.url for result in selected], run_config)
-        except Exception:  # noqa: BLE001 -- a failed crawl falls back to the search snippets
-            crawl_results = []
-            for result in selected:
-                try:
-                    with contextlib.redirect_stdout(sys.stderr):
-                        crawl_results.append(await crawler.arun(url=result.url, config=run_config))
-                except Exception as exc:  # noqa: BLE001 -- this page keeps its snippet
-                    debug(f"crawl of {result.url} failed: {exc!r}")
+        except Exception as exc:  # noqa: BLE001 -- re-raised naming the pages
+            raise RuntimeError(
+                f"Crawl4AI failed on {len(selected)} page(s) ({', '.join(by_url)}): {type(exc).__name__}: {exc}"
+            ) from exc
 
     seen_urls = set()
     for crawled in crawl_results:

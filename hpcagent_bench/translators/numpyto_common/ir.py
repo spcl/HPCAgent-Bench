@@ -169,7 +169,10 @@ class ScalarDesc:
     def __post_init__(self) -> None:
         # One spelling where the dtype is stored, so signature, binding JSON and ABI gate agree
         # (the frontend records aliases such as ``int`` and ``double``).
-        self.dtype = dtypes.canonical(self.dtype)
+        try:
+            self.dtype = dtypes.canonical(self.dtype)
+        except KeyError:
+            raise ValueError(f"scalar {self.name!r}: {self.dtype!r} is not a known dtype") from None
 
 
 #: Any one declared kernel entry.

@@ -110,8 +110,8 @@ def is_timestep_loop(node: ast.AST, timestep_symbols: tuple[str, ...] = TIMESTEP
 class UnsupportedParallelError(NotImplementedError):
     """The kernel cannot be soundly emitted as an OpenMP-parallel region without
     an atomic (a data-dependent / colliding scatter) or has no parallelizable
-    loop at all. The parallel emit variant raises this; the caller falls back to
-    the sequential emitter (which is always valid)."""
+    loop at all. The parallel emit variant raises this and the emit fails: the serial
+    target is requested by name, never substituted."""
 
 
 def index_exprs(sub: ast.Subscript) -> list[ast.expr]:

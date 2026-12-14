@@ -183,13 +183,9 @@ INT_CONV_INTRINSIC: dict[str, str] = {"int": "INT"}
 
 
 def fortran_type(dtype: str) -> str:
-    """The Fortran type of NumPy ``dtype``; ``real(c_double)`` for one without a kind."""
+    """The Fortran type of NumPy ``dtype``; a dtype with no Fortran kind (float16/128, complex256) raises."""
     # Single dtype registry (numpyto_common.dtypes); int is int64 (canonical).
-    # Dtypes with no Fortran kind (float16/128, complex256) fall back to double.
-    try:
-        return dtypes.fortran_kind(dtype)
-    except KeyError:
-        return "real(c_double)"
+    return dtypes.fortran_kind(dtype)
 
 
 #: Contained-procedure names per fp8 format, keyed by the canonical registry dtype.
@@ -2960,7 +2956,7 @@ def to_fortran_shape_token(tok: str) -> str:
     * the textual form leaves Python's unary minus sitting straight after an operator
       (``... + -(...)``), which gfortran rejects under ``-std=f2018``.
 
-    Falls back to the original text when the token is not a parseable Python expression.
+    A token that is not a parseable Python expression raises.
     """
     if not isinstance(tok, str):
         return tok
@@ -2969,13 +2965,9 @@ def to_fortran_shape_token(tok: str) -> str:
     # shape token spelling ``max(nflatlev_jg - 1, 0)`` needs its literal suffixed to match.
     try:
         tree = ast.parse(tok, mode="eval").body
-    except SyntaxError:
-        return tok
-
-    try:
-        return fortran_shape_expr(tree)
-    except Exception:  # noqa: BLE001 -- an extent the lowering cannot spell stays as written
-        return tok
+    except SyntaxError as error:
+        raise ValueError(f"shape token {tok!r} is not a Python expression: {error.msg}") from error
+    return fortran_shape_expr(tree)
 
 
 def fortran_shape_expr(n: ast.expr) -> str:
@@ -3395,9 +3387,24 @@ def refuse_uint64(kir: KernelIR) -> None:
         refuse_uint64(helper)
 
 
+def refuse_unmapped_dtypes(kir: KernelIR) -> None:
+    """Refuse an array or scalar whose dtype has no Fortran kind (float16, float128, complex256): there is
+    no kind to declare it with, and substituting ``real(c_double)`` would change its width."""
+    for desc in (*kir.arrays, *kir.scalars):
+        try:
+            dtypes.fortran_kind(desc.dtype)
+        except KeyError:
+            raise NotImplementedError(
+                f"Fortran has no kind for dtype {desc.dtype!r} of {desc.name!r} in {kir.kernel_name}"
+            ) from None
+    for helper in kir.helpers:
+        refuse_unmapped_dtypes(helper)
+
+
 def emit_fortran(kir: KernelIR, fn_name: str | None = None, parallel: bool = False) -> str:
     """Emit a self-contained Fortran subroutine with timing wrapper."""
     refuse_uint64(kir)
+    refuse_unmapped_dtypes(kir)
     name = fn_name or f"{kir.kernel_name}_d_auto"
     TupleTargetSplitter().visit(kir.tree)
     # ABI parameter order (what the binding JSON, and every caller, uses). param_order() sorts
