@@ -115,14 +115,14 @@ EOF
 )"
 [[ -z "${bumps}" ]] || printf '=== our packages: newest releases ===\n%s\n' "${bumps}"
 
-# The three versions, and the exact pins of the packages released together (an install never pairs two releases).
+# The three versions, the bench's floor on the agent package and the adapter's exact pin of the bench.
 for file in pyproject.toml agent/pyproject.toml adapters/hpcagent_bench/pyproject.toml; do
     sed -i "0,/^version = \"${old}\"$/s//version = \"${new}\"/" "${file}"
 done
-sed -i "s/\"hpcagent-agent==${old}\"/\"hpcagent-agent==${new}\"/" pyproject.toml
+sed -i "s/\"hpcagent-agent>=${old}\"/\"hpcagent-agent>=${new}\"/" pyproject.toml
 sed -i "s/\"hpcagent-bench==${old}\"/\"hpcagent-bench==${new}\"/" adapters/hpcagent_bench/pyproject.toml
 for expect in "pyproject.toml:^version = \"${new}\"$" "agent/pyproject.toml:^version = \"${new}\"$" \
-    "adapters/hpcagent_bench/pyproject.toml:^version = \"${new}\"$" "pyproject.toml:\"hpcagent-agent==${new}\"" \
+    "adapters/hpcagent_bench/pyproject.toml:^version = \"${new}\"$" "pyproject.toml:\"hpcagent-agent>=${new}\"" \
     "adapters/hpcagent_bench/pyproject.toml:\"hpcagent-bench==${new}\""; do
     grep -q "${expect#*:}" "${expect%%:*}" || die "${expect%%:*} lacks ${expect#*:}"
 done
