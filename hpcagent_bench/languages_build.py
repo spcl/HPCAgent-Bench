@@ -69,7 +69,7 @@ __all__ = [
     "Toolchain",
     "available_libraries",
     "build_kernel_lib_commands",
-    "build_mpi_executable_commands",
+    "build_mpi_library_commands",
     "build_shared_lib_commands",
     "c_header_flags",
     "compile_variant",
@@ -327,54 +327,41 @@ def build_kernel_lib_commands(
     return cmds
 
 
-def build_mpi_executable_commands(
+def build_mpi_library_commands(
     kernel_sources: list[tuple[Language, pathlib.Path]],
-    driver_src: pathlib.Path,
-    out_exe: pathlib.Path,
+    out_lib: pathlib.Path,
     *,
     mode: Mode = Mode.SINGLE_CORE,
     cc_override: dict[Language, str] | None = None,
     extra_compile: Sequence[str] = (),
     extra_link: Sequence[str] = (),
-    driver_lang: Language = Language.C,
-    kernel_lib: pathlib.Path | None = None,
-    prebuilt: pathlib.Path | None = None,
 ) -> list[list[str]]:
-    """Compile the agent ``kernel_mpi`` source(s) + the harness driver and LINK AN EXECUTABLE (``MPI_Init`` owns
-    ``main``); returns argv lists, the executable link producing ``out_exe``.
-
-    Kernel sources use their ``mpi: true`` wrapper block; the driver compiles as ``driver_lang`` (C, or the GPU
-    family on the device path, with MPI flags via ``extra_compile``/``extra_link``). ``cc_override`` swaps wrappers;
-    ``kernel_lib`` also links the kernel objects alone into a shared library for the sharded rank driver.
-    ``prebuilt`` (a kernel shared library, no ``kernel_sources``) is linked with a RUNPATH to its folder."""
-    if not kernel_sources and prebuilt is None:
-        raise ValueError("build_mpi_executable_commands: no kernel sources to compile")
+    """Compile the agent ``kernel_mpi`` source(s) with their ``mpi: true`` wrapper block and link them into the shared
+    library ``out_lib`` the rank driver loads; returns argv lists, the library link last. ``cc_override`` swaps
+    wrappers."""
+    if not kernel_sources:
+        raise ValueError("build_mpi_library_commands: no kernel sources to compile")
     compilers = load_compilers()
-    out_exe = pathlib.Path(out_exe)
-    build_dir = out_exe.parent
+    out_lib = pathlib.Path(out_lib)
     cc_override = dict(cc_override or {})
-    # The driver compiles as `driver_lang` alongside the agent kernel source(s).
-    sources: list[tuple[Language, pathlib.Path]] = [*list(kernel_sources), (driver_lang, pathlib.Path(driver_src))]
-
     cmds: list[list[str]] = []
     objs: list[str] = []
     langs_present = set()
-    for lang, given in sources:
+    for lang, given in kernel_sources:
         block = compiler_for_lang(compilers, lang, mpi=True).block
         src = pathlib.Path(given)
-        obj = build_dir / f"{src.name}.o"
+        obj = out_lib.parent / f"{src.name}.o"
         subst = subst_map(
             cc_override.get(lang, str(block.cc)),
             baseline=resolve_baseline(block, mode),
             src=src,
             obj=obj,
             objs=obj,
-            exe=out_exe,
+            exe=out_lib,
         )
         argv = render_argv(block.compile, subst)
         argv.extend(extra_compile)  # -I/-D on the compile step
-        if kernel_lib is not None:
-            argv.append(PIC_FLAG_CUDA if block.cuda else PIC_FLAG)
+        argv.append(PIC_FLAG_CUDA if block.cuda else PIC_FLAG)
         cmds.append(argv)
         objs.append(str(obj))
         langs_present.add(lang)
@@ -382,25 +369,13 @@ def build_mpi_executable_commands(
     link_lang = link_lang_for(langs_present)
     link_block = compiler_for_lang(compilers, link_lang, mpi=True).block
     link_cc = cc_override.get(link_lang, str(link_block.cc))
-    link_subst = subst_map(link_cc, objs=" ".join(objs), exe=out_exe)
-    link_argv = render_argv(link_block.link, link_subst)
+    link_argv = render_argv(link_block.link, subst_map(link_cc, objs=" ".join(objs), exe=out_lib))
+    link_argv.insert(1, "-shared")
     link_argv.append(new_dtags_flag(link_block))
     link_argv.extend(link_block.link_extra or [])
     link_argv.extend(f for f in openmp_link_for_block(link_block, mode, link_cc) if f not in link_argv)
-    if prebuilt is not None:
-        rpath = f"-Xlinker=-rpath={prebuilt.parent}" if link_block.cuda else f"-Wl,-rpath,{prebuilt.parent}"
-        link_argv.extend([str(prebuilt), rpath])
     link_argv.extend(linker_flags(link_block, extra_link))  # -l/-L on the link step
     cmds.append(link_argv)
-    if kernel_lib is not None:
-        # The same link line over the kernel objects only (the driver object is last), as a shared library.
-        lib_subst = subst_map(link_cc, objs=" ".join(objs[:-1]), exe=pathlib.Path(kernel_lib))
-        lib_argv = render_argv(link_block.link, lib_subst)
-        lib_argv.insert(1, "-shared")
-        lib_argv.append(new_dtags_flag(link_block))
-        lib_argv.extend(link_block.link_extra or [])
-        lib_argv.extend(linker_flags(link_block, extra_link))
-        cmds.append(lib_argv)
     return cmds
 
 

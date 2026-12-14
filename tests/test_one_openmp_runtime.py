@@ -541,15 +541,13 @@ def test_the_judge_writes_every_rpath_as_runpath(tmp_path: pathlib.Path) -> None
 
 
 def test_every_link_line_the_judge_renders_asks_for_runpath(tmp_path: pathlib.Path) -> None:
-    """The kernel library, the single-source library, the MPI executable and its shard library: each link argv
-    carries ``--enable-new-dtags``, so none of them can write a DT_RPATH."""
-    src, driver = tmp_path / "kern.c", tmp_path / "driver.c"
+    """The kernel library, the single-source library and the MPI kernel library: each link argv carries
+    ``--enable-new-dtags``, so none of them can write a DT_RPATH."""
+    src = tmp_path / "kern.c"
     links = [
         languages_build.build_kernel_lib_commands([(Language.C, src)], tmp_path / "libk.so")[-1],
         languages_build.build_shared_lib_commands(Language.C, src, tmp_path / "libs.so")[-1],
-        *languages_build.build_mpi_executable_commands(
-            [(Language.C, src)], driver, tmp_path / "bench", kernel_lib=tmp_path / "libshard.so"
-        )[-2:],
+        languages_build.build_mpi_library_commands([(Language.C, src)], tmp_path / "libshard.so")[-1],
     ]
     for link in links:
         assert "-Wl,--enable-new-dtags" in link, link
