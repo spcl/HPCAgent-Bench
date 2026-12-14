@@ -900,26 +900,36 @@ EOF
     # serve (the Swiss AI service closes the stream, 12-01): use_chat_completions_url_for_anthropic_messages keeps
     # them on chat/completions. always_include_stream_usage asks
     # for the streamed reply's usage, which then reaches the claude CLI in the closing message_delta only (token_cost
-    # reads the prompt there, token_fold.fuller).
+    # reads the prompt there, token_fold.fuller). LiteLLM clamps an xhigh effort to high unless the model declares
+    # supports_xhigh_reasoning_effort; the setup's effort ladder (effort.py) already decides the rung, so the proxy
+    # passes it through (a Qwen3.8 service refuses high).
     service_proxy_pids=()
-    local slot slot_config wire proxy_deadline
+    local slot slot_config wire proxy_deadline api_base forward
     for (( slot = 0; slot < ${INFERENCE_SERVICE_PROXIES:-0}; slot++ )); do
         slot_config="${node_dir}/litellm-k${slot}.yaml"
-        wire="openai"
-        [[ "${INFERENCE_SERVICE_API:-openai}" == "anthropic" ]] && wire="anthropic"
+        wire="openai" api_base="${INFERENCE_SERVICE_BASE_URL}" forward=false
+        # An Anthropic service: LiteLLM appends /v1/messages to its base itself, and the CLI's own session header
+        # (x-claude-code-session-id) reaches the service, which routes a conversation by it (OpenCode Go refuses a
+        # request without one).
+        if [[ "${INFERENCE_SERVICE_API:-openai}" == "anthropic" ]]; then
+            wire="anthropic" api_base="${INFERENCE_SERVICE_BASE_URL%/v1}" forward=true
+        fi
         cat >"${slot_config}" <<EOF
 model_list:
   - model_name: ${VLLM_SERVED_MODEL}
     litellm_params:
       model: ${wire}/${VLLM_SERVED_MODEL}
-      api_base: ${INFERENCE_SERVICE_BASE_URL}
+      api_base: ${api_base}
       api_key: os.environ/LITELLM_UPSTREAM_KEY_${slot}
+    model_info:
+      supports_xhigh_reasoning_effort: true
 router_settings:
   retry_policy:
     RateLimitErrorRetries: 3
 general_settings:
   master_key: os.environ/VLLM_API_KEY
   always_include_stream_usage: true
+  forward_client_headers_to_llm_api: ${forward}
 litellm_settings:
   drop_params: true
   set_verbose: false

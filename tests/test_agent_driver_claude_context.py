@@ -27,6 +27,8 @@ SERVED = {
     "glm53flashswissai": 131072,
     "kimik31swissai": 131072,
     "kimik31mxfp4swissai": 131072,
+    "museember11opencode": 1048576,
+    "musespark13opencode": 1048576,
     "apertus15": 262144,
 }
 
