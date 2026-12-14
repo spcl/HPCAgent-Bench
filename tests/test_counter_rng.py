@@ -235,3 +235,26 @@ def test_integers_stay_below_the_bound_and_fill_every_value_evenly() -> None:
     assert values.max() == bound - 1
     counts = np.bincount(values, minlength=bound)
     assert np.abs(counts - n / bound).max() < 5.0 * math.sqrt(n / bound)
+
+
+def test_affine_field_builders_and_abs_max_match_numpy_bit_for_bit() -> None:
+    """Reproducer (#268): tiled in-place affine uniform/normal fills and zero-alloc abs_max match numpy bits."""
+    shape = (2, 70_003)
+    for low, high in ((-1000.0, 1000.0), (-0.1, 0.3), (1.0, 2.0), (-1.23456789, 9.87654321)):
+        got = rng.uniform_affine_field(shape, 42, low, high, stream=7)
+        want = low + (high - low) * rng.uniform_field(shape, 42, stream=7)
+        assert np.array_equal(got, want), (low, high)
+    for loc, scale in ((0.0, 1.0), (-3.5, 2.25)):
+        got_n = rng.normal_affine_field(shape, 19, loc, scale, stream=3)
+        want_n = loc + scale * rng.normal_field(shape, 19, stream=3)
+        assert np.array_equal(got_n, want_n), (loc, scale)
+    for dtype in (np.float32, np.float64):
+        arr = rng.uniform_affine_field((200_000,), 5, -1000.0, 1000.0).astype(dtype)
+        assert rng.abs_max(arr) == float(np.abs(arr).max())
+        with_nan = arr.copy()
+        with_nan[123_456] = np.nan
+        assert math.isnan(rng.abs_max(with_nan))
+        with_inf = arr.copy()
+        with_inf[54_321] = -np.inf
+        assert math.isinf(rng.abs_max(with_inf))
+    assert rng.abs_max(np.empty(0, dtype=np.float64)) == 0.0

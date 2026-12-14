@@ -521,3 +521,45 @@ def test_a_storage_only_device_grade_compares_on_the_host(monkeypatch: pytest.Mo
         True, want, want.copy(), rtol=1e-2, atol=1e-3, accum_length=1, eps_precision=None
     )
     assert verdict.ok
+
+
+def test_numba_streaming_comparator_agrees_with_numpy_reference_across_regimes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reproducer (#268): the fast streaming Numba comparator matches the NumPy reference on large arrays."""
+    from hpcagent_bench.frameworks import utilities
+    from hpcagent_bench.strict_small import StrictSmall
+
+    rng = np.random.default_rng(7)
+    n = 1 << 17  # above FAST_MIN_SIZE
+    base = rng.uniform(-100.0, 100.0, n)
+    strict = StrictSmall(sign_margin=10.0, l2_factor=1.0)
+    cases: list[tuple[str, np.ndarray, np.ndarray, dict[str, object]]] = [
+        ("exact_fp64", base, base.copy(), {"strict_small": strict}),
+        ("exact_fp32", base.astype(np.float32), base.astype(np.float32), {"strict_small": strict}),
+        ("within_tol", base, base * (1.0 + 1e-8), {"rtol": 1e-5, "atol": 1e-8, "strict_small": strict}),
+        ("band_fail", base, np.where(np.arange(n) == 77_777, base + 1.0, base), {"strict_small": strict}),
+        ("nan_match", np.where(np.arange(n) == 5, np.nan, base), np.where(np.arange(n) == 5, np.nan, base), {}),
+        ("nan_mismatch", base, np.where(np.arange(n) == 5, np.nan, base), {}),
+        ("inf_sign_mismatch", np.where(np.arange(n) == 9, INF, base), np.where(np.arange(n) == 9, -INF, base), {}),
+        ("overflow_diff", np.where(np.arange(n) == 3, 1e308, base), np.where(np.arange(n) == 3, -1e308, base), {}),
+        ("l2_fail", np.full(n, 1e-4), np.zeros(n), {"rtol": 1e-5, "atol": 1e-2, "strict_small": strict}),
+        ("sign_fail", np.full(n, 1e-4), np.full(n, -1e-4), {"rtol": 1e-5, "atol": 1e-2, "strict_small": strict}),
+        ("zero_atol_ok", np.zeros(n), np.zeros(n), {"rtol": 0.0, "atol": 0.0}),
+        ("zero_atol_fail", np.zeros(n), np.where(np.arange(n) == 10, 1.0, 0.0), {"rtol": 0.0, "atol": 0.0}),
+    ]
+    for label, ref, val, kwargs in cases:
+        fast = compare_arrays(ref, val, **kwargs)  # type: ignore[arg-type]
+        # Force the NumPy reference path via non-contiguous views (identical values, bypasses c_contiguous guard).
+        ref_nc = np.asfortranarray(ref.reshape(2, -1)).reshape(-1) if ref.size % 2 == 0 else ref[::-1]
+        val_nc = np.asfortranarray(val.reshape(2, -1)).reshape(-1) if val.size % 2 == 0 else val[::-1]
+        slow = compare_arrays(ref_nc, val_nc, **kwargs)  # type: ignore[arg-type]
+        assert fast.ok == slow.ok, (label, fast, slow)
+        if math.isfinite(slow.error):
+            assert fast.error == pytest.approx(slow.error, rel=1e-12, abs=1e-15), (label, fast, slow)
+        else:
+            assert fast.error == slow.error, (label, fast, slow)
+        assert bool(fast.detail) == bool(slow.detail), (label, fast, slow)
+        if fast.detail and "first at" not in fast.detail and "worst offender" not in fast.detail:
+            assert fast.detail.split(":")[0] == slow.detail.split(":")[0], (label, fast, slow)
+    _ = utilities  # keep import for explicitness

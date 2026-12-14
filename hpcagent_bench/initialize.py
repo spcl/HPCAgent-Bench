@@ -141,7 +141,11 @@ def generate_scaled(
     value: InitValue = distributions.generate(name, shape, precision, spec)
     if scale == 1.0 or not is_array(value) or not is_float_dtype(value.dtype):
         return value
-    scaled: npt.NDArray[np.generic] = compute_view(value) * scale
+    wide = compute_view(value)
+    if wide is value and isinstance(wide, np.ndarray) and wide.flags.writeable:
+        wide *= scale
+        return wide
+    scaled: npt.NDArray[np.generic] = wide * scale
     return scaled.astype(value.dtype, copy=False)
 
 

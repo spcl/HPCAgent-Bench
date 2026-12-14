@@ -117,7 +117,13 @@ class CounterGenerator:
         """Uniform in [low, high): ``low + (high - low) * u``, as numpy computes it. ``low``/``high`` may be arrays
         (then ``size`` defaults to their broadcast shape)."""
         size = broadcast_size(size, low, high)
-        unit = counter_rng.uniform_field(shape_of(size), self.seed, self.next_stream(), self.xp)
+        stream = self.next_stream()
+        if isinstance(low, (int, float, np.number)) and isinstance(high, (int, float, np.number)):
+            values = counter_rng.uniform_affine_field(
+                shape_of(size), self.seed, float(low), float(high), stream, self.xp
+            )
+            return self.scalar_or_array(values, size)
+        unit = counter_rng.uniform_field(shape_of(size), self.seed, stream, self.xp)
         return self.scalar_or_array(low + (high - low) * unit, size)
 
     @overload
@@ -144,7 +150,13 @@ class CounterGenerator:
     def normal(self, loc: Operand = 0.0, scale: Operand = 1.0, size: Size = None) -> Draw:
         """``loc + scale * z``; ``loc``/``scale`` may be arrays."""
         size = broadcast_size(size, loc, scale)
-        unit = counter_rng.normal_field(shape_of(size), self.seed, self.next_stream(), self.xp)
+        stream = self.next_stream()
+        if isinstance(loc, (int, float, np.number)) and isinstance(scale, (int, float, np.number)):
+            values = counter_rng.normal_affine_field(
+                shape_of(size), self.seed, float(loc), float(scale), stream, self.xp
+            )
+            return self.scalar_or_array(values, size)
+        unit = counter_rng.normal_field(shape_of(size), self.seed, stream, self.xp)
         return self.scalar_or_array(loc + scale * unit, size)
 
     @overload

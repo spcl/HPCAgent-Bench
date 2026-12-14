@@ -25,6 +25,8 @@ from numpy.typing import NDArray
 from hpcagent_bench.support import counter_rng as reference
 
 __all__ = [
+    "ABS_MAX_BLOCK",
+    "AFFINE_TILE",
     "BLOCK",
     "CENTRE",
     "GAMMA",
@@ -41,16 +43,20 @@ __all__ = [
     "POOLS",
     "SCALE_21",
     "WORDS",
+    "abs_max",
+    "abs_max_kernel",
     "blocks",
     "default_threads",
     "hashed",
     "integers",
     "integers_kernel",
     "normal",
+    "normal_affine",
     "normal_kernel",
     "pool",
     "run",
     "uniform",
+    "uniform_affine",
     "uniform_kernel",
 ]
 
@@ -58,6 +64,10 @@ __all__ = [
 BLOCK = 1 << 19
 #: The same for the normal draw, whose four hashes per element make a thread's range four times the work.
 NORMAL_BLOCK = BLOCK >> 2
+#: Tile size (elements) for in-place affine scaling per thread so the written slice stays L2-hot.
+AFFINE_TILE = 1 << 16
+#: The fewest elements a thread scans in :func:`abs_max`.
+ABS_MAX_BLOCK = 1 << 20
 
 GAMMA = np.uint64(reference.GAMMA)
 MULTIPLIER_1 = np.uint64(reference.MULTIPLIER_1)
@@ -114,6 +124,34 @@ def integers_kernel(out: NDArray[np.int64], first: np.uint64, key: np.uint64, bo
     """Fill ``out`` with integers below ``bound`` from the counter hash."""
     for position in range(out.size):
         out[position] = hashed(first + np.uint64(position), key) % bound
+
+
+@numba.njit(nogil=True, cache=True)
+def mul_inplace(tile: NDArray[np.float64], scale: float) -> None:
+    """Multiply ``tile`` in place by ``scale`` without acquiring the GIL."""
+    for position in range(tile.size):
+        tile[position] = tile[position] * scale
+
+
+@numba.njit(nogil=True, cache=True)
+def add_inplace(tile: NDArray[np.float64], offset: float) -> None:
+    """Add ``offset`` in place to ``tile`` without acquiring the GIL (separate kernel prevents FMA contraction)."""
+    for position in range(tile.size):
+        tile[position] = tile[position] + offset
+
+
+@numba.njit(nogil=True, cache=True)
+def abs_max_kernel(values: NDArray[np.floating[Any]]) -> float:
+    """Largest ``|values[i]|`` (``nan`` if any element is NaN, ``0.0`` when empty), without allocating."""
+    peak = 0.0
+    for position in range(values.size):
+        entry = float(values[position])
+        if entry != entry:
+            return entry
+        magnitude = -entry if entry < 0.0 else entry
+        if magnitude > peak:
+            peak = magnitude
+    return peak
 
 
 def default_threads() -> int:
@@ -178,6 +216,90 @@ def normal(
 ) -> np.ndarray:
     """Fill the float32 or float64 ``out`` with the normal draw of the flat indices ``first`` onward."""
     return run(normal_kernel, out, first, (np.uint64(reference.key(seed, stream)),), block, threads)
+
+
+def run_affine(
+    kernel: Callable[..., None],
+    out: np.ndarray,
+    first: int,
+    arguments: tuple,
+    offset: float,
+    scale: float,
+    block: int,
+    threads: int | None,
+) -> np.ndarray:
+    """Fill ``out`` with ``offset + scale * kernel(...)`` in cache-hot tiles per thread: zero extra array
+    allocations and bit-identical to numpy's separate multiply and add (no FMA contraction across architectures)."""
+    flat = out.reshape(-1)
+    workers = threads or default_threads()
+    ranges = blocks(flat.size, block, workers)
+
+    def fill_range(start: int, stop: int) -> None:
+        for tile_start in range(start, stop, AFFINE_TILE):
+            tile_stop = min(tile_start + AFFINE_TILE, stop)
+            tile = flat[tile_start:tile_stop]
+            kernel(tile, np.uint64(first + tile_start), *arguments)
+            mul_inplace(tile, scale)
+            add_inplace(tile, offset)
+
+    if len(ranges) == 1:
+        fill_range(*ranges[0])
+        return out
+    futures = [pool(workers).submit(fill_range, start, stop) for start, stop in ranges]
+    for future in futures:
+        future.result()
+    return out
+
+
+def uniform_affine(
+    out: np.ndarray,
+    first: int,
+    seed: int,
+    stream: int,
+    low: float,
+    high: float,
+    block: int = BLOCK,
+    threads: int | None = None,
+) -> np.ndarray:
+    """Fill the float64 ``out`` with ``low + (high - low) * u`` in place, bit-identical to the numpy expression."""
+    mantissa = reference.mantissa_bits(out.dtype)
+    arguments = (np.uint64(reference.key(seed, stream)), np.uint64(reference.WORD_BITS - mantissa), 0.5**mantissa)
+    return run_affine(uniform_kernel, out, first, arguments, float(low), float(high) - float(low), block, threads)
+
+
+def normal_affine(
+    out: np.ndarray,
+    first: int,
+    seed: int,
+    stream: int,
+    loc: float,
+    scale: float,
+    block: int = NORMAL_BLOCK,
+    threads: int | None = None,
+) -> np.ndarray:
+    """Fill the float64 ``out`` with ``loc + scale * z`` in place, bit-identical to the numpy expression."""
+    arguments = (np.uint64(reference.key(seed, stream)),)
+    return run_affine(normal_kernel, out, first, arguments, float(loc), float(scale), block, threads)
+
+
+def abs_max(values: np.ndarray, block: int = ABS_MAX_BLOCK, threads: int | None = None) -> float:
+    """``float(abs(values).max())`` for a contiguous float32/float64 array in parallel with zero allocations."""
+    flat = values.reshape(-1)
+    if flat.size == 0:
+        return 0.0
+    workers = threads or default_threads()
+    ranges = blocks(flat.size, block, workers)
+    if len(ranges) == 1:
+        return float(abs_max_kernel(flat))
+    futures = [pool(workers).submit(abs_max_kernel, flat[start:stop]) for start, stop in ranges]
+    peak = 0.0
+    for future in futures:
+        part = float(future.result())
+        if part != part:
+            return part
+        if part > peak:
+            peak = part
+    return peak
 
 
 def integers(

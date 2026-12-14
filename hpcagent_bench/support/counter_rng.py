@@ -31,6 +31,7 @@ __all__ = [
     "PIECE_BITS",
     "PIECE_MASK",
     "WORD_BITS",
+    "abs_max",
     "accelerator",
     "bits",
     "counter",
@@ -41,8 +42,10 @@ __all__ = [
     "mantissa_bits",
     "mix",
     "normal",
+    "normal_affine_field",
     "normal_field",
     "uniform",
+    "uniform_affine_field",
     "uniform_field",
 ]
 
@@ -213,6 +216,57 @@ def normal_field(
     if fast is None:
         return field(lambda index: normal(index, seed, stream, xp, dtype), shape, xp, dtype, first)
     return fast.normal(xp.empty(shape, dtype=dtype), first, seed, stream)
+
+
+def uniform_affine_field(
+    shape: tuple[int, ...],
+    seed: int,
+    low: float,
+    high: float,
+    stream: int = 0,
+    xp: ModuleType = np,
+    dtype: DTypeLike = np.float64,
+    first: int = 0,
+) -> NDArray[np.floating[Any]]:
+    """``low + (high - low) * uniform_field(...)`` in one allocation when the host accelerator is present."""
+    fast = accelerator(xp)
+    if xp is np and fast is not None and np.dtype(dtype) == np.dtype(np.float64):
+        return fast.uniform_affine(np.empty(shape, dtype=np.float64), first, seed, stream, low, high)
+    unit = uniform_field(shape, seed, stream, xp, dtype, first)
+    return low + (high - low) * unit
+
+
+def normal_affine_field(
+    shape: tuple[int, ...],
+    seed: int,
+    loc: float,
+    scale: float,
+    stream: int = 0,
+    xp: ModuleType = np,
+    dtype: DTypeLike = np.float64,
+    first: int = 0,
+) -> NDArray[np.floating[Any]]:
+    """``loc + scale * normal_field(...)`` in one allocation when the host accelerator is present."""
+    fast = accelerator(xp)
+    if xp is np and fast is not None and np.dtype(dtype) == np.dtype(np.float64):
+        return fast.normal_affine(np.empty(shape, dtype=np.float64), first, seed, stream, loc, scale)
+    unit = normal_field(shape, seed, stream, xp, dtype, first)
+    return loc + scale * unit
+
+
+def abs_max(values: NDArray[Any]) -> float:
+    """``float(abs(values).max())`` (``0.0`` when empty), zero-allocation on contiguous host float32/float64."""
+    if not values.size:
+        return 0.0
+    if (
+        isinstance(values, np.ndarray)
+        and values.flags.c_contiguous
+        and values.dtype in (np.dtype(np.float32), np.dtype(np.float64))
+    ):
+        fast = accelerator(np)
+        if fast is not None:
+            return float(fast.abs_max(values))
+    return float(abs(values).max())
 
 
 def integers_field(
