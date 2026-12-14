@@ -85,7 +85,7 @@ def base_db_path() -> str:
     Nothing writes here: it is the aggregate rebuilt from the shards by :func:`aggregate`."""
     record = config.current().record
     configured = pathlib.Path(record.db_path)
-    resolved = str(configured if configured.is_absolute() else paths.ROOT / configured)
+    resolved = str(configured if configured.is_absolute() else paths.repo_root() / configured)
     if not record.allow_memory_db:
         memory_fs = memory_backed_fstype(resolved)
         if memory_fs is not None:
