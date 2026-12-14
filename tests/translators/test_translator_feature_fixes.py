@@ -747,6 +747,56 @@ def test_max_min_propagate_nan_like_numpy(backend: str) -> None:
     )
 
 
+# Reproducer: cloudsc_subsidence_forcing (cc, S and M) returned ``max(t, 160.0)`` as ``t + 160`` on 115 of 512
+# columns. The old ``max``/``min`` macros spelled each operand several times and returned ``(a) + (b)`` when
+# ``(a) != (a)``; -fassociative-math (``FP_ASSOC``, on by default) reassociates the copies differently, so the
+# NaN test held for a finite operand. The kernel below is that nest's ``__cb8`` loop, as the emitter wrote it.
+MINMAX_REASSOCIATION_DRIVER = r"""
+#include <stdio.h>
+#include <stdint.h>
+constexpr int64_t jk = 0;
+__attribute__((noinline)) void f(double *restrict __cb8, const double *restrict ztp1, const double *restrict zdtdp_level, const double *restrict zdp, const double *restrict pvervel, const double *restrict pmfu, const double *restrict pmfd, const double *restrict zmfdn, const double *restrict phrsw, const double *restrict phrlw, const double *restrict zldefr, int64_t KLON) {
+  for (int64_t __r0 = 0; __r0 < KLON; ++__r0) {
+            __cb8[__r0] = max((ztp1[(jk)*(KLON) + (__r0)] + (((zdtdp_level[__r0] * min((zdp[__r0] * 0.0002777777777777778), max((-(zdp[__r0] * 0.0002777777777777778)), (pvervel[(jk)*(KLON) + (__r0)] + ((0.5 * 9.80665) * ((pmfu[(jk)*(KLON) + (__r0)] + pmfd[(jk)*(KLON) + (__r0)]) + zmfdn[__r0])))))) * 3600.0) + ((min(((zdp[__r0] * 0.0002777777777777778) * zdtdp_level[__r0]), max(((-(zdp[__r0] * 0.0002777777777777778)) * zdtdp_level[__r0]), (phrsw[(jk)*(KLON) + (__r0)] + phrlw[(jk)*(KLON) + (__r0)]))) * 3600.0) + (332.1359717092213 * zldefr[__r0])))), 160.0);
+  }
+}
+static double u(unsigned *s, double lo, double hi) { *s = *s * 1103515245u + 12345u; return lo + (hi - lo) * ((*s >> 8) / 16777216.0); }
+int main(void) {
+  enum { N = 512 };
+  static double cb[N], t[N], dl[N], dp[N], pv[N], mu[N], md[N], mf[N], sw[N], lw[N], ld[N];
+  unsigned s = 1;
+  for (int i = 0; i < N; ++i) { t[i] = u(&s, 250, 300); dp[i] = u(&s, 100, 2000); pv[i] = u(&s, -1, 1); mu[i] = u(&s, 0, .5); md[i] = u(&s, -.5, 0); mf[i] = u(&s, -.5, .5); sw[i] = u(&s, -6e-5, 6e-5); lw[i] = u(&s, -6e-5, 6e-5); ld[i] = u(&s, 0, 1e-6); dl[i] = 0.2857 * t[i] / u(&s, 5e4, 1e5); }
+  f(cb, t, dl, dp, pv, mu, md, mf, sw, lw, ld, N);
+  int bad = 0;
+  for (int i = 0; i < N; ++i) if (!(cb[i] > 160.0 && cb[i] < 400.0)) { if (!bad) printf("i=%d got %.17g t=%.17g\n", i, cb[i], t[i]); ++bad; }
+  printf("bad=%d\n", bad);
+}
+"""
+
+
+def test_max_min_stay_an_operand_under_reassociation(tmp_path: pathlib.Path) -> None:
+    """The C prelude's ``max``/``min`` return one of their operands under the gcc baseline with
+    -fassociative-math: every clamped value lies within the forcing of ``t`` (250..300), never ``t + 160``."""
+    import shlex
+    import shutil
+    import subprocess
+
+    from hpcagent_bench import flags
+    from hpcagent_bench.translators.numpyto_c import emit as cemit
+
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc needed")
+    src = tmp_path / "minmax_reassoc.c"
+    src.write_text(cemit.C_HEADER + MINMAX_REASSOCIATION_DRIVER)
+    exe = tmp_path / "minmax_reassoc"
+    baseline = [a for a in shlex.split(flags.CPU_BASELINE_GCC) if a != "-fPIC"]
+    cmd = ["gcc", *baseline, "-fassociative-math", "-std=c23", str(src), "-o", str(exe), "-lm"]
+    built = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert built.returncode == 0, f"compile failed:\n{built.stderr[:800]}"
+    out = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout.strip()
+    assert out.endswith("bad=0"), f"max/min returned arithmetic on their operands under -fassociative-math: {out}"
+
+
 # N. numba desugar of np.fft.* / np.mgrid + the pythran export order.   #
 #    numba has no np.fft at all; pythran has 1-D fft/ifft but not fftn/ifftn    #
 #    nor np.mgrid. ``desugar_for_python_backend`` lowers these to plain loops/  #
