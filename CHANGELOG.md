@@ -52,6 +52,11 @@
 
 ### Translators
 
+- Translators no longer keep an old path beside a new one. A shape token that is not Python raises in the C and
+  Fortran emitters (the textual rewrites are gone), a DaCe desugar failure raises naming the kernel instead of
+  keeping the verbatim body, and Fortran refuses an array or scalar whose dtype has no Fortran kind (float16,
+  float128, complex256) instead of declaring it `real(c_double)`. The numerical oracle emits Fortran only where
+  it sweeps it.
 - The generated C's `max`/`min` macros now always return one of their operands. They spelled each operand several
   times and returned `(a) + (b)` when `(a) != (a)`; under `-fassociative-math` (on by default) gcc reassociated the
   copies differently, so the NaN test held for finite values and `cloudsc_subsidence_forcing` (`cc`, S and M)

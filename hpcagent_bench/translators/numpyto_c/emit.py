@@ -152,8 +152,6 @@ __all__ = [
     "literal_stack_bytes",
     "md_trailing_",
     "names_bound_by",
-    "operand_end",
-    "operand_start",
     "param_init_stmts",
     "pinned_const_block",
     "pluto_call_free",
@@ -2171,71 +2169,15 @@ def c_shape_token(tok: str) -> str:
     one block short of the ``int_floor`` fill loop that writes it). ``%`` likewise takes the sign
     of the divisor in Python, and ``a ** b`` has no C operator at all.
 
-    Falls back to the textual rewrite for a token that is not a parseable Python expression.
+    A token that is not a parseable Python expression, or that has no C spelling, raises.
     """
-    rendered = None
     try:
         rendered = render_c_shape(ast.parse(str(tok), mode="eval"))
-    except SyntaxError:
-        rendered = None
-    if rendered is not None:
-        return rendered
-    out = str(tok).replace("//", "/")
-    # ** -> __npb_int_pow(a, b), matched textually left-to-right (nested a**b**c stays right-assoc via the recursion).
-    while "**" in out:
-        idx = out.index("**")
-        # Find the base token: walk left over an identifier-or-paren chain.
-        i = idx - 1
-        while i >= 0 and out[i] == " ":
-            i -= 1
-        if i < 0:
-            break
-        base_start = operand_start(out, i)
-        base = out[base_start : i + 1]
-        # Right side: number / identifier / paren run.
-        k = idx + 2
-        while k < len(out) and out[k] == " ":
-            k += 1
-        exp_end = operand_end(out, k)
-        exp = out[k:exp_end]
-        out = out[:base_start] + f"__npb_int_pow({base}, {exp})" + out[exp_end:]
-    return out
-
-
-def operand_start(text: str, i: int) -> int:
-    """Start of the parenthesised group or identifier / digit run that ends at ``text[i]``."""
-    if text[i] == ")":
-        depth = 1
-        j = i - 1
-        while j >= 0 and depth > 0:
-            if text[j] == ")":
-                depth += 1
-            elif text[j] == "(":
-                depth -= 1
-            j -= 1
-        return j + 1
-    j = i
-    while j >= 0 and (text[j].isalnum() or text[j] == "_"):
-        j -= 1
-    return j + 1
-
-
-def operand_end(text: str, k: int) -> int:
-    """End (exclusive) of the parenthesised group or identifier / digit run that starts at ``text[k]``."""
-    if k < len(text) and text[k] == "(":
-        depth = 1
-        m = k + 1
-        while m < len(text) and depth > 0:
-            if text[m] == "(":
-                depth += 1
-            elif text[m] == ")":
-                depth -= 1
-            m += 1
-        return m
-    m = k
-    while m < len(text) and (text[m].isalnum() or text[m] == "_"):
-        m += 1
-    return m
+    except SyntaxError as error:
+        raise ValueError(f"shape token {tok!r} is not a Python expression: {error.msg}") from error
+    if rendered is None:
+        raise ValueError(f"shape token {tok!r} has no C spelling")
+    return rendered
 
 
 def collect_implicit_locals(kir: KernelIR) -> list[tuple[str, str]]:

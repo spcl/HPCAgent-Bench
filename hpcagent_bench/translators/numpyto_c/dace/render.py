@@ -5,7 +5,6 @@
 import ast
 import copy
 import dataclasses
-import logging
 from collections.abc import Sequence
 from typing import NamedTuple
 
@@ -498,22 +497,17 @@ def body_extent_names(tree: ast.FunctionDef) -> set[str]:
 
 
 def desugared_function(kir: KernelIR) -> ast.FunctionDef:
-    """The body desugared with the same pass numba uses for feature parity; the verbatim
-    body when that pass fails."""
+    """The body desugared with the same pass numba uses for feature parity. A body the pass
+    cannot desugar raises naming the kernel."""
     fn_ast = copy.deepcopy(kir.tree)
     fn_ast.name = kir.kernel_name
     try:
         desugared = desugar_for_python_backend(ast.unparse(fn_ast), kir, backend="dace")
-        return next(n for n in ast.parse(desugared).body if isinstance(n, ast.FunctionDef))
-    except Exception as error:  # noqa: BLE001 -- keep the verbatim body if desugar fails
-        logging.getLogger(__name__).warning(
-            "dace desugar fell back to the verbatim body for %s (%s): %s: %s",
-            kir.kernel_name,
-            kir.source_path,
-            type(error).__name__,
-            error,
-        )
-        return kir.tree
+    except Exception as error:  # noqa: BLE001 -- re-raised naming the kernel
+        raise ValueError(
+            f"dace desugar of {kir.kernel_name} ({kir.source_path}) failed: {type(error).__name__}: {error}"
+        ) from error
+    return next(n for n in ast.parse(desugared).body if isinstance(n, ast.FunctionDef))
 
 
 def inline_exposed_aliases(
