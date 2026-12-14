@@ -51,7 +51,7 @@ on one agent node: 20 per pipeline).
 ## Tuning record (2026-11-17)
 
 Measured with `hpcagent-bench serve-bench` ([README](README.md#8-benchmarking-a-configuration-and-the-guards); the
-`bench.kimi-*` tables of `experiments.toml` are the configurations): one `pp=4` server per job and an agent-shaped load
+`bench.kimi-*` tables of `experiments.yaml` are the configurations): one `pp=4` server per job and an agent-shaped load
 (per agent a 30k-token prefix, then turns of 1.5k new tokens and 400 output tokens, 15 min at 20 agents, then 15 min at
 40). Server logs: `$SCRATCH/inference-server/<job>/`. Read this before running a new sweep; every row below has been
 measured once. The pool floor below is `KV_TOKENS_PER_AGENT = 80000` x 20 agents = 1.6M tokens; 0.52 (1.85M) passes, 0.48

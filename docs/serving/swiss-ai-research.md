@@ -6,7 +6,7 @@ nodes. This page covers what such a setup needs, the models it can name, and the
 
 ## The model blocks
 
-`experiments/experiments.toml` declares one `model.<name>` block per hosted model. Each extends the `service`
+`experiments/experiments.yaml` declares one `model.<name>` block per hosted model. Each extends the `service`
 layer (`INFERENCE_SOURCE=service`, `INFERENCE_NODES=0`) and sets the provider to `swissai`:
 
 | Block | Served model | Keys | Requests per key at once |

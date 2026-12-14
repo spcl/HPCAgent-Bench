@@ -94,18 +94,18 @@ def test_the_judge_port_has_one_default() -> None:
     """The layer, run_cluster.sh, the serve CLI and the router's upstream all derive from
     :data:`http_json.DEFAULT_JUDGE_PORT`."""
     port = http_json.DEFAULT_JUDGE_PORT
-    assert env_spec.env_of(env_spec.TABLES["common"], "common", protocol=True)["JUDGE_PORT"] == str(port)
+    assert env_spec.env_of(env_spec.PROTOCOL.common, "common", protocol=True)["JUDGE_PORT"] == str(port)
     assert shell_assignments(RUN_CLUSTER)["JUDGE_PORT"] == str(port)
     assert http_json.DEFAULT_JUDGE_URL.endswith(f":{port}")
     if "JUDGE_UPSTREAM_URL" not in os.environ:
         assert judge_service.UPSTREAM_URL.endswith(f":{port + 1}")
-    assert "JUDGE_UPSTREAM_PORT" not in env_spec.TABLES["common"]
+    assert "JUDGE_UPSTREAM_PORT" not in env_spec.PROTOCOL.common
 
 
 def test_claude_max_turns_has_one_default() -> None:
     """The common layer sets :data:`driver_launch.DEFAULT_CLAUDE_MAX_TURNS`, the driver's own default."""
     assert (
-        env_spec.env_of(env_spec.TABLES["common"], "common", protocol=True)["HPCAGENT_BENCH_AGENT_CLAUDE_MAX_TURNS"]
+        env_spec.env_of(env_spec.PROTOCOL.common, "common", protocol=True)["HPCAGENT_BENCH_AGENT_CLAUDE_MAX_TURNS"]
         == driver_launch.DEFAULT_CLAUDE_MAX_TURNS
     )
 
@@ -113,7 +113,7 @@ def test_claude_max_turns_has_one_default() -> None:
 def test_the_served_model_name_has_one_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """[layer.served], run_cluster.sh and the agent's :func:`harnesses.served_model` name the same model."""
     name = harnesses.DEFAULT_SERVED_MODEL
-    assert env_spec.TABLES["layer"]["served"]["VLLM_SERVED_MODEL"] == name
+    assert env_spec.LAYERS["served"].env["VLLM_SERVED_MODEL"] == name
     assert shell_assignments(RUN_CLUSTER)["VLLM_SERVED_MODEL"] == name
     assert "VLLM_SERVED_MODEL:-" not in RUN_CLUSTER.read_text(encoding="utf-8").replace(
         f'VLLM_SERVED_MODEL="${{VLLM_SERVED_MODEL:-{name}}}"', ""

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The server arguments of a served model: overlays for a benchmark, and the rules a configuration must meet.
 
-``[bench.<name>]`` of ``experiments/experiments.toml`` is one benchmark configuration: a model, flags to set or drop in
-the model's ``SGLANG_EXTRA_ARGS`` and other env keys to override. ``serve-only.sbatch`` applies it under
+``bench.<name>`` of ``experiments/experiments.yaml`` is one benchmark configuration (:class:`env_spec.BenchConfig`): a
+model, flags to set or drop in the model's ``SGLANG_EXTRA_ARGS`` and other env keys to override. ``serve-only.sbatch`` applies it under
 ``SERVE_BENCH=<name>`` (``hpcagent-bench serve-bench submit``).
 
     python -m hpcagent_bench.cluster.serve_args check ENV_FILE      # the rules, on a staged setup env (submit refuses)
@@ -17,9 +17,6 @@ import argparse
 import pathlib
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from typing import Annotated
-
-import pydantic
 
 from hpcagent_bench.cluster import env_spec
 
@@ -28,7 +25,6 @@ __all__ = [
     "INT4_CHECKPOINT",
     "MOE_CHECKPOINT_KEY",
     "RULES",
-    "BenchConfig",
     "apply",
     "bench_env",
     "main",
@@ -38,27 +34,13 @@ __all__ = [
 
 #: The env key holding a model's SGLang arguments, one string.
 ARGS_KEY = "SGLANG_EXTRA_ARGS"
-#: The model key naming how its MoE weights are stored (``[model.<model>]``); a rule keys on it, never on a model name.
+#: The model key naming how its MoE weights are stored (``model.<model>``); a rule keys on it, never on a model name.
 MOE_CHECKPOINT_KEY = "MOE_CHECKPOINT"
 #: The int4 pack-quantized checkpoint: on ROCm its MoE runs the Triton runner, which indexes local expert ids.
 INT4_CHECKPOINT = "int4-wna16"
 
 type Flags = dict[str, str]
 type Rule = Callable[[Flags, Mapping[str, str]], str]
-
-
-class BenchConfig(pydantic.BaseModel):
-    """One ``[bench.<name>]`` table."""
-
-    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
-
-    #: The ``[model.<model>]`` whose arguments the overlay edits.
-    model: str
-    #: Flags to set (``"--ep-size" = "4"``; ``""`` is a bare flag), then flags to remove with their value.
-    set: dict[Annotated[str, pydantic.StringConstraints(pattern=r"^--[a-z0-9-]+$")], str] = {}
-    drop: tuple[Annotated[str, pydantic.StringConstraints(pattern=r"^--[a-z0-9-]+$")], ...] = ()
-    #: Other env keys to override (``AITER_USE_FLYDSL_MOE_SORTING = "1"``).
-    env: env_spec.Env = {}
 
 
 def unquoted(value: str) -> tuple[str, bool]:
@@ -126,18 +108,17 @@ def refusal(env: Mapping[str, str]) -> str:
 
 
 def bench_env(name: str, base: str) -> dict[str, str]:
-    """``[bench.<name>]`` applied to the env ``base`` renders (``<experiment>:<model>``): the keys it changes."""
-    tables = env_spec.TABLES.get("bench", {})
+    """``bench.<name>`` applied to the env ``base`` renders (``<experiment>:<model>``): the keys it changes."""
+    tables = env_spec.SITE.bench
     if name not in tables:
-        raise SystemExit(f"serve_args: no [bench.{name}] in experiments.toml; have {sorted(tables)}")
-    config = BenchConfig.model_validate(tables[name])
+        raise SystemExit(f"serve_args: no bench.{name} in experiments.yaml; have {sorted(tables)}")
+    config = tables[name]
     if not base.endswith(f":{config.model}"):
-        raise SystemExit(f"serve_args: [bench.{name}] is for {config.model}, not {base}")
+        raise SystemExit(f"serve_args: bench.{name} is for {config.model}, not {base}")
     rendered = env_spec.render(base)
-    changed = {ARGS_KEY: apply(rendered[ARGS_KEY], config.set, config.drop)} | {
-        key: str(value) for key, value in config.env.items()
+    return {ARGS_KEY: apply(rendered[ARGS_KEY], config.set, config.drop)} | {
+        key: env_spec.shell_text(value) for key, value in config.env.items()
     }
-    return changed
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -146,7 +127,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="refuse a staged setup env that breaks a rule")
     check.add_argument("env", type=pathlib.Path)
-    bench = sub.add_parser("bench", help="print the env lines [bench.NAME] changes")
+    bench = sub.add_parser("bench", help="print the env lines bench.NAME changes")
     bench.add_argument("name")
     bench.add_argument("--base", required=True, help="<experiment>:<model>")
     bench.add_argument("--force-rules", action="store_true", help="skip the rules: a crash hunt")
@@ -158,7 +139,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     changed = bench_env(args.name, args.base)
     if not args.force_rules and (message := refusal(env_spec.render(args.base) | changed)):
-        print(f"serve_args: [bench.{args.name}]: {message} (--force-rules to run it anyway)", file=sys.stderr)
+        print(f"serve_args: bench.{args.name}: {message} (--force-rules to run it anyway)", file=sys.stderr)
         return 2
     sys.stdout.write(env_spec.as_text(changed))
     return 0

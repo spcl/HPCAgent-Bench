@@ -48,10 +48,10 @@ ls ~/.edf/
 | the Harbor adapter | -- | `images:` in the configuration (`HPCAGENT_BENCH_IMAGES_<HW>_AGENT` / `_VERIFIER`) |
 | the local container launch (`helpers/scripts/run_agent_in_container.sh`) | -- | `HPCAGENT_BENCH_DOCKER_IMAGE` or `HPCAGENT_BENCH_SIF`, else `container_backends.txt` (`hpcagent_bench:<hw>`, or a `.sif` in the checkout) |
 
-The `*_CE_ENV` values are EDF names (no path, no `.toml`). The site's `[site]` sets the MI300 pair,
+The `*_CE_ENV` values are EDF names (no path, no `.toml`). The site's `site` sets the MI300 pair,
 `AMD_CE_ENV=hpcagent-bench-agent-mi300-latest` and `JUDGE_CE_ENV=hpcagent-bench-judge-mi300-latest`; a setup's
 `.env` or the shell overrides them. `resources.hardware: <hardware>` in the experiment YAML renames every `*_CE_ENV` from `-mi300-` to
-`-<hardware>-` and pins `[hardware.<hardware>]` ([configuration.md](configuration.md#hardware-is-not-a-site-value)),
+`-<hardware>-` and pins `hardware.<hardware>` ([configuration.md](configuration.md#hardware-is-not-a-site-value)),
 so a hardware with a layer needs no EDF edit:
 
 ```bash
@@ -65,7 +65,7 @@ JUDGE_EDF=~/.edf/hpcagent-bench-judge-cpu-x86_64-latest.toml \
 
 Experiments (`submit.sh`) run on the hardware that has layers, `mi300` (the base), `mi200` and `gh200`; under the
 Container Engine `submit.sh` refuses a run with no hardware or with a hardware that has no
-`[hardware.<hardware>]`. x86 NVIDIA nodes run the helper jobs and the CLI with their
+`hardware.<hardware>`. x86 NVIDIA nodes run the helper jobs and the CLI with their
 own EDFs; [containers/README.md](../containers/README.md#nvidia-gh200-daint) shows a Daint job using a Beverin
 inference endpoint.
 

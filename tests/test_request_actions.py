@@ -131,7 +131,7 @@ def offer_config(
 @contextlib.contextmanager
 def preset_config(preset: str) -> Iterator[None]:
     """The block resolves the setup ``preset`` renders: its layer's keys as the environment."""
-    keys = env_spec.env_of(env_spec.TABLES["requests"][preset], f"requests.{preset}")
+    keys = env_spec.env_of(env_spec.PROTOCOL.requests[preset], f"requests.{preset}")
     with offer_config(), config.scoped_environment(keys):
         yield
 

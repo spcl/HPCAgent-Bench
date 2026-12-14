@@ -219,17 +219,17 @@ TIMEOUT_RESULT = "timeout"
 
 
 def common_token_limits() -> tuple[int, int]:
-    """``[common]``'s consumed- and generated-token limits (experiments/experiments.toml)."""
-    from hpcagent_bench.cluster import env_spec  # lazy: it reads experiments.toml
+    """``common``'s consumed- and generated-token limits (hpcagent_bench/cluster/protocol.yaml)."""
+    from hpcagent_bench.cluster import env_spec  # lazy: it reads protocol.yaml and experiments.yaml
 
-    common = env_spec.TABLES["common"]
+    common = env_spec.env_of(env_spec.PROTOCOL.common, "common", protocol=True)
     return int(common["AGENT_MAX_TOKENS"]), int(common["AGENT_MAX_OUTPUT_TOKENS"])
 
 
 def as_extended(ran: list[tuple[Limits, str]]) -> list[Limits]:
     """One setup's episode limits (with each episode's result), read under the setup's extension
     (docs/matched_limits.md#extending-a-timed-out-episode): when every extended episode ran to one time limit ``T``
-    under ``[common]``'s token limits, each reads as a ``[common]`` episode at ``T``, and so does every ``[common]``
+    under ``common``'s token limits, each reads as a ``common`` episode at ``T``, and so does every ``common``
     episode under the same token limits, reply cap and auto-submission that ended before ``T`` by anything but the wall
     clock (it would have ended the same at ``T``). Anything else keeps its own limits and differs as before: a timeout
     left unextended, another token limit, another protocol, extensions to different time limits."""

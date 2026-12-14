@@ -3,6 +3,26 @@
 
 ## Unreleased
 
+### Configuration
+
+- Every user configuration file is YAML, read by one pydantic model per kind through `hpcagent_agent.yaml_file.load`,
+  which refuses a key written twice and names the file and the field of every refusal. The old TOML files are gone and
+  nothing reads them: `experiments/experiments.toml` is `experiments.yaml`, `hpcagent_bench/cluster/protocol.toml` is
+  `protocol.yaml`, `plugin.toml` is `plugin.yaml` (an external plugin converts on its own side),
+  `hpcagent_bench/packets.toml` is `packets.yaml` (a flat mapping of packet key to entry), a knowledge base's
+  `knowledge.toml` is `knowledge.yaml`, the plugin pins file is a YAML mapping of plugin name to a pin, and a tag is
+  `<tag>.yaml`, a list of kernel names (`--tag-file` takes it). `pyproject.toml`, the `.env` site layers, the
+  container files and the kernel manifests stay as they were.
+- Values are typed: a number, a flag, text, or a list of words. A list or a text with whitespace is written once as
+  double-quoted shell text by `env_spec.shell_text`, so `HPCAGENT_BENCH_AGENT_EFFORT_LADDER` is a list and
+  `SGLANG_EXTRA_ARGS` a plain string, with no quotes inside quotes. Every rendered `experiment:model` env, hardware
+  pin and serve overlay is byte-identical to the TOML version's.
+- A model is defined once. `models.yaml` is merged into the `model` entries of `experiments.yaml`: `extends` and `env`
+  are its serving setup, `name` and `serves` its display entry, and the entry order is the colour and marker slot.
+  `env_spec.TABLES` is replaced by the validated `env_spec.PROTOCOL` and `env_spec.SITE`.
+- `tactics-phases`: the hosted `kimik31swissai` and `museember11opencode` carry 40 agents on the one agent node
+  (`AGENTS_PER_NODE` in the experiment's `models`), so a batch of two kernels times twenty agents runs in one pass.
+
 ### MPI
 
 - One rank driver and one ABI for every distributed kernel. The scatter/gather route is gone: the generated C driver

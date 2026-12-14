@@ -2,8 +2,8 @@
 
 The first two temperature3 kernels (`tags/gh200pilot2.yaml`: scan_affine_decay, kmp), twenty slots each, single
 submission, temperature 0, served and graded on Daint GH200: one inference node, one agent node (40 agents), one
-judge node grading on the Grace CPUs. The wall clock is 8 h; the token limits are `[common]`'s (50M consumed, 12M
-generated), so these runs no longer share temperature3's 10M-token cap. The serving shape comes from `[hardware.gh200.models.<model>]`. `FAST_SCRATCH`
+judge node grading on the Grace CPUs. The wall clock is 8 h; the token limits are `common`'s (50M consumed, 12M
+generated), so these runs no longer share temperature3's 10M-token cap. The serving shape comes from `hardware.gh200.models.<model>`. `FAST_SCRATCH`
 must name the site's fast scratch.
 
 ```bash

@@ -211,7 +211,7 @@ def test_compilation_freezes_the_validated_kernel_list(tmp_path: pathlib.Path) -
     assert snapshot.read_text(encoding="utf-8") == "gemm\n"
 
 
-# models catalog: experiments.toml models and the tuner registry
+# models catalog: experiments.yaml models and the tuner registry
 
 
 def test_an_unknown_model_is_rejected_naming_it(tmp_path: pathlib.Path) -> None:

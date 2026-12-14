@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Strict launcher-local YAML experiment compiler: one concrete selected run.
 
-A run file names ``base`` (an ``experiments.toml`` experiment), ``kernels`` (exactly one of
+A run file names ``base`` (an ``experiments.yaml`` experiment), ``kernels`` (exactly one of
 ``tag`` or ``file``), ``models`` and, optionally, ``languages``, ``packets``, ``harnesses``,
 ``temperatures``, scalar pins, ``resources``, ``scheduler`` and ``settings`` (nested keys matching
 ``config.yaml``).
@@ -280,14 +280,14 @@ def check_temperatures(path: pathlib.Path, value: object) -> list[str]:
 
 
 def check_base(path: pathlib.Path, base: object) -> str:
-    """``base`` as an experiment of ``experiments.toml``."""
+    """``base`` as an experiment of ``experiments.yaml``."""
     if not isinstance(base, str) or not base:
         raise fail_at(path, "base", "must be a non-empty experiment name")
     from hpcagent_bench.cluster import env_spec
 
-    catalog = env_spec.TABLES.get("experiment", {})
+    catalog = env_spec.SITE.experiment
     if base not in catalog:
-        raise fail_at(path, "base", f"no experiment {base!r} in experiments.toml; known: {sorted(catalog)}")
+        raise fail_at(path, "base", f"no experiment {base!r} in experiments.yaml; known: {sorted(catalog)}")
     return base
 
 
@@ -340,7 +340,7 @@ def check_models(path: pathlib.Path, models: object) -> list[str]:
     names = check_str_list(path, "models", models)
     from hpcagent_bench.cluster import env_spec
 
-    valid = {member.value for member in env_spec.Model} | set(env_spec.tuner_names())
+    valid = set(env_spec.SITE.model) | set(env_spec.tuner_names())
     unknown = [name for name in names if name not in valid]
     if unknown:
         raise fail_at(path, "models", f"unknown model(s) {unknown}; known: {sorted(valid)}")
@@ -872,7 +872,7 @@ def load_run(path: pathlib.Path) -> Compiler:
         pinned_keys = sorted(set(mapping) & set(PROTOCOL_KEYS))
         if pinned_keys:
             raise fail_at(
-                path, "extra_env", f"run-protocol key(s) {pinned_keys} belong in experiments.toml, never here"
+                path, "extra_env", f"run-protocol key(s) {pinned_keys} belong in experiments.yaml, never here"
             )
         for name, item in mapping.items():
             if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):

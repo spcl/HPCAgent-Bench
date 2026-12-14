@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The serving rules and the benchmark overlays of ``hpcagent_bench/cluster/serve_args.py``: a flag edit keeps the rest of
 the string as it was, the int4 checkpoint refuses expert parallelism without the Triton MoE runner, and every
-``[bench.*]`` of experiments.toml applies to its model and passes the rules."""
+``bench.*`` of experiments.yaml applies to its model and passes the rules."""
 
 import contextlib
 import io
@@ -60,9 +60,9 @@ def test_expert_parallelism_on_the_int4_checkpoint_needs_the_triton_runner(
     assert not refused or "--moe-runner-backend triton" in message
 
 
-def test_every_bench_config_of_experiments_toml_applies_and_keeps_the_rules() -> None:
-    for name, table in env_spec.TABLES["bench"].items():
-        base = f"experiment:{table['model']}"
+def test_every_bench_config_of_experiments_yaml_applies_and_keeps_the_rules() -> None:
+    for name, config in env_spec.SITE.bench.items():
+        base = f"experiment:{config.model}"
         changed = serve_args.bench_env(name, base)
         assert serve_args.refusal(env_spec.render(base) | changed) == "", name
     assert "0.48" in serve_args.bench_env("kimi-fraction-048", "experiment:kimi27sglang")["SGLANG_EXTRA_ARGS"]
@@ -71,7 +71,7 @@ def test_every_bench_config_of_experiments_toml_applies_and_keeps_the_rules() ->
 def test_a_bench_config_for_another_model_or_none_is_refused() -> None:
     with pytest.raises(SystemExit, match="is for kimi27sglang"):
         serve_args.bench_env("kimi-base", "experiment:qwen38")
-    with pytest.raises(SystemExit, match="no .bench.nope"):
+    with pytest.raises(SystemExit, match="no bench.nope"):
         serve_args.bench_env("nope", "experiment:kimi27sglang")
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Render a base env flat from the bench's ``protocol.toml`` and the site's ``experiments.toml``: ``KEY=VALUE`` lines.
+"""Render a base env flat from the bench's ``protocol.yaml`` and the site's ``experiments.yaml``: ``KEY=VALUE`` lines.
 
     env_spec.py render experiment:qwen38      # the experiment for model qwen38
     env_spec.py render scicomp                # experiment "scicomp", no model: its budget keys
@@ -10,11 +10,13 @@
     env_spec.py serve                         # serve-only.sbatch's overrides
     env_spec.py list                          # every experiment:model a submitter can render
 
-An experiment:model renders, lowest precedence first: ``[common]``, ``[site]``, the requests preset the experiment chain names
+An experiment:model renders, lowest precedence first: ``common``, ``site``, the requests preset the experiment chain names
 (``requests``; ``default`` when none does), the experiment's ``env``, the model's layers (``extends``, parents first,
-each once) and its ``[model.<model>]`` table, the experiment's ``models.<model>``. An experiment that ``extends``
+each once) and its ``model.<model>.env``, the experiment's ``models.<model>``. An experiment that ``extends``
 another applies the parent's ``env`` (and ``models`` entry) before its own. A later key keeps its first position.
-Values are copied verbatim, so ``${SCRATCH:?}`` resolves where the job sources the result.
+Values are typed in the files (a number, a flag, a string, a list of words) and written once as shell text here
+(:func:`shell_text`): a value with whitespace is double-quoted, and ``${SCRATCH:?}`` resolves where the job sources the
+result.
 """
 
 import argparse
@@ -22,68 +24,105 @@ import enum
 import pathlib
 import re
 import sys
-import tomllib
 from collections.abc import Mapping
-from typing import Annotated, Any
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, StringConstraints, TypeAdapter
+import pydantic
+from hpcagent_agent import yaml_file
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, StringConstraints, TypeAdapter
 
 from hpcagent_bench import paths
 
-#: The bench's run protocol and shared defaults: ``[common]``, ``[requests.*]``, the generic ``[layer.*]``,
-#: ``[tuner]`` and ``[serve]``.
-PROTOCOL_SPEC = pathlib.Path(__file__).with_name("protocol.toml")
-#: The site's experiment configuration file: ``[site]``, its own layers, models, hardware and experiments.
-SPEC = paths.EXPERIMENTS_DIR / "experiments.toml"
-#: The tables only :data:`PROTOCOL_SPEC` sets.
-BENCH_TABLES: frozenset[str] = frozenset({"common", "requests", "tuner", "serve"})
-#: The tables a site may leave out.
-SITE_TABLES: tuple[str, ...] = ("site", "layer", "model", "bench", "hardware", "experiment")
+#: The bench's run protocol and shared defaults: ``common``, ``requests``, the generic ``layer``, ``tuner`` and ``serve``.
+PROTOCOL_SPEC = pathlib.Path(__file__).with_name("protocol.yaml")
+#: The site's experiment configuration file: ``site``, its own layers, models, benches, hardware and experiments.
+SPEC = paths.EXPERIMENTS_DIR / "experiments.yaml"
 ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 #: The requests preset a setup gets when no experiment of its chain names one.
 DEFAULT_REQUESTS = "default"
-#: The table key that names a layer's parents; every other key of a layer table is an env key.
-EXTENDS = "extends"
-
-
-def merged_tables(bench: dict[str, Any], site: dict[str, Any]) -> dict[str, Any]:
-    """``site`` over ``bench``: a site setting a :data:`BENCH_TABLES` table or redefining a bench layer is refused."""
-    if owned := sorted(BENCH_TABLES & set(site)):
-        raise SystemExit(f"env_spec: {SPEC} sets [{'], ['.join(owned)}]: {PROTOCOL_SPEC.name} owns them")
-    if clash := sorted(set(bench["layer"]) & set(site.get("layer", {}))):
-        raise SystemExit(f"env_spec: {SPEC} redefines bench layer(s) {clash} of {PROTOCOL_SPEC.name}")
-    return bench | {name: {} for name in SITE_TABLES} | site | {"layer": bench["layer"] | site.get("layer", {})}
-
-
-#: Every table of :data:`PROTOCOL_SPEC` and :data:`SPEC`, read once at import (the enums below are its names).
-TABLES: dict[str, Any] = merged_tables(
-    tomllib.loads(PROTOCOL_SPEC.read_text(encoding="utf-8")), tomllib.loads(SPEC.read_text(encoding="utf-8"))
-)
-
-#: One member per ``[model.<model>]``: adding a model is adding its table.
-Model = enum.Enum(  # type: ignore[misc]  # members come from the spec file, so mypy cannot list them
-    "Model", sorted((name, name) for name in TABLES["model"])
-)
-
-#: One member per ``[requests.<preset>]``: the ``requests.*`` allowance an experiment names.
-RequestsPreset = enum.Enum(  # type: ignore[misc]  # members come from the spec file, so mypy cannot list them
-    "RequestsPreset", sorted((name, name) for name in TABLES["requests"])
-)
 
 type EnvKey = Annotated[str, StringConstraints(pattern=r"^[A-Z_][A-Z0-9_]*$")]
 type ExperimentName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]*$")]
-type Env = dict[EnvKey, StrictStr | StrictInt]
-ENV_ADAPTER: TypeAdapter[Env] = TypeAdapter(Env)
+#: What an env key holds in a file: text, a number, a flag, or the words of a space-separated list. The shell text of
+#: each is made once, by :func:`shell_text`.
+type EnvValue = StrictStr | StrictInt | StrictBool | tuple[StrictStr, ...]
+type Env = dict[EnvKey, EnvValue]
+
+
+def quoted(text: str) -> str:
+    """``text`` in double quotes, so a ``source`` keeps it one word (``${VAR}`` still expands where it is sourced)."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def shell_text(value: EnvValue) -> str:
+    """The right-hand side of ``KEY=VALUE`` for ``value``: a flag as ``true`` or ``false``, a list as its words in
+    double quotes (an empty list is ``""``), text with whitespace in double quotes, anything else as it is."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, tuple):
+        return quoted(" ".join(value))
+    return quoted(value) if re.search(r"\s", value) else value
+
+
+class Layer(BaseModel):
+    """A serving base: the layers applied before it (``extends``, by name) and its env."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    extends: tuple[str, ...] = ()
+    env: Env = {}
+
+
+class ModelSpec(Layer):
+    """One model, served by us or hosted: its serving env (``extends`` and ``env``, as a layer) and, for a model that
+    has a place in figures, its display ``name`` and the checkpoint it ``serves`` (``hpcagent_bench.models``)."""
+
+    #: The display name; the entry's place in the file is its colour and marker slot, so add new models last.
+    name: str | None = pydantic.Field(default=None, min_length=1)
+    #: The checkpoint the model is expected to serve (the engine and quantisation are not the model).
+    serves: str | None = pydantic.Field(default=None, min_length=1)
+
+    @pydantic.model_validator(mode="after")
+    def named_and_served_together(self) -> "ModelSpec":
+        if (self.name is None) != (self.serves is None):
+            raise ValueError("name and serves are set together or not at all")
+        return self
+
+
+class Hardware(BaseModel):
+    """What ``apply_hardware`` pins over a setup that runs on hardware other than the base's: ``env`` and, per model
+    served on our nodes, its serving env on this hardware."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    env: Env = {}
+    models: dict[str, Env] = {}
+
+
+class BenchConfig(BaseModel):
+    """One serving benchmark configuration (:mod:`hpcagent_bench.cluster.serve_args`)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    #: The ``model`` whose arguments the overlay edits.
+    model: str
+    #: Flags to set (``"--ep-size": "4"``; ``""`` is a bare flag), then flags to remove with their value.
+    set: dict[Annotated[str, StringConstraints(pattern=r"^--[a-z0-9-]+$")], str] = {}
+    drop: tuple[Annotated[str, StringConstraints(pattern=r"^--[a-z0-9-]+$")], ...] = ()
+    #: Other env keys to override (``AITER_USE_FLYDSL_MOE_SORTING: 1``).
+    env: Env = {}
 
 
 class Experiment(BaseModel):
-    """Keys one experiment sets on every model, and per model on top of that model's table."""
+    """Keys one experiment sets on every model, and per model on top of that model's env."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     extends: ExperimentName | None = None
-    #: The requests preset (``[requests.<preset>]``); None inherits the parent's, else ``default``.
-    requests: RequestsPreset | None = None
+    #: The requests preset (``requests.<preset>`` of the protocol); None inherits the parent's, else ``default``.
+    requests: str | None = None
     #: ``cpf.premises`` (the prompt states the kernel's premises and dace gets them); None inherits the
     #: parent's, else on. An explicit off is for a controlled no-premise study.
     premises: bool | None = None
@@ -91,25 +130,94 @@ class Experiment(BaseModel):
     #: parent's, else every gate. Rendered as the ``anticheat.disabled`` list of the gates it leaves out.
     gates: tuple[str, ...] | None = None
     env: Env = {}
-    models: dict[Model, Env] = {}
+    models: dict[str, Env] = {}
 
 
-SPEC_ADAPTER = TypeAdapter(dict[ExperimentName, Experiment])
+class Protocol(BaseModel):
+    """``protocol.yaml``: the run protocol and the defaults every site shares."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    #: The defaults every setup shares, the run protocol among them (the only table that may set it).
+    common: Env
+    #: What a submission's ``requests`` may ask the judge for; only a preset sets ``HPCAGENT_BENCH_REQUESTS_*``.
+    requests: dict[str, Env]
+    #: The generic serving bases a model builds on.
+    layer: dict[str, Layer]
+    #: The base of a non-LLM tuner named in place of a model (``TUNER`` is set to it).
+    tuner: Layer
+    #: ``serve-only.sbatch``'s overrides: inference alone, no agent or judge.
+    serve: Env
 
 
-def load_spec(tables: dict[str, Any] = TABLES) -> dict[str, Experiment]:
-    """The ``[experiment.*]`` tables validated: experiment names, model names, env key names and scalar values."""
-    spec = SPEC_ADAPTER.validate_python(tables["experiment"])
-    for name, experiment in spec.items():
-        if experiment.extends is not None and experiment.extends not in spec:
-            raise SystemExit(f"env_spec: experiment {name} extends unknown experiment {experiment.extends}")
+class Site(BaseModel):
+    """``experiments.yaml``: a site's experiments on top of the protocol. Nothing of :class:`Protocol` but its layers
+    is settable here, and a layer it names must be new."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    #: Keys every setup of the site shares, applied over the protocol's ``common`` (never a run-protocol key).
+    site: Env = {}
+    layer: dict[str, Layer] = {}
+    #: Adding a model is adding its entry; the order of the registered ones is their colour and marker slots.
+    model: dict[str, ModelSpec] = {}
+    bench: dict[str, BenchConfig] = {}
+    hardware: dict[str, Hardware] = {}
+    experiment: dict[ExperimentName, Experiment] = {}
+
+
+#: The protocol and the site, validated once at import (the enums below are their names).
+PROTOCOL: Protocol = yaml_file.load(PROTOCOL_SPEC, TypeAdapter(Protocol))
+SITE: Site = yaml_file.load(SPEC, TypeAdapter(Site))
+
+#: Every serving layer: the protocol's, then the site's.
+LAYERS: dict[str, Layer] = PROTOCOL.layer | SITE.layer
+
+#: One member per ``model`` of the site: adding a model is adding its entry.
+Model = enum.Enum(  # type: ignore[misc]  # members come from the spec file, so mypy cannot list them
+    "Model", sorted((name, name) for name in SITE.model)
+)
+
+
+def check_site(protocol: Protocol, site: Site) -> None:
+    """What no single model of the files can say: a site layer is new, and every name an experiment or a bench
+    uses is declared.
+
+    :raises yaml_file.YamlFileError: the first refusal, naming the file and the field.
+    """
+    if clash := sorted(set(protocol.layer) & set(site.layer)):
+        raise yaml_file.YamlFileError(f"{SPEC}:\n  layer: redefines the layers {clash} of {PROTOCOL_SPEC.name}")
+    for name, experiment in site.experiment.items():
+        where = f"{SPEC}:\n  experiment.{name}"
+        if experiment.extends is not None and experiment.extends not in site.experiment:
+            raise yaml_file.YamlFileError(f"{where}.extends: no experiment {experiment.extends}")
+        if experiment.requests is not None and experiment.requests not in protocol.requests:
+            raise yaml_file.YamlFileError(
+                f"{where}.requests: no preset {experiment.requests} in {PROTOCOL_SPEC.name} {sorted(protocol.requests)}"
+            )
+        if unknown := sorted(set(experiment.models) - set(site.model)):
+            raise yaml_file.YamlFileError(f"{where}.models: no model {unknown} in {SPEC.name}")
+    for name, hardware in site.hardware.items():
+        if unknown := sorted(set(hardware.models) - set(site.model)):
+            raise yaml_file.YamlFileError(f"{SPEC}:\n  hardware.{name}.models: no model {unknown} in {SPEC.name}")
+    for name, bench in site.bench.items():
+        if bench.model not in site.model:
+            raise yaml_file.YamlFileError(f"{SPEC}:\n  bench.{name}.model: no model {bench.model} in {SPEC.name}")
+
+
+check_site(PROTOCOL, SITE)
+
+
+def load_spec(site: Site = SITE) -> dict[str, Experiment]:
+    """The experiments of ``site``; a limit or a run-protocol key set where it may not be is refused."""
+    for name, experiment in site.experiment.items():
         refuse_limit_override(experiment.env, f"experiment.{name}.env")
         for model, entry in experiment.models.items():
-            refuse_protocol(entry, f"experiment.{name}.models.{model.value}")
-    return spec
+            refuse_protocol(entry, f"experiment.{name}.models.{model}")
+    return site.experiment
 
 
-#: The run-protocol keys (docs/matched_limits.md): ``[common]`` sets every default and an experiment's ``env`` may
+#: The run-protocol keys (docs/matched_limits.md): ``common`` sets every default and an experiment's ``env`` may
 #: override one, recorded with each episode; any other table setting one is refused, so there is one way to set each.
 PROTOCOL_KEYS: frozenset[str] = frozenset(
     {
@@ -134,18 +242,13 @@ LIMIT_OVERRIDE_KEYS: frozenset[str] = frozenset(
 )
 
 
-def env_of(table: dict[str, Any], where: str, protocol: bool = False) -> dict[str, str]:
-    """A layer-like table's env keys (all but ``extends`` and nested tables), validated, as text; a run-protocol key
-    (:data:`PROTOCOL_KEYS`) is refused unless ``protocol`` (``[common]``)."""
-    keys = {key: value for key, value in table.items() if key != EXTENDS and not isinstance(value, dict)}
-    try:
-        env = ENV_ADAPTER.validate_python(keys)
-    except ValueError as exc:
-        raise SystemExit(f"env_spec: [{where}]: {exc}") from exc
+def env_of(env: Mapping[str, EnvValue], where: str, protocol: bool = False) -> dict[str, str]:
+    """The shell text of each key of ``env`` (:func:`shell_text`); a run-protocol key (:data:`PROTOCOL_KEYS`) is
+    refused unless ``protocol`` (``common``)."""
     refuse_limit_override(env, where)
     if not protocol:
         refuse_protocol(env, where)
-    return {key: str(value) for key, value in env.items()}
+    return {key: shell_text(value) for key, value in env.items()}
 
 
 def refuse_limit_override(env: Mapping[str, object], where: str) -> None:
@@ -153,33 +256,31 @@ def refuse_limit_override(env: Mapping[str, object], where: str) -> None:
     named = sorted(LIMIT_OVERRIDE_KEYS & set(env))
     if named:
         raise SystemExit(
-            f"env_spec: [{where}] sets {', '.join(named)}: limits are fixed per experiment, never per episode or retry"
+            f"env_spec: {where} sets {', '.join(named)}: limits are fixed per experiment, never per episode or retry"
         )
 
 
-def refuse_protocol(env: dict[str, Any], where: str) -> None:
-    """Refuse a run-protocol key outside ``[common]`` and an experiment's ``env``."""
+def refuse_protocol(env: Mapping[str, object], where: str) -> None:
+    """Refuse a run-protocol key outside ``common`` and an experiment's ``env``."""
     named = sorted(PROTOCOL_KEYS & set(env))
     if named:
-        raise SystemExit(f"env_spec: [{where}] sets {', '.join(named)}: only [common] or [experiment.<name>.env] may")
+        raise SystemExit(f"env_spec: {where} sets {', '.join(named)}: only common or experiment.<name>.env may")
 
 
-def layer_chain(table: dict[str, Any], where: str, seen: tuple[str, ...] = ()) -> list[tuple[str, dict[str, Any]]]:
-    """``table`` and the ``[layer.*]`` tables it ``extends``, parents first, each once; ``[common]`` is every
-    chain's implicit root and is not listed."""
-    chain: list[tuple[str, dict[str, Any]]] = []
-    for parent in table.get(EXTENDS, []):
-        if parent not in TABLES["layer"]:
-            raise SystemExit(f"env_spec: [{where}] extends unknown layer {parent}")
+def layer_chain(layer: Layer, where: str, seen: tuple[str, ...] = ()) -> list[tuple[str, Layer]]:
+    """``layer`` and the layers it ``extends``, parents first, each once; ``common`` is every chain's implicit root
+    and is not listed."""
+    chain: list[tuple[str, Layer]] = []
+    for parent in layer.extends:
+        if parent not in LAYERS:
+            raise SystemExit(f"env_spec: {where} extends unknown layer {parent}")
         if parent in seen:
             raise SystemExit(f"env_spec: extends cycle through layer {parent}")
         names = [name for name, _ in chain]
         chain += [
-            link
-            for link in layer_chain(TABLES["layer"][parent], f"layer.{parent}", (*seen, parent))
-            if link[0] not in names
+            link for link in layer_chain(LAYERS[parent], f"layer.{parent}", (*seen, parent)) if link[0] not in names
         ]
-    return [*chain, (where, table)]
+    return [*chain, (where, layer)]
 
 
 def assignments(path: pathlib.Path) -> dict[str, str]:
@@ -209,9 +310,9 @@ def requests_env(lineage: list[Experiment]) -> dict[str, str]:
         named = sorted(key for key in experiment.env if key.startswith("HPCAGENT_BENCH_REQUESTS_"))
         if named:
             raise SystemExit(f"env_spec: {', '.join(named)} belong in a requests preset (an experiment's `requests`)")
-    presets = [experiment.requests.value for experiment in lineage if experiment.requests is not None]
+    presets = [experiment.requests for experiment in lineage if experiment.requests is not None]
     preset = presets[-1] if presets else DEFAULT_REQUESTS
-    return env_of(TABLES["requests"][preset], f"requests.{preset}")
+    return env_of(PROTOCOL.requests[preset], f"requests.{preset}")
 
 
 #: The environment key :attr:`Experiment.premises` renders.
@@ -261,15 +362,15 @@ def tuner_names() -> frozenset[str]:
 
 
 def track_env(lineage: list[Experiment]) -> dict[str, str]:
-    """``[common]``, ``[site]``, then the requests preset, the premises toggle, the gate set and every ``env`` of
+    """``common``, ``site``, then the requests preset, the premises toggle, the gate set and every ``env`` of
     ``lineage``."""
-    common = env_of(TABLES["common"], "common", protocol=True)
-    env = common | env_of(TABLES["site"], "site")
+    common = env_of(PROTOCOL.common, "common", protocol=True)
+    env = common | env_of(SITE.site, "site")
     env.update(requests_env(lineage))
     env.update(premises_env(lineage))
     env.update(gates_env(lineage))
     for experiment in lineage:
-        env.update((key, str(value)) for key, value in experiment.env.items())
+        env.update((key, shell_text(value)) for key, value in experiment.env.items())
     return env | protocol_record(env, common)
 
 
@@ -279,10 +380,10 @@ MAX_CRASH_ATTEMPTS = 4
 
 def protocol_record(env: dict[str, str], common: dict[str, str]) -> dict[str, str]:
     """The record keys of a rendered track, after its run-protocol values are checked: ``limits_source``
-    (``experiment`` when a token limit differs from ``[common]``'s)."""
+    (``experiment`` when a token limit differs from ``common``'s)."""
     missing = sorted(key for key in TOKEN_LIMIT_KEYS if key not in common)
     if missing:
-        raise SystemExit(f"env_spec: [common] sets no {', '.join(missing)}")
+        raise SystemExit(f"env_spec: common sets no {', '.join(missing)}")
     if env.get("AGENT_CRASH_RELAUNCH", "resume") not in ("resume", "fresh"):
         raise SystemExit(f"env_spec: AGENT_CRASH_RELAUNCH={env['AGENT_CRASH_RELAUNCH']!r}: resume or fresh")
     if env.get("AGENT_AUTO_SUBMIT", "best_scored") not in ("best_scored", "off"):
@@ -301,27 +402,26 @@ def protocol_record(env: dict[str, str], common: dict[str, str]) -> dict[str, st
 
 def render_experiment(name: str, model: str, spec: dict[str, Experiment]) -> dict[str, str]:
     """Experiment ``name`` for ``model`` flattened (precedence in the module docstring); a tuner named as the model
-    renders ``[tuner]`` with ``TUNER`` set to it."""
-    member = next((candidate for candidate in Model if candidate.value == model), None)
-    tuner = member is None and model in tuner_names()
-    if member is None and not tuner:
-        raise SystemExit(f"env_spec: no model {model}: no [model.{model}] and no tuner of that name")
+    renders ``tuner`` with ``TUNER`` set to it."""
+    served = SITE.model.get(model)
+    if served is None and model not in tuner_names():
+        raise SystemExit(f"env_spec: no model {model}: no model.{model} in {SPEC.name} and no tuner of that name")
     lineage = experiment_chain(name, spec)
     env = track_env(lineage)
-    base = ("tuner", TABLES["tuner"]) if member is None else (f"model.{model}", TABLES["model"][model])
-    for where, table in layer_chain(base[1], base[0]):
-        env.update(env_of(table, where))
-    if member is None:
+    base = ("tuner", PROTOCOL.tuner) if served is None else (f"model.{model}", served)
+    for where, layer in layer_chain(base[1], base[0]):
+        env.update(env_of(layer.env, where))
+    if served is None:
         # The tuner's registered name is the setup's model (the record) and every request's optimizer.
         env["TUNER"] = env["HPCAGENT_BENCH_OPTIMIZER"] = model
         return env
     for experiment in lineage:
-        env.update((key, str(value)) for key, value in experiment.models.get(member, {}).items())
+        env.update((key, shell_text(value)) for key, value in experiment.models.get(model, {}).items())
     return env
 
 
 def render_track(name: str, spec: dict[str, Experiment]) -> dict[str, str]:
-    """Experiment ``name`` without a model: ``[common]``, ``[site]`` and the experiment chain's ``env``.
+    """Experiment ``name`` without a model: ``common``, ``site`` and the experiment chain's ``env``.
 
     Budgets are per track, never per model, so this is where a submitter reads them."""
     return track_env(experiment_chain(name, spec))
@@ -341,15 +441,15 @@ def render(target: str, spec: dict[str, Experiment] | None = None) -> dict[str, 
 
 
 def hardware_env(hardware: str, model: str | None) -> dict[str, str]:
-    """``[hardware.<hardware>]``, then, for a model served on our nodes, ``[hardware.<hardware>.models.<model>]``."""
-    table = TABLES["hardware"].get(hardware)
+    """``hardware.<hardware>.env``, then, for a model served on our nodes, ``hardware.<hardware>.models.<model>``."""
+    table = SITE.hardware.get(hardware)
     if table is None:
-        raise SystemExit(f"env_spec: no [hardware.{hardware}]")
-    env = env_of(table, f"hardware.{hardware}")
+        raise SystemExit(f"env_spec: no hardware.{hardware} in {SPEC.name}")
+    env = env_of(table.env, f"hardware.{hardware}")
     if model is not None:
-        served = table.get("models", {}).get(model)
+        served = table.models.get(model)
         if served is None:
-            raise SystemExit(f"env_spec: no [hardware.{hardware}.models.{model}]: {model} has no {hardware} config")
+            raise SystemExit(f"env_spec: no hardware.{hardware}.models.{model}: {model} has no {hardware} config")
         env.update(env_of(served, f"hardware.{hardware}.models.{model}"))
     return env
 
@@ -399,7 +499,7 @@ def main() -> int:
         case "hardware":
             sys.stdout.write(as_text(hardware_env(args.hardware, args.model)))
         case "serve":
-            sys.stdout.write(as_text(env_of(TABLES["serve"], "serve")))
+            sys.stdout.write(as_text(env_of(PROTOCOL.serve, "serve")))
         case "list":
             sys.stdout.write("".join(f"{target}\n" for target in targets()))
         case "check-staged":

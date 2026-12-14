@@ -1,29 +1,23 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The LLMs, standalone optimizers, agent harnesses, languages and devices a figure names; registration order is
-each entry's slot (colour and marker), so add new entries last. The LLMs are the site's (``models.yaml`` in
-:data:`hpcagent_bench.paths.EXPERIMENTS_DIR`), the rest is the bench's own."""
+each entry's slot (colour and marker), so add new entries last. The LLMs are the site's (the ``model`` entries of
+``experiments.yaml`` in :data:`hpcagent_bench.paths.EXPERIMENTS_DIR`), the rest is the bench's own."""
 
-import pydantic
-import yaml
-
-from hpcagent_bench import paths, plugins
+from hpcagent_bench import plugins
+from hpcagent_bench.cluster import env_spec
 from hpcagent_bench.columns import FRAMEWORKS
 from hpcagent_bench.vocabulary import DEVICES, HARNESSES, LANGUAGES, MODELS, OPTIMIZERS, DaceStage, ModelEntry
 
-__all__ = ["SITE_MODELS", "dace_flavors", "register_site_models"]
-
-#: The site's LLMs: tag -> display name and served checkpoint, in slot order.
-SITE_MODELS = paths.EXPERIMENTS_DIR / "models.yaml"
+__all__ = ["dace_flavors", "register_site_models"]
 
 
 def register_site_models() -> None:
-    """Register :data:`SITE_MODELS` in file order."""
-    entries = pydantic.TypeAdapter(dict[str, ModelEntry]).validate_python(
-        yaml.safe_load(SITE_MODELS.read_text(encoding="utf-8"))
-    )
-    for tag, entry in entries.items():
-        MODELS.add(tag, entry)
+    """Register the site's models that carry a display name, in file order: tag -> display name and served
+    checkpoint."""
+    for tag, model in env_spec.SITE.model.items():
+        if model.name is not None and model.serves is not None:
+            MODELS.add(tag, ModelEntry(name=model.name, serves=model.serves))
 
 
 register_site_models()
@@ -70,7 +64,7 @@ HARNESSES.add("anthropic", "Anthropic Messages API")
 
 HARNESSES.add("openai", "OpenAI Agents SDK")
 
-# A non-LLM tuner run like an agent (harness tuner, [tuner]).
+# A non-LLM tuner run like an agent (harness tuner, tuner).
 HARNESSES.add("tuner", "Tuner")
 
 

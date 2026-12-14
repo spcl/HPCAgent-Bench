@@ -292,11 +292,11 @@ def test_a_dry_run_stages_every_setup_and_submits_nothing(wave: pathlib.Path) ->
 
 
 def test_a_site_directory_holds_the_staged_setups_not_the_checkout(tmp_path: pathlib.Path) -> None:
-    """With HPCAGENT_BENCH_EXPERIMENTS_DIR set, the setups stage next to that site's experiments.toml."""
+    """With HPCAGENT_BENCH_EXPERIMENTS_DIR set, the setups stage next to that site's experiments.yaml."""
     root = tree(tmp_path / "checkout")
     site = tmp_path / "site"
     site.mkdir()
-    for name in ("experiments.toml", "models.yaml", "studies.yaml"):
+    for name in ("experiments.yaml", "studies.yaml"):
         shutil.copy2(REPO / "experiments" / name, site / name)
     done = submit(
         root, "--account", "project", run={"kernels": {"file": "subset.txt"}, "languages": ["c"]},
@@ -976,8 +976,8 @@ def test_a_setup_lands_on_mi200_and_takes_the_serving_layer_its_model_needs(
 
 def test_a_served_model_with_no_mi200_serving_layer_is_refused(tmp_path: pathlib.Path) -> None:
     """Without its layer a served model would launch its mi300 serving config on MI250X; refuse it."""
-    served = [name for name, table in env_spec.TABLES["model"].items() if "service" not in table.get("extends", [])]
-    bare = sorted(m for m in served if m not in env_spec.TABLES["hardware"]["mi200"]["models"])
+    served = [name for name, model in env_spec.SITE.model.items() if "service" not in model.extends]
+    bare = sorted(m for m in served if m not in env_spec.SITE.hardware["mi200"].models)
     assert bare, "every served model has an mi200 layer: the refusal has nothing to guard"
     root = tree(tmp_path)
     done = submit_mi200(root, bare[0])

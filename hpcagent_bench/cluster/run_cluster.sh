@@ -188,7 +188,7 @@ judge_upstream_port() { printf '%s\n' "$((JUDGE_PORT + 2 * ${1:-0} + 1))"; }
 JUDGE_UPSTREAM_PORT="$(judge_upstream_port 0)"
 JUDGE_UPSTREAM_READY_TIMEOUT_SECONDS="${JUDGE_UPSTREAM_READY_TIMEOUT_SECONDS:-300}"
 # The Container Engine EDF of each role. Its name carries the hardware (hpcagent-bench-agent-<hardware>-latest),
-# so no name is defaulted: the env file names them (experiments/experiments.toml, renamed per hardware by submit.sh's
+# so no name is defaulted: the env file names them (experiments/experiments.yaml, renamed per hardware by submit.sh's
 # apply_hardware), or the shell does. The other runtimes name an image instead (INFERENCE_IMAGE, BENCH_IMAGE).
 INFERENCE_CE_ENV="${INFERENCE_CE_ENV:-}"
 AMD_CE_ENV="${AMD_CE_ENV:-}"
@@ -660,7 +660,7 @@ PY
 }
 
 # gang_judge -- true when the judges are SCALING judges: JUDGE_GANG_NODES >= 1, which only an MPI setup
-# sets (experiments.toml mlscale). Every grade then starts its ranks through hpcagent_bench.harness.mpi_gang
+# sets (experiments.yaml mlscale). Every grade then starts its ranks through hpcagent_bench.harness.mpi_gang
 # and the gang relay, on the judge's own gang of JUDGE_GANG_NODES nodes. Width 1 IS a gang: the
 # mlscale agent job's judge holds one node and grades P = 1, 2, 4 through the same path the grade
 # job takes at four. Without it that judge fell back to the laptop launcher (mpiexec.mpich inside
@@ -1011,7 +1011,7 @@ EOF
     # harnesses.request_timeout_args hands the same cap to the runners, whose
     # clients otherwise give up after their own defaults (mini-SWE's litellm: 600 s).
     export API_TIMEOUT_MS="${API_TIMEOUT_MS:-3600000}"
-    # The reply cap (CLAUDE_CODE_MAX_OUTPUT_TOKENS) is a run-protocol key of experiments.toml's `common`, in the
+    # The reply cap (CLAUDE_CODE_MAX_OUTPUT_TOKENS) is a run-protocol key of experiments.yaml's `common`, in the
     # setup env sourced above: one value for every model, server and harness.
     # THE effort rung, resolved in ONE place from the model's own ladder (HPCAGENT_BENCH_AGENT_EFFORT_LADDER, declared in
     # its .env because every server accepts a different one) and the experiment-wide policy: xhigh

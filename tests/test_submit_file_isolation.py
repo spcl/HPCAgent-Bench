@@ -166,7 +166,7 @@ def run_common(tmp_path: pathlib.Path, script: str, extra_env: dict[str, str]) -
     ],
 )
 def test_extra_env_kv_never_pins_a_run_protocol_key(tmp_path: pathlib.Path, key: str) -> None:
-    """docs/matched_limits.md, "One way to set a limit": experiments.toml sets the run protocol, nothing else."""
+    """docs/matched_limits.md, "One way to set a limit": experiments.yaml sets the run protocol, nothing else."""
     result = run_common(tmp_path, f"refuse_protocol_pins LANGUAGE=c {key}=1", {})
     assert result.returncode == 2
     assert f"{key} is a run-protocol key" in result.stderr

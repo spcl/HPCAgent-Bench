@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# submit.sh's plumbing: stage a setup's env from its experiments.toml base, then either report what would run
+# submit.sh's plumbing: stage a setup's env from its experiments.yaml base, then either report what would run
 # (SUBMITTING=0, the default) or submit it as services.sbatch's argument. Sourced, not executed; the caller has
 # sourced setup_nodes.sh and pin_env_kv.sh.
 
@@ -10,7 +10,7 @@
 ulimit -c 0
 # render_env (a <base>:<model> base, flattened) and snapshot_env (the per-submission copy a job reads).
 CLUSTER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-# The setup config (experiments.toml) and the operator's generated files (.env.<setup>, .rendered/).
+# The setup config (experiments.yaml) and the operator's generated files (.env.<setup>, .rendered/).
 SUBMIT_REPO_DIR="$(cd -- "${CLUSTER_DIR}/../.." && pwd)"
 EXPERIMENTS_DIR="${HPCAGENT_BENCH_EXPERIMENTS_DIR:-${SUBMIT_REPO_DIR}/experiments}"
 # Slurm output of the jobs this file submits: <scratch>/logs (hpcagent_bench.paths.scratch_dir).
@@ -35,7 +35,7 @@ symbolic_path() {
 # hms <seconds> -> HH:MM:SS, for a sbatch --time computed off a deadline.
 hms() { printf '%02d:%02d:%02d\n' "$(( $1 / 3600 ))" "$(( $1 % 3600 / 60 ))" "$(( $1 % 60 ))"; }
 
-# The run-protocol keys (hpcagent_bench/cluster/env_spec.py PROTOCOL_KEYS): experiments.toml sets them, `common` or an
+# The run-protocol keys (hpcagent_bench/cluster/env_spec.py PROTOCOL_KEYS): experiments.yaml sets them, `common` or an
 # experiment's env, and nothing else may (refuse_protocol_pins).
 PROTOCOL_KEYS="AGENT_MAX_TOKENS AGENT_MAX_OUTPUT_TOKENS AGENT_TIMEOUT_SECONDS AGENT_CRASH_RELAUNCH AGENT_CRASH_ATTEMPTS CLAUDE_CODE_MAX_OUTPUT_TOKENS AGENT_AUTO_SUBMIT AGENT_SUBMISSION_MODE"
 
@@ -44,7 +44,7 @@ refuse_protocol_pins() {
     local kv
     for kv in "$@"; do
         [[ " ${PROTOCOL_KEYS} " != *" ${kv%%=*} "* ]] || {
-            echo "${kv%%=*} is a run-protocol key: set it in experiments.toml (`common` or `experiment.<name>.env`), never with EXTRA_ENV_KV" >&2
+            echo "${kv%%=*} is a run-protocol key: set it in experiments.yaml (`common` or `experiment.<name>.env`), never with EXTRA_ENV_KV" >&2
             return 2
         }
     done
@@ -144,7 +144,7 @@ job_walltime() {
     fi
     printf '%s\n' "${walltime}"
 }
-# base_limit <base> <KEY> -> <KEY>'s value in <base> (experiments.toml); refuses a base that sets none.
+# base_limit <base> <KEY> -> <KEY>'s value in <base> (experiments.yaml); refuses a base that sets none.
 base_limit() {
     local configured
     configured="$(render_env "$1" | grep -oP "^$2=\K[0-9]+" || true)"
@@ -243,7 +243,7 @@ forms_missing() {
 }
 
 # stage_base_env <base> <setup> <study> <stamp> <staged-out> [extra sed -e expr...]
-# The setup's base (<base>:<model>, experiments.toml) rendered flat, with SETUP and RUN_ROOT
+# The setup's base (<base>:<model>, experiments.yaml) rendered flat, with SETUP and RUN_ROOT
 # rewritten. Written to <staged-out>, never the final setup env: a later gate that bails leaves no file
 # that looks complete.
 stage_base_env() {
