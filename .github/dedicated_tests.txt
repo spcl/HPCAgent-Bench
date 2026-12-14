@@ -5,18 +5,18 @@
 # phase); tests/test_ci_coverage.py fails on an entry no job names or a file that does not exist.
 # One path per line; `#` comments and blank lines are ignored.
 
-# --- mpi: data distribution + descriptor, driver codegen, real multi-rank launches ----------------
+# --- mpi: data distribution + descriptor, stub codegen, real multi-rank launches ----------------
 tests/test_mpi_descriptor.py
 tests/test_mpi_prompt.py
 tests/test_mpi_scatter_gather_roundtrip.py
 tests/test_mpi_sizing.py
-tests/test_mpi_wire.py
-tests/test_mpi_driver_codegen.py
+tests/test_mpi_reference_field.py
+tests/test_mpi_stub.py
+tests/test_mpi_tile_driver.py
 tests/test_mpi_halo.py
 tests/test_mpi_call.py
 tests/test_mpi_correctness_oracle.py
 tests/test_mpi_scoring.py
-tests/test_noop_mpi_optimizer.py
 tests/test_mpi_layout_real_launch.py
 tests/test_mpi_driver_matrix_and_timing.py
 tests/test_mpi_shard_torch_real_launch.py
