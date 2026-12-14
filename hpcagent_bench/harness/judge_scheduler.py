@@ -51,12 +51,9 @@ def numa_domains(cpus: set[int]) -> list[list[int]]:
 
 
 def node_numa_domains() -> int:
-    """The NUMA domains this process's affinity spans; 1 when it cannot be read. Raises when the domains hold unequal
+    """The NUMA domains this process's affinity spans. Raises when the domains hold unequal
     CPU counts (a 48-core Slurm allocation split 40 + 8 over two sockets): the slots would time at unequal widths."""
-    try:
-        domains = numa_domains(os.sched_getaffinity(0))
-    except (AttributeError, OSError):
-        return 1
+    domains = numa_domains(os.sched_getaffinity(0))
     sizes = [len(domain) for domain in domains]
     if len(set(sizes)) > 1:
         raise RuntimeError(

@@ -86,26 +86,6 @@ def test_there_is_no_share_to_give_when_the_node_cannot_be_divided(
     assert driver_sandbox.agent_cpus(0, agents) == []
 
 
-def test_an_unreadable_mask_is_not_fatal(driver: types.ModuleType) -> None:
-    """A platform without affinity, or a mask the step may not read, must not take the setup down --
-    every agent still runs, just wherever the scheduler puts it.
-
-    Restored by hand rather than through monkeypatch: pytest's own teardown reads the affinity mask,
-    so a fixture-scoped patch that raises takes the teardown down with it.
-    """
-
-    def boom(target_pid: int) -> None:
-        raise OSError("no affinity here")
-
-    saved = os.sched_getaffinity
-    os.sched_getaffinity = boom
-    try:
-        result = driver_sandbox.agent_cpus(0, 40)
-    finally:
-        os.sched_getaffinity = saved
-    assert result == []
-
-
 @pytest.mark.parametrize(
     ("exited", "cpus", "logged"),
     [(True, [0, 1], "could not pin"), (False, [], "")],

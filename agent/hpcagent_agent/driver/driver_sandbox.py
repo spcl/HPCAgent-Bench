@@ -120,12 +120,9 @@ def agent_cpus(worker_index: int, agents: int) -> list[int]:
     Dealt round-robin (``cpus[i::agents]``): disjoint shares within one of each other, spread over sockets.
     ``HPCAGENT_BENCH_AGENT_CPUS`` (:option:`--agent-cpus`, the job-launch CLI's) caps each share at that many
     CPUs, taken from the front of the deal -- still disjoint, still spread, the remainder left unpinned for
-    whoever else shares the node. Returns [] when the mask is unreadable or there are fewer CPUs than agents
+    whoever else shares the node. Returns [] when there are fewer CPUs than agents
     (the caller leaves it unpinned)."""
-    try:
-        cpus = sorted(os.sched_getaffinity(0))
-    except (AttributeError, OSError):  # not Linux, or the mask is unreadable
-        return []
+    cpus = sorted(os.sched_getaffinity(0))
     if agents < 1 or len(cpus) < agents:
         return []
     share = cpus[worker_index::agents]
