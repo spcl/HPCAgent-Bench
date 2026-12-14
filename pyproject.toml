@@ -72,7 +72,9 @@ dependencies = [
     "hpcagent-agent>=1.1.2",
     # The grading stack, judge, HF export and agent clients every framework set shares.
     "setuptools",
-    "tree-sitter-language-pack",
+    # Comment stripping: the pack downloads each grammar, tree-sitter parses with it. 2.x is the API the sanitizer calls.
+    "tree-sitter",
+    "tree-sitter-language-pack>=2.2.0",
     "psutil",
     # Cross-process exclusive locks (render cache, timing, torch baselines, MPI gang).
     "filelock",
