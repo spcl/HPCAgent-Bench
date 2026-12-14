@@ -49,6 +49,7 @@ args:
     out: true
     partitioned: true
 mpi:
+  reference: dist_causal_attention_torch.py
   decomposition:
     axis:
     - sequence_length
