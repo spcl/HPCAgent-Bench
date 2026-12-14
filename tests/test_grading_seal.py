@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 from hpcagent_agent.driver import seal_worker
 
-from hpcagent_bench import config, harness, languages_build, paths, seal, spec
+from hpcagent_bench import config, fused, harness, languages_build, paths, seal, spec
 from hpcagent_bench.categories import Language
 from hpcagent_bench.frameworks import forked
 from hpcagent_bench.harness import native_call, native_core, native_failures, native_slot, profile_request
@@ -326,7 +326,7 @@ def test_the_current_setups_cpf_view_resolved_through_the_config_layer_is_read_o
     scope (config.scoped_environment, applied by JudgeHandler.setup_scope) is a ContextVar that
     never touches os.environ, so an os.environ read would miss this request's own view entirely."""
     view = tmp_path / "views" / "scoped"
-    with config.scoped_environment({seal.CPF_VIEW_ENV: str(view)}):
+    with config.scoped_environment({fused.CPF_VIEW_ENV: str(view)}):
         plan = seal.grading_plan(["/work"])
     assert plan is not None
     assert str(view) in plan.readonly

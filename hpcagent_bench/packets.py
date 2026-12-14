@@ -21,6 +21,7 @@ from hpcagent_bench import config, paths, plugins
 from hpcagent_bench import study_tags as tags
 from hpcagent_bench.config_schema import RequestCapability
 from hpcagent_bench.skill_frontmatter import Applies, SkillFrontmatter, split_frontmatter
+from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
 from hpcagent_bench.vocabulary import PacketDef, PacketDevice
 
 __all__ = [
@@ -229,7 +230,7 @@ def expand_token(
     language: str,
     environ: Mapping[str, str],
     definitions: Mapping[str, PacketDef],
-    skills: dict[str, None],
+    skills: OrderedSet[str],
     env: dict[str, str],
     seen: set[str],
     fill: bool,
@@ -242,7 +243,7 @@ def expand_token(
     definition = definitions.get(token)
     if definition is None:
         for page in expand_skill_token(token, language, image, multinode):
-            skills[page] = None
+            skills.add(page)
         return
     seen.add(token)
     fault = device_fault(token, definition.device, language) if definition.device is not None else ""
@@ -250,7 +251,7 @@ def expand_token(
         raise ValueError(fault)
     for skill_token in definition.skills:
         for page in expand_skill_token(skill_token, language, image, multinode):
-            skills[page] = None
+            skills.add(page)
     for sub_packet in definition.packets:
         expand_token(sub_packet, language, environ, definitions, skills, env, seen, fill, image, multinode)
     for key, raw_value in definition.env:
@@ -336,7 +337,7 @@ def resolve(
     for token in tokens:
         if token not in definitions and page_file(token) is None:
             raise ValueError(f"unknown packet or skill: {token!r}")
-    skills: dict[str, None] = {}
+    skills: OrderedSet[str] = OrderedSet()
     env: dict[str, str] = {}
     seen: set[str] = set()
     for token in tokens:
