@@ -1,11 +1,15 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The hpcagent-agent wheel carries the agent prompt: every built-in overlay's prompt resolves from the wheel's own
-texts, with no checkout behind them. The release smoke (``helpers/scripts/release.sh``) renders them from an install."""
+texts, with no checkout behind them. The release smoke (``helpers/scripts/release.sh``) renders them from an install.
+The CI unit sweep runs this file, so it is also the guard that both built wheels resolve every built-in packet's agent
+and task prompt from a temporary directory, with the checkout off the import path."""
 
+import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import zipfile
 
 from hpcagent_agent import prompt_blocks
@@ -34,3 +38,46 @@ def test_the_agent_wheel_ships_and_resolves_every_prompt_text(tmp_path: pathlib.
     assert overlays.keys() == prompt_build.builtin_overlays().keys()
     for name in overlays:
         assert prompt_blocks.render(prompt_build.resolve_layers([name], agent=shipped)).strip(), name
+
+
+#: Run from a temporary directory with the extracted wheels first on ``PYTHONPATH`` (``argv[1]`` names them): resolves
+#: the agent and the task prompt of every built-in packet, which fails if a text, YAML or template the prompts read is not shipped.
+RESOLVE_PACKETS = """
+import sys
+
+site = sys.argv[1]
+from hpcagent_agent import prompt_blocks
+
+from hpcagent_bench import prompt_build, vocabulary
+from hpcagent_bench.harness import prompt_config
+
+for module in (prompt_blocks, prompt_build):
+    assert module.__file__.startswith(site), f"{module.__name__} imported from {module.__file__}, not the wheel"
+prompt_build.resolve_layers([])  # registers the shipped packets
+for packet in sorted(vocabulary.PACKETS.entries):
+    assert prompt_blocks.render(prompt_build.resolve_layers([], packet)).strip(), packet
+    blocks = prompt_config.task_blocks(packet, ())
+    assert blocks.on("intro") and blocks.on("delivery"), packet
+print(len(vocabulary.PACKETS.entries))
+"""
+
+
+def test_the_built_wheels_resolve_every_packets_prompts_without_the_checkout(tmp_path: pathlib.Path) -> None:
+    dist, site, cwd = tmp_path / "dist", tmp_path / "site", tmp_path / "cwd"
+    cwd.mkdir()
+    for project in (paths.ROOT, paths.ROOT / "agent"):
+        subprocess.run(
+            [str(shutil.which("uv")), "build", "-q", "--wheel", "--out-dir", str(dist), str(project)], check=True
+        )
+    for wheel in dist.glob("*.whl"):
+        zipfile.ZipFile(wheel).extractall(site)
+    done = subprocess.run(
+        [sys.executable, "-P", "-c", RESOLVE_PACKETS, str(site)],
+        cwd=cwd,
+        env={**os.environ, "PYTHONPATH": str(site)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert int(done.stdout.split()[-1]) > 1
