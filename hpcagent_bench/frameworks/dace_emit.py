@@ -99,8 +99,7 @@ def write_code_objects(objects: Iterable[CodeObjectLike], out_dir: str | os.Path
 def pipeline_config(config: Iterable[tuple[tuple[str, ...], str | bool]]) -> Iterator[None]:
     """The pipeline's code-generator configuration, applied for the duration and restored afterwards (an
     inspection command must not leak process-global config). A key the ``DACE_*`` environment names keeps that
-    value, exactly as :func:`hpcagent_bench.frameworks.dace_framework.apply_pipeline_config` reads it; a key this
-    DaCe does not declare is skipped, as :func:`...pin_build_caching` tolerates."""
+    value, exactly as :func:`hpcagent_bench.frameworks.dace_framework.apply_pipeline_config` reads it."""
     import dace
 
     saved: list[tuple[tuple[str, ...], object]] = []
@@ -108,10 +107,7 @@ def pipeline_config(config: Iterable[tuple[tuple[str, ...], str | bool]]) -> Ite
         for path, value in config:
             if "_".join(("DACE", *path)) in os.environ:
                 continue
-            try:
-                saved.append((path, dace.Config.get(*path)))
-            except KeyError:
-                continue  # this DaCe declares no such key; codegen reads its default
+            saved.append((path, dace.Config.get(*path)))
             dace.Config.set(*path, value=value)
         yield
     finally:
