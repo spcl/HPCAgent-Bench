@@ -3,8 +3,8 @@
 """Which rows belong to a study.
 
 A setup name says which launcher produced it (``gitscicomp10-qwen38-c-repo``), not which study it
-answers. The mapping between the two is data in ``envs/studies.yaml`` and this module is its only
-reader.
+answers. The mapping between the two is data in the site directory's ``studies.yaml``
+(:data:`hpcagent_bench.paths.EXPERIMENTS_DIR`) and this module is its only reader.
 
 A figure asks for a STUDY and gets back where to look and what to keep:
 

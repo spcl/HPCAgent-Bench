@@ -82,7 +82,7 @@ __all__ = [
 #: The pools (neutral colour, marker shapes, lightness step) every figure draws from.
 REGISTRY = paths.ENVS_DIR / "registry.yaml"
 #: Run-level data: studies, experiments, baselines and the spellings older setups recorded under.
-STUDIES = paths.ENVS_DIR / "studies.yaml"
+STUDIES = paths.EXPERIMENTS_DIR / "studies.yaml"
 #: The modules whose import registers the vocabulary; importing this module is what loads them.
 VOCABULARY_MODULES = (models, skill_packets, columns)
 

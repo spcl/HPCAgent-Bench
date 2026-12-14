@@ -27,13 +27,13 @@ import random
 import sys
 from collections.abc import Iterable, Sequence
 
-from hpcagent_bench import config
+from hpcagent_bench import config, paths
 from hpcagent_bench.cache_files import write_atomic
 from hpcagent_bench.kernel_key import kernel_stem
 from hpcagent_bench.spec import KERNELS
 
 __all__ = [
-    "TAGS_DIR",
+    "TAGS_DIRS",
     "TRACK_ALIASES",
     "add_selection",
     "default_seed",
@@ -59,20 +59,23 @@ __all__ = [
     "version",
 ]
 
-#: The tag folder; HPCAGENT_BENCH_TAGS_DIR overrides it.
-TAGS_DIR = pathlib.Path(
-    os.environ.get("HPCAGENT_BENCH_TAGS_DIR", str(pathlib.Path(__file__).resolve().parent / "tags"))
+#: The site's tag folder (a campaign's kernel lists; ``$HPCAGENT_BENCH_TAGS_DIR`` overrides it), searched first, and
+#: the bench's own (benchmark subsets). A new tag is written to the site's.
+TAGS_DIRS = (
+    pathlib.Path(os.environ.get("HPCAGENT_BENCH_TAGS_DIR") or paths.EXPERIMENTS_DIR / "tags"),
+    pathlib.Path(__file__).resolve().parent / "tags",
 )
 
 
 def tag_file(tag: str) -> pathlib.Path:
-    """The file ``tag`` reads, whether or not it exists."""
-    return TAGS_DIR / f"{tag}.txt"
+    """The file ``tag`` reads: the first folder of :data:`TAGS_DIRS` holding it, else the site's (where it is written)."""
+    name = f"{tag}.txt"
+    return next((folder / name for folder in TAGS_DIRS if (folder / name).is_file()), TAGS_DIRS[0] / name)
 
 
 def names() -> list[str]:
     """Every tag a file defines, sorted."""
-    return sorted(path.stem for path in TAGS_DIR.glob("*.txt"))
+    return sorted({path.stem for folder in TAGS_DIRS for path in folder.glob("*.txt")})
 
 
 def split_names(text: str) -> list[str]:
@@ -91,7 +94,7 @@ def members(tag: str) -> list[str]:
     """
     path = tag_file(tag)
     if not path.is_file():
-        raise KeyError(f"tag {tag!r}: no {path.name} in {TAGS_DIR}")
+        raise KeyError(f"tag {tag!r}: no {path.name} in {' or '.join(map(str, TAGS_DIRS))}")
     return split_names(path.read_text(encoding="utf-8"))
 
 
@@ -225,7 +228,9 @@ def kernels_of(tag: str) -> tuple[str, ...]:
     if track := track_kernels(tag):
         return tuple(track)
     tracks = ", ".join(sorted(set(TRACK_ALIASES.values())))
-    raise KeyError(f"tag {tag!r} matched no kernels: no {tag_file(tag).name} in {TAGS_DIR}, and not a track ({tracks})")
+    raise KeyError(
+        f"tag {tag!r} matched no kernels: no {tag_file(tag).name} in {' or '.join(map(str, TAGS_DIRS))}, and not a track ({tracks})"
+    )
 
 
 def version(tag: str) -> str:

@@ -1,30 +1,32 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The LLMs, standalone optimizers, agent harnesses, languages and devices a figure names; registration order is
-each entry's slot (colour and marker), so add new entries last."""
+each entry's slot (colour and marker), so add new entries last. The LLMs are the site's (``models.yaml`` in
+:data:`hpcagent_bench.paths.EXPERIMENTS_DIR`), the rest is the bench's own."""
 
-from hpcagent_bench import plugins
+import pydantic
+import yaml
+
+from hpcagent_bench import paths, plugins
 from hpcagent_bench.columns import FRAMEWORKS
 from hpcagent_bench.vocabulary import DEVICES, HARNESSES, LANGUAGES, MODELS, OPTIMIZERS, DaceStage, ModelEntry
 
-__all__ = ["dace_flavors"]
+__all__ = ["SITE_MODELS", "dace_flavors", "register_site_models"]
 
-# LLMs: tag, display name and the checkpoint it is expected to serve (engine and quantisation are not the model).
-
-
-MODELS.add("qwen38", ModelEntry("Qwen3.8-27B", "Qwen/Qwen3.8-27B"))
+#: The site's LLMs: tag -> display name and served checkpoint, in slot order.
+SITE_MODELS = paths.EXPERIMENTS_DIR / "models.yaml"
 
 
-MODELS.add("oss120b", ModelEntry("OSS-120B", "openai/gpt-oss-120b"))
+def register_site_models() -> None:
+    """Register :data:`SITE_MODELS` in file order."""
+    entries = pydantic.TypeAdapter(dict[str, ModelEntry]).validate_python(
+        yaml.safe_load(SITE_MODELS.read_text(encoding="utf-8"))
+    )
+    for tag, entry in entries.items():
+        MODELS.add(tag, entry)
 
 
-MODELS.add("kimi27sglang", ModelEntry("Kimi-K2.7", "moonshotai/Kimi-K2.7-Code"))
-
-
-MODELS.add("glm53", ModelEntry("GLM-5.3", "zai-org/GLM-5.3"))
-
-
-MODELS.add("apertus15", ModelEntry("Apertus-v1.5-70B", "swiss-ai/Apertus-v1.5-70B"))
+register_site_models()
 
 
 def dace_flavors(stage: DaceStage) -> tuple[str, ...]:
