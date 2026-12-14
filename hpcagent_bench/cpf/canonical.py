@@ -494,16 +494,9 @@ def canonical_sdfg(
 def column_key(spec: BenchSpec, impl: pathlib.Path, precision: str, target: Target, cache_root: pathlib.Path) -> str:
     """The canonical entry a dace canon column of ``target`` times ``spec`` from (``DaceFramework.cached_canonical``)
     and the baseline render phase fills ahead of it (:mod:`hpcagent_bench.cluster.render_pool`): the served dace
-    commit's entry when ``cache_root`` holds it, else the installed dace's, the only one a render may publish under."""
-    program = file_sha256(impl)
-    keys = [
-        canonical_key(
-            program,
-            commit,
-            precision,
-            target,
-            premises.key(spec),
-        )
-        for commit in dict.fromkeys((served_dace_commit(), dace_commit()))
-    ]
-    return next((found for found in keys if cpf_cache.read_entry(cache_root, found) is not None), keys[-1])
+    commit's entry. A pin on another dace than the imported one must find its entry in ``cache_root``: this process
+    cannot render it, so a miss raises :func:`pinned_render_refusal`'s reason."""
+    key = canonical_key(file_sha256(impl), served_dace_commit(), precision, target, premises.key(spec))
+    if cpf_cache.read_entry(cache_root, key) is None and (refusal := pinned_render_refusal()):
+        raise RuntimeError(f"{spec.short_name}: no canonical entry {key} in {cache_root}: {refusal}")
+    return key

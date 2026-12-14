@@ -233,3 +233,50 @@ def test_cli_marks_a_not_provisioned_refusal_with_a_cause(setting: dict[str, str
     assert body["ok"] is False
     if cause is not None:
         assert body["cause"] == cause
+
+
+def test_a_failed_crawl_batch_is_refused_naming_the_pages_not_retried_page_by_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    ws = load_web_search()
+    calls: list[str] = []
+
+    class Crawler:
+        def __init__(self, config: object) -> None:
+            pass
+
+        async def __aenter__(self) -> "Crawler":
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+        def arun_many(self, urls: list[str], config: object) -> object:
+            raise ConnectionError("browser died")
+
+        async def arun(self, url: str, config: object) -> object:
+            calls.append(url)
+            raise AssertionError("the batch failure was retried page by page")
+
+    def anything(*args: object, **kwargs: object) -> object:
+        return None
+
+    stub = types.SimpleNamespace(
+        AsyncWebCrawler=Crawler,
+        BrowserConfig=anything,
+        CacheMode=types.SimpleNamespace(BYPASS=0),
+        CrawlerRunConfig=anything,
+        BM25ContentFilter=anything,
+        DefaultMarkdownGenerator=anything,
+    )
+    for name in ("crawl4ai", "crawl4ai.content_filter_strategy", "crawl4ai.markdown_generation_strategy"):
+        monkeypatch.setitem(sys.modules, name, stub)
+    monkeypatch.delenv("WEBSEARCH_FAKE_CRAWL_JSON", raising=False)
+    results = [ws.SearchResult(title="t", url="https://example.test/a", snippet="s")]
+    with pytest.raises(
+        RuntimeError, match=r"Crawl4AI failed on 1 page\(s\) \(https://example.test/a\): ConnectionError"
+    ):
+        asyncio.run(ws.crawl_with_crawl4ai(results, "q", 1, 100))
+    assert calls == []

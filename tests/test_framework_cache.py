@@ -288,9 +288,14 @@ def test_sdfg_cache_roundtrip_invalidation_and_corruption(
     # A changed fingerprint MISSES even though the file is present (source/precision moved on).
     assert fc.load_sdfg(cache, "gemm", "cpu", sha256_hex(b"gemm-fp64-v2")) is None
 
-    # A corrupt/incompatible .sdfgz degrades to a rebuild (None), never a crash.
+    # A fresh but unreadable .sdfgz is refused naming the file, never served as a miss.
     saved.write_bytes(b"this is not a valid sdfgz")
-    assert fc.load_sdfg(cache, "gemm", "cpu", fp) is None
+    sidecar = fc.sidecar_path(saved)
+    sidecar.write_bytes(fc.sidecar_text(fp, saved.read_bytes()))
+    with pytest.raises(RuntimeError, match="gemm_cpu.sdfgz is fresh but unreadable"):
+        fc.load_sdfg(cache, "gemm", "cpu", fp)
+    saved.unlink()
+    sidecar.unlink()
 
     # build_with_cache on the same framework and benchmark: a hit bypasses the build, a precision change misses.
     src = tmp_path / "src"
