@@ -17,6 +17,8 @@
 - The judge refuses a POST whose `Content-Length` is above 64 MiB (413) or not a decimal count (400) before
   reading the body, and closes that connection. Each connection has a 300 s socket timeout. The judge listens on every
   interface and used to read whatever length a request declared.
+- Dropped seven runtime dependencies nothing imports (`rich`, `tenacity`, `orjson`, `typer`, `GPUtil`,
+  `py-cpuinfo`, `pygount`) and moved `jsonschema`, used only by a test, to the `dev` extra.
 
 ### Translators
 
