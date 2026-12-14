@@ -221,10 +221,7 @@ class KernelIR:
 
     tree: ast.FunctionDef
     kernel_name: str
-    #: Stable short name for file paths / symbol prefixes. Equals
-    #: ``kernel_name`` for Foundation kernels (each has a distinct
-    #: ``func_name``); for legacy kernels (``func_name`` is always
-    #: ``'kernel'``) it's ``bench_info.short_name`` instead.
+    #: Stable short name for file paths / symbol prefixes: ``bench_info.short_name``.
     short_name: str = ""
     input_args: list[str] = field(default_factory=list)
     symbols: list[SymbolDesc] = field(default_factory=list)

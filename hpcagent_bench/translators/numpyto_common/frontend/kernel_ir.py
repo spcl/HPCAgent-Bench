@@ -31,7 +31,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.body_rewrites import (
     version_rebound_locals,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.helper_kirs import build_helper_kirs
-from hpcagent_bench.translators.numpyto_common.frontend.initialize import dtypes_from_initialize, shapes_from_initialize
+from hpcagent_bench.translators.numpyto_common.frontend.initialize import dtypes_from_initialize
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import (
     HoistMultiStmtHelpers,
     InlineHelpers,
@@ -51,7 +51,6 @@ from hpcagent_bench.translators.numpyto_common.frontend.manifest import (
     declared_ranks,
     declared_shapes,
     default_array_dtype,
-    fallback_shape_for_legacy,
     infer_scalar_dtype,
     load_bench_info,
     load_bench_opmath,
@@ -232,8 +231,7 @@ def build_kernel_ir(
     fold_tuples.collect(fn)
     fold_tuples.visit(fn)
     ast.fix_missing_locations(fn)
-    legacy_shapes = shapes_from_initialize(numpy_py, sig.bench)
-    input_array_shapes = input_array_shapes_(sig, legacy_shapes)
+    input_array_shapes = input_array_shapes_(sig)
     resolve_shape_reads_(fn, sig, input_array_shapes)
     returned_shapes, returned_dtypes = promote_returns(fn, sig, input_array_shapes)
     sparse_descs, sparse_buffer_arrays, logical_to_physical = expand_sparse_arrays(sig.bench, config)
@@ -243,7 +241,6 @@ def build_kernel_ir(
             sig=sig,
             bench_info=bench_info,
             sparse=frozenset(sparse_descs),
-            legacy_shapes=legacy_shapes,
             legacy_dtypes=dtypes_from_initialize(numpy_py, sig.bench) | sig.dtypes_raw,
             returned_shapes=returned_shapes,
             returned_dtypes=returned_dtypes,
@@ -455,16 +452,9 @@ def resolve_structural_axes(fn: ast.FunctionDef, sig: Signature) -> None:
         specialize_runtime_axis(fn, dispatch[0], dispatch[1], frozenset(sig.input_args), resolve)
 
 
-def input_array_shapes_(sig: Signature, legacy_shapes: dict[str, str]) -> dict[str, str]:
-    """Declared (else ``initialize()``-harvested) shape of every array argument that has one."""
-    out: dict[str, str] = {}
-    for a in sig.array_args:
-        s = sig.shapes_raw.get(a)
-        if s is None:
-            s = legacy_shapes.get(a)
-        if s is not None:
-            out[a] = s
-    return out
+def input_array_shapes_(sig: Signature) -> dict[str, str]:
+    """Declared shape of every array argument that has one (a sparse logical array declares none)."""
+    return {a: sig.shapes_raw[a] for a in sig.array_args if a in sig.shapes_raw}
 
 
 def resolve_shape_reads_(fn: ast.FunctionDef, sig: Signature, input_array_shapes: dict[str, str]) -> None:
@@ -524,7 +514,6 @@ class ArgumentSources:
     sig: Signature
     bench_info: pathlib.Path
     sparse: frozenset[str]
-    legacy_shapes: dict[str, str]
     #: ``initialize()``-harvested dtypes with the declared ones on top.
     legacy_dtypes: dict[str, str]
     returned_shapes: dict[str, tuple[str, ...]]
@@ -537,14 +526,13 @@ def declare_arguments(src: ArgumentSources) -> tuple[list[SymbolDesc], list[Arra
     symbols: list[SymbolDesc] = []
     arrays: list[ArrayDesc] = []
     scalars: list[ScalarDesc] = []
-    fallback_shape = fallback_shape_for_legacy(sig.preset_symbols)
     index_names = declared_index_arrays(sig.bench.init)
     int_names = names_used_as_int(src.fn)
     for arg in sig.input_args:
         if arg in src.sparse:
             continue  # expanded into its physical buffers by the caller
         if arg in sig.array_args:
-            arrays.append(array_desc(arg, src, index_names, fallback_shape))
+            arrays.append(array_desc(arg, src, index_names))
         elif arg in sig.preset_symbols and arg not in sig.float_presets and arg not in sig.bool_presets:
             declared_dt = src.legacy_dtypes.get(arg)
             # A symbol is an integer by construction; a declared non-integer dtype must not narrow it.
@@ -557,7 +545,7 @@ def declare_arguments(src: ArgumentSources) -> tuple[list[SymbolDesc], list[Arra
     return symbols, arrays, scalars
 
 
-def array_desc(arg: str, src: ArgumentSources, index_names: set[str], fallback_shape: str | None) -> ArrayDesc:
+def array_desc(arg: str, src: ArgumentSources, index_names: set[str]) -> ArrayDesc:
     """The descriptor of array argument ``arg``."""
     sig = src.sig
     if arg in src.returned_shapes:
@@ -571,13 +559,10 @@ def array_desc(arg: str, src: ArgumentSources, index_names: set[str], fallback_s
         )
     shape_expr = sig.shapes_raw.get(arg)
     if shape_expr is None:
-        shape_expr = src.legacy_shapes.get(arg)
-    if shape_expr is None:
-        if fallback_shape is None:
-            raise ValueError(
-                f"{src.bench_info}: array {arg!r} has no shape expression in init.shapes and no inferrable size symbol"
-            )
-        shape_expr = fallback_shape
+        raise ValueError(
+            f"{sig.bench.short_name or src.bench_info}: array {arg!r} declares no shape. "
+            f"Add `shape` to `args.{arg}` in the manifest"
+        )
     return ArrayDesc(
         name=arg,
         dtype=src.legacy_dtypes.get(arg, default_array_dtype()),

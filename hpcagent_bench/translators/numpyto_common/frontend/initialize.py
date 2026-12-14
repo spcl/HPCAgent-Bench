@@ -2,18 +2,12 @@
 
 import ast
 import pathlib
-import re
 
 from hpcagent_bench.emit_bridge import BenchDocument
 from hpcagent_bench.translators.numpyto_common.ast_build import walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
 from hpcagent_bench.translators.numpyto_common.frontend.module_constants import (
-    inline_module_constants,
     single_name_assigns,
-)
-from hpcagent_bench.translators.numpyto_common.frontend.shape_arith import (
-    collect_inlined_scalar_defs,
-    substitute_inlined_scalar_defs,
 )
 
 __all__ = [
@@ -35,7 +29,6 @@ __all__ = [
     "return_targets_",
     "shape_first_arg",
     "shape_from_constructor",
-    "shapes_from_initialize",
     "unparse_shape_arg",
 ]
 
@@ -182,49 +175,6 @@ def dtypes_from_initialize(numpy_py: pathlib.Path, bench: BenchDocument) -> dict
             if ret_name in dtypes and kernel_name not in dtypes:
                 dtypes[kernel_name] = dtypes[ret_name]
     return dtypes
-
-
-def shapes_from_initialize(numpy_py: pathlib.Path, bench: BenchDocument) -> dict[str, str]:
-    """Shape expressions of the arrays the companion ``initialize()`` builds (see
-    :func:`shape_from_constructor` for the recognised constructors), keyed by its locals and by the
-    kernel array arguments its return lines up with positionally."""
-    loaded = initialize_function(numpy_py, bench)
-    if loaded is None:
-        return {}
-    tree, init_fn = loaded
-    # Its own module constants and single-assignment scalar locals (``H_out = H - K + 1``) are
-    # substituted into the harvested shapes, so none survives as a phantom ABI symbol.
-    inline_module_constants(tree, init_fn, [])
-    init_scalar_defs = collect_inlined_scalar_defs(init_fn, prefix=None)
-    # ``sizes = [S0, S1]`` so ``sizes[0]`` in a shape resolves to ``S0``.
-    list_locals = {
-        name: [ast.unparse(e) for e in value.elts]
-        for name, value in single_name_assigns(init_fn)
-        if isinstance(value, ast.List)
-    }
-    shapes: dict[str, str] = {}
-    for name, value in single_name_assigns(init_fn):
-        shape = shape_from_constructor(value, shapes)
-        if shape is None:
-            continue
-        for lst_name, elts in list_locals.items():
-            # Whole-token substitution: str.replace would take ``dims[0]`` out of another local's
-            # ``block_dims[0]`` -- any name the list local's name ends -- and splice the wrong
-            # element into the shape.
-            pattern = rf"(?<![\w.]){re.escape(lst_name)}\[(\d+)\]"
-
-            def sub_list_index(m: re.Match[str], elts: list[str] = elts) -> str:
-                i = int(m.group(1))
-                return elts[i] if i < len(elts) else m.group(0)
-
-            shape = re.sub(pattern, sub_list_index, shape)
-        if init_scalar_defs:
-            shape = substitute_inlined_scalar_defs((shape,), init_scalar_defs)[0]
-        shapes[name] = shape
-    for kernel_name, ret_name in zip(kernel_array_args_(bench), return_targets_(init_fn), strict=False):
-        if ret_name in shapes and kernel_name not in shapes:
-            shapes[kernel_name] = shapes[ret_name]
-    return shapes
 
 
 SHAPE_FIRST_ARG = {

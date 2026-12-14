@@ -279,7 +279,7 @@ def user_functions(ctx: LoweringContext) -> set[str]:
 def lp_seed_shape_table(ctx: LoweringContext) -> None:
     """Seed the array-shape table, then resolve shape-mid-expressions / ellipses.
 
-    Shape-mid-expression first -- legacy kernels use ``A.shape[0]`` inside loops /
+    Shape-mid-expression first -- kernels use ``A.shape[0]`` inside loops /
     array constructors; everything downstream is easier if those are resolved to
     bare symbol names.
     """

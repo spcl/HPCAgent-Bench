@@ -242,9 +242,9 @@ def test_local_size_scalars_ragged_split() -> None:
 
 
 def test_local_size_scalars_no_shapes_leaves_symbols_global() -> None:
-    """A legacy binding (no shapes-derived symbol map) stays global until an explicit `symbol_axes` override."""
+    """A binding with no shapes-derived symbol map stays global until an explicit `symbol_axes` override."""
     args = (
-        Arg(name="A", kind="ptr", dtype="float64", is_const=True),  # shape=None (legacy init)
+        Arg(name="A", kind="ptr", dtype="float64", is_const=True),  # shape=None
         Arg(name="N", kind="scalar", dtype="int64", is_const=True, role="symbol"),
     )
     b = Binding(kernel="legacy", config="dense", args=args, symbols={})
