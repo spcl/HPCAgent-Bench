@@ -56,21 +56,11 @@ COLUMNS = ("ts", "cpu_pct", "load1", "mem_used_mib", "mem_total_mib", "gpu_pct",
 GPU_COL_RE = re.compile(r"^gpu(\d+)_pct$")
 
 
-def percentile(values: list[float], p: float) -> float | None:
-    """The ``p``-th percentile of ``values`` by linear interpolation, or None if empty."""
-    # linear interpolation between closest ranks, same convention as numpy's default
-    if not values:
-        return None
-    ordered = sorted(values)
-    if len(ordered) == 1:
-        return ordered[0]
-    rank = (len(ordered) - 1) * (p / 100.0)
-    lo = int(rank)
-    hi = min(lo + 1, len(ordered) - 1)
-    if lo == hi:
-        return ordered[lo]
-    frac = rank - lo
-    return ordered[lo] + (ordered[hi] - ordered[lo]) * frac
+def percentile(values: list[float], p: int) -> float | None:
+    """The ``p``-th percentile of ``values`` (1 <= p <= 99) by linear interpolation, numpy's default, or None if empty."""
+    if len(values) < 2:
+        return values[0] if values else None
+    return statistics.quantiles(values, n=100, method="inclusive")[p - 1]
 
 
 def parse_role_host(path: Path) -> tuple[str, str]:

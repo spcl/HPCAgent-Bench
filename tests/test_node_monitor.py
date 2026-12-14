@@ -277,3 +277,11 @@ def test_report_cli_prints_gpu_balance_only_for_extended_files(tmp_path: Path) -
     assert "gpu0=10.0" in balance_section
     assert "gpu1=100.0" in balance_section
     assert "agent" not in balance_section  # agent-old.csv has no per-GPU columns
+
+
+def test_p95_interpolates_between_ranks_like_numpy() -> None:
+    """The report's p95 is numpy's default linear interpolation: 1..5 gives 4.8, one sample is itself, none is None."""
+    mod = monitor_report()
+    assert mod.percentile([5.0, 1.0, 3.0, 2.0, 4.0], 95) == pytest.approx(4.8)
+    assert mod.percentile([7.0], 95) == 7.0
+    assert mod.percentile([], 95) is None

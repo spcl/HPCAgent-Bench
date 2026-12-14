@@ -19,6 +19,7 @@
   interface and used to read whatever length a request declared.
 - Dropped seven runtime dependencies nothing imports (`rich`, `tenacity`, `orjson`, `typer`, `GPUtil`,
   `py-cpuinfo`, `pygount`) and moved `jsonschema`, used only by a test, to the `dev` extra.
+  `xgboost` is gone too, and `islpy` / `z3-solver` come only through dace-extended, which requires them.
 
 ### Translators
 

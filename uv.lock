@@ -2282,7 +2282,6 @@ dependencies = [
     { name = "httpx" },
     { name = "httpx2" },
     { name = "huggingface-hub" },
-    { name = "islpy" },
     { name = "jinja2" },
     { name = "matplotlib" },
     { name = "ml-dtypes" },
@@ -2306,8 +2305,6 @@ dependencies = [
     { name = "transformers" },
     { name = "tree-sitter-language-pack" },
     { name = "uvicorn" },
-    { name = "xgboost" },
-    { name = "z3-solver" },
 ]
 
 [package.optional-dependencies]
@@ -2456,7 +2453,6 @@ requires-dist = [
     { name = "httpx" },
     { name = "httpx2" },
     { name = "huggingface-hub" },
-    { name = "islpy" },
     { name = "jax", marker = "python_full_version == '3.12.*' and platform_machine == 'x86_64' and extra == 'amdgpu'" },
     { name = "jax", marker = "extra == 'cpu'" },
     { name = "jax", extras = ["cuda13"], marker = "extra == 'nvgpu'" },
@@ -2507,8 +2503,6 @@ requires-dist = [
     { name = "triton", marker = "extra == 'cpu'" },
     { name = "triton", marker = "extra == 'nvgpu'" },
     { name = "uvicorn" },
-    { name = "xgboost" },
-    { name = "z3-solver" },
 ]
 provides-extras = ["cpu", "amdgpu", "nvgpu", "docs", "dev", "gym"]
 
@@ -7313,21 +7307,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/d0/20/50ed6bdf27dec98b568a8ae25dc599f35baa3d9709f9e83fd1edb56b9a90/wheel-0.48.0.tar.gz", hash = "sha256:94800765601e9171bf5d58d066e640662842bcedcbab982b2c90787a2c987322", size = 66471, upload-time = "2026-08-11T22:02:27.327Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/2e/29/69cfbb602cd91690c55d38ba9fe53e6a7e76a6fa647bf38f19c138d25449/wheel-0.48.0-py3-none-any.whl", hash = "sha256:3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab", size = 33320, upload-time = "2026-08-11T22:02:26.1Z" },
-]
-
-[[package]]
-name = "xgboost"
-version = "3.4.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "numpy" },
-    { name = "nvidia-nccl-cu13" },
-    { name = "scipy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/38/a9/295320f741c5be4be996c73ee65a2a11852028c50daa7229adb0d61c330b/xgboost-3.4.1.tar.gz", hash = "sha256:6968a4c71efdfa859df0dfcad0d99211c95c28c4ffd6aecff46efff77d18026a", size = 1231819, upload-time = "2026-08-15T08:39:21.197Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/a7/11/4ff1f36ca5c32c642c71c88bec1508ee98b2c3b1e9eb169e8c82de303522/xgboost-3.4.1-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:7faaf99de26719c22bfae883a02bd56b5a3c2203122616e563cc72b7191b5c96", size = 57196172, upload-time = "2026-08-15T08:39:03.288Z" },
-    { url = "https://files.pythonhosted.org/packages/99/c7/bd05c5c430feb347aa040fcc8870135d70b256718deee9bc7d2ca74a77ff/xgboost-3.4.1-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:6adf2afa396da2ae8ed30295b50b99d4712eed9a6e0ce6cfe069290e4335e51f", size = 57615456, upload-time = "2026-08-15T08:39:09.983Z" },
 ]
 
 [[package]]
