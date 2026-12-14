@@ -32,3 +32,11 @@ def test_shape_token_entry_point_agrees() -> None:
 def test_real_c_helpers_are_still_emitted_as_calls(expr: str) -> None:
     """Only `int` is reinterpreted; a genuine C helper call must stay a call."""
     assert render(expr) == expr
+
+
+def test_an_extent_read_out_of_an_index_array_is_indexed_in_c() -> None:
+    """minife sizes a buffer by ``row_offsets[n] - row_offsets[0]``: a subscript is C syntax already."""
+    assert (
+        c_shape_token("row_offsets[(nx + 1) * 2] - row_offsets[0]") == "(row_offsets[((nx + 1) * 2)] - row_offsets[0])"
+    )
+    assert c_shape_token("grid[i, j]") == "grid[i][j]"
