@@ -17,7 +17,15 @@ from collections.abc import Callable
 
 import pytest
 from hpcagent_agent import prompt_blocks
-from hpcagent_agent.driver import agent_driver, driver_env, driver_launch, driver_prompt, driver_records, driver_sandbox
+from hpcagent_agent.driver import (
+    agent_driver,
+    driver_env,
+    driver_launch,
+    driver_prompt,
+    driver_records,
+    driver_sandbox,
+    harnesses,
+)
 
 from hpcagent_bench import paths, prompt_build
 from tests.fresh_module import fresh, module_at
@@ -402,7 +410,7 @@ def test_a_runner_gets_the_claude_environment_minus_claudes_own_plus_the_runner_
     expected["HPCAGENT_BENCH_TIMEOUTS_JUDGE_S"] = "300"
     expected["HPCAGENT_BENCH_TIMEOUTS_JUDGE_S"] = "300"
     if harness == "miniswe":
-        expected["PATH"] = f"{AGENT / 'bin'}:{claude_env['PATH']}"
+        expected["PATH"] = f"{harnesses.TOOL_BIN}:{claude_env['PATH']}"
     if harness == "openhands":
         # OpenHands keeps its state in $HOME/.openhands, which must not land beside the agent's own submissions.
         expected["HOME"] = str(workdir / "home")
