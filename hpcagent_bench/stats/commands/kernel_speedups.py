@@ -135,11 +135,7 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
     canon_frame = studies.read_table(options.canon_db, "canon") if options.canon_db is not None else pd.DataFrame()
     if options.canon_run:
         canon_frame = canon_frame.loc[canon_frame["run"].isin(options.canon_run)]
-    tag_kernels = (
-        tags.split_names(options.tag_file.read_text())
-        if options.tag_file is not None
-        else setup_names.tag_of(canon_frame)
-    )
+    tag_kernels = tags.read_file(options.tag_file) if options.tag_file is not None else setup_names.tag_of(canon_frame)
     if not tag_kernels:
         raise SystemExit("no tag kernel named: pass --tag-file or a --canon-db with rows")
     observations = None

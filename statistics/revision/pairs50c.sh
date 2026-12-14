@@ -14,7 +14,7 @@ cd $X/code-den
 run() {  # run NAME TAG PAIRS...
   local name=$1 tag=$2; shift 2
   local pa=""; for p in "$@"; do pa="$pa --pair $p"; done
-  singularity exec -B /scratch /scratch/ybudanaz/alloy-cv/judge-cpu.sif bash -c "unset PYTHONSAFEPATH; export PYTHONPATH=\$PWD:\$PWD/agent PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1 HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS=flag; nice $HOME/rv/lead2/.venv-sif/bin/python statistics/paired_setups.py $OA --tag-file $A/tags/$tag.txt --family $name --episodes $pa --out $D/$name.csv --setups-out $D/$name-setups.csv" > $D/$name.log 2>&1
+  singularity exec -B /scratch /scratch/ybudanaz/alloy-cv/judge-cpu.sif bash -c "unset PYTHONSAFEPATH; export PYTHONPATH=\$PWD:\$PWD/agent PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1 HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS=flag; nice $HOME/rv/lead2/.venv-sif/bin/python statistics/paired_setups.py $OA --tag-file $A/tags/$tag.yaml --family $name --episodes $pa --out $D/$name.csv --setups-out $D/$name-setups.csv" > $D/$name.log 2>&1
   echo "$name rc=$?"
 }
 R=rev-llr40; B=llr40-blind; S=rev-scicomp40; G=rev-gitscicomp40

@@ -508,7 +508,7 @@ AGENTS_PER_NODE = 20
 SGLANG_EXTRA_ARGS = '"--trust-remote-code --watchdog-timeout 1800 --kv-cache-dtype fp8_e4m3 --page-size 64 --context-length 262144 --mem-fraction-static 0.57 --max-total-tokens 1500000 --chunked-prefill-size 4096 --max-running-requests 24 --cuda-graph-max-bs-decode 24 --enable-metrics --pre-warm-nccl --reasoning-parser glm45 --tool-call-parser glm47 --dsa-prefill-backend tilelang --dsa-decode-backend tilelang --enable-cache-report"'
 CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS = 1800000
 
-# The Alloy paper's controlled ablation (experiments/studies/alloy-e3.md): the four kernels of tags/alloy-e3.txt,
+# The Alloy paper's controlled ablation (experiments/studies/alloy-e3.md): the four kernels of tags/alloy-e3.yaml,
 # 20 episodes each (REPEAT=20), blind (packet no-score-tool), on the hosted models. The agents and the judge share
 # the GPU site, so the judge's grade on the target GPU is the regrade. llrbase-c's serving and API timeout, a 4 h
 # wall clock.
@@ -582,7 +582,7 @@ extends = "llrbase-c"
 INFERENCE_NODES = 2
 SGLANG_EXTRA_ARGS = '"--chat-template ${HPCAGENT_BENCH_REPO}/containers/inference/chat-template-qwen38.jinja --trust-remote-code --attention-backend aiter --kv-cache-dtype fp8_e4m3 --language-only --watchdog-timeout 1800 --context-length 262144 --mem-fraction-static 0.306 --mamba-full-memory-ratio 0.25 --max-running-requests 128 --enable-metrics --reasoning-parser qwen3 --tool-call-parser qwen3_coder --enable-cache-report"'
 
-# tactics12 (tags/tactics12.txt): three experiments on the kernels tactics has reference moves for, in cpp (CPU) and hip
+# tactics12 (tags/tactics12.yaml): three experiments on the kernels tactics has reference moves for, in cpp (CPU) and hip
 # (GPU): the model writing source (PACKETS=none), tactics' reference moves without a model (MODELS=
 # dace_cpu_canon_tactics_reference / dace_gpu_canon_tactics_reference, the plugin's flavor), and the model driving
 # tactics (PACKETS=tactics, whose env submits the library finalize builds). The tactics plugin folder is the
@@ -590,7 +590,7 @@ SGLANG_EXTRA_ARGS = '"--chat-template ${HPCAGENT_BENCH_REPO}/containers/inferenc
 [experiment.tactics]
 extends = "scicomp"
 
-# tactics-phases (tags/tactics-phases.txt, submitted per batch tactics-phases-b1 and -b2): what each Tactics phase adds when the model
+# tactics-phases (tags/tactics-phases.yaml, submitted per batch tactics-phases-b1 and -b2): what each Tactics phase adds when the model
 # drives it, on Beverin MI300A (experiments/studies/tactics-phases.md). Four agent experiments, each one more phase than the last:
 # tactics-phases-structured (packet tactics-cpu-structured, cpp), tactics-phases-gpu (tactics-gpu, hip), tactics-phases-full-gpu
 # (tactics-full, hip), and the control tactics-phases-freeform (none, cpp). The packet and language are chosen at
@@ -690,7 +690,7 @@ extends = "scicomp"
 JUDGE_NODES = 2
 SUBMIT_REPEAT = 3
 
-# repeat5 (tags/repeat5.txt): twenty agents per kernel on five gitscicomp10 kernels, bare kernel only
+# repeat5 (tags/repeat5.yaml): twenty agents per kernel on five gitscicomp10 kernels, bare kernel only
 # (PACKETS=none), so a kernel's solve rate and speedup spread are measured over runs, not kernels.
 [experiment.repeat]
 extends = "git-scicomp"
@@ -706,7 +706,7 @@ INFERENCE_REPLICAS = 5
 AGENT_NODES = 5
 AGENTS_PER_NODE = 20
 
-# temperature3 (tags/temperature3.txt): twenty agents per kernel on three kernels, bare kernel only, run
+# temperature3 (tags/temperature3.yaml): twenty agents per kernel on three kernels, bare kernel only, run
 # once per sampling temperature (TEMPERATURES="default 0 1.5"): the served temperature is the only
 # variable. 3 kernels x 20 runs = 60 agents per job, all at once on one agent node, served by two
 # inference replicas (30 agents each) and graded by one judge node.
@@ -723,7 +723,7 @@ AGENTS_PER_NODE = 60
 INFERENCE_NODES = 2
 AGENTS_PER_NODE = 60
 
-# gh200pilot2 (tags/gh200pilot2.txt): the RECIPE GH200 variance pilot. Same as temperature but with the wall clock
+# gh200pilot2 (tags/gh200pilot2.yaml): the RECIPE GH200 variance pilot. Same as temperature but with the wall clock
 # the temperature3 jobs ran under (8 h; their 10M-token cap is gone: the token limits are [common]'s);
 # the serving shape comes from [hardware.gh200.models.<model>].
 [experiment.gh200pilot2]
@@ -733,18 +733,18 @@ AGENT_TIMEOUT_SECONDS = 28800
 
 # The revision runs (experiments/studies/revision.md): one episode per kernel and setup under [common]'s limits, from
 # empty result databases (their own EXPERIMENT names) on one commit.
-# scicomp40-single (tags/scicomp40.txt, 3/14/23 kernels at levels 1-3): the SciComp toolkit comparison, single
+# scicomp40-single (tags/scicomp40.yaml, 3/14/23 kernels at levels 1-3): the SciComp toolkit comparison, single
 # submission, C on the CPU; its `none` setups are also the control of the git framing.
 [experiment.scicomp40-single]
 extends = "scicomp"
 
-# git-scicomp40 (tags/scicomp40-git.txt: scicomp40 minus the 13 kernels whose NumPy reference calls BLAS or
+# git-scicomp40 (tags/scicomp40-git.yaml: scicomp40 minus the 13 kernels whose NumPy reference calls BLAS or
 # LAPACK): only the git setup (PACKETS=repo); scicomp40-single's `none` setups are its control, so everything but
 # the framing is the control's: commit, limits, model, language and the single submission.
 [experiment.git-scicomp40]
 extends = "scicomp40-single"
 
-# mlgpu40 (tags/ml40.txt: the 20 kernels of mlscale20 graded on one GPU plus 20 drawn by helpers/scripts/select_ml40.py,
+# mlgpu40 (tags/ml40.yaml: the 20 kernels of mlscale20 graded on one GPU plus 20 drawn by helpers/scripts/select_ml40.py,
 # 10 of level 3 and 10 of level 2): score feedback, with the /score route (PACKETS=none) against the blind setup
 # (PACKETS=no-score-tool, also one submission), HIP on one GPU.
 [experiment.mlgpu40]

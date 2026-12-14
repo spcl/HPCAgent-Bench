@@ -339,8 +339,8 @@ hpcagent_bench = [
     "skills/*/SKILL.md",
     "skills/*/*.py",
     "tools/*.md",
-    # Benchmark subsets: tags/<tag>.txt lists the kernels of tag <tag> (hpcagent_bench.tags). Study tags are site data.
-    "tags/*.txt",
+    # Benchmark subsets: tags/<tag>.yaml lists the kernels of tag <tag> (hpcagent_bench.tags). Study tags are site data.
+    "tags/*.yaml",
 ]
 
 # Third-party warnings only (zero-warning policy for our own code).

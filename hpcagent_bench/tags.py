@@ -1,9 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Study tags: ``hpcagent_bench/tags/<tag>.txt`` names the kernels of study ``<tag>``.
+"""Study tags: ``hpcagent_bench/tags/<tag>.yaml`` names the kernels of study ``<tag>``.
 
-The ONE source of tag membership: a manifest carries no tags. A tag file lists kernel names
-(manifest stems, unique across the corpus), one per line; ``#`` starts a comment. An unknown name
+The ONE source of tag membership: a manifest carries no tags. A tag file is a YAML list of kernel names
+(manifest stems, unique across the corpus), with ``#`` comments. An unknown name
 is a hard error that lists the closest names.
 
 Consumers: :meth:`hpcagent_bench.spec.KernelRegistry.select_keys`'s
@@ -11,7 +11,7 @@ Consumers: :meth:`hpcagent_bench.spec.KernelRegistry.select_keys`'s
 
     python -m hpcagent_bench.tags resolve llr40
     python -m hpcagent_bench.tags resolve --kernels argmax_value,kmp
-    python -m hpcagent_bench.tags resolve --kernels-file my-kernels.txt
+    python -m hpcagent_bench.tags resolve --kernels-file my-kernels.txt   # plain names, one per line
     python -m hpcagent_bench.tags sample machine_learning@lvl1:5 --seed 0 --save NAME
     python -m hpcagent_bench.tags sample loop_level_reasoning:40 --exclude llr40 --save llr40-control
 """
@@ -26,6 +26,9 @@ import pathlib
 import random
 import sys
 from collections.abc import Iterable, Sequence
+
+import pydantic
+from hpcagent_agent import yaml_file
 
 from hpcagent_bench import config, paths
 from hpcagent_bench.cache_files import write_atomic
@@ -45,6 +48,8 @@ __all__ = [
     "members",
     "names",
     "parse_rule",
+    "read_file",
+    "render",
     "resolve",
     "run_sample",
     "run_selection",
@@ -70,7 +75,7 @@ TAGS_DIRS = (
 def tag_file(tag: str) -> pathlib.Path:
     """The file ``tag`` reads: the one folder of :data:`TAGS_DIRS` holding it, else the site's (where it is written).
     A tag both folders define is refused: a site tag never shadows a shipped one."""
-    name = f"{tag}.txt"
+    name = f"{tag}.yaml"
     held = [folder / name for folder in TAGS_DIRS if (folder / name).is_file()]
     if len(held) > 1:
         raise SystemExit(f"tags: {tag} is defined twice ({', '.join(map(str, held))}): rename the site's")
@@ -79,7 +84,19 @@ def tag_file(tag: str) -> pathlib.Path:
 
 def names() -> list[str]:
     """Every tag a file defines, sorted."""
-    return sorted({path.stem for folder in TAGS_DIRS for path in folder.glob("*.txt")})
+    return sorted({path.stem for folder in TAGS_DIRS for path in folder.glob("*.yaml")})
+
+
+#: The one model of a tag file: its kernel names, in file order.
+TAG_FILE = pydantic.TypeAdapter(list[str])
+
+
+def read_file(path: pathlib.Path) -> list[str]:
+    """The kernel names of tag file ``path`` (a YAML list), in file order.
+
+    :raises hpcagent_agent.yaml_file.YamlFileError: the file is no list of names.
+    """
+    return yaml_file.load(path, TAG_FILE)
 
 
 def split_names(text: str) -> list[str]:
@@ -91,7 +108,7 @@ def split_names(text: str) -> list[str]:
 def members(tag: str) -> list[str]:
     """The kernel names ``tag``'s file lists, in file order.
 
-    Matching is case-sensitive: the file must be named exactly ``<tag>.txt`` (contrast
+    Matching is case-sensitive: the file must be named exactly ``<tag>.yaml`` (contrast
     ``KernelRegistry.select_keys``' ``@tag`` filter, which folds case).
 
     :raises KeyError: no file defines ``tag``.
@@ -99,7 +116,7 @@ def members(tag: str) -> list[str]:
     path = tag_file(tag)
     if not path.is_file():
         raise KeyError(f"tag {tag!r}: no {path.name} in {' or '.join(map(str, TAGS_DIRS))}")
-    return split_names(path.read_text(encoding="utf-8"))
+    return read_file(path)
 
 
 @functools.lru_cache(maxsize=1, typed=True)
@@ -245,6 +262,11 @@ def version(tag: str) -> str:
     return digest[:12]
 
 
+def render(note: str, kernels: Iterable[str]) -> str:
+    """The text of a tag file listing ``kernels`` under the comment ``note``."""
+    return "\n".join([f"# {note}", *(f"- {name}" for name in kernels)]) + "\n"
+
+
 def save(name: str, keys: Sequence[str], note: str) -> None:
     """Write ``keys``' kernel names to a new tag file ``name``, headed by a ``note`` comment.
 
@@ -257,7 +279,7 @@ def save(name: str, keys: Sequence[str], note: str) -> None:
         raise ValueError(f"tag {name!r} is a track alias; refusing to shadow the track")
     if pathlib.Path(name).name != name:
         raise ValueError(f"tag {name!r} must be a plain file name")
-    write_atomic(tag_file(name), ("\n".join([f"# {note}", *stems(keys)]) + "\n").encode("utf-8"))
+    write_atomic(tag_file(name), render(note, stems(keys)).encode("utf-8"))
     index.cache_clear()
 
 

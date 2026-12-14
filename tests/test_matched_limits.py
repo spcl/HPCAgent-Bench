@@ -591,8 +591,8 @@ def test_a_control_from_a_larger_experiment_pairs_on_the_tag_the_treatment_ran(
     argv = ["--observations", str(path), "--pair", "a,b", "--family", "f", "--out", str(tmp_path / "pairs.csv")]
     with pytest.raises(SystemExit, match="incomplete tag coverage"):
         paired_setups.main(argv)
-    tag = tmp_path / "tag.txt"
-    tag.write_text("\n".join(KERNELS[:4]) + "\n", encoding="utf-8")
+    tag = tmp_path / "tag.yaml"
+    tag.write_text("".join(f"- {kernel}\n" for kernel in KERNELS[:4]), encoding="utf-8")
     assert paired_setups.main([*argv, "--tag-file", str(tag)]) == 0
     assert set(pd.read_csv(tmp_path / "pairs.csv").limits_match) == {"identical"}
 

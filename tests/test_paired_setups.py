@@ -668,8 +668,8 @@ def test_a_declared_tag_is_read_from_the_file_and_not_from_the_rows(
 ) -> None:
     """Spec E1. A tag taken from the rows moves with the data: a study that lost a kernel
     everywhere would report full coverage over the survivors."""
-    path = tmp_path / "tag.txt"
-    path.write_text("k1  # a comment\n\n# a whole comment line\nk2\nk9\n", encoding="utf-8")
+    path = tmp_path / "tag.yaml"
+    path.write_text("- k1  # a comment\n\n# a whole comment line\n- k2\n- k9\n", encoding="utf-8")
     rows = frame([graded("a", "k1", 2.0), graded("a", "k2", 2.0)])
     assert paired_setups.declared_tag(path, rows) == ["k1", "k2", "k9"]
     assert paired_setups.declared_tag(None, rows) == ["k1", "k2"]
@@ -682,8 +682,8 @@ def test_a_setup_short_of_the_declared_tag_leaves_the_family(paired_setups: Modu
     for kernel in KERNELS:
         rows += episode("x-qwen38-c", kernel, 2.0, 100.0) + episode("x-qwen38-c-cpf-tool", kernel, 3.0, 50.0)
     path = observations(rows, tmp_path)
-    tag_kernels = tmp_path / "tag.txt"
-    tag_kernels.write_text("\n".join([*KERNELS, "never_served"]) + "\n", encoding="utf-8")
+    tag_kernels = tmp_path / "tag.yaml"
+    tag_kernels.write_text("".join(f"- {kernel}\n" for kernel in [*KERNELS, "never_served"]), encoding="utf-8")
     with pytest.raises(SystemExit, match="incomplete tag coverage"):
         paired_setups.main(
             [

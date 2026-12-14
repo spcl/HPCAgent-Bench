@@ -80,9 +80,9 @@ ROWS = [
 
 
 def tag_file(key: str) -> pathlib.Path:
-    """The tag's kernels, one per line, comments dropped."""
-    path = OUT / f"{key}.txt"
-    path.write_text("\n".join(tags.members(key)) + "\n")
+    """The tag's kernels as a tag file."""
+    path = OUT / f"{key}.yaml"
+    path.write_text(tags.render(f"tag {key}", tags.members(key)))
     return path
 
 
