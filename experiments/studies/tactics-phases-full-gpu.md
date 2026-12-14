@@ -18,7 +18,7 @@ J="--system beverin --account <project>"
 # record_study: "tactics-phases-smoke"
 # scheduler:
 #   system: "beverin"
-SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment tactics-phases-full-gpu-smoke-b1.yaml $J
+../hpcagent_bench/cluster/submit.sh --experiment tactics-phases-full-gpu-smoke-b1.yaml $J --submit
 # tactics-phases-full-gpu-smoke-b2.yaml:
 # base: "tactics-phases-full-gpu-smoke"
 # kernels: {tag: "tactics-phases-b2"}
@@ -31,7 +31,7 @@ SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment tactics-phases-full-gp
 # record_study: "tactics-phases-smoke"
 # scheduler:
 #   system: "beverin"
-SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment tactics-phases-full-gpu-smoke-b2.yaml $J
+../hpcagent_bench/cluster/submit.sh --experiment tactics-phases-full-gpu-smoke-b2.yaml $J --submit
 # tactics-phases-full-gpu-b1.yaml:
 # base: "tactics-phases-full-gpu"
 # kernels: {tag: "tactics-phases-b1"}
@@ -44,7 +44,7 @@ SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment tactics-phases-full-gp
 # record_study: "tactics-phases"
 # scheduler:
 #   system: "beverin"
-SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment tactics-phases-full-gpu-b1.yaml $J
+../hpcagent_bench/cluster/submit.sh --experiment tactics-phases-full-gpu-b1.yaml $J --submit
 # tactics-phases-full-gpu-b2.yaml:
 # base: "tactics-phases-full-gpu"
 # kernels: {tag: "tactics-phases-b2"}
@@ -57,7 +57,7 @@ SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment tactics-phases-full-gp
 # record_study: "tactics-phases"
 # scheduler:
 #   system: "beverin"
-SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment tactics-phases-full-gpu-b2.yaml $J
+../hpcagent_bench/cluster/submit.sh --experiment tactics-phases-full-gpu-b2.yaml $J --submit
 ```
 
-Leave out `SUBMIT=1` for a dry run. The smokes record study `tactics-phases-smoke`, deliberately unregistered in `studies.yaml` (their `smoke-tactics-phases-<arm>` names match no experiment prefix there), so smoke rows never pool into `tactics-phases`.
+Leave out `--submit` for a dry run. The smokes record study `tactics-phases-smoke`, deliberately unregistered in `studies.yaml` (their `smoke-tactics-phases-<arm>` names match no experiment prefix there), so smoke rows never pool into `tactics-phases`.

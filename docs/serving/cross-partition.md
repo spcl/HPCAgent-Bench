@@ -61,7 +61,7 @@ Once it prints `===== keyed endpoint is live =====` (or as soon as it is RUNNING
 ```bash
 # Write the real absolute endpoint path into extra_env.INFERENCE_ENDPOINT_FILE first.
 cd experiments
-SUBMIT=1 ../hpcagent_bench/cluster/submit.sh --experiment kimi-on-mi200.yaml --system beverin-mi200 --account <project>
+../hpcagent_bench/cluster/submit.sh --experiment kimi-on-mi200.yaml --system beverin-mi200 --account <project> --submit
 ```
 
 ```yaml

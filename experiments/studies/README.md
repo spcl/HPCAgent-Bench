@@ -8,7 +8,7 @@ commented YAML immediately before its launch: uncomment one recipe into its name
 J="--system beverin --account <project>"
 ```
 
-Leave out `SUBMIT=1` for a dry run, which renders the env and problems file of each setup. Knobs, sizing and
+Leave out `--submit` for a dry run, which renders the env and problems file of each setup. Knobs, sizing and
 traps: [../LAUNCH.md](../LAUNCH.md). Each study's experiment (the `base`) is an `[experiment.<name>]` table of
 [../experiments.toml](../experiments.toml), and [`studies.yaml`](../studies.yaml) maps its setups to
 the study. Defining a new study: [docs/extending/protocol.md](../../docs/extending/protocol.md). A study runs on mi300a unless it

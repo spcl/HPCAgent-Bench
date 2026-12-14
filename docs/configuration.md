@@ -4,7 +4,8 @@
 Nothing in this repository names a cluster's filesystems, Slurm account, partition or node shape. Those
 values resolve in one order, for every script:
 
-1. a command-line flag (`hpcagent-bench job submit --cpus-per-task 72`, `NICE=10 submit.sh`);
+0. for `submit.sh` only, the experiment YAML, which wins over every layer below ([below](#job-shape-per-system));
+1. a command-line flag (`hpcagent-bench job submit --cpus-per-task 72`, `submit.sh --nice 10`);
 2. an environment variable (`export SBATCH_PARTITION=gpu`); a job script's own `#SBATCH` line beats every one but
    Slurm's `SBATCH_*` ([below](#job-shape-per-system));
 3. the site layer, `experiments/site.env`, which holds this cluster's values;
@@ -76,7 +77,7 @@ hpcagent-bench job submit --ntasks-per-node 2 --cpus-per-task 32 --gpus-per-task
 hpcagent-bench job submit --dry-run hpcagent_bench/cluster/prepare.sbatch --tag llr40 --language c   # print the sbatch line only
 ```
 
-`--hold` (or `HOLD=1`, the knob submit.sh reads) submits the job held; sbatch has no `SBATCH_HOLD` variable.
+`--hold` (or `HOLD=1`; `submit.sh` reads `scheduler.hold` from its YAML instead) submits the job held; sbatch has no `SBATCH_HOLD` variable.
 
 Each field is resolved in this order, the first that sets it winning (`hpcagent_bench/cluster/systems.py`):
 
@@ -118,11 +119,14 @@ serves it (`--partition mi200` on Beverin is `beverin-mi200`: 8 GPUs, 64 cores p
 the same shape named by `HPCAGENT_BENCH_SYSTEMS_FILE` (its entries add to or replace the shipped ones). An image build or verify job runs on its role's `images.env` partition, as if
 its header named it, unless `--system` names a machine ([containers/README.md](../containers/README.md#amd-beverin)).
 
-The experiment submitter (`hpcagent_bench/cluster/submit.sh`) takes one YAML file (`--experiment`, required;
-shipped launches in `experiments/examples/`) and only `--system`, `--account`, `--partition` and `--nice`
-beside it: every other setting lives in the YAML, and there is no global `--config`. Resolution order is YAML,
-then explicit flags, then the environment, then defaults. Its node count is the sum of its roles; its time limit
-comes from the tag unless `scheduler.time` sets it. An experiment cannot run without an account and a GPU count: a
+The flag column above belongs to `hpcagent-bench job submit`. The experiment submitter
+(`hpcagent_bench/cluster/submit.sh`) takes one YAML file (`--experiment`, required;
+shipped launches in `experiments/examples/`) and only `--system`, `--account`, `--partition`, `--nice` and `--submit`
+beside it: every other setting lives in the YAML, and there is no global `--config`. The YAML is the only channel of a
+run key: `submit.sh` drops an exported value of one and takes the code's default when the YAML omits it. The system,
+account, partition and nice resolve as YAML, then explicit flags, then the environment, then defaults. Its node count is the sum of its roles; its time limit
+comes from the tag unless `scheduler.time` sets it (quote it, `time: '12:00:00'`: YAML reads an unquoted one as a number
+and the compiler refuses it). An experiment cannot run without an account and a GPU count: a
 missing one is an error naming its flag and its variable (`--account` / `SBATCH_ACCOUNT`; GPUs per node from the
 YAML's `resources`, the environment or the system's entry). The partition may stay unset, which is the cluster's
 default partition. An unknown model, packet, language or setting is an error naming the file and field, never a
@@ -154,7 +158,7 @@ holds that JSON object per episode (`episodes.resources`, `user_version` 24).
 | `SBATCH_ACCOUNT` | empty | the account every `sbatch` bills. `hpcagent_bench/cluster/submit.sh` refuses an empty account and the account `root`. `site_env.sh` exports `SLURM_ACCOUNT` and `SALLOC_ACCOUNT` from it. No script passes `-A` |
 | `HPCAGENT_BENCH_LOGIN_HOST`, `HPCAGENT_BENCH_SSH_JUMP` | empty: a placeholder | the login host and ssh jump chain in the laptop tunnel commands `containers/inference/serve-private.sbatch` prints, and the ssh hops of `containers/inference/ping-endpoint.sh` |
 | `HPCAGENT_BENCH_BIND_IFACE` | empty: `ACCESS=alps` is refused | the network interface whose IPv4 address `containers/inference/serve-private.sbatch` binds under `ACCESS=alps` (CSCS: `hsn0`) |
-| `HPCAGENT_BENCH_NICE` | `100` | the `--nice` every submitter passes (`NICE=<n>` for one submission); Slurm has no environment variable for it, so a bare `sbatch` runs at nice 0 |
+| `HPCAGENT_BENCH_NICE` | `100` | the `--nice` every submitter passes (`--nice <n>` or `scheduler.nice` for one submission); Slurm has no environment variable for it, so a bare `sbatch` runs at nice 0 |
 
 ### Storage
 

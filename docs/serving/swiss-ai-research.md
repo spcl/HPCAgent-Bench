@@ -68,6 +68,6 @@ waits on the other's leases.
 ## Checks before a long run
 
 1. Render the setup and confirm the seven variables above are set; print the names, never the values.
-2. Submit with `SUBMIT=0` first; the dry run validates the service block without starting agents.
+2. Run `submit.sh` without `--submit` first; the dry run validates the service block without starting agents.
 3. In the first minutes of the run, check the agent logs for 429 and authentication errors, filtering out any line
    that echoes a key.

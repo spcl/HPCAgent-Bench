@@ -125,7 +125,7 @@ them as one job:
 
 ```bash
 # <run>.yaml selects one model and its languages, packets and temperatures.
-JOINT=1 SUBMIT=1 hpcagent_bench/cluster/submit.sh --experiment <run>.yaml --account <project>
+JOINT=1 hpcagent_bench/cluster/submit.sh --experiment <run>.yaml --account <project> --submit
 ```
 
 The job is named `JOINT_NAME` (default `joint-<first setup>`) and runs for the longest setup's time limit; every
@@ -159,7 +159,7 @@ regrade 4 /path/to/hpcagent-bench SLURM_CPUS_PER_TASK=96 GANG_NODES=1 -- \
     bash hpcagent_bench/cluster/grade-under.sbatch <worklist> <out>
 ```
 
-A dry run of `submit.sh` (without `SUBMIT=1`) stages each setup's env as `experiments/.env.<setup>` and prints
+A dry run of `submit.sh` (without `--submit`) stages each setup's env as `experiments/.env.<setup>` and prints
 `prepared <setup> (<n> nodes ...)`, which gives the first and second words of the setup's line. A setup env
 runs as `services.sbatch <env file>`. Size the allocation for the runs that should run at the same time, and its time
 limit for the longest chain of runs:
