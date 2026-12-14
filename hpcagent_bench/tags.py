@@ -68,9 +68,13 @@ TAGS_DIRS = (
 
 
 def tag_file(tag: str) -> pathlib.Path:
-    """The file ``tag`` reads: the first folder of :data:`TAGS_DIRS` holding it, else the site's (where it is written)."""
+    """The file ``tag`` reads: the one folder of :data:`TAGS_DIRS` holding it, else the site's (where it is written).
+    A tag both folders define is refused: a site tag never shadows a shipped one."""
     name = f"{tag}.txt"
-    return next((folder / name for folder in TAGS_DIRS if (folder / name).is_file()), TAGS_DIRS[0] / name)
+    held = [folder / name for folder in TAGS_DIRS if (folder / name).is_file()]
+    if len(held) > 1:
+        raise SystemExit(f"tags: {tag} is defined twice ({', '.join(map(str, held))}): rename the site's")
+    return held[0] if held else TAGS_DIRS[0] / name
 
 
 def names() -> list[str]:
