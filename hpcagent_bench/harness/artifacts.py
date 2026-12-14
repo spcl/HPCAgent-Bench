@@ -15,7 +15,7 @@ opens only what it needs. The layout and what each file holds is in docs/data_co
 The tars hold their files at their paths relative to the run directory, owner-writable, from the loose files and from
 the job's :data:`~hpcagent_bench.run_layout.WORKSPACES_ARCHIVE` alike. Secrets (:func:`hpcagent_bench.results.collect.
 secret`: ``mcp.json``, ``litellm.yaml``, ``.claude.json``, ...) never enter. The results DB holds no log. Each tar is
-written through the ``zstd`` binary the extracts already need.
+zstd-compressed (:func:`hpcagent_bench.support.zst.zst_tar`).
 
     python -m hpcagent_bench runs pack [--local] [--remove-loose] <run_dir>...   # a Slurm job; --local: here, politely
     python -m hpcagent_bench runs unpack <run_dir> [--label L]
@@ -37,8 +37,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from collections.abc import Iterable, Iterator, Sequence
-from typing import IO, Any, Literal
+from collections.abc import Iterable, Sequence
+from typing import IO, Any
 
 from hpcagent_agent.driver import driver_records, promote_unsubmitted, token_cost
 from hpcagent_agent.driver.driver_records import CANCELLED_MARKER
@@ -51,7 +51,7 @@ from hpcagent_bench.harness import episodes, sandbox
 from hpcagent_bench.harness.record_identity import setup_of
 from hpcagent_bench.problem_file import read_lines
 from hpcagent_bench.results import collect, data_guard, transcripts
-from hpcagent_bench.results.transcripts import zstd
+from hpcagent_bench.support.zst import zst_tar
 
 __all__ = [
     "EPISODE_JSON",
@@ -59,7 +59,6 @@ __all__ = [
     "LOOSE_KEEP",
     "WORKER",
     "WORKSPACE",
-    "ZSTD_ARGS",
     "Episode",
     "PackFailed",
     "build_parser",
@@ -78,8 +77,6 @@ __all__ = [
     "zst_tar",
 ]
 
-#: How an episode's tars are compressed: a level written once and read rarely can afford.
-ZSTD_ARGS = ("-q", "-10")
 #: What ``--remove-loose`` leaves in a packed episode's worker directory: what ``owed`` and a re-merge read in place.
 LOOSE_KEEP = frozenset({run_layout.TOKENS_NAME, ATTEMPTS_NAME, CANCELLED_MARKER})
 #: 3: binary data in the workspace (:func:`binary_data`) is listed under ``omitted`` in ``episode.json``, not archived.
@@ -209,27 +206,6 @@ def writable(info: tarfile.TarInfo) -> tarfile.TarInfo:
     """A member as a resume writes it: the seal (``data_guard.seal``) is the run directory's, not the episode's."""
     info.mode |= stat.S_IWUSR
     return info
-
-
-@contextlib.contextmanager
-def zst_tar(path: pathlib.Path, mode: Literal["r", "w"], threads: int = 0) -> Iterator[tarfile.TarFile]:
-    """A tar stream of the zstd file ``path``, read (``r``) or written (``w``, on ``threads`` threads, 0 = every core)
-    through the ``zstd`` binary; raises when zstd fails."""
-    with path.open("wb") if mode == "w" else contextlib.nullcontext() as out:
-        command = [zstd(), *ZSTD_ARGS, f"-T{threads}", "-c", *(["-d", str(path)] if mode == "r" else [])]
-        process = subprocess.Popen(
-            command, stdin=subprocess.PIPE if mode == "w" else None, stdout=out or subprocess.PIPE
-        )
-        stream = process.stdin if mode == "w" else process.stdout
-        if stream is None:
-            raise RuntimeError(f"artifacts: zstd gave no stream to {mode} {path}")
-        try:
-            with tarfile.open(fileobj=stream, mode="w|" if mode == "w" else "r|") as tar:
-                yield tar
-        finally:
-            stream.close()
-            if process.wait() != 0:
-                raise SystemExit(f"artifacts: zstd exited {process.returncode} on {path}")
 
 
 def tar_print(info: tarfile.TarInfo, data: object) -> Print | None:

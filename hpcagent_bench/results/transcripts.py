@@ -38,8 +38,6 @@ import dataclasses
 import hashlib
 import json
 import pathlib
-import shutil
-import subprocess
 from collections.abc import Callable, Iterator, Sequence
 
 from hpcagent_agent.driver import harnesses, token_cost, token_fold
@@ -49,6 +47,7 @@ from hpcagent_agent.harness import run_miniswe, run_openhands, runner_common
 from hpcagent_bench import canary
 from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.run_layout import CLAUDE_LOG, TOKENS_NAME
+from hpcagent_bench.support import zst
 
 __all__ = [
     "CLAUDE_SESSIONS",
@@ -107,7 +106,6 @@ __all__ = [
     "unattributed",
     "usage_key",
     "user_records",
-    "zstd",
 ]
 
 #: One line of an extract.
@@ -824,29 +822,21 @@ def extract(worker: pathlib.Path, harness: str, files: Sequence[pathlib.Path]) -
     return "".join(encode(record) + "\n" for record in (header, *records)).encode()
 
 
-def zstd() -> str:
-    """The path of ``zstd``; a ``RuntimeError`` if it is not on ``PATH``."""
-    found = shutil.which("zstd")
-    if found is None:
-        raise RuntimeError("zstd is not on PATH; a transcript extract is written and read with it")
-    return found
-
-
 def compress(data: bytes) -> bytes:
     """``data`` compressed with zstd."""
-    return subprocess.run([zstd(), "-q", f"-{ZSTD_LEVEL}", "-c"], input=data, capture_output=True, check=True).stdout
+    return zst.compress(data, ZSTD_LEVEL)
 
 
 def decompress(data: bytes) -> bytes:
     """``data`` decompressed with zstd."""
-    return subprocess.run([zstd(), "-q", "-d", "-c"], input=data, capture_output=True, check=True).stdout
+    return zst.decompress(data)
 
 
 def read(path: pathlib.Path) -> list[Record]:
     """The records of the extract at ``path``, header first. Raises ValueError for anything else."""
     try:
         text = decompress(path.read_bytes()).decode()
-    except (OSError, subprocess.CalledProcessError, UnicodeDecodeError) as exc:
+    except (OSError, zst.ZstdError, UnicodeDecodeError) as exc:
         raise ValueError(f"{path}: not a transcript extract: {exc}") from exc
     records = [as_block(json.loads(line)) for line in text.splitlines() if line]
     if not records or records[0].get("kind") != "extract" or records[0].get("schema") != SCHEMA:

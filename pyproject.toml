@@ -62,6 +62,8 @@ dependencies = [
     "numba",
     # BLAS at one thread around a numba kernel that calls it inside prange (harness/nested_blas.py).
     "threadpoolctl",
+    # zstd for the result and episode archives (support/zst.py): the standard library's compression.zstd from 3.14.
+    "backports.zstd; python_version < '3.14'",
     "dace-extended>=1.1.4",
     # The request schema (requests: startup + operations) and its lowering: relayout, published as dace-relayout.
     "dace-relayout>=0.3.0",

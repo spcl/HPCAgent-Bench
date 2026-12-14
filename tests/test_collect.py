@@ -615,3 +615,26 @@ def test_an_episode_of_a_harness_without_an_extractor_is_refused_unless_kept_who
     assert (kept / "openai.items.jsonl").read_bytes() == (worker / "openai.items.jsonl").read_bytes()
     assert not (kept / transcripts.EXTRACT_NAME).exists()
     assert collect.verify(out) == []
+
+
+def test_archive_problems_name_a_changed_a_missing_file_and_an_unreadable_tar(tmp_path: pathlib.Path) -> None:
+    """``archive`` writes a zstd tar that ``archive_problems`` finds whole; a file changed or added after the tar, or
+    a tar cut short, is each one named problem."""
+    out = tmp_path / "copy"
+    (out / "sub").mkdir(parents=True)
+    (out / "a.txt").write_text("alpha")
+    (out / "sub" / "b.bin").write_bytes(bytes(range(256)) * 64)
+    target = collect.archive(out)
+    assert target.name == "copy.tar.zst"
+    assert collect.archive_problems(out, target) == []
+
+    (out / "sub" / "b.bin").write_bytes(b"changed")
+    assert collect.archive_problems(out, target) == [f"{target} differs from {out} at copy/sub/b.bin"]
+    (out / "sub" / "b.bin").write_bytes(bytes(range(256)) * 64)
+
+    (out / "late.txt").write_text("after the tar")
+    assert collect.archive_problems(out, target) == [f"{target} lacks copy/late.txt"]
+
+    target.write_bytes(target.read_bytes()[:20])
+    problems = collect.archive_problems(out, target)
+    assert len(problems) == 1 and problems[0].startswith(f"{target} does not match {out}: ")

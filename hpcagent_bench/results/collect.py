@@ -21,13 +21,13 @@ import contextlib
 import dataclasses
 import enum
 import fnmatch
+import hashlib
 import json
 import multiprocessing
 import os
 import pathlib
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tarfile
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -52,6 +52,7 @@ from hpcagent_bench.run_layout import (
     WORKER_GLOB,
     run_path,
 )
+from hpcagent_bench.support.zst import ZstdError, zst_tar
 
 __all__ = [
     "DB_SUFFIXES",
@@ -698,32 +699,35 @@ def quick_check(db: pathlib.Path) -> list[str]:
 
 
 def archive(out: pathlib.Path) -> pathlib.Path:
-    """``out`` as a tar next to it (zstd when installed, else gzip). ``out`` itself stays."""
-    if shutil.which("zstd"):
-        target = out.with_name(out.name + ".tar.zst")
-        subprocess.run(["tar", "-C", str(out.parent), "-I", "zstd -T0 -10", "-cf", str(target), out.name], check=True)
-    else:
-        target = out.with_name(out.name + ".tar.gz")
-        with tarfile.open(target, "w:gz") as tar:
-            tar.add(out, arcname=out.name)
+    """``out`` as a zstd tar next to it. ``out`` itself stays."""
+    target = out.with_name(out.name + ".tar.zst")
+    with zst_tar(target, "w") as tar:
+        tar.add(out, arcname=out.name)
     return target
 
 
 def archive_problems(out: pathlib.Path, target: pathlib.Path) -> list[str]:
-    """Why the tar ``target`` is not a whole copy of ``out``: a file of ``out`` it does not list, or bytes that differ
-    (``tar --diff``); a tar that cannot be read is one problem."""
-    codec = ["-I", "zstd"] if target.name.endswith(".zst") else ["-z"]
-    listed = subprocess.run(["tar", *codec, "-tf", str(target)], capture_output=True, text=True, check=False)
-    differ = subprocess.run(
-        ["tar", *codec, "-C", str(out.parent), "-df", str(target)], capture_output=True, text=True, check=False
-    )
-    if listed.returncode or differ.returncode:
-        return [f"{target} does not match {out}: {(listed.stderr + differ.stdout + differ.stderr).strip()}"]
-    names = set(listed.stdout.splitlines())
+    """Why the zstd tar ``target`` is not a whole copy of ``out``: a file of ``out`` it does not hold, a file whose
+    bytes differ; a tar that cannot be read is one problem."""
+    held: set[str] = set()
+    try:
+        with zst_tar(target, "r") as tar:
+            for member in tar:
+                held.add(member.name)
+                packed = tar.extractfile(member) if member.isreg() else None
+                if packed is None:
+                    continue
+                digest = hashlib.sha256()
+                while block := packed.read(1 << 20):
+                    digest.update(block)
+                if digest.hexdigest() != file_sha256(out.parent / member.name):
+                    return [f"{target} differs from {out} at {member.name}"]
+    except (OSError, EOFError, tarfile.TarError, ZstdError) as exc:
+        return [f"{target} does not match {out}: {exc}"]
     return [
         f"{target} lacks {rel}"
         for p in out.rglob("*")
-        if p.is_file() and (rel := f"{out.name}/{p.relative_to(out).as_posix()}") not in names
+        if p.is_file() and (rel := f"{out.name}/{p.relative_to(out).as_posix()}") not in held
     ]
 
 
