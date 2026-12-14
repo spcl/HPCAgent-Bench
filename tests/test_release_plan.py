@@ -5,12 +5,11 @@ it stages, in every track, takes its limits, reply cap, relaunch rule and auto-s
 limit; an experiment sets only its submission mode, packet and nodes), and every tag it launches is pinned to the
 kernels it had when the plan was made."""
 
-import tomllib
-
 import pytest
+from hpcagent_agent import yaml_file
 
 from helpers.scripts import revision_reruns
-from hpcagent_bench import paths, tags
+from hpcagent_bench import skill_packets, tags
 from hpcagent_bench.cluster import env_spec
 
 #: Every base the plan stages (new experiments, the feedback study, owed reruns): (base, the submission mode it sets).
@@ -77,7 +76,7 @@ def test_every_experiment_submits_once_but_the_november_multi_comparisons_and_on
     assert {modes[name] for name in multi} == {"multi"}
     november = {"llr-focus40-blind": ("single", "multi"), "harness20": ("multi", "multi"), "llr40": ("multi", "multi")}
     assert {study: tuple(modes[base] for base in bases) for study, bases in revision_reruns.REUSED.items()} == november
-    packets = tomllib.loads((paths.PACKAGE / "packets.toml").read_text(encoding="utf-8"))["packets"]
+    packets = yaml_file.load(skill_packets.SHIPPED, skill_packets.PACKETS_FILE)
     moded = {
         name: one["env"]["AGENT_SUBMISSION_MODE"]
         for name, one in packets.items()

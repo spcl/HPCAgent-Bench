@@ -364,7 +364,7 @@ def test_a_subagent_worker_starts_with_its_api_key_approved_and_a_plain_worker_w
     key is filed under its last 20 characters."""
     plugin = tmp_path / "plugins" / "subplugin"
     (plugin / "agents").mkdir(parents=True)
-    (plugin / "plugin.toml").write_text('name = "subplugin"\n')
+    (plugin / "plugin.yaml").write_text("name: subplugin\n")
     (plugin / "agents" / "helper.md").write_text("---\nname: helper\ndescription: helps\n---\nYou help.\n")
     monkeypatch.setenv(plugins.USER_PLUGIN_DIRS_ENV, str(tmp_path / "plugins"))
     monkeypatch.setenv(subagents.PACKET_AGENTS_ENV, "helper")

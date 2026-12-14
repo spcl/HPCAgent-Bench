@@ -58,7 +58,7 @@ def write_base(root: pathlib.Path, **fields: object) -> pathlib.Path:
         "description": "A sample instruction reference.",
         **fields,
     }
-    lines = [f"{key} = {json.dumps(value)}" for key, value in manifest.items() if value is not None]
+    lines = [f"{key}: {json.dumps(value)}" for key, value in manifest.items() if value is not None]
     (root / knowledge.MANIFEST_NAME).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return root
 
@@ -364,8 +364,8 @@ def test_a_setup_with_two_bases_searches_both_and_records_each(
     guide.mkdir()
     (guide / "tuning.md").write_text("# Tuning\nPrefer mad.lo over a separate multiply and add.\n", encoding="utf-8")
     manifest = {"name": "guide", "version": "2", "licence": "CC0-1.0", "source": "test"}
-    lines = [f"{key} = {json.dumps(value)}" for key, value in manifest.items()]
-    lines.append(f"content_hash = {json.dumps(knowledge.content_hash(guide))}")
+    lines = [f"{key}: {json.dumps(value)}" for key, value in manifest.items()]
+    lines.append(f"content_hash: {json.dumps(knowledge.content_hash(guide))}")
     (guide / knowledge.MANIFEST_NAME).write_text("\n".join(lines) + "\n", encoding="utf-8")
     usage = tmp_path / "usage.jsonl"
     monkeypatch.setenv(knowledge.KEY, f"{base_dir}:{guide}")

@@ -35,7 +35,7 @@ symbolic_path() {
 # hms <seconds> -> HH:MM:SS, for a sbatch --time computed off a deadline.
 hms() { printf '%02d:%02d:%02d\n' "$(( $1 / 3600 ))" "$(( $1 % 3600 / 60 ))" "$(( $1 % 60 ))"; }
 
-# The run-protocol keys (hpcagent_bench/cluster/env_spec.py PROTOCOL_KEYS): experiments.toml sets them, [common] or an
+# The run-protocol keys (hpcagent_bench/cluster/env_spec.py PROTOCOL_KEYS): experiments.toml sets them, `common` or an
 # experiment's env, and nothing else may (refuse_protocol_pins).
 PROTOCOL_KEYS="AGENT_MAX_TOKENS AGENT_MAX_OUTPUT_TOKENS AGENT_TIMEOUT_SECONDS AGENT_CRASH_RELAUNCH AGENT_CRASH_ATTEMPTS CLAUDE_CODE_MAX_OUTPUT_TOKENS AGENT_AUTO_SUBMIT AGENT_SUBMISSION_MODE"
 
@@ -44,7 +44,7 @@ refuse_protocol_pins() {
     local kv
     for kv in "$@"; do
         [[ " ${PROTOCOL_KEYS} " != *" ${kv%%=*} "* ]] || {
-            echo "${kv%%=*} is a run-protocol key: set it in experiments.toml ([common] or [experiment.<name>.env]), never with EXTRA_ENV_KV" >&2
+            echo "${kv%%=*} is a run-protocol key: set it in experiments.toml (`common` or `experiment.<name>.env`), never with EXTRA_ENV_KV" >&2
             return 2
         }
     done
@@ -256,13 +256,13 @@ stage_base_env() {
 }
 
 # The hardware (resources.hardware, HPCAGENT_BENCH_HARDWARE, the system's `hardware`) names the GPU generation whose
-# images and serving layers a setup uses: `hpcagent-bench-agent-<hardware>-latest`, [hardware.<hardware>].
-# It is not a Slurm partition (--partition is). [common] names the hardware its EDF names and model layers
+# images and serving layers a setup uses: `hpcagent-bench-agent-<hardware>-latest`, `hardware.<hardware>`.
+# It is not a Slurm partition (--partition is). `common` names the hardware its EDF names and model layers
 # carry (HPCAGENT_BENCH_BASE_HARDWARE); any other hardware renames them and pins its own layers.
 
 # apply_hardware <env> <model> -- pins the job's GPUS_PER_NODE (the resolved --gpus-per-node, which every role's GPU
 # split divides) and HPCAGENT_BENCH_HARDWARE into <env>. A hardware other than the base renames every *_CE_ENV from its
-# -<base>- EDF to the -<hardware>- one, then pins [hardware.<hardware>] and, for a model served on our nodes, [hardware.<hardware>.models.<model>] over
+# -<base>- EDF to the -<hardware>- one, then pins `hardware.<hardware>` and, for a model served on our nodes, `hardware.<hardware>.models.<model>` over
 # it. A hosted model (INFERENCE_SOURCE=service) runs no engine here, so it needs no serving layer. Refuses:
 # no hardware under the Container Engine (the EDF names carry it), a hardware with no layer, a served model with no
 # serving config on it, and a given RECORD_STUDY that does not name it (the default study gets -<hardware> appended), so its rows never pool with the base's.

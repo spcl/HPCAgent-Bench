@@ -61,9 +61,9 @@ def write_plugin(root: pathlib.Path, name: str, *, overlay: bool = True) -> path
         (folder / "prompt" / "overlay.yaml").write_text(
             "agent:\n  set:\n    workflow: {vars: {WORKFLOW: Probe the workflow.}}\n", encoding="utf-8"
         )
-    (folder / "plugin.toml").write_text(
-        f'name = "{name}"\n\n[packets.{name}]\nname = "Probe"\nskills = ["{name}-page"]\ntools = ["probe_echo"]\n'
-        f'overlays = ["{name}:prompt/overlay.yaml"]\n',
+    (folder / "plugin.yaml").write_text(
+        f"name: {name}\n\npackets:\n  {name}:\n    name: Probe\n    skills: [{name}-page]\n    tools: [probe_echo]\n"
+        f"    overlays: ['{name}:prompt/overlay.yaml']\n",
         encoding="utf-8",
     )
     return folder
@@ -131,12 +131,12 @@ def test_a_packet_naming_an_overlay_its_plugin_does_not_ship_is_refused(
     ("table", "registered", "message"),
     [
         pytest.param(
-            '[packets.zzz]\nname = "Shadow"\naliases = ["lang-cpp"]\n',
+            "  zzz: {name: Shadow, aliases: [lang-cpp]}\n",
             False,
             "'lang-cpp' is a shipped skill page's name",
             id="shipped-page",
         ),
-        pytest.param('[packets.short]\nname = "Shadow"\n', True, "'short' is already registered", id="alias"),
+        pytest.param("  short: {name: Shadow}\n", True, "'short' is already registered", id="alias"),
     ],
 )
 def test_a_plugin_packet_named_like_a_shipped_page_is_refused_and_adds_nothing(
@@ -145,8 +145,8 @@ def test_a_plugin_packet_named_like_a_shipped_page_is_refused_and_adds_nothing(
     """A shipped page's name would silently change what an existing spec token means, and the registry's own alias
     check would raise only once earlier packets of the plugin had landed; nothing of the plugin lands."""
     folder = write_plugin(tmp_path, "aaa")
-    manifest = folder / "plugin.toml"
-    manifest.write_text(manifest.read_text() + "\n" + table)
+    manifest = folder / "plugin.yaml"
+    manifest.write_text(manifest.read_text() + table)
     kind = Kind[PacketDef]("packets")
     if registered:
         kind.add("shipped", PacketDef(name="Shipped"), aliases=("short",))
@@ -171,8 +171,8 @@ def test_a_plugin_found_again_keeps_its_packets_and_a_changed_one_is_refused(
     plugins.register_packets(agent_plugins.find([folder]))
 
     assert kind.entries == registered
-    manifest = folder / "plugin.toml"
-    manifest.write_text(manifest.read_text().replace('name = "Probe"', 'name = "Changed"'))
+    manifest = folder / "plugin.yaml"
+    manifest.write_text(manifest.read_text().replace("name: Probe", "name: Changed"))
     with pytest.raises(ValueError, match="is already registered"):
         plugins.register_packets(agent_plugins.find([folder]))
 
@@ -182,10 +182,9 @@ def test_packets_composing_each_other_are_refused_and_add_nothing(
 ) -> None:
     """A loop would recurse without end wherever a spec naming either is resolved."""
     folder = write_plugin(tmp_path, "aaa")
-    manifest = folder / "plugin.toml"
+    manifest = folder / "plugin.yaml"
     manifest.write_text(
-        manifest.read_text() + '\n[packets.ping]\nname = "Ping"\npackets = ["pong"]\n'
-        '\n[packets.pong]\nname = "Pong"\npackets = ["ping"]\n'
+        manifest.read_text() + "  ping: {name: Ping, packets: [pong]}\n  pong: {name: Pong, packets: [ping]}\n"
     )
     kind = Kind[PacketDef]("packets")
     monkeypatch.setattr(plugins, "PACKETS", kind)
@@ -207,8 +206,8 @@ def test_a_packet_that_only_changes_the_prompt_keeps_its_key_in_a_spec(monkeypat
 
 
 def test_a_malformed_manifest_names_its_file(tmp_path: pathlib.Path) -> None:
-    (tmp_path / "plugin.toml").write_text('name = "Not A Name"\n', encoding="utf-8")
-    with pytest.raises(ValueError, match=r"plugin\.toml"):
+    (tmp_path / "plugin.yaml").write_text("name: Not A Name\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"plugin\.yaml:\n  name: "):
         agent_plugins.read(tmp_path)
 
     first = write_plugin(tmp_path / "a", "twin")
@@ -220,11 +219,11 @@ def test_a_malformed_manifest_names_its_file(tmp_path: pathlib.Path) -> None:
 def test_a_plugins_children_start_in_the_openmp_context_of_the_runtime_it_names(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``openmp = "libomp"`` puts the processes the plugin starts in the llvm context (its ``lib/`` first on the
+    """``openmp: libomp`` puts the processes the plugin starts in the llvm context (its ``lib/`` first on the
     loader path) for the span of the start only; a plugin not installed here starts them unchanged."""
     folder = tmp_path / "ompprobe"
     folder.mkdir()
-    (folder / "plugin.toml").write_text('name = "ompprobe"\nopenmp = "libomp"\n', encoding="utf-8")
+    (folder / "plugin.yaml").write_text("name: ompprobe\nopenmp: libomp\n", encoding="utf-8")
     lib = tmp_path / "omp" / "llvm" / "lib"
     lib.mkdir(parents=True)
     monkeypatch.setenv("HPCAGENT_BENCH_RUNTIME_OMP_CONTEXT_ROOT", str(tmp_path / "omp"))
@@ -246,9 +245,9 @@ def test_a_flavor_optimizer_names_the_plugin_that_declares_it(
 ) -> None:
     folder = tmp_path / "ompprobe"
     folder.mkdir()
-    (folder / "plugin.toml").write_text(
-        'name = "ompprobe"\n\n[flavors.probeflavor]\nname = "P"\nfull_name = "Probe"\n'
-        'optimizer = "x.y:Z"\nextends = ["dace_cpu_canon"]\n',
+    (folder / "plugin.yaml").write_text(
+        "name: ompprobe\n\nflavors:\n"
+        "  probeflavor: {name: P, full_name: Probe, optimizer: 'x.y:Z', extends: [dace_cpu_canon]}\n",
         encoding="utf-8",
     )
     monkeypatch.delenv(agent_plugins.PLUGIN_DIRS_ENV, raising=False)
@@ -260,8 +259,8 @@ def test_a_flavor_optimizer_names_the_plugin_that_declares_it(
 
 
 def test_an_openmp_runtime_the_bench_does_not_serve_is_refused(tmp_path: pathlib.Path) -> None:
-    (tmp_path / "plugin.toml").write_text('name = "ompprobe"\nopenmp = "libiomp5"\n', encoding="utf-8")
-    with pytest.raises(ValueError, match=r"plugin\.toml"):
+    (tmp_path / "plugin.yaml").write_text("name: ompprobe\nopenmp: libiomp5\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"plugin\.yaml:\n  openmp: "):
         agent_plugins.read(tmp_path)
 
 
@@ -453,13 +452,16 @@ def test_the_check_command_names_every_wrong_name_and_accepts_a_good_flavor(tmp_
     (plugin / "opt.py").write_text(
         "from hpcagent_bench.harness.optimizers import FlavorOptimizer\n\n\nclass Good(FlavorOptimizer):\n    pass\n"
     )
-    (plugin / "plugin.toml").write_text(
-        'name = "typos"\n[packets.typo_packet]\nname = "Typo"\ntools = ["no_such_tool"]\nskills = ["no_such_page"]\n'
-        'packets = ["no_such_packet"]\noverlays = ["no_such_overlay"]\n'
-        '[flavors.good]\nname = "G"\nfull_name = "Good"\noptimizer = "hpcagent_bench_plugins.typos.opt:Good"\n'
-        'extends = ["dace_cpu_canon"]\n[flavors.bad]\nname = "B"\nfull_name = "Bad"\noptimizer = "no.such:Thing"\n'
-        'extends = ["numpy"]\n[flavors.unpiped]\nname = "U"\nfull_name = "Unpiped"\n'
-        'optimizer = "hpcagent_bench_plugins.typos.opt:Good"\nextends = ["numpy"]\n[ci]\noptimizers = ["ghost_column"]\nkernels = ["jacobi_1d"]\nlanguage = "cpp"\n'
+    (plugin / "plugin.yaml").write_text(
+        "name: typos\n"
+        "packets:\n"
+        "  typo_packet: {name: Typo, tools: [no_such_tool], skills: [no_such_page], packets: [no_such_packet],\n"
+        "    overlays: [no_such_overlay]}\n"
+        "flavors:\n"
+        "  good: {name: G, full_name: Good, optimizer: 'hpcagent_bench_plugins.typos.opt:Good', extends: [dace_cpu_canon]}\n"
+        "  bad: {name: B, full_name: Bad, optimizer: 'no.such:Thing', extends: [numpy]}\n"
+        "  unpiped: {name: U, full_name: Unpiped, optimizer: 'hpcagent_bench_plugins.typos.opt:Good', extends: [numpy]}\n"
+        "ci: {optimizers: [ghost_column], kernels: [jacobi_1d], language: cpp}\n"
     )
     done = subprocess.run(
         [sys.executable, "-m", "hpcagent_bench.plugins", "check"],

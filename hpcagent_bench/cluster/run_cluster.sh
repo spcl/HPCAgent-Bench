@@ -506,7 +506,7 @@ PY
         #
         # ${VAR-default}, NOT ${VAR:-default}: a model that must choose its OWN backend passes
         # SGLANG_ATTENTION_BACKEND= (empty) and gets the flag OMITTED. GLM-5.3 is that case
-        # (GlmMoeDsaForCausalLM selects DSA; [model.glm53] strips --attention-backend).
+        # (GlmMoeDsaForCausalLM selects DSA; `model.glm53` strips --attention-backend).
         # The warmup request's read timeout (http_server.py; unset it is 600 s). A cold aiter cache
         # JIT-builds on that request, so it gets the engine watchdog's 1800 s. Every model layer's
         # readiness wait is longer than this.
@@ -1011,7 +1011,7 @@ EOF
     # harnesses.request_timeout_args hands the same cap to the runners, whose
     # clients otherwise give up after their own defaults (mini-SWE's litellm: 600 s).
     export API_TIMEOUT_MS="${API_TIMEOUT_MS:-3600000}"
-    # The reply cap (CLAUDE_CODE_MAX_OUTPUT_TOKENS) is a run-protocol key of experiments.toml's [common], in the
+    # The reply cap (CLAUDE_CODE_MAX_OUTPUT_TOKENS) is a run-protocol key of experiments.toml's `common`, in the
     # setup env sourced above: one value for every model, server and harness.
     # THE effort rung, resolved in ONE place from the model's own ladder (HPCAGENT_BENCH_AGENT_EFFORT_LADDER, declared in
     # its .env because every server accepts a different one) and the experiment-wide policy: xhigh

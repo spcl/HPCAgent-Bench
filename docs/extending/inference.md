@@ -8,8 +8,8 @@ and in `docs/serving/<tag>.md`; copy them from there.
 
 | File | Change |
 |---|---|
-| `experiments/experiments.toml` `[model.<tag>]` | serving block (`extends` names its layers: `replicas`, `sglang`, `pp`, `service`) |
-| `experiments/experiments.toml` `[experiment.<experiment>.models.<tag>]` | effort ladder, context and engine args (a model with a layer renders in any experiment; add an entry only for what differs) |
+| `experiments/experiments.toml` `model.<tag>` | serving block (`extends` names its layers: `replicas`, `sglang`, `pp`, `service`) |
+| `experiments/experiments.toml` `experiment.<experiment>.models.<tag>` | effort ladder, context and engine args (a model with a layer renders in any experiment; add an entry only for what differs) |
 | `models.yaml` of the site directory (`experiments/` or `$HPCAGENT_BENCH_EXPERIMENTS_DIR`) | `<tag>: {name: <display name>, serves: org/Name}`, after the existing models; see [registry.md](registry.md) |
 | `docs/serving/<tag>.md` | the measurements behind the recipe |
 
@@ -24,11 +24,11 @@ MODELS="org/Name" INFERENCE_CE_ENV=<edf name> sbatch containers/inference/fetch_
 ```
 
 **2. Write the env files.** Copy the pair with the same engine and node shape (`qwen38`, `oss120b`:
-one node; `kimi27sglang`, `glm53`: four nodes in `pp` mode). From `[model.qwen38]` with its layers resolved and
-`experiments.toml` `[experiment.experiment.models.qwen38]`, trimmed:
+one node; `kimi27sglang`, `glm53`: four nodes in `pp` mode). From `model.qwen38` with its layers resolved and
+`experiments.toml` `experiment.experiment.models.qwen38`, trimmed:
 
 ```bash
-# [model.qwen38], extends = ["replicas", "sglang"]
+# `model.qwen38`, extends = ["replicas", "sglang"]
 INFERENCE_NODES=1                    # layer.replicas
 INFERENCE_MODE=replicas              # layer.replicas
 INFERENCE_CE_ENV=hpcagent-bench-sglang-mi300-latest
@@ -40,7 +40,7 @@ HPCAGENT_BENCH_OPTIMIZER=Qwen/Qwen3.8-27B
 
 ```toml
 # experiments.toml
-[experiment.experiment.models.qwen38]
+`experiment.experiment.models.qwen38`
 HPCAGENT_BENCH_AGENT_EFFORT_LADDER = '"low medium xhigh"'
 CONTEXT_LENGTH = 262144
 SGLANG_EXTRA_ARGS = '"--chat-template ${HPCAGENT_BENCH_REPO}/containers/inference/chat-template-qwen38.jinja --context-length 262144 --mem-fraction-static 0.306 --reasoning-parser qwen3 --tool-call-parser qwen3_coder --enable-metrics"'

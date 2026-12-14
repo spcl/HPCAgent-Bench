@@ -4,9 +4,10 @@
 """User plugins at the versions a pins file names. The benchmark ships no pins file and names no plugin: the plugin's own
 repository, or a study's folder, keeps one and passes it with ``--pins`` (or ``HPCAGENT_BENCH_USER_PLUGIN_PINS``).
 
-A pins file holds one ``[plugins.<name>]`` table per plugin: a released PyPI distribution (``package`` at ``version``)
-and the plugin folder inside its sdist (``folder``). A plugin with no PyPI release yet is pinned to a git ``commit`` of
-its ``repository`` instead; the first ``bump`` after its first release moves it to the release.
+A pins file is a YAML mapping of plugin name to its pin (:class:`Pin`): a released PyPI distribution (``package`` at
+``version``) and the plugin folder inside its sdist (``folder``). A plugin with no PyPI release yet is pinned to a git
+``commit`` of its ``repository`` instead of a ``version``; the first ``bump`` after its first release moves it to the
+release.
 
 ``checkout DEST [NAME ...]``: unpack each (default: all) into ``DEST/<name>`` (the sdist, or a clone at the commit) and
 print the plugin folders, ``:``-joined (``HPCAGENT_BENCH_USER_PLUGIN_DIRS``). ``bump [NAME ...]``: move each (default:
@@ -15,6 +16,7 @@ all) to its distribution's newest PyPI release; one without a release keeps its 
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -22,17 +24,42 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tomllib
 import urllib.error
 import urllib.request
+
+import pydantic
+from hpcagent_agent import yaml_file
 
 #: The variable that names the pins file when ``--pins`` is not given.
 PINS_ENV = "HPCAGENT_BENCH_USER_PLUGIN_PINS"
 
 PYPI_JSON = "https://pypi.org/pypi/{package}/json"
 
-#: Every key a pin may carry, in the order :func:`write_pins` writes them.
-PIN_KEYS = ("package", "version", "repository", "commit", "folder")
+
+class Pin(pydantic.BaseModel):
+    """One plugin's pin: a release (``version``) or a commit of a repository, and the plugin folder inside it."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
+
+    #: The PyPI distribution (``bump`` asks PyPI for its newest release).
+    package: str = pydantic.Field(min_length=1)
+    version: str | None = pydantic.Field(default=None, min_length=1)
+    repository: str | None = pydantic.Field(default=None, min_length=1)
+    commit: str | None = pydantic.Field(default=None, min_length=1)
+    #: The plugin folder inside the sdist or the clone.
+    folder: str = pydantic.Field(min_length=1)
+
+    @pydantic.model_validator(mode="after")
+    def release_or_commit(self) -> "Pin":
+        if self.version is None and (self.repository is None or self.commit is None):
+            raise ValueError("a pin names a version, or the repository and the commit of a plugin without a release")
+        if self.version is not None and (self.repository is not None or self.commit is not None):
+            raise ValueError("a pin names a version or a repository and commit, not both")
+        return self
+
+
+#: The one model of a pins file.
+PINS_FILE = pydantic.TypeAdapter(dict[str, Pin])
 
 
 def git(*args: str, cwd: pathlib.Path | None = None) -> str:
@@ -42,11 +69,11 @@ def git(*args: str, cwd: pathlib.Path | None = None) -> str:
     return done.stdout.strip()
 
 
-def all_pins(pins_file: pathlib.Path) -> dict[str, dict[str, str]]:
-    return tomllib.loads(pins_file.read_text(encoding="utf-8"))["plugins"]
+def all_pins(pins_file: pathlib.Path) -> dict[str, Pin]:
+    return yaml_file.load(pins_file, PINS_FILE)
 
 
-def pins(pins_file: pathlib.Path, names: list[str]) -> dict[str, dict[str, str]]:
+def pins(pins_file: pathlib.Path, names: list[str]) -> dict[str, Pin]:
     """The pins of ``names`` (none: all); a name ``pins_file`` does not hold stops the run."""
     known = all_pins(pins_file)
     if unknown := sorted(set(names) - set(known)):
@@ -107,11 +134,12 @@ def checkout(pins_file: pathlib.Path, dest: pathlib.Path, names: list[str]) -> s
     folders: list[str] = []
     for name, pin in pins(pins_file, names).items():
         repo = dest / name
-        if "version" in pin:
-            root = unpack_release(repo, pin["package"], pin["version"])
+        if pin.version is not None:
+            root = unpack_release(repo, pin.package, pin.version)
         else:
-            root = clone_commit(repo, pin["repository"], pin["commit"])
-        folders.append(str((root / pin["folder"]).resolve()))
+            assert pin.repository is not None and pin.commit is not None  # the model refuses a pin with neither
+            root = clone_commit(repo, pin.repository, pin.commit)
+        folders.append(str((root / pin.folder).resolve()))
     return ":".join(folders)
 
 
@@ -121,27 +149,31 @@ def newest_version(package: str) -> str | None:
     return str(page["info"]["version"]) if page else None
 
 
-def write_pins(pins_file: pathlib.Path, plugins: dict[str, dict[str, str]]) -> None:
-    """Rewrite ``pins_file``: its leading comment block unchanged, then one table per plugin."""
-    text = pins_file.read_text(encoding="utf-8")
-    header = text[: text.index("[plugins.")]
-    tables = []
-    for name, pin in plugins.items():
-        lines = [f"[plugins.{name}]", *(f'{key} = "{pin[key]}"' for key in PIN_KEYS if key in pin)]
-        tables.append("\n".join(lines) + "\n")
-    pins_file.write_text(header + "\n".join(tables), encoding="utf-8")
+def write_pins(pins_file: pathlib.Path, plugins: dict[str, Pin]) -> None:
+    """Rewrite ``pins_file``: its leading comment block unchanged, then one entry per plugin."""
+    header = "".join(
+        itertools.takewhile(lambda line: line.startswith("#") or not line.strip(), pins_file.open(encoding="utf-8"))
+    )
+    entries = [
+        "\n".join(
+            [f"{name}:", *(f"  {key}: {json.dumps(value)}" for key, value in pin.model_dump(exclude_none=True).items())]
+        )
+        + "\n"
+        for name, pin in plugins.items()
+    ]
+    pins_file.write_text(header + "\n".join(entries), encoding="utf-8")
 
 
 def bump(pins_file: pathlib.Path, names: list[str]) -> None:
     plugins = all_pins(pins_file)
     for name in pins(pins_file, names):
         pin = plugins[name]
-        version = newest_version(pin["package"])
+        version = newest_version(pin.package)
         if version is None:
-            print(f"{name}: PyPI has no {pin['package']} release; keeps {pin.get('version') or pin['commit']}")
+            print(f"{name}: PyPI has no {pin.package} release; keeps {pin.version or pin.commit}")
             continue
-        plugins[name] = {"package": pin["package"], "version": version, "folder": pin["folder"]}
-        print(f"{name}: {pin['package']} {version}")
+        plugins[name] = Pin(package=pin.package, version=version, folder=pin.folder)
+        print(f"{name}: {pin.package} {version}")
     write_pins(pins_file, plugins)
 
 

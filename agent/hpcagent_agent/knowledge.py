@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A knowledge base: a named, versioned, read-only directory of documents an agent searches and reads on demand
 (``agent.knowledge``, ``HPCAGENT_BENCH_AGENT_KNOWLEDGE``) in place of the internet -- an instruction-set reference, a
-vendor manual, a tuning guide. Its ``knowledge.toml`` manifest states name, version, licence, source and the hash of
+vendor manual, a tuning guide. Its ``knowledge.yaml`` manifest states name, version, licence, source and the hash of
 every other file, so an episode record names exactly the documents its agent could consult and two setups that differ
 in them are told apart like two packets. Nothing of it enters the prompt: the ``knowledge_search`` and
 ``knowledge_read`` tools return bounded passages, which the model pays for as tool results.
@@ -22,11 +22,12 @@ import re
 import shutil
 import sys
 import time
-import tomllib
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pydantic
+
+from hpcagent_agent import yaml_file
 
 __all__ = [
     "HASH_PREFIX",
@@ -64,7 +65,7 @@ __all__ = [
 KEY = "HPCAGENT_BENCH_AGENT_KNOWLEDGE"
 #: The file the tools append one line per call to, set by the driver; the episode record sums it.
 USAGE_ENV = "HPCAGENT_BENCH_AGENT_KNOWLEDGE_USAGE"
-MANIFEST_NAME = "knowledge.toml"
+MANIFEST_NAME = "knowledge.yaml"
 #: The persisted search index of a staged base (``python -m hpcagent_agent.knowledge index <dir>``), named by the
 #: content hash it was built from. Like the manifest it is not part of the hash: it is derived from the documents.
 INDEX_PREFIX = ".index-"
@@ -94,7 +95,7 @@ class KnowledgeError(ValueError):
 
 
 class Manifest(pydantic.BaseModel):
-    """``knowledge.toml``: every key named, an unknown one refused."""
+    """``knowledge.yaml``: every key named, an unknown one refused."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
@@ -112,6 +113,10 @@ class Manifest(pydantic.BaseModel):
     #: Whether the licence lets the documents be published with results. False keeps them out of any export; the
     #: record still carries name, version and hash.
     redistributable: bool = False
+
+
+#: The one model of a ``knowledge.yaml``.
+MANIFEST_FILE = pydantic.TypeAdapter(Manifest)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -228,19 +233,12 @@ def passages(document: str, text: str) -> list[Passage]:
 
 def read_manifest(root: pathlib.Path) -> Manifest:
     path = root / MANIFEST_NAME
+    if not path.is_file():
+        raise KnowledgeError(f"{root} has no {MANIFEST_NAME}")
     try:
-        raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        raise KnowledgeError(f"{root} has no {MANIFEST_NAME}") from None
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise KnowledgeError(f"{path} cannot be read: {exc}") from exc
-    try:
-        return Manifest.model_validate(raw)
-    except pydantic.ValidationError as exc:
-        reasons = "; ".join(
-            f"{'.'.join(map(str, error['loc'])) or 'manifest'}: {error['msg']}" for error in exc.errors()
-        )
-        raise KnowledgeError(f"{path}: {reasons}") from exc
+        return yaml_file.load(path, MANIFEST_FILE)
+    except yaml_file.YamlFileError as exc:
+        raise KnowledgeError(str(exc)) from exc
 
 
 @functools.lru_cache(maxsize=4)

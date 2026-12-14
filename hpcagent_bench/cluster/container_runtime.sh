@@ -199,7 +199,7 @@ agent_ro_binds() {
 
 # plugin_entries -- every plugin (hpcagent_agent/plugins.py) as host:container:plugin, one per line: each one in the
 # repository's plugins/ and in the ``:``-separated HPCAGENT_BENCH_USER_PLUGIN_DIRS (a plugin, or a folder of them).
-# The folder bound at PLUGIN_MOUNT/<folder name> is the plugin's own, or the folder its ``[install] root`` names (the
+# The folder bound at PLUGIN_MOUNT/<folder name> is the plugin's own, or the folder its ``install root`` names (the
 # repository its package is built from, which the judge's launch venv installs: launch_venv.sh); ``plugin`` is where
 # the plugin is inside the container. Two plugins in folders of one name are refused.
 PLUGIN_MOUNT="/opt/hpcagent-bench-plugins"
@@ -211,14 +211,14 @@ plugin_entries() {
     folders+=("${user_folders[@]}")
     for folder in "${folders[@]}"; do
         [[ -n "${folder}" && -d "${folder}" ]] || continue
-        if [[ -f "${folder}/plugin.toml" ]]; then
+        if [[ -f "${folder}/plugin.yaml" ]]; then
             set -- "${folder}"
         else
             set -- "${folder}"/*/
         fi
         for candidate in "$@"; do
             candidate="${candidate%/}"
-            [[ -f "${candidate}/plugin.toml" ]] || continue
+            [[ -f "${candidate}/plugin.yaml" ]] || continue
             name="$(basename "${candidate}")"
             if [[ -n "${seen[${name}]:-}" ]]; then
                 echo "plugin folder ${name} is both ${seen[${name}]} and ${candidate}" >&2
@@ -236,7 +236,7 @@ plugin_entries() {
     done
 }
 
-# install_root <plugin folder> [role] -- the resolved ``[install] root`` of its plugin.toml, or nothing without one
+# install_root <plugin folder> [role] -- the resolved ``install root`` of its plugin.yaml, or nothing without one
 # or, given a role, when the plugin does not install into it.
 install_root() {
     "${HPCAGENT_BENCH_HOST_PYTHON:-python3}" -m hpcagent_bench.plugins install-root "$1" ${2:+--role "$2"}

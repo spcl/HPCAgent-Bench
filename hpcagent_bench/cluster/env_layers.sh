@@ -4,7 +4,7 @@
 # Env rendering and per-submission snapshots. Source for the functions, or run:
 #   ./env_layers.sh render <experiments.toml entry | env file>
 #   ./env_layers.sh snapshot <env> <setup> [dir]
-# A base is [common] -> [model.<m>] -> one experiments.toml entry (env_spec.py). A
+# A base is `common` -> `model.<m>` -> one experiments.toml entry (env_spec.py). A
 # submitter renders one base, applies the setup's keys, and snapshots the result per submission.
 # Jobs only ever source a flat snapshot, never a layer.
 

@@ -349,7 +349,7 @@ def derive_array_args(
 
 
 class BenchmarkRoot(NamedTuple):
-    """One folder kernels are scanned under: the corpus, or a dir of a plugin's ``[benchmarks]``.
+    """One folder kernels are scanned under: the corpus, or a dir of a plugin's ``benchmarks``.
 
     :ivar prefix: What its path-keys and relative paths start with: ``""`` (corpus), else ``<plugin>``.
     :ivar folder: The folder.
@@ -369,7 +369,7 @@ class BenchmarkRoot(NamedTuple):
 
 @functools.lru_cache(maxsize=1, typed=True)
 def plugin_benchmark_roots() -> tuple[BenchmarkRoot, ...]:
-    """Every ``[benchmarks]`` dir of every plugin this process sees, in plugin and dir order (memoized;
+    """Every ``benchmarks`` dir of every plugin this process sees, in plugin and dir order (memoized;
     ``KERNELS.refresh()`` drops it).
 
     :raises ValueError: a plugin named like a corpus folder (its keys would read as that folder's), or a dir that
@@ -384,7 +384,7 @@ def plugin_benchmark_roots() -> tuple[BenchmarkRoot, ...]:
         for folder in plugin.manifest.benchmarks.dirs:
             if not (plugin.root / folder).is_dir():
                 raise ValueError(
-                    f"plugin {plugin.name!r}: [benchmarks] dir {folder!r} is not a folder under {plugin.root}"
+                    f"plugin {plugin.name!r}: benchmarks dir {folder!r} is not a folder under {plugin.root}"
                 )
             package = f"{plugin.package}.{folder.replace('/', '.')}"
             out.append(BenchmarkRoot(plugin.name, plugin.root / folder, package, plugin))
@@ -421,7 +421,7 @@ def kernel_package(relative_path: str) -> str:
 
 
 def plugin_module_name(path: pathlib.Path) -> str | None:
-    """The dotted name of module ``path`` under a plugin's ``[benchmarks]`` dir, its package made importable first;
+    """The dotted name of module ``path`` under a plugin's ``benchmarks`` dir, its package made importable first;
     ``None`` for a path under none."""
     resolved = path.resolve()
     for root in plugin_benchmark_roots():

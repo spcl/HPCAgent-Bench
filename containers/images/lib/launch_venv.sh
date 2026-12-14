@@ -54,7 +54,7 @@ sync_args="$(cat "${launch}/sync.args")"
 # A judge's venvs and an agent's live apart: the agent's sealed tool calls hide the judge's (driver_sandbox.seal_argv).
 role=judge
 case " ${sync_args} " in *" --no-install-project "*) role=agent ;; esac
-# Both venvs carry the packages of the user plugins installing into their role (an [install] block's roles; the judge
+# Both venvs carry the packages of the user plugins installing into their role (an install block's roles; the judge
 # by default): the plugins' sources key them too.
 plugins=/opt/hpcagent-bench-plugins
 if [ "${role}" = judge ] && [ ! -d "${workspace}/third_party/KernelBench/KernelBench" ]; then
@@ -101,14 +101,14 @@ if [ ! -f "${home}/ready" ]; then
             # roles' venvs (an agent's has no hpcagent_bench).
             # The ENTRYPOINT sees the image's environment and an EDF's [env], never the step's
             # HPCAGENT_BENCH_PLUGIN_DIRS: the plugin folders come from the mounts. ${plugins}/<name> is a plugin folder,
-            # or its [install] root holding the plugin folder named <name> (container_runtime.sh plugin_entries).
+            # or its install root holding the plugin folder named <name> (container_runtime.sh plugin_entries).
             dirs=""
             if [ -d "${plugins}" ]; then
                 for mounted in "${plugins}"/*/; do
                     mounted="${mounted%/}"
                     name="$(basename "${mounted}")"
                     folder="${mounted}"
-                    [ -f "${folder}/plugin.toml" ] || folder="$(find "${mounted}" -path "*/${name}/plugin.toml" \
+                    [ -f "${folder}/plugin.yaml" ] || folder="$(find "${mounted}" -path "*/${name}/plugin.yaml" \
                         -not -path '*/.git/*' -printf '%d %h\n' | sort -n | head -n 1 | cut -d' ' -f2-)"
                     [ -n "${folder}" ] && dirs="${dirs:+${dirs}:}${folder}"
                 done
@@ -147,7 +147,7 @@ hpcagent_agent.harness.runner_common
 assert importlib.metadata.version('mcp').split('.')[0] == '1', 'the openhands venv pins mcp < 2'
 assert importlib.util.find_spec('hpcagent_bench') is None, 'openhands can import hpcagent_bench'"
                 fi
-                # The harnesses plugins ship ([harnesses.<name>] in a plugin.toml): a venv each beside the built-in
+                # The harnesses plugins ship (harnesses.<name> in a plugin.yaml): a venv each beside the built-in
                 # ones, filled by the plugin's install argv, the checkout's agent/ on its path, checked the same way.
                 if [ -n "${sources}" ]; then
                     HPCAGENT_BENCH_PLUGIN_DIRS="${dirs}" HOME="${home}" "${venv}/bin/python" -m hpcagent_agent.plugins \
@@ -190,7 +190,7 @@ assert importlib.util.find_spec('hpcagent_bench') is None, 'openhands can import
                 chmod +x "${venv}/bin/tilelang-python"
                 site "${tilelang}/bin/python" > "${home}/tilelang.site"
             fi
-            # The plugins' [hooks].job_init, once per node and role: this home is node state shared by every step
+            # The plugins' hooks.job_init, once per node and role: this home is node state shared by every step
             # and later job of this pin, and the ready file below is its gate, so the hook runs once -- after the
             # venv exists and before any service starts. A profiler preload or another one-shot node setup runs
             # here; it may drop env.sh beside the venv (sourced below by every step). A failing hook is logged
@@ -223,7 +223,7 @@ if [ "${role}" = agent ]; then
     rm -rf "$("${venv}/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')/relayout/corpus"
 fi
 # A python submission naming python_env "tilelang" is graded on that venv's packages (hpcagent_bench/harness/python_envs.py).
-# A [hooks].job_init hook may have dropped env.sh beside the venv (its context names the path): source it into the
+# A hooks.job_init hook may have dropped env.sh beside the venv (its context names the path): source it into the
 # service environment ahead of the launch's own exports, so it wins over the image's and an EDF's [env], but can
 # neither clobber the venv (VIRTUAL_ENV, PATH, HPCAGENT_BENCH_IMAGE_PYTHON, the TileLang site) nor survive the
 # exec'd command's own assignments. What ran is stamped beside it; the service environment carries the names.

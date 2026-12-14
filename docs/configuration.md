@@ -55,10 +55,10 @@ no site layer sets `FAST_SCRATCH`.
 | `hpcagent_bench/paths.py` | the Python side of the same roots |
 
 Experiment knobs (models, agents, judges, budgets) are not site values: they are set in `experiments/experiments.toml`,
-`[common]` and the model layers ([launch.md](launch.md),
+`common` and the model layers ([launch.md](launch.md),
 [`experiments/LAUNCH.md`](../experiments/LAUNCH.md)). The two token limits (`AGENT_MAX_TOKENS`,
 `AGENT_MAX_OUTPUT_TOKENS`) and the rest of the run protocol (the reply cap `CLAUDE_CODE_MAX_OUTPUT_TOKENS`,
-`AGENT_CRASH_RELAUNCH`, `AGENT_CRASH_ATTEMPTS`, `AGENT_AUTO_SUBMIT`) are set once in `[common]`, the wall clock (`AGENT_TIMEOUT_SECONDS`)
+`AGENT_CRASH_RELAUNCH`, `AGENT_CRASH_ATTEMPTS`, `AGENT_AUTO_SUBMIT`) are set once in `common`, the wall clock (`AGENT_TIMEOUT_SECONDS`)
 per experiment; only an experiment's `env` may override one, recorded as such ([matched_limits.md](matched_limits.md)).
 `AGENT_TIMEOUT_SPENT_SECONDS` is set by `owed run --class extend` alone: the wall clock its extended episodes already
 ran, which the driver and the job's `--time` take off `AGENT_TIMEOUT_SECONDS`
@@ -220,16 +220,16 @@ job log, and canon columns stamp `dace <sha>` into `record.build` and `canon.db`
 ## Hardware is not a site value
 
 `mi300` and `mi200` in image and EDF names (`hpcagent-bench-agent-mi300-latest`), in `resources.hardware: mi200` and in
-`[hardware.mi200]` name a GPU generation, not a site's Slurm partition: they select the image
+`hardware.mi200` name a GPU generation, not a site's Slurm partition: they select the image
 built for that architecture and its serving layers. The partition that hardware sits in (`--partition`) and the
 GPUs per node (`resources.gpus_per_node`) are job-shape values, so a cluster whose MI250X partition is called `gpu` sets
 `resources.hardware: mi200` and `resources.gpus_per_node: 8` in its YAML and launches with `--partition gpu`, or names
 the three in a `systems.yaml` entry.
 
-The Container Engine names its images by EDF, and the EDF name carries the hardware. `[common]` names the
+The Container Engine names its images by EDF, and the EDF name carries the hardware. `common` names the
 EDFs of its base hardware (`HPCAGENT_BENCH_BASE_HARDWARE=mi300`); `submit.sh` pins `HPCAGENT_BENCH_HARDWARE` and, for
-any other hardware, renames every `*_CE_ENV` to the `-<hardware>-` EDF and pins `[hardware.<hardware>]`
-(and `[hardware.<hardware>.models.<model>]` for a model served on our nodes). A recorded experiment on another hardware
+any other hardware, renames every `*_CE_ENV` to the `-<hardware>-` EDF and pins `hardware.<hardware>`
+(and `hardware.<hardware>.models.<model>` for a model served on our nodes). A recorded experiment on another hardware
 must name it, so its rows never pool with the base hardware's; the setup's name names it too
 (`<experiment>-<hardware>-<model>-<variant>`, unless the experiment already does), because setups are keyed by
 name alone. Under the Container Engine no hardware is an error;
@@ -303,4 +303,4 @@ prefix (`HPCAGENT_BENCH_JUDGE_URLS`, `HPCAGENT_BENCH_MPI_GANG_*`, ...) are liste
 Two cross-key rules are part of the model: `requests.precisions` is non-empty exactly when `requests.allow` has
 `cast`, and `mpi.grade_distributed` true puts `distribute` into the resolved `requests.allow`
 ([requests_api.md](requests_api.md), section 0). An experiment sets the `requests.*` keys only through a
-requests preset (`requests = "<preset>"` of an `[experiment.<name>]` in `experiments/experiments.toml`, `[requests.<preset>]`).
+requests preset (`requests = "<preset>"` of an `experiment.<name>` in `experiments/experiments.toml`, `requests.<preset>`).

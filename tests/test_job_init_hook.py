@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The plugin ``[hooks]`` ``job_init``: manifest parsing, the runner against stub modules, and the entrypoint
+"""The plugin ``hooks`` ``job_init``: manifest parsing, the runner against stub modules, and the entrypoint
 lines that call it.
 
 The runner is tested in-process against stub plugin folders (no container, no venv build); the entrypoint's
@@ -34,25 +34,25 @@ def fresh_plugin_packages() -> Iterator[None]:
 
 
 def plugin_folder(root: pathlib.Path, name: str, manifest: str, module: str = "") -> pathlib.Path:
-    """``root/<name>`` with the given ``plugin.toml`` and, when given, a ``preload.py`` stub module beside it."""
+    """``root/<name>`` with the given ``plugin.yaml`` and, when given, a ``preload.py`` stub module beside it."""
     folder = root / name
     folder.mkdir(parents=True)
-    (folder / "plugin.toml").write_text(manifest, encoding="utf-8")
+    (folder / "plugin.yaml").write_text(manifest, encoding="utf-8")
     if module:
         (folder / "preload.py").write_text(module, encoding="utf-8")
     return folder
 
 
 def manifest_with(name: str, target: str) -> str:
-    return f'name = "{name}"\n\n[hooks]\njob_init = "{target}"\n'
+    return f'name: {name}\n\nhooks:\n  job_init: "{target}"\n'
 
 
 @pytest.mark.parametrize(
     ("manifest", "expected"),
     [
-        ('name = "probeplugin"\n\n[hooks]\njob_init = "pkg.mod:fn"\n', "pkg.mod:fn"),
-        ('name = "probeplugin"\n\n[hooks]\n', None),
-        ('name = "probeplugin"\n', None),
+        ('name: probeplugin\n\nhooks:\n  job_init: "pkg.mod:fn"\n', "pkg.mod:fn"),
+        ("name: probeplugin\n\nhooks: {}\n", None),
+        ("name: probeplugin\n", None),
     ],
 )
 def test_a_hooks_table_parses_its_target_or_stays_absent(
@@ -71,20 +71,20 @@ def test_a_hooks_table_parses_its_target_or_stays_absent(
     ["pkgmod", "pkg.mod", "pkg.mod:", ":fn", "1pkg.mod:fn", "pkg.mod:1fn", "pkg mod:fn", "pkg.mod:fn:x"],
 )
 def test_a_malformed_job_init_target_is_refused_by_the_manifest(tmp_path: pathlib.Path, target: str) -> None:
-    with pytest.raises(ValueError, match=r"plugin\.toml"):
+    with pytest.raises(ValueError, match=r"plugin\.yaml"):
         agent_plugins.read(plugin_folder(tmp_path, "probeplugin", manifest_with("probeplugin", target)))
 
 
 @pytest.mark.parametrize(
     "manifest",
     [
-        manifest_with("probeplugin", "pkg.mod:fn") + 'when = "later"\n',
-        'name = "probeplugin"\n\n[wat]\nkey = "x"\n',
+        manifest_with("probeplugin", "pkg.mod:fn") + "  when: later\n",
+        "name: probeplugin\n\nwat:\n  key: x\n",
     ],
     ids=["unknown_key_inside_hooks", "unknown_top_level_table"],
 )
 def test_an_unknown_key_or_table_in_the_manifest_is_refused(tmp_path: pathlib.Path, manifest: str) -> None:
-    with pytest.raises(ValueError, match=r"plugin\.toml"):
+    with pytest.raises(ValueError, match=r"plugin\.yaml"):
         agent_plugins.read(plugin_folder(tmp_path, "probeplugin", manifest))
 
 
@@ -204,7 +204,7 @@ def test_a_failing_hook_is_logged_and_the_next_one_still_runs(
     """A failed hook is the runner's nonzero exit, the entrypoint's cue to log and continue; ``job_init_required =
     true`` makes the failure the exit code the entrypoint stops the launch on."""
     calls = tmp_path / "calls.jsonl"
-    manifest = manifest_with("boomplugin", "preload:run") + ("job_init_required = true\n" if required else "")
+    manifest = manifest_with("boomplugin", "preload:run") + ("  job_init_required: true\n" if required else "")
     boom = plugin_folder(tmp_path, "boomplugin", manifest, stub_module(calls, "boom", "raise RuntimeError('boom')"))
     fine = plugin_folder(tmp_path, "fineplugin", manifest_with("fineplugin", "preload:run"), stub_module(calls, "fine"))
 
@@ -247,7 +247,7 @@ def test_an_unresolvable_target_is_a_failed_hook(
 def test_without_a_hook_nothing_runs_and_nothing_is_written(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    plain = plugin_folder(tmp_path, "plainplugin", 'name = "plain"\n')
+    plain = plugin_folder(tmp_path, "plainplugin", "name: plain\n")
 
     code, home = run_hook_cli(tmp_path, monkeypatch, [plain])
 

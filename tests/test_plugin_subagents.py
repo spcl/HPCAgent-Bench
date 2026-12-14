@@ -31,7 +31,7 @@ You summarize files.
 def write_plugin(root: pathlib.Path) -> pathlib.Path:
     folder = root / "subplugin"
     (folder / "agents").mkdir(parents=True)
-    (folder / "plugin.toml").write_text('name = "subplugin"\n')
+    (folder / "plugin.yaml").write_text("name: subplugin\n")
     (folder / "agents" / "helper.md").write_text(HELPER)
     return folder
 
@@ -73,8 +73,8 @@ def test_the_driver_stages_exactly_the_subagents_the_packet_names(tmp_path: path
     with pytest.raises(ValueError, match="no plugin ships"):
         plugins.stage_agents(home, {**environ, plugins.PACKET_AGENTS_ENV: "absent"})
     # a packet naming a subagent exports it to the job
-    (folder / "plugin.toml").write_text(
-        'name = "subplugin"\n\n[packets.subprobe]\nname = "Sub probe"\nagents = ["helper"]\n'
+    (folder / "plugin.yaml").write_text(
+        "name: subplugin\n\npackets:\n  subprobe: {name: Sub probe, agents: [helper]}\n"
     )
     env = {**os.environ, plugins.USER_PLUGIN_DIRS_ENV: str(tmp_path / "plugins")}
     env.pop(plugins.PLUGIN_DIRS_ENV, None)

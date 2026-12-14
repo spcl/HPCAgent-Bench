@@ -87,7 +87,7 @@ def add_dace(arch: Arch, stage: DaceStage | None = None) -> None:
 
 def flavored(base_key: str, key: str, display: str, full_name: str, optimizer: str) -> Column:
     """``base_key``'s column run by the optimizer ``optimizer`` (``package.module:Class``): the flavor
-    ``<base_key>_<key>`` a plugin's ``[flavors.<key>]`` adds."""
+    ``<base_key>_<key>`` a plugin's ``flavors.<key>`` adds."""
     base = FRAMEWORKS[base_key]
     return dataclasses.replace(
         base,

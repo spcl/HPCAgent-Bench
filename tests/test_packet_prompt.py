@@ -41,8 +41,8 @@ def registered_plugin(root: pathlib.Path, name: str, overlay: str) -> pathlib.Pa
     for file, text in TEXTS.items():
         (folder / "prompt" / file).write_text(text, encoding="utf-8")
     (folder / "prompt" / "overlay.yaml").write_text(overlay.replace("{name}", name), encoding="utf-8")
-    (folder / "plugin.toml").write_text(
-        f'name = "{name}"\n\n[packets.{name}]\nname = "{name}"\noverlays = ["{name}:prompt/overlay.yaml"]\n',
+    (folder / "plugin.yaml").write_text(
+        f"name: {name}\n\npackets:\n  {name}: {{name: {name}, overlays: ['{name}:prompt/overlay.yaml']}}\n",
         encoding="utf-8",
     )
     plugins.register_packets(agent_plugins.find([folder]))

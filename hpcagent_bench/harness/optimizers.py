@@ -263,7 +263,7 @@ class PpcgHipOptimizer(Agent):
 
 
 class FlavorOptimizer(LibraryOptimizer):
-    """An optimizer flavor a plugin registers (``[flavors.<key>]``): it optimizes the output of the extended column's
+    """An optimizer flavor a plugin registers (``flavors.<key>``): it optimizes the output of the extended column's
     pipeline and delivers a library; constructed with the flavor's name, which its rows carry."""
 
     __slots__ = ("fname",)

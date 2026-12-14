@@ -1,15 +1,15 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The one packet format: a ``[packets.<key>]`` table (:class:`PacketTable`), shipped in :data:`SHIPPED` and declared by
-a plugin in its ``plugin.toml``. The shipped tables register here in file order (each packet's slot); a plugin's after
+"""The one packet format: a ``packets.<key>`` table (:class:`PacketTable`), shipped in :data:`SHIPPED` and declared by
+a plugin in its ``plugin.yaml``. The shipped tables register here in file order (each packet's slot); a plugin's after
 them (:mod:`hpcagent_bench.plugins`). A recorded key's definition is immutable: a changed meaning is a NEW key."""
 
 import pathlib
-import tomllib
 from collections.abc import Collection, Mapping
 from typing import Any
 
 import pydantic
+from hpcagent_agent import yaml_file
 
 from hpcagent_bench import paths
 from hpcagent_bench.vocabulary import PACKETS, PacketDef, PacketDevice, PacketPhase
@@ -17,11 +17,13 @@ from hpcagent_bench.vocabulary import PACKETS, PacketDef, PacketDevice, PacketPh
 __all__ = ["SHIPPED", "PacketTable", "definition", "merged_table", "register_shipped", "shipped_pages"]
 
 #: The shipped packets' tables.
-SHIPPED = paths.PACKAGE / "packets.toml"
+SHIPPED = paths.PACKAGE / "packets.yaml"
+#: The one model of the shipped packets file: packet key -> its table (:class:`PacketTable` once merged with what it extends).
+PACKETS_FILE = pydantic.TypeAdapter(dict[str, dict[str, Any]])
 
 
 class PacketTable(pydantic.BaseModel):
-    """One ``[packets.<key>]`` table (``docs/extending/packets.md``). ``skills`` default to the page named like the key
+    """One ``packets.<key>`` table (``docs/extending/packets.md``). ``skills`` default to the page named like the key
     when its source ships one; ``overlays`` are prompt overlay references (``docs/prompts.md``); ``extends`` names a
     table of the same file whose fields this one starts from; ``agent`` names the plugin phases the agent runs;
     ``harness`` the harness its setups run on (none: any)."""
@@ -128,7 +130,7 @@ def shipped_pages() -> frozenset[str]:
 
 def register_shipped(path: pathlib.Path = SHIPPED) -> tuple[str, ...]:
     """Register the no-packet control, then every table of ``path`` in file order; the keys registered."""
-    tables = tomllib.loads(path.read_text(encoding="utf-8")).get("packets", {})
+    tables = yaml_file.load(path, PACKETS_FILE)
     checked = validated(tables, str(path))
     if phased := sorted(key for key, table in checked.items() if table.agent):
         raise ValueError(f"{path}: packets {phased} name agent phases, which only a plugin declares")

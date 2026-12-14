@@ -259,13 +259,13 @@ def tool(
 
 
 def override(name: str, build: str, description: str) -> None:
-    """Register the replacement of core tool ``name`` a plugin declares (``[overrides.<name>]``). Its call POSTs
+    """Register the replacement of core tool ``name`` a plugin declares (``overrides.<name>``). Its call POSTs
     the judge path ``build`` and hands the core tool the submission fields of that answer's ``result`` (the
     ``library`` the route built, its ``workspace_bytes``); an ``error`` answer ends the call. It takes no code:
     its input is the core tool's without the submission fields."""
     core = REGISTRY.get(name)
     if core is None or not core.core:
-        raise ValueError(f"[overrides.{name}]: no core tool of this name")
+        raise ValueError(f"overrides.{name}: no core tool of this name")
     code = {*http_json.SubmissionInput.model_fields, "language", "requests"}
 
     def spec(setup: Setup) -> Spec:

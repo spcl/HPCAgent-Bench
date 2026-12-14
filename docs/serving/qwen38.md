@@ -1,7 +1,7 @@
 # Serving Qwen3.8 on MI300A
 
 `Qwen/Qwen3.8-27B` (BF16) on SGLang, one node, `tp=4`; the FP8 checkpoint decodes slower on gfx942 (below). The cheapest useful endpoint here. Source of
-truth: `experiment:qwen38` in `experiments/experiments.toml` over `[model.qwen38]`. Background:
+truth: `experiment:qwen38` in `experiments/experiments.toml` over `model.qwen38`. Background:
 [`knobs.md`](knobs.md).
 
 ```bash
@@ -61,7 +61,7 @@ The llr40 server of job 759020 (40 agents, one node) ran well while contexts wer
 600-1700 tok/s. Once the pool reached 0.5-0.98 full (about 140k tokens per request), prefills arrived with
 `#cached-token: 0` and up to 250k pending tokens, so whole conversations were prefilled again, and decode dropped
 to 13-130 tok/s for minutes at a time. The bench above used 35k-50k prompts, so it never reached this state.
-`[bench.qwen-base]` with `BENCH_PREFIX_TOKENS="30000 120000"` and `BENCH_CONCURRENCY="40 20"` measures it; the fix
+`bench.qwen-base` with `BENCH_PREFIX_TOKENS="30000 120000"` and `BENCH_CONCURRENCY="40 20"` measures it; the fix
 (fewer agents per server, as Kimi K2.7 needed, or a larger pool) follows from that run.
 
 ## Measured: decode, one replica (10-29)
@@ -92,7 +92,7 @@ Distinct random prompts, steady-state decode while every stream decodes.
 
 - Serve on SGLang on MI300A. vLLM with `ROCM_AITER_FA` garbled qwen3.8 under agent load (random tokens
   in the reasoning, invented tool names), so qwen3.8 has no MI300A vLLM line. MI250X serves it on
-  vLLM with `TRITON_ATTN` (`[hardware.mi200.models.qwen38]`).
+  vLLM with `TRITON_ATTN` (`hardware.mi200.models.qwen38`).
 - Move `--mem-fraction-static` together with `--mamba-full-memory-ratio` (with ratio `r` the budget
   `R` splits mamba `R*r/(1+r)`, KV `R/(1+r)`) and with `--attention-backend aiter` (aiter derates by
   0.85, so 0.306 is an effective 0.26). Never above 0.306: the OOM killer takes the process without a

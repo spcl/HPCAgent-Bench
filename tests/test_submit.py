@@ -515,8 +515,8 @@ def harness_packet_plugins(root: pathlib.Path) -> pathlib.Path:
     """A user plugin folder whose packet ``on_openhands`` names the harness its setups run on."""
     folder = root / "user-plugins" / "onharness"
     folder.mkdir(parents=True)
-    (folder / "plugin.toml").write_text(
-        'name = "onharness"\n[packets.on_openhands]\nname = "On OpenHands"\nharness = "openhands"\n', encoding="utf-8"
+    (folder / "plugin.yaml").write_text(
+        "name: onharness\npackets:\n  on_openhands: {name: On OpenHands, harness: openhands}\n", encoding="utf-8"
     )
     return folder.parent
 

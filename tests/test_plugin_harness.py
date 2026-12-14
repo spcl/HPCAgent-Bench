@@ -43,13 +43,13 @@ if __name__ == "__main__":
 
 
 def write_plugin(root: pathlib.Path, packets: str = "", runner: str = "run_echo.py") -> pathlib.Path:
-    """Plugin ``echoplug`` in ``root``: harness ``echoharness`` (its runner :data:`RUNNER`) and the ``packets`` TOML."""
+    """Plugin ``echoplug`` in ``root``: harness ``echoharness`` (its runner :data:`RUNNER`) and the ``packets`` YAML (a ``packets:`` block)."""
     folder = root / "echoplug"
     folder.mkdir(parents=True)
     (folder / "run_echo.py").write_text(RUNNER, encoding="utf-8")
-    (folder / "plugin.toml").write_text(
-        'name = "echoplug"\n[harnesses.echoharness]\nname = "Echo Harness"\n'
-        f'runner = "{runner}"\ninstall = ["true"]\n{packets}',
+    (folder / "plugin.yaml").write_text(
+        "name: echoplug\nharnesses:\n  echoharness:\n    name: Echo Harness\n"
+        f"    runner: {runner}\n    install: ['true']\n{packets}",
         encoding="utf-8",
     )
     return folder
@@ -145,7 +145,7 @@ def test_a_plugin_harness_runner_writes_the_records_the_driver_reads(tmp_path: p
 
 def test_a_plugin_harness_may_not_take_a_built_in_name(tmp_path: pathlib.Path) -> None:
     folder = write_plugin(tmp_path / "user")
-    manifest = folder / "plugin.toml"
+    manifest = folder / "plugin.yaml"
     manifest.write_text(manifest.read_text(encoding="utf-8").replace("echoharness", "miniswe"), encoding="utf-8")
     with pytest.raises(ValueError, match="'miniswe' is already a harness"):
         harnesses.runners({plugins.USER_PLUGIN_DIRS_ENV: str(tmp_path / "user")})
@@ -180,8 +180,7 @@ def test_a_packet_that_names_a_harness_runs_on_it_and_is_refused_on_another(tmp_
     """Submission: no harness named takes the packet's; the same harness passes; another is refused with exit 2."""
     folder = write_plugin(
         tmp_path / "user",
-        '[packets.on_echo]\nname = "On Echo"\nharness = "echoharness"\n'
-        '[packets.with_helper]\nname = "Helper"\nagents = ["helper"]\n',
+        "packets:\n  on_echo: {name: On Echo, harness: echoharness}\n  with_helper: {name: Helper, agents: [helper]}\n",
     )
     (folder / "agents").mkdir()
     (folder / "agents" / "helper.md").write_text(
@@ -206,10 +205,10 @@ def test_a_packet_that_names_a_harness_runs_on_it_and_is_refused_on_another(tmp_
     ("packets", "runner", "named", "unnamed"),
     [
         pytest.param(
-            '[packets.on_ghost]\nname = "Ghost"\nharness = "ghost"\n'
-            '[packets.narrow_cli]\nname = "Narrow"\nharness = "miniswe"\n'
-            'env = { HPCAGENT_BENCH_NATIVE_TOOLS = "Read" }\n'
-            '[packets.on_echo]\nname = "On Echo"\nharness = "echoharness"\n',
+            "packets:\n"
+            "  on_ghost: {name: Ghost, harness: ghost}\n"
+            "  narrow_cli: {name: Narrow, harness: miniswe, env: {HPCAGENT_BENCH_NATIVE_TOOLS: Read}}\n"
+            "  on_echo: {name: On Echo, harness: echoharness}\n",
             "run_echo.py",
             [
                 "packet 'on_ghost': no harness 'ghost'",
@@ -292,7 +291,7 @@ def test_a_plugin_harness_venv_is_built_from_its_install_with_the_agent_on_its_p
     launcher's interpreter path variables, which the runner never sees: a sweep run with the checkout on
     ``PYTHONPATH`` had every harness venv import ``hpcagent_bench`` (758887 to 758901)."""
     folder = write_plugin(tmp_path / "user")
-    manifest = folder / "plugin.toml"
+    manifest = folder / "plugin.yaml"
     # What runner_common imports, these packages of the test's interpreter alone, put on the venv's path by the
     # install argv (no index is asked).
     deps = tmp_path / "deps"
@@ -305,8 +304,8 @@ def test_a_plugin_harness_venv_is_built_from_its_install_with_the_agent_on_its_p
     write_pth = (
         f"import pathlib, sysconfig\npathlib.Path(sysconfig.get_paths()['purelib'], 'zz-deps.pth').write_text({line!r})"
     )
-    install = f"install = {json.dumps(['{python}', '-c', write_pth])}"
-    manifest.write_text(manifest.read_text(encoding="utf-8").replace('install = ["true"]', install), encoding="utf-8")
+    install = f"install: {json.dumps(['{python}', '-c', write_pth])}"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace("install: ['true']", install), encoding="utf-8")
     venv = tmp_path / "venv"
     leaked = dict(zip(plugins.INTERPRETER_PATH_ENV, (str(paths.ROOT), str(tmp_path / "no-such-home")), strict=True))
     with pytest.MonkeyPatch.context() as patch:
@@ -330,7 +329,7 @@ def test_a_plugin_harness_venv_is_built_from_its_install_with_the_agent_on_its_p
         )
         assert (done.returncode, done.stdout) == (0, "None\n"), done.stderr
         declared = manifest.read_text(encoding="utf-8").replace(
-            "install = [", 'imports = ["no_such_module"]\ninstall = ['
+            "    install: ", "    imports: [no_such_module]\n    install: "
         )
         manifest.write_text(declared, encoding="utf-8")
         with pytest.raises(RuntimeError, match="no_such_module"):

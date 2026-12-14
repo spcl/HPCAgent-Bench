@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The user-plugin surface stays stable: a plugin written against one release works on the next without any edit to
 this repository. Three pins: the names a plugin imports (``hpcagent_bench.plugin_api`` and the agent-side tool API),
-the ``plugin.toml`` schema (additive only) and a sample plugin that installs, checks and serves a tool.
+the ``plugin.yaml`` schema (additive only) and a sample plugin that installs, checks and serves a tool.
 Regenerate the snapshots after a deliberate, additive change with ``python -c "from tests.test_plugin_stability import write_snapshots; write_snapshots()"``."""
 
 import dataclasses
@@ -188,7 +188,7 @@ def api_values(schema: dict[str, Any]) -> list[Any]:
 
 
 def manifest_problems(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
-    """Where the new manifest schema rejects a ``plugin.toml`` the old one accepted; none when ``api`` moved."""
+    """Where the new manifest schema rejects a ``plugin.yaml`` the old one accepted; none when ``api`` moved."""
     if api_values(old) != api_values(new):
         return []
     return narrowing(old, new, old.get("$defs", {}), new.get("$defs", {}), "Manifest", set())
@@ -220,12 +220,12 @@ def test_the_names_a_plugin_imports_keep_their_signatures() -> None:
 
 
 def test_the_manifest_schema_only_grows() -> None:
-    """A ``plugin.toml`` the pinned schema accepted is still accepted: new optional fields pass (after a regenerated
+    """A ``plugin.yaml`` the pinned schema accepted is still accepted: new optional fields pass (after a regenerated
     snapshot), a removed or renamed field, a newly required one or a narrowed type fails unless ``api`` moved."""
     old = json.loads(MANIFEST_SNAPSHOT.read_text(encoding="utf-8"))
     new = manifest_schema()
     problems = manifest_problems(old, new)
-    assert not problems, "plugin.toml schema narrowed:\n" + "\n".join(problems)
+    assert not problems, "plugin.yaml schema narrowed:\n" + "\n".join(problems)
     assert old == new, f"the manifest schema grew; regenerate with: {UPDATE}"
 
 
@@ -259,8 +259,8 @@ def run_module(args: list[str], folder: pathlib.Path, cwd: pathlib.Path) -> subp
 def test_a_sample_plugin_installs_checks_and_serves_its_tool(tmp_path: pathlib.Path) -> None:
     """A plugin folder that lives outside this repository passes ``plugins install`` and ``plugins check`` and its
     agent tool is served to a setup whose packet lists it, and answers a call. No stub episode: the sample ships no
-    tuner, and the episode path (``tests/test_user_plugin_episodes.py``) needs a plugin's ``[ci]`` block. Its own MCP
-    server (``[mcp.sample]``) is exported by its packet and answers a tool call over stdio, launched as the agent's
+    tuner, and the episode path (``tests/test_user_plugin_episodes.py``) needs a plugin's ``ci`` block. Its own MCP
+    server (``mcp.sample``) is exported by its packet and answers a tool call over stdio, launched as the agent's
     mcp.json names it."""
     for command in ("install", "check"):
         done = run_module(["-m", "hpcagent_bench.plugins", command], SAMPLE, tmp_path)

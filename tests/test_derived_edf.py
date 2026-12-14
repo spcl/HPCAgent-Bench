@@ -248,19 +248,19 @@ def test_only_the_agent_container_is_read_only_and_it_gets_the_nodes_tmp(tmp_pat
 
 
 def test_a_plugin_with_an_install_root_binds_that_root_and_names_itself_inside_it(tmp_path: pathlib.Path) -> None:
-    """The judge's launch venv builds a plugin's package from its [install] root, so the root is what is bound; a
+    """The judge's launch venv builds a plugin's package from its install root, so the root is what is bound; a
     plugin without one binds its own folder, as before."""
     repo, plain = tmp_path / "repo", tmp_path / "plain"
     (repo / "plugin" / "forge").mkdir(parents=True)
-    (repo / "plugin" / "forge" / "plugin.toml").write_text(
-        'name = "forge"\n[install]\nroot = "../.."\ncommand = ["{python}", "-V"]\n'
+    (repo / "plugin" / "forge" / "plugin.yaml").write_text(
+        'name: forge\ninstall: {root: "../..", command: ["{python}", "-V"]}\n'
     )
     plain.mkdir()
-    (plain / "plugin.toml").write_text('name = "plain"\n')
+    (plain / "plugin.yaml").write_text("name: plain\n")
     tooled = tmp_path / "tooled" / "plugin" / "tooled"
     tooled.mkdir(parents=True)
-    (tooled / "plugin.toml").write_text(
-        'name = "tooled"\n[install]\nroot = "../.."\ncommand = ["{python}", "-V"]\nroles = ["agent"]\n'
+    (tooled / "plugin.yaml").write_text(
+        'name: tooled\ninstall: {root: "../..", command: ["{python}", "-V"], roles: [agent]}\n'
     )
     script = (
         f". {shlex.quote(str(SCRIPT))}; HPCAGENT_BENCH_REPO={tmp_path / 'bench'} "

@@ -4,13 +4,13 @@
 # Inference only: one OpenAI-compatible endpoint and nothing else. The payload is run_cluster.sh's
 # own --vllm-node role, so this serves what an experiment serves, without the judge and agent roles.
 #   hpcagent_bench/cluster/serve-only.sbatch                      qwen38 on the nodes its env file asks for
-#   MODEL=kimi27sglang hpcagent_bench/cluster/serve-only.sbatch   another model (any [model.<MODEL>] of experiments/experiments.toml)
+#   MODEL=kimi27sglang hpcagent_bench/cluster/serve-only.sbatch   another model (any `model.<MODEL>` of experiments/experiments.toml)
 #   SUBMIT=0 hpcagent_bench/cluster/serve-only.sbatch             print what would be submitted, submit nothing
 #   PREWARM=1 MODEL=glm53 hpcagent_bench/cluster/serve-only.sbatch  boot, run every served shape once, exit: fills the kernel caches
 #   ACCESS=alps MODEL=kimi27sglang SERVE_BASE_ENV=mlgpu40:kimi27sglang hpcagent_bench/cluster/serve-only.sbatch
 #                                                                  keyed, for setups of ours on another partition (below)
 #   SERVE_BENCH=<name> MODEL=kimi27sglang hpcagent_bench/cluster/serve-only.sbatch
-#                                                                  BENCH mode: the server arguments of [bench.<name>]
+#                                                                  BENCH mode: the server arguments of `bench.<name>`
 #                                                                  (experiments.toml), an agent-shaped load instead of
 #                                                                  the endpoint, bench-<name>.json in the run dir, exit.
 #                                                                  `hpcagent-bench serve-bench submit` submits it per config
@@ -63,7 +63,7 @@ BASE_ENV="${SERVE_BASE_ENV:-experiment:${MODEL}}"
 SERVE_ENV="${SERVE_ENV_FILE:-}"
 [[ -z "${SERVE_ENV}" || -f "${SERVE_ENV}" ]] || { echo "missing env file ${SERVE_ENV}" >&2; exit 2; }
 
-# Experiment values first, the role split ([serve]) second, SERVE_ENV_FILE last: last assignment wins, as the
+# Experiment values first, the role split (`serve`) second, SERVE_ENV_FILE last: last assignment wins, as the
 # submit scripts do it. Flatten the base once, source and record the flat form.
 . "${SCRIPT_DIR}/env_layers.sh"
 BASE_FLAT="$(render_env "${BASE_ENV}")" || exit 2
@@ -132,7 +132,7 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
         "${SCRIPT_DIR}/serve-only.sbatch")
     if [[ "${SUBMIT:-1}" != 1 ]]; then
         printf 'would serve %s on %s node(s)\n' "${MODEL}" "${INFERENCE_NODES}"
-        printf '  env      %s + [serve]%s\n' "${BASE_ENV##*/}" "${SERVE_ENV:+ + ${SERVE_ENV##*/}}"
+        printf '  env      %s + `serve`%s\n' "${BASE_ENV##*/}" "${SERVE_ENV:+ + ${SERVE_ENV##*/}}"
         printf '  image    %s\n' "${INFERENCE_CE_ENV:-unset}"
         printf '  access   %s%s\n' "${ACCESS}" "${KEY_FILE:+, key ${KEY_FILE}}"
         printf '  engine   %s (%s), port %s, model name %s\n' \

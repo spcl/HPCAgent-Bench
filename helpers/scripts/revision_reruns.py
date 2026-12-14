@@ -23,7 +23,7 @@ revised inputs), then per slot (setup, kernel, slot) of its latest episode:
   With ``--tag STUDY=TAG``, a kernel of the tag that a setup of the study never ran is owed too (``missing``).
 
 A reused study (:data:`REUSED`) is held to the limits of the experiments.toml experiment of its revision setup (the
-one global limit, ``[common]``), not to the limits its runs recorded, one limit at a time: the limit that ended the
+one global limit, ``common``), not to the limits its runs recorded, one limit at a time: the limit that ended the
 episode (its result: ``timeout`` the wall clock, ``budget`` a token limit) must equal the global one, its teardown
 after the deadline not counted; every other usage must stay within the global one. ``hold`` truncates an episode that
 ran under a higher limit and went past the global one at the point the global limit would have ended it
