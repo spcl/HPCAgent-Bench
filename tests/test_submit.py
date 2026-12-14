@@ -15,6 +15,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 import yaml
@@ -130,6 +131,9 @@ def tree(root: pathlib.Path) -> pathlib.Path:
 #: knob given as None removes it, so a test can run a submitter that is told neither.
 JOB_ENV = {"HPCAGENT_BENCH_HARDWARE": "mi300", "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4"}
 
+#: The scheduler keys every run starts from: no wave prepare job, which has a test of its own (test_submit_waves.py).
+DEFAULT_SCHEDULER: dict[str, object] = {"prepare": 0}
+
 #: The explicit run every test submits unless it names its own: one model over the llr40 tag as
 #: study ``wave`` (recorded under the tag, like the old TAG-laid runs).
 DEFAULT_RUN: dict[str, object] = {
@@ -137,7 +141,50 @@ DEFAULT_RUN: dict[str, object] = {
     "kernels": {"tag": "llr40"},
     "models": ["qwen38"],
     "experiment": "wave",
+    "stamp": "20260926",
+    "scheduler": DEFAULT_SCHEDULER,
 }
+
+#: Where the experiment YAML names each run key a test passes by its old environment spelling: the YAML is the only
+#: channel of a run key, ``submit`` writes these knobs into it. ``SUBMIT`` is the ``--submit`` flag.
+KNOB_YAML: dict[str, tuple[str, ...]] = {
+    "STAMP": ("stamp",),
+    "SETUP_SUFFIX": ("setup_suffix",),
+    "LIBRARIES_OF": ("libraries_of",),
+    "REPEAT": ("repeat",),
+    "AGENTS_PER_NODE": ("agents_per_node",),
+    "AGENT_NODES": ("agent_nodes",),
+    "JUDGE_NODES": ("judge_nodes",),
+    "PREPARE": ("scheduler", "prepare"),
+    "GOLDENS": ("scheduler", "goldens"),
+    "DEPEND_ON": ("scheduler", "depend_on"),
+    "MAX_NODES": ("scheduler", "max_nodes"),
+    "BEGIN": ("scheduler", "begin"),
+    "HOLD": ("scheduler", "hold"),
+    "TIME_LIMIT": ("scheduler", "time"),
+    "NICE": ("scheduler", "nice"),
+    "RESERVATION_FIT": ("scheduler", "reservation_fit"),
+    "DEADLINE": ("scheduler", "deadline"),
+}
+#: The knobs the YAML holds as integers.
+INT_KNOBS = frozenset({"REPEAT", "AGENTS_PER_NODE", "AGENT_NODES", "JUDGE_NODES"})
+
+
+def with_knobs(run: dict[str, object], knobs: dict[str, str | None]) -> dict[str, object]:
+    """``run`` with each run-key knob written to its place in the YAML (``EXTRA_ENV_KV`` as the ``extra_env`` map)."""
+    doc: dict[str, Any] = {**run, "scheduler": dict(run.get("scheduler") or {})}  # type: ignore[call-overload]
+    for name, value in knobs.items():
+        if value is None:
+            continue
+        if name == "EXTRA_ENV_KV":
+            doc["extra_env"] = dict(word.split("=", 1) for word in value.split())
+        elif name in KNOB_YAML:
+            *trail, leaf = KNOB_YAML[name]
+            node = doc
+            for part in trail:
+                node = node[part]
+            node[leaf] = int(value) if name in INT_KNOBS else value
+    return doc
 
 
 def yaml_run(
@@ -145,6 +192,7 @@ def yaml_run(
 ) -> pathlib.Path:
     """Write an experiment YAML over ``DEFAULT_RUN`` into the temp checkout's experiments/."""
     doc = {**DEFAULT_RUN, **(mapping or {}), **overrides}
+    doc["scheduler"] = {**DEFAULT_SCHEDULER, **doc.get("scheduler", {})}  # type: ignore[call-overload]
     path = root / "experiments" / name
     path.write_text(yaml.safe_dump(doc, sort_keys=True), encoding="utf-8")
     return path
@@ -155,14 +203,24 @@ def submit(
     *flags: str,
     run: dict[str, object] | pathlib.Path | None = None,
     cwd: pathlib.Path | str | None = None,
+    ambient: dict[str, str] | None = None,
     **knobs: str | None,
 ) -> subprocess.CompletedProcess[str]:
     """The copied submit.sh over ``run`` (a mapping over ``DEFAULT_RUN``, or a YAML path; the default
     run when None), with the job ``flags`` (--experiment is added automatically, plus --system,
-    --account, --partition, --nice) as its arguments, optionally starting at ``cwd``."""
+    --account, --partition, --nice, --submit) as its arguments, optionally starting at ``cwd``. A knob that is a
+    run key (:data:`KNOB_YAML`) goes into the YAML and ``SUBMIT="1"`` adds ``--submit``. Any other knob is
+    environment, and so is everything in ``ambient``, which the YAML must override or ignore."""
     if run is None:
         run = DEFAULT_RUN
-    run_file = yaml_run(root, run) if isinstance(run, dict) else run
+    submits = knobs.pop("SUBMIT", None) == "1"
+    yaml_knobs = {name: knobs.pop(name) for name in [*KNOB_YAML, "EXTRA_ENV_KV"] if name in knobs}
+    if isinstance(run, dict):
+        run_file = yaml_run(root, with_knobs(run, yaml_knobs))
+    else:
+        assert not yaml_knobs, "a run key needs a run mapping"
+        run_file = run
+    flags = (*flags, *(["--submit"] if submits else []))
     env: dict[str, str | None] = {k: v for k, v in os.environ.items() if k not in KNOBS and not k.startswith("SLURM_")}
     env.update(
         PATH=f"{root / 'bin'}:{env['PATH']}",
@@ -171,10 +229,8 @@ def submit(
         OPT=str(root),
         HPCAGENT_BENCH_SITE_ENV=str(root / "site.env"),
         SCRATCH=str(root / "scratch"),
-        STAMP="20260926",
     )
-    # PREPARE=0 unless a test names it: the wave prepare job has a test of its own (test_submit_waves.py).
-    env.update({"PREPARE": "0", **JOB_ENV, **knobs})
+    env.update({**JOB_ENV, **(ambient or {}), **knobs})
     clean_env = {key: value for key, value in env.items() if value is not None}
     return subprocess.run(
         ["bash", str(root / "hpcagent_bench" / "cluster" / "submit.sh"), "--experiment", str(run_file), *flags],
@@ -297,6 +353,8 @@ def test_yaml_run_writes_the_exact_run(tmp_path: pathlib.Path) -> None:
         "kernels": {"file": "subset.txt"},
         "models": ["qwen38"],
         "experiment": "wave",
+        "stamp": "20260926",
+        "scheduler": {"prepare": 0},
         "languages": ["hip"],
         "settings": {"measurement": {"repeat": 7}},
     }
@@ -397,15 +455,6 @@ def test_a_setup_runs_under_the_common_limits_and_records_them(tmp_path: pathlib
     assert env["HPCAGENT_BENCH_RECORD_AGENT_TIMEOUT_SECONDS"] == env["AGENT_TIMEOUT_SECONDS"]
     assert env["HPCAGENT_BENCH_RECORD_LIMITS_SOURCE"] == "common"
     assert not {"RESUBMISSION", "HPCAGENT_BENCH_RECORD_TOKEN_SCALE", "HPCAGENT_BENCH_RECORD_TIME_SCALE"} & set(env)
-
-
-def test_extra_env_kv_never_moves_a_limit(tmp_path: pathlib.Path) -> None:
-    """A limit pinned past experiments.toml would run unrecorded as an override: refused, nothing staged."""
-    root = tree(tmp_path)
-    done = submit(root, run={"kernels": {"file": "subset.txt"}}, EXTRA_ENV_KV="LANGUAGE=c AGENT_MAX_TOKENS=300000")
-    assert done.returncode != 0
-    assert "AGENT_MAX_TOKENS is a run-protocol key" in done.stderr
-    assert not (root / "experiments" / ".env.wave-qwen38-c-subset").exists()
 
 
 def test_extra_env_in_the_yaml_never_moves_a_limit(tmp_path: pathlib.Path) -> None:
@@ -531,7 +580,7 @@ def test_a_submission_needs_an_account_and_names_its_flag_and_variable(
         # Every role's GPU split divides it, so the staged env cannot be written without it, even for a dry run.
         ("HPCAGENT_BENCH_JOB_GPUS_PER_NODE", "--gpus-per-node", "$HPCAGENT_BENCH_JOB_GPUS_PER_NODE"),
         # An image name carries the hardware, so none is refused under the container engine.
-        ("HPCAGENT_BENCH_HARDWARE", "--hardware", "HPCAGENT_BENCH_HARDWARE"),
+        ("HPCAGENT_BENCH_HARDWARE", "resources.hardware", "HPCAGENT_BENCH_HARDWARE"),
     ],
     ids=["gpus_per_node", "hardware"],
 )
@@ -633,15 +682,66 @@ exec {sys.executable} "$@"''',
         "hold",
     ],
 )
-def test_an_experiment_setting_flag_is_refused_by_presence(tmp_path: pathlib.Path, flag: str) -> None:
-    """Every experiment setting travels in the YAML: its flag is refused by presence, even when the
-    value would equal the default, and nothing is staged."""
+def test_an_experiment_setting_flag_is_an_unknown_flag(tmp_path: pathlib.Path, flag: str) -> None:
+    """Every experiment setting travels in the YAML: its flag is no flag of submit.sh, and nothing is staged."""
     root = tree(tmp_path)
     done = submit(root, flag, "1", run={"kernels": {"file": "subset.txt"}})
     assert done.returncode == 2, done.stderr
-    assert "experiment setting" in done.stderr, done.stderr
-    assert "experiment YAML" in done.stderr, done.stderr
+    assert f"unknown argument {flag}" in done.stderr, done.stderr
     assert not list((root / "experiments").glob(".env.*"))
+
+
+def test_an_exported_run_key_is_ignored_and_the_yaml_defaults_apply(tmp_path: pathlib.Path) -> None:
+    """The experiment YAML is the only channel of a run key: an exported value, even one that would rename the setup,
+    change its kernels or fail the run (a deadline in the past), reaches neither the staging nor the job."""
+    root = tree(tmp_path)
+    ambient = {
+        "LANGUAGES": "hip",
+        "PACKETS": "lang-skills",
+        "HARNESSES": "miniswe",
+        "TEMPERATURES": "0.6",
+        "EXPERIMENT": "elsewhere",
+        "RECORD_STUDY": "elsewhere",
+        "STAMP": "19990101",
+        "SETUP_SUFFIX": "-ambient",
+        "REPEAT": "9",
+        "AGENT_NODES": "7",
+        "EXTRA_ENV_KV": "AMBIENT_MARK=1",
+        "DEADLINE": "1999-01-01",
+        "TIME_LIMIT": "00:01:00",
+        "MAX_NODES": "1",
+        "DEPEND_ON": "77",
+        "HOLD": "1",
+        "BEGIN": "2099-01-01T00:00:00",
+        "PREPARE": "1",
+        "GOLDENS": "1",
+        "RESERVATION_FIT": "1",
+        "NICE": "5",
+        "LIBRARIES_OF": "cpf-cpu",
+        "TAG": "ml40",
+        "KERNELS_FILE": "/nonexistent",
+        "BASE": "mlscale",
+        "SUBMIT": "1",
+    }
+    done = submit(root, "--account", "p", run={"kernels": {"file": "subset.txt"}}, ambient=ambient)
+    assert done.returncode == 0, done.stderr
+    assert [path.name for path in (root / "experiments").glob(".env.*")] == [".env.wave-qwen38-c-subset"]
+    env = setup_env(root, "wave-qwen38-c")
+    assert "AMBIENT_MARK" not in env
+    assert sorted(kernels(root, env)) == sorted(SUBSET)
+    assert not (root / "sbatch.calls").exists()
+
+
+def test_the_submit_flag_submits_and_an_exported_submit_does_not(tmp_path: pathlib.Path) -> None:
+    root = tree(tmp_path)
+    run = {"kernels": {"file": "subset.txt"}}
+    dry = submit(root, "--account", "p", run=run, ambient={"SUBMIT": "1", "SUBMITTING": "1"})
+    assert dry.returncode == 0, dry.stderr
+    assert "not submitted" in dry.stdout, dry.stdout
+    assert not (root / "sbatch.calls").exists()
+    done = submit(root, "--account", "p", "--submit", run=run)
+    assert done.returncode == 0, done.stderr
+    assert "services.sbatch" in (root / "sbatch.calls").read_text()
 
 
 def sbatch_args(root: pathlib.Path) -> list[str]:

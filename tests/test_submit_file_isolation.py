@@ -3,7 +3,7 @@
 """submit_common.sh's guards against a submission rewriting what a queued job reads, its budget
 scaling, and the sbatch call submit_setup_job makes.
 
-A dry run (SUBMIT=0) writes the setup's env and problems file too, so without these guards a preview or
+A dry run (SUBMITTING=0) writes the setup's env and problems file too, so without these guards a preview or
 a subset rerun could silently rewrite a queued job's kernel list. refuse_if_queue_references is
 exercised against a stub squeue/sacct standing in for a real PENDING job.
 """
@@ -79,7 +79,7 @@ def test_a_kernels_file_subset_env_diverges_from_the_canonical_name(tmp_path: pa
 
 def test_dry_run_refuses_to_overwrite_a_file_a_pending_job_reads(tmp_path: pathlib.Path) -> None:
     """A candidate env path that a PENDING job reads as CLUSTER_ENV_FILE (sacct's SubmitLine, mocked
-    here) is refused and left untouched, whatever SUBMIT says."""
+    here) is refused and left untouched, whatever SUBMITTING says."""
     target = tmp_path / ".env.llr40-kimi27sglang-c"
     target.write_text("PENDING-JOBS-OWN-CONTENT\n")
     result = run_probe(
@@ -236,7 +236,7 @@ def run_submit_setup_job_probe(
         "USER": "tester",
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
         "HPCAGENT_BENCH_SITE_ENV": str(site),
-        "SUBMIT": "1",
+        "SUBMITTING": "1",
         "HPCAGENT_BENCH_REPO": str(tmp_path),  # outside git: no uncommitted change to refuse
         "SBATCH_ACCOUNT": "project",
         "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4",

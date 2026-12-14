@@ -2,7 +2,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 # submit.sh's plumbing: stage a setup's env from its experiments.toml base, then either report what would run
-# (SUBMIT=0) or submit it as services.sbatch's argument. Sourced, not executed; the caller has
+# (SUBMITTING=0, the default) or submit it as services.sbatch's argument. Sourced, not executed; the caller has
 # sourced setup_nodes.sh and pin_env_kv.sh.
 
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
@@ -82,14 +82,20 @@ lang_device() {
 }
 
 # parse_job_flags "$@" -- the job flags of a submitter: --experiment FILE (required),
-# plus --system, --account, --partition and --nice. Every experiment setting is in
-# the YAML (compile_experiment pins it); its flag is refused by presence, even when
-# it equals the default. Precedence: YAML > explicit args > env > defaults.
-# Single Slurm account via --account or SBATCH_ACCOUNT (HPCAGENT_BENCH_ACCOUNT is refused).
+# plus --system, --account, --partition, --nice and --submit (sets SUBMITTING=1, else
+# the run only stages). Every experiment setting is in the YAML (compile_experiment pins
+# it), so any other flag is unknown. Precedence: YAML > explicit args > env > defaults.
+# Single Slurm account via --account or SBATCH_ACCOUNT.
 parse_job_flags() {
     local flag value
+    SUBMITTING=0
     while (( $# )); do
         flag="$1"
+        if [[ "${flag}" == --submit ]]; then
+            SUBMITTING=1
+            shift
+            continue
+        fi
         if [[ "${flag}" == --*=* ]]; then
             value="${flag#*=}" flag="${flag%%=*}"
             shift
@@ -102,17 +108,12 @@ parse_job_flags() {
             --experiment) EXPERIMENT_FILE="${value}" ;;
             --system | --account | --partition) JOB_FLAGS+=("${flag}" "${value}") ;;
             --nice) NICE="${value}" ;;
-            --gpus-per-node | --hardware | --mem | --agent-memory-gb | --agent-cpus | --container-memory | --container-cpus | --time | --max-time-hours | --max-nodes | --begin | --depend-on | --hold)
-                echo "${flag} is an experiment setting: put it in the experiment YAML (${EXPERIMENT_FILE:-FILE}), not on the command line" >&2; return 2 ;;
-            *) echo "unknown argument ${flag} (usage: --experiment FILE [--system <system>] [--account <account>] [--partition <partition>] [--nice <nice>])" >&2; return 2 ;;
+            *) echo "unknown argument ${flag} (usage: --experiment FILE [--system <system>] [--account <account>] [--partition <partition>] [--nice <nice>] [--submit])" >&2; return 2 ;;
         esac
     done
     [[ -n "${EXPERIMENT_FILE}" ]] || { echo "pass --experiment FILE (the run YAML)" >&2; return 2; }
     [[ "${EXPERIMENT_FILE}" = /* ]] || EXPERIMENT_FILE="${CALLER_DIR:-${PWD}}/${EXPERIMENT_FILE}"
     [[ -f "${EXPERIMENT_FILE}" ]] || { echo "--experiment ${EXPERIMENT_FILE}: no such file" >&2; return 2; }
-    if [[ -n "${HPCAGENT_BENCH_ACCOUNT:-}" ]]; then
-        echo "HPCAGENT_BENCH_ACCOUNT is retired: pass --account or set SBATCH_ACCOUNT" >&2; return 2
-    fi
 }
 
 # compile_experiment -- compile $EXPERIMENT_FILE to $COMPILED_LAUNCH (shell) and
@@ -206,6 +207,9 @@ deadline_setup() {
     echo "deadline ${deadline}: --time ${DEADLINE_WALLTIME}"
 }
 
+#: The least wall clock one agent may get under a deadline.
+readonly MIN_AGENT_SECONDS=3600
+
 # agent_seconds <base> -- the wall clock ONE agent gets: the base's AGENT_TIMEOUT_SECONDS, only ever SHORTENED by
 # a deadline (after STAGING_HOURS of staging). Refuses under
 # MIN_AGENT_SECONDS: too little to measure anything.
@@ -216,8 +220,8 @@ agent_seconds() {
         left=$(( DEADLINE_LIMIT_SECONDS - STAGING_HOURS * 3600 ))
         (( left < configured )) && configured="${left}"
     fi
-    if (( configured < ${MIN_AGENT_SECONDS:-3600} )); then
-        echo "DEADLINE ${DEADLINE:-} leaves ${configured}s per agent of $1, under ${MIN_AGENT_SECONDS:-3600}s" >&2
+    if (( configured < MIN_AGENT_SECONDS )); then
+        echo "DEADLINE ${DEADLINE:-} leaves ${configured}s per agent of $1, under ${MIN_AGENT_SECONDS}s" >&2
         return 2
     fi
     printf '%s\n' "${configured}"
@@ -251,7 +255,7 @@ stage_base_env() {
         "$@" <<<"${flat}" >"${out}"
 }
 
-# The hardware (--hardware, HPCAGENT_BENCH_HARDWARE, the system's `hardware`) names the GPU generation whose
+# The hardware (resources.hardware, HPCAGENT_BENCH_HARDWARE, the system's `hardware`) names the GPU generation whose
 # images and serving layers a setup uses: `hpcagent-bench-agent-<hardware>-latest`, [hardware.<hardware>].
 # It is not a Slurm partition (--partition is). [common] names the hardware its EDF names and model layers
 # carry (HPCAGENT_BENCH_BASE_HARDWARE); any other hardware renames them and pins its own layers.
@@ -271,7 +275,7 @@ apply_hardware() {
     runtime="$(env_value "${env}" CONTAINER_RUNTIME)"
     if [[ -z "${hardware}" ]]; then
         [[ "${runtime:-ce}" != ce ]] || {
-            echo "apply_hardware: no hardware; the EDF names carry it: pass --hardware <hardware> (or --system <s>), or set HPCAGENT_BENCH_HARDWARE" >&2
+            echo "apply_hardware: no hardware; the EDF names carry it: set resources.hardware in the experiment YAML, pass --system <s>, or set HPCAGENT_BENCH_HARDWARE" >&2
             return 2
         }
         return 0
@@ -388,7 +392,7 @@ job_dependency() {
 # ISO time for sbatch --begin; "" = start when scheduled). RESERVATION_FIT=0 skips it; a dry run has no sbatch to fit.
 fit_walltime() {
     FIT_WALLTIME="$1" FIT_BEGIN=""
-    [[ "${RESERVATION_FIT:-1}" != 0 && "${SUBMIT:-0}" == 1 ]] || return 0
+    [[ "${RESERVATION_FIT:-1}" != 0 && "${SUBMITTING:-0}" == 1 ]] || return 0
     local partition account out key value
     partition=$(job_options --print partition) account=$(job_options --print account) || return 2
     # a user's BEGIN may be any sbatch time ("now+2hours"); only an ISO one is read here (sbatch applies the rest)
@@ -421,9 +425,9 @@ pin_live_data_roots() {
 }
 
 # submit_setup_job <env> <setup> <walltime> [dependency] [begin] [detail]
-# SUBMIT=1 submits a read-only snapshot of <env> and its problems file (snapshot_env) as the argument of the
+# SUBMITTING=1 (submit.sh --submit) submits a read-only snapshot of <env> and its problems file (snapshot_env) as the argument of the
 # services.sbatch of the job's frozen code tree (job_code_tree), with --dependency=<dependency> (job_dependency), held until <begin>,
-# at --nice=NICE (default the site layer's HPCAGENT_BENCH_NICE), held with HOLD=1, and sets SUBMITTED_JOB_ID to the
+# at --nice=NICE (default the site layer's HPCAGENT_BENCH_NICE), held when the YAML sets scheduler.hold, and sets SUBMITTED_JOB_ID to the
 # job id; anything else only reports and sets SUBMITTED_JOB_ID to <setup>, what a later wave's dry run names.
 # --no-requeue: a NODE_FAIL requeue reruns the job in the SAME run directory, stacking two runs' rows.
 submit_setup_job() {
@@ -434,7 +438,7 @@ submit_setup_job() {
     # against LIMITS_CEILING (an env of the setup's own limits, as revision_reruns.py writes for an owed setup).
     "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.results.owed check-limits "${env}" \
         ${LIMITS_CEILING:+--ceiling "${LIMITS_CEILING}"} || return 2
-    if [[ "${SUBMIT:-0}" != 1 ]]; then
+    if [[ "${SUBMITTING:-0}" != 1 ]]; then
         echo "prepared ${setup} (${nodes} nodes${detail})${begin:+ begin ${begin}}${dependency:+ after ${dependency}} -- not submitted"
         SUBMITTED_JOB_ID="${setup}"
         return 0
@@ -472,6 +476,9 @@ submit_setup_job() {
     submit_pack_job "${snapshot}" "${SUBMITTED_JOB_ID}" "${SUBMIT_OPTIONS[@]}" || return 2
 }
 
+#: The walltime of a pack job.
+readonly PACK_TIME=02:00:00
+
 # submit_pack_job <env> <job id> <sbatch options...> -- PACK_AFTER=1 (the default) submits pack.sbatch after <job>
 # ends, however it ends (afterany): its episodes go into their episode folders (runs pack, docs/data_collection.md#
 # episode-archives) and the loose files they were packed from go once each archive reads back equal (--remove-loose),
@@ -488,7 +495,7 @@ submit_pack_job() {
     root=$(env_value "${env}" RUN_ROOT)
     if [[ -n "${root}" ]]; then root=$(eval "printf '%s' \"${root}\"") || return 2; else root="${SUBMIT_REPO_DIR}/results/cluster"; fi
     local -a args=(--parsable --dependency="afterany:${job}" --nice="${NICE:-${HPCAGENT_BENCH_NICE:-0}}"
-        --time="${PACK_TIME:-02:00:00}" --job-name="runs-pack-${job}" --output="${HPCAGENT_BENCH_SCRATCH}/logs/runs-pack-%j.out")
+        --time="${PACK_TIME}" --job-name="runs-pack-${job}" --output="${HPCAGENT_BENCH_SCRATCH}/logs/runs-pack-%j.out")
     for option in "$@"; do
         [[ "${option}" != --account=* && "${option}" != --partition=* ]] || args+=("${option}")
     done

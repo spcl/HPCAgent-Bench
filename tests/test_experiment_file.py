@@ -332,11 +332,35 @@ def test_scheduler_time_is_the_time_limit(tmp_path: pathlib.Path) -> None:
     assert launch_env_of(text)["TIME_LIMIT"] == "04:00:00"
 
 
-@pytest.mark.parametrize("flag", ["hold", "submit"])
-def test_scheduler_hold_and_submit_are_zero_or_one(tmp_path: pathlib.Path, flag: str) -> None:
-    assert f"scheduler.{flag}" in run_err(tmp_path, {"scheduler": {flag: "yes"}})
-    assert f"scheduler.{flag}" in run_err(tmp_path, {"scheduler": {flag: 2}})
-    assert run_ok(tmp_path, {"scheduler": {flag: 0}}).scheduler == ((flag, 0),)
+def test_an_unquoted_scheduler_time_is_refused(tmp_path: pathlib.Path) -> None:
+    """YAML reads an unquoted ``12:00:00`` as the integer 43200, which sbatch would read as minutes."""
+    source = write_run(tmp_path, MINIMAL)
+    source.write_text(source.read_text(encoding="utf-8") + "scheduler:\n  time: 12:00:00\n", encoding="utf-8")
+    with pytest.raises(ExperimentCompileError, match=r"scheduler\.time.*quote it"):
+        load_run(source)
+    assert run_ok(tmp_path, {"scheduler": {"time": "12:00:00"}}).scheduler == (("time", "12:00:00"),)
+
+
+def test_scheduler_hold_is_zero_or_one(tmp_path: pathlib.Path) -> None:
+    assert "scheduler.hold" in run_err(tmp_path, {"scheduler": {"hold": "yes"}})
+    assert "scheduler.hold" in run_err(tmp_path, {"scheduler": {"hold": 2}})
+    assert run_ok(tmp_path, {"scheduler": {"hold": 0}}).scheduler == (("hold", 0),)
+
+
+def test_the_deadline_and_the_libraries_of_a_control_reach_the_launch(tmp_path: pathlib.Path) -> None:
+    """The two inputs that were environment only have a YAML key each: ``scheduler.deadline`` and ``libraries_of``."""
+    text = compiled(tmp_path, {"scheduler": {"deadline": "2099-01-01 08:00"}, "libraries_of": "cpf-cpu"})[1]
+    env = launch_env_of(text)
+    assert env["DEADLINE"] == "2099-01-01 08:00"
+    assert env["LIBRARIES_OF"] == "cpf-cpu"
+    assert "no-such-packet" in run_err(tmp_path, {"libraries_of": "no-such-packet"})
+
+
+def test_the_removed_inputs_are_unknown_keys(tmp_path: pathlib.Path) -> None:
+    """``scheduler.submit`` is the ``--submit`` flag now, and the four sizes live at the top level only."""
+    assert "submit" in run_err(tmp_path, {"scheduler": {"submit": 1}})
+    for key in ("agents_per_node", "agent_nodes", "judge_nodes", "repeat"):
+        assert key in run_err(tmp_path, {"resources": {key: 3}})
 
 
 def test_offload_and_its_residency_are_enums(tmp_path: pathlib.Path) -> None:
@@ -567,12 +591,6 @@ def test_overlay_reloads_to_itself(tmp_path: pathlib.Path) -> None:
         "resources": {},
         "settings": {"measurement": {"repeat": 7}},
     }
-
-
-def test_a_setting_needing_no_key_is_not_duplicated(tmp_path: pathlib.Path) -> None:
-    source = write_run(tmp_path, {**MINIMAL, "repeat": 3, "resources": {"repeat": 3}})
-    with pytest.raises(ExperimentCompileError, match="twice"):
-        compile_file(source, tmp_path / "launch.sh", tmp_path / "overlay.yaml")
 
 
 # immutability

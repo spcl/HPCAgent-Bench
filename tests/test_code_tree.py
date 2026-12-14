@@ -187,7 +187,7 @@ def test_submit_setup_job_submits_the_frozen_trees_services_sbatch(tmp_path: pat
         tmp_path,
         f". {CLUSTER / 'setup_nodes.sh'}\n. {CLUSTER / 'submit_common.sh'}\ncd {experiments}\n"
         f"submit_setup_job {env} some-setup 01:00:00",
-        SUBMIT="1",
+        SUBMITTING="1",
         PACK_AFTER="0",
         USER="tester",
         HPCAGENT_BENCH_REPO=str(live),

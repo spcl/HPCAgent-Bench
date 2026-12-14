@@ -637,7 +637,7 @@ def base_for(study: str, setup: str) -> str:
 
 def command(run_file: pathlib.Path, ceiling: pathlib.Path) -> str:
     """The ``submit.sh`` line that reruns owed slots from the experiment YAML beside the owed list,
-    held to ``ceiling``. Job flags (``$J``: ``SUBMIT=1``, the account, the partition) stay on the
+    held to ``ceiling``. Job flags (``$J``: ``--submit``, the account, the partition) stay on the
     command line; every experiment setting travels in the YAML."""
     return f"LIMITS_CEILING={ceiling} ../hpcagent_bench/cluster/submit.sh --experiment {run_file} $J"
 

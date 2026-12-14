@@ -77,7 +77,6 @@ event() {
     for pair in "$@"; do out+=", \"${pair%%=*}\": \"${pair#*=}\""; done
     printf '%s}\n' "${out}" >>"${EVENTS}"
 }
-[[ -z "${FUSED_AUTO_FREE:-}" ]] || { echo "launch_fused: FUSED_AUTO_FREE is gone: nodes are always released once nothing is queued; an @hold line keeps them" >&2; exit 2; }
 # A launcher on FUSED_NODES runs as a step on another launcher's nodes, which are not its own to release.
 AUTO_FREE=1
 [[ -z "${FUSED_NODES:-}" ]] || AUTO_FREE=0

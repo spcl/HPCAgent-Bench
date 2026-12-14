@@ -238,23 +238,9 @@ def launch_harnesses() -> tuple[str, ...]:
     return tuple(name for name in harnesses.runners() if name != harnesses.TUNER)
 
 
-#: ``submit.sh`` knobs of the submitting shell a staging must not inherit (each would rename or reshape the setup).
-LAUNCH_SCRUB: tuple[str, ...] = (
-    "DEADLINE",
-    "KERNELS_FILE",
-    "EXTRA_ENV_KV",
-    "SUBMIT",
-    "REPEAT",
-    "RECORD_STUDY",
-    "STAMP",
-    "AGENT_NODES",
-    "JUDGE_NODES",
-    "AGENTS_PER_NODE",
-    # Knobs a setup's name carries only when set, and the tree whose env.sh runs.
-    "TEMPERATURES",
-    "HARNESSES",
-    "OPT",
-)
+#: The submitting shell's variables a staging must not inherit beyond what ``submit.sh`` drops itself (its run keys):
+#: ``OPT`` names the tree whose ``env.sh`` runs.
+LAUNCH_SCRUB: tuple[str, ...] = ("OPT",)
 
 
 #: The problem line of a setup whose grading env cannot be rebuilt; ``worklist`` exits :data:`ENVLESS_EXIT` on one.

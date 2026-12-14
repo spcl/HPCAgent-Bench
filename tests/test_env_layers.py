@@ -4,7 +4,7 @@
 
 A base is ``[common]``, ``[site]``, a model's layers and one ``[experiment.*]`` entry (env_spec.py). A job reads a
 snapshot under ``.rendered/``, never the setup's re-stageable ``.env.<setup>``, so a later submission or
-``SUBMIT=0`` dry run of the same setup cannot rewrite what a PENDING job is about to read.
+``SUBMITTING=0`` dry run of the same setup cannot rewrite what a PENDING job is about to read.
 """
 
 import os
@@ -356,7 +356,7 @@ def test_the_job_gets_the_snapshot_not_the_setup_env(tmp_path: pathlib.Path) -> 
     (tmp_path / "site.env").write_text("")
     env = {
         "PATH": f"{stub_dir}:/usr/bin:/bin",
-        "SUBMIT": "1",
+        "SUBMITTING": "1",
         "SBATCH_ACCOUNT": "project",
         "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4",
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,

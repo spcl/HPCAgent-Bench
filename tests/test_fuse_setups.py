@@ -97,8 +97,5 @@ def test_a_fused_job_gets_one_judge_node_per_forty_agents_it_runs_at_once(tmp_pa
     assert fuse_setups.judge_nodes({"JUDGE_NODES": "4", "AGENTS_PER_JUDGE_NODE": "40"}, 41) == 4
     gang = {"JUDGE_NODES": "2", "AGENTS_PER_JUDGE_NODE": "40", "JUDGE_GANG_NODES": "2"}
     assert fuse_setups.judge_nodes(gang, 120) == 2
-    # Compat: the pre-rename JUDGE_AGENTS_PER_NODE spelling (an env rendered before the rename) still
-    # sizes judge nodes, and the canonical name wins when both are set.
-    assert fuse_setups.judge_nodes({"JUDGE_NODES": "1", "JUDGE_AGENTS_PER_NODE": "40"}, 41) == 2
-    both = {"JUDGE_NODES": "1", "AGENTS_PER_JUDGE_NODE": "100", "JUDGE_AGENTS_PER_NODE": "40"}
-    assert fuse_setups.judge_nodes(both, 41) == 1
+    # The pre-rename JUDGE_AGENTS_PER_NODE spelling sizes nothing.
+    assert fuse_setups.judge_nodes({"JUDGE_NODES": "1", "JUDGE_AGENTS_PER_NODE": "40"}, 41) == 1
