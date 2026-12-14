@@ -17,7 +17,15 @@ from collections.abc import Callable
 
 import pytest
 from hpcagent_agent import prompt_blocks
-from hpcagent_agent.driver import agent_driver, driver_env, driver_launch, driver_prompt, driver_records, driver_sandbox
+from hpcagent_agent.driver import (
+    agent_driver,
+    driver_env,
+    driver_launch,
+    driver_prompt,
+    driver_records,
+    driver_sandbox,
+    harnesses,
+)
 
 from hpcagent_bench import paths, prompt_build
 from tests.fresh_module import fresh, module_at
@@ -26,6 +34,7 @@ from tests.problem_facts import problem as problem_line
 REPO = paths.ROOT
 EXAMPLE = REPO / "hpcagent_bench" / "cluster"
 AGENT = REPO / "agent"
+PROMPTS = prompt_blocks.PROMPTS
 KERNEL = "loop_level_reasoning/argmax_value/argmax_value"
 #: Rendered before any test patches subprocess: the facts probe the toolchain.
 PROBLEM = problem_line(7, KERNEL, "optimize argmax_value")
@@ -82,7 +91,7 @@ def driver_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> t
         "HPCAGENT_BENCH_AGENT_CLAUDE_MODEL": "qwen38",
         "HPCAGENT_BENCH_AGENT_CLAUDE_MAX_TURNS": "400",
         "AGENT_SUBMISSION_MODE": "multi",
-        "AGENT_BUILD_FILE": str(AGENT / "build-c.md"),
+        "AGENT_BUILD_FILE": str(PROMPTS / "build-c.md"),
         "AGENT_START_STAGGER_SECONDS": "0",
     }.items():
         monkeypatch.setenv(key, value)
@@ -401,7 +410,7 @@ def test_a_runner_gets_the_claude_environment_minus_claudes_own_plus_the_runner_
     expected["HPCAGENT_BENCH_TIMEOUTS_JUDGE_S"] = "300"
     expected["HPCAGENT_BENCH_TIMEOUTS_JUDGE_S"] = "300"
     if harness == "miniswe":
-        expected["PATH"] = f"{AGENT / 'bin'}:{claude_env['PATH']}"
+        expected["PATH"] = f"{harnesses.TOOL_BIN}:{claude_env['PATH']}"
     if harness == "openhands":
         # OpenHands keeps its state in $HOME/.openhands, which must not land beside the agent's own submissions.
         expected["HOME"] = str(workdir / "home")
@@ -783,8 +792,8 @@ def test_a_stale_usage_file_from_an_earlier_run_is_not_billed_to_this_one(
 def materialize_prompts(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
     monkeypatch.delenv("KERNELS", raising=False)
     repo = tmp_path / "repo"
-    (repo / "agent").mkdir(parents=True)
-    shutil.copy(AGENT / "prompt.md", repo / "agent" / "prompt.md")
+    (repo / "agent" / prompt_blocks.PROMPT_SUBDIR).mkdir(parents=True)
+    shutil.copy(PROMPTS / "prompt.md", repo / "agent" / prompt_blocks.PROMPT_SUBDIR / "prompt.md")
     shared = tmp_path / "shared"
     monkeypatch.setenv("HPCAGENT_BENCH_IMAGE_PYTHON", sys.executable)
     subprocess.run(
@@ -800,23 +809,23 @@ def harness_prompt(overlay: str) -> str:
 
 def swapped_prompt(fragment: str, cli: bool) -> str:
     """prompt.md (section lines dropped) with the file-tools paragraph replaced by ``fragment``, built by hand."""
-    base = prompt_blocks.SECTION.sub("", (AGENT / "prompt.md").read_text(encoding="utf-8"))
+    base = prompt_blocks.SECTION.sub("", (PROMPTS / "prompt.md").read_text(encoding="utf-8"))
     start = base.index("Your file tools are `Read` and `Edit`")
     stop = base.index("\n\n", start) + 1
     head, tail = base[:start], base[stop:]
     if cli:
         head = head.replace("{{TOOLS}}", "{{TOOLS_CLI}}")
-        tail = tail.replace("{{HTTP_API}}\n", (AGENT / "http-api.md").read_text(encoding="utf-8"))
-    return head + (AGENT / fragment).read_text(encoding="utf-8") + tail
+        tail = tail.replace("{{HTTP_API}}\n", (PROMPTS / "http-api.md").read_text(encoding="utf-8"))
+    return head + (PROMPTS / fragment).read_text(encoding="utf-8") + tail
 
 
 def test_the_claude_setup_still_reads_prompt_md_byte_for_byte(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     shared = materialize_prompts(tmp_path, monkeypatch)
-    assert (shared / "prompt.md").read_bytes() == (AGENT / "prompt.md").read_bytes()
+    assert (shared / "prompt.md").read_bytes() == (PROMPTS / "prompt.md").read_bytes()
     staged = prompt_blocks.render(prompt_blocks.parse((shared / "prompt.md").read_text(encoding="utf-8")))
-    assert staged == prompt_blocks.SECTION.sub("", (AGENT / "prompt.md").read_text(encoding="utf-8"))
+    assert staged == prompt_blocks.SECTION.sub("", (PROMPTS / "prompt.md").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(
@@ -844,9 +853,9 @@ def test_the_cli_prompt_names_every_tool_bullet_as_its_shell_command(driver: typ
 def test_a_prompt_without_the_file_tools_block_refuses_a_harness_overlay(tmp_path: pathlib.Path) -> None:
     """Better a setup that fails resolving its prompt at launch than one that reads claude's tools."""
     agent = tmp_path / "agent"
-    shutil.copytree(AGENT / "prompt_overlays", agent / "prompt_overlays")
+    shutil.copytree(PROMPTS / "prompt_overlays", agent / "prompt_overlays")
     for name in ("tools-cli.md", "tools-native.md", "http-api.md"):
-        shutil.copy(AGENT / name, agent / name)
+        shutil.copy(PROMPTS / name, agent / name)
     (agent / "prompt.md").write_text("@@section intro@@\nbase rules\n{{TOOLS}}\n\n@@section task@@\n{{TASK}}\n")
     with pytest.raises(ValueError, match="no blocks"):
         prompt_build.resolve_layers(["harness-native"], agent=agent)

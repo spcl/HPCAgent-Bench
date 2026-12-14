@@ -41,7 +41,7 @@ overlays = ["repo"]
 | `skills` | page directories to stage; `lang` expands to the language pages for the setup, `*` to every shipped page except packet-tool manuals. Default: the page named like the key, when its source (the package, or the plugin) ships one |
 | `packets` | registered keys to compose, resolved recursively; each must exist and none may reach itself |
 | `env` | `KEY = value` switches; `${VAR}` is filled from the caller's environment |
-| `overlays` | prompt overlays its setups apply, in order ([prompts.md](../prompts.md)): a built-in name (`agent/prompt_overlays/<name>.yaml`) or `<plugin>:<path>` |
+| `overlays` | prompt overlays its setups apply, in order ([prompts.md](../prompts.md)): a built-in name (`agent/hpcagent_agent/prompt/prompt_overlays/<name>.yaml`) or `<plugin>:<path>` |
 | `tools` | MCP tools served only in this packet's setups; its `skills` pages become their manual |
 | `agents` | subagents it offers (a plugin's `agents/<name>.md`) |
 | `device` | `cpu`, `amd` or `nvidia`; resolving for a language that device does not run is refused |

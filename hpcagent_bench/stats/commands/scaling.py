@@ -86,8 +86,8 @@ class Options:
     print_width: float = 0.0
     kernels: list[str] = dataclasses.field(default_factory=list)
     no_torch_dist: bool = False
-    out: pathlib.Path = paths.ROOT / paths.PLOTS_DIR / "scaling"
-    table: pathlib.Path = paths.ROOT / paths.RESULTS_DIR / "scaling.csv"
+    out: pathlib.Path = paths.repo_root() / paths.PLOTS_DIR / "scaling"
+    table: pathlib.Path = paths.repo_root() / paths.RESULTS_DIR / "scaling.csv"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -131,8 +131,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-torch-dist", action="store_true", help="leave out the torch.distributed baseline curve (setup torch_dist)"
     )
-    parser.add_argument("--out", type=pathlib.Path, default=paths.ROOT / paths.PLOTS_DIR / "scaling")
-    parser.add_argument("--table", type=pathlib.Path, default=paths.ROOT / paths.RESULTS_DIR / "scaling.csv")
+    parser.add_argument("--out", type=pathlib.Path, default=paths.repo_root() / paths.PLOTS_DIR / "scaling")
+    parser.add_argument("--table", type=pathlib.Path, default=paths.repo_root() / paths.RESULTS_DIR / "scaling.csv")
     return parser
 
 

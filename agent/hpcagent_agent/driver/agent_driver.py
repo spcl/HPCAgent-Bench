@@ -269,7 +269,6 @@ def run_agent(
         prompt=prompt,
         prompt_file=prompt_file,
         mcp_config=mcp_config,
-        agent_dir=runtime,
         cwd=agent_dir,
         replica_root=replica_root,
         kernel=environment["KERNEL"],
