@@ -796,7 +796,7 @@ def holm(pvalues: Sequence[float]) -> list[float]:
 type Stratum = tuple[Sequence[float], Sequence[float]]
 
 
-@functools.cache
+@functools.lru_cache(maxsize=None, typed=True)
 def u_null(m: int, n: int) -> tuple[int, ...]:
     """The exact null distribution of the Mann-Whitney U of samples of ``m`` and ``n`` without ties: the number of
     orderings at each U = 0 .. m n (:func:`~hpcagent_bench.stats.summary.mann_whitney_null_counts`)."""
