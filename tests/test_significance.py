@@ -456,3 +456,14 @@ def test_mcnemar_matches_the_doubled_binomial_tail_it_replaced() -> None:
             expected = min(1.0, 2.0 * tail / 2**n)
             found = significance.mcnemar(significance.Discordant(only_left, only_right)).pvalue
             assert found == pytest.approx(expected, rel=1e-12, abs=0.0)
+
+
+@pytest.mark.parametrize("alpha", [0.0, 1.0, -0.1, 2.0, math.nan])
+def test_a_solve_rate_interval_refuses_an_alpha_outside_zero_and_one(alpha: float) -> None:
+    with pytest.raises(ValueError, match="need 0 < alpha < 1"):
+        significance.rate_interval(significance.Discordant(3, 1), 40, alpha)
+
+
+def test_a_tango_equivalence_refuses_a_nan_margin_instead_of_returning_a_nan_p() -> None:
+    with pytest.raises(ValueError, match="Tango score is NaN"):
+        significance.tango_equivalence(significance.Discordant(3, 1), 40, math.nan, 0.05)

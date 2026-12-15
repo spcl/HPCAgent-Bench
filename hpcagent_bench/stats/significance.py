@@ -460,19 +460,28 @@ def equivalence(
 
 def tango_score(pairs: Discordant, n: int, delta: float) -> float:
     """Tango's (1998) score statistic of H0 "solve rate of left minus that of right is ``delta``" on ``n`` paired
-    kernels, the variance taken at the maximum-likelihood discordant rate under H0. Falls as ``delta`` rises."""
+    kernels, the variance taken at the maximum-likelihood discordant rate under H0. Falls as ``delta`` rises. A NaN score
+    (a NaN ``delta``) raises: scipy's tails return NaN for it, and a NaN p reads as no test performed."""
     spread = pairs.only_left + pairs.only_right
     linear = (2 * n - pairs.only_left + pairs.only_right) * delta - spread
     # the discriminant is never negative in exact arithmetic; rounding can take it a hair below 0 near its root
     discriminant = max(0.0, linear * linear + 8 * n * pairs.only_right * delta * (1.0 - delta))
     constrained = (math.sqrt(discriminant) - linear) / (4 * n)
-    return (pairs.only_left - pairs.only_right - n * delta) / math.sqrt(n * (2.0 * constrained + delta * (1.0 - delta)))
+    score = (pairs.only_left - pairs.only_right - n * delta) / math.sqrt(
+        n * (2.0 * constrained + delta * (1.0 - delta))
+    )
+    if math.isnan(score):
+        raise ValueError(f"the Tango score is NaN for {pairs!r} on {n} kernels at delta {delta!r}")
+    return score
 
 
 def rate_interval(pairs: Discordant, n: int, alpha: float) -> tuple[float, float]:
     """The ``1 - alpha`` interval of the difference of two solve rates on ``n`` paired kernels that inverts
     :func:`tango_score`: every ``delta`` in (-1, 1) whose two-sided score test is not rejected, ends found by
-    bisection (the score falls as ``delta`` rises, so they form one interval)."""
+    bisection (the score falls as ``delta`` rises, so they form one interval). ``alpha`` outside (0, 1) raises:
+    scipy's quantile returns inf or NaN for it."""
+    if not 0.0 < alpha < 1.0:
+        raise ValueError(f"need 0 < alpha < 1; got alpha {alpha!r}")
     critical = float(scipy_stats().norm.isf(alpha / 2.0))
     observed = pairs.only_left - pairs.only_right
 
