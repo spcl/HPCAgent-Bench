@@ -44,9 +44,12 @@ __all__ = [
     "output_write_extents",
     "rebuilt_if",
     "refuse_captured_parameters",
+    "refuse_parameter_named_like_symbol",
     "refuse_unsound_callee",
     "render_helper_closure",
     "returns_removed",
+    "scalar_result_extents",
+    "sliced_scalar_parameters",
     "substituted_extent",
     "symbolic_float_arguments",
     "transitive_rename",
@@ -482,6 +485,70 @@ def symbolic_float_arguments(owner: ast.FunctionDef, hkir: KernelIR, symbols: se
     return named
 
 
+def scalar_result_extents(owner: ast.FunctionDef, name: str) -> list[str]:
+    """The names ``owner`` binds to a call of ``name`` and then reads as an extent: a slice bound or an allocation or
+    reshape shape.
+
+    A nested ``@dc.program`` hands its scalar result back as a data container, and dace takes an extent from a symbol
+    only (``unsupported operand type(s) for -: 'str' and 'int'`` on a slice bound, an unsolvable system on a shape)."""
+    results = {
+        target.id
+        for node in walk_nodes(owner)
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+        if isinstance(node.value.func, ast.Name) and node.value.func.id == name
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    extents: set[str] = set()
+    for node in walk_nodes(owner):
+        bounds: list[ast.AST] = [node] if isinstance(node, ast.Slice) else []
+        shape = shape_argument(node)
+        if shape is not None:
+            bounds.append(shape)
+        extents.update(n.id for bound in bounds for n in walk_nodes(bound) if isinstance(n, ast.Name))
+    return sorted(results & extents)
+
+
+def sliced_scalar_parameters(rendered: RenderedProgram) -> list[str]:
+    """The scalar parameters of ``rendered`` that its body reads in a slice bound.
+
+    A scalar parameter is a data container, and dace hoists a slice bound read from one into a symbol of its own per
+    NAME, so two slices cut with ``g * (c_in // groups)`` and the arrays they are contracted with share no extent it
+    can relate (``The input tensors' contracting modes must have the same length``, conv2d_gn_scale_maxpool_clamp's
+    ``_conv2d``)."""
+    scalars = {p.split(":", 1)[0].strip() for p in rendered.params if "[" not in p}
+    bounds = {
+        n.id
+        for stmt in rendered.body
+        for node in walk_nodes(stmt)
+        if isinstance(node, ast.Slice)
+        for n in walk_nodes(node)
+        if isinstance(n, ast.Name)
+    }
+    return sorted(scalars & bounds)
+
+
+def refuse_parameter_named_like_symbol(programs: Sequence[RenderedProgram]) -> None:
+    """Raise when one program's scalar parameter is spelled like a ``dc.symbol`` the module declares for another.
+
+    The module declares each symbol once, as a global every program reads, so a parameter of the same name is a
+    second quantity under it: dace binds the call's argument to the symbol, and the arrays it sizes disagree
+    (``could not broadcast input array from extents [2*features] into extents [c_in]``, unet_softmax's
+    ``_double_conv`` taking ``c_in = 2 * features`` beside a sibling that sizes with ``c_in``). Only the kept form is
+    refused, as in :func:`refuse_unsound_callee`."""
+    if common_frontend.HELPERS_KEPT_DISABLED.get():
+        return
+    symbols = {symbol for program in programs for symbol in program.symbol_names}
+    for program in programs:
+        for param in program.params:
+            pname = param.split(":", 1)[0].strip()
+            if pname in symbols and "[" not in param:
+                raise NotImplementedError(
+                    f"program {program.name!r} takes the scalar {pname!r}, which the module also declares as a "
+                    f"symbol; one name cannot carry both, so the helper must be inlined into its caller"
+                )
+
+
 def refuse_unsound_callee(
     rendered: RenderedProgram, name: str, owner: ast.FunctionDef, hkir: KernelIR, symbols: set[str]
 ) -> None:
@@ -493,14 +560,16 @@ def refuse_unsound_callee(
     kernel with the helper inlined, and the frontend sees a form that has always worked. A blocklist
     of kernel names would go stale on the next kernel; this degrades for kernels nobody has seen.
 
-    Three conditions, each read off the signature and the call site alone:
+    Five conditions, each read off the signature and the call site alone:
 
     * every symbol dace must solve from an argument shape is solvable -- see
       :func:`unsolvable_signature_symbols`;
     * every extent is integral, since an extent carrying a float literal reaches dace's symbolic
       layer as a ``sympy.Float`` and dies in a ``KeyError`` on its dtype table;
     * no scalar argument is a float built from a shape symbol, for the same dtype table -- see
-      :func:`symbolic_float_arguments`.
+      :func:`symbolic_float_arguments`;
+    * no scalar result is read as an extent -- see :func:`scalar_result_extents`;
+    * no scalar parameter is read in a slice bound -- see :func:`sliced_scalar_parameters`.
 
     Over-refusing is SAFE here and under-refusing is not: a refusal costs the kept-helper form for
     one kernel and the inlined form is emitted instead, while a miss is a program the frontend
@@ -550,6 +619,18 @@ def refuse_unsound_callee(
         raise NotImplementedError(
             f"program {name!r} is called with {symbolic_floats}, each a float built from a shape "
             f"symbol; dace has no dtype for the sympy.Float that reaches it"
+        )
+    sized = scalar_result_extents(owner, name)
+    if sized:
+        raise NotImplementedError(
+            f"program {name!r} returns a scalar that its caller reads as an extent ({sized}); dace takes an extent "
+            f"from a symbol, so the helper must be inlined into its caller"
+        )
+    sliced = sliced_scalar_parameters(rendered)
+    if sliced:
+        raise NotImplementedError(
+            f"program {name!r} slices with the scalar parameter {sliced}; dace cannot relate the extents of slices "
+            f"cut with a data container, so the helper must be inlined into its caller"
         )
 
 
