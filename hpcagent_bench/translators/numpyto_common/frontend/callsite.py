@@ -20,9 +20,11 @@ __all__ = [
     "build_callsite_stmts",
     "caller_side_shape",
     "caller_side_symbol",
+    "computes_array_argument",
     "fold_caller_shape_reads",
     "held_before",
     "held_before_table",
+    "materialise_argument",
     "reorder_helper_call_args",
     "scope_nodes",
     "shape_symbols",
@@ -300,6 +302,20 @@ def alloc_dtype(dtype: str) -> str:
     return PRECISION_ALLOC_DTYPE.get(dtype, f"np.{dtype}")
 
 
+def materialise_argument(tmp: str, shape: Sequence[str], dtype: str, arg: ast.expr) -> list[str]:
+    """The two statements that bind ``arg`` to a fresh contiguous temporary ``tmp`` of ``shape``."""
+    return [
+        f"{tmp} = np.empty(({', '.join(shape)},), dtype={alloc_dtype(dtype)})",
+        f"{tmp}[:] = {ast.unparse(arg)}",
+    ]
+
+
+def computes_array_argument(arg: ast.expr) -> bool:
+    """Whether ``arg`` is an expression that builds an array value (an operator, comparison or call), as opposed to
+    naming a buffer or a window of one (``x``, ``x[i]``), which a callee's pointer parameter can take as it is."""
+    return isinstance(arg, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.BoolOp, ast.IfExp, ast.Call))
+
+
 def build_callsite_stmts(
     lhs: ast.expr,
     name: str,
@@ -344,8 +360,7 @@ def build_callsite_stmts(
         if info is not None and not isinstance(arg, ast.Name):
             shp, dt = info
             atmp = f"__harg_{hidx}_{k}"
-            pre.append(f"{atmp} = np.empty(({', '.join(shp)},), dtype={alloc_dtype(dt)})")
-            pre.append(f"{atmp}[:] = {ast.unparse(arg)}")
+            pre.extend(materialise_argument(atmp, shp, dt, arg))
             call_srcs.append(atmp)
         else:
             call_srcs.append(ast.unparse(arg))
@@ -421,15 +436,15 @@ def reorder_helper_call_args(trees: list[ast.AST], helpers: list[KernelIR]) -> N
 
 
 class ReplaceStmts(ast.NodeTransformer):
-    """Replace specific ``Assign`` nodes (keyed by ``id``) with a stmt list."""
+    """Replace specific ``Assign`` and bare-call ``Expr`` statements (keyed by ``id``) with a stmt list."""
 
     __slots__ = ("mapping",)
 
     def __init__(self, mapping: dict[int, list[ast.stmt]]) -> None:
         self.mapping = mapping
 
-    def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
-        """Replace a mapped assignment with its statements."""
+    def replaced(self, node: ast.stmt) -> ast.stmt | list[ast.stmt]:
+        """The statements mapped to ``node``, or ``node`` itself when none is."""
         repl = self.mapping.get(id(node))
         if repl is None:
             return node
@@ -437,3 +452,11 @@ class ReplaceStmts(ast.NodeTransformer):
             ast.copy_location(s, node)
             ast.fix_missing_locations(s)
         return repl
+
+    def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
+        """Replace a mapped assignment with its statements."""
+        return self.replaced(node)
+
+    def visit_Expr(self, node: ast.Expr) -> ast.stmt | list[ast.stmt]:
+        """Replace a mapped bare call with its statements."""
+        return self.replaced(node)

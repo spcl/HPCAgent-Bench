@@ -18,7 +18,9 @@ from hpcagent_bench.translators.numpyto_common.frontend.callsite import (
     build_callsite_stmts,
     caller_side_shape,
     caller_side_symbol,
+    computes_array_argument,
     held_before,
+    materialise_argument,
     reorder_helper_call_args,
     shape_symbols,
 )
@@ -457,15 +459,9 @@ class HelperKirBuilder:
         return returned
 
     def build_by_value(self, site: Site) -> None:
-        """A scalar (by-value) or void helper. Compile-time call arguments are bound into the body
-        but every parameter slot stays: the call is left where the caller put it, so a ``None`` or
-        string argument, which no C or Fortran parameter has a type for, has no slot to fill."""
+        """A scalar (by-value) or void helper. Compile-time call arguments are bound into the body. A ``None`` or
+        string argument has no C or Fortran parameter type, so its slot leaves the signature and every call."""
         hfn, pnames = site.hfn, site.pnames
-        if any(has_no_native_value(a) for a in site.call.args):
-            raise NotImplementedError(
-                f"helper {site.hdef.name!r} returns by value and is called with a None or string argument, "
-                f"which no ABI carries; it must be inlined into its caller"
-            )
         call_consts: dict[str, ast.expr] = {}
         for pn, a in zip(pnames, site.call.args, strict=False):
             if literal_call_arg(a):
@@ -484,6 +480,7 @@ class HelperKirBuilder:
         calls = self.calls_of(site.hdef)
         if self.splice_tuple_returns(site, calls):
             return
+        self.drop_native_less_slots(site, calls, scalars, symbols)
         self.refuse_by_value_forms(site, arrays)
         # A kept helper is lowered as its own kernel, so it needs the kernel body's guards.
         reject_symbolic_axis(hfn)
@@ -495,6 +492,7 @@ class HelperKirBuilder:
         if extra_syms:
             self.thread_extra_symbols(site, calls, extra_syms)
             symbols.extend(SymbolDesc(name=s) for s in extra_syms)
+        self.materialise_array_arguments(site, calls, arrays)
         returns_value = any(isinstance(n, ast.Return) and n.value is not None for n in walk_nodes(hfn))
         self.out.append(
             KernelIR(
@@ -512,6 +510,85 @@ class HelperKirBuilder:
             )
         )
         self.scopes.append((hfn, arrays, scalars, symbols))
+
+    @staticmethod
+    def drop_native_less_slots(
+        site: Site, calls: list[tuple[ast.FunctionDef, ast.Call]], scalars: list[ScalarDesc], symbols: list[SymbolDesc]
+    ) -> None:
+        """Remove the parameters the first call binds to ``None`` or a string from the helper and from every call.
+
+        The literal is already folded into the body, so every call has to pass that same literal: the one
+        specialised body serves no other."""
+        name, pnames = site.hdef.name, site.pnames
+        dropped = {pn for pn, a in zip(pnames, site.call.args, strict=False) if has_no_native_value(a)}
+        if not dropped:
+            return
+        slots = [k for k, pn in enumerate(pnames) if pn in dropped]
+        for unused, call in calls:
+            passed = [call.args[k] for k in slots] if len(call.args) == len(pnames) else None
+            if passed is None or any(
+                not has_no_native_value(a) or literal_key(a) != literal_key(site.call.args[k])
+                for k, a in zip(slots, passed, strict=True)
+            ):
+                raise NotImplementedError(
+                    f"helper {name!r} is specialized on {sorted(dropped)} but another call site passes other "
+                    f"arguments there; give the two calls their own helper"
+                )
+        for unused, call in calls:
+            call.args = [a for k, a in enumerate(call.args) if k not in slots]
+        site.hfn.args.args = [a for a in site.hfn.args.args if a.arg not in dropped]
+        site.hfn.args.defaults = []
+        pnames[:] = [pn for pn in pnames if pn not in dropped]
+        scalars[:] = [sc for sc in scalars if sc.name not in dropped]
+        symbols[:] = [sy for sy in symbols if sy.name not in dropped]
+
+    def materialise_array_arguments(
+        self, site: Site, calls: list[tuple[ast.FunctionDef, ast.Call]], arrays: list[ArrayDesc]
+    ) -> None:
+        """Bind every array-expression argument of a by-value helper call to a temporary before the statement.
+
+        The helper's array parameter is a pointer, so ``_reduce(x * 2.0, n)`` cannot be passed as written;
+        the call site fills a contiguous temporary of the parameter's extent instead, as an array-returning
+        helper's call site does (:func:`build_callsite_stmts`)."""
+        by_name = {a.name: a for a in arrays}
+        for owner, call in calls:
+            wanted = [
+                (k, by_name[pn])
+                for k, (pn, arg) in enumerate(zip(site.pnames, call.args, strict=False))
+                if pn in by_name and computes_array_argument(arg)
+            ]
+            if not wanted:
+                continue
+            stmt = next(
+                (n for n in walk_nodes(owner) if isinstance(n, (ast.Assign, ast.Expr)) and n.value is call),
+                None,
+            )
+            if stmt is None:
+                raise NotImplementedError(
+                    f"helper {site.hdef.name!r} is called with the array expression "
+                    f"{ast.unparse(call.args[wanted[0][0]])!r} inside a larger expression, where no temporary "
+                    f"can be bound before the call"
+                )
+            oa, osc, osy = self.scope_of(owner)
+            arr_by = {a.name: a for a in oa}
+            held = (
+                {sy.name for sy in osy}
+                | set(arr_by)
+                | {sc.name for sc in osc}
+                | set(shape_symbols(oa))
+                | {a.arg for a in owner.args.args}
+                | held_before(owner, stmt)
+            )
+            pre: list[str] = []
+            for k, desc in wanted:
+                shape = caller_side_shape(
+                    [str(t) for t in desc.shape], held, site.pnames, call.args, site.hfn, site.hdef.name, arr_by
+                )
+                tmp = f"__harg_{site.hidx}_{len(self.callsite_rewrites.get(id(owner), {}))}_{k}"
+                pre.extend(materialise_argument(tmp, shape, desc.dtype, call.args[k]))
+                call.args[k] = name_(tmp)
+            self.callsite_rewrites.setdefault(id(owner), {})[id(stmt)] = [*ast.parse("\n".join(pre)).body, stmt]
+            self.rewrote(owner)
 
     def calls_of(self, hdef: ast.FunctionDef) -> list[tuple[ast.FunctionDef, ast.Call]]:
         """Every call of ``hdef`` with its owning tree. An already-built sibling is represented by its
