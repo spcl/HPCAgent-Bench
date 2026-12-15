@@ -240,7 +240,7 @@ def rewrite_returns_to_outparam(hfn: ast.FunctionDef, hret: str) -> None:
 def literal_call_arg(arg: ast.expr) -> bool:
     """Whether a call argument is compile-time in the callee's body.
 
-    A literal TUPLE is as compile-time as a scalar literal and has to be treated the same way:
+    A literal TUPLE, the empty one included (``spatial=()`` fixes a reshape's rank), is as compile-time as a scalar literal and has to be treated the same way:
     ``_adaptive_avg_pool3d(h3, (1, 1, 1), ...)`` guards its whole body on ``output_size == (1, 1, 1)``
     and indexes ``output_size[0]``. A tuple of caller names (``_group_norm(.., (dim1, dim2))``) has a fixed
     length and rank effect too, so it folds the same way; the names it carries reach the body as shape
@@ -250,11 +250,7 @@ def literal_call_arg(arg: ast.expr) -> bool:
     """
     if isinstance(arg, ast.Constant):
         return True
-    return (
-        isinstance(arg, (ast.Tuple, ast.List))
-        and bool(arg.elts)
-        and all(isinstance(e, (ast.Constant, ast.Name)) for e in arg.elts)
-    )
+    return isinstance(arg, (ast.Tuple, ast.List)) and all(isinstance(e, (ast.Constant, ast.Name)) for e in arg.elts)
 
 
 def literal_key(arg: ast.expr) -> ConstArg:
