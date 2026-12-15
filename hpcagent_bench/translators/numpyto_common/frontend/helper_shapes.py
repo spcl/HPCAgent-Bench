@@ -43,6 +43,7 @@ __all__ = [
     "rank_folded_copy",
     "reads_no_array",
     "scalar_value_names",
+    "select_tuple_element",
     "statements_in_order",
     "structure_key",
     "target_shape_is_the_call_itself",
@@ -70,6 +71,18 @@ def helper_return_array_shape(
         return None
     res = resolve_array_ref(fn, lhs, arr_by)
     return (list(res[0]), res[1]) if res is not None else None
+
+
+def unpacks_helper_call(stmt: ast.stmt, helper_names: frozenset[str]) -> bool:
+    """Whether ``stmt`` is ``a, b = h(...)`` for a user helper ``h``."""
+    return (
+        isinstance(stmt, ast.Assign)
+        and len(stmt.targets) == 1
+        and isinstance(stmt.targets[0], ast.Tuple)
+        and isinstance(stmt.value, ast.Call)
+        and isinstance(stmt.value.func, ast.Name)
+        and stmt.value.func.id in helper_names
+    )
 
 
 def name_assign(stmt: ast.stmt) -> bool:
@@ -114,9 +127,14 @@ def propagate_local_extents(
     like an ufunc would answer with its arguments' extent, a wrong buffer that no check sees, so a
     helper-call local that did not resolve is left out of the table instead.
     """
-    stmts = [(st, nested) for st, nested in statements_in_order(hfn.body) if name_assign(st)]
-    assigns = [(st, nested) for st, nested in stmts if isinstance(st, ast.Assign)]
-    named = [(st, st.targets[0], nested) for st, nested in assigns if isinstance(st.targets[0], ast.Name)]
+    named: list[tuple[ast.Assign, ast.Name, bool]] = []
+    for st, nested in statements_in_order(hfn.body):
+        if name_assign(st):
+            assert isinstance(st, ast.Assign) and isinstance(st.targets[0], ast.Name)
+            named.append((st, st.targets[0], nested))
+        elif unpacks_helper_call(st, helper_names):
+            assert isinstance(st, ast.Assign) and isinstance(st.targets[0], ast.Tuple)
+            named.extend((st, t, nested) for t in st.targets[0].elts if isinstance(t, ast.Name))
     bindings: dict[str, int] = {}
     for unused, target, nested_ in named:
         bindings[target.id] = bindings.get(target.id, 0) + 1
@@ -458,8 +476,9 @@ def helper_call_local_arrays(
     for node in walk_nodes(owner_fn):
         if isinstance(node, ast.Assign):
             for target in node.targets:
-                if isinstance(target, ast.Name):
-                    bindings[target.id] = bindings.get(target.id, 0) + 1
+                for bound in target.elts if isinstance(target, ast.Tuple) else [target]:
+                    if isinstance(bound, ast.Name):
+                        bindings[bound.id] = bindings.get(bound.id, 0) + 1
     held = (
         {s.name for s in sym_by.values()}
         | {a.name for a in arr_by.values()}
@@ -496,32 +515,44 @@ def helper_call_local_arrays(
         scalar_names = set(base_scalars)
         per_binding: dict[str, list[tuple[str, ...]]] = {}
         for site in sites:
-            if len(site.targets) != 1 or not isinstance(site.targets[0], ast.Name):
+            if len(site.targets) != 1:
                 continue
-            name = site.targets[0].id
             call = site.value
-            count = bindings.get(name, 0)
-            if name in arr_by or count == 0 or (count > 1 and not rebound_ok):
-                continue
-            site_held = held | before.get(id(site), before[None])
-            desc: ArrayDesc | None = None
-            if (
+            calls_helper = (
                 isinstance(call, ast.Call)
                 and isinstance(call.func, ast.Name)
                 and call.func.id in hdefs
                 and not call.keywords
-            ):
-                desc = helper_call_local(call, hdefs, known, sca_by, sym_by, owner_fn, site_held, name)
-            else:
-                desc = plain_local_array(site, known, scalar_names, site_held)
-                if desc is None and reads_no_array(call, known):
-                    scalar_names.add(name)
-            if desc is None:
+            )
+            unpacked = isinstance(site.targets[0], ast.Tuple)
+            if unpacked and not calls_helper:
                 continue
-            per_binding.setdefault(name, []).append(tuple(str(s) for s in desc.shape))
-            if name not in found:
-                known[name] = desc
-                found[name] = desc
+            # ``a, b = h(...)`` binds each name to one element of the helper's returned tuple.
+            first = site.targets[0]
+            for element, target in enumerate(first.elts if isinstance(first, ast.Tuple) else [first]):
+                if not isinstance(target, ast.Name):
+                    continue
+                name = target.id
+                count = bindings.get(name, 0)
+                if name in arr_by or count == 0 or (count > 1 and not rebound_ok):
+                    continue
+                site_held = held | before.get(id(site), before[None])
+                desc: ArrayDesc | None = None
+                if calls_helper:
+                    assert isinstance(call, ast.Call)
+                    desc = helper_call_local(
+                        call, hdefs, known, sca_by, sym_by, owner_fn, site_held, name, element if unpacked else None
+                    )
+                else:
+                    desc = plain_local_array(site, known, scalar_names, site_held)
+                    if desc is None and reads_no_array(call, known):
+                        scalar_names.add(name)
+                if desc is None:
+                    continue
+                per_binding.setdefault(name, []).append(tuple(str(s) for s in desc.shape))
+                if name not in found:
+                    known[name] = desc
+                    found[name] = desc
         settled = all(
             len(shapes) == bindings[name] and len(set(shapes)) == 1
             for name, shapes in per_binding.items()
@@ -536,6 +567,22 @@ def helper_call_local_arrays(
     return found if settled else sweep(False)[0]
 
 
+def select_tuple_element(hfn: ast.FunctionDef, element: int) -> None:
+    """``return a, b, c`` -> ``return b`` (``element`` 1), in every return that is a tuple of that many."""
+
+    class Select(ast.NodeTransformer):
+        __slots__ = ()
+
+        def visit_Return(self, node: ast.Return) -> ast.stmt:
+            """Return only the chosen element of a returned tuple."""
+            if isinstance(node.value, ast.Tuple) and element < len(node.value.elts):
+                return ast.copy_location(ast.Return(value=node.value.elts[element]), node)
+            return node
+
+    Select().visit(hfn)
+    ast.fix_missing_locations(hfn)
+
+
 def helper_call_local(
     call: ast.Call,
     hdefs: dict[str, ast.FunctionDef],
@@ -545,8 +592,12 @@ def helper_call_local(
     owner_fn: ast.FunctionDef,
     site_held: set[str],
     name: str,
+    element: int | None = None,
 ) -> ArrayDesc | None:
     """The descriptor a caller local gets from the USER HELPER whose call binds it, or ``None``.
+
+    ``element`` is the position of the helper's returned tuple the local is unpacked from: the helper is
+    asked as if it returned that element alone.
 
     The helper is asked with this site's literal arguments already bound into a COPY of its body,
     the same specialisation :func:`build_helper_kirs` performs before it reads any extent. Asked
@@ -563,6 +614,8 @@ def helper_call_local(
         return None
     consts = {pn: a for pn, a in zip(pnames, call.args, strict=False) if literal_call_arg(a)}
     hfn = copy.deepcopy(hfn)
+    if element is not None:
+        select_tuple_element(hfn, element)
     if consts:
         bind_call_constants(hfn, consts)
     # The helper's names, renamed off the caller's as build_helper_kirs renames them: the return

@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, walk_nodes
+from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_RE
 from hpcagent_bench.translators.numpyto_common.frontend.axes import reject_symbolic_axis, reject_unsupported_slices
 from hpcagent_bench.translators.numpyto_common.frontend.body_rewrites import FoldSliceLocals, native_desugar
 from hpcagent_bench.translators.numpyto_common.frontend.callsite import (
@@ -64,6 +65,15 @@ from hpcagent_bench.translators.numpyto_common.frontend.tuple_helpers import (
     fold_call_arg_constant,
     rewrite_helper_axes,
     tuple_template_for_call,
+)
+from hpcagent_bench.translators.numpyto_common.frontend.tuple_returns import (
+    TupleElement,
+    build_tuple_callsite_stmts,
+    drop_tuple_returns,
+    expand_forwarded_tuples,
+    rewrite_tuple_returns_to_outparams,
+    tuple_arity,
+    tuple_elements,
 )
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, KernelIR, ScalarDesc, SymbolDesc
 
@@ -297,6 +307,7 @@ class HelperKirBuilder:
             {s.name for s in self.parent.scalars if dtypes.is_integer(s.dtype)} | {s.name for s in self.parent.symbols}
         )
         strip_integer_casts(self.kernel_fn, frozenset(h.name for h in self.helper_defs), integers)
+        expand_forwarded_tuples(self.helper_defs)
         # Lift helper calls nested in expressions into assignments: the assignment target is what
         # classifies the return as an array.
         hoist = HoistMultiStmtHelpers({h.name: h for h in self.helper_defs}, every_form=True)
@@ -481,35 +492,124 @@ class HelperKirBuilder:
         if self.splice_tuple_returns(site, calls):
             return
         self.drop_native_less_slots(site, calls, scalars, symbols)
-        self.refuse_by_value_forms(site, arrays)
+        elements = self.tuple_layout(site, calls)
+        self.refuse_by_value_forms(site, arrays, returns_tuple=tuple_arity(hfn) is not None)
         # A kept helper is lowered as its own kernel, so it needs the kernel body's guards.
         reject_symbolic_axis(hfn)
         reject_unsupported_slices(hfn)
         reject_subscripted_scalar_params(hfn, scalars, site.hdef.name)
         widen_counting_scalar_params(hfn, scalars)
         mark_written_outputs(hfn, arrays)
+        outs = [f"__hret_{site.hidx}_{k}" for k in range(len(elements))]
+        arrays.extend(
+            ArrayDesc(name=out, dtype=el.dtype, shape=el.shape, is_output=True)
+            for out, el in zip(outs, elements, strict=True)
+        )
         extra_syms = sorted(s for s in shape_symbols(arrays) if s not in set(pnames))
         if extra_syms:
             self.thread_extra_symbols(site, calls, extra_syms)
             symbols.extend(SymbolDesc(name=s) for s in extra_syms)
         self.materialise_array_arguments(site, calls, arrays)
+        if outs:
+            rewrite_tuple_returns_to_outparams(hfn, outs)
         returns_value = any(isinstance(n, ast.Return) and n.value is not None for n in walk_nodes(hfn))
         self.out.append(
             KernelIR(
                 tree=hfn,
                 kernel_name=site.hdef.name,
                 short_name=site.hdef.name,
-                input_args=list(pnames) + extra_syms,
+                input_args=list(pnames) + extra_syms + outs,
                 symbols=symbols,
                 arrays=arrays,
                 scalars=scalars,
                 source_path=self.parent.source_path,
                 inlined_consts=site.hconsts,
-                # Void when nothing is returned: a "scalar" helper gets a result slot in C/Fortran.
-                return_kind="scalar" if returns_value else None,
+                # Void when nothing is returned: a "scalar" helper gets a result slot in C/Fortran. A tuple's
+                # out-parameters are written like an array return's.
+                return_kind=outs[0] if outs else "scalar" if returns_value else None,
             )
         )
         self.scopes.append((hfn, arrays, scalars, symbols))
+        if elements:
+            self.bind_tuple_calls(site, calls, elements)
+
+    def tuple_layout(self, site: Site, calls: list[tuple[ast.FunctionDef, ast.Call]]) -> list[TupleElement]:
+        """The out-parameters of the tuple the helper returns: none when it returns no tuple, and none when
+        every call discards the result (its returns are then dropped, as a helper that updates its arguments
+        in place and returns them has no other effect)."""
+        hfn = site.hfn
+        if tuple_arity(hfn) is None:
+            return []
+        if all(self.owner_statement(owner, call, bare=True) is not None for owner, call in calls):
+            drop_tuple_returns(hfn)
+            return []
+        return tuple_elements(
+            hfn,
+            site.pnames,
+            site.call.args,
+            site.oarr_by,
+            site.osca_by,
+            site.osym_by,
+            site.owner_fn,
+            [h for h in self.helper_defs if h is not site.hdef],
+        )
+
+    @staticmethod
+    def owner_statement(owner: ast.FunctionDef, call: ast.Call, bare: bool = False) -> ast.stmt | None:
+        """The statement of ``owner`` whose value is exactly ``call``: an assignment, or a bare call statement
+        (the only one when ``bare``). ``None`` when the call sits inside a larger expression."""
+        kinds = (ast.Expr,) if bare else (ast.Assign, ast.Expr)
+        return next((n for n in walk_nodes(owner) if isinstance(n, kinds) and n.value is call), None)
+
+    def caller_names(self, owner: ast.FunctionDef, stmt: ast.stmt) -> set[str]:
+        """What ``owner`` can name where ``stmt`` runs: its descriptors, parameters and the locals bound before."""
+        oa, osc, osy = self.scope_of(owner)
+        return (
+            {sy.name for sy in osy}
+            | {a.name for a in oa}
+            | {sc.name for sc in osc}
+            | set(shape_symbols(oa))
+            | {a.arg for a in owner.args.args}
+            | held_before(owner, stmt)
+        )
+
+    def bind_tuple_calls(
+        self, site: Site, calls: list[tuple[ast.FunctionDef, ast.Call]], elements: list[TupleElement]
+    ) -> None:
+        """Rewrite every ``a, b = h(...)`` call into the buffers' allocation, the call and the targets' binding."""
+        name = site.hdef.name
+        for owner, call in calls:
+            stmt = self.owner_statement(owner, call)
+            if stmt is None or (isinstance(stmt, ast.Assign) and not isinstance(stmt.targets[0], ast.Tuple)):
+                raise NotImplementedError(
+                    f"helper {name!r} returns a tuple that its call {ast.unparse(call)!r} does not unpack "
+                    f"into names, so its out-parameters have no targets"
+                )
+            targets: list[ast.expr | None] = [None] * len(elements)
+            if isinstance(stmt, ast.Assign):
+                unpacked = stmt.targets[0]
+                assert isinstance(unpacked, ast.Tuple)
+                if len(unpacked.elts) != len(elements) or any(isinstance(t, ast.Starred) for t in unpacked.elts):
+                    raise NotImplementedError(
+                        f"helper {name!r} returns {len(elements)} values but {ast.unparse(stmt)!r} unpacks another count"
+                    )
+                targets = list(unpacked.elts)
+            oa = self.scope_of(owner)[0]
+            arr_by = {a.name: a for a in oa}
+            held = self.caller_names(owner, stmt)
+            shapes = [
+                list(el.shape)
+                if el.scalar
+                else caller_side_shape([str(t) for t in el.shape], held, site.pnames, call.args, site.hfn, name, arr_by)
+                for el in elements
+            ]
+            rewrites = self.callsite_rewrites.setdefault(id(owner), {})
+            reads = frozenset(ident for arg in call.args for ident in IDENT_RE.findall(ast.unparse(arg)))
+            bound = build_tuple_callsite_stmts(
+                targets, call, elements, shapes, f"{site.hidx}_{len(rewrites)}", frozenset(a.name for a in oa), reads
+            )
+            rewrites[id(stmt)] = [*rewrites.get(id(stmt), [stmt])[:-1], *bound]
+            self.rewrote(owner)
 
     @staticmethod
     def drop_native_less_slots(
@@ -559,26 +659,15 @@ class HelperKirBuilder:
             ]
             if not wanted:
                 continue
-            stmt = next(
-                (n for n in walk_nodes(owner) if isinstance(n, (ast.Assign, ast.Expr)) and n.value is call),
-                None,
-            )
+            stmt = self.owner_statement(owner, call)
             if stmt is None:
                 raise NotImplementedError(
                     f"helper {site.hdef.name!r} is called with the array expression "
                     f"{ast.unparse(call.args[wanted[0][0]])!r} inside a larger expression, where no temporary "
                     f"can be bound before the call"
                 )
-            oa, osc, osy = self.scope_of(owner)
-            arr_by = {a.name: a for a in oa}
-            held = (
-                {sy.name for sy in osy}
-                | set(arr_by)
-                | {sc.name for sc in osc}
-                | set(shape_symbols(oa))
-                | {a.arg for a in owner.args.args}
-                | held_before(owner, stmt)
-            )
+            arr_by = {a.name: a for a in self.scope_of(owner)[0]}
+            held = self.caller_names(owner, stmt)
             pre: list[str] = []
             for k, desc in wanted:
                 shape = caller_side_shape(
@@ -647,15 +736,14 @@ class HelperKirBuilder:
         return True
 
     @staticmethod
-    def refuse_by_value_forms(site: Site, arrays: list[ArrayDesc]) -> None:
-        """Refuse what a by-value helper cannot emit: a tuple return (one C return slot), or a return
-        of its own allocation (the value belongs in an out-param the call site does not have)."""
+    def refuse_by_value_forms(site: Site, arrays: list[ArrayDesc], returns_tuple: bool) -> None:
+        """Refuse what a by-value helper cannot emit: a single value unpacked into several names (one C return
+        slot), or a return of its own allocation (the value belongs in an out-param the call site does not have)."""
         hfn, name = site.hfn, site.hdef.name
-        if isinstance(site.lhs, ast.Tuple) or any(
-            isinstance(n, ast.Return) and isinstance(n.value, ast.Tuple) for n in walk_nodes(hfn)
-        ):
+        if isinstance(site.lhs, ast.Tuple) and not returns_tuple:
             raise NotImplementedError(
-                f"helper {name!r} returns a tuple; it has no standalone ABI and must be inlined into its caller"
+                f"helper {name!r} is unpacked into several names but returns one value; "
+                f"it has no standalone ABI and must be inlined into its caller"
             )
         # The helper's own params are the scope its local allocations resolve against.
         harr_by = {a.name: a for a in arrays}
