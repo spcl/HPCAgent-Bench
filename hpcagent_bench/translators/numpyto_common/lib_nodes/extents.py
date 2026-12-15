@@ -82,6 +82,7 @@ __all__ = [
     "inner_spec",
     "is_integer_expr",
     "iter_extent_of",
+    "matmul_call_extent",
     "matmul_extent",
     "method_extent",
     "method_reshape_extent",
@@ -628,6 +629,14 @@ def swapaxes_extent(attr: str, expr: ast.Call, shape_table: ShapeTable) -> CallS
     return tuple(out)
 
 
+def matmul_call_extent(attr: str, expr: ast.Call, shape_table: ShapeTable) -> CallSize:
+    """``np.matmul(a, b)`` is ``a @ b``. Unsized it fell to the elementwise rule, which answers with the first
+    operand's extent: ``np.matmul(q, k^T)`` over (B, H, S, E) came out (B, H, S, E) instead of (B, H, S, S)."""
+    if len(expr.args) != 2 or expr.keywords:
+        return UNHANDLED
+    return matmul_extent(ast.BinOp(left=expr.args[0], op=ast.MatMult(), right=expr.args[1]), shape_table)
+
+
 def moveaxis_extent(attr: str, expr: ast.Call, shape_table: ShapeTable) -> CallSize:
     """numpy's own algorithm: drop the source axis, reinsert it at the destination among what is
     left. Unsized, the call would survive to the emitter as an unsupported ``np.moveaxis``."""
@@ -976,6 +985,7 @@ NP_CALL_EXTENT: dict[str, Callable[[str, ast.Call, ShapeTable], CallSize]] = {
     "reshape": reshape_call_extent,
     "transpose": transpose_extent,
     "swapaxes": swapaxes_extent,
+    "matmul": matmul_call_extent,
     "moveaxis": moveaxis_extent,
     "expand_dims": expand_dims_extent,
     "squeeze": squeeze_extent,

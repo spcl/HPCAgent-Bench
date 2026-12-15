@@ -78,7 +78,6 @@ __all__ = [
     "DACE_PIPELINES",
     "DACE_SUPPLIED_FLAGS",
     "GPU_RESIDENT_STORAGE",
-    "NEW_GPU_OFFLOADING",
     "PARALLEL_CODEGEN",
     "PARALLEL_FUSION_ROUNDS",
     "PIPELINES_BY_NAME",
@@ -528,14 +527,11 @@ def enforce_gpu_residency(sdfg: dace.SDFG) -> None:
 #: Three optimizers x two targets, all offloading last. ``autoopt`` uses the classic generators (byte-identical to
 #: upstream); ``parallel`` the classic CPU and new GPU generator; ``canon`` the new ones. Every tuple sets the same
 #: keys: ``apply_pipeline_config`` writes process-global config, so an omitted key would be inherited.
-NEW_GPU_OFFLOADING: tuple[tuple[str, ...], bool] = (("optimizer", "new_gpu_offloading_pass"), True)
-
 CLASSIC_CODEGEN: tuple[tuple[tuple[str, ...], str | bool], ...] = (
     (("compiler", "cpu", "implementation"), "legacy"),
     (("compiler", "cuda", "implementation"), "legacy"),
     (("compiler", "emit_tree_reductions"), False),
     (("compiler", "cpu", "explicit_copy"), False),
-    NEW_GPU_OFFLOADING,
 )
 #: The classic CPU generator and the new GPU one: the knobs the classic CPU generator reads keep
 #: their classic values (the new GPU generator ignores them).
@@ -544,7 +540,6 @@ PARALLEL_CODEGEN: tuple[tuple[tuple[str, ...], str | bool], ...] = (
     (("compiler", "cuda", "implementation"), "experimental"),
     (("compiler", "emit_tree_reductions"), False),
     (("compiler", "cpu", "explicit_copy"), False),
-    NEW_GPU_OFFLOADING,
 )
 #: Stated for canon too (the experimental generators ignore them) to keep the key sets identical.
 #: The ``codegen_params`` scalar-ABI axis (``const_scalar_abi``/``heap_ptr_restrict``/``scalar_decl``)
@@ -554,7 +549,6 @@ READABLE_CODEGEN: tuple[tuple[tuple[str, ...], str | bool], ...] = (
     (("compiler", "cuda", "implementation"), "experimental"),
     (("compiler", "emit_tree_reductions"), True),
     (("compiler", "cpu", "explicit_copy"), True),
-    NEW_GPU_OFFLOADING,
 )
 
 

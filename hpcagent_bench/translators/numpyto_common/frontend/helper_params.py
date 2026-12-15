@@ -11,6 +11,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.inlining import collect_
 from hpcagent_bench.translators.numpyto_common.frontend.shapes import resolve_array_ref
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, ScalarDesc, SymbolDesc, descs
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import DIM_IDENT_RE
+from hpcagent_bench.translators.numpyto_common.subscripts import slices_array_argument
 
 __all__ = [
     "MAX_ARG_DEPTH",
@@ -341,11 +342,18 @@ def rename_dims(dim: str, renamed: dict[str, str]) -> str:
 
 
 def is_temporary(arg: ast.expr, formal: set[str] | None) -> bool:
-    """Whether a call argument is a buffer the caller allocates -- a local, or anything but a bare name,
-    which the call site materialises into one (``relu(input @ w1 + b1)``, a slice ``w[0]``:
+    """Whether a call argument is a buffer the caller allocates -- a local, or an expression the call site
+    materialises into one (``relu(input @ w1 + b1)``, a bounded window ``w[a:b]``:
     :func:`~hpcagent_bench.translators.numpyto_common.frontend.callsite.build_callsite_stmts`) --
-    rather than one of the caller's own parameters, passed through in its storage dtype."""
-    return formal is not None and not (isinstance(arg, ast.Name) and arg.id in formal)
+    rather than one of the caller's own parameters or an index into one, passed through in its storage dtype."""
+    if formal is None:
+        return False
+    # An index chain (``w[0]``, ``w[k][1]``) of a parameter is a pointer offset into it, in its storage dtype: only a
+    # bounded window is copied into a buffer of the caller's own (:func:`slices_array_argument`).
+    base = arg
+    while isinstance(base, ast.Subscript) and not slices_array_argument(base):
+        base = base.value
+    return not (isinstance(base, ast.Name) and base.id in formal)
 
 
 def reject_subscripted_scalar_params(hfn: ast.FunctionDef, scalars: list[ScalarDesc], name: str) -> None:

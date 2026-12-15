@@ -168,7 +168,7 @@ def test_none_or_tuple_helper_two_unpacks_of_one_sentinel_still_refuses() -> Non
         "   for idx in range(lo, hi):\n"
         "    out[ol_lo + (idx - lo) * stride] += x[idx] * weight[k]\n"
     )
-    with pytest.raises(NotImplementedError, match=r"_tap_range.*returns a tuple"):
+    with pytest.raises(NotImplementedError, match=r"_tap_range.*out-parameters have no one layout"):
         kir_for(
             src,
             "f",
@@ -208,7 +208,7 @@ def test_none_or_tuple_helper_wrong_guard_shape_still_refuses() -> None:
     # return slot and nothing classifies which member of ``lo, hi, ol_lo, ol_hi`` is an out-param.
     # Refused while the helper is CLASSIFIED rather than while its body is emitted, so every
     # backend gets the same answer from one place (the emit-time refusal was C's alone).
-    with pytest.raises(NotImplementedError, match=r"_tap_range.*returns a tuple"):
+    with pytest.raises(NotImplementedError, match=r"_tap_range.*out-parameters have no one layout"):
         kir_for(
             src,
             "f",
