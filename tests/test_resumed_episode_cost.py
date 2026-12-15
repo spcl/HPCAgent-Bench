@@ -26,7 +26,6 @@ import pandas as pd
 
 from hpcagent_bench.results import extract, extract_rows, studies
 from hpcagent_bench.stats import population_answers
-from tests import results_seed
 from tests.fresh_module import module_at
 
 KERNEL = "fuse_stencil_through_transient"
@@ -113,10 +112,9 @@ def shard(job_dir: pathlib.Path, rank: int, label: str, ts_ms: int) -> None:
         conn.commit()
 
 
-def extracted(tmp_path: pathlib.Path, schema_before_causes: bool = False, **fields: object) -> pd.DataFrame:
+def extracted(tmp_path: pathlib.Path, **fields: object) -> pd.DataFrame:
     """One episode through the production path: record -> job DB -> extracted observations, read back from the
-    observations sqlite file. ``schema_before_causes`` rewinds the job DB to user_version 24 first, the columns
-    of 25 dropped, as a database written before causes is."""
+    observations sqlite file."""
     from hpcagent_bench.cluster import merge_results
 
     job_dir = tmp_path / str(JOB)
@@ -124,8 +122,6 @@ def extracted(tmp_path: pathlib.Path, schema_before_causes: bool = False, **fiel
     write_record(job_dir, 0, **fields)
     out = job_dir / "results.db"
     merge_results.merge(job_dir, out)
-    if schema_before_causes:
-        results_seed.as_version(out, 24)
     database = extract_rows.Database(out, "r", out.parent, str(JOB))
     rows = extract_rows.read_db(database, "", frozenset(), 0).observations
     observations = tmp_path / "observations.db"
@@ -151,17 +147,6 @@ def test_the_episode_row_carries_the_cause_and_the_void_tokens_apart_from_the_co
     episodes = population_answers.episode_tokens(frame)
     assert episodes.tokens.tolist() == [COUNTED_TOKENS]
     assert episodes[population_answers.VOID_COLUMN].tolist() == [VOID_TOKENS]
-
-
-def test_a_database_from_before_causes_loads_and_reads_as_the_former_default(tmp_path: pathlib.Path) -> None:
-    """A user_version 24 file has no cause and no void column: read as its in-place upgrade stores it
-    (``void_effective_tokens`` 0, docs/results_db.md), the earlier attempts' ``tokens_crashed`` counted, the cause blank."""
-    frame = extracted(tmp_path, schema_before_causes=True, attempts=3, tokens_effective_crashed=CRASHED_TOKENS)
-    (row,) = frame[frame.row_kind == "episode"].to_dict("records")
-    assert row["tokens_void"] == 0
-    assert row["episode_cause"] in ("", None) or pd.isna(row["episode_cause"])
-    assert population_answers.kernel_tokens(frame).to_dict() == {KERNEL: COUNTED_TOKENS}
-    assert population_answers.slot_tokens(frame)[population_answers.VOID_COLUMN].tolist() == [0.0]
 
 
 # -- the rules on frames of the production shape ---------------------------------

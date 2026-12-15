@@ -50,7 +50,7 @@ def test_a_figure_that_colours_a_whole_unregistered_set_warns_once_per_entity(
     """A builder hands the palette a whole column at once, so the warning has to survive the batch
     call and not only the scalar one."""
     with caplog.at_level(logging.WARNING, logger=palette.LOG.name):
-        palette.colors(["cpf-src", "mystery-one", "mystery-two"])
+        palette.colors(["cpf-cpu", "mystery-one", "mystery-two"])
     assert caplog.text.count("is not registered") == 2
 
 
@@ -64,12 +64,12 @@ def test_a_setup_name_resolves_to_a_registered_model_or_to_nothing() -> None:
 
 
 def test_setup_rows_read_the_condition_off_the_recorded_packet(tmp_path: pathlib.Path) -> None:
-    """A setup whose name carries no ``-cpf`` suffix but which records the ``cpf-tool`` packet loads under
+    """A setup whose name carries no ``-cpf`` suffix but which records the ``cpf-tool-cpu`` packet loads under
     that packet, read as the CPU tool packet it was: the recorded column decides, never the setup name."""
     path = tmp_path / "observations.csv"
-    pd.DataFrame([{"setup": "renamed-qwen38-c", "packet": "cpf-tool", "kernel": "k", "row_kind": "submission"}]).to_csv(
-        path, index=False
-    )
+    pd.DataFrame(
+        [{"setup": "renamed-qwen38-c", "packet": "cpf-tool-cpu", "kernel": "k", "row_kind": "submission"}]
+    ).to_csv(path, index=False)
 
     frame = studies.setup_rows(path, prefix="")
 

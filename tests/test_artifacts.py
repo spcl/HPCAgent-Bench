@@ -18,7 +18,7 @@ import pytest
 
 from hpcagent_bench import run_layout
 from hpcagent_bench.harness import artifacts
-from hpcagent_bench.results import data_guard
+from hpcagent_bench.results import data_guard, migrate
 from tests.bash_stub import bash_stub
 
 LABEL = "exp-kimi-c.n1.p9.w4"
@@ -249,11 +249,12 @@ def test_the_pack_verb_packs_every_run_directory_and_exits_nonzero_after_a_faili
     assert (failing / WORKER / "claude.log").is_file()
 
 
-def test_a_schema_2_archive_is_slimmed_in_place_and_indexed_again(
+def test_a_schema_2_archive_is_refused_by_pack_and_slimmed_in_a_copy_by_migrate(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The revision runs were packed as schema 2, binary data and all. A pack of such a run rewrites its workspace tar
-    without the binary data, lists it under ``omitted``, and indexes the folder again; every other file reads back."""
+    """The revision runs were packed as schema 2, binary data and all. A pack of such a run names ``results migrate``
+    and leaves it as it is. The migrated copy has its workspace tar without the binary data, listed under ``omitted``,
+    and every other file reads back."""
     run = run_dir(tmp_path)
     dump = b"\0\1\2" * 4000
     (run / FOLDER / "work").mkdir(parents=True)
@@ -263,18 +264,22 @@ def test_a_schema_2_archive_is_slimmed_in_place_and_indexed_again(
         old.setattr(artifacts, "binary_data", lambda head: False)
         (directory,) = artifacts.pack_run(run)
     assert f"{FOLDER}/work/dump.bin" in members(directory, "workspace.tar.zst")
-    assert artifacts.pack_run(run) == [directory]
-    assert members(directory, "workspace.tar.zst") == WORKSPACE
-    manifest = json.loads((directory / "episode.json").read_text())
+    with pytest.raises(SystemExit, match="results migrate"):
+        artifacts.pack_run(run)
+    assert f"{FOLDER}/work/dump.bin" in members(directory, "workspace.tar.zst")
+
+    (done,) = migrate.migrate([directory], tmp_path / "migrated")
+    assert done.kind == "archive" and done.target is not None
+    assert members(done.target, "workspace.tar.zst") == WORKSPACE
+    manifest = json.loads((done.target / "episode.json").read_text())
     assert manifest["schema"] == 3
     assert manifest["omitted"] == {
         f"{FOLDER}/work/dump.bin": {"bytes": len(dump), "sha256": hashlib.sha256(dump).hexdigest()}
     }
-    assert artifacts.index(run)[LABEL]["schema"] == 3
-    assert artifacts.verify_run(run) == []
     restored = tmp_path / "restored"
-    artifacts.unpack_episode(directory, restored)
+    artifacts.unpack_episode(done.target, restored)
     assert tree(restored) == digests(LOOSE | ARCHIVED)
+    assert migrate.migrate([done.target], tmp_path / "again")[0].sha256 == done.sha256
 
 
 def test_unpack_restores_the_episode_exactly_but_its_secrets(tmp_path: pathlib.Path) -> None:

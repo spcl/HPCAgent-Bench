@@ -178,17 +178,16 @@ def test_copy_grade_refuses_a_re_time_of_a_re_time(tmp_path: pathlib.Path) -> No
         results_rewrite.copy_grade(tmp_path / "a.db", again, dest)
 
 
-def test_copy_grade_reads_a_numeric_column_an_old_file_lacks_as_null(tmp_path: pathlib.Path) -> None:
-    """A file written before the strict floor columns (user_version 25) reads them as NULL, not '', so its grade
-    copies into a current STRICT file: the regrade of an old run's submission."""
+def test_copy_grade_refuses_a_file_of_an_older_schema_naming_migrate(tmp_path: pathlib.Path) -> None:
+    """The regrade of an old run's submission reads the migrated copy: the file as it is, written before the strict
+    floor columns (user_version 25), is refused."""
     graded = results_seed.submission(tmp_path / "a.db", "setup.n0.p1.w1", "gemm", 1)
     results_seed.as_version(tmp_path / "a.db", 25)
-    with contextlib.closing(results_schema.open_db(tmp_path / "d.db")) as dest:
-        copied = results_rewrite.copy_grade(tmp_path / "a.db", graded, dest)
-        row = dest.execute(
-            "SELECT strict_small_sign_margin, strict_small_l2_factor, kernel FROM grades WHERE id = ?", (copied,)
-        ).fetchone()
-    assert tuple(row) == (None, None, "gemm")
+    with (
+        contextlib.closing(results_schema.open_db(tmp_path / "d.db")) as dest,
+        pytest.raises(results_schema.SchemaVersionError, match="results migrate"),
+    ):
+        results_rewrite.copy_grade(tmp_path / "a.db", graded, dest)
 
 
 def test_reading_leaves_a_finished_db_alone_and_sees_what_a_running_writer_holds_in_its_wal(

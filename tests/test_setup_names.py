@@ -115,9 +115,9 @@ def canon_frame(rows: list[tuple[str, str, float, int]]) -> pd.DataFrame:
     ("setup", "expected"),
     [
         ("llr40-qwen38-c", ("qwen38", "")),
-        ("llr40-qwen38-c-cpf-tool", ("qwen38", "cpf-tool-cpu")),
-        ("llr40-oss120b-c-cpf-src", ("oss120b", "cpf-cpu")),
-        ("llr40-oss120b-c-cpf-src-bare", ("oss120b", "cpf-cpu-bare")),
+        ("llr40-qwen38-c-cpf-tool-cpu", ("qwen38", "cpf-tool-cpu")),
+        ("llr40-oss120b-c-cpf-cpu", ("oss120b", "cpf-cpu")),
+        ("llr40-oss120b-c-cpf-cpu-bare", ("oss120b", "cpf-cpu-bare")),
         ("llr40-qwen38-fortran", None),
         ("llr40-qwen38-c-lang-skills", ("qwen38", "lang-skills")),
         ("gitscicomp10-qwen38-c", None),
@@ -196,7 +196,7 @@ def test_setup_tokens_of_a_setup_with_submissions_and_no_task_record_is_empty() 
 def test_the_control_condition_reads_no_packet_not_the_registry_skill_wording() -> None:
     """Beside CPF treatments (not skills) the control does not borrow the skills studies' "No Skill
     Packet" wording (``hpcagent_bench.packets.control_label``)."""
-    assert setup_names.condition_label("", ["cpf-tool", "cpf-src"]) == "No Packet"
+    assert setup_names.condition_label("", ["cpf-tool-cpu", "cpf-cpu"]) == "No Packet"
     assert setup_names.condition_label("", ["lang-skills"]) == "No Skill Packet"
 
 
@@ -206,14 +206,14 @@ def test_cpf_src_reads_as_source_and_cpf_tool_reads_as_the_tool() -> None:
     assert setup_names.condition_label("cpf-cpu", []) == "Canonical Parallel Form as Source, CPU"
     assert setup_names.condition_label("cpf-gpu", []) == "Canonical Parallel Form as Source, GPU"
     assert setup_names.condition_label("cpf-tool-gpu", []) == "Canonical Parallel Form Tool, GPU"
-    assert setup_names.condition_label("cpf-tool", []) == "Canonical Parallel Form Tool, CPU"
+    assert setup_names.condition_label("cpf-tool-cpu", []) == "Canonical Parallel Form Tool, CPU"
 
 
 def test_a_combined_packet_setup_is_drawn_and_names_both_packets() -> None:
-    """``cpf-src+cpf-tool`` setups carry a ``+``; the pattern once rejected it and the arm vanished."""
-    assert setup_names.parse_setup("llr40-qwen38-c-cpf-src+cpf-tool", LLR40) == ("qwen38", "cpf-src+cpf-tool")
+    """``cpf-cpu+cpf-tool-cpu`` setups carry a ``+``; the pattern once rejected it and the arm vanished."""
+    assert setup_names.parse_setup("llr40-qwen38-c-cpf-cpu+cpf-tool-cpu", LLR40) == ("qwen38", "cpf-cpu+cpf-tool-cpu")
     assert (
-        setup_names.condition_label("cpf-src+cpf-tool", [])
+        setup_names.condition_label("cpf-cpu+cpf-tool-cpu", [])
         == "Canonical Parallel Form as Source, CPU + Canonical Parallel Form Tool, CPU"
     )
 
@@ -234,8 +234,8 @@ def test_rank_condition_puts_the_control_first_then_registry_order_then_unknowns
 
 
 def test_a_pattern_selects_one_experiment_and_language() -> None:
-    assert setup_names.parse_setup("llr40-qwen38-c-cpf-src", LLR40) == ("qwen38", "cpf-cpu")
-    assert setup_names.parse_setup("llr40-qwen38-fortran-cpf-src", setup_names.setup_pattern("llr40", "fortran")) == (
+    assert setup_names.parse_setup("llr40-qwen38-c-cpf-cpu", LLR40) == ("qwen38", "cpf-cpu")
+    assert setup_names.parse_setup("llr40-qwen38-fortran-cpf-cpu", setup_names.setup_pattern("llr40", "fortran")) == (
         "qwen38",
         "cpf-cpu",
     )

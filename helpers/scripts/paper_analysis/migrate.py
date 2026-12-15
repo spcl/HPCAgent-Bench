@@ -15,7 +15,7 @@ from collections.abc import Mapping
 import pandas as pd
 
 from hpcagent_bench.harness import denominator, timing
-from hpcagent_bench.kernel_key import current_name
+from hpcagent_bench.results.migrate import KERNEL_RENAMES
 from hpcagent_bench.results.observation_columns import OBSERVATION_FIELDS
 
 #: Old ``record`` -> ``row_kind``.
@@ -111,7 +111,7 @@ def migrate(
         episode_id=[episode_id_of(r, s) for r, s in zip(frame["run_id"], frame["arm"], strict=True)],
         **{f"v0_{name}": frame[name] for name in PROVENANCE if name in frame.columns},
     )
-    out["kernel"] = out["kernel"].map(current_name, na_action="ignore")
+    out["kernel"] = out["kernel"].replace(dict(KERNEL_RENAMES))
     stamps = [credited_stamp(r, p, kept) for r, p in zip(record, frame["pooled_from"], strict=True)]
     out["timing_reduction"] = [
         old if new is None else new for old, new in zip(out["timing_reduction"], stamps, strict=True)

@@ -147,7 +147,6 @@ def test_adopt_gives_old_runs_a_uid_and_fills_their_rows_and_a_pooled_db(tmp_pat
             },
         ],
     )
-    results_seed.as_version(own, 39)
     [(found, record, filled)] = run_identity.adopt([root], [pooled])
     assert found == folder and record.adopted and filled == 3
     assert uids(own, "episodes") == [record.run_uid] and uids(own, "grades") == [record.run_uid]

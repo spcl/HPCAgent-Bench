@@ -9,6 +9,7 @@ import pytest
 
 from hpcagent_bench import packets
 from hpcagent_bench import study_tags as tags
+from hpcagent_bench.results import migrate
 from hpcagent_bench.stats import palette
 
 
@@ -240,13 +241,12 @@ def test_canonical_of_a_registered_key_is_itself(spec: str) -> None:
     assert packets.canonical(spec) == spec
 
 
-@pytest.mark.parametrize(("old", "key"), sorted(tags.OLD_PACKET_KEYS.items()))
-def test_a_retired_cpf_key_reads_as_its_current_one_but_no_launch_takes_it(old: str, key: str) -> None:
-    """A database row keeps its series under the renamed key; a new launch must name the current key."""
-    assert packets.canonical(old) == key
-    assert packets.canonical(f"{old}+lang-skills") == packets.canonical(f"{key}+lang-skills")
+@pytest.mark.parametrize(("old", "key"), sorted(migrate.PACKET_RENAMES.items()))
+def test_a_retired_cpf_key_is_an_unknown_packet_and_its_current_one_is_registered(old: str, key: str) -> None:
+    """Stored rows move to the current key with ``results migrate``: no launch or report takes the old one."""
+    assert packets.canonical(old) == old
     assert key in tags.registry().packet_defs
-    with pytest.raises(ValueError, match=f"was renamed {key!r}"):
+    with pytest.raises(ValueError, match="unknown packet or skill"):
         packets.resolve(old, "c", environ={"HPCAGENT_BENCH_CPF_CACHE": "/views/cpf"})
 
 
