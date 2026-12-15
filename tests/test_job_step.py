@@ -250,11 +250,11 @@ def test_a_step_loads_its_runtimes_at_its_widest_domains_cores(
     assert done.stdout.strip() == str(jobs.slot_width()) == str(len(native_slot.grading_cpus(None)) - 1)
 
 
-@pytest.mark.parametrize("shape", [{}, {"GANG_NODES": "2"}], ids=["shards", "gangs"])
+@pytest.mark.parametrize("shape", [{}, {"JUDGE_GANG_NODES": "2"}], ids=["shards", "gangs"])
 def test_a_node_list_scontrol_could_not_read_ends_the_job_nonzero(
     tmp_path: pathlib.Path, shape: dict[str, str]
 ) -> None:
-    """An empty list read as 0 % GANG_NODES == 0: zero gangs, nothing graded, exit 0."""
+    """An empty list read as 0 % JUDGE_GANG_NODES == 0: zero gangs, nothing graded, exit 0."""
     work = (str(tmp_path / "w.jsonl"), str(tmp_path / "o"))
     done = run_job(tmp_path, "grade-under.sbatch", *work, scontrol="exit 1", **shape)
     assert done.returncode == 2, done.stderr
