@@ -1478,7 +1478,7 @@ wheels = [
 
 [[package]]
 name = "dace-relayout"
-version = "0.4.0"
+version = "0.4.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
@@ -1486,9 +1486,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "sympy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3a/d0/a097d12b7509671d11a7ba2222c76e4eef1bb0d4175470407e4de5473749/dace_relayout-0.4.0.tar.gz", hash = "sha256:6b1822b8ea62418d9e10f878a0135afa9c0f7027868def26e8c5695dd3895dca", size = 4894475, upload-time = "2026-12-14T22:59:45.172Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/84/17/76b1909a40b2e7c48c4e49b7362f6cad141e37b3da8557ce16c004be8b66/dace_relayout-0.4.1.tar.gz", hash = "sha256:5875c2379c42bcc60cda97497214f18a2f3f885969d5225ba8044f153b11d268", size = 405259, upload-time = "2026-12-15T00:02:09.473Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c6/f2/c80ac5c2df063e0d0337108541d38a94b9c269e7e14c1b0721c2d032dba3/dace_relayout-0.4.0-py3-none-any.whl", hash = "sha256:7a2fa56bf81fd93216a78bac711d91b95ee4474f9eb7a49239d78658288737be", size = 252299, upload-time = "2026-12-14T22:59:42.736Z" },
+    { url = "https://files.pythonhosted.org/packages/7f/fc/f078793583313e45f681672a4f7026e9dc7146c6a8c10f4c3ecf7d54d609/dace_relayout-0.4.1-py3-none-any.whl", hash = "sha256:dbe4ae6cfd9d37df951daf170cf5a97460c309c52d2bd17632721b4b11f8a5d1", size = 252504, upload-time = "2026-12-15T00:02:08.005Z" },
 ]
 
 [[package]]
@@ -2464,7 +2464,7 @@ requires-dist = [
     { name = "cupy", marker = "platform_machine == 'x86_64' and extra == 'amdgpu'" },
     { name = "cupy-cuda13x", marker = "extra == 'nvgpu'" },
     { name = "dace-extended", specifier = ">=1.1.7" },
-    { name = "dace-relayout", specifier = ">=0.4.0" },
+    { name = "dace-relayout", specifier = ">=0.4.1" },
     { name = "datasets", specifier = ">=2.17" },
     { name = "einops" },
     { name = "fastapi" },
@@ -2489,7 +2489,7 @@ requires-dist = [
     { name = "jinja2" },
     { name = "jsonschema", marker = "extra == 'dev'" },
     { name = "matplotlib" },
-    { name = "ml-dtypes" },
+    { name = "ml-dtypes", specifier = ">=0.7.0" },
     { name = "mpi4py" },
     { name = "mypy", marker = "extra == 'dev'" },
     { name = "myst-parser", marker = "extra == 'docs'" },
