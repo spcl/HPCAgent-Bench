@@ -3099,6 +3099,23 @@ class HoistIfExpVisitor(ast.NodeTransformer):
         #: temps from these, so the declaration carries the join ``merge()`` needs.
         self.temps: dict[str, tuple[ast.expr, ast.expr]] = {}
 
+    def visit_BoolOp(self, node: ast.BoolOp) -> ast.expr:
+        """Lower ``a and b`` / ``a or b`` to ``b if a else False`` / ``True if a else b`` when a later operand makes a call
+        or reads an array element.
+
+        Fortran's ``.and.`` / ``.or.`` may evaluate both operands, so ``i > 0 and x(i - 1) > 1`` reads
+        ``x(0)`` and a guarded helper call runs when its guard excludes it. numpy stops at the operand that
+        decides the result, and the conditional expression it becomes does the same."""
+        if not any(isinstance(n, (ast.Call, ast.Subscript)) for v in node.values[1:] for n in ast.walk(v)):
+            return self.generic_visit(node)  # type: ignore[no-any-return]
+        folded = node.values[0]
+        for operand in node.values[1:]:
+            if isinstance(node.op, ast.And):
+                folded = ast.IfExp(test=folded, body=operand, orelse=ast.Constant(value=False))
+            else:
+                folded = ast.IfExp(test=folded, body=ast.Constant(value=True), orelse=operand)
+        return self.visit(ast.copy_location(folded, node))  # type: ignore[no-any-return]
+
     def visit_IfExp(self, node: ast.IfExp) -> ast.Name:
         """Hoist a conditional expression into a temporary assigned by an ``if``."""
         self.generic_visit(node)  # hoist a NESTED IfExp (in test/body/orelse) before this one

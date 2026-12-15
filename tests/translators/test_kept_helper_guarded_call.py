@@ -59,11 +59,7 @@ def test_a_counting_helper_runs_only_on_the_iterations_its_guard_lets_through(bo
     """Four iterations pass the guard, so ``cnt`` ends at 4: a lifted call would make it 8."""
     src = counted(body)
     ins = {"x": np.arange(1.0, 9.0)}
-    # Not Fortran: ``.and.`` / ``.or.`` there may evaluate both operands, so a call with a side effect under a guard
-    # counts on every iteration whatever the frontend does (a separate emitter question).
-    res = run_op(
-        src, "f", ins, {"cnt": (1,), "out": (8,)}, {"n": 8}, shapes=COUNTER_SHAPES, backends=("c", "cpp", "numba")
-    )
+    res = run_op(src, "f", ins, {"cnt": (1,), "out": (8,)}, {"n": 8}, shapes=COUNTER_SHAPES)
     assert_all_ok(res)
     c = kept_c_source(src, ["x"], ["cnt", "out"], COUNTER_SHAPES)
     assert not re.search(r"__hcall\d+\s*=\s*bump", c), c
