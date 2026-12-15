@@ -27,8 +27,8 @@ from tests.fresh_module import FRESHENED, module_at, restore_freshened
 from tests.request_allowances import every_request_allowed as allowing_every_request
 from tests.worker_slot import pin_worker_cpus, pin_worker_gpu
 
-# The probe_flavor fixture is registered here rather than imported by each test module that takes it.
-pytest_plugins = ["tests.probe_flavor"]
+# The probe_flavor fixture and the --forked option are registered here rather than imported by each test module that takes it.
+pytest_plugins = ["tests.probe_flavor", "tests.forked_plugin"]
 
 # Before the OpenMP environment, which sizes itself from the affinity, and before any module that loads a device
 # runtime: each xdist worker is one slot, one GPU and its share of the cores (tests/worker_slot.py).

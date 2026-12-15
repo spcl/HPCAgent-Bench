@@ -162,8 +162,6 @@ dev = [
     "jsonschema",
     "pytest-timeout",
     "pytest-xdist",
-    # tests/ports/ runs each test in its own process (a bad ctypes index aborts the interpreter).
-    "pytest-forked",
     "pytest-cov",
     "pytest-mpi",
     "coverage",
