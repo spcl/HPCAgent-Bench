@@ -65,7 +65,7 @@ dependencies = [
     "threadpoolctl",
     # zstd for the result and episode archives (support/zst.py): the standard library's compression.zstd from 3.14.
     "backports.zstd; python_version < '3.14'",
-    "dace-extended>=1.1.10",
+    "dace-extended>=1.1.11",
     # The request schema (requests: startup + operations) and its lowering: relayout, published as dace-relayout.
     "dace-relayout>=0.4.1",
     # Released with the bench; a floor that helpers/scripts/release.sh raises to each release (no exact pins between our packages).
@@ -157,7 +157,9 @@ nvgpu = ["hpcagent_bench[dev]", "torch", "jax[cuda13]", "cupy-cuda13x", "triton"
 docs = ["sphinx", "myst-parser", "sphinx-rtd-theme"]
 # Tests and formatters, also part of every framework set so the suite runs inside each image.
 dev = [
-    "pytest",
+    # pytest 9.2's TestReport NodeId `_id` is not marshalable by pytest-forked 1.7.5. Lift the ceiling when
+    # pytest-forked releases pytest-dev/pytest-forked PR #112 (issue #113).
+    "pytest<9.2",
     # tests/test_request_actions.py checks the request schema with it.
     "jsonschema",
     "pytest-timeout",

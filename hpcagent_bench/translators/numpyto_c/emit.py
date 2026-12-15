@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from functools import lru_cache
 
 from hpcagent_bench.cache_files import write_atomic
+from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_c.pluto_predicate import if_convert
 from hpcagent_bench.translators.numpyto_common import dtypes, operators, parallelism
 from hpcagent_bench.translators.numpyto_common.ast_build import (
@@ -58,7 +59,6 @@ from hpcagent_bench.translators.numpyto_common.lowering import (
 )
 from hpcagent_bench.translators.numpyto_common.lowering.shape_reads import negative_literal_offset
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.eigh import EIGH_LIBRARY_MARKER
-from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common.statement_desugar import binding_names
 from hpcagent_bench.translators.numpyto_common.subscripts import is_full_slice
 

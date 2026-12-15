@@ -10,6 +10,7 @@ from collections.abc import Mapping
 
 from hpcagent_bench.emit_bridge import BenchDocument
 from hpcagent_bench.fuzz import FuzzValue
+from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import walk_nodes
 from hpcagent_bench.translators.numpyto_common.frontend.axes import (
@@ -105,7 +106,6 @@ from hpcagent_bench.translators.numpyto_common.numpy_desugar import (
     rank_table,
     rewrite_curve_fit,
 )
-from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common.tuple_desugar import desugar_tuples
 
 __all__ = [

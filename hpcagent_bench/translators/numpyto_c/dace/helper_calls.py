@@ -7,6 +7,7 @@ import copy
 import dataclasses
 from collections.abc import Sequence
 
+from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_c.dace.extents import shape_argument
 from hpcagent_bench.translators.numpyto_c.dace.render import (
     RenderedProgram,
@@ -25,7 +26,6 @@ from hpcagent_bench.translators.numpyto_common.ast_build import (
 from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_RE, split_top_level
 from hpcagent_bench.translators.numpyto_common.frontend import PinnedValue, fold_shape_expr
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, KernelIR
-from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
 
 __all__ = [
     "HelperBinding",

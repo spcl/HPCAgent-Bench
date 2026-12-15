@@ -3,6 +3,7 @@
 import ast
 import copy
 
+from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common.ast_build import (
     name_,
     numpy_attribute,
@@ -14,7 +15,6 @@ from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import i
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.common import RankedRewritePass, RewritePass
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.hoist import HoistForm, ValueHoist
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.ranks import expr_rank
-from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
 
 __all__ = [
     "OUTER_OPS",

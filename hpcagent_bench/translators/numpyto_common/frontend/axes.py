@@ -6,11 +6,11 @@ import ast
 import copy
 from collections.abc import Callable, Mapping, Sequence
 
+from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common.ast_build import RenameNames, const_int, literal_loads, name_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.frontend.manifest import preset_constant_symbols
 from hpcagent_bench.translators.numpyto_common.lib_nodes import slice_axes
 from hpcagent_bench.translators.numpyto_common.numpy_desugar import REDUCE_FNS, expr_rank, rank_table
-from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common.subscripts import index_slot, is_full_slice, is_newaxis
 
 __all__ = [

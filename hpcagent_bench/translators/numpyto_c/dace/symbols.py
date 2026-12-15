@@ -8,6 +8,7 @@ import functools
 import itertools
 from collections.abc import Iterable, Sequence
 
+from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_c.dace.extents import (
     constant_int_locals,
     fold_expr,
@@ -38,7 +39,6 @@ from hpcagent_bench.translators.numpyto_common.numpy_desugar import (
     axis_list,
 )
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.reductions import DACE_NATIVE_REDUCE_FNS, reduce_call_parts
-from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
 
 __all__ = [
     "NameExtentExpression",
