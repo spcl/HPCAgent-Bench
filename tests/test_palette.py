@@ -17,7 +17,7 @@ from hpcagent_bench.stats import palette
 
 def test_every_registered_packet_has_a_name() -> None:
     """A packet a figure can colour must also be a packet it can label; an unnamed one would put a
-    raw tag like `cpf-src` on a legend."""
+    raw tag like `cpf-cpu` on a legend."""
     coloured = set(palette.hue_order("packets"))  # first: it registers the plugins' packets
     named = {key for key, entry in vocabulary.PACKETS.entries.items() if entry.name}
     assert coloured <= named, sorted(coloured - named)
@@ -36,25 +36,25 @@ def test_the_control_has_a_name_and_a_neutral_colour() -> None:
 
 def test_colour_does_not_depend_on_the_other_series() -> None:
     """Dropping a series must not repaint the survivors."""
-    many = palette.colors(["", "cpf-src", "cpf-tool", "lang-skills"])
-    few = palette.colors(["", "cpf-tool"])
+    many = palette.colors(["", "cpf-cpu", "cpf-tool-cpu", "lang-skills"])
+    few = palette.colors(["", "cpf-tool-cpu"])
     assert few[""] == many[""]
-    assert few["cpf-tool"] == many["cpf-tool"]
+    assert few["cpf-tool-cpu"] == many["cpf-tool-cpu"]
     # nor does the order within a combination
-    assert palette.color("cpf-src+lang-skills") == palette.color("lang-skills+cpf-src")
+    assert palette.color("cpf-cpu+lang-skills") == palette.color("lang-skills+cpf-cpu")
 
 
 def test_a_combination_keeps_its_lead_packets_family() -> None:
-    """`cpf-src+lang-skills` is a CPF setup carrying a second packet, and reads as one."""
-    assert packets.lead(packets.spec_parts("cpf-src+lang-skills")) == "cpf-cpu"
-    assert palette.color("cpf-src+lang-skills") != palette.color("cpf-src")
-    assert palette.color("cpf-src+lang-skills") != palette.color("lang-skills")
+    """`cpf-cpu+lang-skills` is a CPF setup carrying a second packet, and reads as one."""
+    assert packets.lead(packets.spec_parts("cpf-cpu+lang-skills")) == "cpf-cpu"
+    assert palette.color("cpf-cpu+lang-skills") != palette.color("cpf-cpu")
+    assert palette.color("cpf-cpu+lang-skills") != palette.color("lang-skills")
 
 
 def test_each_extra_packet_is_one_step_lighter() -> None:
-    base = palette.color("cpf-src")
-    one = palette.color("cpf-src+lang-skills")
-    two = palette.color("cpf-src+lang-skills+profiling")
+    base = palette.color("cpf-cpu")
+    one = palette.color("cpf-cpu+lang-skills")
+    two = palette.color("cpf-cpu+lang-skills+profiling")
     assert base != one != two
     assert palette.lighten(base, 1) == one
     assert palette.lighten(base, 2) == two
@@ -104,7 +104,7 @@ def test_two_entities_sharing_a_colour_in_one_figure_warn(caplog: pytest.LogCapt
     itself rather than through a pair that happens to wrap today, so the guard keeps being tested
     on the day the registry grows."""
     with caplog.at_level("WARNING"):
-        palette.warn_on_collision({"cpf-src": palette.color("cpf-src"), "twin": palette.color("cpf-src")}, "packet")
+        palette.warn_on_collision({"cpf-cpu": palette.color("cpf-cpu"), "twin": palette.color("cpf-cpu")}, "packet")
     assert "both draw" in caplog.text
 
 
@@ -114,8 +114,6 @@ def test_two_entities_sharing_a_colour_in_one_figure_warn(caplog: pytest.LogCapt
 #: figures). Repainted in v0.2.1 when slots became registration order (pages first).
 PUBLISHED_PACKET_COLORS = {
     "": "#4d4d4d",
-    "cpf-src": "#ff7f0e",
-    "cpf-tool": "#d62728",
     "cpf-cpu": "#ff7f0e",
     "cpf-tool-cpu": "#d62728",
     "cpf-gpu": "#2ca02c",
@@ -127,10 +125,9 @@ PUBLISHED_PACKET_COLORS = {
     "no-score-tool": "#98df8a",
     "perf-playbook-cpu": "#c49c94",
     "kernel": "#637939",
-    "cpf-src+lang-skills": "#ffa250",
+    "cpf-cpu+lang-skills": "#ffa250",
     "divide-and-conquer+profiling": "#af766a",
     "caveman": "#1f77b4",
-    "cpf-src-bare": "#e7ba52",
     "cpf-cpu-bare": "#e7ba52",
     "cpf-gpu-bare": "#d6616b",
 }

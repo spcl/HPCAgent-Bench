@@ -5,6 +5,7 @@ texts, with no checkout behind them. The release smoke (``helpers/scripts/releas
 The CI unit sweep runs this file, so it is also the guard that both built wheels resolve every built-in packet's agent
 and task prompt from a temporary directory, with the checkout off the import path."""
 
+import os
 import pathlib
 import shutil
 import subprocess
@@ -74,8 +75,16 @@ def test_the_built_wheels_resolve_every_packets_prompts_without_the_checkout(tmp
     subprocess.run([uv, "pip", "install", "-q", "--no-deps", "--python", str(python), *dist.glob("*.whl")], check=True)
     (venv_site,) = venv.glob("lib/python*/site-packages")
     (venv_site / "dependencies.pth").write_text(sysconfig.get_paths()["purelib"] + "\n", encoding="utf-8")
+    # The packet vocabulary reads the site directory (models, studies), which no wheel carries: it is the checkout's.
+    env = {**os.environ, paths.EXPERIMENTS_ENV: str(paths.EXPERIMENTS_DIR)}
+    env.pop("PYTHONPATH", None)
     done = subprocess.run(
-        [str(python), "-P", "-c", RESOLVE_PACKETS, str(venv)], cwd=cwd, capture_output=True, text=True, check=False
+        [str(python), "-P", "-c", RESOLVE_PACKETS, str(venv)],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert int(done.stdout.split()[-1]) > 1
