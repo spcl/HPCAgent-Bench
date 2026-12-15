@@ -63,7 +63,9 @@ def shape_from_iter_extent(node: ast.expr, known: dict[str, str], route_calls: b
     (softmax/mlp/resnet); the caller enables it only for the shape-VALUE
     pass, gated by the conservative promote decision."""
     accepted = (
-        (ast.BinOp, ast.Subscript, ast.UnaryOp, ast.Call) if route_calls else (ast.BinOp, ast.Subscript, ast.UnaryOp)
+        (ast.BinOp, ast.Subscript, ast.UnaryOp, ast.Call, ast.Compare)
+        if route_calls
+        else (ast.BinOp, ast.Subscript, ast.UnaryOp)
     )
     if not isinstance(node, accepted):
         return None
@@ -338,7 +340,7 @@ def ctor_dtype_tag(fn: ast.FunctionDef, node: ast.expr, arr_by: dict[str, ArrayD
 
 
 def assigns_to(fn: ast.FunctionDef, name: str) -> list[ast.Assign]:
-    """Every ``name = <value>`` in ``fn``, in walk order.
+    """Every ``name = <value>`` in ``fn``, in walk order, a chained ``name = other = <value>`` included.
 
     Collected ONCE per name: :func:`resolve_array_ref` needs it for the allocation and for the
     alias chase, and recurses down the alias chain.
@@ -346,10 +348,7 @@ def assigns_to(fn: ast.FunctionDef, name: str) -> list[ast.Assign]:
     return [
         node
         for node in walk_nodes(fn)
-        if isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name)
-        and node.targets[0].id == name
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
     ]
 
 
@@ -453,7 +452,7 @@ def shape_from_expression(
     ``x.shape`` reached the emitter with no shape behind it. The derivation for these already
     exists; this is the route from the resolver to it.
     """
-    if not isinstance(node, (ast.Call, ast.BinOp, ast.UnaryOp)):
+    if not isinstance(node, (ast.Call, ast.BinOp, ast.UnaryOp, ast.Compare)):
         return None
     refuse_selected_rows(fn, node)
     # Declared arrays only. The body-wide shape harvest resolves more, but it reaches this
@@ -474,7 +473,8 @@ def shape_from_expression(
             if local is not None:
                 declared[operand.id] = shape_tuple_string(tuple(str(s) for s in local[0]))
                 known[operand.id] = ArrayDesc(name=operand.id, dtype=local[1], shape=tuple(str(s) for s in local[0]))
-    dtype = expr_array_dtype(node, known)
+    # A comparison is a mask whatever it compares: ``safe_div(a, b, b > 0.0, 1.0)`` hands the helper a bool array.
+    dtype = "bool" if isinstance(node, ast.Compare) else expr_array_dtype(node, known)
     if dtype is None:
         return None
     shape_str = shape_from_iter_extent(node, declared, route_calls=True)

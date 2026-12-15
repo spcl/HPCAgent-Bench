@@ -86,6 +86,8 @@ from hpcagent_bench.translators.numpyto_common.lowering.signature import (
     fold_shape_aliases,
     promote_free_names_to_params,
     promote_shape_symbols_to_params,
+    refuse_real_result_used_as_integer,
+    refuse_unbindable_argument_dtypes,
     retype_helper_temporaries,
     retype_int_helper_scalars,
 )
@@ -1202,6 +1204,9 @@ def lp_lower_helpers(ctx: LoweringContext) -> None:
     for helper in ctx.original_kir.helpers:
         retype_int_helper_scalars(helper)
         retype_helper_temporaries(helper, ctx.kir)
+    for helper in ctx.original_kir.helpers:
+        refuse_unbindable_argument_dtypes(helper, [ctx.kir, *ctx.original_kir.helpers])
+        refuse_real_result_used_as_integer(helper, [ctx.kir, *ctx.original_kir.helpers])
     # A helper body calls its SIBLINGS, and its own IR lists none of them; hand the by-value
     # scalar ones down so the shape passes read such a call as rank 0 rather than elementwise.
     siblings = scalar_return_helpers(ctx)

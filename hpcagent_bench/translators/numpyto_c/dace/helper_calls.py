@@ -5,6 +5,7 @@
 import ast
 import copy
 import dataclasses
+import re
 from collections.abc import Sequence
 
 from hpcagent_bench.support.ordered import OrderedSet
@@ -26,6 +27,8 @@ from hpcagent_bench.translators.numpyto_common.ast_build import (
 from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_RE, split_top_level
 from hpcagent_bench.translators.numpyto_common.frontend import PinnedValue, fold_shape_expr
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, KernelIR
+from hpcagent_bench.translators.numpyto_common.lib_nodes import iter_extent_of
+from hpcagent_bench.translators.numpyto_common.numpy_desugar import shape_table
 
 __all__ = [
     "HelperBinding",
@@ -49,6 +52,7 @@ __all__ = [
     "scalar_result_extents",
     "sliced_scalar_parameters",
     "substituted_extent",
+    "unrelated_operand_extents",
     "symbolic_float_arguments",
     "transitive_rename",
     "unsolvable_signature_symbols",
@@ -517,6 +521,46 @@ def sliced_scalar_parameters(rendered: RenderedProgram) -> list[str]:
     return sorted(scalars & bounds)
 
 
+MINTED_EXTENT_RE = re.compile(r"_extent\d+\b|__hpcagent_bench_ternary\d+_iter")
+
+
+def unrelated_operand_extents(rendered: RenderedProgram) -> list[str]:
+    """The operations of ``rendered`` whose operands' extents on one axis are not provably equal or 1, one of them a
+    symbol the emitter minted for a compound extent (``<helper>_extentN``) or for a ternary's iterator.
+
+    dace solves a minted symbol from the argument it was declared on and relates it to nothing else, so combining
+    that operand elementwise, by broadcast or by a store with one spelled another way (``al[...] = q[...] * c`` over
+    ``(nx, ..)`` against ``(yppm_flux_extent0, ..)``) fails dace's own broadcast check (fv3_dycore, examinimd). The
+    check sits at the operation: a helper whose axes never meet a differently spelled one (a convolution reading
+    ``x`` and writing ``out``, both over their own extents) is unaffected."""
+    seed: dict[str, tuple[str, ...]] = {}
+    for param in rendered.params:
+        pname, unused, annotation = param.partition(":")
+        if "[" in annotation:
+            seed[pname.strip()] = tuple(split_top_level(annotation[annotation.index("[") + 1 : annotation.rindex("]")]))
+    module = ast.Module(body=rendered.body, type_ignores=[])
+    table = shape_table(module, seed)
+    found: list[str] = []
+    for node in walk_nodes(module):
+        pairs: list[tuple[ast.expr, ast.expr]] = []
+        if isinstance(node, ast.BinOp) and not isinstance(node.op, ast.MatMult):
+            pairs.append((node.left, node.right))
+        elif isinstance(node, ast.Compare):
+            pairs.append((node.left, node.comparators[0]))
+        elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Subscript):
+            pairs.append((node.targets[0], node.value))
+        for left, right in pairs:
+            left_extent, right_extent = iter_extent_of(left, table), iter_extent_of(right, table)
+            if left_extent is None or right_extent is None:
+                continue
+            for one, other in zip(reversed(left_extent), reversed(right_extent), strict=False):
+                spelled = (ast.unparse(one), ast.unparse(other))
+                if spelled[0] != spelled[1] and "1" not in spelled and MINTED_EXTENT_RE.search(" ".join(spelled)):
+                    found.append(f"{ast.unparse(node)[:60]} ({spelled[0]} against {spelled[1]})")
+                    break
+    return found
+
+
 def refuse_unsound_callee(
     rendered: RenderedProgram, name: str, owner: ast.FunctionDef, hkir: KernelIR, symbols: set[str]
 ) -> None:
@@ -528,7 +572,7 @@ def refuse_unsound_callee(
     kernel with the helper inlined, and the frontend sees a form that has always worked. A blocklist
     of kernel names would go stale on the next kernel; this degrades for kernels nobody has seen.
 
-    Five conditions, each read off the signature and the call site alone:
+    Six conditions, each read off the signature and the call site alone:
 
     * every symbol dace must solve from an argument shape is solvable -- see
       :func:`unsolvable_signature_symbols`;
@@ -537,7 +581,9 @@ def refuse_unsound_callee(
     * no scalar argument is a float built from a shape symbol, for the same dtype table -- see
       :func:`symbolic_float_arguments`;
     * no scalar result is read as an extent -- see :func:`scalar_result_extents`;
-    * no scalar parameter is read in a slice bound -- see :func:`sliced_scalar_parameters`.
+    * no scalar parameter is read in a slice bound -- see :func:`sliced_scalar_parameters`;
+    * no operation combines operands whose extents are not provably equal, one of them minted -- see
+      :func:`unrelated_operand_extents`.
 
     Over-refusing is SAFE here and under-refusing is not: a refusal costs the kept-helper form for
     one kernel and the inlined form is emitted instead, while a miss is a program the frontend
@@ -593,6 +639,12 @@ def refuse_unsound_callee(
         raise NotImplementedError(
             f"program {name!r} returns a scalar that its caller reads as an extent ({sized}); dace takes an extent "
             f"from a symbol, so the helper must be inlined into its caller"
+        )
+    unrelated = unrelated_operand_extents(rendered)
+    if unrelated:
+        raise NotImplementedError(
+            f"program {name!r} combines operands whose extents dace cannot relate, {unrelated[0]}; the helper must "
+            f"be inlined into its caller"
         )
     sliced = sliced_scalar_parameters(rendered)
     if sliced:
