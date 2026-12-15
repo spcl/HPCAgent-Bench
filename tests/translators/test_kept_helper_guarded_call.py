@@ -52,8 +52,22 @@ def test_a_value_helper_in_a_conditional_branch_stays_in_its_branch() -> None:
         "  if i > 100:\n   out[i] = 2.0\n  elif i > 3 and bump(cnt) > 0.0:\n   out[i] = 1.0",
         "  if (i > 1 and i < 6) and bump(cnt) > 0.0:\n   out[i] = 1.0",
         "  out[i] = bump(cnt) if i > 3 else 0.0",
+        "  if i > 3 and i < 7 and bump(cnt) > 0.0:\n   out[i] = 1.0",
+        "  out[i] = (1.0 if (i > 3 and bump(cnt) > 0.0) else 0.0) if i < 6 else 0.0",
+        "  out[i] = 1.0 if i > 5 else (1.0 if (i > 3 and bump(cnt) > 0.0) else 0.0)",
+        "  out[i] = (bump(cnt) if i > 3 else 0.0) if i > 5 else 0.0",
     ],
-    ids=["and", "or", "elif", "nested-boolop", "ifexp-branch"],
+    ids=[
+        "and",
+        "or",
+        "elif",
+        "nested-boolop",
+        "ifexp-branch",
+        "three-operands",
+        "boolop-in-ifexp-body",
+        "boolop-in-ifexp-orelse",
+        "ifexp-in-ifexp-body",
+    ],
 )
 def test_a_counting_helper_runs_only_on_the_iterations_its_guard_lets_through(body: str) -> None:
     """Four iterations pass the guard, so ``cnt`` ends at 4: a lifted call would make it 8."""
@@ -63,6 +77,35 @@ def test_a_counting_helper_runs_only_on_the_iterations_its_guard_lets_through(bo
     assert_all_ok(res)
     c = kept_c_source(src, ["x"], ["cnt", "out"], COUNTER_SHAPES)
     assert not re.search(r"__hcall\d+\s*=\s*bump", c), c
+
+
+def test_a_counting_helper_in_a_while_condition_runs_only_while_its_guard_holds() -> None:
+    """The guard fails on the third test, so ``cnt`` ends at 2: an eager ``.and.`` would count a third call."""
+    src = (
+        f"import numpy as np\n{COUNTING_HELPER}"
+        "def f(x, cnt, out):\n"
+        " cnt[0] = 0.0\n"
+        " j = 0\n"
+        " while j < 2 and bump(cnt) < 99.0:\n"
+        "  out[j] = 1.0\n"
+        "  j += 1\n"
+    )
+    res = run_op(src, "f", {"x": np.arange(1.0, 9.0)}, {"cnt": (1,), "out": (8,)}, {"n": 8}, shapes=COUNTER_SHAPES)
+    assert_all_ok(res)
+
+
+def test_a_non_predicate_operand_is_read_for_its_truth_in_the_short_circuit() -> None:
+    src = (
+        f"import numpy as np\n{COUNTING_HELPER}"
+        "def f(x, cnt, out):\n"
+        " cnt[0] = 0.0\n"
+        " for i in range(8):\n"
+        "  k = i - 3\n"
+        "  if k and bump(cnt):\n"
+        "   out[i] = 1.0\n"
+    )
+    res = run_op(src, "f", {"x": np.arange(1.0, 9.0)}, {"cnt": (1,), "out": (8,)}, {"n": 8}, shapes=COUNTER_SHAPES)
+    assert_all_ok(res)
 
 
 def hoisted(src: str) -> str:

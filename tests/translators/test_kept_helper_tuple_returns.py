@@ -8,9 +8,13 @@ a callee-sized array return, a scalar element is a one-element buffer written th
 whose result is discarded drops the returns instead.
 """
 
+import ast
+
 import numpy as np
 import pytest
 
+from hpcagent_bench.translators.numpyto_common.frontend.tuple_returns import scalar_dtype
+from hpcagent_bench.translators.numpyto_common.ir import ScalarDesc, SymbolDesc
 from tests.translators.op_oracle import assert_all_ok, kept_c_source, run_op
 
 SCALARS = (
@@ -276,9 +280,98 @@ def test_an_accumulator_started_at_an_integer_literal_and_added_to_a_real_is_a_d
     assert_all_ok(run_op(FLOAT_ACCUMULATOR, "f", {"x": np.arange(1.0, 9.0)}, {"out": (2,)}, {"n": 8}, shapes=shapes))
 
 
-def test_a_selection_among_integers_is_refused_rather_than_typed_as_a_real() -> None:
+def test_a_selection_among_integers_gets_an_integer_buffer_and_a_math_call_a_real_one() -> None:
+    shapes = {"x": "(8,)", "out": "(2,)"}
+    c = kept_c_source(SELECTED, ["x"], ["out"], shapes)
+    assert "int64_t *restrict __hret_0_0" in c
+    assert "double *restrict __hret_0_1" in c
+    assert_all_ok(run_op(SELECTED, "f", {"x": np.arange(1.0, 9.0)}, {"out": (2,)}, shapes=shapes, syms={"n": 8}))
+
+
+INTEGER_POWER = (
+    "import numpy as np\n"
+    "def powers(v):\n"
+    " n = 1\n"
+    " for i in range(v.shape[0]):\n"
+    "  n += 1\n"
+    " return np.power(n, 2), pow(2, 3), np.power(v[0], 2.0)\n"
+    "def f(x, out):\n"
+    " a, b, c = powers(x)\n"
+    " out[0] = a\n"
+    " out[1] = b\n"
+    " out[2] = c\n"
+)
+HELPER_VALUED = (
+    "import numpy as np\n"
+    "def half(v):\n"
+    " return v / 2.0\n"
+    "def pair(v):\n"
+    " acc = 0\n"
+    " for i in range(v.shape[0]):\n"
+    "  acc += 1\n"
+    " return half(v[0]) + acc, acc\n"
+    "def f(x, out):\n"
+    " a, b = pair(x)\n"
+    " out[0] = a\n"
+    " out[1] = b\n"
+)
+OTHER_BINDINGS = (
+    "import numpy as np\n"
+    "def last(v):\n"
+    " t = 0\n"
+    " for t in v:\n"
+    "  pass\n"
+    " return t, v[0]\n"
+    "def f(x, out):\n"
+    " a, b = last(x)\n"
+    " out[0] = a\n"
+    " out[1] = b\n"
+)
+
+
+def test_power_of_integers_is_an_integer_and_power_of_a_real_is_a_real() -> None:
+    shapes = {"x": "(8,)", "out": "(3,)"}
+    c = kept_c_source(INTEGER_POWER, ["x"], ["out"], shapes)
+    assert "int64_t *restrict __hret_0_0" in c
+    assert "int64_t *restrict __hret_0_1" in c
+    assert "double *restrict __hret_0_2" in c
+    assert_all_ok(run_op(INTEGER_POWER, "f", {"x": np.arange(1.0, 9.0)}, {"out": (3,)}, {"n": 8}, shapes=shapes))
+
+
+def typed(
+    source: str, name: str, value: str, scalars: dict[str, str] | None = None, symbols: tuple[str, ...] = ()
+) -> str:
+    """The dtype ``scalar_dtype`` gives ``value`` inside helper ``name`` of ``source``."""
+    tree = ast.parse(source)
+    defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    sca = {k: ScalarDesc(name=k, dtype=v) for k, v in (scalars or {}).items()}
+    sym = {k: SymbolDesc(name=k) for k in symbols}
+    return scalar_dtype(ast.parse(value, mode="eval").body, defs[name], sca, sym, defs)
+
+
+def test_a_kept_helper_call_in_an_element_is_typed_by_what_that_helper_returns() -> None:
+    src = "def half(v):\n return v / 2.0\ndef whole(v):\n return 3\ndef pair(v):\n return 0\n"
+    assert typed(src, "pair", "half(v) + 1") == "float64"
+    assert typed(src, "pair", "whole(v) + 1") == "int64"
+
+
+def test_an_integer_parameter_and_a_size_symbol_type_the_names_bound_from_them() -> None:
+    src = "def h(v, k):\n n = k + 1\n m = N * 2\n r = k + 0.5\n return n\n"
+    assert typed(src, "h", "n", {"k": "int64"}, ("N",)) == "int64"
+    assert typed(src, "h", "m", {"k": "int64"}, ("N",)) == "int64"
+    assert typed(src, "h", "r", {"k": "int64"}, ("N",)) == "float64"
+
+
+def test_a_name_with_an_unlisted_binding_form_is_not_integer() -> None:
+    for binding in ("for t in v:\n  pass", "(t := v[0])", "with open(v) as t:\n  pass"):
+        src = f"def h(v):\n t = 0\n {binding}\n return t\n"
+        with pytest.raises(NotImplementedError):
+            typed(src, "h", "t")
+
+
+def test_a_name_bound_by_a_loop_over_an_array_is_not_typed_from_its_integer_binding() -> None:
     with pytest.raises(NotImplementedError, match="nothing in its expression says whether it is real or integer"):
-        kept_c_source(SELECTED, ["x"], ["out"], {"x": "(8,)", "out": "(2,)"})
+        kept_c_source(OTHER_BINDINGS, ["x"], ["out"], {"x": "(8,)", "out": "(2,)"})
 
 
 LOOP_BOUND = (
@@ -298,7 +391,7 @@ LOOP_BOUND = (
 def test_an_accumulator_rebound_by_a_loop_over_an_array_is_refused_rather_than_typed_from_its_literal() -> None:
     """``cnt = 0`` alone reads as an integer, but ``for cnt in v`` rebinds it to a real element: typing the
     out-parameter from the bindings the typing reads would truncate it to int64."""
-    with pytest.raises(NotImplementedError, match="binds 'cnt' 2 times, 1 of them in a form"):
+    with pytest.raises(NotImplementedError, match="returns the scalar 'cnt' in a tuple, and nothing in its expression"):
         kept_c_source(LOOP_BOUND, ["x"], ["out"], {"x": "(8,)", "out": "(2,)"})
 
 

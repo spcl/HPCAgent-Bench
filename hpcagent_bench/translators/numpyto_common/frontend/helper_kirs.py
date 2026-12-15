@@ -312,6 +312,13 @@ class HelperKirBuilder:
             {s.name for s in self.parent.scalars if dtypes.is_integer(s.dtype)} | {s.name for s in self.parent.symbols}
         )
         kept_names = frozenset(h.name for h in self.helper_defs)
+        for hdef in self.helper_defs:
+            args = hdef.args
+            if args.posonlyargs or args.kwonlyargs or args.vararg or args.kwarg:
+                raise NotImplementedError(
+                    f"helper {hdef.name!r} has positional-only, keyword-only, *args or **kwargs parameters, "
+                    f"which its kept signature cannot spell"
+                )
         strip_integer_casts(self.kernel_fn, kept_names, integers)
         for hdef in self.helper_defs:
             local_integers = frozenset(
@@ -724,8 +731,7 @@ class HelperKirBuilder:
             )
         base = arg.value.id
         for j, other in enumerate(call.args):
-            # Any mention of the array (a view ``x.T``, ``np.ravel(x)``, ``x.reshape(..)``, a window) may alias it.
-            if j != k and any(isinstance(n, ast.Name) and n.id == base for n in walk_nodes(other)):
+            if j != k and aliases_array(other, base):
                 raise NotImplementedError(
                     f"helper {name!r} writes the window {ast.unparse(arg)!r}, and {ast.unparse(other)!r} is "
                     f"another argument that reads the same array"
@@ -1062,6 +1068,26 @@ class HelperKirBuilder:
                     f"helper {h.kernel_name!r} calls {missing}, which are reached only from "
                     f"another helper and are not emitted as functions of their own"
                 )
+
+
+#: Attributes of an array that read its geometry and give no view of it.
+GEOMETRY_ATTRIBUTES = frozenset({"shape", "ndim", "size", "dtype"})
+
+
+def aliases_array(arg: ast.expr, base: str) -> bool:
+    """Whether ``arg`` may give access to the elements of the array ``base``: any mention of it (a view ``x.T``, ``np.ravel(x)``,
+    ``x.reshape(..)``, a window, the array itself) except a read of its geometry (``len(x)``, ``x.shape``)."""
+    geometry = {
+        id(n.value)
+        for n in walk_nodes(arg)
+        if isinstance(n, ast.Attribute) and n.attr in GEOMETRY_ATTRIBUTES and isinstance(n.value, ast.Name)
+    } | {
+        id(a)
+        for n in walk_nodes(arg)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "len"
+        for a in n.args
+    }
+    return any(isinstance(n, ast.Name) and n.id == base and id(n) not in geometry for n in walk_nodes(arg))
 
 
 def build_helper_kirs(
