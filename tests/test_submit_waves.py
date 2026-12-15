@@ -387,12 +387,13 @@ def test_submit_sh_splits_a_study_into_chained_waves(tmp_path: pathlib.Path) -> 
     headers = [line for line in done.stdout.splitlines() if line.startswith("wave ")]
     assert headers == [
         f"wave 1/2: {max_nodes} nodes (MAX_NODES={max_nodes}), after 77",
-        f"wave 2/2: {max_nodes} nodes (MAX_NODES={max_nodes}), after wave 1 (101:102)",
+        f"wave 2/2: {max_nodes} nodes (MAX_NODES={max_nodes}), after wave 1 (101:103)",
     ]
+    # Each setup job is followed by its runs-pack job (102, 104, ...): the next wave waits on the setup jobs only.
     chain = [line.split() for line in (root / "sbatch.chain").read_text().splitlines()]
     assert [(job, dependency) for job, _, dependency in chain] == [
         ("101", "afterany:77"),
-        ("102", "afterany:77"),
-        ("103", "afterany:101:102"),
-        ("104", "afterany:101:102"),
+        ("103", "afterany:77"),
+        ("105", "afterany:101:103"),
+        ("107", "afterany:101:103"),
     ]
