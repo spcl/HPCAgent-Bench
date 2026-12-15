@@ -11,6 +11,7 @@
 - Statistics: `rate_interval` refuses an alpha outside (0, 1), a NaN Tango score is refused instead of yielding a NaN p, McNemar and normal tails come from `scipy.stats`, and setup series group with `dropna=False, observed=True`.
 
 ### Dependencies
+- Floor `dace-extended>=1.1.11`: expansion symbol typing fixes, and divisibility facts reach the caller of a reshaping callee, so RemoveViews removes more reshape views.
 - The lock moves every package to its newest release (croniter 8, sse-starlette 4, fastmcp 4.x among them). pytest stays below 9.2 for the dev tests until pytest-forked ships its pytest 9.2 fix (pytest-dev/pytest-forked#112).
 
 ## 1.1.4 (2026-12-15)
