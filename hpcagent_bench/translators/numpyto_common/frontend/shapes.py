@@ -424,9 +424,6 @@ def shape_from_expression(
     """
     if not isinstance(node, (ast.Call, ast.BinOp, ast.UnaryOp)):
         return None
-    dtype = expr_array_dtype(node, arr_by)
-    if dtype is None:
-        return None
     # Declared arrays only. The body-wide shape harvest resolves more, but it reaches this
     # resolver back through the constructor dtype path, and a table built per unresolved
     # expression re-sweeps the whole body -- neither is worth what it adds here.
@@ -436,12 +433,18 @@ def shape_from_expression(
     # b2, so the helper argument temp was allocated rank-1 (S1,) instead of (N, S1) and the copy loop
     # that fills it read the matmul buffer BARE (``__mm2 + b2[i]``, a pointer plus a double).
     # Resolved through the same chase the caller used, ``seen`` threaded so an operand naming the
-    # local being resolved terminates instead of recursing.
+    # local being resolved terminates instead of recursing. The dtype reads the locals too:
+    # ``lox + np.where(c, l_node, l_cell)`` is an int64 array only through its two local operands.
+    known = dict(arr_by)
     for operand in walk_nodes(node):
         if isinstance(operand, ast.Name) and operand.id not in declared:
             local = resolve_array_ref(fn, operand, arr_by, seen)
             if local is not None:
                 declared[operand.id] = shape_tuple_string(tuple(str(s) for s in local[0]))
+                known[operand.id] = ArrayDesc(name=operand.id, dtype=local[1], shape=tuple(str(s) for s in local[0]))
+    dtype = expr_array_dtype(node, known)
+    if dtype is None:
+        return None
     shape_str = shape_from_iter_extent(node, declared, route_calls=True)
     if shape_str is None:
         return None

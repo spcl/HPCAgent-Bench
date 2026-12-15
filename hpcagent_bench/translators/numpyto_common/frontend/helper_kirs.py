@@ -609,7 +609,9 @@ class HelperKirBuilder:
             bound = build_tuple_callsite_stmts(
                 targets, call, elements, shapes, f"{site.hidx}_{len(rewrites)}", frozenset(a.name for a in oa), reads
             )
-            rewrites[id(stmt)] = [*rewrites.get(id(stmt), [stmt])[:-1], *bound]
+            existing = rewrites.get(id(stmt), [stmt])
+            at = existing.index(stmt)
+            rewrites[id(stmt)] = [*existing[:at], *bound, *existing[at + 1 :]]
             self.rewrote(owner)
 
     @staticmethod
@@ -656,8 +658,7 @@ class HelperKirBuilder:
             wanted = [
                 (k, by_name[pn])
                 for k, (pn, arg) in enumerate(zip(site.pnames, call.args, strict=False))
-                if pn in by_name
-                and (computes_array_argument(arg) or (slices_array_argument(arg) and not by_name[pn].is_output))
+                if pn in by_name and (computes_array_argument(arg) or slices_array_argument(arg))
             ]
             if not wanted:
                 continue
@@ -671,14 +672,22 @@ class HelperKirBuilder:
             arr_by = {a.name: a for a in self.scope_of(owner)[0]}
             held = self.caller_names(owner, stmt)
             pre: list[str] = []
+            post: list[str] = []
             for k, desc in wanted:
                 shape = caller_side_shape(
                     [str(t) for t in desc.shape], held, site.pnames, call.args, site.hfn, site.hdef.name, arr_by
                 )
                 tmp = f"__harg_{site.hidx}_{len(self.callsite_rewrites.get(id(owner), {}))}_{k}"
                 pre.extend(materialise_argument(tmp, shape, desc.dtype, call.args[k]))
+                if desc.is_output:
+                    # The helper writes through the window: the copy goes back to where it was read from.
+                    post.append(f"{ast.unparse(call.args[k])} = {tmp}")
                 call.args[k] = name_(tmp)
-            self.callsite_rewrites.setdefault(id(owner), {})[id(stmt)] = [*ast.parse("\n".join(pre)).body, stmt]
+            self.callsite_rewrites.setdefault(id(owner), {})[id(stmt)] = [
+                *ast.parse("\n".join(pre)).body,
+                stmt,
+                *ast.parse("\n".join(post)).body,
+            ]
             self.rewrote(owner)
 
     def calls_of(self, hdef: ast.FunctionDef) -> list[tuple[ast.FunctionDef, ast.Call]]:
