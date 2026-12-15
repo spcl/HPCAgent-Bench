@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A fused owed wave's JUDGE grades every request under the worker's own setup (resolved from its token): rows
-equal a single-setup judge's, workers are isolated, and clients send the token only in a fused job."""
+"""A fused owed wave's JUDGE grades every request under the worker's own setup (resolved from its signed episode
+token): rows equal a single-setup judge's, workers are isolated, and every client sends its episode's token."""
 
 import contextlib
 import json
@@ -14,7 +14,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
-from hpcagent_agent.driver import promote_unsubmitted
+from hpcagent_agent import judge_key
+from hpcagent_agent.driver import driver_env, promote_unsubmitted
 from hpcagent_agent.tools import http_json
 
 from hpcagent_bench import config, fused
@@ -84,18 +85,13 @@ def fused_job_fixture(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -
 
 
 def stage_fused_job(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """A fused job's setups dir (cpf + control), its RUN_DIR, and one issued token per setup."""
+    """A fused job's setups dir (cpf + control) and its RUN_DIR."""
     view = publish_view(tmp_path)
     setups = tmp_path / "launch" / "setups"
     write_resolved(setups, f"{CPF_SETUP}.budget4x", setup_lines(CPF_SETUP, view))
     write_resolved(setups, CONTROL_SETUP, setup_lines(CONTROL_SETUP, None))
     run_dir = tmp_path / "run"
-    tokens = run_dir / fused.TOKEN_DIR_NAME
-    tokens.mkdir(parents=True)
-    issued = {}
-    for setup, token in ((f"{CPF_SETUP}.budget4x", "cpf-token"), (CONTROL_SETUP, "control-token")):
-        (tokens / fused.token_digest(token)).write_text(f"{setup}\n", encoding="utf-8")
-        issued[setup] = token
+    run_dir.mkdir()
     for key in [*IDENTITY_KEYS[CPF_SETUP], "HPCAGENT_BENCH_SERVICE_CANONICAL_PARALLEL_FORM_DIR"]:
         monkeypatch.delenv(key, raising=False)
     for key, value in JOB_IDENTITY.items():
@@ -106,9 +102,12 @@ def stage_fused_job(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> 
     return {
         "cpf-tool": f"{CPF_SETUP}.budget4x",
         "control": CONTROL_SETUP,
-        "cpf-token": issued[f"{CPF_SETUP}.budget4x"],
-        "control-token": issued[CONTROL_SETUP],
     }
+
+
+def worker_token(setup: str, episode_id: str = "") -> str:
+    """The token the driver of ``setup``'s worker mints for its episode (``episode_id`` default: its first)."""
+    return judge_key.episode_token(judge_key.judge_key(), episode_id or f"{setup}.n0.p1.w1", setup)
 
 
 # config scope + resolution
@@ -139,26 +138,6 @@ def test_a_scoped_environment_overrides_and_unsets_only_inside_its_context(monke
         assert config.env_value("HPCAGENT_BENCH_MEASUREMENT_REPEAT") is None
         assert config.current().record.setup == "setup-setup"
     assert config.current().record.setup == "job-level"
-
-
-def test_a_token_resolves_to_its_own_setup_and_nothing_else(fused_job: dict[str, str]) -> None:
-    assert fused.token_setup(fused_job["control-token"]) == fused_job["control"]
-    assert fused.token_setup(fused_job["cpf-token"]) == fused_job["cpf-tool"]
-    for token in ("", "forged"):
-        with pytest.raises(fused.FusedRefusal) as refused:
-            fused.token_setup(token)
-        assert refused.value.status == 403
-
-
-def test_a_request_without_a_token_is_told_where_the_token_is(fused_job: dict[str, str]) -> None:
-    """Agents that hand-roll the documented raw call get this 403 body; it names the header AND
-    the variable holding its value, so the remedy is one read away rather than a round of guessed
-    Authorization spellings."""
-    with pytest.raises(fused.FusedRefusal) as refused:
-        fused.token_setup("")
-    assert refused.value.status == 403
-    assert http_json.WORKER_TOKEN_HEADER in refused.value.message
-    assert f"${http_json.WORKER_TOKEN_ENV}" in refused.value.message
 
 
 def test_a_episode_id_of_another_setup_is_refused(fused_job: dict[str, str]) -> None:
@@ -314,7 +293,7 @@ class HeaderEcho(BaseHTTPRequestHandler):
         pass
 
     def reply(self) -> None:
-        HeaderEcho.headers_seen.append(self.headers.get(http_json.WORKER_TOKEN_HEADER, ""))
+        HeaderEcho.headers_seen.append(self.headers.get(http_json.EPISODE_TOKEN_HEADER, ""))
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         # What the judge answers the route, as its model dumps it: JudgeClient validates every answer.
         answer = (
@@ -354,15 +333,15 @@ def echo_fixture() -> Iterator[str]:
         yield url
 
 
-@pytest.mark.parametrize("token", ["", "worker-secret"])
-def test_every_judge_client_sends_the_token_only_inside_a_fused_job(
-    token: str, echo: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The agent tools, JudgeClient and the exit promotion all name the worker."""
-    monkeypatch.setenv(http_json.WORKER_TOKEN_ENV, token)
+@pytest.mark.parametrize("token", ["", "episode-token"])
+def test_every_judge_client_sends_its_episodes_token(token: str, echo: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent tools and JudgeClient send the token of the agent's environment. The exit promotion runs in the
+    driver, which holds the judge key and mints the token of the episode it promotes."""
+    monkeypatch.setenv(http_json.EPISODE_TOKEN_ENV, token)
     http_json.call_json(f"{echo}/score", b"{}", 10)
     client = tools.JudgeClient(echo)
     client.health()
     client.submit(Submission(language=Language.C, source="x", build=[]), KERNEL)
     promote_unsubmitted.promote(echo, {"kernel": KERNEL, "language": "c", "source": "x", "episode_id": "r"}, False, 0)
-    assert HeaderEcho.headers_seen == [token] * 4
+    minted = judge_key.episode_token(judge_key.judge_key(), "r", driver_env.judge_setup())
+    assert HeaderEcho.headers_seen == [token] * 3 + [minted]

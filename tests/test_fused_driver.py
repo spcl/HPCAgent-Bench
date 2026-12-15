@@ -13,10 +13,10 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 import pytest
+from hpcagent_agent import judge_key
 from hpcagent_agent.driver import agent_driver, driver_env, driver_records, driver_sandbox
 from hpcagent_agent.tools import http_json
 
-from hpcagent_bench import fused
 from hpcagent_bench.paths import ROOT
 from tests.fresh_module import fresh, set_in_driver
 from tests.mcp_stdio import served_tools
@@ -32,6 +32,7 @@ CPF_TOOL_SWITCH = "HPCAGENT_BENCH_PACKET_TOOLS"
 
 #: What every setup of the wave shares: the job env of a qwen38 claude job.
 JOB_ENV = {
+    judge_key.JUDGE_KEY_ENV: judge_key.PUBLIC_DEV_KEY,
     "HOME": "/users/someone",
     "AGENT_NODE_RANK": "0",
     "AGENT_START_STAGGER_SECONDS": "0",
@@ -68,7 +69,7 @@ SETUPS = {
 #: The per-problem keys any setup sets, plus the packet switch of the CPF view: a setup that does not set one UNSETS
 #: it for its worker.
 OWNED = sorted({key for env in SETUPS.values() for key in env} | {CPF_TOOL_SWITCH})
-FUSED_ONLY = ("HPCAGENT_BENCH_WORKER_TOKEN", "HPCAGENT_BENCH_MATERIAL_DIR", "HPCAGENT_BENCH_START_GATE_DIR")
+FUSED_ONLY = (driver_env.FUSED_SETUP_ENV, "HPCAGENT_BENCH_MATERIAL_DIR", "HPCAGENT_BENCH_START_GATE_DIR")
 
 
 def overlay_of(setup: str) -> dict[str, str | None]:
@@ -190,7 +191,7 @@ def fused_setup(tmp_path: pathlib.Path, setup: str, job_extra: dict[str, str] | 
         stage(shared / "setups" / name)
     material = shared / "setups" / setup
     base = {**JOB_ENV, **paths(root), **(job_extra or {})}
-    environment = agent_driver.fused_child_env(base, overlay_of(setup), "secret", str(material), str(root / "gate"))
+    environment = agent_driver.fused_child_env(base, overlay_of(setup), setup, str(material), str(root / "gate"))
     problem = {
         "id": PROBLEM_INDEX,
         "kernel": KERNEL,
@@ -237,11 +238,12 @@ def test_a_fused_worker_is_launched_exactly_as_its_single_setup_job_launches_it(
     shared = f"{fused_root}/mnt/shared"
     material = f"{shared}/setups/{setup}"
     assert fused_run.prompt.replace(fused_root, single_root) == single.prompt
-    # Each job's drivers issue episode tokens under their own run's secret: the same shape, another value.
+    # Each job's drivers sign their episode tokens with the judge key: the same shape, another setup.
     assert masked_tokens(fused_run.mcp.replace(fused_root, single_root)) == masked_tokens(single.mcp)
+    assert judge_key.JUDGE_KEY_ENV not in fused_run.env, "the judge key never reaches a worker"
     fused_env = {key: value.replace(fused_root, single_root) for key, value in fused_run.env.items()}
     assert {key: fused_env.pop(key, None) for key in FUSED_ONLY} == {
-        "HPCAGENT_BENCH_WORKER_TOKEN": "secret",
+        driver_env.FUSED_SETUP_ENV: setup,
         "HPCAGENT_BENCH_MATERIAL_DIR": material.replace(fused_root, single_root),
         "HPCAGENT_BENCH_START_GATE_DIR": f"{single_root}/gate",
     }
@@ -297,8 +299,8 @@ def test_only_the_cpf_setups_worker_is_served_the_cpf_tool(tmp_path: pathlib.Pat
     job = {CPF_TOOL_SWITCH: "canonical_parallel_form"}
     cpf = {**overlay_of("setup-c-skills.budget4x"), CPF_TOOL_SWITCH: "canonical_parallel_form"}
     control = overlay_of("setup-hip")
-    cpf_env = agent_driver.fused_child_env(job, cpf, "t1", "/shared/setups/a", "/tmp/g")
-    control_env = agent_driver.fused_child_env(job, control, "t2", "/shared/setups/b", "/tmp/g")
+    cpf_env = agent_driver.fused_child_env(job, cpf, "setup-c-skills.budget4x", "/shared/setups/a", "/tmp/g")
+    control_env = agent_driver.fused_child_env(job, control, "setup-hip", "/shared/setups/b", "/tmp/g")
     assert "canonical_parallel_form" in tool_names(cpf_env)
     assert "canonical_parallel_form" not in tool_names(control_env)
 
@@ -387,14 +389,19 @@ def test_a_problem_list_is_fused_all_or_none() -> None:
         agent_driver.fused_problems([{"kernel": "a", "env_file": "s"}, {"kernel": "b"}])
 
 
-def test_a_worker_token_is_filed_where_the_judge_resolves_it(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_fused_workers_token_names_its_setup_and_its_episode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The router reads the worker's setup from its verified token: the child driver signs the setup id the parent
+    named, and a single-setup job signs its own experiment setup."""
     fresh("agent_driver")
-    token = agent_driver.issue_worker_token(tmp_path, "setup-hip")
-    monkeypatch.setenv("RUN_DIR", str(tmp_path))
-    assert fused.token_setup(token) == "setup-hip"
-    assert agent_driver.issue_worker_token(tmp_path, "setup-hip") != token, "one fresh secret per worker"
+    key = judge_key.judge_key()
+    monkeypatch.setenv(driver_env.FUSED_SETUP_ENV, "setup-hip")
+    identity = driver_env.identity_env(3, 1)
+    claim = judge_key.verify_episode_token(key, identity[http_json.EPISODE_TOKEN_ENV])
+    assert claim == judge_key.EpisodeClaim(episode_id=identity["HPCAGENT_BENCH_EPISODE_ID"], setup="setup-hip")
+    monkeypatch.delenv(driver_env.FUSED_SETUP_ENV)
+    monkeypatch.setenv("SETUP", "single-setup")
+    single = driver_env.identity_env(3, 1)
+    assert judge_key.verify_episode_token(key, single[http_json.EPISODE_TOKEN_ENV]).setup == "single-setup"
 
 
 def test_the_driver_reads_its_setups_overlay_and_refuses_a_path(
