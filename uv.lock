@@ -1392,7 +1392,7 @@ wheels = [
 
 [[package]]
 name = "dace-extended"
-version = "1.1.7"
+version = "1.1.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astunparse" },
@@ -1413,9 +1413,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "z3-solver" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/bf/4a/b88414259592ea3ba15e7ac987f04fa97469a3e31f373c8082f6c9211b5b/dace_extended-1.1.7.tar.gz", hash = "sha256:b0d17fa7ebf39d7e7c92be16ab043feed19aa212c9bc786dceea958be2516e30", size = 9726121, upload-time = "2026-12-14T22:45:01.74Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/72/b2/cd58a08062abc69898a20a6994c47ce69bd4d918eb76d1dd6024b961c3df/dace_extended-1.1.8.tar.gz", hash = "sha256:5089c5b51c7fb01edf3a854937755c57c7401fde0472cea1f38a2f60b0c03e2c", size = 9728953, upload-time = "2026-12-15T01:05:59.319Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ff/91/c9fb2a6e1e6b2f5f9560066d5ab1bc14b031cb9f880221d0fe6c94d21493/dace_extended-1.1.7-py3-none-any.whl", hash = "sha256:581fccb8f98b7362e7baa1fba33f49f0d85fe4207b7ff1eb22b46e09a94ea4df", size = 10652817, upload-time = "2026-12-14T22:44:59.157Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/ef/ee13c7afd62f501296cf4528d83c7a40baafa16a2fcd59ea3b28c6880e11/dace_extended-1.1.8-py3-none-any.whl", hash = "sha256:79504fe241613f3773555b79e60366c005024798430191989eee030a317ccd30", size = 10656501, upload-time = "2026-12-15T01:05:55.914Z" },
 ]
 
 [[package]]
@@ -2429,7 +2429,7 @@ requires-dist = [
     { name = "cuda-tile", marker = "extra == 'nvgpu'" },
     { name = "cupy", marker = "platform_machine == 'x86_64' and extra == 'amdgpu'" },
     { name = "cupy-cuda13x", marker = "extra == 'nvgpu'" },
-    { name = "dace-extended", specifier = ">=1.1.7" },
+    { name = "dace-extended", specifier = ">=1.1.8" },
     { name = "dace-relayout", specifier = ">=0.4.1" },
     { name = "datasets", specifier = ">=2.17" },
     { name = "einops" },
