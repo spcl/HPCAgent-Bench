@@ -1,7 +1,7 @@
 <!-- Copyright 2026 ETH Zurich and the HPCAgent-Bench authors. SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog
 
-## Unreleased
+## 1.1.4 (2026-12-15)
 
 ### Fixes
 - The inference role serves a model snapshot only once every `*.safetensors` shard is whole (file size equals the header length plus the largest data offset). Task 0 waits up to 600 s, downloads a still-short shard again, and stops naming the shards that stay short, so a cache interrupted mid-download no longer starts a server on truncated weights.
