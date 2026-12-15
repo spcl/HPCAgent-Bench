@@ -40,7 +40,7 @@ harness-anthropic = [
     "anthropic>=1.15.0",
 ]
 harness-openai = [
-    "openai-agents>=0.24.0",
+    "openai-agents>=0.27.0",
     "openai",  # the runner builds its client directly
 ]
 

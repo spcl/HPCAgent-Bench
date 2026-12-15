@@ -102,8 +102,9 @@ for lint (`uv sync --extra dev --extra gym`: pyright checks `gym_env.py`; CI's u
 plugin that needs it declares it in its `install`, which the launch environment runs at job start.
 `examples/plugins/gym_tuner/` is that plugin: `tuners/gym_scored_reference.py` registers `gym-scored-reference`, which
 scores the reference through `KernelEnv` and submits it when correct. It lives outside `plugins/` because every setup
-loads the shipped plugins and records them in `setups.plugins`; a setup that wants it names the folder in
-`HPCAGENT_BENCH_USER_PLUGIN_DIRS`.
+loads the shipped plugins and records them in `setups.plugins`. Locally, name the folder in
+`HPCAGENT_BENCH_USER_PLUGIN_DIRS`; on the cluster, pin it in the pins file the experiment's `plugins` key names
+([plugins.md](plugins.md#pinning-a-plugin-for-a-study)).
 
 **`reset()`** contacts no judge; its default seed is the episode's. The observation (`Dict`):
 
