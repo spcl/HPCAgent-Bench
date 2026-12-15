@@ -117,3 +117,14 @@ def test_a_newaxis_extent_folds_without_the_operand_rank_but_nothing_else_does()
     assert not axis("X[idx, None]", 1), "a gather contributes its index array's own rank"
     assert not axis("X[:, None]", -1), "a negative axis counts from a rank that is not known"
     assert not axis("X[:, None]", 4), "past the named axes the result axis is a trailing one"
+
+
+def test_np_matmul_of_a_transposed_key_is_sized_by_the_contraction_not_by_the_query() -> None:
+    """``np.matmul(q, k^T)`` over (B, H, S, E) is (B, H, S, S): the elementwise fallback answered with q's extent, so a
+    kept helper taking the scores was declared (B, H, S, E) (scaled_dot_product_attention)."""
+    from hpcagent_bench.translators.numpyto_common.lib_nodes import iter_extent_of
+
+    shapes = {"q": ("b", "h", "s", "e"), "k": ("b", "h", "s", "e")}
+    extent = iter_extent_of(ast.parse("np.matmul(q, np.swapaxes(k, -1, -2))", mode="eval").body, shapes)
+    assert extent is not None
+    assert [ast.unparse(e) for e in extent] == ["b", "h", "s", "s"]
