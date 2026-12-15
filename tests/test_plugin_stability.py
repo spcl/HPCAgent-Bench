@@ -35,6 +35,9 @@ PINNED: dict[str, tuple[str, ...] | None] = {
     "hpcagent_agent.coded": None,
 }
 SCALARS = (str, int, float, bool, type(None))
+#: Where a constructor is ours to pin by signature (builtins: a class with no __init__ of its own); a class built by
+#: another package's constructor is pinned by that base.
+OWN_PACKAGES = ("hpcagent_bench", "hpcagent_agent", "builtins")
 
 
 def signature_text(value: Callable[..., object]) -> str:
@@ -57,6 +60,11 @@ def fingerprint(value: object) -> str:
             return "dataclass:" + ",".join(field.name for field in dataclasses.fields(value))
         if issubclass(value, enum.Enum):
             return "enum:" + ",".join(member.name for member in value)
+        owner = next(base for base in value.__mro__ if "__init__" in vars(base))
+        if not owner.__module__.startswith(OWN_PACKAGES):
+            # A constructor inherited from a dependency (InputSchema's is pydantic's GenerateJsonSchema's) is that
+            # package's to change: its signature moves with every upgrade and is no promise of ours.
+            return f"class<{owner.__module__}.{owner.__qualname__}>"
         try:
             return f"class{signature_text(value)}"
         except (ValueError, TypeError):

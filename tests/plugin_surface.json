@@ -86,7 +86,7 @@
  },
  "hpcagent_agent.tools.registry": {
   "Hints": "dataclass:read_only,destructive,idempotent,open_world",
-  "InputSchema": "class(by_alias:bool=,ref_template:str=,union_format:Literal['any_of', 'primitive_type_array']=)",
+  "InputSchema": "class<pydantic.json_schema.GenerateJsonSchema>",
   "KEY_ORDER": "const:('type', 'description', 'enum', 'properties', 'required')",
   "NAMED_SCHEMAS": "value:frozenset",
   "OVERRIDES": "value:dict",
