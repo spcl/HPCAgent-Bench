@@ -836,6 +836,8 @@ def produces_logical(rhs: ast.expr, logical_names: Collection[str] = frozenset()
         return rhs.value.id in logical_names
     if isinstance(rhs, (ast.Compare, ast.BoolOp)):
         return True
+    if isinstance(rhs, ast.Call) and isinstance(rhs.func, ast.Name) and rhs.func.id in TRUTH_NAMES:
+        return True
     # A folded bool literal (`(a >= b) | (nssopt == 0)` reaches here as `Compare | False`) is
     # logical. bool before int: bool is a subclass of int, and a plain integer literal is NOT logical.
     if isinstance(rhs, ast.Constant) and isinstance(rhs.value, bool):
@@ -2444,6 +2446,8 @@ class FortranBodyEmitter(BaseEmitter):
         if not isinstance(node.func, ast.Name):
             raise NotImplementedError("a name call has a bare name as its callee")
         fn = node.func.id
+        if fn in TRUTH_NAMES:
+            return self.as_logical_operand(node.args[0])
         if fn == "__hpcagent_bench_zeros__":
             return ""
         # min/max require Fortran-typed-uniform args: when one operand is an
@@ -3100,36 +3104,78 @@ class HoistIfExpVisitor(ast.NodeTransformer):
         self.temps: dict[str, tuple[ast.expr, ast.expr]] = {}
 
     def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
-        """Lower ``a and b`` / ``a or b`` to ``b if a else False`` / ``True if a else b`` when a later operand makes a call
-        or reads an array element.
+        """Lower ``a and b`` / ``a or b`` to ``b if a else False`` / ``True if a else b`` when a later operand can fail
+        or has an effect (:func:`needs_short_circuit`).
 
         Fortran's ``.and.`` / ``.or.`` may evaluate both operands, so ``i > 0 and x(i - 1) > 1`` reads
         ``x(0)`` and a guarded helper call runs when its guard excludes it. numpy stops at the operand that
-        decides the result, and the conditional expression it becomes does the same."""
-        if not any(isinstance(n, (ast.Call, ast.Subscript)) for v in node.values[1:] for n in ast.walk(v)):
+        decides the result, and the conditional expression it becomes does the same. An operand that is not
+        syntactically a predicate is read for its truth (``__truth``), as the ``.and.`` emission reads it."""
+        if not needs_short_circuit(node.values[1:]):
             return self.generic_visit(node)
         folded = node.values[0]
         for operand in node.values[1:]:
+            truth = operand if produces_logical(operand) else ast.Call(func=name_(TRUTH), args=[operand], keywords=[])
             if isinstance(node.op, ast.And):
-                folded = ast.IfExp(test=folded, body=operand, orelse=ast.Constant(value=False))
+                folded = ast.IfExp(test=folded, body=truth, orelse=ast.Constant(value=False))
             else:
-                folded = ast.IfExp(test=folded, body=ast.Constant(value=True), orelse=operand)
+                folded = ast.IfExp(test=folded, body=ast.Constant(value=True), orelse=truth)
         return self.visit(ast.copy_location(folded, node))
 
     def visit_IfExp(self, node: ast.IfExp) -> ast.Name:
-        """Hoist a conditional expression into a temporary assigned by an ``if``."""
-        self.generic_visit(node)  # hoist a NESTED IfExp (in test/body/orelse) before this one
+        """Hoist a conditional expression into a temporary assigned by an ``if``.
+
+        Only the test is hoisted ahead of the ``if``. What a branch hoists (a nested conditional, a lowered
+        ``and``) goes INSIDE that branch, so it runs only when the branch is taken."""
+        node.test = self.visit(node.test)
+        branches: list[tuple[list[ast.stmt], ast.expr]] = []
+        for branch in (node.body, node.orelse):
+            outer, self.pre = self.pre, []
+            value = self.visit(branch)
+            branches.append((self.pre, value))
+            self.pre = outer
+        (body_pre, body), (else_pre, orelse) = branches
+        node.body, node.orelse = body, orelse
         name = f"__ifexp{self.counter}"
         self.counter += 1
         store, load = store_(name), name_(name)
-        branch = ast.If(
+        choose = ast.If(
             test=node.test,
-            body=[ast.copy_location(ast.Assign(targets=[store], value=node.body), node)],
-            orelse=[ast.copy_location(ast.Assign(targets=[copy.deepcopy(store)], value=node.orelse), node)],
+            body=[*body_pre, ast.copy_location(ast.Assign(targets=[store], value=node.body), node)],
+            orelse=[*else_pre, ast.copy_location(ast.Assign(targets=[copy.deepcopy(store)], value=node.orelse), node)],
         )
-        self.pre.append(ast.copy_location(branch, node))
+        self.pre.append(ast.copy_location(choose, node))
         self.temps[name] = (node.body, node.orelse)
         return ast.copy_location(load, node)
+
+
+#: Pure scalar functions a later ``and`` / ``or`` operand may call without needing the guard in front of it.
+PURE_SCALAR_CALLS = frozenset(
+    {"abs", "fabs", "isnan", "isinf", "isfinite", "min", "max", "len", "int", "float", "bool"}
+)
+#: Marks an operand whose truth is read where a predicate is needed.
+TRUTH = "__truth"
+#: The marker as the rename pass leaves it (a leading ``__`` is not a Fortran identifier).
+TRUTH_NAMES = (TRUTH, fortran_safe(TRUTH))
+
+
+def needs_short_circuit(operands: Sequence[ast.expr]) -> bool:
+    """Whether evaluating ``operands`` unguarded could fail or have an effect: they call anything but a pure scalar
+    function, or read an array element (a shape read ``x.shape[0]`` cannot fail)."""
+    for operand in operands:
+        for n in ast.walk(operand):
+            if isinstance(n, ast.Call) and call_base_name(n) not in PURE_SCALAR_CALLS:
+                return True
+            if isinstance(n, ast.Subscript) and not (isinstance(n.value, ast.Attribute) and n.value.attr == "shape"):
+                return True
+    return False
+
+
+def call_base_name(call: ast.Call) -> str | None:
+    """The bare name of the function ``call`` calls (``abs`` for ``np.abs``)."""
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    return call.func.attr if isinstance(call.func, ast.Attribute) else None
 
 
 def hoist_ifexp_stmts(stmts: Sequence[ast.stmt], hoister: HoistIfExpVisitor) -> list[ast.stmt]:
