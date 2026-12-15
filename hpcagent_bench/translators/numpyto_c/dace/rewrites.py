@@ -51,7 +51,7 @@ __all__ = [
     "DropIdentityAsarray",
     "DropSymbolAssign",
     "FillOutputParamRealloc",
-    "FloorDivToIntFloor",
+    "FloorDivToPyFloor",
     "FoldLiteralMath",
     "MethodReceiverHoister",
     "PrecisionAllocations",
@@ -369,19 +369,20 @@ def dace_dtype(tag: str) -> str:
     )
 
 
-class FloorDivToIntFloor(ast.NodeTransformer):
-    """``a // b`` -> ``dc.symbolic.int_floor(a, b)``, recursively."""
+class FloorDivToPyFloor(ast.NodeTransformer):
+    """``a // b`` -> ``dc.symbolic.py_floor(a, b)``, recursively: Python's floor, the quotient dace's frontend reads
+    ``//`` in a program body as (``int_floor`` is C's truncating ``/`` and differs on a negative dividend)."""
 
     __slots__ = ()
 
     def visit_BinOp(self, node: ast.BinOp) -> ast.expr:
-        """Rewrite ``a // b`` as ``dc.symbolic.int_floor(a, b)``."""
+        """Rewrite ``a // b`` as ``dc.symbolic.py_floor(a, b)``."""
         self.generic_visit(node)
         if not isinstance(node.op, ast.FloorDiv):
             return node
         symbolic = ast.Attribute(value=name_("dc"), attr="symbolic", ctx=ast.Load())
         call = ast.Call(
-            func=ast.Attribute(value=symbolic, attr="int_floor", ctx=ast.Load()),
+            func=ast.Attribute(value=symbolic, attr="py_floor", ctx=ast.Load()),
             args=[node.left, node.right],
             keywords=[],
         )
@@ -422,14 +423,14 @@ def declared_extent(dim: str) -> str:
 
     A signature annotation is evaluated by PYTHON, where ``//`` on a dace symbol is sympy's
     ``floor(x/2 + 1/2)``; the SAME text inside the program is parsed by dace, which maps
-    ``ast.FloorDiv`` to ``int_floor(x, 2)``. One extent then reaches the write under two spellings
+    ``ast.FloorDiv`` to ``py_floor(x, 2)``. One extent then reaches the write under two spellings
     and the frontend, unable to prove them equal, refuses the broadcast -- stride-2 dilated conv
     was the first corpus case where the divisor is not 1 and the two stop folding together.
     """
     text = extent_without_dead_symbols(str(dim))
     if "//" not in text:
         return text
-    tree = FloorDivToIntFloor().visit(ast.parse(text, mode="eval"))
+    tree = FloorDivToPyFloor().visit(ast.parse(text, mode="eval"))
     return ast.unparse(ast.fix_missing_locations(tree))
 
 
