@@ -177,6 +177,7 @@ def test_the_owed_list_holds_only_owed_slots_under_the_setups_own_limits(tmp_pat
         "languages": ["c"],
         "packets": ["none"],
         "harnesses": ["claude"],
+        "scheduler": {"limits_ceiling": str(out / "owed" / f"{SETUP.setup}.limits.env")},
         "experiment": "llr40",
         "record_study": "llr40",
     }
@@ -187,7 +188,7 @@ def test_the_owed_list_holds_only_owed_slots_under_the_setups_own_limits(tmp_pat
         "limits_exceeded": 1,
         "usage_unknown": 1,
     }
-    assert f"LIMITS_CEILING={out / 'owed' / f'{SETUP.setup}.limits.env'}" in line["command"]
+    assert "LIMITS_CEILING" not in line["command"]  # the YAML's scheduler.limits_ceiling carries it, not the shell
     env = env_spec.render(f"{line['base']}:qwen38")
     assert (env["AGENT_MAX_TOKENS"], env["AGENT_TIMEOUT_SECONDS"]) == tuple(str(limit) for limit in OWN)
 
@@ -249,6 +250,7 @@ def test_a_reused_studys_owed_and_missing_cells_rerun_under_its_experiment(tmp_p
         "languages": ["c"],
         "packets": ["none"],
         "harnesses": ["claude"],
+        "scheduler": {"limits_ceiling": str(out / "owed" / f"{multi.setup}.limits.env")},
         "experiment": "llr40-blind",
         "record_study": "llr-focus40-blind",
         "setup_suffix": "-multi",

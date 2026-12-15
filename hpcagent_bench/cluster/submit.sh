@@ -14,15 +14,18 @@
 # environment, then the default. A relative YAML path starts at the caller's
 # directory; its kernels.file starts at the YAML's directory. experiment.py validates every name before staging.
 # experiments/LAUNCH.md describes submissions and waves; docs/configuration.md describes scheduler resources.
-# ENV_ONLY=<dir> is the internal regrade interface; JOINT=1 stages the documented fused-judge mode.
+# ENV_ONLY=<dir> is the internal regrade interface (set by the regrade tooling, no run key). The user plugins a run loads
+# are the YAML's `plugins` pins file, checked out here into HPCAGENT_BENCH_USER_PLUGIN_DIRS (never the submitter's shell).
 set -euo pipefail
 ulimit -c 0
 #: The run keys the experiment YAML alone sets (experiment.py compiles each to one assignment). The environment's
 #: value of any of them must not reach a run, so they are dropped before the compiled YAML is sourced.
 RUN_KEYS=(LANGUAGES PACKETS HARNESSES TEMPERATURES OFFLOAD OFFLOAD_RESIDENCY EXPERIMENT RECORD_STUDY STAMP REPEAT
     AGENTS_PER_NODE AGENT_NODES JUDGE_NODES HOLD BEGIN DEPEND_ON MAX_NODES PREPARE GOLDENS EXTRA_ENV_KV TAG KERNELS_FILE
-    KERNELS BASE SETUP_SUFFIX TIME_LIMIT NICE RESERVATION_FIT LIBRARIES_OF DEADLINE FUSED)
-unset "${RUN_KEYS[@]}"
+    KERNELS BASE SETUP_SUFFIX TIME_LIMIT NICE RESERVATION_FIT LIBRARIES_OF DEADLINE FUSED PLUGINS PREPARE_TIME
+    PREPARE_MIN_TIME GOLDENS_TIME GOLDENS_MIN_TIME GOLDEN_NODES PACK_AFTER JOINT JOINT_NAME LIMITS_CEILING)
+# HPCAGENT_BENCH_USER_PLUGIN_DIRS is derived from the YAML's `plugins` pins (checkout_user_plugins), so it is dropped too.
+unset "${RUN_KEYS[@]}" HPCAGENT_BENCH_USER_PLUGIN_DIRS
 CLUSTER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # The checkout this script belongs to. OPT is the code root
 # (default: the same checkout).
@@ -39,6 +42,7 @@ cd -- "${HPCAGENT_BENCH_EXPERIMENTS_DIR:-${CHECKOUT}/experiments}"
 . "${CLUSTER_DIR}/submit_common.sh"
 . "${CLUSTER_DIR}/container_runtime.sh"
 parse_job_flags "$@" || exit 2
+checkout_user_plugins || exit 2
 compile_experiment || exit 2
 # shellcheck disable=SC1090
 set -a; . "${COMPILED_LAUNCH}"; set +a
@@ -326,7 +330,7 @@ stage_setup() {
         [[ "${OFFLOAD_RESIDENCY}" != device ]] || kvs+=("HPCAGENT_BENCH_OFFLOAD_RESIDENCY=device")
     fi
     [[ "${lang}" != triton-device ]] || kvs+=("HPCAGENT_BENCH_PYTHON_DEVICE=1")
-    # the user plugins this submit resolved its packets and tuners against are the ones its jobs load
+    # the user plugins this submit resolved its packets and tuners against (the YAML's pins) are the ones its jobs load
     [[ -z "${HPCAGENT_BENCH_USER_PLUGIN_DIRS:-}" ]] || kvs+=("HPCAGENT_BENCH_USER_PLUGIN_DIRS=${HPCAGENT_BENCH_USER_PLUGIN_DIRS}")
     local kv
     local -a extra=()

@@ -205,8 +205,8 @@ nodes of the job's partition and does not list the submitter's user or account (
 Reservations longer than 7 days (the standing ones) are ignored. A job ends at least 10 minutes before such a reservation
 starts. An experiment job that would still be running then is submitted with `--begin` at the end of that reservation,
 never with a shorter `--time`: its episodes need their whole wall clock. The prepare and golden jobs resume from their
-caches, so their `--time` is trimmed to end before it (`PREPARE_TIME`, `GOLDENS_TIME`, default 6 h; at least
-`PREPARE_MIN_TIME`, `GOLDENS_MIN_TIME`, 1 h, else deferred like an experiment). A `scheduler.begin` given as `YYYY-MM-DDTHH:MM:SS`
+caches, so their `--time` is trimmed to end before it (`scheduler.prepare_time`, `scheduler.goldens_time`, default 6 h; at least
+`scheduler.prepare_min_time`, `scheduler.goldens_min_time`, 1 h, else deferred like an experiment). A `scheduler.begin` given as `YYYY-MM-DDTHH:MM:SS`
 is the earliest start the fit plans from. A dry run fits nothing, and `scheduler.reservation_fit: 0` skips the fit (the test suite
 sets it, so a stub `sbatch` never sees the cluster's reservations).
 
@@ -412,14 +412,14 @@ Three experiments on the kernels tactics has reference moves for, in `cpp` and `
 writing source, tactics' reference moves with no model (the plugin's `tactics_reference` flavor, a tuner), and
 the model driving tactics (`packets: [tactics]`; its packet submits the library `finalize` builds). The plugin is
 the tactics release the study's own pins file names (docs/extending/plugins.md, "Pinning a plugin for a study"),
-checked out once; `submit.sh` pins the exported `HPCAGENT_BENCH_USER_PLUGIN_DIRS` into every setup it stages.
+named by each YAML's `plugins` key (relative to this directory); `submit.sh` checks the pins out under `.rendered/user-plugins` and pins that folder
+as `HPCAGENT_BENCH_USER_PLUGIN_DIRS` into every setup it stages. A `HPCAGENT_BENCH_USER_PLUGIN_DIRS` in the shell is dropped.
 
 All three YAML files use `base: tactics` and the `tactics12` kernel tag.
 
 ```bash
-printf 'tactics:\n  package: "dace-tactics"\n  version: "0.1.2"\n  folder: "plugin/tactics"\n' >"$SCRATCH/tactics12-pins.yaml"
-export HPCAGENT_BENCH_USER_PLUGIN_DIRS=$(python helpers/scripts/user_plugins.py --pins "$SCRATCH/tactics12-pins.yaml" \
-    checkout "$SCRATCH/user-plugins" tactics)
+printf 'tactics:\n  package: "dace-tactics"\n  version: "0.1.2"\n  folder: "plugin/tactics"\n' >tactics12-pins.yaml
+# each of the three YAML files below also sets plugins: "tactics12-pins.yaml"
 J="--system beverin --account <project>"
 # tactics-model.yaml: models [qwen38], languages [cpp, hip], packets [none, tactics].
 ../hpcagent_bench/cluster/submit.sh --experiment tactics-model.yaml $J --submit

@@ -61,7 +61,8 @@ def test_the_inventory_of_this_tree(tmp_path: pathlib.Path, capsys: pytest.Captu
     # 616 on 12-11: CALLER_DIR, COMPILED_LAUNCH, COMPILED_OVERLAY, COMPILED_SETTINGS, EXPERIMENT_FILE,
     # HPCAGENT_BENCH_ACCOUNT and PREP_KERNELS_ID (the --experiment YAML compile wiring in
     # submit.sh/submit_common.sh, and the prep jobs' stable kernels identity in their comments)
-    assert 430 <= int(shell.group(1)) <= 620, "distinct ${NAME} over the tree's shell"
+    # 625 on 12-15: the YAML-only run keys (PLUGINS, the scheduler launch knobs) and the experiments.yaml plugin pins
+    assert 430 <= int(shell.group(1)) <= 630, "distinct ${NAME} over the tree's shell"
 
 
 def test_the_project_split_is_prefix_and_name_based() -> None:

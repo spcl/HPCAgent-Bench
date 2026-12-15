@@ -635,14 +635,16 @@ def base_for(study: str, setup: str) -> str:
     return REUSED[study][setup.endswith("-multi")] if study in REUSED else ""
 
 
-def command(run_file: pathlib.Path, ceiling: pathlib.Path) -> str:
-    """The ``submit.sh`` line that reruns owed slots from the experiment YAML beside the owed list,
-    held to ``ceiling``. Job flags (``$J``: ``--submit``, the account, the partition) stay on the
-    command line; every experiment setting travels in the YAML."""
-    return f"LIMITS_CEILING={ceiling} ../hpcagent_bench/cluster/submit.sh --experiment {run_file} $J"
+def command(run_file: pathlib.Path) -> str:
+    """The ``submit.sh`` line that reruns owed slots from the experiment YAML beside the owed list. Job flags
+    (``$J``: ``--submit``, the account, the partition) stay on the command line; every experiment setting,
+    the ``scheduler.limits_ceiling`` that holds the rerun to the setup's own limits included, travels in the YAML."""
+    return f"../hpcagent_bench/cluster/submit.sh --experiment {run_file} $J"
 
 
-def run_doc(setup: Mapping[str, object], base: str, kernels_file: pathlib.Path, slots: int) -> dict[str, object]:
+def run_doc(
+    setup: Mapping[str, object], base: str, kernels_file: pathlib.Path, ceiling: pathlib.Path, slots: int
+) -> dict[str, object]:
     """The rerun experiment YAML of ``setup``: its revision ``base`` over the owed ``kernels_file``,
     under its own name and study, with its own packet and harness (the rerun runs the setup's own
     agent prompt). ``kernels_file`` sits beside the YAML, so only its basename travels: a relative
@@ -659,6 +661,7 @@ def run_doc(setup: Mapping[str, object], base: str, kernels_file: pathlib.Path, 
         "languages": [language],
         "packets": [packet],
         "harnesses": [harness],
+        "scheduler": {"limits_ceiling": str(ceiling.resolve())},
     }
     if experiment:
         doc["experiment"] = experiment
@@ -730,8 +733,10 @@ def write(out: pathlib.Path, slots: Sequence[Slot], dbs: Sequence[pathlib.Path])
             ceiling.write_text("".join(f"{CEILING_KEYS[k]}={v}\n" for k, v in own.items() if isinstance(v, int)))
             repeat = max(one.slot for one in owed)
             run_file = out / "owed" / f"{name}.yaml"
-            run_file.write_text(yaml.safe_dump(run_doc(row, base, kernels, repeat), sort_keys=True), encoding="utf-8")
-            line["command"] = command(run_file, ceiling)
+            run_file.write_text(
+                yaml.safe_dump(run_doc(row, base, kernels, ceiling, repeat), sort_keys=True), encoding="utf-8"
+            )
+            line["command"] = command(run_file)
         lines.append(line)
     (out / "summary.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
     return lines

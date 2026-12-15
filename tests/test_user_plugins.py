@@ -4,11 +4,13 @@
 one model, and ``bump`` rewrites it with its comment block kept."""
 
 import pathlib
+import re
 
 import pytest
 from hpcagent_agent import yaml_file
 
 from helpers.scripts import user_plugins
+from hpcagent_bench import paths
 
 PINS = """# Pins of the study's plugins.
 # A plugin without a release is pinned to a commit.
@@ -66,3 +68,33 @@ def test_written_pins_read_back_with_the_comment_block_kept(tmp_path: pathlib.Pa
     user_plugins.write_pins(path, pins)
     assert path.read_text(encoding="utf-8").startswith("# Pins of the study's plugins.\n# A plugin without a release")
     assert user_plugins.all_pins(path) == pins
+
+
+def test_the_pins_file_comes_from_the_argument_never_from_the_environment(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HPCAGENT_BENCH_USER_PLUGIN_PINS", str(write(tmp_path, PINS)))
+    with pytest.raises(SystemExit) as stopped:
+        user_plugins.main(["bump"])
+    assert stopped.value.code == 2
+    assert "--pins" in capsys.readouterr().err
+
+
+def test_every_documented_invocation_runs_the_script_with_the_checkouts_interpreter() -> None:
+    """The script imports hpcagent_agent at module top, so a bare ``python`` may not find it: the docs run it with
+    ``$HPCAGENT_BENCH_HOST_PYTHON``."""
+    root = paths.ROOT
+    calls = [
+        (path, line)
+        for folder in ("docs", "experiments")
+        for path in (root / folder).rglob("*.md")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if "user_plugins.py" in line and not line.lstrip().startswith(("`helpers", "#"))
+    ]
+    assert calls, "the scan found no invocation"
+    bare = [
+        f"{path}: {line}"
+        for path, line in calls
+        if not re.search(r'"?\$\{?HPCAGENT_BENCH_HOST_PYTHON\}?"? \S*user_plugins\.py', line)
+    ]
+    assert bare == []

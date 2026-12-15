@@ -16,19 +16,30 @@ class YamlFileError(ValueError):
     """A configuration file that does not parse or does not meet its model; the message names the file and field."""
 
 
+MERGE_TAG = "tag:yaml.org,2002:merge"
+
+
 class UniqueKeyLoader(yaml.SafeLoader):
-    """``safe_load`` that refuses a mapping key written twice (PyYAML otherwise keeps the last one silently)."""
+    """``safe_load`` that refuses a mapping key written twice in one mapping (PyYAML otherwise keeps the last one
+    silently) and a key that is no scalar. A key a ``<<`` merge brings may be overridden by a written one."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
         seen: set[object] = set()
-        for pair in node.value:
-            key_node = pair[0]
+        for key_node in (pair[0] for pair in node.value):
+            if key_node.tag == MERGE_TAG:
+                continue
+            if not isinstance(key_node, yaml.ScalarNode):
+                raise yaml.constructor.ConstructorError(
+                    None, None, "a mapping key must be a scalar", key_node.start_mark
+                )
             key = self.construct_object(key_node, deep=True)
             if key in seen:
                 raise yaml.constructor.ConstructorError(
                     None, None, f"key {key!r} twice in one mapping", key_node.start_mark
                 )
             seen.add(key)
+        # A merge key (``<<``) becomes its pairs; a key written here may override a merged one.
+        self.flatten_mapping(node)
         return super().construct_mapping(node, deep)
 
 
@@ -39,7 +50,7 @@ def load[T](path: pathlib.Path, adapter: pydantic.TypeAdapter[T]) -> T:
     """
     try:
         raw = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)  # noqa: S506  # a SafeLoader subclass
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise YamlFileError(f"{path}: {exc}") from exc
     try:
         return adapter.validate_python(raw)

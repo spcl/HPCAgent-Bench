@@ -44,7 +44,7 @@ refuse_protocol_pins() {
     local kv
     for kv in "$@"; do
         [[ " ${PROTOCOL_KEYS} " != *" ${kv%%=*} "* ]] || {
-            echo "${kv%%=*} is a run-protocol key: set it in experiments.yaml (`common` or `experiment.<name>.env`), never with EXTRA_ENV_KV" >&2
+            echo "${kv%%=*} is a run-protocol key: set it in experiments.yaml ('common' or 'experiment.<name>.env'), never with EXTRA_ENV_KV" >&2
             return 2
         }
     done
@@ -129,6 +129,18 @@ compile_experiment() {
     COMPILED_OVERLAY="${dir}/overlay.yaml"
     "${HPCAGENT_BENCH_HOST_PYTHON:?source helpers/scripts/host_python.sh}" "${CLUSTER_DIR}/experiment.py" \
         compile "${EXPERIMENT_FILE}" --launch "${COMPILED_LAUNCH}" --overlay "${COMPILED_OVERLAY}" || return 2
+}
+
+# checkout_user_plugins -- the user plugins of the experiment YAML's `plugins` pins file: checked out under
+# .rendered/user-plugins and exported as HPCAGENT_BENCH_USER_PLUGIN_DIRS, so the packets and tuners the YAML names
+# resolve against them and every staged setup pins them. A YAML without `plugins` loads none.
+checkout_user_plugins() {
+    local pins
+    pins=$("${HPCAGENT_BENCH_HOST_PYTHON:?source helpers/scripts/host_python.sh}" "${CLUSTER_DIR}/experiment.py" plugins "${EXPERIMENT_FILE}") || return 2
+    [[ -n "${pins}" ]] || return 0
+    HPCAGENT_BENCH_USER_PLUGIN_DIRS=$("${HPCAGENT_BENCH_HOST_PYTHON}" "${CHECKOUT}/helpers/scripts/user_plugins.py" \
+        --pins "${pins}" checkout "${PWD}/.rendered/user-plugins") || return 2
+    export HPCAGENT_BENCH_USER_PLUGIN_DIRS
 }
 
 # job_walltime <env> <kernels> -> the job's --time: setup_walltime. A setup that needs more than the partition's

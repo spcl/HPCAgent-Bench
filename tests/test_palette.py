@@ -18,10 +18,12 @@ from hpcagent_bench.stats import palette
 def test_every_registered_packet_has_a_name() -> None:
     """A packet a figure can colour must also be a packet it can label; an unnamed one would put a
     raw tag like `cpf-src` on a legend."""
+    coloured = set(palette.hue_order("packets"))  # first: it registers the plugins' packets
     named = {key for key, entry in vocabulary.PACKETS.entries.items() if entry.name}
-    assert set(palette.hue_order("packets")) <= named, sorted(set(palette.hue_order("packets")) - named)
+    assert coloured <= named, sorted(coloured - named)
+    ordered = set(palette.order("models"))  # first: it registers the site's models
     models = {key for key, entry in vocabulary.MODELS.entries.items() if entry.name}
-    assert set(palette.order("models")) <= models, sorted(set(palette.order("models")) - models)
+    assert ordered <= models, sorted(ordered - models)
 
 
 def test_the_control_has_a_name_and_a_neutral_colour() -> None:

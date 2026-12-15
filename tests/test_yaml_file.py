@@ -61,3 +61,27 @@ def test_a_missing_or_unparsable_file_is_refused_by_name(tmp_path: pathlib.Path)
         yaml_file.load(tmp_path / "nowhere.yaml", ENTRIES)
     with pytest.raises(yaml_file.YamlFileError, match=r"entries\.yaml"):
         yaml_file.load(write(tmp_path, "a: [unclosed\n"), ENTRIES)
+
+
+def test_a_merge_key_brings_its_pairs(tmp_path: pathlib.Path) -> None:
+    text = "base: &x {name: x, count: 5}\nb: {<<: *x, name: y}\n"
+    loaded = yaml_file.load(write(tmp_path, text), pydantic.TypeAdapter(dict[str, dict[str, object]]))
+    assert loaded["b"] == {"name": "y", "count": 5}, "a written key overrides the merged one"
+
+
+def test_a_key_written_twice_is_refused_also_beside_a_merge(tmp_path: pathlib.Path) -> None:
+    for text in ("a: {name: x, name: y}\n", "base: &x {count: 5}\nb: {<<: *x, name: x, name: y}\n"):
+        with pytest.raises(yaml_file.YamlFileError, match="twice in one mapping"):
+            yaml_file.load(write(tmp_path, text), ENTRIES)
+
+
+def test_a_key_that_is_no_scalar_is_refused_by_name(tmp_path: pathlib.Path) -> None:
+    with pytest.raises(yaml_file.YamlFileError, match="entries.yaml.*must be a scalar"):
+        yaml_file.load(write(tmp_path, "? [a, b]\n: {name: x}\n"), ENTRIES)
+
+
+def test_a_file_that_is_not_utf8_is_refused_by_name(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "entries.yaml"
+    path.write_bytes("a: {name: caf\xe9}\n".encode("latin-1"))
+    with pytest.raises(yaml_file.YamlFileError, match="entries.yaml"):
+        yaml_file.load(path, ENTRIES)

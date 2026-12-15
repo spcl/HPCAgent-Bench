@@ -326,8 +326,10 @@ def test_a_ladder_and_server_arguments_export_as_the_double_quoted_words_a_job_s
 
 def test_a_model_with_a_display_name_takes_its_figure_slot_in_file_order() -> None:
     """One entry defines a model: its serving setup and, when it has a name and a checkpoint, its slot in figures."""
+    from hpcagent_bench.models import register_site_models
     from hpcagent_bench.vocabulary import MODELS
 
+    register_site_models()
     named = [(tag, model.name, model.serves) for tag, model in env_spec.SITE.model.items() if model.name]
     assert [(tag, MODELS[tag].name, MODELS[tag].serves) for tag in MODELS.entries] == named
     assert "glm53swissai" in env_spec.SITE.model

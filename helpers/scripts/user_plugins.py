@@ -2,7 +2,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """User plugins at the versions a pins file names. The benchmark ships no pins file and names no plugin: the plugin's own
-repository, or a study's folder, keeps one and passes it with ``--pins`` (or ``HPCAGENT_BENCH_USER_PLUGIN_PINS``).
+repository, or a study's folder, keeps one: an experiment YAML names it under ``plugins`` (``submit.sh`` then checks it
+out), and a manual run passes it with ``--pins``. Run it with the checkout's interpreter (``$HPCAGENT_BENCH_HOST_PYTHON``).
 
 A pins file is a YAML mapping of plugin name to its pin (:class:`Pin`): a released PyPI distribution (``package`` at
 ``version``) and the plugin folder inside its sdist (``folder``). A plugin with no PyPI release yet is pinned to a git
@@ -18,7 +19,6 @@ import argparse
 import hashlib
 import itertools
 import json
-import os
 import pathlib
 import shutil
 import subprocess
@@ -29,9 +29,6 @@ import urllib.request
 
 import pydantic
 from hpcagent_agent import yaml_file
-
-#: The variable that names the pins file when ``--pins`` is not given.
-PINS_ENV = "HPCAGENT_BENCH_USER_PLUGIN_PINS"
 
 PYPI_JSON = "https://pypi.org/pypi/{package}/json"
 
@@ -179,17 +176,13 @@ def bump(pins_file: pathlib.Path, names: list[str]) -> None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument(
-        "--pins", type=pathlib.Path, default=os.environ.get(PINS_ENV) or None, help=f"default: ${PINS_ENV}"
-    )
+    parser.add_argument("--pins", type=pathlib.Path, required=True, help="the pins file")
     commands = parser.add_subparsers(dest="command", required=True)
     checking_out = commands.add_parser("checkout")
     checking_out.add_argument("dest", type=pathlib.Path)
     checking_out.add_argument("names", nargs="*")
     commands.add_parser("bump").add_argument("names", nargs="*")
     args = parser.parse_args(argv)
-    if args.pins is None:
-        parser.error(f"name the pins file: --pins FILE or ${PINS_ENV}")
     if args.command == "checkout":
         print(checkout(args.pins, args.dest, args.names))
     else:

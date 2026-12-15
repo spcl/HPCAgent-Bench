@@ -44,3 +44,13 @@ def test_a_site_tag_never_shadows_a_shipped_one(tmp_path: pathlib.Path, monkeypa
     monkeypatch.setattr(tags, "TAGS_DIRS", (site, shipped))
     with pytest.raises(SystemExit, match="x is defined twice"):
         tags.tag_file("x")
+
+
+def test_a_folder_named_twice_is_searched_once(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One folder reached by two spellings of its path never makes its own tag 'defined twice'."""
+    folder = tmp_path / "tags"
+    folder.mkdir()
+    (folder / "x.yaml").write_text("- gemm\n")
+    monkeypatch.setattr(tags, "TAGS_DIRS", (folder, tmp_path / "tags" / ".." / "tags"))
+    assert tags.tag_file("x") == folder / "x.yaml"
+    assert tags.names() == ["x"]

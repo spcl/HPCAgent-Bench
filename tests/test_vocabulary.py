@@ -146,6 +146,8 @@ PINNED_FRAMEWORKS = (
     "cc_nvhpc_autopar_fastmath",
     "cc_icx_fastmath",
     "cc_aocc_fastmath",
+    "dace_cpu_normopt",
+    "dace_gpu_normopt",
 )
 
 PINNED = {

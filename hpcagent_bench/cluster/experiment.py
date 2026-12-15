@@ -39,7 +39,7 @@ import pydantic
 import yaml
 from hpcagent_agent.coded import Coded
 
-from hpcagent_bench import config
+from hpcagent_bench import config, paths
 
 __all__ = [
     "ALLOW_RESOURCES",
@@ -87,6 +87,7 @@ ALLOW_TOP = frozenset(
         "agent_nodes",
         "judge_nodes",
         "extra_env",
+        "plugins",
         "resources",
         "scheduler",
         "settings",
@@ -123,8 +124,23 @@ ALLOW_SCHEDULER = frozenset(
         "deadline",
         "reservation_fit",
         "fused",
+        "prepare_time",
+        "prepare_min_time",
+        "goldens_time",
+        "goldens_min_time",
+        "golden_nodes",
+        "pack_after",
+        "joint",
+        "joint_name",
+        "limits_ceiling",
     }
 )
+
+#: ``scheduler`` keys that are a Slurm walltime (a quoted ``HH:MM:SS``: YAML reads an unquoted one as a number).
+SCHEDULER_TIMES = ("time", "prepare_time", "prepare_min_time", "goldens_time", "goldens_min_time")
+
+#: ``scheduler`` keys that are a switch: 0 or 1.
+SCHEDULER_SWITCHES = ("hold", "fused", "pack_after", "joint")
 
 #: A key naming one of these carries key material, or names the carrier that holds it, unless its
 #: value is a key-var reference. The carrier spellings (``*_KEY_ENV``, ``*_KEYS_FILE``,
@@ -400,6 +416,19 @@ def check_harnesses(path: pathlib.Path, value: object) -> list[str]:
     return names
 
 
+def check_plugins(path: pathlib.Path, value: object) -> pathlib.Path:
+    """``plugins`` as the pins file of the user plugins (``helpers/scripts/user_plugins.py``): a relative path
+    starts at the experiments directory, and the file must exist."""
+    if not isinstance(value, str) or not value:
+        raise fail_at(path, "plugins", "must be the path of a pins file")
+    pins = pathlib.Path(value)
+    if not pins.is_absolute():
+        pins = paths.EXPERIMENTS_DIR / pins
+    if not pins.is_file():
+        raise fail_at(path, "plugins", f"no pins file {str(pins)!r}")
+    return pins
+
+
 def check_mapping(path: pathlib.Path, field: str, value: object, allowed: frozenset[str]) -> dict[str, Any]:
     """``value`` as a mapping with only ``allowed`` keys."""
     if not isinstance(value, dict):
@@ -444,11 +473,17 @@ def check_scheduler(path: pathlib.Path, value: object) -> dict[str, PinValue]:
         known = systems.load_systems(os.environ)
         if str(system) not in known:
             raise fail_at(path, "scheduler.system", f"no system {system!r}; known: {sorted(known)}")
-    if isinstance(scheduler.get("time"), int):
-        raise fail_at(path, "scheduler.time", f"YAML read {scheduler['time']} as a number: quote it, time: '12:00:00'")
-    for key in ("hold", "fused"):
+    for key in SCHEDULER_TIMES:
+        if isinstance(scheduler.get(key), int):
+            raise fail_at(
+                path, f"scheduler.{key}", f"YAML read {scheduler[key]} as a number: quote it, {key}: '12:00:00'"
+            )
+    for key in SCHEDULER_SWITCHES:
         if key in scheduler and str(scheduler[key]) not in ("0", "1"):
             raise fail_at(path, f"scheduler.{key}", "must be 0 or 1")
+    nodes = scheduler.get("golden_nodes")
+    if nodes is not None and (not isinstance(nodes, int) or nodes < 1):
+        raise fail_at(path, "scheduler.golden_nodes", "must be an integer >= 1")
     return scheduler
 
 
@@ -693,6 +728,7 @@ class Compiler:
     scheduler: tuple[tuple[str, PinValue], ...]
     settings: tuple[Setting, ...]
     explicit: tuple[str, ...] = ()
+    plugins: pathlib.Path | None = None
 
     def launch_lines(self, kernels_file: pathlib.Path | None = None) -> list[str]:
         """Shell assignments (``KEY=<shlex.quote(value)>``) the launcher sources: the required
@@ -733,6 +769,8 @@ class Compiler:
             lines.append(f"{scheduler_env(key)}={shlex.quote(str(item))}")
         for setting in sorted(self.settings, key=lambda entry: entry.key):
             lines.append(f"{config.env_name(setting.key)}={shlex.quote(setting.text)}")
+        if self.plugins is not None:
+            lines.append(f"PLUGINS={shlex.quote(str(self.plugins))}")
         if self.extra_env:
             words = " ".join(f"{key}={item}" for key, item in self.extra_env)
             lines.append(f"EXTRA_ENV_KV={shlex.quote(words)}")
@@ -797,11 +835,20 @@ def scheduler_env(key: str) -> str:
         "deadline": "DEADLINE",
         "reservation_fit": "RESERVATION_FIT",
         "fused": "FUSED",
+        "prepare_time": "PREPARE_TIME",
+        "prepare_min_time": "PREPARE_MIN_TIME",
+        "goldens_time": "GOLDENS_TIME",
+        "goldens_min_time": "GOLDENS_MIN_TIME",
+        "golden_nodes": "GOLDEN_NODES",
+        "pack_after": "PACK_AFTER",
+        "joint": "JOINT",
+        "joint_name": "JOINT_NAME",
+        "limits_ceiling": "LIMITS_CEILING",
     }[key]
 
 
-def load_run(path: pathlib.Path) -> Compiler:
-    """Read, validate and freeze run file ``path`` (immutable :class:`Compiler`)."""
+def read_run(path: pathlib.Path) -> dict[str, Any]:
+    """Run file ``path`` as a mapping with only known top-level keys (nothing else validated)."""
     try:
         raw = yaml.load(path.read_text(encoding="utf-8"), Loader=_StrictLoader)
     except FileNotFoundError as exc:
@@ -818,6 +865,18 @@ def load_run(path: pathlib.Path) -> Compiler:
             f"{path}: unknown key(s) {unknown}; allowed: {sorted(ALLOW_TOP)} "
             f"(nearest: {suggest_key(str(unknown[0]), sorted(ALLOW_TOP))})"
         )
+    return raw
+
+
+def plugins_of(path: pathlib.Path) -> pathlib.Path | None:
+    """The pins file run file ``path`` names under ``plugins``, resolved; None when it names none."""
+    raw = read_run(path)
+    return check_plugins(path, raw["plugins"]) if "plugins" in raw else None
+
+
+def load_run(path: pathlib.Path) -> Compiler:
+    """Read, validate and freeze run file ``path`` (immutable :class:`Compiler`)."""
+    raw = read_run(path)
     refuse_secret_material(path, raw, "")
     for key in ("base", "kernels", "models"):
         if key not in raw:
@@ -903,6 +962,7 @@ def load_run(path: pathlib.Path) -> Compiler:
         scheduler=scheduler,
         settings=settings,
         explicit=explicit,
+        plugins=check_plugins(path, raw["plugins"]) if "plugins" in raw else None,
     )
 
 
@@ -950,9 +1010,14 @@ def main(argv: list[str] | None = None) -> int:
     do.add_argument("file", type=pathlib.Path, help="the run YAML")
     do.add_argument("--launch", required=True, type=pathlib.Path, help="shell assignments to write")
     do.add_argument("--overlay", required=True, type=pathlib.Path, help="typed YAML overlay to write")
+    where = sub.add_parser("plugins", help="print the pins file a run YAML names under plugins (nothing when none)")
+    where.add_argument("file", type=pathlib.Path, help="the run YAML")
     args = parser.parse_args(argv)
     try:
-        if args.command == "compile":
+        if args.command == "plugins":
+            pins = plugins_of(args.file)
+            print(pins if pins is not None else "")
+        elif args.command == "compile":
             compiler = compile_file(args.file, args.launch, args.overlay)
             print(
                 f"compiled {args.file}: base={compiler.base} kernels={len(compiler.staged)} models={len(compiler.models)}"

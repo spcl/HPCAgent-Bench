@@ -682,3 +682,90 @@ def test_every_shipped_example_compiles(example: pathlib.Path, tmp_path: pathlib
     launch, overlay = tmp_path / "launch.sh", tmp_path / "overlay.yaml"
     compiler = compile_file(example, launch, overlay)
     assert compiler.base and compiler.models and compiler.staged
+
+
+# plugins and the launch knobs that were environment only
+
+
+def test_plugins_names_the_pins_file_and_a_relative_path_starts_at_the_experiments_directory(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "pins.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(paths, "EXPERIMENTS_DIR", site)
+    compiler, text = compiled(tmp_path, {"plugins": "pins.yaml"})[:2]
+    assert compiler.plugins == site / "pins.yaml"
+    assert launch_env_of(text)["PLUGINS"] == str(site / "pins.yaml")
+    assert "PLUGINS" not in launch_env_of(compiled(tmp_path)[1])
+    assert (
+        experiment.plugins_of(write_run(tmp_path, {**MINIMAL, "plugins": str(site / "pins.yaml")}))
+        == site / "pins.yaml"
+    )
+
+
+def test_a_missing_pins_file_is_refused_naming_the_field(tmp_path: pathlib.Path) -> None:
+    why = run_err(tmp_path, {"plugins": str(tmp_path / "no-such-pins.yaml")})
+    assert "plugins" in why and "no-such-pins.yaml" in why
+
+
+def test_the_launch_knobs_that_were_environment_only_compile_from_the_scheduler_block(tmp_path: pathlib.Path) -> None:
+    knobs = {
+        "prepare_time": "02:00:00",
+        "prepare_min_time": "00:30:00",
+        "goldens_time": "03:00:00",
+        "goldens_min_time": "00:45:00",
+        "golden_nodes": 4,
+        "pack_after": 0,
+        "joint": 1,
+        "joint_name": "both",
+        "limits_ceiling": "/x/limits.env",
+    }
+    env = launch_env_of(compiled(tmp_path, {"scheduler": knobs})[1])
+    assert {name: env[name] for name in experiment_names()} == {
+        "PREPARE_TIME": "02:00:00",
+        "PREPARE_MIN_TIME": "00:30:00",
+        "GOLDENS_TIME": "03:00:00",
+        "GOLDENS_MIN_TIME": "00:45:00",
+        "GOLDEN_NODES": "4",
+        "PACK_AFTER": "0",
+        "JOINT": "1",
+        "JOINT_NAME": "both",
+        "LIMITS_CEILING": "/x/limits.env",
+    }
+
+
+def experiment_names() -> list[str]:
+    return [
+        experiment.scheduler_env(key)
+        for key in (
+            "prepare_time",
+            "prepare_min_time",
+            "goldens_time",
+            "goldens_min_time",
+            "golden_nodes",
+            "pack_after",
+            "joint",
+            "joint_name",
+            "limits_ceiling",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("prepare_time", 6), ("goldens_min_time", 1), ("golden_nodes", 0), ("pack_after", 2), ("joint", "yes")],
+)
+def test_a_bad_launch_knob_is_refused_naming_its_key(tmp_path: pathlib.Path, key: str, value: object) -> None:
+    assert f"scheduler.{key}" in run_err(tmp_path, {"scheduler": {key: value}})
+
+
+def test_submit_sh_drops_the_shell_value_of_every_key_the_yaml_compiles() -> None:
+    """RUN_KEYS must hold each env name the compiler writes from the YAML (scheduler keys, PLUGINS), or a shell export
+    of one would still reach a run whose YAML omits it."""
+    text = (paths.ROOT / "hpcagent_bench" / "cluster" / "submit.sh").read_text(encoding="utf-8")
+    block = text.split("RUN_KEYS=(", 1)[1].split(")", 1)[0]
+    dropped = set(block.split())
+    compiled_names = {experiment.scheduler_env(key) for key in experiment.ALLOW_SCHEDULER} | {"PLUGINS"}
+    internal = {"HPCAGENT_BENCH_SYSTEM", "SBATCH_ACCOUNT", "SBATCH_PARTITION"}  # flag > environment > default layers
+    assert sorted(compiled_names - dropped - internal) == []

@@ -170,6 +170,9 @@ def test_extra_env_kv_never_pins_a_run_protocol_key(tmp_path: pathlib.Path, key:
     result = run_common(tmp_path, f"refuse_protocol_pins LANGUAGE=c {key}=1", {})
     assert result.returncode == 2
     assert f"{key} is a run-protocol key" in result.stderr
+    # the refusal names the layers in quotes: backticks in the echo would run `common` as a command
+    assert "('common' or 'experiment.<name>.env')" in result.stderr
+    assert "command not found" not in result.stderr
 
 
 def test_extra_env_kv_pins_any_other_key(tmp_path: pathlib.Path) -> None:

@@ -212,6 +212,7 @@ def entry_name(entry: ModelEntry | PacketDef | Column | str) -> str:
 def registered(kind: str) -> Names:
     """``{key: display name}`` of a vocabulary kind, in slot order (the no-packet control first)."""
     plugins.register()
+    models.register_site_models()
     block = KINDS[kind]
     return {key: entry_name(block.entries[key]) for key in block}
 
@@ -244,9 +245,10 @@ def registry() -> Registry:
     """The code-registered vocabulary plus the two yaml files' pools and run-level data (cached); the plugins' packets
     join the packet vocabulary."""
     plugins.register()
+    models.register_site_models()
     check_vocabulary()
     pools = RegistryFile.model_validate(yaml.safe_load(REGISTRY.read_text(encoding="utf-8")) or {})
-    doc = StudiesFile.model_validate(yaml.safe_load(STUDIES.read_text(encoding="utf-8")) or {})
+    doc = StudiesFile.model_validate(yaml.safe_load(paths.site_file(STUDIES.name).read_text(encoding="utf-8")) or {})
     return Registry(
         control_color=pools.control_color,
         markers=pools.markers,
