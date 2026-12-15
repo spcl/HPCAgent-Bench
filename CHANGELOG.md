@@ -3,6 +3,29 @@
 
 ## Unreleased
 
+### Stored data
+
+- **`hpcagent-bench results migrate PATH... --out DIR`** rewrites stored data of earlier releases to the current
+  schema and names, once, into copies (an input is never edited and a second run over a copy changes no row), and
+  prints each copy's sha256. It handles results databases of `user_version` 13 and later (the whole upgrade ladder:
+  added columns, the widened `grades.denominator` CHECK, the dropped `disqualifications` table), the 18 kernels
+  renamed in v1.0 in every table, the CPF packet keys renamed on 2026-11-27 in `setups.packet`, the setup names and the
+  episode labels, the pre-registry `(the array facts above)` wording of a stored prompt, observations tables (`.csv`
+  or `.db`), staged setup envs (the old environment names, and the premises flag written out where a setup recorded
+  none) and schema 2 episode archives (slimmed of binary data). The paper and ICLR database copies are migrated this
+  way and keep their original under its old checksum.
+- Readers are strict. Every results reader, writer and merge accepts only `user_version` 42 and refuses an older file
+  with a message naming `results migrate`. The upgrade ladder on open (`results_schema.ADDITIVE_UPGRADES`, `widen_checks`,
+  `drop_retired`, `refuse_retired_rows`), the read-only default-column views of `open_ro` and the in-place slimming of
+  `runs pack` are gone. `results.migrate` holds `ADDED`, `WIDENED` and `DROPPED`.
+- Gone with them: `results/convert_v0.py` (pre-release judge shards, below the floor), `kernel_key.RENAMED` and
+  `current_name` (the extractors, `collect` and `studies.read_observations` join no old kernel name), the
+  `study_tags.OLD_PACKET_KEYS`, `OLD_GPU_SPELLINGS` and `OLD_GPU_LANGUAGES` tables and the `historical` flag of
+  `aliases_of` and `canonical`, the `packets.resolve` refusal of a renamed key (an old key is now an unknown packet),
+  `premise_regrade.LEGACY_CPF_PREMISES_ENV`, `FACTS_DEFAULT_ON_MS` and `FACTS_CLAUSES` (a regrade reads the stored prompt,
+  else the premises flag of the recorded env, and skips an answer that records neither). `collect verify` reports a DB
+  of another schema instead of skipping its rows.
+
 ### Configuration
 
 - The experiment YAML is the only channel of two more kinds of run key. `plugins` names the user plugins' pins file (a
@@ -11,6 +34,14 @@
   is no longer read. The launch knobs that were environment only are `scheduler` keys: `prepare_time`,
   `prepare_min_time`, `goldens_time`, `goldens_min_time`, `golden_nodes`, `pack_after`, `joint`, `joint_name` and
   `limits_ceiling`. `user_plugins.py` takes its pins file from `--pins` alone.
+- The old environment names are gone. `agent/hpcagent_agent/env_aliases.py`, its two import-time `translate()` calls,
+  the `eval` block of `run_cluster.sh` and `config.RENAMED_ENV` with its refusal are deleted, and so are the retired
+  names in `config.NON_CONFIG_ENV` (`HPCAGENT_BENCH_CPF_ARRAY_FACTS`, `HPCAGENT_BENCH_RECORD_TIME_SCALE`,
+  `HPCAGENT_BENCH_RECORD_TOKEN_SCALE`), the `fuzz.configs` refusal in the manifest parser and the `LIMIT_OVERRIDE_KEYS`
+  entries for the two scale names. An old name that is set is an unknown name (a section prefix) or ignored. Setup `.env`
+  files written under `AGENT_EFFORT`, `AGENT_EFFORT_POLICY`, `EFFORT_LADDER`, `HARNESS`, `CLAUDE_MODEL`,
+  `CLAUDE_MAX_TURNS`, `JUDGE_TIMEOUT_SECONDS`, `HPCAGENT_BENCH_NCORES`, `JUDGE_INPUT_MODE` or the four `*_TIMEOUT_S`
+  names are renamed by `hpcagent-bench results migrate`.
 - Every user configuration file is YAML, read by one pydantic model per kind through `hpcagent_agent.yaml_file.load`,
   which refuses a key written twice and names the file and the field of every refusal. The old TOML files are gone and
   nothing reads them: `experiments/experiments.toml` is `experiments.yaml`, `hpcagent_bench/cluster/protocol.toml` is
