@@ -6,7 +6,7 @@ import ast
 from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_c.dace.helper_calls import bind_helper_calls, render_helper_closure
-from hpcagent_bench.translators.numpyto_c.dace.render import RenderedProgram, render_program
+from hpcagent_bench.translators.numpyto_c.dace.render import RenderedProgram, render_program, retired_unused_symbols
 from hpcagent_bench.translators.numpyto_c.dace.rewrites import dace_dtype
 from hpcagent_bench.translators.numpyto_common.frontend import PinnedValue
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR, shape_dimension_symbols
@@ -94,8 +94,16 @@ def emit_dace(kir: KernelIR, fn_name: str | None = None) -> str:
     helpers = render_helper_closure(kir, main)
     rendered_by_name = {h.kernel_name: r for h, r in helpers}
     kir_by_name = {h.kernel_name: h for h, unused in helpers}
-    for unused, rendered in [*helpers, (None, main)]:
+    for helper, rendered in [*helpers, (None, main)]:
         bind_helper_calls(rendered.body, rendered_by_name, kir_by_name)
+        if helper is not None:
+            # Only now does the body say which symbols it names: a call to a sibling spelled this program's symbols for
+            # it until the call was bound. A symbol neither a parameter shape nor a statement names is no keyword the
+            # callers can pass (dace: ``Invalid keyword argument "idx"``), and the callees are settled before their
+            # callers, as the loop order is definition-before-use.
+            rendered.symbol_names, rendered.symbol_defs = retired_unused_symbols(
+                rendered.params, rendered.body, rendered.symbol_names, rendered.symbol_defs, set(rendered.symbol_names)
+            )
     programs = [r for unused, r in helpers] + [main]
 
     out: list[str] = []
