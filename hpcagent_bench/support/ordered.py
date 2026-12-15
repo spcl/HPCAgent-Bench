@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Insertion-ordered set -- the ONE place the translators get set semantics from.
+"""Insertion-ordered set -- the ONE place the package gets set semantics from.
 
 A plain ``set`` iterates in hash order. For ``str`` elements that order is fixed only
 within one interpreter (``PYTHONHASHSEED`` randomises it per process); for anything that
