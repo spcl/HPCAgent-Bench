@@ -87,6 +87,12 @@
   `HPCAGENT_BENCH_CODE_TREES`, the `MIN_AGENT_SECONDS` and `PACK_TIME` overrides, the `JUDGE_AGENTS_PER_NODE` fallback of
   fused jobs, and `job submit --hardware` and `--max-time-hours`.
 
+### CI
+
+- A `changes` job (dorny/paths-filter, pinned to a commit) gates the `perf` job: a push or PR that touches none of
+  `hpcagent_bench/`, the timing test, `pyproject.toml`, `uv.lock` or `.github/` skips it. Tag pushes and dispatched
+  runs still run it. Every other job runs on every change, since docs and prompt-text tests read Markdown.
+
 ## 1.1.7 (2026-12-15)
 
 ### Dependencies

@@ -205,8 +205,34 @@ jobs:
   # Timing ratios (the `timing` group, tests/conftest.py) need an otherwise idle host: a shared runner's load moves them
   # past any fair bound. CI runs only the cheap reference no-gain check here and reports it without blocking; the canon
   # speed gate (tests/test_canon_perf_gate.py) runs on an ault node with `-m timing`.
-  perf:
+  # Which parts of the tree a push or PR touched (owner 2026-12-14: path filters gate the perf job, by
+  # dorny/paths-filter pinned to a commit). Docs and prompt-text changes still run every test job, since docs
+  # build and prompt-text tests read them. A tag push or dispatched run has no base to diff against: all true.
+  changes:
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-ci') }}
+    name: changes (paths the perf job depends on)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      timing: ${{ steps.filter.outputs.timing }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d  # v4.0.3
+        id: filter
+        if: ${{ github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') || github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+        with:
+          filters: |
+            timing:
+              - 'hpcagent_bench/**'
+              - 'tests/test_degenerate_submissions.py'
+              - 'tests/conftest.py'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - '.github/**'
+
+  perf:
+    needs: changes
+    if: ${{ needs.changes.outputs.timing != 'false' }}
     name: perf (timing ratios, report only)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
