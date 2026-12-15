@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The revision's launch plan resolves to one protocol: every setup
-it stages, in every track, takes its limits, reply cap, relaunch rule and auto-submit from ``[common]`` (the one global
+it stages, in every track, takes its limits, reply cap, relaunch rule and auto-submit from ``common`` (the one global
 limit; an experiment sets only its submission mode, packet and nodes), and every tag it launches is pinned to the
 kernels it had when the plan was made."""
 
@@ -24,7 +24,7 @@ REVISION_BASES = (
     ("mlgpu40", "single"),
     ("mlscale", "single"),
 )
-#: The global limit: every revision run's budget and run protocol, from [common] alone.
+#: The global limit: every revision run's budget and run protocol, from `common` alone.
 COMMON_PROTOCOL = (
     "AGENT_MAX_TOKENS",
     "AGENT_MAX_OUTPUT_TOKENS",
@@ -56,8 +56,8 @@ def test_every_revision_base_runs_under_the_global_limit(base: str, mode: str) -
         assert (env[env_spec.LIMITS_SOURCE_ENV], env["AGENT_SUBMISSION_MODE"]) == ("common", mode)
 
 
-def test_the_submission_mode_is_set_in_experiments_toml_only() -> None:
-    """A run-protocol key: refused in EXTRA_ENV_KV (submit_common.sh) and in every table but [common] and an
+def test_the_submission_mode_is_set_in_experiments_yaml_only() -> None:
+    """A run-protocol key: refused in EXTRA_ENV_KV (submit_common.sh) and in every table but `common` and an
     experiment's env."""
     assert "AGENT_SUBMISSION_MODE" in env_spec.PROTOCOL_KEYS
     with pytest.raises(SystemExit, match="AGENT_SUBMISSION_MODE"):

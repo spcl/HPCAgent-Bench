@@ -3,7 +3,7 @@
 """One context policy for every harness: no episode may die on the window.
 
 ``harnesses.context_policy`` gives the runners L = min(served window, 262144), the reply cap R (one value for
-every window, [common]'s CLAUDE_CODE_MAX_OUTPUT_TOKENS) and the compaction trigger T = L - R - round(0.12 * L);
+every window, `common`'s CLAUDE_CODE_MAX_OUTPUT_TOKENS) and the compaction trigger T = L - R - round(0.12 * L);
 ``driver_launch.claude_context_env`` gives claude the same three numbers through the CLI's own
 variables. Two computations of one policy, so this holds them equal on every committed setup and on
 the reply caps a launcher may configure: a harness comparison must not also compare compaction
@@ -39,7 +39,7 @@ def harnesses_fixture() -> ModuleType:
 
 
 def env_values(path: str) -> dict[str, str]:
-    """The flat KEY=VALUE environment a job sources for base ``path``, quotes stripped ([common] sets the reply
+    """The flat KEY=VALUE environment a job sources for base ``path``, quotes stripped (`common` sets the reply
     cap)."""
     values: dict[str, str] = {}
     for line in rendered(path).splitlines():
@@ -76,7 +76,7 @@ def test_every_setup_gives_every_harness_claudes_window_reply_and_trigger(
     limit, reply, trigger = claude_policy(driver, environment)
     assert (policy.limit, policy.reply) == (limit, reply)
     assert policy.trigger - 2 <= trigger <= policy.trigger
-    # One reply cap for vLLM and SGLang alike, whatever window the model is served at: [common] sets it, so a model
+    # One reply cap for vLLM and SGLang alike, whatever window the model is served at: `common` sets it, so a model
     # never answers at another length than another because of its server. The one exception is the run-protocol
     # smoke, whose own experiment lowers it so that replies are cut.
     assert policy.reply == (2048 if path.startswith("smoke-protocol:") else 32768)

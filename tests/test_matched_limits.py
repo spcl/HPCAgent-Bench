@@ -44,7 +44,7 @@ def test_an_arm_that_overrode_a_limit_never_matches_one_that_did_not() -> None:
     assert "source=experiment" in found["b"].text()
 
 
-#: Limits as a schema-28 database records them under the [common] run protocol.
+#: Limits as a schema-28 database records them under the `common` run protocol.
 PROTOCOL = BASE._replace(
     source="common",
     crash_relaunch="resume",

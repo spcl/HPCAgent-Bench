@@ -24,7 +24,7 @@ from tests import results_seed
 SETUP = results_db.Setup("llr40-qwen38-c", "c", "cpu", study="llr40", model="qwen38")
 #: The final-judge regrade's start, and when its final grades were recorded.
 SINCE_MS, REGRADED_MS = 1_790_000_000_000, 1_800_000_000_000
-#: The one global limit ([common]: 50M consumed tokens, 16 h) and the larger one a November run recorded (120M, 20 h).
+#: The one global limit (`common`: 50M consumed tokens, 16 h) and the larger one a November run recorded (120M, 20 h).
 OWN, LARGER = (50_000_000, 57_600), (120_000_000, 72_000)
 
 
