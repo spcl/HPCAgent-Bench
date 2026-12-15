@@ -158,6 +158,7 @@ results/plots/*
 !tests/data/*.db
 *.csv
 !tests/data/llr40/data/*.csv
+!tests/sample_plugin/tasks/*/public/*.csv
 /opt_reports/
 # Documented default outputs of `hf export`, `harbor generate/run` and `grade-under worklist/run`.
 hf_dataset/

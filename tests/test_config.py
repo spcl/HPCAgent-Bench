@@ -198,8 +198,8 @@ def test_overriding_an_unknown_key_raises(call: Callable[[], object], exception:
         call()
 
 
-#: The files that may name an old env name: the migration that renames it and the changelog.
-RENAMED_HOMES = frozenset({"hpcagent_bench/results/migrate.py", "CHANGELOG.md"})
+#: The files that may name an old env name: the migration that renames it, its tests and the changelog.
+RENAMED_HOMES = frozenset({"hpcagent_bench/results/migrate.py", "tests/test_results_migrate.py", "CHANGELOG.md"})
 
 
 def test_every_env_name_in_the_repository_is_a_key_or_listed_as_non_config() -> None:
