@@ -252,9 +252,9 @@ def watch_memory(process: subprocess.Popen[bytes], memory_bytes: int, log: TextI
         log.flush()
 
 
-#: The stage-1 wrapper: user + mount + PID namespace, its init killed with its parent, so killing the spawned
+#: The stage-1 wrapper: user + mount + IPC + PID namespace (no SysV IPC shared with co-located workers), its init killed with its parent, so killing the spawned
 #: process tears the whole worker down. ``unshare`` blocks SIGTERM, so :func:`terminate` ends in SIGKILL.
-SEAL_UNSHARE = ("unshare", "-r", "-m", "-p", "-f", "--mount-proc", "--propagation", "private")
+SEAL_UNSHARE = ("unshare", "-r", "-m", "-i", "-p", "-f", "--mount-proc", "--propagation", "private")
 #: The namespace's init dies with ``unshare``: PR_SET_PDEATHSIG, what ``--kill-child`` did before util-linux 2.39 made
 #: it a pidfd, which a kernel before 5.3 (RHEL 8's 4.18) does not have.
 SEAL_KILL_WITH_PARENT = ("setpriv", "--pdeathsig", "KILL")

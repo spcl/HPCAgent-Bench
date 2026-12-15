@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from types import NotImplementedType
 from typing import Any
 
+from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import (
     name_,
@@ -50,7 +51,6 @@ from hpcagent_bench.translators.numpyto_common.lowering.views import (
     is_rank_preserving_slice_view,
     refuse_scalarising_a_contraction,
 )
-from hpcagent_bench.translators.numpyto_common.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common.subscripts import is_full_slice
 
 __all__ = [

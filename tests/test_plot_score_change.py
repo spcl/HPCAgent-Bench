@@ -1105,7 +1105,7 @@ def test_a_success_mark_sits_at_the_solved_rate(
     efficacy_figures.draw_success_row(ax, [row], "^", efficacy_figures.PAPER_CONFIG, "Solved Rate")
     marks = [collection for collection in ax.collections if isinstance(collection, PathCollection)]
     drawn = sorted({(float(x), float(y)) for mark in marks for x, y in mark.get_offsets()})
-    assert drawn == pytest.approx(want)
+    assert [value for point in drawn for value in point] == pytest.approx([value for point in want for value in point])
 
 
 def test_every_value_row_of_the_dot_row_carries_a_minor_grid(

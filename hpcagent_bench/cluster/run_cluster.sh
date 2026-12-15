@@ -401,19 +401,48 @@ run_vllm_node() {
     local model_path
     model_path="$(SNAPSHOT_TASK="${SLURM_PROCID:-0}" SNAPSHOT_STEP="${SLURM_JOB_ID:-local}.${SLURM_STEP_ID:-$$}" \
         "${HPCAGENT_BENCH_IMAGE_PYTHON}" - <<'PY'
+import json
 import os
 import pathlib
+import sys
 import time
 
-from huggingface_hub import constants, snapshot_download
+from huggingface_hub import constants, hf_hub_download, snapshot_download
 
 repo = os.environ["VLLM_MODEL"]
 marker = pathlib.Path(constants.HF_HUB_CACHE) / f".hb-ready-{repo.replace('/', '--')}-{os.environ['SNAPSHOT_STEP']}"
+
+
+def short_shards(snapshot: pathlib.Path) -> list[str]:
+    """The safetensors files whose size is not 8 + header + the last tensor's end: bytes still in flight or a
+    truncated download (job 807005: SGLang read shards snapshot_download had returned, "file not fully covered")."""
+    short = []
+    for shard in sorted(snapshot.glob("*.safetensors")):
+        with shard.open("rb") as stream:
+            header_len = int.from_bytes(stream.read(8), "little")
+            try:
+                header = json.loads(stream.read(header_len))
+            except ValueError:
+                short.append(shard.name)
+                continue
+        end = max((entry["data_offsets"][1] for name, entry in header.items() if name != "__metadata__"), default=0)
+        if 8 + header_len + end != shard.stat().st_size:
+            short.append(shard.name)
+    return short
+
+
 if os.environ["SNAPSHOT_TASK"] == "0":
     try:
         path = snapshot_download(repo_id=repo, max_workers=8)  # checks every file; a complete cache downloads nothing
     except Exception:
         path = snapshot_download(repo_id=repo, local_files_only=True)  # offline: the cache as it is
+    deadline = time.monotonic() + 600
+    while (short := short_shards(pathlib.Path(path))) and time.monotonic() < deadline:
+        time.sleep(15)
+    for name in short:  # still short after the wait: fetch those shards again, once
+        hf_hub_download(repo_id=repo, filename=name, force_download=True)
+    if short := short_shards(pathlib.Path(path)):
+        sys.exit(f"model {repo}: shards still incomplete after a forced download: {', '.join(short)}")
     marker.write_text(path)
 else:
     while not marker.is_file() or not marker.read_text():

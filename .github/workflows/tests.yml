@@ -11,7 +11,7 @@ name: CI
 # matrix legs, then `coverage`), each filled to about 35-40 minutes: short work rides as extra steps on
 # a runner with room (one step per corpus slice where a sweep is split), rather than as its own job
 # that pays a setup and a runner.
-# A rider is a matrix-leg field (`perf`, `native_fp64`, `native_fp32`, `floor`) its steps test.
+# A rider is a matrix-leg field (`native_fp64`, `native_fp32`, `floor`) its steps test.
 #
 # The unit sweep DISCOVERS its files: `ls tests/test_*.py` minus .github/dedicated_tests.txt, which
 # lists the files a dedicated phase below runs instead. tests/test_ci_coverage.py fails when a file
@@ -64,12 +64,12 @@ on:
         type: string
         default: amd or rocm or judge_image or ppcg
 
-# Keyed by branch. A pull request keeps only its newest run. A push never cancels the run in progress: on a branch
-# pushed every few minutes (main) every run would be cancelled before it ends. GitHub keeps one run going and the
-# newest push pending per group, so each run that starts completes, on the latest commit at its start.
+# Keyed by branch: a newer push or pull-request update cancels the run in progress, so only the newest commit is
+# tested (owner 2026-12-14, to cut CI cost). Commits are pushed in batches, so a run on main is not cancelled by
+# the next push minutes later.
 concurrency:
   group: ${{github.workflow}}-${{github.head_ref || github.ref_name}}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   unit:
@@ -202,19 +202,14 @@ jobs:
         with:
           coverage: unit-${{ matrix.shard }}
 
-  # Speed, separate from correctness: canon (dace_cpu_canon) within 2x of the faster compiled baseline (numba,
-  # cc) on the curated kernels canon has been slow on (tests/test_canon_perf_gate.py). One test at a time (no xdist),
-  # OMP threads = the runner's cores, preset M, median of 3. PERF_JOBS names the groups: cloudsc here, on its own
-  # runner (its canonicalization takes most of the budget); cloudsc_monolith and the other kernels ride on e2e legs
-  # as non-blocking steps (PERF_JOB; test_ci_coverage.py::test_the_perf_jobs_run_every_curated_kernel_once).
+  # Timing ratios (the `timing` group, tests/conftest.py) need an otherwise idle host: a shared runner's load moves them
+  # past any fair bound. CI runs only the cheap reference no-gain check here and reports it without blocking; the canon
+  # speed gate (tests/test_canon_perf_gate.py) runs on an ault node with `-m timing`.
   perf:
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-ci') }}
-    name: perf[cloudsc] (canon <= 2x the compiled baseline)
+    name: perf (timing ratios, report only)
     runs-on: ubuntu-24.04
-    # cloudsc's canonicalization alone takes ~20 min on Alps and longer on a runner; the gate passed at 36 and
-    # failed at 42-44 minutes against the former 40-minute test cap.
-    timeout-minutes: 75
-    # Reports, does not block, until the canon fixes for the kernels still past 2x are pinned.
+    timeout-minutes: 20
     continue-on-error: true
     steps:
       - uses: actions/checkout@v5
@@ -223,39 +218,32 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           ccache: perf
-      - name: Perf gate [cloudsc]
-        env:
-          PERF_JOB: cloudsc
+      - name: Timing -- the untouched reference earns no gain
         run: |
           # Physical cores: the timed child is pinned to one hardware thread per core (native_call.grading_cpus).
           export OMP_NUM_THREADS=$(python -c "from hpcagent_bench.flags import ncores; print(ncores())")
-          tests=$(python -c "import os; from tests.test_canon_perf_gate import PERF_JOBS; \
-            print(' '.join(f'tests/test_canon_perf_gate.py::test_canon_is_within_2x_of_the_compiled_baseline[{k}]' \
-            for k in PERF_JOBS[os.environ['PERF_JOB']]))")
-          python -m pytest -p no:cacheprovider -p no:xdist -rfEs --timeout=3600 -m canon_perf ${tests}
+          python -m pytest -p no:cacheprovider -p no:xdist -rfEs --timeout=900 -m timing tests/test_degenerate_submissions.py
       - uses: ./.github/actions/finish
         if: always()
         with:
-          coverage: perf-cloudsc
+          coverage: perf
 
   # The numerical sweep @ S on numba, in halves (HPCAGENT_BENCH_E2E_SHARD;
-  # test_ci_coverage.py::test_every_sliced_sweep_runs_each_slice_exactly_once), each carrying a perf rider:
-  # perf[cloudsc_monolith] on one half, perf[kernels] on the other.
+  # test_ci_coverage.py::test_every_sliced_sweep_runs_each_slice_exactly_once).
   # A leg's `minutes` caps its own sweep so a hang still leaves the finish step its time.
   # Coverage artifacts are named by matrix position (e2e-<job-index>), unique per leg.
   e2e:
     if: ${{ !contains(github.event.pull_request.labels.*.name, 'no-ci') }}
-    name: e2e[${{ matrix.leg.backend }}${{ matrix.leg.shard && format(' {0}', matrix.leg.shard) || '' }}]${{ matrix.leg.perf && format(' + perf[{0}]', matrix.leg.perf) || '' }} (numerical sweep @ S)
+    name: e2e[${{ matrix.leg.backend }}${{ matrix.leg.shard && format(' {0}', matrix.leg.shard) || '' }}] (numerical sweep @ S)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         leg:
           # numba in halves (every generated build is parallel=True; cloudsc and cloudsc_monolith each compile for
-          # minutes and sort next to each other, so each half takes one): half + perf[cloudsc_monolith] 11.5 /
-          # half + perf[kernels] 12.5
-          - { backend: numba, workers: auto, minutes: 25, shard: "0/2", perf: cloudsc_monolith }
-          - { backend: numba, workers: auto, minutes: 25, shard: "1/2", perf: kernels }
+          # minutes and sort next to each other, so each half takes one)
+          - { backend: numba, workers: auto, minutes: 25, shard: "0/2" }
+          - { backend: numba, workers: auto, minutes: 25, shard: "1/2" }
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
@@ -275,20 +263,6 @@ jobs:
         run: |
           python -m pytest -p no:cacheprovider -rfEs -n ${{ matrix.leg.workers }} --dist loadgroup --durations=0 --durations-min=5 \
             --timeout=900 tests/test_e2e_numerical.py
-      # The perf gate's other groups (see `perf`): reports, does not block.
-      - name: Perf gate [${{ matrix.leg.perf }}]
-        if: ${{ matrix.leg.perf && !cancelled() }}
-        continue-on-error: true
-        timeout-minutes: 18
-        env:
-          PERF_JOB: ${{ matrix.leg.perf }}
-        run: |
-          # Physical cores: the timed child is pinned to one hardware thread per core (native_call.grading_cpus).
-          export OMP_NUM_THREADS=$(python -c "from hpcagent_bench.flags import ncores; print(ncores())")
-          tests=$(python -c "import os; from tests.test_canon_perf_gate import PERF_JOBS; \
-            print(' '.join(f'tests/test_canon_perf_gate.py::test_canon_is_within_2x_of_the_compiled_baseline[{k}]' \
-            for k in PERF_JOBS[os.environ['PERF_JOB']]))")
-          python -m pytest -p no:cacheprovider -p no:xdist -rfEs --timeout=3600 -m canon_perf ${tests}
       - uses: ./.github/actions/finish
         if: always()
         with:

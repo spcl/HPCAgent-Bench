@@ -355,7 +355,7 @@ def test_yaml_run_writes_the_exact_run(tmp_path: pathlib.Path) -> None:
         "models": ["qwen38"],
         "experiment": "wave",
         "stamp": "20260926",
-        "scheduler": {"prepare": 0},
+        "scheduler": {"prepare": 0, "fused": 0},
         "languages": ["hip"],
         "settings": {"measurement": {"repeat": 7}},
     }
@@ -487,6 +487,39 @@ def test_yaml_settings_are_resolved_before_problems_and_staged_env(tmp_path: pat
         assert problem.request_actions["startup"] == ["load"]
         assert {"zip", "unzip"} <= set(problem.request_actions["operations"])
         assert "must keep their sign" in problem.prompt_facts["GRADING"]
+
+
+def block_packet_plugins(root: pathlib.Path) -> pathlib.Path:
+    """A user plugin whose packet ``marked`` inserts the task block ``marked`` and whose study overlay sets it."""
+    folder = root / "user-plugins" / "marker"
+    folder.mkdir(parents=True)
+    (folder / "plugin.yaml").write_text(
+        'name: marker\npackets:\n  marked:\n    name: Marked\n    overlays: ["marker:packet.yaml"]\n', encoding="utf-8"
+    )
+    (folder / "packet.yaml").write_text(
+        "task:\n  insert:\n    - after: intro\n      block: {id: marked, text: packet words}\n", encoding="utf-8"
+    )
+    (folder / "study.yaml").write_text("task:\n  set:\n    marked: {text: study words}\n", encoding="utf-8")
+    return folder.parent
+
+
+def test_a_study_overlay_sets_a_task_block_the_setups_packet_inserts(tmp_path: pathlib.Path) -> None:
+    """make_problems renders the prompt facts with the setup's packet: a study overlay ``set`` on a block the packet
+    inserts resolves (it raised "the prompt has no blocks" when only the study overlay reached make_problems)."""
+    root = tree(tmp_path / "tree")
+    user = block_packet_plugins(tmp_path)
+    done = submit(
+        root,
+        run={
+            "kernels": {"file": "subset.txt"},
+            "packets": ["marked"],
+            "settings": {"prompt": {"overlays": ["marker:study.yaml"]}},
+        },
+        HPCAGENT_BENCH_USER_PLUGIN_DIRS=str(user),
+    )
+    assert done.returncode == 0, done.stderr
+    env = setup_env(root, "wave-qwen38-c-marked")
+    assert len(read_lines(root / "experiments" / env["PROBLEMS_FILE"])) == len(SUBSET)
 
 
 def test_a_named_harness_is_recorded_and_reads_its_own_prompt(tmp_path: pathlib.Path) -> None:

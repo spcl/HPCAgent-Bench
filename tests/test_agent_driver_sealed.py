@@ -620,3 +620,18 @@ def test_the_seal_covers_a_hidden_file_only_after_the_workdir_is_back(tmp_path: 
     outside = layout._replace(hide_files=(str(tmp_path / "shared" / "prompt.md"),))
     with pytest.raises(SystemExit, match="not inside workdir"):
         seal.seal_plan(outside, ())
+
+
+@pytest.mark.sealed
+def test_a_worker_sees_no_sysv_ipc_of_the_node() -> None:
+    """Co-located workers shared SysV shared memory and message queues: the seal unshared no IPC namespace, so a segment
+    one worker made was a channel to every other worker on the node. A segment made outside is not listed inside."""
+    made = subprocess.run(["ipcmk", "-M", "4096"], capture_output=True, text=True, check=True).stdout
+    shmid = made.rsplit(":", 1)[1].strip()
+    try:
+        inside = subprocess.run(
+            [*driver_sandbox.SEAL_UNSHARE, "ipcs", "-m"], capture_output=True, text=True, check=True
+        ).stdout
+        assert shmid not in inside.split()
+    finally:
+        subprocess.run(["ipcrm", "-m", shmid], check=True)

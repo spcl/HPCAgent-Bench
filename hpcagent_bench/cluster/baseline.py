@@ -575,7 +575,7 @@ def cache_environment(opt: pathlib.Path, environ: Mapping[str, str]) -> dict[str
 
 def run_action(args: argparse.Namespace, rank: jobs.Rank) -> int:
     """``hpcagent-bench job baseline``: this task's part of the sweep phase named by ``--phase``."""
-    opt = (args.opt or paths.ROOT).resolve()
+    opt = (args.opt or paths.repo_root()).resolve()
     # One spelling for the whole sweep: begin deletes, run-framework records and finish reads the canonical
     # key (run-framework canonicalizes at record time), so an alias must resolve here, before ``begin``.
     column = FRAMEWORKS.canonical(args.column)

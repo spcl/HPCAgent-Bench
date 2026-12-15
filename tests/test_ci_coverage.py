@@ -26,9 +26,6 @@ CONTAINER_BUDGET_MINUTES = 45
 #: Concurrent jobs a free GitHub plan runs on hosted runners: past it, the run queues a second wave and its wall time
 #: becomes the sum of two critical paths.
 HOSTED_RUNNER_WAVE = 20
-#: job -> why it may budget past :data:`CONTAINER_BUDGET_MINUTES`. ``perf`` times one canonicalization of cloudsc,
-#: a single compile that cannot be split, and it reports without blocking (``continue-on-error``).
-OVER_BUDGET_JOBS = {"perf": "cloudsc canonicalization is one indivisible compile; the job does not block"}
 
 
 def dedicated_files() -> set[str]:
@@ -234,14 +231,9 @@ def test_no_job_budgets_itself_past_the_container_ceiling() -> None:
     over = {
         name: job["timeout-minutes"]
         for name, job in workflow_jobs().items()
-        if job.get("if") is not False
-        and name not in OVER_BUDGET_JOBS
-        and int(job.get("timeout-minutes", 10**6)) > CONTAINER_BUDGET_MINUTES
+        if job.get("if") is not False and int(job.get("timeout-minutes", 10**6)) > CONTAINER_BUDGET_MINUTES
     }
     assert not over, f"these jobs budget past {CONTAINER_BUDGET_MINUTES} minutes: {over}; split the work instead"
-    jobs = workflow_jobs()
-    blocking = sorted(name for name in OVER_BUDGET_JOBS if jobs[name].get("continue-on-error") is not True)
-    assert not blocking, f"over-budget jobs must not block the run: {blocking}"
 
 
 def matrix_legs(job: dict) -> list[dict]:
@@ -271,7 +263,7 @@ MATRIX_FIELD = re.compile(r"^\$\{\{\s*matrix\.([\w.]+)(?:\s*\|\|\s*'')?\s*\}\}$"
 
 def runs_on_leg(step: dict, leg: dict) -> bool:
     """Whether a step's ``if:`` lets it run on this leg. The workflow's conditions on the matrix are conjunctions of
-    fields (``matrix.leg.perf && !cancelled()``) and comparisons (``matrix.shard.id == 0``)."""
+    fields (``matrix.shard.native_fp64 && !cancelled()``) and comparisons (``matrix.shard.id == 0``)."""
     for path, op, literal in MATRIX_TEST.findall(str(step.get("if", ""))):
         value = matrix_value(leg, path)
         if (op == "==" and str(value) != literal) or (op == "!=" and str(value) == literal) or (not op and not value):
@@ -507,24 +499,3 @@ def test_every_integration_shard_keeps_its_own_coverage_and_ccache() -> None:
     assert uses["./.github/actions/finish"]["coverage"] == "integration-${{ matrix.shard.id }}"
     assert "matrix.shard.id" in uses["./.github/actions/setup"]["ccache"]
     assert "integration" in workflow_jobs()["coverage"]["needs"], "coverage does not wait for the integration shards"
-
-
-def test_the_perf_jobs_run_every_curated_kernel_once() -> None:
-    """Every PERF_JOBS group is timed by exactly one step on one leg (``PERF_JOB``), and PERF_JOBS partitions the
-    gate's curated list: a kernel in no group is never timed, a kernel in two is timed twice. The perf steps report
-    without blocking, so each sits in a ``continue-on-error`` job or is one itself."""
-    from tests.test_canon_perf_gate import CURATED, PERF_JOBS
-
-    jobs = workflow_jobs()
-    steps = [(name, step, env["PERF_JOB"]) for name, _, step, env in leg_steps() if env.get("PERF_JOB")]
-    assert sorted(group for _, _, group in steps) == sorted(PERF_JOBS), (
-        f"perf steps time {sorted(group for _, _, group in steps)}; PERF_JOBS is {sorted(PERF_JOBS)}"
-    )
-    blocking = [
-        f"{name}: {step['name']}"
-        for name, step, _ in steps
-        if step.get("continue-on-error") is not True and jobs[name].get("continue-on-error") is not True
-    ]
-    assert not blocking, f"perf steps that would block the run: {blocking}"
-    timed = [kernel for kernels in PERF_JOBS.values() for kernel in kernels]
-    assert sorted(timed) == sorted(CURATED)

@@ -87,3 +87,18 @@ def test_a_flavor_naming_a_taken_column_is_refused_and_adds_nothing(tmp_path: pa
         "plugin 'probe': flavor 'autopar' makes column 'cc_autopar', which is taken",
         "False",
     ], done.stdout + done.stderr
+
+
+JUDGE_ONLY_YAML = PLUGIN_YAML.replace("hpcagent_bench_plugins.probe.search:ProbeSearch", "judge_only_package:Search")
+
+JUDGE_ONLY_PROBE = """
+from hpcagent_bench.cluster import env_spec
+print("dace_cpu_canon_probe_search" in env_spec.tuner_names())
+"""
+
+
+def test_the_launcher_names_a_flavor_whose_adapter_only_the_judge_installs(tmp_path: pathlib.Path) -> None:
+    """Regression (tactics smoke on Beverin, 12-14): validating a setup's model names on the host imported every
+    optimizer flavor's adapter, whose package (tactics_bench) is installed only in the judge image."""
+    done = run_with_plugin(tmp_path, JUDGE_ONLY_YAML, JUDGE_ONLY_PROBE)
+    assert done.stdout.strip() == "True"

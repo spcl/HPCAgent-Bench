@@ -75,12 +75,15 @@ def rpc(route: str, method: str, params: dict[str, Any], timeout: float | None =
     return {"error": f"{route} {method}: {text}"}
 
 
-def listed(route: str) -> list[dict[str, Any]]:
-    """Every tool the route lists, page after page; a failed listing raises, since the packet cannot be served."""
+def listed(block: JudgeMcp, environ: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Every tool the route lists, page after page, asked with the packet's settings in ``params._meta`` (one judge
+    serving several packets lists each its own texts); a failed listing raises, since the packet cannot be served."""
+    route = block.route
+    meta = {"_meta": packet_settings(block, environ)}
     tools: list[dict[str, Any]] = []
     cursor = ""
     while True:
-        result = rpc(route, "tools/list", {"cursor": cursor} if cursor else {})
+        result = rpc(route, "tools/list", {"cursor": cursor, **meta} if cursor else meta)
         if "error" in result:
             raise RuntimeError(f"judge_mcp {result['error']}")
         tools += result.get("tools", [])
@@ -89,14 +92,23 @@ def listed(route: str) -> list[dict[str, Any]]:
             return tools
 
 
-def call_meta(block: JudgeMcp, payload: Mapping[str, Any], environ: Mapping[str, str]) -> dict[str, Any]:
-    """The ``params._meta`` of a call: who calls (never the model's arguments) and the packet's settings."""
-    settings = {
+def packet_settings(block: JudgeMcp, environ: Mapping[str, str]) -> dict[str, list[str]]:
+    """The packet's settings ``block.meta`` names, each a comma-separated list in the environment."""
+    return {
         key: [name.strip() for name in environ.get(variable, "").split(",") if name.strip()]
         for key, variable in block.meta.items()
     }
+
+
+def call_meta(block: JudgeMcp, payload: Mapping[str, Any], environ: Mapping[str, str]) -> dict[str, Any]:
+    """The ``params._meta`` of a call: who calls (never the model's arguments) and the packet's settings."""
     kernel = http_json.assigned_kernel(payload)
-    return {"kernel": kernel, "tokens": http_json.transcript_tokens(), **http_json.identity_fields(), **settings}
+    return {
+        "kernel": kernel,
+        "tokens": http_json.transcript_tokens(),
+        **http_json.identity_fields(),
+        **packet_settings(block, environ),
+    }
 
 
 def answer_of(result: dict[str, Any]) -> dict[str, Any]:
@@ -131,7 +143,7 @@ def forwarder(block: JudgeMcp, name: str, environ: Mapping[str, str]) -> Forward
 
 def register(block: JudgeMcp, environ: Mapping[str, str]) -> None:
     """Register every tool the route lists as a plugin tool (``core=False``: served where a packet carries it)."""
-    for entry in listed(block.route):
+    for entry in listed(block, environ):
         name = str(entry.get("name", ""))
         if not TOOL_NAME.fullmatch(name):
             raise ValueError(f"judge_mcp {block.route} lists the tool {name!r}, not named as {TOOL_NAME.pattern}")

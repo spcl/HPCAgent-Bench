@@ -6,6 +6,7 @@
 import os
 import pathlib
 import subprocess
+from importlib import resources
 
 __all__ = [
     "BENCHMARKS",
@@ -21,10 +22,12 @@ __all__ = [
     "RESULTS_DIR",
     "ROOT",
     "SCRATCH_ENV",
+    "TREE",
     "experiments_dir",
     "git_dirty",
     "git_head",
     "jit_cache_root",
+    "module_name",
     "repo_root",
     "rocm_root",
     "scratch_dir",
@@ -39,8 +42,11 @@ SCRATCH_ENV: str = "HPCAGENT_BENCH_SCRATCH"
 #: Repository root (the directory containing ``pyproject.toml``).
 ROOT: pathlib.Path = pathlib.Path(__file__).resolve().parents[1]
 
-#: The ``hpcagent_bench`` package directory.
-PACKAGE: pathlib.Path = ROOT / "hpcagent_bench"
+#: The ``hpcagent_bench`` package directory, from the package's own resources (an installed wheel and a checkout alike).
+PACKAGE: pathlib.Path = pathlib.Path(str(resources.files("hpcagent_bench")))
+
+#: The directory ``hpcagent_bench`` is imported from: the checkout's root, or an install's ``site-packages``.
+TREE: pathlib.Path = PACKAGE.parent
 
 #: Root of the per-kernel implementation tree.
 BENCHMARKS: pathlib.Path = PACKAGE / "benchmarks"
@@ -81,6 +87,11 @@ RESULTS_DIR: str = "results"
 
 #: Figures, beside the results they were rendered from.
 PLOTS_DIR: str = RESULTS_DIR + "/plots"
+
+
+def module_name(path: pathlib.Path) -> str:
+    """The dotted name of the module ``path`` of the ``hpcagent_bench`` tree (``path`` resolved under :data:`TREE`)."""
+    return ".".join(path.relative_to(TREE).with_suffix("").parts)
 
 
 def repo_root() -> pathlib.Path:
