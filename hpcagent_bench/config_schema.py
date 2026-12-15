@@ -5,7 +5,7 @@
 import enum
 import functools
 import pathlib
-from typing import Annotated, Any, ClassVar
+from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from annotated_types import Gt, Lt
@@ -712,6 +712,8 @@ class Cpf(Section):
     specialize: bool
     verified_only: bool
     dace_commit: Annotated[str, AfterValidator(full_commit_or_empty)]
+    #: The pipeline that builds a served form: ``cpf`` canonicalizes, ``autoopt`` runs only dace's auto_optimize.
+    seed: Literal["cpf", "autoopt"]
 
 
 @functools.lru_cache(maxsize=None, typed=True)

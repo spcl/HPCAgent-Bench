@@ -75,13 +75,14 @@ def test_only_canonicalize_columns_need_the_fork(probe_flavor: str) -> None:
     every = framework_flavors("dace")
     gated = set(preflight.needs_canonicalize(every))
     for name in every:
-        wants = FRAMEWORKS.entries[name].stage is DaceStage.CANON
+        wants = FRAMEWORKS.entries[name].stage in (DaceStage.CANON, DaceStage.NORMOPT)
         assert (name in gated) is wants, f"{name}: fork gate does not match its pipelines"
     assert "dace_cpu_autoopt" not in gated, (
         "dace_cpu_autoopt is upstream auto_optimize end to end; gating it on the fork removes "
         "the only column that can be measured on both trees"
     )
     assert "dace_cpu_canon" in gated
+    assert "dace_cpu_normopt" in gated, "normopt runs canonicalize's normalize stage"
     assert f"dace_cpu_canon_{probe_flavor}" in gated, "a flavor of canon_cpu's output needs the fork too"
 
 
