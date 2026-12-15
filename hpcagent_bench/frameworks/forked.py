@@ -282,10 +282,16 @@ def kill_group(proc: subprocess.Popen[str]) -> None:
 
 
 def run_command(
-    argv: Sequence[str], *, env: Mapping[str, str] | None = None, cwd: str | None = None, timeout: float | None = None
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    cwd: str | None = None,
+    timeout: float | None = None,
+    cpus: frozenset[int] = frozenset(),
 ) -> subprocess.CompletedProcess[str]:
     """``subprocess.run(argv, capture_output=True, text=True, timeout=timeout)`` that, inside an
-    :func:`abandoned_by` block, also stops once the event is set, returning what it printed so far.
+    :func:`abandoned_by` block, also stops once the event is set, returning what it printed so far. Non-empty
+    ``cpus`` pin the command, and so everything it starts, to those CPUs before it execs.
 
     The command leads its own process group and every early end (the timeout, the abandon event, an
     exception in the caller) kills the whole group: a profile is ``perf`` over a python child over a
@@ -295,7 +301,15 @@ def run_command(
     poll = ABANDON_POLL_S if abandoned is not None else timeout
     started = time.monotonic()
     with subprocess.Popen(
-        list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=cwd, start_new_session=True
+        list(argv),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        cwd=cwd,
+        start_new_session=True,
+        # The child pins itself before it execs: one syscall, no lock a parent thread could hold.
+        preexec_fn=(lambda: os.sched_setaffinity(0, cpus)) if cpus else None,  # noqa: PLW1509
     ) as proc:
         try:
             while True:
@@ -684,9 +698,9 @@ def run_forked[ResultT](
         # No child: its pipe and queues go now (the finally below unlinks staged arrays only after a start).
         err_r.close()
         err_w.close()
-        for queue in (q, progress_q):
-            if queue is not None:
-                queue.close()
+        for channel in (q, progress_q):
+            if channel is not None:
+                channel.close()
         if isinstance(call, ShmArgs):
             call.release()
         raise
