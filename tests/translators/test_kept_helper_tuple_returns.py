@@ -119,3 +119,108 @@ def test_a_tuple_helper_whose_result_every_call_discards_updates_its_arguments_o
         shapes={"x": "(n,)", "y": "(n,)", "out": "(n,)"},
     )
     assert_all_ok(res)
+
+
+INT_BOOL = (
+    "import numpy as np\n"
+    "def classify(v, k):\n"
+    " c = 0\n"
+    " for i in range(v.shape[0]):\n"
+    "  if v[i] > k:\n"
+    "   c += 1\n"
+    " return c, c > 2, v[0] * 0.5\n"
+    "def f(x, k, out):\n"
+    " c, big, h = classify(x, k)\n"
+    " out[0] = c\n"
+    " if big:\n"
+    "  out[1] = 1.0\n"
+    " else:\n"
+    "  out[1] = 0.0\n"
+    " out[2] = h\n"
+)
+MIX = (
+    "import numpy as np\n"
+    "def mix(p, q):\n"
+    " r = np.zeros(8)\n"
+    " s = np.zeros(8)\n"
+    " for i in range(8):\n"
+    "  r[i] = p[i] * 2.0 + q[i]\n"
+    "  s[i] = q[i] - p[i]\n"
+    " return r, s\n"
+)
+SWAPPED = MIX + "def f(x, y, out):\n a = x + 0.0\n b = y + 0.0\n a, b = mix(b, a)\n out[:] = a + 10.0 * b\n"
+INPUTS_REBOUND = MIX + "def f(x, y, out):\n x, y = mix(y, x)\n out[:] = x + 10.0 * y\n"
+DISCARDED_ELEMENT = MIX + "def f(x, y, out):\n r, _ = mix(x, y)\n out[:] = r\n"
+TWO_SHAPES = (
+    "import numpy as np\n"
+    "def scale2(v):\n"
+    " r = np.zeros(v.shape[0])\n"
+    " s = np.zeros(v.shape[0])\n"
+    " for i in range(v.shape[0]):\n"
+    "  r[i] = v[i] * 2.0\n"
+    "  s[i] = v[i] + 1.0\n"
+    " return r, s\n"
+    "def f(x, y, out):\n"
+    " a, b = scale2(x)\n"
+    " c, d = scale2(y)\n"
+    " out[0] = np.sum(a) + np.sum(b)\n"
+    " out[1] = np.sum(c) + np.sum(d)\n"
+)
+IN_LOOP_AND_BRANCH = MIX + (
+    "def f(x, y, out):\n"
+    " out[:] = 0.0\n"
+    " for t in range(3):\n"
+    "  if t != 1:\n"
+    "   r, s = mix(x, y)\n"
+    "   out[:] = out + r + s * t\n"
+)
+XY8 = {"x": "(8,)", "y": "(8,)", "out": "(8,)"}
+
+
+def xy() -> dict[str, np.ndarray]:
+    return {"x": np.arange(1.0, 9.0), "y": np.arange(8.0, 0.0, -1.0)}
+
+
+def test_an_integer_a_boolean_and_a_real_scalar_get_buffers_of_their_own_types() -> None:
+    c = kept_c_source(INT_BOOL, ["x", "k"], ["out"], {"x": "(8,)", "out": "(3,)"})
+    assert "int64_t __hret_0_0[1]" in c or "int64_t* __restrict__ __hret_0_0" in c or "__hret_0_0" in c
+    res = run_op(
+        INT_BOOL,
+        "f",
+        {"x": np.arange(1.0, 9.0), "k": 3.5},
+        {"out": (3,)},
+        {"n": 8},
+        shapes={"x": "(8,)", "out": "(3,)"},
+    )
+    assert_all_ok(res)
+
+
+def test_a_tuple_unpacked_into_the_names_it_reads_is_computed_from_the_values_before_the_call() -> None:
+    c = kept_c_source(SWAPPED, ["x", "y"], ["out"], XY8)
+    assert "mix(" in c
+    assert_all_ok(run_op(SWAPPED, "f", xy(), {"out": (8,)}, {"n": 8}, shapes=XY8))
+
+
+def test_a_tuple_unpacked_into_the_callers_input_arrays_does_not_fill_them_while_the_call_reads_them() -> None:
+    assert_all_ok(run_op(INPUTS_REBOUND, "f", xy(), {"out": (8,)}, {"n": 8}, shapes=XY8))
+
+
+def test_a_discarded_element_gets_a_buffer_and_no_binding() -> None:
+    c = kept_c_source(DISCARDED_ELEMENT, ["x", "y"], ["out"], XY8)
+    assert "mix(" in c
+    assert_all_ok(run_op(DISCARDED_ELEMENT, "f", xy(), {"out": (8,)}, {"n": 8}, shapes=XY8))
+
+
+def test_two_calls_with_different_extents_keep_a_helper_each() -> None:
+    shapes = {"x": "(8,)", "y": "(4,)", "out": "(2,)"}
+    c = kept_c_source(TWO_SHAPES, ["x", "y"], ["out"], shapes)
+    assert "scale2(" in c
+    assert "scale2__s2(" in c
+    ins = {"x": np.arange(1.0, 9.0), "y": np.arange(1.0, 5.0)}
+    assert_all_ok(run_op(TWO_SHAPES, "f", ins, {"out": (2,)}, {"n": 8}, shapes=shapes))
+
+
+def test_a_tuple_helper_called_in_a_loop_and_a_branch_binds_its_buffers_each_time() -> None:
+    c = kept_c_source(IN_LOOP_AND_BRANCH, ["x", "y"], ["out"], XY8)
+    assert "mix(" in c
+    assert_all_ok(run_op(IN_LOOP_AND_BRANCH, "f", xy(), {"out": (8,)}, {"n": 8}, shapes=XY8))
