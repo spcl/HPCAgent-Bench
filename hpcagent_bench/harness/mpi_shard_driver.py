@@ -1253,7 +1253,7 @@ def run_tile_draw(draw: Mapping[str, Any], rank: int, cart: "MPI.Cartcomm", out_
         return None
     return DrawResult(
         samples=[float(cast("float", t)) for t in slowest],
-        verdicts=verdicts,
+        verdicts=cast("list[tuple[bool, float, str]]", verdicts),  # rank 0 holds the gathered list
         # 0 for a repeat that converted nothing (no ``cast``, or none of the outputs).
         convert_in=calls.convert_in or [0.0] * len(slowest),
         convert_out=calls.convert_out or [0.0] * len(slowest),
