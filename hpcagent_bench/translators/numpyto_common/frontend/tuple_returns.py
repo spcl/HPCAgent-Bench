@@ -205,10 +205,16 @@ def bound_values(
     """Every expression ``name`` takes its value from in ``fn``, each with the function it reads names in.
 
     An augmented assignment binds ``name <op> value``, a ``range`` loop target binds an integer, and a name
-    unpacked from a tuple-returning helper takes the matching element of that helper's returns."""
+    unpacked from a tuple-returning helper takes the matching element of that helper's returns.
+
+    :raises NotImplementedError: ``name`` is also bound some other way (unpacked from a tuple of values or from a
+        call that is no kept helper, a loop over anything but ``range``, a walrus, a ``with`` target): a partial
+        list would type an accumulator from the bindings it saw alone."""
     bound: list[tuple[ast.expr, ast.FunctionDef]] = []
+    sites = 0
     for n in walk_nodes(fn):
         if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id == name:
+            sites += 1
             bound.append((ast.BinOp(left=n.target, op=n.op, right=n.value), fn))
         if (
             isinstance(n, ast.For)
@@ -218,17 +224,27 @@ def bound_values(
             and isinstance(n.iter.func, ast.Name)
             and n.iter.func.id == "range"
         ):
+            sites += 1
             bound.append((ast.Constant(value=0), fn))
         if not isinstance(n, ast.Assign):
             continue
         for target in n.targets:
             if isinstance(target, ast.Name) and target.id == name:
+                sites += 1
                 bound.append((n.value, fn))
             elif isinstance(target, ast.Tuple) and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name):
                 callee = helpers.get(n.value.func.id)
                 k = next((i for i, t in enumerate(target.elts) if isinstance(t, ast.Name) and t.id == name), None)
                 if callee is not None and k is not None:
+                    sites += 1
                     bound.extend((r.elts[k], callee) for r in tuple_returns(callee) if k < len(r.elts))
+    stores = sum(1 for n in walk_nodes(fn) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store))
+    if stores != sites:
+        raise NotImplementedError(
+            f"{fn.name!r} binds {name!r} {stores} times, {stores - sites} of them in a form the tuple-return typing "
+            f"does not read (a tuple of values, a call that is no kept helper, a loop over anything but range, a "
+            f"walrus or a with target), so its out-parameter has no type"
+        )
     return bound
 
 

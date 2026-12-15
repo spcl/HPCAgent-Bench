@@ -281,6 +281,27 @@ def test_a_selection_among_integers_is_refused_rather_than_typed_as_a_real() -> 
         kept_c_source(SELECTED, ["x"], ["out"], {"x": "(8,)", "out": "(2,)"})
 
 
+LOOP_BOUND = (
+    "import numpy as np\n"
+    "def last(v):\n"
+    " cnt = 0\n"
+    " for cnt in v:\n"
+    "  pass\n"
+    " return v * 2.0, cnt\n"
+    "def f(x, out):\n"
+    " y, c = last(x)\n"
+    " out[0] = y[0]\n"
+    " out[1] = c\n"
+)
+
+
+def test_an_accumulator_rebound_by_a_loop_over_an_array_is_refused_rather_than_typed_from_its_literal() -> None:
+    """``cnt = 0`` alone reads as an integer, but ``for cnt in v`` rebinds it to a real element: typing the
+    out-parameter from the bindings the typing reads would truncate it to int64."""
+    with pytest.raises(NotImplementedError, match="binds 'cnt' 2 times, 1 of them in a form"):
+        kept_c_source(LOOP_BOUND, ["x"], ["out"], {"x": "(8,)", "out": "(2,)"})
+
+
 def test_array_elements_built_from_operators_and_math_calls_take_the_dtype_of_their_operands() -> None:
     c = kept_c_source(ARRAY_ELEMENTS, ["x", "y"], ["out"], XY8)
     assert "double *restrict __hret_0_0" in c
