@@ -297,7 +297,7 @@ class HelperKirBuilder:
         strip_integer_casts(self.kernel_fn, frozenset(h.name for h in self.helper_defs), integers)
         # Lift helper calls nested in expressions into assignments: the assignment target is what
         # classifies the return as an array.
-        hoist = HoistMultiStmtHelpers({h.name: h for h in self.helper_defs})
+        hoist = HoistMultiStmtHelpers({h.name: h for h in self.helper_defs}, every_form=True)
         for owner in (self.kernel_fn, *self.helper_defs):
             hoist.visit(owner)
             ast.fix_missing_locations(owner)

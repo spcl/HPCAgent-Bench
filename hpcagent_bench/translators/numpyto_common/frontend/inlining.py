@@ -594,9 +594,16 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
 
     __slots__ = ("_counter", "_pending", "_taken", "helpers", "multi_stmt")
 
-    def __init__(self, helpers: dict[str, ast.FunctionDef], counter: list[int] | None = None) -> None:
+    def __init__(
+        self, helpers: dict[str, ast.FunctionDef], counter: list[int] | None = None, *, every_form: bool = False
+    ) -> None:
         self.helpers = helpers
-        self.multi_stmt = {name: fn for name, fn in helpers.items() if is_multi_stmt_return_form(fn)}
+        #: ``every_form``: the helpers are KEPT, so a call of any of them in an expression is lifted to an
+        #: assignment (the form an array-returning call site is rewritten from), not only the Form-3 ones the
+        #: inliner consumes.
+        self.multi_stmt = (
+            dict(helpers) if every_form else {name: fn for name, fn in helpers.items() if is_multi_stmt_return_form(fn)}
+        )
         # Shared across the inline fixpoint -- see InlineHelpers re: prefix reuse.
         self._counter = counter if counter is not None else [0]
         self._pending: list[ast.stmt] = []

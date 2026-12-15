@@ -8,27 +8,10 @@ call sent the kernel to the inlined retry (``conv2d_in_div``'s ``weight=None``, 
 A helper that returns by value keeps every slot, so it still refuses one.
 """
 
-import json
-import pathlib
-import tempfile
-
 import numpy as np
 import pytest
 
-from hpcagent_bench.translators.numpyto_c.emit import emit_c
-from hpcagent_bench.translators.numpyto_common.frontend.kernel_ir import build_kernel_ir
-from hpcagent_bench.translators.numpyto_common.lowering import lower
-from tests.translators.op_oracle import assert_all_ok, bench_info_, run_op
-
-
-def kept_c_source(src: str, inputs: list[str], outputs: list[str], shapes: dict[str, str]) -> str:
-    """The C source of ``f`` built with its helpers kept: a refusal raises instead of being inlined."""
-    with tempfile.TemporaryDirectory() as tmp:
-        npy = pathlib.Path(tmp) / "f_numpy.py"
-        npy.write_text(src)
-        bi = pathlib.Path(tmp) / "bi.json"
-        bi.write_text(json.dumps(bench_info_("f", inputs, outputs, shapes, {"n": 8})))
-        return emit_c(lower(build_kernel_ir(npy, bi, None, None, True)), fn_name="f")
+from tests.translators.op_oracle import assert_all_ok, kept_c_source, run_op
 
 
 def scaled_source(selector: str, guard: str) -> str:
