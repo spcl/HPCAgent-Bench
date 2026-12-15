@@ -1,6 +1,14 @@
 <!-- Copyright 2026 ETH Zurich and the HPCAgent-Bench authors. SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog
 
+## Unreleased
+
+### Fixes
+- The inference role serves a model snapshot only once every `*.safetensors` shard is whole (file size equals the header length plus the largest data offset). Task 0 waits up to 600 s, downloads a still-short shard again, and stops naming the shards that stay short, so a cache interrupted mid-download no longer starts a server on truncated weights.
+
+### Dependencies
+- Floor `dace-extended>=1.1.10`: RemoveViews proves a reshape's extents under the divisibility facts, so `conv2d_gn_scale_maxpool_clamp`'s `C // 2` view is removed before LiftTransients.
+
 ## 1.1.3 (2026-12-15)
 
 ### Fixes
