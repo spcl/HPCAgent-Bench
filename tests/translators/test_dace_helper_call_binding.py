@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from hpcagent_bench.translators.numpyto_c.dace.emit import emit_dace
 from hpcagent_bench.translators.numpyto_c.dace.symbols import contiguous_subscript
+from hpcagent_bench.translators.numpyto_common.frontend import emit_with_inline_fallback
 
 if TYPE_CHECKING:
     from hpcagent_bench.translators.numpyto_common.ir import KernelIR
@@ -286,7 +287,11 @@ def test_a_helpers_own_recipe_collapses_through_to_the_caller_symbol() -> None:
     # size"). Once inlined, the specialised third ``_conv2d`` reads ``oh2``/``ow2`` for its own
     # ``h``/``w``, and binding must chase that all the way to ``sh1``/``sw1`` -- stopping one hop
     # short leaves the intermediate ``__inl<k>_oh2`` name in the body with no declaration.
-    source = emit_dace(kir_of(CONV_CHAIN_KERNEL, CONV_CHAIN_BENCH, "conv_chain_demo"))
+    # The kept form is refused (a helper's ``c_in`` is a symbol its siblings' descriptors spell), so the kernel is
+    # emitted the way autogen does, with the helpers it can inline inlined.
+    source = emit_with_inline_fallback(
+        lambda: emit_dace(kir_of(CONV_CHAIN_KERNEL, CONV_CHAIN_BENCH, "conv_chain_demo"))
+    )
     programs = [n.name for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)]
     third_conv = programs[-2]  # the kept helpers precede the kernel; the third conv is the last one
     assert free_names(source, third_conv) == set(), (third_conv, source)

@@ -34,7 +34,6 @@ __all__ = [
     "bind_helper_call",
     "bind_helper_calls",
     "bind_symbol_arguments",
-    "caller_vocabulary",
     "captured_parameter_names",
     "declared_extents",
     "extent_pins",
@@ -44,7 +43,6 @@ __all__ = [
     "output_write_extents",
     "rebuilt_if",
     "refuse_captured_parameters",
-    "refuse_parameter_named_like_symbol",
     "refuse_unsound_callee",
     "render_helper_closure",
     "returns_removed",
@@ -71,20 +69,7 @@ class HelperBinding:
     pinned: dict[str, PinnedValue] = dataclasses.field(default_factory=dict)
 
 
-def caller_vocabulary(owner: KernelIR) -> set[str]:
-    """Every identifier the caller spells a quantity with: its names, its descriptors' and their extents'."""
-    vocabulary = {n.id for n in walk_nodes(owner.tree) if isinstance(n, ast.Name)}
-    vocabulary.update(a.arg for a in owner.tree.args.args)
-    vocabulary.update(a.name for a in owner.arrays)
-    vocabulary.update(d.name for d in owner.scalars)
-    vocabulary.update(s.name for s in owner.symbols)
-    vocabulary.update(ident for arr in owner.arrays for dim in arr.shape for ident in IDENT_RE.findall(str(dim)))
-    return vocabulary
-
-
-def captured_parameter_names(
-    hkir: KernelIR, abi: list[str], args: Sequence[ast.expr], vocabulary: set[str]
-) -> list[str]:
+def captured_parameter_names(hkir: KernelIR, abi: list[str], args: Sequence[ast.expr]) -> list[str]:
     """The helper parameters whose NAME the descriptors already spell for a DIFFERENT quantity.
 
     A helper's descriptors are written in the CALLER's vocabulary while its body speaks its own
@@ -96,20 +81,16 @@ def captured_parameter_names(
     parameter of the same name then shadows, so one symbol stands for two extents.
 
     Only a name bound to something other than the caller's own name for it qualifies -- a
-    parameter handed the caller's identically-named symbol is the same quantity twice -- and only
-    one the CALLER itself spells: ``vocabulary`` (:func:`caller_vocabulary`). A name the caller never
-    uses cannot mean a second quantity there, and the descriptors speak the helper's own parameter
-    names wherever the call binds a parameter to a bare caller name (``in_channels`` -> ``c_in``).
+    parameter handed the caller's identically-named symbol is the same quantity twice. A name the caller does not
+    spell is captured too: the module declares one ``dc.symbol`` per name for every program, so a helper's ``c_in``
+    and a sibling's descriptors are one symbol (convt2d_add_min_gelu_mul, unet_softmax).
     """
     extents = {s.name for s in hkir.symbols} | {d.name for d in hkir.scalars}
     spelled = {ident for arr in hkir.arrays for dim in arr.shape for ident in IDENT_RE.findall(str(dim))}
     return sorted(
         pname
         for pname, arg in zip(abi, args, strict=False)
-        if pname in extents
-        and pname in spelled
-        and pname in vocabulary
-        and not (isinstance(arg, ast.Name) and arg.id == pname)
+        if pname in extents and pname in spelled and not (isinstance(arg, ast.Name) and arg.id == pname)
     )
 
 
@@ -157,7 +138,7 @@ def helper_call_bindings(owner: KernelIR, hkir: KernelIR, pinned: dict[str, Pinn
         return HelperBinding()
     own = {s.name for s in hkir.symbols}
     scalar_names = {d.name for d in hkir.scalars}
-    captured = captured_parameter_names(hkir, abi, node.args, caller_vocabulary(owner))
+    captured = captured_parameter_names(hkir, abi, node.args)
     binding = HelperBinding(pinned=dict(pinned))
     arguments = list(zip(abi, node.args, strict=False))
     bind_symbol_arguments(binding, arguments, own, pinned, captured)
@@ -273,6 +254,14 @@ def bind_caller_expressions(
             binding.expressions[recipe] = pname
     for recipe in ambiguous:
         binding.expressions.pop(recipe, None)
+    if ambiguous and not common_frontend.HELPERS_KEPT_DISABLED.get():
+        # The descriptors keep the caller's spelling, which no helper name stands for: the extents dace solves from
+        # the arguments and the symbols the call passes by keyword are then unrelated (swin_mlp's ``_conv2d`` called
+        # with ``h=32 * window_size, w=32 * window_size``).
+        raise NotImplementedError(
+            f"helper call binds two parameters to the same expression {sorted(ambiguous)}; no helper name stands "
+            f"for the caller's extent, so the helper must be inlined into its caller"
+        )
 
 
 def transitive_rename(mapping: dict[str, str]) -> dict[str, str]:
@@ -526,27 +515,6 @@ def sliced_scalar_parameters(rendered: RenderedProgram) -> list[str]:
         if isinstance(n, ast.Name)
     }
     return sorted(scalars & bounds)
-
-
-def refuse_parameter_named_like_symbol(programs: Sequence[RenderedProgram]) -> None:
-    """Raise when one program's scalar parameter is spelled like a ``dc.symbol`` the module declares for another.
-
-    The module declares each symbol once, as a global every program reads, so a parameter of the same name is a
-    second quantity under it: dace binds the call's argument to the symbol, and the arrays it sizes disagree
-    (``could not broadcast input array from extents [2*features] into extents [c_in]``, unet_softmax's
-    ``_double_conv`` taking ``c_in = 2 * features`` beside a sibling that sizes with ``c_in``). Only the kept form is
-    refused, as in :func:`refuse_unsound_callee`."""
-    if common_frontend.HELPERS_KEPT_DISABLED.get():
-        return
-    symbols = {symbol for program in programs for symbol in program.symbol_names}
-    for program in programs:
-        for param in program.params:
-            pname = param.split(":", 1)[0].strip()
-            if pname in symbols and "[" not in param:
-                raise NotImplementedError(
-                    f"program {program.name!r} takes the scalar {pname!r}, which the module also declares as a "
-                    f"symbol; one name cannot carry both, so the helper must be inlined into its caller"
-                )
 
 
 def refuse_unsound_callee(
