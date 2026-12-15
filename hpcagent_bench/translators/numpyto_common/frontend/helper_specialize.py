@@ -46,7 +46,10 @@ def positional_helper_calls(trees: Sequence[ast.AST], helpers: Sequence[ast.Func
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in params):
                 continue
             if any(kw.arg is None for kw in node.keywords):
-                continue  # a ``**`` splat supplies parameters no keyword names: the call cannot be reordered
+                raise NotImplementedError(
+                    f"call of {node.func.id!r} passes parameters through a ** splat, which no keyword names, "
+                    f"so the call cannot be put in positional order"
+                )
             hargs = params[node.func.id].args
             pnames = [a.arg for a in hargs.args]
             defaults: dict[str, ast.expr] = dict(

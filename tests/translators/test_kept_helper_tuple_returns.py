@@ -9,6 +9,7 @@ whose result is discarded drops the returns instead.
 """
 
 import numpy as np
+import pytest
 
 from tests.translators.op_oracle import assert_all_ok, kept_c_source, run_op
 
@@ -183,7 +184,9 @@ def xy() -> dict[str, np.ndarray]:
 
 def test_an_integer_a_boolean_and_a_real_scalar_get_buffers_of_their_own_types() -> None:
     c = kept_c_source(INT_BOOL, ["x", "k"], ["out"], {"x": "(8,)", "out": "(3,)"})
-    assert "int64_t __hret_0_0[1]" in c or "int64_t* __restrict__ __hret_0_0" in c or "__hret_0_0" in c
+    assert "int64_t *restrict __hret_0_0" in c
+    assert "bool *restrict __hret_0_1" in c
+    assert "double *restrict __hret_0_2" in c
     res = run_op(
         INT_BOOL,
         "f",
@@ -224,3 +227,62 @@ def test_a_tuple_helper_called_in_a_loop_and_a_branch_binds_its_buffers_each_tim
     c = kept_c_source(IN_LOOP_AND_BRANCH, ["x", "y"], ["out"], XY8)
     assert "mix(" in c
     assert_all_ok(run_op(IN_LOOP_AND_BRANCH, "f", xy(), {"out": (8,)}, {"n": 8}, shapes=XY8))
+
+
+FLOAT_ACCUMULATOR = (
+    "import numpy as np\n"
+    "def total(v):\n"
+    " acc = 0\n"
+    " cnt = 0\n"
+    " for i in range(v.shape[0]):\n"
+    "  acc += v[i] * 0.5\n"
+    "  cnt += 1\n"
+    " return acc, cnt\n"
+    "def f(x, out):\n"
+    " a, c = total(x)\n"
+    " out[0] = a\n"
+    " out[1] = c\n"
+)
+SELECTED = (
+    "import numpy as np\n"
+    "def pick(v):\n"
+    " lo = 0\n"
+    " for i in range(v.shape[0]):\n"
+    "  lo += 1\n"
+    " return min(lo, 3), np.sqrt(v[0])\n"
+    "def f(x, out):\n"
+    " m, r = pick(x)\n"
+    " out[0] = m\n"
+    " out[1] = r\n"
+)
+ARRAY_ELEMENTS = (
+    "import numpy as np\n"
+    "def parts(p, q):\n"
+    " s = 0.0\n"
+    " for i in range(p.shape[0]):\n"
+    "  s += p[i]\n"
+    " return p + q, np.sqrt(p), s\n"
+    "def f(x, y, out):\n"
+    " a, b, s = parts(x, y)\n"
+    " out[:] = a + b + s\n"
+)
+
+
+def test_an_accumulator_started_at_an_integer_literal_and_added_to_a_real_is_a_double_buffer() -> None:
+    shapes = {"x": "(8,)", "out": "(2,)"}
+    c = kept_c_source(FLOAT_ACCUMULATOR, ["x"], ["out"], shapes)
+    assert "double *restrict __hret_0_0" in c
+    assert "int64_t *restrict __hret_0_1" in c
+    assert_all_ok(run_op(FLOAT_ACCUMULATOR, "f", {"x": np.arange(1.0, 9.0)}, {"out": (2,)}, {"n": 8}, shapes=shapes))
+
+
+def test_a_selection_among_integers_is_refused_rather_than_typed_as_a_real() -> None:
+    with pytest.raises(NotImplementedError, match="nothing in its expression says whether it is real or integer"):
+        kept_c_source(SELECTED, ["x"], ["out"], {"x": "(8,)", "out": "(2,)"})
+
+
+def test_array_elements_built_from_operators_and_math_calls_take_the_dtype_of_their_operands() -> None:
+    c = kept_c_source(ARRAY_ELEMENTS, ["x", "y"], ["out"], XY8)
+    assert "double *restrict __hret_0_0" in c
+    assert "double *restrict __hret_0_1" in c
+    assert_all_ok(run_op(ARRAY_ELEMENTS, "f", xy(), {"out": (8,)}, {"n": 8}, shapes=XY8))

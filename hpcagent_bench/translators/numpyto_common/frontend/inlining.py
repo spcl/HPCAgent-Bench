@@ -732,6 +732,16 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
                     node.comparators[0] = self.visit(node.comparators[0])
                 return node
 
+            def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+                """Kept helpers: a lambda body runs when the lambda is called, not where it is written."""
+                return node if inliner.every_form else self.generic_visit(node)
+
+            def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
+                """Kept helpers: a comprehension's element runs once per item, not once where it is written."""
+                return node if inliner.every_form else self.generic_visit(node)
+
+            visit_SetComp = visit_GeneratorExp = visit_DictComp = visit_ListComp  # type: ignore[assignment]
+
             def visit_Call(self, node: ast.Call) -> ast.AST:
                 # Recurse into args / kwargs first.
                 self.generic_visit(node)

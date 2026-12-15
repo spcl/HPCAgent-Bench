@@ -115,7 +115,12 @@ def shape_symbols(arrays: Iterable[ArrayDesc]) -> set[str]:
     syms: set[str] = set()
     for a in arrays:
         for tok in a.shape:
-            syms |= value_names(ast.parse(str(tok), mode="eval"))
+            try:
+                syms |= value_names(ast.parse(str(tok), mode="eval"))
+            except SyntaxError as exc:
+                raise NotImplementedError(
+                    f"array {a.name!r} has the extent {str(tok)!r}, which is not an expression the call site can pass"
+                ) from exc
     return syms
 
 

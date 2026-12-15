@@ -6,6 +6,7 @@ import ast
 import collections
 import copy
 import dataclasses
+import itertools
 from collections.abc import Sequence
 
 from hpcagent_bench.support.ordered import OrderedSet
@@ -272,6 +273,7 @@ class HelperKirBuilder:
     __slots__ = (
         "callsite_rewrites",
         "generation",
+        "temporaries",
         "helper_defs",
         "hidx_of",
         "keep_helpers",
@@ -298,6 +300,8 @@ class HelperKirBuilder:
         #: Memo of :func:`helper_call_local_arrays`; ``generation`` retires entries whose trees changed.
         self.local_arrays: dict[tuple[str, int, DescKey, DescKey, DescKey], dict[str, ArrayDesc]] = {}
         self.generation = 0
+        #: Numbers the temporaries of call-site rewrites, so two rewrites of one statement never share a name.
+        self.temporaries = itertools.count()
 
     def build(self) -> list[KernelIR]:
         """Build the kernel IR of each helper that survives inlining."""
@@ -605,7 +609,13 @@ class HelperKirBuilder:
             rewrites = self.callsite_rewrites.setdefault(id(owner), {})
             reads = frozenset(ident for arg in call.args for ident in IDENT_RE.findall(ast.unparse(arg)))
             bound = build_tuple_callsite_stmts(
-                targets, call, elements, shapes, f"{site.hidx}_{len(rewrites)}", frozenset(a.name for a in oa), reads
+                targets,
+                call,
+                elements,
+                shapes,
+                f"{site.hidx}_{next(self.temporaries)}",
+                frozenset(a.name for a in oa),
+                reads,
             )
             existing = rewrites.get(id(stmt), [stmt])
             at = existing.index(stmt)
@@ -675,7 +685,7 @@ class HelperKirBuilder:
                 shape = caller_side_shape(
                     [str(t) for t in desc.shape], held, site.pnames, call.args, site.hfn, site.hdef.name, arr_by
                 )
-                tag = f"{site.hidx}_{len(self.callsite_rewrites.get(id(owner), {}))}_{k}"
+                tag = f"{site.hidx}_{next(self.temporaries)}_{k}"
                 tmp = f"__harg_{tag}"
                 if desc.is_output:
                     window = self.written_window(site, call, k, tag, pre)
@@ -714,11 +724,11 @@ class HelperKirBuilder:
             )
         base = arg.value.id
         for j, other in enumerate(call.args):
-            other_base = other.value if isinstance(other, ast.Subscript) else other
-            if j != k and isinstance(other_base, ast.Name) and other_base.id == base:
+            # Any mention of the array (a view ``x.T``, ``np.ravel(x)``, ``x.reshape(..)``, a window) may alias it.
+            if j != k and any(isinstance(n, ast.Name) and n.id == base for n in walk_nodes(other)):
                 raise NotImplementedError(
                     f"helper {name!r} writes the window {ast.unparse(arg)!r}, and {ast.unparse(other)!r} is "
-                    f"another argument of the same array"
+                    f"another argument that reads the same array"
                 )
         frozen = 0
 
@@ -852,7 +862,7 @@ class HelperKirBuilder:
         decl_pnames = list(site.pnames)
         pnames = [pn for pn, unused in keep]
         kept_args = [a for unused, a in keep]
-        drop_parameters(hfn, {pn for pn in site.pnames if pn not in used})
+        drop_parameters(hfn, {a.arg for a in hfn.args.args if a.arg not in used})
         arrays, scalars, symbols = infer_helper_params(
             pnames, kept_args, site.oarr_by, site.osca_by, site.osym_by, site.owner_fn
         )

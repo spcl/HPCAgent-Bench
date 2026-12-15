@@ -18,7 +18,6 @@ from hpcagent_bench.translators.numpyto_common.frontend.callsite import alloc_dt
 from hpcagent_bench.translators.numpyto_common.frontend.helper_params import (
     boolean_valued_argument,
     infer_helper_params,
-    integer_valued_argument,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.helper_shapes import (
     extent_operands_resolved,
@@ -27,7 +26,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_shapes import (
     rank_folded_copy,
     scalar_value_names,
 )
-from hpcagent_bench.translators.numpyto_common.frontend.shapes import resolve_array_ref
+from hpcagent_bench.translators.numpyto_common.frontend.shapes import expr_array_dtype, resolve_array_ref
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, ScalarDesc, SymbolDesc, descs
 from hpcagent_bench.translators.numpyto_common.lib_nodes import iter_extent_of
 
@@ -169,6 +168,16 @@ def rewrite_tuple_returns_to_outparams(hfn: ast.FunctionDef, outs: Sequence[str]
     ast.fix_missing_locations(hfn)
 
 
+#: Math functions whose result is a real number whatever their arguments.
+REAL_FUNCTIONS = frozenset(
+    {"sqrt", "exp", "expm1", "log", "log1p", "log2", "log10", "sin", "cos", "tan", "arcsin", "arccos", "arctan",
+     "asin", "acos", "atan", "arctan2", "atan2", "sinh", "cosh", "tanh", "erf", "float", "fabs", "power", "pow",
+     "hypot", "mean", "std", "var", "float64", "float32"}
+)  # fmt: skip
+#: Functions whose result has the type of the arguments they select among or combine.
+SELECTING_FUNCTIONS = frozenset({"min", "max", "abs", "minimum", "maximum", "sum", "where", "clip", "square"})
+
+
 def scalar_dtype(
     value: ast.expr,
     hfn: ast.FunctionDef,
@@ -176,11 +185,11 @@ def scalar_dtype(
     sym_by: dict[str, SymbolDesc],
     helpers: dict[str, ast.FunctionDef],
 ) -> str:
-    """The dtype of a scalar element: ``bool`` for a predicate, ``int64`` for integer arithmetic, the compute float for
-    what is provably real, and a refusal for anything else (its out-parameter would be a guess)."""
+    """The dtype of a scalar element: ``bool`` for a predicate, ``int64`` when every binding is integer arithmetic, the
+    compute float for what is provably real, and a refusal for anything else (its out-parameter would be a guess)."""
     if boolean_valued_argument(value, hfn, sca_by):
         return "bool"
-    if integer_valued_argument(value, hfn, sca_by, sym_by):
+    if integer_valued(value, hfn, sca_by, sym_by, helpers):
         return "int64"
     if real_valued(value, hfn, sca_by, helpers):
         return dtypes.compute_dtype("float64")
@@ -195,11 +204,21 @@ def bound_values(
 ) -> list[tuple[ast.expr, ast.FunctionDef]]:
     """Every expression ``name`` takes its value from in ``fn``, each with the function it reads names in.
 
-    A name unpacked from a tuple-returning helper takes the matching element of that helper's returns."""
+    An augmented assignment binds ``name <op> value``, a ``range`` loop target binds an integer, and a name
+    unpacked from a tuple-returning helper takes the matching element of that helper's returns."""
     bound: list[tuple[ast.expr, ast.FunctionDef]] = []
     for n in walk_nodes(fn):
         if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id == name:
             bound.append((ast.BinOp(left=n.target, op=n.op, right=n.value), fn))
+        if (
+            isinstance(n, ast.For)
+            and isinstance(n.target, ast.Name)
+            and n.target.id == name
+            and isinstance(n.iter, ast.Call)
+            and isinstance(n.iter.func, ast.Name)
+            and n.iter.func.id == "range"
+        ):
+            bound.append((ast.Constant(value=0), fn))
         if not isinstance(n, ast.Assign):
             continue
         for target in n.targets:
@@ -213,6 +232,48 @@ def bound_values(
     return bound
 
 
+def call_name(call: ast.Call) -> str | None:
+    """The bare name of the function ``call`` calls (``sqrt`` for ``np.sqrt`` and ``math.sqrt``)."""
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    return call.func.attr if isinstance(call.func, ast.Attribute) else None
+
+
+def integer_valued(
+    value: ast.expr,
+    hfn: ast.FunctionDef,
+    sca_by: dict[str, ScalarDesc],
+    sym_by: dict[str, SymbolDesc],
+    helpers: dict[str, ast.FunctionDef],
+    seen: frozenset[tuple[str, str]] = frozenset(),
+) -> bool:
+    """Whether ``value`` is integer arithmetic, a name ALL of whose bindings are (``n = 0`` and ``n += 1``)."""
+    if isinstance(value, ast.Constant):
+        return isinstance(value.value, int) and not isinstance(value.value, bool)
+    if isinstance(value, ast.BinOp):
+        return isinstance(value.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod)) and all(
+            integer_valued(v, hfn, sca_by, sym_by, helpers, seen) for v in (value.left, value.right)
+        )
+    if isinstance(value, ast.UnaryOp):
+        return isinstance(value.op, (ast.UAdd, ast.USub)) and integer_valued(
+            value.operand, hfn, sca_by, sym_by, helpers, seen
+        )
+    if isinstance(value, ast.Call):
+        return isinstance(value.func, ast.Name) and value.func.id in ("int", "len")
+    if isinstance(value, ast.Name):
+        if value.id in sym_by:
+            return True
+        scalar = sca_by.get(value.id)
+        if scalar is not None:
+            return dtypes.is_integer(scalar.dtype)
+        if (hfn.name, value.id) in seen:
+            return True  # an accumulator is decided by its other bindings
+        marked = seen | {(hfn.name, value.id)}
+        bound = bound_values(value.id, hfn, helpers)
+        return bool(bound) and all(integer_valued(e, owner, {}, {}, helpers, marked) for e, owner in bound)
+    return False
+
+
 def real_valued(
     value: ast.expr,
     hfn: ast.FunctionDef,
@@ -220,12 +281,16 @@ def real_valued(
     helpers: dict[str, ast.FunctionDef],
     seen: frozenset[tuple[str, str]] = frozenset(),
 ) -> bool:
-    """Whether ``value`` is provably a real number: a float literal, a division, a math call, a real parameter, or
-    a name one of whose bindings is real (an integer mixed with a real is real)."""
+    """Whether ``value`` is provably a real number: a float literal, a division, a math function, a real parameter,
+    or a name one of whose bindings is real (an integer mixed with a real is real). A call that is neither a
+    known math function nor a selection among real arguments is not provable."""
     if isinstance(value, ast.Constant):
         return isinstance(value.value, float)
     if isinstance(value, ast.Call):
-        return not (isinstance(value.func, ast.Name) and value.func.id in ("int", "len", "bool"))
+        name = call_name(value)
+        if name in REAL_FUNCTIONS:
+            return True
+        return name in SELECTING_FUNCTIONS and any(real_valued(a, hfn, sca_by, helpers, seen) for a in value.args)
     if isinstance(value, ast.BinOp):
         return (
             isinstance(value.op, ast.Div)
@@ -247,6 +312,18 @@ def real_valued(
             real_valued(expr, owner, {}, helpers, marked) for expr, owner in bound_values(value.id, hfn, helpers)
         )
     return False
+
+
+def array_dtype(value: ast.expr, hfn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> str | None:
+    """The dtype of an array-valued expression, from the arrays it reads (parameters and resolvable locals), or
+    ``None`` when an operand does not resolve."""
+    known = dict(arr_by)
+    for n in walk_nodes(value):
+        if isinstance(n, ast.Name) and n.id not in known:
+            ref = resolve_array_ref(hfn, n, arr_by)
+            if ref is not None:
+                known[n.id] = ArrayDesc(name=n.id, dtype=ref[1], shape=tuple(str(d) for d in ref[0]))
+    return expr_array_dtype(value, known)
 
 
 def tuple_elements(
@@ -277,6 +354,8 @@ def tuple_elements(
     # A name unpacked from another helper's tuple has that element's shape and dtype.
     unpacked = helper_call_local_arrays(folded, list(helper_defs), harr_by, sca_by, sym_by)
     layouts: list[TupleElement] = []
+    if len({len(r.elts) for r in returned}) != 1:
+        raise NotImplementedError(f"helper {hfn.name!r} returns tuples of different lengths")
     for k in range(len(returned[0].elts)):
         seen: set[TupleElement] = set()
         for ret in returned:
