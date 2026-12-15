@@ -118,11 +118,16 @@ def setup_series(observations: pd.DataFrame) -> Series:
     usable = answered.assign(native_ms=native_ms)[np.isfinite(native_ms) & (native_ms > 0)]
     samples = {
         str(setup): {
-            str(kernel): [float(ms) for ms in times] for kernel, times in group.groupby("kernel", sort=False).native_ms
+            str(kernel): [float(ms) for ms in times]
+            for kernel, times in group.groupby("kernel", sort=False, dropna=False, observed=True).native_ms
         }
-        for setup, group in usable.groupby("setup", sort=False)
+        for setup, group in usable.groupby("setup", sort=False, dropna=False, observed=True)
     }
-    names = observations["kernel"].astype(str).groupby(observations["setup"].astype(str), sort=False)
+    names = (
+        observations["kernel"]
+        .astype(str)
+        .groupby(observations["setup"].astype(str), sort=False, dropna=False, observed=True)
+    )
     return Series(samples, {str(setup): set(kernels) for setup, kernels in names})
 
 
