@@ -164,6 +164,7 @@ PINNED = {
 @pytest.mark.parametrize("kind", sorted(PINNED))
 def test_every_slot_of_a_kind_is_the_one_a_published_figure_drew(kind: str) -> None:
     """A reorder repaints every figure already drawn with the moved entities."""
+    registry()  # the site's models and the plugins' packets register on first use, not on import
     registered = vocabulary.KINDS[kind]
     assert tuple(key for key in registered if registered.slot(key) is not None) == PINNED[kind]
 
