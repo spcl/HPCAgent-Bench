@@ -1,9 +1,12 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The kernel IR builder behind :func:`parse_kernel`."""
 
 import ast
 import dataclasses
 import pathlib
 import re
+from collections.abc import Mapping
 
 from hpcagent_bench.emit_bridge import BenchDocument
 from hpcagent_bench.fuzz import FuzzValue
@@ -31,7 +34,8 @@ from hpcagent_bench.translators.numpyto_common.frontend.body_rewrites import (
     strip_framework_dtype_rebinding,
     version_rebound_locals,
 )
-from hpcagent_bench.translators.numpyto_common.frontend.helper_kirs import build_helper_kirs
+from hpcagent_bench.translators.numpyto_common.frontend.helper_kirs import build_helper_kirs, collect_called_helper_defs
+from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import positional_helper_calls
 from hpcagent_bench.translators.numpyto_common.frontend.initialize import dtypes_from_initialize
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import (
     HoistMultiStmtHelpers,
@@ -222,8 +226,12 @@ def build_kernel_ir(
     sig.align_to(fn)
     inlined_consts = prepare_body(tree, fn, sig.input_args, precision)
     inline_helpers(tree, fn, sig.input_args, keep_helpers, inlined_consts)
+    helper_defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n is not fn}
+    # Only the helpers the kernel still reaches: a call in a helper nothing calls is never emitted.
+    reached = collect_called_helper_defs(tree, fn)
+    positional_helper_calls([fn, *reached], reached)
     native_desugar(fn)
-    resolve_structural_axes(fn, sig)
+    resolve_structural_axes(fn, sig, helper_defs)
     rename_rebound_parameters(fn, frozenset(sig.array_args) - frozenset(sig.output_args))
     version_rebound_locals(fn, frozenset(sig.input_args) | frozenset(sig.output_args) | frozenset(sig.array_args))
     # After inlining, so tuples referenced from inlined helper bodies fold too.
@@ -419,7 +427,7 @@ def inline_regular_helpers(
             break
 
 
-def resolve_structural_axes(fn: ast.FunctionDef, sig: Signature) -> None:
+def resolve_structural_axes(fn: ast.FunctionDef, sig: Signature, helpers: Mapping[str, ast.FunctionDef]) -> None:
     """Make every axis, repeat count and slice bound a literal, fold compile-time tuples, and refuse
     what stays symbolic. A runtime axis argument instead gets one specialised body per axis."""
     scalar_names = frozenset(sig.input_args) - frozenset(sig.array_args)
@@ -445,7 +453,7 @@ def resolve_structural_axes(fn: ast.FunctionDef, sig: Signature) -> None:
         reject_symbolic_axis(target)
         reject_unsupported_slices(target)
 
-    dispatch = runtime_axis_dispatch(fn, scalar_names, rank_table(fn, declared_ranks(sig.shapes_raw)))
+    dispatch = runtime_axis_dispatch(fn, scalar_names, rank_table(fn, declared_ranks(sig.shapes_raw)), helpers)
     if dispatch is None:
         resolve(fn)
     else:

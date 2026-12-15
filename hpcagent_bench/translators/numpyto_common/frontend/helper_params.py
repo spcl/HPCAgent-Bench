@@ -133,13 +133,18 @@ def infer_param_desc(
 
 
 def once_bound_value(fn: ast.FunctionDef, name: str) -> ast.expr | None:
-    """The value of the one assignment naming ``name`` as a target anywhere in ``fn``, else ``None``."""
+    """The value of the one assignment naming ``name`` as a target anywhere in ``fn``, else ``None``.
+
+    The name has to be bound nowhere else, in ANY form: an augmented assignment (``acc += x``), an unpacked
+    target, a loop target or a walrus gives it a second value, so reading its first one alone would type an
+    accumulator started at ``0`` as an integer."""
+    stores = sum(1 for n in walk_nodes(fn) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store))
     bound = [
         s.value
         for s in walk_nodes(fn)
         if isinstance(s, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in s.targets)
     ]
-    return bound[0] if len(bound) == 1 else None
+    return bound[0] if len(bound) == 1 and stores == 1 else None
 
 
 def boolean_valued_argument(

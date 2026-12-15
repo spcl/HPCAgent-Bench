@@ -34,6 +34,7 @@ __all__ = [
     "bind_helper_call",
     "bind_helper_calls",
     "bind_symbol_arguments",
+    "caller_vocabulary",
     "captured_parameter_names",
     "declared_extents",
     "extent_pins",
@@ -67,7 +68,20 @@ class HelperBinding:
     pinned: dict[str, PinnedValue] = dataclasses.field(default_factory=dict)
 
 
-def captured_parameter_names(hkir: KernelIR, abi: list[str], args: Sequence[ast.expr]) -> list[str]:
+def caller_vocabulary(owner: KernelIR) -> set[str]:
+    """Every identifier the caller spells a quantity with: its names, its descriptors' and their extents'."""
+    vocabulary = {n.id for n in walk_nodes(owner.tree) if isinstance(n, ast.Name)}
+    vocabulary.update(a.arg for a in owner.tree.args.args)
+    vocabulary.update(a.name for a in owner.arrays)
+    vocabulary.update(d.name for d in owner.scalars)
+    vocabulary.update(s.name for s in owner.symbols)
+    vocabulary.update(ident for arr in owner.arrays for dim in arr.shape for ident in IDENT_RE.findall(str(dim)))
+    return vocabulary
+
+
+def captured_parameter_names(
+    hkir: KernelIR, abi: list[str], args: Sequence[ast.expr], vocabulary: set[str]
+) -> list[str]:
     """The helper parameters whose NAME the descriptors already spell for a DIFFERENT quantity.
 
     A helper's descriptors are written in the CALLER's vocabulary while its body speaks its own
@@ -79,18 +93,24 @@ def captured_parameter_names(hkir: KernelIR, abi: list[str], args: Sequence[ast.
     parameter of the same name then shadows, so one symbol stands for two extents.
 
     Only a name bound to something other than the caller's own name for it qualifies -- a
-    parameter handed the caller's identically-named symbol is the same quantity twice.
+    parameter handed the caller's identically-named symbol is the same quantity twice -- and only
+    one the CALLER itself spells: ``vocabulary`` (:func:`caller_vocabulary`). A name the caller never
+    uses cannot mean a second quantity there, and the descriptors speak the helper's own parameter
+    names wherever the call binds a parameter to a bare caller name (``in_channels`` -> ``c_in``).
     """
     extents = {s.name for s in hkir.symbols} | {d.name for d in hkir.scalars}
     spelled = {ident for arr in hkir.arrays for dim in arr.shape for ident in IDENT_RE.findall(str(dim))}
     return sorted(
         pname
         for pname, arg in zip(abi, args, strict=False)
-        if pname in extents and pname in spelled and not (isinstance(arg, ast.Name) and arg.id == pname)
+        if pname in extents
+        and pname in spelled
+        and pname in vocabulary
+        and not (isinstance(arg, ast.Name) and arg.id == pname)
     )
 
 
-def helper_call_bindings(owner: ast.FunctionDef, hkir: KernelIR, pinned: dict[str, PinnedValue]) -> HelperBinding:
+def helper_call_bindings(owner: KernelIR, hkir: KernelIR, pinned: dict[str, PinnedValue]) -> HelperBinding:
     """What the helper's call site says about its symbols.
 
     * ALIASES ``{caller's name for an extent: the helper's own name for it}``. A helper's
@@ -123,7 +143,7 @@ def helper_call_bindings(owner: ast.FunctionDef, hkir: KernelIR, pinned: dict[st
     """
     calls = [
         node
-        for node in walk_nodes(owner)
+        for node in walk_nodes(owner.tree)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == hkir.kernel_name
     ]
     if not calls:
@@ -134,7 +154,7 @@ def helper_call_bindings(owner: ast.FunctionDef, hkir: KernelIR, pinned: dict[st
         return HelperBinding()
     own = {s.name for s in hkir.symbols}
     scalar_names = {d.name for d in hkir.scalars}
-    captured = captured_parameter_names(hkir, abi, node.args)
+    captured = captured_parameter_names(hkir, abi, node.args, caller_vocabulary(owner))
     binding = HelperBinding(pinned=dict(pinned))
     arguments = list(zip(abi, node.args, strict=False))
     bind_symbol_arguments(binding, arguments, own, pinned, captured)
@@ -161,7 +181,7 @@ def helper_call_bindings(owner: ast.FunctionDef, hkir: KernelIR, pinned: dict[st
     # Scalars too, not only symbols: an extent the CALL SITE computes arrives as an integer
     # scalar parameter (``c_out_per_group``) and only becomes a dc.symbol later, when
     # render_program sees it size an array.
-    bind_caller_expressions(binding, owner, arguments, own, own | scalar_names, pinned)
+    bind_caller_expressions(binding, owner.tree, arguments, own, own | scalar_names, pinned)
     # An alias of a name to ITSELF retires the parameter it names; it is only here so a second
     # parameter bound to the same argument collapses onto it.
     binding.aliases = {caller: own_name for caller, own_name in binding.aliases.items() if caller != own_name}
@@ -653,7 +673,7 @@ def render_helper_closure(kir: KernelIR, main: RenderedProgram) -> list[tuple[Ke
     ordered: list[tuple[KernelIR, RenderedProgram]] = []
     done: OrderedSet[str] = OrderedSet()
 
-    def visit(owner: ast.FunctionDef, name: str) -> None:
+    def visit(owner: KernelIR, name: str) -> None:
         if name in done:
             return
         done.add(name)
@@ -666,13 +686,13 @@ def render_helper_closure(kir: KernelIR, main: RenderedProgram) -> list[tuple[Ke
         # statements past a branch rebinds a view, and the passes that version such a rebinding run
         # in there.
         rendered = render_program(without_returns(settled, name), name, kir.helpers, nested=True)
-        refuse_unsound_callee(rendered, name, owner, hkir, {sy.name for sy in kir.symbols})
+        refuse_unsound_callee(rendered, name, owner.tree, hkir, {sy.name for sy in kir.symbols})
         for callee in called_helpers(rendered.body, kir.helpers):
-            visit(hkir.tree, callee)
+            visit(hkir, callee)
         ordered.append((hkir, rendered))
 
     for name in called_helpers(main.body, kir.helpers):
-        visit(kir.tree, name)
+        visit(kir, name)
     return ordered
 
 
