@@ -355,7 +355,7 @@ def test_a_judge_or_agent_step_forwards_the_packet_settings_a_plugins_judge_mcp_
             "PATH": "/usr/bin:/bin",
             "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
             "HPCAGENT_BENCH_USER_PLUGIN_DIRS": str(tmp_path),
-            "SETTINGS_TOOL_TEXTS": "studies/structured/tools.toml",
+            "SETTINGS_TOOL_TEXTS": "studies/structured/tools.yaml",
         },
         capture_output=True,
         text=True,

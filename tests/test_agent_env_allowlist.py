@@ -132,5 +132,5 @@ def test_a_packet_setting_a_plugins_judge_mcp_meta_names_reaches_the_worker(
     (tmp_path / "plugin.yaml").write_text(SETTINGS_PLUGIN, encoding="utf-8")
     monkeypatch.setenv(agent_plugins.USER_PLUGIN_DIRS_ENV, str(tmp_path))
     monkeypatch.delenv(agent_plugins.PLUGIN_DIRS_ENV, raising=False)
-    environment = environment_of(monkeypatch, {"SETTINGS_TOOL_TEXTS": "studies/structured/tools.toml"})
-    assert environment.get("SETTINGS_TOOL_TEXTS") == "studies/structured/tools.toml"
+    environment = environment_of(monkeypatch, {"SETTINGS_TOOL_TEXTS": "studies/structured/tools.yaml"})
+    assert environment.get("SETTINGS_TOOL_TEXTS") == "studies/structured/tools.yaml"
