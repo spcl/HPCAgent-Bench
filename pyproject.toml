@@ -56,6 +56,8 @@ dependencies = [
     "pyyaml",
     # Validated models: config, request allowances, manifests, the Harbor grade (2.12: Field(exclude_if=...)).
     "pydantic>=2.12",
+    # The judge user's cache home (seal.cache_home).
+    "platformdirs>=4.15.1",
     # Imported directly beside pydantic: the error types (manifest_schema.py) and the numeric bounds (config_codes.py).
     "pydantic-core",
     "annotated-types",
