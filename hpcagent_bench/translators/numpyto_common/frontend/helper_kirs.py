@@ -70,9 +70,9 @@ __all__ = [
     "HelperKirBuilder",
     "Scope",
     "Site",
-    "abi_hostile_arguments",
     "build_helper_kirs",
     "collect_called_helper_defs",
+    "has_no_native_value",
     "helper_call_sites",
     "helpers_callers_first",
 ]
@@ -192,26 +192,10 @@ def helpers_callers_first(helper_defs: list[ast.FunctionDef], kernel_fn: ast.Fun
     return result
 
 
-def abi_hostile_arguments(tree: ast.Module, hname: str) -> list[str]:
-    """Constants a call site binds to ``hname`` that no C or Fortran parameter table has a type for.
-
-    ``None`` is not a value in either language and neither is a string selector, so a helper called
-    as ``_reduce(v, mode='total')`` or ``_default_stride(None, k)`` has no standalone ABI however
-    well its body lowers -- the argument only exists to be resolved at the call site. Both forms are
-    decidable exactly BECAUSE the site pins them to a literal, which is what the inline path does
-    with them; refusing here hands the kernel to that path rather than emitting a signature naming a
-    parameter the caller cannot pass.
-    """
-    seen: list[str] = []
-    for node in walk_nodes(tree):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == hname):
-            continue
-        for arg in list(node.args) + [kw.value for kw in node.keywords]:
-            if isinstance(arg, ast.Constant) and (arg.value is None or isinstance(arg.value, str)):
-                spelling = repr(arg.value)
-                if spelling not in seen:
-                    seen.append(spelling)
-    return seen
+def has_no_native_value(arg: ast.expr) -> bool:
+    """Whether ``arg`` is ``None`` or a string literal: no C or Fortran parameter table has a type for either, so
+    a call site that pins one has resolved it, and the helper takes no parameter for it."""
+    return isinstance(arg, ast.Constant) and (arg.value is None or isinstance(arg.value, str))
 
 
 #: A scope a helper call can live in, with the descriptors its arguments resolve against.
@@ -370,13 +354,6 @@ class HelperKirBuilder:
                 break
         else:
             return None
-        # Only while building the kept form: on the inlined retry a refusal has no fallback left.
-        hostile = abi_hostile_arguments(self.tree, hdef.name) if self.keep_helpers else []
-        if hostile:
-            raise NotImplementedError(
-                f"helper {hdef.name!r} is called with {hostile}, which no ABI carries; "
-                f"it must be inlined into its caller"
-            )
         oarr_by = {a.name: a for a in oarrays}
         osca_by = {s.name: s for s in oscalars}
         osym_by = {s.name: s for s in osymbols}
@@ -481,8 +458,14 @@ class HelperKirBuilder:
 
     def build_by_value(self, site: Site) -> None:
         """A scalar (by-value) or void helper. Compile-time call arguments are bound into the body
-        but every parameter slot stays: the call is left where the caller put it."""
+        but every parameter slot stays: the call is left where the caller put it, so a ``None`` or
+        string argument, which no C or Fortran parameter has a type for, has no slot to fill."""
         hfn, pnames = site.hfn, site.pnames
+        if any(has_no_native_value(a) for a in site.call.args):
+            raise NotImplementedError(
+                f"helper {site.hdef.name!r} returns by value and is called with a None or string argument, "
+                f"which no ABI carries; it must be inlined into its caller"
+            )
         call_consts: dict[str, ast.expr] = {}
         for pn, a in zip(pnames, site.call.args, strict=False):
             if literal_call_arg(a):
