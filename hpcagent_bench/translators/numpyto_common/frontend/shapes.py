@@ -411,6 +411,37 @@ def expr_array_dtype(node: ast.expr, arr_by: dict[str, ArrayDesc]) -> str | None
     return None
 
 
+#: numpy calls whose result is a list of selected positions, so its length is data.
+SELECTION_CALLS = frozenset({"nonzero", "flatnonzero", "argwhere", "where"})
+
+
+def refuse_selected_rows(fn: ast.FunctionDef, node: ast.expr) -> None:
+    """Raise when ``node`` indexes an array with positions the data selects (``x[rows]``, ``rows = np.nonzero(m)[0]``).
+
+    The expression's extent along that axis is the number of selected rows, which no symbol names. The broadcast
+    join drops an operand it cannot size, so ``x[rows] @ w + b`` measured as ``b`` alone and a kept helper's argument
+    temp was allocated one rank short (dispatch's ``gelu(h)``). The helper has to be inlined."""
+    for sub in walk_nodes(node):
+        if not isinstance(sub, ast.Subscript):
+            continue
+        for index in walk_nodes(sub.slice):
+            if not (isinstance(index, ast.Name) and isinstance(index.ctx, ast.Load)):
+                continue
+            for assign in assigns_to(fn, index.id):
+                for call in walk_nodes(assign.value):
+                    if isinstance(call, ast.Call) and call_name(call) in SELECTION_CALLS:
+                        raise NotImplementedError(
+                            f"the extent of {ast.unparse(node)!r} is the number of rows {index.id!r} selects, which "
+                            f"no symbol names; the helper taking it must be inlined into its caller"
+                        )
+
+
+def call_name(call: ast.Call) -> str | None:
+    """The bare name of the function ``call`` calls (``np.nonzero`` -> ``nonzero``), or ``None``."""
+    func = call.func
+    return func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+
+
 def shape_from_expression(
     fn: ast.FunctionDef, node: ast.expr, arr_by: dict[str, ArrayDesc], seen: set[str] | None = None
 ) -> tuple[tuple[str, ...], str] | None:
@@ -424,6 +455,7 @@ def shape_from_expression(
     """
     if not isinstance(node, (ast.Call, ast.BinOp, ast.UnaryOp)):
         return None
+    refuse_selected_rows(fn, node)
     # Declared arrays only. The body-wide shape harvest resolves more, but it reaches this
     # resolver back through the constructor dtype path, and a table built per unresolved
     # expression re-sweeps the whole body -- neither is worth what it adds here.
