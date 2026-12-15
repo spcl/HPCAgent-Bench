@@ -14,7 +14,6 @@ inline and a prebuilt library is a judge-owned copy in the queue's spool (:func:
 import contextlib
 import dataclasses
 import hashlib
-import json
 import os
 import pathlib
 import stat
@@ -25,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 
 import httpx
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from hpcagent_bench import fused
 from hpcagent_bench.cache_files import append_line, replacing
@@ -61,10 +61,11 @@ SPOOL_SUFFIX = ".spool"
 QUEUE_LOCK = threading.Lock()
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
-class DeferredSubmit:
+class DeferredSubmit(BaseModel):
     """One queued ``/submit``: its time, the router's setup header, the id its answer named, the raw body, and the
     agent folder :func:`freeze` froze for it ('' = none), thawed once the replay recorded its grade."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     ts_ms: int
     setup: str
@@ -92,7 +93,7 @@ def queue_path() -> pathlib.Path:
 def append(path: pathlib.Path, entry: DeferredSubmit) -> None:
     """Append ``entry`` to ``path`` as one JSON line (:func:`append_line`), on disk before the answer goes out."""
     with QUEUE_LOCK:
-        append_line(path, json.dumps(dataclasses.asdict(entry), sort_keys=True))
+        append_line(path, entry.model_dump_json())
 
 
 #: The write bits :func:`freeze` clears.
@@ -176,8 +177,8 @@ def read(path: pathlib.Path) -> list[DeferredSubmit]:
         if not line.strip():
             continue
         try:
-            entries.append(DeferredSubmit(**json.loads(line)))
-        except (ValueError, TypeError):
+            entries.append(DeferredSubmit.model_validate_json(line))
+        except ValidationError:
             print(f"deferred: skipping an unreadable line of {path}", file=sys.stderr, flush=True)
     return entries
 
