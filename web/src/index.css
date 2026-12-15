@@ -35,26 +35,26 @@
 }
 
 @theme {
-  /* Warm neutrals + terracotta accent: the 8b2184cc76 palette that 5eec1aed1c replaced with cobalt blue-grey. */
-  --color-ink: #35312e;
-  --color-paper: #fffefc;
-  --color-surface: #faf7f0;
-  --color-accent: #8f4f35;
-  --color-accent-soft: #fff0e5;
-  --color-accent-border: #d7b5a2;
-  --color-accent-dark: #713b28;
+  /* Light blue: blue-grey neutrals and a sky-blue accent. The four protocol cards keep their own tones below. */
+  --color-ink: #1d2b36;
+  --color-paper: #fcfdfe;
+  --color-surface: #f2f7fb;
+  --color-accent: #1f6aa5;
+  --color-accent-soft: #e6f2fb;
+  --color-accent-border: #a9cbe6;
+  --color-accent-dark: #174f7c;
   --color-secondary: #a34d08;
   --color-secondary-soft: #fff0df;
-  --color-rule: #e4ded5;
-  --color-muted: #6b625b;
-  --color-stone-50: #faf7f0;
-  --color-stone-100: #f3ede3;
-  --color-stone-200: #e4ded5;
-  --color-stone-300: #cfc0ae;
-  --color-stone-400: #998675;
-  --color-stone-500: #6b625b;
-  --color-stone-600: #554b44;
-  --color-stone-700: #35312e;
+  --color-rule: #d6e3ee;
+  --color-muted: #4e6070;
+  --color-stone-50: #f2f7fb;
+  --color-stone-100: #e7eff6;
+  --color-stone-200: #d6e3ee;
+  --color-stone-300: #adc1d1;
+  --color-stone-400: #637787;
+  --color-stone-500: #4e6070;
+  --color-stone-600: #3c4f5e;
+  --color-stone-700: #1d2b36;
   --font-sans: "Liberation Sans", Arial, sans-serif;
   --font-mono: "Liberation Mono", monospace;
 }
@@ -937,7 +937,7 @@
   border-radius: 3px;
   background: rgb(255 255 255 / 98%);
   padding: 0.7rem 0.8rem;
-  box-shadow: 0 8px 22px -16px rgb(53 49 46 / 65%);
+  box-shadow: 0 8px 22px -16px rgb(29 43 54 / 65%);
   color: var(--color-muted);
   font-size: 0.85rem;
 }

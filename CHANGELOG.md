@@ -61,11 +61,19 @@
   `HPCAGENT_BENCH_CODE_TREES`, the `MIN_AGENT_SECONDS` and `PACK_TIME` overrides, the `JUDGE_AGENTS_PER_NODE` fallback of
   fused jobs, and `job submit --hardware` and `--max-time-hours`.
 
+## 1.1.6 (2026-12-15)
+
 ### Fixes
-- `submit.sh` hands `make_problems` the setup's packet. A study overlay that `set`s a task block its packet inserts (tactics 0.2.1 `about.md`) stopped the launch with "the prompt has no blocks", since only the study overlay reached the prompt facts.
+- Launch: `submit.sh` now hands `make_problems` the setup's packet, so the prompt facts see the packet's overlays before the study overlay. A study overlay that `set`s a task block its packet inserts (the tactics 0.2.1 `about.md` block) used to stop the launch with "the prompt has no blocks". Studies built on the tactics phases now render their prompts.
 
 ### Tests
-- Timing ratios form one test group, `timing` (was `canon_perf`), run only when `-m timing` names it on an otherwise idle host: the canon speed gate runs on an ault node, CI keeps only the reference no-gain check as a report-only `perf` job. The e2e legs lose their perf riders. The untouched gemm reference's correctness stays in the unit sweep (a 4-core runner credited it 1.26x over its own baseline; on ault it agrees within 1.13x, job 938234).
+- Timing ratios form one test group, `timing` (formerly `canon_perf`). It runs only when `-m timing` names it, on an otherwise idle host. A timing ratio measured on a shared runner is noise: a 4-core CI runner credited the untouched gemm reference 1.26x over its own baseline, and an ault node puts the same pair within 1.13x (job 938234). The no-gain bound stays at 1.25.
+- The canon speed gate runs with `-m timing` on an ault node. CI keeps only the reference no-gain check, as the report-only `perf` job. The e2e matrix entries no longer carry perf steps.
+- The untouched reference's correctness check stays in the unit sweep, split from its timing check.
+- A submit test covers a study overlay that sets a block its setup's packet inserts.
+
+### Website
+- Light-blue palette: blue-grey neutrals and a sky-blue accent (#1f6aa5) replace the brown palette. The four protocol cards keep their own tones.
 
 ## 1.1.5 (2026-12-15)
 
