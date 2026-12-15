@@ -4,7 +4,7 @@
 
 import ast
 import copy
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import overload
 
 from hpcagent_bench.translators.numpyto_common.ast_build import SubstituteLoads, map_blocks, name_, store_, walk_nodes
@@ -18,6 +18,7 @@ from hpcagent_bench.translators.numpyto_common.tuple_desugar import desugar_tupl
 __all__ = [
     "bind_call_constants",
     "call_arg_key",
+    "drop_parameters",
     "drop_unreachable_after_return",
     "literal_call_arg",
     "literal_key",
@@ -56,8 +57,12 @@ def positional_helper_calls(trees: Sequence[ast.AST], helpers: Sequence[ast.Func
                 continue
             last = max(pnames.index(name) for name in given)
             slots = [given.get(pn, defaults.get(pn)) for pn in pnames[len(node.args) : last + 1]]
-            if any(slot is None for slot in slots):
-                continue
+            skipped = [pn for pn, slot in zip(pnames[len(node.args) : last + 1], slots, strict=True) if slot is None]
+            if skipped:
+                raise NotImplementedError(
+                    f"call of {node.func.id!r} gives {sorted(given)} by keyword but skips {skipped}, "
+                    f"which have no default; the keyword call cannot be put in positional order"
+                )
             node.args.extend(copy.deepcopy(slot) for slot in slots if slot is not None)
             node.keywords = [kw for kw in node.keywords if kw.arg not in given]
 
@@ -83,6 +88,17 @@ class StripIntegerCasts(ast.NodeTransformer):
         ):
             return node.args[0]
         return node
+
+
+def drop_parameters(hfn: ast.FunctionDef, dropped: Collection[str]) -> None:
+    """Remove the parameters ``dropped`` from ``hfn``, keeping the defaults of those that stay.
+
+    ``ast.arguments.defaults`` holds the defaults of the TRAILING parameters only, so it is rebuilt from
+    the parameter each default belongs to rather than cleared."""
+    names = [a.arg for a in hfn.args.args]
+    defaults = dict(zip(names[len(names) - len(hfn.args.defaults) :], hfn.args.defaults, strict=True))
+    hfn.args.args = [a for a in hfn.args.args if a.arg not in dropped]
+    hfn.args.defaults = [defaults[a.arg] for a in hfn.args.args if a.arg in defaults]
 
 
 def strip_integer_casts(owner: ast.FunctionDef, helper_names: frozenset[str], integers: frozenset[str]) -> None:

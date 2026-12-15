@@ -3,7 +3,6 @@
 """Kept helpers: caller-side extents, call-site statements and ABI argument order."""
 
 import ast
-import contextlib
 import copy
 from collections.abc import Iterable, Iterator, Sequence
 
@@ -12,7 +11,7 @@ from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_
 from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import substitute_names
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import collect_assigned_names
 from hpcagent_bench.translators.numpyto_common.frontend.shape_arith import fold_shape_expr, literal_axis
-from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, KernelIR
+from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, KernelIR, ScalarDesc, SymbolDesc
 from hpcagent_bench.translators.numpyto_common.subscripts import is_full_slice
 
 __all__ = [
@@ -21,11 +20,11 @@ __all__ = [
     "build_callsite_stmts",
     "caller_side_shape",
     "caller_side_symbol",
-    "computes_array_argument",
     "fold_caller_shape_reads",
     "held_before",
     "held_before_table",
     "materialise_argument",
+    "names_held_at",
     "reorder_helper_call_args",
     "scope_nodes",
     "shape_symbols",
@@ -89,6 +88,26 @@ def held_before_table(owner_fn: ast.FunctionDef) -> dict[int | None, set[str]]:
     return table
 
 
+def names_held_at(
+    owner_fn: ast.FunctionDef,
+    arrays: Iterable[ArrayDesc],
+    scalars: Iterable[ScalarDesc],
+    symbols: Iterable[SymbolDesc],
+    stmt: ast.AST | None,
+) -> set[str]:
+    """Names ``owner_fn`` can pass at ``stmt``: its symbols, arrays, scalars, parameters, every shape symbol the
+    arrays name, and the locals bound before ``stmt`` (all of the owner's descriptors when ``stmt`` is ``None``)."""
+    arrays = list(arrays)
+    held = (
+        {sy.name for sy in symbols}
+        | {a.name for a in arrays}
+        | {sc.name for sc in scalars}
+        | shape_symbols(arrays)
+        | {a.arg for a in owner_fn.args.args}
+    )
+    return held if stmt is None else held | held_before(owner_fn, stmt)
+
+
 def shape_symbols(arrays: Iterable[ArrayDesc]) -> set[str]:
     """Free identifiers appearing in array-param shape expressions (``ngm`` in a
     ``(3, ngm)`` shape) -- the symbols a helper must receive to size its loops. A call's callee
@@ -96,8 +115,7 @@ def shape_symbols(arrays: Iterable[ArrayDesc]) -> set[str]:
     syms: set[str] = set()
     for a in arrays:
         for tok in a.shape:
-            with contextlib.suppress(SyntaxError):
-                syms |= value_names(ast.parse(str(tok), mode="eval"))
+            syms |= value_names(ast.parse(str(tok), mode="eval"))
     return syms
 
 
@@ -334,12 +352,6 @@ def materialise_argument(tmp: str, shape: Sequence[str], dtype: str, arg: ast.ex
         f"{tmp} = np.empty(({', '.join(shape)},), dtype={alloc_dtype(dtype)})",
         f"{tmp}[:] = {ast.unparse(arg)}",
     ]
-
-
-def computes_array_argument(arg: ast.expr) -> bool:
-    """Whether ``arg`` is an expression that builds an array value (an operator, comparison or call), as opposed to
-    naming a buffer or a window of one (``x``, ``x[i]``), which a callee's pointer parameter can take as it is."""
-    return isinstance(arg, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.BoolOp, ast.IfExp, ast.Call))
 
 
 def slices_array_argument(arg: ast.expr) -> bool:

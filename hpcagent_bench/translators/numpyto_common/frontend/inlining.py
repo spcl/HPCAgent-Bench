@@ -592,12 +592,13 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
     ``__hcall<n>`` temps, with their Assigns prepended.
     """
 
-    __slots__ = ("_counter", "_pending", "_taken", "helpers", "multi_stmt")
+    __slots__ = ("_counter", "_pending", "_taken", "every_form", "helpers", "multi_stmt")
 
     def __init__(
         self, helpers: dict[str, ast.FunctionDef], counter: list[int] | None = None, *, every_form: bool = False
     ) -> None:
         self.helpers = helpers
+        self.every_form = every_form
         #: ``every_form``: the helpers are KEPT, so a call of any of them in an expression is lifted to an
         #: assignment (the form an array-returning call site is rewritten from), not only the Form-3 ones the
         #: inliner consumes.
@@ -621,8 +622,29 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
         node.body = self.rewrite_stmt_list(node.body)
         return node
 
+    def calls_kept_helper(self, node: ast.AST) -> bool:
+        """Whether ``node`` calls one of the helpers this transformer lifts."""
+        return any(
+            isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in self.multi_stmt
+            for n in walk_nodes(node)
+        )
+
+    def refuse_conditional_call(self, parts: Sequence[ast.expr], where: str) -> None:
+        """Refuse a kept helper called where evaluation depends on a condition.
+
+        Lifting the call to a statement before this one runs it whether or not the guard lets the
+        expression get there (``i > 0 and h(x[i - 1])`` reads ``x[-1]``), so a kept helper called in
+        such a position is not lifted."""
+        if self.every_form and any(self.calls_kept_helper(p) for p in parts):
+            raise NotImplementedError(
+                f"a kept helper is called {where}, where the call runs only on some paths; "
+                f"lifting it to a statement would run it on the others"
+            )
+
     def visit_For(self, node: ast.For | ast.While) -> ast.AST:
         """Hoist the helper calls of the loop bodies."""
+        if isinstance(node, ast.While):
+            self.refuse_conditional_call([node.test], "in a while condition")
         node.body = self.rewrite_stmt_list(node.body)
         node.orelse = self.rewrite_stmt_list(node.orelse)
         return node
@@ -705,6 +727,21 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
 
         class Replacer(ast.NodeTransformer):
             __slots__ = ()
+
+            def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
+                """Lift from the first operand only: the others run only when it does not decide the result."""
+                inliner.refuse_conditional_call(node.values[1:], "in an and/or operand after the first")
+                return self.generic_visit(node)
+
+            def visit_IfExp(self, node: ast.IfExp) -> ast.AST:
+                """Lift from the test only: one branch runs."""
+                inliner.refuse_conditional_call([node.body, node.orelse], "in a conditional expression's branch")
+                return self.generic_visit(node)
+
+            def visit_Compare(self, node: ast.Compare) -> ast.AST:
+                """Lift from the first comparison only: a chained comparison stops at the first false one."""
+                inliner.refuse_conditional_call(node.comparators[1:], "in a chained comparison after the first")
+                return self.generic_visit(node)
 
             def visit_Call(self, node: ast.Call) -> ast.AST:
                 # Recurse into args / kwargs first.
