@@ -24,6 +24,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.callsite import (
     materialise_argument,
     reorder_helper_call_args,
     shape_symbols,
+    slices_array_argument,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.helper_params import (
     DescKey,
@@ -655,7 +656,8 @@ class HelperKirBuilder:
             wanted = [
                 (k, by_name[pn])
                 for k, (pn, arg) in enumerate(zip(site.pnames, call.args, strict=False))
-                if pn in by_name and computes_array_argument(arg)
+                if pn in by_name
+                and (computes_array_argument(arg) or (slices_array_argument(arg) and not by_name[pn].is_output))
             ]
             if not wanted:
                 continue
