@@ -34,7 +34,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.body_rewrites import (
     strip_framework_dtype_rebinding,
     version_rebound_locals,
 )
-from hpcagent_bench.translators.numpyto_common.frontend.helper_kirs import build_helper_kirs
+from hpcagent_bench.translators.numpyto_common.frontend.helper_kirs import build_helper_kirs, collect_called_helper_defs
 from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import positional_helper_calls
 from hpcagent_bench.translators.numpyto_common.frontend.initialize import dtypes_from_initialize, shapes_from_initialize
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import (
@@ -228,7 +228,9 @@ def build_kernel_ir(
     inlined_consts = prepare_body(tree, fn, sig.input_args, precision)
     inline_helpers(tree, fn, sig.input_args, keep_helpers, inlined_consts)
     helper_defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n is not fn}
-    positional_helper_calls([fn, *helper_defs.values()], list(helper_defs.values()))
+    # Only the helpers the kernel still reaches: a call in a helper nothing calls is never emitted.
+    reached = collect_called_helper_defs(tree, fn)
+    positional_helper_calls([fn, *reached], reached)
     native_desugar(fn)
     resolve_structural_axes(fn, sig, helper_defs)
     rename_rebound_parameters(fn, frozenset(sig.array_args) - frozenset(sig.output_args))
