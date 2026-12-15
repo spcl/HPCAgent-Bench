@@ -28,6 +28,7 @@ from hpcagent_bench.harness.judge_wire import JudgeError
 from hpcagent_bench.registry import Kind
 from hpcagent_bench.vocabulary import PacketDef
 from tests import results_seed
+from tests.own_process import REPO, checkout_env
 
 TOOL = """
 from typing import Any
@@ -475,3 +476,31 @@ def test_the_check_command_names_every_wrong_name_and_accepts_a_good_flavor(tmp_
     for name in (*names, "flavor 'unpiped': extends ['numpy']"):
         assert sum(name in line for line in lines) == 1, (name, done.stdout)
     assert not any("flavor 'good'" in line for line in lines)
+
+
+ROUTE_ON_PLUGIN_API = """
+from hpcagent_bench.plugin_api import make_server
+"""
+
+
+def test_a_plugin_route_on_the_public_api_loads_in_a_process_that_imports_the_service_first(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Tactics CI run 49435297170 (12-15): a spawned judge imported ``harness.service`` first; its import loaded the
+    plugins, a route imported ``plugin_api``, which imports ``service_server``, which imports the half-built
+    ``service``: "cannot import name 'JudgeHandler' from partially initialized module". The plugins' routes load
+    when the server is built, never at the service's import."""
+    folder = write_plugin(tmp_path, "routeplugin")
+    (folder / "routes").mkdir()
+    (folder / "routes" / "probe.py").write_text(ROUTE_ON_PLUGIN_API, encoding="utf-8")
+    env = checkout_env(agent_plugins.PLUGIN_DIRS_ENV) | {agent_plugins.USER_PLUGIN_DIRS_ENV: str(tmp_path)}
+    code = (
+        "import sys\n"
+        "from hpcagent_bench.harness.service import JudgeHandler\n"
+        "assert not [m for m in sys.modules if m.endswith('.routes.probe')]\n"
+        "from hpcagent_bench import plugins\n"
+        "plugins.load()\n"
+        "assert [m for m in sys.modules if m.endswith('.routes.probe')]\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], env=env, cwd=REPO, capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0, proc.stderr[-2000:]

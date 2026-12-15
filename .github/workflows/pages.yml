@@ -22,7 +22,7 @@ permissions:
 # One deployment at a time; a newer push waits rather than cancelling the one in progress.
 concurrency:
   group: pages
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:

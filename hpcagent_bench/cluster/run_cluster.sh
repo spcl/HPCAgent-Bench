@@ -401,19 +401,48 @@ run_vllm_node() {
     local model_path
     model_path="$(SNAPSHOT_TASK="${SLURM_PROCID:-0}" SNAPSHOT_STEP="${SLURM_JOB_ID:-local}.${SLURM_STEP_ID:-$$}" \
         "${HPCAGENT_BENCH_IMAGE_PYTHON}" - <<'PY'
+import json
 import os
 import pathlib
+import sys
 import time
 
-from huggingface_hub import constants, snapshot_download
+from huggingface_hub import constants, hf_hub_download, snapshot_download
 
 repo = os.environ["VLLM_MODEL"]
 marker = pathlib.Path(constants.HF_HUB_CACHE) / f".hb-ready-{repo.replace('/', '--')}-{os.environ['SNAPSHOT_STEP']}"
+
+
+def short_shards(snapshot: pathlib.Path) -> list[str]:
+    """The safetensors files whose size is not 8 + header + the last tensor's end: bytes still in flight or a
+    truncated download (job 807005: SGLang read shards snapshot_download had returned, "file not fully covered")."""
+    short = []
+    for shard in sorted(snapshot.glob("*.safetensors")):
+        with shard.open("rb") as stream:
+            header_len = int.from_bytes(stream.read(8), "little")
+            try:
+                header = json.loads(stream.read(header_len))
+            except ValueError:
+                short.append(shard.name)
+                continue
+        end = max((entry["data_offsets"][1] for name, entry in header.items() if name != "__metadata__"), default=0)
+        if 8 + header_len + end != shard.stat().st_size:
+            short.append(shard.name)
+    return short
+
+
 if os.environ["SNAPSHOT_TASK"] == "0":
     try:
         path = snapshot_download(repo_id=repo, max_workers=8)  # checks every file; a complete cache downloads nothing
     except Exception:
         path = snapshot_download(repo_id=repo, local_files_only=True)  # offline: the cache as it is
+    deadline = time.monotonic() + 600
+    while (short := short_shards(pathlib.Path(path))) and time.monotonic() < deadline:
+        time.sleep(15)
+    for name in short:  # still short after the wait: fetch those shards again, once
+        hf_hub_download(repo_id=repo, filename=name, force_download=True)
+    if short := short_shards(pathlib.Path(path)):
+        sys.exit(f"model {repo}: shards still incomplete after a forced download: {', '.join(short)}")
     marker.write_text(path)
 else:
     while not marker.is_file() or not marker.read_text():
@@ -900,26 +929,36 @@ EOF
     # serve (the Swiss AI service closes the stream, 12-01): use_chat_completions_url_for_anthropic_messages keeps
     # them on chat/completions. always_include_stream_usage asks
     # for the streamed reply's usage, which then reaches the claude CLI in the closing message_delta only (token_cost
-    # reads the prompt there, token_fold.fuller).
+    # reads the prompt there, token_fold.fuller). LiteLLM clamps an xhigh effort to high unless the model declares
+    # supports_xhigh_reasoning_effort; the setup's effort ladder (effort.py) already decides the rung, so the proxy
+    # passes it through (a Qwen3.8 service refuses high).
     service_proxy_pids=()
-    local slot slot_config wire proxy_deadline
+    local slot slot_config wire proxy_deadline api_base forward
     for (( slot = 0; slot < ${INFERENCE_SERVICE_PROXIES:-0}; slot++ )); do
         slot_config="${node_dir}/litellm-k${slot}.yaml"
-        wire="openai"
-        [[ "${INFERENCE_SERVICE_API:-openai}" == "anthropic" ]] && wire="anthropic"
+        wire="openai" api_base="${INFERENCE_SERVICE_BASE_URL}" forward=false
+        # An Anthropic service: LiteLLM appends /v1/messages to its base itself, and the CLI's own session header
+        # (x-claude-code-session-id) reaches the service, which routes a conversation by it (OpenCode Go refuses a
+        # request without one).
+        if [[ "${INFERENCE_SERVICE_API:-openai}" == "anthropic" ]]; then
+            wire="anthropic" api_base="${INFERENCE_SERVICE_BASE_URL%/v1}" forward=true
+        fi
         cat >"${slot_config}" <<EOF
 model_list:
   - model_name: ${VLLM_SERVED_MODEL}
     litellm_params:
       model: ${wire}/${VLLM_SERVED_MODEL}
-      api_base: ${INFERENCE_SERVICE_BASE_URL}
+      api_base: ${api_base}
       api_key: os.environ/LITELLM_UPSTREAM_KEY_${slot}
+    model_info:
+      supports_xhigh_reasoning_effort: true
 router_settings:
   retry_policy:
     RateLimitErrorRetries: 3
 general_settings:
   master_key: os.environ/VLLM_API_KEY
   always_include_stream_usage: true
+  forward_client_headers_to_llm_api: ${forward}
 litellm_settings:
   drop_params: true
   set_verbose: false

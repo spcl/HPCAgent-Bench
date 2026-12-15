@@ -33,7 +33,7 @@ def default_texts() -> str:
     """Every agent-facing text the variant replaces, as a setup without it reads them: ``prompt.md``, the submission
     mode templates, the served tool definitions and instructions, the budget sentence, the CPF reminder and the
     lost-preview error. Only names that predate the variant, so the same function runs on main."""
-    files = [AGENT / "prompt.md", *sorted((AGENT / "hpcagent_agent" / "templates").glob("submission-*.md"))]
+    files = [AGENT / "prompt.md", *sorted((AGENT.parent / "templates").glob("submission-*.md"))]
     offered = mcp_server.tools(PLAIN)
     texts = {
         "files": {path.name: path.read_text(encoding="utf-8") for path in files},

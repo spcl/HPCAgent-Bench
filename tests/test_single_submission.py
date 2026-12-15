@@ -9,14 +9,13 @@ import types
 from types import ModuleType
 
 import pytest
-from hpcagent_agent import submission_mode
+from hpcagent_agent import prompt_blocks, submission_mode
 from hpcagent_agent.driver import driver_launch, driver_prompt, driver_records, driver_sandbox
 
-from hpcagent_bench import paths
 from tests.fresh_module import fresh
 from tests.problem_facts import facts
 
-AGENT = paths.ROOT / "agent"
+AGENT = prompt_blocks.PROMPTS
 
 
 MODE_SECTIONS = {"tool", "feedback", "routes", "example", "baseline", "closing", "grading"}

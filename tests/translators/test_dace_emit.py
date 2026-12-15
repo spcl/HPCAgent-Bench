@@ -57,6 +57,7 @@ from hpcagent_bench.translators.numpyto_c.dace.rewrites import (
     RewriteFrameworkDtype,
     SplitTupleAssign,
     array_annotation,
+    declared_extent,
 )
 from hpcagent_bench.translators.numpyto_c.dace.shape_reads import (
     BroadcastScalarWhere,
@@ -199,7 +200,7 @@ def test_promoted_shape_symbol_is_positive_without_a_manifest() -> None:
 def test_a_declared_extent_spells_floor_division_the_way_the_frontend_does() -> None:
     """A signature annotation is evaluated by PYTHON, the body is parsed by dace, and the two do
     not agree on ``//``: sympy answers ``floor(x/2 + 1/2)`` and dace's parser answers
-    ``int_floor(x, 2)``. One extent then reaches the write under two spellings and the broadcast is
+    ``py_floor(x, 2)``. One extent then reaches the write under two spellings and the broadcast is
     refused -- conv_standard_1d_dilated_strided, the moment its stride stopped being 1."""
     pytest.importorskip("dace")
     import dace as dc
@@ -208,17 +209,31 @@ def test_a_declared_extent_spells_floor_division_the_way_the_frontend_does() -> 
 
     text = "(L - 2 * (K - 1) - 1) // 2 + 1"
     emitted = array_annotation(ArrayDesc(name="out", dtype="float64", shape=(text,)))
-    assert emitted == "dc_float[dc.symbolic.int_floor(L - 2 * (K - 1) - 1, 2) + 1]"
+    assert emitted == "dc_float[dc.symbolic.py_floor(L - 2 * (K - 1) - 1, 2) + 1]"
     scope = {
         "dc": dc,
         "L": dc.symbol("L", dtype=dc.int64, positive=True),
         "K": dc.symbol("K", dtype=dc.int64, positive=True),
     }
     extent = evaluate(emitted[len("dc_float[") : -1], scope)
-    assert extent.atoms(symbolic.int_floor)
+    assert extent.atoms(symbolic.py_floor)
     assert not extent.atoms(sympy.floor)
     # premise: the `//` this replaced is the sympy head the body's spelling never carries
     assert evaluate(text, scope).atoms(sympy.floor)
+
+
+@pytest.mark.parametrize(("height", "kernel_size", "pool"), [(4, 3, 3), (5, 3, 2), (8, 3, 2)])
+def test_a_declared_extent_floors_a_negative_dividend_like_python(height: int, kernel_size: int, pool: int) -> None:
+    """conv2d_gn_scale_maxpool_clamp (12-15): the pooled extent ``(h - k + 1 - p) // p + 1`` has a negative dividend
+    for a small image. C's truncating ``int_floor`` gave 1 where the body's Python ``//`` gives 0, and to_sdfg refused
+    the broadcast. The declared extent must be Python's floor for every sign."""
+    pytest.importorskip("dace")
+    import dace as dc
+
+    text = "(height - kernel_size + 1 - pool) // pool + 1"
+    emitted = array_annotation(ArrayDesc(name="out", dtype="float64", shape=(text,)))
+    scope = {"dc": dc, "height": height, "kernel_size": kernel_size, "pool": pool}
+    assert int(evaluate(emitted[len("dc_float[") : -1], scope)) == (height - kernel_size + 1 - pool) // pool + 1
 
 
 # dace feature lowering: the @dc.program body is desugared by the SAME pass    #
@@ -1376,7 +1391,9 @@ def test_lenet_fc1_contraction_extent_matches_the_declared_weight_shape() -> Non
     free scalar symbol to an expression over H and W. ``symbolic.equal`` answers None -- INCONCLUSIVE
     -- and ``_matmult`` warns and builds the matmul anyway, leaving the two operand memlets of one
     MatMul carrying DIFFERENT contraction extents. Asserted through ``symbolic.equal`` rather than on
-    the strings, since the annotation spells the extent ``int_floor`` and the body spells it ``//``.
+    the strings, since the annotation spells the extent ``py_floor`` and the body spells it ``//``. The body's ``//``
+    is read as dace's frontend reads it (``py_floor``, through :func:`declared_extent`): an SDFG string's ``//`` is C's
+    truncating ``int_floor``, a different quotient.
     """
     pytest.importorskip("dace")
     from dace import symbolic
@@ -1396,7 +1413,7 @@ def test_lenet_fc1_contraction_extent_matches_the_declared_weight_shape() -> Non
     ]
     assert len(reshapes) == 1, [ast.unparse(n) for n in reshapes]
     flattened = ast.unparse(reshapes[0].args[1].elts[1])
-    left = symbolic.pystr_to_symbolic(flattened)
+    left = symbolic.pystr_to_symbolic(declared_extent(flattened).replace("dc.symbolic.", ""))
     right = symbolic.pystr_to_symbolic(declared)
     assert symbolic.equal(*symbolic.equalize_symbols_across(left, right)) is True, f"{left} != {right}"
 

@@ -64,12 +64,12 @@ on:
         type: string
         default: amd or rocm or judge_image or ppcg
 
-# Keyed by branch. A pull request keeps only its newest run. A push never cancels the run in progress: on a branch
-# pushed every few minutes (main) every run would be cancelled before it ends. GitHub keeps one run going and the
-# newest push pending per group, so each run that starts completes, on the latest commit at its start.
+# Keyed by branch: a newer push or pull-request update cancels the run in progress, so only the newest commit is
+# tested (owner 2026-12-14, to cut CI cost). Commits are pushed in batches, so a run on main is not cancelled by
+# the next push minutes later.
 concurrency:
   group: ${{github.workflow}}-${{github.head_ref || github.ref_name}}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   unit:

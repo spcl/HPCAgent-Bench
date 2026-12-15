@@ -19,6 +19,9 @@ PINNED_MODELS = (
     "kimi27sglang",
     "glm53",
     "apertus15",
+    "kimik31swissai",
+    "museember11opencode",
+    "musespark13opencode",
 )
 
 PINNED_OPTIMIZERS = (
