@@ -110,6 +110,7 @@ __all__ = [
     "RenderedProgram",
     "body_extent_names",
     "caller_side_recipe",
+    "constant_seeded_parameters",
     "desugared_function",
     "exits_with_valueless_return",
     "folded_with_constants",
@@ -219,6 +220,9 @@ def render_program(
     arr_shapes = {a.name: [str(s) for s in a.shape] for a in kir.arrays}
     symbol_names, shape_scalars = program_symbols(kir, arrays, scalars, arr_shapes)
 
+    # A kept helper's parameter that its body seeds with a constant before anything reads it takes no argument: as a
+    # data container it cannot be a slice step or an extent, as a local assigned a constant it is a symbol.
+    seeded = constant_seeded_parameters(kir.tree) if nested else set()
     # Program signature: arrays + scalars in original input_args order; symbols are module-level.
     params: list[str] = []
     for arg in kir.input_args:
@@ -226,7 +230,7 @@ def render_program(
             # An opmath (machine-learning) kernel's helper follows the run precision like the kernel itself: its
             # single-precision parameters are the compute dtype of a bf16 / fp8 argument, not a deliberate float32.
             params.append(f"{arg}: {array_annotation(arrays[arg], helper=nested and not kir.opmath)}")
-        elif arg in scalars and arg not in shape_scalars:
+        elif arg in scalars and arg not in shape_scalars and arg not in seeded:
             params.append(f"{arg}: {dace_dtype(scalars[arg].dtype)}")
         # symbols (and scalars promoted to symbols): skip (declared at module scope below)
 
@@ -435,6 +439,22 @@ def render_program(
         pinned=pinned,
         needs_complex=needs_complex or framework_dtype.used_complex,
     )
+
+
+def constant_seeded_parameters(tree: ast.FunctionDef) -> set[str]:
+    """The parameters ``tree`` starts by assigning a constant (``stride = 2``, the seed of a parameter its body
+    rebinds): the argument is never read."""
+    parameters = {a.arg for a in tree.args.args}
+    seeded: set[str] = set()
+    for stmt in without_docstring(list(tree.body)):
+        if not (
+            isinstance(stmt, ast.Assign)
+            and isinstance(stmt.value, ast.Constant)
+            and all(isinstance(t, ast.Name) for t in stmt.targets)
+        ):
+            break
+        seeded.update(t.id for t in stmt.targets if isinstance(t, ast.Name) and t.id in parameters)
+    return seeded
 
 
 def program_symbols(
