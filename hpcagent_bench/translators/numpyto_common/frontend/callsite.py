@@ -478,7 +478,9 @@ def reorder_helper_call_args(trees: list[ast.AST], helpers: list[KernelIR]) -> N
             if len(node.args) != len(perm):
                 raise NotImplementedError(
                     f"helper {node.func.id!r}: call site has {len(node.args)} args but the "
-                    f"ABI order has {len(perm)}; the call was not rewritten to the helper ABI"
+                    f"ABI order has {len(perm)}; the call was not rewritten to the helper ABI (a kept helper that "
+                    f"takes out-parameters is rewritten only as a statement of its own, never where only some paths "
+                    f"evaluate it: after the first operand of and/or, in a conditional branch, in a loop condition)"
                 )
             node.args = [node.args[i] for i in perm]
 

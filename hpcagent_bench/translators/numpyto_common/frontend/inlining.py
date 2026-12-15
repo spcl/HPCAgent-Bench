@@ -589,7 +589,9 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
 
     Operates per-statement: each top-level statement is rewritten in place;
     helper Calls inside non-Assign-of-Call expressions are replaced by fresh
-    ``__hcall<n>`` temps, with their Assigns prepended.
+    ``__hcall<n>`` temps, with their Assigns prepended. With ``every_form`` a call in a position only some
+    paths evaluate (after the first operand of ``and``/``or``, in a conditional branch, after the first
+    comparison of a chain) is left where it is: lifting it would run it when the guard excludes it.
     """
 
     __slots__ = ("_counter", "_pending", "_taken", "every_form", "helpers", "multi_stmt")
@@ -622,29 +624,8 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
         node.body = self.rewrite_stmt_list(node.body)
         return node
 
-    def calls_kept_helper(self, node: ast.AST) -> bool:
-        """Whether ``node`` calls one of the helpers this transformer lifts."""
-        return any(
-            isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in self.multi_stmt
-            for n in walk_nodes(node)
-        )
-
-    def refuse_conditional_call(self, parts: Sequence[ast.expr], where: str) -> None:
-        """Refuse a kept helper called where evaluation depends on a condition.
-
-        Lifting the call to a statement before this one runs it whether or not the guard lets the
-        expression get there (``i > 0 and h(x[i - 1])`` reads ``x[-1]``), so a kept helper called in
-        such a position is not lifted."""
-        if self.every_form and any(self.calls_kept_helper(p) for p in parts):
-            raise NotImplementedError(
-                f"a kept helper is called {where}, where the call runs only on some paths; "
-                f"lifting it to a statement would run it on the others"
-            )
-
     def visit_For(self, node: ast.For | ast.While) -> ast.AST:
         """Hoist the helper calls of the loop bodies."""
-        if isinstance(node, ast.While):
-            self.refuse_conditional_call([node.test], "in a while condition")
         node.body = self.rewrite_stmt_list(node.body)
         node.orelse = self.rewrite_stmt_list(node.orelse)
         return node
@@ -729,19 +710,27 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
             __slots__ = ()
 
             def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
-                """Lift from the first operand only: the others run only when it does not decide the result."""
-                inliner.refuse_conditional_call(node.values[1:], "in an and/or operand after the first")
-                return self.generic_visit(node)
+                """Kept helpers: lift from the first operand only, the others run only when it does not decide."""
+                if not inliner.every_form:
+                    return self.generic_visit(node)
+                node.values[0] = self.visit(node.values[0])
+                return node
 
             def visit_IfExp(self, node: ast.IfExp) -> ast.AST:
-                """Lift from the test only: one branch runs."""
-                inliner.refuse_conditional_call([node.body, node.orelse], "in a conditional expression's branch")
-                return self.generic_visit(node)
+                """Kept helpers: lift from the test only, one branch runs."""
+                if not inliner.every_form:
+                    return self.generic_visit(node)
+                node.test = self.visit(node.test)
+                return node
 
             def visit_Compare(self, node: ast.Compare) -> ast.AST:
-                """Lift from the first comparison only: a chained comparison stops at the first false one."""
-                inliner.refuse_conditional_call(node.comparators[1:], "in a chained comparison after the first")
-                return self.generic_visit(node)
+                """Kept helpers: lift from the first comparison only, a chain stops at the first false one."""
+                if not inliner.every_form:
+                    return self.generic_visit(node)
+                node.left = self.visit(node.left)
+                if node.comparators:
+                    node.comparators[0] = self.visit(node.comparators[0])
+                return node
 
             def visit_Call(self, node: ast.Call) -> ast.AST:
                 # Recurse into args / kwargs first.
