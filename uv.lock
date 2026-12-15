@@ -1450,7 +1450,7 @@ wheels = [
 
 [[package]]
 name = "dace-extended"
-version = "1.1.7"
+version = "1.1.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astunparse" },
@@ -1471,9 +1471,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "z3-solver" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/bf/4a/b88414259592ea3ba15e7ac987f04fa97469a3e31f373c8082f6c9211b5b/dace_extended-1.1.7.tar.gz", hash = "sha256:b0d17fa7ebf39d7e7c92be16ab043feed19aa212c9bc786dceea958be2516e30", size = 9726121, upload-time = "2026-12-14T22:45:01.74Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3c/69/d5805d63711dcd196609f2e2ddd481d4d492c2996a52c25a2918ffae0a14/dace_extended-1.1.9.tar.gz", hash = "sha256:c05ba7fd9fb3fe0e2a79b85b7cd4c5a6bef612abb2cfef5f63e6a8c29b349173", size = 9730019, upload-time = "2026-12-15T02:31:20.869Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ff/91/c9fb2a6e1e6b2f5f9560066d5ab1bc14b031cb9f880221d0fe6c94d21493/dace_extended-1.1.7-py3-none-any.whl", hash = "sha256:581fccb8f98b7362e7baa1fba33f49f0d85fe4207b7ff1eb22b46e09a94ea4df", size = 10652817, upload-time = "2026-12-14T22:44:59.157Z" },
+    { url = "https://files.pythonhosted.org/packages/05/ab/4c01f360a4c812274054f119923b6ce511747ed4eb1eebbc243f165a66a7/dace_extended-1.1.9-py3-none-any.whl", hash = "sha256:bf7b8a0aa08eac41718507b4edafaf35bbaee43a6b9983b67341e9ad857ae68e", size = 10657819, upload-time = "2026-12-15T02:31:17.977Z" },
 ]
 
 [[package]]
@@ -2256,7 +2256,7 @@ wheels = [
 
 [[package]]
 name = "hpcagent-agent"
-version = "1.1.2"
+version = "1.1.3"
 source = { editable = "agent" }
 dependencies = [
     { name = "mcp" },
@@ -2287,7 +2287,7 @@ harness-openai = [{ name = "openai-agents", specifier = ">=0.24.0" }]
 
 [[package]]
 name = "hpcagent-bench"
-version = "1.1.2"
+version = "1.1.3"
 source = { editable = "." }
 dependencies = [
     { name = "accelerate" },
@@ -2463,7 +2463,7 @@ requires-dist = [
     { name = "cuda-tile", marker = "extra == 'nvgpu'" },
     { name = "cupy", marker = "platform_machine == 'x86_64' and extra == 'amdgpu'" },
     { name = "cupy-cuda13x", marker = "extra == 'nvgpu'" },
-    { name = "dace-extended", specifier = ">=1.1.7" },
+    { name = "dace-extended", specifier = ">=1.1.9" },
     { name = "dace-relayout", specifier = ">=0.4.1" },
     { name = "datasets", specifier = ">=2.17" },
     { name = "einops" },
@@ -2560,7 +2560,7 @@ openblas-build = [
 
 [[package]]
 name = "hpcagent-bench-harbor-adapter"
-version = "1.1.2"
+version = "1.1.3"
 source = { editable = "adapters/hpcagent_bench" }
 dependencies = [
     { name = "hpcagent-bench" },

@@ -4,10 +4,18 @@
 
 import json
 
+import pytest
 from relayout.requests import requests_schema
 
 from hpcagent_bench import paths
-from hpcagent_bench.harness.requests_api import REQUESTS_ADAPTER, requests_schema_text, self_contained
+from hpcagent_bench.harness.requests_api import (
+    REQUESTS_ADAPTER,
+    SDFG_ONLY_FIELDS,
+    Requests,
+    judge_schema,
+    requests_schema_text,
+    self_contained,
+)
 
 VENDORED = paths.ROOT / "agent/hpcagent_agent/tools/requests_schema.json"
 
@@ -22,6 +30,23 @@ def test_the_requests_field_schema_is_relayouts() -> None:
     """The pydantic field the envelope declares describes exactly the request relayout parses, with every
     ``$ref`` resolved: the agent tools nest it under a ``requests`` property, where a root ``$ref`` dangles."""
     schema = REQUESTS_ADAPTER.json_schema()
-    assert schema == self_contained(requests_schema())
+    assert schema == judge_schema(self_contained(requests_schema()))
     assert "$ref" not in json.dumps(schema)
     assert "$defs" not in schema
+
+
+def test_the_judges_schema_leaves_out_every_field_only_an_sdfg_caller_honours() -> None:
+    """relayout's schema carries resident, keep_layout and schedule_cleanup, which only its SDFG path applies; the
+    agent must not see a field the judge cannot honour."""
+    assert set(SDFG_ONLY_FIELDS) <= set(requests_schema()["properties"])
+    assert not set(SDFG_ONLY_FIELDS) & set(json.loads(requests_schema_text())["properties"])
+
+
+@pytest.mark.parametrize(
+    "raw", [{"resident": ["A"]}, {"keep_layout": ["matmul"]}, {"schedule_cleanup": True}], ids=SDFG_ONLY_FIELDS
+)
+def test_a_request_setting_an_sdfg_only_field_is_refused_by_name(raw: dict[str, object]) -> None:
+    """Silently dropping the field would grade a layout the agent did not ask for."""
+    (name,) = raw
+    with pytest.raises(ValueError, match=name):
+        Requests.validate(raw)
