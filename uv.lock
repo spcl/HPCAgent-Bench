@@ -1461,17 +1461,18 @@ wheels = [
 
 [[package]]
 name = "dace-relayout"
-version = "0.4.1"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "ml-dtypes" },
     { name = "numpy" },
     { name = "ordered-set" },
     { name = "pydantic" },
     { name = "sympy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/84/17/76b1909a40b2e7c48c4e49b7362f6cad141e37b3da8557ce16c004be8b66/dace_relayout-0.4.1.tar.gz", hash = "sha256:5875c2379c42bcc60cda97497214f18a2f3f885969d5225ba8044f153b11d268", size = 405259, upload-time = "2026-12-15T00:02:09.473Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4e/f3/af2adb9b27d2314b5cda89fbd7931fde023520ee45fd3dabf23238fe1780/dace_relayout-0.5.0.tar.gz", hash = "sha256:115f169ab5a83b18647d69cd9115a86481b2a78d2dd71adb99df18b7d586f808", size = 403988, upload-time = "2026-12-15T22:25:01.96Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7f/fc/f078793583313e45f681672a4f7026e9dc7146c6a8c10f4c3ecf7d54d609/dace_relayout-0.4.1-py3-none-any.whl", hash = "sha256:dbe4ae6cfd9d37df951daf170cf5a97460c309c52d2bd17632721b4b11f8a5d1", size = 252504, upload-time = "2026-12-15T00:02:08.005Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/87/aa92f02eb49e366bd6087a41dcee340631e826b53f455925c15dbd9c34d5/dace_relayout-0.5.0-py3-none-any.whl", hash = "sha256:8b75aa3325da1ebdbb7156f994560720431a8f33392fe178dc411b777f9d292c", size = 179150, upload-time = "2026-12-15T22:25:00.073Z" },
 ]
 
 [[package]]
@@ -2501,7 +2502,7 @@ requires-dist = [
     { name = "cupy", marker = "platform_machine == 'x86_64' and extra == 'amdgpu'" },
     { name = "cupy-cuda13x", marker = "extra == 'nvgpu'" },
     { name = "dace-extended", specifier = ">=1.1.13" },
-    { name = "dace-relayout", specifier = ">=0.4.1" },
+    { name = "dace-relayout", specifier = ">=0.5.0" },
     { name = "datasets", specifier = ">=5.0" },
     { name = "einops" },
     { name = "fastapi" },
