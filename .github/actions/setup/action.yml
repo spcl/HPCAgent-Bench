@@ -276,12 +276,12 @@ runs:
       run: |
         set -euo pipefail
         for attempt in 1 2 3 4 5; do
-          # download() can return without fetching (an unreadable manifest), so a parser of each grammar must load;
-          # a failed attempt clears the cache, or the broken manifest is saved and restored for every later run.
-          if .venv/bin/python -c 'import tree_sitter_language_pack as t; g = ["python", "c", "cpp", "fortran"]; t.download(g); [t.get_parser(n) for n in g]'; then
+          # get_language fetches a grammar on first use and raises when it cannot, so each grammar must load; a failed
+          # attempt clears the cache, or a broken manifest is saved and restored for every later run.
+          if .venv/bin/python -c 'import tree_sitter_language_pack as t; [t.get_language(n) for n in ["python", "c", "cpp", "fortran"]]'; then
             exit 0
           fi
-          .venv/bin/python -c 'import tree_sitter_language_pack as t; t.clean_cache()' || rm -rf ~/.cache/tree-sitter-language-pack
+          rm -rf ~/.cache/tree-sitter-language-pack
           sleep $((attempt * 20))
         done
         echo "::error::the tree-sitter grammars did not download in 5 attempts"
