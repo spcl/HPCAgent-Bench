@@ -67,12 +67,13 @@ def test_the_openhands_project_stays_out_of_the_agent_package() -> None:
 
 def test_the_workspace_lock_stays_single_mcp() -> None:
     """The agent package's lock carries one mcp, 2.3 or later, and no OpenHands stack: dual 1.x/2.x
-    support was removed again, so only the OpenHands project's own lock may hold an older one."""
+    support was removed again, so only the OpenHands project's own lock may hold an older one. fastmcp
+    is no marker of that stack any more: 4.x (a dependency of harbor) is built on mcp 2.x."""
     root = lock(ROOT / "uv.lock")
     assert int(locked(root, "mcp")["version"].partition(".")[0]) >= 2
     assert locked(root, "mcp")["version"] >= "2.3"
     names = {package["name"] for package in root["package"]}
-    assert not names & {"openhands-sdk", "openhands-tools", "fastmcp"}
+    assert not names & {"openhands-sdk", "openhands-tools"}
 
 
 def test_the_openhands_lock_freezes_the_project_at_the_repos_lock_revision() -> None:
