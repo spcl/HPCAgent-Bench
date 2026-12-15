@@ -18,7 +18,6 @@ from hpcagent_bench.cache_files import sha256_hex
 from hpcagent_bench.harness import db_json
 from hpcagent_bench.harness.requests_api import Requests
 from hpcagent_bench.harness.results_schema import (
-    ADDED,
     BUSY_TIMEOUT_S,
     CALL_KINDS,
     DEFAULT_HARNESS,
@@ -27,13 +26,11 @@ from hpcagent_bench.harness.results_schema import (
     NATURAL_KEYS,
     REQUEST_VALUE_FIELDS,
     RUN_UID_ENV,
-    SCHEMA_VERSION,
     UNKNOWN_RUN_UID,
     NoResultsError,
     Value,
     check_schema,
     column_defaults,
-    schema_version,
 )
 
 __all__ = [
@@ -161,18 +158,6 @@ def open_ro(path: str | pathlib.Path, finished: bool = False) -> sqlite3.Connect
     try:
         if not check_schema(conn, str(path)):
             raise NoResultsError(f"{path} holds no results")
-        version = schema_version(conn)
-        if version < SCHEMA_VERSION:  # a finished file is read as it is, never upgraded: the columns later
-            # versions added to grades and episodes (results_db.ADDED) read at their declared default, as an upgrade
-            # or a merge stores them: a text one as '', a numeric one without a default (an episode's limits, its
-            # launch, a grade's strict floor) as NULL, not recorded and never a guessed value
-            later = [
-                statement.split() for added in range(version + 1, SCHEMA_VERSION + 1) for statement in ADDED[added]
-            ]
-            for table in ("grades", "episodes"):
-                defaults = column_defaults(table)
-                added = "".join(f", {defaults[words[5]]} AS {words[5]}" for words in later if words[2] == table)
-                conn.execute(f"CREATE TEMP VIEW {table} AS SELECT *{added} FROM main.{table}")
     except BaseException:
         conn.close()
         raise

@@ -19,11 +19,9 @@ from tests import results_seed
 from tests.test_agent_launch_directory import shell_function
 
 
-def job(
-    root: pathlib.Path, number: str, setup: str, model: str, kernels: int, image: str | None, version: int | None = None
-) -> None:
+def job(root: pathlib.Path, number: str, setup: str, model: str, kernels: int, image: str | None) -> None:
     """Job ``number``'s results DB: one episode per kernel (all but the last ended), a ``score`` grade of every even
-    one and a ``final`` grade (of the score before it) of every odd one; ``version`` writes it at that user_version."""
+    one and a ``final`` grade (of the score before it) of every odd one."""
     folder = root / number
     folder.mkdir(parents=True)
     with contextlib.closing(results_schema.open_db(folder / "results.db")) as db:
@@ -41,8 +39,6 @@ def job(
                 db, episode, f"k{index}", "final" if index % 2 else "score", ts_ms=index, values=values
             )
         db.commit()
-    if version is not None:
-        results_seed.as_version(folder / "results.db", version)
     if image:
         (folder / "inference.json").write_text(json.dumps({"ce_env": image}))
 
@@ -71,23 +67,6 @@ def test_inventory_has_one_row_per_setup_of_a_job_read_from_its_db(runs: pathlib
         16.0,
     )
     assert (big["grades"], big["finals"], big["limits_source"]) == (40, 20, "common")
-
-
-def test_an_older_job_db_reads_the_columns_it_lacks_at_their_default(tmp_path: pathlib.Path) -> None:
-    """A job DB at user_version 24 (before ``limits_source``, as harness20-20261110h20's are) is read as it is, never
-    upgraded: its limits as recorded, its limits source as not recorded."""
-    root = tmp_path / "harness20-20261110h20"
-    job(root, "731946", "harness20-qwen38-c", "qwen38", 4, None, version=24)
-    before = (root / "731946" / "results.db").read_bytes()
-    (row,) = inventory.inventory([root])
-    assert (row["episodes"], row["kernels"], row["token_limit"], row["limits_source"], row["finals"]) == (
-        4,
-        4,
-        50000000,
-        "",
-        2,
-    )
-    assert (root / "731946" / "results.db").read_bytes() == before
 
 
 def test_the_cli_writes_the_csv_and_the_generated_page_outside_the_run_root(

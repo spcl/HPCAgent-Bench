@@ -35,7 +35,7 @@ def test_read_observations_reads_the_extractors_sqlite_name_as_a_database(tmp_pa
 
 
 def test_three_treatments_against_the_fixtures_control_all_produce_a_panel() -> None:
-    """llr-focus40's real treatments -- skills, cpf-src, perf-playbook-cpu -- each read against
+    """llr-focus40's real treatments -- skills, cpf-cpu, perf-playbook-cpu -- each read against
     the SAME no-packet control and each yield a comparison, which is what lets them join as square
     panels side by side. ``tag`` is every kernel ANY setup of the experiment touched, built the same
     way :func:`plot_score_change.main` builds it, since :func:`one_treatment_panel` gates setup
@@ -45,7 +45,7 @@ def test_three_treatments_against_the_fixtures_control_all_produce_a_panel() -> 
     tag_kernels = sorted(frame_all["kernel"].dropna().astype(str).unique())
     built = {
         treatment: score_change.one_treatment_panel(frame_all, control, treatment, tag_kernels)
-        for treatment in ("lang-skills", "cpf-src", "perf-playbook-cpu")
+        for treatment in ("lang-skills", "cpf-cpu", "perf-playbook-cpu")
     }
     assert all(panel is not None for panel in built.values())
     # The tag argument must actually gate coverage, not merely be accepted: a tag kernel no

@@ -164,14 +164,6 @@ def test_a_misspelled_name_is_an_error_naming_the_key_it_means(
         config.current()
 
 
-@pytest.mark.parametrize("name", sorted(config.RENAMED_ENV))
-def test_a_renamed_name_is_an_error_naming_its_new_name(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    """A renamed seconds knob still set under its old name would be ignored and its default used in silence."""
-    monkeypatch.setenv(name, "60")
-    with pytest.raises(config.UnknownConfigEnvError, match=rf"{name} \(renamed {config.RENAMED_ENV[name]}\)"):
-        config.current()
-
-
 @pytest.mark.parametrize(
     ("call", "exception", "match"),
     [
@@ -206,8 +198,8 @@ def test_overriding_an_unknown_key_raises(call: Callable[[], object], exception:
         call()
 
 
-#: The files that may name a renamed env name: its refusal table and the changelog.
-RENAMED_HOMES = frozenset({"hpcagent_bench/config.py", "CHANGELOG.md"})
+#: The files that may name an old env name: the migration that renames it and the changelog.
+RENAMED_HOMES = frozenset({"hpcagent_bench/results/migrate.py", "CHANGELOG.md"})
 
 
 def test_every_env_name_in_the_repository_is_a_key_or_listed_as_non_config() -> None:
@@ -218,12 +210,13 @@ def test_every_env_name_in_the_repository_is_a_key_or_listed_as_non_config() -> 
         path = REPO / relative
         if relative.startswith("third_party/") or path == pathlib.Path(__file__).resolve() or not path.is_file():
             continue
+        if relative in RENAMED_HOMES:
+            continue
         try:
             found = set(re.findall(r"HPCAGENT_BENCH_[A-Z0-9_]*[A-Z0-9]\b", path.read_text(encoding="utf-8")))
         except UnicodeDecodeError:
             continue
-        # The table of renamed names and the changelog name an old name only to refuse or record it.
-        names |= found - set(config.RENAMED_ENV) if relative in RENAMED_HOMES else found
+        names |= found
     config.check_env(dict.fromkeys(names, ""))
 
 
