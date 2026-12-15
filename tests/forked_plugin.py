@@ -3,12 +3,13 @@
 """``--forked``: run each test in a forked child, so a native abort (a bad ctypes index) is one red test.
 
 The child runs the whole test protocol and returns its reports through pytest's own
-``pytest_report_to_serializable`` hook, the one pytest-xdist ships reports over. A child that dies before it
+``pytest_report_to_serializable`` hook, the one pytest-xdist ships reports over, pickled so a skip's
+``longrepr`` tuple stays a tuple. A child that dies before it
 reports (a signal, a hard exit) becomes one failed report that names the signal or the exit status.
 """
 
-import json
 import os
+import pickle
 import signal
 
 import pytest
@@ -25,9 +26,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def child_reports(item: pytest.Item) -> bytes:
     reports = runtestprotocol(item, log=False)
-    return json.dumps(
+    return pickle.dumps(
         [item.config.hook.pytest_report_to_serializable(config=item.config, report=report) for report in reports]
-    ).encode()
+    )
 
 
 def read_all(fd: int) -> bytes:
@@ -63,7 +64,7 @@ def forked_reports(item: pytest.Item) -> list[pytest.TestReport]:
     if payload:
         return [
             item.config.hook.pytest_report_from_serializable(config=item.config, data=data)
-            for data in json.loads(payload)
+            for data in pickle.loads(payload)
         ]
     return [
         pytest.TestReport(

@@ -12,6 +12,8 @@ BODY = """
 import os
 import signal
 
+import pytest
+
 
 def test_passes():
     assert True
@@ -27,6 +29,10 @@ def test_segfaults():
 
 def test_exits():
     os._exit(7)
+
+
+def test_skips():
+    pytest.skip("no checkout")
 """
 
 
@@ -43,6 +49,7 @@ def test_a_forked_child_reports_its_outcome_or_how_it_died(tmp_path: pathlib.Pat
             "no:cacheprovider",
             "--forked",
             "-q",
+            "-rs",
             "--rootdir",
             str(tmp_path),
             str(tmp_path),
@@ -53,6 +60,7 @@ def test_a_forked_child_reports_its_outcome_or_how_it_died(tmp_path: pathlib.Pat
         text=True,
         check=False,
     )
-    assert "3 failed, 1 passed" in proc.stdout, proc.stdout[-2000:]
+    assert "3 failed, 1 passed, 1 skipped" in proc.stdout, proc.stdout[-2000:]
     assert "CRASHED with signal SIGSEGV" in proc.stdout
     assert "EXITED with status 7" in proc.stdout
+    assert "SKIPPED [1]" in proc.stdout and "no checkout" in proc.stdout
