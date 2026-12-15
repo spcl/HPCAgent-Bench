@@ -183,7 +183,7 @@ given `--full-transcripts`. Every other harness the driver can launch has one; a
 mapping complete.
 
 Never collected, by name, anywhere: files that hold a key or a token (`.env`, `.env.*`,
-`episode-secret`, `mcp.json`, `litellm.yaml`, `.claude.json`, `.credentials.json`, `credentials*`,
+`mcp.json`, `litellm.yaml`, `.claude.json`, `.credentials.json`, `credentials*`,
 `.netrc`, `auth.json`, `*secret*`, `*api*key*`, `*.pem`, `*.key`); no extract reads one. Not collected either, and so removed
 with the root by `--remove-sources`:
 

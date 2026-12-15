@@ -201,6 +201,7 @@ ADDED: dict[int, tuple[str, ...]] = {
         "ALTER TABLE grades ADD COLUMN matches_start INTEGER CHECK (matches_start IN (0, 1))",
     ),
     42: ("ALTER TABLE episodes ADD COLUMN throttled_seconds REAL",),
+    43: ("ALTER TABLE grades ADD COLUMN key_id TEXT NOT NULL DEFAULT ''",),
 }
 #: The tables each version dropped, by the version. No code ever wrote them, so an upgrade drops one only when it is
 #: empty and refuses the file otherwise (:func:`drop_retired`); a read and a merge of an older file pass it over.
