@@ -657,6 +657,8 @@ def main(argv: list[str]) -> int:
     ``... fingerprint``: a digest of those plugins' sources (a launch venv's cache key);
     ``... install-root FOLDER [--role judge|agent]``: the resolved ``[install] root`` of the plugin in FOLDER, empty
     without one or, with a role, when it does not install into that role;
+    ``... agent-view FOLDER``: the paths of the plugin in FOLDER an agent container binds, one per line
+    (:func:`hpcagent_agent.plugins.agent_view`);
     ``... judge-mcp-settings``: the variables every plugin's ``[judge_mcp]`` ``meta`` names, one per line, the packet
     settings a podman/docker judge or agent step must be forwarded;
     ``... check``: load every plugin and report what would fail in a run (:func:`check`)."""
@@ -670,6 +672,8 @@ def main(argv: list[str]) -> int:
     rooted = commands.add_parser("install-root", help="print the [install] root of the plugin in FOLDER")
     rooted.add_argument("folder", type=pathlib.Path)
     rooted.add_argument("--role", choices=("judge", "agent"), help="only a plugin installing into this role")
+    viewed = commands.add_parser("agent-view", help="print the paths of the plugin in FOLDER an agent binds")
+    viewed.add_argument("folder", type=pathlib.Path)
     commands.add_parser("judge-mcp-settings", help="print the variables the plugins' [judge_mcp] meta names")
     commands.add_parser("check", help="load every plugin and report what would fail in a run")
     args = parser.parse_args(argv)
@@ -682,6 +686,9 @@ def main(argv: list[str]) -> int:
         plugin = agent_plugins.read(args.folder)
         block = plugin.manifest.install
         print((install_root(plugin) if args.role is None or (block and args.role in block.roles) else None) or "")
+        return 0
+    if args.command == "agent-view":
+        print("\n".join(agent_plugins.agent_view(agent_plugins.read(args.folder))))
         return 0
     if args.command == "judge-mcp-settings":
         print("\n".join(sorted(agent_plugins.judge_mcp_settings())))
