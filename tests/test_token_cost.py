@@ -685,8 +685,9 @@ def test_the_live_watcher_folds_a_resumed_transcript_to_the_same_totals_line_by_
 
 
 #: The third-party packages the agent runtime may import at module level: its declared dependencies
-#: (``agent/pyproject.toml``: the MCP SDK and pydantic, with pydantic_core) and anyio, the async runtime the SDK runs on.
-AGENT_DEPENDENCIES = frozenset({"mcp", "pydantic", "pydantic_core", "anyio"})
+#: (``agent/pyproject.toml``: the MCP SDK, pydantic with pydantic_core and pydantic_settings, and yaml) and anyio, the
+#: async runtime the SDK runs on.
+AGENT_DEPENDENCIES = frozenset({"mcp", "pydantic", "pydantic_core", "pydantic_settings", "yaml", "anyio"})
 
 
 def test_the_agent_runtime_imports_the_standard_library_only() -> None:
