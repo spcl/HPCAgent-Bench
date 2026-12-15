@@ -4,12 +4,30 @@ import ast
 
 from hpcagent_bench.translators.numpyto_common.ast_build import walk_nodes
 
-__all__ = ["base_name", "has_slice_subscript", "index_slot", "is_ellipsis", "is_full_slice", "is_newaxis"]
+__all__ = [
+    "base_name",
+    "has_slice_subscript",
+    "index_slot",
+    "is_ellipsis",
+    "is_full_slice",
+    "is_newaxis",
+    "slices_array_argument",
+]
 
 
 def is_full_slice(e: ast.expr) -> bool:
     """A bare ``:`` entry: a whole-axis selection, the same as omitting the axis."""
     return isinstance(e, ast.Slice) and e.lower is None and e.upper is None and e.step is None
+
+
+def slices_array_argument(arg: ast.expr) -> bool:
+    """Whether ``arg`` has a bounded window (``x[start:stop]``), which no backend passes to a pointer parameter, so a
+    callee that only reads it is given a copy of the window. Whole-axis forms (``q[p, :, :]``, ``q[:, :, p]``) are
+    left to the backends: a plane is a pointer offset and a strided view is theirs to copy or refuse."""
+    if not isinstance(arg, ast.Subscript):
+        return False
+    elts = arg.slice.elts if isinstance(arg.slice, ast.Tuple) else [arg.slice]
+    return any(isinstance(e, ast.Slice) and not is_full_slice(e) for e in elts)
 
 
 def base_name(node: ast.expr) -> str | None:

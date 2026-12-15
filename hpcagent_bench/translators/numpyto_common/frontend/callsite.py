@@ -12,7 +12,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import collect_assigned_names
 from hpcagent_bench.translators.numpyto_common.frontend.shape_arith import fold_shape_expr, literal_axis
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, KernelIR, ScalarDesc, SymbolDesc
-from hpcagent_bench.translators.numpyto_common.subscripts import is_full_slice
+from hpcagent_bench.translators.numpyto_common.subscripts import slices_array_argument
 
 __all__ = [
     "EXTRA_SYM_DEPTH",
@@ -357,16 +357,6 @@ def materialise_argument(tmp: str, shape: Sequence[str], dtype: str, arg: ast.ex
         f"{tmp} = np.empty(({', '.join(shape)},), dtype={alloc_dtype(dtype)})",
         f"{tmp}[:] = {ast.unparse(arg)}",
     ]
-
-
-def slices_array_argument(arg: ast.expr) -> bool:
-    """Whether ``arg`` has a bounded window (``x[start:stop]``), which no backend passes to a pointer parameter, so a
-    callee that only reads it is given a copy of the window. Whole-axis forms (``q[p, :, :]``, ``q[:, :, p]``) are
-    left to the backends: a plane is a pointer offset and a strided view is theirs to copy or refuse."""
-    if not isinstance(arg, ast.Subscript):
-        return False
-    elts = arg.slice.elts if isinstance(arg.slice, ast.Tuple) else [arg.slice]
-    return any(isinstance(e, ast.Slice) and not is_full_slice(e) for e in elts)
 
 
 def build_callsite_stmts(
