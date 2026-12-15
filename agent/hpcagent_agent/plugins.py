@@ -71,6 +71,8 @@ __all__ = [
     "install_harnesses",
     "install_root",
     "job_init_context",
+    "judge_mcp_settings",
+    "judge_mcp_settings_of",
     "mcp_launches",
     "packet_tools",
     "plugin_dirs",
@@ -486,6 +488,23 @@ def import_tools(environ: Mapping[str, str] = os.environ) -> tuple[Plugin, ...]:
         if plugin.manifest.judge_mcp is not None and packet_tools(environ) - registry.REGISTRY.keys():
             judge_mcp.register(plugin.manifest.judge_mcp, environ)
     return found
+
+
+def judge_mcp_settings(environ: Mapping[str, str] = os.environ) -> frozenset[str]:
+    """The variables every plugin's ``[judge_mcp]`` ``meta`` names: the packet settings a worker's MCP server sends
+    the judge in ``params._meta``, so a worker inherits them whatever the driver's allowlist says."""
+    return judge_mcp_settings_of(roots(environ))
+
+
+@functools.lru_cache(maxsize=8, typed=True)
+def judge_mcp_settings_of(dirs: tuple[pathlib.Path, ...]) -> frozenset[str]:
+    """:func:`judge_mcp_settings` for the plugin directories ``dirs`` (cached: it reads every manifest)."""
+    return frozenset(
+        variable
+        for plugin in find(dirs)
+        if plugin.manifest.judge_mcp is not None
+        for variable in plugin.manifest.judge_mcp.meta.values()
+    )
 
 
 def packet_tools(environ: Mapping[str, str]) -> frozenset[str]:
