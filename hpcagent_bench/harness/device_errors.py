@@ -17,6 +17,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
+from hpcagent_bench.support.ordered import OrderedSet
+
 __all__ = ["RUNTIMES", "STICKY_ERRORS", "PendingErrors", "Runtime", "StickyDeviceError", "loaded_runtimes"]
 
 #: Shared-library name prefix of each device runtime -> (API, get-last-error symbol, error-name symbol).
@@ -107,7 +109,7 @@ class PendingErrors:
 
     def __init__(self, runtimes: Sequence[Runtime] | None = None) -> None:
         self.runtimes = list(loaded_runtimes() if runtimes is None else runtimes)
-        self.notes: dict[str, None] = {}
+        self.notes: OrderedSet[str] = OrderedSet()
 
     def pending(self) -> list[tuple[str, str]]:
         """Read and clear every runtime's last error: ``(API, error name)`` for each one set."""
@@ -126,5 +128,5 @@ class PendingErrors:
             raise StickyDeviceError(f"sticky device error after the call: {', '.join(sticky)}")
         note = "; ".join(f"pending {api} error after the call: {name} (cleared)" for api, name in found)
         if note:
-            self.notes[note] = None
+            self.notes.add(note)
         return note

@@ -177,6 +177,29 @@ def test_a_setups_answered_slots_are_its_runs_and_a_kernel_it_only_ran_is_a_fail
     assert data.attempted["s"] == {"k", "k2"}
 
 
+def test_a_setup_series_names_a_missing_kernel_and_adds_no_setup_for_an_unused_category() -> None:
+    """A missing kernel name is its own cell (the old loops kept every row), and a categorical setup column's
+    unused category is no setup."""
+    shared = {"run_root": "1", "job": "1", "setup": "s", "language": "c", "baseline": "c", "attempt_index": 0}
+    shared |= {
+        "baseline_ns": 2.0e6,
+        "timing_suspect": 0,
+        "timing_reduction": "mw4x5",
+        "denominator": "best-of(numba,c)",
+    }
+    rows = [
+        {**shared, "row_kind": "submission", "kernel": "k", "episode_id": "w0", "slot": 1, "native_ns": 1.0e6},
+        {**shared, "row_kind": "submission", "kernel": None, "episode_id": "w1", "slot": 2, "native_ns": 2.0e6},
+        {**shared, "row_kind": "call", "kernel": "k2", "episode_id": "w2", "slot": 1, "native_ns": 0.0},
+    ]
+    frame = pd.DataFrame([{**row, "speedup": 2.0, "ts_ms": 10 + i} for i, row in enumerate(rows)])
+    frame["setup"] = pd.Categorical(frame["setup"], categories=["s", "unused"])
+    data = compare.setup_series(frame)
+    assert {k: sorted(v) for k, v in data.samples["s"].items()} == {"k": [1.0], "nan": [2.0]}
+    assert set(data.samples) == {"s"}
+    assert set(data.attempted) == {"s"}
+
+
 def test_the_command_writes_both_tables(tmp_path: pathlib.Path) -> None:
     canon_db = tmp_path / "canon.db"
     frame = canon_frame(

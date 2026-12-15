@@ -443,3 +443,27 @@ def test_repeated_episodes_split_a_log_ratios_spread_into_run_to_run_and_kernel_
     assert all(math.isnan(value) for value in single)
     # a kernel one side has no episode for is left out
     assert significance.variance_components([[0.0, 2.0], []], [[1.0], [1.0]])[0] == pytest.approx(math.sqrt(2.0))
+
+
+def test_mcnemar_matches_the_doubled_binomial_tail_it_replaced() -> None:
+    """The exact p over every discordant split up to 30 a side is the doubled integer binomial tail, capped at 1."""
+    for only_left in range(31):
+        for only_right in range(31):
+            n = only_left + only_right
+            if n == 0:
+                continue
+            tail = sum(math.comb(n, k) for k in range(min(only_left, only_right) + 1))
+            expected = min(1.0, 2.0 * tail / 2**n)
+            found = significance.mcnemar(significance.Discordant(only_left, only_right)).pvalue
+            assert found == pytest.approx(expected, rel=1e-12, abs=0.0)
+
+
+@pytest.mark.parametrize("alpha", [0.0, 1.0, -0.1, 2.0, math.nan])
+def test_a_solve_rate_interval_refuses_an_alpha_outside_zero_and_one(alpha: float) -> None:
+    with pytest.raises(ValueError, match="need 0 < alpha < 1"):
+        significance.rate_interval(significance.Discordant(3, 1), 40, alpha)
+
+
+def test_a_tango_equivalence_refuses_a_nan_margin_instead_of_returning_a_nan_p() -> None:
+    with pytest.raises(ValueError, match="Tango score is NaN"):
+        significance.tango_equivalence(significance.Discordant(3, 1), 40, math.nan, 0.05)

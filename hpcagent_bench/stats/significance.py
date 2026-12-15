@@ -13,7 +13,6 @@ import math
 import pathlib
 import types
 from collections.abc import Callable, Sequence
-from statistics import NormalDist
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from hpcagent_agent.coded import Coded
@@ -461,20 +460,29 @@ def equivalence(
 
 def tango_score(pairs: Discordant, n: int, delta: float) -> float:
     """Tango's (1998) score statistic of H0 "solve rate of left minus that of right is ``delta``" on ``n`` paired
-    kernels, the variance taken at the maximum-likelihood discordant rate under H0. Falls as ``delta`` rises."""
+    kernels, the variance taken at the maximum-likelihood discordant rate under H0. Falls as ``delta`` rises. A NaN score
+    (a NaN ``delta``) raises: scipy's tails return NaN for it, and a NaN p reads as no test performed."""
     spread = pairs.only_left + pairs.only_right
     linear = (2 * n - pairs.only_left + pairs.only_right) * delta - spread
     # the discriminant is never negative in exact arithmetic; rounding can take it a hair below 0 near its root
     discriminant = max(0.0, linear * linear + 8 * n * pairs.only_right * delta * (1.0 - delta))
     constrained = (math.sqrt(discriminant) - linear) / (4 * n)
-    return (pairs.only_left - pairs.only_right - n * delta) / math.sqrt(n * (2.0 * constrained + delta * (1.0 - delta)))
+    score = (pairs.only_left - pairs.only_right - n * delta) / math.sqrt(
+        n * (2.0 * constrained + delta * (1.0 - delta))
+    )
+    if math.isnan(score):
+        raise ValueError(f"the Tango score is NaN for {pairs!r} on {n} kernels at delta {delta!r}")
+    return score
 
 
 def rate_interval(pairs: Discordant, n: int, alpha: float) -> tuple[float, float]:
     """The ``1 - alpha`` interval of the difference of two solve rates on ``n`` paired kernels that inverts
     :func:`tango_score`: every ``delta`` in (-1, 1) whose two-sided score test is not rejected, ends found by
-    bisection (the score falls as ``delta`` rises, so they form one interval)."""
-    critical = NormalDist().inv_cdf(1.0 - alpha / 2.0)
+    bisection (the score falls as ``delta`` rises, so they form one interval). ``alpha`` outside (0, 1) raises:
+    scipy's quantile returns inf or NaN for it."""
+    if not 0.0 < alpha < 1.0:
+        raise ValueError(f"need 0 < alpha < 1; got alpha {alpha!r}")
+    critical = float(scipy_stats().norm.isf(alpha / 2.0))
     observed = pairs.only_left - pairs.only_right
 
     def score(delta: float) -> float:
@@ -497,7 +505,7 @@ def rate_pvalue(pairs: Discordant, n: int) -> float:
     ``alpha`` exactly when 0 lies outside that interval (at no change, the asymptotic McNemar test)."""
     if pairs.only_left == pairs.only_right:
         return 1.0
-    return 2.0 * (1.0 - NormalDist().cdf(abs(tango_score(pairs, n, 0.0))))
+    return 2.0 * float(scipy_stats().norm.sf(abs(tango_score(pairs, n, 0.0))))
 
 
 def rate_equivalence(
@@ -520,8 +528,8 @@ def tango_equivalence(pairs: Discordant, n: int, margin: float, alpha: float) ->
     """TOST with :func:`tango_score` at each end (asymptotic, unlike the exact McNemar test of a difference); ``low``
     and ``high`` are the ``1 - 2 alpha`` interval that inverts the same score (:func:`rate_interval`), inside the
     margin exactly when ``pvalue < alpha``."""
-    above_lower = 0.5 * math.erfc(tango_score(pairs, n, -margin) / math.sqrt(2.0))
-    below_upper = 0.5 * math.erfc(-tango_score(pairs, n, margin) / math.sqrt(2.0))
+    above_lower = float(scipy_stats().norm.sf(tango_score(pairs, n, -margin)))
+    below_upper = float(scipy_stats().norm.sf(-tango_score(pairs, n, margin)))
     low, high = rate_interval(pairs, n, 2.0 * alpha)
     return Equivalence(max(above_lower, below_upper), low, high, margin, n, "tost-tango-score")
 
@@ -730,13 +738,12 @@ def fisher(left: SolveCount, right: SolveCount) -> Result:
 @paired_proportion_test("mcnemar")
 def mcnemar(pairs: Discordant) -> Result:
     """Two-sided exact McNemar on the discordant kernels: under no change each disagreement is equally likely to go
-    either way, so the p is the binomial(n, 1/2) tail of the smaller count, doubled and capped at 1. Exact
-    integer arithmetic (statistic: ``only_left``, estimate: ``only_left - only_right``)."""
+    either way, so the p is the two-sided binomial(n, 1/2) test of the smaller count (scipy's ``binomtest``: the
+    doubled tail, capped at 1; statistic: ``only_left``, estimate: ``only_left - only_right``)."""
     n = pairs.only_left + pairs.only_right
     if n == 0:
         return Result(0.0, 0.0, 1.0, math.nan, math.nan, 0, "mcnemar-exact")
-    tail = sum(math.comb(n, k) for k in range(min(pairs.only_left, pairs.only_right) + 1))
-    pvalue = min(1.0, 2.0 * tail / (2**n))
+    pvalue = float(scipy_stats().binomtest(min(pairs.only_left, pairs.only_right), n, 0.5).pvalue)
     return Result(
         float(pairs.only_left - pairs.only_right),
         float(pairs.only_left),
