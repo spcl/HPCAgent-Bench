@@ -171,11 +171,161 @@ def rewrite_tuple_returns_to_outparams(hfn: ast.FunctionDef, outs: Sequence[str]
 #: Math functions whose result is a real number whatever their arguments.
 REAL_FUNCTIONS = frozenset(
     {"sqrt", "exp", "expm1", "log", "log1p", "log2", "log10", "sin", "cos", "tan", "arcsin", "arccos", "arctan",
-     "asin", "acos", "atan", "arctan2", "atan2", "sinh", "cosh", "tanh", "erf", "float", "fabs", "power", "pow",
-     "hypot", "mean", "std", "var", "float64", "float32"}
+     "asin", "acos", "atan", "arctan2", "atan2", "sinh", "cosh", "tanh", "erf", "float", "fabs", "hypot", "mean",
+     "std", "var", "float64", "float32"}
 )  # fmt: skip
-#: Functions whose result has the type of the arguments they select among or combine.
-SELECTING_FUNCTIONS = frozenset({"min", "max", "abs", "minimum", "maximum", "sum", "where", "clip", "square"})
+#: Functions whose result has the type of the arguments they select among or combine (integer when all are).
+SELECTING_FUNCTIONS = frozenset(
+    {"min", "max", "abs", "minimum", "maximum", "sum", "clip", "square", "power", "pow"}
+)  # fmt: skip
+#: Casts whose result is an integer.
+INTEGER_CASTS = frozenset({"int", "len", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"})
+
+
+@dataclasses.dataclass(slots=True)
+class ScalarTyper:
+    """Decides whether a scalar expression of a helper is integer or real, from every way its names are bound.
+
+    ``fn`` is the helper being typed, whose parameters are typed by ``scalars`` and ``symbols``; the other helpers
+    (``helpers``) reached through a call or an unpacked tuple have parameters of unknown type, so a name that
+    is one of those is neither integer nor real."""
+
+    fn: ast.FunctionDef
+    scalars: dict[str, ScalarDesc]
+    symbols: dict[str, SymbolDesc]
+    helpers: dict[str, ast.FunctionDef]
+
+    def maps(self, owner: ast.FunctionDef) -> tuple[dict[str, ScalarDesc], dict[str, SymbolDesc]]:
+        """The parameter types known inside ``owner``: the typed helper's own, nothing for any other."""
+        return (self.scalars, self.symbols) if owner is self.fn else ({}, {})
+
+    def bindings(self, name: str, owner: ast.FunctionDef) -> tuple[list[tuple[ast.expr, ast.FunctionDef]], bool]:
+        """Every expression ``name`` takes its value from in ``owner``, each with the function it reads names in, and
+        whether those are ALL the bindings (a loop over an array, a walrus or a ``with`` binds it too).
+
+        An augmented assignment binds ``name <op> value``, a ``range`` loop target an integer, and a name unpacked from
+        a tuple-returning helper the matching element of that helper's returns."""
+        bound: list[tuple[ast.expr, ast.FunctionDef]] = []
+        for n in walk_nodes(owner):
+            if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id == name:
+                bound.append((ast.BinOp(left=n.target, op=n.op, right=n.value), owner))
+            elif isinstance(n, ast.For):
+                if (
+                    isinstance(n.target, ast.Name)
+                    and n.target.id == name
+                    and isinstance(n.iter, ast.Call)
+                    and isinstance(n.iter.func, ast.Name)
+                    and n.iter.func.id == "range"
+                ):
+                    bound.append((ast.Constant(value=0), owner))
+            elif isinstance(n, ast.Assign):
+                bound.extend(self.assigned(name, n, owner))
+        stores = sum(
+            1 for n in walk_nodes(owner) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store)
+        )
+        return bound, stores == len(bound)
+
+    def assigned(self, name: str, node: ast.Assign, owner: ast.FunctionDef) -> list[tuple[ast.expr, ast.FunctionDef]]:
+        """The values one assignment gives ``name``: its own, an element of a tuple value, or of a helper's returns."""
+        found: list[tuple[ast.expr, ast.FunctionDef]] = []
+        for target in node.targets:
+            if isinstance(target, ast.Name) and target.id == name:
+                found.append((node.value, owner))
+            elif isinstance(target, ast.Tuple):
+                k = next((i for i, t in enumerate(target.elts) if isinstance(t, ast.Name) and t.id == name), None)
+                if k is None:
+                    continue
+                value = node.value
+                if isinstance(value, ast.Tuple) and len(value.elts) == len(target.elts):
+                    found.append((value.elts[k], owner))
+                elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in self.helpers:
+                    callee = self.helpers[value.func.id]
+                    found.extend((r.elts[k], callee) for r in tuple_returns(callee) if k < len(r.elts))
+        return found
+
+    def callee_returns(self, call: ast.Call) -> list[tuple[ast.expr, ast.FunctionDef]]:
+        """The return expressions of the kept helper ``call`` calls, each with the helper it reads names in."""
+        callee = self.helpers.get(call.func.id) if isinstance(call.func, ast.Name) else None
+        if callee is None:
+            return []
+        return [(n.value, callee) for n in walk_nodes(callee) if isinstance(n, ast.Return) and n.value is not None]
+
+    def integer(self, value: ast.expr, owner: ast.FunctionDef, seen: frozenset[tuple[str, str]] = frozenset()) -> bool:
+        """Whether ``value`` is integer arithmetic, or a name ALL of whose bindings are (``n = 0`` and ``n += 1``)."""
+        if isinstance(value, ast.Constant):
+            return isinstance(value.value, int) and not isinstance(value.value, bool)
+        if isinstance(value, ast.BinOp):
+            return isinstance(value.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod)) and all(
+                self.integer(v, owner, seen) for v in (value.left, value.right)
+            )
+        if isinstance(value, ast.UnaryOp):
+            return isinstance(value.op, (ast.UAdd, ast.USub)) and self.integer(value.operand, owner, seen)
+        if isinstance(value, ast.IfExp):
+            return self.integer(value.body, owner, seen) and self.integer(value.orelse, owner, seen)
+        if isinstance(value, ast.Call):
+            name = call_name(value)
+            if name in INTEGER_CASTS:
+                return True
+            if name in SELECTING_FUNCTIONS and name != "sum":
+                return bool(value.args) and all(self.integer(a, owner, seen) for a in value.args)
+            returns = self.callee_returns(value)
+            mark = ("call", call_name(value) or "")
+            if not returns or mark in seen:
+                return bool(returns)
+            return all(self.integer(e, h, seen | {mark}) for e, h in returns)
+        if isinstance(value, ast.Name):
+            scalars, symbols = self.maps(owner)
+            if value.id in symbols:
+                return True
+            if value.id in scalars:
+                return dtypes.is_integer(scalars[value.id].dtype)
+            if (owner.name, value.id) in seen:
+                return True  # an accumulator is decided by its other bindings
+            bound, complete = self.bindings(value.id, owner)
+            marked = seen | {(owner.name, value.id)}
+            return complete and bool(bound) and all(self.integer(e, h, marked) for e, h in bound)
+        return False
+
+    def real(self, value: ast.expr, owner: ast.FunctionDef, seen: frozenset[tuple[str, str]] = frozenset()) -> bool:
+        """Whether ``value`` is provably a real number: a float literal, a division, a math function, a real
+        parameter, a kept helper that returns one, or a name one of whose bindings is real (an integer mixed with
+        a real is real). A call that is none of these is not provable."""
+        if isinstance(value, ast.Constant):
+            return isinstance(value.value, float)
+        if isinstance(value, ast.Call):
+            name = call_name(value)
+            if name in REAL_FUNCTIONS:
+                return True
+            if name in SELECTING_FUNCTIONS:
+                return any(self.real(a, owner, seen) for a in value.args)
+            mark = ("call", name or "")
+            return mark not in seen and any(self.real(e, h, seen | {mark}) for e, h in self.callee_returns(value))
+        if isinstance(value, ast.BinOp):
+            return (
+                isinstance(value.op, ast.Div)
+                or self.real(value.left, owner, seen)
+                or self.real(value.right, owner, seen)
+            )
+        if isinstance(value, ast.UnaryOp):
+            return self.real(value.operand, owner, seen)
+        if isinstance(value, ast.IfExp):
+            return self.real(value.body, owner, seen) or self.real(value.orelse, owner, seen)
+        if isinstance(value, ast.Name) and (owner.name, value.id) not in seen:
+            scalars, symbols = self.maps(owner)
+            if value.id in scalars:
+                return scalars[value.id].dtype.startswith(("float", "bfloat"))
+            if value.id in symbols:
+                return False
+            marked = seen | {(owner.name, value.id)}
+            return any(self.real(e, h, marked) for e, h in self.bindings(value.id, owner)[0])
+        return False
+
+
+def call_name(call: ast.Call) -> str | None:
+    """The bare name of the function ``call`` calls (``sqrt`` for ``np.sqrt`` and ``math.sqrt``)."""
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    return call.func.attr if isinstance(call.func, ast.Attribute) else None
 
 
 def scalar_dtype(
@@ -189,129 +339,15 @@ def scalar_dtype(
     compute float for what is provably real, and a refusal for anything else (its out-parameter would be a guess)."""
     if boolean_valued_argument(value, hfn, sca_by):
         return "bool"
-    if integer_valued(value, hfn, sca_by, sym_by, helpers):
+    typer = ScalarTyper(hfn, sca_by, sym_by, helpers)
+    if typer.integer(value, hfn):
         return "int64"
-    if real_valued(value, hfn, sca_by, helpers):
+    if typer.real(value, hfn):
         return dtypes.compute_dtype("float64")
     raise NotImplementedError(
         f"helper {hfn.name!r} returns the scalar {ast.unparse(value)!r} in a tuple, and nothing in its expression "
         f"says whether it is real or integer, so its out-parameter has no type"
     )
-
-
-def bound_values(
-    name: str, fn: ast.FunctionDef, helpers: dict[str, ast.FunctionDef]
-) -> list[tuple[ast.expr, ast.FunctionDef]]:
-    """Every expression ``name`` takes its value from in ``fn``, each with the function it reads names in.
-
-    An augmented assignment binds ``name <op> value``, a ``range`` loop target binds an integer, and a name
-    unpacked from a tuple-returning helper takes the matching element of that helper's returns."""
-    bound: list[tuple[ast.expr, ast.FunctionDef]] = []
-    for n in walk_nodes(fn):
-        if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id == name:
-            bound.append((ast.BinOp(left=n.target, op=n.op, right=n.value), fn))
-        if (
-            isinstance(n, ast.For)
-            and isinstance(n.target, ast.Name)
-            and n.target.id == name
-            and isinstance(n.iter, ast.Call)
-            and isinstance(n.iter.func, ast.Name)
-            and n.iter.func.id == "range"
-        ):
-            bound.append((ast.Constant(value=0), fn))
-        if not isinstance(n, ast.Assign):
-            continue
-        for target in n.targets:
-            if isinstance(target, ast.Name) and target.id == name:
-                bound.append((n.value, fn))
-            elif isinstance(target, ast.Tuple) and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name):
-                callee = helpers.get(n.value.func.id)
-                k = next((i for i, t in enumerate(target.elts) if isinstance(t, ast.Name) and t.id == name), None)
-                if callee is not None and k is not None:
-                    bound.extend((r.elts[k], callee) for r in tuple_returns(callee) if k < len(r.elts))
-    return bound
-
-
-def call_name(call: ast.Call) -> str | None:
-    """The bare name of the function ``call`` calls (``sqrt`` for ``np.sqrt`` and ``math.sqrt``)."""
-    if isinstance(call.func, ast.Name):
-        return call.func.id
-    return call.func.attr if isinstance(call.func, ast.Attribute) else None
-
-
-def integer_valued(
-    value: ast.expr,
-    hfn: ast.FunctionDef,
-    sca_by: dict[str, ScalarDesc],
-    sym_by: dict[str, SymbolDesc],
-    helpers: dict[str, ast.FunctionDef],
-    seen: frozenset[tuple[str, str]] = frozenset(),
-) -> bool:
-    """Whether ``value`` is integer arithmetic, a name ALL of whose bindings are (``n = 0`` and ``n += 1``)."""
-    if isinstance(value, ast.Constant):
-        return isinstance(value.value, int) and not isinstance(value.value, bool)
-    if isinstance(value, ast.BinOp):
-        return isinstance(value.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod)) and all(
-            integer_valued(v, hfn, sca_by, sym_by, helpers, seen) for v in (value.left, value.right)
-        )
-    if isinstance(value, ast.UnaryOp):
-        return isinstance(value.op, (ast.UAdd, ast.USub)) and integer_valued(
-            value.operand, hfn, sca_by, sym_by, helpers, seen
-        )
-    if isinstance(value, ast.Call):
-        return isinstance(value.func, ast.Name) and value.func.id in ("int", "len")
-    if isinstance(value, ast.Name):
-        if value.id in sym_by:
-            return True
-        scalar = sca_by.get(value.id)
-        if scalar is not None:
-            return dtypes.is_integer(scalar.dtype)
-        if (hfn.name, value.id) in seen:
-            return True  # an accumulator is decided by its other bindings
-        marked = seen | {(hfn.name, value.id)}
-        bound = bound_values(value.id, hfn, helpers)
-        return bool(bound) and all(integer_valued(e, owner, {}, {}, helpers, marked) for e, owner in bound)
-    return False
-
-
-def real_valued(
-    value: ast.expr,
-    hfn: ast.FunctionDef,
-    sca_by: dict[str, ScalarDesc],
-    helpers: dict[str, ast.FunctionDef],
-    seen: frozenset[tuple[str, str]] = frozenset(),
-) -> bool:
-    """Whether ``value`` is provably a real number: a float literal, a division, a math function, a real parameter,
-    or a name one of whose bindings is real (an integer mixed with a real is real). A call that is neither a
-    known math function nor a selection among real arguments is not provable."""
-    if isinstance(value, ast.Constant):
-        return isinstance(value.value, float)
-    if isinstance(value, ast.Call):
-        name = call_name(value)
-        if name in REAL_FUNCTIONS:
-            return True
-        return name in SELECTING_FUNCTIONS and any(real_valued(a, hfn, sca_by, helpers, seen) for a in value.args)
-    if isinstance(value, ast.BinOp):
-        return (
-            isinstance(value.op, ast.Div)
-            or real_valued(value.left, hfn, sca_by, helpers, seen)
-            or real_valued(value.right, hfn, sca_by, helpers, seen)
-        )
-    if isinstance(value, ast.UnaryOp):
-        return real_valued(value.operand, hfn, sca_by, helpers, seen)
-    if isinstance(value, ast.IfExp):
-        return real_valued(value.body, hfn, sca_by, helpers, seen) or real_valued(
-            value.orelse, hfn, sca_by, helpers, seen
-        )
-    if isinstance(value, ast.Name) and (hfn.name, value.id) not in seen:
-        scalar = sca_by.get(value.id)
-        if scalar is not None:
-            return scalar.dtype.startswith(("float", "bfloat"))
-        marked = seen | {(hfn.name, value.id)}
-        return any(
-            real_valued(expr, owner, {}, helpers, marked) for expr, owner in bound_values(value.id, hfn, helpers)
-        )
-    return False
 
 
 def array_dtype(value: ast.expr, hfn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> str | None:
