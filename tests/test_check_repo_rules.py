@@ -39,13 +39,13 @@ def test_archival_revision_scripts_are_exempt_from_hashseed_and_import_path() ->
     offline); both rules pass them, while a non-archival path is not exempt."""
     module = rules()
     assert module.is_archival("statistics/revision/all_rows.py")
-    assert module.is_archival("statistics/revision/pairs50.sh")
+    assert module.is_archival("statistics/revision/sec45.py")
     assert not module.is_archival("statistics/paired_setups.py")
     assert not module.is_archival("statistics/revisionx/all_rows.py")
-    assert module.hash_seed(["statistics/revision/pairs50.sh", "statistics/revision/xfinal.sh"]) == []
+    assert module.hash_seed(["statistics/revision/all_rows.py", "statistics/revision/sec45.py"]) == []
     assert (
         module.import_path(
-            ["statistics/revision/all_rows.py", "statistics/revision/sec45.py", "statistics/revision/pairs50.sh"]
+            ["statistics/revision/all_rows.py", "statistics/revision/sec45.py", "statistics/revision/gen_table18.py"]
         )
         == []
     )
