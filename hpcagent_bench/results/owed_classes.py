@@ -225,15 +225,13 @@ def records_of(job_dir: pathlib.Path, setup: str = "") -> Iterator[tuple[pathlib
             yield path, record, kernel
 
 
-def collect_jobs(roots: Iterable[pathlib.Path], excluded: set[str]) -> tuple[dict[str, list[Job]], list[str]]:
+def collect_jobs(roots: Iterable[pathlib.Path]) -> tuple[dict[str, list[Job]], list[str]]:
     """``({identity: jobs}, job ids with no judge shard)`` over every numeric job directory; a fused job is a job of
     each setup it recorded."""
     by_identity: dict[str, list[Job]] = {}
     empty: list[str] = []
     for root in roots:
         for job_dir in sorted(path for path in root.iterdir() if path.is_dir() and path.name.isdigit()):
-            if job_dir.name in excluded:
-                continue
             setups = job_setups(job_dir)
             for setup in setups:
                 by_identity.setdefault(setup, []).append(Job(job_dir.name, job_dir, setup))

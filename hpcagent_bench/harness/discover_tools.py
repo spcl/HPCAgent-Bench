@@ -19,7 +19,6 @@ from collections.abc import Callable
 from typing import Annotated, TypedDict
 
 import pydantic
-import yaml
 from hpcagent_agent import yaml_file
 from hpcagent_agent.coded import Coded
 
@@ -362,7 +361,6 @@ def main(argv: list[str] | None = None) -> int:
     """Command line: report the tools on this host; exit non-zero if one a target requires is missing."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true", help="emit JSON")
-    ap.add_argument("--yaml", action="store_true", help="emit YAML")
     ap.add_argument("-o", "--out", help="write machine output to a file")
     ap.add_argument(
         "--require", choices=Hardware.texts(), help="exit non-zero if a tool required for this target is missing"
@@ -371,12 +369,8 @@ def main(argv: list[str] | None = None) -> int:
 
     report = discover()
 
-    if args.json or args.yaml or args.out:
-        text = (
-            json.dumps(report, indent=2)
-            if args.json or (args.out and not args.yaml)
-            else yaml.safe_dump(report, sort_keys=False)
-        )
+    if args.json or args.out:
+        text = json.dumps(report, indent=2)
         if args.out:
             write_atomic(pathlib.Path(args.out), text.encode("utf-8"))
             print(f"wrote {args.out}", file=sys.stderr)
