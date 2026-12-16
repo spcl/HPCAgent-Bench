@@ -3470,10 +3470,39 @@ def refuse_unmapped_dtypes(kir: KernelIR) -> None:
         refuse_unmapped_dtypes(helper)
 
 
+def propagate_index_parameters(kir: KernelIR) -> None:
+    """Mark a kept helper's array parameter as an index array when a call hands it one.
+
+    The harness gives Fortran the declared index arrays already rebased to 1, so a value read out of one is a Fortran
+    subscript and takes no ``+ 1``. A helper called on such an array, or on a local that carries its values
+    (qe_vloc_psi_k_acc's ``nl = nl[:ngm]`` and ``igk = igk_k[k, :]``), read its parameter as 0-based and indexed one past the
+    grid. Followed through the helpers that call helpers, to a fixed point."""
+    helpers = {h.kernel_name: h for h in kir.helpers}
+    changed = True
+    while changed:
+        changed = False
+        for owner in (kir, *kir.helpers):
+            seeds = {a.name for a in owner.arrays if a.is_index}
+            if not seeds:
+                continue
+            indexed = seeds | index_aliases(owner, seeds)
+            for call in walk_nodes(owner.tree):
+                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in helpers):
+                    continue
+                callee = helpers[call.func.id]
+                by_name = {a.name: a for a in callee.arrays}
+                for pname, arg in zip(callee.abi_param_order(), call.args, strict=False):
+                    param = by_name.get(pname)
+                    if param is not None and not param.is_index and isinstance(arg, ast.Name) and arg.id in indexed:
+                        param.is_index = True
+                        changed = True
+
+
 def emit_fortran(kir: KernelIR, fn_name: str | None = None, parallel: bool = False) -> str:
     """Emit a self-contained Fortran subroutine with timing wrapper."""
     refuse_uint64(kir)
     refuse_unmapped_dtypes(kir)
+    propagate_index_parameters(kir)
     name = fn_name or f"{kir.kernel_name}_d_auto"
     TupleTargetSplitter().visit(kir.tree)
     # ABI parameter order (what the binding JSON, and every caller, uses). param_order() sorts
