@@ -526,6 +526,8 @@ def child_main[ResultT](
     die_with_parent()
     try:
         if seal is not None:  # before the queue's feeder thread starts: a user namespace wants one thread
+            # The configuration is read while the run file is reachable: the seal hides the directory it lives in.
+            config.current()
             enter(seal)
     except BaseException:  # noqa: BLE001 -- a refused seal is surfaced like any other child failure
         # The pipe, not the queue: this child may be unable to start a feeder thread.

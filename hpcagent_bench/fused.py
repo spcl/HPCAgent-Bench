@@ -40,10 +40,11 @@ from hpcagent_agent.driver.agent_driver import (
     parse_resolved,
 )
 
-from hpcagent_bench import config, problem_file
+from hpcagent_bench import problem_file
 from hpcagent_bench.support.ordered import OrderedSet
 
 __all__ = [
+    "CPF_VIEW_KEY",
     "DEFER_HEADER",
     "REPLAY_TS_HEADER",
     "RESOLVED_SUFFIX",
@@ -75,6 +76,8 @@ DEFER_HEADER = "X-HPCAgent-Bench-Defer"
 REPLAY_TS_HEADER = "X-HPCAgent-Bench-Replay-Ts"
 #: The overlay key naming the setup's setup, which prefixes every episode_id its workers send.
 SETUP_KEY = "SETUP"
+#: The dotted key of a setup's CPF view in its ``<setup>.config.json``.
+CPF_VIEW_KEY = "service.canonical_parallel_form_dir"
 
 
 class FusedRefusal(Exception):
@@ -174,15 +177,13 @@ def check_episode_id(setup: str, episode_id: str) -> None:
 
 @functools.lru_cache(maxsize=None, typed=True)
 def cpf_views(directory: str) -> tuple[str, ...]:
-    """Every ``service.canonical_parallel_form_dir`` the setups of ``directory`` resolve to, their keys over this
-    process's, first-seen order: the CPF views a fused judge grades from, which
-    :func:`hpcagent_bench.seal.grading_plan` keeps read-only. Read once: the files are written before any role
-    starts. An unreadable file raises (``lru_cache`` caches no raised call), so no setup's view goes missing from
-    the read-only set."""
+    """Every ``service.canonical_parallel_form_dir`` the setups of ``directory`` set, first-seen order: the CPF views
+    a fused judge grades from beside its own, which :func:`hpcagent_bench.seal.grading_plan` keeps read-only. Read
+    once: the files are written before any role starts. An unreadable file raises (``lru_cache`` caches no raised
+    call), so no setup's view goes missing from the read-only set."""
     views: OrderedSet[str] = OrderedSet()
     for path in sorted(pathlib.Path(directory).glob(f"*{SETUP_CONFIG_SUFFIX}")):
-        with config.scoped(json.loads(path.read_text(encoding="utf-8"))):
-            view = config.current().service.canonical_parallel_form_dir
+        view = json.loads(path.read_text(encoding="utf-8")).get(CPF_VIEW_KEY)
         if view:
             views.add(str(view))
     return tuple(views)

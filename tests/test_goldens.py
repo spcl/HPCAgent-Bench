@@ -38,14 +38,17 @@ from hpcagent_bench.harness import (
 from hpcagent_bench.harness.native_failures import NativeCallTooSlow
 from hpcagent_bench.harness.task import Task
 from hpcagent_bench.spec import BenchSpec
-from tests.conftest import run_file_values, write_run_file
+from tests.conftest import RunFileWriter, run_file_values, write_run_file
 
 PUBLIC, POOL = 12345, (11, 22, 33)
 
 
 @pytest.fixture(name="store_dir")
-def store_dir_fixture(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
-    config.set_override("cache.disk_results_dir", str(tmp_path))
+def store_dir_fixture(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, run_config: RunFileWriter
+) -> pathlib.Path:
+    """The judges' shared store in ``tmp_path``, named by the run file so a child process uses it too."""
+    run_config({"cache.disk_results_dir": str(tmp_path)})
     monkeypatch.setenv(disk_cache.COMMIT_ENV, "abc1234")
     return tmp_path
 

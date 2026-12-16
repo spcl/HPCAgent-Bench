@@ -409,9 +409,10 @@ RunFileWriter = Callable[[Mapping[str, object]], pathlib.Path]
 
 
 @pytest.fixture
-def run_config(monkeypatch: pytest.MonkeyPatch) -> RunFileWriter:
+def run_config(monkeypatch: pytest.MonkeyPatch, suite_run_file: None) -> RunFileWriter:
     """Set config keys (dotted key -> value) for this test, in this process and every child it starts: a new run file
-    holding the current one's keys with ``values`` over them, named by ``$HPCAGENT_BENCH_RUN``. Returns its path."""
+    holding the current one's keys with ``values`` over them, named by ``$HPCAGENT_BENCH_RUN``. Returns its path.
+    Built over the suite's run file (:func:`suite_run_file`), which would otherwise replace these keys."""
 
     def put(values: Mapping[str, object]) -> pathlib.Path:
         path = write_run_file({**run_file_values(), **values})
