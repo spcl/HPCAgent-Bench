@@ -16,8 +16,9 @@ import pytest
 from hpcagent_bench import run_layout
 from hpcagent_bench.categories import SourceMode
 from hpcagent_bench.harness import grade_under_final, grade_under_setups, results_db, results_schema, sandbox
-from hpcagent_bench.results import collect, convert_v0, data_guard, transcripts
+from hpcagent_bench.results import bundle, collect, convert_v0, data_guard, transcripts
 from hpcagent_bench.results.collect import DataSource
+from hpcagent_bench.support.zst import zst_tar
 from tests.sqlite_closing import connect
 from tests.test_convert_v0 import v0_shard
 
@@ -638,3 +639,68 @@ def test_archive_problems_name_a_changed_a_missing_file_and_an_unreadable_tar(tm
     target.write_bytes(target.read_bytes()[:20])
     problems = collect.archive_problems(out, target)
     assert len(problems) == 1 and problems[0].startswith(f"{target} does not match {out}: ")
+
+
+def bundle_manifest(path: pathlib.Path, entries: str) -> pathlib.Path:
+    """A ``collect bundle`` manifest (tests/test_bundle.py covers the manifest itself)."""
+    path.write_text(f'title = "Test paper"\n{entries}')
+    return path
+
+
+def test_a_run_root_is_bundled_verified_indexed_and_left_in_place(
+    sources: pathlib.Path,
+    judge_writer: sqlite3.Connection,
+    tmp_path: pathlib.Path,
+) -> None:
+    """A run root without ``remove`` becomes ``<phase>/<name>.tar.zst``: its INDEX row and SHA256SUMS line hold the
+    tar's size and sha256, the README lists it, the root is untouched, and a second bundle skips it."""
+    judge_writer.close()
+    manifest = bundle.load(
+        bundle_manifest(
+            tmp_path / "m.toml",
+            f'[[source]]\nphase = "camera-ready"\nname = "camp"\nruns = "{sources}/runs"\nnote = "LLR80"\n',
+        )
+    )
+    before = tree_digest(sources / "runs")
+    out = tmp_path / "bundle"
+    assert bundle.bundle(manifest, out) == []
+    tar = out / "camera-ready" / "camp.tar.zst"
+    (row,) = bundle.read_index(out).values()
+    assert row == [
+        "camera-ready",
+        "camp",
+        "runs",
+        f"{sources}/runs",
+        "camera-ready/camp.tar.zst",
+        str(tar.stat().st_size),
+        sha(tar),
+        "camera-ready/camp.tar.zst",
+    ]
+    assert (out / bundle.SUMS).read_text() == f"{sha(tar)}  camera-ready/camp.tar.zst\n"
+    assert "| `camp.tar.zst` | runs |" in (out / bundle.README).read_text()
+    assert tree_digest(sources / "runs") == before
+    assert not (out / bundle.STAGING).exists()
+    assert bundle.bundle(manifest, out) == []
+    assert sha(tar) == row[6]
+
+
+def test_remove_drops_the_root_only_after_its_tar_verifies(
+    sources: pathlib.Path,
+    judge_writer: sqlite3.Connection,
+    tmp_path: pathlib.Path,
+) -> None:
+    """With ``remove`` the root goes through ``collect.remove_sources``; the tar alone gives the copy back whole."""
+    judge_writer.close()
+    manifest = bundle.load(
+        bundle_manifest(
+            tmp_path / "m.toml", f'[[source]]\nphase = "p"\nname = "camp"\nruns = "{sources}/runs"\nremove = true\n'
+        )
+    )
+    out = tmp_path / "bundle"
+    assert bundle.bundle(manifest, out) == []
+    assert not (sources / "runs").exists()
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    with zst_tar(out / "p" / "camp.tar.zst", "r") as tar:
+        tar.extractall(restored, filter="data")
+    assert collect.verify(restored / "camp") == []
