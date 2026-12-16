@@ -8,6 +8,7 @@ from collections.abc import Collection, Sequence
 from typing import overload
 
 from hpcagent_bench.translators.numpyto_common.ast_build import (
+    StripIntegerCasts,
     SubstituteLoads,
     map_blocks,
     map_returns,
@@ -111,29 +112,6 @@ def drop_overwritten_seeds(hfn: ast.FunctionDef, seeded: Sequence[str]) -> None:
             break
 
 
-class StripIntegerCasts(ast.NodeTransformer):
-    """``int(n)`` -> ``n`` where ``n`` is already integer-typed, inside the arguments of one helper's calls."""
-
-    __slots__ = ("integers",)
-
-    def __init__(self, integers: frozenset[str]) -> None:
-        self.integers = integers
-
-    def visit_Call(self, node: ast.Call) -> ast.AST:
-        """Drop the cast around an integer name, after the arguments underneath it."""
-        self.generic_visit(node)
-        if (
-            isinstance(node.func, ast.Name)
-            and node.func.id == "int"
-            and len(node.args) == 1
-            and not node.keywords
-            and isinstance(node.args[0], ast.Name)
-            and node.args[0].id in self.integers
-        ):
-            return node.args[0]
-        return node
-
-
 def drop_parameters(hfn: ast.FunctionDef, dropped: Collection[str]) -> None:
     """Remove the parameters ``dropped`` from ``hfn``, keeping the defaults of those that stay.
 
@@ -151,7 +129,7 @@ def strip_integer_casts(owner: ast.FunctionDef, helper_names: frozenset[str], in
     the argument (``int(conv_padding)`` inside ``(h + 2 * int(conv_padding)) // ...``) and ``int``
     is read as a shape symbol no caller holds.
     """
-    cast = StripIntegerCasts(integers)
+    cast = StripIntegerCasts(lambda arg: isinstance(arg, ast.Name) and arg.id in integers)
     for node in walk_nodes(owner):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in helper_names:
             node.args = [cast.visit(arg) for arg in node.args]
