@@ -1453,9 +1453,9 @@ export_staged_problems() {
 colocate_mask() {
     # colocate_mask <role-flag> -> hex mask_cpu for that role under COLOCATE: the first thread of each core, siblings
     # left idle as --hint=nomultithread would. Judge: GRADE_CPUS cores on the last socket.
-    # Agent: COLOCATE_AGENT_CORES cores on the socket below. Inference: the rest.
+    # Agent: 8 cores on the socket below. Inference: the rest.
     lscpu -p=CPU,CORE,SOCKET | awk -F, -v role="${1#--}" -v judge="${GRADE_CPUS}" \
-        -v agent="${COLOCATE_AGENT_CORES:-8}" '
+        -v agent=8 '
         /^#/ { next }
         { n++; cpu[n] = $1 + 0; core[n] = $2; sock[n] = $3 + 0; if (sock[n] > last) last = sock[n] }
         END {

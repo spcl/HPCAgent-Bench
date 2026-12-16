@@ -87,7 +87,7 @@ if [[ -n "${SETUPS_FILE:-}" ]]; then
         *)  SETUPS_FILE="${EXPERIMENTS_DIR}/${SETUPS_FILE#./}" ;;
     esac
     [[ -s "${SETUPS_FILE}" ]] || { echo "FATAL: no setups file at ${SETUPS_FILE}" >&2; exit 2; }
-    FUSED_DIR="${FUSED_SETUPS_OUT:-${RUN_DIR:?a fused wave is prepared inside its job (RUN_DIR)}/setups}"
+    FUSED_DIR="${RUN_DIR:?a fused wave is prepared inside its job (RUN_DIR)}/setups"
     host_python "${PWD}/fused_split.py" "${ENV_FILE}" "${PROBLEMS}" "${SETUPS_FILE}" "${FUSED_DIR}"
     n_setups=0
     for setup_env in "${FUSED_DIR}"/*.env; do
@@ -115,7 +115,7 @@ if [[ -n "${SETUPS_FILE:-}" ]]; then
         printf '\n===== prepare: fused setup %s =====\n' "${setup}"
         # SETUPS_FILE was exported by sourcing the job env, and a key the setup unsets may still be
         # in this environment: the setup's own preparation sees neither.
-        forget=(-u SETUPS_FILE -u FUSED_SETUPS_OUT)
+        forget=(-u SETUPS_FILE)
         for key in "${setup_unset[@]}"; do forget+=(-u "${key}"); done
         env "${forget[@]}" SHARED_HOST_DIR="${SHARED_HOST_DIR:+${SHARED_HOST_DIR}/setups/${setup}}" \
             "${BASH_SOURCE[0]}" "${setup_env}"
