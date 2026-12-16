@@ -11,7 +11,7 @@ from hpcagent_bench.translators.numpyto_common.ast_build import SubstituteLoads,
 from hpcagent_bench.translators.numpyto_common.frontend.helper_params import ConstArg
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import collect_assigned_names, fold_constant_branches
 from hpcagent_bench.translators.numpyto_common.frontend.none_folding import FoldStaticNoneBranches
-from hpcagent_bench.translators.numpyto_common.frontend.shapes import resolve_array_ref
+from hpcagent_bench.translators.numpyto_common.frontend.shapes import indexed_assignments, resolve_array_ref
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc
 from hpcagent_bench.translators.numpyto_common.tuple_desugar import desugar_tuples
 
@@ -200,16 +200,21 @@ def specialise_helper_by_call_signature(
     defaults = dict(zip(pnames[len(pnames) - len(hdef.args.defaults) :], hdef.args.defaults, strict=True))
     by_key: dict[tuple[tuple[str, ConstArg | tuple[str, ...]], ...], list[ast.Call]] = {}
     for owner_fn, arr_by in owners:
-        for node in walk_nodes(owner_fn):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == hdef.name):
-                continue
-            # A call leaving trailing parameters to their defaults passes those literals too (``_hermitianize(hc, sc,
-            # n)`` is ``nb1=1``): read as such, it is told apart from a call passing ``nb1=nb1 + 1``.
-            args = [*node.args, *(defaults[pn] for pn in pnames[len(node.args) :] if pn in defaults)]
-            if len(args) != len(pnames) or node.keywords:
-                return []  # an arity/keyword mismatch is a different failure; leave it be
-            key = tuple((pn, call_arg_key(a, owner_fn, arr_by)) for pn, a in zip(pnames, args, strict=False))
-            by_key.setdefault(key, []).append(node)
+        calls = [
+            node
+            for node in walk_nodes(owner_fn)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == hdef.name
+        ]
+        # Keying reads the owner's assignments once per argument; the owner is not rewritten until every key is read.
+        with indexed_assignments(owner_fn):
+            for node in calls:
+                # A call leaving trailing parameters to their defaults passes those literals too (``_hermitianize(hc,
+                # sc, n)`` is ``nb1=1``): read as such, it is told apart from a call passing ``nb1=nb1 + 1``.
+                args = [*node.args, *(defaults[pn] for pn in pnames[len(node.args) :] if pn in defaults)]
+                if len(args) != len(pnames) or node.keywords:
+                    return []  # an arity/keyword mismatch is a different failure; leave it be
+                key = tuple((pn, call_arg_key(a, owner_fn, arr_by)) for pn, a in zip(pnames, args, strict=False))
+                by_key.setdefault(key, []).append(node)
     existing = {node.name for node in walk_nodes(tree) if isinstance(node, ast.FunctionDef)}
     clones: list[ast.FunctionDef] = []
     # The first key keeps the original name, so a helper called one way is untouched.

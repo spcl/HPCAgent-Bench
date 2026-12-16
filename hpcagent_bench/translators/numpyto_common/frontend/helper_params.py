@@ -1,6 +1,7 @@
 """Kept helpers: parameter descriptors inferred from call-site arguments."""
 
 import ast
+import contextlib
 import dataclasses
 import types
 from collections.abc import Sequence
@@ -8,7 +9,12 @@ from collections.abc import Sequence
 from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import walk_nodes
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import collect_assigned_names
-from hpcagent_bench.translators.numpyto_common.frontend.shapes import assigns_to, resolve_array_ref, store_count
+from hpcagent_bench.translators.numpyto_common.frontend.shapes import (
+    assigns_to,
+    indexed_assignments,
+    resolve_array_ref,
+    store_count,
+)
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, ScalarDesc, SymbolDesc, descs
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import DIM_IDENT_RE
 from hpcagent_bench.translators.numpyto_common.subscripts import is_full_slice, slices_array_argument
@@ -259,16 +265,18 @@ def infer_helper_params(
     arrays: list[ArrayDesc] = []
     scalars: list[ScalarDesc] = []
     symbols: list[SymbolDesc] = []
-    for pname, arg in zip(pnames, args, strict=False):
-        desc = infer_param_desc(arg, pname, arr_by, sca_by, sym_by, fn)
-        if isinstance(desc, ArrayDesc):
-            if is_temporary(arg, formal, fn) and desc.dtype:
-                desc = dataclasses.replace(desc, dtype=dtypes.compute_dtype(desc.dtype))
-            arrays.append(desc)
-        elif isinstance(desc, SymbolDesc):
-            symbols.append(desc)
-        else:
-            scalars.append(desc)
+    # Inference reads the caller's assignments once per argument and rewrites nothing.
+    with contextlib.nullcontext() if fn is None else indexed_assignments(fn):
+        for pname, arg in zip(pnames, args, strict=False):
+            desc = infer_param_desc(arg, pname, arr_by, sca_by, sym_by, fn)
+            if isinstance(desc, ArrayDesc):
+                if is_temporary(arg, formal, fn) and desc.dtype:
+                    desc = dataclasses.replace(desc, dtype=dtypes.compute_dtype(desc.dtype))
+                arrays.append(desc)
+            elif isinstance(desc, SymbolDesc):
+                symbols.append(desc)
+            else:
+                scalars.append(desc)
     renamed = bound_names(pnames, args, {d.name for d in descs(scalars, symbols)})
     arrays = [dataclasses.replace(a, shape=tuple(rename_dims(dim, renamed) for dim in a.shape)) for a in arrays]
     return arrays, scalars, symbols
@@ -310,12 +318,14 @@ def rename_shadowing_bindings(
     arrays nor the helper's array parameters are renamed. ``held``, when the caller passes it, is the
     set of names the call site holds (the extent chase has it), so no caller name is re-resolved.
     """
-    arg_shapes = [resolve_array_ref(owner_fn, arg, arr_by) for arg in args]
-    if held is None:
-        caller = {a.arg for a in owner_fn.args.args} | set(collect_assigned_names(owner_fn.body))
-        caller = {n for n in caller if resolve_array_ref(owner_fn, ast.Name(id=n, ctx=ast.Load()), arr_by) is None}
-    else:
-        caller = held - set(arr_by)
+    # The caller is read here and only ``hfn`` is rewritten below.
+    with indexed_assignments(owner_fn):
+        arg_shapes = [resolve_array_ref(owner_fn, arg, arr_by) for arg in args]
+        if held is None:
+            caller = {a.arg for a in owner_fn.args.args} | set(collect_assigned_names(owner_fn.body))
+            caller = {n for n in caller if resolve_array_ref(owner_fn, ast.Name(id=n, ctx=ast.Load()), arr_by) is None}
+        else:
+            caller = held - set(arr_by)
     for resolved in arg_shapes:
         if resolved is not None:
             caller.update(ident for dim in resolved[0] for ident in DIM_IDENT_RE.findall(str(dim)))

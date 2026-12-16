@@ -352,12 +352,20 @@ def ctor_dtype_tag(fn: ast.FunctionDef, node: ast.expr, arr_by: dict[str, ArrayD
 ASSIGNMENT_INDEX: list[tuple[ast.FunctionDef, dict[str, list[ast.Assign]], dict[str, int]]] = []
 
 
+def indexed_frame(fn: ast.FunctionDef) -> tuple[ast.FunctionDef, dict[str, list[ast.Assign]], dict[str, int]] | None:
+    """The open :func:`indexed_assignments` frame of ``fn``, or ``None`` when no sweep indexed it."""
+    return next((frame for frame in reversed(ASSIGNMENT_INDEX) if frame[0] is fn), None)
+
+
 @contextlib.contextmanager
 def indexed_assignments(fn: ast.FunctionDef) -> Iterator[None]:
     """Answer :func:`assigns_to` for ``fn`` from one walk, while ``fn`` is not rewritten.
 
     A sweep over a kernel's helper calls asks for the assignments of thousands of names of the same tree, and each answer
     was a walk of all of it (a third of the parse time of warpx_field_gather, 400 s under the profiler)."""
+    if indexed_frame(fn) is not None:
+        yield
+        return
     index: dict[str, list[ast.Assign]] = {}
     stores: dict[str, int] = {}
     for node in walk_nodes(fn):
@@ -375,8 +383,9 @@ def indexed_assignments(fn: ast.FunctionDef) -> Iterator[None]:
 
 def store_count(fn: ast.FunctionDef, name: str) -> int:
     """How many times ``name`` is stored to anywhere in ``fn`` (an assignment target, an unpacked or loop target, a walrus)."""
-    if ASSIGNMENT_INDEX and ASSIGNMENT_INDEX[-1][0] is fn:
-        return ASSIGNMENT_INDEX[-1][2].get(name, 0)
+    frame = indexed_frame(fn)
+    if frame is not None:
+        return frame[2].get(name, 0)
     return sum(1 for n in walk_nodes(fn) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store))
 
 
@@ -386,8 +395,9 @@ def assigns_to(fn: ast.FunctionDef, name: str) -> list[ast.Assign]:
     Collected ONCE per name: :func:`resolve_array_ref` needs it for the allocation and for the
     alias chase, and recurses down the alias chain.
     """
-    if ASSIGNMENT_INDEX and ASSIGNMENT_INDEX[-1][0] is fn:
-        return list(ASSIGNMENT_INDEX[-1][1].get(name, ()))
+    frame = indexed_frame(fn)
+    if frame is not None:
+        return list(frame[1].get(name, ()))
     return [
         node
         for node in walk_nodes(fn)
@@ -889,29 +899,30 @@ def conflicting_rebind_shapes(
     if not isinstance(node, ast.Name) or node.id in arr_by:
         return None
     shapes: list[tuple[str, ...] | None] = []
-    for stmt in walk_nodes(fn):
-        if stmt is ignore:
-            # The site under construction. ``X = h(X, ...)`` always rebinds X, and its own result
-            # is exactly what is not resolvable yet -- counting it would make every in-place call
-            # look like a disagreement with itself.
-            continue
-        if (
-            isinstance(stmt, ast.Assign)
-            and len(stmt.targets) == 1
-            and isinstance(stmt.targets[0], ast.Name)
-            and stmt.targets[0].id == node.id
-        ):
-            res = resolve_array_ref(fn, stmt.value, arr_by, {node.id})
-            if res is None and isinstance(stmt.value, ast.Call):
-                # A direct ``np.zeros(...)`` binding is a shape ``resolve_array_ref`` only reads
-                # through a NAME, so spell it out here -- otherwise a local allocated once and then
-                # rebound from a call has two unresolvable bindings that collapse to one "unknown"
-                # and the disagreement goes unseen.
-                alloc = alloc_call_shape(stmt.value)
-                res = (alloc, "") if alloc is not None else None
-            shape = res[0] if res is not None else None
-            if shape not in shapes:
-                shapes.append(shape)
+    with indexed_assignments(fn):
+        for stmt in walk_nodes(fn):
+            if stmt is ignore:
+                # The site under construction. ``X = h(X, ...)`` always rebinds X, and its own result
+                # is exactly what is not resolvable yet -- counting it would make every in-place call
+                # look like a disagreement with itself.
+                continue
+            if (
+                isinstance(stmt, ast.Assign)
+                and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+                and stmt.targets[0].id == node.id
+            ):
+                res = resolve_array_ref(fn, stmt.value, arr_by, {node.id})
+                if res is None and isinstance(stmt.value, ast.Call):
+                    # A direct ``np.zeros(...)`` binding is a shape ``resolve_array_ref`` only reads
+                    # through a NAME, so spell it out here -- otherwise a local allocated once and then
+                    # rebound from a call has two unresolvable bindings that collapse to one "unknown"
+                    # and the disagreement goes unseen.
+                    alloc = alloc_call_shape(stmt.value)
+                    res = (alloc, "") if alloc is not None else None
+                shape = res[0] if res is not None else None
+                if shape not in shapes:
+                    shapes.append(shape)
     if len(shapes) < 2:
         return None
     # An UNRESOLVABLE rebind (``h = _maxpool2d(h, 2, 2)``, whose shape only exists once the call
