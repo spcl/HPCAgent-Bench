@@ -480,7 +480,7 @@ def widen_counting_scalar_params(hfn: ast.FunctionDef, scalars: list[ScalarDesc]
 
 def mark_written_outputs(hfn: ast.FunctionDef, arrays: list[ArrayDesc]) -> None:
     """Mark every array param the helper WRITES to (``p[i] = ...``) as an output
-    (drops ``const`` on the pointer)."""
+    (drops ``const`` on the pointer), a scatter ``np.<ufunc>.at(p, ...)`` included."""
     written: set[str] = set()
     for n in walk_nodes(hfn):
         targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AugAssign) else []
@@ -489,6 +489,15 @@ def mark_written_outputs(hfn: ast.FunctionDef, arrays: list[ArrayDesc]) -> None:
                 written.add(t.id)
             elif isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name):
                 written.add(t.value.id)
+        # An unbuffered scatter writes its first argument: ``np.add.at(fx, nodelist, sfx)`` (lulesh's ``_integrate_stress``).
+        if (
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "at"
+            and n.args
+            and isinstance(n.args[0], ast.Name)
+        ):
+            written.add(n.args[0].id)
     for a in arrays:
         if a.name in written:
             a.is_output = True
