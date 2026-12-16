@@ -998,15 +998,11 @@ RUN PLUTO_CLANG_MAJOR="${PLUTO_CLANG_MAJOR}" sh /build-pluto.sh && rm -rf /build
 # SONAME -- silently changing what polycc links against too. A private prefix plus one symlink
 # on PATH (below) keeps the two builds from ever touching the same file.
 #
-# THE ISL CLASH THAT MATTERS EVEN SO: ppcg's own binaries carry a correct RPATH into
-# /opt/ppcg-install/lib, but RPATH/RUNPATH is the THIRD place the dynamic linker looks, after
-# LD_LIBRARY_PATH -- and the agent EDF's LD_LIBRARY_PATH includes /usr/lib/x86_64-linux-gnu, where
-# Ubuntu packages `libisl23` as a build dependency of gcc's Graphite pass. That copy shares ppcg's
-# isl's SONAME but predates `isl_id_set_alloc`, so at RUN time ppcg would die with a symbol lookup
-# error unless something puts /opt/ppcg-install/lib ahead of LD_LIBRARY_PATH. That "something" is
-# hpcagent_bench.polyhedral.ppcg.ppcg_run_env, which every ppcg invocation goes through -- the
-# smoke test below exercises the SAME fix, not a build-time-only workaround, so a green image
-# build is actually evidence the run-time path works too.
+# THE ISL CLASH THAT MATTERS EVEN SO: the agent EDF's LD_LIBRARY_PATH includes the distro lib dir, where
+# Ubuntu's `libisl23` (a gcc Graphite dependency) shares ppcg's isl SONAME but predates `isl_id_set_alloc`.
+# A RUNPATH ranks below LD_LIBRARY_PATH, so ppcg is linked with --disable-new-dtags: its DT_RPATH into
+# /opt/ppcg-install/lib ranks above LD_LIBRARY_PATH, for ppcg and for the libraries it loads. The smoke
+# test checks the RPATH and runs ppcg under the image's own LD_LIBRARY_PATH.
 #
 # The commit is pinned and must stay set: ppcg has no tagged releases, so `master` is a moving
 # target and an unpinned clone would make two builds of "the same" image measure two different
@@ -1021,6 +1017,7 @@ RUN set -eux; \
     ./autogen.sh; \
     ./configure --prefix=/opt/ppcg-install --with-clang-prefix="/usr/lib/llvm-${PLUTO_CLANG_MAJOR}" \
       CC="clang-${PLUTO_CLANG_MAJOR}" CXX="clang++-${PLUTO_CLANG_MAJOR}" \
+      LDFLAGS='-Wl,--disable-new-dtags' \
       CXXFLAGS='-std=c++17 -include cstdint'; \
     make -j"$(nproc)"; \
     make install; \
@@ -1033,8 +1030,8 @@ RUN set -eux; \
       '#pragma endscop' \
       '}' > /tmp/smoke.c; \
     cd /tmp; \
-    LD_LIBRARY_PATH="/opt/ppcg-install/lib:${LD_LIBRARY_PATH:-}" \
-      ppcg --target=cuda --tile --tile-size=32 smoke.c; \
+    readelf -d /opt/ppcg-install/bin/ppcg | grep -q '(RPATH).*/opt/ppcg-install/lib'; \
+    ppcg --target=cuda --tile --tile-size=32 smoke.c; \
     test -s smoke_host.cu; \
     test -s smoke_kernel.cu; \
     grep -q __global__ smoke_kernel.cu; \

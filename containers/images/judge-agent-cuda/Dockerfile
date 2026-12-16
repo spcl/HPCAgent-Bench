@@ -886,6 +886,7 @@ RUN set -eux; \
     ./autogen.sh; \
     ./configure --prefix=/opt/ppcg-install --with-clang-prefix="/usr/lib/llvm-${PLUTO_CLANG_MAJOR}" \
       CC="clang-${PLUTO_CLANG_MAJOR}" CXX="clang++-${PLUTO_CLANG_MAJOR}" \
+      LDFLAGS='-Wl,--disable-new-dtags' \
       CXXFLAGS='-std=c++17 -include cstdint' \
       CXX_FOR_BUILD="clang++-${PLUTO_CLANG_MAJOR}" CXXFLAGS_FOR_BUILD='-std=c++17 -include cstdint'; \
     make -j"$(nproc)"; \
@@ -899,8 +900,8 @@ RUN set -eux; \
       '#pragma endscop' \
       '}' > /tmp/smoke.c; \
     cd /tmp; \
-    LD_LIBRARY_PATH="/opt/ppcg-install/lib:${LD_LIBRARY_PATH:-}" \
-      ppcg --target=cuda --tile --tile-size=32 smoke.c; \
+    readelf -d /opt/ppcg-install/bin/ppcg | grep -q '(RPATH).*/opt/ppcg-install/lib'; \
+    ppcg --target=cuda --tile --tile-size=32 smoke.c; \
     test -s smoke_host.cu; \
     grep -q __global__ smoke_kernel.cu; \
     rm -f /tmp/smoke.c /tmp/smoke_host.cu /tmp/smoke_kernel.cu /tmp/smoke_kernel.hu
