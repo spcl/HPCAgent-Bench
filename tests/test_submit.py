@@ -137,7 +137,7 @@ JOB_ENV = {"HPCAGENT_BENCH_HARDWARE": "mi300", "HPCAGENT_BENCH_JOB_GPUS_PER_NODE
 
 #: The scheduler keys every run starts from: no wave prepare job, which has a test of its own (test_submit_waves.py).
 #: One job per setup: the tests here read each setup's own sbatch call (the fused default: test_submit_file_isolation).
-DEFAULT_SCHEDULER: dict[str, object] = {"prepare": 0, "fused": 0}
+DEFAULT_SCHEDULER: dict[str, object] = {"prepare": False, "fused": False}
 
 #: The explicit run every test submits unless it names its own: one model over the fx40 tag as
 #: study ``wave`` (recorded under the tag, like the old TAG-laid runs).
@@ -171,8 +171,13 @@ KNOB_YAML: dict[str, tuple[str, ...]] = {
     "PACK_AFTER": ("scheduler", "pack_after"),
     "DEADLINE": ("scheduler", "deadline"),
 }
-#: The knobs the YAML holds as integers.
-INT_KNOBS = frozenset({"REPEAT", "AGENTS_PER_NODE", "AGENT_NODES", "JUDGE_NODES", "PACK_AFTER"})
+#: The knobs the YAML holds as integers, and as switches.
+INT_KNOBS = frozenset({"REPEAT", "AGENTS_PER_NODE", "AGENT_NODES", "JUDGE_NODES", "MAX_NODES", "NICE"})
+SWITCH_KNOBS = frozenset({"PREPARE", "GOLDENS", "HOLD", "PACK_AFTER"})
+#: The sections of an experiment file besides ``run``; a test's run mapping names the rest of the ``run`` keys.
+SECTIONS = ("scheduler", "resources", "config", "extra_env")
+#: ``run`` mapping keys that are ``resources`` keys.
+NODE_KEYS = ("agents_per_node", "agent_nodes", "judge_nodes")
 
 
 def with_knobs(run: dict[str, object], knobs: dict[str, str | None]) -> dict[str, object]:
@@ -188,8 +193,19 @@ def with_knobs(run: dict[str, object], knobs: dict[str, str | None]) -> dict[str
             node = doc
             for part in trail:
                 node = node[part]
-            node[leaf] = int(value) if name in INT_KNOBS else value
+            node[leaf] = int(value) if name in INT_KNOBS else value == "1" if name in SWITCH_KNOBS else value
     return doc
+
+
+def sectioned(doc: dict[str, Any]) -> dict[str, Any]:
+    """A test's flat run mapping as an experiment file: its sections as they are, the node counts under
+    ``resources`` and every other key under ``run``."""
+    out: dict[str, Any] = {section: dict(doc[section]) for section in SECTIONS if section in doc}
+    for key in NODE_KEYS:
+        if key in doc:
+            out.setdefault("resources", {})[key] = doc[key]
+    out["run"] = {key: value for key, value in doc.items() if key not in (*SECTIONS, *NODE_KEYS)}
+    return out
 
 
 def yaml_run(
@@ -199,7 +215,7 @@ def yaml_run(
     doc = {**DEFAULT_RUN, **(mapping or {}), **overrides}
     doc["scheduler"] = {**DEFAULT_SCHEDULER, **doc.get("scheduler", {})}  # type: ignore[call-overload]
     path = root / "experiments" / name
-    path.write_text(yaml.safe_dump(doc, sort_keys=True), encoding="utf-8")
+    path.write_text(yaml.safe_dump(sectioned(doc), sort_keys=True), encoding="utf-8")
     return path
 
 
@@ -351,18 +367,20 @@ def test_yaml_run_writes_the_exact_run(tmp_path: pathlib.Path) -> None:
             "kernels": {"file": "subset.txt"},
             "models": ["qwen38"],
             "languages": ["hip"],
-            "settings": {"measurement": {"repeat": 7}},
+            "config": {"measurement": {"repeat": 7}},
         },
     )
     assert yaml.safe_load(path.read_text(encoding="utf-8")) == {
-        "base": "experiment",
-        "kernels": {"file": "subset.txt"},
-        "models": ["qwen38"],
-        "experiment": "wave",
-        "stamp": "20260926",
-        "scheduler": {"prepare": 0, "fused": 0},
-        "languages": ["hip"],
-        "settings": {"measurement": {"repeat": 7}},
+        "run": {
+            "base": "experiment",
+            "kernels": {"file": "subset.txt"},
+            "models": ["qwen38"],
+            "experiment": "wave",
+            "stamp": "20260926",
+            "languages": ["hip"],
+        },
+        "scheduler": {"prepare": False, "fused": False},
+        "config": {"measurement": {"repeat": 7}},
     }
 
 
@@ -480,7 +498,7 @@ def test_yaml_settings_are_resolved_before_problems_and_staged_env(tmp_path: pat
         "grading": {"fp_checks": {"enabled": ["strict_small_sign"]}},
         "mpi": {"compilers": {"c": "gcc"}},
     }
-    done = submit(root, run={"kernels": {"file": "subset.txt"}, "packets": ["lang-skills"], "settings": settings})
+    done = submit(root, run={"kernels": {"file": "subset.txt"}, "packets": ["lang-skills"], "config": settings})
     assert done.returncode == 0, done.stderr
     env = setup_env(root, "wave-qwen38-c-lang-skills")
     assert env["HPCAGENT_BENCH_REQUESTS_ALLOW"] == "load,layout"
@@ -538,7 +556,7 @@ def test_a_study_overlay_sets_a_task_block_the_setups_packet_inserts(tmp_path: p
         run={
             "kernels": {"file": "subset.txt"},
             "packets": ["marked"],
-            "settings": {"prompt": {"overlays": ["marker:study.yaml"]}},
+            "config": {"prompt": {"overlays": ["marker:study.yaml"]}},
             **pinned_plugins(root, user),
         },
     )
