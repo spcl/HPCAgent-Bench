@@ -41,15 +41,20 @@ def resolved_opt(tmp_path: pathlib.Path, launcher: str, env: dict[str, str]) -> 
     return done.stdout
 
 
+def site(tmp_path: pathlib.Path) -> dict[str, str]:
+    """The site directory the launcher's ``cd`` goes to: the probe tree's own experiments/."""
+    return {paths.EXPERIMENTS_ENV: str(tmp_path / "repo" / "experiments")}
+
+
 @pytest.mark.parametrize("launcher", LAUNCHERS)
 def test_a_launcher_reads_its_own_tree(tmp_path: pathlib.Path, launcher: str) -> None:
     """With OPT unset, OPT is the tree the launcher sits in, not a checkout under SCRATCH."""
-    env = {"PATH": "/usr/bin:/bin", "SCRATCH": str(tmp_path / "scratch")}
+    env = {"PATH": "/usr/bin:/bin", "SCRATCH": str(tmp_path / "scratch"), **site(tmp_path)}
     assert resolved_opt(tmp_path, launcher, env) == str(tmp_path / "repo")
 
 
 @pytest.mark.parametrize("launcher", LAUNCHERS)
 def test_an_exported_opt_still_wins(tmp_path: pathlib.Path, launcher: str) -> None:
     """A caller that exports OPT (a pinned worktree) keeps its explicit tree."""
-    env = {"PATH": "/usr/bin:/bin", "SCRATCH": str(tmp_path / "scratch"), "OPT": "/pinned/tree"}
+    env = {"PATH": "/usr/bin:/bin", "SCRATCH": str(tmp_path / "scratch"), "OPT": "/pinned/tree", **site(tmp_path)}
     assert resolved_opt(tmp_path, launcher, env) == "/pinned/tree"
