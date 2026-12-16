@@ -73,7 +73,10 @@ class FullLikeRewriter(ast.NodeTransformer):
     arg) and the whole-array scalar-broadcast assign fills it -- so no dedicated
     full/full_like emitter path is needed (lulesh ``pbvc = np.full_like(bvc, c1s)``)."""
 
-    __slots__ = ()
+    __slots__ = ("models",)
+
+    def __init__(self) -> None:
+        self.models = 0
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
         """Rewrite ``np.full`` and ``np.full_like`` assignments as an allocation and a fill."""
@@ -92,11 +95,20 @@ class FullLikeRewriter(ast.NodeTransformer):
         tgt = node.targets[0]
         alloc_attr = "empty_like" if v.func.attr == "full_like" else "empty"
         dtype_kw = [kw for kw in v.keywords if kw.arg == "dtype"]
+        # ``np.empty_like`` sizes itself off a NAMED array. A spliced helper hands the model its local as the
+        # expression it was bound to (``np.full_like(2.0 / 3.0 * (comp + 1.0), c)``), which is bound first.
+        model = v.args[0]
+        pre: list[ast.stmt] = []
+        if alloc_attr == "empty_like" and not isinstance(model, ast.Name):
+            self.models += 1
+            model_name = f"__like{self.models}"
+            pre.append(ast.copy_location(ast.Assign(targets=[store_(model_name)], value=model), node))
+            model = name_(model_name)
         alloc = ast.Assign(
             targets=[store_(tgt.id)],
             value=ast.Call(
                 func=numpy_attribute(alloc_attr),
-                args=[v.args[0]],
+                args=[model],
                 keywords=dtype_kw,
             ),
         )
@@ -110,11 +122,11 @@ class FullLikeRewriter(ast.NodeTransformer):
             ],
             value=v.args[1],
         )
-        for s in (alloc, fill):
-            ast.copy_location(s, node)
-        ast.fix_missing_locations(alloc)
-        ast.fix_missing_locations(fill)
-        return [alloc, fill]
+        stmts: list[ast.stmt] = [*pre, alloc, fill]
+        for stmt in stmts:
+            ast.copy_location(stmt, node)
+            ast.fix_missing_locations(stmt)
+        return stmts
 
 
 class EyeCallHoister(StmtHoister):
