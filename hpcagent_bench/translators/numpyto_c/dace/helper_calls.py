@@ -37,7 +37,6 @@ __all__ = [
     "bind_helper_call",
     "bind_helper_calls",
     "bind_symbol_arguments",
-    "caller_vocabulary",
     "captured_parameter_names",
     "compound_extent_calling_helper",
     "declared_extents",
@@ -77,20 +76,7 @@ class HelperBinding:
     pinned: dict[str, PinnedValue] = dataclasses.field(default_factory=dict)
 
 
-def caller_vocabulary(owner: KernelIR) -> set[str]:
-    """Every identifier the caller spells a quantity with: its names, its descriptors' and their extents'."""
-    vocabulary = {n.id for n in walk_nodes(owner.tree) if isinstance(n, ast.Name)}
-    vocabulary.update(a.arg for a in owner.tree.args.args)
-    vocabulary.update(a.name for a in owner.arrays)
-    vocabulary.update(d.name for d in owner.scalars)
-    vocabulary.update(s.name for s in owner.symbols)
-    vocabulary.update(ident for arr in owner.arrays for dim in arr.shape for ident in IDENT_RE.findall(str(dim)))
-    return vocabulary
-
-
-def captured_parameter_names(
-    hkir: KernelIR, abi: list[str], args: Sequence[ast.expr], vocabulary: set[str]
-) -> list[str]:
+def captured_parameter_names(hkir: KernelIR, abi: list[str], args: Sequence[ast.expr]) -> list[str]:
     """The helper parameters whose NAME the descriptors already spell for a DIFFERENT quantity.
 
     A helper's descriptors are written in the CALLER's vocabulary while its body speaks its own
@@ -102,20 +88,17 @@ def captured_parameter_names(
     parameter of the same name then shadows, so one symbol stands for two extents.
 
     Only a name bound to something other than the caller's own name for it qualifies -- a
-    parameter handed the caller's identically-named symbol is the same quantity twice -- and only
-    one the CALLER itself spells: ``vocabulary`` (:func:`caller_vocabulary`). A name the caller never
-    uses cannot mean a second quantity there, and the descriptors speak the helper's own parameter
-    names wherever the call binds a parameter to a bare caller name (``in_channels`` -> ``c_in``).
+    parameter handed the caller's identically-named symbol is the same quantity twice. A name the caller does not
+    spell is captured too: the descriptors of a kept helper whose extents are two spellings of one quantity
+    (densenet121's ``_conv2d`` over ``c_in`` and ``num_input_features``) are two unrelated symbols to dace. Narrowing this
+    to the names the caller spells needs those kernels to bind first (see the kept sweep's REFUSED list).
     """
     extents = {s.name for s in hkir.symbols} | {d.name for d in hkir.scalars}
     spelled = {ident for arr in hkir.arrays for dim in arr.shape for ident in IDENT_RE.findall(str(dim))}
     return sorted(
         pname
         for pname, arg in zip(abi, args, strict=False)
-        if pname in extents
-        and pname in spelled
-        and pname in vocabulary
-        and not (isinstance(arg, ast.Name) and arg.id == pname)
+        if pname in extents and pname in spelled and not (isinstance(arg, ast.Name) and arg.id == pname)
     )
 
 
@@ -163,7 +146,7 @@ def helper_call_bindings(owner: KernelIR, hkir: KernelIR, pinned: dict[str, Pinn
         return HelperBinding()
     own = {s.name for s in hkir.symbols}
     scalar_names = {d.name for d in hkir.scalars}
-    captured = captured_parameter_names(hkir, abi, node.args, caller_vocabulary(owner))
+    captured = captured_parameter_names(hkir, abi, node.args)
     binding = HelperBinding(pinned=dict(pinned))
     arguments = list(zip(abi, node.args, strict=False))
     bind_symbol_arguments(binding, arguments, own, pinned, captured)
