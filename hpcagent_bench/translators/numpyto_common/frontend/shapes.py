@@ -897,29 +897,23 @@ def conflicting_rebind_shapes(
         return None
     shapes: list[tuple[str, ...] | None] = []
     with indexed_assignments(fn):
-        for stmt in walk_nodes(fn):
-            if stmt is ignore:
-                # The site under construction. ``X = h(X, ...)`` always rebinds X, and its own result
-                # is exactly what is not resolvable yet -- counting it would make every in-place call
-                # look like a disagreement with itself.
+        for stmt in assigns_to(fn, node.id):
+            # ``ignore`` is the site under construction. ``X = h(X, ...)`` always rebinds X, and its own result
+            # is exactly what is not resolvable yet -- counting it would make every in-place call
+            # look like a disagreement with itself.
+            if stmt is ignore or len(stmt.targets) != 1:
                 continue
-            if (
-                isinstance(stmt, ast.Assign)
-                and len(stmt.targets) == 1
-                and isinstance(stmt.targets[0], ast.Name)
-                and stmt.targets[0].id == node.id
-            ):
-                res = resolve_array_ref(fn, stmt.value, arr_by, {node.id})
-                if res is None and isinstance(stmt.value, ast.Call):
-                    # A direct ``np.zeros(...)`` binding is a shape ``resolve_array_ref`` only reads
-                    # through a NAME, so spell it out here -- otherwise a local allocated once and then
-                    # rebound from a call has two unresolvable bindings that collapse to one "unknown"
-                    # and the disagreement goes unseen.
-                    alloc = alloc_call_shape(stmt.value)
-                    res = (alloc, "") if alloc is not None else None
-                shape = res[0] if res is not None else None
-                if shape not in shapes:
-                    shapes.append(shape)
+            res = resolve_array_ref(fn, stmt.value, arr_by, {node.id})
+            if res is None and isinstance(stmt.value, ast.Call):
+                # A direct ``np.zeros(...)`` binding is a shape ``resolve_array_ref`` only reads
+                # through a NAME, so spell it out here -- otherwise a local allocated once and then
+                # rebound from a call has two unresolvable bindings that collapse to one "unknown"
+                # and the disagreement goes unseen.
+                alloc = alloc_call_shape(stmt.value)
+                res = (alloc, "") if alloc is not None else None
+            shape = res[0] if res is not None else None
+            if shape not in shapes:
+                shapes.append(shape)
     if len(shapes) < 2:
         return None
     # An UNRESOLVABLE rebind (``h = _maxpool2d(h, 2, 2)``, whose shape only exists once the call

@@ -599,18 +599,18 @@ def helper_call_ranks(
     return params, rank_table(helper, seeded)
 
 
-def parameter_axis_space(helper: ast.FunctionDef, param: str, ranks: dict[str, int]) -> int | None:
+def parameter_axis_space(helper: ast.FunctionDef, param: str, spaces: dict[int, int | None]) -> int | None:
     """The one axis count ``helper`` reads its parameter ``param`` as, or ``None``.
 
-    ``None`` when some read is not an axis (a value, a loop bound), when two reads disagree on the count, or
-    when no read reveals one. Only then may a caller's runtime axis be substituted by a literal on the way in:
-    a negative axis and its normalised form agree only where every read is an axis of the same rank."""
-    axis_spaces = axis_slot_spaces(helper, ranks)
-    index_spaces = axis_index_spaces(helper, ranks)
+    ``spaces`` are the helper's axis slots and axis indices at one call (:func:`axis_slot_spaces`,
+    :func:`axis_index_spaces`). ``None`` when some read is not an axis (a value, a loop bound), when two reads
+    disagree on the count, or when no read reveals one. Only then may a caller's runtime axis be substituted by a
+    literal on the way in: a negative axis and its normalised form agree only where every read is an axis of the
+    same rank."""
     uses = [n for n in walk_nodes(helper) if isinstance(n, ast.Name) and n.id == param and isinstance(n.ctx, ast.Load)]
-    if not uses or not all(id(u) in axis_spaces or id(u) in index_spaces for u in uses):
+    if not uses or not all(id(u) in spaces for u in uses):
         return None
-    counts = {space for u in uses if (space := axis_spaces.get(id(u), index_spaces.get(id(u)))) is not None}
+    counts = {space for u in uses if (space := spaces[id(u)]) is not None}
     return counts.pop() if len(counts) == 1 else None
 
 
@@ -624,13 +624,20 @@ def helper_axis_arguments(
     caller's dispatch refuses a name used that way."""
     found: dict[int, tuple[str, int | None]] = {}
     for node in walk_nodes(fn):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in helpers):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in helpers
+            and any(isinstance(arg, ast.Name) for arg in node.args)
+        ):
             continue
         helper = helpers[node.func.id]
         params, helper_ranks = helper_call_ranks(helper, node, ranks)
+        # An axis slot wins over an index: a name is read as one or the other.
+        spaces = {**axis_index_spaces(helper, helper_ranks), **axis_slot_spaces(helper, helper_ranks)}
         for param, arg in zip(params, node.args, strict=False):
             if isinstance(arg, ast.Name):
-                found[id(arg)] = (arg.id, parameter_axis_space(helper, param, helper_ranks))
+                found[id(arg)] = (arg.id, parameter_axis_space(helper, param, spaces))
     return found
 
 

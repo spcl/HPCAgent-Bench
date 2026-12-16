@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Kept helpers: parameter descriptors inferred from call-site arguments."""
 
 import ast
@@ -392,11 +394,7 @@ def keeps_parameter_dtype(fn: ast.FunctionDef, name: str, formal: set[str], dept
     ``hn = h0.copy()``, ``np.copy(h0)``, ``layer_in = np.empty_like(out)`` (no ``dtype=``), a slice of a parameter,
     or a local that is itself one. The emitter declares such a local in the parameter's storage dtype, so a helper
     parameter it fills takes that dtype too and not the compute dtype of a fresh temporary."""
-    bindings = [
-        n
-        for n in walk_nodes(fn)
-        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in n.targets)
-    ]
+    bindings = assigns_to(fn, name)
     return depth > 0 and bool(bindings) and all(copies_parameter(fn, b.value, formal, depth) for b in bindings)
 
 

@@ -21,7 +21,6 @@ __all__ = [
     "caller_side_shape",
     "caller_side_symbol",
     "fold_caller_shape_reads",
-    "held_before",
     "held_before_table",
     "materialise_argument",
     "names_held_at",
@@ -67,7 +66,11 @@ def held_before_table(owner_fn: ast.FunctionDef) -> dict[int | None, set[str]]:
     """``{id(node): names bound before the statement holding it}``; ``None`` -> all of them.
 
     A statement inside a loop or branch also holds what the enclosing blocks bound before it, and the loop's own
-    targets: ``start = block * 64`` ahead of a call in the same loop body is bound at that call."""
+    targets: ``start = block * 64`` ahead of a call in the same loop body is bound at that call.
+
+    A local the caller computes is a perfectly good thing to pass (squeezenet's kernel binds ``oh0`` itself and its
+    ``_conv2d__s5`` descriptor is sized by that name). Strictly BEFORE, though: a name bound later is not available at
+    the call, and passing it reads it before it is written, a wrong extent rather than an error."""
     table: dict[int | None, set[str]] = {}
 
     def visit(block: Sequence[ast.stmt], held: set[str]) -> set[str]:
@@ -93,19 +96,19 @@ def names_held_at(
     arrays: Iterable[ArrayDesc],
     scalars: Iterable[ScalarDesc],
     symbols: Iterable[SymbolDesc],
-    stmt: ast.AST | None,
+    bound: set[str],
 ) -> set[str]:
-    """Names ``owner_fn`` can pass at ``stmt``: its symbols, arrays, scalars, parameters, every shape symbol the
-    arrays name, and the locals bound before ``stmt`` (all of the owner's descriptors when ``stmt`` is ``None``)."""
+    """Names ``owner_fn`` can pass where the locals ``bound`` are bound: its symbols, arrays, scalars, parameters,
+    every shape symbol the arrays name, and ``bound`` (:func:`held_before_table`)."""
     arrays = list(arrays)
-    held = (
+    return (
         {sy.name for sy in symbols}
         | {a.name for a in arrays}
         | {sc.name for sc in scalars}
         | shape_symbols(arrays)
         | {a.arg for a in owner_fn.args.args}
+        | bound
     )
-    return held if stmt is None else held | held_before(owner_fn, stmt)
 
 
 #: Functions an extent may call: they are arithmetic on the extent's own symbols, not helpers of the kernel.
@@ -311,21 +314,6 @@ def caller_side_symbol(
             f"{ast.unparse(expr)} -- an extent slot takes one integer expression, so the helper must be inlined"
         )
     return fold_caller_shape_reads(ast.unparse(expr), arr_by)
-
-
-def held_before(owner_fn: ast.FunctionDef, site: ast.AST) -> set[str]:
-    """Names the caller has BOUND by the time ``site`` runs.
-
-    A local the caller computes is a perfectly good thing to pass -- squeezenet's kernel binds
-    ``oh0`` itself and its ``_conv2d__s5`` descriptor is sized by that name -- so a ``held`` set of
-    only parameters and descriptors refuses a call the caller could make.
-
-    Strictly BEFORE, though. A name bound later in the body is not available at the call, and
-    passing it reads it before it is written: the extent silently becomes whatever the buffer held,
-    which is a wrong answer rather than an error.
-    """
-    table = held_before_table(owner_fn)
-    return set(table.get(id(site), table[None]))
 
 
 def caller_side_shape(

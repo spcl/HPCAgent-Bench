@@ -20,6 +20,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.callsite import (
     build_callsite_stmts,
     caller_side_shape,
     caller_side_symbol,
+    held_before_table,
     materialise_argument,
     names_held_at,
     reorder_helper_call_args,
@@ -275,6 +276,7 @@ class HelperKirBuilder:
         "generation",
         "temporaries",
         "helper_defs",
+        "held_tables",
         "hidx_of",
         "keep_helpers",
         "kernel_fn",
@@ -300,6 +302,8 @@ class HelperKirBuilder:
         #: Memo of :func:`helper_call_local_arrays`; ``generation`` retires entries whose trees changed.
         self.local_arrays: dict[tuple[str, int, DescKey, DescKey, DescKey], dict[str, ArrayDesc]] = {}
         self.generation = 0
+        #: ``id(owner) -> (generation, held_before_table(owner))``: the locals bound before each statement of an owner.
+        self.held_tables: dict[int, tuple[int, dict[int | None, set[str]]]] = {}
         #: Numbers the temporaries of call-site rewrites, so two rewrites of one statement never share a name.
         self.temporaries = itertools.count()
 
@@ -321,9 +325,12 @@ class HelperKirBuilder:
                 )
         strip_integer_casts(self.kernel_fn, kept_names, integers)
         for hdef in self.helper_defs:
-            local_integers = frozenset(
-                n.id for n in walk_nodes(hdef) if isinstance(n, ast.Name) and integer_valued_argument(n, hdef, {}, {})
-            )
+            with indexed_assignments(hdef):
+                local_integers = frozenset(
+                    name
+                    for name in OrderedSet(n.id for n in walk_nodes(hdef) if isinstance(n, ast.Name))
+                    if integer_valued_argument(name_(name), hdef, {}, {})
+                )
             strip_integer_casts(hdef, kept_names, local_integers)
         expand_forwarded_tuples(self.helper_defs)
         # Lift helper calls nested in expressions into assignments: the assignment target is what
@@ -573,7 +580,8 @@ class HelperKirBuilder:
         hfn = site.hfn
         if tuple_arity(hfn) is None:
             return []
-        if all(self.owner_statement(owner, call, bare=True) is not None for owner, call in calls):
+        statements = self.call_statements(calls)
+        if all(isinstance(statements.get(id(call)), ast.Expr) for unused, call in calls):
             drop_tuple_returns(hfn)
             return []
         return tuple_elements(
@@ -588,24 +596,37 @@ class HelperKirBuilder:
         )
 
     @staticmethod
-    def owner_statement(owner: ast.FunctionDef, call: ast.Call, bare: bool = False) -> ast.stmt | None:
-        """The statement of ``owner`` whose value is exactly ``call``: an assignment, or a bare call statement
-        (the only one when ``bare``). ``None`` when the call sits inside a larger expression."""
-        kinds = (ast.Expr,) if bare else (ast.Assign, ast.Expr)
-        return next((n for n in walk_nodes(owner) if isinstance(n, kinds) and n.value is call), None)
+    def call_statements(calls: list[tuple[ast.FunctionDef, ast.Call]]) -> dict[int, ast.Assign | ast.Expr]:
+        """``{id(call): the statement of its owner whose value is exactly that call}``, an assignment or a bare call
+        statement, from one walk per owner. A call inside a larger expression has no entry."""
+        owners = {id(owner): owner for owner, unused in calls}
+        return {
+            id(n.value): n
+            for owner in owners.values()
+            for n in walk_nodes(owner)
+            if isinstance(n, (ast.Assign, ast.Expr)) and isinstance(n.value, ast.Call)
+        }
 
     def caller_names(self, owner: ast.FunctionDef, stmt: ast.AST | None) -> set[str]:
         """What ``owner`` can name where ``stmt`` runs: its descriptors, parameters and the locals bound before
-        (all of its descriptors when ``stmt`` is ``None``, see :func:`names_held_at`)."""
-        return names_held_at(owner, *self.scope_of(owner), stmt)
+        (only its descriptors and parameters when ``stmt`` is ``None``, see :func:`names_held_at`)."""
+        bound: set[str] = set()
+        if stmt is not None:
+            cached = self.held_tables.get(id(owner))
+            if cached is None or cached[0] != self.generation:
+                cached = (self.generation, held_before_table(owner))
+                self.held_tables[id(owner)] = cached
+            bound = cached[1].get(id(stmt), cached[1][None])
+        return names_held_at(owner, *self.scope_of(owner), bound)
 
     def bind_tuple_calls(
         self, site: Site, calls: list[tuple[ast.FunctionDef, ast.Call]], elements: list[TupleElement]
     ) -> None:
         """Rewrite every ``a, b = h(...)`` call into the buffers' allocation, the call and the targets' binding."""
         name = site.hdef.name
+        statements = self.call_statements(calls)
         for owner, call in calls:
-            stmt = self.owner_statement(owner, call)
+            stmt = statements.get(id(call))
             if stmt is None or (isinstance(stmt, ast.Assign) and not isinstance(stmt.targets[0], ast.Tuple)):
                 raise NotImplementedError(
                     f"helper {name!r} returns a tuple that its call {ast.unparse(call)!r} does not unpack "
@@ -684,6 +705,7 @@ class HelperKirBuilder:
         the call site fills a contiguous temporary of the parameter's extent instead, as an array-returning
         helper's call site does (:func:`build_callsite_stmts`)."""
         by_name = {a.name: a for a in arrays}
+        statements: dict[int, ast.Assign | ast.Expr] | None = None
         for owner, call in calls:
             wanted = [
                 (k, by_name[pn])
@@ -692,7 +714,9 @@ class HelperKirBuilder:
             ]
             if not wanted:
                 continue
-            stmt = self.owner_statement(owner, call)
+            if statements is None:
+                statements = self.call_statements(calls)
+            stmt = statements.get(id(call))
             if stmt is None:
                 raise NotImplementedError(
                     f"helper {site.hdef.name!r} is called with the array expression "
