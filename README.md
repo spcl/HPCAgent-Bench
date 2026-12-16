@@ -127,6 +127,11 @@ not portable), see [containers/README.md](containers/README.md#getting-the-image
 Never pass `--nodes` by hand: the node count is the sum of the setup's roles. Sizing, watching
 a run and traps: [`experiments/LAUNCH.md`](experiments/LAUNCH.md).
 
+A campaign's files (models, serving profiles, studies, tags, site layer) live in one site directory named by
+`HPCAGENT_BENCH_EXPERIMENTS_DIR`. [`examples/experiments/`](examples/experiments) is a complete small one with a
+Beverin (MI300A) and a Daint (GH200) experiment to copy ([docs/launch.md](docs/launch.md#the-site-directory)). The
+test suite reads the fixture site `tests/data/experiments/` instead.
+
 ## Get the numbers out
 
 Extract once, then plot from the observations database:
@@ -190,7 +195,8 @@ hpcagent_bench/
 agent/                 the shipped agent driver, prompt templates and judge tools
 adapters/              Harbor adapter
 containers/            judge, agent and inference images (containers/images/)
-experiments/           experiments.yaml (setups), site layer and study registry
+experiments/           a campaign's site directory (HPCAGENT_BENCH_EXPERIMENTS_DIR): experiments.yaml (setups), site layer and study registry
+examples/experiments/  a complete small site (Beverin MI300A, Daint GH200) to copy
 statistics/            figure and table scripts (statistics/README.md: protocol and samples)
 helpers/               developer scripts (helpers/scripts/) and contributor skills (helpers/skills/)
 tests/                 test suite

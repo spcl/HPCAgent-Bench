@@ -77,6 +77,22 @@
   `env_spec.TABLES` is replaced by the validated `env_spec.PROTOCOL` and `env_spec.SITE`.
 - `tactics-phases`: the hosted `kimik31swissai` and `museember11opencode` carry 40 agents on the one agent node
   (`AGENTS_PER_NODE` in the experiment's `models`), so a batch of two kernels times twenty agents runs in one pass.
+- The test suite reads a fixture site, `tests/data/experiments/` (a few studies, two models and a few tags, all with
+  fixture names), which `tests/conftest.py` names in `HPCAGENT_BENCH_EXPERIMENTS_DIR` before anything imports the bench.
+  No test needs a campaign's real studies, models or tags any more except the ones that check that data itself
+  (listed for the workspace repository, which moves them with `experiments/`).
+- `examples/experiments/` is a complete small site to copy: a Beverin (MI300A) experiment served by Qwen3.8-27B and
+  gpt-oss-120b and a Daint (GH200) experiment served by Qwen3.8-27B, with their serving profiles, systems, a tag and a
+  run file each. `tests/test_example_site.py` renders every `experiment:model` and compiles both run files with the
+  variable pointing at it. `docs/launch.md` describes the site directory.
+- `HPCAGENT_BENCH_EXPERIMENTS_DIR` defaults to the example site, which the wheel ships as package data
+  (`hpcagent_bench/examples/experiments`, linked as `examples/experiments`), so a bare install resolves the packet
+  vocabulary and renders packet prompts. A campaign of the checkout's `experiments/` exports the variable.
+- `experiments.yaml` takes `retired_slots`, the slots of the model order that no model takes (`Kind.retired`), so a
+  removed model leaves its colour and marker unused and the models after it keep theirs.
+- GLM-5.3 is removed: the `glm53`, `glm53swissai` and `glm53flashswissai` models, their `bench` and experiment entries,
+  `docs/serving/glm53.md`, the figure label, and from the sglang image the two patches only it needed (the DSA decode
+  `kv_indptr` slice and the `SGLANG_UNBALANCED_MODEL_LOADING_TIMEOUT_S` read). The sglang image needs a rebuild.
 
 ### MPI
 
