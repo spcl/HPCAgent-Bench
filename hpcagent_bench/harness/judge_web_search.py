@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 __all__ = [
-    "DEBUG",
+    "MAX_CHARS_PER_PAGE",
     "CrawledPage",
     "NotProvisionedError",
     "SearchResult",
@@ -31,7 +31,6 @@ __all__ = [
     "call_serpapi",
     "collect_arun_many",
     "crawl_with_crawl4ai",
-    "debug",
     "discover_env_file",
     "env_bool",
     "env_float",
@@ -78,13 +77,8 @@ class NotProvisionedError(RuntimeError):
     distinct status so the agent can tell "not offered" from "broke this time"."""
 
 
-DEBUG = False
-
-
-def debug(message: str) -> None:
-    """Print ``message`` to stderr when debugging is on."""
-    if DEBUG:
-        print(f"[web_search] {message}", file=sys.stderr, flush=True)
+#: The characters of one crawled page the answer reads.
+MAX_CHARS_PER_PAGE = 6000
 
 
 def load_env_file(path: pathlib.Path) -> None:
@@ -172,7 +166,6 @@ def call_serpapi(query: str, max_results: int, timeout: float) -> list[SearchRes
     if not api_key and "localhost" not in serpapi_url and "127.0.0.1" not in serpapi_url:
         raise NotProvisionedError("SERPAPI_API_KEY must be set")
 
-    debug(f"calling SerpAPI url={serpapi_url} max_results={max_results}")
     payload = get_json(
         serpapi_url,
         {
@@ -199,7 +192,6 @@ def call_serpapi(query: str, max_results: int, timeout: float) -> list[SearchRes
         )
         if len(results) >= max_results:
             break
-    debug(f"SerpAPI returned {len(results)} usable URLs")
     return results
 
 
@@ -237,7 +229,6 @@ async def crawl_with_crawl4ai(
     """Crawl the top result pages with Crawl4AI."""
     fake = os.environ.get("WEBSEARCH_FAKE_CRAWL_JSON", "").strip()
     if fake:
-        debug("using WEBSEARCH_FAKE_CRAWL_JSON instead of Crawl4AI")
         mapping = json.loads(fake)
         pages: list[CrawledPage] = []
         for result in list(results)[:max_pages]:
@@ -291,7 +282,6 @@ async def crawl_with_crawl4ai(
     browser_config = BrowserConfig(headless=True, verbose=False)
     pages = []
     selected = list(results)[:max_pages]
-    debug(f"crawling {len(selected)} page(s) with Crawl4AI")
     by_url = {result.url: result for result in selected}
     async with AsyncWebCrawler(config=browser_config) as crawler:
         try:
@@ -332,7 +322,6 @@ async def crawl_with_crawl4ai(
             pages.append(
                 CrawledPage(result.title, result.url, result.snippet, "", "", False, "crawl did not return a result")
             )
-    debug(f"Crawl4AI returned {sum(1 for page in pages if page.success)} successful page(s)")
     return pages
 
 
@@ -399,7 +388,6 @@ def call_llm(query: str, pages: list[CrawledPage], timeout: float) -> str:
     temperature = os.environ.get("WEBSEARCH_LLM_TEMPERATURE", "").strip()
     if temperature:
         payload["temperature"] = float(temperature)
-    debug(f"calling LLM url={base}/chat/completions model={model} pages={len(pages)}")
     url = f"{base}/chat/completions"
     response = post_json(url, payload, timeout, headers)
     try:
@@ -412,7 +400,6 @@ def call_llm(query: str, pages: list[CrawledPage], timeout: float) -> str:
                 if not isinstance(current_limit, (int, float, str)):
                     raise ValueError(f"the output limit {current_limit!r} is not a number")
                 retry_limit = int(current_limit) * retry_multiplier
-                debug(f"LLM returned empty length-limited response; retrying with output limit={retry_limit}")
                 if "max_completion_tokens" in payload:
                     payload["max_completion_tokens"] = retry_limit
                 elif "max_tokens" in payload:
@@ -425,7 +412,6 @@ def call_llm(query: str, pages: list[CrawledPage], timeout: float) -> str:
                 raise RuntimeError(f"LLM returned an empty answer: {response}")
     except (KeyError, IndexError, TypeError) as exc:
         raise RuntimeError(f"unexpected LLM response shape: {response}") from exc
-    debug(f"LLM returned {len(answer)} characters")
     return answer
 
 
@@ -446,20 +432,17 @@ def run_web_search(
     query: str,
     max_results: int | None = None,
     max_pages: int | None = None,
-    max_chars_per_page: int | None = None,
     timeout: float | None = None,
 ) -> dict[str, Any]:
     """Search, crawl and answer one query."""
     seconds = timeout if timeout is not None else float(os.environ.get("WEBSEARCH_TIMEOUT_SECONDS", "60"))
     result_count = max_results if max_results is not None else env_int("WEBSEARCH_MAX_RESULTS", 5)
     page_count = max_pages if max_pages is not None else env_int("WEBSEARCH_MAX_PAGES", 3)
-    page_chars = max_chars_per_page if max_chars_per_page is not None else env_int("WEBSEARCH_MAX_CHARS_PER_PAGE", 6000)
 
-    debug(f"run query={query!r} timeout={seconds}s")
     search_results = call_serpapi(query, result_count, seconds)
     if not search_results:
         raise RuntimeError("SerpAPI returned no usable organic results")
-    pages = asyncio.run(crawl_with_crawl4ai(search_results, query, page_count, page_chars))
+    pages = asyncio.run(crawl_with_crawl4ai(search_results, query, page_count, MAX_CHARS_PER_PAGE))
     if not any(page.content.strip() for page in pages):
         raise RuntimeError("Crawl4AI did not return any non-empty page content")
     answer = call_llm(query, pages, seconds)
@@ -473,17 +456,13 @@ def main() -> int:
     parser.add_argument("--env-file", help="Optional .env path. Defaults to ./env then judge/.env.")
     parser.add_argument("--max-results", type=int)
     parser.add_argument("--max-pages", type=int)
-    parser.add_argument("--max-chars-per-page", type=int)
     parser.add_argument("--timeout", type=float)
     parser.add_argument("--text", action="store_true", help="Print only the synthesized answer.")
-    parser.add_argument("--debug", action="store_true", help="Print stage progress to stderr.")
     args = parser.parse_args()
 
     discover_env_file(args.env_file)
-    global DEBUG
-    DEBUG = args.debug
     try:
-        output = run_web_search(args.query, args.max_results, args.max_pages, args.max_chars_per_page, args.timeout)
+        output = run_web_search(args.query, args.max_results, args.max_pages, args.timeout)
     except Exception as exc:  # noqa: BLE001 -- the CLI's contract is the JSON error object, whatever failed
         body: dict[str, Any] = {"ok": False, "error": str(exc), "query": args.query}
         if isinstance(exc, NotProvisionedError):
