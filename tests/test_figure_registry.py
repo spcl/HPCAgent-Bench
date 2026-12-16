@@ -58,7 +58,7 @@ def test_a_setup_name_resolves_to_a_registered_model_or_to_nothing() -> None:
     """`model_of` is the last resort for a CSV that predates the identity columns. It must return a
     tag the palette can shape, or the explicit `other` -- never a half-parsed fragment."""
     registered = set(study_tags.order("models"))
-    for setup in ("llr40-oss120b-c-skills", "cpf-kimi27sglang-fortran", "llr40-gpt-oss-120b-c", "llr4-qwen30b-c"):
+    for setup in ("llr40-oss120b-c-skills", "cpf-qwen38pp-fortran", "llr40-gpt-oss-120b-c", "llr4-qwen30b-c"):
         resolved = study_tags.model_of(setup)
         assert resolved in registered or resolved == "other", f"{setup} -> {resolved!r}"
 

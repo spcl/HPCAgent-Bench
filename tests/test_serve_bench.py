@@ -45,7 +45,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
 def test_run_writes_a_report_with_the_phases_the_pool_and_the_guards_verdict(tmp_path: pathlib.Path) -> None:
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    (tmp_path / "serve.env").write_text(env_spec.as_text(env_spec.render("experiment:kimi27sglang")))
+    (tmp_path / "serve.env").write_text(env_spec.as_text(env_spec.render("experiment:qwen38pp")))
     (tmp_path / "server-0.log").write_text("KV Cache is allocated. dtype: x, #tokens: 211200, KV size: 1 GB\n")
     args = argparse.Namespace(
         base=f"http://127.0.0.1:{server.server_port}", model="m", name="cfg", run_dir=tmp_path, api_up_s=12,
@@ -66,7 +66,7 @@ def test_run_writes_a_report_with_the_phases_the_pool_and_the_guards_verdict(tmp
 
 def test_submit_takes_one_to_three_configs(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit, match="1 to 3"):
-        serve_bench.submit("kimi27sglang", ["a", "b", "c", "d"], [20], 900)
+        serve_bench.submit("qwen38pp", ["a", "b", "c", "d"], [20], 900)
     seen: list[dict[str, str]] = []
 
     def fake(command: list[str], env: dict[str, str], check: bool) -> object:
@@ -74,11 +74,11 @@ def test_submit_takes_one_to_three_configs(monkeypatch: pytest.MonkeyPatch) -> N
         return argparse.Namespace(returncode=0)
 
     monkeypatch.setattr(serve_bench.subprocess, "run", fake)
-    assert serve_bench.submit("kimi27sglang", ["kimi-base", "kimi-ep4-triton"], [20, 40], 300) == 0
-    assert [one["SERVE_BENCH"] for one in seen] == ["kimi-base", "kimi-ep4-triton"]
+    assert serve_bench.submit("qwen38pp", ["qwen-pp-base", "qwen-pp-ep4-triton"], [20, 40], 300) == 0
+    assert [one["SERVE_BENCH"] for one in seen] == ["qwen-pp-base", "qwen-pp-ep4-triton"]
     assert seen[0] == {
-        "MODEL": "kimi27sglang",
-        "SERVE_BENCH": "kimi-base",
+        "MODEL": "qwen38pp",
+        "SERVE_BENCH": "qwen-pp-base",
         "BENCH_CONCURRENCY": "20 40",
         "BENCH_SECONDS": "300",
     }

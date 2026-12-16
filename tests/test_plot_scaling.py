@@ -145,7 +145,7 @@ def test_a_single_point_curve_draws_nothing_and_is_counted() -> None:
 def test_a_kernel_only_one_model_solved_is_out_of_the_overlay_and_named() -> None:
     """The shared panels use the kernels EVERY setup has; the small multiples keep the solo one."""
     rows = perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax")
-    rows += perfect_strong("mlscale-strong-kimi27sglang-hip", "dist_softmax")
+    rows += perfect_strong("mlscale-strong-qwen38pp-hip", "dist_softmax")
     rows += perfect_strong("mlscale-strong-qwen38-hip", "dist_moe_dispatch")
     curves = scaling.curves(frame(rows))
     assert scaling.common_kernels(curves, "strong") == {"dist_softmax"}
@@ -241,7 +241,7 @@ def test_only_the_latest_grade_of_a_kernel_enters_a_curve() -> None:
 def test_the_mode_falls_back_to_the_setup_name_when_a_row_does_not_state_it() -> None:
     """A CSV extracted before the column exists still splits weak from strong, by the setup key."""
     assert scaling.mode_of("mlscale-weak-qwen38-hip") == "weak"
-    assert scaling.mode_of("mlscale-strong-kimi27sglang-hip") == "strong"
+    assert scaling.mode_of("mlscale-strong-qwen38pp-hip") == "strong"
     assert scaling.mode_of("llr40-qwen38-c") == ""
     assert scaling.mode_of("mlscale-weak-qwen38-hip", "strong") == "strong"  # a stated mode wins
 

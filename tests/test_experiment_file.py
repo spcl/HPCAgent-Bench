@@ -24,7 +24,7 @@ from hpcagent_bench.cluster.experiment import (
 
 EXAMPLES = sorted((paths.ROOT / "experiments" / "examples").glob("*.yaml"))
 
-MINIMAL: dict[str, object] = {"base": "experiment", "kernels": {"tag": "llr40"}, "models": ["qwen38"]}
+MINIMAL: dict[str, object] = {"base": "experiment", "kernels": {"tag": "fx40"}, "models": ["qwen38"]}
 
 
 def write_run(tmp_path: pathlib.Path, mapping: dict[str, object]) -> pathlib.Path:
@@ -85,7 +85,7 @@ def launch_env_of(text: str) -> dict[str, str]:
 def test_a_minimal_run_compiles(tmp_path: pathlib.Path) -> None:
     compiler = run_ok(tmp_path)
     assert (compiler.base, compiler.models, compiler.languages) == ("experiment", ("qwen38",), ("base",))
-    assert compiler.kernels == ("tag", "llr40")
+    assert compiler.kernels == ("tag", "fx40")
 
 
 def test_missing_base_names_the_file_and_field(tmp_path: pathlib.Path) -> None:
@@ -113,12 +113,12 @@ def test_an_unknown_top_level_key_is_rejected_naming_it(tmp_path: pathlib.Path) 
 
 
 def test_kernels_needs_exactly_one_of_tag_or_file(tmp_path: pathlib.Path) -> None:
-    assert "exactly one" in run_err(tmp_path, {"kernels": {"tag": "llr40", "file": "x.txt"}})
+    assert "exactly one" in run_err(tmp_path, {"kernels": {"tag": "fx40", "file": "x.txt"}})
     assert "exactly one" in run_err(tmp_path, {"kernels": {}})
 
 
 def test_kernels_must_be_a_mapping(tmp_path: pathlib.Path) -> None:
-    assert "must be a mapping" in run_err(tmp_path, {"kernels": "llr40"})
+    assert "must be a mapping" in run_err(tmp_path, {"kernels": "fx40"})
 
 
 def test_an_empty_file_is_rejected(tmp_path: pathlib.Path) -> None:
@@ -145,8 +145,8 @@ def test_a_non_mapping_file_is_rejected(tmp_path: pathlib.Path) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "base: experiment\nbase: experiment\nkernels: {tag: llr40}\nmodels: [qwen38]\n",
-        "base: experiment\nkernels: {tag: llr40}\nmodels: [qwen38]\nsettings:\n  measurement:\n    repeat: 7\n    repeat: 8\n",
+        "base: experiment\nbase: experiment\nkernels: {tag: fx40}\nmodels: [qwen38]\n",
+        "base: experiment\nkernels: {tag: fx40}\nmodels: [qwen38]\nsettings:\n  measurement:\n    repeat: 7\n    repeat: 8\n",
     ],
 )
 def test_duplicate_yaml_keys_are_rejected_naming_the_key(tmp_path: pathlib.Path, text: str) -> None:
@@ -166,7 +166,7 @@ def test_an_unknown_tag_is_rejected_naming_the_field(tmp_path: pathlib.Path) -> 
 
 def test_a_tag_resolves_its_kernels_now(tmp_path: pathlib.Path) -> None:
     compiler = run_ok(tmp_path)
-    assert len(compiler.staged) == 40
+    assert len(compiler.staged) == len(tags.kernels_of("fx40")) == 9
 
 
 def test_a_missing_kernels_file_is_rejected(tmp_path: pathlib.Path) -> None:
@@ -586,7 +586,7 @@ def test_overlay_reloads_to_itself(tmp_path: pathlib.Path) -> None:
     compile_file(source, launch, overlay)
     assert yaml.safe_load(overlay.read_text(encoding="utf-8")) == {
         "base": "experiment",
-        "kernels": {"tag": "llr40", "staged": sorted(tags.kernels_of("llr40"))},
+        "kernels": {"tag": "fx40", "staged": sorted(tags.kernels_of("fx40"))},
         "models": ["qwen38"],
         "packets": ["none"],
         "resources": {},

@@ -137,7 +137,7 @@ def stamp(**identity: str) -> str:
 def test_a_registered_identity_draws_and_an_unregistered_value_is_named() -> None:
     """Every identity value that reaches the database can be coloured and labelled: the check names each value the
     vocabulary cannot, and passes a registered tuple."""
-    registered = stamp(STUDY="llr40", MODEL="qwen38", LANGUAGE="c", DEVICE="cpu", PACKET="caveman", ENABLED="true")
+    registered = stamp(STUDY="fx40", MODEL="qwen38", LANGUAGE="c", DEVICE="cpu", PACKET="caveman", ENABLED="true")
     assert unregistered_values("ok", registered) == []
     wrong = stamp(STUDY="gradesmoke", MODEL="qwen38", LANGUAGE="c", DEVICE="cpu", PACKET="caveman+no-such-packet")
     assert unregistered_values("bad", wrong) == [
