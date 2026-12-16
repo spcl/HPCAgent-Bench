@@ -17,6 +17,7 @@ Marked ``integration``: it emits the whole registry, far too slow for the defaul
 """
 
 import pathlib
+import re
 import tempfile
 
 import pytest
@@ -30,6 +31,7 @@ from hpcagent_bench.translators.numpyto_common.frontend import HELPERS_KEPT_DISA
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR
 from hpcagent_bench.translators.numpyto_common.targets import TARGETS
 from tests.translators.bench_yaml import corpus_shard, numpy_py_for
+from tests.translators.kept_refusals import REASONS, REFUSED
 
 #: One writer per backend family: ``c`` writes the C and C++ files, ``fortran`` and ``numba`` their own.
 NATIVE_TARGETS = ("c", "fortran", "numba")
@@ -68,10 +70,18 @@ def emit_kept(spec: BenchSpec, target: str) -> None:
 @pytest.mark.integration
 @pytest.mark.parametrize(("key", "target"), CASES, ids=[f"{key.rsplit('/', 1)[-1]}-{target}" for key, target in CASES])
 def test_kernel_emits_on_the_kept_helper_path(key: str, target: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The kernel emits to the target with its helpers kept, so no inline retry is needed."""
+    """The kernel emits to the target with its helpers kept, so no inline retry is needed, or it is refused by exactly
+    the reason :data:`REFUSED` names for it: a refusal for another reason, or none, fails."""
     assert not HELPERS_KEPT_DISABLED.get()
     monkeypatch.setattr(frontend, "build_kernel_ir", build_kept_only)
+    case = f"{key.rsplit('/', 1)[-1]}-{target}"
+    reason = REFUSED.get(case)
     try:
         emit_kept(BenchSpec.load(key), target)
     except Exception as exc:
-        pytest.fail(f"{type(exc).__name__}: {str(exc)[:300]}", pytrace=False)
+        message = str(exc)
+        if reason is not None and re.search(REASONS[reason], message):
+            return
+        pytest.fail(f"{type(exc).__name__}: {message[:300]} (expected: {reason})", pytrace=False)
+    if reason is not None:
+        pytest.fail(f"{case} emits on the kept path now: drop it from kept_refusals.REFUSED ({reason})")
