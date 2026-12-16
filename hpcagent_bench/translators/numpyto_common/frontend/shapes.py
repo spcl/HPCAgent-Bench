@@ -441,6 +441,20 @@ def call_name(call: ast.Call) -> str | None:
     return func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
 
 
+def is_predicate_array(node: ast.expr) -> bool:
+    """Whether ``node`` is a mask by construction: a comparison, or ``&``, ``|``, ``^``, ``~``, ``not`` of masks.
+
+    The element dtype of ``(ldcum != 0) & (plude > RLMIN)`` is bool whatever it compares; reading it off the first
+    declared array it names made it int32 (cloudsc_monolith's ``detrain``)."""
+    if isinstance(node, ast.Compare):
+        return True
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.BitAnd, ast.BitOr, ast.BitXor)):
+        return is_predicate_array(node.left) and is_predicate_array(node.right)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.Invert, ast.Not)):
+        return is_predicate_array(node.operand)
+    return False
+
+
 def shape_from_expression(
     fn: ast.FunctionDef, node: ast.expr, arr_by: dict[str, ArrayDesc], seen: set[str] | None = None
 ) -> tuple[tuple[str, ...], str] | None:
@@ -474,7 +488,7 @@ def shape_from_expression(
                 declared[operand.id] = shape_tuple_string(tuple(str(s) for s in local[0]))
                 known[operand.id] = ArrayDesc(name=operand.id, dtype=local[1], shape=tuple(str(s) for s in local[0]))
     # A comparison is a mask whatever it compares: ``safe_div(a, b, b > 0.0, 1.0)`` hands the helper a bool array.
-    dtype = "bool" if isinstance(node, ast.Compare) else expr_array_dtype(node, known)
+    dtype = "bool" if is_predicate_array(node) else expr_array_dtype(node, known)
     if dtype is None:
         return None
     shape_str = shape_from_iter_extent(node, declared, route_calls=True)

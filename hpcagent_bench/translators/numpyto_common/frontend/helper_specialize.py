@@ -158,7 +158,7 @@ def call_arg_key(arg: ast.expr, kernel_fn: ast.FunctionDef, arr_by: dict[str, Ar
     """What a call argument contributes to a helper's specialisation key.
 
     A constant is folded into the body, and an array's extents are emitted as constants, so two
-    sites disagreeing on either need two helpers. Keying on the argument's NAME instead would
+    sites disagreeing on either, or on the array's dtype, need two helpers. Keying on the argument's NAME instead would
     split sites that agree, and keying on nothing (the argument's shape being unresolvable) merges
     sites that do not -- mamba2 calls ``_segsum`` on two differently shaped locals, and one body
     cannot serve both.
@@ -166,7 +166,10 @@ def call_arg_key(arg: ast.expr, kernel_fn: ast.FunctionDef, arr_by: dict[str, Ar
     if isinstance(arg, ast.Constant):
         return arg.value
     resolved = resolve_array_ref(kernel_fn, arg, arr_by)
-    return resolved[0] if resolved is not None else ast.unparse(arg)
+    # The element dtype is part of the key as well: a C function has one pointer type per parameter and a dace program
+    # one declared dtype, so a bool mask at one site and a float64 mask at another need two helpers (cloudsc_monolith's
+    # ``add_where``: ``Argument "mask" is declared bool but "mask" holds float64``).
+    return (*resolved[0], f"<{resolved[1]}>") if resolved is not None else ast.unparse(arg)
 
 
 def specialise_helper_by_call_signature(
