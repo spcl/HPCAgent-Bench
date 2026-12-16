@@ -288,15 +288,13 @@ role_binds() {
     # The judge image holds an editable install of hpcagent_bench pointing at /opt/hpcagent-bench and no code of
     # it: every role that runs that image (the judge and each helper step importing the package) mounts the
     # checkout there. The agent and the engine run other images and never see it there.
-    # A site directory outside the checkout (HPCAGENT_BENCH_EXPERIMENTS_DIR: experiments.yaml, studies.yaml, tags) is read by
+    # The site directory (HPCAGENT_BENCH_EXPERIMENTS_DIR: experiments.yaml, studies.yaml, tags) is read by
     # the package at import, so it is mounted read-only at its own path beside the checkout.
     case "${role}" in
         agent* | vllm* | inference*) ;;
         *)
             printf '%s:%s\n' "${HPCAGENT_BENCH_REPO}" "${JUDGE_PACKAGE_MOUNT}"
-            if [[ -n "${HPCAGENT_BENCH_EXPERIMENTS_DIR:-}" ]]; then
-                printf '%s:%s:ro\n' "${HPCAGENT_BENCH_EXPERIMENTS_DIR}" "${HPCAGENT_BENCH_EXPERIMENTS_DIR}"
-            fi
+            printf '%s:%s:ro\n' "${HPCAGENT_BENCH_EXPERIMENTS_DIR:?helpers/scripts/site_dir.sh exports it}" "${HPCAGENT_BENCH_EXPERIMENTS_DIR}"
             ;;
     esac
     # The plugins and the checkout's launch hook, read-only for every role that runs benchmark code (an agent able

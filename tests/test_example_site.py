@@ -7,6 +7,7 @@ fresh interpreter with ``HPCAGENT_BENCH_EXPERIMENTS_DIR`` set to the example."""
 
 import fnmatch
 import os
+import pathlib
 import subprocess
 import sys
 import tomllib
@@ -82,7 +83,30 @@ def test_every_file_of_the_example_site_is_wheel_package_data() -> None:
     with (paths.ROOT / "pyproject.toml").open("rb") as handle:
         globs = tomllib.load(handle)["tool"]["setuptools"]["package-data"]["hpcagent_bench"]
     shipped = [
-        path.relative_to(paths.PACKAGE).as_posix() for path in sorted(paths.EXAMPLE_SITE.rglob("*")) if path.is_file()
+        path.relative_to(paths.PACKAGE).as_posix()
+        for path in sorted(paths.EXAMPLE_SITE.rglob("*"))
+        if path.is_file() and path.name != ".gitignore"
     ]
     assert shipped
     assert [name for name in shipped if not any(fnmatch.fnmatch(name, pattern) for pattern in globs)] == []
+
+
+def test_the_launcher_scripts_default_to_the_site_python_defaults_to() -> None:
+    """One default: ``helpers/scripts/site_dir.sh``, which every launcher script sources, names the directory
+    :data:`hpcagent_bench.paths.EXAMPLE_SITE` is, so the shell and Python cannot read different sites."""
+    env = {key: value for key, value in os.environ.items() if key != paths.EXPERIMENTS_ENV}
+    done = subprocess.run(
+        [
+            "bash",
+            "-c",
+            '. "$1"; printf %s "${HPCAGENT_BENCH_EXPERIMENTS_DIR}"',
+            "_",
+            str(paths.ROOT / "helpers/scripts/site_dir.sh"),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert pathlib.Path(done.stdout).resolve() == paths.EXAMPLE_SITE.resolve()
