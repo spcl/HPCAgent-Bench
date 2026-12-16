@@ -19,7 +19,7 @@ esac
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
 tar_name="trivy_${TRIVY_VERSION}_Linux-${arch}.tar.gz"
-curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "${tmp}/${tar_name}" \
+curl -fsSL --retry 5 --retry-delay 10 -o "${tmp}/${tar_name}" \
     "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${tar_name}"
 (cd "${tmp}" && printf '%s  %s\n' "${sha}" "${tar_name}" | sha256sum -c -)
 tar -xzf "${tmp}/${tar_name}" -C "${tmp}" trivy
