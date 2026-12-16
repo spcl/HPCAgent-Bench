@@ -220,9 +220,13 @@ def test_every_builtin_checks_its_definition(
     assert premises.lookup(name).holds(np.asarray(value), MappingProxyType(params), data) is expected
 
 
+#: The Lean primitives the builtins are defined through (dace's BOUND, ORDER, DISTINCT and its segment group).
+LEAN_PRIMITIVES = frozenset({"bound", "order", "distinct", "segment_of"})
+
+
 def test_every_builtin_is_tested_and_its_lean_definition_is_the_file_s() -> None:
     lines = set(LEAN.read_text(encoding="utf-8").splitlines())
-    defined = {line.split()[1] for line in lines if line.startswith("def ")}
+    defined = {line.split()[1] for line in lines if line.startswith("def ")} - LEAN_PRIMITIVES
     assert defined == {premise.name for premise in premises.BUILTINS}
     for premise in premises.BUILTINS:
         assert premise.lean in lines, premise.name
