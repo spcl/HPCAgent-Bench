@@ -4,8 +4,6 @@
 
 import ast
 import copy
-import operator
-import os
 import re
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -114,10 +112,8 @@ from hpcagent_bench.translators.numpyto_common.statement_desugar import DesugarA
 
 __all__ = [
     "INL_RE",
-    "INVARIANT_ENV",
     "LOWER_PHASES",
     "LoweringContext",
-    "assert_lowering_invariants",
     "dtype_verdict",
     "elementwise_store",
     "fix_real_scalar_dtypes",
@@ -1269,60 +1265,6 @@ LOWER_PHASES: list[tuple[str, Callable[["LoweringContext"], None]]] = [
     ("lower-helpers", lp_lower_helpers),
 ]
 
-#: Environment flag that turns on the between-phase invariant checks below.
-#: Off by default (production emit pays nothing); flip it on to localise a
-#: pipeline regression to the exact phase that corrupted the shared state.
-INVARIANT_ENV = "HPCAGENT_BENCH_LOWER_INVARIANTS"
-
-
-def assert_lowering_invariants(phase_name: str, ctx: LoweringContext) -> None:
-    """Check the cross-phase invariants that must hold after ``phase_name``.
-
-    Debug-only (gated by :data:`INVARIANT_ENV`). Every failure names the phase
-    that broke it, so a side-table assigned the wrong container type or an AST
-    the context stopped tracking is caught at the phase boundary that introduced
-    it -- not later, as an inscrutable emit-time ``KeyError`` or ``AttributeError``.
-    """
-    kir = ctx.kir
-    # The context's tree handle must remain the kir's tree: a phase that rebuilds
-    # the AST has to write it back to both, or later phases rewrite an orphan.
-    if ctx.tree is not kir.tree:
-        raise AssertionError(
-            f"lowering invariant after '{phase_name}': ctx.tree no "
-            "longer aliases ctx.kir.tree (a phase rebuilt the AST "
-            "without writing it back to both handles)"
-        )
-    if not isinstance(kir.tree, ast.FunctionDef):
-        raise AssertionError(
-            f"lowering invariant after '{phase_name}': kir.tree is {type(kir.tree).__name__}, expected ast.FunctionDef"
-        )
-    # The typed side-tables keep their declared container type -- a phase that
-    # assigns the wrong shape surfaces here, not at the emitter reader.
-    for fld, typ in (
-        ("int_locals", list),
-        ("local_dtypes", dict),
-        ("zeros_locals", dict),
-        ("zeros_fills", dict),
-        ("scalar_call_temps", list),
-        ("reassign_shapes", dict),
-    ):
-        val_ = operator.attrgetter(fld)(kir)
-        if not isinstance(val_, typ):
-            raise AssertionError(
-                f"lowering invariant after '{phase_name}': kir.{fld} is {type(val_).__name__}, expected {typ.__name__}"
-            )
-    # The AST stays structurally well-formed: a rewriter that leaves a bad field
-    # (a raw string where a node belongs, a Call missing args) fails to unparse.
-    # Unparse a fixed-up copy -- synthetic nodes legitimately lack ``lineno``
-    # mid-lowering, so filling locations on a throwaway keeps the check about
-    # structure (and leaves the real tree untouched).
-    try:
-        ast.unparse(ast.fix_missing_locations(copy.deepcopy(kir.tree)))
-    except Exception as exc:
-        raise AssertionError(
-            f"lowering invariant after '{phase_name}': kir.tree does not round-trip through ast.unparse ({exc})"
-        ) from exc
-
 
 def dtype_verdict(tag: str) -> str | None:
     """``"complex"`` / ``"real"`` for a dtype token, ``None`` for one that names no width here.
@@ -1462,11 +1404,7 @@ def lower(
     :data:`lib_nodes.SORT_LIBRARY_MARKER` (qsort / std::sort / Fortran qsort); without it only a 1-D
     ``np.sort`` lowers (DaCe). ``lapack_library`` (numpyto_c only) renders ``np.linalg.solve`` as
     :data:`lib_nodes.SOLVE_LIBRARY_MARKER` -- LAPACK ``?gesv`` -- instead of the Gauss-Jordan loop nest.
-
-    Set :data:`INVARIANT_ENV` in the environment to run
-    :func:`assert_lowering_invariants` after every phase.
     """
-    check = assert_lowering_invariants if INVARIANT_ENV in os.environ else None
     # One lower() call == one translation unit, so this is where the lib_nodes scratch-name
     # counters start over; leaving them running makes the text depend on emission order.
     reset_temp_counters()
@@ -1481,8 +1419,6 @@ def lower(
     ctx.sibling_scalar_helpers = set(scalar_helpers or ())
     for name_, phase in LOWER_PHASES:
         phase(ctx)
-        if check is not None:
-            check(name_, ctx)
     # The phases promote body shape names to symbols (:func:`promote_free_names_to_params`,
     # :func:`promote_shape_symbols_to_params`), which the manifest never saw. Re-stamp so a
     # promoted dimension carries the same positivity as a declared one.
