@@ -19,6 +19,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_params import (
     ScalarTyper,
     boolean_valued_argument,
     infer_helper_params,
+    once_bound_value,
     tuple_returns,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.helper_shapes import (
@@ -161,15 +162,23 @@ def scalar_dtype(
     )
 
 
-def array_dtype(value: ast.expr, hfn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> str | None:
-    """The dtype of an array-valued expression, from the arrays it reads (parameters and resolvable locals), or
-    ``None`` when an operand does not resolve."""
+def array_dtype(
+    value: ast.expr, hfn: ast.FunctionDef, arr_by: dict[str, ArrayDesc], seen: frozenset[str] = frozenset()
+) -> str | None:
+    """The dtype of an array-valued expression, from the arrays it reads (parameters, resolvable locals, and a local
+    bound once to an array expression, typed by that expression), or ``None`` when an operand does not resolve."""
     known = dict(arr_by)
     for n in walk_nodes(value):
-        if isinstance(n, ast.Name) and n.id not in known:
-            ref = resolve_array_ref(hfn, n, arr_by)
-            if ref is not None:
-                known[n.id] = ArrayDesc(name=n.id, dtype=ref[1], shape=tuple(str(d) for d in ref[0]))
+        if not isinstance(n, ast.Name) or n.id in known or n.id in seen:
+            continue
+        ref = resolve_array_ref(hfn, n, arr_by)
+        if ref is not None:
+            known[n.id] = ArrayDesc(name=n.id, dtype=ref[1], shape=tuple(str(d) for d in ref[0]))
+            continue
+        bound = once_bound_value(hfn, n.id)
+        dtype = array_dtype(bound, hfn, arr_by, seen | {n.id}) if bound is not None else None
+        if dtype is not None:
+            known[n.id] = ArrayDesc(name=n.id, dtype=dtype, shape=())
     return expr_array_dtype(value, known)
 
 
@@ -220,11 +229,19 @@ def tuple_elements(
                     f"helper {hfn.name!r} returns {ast.unparse(value)!r} as element {k} of a tuple, "
                     f"and its extent does not resolve, so no out-parameter can be sized for it"
                 )
-            if iter_extent_of(value, table) is not None:
-                raise NotImplementedError(
-                    f"helper {hfn.name!r} returns {ast.unparse(value)!r} as element {k} of a tuple, an array "
-                    f"whose dtype its expression does not give, so its out-parameter has no type"
-                )
+            extent = iter_extent_of(value, table)
+            if extent is not None:
+                # An array computed in the return (or bound to a local the body computes it into) is sized by the
+                # extent calculus and typed by the arrays it reads.
+                dtype = array_dtype(value, folded, harr_by)
+                if dtype is None:
+                    raise NotImplementedError(
+                        f"helper {hfn.name!r} returns {ast.unparse(value)!r} as element {k} of a tuple, an array "
+                        f"whose dtype its expression does not give, so its out-parameter has no type"
+                    )
+                shape = tuple(fold_caller_shape_reads(ast.unparse(d), harr_by) for d in extent)
+                seen.add(TupleElement(shape, dtypes.compute_dtype(dtype), scalar=False))
+                continue
             seen.add(
                 TupleElement(
                     (SCALAR_BUFFER,),
