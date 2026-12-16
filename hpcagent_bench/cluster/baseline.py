@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 from hpcagent_agent.coded import Coded
 
-from hpcagent_bench import flags, paths, run_layout, tags
+from hpcagent_bench import config, flags, paths, run_layout, tags
 from hpcagent_bench.cluster import jobs, render_pool
 from hpcagent_bench.columns import FRAMEWORKS
 from hpcagent_bench.cpf import cache as cpf_cache
@@ -293,7 +293,7 @@ def record_failure(sweep: Sweep, kernel: str, status: str, error: str) -> None:
             {
                 "run": sweep.run_label, "column": sweep.column, "kernel": kernel, "preset": sweep.preset,
                 "datatype": kernel_datatype(kernel, sweep.datatype or None), "validated": 0, "status": status, "failure": status,
-                "error": error, "build": sweep.environ.get("HPCAGENT_BENCH_RECORD_BUILD"),
+                "error": error, "build": config.current().record.build or None,
             }
         ],
     )  # fmt: skip
@@ -326,19 +326,22 @@ def build_root(sweep: Sweep, rank: jobs.Rank) -> pathlib.Path:
 
 def rank_environment(sweep: Sweep, rank: jobs.Rank, cpus: set[int]) -> dict[str, str]:
     """The environment of this rank's kernels: the cache roots, DaCe's two caches keyed by column and commit, the
-    graded thread count (one per core of ``cpus``, the rank's slot), a device, and the build label every row
-    carries."""
+    graded thread count (one per core of ``cpus``, the rank's slot), a device, and the run file holding the shard DB
+    of a managed sweep and the build label every row carries (the caller's ``record.build``, else the dace
+    commit)."""
     env = dict(sweep.environ)
     env["OMP_NUM_THREADS"] = str(len(cpus)) if cpus else env.get("SLURM_CPUS_PER_TASK") or str(cores_per_socket(env))
     env = shell_environment(sweep.opt / "helpers" / "scripts" / "cache_env.sh", env)
+    sha = dace_sha()
+    record: dict[str, object] = {"record.build": config.current().record.build or f"dace {sha}"}
     if dataclasses.replace(sweep, environ=env).managed:
         db_dir = sweep.out_root / "db" / sweep.column
         db_dir.mkdir(parents=True, exist_ok=True)
-        env["HPCAGENT_BENCH_RECORD_DB_PATH"] = str(db_dir / run_layout.DB_FILENAME)
+        record["record.db_path"] = str(db_dir / run_layout.DB_FILENAME)
+    with config.scoped(record):
+        env[config.RUN_ENV] = config.environment()[config.RUN_ENV]
     env.update(OMPI_MCA_pml="ob1", OMPI_MCA_btl="self,vader,tcp", PMIX_MCA_gds="hash")
     env.update(UCX_VFS_ENABLE="n", HWLOC_COMPONENTS="-gl", MPI4PY_RC_INITIALIZE="0")
-    sha = dace_sha()
-    env.setdefault("HPCAGENT_BENCH_RECORD_BUILD", f"dace {sha}")
     harness = paths.git_head(sweep.opt, short=True)
     print(f"canon {sweep.column} rank {rank.index}: dace @{sha} harness {harness or 'notree'}")
     env["DACE_BUILD_CACHE_DIR"] = str(pathlib.Path(env["JIT_CACHE_ROOT"]) / f"dace_bc_{sweep.column}_{sha}")

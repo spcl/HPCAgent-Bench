@@ -607,28 +607,29 @@ def launch_value(dotted: str, text: str) -> object:
 LAUNCH_NAMES = {config.env_name(dotted): dotted for dotted in config.FIELDS}
 
 
-def freeze(env_file: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
-    """Freeze run file ``out`` from a setup's launch env file: every line naming a config key sets it over
-    config.yaml's tree (the last line of a key wins, as sourcing the file does); ``out``."""
-    tree = copy.deepcopy(yaml_defaults())
-    for line in env_file.read_text(encoding="utf-8").splitlines():
+def freeze(resolved: pathlib.Path, out: pathlib.Path, base: pathlib.Path | None = None) -> pathlib.Path:
+    """Freeze run file ``out`` from a resolved launch env: ``KEY=value`` lines as the launching shell resolved them
+    (sourced, ``${VAR}`` expanded) and ``-KEY`` lines, over run file ``base`` (else config.yaml). A line naming a
+    config key sets it, a ``-KEY`` line puts it back to config.yaml's value, the last line of a key wins and every
+    other line is left alone. Returns ``out``."""
+    tree = resolved_tree(base) if base is not None else copy.deepcopy(yaml_defaults())
+    for line in resolved.read_text(encoding="utf-8").splitlines():
+        if line.startswith("-") and line[1:].strip() in LAUNCH_NAMES:
+            dotted = LAUNCH_NAMES[line[1:].strip()]
+            config.nest(tree, dotted, config.jsonable(config.default_value(dotted)))
+            continue
         name, sep, text = line.partition("=")
-        dotted = LAUNCH_NAMES.get(name.strip()) if sep else None
-        if dotted is not None:
-            config.nest(tree, dotted, config.jsonable(launch_value(dotted, shell_word(text))))
+        if sep and name in LAUNCH_NAMES:
+            config.nest(tree, LAUNCH_NAMES[name], config.jsonable(launch_value(LAUNCH_NAMES[name], text)))
     return write_run(out, tree)
 
 
-def shell_word(text: str) -> str:
-    """An env-file value as sourcing it yields: one shell word, its quotes removed (``''`` for an empty value)."""
-    words = shlex.split(text) if text.strip() else []
-    return words[0] if len(words) == 1 else text
-
-
 def write_run(path: pathlib.Path, tree: Mapping[str, Any]) -> pathlib.Path:
-    """Freeze run file ``path`` (read-only) holding the ``config`` block ``tree``, validated whole; ``path``."""
+    """Freeze run file ``path`` (read-only) holding the ``config`` block ``tree``, validated whole, and returns ``path``. An
+    earlier file there (a requeued step's) is replaced."""
     Settings.model_validate(tree)
     path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
     path.write_text(json.dumps({"config": config.jsonable(tree)}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     path.chmod(0o444)
     return path
@@ -649,10 +650,10 @@ def assignment_value(dotted: str, text: str) -> object:
     return config.validate_value(dotted, value)
 
 
-def derive(run: pathlib.Path, out: pathlib.Path, assignments: list[str]) -> pathlib.Path:
-    """Freeze ``out``: run file ``run`` with ``dotted=value`` assignments over it (what a launch step computes at
-    run time, for its children); ``out``."""
-    tree = resolved_tree(run)
+def derive(run: pathlib.Path | None, out: pathlib.Path, assignments: list[str]) -> pathlib.Path:
+    """Freeze ``out``: run file ``run`` (else config.yaml) with ``dotted=value`` assignments over it (what a launch
+    step computes at run time, for its children). Returns ``out``."""
+    tree = resolved_tree(run) if run is not None else copy.deepcopy(yaml_defaults())
     for assignment in assignments:
         dotted, sep, text = assignment.partition("=")
         if not sep:
@@ -687,8 +688,8 @@ def shell_declarations(run: pathlib.Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``hpcagent-bench experiment template [--out FILE]`` and ``check FILE``; for launch scripts ``shell RUN`` and
-    ``derive --out OUT RUN dotted=value...``."""
+    """``hpcagent-bench experiment template [--out FILE]`` and ``check FILE``. For launch scripts ``shell RUN``,
+    ``freeze --out OUT [--base RUN] RESOLVED`` and ``derive --out OUT [--base RUN] dotted=value...``."""
     parser = argparse.ArgumentParser(prog="hpcagent-bench experiment", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     write = sub.add_parser("template", help="write the experiment file template (stdout without --out)")
@@ -697,12 +698,13 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("file", type=pathlib.Path)
     shell = sub.add_parser("shell", help="a run file's keys as read-only shell declarations, for eval")
     shell.add_argument("run", type=pathlib.Path)
-    frozen = sub.add_parser("freeze", help="freeze a setup's launch env file into a run file; prints its path")
+    frozen = sub.add_parser("freeze", help="freeze a resolved launch env into a run file and print its path")
     frozen.add_argument("--out", type=pathlib.Path, required=True)
-    frozen.add_argument("env", type=pathlib.Path)
-    derived = sub.add_parser("derive", help="freeze a run file with assignments over another; prints its path")
+    frozen.add_argument("--base", type=pathlib.Path, help="the run file the lines go over (default config.yaml)")
+    frozen.add_argument("resolved", type=pathlib.Path)
+    derived = sub.add_parser("derive", help="freeze a run file with assignments over another and print its path")
     derived.add_argument("--out", type=pathlib.Path, required=True)
-    derived.add_argument("run", type=pathlib.Path)
+    derived.add_argument("--base", type=pathlib.Path, help="the run file the assignments go over (default config.yaml)")
     derived.add_argument("assignments", nargs="*")
     args = parser.parse_args(argv)
     if args.command == "shell":
@@ -710,14 +712,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "freeze":
         try:
-            print(freeze(args.env, args.out))
+            print(freeze(args.resolved, args.out, args.base))
         except (ExperimentFileError, pydantic.ValidationError) as exc:
-            print(f"run file: {args.env}: {exc}", file=sys.stderr)
+            print(f"run file: {args.resolved}: {exc}", file=sys.stderr)
             return 2
         return 0
     if args.command == "derive":
         try:
-            print(derive(args.run, args.out, args.assignments))
+            print(derive(args.base, args.out, args.assignments))
         except (ExperimentFileError, KeyError, ValueError) as exc:
             print(f"run file: {exc}", file=sys.stderr)
             return 2

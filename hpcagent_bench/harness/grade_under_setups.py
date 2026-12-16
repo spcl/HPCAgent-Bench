@@ -11,14 +11,14 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import Any, NotRequired, TypedDict
+from typing import Any
 
 import pydantic
 import pydantic.dataclasses
 import yaml
 from hpcagent_agent.driver import harnesses
 
-from hpcagent_bench import config, experiments, paths
+from hpcagent_bench import config, experiments, paths, run_file
 from hpcagent_bench.categories import Residency, SourceMode, Track
 from hpcagent_bench.harness.grade_records import Score
 from hpcagent_bench.harness.grade_verify import VerifyResult
@@ -56,7 +56,6 @@ __all__ = [
     "Grading",
     "Item",
     "Launch",
-    "LaunchDocument",
     "Scaling",
     "Scorer",
     "SetupEnvMissing",
@@ -262,21 +261,6 @@ class SetupEnvMissing(LookupError):
     """A recorded setup whose grading keys cannot be rebuilt: no env file, and ``submit.sh`` cannot stage it."""
 
 
-class LaunchDocument(TypedDict):
-    """The optional and required fields of the YAML document staging one recorded launch."""
-
-    base: str
-    kernels: dict[str, str]
-    models: list[str]
-    languages: list[str]
-    packets: list[str]
-    experiment: str
-    offload: NotRequired[str]
-    offload_residency: NotRequired[str]
-    harnesses: NotRequired[list[str]]
-    setup_suffix: NotRequired[str]
-
-
 @dataclasses.dataclass(frozen=True, slots=True)
 class Launch:
     """The ``submit.sh`` knobs a recorded setup was staged with, read back from its name (packet dropped: no packet
@@ -300,26 +284,23 @@ class Launch:
         harness = f"-{self.harness}" if self.harness else ""
         return f"{self.experiment}-{self.model}-{self.language}{offload}{harness}{self.suffix}"
 
-    def run_doc(self) -> LaunchDocument:
-        """This launch as an experiment YAML mapping: what :func:`staged_env` writes for
-        ``submit.sh --experiment`` (the packet stays dropped: no packet carries a key a
-        final grade reads)."""
-        doc: LaunchDocument = {
-            "base": self.base,
-            "kernels": {"tag": self.tag},
-            "models": [self.model],
-            "languages": [self.language],
-            "packets": ["none"],
-            "experiment": self.experiment,
-        }
-        if self.offload:
-            doc["offload"] = self.offload
-            doc["offload_residency"] = self.residency.text
-        if self.harness:
-            doc["harnesses"] = [self.harness]
-        if self.suffix:
-            doc["setup_suffix"] = self.suffix
-        return doc
+    def run_doc(self) -> run_file.Experiment:
+        """This launch as an experiment file: what :func:`staged_env` writes for ``submit.sh --experiment`` (the
+        packet stays dropped: no packet carries a key a final grade reads)."""
+        return run_file.Experiment(
+            run=run_file.Run(
+                base=self.base,
+                kernels=run_file.Kernels(tag=self.tag),
+                models=(self.model,),
+                languages=(self.language,),
+                packets=("none",),
+                harnesses=(self.harness,) if self.harness else run_file.Run().harnesses,
+                offload=self.offload,
+                offload_residency=self.residency.text if self.offload else "host",
+                experiment=self.experiment,
+                setup_suffix=self.suffix,
+            )
+        )
 
 
 def launch_of(setup: str) -> Launch | None:
@@ -366,12 +347,15 @@ def staged_env(setup: str) -> pathlib.Path:
         raise SetupEnvMissing(f"{setup}: no env file, and its name is not one submit.sh stages")
     out = pathlib.Path(staging_root().name) / setup
     out.mkdir(exist_ok=True)  # a failed staging is not cached
-    run_file = out / "regrade-run.yaml"
-    run_file.write_text(yaml.safe_dump(launch.run_doc(), sort_keys=True), encoding="utf-8")
+    experiment_file = out / "regrade-run.yaml"
+    experiment_file.write_text(
+        yaml.safe_dump(launch.run_doc().model_dump(mode="json", exclude_defaults=True), sort_keys=True),
+        encoding="utf-8",
+    )
     environment = {name: value for name, value in os.environ.items() if name not in LAUNCH_SCRUB}
     environment |= {"ENV_ONLY": str(out), "HPCAGENT_BENCH_HOST_PYTHON": sys.executable}
     run = subprocess.run(
-        ["bash", str(SUBMIT_SH), "--experiment", str(run_file)],
+        ["bash", str(SUBMIT_SH), "--experiment", str(experiment_file)],
         env=environment,
         capture_output=True,
         text=True,

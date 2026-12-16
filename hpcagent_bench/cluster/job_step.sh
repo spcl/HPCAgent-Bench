@@ -16,7 +16,8 @@
 #                               stacks of threads the task does not own (native_call.thread_stack_reserve).
 #                               The interpreter is the image's in the judge EDF, else JOB_STEP_PYTHON
 #                               (default ${HPCAGENT_BENCH_PYTHON:-python3}). JOB_STEP_ENV holds the NAME=value pairs
-#                               a container step must be handed (its environment is sanitised).
+#                               a container step must be handed (its environment is sanitised). The config keys among
+#                               them reach the step through its run file (job_step_run_file), HPCAGENT_BENCH_RUN.
 # job_step_paths <flag>... -- <argv>
 #                               sets JOB_STEP_ARGS to <argv> with the value of every <flag> (`--flag value` or
 #                               `--flag=value`) made absolute: a container step starts in the image's workdir.
@@ -31,6 +32,10 @@
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
 # SUBMITTER's core limit, so the floor has to be set here.
 ulimit -c 0
+#: The checkout this file belongs to: its .cache holds the step run files, and every step's container mounts it.
+JOB_STEP_CHECKOUT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+# The batch shell freezes each step's run file with the host interpreter.
+. "${JOB_STEP_CHECKOUT}/helpers/scripts/host_python.sh"
 JOB_STEP_EDF=""
 JOB_STEP_ENV=()
 JOB_STEP_ARGS=()
@@ -115,7 +120,28 @@ job_step() {
     else
         env_args+=(JOB_STEP_PYTHON="${JOB_STEP_PYTHON:-${HPCAGENT_BENCH_PYTHON:-python3}}")
     fi
-    srun "${srun_args[@]}" env "${env_args[@]}" "${JOB_STEP_ENV[@]}" bash -c "${JOB_STEP_SCRIPT}" _ "$@"
+    local step_run
+    step_run="$(job_step_run_file "${env_args[@]}" "${JOB_STEP_ENV[@]}")" || return 2
+    srun "${srun_args[@]}" env "${env_args[@]}" "${JOB_STEP_ENV[@]}" HPCAGENT_BENCH_RUN="${step_run}" \
+        bash -c "${JOB_STEP_SCRIPT}" job-step "$@"
+}
+
+# job_step_run_file <NAME=value>... -> the run file a step reads (hpcagent_bench.run_file): the config keys among
+# the pairs over the batch shell's own run file (HPCAGENT_BENCH_RUN, else config.yaml), frozen under the checkout's
+# .cache (JOB_STEP_CHECKOUT).
+job_step_run_file() {
+    local dir="${JOB_STEP_CHECKOUT}/.cache/run" resolved pair
+    mkdir -p -- "${dir}"
+    resolved="$(mktemp "${dir}/resolved.XXXXXX")"
+    for pair in "$@"; do
+        [[ "${pair}" != *=* ]] || printf '%s\n' "${pair}"
+    done >"${resolved}"
+    "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file freeze \
+        --out "${dir}/step-${SLURM_JOB_ID:-local}-${RANDOM}${RANDOM}.json" \
+        ${HPCAGENT_BENCH_RUN:+--base "${HPCAGENT_BENCH_RUN}"} "${resolved}"
+    local status=$?
+    rm -f -- "${resolved}"
+    return "${status}"
 }
 
 job_step_core_mask() {

@@ -27,7 +27,7 @@ import pytest
 import yaml
 from hpcagent_agent import judge_key
 
-from hpcagent_bench import config, paths, protocols, spec
+from hpcagent_bench import config, paths, protocols, run_file, spec
 from hpcagent_bench.categories import Language, Residency, SourceMode
 from hpcagent_bench.config_codes import Statistic
 from hpcagent_bench.harness import (
@@ -308,7 +308,11 @@ PLAUSIBILITY_BOUNDS = {
             grade_under_setups.Grading({}, {"grading.allow_agent_build_tokens": "false", "record.device": "cpu"}),
         ),
         # ``.env.<setup>-skills`` starts with the setup's name but is a different setup: the staged env stands in.
-        (SETUP, {f".env.{SETUP}-skills": f"SETUP={SETUP}-skills\nHPCAGENT_BENCH_OFFLOAD=openmp\n"}, {}),
+        (
+            SETUP,
+            {f".env.{SETUP}-skills": f"SETUP={SETUP}-skills\nHPCAGENT_BENCH_OFFLOAD=openmp\n"},
+            grade_under_setups.Grading({}, {}),
+        ),
     ],
     ids=["plausibility-bounds", "kernel-list-file-name", "name-prefix-is-another-setup"],
 )
@@ -419,9 +423,10 @@ def test_a_setup_without_an_env_file_is_staged_by_submit_sh(monkeypatch: pytest.
         strict=True,
     ):
         flag_at = argv.index("--experiment")
-        run_file = pathlib.Path(argv[flag_at + 1])
-        assert run_file.is_file()
-        assert yaml.safe_load(run_file.read_text(encoding="utf-8")) == grade_under_setups.launch_of(setup).run_doc()
+        experiment_file = pathlib.Path(argv[flag_at + 1])
+        assert experiment_file.is_file()
+        written = run_file.Experiment.model_validate(yaml.safe_load(experiment_file.read_text(encoding="utf-8")))
+        assert written == grade_under_setups.launch_of(setup).run_doc()
         assert not (set(env) & {"BASE", "TAG", "MODELS", "LANGUAGES", "PACKETS", "HARNESSES", "EXPERIMENT"})
 
 

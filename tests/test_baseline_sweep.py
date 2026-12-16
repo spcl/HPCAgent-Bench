@@ -27,6 +27,7 @@ from hpcagent_bench import paths
 from hpcagent_bench.cluster import baseline, jobs, render_pool
 from hpcagent_bench.cpf import canonical as cpf_canonical
 from hpcagent_bench.support.collect import canon_db
+from tests.conftest import RunFileWriter
 
 #: A ``run-framework`` that records one canon row per call, as the real one does, and touches its shard DB.
 WRITING_CLI = """
@@ -34,6 +35,7 @@ import os
 import pathlib
 import sys
 
+from hpcagent_bench import config
 from hpcagent_bench.support.collect import canon_db
 
 if sys.argv[1] == "preflight":
@@ -43,13 +45,13 @@ value = lambda flag: args[args.index(flag) + 1]
 row = {
     "run": value("--canon-run"), "column": value("-f"), "kernel": value("-b"), "preset": value("-p"),
     "datatype": "float64", "median_ms": 1.5, "validated": 1, "status": "ok", "failure": "",
-    "build": os.environ.get("HPCAGENT_BENCH_RECORD_BUILD") or None,
+    "build": config.current().record.build or None,
 }
 canon_db.record(pathlib.Path(value("--canon-db")), [row])
-db = os.environ.get("HPCAGENT_BENCH_RECORD_DB_PATH")
-if db:
-    pathlib.Path(db).parent.mkdir(parents=True, exist_ok=True)
-    pathlib.Path(db).touch()
+db = pathlib.Path(config.current().record.db_path)
+if db.is_absolute():
+    db.parent.mkdir(parents=True, exist_ok=True)
+    db.touch()
 """
 
 #: ``preflight --tools-only`` has to return, or the hang under test happens there, outside the per-kernel cap.
@@ -441,9 +443,10 @@ def test_a_column_stamps_the_dace_commit_into_its_rows(tmp_path: pathlib.Path) -
     assert canon_rows(sweep)["fakekernel"]["build"] == f"dace {cpf_canonical.dace_commit()[:9]}"
 
 
-def test_a_caller_supplied_build_label_is_left_alone(tmp_path: pathlib.Path) -> None:
+def test_a_caller_supplied_build_label_is_left_alone(tmp_path: pathlib.Path, run_config: RunFileWriter) -> None:
+    run_config({"record.build": "extended-fork"})
     opt = stub_checkout(tmp_path, WRITING_CLI)
-    sweep = sweep_of(tmp_path, opt, ("fakekernel",), HPCAGENT_BENCH_RECORD_BUILD="extended-fork")
+    sweep = sweep_of(tmp_path, opt, ("fakekernel",))
     baseline.run(sweep, jobs.Rank(0, 1))
     assert canon_rows(sweep)["fakekernel"]["build"] == "extended-fork"
 

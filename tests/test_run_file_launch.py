@@ -1,0 +1,152 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The launcher's run files (hpcagent_bench.run_file freeze, derive and shell): the one channel a job, a step and a
+fused setup get their configuration through."""
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+import pytest
+from hpcagent_agent import run_config as agent_run_config
+
+from hpcagent_bench import config, fused, run_file
+from hpcagent_bench.cluster import fused_split
+from tests.conftest import write_run_file
+from tests.problem_facts import problem
+
+
+def frozen(path: pathlib.Path) -> dict[str, object]:
+    """The dotted keys run file ``path`` resolves to."""
+    return dict(config.run_leaves(config.run_config(path)))
+
+
+def test_freeze_sets_the_named_keys_resets_a_cleared_one_and_ignores_other_lines(tmp_path: pathlib.Path) -> None:
+    base = write_run_file({"limits.cores": 8, "record.model": "job-model"})
+    resolved = tmp_path / "resolved"
+    resolved.write_text(
+        "HPCAGENT_BENCH_RECORD_SETUP=first\nHPCAGENT_BENCH_RECORD_SETUP=second\n-HPCAGENT_BENCH_LIMITS_CORES\n"
+        "SETUP=not-a-key\nHPCAGENT_BENCH_GRADING_PRECISION_OVERRIDE_KERNELS=gemm,syrk\n",
+        encoding="utf-8",
+    )
+    out = run_file.freeze(resolved, tmp_path / "run.json", base)
+    values = frozen(out)
+    assert values["record.setup"] == "second"
+    assert values["limits.cores"] is None
+    assert values["record.model"] == "job-model"
+    assert values["grading.precision_override_kernels"] == ["gemm", "syrk"]
+    assert not os.access(out, os.W_OK)
+
+
+def test_freeze_replaces_a_requeued_steps_file(tmp_path: pathlib.Path) -> None:
+    resolved = tmp_path / "resolved"
+    resolved.write_text("HPCAGENT_BENCH_RECORD_SETUP=one\n", encoding="utf-8")
+    out = run_file.freeze(resolved, tmp_path / "run.json")
+    resolved.write_text("HPCAGENT_BENCH_RECORD_SETUP=two\n", encoding="utf-8")
+    assert frozen(run_file.freeze(resolved, out))["record.setup"] == "two"
+
+
+def test_freeze_refuses_an_invalid_value_naming_the_key(tmp_path: pathlib.Path) -> None:
+    resolved = tmp_path / "resolved"
+    resolved.write_text("HPCAGENT_BENCH_LIMITS_CORES=-3\n", encoding="utf-8")
+    with pytest.raises(run_file.ExperimentFileError, match="HPCAGENT_BENCH_LIMITS_CORES"):
+        run_file.freeze(resolved, tmp_path / "run.json")
+
+
+def test_derive_sets_json_or_text_over_its_base_and_refuses_an_unknown_key(tmp_path: pathlib.Path) -> None:
+    base = write_run_file({"record.model": "kept"})
+    out = run_file.derive(base, tmp_path / "run.json", ["limits.cores=4", "record.setup=s1"])
+    values = frozen(out)
+    assert (values["limits.cores"], values["record.setup"], values["record.model"]) == (4, "s1", "kept")
+    with pytest.raises(KeyError):
+        run_file.derive(base, tmp_path / "bad.json", ["record.no_such_key=1"])
+
+
+def test_the_agent_side_derive_sets_only_an_existing_key(tmp_path: pathlib.Path) -> None:
+    base = write_run_file({})
+    out = agent_run_config.derive(base, tmp_path / "agent.json", {"agent.effort": "high"})
+    assert agent_run_config.value("agent.effort", "", {agent_run_config.RUN_ENV: str(out)}) == "high"
+    assert not os.access(out, os.W_OK)
+    with pytest.raises(agent_run_config.RunFileError, match="agent.no_such_key"):
+        agent_run_config.derive(base, tmp_path / "bad.json", {"agent.no_such_key": "x"})
+
+
+def test_shell_declares_every_key_read_only_and_never_exported(tmp_path: pathlib.Path) -> None:
+    run = write_run_file({"record.setup": "it's quoted", "limits.cores": 6})
+    script = (
+        f'eval "$({sys.executable} -m hpcagent_bench.run_file shell {run})"\n'
+        'printf "%s|%s\\n" "${HPCAGENT_BENCH_RECORD_SETUP}" "${HPCAGENT_BENCH_LIMITS_CORES}"\n'
+        "env | grep -c '^HPCAGENT_BENCH_RECORD_SETUP=' || true\n"
+        "(HPCAGENT_BENCH_LIMITS_CORES=1) 2>/dev/null || echo readonly\n"
+    )
+    env = {key: value for key, value in os.environ.items() if key != "HPCAGENT_BENCH_RECORD_SETUP"}
+    done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["it's quoted|6", "0", "readonly"]
+
+
+#: Three setups of one fused job: each its own model, kernel list and resources.
+SETUPS = {
+    "s-qwen-c": {"HPCAGENT_BENCH_RECORD_MODEL": "qwen", "HPCAGENT_BENCH_SERVICE_WARM_PROBLEMS": "/p/qwen.jsonl"},
+    "s-gpt-hip": {
+        "HPCAGENT_BENCH_RECORD_MODEL": "gpt",
+        "HPCAGENT_BENCH_SERVICE_WARM_PROBLEMS": "/p/gpt.jsonl",
+        "HPCAGENT_BENCH_JUDGE_GPUS_PER_NODE": "4",
+    },
+    "s-claude-c": {
+        "HPCAGENT_BENCH_RECORD_MODEL": "claude",
+        "HPCAGENT_BENCH_SERVICE_WARM_PROBLEMS": "/p/claude.jsonl",
+        "HPCAGENT_BENCH_LIMITS_CORES": "16",
+    },
+}
+
+
+def test_each_fused_setup_resolves_its_own_run_file_and_nothing_of_another(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fused job of three setups, as prepare_job.sh lays it out: fused_split writes each setup's overlay, the
+    overlay is resolved and frozen over the job's run file, and the ``.resolved`` file names that run file. Every
+    setup resolves its own model, kernels and resources, the job-level keys once from the job, and a key one setup
+    sets never reaches another (the job's cores stay where a setup does not set them)."""
+    job_run = write_run_file({"limits.cores": 8, "record.study": "wave"})
+    job_env = tmp_path / "job.env"
+    job_env.write_text("SETUP=wave\nHPCAGENT_BENCH_LIMITS_CORES=8\n", encoding="utf-8")
+    problems = tmp_path / "problems.jsonl"
+    problems.write_text(
+        "".join(
+            json.dumps({**problem(n, "gemm", "t"), "request_actions": {}, "env_file": s}) + "\n"
+            for n, s in enumerate(SETUPS)
+        ),
+        encoding="utf-8",
+    )
+    setups_file = tmp_path / "setups.json"
+    spec = {
+        setup: {"env": [f"{key}={value}" for key, value in overlay.items()], "unset": []}
+        for setup, overlay in SETUPS.items()
+    }
+    setups_file.write_text(json.dumps({"setups": spec}), encoding="utf-8")
+    fused_dir = tmp_path / "setups"
+    assert fused_split.split(job_env, problems, setups_file, fused_dir) == 0
+    assert list(fused_split.SetupsFile.model_validate_json(setups_file.read_text()).setups) == list(SETUPS)
+    for setup in SETUPS:
+        keys = (fused_dir / f"{setup}.keys").read_text(encoding="utf-8").split()
+        resolved = fused_dir / f"{setup}.resolved"
+        resolved.write_text("".join(f"{key}={SETUPS[setup][key]}\n" for key in keys), encoding="utf-8")
+        setup_run = run_file.freeze(resolved, fused_dir / f"{setup}.run.json", job_run)
+        with resolved.open("a", encoding="utf-8") as handle:
+            handle.write(f"{config.RUN_ENV}={setup_run}\n")
+    monkeypatch.setenv(fused.SETUPS_DIR_ENV, str(fused_dir))
+    fused.read_overlay.cache_clear()
+    runs = {setup: fused.setup_run(setup) for setup in SETUPS}
+    assert len(set(runs.values())) == len(SETUPS)
+    for setup, run in runs.items():
+        with config.scoped_run(run):
+            current = config.current()
+            assert current.record.model == SETUPS[setup]["HPCAGENT_BENCH_RECORD_MODEL"]
+            assert current.service.warm_problems == SETUPS[setup]["HPCAGENT_BENCH_SERVICE_WARM_PROBLEMS"]
+            assert current.record.study == "wave"
+            assert current.judge.gpus_per_node == (4 if setup == "s-gpt-hip" else None)
+            assert current.limits.cores == (16 if setup == "s-claude-c" else 8)
+            assert config.environment()[config.RUN_ENV] == str(run)

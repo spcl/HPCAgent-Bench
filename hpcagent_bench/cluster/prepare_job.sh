@@ -112,13 +112,22 @@ if [[ -n "${SETUPS_FILE:-}" ]]; then
             echo "FATAL: cannot resolve setup ${setup}" >&2
             exit 2
         fi
+        # The setup's own run file: the job's with its overlay over it. Its overlay names it at the path every role
+        # reads the setups from (run_cluster.sh stages them under AGENT_LAUNCH_DIR/setups), and its preparation
+        # below reads it here.
+        setup_run="${FUSED_DIR}/${setup}.run.json"
+        "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file freeze --out "${setup_run}" \
+            --base "${HPCAGENT_BENCH_RUN:?prepare_job.sh: the job has no run file}" "${FUSED_DIR}/${setup}.resolved" \
+            >/dev/null || exit 2
+        printf 'HPCAGENT_BENCH_RUN=%s\n' "${AGENT_LAUNCH_DIR:?a fused wave is prepared inside its job}/setups/${setup}.run.json" \
+            >>"${FUSED_DIR}/${setup}.resolved"
         printf '\n===== prepare: fused setup %s =====\n' "${setup}"
         # SETUPS_FILE was exported by sourcing the job env, and a key the setup unsets may still be
         # in this environment: the setup's own preparation sees neither.
         forget=(-u SETUPS_FILE)
         for key in "${setup_unset[@]}"; do forget+=(-u "${key}"); done
         env "${forget[@]}" SHARED_HOST_DIR="${SHARED_HOST_DIR:+${SHARED_HOST_DIR}/setups/${setup}}" \
-            "${BASH_SOURCE[0]}" "${setup_env}"
+            HPCAGENT_BENCH_RUN="${setup_run}" "${BASH_SOURCE[0]}" "${setup_env}"
         n_setups=$((n_setups + 1))
     done
     printf '\n===== prepared fused wave: %s (%s setups) =====\n' "${SETUP}" "${n_setups}"
@@ -239,7 +248,12 @@ mkdir -p "${GEN_CACHE}"
 #
 # The EDF is CE_EDF, the absolute path resolved at the top of this file (see container_step).
 if [[ "${CHECK_ONLY:-0}" != 1 ]]; then
-    container_step env HPCAGENT_BENCH_REFERENCES_GENERATED_CACHE_DIR="${GEN_CACHE}" \
+    # The step reads the cache from its run file: this setup's, with references.generated_cache_dir over it.
+    mkdir -p "${REPO}/.cache/run"
+    gen_run="$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file derive \
+        --out "${REPO}/.cache/run/generated-${SLURM_JOB_ID:-local}-$$.json" ${HPCAGENT_BENCH_RUN:+--base "${HPCAGENT_BENCH_RUN}"} \
+        "references.generated_cache_dir=${GEN_CACHE}")" || exit 2
+    container_step env HPCAGENT_BENCH_RUN="${gen_run}" \
         bash -c 'exec "${HPCAGENT_BENCH_IMAGE_PYTHON}" - "$@"' _ "${PROBLEMS}" "${LANG_}" <<'PY'
 import pathlib, sys
 from hpcagent_bench.cluster.stage_signature import reference_language
