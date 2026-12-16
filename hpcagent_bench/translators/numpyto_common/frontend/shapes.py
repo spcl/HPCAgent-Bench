@@ -415,8 +415,16 @@ def expr_array_dtype(node: ast.expr, arr_by: dict[str, ArrayDesc]) -> str | None
     cast = dtype_from_constructor(node)
     if cast is not None:
         return cast
+    # The condition of ``np.where(cond, a, b)`` selects, it does not type the result: ``eta = np.where(cold, f(t), 0.0)``
+    # is a float array, not the bool its mask is (icon_graupel_rates).
+    conditions = {
+        id(sub.args[0])
+        for sub in walk_nodes(node)
+        if isinstance(sub, ast.Call) and call_name(sub) == "where" and len(sub.args) == 3
+    }
+    skipped = {id(inner) for sub in walk_nodes(node) if id(sub) in conditions for inner in walk_nodes(sub)}
     for sub in walk_nodes(node):
-        if isinstance(sub, ast.Name) and sub.id in arr_by:
+        if isinstance(sub, ast.Name) and sub.id in arr_by and id(sub) not in skipped:
             return arr_by[sub.id].dtype
     return None
 
