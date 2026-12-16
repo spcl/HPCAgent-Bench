@@ -64,7 +64,7 @@ def test_an_experiment_that_would_run_into_a_reservation_begins_after_it(tmp_pat
         "Nodes=nid[1-9] PartitionName=mi300 Users=root Accounts=(null)"
     )
     bash_stub(root / "bin", "scontrol", f"echo '{listing}'")
-    done = submit(root, *ACCOUNT, run=forty_kernels(root), RESERVATION_FIT="1", SUBMIT="1")
+    done = submit(root, *ACCOUNT, run=forty_kernels(root), SUBMIT="1")
     assert done.returncode == 0, done.stderr
     assert f"begins {end:{stamp}}" in done.stdout
     first = calls(root)[0]

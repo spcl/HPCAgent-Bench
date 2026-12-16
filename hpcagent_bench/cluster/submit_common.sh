@@ -402,10 +402,10 @@ job_dependency() {
 # fit_walltime <HH:MM:SS> <minimum HH:MM:SS> [begin] -- the time a job may have before the next reservation it is not part of
 # (reservations.py; reservations over 7 days are standing ones, ignored): sets FIT_WALLTIME (as asked when it fits, else
 # shortened down to the minimum) and FIT_BEGIN (when even the minimum does not fit: the end of the reservation, an
-# ISO time for sbatch --begin; "" = start when scheduled). RESERVATION_FIT=0 skips it; a dry run has no sbatch to fit.
+# ISO time for sbatch --begin; "" = start when scheduled). A dry run has no sbatch to fit.
 fit_walltime() {
     FIT_WALLTIME="$1" FIT_BEGIN=""
-    [[ "${RESERVATION_FIT:-1}" != 0 && "${SUBMITTING:-0}" == 1 ]] || return 0
+    [[ "${SUBMITTING:-0}" == 1 ]] || return 0
     local partition account out key value
     partition=$(job_options --print partition) account=$(job_options --print account) || return 2
     # a user's BEGIN may be any sbatch time ("now+2hours"); only an ISO one is read here (sbatch applies the rest)
