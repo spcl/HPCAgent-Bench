@@ -13,7 +13,7 @@ import dataclasses
 from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_common import dtypes
-from hpcagent_bench.translators.numpyto_common.ast_build import name_, store_, walk_nodes
+from hpcagent_bench.translators.numpyto_common.ast_build import map_returns, name_, store_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.frontend.callsite import alloc_dtype, fold_caller_shape_reads
 from hpcagent_bench.translators.numpyto_common.frontend.helper_params import (
     boolean_valued_argument,
@@ -76,38 +76,30 @@ def expand_forwarded_tuples(helper_defs: Sequence[ast.FunctionDef]) -> None:
     A helper that hands on its callee's tuple has the callee's elements to give, and the out-parameters it
     needs are one per element, so the elements are named where the call is made. Repeated until no
     forwarding is left, since a helper can forward to a helper that itself forwards."""
-    forward = ForwardTupleCalls({h.name: n for h in helper_defs if (n := returned_arity(h)) is not None})
+    arity = {h.name: n for h in helper_defs if (n := returned_arity(h)) is not None}
+    count = 0
+
+    def forward(node: ast.Return) -> list[ast.stmt] | None:
+        nonlocal count
+        call = node.value
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in arity):
+            return None
+        count += 1
+        names = [f"__fwd{count}_{k}" for k in range(arity[call.func.id])]
+        return [
+            ast.Assign(targets=[ast.Tuple(elts=[store_(n) for n in names], ctx=ast.Store())], value=call),
+            ast.Return(value=ast.Tuple(elts=[name_(n) for n in names], ctx=ast.Load())),
+        ]
+
     changed = True
     while changed:
         changed = False
         for hdef in helper_defs:
-            before = forward.count
-            forward.visit(hdef)
-            if forward.count != before:
-                ast.fix_missing_locations(hdef)
-                forward.arity.setdefault(hdef.name, returned_arity(hdef) or 0)
+            before = count
+            map_returns(hdef, forward)
+            if count != before:
+                arity.setdefault(hdef.name, returned_arity(hdef) or 0)
                 changed = True
-
-
-class ForwardTupleCalls(ast.NodeTransformer):
-    """``return g(...)`` for a tuple-returning ``g`` -> unpack into fresh names and return them."""
-
-    __slots__ = ("arity", "count")
-
-    def __init__(self, arity: dict[str, int]) -> None:
-        self.arity = arity
-        self.count = 0
-
-    def visit_Return(self, node: ast.Return) -> ast.stmt | list[ast.stmt]:
-        """Name the elements of a returned tuple-returning call, and return them."""
-        call = node.value
-        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in self.arity):
-            return node
-        self.count += 1
-        names = [f"__fwd{self.count}_{k}" for k in range(self.arity[call.func.id])]
-        bind = ast.Assign(targets=[ast.Tuple(elts=[store_(n) for n in names], ctx=ast.Store())], value=call)
-        ret = ast.Return(value=ast.Tuple(elts=[name_(n) for n in names], ctx=ast.Load()))
-        return [ast.copy_location(bind, node), ast.copy_location(ret, node)]
 
 
 def tuple_arity(hfn: ast.FunctionDef) -> int | None:
@@ -130,48 +122,27 @@ def tuple_arity(hfn: ast.FunctionDef) -> int | None:
 
 def drop_tuple_returns(hfn: ast.FunctionDef) -> None:
     """``return a, b`` -> ``return``, for a helper whose every caller discards the result."""
-
-    class Drop(ast.NodeTransformer):
-        __slots__ = ()
-
-        def visit_Return(self, node: ast.Return) -> ast.stmt:
-            """Return nothing where a tuple was returned."""
-            if isinstance(node.value, ast.Tuple):
-                return ast.copy_location(ast.Return(value=None), node)
-            return node
-
-    Drop().visit(hfn)
-    ast.fix_missing_locations(hfn)
+    map_returns(hfn, lambda node: [ast.Return(value=None)] if isinstance(node.value, ast.Tuple) else None)
 
 
 def rewrite_tuple_returns_to_outparams(hfn: ast.FunctionDef, outs: Sequence[str]) -> None:
     """``return a, b`` -> ``out0[:] = a``, ``out1[:] = b``, ``return``: each element is written into its buffer."""
 
-    class Write(ast.NodeTransformer):
-        __slots__ = ()
+    def write(node: ast.Return) -> list[ast.stmt] | None:
+        if not isinstance(node.value, ast.Tuple):
+            return None
+        stores: list[ast.stmt] = [
+            ast.Assign(
+                targets=[
+                    ast.Subscript(value=name_(out), slice=ast.Slice(lower=None, upper=None, step=None), ctx=ast.Store())
+                ],
+                value=element,
+            )
+            for out, element in zip(outs, node.value.elts, strict=True)
+        ]
+        return [*stores, ast.Return(value=None)]
 
-        def visit_Return(self, node: ast.Return) -> ast.stmt | list[ast.stmt]:
-            """Store each element of a returned tuple, then return nothing."""
-            if not isinstance(node.value, ast.Tuple):
-                return node
-            stores: list[ast.stmt] = [
-                ast.Assign(
-                    targets=[
-                        ast.Subscript(
-                            value=name_(out), slice=ast.Slice(lower=None, upper=None, step=None), ctx=ast.Store()
-                        )
-                    ],
-                    value=element,
-                )
-                for out, element in zip(outs, node.value.elts, strict=True)
-            ]
-            stores.append(ast.Return(value=None))
-            for stmt in stores:
-                ast.copy_location(stmt, node)
-            return stores
-
-    Write().visit(hfn)
-    ast.fix_missing_locations(hfn)
+    map_returns(hfn, write)
 
 
 #: Math functions whose result is a real number whatever their arguments.

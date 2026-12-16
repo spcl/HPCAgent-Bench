@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Leaf AST builders, literal readers and name rewriters shared by every numpyto_common pass and backend
 (imports nothing of the package)."""
 
@@ -23,6 +25,7 @@ __all__ = [
     "line_of",
     "literal_loads",
     "map_blocks",
+    "map_returns",
     "map_statement_lists",
     "name_",
     "name_ids",
@@ -268,3 +271,21 @@ def map_statement_lists(root: ast.AST, rewrite: Callable[[list[ast.stmt]], list[
         for field, value in ast.iter_fields(node):
             if isinstance(value, list) and any(isinstance(v, ast.stmt) for v in value):
                 set_field(node, field, rewrite(value))
+
+
+def map_returns(fn: ast.AST, rewrite: Callable[[ast.Return], list[ast.stmt] | None]) -> None:
+    """Replace each ``return`` under ``fn`` by the statements ``rewrite`` gives for it, placed at the return
+    (``None`` keeps the return as it is)."""
+
+    class MapReturns(ast.NodeTransformer):
+        __slots__ = ()
+
+        def visit_Return(self, node: ast.Return) -> ast.stmt | list[ast.stmt]:
+            """The statements ``rewrite`` gives for this return."""
+            stmts = rewrite(node)
+            if stmts is None:
+                return node
+            return [ast.copy_location(stmt, node) for stmt in stmts]
+
+    MapReturns().visit(fn)
+    ast.fix_missing_locations(fn)

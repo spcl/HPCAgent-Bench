@@ -7,7 +7,14 @@ import copy
 from collections.abc import Collection, Sequence
 from typing import overload
 
-from hpcagent_bench.translators.numpyto_common.ast_build import SubstituteLoads, map_blocks, name_, store_, walk_nodes
+from hpcagent_bench.translators.numpyto_common.ast_build import (
+    SubstituteLoads,
+    map_blocks,
+    map_returns,
+    name_,
+    store_,
+    walk_nodes,
+)
 from hpcagent_bench.translators.numpyto_common.frontend.helper_params import ConstArg
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import collect_assigned_names, fold_constant_branches
 from hpcagent_bench.translators.numpyto_common.frontend.none_folding import FoldStaticNoneBranches
@@ -294,29 +301,18 @@ def rewrite_returns_to_outparam(hfn: ast.FunctionDef, hret: str) -> None:
     ``return`` -- so the whole-array return lowers like any slice assignment and
     the helper emits as a ``void`` out-param function."""
 
-    class Ret(ast.NodeTransformer):
-        __slots__ = ()
+    def write(node: ast.Return) -> list[ast.stmt] | None:
+        if node.value is None:
+            return None
+        store = ast.Assign(
+            targets=[
+                ast.Subscript(value=name_(hret), slice=ast.Slice(lower=None, upper=None, step=None), ctx=ast.Store())
+            ],
+            value=node.value,
+        )
+        return [store, ast.Return(value=None)]
 
-        def visit_Return(self, node: ast.Return) -> ast.stmt | list[ast.stmt]:
-            if node.value is None:
-                return node
-            store = ast.Assign(
-                targets=[
-                    ast.Subscript(
-                        value=name_(hret),
-                        slice=ast.Slice(lower=None, upper=None, step=None),
-                        ctx=ast.Store(),
-                    )
-                ],
-                value=node.value,
-            )
-            bare = ast.Return(value=None)
-            ast.copy_location(store, node)
-            ast.copy_location(bare, node)
-            return [store, bare]
-
-    Ret().visit(hfn)
-    ast.fix_missing_locations(hfn)
+    map_returns(hfn, write)
 
 
 def literal_call_arg(arg: ast.expr) -> bool:

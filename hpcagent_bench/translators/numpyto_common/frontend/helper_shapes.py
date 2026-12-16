@@ -6,7 +6,7 @@ import ast
 import copy
 from collections.abc import Iterator, Mapping, Sequence
 
-from hpcagent_bench.translators.numpyto_common.ast_build import walk_nodes
+from hpcagent_bench.translators.numpyto_common.ast_build import map_returns, name_, store_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.frontend.callsite import (
     caller_side_shape,
     held_before_table,
@@ -299,22 +299,16 @@ def lift_helper_returns(hfn: ast.FunctionDef, helper_names: frozenset[str]) -> N
     like its arguments."""
     lifted = 0
 
-    class Lift(ast.NodeTransformer):
-        __slots__ = ()
+    def lift(node: ast.Return) -> list[ast.stmt] | None:
+        nonlocal lifted
+        value = node.value
+        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in helper_names):
+            return None
+        name = f"__hreturn{lifted}"
+        lifted += 1
+        return [ast.Assign(targets=[store_(name)], value=value), ast.Return(value=name_(name))]
 
-        def visit_Return(self, node: ast.Return) -> ast.stmt | list[ast.stmt]:
-            nonlocal lifted
-            value = node.value
-            if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in helper_names):
-                return node
-            name = f"__hreturn{lifted}"
-            lifted += 1
-            bind = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
-            ret = ast.Return(value=ast.Name(id=name, ctx=ast.Load()))
-            return [ast.copy_location(bind, node), ast.copy_location(ret, node)]
-
-    Lift().visit(hfn)
-    ast.fix_missing_locations(hfn)
+    map_returns(hfn, lift)
 
 
 def extent_table(
@@ -577,18 +571,14 @@ def helper_call_local_arrays(
 
 def select_tuple_element(hfn: ast.FunctionDef, element: int) -> None:
     """``return a, b, c`` -> ``return b`` (``element`` 1), in every return that is a tuple of that many."""
-
-    class Select(ast.NodeTransformer):
-        __slots__ = ()
-
-        def visit_Return(self, node: ast.Return) -> ast.stmt:
-            """Return only the chosen element of a returned tuple."""
-            if isinstance(node.value, ast.Tuple) and element < len(node.value.elts):
-                return ast.copy_location(ast.Return(value=node.value.elts[element]), node)
-            return node
-
-    Select().visit(hfn)
-    ast.fix_missing_locations(hfn)
+    map_returns(
+        hfn,
+        lambda node: (
+            [ast.Return(value=node.value.elts[element])]
+            if isinstance(node.value, ast.Tuple) and element < len(node.value.elts)
+            else None
+        ),
+    )
 
 
 def helper_call_local(
