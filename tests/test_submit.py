@@ -1011,9 +1011,9 @@ def test_recording_setups_are_not_submitted_on_the_public_seeds(tmp_path: pathli
     [
         # A model behind a provider API runs no engine on the node, so the hardware layer alone moves it.
         (
-            "musespark",
+            "oss120bgateway",
             {},
-            "x-mi200-musespark-c",
+            "x-mi200-oss120bgateway-c",
             {"INFERENCE_SOURCE": "service", "HPCAGENT_BENCH_RECORD_STUDY": "fx40-mi200"},
         ),
         # A tuner serves no model (INFERENCE_SOURCE=none), so the hardware layer alone moves it.
@@ -1021,12 +1021,12 @@ def test_recording_setups_are_not_submitted_on_the_public_seeds(tmp_path: pathli
         # Setups are keyed by name alone: the same experiment on two machines must be two setups, as its study is.
         # An experiment that does not name the hardware gains it as its last segment, so the name still parses.
         (
-            "musespark",
+            "oss120bgateway",
             {"experiment": "x"},
-            "x-mi200-musespark-c",
+            "x-mi200-oss120bgateway-c",
             {
                 "HPCAGENT_BENCH_RECORD_STUDY": "fx40-mi200",
-                "PROBLEMS_FILE": "problems-x-mi200-musespark-c-subset.jsonl",
+                "PROBLEMS_FILE": "problems-x-mi200-oss120bgateway-c-subset.jsonl",
             },
         ),
         # A self-served model runs on mi200 through [hardware.mi200.models.<model>], pinned over the setup after
@@ -1071,16 +1071,16 @@ def test_the_mi200_system_entry_is_the_whole_job_shape(tmp_path: pathlib.Path) -
     root = tree(tmp_path)
     done = submit(
         root, "--account", "p", "--system", "beverin-mi200",
-        run={"kernels": {"file": "subset.txt"}, "experiment": "x-mi200", "models": ["musespark"]},
+        run={"kernels": {"file": "subset.txt"}, "experiment": "x-mi200", "models": ["oss120bgateway"]},
         SUBMIT="1", HPCAGENT_BENCH_HARDWARE=None, HPCAGENT_BENCH_JOB_GPUS_PER_NODE=None,
     )  # fmt: skip
     assert done.returncode == 0, done.stderr
-    assert_on_mi200(root, setup_env(root, "x-mi200-musespark-c"))
+    assert_on_mi200(root, setup_env(root, "x-mi200-oss120bgateway-c"))
 
 
 def test_an_mi200_setup_needs_a_study_naming_mi200(tmp_path: pathlib.Path) -> None:
     root = tree(tmp_path)
-    done = submit_mi200(root, "musespark", {"experiment": "wave", "record_study": "wave"}, SUBMIT="0")
+    done = submit_mi200(root, "oss120bgateway", {"experiment": "wave", "record_study": "wave"}, SUBMIT="0")
     assert done.returncode == 2, done.stderr
     assert "does not name mi200" in done.stderr, done.stderr
     assert not list((root / "experiments").glob(".env.*"))
