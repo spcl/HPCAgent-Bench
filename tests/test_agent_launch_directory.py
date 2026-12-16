@@ -79,7 +79,7 @@ def test_the_launch_directory_holds_what_an_agent_step_executes_and_nothing_else
     (scripts / PROBLEMS).write_text("{}\n")
     launch = tmp_path / "launch"
     stage(scripts, launch, env_file, str(scripts / PROBLEMS))
-    assert sorted(path.name for path in launch.iterdir()) == sorted((*launch_files(), ".env", PROBLEMS))
+    assert sorted(path.name for path in launch.iterdir()) == sorted((*launch_files(), ".env", "run.json", PROBLEMS))
 
 
 def test_restaging_the_same_job_replaces_the_launch_directory(tmp_path: pathlib.Path) -> None:
@@ -96,7 +96,7 @@ def test_restaging_the_same_job_replaces_the_launch_directory(tmp_path: pathlib.
     (scripts / PROBLEMS).write_text("{}\n")
     run_dir = tmp_path / "run"
     (run_dir / "setups").mkdir(parents=True)
-    for name in ("a.resolved", "a.env", "a.jsonl"):
+    for name in ("a.resolved", "a.env", "a.jsonl", "a.config.json"):
         (run_dir / "setups" / name).write_text(f"{name}\n")
     launch = tmp_path / "runs" / ".agent-launch" / "7"
     script = "\n".join(
@@ -113,8 +113,10 @@ def test_restaging_the_same_job_replaces_the_launch_directory(tmp_path: pathlib.
     for attempt in range(2):
         done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
         assert done.returncode == 0, (attempt, done.stderr)
-    assert sorted(path.name for path in launch.iterdir()) == sorted((*launch_files(), ".env", PROBLEMS, "setups"))
-    assert (launch / ".env").read_text().splitlines()[-1] == f"PROBLEMS_FILE={PROBLEMS}"
+    assert sorted(path.name for path in launch.iterdir()) == sorted(
+        (*launch_files(), ".env", "run.json", PROBLEMS, "setups")
+    )
+    assert (launch / ".env").read_text().splitlines()[-1] == f"PROBLEMS_FILE={launch / PROBLEMS}"
     files = [path for path in launch.rglob("*") if path.is_file()]
     writable = [path.name for path in files if path.stat().st_mode & (stat.S_IWUSR | stat.S_IWGRP)]
     assert not writable, writable
@@ -150,22 +152,21 @@ def test_every_file_the_agent_step_reaches_beside_itself_is_staged() -> None:
     assert shell_refs | python_refs <= staged, sorted((shell_refs | python_refs) - staged)
 
 
-def test_the_driver_finds_its_problems_file_in_the_launch_directory(tmp_path: pathlib.Path) -> None:
-    """Run as the agent step runs it (``-P``, cwd RUN_DIR, no checkout on sys.path): the driver imports from the
-    installed hpcagent_agent and finds the staged problems file in the launch directory, SCRIPT_DIR."""
+def test_the_driver_reads_the_one_absolute_problems_path_the_stager_wrote(tmp_path: pathlib.Path) -> None:
+    """Run as the agent step runs it (``-P``, cwd RUN_DIR, no checkout on sys.path): the staged .env names the
+    staged problems file by its absolute path, and the driver reads that path as given, with no fallback to a
+    directory of its own guessing."""
     launch, _ = staged_checkout(tmp_path)
+    staged = dict(line.split("=", 1) for line in (launch / ".env").read_text().splitlines() if "=" in line)
+    assert staged["PROBLEMS_FILE"] == str(launch / PROBLEMS)
     probe = "\n".join(
         [
-            "import pathlib",
             "from hpcagent_agent.driver import driver_problems",
-            f"launch = pathlib.Path({str(launch)!r})",
-            f"assert driver_problems.resolve_problems_path({PROBLEMS!r}) == launch / {PROBLEMS!r}",
-            f"assert driver_problems.resolve_problems_path('.rendered/{PROBLEMS}') == launch / {PROBLEMS!r}",
-            "assert driver_problems.resolve_problems_path('/elsewhere/absent.jsonl') == pathlib.Path('/elsewhere/absent.jsonl')",
+            "assert [problem['kernel'] for problem in driver_problems.load_problems()] == ['k']",
         ]
     )
-    env = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "PYTHONHOME")}
-    env["SCRIPT_DIR"] = str(launch)
+    env = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "PYTHONHOME", "SCRIPT_DIR")}
+    env["PROBLEMS_FILE"] = staged["PROBLEMS_FILE"]
     # The agent step's cwd is RUN_DIR, which holds no problems file of its own.
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -202,7 +203,7 @@ def test_a_read_only_snapshot_env_is_staged_with_its_problems_line(tmp_path: pat
     (tmp_path / PROBLEMS).write_text("{}\n")
     launch = tmp_path / "launch"
     stage(CLUSTER_DIR, launch, env_file, str(tmp_path / PROBLEMS))
-    assert (launch / ".env").read_text().splitlines()[-1] == f"PROBLEMS_FILE={PROBLEMS}"
+    assert (launch / ".env").read_text().splitlines()[-1] == f"PROBLEMS_FILE={launch / PROBLEMS}"
     assert not (launch / ".env").stat().st_mode & 0o222, "the staged env is still read-only once written"
 
 
@@ -211,7 +212,7 @@ def test_a_fused_waves_setups_are_staged_beside_the_env(tmp_path: pathlib.Path) 
     run_dir = tmp_path / "run"
     setups = run_dir / "setups"
     setups.mkdir(parents=True)
-    for suffix in (".resolved", ".env", ".jsonl", ".keys"):
+    for suffix in (".resolved", ".env", ".jsonl", ".keys", ".config.json", ".run.json"):
         (setups / f"setup-c{suffix}").write_text("x\n")
     env_file = tmp_path / "job.env"
     env_file.write_text("SETUP=owed-w1\n")
@@ -231,6 +232,7 @@ def test_a_fused_waves_setups_are_staged_beside_the_env(tmp_path: pathlib.Path) 
     done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
     assert sorted(path.name for path in (launch / "setups").iterdir()) == [
+        "setup-c.config.json",
         "setup-c.env",
         "setup-c.jsonl",
         "setup-c.resolved",
