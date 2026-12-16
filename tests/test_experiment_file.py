@@ -22,8 +22,6 @@ from hpcagent_bench.cluster.experiment import (
     setting_text,
 )
 
-EXAMPLES = sorted((paths.ROOT / "experiments" / "examples").glob("*.yaml"))
-
 MINIMAL: dict[str, object] = {"base": "experiment", "kernels": {"tag": "fx40"}, "models": ["qwen38"]}
 
 
@@ -675,13 +673,6 @@ def test_check_temperatures_accepts_ints_and_floats(tmp_path: pathlib.Path) -> N
 
 
 # the shipped examples are all strict-clean
-
-
-@pytest.mark.parametrize("example", EXAMPLES, ids=[path.name for path in EXAMPLES])
-def test_every_shipped_example_compiles(example: pathlib.Path, tmp_path: pathlib.Path) -> None:
-    launch, overlay = tmp_path / "launch.sh", tmp_path / "overlay.yaml"
-    compiler = compile_file(example, launch, overlay)
-    assert compiler.base and compiler.models and compiler.staged
 
 
 # plugins and the launch knobs that were environment only

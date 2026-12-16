@@ -2,14 +2,14 @@
 # Launching HPCAgent-Bench on a cluster
 
 The site-independent deployment. The Beverin experiment runbook is
-[`experiments/LAUNCH.md`](../experiments/LAUNCH.md);
+the workspace's `experiments/LAUNCH.md`;
 images are in [`containers/README.md`](../containers/README.md).
 
 ## The site directory
 
 Everything a campaign owns lives in one directory, named by `HPCAGENT_BENCH_EXPERIMENTS_DIR`. Unset, it is the example site every install ships
 (`hpcagent_bench/examples/experiments`, linked as `examples/experiments` in a checkout), so a bare wheel still renders
-packet prompts. A campaign of the checkout's `experiments/` sets the variable to it. A file the bench asks for and the directory lacks fails at first use, naming the
+packet prompts. A campaign keeps its site directory in its own repository (the workspace) and exports the variable. A file the bench asks for and the directory lacks fails at first use, naming the
 variable and the file. The bench reads:
 
 | File | Holds |
@@ -321,7 +321,7 @@ block: [mpi_patterns.md](mpi_patterns.md); distributions:
 ## Submitting and tending experiment jobs
 
 - **One job per pipeline, reservations**: `submit.sh` splits a pp model's setup into one job per pipeline and fits each
-  job's `--time` and `--begin` around Slurm reservations ([LAUNCH.md](../experiments/LAUNCH.md#sizing-agents-and-walltime)).
+  job's `--time` and `--begin` around Slurm reservations (the workspace's LAUNCH.md).
 - **Retuning a queued job**: `hpcagent-bench job retune` ([jobs.md](jobs.md#retune)).
 - **Serving benchmarks and guards**: `hpcagent-bench serve-bench`, the argument rules and the KV guard
   ([serving/README.md](serving/README.md#8-benchmarking-a-configuration-and-the-guards)).

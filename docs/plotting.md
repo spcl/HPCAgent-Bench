@@ -161,7 +161,7 @@ time is the judge's and a canon column's the sweep's: pair the two only when bot
 hpcagent-bench compare --observations llr40.csv --canon-db canon.db --best-of cc_autopar,cc_llvm_autopar,polly \
     --pair llr40-dace_cpu_canon_alloy_profile-c:llr40-dace_cpu_canon_alloy_speculative-c \
     --pair dace_cpu_canon:llr40-dace_cpu_canon_alloy_speculative-c --pair best:llr40-dace_cpu_canon_alloy_speculative-c \
-    --tag-file experiments/tags/llr40.yaml --out results/alloy-llr40
+    --tag-file tags/llr40.yaml --out results/alloy-llr40
 ```
 
 ## From Python
@@ -181,7 +181,7 @@ efficacy_pdfs = efficacy.plot(efficacy.Options(
     observations=[obs], pairs_csv=pathlib.Path("data/skills_pairs.csv"), intervention="lang-skills",
     mode=marks.Mode.RELATIVE, out=pathlib.Path("figures/skills-relative.pdf")))
 speedup_pdfs = kernel_speedups.plot(kernel_speedups.Options(
-    observations=obs, experiment="llr40", language="hip", tag_file=pathlib.Path("experiments/tags/llr40.yaml"),
+    observations=obs, experiment="llr40", language="hip", tag_file=pathlib.Path("tags/llr40.yaml"),
     include_incomplete=True, out=pathlib.Path("figures/llr40-hip.pdf")))
 run_pdfs = kernel_runs.plot(kernel_runs.Options(
     observations=pathlib.Path("data/temperature3.db"), experiment="temperature3", tag="temperature3",

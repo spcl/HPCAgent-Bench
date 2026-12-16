@@ -4,7 +4,7 @@
 # Inference only: one OpenAI-compatible endpoint and nothing else. The payload is run_cluster.sh's
 # own --vllm-node role, so this serves what an experiment serves, without the judge and agent roles.
 #   hpcagent_bench/cluster/serve-only.sbatch                      qwen38 on the nodes its env file asks for
-#   MODEL=kimi27sglang hpcagent_bench/cluster/serve-only.sbatch   another model (any `model.<MODEL>` of experiments/experiments.yaml)
+#   MODEL=kimi27sglang hpcagent_bench/cluster/serve-only.sbatch   another model (any `model.<MODEL>` of experiments.yaml)
 #   SUBMIT=0 hpcagent_bench/cluster/serve-only.sbatch             print what would be submitted, submit nothing
 #   PREWARM=1 MODEL=kimi27sglang hpcagent_bench/cluster/serve-only.sbatch  boot, run every served shape once, exit: fills the kernel caches
 #   ACCESS=alps MODEL=kimi27sglang SERVE_BASE_ENV=mlgpu40:kimi27sglang hpcagent_bench/cluster/serve-only.sbatch
@@ -57,7 +57,7 @@ REPO_DIR="${HPCAGENT_BENCH_REPO:-$(cd -- "${SCRIPT_DIR}/../.." && pwd)}"
 . "${REPO_DIR}/helpers/scripts/host_python.sh"
 
 MODEL="${MODEL:-qwen38}"
-# <experiment>:<model> (experiments/experiments.yaml) or an env file
+# <experiment>:<model> (experiments.yaml) or an env file
 BASE_ENV="${SERVE_BASE_ENV:-experiment:${MODEL}}"
 # Optional: an env file of extra overrides, sourced last.
 SERVE_ENV="${SERVE_ENV_FILE:-}"

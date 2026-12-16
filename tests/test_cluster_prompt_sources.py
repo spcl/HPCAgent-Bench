@@ -64,8 +64,8 @@ def test_every_prompt_overlay_a_setup_names_is_a_built_in_overlay() -> None:
     named = set(re.findall(r"(?:echo |track=)([a-z][a-z0-9-]*)\b", body))
     named |= {spec.layer for spec in harnesses.runners().values() if spec.layer}
     texts = [rendered(base) for base in BASES]
-    texts += [path.read_text(encoding="utf-8") for path in (REPO / "experiments").glob(".env.*")]
-    texts.append((REPO / "experiments" / "experiments.yaml").read_text(encoding="utf-8"))
+    texts += [path.read_text(encoding="utf-8") for path in paths.EXPERIMENTS_DIR.glob(".env.*")]
+    texts.append((paths.EXPERIMENTS_DIR / "experiments.yaml").read_text(encoding="utf-8"))
     for text in texts:
         for value in re.findall(r"AGENT_PROMPT_(?:LAYERS|OVERLAYS)[=:] *([a-z0-9,-]*)", text):
             named |= {name for name in value.split(",") if name}

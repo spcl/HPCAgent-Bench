@@ -50,7 +50,7 @@ REPO="${REPO:-$(git -C "${SLURM_SUBMIT_DIR:-${PWD}}" rev-parse --show-toplevel 2
 AUDIT_ONLY="${AUDIT_ONLY:-0}"
 if [[ "${FAST_SCRATCH_FROM_SITE}" != 1 && "${ALLOW_SLOW_SCRATCH:-0}" != 1 ]]; then
     echo "FAIL: no site layer sets FAST_SCRATCH, so weights would land on \$SCRATCH (${SCRATCH}); set it in" \
-        "experiments/site.env or HPCAGENT_BENCH_SITE_ENV (ALLOW_SLOW_SCRATCH=1 to accept \$SCRATCH)" >&2
+        "site.env or HPCAGENT_BENCH_SITE_ENV (ALLOW_SLOW_SCRATCH=1 to accept \$SCRATCH)" >&2
     exit 1
 fi
 

@@ -61,7 +61,7 @@ actually ran.
 `serve-only.sbatch` launches the inference role's derived EDF, as an experiment does: a single-node or replica
 server (one inference node, or `INFERENCE_MODE=replicas`) runs without the cxi / aws-ofi-nccl hooks and the forced
 `NCCL_NET`, with which its tensor-parallel group fails at init (`Failed to initialize any NET plugin`); a
-pipeline-parallel server keeps them. See [`experiments/README.md`](../../experiments/README.md#container-runtimes).
+pipeline-parallel server keeps them. See [`docs/experiments.md`](../experiments.md#container-runtimes).
 
 ## 2. Images (EDFs)
 
@@ -187,7 +187,7 @@ Deleting a key turns the default **on**. To omit a flag, assign it empty (a chec
 templating a flag, use the dash form.
 
 **Layers, last assignment wins.** `common` < `site` < `experiments.yaml` experiment < `model.<m>` < `experiments.yaml` `models.<m>`
-([Env layers](../../experiments/README.md#env-layers)); a layer can override a key, never unset it.
+([Env layers](../experiments.md#env-layers)); a layer can override a key, never unset it.
 Render one with `hpcagent_bench/cluster/env_layers.sh render experiment:<m>`. `serve-only.sbatch` sources the render, then
 `serve` (zero judge and agent nodes, `RUN_ROOT`) and an optional `SERVE_ENV_FILE`, under `set -a`.
 
@@ -199,14 +199,14 @@ registered EDF as-is. A model that serves here and fails in an experiment run: s
 ## 7. Where the numbers live
 
 - `hpcagent_bench/cluster/serve-only.sbatch`, `serve` of `hpcagent_bench/cluster/protocol.yaml`: the launcher on this page.
-- `model.<m>`, `experiments/experiments.yaml`: per-model launch lines with inline reasons.
+- `model.<m>`, `experiments.yaml`: per-model launch lines with inline reasons.
 - `containers/inference/`: `accuracy-gate.py`, `verify-tools-reasoning.py` (gates against a live server).
 
 Node-to-node spread is about 30%. Re-measure a flag change **on one node, back to back**.
 
 ## 8. Benchmarking a configuration, and the guards
 
-A serving configuration is measured, not guessed. `bench.<name>` of `experiments/experiments.yaml` is one candidate: the
+A serving configuration is measured, not guessed. `bench.<name>` of `experiments.yaml` is one candidate: the
 `model` whose `SGLANG_EXTRA_ARGS` it edits, flags to `set` (a bare flag is `""`) or `drop`, and other env keys in `env`.
 
 ```bash

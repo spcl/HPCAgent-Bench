@@ -56,7 +56,7 @@ def test_every_setup_names_an_installed_container_environment() -> None:
 
     offenders: list[str] = []
     sources = {base: rendered(base) for base in BASES}
-    sources |= {path.name: path.read_text() for path in sorted((REPO / "experiments").glob(".env.*"))}
+    sources |= {path.name: path.read_text() for path in sorted(paths.EXPERIMENTS_DIR.glob(".env.*"))}
     for source, text in sources.items():
         for line in text.splitlines():
             m = re.match(r"\s*(" + "|".join(CE_ENV_KEYS) + r")=(\S+)", line)

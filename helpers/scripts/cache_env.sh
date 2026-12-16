@@ -33,9 +33,9 @@ ulimit -S -c 0  # sourced: the soft limit only, so a judge-core setup can still 
 FAST_SCRATCH_FROM_SITE=1
 if [[ -z "${FAST_SCRATCH:-}" && -n "${SCRATCH:-}" ]]; then
     FAST_SCRATCH_FROM_SITE=0
-    # No site layer named a flash tier (a checkout without experiments/site.env, e.g. a git worktree): weights load
+    # No site layer named a flash tier (a checkout without site.env, e.g. a git worktree): weights load
     # from $SCRATCH, which on a capacity tier gates every server's start on its slowest rank's read.
-    echo "cache_env: FAST_SCRATCH unset, model weights load from \$SCRATCH (${SCRATCH}); set it in experiments/site.env" \
+    echo "cache_env: FAST_SCRATCH unset, model weights load from \$SCRATCH (${SCRATCH}); set it in site.env" \
         "or HPCAGENT_BENCH_SITE_ENV to the site's flash tier" >&2
 fi
 : "${FAST_SCRATCH:=${SCRATCH:-${HPCAGENT_BENCH_REPO:+${HPCAGENT_BENCH_REPO}/.cache}}}"
