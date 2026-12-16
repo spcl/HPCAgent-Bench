@@ -137,8 +137,7 @@ PUBLISHED_PACKET_COLORS = {
 PUBLISHED_MODEL_MARKERS = {
     "qwen38": "o",
     "oss120b": "s",
-    "kimi27sglang": "^",
-    "glm53": "D",
+    "qwen38pp": "^",
     "dace": "*",
     "cpf": "X",
 }  # fmt: skip

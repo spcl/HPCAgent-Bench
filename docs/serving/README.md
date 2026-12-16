@@ -7,7 +7,7 @@ carry to MI300X.
 
 | Page | Covers |
 |---|---|
-| [`qwen38.md`](qwen38.md), [`kimi27sglang.md`](kimi27sglang.md), [`glm53.md`](glm53.md), [`oss120b.md`](oss120b.md) | one model each: configuration, DO / DO NOT, the numbers behind them |
+| [`qwen38.md`](qwen38.md), [`kimi27sglang.md`](kimi27sglang.md), [`oss120b.md`](oss120b.md) | one model each: configuration, DO / DO NOT, the numbers behind them |
 | [`known-issues.md`](known-issues.md) | problems we hit on Beverin (RCCL pipeline crash, fuse-overlayfs freeze, garbled output), with evidence and status |
 | [`old-cuda-driver.md`](old-cuda-driver.md) | serving a CUDA 13 image on a node with an older driver (570, CUDA 12.8) through CUDA forward compatibility |
 | [`knobs.md`](knobs.md) | cross-model: APU memory model, KV pool threshold, aiter derate, HiCache, fabric, Slurm shape |
@@ -39,7 +39,7 @@ Then:
 S=hpcagent_bench/cluster/serve-only.sbatch
 SUBMIT=0 $S                  # print what would be submitted
 $S                           # Qwen3.8 (default MODEL)
-MODEL=kimi27sglang $S        # any `model.<MODEL>`: qwen38, kimi27sglang, glm53, oss120b
+MODEL=kimi27sglang $S        # any `model.<MODEL>`: qwen38, kimi27sglang, oss120b
 SERVE_TIME=08:00:00 $S       # longer than the 4 h default (SBATCH_TIMELIMIT is overridden)
 ```
 
@@ -75,7 +75,7 @@ layer alone ([known issue 5](known-issues.md#5-8-fabric-and-memory)).
 
 | EDF | Engine | Models | Rendered by `install_edfs.sh` |
 |---|---|---|---|
-| `hpcagent-bench-sglang-mi300-latest` | SGLang 0.5.20 | Qwen3.8, Kimi K2.7, GLM-5.3 | yes |
+| `hpcagent-bench-sglang-mi300-latest` | SGLang 0.5.20 | Qwen3.8, Kimi K2.7 | yes |
 | `hpcagent-bench-vllm-mi300-latest` | vLLM 0.28.0 | gpt-oss-120b | yes |
 | `hpcagent-bench-vllm-mi200-latest` | vLLM 0.28.0 (same image) | Qwen3.8 and gpt-oss-120b on mi200 | yes |
 
@@ -118,7 +118,7 @@ curl -s "$BASE/metrics"      # Prometheus: throughput, running/waiting requests,
 
 The served name is `hpcagent-bench-vllm` for every model, not the HuggingFace id.
 
-- **Multi-node (Kimi K2.7, GLM-5.3, `pp=4`):** only rank 0 binds the port; talk to the first node.
+- **Multi-node (Kimi K2.7, `pp=4`):** only rank 0 binds the port; talk to the first node.
 - **Single-node models on several nodes:** independent replicas, one per hostname, each with its own
   KV cache. The client spreads load itself.
 
@@ -126,7 +126,6 @@ The served name is `hpcagent-bench-vllm` for every model, not the HuggingFace id
 |---|---|---|---|---|
 | `Qwen/Qwen3.8-27B` | `qwen38` | SGLang | 1 | [`qwen38.md`](qwen38.md) |
 | `moonshotai/Kimi-K2.7-Code` | `kimi27sglang` | SGLang | 4 (`pp=4`) | [`kimi27sglang.md`](kimi27sglang.md) |
-| `zai-org/GLM-5.3` | `glm53` | SGLang | 4 (`pp=4`) | [`glm53.md`](glm53.md) |
 | `openai/gpt-oss-120b` | `oss120b` | vLLM | 1 | [`oss120b.md`](oss120b.md) |
 
 The engine is per model and partition: on mi300, Qwen3.8 on vLLM (`ROCM_AITER_FA`) garbles its output under
@@ -139,7 +138,7 @@ kernels, and Qwen3.8 serves on the AMD vLLM image (`hardware.mi200.models.qwen38
 **Readiness.** `serve-only.sbatch` waits `AGENT_READY_TIMEOUT_SECONDS`, else
 `VLLM_READY_TIMEOUT_SECONDS`, else 7200 s, the precedence the experiment's agent driver uses. Each model's layer
 chain sets `AGENT_READY_TIMEOUT_SECONDS` (`layer.replicas`: 2400 s, with `VLLM_READY_TIMEOUT_SECONDS` 2400 s;
-`model.kimi27sglang`: 7200 s; `model.glm53`: 10800 s). The rendered layers are sourced after the command
+`model.kimi27sglang`: 7200 s). The rendered layers are sourced after the command
 line, so a value on the command line is overwritten. To override, write the key as a `KEY=VALUE` line in an env file and
 pass `SERVE_ENV_FILE=<file>` (sourced last, so it wins). The same applies to
 `VLLM_SERVED_MODEL`.
@@ -184,7 +183,7 @@ colon-dash):
 | `VAR=` | empty: flag omitted | `default` |
 | `VAR=x` | `x` | `x` |
 
-Deleting a key turns the default **on**. To omit a flag, assign it empty (GLM-5.3 does this). When
+Deleting a key turns the default **on**. To omit a flag, assign it empty (a checkpoint that chooses its own attention backend needs this). When
 templating a flag, use the dash form.
 
 **Layers, last assignment wins.** `common` < `site` < `experiments.yaml` experiment < `model.<m>` < `experiments.yaml` `models.<m>`

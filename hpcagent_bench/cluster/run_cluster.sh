@@ -391,7 +391,7 @@ run_vllm_node() {
     # keeps consulting the HF hub during startup (observed 44 s stalls + rate-limit warnings).
     # Only the step's task 0 fetches the snapshot; the other server tasks wait for its marker. Every node
     # downloading into the one shared cache let a node load a shard another was still writing (job 747685,
-    # GLM-5.3: "file size <67108864> is smaller than the required mapping size").
+    # a 4-node pipeline: "file size <67108864> is smaller than the required mapping size").
     : "${VLLM_MODEL:?VLLM_MODEL must be set}"
     local model_path
     model_path="$(SNAPSHOT_TASK="${SLURM_PROCID:-0}" SNAPSHOT_STEP="${SLURM_JOB_ID:-local}.${SLURM_STEP_ID:-$$}" \
@@ -529,8 +529,8 @@ PY
         # aiter OPS, not the attention backend. "aiter" is valid for sglang 0.5.19 (--help).
         #
         # ${VAR-default}, NOT ${VAR:-default}: a model that must choose its OWN backend passes
-        # SGLANG_ATTENTION_BACKEND= (empty) and gets the flag OMITTED. GLM-5.3 is that case
-        # (GlmMoeDsaForCausalLM selects DSA; `model.glm53` strips --attention-backend).
+        # SGLANG_ATTENTION_BACKEND= (empty) and gets the flag OMITTED, as a checkpoint whose
+        # architecture selects a sparse-attention backend of its own does.
         # The warmup request's read timeout (http_server.py; unset it is 600 s). A cold aiter cache
         # JIT-builds on that request, so it gets the engine watchdog's 1800 s. Every model layer's
         # readiness wait is longer than this.

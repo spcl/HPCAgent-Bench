@@ -161,6 +161,8 @@ class Site(BaseModel):
     layer: dict[str, Layer] = {}
     #: Adding a model is adding its entry; the order of the registered ones is their colour and marker slots.
     model: dict[str, ModelSpec] = {}
+    #: Slots of ``model`` that no model takes: the places of removed models, so the models after them keep their colours.
+    retired_slots: tuple[StrictInt, ...] = ()
     bench: dict[str, BenchConfig] = {}
     hardware: dict[str, Hardware] = {}
     experiment: dict[ExperimentName, Experiment] = {}

@@ -11,10 +11,8 @@ layer (`INFERENCE_SOURCE=service`, `INFERENCE_NODES=0`) and sets the provider to
 
 | Block | Served model | Keys | Requests per key at once |
 |---|---|---|---|
-| `glm53swissai` | `CSCS-Inference/zai-org/GLM-5.3` | `SWISSAI_RESEARCH_API_KEY*` | 10 |
 | `oss120bswissai` | `RCP-AIaaS/openai/gpt-oss-120b` | `SWISSAI_RESEARCH_API_KEY*` | 10 |
 | `qwen38swissai` | `SwissAI-Research/Qwen/Qwen3.8-27B` | `SWISSAI_RESEARCH_API_KEY*` | 10 |
-| `glm53flashswissai` | `RCP-AIaaS/zai-org/GLM-5.3-Flash` | `SWISSAI_RESEARCH_API_KEY*` | 40 |
 | `kimik31swissai` | `RCP-AIaaS/moonshotai/Kimi-K3.1-Pro` | `SWISSAI_RESEARCH_API_KEY*` | 40 |
 | `kimik31mxfp4swissai` | `RCP-AIaaS/moonshotai/Kimi-K3.1-Pro-mxfp4` | keys 1-5 only | 16 |
 

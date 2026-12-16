@@ -17,19 +17,10 @@ from tests.fresh_module import fresh
 #: The window each model is served with (the engine's argument, or the provider's published one).
 SERVED = {
     "qwen38": 262144,
-    "kimi27sglang": 262144,
-    "glm53": 262144,
     "oss120b": 131072,
-    "musespark": 1048576,
-    "glm53swissai": 131072,
-    "oss120bswissai": 131072,
-    "qwen38swissai": 131072,
-    "glm53flashswissai": 131072,
-    "kimik31swissai": 131072,
-    "kimik31mxfp4swissai": 131072,
-    "museember11opencode": 1048576,
-    "musespark13opencode": 1048576,
-    "apertus15": 262144,
+    "oss120bhosted": 131072,
+    "oss120bgateway": 131072,
+    "qwen38pp": 262144,
 }
 
 #: What claude is given for each served window at `common`'s 32768-token reply cap:

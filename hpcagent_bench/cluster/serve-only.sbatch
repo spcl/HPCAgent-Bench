@@ -6,7 +6,7 @@
 #   hpcagent_bench/cluster/serve-only.sbatch                      qwen38 on the nodes its env file asks for
 #   MODEL=kimi27sglang hpcagent_bench/cluster/serve-only.sbatch   another model (any `model.<MODEL>` of experiments/experiments.yaml)
 #   SUBMIT=0 hpcagent_bench/cluster/serve-only.sbatch             print what would be submitted, submit nothing
-#   PREWARM=1 MODEL=glm53 hpcagent_bench/cluster/serve-only.sbatch  boot, run every served shape once, exit: fills the kernel caches
+#   PREWARM=1 MODEL=kimi27sglang hpcagent_bench/cluster/serve-only.sbatch  boot, run every served shape once, exit: fills the kernel caches
 #   ACCESS=alps MODEL=kimi27sglang SERVE_BASE_ENV=mlgpu40:kimi27sglang hpcagent_bench/cluster/serve-only.sbatch
 #                                                                  keyed, for setups of ours on another partition (below)
 #   SERVE_BENCH=<name> MODEL=kimi27sglang hpcagent_bench/cluster/serve-only.sbatch
@@ -117,7 +117,7 @@ INFERENCE_MODE="${INFERENCE_MODE:-replicas}"
 VLLM_PORT="${VLLM_PORT:-8000}"
 export VLLM_SERVED_MODEL="${VLLM_SERVED_MODEL:-hpcagent-bench-vllm}"
 # same precedence the cluster path uses, so one key covers both; 2400 could not hold a
-# GLM-5.3 start, whose slowest stage alone reaches 4200 s before KV alloc and graph capture
+# 4-node pipeline start, whose slowest stage alone reaches 4200 s before KV alloc and graph capture
 READY_TIMEOUT="${AGENT_READY_TIMEOUT_SECONDS:-${VLLM_READY_TIMEOUT_SECONDS:-7200}}"
 RUN_ROOT="${RUN_ROOT:?RUN_ROOT must name a writable directory}"
 

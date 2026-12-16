@@ -1,7 +1,7 @@
 # Cross-model serving knobs on MI300A
 
 This page holds only what applies to every model. Per-model numbers live on
-[`qwen38.md`](qwen38.md), [`kimi27sglang.md`](kimi27sglang.md), [`glm53.md`](glm53.md) and
+[`qwen38.md`](qwen38.md), [`kimi27sglang.md`](kimi27sglang.md), and
 [`oss120b.md`](oss120b.md). Node-to-node throughput spread is about 30%, so every ratio quoted here
 was measured back to back on one node, under 20 to 40 long-lived streams that re-send a growing
 conversation.
@@ -58,21 +58,20 @@ or a shorter context, the configured value is the effective one.
   ROCm path loses aiter's preshuffled paged-MQA kernel and forces `page_size` 1.
 - `run_cluster.sh` appends `--attention-backend aiter` unless `SGLANG_ATTENTION_BACKEND` is assigned
   (see [README](README.md#6-how-configuration-becomes-flags)). An explicit backend **suppresses** a
-  model's own choice; that is how GLM-5.3 would lose `dsa`. Check a value against
+  model's own choice; a checkpoint whose architecture selects its own backend would lose it. Check a value against
   `python3 -m sglang.launch_server --help` inside the image first (an unknown value kills every rank),
   and read `attention_backend=` back from the server log.
 
 ## aiter: correctness first, fallbacks accepted
 
-AMD serving runs aiter where it is exact: `SGLANG_USE_AITER=1` and `--attention-backend aiter` (GLM-5.3
-keeps its own `dsa` attention with aiter ops on). A shape aiter has no kernel for runs the engine's
+AMD serving runs aiter where it is exact: `SGLANG_USE_AITER=1` and `--attention-backend aiter`. A shape aiter has no kernel for runs the engine's
 default path, which is correct, and that is accepted: a fallback costs speed, a wrong kernel costs the
 experiment.
 
 - aiter's bf16 GEMM dispatch (`aiter/tuned_gemm.py`) runs a shape without a row in its
   `bf16_tuned_gemm.csv` through torch (hipBLASLt) and logs `not found tuned config ... using torch
   solution`. aiter ships rows for gfx950 and gfx1250 only, so on MI300A qwen38's Gated-DeltaNet `ba`
-  projection, GLM-5.3's MoE router and its DSA indexer run hipBLASLt. Don't add our own tuned rows: a
+  projection runs hipBLASLt. Don't add our own tuned rows: a
   tuned table chosen for speed picked split-K kernels with bf16 accumulation (up to 3.75% of elements
   out of tolerance), and qwen38 agents served under it end in degenerate reasoning loops.
 - qwen38's 48 Gated-DeltaNet layers run SGLang's Triton GDN kernels; SGLang 0.5.20 has no aiter GDN

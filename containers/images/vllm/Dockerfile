@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
 # vLLM inference on AMD Instinct, one image for every gpu_arch.env AMD target (MI250X, MI300, MI355X).
-# Serves oss120b on mi300 and Qwen3.8 on mi200; qwen38, kimi and GLM-5.3 on mi300 are on SGLang. Build context is the repository root:
+# Serves oss120b on mi300 and Qwen3.8 on mi200; qwen38 and kimi on mi300 are on SGLang. Build context is the repository root:
 #
 #   containers/images/build.sh vllm
 #

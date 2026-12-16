@@ -23,7 +23,7 @@ MODELS="org/Name" INFERENCE_CE_ENV=<edf name> sbatch containers/inference/fetch_
 ```
 
 **2. Write the env files.** Copy the pair with the same engine and node shape (`qwen38`, `oss120b`:
-one node; `kimi27sglang`, `glm53`: four nodes in `pp` mode). From `model.qwen38` with its layers resolved and
+one node; `kimi27sglang`: four nodes in `pp` mode). From `model.qwen38` with its layers resolved and
 `experiments.yaml` `experiment.experiment.models.qwen38`, trimmed:
 
 ```bash

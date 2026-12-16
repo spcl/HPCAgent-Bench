@@ -10,17 +10,17 @@ from hpcagent_bench import study_tags
 @pytest.mark.parametrize(
     ("setup", "expected"),
     [
-        ("llr40v10-oss120b-c-skills", "oss120b"),
-        ("llr40v9-qwen38-fortran", "qwen38"),
-        ("llr40-kimi27sglang-c-cpf-src", "kimi27sglang"),
-        ("glm53llr20-glm53-c", "glm53"),
-        ("llr4-qwen30b-c", "other"),
+        ("fx40v10-oss120b-c-skills", "oss120b"),
+        ("fx40v9-qwen38-fortran", "qwen38"),
+        ("fx40-oss120b-c-cpf-src", "oss120b"),
+        ("fxllr20-oss120b-c", "oss120b"),
+        ("fx4-qwen30b-c", "other"),
         ("", "other"),
-        # Dash-bounded tokens: the language ``c`` must not match inside ``kimi27sglang``, nor a
+        # Dash-bounded tokens: the language ``c`` must not match inside a model's name, nor a
         # model inside a longer word.
-        ("llr40-kimi27sglang-c", "kimi27sglang"),
-        ("prefix-notglm53here-c", "other"),
-        ("llr40-oss120bx-c", "other"),
+        ("fx40-qwen38-c", "qwen38"),
+        ("prefix-notoss120bhere-c", "other"),
+        ("fx40-oss120bx-c", "other"),
         ("xoss120b-c", "other"),
         ("something-entirely-new", "other"),  # an unrecognised setup gets the explicit "other"
     ],
