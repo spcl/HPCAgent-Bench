@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING
 
 from hpcagent_bench.translators.numpyto_c.dace.emit import emit_dace
 from hpcagent_bench.translators.numpyto_c.dace.symbols import contiguous_subscript
-from hpcagent_bench.translators.numpyto_common.frontend import emit_with_inline_fallback
 
 if TYPE_CHECKING:
     from hpcagent_bench.translators.numpyto_common.ir import KernelIR
@@ -287,11 +286,8 @@ def test_a_helpers_own_recipe_collapses_through_to_the_caller_symbol() -> None:
     # size"). Once inlined, the specialised third ``_conv2d`` reads ``oh2``/``ow2`` for its own
     # ``h``/``w``, and binding must chase that all the way to ``sh1``/``sw1`` -- stopping one hop
     # short leaves the intermediate ``__inl<k>_oh2`` name in the body with no declaration.
-    # The kept form is refused (a helper's ``c_in`` is a symbol its siblings' descriptors spell), so the kernel is
-    # emitted the way autogen does, with the helpers it can inline inlined.
-    source = emit_with_inline_fallback(
-        lambda: emit_dace(kir_of(CONV_CHAIN_KERNEL, CONV_CHAIN_BENCH, "conv_chain_demo"))
-    )
+    # Emitted the way autogen does, with the helpers it can inline inlined.
+    source = emit_dace(kir_of(CONV_CHAIN_KERNEL, CONV_CHAIN_BENCH, "conv_chain_demo", keep_helpers=False))
     programs = [n.name for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)]
     third_conv = programs[-2]  # the kept helpers precede the kernel; the third conv is the last one
     assert free_names(source, third_conv) == set(), (third_conv, source)
@@ -299,7 +295,7 @@ def test_a_helpers_own_recipe_collapses_through_to_the_caller_symbol() -> None:
     assert "sw1" in source, source
 
 
-def kir_of(source: str, bench: dict, stem: str) -> "KernelIR":
+def kir_of(source: str, bench: dict, stem: str, keep_helpers: bool = True) -> "KernelIR":
     from hpcagent_bench.translators.numpyto_common.frontend import parse_kernel
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -308,7 +304,7 @@ def kir_of(source: str, bench: dict, stem: str) -> "KernelIR":
         numpy_py.write_text(source)
         info = root / "bench_info.json"
         info.write_text(json.dumps(bench))
-        return parse_kernel(numpy_py, info)
+        return parse_kernel(numpy_py, info, keep_helpers=keep_helpers)
 
 
 def test_a_trailing_index_plane_is_copied_once_at_function_scope_before_it_is_passed() -> None:
