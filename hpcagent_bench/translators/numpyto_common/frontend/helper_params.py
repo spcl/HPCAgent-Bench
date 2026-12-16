@@ -182,11 +182,27 @@ def boolean_valued_argument(
             return str(scalar.dtype) == "bool"
         if fn is None:
             return False
-        # A local bound once to a predicate: resolve through that binding, the same single-binding
-        # rule the integer probe uses -- more than one and the value is not decided here.
-        bound = once_bound_value(fn, arg.id)
-        return bound is not None and boolean_valued_argument(bound, fn, sca_by, depth + 1)
+        # A local every binding of which is a predicate (``b_top = True`` then ``b_top = top`` with ``top = branch == 0``):
+        # a flag, whichever binding reaches the call. Any other binding form (``+=``, a loop target, an unpack) decides
+        # nothing here.
+        values = all_bound_values(fn, arg.id)
+        return bool(values) and all(boolean_valued_argument(v, fn, sca_by, depth + 1) for v in values)
     return False
+
+
+def all_bound_values(fn: ast.FunctionDef, name: str) -> list[ast.expr]:
+    """Every value ``name`` is assigned in ``fn`` by plain ``name = <value>``, or ``[]`` when it is also bound any other way
+    (an augmented assignment, an unpacked or loop target, a walrus)."""
+    values: list[ast.expr] = []
+    plain = 0
+    for node in walk_nodes(fn):
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            if len(node.targets) != 1:
+                return []
+            values.append(node.value)
+            plain += 1
+    stores = sum(1 for n in walk_nodes(fn) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store))
+    return values if stores == plain else []
 
 
 def integer_valued_argument(
