@@ -4,7 +4,7 @@
 
 import ast
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import InlineDefinitions, name_, walk_nodes
@@ -310,16 +310,11 @@ def retype_helper_temporaries(helper: KernelIR, caller: KernelIR) -> None:
     decides, as the call passes that buffer; a parameter its call sites hand locals of different
     dtypes is left alone, as is any argument that is one of the caller's own arrays.
     """
-    order = helper.abi_param_order()
     params = {a.name: a for a in helper.arrays}
     caller_arrays = {a.name for a in caller.arrays}
     seen: dict[str, set[str]] = {}
-    for node in walk_nodes(caller.tree):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == helper.kernel_name):
-            continue
-        if len(node.args) != len(order):
-            continue
-        for pname, arg in zip(order, node.args, strict=False):
+    for unused, pairs in abi_bindings(caller.tree, [helper]):
+        for pname, arg in pairs:
             if pname in params and isinstance(arg, ast.Name) and arg.id not in caller_arrays:
                 local = caller.local_dtypes.get(arg.id)
                 if local and is_real_float(local):
@@ -340,18 +335,11 @@ def refuse_unbindable_argument_dtypes(helper: KernelIR, callers: Sequence[Kernel
     parameter it fills. Without overloading, the helper has to be inlined into its caller."""
     if HELPERS_KEPT_DISABLED.get():
         return
-    order = helper.abi_param_order()
     params = {a.name: dtypes.canonical(str(a.dtype)) for a in helper.arrays}
     for caller in callers:
         declared = {a.name: str(a.dtype) for a in caller.arrays}
-        for node in walk_nodes(caller.tree):
-            if not (
-                isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == helper.kernel_name
-            ):
-                continue
-            if len(node.args) != len(order):
-                continue
-            for pname, arg in zip(order, node.args, strict=False):
+        for unused, pairs in abi_bindings(caller.tree, [helper]):
+            for pname, arg in pairs:
                 if pname not in params or not isinstance(arg, ast.Name):
                     continue
                 kind = declared.get(arg.id) or caller.local_dtypes.get(arg.id) or dtypes.compute_dtype(params[pname])
@@ -406,8 +394,18 @@ def written_through_helpers(tree: ast.AST, helpers: Sequence[KernelIR]) -> set[s
     and the (already reordered) call site both read. A call whose arity does not match that
     order is left alone: an unrecognised shape is no evidence of a write.
     """
-    by_name = {h.kernel_name: h for h in helpers}
     written: set[str] = set()
+    for helper, pairs in abi_bindings(tree, helpers):
+        outputs = {a.name for a in helper.arrays if a.is_output}
+        written.update(arg.id for pname, arg in pairs if pname in outputs and isinstance(arg, ast.Name))
+    return written
+
+
+def abi_bindings(tree: ast.AST, helpers: Sequence[KernelIR]) -> Iterator[tuple[KernelIR, list[tuple[str, ast.expr]]]]:
+    """Each call in ``tree`` of one of ``helpers``, with its ``(parameter, argument)`` pairs in the helper's ABI
+    order (:meth:`KernelIR.abi_param_order`). A call whose arity is not that order's is skipped: its arguments bind
+    no parameter that can be named."""
+    by_name = {h.kernel_name: h for h in helpers}
     for node in walk_nodes(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
             continue
@@ -415,13 +413,8 @@ def written_through_helpers(tree: ast.AST, helpers: Sequence[KernelIR]) -> set[s
         if helper is None:
             continue
         order = helper.abi_param_order()
-        if len(order) != len(node.args):
-            continue
-        outputs = {a.name for a in helper.arrays if a.is_output}
-        for pname, arg in zip(order, node.args, strict=False):
-            if pname in outputs and isinstance(arg, ast.Name):
-                written.add(arg.id)
-    return written
+        if len(order) == len(node.args):
+            yield helper, list(zip(order, node.args, strict=True))
 
 
 def detect_output_and_index_arrays(kir: KernelIR, helpers: Sequence[KernelIR] = ()) -> None:

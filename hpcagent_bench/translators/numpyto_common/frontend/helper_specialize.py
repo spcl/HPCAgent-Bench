@@ -12,6 +12,7 @@ from hpcagent_bench.translators.numpyto_common.ast_build import (
     map_blocks,
     map_returns,
     name_,
+    positional_defaults,
     store_,
     walk_nodes,
 )
@@ -59,9 +60,7 @@ def positional_helper_calls(trees: Sequence[ast.AST], helpers: Sequence[ast.Func
                 )
             hargs = params[node.func.id].args
             pnames = [a.arg for a in hargs.args]
-            defaults: dict[str, ast.expr] = dict(
-                zip(pnames[len(pnames) - len(hargs.defaults) :], hargs.defaults, strict=True)
-            )
+            defaults = positional_defaults(hargs)
             given = {
                 kw.arg: kw.value for kw in node.keywords if kw.arg in pnames and kw.arg not in pnames[: len(node.args)]
             }
@@ -140,8 +139,7 @@ def drop_parameters(hfn: ast.FunctionDef, dropped: Collection[str]) -> None:
 
     ``ast.arguments.defaults`` holds the defaults of the TRAILING parameters only, so it is rebuilt from
     the parameter each default belongs to rather than cleared."""
-    names = [a.arg for a in hfn.args.args]
-    defaults = dict(zip(names[len(names) - len(hfn.args.defaults) :], hfn.args.defaults, strict=True))
+    defaults = positional_defaults(hfn.args)
     hfn.args.args = [a for a in hfn.args.args if a.arg not in dropped]
     hfn.args.defaults = [defaults[a.arg] for a in hfn.args.args if a.arg in defaults]
 
@@ -204,7 +202,7 @@ def specialise_helper_by_call_signature(
     nothing to key on. Returns the clones, in order.
     """
     pnames = [a.arg for a in hdef.args.args]
-    defaults = dict(zip(pnames[len(pnames) - len(hdef.args.defaults) :], hdef.args.defaults, strict=True))
+    defaults = positional_defaults(hdef.args)
     by_key: dict[tuple[tuple[str, ConstArg | tuple[str, ...]], ...], list[ast.Call]] = {}
     for owner_fn, arr_by in owners:
         calls = [
