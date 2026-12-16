@@ -3,11 +3,13 @@
 """Kept helpers: per-call-signature specialisation and compile-time argument binding."""
 
 import ast
+import collections
 import copy
 from collections.abc import Collection, Sequence
 from typing import overload
 
 from hpcagent_bench.translators.numpyto_common.ast_build import (
+    StripIntegerCasts,
     SubstituteLoads,
     map_blocks,
     map_returns,
@@ -17,6 +19,7 @@ from hpcagent_bench.translators.numpyto_common.ast_build import (
     walk_nodes,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.helper_params import ConstArg
+from hpcagent_bench.translators.numpyto_common.frontend.initialize import NP_DTYPE_NAMES
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import collect_assigned_names, fold_constant_branches
 from hpcagent_bench.translators.numpyto_common.frontend.none_folding import FoldStaticNoneBranches
 from hpcagent_bench.translators.numpyto_common.frontend.shapes import indexed_assignments, resolve_array_ref
@@ -24,6 +27,7 @@ from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc
 from hpcagent_bench.translators.numpyto_common.tuple_desugar import desugar_tuples
 
 __all__ = [
+    "bind_array_dtype_arguments",
     "bind_call_constants",
     "call_arg_key",
     "drop_parameters",
@@ -103,29 +107,6 @@ def drop_overwritten_seeds(hfn: ast.FunctionDef, seeded: Sequence[str]) -> None:
             break
 
 
-class StripIntegerCasts(ast.NodeTransformer):
-    """``int(n)`` -> ``n`` where ``n`` is already integer-typed, inside the arguments of one helper's calls."""
-
-    __slots__ = ("integers",)
-
-    def __init__(self, integers: frozenset[str]) -> None:
-        self.integers = integers
-
-    def visit_Call(self, node: ast.Call) -> ast.AST:
-        """Drop the cast around an integer name, after the arguments underneath it."""
-        self.generic_visit(node)
-        if (
-            isinstance(node.func, ast.Name)
-            and node.func.id == "int"
-            and len(node.args) == 1
-            and not node.keywords
-            and isinstance(node.args[0], ast.Name)
-            and node.args[0].id in self.integers
-        ):
-            return node.args[0]
-        return node
-
-
 def drop_parameters(hfn: ast.FunctionDef, dropped: Collection[str]) -> None:
     """Remove the parameters ``dropped`` from ``hfn``, keeping the defaults of those that stay.
 
@@ -140,12 +121,42 @@ def strip_integer_casts(owner: ast.FunctionDef, helper_names: frozenset[str], in
     """Remove ``int(...)`` around integer names in arguments of kept-helper calls (otherwise ``int``
     is read as a shape symbol).
     """
-    cast = StripIntegerCasts(integers)
+    cast = StripIntegerCasts(lambda arg: isinstance(arg, ast.Name) and arg.id in integers)
     for node in walk_nodes(owner):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in helper_names:
             node.args = [cast.visit(arg) for arg in node.args]
             for kw in node.keywords:
                 kw.value = cast.visit(kw.value)
+
+
+def bind_array_dtype_arguments(
+    owner: ast.FunctionDef, helper_names: Collection[str], arrays: Sequence[ArrayDesc]
+) -> None:
+    """``h(.., x.dtype)`` -> ``h(.., "float64")`` where ``x`` still holds its first binding.
+
+    The dtype is the caller's to know: inside the helper ``x`` is out of scope, so a ``np.zeros(.., dtype=dtype)``
+    there had no dtype to resolve (chebyshev_filter_subspace's ``_laplacian_1d(N, X.dtype)``). As a string literal it
+    folds into the body like any other, and its slot leaves the signature as a string's does. ``x`` resolves through
+    its first binding as :func:`resolve_array_ref` reads it, so a call in a statement that binds ``x`` again, or
+    after one, keeps ``x.dtype``."""
+    arr_by = {a.name: a for a in arrays}
+    bound: collections.Counter[str] = collections.Counter()
+    for stmt in owner.body:
+        rebinds = collect_assigned_names([stmt])
+        for node in walk_nodes(stmt):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in helper_names):
+                continue
+            for k, arg in enumerate(node.args):
+                if not (isinstance(arg, ast.Attribute) and arg.attr == "dtype" and isinstance(arg.value, ast.Name)):
+                    continue
+                # A declared array holds its first binding until bound, a local while bound exactly once.
+                first = 0 if arg.value.id in arr_by else 1
+                if arg.value.id in rebinds or bound[arg.value.id] != first:
+                    continue
+                ref = resolve_array_ref(owner, arg.value, arr_by)
+                if ref is not None and ref[1] in NP_DTYPE_NAMES:
+                    node.args[k] = ast.Constant(ref[1])
+        bound.update(rebinds)
 
 
 def call_arg_key(arg: ast.expr, kernel_fn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> ConstArg | tuple[str, ...]:

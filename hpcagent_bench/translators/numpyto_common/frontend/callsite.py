@@ -311,7 +311,9 @@ def caller_side_shape(
         # earlier site and carried here through the caller's own descriptor table.
         folded = fold_caller_shape_reads(respelled, arr_by)
         # ``padding[0]`` names the helper's own tuple (``padding = _as_tuple(padding, 2)``), and respelled in the caller it
-        # indexes the scalar the caller passed: C refuses ``avg_pool_padding[0]`` (conv2d_avgpool_sigmoid_sum).
+        # indexes the scalar the caller passed. The caller splices such a tuple helper first (splice_tuple_callees), but
+        # not when its argument is a pinned constant, which no scalar table holds: C refuses ``avg_pool_padding[0]``
+        # (conv2d_avgpool_sigmoid_sum's pinned reference).
         for sub in walk_nodes(ast.parse(folded, mode="eval")):
             if (
                 isinstance(sub, ast.Subscript)

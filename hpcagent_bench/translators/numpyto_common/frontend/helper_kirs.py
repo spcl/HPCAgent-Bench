@@ -48,6 +48,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_shapes import (
     target_shape_is_the_call_itself,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import (
+    bind_array_dtype_arguments,
     bind_call_constants,
     drop_parameters,
     literal_call_arg,
@@ -270,12 +271,20 @@ class HelperKirBuilder:
         "tree",
     )
 
-    def __init__(self, tree: ast.Module, kernel_fn: ast.FunctionDef, parent: KernelIR, keep_helpers: bool) -> None:
+    def __init__(
+        self,
+        tree: ast.Module,
+        kernel_fn: ast.FunctionDef,
+        helper_defs: list[ast.FunctionDef],
+        parent: KernelIR,
+        keep_helpers: bool,
+    ) -> None:
         self.tree = tree
         self.kernel_fn = kernel_fn
         self.parent = parent
         self.keep_helpers = keep_helpers
-        self.helper_defs: list[ast.FunctionDef] = []
+        #: The helpers the kernel still reaches (:func:`collect_called_helper_defs`), in definition order.
+        self.helper_defs = list(helper_defs)
         #: Index of each helper in definition order, which names its out-param; a clone takes the next.
         self.hidx_of: dict[int, int] = {}
         self.out: list[KernelIR] = []
@@ -292,7 +301,6 @@ class HelperKirBuilder:
 
     def build(self) -> list[KernelIR]:
         """Build the kernel IR of each helper that survives inlining."""
-        self.helper_defs = collect_called_helper_defs(self.tree, self.kernel_fn)
         if not self.helper_defs:
             return []
         integers = frozenset(
@@ -307,6 +315,7 @@ class HelperKirBuilder:
                     f"which its kept signature cannot spell"
                 )
         strip_integer_casts(self.kernel_fn, kept_names, integers)
+        bind_array_dtype_arguments(self.kernel_fn, kept_names, self.parent.arrays)
         for hdef in self.helper_defs:
             with indexed_assignments(hdef):
                 local_integers = frozenset(
@@ -361,6 +370,14 @@ class HelperKirBuilder:
             self.helper_defs.insert(at + offset, clone)
             self.hidx_of[id(clone)] = len(self.hidx_of)
         return clones
+
+    def splice(self, owner: ast.FunctionDef, stmt: ast.stmt, replacement: Sequence[ast.stmt]) -> None:
+        """Replace ``stmt`` of ``owner`` by ``replacement`` once every helper is built, keeping what an earlier
+        rewrite of the same statement put around it."""
+        rewrites = self.callsite_rewrites.setdefault(id(owner), {})
+        existing = rewrites.get(id(stmt), [stmt])
+        at = existing.index(stmt)
+        rewrites[id(stmt)] = [*existing[:at], *replacement, *existing[at + 1 :]]
 
     def rewrote(self, owner: ast.FunctionDef) -> None:
         """``owner``'s tree changed: renumber it and retire the memo."""
@@ -506,6 +523,8 @@ class HelperKirBuilder:
         )
         # The helper's own compile-time tuples, against its param ranks, before the axis guards.
         rewrite_helper_axes(hfn, arrays, scalars)
+        bind_array_dtype_arguments(hfn, frozenset(h.name for h in self.helper_defs), arrays)
+        self.splice_tuple_callees(hfn, arrays, scalars, symbols)
         desugar_helper_tuples(hfn, arrays, scalars, symbols)
         calls = self.calls_of(site.hdef)
         if self.splice_tuple_returns(site, calls):
@@ -627,7 +646,6 @@ class HelperKirBuilder:
                 else caller_side_shape([str(t) for t in el.shape], held, site.pnames, call.args, site.hfn, name, arr_by)
                 for el in elements
             ]
-            rewrites = self.callsite_rewrites.setdefault(id(owner), {})
             reads = frozenset(ident for arg in call.args for ident in IDENT_RE.findall(ast.unparse(arg)))
             bound = build_tuple_callsite_stmts(
                 targets,
@@ -638,9 +656,7 @@ class HelperKirBuilder:
                 frozenset(a.name for a in oa),
                 reads,
             )
-            existing = rewrites.get(id(stmt), [stmt])
-            at = existing.index(stmt)
-            rewrites[id(stmt)] = [*existing[:at], *bound, *existing[at + 1 :]]
+            self.splice(owner, stmt, bound)
             self.rewrote(owner)
 
     @staticmethod
@@ -717,16 +733,7 @@ class HelperKirBuilder:
                 else:
                     pre.extend(materialise_argument(tmp, shape, desc.dtype, arg))
                 call.args[k] = name_(tmp)
-            rewrites = self.callsite_rewrites.setdefault(id(owner), {})
-            existing = rewrites.get(id(stmt), [stmt])
-            at = existing.index(stmt)
-            rewrites[id(stmt)] = [
-                *existing[:at],
-                *ast.parse("\n".join(pre)).body,
-                stmt,
-                *ast.parse("\n".join(post)).body,
-                *existing[at + 1 :],
-            ]
+            self.splice(owner, stmt, [*ast.parse("\n".join(pre)).body, stmt, *ast.parse("\n".join(post)).body])
             self.rewrote(owner)
 
     @staticmethod
@@ -824,6 +831,34 @@ class HelperKirBuilder:
             self.rewrote(owner)
         return True
 
+    def splice_tuple_callees(
+        self, hfn: ast.FunctionDef, arrays: list[ArrayDesc], scalars: list[ScalarDesc], symbols: list[SymbolDesc]
+    ) -> None:
+        """Splice into ``hfn`` each call of a tuple-returning helper whose result this call's arguments decide.
+
+        ``hfn`` knows the kinds of its own parameters, so ``kernel_size = _as_tuple(kernel_size, 2)`` on a scalar
+        ``kernel_size`` is ``(kernel_size, kernel_size)`` here. Left as a call until the callee is built (after
+        ``hfn``, callers first), the extents ``hfn``'s call site is sized by still read ``kernel_size[0]``, which
+        the caller respells as an index of the scalar it passes (conv2d_avgpool_sigmoid_sum's ``_avgpool2d``)."""
+        callees = {h.name: h for h in self.helper_defs if h.name != hfn.name}
+        arr_by = {a.name: a for a in arrays}
+        sca_by = {s.name: s for s in scalars}
+        sym_by = {s.name: s for s in symbols}
+        templates: dict[str, dict[int, ast.expr]] = {}
+        for call in walk_nodes(hfn):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in callees):
+                continue
+            callee = callees[call.func.id]
+            if call.keywords or len(call.args) != len(callee.args.args):
+                continue
+            template = tuple_template_for_call(callee, call, self.tree, self.parent, arr_by, sca_by, sym_by, hfn)
+            if template is not None:
+                templates.setdefault(callee.name, {})[id(call)] = template
+        for name, by_call in templates.items():
+            InlineTupleHelperCalls([a.arg for a in callees[name].args.args], by_call).visit(hfn)
+        if templates:
+            ast.fix_missing_locations(hfn)
+
     @staticmethod
     def refuse_by_value_forms(site: Site, arrays: list[ArrayDesc], returns_tuple: bool) -> None:
         """Refuse what a by-value helper cannot emit: a single value unpacked into several names (one C return
@@ -888,6 +923,8 @@ class HelperKirBuilder:
         )
         # Before ``hret`` joins ``arrays``: fold the helper's tuples, then the kernel-body guards.
         rewrite_helper_axes(hfn, arrays, scalars)
+        bind_array_dtype_arguments(hfn, frozenset(h.name for h in self.helper_defs), arrays)
+        self.splice_tuple_callees(hfn, arrays, scalars, symbols)
         desugar_helper_tuples(hfn, arrays, scalars, symbols)
         reject_symbolic_axis(hfn)
         reject_unsupported_slices(hfn)
@@ -1046,18 +1083,22 @@ class HelperKirBuilder:
             for sy in spec.extra_syms
         ]
         site_param_info = {pn: (respell(shp), dt) for pn, (shp, dt) in spec.param_info.items()}
-        self.callsite_rewrites.setdefault(id(site.owner_fn), {})[id(assign)] = build_callsite_stmts(
-            assign.targets[0],
-            name,
-            spec.pnames,
-            site_kept,
-            extra_srcs,
-            site_param_info,
-            respell(spec.hret_shape),
-            spec.hret_dtype,
-            f"{site.hidx}_{sidx}" if sidx else str(site.hidx),
-            inout=spec.inout,
-            live_buffers=frozenset(a.name for a in site.oarrays),
+        self.splice(
+            site.owner_fn,
+            assign,
+            build_callsite_stmts(
+                assign.targets[0],
+                name,
+                spec.pnames,
+                site_kept,
+                extra_srcs,
+                site_param_info,
+                respell(spec.hret_shape),
+                spec.hret_dtype,
+                f"{site.hidx}_{sidx}" if sidx else str(site.hidx),
+                inout=spec.inout,
+                live_buffers=frozenset(a.name for a in site.oarrays),
+            ),
         )
 
     def refuse_unemitted_callees(self) -> None:
@@ -1103,7 +1144,12 @@ def aliases_array(arg: ast.expr, base: str) -> bool:
 
 
 def build_helper_kirs(
-    tree: ast.Module, kernel_fn: ast.FunctionDef, parent: KernelIR, keep_helpers: bool
+    tree: ast.Module,
+    kernel_fn: ast.FunctionDef,
+    helper_defs: list[ast.FunctionDef],
+    parent: KernelIR,
+    keep_helpers: bool,
 ) -> list[KernelIR]:
-    """One :class:`KernelIR` per helper still called after inlining (see :class:`HelperKirBuilder`)."""
-    return HelperKirBuilder(tree, kernel_fn, parent, keep_helpers).build()
+    """One :class:`KernelIR` per helper still called after inlining (``helper_defs``, from
+    :func:`collect_called_helper_defs`; see :class:`HelperKirBuilder`)."""
+    return HelperKirBuilder(tree, kernel_fn, helper_defs, parent, keep_helpers).build()

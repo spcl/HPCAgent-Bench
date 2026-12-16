@@ -67,8 +67,18 @@ def has_loop_control(body: Sequence[ast.stmt]) -> bool:
 
 
 def resolve_call_args(call: ast.Call, helper: ast.FunctionDef) -> list[ast.expr] | None:
-    """Pair call-site arguments with helper positional parameters, filling unsupplied trailing
-    defaults, binding keywords by name. Returns ``None`` when the call cannot be reconciled.
+    """Pair call-site arguments with the helper's positional
+    parameters, filling unsupplied trailing parameters with their
+    default value when ``helper.args.defaults`` provides one.
+
+    ``def batchnorm2d(x, eps=1e-5)`` called as ``batchnorm2d(arr)``
+    yields ``[arr, Constant(1e-5)]``.
+
+    KEYWORD arguments bind by name (``_logsumexp(x, axis=1)``), never to the parameter's default.
+
+    Returns ``None`` when the call cannot be reconciled (too many positional args, an unknown or
+    doubly-bound keyword, or a missing param without a default) -- the inliner then leaves the Call
+    untouched.
     """
     param_names = [a.arg for a in helper.args.args]
     defaults = positional_defaults(helper.args)
@@ -99,15 +109,22 @@ def strip_docstrings_(stmts: Sequence[ast.stmt]) -> list[ast.stmt]:
     ]
 
 
-#: Statements a helper body may hold and still be spliceable: ``Assert``/``Pass`` are
-#: allowed because a kernel runs on validated inputs and downstream passes already drop
-#: them; excluding them made helpers un-inlinable (DaCe cannot bind a helper call).
+#: Statements a helper body may hold and still be spliceable into its caller.
+#: ``Assert``/``Pass`` earn their place the same way they do downstream: a kernel runs on
+#: oracle-validated inputs, so an ``assert groups == 1`` never fires, and both the emitter and
+#: ``numpy_desugar`` already drop one. Excluding them here did not make the helper safer -- it made
+#: it UNINLINABLE, and a helper that is not inlined survives as a call into a ``@dc.program``,
+#: which binds no helper at all: conv_pointwise_2d and kl_div_loss emitted no DaCe program because
+#: of one precondition line apiece.
 INLINABLE_STMTS = (ast.Assign, ast.AugAssign, ast.For, ast.If, ast.Expr, ast.While, ast.Assert, ast.Pass)
 
 
 def constant_truth(test: ast.expr) -> bool | None:
-    """``test``'s value when every leaf is a literal (literals, and/or/not, literal comparisons), else
-    None.
+    """``test``'s value when every leaf is a literal, else ``None``.
+
+    Narrow on purpose: literals, ``and``/``or`` over them, ``not``, and a comparison of two
+    literals. That is the shape SPECIALISATION leaves behind -- a guard on pinned scalars becomes
+    ``True and True and True and True`` -- and nothing wider is needed to recognize it.
     """
     if isinstance(test, ast.Constant):
         return bool(test.value)
@@ -139,8 +156,13 @@ def constant_truth(test: ast.expr) -> bool | None:
 
 
 def fold_constant_branches(fn: ast.FunctionDef) -> bool:
-    """Replace every ``if`` in ``fn`` whose test is a compile-time constant with the taken branch
-    (cloning per call signature pins scalar args).
+    """Replace every ``if`` in ``fn`` whose test is a compile-time constant with the taken branch.
+
+    Specialisation is what makes this pay: cloning a helper per call signature pins its scalar
+    arguments, so ``_conv2d``'s ``if kh == 1 and kw == 1 and stride == 1 and padding == 0`` reads
+    ``if False and False and False and True`` in the stride-2 clone. Both arms return, and they
+    return DIFFERENT extents -- which retires the array-return classification for a helper where
+    only one arm is reachable.
     """
     changed = False
 
@@ -169,9 +191,17 @@ def fold_constant_branches(fn: ast.FunctionDef) -> bool:
 
 
 def collect_inlinable_helpers(tree: ast.Module, kernel_fn: ast.FunctionDef) -> dict[str, ast.FunctionDef]:
-    """Name -> FunctionDef map of top-level helpers eligible for inlining: single ``return expr``;
-    ``if cond: return a; else: return b`` -> IfExp; multi-statement body ending in ``return
-    expr`` (Assign/AugAssign/For/If) -> spliced statement block.
+    """Return a name -> FunctionDef map for every top-level helper
+    eligible for inlining.
+
+    Forms recognised:
+
+    * Single ``return expr``.
+    * ``if cond: return a; else: return b`` -> IfExp.
+    * Multi-statement body ending with ``return expr``: a sequence of
+      simple Assign / AugAssign / For / If statements followed by a
+      ``return``. Inlined as a statement block whose final value is
+      assigned to the call's target.
     """
     out: dict[str, ast.FunctionDef] = {}
 
@@ -192,8 +222,10 @@ def collect_inlinable_helpers(tree: ast.Module, kernel_fn: ast.FunctionDef) -> d
             and isinstance(body[0].orelse[0], ast.Return)
         ):
             return True
-        # Form 3: multi-statement body ending in ``return expr``; no early returns/yields/nested
-        # defs; ``Expr`` statements allowed (side-effect void calls).
+        # Form 3: multi-statement body ending with ``return expr``. No
+        # early returns / yields / nested defs allowed. ``Expr`` statements are
+        # allowed (side-effect void calls -- lulesh ``_integrate_stress`` runs
+        # ``np.add.at(fx, nodelist, sfx)`` scatters then ``return determ``).
         if isinstance(body[-1], ast.Return) and body[-1].value is not None:
             mid = body[:-1]
             if all(isinstance(s, INLINABLE_STMTS) for s in mid) and not any(
@@ -210,8 +242,11 @@ def collect_inlinable_helpers(tree: ast.Module, kernel_fn: ast.FunctionDef) -> d
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node is not kernel_fn and classify(node):
             out[node.name] = node
-    # ...AND helpers defined nested inside the kernel body: stripped after their calls inline
-    # (a backend cannot emit a Python ``def``).
+    # ...AND helpers defined NESTED inside the kernel body (ICON
+    # velocity_tendencies' ``def gat(A, idx, blk, n, jk): return A[...]`` gather
+    # shorthand). These are stripped from the body after their calls are inlined
+    # (see InlineHelpers.visit_FunctionDef) -- a backend can't emit a Python
+    # ``def``, so the only correct lowering is full inlining.
     for nested in walk_nodes(kernel_fn):
         if isinstance(nested, ast.FunctionDef) and nested is not kernel_fn and classify(nested):
             out[nested.name] = nested
@@ -219,8 +254,11 @@ def collect_inlinable_helpers(tree: ast.Module, kernel_fn: ast.FunctionDef) -> d
 
 
 def static_flag_params(tree: ast.Module) -> dict[str, frozenset[str]]:
-    """Per helper, parameters bound to a compile-time literal at EVERY call site (configuration flags
-    that fold after substitution).
+    """Per helper, the parameters bound to a compile-time literal at EVERY call site.
+
+    Such a parameter is a configuration flag, not data: after inlining substitutes the literal, a
+    branch on it is statically decidable and folds away. A parameter that any call site binds to an
+    expression is excluded -- there its value is only known at run time.
     """
     defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     literal: dict[str, dict[str, bool]] = {name: {} for name in defs}
@@ -248,9 +286,16 @@ def static_flag_params(tree: ast.Module) -> dict[str, frozenset[str]]:
 def fuse_guarded_returns(tree: ast.Module) -> None:
     """``if FLAG: return A`` immediately before a trailing ``return B`` -> ``return A if FLAG else B``.
 
-    Makes an early-return helper inlinable. The guard must be a static flag parameter bound to
-    a literal at every call site (:func:`static_flag_params`) so the IfExp folds away; an IfExp
-    over array branches has no target form and Fortran's ``merge`` evaluates both branches.
+    What it buys is inlinability: an early return anywhere but the last statement disqualifies a
+    helper, so the KernelBench ``_logsumexp(x, axis, keepdims)`` was emitted as its OWN kernel --
+    whose ``axis`` and ``keepdims`` are not declared parameters. Once fused it inlines, and the call
+    site's literal ``keepdims=False`` folds the branch away entirely.
+
+    That fold is a PRECONDITION, not a bonus, so the guard must be a parameter every call site binds
+    to a literal (:func:`static_flag_params`). A runtime guard would leave the IfExp standing, and
+    an IfExp over ARRAY branches has no target form: C's ``?:`` rejects the operand types outright,
+    and Fortran's ``merge`` is rank-strict (and evaluates BOTH branches, so a guarded division or
+    subscript would run on the values the guard exists to exclude).
     """
     flags_by_helper = static_flag_params(tree)
     for fn in (n for n in walk_nodes(tree) if isinstance(n, ast.FunctionDef)):
@@ -280,18 +325,31 @@ def fuse_guarded_returns(tree: ast.Module) -> None:
 
 
 def is_pure_expression(node: ast.expr) -> bool:
-    """True when evaluating ``node`` cannot do anything but produce a value: excludes calls (may
-    mutate arguments) and walrus; allows arithmetic over names, constants, shape attributes and
-    subscripts.
+    """``True`` when evaluating ``node`` cannot do anything but produce a value.
+
+    A call is the whole exclusion: it may write an argument array in place, and the corpus' helpers
+    do exactly that. A walrus binds a second name, which a move would rebind on a path that never
+    bound it. What is left is arithmetic over names, constants, shape attributes and subscripts,
+    which is what a shape or index expression is made of.
     """
     impure = (ast.Call, ast.Await, ast.Yield, ast.YieldFrom, ast.NamedExpr)
     return not any(isinstance(sub, impure) for sub in walk_nodes(node))
 
 
 def lift_pure_assignment_over_guard(body: list[ast.stmt], flags: frozenset[str]) -> None:
-    """Move a pure ``name = expr`` sitting between a static-flag guard and the trailing return above
-    the guard so :func:`fuse_guarded_returns` sees adjacent returns. Refuses calls and a binding
-    the guard reads.
+    """Move a pure ``name = expr`` that sits BETWEEN a static-flag guard and the trailing return up
+    above the guard, in place, so the two returns become adjacent and :func:`fuse_guarded_returns`
+    can see them.
+
+    ``_instance_norm``'s affine branch reads ``shape = (1, x.shape[1]) + (1,) * (x.ndim - 2)``, bound
+    after the ``if weight is None: return y`` guard. The fuse only ever looked at the last two
+    statements, so the guard stayed an early return, the helper inlined under no form, and
+    conv2d_instance_norm_divide emitted no DaCe program at all.
+
+    Lifting is only sound because the moved statement is pure and independent: it runs on a path
+    where it did not run before, so a call (which could write an argument in place) is refused, and
+    a binding the guard itself READS is refused because moving it would change which value the
+    guard sees.
     """
     while len(body) >= 3:
         assign, guard = body[-2], body[-3]
@@ -318,9 +376,18 @@ def lift_pure_assignment_over_guard(body: list[ast.stmt], flags: frozenset[str])
 
 
 def is_static_flag_test(test: ast.expr, flags: frozenset[str]) -> bool:
-    """``flag`` / ``not flag`` / ``flag == <literal>`` / ``flag is <literal>`` on a parameter that
-    is a literal at every call site. Decidable after literal substitution; ``is`` checks an
-    optional parameter against a literal.
+    """``flag`` / ``not flag`` / ``flag == <literal>`` / ``flag is <literal>`` on a parameter that is
+    a literal at every call site.
+
+    The compare form is how a multi-way MODE selects, and it is decidable on exactly the same
+    grounds as the bare flag: the call site's literal is substituted into the body, leaving two
+    constants the inline fixpoint's own folding decides. kl_div_loss' ``_kl_div`` guards its three
+    return paths with ``reduction == 'batchmean'`` / ``== 'sum'``, and without this it fused
+    nothing, inlined under no form, and emitted no program at all.
+
+    ``is``/``is not`` is the same test spelled the way an OPTIONAL argument is checked -- torch's
+    affine-less norms pass ``weight=None``, and ``if weight is None: return y`` is how the helper
+    says so. Identity and equality agree here because the operands are a parameter and a literal.
     """
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
         return is_static_flag_test(test.operand, flags)
@@ -333,12 +400,19 @@ def is_static_flag_test(test: ast.expr, flags: frozenset[str]) -> bool:
 
 
 def flatten_nested_helpers(tree: ast.Module) -> None:
-    """Inline helpers nested inside top-level helpers, in place, iterating for deeper nesting.
-    Leaves each outer helper nested-def-free so it can inline.
-    """
+    """Inline helpers NESTED inside other top-level helpers, in place.
+
+    lulesh's compute helpers carry a one-line column shorthand ``def c(a, i):
+    return a[:, i]`` and call it. That nested ``def`` makes the OUTER helper
+    un-inlinable (a FunctionDef isn't an allowed mid statement in
+    :func:`collect_inlinable_helpers`) and it's never exposed to the
+    kernel-level fixpoint, since the parent never inlines -- a deadlock.
+    Inlining the nested defs into their parent (then dropping them) leaves
+    each outer helper nested-def-free. Iterated for helpers nested more than
+    one level deep."""
     for unused in range(HELPER_NESTING_ROUNDS):
         changed = False
-        for h in tree.body:
+        for h in list(tree.body):
             if not isinstance(h, ast.FunctionDef):
                 continue
             if not any(isinstance(n, ast.FunctionDef) for n in h.body):
@@ -355,14 +429,20 @@ def flatten_nested_helpers(tree: ast.Module) -> None:
 
 
 def is_const_list_literal(node: ast.expr) -> bool:
-    """A non-empty list/tuple literal usable as compile-time-unrollable loop iterable; elements may
-    be constants, names or nested sequences.
-    """
+    """A non-empty list/tuple literal usable as a compile-time-unrollable loop
+    iterable: lulesh's ``faces = [(0,1,2,3), (0,4,5,1), ...]`` AND the inlined
+    ``for nk in (n0, n1, n2, n3)``. Elements may be constants, names, or nested
+    sequences -- the loop body is cloned once per element with the loop variable
+    substituted, so any element expression is fine."""
     return isinstance(node, (ast.List, ast.Tuple)) and bool(node.elts)
 
 
 class LoopVarSubst(ast.NodeTransformer):
-    """Substitute a compile-time loop variable with one list element, handling Tuple targets (unpacked into names) and a Name target (splatted/bare)."""
+    """Substitute a (now compile-time-known) loop variable with one list element.
+
+    Handles a Tuple target (``for (a, b, d, e) in faces`` -> a/b/d/e bound to the
+    element's components) and a single Name target (``for f in faces`` -> ``*f`` in
+    a call expanded to the element's components, and bare ``f`` replaced by it)."""
 
     __slots__ = ("elt", "map", "single")
 
@@ -489,7 +569,9 @@ class DropListBindings(ast.NodeTransformer):
 
 
 def unroll_const_list_loops(fn: ast.FunctionDef) -> None:
-    """Unroll ``for x in <literal list>`` (or once-bound local); drop consumed binding; bodies with own break/continue are left alone."""
+    """Unroll ``for x in <literal list>`` (or a local bound once to one): no backend iterates a
+    Python list. The consumed binding is dropped. A body with its own ``break``/``continue`` is left
+    alone -- cloning would rebind those to the enclosing loop -- and emit rejects its literal."""
     unroller = ConstListLoopUnroller(single_list_bindings(fn))
     unroller.visit(fn)
     if unroller.consumed:
@@ -498,10 +580,19 @@ def unroll_const_list_loops(fn: ast.FunctionDef) -> None:
 
 
 class HoistMultiStmtHelpers(ast.NodeTransformer):
-    """Lift Form-3 helper calls (multi-statement body ending in ``return expr``) out of expression
-    contexts into fresh ``__hcall<n>`` temps with their assigns prepended, so the
-    statement-level inliner consumes them. With ``every_form``, calls in conditionally-evaluated
-    positions (short-circuit RHS, branch, comparison chain) are left in place.
+    """Lift Form-3 helper Calls out of expression contexts so the
+    multi-statement inliner can consume them via Assign-level visits.
+
+    A Form-3 helper is a multi-statement body ending in ``return expr``.
+    Single-return/void helpers aren't hoisted -- those are already
+    substituted at expression/statement level by ``InlineHelpers``.
+
+    Operates per-statement: each top-level statement is rewritten in place;
+    helper Calls inside non-Assign-of-Call expressions are replaced by fresh
+    ``__hcall<n>`` temps, with their Assigns prepended. A call in a position only some paths evaluate (after
+    the first operand of ``and``/``or``, in a conditional branch, after the first comparison of a chain, in a
+    lambda or a comprehension) is left where it is: lifting it would run it when the guard excludes it, or once
+    where it runs per item.
     """
 
     __slots__ = ("_counter", "_pending", "_taken", "every_form", "helpers", "multi_stmt")
@@ -520,8 +611,12 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
         # Shared across the inline fixpoint -- see InlineHelpers re: prefix reuse.
         self._counter = counter if counter is not None else [0]
         self._pending: list[ast.stmt] = []
-        #: Names the tree already binds, so a fresh ``__hcall`` temp never collides: two counters
-        #: minting the same names let one shape table entry serve two different arrays.
+        #: Names the tree ALREADY binds, so a fresh temp never lands on one. Three call sites
+        #: build this transformer and two of them start their own counter, so both series minted
+        #: ``__hcall1``, ``__hcall2``, ... over the same body: resnet101 ended up with
+        #: ``__hcall4`` bound once to a 256-channel convolution and once to a 64-channel
+        #: batch-norm. The shape table holds one entry per name, so every extent read off either
+        #: was the other's -- and, downstream, the whole layer went unresolved.
         self._taken: set[str] = set()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
@@ -541,9 +636,13 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
     def visit_If(self, node: ast.If) -> ast.AST:
         """Hoist the helper calls of the test, placed before the ``if``, and of the branches."""
         node.test = self.rewrite_expr(node.test)
-        # The test's hoisted ``__hcall<n> = helper(..)`` assigns are queued in ``self._pending``
-        #: for the caller to place BEFORE this If; otherwise draining per-branch puts the temp
-        #: inside the branch its own test reads.
+        # The test's hoisted ``__hcall<n> = helper(..)`` Assigns are queued in
+        # ``self._pending`` for the CALLER's rewrite_stmt_list to place BEFORE this
+        # If. Rewriting the branches would otherwise drain that queue into the
+        # if-BODY (rewrite_stmt_list unconditionally flushes _pending per
+        # statement) -- the temp would then be assigned inside the branch its own
+        # test reads, a use-before-def (distribution_search's line-search
+        # ``if max(abs(residual(trial))) < cur:``). Park it across the branches.
         pending, self._pending = self._pending, []
         node.body = self.rewrite_stmt_list(node.body)
         node.orelse = self.rewrite_stmt_list(node.orelse)
@@ -567,8 +666,11 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
                 out.extend(self.hoisted_arguments(stmt.value))
                 out.append(stmt)
                 continue
-            # Skip hoisting a helper called as a bare statement: it has no consumer; its temp would
-            # dead-store and strand its return tuple. ``InlineHelpers.visit_Expr`` splices that form.
+            # Same skip for a helper called as a bare STATEMENT: its value is discarded, so
+            # hoisting it to ``__hcall<n> = helper(..)`` invents a consumer that does not exist.
+            # The temp then dead-stores away and its remaining ``Expr(__hcall<n>)`` folds back to
+            # the helper's return expression -- a stranded ``(ux, uy, uz)`` no backend can render.
+            # ``InlineHelpers.visit_Expr`` splices this form and drops the dead return instead.
             if (
                 isinstance(stmt, ast.Expr)
                 and isinstance(stmt.value, ast.Call)
@@ -588,7 +690,10 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
         return out
 
     def hoisted_arguments(self, call: ast.Call) -> list[ast.stmt]:
-        """Assignments of helper calls nested in ``call``'s arguments, which read their temps (arguments evaluate before the call)."""
+        """The assignments of the helper calls nested in ``call``'s arguments, which now read their temps.
+
+        The call itself stays the statement's value, but its arguments are evaluated first, so a helper
+        call among them (``maxpool2d(np.maximum(conv2d(x, ...), 0.0), ...)``) is an ordinary hoist."""
         call.args = [self.rewrite_expr(arg) for arg in call.args]
         for kw in call.keywords:
             kw.value = self.rewrite_expr(kw.value)
@@ -606,35 +711,29 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
             __slots__ = ()
 
             def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
-                """Kept helpers: lift from the first operand only, the others run only when it does not decide."""
-                if not inliner.every_form:
-                    return self.generic_visit(node)
+                """Lift from the first operand only, the others run only when it does not decide."""
                 node.values[0] = self.visit(node.values[0])
                 return node
 
             def visit_IfExp(self, node: ast.IfExp) -> ast.AST:
-                """Kept helpers: lift from the test only, one branch runs."""
-                if not inliner.every_form:
-                    return self.generic_visit(node)
+                """Lift from the test only, one branch runs."""
                 node.test = self.visit(node.test)
                 return node
 
             def visit_Compare(self, node: ast.Compare) -> ast.AST:
-                """Kept helpers: lift from the first comparison only, a chain stops at the first false one."""
-                if not inliner.every_form:
-                    return self.generic_visit(node)
+                """Lift from the first comparison only, a chain stops at the first false one."""
                 node.left = self.visit(node.left)
                 if node.comparators:
                     node.comparators[0] = self.visit(node.comparators[0])
                 return node
 
             def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
-                """Kept helpers: a lambda body runs when the lambda is called, not where it is written."""
-                return node if inliner.every_form else self.generic_visit(node)
+                """A lambda body runs when the lambda is called, not where it is written."""
+                return node
 
             def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
-                """Kept helpers: a comprehension's element runs once per item, not once where it is written."""
-                return node if inliner.every_form else self.generic_visit(node)
+                """A comprehension's element runs once per item, not once where it is written."""
+                return node
 
             visit_SetComp = visit_GeneratorExp = visit_DictComp = visit_ListComp  # type: ignore[assignment]
 
@@ -666,27 +765,41 @@ def is_multi_stmt_return_form(fn: ast.FunctionDef) -> bool:
 
 
 def computes(arg: ast.expr) -> bool:
-    """Whether evaluating ``arg`` does work (operator or call over a name) vs naming a value/view that can be repeated for free; constants are never bound."""
+    """Whether evaluating ``arg`` does work on a value (an operator or a call over a name), as opposed to naming a
+    value or a view of one (``a``, ``a[i]``, ``a.T``), which a reader can repeat for free. A constant (``-1``) is
+    never bound: a parameter like ``axis`` must stay a literal."""
     nodes = list(ast.walk(arg))
     works = any(isinstance(n, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.BoolOp, ast.Call, ast.IfExp)) for n in nodes)
     return works and any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) for n in nodes)
 
 
 class InlineHelpers(ast.NodeTransformer):
-    """Substitute calls to recognised helpers with their inline body:
+    """Substitute calls to recognised helpers with their inline body.
 
-    * single ``return expr`` -> substitute the call expression;
-    * ``if cond: return a; else: return b`` -> IfExp;
-    * multi-statement body ending in ``return expr`` -> replace the enclosing Assign/Return with
-    the helper body (renamed params, prefixed locals) plus the target assignment.
+    Three forms:
+
+    * Single ``return expr`` -> replace the call expression by ``expr``
+      with parameter Names substituted.
+    * ``if cond: return a; else: return b`` -> IfExp.
+    * Multi-statement body ending with ``return expr`` -> replace the
+      enclosing ``Assign / Return`` statement with the helper body
+      (parameters renamed, locals prefixed to avoid collisions) plus
+      one ``Assign`` of the call-site target to the helper's return
+      expression. Statement-level inlining is handled at the
+      Assign-level visit; expression-level inlining for the single-
+      return forms remains in visit_Call.
     """
 
     __slots__ = ("_counter", "helpers")
 
     def __init__(self, helpers: dict[str, ast.FunctionDef], counter: list[int] | None = None) -> None:
         self.helpers = helpers
-        # The ``__inl<N>_`` prefix counter MUST persist across the inline fixpoint, or a nested
-        # helper exposed later reuses an outer helper's prefix and crosses shapes.
+        # The ``__inl<N>_`` prefix counter MUST persist across the parse_kernel
+        # inline fixpoint: a nested helper exposed in a later iteration would
+        # otherwise reuse a prefix an outer helper already took in an earlier
+        # one (lulesh ``_integrate_stress``'s local ``b`` colliding with the
+        # nested ``_calc_shape_fn_derivatives``'s ``b`` -- both becoming
+        # ``__inl1_b``, crossing their shapes).
         self._counter = counter if counter is not None else [0]
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | list[ast.stmt]:
@@ -715,8 +828,12 @@ class InlineHelpers(ast.NodeTransformer):
                 local_names = collect_assigned_names(body[:-1])
                 arg_map = dict(zip(param_names, node.value.args, strict=False))
                 rename: dict[str, ast.expr] = dict(arg_map)
-                # A parameter REASSIGNED in the body becomes a fresh prefixed local initialised from the
-                # call argument (otherwise uninitialised); the caller's array is never mutated.
+                # A parameter REASSIGNED in the body (lulesh _phi's ``delvm =
+                # delvm * normd``) becomes a fresh prefixed local, initialised
+                # from the call argument first -- otherwise its first read is
+                # uninitialised heap garbage (native backends only; numba/cupy
+                # use a real Python var). Value semantics: a fresh copy, so the
+                # caller's argument array is never mutated by the rebind.
                 reassigned_params: list[str] = []
                 for ln in local_names:
                     rename[ln] = name_(f"{prefix}{ln}")
@@ -751,8 +868,11 @@ class InlineHelpers(ast.NodeTransformer):
                 ret_expr = renamer.visit(ret_expr)
                 ast.fix_missing_locations(ret_expr)
                 tgt = node.targets[0]
-                # A tuple-target multi-output helper must be destructured into per-element assignments (no
-                # runtime tuples in backends); ``_`` elements are discarded.
+                # A tuple-target multi-output helper (lulesh ``b, detJ =
+                # _calc_shape_fn_derivatives(..)`` whose body ends ``return b,
+                # volume``) must be DESTRUCTURED into per-element assigns -- a
+                # backend has no runtime tuple, so ``(b, detJ) = (x, y)`` would
+                # reach emit as an unlowerable Tuple. ``_`` elements are discarded.
                 if (
                     isinstance(tgt, ast.Tuple)
                     and isinstance(ret_expr, ast.Tuple)
@@ -783,9 +903,12 @@ class InlineHelpers(ast.NodeTransformer):
             return node
         helper = self.helpers[node.value.func.id]
         body = strip_docstrings_(helper.body)
-        # A helper called as a bare statement has its value discarded; its trailing return is dead
-        # (otherwise the tail tuple is stranded as a bare expression). An early return is control
-        # flow so that form still declines.
+        # A helper called as a bare STATEMENT has its value discarded: the helper mutates its array
+        # parameters and the caller ignores what it hands back (WarpX's Boris pusher returns the
+        # three momentum arrays it just updated in place). So a trailing ``return`` is dead HERE,
+        # whatever it means at an Assign call site. Declining left the tail expression stranded as
+        # a bare ``(ux, uy, uz)`` statement, which no backend can render. An early return elsewhere
+        # in the body IS control flow, so that form still declines.
         if body and isinstance(body[-1], ast.Return):
             if any(isinstance(n, ast.Return) for s in body[:-1] for n in walk_nodes(s)):
                 return node
@@ -835,8 +958,10 @@ class InlineHelpers(ast.NodeTransformer):
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST | None:
         """Inline the calls in a function, and drop a helper definition once inlined."""
-        # Recurse so calls inside the def are inlined, then drop the nested def (backends cannot
-        # emit a Python ``def``); the kernel itself is never in ``helpers``.
+        # Recurse so calls inside the def (and the kernel body) are inlined,
+        # then DROP any nested helper def whose calls we just inlined -- a
+        # backend cannot emit a Python ``def``. The kernel itself is never in
+        # ``helpers`` so it is preserved.
         self.generic_visit(node)
         if node.name in self.helpers:
             return None
@@ -884,9 +1009,15 @@ def is_store(node: ast.Name | ast.Subscript) -> bool:
 
 
 def collect_assigned_names(stmts: Sequence[ast.stmt]) -> OrderedSet[str]:
-    """Set of Name targets assigned in any of ``stmts``, recursing into For/If bodies; a tuple/list
-    target contributes every bound Name.
-    """
+    """Return the set of Name targets assigned in any of ``stmts``,
+    recursing into For / If bodies.
+
+    A TUPLE/LIST target contributes every Name it binds (a for-loop over
+    ``enumerate``/``zip``, or an unpacking assign). Missing these lets an
+    inlined helper's loop index escape the ``__inl<k>_`` rename and clobber a
+    caller symbol of the same name -- chebyshev_filter_subspace's ``_hpsi``
+    stencil loop var ``m`` vs the kernel's Chebyshev-degree ``m`` (the
+    inlined loop overwrote ``m`` to len(_CW), truncating the degree loop)."""
     # Ordered: a helper parameter that the body REASSIGNS is initialised from its call
     # argument in the order this walk found it (InlineHelpers below), so hash order here
     # would shuffle the emitted prologue -- conv2d_relu_bias_add's stride/padding/dilation.
@@ -912,10 +1043,12 @@ def collect_assigned_names(stmts: Sequence[ast.stmt]) -> OrderedSet[str]:
 
 
 class SubstNames(ast.NodeTransformer):
-    """Replace ``Name(p)`` with the call-site expression/renamed local: load substitution deep-copies
-    AST nodes; store renames a Name target or becomes a call-site subscript; other replacements
-    are left alone.
-    """
+    """Replace ``Name(p)`` references with the call-site expression /
+    renamed local. Load-context substitution deep-copies the AST so
+    multiple substitutions don't share state; Store-context renames
+    when the substitution target is a Name (the local-rename case) or
+    becomes the call site's subscript (``p += x`` on ``helper(a[s:e])``);
+    any other replacement is not a valid target and is left alone."""
 
     __slots__ = ("subst",)
 

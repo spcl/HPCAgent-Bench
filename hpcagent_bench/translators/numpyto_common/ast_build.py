@@ -15,6 +15,7 @@ __all__ = [
     "ConstantValue",
     "InlineDefinitions",
     "RenameNames",
+    "StripIntegerCasts",
     "SubstituteLoads",
     "attach",
     "attached",
@@ -289,3 +290,27 @@ def map_returns(fn: ast.AST, rewrite: Callable[[ast.Return], list[ast.stmt] | No
 
     MapReturns().visit(fn)
     ast.fix_missing_locations(fn)
+
+
+class StripIntegerCasts(ast.NodeTransformer):
+    """``int(x)`` -> ``x`` where ``is_integer(x)``: a cast of an integer is the integer, and the cast's text only hides
+    the value from the passes that read it (an extent derived from a helper argument, an alias the DaCe inliner
+    folds). ``int()`` of anything ``is_integer`` does not vouch for is a truncation and stays."""
+
+    __slots__ = ("is_integer",)
+
+    def __init__(self, is_integer: Callable[[ast.expr], bool]) -> None:
+        self.is_integer = is_integer
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Drop the cast around an integer operand, after the arguments underneath it."""
+        self.generic_visit(node)
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "int"
+            and len(node.args) == 1
+            and not node.keywords
+            and self.is_integer(node.args[0])
+        ):
+            return node.args[0]
+        return node
