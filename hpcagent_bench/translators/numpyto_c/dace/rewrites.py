@@ -380,6 +380,8 @@ class FloorDivToPyFloor(ast.NodeTransformer):
         self.generic_visit(node)
         if not isinstance(node.op, ast.FloorDiv):
             return node
+        if isinstance(node.right, ast.Constant) and node.right.value == 1:
+            return node.left  # ``x // 1`` is ``x``: left as a floor it is an equation dace cannot solve a symbol from
         symbolic = ast.Attribute(value=name_("dc"), attr="symbolic", ctx=ast.Load())
         call = ast.Call(
             func=ast.Attribute(value=symbolic, attr="py_floor", ctx=ast.Load()),

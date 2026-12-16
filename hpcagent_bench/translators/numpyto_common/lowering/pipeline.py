@@ -1210,7 +1210,20 @@ def lp_lower_helpers(ctx: LoweringContext) -> None:
     # A helper body calls its SIBLINGS, and its own IR lists none of them; hand the by-value
     # scalar ones down so the shape passes read such a call as rank 0 rather than elementwise.
     siblings = scalar_return_helpers(ctx)
-    ctx.kir.helpers = [lower(h, scalar_helpers=siblings) for h in ctx.original_kir.helpers]
+    # Under the kernel's own transform switches: a helper's FFT, sort or LAPACK call is the same call as the kernel's, and
+    # lowered to a loop nest it is a naive transform the kernel does not run (qe_cegterg's ``_fft_r2g`` spent its time in
+    # ``cexp``). The gemm and intrinsic switches stay the helpers' own: a helper's local has no element type to give a gemm.
+    ctx.kir.helpers = [
+        lower(
+            h,
+            fft_library=ctx.fft_library,
+            scalar_helpers=siblings,
+            fft_library_nd=ctx.fft_library_nd,
+            sort_library=ctx.sort_library,
+            lapack_library=ctx.lapack_library,
+        )
+        for h in ctx.original_kir.helpers
+    ]
 
 
 #: The lowering pipeline as data: an ordered list of ``(name, phase)`` pairs run

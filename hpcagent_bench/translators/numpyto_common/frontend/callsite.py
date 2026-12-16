@@ -267,7 +267,15 @@ def caller_side_symbol(
             f"helper {hname!r} defines shape symbol {sym!r} through more than "
             f"{EXTRA_SYM_DEPTH} of its own locals; it needs shape-generic parameters"
         )
-    by_param = dict(zip(decl_pnames, site_args, strict=False))
+    # A parameter bound to ``None`` the body rebinds (``stride = kernel_size if stride is None else ...``) names
+    # something else past the rebinding: ``None`` was its first value only, and substituting it everywhere read
+    # ``None[0]``.
+    rebound = collect_assigned_names(hfn.body)
+    by_param = {
+        pn: a
+        for pn, a in zip(decl_pnames, site_args, strict=False)
+        if not (pn in rebound and isinstance(a, ast.Constant) and a.value is None)
+    }
     if sym in by_param:
         return ast.unparse(by_param[sym])
 
