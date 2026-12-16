@@ -59,19 +59,14 @@ class TupleElement:
     scalar: bool
 
 
-def returned_arity(hfn: ast.FunctionDef) -> int | None:
-    """The element count of the first tuple ``hfn`` returns, ``None`` when it returns none."""
-    tuples = tuple_returns(hfn)
-    return len(tuples[0].elts) if tuples else None
-
-
 def expand_forwarded_tuples(helper_defs: Sequence[ast.FunctionDef]) -> None:
     """``return g(...)`` where ``g`` returns a tuple -> ``t0, t1 = g(...)`` and ``return t0, t1``.
 
     A helper that hands on its callee's tuple has the callee's elements to give, and the out-parameters it
     needs are one per element, so the elements are named where the call is made. Repeated until no
-    forwarding is left, since a helper can forward to a helper that itself forwards."""
-    arity = {h.name: n for h in helper_defs if (n := returned_arity(h)) is not None}
+    forwarding is left, since a helper can forward to a helper that itself forwards. The arity read here is the first
+    tuple's: a helper whose returns disagree is refused by :func:`tuple_arity` once its forwarding is expanded."""
+    arity = {h.name: len(t[0].elts) for h in helper_defs if (t := tuple_returns(h))}
     count = 0
 
     def forward(node: ast.Return) -> list[ast.stmt] | None:
@@ -93,7 +88,7 @@ def expand_forwarded_tuples(helper_defs: Sequence[ast.FunctionDef]) -> None:
             before = count
             map_returns(hdef, forward)
             if count != before:
-                arity.setdefault(hdef.name, returned_arity(hdef) or 0)
+                arity.setdefault(hdef.name, len(tuple_returns(hdef)[0].elts))
                 changed = True
 
 
