@@ -58,7 +58,7 @@ def test_a_user_file_adds_cards_and_a_bad_weight_is_refused(tmp_path: pathlib.Pa
     assert cost.resolve("kimi", good).output == pytest.approx(4.2)
     bad = tmp_path / "bad.yaml"
     bad.write_text("broken:\n  fresh_input: 1\n  cached_input: -1\n  output: 1\n")
-    with pytest.raises(ValueError, match=r"broken\.cached_input\n.*greater than or equal to 0"):
+    with pytest.raises(ValueError, match=r"bad\.yaml:\n  broken\.cached_input: .*greater than or equal to 0"):
         cost.resolve("broken", bad)
     with pytest.raises(ValueError, match="unknown cost model"):
         cost.resolve("no-such-card")

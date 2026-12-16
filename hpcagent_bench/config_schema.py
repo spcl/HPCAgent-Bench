@@ -7,8 +7,9 @@ import functools
 import pathlib
 from typing import Annotated, Any, ClassVar, Literal
 
-import yaml
+import pydantic
 from annotated_types import Gt, Lt
+from hpcagent_agent import yaml_file
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.network_policy import AgentNetwork, Unsealed
 from pydantic import (
@@ -721,8 +722,7 @@ class Cpf(Section):
 @functools.lru_cache(maxsize=None, typed=True)
 def yaml_defaults() -> dict[str, Any]:
     """:data:`CONFIG_YAML` as a dict (read once per process)."""
-    with CONFIG_YAML.open(encoding="utf-8") as stream:
-        return yaml.safe_load(stream)
+    return yaml_file.load(CONFIG_YAML, pydantic.TypeAdapter(dict[str, Any]))
 
 
 class Settings(Section):

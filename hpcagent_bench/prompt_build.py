@@ -33,7 +33,7 @@ from typing import Any
 import pydantic
 import yaml
 from hpcagent_agent import plugins as agent_plugins
-from hpcagent_agent import prompt_blocks
+from hpcagent_agent import prompt_blocks, yaml_file
 from hpcagent_agent.prompt_blocks import Block, Edit, Insert, Overlay, Prompt, PromptOverlay
 
 from hpcagent_bench import config, packets
@@ -203,7 +203,7 @@ def load_overlay(ref: str, agent: pathlib.Path = AGENT) -> PromptOverlay:
         known = sorted(item.stem for item in (agent / "prompt_overlays").glob("*.yaml"))
         raise ValueError(f"no prompt overlay {ref!r}; the built-in ones are {known}")
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        raw = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml_file.UniqueKeyLoader) or {}  # noqa: S506  # a SafeLoader subclass
         if not isinstance(raw, Mapping):
             raise ValueError(f"an overlay file is a mapping of {list(HALVES)}")
         return overlay_from(raw, ref, path.parent, agent)

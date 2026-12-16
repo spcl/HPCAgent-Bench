@@ -37,6 +37,7 @@ from typing import Any, NotRequired, TypedDict, cast
 
 import pydantic
 import yaml
+from hpcagent_agent import yaml_file
 from hpcagent_agent.coded import Coded
 
 from hpcagent_bench import config, paths
@@ -151,20 +152,6 @@ SECRET_KEY = re.compile(
     r"|(?<![A-Za-z0-9])keys?[_-](env|file)(?![A-Za-z0-9])|(?<![A-Za-z0-9])keys?$",
     re.IGNORECASE,
 )
-
-
-class _StrictLoader(yaml.SafeLoader):
-    """``yaml.SafeLoader`` refusing a mapping that repeats a key (PyYAML silently keeps the last)."""
-
-    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
-        seen: set[tuple[str, str]] = set()
-        for key_node, _value in node.value:
-            if isinstance(key_node, yaml.ScalarNode):
-                ident = (key_node.tag, key_node.value)
-                if ident in seen:
-                    raise yaml.YAMLError(f"duplicate key {key_node.value!r} at line {key_node.start_mark.line + 1}")
-                seen.add(ident)
-        return yaml.SafeLoader.construct_mapping(self, node, deep=deep)
 
 
 #: One ``${VAR}``, ``$VAR``, ``VAR`` or ``VAR*`` reference (``VAR1,VAR2`` lists allowed).
@@ -850,7 +837,7 @@ def scheduler_env(key: str) -> str:
 def read_run(path: pathlib.Path) -> dict[str, Any]:
     """Run file ``path`` as a mapping with only known top-level keys (nothing else validated)."""
     try:
-        raw = yaml.load(path.read_text(encoding="utf-8"), Loader=_StrictLoader)
+        raw = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml_file.UniqueKeyLoader)  # noqa: S506  # a SafeLoader subclass
     except FileNotFoundError as exc:
         raise ExperimentCompileError(f"{path}: no such experiment file") from exc
     except yaml.YAMLError as exc:

@@ -43,6 +43,7 @@ from typing import Annotated, NamedTuple
 
 import pydantic
 import yaml
+from hpcagent_agent import yaml_file
 
 from hpcagent_bench import paths
 
@@ -132,7 +133,7 @@ def scalar_text(raw: object) -> object:
 Value = Annotated[str, pydantic.BeforeValidator(scalar_text)]
 
 
-class SystemsLoader(yaml.SafeLoader):
+class SystemsLoader(yaml_file.UniqueKeyLoader):
     """``yaml.SafeLoader`` reading numbers as the text they are passed on as. YAML 1.1 has one int pattern, sexagesimal
     included: with it ``time: 2:00:00`` is the int 7200, which ``sbatch`` reads as minutes."""
 

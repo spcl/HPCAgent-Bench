@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from typing import Annotated
 
 import pydantic
-import yaml
+from hpcagent_agent import yaml_file
 
 from hpcagent_bench import columns, models, paths, plugins, skill_packets, spec, spec_parse
 from hpcagent_bench.kernel_key import kernel_stem
@@ -220,8 +220,8 @@ def registry() -> Registry:
     plugins.register()
     models.register_site_models()
     check_vocabulary()
-    pools = RegistryFile.model_validate(yaml.safe_load(REGISTRY.read_text(encoding="utf-8")) or {})
-    doc = StudiesFile.model_validate(yaml.safe_load(paths.site_file(STUDIES.name).read_text(encoding="utf-8")) or {})
+    pools = yaml_file.load(REGISTRY, pydantic.TypeAdapter(RegistryFile))
+    doc = yaml_file.load(paths.site_file(STUDIES.name), pydantic.TypeAdapter(StudiesFile))
     return Registry(
         control_color=pools.control_color,
         markers=pools.markers,

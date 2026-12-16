@@ -16,7 +16,7 @@ from typing import Annotated
 
 import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas ships none
 import pydantic
-import yaml
+from hpcagent_agent import yaml_file
 
 from hpcagent_bench import paths
 from hpcagent_bench.results.observation_columns import RowKind
@@ -88,10 +88,7 @@ def cost_model(key: str, card: CostCard) -> CostModel:
 
 def load_cards(path: pathlib.Path) -> dict[str, CostModel]:
     """Every card in one YAML file, keyed as written."""
-    try:
-        cards = CARDS_ADAPTER.validate_python(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
-    except (pydantic.ValidationError, yaml.YAMLError) as exc:
-        raise ValueError(f"{path}: {exc}") from exc
+    cards = yaml_file.load(path, CARDS_ADAPTER)
     return {key: cost_model(key, card) for key, card in cards.items()}
 
 

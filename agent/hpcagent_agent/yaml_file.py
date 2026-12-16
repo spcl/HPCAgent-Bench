@@ -9,7 +9,7 @@ from typing import Any
 import pydantic
 import yaml
 
-__all__ = ["YamlFileError", "load"]
+__all__ = ["UniqueKeyLoader", "YamlFileError", "load"]
 
 
 class YamlFileError(ValueError):

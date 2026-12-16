@@ -150,7 +150,7 @@ def test_a_non_mapping_file_is_rejected(tmp_path: pathlib.Path) -> None:
 def test_duplicate_yaml_keys_are_rejected_naming_the_key(tmp_path: pathlib.Path, text: str) -> None:
     path = tmp_path / "run.yaml"
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(ExperimentCompileError, match="duplicate key"):
+    with pytest.raises(ExperimentCompileError, match="twice in one mapping"):
         load_run(path)
 
 
