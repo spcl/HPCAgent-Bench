@@ -20,7 +20,12 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_params import (
     rename_shadowing_bindings,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import bind_call_constants, literal_call_arg
-from hpcagent_bench.translators.numpyto_common.frontend.shapes import assigns_to, local_array_def, resolve_array_ref
+from hpcagent_bench.translators.numpyto_common.frontend.shapes import (
+    assigns_to,
+    is_predicate_array,
+    local_array_def,
+    resolve_array_ref,
+)
 from hpcagent_bench.translators.numpyto_common.frontend.tuple_helpers import desugar_helper_tuples
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, ScalarDesc, SymbolDesc, descs
 from hpcagent_bench.translators.numpyto_common.lib_nodes import iter_extent_of
@@ -700,9 +705,13 @@ def plain_local_array(
     if not free <= site_held:
         return None  # an extent the caller cannot name is not a shape the caller can be told
     # AST order, not set order: the descriptor has to come out the same on every run.
-    dtype = next(
-        (known[n.id].dtype for n in walk_nodes(value) if isinstance(n, ast.Name) and n.id in known),
-        None,
+    dtype = (
+        "bool"
+        if is_predicate_array(value)
+        else next(
+            (known[n.id].dtype for n in walk_nodes(value) if isinstance(n, ast.Name) and n.id in known),
+            None,
+        )
     )
     if dtype is None:
         return None

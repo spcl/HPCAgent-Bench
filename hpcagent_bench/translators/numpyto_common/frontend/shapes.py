@@ -33,6 +33,7 @@ __all__ = [
     "expr_array_dtype",
     "fold_dtype_aliases",
     "fold_extent_locals",
+    "is_predicate_array",
     "local_array_def",
     "resolve_array_ref",
     "resolve_extent_of",
