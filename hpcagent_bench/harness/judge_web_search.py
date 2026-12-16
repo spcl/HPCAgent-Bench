@@ -43,7 +43,6 @@ __all__ = [
     "markdown_text",
     "post_json",
     "result_dict",
-    "retryable_post_json",
     "run_web_search",
 ]
 
@@ -155,34 +154,6 @@ def post_json(
         with exc:
             body = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {exc.code} from {url}: {body}") from exc
-
-
-def retryable_post_json(url: str, payload: dict[str, Any], timeout: float, headers: dict[str, str]) -> dict[str, Any]:
-    """POST as :func:`post_json`, retrying once without a parameter the model refuses."""
-    try:
-        return post_json(url, payload, timeout, headers)
-    except RuntimeError as exc:
-        text = str(exc)
-        if "temperature" in text and "Unsupported value" in text and "temperature" in payload:
-            payload.pop("temperature", None)
-            return post_json(url, payload, timeout, headers)
-        if "Unsupported parameter" in text and "reasoning_effort" in text and "reasoning_effort" in payload:
-            payload.pop("reasoning_effort", None)
-            return post_json(url, payload, timeout, headers)
-        if "Unsupported parameter" in text and "verbosity" in text and "verbosity" in payload:
-            payload.pop("verbosity", None)
-            return post_json(url, payload, timeout, headers)
-        if "Unsupported parameter" in text and "max_tokens" in text and "max_completion_tokens" in text:
-            value = payload.pop("max_tokens", None)
-            if value is not None:
-                payload["max_completion_tokens"] = value
-                return post_json(url, payload, timeout, headers)
-        if "Unsupported parameter" in text and "max_completion_tokens" in text and "max_tokens" in text:
-            value = payload.pop("max_completion_tokens", None)
-            if value is not None:
-                payload["max_tokens"] = value
-                return post_json(url, payload, timeout, headers)
-        raise
 
 
 def get_json(url: str, params: dict[str, str], timeout: float) -> dict[str, Any]:
@@ -430,7 +401,7 @@ def call_llm(query: str, pages: list[CrawledPage], timeout: float) -> str:
         payload["temperature"] = float(temperature)
     debug(f"calling LLM url={base}/chat/completions model={model} pages={len(pages)}")
     url = f"{base}/chat/completions"
-    response = retryable_post_json(url, payload, timeout, headers)
+    response = post_json(url, payload, timeout, headers)
     try:
         answer = str(response["choices"][0]["message"]["content"] or "")
         if not answer.strip():
@@ -448,7 +419,7 @@ def call_llm(query: str, pages: list[CrawledPage], timeout: float) -> str:
                     payload["max_tokens"] = retry_limit
                 else:
                     payload[token_field] = retry_limit
-                response = retryable_post_json(url, payload, timeout, headers)
+                response = post_json(url, payload, timeout, headers)
                 answer = str(response["choices"][0]["message"]["content"] or "")
             if not answer.strip():
                 raise RuntimeError(f"LLM returned an empty answer: {response}")
