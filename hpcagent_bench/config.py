@@ -10,7 +10,6 @@ import copy
 import dataclasses
 import difflib
 import functools
-import json
 import os
 import threading
 import types
@@ -219,44 +218,42 @@ def strip_optional(annotation: object) -> tuple[object, bool]:
 
 
 def parse_env(dotted: str, text: str) -> object:
-    """Env text of key ``dotted`` as a value its field accepts (validated; ``ValueError`` names the variable)."""
+    """Env text of key ``dotted`` as a value its field accepts (validated; ``ValueError`` names the variable). A list
+    written as ``[...]`` and a mapping are JSON, read by the field's adapter."""
     annotation, nullable = strip_optional(FIELDS[dotted].annotation)
-    raw: object
+    stripped = text.strip()
+    origin = get_origin(annotation)
     try:
-        raw = env_raw(annotation, nullable, text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"${env_name(dotted)}={text!r} is not valid JSON for {dotted}: {exc}") from exc
-    except ValueError as exc:
-        raise ValueError(f"${env_name(dotted)}={text!r}: {exc}") from exc
-    try:
-        return adapter(dotted).validate_python(raw)
+        if not (nullable and stripped.lower() in NULL_SPELLINGS) and (
+            origin is dict or (origin in SEQUENCE_ORIGINS and stripped.startswith("["))
+        ):
+            return adapter(dotted).validate_json(stripped)
+        return adapter(dotted).validate_python(env_raw(annotation, nullable, text))
     except ValidationError as exc:
         raise ValueError(f"${env_name(dotted)}={text!r} is not a valid {dotted}: {exc}") from exc
+    except ValueError as exc:
+        raise ValueError(f"${env_name(dotted)}={text!r}: {exc}") from exc
+
+
+#: The annotation origins an env value spells as a list.
+SEQUENCE_ORIGINS = (tuple, list, frozenset, set)
 
 
 def env_raw(annotation: object, nullable: bool, text: str) -> object:
-    """Env text as the plain value :func:`parse_env` validates (null, string, list, JSON object, stripped text)."""
-    origin = get_origin(annotation)
-    raw: object
-    if nullable and text.strip().lower() in NULL_SPELLINGS:
-        raw = None
-    elif annotation is str:
-        raw = text.strip()
-    elif origin in (tuple, list, frozenset, set):
-        stripped = text.strip()
+    """Non-JSON env text as the plain value :func:`parse_env` validates (null, string, comma list, stripped text)."""
+    stripped = text.strip()
+    if nullable and stripped.lower() in NULL_SPELLINGS:
+        return None
+    if annotation is str:
+        return stripped
+    if get_origin(annotation) in SEQUENCE_ORIGINS:
         if not stripped:  # tests/test_config.py pins '' as the empty sequence
-            raw = []
-        elif stripped.startswith("["):
-            raw = json.loads(stripped)
-        else:
-            raw = [item.strip() for item in stripped.split(LIST_SEPARATOR)]
-            if any(not item for item in raw):
-                raise ValueError(f"an empty item in {text!r}; drop the stray comma or write the value as JSON")
-    elif origin is dict:
-        raw = json.loads(text)
-    else:
-        raw = text.strip()
-    return raw
+            return []
+        items = [item.strip() for item in stripped.split(LIST_SEPARATOR)]
+        if any(not item for item in items):
+            raise ValueError(f"an empty item in {text!r}; drop the stray comma or write the value as JSON")
+        return items
+    return stripped
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
