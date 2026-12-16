@@ -22,6 +22,8 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_params import (
 from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import bind_call_constants, literal_call_arg
 from hpcagent_bench.translators.numpyto_common.frontend.shapes import (
     assigns_to,
+    expr_array_dtype,
+    indexed_assignments,
     is_predicate_array,
     local_array_def,
     resolve_array_ref,
@@ -565,11 +567,12 @@ def helper_call_local_arrays(
         )
         return found, settled
 
-    found, settled = sweep(True)
-    # A rebound local whose bindings do NOT agree makes every extent read off the first one
-    # suspect, so nothing from that pass is kept -- the strict pass, which never looked at a
-    # rebound name, is the answer instead.
-    return found if settled else sweep(False)[0]
+    with indexed_assignments(owner_fn):
+        found, settled = sweep(True)
+        # A rebound local whose bindings do NOT agree makes every extent read off the first one
+        # suspect, so nothing from that pass is kept -- the strict pass, which never looked at a
+        # rebound name, is the answer instead.
+        return found if settled else sweep(False)[0]
 
 
 def select_tuple_element(hfn: ast.FunctionDef, element: int) -> None:
@@ -615,9 +618,11 @@ def helper_call_local(
         return None
     hfn = hdefs[callee.id]
     pnames = [a.arg for a in hfn.args.args]
-    if len(call.args) != len(pnames):
+    # A call to a helper that is already built carries the shape symbols appended to it after its own arguments.
+    if len(call.args) < len(pnames):
         return None
-    consts = {pn: a for pn, a in zip(pnames, call.args, strict=False) if literal_call_arg(a)}
+    args = call.args[: len(pnames)]
+    consts = {pn: a for pn, a in zip(pnames, args, strict=False) if literal_call_arg(a)}
     hfn = copy.deepcopy(hfn)
     if element is not None:
         select_tuple_element(hfn, element)
@@ -626,15 +631,15 @@ def helper_call_local(
     # The helper's names, renamed off the caller's as build_helper_kirs renames them: the return
     # extent keeps every caller-held name, so an unrenamed helper local (a pool's ``od = d // k``
     # beside the caller's ``od``) respelled the pooled extent as the caller's unpooled one.
-    rename_shadowing_bindings(hfn, call.args, owner_fn, known, site_held)
+    rename_shadowing_bindings(hfn, args, owner_fn, known, site_held)
     pnames = [a.arg for a in hfn.args.args]
     others = [h for h in hdefs.values() if h.name != callee.id]
-    returned = helper_return_shape_from_body(hfn, pnames, call.args, known, sca_by, sym_by, owner_fn, others)
+    returned = helper_return_shape_from_body(hfn, pnames, args, known, sca_by, sym_by, owner_fn, others)
     if returned is None:
         return None
     shape, dtype = returned
     try:
-        tokens = caller_side_shape(shape, site_held, pnames, call.args, hfn, callee.id, known)
+        tokens = caller_side_shape(shape, site_held, pnames, args, hfn, callee.id, known)
     except NotImplementedError:
         return None  # the callee sizes itself through more of its own locals than the chase follows
     free: set[str] = set()
@@ -705,14 +710,7 @@ def plain_local_array(
     if not free <= site_held:
         return None  # an extent the caller cannot name is not a shape the caller can be told
     # AST order, not set order: the descriptor has to come out the same on every run.
-    dtype = (
-        "bool"
-        if is_predicate_array(value)
-        else next(
-            (known[n.id].dtype for n in walk_nodes(value) if isinstance(n, ast.Name) and n.id in known),
-            None,
-        )
-    )
+    dtype = "bool" if is_predicate_array(value) else expr_array_dtype(value, known)
     if dtype is None:
         return None
     return ArrayDesc(name=target.id, dtype=dtype, shape=tuple(tokens), is_output=False)

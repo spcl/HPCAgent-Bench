@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import walk_nodes
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import collect_assigned_names
-from hpcagent_bench.translators.numpyto_common.frontend.shapes import resolve_array_ref
+from hpcagent_bench.translators.numpyto_common.frontend.shapes import assigns_to, resolve_array_ref, store_count
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, ScalarDesc, SymbolDesc, descs
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import DIM_IDENT_RE
 from hpcagent_bench.translators.numpyto_common.subscripts import is_full_slice, slices_array_argument
@@ -140,12 +140,8 @@ def once_bound_value(fn: ast.FunctionDef, name: str) -> ast.expr | None:
     The name has to be bound nowhere else, in ANY form: an augmented assignment (``acc += x``), an unpacked
     target, a loop target or a walrus gives it a second value, so reading its first one alone would type an
     accumulator started at ``0`` as an integer."""
-    stores = sum(1 for n in walk_nodes(fn) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store))
-    bound = [
-        s.value
-        for s in walk_nodes(fn)
-        if isinstance(s, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in s.targets)
-    ]
+    stores = store_count(fn, name)
+    bound = [s.value for s in assigns_to(fn, name)]
     return bound[0] if len(bound) == 1 and stores == 1 else None
 
 
@@ -194,15 +190,11 @@ def all_bound_values(fn: ast.FunctionDef, name: str) -> list[ast.expr]:
     """Every value ``name`` is assigned in ``fn`` by plain ``name = <value>``, or ``[]`` when it is also bound any other way
     (an augmented assignment, an unpacked or loop target, a walrus)."""
     values: list[ast.expr] = []
-    plain = 0
-    for node in walk_nodes(fn):
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
-            if len(node.targets) != 1:
-                return []
-            values.append(node.value)
-            plain += 1
-    stores = sum(1 for n in walk_nodes(fn) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store))
-    return values if stores == plain else []
+    for node in assigns_to(fn, name):
+        if len(node.targets) != 1:
+            return []
+        values.append(node.value)
+    return values if store_count(fn, name) == len(values) else []
 
 
 def integer_valued_argument(
@@ -480,7 +472,7 @@ def widen_counting_scalar_params(hfn: ast.FunctionDef, scalars: list[ScalarDesc]
 
 def mark_written_outputs(hfn: ast.FunctionDef, arrays: list[ArrayDesc]) -> None:
     """Mark every array param the helper WRITES to (``p[i] = ...``) as an output
-    (drops ``const`` on the pointer)."""
+    (drops ``const`` on the pointer), a scatter ``np.<ufunc>.at(p, ...)`` included."""
     written: set[str] = set()
     for n in walk_nodes(hfn):
         targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, ast.AugAssign) else []
@@ -489,6 +481,15 @@ def mark_written_outputs(hfn: ast.FunctionDef, arrays: list[ArrayDesc]) -> None:
                 written.add(t.id)
             elif isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name):
                 written.add(t.value.id)
+        # An unbuffered scatter writes its first argument: ``np.add.at(fx, nodelist, sfx)`` (lulesh's ``_integrate_stress``).
+        if (
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "at"
+            and n.args
+            and isinstance(n.args[0], ast.Name)
+        ):
+            written.add(n.args[0].id)
     for a in arrays:
         if a.name in written:
             a.is_output = True

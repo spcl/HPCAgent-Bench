@@ -1,9 +1,11 @@
 """Array shape resolution: constructor, reduction, transpose and subscript extents, ``.shape`` reads."""
 
 import ast
+import contextlib
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
+from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common.ast_build import (
     const_int,
     map_statement_lists,
@@ -12,7 +14,11 @@ from hpcagent_bench.translators.numpyto_common.ast_build import (
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
 from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_RE
 from hpcagent_bench.translators.numpyto_common.frontend.body_rewrites import FoldTupleLocals
-from hpcagent_bench.translators.numpyto_common.frontend.initialize import SHAPE_FIRST_ARG, dtype_from_dtype_arg
+from hpcagent_bench.translators.numpyto_common.frontend.initialize import (
+    SHAPE_FIRST_ARG,
+    dtype_from_constructor,
+    dtype_from_dtype_arg,
+)
 from hpcagent_bench.translators.numpyto_common.frontend.manifest import parse_shape_expression
 from hpcagent_bench.translators.numpyto_common.frontend.shape_arith import literal_axis
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc
@@ -33,6 +39,7 @@ __all__ = [
     "expr_array_dtype",
     "fold_dtype_aliases",
     "fold_extent_locals",
+    "indexed_assignments",
     "is_predicate_array",
     "local_array_def",
     "resolve_array_ref",
@@ -46,6 +53,7 @@ __all__ = [
     "shape_from_transpose",
     "shape_tuple_string",
     "sliced_extent",
+    "store_count",
     "transpose_operands",
 ]
 
@@ -340,12 +348,46 @@ def ctor_dtype_tag(fn: ast.FunctionDef, node: ast.expr, arr_by: dict[str, ArrayD
     )
 
 
+#: The function whose assignments :func:`indexed_assignments` has indexed, with the index: ``(fn, {name: [Assign, ...]})``.
+ASSIGNMENT_INDEX: list[tuple[ast.FunctionDef, dict[str, list[ast.Assign]], dict[str, int]]] = []
+
+
+@contextlib.contextmanager
+def indexed_assignments(fn: ast.FunctionDef) -> Iterator[None]:
+    """Answer :func:`assigns_to` for ``fn`` from one walk, while ``fn`` is not rewritten.
+
+    A sweep over a kernel's helper calls asks for the assignments of thousands of names of the same tree, and each answer
+    was a walk of all of it (a third of the parse time of warpx_field_gather, 400 s under the profiler)."""
+    index: dict[str, list[ast.Assign]] = {}
+    stores: dict[str, int] = {}
+    for node in walk_nodes(fn):
+        if isinstance(node, ast.Assign):
+            for name in OrderedSet(t.id for t in node.targets if isinstance(t, ast.Name)):
+                index.setdefault(name, []).append(node)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            stores[node.id] = stores.get(node.id, 0) + 1
+    ASSIGNMENT_INDEX.append((fn, index, stores))
+    try:
+        yield
+    finally:
+        ASSIGNMENT_INDEX.pop()
+
+
+def store_count(fn: ast.FunctionDef, name: str) -> int:
+    """How many times ``name`` is stored to anywhere in ``fn`` (an assignment target, an unpacked or loop target, a walrus)."""
+    if ASSIGNMENT_INDEX and ASSIGNMENT_INDEX[-1][0] is fn:
+        return ASSIGNMENT_INDEX[-1][2].get(name, 0)
+    return sum(1 for n in walk_nodes(fn) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store))
+
+
 def assigns_to(fn: ast.FunctionDef, name: str) -> list[ast.Assign]:
     """Every ``name = <value>`` in ``fn``, in walk order, a chained ``name = other = <value>`` included.
 
     Collected ONCE per name: :func:`resolve_array_ref` needs it for the allocation and for the
     alias chase, and recurses down the alias chain.
     """
+    if ASSIGNMENT_INDEX and ASSIGNMENT_INDEX[-1][0] is fn:
+        return list(ASSIGNMENT_INDEX[-1][1].get(name, ()))
     return [
         node
         for node in walk_nodes(fn)
@@ -404,9 +446,23 @@ def expr_array_dtype(node: ast.expr, arr_by: dict[str, ArrayDesc]) -> str | None
 
     Guessing here is not safe -- the dtype decides the buffer's width, so an expression built only
     from locals stays unresolved rather than defaulting to a float.
+
+    A cast names its dtype: ``np.trunc(x).astype(np.int64)`` is int64 whatever ``x`` is (warpx's leftmost-grid index
+    came back float64 off ``x``, and the call site then passed a ``double *`` to the helper's int64 parameter).
     """
+    cast = dtype_from_constructor(node)
+    if cast is not None:
+        return cast
+    # The condition of ``np.where(cond, a, b)`` selects, it does not type the result: ``eta = np.where(cold, f(t), 0.0)``
+    # is a float array, not the bool its mask is (icon_graupel_rates).
+    conditions = {
+        id(sub.args[0])
+        for sub in walk_nodes(node)
+        if isinstance(sub, ast.Call) and call_name(sub) == "where" and len(sub.args) == 3
+    }
+    skipped = {id(inner) for sub in walk_nodes(node) if id(sub) in conditions for inner in walk_nodes(sub)}
     for sub in walk_nodes(node):
-        if isinstance(sub, ast.Name) and sub.id in arr_by:
+        if isinstance(sub, ast.Name) and sub.id in arr_by and id(sub) not in skipped:
             return arr_by[sub.id].dtype
     return None
 

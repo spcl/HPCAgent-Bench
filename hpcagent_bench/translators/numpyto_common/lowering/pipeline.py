@@ -764,6 +764,19 @@ def fix_real_scalar_dtypes(ctx: LoweringContext) -> None:
         and len(call.args) > 2
         and isinstance(call.args[2], ast.Name)
     }
+    # A local handed to a kept helper's COMPLEX array parameter is written by that helper, which the
+    # ``writes`` walk below cannot see: ``psic = np.zeros(n, dtype=psi.dtype)`` filled by ``_wave_g2r(.., psic, ..)``
+    # looked written only by the real ``psic[j] * v[j]`` and was narrowed to float64, so the helper's complex
+    # pointer parameter could not bind it (qe_vloc_psi_k_acc).
+    helpers_by_name = {h.kernel_name: h for h in ctx.original_kir.helpers}
+    for call in walk_nodes(tree):
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in helpers_by_name):
+            continue
+        callee = helpers_by_name[call.func.id]
+        complex_params = {a.name for a in callee.arrays if a.dtype in REAL_FOR_COMPLEX}
+        for pname, arg in zip(callee.abi_param_order(), call.args, strict=False):
+            if pname in complex_params and isinstance(arg, ast.Name):
+                candidates.discard(arg.id)
     # Every value WRITTEN to a candidate -- a whole-name ``x = e`` / ``x += e`` or
     # a per-element ``x[i] = e`` / ``x[i] += e`` (an array is written elementwise).
     # A candidate is real only if EVERY write is real.
