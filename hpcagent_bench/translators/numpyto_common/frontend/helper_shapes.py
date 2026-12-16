@@ -6,6 +6,7 @@ import ast
 import copy
 from collections.abc import Iterator, Mapping, Sequence
 
+from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import walk_nodes
 from hpcagent_bench.translators.numpyto_common.frontend.callsite import (
     caller_side_shape,
@@ -21,7 +22,9 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_params import (
 )
 from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import bind_call_constants, literal_call_arg
 from hpcagent_bench.translators.numpyto_common.frontend.shapes import (
+    alloc_call_shape,
     assigns_to,
+    ctor_dtype_tag,
     is_predicate_array,
     local_array_def,
     resolve_array_ref,
@@ -549,7 +552,9 @@ def helper_call_local_arrays(
                         call, hdefs, known, sca_by, sym_by, owner_fn, site_held, name, element if unpacked else None
                     )
                 else:
-                    desc = plain_local_array(site, known, scalar_names, site_held)
+                    desc = allocated_local(owner_fn, name, call, known, site_held) or plain_local_array(
+                        site, known, scalar_names, site_held
+                    )
                     if desc is None and reads_no_array(call, known):
                         scalar_names.add(name)
                 if desc is None:
@@ -615,9 +620,11 @@ def helper_call_local(
         return None
     hfn = hdefs[callee.id]
     pnames = [a.arg for a in hfn.args.args]
-    if len(call.args) != len(pnames):
+    # A call to a helper that is already built carries the shape symbols appended to it after its own arguments.
+    if len(call.args) < len(pnames):
         return None
-    consts = {pn: a for pn, a in zip(pnames, call.args, strict=False) if literal_call_arg(a)}
+    args = call.args[: len(pnames)]
+    consts = {pn: a for pn, a in zip(pnames, args, strict=False) if literal_call_arg(a)}
     hfn = copy.deepcopy(hfn)
     if element is not None:
         select_tuple_element(hfn, element)
@@ -626,15 +633,15 @@ def helper_call_local(
     # The helper's names, renamed off the caller's as build_helper_kirs renames them: the return
     # extent keeps every caller-held name, so an unrenamed helper local (a pool's ``od = d // k``
     # beside the caller's ``od``) respelled the pooled extent as the caller's unpooled one.
-    rename_shadowing_bindings(hfn, call.args, owner_fn, known, site_held)
+    rename_shadowing_bindings(hfn, args, owner_fn, known, site_held)
     pnames = [a.arg for a in hfn.args.args]
     others = [h for h in hdefs.values() if h.name != callee.id]
-    returned = helper_return_shape_from_body(hfn, pnames, call.args, known, sca_by, sym_by, owner_fn, others)
+    returned = helper_return_shape_from_body(hfn, pnames, args, known, sca_by, sym_by, owner_fn, others)
     if returned is None:
         return None
     shape, dtype = returned
     try:
-        tokens = caller_side_shape(shape, site_held, pnames, call.args, hfn, callee.id, known)
+        tokens = caller_side_shape(shape, site_held, pnames, args, hfn, callee.id, known)
     except NotImplementedError:
         return None  # the callee sizes itself through more of its own locals than the chase follows
     free: set[str] = set()
@@ -674,6 +681,28 @@ def reads_no_array(value: ast.expr, known: dict[str, ArrayDesc]) -> bool:
     """Whether the RHS reads nothing that carries an extent -- so its target is a scalar rather
     than an array this pass merely failed to size (``head_dim = embed_dim // num_heads``)."""
     return not (value_names(value) & set(known))
+
+
+def allocated_local(
+    owner_fn: ast.FunctionDef, name: str, value: ast.expr, known: dict[str, ArrayDesc], site_held: set[str]
+) -> ArrayDesc | None:
+    """The descriptor of an INTEGER ``name = np.zeros/empty/ones(<shape>, dtype=...)`` whose shape names only what the caller holds.
+
+    Such a statement reads no array, so it was classified a scalar: a table ``perm = np.zeros((8, 6), dtype=np.int64)``
+    then indexed ``x[:, perm]`` measured as ``x`` with an axis dropped (lulesh's ``gx``), and a helper called on it had no
+    argument to size by."""
+    if not isinstance(value, ast.Call):
+        return None
+    shape = alloc_call_shape(value)
+    if shape is None:
+        return None
+    if not set().union(*(value_names(ast.parse(t, mode="eval")) for t in shape)) <= site_held:
+        return None
+    # A ``dtype=`` nothing resolves is refused, as :func:`local_array_def` refuses it: no width can be guessed.
+    dtype = next((ctor_dtype_tag(owner_fn, kw.value, known, None) for kw in value.keywords if kw.arg == "dtype"), None)
+    if dtype is None or not dtypes.is_integer(dtype):
+        return None  # a float buffer's width follows the run's precision, which only the later typing applies
+    return ArrayDesc(name=name, dtype=dtype, shape=shape, is_output=False)
 
 
 def plain_local_array(

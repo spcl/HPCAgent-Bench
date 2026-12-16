@@ -279,6 +279,7 @@ class HelperKirBuilder:
         "keep_helpers",
         "kernel_fn",
         "local_arrays",
+        "module_consts",
         "out",
         "parent",
         "scopes",
@@ -291,6 +292,8 @@ class HelperKirBuilder:
         self.parent = parent
         self.keep_helpers = keep_helpers
         self.helper_defs: list[ast.FunctionDef] = []
+        #: The module constants folded into the helper definitions before any call is read.
+        self.module_consts: set[str] = set()
         #: Index of each helper in definition order, which names its out-param; a clone takes the next.
         self.hidx_of: dict[int, int] = {}
         self.out: list[KernelIR] = []
@@ -326,6 +329,14 @@ class HelperKirBuilder:
             )
             strip_integer_casts(hdef, kept_names, local_integers)
         expand_forwarded_tuples(self.helper_defs)
+        # A lookup table a helper reads is a local of it before any extent is read off a helper's body: the sizing of a
+        # call reached through another helper walks that body raw, and a free table name there is read as a scalar index.
+        # The module scalars it reads are folded in at the same point, for the same reason (a free ``_TWELFTH`` in a
+        # return expression is not provably a scalar, so the helper's return extent was never sized).
+        for hdef in self.helper_defs:
+            pnames = [a.arg for a in hdef.args.args]
+            self.module_consts |= set(inline_module_constants(self.tree, hdef, pnames))
+            materialize_const_arrays(self.tree, hdef, pnames)
         # Lift helper calls nested in expressions into assignments: the assignment target is what
         # classifies the return as an array.
         hoist = HoistMultiStmtHelpers({h.name: h for h in self.helper_defs}, every_form=True)
@@ -438,8 +449,37 @@ class HelperKirBuilder:
             self.local_arrays[key] = chased
         return chased
 
+    def refuse_unsized_tuple_results(self, site: Site) -> None:
+        """Raise when an argument of ``site`` is a name unpacked from a user helper's tuple that no descriptor sizes.
+
+        Such a name is neither an array nor a scalar of the caller as far as the call's parameter typing can tell, so
+        the parameter it fills was typed a scalar and the call passed an array to it (lulesh's
+        ``_calc_sound_speed(ss, vnewc, e_new, p_new, pbvc, bvc)``: ``incompatible type for argument 3``). The helper
+        has to be inlined into its caller."""
+        helper_names = {h.name for h in self.helper_defs}
+        sized = site.oarr_by.keys() | site.osca_by.keys() | site.osym_by.keys()
+        for arg in site.call.args:
+            if not isinstance(arg, ast.Name) or arg.id in sized:
+                continue
+            for node in walk_nodes(site.owner_fn):
+                if (
+                    isinstance(node, ast.Assign)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id in helper_names
+                    and any(
+                        isinstance(t, ast.Tuple) and any(isinstance(e, ast.Name) and e.id == arg.id for e in t.elts)
+                        for t in node.targets
+                    )
+                ):
+                    raise NotImplementedError(
+                        f"helper {site.hdef.name!r} is called on {arg.id!r}, which {node.value.func.id!r} returns in a "
+                        f"tuple, and no extent or type of it resolves; the helper must be inlined into its caller"
+                    )
+
     def build_helper(self, site: Site) -> None:
         """Build the kernel IR of the helper called at ``site``, its shapes taken from that call."""
+        self.refuse_unsized_tuple_results(site)
         returned = helper_return_array_shape(site.lhs, site.oarr_by, site.owner_fn)
         # Every extent comes off the first call site, so an argument rebound to another shape
         # elsewhere makes the inference unsound.
@@ -451,7 +491,11 @@ class HelperKirBuilder:
                     f"{clash[1]}; the helper's extents are emitted as constants and cannot serve both"
                 )
         # The parent's folded names carry over: array params reuse the parent's folded shapes.
-        site.hconsts = set(self.parent.inlined_consts) | set(inline_module_constants(self.tree, site.hfn, site.pnames))
+        site.hconsts = (
+            set(self.parent.inlined_consts)
+            | self.module_consts
+            | set(inline_module_constants(self.tree, site.hfn, site.pnames))
+        )
         # A lookup table the body reads is a local of the helper, as of the kernel; a free name would be a parameter.
         materialize_const_arrays(self.tree, site.hfn, site.pnames)
         # The kernel body's desugars and const-list unroll; before mark_written_outputs so a
