@@ -160,7 +160,7 @@ def priced(frame: pd.DataFrame, model: CostModel) -> pd.DataFrame:
         if "row_kind" in frame.columns
         else pd.Series(True, frame.index)
     )
-    if not task.any():  # no task row to price (a frame of judge calls only)
+    if not task.to_numpy().any():  # no task row to price (a frame of judge calls only)
         return frame
     needed = [column for column in COMPONENT_COLUMNS if column not in frame.columns]
     if needed:
