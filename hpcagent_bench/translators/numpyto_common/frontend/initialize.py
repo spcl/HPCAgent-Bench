@@ -1,14 +1,8 @@
 """Shapes and dtypes recovered from a kernel's ``initialize()`` and from numpy constructor calls."""
 
 import ast
-import pathlib
 
-from hpcagent_bench.emit_bridge import BenchDocument
-from hpcagent_bench.translators.numpyto_common.ast_build import walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
-from hpcagent_bench.translators.numpyto_common.frontend.module_constants import (
-    single_name_assigns,
-)
 
 __all__ = [
     "AXES_AS_ARGS",
@@ -22,11 +16,7 @@ __all__ = [
     "call_name",
     "dtype_from_constructor",
     "dtype_from_dtype_arg",
-    "dtypes_from_initialize",
     "elementwise_operands",
-    "initialize_function",
-    "kernel_array_args_",
-    "return_targets_",
     "shape_first_arg",
     "shape_from_constructor",
     "unparse_shape_arg",
@@ -117,64 +107,6 @@ def dtype_from_dtype_arg(node: ast.expr) -> str | None:
     if isinstance(node, ast.Name) and node.id in NP_DTYPE_NAMES:
         return NP_DTYPE_NAMES[node.id]
     return None
-
-
-def initialize_function(numpy_py: pathlib.Path, bench: BenchDocument) -> tuple[ast.Module, ast.FunctionDef] | None:
-    """The companion ``<module>.py``'s ``init.func_name`` function, parsed, or ``None``."""
-    func_name = bench.init.func_name
-    if func_name is None:
-        return None
-    path = numpy_py.with_name(numpy_py.stem.removesuffix("_numpy") + ".py")
-    if not path.exists():
-        return None
-    try:
-        tree = ast.parse(path.read_text(), filename=str(path))
-    except (OSError, SyntaxError):
-        return None
-    for node in walk_nodes(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == func_name:
-            return tree, node
-    return None
-
-
-def return_targets_(init_fn: ast.FunctionDef) -> list[str]:
-    """The names the last ``return`` of ``init_fn`` hands back, in order."""
-    for stmt in reversed(init_fn.body):
-        if isinstance(stmt, ast.Return) and stmt.value is not None:
-            if isinstance(stmt.value, ast.Tuple):
-                return [ast.unparse(e) for e in stmt.value.elts]
-            if isinstance(stmt.value, ast.Name):
-                return [stmt.value.id]
-            return []
-    return []
-
-
-def kernel_array_args_(bench: BenchDocument) -> list[str]:
-    """``input_args`` that are arrays, in order: what an ``initialize()`` return lines up with."""
-    array_args = set(bench.array_args)
-    return [a for a in bench.input_args if a in array_args]
-
-
-def dtypes_from_initialize(numpy_py: pathlib.Path, bench: BenchDocument) -> dict[str, str]:
-    """dtype tags of the arrays ``initialize()`` builds, keyed by its locals and, when its return
-    lines up one-to-one with the kernel's array arguments, by those argument names too (a
-    misaligned return is skipped: the manifest's ``init.dtypes`` is authoritative there)."""
-    loaded = initialize_function(numpy_py, bench)
-    if loaded is None:
-        return {}
-    tree_, init_fn = loaded
-    dtypes: dict[str, str] = {}
-    for name, value in single_name_assigns(init_fn):
-        dt = dtype_from_constructor(value)
-        if dt is not None:
-            dtypes[name] = dt
-    return_targets = return_targets_(init_fn)
-    kernel_array_args = kernel_array_args_(bench)
-    if return_targets and len(kernel_array_args) == len(return_targets):
-        for kernel_name, ret_name in zip(kernel_array_args, return_targets, strict=False):
-            if ret_name in dtypes and kernel_name not in dtypes:
-                dtypes[kernel_name] = dtypes[ret_name]
-    return dtypes
 
 
 SHAPE_FIRST_ARG = {

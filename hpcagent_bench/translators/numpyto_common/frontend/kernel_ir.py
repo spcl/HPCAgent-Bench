@@ -36,7 +36,6 @@ from hpcagent_bench.translators.numpyto_common.frontend.body_rewrites import (
 )
 from hpcagent_bench.translators.numpyto_common.frontend.helper_kirs import build_helper_kirs, collect_called_helper_defs
 from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import positional_helper_calls
-from hpcagent_bench.translators.numpyto_common.frontend.initialize import dtypes_from_initialize
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import (
     HoistMultiStmtHelpers,
     InlineHelpers,
@@ -254,7 +253,7 @@ def build_kernel_ir(
             sig=sig,
             bench_info=bench_info,
             sparse=frozenset(sparse_descs),
-            legacy_dtypes=dtypes_from_initialize(numpy_py, sig.bench) | sig.dtypes_raw,
+            dtypes=sig.dtypes_raw,
             returned_shapes=returned_shapes,
             returned_dtypes=returned_dtypes,
         )
@@ -527,8 +526,8 @@ class ArgumentSources:
     sig: Signature
     bench_info: pathlib.Path
     sparse: frozenset[str]
-    #: ``initialize()``-harvested dtypes with the declared ones on top.
-    legacy_dtypes: dict[str, str]
+    #: The manifest's declared dtypes.
+    dtypes: dict[str, str]
     returned_shapes: dict[str, tuple[str, ...]]
     returned_dtypes: dict[str, str]
 
@@ -547,7 +546,7 @@ def declare_arguments(src: ArgumentSources) -> tuple[list[SymbolDesc], list[Arra
         if arg in sig.array_args:
             arrays.append(array_desc(arg, src, index_names))
         elif arg in sig.preset_symbols and arg not in sig.float_presets and arg not in sig.bool_presets:
-            declared_dt = src.legacy_dtypes.get(arg)
+            declared_dt = src.dtypes.get(arg)
             # A symbol is an integer by construction; a declared non-integer dtype must not narrow it.
             dtype = declared_dt if declared_dt and dtypes.is_integer(declared_dt) else "int64"
             symbols.append(SymbolDesc(name=arg, dtype=dtype, assumption=sig.sign_of(arg)))
@@ -578,7 +577,7 @@ def array_desc(arg: str, src: ArgumentSources, index_names: set[str]) -> ArrayDe
         )
     return ArrayDesc(
         name=arg,
-        dtype=src.legacy_dtypes.get(arg, default_array_dtype()),
+        dtype=src.dtypes.get(arg, default_array_dtype()),
         shape=parse_shape_expression(shape_expr),
         is_output=arg in sig.output_args,
         is_index=arg in index_names,
@@ -590,7 +589,7 @@ def scalar_desc(arg: str, src: ArgumentSources, arrays: list[ArrayDesc], int_nam
     used in an integer position or naming an array dimension is an ``int`` (plain int, the shape
     symbols' kind, since Fortran rejects mixed-kind integer arithmetic)."""
     sig = src.sig
-    inferred_dt = src.legacy_dtypes.get(arg) or infer_scalar_dtype(sig.scalars.get(arg))
+    inferred_dt = src.dtypes.get(arg) or infer_scalar_dtype(sig.scalars.get(arg))
     is_array_dim = any(re.search(rf"\b{re.escape(arg)}\b", str(tok)) for a in arrays for tok in a.shape)
     if inferred_dt in {"float64", "double", "float32"} and (arg in int_names or is_array_dim):
         inferred_dt = "int"
