@@ -1,9 +1,11 @@
 """Array shape resolution: constructor, reduction, transpose and subscript extents, ``.shape`` reads."""
 
 import ast
+import contextlib
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
+from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common.ast_build import (
     const_int,
     map_statement_lists,
@@ -37,6 +39,7 @@ __all__ = [
     "expr_array_dtype",
     "fold_dtype_aliases",
     "fold_extent_locals",
+    "indexed_assignments",
     "is_predicate_array",
     "local_array_def",
     "resolve_array_ref",
@@ -50,6 +53,7 @@ __all__ = [
     "shape_from_transpose",
     "shape_tuple_string",
     "sliced_extent",
+    "store_count",
     "transpose_operands",
 ]
 
@@ -344,12 +348,46 @@ def ctor_dtype_tag(fn: ast.FunctionDef, node: ast.expr, arr_by: dict[str, ArrayD
     )
 
 
+#: The function whose assignments :func:`indexed_assignments` has indexed, with the index: ``(fn, {name: [Assign, ...]})``.
+ASSIGNMENT_INDEX: list[tuple[ast.FunctionDef, dict[str, list[ast.Assign]], dict[str, int]]] = []
+
+
+@contextlib.contextmanager
+def indexed_assignments(fn: ast.FunctionDef) -> Iterator[None]:
+    """Answer :func:`assigns_to` for ``fn`` from one walk, while ``fn`` is not rewritten.
+
+    A sweep over a kernel's helper calls asks for the assignments of thousands of names of the same tree, and each answer
+    was a walk of all of it (a third of the parse time of warpx_field_gather, 400 s under the profiler)."""
+    index: dict[str, list[ast.Assign]] = {}
+    stores: dict[str, int] = {}
+    for node in walk_nodes(fn):
+        if isinstance(node, ast.Assign):
+            for name in OrderedSet(t.id for t in node.targets if isinstance(t, ast.Name)):
+                index.setdefault(name, []).append(node)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            stores[node.id] = stores.get(node.id, 0) + 1
+    ASSIGNMENT_INDEX.append((fn, index, stores))
+    try:
+        yield
+    finally:
+        ASSIGNMENT_INDEX.pop()
+
+
+def store_count(fn: ast.FunctionDef, name: str) -> int:
+    """How many times ``name`` is stored to anywhere in ``fn`` (an assignment target, an unpacked or loop target, a walrus)."""
+    if ASSIGNMENT_INDEX and ASSIGNMENT_INDEX[-1][0] is fn:
+        return ASSIGNMENT_INDEX[-1][2].get(name, 0)
+    return sum(1 for n in walk_nodes(fn) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store))
+
+
 def assigns_to(fn: ast.FunctionDef, name: str) -> list[ast.Assign]:
     """Every ``name = <value>`` in ``fn``, in walk order, a chained ``name = other = <value>`` included.
 
     Collected ONCE per name: :func:`resolve_array_ref` needs it for the allocation and for the
     alias chase, and recurses down the alias chain.
     """
+    if ASSIGNMENT_INDEX and ASSIGNMENT_INDEX[-1][0] is fn:
+        return list(ASSIGNMENT_INDEX[-1][1].get(name, ()))
     return [
         node
         for node in walk_nodes(fn)

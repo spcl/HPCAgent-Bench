@@ -23,6 +23,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import
 from hpcagent_bench.translators.numpyto_common.frontend.shapes import (
     assigns_to,
     expr_array_dtype,
+    indexed_assignments,
     is_predicate_array,
     local_array_def,
     resolve_array_ref,
@@ -566,11 +567,12 @@ def helper_call_local_arrays(
         )
         return found, settled
 
-    found, settled = sweep(True)
-    # A rebound local whose bindings do NOT agree makes every extent read off the first one
-    # suspect, so nothing from that pass is kept -- the strict pass, which never looked at a
-    # rebound name, is the answer instead.
-    return found if settled else sweep(False)[0]
+    with indexed_assignments(owner_fn):
+        found, settled = sweep(True)
+        # A rebound local whose bindings do NOT agree makes every extent read off the first one
+        # suspect, so nothing from that pass is kept -- the strict pass, which never looked at a
+        # rebound name, is the answer instead.
+        return found if settled else sweep(False)[0]
 
 
 def select_tuple_element(hfn: ast.FunctionDef, element: int) -> None:

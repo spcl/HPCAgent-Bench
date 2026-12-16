@@ -65,7 +65,11 @@ from hpcagent_bench.translators.numpyto_common.frontend.module_constants import 
     inline_module_constants,
     materialize_const_arrays,
 )
-from hpcagent_bench.translators.numpyto_common.frontend.shapes import conflicting_rebind_shapes, local_array_def
+from hpcagent_bench.translators.numpyto_common.frontend.shapes import (
+    conflicting_rebind_shapes,
+    indexed_assignments,
+    local_array_def,
+)
 from hpcagent_bench.translators.numpyto_common.frontend.tuple_helpers import (
     InlineTupleHelperCalls,
     desugar_helper_tuples,
@@ -385,6 +389,21 @@ class HelperKirBuilder:
                 break
         else:
             return None
+        with indexed_assignments(owner_fn):
+            return self.site_of(hdef, hidx, owner_fn, (oarrays, oscalars, osymbols), (call_of, assign_of, assigns_of))
+
+    def site_of(
+        self,
+        hdef: ast.FunctionDef,
+        hidx: int,
+        owner_fn: ast.FunctionDef,
+        scope: tuple[list[ArrayDesc], list[ScalarDesc], list[SymbolDesc]],
+        sites: tuple[dict[str, ast.Call], dict[str, ast.Assign], dict[str, list[ast.Assign]]],
+    ) -> Site:
+        """The :class:`Site` of ``hdef``'s first call in ``owner_fn``, read against ``owner_fn`` as it stands (the
+        assignments of the tree are indexed once by the caller: nothing here rewrites it)."""
+        oarrays, oscalars, osymbols = scope
+        call_of, assign_of, assigns_of = sites
         oarr_by = {a.name: a for a in oarrays}
         osca_by = {s.name: s for s in oscalars}
         osym_by = {s.name: s for s in osymbols}
