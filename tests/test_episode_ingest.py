@@ -114,9 +114,9 @@ def test_each_episode_row_points_at_the_prompt_and_tools_it_received(tmp_path: p
     """Two prompt variants give two prompt hashes, each text stored once in ``prompts``; the row names the overlays
     in the order they applied, and the tool list its server served. A record without them keeps ''."""
     job_dir = job(tmp_path)
-    texts = {0: "plain prompt\n", 1: "cpf-paper prompt\n", 2: "plain prompt\n"}
+    texts = {0: "plain prompt\n", 1: "stop-rule prompt\n", 2: "plain prompt\n"}
     for worker, text in texts.items():
-        layers = ["packet:cpf-cpu-lean", "cpf-paper"] if worker == 1 else []
+        layers = ["packet:cpf-cpu-lean", "stop-rule"] if worker == 1 else []
         folder = write_record(job_dir, worker, prompt_layers=layers).parent
         (folder / "prompt.txt").write_text(text, encoding="utf-8")
         (folder / "tools.json").write_text('{"tools": []}\n', encoding="utf-8")
@@ -130,9 +130,9 @@ def test_each_episode_row_points_at_the_prompt_and_tools_it_received(tmp_path: p
         stored = dict(conn.execute("SELECT hash, text FROM prompts").fetchall())
 
     plain, variant = rows[LABEL], rows["setup-a.n0.p1.w1"]
-    assert variant[0] == "packet:cpf-cpu-lean,cpf-paper" and plain[0] == ""
+    assert variant[0] == "packet:cpf-cpu-lean,stop-rule" and plain[0] == ""
     assert plain[1] == rows["setup-a.n0.p2.w2"][1] != variant[1]
-    assert stored[plain[1]] == "plain prompt\n" and stored[variant[1]] == "cpf-paper prompt\n"
+    assert stored[plain[1]] == "plain prompt\n" and stored[variant[1]] == "stop-rule prompt\n"
     assert stored[plain[2]] == '{"tools": []}\n' == stored[variant[2]]
     assert len(stored) == 3
     assert rows["setup-a.n0.p3.w3"] == ["", "", ""]

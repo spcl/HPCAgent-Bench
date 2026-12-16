@@ -8,12 +8,14 @@ changes nothing. What it rewrites, by the kind of file it finds under each input
 
 * a results database (SQLite, user_version 13 or later): the upgrade ladder (:data:`ADDED`, :data:`WIDENED`,
   :data:`DROPPED`), the kernels renamed in v1.0 (:data:`KERNEL_RENAMES`), the CPF packets renamed on 2026-11-27
-  (:data:`PACKET_RENAMES`, in ``setups.packet``, the setup names and the episode labels) and the pre-registry premises
-  wording of a stored prompt (:data:`OLD_PREMISES_CLAUSE`, the prompt's hash follows);
+  (:data:`PACKET_RENAMES`, in ``setups.packet``, the setup names and the episode labels), the prompt overlays renamed
+  in v1.2 (:data:`OVERLAY_RENAMES`, in ``episodes.prompt_overlays``) and the pre-registry premises wording of a stored
+  prompt (:data:`OLD_PREMISES_CLAUSE`, the prompt's hash follows);
 * an observations table (``.csv``, or the ``observations`` table of a ``.db``/``.sqlite`` without results tables):
   the kernel names and packet keys of its rows;
-* a staged setup env (``.env``, ``.env.*``, ``*.env``): the environment names of :data:`ENV_RENAMES`, and the premises
-  flag written out when the setup records none (:data:`PREMISES_ENV`);
+* a staged setup env (``.env``, ``.env.*``, ``*.env``): the environment names of :data:`ENV_RENAMES`, the overlays of
+  :data:`OVERLAY_RENAMES` in its prompt overlays, and the premises flag written out when the setup records none
+  (:data:`PREMISES_ENV`);
 * an episode archive folder (``episode.json``) of schema 2: slimmed to schema 3 (:func:`slim_episode`).
 
 Anything else is skipped and named. Each output's sha256 is printed, so a release copy (an ICLR or paper database)
@@ -37,6 +39,8 @@ import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import IO, Any
 
+from hpcagent_agent import prompt_blocks
+
 from hpcagent_bench import config
 from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.harness import results_db, results_rewrite, results_schema
@@ -59,6 +63,7 @@ __all__ = [
     "FLOOR",
     "KERNEL_RENAMES",
     "OLD_PREMISES_CLAUSE",
+    "OVERLAY_RENAMES",
     "PACKET_RENAMES",
     "PREMISES_ENV",
     "WIDENED",
@@ -271,6 +276,10 @@ ENV_RENAMES: Mapping[str, str] = {
     "HPCAGENT_BENCH_SUITESPARSE_TIMEOUT_S": "HPCAGENT_BENCH_SUITESPARSE_TIMEOUT_SECONDS",
     "HPCAGENT_BENCH_CPF_ARRAY_FACTS": config.env_name("cpf.premises"),
 }
+#: The prompt overlays renamed in v1.2 -> today's name (``cpf-paper`` named the paper, not what the variant does).
+OVERLAY_RENAMES: Mapping[str, str] = {"cpf-paper": "stop-rule"}
+#: The env name of the prompt overlays a setup names (``prompt.overlays``).
+OVERLAYS_ENV = prompt_blocks.OVERLAYS_ENV
 #: The env name of the setup's premises flag (``cpf.premises``): a staged setup env without it recorded "off".
 PREMISES_ENV = config.env_name("cpf.premises")
 #: The clause a stored prompt from before the registry migration carries where today's says ``(the premises above)``.
@@ -346,6 +355,11 @@ def renamed_row(row: Mapping[str, str]) -> dict[str, str]:
     return changes
 
 
+def renamed_overlays(overlays: str) -> str:
+    """The ``,``-joined overlay list ``overlays`` with each name of :data:`OVERLAY_RENAMES` renamed, in its place."""
+    return ",".join(OVERLAY_RENAMES.get(name, name) for name in overlays.split(",")) if overlays else overlays
+
+
 def rename_results(conn: sqlite3.Connection) -> None:
     """The kernel, packet and setup renames and the premises wording, in the current-schema database ``conn``, one
     transaction. Raises :class:`sqlite3.IntegrityError` when a renamed row collides with one under the new name."""
@@ -372,6 +386,12 @@ def rename_results(conn: sqlite3.Connection) -> None:
                     "UPDATE episodes SET setup = ?, label = ? || substr(label, ?) WHERE setup = ?",
                     (new, new, len(setup) + 1, setup),
                 )
+        if any(row[1] == "prompt_overlays" for row in conn.execute("PRAGMA table_info(episodes)")):
+            for overlays in [row[0] for row in conn.execute("SELECT DISTINCT prompt_overlays FROM episodes")]:
+                if (new_overlays := renamed_overlays(str(overlays))) != overlays:
+                    conn.execute(
+                        "UPDATE episodes SET prompt_overlays = ? WHERE prompt_overlays = ?", (new_overlays, overlays)
+                    )
         if "prompts" in names:
             for digest, text in conn.execute(
                 "SELECT hash, text FROM prompts WHERE instr(text, ?) > 0", (OLD_PREMISES_CLAUSE,)
@@ -437,7 +457,7 @@ def migrate_observations(source: pathlib.Path, target: pathlib.Path) -> None:
 
 def migrate_env(text: str, staged: bool = False) -> str:
     """The staged setup env ``text`` with each name of :data:`ENV_RENAMES` renamed (a line whose current name the file
-    sets as well is dropped: the current name won), and, for a setup env (``staged``: a ``.env.<setup>`` file, or one that
+    sets as well is dropped: the current name won), the overlays of :data:`OVERLAY_RENAMES` in its prompt overlays, and, for a setup env (``staged``: a ``.env.<setup>`` file, or one that
     sets ``SETUP``), the premises flag written
     out as ``false`` when it records none, which is what a missing flag always meant to the regrade."""
     lines = text.splitlines(keepends=True)
@@ -450,6 +470,11 @@ def migrate_env(text: str, staged: bool = False) -> str:
             if current in named:
                 continue
             line = f"{found['lead']}{current}{found['rest']}{line[len(line.rstrip(chr(13) + chr(10))) :]}"
+        elif found and found["name"] == OVERLAYS_ENV:
+            value = found["rest"][1:]
+            quote = value[:1] if value[:1] in {'"', "'"} and value.endswith(value[:1]) and len(value) > 1 else ""
+            inner = value[1:-1] if quote else value
+            line = f"{found['lead']}{OVERLAYS_ENV}={quote}{renamed_overlays(inner)}{quote}{line[len(line.rstrip(chr(13) + chr(10))) :]}"
         out.append(line)
     held = {found["name"] for line in out if (found := ENV_NAME.match(line.rstrip("\r\n")))}
     if (staged or "SETUP" in held) and PREMISES_ENV not in held:
