@@ -279,7 +279,6 @@ class HelperKirBuilder:
         "keep_helpers",
         "kernel_fn",
         "local_arrays",
-        "module_consts",
         "out",
         "parent",
         "scopes",
@@ -292,8 +291,6 @@ class HelperKirBuilder:
         self.parent = parent
         self.keep_helpers = keep_helpers
         self.helper_defs: list[ast.FunctionDef] = []
-        #: The module constants folded into the helper definitions before any call is read.
-        self.module_consts: set[str] = set()
         #: Index of each helper in definition order, which names its out-param; a clone takes the next.
         self.hidx_of: dict[int, int] = {}
         self.out: list[KernelIR] = []
@@ -329,14 +326,6 @@ class HelperKirBuilder:
             )
             strip_integer_casts(hdef, kept_names, local_integers)
         expand_forwarded_tuples(self.helper_defs)
-        # A lookup table a helper reads is a local of it before any extent is read off a helper's body: the sizing of a
-        # call reached through another helper walks that body raw, and a free table name there is read as a scalar index.
-        # The module scalars it reads are folded in at the same point, for the same reason (a free ``_TWELFTH`` in a
-        # return expression is not provably a scalar, so the helper's return extent was never sized).
-        for hdef in self.helper_defs:
-            pnames = [a.arg for a in hdef.args.args]
-            self.module_consts |= set(inline_module_constants(self.tree, hdef, pnames))
-            materialize_const_arrays(self.tree, hdef, pnames)
         # Lift helper calls nested in expressions into assignments: the assignment target is what
         # classifies the return as an array.
         hoist = HoistMultiStmtHelpers({h.name: h for h in self.helper_defs}, every_form=True)
@@ -462,11 +451,7 @@ class HelperKirBuilder:
                     f"{clash[1]}; the helper's extents are emitted as constants and cannot serve both"
                 )
         # The parent's folded names carry over: array params reuse the parent's folded shapes.
-        site.hconsts = (
-            set(self.parent.inlined_consts)
-            | self.module_consts
-            | set(inline_module_constants(self.tree, site.hfn, site.pnames))
-        )
+        site.hconsts = set(self.parent.inlined_consts) | set(inline_module_constants(self.tree, site.hfn, site.pnames))
         # A lookup table the body reads is a local of the helper, as of the kernel; a free name would be a parameter.
         materialize_const_arrays(self.tree, site.hfn, site.pnames)
         # The kernel body's desugars and const-list unroll; before mark_written_outputs so a
