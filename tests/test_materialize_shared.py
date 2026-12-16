@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import types
@@ -77,6 +78,10 @@ def repo_fixture(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pat
     sibling.mkdir(parents=True)
     (sibling / "gemm_tall_skinny.yaml").write_text("module_name: gemm\n")
     (sibling / "gemm_numpy.py").write_text("def gemm(): pass\n")
+    # The launch regenerates the build fragments and stops when it cannot (materialize_shared.sh).
+    scripts = tmp_path / "helpers" / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy(REPO / "helpers" / "scripts" / "gen_build_fragments.py", scripts)
     return tmp_path
 
 
