@@ -8,9 +8,10 @@ in its place silently replaces the code. The ``hpcagent-bench`` console script (
 verb while that is so. A developer's own DaCe checkout (installed as ``dace`` from a local directory or git) passes
 when dace-extended is absent."""
 
-import json
 import sys
 from importlib import metadata
+
+import pydantic
 
 __all__ = ["console_main", "dace_problem"]
 
@@ -25,6 +26,13 @@ def installed(name: str) -> metadata.Distribution | None:
         return None
 
 
+class DirectUrl(pydantic.BaseModel):
+    """The part of a distribution's PEP 610 ``direct_url.json`` that says it came from a folder or a repository."""
+
+    dir_info: dict[str, object] | None = None
+    vcs_info: dict[str, object] | None = None
+
+
 def dace_problem() -> str:
     """``""`` when DaCe extended is installed alone (dace-extended, or a developer's checkout), else what is wrong."""
     extended = installed("dace-extended")
@@ -32,8 +40,8 @@ def dace_problem() -> str:
     if upstream is None:
         return "" if extended is not None else "DaCe extended is not installed"
     record = upstream.read_text("direct_url.json")
-    origin = json.loads(record) if record else {}
-    if "dir_info" not in origin and "vcs_info" not in origin:
+    origin = DirectUrl.model_validate_json(record) if record else DirectUrl()
+    if origin.dir_info is None and origin.vcs_info is None:
         return f"upstream DaCe {upstream.version} from a package index is installed, not dace-extended"
     if extended is not None:
         return f"a DaCe checkout and dace-extended {extended.version} are both installed into one dace/ folder"
