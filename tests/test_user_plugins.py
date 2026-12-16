@@ -83,18 +83,12 @@ def test_the_pins_file_comes_from_the_argument_never_from_the_environment(
 def test_every_documented_invocation_runs_the_script_with_the_checkouts_interpreter() -> None:
     """The script imports hpcagent_agent at module top, so a bare ``python`` may not find it: the docs run it with
     ``$HPCAGENT_BENCH_HOST_PYTHON``."""
-    root = paths.ROOT
+    invocation = re.compile(r'(\S*python\S*|"?\$\{?HPCAGENT_BENCH_HOST_PYTHON\}?"?)\s+\S*user_plugins\.py')
     calls = [
-        (path, line)
-        for folder in ("docs", "experiments")
-        for path in (root / folder).rglob("*.md")
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if "user_plugins.py" in line and not line.lstrip().startswith(("`helpers", "#"))
+        (path, match.group(0))
+        for path in (paths.ROOT / "docs").rglob("*.md")
+        for match in invocation.finditer(path.read_text(encoding="utf-8"))
     ]
     assert calls, "the scan found no invocation"
-    bare = [
-        f"{path}: {line}"
-        for path, line in calls
-        if not re.search(r'"?\$\{?HPCAGENT_BENCH_HOST_PYTHON\}?"? \S*user_plugins\.py', line)
-    ]
+    bare = [f"{path}: {call}" for path, call in calls if "HPCAGENT_BENCH_HOST_PYTHON" not in call]
     assert bare == []
