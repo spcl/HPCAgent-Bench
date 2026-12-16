@@ -541,6 +541,21 @@ def test_a_sealed_child_reads_the_configuration_its_seal_hides(
 
 
 @pytest.mark.sealed
+def test_a_sealed_python_reads_the_configuration_its_seal_hides(
+    run_config: RunFileWriter, tmp_path: pathlib.Path
+) -> None:
+    """Reproducer (a profile child is a fresh python run through seal.wrap: it resolved its configuration from a run file
+    the seal hides, and raised RunFileError): the seal wrapper hands the command a copy of the run file."""
+    run = run_config({"judge.gpus_per_node": 3})
+    plan = seal.SealPlan(hide=(str(run.parent),), workdir=str(tmp_path))
+    script = "from hpcagent_bench import config; print(config.current().judge.gpus_per_node)"
+    done = subprocess.run(
+        seal.wrap(plan, [sys.executable, "-c", script]), capture_output=True, text=True, check=False, cwd=tmp_path
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "3"), done.stderr
+
+
+@pytest.mark.sealed
 def test_nothing_one_grade_writes_reaches_the_next() -> None:
     """Two grades, each with its own work area: whatever the first writes outside it (its private /tmp, /dev/shm and
     cache home, the judge's root and /var/tmp) the second does not find."""
