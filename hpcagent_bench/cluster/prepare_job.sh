@@ -112,15 +112,15 @@ if [[ -n "${SETUPS_FILE:-}" ]]; then
             echo "FATAL: cannot resolve setup ${setup}" >&2
             exit 2
         fi
-        # The setup's own run file: the job's with its overlay over it. Its overlay names it at the path every role
-        # reads the setups from (run_cluster.sh stages them under AGENT_LAUNCH_DIR/setups), and its preparation
-        # below reads it here.
+        # The config keys the setup sets, beside its overlay: the judge and the agent driver lay them over the run
+        # file of the process serving the setup (hpcagent_bench.fused). Its preparation below reads them over the
+        # job's run file.
+        "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file values --out "${FUSED_DIR}/${setup}.config.json" \
+            "${FUSED_DIR}/${setup}.resolved" >/dev/null || exit 2
         setup_run="${FUSED_DIR}/${setup}.run.json"
         "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file freeze --out "${setup_run}" \
             --base "${HPCAGENT_BENCH_RUN:?prepare_job.sh: the job has no run file}" "${FUSED_DIR}/${setup}.resolved" \
             >/dev/null || exit 2
-        printf 'HPCAGENT_BENCH_RUN=%s\n' "${AGENT_LAUNCH_DIR:?a fused wave is prepared inside its job}/setups/${setup}.run.json" \
-            >>"${FUSED_DIR}/${setup}.resolved"
         printf '\n===== prepare: fused setup %s =====\n' "${setup}"
         # SETUPS_FILE was exported by sourcing the job env, and a key the setup unsets may still be
         # in this environment: the setup's own preparation sees neither.

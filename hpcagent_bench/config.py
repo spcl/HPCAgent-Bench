@@ -1,9 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Global configuration: ``config.yaml`` validated by one typed pydantic tree, read as ``config.current().a.b_c``.
-Key ``a.b_c`` resolves from a runtime override, then the :func:`scoped` values of this context, then the ``config`` block of this
-context's run file (a fused judge request's setup's, :func:`scoped_run`, else the one ``$HPCAGENT_BENCH_RUN`` names),
-then ``config.yaml``. The run file is the
+Key ``a.b_c`` resolves from a runtime override, then the :func:`scoped` values of this context (a fused judge
+request's setup's keys among them), then the ``config`` block of the run file ``$HPCAGENT_BENCH_RUN`` names, then
+``config.yaml``. The run file is the
 only channel a launched process gets its configuration through; no environment variable sets a key."""
 
 import contextlib
@@ -45,7 +45,6 @@ __all__ = [
     "clear_override",
     "current",
     "default_value",
-    "effective_run",
     "env_name",
     "env_value",
     "environment",
@@ -60,7 +59,6 @@ __all__ = [
     "scope_state",
     "scoped",
     "scoped_environment",
-    "scoped_run",
     "section_model",
     "set_override",
     "validate_value",
@@ -267,28 +265,6 @@ def scoped(values: Mapping[str, object]) -> Generator[None]:
         SCOPED_CONFIG.reset(token)
 
 
-#: The run file of ONE request of a fused judge (its setup's), in place of the process's; context-local.
-SCOPED_RUN: contextvars.ContextVar[pathlib.Path | None] = contextvars.ContextVar(
-    "hpcagent_bench_scoped_run", default=None
-)
-
-
-@contextlib.contextmanager
-def scoped_run(path: pathlib.Path) -> Generator[None]:
-    """Resolve every key from run file ``path`` instead of the process's for the block, in this context; a
-    :func:`scoped` block inside it and a runtime override still win."""
-    token = SCOPED_RUN.set(path)
-    try:
-        yield
-    finally:
-        SCOPED_RUN.reset(token)
-
-
-def effective_run() -> pathlib.Path | None:
-    """The run file this context resolves from: the :func:`scoped_run` one, else the process's."""
-    return SCOPED_RUN.get() or run_path()
-
-
 #: Environment of ONE request of a fused judge (a name mapped to None is unset); context-local. Names no config key:
 #: the third-party and launcher names a child process inherits.
 SCOPED_ENVIRONMENT: contextvars.ContextVar[Mapping[str, str | None] | None] = contextvars.ContextVar(
@@ -315,16 +291,16 @@ def env_value(name: str) -> str | None:
 
 
 def environment() -> dict[str, str]:
-    """``os.environ`` with the :func:`scoped_environment` applied and the run file pointer set to this context's
-    run file (:func:`effective_run`), or, under a :func:`scoped` block or a runtime override, to a frozen copy of it
-    with both applied: what a child process must inherit."""
+    """``os.environ`` with the :func:`scoped_environment` applied and the run file pointer set to the process's run
+    file, or, under a :func:`scoped` block or a runtime override, to a frozen copy of it with both applied: what a
+    child process must inherit."""
     merged = dict(os.environ)
     for name, value in (SCOPED_ENVIRONMENT.get() or {}).items():
         if value is None:
             merged.pop(name, None)
         else:
             merged[name] = value
-    run, scope, overrides = effective_run(), scope_state(), OVERRIDES.state()
+    run, scope, overrides = run_path(), scope_state(), OVERRIDES.state()
     if scope.items or overrides.items:
         merged[RUN_ENV] = str(scoped_run_file(run, scope, overrides))
     elif run is not None:
@@ -398,7 +374,7 @@ def resolve(run: pathlib.Path | None, scope: ScopeState, overrides: OverrideStat
 
 def current() -> Settings:
     """The configuration this context resolves (module docstring); cached per run file, scope and override state."""
-    return resolve(effective_run(), scope_state(), OVERRIDES.state())
+    return resolve(run_path(), scope_state(), OVERRIDES.state())
 
 
 def get(dotted: str) -> object:

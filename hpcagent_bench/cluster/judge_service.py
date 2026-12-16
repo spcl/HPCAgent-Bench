@@ -363,9 +363,9 @@ def body_object(body: bytes) -> dict[str, JSONValue] | None:
 
 
 def setup_config(setup: str) -> contextlib.AbstractContextManager[None]:
-    """Resolve the configuration of the caller's setup for the block: in a fused job its run file
-    (:func:`hpcagent_bench.fused.setup_run`), else the router's own (it runs under the setup's)."""
-    return config.scoped_run(fused.setup_run(setup)) if setup else contextlib.nullcontext()
+    """Resolve the configuration of the caller's setup for the block: in a fused job its keys over the router's
+    (:func:`hpcagent_bench.fused.setup_config`), else the router's own (it runs under the setup's)."""
+    return config.scoped(fused.setup_config(setup)) if setup else contextlib.nullcontext()
 
 
 def contract_value(setup: str, key: str) -> str:

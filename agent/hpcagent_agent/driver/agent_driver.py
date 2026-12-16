@@ -3,6 +3,7 @@
 """Agent driver: run one episode per problem on this node, against the judge and the model server."""
 
 import concurrent.futures
+import json
 import os
 import pathlib
 import re
@@ -14,7 +15,7 @@ import time
 import traceback
 from collections.abc import Mapping, Sequence
 
-from hpcagent_agent import knowledge, plugins, submission_mode, timeouts
+from hpcagent_agent import knowledge, plugins, run_config, submission_mode, timeouts
 from hpcagent_agent.driver import (
     harnesses,
     key_slots,
@@ -132,6 +133,7 @@ __all__ = [
     "FUSED_PROBLEM_FLAG",
     "RESOLVED_SUFFIX",
     "SETUPS_DIR_ENV",
+    "SETUP_CONFIG_SUFFIX",
     "SETUP_ID",
     "agent_returncode",
     "fused_child_env",
@@ -144,6 +146,7 @@ __all__ = [
     "read_setup_overlay",
     "run_agent",
     "run_fused_problem",
+    "setup_run_file",
     "start_gate_dir",
 ]
 
@@ -574,6 +577,8 @@ FUSED_PROBLEM_FLAG = "--fused-problem"
 #: Where the resolved setup overlays live (a fused job only).
 SETUPS_DIR_ENV = "HPCAGENT_BENCH_FUSED_SETUPS_DIR"
 RESOLVED_SUFFIX = ".resolved"
+#: Beside a setup's overlay: the config keys it sets, dotted key -> value (``hpcagent_bench.run_file.write_values``).
+SETUP_CONFIG_SUFFIX = ".config.json"
 #: A setup id is a file name: a setup name plus an optional ``.tok4x-time4x`` budget suffix.
 SETUP_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -618,15 +623,17 @@ def read_setup_overlay(setup: str) -> dict[str, str | None]:
 
 
 def fused_child_env(
-    base: Mapping[str, str], overlay: Mapping[str, str | None], setup: str, material: str, gate: str
+    base: Mapping[str, str], overlay: Mapping[str, str | None], setup: str, material: str, gate: str, run: str
 ) -> dict[str, str]:
-    """The job's environment with ``overlay`` applied, plus the three fused-only variables."""
+    """The job's environment with ``overlay`` applied, the setup's run file ``run`` (:func:`setup_run_file`), plus
+    the three fused-only variables."""
     environment = dict(base)
     for key, value in overlay.items():
         if value is None:
             environment.pop(key, None)
         else:
             environment[key] = value
+    environment[run_config.RUN_ENV] = run
     environment[FUSED_SETUP_ENV] = setup
     environment[MATERIAL_DIR_ENV] = material
     environment[START_GATE_DIR_ENV] = gate
@@ -639,12 +646,29 @@ def start_gate_dir() -> str:
     return f"{tmp_root}/hpcagent-bench-start-gate-{os.environ.get('SLURM_JOB_ID', 'local')}-node{node_rank()}"
 
 
+def setup_run_file(setup: str) -> pathlib.Path:
+    """``setup``'s run file on this node: the setup's config keys (``<setup>.config.json`` beside its overlay) over
+    this driver's own run file, which holds what the node computed at run time, as a single-setup job of the setup
+    would have them. Written under the node's directory, the same content whichever worker writes it."""
+    directory = pathlib.Path(os.environ.get(SETUPS_DIR_ENV, "").strip())
+    own = run_config.run_path()
+    if own is None or not SETUP_ID.match(setup):
+        raise SystemExit(f"agent_driver: no run file for setup {setup!r} (${run_config.RUN_ENV} unset)")
+    try:
+        values = json.loads((directory / f"{setup}{SETUP_CONFIG_SUFFIX}").read_text(encoding="utf-8"))
+        node_dir = pathlib.Path(os.environ["RUN_DIR"]) / "agents" / f"node-{node_rank()}"
+        return run_config.derive(own, node_dir / "setups" / f"{setup}.run.json", values)
+    except (OSError, ValueError, run_config.RunFileError) as exc:
+        raise SystemExit(f"agent_driver: setup {setup}: {exc}") from exc
+
+
 def run_fused_problem(problem: Problem, worker_index: int, problem_index: int, agents: int) -> int:
     """Run one fused problem as a child driver under its setup's environment; returns its exit code."""
     setup = problem_env_file(problem)
     overlay = read_setup_overlay(setup)
     material = str(shared_dir() / "setups" / setup)
-    environment = fused_child_env(os.environ, overlay, setup, material, start_gate_dir())
+    run = str(setup_run_file(setup))
+    environment = fused_child_env(os.environ, overlay, setup, material, start_gate_dir(), run)
     command = [
         sys.executable,
         "-m",

@@ -11,6 +11,7 @@ import sys
 
 import pytest
 from hpcagent_agent import run_config as agent_run_config
+from hpcagent_agent.driver import agent_driver
 
 from hpcagent_bench import config, fused, run_file
 from hpcagent_bench.cluster import fused_split
@@ -103,14 +104,14 @@ SETUPS = {
 }
 
 
-def test_each_fused_setup_resolves_its_own_run_file_and_nothing_of_another(
+def test_each_fused_setup_resolves_its_own_keys_and_nothing_of_another(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A fused job of three setups, as prepare_job.sh lays it out: fused_split writes each setup's overlay, the
-    overlay is resolved and frozen over the job's run file, and the ``.resolved`` file names that run file. Every
-    setup resolves its own model, kernels and resources, the job-level keys once from the job, and a key one setup
-    sets never reaches another (the job's cores stay where a setup does not set them)."""
-    job_run = write_run_file({"limits.cores": 8, "record.study": "wave"})
+    """A fused job of three setups, as prepare_job.sh lays it out: fused_split writes each setup's overlay, and the
+    keys the resolved overlay sets are frozen beside it. The judge lays them over its own run file per request and
+    the agent driver over its node's for each worker, so every setup resolves its own model, kernels and resources,
+    a key one setup sets never reaches another, and what the serving process computed at run time (a judge rank's DB
+    shard, the node's effort) holds for every setup, as in a single-setup job."""
     job_env = tmp_path / "job.env"
     job_env.write_text("SETUP=wave\nHPCAGENT_BENCH_LIMITS_CORES=8\n", encoding="utf-8")
     problems = tmp_path / "problems.jsonl"
@@ -134,19 +135,26 @@ def test_each_fused_setup_resolves_its_own_run_file_and_nothing_of_another(
         keys = (fused_dir / f"{setup}.keys").read_text(encoding="utf-8").split()
         resolved = fused_dir / f"{setup}.resolved"
         resolved.write_text("".join(f"{key}={SETUPS[setup][key]}\n" for key in keys), encoding="utf-8")
-        setup_run = run_file.freeze(resolved, fused_dir / f"{setup}.run.json", job_run)
-        with resolved.open("a", encoding="utf-8") as handle:
-            handle.write(f"{config.RUN_ENV}={setup_run}\n")
+        run_file.write_values(resolved, fused_dir / f"{setup}{fused.SETUP_CONFIG_SUFFIX}")
     monkeypatch.setenv(fused.SETUPS_DIR_ENV, str(fused_dir))
-    fused.read_overlay.cache_clear()
-    runs = {setup: fused.setup_run(setup) for setup in SETUPS}
-    assert len(set(runs.values())) == len(SETUPS)
-    for setup, run in runs.items():
-        with config.scoped_run(run):
+    fused.read_setup_config.cache_clear()
+    judge_run = write_run_file({"limits.cores": 8, "record.study": "wave", "record.db_path": "/rank3/shard.db"})
+    monkeypatch.setenv(config.RUN_ENV, str(judge_run))
+    for setup in SETUPS:
+        with config.scoped(fused.setup_config(setup)):
             current = config.current()
             assert current.record.model == SETUPS[setup]["HPCAGENT_BENCH_RECORD_MODEL"]
             assert current.service.warm_problems == SETUPS[setup]["HPCAGENT_BENCH_SERVICE_WARM_PROBLEMS"]
-            assert current.record.study == "wave"
+            assert (current.record.study, current.record.db_path) == ("wave", "/rank3/shard.db")
             assert current.judge.gpus_per_node == (4 if setup == "s-gpt-hip" else None)
             assert current.limits.cores == (16 if setup == "s-claude-c" else 8)
-            assert config.environment()[config.RUN_ENV] == str(run)
+    node_run = write_run_file({"limits.cores": 8, "agent.effort": "high"})
+    monkeypatch.setenv(config.RUN_ENV, str(node_run))
+    monkeypatch.setenv("RUN_DIR", str(tmp_path / "run"))
+    runs = {setup: agent_driver.setup_run_file(setup) for setup in SETUPS}
+    assert len(set(runs.values())) == len(SETUPS)
+    for setup, run in runs.items():
+        values = frozen(run)
+        assert values["record.model"] == SETUPS[setup]["HPCAGENT_BENCH_RECORD_MODEL"]
+        assert values["agent.effort"] == "high"
+        assert values["limits.cores"] == (16 if setup == "s-claude-c" else 8)

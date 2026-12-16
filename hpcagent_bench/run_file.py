@@ -57,9 +57,11 @@ __all__ = [
     "load",
     "main",
     "resolved_tree",
+    "resolved_values",
     "shell_declarations",
     "template",
     "write_run",
+    "write_values",
 ]
 
 
@@ -607,21 +609,40 @@ def launch_value(dotted: str, text: str) -> object:
 LAUNCH_NAMES = {config.env_name(dotted): dotted for dotted in config.FIELDS}
 
 
-def freeze(resolved: pathlib.Path, out: pathlib.Path, base: pathlib.Path | None = None) -> pathlib.Path:
-    """Freeze run file ``out`` from a resolved launch env: ``KEY=value`` lines as the launching shell resolved them
-    (sourced, ``${VAR}`` expanded) and ``-KEY`` lines, over run file ``base`` (else config.yaml). A line naming a
-    config key sets it, a ``-KEY`` line puts it back to config.yaml's value, the last line of a key wins and every
-    other line is left alone. Returns ``out``."""
-    tree = resolved_tree(base) if base is not None else copy.deepcopy(yaml_defaults())
+def resolved_values(resolved: pathlib.Path) -> dict[str, object]:
+    """The config keys a resolved launch env sets, dotted key -> JSON value: ``KEY=value`` lines as the launching
+    shell resolved them (sourced, ``${VAR}`` expanded) and ``-KEY`` lines, which put a key back to config.yaml's
+    value. The last line of a key wins and every other line is left alone."""
+    values: dict[str, object] = {}
     for line in resolved.read_text(encoding="utf-8").splitlines():
         if line.startswith("-") and line[1:].strip() in LAUNCH_NAMES:
             dotted = LAUNCH_NAMES[line[1:].strip()]
-            config.nest(tree, dotted, config.jsonable(config.default_value(dotted)))
+            values[dotted] = config.jsonable(config.default_value(dotted))
             continue
         name, sep, text = line.partition("=")
         if sep and name in LAUNCH_NAMES:
-            config.nest(tree, LAUNCH_NAMES[name], config.jsonable(launch_value(LAUNCH_NAMES[name], text)))
+            values[LAUNCH_NAMES[name]] = config.jsonable(launch_value(LAUNCH_NAMES[name], text))
+    return values
+
+
+def freeze(resolved: pathlib.Path, out: pathlib.Path, base: pathlib.Path | None = None) -> pathlib.Path:
+    """Freeze run file ``out`` from a resolved launch env (:func:`resolved_values`) over run file ``base`` (else
+    config.yaml). Returns ``out``."""
+    tree = resolved_tree(base) if base is not None else copy.deepcopy(yaml_defaults())
+    for dotted, value in resolved_values(resolved).items():
+        config.nest(tree, dotted, value)
     return write_run(out, tree)
+
+
+def write_values(resolved: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
+    """Freeze ``out`` (read-only): the keys a resolved launch env sets (:func:`resolved_values`) as one JSON object,
+    what a fused setup lays over the run file of the process that serves it. Returns ``out``."""
+    values = resolved_values(resolved)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+    out.write_text(json.dumps(values, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    out.chmod(0o444)
+    return out
 
 
 def write_run(path: pathlib.Path, tree: Mapping[str, Any]) -> pathlib.Path:
@@ -689,7 +710,8 @@ def shell_declarations(run: pathlib.Path) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     """``hpcagent-bench experiment template [--out FILE]`` and ``check FILE``. For launch scripts ``shell RUN``,
-    ``freeze --out OUT [--base RUN] RESOLVED`` and ``derive --out OUT [--base RUN] dotted=value...``."""
+    ``freeze --out OUT [--base RUN] RESOLVED``, ``values --out OUT RESOLVED`` and
+    ``derive --out OUT [--base RUN] dotted=value...``."""
     parser = argparse.ArgumentParser(prog="hpcagent-bench experiment", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     write = sub.add_parser("template", help="write the experiment file template (stdout without --out)")
@@ -702,6 +724,9 @@ def main(argv: list[str] | None = None) -> int:
     frozen.add_argument("--out", type=pathlib.Path, required=True)
     frozen.add_argument("--base", type=pathlib.Path, help="the run file the lines go over (default config.yaml)")
     frozen.add_argument("resolved", type=pathlib.Path)
+    setup_values = sub.add_parser("values", help="write the keys a resolved launch env sets as JSON and print its path")
+    setup_values.add_argument("--out", type=pathlib.Path, required=True)
+    setup_values.add_argument("resolved", type=pathlib.Path)
     derived = sub.add_parser("derive", help="freeze a run file with assignments over another and print its path")
     derived.add_argument("--out", type=pathlib.Path, required=True)
     derived.add_argument("--base", type=pathlib.Path, help="the run file the assignments go over (default config.yaml)")
@@ -714,6 +739,13 @@ def main(argv: list[str] | None = None) -> int:
         try:
             print(freeze(args.resolved, args.out, args.base))
         except (ExperimentFileError, pydantic.ValidationError) as exc:
+            print(f"run file: {args.resolved}: {exc}", file=sys.stderr)
+            return 2
+        return 0
+    if args.command == "values":
+        try:
+            print(write_values(args.resolved, args.out))
+        except ExperimentFileError as exc:
             print(f"run file: {args.resolved}: {exc}", file=sys.stderr)
             return 2
         return 0

@@ -56,21 +56,25 @@ def value[T](dotted: str, default: T, environ: Mapping[str, str] = os.environ) -
     return node
 
 
-def derive(run: pathlib.Path, out: pathlib.Path, texts: Mapping[str, str]) -> pathlib.Path:
-    """Freeze ``out`` (read-only): run file ``run`` with each text key of ``texts`` (dotted key -> text) set, what an
-    agent step computes at run time for its children. Returns ``out``. Only a key the run file already holds is set."""
+def derive(run: pathlib.Path, out: pathlib.Path, values: Mapping[str, object]) -> pathlib.Path:
+    """Freeze ``out`` (read-only): run file ``run`` with each key of ``values`` (dotted key -> JSON value) set, what
+    a step computes at run time for its children, or a fused setup's keys over its worker's run file. Only a key the
+    run file already holds is set. ``out`` is replaced whole, so a reader never sees it half written. Returns
+    ``out``."""
     tree = json.loads(json.dumps(config_tree(run)))
-    for dotted, text in texts.items():
+    for dotted, item in values.items():
         *path, leaf = dotted.split(".")
         node = tree
         for part in path:
             node = node.get(part) if isinstance(node, dict) else None
         if not isinstance(node, dict) or leaf not in node:
             raise RunFileError(f"run file {run} names no config key {dotted!r}")
-        node[leaf] = text
-    out.unlink(missing_ok=True)
-    out.write_text(json.dumps({"config": tree}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    out.chmod(0o444)
+        node[leaf] = item
+    out.parent.mkdir(parents=True, exist_ok=True)
+    partial = out.with_name(f".{out.name}.{os.getpid()}")
+    partial.write_text(json.dumps({"config": tree}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    partial.chmod(0o444)
+    partial.replace(out)
     return out
 
 
