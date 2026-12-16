@@ -709,6 +709,8 @@ class Cpf(Section):
     """``cpf``: canonical-parallel-form rendering (cpf/cache.py)."""
 
     cache: str
+    #: The CPF cache a CPF-as-source setup's agents start from, empty for the control.
+    dropin_dir: str
     hints: HintDetail
     form: FormKind
     premises: bool

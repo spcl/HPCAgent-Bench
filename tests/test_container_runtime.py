@@ -9,6 +9,7 @@ every runtime, an agent's tools and launch directory are read-only, and an unnam
 error that says so. MPI gangs are Container Engine only (``container_gang_supported``), and the reason is the message.
 """
 
+import os
 import pathlib
 import re
 import shlex
@@ -19,6 +20,7 @@ import sys
 import pytest
 
 from hpcagent_bench import paths
+from tests.conftest import run_env
 
 REPO = paths.ROOT
 SEAM = REPO / "hpcagent_bench" / "cluster" / "container_runtime.sh"
@@ -75,8 +77,9 @@ def wrap(
         "SCRATCH": tmp_path,
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
     }
-    if agent_rootfs:
-        environment["HPCAGENT_BENCH_ISOLATION_AGENT_ROOTFS"] = agent_rootfs
+    # The seam reads its configuration from the run file, through the interpreter that imports this checkout.
+    environment |= {name: os.environ[name] for name in ("PYTHONPATH",) if name in os.environ}
+    environment |= run_env({"isolation.agent_rootfs": agent_rootfs} if agent_rootfs else {})
     environment |= {name: str(value) for name, value in variables.items()}
     if backends_file is not None:
         environment["HPCAGENT_BENCH_BACKENDS_FILE"] = backends_file
@@ -493,10 +496,12 @@ def test_an_edf_resolves_in_the_first_search_directory_holding_it_with_its_image
 # isolation.agent_rootfs (the agent rootfs hardening; the default must leave every launch argv alone).
 
 
-def agent_rootfs_mode(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def agent_rootfs_mode(values: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """``agent_rootfs_mode`` under a run file that sets ``values`` (dotted keys)."""
+    inherited = {name: os.environ[name] for name in ("PYTHONPATH",) if name in os.environ}
     return subprocess.run(
         ["bash", "-c", f". {shlex.quote(str(SEAM))}; agent_rootfs_mode"],
-        env=env | {"PATH": "/usr/bin:/bin"},
+        env=inherited | run_env(values) | {"PATH": "/usr/bin:/bin", "HPCAGENT_BENCH_HOST_PYTHON": sys.executable},
         capture_output=True,
         text=True,
         check=False,
@@ -524,12 +529,12 @@ def test_the_launch_argv_stays_writable_unless_an_agent_step_asks_for_a_read_onl
 
 def test_the_agent_rootfs_mode_defaults_to_writable_and_refuses_an_unknown_value() -> None:
     assert agent_rootfs_mode({}).stdout.strip() == "writable"
-    assert agent_rootfs_mode({"HPCAGENT_BENCH_ISOLATION_AGENT_ROOTFS": "writable"}).stdout.strip() == "writable"
-    read_only = agent_rootfs_mode({"HPCAGENT_BENCH_ISOLATION_AGENT_ROOTFS": "read-only"})
+    assert agent_rootfs_mode({"isolation.agent_rootfs": "writable"}).stdout.strip() == "writable"
+    read_only = agent_rootfs_mode({"isolation.agent_rootfs": "read-only"})
     assert read_only.stdout.strip() == "read-only"
-    bad = agent_rootfs_mode({"HPCAGENT_BENCH_ISOLATION_AGENT_ROOTFS": "read_only"})
+    bad = agent_rootfs_mode({"isolation.agent_rootfs": "read_only"})
     assert bad.returncode == 2
-    assert "HPCAGENT_BENCH_ISOLATION_AGENT_ROOTFS must be writable or read-only, got 'read_only'" in bad.stderr
+    assert "config.isolation.agent_rootfs" in bad.stderr
 
 
 @pytest.mark.parametrize("runtime", ["podman", "docker"])
@@ -562,4 +567,4 @@ def test_a_read_only_agent_rootfs_binds_the_scratch_under_apptainer(tmp_path: pa
 def test_an_agent_step_refuses_to_launch_on_an_unknown_agent_rootfs(tmp_path: pathlib.Path) -> None:
     done = wrap(tmp_path, "podman", "agent-node", agent_rootfs="sometimes")
     assert done.returncode == 2
-    assert "HPCAGENT_BENCH_ISOLATION_AGENT_ROOTFS must be writable or read-only, got 'sometimes'" in done.stderr
+    assert "config.isolation.agent_rootfs" in done.stderr

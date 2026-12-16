@@ -656,8 +656,8 @@ def write_run(path: pathlib.Path, tree: Mapping[str, Any]) -> pathlib.Path:
     return path
 
 
-def resolved_tree(run: pathlib.Path) -> dict[str, Any]:
-    """Every key run file ``run`` resolves to, as JSON data (the grading profile applied)."""
+def resolved_tree(run: pathlib.Path | None) -> dict[str, Any]:
+    """Every key run file ``run`` (else config.yaml) resolves to, as JSON data (the grading profile applied)."""
     return config.resolve(run, config.NO_SCOPE, config.OverrideState(0, ())).model_dump(mode="json")
 
 
@@ -695,8 +695,8 @@ def shell_text(value: object) -> str:
     return str(value)
 
 
-def shell_declarations(run: pathlib.Path) -> str:
-    """One ``declare -r +x NAME='value'`` per key run file ``run`` resolves, named ``HPCAGENT_BENCH_`` + the dotted
+def shell_declarations(run: pathlib.Path | None) -> str:
+    """One ``declare -r +x NAME='value'`` per key run file ``run`` (else config.yaml) resolves, named ``HPCAGENT_BENCH_`` + the dotted
     key upper-cased: read-only and never exported, so a child process reads the run file and nothing else."""
     tree = resolved_tree(run)
     lines = []
@@ -709,7 +709,7 @@ def shell_declarations(run: pathlib.Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``hpcagent-bench experiment template [--out FILE]`` and ``check FILE``. For launch scripts ``shell RUN``,
+    """``hpcagent-bench experiment template [--out FILE]`` and ``check FILE``. For launch scripts ``shell [RUN]``,
     ``freeze --out OUT [--base RUN] RESOLVED``, ``values --out OUT RESOLVED`` and
     ``derive --out OUT [--base RUN] dotted=value...``."""
     parser = argparse.ArgumentParser(prog="hpcagent-bench experiment", description=__doc__)
@@ -719,7 +719,7 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser("check", help="validate an experiment file")
     check.add_argument("file", type=pathlib.Path)
     shell = sub.add_parser("shell", help="a run file's keys as read-only shell declarations, for eval")
-    shell.add_argument("run", type=pathlib.Path)
+    shell.add_argument("run", type=pathlib.Path, nargs="?", help="the run file (default config.yaml)")
     frozen = sub.add_parser("freeze", help="freeze a resolved launch env into a run file and print its path")
     frozen.add_argument("--out", type=pathlib.Path, required=True)
     frozen.add_argument("--base", type=pathlib.Path, help="the run file the lines go over (default config.yaml)")

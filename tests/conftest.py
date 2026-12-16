@@ -83,7 +83,7 @@ def script_module(name: str, root: pathlib.Path | None = None) -> ModuleType:
     return module_at(script_path(name, root))
 
 
-from hpcagent_bench import config, osinfo, paths, perf_reports
+from hpcagent_bench import config, osinfo, paths, perf_reports, run_file
 from hpcagent_bench.api import RunConfig
 from hpcagent_bench.config_schema import yaml_defaults
 from hpcagent_bench.harness import gpu_profiling
@@ -385,6 +385,17 @@ def run_file_values() -> dict[str, object]:
     """The dotted keys of the run file ``$HPCAGENT_BENCH_RUN`` names, every key (none when it names none)."""
     path = config.run_path()
     return dict(config.run_leaves(config.run_config(path))) if path is not None else {}
+
+
+def run_env(values: Mapping[str, object]) -> dict[str, str]:
+    """The ``$HPCAGENT_BENCH_RUN`` of a child whose run file holds the current one's keys with ``values`` over them."""
+    return {config.RUN_ENV: str(write_run_file({**run_file_values(), **values}))}
+
+
+def launch_config(launch: Mapping[str, str]) -> dict[str, object]:
+    """The config keys among a launch file's ``NAME=value`` pairs (a packet's resolved env), parsed by type."""
+    dotted = {config.env_name(key): key for key in config.FIELDS}
+    return {dotted[name]: run_file.launch_value(dotted[name], text) for name, text in launch.items() if name in dotted}
 
 
 @pytest.fixture(autouse=True)
