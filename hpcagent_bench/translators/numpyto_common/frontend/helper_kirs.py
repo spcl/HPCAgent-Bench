@@ -449,37 +449,8 @@ class HelperKirBuilder:
             self.local_arrays[key] = chased
         return chased
 
-    def refuse_unsized_tuple_results(self, site: Site) -> None:
-        """Raise when an argument of ``site`` is a name unpacked from a user helper's tuple that no descriptor sizes.
-
-        Such a name is neither an array nor a scalar of the caller as far as the call's parameter typing can tell, so
-        the parameter it fills was typed a scalar and the call passed an array to it (lulesh's
-        ``_calc_sound_speed(ss, vnewc, e_new, p_new, pbvc, bvc)``: ``incompatible type for argument 3``). The helper
-        has to be inlined into its caller."""
-        helper_names = {h.name for h in self.helper_defs}
-        sized = site.oarr_by.keys() | site.osca_by.keys() | site.osym_by.keys()
-        for arg in site.call.args:
-            if not isinstance(arg, ast.Name) or arg.id in sized:
-                continue
-            for node in walk_nodes(site.owner_fn):
-                if (
-                    isinstance(node, ast.Assign)
-                    and isinstance(node.value, ast.Call)
-                    and isinstance(node.value.func, ast.Name)
-                    and node.value.func.id in helper_names
-                    and any(
-                        isinstance(t, ast.Tuple) and any(isinstance(e, ast.Name) and e.id == arg.id for e in t.elts)
-                        for t in node.targets
-                    )
-                ):
-                    raise NotImplementedError(
-                        f"helper {site.hdef.name!r} is called on {arg.id!r}, which {node.value.func.id!r} returns in a "
-                        f"tuple, and no extent or type of it resolves; the helper must be inlined into its caller"
-                    )
-
     def build_helper(self, site: Site) -> None:
         """Build the kernel IR of the helper called at ``site``, its shapes taken from that call."""
-        self.refuse_unsized_tuple_results(site)
         returned = helper_return_array_shape(site.lhs, site.oarr_by, site.owner_fn)
         # Every extent comes off the first call site, so an argument rebound to another shape
         # elsewhere makes the inference unsound.
