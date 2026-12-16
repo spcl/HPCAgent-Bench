@@ -222,8 +222,8 @@ def load_sdfg(cache_dir: pathlib.Path, module_name: str, device_tag: str, finger
 def save_sdfg(
     cache_dir: pathlib.Path, module_name: str, device_tag: str, fingerprint: str, sdfg: "dace.SDFG", seconds: float
 ) -> None:
-    """Save ``sdfg`` as ``.sdfgz`` with ``fingerprint`` and parse ``seconds``; the sidecar is written last, and a
-    failed save is swallowed (its partial file removed)."""
+    """Save ``sdfg`` as ``.sdfgz`` with ``fingerprint`` and parse ``seconds``; the sidecar is written last. A write the
+    filesystem refuses (full, read-only) leaves no entry and the run goes on, a SDFG that cannot be saved raises."""
     path = sdfg_cache_path(cache_dir, module_name, device_tag)
     try:
         with replacing(path) as tmp:
@@ -232,5 +232,5 @@ def save_sdfg(
             payload = tmp.read_bytes()
         write_atomic(seconds_path(path), f"{seconds:.6f}".encode())
         write_atomic(sidecar_path(path), sidecar_text(fingerprint, payload))
-    except Exception:  # noqa: BLE001 -- never let a cache write fail a run
+    except OSError:
         path.unlink(missing_ok=True)
