@@ -454,6 +454,9 @@ SITE_ALLOW = {
     "experiments/examples/mi300-kimi-selfhosted.yaml::beverin": "the worked MI300 launch selects its shipped system",
     "experiments/examples/hosted-kimi-single-key.yaml::beverin": "the worked MI300 launch selects its shipped system",
     "experiments/examples/hosted-kimi-multi-key.yaml::beverin": "the worked MI300 launch selects its shipped system",
+    "hpcagent_bench/examples/experiments/site-cscs.env": "the example site's layer for one real site: its values live here",
+    "hpcagent_bench/examples/experiments/mi300-example.yaml::beverin": "the worked MI300 launch selects its shipped system",
+    "hpcagent_bench/examples/experiments/systems.yaml::beverin": "the example site's job shape of the MI300 system",
     "containers/inference/serve-private.sbatch::PRESET_PARTITION=mi300": (
         "MI300A serving recipe: the preset is the hardware, checked against its partition"
     ),

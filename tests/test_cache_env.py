@@ -129,9 +129,9 @@ def test_the_cpf_prerender_dir_default_matches_the_cache_readme(tmp_path: pathli
     assert proc.stdout.strip() == f"{scratch}/.hpcagentbench-cache{documented}"
 
 
-@pytest.mark.parametrize("layer", sorted((REPO / "experiments").glob("site-*.env")), ids=lambda p: p.stem)
+@pytest.mark.parametrize("layer", sorted((paths.EXAMPLE_SITE).glob("site-*.env")), ids=lambda p: p.stem)
 def test_two_users_on_the_same_host_resolve_to_distinct_fast_scratch_roots(layer: pathlib.Path) -> None:
-    """Every shipped site layer keys FAST_SCRATCH by user (directly or through $SCRATCH); two
+    """Every site layer of the example site keys FAST_SCRATCH by user (directly or through $SCRATCH); two
     accounts must never be handed the same weights directory, which would let one user's job load
     (or evict) another's checkpoint."""
     site = {"HPCAGENT_BENCH_SITE_ENV": str(layer)}
