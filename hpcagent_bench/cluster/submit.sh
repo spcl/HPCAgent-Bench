@@ -545,14 +545,10 @@ if [[ "${JOINT:-0}" == 1 ]] && (( ${#WAVE_ENVS[@]} > 1 )); then
     joint_out="${PWD}/.rendered/${JOINT_NAME:-joint-${WAVE_SETUPS[0]}}"
     "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.cluster.fuse_setups --name "${joint_out##*/}" --experiments "${PWD}" \
         "${joint_out}" "${WAVE_ENVS[@]}" || exit 2
-    # the longest setup's time limit: [days-]hours:minutes:seconds compared in seconds
-    joint_walltime="" joint_seconds=-1
-    for walltime in "${WAVE_WALLTIMES[@]}"; do
-        IFS=- read -r days clock <<<"$([[ "${walltime}" == *-* ]] && echo "${walltime}" || echo "0-${walltime}")"
-        IFS=: read -r hours minutes seconds <<<"${clock}"
-        total=$(( 10#${days} * 86400 + 10#${hours} * 3600 + 10#${minutes:-0} * 60 + 10#${seconds:-0} ))
-        (( total <= joint_seconds )) || { joint_seconds=${total}; joint_walltime=${walltime}; }
-    done
+    # the longest setup's time limit, the first of equal ones
+    joint_walltime=$("${HPCAGENT_BENCH_HOST_PYTHON}" -c 'import sys
+from hpcagent_bench.cluster.reservations import seconds_of
+print(max(sys.argv[1:], key=seconds_of))' "${WAVE_WALLTIMES[@]}") || exit 2
     echo "joint: ${#WAVE_ENVS[@]} setups (${WAVE_SETUPS[*]}) as ${joint_out##*/}, ${joint_walltime}"
     WAVE_ENVS=("${joint_out}/job.env") WAVE_SETUPS=("${joint_out##*/}") WAVE_WALLTIMES=("${joint_walltime}")
 fi
