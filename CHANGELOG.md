@@ -218,6 +218,11 @@
 - A `changes` job (dorny/paths-filter, pinned to a commit) gates the `perf` job: a push or PR that touches none of
   `hpcagent_bench/`, the timing test, `pyproject.toml`, `uv.lock` or `.github/` skips it. Tag pushes and dispatched
   runs still run it. Every other job runs on every change, since docs and prompt-text tests read Markdown.
+- CI compiles with the GCC 16.2.0 release, as the graded images do. A `gcc` job builds it from the release source
+  once per cache key (`.github/scripts/build_gcc.sh`, the spack checksum) and every job's setup restores it. The
+  ubuntu-toolchain-r PPA it replaces has only a pre-release snapshot for noble (16-20260315), which miscompiled
+  examinimd to non-finite forces in C, C++ and Fortran. apt's clang 22 takes 16.2.0's libstdc++ through
+  `--gcc-install-dir` config files, as in the images.
 
 ### Images
 
