@@ -41,7 +41,6 @@ __all__ = [
     "fingerprint",
     "flavor_plugin",
     "import_routes",
-    "install",
     "install_root",
     "load",
     "load_tuners",
@@ -435,7 +434,6 @@ def page_path(page: str) -> pathlib.Path | None:
 
 copied_without = agent_plugins.copied_without
 install_root = agent_plugins.install_root
-install = agent_plugins.install
 
 
 def fingerprint(found: tuple[Plugin, ...]) -> str:
@@ -458,7 +456,7 @@ def import_failure(plugin: Plugin) -> str:
                 importlib.import_module(f"{plugin.package}.{part}.{stem}")
     except Exception as exc:  # noqa: BLE001 -- a plugin's module may raise anything at import; the report names it
         return (
-            f"plugin {plugin.name!r}: {exc!r}; run `python -m hpcagent_bench.plugins install` if it needs its package"
+            f"plugin {plugin.name!r}: {exc!r}; run `python -m hpcagent_agent.plugins install` if it needs its package"
         )
     return ""
 
@@ -683,8 +681,6 @@ def check() -> int:
 
 def main(argv: list[str]) -> int:
     """``python -m hpcagent_bench.plugins roots``: the plugin directories, one per line, for a launcher to bind.
-    ``... install [--role judge|agent] [--python PATH]``: run the install command of every plugin installing into that
-    role (default judge) for this (or that) interpreter;
     ``... fingerprint``: a digest of those plugins' sources (a launch venv's cache key);
     ``... install-root FOLDER [--role judge|agent]``: the resolved ``install root`` of the plugin in FOLDER, empty
     without one or, with a role, when it does not install into that role;
@@ -696,9 +692,6 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="python -m hpcagent_bench.plugins", description=main.__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("roots", help="print the plugin directories, one per line")
-    installing = commands.add_parser("install", help="run every plugin's install command for one role")
-    installing.add_argument("--python", default=sys.executable, help="the interpreter to install into")
-    installing.add_argument("--role", choices=("judge", "agent"), default="judge", help="the container role")
     commands.add_parser("fingerprint", help="print a digest of the installed plugins' sources")
     rooted = commands.add_parser("install-root", help="print the install root of the plugin in FOLDER")
     rooted.add_argument("folder", type=pathlib.Path)
@@ -730,9 +723,7 @@ def main(argv: list[str]) -> int:
     if args.command == "fingerprint":
         print(fingerprint(agent_plugins.find(roots())))
         return 0
-    for name in install(agent_plugins.find(roots()), args.python, args.role):
-        print(f"installed {name}")
-    return 0
+    raise AssertionError(f"unhandled command {args.command!r}")
 
 
 if __name__ == "__main__":

@@ -37,7 +37,7 @@ def test_the_install_command_runs_in_its_root_with_the_interpreter_and_root_fill
     )
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'probe'\n")
 
-    sut = plugins.install(agent_plugins.find([folder]), sys.executable)
+    sut = agent_plugins.install(agent_plugins.find([folder]), sys.executable)
 
     assert sut == ["probe"]
     python, root, cwd = out.read_text().split("|")
@@ -66,7 +66,7 @@ def test_a_failing_install_command_names_its_plugin(tmp_path: pathlib.Path) -> N
     folder = plugin_folder(tmp_path, "broken", install_block({"command": ["{python}", "-c", "raise SystemExit(3)"]}))
 
     with pytest.raises(RuntimeError, match="plugin 'broken'"):
-        plugins.install(agent_plugins.find([folder]))
+        agent_plugins.install(agent_plugins.find([folder]))
 
     # an install block without a command is refused by its file
     empty = plugin_folder(tmp_path, "empty", install_block({"command": []}))
@@ -87,7 +87,7 @@ def test_a_subpackage_named_build_is_installed_but_a_top_level_build_folder_is_n
         + install_block({"root": "../..", "command": ["{python}", "-c", record, "{root}", str(listing)]})
     )
 
-    plugins.install(agent_plugins.find([folder]))
+    agent_plugins.install(agent_plugins.find([folder]))
 
     copied = listing.read_text().split()
     assert "pkg/build/arena.py" in copied and "build/stale.o" not in copied

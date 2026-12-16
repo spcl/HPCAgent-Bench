@@ -265,13 +265,13 @@ def run_module(args: list[str], folder: pathlib.Path, cwd: pathlib.Path) -> subp
 
 
 def test_a_sample_plugin_installs_checks_and_serves_its_tool(tmp_path: pathlib.Path) -> None:
-    """A plugin folder that lives outside this repository passes ``plugins install`` and ``plugins check`` and its
+    """A plugin folder that lives outside this repository passes ``hpcagent_agent.plugins install`` and ``hpcagent_bench.plugins check`` and its
     agent tool is served to a setup whose packet lists it, and answers a call. No stub episode: the sample ships no
     tuner, and the episode path (``tests/test_user_plugin_episodes.py``) needs a plugin's ``ci`` block. Its own MCP
     server (``mcp.sample``) is exported by its packet and answers a tool call over stdio, launched as the agent's
     mcp.json names it."""
-    for command in ("install", "check"):
-        done = run_module(["-m", "hpcagent_bench.plugins", command], SAMPLE, tmp_path)
+    for module, command in (("hpcagent_agent.plugins", "install"), ("hpcagent_bench.plugins", "check")):
+        done = run_module(["-m", module, command], SAMPLE, tmp_path)
         assert done.returncode == 0, done.stdout + done.stderr
     assert "plugins are fine" in done.stdout, done.stdout
     script = (
