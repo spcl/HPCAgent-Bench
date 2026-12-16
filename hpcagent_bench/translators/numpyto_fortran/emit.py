@@ -1967,7 +1967,10 @@ class FortranBodyEmitter(BaseEmitter):
             return f"ieee_value(0.0_{self._rk}, ieee_quiet_nan)"
         # A size-1 array read bare in a value expression is its sole element
         # x(1), not the whole rank-1 array -- so a(i+1) > x is a scalar comparison.
-        access = f"{node.id}(1)" if node.id in self._size1_arrays else node.id
+        access = node.id
+        if node.id in self._size1_arrays:
+            # Every dim is 1, and Fortran takes one subscript per dim: ``lj1(1, 1)`` for a (1, 1) array.
+            access = f"{node.id}({', '.join(['1'] * len(self.array_shapes.get(node.id, (1,))))})"
         return self.promote_name_read(node, access)
 
     def emit_unaryop(self, node: ast.UnaryOp) -> str:

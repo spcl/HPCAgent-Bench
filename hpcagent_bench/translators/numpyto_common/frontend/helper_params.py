@@ -11,7 +11,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.inlining import collect_
 from hpcagent_bench.translators.numpyto_common.frontend.shapes import resolve_array_ref
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, ScalarDesc, SymbolDesc, descs
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import DIM_IDENT_RE
-from hpcagent_bench.translators.numpyto_common.subscripts import slices_array_argument
+from hpcagent_bench.translators.numpyto_common.subscripts import is_full_slice, slices_array_argument
 
 __all__ = [
     "MAX_ARG_DEPTH",
@@ -25,6 +25,7 @@ __all__ = [
     "infer_param_desc",
     "integer_valued_argument",
     "is_temporary",
+    "keeps_parameter_dtype",
     "mark_written_outputs",
     "name_param",
     "reject_subscripted_scalar_params",
@@ -253,7 +254,7 @@ def infer_helper_params(
     for pname, arg in zip(pnames, args, strict=False):
         desc = infer_param_desc(arg, pname, arr_by, sca_by, sym_by, fn)
         if isinstance(desc, ArrayDesc):
-            if is_temporary(arg, formal) and desc.dtype:
+            if is_temporary(arg, formal, fn) and desc.dtype:
                 desc = dataclasses.replace(desc, dtype=dtypes.compute_dtype(desc.dtype))
             arrays.append(desc)
         elif isinstance(desc, SymbolDesc):
@@ -341,19 +342,62 @@ def rename_dims(dim: str, renamed: dict[str, str]) -> str:
     return DIM_IDENT_RE.sub(lambda m: renamed.get(m.group(0), m.group(0)), str(dim))
 
 
-def is_temporary(arg: ast.expr, formal: set[str] | None) -> bool:
+def is_temporary(arg: ast.expr, formal: set[str] | None, fn: ast.FunctionDef | None = None) -> bool:
     """Whether a call argument is a buffer the caller allocates -- a local, or an expression the call site
     materialises into one (``relu(input @ w1 + b1)``, a bounded window ``w[a:b]``:
     :func:`~hpcagent_bench.translators.numpyto_common.frontend.callsite.build_callsite_stmts`) --
     rather than one of the caller's own parameters or an index into one, passed through in its storage dtype."""
     if formal is None:
         return False
-    # An index chain (``w[0]``, ``w[k][1]``) of a parameter is a pointer offset into it, in its storage dtype: only a
+    # An index chain (``w[0]``, ``w[0][1]``) of a parameter is a pointer offset into it, in its storage dtype: only a
     # bounded window is copied into a buffer of the caller's own (:func:`slices_array_argument`).
     base = arg
-    while isinstance(base, ast.Subscript) and not slices_array_argument(base):
+    while isinstance(base, ast.Subscript) and not slices_array_argument(base) and constant_index(base.slice):
         base = base.value
-    return not (isinstance(base, ast.Name) and base.id in formal)
+    if not isinstance(base, ast.Name):
+        return True
+    return not (base.id in formal or (fn is not None and keeps_parameter_dtype(fn, base.id, formal)))
+
+
+def constant_index(index: ast.expr) -> bool:
+    """Whether ``index`` is made of integer literals and whole-axis colons: a fixed offset into the buffer, which
+    every backend passes as a pointer (a variable index is copied into a buffer of the caller's own)."""
+    elts = index.elts if isinstance(index, ast.Tuple) else [index]
+    return all(
+        (isinstance(e, ast.Constant) and isinstance(e.value, int)) or (isinstance(e, ast.Slice) and is_full_slice(e))
+        for e in elts
+    )
+
+
+def keeps_parameter_dtype(fn: ast.FunctionDef, name: str, formal: set[str], depth: int = 3) -> bool:
+    """Whether every binding of the local ``name`` copies a parameter's buffer and so keeps its element dtype:
+    ``hn = h0.copy()``, ``np.copy(h0)``, ``layer_in = np.empty_like(out)`` (no ``dtype=``), a slice of a parameter,
+    or a local that is itself one. The emitter declares such a local in the parameter's storage dtype, so a helper
+    parameter it fills takes that dtype too and not the compute dtype of a fresh temporary."""
+    bindings = [
+        n
+        for n in walk_nodes(fn)
+        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in n.targets)
+    ]
+    return depth > 0 and bool(bindings) and all(copies_parameter(fn, b.value, formal, depth) for b in bindings)
+
+
+COPY_LIKE = frozenset({"copy", "empty_like", "zeros_like", "ones_like"})
+
+
+def copies_parameter(fn: ast.FunctionDef, value: ast.expr, formal: set[str], depth: int) -> bool:
+    """Whether ``value`` is a parameter's buffer, a copy of one, or a same-shaped fresh one (:func:`keeps_parameter_dtype`)."""
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr in COPY_LIKE:
+        if any(k.arg == "dtype" for k in value.keywords):
+            return False
+        source = value.args[0] if value.args else value.func.value
+        return copies_parameter(fn, source, formal, depth)
+    base = value
+    while isinstance(base, ast.Subscript):
+        base = base.value
+    if not isinstance(base, ast.Name):
+        return False
+    return base.id in formal or keeps_parameter_dtype(fn, base.id, formal, depth - 1)
 
 
 def reject_subscripted_scalar_params(hfn: ast.FunctionDef, scalars: list[ScalarDesc], name: str) -> None:

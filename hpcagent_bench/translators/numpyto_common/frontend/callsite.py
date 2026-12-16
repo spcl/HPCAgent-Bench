@@ -282,6 +282,11 @@ def caller_side_symbol(
             f"helper {hname!r} needs shape symbol {sym!r}, but the caller would have to pass "
             f"{ast.unparse(expr)} -- a shape slot takes one integer, not a sequence"
         )
+    if any(isinstance(n, (ast.IfExp, ast.Compare, ast.BoolOp)) for n in walk_nodes(expr)):
+        raise NotImplementedError(
+            f"helper {hname!r} needs shape symbol {sym!r}, but the caller would have to pass the conditional "
+            f"{ast.unparse(expr)} -- an extent slot takes one integer expression, so the helper must be inlined"
+        )
     return fold_caller_shape_reads(ast.unparse(expr), arr_by)
 
 
