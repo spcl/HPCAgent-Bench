@@ -41,6 +41,8 @@ from hpcagent_bench.harness import artifacts
 from hpcagent_bench.results import collect, data_guard, run_identity
 from hpcagent_bench.results.collect import DataSource
 
+__all__ = ["INDEX", "KINDS", "README", "STAGING", "SUMS", "Manifest", "Source", "bundle", "load", "main", "read_index"]
+
 #: One line per bundled source: phase, name, kind, source path, tar (relative to the bundle), bytes, sha256, and where
 #: the tar is: its path in the bundle, or the absolute path of an earlier tar indexed in place (``copy = false``).
 INDEX = "INDEX.tsv"
