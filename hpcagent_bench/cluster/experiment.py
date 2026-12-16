@@ -21,7 +21,6 @@ import sys
 from collections.abc import Mapping
 from typing import Any, NotRequired, TypedDict
 
-import pydantic
 import yaml
 from hpcagent_agent.coded import Coded
 
@@ -97,23 +96,6 @@ def stage_kernels(path: pathlib.Path, kind: str, name: str) -> tuple[str, ...]:
         raise ExperimentCompileError(f"{path}: {field}: {exc.args[0] if isinstance(exc, KeyError) else exc}") from exc
 
 
-def jsonable(value: object) -> object:
-    """A validated config value as JSON data (coded keys and values to text, models to plain data)."""
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, Coded):
-        return value.text
-    if isinstance(value, enum.Enum):
-        return value.name
-    if isinstance(value, pydantic.BaseModel):
-        return value.model_dump(mode="json")
-    if isinstance(value, Mapping):
-        return {str(jsonable(key)): jsonable(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [jsonable(item) for item in value]
-    raise TypeError(f"no JSON representation for {value!r}")
-
-
 def env_text_of(validated: object) -> str:
     """A validated config value as env text (``${...}`` passes through verbatim, a coded list is comma-separated)."""
     if validated is None:
@@ -131,14 +113,14 @@ def env_text_of(validated: object) -> str:
     if isinstance(validated, (list, tuple)) and all(isinstance(item, Coded) for item in validated):
         return ",".join(item.text for item in validated if isinstance(item, Coded))
     if isinstance(validated, (list, tuple, Mapping)):
-        return json.dumps(jsonable(validated), sort_keys=True)
+        return json.dumps(config.jsonable(validated), sort_keys=True)
     raise ValueError(f"no env text for {validated!r}")
 
 
 def same_value(first: object, second: object) -> bool:
     """Whether two validated config values agree (coded members compare by text)."""
     if isinstance(first, Coded) or isinstance(second, Coded):
-        return jsonable(first) == jsonable(second)
+        return config.jsonable(first) == config.jsonable(second)
     if isinstance(first, Mapping) and isinstance(second, Mapping):
         return len(first) == len(second) and all(
             key in second and same_value(item, second[key]) for key, item in first.items()
@@ -280,7 +262,11 @@ class Compiler:
         ]
 
     def overlay_doc(self) -> OverlayDoc:
-        """The overlay YAML doc."""
+        """The overlay YAML doc. Its ``config`` holds the leaves of :meth:`changed_config` alone, the keys a setup pins
+        over its env."""
+        changed: dict[str, Any] = {}
+        for dotted, value in self.changed_config():
+            config.nest(changed, dotted, value)
         kind, name = self.kernels
         kernels: OverlayKernels = (
             {"tag": name, "staged": sorted(self.staged)}
@@ -293,7 +279,7 @@ class Compiler:
             "kernels": kernels,
             "models": list(self.experiment.run.models),
             "packets": list(self.experiment.run.packets),
-            "config": dict(self.experiment.config),
+            "config": changed,
             "resources": {
                 key: resources[key]
                 for key in sorted(self.experiment.resources.model_fields_set)

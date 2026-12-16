@@ -271,6 +271,19 @@ def staged(root: pathlib.Path, name: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in lines)
 
 
+def sourced_env(root: pathlib.Path, name: str) -> dict[str, str]:
+    """The variables a Bash ``source`` of the setup env ``.env.<name>`` exports, as the job reads them."""
+    done = subprocess.run(
+        ["bash", "-c", 'set -a; . "$1"; env -0', "sourced", str(root / "experiments" / f".env.{name}")],
+        env={"PATH": os.environ["PATH"], "SCRATCH": str(root / "scratch")},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert not done.stderr, done.stderr
+    return dict(item.split("=", 1) for item in done.stdout.split("\0") if item)
+
+
 def setup_env(root: pathlib.Path, setup: str) -> dict[str, str]:
     """The env of ``setup`` staged over the two-kernel subset: its files carry the subset's suffix."""
     return staged(root, f"{setup}-subset")
@@ -502,14 +515,32 @@ def test_yaml_settings_are_resolved_before_problems_and_staged_env(tmp_path: pat
     assert done.returncode == 0, done.stderr
     env = setup_env(root, "wave-qwen38-c-lang-skills")
     assert env["HPCAGENT_BENCH_REQUESTS_ALLOW"] == "load,layout"
-    assert json.loads(env["HPCAGENT_BENCH_GRADING_FP_CHECKS_ENABLED"]) == ["strict_small_sign"]
-    assert json.loads(env["HPCAGENT_BENCH_MPI_COMPILERS"]) == {"c": "gcc"}
+    sourced = sourced_env(root, "wave-qwen38-c-lang-skills-subset")
+    assert json.loads(sourced["HPCAGENT_BENCH_GRADING_FP_CHECKS_ENABLED"]) == ["strict_small_sign"]
+    assert json.loads(sourced["HPCAGENT_BENCH_MPI_COMPILERS"]) == {"c": "gcc"}
     problems = read_lines(root / "experiments" / env["PROBLEMS_FILE"])
     assert len(problems) == len(SUBSET)
     for problem in problems:
         assert problem.request_actions["startup"] == ["load"]
         assert {"zip", "unzip"} <= set(problem.request_actions["operations"])
         assert "must keep their sign" in problem.prompt_facts["GRADING"]
+
+
+def test_a_structured_setting_sources_whole(tmp_path: pathlib.Path) -> None:
+    """A list or map value of the experiment file lands in the setup env as one quoted word: a source reads the JSON
+    back, and the run file staging froze for make_problems is gone.
+
+    Reproducer (dry-run compile of the gh200 example, 2026-12-16): ``{"1": 500000, ...}`` landed unquoted, so a
+    source ran ``500000,`` as a command and the key never reached the job."""
+    root = tree(tmp_path)
+    budgets = {"1": 1000, "2": 2000, "3": 3000}
+    settings: dict[str, object] = {"attempts": {"token_budget_by_level": budgets}, "mpi": {"env": {"A": "b c"}}}
+    done = submit(root, run={"kernels": {"file": "subset.txt"}, "config": settings})
+    assert done.returncode == 0, done.stderr
+    sourced = sourced_env(root, "wave-qwen38-c-subset")
+    assert json.loads(sourced["HPCAGENT_BENCH_ATTEMPTS_TOKEN_BUDGET_BY_LEVEL"]) == budgets
+    assert json.loads(sourced["HPCAGENT_BENCH_MPI_ENV"]) == {"A": "b c"}
+    assert not list((root / "experiments").glob("*.run.json"))
 
 
 def pinned_plugins(root: pathlib.Path, plugins: pathlib.Path) -> dict[str, object]:

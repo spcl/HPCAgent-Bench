@@ -120,6 +120,19 @@ def test_the_filled_template_compiles_and_states_every_default(tmp_path: pathlib
     assert not [line for line in lines if line.startswith(("SBATCH_", "NICE=", "MAX_NODES=", "HPCAGENT_BENCH_SYSTEM="))]
 
 
+def test_a_file_written_from_the_template_pins_no_config_key(tmp_path: pathlib.Path) -> None:
+    """The overlay carries the config keys whose value differs from config.yaml's, as the launch does, so a file
+    written from the template keeps every experiments.yaml value it leaves alone.
+
+    Reproducer (dry-run compile of the gh200 example, 2026-12-16): the overlay held every key of the template, and
+    submit.sh pinned each default over the setup env, the base's own values included."""
+    text = run_file.template({"run.base": "experiment", "run.kernels.tag": "fx40", "run.models": ["qwen38"]})
+    path = tmp_path / "run.yaml"
+    path.write_text(text, encoding="utf-8")
+    compile_file(path, tmp_path / "l.sh", tmp_path / "o.yaml")
+    assert yaml.safe_load((tmp_path / "o.yaml").read_text(encoding="utf-8"))["config"] == {}
+
+
 def test_the_template_cli_writes_a_file_and_never_overwrites_one(tmp_path: pathlib.Path) -> None:
     out = tmp_path / "experiment.yaml"
     assert run_file.main(["template", "--out", str(out)]) == 0
@@ -450,7 +463,8 @@ def test_setting_text_keeps_explicit_spellings() -> None:
 
 
 def test_false_zero_and_null_round_trip(tmp_path: pathlib.Path) -> None:
-    keys = {"grading": {"seal": False}, "fuzz": {"size_cap": 5}, "timeouts": {"judge_s": None}}
+    """Each value differs from config.yaml's (a key at its default is not carried), so each one travels."""
+    keys = {"grading": {"seal": False}, "fuzz": {"size_cap": 5}, "statistics": {"equivalence_margin_rate": None}}
     _, text, doc = compiled(tmp_path, {"config": keys})
     env = launch_env_of(text)
     assert (env["HPCAGENT_BENCH_GRADING_SEAL"], env["HPCAGENT_BENCH_FUZZ_SIZE_CAP"]) == ("false", "5")
@@ -480,7 +494,7 @@ def test_multiple_coded_capabilities_serialize_as_text(tmp_path: pathlib.Path) -
 
 def test_nested_coded_map_keys_and_values_recursively_become_text() -> None:
     value = {"nested": {config.RequestCapability.LOAD: [config.RequestCapability.CAST]}}
-    assert experiment.jsonable(value) == {"nested": {"load": ["cast"]}}
+    assert config.jsonable(value) == {"nested": {"load": ["cast"]}}
 
 
 def test_a_literal_dollar_brace_survives_verbatim(tmp_path: pathlib.Path) -> None:

@@ -41,6 +41,19 @@ def test_freeze_sets_the_named_keys_resets_a_cleared_one_and_ignores_other_lines
     assert not os.access(out, os.W_OK)
 
 
+def test_freeze_writes_a_coded_value_as_its_text(tmp_path: pathlib.Path) -> None:
+    """A coded key (``requests.grid``, ``requests.allow``) freezes to the text it was set with.
+
+    Reproducer (dry-run compile of the gh200 example, 2026-12-16): the freeze raised "Object of type GridChooser is
+    not JSON serializable" on a setup env that named ``requests.grid``."""
+    resolved = tmp_path / "resolved"
+    resolved.write_text(
+        "HPCAGENT_BENCH_REQUESTS_GRID=task\nHPCAGENT_BENCH_REQUESTS_ALLOW=load,layout\n", encoding="utf-8"
+    )
+    values = frozen(run_file.freeze(resolved, tmp_path / "run.json"))
+    assert (values["requests.grid"], values["requests.allow"]) == ("task", ["load", "layout"])
+
+
 def test_freeze_replaces_a_requeued_steps_file(tmp_path: pathlib.Path) -> None:
     resolved = tmp_path / "resolved"
     resolved.write_text("HPCAGENT_BENCH_RECORD_SETUP=one\n", encoding="utf-8")

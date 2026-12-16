@@ -10,6 +10,7 @@ import contextlib
 import contextvars
 import copy
 import dataclasses
+import enum
 import functools
 import hashlib
 import json
@@ -21,6 +22,7 @@ from collections.abc import Generator, Iterator, Mapping
 from typing import Annotated, Any, cast
 
 from hpcagent_agent import run_config as run_config_file
+from hpcagent_agent.coded import Coded
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 
@@ -327,12 +329,20 @@ def scope_dir() -> pathlib.Path:
 
 
 def jsonable(value: object) -> object:
-    """``value`` as JSON data, every mapping key text."""
+    """A config value as JSON data: a coded key or value as its text, an enum as its name, a model as plain data."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Coded):
+        return value.text
+    if isinstance(value, enum.Enum):
+        return value.name
+    if isinstance(value, BaseModel):
+        return value.model_dump(mode="json")
     if isinstance(value, Mapping):
-        return {str(key): jsonable(item) for key, item in value.items()}
+        return {str(jsonable(key)): jsonable(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
         return [jsonable(item) for item in value]
-    return value
+    raise TypeError(f"no JSON representation for {value!r}")
 
 
 def run_leaves(tree: Mapping[str, Any], prefix: str = "") -> Iterator[tuple[str, object]]:
