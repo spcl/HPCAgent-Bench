@@ -19,7 +19,11 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_params import (
     infer_helper_params,
     rename_shadowing_bindings,
 )
-from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import bind_call_constants, literal_call_arg
+from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import (
+    bind_array_dtype_arguments,
+    bind_call_constants,
+    literal_call_arg,
+)
 from hpcagent_bench.translators.numpyto_common.frontend.shapes import (
     assigns_to,
     expr_array_dtype,
@@ -485,6 +489,8 @@ def helper_call_local_arrays(
     hdefs = {h.name: h for h in helper_defs}
     if not hdefs:
         return {}
+    # A callee is asked with the caller's ``x.dtype`` arguments bound, as it is built (ls3df_scf's stencil_matrix).
+    bind_array_dtype_arguments(owner_fn, frozenset(hdefs), list(arr_by.values()))
     bindings: dict[str, int] = {}
     for node in walk_nodes(owner_fn):
         if isinstance(node, ast.Assign):

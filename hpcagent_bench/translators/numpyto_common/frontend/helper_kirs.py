@@ -544,6 +544,7 @@ class HelperKirBuilder:
         )
         # The helper's own compile-time tuples, against its param ranks, before the axis guards.
         rewrite_helper_axes(hfn, arrays, scalars)
+        bind_array_dtype_arguments(hfn, frozenset(h.name for h in self.helper_defs), arrays)
         self.splice_tuple_callees(hfn, arrays, scalars, symbols)
         desugar_helper_tuples(hfn, arrays, scalars, symbols)
         calls = self.calls_of(site.hdef)
@@ -953,6 +954,7 @@ class HelperKirBuilder:
         )
         # Before ``hret`` joins ``arrays``: fold the helper's tuples, then the kernel-body guards.
         rewrite_helper_axes(hfn, arrays, scalars)
+        bind_array_dtype_arguments(hfn, frozenset(h.name for h in self.helper_defs), arrays)
         self.splice_tuple_callees(hfn, arrays, scalars, symbols)
         desugar_helper_tuples(hfn, arrays, scalars, symbols)
         reject_symbolic_axis(hfn)
