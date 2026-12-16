@@ -53,6 +53,7 @@ premises
 prompts
 writing_an_agent
 jobs
+experiments
 sample_sc_triton
 triton-sc-audit
 containers
