@@ -416,7 +416,11 @@ def bindings(fn: ast.FunctionDef, name: str) -> list[Binding]:
     frame = indexed_frame(fn)
     if frame is not None:
         return list(frame[1].get(name, ()))
-    return [node for node in walk_nodes(fn) if name in bound_names(node)]
+    return [
+        node
+        for node in walk_nodes(fn)
+        if isinstance(node, (ast.Assign, ast.AugAssign, ast.For)) and name in bound_names(node)
+    ]
 
 
 def assigns_to(fn: ast.FunctionDef, name: str) -> list[ast.Assign]:
