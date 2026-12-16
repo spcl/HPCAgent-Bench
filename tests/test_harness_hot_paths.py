@@ -169,8 +169,8 @@ def test_a_slow_but_finite_run_is_not_killed_by_the_per_rep_guard(tmp_path: path
     survive, or every slow kernel is a false timeout."""
     kernel = tmp_path / "slow.py"
     kernel.write_text("import time\ndef kern(x):\n    time.sleep(0.05)\n    return x + 1.0\n")
-    unused, samples, unused, unused, unused_timed = isolated(str(kernel), timeout=1.0, reps=30, warmup=1)
-    assert len(samples) == 30  # 31 x 0.05s = 1.55s total, over the 1.0s PER-REP bound
+    unused, samples, unused, unused, unused_timed = isolated(str(kernel), timeout=3.0, reps=80, warmup=1)
+    assert len(samples) == 80  # 81 x 0.05s = 4.05s total, over the 3.0s PER-REP bound
 
 
 @pytest.mark.skipif(not osinfo.IS_LINUX, reason="the per-rep guard uses SIGALRM, which is POSIX-only")
