@@ -305,6 +305,37 @@ def test_an_agent_sees_a_judge_only_plugins_tools_pages_and_agent_paths_and_none
     ]
 
 
+def test_an_agent_binds_each_plugins_view_once_from_the_launch_directory(tmp_path: pathlib.Path) -> None:
+    """Beverin smoke 809783: a bind per agent-visible file took the agent EDF to 22 mounts and pyxis refused it. With
+    AGENT_LAUNCH_DIR set, the view is copied there and bound once, holding the same paths and none of the judge's;
+    a second launch of the same run reuses it."""
+    folder = tmp_path / "repo" / "plugin" / "forge"
+    for sub in ("tools", "routes"):
+        (folder / sub).mkdir(parents=True)
+    for name in ("answers.py", "tools/forge.py", "routes/forge.py"):
+        (folder / name).write_text("x")
+    (folder / "plugin.yaml").write_text("name: forge\nagent_paths: [answers.py]\n")
+    launch = tmp_path / "launch"
+    script = (
+        f". {shlex.quote(str(SCRIPT))}; HPCAGENT_BENCH_REPO={tmp_path / 'bench'} AGENT_LAUNCH_DIR={launch} "
+        f"HPCAGENT_BENCH_USER_PLUGIN_DIRS={folder} HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}; "
+        "plugin_agent_binds; plugin_agent_binds"
+    )
+
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+
+    assert done.returncode == 0, done.stderr
+    view = launch / "plugin-views" / "forge"
+    assert done.stdout.split() == [f"{view}:/opt/hpcagent-bench-plugins/forge"] * 2
+    assert sorted(str(p.relative_to(view)) for p in view.rglob("*")) == [
+        "answers.py",
+        "plugin.yaml",
+        "tools",
+        "tools/forge.py",
+    ]
+    assert [p.name for p in (launch / "plugin-views").iterdir()] == ["forge"]
+
+
 def test_an_agent_paths_entry_the_plugin_folder_lacks_stops_the_agent_binds(tmp_path: pathlib.Path) -> None:
     """A misspelled agent_paths entry would leave the agent without a module its tools import: refused by name."""
     (tmp_path / "plugin.yaml").write_text("name: forge\nagent_paths: [answer.py]\n")
