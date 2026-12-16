@@ -498,6 +498,10 @@ def openai_usage(body: ChatCompletion) -> TokenUsage:
     )
 
 
+#: A provider's reply: one JSON object.
+REPLY_OBJECT = pydantic.TypeAdapter(dict[str, object])
+
+
 def http_chat_json(
     url: str, payload: dict[str, JsonValue], headers: dict[str, str], timeout: float, unreachable_msg: str
 ) -> JsonObject:
@@ -513,9 +517,9 @@ def http_chat_json(
     except (OSError, http.client.HTTPException) as exc:  # URLError and a stalled read are OSErrors
         raise RuntimeError(unreachable_msg) from exc
     try:
-        return json_object(json.loads(raw.decode("utf-8")))
-    except ValueError as exc:  # undecodable bytes or malformed JSON
-        raise RuntimeError(f"{unreachable_msg}: the reply is not JSON") from exc
+        return dict(REPLY_OBJECT.validate_json(raw))
+    except ValueError as exc:  # undecodable bytes, malformed JSON or not an object
+        raise RuntimeError(f"{unreachable_msg}: the reply is not JSON or not an object") from exc
 
 
 class Thinking(Coded):
@@ -709,7 +713,7 @@ def load_hf_model(model_id: str) -> tuple[HFTokenizer, HFModel]:
     # transformers' tokenizer union is wider than the HFTokenizer surface used here.
     tokenizer: HFTokenizer = AutoTokenizer.from_pretrained(model_id)  # type: ignore[assignment]
     # transformers types from_pretrained as _BaseModelWithGenerate, which does not satisfy HFModel.
-    model: HFModel = AutoModelForCausalLM.from_pretrained(  # type: ignore[assignment]  # pyright: ignore[reportAssignmentType]
+    model: HFModel = AutoModelForCausalLM.from_pretrained(  # pyright: ignore[reportAssignmentType]
         model_id, torch_dtype="auto", device_map="auto"
     )
     return tokenizer, model
