@@ -98,16 +98,6 @@ def test_a_wildcard_selection_also_raises_on_an_unloadable_kernel(monkeypatch: p
         task_module.expand_tasks()
 
 
-def test_a_stray_comma_in_a_sequence_env_is_refused() -> None:
-    with pytest.raises(ValueError, match="empty item"):
-        config.parse_env("mpi.launcher", "srun,,mpirun")
-    assert config.parse_env("mpi.launcher", "srun, mpirun") == ("srun", "mpirun")
-
-
-def test_a_string_env_is_stripped() -> None:
-    assert config.parse_env("service.datatype", " float32\n") == "float32"
-
-
 def test_a_too_small_repeat_is_a_row_before_any_work() -> None:
     task = task_module.Task(JACOBI, language=Language.C)
     agent = cast(Agent, types.SimpleNamespace(name="stub"))

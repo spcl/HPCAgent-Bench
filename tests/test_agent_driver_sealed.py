@@ -8,6 +8,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable, Mapping
 from types import ModuleType, SimpleNamespace
 from typing import NamedTuple
 
@@ -24,6 +25,9 @@ OTHER_KERNEL = "loop_level_reasoning/spmv/spmv"
 PROBLEM_INDEX = 3
 #: The folder the driver claims in the fixture's shared mount, one past the agent-3 and agent-4 already there.
 CLAIMED_FOLDER = "agent-5"
+#: The ``run_config`` fixture: set config keys for this test and its children.
+RunConfig = Callable[[Mapping[str, object]], pathlib.Path]
+
 HOST_HOME = "/users/someone"
 
 #: A mountinfo excerpt in the shape the agent container has: a bind of the run directory whose
@@ -106,15 +110,19 @@ def run_dir_tree(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, pa
 SUCCESS = (("success.jsonl", 0),)
 
 
-def launch(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, cpus: list[int]) -> Launch:
+def launch(monkeypatch: pytest.MonkeyPatch, run_config: RunConfig, tmp_path: pathlib.Path, cpus: list[int]) -> Launch:
     """One claude worker through ``run_agent``, with its process recorded instead of spawned."""
-    seen = launches(monkeypatch, tmp_path, cpus, SUCCESS)
+    seen = launches(monkeypatch, run_config, tmp_path, cpus, SUCCESS)
     assert len(seen) == 1, seen
     return seen[0]
 
 
 def launches(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, cpus: list[int], attempts: tuple[tuple[str, int], ...]
+    monkeypatch: pytest.MonkeyPatch,
+    run_config: RunConfig,
+    tmp_path: pathlib.Path,
+    cpus: list[int],
+    attempts: tuple[tuple[str, int], ...],
 ) -> list[Launch]:
     """Every launch of one ``run_agent``: the n-th replays ``attempts[n]`` (transcript, exit code),
     the last repeating, so a crash in it is relaunched as the driver relaunches a real one."""
@@ -130,10 +138,9 @@ def launches(
         ("AGENT_BUILD_FILE", "build-c.md"),
         ("AGENT_SUBMISSION_MODE", "multi"),
         ("VLLM_REPLICA_URLS", "http://n0:8000/v1"),
-        ("HPCAGENT_BENCH_AGENT_CLAUDE_MODEL", "qwen38"),
     ):
         monkeypatch.setenv(key, value)
-    monkeypatch.delenv("HPCAGENT_BENCH_AGENT_HARNESS", raising=False)
+    run_config({"agent.claude.model": "qwen38"})
     monkeypatch.delenv("HPCAGENT_BENCH_AGENT_DIR", raising=False)
     fresh("agent_driver")
     seen: list[Launch] = []
@@ -176,7 +183,7 @@ def flag(argv: list[str], name: str) -> list[str]:
 
 
 def test_a_sealed_worker_is_given_its_workdir_a_fresh_folder_with_its_kernel_and_the_shared_mount(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, seal: ModuleType
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, seal: ModuleType, run_config: RunConfig
 ) -> None:
     """One launch, read field by field. The paths a worker needs to do its task: the directory it runs in, a
     fresh folder the judge reads its submissions from (holding a copy of its kernel's staged material) and the
@@ -185,7 +192,7 @@ def test_a_sealed_worker_is_given_its_workdir_a_fresh_folder_with_its_kernel_and
     tmp_root.mkdir()
     monkeypatch.setenv("TMPDIR", str(tmp_root))
     monkeypatch.setenv("SLURM_JOB_ID", "638025")
-    got = launch(monkeypatch, tmp_path, [1, 5, 9])
+    got = launch(monkeypatch, run_config, tmp_path, [1, 5, 9])
     assert got.argv[: len(("unshare", "-r"))] == ["unshare", "-r"]
     fresh("agent_driver")
     killer = list(driver_sandbox.SEAL_KILL_WITH_PARENT)
@@ -308,11 +315,11 @@ def test_the_nodes_runtime_and_slurm_sockets_are_private(seal: ModuleType) -> No
 
 
 def test_an_open_network_policy_leaves_the_worker_on_the_hosts_network_as_before(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: RunConfig
 ) -> None:
     """``agent.network: open`` is every run before the key: the judge's own URL, no network namespace, no relay."""
-    monkeypatch.setenv("HPCAGENT_BENCH_AGENT_NETWORK", "open")
-    got = launch(monkeypatch, tmp_path, [])
+    run_config({"agent.network": "open"})
+    got = launch(monkeypatch, run_config, tmp_path, [])
     assert got.env["JUDGE_URL"] == "http://j0:8800"
     assert "--net" not in got.argv
     assert "--net-dir" not in got.argv
@@ -531,10 +538,10 @@ def test_a_kept_directory_outside_the_private_tmp_is_refused(tmp_path: pathlib.P
 
 
 def test_the_driver_keeps_its_interpreter_only_when_the_seal_would_hide_it(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: RunConfig
 ) -> None:
     monkeypatch.setattr(sys, "prefix", "/tmp/hpcagent-bench-launch-agent/0123456789abcdef/venv")
-    got = launch(monkeypatch, tmp_path, [])
+    got = launch(monkeypatch, run_config, tmp_path, [])
     assert flag(got.argv, "--keep") == ["/tmp/hpcagent-bench-launch-agent/0123456789abcdef/venv"]
     node_venv = "/opt/node-shm/hpcagent-bench-launch-agent/0123456789abcdef/venv"
     monkeypatch.setattr(sys, "prefix", node_venv)

@@ -88,7 +88,7 @@ def test_a_race_one_process_stored_seeds_another_through_baseline_dbs(
     assert run.returncode == 0, run.stderr[-2000:]
     prep = run.stdout.strip().splitlines()[-1]
     assert baseline_db.load(KEY) is None
-    monkeypatch.setenv("HPCAGENT_BENCH_CACHE_BASELINE_DBS", json.dumps([prep]))
+    config.set_override("cache.baseline_dbs", [prep])
     assert baseline_db.load(KEY) == TIMING
 
 
@@ -122,8 +122,8 @@ def test_a_race_read_from_another_db_is_published_to_the_store(
     with how it ran (leader, its source, winner)."""
     other = stored(tmp_path / "other.db", TIMING, 1_000)
     monkeypatch.setenv("HPCAGENT_BENCH_SNAPSHOT_COMMIT", "c" * 40)
-    monkeypatch.setenv("HPCAGENT_BENCH_CACHE_DISK_RESULTS_DIR", str(tmp_path / "store"))
-    monkeypatch.setenv("HPCAGENT_BENCH_CACHE_BASELINE_DBS", json.dumps([str(other)]))
+    config.set_override("cache.disk_results_dir", str(tmp_path / "store"))
+    config.set_override("cache.baseline_dbs", [str(other)])
     assert baseline_db.load(KEY) == TIMING
     shared = baseline_db.shared_db()
     assert shared is not None

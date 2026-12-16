@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 from hpcagent_agent.driver import harnesses
 
-from hpcagent_bench import plugins
+from hpcagent_bench import config, plugins
 from hpcagent_bench.api import RunConfig
 from hpcagent_bench.categories import InputMode, SourceMode
 from hpcagent_bench.cluster import env_spec
@@ -54,7 +54,7 @@ def test_a_tuner_episode_submits_to_its_judge_and_records_its_end(
     monkeypatch.setenv(run_tuner.TUNER_ENV, "noop")
     monkeypatch.setenv("JUDGE_URL", url)
     monkeypatch.setenv("JUDGE_RANK", "0")
-    monkeypatch.setenv("HPCAGENT_BENCH_SERVICE_INPUT_MODE", "source")
+    config.set_override("service.input_mode", "source")
     assert (
         run_tuner.main(["--workdir", str(tmp_path), "--cwd", str(tmp_path), "--kernel", kernel, "--language", "c"]) == 0
     )
@@ -83,7 +83,7 @@ def test_a_libomp_plugins_tuner_reexecutes_itself_in_the_llvm_openmp_context(
     llvm context (its ``lib/`` first on the loader path), once; a shipped tuner runs where it started."""
     lib = tmp_path / "omp" / "llvm" / "lib"
     lib.mkdir(parents=True)
-    monkeypatch.setenv("HPCAGENT_BENCH_RUNTIME_OMP_CONTEXT_ROOT", str(tmp_path / "omp"))
+    config.set_override("runtime.omp_context_root", str(tmp_path / "omp"))
     monkeypatch.setattr(plugins, "flavor_plugin", lambda tuner: "ompplugin" if tuner == "probe_flavor" else "")
     monkeypatch.setattr(plugins, "openmp_context", lambda name: omp_context.LLVM if name == "ompplugin" else "")
     monkeypatch.setattr(run_tuner.os, "execve", raise_reexec)

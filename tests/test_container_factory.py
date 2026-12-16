@@ -54,9 +54,9 @@ def test_resolve_backend_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
     # runtime this developer happens to have installed.
     monkeypatch.setattr(containers.shutil, "which", lambda name: "/usr/bin/" + name)
     assert containers.resolve_backend(R.PODMAN) == R.PODMAN  # explicit wins
-    monkeypatch.setenv("HPCAGENT_BENCH_RUNTIME_BACKEND", "docker")
+    config.set_override("runtime.backend", "docker")
     assert containers.resolve_backend() == R.DOCKER  # canonical env next
-    monkeypatch.delenv("HPCAGENT_BENCH_RUNTIME_BACKEND")
+    config.clear_override("runtime.backend")
     # config ships the STANDARD `oci`, which resolves to docker when both are installed
     assert containers.resolve_backend() == R.DOCKER
 

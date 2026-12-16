@@ -39,7 +39,7 @@ def shell_assignments(path: pathlib.Path) -> dict[str, str]:
 
 def test_base_db_path_defaults_to_the_results_dir(monkeypatch: pytest.MonkeyPatch) -> None:
     """With no override the base DB is ``<ROOT>/results/hpcagent_bench.db``, not ``<ROOT>/hpcagent_bench.db``."""
-    monkeypatch.delenv("HPCAGENT_BENCH_RECORD_DB_PATH", raising=False)
+    config.clear_override("record.db_path")
     config.clear_override("record.db_path")
     config.set_override("record.allow_memory_db", True)
     assert record_identity.base_db_path() == str(paths.ROOT / paths.RESULTS_DIR / run_layout.DB_FILENAME)

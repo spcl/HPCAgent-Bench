@@ -1041,7 +1041,7 @@ def run_child(cmd: list[str], target: Target, timeout: float | None, extra_env: 
 
 def timeout_error(budget: float) -> str:
     """A timeout error naming the budget and the knob that moves it."""
-    return f"render exceeded {budget:.0f}s; raise ${config.env_name(RENDER_TIMEOUT_KEY)} to give it more"
+    return f"render exceeded {budget:.0f}s; raise {RENDER_TIMEOUT_KEY} to give it more"
 
 
 def render_kernel(

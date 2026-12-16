@@ -348,15 +348,15 @@ def test_a_figures_two_sides_are_checked_as_one_pair(
 ) -> None:
     """The efficacy figure's control and treated rows (``efficacy.compare_slice``): flagged in its stats row and
     on stderr, refused under strict, untouched under off."""
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
+    config.set_override("budgets.matched_limits", "flag")
     treated, control = pd.DataFrame(setup_rows("a", [DOUBLE, DOUBLE])), pd.DataFrame(setup_rows("b", [BASE, BASE]))
     assert limits.sides("qwen/C", treated, control) == {"limits_match": "differ"}
     assert "note: pair qwen/C treated,qwen/C control -- limits differ" in capsys.readouterr().err
     assert limits.sides("qwen/C", control, control) == {"limits_match": "identical"}
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "strict")
+    config.set_override("budgets.matched_limits", "strict")
     with pytest.raises(SystemExit, match="strict refuses"):
         limits.sides("qwen/C", treated, control)
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "off")
+    config.set_override("budgets.matched_limits", "off")
     assert limits.sides("qwen/C", treated, control) == {}
 
 
@@ -370,11 +370,11 @@ def test_a_pair_whose_setups_ran_different_kernels_is_refused_by_default(monkeyp
     table = pd.DataFrame({"setup_a": ["a", "a"], "setup_b": ["b", "c"], "same_task_set": [False, True]})
     with pytest.raises(limits.MismatchedTasksError, match="a,b ran different kernels"):
         limits.check_task_table(table, "pairs.csv")
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "flag")
+    config.set_override("budgets.matched_tasks", "flag")
     (note,) = limits.check_tasks([("a", "b"), ("a", "c")], served)
     assert note.startswith("a,b ran different kernels (2 shared)")
     assert limits.check_task_table(table, "pairs.csv") == ["a,b ran different kernels (pairs.csv)"]
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "off")
+    config.set_override("budgets.matched_tasks", "off")
     assert limits.check_tasks([("a", "b")], served) == []
     assert limits.check_task_table(table, "pairs.csv") == []
 
@@ -384,7 +384,7 @@ def test_a_pairs_csv_states_its_kernels_identical_only_with_a_true_cell(
 ) -> None:
     """Read back from CSV, ``same_task_set`` is bool, or text and NaN where a cell is blank: a blank or ``False``
     cell does not show the kernels identical."""
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "flag")
+    config.set_override("budgets.matched_tasks", "flag")
     path = tmp_path / "pairs.csv"
     path.write_text("setup_a,setup_b,same_task_set\na,b,True\nc,b,False\nd,b,\n", encoding="utf-8")
     notes = limits.check_task_table(pd.read_csv(path), "pairs.csv")
@@ -396,17 +396,17 @@ def test_a_pairs_csv_states_its_kernels_identical_only_with_a_true_cell(
 def test_a_pairs_table_is_checked_on_the_verdicts_it_states(monkeypatch: pytest.MonkeyPatch) -> None:
     """A figure drawn from a pairs CSV: one note per pair the table does not call identical, and a table that
     states no verdict shows nothing; strict refuses both."""
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
+    config.set_override("budgets.matched_limits", "flag")
     table = pd.DataFrame({"setup_a": ["a", "a", "c"], "setup_b": ["b", "b", "b"], "leg": ["s", "t", "s"]})
     stated = table.assign(limits_match=["differ", "differ", "identical"])
     assert limits.check_table(stated, "pairs.csv") == ["pair a,b -- limits differ (pairs.csv)"]
     assert limits.check_table(stated.assign(limits_match="identical"), "pairs.csv") == []
     assert "states no limits_match" in limits.check_table(table, "pairs.csv")[0]
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "strict")
+    config.set_override("budgets.matched_limits", "strict")
     for refused in (stated, table):
         with pytest.raises(limits.MismatchedLimitsError):
             limits.check_table(refused, "pairs.csv")
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "off")
+    config.set_override("budgets.matched_limits", "off")
     assert limits.check_table(table, "pairs.csv") == []
 
 
@@ -419,11 +419,11 @@ def test_the_repeat_run_comparison_states_and_enforces_its_limits(monkeypatch: p
             "speedup": [2.0, 3.0, 1.5, 2.5],
         }
     )
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
+    config.set_override("budgets.matched_limits", "flag")
     found = limits.setup_limits(pd.DataFrame(setup_rows("a", [DOUBLE]) + setup_rows("b", [BASE])))
     assert [row.limits_match for row in reliability.compare_setups(runs, "a", "b", found)] == ["differ"]
     assert [row.limits_match for row in reliability.compare_setups(runs, "a", "b")] == [""]
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "strict")
+    config.set_override("budgets.matched_limits", "strict")
     with pytest.raises(limits.MismatchedLimitsError, match="limits differ"):
         reliability.compare_setups(runs, "a", "b", found)
 
@@ -443,7 +443,7 @@ def test_the_repeat_run_comparison_compares_only_setups_that_ran_the_same_kernel
     )
     with pytest.raises(SystemExit, match=r"matched_tasks = strict refuses .*\na,b ran different kernels"):
         reliability.compare_setups(runs, "a", "b")
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "flag")
+    config.set_override("budgets.matched_tasks", "flag")
     assert [row.kernel for row in reliability.compare_setups(runs, "a", "b")] == ["k0"]
     assert "note: a,b ran different kernels (1 shared): only a 1 ['k1']" in capsys.readouterr().err
 
@@ -513,7 +513,7 @@ def test_a_pair_under_unequal_limits_is_flagged(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
+    config.set_override("budgets.matched_limits", "flag")
     pairs = tables(paired_setups, observations(tmp_path, DOUBLE), tmp_path)[0]
     assert set(pairs.limits_match) == {"differ"}
     assert (set(pairs.limits_a), set(pairs.limits_b)) == ({DOUBLE.text()}, {BASE.text()})
@@ -523,14 +523,14 @@ def test_a_pair_under_unequal_limits_is_flagged(
 def test_the_impact_table_states_each_setups_limits_and_the_pairs_verdict(
     paired_setups: ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
+    config.set_override("budgets.matched_limits", "flag")
     argv = ["--observations", str(observations(tmp_path, DOUBLE)), "--pair", "a,b", "--family", "f"]
     assert paired_setups.main([*argv, "--impact-out", str(tmp_path / "impact.csv")]) == 0
     impact = pd.read_csv(tmp_path / "impact.csv").set_index("setup")
     assert (impact.loc["a", "limits"], impact.loc["b", "limits"]) == (DOUBLE.text(), BASE.text())
     assert impact.loc["a", "limits_match"] == "differ"
     assert pd.isna(impact.loc["b", "limits_match"])  # the control row carries no pair
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "off")
+    config.set_override("budgets.matched_limits", "off")
     assert paired_setups.main([*argv, "--impact-out", str(tmp_path / "impact.csv")]) == 0
     assert not set(pd.read_csv(tmp_path / "impact.csv").columns) & set(paired_setups.IMPACT_LIMIT_COLUMNS)
 
@@ -543,7 +543,7 @@ def test_observations_without_limits_read_as_unrecorded(
     pd.read_csv(path).drop(columns=list(limits.LIMIT_COLUMNS)).to_csv(path, index=False)
     with pytest.raises(SystemExit, match="strict refuses"):
         tables(paired_setups, path, tmp_path)
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
+    config.set_override("budgets.matched_limits", "flag")
     pairs, setups = tables(paired_setups, path, tmp_path)
     assert set(pairs.limits_match) == {"unrecorded"}
     assert setups.loc["a", "limits_unrecorded_episodes"] == len(KERNELS)
@@ -574,11 +574,11 @@ def test_off_writes_the_tables_without_the_limits_columns_and_notes_nothing(
 ) -> None:
     """``off`` is the table of a release without the limits: the flagged table is that one plus the limits
     columns, so every other cell is the same and the unequal pair goes unnoted."""
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
+    config.set_override("budgets.matched_limits", "flag")
     path = observations(tmp_path, DOUBLE)
     flagged_pairs, flagged_setups = tables(paired_setups, path, tmp_path)
     capsys.readouterr()
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "off")
+    config.set_override("budgets.matched_limits", "off")
     pairs, setups = tables(paired_setups, path, tmp_path)
     assert capsys.readouterr().err == ""
     assert not set(pairs.columns) & set(limits.PAIR_COLUMNS)
@@ -614,7 +614,7 @@ def test_an_answer_past_the_smaller_limits_is_unsolved_when_rescored_at_them(
 ) -> None:
     """``--truncate-at min`` re-scores both setups at the smaller recorded limits (12 M tokens, 4 h): the treated
     setup loses the one answer it gave after them, and both tables state the cut."""
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
+    config.set_override("budgets.matched_limits", "flag")
     path = late_answer(tmp_path)
     argv = ["--observations", str(path), "--pair", "a,b", "--family", "f", "--setups-out"]
     assert paired_setups.main([*argv, str(tmp_path / "as-run.csv")]) == 0
@@ -633,7 +633,7 @@ def test_an_answer_past_the_smaller_limits_is_unsolved_when_rescored_at_them(
 def test_a_cut_no_row_lies_past_leaves_the_tables_as_they_were(
     paired_setups: ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
+    config.set_override("budgets.matched_limits", "flag")
     path = late_answer(tmp_path)
     argv = ["--observations", str(path), "--pair", "a,b", "--family", "f", "--out"]
     assert paired_setups.main([*argv, str(tmp_path / "as-run.csv")]) == 0

@@ -15,7 +15,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import NamedTuple, cast
 
-from hpcagent_agent import timeouts
+from hpcagent_agent import run_config
 from hpcagent_agent.driver import effort
 from hpcagent_agent.harness import runner_common, subagents
 from hpcagent_agent.harness.runner_common import EndReason
@@ -109,13 +109,11 @@ def page_opening(harness: str, subject: str) -> str:
 
 
 def selected_harness() -> str:
-    """``$HPCAGENT_BENCH_AGENT_HARNESS``, default claude. An unknown name ends the driver before any agent starts."""
-    name = os.environ.get("HPCAGENT_BENCH_AGENT_HARNESS", "").strip() or CLAUDE
+    """``agent.harness``, default claude. An unknown name ends the driver before any agent starts."""
+    name = str(run_config.value("agent.harness", CLAUDE) or CLAUDE).strip() or CLAUDE
     known = names()
     if name not in known:
-        raise SystemExit(
-            f"HPCAGENT_BENCH_AGENT_HARNESS={name!r} is not a harness this driver can launch; expected one of {known}"
-        )
+        raise SystemExit(f"agent.harness={name!r} is not a harness this driver can launch; expected one of {known}")
     return name
 
 
@@ -333,8 +331,8 @@ def context_policy(environment: Mapping[str, str]) -> ContextPolicy:
 
 
 def reasoning_effort() -> str:
-    """``$HPCAGENT_BENCH_AGENT_EFFORT``, the launcher's resolved rung; EMPTY means the model takes no effort field."""
-    return os.environ.get("HPCAGENT_BENCH_AGENT_EFFORT", "").strip()
+    """``agent.effort``, the launcher's resolved rung; EMPTY (or null) means the model takes no effort field."""
+    return str(run_config.value("agent.effort", "") or "").strip()
 
 
 #: The rungs ``openhands.sdk.LLM.reasoning_effort`` is typed for (a Literal: anything else fails validation).
@@ -348,9 +346,9 @@ OPENAI_RUNGS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "
 def client_effort(accepted: frozenset[str]) -> str:
     """The rung a client that can only spell ``accepted`` is sent (:func:`effort.for_client`); without a declared
     ladder, the resolved rung when spellable, else nothing."""
-    declared = os.environ.get("HPCAGENT_BENCH_AGENT_EFFORT_LADDER", "")
+    declared, policy = effort.declared()
     if declared:
-        return effort.for_client(declared, accepted, os.environ.get("HPCAGENT_BENCH_AGENT_EFFORT_POLICY", ""))
+        return effort.for_client(declared, accepted, policy)
     resolved = reasoning_effort()
     return resolved if resolved in accepted else ""
 
@@ -506,7 +504,6 @@ def runner_env(context: Context, base: dict[str, str]) -> dict[str, str]:
     environment["HPCAGENT_BENCH_HARNESS"] = context.harness
     environment["AGENT_SUBMISSION_MARKER"] = str(context.marker)
     environment["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
-    environment.setdefault(timeouts.JUDGE_TIMEOUT_ENV, str(timeouts.DEFAULT_JUDGE_TIMEOUT_S))
     return environment
 
 

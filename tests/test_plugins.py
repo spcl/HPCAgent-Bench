@@ -226,7 +226,7 @@ def test_a_plugins_children_start_in_the_openmp_context_of_the_runtime_it_names(
     (folder / "plugin.yaml").write_text("name: ompprobe\nopenmp: libomp\n", encoding="utf-8")
     lib = tmp_path / "omp" / "llvm" / "lib"
     lib.mkdir(parents=True)
-    monkeypatch.setenv("HPCAGENT_BENCH_RUNTIME_OMP_CONTEXT_ROOT", str(tmp_path / "omp"))
+    config.set_override("runtime.omp_context_root", str(tmp_path / "omp"))
     monkeypatch.setattr(plugins, "register", lambda: agent_plugins.find([folder]))
     before = os.environ.get("LD_LIBRARY_PATH")
 

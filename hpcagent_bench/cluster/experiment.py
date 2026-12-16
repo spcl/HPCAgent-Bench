@@ -149,13 +149,8 @@ def same_value(first: object, second: object) -> bool:
 
 
 def setting_text(dotted: str, value: object) -> str:
-    """``value`` as the env text of config leaf ``dotted``: validated, and parsing back to the same value."""
-    validated = config.validate_value(dotted, value)
-    text = env_text_of(validated)
-    back = config.parse_env(dotted, text)
-    if not same_value(back, validated):
-        raise ValueError(f"{dotted}: {value!r} drifts to {back!r} as {text!r}")
-    return text
+    """``value`` as the launch text of config leaf ``dotted``, validated."""
+    return env_text_of(config.validate_value(dotted, value))
 
 
 def config_leaves(tree: Mapping[str, Any], prefix: str = "") -> list[tuple[str, object]]:
@@ -308,9 +303,19 @@ class Compiler:
 
 
 def plugins_of(path: pathlib.Path) -> pathlib.Path | None:
-    """The pins file experiment file ``path`` names under ``run.plugins``, resolved; None when it names none."""
-    plugins = run_file.load(path).run.plugins
-    return run_file.plugins_path(plugins) if plugins else None
+    """The pins file experiment file ``path`` names under ``run.plugins``, resolved; None when it names none. Read
+    ahead of the whole file's validation: the packets and tuners it names may come from those plugins."""
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    run = raw.get("run") if isinstance(raw, dict) else None
+    plugins = run.get("plugins", "") if isinstance(run, dict) else ""
+    if not isinstance(plugins, str):
+        raise ExperimentCompileError(f"{path}:\n  run.plugins: must be the path of a pins file")
+    if not plugins:
+        return None
+    pins = run_file.plugins_path(plugins)
+    if not pins.is_file():
+        raise ExperimentCompileError(f"{path}:\n  run.plugins: no pins file {str(pins)!r}")
+    return pins
 
 
 def load_run(path: pathlib.Path) -> Compiler:

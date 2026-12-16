@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import NamedTuple, TextIO
 
-from hpcagent_agent import prompt_blocks
+from hpcagent_agent import prompt_blocks, run_config
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.driver import (
     harnesses,
@@ -37,7 +37,6 @@ __all__ = [
     "AGENT_FOLDERS_LOG",
     "AGENT_FOLDER_PREFIX",
     "AGENT_MEMORY_CAP_ENV",
-    "AGENT_ROOTFS_ENV",
     "AGENT_ROOTFS_MODES",
     "API_TIMEOUT_MARKS",
     "BUDGET_CLOSING",
@@ -57,7 +56,6 @@ __all__ = [
     "NOT_A_START",
     "OFFLOAD_LANGUAGES",
     "OUTPUT_CAP_MARK",
-    "PROMPT_LAYER_ENVS",
     "RC_AGENT_FAULT",
     "RC_API_TIMEOUT",
     "RC_CONTEXT",
@@ -99,6 +97,7 @@ __all__ = [
     "final_attempt_start_of",
     "folder_note",
     "folder_number",
+    "identity_value",
     "job_is_ending",
     "limits_record",
     "mark_cancelled",
@@ -107,6 +106,7 @@ __all__ = [
     "note_job_cancellation",
     "own_page",
     "previous_attempt_returncode",
+    "prompt_layer_sources",
     "prompt_layers",
     "read_lines",
     "read_new_lines",
@@ -626,26 +626,20 @@ def task_token_totals(workdir: pathlib.Path) -> token_cost.EpisodeTotals:
         return token_cost.EpisodeTotals(0, None, None, 0, 0, 0)
 
 
-#: The launch env the agent rootfs stamp reads (isolation.agent_rootfs, config.yaml; cluster/container_runtime.sh
-#: validates the same variable, and the podman/docker step forwards it under its HPCAGENT_BENCH_ prefix).
-AGENT_ROOTFS_ENV = "HPCAGENT_BENCH_ISOLATION_AGENT_ROOTFS"
 #: The switch's spellings (config.py AgentRootfs); anything else the launch refuses.
 AGENT_ROOTFS_MODES = ("writable", "read-only")
 
 
 def agent_rootfs_mode() -> str:
     """The agent rootfs isolation this launch applied, as the episode record's stamp (tokens.json)."""
-    value = os.environ.get(AGENT_ROOTFS_ENV, "").strip()
-    if value in AGENT_ROOTFS_MODES:
-        return value
-    if value:
-        return value  # not a spelling the launch would have accepted: recorded verbatim, for the diagnosis
-    # Unset is the default: writable on the exec runtimes and outside a container, read-only on the CE, whose
-    # agent EDF is read-only unconditionally (cluster/container_runtime.sh derived_edf).
-    return "read-only" if os.environ.get("CONTAINER_RUNTIME", "").strip() == "ce" else "writable"
+    # The CE's agent EDF is read-only unconditionally (cluster/container_runtime.sh derived_edf).
+    if os.environ.get("CONTAINER_RUNTIME", "").strip() == "ce":
+        return "read-only"
+    # A spelling the launch would not have accepted is recorded verbatim, for the diagnosis.
+    return str(run_config.value("isolation.agent_rootfs", "writable")).strip()
 
 
-#: The setup identity tokens.json carries, each from ``HPCAGENT_BENCH_RECORD_<KEY>``; '' when unset.
+#: The setup identity tokens.json carries, each from ``record.<key>``; '' when null.
 IDENTITY_KEYS = ("study", "model", "language", "device", "packet", "harness", "tag_version", "temperature")
 
 #: Written in the worker directory when the JOB took the agent down; the analysis drops such a task.
@@ -869,7 +863,7 @@ def write_cost_record(
     if not record.get("wall_ms") and final_attempt_start_ms > 0:
         record["wall_ms"] = max(0, int(time.time() * 1000) - final_attempt_start_ms)
     # The setup identity the episode ran under, from the record env the cluster submit wrote.
-    record["identity"] = {key: os.environ.get(f"HPCAGENT_BENCH_RECORD_{key.upper()}", "") for key in IDENTITY_KEYS}
+    record["identity"] = {key: identity_value(key) for key in IDENTITY_KEYS}
     # The resource limits it ran under (the job-launch CLI's, through the same env), so a slow or a crashed
     # episode can be told apart from a throttled one.
     record["resources"] = {key: os.environ.get(name, "") for key, name in RESOURCE_ENV.items()}
@@ -951,18 +945,28 @@ def resume_marker(session: str, returncode: int, attempt: int) -> str:
     return "\n" + json.dumps(event, sort_keys=True) + "\n"
 
 
-#: The setup keys that change the agent prompt through overlays (``hpcagent_bench.prompt_build``); with any set, the
-#: resolved prompt must be staged.
-PROMPT_LAYER_ENVS = ("AGENT_PROMPT_LAYERS", "HPCAGENT_BENCH_PROMPT_OVERLAYS", "HPCAGENT_BENCH_RECORD_PACKET")
+def identity_value(key: str) -> str:
+    """The setup identity ``record.<key>`` as the record states it: '' when null."""
+    value = run_config.value(f"record.{key}", "")
+    return "" if value is None else str(value)
+
+
+def prompt_layer_sources(environ: Mapping[str, str] = os.environ) -> dict[str, list[str]]:
+    """The overlays the setup's ``prompt.md`` was resolved from (``hpcagent_bench.prompt_build.overlays_for``), by
+    the setting that names them and in the order they applied: ``$AGENT_PROMPT_LAYERS`` (the launcher's layers),
+    ``record.packet`` as ``packet:<spec>``, then ``prompt.overlays``."""
+    layers = [name.strip() for name in environ.get("AGENT_PROMPT_LAYERS", "").split(",")]
+    packet = str(run_config.value("record.packet", "", environ) or "").strip()
+    return {
+        "AGENT_PROMPT_LAYERS": [name for name in layers if name],
+        "record.packet": [f"packet:{packet}"] if packet else [],
+        "prompt.overlays": [name for name in prompt_blocks.overlays(environ) if name],
+    }
 
 
 def prompt_layers(environ: Mapping[str, str] = os.environ) -> list[str]:
-    """The overlays the setup's ``prompt.md`` was resolved from, in the order they applied
-    (``hpcagent_bench.prompt_build.overlays_for``): the launcher's layers, the packet as ``packet:<spec>``, then the
-    user's ``prompt.overlays``."""
-    layers, overlays, packet = (environ.get(name, "").strip() for name in PROMPT_LAYER_ENVS)
-    named = [*layers.split(","), *([f"packet:{packet}"] if packet else []), *overlays.split(",")]
-    return [name.strip() for name in named if name.strip()]
+    """The overlays the setup's ``prompt.md`` was resolved from, in the order they applied."""
+    return [name for names in prompt_layer_sources(environ).values() for name in names]
 
 
 #: FUSED OWED WAVE: owed kernels of many setups in one job; every problem names its ``env_file`` and ``setup``, and

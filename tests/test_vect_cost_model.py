@@ -15,9 +15,9 @@ import subprocess
 
 import pytest
 
-from hpcagent_bench import flags, languages_libraries
+from hpcagent_bench import config, flags, languages_libraries
 
-KNOB = "HPCAGENT_BENCH_PERF_REPORTS_VECT_COST_MODEL"
+KNOB = "perf_reports.vect_cost_model"
 
 #: ``masked`` is a conditional loop gcc vectorizes and, with the cost model off, again as an epilogue; ``modulus``
 #: is a loop clang declines only because its cost model calls it not beneficial.
@@ -53,14 +53,14 @@ def test_the_default_cost_model_leaves_the_report_flags_as_they_were(
 ) -> None:
     """The default leaves the report flags as they were; ``unlimited`` appends the family's own switch and nothing
     for a family without one; an unknown model is refused by name."""
-    if knob is None:
-        monkeypatch.delenv(KNOB, raising=False)
-    else:
-        monkeypatch.setenv(KNOB, knob)
     if want is None:
         with pytest.raises(ValueError, match=str(knob)):
-            languages_libraries.family_report_flags(family)
+            config.set_override(KNOB, knob)
         return
+    if knob is None:
+        config.clear_override(KNOB)
+    else:
+        config.set_override(KNOB, knob)
     assert languages_libraries.family_report_flags(family) == want
 
 
@@ -90,7 +90,7 @@ def report_of(tmp_path: pathlib.Path, driver: str, family: str, march: str, sour
 def test_every_family_driver_accepts_the_unlimited_report_flags(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, driver: str, family: str, source: str
 ) -> None:
-    monkeypatch.setenv(KNOB, "unlimited")
+    config.set_override(KNOB, "unlimited")
     report_of(tmp_path, driver, family, "znver3", source)
 
 
@@ -99,9 +99,9 @@ def test_gcc_with_the_cost_model_off_vectorizes_what_it_declined_as_unprofitable
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, driver: str, family: str
 ) -> None:
     """gcc vectorizes more loops with the model off; clang vectorizes the loop it declined as not beneficial."""
-    monkeypatch.delenv(KNOB, raising=False)
+    config.clear_override(KNOB)
     default = report_of(tmp_path, driver, family, "znver3")
-    monkeypatch.setenv(KNOB, "unlimited")
+    config.set_override(KNOB, "unlimited")
     unlimited = report_of(tmp_path, driver, family, "znver3")
     if driver == "gcc":
         assert unlimited.count("loop vectorized") > default.count("loop vectorized"), (default, unlimited)
@@ -115,7 +115,7 @@ def test_clang_with_the_cost_model_off_keeps_the_width_of_the_target_isa(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, march: str, width: int
 ) -> None:
     """AVX2 packs four 64-bit lanes and AVX-512 eight; a fixed width would under-report the wider target."""
-    monkeypatch.setenv(KNOB, "unlimited")
+    config.set_override(KNOB, "unlimited")
     remark = re.search(
         rf"{MODULUS_LOOP}: remark: vectorized loop \(vectorization width: (\d+)",
         report_of(tmp_path, "clang", "llvm", march),

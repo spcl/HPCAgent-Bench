@@ -45,7 +45,6 @@ from hpcagent_bench.openmp import runtimes as openmp_runtimes
 
 __all__ = [
     "CATALOG_ADAPTER",
-    "CATALOG_ENV",
     "CATALOG_FILE",
     "CATALOG_KEY",
     "CONTEXTS",
@@ -119,8 +118,6 @@ SITE_CONTEXT: Mapping[str, tuple[str, str]] = {NVHPC: ("HPCAGENT_BENCH_NVHPC_ROO
 #: Config key naming the catalog file (:data:`CATALOG_FILE` in the context root when empty).
 CATALOG_KEY = "runtime.omp_catalog"
 
-#: The environment variable of :data:`CATALOG_KEY`.
-CATALOG_ENV = config.env_name(CATALOG_KEY)
 
 #: Environment variable a child carries so its own gate and log lines name the context it runs in.
 CONTEXT_ENV = "HPCAGENT_BENCH_OMP_CONTEXT"
@@ -363,7 +360,7 @@ def catalog_record() -> Catalog | None:
         raise CatalogMissing(
             f"the OpenMP catalog {path} cannot be read ({error}). The image build writes it with "
             f"`python3 -m hpcagent_bench.openmp.catalog --write {path}` (containers/images/*/Dockerfile): rebuild "
-            f"the image, or write one and point {CATALOG_ENV} at it"
+            f"the image, or write one and point {CATALOG_KEY} at it"
         ) from error
 
 

@@ -455,11 +455,7 @@ def ingest(conn: sqlite3.Connection, job_dir: pathlib.Path) -> tuple[int, int]:
             who = record.identity.of_setup(record_identity.setup_of(record.episode_id))
             episode_id = record_identity.open_episode_in_job(conn, record.episode_id, job, who=who)
         else:
-            scope = (
-                config.scoped_environment(fused.judge_overlay(record.setup))
-                if record.setup
-                else contextlib.nullcontext()
-            )
+            scope = config.scoped_run(fused.setup_run(record.setup)) if record.setup else contextlib.nullcontext()
             with scope:
                 episode_id = record_identity.open_episode_in_job(conn, record.episode_id, job)
         values = episode_values(record, (path.parent / CANCELLED_MARKER).exists()) | ledger_values(path.parent)

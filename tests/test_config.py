@@ -1,13 +1,16 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The configuration model (hpcagent_bench/config.py): env parsing, precedence, validation, and the readers
+"""The configuration model (hpcagent_bench/config.py): the run file, precedence, validation, and the readers
 that take their defaults from it."""
 
 import contextlib
+import json
+import os
 import pathlib
 import re
+import types
 from collections.abc import Callable
-from typing import get_args
+from typing import Union, get_args, get_origin
 
 import pydantic
 import pytest
@@ -32,14 +35,23 @@ from hpcagent_bench.harness import (
     timing,
 )
 from hpcagent_bench.harness.requests_api import Location
-from tests.tracked_files import tracked_files
+from tests.conftest import RunFileWriter
 
 REPO = paths.ROOT
 
 
+def without_none(annotation: object) -> object:
+    """``annotation`` with ``None`` dropped from a union of one other type."""
+    if get_origin(annotation) in (Union, types.UnionType):
+        rest = [arg for arg in get_args(annotation) if arg is not type(None)]
+        if len(rest) == 1:
+            return rest[0]
+    return annotation
+
+
 def field_values(dotted: str) -> set[object]:
     """The values the Literal of leaf ``dotted`` (or of its sequence items) allows; an enum's members."""
-    annotation, _ = config.strip_optional(config.FIELDS[dotted].annotation)
+    annotation = without_none(config.FIELDS[dotted].annotation)
     args = get_args(annotation)
     if args and args[-1] is Ellipsis:
         annotation = args[0]
@@ -50,118 +62,90 @@ def field_values(dotted: str) -> set[object]:
 
 
 def accepts(dotted: str, text: str) -> bool:
-    """Whether leaf ``dotted`` validates the spelling ``text``."""
-    try:
-        config.parse_env(dotted, text)
-    except ValueError:
-        return False
-    return True
+    """Whether leaf ``dotted`` validates the spelling ``text`` (a sequence leaf: as its one item)."""
+    for value in (text, [text]):
+        try:
+            config.validate_value(dotted, value)
+        except ValueError:
+            continue
+        return True
+    return False
 
 
-# env text -> value
+# run file -> value
 
 
 @pytest.mark.parametrize("sha", ["0123456", "4468e35", "1e5", "nan"])
-def test_a_text_key_gets_the_env_text_unchanged(monkeypatch: pytest.MonkeyPatch, sha: str) -> None:
+def test_a_text_key_gets_the_run_file_text_unchanged(run_config: RunFileWriter, sha: str) -> None:
     """A short git sha that looks like a number must not lose its leading zero or become a float."""
-    monkeypatch.setenv("HPCAGENT_BENCH_RECORD_COMMIT", sha)
+    run_config({"record.commit": sha})
     assert config.current().record.commit == sha
 
 
 @pytest.mark.parametrize(
-    ("text", "want"), [("off", False), ("no", False), ("False ", False), ("on", True), ("1", True)]
-)
-def test_a_flag_reads_every_boolean_spelling(monkeypatch: pytest.MonkeyPatch, text: str, want: bool) -> None:
-    """``off`` and ``no`` are false; read by truthiness they were true."""
-    monkeypatch.setenv("HPCAGENT_BENCH_RECORD_ENABLED", text)
-    assert config.current().record.enabled is want
-
-
-@pytest.mark.parametrize(
-    ("name", "text"),
+    ("dotted", "value"),
     [
-        pytest.param("HPCAGENT_BENCH_RECORD_LOG_CALLS", "maybe", id="no-boolean-spelling"),
-        pytest.param("HPCAGENT_BENCH_MEASUREMENT_REPEAT", "0", id="out-of-range"),
+        pytest.param("record.log_calls", "maybe", id="no-boolean"),
+        pytest.param("measurement.repeat", 0, id="out-of-range"),
     ],
 )
-def test_an_invalid_env_value_raises_naming_its_variable(monkeypatch: pytest.MonkeyPatch, name: str, text: str) -> None:
-    monkeypatch.setenv(name, text)
-    with pytest.raises(ValueError, match=name):
+def test_an_invalid_run_file_value_raises_naming_its_key(run_config: RunFileWriter, dotted: str, value: object) -> None:
+    run_config({dotted: value})
+    with pytest.raises(ValueError, match=dotted.rsplit(".", 1)[-1]):
         config.current()
 
 
-@pytest.mark.parametrize("text", ["", "null", "None", " NULL "])
-def test_a_nullable_key_reads_every_null_spelling(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
-    """A later env layer can restore a nullable key to null; ``''`` and ``null`` used to crash int()."""
-    monkeypatch.setenv("HPCAGENT_BENCH_ATTEMPTS_TOKEN_BUDGET", text)
+def test_a_nullable_key_reads_null_from_the_run_file(run_config: RunFileWriter) -> None:
+    run_config({"attempts.token_budget": None})
     assert config.current().attempts.token_budget is None
 
 
 @pytest.mark.parametrize(
-    ("name", "text", "read", "want"),
+    ("dotted", "value", "read", "want"),
     [
-        # ``/a,/b`` is two paths to hide, never the one path ``/a,/b``.
+        pytest.param("grading.seal_hide", ["/a,b"], lambda: config.current().grading.seal_hide, ("/a,b",), id="list"),
+        pytest.param("grading.seal_hide", [], lambda: config.current().grading.seal_hide, (), id="empty"),
         pytest.param(
-            "HPCAGENT_BENCH_GRADING_SEAL_HIDE",
-            "/a, /b",
-            lambda: config.current().grading.seal_hide,
-            ("/a", "/b"),
-            id="comma",
-        ),
-        pytest.param(
-            "HPCAGENT_BENCH_GRADING_SEAL_HIDE",
-            '["/a,b"]',
-            lambda: config.current().grading.seal_hide,
-            ("/a,b",),
-            id="json",
-        ),
-        pytest.param(
-            "HPCAGENT_BENCH_GRADING_SEAL_HIDE", "", lambda: config.current().grading.seal_hide, (), id="empty"
-        ),
-        pytest.param(
-            "HPCAGENT_BENCH_TIMEOUTS_KERNEL_S_BY_LEVEL",
-            '{"1": 5}',
+            "timeouts.kernel_s_by_level",
+            {"1": 5},
             lambda: config.current().timeouts.kernel_s_by_level,
             {1: 5.0},
-            id="map-json-object",
+            id="map",
         ),
     ],
 )
-def test_a_list_key_reads_a_comma_list_or_a_json_array(
-    monkeypatch: pytest.MonkeyPatch, name: str, text: str, read: Callable[[], object], want: object
+def test_a_list_or_map_key_reads_its_run_file_value(
+    run_config: RunFileWriter, dotted: str, value: object, read: Callable[[], object], want: object
 ) -> None:
-    """A list key reads a comma list or a JSON array; a map key reads a JSON object."""
-    monkeypatch.setenv(name, text)
+    run_config({dotted: value})
     assert read() == want
 
 
-# unknown keys
-
-
-@pytest.mark.parametrize("name", ["HPCAGENT_BENCH_MEASUREMENT_REPEATS", "HPCAGENT_BENCH_TIMEOUTS_KERNEL_S_BY_LEVEL_1"])
-def test_an_env_name_under_a_section_that_is_no_key_is_an_error(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    """A typo, or a per-entry name of a map read whole, used to have no effect and no error."""
-    monkeypatch.setenv(name, "5")
-    with pytest.raises(config.UnknownConfigEnvError, match=name):
-        config.current()
+# unknown keys and the retired channel
 
 
 @pytest.mark.parametrize(
-    ("name", "meant"),
-    [
-        ("HPCAGENT_BENCH_GRADNG_SEAL", "HPCAGENT_BENCH_GRADING_SEAL"),
-        ("HPCAGENT_BENCH_RECRD_MODEL", "HPCAGENT_BENCH_RECORD_MODEL"),
-        ("HPCAGENT_BENCH_MEASUREMENT_REPEATS", "HPCAGENT_BENCH_MEASUREMENT_REPEAT"),
-    ],
+    ("dotted", "named"), [("measurement.repeats", "measurement.repeats"), ("gradng.seal", "gradng")]
 )
-def test_a_misspelled_name_is_an_error_naming_the_key_it_means(
-    monkeypatch: pytest.MonkeyPatch, name: str, meant: str
+def test_a_run_file_key_that_is_no_config_key_is_an_error(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, dotted: str, named: str
 ) -> None:
-    """A misspelled section (GRADNG for GRADING) sat outside every section prefix and was ignored: the seal stayed on
-    while the operator believed it off."""
-    monkeypatch.setenv(name, "false")
-    with pytest.raises(config.UnknownConfigEnvError, match=rf"{name} \(did you mean {meant}\?\)"):
+    """A typo used to have no effect and no error: the seal stayed on while the operator believed it off."""
+    tree: dict[str, object] = {}
+    config.nest(tree, dotted, 5)
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps({"config": tree}), encoding="utf-8")
+    monkeypatch.setenv(config.RUN_ENV, str(path))
+    with pytest.raises(KeyError, match=f"no config key '{re.escape(named)}'"):
         config.current()
+
+
+@pytest.mark.parametrize("name", ["HPCAGENT_BENCH_RECORD_STUDY", "HPCAGENT_BENCH_MEASUREMENT_REPEAT"])
+def test_an_environment_variable_named_after_a_key_sets_nothing(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """The run file is the one channel: an exported variable spelled like a key is ignored."""
+    before = config.current()
+    monkeypatch.setenv(name, "7")
+    assert config.current() == before
 
 
 @pytest.mark.parametrize(
@@ -198,62 +182,48 @@ def test_overriding_an_unknown_key_raises(call: Callable[[], object], exception:
         call()
 
 
-#: The files that may name an old env name: the migration that renames it, its tests and the changelog.
-RENAMED_HOMES = frozenset({"hpcagent_bench/results/migrate.py", "tests/test_results_migrate.py", "CHANGELOG.md"})
-
-
-def test_every_env_name_in_the_repository_is_a_key_or_listed_as_non_config() -> None:
-    """A launcher or layer that exports a name the model does not know would stop every config read."""
-    tracked = tracked_files(REPO)
-    names: set[str] = set()
-    for relative in tracked:
-        path = REPO / relative
-        if relative.startswith("third_party/") or path == pathlib.Path(__file__).resolve() or not path.is_file():
-            continue
-        if relative in RENAMED_HOMES:
-            continue
-        try:
-            found = set(re.findall(r"HPCAGENT_BENCH_[A-Z0-9_]*[A-Z0-9]\b", path.read_text(encoding="utf-8")))
-        except UnicodeDecodeError:
-            continue
-        names |= found
-    config.check_env(dict.fromkeys(names, ""))
-
-
 # precedence
 
 
-def test_an_override_wins_over_the_scoped_environment_which_wins_over_os_environ(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("HPCAGENT_BENCH_RECORD_STUDY", "process")
-    with config.scoped_environment({"HPCAGENT_BENCH_RECORD_STUDY": "scoped"}):
+def test_an_override_wins_over_the_scoped_keys_which_win_over_the_run_file(run_config: RunFileWriter) -> None:
+    run_config({"record.study": "process"})
+    with config.scoped({"record.study": "scoped"}):
         assert config.current().record.study == "scoped"
         with config.overridden("record.study", "override"):
             assert config.current().record.study == "override"
     assert config.current().record.study == "process"
-    # The raw env read before the config made the env win over set_override and the scoped env.
-    monkeypatch.setenv("HPCAGENT_BENCH_RUNTIME_BACKEND", "apptainer")
+    run_config({"runtime.backend": "apptainer"})
     with config.overridden("runtime.backend", ContainerRuntime.PODMAN):
         assert containers.resolve_backend() is ContainerRuntime.PODMAN
 
 
-def test_the_agent_rootfs_reads_the_config_env_and_defaults_to_writable(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``writable`` is the default (today's launch behaviour); ``read-only`` is the one opt-in spelling, and the
-    cluster seam (container_runtime.sh) validates the same variable's same spellings."""
-    monkeypatch.delenv("HPCAGENT_BENCH_ISOLATION_AGENT_ROOTFS", raising=False)
+def test_a_child_inherits_the_scoped_and_overridden_keys_through_its_run_file(run_config: RunFileWriter) -> None:
+    """A spawned child reads only the run file its environment names: a scope or an override reaches it as a frozen
+    copy holding both, and outside them it gets the process's own file."""
+    own = run_config({"record.study": "process"})
+    assert config.environment()[config.RUN_ENV] == str(own)
+    with config.scoped({"record.study": "scoped"}), config.overridden("measurement.repeat", 7):
+        child = pathlib.Path(config.environment()[config.RUN_ENV])
+        assert child != own
+        tree = config.run_config(child)
+        assert (tree["record"]["study"], tree["measurement"]["repeat"]) == ("scoped", 7)
+        assert not os.access(child, os.W_OK)
+
+
+def test_the_agent_rootfs_reads_the_run_file_and_defaults_to_writable(run_config: RunFileWriter) -> None:
+    """``writable`` is the default (today's launch behaviour); ``read-only`` is the one opt-in spelling."""
     assert config.current().isolation.agent_rootfs is AgentRootfs.WRITABLE
     assert AgentRootfs.READ_ONLY.text == "read-only"
-    monkeypatch.setenv("HPCAGENT_BENCH_ISOLATION_AGENT_ROOTFS", "read-only")
+    run_config({"isolation.agent_rootfs": "read-only"})
     assert config.current().isolation.agent_rootfs is AgentRootfs.READ_ONLY
 
 
-def test_the_agent_worker_count_honours_an_override_over_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HPCAGENT_BENCH_AGENT_WORKERS", "7")
+def test_the_agent_worker_count_honours_an_override_over_the_run_file(run_config: RunFileWriter) -> None:
+    run_config({"agent.workers": 7})
     with config.overridden("agent.workers", 3):
         assert pipeline.agent_workers([None], ["http://judge"]) == 3
     # A null count is one worker per endpoint.
-    monkeypatch.delenv("HPCAGENT_BENCH_AGENT_WORKERS")
+    run_config({"agent.workers": None})
     assert pipeline.agent_workers([None, None], ["a", "b", "c"]) == 3
 
 
@@ -381,13 +351,10 @@ def test_config_yaml_names_exactly_the_model_keys() -> None:
 
 
 @pytest.mark.smoke
-def test_an_env_overlay_reaches_readers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """End to end: env layer -> validated model -> readers."""
-    monkeypatch.setenv("HPCAGENT_BENCH_MEASUREMENT_REPEAT", "7")
-    monkeypatch.setenv("HPCAGENT_BENCH_RECORD_LOG_ATTEMPTS", "off")
-    monkeypatch.setenv("HPCAGENT_BENCH_MPI_LAUNCHER", "srun,--mpi=pmi2,-n")
+def test_a_run_file_reaches_readers(run_config: RunFileWriter) -> None:
+    """End to end: run file -> validated model -> readers."""
+    run_config({"measurement.repeat": 7, "record.log_attempts": False, "mpi.launcher": ["srun", "--mpi=pmi2", "-n"]})
     assert timing.measurement_repeat() == 7
     assert config.current().record.log_attempts is False
     assert scoring_mpi.mpi_launch_cfg().launcher == ["srun", "--mpi=pmi2", "-n"]
     assert config.get("measurement.repeat") == 7
-    assert config.env_name("measurement.quiescence.residual_ns") == "HPCAGENT_BENCH_MEASUREMENT_QUIESCENCE_RESIDUAL_NS"

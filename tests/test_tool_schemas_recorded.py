@@ -4,12 +4,17 @@
 (key order included), still validate, and accept the old CPF dialect spellings."""
 
 import json
+import pathlib
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import pytest
 from hpcagent_agent.tools import registry
 
 from tests.fresh_module import fresh
+
+#: The ``run_config`` fixture: set config keys for this test and its children.
+RunConfig = Callable[[Mapping[str, object]], pathlib.Path]
 
 #: ``canonical_parallel_form.INPUT_SCHEMA`` as 123060f79 wrote it by hand, with the GPU dialect stated correctly.
 RECORDED_CPF: dict[str, Any] = {
@@ -46,11 +51,13 @@ RECORDED_SEARCH: dict[str, Any] = {
 }
 
 
-def test_tools_list_shows_the_recorded_schemas_byte_for_byte(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_tools_list_shows_the_recorded_schemas_byte_for_byte(
+    monkeypatch: pytest.MonkeyPatch, run_config: RunConfig
+) -> None:
     with monkeypatch.context() as packet:
         packet.setenv("HPCAGENT_BENCH_PACKET_TOOLS", "canonical_parallel_form,search")
         # `search` is open-world: served only where the setup's network policy is open.
-        packet.setenv("HPCAGENT_BENCH_AGENT_NETWORK", "open")
+        run_config({"agent.network": "open"})
         server = fresh("mcp_server")
         listed = {
             tool.name: json.dumps(tool.model_dump(mode="json", by_alias=True)["inputSchema"])
@@ -65,14 +72,13 @@ def test_tools_list_shows_the_recorded_schemas_byte_for_byte(monkeypatch: pytest
 def test_a_dialect_is_read_whatever_its_case_and_cpp_is_cxx(
     monkeypatch: pytest.MonkeyPatch, asked: str, sent: str
 ) -> None:
-    monkeypatch.delenv("HPCAGENT_BENCH_CPF_HINTS", raising=False)
     tool = fresh("canonical_parallel_form")
     queries: list[dict[str, str]] = []
     monkeypatch.setattr(tool.http_json, "assigned_kernel", lambda payload: "k")
     monkeypatch.setattr(tool.http_json, "get_judge", lambda path, query: queries.append(query) or {"verdict": "ok"})
     answer = registry.REGISTRY["canonical_parallel_form"].run({"dialect": asked})
     assert answer["verdict"] == "ok"
-    assert queries == [{"language": sent}]
+    assert queries == [{"language": sent, "hints": "proofs"}]
 
 
 def test_an_unknown_dialect_and_a_search_without_a_query_are_still_refused() -> None:

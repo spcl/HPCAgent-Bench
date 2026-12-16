@@ -13,18 +13,17 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import TextIO, cast
 
-from hpcagent_agent import knowledge, network_policy, plugins, prompt_blocks, submission_mode
+from hpcagent_agent import knowledge, plugins, prompt_blocks, run_config, submission_mode
 from hpcagent_agent.driver import (
     harnesses,
 )
 from hpcagent_agent.driver.driver_env import (
     AGENT_CRASH_ATTEMPTS,
-    AGENT_EFFORT,
     AGENT_START_STAGGER_MAX_SECONDS,
     AGENT_START_STAGGER_SECONDS,
     DRIVER_STARTED_ENV,
     MCP_SERVER_NAME,
-    RECORD_DEVICE_DEFAULT,
+    agent_effort,
     agent_env_allowed,
     build_command_text,
     build_list_status_text,
@@ -35,13 +34,14 @@ from hpcagent_agent.driver.driver_env import (
     plugin_mcp_names,
     problem_slot,
     problem_text,
+    record_device,
     request_actions_env,
     resolve_shared_file,
     tool_registry,
 )
 from hpcagent_agent.driver.driver_launch import (
-    DEFAULT_CLAUDE_MAX_TURNS,
     AgentState,
+    claude_max_turns,
     submission_graded,
     watch_dead_stream,
     watch_output_budget,
@@ -51,7 +51,6 @@ from hpcagent_agent.driver.driver_launch import (
 from hpcagent_agent.driver.driver_problems import Problem, ProblemValue
 from hpcagent_agent.driver.driver_records import (
     KNOWLEDGE_USAGE_NAME,
-    PROMPT_LAYER_ENVS,
     RC_API_TIMEOUT,
     RC_CONTEXT,
     RC_MCP_UNAVAILABLE,
@@ -65,12 +64,12 @@ from hpcagent_agent.driver.driver_records import (
     budget_text,
     budget_tokens,
     clear_for_relaunch,
+    prompt_layer_sources,
     skill_reminder,
 )
 from hpcagent_agent.driver.driver_sandbox import WorkerNetwork, terminate
 from hpcagent_agent.driver.harnesses import Closing, Harness
 from hpcagent_agent.tools import http_json
-from hpcagent_agent.tools import score as score_tool
 
 __all__ = [
     "BLANK_RUN",
@@ -144,7 +143,7 @@ def render_prompt(problem: Problem, runtime: pathlib.Path, shared_note: str) -> 
     # The setup's prompt.md, resolved from its overlays by the launcher (prompt_blocks.resolved); without one the
     # payload's own base prompt.
     staged = resolve_shared_file("prompt.md")
-    layered = [name for name in PROMPT_LAYER_ENVS if os.environ.get(name, "").strip()]
+    layered = [source for source, names in prompt_layer_sources().items() if names]
     if layered and not staged.is_file():
         raise RuntimeError(
             f"{', '.join(layered)} name prompt overlays but no prompt.md is staged: the agent would run on the base "
@@ -162,7 +161,7 @@ def render_prompt(problem: Problem, runtime: pathlib.Path, shared_note: str) -> 
             skill_reminder(
                 task,
                 str(problem.get("language") or ""),
-                os.environ.get("HPCAGENT_BENCH_RECORD_DEVICE") or RECORD_DEVICE_DEFAULT,
+                record_device(),
                 harnesses.selected_harness(),
             ),
         )
@@ -191,18 +190,13 @@ def render_prompt(problem: Problem, runtime: pathlib.Path, shared_note: str) -> 
 
 
 def mcp_setup_env(workdir: pathlib.Path) -> dict[str, str]:
-    """The network-policy, knowledge, ``/score`` ``info`` and prompt-variant keys the MCP server must read as the
-    driver did, declared only when the setup sets them (a setup that names none gets the ``mcp.json`` it always
-    got)."""
-    keys = (
-        network_policy.KEY,
-        network_policy.ALLOW_ENV,
-        knowledge.KEY,
-        score_tool.INFO_ENV,
-        prompt_blocks.OVERLAYS_ENV,
-    )
-    declared = {key: value for key in keys if (value := os.environ.get(key, "").strip())}
-    if knowledge.KEY in declared:
+    """What the MCP server reads as the driver did: the run file (``$HPCAGENT_BENCH_RUN``, the one source of every
+    config key) when the driver has one, and the knowledge usage log when the setup names a knowledge base."""
+    declared: dict[str, str] = {}
+    run = run_config.run_path(os.environ)
+    if run is not None:
+        declared[run_config.RUN_ENV] = str(run)
+    if knowledge.roots(os.environ):
         declared[knowledge.USAGE_ENV] = str((workdir / KNOWLEDGE_USAGE_NAME).absolute())
     return declared
 
@@ -253,8 +247,9 @@ def agent_environment(
     environment = {name: value for name, value in os.environ.items() if agent_env_allowed(name) or name in settings}
     # Authoritative over the shared settings.json effortLevel. An EMPTY AGENT_EFFORT means the model takes no level:
     # pop the variable so the request carries no effort field.
-    if AGENT_EFFORT:
-        environment["CLAUDE_CODE_EFFORT_LEVEL"] = AGENT_EFFORT
+    effort = agent_effort()
+    if effort:
+        environment["CLAUDE_CODE_EFFORT_LEVEL"] = effort
     else:
         environment.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
     environment["KERNEL"] = str(problem.get("kernel", ""))
@@ -437,9 +432,9 @@ def set_aside_crash(harness: Harness, workdir: pathlib.Path, crash_attempts: int
 
 
 def hit_turn_cap(turns: int) -> bool:
-    """Whether a claude run used all of its --max-turns (``$HPCAGENT_BENCH_AGENT_CLAUDE_MAX_TURNS``); a runner has
+    """Whether a claude run used all of its --max-turns (``agent.claude.max_turns``); a runner has
     none."""
-    turn_cap = os.environ.get("HPCAGENT_BENCH_AGENT_CLAUDE_MAX_TURNS", DEFAULT_CLAUDE_MAX_TURNS)
+    turn_cap = claude_max_turns()
     return turn_cap.strip().isdigit() and turns >= int(turn_cap) > 0
 
 

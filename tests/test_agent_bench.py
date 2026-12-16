@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from hpcagent_bench import languages_build, paths
+from hpcagent_bench import config, languages_build, paths
 from hpcagent_bench.categories import Baseline, Language, Preset, Residency, SourceMode, Track
 from hpcagent_bench.harness import grade_candidate
 from hpcagent_bench.harness.agent import ClaudeAgent, StubAgent, reference_source
@@ -17,6 +17,7 @@ from hpcagent_bench.harness.requests_api import Requests
 from hpcagent_bench.harness.scoring import score
 from hpcagent_bench.harness.task import Task, expand_tasks
 from hpcagent_bench.support.bindings.stubs import STUB_BODY
+from tests.conftest import run_file_values, write_run_file
 from tests.own_process import fresh_interpreter
 from tests.port_toolchain import gcc_available
 
@@ -276,7 +277,6 @@ def test_score_segfaulting_kernel_is_scored_not_fatal() -> None:
 
 
 def test_score_hanging_kernel_times_out() -> None:
-    import os
     import shutil
 
     if not shutil.which("gcc"):
@@ -284,17 +284,10 @@ def test_score_hanging_kernel_times_out() -> None:
     from hpcagent_bench.harness.scoring import score
 
     task = Task("gemm", SourceMode.RESTRICTED, Language.C)
-    prev = os.environ.get("HPCAGENT_BENCH_TIMEOUTS_KERNEL_S")
-    os.environ["HPCAGENT_BENCH_TIMEOUTS_KERNEL_S"] = "2"  # don't wait the 180s default
-    try:
+    with config.overridden("timeouts.kernel_s", 2):  # don't wait the 180s default
         result = score(
             Submission(language=Language.C, source=_HANG_GEMM_C), task, preset=Preset.S, repeat=1, hidden=False
         )
-    finally:
-        if prev is None:
-            os.environ.pop("HPCAGENT_BENCH_TIMEOUTS_KERNEL_S", None)
-        else:
-            os.environ["HPCAGENT_BENCH_TIMEOUTS_KERNEL_S"] = prev
     assert result.build_ok
     assert not result.correct
     assert "exceeded" in result.detail.lower() or "native call" in result.detail.lower()
@@ -332,12 +325,8 @@ def test_score_memory_cap_enforced() -> None:
     # OMP_STACKSIZE stack per thread the process may run (native_slot.thread_stack_reserve), and at the
     # suite's 512 MiB that reserve alone admitted the 1 GiB malloc below: the kernel ran, and failed only
     # as a numeric mismatch. The same launch tests/test_kernel_memory_cap.py gives its over-budget kernels.
-    env = {
-        "HPCAGENT_BENCH_LIMITS_KERNEL_MEMORY_GB": "0.125",
-        "HPCAGENT_BENCH_LIMITS_THREAD_STACK_MB": "1",
-        "HPCAGENT_BENCH_LIMITS_THREAD_RESERVE_MB": "1",
-        "OMP_STACKSIZE": "1M",
-    }
+    limits = {"limits.kernel_memory_gb": 0.125, "limits.thread_stack_mb": 1, "limits.thread_reserve_mb": 1}
+    env = {config.RUN_ENV: str(write_run_file({**run_file_values(), **limits})), "OMP_STACKSIZE": "1M"}
     result = fresh_interpreter(score_memhog_gemm, env=env)
     assert result.build_ok
     assert not result.correct

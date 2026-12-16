@@ -46,15 +46,15 @@ def paired_setups_fixture() -> ModuleType:
 def unrecorded_limits_are_flagged(monkeypatch: pytest.MonkeyPatch) -> None:
     """The synthetic observations here record no episode limits, so they are read as a database from before the
     limits were recorded is: ``budgets.matched_limits`` flag (strict refuses unrecorded limits)."""
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
+    config.set_override("budgets.matched_limits", "flag")
 
 
 @pytest.fixture(name="plain")
 def plain_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     """The pair table without the protocol's default columns (``statistics.equivalence`` false,
     ``budgets.matched_tasks`` off), for a test of other columns."""
-    monkeypatch.setenv("HPCAGENT_BENCH_STATISTICS_EQUIVALENCE", "false")
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "off")
+    config.set_override("statistics.equivalence", "false")
+    config.set_override("budgets.matched_tasks", "off")
 
 
 def graded(
@@ -600,7 +600,7 @@ def test_include_incomplete_keeps_a_pair_missing_tag_coverage(
 ) -> None:
     """The flag is the escape hatch: the same short setup, and the pair survives (paired over the kernels both
     ran, which ``budgets.matched_tasks`` flag allows and its default strict refuses)."""
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "flag")
+    config.set_override("budgets.matched_tasks", "flag")
     rows: list[dict[str, object]] = []
     for kernel in ("k1", "k2", "k3"):
         rows += episode("a", kernel, 2.0, 100.0)
@@ -1144,8 +1144,8 @@ def test_the_protocol_columns_are_appended_and_every_other_column_keeps_its_byte
     )
     arguments = ["--observations", str(equivalence_study(tmp_path)), *EQUIVALENCE_PAIRS]
     paired_setups.main([*arguments, "--out", str(extended), "--setups-out", str(setups_extended)])
-    monkeypatch.setenv("HPCAGENT_BENCH_STATISTICS_EQUIVALENCE", "false")
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "off")
+    config.set_override("statistics.equivalence", "false")
+    config.set_override("budgets.matched_tasks", "off")
     paired_setups.main([*arguments, "--out", str(plain), "--setups-out", str(setups_plain)])
     before, after = plain.read_text().splitlines(), extended.read_text().splitlines()
     assert before[0].split(",") == [*paired_setups.PAIR_COLUMNS, *paired_setups.SENSITIVITY_COLUMNS]
@@ -1372,7 +1372,7 @@ def test_the_population_columns_name_the_n_behind_each_ratio(
 ) -> None:
     out = tmp_path / "pairs.csv"
     arguments = ["--observations", str(unmatched_study(tmp_path)), "--pair", "a,b", "--family", "f"]
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "flag")
+    config.set_override("budgets.matched_tasks", "flag")
     paired_setups.main([*arguments, "--include-incomplete", "--out", str(out)])
     table = pd.read_csv(out)
     assert list(table.columns) == [
@@ -1422,7 +1422,7 @@ def test_an_unsolved_kernel_is_out_of_the_speed_ratio_and_in_the_cost_ratio(
     assert legs.rho_population.to_dict() == {"speedup": "both-solved", "tokens": "both-tokens"}
     assert legs.n_pairs.to_dict() == {"speedup": 6, "tokens": 8}
     assert legs.loc["speedup", "rho"] == pytest.approx(2.0)
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "flag")
+    config.set_override("budgets.matched_tasks", "flag")
     paired_setups.main([*arguments, "--policy", "served"])
     served = pd.read_csv(out).set_index("leg")
     assert served.loc["speedup", "rho_population"] == "both-run"
@@ -1480,9 +1480,9 @@ def test_unmatched_task_sets_are_refused_by_default_flagged_or_unchecked(
     ]
     with pytest.raises(SystemExit, match=r"matched_tasks = strict refuses .*\na,b ran different kernels \(6 shared\)"):
         paired_setups.main(arguments)
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "flag")
+    config.set_override("budgets.matched_tasks", "flag")
     paired_setups.main(arguments)
     assert "note: a,b ran different kernels (6 shared): only a 1 ['k7']; only b 1 ['k8']" in capsys.readouterr().err
-    monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_TASKS", "off")
+    config.set_override("budgets.matched_tasks", "off")
     paired_setups.main(arguments)
     assert "ran different kernels" not in capsys.readouterr().err

@@ -461,7 +461,7 @@ def test_lists_and_maps_keep_their_shape(tmp_path: pathlib.Path) -> None:
     keys = {"grading": {"seal_hide": ["/a", "/b"]}, "mpi": {"env": {"FOO": "bar"}}}
     _, text, doc = compiled(tmp_path, {"config": keys})
     assert doc["config"] == keys
-    assert config.parse_env("grading.seal_hide", launch_env_of(text)["HPCAGENT_BENCH_GRADING_SEAL_HIDE"]) == (
+    assert run_file.launch_value("grading.seal_hide", launch_env_of(text)["HPCAGENT_BENCH_GRADING_SEAL_HIDE"]) == (
         "/a",
         "/b",
     )
@@ -471,7 +471,10 @@ def test_multiple_coded_capabilities_serialize_as_text(tmp_path: pathlib.Path) -
     _, text, doc = compiled(tmp_path, {"config": {"requests": {"allow": ["load", "layout"]}}})
     allow = launch_env_of(text)["HPCAGENT_BENCH_REQUESTS_ALLOW"]
     assert allow == "load,layout"
-    assert config.parse_env("requests.allow", allow) == (config.RequestCapability.LOAD, config.RequestCapability.LAYOUT)
+    assert run_file.launch_value("requests.allow", allow) == (
+        config.RequestCapability.LOAD,
+        config.RequestCapability.LAYOUT,
+    )
     assert doc["config"] == {"requests": {"allow": ["load", "layout"]}}
 
 
@@ -492,7 +495,7 @@ def test_oracle_overrides_pydantic_values_serialize(tmp_path: pathlib.Path) -> N
     _, text, doc = compiled(tmp_path, {"config": keys})
     assert doc["config"] == keys
     rendered = launch_env_of(text)["HPCAGENT_BENCH_ORACLE_OVERRIDES"]
-    assert config.parse_env("oracle.overrides", rendered) == config.validate_value(
+    assert run_file.launch_value("oracle.overrides", rendered) == config.validate_value(
         "oracle.overrides", {"jacobi_2d": {"compile_timeout_s": 30}}
     )
 
@@ -528,11 +531,27 @@ def test_a_key_var_ref_travels_but_no_material(tmp_path: pathlib.Path) -> None:
 
 @pytest.mark.parametrize(
     "key",
-    ["INFERENCE_SERVICE_KEY_ENV", "OPENAI_KEY", "SOME_PASSWD", "MY_PASSPHRASE", "AWS_ACCESS_KEY_ID", "DB_CREDENTIAL"],
+    [
+        "INFERENCE_SERVICE_KEY_ENV",
+        "OPENAI_KEY",
+        "SOME_PASSWD",
+        "MY_PASSPHRASE",
+        "AWS_ACCESS_KEY_ID",
+        "DB_CREDENTIAL",
+        "HF_TOKEN",
+        "GITHUB_TOKEN_FILE",
+    ],
 )
 def test_a_literal_under_a_secret_carrier_name_is_refused(tmp_path: pathlib.Path, key: str) -> None:
     why = run_err(tmp_path, {"extra_env": {key: "sk-live-123"}})
     assert f"extra_env.{key}" in why and "key-var reference" in why
+
+
+def test_a_token_count_is_no_secret(tmp_path: pathlib.Path) -> None:
+    """Reproducer (experiment-file branch): ``AGENT_MAX_TOKENS`` matched the ``token`` secret name, so its refusal
+    named key material instead of the run-protocol key it is."""
+    why = run_err(tmp_path, {"extra_env": {"AGENT_MAX_TOKENS": "300000"}})
+    assert "secret" not in why and "run-protocol key" in why
 
 
 def test_a_key_file_path_under_a_carrier_name_is_refused(tmp_path: pathlib.Path) -> None:

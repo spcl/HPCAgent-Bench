@@ -12,13 +12,16 @@ hardware and node shape), ``run`` (what runs), ``config`` (the ``config.yaml`` k
 import argparse
 import copy
 import inspect
+import json
 import math
 import os
 import pathlib
 import re
+import shlex
 import sys
+import types
 from collections.abc import Mapping
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal, Union, get_args, get_origin
 
 import pydantic
 import yaml
@@ -47,10 +50,16 @@ __all__ = [
     "Resources",
     "Run",
     "Scheduler",
+    "derive",
+    "freeze",
     "is_secret_ref",
+    "launch_value",
     "load",
     "main",
+    "resolved_tree",
+    "shell_declarations",
     "template",
+    "write_run",
 ]
 
 
@@ -314,9 +323,9 @@ def check_packet(spec: str) -> None:
 
 
 #: A key naming one of these carries key material, or names the carrier that holds it (``*_KEY_ENV``, ``*_KEY_FILE``,
-#: a bare trailing ``key``), unless its value is a key-var reference.
+#: a bare trailing ``key`` or ``token``), unless its value is a key-var reference. A count of tokens is no secret.
 SECRET_KEY = re.compile(
-    r"secret|api[_-]?key|access[_-]?key|token|password|passwd|passphrase|credential|private[_-]?key"
+    r"secret|api[_-]?key|access[_-]?key|token([_-](env|file))?$|password|passwd|passphrase|credential|private[_-]?key"
     r"|(?<![A-Za-z0-9])keys?[_-](env|file)(?![A-Za-z0-9])|(?<![A-Za-z0-9])keys?$",
     re.IGNORECASE,
 )
@@ -563,15 +572,156 @@ def template(edits: Mapping[str, object] | None = None, header: str = "") -> str
     return "\n".join(lines) + "\n"
 
 
+#: The texts a launch env file spells a nullable key's null with.
+NULL_TEXTS = frozenset({"", "null", "none"})
+#: The annotation origins a launch env file spells as a comma list (or a JSON array).
+SEQUENCE_ORIGINS = (tuple, list, frozenset, set)
+
+
+def launch_value(dotted: str, text: str) -> object:
+    """Key ``dotted`` as a setup's launch env file spells it (the composition of protocol.yaml, the site layers and the
+    packets, under the key's :func:`hpcagent_bench.config.env_name`), validated: a mapping or a ``[...]`` list is
+    JSON, another list a comma list, a null ``""``/``null``/``none``."""
+    annotation: Any = config.FIELDS[dotted].annotation
+    nullable = get_origin(annotation) in (Union, types.UnionType) and type(None) in get_args(annotation)
+    if nullable:
+        annotation = next(arg for arg in get_args(annotation) if arg is not type(None))
+    stripped = text.strip()
+    origin = get_origin(annotation)
+    try:
+        if nullable and stripped.lower() in NULL_TEXTS:
+            return config.validate_value(dotted, None)
+        if origin is dict or (origin in SEQUENCE_ORIGINS and stripped.startswith("[")):
+            return config.adapter(dotted).validate_json(stripped)
+        if origin in SEQUENCE_ORIGINS:
+            items = [item.strip() for item in stripped.split(",")] if stripped else []
+            if any(not item for item in items):
+                raise ValueError(f"an empty item in {text!r}")
+            return config.validate_value(dotted, items)
+        return config.validate_value(dotted, stripped)
+    except ValueError as exc:
+        raise ExperimentFileError(f"{config.env_name(dotted)}={text!r} is not a valid {dotted}: {exc}") from exc
+
+
+#: Launch env name -> its dotted key, for every config key.
+LAUNCH_NAMES = {config.env_name(dotted): dotted for dotted in config.FIELDS}
+
+
+def freeze(env_file: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
+    """Freeze run file ``out`` from a setup's launch env file: every line naming a config key sets it over
+    config.yaml's tree (the last line of a key wins, as sourcing the file does); ``out``."""
+    tree = copy.deepcopy(yaml_defaults())
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        name, sep, text = line.partition("=")
+        dotted = LAUNCH_NAMES.get(name.strip()) if sep else None
+        if dotted is not None:
+            config.nest(tree, dotted, config.jsonable(launch_value(dotted, shell_word(text))))
+    return write_run(out, tree)
+
+
+def shell_word(text: str) -> str:
+    """An env-file value as sourcing it yields: one shell word, its quotes removed (``''`` for an empty value)."""
+    words = shlex.split(text) if text.strip() else []
+    return words[0] if len(words) == 1 else text
+
+
+def write_run(path: pathlib.Path, tree: Mapping[str, Any]) -> pathlib.Path:
+    """Freeze run file ``path`` (read-only) holding the ``config`` block ``tree``, validated whole; ``path``."""
+    Settings.model_validate(tree)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"config": config.jsonable(tree)}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    path.chmod(0o444)
+    return path
+
+
+def resolved_tree(run: pathlib.Path) -> dict[str, Any]:
+    """Every key run file ``run`` resolves to, as JSON data (the grading profile applied)."""
+    return config.resolve(run, config.NO_SCOPE, config.OverrideState(0, ())).model_dump(mode="json")
+
+
+def assignment_value(dotted: str, text: str) -> object:
+    """The value ``text`` assigns to leaf ``dotted``: JSON when it parses (a number, a list, a mapping, ``null``),
+    else the text itself, validated by the leaf."""
+    try:
+        value: object = json.loads(text)
+    except ValueError:
+        value = text
+    return config.validate_value(dotted, value)
+
+
+def derive(run: pathlib.Path, out: pathlib.Path, assignments: list[str]) -> pathlib.Path:
+    """Freeze ``out``: run file ``run`` with ``dotted=value`` assignments over it (what a launch step computes at
+    run time, for its children); ``out``."""
+    tree = resolved_tree(run)
+    for assignment in assignments:
+        dotted, sep, text = assignment.partition("=")
+        if not sep:
+            raise ExperimentFileError(f"derive: {assignment!r} is no dotted.key=value")
+        config.nest(tree, dotted, config.jsonable(assignment_value(dotted, text)))
+    return write_run(out, tree)
+
+
+def shell_text(value: object) -> str:
+    """``value`` as a shell reader of a run-file key sees it: a boolean ``true``/``false``, null empty, a list or a
+    mapping JSON, else its text."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple, dict)):
+        return json.dumps(value, separators=(",", ":"))
+    return str(value)
+
+
+def shell_declarations(run: pathlib.Path) -> str:
+    """One ``declare -r +x NAME='value'`` per key run file ``run`` resolves, named ``HPCAGENT_BENCH_`` + the dotted
+    key upper-cased: read-only and never exported, so a child process reads the run file and nothing else."""
+    tree = resolved_tree(run)
+    lines = []
+    for dotted in config.FIELDS:
+        node: Any = tree
+        for part in dotted.split("."):
+            node = node[part]
+        lines.append(f"declare -r +x {config.env_name(dotted)}={shlex.quote(shell_text(node))}")
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
-    """``hpcagent-bench experiment template [--out FILE]`` and ``check FILE``."""
+    """``hpcagent-bench experiment template [--out FILE]`` and ``check FILE``; for launch scripts ``shell RUN`` and
+    ``derive --out OUT RUN dotted=value...``."""
     parser = argparse.ArgumentParser(prog="hpcagent-bench experiment", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     write = sub.add_parser("template", help="write the experiment file template (stdout without --out)")
     write.add_argument("--out", type=pathlib.Path, help="the file to write; refused when it exists")
     check = sub.add_parser("check", help="validate an experiment file")
     check.add_argument("file", type=pathlib.Path)
+    shell = sub.add_parser("shell", help="a run file's keys as read-only shell declarations, for eval")
+    shell.add_argument("run", type=pathlib.Path)
+    frozen = sub.add_parser("freeze", help="freeze a setup's launch env file into a run file; prints its path")
+    frozen.add_argument("--out", type=pathlib.Path, required=True)
+    frozen.add_argument("env", type=pathlib.Path)
+    derived = sub.add_parser("derive", help="freeze a run file with assignments over another; prints its path")
+    derived.add_argument("--out", type=pathlib.Path, required=True)
+    derived.add_argument("run", type=pathlib.Path)
+    derived.add_argument("assignments", nargs="*")
     args = parser.parse_args(argv)
+    if args.command == "shell":
+        sys.stdout.write(shell_declarations(args.run))
+        return 0
+    if args.command == "freeze":
+        try:
+            print(freeze(args.env, args.out))
+        except (ExperimentFileError, pydantic.ValidationError) as exc:
+            print(f"run file: {args.env}: {exc}", file=sys.stderr)
+            return 2
+        return 0
+    if args.command == "derive":
+        try:
+            print(derive(args.run, args.out, args.assignments))
+        except (ExperimentFileError, KeyError, ValueError) as exc:
+            print(f"run file: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if args.command == "template":
         text = template()
         if args.out is None:

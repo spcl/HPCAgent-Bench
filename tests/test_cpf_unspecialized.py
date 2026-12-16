@@ -43,12 +43,11 @@ def test_specialization_moves_the_canonical_and_form_keys_of_either_shape(form: 
 
 
 def test_the_specialize_switch_is_the_config_key_the_nospec_packet_sets() -> None:
-    assert config.env_name(cpf_cache.SPECIALIZE_CONFIG_KEY) == cpf_cache.SPECIALIZE_ENV
     resolved = packets.resolve("cpf-gpu-lean-nospec", "hip", environ={"HPCAGENT_BENCH_CPF_CACHE": "/views/dropin"})
     assert resolved.skills == ("cpf-gpu-lean",)
     env = dict(resolved.env)
-    assert env[cpf_cache.FORM_ENV] == "lean"
-    assert config.parse_env(cpf_cache.SPECIALIZE_CONFIG_KEY, env[cpf_cache.SPECIALIZE_ENV]) is False
+    assert env["HPCAGENT_BENCH_CPF_FORM"] == "lean"
+    assert env["HPCAGENT_BENCH_CPF_SPECIALIZE"] == "false"
 
 
 def test_the_nospec_note_reads_the_unspecialized_form(monkeypatch: pytest.MonkeyPatch) -> None:

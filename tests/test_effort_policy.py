@@ -8,13 +8,18 @@ are the top of their own ladder. The policy is one rule over a declared ladder, 
 narrower client needs is the same rule over the part of the ladder that client can spell.
 """
 
+import pathlib
 import subprocess
 import sys
 import types
+from collections.abc import Callable, Mapping
 
 import pytest
 
 from tests.fresh_module import DRIVER_DIR, fresh
+
+#: The ``run_config`` fixture: set config keys for this test and its children.
+RunConfig = Callable[[Mapping[str, object]], pathlib.Path]
 
 SCRIPT = DRIVER_DIR / "effort.py"
 #: A client that types the field as a Literal without ``max``; anything else fails validation.
@@ -59,18 +64,19 @@ def test_a_model_with_no_ladder_is_sent_no_field_rather_than_a_guessed_rung(effo
 
 
 def test_an_unknown_policy_refuses_instead_of_falling_back_to_a_rung(effort: types.ModuleType) -> None:
-    """A typo in AGENT_EFFORT_POLICY that silently resolved to the top rung would report an experiment
+    """A typo in agent.effort_policy that silently resolved to the top rung would report an experiment
     as run at a level nobody chose."""
     with pytest.raises(SystemExit):
         effort.resolve("low medium xhigh", "maximum")
 
 
 @pytest.mark.parametrize(("ladder", "rung"), [("low medium xhigh", "xhigh"), ("low medium high", "high"), ("", "")])
-def test_the_launcher_reads_the_same_rung_off_the_environment(ladder: str, rung: str) -> None:
-    """run_cluster.sh shells out to this file, so the CLI and the import must not drift apart."""
+def test_the_launcher_reads_the_same_rung_off_the_run_file(ladder: str, rung: str, run_config: RunConfig) -> None:
+    """The launcher shells out to this module, so the CLI and the import must not drift apart."""
+    run_file = run_config({"agent.effort_ladder": ladder})
     done = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        env={"HPCAGENT_BENCH_AGENT_EFFORT_LADDER": ladder, "PATH": "/usr/bin:/bin"},
+        [sys.executable, "-m", "hpcagent_agent.driver.effort"],
+        env={"HPCAGENT_BENCH_RUN": str(run_file), "PYTHONPATH": str(SCRIPT.parents[2]), "PATH": "/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=True,

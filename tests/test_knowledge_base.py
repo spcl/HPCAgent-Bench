@@ -6,16 +6,21 @@ with its hash in every episode record so two setups that differ in their documen
 
 import json
 import pathlib
+from collections.abc import Callable, Mapping
 from types import ModuleType
 
 import pytest
 from hpcagent_agent import knowledge
+from hpcagent_agent import run_config as run_config_module
 from hpcagent_agent.driver import driver_env, driver_prompt, driver_records, driver_sandbox
 from hpcagent_agent.tools import knowledge_read, knowledge_search, mcp_server, registry
 
 from hpcagent_bench import study_tags
 from hpcagent_bench.harness import episodes
 from tests.fresh_module import fresh
+
+#: The ``run_config`` fixture: set config keys for this test and its children.
+RunConfig = Callable[[Mapping[str, object]], pathlib.Path]
 
 #: A three-document sample written for this test, in the shape of an instruction-set reference.
 ARITHMETIC = """\
@@ -214,10 +219,10 @@ def test_read_opens_only_the_bases_own_text_documents(base_dir: pathlib.Path, do
 
 
 def test_the_tools_answer_from_the_setups_base_and_log_what_they_returned(
-    base_dir: pathlib.Path, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    base_dir: pathlib.Path, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, run_config: RunConfig
 ) -> None:
     usage = tmp_path / "knowledge-usage.jsonl"
-    monkeypatch.setenv(knowledge.KEY, str(base_dir))
+    run_config({knowledge.CONFIG_KEY: str(base_dir)})
     monkeypatch.setenv(knowledge.USAGE_ENV, str(usage))
     found = knowledge_search.run({"query": "cvt.rn.f32.f64", "limit": 1})
     assert found["ok"] is True
@@ -244,18 +249,20 @@ def test_the_tools_answer_from_the_setups_base_and_log_what_they_returned(
 
 
 def test_the_tools_say_so_when_the_run_has_no_base_or_a_broken_one(
-    base_dir: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    base_dir: pathlib.Path, monkeypatch: pytest.MonkeyPatch, run_config: RunConfig
 ) -> None:
-    monkeypatch.delenv(knowledge.KEY, raising=False)
+    run_config({knowledge.CONFIG_KEY: ""})
     assert "no knowledge base" in knowledge_search.run({"query": "add"})["error"]
     assert "no knowledge base" in knowledge_read.run({"document": "notes.txt"})["error"]
     (base_dir / "notes.txt").write_text("changed\n", encoding="utf-8")
-    monkeypatch.setenv(knowledge.KEY, str(base_dir))
+    run_config({knowledge.CONFIG_KEY: str(base_dir)})
     assert "content_hash" in knowledge_search.run({"query": "add"})["error"]
     assert "content_hash" in knowledge_read.run({"document": "notes.txt"})["error"]
 
 
-def test_the_knowledge_packet_serves_both_tools_under_every_network_policy(base_dir: pathlib.Path) -> None:
+def test_the_knowledge_packet_serves_both_tools_under_every_network_policy(
+    base_dir: pathlib.Path, run_config: RunConfig
+) -> None:
     """The tools are local and say so (``open_world: false``), so the default isolating policy keeps them; the
     search tool's description names the setup's base, and no setup without the packet sees either tool."""
     assert set(study_tags.registry().packet_defs["knowledge"].tools) == {"knowledge_search", "knowledge_read"}
@@ -263,12 +270,16 @@ def test_the_knowledge_packet_serves_both_tools_under_every_network_policy(base_
     assert not {"knowledge_search", "knowledge_read"} & set(bare["served_tools"])
     assert "knowledge_search" not in bare["prompt"]
     for policy in ("none", "allowlist", "open"):
-        environ = {**KB_TOOLS, knowledge.KEY: str(base_dir), "HPCAGENT_BENCH_AGENT_NETWORK": policy}
+        environ = {
+            **KB_TOOLS,
+            run_config_module.RUN_ENV: str(run_config({knowledge.CONFIG_KEY: str(base_dir), "agent.network": policy})),
+        }
         described = mcp_server.describe(environ)
         assert {"knowledge_search", "knowledge_read"} <= set(described["served_tools"]), policy
         assert described["withheld_tools"] == [], policy
         assert "`knowledge_search`" in described["prompt"]
-    served = mcp_server.tools({**KB_TOOLS, knowledge.KEY: str(base_dir)})
+    run_file = run_config({knowledge.CONFIG_KEY: str(base_dir), "agent.network": "none"})
+    served = mcp_server.tools({**KB_TOOLS, run_config_module.RUN_ENV: str(run_file)})
     assert "`sample-isa` (version 1.0): A sample instruction reference." in served["knowledge_search"].description
     assert served["knowledge_search"].hints.annotations() == {
         "readOnlyHint": True,
@@ -279,41 +290,45 @@ def test_the_knowledge_packet_serves_both_tools_under_every_network_policy(base_
 
 @pytest.fixture(name="driver")
 def driver_fixture(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    for name in (knowledge.KEY, registry.PACKET_TOOLS_ENV, "RUN_DIR", "HPCAGENT_BENCH_AGENT_NETWORK"):
+    for name in (registry.PACKET_TOOLS_ENV, "RUN_DIR"):
         monkeypatch.delenv(name, raising=False)
     return fresh("agent_driver")
 
 
 def test_the_driver_takes_a_base_and_its_packet_together_or_not_at_all(
-    driver: ModuleType, base_dir: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    driver: ModuleType, base_dir: pathlib.Path, monkeypatch: pytest.MonkeyPatch, run_config: RunConfig
 ) -> None:
     """A base no tool serves, or tools with no base, would put an intervention in the record the agent never had."""
     assert driver_sandbox.setup_knowledge() == ()
-    monkeypatch.setenv(knowledge.KEY, str(base_dir))
+    run_config({knowledge.CONFIG_KEY: str(base_dir)})
     with pytest.raises(SystemExit, match="lacks `knowledge`"):
         driver_sandbox.setup_knowledge()
     monkeypatch.setenv(registry.PACKET_TOOLS_ENV, KB_TOOLS[registry.PACKET_TOOLS_ENV])
     driver_env.tool_registry.cache_clear()
     assert [base.manifest.name for base in driver_sandbox.setup_knowledge()] == ["sample-isa"]
-    monkeypatch.delenv(knowledge.KEY)
+    run_config({knowledge.CONFIG_KEY: ""})
     with pytest.raises(SystemExit, match=r"agent\.knowledge"):
         driver_sandbox.setup_knowledge()
     (base_dir / "notes.txt").write_text("changed\n", encoding="utf-8")
     knowledge.load.cache_clear()
-    monkeypatch.setenv(knowledge.KEY, str(base_dir))
+    run_config({knowledge.CONFIG_KEY: str(base_dir)})
     with pytest.raises(SystemExit, match="content_hash"):
         driver_sandbox.setup_knowledge()
     driver_env.tool_registry.cache_clear()
 
 
 def test_the_episode_record_names_the_base_and_the_ingest_model_reads_it(
-    driver: ModuleType, base_dir: pathlib.Path, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    driver: ModuleType,
+    base_dir: pathlib.Path,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_config: RunConfig,
 ) -> None:
-    monkeypatch.setenv(knowledge.KEY, str(base_dir))
+    run_file = run_config({knowledge.CONFIG_KEY: str(base_dir)})
     workdir = tmp_path / "worker"
     workdir.mkdir()
     declared = driver_prompt.mcp_setup_env(workdir)
-    assert declared[knowledge.KEY] == str(base_dir)
+    assert declared[run_config_module.RUN_ENV] == str(run_file)
     assert declared[knowledge.USAGE_ENV] == str(workdir / driver_records.KNOWLEDGE_USAGE_NAME)
     knowledge.log_usage("knowledge_search", 120, declared)
     network = driver_sandbox.open_worker_network(workdir, {"judge": "http://j0:8800"})
@@ -356,7 +371,11 @@ def test_the_command_line_prints_the_hash_and_checks_a_base(
 
 
 def test_a_setup_with_two_bases_searches_both_and_records_each(
-    driver: ModuleType, base_dir: pathlib.Path, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    driver: ModuleType,
+    base_dir: pathlib.Path,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_config: RunConfig,
 ) -> None:
     """``agent.knowledge`` names several directories: a search covers all of them and every hit names its base, a
     read must say which base, and the record lists each base with its own retrieval volume."""
@@ -368,7 +387,7 @@ def test_a_setup_with_two_bases_searches_both_and_records_each(
     lines.append(f"content_hash: {json.dumps(knowledge.content_hash(guide))}")
     (guide / knowledge.MANIFEST_NAME).write_text("\n".join(lines) + "\n", encoding="utf-8")
     usage = tmp_path / "usage.jsonl"
-    monkeypatch.setenv(knowledge.KEY, f"{base_dir}:{guide}")
+    run_config({knowledge.CONFIG_KEY: f"{base_dir}:{guide}"})
     monkeypatch.setenv(knowledge.USAGE_ENV, str(usage))
 
     found = knowledge_search.run({"query": "mad.lo", "limit": 5})
@@ -389,7 +408,7 @@ def test_a_setup_with_two_bases_searches_both_and_records_each(
     values = episodes.intervention_values(record)
     assert values["knowledge"] == "+".join(base.identity for base in record.knowledge_bases())
     assert values["knowledge_calls"] == 4
-    monkeypatch.setenv(knowledge.KEY, f"{base_dir},{base_dir}")
+    run_config({knowledge.CONFIG_KEY: f"{base_dir},{base_dir}"})
     with pytest.raises(knowledge.KnowledgeError, match="called the same"):
         knowledge.bases()
 

@@ -418,14 +418,14 @@ def open_worker_network(workdir: pathlib.Path, services: Mapping[str, str]) -> W
     if not sealed_run(workdir):
         if network_policy.unsealed(os.environ) is network_policy.Unsealed.REFUSE:
             raise SystemExit(
-                f"agent_driver: {network_policy.KEY}={policy.text} cannot be enforced on an unsealed run (no RUN_DIR) "
-                f"and {network_policy.UNSEALED_KEY}=refuse; run sealed, or set {network_policy.KEY}=open"
+                f"agent_driver: {network_policy.NETWORK_KEY}={policy.text} cannot be enforced on an unsealed run (no RUN_DIR) "
+                f"and {network_policy.UNSEALED_KEY}=refuse; run sealed, or set {network_policy.NETWORK_KEY}=open"
             )
         return WorkerNetwork(policy, network_policy.Enforcement.TOOLS, dict(services), (), None, {})
     try:
         named = {name: net_relay.endpoint_of(url).text for name, url in services.items()}
     except ValueError as exc:
-        raise SystemExit(f"agent_driver: {network_policy.KEY}={policy.text}: {exc}") from exc
+        raise SystemExit(f"agent_driver: {network_policy.NETWORK_KEY}={policy.text}: {exc}") from exc
     allowed = network_policy.allowed_endpoints(named.values(), os.environ)
     # The model and claude's proxy answer only their API: their other routes act on every agent at once.
     inference = {
@@ -483,12 +483,14 @@ def setup_knowledge() -> tuple[knowledge.KnowledgeBase, ...]:
     try:
         loaded = knowledge.bases(os.environ)
     except knowledge.KnowledgeError as exc:
-        raise SystemExit(f"agent_driver: {knowledge.KEY}: {exc}") from exc
+        raise SystemExit(f"agent_driver: {knowledge.CONFIG_KEY}: {exc}") from exc
     served = KNOWLEDGE_TOOLS & set(tool_registry()["served_tools"])
     if loaded and served != KNOWLEDGE_TOOLS:
-        raise SystemExit(f"agent_driver: {knowledge.KEY} names a knowledge base but the packet lacks `knowledge`")
+        raise SystemExit(
+            f"agent_driver: {knowledge.CONFIG_KEY} names a knowledge base but the packet lacks `knowledge`"
+        )
     if not loaded and served:
-        raise SystemExit(f"agent_driver: the `knowledge` packet needs {knowledge.KEY} (agent.knowledge)")
+        raise SystemExit(f"agent_driver: the `knowledge` packet needs {knowledge.CONFIG_KEY} (agent.knowledge)")
     return loaded
 
 

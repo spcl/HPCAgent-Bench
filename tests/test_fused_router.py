@@ -16,6 +16,7 @@ from hpcagent_agent import judge_key
 from hpcagent_agent.tools import http_json
 
 from hpcagent_bench import fused, paths
+from tests.conftest import RunFileWriter
 from tests.fresh_module import fresh
 from tests.optional_imports import import_or_skip
 from tests.test_fused_judge import CONTROL_SETUP, CPF_SETUP, KERNEL, fused_job_fixture, worker_token  # noqa: F401
@@ -53,7 +54,9 @@ class StubUpstream(BaseHTTPRequestHandler):
 
 
 @pytest.fixture(name="router")
-def router_fixture(fused_job: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> Iterator["TestClient"]:
+def router_fixture(
+    fused_job: dict[str, str], monkeypatch: pytest.MonkeyPatch, run_config: RunFileWriter
+) -> Iterator["TestClient"]:
     import_or_skip("fastapi")
     import_or_skip("httpx")
     from fastapi.testclient import TestClient
@@ -62,7 +65,7 @@ def router_fixture(fused_job: dict[str, str], monkeypatch: pytest.MonkeyPatch) -
     threading.Thread(target=server.serve_forever, daemon=True).start()
     module = fresh("hpcagent_bench.cluster.judge_service")
     monkeypatch.setattr(module, "UPSTREAM_URL", f"http://127.0.0.1:{server.server_port}")
-    monkeypatch.setenv("HPCAGENT_BENCH_RECORD_ENABLED", "false")
+    run_config({"record.enabled": False})
     StubUpstream.seen.clear()
     with TestClient(module.app) as client:
         yield client
@@ -121,7 +124,7 @@ def test_the_router_refuses_a_request_without_a_valid_token(
 
 
 def test_the_router_refuses_a_kernel_the_fused_episode_was_not_assigned(
-    router: "TestClient", fused_job: dict[str, str], tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    router: "TestClient", fused_job: dict[str, str], tmp_path: pathlib.Path, run_config: RunFileWriter
 ) -> None:
     """The judge grades any kernel it knows; a fused worker naming its sibling's kernel is refused like a
     single-setup one, before the grade lands in the sibling's cell."""
@@ -132,7 +135,7 @@ def test_the_router_refuses_a_kernel_the_fused_episode_was_not_assigned(
         + json.dumps({"id": 1, "kernel": KERNEL, "task": "t", "request_actions": {}})
         + "\n"
     )
-    monkeypatch.setenv("HPCAGENT_BENCH_SERVICE_WARM_PROBLEMS", str(problems))
+    run_config({"service.warm_problems": str(problems)})
     episode_id = f"{CONTROL_SETUP}.n0.p1.w0"
     headers = {http_json.EPISODE_TOKEN_HEADER: worker_token(fused_job["control"], episode_id)}
     body = {"kernel": "other_kernel", "language": "c", "source": "x", "rank": 0, "episode_id": episode_id}

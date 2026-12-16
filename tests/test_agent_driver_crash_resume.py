@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from types import ModuleType
 from typing import TextIO
 
@@ -129,13 +129,14 @@ def run_agent(
     infra_attempts: int = 0,
     stamps: dict[str, str] | None = None,
     throttle_waits: tuple[float, float] | None = None,
+    config: Mapping[str, object] | None = None,
 ) -> ModuleType:
     """One run_agent with ``spawn`` in place of the agent process (and ``start_watchers`` in place of the watchers,
     when given), ``crash_relaunch`` as ``AGENT_CRASH_RELAUNCH``, ``infra_attempts`` as the attempts earlier launches
-    lost (an ``owed run`` stamp, when nonzero), ``stamps`` on the problem and ``throttle_waits`` as THROTTLE_WAITS;
-    returns the driver it ran."""
+    lost (an ``owed run`` stamp, when nonzero), ``stamps`` on the problem, ``throttle_waits`` as THROTTLE_WAITS and ``config`` over the run file; returns
+    the driver it ran."""
     shutil.copytree(FIXTURES / "templates", root / "shared")
-    with capture.isolated(root, env):
+    with capture.isolated(root, env, config):
         driver = capture.load_driver(DRIVER)
         set_in_driver(
             "subprocess",
@@ -383,7 +384,7 @@ def test_a_crashed_runner_resumes_from_its_checkpoint_and_counts_both_legs(tmp_p
     """A runner resumes with ``--resume-prompt`` on its own command (every runner shares this path), its usage file
     kept and appended to, so the task's tokens are both legs' calls, each once."""
     launches: list[list[str]] = []
-    run_agent(tmp_path, runner_spawner(launches), (*capture.BASE_ENV, ("HPCAGENT_BENCH_AGENT_HARNESS", "anthropic")))
+    run_agent(tmp_path, runner_spawner(launches), config=RUNNER_CONFIG)
     assert len(launches) == 2
     assert "--resume-prompt" not in launches[0]
     assert launches[1][launches[1].index("--resume-prompt") + 1] == driver_env.CRASH_RESUME_PROMPT
@@ -588,7 +589,7 @@ def runner_record(root: pathlib.Path) -> dict[str, object]:
     return json.loads((root / capture.NODE_DIR / "problem-7-worker-2" / "tokens.json").read_text(encoding="utf-8"))
 
 
-RUNNER_ENV = (*capture.BASE_ENV, ("HPCAGENT_BENCH_AGENT_HARNESS", "anthropic"))
+RUNNER_CONFIG = {"agent.harness": "anthropic"}
 
 
 def test_a_runner_run_ended_on_a_reply_cut_at_the_reply_cap_continues_and_counts_it(tmp_path: pathlib.Path) -> None:
@@ -596,7 +597,7 @@ def test_a_runner_run_ended_on_a_reply_cut_at_the_reply_cap_continues_and_counts
     checkpoint with the standard continuation, no crash attempt spent, and the cut call is cost like any other."""
     legs: tuple[RunnerLeg, ...] = (([(1000, 100), (1200, 32768)], "output_cap", 1), ([(1350, 80)], "finished", 0))
     launches: list[list[str]] = []
-    run_agent(tmp_path, runner_spawner(launches, legs), RUNNER_ENV)
+    run_agent(tmp_path, runner_spawner(launches, legs), config=RUNNER_CONFIG)
     assert len(launches) == 2
     assert launches[1][launches[1].index("--resume-prompt") + 1] == driver_env.REPLY_CAP_CONTINUE_PROMPT
     record = runner_record(tmp_path)
@@ -614,7 +615,7 @@ def test_a_runner_call_that_died_in_flight_counts_at_least_its_prompt_against_th
     line) is entered at a lower bound, the last call's prompt and what it generated (1200 + 50): in the limits,
     reported lost, never cost. A crash between calls lost nothing."""
     launches: list[list[str]] = []
-    run_agent(tmp_path, runner_spawner(launches, in_flight=in_flight), RUNNER_ENV)
+    run_agent(tmp_path, runner_spawner(launches, in_flight=in_flight), config=RUNNER_CONFIG)
     record = runner_record(tmp_path)
     calls = sum(prompt + completion for leg, _, _ in RUNNER_LEGS for prompt, completion in leg)
     assert record["tokens"] == calls + (1250 if in_flight else 0)

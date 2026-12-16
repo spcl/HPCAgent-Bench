@@ -9,29 +9,30 @@ instead of the rank's share (4x on a 288-core node running 4 ranks of 72)."""
 import os
 import pathlib
 
+import pydantic
 import pytest
 
-from hpcagent_bench import flags
+from hpcagent_bench import config, flags
 
 
 def test_reports_physical_cores_not_hyperthreads(monkeypatch: pytest.MonkeyPatch) -> None:
     """os.cpu_count() counts hyperthreads; sizing autopar by it oversubscribes every SMT host 2x."""
-    monkeypatch.delenv("HPCAGENT_BENCH_LIMITS_CORES", raising=False)
+    config.clear_override("limits.cores")
     logical = os.cpu_count() or 1
     assert flags.ncores() <= logical
     assert flags.ncores() == flags.physical_cores(os.sched_getaffinity(0))
 
 
 @pytest.mark.parametrize(
-    "env",
+    ("settings", "env"),
     [
-        pytest.param({}, id="no_override"),
-        pytest.param({"HPCAGENT_BENCH_LIMITS_CORES": "512"}, id="node_wide_override"),
-        pytest.param({"SLURM_CPUS_PER_TASK": "512"}, id="slurm_cpus_per_task"),
+        pytest.param({}, {}, id="no_override"),
+        pytest.param({"limits.cores": 512}, {}, id="node_wide_override"),
+        pytest.param({}, {"SLURM_CPUS_PER_TASK": "512"}, id="slurm_cpus_per_task"),
     ],
 )
 def test_a_process_confined_to_one_cpu_reads_one_core_whatever_the_environment_says(
-    monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch, settings: dict[str, int], env: dict[str, str]
 ) -> None:
     """os.cpu_count() is affinity-blind; a rank confined to its share must size autopar to that share,
     not to the node (the 288-core/4-rank bug in miniature). run_cluster.sh exports the NODE's physical
@@ -42,6 +43,8 @@ def test_a_process_confined_to_one_cpu_reads_one_core_whatever_the_environment_s
     if len(full) < 2:
         pytest.fail("need >= 2 cpus in the affinity mask to prove affinity is honoured")
     subset = set(sorted(full)[:1])
+    for dotted, number in settings.items():
+        config.set_override(dotted, number)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     try:
@@ -49,16 +52,16 @@ def test_a_process_confined_to_one_cpu_reads_one_core_whatever_the_environment_s
         confined = flags.ncores()
     finally:
         os.sched_setaffinity(0, full)
-    assert confined == 1, f"confined to cpu {sorted(subset)} with {env} but ncores() said {confined}"
+    assert confined == 1, f"confined to cpu {sorted(subset)} with {settings} {env} but ncores() said {confined}"
     assert os.sched_getaffinity(0) == full, "affinity was not restored"
-    if not env:
+    if not env and not settings:
         assert flags.ncores() == flags.physical_cores(full), "affinity was not restored"
 
 
-@pytest.mark.parametrize(("value", "exact"), [("3", 3), ("", None)], ids=str)
-def test_an_override_is_obeyed_or_absent(monkeypatch: pytest.MonkeyPatch, value: str, exact: int | None) -> None:
-    """A valid value wins outright; an empty one is unset and falls back to the detected share."""
-    monkeypatch.setenv("HPCAGENT_BENCH_LIMITS_CORES", value)
+@pytest.mark.parametrize(("value", "exact"), [(3, 3), (None, None)], ids=str)
+def test_an_override_is_obeyed_or_absent(value: int | None, exact: int | None) -> None:
+    """A valid value wins outright; null is unset and falls back to the detected share."""
+    config.set_override("limits.cores", value)
     if exact is not None:
         assert flags.ncores() == exact
     else:
@@ -66,12 +69,11 @@ def test_an_override_is_obeyed_or_absent(monkeypatch: pytest.MonkeyPatch, value:
 
 
 @pytest.mark.parametrize("value", ["0", "-4", "many"])
-def test_a_bogus_override_is_refused_explicitly(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    """A value that cannot size a thread pool is a configuration error, refused where it is read -- not a
+def test_a_bogus_override_is_refused_explicitly(value: str) -> None:
+    """A value that cannot size a thread pool is a configuration error, refused where it is set -- not a
     silently ignored hint (0 must never size a pool to zero either)."""
-    monkeypatch.setenv("HPCAGENT_BENCH_LIMITS_CORES", value)
-    with pytest.raises(ValueError, match="LIMITS_CORES"):
-        flags.ncores()
+    with pytest.raises(pydantic.ValidationError):
+        config.set_override("limits.cores", value)
 
 
 def test_smt_siblings_collapse_to_one_core() -> None:
