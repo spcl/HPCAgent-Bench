@@ -142,6 +142,6 @@ def test_under_the_variant_a_bare_cpu_form_note_differs_only_in_the_comment_sent
 
 def test_only_a_named_variant_is_selected(run_config: RunConfig) -> None:
     """The variant is named among the user's overlays; a path or another name does not select it."""
-    assert prompt_blocks.selected(prompt_blocks.STOP_RULE, named_env(run_config, ["gpu", "cpf-paper"]))
-    assert not prompt_blocks.selected(prompt_blocks.STOP_RULE, named_env(run_config, ["/x/cpf-paper.yaml"]))
+    assert prompt_blocks.selected(prompt_blocks.STOP_RULE, named_env(run_config, ["gpu", "stop-rule"]))
+    assert not prompt_blocks.selected(prompt_blocks.STOP_RULE, named_env(run_config, ["/x/stop-rule.yaml"]))
     assert not prompt_blocks.selected(prompt_blocks.STOP_RULE, {})

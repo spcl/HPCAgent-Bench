@@ -39,8 +39,6 @@ import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import IO, Any
 
-from hpcagent_agent import prompt_blocks
-
 from hpcagent_bench import config
 from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.harness import results_db, results_rewrite, results_schema
@@ -278,8 +276,8 @@ ENV_RENAMES: Mapping[str, str] = {
 }
 #: The prompt overlays renamed in v1.2 -> today's name (``cpf-paper`` named the paper, not what the variant does).
 OVERLAY_RENAMES: Mapping[str, str] = {"cpf-paper": "stop-rule"}
-#: The env name of the prompt overlays a setup names (``prompt.overlays``).
-OVERLAYS_ENV = prompt_blocks.OVERLAYS_ENV
+#: The env name a staged setup env from before v1.2 gives the prompt overlays (``prompt.overlays``).
+OVERLAYS_ENV = config.env_name("prompt.overlays")
 #: The env name of the setup's premises flag (``cpf.premises``): a staged setup env without it recorded "off".
 PREMISES_ENV = config.env_name("cpf.premises")
 #: The clause a stored prompt from before the registry migration carries where today's says ``(the premises above)``.
