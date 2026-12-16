@@ -37,7 +37,9 @@ __all__ = [
     "bind_helper_call",
     "bind_helper_calls",
     "bind_symbol_arguments",
+    "caller_vocabulary",
     "captured_parameter_names",
+    "compound_extent_calling_helper",
     "declared_extents",
     "extent_pins",
     "full_slice_target",
@@ -46,6 +48,7 @@ __all__ = [
     "output_write_extents",
     "rebuilt_if",
     "refuse_captured_parameters",
+    "refuse_parameter_named_like_symbol",
     "refuse_unsound_callee",
     "render_helper_closure",
     "returns_removed",
@@ -53,6 +56,7 @@ __all__ = [
     "sliced_scalar_parameters",
     "substituted_extent",
     "symbolic_float_arguments",
+    "symbolic_step_slices",
     "transitive_rename",
     "unrelated_operand_extents",
     "unsolvable_signature_symbols",
@@ -73,7 +77,20 @@ class HelperBinding:
     pinned: dict[str, PinnedValue] = dataclasses.field(default_factory=dict)
 
 
-def captured_parameter_names(hkir: KernelIR, abi: list[str], args: Sequence[ast.expr]) -> list[str]:
+def caller_vocabulary(owner: KernelIR) -> set[str]:
+    """Every identifier the caller spells a quantity with: its names, its descriptors' and their extents'."""
+    vocabulary = {n.id for n in walk_nodes(owner.tree) if isinstance(n, ast.Name)}
+    vocabulary.update(a.arg for a in owner.tree.args.args)
+    vocabulary.update(a.name for a in owner.arrays)
+    vocabulary.update(d.name for d in owner.scalars)
+    vocabulary.update(s.name for s in owner.symbols)
+    vocabulary.update(ident for arr in owner.arrays for dim in arr.shape for ident in IDENT_RE.findall(str(dim)))
+    return vocabulary
+
+
+def captured_parameter_names(
+    hkir: KernelIR, abi: list[str], args: Sequence[ast.expr], vocabulary: set[str]
+) -> list[str]:
     """The helper parameters whose NAME the descriptors already spell for a DIFFERENT quantity.
 
     A helper's descriptors are written in the CALLER's vocabulary while its body speaks its own
@@ -85,16 +102,20 @@ def captured_parameter_names(hkir: KernelIR, abi: list[str], args: Sequence[ast.
     parameter of the same name then shadows, so one symbol stands for two extents.
 
     Only a name bound to something other than the caller's own name for it qualifies -- a
-    parameter handed the caller's identically-named symbol is the same quantity twice. A name the caller does not
-    spell is captured too: the module declares one ``dc.symbol`` per name for every program, so a helper's ``c_in``
-    and a sibling's descriptors are one symbol (convt2d_add_min_gelu_mul, unet_softmax).
+    parameter handed the caller's identically-named symbol is the same quantity twice -- and only
+    one the CALLER itself spells: ``vocabulary`` (:func:`caller_vocabulary`). A name the caller never
+    uses cannot mean a second quantity there, and the descriptors speak the helper's own parameter
+    names wherever the call binds a parameter to a bare caller name (``in_channels`` -> ``c_in``).
     """
     extents = {s.name for s in hkir.symbols} | {d.name for d in hkir.scalars}
     spelled = {ident for arr in hkir.arrays for dim in arr.shape for ident in IDENT_RE.findall(str(dim))}
     return sorted(
         pname
         for pname, arg in zip(abi, args, strict=False)
-        if pname in extents and pname in spelled and not (isinstance(arg, ast.Name) and arg.id == pname)
+        if pname in extents
+        and pname in spelled
+        and pname in vocabulary
+        and not (isinstance(arg, ast.Name) and arg.id == pname)
     )
 
 
@@ -142,7 +163,7 @@ def helper_call_bindings(owner: KernelIR, hkir: KernelIR, pinned: dict[str, Pinn
         return HelperBinding()
     own = {s.name for s in hkir.symbols}
     scalar_names = {d.name for d in hkir.scalars}
-    captured = captured_parameter_names(hkir, abi, node.args)
+    captured = captured_parameter_names(hkir, abi, node.args, caller_vocabulary(owner))
     binding = HelperBinding(pinned=dict(pinned))
     arguments = list(zip(abi, node.args, strict=False))
     bind_symbol_arguments(binding, arguments, own, pinned, captured)
@@ -538,6 +559,14 @@ def unrelated_operand_extents(rendered: RenderedProgram) -> list[str]:
         pname, unused, annotation = param.partition(":")
         if "[" in annotation:
             seed[pname.strip()] = tuple(split_top_level(annotation[annotation.index("[") + 1 : annotation.rindex("]")]))
+    # Symbols some parameter's annotation declares: dace solves those from the arguments, each from its own array. A
+    # body-only symbol (``h`` passed by keyword) is bound to the one quantity at the call, and is no evidence of two.
+    declared = {
+        ident
+        for param in rendered.params
+        for ident in IDENT_RE.findall(param.partition(":")[2])
+        if ident not in ("dc", "dc_float", "dc_complex_float", "int32", "int64", "bool", "float32", "float64")
+    }
     module = ast.Module(body=rendered.body, type_ignores=[])
     table = shape_table(module, seed)
     found: list[str] = []
@@ -555,10 +584,83 @@ def unrelated_operand_extents(rendered: RenderedProgram) -> list[str]:
                 continue
             for one, other in zip(reversed(left_extent), reversed(right_extent), strict=False):
                 spelled = (ast.unparse(one), ast.unparse(other))
-                if spelled[0] != spelled[1] and "1" not in spelled and MINTED_EXTENT_RE.search(" ".join(spelled)):
+                idents = set(IDENT_RE.findall(" ".join(spelled)))
+                if (
+                    spelled[0] != spelled[1]
+                    and "1" not in spelled
+                    and MINTED_EXTENT_RE.search(" ".join(spelled))
+                    and {i for i in idents if not MINTED_EXTENT_RE.search(i)} <= declared
+                ):
                     found.append(f"{ast.unparse(node)[:60]} ({spelled[0]} against {spelled[1]})")
                     break
     return found
+
+
+#: Names a rendered body calls that are no kept helper.
+NON_HELPER_CALLS = frozenset(
+    {"range", "int", "float", "bool", "min", "max", "abs", "len", "round", "sqrt", "exp", "log", "sin", "cos", "pow"}
+)
+
+
+def compound_extent_calling_helper(rendered: RenderedProgram) -> list[str]:
+    """The sibling helpers a program calls while one of its own array parameters is declared over a floor-divided extent.
+
+    dace solves a callee's symbols from the shapes the call passes. A floor-divided extent
+    (``py_floor(height + 2 - 3, 2) + 1``) is no solvable equation for the symbol under it, so a callee fed an array of
+    that shape cannot bind its own extent symbols: ``Cannot infer values for symbols in inference`` (efficientnet's
+    ``batch_norm`` over ``bn_core``, densenet121's dense block)."""
+    compound = any("py_floor(" in p.partition(":")[2] for p in rendered.params)
+    if not compound:
+        return []
+    called = {
+        n.func.id
+        for stmt in rendered.body
+        for n in walk_nodes(stmt)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id not in NON_HELPER_CALLS
+    }
+    return sorted(called)
+
+
+def symbolic_step_slices(rendered: RenderedProgram) -> list[str]:
+    """The slices of ``rendered``'s body whose step names a symbol or a scalar parameter of the program.
+
+    A window ``x[a:b:stride]`` or a scatter ``out[lo:hi:stride] = ...`` over a runtime stride has the extent
+    ``ceiling((b - a) / stride)``, which dace compares with the extent of the value it meets by symbols it hoisted
+    per slice bound and cannot relate (``could not broadcast ... ceiling((-__sym_oy0_0 + __sym_oy1_0)/stride)``,
+    ``Dimension mismatch in einsum``): the conv-transpose scatters and the strided and dilated convolution taps whose
+    stride the manifest leaves free. A PINNED knob is a compile-time constant of the module (``stride = 1``), which
+    dace folds, so a step that names only pinned knobs and literals is no such window."""
+    runtime = set(rendered.symbol_names) | {p.partition(":")[0].strip() for p in rendered.params if "[" not in p}
+    found: list[str] = []
+    for stmt in rendered.body:
+        for node in walk_nodes(stmt):
+            if not (isinstance(node, ast.Slice) and node.step is not None):
+                continue
+            names = {n.id for n in walk_nodes(node.step) if isinstance(n, ast.Name)}
+            if names & runtime - set(rendered.pinned):
+                found.append(ast.unparse(node))
+    return found
+
+
+def refuse_parameter_named_like_symbol(programs: Sequence[RenderedProgram]) -> None:
+    """Raise when one program's scalar parameter is spelled like a ``dc.symbol`` the module declares for another.
+
+    The module declares each symbol once, as a global every program reads, so a parameter of the same name is a
+    second quantity under it: dace binds the call's argument to the symbol, and the arrays it sizes disagree
+    (``could not broadcast input array from extents [2*features] into extents [c_in]``, unet_softmax's
+    ``_double_conv`` taking ``c_in = 2 * features`` beside a sibling that sizes with ``c_in``). Only the kept form is
+    refused, as in :func:`refuse_unsound_callee`."""
+    if common_frontend.HELPERS_KEPT_DISABLED.get():
+        return
+    symbols = {symbol for program in programs for symbol in program.symbol_names}
+    for program in programs:
+        for param in program.params:
+            pname = param.split(":", 1)[0].strip()
+            if pname in symbols and "[" not in param:
+                raise NotImplementedError(
+                    f"program {program.name!r} takes the scalar {pname!r}, which the module also declares as a "
+                    f"symbol; one name cannot carry both, so the helper must be inlined into its caller"
+                )
 
 
 def refuse_unsound_callee(
@@ -645,6 +747,19 @@ def refuse_unsound_callee(
         raise NotImplementedError(
             f"program {name!r} combines operands whose extents dace cannot relate, {unrelated[0]}; the helper must "
             f"be inlined into its caller"
+        )
+    forwarded = compound_extent_calling_helper(rendered)
+    if forwarded:
+        raise NotImplementedError(
+            f"program {name!r} is declared over a floor-divided extent and calls {forwarded}; dace cannot solve the "
+            f"callee's extent symbols from such a shape, so the helper must be inlined into its caller"
+        )
+    stepped = symbolic_step_slices(rendered)
+    if stepped:
+        raise NotImplementedError(
+            f"program {name!r} slices with the runtime step {stepped[0]}; dace cannot relate the extent "
+            f"ceiling((stop - start) / step) of such a window to the one it meets, so the helper must be inlined into "
+            f"its caller"
         )
     sliced = sliced_scalar_parameters(rendered)
     if sliced:
