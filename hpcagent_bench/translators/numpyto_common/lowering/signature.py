@@ -126,6 +126,9 @@ def integer_valued_locals(kir: KernelIR) -> set[str]:
     pinned, assigns = integer_candidates(kir)
     candidates = {n for n in assigns if n not in pinned}
     assumed = candidates | {n for n, is_int in pinned.items() if is_int}
+    # A call of a kept scalar helper that answers with an integer is one (``__hcall1 = match(...)`` over
+    # ``return pair_bonus``): its name stands in the set, and a call reads it there.
+    assumed |= {h.kernel_name for h in kir.helpers if h.return_kind == "scalar" and helper_returns_int(h)}
     array_dtypes = {a.name: a.dtype for a in kir.arrays}
     changed = True
     while changed:
@@ -165,7 +168,8 @@ def provably_integer(
     node: ast.expr, assumed: set[str], local_dtypes: dict[str, str], array_dtypes: dict[str, str]
 ) -> bool:
     """``node`` is an INTEGER value given the names ``assumed`` integer: int literals, reads of
-    integer arrays, integer-preserving operators over integers, ``int(x)`` / ``len(x)``."""
+    integer arrays, integer-preserving operators over integers, ``int(x)`` / ``len(x)``, calls of the integer helpers
+    ``assumed`` names."""
     if isinstance(node, ast.Constant):
         return isinstance(node.value, int) and not isinstance(node.value, bool)
     if isinstance(node, ast.Name):
@@ -192,9 +196,9 @@ def provably_integer(
         return provably_integer(node.body, assumed, local_dtypes, array_dtypes) and provably_integer(
             node.orelse, assumed, local_dtypes, array_dtypes
         )
-    # int(x) / len(x) are integer whatever the argument is.
+    # int(x) / len(x) are integer whatever the argument is, and so is a call of a helper that answers with one.
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-        return node.func.id in ("int", "len")
+        return node.func.id in ("int", "len") or node.func.id in assumed
     return False
 
 
