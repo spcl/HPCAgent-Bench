@@ -30,6 +30,7 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes import (
 )
 from hpcagent_bench.translators.numpyto_common.numpy_desugar import desugar_for_python_backend
 from tests.translators import op_oracle
+from tests.translators.expand_ctx import expand_ctx
 
 
 def name_(n: str) -> ast.Name:
@@ -260,7 +261,7 @@ def test_np_pad_edge_inlined_to_loop_nest() -> None:
 
 def test_einsum_trace_is_scalar_accumulation() -> None:
     st = {"a": ("M", "M")}
-    out = unparse_(expand_einsum(name_("s"), [ast.Constant("ii->"), name_("a")], st))
+    out = unparse_(expand_einsum(name_("s"), [ast.Constant("ii->"), name_("a")], st, expand_ctx()))
     # No output letters -> scalar target, single summed loop over the diagonal.
     assert "s = 0.0" in out
     assert "s += a[__es_i, __es_i]" in out
@@ -273,7 +274,7 @@ def test_tensordot_axes1_is_matmul_contraction() -> None:
     st = {"a": ("M", "K"), "b": ("K", "N")}
     out = unparse_(
         expand_tensordot(
-            name_("out"), [name_("a"), name_("b")], st, kwargs=[ast.keyword(arg="axes", value=ast.Constant(1))]
+            name_("out"), [name_("a"), name_("b")], st, expand_ctx([ast.keyword(arg="axes", value=ast.Constant(1))])
         )
     )
     assert "out[__es_a, __es_c] +=" in out  # contracts the shared K axis
@@ -281,7 +282,7 @@ def test_tensordot_axes1_is_matmul_contraction() -> None:
 
 def test_inner_rank1_is_dot() -> None:
     st = {"u": ("K",), "v": ("K",)}
-    out = unparse_(expand_inner(name_("s"), [name_("u"), name_("v")], st))
+    out = unparse_(expand_inner(name_("s"), [name_("u"), name_("v")], st, expand_ctx()))
     assert "s = 0.0" in out
     assert "s += u[__r0] * v[__r0]" in out
 
@@ -296,7 +297,7 @@ def test_inner_rank1_is_dot() -> None:
 )
 def test_vdot_real_no_conjugate(local_dtypes: dict[str, str], present: str, absent: str | None) -> None:
     st = {"u": ("K",), "v": ("K",)}
-    out = unparse_(expand_vdot(name_("s"), [name_("u"), name_("v")], st, local_dtypes=local_dtypes))
+    out = unparse_(expand_vdot(name_("s"), [name_("u"), name_("v")], st, expand_ctx(local_dtypes=local_dtypes)))
     assert present in out
     if absent is not None:
         assert absent not in out
@@ -326,22 +327,22 @@ def test_linalg_norm_ord1_inf_vector_and_matrix() -> None:
     not be misread as ``axis`` (which returns the L2 norm); an
     unsupported ord or a >2-D operand raises rather than miscompute."""
     vec = {"a": ("N",)}
-    l1 = unparse_(expand_linalg_norm(name_("s"), [name_("a"), ast.Constant(value=1)], vec))
+    l1 = unparse_(expand_linalg_norm(name_("s"), [name_("a"), ast.Constant(value=1)], vec, expand_ctx()))
     assert "abs(" in l1
     assert "sqrt" not in l1
     # ``np.inf`` reaches the expander as the lowered Name("INFINITY").
-    linf = unparse_(expand_linalg_norm(name_("s"), [name_("a"), name_("INFINITY")], vec))
+    linf = unparse_(expand_linalg_norm(name_("s"), [name_("a"), name_("INFINITY")], vec, expand_ctx()))
     assert "abs(" in linf
     assert "sqrt" not in linf
     assert " if " in linf
-    mat = unparse_(expand_linalg_norm(name_("s"), [name_("a"), ast.Constant(value=1)], {"a": ("M", "N")}))
+    mat = unparse_(expand_linalg_norm(name_("s"), [name_("a"), ast.Constant(value=1)], {"a": ("M", "N")}, expand_ctx()))
     assert "abs(" in mat
     assert " if " in mat
     assert "sqrt" not in mat
     with pytest.raises(NotImplementedError):  # unsupported ord
-        expand_linalg_norm(name_("s"), [name_("a"), ast.Constant(value=3)], vec)
+        expand_linalg_norm(name_("s"), [name_("a"), ast.Constant(value=3)], vec, expand_ctx())
     with pytest.raises(NotImplementedError):  # >2-D operand not supported
-        expand_linalg_norm(name_("s"), [name_("a"), ast.Constant(value=1)], {"a": ("M", "N", "P")})
+        expand_linalg_norm(name_("s"), [name_("a"), ast.Constant(value=1)], {"a": ("M", "N", "P")}, expand_ctx())
 
 
 # Numerical oracle: emit + compile + run each op, compare vs numpy.            #
@@ -551,8 +552,8 @@ def reshape_src_index(order: str | None) -> str:
     target = ast.Name(id="out", ctx=ast.Store())
     args = [name_("A")]
     shape_table = {"A": ("N",), "out": ("P", "Q")}
-    kwargs = [ast.keyword(arg="order", value=ast.Constant(value=order))] if order else None
-    stmts = expand_reshape(target, args, shape_table, kwargs=kwargs)
+    kwargs = [ast.keyword(arg="order", value=ast.Constant(value=order))] if order else []
+    stmts = expand_reshape(target, args, shape_table, expand_ctx(kwargs))
     txt = unparse_(stmts)
     # The source read is ``A[<expr>]``; grab <expr>.
     return txt.split("A[", 1)[1].split("]", 1)[0]

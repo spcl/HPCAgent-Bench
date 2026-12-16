@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for, store_
 from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import kwarg_or_pos
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import iter_extent_of
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
     alloc_marker,
@@ -20,10 +21,7 @@ __all__ = ["expand_bincount", "expand_histogram"]
 
 
 def expand_bincount(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.bincount(idx, weights=w, minlength=M)`` -> zero ``M`` slots, then scatter-add.
 
@@ -38,8 +36,8 @@ def expand_bincount(
     if not args:
         raise NotImplementedError("np.bincount needs an index operand")
     idx = args[0]
-    weights = kwarg_or_pos(args, kwargs, 1, "weights")
-    minlength = kwarg_or_pos(args, kwargs, 2, "minlength")
+    weights = kwarg_or_pos(args, ctx.keywords, 1, "weights")
+    minlength = kwarg_or_pos(args, ctx.keywords, 2, "minlength")
     if minlength is None:
         raise NotImplementedError("np.bincount without minlength has a data-dependent extent")
     ext = iter_extent_of(idx, shape_table)
@@ -74,12 +72,7 @@ def expand_bincount(
 
 
 def expand_histogram(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``hist = np.histogram(a, bins[, range=(lo, hi)][, weights=w])[0]``; ``density=`` is refused.
     Implements the numpy histogram contract: if ``range`` is None, lo/hi come
@@ -95,8 +88,7 @@ def expand_histogram(
     ``np.histogram(a, bins, weights=w)``, ``np.histogram(a, bins, lo, hi)``,
     ``np.histogram(a, bins, lo, hi, weights=w)``.
     """
-    kwargs = kwargs or []
-    if any(k.arg == "density" for k in kwargs):
+    if any(k.arg == "density" for k in ctx.keywords):
         raise NotImplementedError("np.histogram: density= is not lowered")
     a = first_name(args)
     if len(args) < 2 or a is None:
@@ -112,12 +104,12 @@ def expand_histogram(
     hi: ast.expr | None = None
     if len(args) >= 4:
         lo, hi = args[2], args[3]
-    for kw in kwargs:
+    for kw in ctx.keywords:
         if kw.arg == "range" and isinstance(kw.value, ast.Tuple) and len(kw.value.elts) == 2:
             lo, hi = kw.value.elts[0], kw.value.elts[1]
     # ``weights`` keyword.
     weights: ast.Name | None = None
-    for kw in kwargs:
+    for kw in ctx.keywords:
         if kw.arg == "weights" and isinstance(kw.value, ast.Name):
             weights = kw.value
     out: list[ast.stmt] = []
@@ -187,15 +179,13 @@ def expand_histogram(
     step_name = f"__hstep_{target.id}"
     bins_dim = ast.unparse(bins)
     shape_table[edges_name] = (bins_dim,)
-    if local_dtypes is not None:
-        a_dt = local_dtypes.get(a.id)
-        if a_dt is not None:
-            # numpy's edges are float for an integer sample: in the sample dtype they truncate.
-            edge_dt = a_dt if a_dt.startswith(("float", "complex")) else "float64"
-            local_dtypes[edges_name] = edge_dt
-            local_dtypes[step_name] = edge_dt
-    if fresh_local_allocs is not None:
-        fresh_local_allocs[edges_name] = (bins_dim,)
+    a_dt = ctx.local_dtypes.get(a.id)
+    if a_dt is not None:
+        # numpy's edges are float for an integer sample: in the sample dtype they truncate.
+        edge_dt = a_dt if a_dt.startswith(("float", "complex")) else "float64"
+        ctx.local_dtypes[edges_name] = edge_dt
+        ctx.local_dtypes[step_name] = edge_dt
+    ctx.fresh_local_allocs[edges_name] = (bins_dim,)
 
     def edge_at(idx: ast.expr, ctx: ast.expr_context) -> ast.Subscript:
         """``<edges>[idx]`` -- a FRESH Subscript per call; a shared node is renamed in place by

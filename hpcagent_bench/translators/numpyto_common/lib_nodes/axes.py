@@ -11,6 +11,7 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import (
     const_permutation,
     kwarg_or_pos,
 )
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
     const_,
     const_or_name,
@@ -32,10 +33,7 @@ __all__ = [
 
 
 def expand_transpose(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.transpose(A[, axes])`` -> nested per-element copy. Supports any
     rank N >= 1 with an explicit perm (Tuple/List of int constants, positional or
@@ -56,7 +54,7 @@ def expand_transpose(
     if not shape:
         raise NotImplementedError("np.transpose: source shape unknown")
     n_dim = len(shape)
-    perm_arg = kwarg_or_pos(args, kwargs, 1, "axes")
+    perm_arg = kwarg_or_pos(args, ctx.keywords, 1, "axes")
     if perm_arg is not None:
         if not isinstance(perm_arg, (ast.Tuple, ast.List)):
             raise NotImplementedError("np.transpose: perm must be Tuple/List")
@@ -86,10 +84,7 @@ def expand_transpose(
 
 
 def expand_swapaxes(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.swapaxes(a, i, j)`` -> ``np.transpose(a, perm)`` with ``perm`` the
     identity permutation with axes ``i`` and ``j`` exchanged (constant int axes). Reuses
@@ -107,14 +102,11 @@ def expand_swapaxes(
     perm = list(range(rank))
     perm[i], perm[j] = perm[j], perm[i]
     perm_tuple = ast.Tuple(elts=[const_(p) for p in perm], ctx=ast.Load())
-    return expand_transpose(target, [a, perm_tuple], shape_table)
+    return expand_transpose(target, [a, perm_tuple], shape_table, ctx)
 
 
 def expand_moveaxis(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.moveaxis(a, source, destination)`` -> ``np.transpose(a, perm)`` with
     ``perm`` numpy's own algorithm (drop axis ``source``, reinsert it at ``destination``
@@ -128,21 +120,18 @@ def expand_moveaxis(
     if not shape:
         raise NotImplementedError("np.moveaxis: source shape unknown")
     rank = len(shape)
-    src = const_axis(kwarg_or_pos(args, kwargs, 1, "source"), rank)
-    dst = const_axis(kwarg_or_pos(args, kwargs, 2, "destination"), rank)
+    src = const_axis(kwarg_or_pos(args, ctx.keywords, 1, "source"), rank)
+    dst = const_axis(kwarg_or_pos(args, ctx.keywords, 2, "destination"), rank)
     if src is None or dst is None:
         raise NotImplementedError("np.moveaxis: source/destination must be constant ints in range")
     perm = [n for n in range(rank) if n != src]
     perm.insert(dst, src)
     perm_tuple = ast.Tuple(elts=[const_(p) for p in perm], ctx=ast.Load())
-    return expand_transpose(target, [a, perm_tuple], shape_table)
+    return expand_transpose(target, [a, perm_tuple], shape_table, ctx)
 
 
 def expand_expand_dims(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.expand_dims(a, axis)`` -> ``np.reshape(a, <a's shape with a size-1 axis
     inserted at axis>)`` -- a metadata view, lowered as the reshape flat-copy."""
@@ -152,20 +141,17 @@ def expand_expand_dims(
     shape = shape_table.get(a.id)
     if not shape:
         raise NotImplementedError("np.expand_dims: source shape unknown")
-    axis = const_axis(kwarg_or_pos(args, kwargs, 1, "axis"), len(shape) + 1)
+    axis = const_axis(kwarg_or_pos(args, ctx.keywords, 1, "axis"), len(shape) + 1)
     if axis is None:
         raise NotImplementedError("np.expand_dims: axis must be a constant int in range")
     new = list(shape)
     new.insert(axis, "1")
     newshape = ast.Tuple(elts=[const_or_name(str(t)) for t in new], ctx=ast.Load())
-    return expand_reshape(target, [a, newshape], shape_table)
+    return expand_reshape(target, [a, newshape], shape_table, ctx)
 
 
 def expand_squeeze(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.squeeze(a[, axis])`` -> ``np.reshape(a, <a's shape with the size-1
     axis / all size-1 axes dropped>)``. Without ``axis`` every unit dim is dropped; with
@@ -176,7 +162,7 @@ def expand_squeeze(
     shape = shape_table.get(a.id)
     if not shape:
         raise NotImplementedError("np.squeeze: source shape unknown")
-    axis_node = kwarg_or_pos(args, kwargs, 1, "axis")
+    axis_node = kwarg_or_pos(args, ctx.keywords, 1, "axis")
     if axis_node is not None:
         axis = const_axis(axis_node, len(shape))
         if axis is None or str(shape[axis]) != "1":
@@ -186,14 +172,11 @@ def expand_squeeze(
         new = [t for t in shape if str(t) != "1"]
     new = new or ["1"]  # a fully-squeezed array is scalar-like -> keep a (1,) buffer
     newshape = ast.Tuple(elts=[const_or_name(str(t)) for t in new], ctx=ast.Load())
-    return expand_reshape(target, [a, newshape], shape_table)
+    return expand_reshape(target, [a, newshape], shape_table, ctx)
 
 
 def expand_take(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.take(a, idx[, axis=k])`` -> a gather loop nest. With ``axis=k``,
     the k-th axis is indexed by 1-D ``idx`` (out's k-th extent = idx's length),
@@ -209,7 +192,7 @@ def expand_take(
         raise NotImplementedError("np.take: source / index shape unknown")
     if len(idx_shape) != 1:
         raise NotImplementedError("np.take: index must be 1-D")
-    axis_node = kwarg_or_pos(args, kwargs, 2, "axis")
+    axis_node = kwarg_or_pos(args, ctx.keywords, 2, "axis")
     axis: int | None
     if axis_node is None:
         if len(a_shape) != 1:
@@ -236,10 +219,7 @@ def expand_take(
 
 
 def expand_flip(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.flip(A[, axis])`` -> reverse-order copy. Without ``axis`` EVERY axis is
     reversed (numpy's default); with ``axis=k`` only that axis. N-D: a loop nest over the
@@ -251,7 +231,7 @@ def expand_flip(
     if not shape:
         raise NotImplementedError("np.flip: source shape unknown")
     rank = len(shape)
-    axis_node = kwarg_or_pos(args, kwargs, 1, "axis")
+    axis_node = kwarg_or_pos(args, ctx.keywords, 1, "axis")
     if axis_node is None:
         flipped = set(range(rank))
     else:
@@ -281,10 +261,7 @@ def expand_flip(
 
 
 def expand_roll(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``np.roll(a, shift, axis)`` -> ``out[i] = a[(i - shift) % n]`` along the
     rolled axis (1-D, or N-D with an explicit axis)."""
@@ -295,7 +272,7 @@ def expand_roll(
     shape = shape_table.get(a.id)
     if shape is None:
         raise NotImplementedError("np.roll: operand shape unknown")
-    axis_node = args[2] if len(args) > 2 else axis_kwarg(kwargs)
+    axis_node = args[2] if len(args) > 2 else axis_kwarg(ctx.keywords)
     n = len(shape)
     if axis_node is None:
         if n != 1:

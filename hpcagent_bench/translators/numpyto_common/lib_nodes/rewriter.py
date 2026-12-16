@@ -2,7 +2,6 @@
 
 import ast
 import copy
-import inspect
 from collections.abc import Callable, Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import const_int, store_, walk_nodes
@@ -10,6 +9,7 @@ from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import i
 from hpcagent_bench.translators.numpyto_common.ir import SparseArrayDesc, tag_numpy_origin
 from hpcagent_bench.translators.numpyto_common.lib_nodes.blas import BLAS_LOWERING_FLOAT
 from hpcagent_bench.translators.numpyto_common.lib_nodes.call_hoist import CallHoister, numpy_call_key
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext, Expander
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import NP_ZEROS_ALIASES
 from hpcagent_bench.translators.numpyto_common.lib_nodes.elementwise import UNARY_C_MATH
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import is_integer_expr, iter_extent_of, reshape_tokens
@@ -28,75 +28,11 @@ __all__ = [
     "SLICE_TARGET_EXPANDERS",
     "LibNodeRewriter",
     "accumulation_addend",
-    "call_expander",
     "canonicalize_call_assign",
     "index_axes",
     "reduction_misses_target",
     "retarget_scalar_accumulator",
 ]
-
-
-def call_expander(
-    expander: Callable,
-    target: ast.expr,
-    args: Sequence[ast.expr],
-    keywords: list[ast.keyword],
-    shape_table: dict[str, tuple[str, ...]],
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
-    dim_aliases: dict[str, str] | None = None,
-    library: bool = False,
-    library_nd: bool = False,
-    blas_float: str | None = None,
-    extent_values: dict[str, int] | None = None,
-    blas_complex: bool = False,
-    element_dtypes: dict[str, str] | None = None,
-    opmath: bool = False,
-    sort_library: bool = False,
-    lapack_library: bool = False,
-) -> list[ast.stmt]:
-    """Adapter: pass ``keywords``/``local_dtypes``/``fresh_local_allocs``/``library`` to
-    expanders that accept them, else call with the legacy signature. The two
-    extra tables let an expander register internal working buffers (shape +
-    dtype) so the emit declares them correctly. ``library`` is the same "prefer a real library
-    over a loop nest" signal :data:`BLAS_GEMM_MARKER` uses for matmul (``expand_fft``/
-    ``expand_ifft``/``expand_fftn``/``expand_ifftn`` are its other consumer, see
-    FFT_LIBRARY_MARKER). ``blas_float`` is the float of the gemm a BLAS target renders (None: no BLAS),
-    ``extent_values`` the compile-time integer behind a shape token (a pinned knob), ``blas_complex`` whether
-    that gemm also takes complex operands, ``element_dtypes`` every array's element dtype (a scan picks its carry
-    from its target's), ``opmath`` the kernel's arithmetic on narrow floats (:attr:`KernelIR.opmath`),
-    ``sort_library`` whether the target renders SORT_LIBRARY_MARKER.
-    """
-    sig = inspect.signature(expander)
-    params = sig.parameters
-    extras: dict[str, object] = {}
-    if "kwargs" in params:
-        extras["kwargs"] = keywords
-    if "local_dtypes" in params and local_dtypes is not None:
-        extras["local_dtypes"] = local_dtypes
-    if "fresh_local_allocs" in params and fresh_local_allocs is not None:
-        extras["fresh_local_allocs"] = fresh_local_allocs
-    if "dim_aliases" in params and dim_aliases is not None:
-        extras["dim_aliases"] = dim_aliases
-    if "library" in params:
-        extras["library"] = library
-    if "library_nd" in params:
-        extras["library_nd"] = library_nd
-    if "blas_float" in params:
-        extras["blas_float"] = blas_float
-    if "blas_complex" in params:
-        extras["blas_complex"] = blas_complex
-    if "extent_values" in params and extent_values is not None:
-        extras["extent_values"] = extent_values
-    if "element_dtypes" in params and element_dtypes is not None:
-        extras["element_dtypes"] = element_dtypes
-    if "opmath" in params:
-        extras["opmath"] = opmath
-    if "sort_library" in params:
-        extras["sort_library"] = sort_library
-    if "lapack_library" in params:
-        extras["lapack_library"] = lapack_library
-    return expander(target, args, shape_table, **extras)
 
 
 SLICE_TARGET_EXPANDERS = {("np", "cumsum"), ("np", "cumprod")}
@@ -696,14 +632,10 @@ class LibNodeRewriter(ast.NodeTransformer):
         except NotImplementedError:
             return None
 
-    def expand(self, expander: Callable, target: ast.expr, call: ast.Call) -> list[ast.stmt]:
+    def expand(self, expander: Expander, target: ast.expr, call: ast.Call) -> list[ast.stmt]:
         """``target = call`` through ``expander``, handed this target's tables and library choices."""
-        return call_expander(
-            expander,
-            target,
-            call.args,
-            call.keywords,
-            self.shape_table,
+        ctx = ExpandContext(
+            keywords=call.keywords,
             local_dtypes=self.local_dtypes,
             fresh_local_allocs=self.fresh_local_allocs,
             dim_aliases=self.dim_aliases,
@@ -717,6 +649,7 @@ class LibNodeRewriter(ast.NodeTransformer):
             sort_library=self.sort_library,
             lapack_library=self.lapack_library,
         )
+        return expander(target, call.args, self.shape_table, ctx)
 
     def target_renders(self, key: tuple[str, str] | None, call: ast.Call) -> bool:
         """The target claims this call as its own intrinsic, so leave it unexpanded.

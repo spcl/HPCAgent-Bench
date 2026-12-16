@@ -18,7 +18,7 @@ from hpcagent_bench.translators.numpyto_common.ast_build import (
 )
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
 from hpcagent_bench.translators.numpyto_common.frontend import fold_shape_expr, substitute_inlined_scalar_defs
-from hpcagent_bench.translators.numpyto_common.lib_nodes.constructors import MESHGRID_AXIS_KW, expand_meshgrid
+from hpcagent_bench.translators.numpyto_common.lib_nodes.constructors import MESHGRID_AXIS_KW, meshgrid_output
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import shape_exprs_equal
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import (
     extent_is_scalar,
@@ -725,7 +725,7 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
                 ast.keyword(arg="indexing", value=ast.Constant(value=indexing)),
                 ast.keyword(arg=MESHGRID_AXIS_KW, value=ast.Constant(value=d)),
             ]
-            loops = expand_meshgrid(store_(gname), [copy.deepcopy(a) for a in args], self.shape_table, kwargs=kwargs)
+            loops = meshgrid_output(store_(gname), [copy.deepcopy(a) for a in args], self.shape_table, kwargs)
             out_stmts.append(self.empty_alloc(gname, out_dims))
             out_stmts.extend(loops)
         for s in out_stmts:

@@ -27,6 +27,7 @@ import numpy as np
 import pytest
 
 from hpcagent_bench.translators.numpyto_common.lib_nodes import expand_repeat
+from tests.translators.expand_ctx import expand_ctx
 from tests.translators.op_oracle import assert_all_ok, run_op
 
 NATIVE = ("c", "cpp", "fortran")
@@ -36,9 +37,7 @@ def expand_(src: str, shapes: dict) -> str:
     """Run ``expand_repeat`` over the single ``out = np.repeat(...)`` statement in ``src``."""
     assign = ast.parse(src).body[0]
     shape_table = dict(shapes)
-    stmts = expand_repeat(
-        assign.targets[0], assign.value.args, shape_table, assign.value.keywords, local_dtypes={}, fresh_local_allocs={}
-    )
+    stmts = expand_repeat(assign.targets[0], assign.value.args, shape_table, expand_ctx(assign.value.keywords))
     return "\n".join(ast.unparse(ast.fix_missing_locations(s)) for s in stmts)
 
 
@@ -67,9 +66,7 @@ def test_extent_telescopes_to_diff_endpoints() -> None:
         assign.targets[0],
         assign.value.args,
         shape_table,
-        assign.value.keywords,
-        local_dtypes={},
-        fresh_local_allocs=fresh_local_allocs,
+        expand_ctx(assign.value.keywords, fresh_local_allocs=fresh_local_allocs),
     )
     assert shape_table["row_index"] == ("p[M + 1 - 1] - p[0]",)
     assert fresh_local_allocs["row_index"] == ("p[M + 1 - 1] - p[0]",)

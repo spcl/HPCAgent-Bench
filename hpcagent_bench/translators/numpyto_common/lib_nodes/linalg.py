@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for, store_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import read_axis_keepdims
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.contractions import EINSUM_TEMP, OP_SPILL_TEMP
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import iter_extent_of
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
@@ -83,11 +84,7 @@ def classify_norm_ord(node: ast.expr | None) -> str | None:
 
 
 def expand_linalg_norm(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``s = np.linalg.norm(v[, ord, axis=None, keepdims=False])``. numpy puts
     ``ord`` SECOND (positional) -- unlike a reduction, whose second positional
@@ -101,10 +98,9 @@ def expand_linalg_norm(
     """
     if not args:
         raise NotImplementedError("np.linalg.norm needs an operand")
-    kwargs = list(kwargs or [])
     a = args[0]
     ord_node: ast.expr | None = args[1] if len(args) >= 2 else None
-    for kw in kwargs:
+    for kw in ctx.keywords:
         if kw.arg == "ord":
             ord_node = kw.value
     kind = classify_norm_ord(ord_node)
@@ -113,7 +109,7 @@ def expand_linalg_norm(
     # Strip ``ord`` (positional arg[1] or keyword) so the shared axis reader
     # sees the reduction layout (operand, axis, keepdims).
     reduction_args = [a, *list(args[2:])]
-    reduction_kwargs = [kw for kw in kwargs if kw.arg != "ord"]
+    reduction_kwargs = [kw for kw in ctx.keywords if kw.arg != "ord"]
     axes, keepdims = read_axis_keepdims(reduction_args, reduction_kwargs)
 
     if kind == "l2":
@@ -126,7 +122,7 @@ def expand_linalg_norm(
             sa = scalarize_at_iters(a, [name_(it) for it in iters], shape_table)
             acc_init = ast.Assign(targets=[store_(target.id)], value=const_(0.0))
             # A complex element squares through its modulus: ``z * z`` is not ``|z|**2``.
-            if reads_complex(a, local_dtypes or {}):
+            if reads_complex(a, ctx.local_dtypes):
                 sa = ast.Call(func=name_("abs"), args=[sa], keywords=[])
             inner: list[ast.stmt] = [
                 ast.AugAssign(target=store_(target.id), op=ast.Add(), value=ast.BinOp(left=sa, op=ast.Mult(), right=sa))
@@ -240,11 +236,7 @@ def guarded_div(num: ast.expr, denom: ast.expr) -> ast.expr:
 
 
 def expand_lstsq(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``y = np.linalg.lstsq(A, b, rcond=...)[0]`` -> in-place Gaussian
     elimination WITHOUT pivoting (a zero pivot yields 0, see :func:`guarded_div`),
@@ -303,8 +295,7 @@ def expand_lstsq(
                 ],
             )
         )
-        if fresh_local_allocs is not None:
-            fresh_local_allocs[b_name] = (ast.unparse(a_size),)
+        ctx.fresh_local_allocs[b_name] = (ast.unparse(a_size),)
     # The solution vector ``target`` is written element-wise by back
     # substitution; register its shape so the caller allocates it.
     if isinstance(target, ast.Name):
@@ -463,10 +454,7 @@ def cholesky_loop(temp: str, a: str, n: str, p: str, column_sum: str, conj: str,
 
 
 def expand_cholesky(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    local_dtypes: dict[str, str] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``L = np.linalg.cholesky(A)`` -> Cholesky-Banachiewicz triple loop.
     Computes ``L`` such that ``L @ L.conj().T == A`` for Hermitian positive-
@@ -490,11 +478,10 @@ def expand_cholesky(
     a_shape = shape_table.get(a.id)
     if not a_shape or len(a_shape) != 2:
         raise NotImplementedError("cholesky: only 2-D arg")
-    if local_dtypes is not None:
-        a_dt = local_dtypes.get(a.id)
-        if a_dt:
-            local_dtypes[target.id] = a_dt
-            local_dtypes.setdefault("__s", a_dt)
+    a_dt = ctx.local_dtypes.get(a.id)
+    if a_dt:
+        ctx.local_dtypes[target.id] = a_dt
+        ctx.local_dtypes.setdefault("__s", a_dt)
     n = a_shape[0]
     n_ast = const_or_name(n)
     # numpy's cholesky returns 0 in the strict upper triangle, but the
@@ -528,13 +515,7 @@ def expand_cholesky(
 
 
 def expand_linalg_solve(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
-    lapack_library: bool = False,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``x = np.linalg.solve(A, b)`` solves ``Ax = b`` for square A. Implemented
     as Gauss-Jordan elimination on the augmented [A | b] matrix, or under ``lapack_library`` as one
@@ -543,7 +524,7 @@ def expand_linalg_solve(
     ``np.linalg.solve(normal + damping * np.diag(scale), -gradient)``. A must
     be 2-D and b 1-D or 2-D; x is written into target with the same shape as b.
     """
-    out, args = materialize_solve_operands(args, shape_table, local_dtypes, fresh_local_allocs)
+    out, args = materialize_solve_operands(args, shape_table, ctx.local_dtypes, ctx.fresh_local_allocs)
     a = first_name(args)
     if len(args) < 2 or a is None or not isinstance(args[1], ast.Name):
         raise NotImplementedError("np.linalg.solve needs Name args")
@@ -564,7 +545,7 @@ def expand_linalg_solve(
     is_2d = len(b_shape) == 2
     rhs = GaussJordanSide("__sol", target.id, is_2d)
     source = GaussJordanSide("__sol", b.id, is_2d)
-    publish_solve_workspace(aw_name, n, a.id, b.id, target.id, shape_table, local_dtypes, fresh_local_allocs)
+    publish_solve_workspace(aw_name, n, a.id, b.id, target.id, shape_table, ctx.local_dtypes, ctx.fresh_local_allocs)
     out.append(
         ast.Assign(
             targets=[store_(aw_name)], value=ast.Call(func=name_("__hpcagent_bench_zeros__"), args=[], keywords=[])
@@ -575,7 +556,7 @@ def expand_linalg_solve(
     copy_row = range_for("__sol_j", [const_or_name(b_shape[1])], [copy_rhs]) if is_2d else copy_rhs
     copy_a = ast.Assign(targets=[aw.store("i", "j")], value=GaussJordanSide("__sol", a.id).cell("i", "j"))
     out.append(range_for("__sol_i", [n_ast], [range_for("__sol_j", [n_ast], [copy_a]), copy_row]))
-    if lapack_library:
+    if ctx.lapack_library:
         nrhs = const_or_name(b_shape[1]) if is_2d else const_(1)
         marker = ast.Call(
             func=name_(SOLVE_LIBRARY_MARKER), args=[name_(aw_name), name_(target.id), n_ast, nrhs], keywords=[]
@@ -798,12 +779,7 @@ def reset_temp_counters() -> None:
 
 
 def expand_linalg_inv(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``X = np.linalg.inv(A)`` -- in-place Gauss-Jordan elimination with
     partial pivoting on the augmented [A | I] matrix (textbook, Golub & Van
@@ -834,16 +810,14 @@ def expand_linalg_inv(
     # declares the right element type (e.g. ``double _Complex __inv_aw[n*n]``).
     shape_table[aw_name] = (n, n)
     a_dt = None
-    if local_dtypes is not None:
-        a_dt = local_dtypes.get(a.id)
-        if a_dt is not None:
-            local_dtypes[aw_name] = a_dt
-            local_dtypes[target.id] = a_dt
-            # Scalar swap / pivot temps carry A's dtype too.
-            for scratch in ("__inv_tmp", "__inv_factor"):
-                local_dtypes.setdefault(scratch, a_dt)
-    if fresh_local_allocs is not None:
-        fresh_local_allocs[aw_name] = (n, n)
+    a_dt = ctx.local_dtypes.get(a.id)
+    if a_dt is not None:
+        ctx.local_dtypes[aw_name] = a_dt
+        ctx.local_dtypes[target.id] = a_dt
+        # Scalar swap / pivot temps carry A's dtype too.
+        for scratch in ("__inv_tmp", "__inv_factor"):
+            ctx.local_dtypes.setdefault(scratch, a_dt)
+    ctx.fresh_local_allocs[aw_name] = (n, n)
     out.append(
         ast.Assign(
             targets=[store_(aw_name)], value=ast.Call(func=name_("__hpcagent_bench_zeros__"), args=[], keywords=[])
@@ -913,12 +887,7 @@ def expand_linalg_inv(
 
 
 def expand_linalg_det(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``s = np.linalg.det(A)`` -- LU factorisation (Gaussian elimination
     with partial pivoting) on a scratch copy ``__det_aw`` of A. The
@@ -946,17 +915,15 @@ def expand_linalg_det(
     # (same registration logic as ``expand_linalg_inv``).
     shape_table["__det_aw"] = (n, n)
     a_dt = None
-    if local_dtypes is not None:
-        a_dt = local_dtypes.get(a.id)
-        if a_dt is not None:
-            local_dtypes["__det_aw"] = a_dt
-            for nm in ("__det_tmp", "__det_factor"):
-                local_dtypes.setdefault(nm, a_dt)
-            # The determinant of a complex matrix is complex; keep the
-            # accumulator's dtype aligned with A's element dtype.
-            local_dtypes.setdefault(target.id, a_dt)
-    if fresh_local_allocs is not None:
-        fresh_local_allocs["__det_aw"] = (n, n)
+    a_dt = ctx.local_dtypes.get(a.id)
+    if a_dt is not None:
+        ctx.local_dtypes["__det_aw"] = a_dt
+        for nm in ("__det_tmp", "__det_factor"):
+            ctx.local_dtypes.setdefault(nm, a_dt)
+        # The determinant of a complex matrix is complex; keep the
+        # accumulator's dtype aligned with A's element dtype.
+        ctx.local_dtypes.setdefault(target.id, a_dt)
+    ctx.fresh_local_allocs["__det_aw"] = (n, n)
     aw = lambda r, c: ast.Subscript(
         value=name_("__det_aw"), slice=ast.Tuple(elts=[r, c], ctx=ast.Load()), ctx=ast.Load()
     )

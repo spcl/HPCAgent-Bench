@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from hpcagent_bench.translators.numpyto_common import lib_nodes as ln
+from tests.translators.expand_ctx import expand_ctx
 from tests.translators.source_module import run_source
 
 
@@ -43,7 +44,7 @@ def test_linalg_norm_vector_2norm() -> None:
     fn = ln.NP_CALL_EXPANDERS[("np", "linalg.norm")]
     M = 9
     r = np.random.default_rng(1).random(M)
-    stmts = fn(ast.Name(id="nrm", ctx=ast.Store()), [ast.Name(id="r", ctx=ast.Load())], {"r": ("M",)})
+    stmts = fn(ast.Name(id="nrm", ctx=ast.Store()), [ast.Name(id="r", ctx=ast.Load())], {"r": ("M",)}, expand_ctx())
     sc = run_(stmts, {"r": r.copy(), "nrm": 0.0, "M": M, "sqrt": np.sqrt})
     assert np.isclose(sc["nrm"], np.linalg.norm(r))
 
@@ -61,7 +62,7 @@ def solve_(
         ast.Name(id="y", ctx=ast.Store()),
         [ast.Name(id="A", ctx=ast.Load()), b_node],
         {"A": ("M", "M"), "b": ("M",), "y": ("M",)},
-        fresh_local_allocs=fla,
+        expand_ctx(fresh_local_allocs=fla),
     )
     scope = {"A": A.copy(), "b": b.copy(), "y": np.zeros(M), "M": M}
     scope.update(scope_extra)
@@ -101,7 +102,10 @@ def det_(M: int) -> tuple[float, np.ndarray, dict[str, tuple[str, ...]]]:
     A = rng.random((M, M)) + M * np.eye(M)  # well-conditioned
     fla = {}
     stmts = ln.expand_linalg_det(
-        ast.Name(id="d", ctx=ast.Store()), [ast.Name(id="A", ctx=ast.Load())], {"A": ("M", "M")}, fresh_local_allocs=fla
+        ast.Name(id="d", ctx=ast.Store()),
+        [ast.Name(id="A", ctx=ast.Load())],
+        {"A": ("M", "M")},
+        expand_ctx(fresh_local_allocs=fla),
     )
     scope = {"A": A.copy(), "d": 0.0, "M": M, "__det_aw": np.zeros((M, M)), "abs": abs}
     run_(stmts, scope)

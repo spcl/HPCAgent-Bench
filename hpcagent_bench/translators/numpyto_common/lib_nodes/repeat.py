@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for, store_
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
 from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import axis_literal_or_refuse, kwarg_or_pos
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import iter_extent_of
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
     alloc_marker,
@@ -114,12 +115,7 @@ def expand_repeat_prefix_sum(
 
 
 def expand_repeat(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.repeat(A, K, axis=N)`` -> tile-and-write loop nest. Source
     ``A`` of shape ``(s0, ..., sN, ..., sM-1)`` becomes ``out`` of shape
@@ -149,11 +145,13 @@ def expand_repeat(
     # lowering: the destination offset is a prefix sum of the counts, not ``outer * K`` (that
     # formula reads the count array as a scalar multiplier and computes the wrong offsets).
     if iter_extent_of(k_arg, shape_table) is not None:
-        return expand_repeat_prefix_sum(target, a, a_shape, k_arg, shape_table, local_dtypes, fresh_local_allocs)
+        return expand_repeat_prefix_sum(
+            target, a, a_shape, k_arg, shape_table, ctx.local_dtypes, ctx.fresh_local_allocs
+        )
     # ``axis`` -- positional [2] or kwarg. An ABSENT axis means numpy's flat repeat; an axis that is
     # merely unreadable must NOT fall into that branch, because flat repeat is a different output
     # shape and a different loop nest, not a degraded version of the same one.
-    axis_node = kwarg_or_pos(args, kwargs, 2, "axis")
+    axis_node = kwarg_or_pos(args, ctx.keywords, 2, "axis")
     axis: int | None = None
     if not (axis_node is None or (isinstance(axis_node, ast.Constant) and axis_node.value is None)):
         axis = axis_literal_or_refuse(axis_node, "np.repeat")

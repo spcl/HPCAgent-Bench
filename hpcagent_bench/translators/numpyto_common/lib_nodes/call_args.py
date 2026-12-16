@@ -111,9 +111,8 @@ def kwarg_or_pos(args: Sequence[ast.expr], kwargs: list[ast.keyword] | None, pos
     """Resolve a numpy arg passed positionally OR by keyword: ``args[pos]`` if
     present, else the ``name=`` keyword value from ``kwargs``, else ``None``.
     Lets an expander accept both ``np.transpose(A, (1,0,2))`` and
-    ``np.transpose(A, axes=(1,0,2))``. :func:`call_expander` forwards
-    ``node.keywords`` only to expanders declaring a ``kwargs`` parameter, so
-    reading keywords requires that parameter.
+    ``np.transpose(A, axes=(1,0,2))``. :class:`ExpandContext` carries
+    ``node.keywords`` to every expander as ``ctx.keywords``.
     """
     if len(args) > pos:
         return args[pos]

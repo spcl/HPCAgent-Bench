@@ -18,6 +18,7 @@ the phase-order dependence cannot come back.
 import numpy as np
 import pytest
 
+from tests.translators.expand_ctx import expand_ctx
 from tests.translators.op_oracle import assert_all_ok, run_op
 
 NATIVE = ("c", "cpp", "fortran")
@@ -62,7 +63,8 @@ def test_float_divide_is_not_cast_to_fp64() -> None:
     float_src = ast.unparse(
         ast.fix_missing_locations(
             ast.Module(
-                body=expand_divide(target, args, shapes, local_dtypes={"a": "float64", "b": "float64"}), type_ignores=[]
+                body=expand_divide(target, args, shapes, expand_ctx(local_dtypes={"a": "float64", "b": "float64"})),
+                type_ignores=[],
             )
         )
     )
@@ -70,7 +72,8 @@ def test_float_divide_is_not_cast_to_fp64() -> None:
     int_src = ast.unparse(
         ast.fix_missing_locations(
             ast.Module(
-                body=expand_divide(target, args, shapes, local_dtypes={"a": "int64", "b": "int64"}), type_ignores=[]
+                body=expand_divide(target, args, shapes, expand_ctx(local_dtypes={"a": "int64", "b": "int64"})),
+                type_ignores=[],
             )
         )
     )

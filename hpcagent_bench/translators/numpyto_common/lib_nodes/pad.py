@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import const_int, name_, store_
 from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import kwarg_or_pos, pad_widths
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import iter_extent_of, pad_output_extent
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import const_, const_or_name, wrap_for_loops
 from hpcagent_bench.translators.numpyto_common.subscripts import is_full_slice
@@ -72,12 +73,7 @@ def pad_fill(kwargs: list[ast.keyword] | None) -> ast.expr:
 
 
 def expand_pad(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``padded = np.pad(src, pad_width, mode=...)`` -> a ghost-cell fill loop.
     Each source axis grows by its ``before + after`` width (scalar ``R`` pads
@@ -100,11 +96,11 @@ def expand_pad(
     if src_ext is None:
         raise NotImplementedError(f"np.pad: shape of {base_name!r} unknown")
     view = [const_or_name(s) if isinstance(s, str) else s for s in src_ext]
-    pad_arg = kwarg_or_pos(args, kwargs or [], 1, "pad_width")
+    pad_arg = kwarg_or_pos(args, ctx.keywords, 1, "pad_width")
     widths = pad_widths(pad_arg, len(view))
     if widths is None:
         raise NotImplementedError("np.pad needs scalar or per-axis tuple pad_width")
-    mode = pad_mode_str(args, kwargs)
+    mode = pad_mode_str(args, ctx.keywords)
     if mode not in ("edge", "constant", "reflect", "wrap", "symmetric"):
         raise NotImplementedError(f"np.pad mode={mode!r} unsupported")
     rank = len(view)
@@ -132,7 +128,7 @@ def expand_pad(
         # Fill the whole padded buffer with the pad value, then copy the interior shifted by before.
         zero_iters = [f"__pz{k}" for k in range(rank)]
         zero_body: list[ast.stmt] = [
-            ast.Assign(targets=[store_target([name_(v) for v in zero_iters])], value=pad_fill(kwargs))
+            ast.Assign(targets=[store_target([name_(v) for v in zero_iters])], value=pad_fill(ctx.keywords))
         ]
         stmts = wrap_for_loops(zero_iters, out_bounds, zero_body)
         cp_iters = [f"__pc{k}" for k in range(rank)]

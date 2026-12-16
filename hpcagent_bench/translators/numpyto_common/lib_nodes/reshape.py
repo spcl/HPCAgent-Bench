@@ -4,6 +4,7 @@ import ast
 from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import dims_agree
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import const_or_name, first_name, shape_total_product
 
@@ -131,11 +132,7 @@ def reshape_grouped_copy(
 
 
 def expand_reshape(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    dim_aliases: dict[str, str] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.reshape(A, (m, n, ...))`` -> rank-aware loop-nest copy.
 
@@ -165,14 +162,14 @@ def expand_reshape(
     tgt_rank = len(tgt_shape)
     src_rank = len(a_shape)
     tgt_iters = [f"__r{i}" for i in range(tgt_rank)]
-    fortran = reshape_order(kwargs) == "F"
+    fortran = reshape_order(ctx.keywords) == "F"
 
     # Affine fast path: when the two shapes pair up into contiguous axis groups, iterate the finer
     # side and read the coarser index off a linear combination of its iterators. The flat-index
     # form below is correct either way, but its ``/`` and ``%`` are non-affine over a symbolic
     # stride, which drops the nest out of Pluto's model. ``order="F"`` keeps the flat form.
     if not fortran:
-        groups = reshape_axis_groups(tuple(a_shape), tuple(tgt_shape), dim_aliases, shape_table)
+        groups = reshape_axis_groups(tuple(a_shape), tuple(tgt_shape), ctx.dim_aliases, shape_table)
         if groups is not None:
             grouped = reshape_grouped_copy(target.id, a.id, tuple(a_shape), tuple(tgt_shape), groups)
             if grouped is not None:

@@ -5,6 +5,7 @@ import copy
 from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import RenameNames, const_int, name_, range_for
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import iter_extent_of
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import alloc_marker, const_, wrap_for_loops
 from hpcagent_bench.translators.numpyto_common.lib_nodes.scalarize import scalarize_at_iters
@@ -23,10 +24,7 @@ __all__ = [
 
 
 def expand_copy(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    local_dtypes: dict[str, str] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.copy(a)`` -> elementwise copy loop into the LHS. Source may be
     a bare Name (``np.copy(a)``) or an array-valued Subscript (``grid[0].copy()``
@@ -48,20 +46,19 @@ def expand_copy(
     # The emitter treats a static-shape target's marker as a no-op stack
     # declaration, so emitting it unconditionally is safe for both.
     shape_table.setdefault(target.id, tuple(ast.unparse(e) for e in shape))
-    if local_dtypes is not None:
-        src_name = None
-        if isinstance(src, ast.Name):
-            src_name = src.id
-        elif isinstance(src, ast.Subscript):
-            base = src.value
-            while isinstance(base, ast.Subscript):
-                base = base.value
-            if isinstance(base, ast.Name):
-                src_name = base.id
-        if src_name:
-            src_dt = local_dtypes.get(src_name)
-            if src_dt:
-                local_dtypes[target.id] = src_dt
+    src_name = None
+    if isinstance(src, ast.Name):
+        src_name = src.id
+    elif isinstance(src, ast.Subscript):
+        base = src.value
+        while isinstance(base, ast.Subscript):
+            base = base.value
+        if isinstance(base, ast.Name):
+            src_name = base.id
+    if src_name:
+        src_dt = ctx.local_dtypes.get(src_name)
+        if src_dt:
+            ctx.local_dtypes[target.id] = src_dt
     iters = [f"__r{i}" for i in range(len(shape))]
     iter_nodes: list[ast.expr] = [name_(i) for i in iters]
     idx = iter_nodes[0] if len(iters) == 1 else ast.Tuple(elts=iter_nodes, ctx=ast.Load())
@@ -72,7 +69,7 @@ def expand_copy(
 
 
 def expand_linspace(
-    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.linspace(start, stop, n)`` -> ``for i in range(n): out[i] =
     (stop - start) / max(n - 1, 1) * i + start``, then ``out[n - 1] = stop`` when ``n > 1``.
@@ -174,7 +171,7 @@ def arange_count(args: Sequence[ast.expr]) -> ast.expr:
 
 
 def expand_arange(
-    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.arange(stop)`` -> ``for i in range(stop): out[i] = i``;
     ``np.arange(start, stop)`` -> ``out[i] = start + i``;
@@ -203,7 +200,7 @@ def expand_arange(
 
 
 def expand_fromfunction(
-    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.fromfunction(lambda i, j: f(i, j), (N, M))`` -> ``for i in
     range(N): for j in range(M): out[i, j] = f(i, j)``. The lambda body is
@@ -234,10 +231,14 @@ MESHGRID_AXIS_KW = "__meshgrid_axis__"
 
 
 def expand_meshgrid(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
+    """``out = np.meshgrid(...)`` as :func:`meshgrid_output` builds one of its outputs."""
+    return meshgrid_output(target, args, shape_table, ctx.keywords)
+
+
+def meshgrid_output(
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], keywords: list[ast.keyword]
 ) -> list[ast.stmt]:
     """Emit ONE broadcast output of ``np.meshgrid(a0, a1, ..., a_{k-1})``. Given
     1-D inputs of lengths ``(N0, ..., N_{k-1})``: ``indexing='ij'`` gives every
@@ -250,10 +251,9 @@ def expand_meshgrid(
     into one call per output and marks each with :data:`MESHGRID_AXIS_KW` so this
     expander builds that output's broadcast-copy loop nest. Each input must be a
     1-D array of known length."""
-    kwargs = kwargs or []
     indexing = "xy"
     axis: int | None = None
-    for kw in kwargs:
+    for kw in keywords:
         if kw.arg == "indexing" and isinstance(kw.value, ast.Constant):
             indexing = str(kw.value.value)
         elif kw.arg == MESHGRID_AXIS_KW and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, int):
@@ -288,7 +288,9 @@ def expand_meshgrid(
     return wrap_for_loops(iters, [copy.deepcopy(d) for d in out_dims], body)
 
 
-def expand_eye(target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_eye(
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """``out = np.eye(n)`` -> ``out[i, j] = (i == j) ? 1.0 : 0.0``."""
     if not args:
         raise NotImplementedError("np.eye needs at least 1 arg")

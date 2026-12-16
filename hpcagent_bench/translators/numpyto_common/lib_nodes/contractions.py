@@ -2,6 +2,7 @@
 
 import ast
 import copy
+import dataclasses
 from collections.abc import Sequence
 
 import numpy as np
@@ -13,6 +14,7 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import (
     parse_einsum_subscripts,
     tensordot_axes,
 )
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import inner_spec, iter_extent_of, tensordot_spec
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
     alloc_marker,
@@ -145,14 +147,7 @@ def materialize_operands(
 
 
 def expand_einsum(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
-    blas_float: str | None = None,
-    extent_values: dict[str, int] | None = None,
-    blas_complex: bool = False,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Lower ``np.einsum(subscripts, *operands)``. Three or more operands contract pairwise along
     numpy's ``optimize='optimal'`` path (:func:`einsum_path`), each intermediate a fresh temp; a pair
@@ -172,7 +167,7 @@ def expand_einsum(
     # Materialize any non-Name operand into a fresh local so the bare-Name expansion (and
     # the ellipsis rank lookup) sees a Name.
     prelude, operands = materialize_operands(
-        operands, shape_table, "__es_", local_dtypes=local_dtypes, fresh_local_allocs=fresh_local_allocs
+        operands, shape_table, "__es_", local_dtypes=ctx.local_dtypes, fresh_local_allocs=ctx.fresh_local_allocs
     )
     if "..." in spec:
         spec = explicit_einsum_spec(spec, operands, shape_table)
@@ -185,16 +180,15 @@ def expand_einsum(
             raise NotImplementedError("einsum operands must be bare Names")
         operand_names.append(op.id)
     letter_extent = einsum_letter_extents(inputs, operand_names, shape_table)
-    dtypes = local_dtypes if local_dtypes is not None else {}
-    tags = {dtypes.get(n) for n in operand_names}
-    gemm = blas_float is not None and (
-        all(gemm_dtype_ok(t, blas_float) for t in tags)
-        or (blas_complex and len(tags) == 1 and str(next(iter(tags))).startswith("complex"))
+    tags = {ctx.local_dtypes.get(n) for n in operand_names}
+    gemm = ctx.blas_float is not None and (
+        all(gemm_dtype_ok(t, ctx.blas_float) for t in tags)
+        or (ctx.blas_complex and len(tags) == 1 and str(next(iter(tags))).startswith("complex"))
     )
-    contraction = EinsumContraction(letter_extent, shape_table, dtypes, fresh_local_allocs, gemm)
+    contraction = EinsumContraction(letter_extent, shape_table, ctx.local_dtypes, ctx.fresh_local_allocs, gemm)
     pending = list(zip(operand_names, inputs, strict=True))
     body: list[ast.stmt] = []
-    for step in einsum_path(inputs, output, letter_extent, extent_values or {}):
+    for step in einsum_path(inputs, output, letter_extent, ctx.extent_values):
         group = [pending[i] for i in step]
         pending = [p for i, p in enumerate(pending) if i not in step]
         if not pending:
@@ -462,14 +456,7 @@ def einsum_letter_extents(
 
 
 def expand_tensordot(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
-    blas_float: str | None = None,
-    blas_complex: bool = False,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``np.tensordot(a, b, axes)`` -> an equivalent einsum.
 
@@ -486,7 +473,7 @@ def expand_tensordot(
     if len(args) < 2:
         raise NotImplementedError("tensordot needs 2 array args")
     prelude, (a, b) = materialize_operands(
-        args[:2], shape_table, "__td_", local_dtypes=local_dtypes, fresh_local_allocs=fresh_local_allocs
+        args[:2], shape_table, "__td_", local_dtypes=ctx.local_dtypes, fresh_local_allocs=ctx.fresh_local_allocs
     )
     if not (isinstance(a, ast.Name) and isinstance(b, ast.Name)):
         raise NotImplementedError("tensordot operands must be bare Names")
@@ -494,7 +481,7 @@ def expand_tensordot(
     rb = len(shape_table.get(b.id, ()))
     if not ra or not rb:
         raise NotImplementedError("tensordot: operand shapes unknown")
-    axes_node = args[2] if len(args) > 2 else axes_kwarg(kwargs)
+    axes_node = args[2] if len(args) > 2 else axes_kwarg(ctx.keywords)
     a_ax, b_ax = tensordot_axes(axes_node, ra, rb)
     a_spec, b_spec, out_spec = tensordot_spec(a_ax, b_ax, ra, rb)
     spec = f"{a_spec},{b_spec}->{out_spec}"
@@ -502,14 +489,13 @@ def expand_tensordot(
         target,
         [const_(spec), a, b],
         shape_table,
-        local_dtypes=local_dtypes,
-        fresh_local_allocs=fresh_local_allocs,
-        blas_float=blas_float,
-        blas_complex=blas_complex,
+        ctx,
     )
 
 
-def expand_inner(target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_inner(
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """``np.inner(a, b)`` -> contract the LAST axis of each operand.
 
     Rank-1 x rank-1 is the plain dot product (routes to :func:`expand_dot`)."""
@@ -524,14 +510,12 @@ def expand_inner(target: ast.Name, args: Sequence[ast.expr], shape_table: dict[s
         return expand_dot(target, args, shape_table)
     a_spec, b_spec, out_spec = inner_spec(ra, rb)
     spec = f"{a_spec},{b_spec}->{out_spec}"
-    return expand_einsum(target, [const_(spec), a, b], shape_table)
+    # The contraction stays a loop nest on a BLAS target too.
+    return expand_einsum(target, [const_(spec), a, b], shape_table, dataclasses.replace(ctx, blas_float=None))
 
 
 def expand_vdot(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    local_dtypes: dict[str, str] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``np.vdot(a, b)`` -> ``sum(conj(a) * b)`` over the flattened operands.
     The conjugate is emitted only when the first operand is complex (a no-op
@@ -547,7 +531,7 @@ def expand_vdot(
         raise NotImplementedError("np.vdot: operand shape unknown")
     if len(shape) != 1:
         raise NotImplementedError("np.vdot only supports rank-1 operands")
-    is_complex = bool(local_dtypes and str(local_dtypes.get(a.id, "")).startswith("complex"))
+    is_complex = bool(str(ctx.local_dtypes.get(a.id, "")).startswith("complex"))
     it = "__vd"
     a_elem: ast.expr = ast.Subscript(value=name_(a.id), slice=name_(it), ctx=ast.Load())
     if is_complex:

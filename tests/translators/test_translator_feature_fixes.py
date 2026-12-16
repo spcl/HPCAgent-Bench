@@ -25,6 +25,7 @@ from hpcagent_bench.translators.numpyto_common.lowering import (
     SliceToScalarRewriter,
     SubscriptifyNames,
 )
+from tests.translators.expand_ctx import expand_ctx
 from tests.translators.source_module import run_source
 
 
@@ -138,7 +139,7 @@ def test_numpy_alias_is_rewritten_to_its_canonical_name(src: str, expected: str)
 
 def fromfunction_stmts(src: str) -> list[ast.For]:
     call = expr_(src)
-    stmts = expand_fromfunction(ast.Name(id="out", ctx=ast.Store()), call.args, {})
+    stmts = expand_fromfunction(ast.Name(id="out", ctx=ast.Store()), call.args, {}, expand_ctx())
     for s in stmts:
         ast.fix_missing_locations(s)
     return stmts
@@ -165,7 +166,9 @@ def test_fromfunction_1d() -> None:
 
 def test_fromfunction_rejects_non_lambda() -> None:
     with pytest.raises(NotImplementedError):
-        expand_fromfunction(ast.Name(id="out", ctx=ast.Store()), expr_("np.fromfunction(f, (N,))").args, {})
+        expand_fromfunction(
+            ast.Name(id="out", ctx=ast.Store()), expr_("np.fromfunction(f, (N,))").args, {}, expand_ctx()
+        )
 
 
 # I. np.<op>.at unbuffered scatter                                             #
