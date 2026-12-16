@@ -1212,7 +1212,10 @@ class FortranBodyEmitter(BaseEmitter):
         if len(names) != 3 or len(node.args) != 14:
             raise NotImplementedError("the strided gemm marker takes three array names")
         a, b, out = names
-        ftype = fortran_type(self._local_elem_dtypes.get(out) or self.name_dtype(out) or "float64")
+        dtype = self._local_elem_dtypes.get(out) or self.name_dtype(out)
+        if dtype is None:
+            raise NotImplementedError(f"the strided gemm output {out} has no known element type")
+        ftype = fortran_type(dtype)
         self._used_gemm.add(ftype)
         ik = fortran_type("int64").partition("(")[2].rstrip(")")
         m, n, k, ta, tb, lda, ldb, ldc, oa, ob, oc = (f"int({self.emit_expr(e)}, {ik})" for e in node.args[3:])
