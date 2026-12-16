@@ -1907,19 +1907,14 @@ def test_the_frozen_declared_extent_is_the_one_the_body_computes() -> None:
 
 
 def test_a_shape_only_extent_is_frozen_in_the_kernel_body_as_well_as_its_declarations() -> None:
-    """mlp declares every layer width through S0/S1/S2 and names none of them in its body. With its
-    activations kept as helpers, the kernel allocates a buffer per helper argument spelled off those
-    declared extents; freezing only the declarations left ``w1`` at ``[C_in, 30000]`` while that buffer
-    stayed ``[N, S0]``, and dace refused the write ("could not broadcast [N, 30000] into [N, S0]").
-    A kept helper may keep the symbol: dace solves it from the argument at each call."""
+    """mlp declares every layer width through S0/S1/S2 and names none of them in its body. Freezing only the
+    declarations left ``w1`` at ``[C_in, 30000]`` while a buffer of the body stayed ``[N, S0]``, and dace refused
+    the write ("could not broadcast [N, 30000] into [N, S0]"). The inlined kernel names none of them."""
     widths = {name: BenchSpec.load("mlp").parameters["S"][name] for name in ("S0", "S1", "S2")}
     assert kir_for("mlp").shape_only_consts == widths
     unused, text = emit_("mlp")
-    # premise: the helpers really are kept, so the kernel allocates argument buffers for them
-    assert text.count("@dc.program") > 1
     kernel = text[text.index("def mlp(") :]
     assert not set(re.findall(r"[A-Za-z_]\w*", kernel)) & {"S0", "S1", "S2"}, kernel[:400]
-    assert f"np.empty((N, {widths['S0']})" in kernel
 
 
 # Augmented stores. dace lowers ``t op= v`` to a WCR edge, canonicalization     #
