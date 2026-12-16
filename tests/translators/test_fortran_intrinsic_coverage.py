@@ -45,9 +45,12 @@ KNOWN_NOT_YET_INTRINSIC = {
     "where": "MERGE is rendered, but the claim only fires when both branches are float Names.",
     "ceil": "Fortran CEILING returns INTEGER; numpy ceil returns a float, so it needs a REAL() wrap.",
     "floor": (
-        "Fortran FLOOR returns INTEGER and overflows past the integer kind; numpy floor returns a float "
-        "and never does, so floor is spelled by the AINT adjust (numpyto_fortran/emit.py), not FLOOR."
+        "Fortran FLOOR returns INTEGER: an inf, a NaN or |x| >= 2**63 has no INTEGER floor, where np.floor returns "
+        "the float itself. Spelled by the AINT adjust (numpyto_fortran/emit.py), which needs no guard."
     ),
+    "all": "Lowered to a flag loop with an early clear; ALL over the mask array is not wired.",
+    "any": "Lowered to a flag loop with an early set; ANY over the mask array is not wired.",
+    "transpose": "Lowered to a copy nest into a temporary; TRANSPOSE is not wired.",
     "matmul": "MATMUL; lowering loop-lowers @ uniformly for every backend.",
     "tensordot": "MATMUL after RESHAPE where the axes pair up.",
     "moveaxis": "Lowers to loops for every backend now; the Fortran RESHAPE form is not wired.",
@@ -131,7 +134,9 @@ def reaches_intrinsic(name: str) -> bool:
         text = emitted(body, spec)
     except NotImplementedError:
         return False
-    return (want + "(") in text.upper()
+    # Code only: the emitter's provenance comments (``! numpy: np.floor(v)``) name the numpy call, and matched it.
+    code = "\n".join(line.split("!", 1)[0] for line in text.splitlines())
+    return (want + "(") in code.upper()
 
 
 def test_every_covered_op_still_reaches_its_intrinsic() -> None:
