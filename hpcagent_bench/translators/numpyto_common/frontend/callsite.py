@@ -353,18 +353,6 @@ def caller_side_shape(
         # A token that needed no substitution can still BE a shape read -- one respelled at an
         # earlier site and carried here through the caller's own descriptor table.
         folded = fold_caller_shape_reads(respelled, arr_by)
-        # ``padding[0]`` names the helper's own tuple (``padding = _as_tuple(padding, 2)``), and respelled in the caller it
-        # indexes the scalar the caller passed: C refuses ``avg_pool_padding[0]`` (conv2d_avgpool_sigmoid_sum).
-        for sub in walk_nodes(ast.parse(folded, mode="eval")):
-            if (
-                isinstance(sub, ast.Subscript)
-                and isinstance(sub.value, ast.Name)
-                and sub.value.id not in (arr_by or {})
-            ):
-                raise NotImplementedError(
-                    f"helper {hname!r} has the extent {folded!r}, which indexes {sub.value.id!r}, a name the caller "
-                    f"holds as a scalar; the helper must be inlined into its caller"
-                )
         out.append(folded)
     return out
 

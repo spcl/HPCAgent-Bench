@@ -527,6 +527,7 @@ class HelperKirBuilder:
         )
         # The helper's own compile-time tuples, against its param ranks, before the axis guards.
         rewrite_helper_axes(hfn, arrays, scalars)
+        self.splice_tuple_callees(hfn, arrays, scalars, symbols)
         desugar_helper_tuples(hfn, arrays, scalars, symbols)
         calls = self.calls_of(site.hdef)
         if self.splice_tuple_returns(site, calls):
@@ -853,6 +854,34 @@ class HelperKirBuilder:
             self.rewrote(owner)
         return True
 
+    def splice_tuple_callees(
+        self, hfn: ast.FunctionDef, arrays: list[ArrayDesc], scalars: list[ScalarDesc], symbols: list[SymbolDesc]
+    ) -> None:
+        """Splice into ``hfn`` each call of a tuple-returning helper whose result this call's arguments decide.
+
+        ``hfn`` knows the kinds of its own parameters, so ``kernel_size = _as_tuple(kernel_size, 2)`` on a scalar
+        ``kernel_size`` is ``(kernel_size, kernel_size)`` here. Left as a call until the callee is built (after
+        ``hfn``, callers first), the extents ``hfn``'s call site is sized by still read ``kernel_size[0]``, which
+        the caller respells as an index of the scalar it passes (conv2d_avgpool_sigmoid_sum's ``_avgpool2d``)."""
+        callees = {h.name: h for h in self.helper_defs if h.name != hfn.name}
+        arr_by = {a.name: a for a in arrays}
+        sca_by = {s.name: s for s in scalars}
+        sym_by = {s.name: s for s in symbols}
+        templates: dict[str, dict[int, ast.expr]] = {}
+        for call in walk_nodes(hfn):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in callees):
+                continue
+            callee = callees[call.func.id]
+            if call.keywords or len(call.args) != len(callee.args.args):
+                continue
+            template = tuple_template_for_call(callee, call, self.tree, self.parent, arr_by, sca_by, sym_by, hfn)
+            if template is not None:
+                templates.setdefault(callee.name, {})[id(call)] = template
+        for name, by_call in templates.items():
+            InlineTupleHelperCalls([a.arg for a in callees[name].args.args], by_call).visit(hfn)
+        if templates:
+            ast.fix_missing_locations(hfn)
+
     @staticmethod
     def refuse_by_value_forms(site: Site, arrays: list[ArrayDesc], returns_tuple: bool) -> None:
         """Refuse what a by-value helper cannot emit: a single value unpacked into several names (one C return
@@ -919,6 +948,7 @@ class HelperKirBuilder:
         )
         # Before ``hret`` joins ``arrays``: fold the helper's tuples, then the kernel-body guards.
         rewrite_helper_axes(hfn, arrays, scalars)
+        self.splice_tuple_callees(hfn, arrays, scalars, symbols)
         desugar_helper_tuples(hfn, arrays, scalars, symbols)
         reject_symbolic_axis(hfn)
         reject_unsupported_slices(hfn)
