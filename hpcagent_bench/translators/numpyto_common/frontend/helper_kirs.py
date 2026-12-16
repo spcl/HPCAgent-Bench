@@ -386,6 +386,14 @@ class HelperKirBuilder:
             self.hidx_of[id(clone)] = len(self.hidx_of)
         return clones
 
+    def splice(self, owner: ast.FunctionDef, stmt: ast.stmt, replacement: Sequence[ast.stmt]) -> None:
+        """Replace ``stmt`` of ``owner`` by ``replacement`` once every helper is built, keeping what an earlier
+        rewrite of the same statement put around it."""
+        rewrites = self.callsite_rewrites.setdefault(id(owner), {})
+        existing = rewrites.get(id(stmt), [stmt])
+        at = existing.index(stmt)
+        rewrites[id(stmt)] = [*existing[:at], *replacement, *existing[at + 1 :]]
+
     def rewrote(self, owner: ast.FunctionDef) -> None:
         """``owner``'s tree changed: renumber it and retire the memo."""
         self.generation += 1
@@ -658,7 +666,6 @@ class HelperKirBuilder:
                 else caller_side_shape([str(t) for t in el.shape], held, site.pnames, call.args, site.hfn, name, arr_by)
                 for el in elements
             ]
-            rewrites = self.callsite_rewrites.setdefault(id(owner), {})
             reads = frozenset(ident for arg in call.args for ident in IDENT_RE.findall(ast.unparse(arg)))
             bound = build_tuple_callsite_stmts(
                 targets,
@@ -669,9 +676,7 @@ class HelperKirBuilder:
                 frozenset(a.name for a in oa),
                 reads,
             )
-            existing = rewrites.get(id(stmt), [stmt])
-            at = existing.index(stmt)
-            rewrites[id(stmt)] = [*existing[:at], *bound, *existing[at + 1 :]]
+            self.splice(owner, stmt, bound)
             self.rewrote(owner)
 
     @staticmethod
@@ -750,16 +755,7 @@ class HelperKirBuilder:
                 else:
                     pre.extend(materialise_argument(tmp, shape, desc.dtype, arg))
                 call.args[k] = name_(tmp)
-            rewrites = self.callsite_rewrites.setdefault(id(owner), {})
-            existing = rewrites.get(id(stmt), [stmt])
-            at = existing.index(stmt)
-            rewrites[id(stmt)] = [
-                *existing[:at],
-                *ast.parse("\n".join(pre)).body,
-                stmt,
-                *ast.parse("\n".join(post)).body,
-                *existing[at + 1 :],
-            ]
+            self.splice(owner, stmt, [*ast.parse("\n".join(pre)).body, stmt, *ast.parse("\n".join(post)).body])
             self.rewrote(owner)
 
     @staticmethod
@@ -1116,18 +1112,22 @@ class HelperKirBuilder:
             for sy in spec.extra_syms
         ]
         site_param_info = {pn: (respell(shp), dt) for pn, (shp, dt) in spec.param_info.items()}
-        self.callsite_rewrites.setdefault(id(site.owner_fn), {})[id(assign)] = build_callsite_stmts(
-            assign.targets[0],
-            name,
-            spec.pnames,
-            site_kept,
-            extra_srcs,
-            site_param_info,
-            respell(spec.hret_shape),
-            spec.hret_dtype,
-            f"{site.hidx}_{sidx}" if sidx else str(site.hidx),
-            inout=spec.inout,
-            live_buffers=frozenset(a.name for a in site.oarrays),
+        self.splice(
+            site.owner_fn,
+            assign,
+            build_callsite_stmts(
+                assign.targets[0],
+                name,
+                spec.pnames,
+                site_kept,
+                extra_srcs,
+                site_param_info,
+                respell(spec.hret_shape),
+                spec.hret_dtype,
+                f"{site.hidx}_{sidx}" if sidx else str(site.hidx),
+                inout=spec.inout,
+                live_buffers=frozenset(a.name for a in site.oarrays),
+            ),
         )
 
     def refuse_unemitted_callees(self) -> None:
