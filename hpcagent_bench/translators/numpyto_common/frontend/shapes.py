@@ -36,6 +36,7 @@ __all__ = [
     "apply_subscript_axes",
     "assigns_to",
     "base_shape_tokens",
+    "bindings",
     "bound_token",
     "conflicting_rebind_shapes",
     "ctor_dtype_tag",
@@ -351,29 +352,46 @@ def ctor_dtype_tag(fn: ast.FunctionDef, node: ast.expr, arr_by: dict[str, ArrayD
     )
 
 
-#: The function whose assignments :func:`indexed_assignments` has indexed, with the index: ``(fn, {name: [Assign, ...]})``.
-ASSIGNMENT_INDEX: list[tuple[ast.FunctionDef, dict[str, list[ast.Assign]], dict[str, int]]] = []
+#: A statement that binds a name: an assignment, an augmented assignment, or a ``for`` loop.
+Binding = ast.Assign | ast.AugAssign | ast.For
+
+#: The function :func:`indexed_assignments` has indexed, with its bindings and store counts by name.
+ASSIGNMENT_INDEX: list[tuple[ast.FunctionDef, dict[str, list[Binding]], dict[str, int]]] = []
 
 
-def indexed_frame(fn: ast.FunctionDef) -> tuple[ast.FunctionDef, dict[str, list[ast.Assign]], dict[str, int]] | None:
+def indexed_frame(fn: ast.FunctionDef) -> tuple[ast.FunctionDef, dict[str, list[Binding]], dict[str, int]] | None:
     """The open :func:`indexed_assignments` frame of ``fn``, or ``None`` when no sweep indexed it."""
     return next((frame for frame in reversed(ASSIGNMENT_INDEX) if frame[0] is fn), None)
 
 
+def bound_names(node: ast.AST) -> OrderedSet[str]:
+    """The names ``node`` binds when it is a :data:`Binding`: every name stored in its targets (an unpacked one
+    included), none for any other node."""
+    if isinstance(node, ast.Assign):
+        targets: list[ast.expr] = list(node.targets)
+    elif isinstance(node, (ast.AugAssign, ast.For)):
+        targets = [node.target]
+    else:
+        return OrderedSet()
+    return OrderedSet(
+        n.id for t in targets for n in walk_nodes(t) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+    )
+
+
 @contextlib.contextmanager
 def indexed_assignments(fn: ast.FunctionDef) -> Iterator[None]:
-    """Answer :func:`assigns_to` for ``fn`` from one walk, while ``fn`` is not rewritten.
+    """Answer :func:`bindings` and :func:`assigns_to` for ``fn`` from one walk, while ``fn`` is not rewritten.
 
     A sweep over a kernel's helper calls asks for the assignments of thousands of names of the same tree, and each answer
     was a walk of all of it (a third of the parse time of warpx_field_gather, 400 s under the profiler)."""
     if indexed_frame(fn) is not None:
         yield
         return
-    index: dict[str, list[ast.Assign]] = {}
+    index: dict[str, list[Binding]] = {}
     stores: dict[str, int] = {}
     for node in walk_nodes(fn):
-        if isinstance(node, ast.Assign):
-            for name in OrderedSet(t.id for t in node.targets if isinstance(t, ast.Name)):
+        if isinstance(node, (ast.Assign, ast.AugAssign, ast.For)):
+            for name in bound_names(node):
                 index.setdefault(name, []).append(node)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             stores[node.id] = stores.get(node.id, 0) + 1
@@ -392,18 +410,24 @@ def store_count(fn: ast.FunctionDef, name: str) -> int:
     return sum(1 for n in walk_nodes(fn) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store))
 
 
+def bindings(fn: ast.FunctionDef, name: str) -> list[Binding]:
+    """Every statement of ``fn`` that binds ``name`` (:func:`bound_names`), in walk order. A walrus, a ``with`` or an
+    ``except`` binds it too and is not listed: compare with :func:`store_count` for whether these are all."""
+    frame = indexed_frame(fn)
+    if frame is not None:
+        return list(frame[1].get(name, ()))
+    return [node for node in walk_nodes(fn) if name in bound_names(node)]
+
+
 def assigns_to(fn: ast.FunctionDef, name: str) -> list[ast.Assign]:
     """Every ``name = <value>`` in ``fn``, in walk order, a chained ``name = other = <value>`` included.
 
     Collected ONCE per name: :func:`resolve_array_ref` needs it for the allocation and for the
     alias chase, and recurses down the alias chain.
     """
-    frame = indexed_frame(fn)
-    if frame is not None:
-        return list(frame[1].get(name, ()))
     return [
         node
-        for node in walk_nodes(fn)
+        for node in bindings(fn, name)
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
     ]
 

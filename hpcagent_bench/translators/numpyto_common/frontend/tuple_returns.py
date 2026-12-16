@@ -27,7 +27,12 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_shapes import (
     scalar_value_names,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.initialize import call_name
-from hpcagent_bench.translators.numpyto_common.frontend.shapes import expr_array_dtype, resolve_array_ref
+from hpcagent_bench.translators.numpyto_common.frontend.shapes import (
+    bindings,
+    expr_array_dtype,
+    resolve_array_ref,
+    store_count,
+)
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, ScalarDesc, SymbolDesc, descs
 from hpcagent_bench.translators.numpyto_common.lib_nodes import iter_extent_of
 
@@ -207,24 +212,20 @@ class ScalarTyper:
         An augmented assignment binds ``name <op> value``, a ``range`` loop target an integer, and a name unpacked from
         a tuple-returning helper the matching element of that helper's returns."""
         bound: list[tuple[ast.expr, ast.FunctionDef]] = []
-        for n in walk_nodes(owner):
-            if isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id == name:
+        for n in bindings(owner, name):
+            if isinstance(n, ast.AugAssign):
                 bound.append((ast.BinOp(left=n.target, op=n.op, right=n.value), owner))
             elif isinstance(n, ast.For):
                 if (
                     isinstance(n.target, ast.Name)
-                    and n.target.id == name
                     and isinstance(n.iter, ast.Call)
                     and isinstance(n.iter.func, ast.Name)
                     and n.iter.func.id == "range"
                 ):
                     bound.append((ast.Constant(value=0), owner))
-            elif isinstance(n, ast.Assign):
+            else:
                 bound.extend(self.assigned(name, n, owner))
-        stores = sum(
-            1 for n in walk_nodes(owner) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store)
-        )
-        return bound, stores == len(bound)
+        return bound, store_count(owner, name) == len(bound)
 
     def assigned(self, name: str, node: ast.Assign, owner: ast.FunctionDef) -> list[tuple[ast.expr, ast.FunctionDef]]:
         """The values one assignment gives ``name``: its own, an element of a tuple value, or of a helper's returns."""
