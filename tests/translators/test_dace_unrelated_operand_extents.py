@@ -45,11 +45,19 @@ def test_equal_spellings_and_a_broadcast_axis_of_one_are_related() -> None:
     assert not unrelated_operand_extents(one)
 
 
-@pytest.mark.parametrize("key", ["fv3_dycore", "examinimd"])
-def test_the_kept_form_of_a_kernel_combining_a_minted_extent_with_another_is_refused(key: str) -> None:
+@pytest.mark.parametrize(
+    ("key", "reason"),
+    [
+        ("fv3_dycore", "extents dace cannot relate"),
+        # examinimd's helper is refused first by the captured parameter (``n_owned`` is also spelled by its own
+        # descriptors); its minted extent is what ``unrelated_operand_extents`` finds when that refusal does not fire.
+        ("examinimd", "already spell"),
+    ],
+)
+def test_the_kept_form_of_a_kernel_combining_a_minted_extent_with_another_is_refused(key: str, reason: str) -> None:
     spec = BenchSpec.load(key)
     numpy_py = paths.BENCHMARKS / spec.relative_path / f"{spec.module_name}_numpy.py"
     with bench_info_tempfile(spec) as bench_info:
         kir = build_kernel_ir(numpy_py, bench_info, None, None, True, False, True)
-        with pytest.raises(NotImplementedError, match="extents dace cannot relate"):
+        with pytest.raises(NotImplementedError, match=reason):
             emit_dace(kir)

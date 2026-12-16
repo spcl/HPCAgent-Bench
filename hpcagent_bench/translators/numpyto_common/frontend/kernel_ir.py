@@ -230,6 +230,11 @@ def build_kernel_ir(
     # Only the helpers the kernel still reaches: a call in a helper nothing calls is never emitted.
     reached = collect_called_helper_defs(tree, fn)
     positional_helper_calls([fn, *reached], reached)
+    # A kept helper's ``f = field`` is the parameter under another name, as the kernel's own is: left a local, the emitter
+    # copied the buffer into ``f`` and wrote the copy, so the helper never wrote the caller's array (fv3_dycore's
+    # ``copy_corners_y``, whose parameter was also declared const).
+    for helper_def in reached:
+        substitute_param_aliases(helper_def, [a.arg for a in helper_def.args.args])
     native_desugar(fn)
     resolve_structural_axes(fn, sig, helper_defs)
     rename_rebound_parameters(fn, frozenset(sig.array_args) - frozenset(sig.output_args))
