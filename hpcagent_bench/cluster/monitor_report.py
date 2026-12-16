@@ -4,13 +4,8 @@
 """Summarize node_monitor.sh CSVs: per-node cpu/gpu/mem stats plus balance verdicts.
 
 Usage: monitor_report.py <monitor_dir_or_run_dir>
-Reads *.csv recursively (files are named "<role>-<hostname>.csv") and prints a
-plain-text table, a per-GPU balance section, and a verdicts section. Stdlib only.
-
-CSV format: a fixed 8-column header, optionally followed by per-GPU columns
-(gpu0_pct..gpu(N-1)_pct) that node_monitor.sh appends when a GPU tool is present.
-Both shapes are read header-driven -- old, 8-column files parse exactly as before.
-"""
+Reads *.csv recursively (header-driven; optional per-GPU columns) and prints a plain-text table,
+per-GPU balance and verdicts."""
 
 import argparse
 import csv

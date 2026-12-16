@@ -1,8 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A plugin packet's phases and prompt overlays: the agent is served the tools of the phases it runs, the workflow names
-every phase in order with who runs it, ``extends`` starts a packet from another, and the overlays it lists
-(``<plugin>:<path>``) change both prompts. A malformed manifest is refused before anything registers."""
+"""A plugin packet's phases and prompt overlays: the agent is served the tools of the phases it runs, the workflow
+names every phase in order with who runs it, ``extends`` starts a packet from another, and the overlays it lists
+(``<plugin>:<path>``) change both prompts."""
 
 import contextlib
 import pathlib
@@ -303,7 +303,8 @@ def test_a_grade_records_its_phase_while_a_default_phase_waits(
     tmp_path: pathlib.Path, packets: Kind[PacketDef], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A default phase may wait for a device slot while next_phase holds the episode; a grade of the same episode
-    holding that slot records its phase (``current``) meanwhile, so reading the phase must not wait for next_phase."""
+    holding that slot records its phase (``current``) meanwhile, so reading the phase must not wait for
+    next_phase."""
     plugin = phased_run(tmp_path, packets, monkeypatch)
     recorded: list[str] = []
 

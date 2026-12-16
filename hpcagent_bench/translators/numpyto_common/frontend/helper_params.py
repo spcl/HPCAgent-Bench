@@ -143,11 +143,9 @@ def infer_param_desc(
 
 
 def once_bound_value(fn: ast.FunctionDef, name: str) -> ast.expr | None:
-    """The value of the one assignment naming ``name`` as a target anywhere in ``fn``, else ``None``.
-
-    The name has to be bound nowhere else, in ANY form: an augmented assignment (``acc += x``), an unpacked
-    target, a loop target or a walrus gives it a second value, so reading its first one alone would type an
-    accumulator started at ``0`` as an integer."""
+    """The value of the one assignment naming ``name`` as a target in ``fn``, else ``None``; any other
+    binding form (augment, unpack, loop, walrus) counts as a second value.
+    """
     stores = store_count(fn, name)
     bound = [s.value for s in assigns_to(fn, name)]
     return bound[0] if len(bound) == 1 and stores == 1 else None
@@ -156,19 +154,9 @@ def once_bound_value(fn: ast.FunctionDef, name: str) -> ast.expr | None:
 def boolean_valued_argument(
     arg: ast.expr, fn: ast.FunctionDef | None, sca_by: dict[str, ScalarDesc], depth: int = 0
 ) -> bool:
-    """Whether ``arg`` is a PREDICATE -- a comparison, an and/or/not, or a local bound to one.
-
-    Without this such an argument falls to the float64 default and the helper declares a real dummy
-    for a flag its own body branches on. In C that compiles (any nonzero double is true) and only
-    reads wrong; Fortran says so outright -- gromacs_nbnxm's ``_inner_4x4`` took
-    ``(ci_flags[e] & 2) != 0`` into ``real(c_double) :: do_coul``, then ``if (do_coul) then``:
-    "IF clause requires a scalar LOGICAL expression", and the call itself "passed LOGICAL(4) to
-    REAL(8)".
-
-    Checked BEFORE :func:`integer_valued_argument` so a predicate is never read as an int: numpy
-    lets a bool do arithmetic, but the dummy's DECLARED kind is what the branch is compiled against.
-    Deliberately narrow -- only what is a predicate by construction, never a value that merely
-    happens to be 0 or 1.
+    """Whether ``arg`` is a PREDICATE (comparison, and/or/not, or local bound to one), so a helper
+    parameter is typed logical rather than falling to the float64 default. Checked before
+    :func:`integer_valued_argument`. Narrow by construction.
     """
     if depth > MAX_ARG_DEPTH:
         return False
@@ -212,14 +200,8 @@ def integer_valued_argument(
     sym_by: dict[str, SymbolDesc],
     depth: int = 0,
 ) -> bool:
-    """Whether ``arg`` is integer arithmetic over shape symbols, int scalars and int literals.
-
-    An EXTENT passed into a shape-generic helper is exactly this shape -- ``4 * cells_per_dim *
-    cells_per_dim * cells_per_dim``, or a local bound to one. Without this it falls to the float64
-    default below, and the helper declares ``const double max_neighs`` while its body subscripts
-    with it: "array subscript is not an integer" in C, ``bool*[double]`` in C++, "Legacy Extension:
-    REAL array index" in Fortran. Deliberately narrow -- ``/`` is excluded, since true division of
-    two integers is a float in numpy too.
+    """Whether ``arg`` is integer arithmetic over shape symbols, int scalars and int literals (``/``
+    excluded: true division is float). Types an extent argument as integer rather than float64.
     """
     if depth > MAX_ARG_DEPTH:
         return False
@@ -256,13 +238,9 @@ def infer_helper_params(
     sym_by: dict[str, SymbolDesc],
     fn: ast.FunctionDef | None = None,
 ) -> tuple[list[ArrayDesc], list[ScalarDesc], list[SymbolDesc]]:
-    """Split a helper's (param, call-arg) pairs into array / scalar / symbol
-    descriptors inferred from each call-site argument.
-
-    An array argument that is not one of the calling function's own parameters is a TEMPORARY the
-    caller allocates (:func:`is_temporary`), and temporaries live in the compute dtype
-    (a bf16 / fp8 local is emitted as float): the helper's parameter takes that dtype, so the pointer
-    types agree."""
+    """Split a helper's (param, call-arg) pairs into array/scalar/symbol descriptors; an array
+    argument that is a caller temporary takes the compute dtype so pointer types agree.
+    """
     formal = {a.arg for a in fn.args.args} if fn is not None else None
     arrays: list[ArrayDesc] = []
     scalars: list[ScalarDesc] = []
@@ -285,10 +263,9 @@ def infer_helper_params(
 
 
 def bound_names(pnames: list[str], args: Sequence[ast.expr], params: set[str]) -> dict[str, str]:
-    """Caller name -> the helper's scalar or symbol parameter bound to it at this call site (``c_in``
-    for ``in_channels``). An array argument's shape arrives in the CALLER's vocabulary, so a helper
-    computing ``c_in // groups`` could not prove it equal to its weight's ``in_channels //
-    conv2d_groups``; renamed, both sides speak the helper's."""
+    """Caller name -> helper scalar/symbol parameter bound to it at this call site (so helper shape
+    arithmetic speaks the helper's vocabulary).
+    """
     renamed: dict[str, str] = {}
     for pname, arg in zip(pnames, args, strict=False):
         if pname in params and isinstance(arg, ast.Name) and arg.id != pname:
@@ -303,22 +280,13 @@ def rename_shadowing_bindings(
     arr_by: dict[str, ArrayDesc],
     held: set[str] | None = None,
 ) -> None:
-    """Rename each parameter or local of ``hfn`` that shares a name with one of its CALLER's names.
+    """Rename each parameter or local of ``hfn`` that shares a name with one of its caller's names.
 
-    Extents cross the call in both directions spelled in names: an array argument's arrive in the
-    caller's vocabulary (:func:`bound_names` translates only the names the call passes, the free ones
-    are threaded in as extra symbols under the same names), and the return buffer's are respelled for
-    the caller, keeping every name the caller holds. A helper binding one of those names reads its
-    own value in place of the caller's, or hands its own to the caller.
-    conv2d_sub_tanh_sub_avgpool's ``_avgpool2d(x4, kernel_size_pool, ...)`` sized ``x4`` -- spelled
-    in the conv's ``kernel_size`` -- by the pool's ``kernel_size`` parameter, and
-    convt3d_bn_avgpool_avgpool's pooled ``od`` sized the caller's buffer by the caller's unpooled
-    ``od``. The helper's binding is the one renamed: its names are private, the caller's are the
-    ABI. A parameter the call binds to the caller name it shares means the same thing on both sides.
-
-    Only names an extent can be spelled in count: an array is never one, so neither the caller's
-    arrays nor the helper's array parameters are renamed. ``held``, when the caller passes it, is the
-    set of names the call site holds (the extent chase has it), so no caller name is re-resolved.
+    Extents cross the call in both directions spelled in names, so a helper binding a caller
+    name would read its own value or hand its own back. The helper's binding is renamed (its
+    names are private, the caller's are the ABI); a parameter bound to the caller name it
+    shares means the same on both sides. Only names an extent can be spelled in count (never
+    arrays); ``held`` avoids re-resolving caller names.
     """
     # The caller is read here and only ``hfn`` is rewritten below.
     with indexed_assignments(owner_fn):
@@ -363,10 +331,9 @@ def rename_dims(dim: str, renamed: dict[str, str]) -> str:
 
 
 def is_temporary(arg: ast.expr, formal: set[str] | None, fn: ast.FunctionDef | None = None) -> bool:
-    """Whether a call argument is a buffer the caller allocates -- a local, or an expression the call site
-    materialises into one (``relu(input @ w1 + b1)``, a bounded window ``w[a:b]``:
-    :func:`~hpcagent_bench.translators.numpyto_common.frontend.callsite.build_callsite_stmts`) --
-    rather than one of the caller's own parameters or an index into one, passed through in its storage dtype."""
+    """Whether a call argument is a caller-allocated buffer (local, materialised expression or
+    bounded window) rather than a caller parameter/subscript, so it takes the compute dtype.
+    """
     if formal is None:
         return False
     # An index chain (``w[0]``, ``w[0][1]``) of a parameter is a pointer offset into it, in its storage dtype: only a
@@ -390,10 +357,9 @@ def constant_index(index: ast.expr) -> bool:
 
 
 def keeps_parameter_dtype(fn: ast.FunctionDef, name: str, formal: set[str], depth: int = 3) -> bool:
-    """Whether every binding of the local ``name`` copies a parameter's buffer and so keeps its element dtype:
-    ``hn = h0.copy()``, ``np.copy(h0)``, ``layer_in = np.empty_like(out)`` (no ``dtype=``), a slice of a parameter,
-    or a local that is itself one. The emitter declares such a local in the parameter's storage dtype, so a helper
-    parameter it fills takes that dtype too and not the compute dtype of a fresh temporary."""
+    """Whether every binding of ``name`` copies a parameter's buffer (copy/empty_like without dtype/
+    slice/alias) and so keeps its storage dtype rather than the compute dtype.
+    """
     bindings = assigns_to(fn, name)
     return depth > 0 and bool(bindings) and all(copies_parameter(fn, b.value, formal, depth) for b in bindings)
 
@@ -417,15 +383,8 @@ def copies_parameter(fn: ast.FunctionDef, value: ast.expr, formal: set[str], dep
 
 
 def reject_subscripted_scalar_params(hfn: ast.FunctionDef, scalars: list[ScalarDesc], name: str) -> None:
-    """Refuse a helper whose SCALAR parameter is indexed in its own body.
-
-    A parameter's kind is inferred from the call-site argument, and an argument that resolves to
-    nothing at all falls through to "scalar, float64" -- which is what happens to a caller local
-    bound from another helper's call (channel_flow's ``b = build_up_b(...)``, whose shape does not
-    exist until that call is lowered). The helper body then indexes a by-value double: C passes a
-    pointer into a double slot, and gfortran rejects the subroutine outright ("VALUE attribute
-    conflicts with FUNCTION attribute"). The body's own use is the evidence the inference was
-    wrong, so say so here rather than emit against it.
+    """Refuse a helper whose scalar parameter is indexed in its own body (call-site inference
+    fell through to float64 for an unresolvable argument).
     """
     # A parameter the body rebinds (``kernel_size = _as_tuple(kernel_size, 2)``, ``stride = kernel_size``) is indexed as
     # what it was rebound to, a tuple a later splice of the callee folds; only a parameter indexed as the scalar the call
@@ -447,19 +406,9 @@ def reject_subscripted_scalar_params(hfn: ast.FunctionDef, scalars: list[ScalarD
 
 
 def widen_counting_scalar_params(hfn: ast.FunctionDef, scalars: list[ScalarDesc]) -> None:
-    """Re-type, in place, every float SCALAR parameter ``hfn`` counts or indexes with.
-
-    A parameter's dtype is inferred from the CALL-SITE argument, and an argument the resolver
-    cannot type falls through to ``float64`` -- which is what an element of a kernel LOCAL array
-    does (spgemm_hash passes ``row_bin[row]``, an ``int64`` local), and what a local bound from
-    another helper's call does (``ts = _table_size(...)``). Inlined, that cost nothing: the body was
-    spliced into the caller and the value kept its own type. As a kept helper it is a declared
-    ``double``, and the body then counts and subscripts with it -- ``invalid types 'int64_t*
-    [double]' for array subscript`` out of g++, and the same complaint from C and gfortran.
-
-    The body's own use is the evidence: ``range()`` counts, and a subscript indexes, and neither
-    takes a float in any of the three languages. :func:`reject_subscripted_scalar_params` reads the
-    same evidence for the case where the kind, not the width, is wrong.
+    """Re-type, in place, every float scalar parameter ``hfn`` counts or subscripts with (a
+    ``range()`` bound or a subscript index). Call-site inference can leave them float64; a
+    declared ``double`` cannot be indexed or counted in C/Fortran.
     """
     floats = {s.name for s in scalars if not str(s.dtype).startswith(("int", "uint", "bool"))}
     if not floats:

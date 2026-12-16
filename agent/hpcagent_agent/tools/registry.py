@@ -319,7 +319,7 @@ def withheld(setup: Setup) -> tuple[str, ...]:
         sorted(
             name
             for name in REGISTRY
-            if offered(entry_for(name, setup), setup) and reaches_outside(entry_for(name, setup), setup)
+            if offered(entry := entry_for(name, setup), setup) and reaches_outside(entry, setup)
         )
     )
 

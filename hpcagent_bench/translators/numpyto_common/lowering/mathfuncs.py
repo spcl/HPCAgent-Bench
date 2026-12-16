@@ -73,11 +73,8 @@ ALG_TRANS = (
     "tgamma",
     "lgamma",
 )
-#: Math intrinsics whose C name collides with common kernel variable
-#: names (Bessel functions ``j0``/``j1``/``y0``/``y1``). When the user
-#: writes ``np.j0(x)`` we rename to ``bessel_j0(x)`` and emit a static
-#: forwarder that delegates to the libm intrinsic; the local variable
-#: shadowing risk is sidestepped.
+#: Math intrinsics whose C name collides with kernel variable names (Bessel ``j0``...):
+#: renamed to ``bessel_j0`` with a static forwarder to the libm intrinsic.
 BESSEL_INTRINSICS: dict[str, str] = {
     "j0": "bessel_j0",
     "j1": "bessel_j1",
@@ -87,10 +84,8 @@ BESSEL_INTRINSICS: dict[str, str] = {
 
 #: Map ``("math", x) -> x`` for every entry in ``TRIG`` + ``ALG_TRANS``.
 MATH_BUILTINS: dict[tuple[str, str], str] = {("math", n): n for n in (*TRIG, *ALG_TRANS)}
-#: ``np.<intrinsic>(scalar)`` rename. The elementwise expander catches
-#: array args BEFORE this rename fires (LibNodeRewriter runs first
-#: through ``NP_CALL_EXPANDERS``); the rename only succeeds for scalar
-#: arg forms like ``np.tanh(a[i, i])``.
+#: ``np.<intrinsic>(scalar)`` rename; array args are caught by the elementwise expander
+#: first, so this only fires for scalar-argument forms.
 MATH_BUILTINS.update({("np", n): n for n in (*TRIG, *ALG_TRANS)})
 #: numpy aliases that don't share their C name.
 MATH_BUILTINS[("np", "arctan2")] = "atan2"
@@ -119,13 +114,8 @@ MATH_INTRINSIC_NAMES: set[str] = (
     set(TRIG) | set(ALG_TRANS) | set(BESSEL_INTRINSICS.values()) | {"__npb_sign"}
 )  # np.sign marker; specialised per-backend in emit
 
-#: Method-call form -> free-function rewrite. The rewriter dynamically
-#: replaces the method invocation with the ``np.X(arr, ...)`` form so
-#: downstream lowering never sees the method syntax.
-#: Only reductions (max / min / sum / mean / prod / std) and ``copy``
-#: are supported -- they have no kwargs the call-hoister can't handle
-#: in their bare form. Reshape / transpose method forms are rejected
-#: (they take shape / perm tuples that complicate scalar broadcast).
+#: Method-call form -> free-function rewrite (``np.X(arr, ...)``). Only reductions and
+#: ``copy``: reshape/transpose method forms take shape/perm tuples.
 METHOD_TO_NP: dict[str, str] = {
     "copy": "copy",
     "max": "max",
@@ -142,13 +132,7 @@ METHOD_TO_NP: dict[str, str] = {
 
 
 class MathRewriter(ast.NodeTransformer):
-    """Convert ``math.exp(x)`` / ``np.exp(x)`` into ``exp(x)``.
-
-    Shape-aware: when the first arg is a Name that resolves to a
-    known array, leaves the call untouched so the LibNode-side
-    elementwise expander catches it (which writes a per-element
-    loop). Scalar args fall through to the renamed math intrinsic.
-    """
+    """Convert ``math.exp``/``np.exp`` into ``exp``; shape-aware: a Name resolving to a known array is left for the LibNode elementwise expander."""
 
     __slots__ = ("array_names", "defer_array_capable", "user_functions")
 
@@ -166,10 +150,8 @@ class MathRewriter(ast.NodeTransformer):
         #: Functions the kernel module defines. One of them may be named ``round``, and a call to it is
         #: not Python's builtin.
         self.user_functions: set[str] = set(user_functions or ())
-        # Local array shapes are not known yet on the FIRST pass, so an inlined helper's temps are
-        # indistinguishable from scalars there. Renaming on that incomplete picture is what emitted
-        # __npb_fmax(double *, double *); the later passes run with the locals in hand and decide
-        # correctly, so leave these two alone until then.
+        # On the first pass local shapes are unknown, so inlined helper temps look scalar; leave
+        # these alone until shapes are in hand (otherwise ``__npb_fmax(double *, double *)``).
         self.defer_array_capable = defer_array_capable
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
@@ -195,10 +177,8 @@ class MathRewriter(ast.NodeTransformer):
                     round_to_decimals(node.args[0], decimals_of(node.args[1:], node.keywords)), node
                 )
             if new_name is not None:
-                # Skip the rename when ANY arg involves an array reference (Name or Subscript
-                # with slice) -- the LibNode expander emits the per-element form. Pure-scalar
-                # arguments fall through to the math intrinsic rename. Testing only the FIRST arg
-                # let np.maximum(0.0, arr) through as a scalar fmax on a pointer.
+                # Skip the rename when ANY arg involves an array reference (not just the first): the
+                # LibNode expander emits the per-element form.
                 if any(self.refers_to_array(a) for a in node.args):
                     return node
                 node.func = name_(new_name)
@@ -215,17 +195,8 @@ class MathRewriter(ast.NodeTransformer):
         return ast.copy_location(ast.Call(func=name_("rint"), args=node.args, keywords=[]), node)
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-        """Lower ``np.pi`` / ``np.e`` to a numeric literal and ``np.inf``
-        / ``np.nan`` to the C99 constants ``INFINITY`` / ``NAN``.
-
-        ``pi`` / ``e`` are finite mathematical constants, so we resolve
-        them to their value via :mod:`sympy` (a single source of truth)
-        rather than emitting a C-only ``M_PI`` / ``M_E`` macro -- the
-        plain literal renders uniformly in EVERY backend (C, C++,
-        Fortran, ...), each adding its own kind suffix, with no
-        per-language constant table or Fortran ``acos(-1)`` substitute.
-        ``inf`` / ``nan`` have no finite literal form, so they keep the
-        ``<math.h>`` constants (also valid in C++).
+        """Lower ``np.pi``/``np.e`` to numeric literals (uniform across backends) and ``np.inf``/
+        ``np.nan`` to ``INFINITY``/``NAN``.
         """
         self.generic_visit(node)
         if is_numpy_module(node.value):
@@ -242,10 +213,9 @@ class MathRewriter(ast.NodeTransformer):
         return node
 
     def scalar_clip(self, node: ast.Call) -> ast.expr | None:
-        """``np.clip(a, lo, hi)`` on a SCALAR -> ``fmin(fmax(a, lo), hi)``. The array form is the
-        expander's job; this is the leftover after an enclosing expression was scalarized. ``fmax`` /
-        ``fmin`` (not the C macros) because numpy PROPAGATES NaN and both backends route those two
-        through their NaN-propagating helper. An open bound (``None``) drops its side."""
+        """``np.clip(a, lo, hi)`` on a scalar -> ``fmin(fmax(a, lo), hi)`` (NaN-propagating;
+        open ``None`` bound drops its side).
+        """
         value, lo, hi = node.args
         if self.refers_to_array(value):
             return None
@@ -256,14 +226,8 @@ class MathRewriter(ast.NodeTransformer):
         return value
 
     def refers_to_array(self, expr: ast.expr) -> bool:
-        """Return True if the expression reads any declared array as
-        an array value (i.e. without a complete scalar subscript).
-
-        ``X`` (Name of an array) -> True.
-        ``X - tmp_max`` (BinOp with an array Name child) -> True.
-        ``X[i, j]`` (Subscript with all-scalar index) -> False (it's a
-        scalar element).
-        ``X[1:N-1]`` (Subscript with at least one Slice axis) -> True.
+        """True if the expression reads any declared array as an array value (bare array Name, BinOp
+        with array child, Subscript with a Slice); a fully scalar subscript is an element read (False).
         """
         if isinstance(expr, ast.Name):
             return expr.id in self.array_names

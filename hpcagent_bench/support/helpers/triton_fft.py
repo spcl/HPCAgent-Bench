@@ -2,11 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Kernels grow register tuples one element at a time (t = t + (x,)), which mypy types as a fixed-length tuple.
 # mypy: disable-error-code="assignment"
-"""A mixed-radix Stockham FFT in Triton (no vendor FFT library), shared by the 1-D FFT tracks.
+"""Mixed-radix Stockham FFT in Triton (no vendor library).
 
-N is factored into small primes and the primes are grouped into pass radices R = R1 * R2 <= MAX_RADIX (R1, R2 <=
-MAX_STAGE), so a 2^26 transform takes 7 passes instead of 13 radix-4 ones and a 5^8-rich size radix-25 passes: every
-pass reads and writes the whole array once, so the pass count is the memory traffic (radix 64 measured no faster:
+N's small prime factors are grouped into pass radices R = R1 * R2 <= MAX_RADIX to minimise memory passes.ffic (radix 64 measured no faster:
 the extra in-register work and register pressure eat the saved pass). A radix-R pass is one kernel, one lane
 per j < M = N / R: it loads the R inputs x[j + q M] as (re, im) pairs, multiplies input q by its twiddle
 exp(sign 2 pi i q (j % Ns) / (Ns R)) (sine-cosine pairs for the power-of-two q, products of those for the rest),
@@ -81,11 +79,8 @@ def stockham_pass_kernel(
     FIRST: tl.constexpr,
     BLOCK: tl.constexpr,
 ) -> None:
-    """One radix-(R1 R2) Stockham pass over N = M R1 R2 complex points (src, dst as interleaved (re, im) pairs).
-
-    A complex value moves as one (re, im) pair (a 16-byte access). The FIRST pass (Ns = 1) has no twiddles, and a
-    lane's R outputs are adjacent there, so for a power-of-two R they are packed into one (BLOCK, R, 2) tile and
-    stored contiguously instead of R accesses strided by R."""
+    """One radix-(R1 R2) Stockham pass over N = M R1 R2 interleaved complex points. The first pass (Ns=1)
+    has no twiddles and packs adjacent outputs contiguously when R is a power of two."""
     R: tl.constexpr = R1 * R2
     # 32-bit index arithmetic (2 N < 2^31 on every preset): a 64-bit division or modulo is a software routine a lane.
     j = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -199,16 +194,14 @@ def stockham_pass_kernel(
 
 @functools.lru_cache(maxsize=None, typed=True)
 def unit_roots(r: int, sign: int, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
-    """(cos, sin) of sign 2 pi m / r for m < r, interleaved, computed on the host in fp64 and kept on the device once
-    per radix and direction."""
+    """Interleaved (cos, sin) of sign*2*pi*m/r for m < r, cached on device per radix/direction."""
     angles = [sign * 2.0 * math.pi * m / r for m in range(r)]
     return torch.tensor([v for a in angles for v in (math.cos(a), math.sin(a))], dtype=dtype, device=device)
 
 
 @functools.lru_cache(maxsize=None, typed=True)
 def fft_radices(n: int) -> tuple[tuple[int, int], ...]:
-    """The pass radices (R1, R2) of n: the prime factors (4s first, then 2, 3, 5, 7, ...) in order, grouped greedily
-    into stages R1, R2 <= MAX_STAGE with R1 R2 <= MAX_RADIX (R2 = 1 when nothing is left)."""
+    """Pass radices (R1, R2) of n: small prime factors grouped greedily under MAX_STAGE/MAX_RADIX."""
     factors = []
     while n % 4 == 0:
         factors.append(4)
@@ -243,8 +236,8 @@ def scale_tensor(scale: float, dtype: torch.dtype, device: torch.device) -> torc
 def stockham_transform(
     src: torch.Tensor, dst: torch.Tensor, work: tuple[torch.Tensor, torch.Tensor], sign: int, scale: float
 ) -> None:
-    """dst = sum_q src[q] exp(sign 2 pi i n q / N) * scale for complex 1-D src, dst; work holds two scratch arrays like
-    src (src is left untouched, dst may be one of the work arrays only if the transform has one pass)."""
+    """1-D DFT into ``dst``: sum_q src[q] exp(sign*2*pi*i*n*q/N) * scale. ``work`` holds two scratch arrays
+    like ``src`` (``src`` untouched; ``dst`` may alias work only for a one-pass transform)."""
     n = src.shape[0]
     passes = fft_radices(n)
     if not passes:  # n == 1

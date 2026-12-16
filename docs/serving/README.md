@@ -8,7 +8,7 @@ carry to MI300X.
 | Page | Covers |
 |---|---|
 | [`qwen38.md`](qwen38.md), [`kimi27sglang.md`](kimi27sglang.md), [`oss120b.md`](oss120b.md) | one model each: configuration, DO / DO NOT, the numbers behind them |
-| [`known-issues.md`](known-issues.md) | problems we hit on Beverin (RCCL pipeline crash, fuse-overlayfs freeze, garbled output), with evidence and status |
+| [`known-issues.md`](known-issues.md) | issues observed on Beverin (RCCL pipeline crash, fuse-overlayfs freeze, garbled output), with evidence and status |
 | [`old-cuda-driver.md`](old-cuda-driver.md) | serving a CUDA 13 image on a node with an older driver (570, CUDA 12.8) through CUDA forward compatibility |
 | [`knobs.md`](knobs.md) | cross-model: APU memory model, KV pool threshold, aiter derate, HiCache, fabric, Slurm shape |
 | [`private-endpoint.md`](private-endpoint.md) | a keyed Qwen3.8 server only you can use, from your laptop or your own Daint jobs |
@@ -70,7 +70,7 @@ not reliably keep the image's own `ENV`, so the EDFs re-declare `PATH`, `LD_LIBR
 dirs. The fabric comes from three pinned hooks (`netstack`, `cxi`, `aws_ofi_nccl`); without the RCCL
 plugin, multi-node RCCL silently falls back to TCP. The `netstack` hook also writes CSCS's NCCL and libfabric
 defaults into the container after the step environment (`NCCL_NET_GDR_LEVEL=PHB`, `NCCL_MIN_NCHANNELS=112`,
-`FI_CXI_RDZV_*`, ...), so a value we need different is set on the server command in `run_cluster.sh`, not in a
+`FI_CXI_RDZV_*`, ...), so a differing value is set on the server command in `run_cluster.sh`, not in a
 layer alone ([known issue 5](known-issues.md#5-8-fabric-and-memory)).
 
 | EDF | Engine | Models | Rendered by `install_edfs.sh` |

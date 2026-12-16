@@ -1,29 +1,7 @@
 # syntax=docker/dockerfile:1
-#
-# vLLM inference on NVIDIA GH200 (aarch64 Grace + H100, CSCS Daint). Serves every experiment model
-# there -- qwen38, kimi and oss120b -- from ONE engine, where beverin needs SGLang for two of them.
-# Build context is the repository root:
-#
-#   containers/images/build.sh vllm-cuda
-#
-# THIN ON PURPOSE. The official vLLM OpenAI image already carries the engine, torch, NCCL, triton,
-# flashinfer and every tool-call / reasoning parser the experiment names. What beverin's vllm/Dockerfile
-# adds on top of its base is ROCm-shaped and does not transfer:
-#   * aiter, flash-attn's triton_amd path, the aiter JIT prebuild     -- ROCm kernels
-#   * inference/moe-configs/                                          -- tuned for AMD_Instinct_MI300A;
-#                                                                        vLLM ships its own H100 configs
-# So this file pins the base by digest, labels it, and GATES what the serving configs need: the
-# engine version, a CUDA torch, and each parser name by the registry the server resolves it from --
-# a misnamed parser starts the server and fails the first request (verify-tools-reasoning.py).
-#
-# No fabric software: the CE hooks inject libfabric/CXI and the NCCL net plugin (edf.toml.in).
-#
-# PINNED BY DIGEST: vllm/vllm-openai:v0.28.0-aarch64-cu129, the arm64-only CUDA 12.9 build of the
-# v0.28.0 release. The digest is the tag's manifest digest, resolved from the
-# registry without a pull. CUDA 12.9 rather than the release's default CUDA 13 build for the reasons
-# judge-agent-cuda gives: any driver >= 525 runs it, and it matches the CE's cuda12 NCCL plugin.
-#   the CUDA 13.0 build, v0.28.0-aarch64, if Daint ever moves to a cuda13 plugin:
-#     sha256:2a7cde230b59f3ce6cab33dd245ba6bee41aa87b38c9fe84f966ff24016813ce
+# vLLM inference on NVIDIA GH200 (aarch64 Grace+H100, CSCS Daint), serving all experiment models.
+# Thin wrapper over digest-pinned official vLLM v0.28.0 CUDA 12.9; no AMD extras or tuned MoE configs.
+# Build context is the repository root: containers/images/build.sh vllm-cuda. No fabric library ships.
 ARG BASE_IMAGE=docker.io/vllm/vllm-openai:v0.28.0-aarch64-cu129@sha256:60fa2715937e604931086a790fff2978c09995eff93439261ba09a79f02e9e68
 FROM ${BASE_IMAGE}
 

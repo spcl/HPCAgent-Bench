@@ -21,9 +21,7 @@ def is_full_slice(e: ast.expr) -> bool:
 
 
 def slices_array_argument(arg: ast.expr) -> bool:
-    """Whether ``arg`` has a bounded window (``x[start:stop]``), which no backend passes to a pointer parameter, so a
-    callee that only reads it is given a copy of the window. Whole-axis forms (``q[p, :, :]``, ``q[:, :, p]``) are
-    left to the backends: a plane is a pointer offset and a strided view is theirs to copy or refuse."""
+    """Whether ``arg`` has a bounded window (``x[start:stop]``), which no backend passes to a pointer parameter; whole-axis forms are left to the backends."""
     if not isinstance(arg, ast.Subscript):
         return False
     elts = arg.slice.elts if isinstance(arg.slice, ast.Tuple) else [arg.slice]

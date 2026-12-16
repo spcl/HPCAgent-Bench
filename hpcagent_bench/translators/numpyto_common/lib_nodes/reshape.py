@@ -32,16 +32,11 @@ def reshape_axis_groups(
     aliases: dict[str, str] | None,
     shape_table: dict[str, tuple[str, ...]] | None,
 ) -> list[tuple[list[int], list[int]]] | None:
-    """Pair the two shapes of a C-order reshape into contiguous axis groups, or None.
+    """Pair the two shapes of a C-order reshape into contiguous axis groups, or ``None``.
 
-    Axes that agree pairwise from the front and from the back are paired 1:1; whatever is left in
-    the middle is ONE group. Sound with no algebra over the extents -- a reshape keeps element
-    order and the two shapes multiply out to the same total by construction, so once the matched
-    axes are equal the unmatched middles span the same extent. Proving that directly means proving
-    ``num_groups * (c // num_groups) == c``, which sympy will not do, and every grouped-channel
-    reshape in the ML track has exactly that shape.
-
-    A middle that is N:M with both sides above one axis is a genuine re-layout and returns None.
+    Axes agreeing pairwise from front and back pair 1:1; whatever middle remains must be one
+    side with a single axis in the other. An N:M middle with both sides multi-axis is a genuine
+    re-layout and returns ``None``.
     """
     ns, nt = len(src_shape), len(tgt_shape)
     head = 0
@@ -71,12 +66,7 @@ def reshape_grouped_copy(
     tgt_shape: tuple[str, ...],
     groups: list[tuple[list[int], list[int]]],
 ) -> list[ast.stmt] | None:
-    """The copy nest for a reshape whose axes pair up (:func:`reshape_axis_groups`), or None.
-
-    Iterates the finer side of every group, so each index on the coarser side is a linear
-    combination of those iterators and every subscript stays affine. A group that splits BOTH
-    sides is not expressible this way and declines.
-    """
+    """Copy nest for a reshape whose axes pair up, or None. Iterates the finer side of each group so coarser indices stay affine; a group splitting both sides declines."""
     if not src_shape or not tgt_shape:
         return None
     src_index: list[str] = [""] * len(src_shape)
@@ -137,18 +127,11 @@ def expand_reshape(
     kwargs: list[ast.keyword] | None = None,
     dim_aliases: dict[str, str] | None = None,
 ) -> list[ast.stmt]:
-    """``out = np.reshape(A, (m, n, ...))`` -> rank-aware loop-nest copy.
+    """``out = np.reshape(A, (m, n, ...))`` -> rank-aware copy nest.
 
-    Two lowerings. When the two shapes pair up into contiguous axis groups
-    (:func:`reshape_axis_groups`) the nest runs over the finer side of each group and every
-    subscript is affine. Otherwise it falls back to a nest over the **target** shape whose source
-    multi-index comes from div/mod on a running flat index -- correct for both C (flat-indexes
-    anyway) and Fortran (type-checks rank), but non-affine over a symbolic stride.
-
-    ``order="F"`` (numpy column-major ravel/fill) is honoured: target flat
-    index and source multi-index are both computed column-major, so a
-    Fortran-order reshape lowers correctly (QE vexx_k uses ``order="F"``
-    throughout its FFT band-pair convolution).
+    Contiguous axis groups (:func:`reshape_axis_groups`) get an affine nest over the finer side;
+    otherwise fall back to a target-shape nest with div/mod on a running flat index.
+    ``order="F"`` computes flat index and source multi-index column-major.
     """
     a = first_name(args)
     if a is None:
@@ -167,10 +150,8 @@ def expand_reshape(
     tgt_iters = [f"__r{i}" for i in range(tgt_rank)]
     fortran = reshape_order(kwargs) == "F"
 
-    # Affine fast path: when the two shapes pair up into contiguous axis groups, iterate the finer
-    # side and read the coarser index off a linear combination of its iterators. The flat-index
-    # form below is correct either way, but its ``/`` and ``%`` are non-affine over a symbolic
-    # stride, which drops the nest out of Pluto's model. ``order="F"`` keeps the flat form.
+    # Affine fast path: contiguous axis groups iterate the finer side with affine coarser
+    # indices; the flat form's / and % drop the nest out of Pluto's model. ``order="F"`` uses flat.
     if not fortran:
         groups = reshape_axis_groups(tuple(a_shape), tuple(tgt_shape), dim_aliases, shape_table)
         if groups is not None:
@@ -213,9 +194,7 @@ def flat_copy(target_id: str, source_id: str, a_shape: tuple[str, ...]) -> list[
 
 
 def reshape_order(kwargs: list[ast.keyword] | None) -> str:
-    """The reshape's memory order: numpy's default C (row-major), or ``order="F"``, which ravels the
-    source and fills the target column-major. Flat position k of one maps to flat position k of the
-    other in the SAME order, so both the target flat index and the source multi-index use it."""
+    """Reshape memory order: default C or ``order="F"``; flat position k maps to k in the same order for target flat index and source multi-index."""
     order = "C"
     for kw in kwargs or []:
         if kw.arg == "order" and isinstance(kw.value, ast.Constant):
@@ -253,10 +232,9 @@ def flat_index(tgt_iters: list[str], tgt_shape: tuple[str, ...], fortran: bool) 
 
 
 def decoded_source_axes(a_shape: tuple[str, ...], flat_expr: str, fortran: bool) -> list[ast.expr]:
-    """The source multi-index decoded from the flat index via div/mod on the source strides (same
-    order). The MOST-major axis (``i == 0`` in C, the last in F) needs no modulo. A size-1 source
-    axis indexes to a constant 0, avoiding a degenerate ``flat % 1`` whose bare ``1`` literal clashes
-    with the int64 flat index under Fortran ``-std=f2018``."""
+    """Source multi-index decoded from flat index via div/mod on source strides; size-1 source axes
+    index constant 0 (avoids ``flat % 1`` kind clash in Fortran).
+    """
     src_rank = len(a_shape)
     src_axes: list[ast.expr] = []
     for i in range(src_rank):

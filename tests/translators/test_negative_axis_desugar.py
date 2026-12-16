@@ -1,17 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Negative ``axis=`` -> positive index desugar for the python backends.
-
-numpy counts a negative axis back from the last (``axis=-1`` == ``rank - 1``),
-but some backend runtimes mishandle it -- pythran's ``np.flip`` / ``np.stack``
-with ``axis=-1`` silently return the WRONG result. The native C/Fortran lowering
-and the reduction desugar already normalize the axis, so only the verbatim-body
-python backends are affected; ``NormalizeNegativeAxis`` rewrites the literal to
-the positive index it denotes (``rank + axis``) so every backend agrees. The
-axis-space rank is the operand's rank for an axis-preserving op (flip/roll/
-cumsum/concatenate/...) and operand rank + 1 for an axis-ADDING op (stack/
-expand_dims).
-"""
+"""Negative ``axis=`` -> positive index desugar for the python backends."""
 
 import ast
 from types import SimpleNamespace
@@ -32,15 +21,12 @@ def desugar(body: str, **arrays: tuple[str, ...]) -> str:
 
 
 def norm_axis(expr: str, ranks: dict[str, int]) -> int | ast.expr:
-    """Run ``NormalizeNegativeAxis`` over one expression; return the axis kwarg
-    value (an int) after normalization, or the raw node when left verbatim."""
+    """Run ``NormalizeNegativeAxis`` over one expression; return the axis kwarg value (an int) after normalization, or
+    the raw node when left verbatim."""
     call = ast.parse(expr, mode="eval").body
     NormalizeNegativeAxis(ranks).visit(call)
     kw = next(k for k in call.keywords if k.arg == "axis")
     return kw.value.value if isinstance(kw.value, ast.Constant) else kw.value
-
-
-# the rewrite, in isolation: axis-preserving vs axis-adding, rank sourcing     #
 
 
 @pytest.mark.parametrize(
@@ -61,8 +47,8 @@ def test_axis_preserving_uses_operand_rank(expr: str, ranks: dict[str, int], exp
 
 
 def test_out_of_range_negative_left_verbatim() -> None:
-    # -3 on a rank-2 operand would wrap negative -> our rank estimate is off, so
-    # leave it verbatim rather than emit a wrong axis.
+    # -3 on a rank-2 operand would wrap negative -> our rank estimate is off, so leave it verbatim rather than emit a
+    # wrong axis.
     node = norm_axis("np.flip(a, axis=-3)", {"a": 2})
     assert isinstance(node, ast.UnaryOp)
 
@@ -96,6 +82,3 @@ def test_positive_stack_axis_returned_verbatim() -> None:
         desugar_for_python_backend(src, kir_("f", a=("M", "N"), b=("M", "N"), out=("M", "N", "2")), backend="numba")
         == src
     )
-
-
-# numerical: pythran matches numpy for negative-axis flip / stack              #

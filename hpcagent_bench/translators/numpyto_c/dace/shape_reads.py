@@ -36,27 +36,7 @@ __all__ = [
 
 
 class ResolveShapeReads(ast.NodeTransformer):
-    """Rewrite every ``<name>.shape[k]`` to the symbolic extent in effect at that point.
-
-    DaCe has no runtime ``.shape``: an array's extents ARE symbols, so a shape read has to be
-    resolved before the frontend sees it. ``ShapeToSymbol`` did this for the declared arguments
-    only, and a read on a TRANSIENT survived -- ``(h.shape[3] + 2 - kw) // 1 + 1``. That is not
-    merely unresolved: it makes the enclosing size expression non-symbolic, and because
-    :func:`plan_size_promotion` is all-or-nothing, ONE such read stops every size scalar in the
-    kernel from becoming a symbol. The whole conv family refuses on that.
-
-    The table is flow-sensitive -- ``h`` is rebound per layer and its extents change with it -- so
-    the target's shape is learned only AFTER its right-hand side is rewritten, and statements are
-    visited in order.
-
-    Inference is deliberately conservative: an extent guessed wrong is a miscompile, not a refusal.
-    Only an alias, an allocation, a reshape, a transpose, a rank-2 matmul (exact, not a guess) and a
-    broadcast whose every operand is known are inferred; ONE unknown operand poisons the whole
-    expression, leaving the name unknown and its ``.shape`` read intact. Taking the known side of an
-    elementwise pair -- what this did before -- is what miscompiled ``flat @ clusters - bn_mean``:
-    the rank-2 matmul is unknown, so the result adopted ``bn_mean``'s RANK-1 shape and axis 1's
-    extent was read as axis 0's.
-    """
+    """Rewrite every ``<name>.shape[k]`` to the symbolic extent in effect at that point."""
 
     __slots__ = ("alias_seen", "aliases", "shape_tuples", "shapes")
 
@@ -68,8 +48,7 @@ class ResolveShapeReads(ast.NodeTransformer):
         self.shape_tuples: dict[str, ast.Tuple] = {}
 
     def canon(self, token: str) -> str:
-        """An extent token with its size-scalar aliases substituted away, then folded -- resnet's
-        residual reaches one extent as both ``__inl12_oh`` and ``__inl3_oh``."""
+        """An extent token with its size-scalar aliases substituted, then folded."""
         if not self.aliases:
             return fold_shape_expr(token)
         try:
@@ -82,21 +61,19 @@ class ResolveShapeReads(ast.NodeTransformer):
         """Record ``name = <integer expression>`` so :meth:`canon` can substitute it away."""
         rank0 = {nm for nm, shape in self.shapes.items() if shape == []}
         reads_self = any(isinstance(n, ast.Name) and n.id == name for n in walk_nodes(value))
-        # A rebind and a self-update (``n = n + 1``, once per loop trip) are both dropped: an alias
-        # standing for the wrong trip would equate two extents that differ.
+        # A rebind and a self-update (``n = n + 1``, once per loop trip) are both dropped: an alias standing for the
+        # wrong trip would equate two extents that differ.
         if name in self.alias_seen or reads_self or not is_symbol_expr(value, rank0 | set(self.aliases)):
             self.aliases.pop(name, None)
             self.alias_seen.add(name)
             return
         self.alias_seen.add(name)
-        # Folded on the way in: without it alias N carries alias N-1's whole expansion, so the AST
-        # deepens once per layer and resnet101's 101 layers overflow the deepcopy in SubstituteLoads.
+        # Folded on the way in: without it alias N carries alias N-1's whole expansion, so the AST deepens once per
+        # layer and resnet101's 101 layers overflow the deepcopy in SubstituteLoads.
         self.aliases[name] = fold_expr(SubstituteLoads(self.aliases).visit(copy.deepcopy(value)))
 
     def cumulative_axis(self, node: ast.Call) -> tuple[ast.expr, int] | None:
-        """``(operand, axis)`` of an ``np.cumsum``/``np.cumprod`` written with a literal axis, else
-        ``None``. A ``dtype=``/``out=`` spelling is left alone: the rewrite below moves the axis, and
-        carrying the rest of the call across it would be a guess about what they mean here."""
+        """``(operand, axis)`` of an ``np.cumsum``/``np.cumprod`` written with a literal axis, else ``None``."""
         if len(node.args) == 2 and not node.keywords:
             axis = node.args[1]
         elif len(node.args) == 1 and len(node.keywords) == 1 and node.keywords[0].arg == "axis":
@@ -108,9 +85,8 @@ class ResolveShapeReads(ast.NodeTransformer):
         return node.args[0], axis.value
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
-        """``np.swapaxes(x, i, j)`` -> ``np.transpose(x, perm)``, and an INNER-axis cumulative scan
-        -> the same scan on the last axis between two transposes. Both need the operand RANK, and
-        this table is the emitter's only flow-SENSITIVE one -- netvlad rebinds a name across ranks."""
+        """``np.swapaxes(x, i, j)`` -> ``np.transpose(x, perm)``, and an INNER-axis cumulative scan -> the same scan on
+        the last axis between two transposes."""
         self.generic_visit(node)
         # ``x.reshape((shp,))`` whose ``shp`` was just spelled as its tuple: the tuple IS the shape.
         if isinstance(node.func, ast.Attribute) and node.func.attr == "reshape" and len(node.args) == 1:
@@ -131,10 +107,8 @@ class ResolveShapeReads(ast.NodeTransformer):
             return ast.copy_location(
                 ast.parse(f"np.transpose({ast.unparse(node.args[0])}, ({order}))", mode="eval").body, node
             )
-        # dace lowers a prefix scan along the LAST axis only -- an inner axis is a strided chain per
-        # outer index, which its Scan libnode's single ``stride`` cannot express. The scan axis is
-        # swapped to the end, scanned there, and swapped back; the permutation is its own inverse,
-        # so one order string spells both transposes.
+        # dace lowers a prefix scan along the LAST axis only -- an inner axis is a strided chain per outer index, which
+        # its Scan libnode's single ``stride`` cannot express.
         if node.func.attr in ("cumsum", "cumprod"):
             spec = self.cumulative_axis(node)
             shape = self.infer(spec[0]) if spec else None
@@ -262,9 +236,8 @@ class ResolveShapeReads(ast.NodeTransformer):
         return node
 
     def accumulates(self, name: str, value: ast.expr) -> bool:
-        """True iff ``value`` is an elementwise UPDATE of ``name`` -- ``out = np.maximum(out, ...)``,
-        alexnet's max-pool workspace. Not a guess: one transient keeps one descriptor, so a write
-        back into it has the shape dace already has. ``@`` is excluded -- it changes the extents."""
+        """True iff ``value`` is an elementwise UPDATE of ``name`` -- ``out = np.maximum(out, ...)``, alexnet's max-pool
+        workspace."""
         if name not in self.shapes:
             return False
         if isinstance(value, ast.BinOp) and isinstance(value.op, ast.MatMult):
@@ -279,15 +252,7 @@ class ResolveShapeReads(ast.NodeTransformer):
         )
 
     def tuple_tokens(self, node: ast.expr) -> list[str] | None:
-        """The extent tokens of a shape ARGUMENT, or None when its RANK is not established.
-
-        A tuple spells its own extents. A ``.shape`` read carries the array's WHOLE rank:
-        ``N = np.zeros(C.shape)`` reading as the rank-1 ``['C.shape']`` is what rewrote
-        ``N.shape[0]`` to a bare ``C.shape`` -- a tuple where mandelbrot's loop wanted an extent --
-        while ``N.shape[1]`` fell out of range and survived, so one nest disagreed with itself.
-        Anything else is one extent only if it is PROVABLY rank 0; an expression whose rank is
-        unknown refuses rather than donating a rank of 1.
-        """
+        """The extent tokens of a shape ARGUMENT, or None when its RANK is not established."""
         if isinstance(node, ast.Tuple):
             return [ast.unparse(e) for e in node.elts] if node.elts else None
         if isinstance(node, ast.Attribute) and node.attr == "shape" and isinstance(node.value, ast.Name):
@@ -342,8 +307,8 @@ class ResolveShapeReads(ast.NodeTransformer):
         if not isinstance(node, ast.Call):
             return None
         if isinstance(node.func, ast.Name):
-            # A scalar builtin over rank-0 arguments is rank 0 (``lamax = int(la_max[task])``);
-            # leaving it rankless would poison every extent downstream of it.
+            # A scalar builtin over rank-0 arguments is rank 0 (``lamax = int(la_max[task])``); leaving it rankless
+            # would poison every extent downstream of it.
             if node.func.id not in SCALAR_BUILTINS_ or not all(self.infer(a) == [] for a in node.args):
                 return None
             return []
@@ -380,10 +345,8 @@ class ResolveShapeReads(ast.NodeTransformer):
         return None
 
     def reshaped(self, source: ast.expr, shape: ast.expr) -> list[str] | None:
-        """``np.reshape(source, shape)``'s extents, numpy's ``-1`` spelled out: the source's size over the
-        product of the other dims, literal or symbolic. Taken verbatim, ``np.reshape(x3, (b, c, -1))``
-        made ``x4.shape[2]`` the extent ``-1``, and the softmax reductions over it looped ``range(-1)``.
-        A ``-1`` over an unsized source, or more than one, is declined."""
+        """``np.reshape(source, shape)``'s extents, numpy's ``-1`` spelled out: the source's size over the product of
+        the other dims, literal or symbolic."""
         tokens = self.tuple_tokens(shape)
         if tokens is None:
             return None
@@ -399,14 +362,7 @@ class ResolveShapeReads(ast.NodeTransformer):
         return tokens
 
     def aranged(self, args: Sequence[ast.expr]) -> list[str] | None:
-        """``np.arange`` is rank 1 and its extent is EXACT: the stop for one argument, the span for
-        two. A step makes it a ceiling division this declines to spell rather than guess.
-
-        Without this an index grid poisons every expression it reaches. cp2k_grid_integrate builds
-        its degree masks as ``np.arange(nlp)[:, None, None]``; the ``arange`` was rankless, so the
-        whole ``(zi <= si) & (yi + xi <= lp - si)`` condition was, and the fill that
-        :class:`BroadcastScalarWhere` exists to apply never fired.
-        """
+        """``np.arange`` is rank 1 and its extent is EXACT: the stop for one argument, the span for two."""
         if len(args) == 1:
             return [ast.unparse(args[0])]
         if len(args) == 2:
@@ -414,21 +370,13 @@ class ResolveShapeReads(ast.NodeTransformer):
         return None
 
     def dotted(self, args: Sequence[ast.expr]) -> list[str] | None:
-        """``np.dot`` of two rank-1 operands is rank 0 -- numpy's inner product.
-
-        Every other rank combination is declined rather than guessed: rank-2 ``dot`` is a matmul and
-        a rank-0 operand is a broadcast, and an invented rank is a miscompile. Rank 0 is what
-        :class:`CopyScalarAlias` needs to see: minife's ``rtrans = float(np.dot(r, r))`` left the
-        name rankless, so ``oldrtrans = rtrans`` was not recognised as a scalar alias, dace issue
-        05 aliased the container, and ``beta = rtrans / oldrtrans`` was 1.0 on every CG trip.
-        """
+        """``np.dot`` of two rank-1 operands is rank 0 -- numpy's inner product."""
         ranks = [self.infer(a) for a in args]
         return [] if all(r is not None and len(r) == 1 for r in ranks) else None
 
     def sliced(self, node: ast.Subscript) -> list[str] | None:
-        """A subscript's extents by numpy's rank rules: a slice KEEPS an axis, an integer index
-        DROPS it, ``None`` INSERTS a length-1 one. Any other form is declined -- an invented extent
-        is a miscompile, not a refusal."""
+        """A subscript's extents by numpy's rank rules: a slice KEEPS an axis, an integer index DROPS it, ``None``
+        INSERTS a length-1 one."""
         base = self.infer(node.value)
         if base is None:
             return None
@@ -528,19 +476,7 @@ class ResolveShapeReads(ast.NodeTransformer):
         return [left[0], right[1]]
 
     def broadcast(self, operands: Sequence[ast.expr]) -> list[str] | None:
-        """The broadcast shape of an elementwise operand list, or None when it is not certain.
-
-        Numpy's own rule, applied exactly: align right, and each axis takes whichever operand
-        carries a non-1 extent there. Two operands disagreeing on a non-1 axis is refused -- numpy
-        raises on it too, so there is no answer to give. One unknown operand poisons the result:
-        taking the known side instead would adopt its RANK, and a rank-1 shape read as a rank-2
-        value's is a miscompile rather than a refusal.
-
-        Reading the widest operand alone -- what this did before -- is not the same thing and cost
-        cp2k_grid_integrate its rank: ``zi <= si`` pairs a ``[nlp, 1, 1]`` grid with a
-        ``[nlp, 1, 1, 1]`` one, so axis 1's extent lives only on the SHORTER side and the whole
-        condition came back unknown.
-        """
+        """The broadcast shape of an elementwise operand list, or None when it is not certain."""
         shapes: list[list[str]] = []
         for operand in operands:
             shape = self.infer(operand)
@@ -565,22 +501,7 @@ ALLOC_FUNCS = frozenset({"zeros", "empty", "ones", "full"})
 
 
 class BroadcastScalarWhere(ResolveShapeReads):
-    """Fill a scalar branch of ``np.where`` to the condition's shape where the branches under-size it.
-
-    DaCe sizes a ``where`` from its BRANCHES only. Two scalar branches leave the result shapeless and
-    it refuses outright ("Both x and y cannot be scalars in numpy.where"); one scalar branch beside a
-    NARROWER array branch is worse, because it answers -- with a result a rank short of numpy's, and
-    the refusal lands later, on whatever reads the missing axis. Filling the scalar branch to the
-    condition's own extents keeps numpy's answer exactly: numpy broadcasts all three operands, and
-    the fill contributes the extents the condition already had.
-
-    Inference is the base class's, which poisons on an unknown operand: ``x @ w + bias`` taking
-    ``bias``'s rank-1 shape is a miscompile for a fill and for a ``.shape`` read alike.
-
-    A float literal fills in ``float_dtype`` when given: an opmath kernel computes in the precision
-    global, and numpy's dtype-less ``np.full(shape, -1.0)`` is float64, which no helper declared in
-    that precision binds (conv2d_gelu_gap's ``_adaptive_avg_pool2d``).
-    """
+    """Fill a scalar branch of ``np.where`` to the condition's shape where the branches under-size it."""
 
     __slots__ = ("float_dtype",)
 
@@ -599,9 +520,9 @@ class BroadcastScalarWhere(ResolveShapeReads):
             and not node.keywords
         ):
             return node
-        # A scalar PARAMETER (match_score in needleman_wunsch) is rank 0 exactly like a literal --
-        # infer() already resolves it via value_shapes -- but is_scalar_literal alone missed it,
-        # so a where(cond, scalar_param, scalar_param) passed through unfilled and dace refused.
+        # A scalar PARAMETER (match_score in needleman_wunsch) is rank 0 exactly like a literal -- infer() already
+        # resolves it via value_shapes -- but is_scalar_literal alone missed it, so a where(cond, scalar_param,
+        # scalar_param) passed through unfilled and dace refused.
         scalars = [k for k in (1, 2) if is_scalar_literal(node.args[k]) or self.infer(node.args[k]) == []]
         if not scalars:
             return node
@@ -609,13 +530,8 @@ class BroadcastScalarWhere(ResolveShapeReads):
         if not shape:
             return node  # unknown, or a scalar condition: an invented extent would be a miscompile
         if len(scalars) == 1:
-            # One array branch: dace sizes the result from it alone, so a WIDER condition comes out
-            # a rank short of what numpy gives. cp2k_grid_integrate's
-            # ``np.where(<4-D mask>, cxyz[:nlp, :nlp, :nlp], 0.0)`` became rank 3, and the
-            # ``np.tensordot(gated, ..., axes=([3], [2]))`` that reads it said only "Axes for left
-            # tensor are out-of-bounds" -- the rank was already lost two statements earlier. Filled
-            # only where the condition is WIDER: at equal rank the branches already carry it, and
-            # materialising a fill there costs a temp the size of the result for nothing.
+            # One array branch: dace sizes the result from it alone, so a WIDER condition comes out a rank short of what
+            # numpy gives.
             other = self.infer(node.args[3 - scalars[0]])
             if not other or len(shape) <= len(other):
                 return node
@@ -658,12 +574,7 @@ INT_CALLS = frozenset({"int", "int32", "int64", "len", "argmax", "argmin", "floo
 
 
 def is_float_expr(node: ast.expr, floats: set[str]) -> bool:
-    """Conservative: True only where the value is CERTAINLY floating point (or complex).
-
-    One-directional on purpose. Both consumers fall back to the integer spelling when this says no,
-    and an integer spelling is right for a float too (``x + 0`` keeps float64) while the reverse
-    would widen an index scalar.
-    """
+    """Conservative: True only where the value is CERTAINLY floating point (or complex)."""
     if isinstance(node, ast.Constant):
         return isinstance(node.value, (float, complex))
     if isinstance(node, ast.Name):
@@ -703,13 +614,7 @@ def float_names(fn_ast: ast.FunctionDef, declared: set[str]) -> set[str]:
 
 
 class CopyScalarAlias(ResolveShapeReads):
-    """``x = y`` on a scalar makes ``x`` a second NAME for ``y``'s container (dace issue 05), so a
-    later write through either one lands in the other: spell it ``x = y + 0`` to force a copy.
-
-    Only a bare rank-0 Name is rewritten. An array alias is numpy's own semantics, a declared
-    parameter is copied by the frontend already, and an operand whose rank the base class cannot
-    infer is left alone -- an invented copy on a rank it guessed wrong is a miscompile.
-    """
+    """``x = y`` on a scalar aliases the container; spell ``x = y + 0`` to force a copy."""
 
     __slots__ = ("floats", "skip")
 
@@ -746,8 +651,7 @@ class CopyScalarAlias(ResolveShapeReads):
 
 
 def widen_int_seeds(fn_ast: ast.FunctionDef, floats: set[str], skip: set[str]) -> None:
-    """``udiff = 1`` fixes an int64 container that silently TRUNCATES a later float store into it
-    (dace issue 06), so the convergence loop it opens exits after two trips: seed it as a float."""
+    """Widen an integer seed assigned a float later, so dace does not truncate the store."""
     seeds: dict[str, list[ast.Assign]] = {}
     widen: set[str] = set()
     for node in walk_nodes(fn_ast):

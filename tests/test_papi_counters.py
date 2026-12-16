@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The PAPI counting wrapper: event resolution, derived-metric arithmetic and missing-metric reporting run
-anywhere; counter tests are gated on explicit predicates, and a host without countable events asserts the
-refusal."""
+"""The PAPI counting wrapper: event resolution, derived-metric arithmetic and missing-metric reporting run anywhere;
+counter tests are gated on explicit predicates, and a host without countable events asserts the refusal."""
 
 import ctypes
 import faulthandler
@@ -36,14 +35,13 @@ def unarmable_events(metric: str) -> set:
 
 @requires_papi
 def test_libpapi_loads_where_the_papi_group_is_selected() -> None:
-    """The job that installs PAPI selects this group, so a provisioning step that silently stopped
-    installing it turns red here instead of quietly running nothing that needs PAPI."""
+    """The job that installs PAPI selects this group, so a provisioning step that silently stopped installing it
+    turns red here instead of quietly running nothing that needs PAPI."""
     assert PAPI_LIBRARY, "the papi group was selected but ctypes.util.find_library('papi') found nothing"
 
 
-#: The event set of the machine this was developed on -- an AMD Zen4 with 5 counters, where
-#: PAPI_L1_DCM exists and PAPI_L1_ICM, PAPI_L3_DCM, PAPI_L1_DCH, PAPI_INT_INS do not. Frozen as
-#: data so the fallback ladder is tested against a REAL availability map on every host.
+#: The event set of the machine this was developed on -- an AMD Zen4 with 5 counters, where PAPI_L1_DCM exists and
+#: PAPI_L1_ICM, PAPI_L3_DCM, PAPI_L1_DCH, PAPI_INT_INS do not.
 ZEN4_AVAILABLE = (
     "PAPI_L1_DCM",
     "PAPI_L2_DCM",
@@ -59,15 +57,11 @@ ZEN4_AVAILABLE = (
     "PAPI_FP_OPS",
 )
 
-#: The quantities the wrapper exists to report. Dropping one is a promise withdrawn from the
-#: skill (which names every metric) and from :data:`papi.GROUPS`; adding one belongs in a group,
-#: or nothing will ever ask for it.
+#: The quantities the wrapper exists to report.
 
 
-# Cases: direct event; PAPI_L1_DCH exists on almost no CPU, so cache hits derive as accesses minus
-# misses (the same number from two events that fit the counter budget); L1 instruction misses are
-# unavailable, so L2 answers one level down; no integer-instruction preset exists and nothing else
-# counts them, so the answer is None; half a derivation is a wrong answer, not a partial one.
+# Cases: direct event; PAPI_L1_DCH exists on almost no CPU, so cache hits derive as accesses minus misses (the same
+# number from two events that fit the counter budget).
 @pytest.mark.parametrize(
     ("metric", "available", "want"),
     [
@@ -96,8 +90,8 @@ def test_expression_and_combine_agree_about_the_signs() -> None:
 
 # groups: the ask
 def test_every_group_names_metrics_that_exist() -> None:
-    """A group is what a caller asks for, so a name in one that no metric answers would be a
-    request the wrapper accepts and cannot serve."""
+    """A group is what a caller asks for, so a name in one that no metric answers would be a request the wrapper
+    accepts and cannot serve."""
     for group, metrics in papi.GROUPS.items():
         assert metrics, f"{group} is empty"
         assert len(set(metrics)) == len(metrics), f"{group} asks for the same metric twice, i.e. twice the runs"
@@ -109,16 +103,16 @@ def test_every_group_names_metrics_that_exist() -> None:
 
 
 def test_every_ratio_can_be_answered_by_at_least_one_group() -> None:
-    """A ratio no group's metrics can produce is a formula nobody can ever compute: either the
-    group is missing a metric or the ratio should not be advertised."""
+    """A ratio no group's metrics can produce is a formula nobody can ever compute: either the group is missing a
+    metric or the ratio should not be advertised."""
     for name, ratio in papi.RATIOS.items():
         covering = [g for g, metrics in papi.GROUPS.items() if set(ratio.needs) <= set(metrics)]
         assert covering, f"no counter group can produce {name} (needs {ratio.needs})"
 
 
 def test_an_unknown_group_is_refused_by_name() -> None:
-    """Measuring a different group under the asked-for name is the failure mode; the error
-    lists what there is instead."""
+    """Measuring a different group under the asked-for name is the failure mode; the error lists what there is
+    instead."""
     with pytest.raises(ValueError) as excinfo:
         papi.group_metrics("cach")
     assert "cach" in str(excinfo.value)
@@ -126,8 +120,8 @@ def test_an_unknown_group_is_refused_by_name() -> None:
 
 
 def test_the_client_default_group_is_a_real_group() -> None:
-    """JudgeClient cannot import the harness (it is the stdlib-only agent side), so its default
-    is a literal -- pinned here so renaming a group cannot leave the client asking for a 400."""
+    """JudgeClient cannot import the harness (it is the stdlib-only agent side), so its default is a literal --
+    pinned here so renaming a group cannot leave the client asking for a 400."""
     import inspect
 
     from hpcagent_bench.harness.tools import JudgeClient
@@ -143,8 +137,7 @@ def counted_row(metric: str, count: int, *, expression: str = "PAPI_X", elapsed_
 
 
 def test_the_ratios_are_computed_from_the_counts_not_guessed() -> None:
-    """The arithmetic is the deliverable: a wrong denominator here is a wrong bottleneck for
-    every reader downstream."""
+    """The arithmetic is the deliverable: a wrong denominator here is a wrong bottleneck for every reader downstream."""
     rows = [
         counted_row("instructions", 2_000_000, expression="PAPI_TOT_INS"),
         counted_row("cycles", 1_000_000, expression="PAPI_TOT_CYC"),
@@ -167,8 +160,8 @@ def test_the_ratios_are_computed_from_the_counts_not_guessed() -> None:
 
 
 def test_every_ratio_ships_the_formula_that_produced_it() -> None:
-    """A bare number is the thing readers misread: 0.31 is a hit rate, a miss rate and a stall
-    fraction depending on what was divided by what."""
+    """A bare number is the thing readers misread: 0.31 is a hit rate, a miss rate and a stall fraction depending on
+    what was divided by what."""
     rows = [counted_row("instructions", 10, expression="PAPI_TOT_INS"), counted_row("cycles", 5)]
     row = papi.derive(rows)["ratios"]["ipc"]
     assert row["formula"] == papi.RATIOS["ipc"].formula
@@ -196,9 +189,7 @@ def test_every_ratio_ships_the_formula_that_produced_it() -> None:
     ],
 )
 def test_a_ratio_whose_metrics_were_not_counted_is_named_not_dropped(rows: list[dict], reason: str) -> None:
-    """Silence reads as 'nothing interesting'. The reason has to say which count was missing -- including a metric
-    that ran and came back unavailable on this CPU -- and a counter that honestly read 0 makes the RATIO undefined,
-    not infinite."""
+    """Silence reads as 'nothing interesting'."""
     derived = papi.derive(rows)
     assert "ipc" not in derived["ratios"]
     assert reason in derived["unavailable"]["ipc"]
@@ -206,8 +197,8 @@ def test_a_ratio_whose_metrics_were_not_counted_is_named_not_dropped(rows: list[
 
 
 def test_a_cross_level_hit_rate_carries_a_caveat() -> None:
-    """Both operands resolve per CPU, so a machine with L1 misses and only L2 hits produces a
-    ratio nobody chose. It is still the best available; it is not a hit rate for one cache."""
+    """Both operands resolve per CPU, so a machine with L1 misses and only L2 hits produces a ratio nobody chose. It
+    is still the best available; it is not a hit rate for one cache."""
     rows = [
         counted_row("data_cache_misses", 1, expression="PAPI_L1_DCM"),
         counted_row("cache_hits", 9, expression="PAPI_L2_DCA - PAPI_L2_DCM"),
@@ -221,9 +212,8 @@ def test_a_cross_level_hit_rate_carries_a_caveat() -> None:
 
 def segfaulting_worker(*args: object, **kwargs: object) -> None:
     """Stand-in for :func:`papi.counting_worker` that dies the way an agent's kernel dies."""
-    # Deliberate: this child is proving the harness survives a fatal signal. pytest enables
-    # faulthandler by default and the fork inherits it, so without this the child dumps a
-    # traceback to stderr and a passing run reads like six real crashes in the CI log.
+    # Deliberate: this child is proving the harness survives a fatal signal. pytest enables faulthandler by default and
+    # the fork inherits it.
     faulthandler.disable()
     os.kill(os.getpid(), signal.SIGSEGV)
 
@@ -271,9 +261,9 @@ def counted_line(metric: str) -> str:
 
 
 def test_one_wedged_metric_does_not_cost_the_others(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    """The sweep must survive a metric that hangs. subprocess signals a deadline overrun by
-    RAISING, so without a catch here the first wedge takes down every metric after it -- and the
-    call graph the profile already paid for."""
+    """The sweep must survive a metric that hangs. subprocess signals a deadline overrun by RAISING, so without a
+    catch here the first wedge takes down every metric after it -- and the call graph the profile already paid
+    for."""
 
     def fake_run(argv: list[str], **kwargs: dict[str, str] | float | str) -> subprocess.CompletedProcess:
         metric = argv[argv.index("--metric") + 1]
@@ -294,8 +284,8 @@ def test_one_wedged_metric_does_not_cost_the_others(monkeypatch: pytest.MonkeyPa
 def test_a_dead_counting_process_is_decoded_into_that_metric_s_reason(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    """No result line means the process never got that far; its exit status and stderr are the
-    reason, not a silent zero."""
+    """No result line means the process never got that far; its exit status and stderr are the reason, not a silent
+    zero."""
 
     def fake_run(argv: list[str], **kwargs: dict[str, str] | float | str) -> subprocess.CompletedProcess:
         return subprocess.CompletedProcess(argv, -11, stdout="", stderr="Segmentation fault")
@@ -306,8 +296,8 @@ def test_a_dead_counting_process_is_decoded_into_that_metric_s_reason(
 
 
 def test_the_rendered_table_carries_the_expression_and_the_ratio() -> None:
-    """A raw miss count is not a finding; misses per thousand instructions is. And a metric this
-    CPU cannot express must render its reason, not a blank that reads as zero."""
+    """A raw miss count is not a finding; misses per thousand instructions is. And a metric this CPU cannot express
+    must render its reason, not a blank that reads as zero."""
     counters = {
         "threads": 4,
         "threads_counted": 5,
@@ -337,8 +327,8 @@ def test_the_rendered_table_carries_the_expression_and_the_ratio() -> None:
     assert "no candidate is available on this CPU" in text
     # The instruction row's own ratio is 1000 by construction and says nothing, so it is blanked.
     assert "1000.00" not in text
-    # The threading scope is part of the reading, not a footnote: an SMT box that was not pinned
-    # and a count taken on one thread of eight are different numbers with the same units.
+    # The threading scope is part of the reading, not a footnote: an SMT box that was not pinned and a count taken on
+    # one thread of eight are different numbers with the same units.
     assert "4 thread(s), 5 counted" in text
     assert "SMT on" in text
 
@@ -355,28 +345,23 @@ def test_check_names_a_cause_a_caller_can_branch_on() -> None:
 
 @requires_papi
 def test_availability_comes_from_papi_and_is_a_strict_subset_of_the_presets() -> None:
-    """What comes back is what ARMS. A machine whose hypervisor passes no PMU through has a full
-    preset table and can count none of it, so it must report the empty set and the named cause --
-    reporting the table there lets "Event does not exist" reach a counted run."""
+    """What comes back is what ARMS. A machine whose hypervisor passes no PMU through has a full preset table and can
+    count none of it, so it must report the empty set and the named cause."""
     events = papi.available_events()
     if not CAN_COUNT:
         assert events == ()
         assert papi_threads.perf_event_reason()[0] == "events_unsupported"
         return
     assert all(name.startswith("PAPI_") for name in events)
-    # Availability is per-CPU, so the only safe universal claim is that SOMETHING is unavailable:
-    # no CPU implements the whole preset table, which is exactly why this is discovered.
+    # Availability is per-CPU, so the only safe universal claim is that SOMETHING is unavailable: no CPU implements the
+    # whole preset table, which is exactly why this is discovered.
     every_candidate = {papi.event_name(t) for cands in papi.METRICS.values() for c in cands for t in c}
     assert not every_candidate.issubset(set(events))
 
 
 class FakeLib:
-    """A libpapi whose answers are dictated: one VM in seven methods, no PAPI needed to run it.
-
-    Only the calls :func:`papi.countable` makes are here, and it makes exactly these, so a probe
-    that started reaching for another entry point fails this with AttributeError rather than
-    quietly probing something else.
-    """
+    """A libpapi whose answers are dictated: one VM in seven methods, no PAPI needed to run it. Only the calls
+    :func:`papi.countable` makes are here, and it makes exactly these."""
 
     def __init__(self, add: int = papi.PAPI_OK, start: int = papi.PAPI_OK) -> None:
         self.add, self.start, self.destroyed = add, start, 0
@@ -405,14 +390,9 @@ class FakeLib:
 
 
 def test_an_event_papi_knows_but_cannot_setup_is_not_countable() -> None:
-    """The one a hosted runner shipped: ``PAPI_query_event`` answers out of the preset table PAPI
-    built for the CPU model the guest advertises, ``PAPI_add_event`` answers out of the PMU the
-    hypervisor did not pass through, and the two disagree. What ARMS is the answer -- believing
-    the query put "Event does not exist" inside a counted run, where it cost the whole run.
-
-    ``PAPI_start`` counts too: an event that adds and will not start counts nothing either. And
-    the scratch set is destroyed on every path, because this runs once per preset.
-    """
+    """The one a hosted runner shipped: ``PAPI_query_event`` answers out of the preset table PAPI built for the CPU
+    model the guest advertises, ``PAPI_add_event`` answers out of the PMU the hypervisor did not pass through, and
+    the two disagree."""
     enoevnt = -7  # PAPI_ENOEVNT, the code the runner answered with
     for lib, armed in ((FakeLib(), True), (FakeLib(add=enoevnt), False), (FakeLib(start=enoevnt), False)):
         assert papi.countable(lib, papi.PRESET_MASK) is armed
@@ -445,18 +425,16 @@ def test_feature_set_is_the_intersection_of_what_we_want_and_what_the_cpu_has(mo
 
 
 def test_thread_ids_put_the_calling_thread_first() -> None:
-    """Order is load-bearing: the calling thread's set needs no attach, so a fallback drops
-    everything after it and is left with exactly the single-threaded answer."""
+    """Order is load-bearing: the calling thread's set needs no attach, so a fallback drops everything after it and
+    is left with exactly the single-threaded answer."""
     tids = papi.thread_ids()
     assert tids[0] == os.getpid()
     assert len(set(tids)) == len(tids)
     assert sorted(tids[1:]) == list(tids[1:])
 
 
-#: A gemm submission that really does run on OpenMP worker threads, so a count that only saw the
-#: master thread is off by the thread count and this test says so. Hand-written rather than the
-#: generated reference precisely because the reference is serial -- a serial kernel cannot
-#: distinguish "counted every thread" from "counted the only thread".
+#: A gemm submission that really does run on OpenMP worker threads, so a count that only saw the master thread is off by
+#: the thread count and this test says so.
 OPENMP_GEMM = """
 #include <stdint.h>
 void gemm_fp64(double *A, double *B, double *C, int64_t NI, int64_t NJ, int64_t NK,
@@ -481,11 +459,9 @@ SERIAL_GEMM = OPENMP_GEMM.replace("    #pragma omp parallel for\n", "")
 def refusing_open_counter(
     original: Callable[..., tuple[ctypes.c_int, str | None]],
 ) -> Callable[..., tuple[ctypes.c_int, str | None]]:
-    """A host that will not attach: the calling thread opens, every worker is refused.
-
-    Closes over the REAL function -- reading it back off the module would find this stand-in and
-    recurse forever, which is the shape of a patch that tests nothing.
-    """
+    """A host that will not attach: the calling thread opens, every worker is refused. Closes over the REAL function
+    -- reading it back off the module would find this stand-in and recurse forever, which is the shape of a patch
+    that tests nothing."""
 
     def refuse(
         lib: ctypes.CDLL, tid: int, codes: Sequence[ctypes.c_int], multiplex: bool = False
@@ -499,22 +475,8 @@ def refusing_open_counter(
 
 @requires_papi
 def test_a_threaded_kernel_is_counted_on_every_thread_and_degrades_out_loud(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The headline of the multithreaded path: an OpenMP kernel's fp-op count must equal
-    2*NI*NJ*NK whatever the thread count, because the WORK does not change.
-
-    Counting only the calling thread would return roughly 1/N of that -- which is what PAPI does
-    by default, and exactly the wrong number wearing the right label. dace solves this by calling
-    PAPI from inside each OpenMP thread, which a judge holding an opaque .so cannot do; the master
-    thread attaches an event set per worker instead.
-
-    The same build then proves the OTHER half of the contract: a host that refuses the attach
-    still answers, with the master thread's share and a STATED scope. A silent fraction of the
-    kernel's work is the one outcome that must be impossible.
-
-    And where the CPU cannot arm an fp-op event at all -- a hosted runner -- BOTH runs come back
-    refused by name, with the events they wanted. That is what "degrades out loud" means when
-    there is nothing to count: a named absence, never a crash and never a fraction.
-    """
+    """The headline of the multithreaded path: an OpenMP kernel's fp-op count must equal 2*NI*NJ*NK whatever the
+    thread count, because the WORK does not change."""
     from hpcagent_bench.harness.envelope import Submission
     from hpcagent_bench.harness.grading_extents import data_seeded
     from hpcagent_bench.harness.sandbox import Sandbox
@@ -575,10 +537,8 @@ def test_open_counter_names_a_thread_it_cannot_attach_to() -> None:
     assert str(0x7FFFFFF0) in why
 
 
-# per-thread CPI/IPC: the imbalance a sum averages away
-#: One physical core per pair of cpus, the layout of every 2-way SMT x86 box: cpu N and cpu N+8
-#: are the two hardware threads of one core. Frozen as data so the pinning and SMT rules are
-#: testable on a host with any topology at all, including none.
+# per-thread CPI/IPC: the imbalance a sum averages away One physical core per pair of cpus, the layout of every 2-way
+# SMT x86 box: cpu N and cpu N+8 are the two hardware threads of one core.
 SMT_TOPOLOGY = {cpu: f"{cpu % 8},{cpu % 8 + 8}" for cpu in range(16)}
 
 
@@ -599,8 +559,8 @@ def thread_row(tid: int, cycles: int, instructions: int, *, cpus: tuple[int, int
 
 
 def test_a_wide_affinity_mask_is_never_read_as_one_cpu() -> None:
-    """Linux writes affinity as RANGES. Read a 16-cpu mask as one cpu and the report calls a
-    freely migrating thread pinned -- the one direction this must never be wrong in."""
+    """Linux writes affinity as RANGES. Read a 16-cpu mask as one cpu and the report calls a freely migrating thread
+    pinned -- the one direction this must never be wrong in."""
     assert papi_threads.cpu_list("0-3,8,12-13") == (0, 1, 2, 3, 8, 12, 13)
     assert papi_threads.cpu_list("5") == (5,)
     assert len(papi_threads.cpu_list("0-15")) == 16
@@ -608,9 +568,8 @@ def test_a_wide_affinity_mask_is_never_read_as_one_cpu() -> None:
 
 
 def test_pinning_is_confinement_to_ONE_CORE_not_to_one_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Measured, not hypothetical: PINNED_ENV sets OMP_PLACES=cores, so on an SMT box each
-    OpenMP thread's place is a whole core -- TWO cpus. A one-cpu test calls that unpinned and
-    warns about a migration that cannot happen, while missing the mask that spans two cores."""
+    """Measured, not hypothetical: PINNED_ENV sets OMP_PLACES=cores, so on an SMT box each OpenMP thread's place is a
+    whole core -- TWO cpus."""
     monkeypatch.setattr(papi_threads, "sibling_group", lambda cpu: SMT_TOPOLOGY[cpu])
     assert papi_threads.core_of((0, 8)) == "0,8", "two siblings of one core are one core"
     assert papi_threads.core_of((0,)) == "0,8"
@@ -645,8 +604,8 @@ def test_pinning_is_confinement_to_ONE_CORE_not_to_one_cpu(monkeypatch: pytest.M
             {"cpi": [None], "ipc": [None], "participated": [False]},
             id="counted-nothing-gets-no-ratio",
         ),
-        # The two metrics share one event set, so the values are one flat vector: slicing it at a hardcoded 1
-        # instead of len(cycle_terms) reads a cycle count as an instruction count when cycles are derived.
+        # The two metrics share one event set, so the values are one flat vector: slicing it at a hardcoded 1 instead of
+        # len(cycle_terms) reads a cycle count as an instruction count when cycles are derived.
         pytest.param(
             ((11, (500, 100, 3000)),),
             ("PAPI_A", "-PAPI_B"),
@@ -672,8 +631,8 @@ def test_cpi_and_ipc_are_reciprocals_and_both_are_labelled(
 
 
 def test_imbalance_is_max_over_mean_and_reads_as_wasted_span() -> None:
-    """The figure that actually matters. Balanced is 1.0; N threads at N means one does it all;
-    wasted_fraction is the share of the region's span the other threads spent finished."""
+    """The figure that actually matters. Balanced is 1.0; N threads at N means one does it all; wasted_fraction is
+    the share of the region's span the other threads spent finished."""
     assert papi_threads.imbalance([100, 100, 100, 100])["max_over_mean"] == 1.0
     assert papi_threads.imbalance([100, 100, 100, 100])["wasted_fraction"] == 0.0
     skewed = papi_threads.imbalance([100, 200, 300, 400])
@@ -685,9 +644,8 @@ def test_imbalance_is_max_over_mean_and_reads_as_wasted_span() -> None:
 
 
 def test_an_idle_thread_is_excluded_from_the_imbalance_denominator(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A measured regression: the counted set is every thread of the PROCESS, which includes
-    threads that are not in the OpenMP pool. Averaging four balanced workers with one idle
-    stranger reported a perfectly balanced kernel as 1.25x imbalanced."""
+    """A measured regression: the counted set is every thread of the PROCESS, which includes threads that are not in
+    the OpenMP pool."""
     monkeypatch.setattr(papi_threads, "placement", lambda tid: {"cpus": [0], "pinned": True, "core": "0,8"})
     counted = ((11, (100, 100)), (12, (0, 0)), (13, (100, 100)), (14, (100, 100)), (15, (100, 100)))
     rows = papi_threads.per_thread_rows(counted, ("PAPI_TOT_CYC",), ("PAPI_TOT_INS",))
@@ -698,8 +656,8 @@ def test_an_idle_thread_is_excluded_from_the_imbalance_denominator(monkeypatch: 
 
 
 def test_every_trap_that_fired_is_named_and_no_other(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    """Each of these changes what the numbers mean and none of them is visible IN the numbers:
-    an unpinned thread's CPI looks exactly like a pinned one's."""
+    """Each of these changes what the numbers mean and none of them is visible IN the numbers: an unpinned thread's
+    CPI looks exactly like a pinned one's."""
     monkeypatch.setattr(flags, "smt_enabled", lambda: True)
     governor = tmp_path / "scaling_governor"
     governor.write_text("performance\n")
@@ -737,14 +695,13 @@ def test_every_trap_that_fired_is_named_and_no_other(monkeypatch: pytest.MonkeyP
 
 
 def test_the_perf_event_gate_is_reported_by_name(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    """PAPI counts through perf_event_open, so the sysctl that stops perf sampling stops counting
-    too -- and PAPI's own error for it is PAPI_ESYS at PAPI_start, which reads like a broken
-    install. Same two causes perf_reports uses, so one handler covers both."""
+    """PAPI counts through perf_event_open, so the sysctl that stops perf sampling stops counting too -- and PAPI's
+    own error for it is PAPI_ESYS at PAPI_start, which reads like a broken install."""
     sysctl = tmp_path / "perf_event_paranoid"
     monkeypatch.setattr(papi_threads, "PARANOID_SYSCTL", sysctl)
     monkeypatch.setattr(osinfo, "IS_LINUX", True)
-    # Pinned so the SYSCTL branch is what this asserts: the events probe below it is the sibling
-    # test's subject, and on a host with no PMU it would answer first and mask the open-gate case.
+    # Pinned so the SYSCTL branch is what this asserts: the events probe below it is the sibling test's subject, and on
+    # a host with no PMU it would answer first and mask the open-gate case.
     monkeypatch.setattr(papi_threads, "available_events", lambda: ("PAPI_TOT_CYC",))
     assert papi_threads.perf_event_reason()[0] == "no_perf_events"
     sysctl.write_text("3\n")
@@ -759,13 +716,8 @@ def test_the_perf_event_gate_is_reported_by_name(monkeypatch: pytest.MonkeyPatch
 def test_an_open_gate_with_no_countable_event_is_still_refused_by_name(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    """The gate must answer for the MACHINE, not just the sysctl.
-
-    A hosted runner passes every check above -- perf_event present, paranoid <= 2 -- and then has
-    no PMU behind it, so PAPI_add_event fails with "Event does not exist" inside the measurement.
-    That reached CI as seven hard failures in a configuration these tests were never meant to run
-    in; named here, it is a skip with a cause instead.
-    """
+    """The gate must answer for the MACHINE, not just the sysctl. A hosted runner passes every check above --
+    perf_event present, paranoid <= 2 -- and then has no PMU behind it."""
     sysctl = tmp_path / "perf_event_paranoid"
     sysctl.write_text("2\n")
     monkeypatch.setattr(papi_threads, "PARANOID_SYSCTL", sysctl)
@@ -791,8 +743,8 @@ def test_a_python_submission_is_refused_by_cause_before_anything_runs() -> None:
 
 
 def test_a_dead_per_thread_child_is_decoded_into_a_cause(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The isolation contract, per-thread edition: the child dying is a named cause, not an
-    exception the caller has to guess the meaning of, and not an empty table."""
+    """The isolation contract, per-thread edition: the child dying is a named cause, not an exception the caller has
+    to guess the meaning of, and not an empty table."""
     monkeypatch.setattr(papi_threads, "per_thread_worker", segfaulting_worker)
     report = papi_threads.count_per_thread("/nonexistent.so", None, {}, Language.C, rep_timeout=5.0)
     assert report["cause"] == "run_failed"
@@ -802,9 +754,8 @@ def test_a_dead_per_thread_child_is_decoded_into_a_cause(monkeypatch: pytest.Mon
 
 
 def test_the_rendered_report_carries_the_labels_the_numbers_need() -> None:
-    """The text view is what a human and an LLM read. Both ratios labelled, the critical thread
-    marked, the excluded thread visible, and every caveat kept -- a caveat dropped from the
-    rendering is a caveat nobody reads."""
+    """The text view is what a human and an LLM read. Both ratios labelled, the critical thread marked, the excluded
+    thread visible, and every caveat kept -- a caveat dropped from the rendering is a caveat nobody reads."""
     report = {
         "threads": [thread_row(11, 100, 100), thread_row(12, 300, 100, cpus=(1, 9)), thread_row(13, 0, 0)],
         "aggregate": {"threads": 2, "cycles": 400, "instructions": 200, "cpi": 2.0, "ipc": 0.5},
@@ -836,8 +787,8 @@ def test_the_rendered_report_carries_the_labels_the_numbers_need() -> None:
 
 
 def test_a_multiplexed_report_says_so_in_the_headline() -> None:
-    """A scaled-up time slice reads exactly like a count, so the label goes where it cannot be
-    missed rather than only in the payload."""
+    """A scaled-up time slice reads exactly like a count, so the label goes where it cannot be missed rather than
+    only in the payload."""
     report = {
         "threads": [thread_row(11, 100, 100)],
         "aggregate": {"threads": 1, "cycles": 100, "instructions": 100, "cpi": 1.0, "ipc": 1.0},
@@ -852,10 +803,8 @@ def test_a_multiplexed_report_says_so_in_the_headline() -> None:
     assert "MULTIPLEXED ESTIMATES" in papi_threads.render_thread_report(report)
 
 
-#: The same gemm as :data:`OPENMP_GEMM` with the work SKEWED across the static schedule: row ``i``
-#: is multiplied ``1 + 4i/NI`` times, so the four blocks of a 4-thread static schedule do 1x, 2x,
-#: 3x and 4x the work. The distribution is therefore KNOWN -- 1:2:3:4 -- which is what makes the
-#: per-thread numbers checkable rather than merely plausible, and the imbalance 4/2.5 = 1.6.
+#: The same gemm as :data:`OPENMP_GEMM` with the work SKEWED across the static schedule: row ``i`` is multiplied
+#: ``1 + 4i/NI`` times.
 SKEWED_GEMM = OPENMP_GEMM.replace(
     "        for (int64_t k = 0; k < NK; ++k) {",
     "        for (int64_t r = 0; r <= (4 * i) / NI; ++r)\n        for (int64_t k = 0; k < NK; ++k) {",
@@ -864,13 +813,13 @@ SKEWED_GEMM = OPENMP_GEMM.replace(
 
 @pytest.fixture
 def openmp_threads(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
-    """Put this process in the counted configuration: N threads, pinned, env set BEFORE the .so
-    loads (which is when the OpenMP runtime reads it). Yields the thread count."""
+    """Put this process in the counted configuration: N threads, pinned, env set BEFORE the .so loads (which is when
+    the OpenMP runtime reads it)."""
     threads = min(4, flags.ncores())
     for key, value in {**flags.cpu_env(Mode.MULTI_CORE, threads=threads), **papi_threads.PINNED_ENV}.items():
         monkeypatch.setenv(key, value)
-    # numpy's OpenMP-flavour OpenBLAS has loaded libgomp already, which read OMP_NUM_THREADS then (the image's
-    # core count): the pool this process's forked children inherit takes the API call, not the env.
+    # numpy's OpenMP-flavour OpenBLAS has loaded libgomp already, which read OMP_NUM_THREADS then (the image's core
+    # count): the pool this process's forked children inherit takes the API call, not the env.
     try:
         gomp = ctypes.CDLL("libgomp.so.1")
     except OSError:
@@ -881,21 +830,14 @@ def openmp_threads(monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
     try:
         yield threads
     finally:
-        # The team outlives the test in this worker: a later grade's forked child cannot widen it back and
-        # refuses to time (native_call.check_loaded_team).
+        # The team outlives the test in this worker: a later grade's forked child cannot widen it back and refuses to
+        # time (native_call.check_loaded_team).
         gomp.omp_set_num_threads(width)
 
 
 @requires_counters
 def test_the_per_thread_report_recovers_a_KNOWN_work_distribution(openmp_threads: int) -> None:
-    """The headline: a process-wide count cannot tell these two kernels apart, and this can.
-
-    Both do the same gemm on the same data; one spreads it evenly and one gives its four static
-    blocks 1x, 2x, 3x and 4x the work. Their aggregate CPI is nearly identical -- that is what a
-    process-wide EventSet reports, and it is why imbalance needs per-thread sets. The skewed
-    kernel's per-thread INSTRUCTION counts must come back in 1:2:3:4, which is an oracle rather
-    than a plausibility check, and its imbalance must land on 4/2.5.
-    """
+    """The headline: a process-wide count cannot tell these two kernels apart, and this can."""
     from hpcagent_bench.harness.envelope import Submission
     from hpcagent_bench.harness.grading_extents import data_seeded
     from hpcagent_bench.harness.sandbox import Sandbox
@@ -957,24 +899,16 @@ def test_the_per_thread_report_recovers_a_KNOWN_work_distribution(openmp_threads
 def test_a_serial_kernel_is_refused_as_not_openmp_rather_than_reported_balanced(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A single thread has no distribution. Reporting 1.00x for it would be a perfectly balanced
-    parallel kernel and a serial one rendered identically.
-
-    A CPU that cannot arm a cycle counter has no distribution EITHER, and the two absences are
-    different answers: ``not_openmp`` names the kernel, ``events_unsupported`` names the machine.
-    Both are asserted, the second on every host through an emptied event set, because a refusal
-    that picked the wrong one sends a reader to fix the wrong thing."""
+    """A single thread has no distribution. Reporting 1.00x for it would be a perfectly balanced parallel kernel and
+    a serial one rendered identically."""
     from hpcagent_bench.harness.envelope import Submission
     from hpcagent_bench.harness.grading_extents import data_seeded
     from hpcagent_bench.harness.sandbox import Sandbox
     from hpcagent_bench.spec import BenchSpec
     from hpcagent_bench.support.bindings.contract import binding_from_spec
 
-    # No pragma AND no library call. gemm's C reference dispatches to cblas, whose pool reads its
-    # thread knobs when the library loads; setting them inside this test did not reach it in the
-    # MI300A hardware run, four BLAS threads burned cycles and the report read balanced.
-    # Library threads are real parallel work; the refusal under test is about a kernel that starts
-    # none. A hosted runner cannot arm a counter and never gets here.
+    # No pragma AND no library call. gemm's C reference dispatches to cblas, whose pool reads its thread knobs when the
+    # library loads.
     assert "#pragma" not in SERIAL_GEMM, "the serial fixture still carries the OpenMP pragma"
     have_cpi = armable(*papi_threads.PER_THREAD_METRICS)  # before the patch below empties the event set
     binding = binding_from_spec(BenchSpec.load("gemm"))

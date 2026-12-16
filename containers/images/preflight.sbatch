@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# Check, in minutes on a debug node, what build_and_verify.sbatch needs hours into a build: run it from the
-# checkout root with the same environment the build gets, before submitting the build.
-#
-#   sbatch -p debug -A <account> containers/images/preflight.sbatch judge-agent-cuda vllm-cuda
-#
-# Prints one line per check and PREFLIGHT PASS or PREFLIGHT FAIL; exits 1 on any failure. It builds nothing.
-#
+# Fast debug-node check of what build_and_verify.sbatch needs hours into a build; builds nothing.
+# Usage: sbatch -p debug -A <account> containers/images/preflight.sbatch judge-agent-cuda vllm-cuda
+# Prints PREFLIGHT PASS or PREFLIGHT FAIL; exits 1 on failure.
 #SBATCH --job-name=preflight-image
 #SBATCH --nodes=1
 #SBATCH --hint=nomultithread

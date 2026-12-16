@@ -1,9 +1,4 @@
-"""Operator and intrinsic tables for the imperative backends, keyed by target.
-
-Authored once here so the AST-operator -> target-syntax mapping is not
-duplicated across the C and Fortran emitters (and, in Phase 4, so the shared
-``BaseEmitter`` can look up its column by target).
-"""
+"""Operator and intrinsic tables for the imperative backends, keyed by target."""
 
 import ast
 import math
@@ -97,12 +92,9 @@ FORTRAN_FN_EXPR: dict[str, str] = {
 
 
 def folded_float_constant(node: ast.expr) -> float | None:
-    """The value of ``node`` when it is a float constant expression (numeric literals under unary +/- and binary
-    + - * /, at least one of them a float), folded in double as Python evaluates it; else None.
-
-    A narrow kernel compares against it in double, as the references it is graded against do (the numba reference
-    compares a float32 value with a float64 constant in double, the C reference computes in fp64): folded in float,
-    ``1.0 - 1e-8`` is 1.0, so ``za > 1.0 - 1e-8`` never holds for a full cloud (cloudsc's snow flux off at fp32).
+    """The value of ``node`` when it is a float constant expression (numeric literals under unary
+    +/- and binary + - * /, at least one float), folded in double as Python evaluates it; else
+    None. Keeps e.g. ``1.0 - 1e-8`` from rounding to 1.0 at fp32.
     """
     value, is_float = fold(node)
     if value is None or not is_float or not math.isfinite(value):

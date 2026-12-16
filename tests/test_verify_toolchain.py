@@ -1,10 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``helpers/scripts/checks/verify_toolchain.py`` -- the CI gate that refuses a half-provisioned runner.
-
-The gate must agree with the harness about what "present" means. When it was stricter,
-CI went red on a toolchain every test then used successfully.
-"""
+"""``helpers/scripts/checks/verify_toolchain.py`` -- the CI gate that refuses a half-provisioned runner. The gate
+must agree with the harness about what "present" means."""
 
 import pathlib
 import stat
@@ -18,8 +15,8 @@ from tests.fresh_module import module_at
 
 REPO = paths.ROOT
 
-#: How the runner actually spells its drivers: LLVM's Fortran driver arrives ONLY as
-#: ``flang-new-<major>`` (apt's ``flang`` is a metapackage), while gcc ships unversioned.
+#: How the runner actually spells its drivers: LLVM's Fortran driver arrives ONLY as ``flang-new-<major>`` (apt's
+#: ``flang`` is a metapackage), while gcc ships unversioned.
 FAKE_PATH_ENTRIES = ("make", "gcc", "g++", "gfortran", "clang", "clang++", "flang-new-22")
 
 
@@ -35,8 +32,8 @@ def write_executable(path: pathlib.Path, body: str) -> None:
 
 @pytest.fixture
 def fake_toolchain(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
-    """A PATH holding nothing but the entries above, plus a pkg-config and a link probe that
-    both say yes -- the link rows have their own test below."""
+    """A PATH holding nothing but the entries above, plus a pkg-config and a link probe that both say yes -- the link
+    rows have their own test below."""
     for name in FAKE_PATH_ENTRIES:
         write_executable(tmp_path / name, "#!/bin/sh\nexit 0\n")
     for name in ("gcc", "gfortran"):  # -dumpversion: the graded major
@@ -66,9 +63,7 @@ def test_a_complete_toolchain_exits_zero(fake_toolchain: pathlib.Path) -> None:
         ("driver", "MISS  gfortran"),
         # openblas resolves through pkg-config, not PATH, so it needs its own MISS row.
         ("library", "MISS  pkg-config:openblas"),
-        # libomp is a HARD requirement, not an extra: libgomp deadlocks across fork() and libomp recovers, so a runner
-        # with only libgomp cannot tell a fork-safe harness from the forgiving runtime. apt's libomp-dev is a
-        # metapackage, so `installed` and `linkable` are different questions.
+        # libomp is a HARD requirement, not an extra: libgomp deadlocks across fork() and libomp recovers.
         ("runtime", "MISS  -lomp"),
         # GCC 13 rejects -std=c23: every C build would fail as a test, so the gate refuses it first.
         ("old_gcc", "MISS  gcc>=15"),

@@ -1,9 +1,7 @@
 """Decoding of the FFT library markers (``lib_nodes.FFT_LIBRARY_MARKER`` / ``FFTN_LIBRARY_MARKER``).
 
-The lowering leaves a whole-array ``np.fft.*`` as a marker call; each native backend renders it as
-FFTW3 plan/execute/destroy. FFTW is unnormalized in both directions, so the backend applies numpy's
-``norm=`` divisor itself: :attr:`FftTransform.divides` says whether one is due and
-:attr:`FftTransform.ortho` whether it is ``sqrt(n)`` rather than ``n``.
+FFTW is unnormalized in both directions, so :attr:`FftTransform.divides` / :attr:`FftTransform.ortho`
+say whether numpy's ``norm=`` divisor is due and whether it is ``sqrt(n)`` rather than ``n``.
 """
 
 import ast

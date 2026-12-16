@@ -1,9 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A tracked ORIGINAL-PolyBench scop (``<base>_pluto_reference.c``) replaces the translator's generated
-one -- and does so by skipping generation entirely, not by generating then swapping. Every consumer
-(``pluto_transform.scop_inputs``, the timed build, the numerical oracle, the affine survey) goes
-through the ONE choke point pinned here."""
+"""A tracked ORIGINAL-PolyBench scop (``<base>_pluto_reference.c``) replaces the translator's generated one -- and
+does so by skipping generation entirely, not by generating then swapping."""
 
 import ctypes
 import pathlib
@@ -16,9 +14,8 @@ from hpcagent_bench.frameworks import native_runtime
 from hpcagent_bench.polyhedral import pluto as pluto_transform
 from tests.polyhedral_support import needs_toolchain
 
-#: A tracked override in the shape PolyBench/C ships and Yakup's 23 files follow: one fixed
-#: ``DATA_TYPE``, the libm macro preamble, and an fp64-suffixed symbol whose float parameters are
-#: spelled ``double`` outright. Everything the fp32 specialization has to rewrite is here.
+#: A tracked override in the shape PolyBench/C ships and Yakup's 23 files follow: one fixed ``DATA_TYPE``, the libm
+#: macro preamble, and an fp64-suffixed symbol whose float parameters are spelled ``double`` outright.
 OVERRIDE = """#include <stdint.h>
 #include <math.h>
 #define DATA_TYPE double
@@ -56,14 +53,8 @@ def _generated(cpp_backend: pathlib.Path, base: str) -> pathlib.Path:
 
 
 def test_override_replaces_the_generated_scop_and_never_touches_it(tmp_path: pathlib.Path) -> None:
-    """A ``<base>_pluto_reference.c`` beside the kernel wins over the generated ``fp64`` scop, and the
-    generated file is neither read into a copy nor overwritten -- it is not even opened.
-
-    "Replaces" is checked at the CONTENT level rather than by counting files in ``cpp_backend``.
-    The override resolves to one retyped scop per precision (it has to: PolyBench/C fixes one
-    ``DATA_TYPE`` and the harness runs these kernels at float32), so the directory legitimately
-    gains files -- what must stay true is that every one of them came from the override and none
-    from the translator."""
+    """A ``<base>_pluto_reference.c`` beside the kernel wins over the generated ``fp64`` scop, and the generated file
+    is neither read into a copy nor overwritten -- it is not even opened."""
     bench_dir = tmp_path / "kern"
     cpp_backend = bench_dir / "cpp_backend"
     generated = _generated(cpp_backend, "kern")
@@ -81,10 +72,8 @@ def test_override_replaces_the_generated_scop_and_never_touches_it(tmp_path: pat
 
 
 def test_override_transform_output_stays_out_of_the_tracked_source_dir(tmp_path: pathlib.Path) -> None:
-    """polycc's output for an override lands under the kernel's gitignored ``cpp_backend``, not
-    beside the tracked ``_pluto_reference.c`` -- a build artifact must never dirty ``git status``.
-    Resolving an override materializes its retyped copies and leaves the TRACKED file alone --
-    byte-identical and mtime-identical."""
+    """polycc's output for an override lands under the kernel's gitignored ``cpp_backend``, not beside the tracked
+    ``_pluto_reference.c`` -- a build artifact must never dirty ``git status``."""
     bench_dir = tmp_path / "kern3"
     bench_dir.mkdir()
     override = bench_dir / "kern3_pluto_reference.c"
@@ -104,11 +93,8 @@ def test_override_transform_output_stays_out_of_the_tracked_source_dir(tmp_path:
 def test_oracle_pluto_leg_transforms_the_override_path_not_a_generated_copy(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, fptype: str, expect_symbol: str
 ) -> None:
-    """The numerical oracle's pluto leg feeds polycc a scop derived from the OVERRIDE -- captured off
-    the real ``run_polycc`` call -- never the translator's generated one, at either precision.
-
-    The fp32 leg matters: answering ``skip:unsupported:no-scop`` for every precision but fp64 on an
-    override-backed kernel would hide an fp32 gap from the gate."""
+    """The numerical oracle's pluto leg feeds polycc a scop derived from the OVERRIDE -- captured off the real
+    ``run_polycc`` call -- never the translator's generated one, at either precision."""
     from hpcagent_bench import numerical_oracle as oracle
     from hpcagent_bench.spec import BenchSpec
 
@@ -116,8 +102,8 @@ def test_oracle_pluto_leg_transforms_the_override_path_not_a_generated_copy(
     bench_dir = paths.BENCHMARKS / info.relative_path
     override = pluto_transform.override_source(bench_dir, "gemm")
     assert override is not None, "gemm's tracked override is missing -- fixture assumption broken"
-    # A generated scop with a recognisable body: if the leg ever falls back to the translator for a
-    # precision the override does not literally spell, this is what it would pick up.
+    # A generated scop with a recognisable body: if the leg ever falls back to the translator for a precision the
+    # override does not literally spell, this is what it would pick up.
     (tmp_path / "gemm_fp32_pluto_input.c").write_text("#pragma scop\ntranslator_emitted = 1;\n#pragma endscop\n")
     seen = {}
 
@@ -139,16 +125,12 @@ def test_oracle_pluto_leg_transforms_the_override_path_not_a_generated_copy(
     assert "C[i][j] += alpha * A[i][k] * B[k][j];" in text, "the scop body is not PolyBench's canonical gemm"
 
 
-# fp32. PolyBench/C ships one DATA_TYPE per kernel and the tracked overrides fix it to `double`,
-# while the benchmarks they back call `initialize(..., datatype=np.float32)`. So the timed column
-# asks for `<base>_fp32`, the library exports only `<base>_fp64`, and the measurement dies inside
-# `native_runtime.call` with "no symbol for fp32" -- four of four override-backed lvl1
-# kernels (gemm, seidel_2d, syrk, trmm), none of them a Pluto transformation failure.
+# fp32.
 
 
 def test_the_fp32_specialization_retypes_and_renames_nothing_else(tmp_path: pathlib.Path) -> None:
-    """The retype touches exactly the symbol, the data type and the libm macros -- and leaves the
-    scop body, which is what polycc reads, character for character alone."""
+    """The retype touches exactly the symbol, the data type and the libm macros -- and leaves the scop body, which is
+    what polycc reads, character for character alone."""
     fp32 = pluto_transform.specialize_override(OVERRIDE, "mm", "fp32")
 
     assert "void mm_fp32(" in fp32
@@ -165,8 +147,8 @@ def test_the_fp32_specialization_retypes_and_renames_nothing_else(tmp_path: path
 
 
 def test_an_unknown_precision_is_refused_rather_than_silently_fp64(tmp_path: pathlib.Path) -> None:
-    """`native_runtime` dispatches fp64/fp32 only. A request for anything else is a caller bug, and
-    answering it with the fp64 text would build a library whose symbol nobody asked for."""
+    """`native_runtime` dispatches fp64/fp32 only. A request for anything else is a caller bug, and answering it with
+    the fp64 text would build a library whose symbol nobody asked for."""
     with pytest.raises(ValueError):
         pluto_transform.specialize_override(OVERRIDE, "mm", "fp16")
 
@@ -182,9 +164,8 @@ def test_override_resolves_to_one_scop_per_precision(tmp_path: pathlib.Path) -> 
     assert "void mm_fp32(" in resolved[0].read_text()
     assert resolved[1].read_text() == override.read_text()
 
-    # Separate scop inputs AND separate transform outputs, none of them colliding with the
-    # translator's generated names. Publishing the fp64 override output onto `<base>_fp64_pluto.c`
-    # -- the generated fp64 name -- would make one file for two producers.
+    # Separate scop inputs AND separate transform outputs, none of them colliding with the translator's generated names.
+    # Publishing the fp64 override output onto `<base>_fp64_pluto.c`.
     outs = [pluto_transform.transformed_path(p) for p in resolved]
     assert len({p.name for p in resolved}) == 2, "the two precisions share a scop input"
     assert len({p.name for p in outs}) == 2, "the two precisions share a transform output"
@@ -194,8 +175,8 @@ def test_override_resolves_to_one_scop_per_precision(tmp_path: pathlib.Path) -> 
 
 
 def test_rematerializing_an_unchanged_override_does_not_bump_mtimes(tmp_path: pathlib.Path) -> None:
-    """Rewriting identical bytes every build would move mtimes that build steps compare (the
-    column's ``.so`` freshness in ``native_runtime``) for no change in content."""
+    """Rewriting identical bytes every build would move mtimes that build steps compare (the column's ``.so``
+    freshness in ``native_runtime``) for no change in content."""
     bench_dir = tmp_path / "kern"
     write_override(bench_dir, "mm")
     first = pluto_transform.scop_inputs(bench_dir / "cpp_backend", "mm", bench_dir=bench_dir)
@@ -208,8 +189,8 @@ def test_rematerializing_an_unchanged_override_does_not_bump_mtimes(tmp_path: pa
 
 def test_editing_the_override_does_republish_the_derived_scops(tmp_path: pathlib.Path) -> None:
     """The other half of the same rule: a CHANGED override must reach the build. The derived scop is
-    content-addressed against it, so this does not depend on the tracked file's mtime -- which never
-    moves in a checkout."""
+    content-addressed against it, so this does not depend on the tracked file's mtime -- which never moves in a
+    checkout."""
     bench_dir = tmp_path / "kern"
     override = write_override(bench_dir, "mm")
     pluto_transform.scop_inputs(bench_dir / "cpp_backend", "mm", bench_dir=bench_dir)
@@ -240,15 +221,8 @@ def test_a_kernel_without_an_override_is_unaffected(tmp_path: pathlib.Path) -> N
 def test_an_override_backed_library_exports_and_computes_both_precisions(
     tmp_path: pathlib.Path, fptype: str, ctype: str, npdtype: type, rtol: float
 ) -> None:
-    """The end-to-end claim, with nothing faked: an override-backed kernel builds ONE library that
-    exports both `mm_fp64` and `mm_fp32`, and each symbol -- called with buffers of its own dtype --
-    agrees with numpy.
-
-    An fp64-only library fails the fp32 leg with the production error, `no symbol for fp32`. Note
-    the float32 buffers are
-    passed to a genuinely `float`-typed kernel: nothing here reinterprets fp32 memory as double,
-    which would compute garbage and is the one 'fix' that must never pass.
-    """
+    """The end-to-end claim, with nothing faked: an override-backed kernel builds ONE library that exports both
+    `mm_fp64` and `mm_fp32`, and each symbol -- called with buffers of its own dtype -- agrees with numpy."""
     bench_dir = tmp_path / "kern"
     write_override(bench_dir, "mm")
     cpp_backend = bench_dir / "cpp_backend"
@@ -285,13 +259,7 @@ for _mark in needs_toolchain:
 def test_the_production_dispatch_path_resolves_both_precisions(
     tmp_path: pathlib.Path, npdtype: type, rtol: float
 ) -> None:
-    """The fp32 override, on the production dispatch path.
-
-    `native_runtime.wrap_kernel` is what the generated wrapper modules call, and its closure picks the
-    symbol from the DTYPE OF THE BUFFERS it is handed -- which is why an fp64-only library dies on a
-    float32 benchmark with `RuntimeError: mm (pluto): no symbol for fp32`; the assertion below is
-    the one that has to hold instead.
-    """
+    """The fp32 override, on the production dispatch path."""
     bench_dir = tmp_path / "kern"
     write_override(bench_dir, "mm")
     (bench_dir / "kern_wrapper.py").write_text("")

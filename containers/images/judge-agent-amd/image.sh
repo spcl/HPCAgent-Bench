@@ -1,9 +1,6 @@
-# Build inputs of the AMD judge and agent images, sourced by ../build.sh. One portable image for every
-# AMD partition: device code for gpu_arch.env's AMD targets and cpu_target.env's baseline CPU, whichever
-# partition builds it. `judge` is `FROM agent` plus the hpcagent_bench install, so both targets cost
-# the agent build plus a uv layer. The build context is the repository root: the Dockerfile COPYs
-# pyproject.toml and the harness build inputs from agent/harness; tool scripts are bound at launch.
 
+# Build inputs of the AMD judge/agent image (sourced by ../build.sh): one portable image for every
+# gpu_arch.env AMD target, built from the repository root; judge is FROM agent plus the launch sync.
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
 # SUBMITTER's core limit, so the floor has to be set here.
 ulimit -c 0
@@ -24,9 +21,7 @@ ce_image_args() {
         SPACK_BUILD_JOBS
 }
 
-# The 30 GB rocm/pytorch base comes from the scratch cache; spack's binary buildcache (gcc 16 and
-# llvm 22 are 60-80 minutes) and the uv wheel cache survive between jobs outside the image. The uv
-# cache is keyed by the GPU target list: uv keys a built wheel by its sdist, not HCC_AMDGPU_TARGET.
+# Caches: base image, spack buildcache, and uv cache keyed by GPU target list (uv ignores HCC_AMDGPU_TARGET).
 ce_image_inputs() {
     ce_mirror_args
     ce_require_mirror_commit "ofiwg/libfabric.git" "${LIBFABRIC_COMMIT}"

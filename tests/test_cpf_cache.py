@@ -35,8 +35,8 @@ OPTIONS = {
     "dace_env": {},
 }
 
-#: ``cache_key("form", "sdfg", "dace", OPTIONS)``. A change to how keys are derived orphans every entry every
-#: experiment has rendered, so it has to be a deliberate edit of this literal.
+#: ``cache_key("form", "sdfg", "dace", OPTIONS)``. A change to how keys are derived orphans every entry every experiment
+#: has rendered, so it has to be a deliberate edit of this literal.
 PINNED_KEY = "06265c5638c619b13b744d847a81b97823fcd1dee1346b9dbdd59ea97e21cc80"
 
 FORM_FILES = [(Role.SOURCE, "k_fp64_cpf.c", b"one\n"), (Role.BINDING, "k_fp64_cpf_binding.json", b"{}")]
@@ -95,8 +95,7 @@ def test_a_published_key_is_an_entry_and_publishing_it_again_writes_nothing(tmp_
 
 def test_concurrent_publishes_to_one_key_never_let_a_reader_see_a_mismatched_entry(tmp_path: pathlib.Path) -> None:
     """publish() assembles an entry in a SIBLING staging directory and renames it into place, so a reader sees a
-    whole entry or none. Several rendering ranks can race to publish the same key; a reader hammering the cache
-    throughout must only ever see a miss or a self-consistent, hash-verified entry, and no writer may crash."""
+    whole entry or none."""
     cache = tmp_path / "cache"
     stop = threading.Event()
     bad: list[str] = []
@@ -178,8 +177,7 @@ def test_a_canonical_entry_serves_its_sdfg_until_the_file_is_modified(tmp_path: 
 
 
 def test_a_forms_render_time_is_its_canonical_optimize_and_its_own_codegen(tmp_path: pathlib.Path) -> None:
-    """The optimize time a CPF baseline reports is parse + canonicalize; the form adds only its code generation. A
-    form rendered before forms recorded that time has no render time rather than a zero one."""
+    """The optimize time a CPF baseline reports is parse + canonicalize; the form adds only its code generation."""
     cache = tmp_path / "cache"
     canonical = cpf_cache.cache_key("canonical", "program", "commit", {"target": "cpu"})
     sdfg = [(Role.SDFG, cpf_cache.CANONICAL_SDFG_NAME, b"sdfg")]
@@ -282,8 +280,7 @@ def test_check_and_stage_strip_the_kernel_names_the_render_and_verify_commands_s
     dest = tmp_path / "tasks" / "gemm"
     stage = ["stage", "--cache", str(cache), "--kernel", " gemm ", "--language", "c", "--target", "cpu"]
     status, printed = run_main([*stage, "--dest", str(dest)])
-    # #263: stage missed once after check found the form. A miss names the key stage computed; beside the published
-    # key and whether its entry is still on disk, it tells a moved key from a removed cache.
+    # #263: stage missed once after check found the form.
     entry = cpf_cache.entry_path(cache, key)
     assert status == 0, f"{printed}published {key}, entry on disk: {entry.is_dir()}"
     assert (dest / "gemm.c").is_file()
@@ -293,8 +290,8 @@ def test_check_and_stage_key_a_form_without_writing_the_checkout(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#263: every xdist worker and job rank shares the checkout, so a lookup that wrote the generated program there
-    and keyed on that file's bytes missed when the file was rewritten, or could not be written, between ``check`` and
-    ``stage``. The lookup keys on the program rendered in memory, the bytes a render writes and keys on."""
+    and keyed on that file's bytes missed when the file was rewritten, or could not be written, between ``check``
+    and ``stage``."""
     spec = BenchSpec.load("gemm")
     written = cpf_canonical.emit_program(spec)
     assert isinstance(written, pathlib.Path)
@@ -320,8 +317,8 @@ def test_stage_refuses_a_kernel_the_cache_cannot_serve(tmp_path: pathlib.Path) -
 
 
 def test_check_verified_refuses_a_form_the_judge_never_graded(tmp_path: pathlib.Path) -> None:
-    """A rendered form is not a checked one: ``--verified`` names it until an ok grade is filed, and an
-    unverified verdict is refused with its reason."""
+    """A rendered form is not a checked one: ``--verified`` names it until an ok grade is filed, and an unverified
+    verdict is refused with its reason."""
     cache = tmp_path / "cache"
     key = publish_form(cache, "gemm", "c")
     assert cpf_prerender.missing(cache, ["gemm"], "c", "", Target.CPU, HintDetail.PROOFS) == []

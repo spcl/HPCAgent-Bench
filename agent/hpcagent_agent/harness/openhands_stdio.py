@@ -2,11 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The OpenHands runner's stdio MCP client factory: one handle per ``mcpServers`` entry.
 
-The driver's server runs on the driver's interpreter (the ``command`` its mcp.json carries), so the runner
-needs only a client. A handle is constructed without connecting, and the ``mcp`` imports stay inside the
-functions: the package exists only in the OpenHands venv (``agent/harness/openhands``, mcp 1.x, while the
-agent package pins mcp >= 2.3 for the server), so an interpreter without it must still import this module
-and collect the tests that only build a handle."""
+``mcp`` imports stay inside functions: the package exists only in the OpenHands venv
+(``agent/harness/openhands``, mcp 1.x, while this package pins mcp >= 2.3 for the server), so an interpreter
+without it must still import this module and collect tests that build a handle."""
 
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager

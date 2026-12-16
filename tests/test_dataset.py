@@ -1,9 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The extract -> select -> write -> load pipeline one study's figures read.
-
-Every rule here stops a plausible wrong number that ad-hoc merging produces rather than an error:
-a retired setup counted, a duplicated write, a kernel outside the tag."""
+"""The extract -> select -> write -> load pipeline one study's figures read. Every rule here stops a plausible wrong
+number that ad-hoc merging produces rather than an error: a retired setup counted, a duplicated write, a kernel
+outside the tag."""
 
 import pathlib
 
@@ -35,8 +34,8 @@ def selection(tmp_path: pathlib.Path) -> experiments.Selection:
 
 
 def test_a_retired_setup_is_dropped_and_counted_apart_from_a_foreign_one(tmp_path: pathlib.Path) -> None:
-    """Retired means the user took a real setup out; foreign means another study shares the run
-    root. Reporting them as one number hides which of the two shrank a population."""
+    """Retired means the user took a real setup out; foreign means another study shares the run root. Reporting them
+    as one number hides which of the two shrank a population."""
     kernel = "argmax_with_index"
     live = pd.DataFrame(
         [
@@ -64,8 +63,7 @@ def test_a_build_refuses_to_write_over_its_own_input_or_output(tmp_path: pathlib
 
 
 def test_every_row_carries_the_time_it_was_extracted(selection: experiments.Selection) -> None:
-    """Two extractions of one study are told apart by this stamp, not by file mtime, which a
-    copy destroys."""
+    """Two extractions of one study are told apart by this stamp, not by file mtime, which a copy destroys."""
     frame, provenance = dataset.select(selection, pd.DataFrame([row("100", "heat_3d")]))
     assert set(frame[dataset.EXTRACTED_AT]) == {provenance.extracted_at}
     assert frame[dataset.STUDY_COLUMN].eq("fxrepeat").all()
@@ -83,8 +81,8 @@ def test_a_frame_written_as_a_db_and_as_a_csv_reads_back_the_same(
     assert list(from_db["kernel"]) == list(from_csv["kernel"]) == ["heat_3d", "kmp"]
     assert list(from_db["setup"]) == list(from_csv["setup"])
 
-    # An appending write doubled a re-extracted study, and the duplicate rows are identical, so nothing
-    # downstream could flag them.
+    # An appending write doubled a re-extracted study, and the duplicate rows are identical, so nothing downstream could
+    # flag them.
     dataset.write_db(frame, tmp_path / "x.db")
     assert len(dataset.load(tmp_path / "x.db")) == 2
 
@@ -97,8 +95,8 @@ def test_a_frame_written_as_a_db_and_as_a_csv_reads_back_the_same(
 
 
 def test_a_row_on_a_kernel_outside_the_tag_is_dropped_and_counted(tmp_path: pathlib.Path) -> None:
-    """The SciComp waves served more kernels than the tag; the experiments name fxsci, and a
-    figure counts a setup over every kernel its rows touch, so an atax row must not reach it."""
+    """The SciComp waves served more kernels than the tag; the experiments name fxsci, and a figure counts a setup
+    over every kernel its rows touch, so an atax row must not reach it."""
     selection = experiments.resolve("fxsci", root=tmp_path)
     setup = "fxsci-qwen38-c"
     live = pd.DataFrame([row("100", "gemm", setup=setup), row("101", "atax", setup=setup)])

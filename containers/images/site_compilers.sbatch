@@ -1,28 +1,11 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Job script: install the AMD judge's site compilers (icx, NVHPC) and check them where they are used, inside the judge
-# image (containers/README.md#site-compilers):
-#   1. Only the compilers SITE_COMPILERS names (`icx`, `nvhpc`; default none: each is a multi-GB download, so it is
-#      installed only on request): lib/install-<name>.sh into ${HPCAGENT_BENCH_SITE_COMPILERS:-$SCRATCH/site-compilers}/<name>,
-#      skipped when its driver is already there; time and file count (`find | wc -l`) of each prefix. NVHPC's OpenMP
-#      context is (re)written into its install either way (lib/nvhpc_context.sh, idempotent), so an install that
-#      predates it gets it. Steps 2-5 check the compilers present there, installed now or before; with none, the job
-#      stops here.
-#   2. The judge EDF as install_edfs.sh renders it (build_common.sh ce_render_edf: the roots and the prefix mounts),
-#      into a temporary file; ~/.edf is left as it is.
-#   3. The cc, cc_llvm, cc_icx and cc_nvhpc columns over gemm and scaled_add (baseline.sbatch, a private results DB),
-#      then that run's summary.
-#   4. One OpenMP runtime: a small OpenMP C library built by the icx and nvc blocks as the harness builds a submission
-#      (languages.build_shared_lib_commands), its DT_NEEDED and RUNPATH, and the runtimes a python that imported numpy
-#      maps after loading it in the block's OpenMP context, held to the grading child's rule
-#      (native_call.openmp_runtime_gate: one runtime, NVHPC's libnvomp tolerated as the only extra one).
-#   5. The CPF form of tsvc_2_s171, rendered into the cache on a miss as the canonical_parallel_form route does
-#      (cpf.prerender.render_on_demand), graded once per build.compiler.c family (gcc, llvm, nvhpc, intel) as /submit
-#      grades it (cpf.verify.grade); the verdict is printed, not filed in the cache.
-#   sbatch -A <account> -p <mi300 partition> containers/images/site_compilers.sbatch        # from the checkout root
-#   SITE_COMPILERS="icx nvhpc" sbatch ...                                                   # install them first
-# JUDGE_EDF (default: hpcagent-bench-judge-mi300-latest.toml in the first EDF_PATH directory) names the judge image.
+# Install/check the AMD judge's site compilers (icx, NVHPC) inside the judge image: install requested compilers
+# (SITE_COMPILERS="icx nvhpc"), then check them in the judge EDF on cc/llvm/icx/nvhpc columns, OpenMP runtime
+# identity and a CPF form. Usage:
+#   sbatch -A <account> -p <mi300 partition> containers/images/site_compilers.sbatch
+#   SITE_COMPILERS="icx nvhpc" sbatch ... ; JUDGE_EDF names the judge image EDF.
 #SBATCH --job-name=site-compilers
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
@@ -40,8 +23,7 @@ repo=${HPCAGENT_BENCH_REPO:-$(cd "${SLURM_SUBMIT_DIR}" && git rev-parse --show-t
 export HPCAGENT_BENCH_REPO=${repo}
 # shellcheck source=../../helpers/scripts/site_env.sh
 [[ -n "${EDF_PATH:-}" ]] || . "${repo}/helpers/scripts/site_env.sh"
-# The cache roots and the launch environment every grading process needs (OMP_STACKSIZE, OMP_THREAD_LIMIT and the
-# stack limit: native_call.check_launch_env); srun hands them to every step.
+# Cache roots and grading env (OMP_STACKSIZE, OMP_THREAD_LIMIT, stack limit) srun hands to every step.
 # shellcheck source=../../hpcagent_bench/cluster/env.sh
 . "${repo}/hpcagent_bench/cluster/env.sh"
 ulimit -s "$(ulimit -H -s)"

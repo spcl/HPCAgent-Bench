@@ -1,21 +1,10 @@
 #!/bin/sh
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# Rebuild the numpy and scipy that uv.lock pins against the image's OpenBLAS.
-#
-#   numpy_on_openblas.sh <view prefix> <workspace> [uv sync flags]      (e.g. /opt/view /opt/hpcagent-bench --only-group image-python)
-#
-# The PyPI wheels bundle their own scipy-openblas: a pthreads build with MAX_THREADS=64 that crashed
-# when numba's prange threads (192 on an mi300 node) called np.linalg at once, and a second BLAS
-# runtime beside the image's OpenMP one. Built from source against <view>'s openblas (threads=openmp,
-# blas_gate.sh), numpy and scipy share one BLAS and one OpenMP runtime with the C baselines, DaCe and
-# numba (NUMBA_THREADING_LAYER=omp, set by the Dockerfile). uv.lock decides the versions, so this is the
-# same numpy that computes every CPU reference, only linked differently. <workspace> holds the image's copies of
-# pyproject.toml, uv.lock and agent/pyproject.toml; the environment is the interpreter's prefix unless
-# UV_PROJECT_ENVIRONMENT names one. The uv sync flags are the ones the image's install used (its --only-group):
-# --no-install-project alone would still install every dependency of the project. The gate at the end checks both
-# link the view's OpenBLAS by soname.
+# Rebuild locked numpy and scipy against the image's OpenBLAS (threads=openmp), avoiding the PyPI wheels'
+# bundled pthreads scipy-openblas (MAX_THREADS=64, second runtime). Usage:
+#   numpy_on_openblas.sh <view prefix> <workspace> [uv sync flags]
+# <workspace> holds pyproject.toml, uv.lock and agent/pyproject.toml; flags mirror the image's install.
 set -eux
 ulimit -c 0
 view="$1"
@@ -35,18 +24,12 @@ sync() {
 # numpy first: scipy's build imports the installed numpy, which one combined reinstall removes mid-build.
 sync --reinstall-package numpy --no-binary-package numpy \
     --config-settings-package numpy:setup-args=-Dblas=openblas --config-settings-package numpy:setup-args=-Dlapack=openblas
-# scipy without build isolation, so it compiles against the numpy just rebuilt: an isolated build env
-# builds a numpy of its own from source (--no-binary), which scipy's meson then fails to import.
-# Its build tools are the locked openblas-build group, already in the environment. numpy is skipped here and by
-# every later sync of this environment (the Dockerfile passes --no-install-package numpy --no-install-package
-# scipy): uv reinstalls a package whose build settings differ from the ones it was installed with, and without
-# the setup-args above a plain sync puts the wheel and its bundled scipy-openblas back.
+# scipy without isolation builds against the just-installed numpy; keep numpy skipped so later syncs do not
+# restore wheels with bundled scipy-openblas.
 sync --no-install-package numpy --reinstall-package scipy --no-binary-package scipy --no-build-isolation-package scipy \
     --config-settings-package scipy:setup-args=-Dblas=openblas --config-settings-package scipy:setup-args=-Dlapack=openblas
 
-# A spack-built gcc writes its runtime directory as DT_RPATH into everything it links, and
-# DT_RPATH is searched before LD_LIBRARY_PATH: the llvm context cannot put its own libgomp.so.1 and
-# libopenblas.so.0 first. patchelf rewrites the same path as DT_RUNPATH, which is searched after it.
+# Rewrite spack gcc's absolute DT_RPATH to DT_RUNPATH so LLVM OpenMP contexts can put their libs first.
 site="$("${py}" -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])')"
 patchelf="$(command -v patchelf || echo "$(dirname "${py}")/patchelf")"
 find "${site}/numpy" "${site}/scipy" -name '*.so' | while read -r so; do
@@ -72,10 +55,8 @@ for mod in (numpy, scipy):
     assert pathlib.Path(str(blas.get("lib directory", ""))).resolve() == view_lib, (mod.__name__, blas, view_lib)
     bundled = list(pathlib.Path(mod.__file__).parent.parent.glob(f"{mod.__name__}*libs/*openblas*"))
     assert not bundled, (mod.__name__, "bundles its own BLAS", bundled)
-# numpy and scipy resolve libopenblas.so.0 BY SONAME and must stay movable between OpenMP contexts
-# (hpcagent_bench/openmp/context.py): a child of the llvm family puts its own libopenblas.so.0 first on
-# LD_LIBRARY_PATH, which only works while nothing here carries an absolute DT_RPATH (searched BEFORE it).
-# A DT_RUNPATH or $ORIGIN entry is fine.
+# numpy/scipy resolve libopenblas.so.0 by soname across OpenMP contexts: reject absolute DT_RPATH entries
+# (searched before LD_LIBRARY_PATH); DT_RUNPATH and $ORIGIN are fine.
 import subprocess
 
 for mod in (numpy, scipy):
@@ -86,8 +67,6 @@ for mod in (numpy, scipy):
 print("numpy", numpy.__version__, "scipy", scipy.__version__, "on", view)
 PY
 
-# One OpenMP runtime file: spack links OpenBLAS against its gcc-runtime copy of libgomp, and two runtimes cannot
-# see each other's parallel region (nproc^2 threads). one_openmp.sh links every libgomp copy to the compiler's; its
-# gate (numba prange calling BLAS) runs with the wheel packages, in the image's launch gate.
+# Unify spack OpenBLAS's libgomp copy to the compiler's runtime to avoid two runtimes in one process.
 here="$(cd "$(dirname "$0")" && pwd)"
 sh "${here}/one_openmp.sh" --link-only "${view}"

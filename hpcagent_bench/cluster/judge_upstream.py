@@ -1,21 +1,11 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Keep one judge rank's grading upstream alive: run it, and start it again when it dies.
+"""Keep one judge rank's grading upstream alive: run it, restart it when it dies.
 
-WHY. The upstream (``hpcagent_bench serve`` on loopback) is a plain background child of the judge
-step's shell, started once and never looked at again. Nothing notices when it goes: the router in
-front of it keeps answering ``/health`` with 200 and turns every grade behind it into a 502. An
-OOM kill of one upstream leaves its node with memory again a second later, so a restart is the
-fix: the rank loses the grade that was in flight and serves the next one.
-
-A crash LOOP is a different failure and must not be papered over -- a judge that cannot bind its
-port, or whose seal the host refuses, dies in seconds every time. ``--min-uptime-seconds`` splits
-the two: an upstream that never reaches that age counts as a quick failure, and
-``--max-quick-restarts`` of them in a row ends the supervisor non-zero, which is what the launcher
-already reads as "this judge did not come up".
-
-Standard library only, and the command is passed through verbatim: this process is a supervisor,
-not a second place where the judge's argv is decided.
+A dead upstream behind the healthy router turns grades into 502s; an OOM-killed one is restarted.
+A crash loop (e.g. port bind or seal refusal) is not papered over: restarts before
+``--min-uptime-seconds`` count as quick failures, and ``--max-quick-restarts`` in a row exits
+non-zero. Stdlib only; the command is passed through verbatim.
 """
 
 import argparse

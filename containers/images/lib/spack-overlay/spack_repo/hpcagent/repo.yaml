@@ -1,4 +1,4 @@
-# The hpcagent spack overlay: package subclasses the images register ahead of builtin (repos.yaml).
+# hpcagent spack overlay: package subclasses registered ahead of builtin (repos.yaml).
 repo:
   namespace: hpcagent
   api: v2.2

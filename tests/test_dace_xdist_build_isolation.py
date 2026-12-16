@@ -1,15 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Two workers must not compile into one DaCe build folder.
-
-CI runs both suites under ``pytest -n auto`` and DaCe's build folder is keyed by SDFG NAME, so two
-workers compiling the same kernel share a directory that is not written atomically.
-:mod:`tests.dace_build_isolation`, called from tests/conftest.py, splits it per worker; what is under
-test here is that the split happens and that DaCe actually reads the channel it is written
-through. Imported from that module and NOT from ``conftest``: both test trees have a ``conftest``
-and CI collects them together, so the bare name resolves to whichever was imported first -- a
-collection error that killed the whole integration job 21 minutes in, before any test ran.
-"""
+"""Two workers must not compile into one DaCe build folder."""
 
 import os
 import pathlib
@@ -47,9 +38,8 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
 def test_each_worker_gets_its_own_folder(
     clean_env: pytest.MonkeyPatch, worker: str | None, pin: str | None, calls: int, folder: str | None
 ) -> None:
-    """No worker, no race, and no directory the next serial run cannot reuse. Pointing the build at a fast disk
-    has to keep working; it just splits underneath. A second conftest load in the same worker would otherwise
-    hand it a fresh empty cache."""
+    """No worker, no race, and no directory the next serial run cannot reuse. Pointing the build at a fast disk has
+    to keep working; it just splits underneath."""
     if worker is not None:
         clean_env.setenv("PYTEST_XDIST_WORKER", worker)
     if pin is not None:
@@ -63,8 +53,8 @@ def test_each_worker_gets_its_own_folder(
 
 
 def test_an_already_imported_dace_gets_the_pin_too(clean_env: pytest.MonkeyPatch) -> None:
-    """dace reads ``DACE_*`` once, when its configuration loads; this module imported it before the
-    pin, so the pin must reach the loaded configuration as well as the environment."""
+    """dace reads ``DACE_*`` once, when its configuration loads; this module imported it before the pin, so the pin
+    must reach the loaded configuration as well as the environment."""
     shipped = dace.Config.get("default_build_folder")
     clean_env.setenv("PYTEST_XDIST_WORKER", "gw5")
     clean_env.setenv(BUILD_FOLDER_ENV, "/scratch/pinned")

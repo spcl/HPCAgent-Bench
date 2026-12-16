@@ -3,7 +3,8 @@
 
 """The harness's own conversions for a single-node request (``cast`` and layout operations), before every call and
 back after it, outside the score. The kernels are relayout's, run as OpenMP loops from a per-context host library,
-through cupy on a device grade, and inlined by the MPI driver."""
+through cupy on a device grade, and inlined by the MPI driver.
+"""
 
 import ctypes
 import functools
@@ -65,9 +66,7 @@ class DeviceArray(Protocol):
     """A C-contiguous device buffer (a cupy array) as a kernel argument."""
 
     @property
-    def size(self) -> int:
-        """The array's element count."""
-        ...
+    def size(self) -> int: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,7 +100,6 @@ class Regroup:
 
     @property
     def parts(self) -> tuple[str, ...]:
-        """The names of the group's member arrays."""
         return tuple(member.name for member in self.group.parts)
 
     @property
@@ -276,7 +274,6 @@ def device_functions(cp: types.ModuleType, source: str) -> Callable[[str], Calla
 
 @functools.lru_cache(maxsize=64, typed=True)
 def device_layout_kernel(cp: types.ModuleType, conversion: Conversion, inward: bool) -> Callable[..., None]:
-    """The device kernel of ``conversion`` one way."""
     name = f"relayout_{'in' if inward else 'out'}_{conversion.name}"
     return device_functions(cp, device_source([conversion]))(name)
 
@@ -289,7 +286,6 @@ def device_relayout(
     inward: bool,
     shape: tuple[int, ...],
 ) -> None:
-    """:meth:`HostCasts.relayout` on the device."""
     cells = conversion.layout.size(dict(zip(extent_names(len(shape)), shape, strict=True)))
     grid = max(1, min(DEVICE_GRID_LIMIT, -(-cells // DEVICE_BLOCK)))
     arguments = [np.int64(extent) for extent in extent_arguments(conversion, shape)]
@@ -298,7 +294,6 @@ def device_relayout(
 
 @functools.lru_cache(maxsize=64, typed=True)
 def device_group_kernel(cp: types.ModuleType, group: Group, to_whole: bool) -> Callable[..., None]:
-    """The device kernel of ``group`` one way."""
     name = f"relayout_{'zip' if to_whole else 'unzip'}_{group.name}"
     return device_functions(cp, device_source([], groups=[group]))(name)
 
@@ -311,7 +306,6 @@ def device_regroup(
     to_whole: bool,
     shape: tuple[int, ...],
 ) -> None:
-    """:meth:`HostCasts.regroup` on the device."""
     cells = max(1, math.prod(shape))
     grid = max(1, min(DEVICE_GRID_LIMIT, -(-cells // DEVICE_BLOCK)))
     extents = dict(zip(extent_names(len(shape)), shape, strict=True))

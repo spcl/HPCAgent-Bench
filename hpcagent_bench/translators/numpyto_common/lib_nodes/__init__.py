@@ -1,14 +1,8 @@
 """Library nodes: numpy calls lowered to plain Python loop ASTs.
 
-Each expander takes ``(target, args, shape_table)`` and returns the statements that replace
-``target = np.<name>(*args)``, so the C/Fortran/DaCe emitters walk loops with no knowledge of the
-numpy idiom. :data:`registry.NP_CALL_EXPANDERS` maps ``("np", name)`` to its expander; one module
-per family holds the expanders (``reductions``, ``blas``, ``fft``, ``linalg``, ``contractions``,
-...), ``extents``/``scalarize``/``helpers`` hold what they share, and ``rewriter`` applies the
-registry to a kernel body.
-
-Registry keys use the post-math-rename call shape: ``np.sum`` is still
-``Attribute(Name('np'), 'sum')``; ``math.exp`` is already a bare ``exp`` Name.
+Each expander takes ``(target, args, shape_table)`` and returns statements replacing
+``target = np.<name>(*args)``. :data:`registry.NP_CALL_EXPANDERS` maps ``("np", name)``
+to its expander; keys use post-math-rename call shapes (``math.exp`` is a bare ``exp`` Name).
 """
 
 from hpcagent_bench.translators.numpyto_common.lib_nodes.axes import expand_roll, expand_transpose

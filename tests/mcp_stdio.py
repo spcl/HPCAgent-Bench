@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A minimal stdio MCP client for tests: a fresh ``hpcagent_agent.tools.mcp_server`` process under a given environment,
-the handshake every client opens with, one ``tools/list``."""
+"""A minimal stdio MCP client for tests: a fresh ``hpcagent_agent.tools.mcp_server`` process under a given
+environment, the handshake every client opens with, one ``tools/list``."""
 
 import json
 import os
@@ -34,8 +34,7 @@ def server_env(env: dict[str, str]) -> dict[str, str]:
 
 
 def served_tools(**env: str) -> subprocess.CompletedProcess[str]:
-    """One ``tools/list`` request, after the handshake, to a fresh MCP server process under ``env``. Stdin stays open
-    until the answer arrives: the SDK ends the session at end of input, which may cancel a request in flight."""
+    """One ``tools/list`` request, after the handshake, to a fresh MCP server process under ``env``."""
     requests = [*HANDSHAKE, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}]
     with subprocess.Popen(
         [sys.executable, "-m", "hpcagent_agent.tools.mcp_server"],

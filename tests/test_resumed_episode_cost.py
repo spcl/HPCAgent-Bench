@@ -1,16 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""F18, token cost by cause (docs/token_accounting.md, "Cause of an attempt").
-
-An episode's cost is every token the agent spent on its own account; tokens lost to infrastructure are not
-charged. The driver records each attempt's cause (``agent``, ``limit``, ``infra``; ``unclassified`` on older ledgers;
-tests/test_agent_driver_crash_resume.py covers the driver side); the episode row carries the final attempt's
-``cause`` and the void earlier attempts' ``void_effective_tokens``, and ``population_answers.slot_tokens`` costs a run slot
-from its launches' causes. One test per row of the rule, the cost tables, and a database from before causes.
-
-THE FIXTURE IS THE PRODUCTION SHAPE end to end once (sqlite): a driver record merged into a results DB, extracted,
-and read back as an observations frame; the rules then run on frames of the same shape.
-"""
+"""F18, token cost by cause (docs/token_accounting.md, "Cause of an attempt")."""
 
 import contextlib
 import json
@@ -53,9 +43,6 @@ def unrecorded_limits_are_flagged(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(name="paired_setups")
 def paired_setups_fixture() -> types.ModuleType:
     return module_at(STATISTICS / "paired_setups.py")
-
-
-# -- the sqlite fixture: the production path ----------------------------------
 
 
 def write_record(job_dir: pathlib.Path, worker: int, **fields: object) -> pathlib.Path:
@@ -149,9 +136,6 @@ def test_the_episode_row_carries_the_cause_and_the_void_tokens_apart_from_the_co
     assert episodes[population_answers.VOID_COLUMN].tolist() == [VOID_TOKENS]
 
 
-# -- the rules on frames of the production shape ---------------------------------
-
-
 def submissions(rows: list[dict[str, object]]) -> pd.DataFrame:
     out = pd.DataFrame(rows)
     defaults: dict[str, object] = {
@@ -220,10 +204,9 @@ def test_rule_2_the_agents_own_failure_is_counted_and_stands_unsolved() -> None:
 
 
 def test_rule_4_an_infra_launch_is_void_and_reported_beside_its_rerun() -> None:
-    """A launch lost to infrastructure (its final attempt's cause, or a judge fault on its grade) and rerun
-    from scratch: only the rerun's tokens are the cost; the lost launches, and the void attempts inside the rerun,
-    are reported beside it. A launch stopped by its token cap (cause limit) and a later launch of the slot that
-    answered both count."""
+    """A launch lost to infrastructure (its final attempt's cause, or a judge fault on its grade) and rerun from
+    scratch: only the rerun's tokens are the cost; the lost launches, and the void attempts inside the rerun, are
+    reported beside it."""
     limited = submissions([task("w0", 400.0, "limit", 10), answer(30), task("w0", FINAL_TOKENS, "agent", 30)])
     assert population_answers.kernel_tokens(limited).to_dict() == {"k": 400.0 + FINAL_TOKENS}
     assert population_answers.slot_tokens(limited)[population_answers.VOID_COLUMN].tolist() == [0.0]
@@ -272,9 +255,6 @@ def test_a_launch_without_a_cause_or_rerun_for_a_changed_task_is_left_out_as_bef
     )
     (slot,) = population_answers.slot_tokens(frame).to_dict("records")
     assert (slot["tokens"], slot[population_answers.VOID_COLUMN]) == (100.0, 0.0)
-
-
-# -- the cost tables report the void share ------------------------------------
 
 
 def paired_rows(

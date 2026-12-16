@@ -5,20 +5,9 @@
 
     python -m hpcagent_bench.cluster.fuse_setups [--name <job>] [--experiments <dir>] <out dir> <env> <env> ...
 
-Each ``<setup env>`` is a setup's rendered env file (``submit.sh`` writes them under ``experiments/.rendered``) naming
-its ``PROBLEMS_FILE``. The output is what a fused job runs from, the files ``prepare_job.sh`` and ``fused_split.py``
-read (docs/launch.md, Several setups in one job):
-
-    <out>/job.env         the lines every setup shares, the job's own SETUP (``--name``, default ``joint-<first setup>``),
-                          PROBLEMS_FILE and SETUPS_FILE naming the two files below
-    <out>/problems.jsonl  every setup's problems, numbered 1..N, each naming its ``env_file`` and ``setup``
-    <out>/setups.json     setup -> the env lines laid over ``job.env`` (a :class:`fused_split.SetupsFile`)
-
-A fused job serves every setup from one inference server and one judge, so the setups must agree on every key the
-job reads once (:data:`JOB_LEVEL`: the model and its serving, the judge and the service, the node shape, the limits,
-and the keys a judge reads once per process, hpcagent_bench.fused); a difference there is refused. A key whose value
-differs, or that names one that differs (``${KEY}``), goes into each setup's overlay.
-"""
+Writes ``job.env`` (shared lines, SETUP, PROBLEMS_FILE, SETUPS_FILE), ``problems.jsonl`` and
+``setups.json`` (per-setup overlays). Setups must agree on keys the job reads once (:data:`JOB_LEVEL`);
+differences are refused or put into each setup's overlay."""
 
 import argparse
 import json

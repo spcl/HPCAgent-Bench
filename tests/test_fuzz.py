@@ -9,8 +9,8 @@ import pytest
 from hpcagent_bench import config, fuzz
 from hpcagent_bench.config_codes import PerfMode, SizeDistribution
 
-# Validates the REAL size ranges/distributions -> opt out of the suite-wide small-size
-# cap (the autouse _cap_fuzz_sizes fixture in conftest). No speed cost: pure sampler.
+# Validates the REAL size ranges/distributions -> opt out of the suite-wide small-size cap (the autouse _cap_fuzz_sizes
+# fixture in conftest).
 pytestmark = pytest.mark.real_fuzz
 
 PARAMS = {
@@ -62,9 +62,7 @@ def test_set_param_only_samples_declared_values() -> None:
 
 # construct: keep a structurally-constrained size valid by construction
 
-# The lulesh pattern: numElem must be a PERFECT CUBE (edge**3) -- sample the edge
-# from a set and cube it so every fuzz draw is a valid mesh (a plain [lo, hi] range
-# would draw non-cubes that crash the mesh build).
+# The lulesh pattern: numElem must be a PERFECT CUBE (edge**3) -- sample the edge from a set and cube it.
 CUBE_PARAMS = {
     "L": {"numElem": 4096},
     "fuzzed": {
@@ -96,8 +94,8 @@ _BIG = {"L": {"NI": 7000, "NJ": 8000}, "XL": {"NI": 12000, "NJ": 13000}}
 def test_apply_size_cap_explicit_arg_overrides_global(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HPCAGENT_BENCH_FUZZ_SIZE_CAP", "5000")  # the global clamp
     capped = fuzz.resolve_ranges(_BIG, size_cap=256)  # an explicit arg wins over it
-    # A range whose both ends exceed the cap keeps a sub-cap SPREAD (not a collapsed [256, 256]),
-    # so a distinct-dimension constraint can still be satisfied under the cap.
+    # A range whose both ends exceed the cap keeps a sub-cap SPREAD (not a collapsed [256, 256]), so a
+    # distinct-dimension constraint can still be satisfied under the cap.
     assert capped["NI"] == [128, 256]
     assert capped["NJ"] == [128, 256]
     glob = fuzz.resolve_ranges(_BIG)  # size_cap=None -> falls back to the global 5000
@@ -105,8 +103,8 @@ def test_apply_size_cap_explicit_arg_overrides_global(monkeypatch: pytest.Monkey
 
 
 def test_size_cap_keeps_distinct_dim_constraint_satisfiable(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Regression: an oversized range clamped to a single point makes `NI != NJ` unsatisfiable, which
-    silently drops every fuzz cell. The sub-cap spread keeps it satisfiable."""
+    """Regression: an oversized range clamped to a single point makes `NI != NJ` unsatisfiable, which silently drops
+    every fuzz cell. The sub-cap spread keeps it satisfiable."""
     monkeypatch.setenv("HPCAGENT_BENCH_FUZZ_SIZE_CAP", "0")
     # both dims start well above the cap; the constraint requires them to differ.
     params = fuzz.resolve_ranges(_BIG, size_cap=256)
@@ -130,8 +128,8 @@ def test_size_cap_keeps_distinct_dim_constraint_satisfiable(monkeypatch: pytest.
 def test_correctness_size_cap_bounds_only_the_correctness_fuzz(
     monkeypatch: pytest.MonkeyPatch, correctness_cap: str, global_cap: str | None, bound: int | None
 ) -> None:
-    """Stage-1 correctness fuzz shapes are clamped to the correctness cap per dimension (or a tighter global one),
-    0 = legacy uncapped, while the TIMED large shapes keep the full (uncapped) GPU-scale range."""
+    """Stage-1 correctness fuzz shapes are clamped to the correctness cap per dimension (or a tighter global one), 0
+    = legacy uncapped, while the TIMED large shapes keep the full (uncapped) GPU-scale range."""
     monkeypatch.setenv("HPCAGENT_BENCH_FUZZ_CORRECTNESS_SIZE_CAP", correctness_cap)
     if global_cap is not None:
         monkeypatch.setenv("HPCAGENT_BENCH_FUZZ_SIZE_CAP", global_cap)
@@ -149,8 +147,8 @@ def test_correctness_size_cap_bounds_only_the_correctness_fuzz(
 
 
 def test_large_shapes_warns_when_all_seeds_dropped(caplog: pytest.LogCaptureFixture) -> None:
-    """An over-constrained config yields zero timed shapes; that must be SURFACED
-    (a WARNING naming the config), never silently returned as an empty list."""
+    """An over-constrained config yields zero timed shapes; that must be SURFACED (a WARNING naming the config),
+    never silently returned as an empty list."""
     import logging
 
     with caplog.at_level(logging.WARNING, logger="hpcagent_bench.fuzz"):
@@ -162,9 +160,8 @@ def test_large_shapes_warns_when_all_seeds_dropped(caplog: pytest.LogCaptureFixt
 
 
 def test_sample_params_honors_size_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    """sample_params (the microkernel/legacy correctness draw) accepts the correctness cap, so a
-    correct-but-slow reference is not drawn a shape it cannot finish inside the timeout. Uncapped by
-    default (the general sampler is unchanged)."""
+    """sample_params (the microkernel/legacy correctness draw) accepts the correctness cap, so a correct-but-slow
+    reference is not drawn a shape it cannot finish inside the timeout."""
     monkeypatch.setenv("HPCAGENT_BENCH_FUZZ_SIZE_CAP", "0")
     capped = fuzz.sample_params(_BIG, 0, size_cap=256)
     assert capped["NI"] <= 256
@@ -175,12 +172,8 @@ def test_sample_params_honors_size_cap(monkeypatch: pytest.MonkeyPatch) -> None:
 
 # config_names: declared config knobs must never be fuzzed as sizes
 
-# Mirrors the corpus defect this module's docstring calls out: a config-shaped int
-# (RNG seed / block-recursion cutoff) sitting in the same flat preset dict as a
-# genuine size dimension, constant across every preset -- exactly dbcsr's
-# ``multrec_limit: 512`` / ``seed: 0`` beside its growing ``n_block_rows``, and
-# xsbench's ``seed: 7`` beside its growing ``n_samples``. No explicit ``fuzzed``
-# preset here: this is the default-branch path where the bug lives.
+# Mirrors the corpus defect this module's docstring calls out: a config-shaped int (RNG seed / block-recursion cutoff)
+# sitting in the same flat preset dict as a genuine size dimension, constant across every preset.
 CONFIG_AND_DIM_PARAMS = {
     "S": {"N": 8, "seed": 7, "multrec_limit": 512},
     "M": {"N": 256, "seed": 7, "multrec_limit": 512},
@@ -191,8 +184,8 @@ CONFIG_NAMES = frozenset({"seed", "multrec_limit"})
 
 
 def test_without_config_names_a_constant_collapses_to_a_degenerate_range() -> None:
-    # A manifest with no config: block resolves with no config names: a constant-across-presets int
-    # is then an ordinary parameter and collapses to the degenerate [v, v] range (the max(hi, value) floor).
+    # A manifest with no config: block resolves with no config names: a constant-across-presets int is then an ordinary
+    # parameter and collapses to the degenerate [v, v] range (the max(hi, value) floor).
     r = fuzz.resolve_ranges(CONFIG_AND_DIM_PARAMS)
     assert r["seed"] == [7, 7]
     assert r["multrec_limit"] == [512, 512]
@@ -209,17 +202,14 @@ def test_a_boolean_constant_across_presets_is_drawn_as_that_boolean() -> None:
 
 
 def test_config_names_keep_the_declared_value_across_fuzz_iterations() -> None:
-    # The bounds below are the XL band, so the draw is pinned to the XL anchor rather than read from
-    # whatever ``fuzz.anchor`` the process holds (``spec.resolve_preset`` sets it per preset token).
+    # The bounds below are the XL band, so the draw is pinned to the XL anchor rather than read from whatever
+    # ``fuzz.anchor`` the process holds (``spec.resolve_preset`` sets it per preset token).
     with config.overridden("fuzz.anchor", "XL"):
         draws = [fuzz.sample_params(CONFIG_AND_DIM_PARAMS, iteration=it, config_names=CONFIG_NAMES) for it in range(20)]
     for p in draws:
         assert p["seed"] == 7
         assert p["multrec_limit"] == 512
-        # Anchored on XL (100000 here), not spanning S..XL. Bounds come from the SAME config the
-        # resolver reads, so this asserts the invariant -- a draw never leaves the configured
-        # band -- at whatever the band is set to, instead of re-encoding today's two literals
-        # and failing the next time they move.
+        # Anchored on XL (100000 here), not spanning S..XL.
         xl = CONFIG_AND_DIM_PARAMS["XL"]["N"]
         lo = int(xl * float(config.get("fuzz.xl_lo_mult")))
         hi = int(xl * float(config.get("fuzz.xl_hi_mult")))
@@ -247,10 +237,7 @@ NARROW_DOMAIN = {"S": {"N": 10}, "XL": {"N": 19}, "fuzzed": {"N": [9, 19]}}
 
 
 def test_large_shapes_are_distinct_on_a_narrow_integer_domain() -> None:
-    """Seeds whose first draw repeats an earlier one resample, so n timed shapes are n inputs.
-
-    Uniform draws over six integers collide for most seed sets (the public seeds gave N = 17, 18,
-    17, 17), and the geomean over cells then double-weights the repeated shape."""
+    """Seeds whose first draw repeats an earlier one resample, so n timed shapes are n inputs."""
     shapes = fuzz.large_shapes(NARROW_DOMAIN, mode=PerfMode.ALL_CONFIGS_3SHAPES, n=4)
     values = [s["N"] for _, s in shapes]
     assert len(values) == 4, values
@@ -259,8 +246,8 @@ def test_large_shapes_are_distinct_on_a_narrow_integer_domain() -> None:
 
 
 def test_large_shapes_keep_every_first_draw_that_was_already_distinct() -> None:
-    """Deduplication only replaces a repeat: each seed's first distinct draw is unchanged, so a
-    kernel whose timed shapes never collided keeps exactly the inputs it was timed on."""
+    """Deduplication only replaces a repeat: each seed's first distinct draw is unchanged, so a kernel whose timed
+    shapes never collided keeps exactly the inputs it was timed on."""
     shapes = fuzz.large_shapes(_BIG, mode=PerfMode.ALL_CONFIGS_3SHAPES, n=4)
     big_spec = fuzz.respec_ranges(
         _BIG, fuzz.resolve_ranges(_BIG), lambda lo, hi: [int(lo) + (int(hi) - int(lo)) // 2, int(hi)]
@@ -283,8 +270,7 @@ def test_large_shapes_keep_the_repeat_when_the_domain_has_one_point(
     kwargs: dict[str, Any], expected: list[int]
 ) -> None:
     """A pinned domain (one downloaded matrix) cannot yield distinct shapes; it keeps the n repeats it always timed
-    rather than dropping cells. A /score cell never times one of /submit's inputs: when the domain holds no other,
-    it is skipped."""
+    rather than dropping cells."""
     pinned = {"S": {"N": 7}, "fuzzed": {"N": {"set": [7]}}}
     shapes = fuzz.large_shapes(pinned, mode=PerfMode.ALL_CONFIGS_3SHAPES, n=3, **kwargs)
     assert [s["N"] for unused, s in shapes] == expected

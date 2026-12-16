@@ -1,25 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Polygeist (``cgeist`` + ``polygeist-opt``) built against the image's OWN LLVM, with Polymer's Pluto scheduler.
+"""Polygeist (cgeist + polygeist-opt) built against image LLVM, with Polymer's Pluto scheduler.
 
-The ``polygeist_gpu`` column (hpcagent_bench/polyhedral/polygeist.py) needs ``cgeist`` to lower
-the emitted C scop to affine MLIR, ``polygeist-opt`` for Polymer and MLIR's parallelization passes, and MLIR's ROCm
-runtime for the host half of a GPU binary.
-
-Why this source and not llvm/Polygeist: upstream's newest LLVM pin is 26eb4285 (2023-09, 18.0.0git). The randreshg
-fork migrates Polygeist and cgeist to LLVM 23-dev; ``llvm22.patch`` takes it the few API steps back to 22.1, ports
-Polymer (which the fork left on the old API), lets ``raise-scf-to-affine`` raise loops nested in affine loops, and
-drops the lit suites (an installed LLVM exports no FileCheck). Everything after MLIR -- opt, codegen, OpenMP, the
-AMDGPU backend -- is the same LLVM every other clang column uses.
-
-cgeist compiles clang's cc1 driver sources and includes clang's private CodeGen headers, and ConvertPolygeistToLLVM
-includes MLIR's MemRefToLLVM.cpp, so the llvm-project source of the SAME release is a resource.
-
-Polymer's Pluto backend needs the kumasento Pluto fork, OpenScop and CLooG at the pins of
-``tools/polymer/build_polymer_deps.sh``. That script would also build LLVM 10 for pet, Pluto's C front end, which
-Polymer never calls (it hands Pluto an OpenScop built from MLIR), so pet and polycc are dropped from the fork's build.
-Each dependency installs into its own directory under the prefix, where Polymer's CMake looks, because the fork and
-CLooG each carry their own isl.
+Uses the randreshg LLVM 23-dev fork plus llvm22.patch for LLVM 22.1 (Polymer port, raise-scf-to-affine
+fix, lit removed); pet/polycc are dropped because Polymer consumes OpenScop from MLIR.
 """
 
 import re

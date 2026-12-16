@@ -1,11 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Kept helpers that return a tuple: one out-parameter per element, bound by every ``a, b = h(...)`` call site.
-
-A C or Fortran function has one result, so a tuple has no return slot. Each element gets an out-parameter
-sized like a callee-sized array return (:class:`TupleElement`), a scalar element a one-element buffer, and the
-call site binds the buffers to its targets. A call whose result is discarded needs none of this: the returns
-are dropped, which is the whole effect of a helper that updates its arguments in place and returns them.
+"""Kept helpers returning a tuple: one out-parameter per element, bound by every ``a, b = h(...)``
+call site. A scalar element gets a one-element buffer; a discarded result drops the returns.
 """
 
 import ast
@@ -71,11 +67,9 @@ def returned_arity(hfn: ast.FunctionDef) -> int | None:
 
 
 def expand_forwarded_tuples(helper_defs: Sequence[ast.FunctionDef]) -> None:
-    """``return g(...)`` where ``g`` returns a tuple -> ``t0, t1 = g(...)`` and ``return t0, t1``.
-
-    A helper that hands on its callee's tuple has the callee's elements to give, and the out-parameters it
-    needs are one per element, so the elements are named where the call is made. Repeated until no
-    forwarding is left, since a helper can forward to a helper that itself forwards."""
+    """``return g(...)`` where ``g`` returns a tuple -> ``t0, t1 = g(...); return t0, t1``, repeated
+    until no forwarding remains.
+    """
     arity = {h.name: n for h in helper_defs if (n := returned_arity(h)) is not None}
     count = 0
 
@@ -103,10 +97,7 @@ def expand_forwarded_tuples(helper_defs: Sequence[ast.FunctionDef]) -> None:
 
 
 def tuple_arity(hfn: ast.FunctionDef) -> int | None:
-    """The element count of the tuple ``hfn`` returns, ``None`` when it returns none.
-
-    Every value-returning ``return`` has to be a tuple of that count: a helper that returns a tuple on one path
-    and something else on another has no one set of out-parameters."""
+    """Element count of tuple ``hfn`` returns, None when it returns none; every value return must agree."""
     values = [n.value for n in walk_nodes(hfn) if isinstance(n, ast.Return) and n.value is not None]
     tuples = tuple_returns(hfn)
     if not tuples:
@@ -161,11 +152,9 @@ INTEGER_CASTS = frozenset({"int", "len", "int8", "int16", "int32", "int64", "uin
 
 @dataclasses.dataclass(slots=True)
 class ScalarTyper:
-    """Decides whether a scalar expression of a helper is integer or real, from every way its names are bound.
-
-    ``fn`` is the helper being typed, whose parameters are typed by ``scalars`` and ``symbols``; the other helpers
-    (``helpers``) reached through a call or an unpacked tuple have parameters of unknown type, so a name that
-    is one of those is neither integer nor real."""
+    """Decides whether a scalar expression of a helper is integer or real from every binding of its
+    names: ``fn`` params from ``scalars``/``symbols``; names from other helpers are unknown.
+    """
 
     fn: ast.FunctionDef
     scalars: dict[str, ScalarDesc]
@@ -177,11 +166,9 @@ class ScalarTyper:
         return (self.scalars, self.symbols) if owner is self.fn else ({}, {})
 
     def bindings(self, name: str, owner: ast.FunctionDef) -> tuple[list[tuple[ast.expr, ast.FunctionDef]], bool]:
-        """Every expression ``name`` takes its value from in ``owner``, each with the function it reads names in, and
-        whether those are ALL the bindings (a loop over an array, a walrus or a ``with`` binds it too).
-
-        An augmented assignment binds ``name <op> value``, a ``range`` loop target an integer, and a name unpacked from
-        a tuple-returning helper the matching element of that helper's returns."""
+        """Every expression ``name`` takes its value from in ``owner``, each with its reading function,
+        and whether those are ALL bindings. AugAssign/unpack/loop targets included.
+        """
         bound: list[tuple[ast.expr, ast.FunctionDef]] = []
         for n in bindings(owner, name):
             if isinstance(n, ast.AugAssign):
@@ -260,9 +247,7 @@ class ScalarTyper:
         return False
 
     def real(self, value: ast.expr, owner: ast.FunctionDef, seen: frozenset[tuple[str, str]] = frozenset()) -> bool:
-        """Whether ``value`` is provably a real number: a float literal, a division, a math function, a real
-        parameter, a kept helper that returns one, or a name one of whose bindings is real (an integer mixed with
-        a real is real). A call that is none of these is not provable."""
+        """Whether ``value`` is provably real: float literal, division, math function, real parameter, real-returning helper, or name with any real binding."""
         if isinstance(value, ast.Constant):
             return isinstance(value.value, float)
         if isinstance(value, ast.Call):
@@ -338,11 +323,10 @@ def tuple_elements(
     fn: ast.FunctionDef,
     helper_defs: Sequence[ast.FunctionDef],
 ) -> list[TupleElement]:
-    """The out-parameter layout of ``hfn``'s returned tuple, sized from its body against this call's arguments.
-
-    An element is an array when its extent resolves (a local allocation, or the extent calculus over the
-    parameters' shapes) and a scalar when its operands all resolve and it has none. One that does neither is
-    refused: its out-parameter would be a guess. Every return has to agree on each element's layout."""
+    """Out-parameter layout of ``hfn``'s returned tuple sized from its body against call arguments:
+    array when extent resolves, scalar when operands resolve with no extent, else refused. Every
+    return must agree.
+    """
     arrays, scalars, symbols = infer_helper_params(pnames, args, arr_by, sca_by, sym_by, fn)
     folded = rank_folded_copy(hfn, arrays, scalars, symbols, helper_defs)
     returned = tuple_returns(folded)
@@ -405,13 +389,10 @@ def build_tuple_callsite_stmts(
     live_buffers: frozenset[str],
     reads: frozenset[str],
 ) -> list[ast.stmt]:
-    """The statements of one ``a, b = h(...)`` call: allocate a buffer per element, call, bind the targets.
-
-    ``targets`` holds the unpacked target of each element (``None`` for a discarded one, ``_`` included);
-    ``shapes`` the element extents in the caller's vocabulary. A bare array name the call does not read is
-    filled in place (and allocated, when it is no declared array of the caller); everything else goes
-    through a temporary and a copy, as a slice target of an array return does. The buffers follow the arguments
-    of ``call``."""
+    """Statements for one ``a, b = h(...)`` call: allocate a buffer per element, call, bind targets.
+    ``targets`` holds each unpacked target (``None``/``_`` for discarded); ``shapes`` extents in
+    caller vocabulary. A bare untouched array target fills in place; others go via temp + copy.
+    """
     pre: list[str] = []
     post: list[str] = []
     outs: list[str] = []

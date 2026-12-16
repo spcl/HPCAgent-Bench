@@ -86,7 +86,6 @@ function AAInteractivePlot({
         Speedup, billed tokens, and solve rates for repeated identical episodes. Each model group is a button; focus
         it or press Enter or Space to inspect its exact values.
       </desc>
-      {/* Panel 1: Speedup */}
       {SPEED_TICKS.map((t) => {
         const y = ySpeed(t);
         const isOne = t === 1;
@@ -119,7 +118,6 @@ function AAInteractivePlot({
         SPEEDUP (LOG)
       </text>
 
-      {/* Panel 2: Billed Tokens */}
       {showTokens && (
         <>
           {TOKEN_TICKS.map((t) => {
@@ -148,7 +146,6 @@ function AAInteractivePlot({
         </>
       )}
 
-      {/* Panel 3: Solved Rate */}
       {[0, 50, 100].map((pct) => {
         const y = ySolved(pct);
         return (
@@ -173,7 +170,6 @@ function AAInteractivePlot({
         SOLVED
       </text>
 
-      {/* Temperature column headers */}
       {temps.map((t, ti) => {
         const xStart = pad.left + ti * KERNELS.length * slotW;
         const xMid = xStart + (KERNELS.length * slotW) / 2;
@@ -197,7 +193,6 @@ function AAInteractivePlot({
         );
       })}
 
-      {/* 16 groups across 3 panels */}
       {temps.map((temp, ti) =>
         KERNELS.map((k, ki) => {
           const slotIdx = ti * KERNELS.length + ki;
@@ -268,7 +263,6 @@ function AAInteractivePlot({
                       fillOpacity={isSelected ? 0.07 : 0}
                     />
 
-                    {/* Panel 1: Speedup box + whiskers + dots + unsolved x markers at 1x */}
                     <line x1={gx} x2={gx} y1={ySpeed(g.max)} y2={ySpeed(g.min)} stroke={color} strokeWidth={isSelected ? 1.8 : 1.2} />
                     <line x1={gx - 4} x2={gx + 4} y1={ySpeed(g.max)} y2={ySpeed(g.max)} stroke={color} strokeWidth="1.2" />
                     <line x1={gx - 4} x2={gx + 4} y1={ySpeed(g.min)} y2={ySpeed(g.min)} stroke={color} strokeWidth="1.2" />
@@ -308,7 +302,6 @@ function AAInteractivePlot({
                     )}
                     <line x1={gx - 7} x2={gx + 7} y1={ySpeed(g.median)} y2={ySpeed(g.median)} stroke="var(--color-ink)" strokeWidth="2.1" />
 
-                    {/* Panel 2: Billed tokens */}
                     {showTokens && g.billedTokensM.length > 0 && (
                       <>
                         <line x1={gx} x2={gx} y1={yTok(tMaxVal)} y2={yTok(tMinVal)} stroke={color} strokeWidth={isSelected ? 1.8 : 1.2} />
@@ -346,7 +339,6 @@ function AAInteractivePlot({
                       </>
                     )}
 
-                    {/* Panel 3: Solved rate bar */}
                     <rect
                       x={gx - 5.5}
                       y={barY}
@@ -527,7 +519,6 @@ export function AAStudySection() {
           </div>
         </div>
 
-        {/* Table 13 */}
         <div className="mt-6 chart-panel">
           <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-baseline">
             <h3 className="text-lg font-bold text-ink">Six algorithms from one KMP prompt</h3>

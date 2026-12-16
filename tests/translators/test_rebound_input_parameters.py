@@ -17,12 +17,7 @@ def kernel(X, out, m):
 
 
 def test_an_input_rebound_in_a_loop_is_copied_on_entry_and_never_stored_to() -> None:
-    """``X, Y = Y, Y + X`` in a recurrence rebinds the input ``X`` every iteration.
-
-    Emitted as written, the dace program stored each new value into the caller's ``X`` (chebyshev_filter_subspace,
-    whose C++ form then refused to compile against the ``const`` input). The function now copies ``X`` once on entry
-    and every later read and store names the copy.
-    """
+    """``X, Y = Y, Y + X`` in a recurrence rebinds the input ``X`` every iteration."""
     fn = ast.parse(RECURRENCE).body[0]
     assert isinstance(fn, ast.FunctionDef)
     rename_rebound_parameters(fn, frozenset({"X"}))

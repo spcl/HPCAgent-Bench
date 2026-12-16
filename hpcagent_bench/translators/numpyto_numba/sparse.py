@@ -31,14 +31,12 @@ __all__ = [
     "transposed_desc",
 ]
 
-#: A CSR matrix's buffers ARE its transpose's CSC buffers, and back -- so ``A.T @ x`` needs the dual
-#: format name over the SAME buffers, never a second loop nest. Same relabelling the C path applies
-#: in ``lib_nodes.matmul_hoist.transpose_sparse_desc``.
+#: A CSR matrix's buffers ARE its transpose's CSC buffers, and back -- so ``A.T @ x`` needs the dual format name over
+#: the SAME buffers, never a second loop nest.
 TRANSPOSE_DUAL_FORMAT = {"csr": "csc", "csc": "csr"}
 
 
-#: Calls that BUILD a rank >= 2 array. One in the body means a local could be a matrix, and the
-#: matvec lowering below -- which assumes a dense VECTOR operand -- is then not proven.
+#: Calls that BUILD a rank >= 2 array.
 RANK_RAISING_CALLS = frozenset(
     {"reshape", "outer", "eye", "identity", "tile", "stack", "vstack", "hstack", "meshgrid", "diag", "atleast_2d"}
 )
@@ -49,12 +47,7 @@ SHAPED_CTOR_CALLS = frozenset({"zeros", "ones", "empty", "full"})
 
 
 class SparseLoweringRefused(Exception):
-    """One sparse op this emitter cannot lower, which abandons the WHOLE rewrite.
-
-    A half-lowered body still takes the logical scipy matrix and dies in numba typing exactly as it
-    does today; a guessed loop nest would instead validate as wrong numbers. Refusing leaves the
-    kernel where it was, which is the only honest outcome of the two.
-    """
+    """One sparse op this emitter cannot lower, which abandons the WHOLE rewrite."""
 
 
 def call_leaf(func: ast.AST) -> str:
@@ -84,8 +77,7 @@ def transposed_desc(desc: SparseArrayDesc) -> SparseArrayDesc:
 
 
 def symbol_readbacks(kir: KernelIR, params: set[str]) -> dict[str, str]:
-    """``{shape token: python expression}`` -- how the kernel reads each shape symbol back from its OWN
-    parameters. The unpacked ABI passes no ``N``, so a loop bound comes from a peer array's shape."""
+    """``{shape token: python expression}`` -- how the kernel reads each shape symbol back from its OWN parameters."""
     exprs = {s.name: s.name for s in kir.symbols if s.name in params}
     for arr in kir.arrays:
         if arr.name not in params:
@@ -119,8 +111,7 @@ def symbol_readbacks(kir: KernelIR, params: set[str]) -> dict[str, str]:
 
 def coo_covers(kir: KernelIR, params: set[str]) -> dict[str, str]:
     """``{shape token: python expression}`` of a covering extent: coo stores no extent, but its largest stored index
-    plus one covers every entry. An index past it is a row or column of zeros, so a product summed over that extent
-    is exact, while a result sized by it would lose its trailing zeros (:meth:`SparseMatmulRewriter.bound`)."""
+    plus one covers every entry."""
     covers: dict[str, str] = {}
     covering: dict[str, list[str]] = {}
     for desc in kir.sparse.values():
@@ -135,8 +126,8 @@ def coo_covers(kir: KernelIR, params: set[str]) -> dict[str, str]:
 
 
 def dense_operands_are_vectors(fn: ast.FunctionDef, kir: KernelIR, buffers: set[str]) -> bool:
-    """True when no local in ``fn`` can be a matrix: every dense array PARAMETER is rank 1 and the body
-    builds nothing wider. That is the proof the matvec lowering needs about its dense operand."""
+    """True when no local in ``fn`` can be a matrix: every dense array PARAMETER is rank 1 and the body builds nothing
+    wider."""
     for arr in kir.arrays:
         if arr.name not in buffers and len(arr.shape) != 1:
             return False
@@ -152,12 +143,7 @@ def dense_operands_are_vectors(fn: ast.FunctionDef, kir: KernelIR, buffers: set[
 
 
 class SparseMatmulRewriter(ast.NodeTransformer):
-    """Replace every sparse ``@`` with a dense temp plus the loop nest ``sparse_emit`` lowers it to.
-
-    The nest is spliced in front of the statement that used the matmul, inside whatever block that
-    statement lives in: a matvec inside the Krylov loop must be recomputed every iteration, never
-    hoisted above it.
-    """
+    """Replace every sparse ``@`` with a dense temp plus the loop nest ``sparse_emit`` lowers it to."""
 
     __slots__ = ("bounds", "counter", "covers", "pre", "ranks", "sparse", "symbol_exprs", "vectors_only")
 
@@ -202,8 +188,8 @@ class SparseMatmulRewriter(ast.NodeTransformer):
 
     def visit_While(self, node: ast.While) -> ast.AST:
         """Refuse a sparse matmul in a while test."""
-        # A while TEST is re-evaluated per iteration; splicing its matvec above the loop would
-        # compute it once and then spin on a stale value.
+        # A while TEST is re-evaluated per iteration; splicing its matvec above the loop would compute it once and then
+        # spin on a stale value.
         for sub in walk_nodes(node.test):
             if not (isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.MatMult)):
                 continue
@@ -230,8 +216,8 @@ class SparseMatmulRewriter(ast.NodeTransformer):
         return name_(temp)
 
     def bound(self, token: object, summed: bool = False) -> str:
-        """Name of the function-top local holding shape symbol ``token``; a ``summed`` extent never sizes a result, so
-        a coo cover serves it."""
+        """Name of the function-top local holding shape symbol ``token``; a ``summed`` extent never sizes a result, so a
+        coo cover serves it."""
         expr = self.symbol_exprs.get(str(token)) or (self.covers.get(str(token)) if summed else None)
         if expr is None:
             raise SparseLoweringRefused(f"shape symbol {token!r} is not readable from any parameter")
@@ -245,8 +231,7 @@ class SparseMatmulRewriter(ast.NodeTransformer):
         return ast.parse(f"{temp} = np.zeros({shape}, dtype={data_buffer}.dtype)").body[0]
 
     def extents(self, desc: SparseArrayDesc) -> EntryExtents:
-        """The extents the stored-entry walk of ``desc`` needs, read at run time off its buffers. :meth:`lower` bounds
-        every result extent first, so what is left to a cover here is the summed index of a product."""
+        """The extents the stored-entry walk of ``desc`` needs, read from its buffers at runtime."""
         rows, cols = self.bound(desc.logical_shape[0], summed=True), self.bound(desc.logical_shape[1], summed=True)
         data = desc.buffers["data"]
         if desc.format == "bcsr":
@@ -289,9 +274,8 @@ class SparseMatmulRewriter(ast.NodeTransformer):
             out_cols = f"{rhs.id}.shape[1]"
             stmts = entry_matmat(temp, desc.format, desc.buffers, self.extents(desc), rhs.id, out_cols)
             return [self.alloc(temp, desc.buffers["data"], (rows, out_cols)), *stmts]
-        # An integer-indexed axis of a matrix (``Q[:, k]``) is a rank-1 VIEW: numpy drops the axis an
-        # integer index selects and keeps the one a slice spans. The rank table proves it; the view is
-        # bound to a temp because the loop nests read the dense operand by name.
+        # An integer-indexed axis of a matrix (``Q[:, k]``) is a rank-1 VIEW: numpy drops the axis an integer index
+        # selects and keeps the one a slice spans.
         vector_rank = expr_rank(rhs, self.ranks) == 1
         view: list[ast.stmt] = []
         if isinstance(rhs, ast.Name):
@@ -325,17 +309,7 @@ class SparseMatmulRewriter(ast.NodeTransformer):
 
 
 def rewrite_sparse_matmuls(numpy_source: str, kir: KernelIR) -> str | None:
-    """Lower the kernel onto the UNPACKED sparse ABI, or return ``None`` to leave it verbatim.
-
-    The manifest declares a sparse ``A`` as physical buffers (``A_indptr`` / ``A_indices`` /
-    ``A_data``) and the harness binds those, but the numpy reference still writes the logical
-    ``A @ x`` -- which numba cannot type, because at run time it is a live ``scipy.sparse`` object.
-    So the signature becomes ``kir.input_args``, the expanded ABI the C and dace backends already
-    compile against, and every sparse ``@`` becomes the per-format loop nest
-    :mod:`numpyto_common.sparse_emit` owns.
-
-    ``None`` whenever the kernel has no sparse operand, or has one this path declines to guess at.
-    """
+    """Lower the kernel onto the UNPACKED sparse ABI, or return ``None`` to leave it verbatim."""
     if not kir.sparse:
         return None
     tree = ast.parse(numpy_source)
@@ -352,8 +326,7 @@ def rewrite_sparse_matmuls(numpy_source: str, kir: KernelIR) -> str | None:
     for p in params:
         desc = kir.sparse.get(p)
         expanded.extend(desc.buffers.values() if desc is not None else [p])
-    # The IR's own ABI order is the contract every other backend compiles to. A mismatch means this
-    # kernel expands some other way, and the rewrite would bind arguments to the wrong slots.
+    # The IR's own ABI order is the contract every other backend compiles to.
     if expanded != list(kir.input_args):
         return None
     buffers = {name for desc in kir.sparse.values() for name in desc.buffers.values()}

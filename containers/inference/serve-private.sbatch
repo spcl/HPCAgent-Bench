@@ -1,47 +1,17 @@
 #!/usr/bin/env bash
-# Private serving of Qwen3.8-27B on one beverin node. PRESET picks the hardware and the engine:
-#
-#   PRESET  partition  GPUs       engine  EDF                                 weights             default LEGS
-#   mi300   mi300      4x MI300A  SGLang  hpcagent-bench-sglang-mi300-latest  Qwen3.8-27B         tp4:0.306
-#   mi200   mi200      8x MI250X  vLLM    hpcagent-bench-vllm-mi200-latest    Qwen3.8-27B (BF16)  tp8:0.85
-#
-# MODE=smoke (default): one fresh server per LEGS spec "tp<N>:<memory fraction>" (SGLang
-#   --mem-fraction-static, vLLM --gpu-memory-utilization). Per leg: wait on /health (auth-exempt),
-#   record the KV allocator lines, assert 401 without the key and 200 with it, run
-#   verify-tools-reasoning.py and a concurrent load probe with the key, stop.
-# MODE=serve: the first LEGS spec only. Wait, record, assert 401/200, print how to connect, then hold
-#   the server until the job ends or is cancelled.
-#
-# ACCESS picks the bind address; the key is required either way:
-#   tunnel (default): --host 127.0.0.1. Only an ssh -L through ela reaches it: your laptop.
-#   alps (SGLang presets only): --host <this node's HPCAGENT_BENCH_BIND_IFACE address>, no --enable-metrics. Your own jobs on
-#     other Alps clusters (Daint) connect with the key; MODE=serve writes endpoint.json for
-#     alps-endpoint.sh. vLLM checks the key only under /v1, /v2, /inference and /cohere and serves
-#     /metrics and its other routes open, so a vLLM preset stays on the loopback.
-#
-# PRIVATE BY CONSTRUCTION, both presets, both ACCESS values:
-#   * Never the wildcard address. --host is last on the command line.
-#   * sglang checks the key on every path except /health* and /metrics*, and only with one tokenizer
-#     worker: EXTRA_ARGS may not set --tokenizer-worker-num or --enable-metrics.
-#   * The API key comes from KEY_FILE (default ~/.config/hpcagent-bench/<preset>-endpoint.key), refused unless
-#     mode 600 and owned by you. It reaches sglang only through --config <yaml> and vLLM only through
-#     VLLM_API_KEY, set inside the server step from the run dir's key file; never argv.
-#   * The run dir is mode 700 with scratch's default ACLs stripped. It holds the yaml, the curl header
-#     file, the in-container key file and sglang's server log, which prints server_args incl. api_key.
-#   * The key is never printed; the three secret files are deleted when the script exits.
-#
-#   umask 077; mkdir -p ~/.config/hpcagent-bench; openssl rand -hex 32 > ~/.config/hpcagent-bench/mi300-endpoint.key
-#   cd <hpcagent-bench checkout or worktree>
-#   PRESET=mi300 hpcagent-bench job submit containers/inference/serve-private.sbatch   # mi200: --partition mi200
+# Private serving of Qwen3.8-27B on one beverin node; PRESET picks hardware and engine:
+#   mi300: mi300 partition, 4x MI300A, SGLang (hpcagent-bench-sglang-mi300-latest), LEGS tp4:0.306
+#   mi200: mi200 partition, 8x MI250X, vLLM (hpcagent-bench-vllm-mi200-latest), LEGS tp8:0.85
+# MODE=smoke (default) tests each LEGS spec and stops; MODE=serve holds the first and writes endpoint.json for
+# ACCESS=alps. ACCESS=tunnel (default) binds 127.0.0.1; ACCESS=alps (SGLang only) binds
+# HPCAGENT_BENCH_BIND_IFACE and disables the unauthenticated /metrics route.
+# The key comes from KEY_FILE (mode 600, owned by the caller), never enters argv, and secret files in the mode-700
+# run dir are removed on exit. Never binds a wildcard address; --host/--port are last on the command line.
+# Usage: openssl rand -hex 32 > ~/.config/hpcagent-bench/<preset>-endpoint.key; chmod 600 <that file>
+#   PRESET=mi300 hpcagent-bench job submit containers/inference/serve-private.sbatch
 #   PRESET=mi300 sbatch --partition=mi300 --gpus-per-node=4 containers/inference/serve-private.sbatch
-#   PRESET=mi200 sbatch --partition=mi200 --gpus-per-node=8 containers/inference/serve-private.sbatch
-#   PRESET=mi300 MODE=serve sbatch --partition=mi300 --gpus-per-node=4 --time=08:00:00 <same path>
-#   PRESET=mi300 ACCESS=alps MODE=serve sbatch --partition=mi300 --gpus-per-node=4 --time=08:00:00 <same path>
 #   PRESET=mi300 MODE=serve DRY_RUN=1 bash containers/inference/serve-private.sbatch
-#
-# The header names no partition or GPU count: hpcagent-bench job submit takes both from the system (beverin:
-# mi300 and 4; beverin-mi200: mi200 and 8), or pass both to sbatch. The preset refuses a wrong partition.
-# Connecting from the laptop or from Daint: docs/serving/private-endpoint.md.
+# See docs/serving/private-endpoint.md.
 #SBATCH --job-name=serve-private
 #SBATCH --nodes=1
 #SBATCH --hint=nomultithread
@@ -159,8 +129,7 @@ sglang_argv() {  # sglang_argv <tp> <fraction> <port>: sets SERVER_ARGV
 }
 
 vllm_argv() {  # vllm_argv <tp> <fraction> <port>: sets SERVER_ARGV
-    # The key enters the environment inside the server step, read from the run dir's mode-600 file;
-    # argv carries only that file's path.
+    # The key enters the environment inside the server step from the mode-600 file; argv carries only its path.
     # shellcheck disable=SC2016,SC2206 # single quotes: expanded by the inner bash; EXTRA_ARGS is a word list
     SERVER_ARGV=(bash -c 'VLLM_API_KEY="$(cat "$1")"; export VLLM_API_KEY; shift; exec "$@"' key-loader
         "${RUN_DIR}/api.key"

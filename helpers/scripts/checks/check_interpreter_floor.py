@@ -1,21 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The package parses, compiles and imports on the OLDEST interpreter that has to import it.
+"""Check the package parses, compiles and imports on the oldest supported interpreter.
 
-The venv and CI run 3.14, but an experiment does not: the job's container interpreter can be older.
-Syntax, a typing name or an eagerly evaluated annotation newer than the floor raises at IMPORT, which
-takes the whole setup down with no graded row while the suite, on 3.14, stays green. So the floor is
-checked by reading, not by running:
-
-* the package (``hpcagent_bench/`` minus generated files) parses under the floor grammar, compiles
-  (``ast.parse`` does not enforce that a ``from __future__`` import comes first; ``compile`` does),
-  uses no construct and no ``typing`` name newer than the floor;
-* no tracked module evaluates an annotation at import that the floor cannot (a name bound later, a
-  string joined with ``|`` or subscripted), and none postpones annotations: on the floor a future
-  import only adds a second annotation semantics that hides exactly those faults.
-
-    python helpers/scripts/checks/check_interpreter_floor.py [FILE ...]
-"""
+Checks floor grammar, ``compile`` order, typing names and constructs, and rejects annotations
+evaluated eagerly at import or postponed with ``from __future__ import annotations``. Reads
+tracked modules; ``--all`` includes untracked generated references."""
 
 import ast
 import builtins
@@ -31,13 +20,11 @@ REPO = pathlib.Path(__file__).resolve().parents[3]
 FLOOR = (3, 12)
 
 
-#: Constructs newer than FLOOR, each with the version that introduced it. A plain grep, because the
-#: point is to catch them on an interpreter that CANNOT parse them.
+#: Constructs newer than FLOOR, with the version that introduced them.
 TOO_NEW = ((re.compile(r"TypeVar\([^)]*\bdefault="), "3.13", "PEP 696 TypeVar default"),)
 
 
-#: Names the typing module gained after FLOOR. Importing one parses and compiles everywhere and is
-#: an ImportError only on the older interpreter.
+#: Typing names added after FLOOR; importing one fails only on the older interpreter.
 TYPING_TOO_NEW = {
     "NoDefault": "3.13",
     "ReadOnly": "3.13",
@@ -168,10 +155,8 @@ def scope_faults(body: list[ast.stmt], bound: set[str], starred: bool, aliases: 
         if isinstance(stmt, ast.ClassDef):
             faults.extend(scope_faults(stmt.body, bound | params, starred, aliases))
         if isinstance(stmt, (ast.Try, ast.TryStar)):
-            # `else` runs only after the body has completed and `finally` after the body and the
-            # handlers have: both see the names those blocks bind, so a fault reported against the
-            # pre-statement view is a false one. The body and the handlers KEEP that view -- a
-            # handler runs on a PARTLY executed body, so trusting its bindings would hide a fault.
+            # `else` and `finally` see names bound by the try body/handlers; handlers keep the
+            # pre-statement view because they may run on a partly executed body.
             ran = set(bound)
             for inner in stmt.body:
                 ran |= bindings(inner)
@@ -231,13 +216,12 @@ def main(argv: list[str]) -> int:
     untracked and imported all the same."""
     wanted = {(REPO / rel).resolve() for rel in argv}
     tracked = [path for path in tracked_sources() if path.is_file()]
-    candidates = tracked if wanted else sorted({*tracked, *package_sources()})
+    package = set(package_sources())
+    candidates = tracked if wanted else sorted({*tracked, *package})
     texts = {path: path.read_text() for path in candidates if not wanted or path.resolve() in wanted}
     # A string TypeAlias is visible to every module that imports it, so the alias set is the tree's.
-    aliases = frozenset().union(
-        *(string_aliases(path.read_text()) for path in tracked if "TypeAlias" in path.read_text())
-    )
-    package = set(package_sources())
+    alias_texts = [text for path in tracked if "TypeAlias" in (text := path.read_text())]
+    aliases = frozenset().union(*(string_aliases(text) for text in alias_texts))
     faults = [f"{path}: not a tracked module, not checked" for path in sorted(wanted - set(texts))]
     for path, text in texts.items():
         rel = path.relative_to(REPO)

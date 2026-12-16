@@ -61,32 +61,21 @@ BUILTIN_NAMES: set[str] = {
     "zip",
     "round",
     "__hpcagent_bench_zeros__",
-    # ``np`` is the numpy module alias and ``math`` the math module --
-    # they appear as free Names in stockham_fft's ``np.mgrid`` /
-    # ``np.pi`` etc. after partial lowering. ``numpy`` covers the
-    # alternate ``import numpy`` (no alias) form. ``cp`` / ``cupy``
-    # for GPU-flavoured kernel source. Resolving them to module
-    # macros happens elsewhere; they must NOT be promoted to scalar
-    # function parameters.
+    # ``np``/``math``/``numpy``/``cp``/``cupy`` appear as free Names after partial lowering;
+    # they resolve to module macros elsewhere and must never become scalar parameters.
     "np",
     "math",
     "numpy",
     "cp",
     "cupy",
-    # C math constants emitted by ``MathRewriter.visit_Attribute``
-    # (np.pi / np.e / np.inf / np.nan). They look like bare Name
-    # references in the lowered tree but resolve to <math.h> macros
-    # at C emit time, so they should NOT be promoted to scalar
-    # function parameters.
+    # C math constants from ``MathRewriter.visit_Attribute`` look like bare Names but resolve to
+    # math macros; never promote them to scalar parameters.
     "M_PI",
     "M_E",
     "INFINITY",
     "NAN",
-    # ``hpcagent_bench.frameworks.framework`` dtype aliases the legacy mandelbrot
-    # kernels import (``from ... import np_float, np_complex``) and pass as
-    # ``dtype=np_float``. The dtype harvest reads them for the local's element
-    # type and the zeros/linspace expander then consumes the kwarg, so they
-    # must NOT be promoted to scalar parameters in the meantime.
+    # Framework dtype aliases (``np_float``/``np_complex``) are consumed by dtype harvest and
+    # expanders before promotion; never promote them to scalar parameters.
     "np_float",
     "np_complex",
     "np_int",
@@ -111,21 +100,11 @@ INT_PRESERVING_OPS = (
 
 
 def integer_valued_locals(kir: KernelIR) -> set[str]:
-    """Body-computed scalar locals that provably hold an INTEGER value.
-
-    Shared by the C and Fortran emitters: a local absent from every dtype table otherwise falls
-    back to the kernel float type, and then an integer accumulator that grows past 2**53 (``h = 1``
-    then ``h = h * 3`` for 35 rounds) is silently rounded -- no cast, no warning, just the wrong
-    last digits -- while a padded allocation extent becomes a REAL array bound gfortran rejects
-    under ``-std=f2018``.
-
-    Greatest fixpoint: every unpinned assigned local starts ASSUMED integer, then any local
-    with an assignment whose right-hand side is not provably integer under the current
-    assumption is dropped, until nothing changes. The optimistic start is what lets a
-    self-referential accumulator hold (``h = h * 3`` needs ``h`` integer to prove ``h``
-    integer); the drop rule is what keeps ``x = 0.5`` and reads of float arrays out. Names
-    whose dtype is already pinned (params, arrays, ``local_dtypes``) are never candidates --
-    they only feed the right-hand-side test."""
+    """Body-computed scalar locals that provably hold an integer value, so emitters do not fall
+    back to the kernel float type (which silently rounds accumulators past 2**53 and makes
+    padded allocation bounds real). Greatest fixpoint from an optimistic integer assumption;
+    drop any local with a non-provably-integer assignment; pinned dtypes are never candidates.
+    """
     pinned, assigns = integer_candidates(kir)
     candidates = {n for n in assigns if n not in pinned}
     assumed = candidates | {n for n, is_int in pinned.items() if is_int}
@@ -144,9 +123,7 @@ def integer_valued_locals(kir: KernelIR) -> set[str]:
 
 
 def integer_candidates(kir: KernelIR) -> tuple[dict[str, bool], dict[str, list[ast.expr]]]:
-    """``(pinned, assigns)``: whether each name with a fixed dtype (arrays, scalars, local dtypes,
-    int locals, symbols, for-loop targets -- emitted as int64 counters) is integer, and every
-    right-hand side each assigned local takes (an AugAssign as its equivalent BinOp)."""
+    """``(pinned, assigns)``: whether each fixed-dtype name is integer, and every RHS each assigned local takes (AugAssign as equivalent BinOp)."""
     pinned: dict[str, bool] = {a.name: dtypes.is_integer(a.dtype) for a in kir.arrays}
     pinned.update({s.name: dtypes.is_integer(s.dtype) for s in kir.scalars})
     pinned.update({n: dtypes.is_integer(dt) for n, dt in kir.local_dtypes.items()})
@@ -226,13 +203,8 @@ def integer_bindings(fn: ast.FunctionDef, name: str) -> list[ast.expr]:
 
 
 def integer_valued_expression(node: ast.expr, fn: ast.FunctionDef, seen: frozenset[str] = frozenset()) -> bool:
-    """Whether ``node`` evaluates to an INTEGER, judged from ``fn``'s own body.
-
-    Deliberately conservative: anything this cannot prove integer reads as float, which is
-    what every caller already assumed. A local is chased through its bindings, and a name
-    already on the chase is ASSUMED integer so an accumulator (``ts = ts * 2``) is decided by
-    its other bindings instead of recursing forever -- a name whose only binding mentions
-    itself is unbound in Python, so the assumption has nothing to be wrong about.
+    """Whether ``node`` evaluates to an integer judged from ``fn``'s own body; conservative (cannot
+    prove -> false). A local is chased through its bindings, cycle names assumed integer.
     """
     if isinstance(node, ast.Constant):
         return isinstance(node.value, int) and not isinstance(node.value, bool)
@@ -257,16 +229,9 @@ def integer_valued_expression(node: ast.expr, fn: ast.FunctionDef, seen: frozens
 
 
 def helper_returns_int(hkir: KernelIR) -> bool:
-    """Whether a scalar-returning helper's result is an INTEGER -- what types its C return and
-    its Fortran result dummy.
-
-    An int LITERAL return is the easy case; a returned local is the common one. spgemm_hash's
-    ``_select_bin`` returns the bin index it accumulated, so a literal-only test typed the
-    Fortran dummy REAL(8) while the caller's actual is the INTEGER(8) it indexes bins with --
-    gfortran rejects the call, and the C leg returned a double used as a subscript.
-
-    An integer PARAMETER the body never rebinds is an integer too: ``_ceil_div(a, b)`` returning
-    ``-(-a // b)`` over two int64 arguments came back REAL(8), and ``max(0, <that>)`` mixed kinds.
+    """Whether a scalar-returning helper's result is an integer, typing its C return and Fortran
+    result dummy: an int literal return, a returned integer local, or an integer parameter the
+    body never rebinds.
     """
     rets = [n.value for n in walk_nodes(hkir.tree) if isinstance(n, ast.Return) and n.value is not None]
     params = {s.name for s in hkir.symbols} | {s.name for s in hkir.scalars if dtypes.is_integer(s.dtype)}
@@ -275,15 +240,9 @@ def helper_returns_int(hkir: KernelIR) -> bool:
 
 
 def retype_int_helper_scalars(helper: KernelIR) -> None:
-    """Retype a helper's float-defaulted scalar params that its BODY uses in an integer-only
-    position (a subscript index or a ``range`` bound).
-
-    A helper's scalar dtypes are read off the CALL SITE, and an argument that is an element of a
-    kernel LOCAL array cannot resolve there -- locals are harvested during lowering, long after
-    the helper is split off -- so it falls to the float64 default. spgemm_hash hands
-    ``row_bin[row]`` (int64) to ``_table_size(b)`` and got ``do x__0 = 0, (b) - 1`` over a REAL
-    bound, which Fortran 2018 deleted. ``range`` takes integers only, so the body settles what
-    the call site could not.
+    """Retype a helper's float-defaulted scalar params used in an integer-only position (subscript
+    index or ``range`` bound) in its body, since call-site inference could not resolve a local
+    array element.
     """
     int_uses = names_used_as_int(helper.tree)
     for sca in helper.scalars:
@@ -301,14 +260,9 @@ def is_real_float(dtype: str) -> bool:
 
 
 def retype_helper_temporaries(helper: KernelIR, caller: KernelIR) -> None:
-    """Type a helper's float array parameter as the caller's LOCAL it is handed, once the caller is lowered.
-
-    A helper's array dtypes are read off the call site's arguments by the frontend, before the
-    caller's locals are typed; lowering then types ``x2 = x1 * scaling_factor`` float64 (a float64
-    scalar joins the product), while the helper took ``x3``'s parameter from ``x1``'s float32. The
-    emitted call passed a ``double *`` to a ``const float *``, and C refused it. The lowered caller
-    decides, as the call passes that buffer; a parameter its call sites hand locals of different
-    dtypes is left alone, as is any argument that is one of the caller's own arrays.
+    """Type a helper's float array parameter as the caller's local it is handed (the lowered caller
+    decides), once the caller is lowered. Parameters handed locals of differing dtypes and
+    arguments that are the caller's own arrays are left alone.
     """
     params = {a.name: a for a in helper.arrays}
     caller_arrays = {a.name for a in caller.arrays}
@@ -325,14 +279,10 @@ def retype_helper_temporaries(helper: KernelIR, caller: KernelIR) -> None:
 
 
 def refuse_unbindable_argument_dtypes(helper: KernelIR, callers: Sequence[KernelIR]) -> None:
-    """Raise when a call hands ``helper`` an array of an element dtype its pointer parameter does not have.
-
-    The helper is one C function with one pointer type per parameter, so a bf16 input array at one call and a float
-    local at another cannot both bind (gpt2_block's ``layernorm(a, ..., x, ...)`` then ``layernorm(..., resid1,
-    ...)``: ``incompatible pointer type``), and neither can a bf16 parameter of an enclosing helper handed to a callee
-    typed float (unet_softmax's ``_conv2d``). A caller array is read in its declared dtype, a local in the one the
-    caller harvested for it, and a local the harvest has no entry for is a temporary in the compute dtype of the
-    parameter it fills. Without overloading, the helper has to be inlined into its caller."""
+    """Raise when a call hands ``helper`` an array of an element dtype its pointer parameter lacks
+    (one C pointer type per parameter); the helper must instead be inlined. Unharvested locals
+    use the compute dtype of the parameter they fill.
+    """
     if HELPERS_KEPT_DISABLED.get():
         return
     params = {a.name: dtypes.canonical(str(a.dtype)) for a in helper.arrays}
@@ -352,12 +302,9 @@ def refuse_unbindable_argument_dtypes(helper: KernelIR, callers: Sequence[Kernel
 
 
 def refuse_real_result_used_as_integer(helper: KernelIR, callers: Sequence[KernelIR]) -> None:
-    """Raise when a caller binds the REAL result of a scalar helper to a name it uses where only an integer fits.
-
-    ``s = _default_stride(None, k)`` then ``range(0, n, s)`` needs ``s`` integral, but the helper returns its float
-    parameter ``k``: the result dummy is ``real(8)`` and the caller's ``s`` is ``integer(8)``, which gfortran refuses
-    at the call. The result type is what the helper computes; it is not inferred backwards from the use, so a helper
-    that cannot answer with an integer is inlined into the caller that needs one."""
+    """Raise when a caller binds the real result of a scalar helper to a name used where only an
+    integer fits (e.g. a ``range`` bound); such a helper must be inlined.
+    """
     if HELPERS_KEPT_DISABLED.get() or helper.return_kind != "scalar" or helper_returns_int(helper):
         return
     for caller in callers:
@@ -380,19 +327,9 @@ def refuse_real_result_used_as_integer(helper: KernelIR, callers: Sequence[Kerne
 
 
 def written_through_helpers(tree: ast.AST, helpers: Sequence[KernelIR]) -> set[str]:
-    """Names this scope passes into a user helper's OUTPUT parameter slot.
-
-    A helper writing ``result[i] = ...`` writes the caller's buffer, so the caller's argument
-    is written too -- and nothing in the caller's own body says so. hotspot_rodinia's ``work``
-    is the ping-pong buffer: the manifest lists it outside ``output_args`` (its final contents
-    are scratch), the kernel only ever hands it to ``hotspot_rodinia_step``, and the entry
-    signature therefore declared it ``const double *`` / ``intent(in)`` while the helper's
-    matching dummy is written. g++ refused the call outright; gfortran called it a definition
-    of an INTENT(IN) dummy. ``output_args`` says what is GRADED, not what is mutable.
-
-    Positional, through :meth:`KernelIR.abi_param_order` -- the one order the emitted signature
-    and the (already reordered) call site both read. A call whose arity does not match that
-    order is left alone: an unrecognised shape is no evidence of a write.
+    """Names this scope passes into a user helper's output parameter slot, so they are emitted
+    mutable even when the manifest does not list them as outputs. Positional via
+    :meth:`KernelIR.abi_param_order`; a mismatched arity is left alone.
     """
     written: set[str] = set()
     for helper, pairs in abi_bindings(tree, helpers):
@@ -418,17 +355,8 @@ def abi_bindings(tree: ast.AST, helpers: Sequence[KernelIR]) -> Iterator[tuple[K
 
 
 def detect_output_and_index_arrays(kir: KernelIR, helpers: Sequence[KernelIR] = ()) -> None:
-    """Two body-driven adjustments to :class:`ArrayDesc`:
-
-    * If a parameter array is written to (appears as the base of a
-      ``Subscript`` on the LHS of an assignment, or is handed to a helper's
-      output parameter -- :func:`written_through_helpers`) and was not already
-      marked ``is_output``, flip the flag so the C signature uses
-      a non-const pointer.
-    * If a parameter array is used as a subscript index (``A[B[i]]``
-      where ``B`` is a parameter array), force its dtype to
-      ``int64`` so the emitter picks ``int64_t *`` instead of
-      ``double *`` -- C rejects ``double`` subscripts.
+    """Body-driven :class:`ArrayDesc` adjustments: mark arrays written to (or written through
+    helpers) ``is_output``; force arrays used as subscript indices to dtype ``int64``.
     """
     name_to_arr = {a.name: a for a in kir.arrays}
     scan = ArrayUseScan(set(name_to_arr))
@@ -446,11 +374,8 @@ def detect_output_and_index_arrays(kir: KernelIR, helpers: Sequence[KernelIR] = 
         name_to_arr[name].is_output = True
     for name in index_arrays:
         a = name_to_arr[name]
-        # Respect an explicit integer dtype (declared via bench_info ``init.dtypes``, the
-        # authoritative source); only an array still at a float default is promoted. A declared
-        # bool array subscripting another is a MASK, not an index set: retyping it to int64 would
-        # lose that (``collect_bool_names`` reads the array dtype) and contradict the binding,
-        # which still says bool -- a 1-byte buffer read back as int64_t*.
+        # Respect explicit integer dtypes; only arrays still at a float default are promoted.
+        # A declared bool array subscripting another is a MASK, not an index set.
         dt = str(a.dtype or "")
         if dtypes.is_integer(dt) or dt in ("bool", "bool_"):
             continue
@@ -458,10 +383,7 @@ def detect_output_and_index_arrays(kir: KernelIR, helpers: Sequence[KernelIR] = 
 
 
 def settle_helper_forwarding(helpers: Sequence[KernelIR]) -> None:
-    """A helper that FORWARDS one of its own array params into another helper's output slot writes it
-    too. Settled before the kernel's own writes are read, or one level of indirection hides the write
-    from the scope that owns the buffer. Bounded by the helper count: each round marks at least one
-    more param or stops."""
+    """A helper forwarding one of its array params into another helper's output slot writes it too; settled before reading the kernel's writes, bounded by helper count."""
     for unused in range(len(helpers)):
         grew = False
         for helper in helpers:
@@ -475,9 +397,7 @@ def settle_helper_forwarding(helpers: Sequence[KernelIR]) -> None:
 
 
 class ArrayUseScan:
-    """What a kernel body does with its parameter arrays: which it writes, which index another array,
-    and -- for indirect indexing -- which scalar takes its value from which array (``k = ip[i]``
-    makes ip an index array once ``k`` is used inside a subscript index)."""
+    """What a kernel body does with parameter arrays: writes, index usage, and indirect indexing (``k = ip[i]`` then subscript makes ip an index array)."""
 
     __slots__ = ("arrays", "index_arrays", "scalar_src", "scalars_used_as_index", "written")
 
@@ -520,9 +440,7 @@ class ArrayUseScan:
             self.scalar_src[node.targets[0].id] = node.value.value.id
 
     def note_subscript(self, node: ast.Subscript) -> None:
-        """``A[B[i]]`` and a direct array index ``u2[q, r, s]`` make B / q / r / s index arrays (a
-        boolean-mask Name has gone through the mask rewriter by now, so an array Name still here is
-        integer); every Name read inside an index expression is a scalar used as an index."""
+        """``A[B[i]]`` and direct array index ``u2[q, r, s]`` make B/q/r/s index arrays; every Name in an index expression is a scalar index."""
         sl = node.slice
         elts = sl.elts if isinstance(sl, ast.Tuple) else [sl]
         for e in elts:
@@ -552,21 +470,13 @@ class ArrayUseScan:
 
 
 def promote_free_names_to_params(kir: KernelIR) -> None:
-    """Add free names referenced in the body to ``input_args`` as ``int``.
-
-    Many ported kernels (TSVC-2.5 in particular) carry a symbolic
-    stride ``K`` / chunk size ``T`` / divisor ``M`` referenced in the
-    body but never declared in the function signature. Treat each such
-    name as a scalar integer parameter; the bench_info layer then
-    binds it to the preset's ``parameters`` dict (or to a synthesised
-    default of 1 if no preset declares it).
+    """Add free names referenced in the body to ``input_args`` as ``int`` scalar parameters (bench_info
+    binds them to presets or defaults to 1).
     """
     declared: set[str] = set(kir.input_args)
     declared.update(BUILTIN_NAMES)
-    # Logical sparse arrays (``A`` / ``B`` in ``A @ B``) are expanded
-    # into physical buffer params by the frontend; their bare names must
-    # never be promoted to scalar int params even if a residual
-    # reference survives lowering. The matmul hoister consumes them.
+    # Logical sparse arrays expand into physical buffers; never promote their bare names to
+    # scalar params even if a residual reference survives lowering.
     declared.update(kir.sparse)
     # Non-inlinable helpers emitted as their own native functions: their names
     # appear as CALL funcs (``classify(x[i])``), never as scalar parameters.
@@ -585,10 +495,8 @@ def promote_free_names_to_params(kir: KernelIR) -> None:
             n = node.id
             if n in declared or n in seen:
                 continue
-            # Sparse dispatchers pass size EXPRESSIONS as synthetic Name
-            # ids (e.g. ``"(NBR + 1) - 1"`` for a block-row count). These
-            # render fine inline but are not real parameters -- a genuine
-            # free parameter is always a valid identifier.
+            # Sparse dispatchers pass size expressions as synthetic Name ids; only valid identifiers
+            # are free parameters.
             if not n.isidentifier():
                 continue
             seen.add(n)
@@ -602,19 +510,10 @@ def promote_free_names_to_params(kir: KernelIR) -> None:
 def fold_shape_aliases(kir: KernelIR) -> None:
     """Eliminate body-defined dimension aliases by substituting them inline.
 
-    A kernel that opens with ``M = a.shape[0]`` (already resolved to ``M = N``
-    by the shape-mid-expression pass) and then allocates an output ``H`` of
-    shape ``(M + 1, N + 1)`` must not carry ``M`` anywhere: the output-zeroing
-    ``memset`` is injected at the TOP of the body, before the ``M = N`` local
-    assignment runs, so any use of ``M`` (in ``H``'s ``np.zeros`` shape, or its
-    descriptor) reads it uninitialised. We replace each such alias with its
-    defining expression throughout the body AST and the array descriptors, then
-    drop the now-dead defining assignment -- so ``H`` becomes ``(N + 1, N + 1)``
-    and ``M`` disappears.
-
-    Only a name assigned EXACTLY ONCE, to an expression built entirely from
-    in-scope symbols / params (not itself, not another local), is folded -- a
-    reassigned counter is left alone, so no semantics change."""
+    An output buffer sized by a local alias must not reference it in descriptors or
+    output-zeroing injected at the top of the body before the alias assignment runs. Only a
+    name assigned exactly once to an expression built from in-scope symbols/params is folded.
+    """
     aliases = foldable_shape_aliases(kir)
     if not aliases:
         return
@@ -638,22 +537,16 @@ def foldable_shape_aliases(kir: KernelIR) -> dict[str, ast.expr]:
     array's shape tokens, assigned EXACTLY ONCE to an expression over in-scope symbols / params only
     (not itself, not another local)."""
     in_scope = {s.name for s in kir.symbols} | {s.name for s in kir.scalars} | {a.name for a in kir.arrays}
-    # Dimension symbols (``N`` in ``a: (N,)``) are not yet promoted to the
-    # symbol list when this runs, but they ARE valid scope for an alias RHS --
-    # ``M = N`` is foldable because ``N`` names ``a``/``b``'s extent. Only
-    # INPUT arrays contribute genuine dim symbols; an OUTPUT shape may itself
-    # carry the alias (``H: (M + 1, N + 1)``) -- scanning it would re-add ``M``
-    # to scope and veto its own folding.
+    # Dimension symbols are valid scope for an alias RHS (``M = N``), but only INPUT arrays
+    # contribute genuine dim symbols: an output shape may carry the alias itself (``H: (M + 1,
+    # N + 1)``) and scanning it would veto its own folding.
     for arr in kir.arrays:
         if arr.is_output:
             continue
         for tok in arr.shape:
             in_scope.update(IDENT_RE.findall(str(tok)))
-    # Only names that actually appear in an array's shape tokens are dimension
-    # aliases worth folding -- this is what makes ``M`` (in ``H: (M+1, N+1)``)
-    # a candidate while excluding array-valued temps like edge_laplacian's
-    # ``flux = w * (x[src] - x[dst])`` (never a shape token), which must NOT be
-    # inlined into the body.
+    # Fold only names appearing in array shape tokens: array-valued temps like ``flux = w *
+    # (x[src] - x[dst])`` are never shape tokens and must not be inlined into the body.
     shape_idents: set[str] = set()
     for arr in kir.arrays:
         for tok in arr.shape:
@@ -697,15 +590,9 @@ def assignment_counts(tree: ast.AST) -> dict[str, int]:
 
 
 def body_defined_locals(tree: ast.AST) -> set[str]:
-    """Names the kernel body DEFINES as scalar locals: a plain ``X = <expr>``
-    whose target ``X`` does not itself appear in ``<expr>``.
-
-    A self-referential assignment (``N = N``, the residue of ``N = b.shape[0]``
-    when ``b`` is declared ``(N,)``) is excluded -- it merely re-states an input
-    dimension and ``N`` must remain a promotable shape symbol. AugAssign
-    (``X += ...``) and subscript targets (``A[i] = ...``) are likewise not
-    definitions. Used to keep computed dimension aliases (smith_waterman's
-    ``M = a.shape[0]``) out of the parameter list."""
+    """Names the kernel body defines as scalar locals (``X = <expr>`` not reading ``X``); excludes
+    AugAssign/subscript targets so self-referential shape symbols stay promotable.
+    """
     defined: set[str] = set()
     for node in walk_nodes(tree):
         if not isinstance(node, ast.Assign) or len(node.targets) != 1:
@@ -720,50 +607,30 @@ def body_defined_locals(tree: ast.AST) -> set[str]:
 
 
 def promote_shape_symbols_to_params(kir: KernelIR) -> None:
-    """Add every array-shape symbol to ``input_args`` if not declared.
-
-    Each array's declared shape contains the symbol names the C/Fortran
-    backends need in scope to render the parameter type. Promote ALL of
-    them -- otherwise a kernel signature like ``s174(a, b, M)`` that
-    declares ``a(LEN_1D)`` would refer to an undeclared ``LEN_1D``.
-    The order preserves declaration order of the arrays so the param
-    list looks natural (``LEN_1D, M, a, b``).
+    """Add every array-shape symbol to ``input_args`` if not declared, in array declaration order,
+    so the C/Fortran signature's explicit shapes are in scope.
     """
     declared = {s.name for s in kir.symbols}
-    # Names that are scalars / arrays already in scope must NOT be
-    # re-promoted as shape symbols (e.g. a buffer whose own name appears
-    # in another shape token would be wrong, but more importantly the
-    # logical sparse names and existing scalars are already declared).
+    # Names already in scope as scalars/arrays (including sparse names) must not be
+    # re-promoted as shape symbols.
     in_scope = (
         declared
         | {s.name for s in kir.scalars}
         | {a.name for a in kir.arrays}
-        # A name DEFINED in the body (``M = a.shape[0]`` -> ``M = N``)
-        # is a computed local, not a free input symbol -- even when it
-        # appears in an output array's shape (smith_waterman's H is
-        # ``(M+1, N+1)``). Promoting it would add a redundant scalar
-        # param the caller cannot resolve. A self-assignment ``N = N``
-        # (from ``N = b.shape[0]`` where ``b`` is ``(N,)``) is NOT a
-        # definition -- it just re-states the real dimension param, so
-        # such names stay promotable.
+        # A name DEFINED in the body (``M = a.shape[0]`` -> ``M = N``) is a computed local, not a
+        # free input symbol, even in an output shape; promoting it adds an unresolvable parameter.
+        # A self-assignment ``N = N`` only restates a dimension param and stays promotable.
         | body_defined_locals(kir.tree)
-        # A module-level constant the frontend already FOLDED into the body and
-        # the shape tokens (cloudsc's ``nclv = 5``) is a compile-time literal,
-        # not a runtime input. Promoting it would append a parameter the harness
-        # binding never passes, shifting every trailing scalar one slot in the
-        # positional call -- a silent miscompile, not a compile error.
+        # A module constant already folded into body/shapes (e.g. ``nclv = 5``) is compile-time;
+        # promoting it appends a parameter the binding never passes, shifting positional ABI.
         | kir.inlined_consts
     )
     shape_syms: list[str] = []
     seen: set[str] = set()
     for arr in kir.arrays:
         for tok in arr.shape:
-            # A shape token may be a bare identifier (``N``) or a
-            # compound expression (``NK + 1`` / ``nnz_A``). Extract every
-            # identifier so symbols inside arithmetic (the CSR
-            # ``indptr`` bound ``NK + 1``) are promoted -- C tolerates
-            # an undeclared bound via flat pointers, but Fortran renders
-            # the explicit-shape array and needs the symbol in scope.
+            # A shape token may be compound (``NK + 1``); extract every identifier so symbols inside
+            # arithmetic are promoted (Fortran explicit-shape arrays need them in scope).
             ident_iter = [tok] if tok.isidentifier() else IDENT_RE.findall(str(tok))
             for sym in ident_iter:
                 if sym in in_scope or sym in seen:

@@ -1,9 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``hpcagent_bench.stats.figures.per_kernel`` -- the per-kernel
-speedup and tokens figure: ci/box style, the log2 speedup axis, the summary column and the
-separate/stacked layout.
-"""
+"""``hpcagent_bench.stats.figures.per_kernel`` -- the per-kernel speedup and tokens figure: ci/box style, the log2
+speedup axis, the summary column and the separate/stacked layout."""
 
 import math
 from collections.abc import Callable
@@ -67,8 +65,8 @@ def test_box_style_draws_a_real_box_only_at_or_above_the_spread_floor(
 
 
 def test_the_speedup_summary_is_the_geomean_over_the_plotted_kernels_own_medians() -> None:
-    """Speedup is a ratio, so its overall value is the GEOMETRIC MEAN over kernels -- never a
-    median, which equals the geomean only when the per-kernel medians happen to be symmetric."""
+    """Speedup is a ratio, so its overall value is the GEOMETRIC MEAN over kernels -- never a median, which equals
+    the geomean only when the per-kernel medians happen to be symmetric."""
     cells = [pk.KernelCell("k1", (1.0,)), pk.KernelCell("k2", (1.0,)), pk.KernelCell("k3", (1000.0,))]
     point, _, _ = pk.summary_geomean(cells)
     expected_geomean = (1.0 * 1.0 * 1000.0) ** (1.0 / 3.0)
@@ -86,9 +84,8 @@ def test_the_speedup_summary_is_the_geomean_over_the_plotted_kernels_own_medians
 def test_a_figure_with_one_summary_statistic_names_it_as_a_horizontal_x_tick(
     kernels: list[str], stacked: bool, exact: list[str] | None
 ) -> None:
-    """ "Geomean" belongs on the x axis under its column, read like a kernel name,
-    not floating above the frame. Both panels of a stack summarize by the geomean (paper rule), so the
-    statistic is named once, as the shared axis' summary tick, and no panel annotates a median."""
+    """ "Geomean" belongs on the x axis under its column, read like a kernel name, not floating above the frame. Both
+    panels of a stack summarize by the geomean (paper rule)."""
     metrics = [speed_metric([pk.KernelCell(k, (2.0 * (i + 1),)) for i, k in enumerate(kernels)])]
     if stacked:
         metrics.append(token_metric([pk.KernelCell("k1", (100.0,))]))
@@ -105,8 +102,8 @@ def test_a_figure_with_one_summary_statistic_names_it_as_a_horizontal_x_tick(
 
 
 def test_a_caller_spells_the_kernel_ticks() -> None:
-    """A text-width figure of forty kernels needs names shorter than the manifest's, and those are
-    the caller's to choose; the library's own spelling is only the default."""
+    """A text-width figure of forty kernels needs names shorter than the manifest's, and those are the caller's to
+    choose; the library's own spelling is only the default."""
     speed = speed_metric([pk.KernelCell("tsvc_2_s115", (2.0,))])
     fig = pk.figure_panels(
         [speed], ["tsvc_2_s115"], pk.Style.CI, True, "", tick_label=lambda kernel: kernel.split("_")[-1]
@@ -156,8 +153,8 @@ def test_folded_kernel_names_too_wide_for_their_columns_go_back_on_one_line(fold
 def test_the_speedup_panel_carries_a_major_grid_and_a_minor_one_on_the_value_axis_only(
     styler: Callable[..., object], cells: list[pk.KernelCell], yscale: str | None, kernel_axis_bare: bool
 ) -> None:
-    """The measured axis is ruled at the pinned powers of two and, lighter, at the shared minors
-    between them; the kernel axis carries names and no line at all."""
+    """The measured axis is ruled at the pinned powers of two and, lighter, at the shared minors between them; the
+    kernel axis carries names and no line at all."""
     fig, ax = plt.subplots()
     styler(ax, cells)
     if yscale is not None:
@@ -200,10 +197,8 @@ def test_a_ratio_below_one_prints_as_its_reciprocal(value: float, want: str) -> 
 def test_speedup_yticks_stay_within_the_tick_budget_and_always_carry_1x(
     low: float, high: float, band: tuple[float, float] | None
 ) -> None:
-    """Twelve octaves labelled one by one printed on top of each other; and the 1x line is the
-    reference every other tick is read against, so thinning must never drop it. A panel of narrow-range wins
-    still shows 1x inside a band (a quarter to four x) wide enough to read a slow-down and a speedup the same
-    distance from it."""
+    """Twelve octaves labelled one by one printed on top of each other; and the 1x line is the reference every other
+    tick is read against, so thinning must never drop it."""
     ticks = pk.speedup_yticks([pk.KernelCell("a", (low,)), pk.KernelCell("b", (high,))])
     if band is not None:
         assert band[0] in ticks
@@ -215,8 +210,8 @@ def test_speedup_yticks_stay_within_the_tick_budget_and_always_carry_1x(
 
 
 def test_kernel_medians_leave_out_undelivered_pending_and_flagged_cells() -> None:
-    """A placeholder's 1x, a kernel not run yet and a disowned claim are drawn but are not measured
-    values; entering any of them would move the summary by attrition or by the exploit."""
+    """A placeholder's 1x, a kernel not run yet and a disowned claim are drawn but are not measured values; entering
+    any of them would move the summary by attrition or by the exploit."""
     cells = [
         pk.KernelCell("solved", (4.0,)),
         pk.KernelCell("unanswered", (1.0,), delivered=False),
@@ -237,8 +232,7 @@ def test_kernel_medians_leave_out_undelivered_pending_and_flagged_cells() -> Non
             [("k1", (3.0,), True, False), ("k2", (population.NOT_DELIVERED,), False, False)],
             id="a-missing-speedup-is-the-placeholder",
         ),
-        # A kernel with no token total is no measurement, and a mark at the axis edge would read as the
-        # smallest spend.
+        # A kernel with no token total is no measurement, and a mark at the axis edge would read as the smallest spend.
         pytest.param(
             {"k1": 900.0},
             ["k1", "k2"],
@@ -246,8 +240,8 @@ def test_kernel_medians_leave_out_undelivered_pending_and_flagged_cells() -> Non
             [("k1", (900.0,), True, False)],
             id="a-missing-cost-is-dropped",
         ),
-        # A ratio one side of which never delivered is a number but not a measurement: it keeps its value
-        # (the cross goes where the ratio is) and never counts as delivered.
+        # A ratio one side of which never delivered is a number but not a measurement: it keeps its value (the cross
+        # goes where the ratio is) and never counts as delivered.
         pytest.param(
             {"k1": 4.0},
             ["k1"],
@@ -288,8 +282,8 @@ def test_kernel_cells_carry_an_interval_only_when_it_has_width(
 
 
 def test_an_undelivered_cell_draws_hollow_and_crossed_at_its_own_value() -> None:
-    """The cross is what separates a placeholder from a measured value at the same height; it goes
-    on the cell's own value, which for a one-sided ratio is not 1x."""
+    """The cross is what separates a placeholder from a measured value at the same height; it goes on the cell's own
+    value, which for a one-sided ratio is not 1x."""
     fig, ax = plt.subplots()
     pk.draw_ci(ax, pk.Series("", (pk.KernelCell("k1", (4.0,), delivered=False),), "#1155cc"), {"k1": 0}, True)
     at = [c for c in ax.collections if isinstance(c, PathCollection) and list(c.get_offsets()[0]) == [0.0, 4.0]]
@@ -313,8 +307,8 @@ def test_dodge_offsets_centre_the_series_on_their_column(count: int, span: float
 
 
 def test_mark_size_shrinks_with_crowding_down_to_its_floor() -> None:
-    """A crowded column shrinks its marks rather than merging them, never below the size at which
-    the undelivered cross still reads."""
+    """A crowded column shrinks its marks rather than merging them, never below the size at which the undelivered
+    cross still reads."""
     roomy = pk.mark_size(0.3, 2)
     crowded = pk.mark_size(0.3, 12)
     assert roomy == pytest.approx(pk.MARK_PT**2)
@@ -331,8 +325,8 @@ def test_status_handles_key_only_the_status_marks_a_figure_draws() -> None:
     waiting = speed_metric([pk.KernelCell("k1", (1.0,), delivered=False, pending=True)])
     assert pk.status_handles([solved]) == []
     assert [h.get_label() for h in pk.status_handles([failed])] == [style.NOT_DELIVERED_LABEL]
-    # Hollow is this repo's spelling for a control: the key shows the cross, which separates a placeholder
-    # from a measurement.
+    # Hollow is this repo's spelling for a control: the key shows the cross, which separates a placeholder from a
+    # measurement.
     assert [h.get_marker() for h in pk.status_handles([failed])] == ["x"]
     assert [h.get_label() for h in pk.status_handles([waiting])] == [style.PENDING_LABEL]
 
@@ -349,8 +343,8 @@ def three_series_metric() -> pk.Metric:
 
 
 def test_every_series_gets_one_summary_slot_and_one_settled_value_label() -> None:
-    """Summaries that agree to a few percent, drawn in one column, hid all but the top mark; and the
-    value a caption quotes has to be on the figure, tagged so it settles clear of the marks."""
+    """Summaries that agree to a few percent, drawn in one column, hid all but the top mark; and the value a caption
+    quotes has to be on the figure, tagged so it settles clear of the marks."""
     fig = pk.figure_panels([three_series_metric()], ["k1", "k2"], pk.Style.CI, True, "")
     (ax,) = fig.axes
     separator = pk.summary_separator_x(2)
@@ -374,10 +368,8 @@ def test_every_series_gets_one_summary_slot_and_one_settled_value_label() -> Non
     ],
 )
 def test_kernel_tick_label_folds_a_long_fallback_name_without_dropping_a_character(kernel: str) -> None:
-    """A kernel with no short name falls back to its full name; unfolded, one long rotated name
-    deepens the whole band, and cut ("2-D Jacobi stencil..") it no longer names one kernel. Every corpus
-    kernel now carries a short-name (tests/test_display_names.py), so the fallback is exercised with names
-    absent from the manifest, which :func:`kernel_display_name` returns unchanged."""
+    """A kernel with no short name falls back to its full name; unfolded, one long rotated name deepens the whole
+    band, and cut ("2-D Jacobi stencil..") it no longer names one kernel."""
     name = study_tags.kernel_display_name(kernel)
     assert len(name) > study_tags.SHORT_NAME_MAX
     lines = pk.kernel_tick_label(kernel).split("\n")
@@ -392,8 +384,8 @@ def ink_box_in(fig: mpl.figure.Figure, artists: list) -> list:
 
 
 def test_a_key_grows_the_canvas_and_never_overprints_the_kernel_names() -> None:
-    """The key's band is measured and added under the names: a fixed band put a long rotated name
-    straight through the key on a narrow page, and a band too short pushed both off the canvas."""
+    """The key's band is measured and added under the names: a fixed band put a long rotated name straight through
+    the key on a narrow page, and a band too short pushed both off the canvas."""
     kernels = [f"k{i}" for i in range(12)]
     metric = speed_metric([pk.KernelCell(k, (2.0,)) for k in kernels])
     key = [mpl.lines.Line2D([], [], marker="o", linestyle="none", label=f"series {i}") for i in range(9)]
@@ -410,8 +402,8 @@ def test_a_key_grows_the_canvas_and_never_overprints_the_kernel_names() -> None:
 
 
 def test_every_panel_of_a_stack_ends_where_the_widest_summary_does() -> None:
-    """A panel with fewer series (a compiler column spends no tokens) must not end short of the one
-    above it, or the shared axis clips the upper panel's last summary slot."""
+    """A panel with fewer series (a compiler column spends no tokens) must not end short of the one above it, or the
+    shared axis clips the upper panel's last summary slot."""
     speed = three_series_metric()
     tokens = pk.token_series_metric([pk.Series("a", (pk.KernelCell("k1", (100.0,)),), "#1155cc")], "Tokens")
     fig = pk.figure_panels([speed, tokens], ["k1", "k2"], pk.Style.CI, True, "")
@@ -421,8 +413,8 @@ def test_every_panel_of_a_stack_ends_where_the_widest_summary_does() -> None:
 
 
 def test_a_stated_pitch_sizes_the_canvas_to_the_kernel_axis() -> None:
-    """A standalone render asks for room per kernel; the canvas grows to it instead of squeezing
-    forty names into a page width."""
+    """A standalone render asks for room per kernel; the canvas grows to it instead of squeezing forty names into a
+    page width."""
     kernels = [f"k{i}" for i in range(40)]
     metric = speed_metric([pk.KernelCell(k, (2.0,)) for k in kernels])
     fig = pk.figure_panels([metric], kernels, pk.Style.CI, True, "", pitch_in=0.3)
@@ -439,8 +431,8 @@ def test_a_stated_pitch_sizes_the_canvas_to_the_kernel_axis() -> None:
     ],
 )
 def test_token_limits_hold_every_value_and_at_least_two_labelled_ticks(values: tuple[float, ...]) -> None:
-    """The token axis is pinned before any mark is drawn, so its limits have to hold every value;
-    and a window labelling one tick (or none) leaves nothing to read a value against."""
+    """The token axis is pinned before any mark is drawn, so its limits have to hold every value; and a window
+    labelling one tick (or none) leaves nothing to read a value against."""
     low, high = pk.token_limits([pk.KernelCell(f"k{i}", (v,)) for i, v in enumerate(values)])
     assert low < min(values), (low, high)
     assert max(values) < high, (low, high)
@@ -448,15 +440,15 @@ def test_token_limits_hold_every_value_and_at_least_two_labelled_ticks(values: t
 
 
 def test_a_wide_interval_never_stretches_the_value_axis() -> None:
-    """A two-repeat t-interval can span thirty octaves; pinning the axis to its ends printed ticks
-    like 4.29497e+09x and flattened every mark onto one line. The whisker is cut by the frame."""
+    """A two-repeat t-interval can span thirty octaves; pinning the axis to its ends printed ticks like 4.29497e+09x
+    and flattened every mark onto one line."""
     wide = pk.KernelCell("k1", (4.0,), interval=(1e-6, 1e9))
     assert pk.speedup_yticks([wide]) == pk.speedup_yticks([pk.KernelCell("k1", (4.0,))])
 
 
 def test_a_y_label_taller_than_its_panel_is_fitted_to_the_panel() -> None:
-    """A rotated label taller than its panel runs past both ends of the frame, and in a stack the
-    two panels' labels printed over each other in the gap."""
+    """A rotated label taller than its panel runs past both ends of the frame, and in a stack the two panels' labels
+    printed over each other in the gap."""
     long = "Speedup Ratio (Repository Formulation / Bare Kernel)"
     metric = pk.speedup_series_metric([pk.Series("", (pk.KernelCell("k1", (2.0,)),), "#1155cc")], long)
     fig = pk.figure_panels([metric, metric], ["k1"], pk.Style.CI, True, "")
@@ -469,8 +461,8 @@ def test_a_y_label_taller_than_its_panel_is_fitted_to_the_panel() -> None:
 
 
 def test_a_print_size_figure_gets_the_short_print_panel() -> None:
-    """a paper figure of forty kernels is a strip 30% shorter than the authored
-    panel, and the height is the library's to set, not each caller's."""
+    """a paper figure of forty kernels is a strip 30% shorter than the authored panel, and the height is the
+    library's to set, not each caller's."""
     speed = speed_metric([pk.KernelCell("k1", (2.0,))])
     fig = pk.figure_panels([speed], ["k1"], pk.Style.CI, True, "", width_in=5.5)
     height = fig.axes[0].get_position().height * fig.get_size_inches()[1]
@@ -485,8 +477,8 @@ def test_a_print_size_figure_gets_the_short_print_panel() -> None:
     ],
 )
 def test_a_print_size_tick_is_the_compact_kernel_name(kernel: str, want: str) -> None:
-    """Forty rotated names under a text-width strip: the band is as deep as the longest, so every
-    tick spends at most ten characters on the loop itself."""
+    """Forty rotated names under a text-width strip: the band is as deep as the longest, so every tick spends at most
+    ten characters on the loop itself."""
     assert pk.compact_tick_label(kernel) == want
 
 

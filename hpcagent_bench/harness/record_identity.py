@@ -80,9 +80,9 @@ def db_shard() -> int | None:
 
 
 def base_db_path() -> str:
-    """The UNSHARDED results-DB file (``record.db_path``; relative paths anchor at the repo root, not the CWD).
-
-    Nothing writes here: it is the aggregate rebuilt from the shards by :func:`aggregate`."""
+    """Unsharded results DB file (``record.db_path``; relative paths anchor at repo root, not CWD). Nothing writes here;
+    :func:`aggregate` rebuilds it from shards.
+    """
     record = config.current().record
     configured = pathlib.Path(record.db_path)
     resolved = str(configured if configured.is_absolute() else paths.repo_root() / configured)
@@ -206,9 +206,9 @@ def snapshot_commit() -> str | None:
 
 
 def commit_tag() -> str | None:
-    """``record.commit``: the hpcagent_bench commit the setup ran, or None if unknown.
-
-    The job's code snapshot wins over the setup env's planned commit; the container cannot ask git."""
+    """``record.commit``: hpcagent_bench commit the setup ran, or None if unknown. Job code snapshot wins over setup env
+    planned commit; container cannot ask git.
+    """
     snapshot = snapshot_commit()
     if snapshot is not None:
         return snapshot
@@ -254,42 +254,26 @@ def commit_sha() -> str | None:
 
 #: The per-call point :func:`record_trajectory` reads; structural to avoid a recording <-> runner import cycle.
 class TrajectoryPoint(Protocol):
-    """One point of an episode's trajectory."""
+    @property
+    def round(self) -> int: ...
 
     @property
-    def round(self) -> int:
-        """The round of the attempt."""
-        ...
+    def tokens(self) -> int: ...
 
     @property
-    def tokens(self) -> int:
-        """The tokens spent by the attempt."""
-        ...
+    def speedup(self) -> float: ...
 
     @property
-    def speedup(self) -> float:
-        """The attempt's speedup."""
-        ...
+    def correct(self) -> bool: ...
 
     @property
-    def correct(self) -> bool:
-        """Whether the attempt was correct."""
-        ...
+    def status(self) -> RunStatus: ...
 
     @property
-    def status(self) -> RunStatus:
-        """The attempt's status."""
-        ...
+    def timing_reduction(self) -> str | None: ...
 
     @property
-    def timing_reduction(self) -> str | None:
-        """The timing reduction of the attempt's grade."""
-        ...
-
-    @property
-    def seconds(self) -> float:
-        """Seconds since the episode started."""
-        ...
+    def seconds(self) -> float: ...
 
 
 def aggregate(dest: str | None = None, sources: Sequence[str] | None = None) -> int:
@@ -309,8 +293,9 @@ def connect(path: str | None = None) -> sqlite3.Connection:
 
 
 def run_db_paths() -> list[pathlib.Path]:
-    """Every judge rank's results DB of this run: the shards beside this process's base DB and, in a run directory's
-    ``judge/rank-<k>/`` layout, every other rank's shards too."""
+    """Every judge rank's results DB of this run: shards beside this process's base DB and other ranks' shards in a run
+    directory's ``judge/rank-<k>/`` layout.
+    """
     base = pathlib.Path(base_db_path())
     rank_dirs = [base.parent]
     judge_dir = base.parent.parent
@@ -318,8 +303,6 @@ def run_db_paths() -> list[pathlib.Path]:
         rank_dirs = sorted(one for one in judge_dir.iterdir() if one.is_dir() and RANK_DIR.match(one.name))
     return [pathlib.Path(shard) for one in rank_dirs for shard in shard_paths(str(one / base.name))]
 
-
-# ---- who a grade belongs to ---------------------------------------------------------------------
 
 #: The Slurm job a judge records its episodes under.
 JOB_ENV = "SLURM_JOB_ID"
@@ -376,9 +359,9 @@ def open_episode_in_job(
     setup_language: str | None = None,
     who: Identity | None = None,
 ) -> int:
-    """The ``episodes`` id of ``episode_id`` in ``job``, its setup recorded first (the first writer fixes it).
-
-    Pass ``setup_language`` ONLY when it is the harness's own task language: a request body is agent-controlled."""
+    """``episodes`` id of ``episode_id`` in ``job``, recording its setup first (first writer fixes it). Pass
+    ``setup_language`` only when it is the harness's own task language, never from an agent-controlled body.
+    """
     who = who or identity()
     setup = setup_of(episode_id)
     results_db.ensure_setup(

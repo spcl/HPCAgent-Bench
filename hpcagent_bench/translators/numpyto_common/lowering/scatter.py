@@ -17,24 +17,14 @@ __all__ = ["ScatterAtRewriter"]
 
 
 class ScatterAtRewriter(ast.NodeTransformer):
-    """Lower ``np.<op>.at(target, idx, vals)`` (unbuffered scatter) into an
-    explicit indexed loop -- the only correct sequential form, since repeated
-    indices must accumulate (plain ``target[idx] += vals`` would not).
+    """Lower ``np.<op>.at(target, idx, vals)`` (unbuffered scatter) into an explicit indexed
+    loop, the only correct sequential form for repeated indices.
 
-        np.add.at(Lx, src, flux)      ->  for __k in range(E): Lx[src[__k]] += flux[__k]
-        np.subtract.at(Lx, dst, flux) ->  for __k in range(E): Lx[dst[__k]] -= flux[__k]
-        np.maximum.at(M, idx, v)      ->  for __k in range(E): M[idx[__k]] = max(M[idx[__k]], v[__k])
-
-    Every binary ufunc exposes ``.at``; we cover the realistic scatter ops:
-    arithmetic (add/subtract/multiply/divide -> compound assign) and
-    maximum/minimum (no compound operator -> ``t[i] = max(t[i], v)``). ``idx``
-    is either a bare index-array Name (its shape gives the trip count) or any
-    array-valued EXPRESSION whose extent :func:`iter_extent_of` can resolve
-    (a ``.reshape(-1)`` flatten, an offset ``ikb - 1``, ...); ``vals`` is an
-    array Name / expression (subscripted per element), its unary negation, or
-    a scalar constant broadcast to every iteration (azimint's counting
-    ``np.add.at(counts, bin_id, 1)``). Anything unresolvable is refused rather
-    than mis-lowered. Used by edge_laplacian, vexx_k, azimint_naive.
+    Covers arithmetic ops (add/subtract/multiply/divide -> compound assign) and
+    maximum/minimum (``t[i] = max(t[i], v)``). ``idx`` is an index-array Name or an
+    array-valued expression whose extent :func:`iter_extent_of` resolves; ``vals`` is an
+    array expression, its unary negation, or a scalar constant. Anything unresolvable is
+    refused rather than mis-lowered.
     """
 
     __slots__ = ("_n", "bool_names", "shapes", "wrapper_defs")
@@ -57,18 +47,11 @@ class ScatterAtRewriter(ast.NodeTransformer):
         wrapper_defs: dict[str, ast.expr] | None = None,
     ) -> None:
         self.shapes = shapes
-        #: Names proven boolean (:func:`collect_bool_names`) -- a boolean array
-        #: used as the index of a ``.at`` scatter is a MASK, not a gather; letting
-        #: it fall through the generalised expression path would silently scatter
-        #: through 0/1 truth values instead of refusing. Empty by default so the
-        #: unit tests that build this rewriter directly (no bool-name harvest)
-        #: keep their prior bare-Name-only behaviour.
+        #: Names proven boolean (:func:`collect_bool_names`). A boolean array as a ``.at`` index
+        #: is a MASK, not a gather; empty by default for direct rewriter tests.
         self.bool_names: AbstractSet[str] = bool_names or frozenset()
-        #: name -> its ``.reshape(-1)`` / ``np.broadcast_to(...)`` RHS, for a local
-        #: alias assigned once then read (possibly more than once) bare inside
-        #: ``.at()`` -- icon_scatter's ``vals = np.broadcast_to(...)``. Looking
-        #: through the alias lets :meth:`peel_flatten` reach the wrapped operand
-        #: the same way it does when the call sits inline at the ``.at()`` site.
+        #: name -> its ``.reshape(-1)`` / ``np.broadcast_to(...)`` RHS for a once-assigned local
+        #: alias read inside ``.at()``; lets :meth:`peel_flatten` reach the wrapped operand.
         self.wrapper_defs = wrapper_defs or {}
         self._n = 0
 
@@ -87,14 +70,9 @@ class ScatterAtRewriter(ast.NodeTransformer):
 
     @staticmethod
     def unwrap_wrapper_call(expr: ast.expr) -> ast.expr | None:
-        """The wrapped BASE operand if ``expr`` is a ``<base>.reshape(-1)`` flatten
-        (method OR the ``np.reshape(base, -1)`` function form the ``reshape``
-        normaliser rewrites method calls to earlier in the same LibNode-expand
-        phase) or a ``np.broadcast_to(base, shape)`` call; else ``None``.
-
-        The two "transparent" wrapper idioms :meth:`peel_flatten` strips.
-        Exposed so a pre-pass can find candidate ``name = <wrapper>`` aliases
-        before this rewriter runs (see :func:`lp_scatter_at`)."""
+        """The wrapped base operand of a ``<base>.reshape(-1)`` / ``np.reshape(base, -1)`` /
+        ``np.broadcast_to(base, shape)`` call, else ``None`` (used by :func:`lp_scatter_at`).
+        """
         if not (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and not expr.keywords):
             return None
         is_np = is_numpy_module(expr.func.value)
@@ -116,26 +94,14 @@ class ScatterAtRewriter(ast.NodeTransformer):
         return None
 
     def peel_flatten(self, expr: ast.expr) -> ast.expr:
-        """Strip a bare ``<base>.reshape(-1)`` flatten (method or function form)
-        or a ``np.broadcast_to(<base>, shape)`` wrapper, returning ``base``
-        (looking through one level of local-alias indirection via
-        :attr:`wrapper_defs` first).
+        """Strip a bare ``<base>.reshape(-1)`` flatten or ``np.broadcast_to(<base>, shape)`` wrapper,
+        returning ``base`` (looking through one alias indirection via :attr:`wrapper_defs`).
 
-        ``scalarize_at_iters`` scalarises a Subscript/Name/BinOp structurally but
-        has no notion of a ``reshape`` call, so a flattened index/value would
-        reach it unindexed. Rather than reimplement flat-index unravelling, let
-        the scatter loop iterate the array's OWN (pre-flatten) axes instead --
-        exactly the multi-axis nest already used for lulesh's 2-D ``nodelist``
-        index. ``np.<op>.at``'s accumulate/fold ops are commutative over repeated
-        indices, so visiting (index, value) pairs in nested-axis order instead of
-        flat order changes nothing about the result.
-
-        ``np.broadcast_to(operand, shape)`` reads IDENTICALLY to ``operand`` once
-        scalarised structurally: a size-1 (or omitted/newaxis) source axis already
-        reads index 0 under ``scalarize_at_iters``'s standard broadcast rule, so
-        the explicit target shape carries no information the scalariser needs
-        (icon_scatter's ``vals = np.broadcast_to(val[:, :, :, None], (nproma,
-        nlev, nblks, nnbr))``)."""
+        The scatter loop then iterates the pre-flatten axes structurally (no flat-index
+        unravelling needed). ``.at`` accumulate/fold ops are commutative over repeated indices, so
+        nested-axis order gives the same result; ``broadcast_to`` carries no information the
+        scalarizer's standard broadcast rule does not already use.
+        """
         if isinstance(expr, ast.Name) and expr.id in self.wrapper_defs:
             return self.peel_flatten(self.wrapper_defs[expr.id])
         base = self.unwrap_wrapper_call(expr)
@@ -187,14 +153,9 @@ class ScatterAtRewriter(ast.NodeTransformer):
         )
 
     def validate_target(self, target: ast.expr, op: str) -> ast.Name | ast.Subscript:
-        """A target is a bare Name, or a slice VIEW of one -- ``base[:, ii]``
-        (vexx_k's ``deexx[:, ii]``), numpy's own scatter-through-a-view
-        semantics, since a basic-indexing slice is a view onto the same
-        buffer. The view's lead must be full slices and scalars with EXACTLY
-        one full slice: that is the single axis the index array writes
-        through (:meth:`write_through_target`); anything else (a
-        partial/strided slice, a fancy index, more than one full-slice axis)
-        is refused by naming the form rather than mis-lowered."""
+        """A scatter target is a bare Name or a basic-index slice view of one (``base[:, ii]``) with
+        exactly one full-slice axis; anything else is refused.
+        """
         if isinstance(target, ast.Name):
             return target
         if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
@@ -211,10 +172,7 @@ class ScatterAtRewriter(ast.NodeTransformer):
     def write_through_target(
         self, target: ast.Name | ast.Subscript, idx_expr: ast.expr, ctx: ast.expr_context
     ) -> ast.Subscript:
-        """``target``'s element-write Subscript with ``idx_expr`` substituted at
-        its (single, validated) full-slice axis; every other lead component
-        (a scalar like ``ii``) passes through unchanged. For a bare-Name
-        target this is just ``target[idx_expr]``."""
+        """``target``'s element-write Subscript with ``idx_expr`` at its single full-slice axis; other lead components pass through."""
         if isinstance(target, ast.Name):
             return ast.Subscript(value=name_(target.id), slice=copy.deepcopy(idx_expr), ctx=ctx)
         lead = list(target.slice.elts) if isinstance(target.slice, ast.Tuple) else [target.slice]
@@ -233,12 +191,9 @@ class ScatterAtRewriter(ast.NodeTransformer):
         if (op not in self.AUG and op not in self.FOLD) or len(call.args) != 3:
             raise NotImplementedError(f"unsupported np.{op}.at form")
         target, idx, vals = call.args
-        # MULTI-index scatter -- the unstructured / semi-structured ICON form
-        # ``np.add.at(out, (idx2d - 1, jk, blk2d - 1), val[:, jk, :])``: the
-        # index is a TUPLE of mixed indirect-array / scalar axes. Lower to an
-        # accumulation loop nest over the (broadcast) value plane. Restricted
-        # to a Name target -- no kernel in this corpus scatters a multi-index
-        # tuple through a slice VIEW, so that combination stays refused.
+        # MULTI-index scatter (``np.add.at(out, (idx2d - 1, jk, blk2d - 1), val[:, jk, :])``):
+        # tuple of mixed indirect-array/scalar axes, lowered to a loop nest over the broadcast
+        # value plane. Restricted to a Name target (no slice-view target).
         if isinstance(idx, ast.Tuple):
             if not isinstance(target, ast.Name):
                 raise NotImplementedError(f"np.{op}.at needs a Name target for a multi-index scatter")
@@ -247,22 +202,13 @@ class ScatterAtRewriter(ast.NodeTransformer):
         self.refuse_boolean_index(idx, op)
         idx_peeled, bound = self.index_extent(idx, op)
         self._n += 1
-        # Iterate EVERY axis of the (peeled) index array (lulesh's nodelist is 2-D
-        # ``(numelem, 8)``), so the scatter is a scalar ``target[idx[k0,k1]] op=
-        # vals[k0,k1]`` -- not a leading-axis-only loop that leaves the trailing
-        # axes as unlowered slices. ``vals`` is indexed with the same iters
-        # (it broadcasts to the index shape for a 1-D target).
-        # 1-D index keeps the flat ``__sat{n}`` name (the common edge_laplacian
-        # case); a multi-D index (lulesh nodelist, or a flattened ``.reshape(-1)``
-        # peeled back to its 2-D base) suffixes one iter per axis.
+        # Iterate EVERY axis of the (peeled) index array (not leading-axis-only, which leaves
+        # trailing slices unlowered). ``vals`` uses the same iters. 1-D keeps ``__sat{n}``; multi-D
+        # suffixes one iter per axis.
         iters = [f"__sat{self._n}"] if len(bound) == 1 else [f"__sat{self._n}_{d}" for d in range(len(bound))]
         iter_nodes = [name_(i) for i in iters]
-        # A scatter whose target rows are BLOCKS rather than scalars: the index picks ONE leading
-        # axis and every remaining axis belongs to the target and the value alike. Iterated over the
-        # index alone, the body is a whole-block assignment that the emitters scalarise from the
-        # TARGET's shape, which leaves the value operand as a bare pointer with no subscript --
-        # cp2k_density_matrix_trs4's (nnz * fanout, bs, bs) contribution buffer. Extending the nest
-        # over the trailing axes keeps both sides at the same rank.
+        # Block-row scatter: iterate over the index AND the trailing target axes so value and
+        # target stay the same rank (index-only iteration leaves the value a bare pointer).
         trail: tuple[str, ...] = ()
         if isinstance(target, ast.Name):
             tshape = tuple(self.shapes.get(target.id) or ())
@@ -299,30 +245,17 @@ class ScatterAtRewriter(ast.NodeTransformer):
     def multi_index_scatter(
         self, node: ast.Expr, op: str, target: ast.Name, idx_tuple: ast.Tuple, vals: ast.expr
     ) -> ast.stmt:
-        """Lower a TUPLE-index ``np.<op>.at(out, (i0, i1, ...), vals)`` scatter.
-
-        Each tuple component is an INDIRECT axis (a 2-D index array slice such
-        as ``nbr_idx[:, :, n] - 1``) or a STRUCTURED axis (a scalar loop var /
-        constant). The value ``vals`` (e.g. ``val[:, jk, :]``) defines the
-        broadcast plane; we loop over that plane and, at each point, scalarize
-        every index component and the value via :func:`scalarize_at_iters`
-        (Slice axes consume an iter; scalar axes pass through), then accumulate
-        ``out[idx0, idx1, ...] op= val`` -- the only sequentially-correct form
-        when distinct neighbours hit the same target (duplicate-index sum)."""
-        # The iteration plane is the numpy BROADCAST of the value and every
-        # array-valued index component (icon_scatter's ``lev``/``idx``/``blk``
-        # each carry only PART of the plane -- ``lev`` alone is missing the
-        # nproma/nblks/nnbr axes an index component supplies, and vice versa --
-        # so folding every resolvable extent together, not just the first one
-        # that resolves, is required to recover the full (nproma, nlev, nblks,
-        # nnbr) plane).
+        """Lower a tuple-index ``np.<op>.at(out, (i0, i1, ...), vals)`` scatter: loop over the plane
+        ``vals`` defines, scalarise each index component and value, then accumulate
+        ``out[idx0, idx1, ...] op= val`` (sequentially correct for duplicate indices).
+        """
+        # The iteration plane is the numpy BROADCAST of the value and every array-valued index
+        # component; fold ALL resolvable extents (each may carry only part of the plane).
         self.refuse_boolean_index(vals, op)
         for comp in idx_tuple.elts:
             self.refuse_boolean_index(comp, op)
-        # Peel a ``.reshape(-1)`` flatten / ``np.broadcast_to`` wrapper (directly,
-        # or through one local-alias indirection) off every component up front,
-        # same as the single-index path -- ``scalarize_at_iters`` cannot
-        # structurally decompose either wrapper call.
+        # Peel a ``.reshape(-1)`` / ``np.broadcast_to`` wrapper (or one alias hop) off every
+        # component: ``scalarize_at_iters`` cannot decompose either wrapper call.
         vals_p = self.peel_flatten(vals)
         idx_p = [self.peel_flatten(c) for c in idx_tuple.elts]
         ext = None

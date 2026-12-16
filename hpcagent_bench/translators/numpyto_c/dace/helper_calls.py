@@ -1,6 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Bind the helper programs the inlined form keeps to their call sites: symbol vocabulary, solvable extents and the helper closure."""
+"""Bind the helper programs the inlined form keeps to their call sites: symbol vocabulary, solvable extents and the
+helper closure."""
 
 import ast
 import copy
@@ -50,7 +51,7 @@ __all__ = [
 
 @dataclasses.dataclass(slots=True)
 class HelperBinding:
-    """What one call site says about a kept helper's symbols. See :func:`helper_call_bindings`."""
+    """What one call site says about a kept helper's symbols."""
 
     aliases: dict[str, str] = dataclasses.field(default_factory=dict)
     constants: dict[str, PinnedValue] = dataclasses.field(default_factory=dict)
@@ -60,22 +61,7 @@ class HelperBinding:
 
 
 def captured_parameter_names(hkir: KernelIR, abi: list[str], args: Sequence[ast.expr]) -> list[str]:
-    """The helper parameters whose NAME the descriptors already spell for a DIFFERENT quantity.
-
-    A helper's descriptors are written in the CALLER's vocabulary while its body speaks its own
-    parameter names, and the two vocabularies can use one word twice. ``_maxpool3d(x, kernel_size,
-    stride, ...)`` is called with the POOL window for ``kernel_size`` and receives an input
-    declared ``(D - 1) * stride + 1 * (kernel_size - 1) + 1`` -- the CONV kernel and the CONV
-    stride. C and Fortran evaluate that extent at the call site, where the caller's meaning is the
-    only one in scope; a dace program turns it into a module-level ``dc.symbol`` the callee's
-    parameter of the same name then shadows, so one symbol stands for two extents.
-
-    Only a name bound to something other than the caller's own name for it qualifies -- a
-    parameter handed the caller's identically-named symbol is the same quantity twice. A name the caller does not
-    spell is captured too: the descriptors of a kept helper whose extents are two spellings of one quantity
-    (densenet121's ``_conv2d`` over ``c_in`` and ``num_input_features``) are two unrelated symbols to dace. Narrowing this
-    to the names the caller spells needs those kernels to bind first (see the kept sweep's REFUSED list).
-    """
+    """The helper parameters whose NAME the descriptors already spell for a DIFFERENT quantity."""
     extents = {s.name for s in hkir.symbols} | {d.name for d in hkir.scalars}
     spelled = {ident for arr in hkir.arrays for dim in arr.shape for ident in IDENT_RE.findall(str(dim))}
     return sorted(
@@ -86,36 +72,7 @@ def captured_parameter_names(hkir: KernelIR, abi: list[str], args: Sequence[ast.
 
 
 def helper_call_bindings(owner: KernelIR, hkir: KernelIR, pinned: dict[str, PinnedValue]) -> HelperBinding:
-    """What the helper's call site says about its symbols.
-
-    * ALIASES ``{caller's name for an extent: the helper's own name for it}``. A helper's
-      descriptors spell its extents in the CALLER's vocabulary, because the C and Fortran legs emit
-      those extents as constants and the caller is where the constant is known. A dace program is
-      shape-generic instead: ``_conv2d``'s body names ``n``, ``h``, ``w``, and a signature naming
-      ``batch_size``, ``height``, ``width`` for the same dimensions hands the frontend two symbol
-      sets it cannot prove equal -- "could not broadcast [batch_size, 3, height, width] into
-      [n, 3, h, w]". Adopting the helper's own name makes each extent inferable from its argument,
-      unless that name is one :func:`captured_parameter_names` reports, in which case the caller's
-      spelling is kept.
-    * CONSTANTS ``{the helper's name: the pinned value}``, for a symbol the call binds to one of
-      the kernel's pinned config knobs. Passed as a symbol it stays free while the callee is
-      parsed, so ``(length + 2 * padding - kernel_size) // stride + 1`` never folds to ``length``
-      and the write into a ``[n, c, length]`` out-param is refused. A pinned knob is a
-      compile-time constant in the helper for the same reason it is one in the kernel.
-    * EXPRESSIONS ``{the caller's expression for an extent: the helper's own name for it}``. A
-      helper's descriptors spell an extent the way the CALLER computes it, and the helper has a
-      parameter standing for that same quantity -- ``weight``'s ``out_channels //
-      conv_transpose_groups`` against the ``c_out_per_group`` the call passes for it. dace cannot
-      prove one equals the other, so a write into ``out[:, g * c_out_per_group : ...]`` is refused
-      for a contribution the weight sized. Respelling the shape with the parameter makes dace
-      SOLVE it from the argument instead.
-    * COLLAPSE ``{a later helper name for an extent: the first}``, for the parameters a call site
-      binds to ONE caller symbol. ``_conv2d(..., kh, kw)`` called with ``kernel_size`` twice has a
-      square kernel at THIS call site; leaving the second name standing declares the return shape
-      in terms of ``kh`` while the body still computes in ``kw``, which the frontend reads as two
-      unequal extents -- "could not broadcast [.., -kw + w + 1] into [.., -kh + w + 1]". A SCALAR
-      parameter collapses the same way, onto the symbol its argument already names.
-    """
+    """What the helper's call site says about its symbols."""
     calls = [
         node
         for node in walk_nodes(owner.tree)
@@ -133,31 +90,19 @@ def helper_call_bindings(owner: KernelIR, hkir: KernelIR, pinned: dict[str, Pinn
     binding = HelperBinding(pinned=dict(pinned))
     arguments = list(zip(abi, node.args, strict=False))
     bind_symbol_arguments(binding, arguments, own, pinned, captured)
-    # A SCALAR parameter handed the very caller symbol one of the helper's own symbols already
-    # stands for is that symbol under a second name. ``_conv_transpose2d`` takes ``stride`` by
-    # value while its return descriptor spells the same quantity ``conv_transpose_stride``, so
-    # the body mints ``oh`` from a runtime scalar while the out-param is declared from a
-    # symbol, and dace refuses the write between two extents it cannot relate. The symbol is
-    # the canonical one -- a runtime scalar cannot size a dace descriptor at all.
-    #
-    # ONE call site, because respelling a SHAPE costs nothing at a second site (dace re-solves a
-    # declared extent per call) while retiring a runtime scalar spends the value that site would
-    # have passed. A symbol the descriptors state OUTRIGHT is no exception: dace solves such a
-    # symbol from the argument while the body's own name rides along as a keyword, so both are
-    # bound -- but BOUND IS NOT EQUAL, and a ``[N]`` declaration over a body allocating
-    # ``np.empty(n)`` has its closing write refused.
+    # A SCALAR parameter handed the very caller symbol one of the helper's own symbols already stands for is that symbol
+    # under a second name.
     for pname, arg in arguments if len(calls) == 1 else []:
         if pname not in scalar_names or not isinstance(arg, ast.Name):
             continue
         canonical = binding.aliases.get(arg.id, arg.id if arg.id in own else None)
         if canonical is not None and canonical != pname:
             binding.collapse[pname] = canonical
-    # Scalars too, not only symbols: an extent the CALL SITE computes arrives as an integer
-    # scalar parameter (``c_out_per_group``) and only becomes a dc.symbol later, when
-    # render_program sees it size an array.
+    # Scalars too, not only symbols: an extent the CALL SITE computes arrives as an integer scalar parameter
+    # (``c_out_per_group``) and only becomes a dc.symbol later, when render_program sees it size an array.
     bind_caller_expressions(binding, owner.tree, arguments, own, own | scalar_names, pinned)
-    # An alias of a name to ITSELF retires the parameter it names; it is only here so a second
-    # parameter bound to the same argument collapses onto it.
+    # An alias of a name to ITSELF retires the parameter it names; it is only here so a second parameter bound to the
+    # same argument collapses onto it.
     binding.aliases = {caller: own_name for caller, own_name in binding.aliases.items() if caller != own_name}
     return binding
 
@@ -172,8 +117,8 @@ def bind_symbol_arguments(
     """Record the CONSTANTS, ALIASES and COLLAPSE of a call's bare-Name symbol arguments."""
     bound_to: dict[str, list[str]] = {}
     for pname, arg in arguments:
-        # A bare Name only: the helper's name stands for THIS extent, and an expression is not
-        # one the helper has a name for.
+        # A bare Name only: the helper's name stands for THIS extent, and an expression is not one the helper has a name
+        # for.
         if pname not in own or not isinstance(arg, ast.Name):
             continue
         if arg.id in pinned:
@@ -181,8 +126,8 @@ def bind_symbol_arguments(
         elif arg.id in own:
             bound_to.setdefault(arg.id, []).append(pname)
     for caller_name, names in bound_to.items():
-        # A CAPTURED name cannot be the one kept: the descriptors already spell the caller's
-        # quantity with it, so keeping it would leave one symbol standing for two extents.
+        # A CAPTURED name cannot be the one kept: the descriptors already spell the caller's quantity with it, so
+        # keeping it would leave one symbol standing for two extents.
         usable = [pname for pname in names if pname not in captured] or names
         binding.aliases[caller_name] = usable[0]
         for pname in names:
@@ -203,22 +148,18 @@ def bind_caller_expressions(
     for pname, arg in arguments:
         if pname not in extents or pname in binding.constants or pname in binding.collapse:
             continue
-        # A bare Name is the caller's own local for the quantity, so its DEFINITION is the
-        # expression a descriptor would have been written with.
+        # A bare Name is the caller's own local for the quantity, so its DEFINITION is the expression a descriptor would
+        # have been written with.
         recipe = caller_side_recipe(owner, arg, pinned)
         if not recipe:
             continue
-        # A recipe that folds to ONE name the helper already holds is that name: with
-        # ``groups`` pinned to 1, ``c_out_per_group = out_channels // groups`` IS
-        # ``out_channels``, and keeping both leaves the body writing ``c_out_per_group``
-        # columns into a ``bias`` declared ``out_channels`` long.
+        # A recipe that folds to ONE name the helper already holds is that name: with ``groups`` pinned to 1,
+        # ``c_out_per_group = out_channels // groups`` IS ``out_channels``, and keeping both leaves the body writing
+        # ``c_out_per_group`` columns into a ``bias`` declared ``out_channels`` long.
         if IDENT_RE.fullmatch(recipe) and recipe in own and recipe != pname:
             binding.collapse[pname] = recipe
         elif recipe in binding.expressions:
-            # TWO parameters computed the same way. Picking either respells an extent with a
-            # name the body may not use for it (a pooled width for the input width, when a
-            # pinned kernel size makes the two recipes fold alike). An ambiguous key answers
-            # for neither.
+            # TWO parameters computed the same way.
             ambiguous.add(recipe)
         else:
             binding.expressions[recipe] = pname
@@ -227,15 +168,7 @@ def bind_caller_expressions(
 
 
 def transitive_rename(mapping: dict[str, str]) -> dict[str, str]:
-    """``mapping`` with every value chased through the map to its FINAL name.
-
-    Two independent facts about the same call site can each rename the same extent, one onto
-    the other's result: resnet101's third ``_conv2d`` bottleneck conv has its scalar ``h``
-    collapse onto the caller's own ``__inl3_oh2`` (a scalar bound to another symbol), while
-    ``__inl3_oh2`` itself collapses onto ``sh1`` (its own recipe folding to a single name). A
-    one-hop rename then leaves ``__inl3_oh2`` stranded in the body -- the very name the second
-    fact just retired -- as a free variable no ``dc.symbol`` declares.
-    """
+    """``mapping`` with every value chased through the map to its FINAL name."""
     resolved: dict[str, str] = {}
     for name, first in mapping.items():
         target = first
@@ -248,25 +181,15 @@ def transitive_rename(mapping: dict[str, str]) -> dict[str, str]:
 
 
 def with_helper_vocabulary(hkir: KernelIR, binding: HelperBinding) -> KernelIR:
-    """``hkir`` with every aliased caller symbol respelled as the helper's own and then retired, and
-    every call-pinned symbol recorded as one of the helper's own constants.
-
-    A copy: the same KernelIR feeds the C and Fortran legs, where the caller's vocabulary is the
-    correct one. Only the shapes move -- the body already speaks the helper's names, which is what
-    made the two sets disagree in the first place. A COLLAPSED name is the exception: the body is
-    the only place it stands, so the rename lands there.
-    """
+    """``hkir`` with aliased caller symbols respelled to the helper's own and call-pinned symbols recorded as constants."""
     if not (binding.aliases or binding.constants or binding.collapse or binding.expressions):
         return hkir
     respelling = transitive_rename({**binding.aliases, **binding.collapse})
     collapse = {name: respelling[name] for name in binding.collapse}
 
     def respell(token: str) -> str:
-        # Whole-dimension first: a match on the caller's recipe replaces the extent outright, and
-        # respelling its identifiers one at a time would leave a different expression behind. Only
-        # a COMPOUND extent: a bare symbol is a name the helper already has, and rewriting it to a
-        # parameter that happens to equal it at this call site renames the wrong axis --
-        # ``x``'s own ``c_in`` became the group width ``c_in // groups`` reaches when groups is 1.
+        # Whole-dimension first: a match on the caller's recipe replaces the extent outright, and respelling its
+        # identifiers one at a time would leave a different expression behind.
         if len(IDENT_RE.findall(str(token))) > 1 or not IDENT_RE.fullmatch(str(token).strip()):
             named = binding.expressions.get(folded_with_constants(str(token), binding.pinned))
             if named is not None:
@@ -291,21 +214,7 @@ def with_helper_vocabulary(hkir: KernelIR, binding: HelperBinding) -> KernelIR:
 
 
 def with_solvable_extents(hkir: KernelIR) -> KernelIR:
-    """``hkir`` with every parameter extent dace cannot SOLVE replaced by one symbol of its own.
-
-    dace binds a nested ``@dc.program`` by solving the callee's symbols from the shapes its call
-    site passes, and a compound extent contributes ONE equation however many symbols it spells.
-    ``sgs_apply``'s three CSR parameters are declared ``(3 * NX - 2) * (3 * NY - 2) * (3 * NZ - 2)``
-    and ``NX * NY * NZ + 1`` over a body that names only ``N``: three equations for four unknowns,
-    and sympy answered with a one-parameter family of quadratics -- "Ambiguous values for symbols
-    in inference". A name the callee's body never reads decides nothing the callee computes, so the
-    whole extent becomes one symbol and the system is square again.
-
-    Only an extent naming something nothing else SUPPLIES is rewritten. An identifier the body
-    reads, a pinned config knob, and an identifier some other parameter declares on its own (a
-    bare ``H`` beside an ``H - 2``) are all determined already, and respelling those would retire a
-    name the body or a sibling extent still needs.
-    """
+    """``hkir`` with every parameter extent dace cannot SOLVE replaced by one symbol of its own."""
     body_names = {n.id for n in walk_nodes(hkir.tree) if isinstance(n, ast.Name)}
     bare = {str(d).strip() for a in hkir.arrays for d in a.shape if IDENT_RE.fullmatch(str(d).strip())}
     supplied = body_names | bare | set(hkir.pinned_consts) | set(hkir.inlined_consts)
@@ -332,19 +241,14 @@ def with_solvable_extents(hkir: KernelIR) -> KernelIR:
         arrays.append(dataclasses.replace(arr, shape=tuple(dims)))
     if not minted:
         return hkir
-    # A symbol the rewrite left in no shape is one dace can neither solve nor accept: passing a
-    # keyword the callee does not take is a DaceSyntaxError, so retire it here.
+    # A symbol the rewrite left in no shape is one dace can neither solve nor accept: passing a keyword the callee does
+    # not take is a DaceSyntaxError, so retire it here.
     standing = {i for a in arrays for d in a.shape for i in IDENT_RE.findall(str(d))} | body_names
     return dataclasses.replace(hkir, arrays=arrays, symbols=[s for s in hkir.symbols if s.name in standing])
 
 
 def inferred_symbols(rendered: RenderedProgram) -> set[str]:
-    """The rendered program's symbols dace reads off an ARGUMENT's shape rather than being passed.
-
-    Every identifier in a parameter annotation qualifies: the annotation is the callee's declared
-    shape, and dace solves it against the shape the call site actually passes. Passing one of these
-    explicitly is refused ("Invalid keyword argument"), so the two sets have to be exact.
-    """
+    """The rendered program's symbols dace reads off an ARGUMENT's shape rather than being passed."""
     named: set[str] = set()
     for param in rendered.params:
         annotation = param.partition(":")[2]
@@ -353,13 +257,7 @@ def inferred_symbols(rendered: RenderedProgram) -> set[str]:
 
 
 def bind_helper_call(node: ast.Call, hkir: KernelIR, rendered: RenderedProgram) -> None:
-    """Rewrite one call to a kept helper onto the signature :func:`render_program` gave it.
-
-    The call arrives in ABI order -- references then scalars, each sorted by name -- which is the
-    order the C and Fortran legs emit and has nothing to do with the dace program's parameter
-    order. Rebuild it by NAME: the rendered parameters positionally in their own order, the
-    body-only symbols as keywords, and the shape-inferred symbols dropped.
-    """
+    """Rewrite one call to a kept helper onto the signature :func:`render_program` gave it."""
     abi = hkir.abi_param_order()
     if node.keywords or len(node.args) != len(abi):
         raise ValueError(f"call to {hkir.kernel_name!r} passes {len(node.args)} arguments for the ABI order {abi}")
@@ -373,9 +271,8 @@ def bind_helper_call(node: ast.Call, hkir: KernelIR, rendered: RenderedProgram) 
         if original not in arg_of:
             raise ValueError(f"{hkir.kernel_name!r} takes {pname!r}, which its call site does not pass")
         args.append(arg_of[original])
-    # A symbol the emitter MINTED (a hoisted compound extent) has no argument slot; its recipe
-    # names the helper's own parameters, so the call site's arguments spell it. Recipes are in
-    # dependency order, so each is resolved against the ones already bound.
+    # A symbol the emitter MINTED (a hoisted compound extent) has no argument slot; its recipe names the helper's own
+    # parameters, so the call site's arguments spell it.
     bound: dict[str, ast.expr] = dict(arg_of)
     for sym, recipe in rendered.symbol_defs:
         bound.setdefault(sym, SubstituteLoads(bound).visit(ast.parse(recipe, mode="eval")).body)
@@ -405,16 +302,7 @@ def bind_helper_calls(
 
 
 def returns_removed(stmts: Sequence[ast.stmt], tail: Sequence[ast.stmt], name: str) -> list[ast.stmt]:
-    """``stmts`` followed by ``tail``, with every VALUELESS ``return`` gone.
-
-    A branch that returns drops ``tail``, which is exactly what the return said; a branch that
-    falls through carries it, so the statements after an escaping ``if`` move into both of its arms
-    rather than staying where the return would have skipped them. See :func:`body_without_returns`.
-
-    A return that carries a VALUE stays: a rank-0 helper is emitted as a by-value ``@dc.program``
-    and dace binds its result at the call site, so the return is the helper's answer rather than
-    the out-param form's terminator. The statements after it are dead in python too, and go.
-    """
+    """``stmts`` followed by ``tail``, with every VALUELESS ``return`` gone."""
     out: list[ast.stmt] = []
     for index, stmt in enumerate(stmts):
         if isinstance(stmt, ast.Return):
@@ -445,29 +333,14 @@ def rebuilt_if(stmt: ast.If, body: list[ast.stmt], orelse: list[ast.stmt]) -> as
 
 
 def without_returns(hkir: KernelIR, name: str) -> KernelIR:
-    """``hkir`` with no VALUELESS ``return`` left in its body, for a program dace calls as a callee.
-
-    A ``return`` inside a nested ``@dc.program`` returns from the CALLER: dace splices the callee's
-    ``ReturnBlock`` into the caller's own control flow, so every statement after the CALL is
-    unreachable and its outputs keep whatever the driver allocated, with nothing raised. A return
-    in tail position of the whole body is dead and goes; an earlier one becomes the branch it
-    already was, with the statements it skipped moved under the arm that reaches them. A by-value
-    return is the helper's ANSWER and stays -- see :func:`returns_removed`.
-
-    A copy: the same KernelIR feeds the C and Fortran legs, where a return is a return.
-    """
+    """``hkir`` with no VALUELESS ``return`` left in its body, for a program dace calls as a callee."""
     tree = copy.deepcopy(hkir.tree)
     tree.body = returns_removed(tree.body, [], name)
     return dataclasses.replace(hkir, tree=tree)
 
 
 def render_helper_closure(kir: KernelIR, main: RenderedProgram) -> list[tuple[KernelIR, RenderedProgram]]:
-    """Render every kept helper the kernel reaches, callees included, in definition-before-use order.
-
-    A helper is free to call a SIBLING, so the set is closed by walking what each rendered body
-    still calls. Python binds the name at call time, but emitting a callee first keeps the module
-    readable and matches what the C leg's prototypes buy there.
-    """
+    """Render every kept helper the kernel reaches, callees included, in definition-before-use order."""
     by_name = {h.kernel_name: h for h in kir.helpers}
     ordered: list[tuple[KernelIR, RenderedProgram]] = []
     done: OrderedSet[str] = OrderedSet()
@@ -478,12 +351,11 @@ def render_helper_closure(kir: KernelIR, main: RenderedProgram) -> list[tuple[Ke
         done.add(name)
         hkir = by_name[name]
         binding = helper_call_bindings(owner, hkir, kir.pinned_consts or {})
-        # Vocabulary first: a caller recipe that names one of the helper's own parameters is a
-        # better spelling for an extent than a symbol minted for it.
+        # Vocabulary first: a caller recipe that names one of the helper's own parameters is a better spelling for an
+        # extent than a symbol minted for it.
         settled = with_solvable_extents(with_helper_vocabulary(hkir, binding))
-        # Returns go before render_program, not after: the duplication this can make of the
-        # statements past a branch rebinds a view, and the passes that version such a rebinding run
-        # in there.
+        # Returns go before render_program, not after: the duplication this can make of the statements past a branch
+        # rebinds a view, and the passes that version such a rebinding run in there.
         rendered = render_program(without_returns(settled, name), name, kir.helpers, nested=True)
         for callee in called_helpers(rendered.body, kir.helpers):
             visit(hkir, callee)
@@ -532,12 +404,7 @@ def full_slice_target(target: ast.expr) -> str | None:
 def output_write_extents(
     main: RenderedProgram, declared: dict[str, tuple[str, ...]], pinned: dict[str, PinnedValue] | None = None
 ) -> list[tuple[str, str, list[str], list[str]]]:
-    """``(array, workspace, declared extents, workspace extents)`` per whole-array copy in ``main``.
-
-    One entry per ``<declared array>[:] = <workspace>`` the kernel performs, with the pinned knobs
-    already substituted into both sides. The two extent lists are the same quantity spelled by the
-    MANIFEST and by the reference's own body, which is what makes them comparable at all.
-    """
+    """``(array, workspace, declared extents, workspace extents)`` per whole-array copy in ``main``."""
     literals = {name: str(value) for name, value in (pinned or {}).items()}
     allocated = allocation_shapes(main.body)
     pairs: list[tuple[str, str, list[str], list[str]]] = []

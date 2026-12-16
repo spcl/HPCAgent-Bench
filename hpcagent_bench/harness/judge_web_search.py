@@ -53,8 +53,6 @@ if TYPE_CHECKING:
 
 @dataclass(slots=True)
 class SearchResult:
-    """One search engine result."""
-
     title: str
     url: str
     snippet: str
@@ -62,8 +60,6 @@ class SearchResult:
 
 @dataclass(slots=True)
 class CrawledPage:
-    """One crawled result page."""
-
     title: str
     url: str
     snippet: str
@@ -166,7 +162,6 @@ def get_json(url: str, params: dict[str, str], timeout: float) -> dict[str, Any]
 
 
 def call_serpapi(query: str, max_results: int, timeout: float) -> list[SearchResult]:
-    """Search Google through SerpAPI."""
     api_key = os.environ.get("SERPAPI_API_KEY", "").strip()
     serpapi_url = os.environ.get("SERPAPI_URL", "https://serpapi.com/search.json").strip()
     if not api_key and "localhost" not in serpapi_url and "127.0.0.1" not in serpapi_url:
@@ -234,7 +229,6 @@ async def collect_arun_many(
 async def crawl_with_crawl4ai(
     results: Iterable[SearchResult], query: str, max_pages: int, max_chars: int
 ) -> list[CrawledPage]:
-    """Crawl the top result pages with Crawl4AI."""
     fake = os.environ.get("WEBSEARCH_FAKE_CRAWL_JSON", "").strip()
     if fake:
         debug("using WEBSEARCH_FAKE_CRAWL_JSON instead of Crawl4AI")
@@ -449,7 +443,6 @@ def run_web_search(
     max_chars_per_page: int | None = None,
     timeout: float | None = None,
 ) -> dict[str, Any]:
-    """Search, crawl and answer one query."""
     seconds = timeout if timeout is not None else float(os.environ.get("WEBSEARCH_TIMEOUT_SECONDS", "60"))
     result_count = max_results if max_results is not None else env_int("WEBSEARCH_MAX_RESULTS", 5)
     page_count = max_pages if max_pages is not None else env_int("WEBSEARCH_MAX_PAGES", 3)
@@ -467,7 +460,6 @@ def run_web_search(
 
 
 def main() -> int:
-    """Command line: run one web search query."""
     parser = argparse.ArgumentParser(description="Run one WebSearch query via SerpAPI, Crawl4AI, and vLLM/OpenAI chat.")
     parser.add_argument("--query", required=True, help="Question/query to answer.")
     parser.add_argument("--env-file", help="Optional .env path. Defaults to ./env then judge/.env.")

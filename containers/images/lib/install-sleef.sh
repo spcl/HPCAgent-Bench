@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# SLEEF, the vector math library, built from a pinned release into PREFIX (default /usr/local): shared and static
-# libsleef and libsleefgnuabi (the _ZGV* vector-ABI names gcc and clang call). Alloy's matrix offers it next to glibc's
-# libmvec, and a scope that picks it links a private copy from the static archive (alloy-workspace A7), so the image
-# needs both forms. No DFT, quad, or tests: minutes, not hours.
-#
-#   install-sleef.sh [PREFIX]          JOBS=<n> parallel compiles (default nproc)
+# Build SLEEF shared and static libsleef/libsleefgnuabi into PREFIX (default /usr/local); the vector ABI
+# is used beside libmvec and static archives are linked privately. Usage: install-sleef.sh [PREFIX]; JOBS=<n>.
 set -euo pipefail
 
 # No core files from a crashing compiler or probe in the build tree.

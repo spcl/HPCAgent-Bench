@@ -1,12 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The SC15 benchmarking rules, as checks a figure cannot get past silently.
-
-From Hoefler and Belli, "Scientific Benchmarking of Parallel Computing Systems", SC15. A rule that
-lives in a style guide is a rule a figure breaks without anyone noticing: the plot still renders and
-the numbers still look plausible. These pin that each rule fails loudly, and that it fails on the
-thing it is actually about rather than on the absence of data.
-"""
+"""The SC15 benchmarking rules, as checks a figure cannot get past silently."""
 
 import pandas as pd
 import pytest
@@ -19,8 +13,7 @@ def ratios(**extra: list[float]) -> pd.DataFrame:
 
 
 def test_rule_4_refuses_a_ratio_with_no_costs_behind_it() -> None:
-    """1.4x on a 3 ms kernel and 1.4x on a 3 s one are different results, and the ratio cannot tell
-    them apart."""
+    """1.4x on a 3 ms kernel and 1.4x on a 3 s one are different results, and the ratio cannot tell them apart."""
     with pytest.raises(rules.RuleViolation, match="Rule 4"):
         rules.require_costs(ratios(), "speedup", ("baseline_ms", "candidate_ms"))
 
@@ -61,6 +54,6 @@ def test_rule_5_catches_interval_ends_the_wrong_way_round() -> None:
 
 
 def test_declaring_the_data_deterministic_is_the_only_way_past_rule_5() -> None:
-    """The paper's own escape hatch, and it is an ASSERTION about the measurement rather than a
-    way around the check -- the caption then has to say so too."""
+    """The paper's own escape hatch, and it is an ASSERTION about the measurement rather than a way around the check
+    -- the caption then has to say so too."""
     assert rules.require_interval(ratios(), "speedup", "low", "high", deterministic=True) is not None

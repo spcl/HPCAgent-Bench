@@ -98,7 +98,7 @@ of a large image tree through fuse-overlayfs is consistent with every symptom. T
 `Transport endpoint is not connected` on `/opt/venv` is the teardown unmounting the image under exiting
 processes, not the cause.
 
-**What we do.** The agent container runs read-only (`writable = false`, set by `derived_edf` in
+**Workaround.** The agent container runs read-only (`writable = false`, set by `derived_edf` in
 `hpcagent_bench/cluster/container_runtime.sh`), with the node's own `/tmp` bound in. Agents write only to bind
 mounts and to the per-agent tmpfs the seal gives each one, so a stray write fails at once with `EROFS`. A run
 that still sees no change under its agent and judge folders for `AGENT_STALL_ABORT_SECONDS` (default 3600) is
@@ -139,7 +139,7 @@ for numerical tolerance against a reference, not only for throughput.
   which re-exports the layer's `NCCL_NET_GDR_LEVEL=LOC` over the hook's PHB. Check the NCCL log
   (`vllm/nccl.<host>.<pid>.log`): `set by environment to LOC`, `use ring ... GDR 0`, and channels `via NET/AWS
   Libfabric/<n>` without `/GDRDMA`. The hook sets other values the same way (`NCCL_MIN_NCHANNELS=112`,
-  `FI_MR_CACHE_MAX_COUNT`, `FI_CXI_RDZV_*`, `FI_CXI_SAFE_DEVMEM_COPY_THRESHOLD`); any of them we want different
+  `FI_MR_CACHE_MAX_COUNT`, `FI_CXI_RDZV_*`, `FI_CXI_SAFE_DEVMEM_COPY_THRESHOLD`); any that must differ
   goes on the server command as well.
 - **GPU-direct RDMA: what could fix it (open, 11-19).** RCCL under HIP always asks for a flush after a GPU-direct
   receive (`ncclTopoNeedFlush` sets it unconditionally, `src/graph/paths.cc`). It flushes through the plugin's
@@ -157,11 +157,11 @@ for numerical tolerance against a reference, not only for throughput.
   11-19 (job 754804, two nodes, 20 iterations each, judge EDF): 15 of the 17 runs are correct, zero wrong
   elements, among them plain PHB with every channel `via NET/.../GDRDMA`, PHB with address churn, and LOC. The two
   others give no verdict: `FI_MR_CACHE_MONITOR=memhooks` was killed before printing one, and
-  `OFI_NCCL_PROTOCOL=RDMA` fails the first `all_reduce` with `ncclSystemError`; neither is a setting we use. The
+  `OFI_NCCL_PROTOCOL=RDMA` fails the first `all_reduce` with `ncclSystemError`; neither is a setting in use. The
   corruption did not reproduce in the judge's configuration, so the judge and agent EDFs keep GDR on; serving keeps
   `LOC`, which is where it was seen.
 - **TCP fallback.** Without the plugin RCCL runs over TCP: correct, several times slower, no error.
-  `grep -a "Using network" server-0.log` must say `AWS Libfabric`; our EDFs set `NCCL_NET_PLUGIN=ofi` so a
+  `grep -a "Using network" server-0.log` must say `AWS Libfabric`; the EDFs set `NCCL_NET_PLUGIN=ofi` so a
   missing plugin is an error instead.
 - **Split groups.** Any SGLang/vLLM option that enables split process groups hangs init on this RCCL build.
   No serving setup passes one. `VLLM_DISTRIBUTED_USE_SPLIT_GROUP` is a vLLM variable that SGLang never reads,

@@ -1,21 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A tuple-returning helper is spliced even when it computes locals first, or is called by a sibling.
-
-A helper returning several values has no ABI to be called across -- C has one return slot -- so it is
-spliced into each call site as one expression instead. Two things stopped that happening, and each
-cost whole kernels their DaCe program rather than degrading anything visible:
-
-* the splice needed a body that ONLY returns, and the useful helpers compute index locals first
-  (``_tap_span`` binds ``offset``, ``rhs`` and its bounds, interleaved with the guards that bail);
-* call sites were searched in the kernel body alone, and ``_tap_span`` is called only from
-  ``_conv_transpose3d`` -- a sibling helper -- so the splice declined and left it a real function
-  that nothing could reach.
-
-The load-bearing test is the last one. Folding a chain of locals into three guarded returns is a
-rewrite that is easy to get subtly wrong -- an off-by-one in a bound reads as a plausible program --
-so the folded expression is evaluated against the original function over the whole parameter space.
-"""
+"""A tuple-returning helper is spliced even when it computes locals first, or is called by a sibling."""
 
 import ast
 import itertools
@@ -48,8 +33,6 @@ def parse(src: str) -> ast.FunctionDef:
 
 
 def test_a_docstring_does_not_stop_the_fold() -> None:
-    """The docstring is an ``Expr`` and it is the FIRST statement, so a fold that stopped at the
-    first non-assignment folded nothing at all and every helper below looked unfoldable."""
     folded = folded_straight_line(parse(TAP_SPAN).body)
     assert [type(s).__name__ for s in folded] == ["If", "If", "Return"]
 
@@ -57,14 +40,13 @@ def test_a_docstring_does_not_stop_the_fold() -> None:
 @pytest.mark.parametrize(
     "helper",
     [
-        # One substitution cannot stand for two values, so a name bound twice refuses outright rather
-        # than folding whichever binding it saw last.
+        # One substitution cannot stand for two values, so a name bound twice refuses outright rather than folding
+        # whichever binding it saw last.
         "def f(a):\n    t = a + 1\n    t = t * 2\n    return t, t\n",
-        # A local reassigned inside a branch is live differently on each path; substituting its first
-        # value into the reads after the branch would silently compute the wrong bound.
+        # A local reassigned inside a branch is live differently on each path; substituting its first value into the
+        # reads after the branch would silently compute the wrong bound.
         "def f(a, c):\n    t = a + 1\n    if c:\n        t = 0\n    return t, t\n",
-        # Only assignments, guards and returns. A loop has no single-expression form, and guessing one
-        # would splice a body that does not run.
+        # Only assignments, guards and returns.
         "def f(a, n):\n    t = a\n    for i in range(n):\n        t = t + i\n    return t, t\n",
     ],
     ids=["rebound_local", "guard_rebinds_a_folded_local", "statement_the_fold_cannot_express"],
@@ -75,10 +57,7 @@ def test_a_helper_the_fold_cannot_express_declines(helper: str) -> None:
 
 @pytest.mark.parametrize("stride", [1, 2, 3])
 def test_the_folded_expression_computes_what_the_helper_computes(stride: int) -> None:
-    """The whole point. Every path through ``_tap_span`` -- both bail-outs and the live one -- over
-    the parameter space a transposed convolution actually reaches. A fold that is merely shorter,
-    or that gets one bound off by one, emits a plausible kernel that quietly writes the wrong
-    slice, so agreement is checked rather than assumed."""
+    """The whole point."""
     fn = parse(TAP_SPAN)
     scope: dict = {}
     scope.update({"min": min})

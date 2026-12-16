@@ -1,10 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""hpcagent_bench.tags: a study tag is the file ``tags/<tag>.yaml`` listing its kernel names.
-
-Every test points ``tags.TAGS_DIRS`` at its own temp folder and clears ``tags.index``'s cache, so
-none of them read or write the real tag folder and none race a concurrently running test.
-"""
+"""hpcagent_bench.tags: a study tag is the file ``tags/<tag>.yaml`` listing its kernel names. Every test points
+``tags.TAGS_DIRS`` at its own temp folder and clears ``tags.index``'s cache."""
 
 import pathlib
 from collections.abc import Iterator

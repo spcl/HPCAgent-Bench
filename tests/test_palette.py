@@ -1,11 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Identity in a figure: colour is the skill packet, shape is the model.
-
-The properties that matter are the ones a reader relies on without being told: the same packet is
-the same colour in every figure, dropping a series does not repaint the survivors, a combination
-reads as its lead packet's family, and identity is never carried by colour alone.
-"""
+"""Identity in a figure: colour is the skill packet, shape is the model."""
 
 from collections.abc import Callable
 
@@ -16,8 +11,8 @@ from hpcagent_bench.stats import palette
 
 
 def test_every_registered_packet_has_a_name() -> None:
-    """A packet a figure can colour must also be a packet it can label; an unnamed one would put a
-    raw tag like `cpf-cpu` on a legend."""
+    """A packet a figure can colour must also be a packet it can label; an unnamed one would put a raw tag like
+    `cpf-cpu` on a legend."""
     coloured = set(palette.hue_order("packets"))  # first: it registers the plugins' packets
     named = {key for key, entry in vocabulary.PACKETS.entries.items() if entry.name}
     assert coloured <= named, sorted(coloured - named)
@@ -27,8 +22,8 @@ def test_every_registered_packet_has_a_name() -> None:
 
 
 def test_the_control_has_a_name_and_a_neutral_colour() -> None:
-    """No packet is a condition, so it is drawn and labelled like one -- neutral, because it is the
-    reference every treatment is read against rather than one more colour among them."""
+    """No packet is a condition, so it is drawn and labelled like one -- neutral, because it is the reference every
+    treatment is read against rather than one more colour among them."""
     assert vocabulary.PACKETS.entries[""].name == "No Skill Packet"
     assert palette.color("") == palette.control_color()
     assert palette.control_color() not in palette.hues()
@@ -61,8 +56,8 @@ def test_each_extra_packet_is_one_step_lighter() -> None:
 
 
 def test_the_ramp_is_tab20_dark_first_and_every_slot_is_distinct() -> None:
-    """One global palette, matplotlib's tab20, taken dark half first: reading tab20 straight
-    through spends the second colour of a figure on a pale wash of its first."""
+    """One global palette, matplotlib's tab20, taken dark half first: reading tab20 straight through spends the
+    second colour of a figure on a pale wash of its first."""
     ramp = palette.hues()
     assert len(set(ramp)) == len(ramp) == 40
     assert ramp[:3] == (palette.tab20_slot(0), palette.tab20_slot(2), palette.tab20_slot(4))
@@ -90,8 +85,8 @@ def test_no_registered_packet_shares_a_slot_with_another() -> None:
 def test_an_unregistered_entity_is_stable_and_warns(
     lookup: Callable[[str], object], unknown: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A new entity must not break a plot, and must not get a different colour or shape in two runs of
-    the same script -- which `hash()` would, being salted by PYTHONHASHSEED."""
+    """A new entity must not break a plot, and must not get a different colour or shape in two runs of the same
+    script -- which `hash()` would, being salted by PYTHONHASHSEED."""
     with caplog.at_level("WARNING"):
         first = lookup(unknown)
     assert first == lookup(unknown)
@@ -99,19 +94,15 @@ def test_an_unregistered_entity_is_stable_and_warns(
 
 
 def test_two_entities_sharing_a_colour_in_one_figure_warn(caplog: pytest.LogCaptureFixture) -> None:
-    """The ramp still wraps for a kind with more entities than its forty slots, and
-    wrapping is only safe while the wrapped pair never share a figure. Driven through the guard
-    itself rather than through a pair that happens to wrap today, so the guard keeps being tested
-    on the day the registry grows."""
+    """The ramp still wraps for a kind with more entities than its forty slots, and wrapping is only safe while the
+    wrapped pair never share a figure."""
     with caplog.at_level("WARNING"):
         palette.warn_on_collision({"cpf-cpu": palette.color("cpf-cpu"), "twin": palette.color("cpf-cpu")}, "packet")
     assert "both draw" in caplog.text
 
 
 #: The published colours, pinned by value. A colour is the entry's registration slot, so registering a new entry
-#: anywhere but last repaints figures already drawn; this table fails naming the entity whose colour moved. A new
-#: entity is added here in the commit that registers it; a changed value is a deliberate repaint (regenerate the
-#: figures). Repainted in v0.2.1 when slots became registration order (pages first).
+#: anywhere but last repaints figures already drawn.
 PUBLISHED_PACKET_COLORS = {
     "": "#4d4d4d",
     "cpf-cpu": "#ff7f0e",
@@ -132,8 +123,7 @@ PUBLISHED_PACKET_COLORS = {
     "cpf-gpu-bare": "#d6616b",
 }
 
-#: Models are assigned from the front of `markers`, standalone optimizers from the back, so a new
-#: model shifts neither.
+#: Models are assigned from the front of `markers`, standalone optimizers from the back, so a new model shifts neither.
 PUBLISHED_MODEL_MARKERS = {
     "qwen38": "o",
     "oss120b": "s",
@@ -176,9 +166,9 @@ def test_an_alias_wears_what_it_aliases() -> None:
 
 
 def test_every_registered_treatment_wears_its_own_shape_and_none_wears_the_control_circle() -> None:
-    """ "repository" and "perf playbook" drew the same plus. The shape of a packet or
-    a harness comes from one registry pool, one per treatment, so two treatments can never be told
-    apart by colour alone -- colour is the model's."""
+    """ "repository" and "perf playbook" drew the same plus. The shape of a packet or a harness comes from one
+    registry pool, one per treatment, so two treatments can never be told apart by colour alone -- colour is the
+    model's."""
     table = palette.shape_table()
     shapes = list(table.values())
     assert len(shapes) == len(set(map(repr, shapes))), table
@@ -188,8 +178,8 @@ def test_every_registered_treatment_wears_its_own_shape_and_none_wears_the_contr
 
 
 def test_a_packets_shape_does_not_move_when_a_later_treatment_is_registered() -> None:
-    """Append-only: the pool is handed out in file order (harnesses, then packets), so the first
-    harness keeps the pool's first shape no packet pins with ``marker:``, whatever is registered after it."""
+    """Append-only: the pool is handed out in file order (harnesses, then packets), so the first harness keeps the
+    pool's first shape no packet pins with ``marker:``, whatever is registered after it."""
     first = palette.hue_order("harnesses")[0]
     pinned = {d.marker for d in palette.registry().packet_defs.values() if d.marker}
     pool = [shape for shape in palette.registry().shapes if shape != palette.CONTROL_MARKER and shape not in pinned]
@@ -197,8 +187,8 @@ def test_a_packets_shape_does_not_move_when_a_later_treatment_is_registered() ->
 
 
 def test_a_control_is_the_hollow_circle_in_a_lighter_shade_of_its_models_colour_in_every_figure() -> None:
-    """one shape and one shade rule for "no packet" in every figure, so a reader
-    learns it once. Each figure module reads it from the palette instead of keeping its own copy."""
+    """one shape and one shade rule for "no packet" in every figure, so a reader learns it once. Each figure module
+    reads it from the palette instead of keeping its own copy."""
     from hpcagent_bench.stats.figures import scaling
 
     style = scaling.series_style("", "qwen38")
@@ -210,8 +200,7 @@ def test_a_control_is_the_hollow_circle_in_a_lighter_shade_of_its_models_colour_
 
 @pytest.mark.parametrize("step", [1, 2])
 def test_repeated_series_of_one_model_are_close_shades_of_its_colour_not_other_hues(step: int) -> None:
-    """A model drawn several times stays recognisably one model: its shades keep the hue and only
-    get lighter."""
+    """A model drawn several times stays recognisably one model: its shades keep the hue and only get lighter."""
     import colorsys
 
     import matplotlib.colors

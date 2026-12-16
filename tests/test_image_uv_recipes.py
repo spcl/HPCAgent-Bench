@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Image recipes install Python only through uv sync from uv.lock (source-built groups in the image, the rest at
-job start). Static."""
+"""Image recipes install Python only through uv sync from uv.lock (source-built groups in the image, the rest at job
+start). Static."""
 
 import pathlib
 import re
@@ -140,8 +140,8 @@ def test_the_amd_image_builds_cupy_from_its_group_after_the_numpy_rebuild() -> N
 
 
 def test_the_installed_relayout_ships_no_kernel_sources() -> None:
-    """relayout up to 0.4.x shipped hand-written ports of benchmark kernels as package data, which an agent's venv had
-    to prune. From 0.5.0 (the floor) the wheel carries none, so no venv holds them."""
+    """relayout up to 0.4.x shipped hand-written ports of benchmark kernels as package data, which an agent's venv
+    had to prune. From 0.5.0 (the floor) the wheel carries none, so no venv holds them."""
     assert not (pathlib.Path(relayout.__file__).parent / "corpus").exists()
 
 

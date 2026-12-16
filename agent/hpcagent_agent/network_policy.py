@@ -1,10 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The network an agent may reach (``agent.network``, ``HPCAGENT_BENCH_AGENT_NETWORK``): ``none`` (the default: the
-judge and the model endpoint only), ``allowlist`` (those plus ``agent.network_allow``) or ``open`` (the host's
-network). The tools, the driver and the episode record all read the policy from here, so what an agent is offered,
-what it can reach and what its record says agree. A benchmark whose sources are public is otherwise one ``git clone``
-away from its own references."""
+"""The network an agent may reach (``agent.network``, ``HPCAGENT_BENCH_AGENT_NETWORK``): ``none`` (default: judge
+and model endpoint only), ``allowlist`` (those plus ``agent.network_allow``) or ``open`` (the host's network).
+Tools, driver and episode record all read the policy from here so they agree."""
 
 import enum
 import os
@@ -116,12 +114,11 @@ def allowed_endpoints(services: Iterable[str], environ: Mapping[str, str] = os.e
 
 
 def unrelayable(urls: Iterable[str], environ: Mapping[str, str] = os.environ) -> str | None:
-    """Why the setup's policy cannot serve these service URLs (the judge, the model endpoint), None when it can.
+    """Why the setup's policy cannot serve these service URLs, None when it can.
 
-    An isolating policy relays plain ``http://`` endpoints only, so a hosted ``https://`` model cannot be reached
-    from an isolated worker. Asked by the launch script and by the driver before either waits on a service: the
-    refusal is one message at the start of the job, not one failed agent after another. A misspelled policy or
-    allowlist raises ``ValueError`` here, for the same reason."""
+    Isolating policies relay plain ``http://`` endpoints only, so a hosted ``https://`` model is unreachable.
+    Called by the launch script and driver before waiting on services so the refusal is one message up front;
+    a misspelled policy or allowlist raises ``ValueError``."""
     policy = current(environ)
     extra_endpoints(environ)
     if not policy.isolated:

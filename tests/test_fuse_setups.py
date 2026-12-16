@@ -62,10 +62,8 @@ def test_setups_that_differ_in_a_job_level_key_are_refused(tmp_path: pathlib.Pat
 
 
 def test_the_fused_job_takes_its_own_setup_name_and_each_overlay_keeps_its_setups(tmp_path: pathlib.Path) -> None:
-    """prepare_job.sh reads the job's SETUP before any overlay: the job carries its own name, and the name of one
-    of its setups is refused (a worker's episode ids would read as the job's). ``prepare_job.sh`` sources the job lines
-    before the overlay: a shared ``X=${LANGUAGE}`` there would read the language before the setup sets it, so it goes
-    into each overlay."""
+    """prepare_job.sh reads the job's SETUP before any overlay: the job carries its own name, and the name of one of
+    its setups is refused (a worker's episode ids would read as the job's)."""
     experiments = tmp_path / "experiments"
     a = rendered(experiments, "s-a", ["LANGUAGE=c", "TAG=${LANGUAGE}-run"], ["k1"])
     b = rendered(experiments, "s-b", ["LANGUAGE=hip", "TAG=${LANGUAGE}-run"], ["k2"])
@@ -85,7 +83,7 @@ def test_the_fused_job_takes_its_own_setup_name_and_each_overlay_keeps_its_setup
 
 def test_a_fused_job_gets_one_judge_node_per_forty_agents_it_runs_at_once(tmp_path: pathlib.Path) -> None:
     """Three setups of 40 kernels on two 60-agent nodes run 120 agents at once: three judge nodes, not the setups'
-    one, so their first grades do not queue past the agents' judge wait. Scaling judges keep their own count."""
+    one, so their first grades do not queue past the agents' judge wait."""
     experiments = tmp_path / "experiments"
     sizing = ["AGENT_NODES=2", "AGENTS_PER_NODE=60", "AGENTS_PER_JUDGE_NODE=40"]
     kernels = [f"k{i}" for i in range(40)]

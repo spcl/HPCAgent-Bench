@@ -1,16 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A kept helper is emitted as its OWN ``@dc.program``, not inlined into the kernel.
-
-DaCe's frontend binds a nested program call and rebinds the callee's shape symbols per call site,
-so one shape-generic helper serves call sites of different extents. Refusing the un-inlined form
-would send every level-3 kernel back through :func:`emit_with_inline_fallback` -- specialising the
-helper to one call site's shapes and recopying its body once per call, or, where no inlinable
-shape exists, emitting no program at all.
-
-These tests pin the emitted TEXT, because the shape of the module is the thing under test: which
-programs it declares, and how the call reaches each one.
-"""
+"""A kept helper is emitted as its OWN ``@dc.program``, not inlined into the kernel. DaCe's frontend binds a nested
+program call and rebinds the callee's shape symbols per call site."""
 
 import ast
 import importlib
@@ -25,9 +16,8 @@ from hpcagent_bench.translators.numpyto_c.dace.emit import emit_dace
 from hpcagent_bench.translators.numpyto_common.frontend import parse_kernel
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR
 
-#: An early ``return`` is what makes a helper non-inlinable, so ``_scale`` stays a real call. It is
-#: called TWICE on differently-shaped arguments, which is the case inlining cannot serve with one
-#: body and a nested ``@dc.program`` can.
+#: An early ``return`` is what makes a helper non-inlinable, so ``_scale`` stays a real call. It is called TWICE on
+#: differently-shaped arguments.
 TWO_EXTENTS = """import numpy as np
 
 
@@ -46,11 +36,8 @@ def k(a, b, oa, ob):
 """
 
 
-#: The second shape this class comes in, and the one the corpus carries: a helper whose OWN
-#: parameters name the dimensions its caller also names. ``_pool`` says ``n, c, h, w`` where the
-#: kernel says ``batch_size, channels, height, width`` -- one quantity per pair, two spellings
-#: each -- and which spelling survives is ONE decision that has to reach the descriptors and the
-#: body together. ``max_pooling_2d`` and ``conv_transpose2d_max_pool_hardtanh_mean_tanh`` are this.
+#: The second shape this class comes in, and the one the corpus carries: a helper whose OWN parameters name the
+#: dimensions its caller also names.
 SHADOWED_EXTENTS = """import numpy as np
 
 
@@ -68,8 +55,8 @@ def k(x, out, batch_size, channels, height, width):
     out[:] = _pool(x, batch_size, channels, height, width)
 """
 
-#: The manifest :func:`kernel_ir` writes for :data:`TWO_EXTENTS`; a scenario names only what it
-#: changes. ``arrays`` also decides the symbols, because the emitter reads them off the extents.
+#: The manifest :func:`kernel_ir` writes for :data:`TWO_EXTENTS`; a scenario names only what it changes. ``arrays`` also
+#: decides the symbols, because the emitter reads them off the extents.
 TWO_EXTENT_ARRAYS = {"a": "(N,)", "b": "(2 * N,)", "oa": "(N,)", "ob": "(2 * N,)"}
 SHADOWED_ARRAYS = {"x": "(batch_size, channels, height, width)", "out": "(batch_size, channels, height, width)"}
 
@@ -160,8 +147,8 @@ def test_a_kept_helper_gets_its_own_program(two_extent_module: str) -> None:
     helpers = sorted(n for n in declared if n != "k")
     assert helpers, "the helper was inlined away; the module declares only the kernel"
     assert all(n.startswith("_scale") for n in helpers), helpers
-    # Both call sites survive as CALLS. Inlining is what would replace each with a copy of the
-    # helper's loop, once per call.
+    # Both call sites survive as CALLS. Inlining is what would replace each with a copy of the helper's loop, once per
+    # call.
     kernel_text = ast.unparse(declared["k"])
     calls = [
         node.func.id
@@ -173,11 +160,8 @@ def test_a_kept_helper_gets_its_own_program(two_extent_module: str) -> None:
 
 
 def test_a_helper_takes_its_data_positionally_and_its_symbols_by_keyword(two_extent_module: str) -> None:
-    """dace solves a symbol that appears in a parameter's declared shape from the argument and
-    refuses it as a keyword ("Invalid keyword argument"); a symbol that appears only in the body is
-    required, and passing one positionally makes the frontend index its parameter-name list with
-    the argument's position (``IndexError``). So: no inferable symbol passed, nothing else by
-    keyword, and no symbol positional."""
+    """dace solves a symbol that appears in a parameter's declared shape from the argument and refuses it as a
+    keyword ("Invalid keyword argument")."""
     declared = programs(two_extent_module)
     for name, fn in declared.items():
         if name == "k":
@@ -194,10 +178,7 @@ def test_a_helper_takes_its_data_positionally_and_its_symbols_by_keyword(two_ext
                 continue
             assert len(call.args) == len(params), f"{name}: {len(call.args)} positional for {params}"
             passed = {kw.arg for kw in call.keywords}
-            # EXACTLY the symbols the body needs and no annotation provides. Asserting merely that
-            # something is passed said more than the contract does: a helper all of whose symbols
-            # are inferable needs no keyword at all, and demanding one made this fail for an
-            # emission that was correct.
+            # EXACTLY the symbols the body needs and no annotation provides.
             body_names = {n.id for stmt in fn.body for n in ast.walk(stmt) if isinstance(n, ast.Name)}
             needed = (body_names & module_symbols(two_extent_module)) - annotated - set(params)
             assert passed == needed, f"{name}: passes {sorted(passed)} for body-only symbols {sorted(needed)}"
@@ -206,11 +187,8 @@ def test_a_helper_takes_its_data_positionally_and_its_symbols_by_keyword(two_ext
 
 
 def test_the_helper_signature_is_spelled_in_the_helper_own_symbols(two_extent_module: str) -> None:
-    """A helper's descriptors arrive in the CALLER's vocabulary, because the C and Fortran legs
-    emit its extents as constants there. A dace program is shape-generic, and a signature naming
-    the caller's symbol for a dimension whose body names its own leaves the frontend two symbol
-    sets it cannot relate: "could not broadcast [batch_size, 3, height, width] into [n, 3, h, w]".
-    """
+    """A helper's descriptors arrive in the CALLER's vocabulary, because the C and Fortran legs emit its extents as
+    constants there."""
     declared = programs(two_extent_module)
     for name, fn in declared.items():
         if name == "k":
@@ -223,16 +201,14 @@ def test_the_helper_signature_is_spelled_in_the_helper_own_symbols(two_extent_mo
             for ident in (n.id for n in ast.walk(arg.annotation) if isinstance(n, ast.Name))
         }
         params = {arg.arg for arg in fn.args.args}
-        # Every extent the signature names is either the helper's own or a module symbol the body
-        # never reads under a different name -- never a second name for a dimension the body has one for.
+        # Every extent the signature names is either the helper's own or a module symbol the body never reads under a
+        # different name -- never a second name for a dimension the body has one for.
         assert not (annotated & body & params), f"{name}: {sorted(annotated & body & params)} is both data and extent"
 
 
 def test_a_helper_declares_and_computes_in_one_vocabulary(shadowed_module: str) -> None:
-    """A helper whose own parameters shadow the caller's names for the same dimensions ends up with
-    ONE module symbol per dimension. Two half-applied renames -- the descriptors respelled
-    caller->helper while the body is respelled helper->caller -- leave ``[batch_size, c, h, w]``
-    over a body computing in ``channels``/``height``/``width``, and the frontend refuses that."""
+    """A helper whose own parameters shadow the caller's names for the same dimensions ends up with ONE module symbol
+    per dimension."""
     declared = programs(shadowed_module)
     symbols = module_symbols(shadowed_module)
     for name, fn in declared.items():
@@ -281,11 +257,8 @@ def test_the_emitted_module_parses_through_the_dace_frontend(
     module_fixture: str, stem: str, request: pytest.FixtureRequest, tmp_path: pathlib.Path
 ) -> None:
     """The calling convention and the vocabulary above are checked on the TEXT, and text can be self-consistent and
-    still wrong: a helper declared over the caller's symbol while its body computes in its own
-    parameter satisfies every text assertion and refuses to parse ("could not broadcast [n] into
-    [N]"). Only the frontend settles it, so each fixture is put through it. Neither fixture subsumes the other --
-    an emitter that respelled BOTH sides of the shadowed one onto a name the caller never passes would satisfy the
-    text and still refuse to parse."""
+    still wrong: a helper declared over the caller's symbol while its body computes in its own parameter satisfies
+    every text assertion and refuses to parse ("could not broadcast [n] into [N]")."""
     import dace  # noqa: F401 -- the marker gates this test on dace being installed
 
     parse_through_dace(request.getfixturevalue(module_fixture), stem, tmp_path)

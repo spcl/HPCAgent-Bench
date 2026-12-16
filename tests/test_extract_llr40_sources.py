@@ -1,15 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``extract_llr40``'s sources index (``main()``'s ``--out/sources/<setup>/...`` tree and
-``llr40_sources_index.csv``): who a worker's SAVED-BUT-NEVER-GRADED workspace file belongs to.
-
-A job can run more than one setup at once, each setup claiming a disjoint slice of the job's worker
-indices (this is how the ``owed-llr-focus40`` waves pack several conditions into one Slurm
-allocation). A real job is the instance this reproduces: a HIP worker (index 17) whose every
-attempt failed to build or graded ``incorrect`` -- so it never reached ``submit`` -- left its last
-saved file in ``shared/agent-17/``, and the extractor filed that file under the job's OTHER setup,
-a C setup, because it picked ONE setup for the whole job rather than one per worker.
-"""
+``llr40_sources_index.csv``): who a worker's SAVED-BUT-NEVER-GRADED workspace file belongs to."""
 
 import contextlib
 import csv
@@ -25,8 +17,8 @@ KERNEL_B = "wf_diff_skew"
 
 
 def write_run(db_path: pathlib.Path, episode_id: str, kernel: str, language: str, device: str, credited: bool) -> None:
-    """A judge shard holding one grade of ``episode_id`` under its own setup: a credited submission, or --
-    the shape of the real w17, every attempt failing to build -- a failed call only."""
+    """A judge shard holding one grade of ``episode_id`` under its own setup: a credited submission, or -- the shape
+    of the real w17, every attempt failing to build -- a failed call only."""
     setup = record_identity.setup_of(episode_id)
     db_path.parent.mkdir(parents=True)
     with contextlib.closing(results_schema.open_db(db_path)) as conn:
@@ -55,13 +47,12 @@ def write_manifest(benchmarks_root: pathlib.Path, kernel: str) -> None:
 
 
 def build_two_setup_job(job_dir: pathlib.Path, benchmarks_root: pathlib.Path) -> None:
-    """The production shape: setup A (worker 0, graded) and setup B (worker 17, never graded, a saved
-    HIP file left behind) in ONE job, setup A's judge row sorting first so a job-level map would
-    pick it for every worker of the job, including w17's."""
+    """The production shape: setup A (worker 0, graded) and setup B (worker 17, never graded, a saved HIP file left
+    behind) in ONE job, setup A's judge row sorting first."""
     run_a = f"{SETUP_A}.n0.p0.w0"
     run_b = f"{SETUP_B}.n0.p17.w17"
-    # rank-0 sorts before rank-1, so setup A's row reaches a job-level map first -- the setup a
-    # `setups.setdefault` would lock in for the whole job.
+    # rank-0 sorts before rank-1, so setup A's row reaches a job-level map first -- the setup a `setups.setdefault`
+    # would lock in for the whole job.
     write_run(job_dir / "judge" / "rank-0" / "hpcagent_bench0.db", run_a, KERNEL_A, "c", "cpu", credited=True)
     write_run(job_dir / "judge" / "rank-1" / "hpcagent_bench1.db", run_b, KERNEL_B, "hip", "gpu", credited=False)
     workspace = job_dir / "shared" / "agent-17"
@@ -82,8 +73,8 @@ def extract_two_setup_job(tmp_path: pathlib.Path) -> pathlib.Path:
 
 
 def test_a_multi_setup_job_files_a_workers_last_saved_source_under_its_own_setup(tmp_path: pathlib.Path) -> None:
-    """The regression: worker 17's last-saved file must land under SETUP_B, never under SETUP_A
-    just because SETUP_A's row was the job's first."""
+    """The regression: worker 17's last-saved file must land under SETUP_B, never under SETUP_A just because
+    SETUP_A's row was the job's first."""
     out = extract_two_setup_job(tmp_path)
 
     wrong_dir = out / "sources" / SETUP_A / KERNEL_B
@@ -94,8 +85,8 @@ def test_a_multi_setup_job_files_a_workers_last_saved_source_under_its_own_setup
     assert len(saved) == 1
     assert saved[0].read_text(encoding="utf-8") == "// last saved hip source\n"
 
-    # ``llr40_sources_index.csv``'s row for the last-saved file carries SETUP_B and w17's real episode id, not the
-    # job's other setup and a blank episode id.
+    # ``llr40_sources_index.csv``'s row for the last-saved file carries SETUP_B and w17's real episode id, not the job's
+    # other setup and a blank episode id.
     with (out / "llr40_sources_index.csv").open(newline="", encoding="utf-8") as handle:
         rows = [row for row in csv.DictReader(handle) if row["worker_index"] == "17" and row["kind"] == "candidate"]
     assert len(rows) == 1

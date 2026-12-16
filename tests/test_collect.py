@@ -23,10 +23,8 @@ from tests.sqlite_closing import connect
 
 
 def tree_digest(root: pathlib.Path) -> dict[str, str]:
-    """Every file under ``root`` with its bytes' hash: what 'the source is untouched' compares.
-
-    A WAL DB's ``-shm`` is skipped: it is SQLite's shared lock index, which every reader updates; so is an empty
-    ``-wal``, which a read-only reader of a closed WAL DB leaves behind."""
+    """Every file under ``root`` with its bytes' hash: what 'the source is untouched' compares. A WAL DB's ``-shm``
+    is skipped: it is SQLite's shared lock index, which every reader updates; so is an empty ``-wal``."""
     return {
         p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted(root.rglob("*"))
@@ -72,8 +70,8 @@ def sources(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, judge_write
 
 #: An episode's worker directory, relative to its job.
 WORKER = "agents/node-0/problem-0-worker-0"
-#: What the fixture's episode recorded: its record, its harness transcript and session (a Claude Code subagent's
-#: under the agent's home), a workflow's experiment log and file: every file of a transcript or log, whatever its type.
+#: What the fixture's episode recorded: its record, its harness transcript and session (a Claude Code subagent's under
+#: the agent's home), a workflow's experiment log and file: every file of a transcript or log, whatever its type.
 TRANSCRIPTS = {
     f"{WORKER}/tokens.json": "{}",
     f"{WORKER}/claude.log": '{"type": "result"}\n',
@@ -134,8 +132,8 @@ def test_wanted(kind: DataSource, rel: str, kept: bool) -> None:
 
 
 def test_copy_collects_every_kind_and_leaves_sources_untouched(sources: pathlib.Path, tmp_path: pathlib.Path) -> None:
-    """The copy holds the selected files under <kind>/<root name>, a WAL DB's committed rows, a
-    checksum list that verifies, and the sources are byte-identical afterwards."""
+    """The copy holds the selected files under <kind>/<root name>, a WAL DB's committed rows, a checksum list that
+    verifies, and the sources are byte-identical afterwards."""
     before = tree_digest(sources)
     out = tmp_path / "data"
     n = collect.copy(roots(sources), out, threads=2)
@@ -250,9 +248,8 @@ STAMP = {"preset": "S", "datatype": "float64", "source_mode": "restricted", "tas
 
 def graded_run(runs: pathlib.Path) -> tuple[str, str, str]:
     """A job under ``runs`` whose judge shard holds a graded source, a graded prebuilt library and a graded source
-    that linked the agent's own ``lib``/``include`` (the files in the job's shared folder, their only copy), all of
-    one episode with its transcript in its worker directory; returns the source's and the library's sha256 and the
-    agent folder's digest."""
+    that linked the agent's own ``lib``/``include`` (the files in the job's shared folder, their only copy), all
+    of one episode with its transcript in its worker directory."""
     job = runs / "camp-1" / "901"
     (job / WORKER).mkdir(parents=True)
     (job / WORKER / "claude.log").write_text('{"type": "result"}\n')
@@ -298,7 +295,7 @@ def copied_agent(out: pathlib.Path) -> pathlib.Path:
 def test_copy_keeps_every_graded_source_and_library(sources: pathlib.Path, tmp_path: pathlib.Path) -> None:
     """The collected copy alone gives back a graded answer by its hash: the source text from its DB, the prebuilt
     library (recorded at the judge's ``/shared`` path) from the job's shared folder in the copy, where a re-grade
-    looks for it. A copy that lacked either would let the run root's removal lose the answer."""
+    looks for it."""
     source_hash, library_hash, _ = graded_run(sources / "runs")
     out = tmp_path / "data"
     collect.copy(roots(sources), out)
@@ -314,9 +311,9 @@ def test_copy_keeps_every_graded_source_and_library(sources: pathlib.Path, tmp_p
 def test_a_regrade_of_the_copy_links_the_agent_libraries_the_copy_holds(
     sources: pathlib.Path, tmp_path: pathlib.Path
 ) -> None:
-    """A graded source that linked the agent's own ``lib``/``include`` is re-graded from the copy alone: the copy holds
-    the agent folder at its place in the job's shared folder, unchanged (the digest the grade recorded), and the
-    re-grade's envelope links from there, not from the judge's ``/shared`` path or the run root."""
+    """A graded source that linked the agent's own ``lib``/``include`` is re-graded from the copy alone: the copy
+    holds the agent folder at its place in the job's shared folder, unchanged (the digest the grade recorded), and
+    the re-grade's envelope links from there, not from the judge's ``/shared`` path or the run root."""
     _, _, agent_libs = graded_run(sources / "runs")
     out = tmp_path / "data"
     collect.copy(roots(sources), out)
@@ -347,8 +344,8 @@ def test_verify_refuses_a_copy_without_a_graded_answer(
     sources: pathlib.Path, tmp_path: pathlib.Path, damage: str
 ) -> None:
     """A copy whose checksum list is consistent but which lacks a graded library, the agent libraries a graded source
-    linked or the transcript of a recorded episode, or holds a source whose text is not the one its hash names, fails
-    verify, so ``collect archive`` refuses it."""
+    linked or the transcript of a recorded episode, or holds a source whose text is not the one its hash names,
+    fails verify."""
     source_hash, library_hash, _ = graded_run(sources / "runs")
     out = tmp_path / "data"
     collect.copy(roots(sources), out)
@@ -380,9 +377,8 @@ def test_verify_refuses_a_copy_without_a_graded_answer(
 def test_archive_removes_the_sources_only_through_remove_sources_after_every_check(
     sources: pathlib.Path, judge_writer: sqlite3.Connection, tmp_path: pathlib.Path
 ) -> None:
-    """``collect archive --remove-sources`` is the one removal of run data: it lifts a finished job's seal and removes
-    the collected roots once the copy verifies, the tar matches it and every root is in it as it is now; the copy
-    and the tar then still give back every graded answer."""
+    """``collect archive --remove-sources`` is the one removal of run data: it lifts a finished job's seal and
+    removes the collected roots once the copy verifies, the tar matches it and every root is in it as it is now."""
     judge_writer.close()  # the jobs finished
     source_hash, _, _ = graded_run(sources / "runs")
     data_guard.seal(sources / "runs" / "camp-1" / "901", writable=False)
@@ -400,8 +396,8 @@ def test_archive_removes_the_sources_only_through_remove_sources_after_every_che
 def test_archive_removes_nothing_while_a_process_holds_a_file_of_a_root_open(
     sources: pathlib.Path, judge_writer: sqlite3.Connection, tmp_path: pathlib.Path
 ) -> None:
-    """A judge DB writer still open (a running job) refuses the removal with every root whole -- on NFS its open
-    file stops ``rmtree`` half-way through the root; once the writer closed, the roots go."""
+    """A judge DB writer still open (a running job) refuses the removal with every root whole -- on NFS its open file
+    stops ``rmtree`` half-way through the root; once the writer closed, the roots go."""
     out = tmp_path / "data"
     collect.copy(roots(sources), out)
     before = tree_digest(sources)
@@ -490,11 +486,9 @@ def test_archive_never_removes_a_protected_root_itself(
 def test_copy_keeps_every_transcript_and_log_and_no_secret(
     sources: pathlib.Path, tmp_path: pathlib.Path, full: bool
 ) -> None:
-    """Every file of an episode's worker directory but its transcripts is in the copy with its bytes, whatever its type
-    (the episode's record, a workflow's experiment log and file), with the extract of its transcripts (the stream log
-    and the Claude Code session under the agent's home), naming each by its sha256; with ``--full-transcripts`` the
-    transcripts too, byte for byte. No file named as a secret is, nor the agent's home caches or an environment; the
-    copy verifies."""
+    """Every file of an episode's worker directory but its transcripts is in the copy with its bytes, whatever its
+    type (the episode's record, a workflow's experiment log and file), with the extract of its transcripts (the
+    stream log and the Claude Code session under the agent's home), naming each by its sha256."""
     out = tmp_path / "data"
     collect.copy(roots(sources), out, full_transcripts=full)
     job, kept = sources / "runs/camp-1/900", out / "runs/runs/camp-1/900"
@@ -514,8 +508,8 @@ def test_copy_keeps_every_transcript_and_log_and_no_secret(
 def test_archive_removes_nothing_while_a_transcript_in_a_root_is_not_in_the_copy(
     sources: pathlib.Path, tmp_path: pathlib.Path
 ) -> None:
-    """A transcript that went on growing after the copy (an agent still writing) is only whole in the root: removal is
-    refused and every root stays, though the copy itself verifies."""
+    """A transcript that went on growing after the copy (an agent still writing) is only whole in the root: removal
+    is refused and every root stays, though the copy itself verifies."""
     graded_run(sources / "runs")
     out = tmp_path / "data"
     collect.copy(roots(sources), out)
@@ -535,8 +529,8 @@ def sha(path: pathlib.Path) -> str:
 def test_a_full_copy_is_removed_only_with_every_transcript_file_as_it_is_now(
     sources: pathlib.Path, tmp_path: pathlib.Path, change: str
 ) -> None:
-    """A ``--full-transcripts`` copy holds every transcript file byte for byte and verifies; the roots are not removed
-    while the copy lacks one (its checksum list rewritten) or one in a root grew after the copy."""
+    """A ``--full-transcripts`` copy holds every transcript file byte for byte and verifies; the roots are not
+    removed while the copy lacks one (its checksum list rewritten) or one in a root grew after the copy."""
     graded_run(sources / "runs")
     out = tmp_path / "data"
     collect.copy(roots(sources), out, full_transcripts=True)

@@ -64,16 +64,10 @@ type ReturnArray = tuple[list[str], str]
 def helper_return_array_shape(
     lhs: ast.expr | None, arr_by: dict[str, ArrayDesc], fn: ast.FunctionDef
 ) -> ReturnArray | None:
-    """When a captured helper's result is stored into an ARRAY target
-    (``X = h(...)`` with X an array, or ``X[:, j] = h(...)``), return the returned
-    array's ``(shape_strings, dtype)`` -- so the helper emits an out-param of that
-    shape. A scalar / non-array target returns ``None`` (by-value path).
-
-    Delegates to :func:`resolve_array_ref`, which chases the WHOLE alias chain -- a bare
-    ``X`` target is not always a declared param or a direct ``np.zeros`` local: inlining a
-    Form-3 helper rebinds its tail return through a renamed local (``X = __inl1_out`` where
-    ``__inl1_out = np.zeros(...)``), and a single-hop check stops one alias short, misreading
-    an array-returning helper's target as a scalar."""
+    """When a captured helper's result is stored into an array target, return the returned array's
+    ``(shape_strings, dtype)`` for an out-param; ``None`` for a scalar/non-array target.
+    Delegates to :func:`resolve_array_ref` (whole alias chain).
+    """
     if not isinstance(lhs, (ast.Name, ast.Subscript)):
         return None
     res = resolve_array_ref(fn, lhs, arr_by)
@@ -119,20 +113,8 @@ def propagate_local_extents(
 ) -> None:
     """Extend ``table`` with each local of ``hfn`` that :func:`iter_extent_of` can size.
 
-    Statement order matters: a local is sized against the names bound before it, so one sweep
-    forward resolves a chain (``cumulative`` from ``x``, then ``seg`` from ``cumulative``). A name
-    that stops resolving is dropped rather than left holding a stale extent.
-
-    A local bound inside a branch counts too -- conv2d_gelu_global_avg_pool's ``_adaptive_avg_pool2d``
-    reshapes into ``y`` under an ``if`` and returns a reduction over it, and skipping the block left
-    the helper sized off its INPUT. Only when that is the name's ONLY binding: two branches sizing
-    it differently would leave whichever ran last, and a wrong extent allocates a wrong buffer
-    instead of declining.
-
-    A local bound to a call of another user helper has the CALLEE's return extent, which
-    ``callee_locals`` (:func:`helper_call_local_arrays` over ``hfn``) holds when it resolved. Sizing it
-    like an ufunc would answer with its arguments' extent, a wrong buffer that no check sees, so a
-    helper-call local that did not resolve is left out of the table instead.
+    One forward sweep resolves chains; a local that stops resolving is dropped (no stale
+    extent). A local bound once inside a branch counts too.
     """
     named: list[tuple[ast.Assign, ast.Name, bool]] = []
     for st, nested in statements_in_order(hfn.body):
@@ -178,15 +160,9 @@ def propagate_local_extents(
 
 
 def scalar_value_names(hfn: ast.FunctionDef, seed: set[str]) -> set[str]:
-    """Names bound to a SCALAR in ``hfn``, seeded with its scalar and symbol PARAMETERS.
-
-    Absence from the extent table conflates "this is a scalar" with "this is an array the sweep
-    could not size", and reading a divisor as the second declines a helper whose return shape is
-    fully known: ``_avgpool2d`` returns ``acc / (kh * kw)``, and ``kh``/``kw`` -- locals bound from
-    scalar parameters -- made the whole return unresolvable, so the out-param fell back to a
-    broadcast join over the ARGUMENTS and the caller allocated the pool's INPUT shape.
-
-    Source order is enough to chain: each local is decided against the ones bound before it.
+    """Names bound to a scalar in ``hfn``, seeded with scalar and symbol parameters. Distinguishes
+    scalars from un-sizable arrays so a divisor local does not make a return shape unresolvable.
+    Decided in source order.
     """
     known = set(seed)
     for stmt, unused in statements_in_order(hfn.body):
@@ -207,13 +183,8 @@ def scalar_value_names(hfn: ast.FunctionDef, seed: set[str]) -> set[str]:
 
 
 def extent_operands_resolved(value: ast.expr, table: dict[str, tuple[str, ...]], scalars: set[str]) -> bool:
-    """Whether every name the expression uses AS AN ARRAY has an extent in ``table``.
-
-    Only the positions that carry an extent are checked -- a direct operand of an arithmetic
-    BinOp, and a subscript base. A name in any other position is a scalar (mamba2's ``span``
-    inside ``np.full((span, span), ...)``), and demanding an extent for it declines helpers that
-    are perfectly resolvable. ``scalars`` names the ones that carry a value rather than an extent
-    even in an operand position -- see :func:`scalar_value_names`.
+    """Whether every name used as an array (arithmetic operand or subscript base) has an extent in
+    ``table``. ``scalars`` names value-carrying names even in operand position.
     """
     operands: list[ast.expr] = []
     for node in walk_nodes(value):
@@ -229,18 +200,8 @@ def target_shape_is_the_call_itself(
 ) -> bool:
     """Whether ``lhs``'s only definition is the very call whose result shape is being asked for.
 
-    :func:`resolve_array_ref` chases a local to its first binding, and when that binding IS the
-    helper call it falls through to a broadcast join over the call's ARGUMENTS. For an elementwise
-    helper that join is the answer; for one that changes shape it is a guess, and a wrong one:
-    nbody's ``acc = _acc_from_sep(dx, dy, dz, dist2, mass, G, softening)`` returns
-    ``np.hstack((ax, ay, az))``, ``(N, 3)``, and the join over the ``(N, N)`` separations sized the
-    out-param ``(N, N)``. The helper then wrote 3 columns into a buffer the caller read at stride
-    ``N`` -- every read past the first row was another row's data, and the energies came out wrong
-    with nothing failing to compile.
-
-    Where this is true the callee's own body is the authority instead (see
-    :func:`helper_return_shape_from_body`). A declared array, an allocation, or a subscript target
-    all say something the call does not, and none of them answer True here.
+    Then the callee's return extent is authoritative rather than a broadcast join over the call
+    arguments, which is wrong for shape-changing helpers (e.g. ``hstack``).
     """
     if not isinstance(lhs, ast.Name) or lhs.id in arr_by:
         return False
@@ -256,17 +217,9 @@ def target_shape_is_the_call_itself(
 
 
 def call_specialized_body(hfn: ast.FunctionDef, pnames: list[str], args: Sequence[ast.expr]) -> ast.FunctionDef:
-    """A COPY of ``hfn`` with this call site's literal arguments bound and the guards they decide gone.
-
-    The return classification has to read the body this call site produces, not the generic one.
-    ``_conv2d``'s two arms return different extents, and two return shapes retire the array-return
-    path outright ("one pointer cannot carry both") -- at a call site where the guard is decided
-    and exactly one arm survives. Classified by-value, an array return emits a function typed
-    ``double`` that hands back a pointer, and the out-param buffer the caller allocates for it
-    takes the shape of whatever else was in scope.
-
-    A copy, because the real body is specialised further down the same pass, after several
-    rewrites that must see the parameters this substitution would have removed.
+    """A copy of ``hfn`` with this call site's literal arguments bound and the guards they decide
+    folded, so return classification sees the call-site body (one surviving return extent). A
+    copy because the real body is specialised further down the same pass.
     """
     probe = copy.deepcopy(hfn)
     bind_call_constants(probe, {pn: a for pn, a in zip(pnames, args, strict=False) if literal_call_arg(a)})
@@ -280,11 +233,10 @@ def rank_folded_copy(
     symbols: list[SymbolDesc],
     helper_defs: Sequence[ast.FunctionDef],
 ) -> ast.FunctionDef:
-    """A COPY of ``hfn`` with what its parameters' ranks decide folded (``x.ndim``, the tuples built from it).
-
-    Sizing a return reads the reduction axes off the body, and ``axes = tuple(range(2, x.ndim))`` is a
-    literal only once ``x`` has a rank, which the call site gives. A ``return other_helper(...)`` is
-    bound to a local first (:func:`lift_helper_returns`), so the callee's own return extent sizes it."""
+    """A copy of ``hfn`` with parameter-rank-decided folds applied (``x.ndim``, tuples built from
+    it), so return sizing reads literal axes; ``return other_helper(...)`` is lifted to a local
+    first.
+    """
     folded = copy.deepcopy(hfn)
     desugar_helper_tuples(folded, arrays, scalars, symbols)
     lift_helper_returns(folded, frozenset(h.name for h in helper_defs))
@@ -292,11 +244,7 @@ def rank_folded_copy(
 
 
 def lift_helper_returns(hfn: ast.FunctionDef, helper_names: frozenset[str]) -> None:
-    """``return h(...)`` -> ``__hreturn<k> = h(...)`` + ``return __hreturn<k>`` for each user helper ``h``.
-
-    An extent sweep sizes a local bound from a helper call through that helper's return; a call
-    sitting in a ``return`` has no local to carry the answer, and read as an ufunc it was sized
-    like its arguments."""
+    """``return h(...)`` -> ``__hreturn<k> = h(...); return __hreturn<k>`` so extent sweeps can size the helper return."""
     lifted = 0
 
     def lift(node: ast.Return) -> list[ast.stmt] | None:
@@ -318,10 +266,7 @@ def extent_table(
     symbols: list[SymbolDesc],
     helper_defs: Sequence[ast.FunctionDef],
 ) -> dict[str, tuple[str, ...]]:
-    """The extents of ``hfn``'s array parameters and of every local that can be sized, in the helper's names.
-
-    ``helper_defs`` are the helpers ``hfn`` may call (never ``hfn`` itself, which bounds the recursion): a local
-    bound from one has the callee's return extent."""
+    """Extents of ``hfn``'s array params and every sizable local in helper names; ``helper_defs`` supplies callee return extents."""
     table = {a.name: tuple(str(s) for s in a.shape) for a in arrays}
     names = frozenset(h.name for h in helper_defs)
     called = names & {n.func.id for n in walk_nodes(hfn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
@@ -348,13 +293,8 @@ def helper_returns_rank0(
     fn: ast.FunctionDef | None = None,
     helper_defs: Sequence[ast.FunctionDef] = (),
 ) -> bool:
-    """Whether every RETURN of ``hfn`` is PROVABLY rank 0 -- a reduction, array in and scalar out.
-
-    :func:`helper_return_shape_from_body` answers ``None`` both for a scalar return and for a
-    body it could not size, and a caller that has only a target-side GUESS to fall back on needs
-    to know which. Provable means all three: the parameters sized (nothing is known about a body
-    whose own arguments did not resolve), every return expression's array operands resolved, and
-    the extent calculus then reporting no axes at all.
+    """Whether every return of ``hfn`` is provably rank 0 (all parameters sized, return operands
+    resolved, no axes in the extent). Distinguishes scalar returns from unsizable bodies.
     """
     returns = [n.value for n in walk_nodes(hfn) if isinstance(n, ast.Return) and n.value is not None]
     if not returns:
@@ -381,16 +321,8 @@ def helper_return_shape_from_body(
     fn: ast.FunctionDef | None = None,
     helper_defs: Sequence[ast.FunctionDef] = (),
 ) -> ReturnArray | None:
-    """``(shape_strings, dtype)`` for a helper whose RETURN EXPRESSION is array-valued.
-
-    The call-site target is the first authority on this, but it only exists when some call writes
-    the result into a named array. A helper called solely as another call's argument has no such
-    target, and defaulting to a by-value scalar return is not a neutral guess -- it produces a
-    function typed ``double`` that returns a pointer.
-
-    The helper's own parameters are enough to size it: their shapes come from the call site, and
-    :func:`iter_extent_of` already resolves a return expression against them. Rank 0 means the
-    return really is scalar, so ``None`` keeps the existing path.
+    """``(shape_strings, dtype)`` for a helper whose return expression is array-valued, sized from
+    its parameters (shapes from the call site). ``None`` when rank 0 (scalar return).
     """
     returns = [n.value for n in walk_nodes(hfn) if isinstance(n, ast.Return) and n.value is not None]
     if not returns:
@@ -406,10 +338,8 @@ def helper_return_shape_from_body(
     # those locals too -- propagated forward, since each is sized against the ones before it.
     table = extent_table(hfn, arrays, scalars, symbols, helper_defs)
     if any(not extent_operands_resolved(value, table, scalar_names) for value in returns):
-        # ``iter_extent_of`` answers a BinOp with the operand it COULD size when the other comes
-        # back None. That is a serviceable broadcast hint and a wrong allocation: mamba2's
-        # ``seg + np.triu(...)`` reported the triangle's ``(span, span)`` for a 4-D result, which
-        # sizes the out-param two ranks short of what the body writes into it.
+        # ``iter_extent_of`` answers a BinOp with whichever operand it could size: a hint, not an
+        # allocation extents (would size out-params short).
         return None
     extents = [iter_extent_of(value, table) for value in returns]
     resolved = [ext for ext in extents if ext is not None]
@@ -443,32 +373,12 @@ def helper_call_local_arrays(
     sca_by: dict[str, ScalarDesc],
     sym_by: dict[str, SymbolDesc],
 ) -> dict[str, ArrayDesc]:
-    """``{local: ArrayDesc}`` for every one of ``owner_fn``'s locals bound to a USER-HELPER call.
-
-    The shape is the CALLEE's own return, respelled in the caller's names. Nothing else resolves
-    one: the local is not a declared array and not an allocation, so ``resolve_array_ref`` falls
-    to ``shape_from_expression``, which reads an unresolved Call as ELEMENTWISE and answers with
-    the broadcast join of its ARGUMENTS. ``h1 = _conv2d(x, w, ...)`` therefore came back with
-    ``x``'s own ``(batch_size, in_channels, height, width)`` instead of the convolution's
-    ``(batch_size, out_channels, oh, ow)`` -- and the two agree at preset S only because
-    ``in_channels == out_channels`` there, so the batch-norm tail read a 6x6 buffer at 8x8 strides
-    and returned a wrong number rather than failing.
-
-    Bindings are read in SOURCE order and each resolved one joins the table the next resolves
-    against, so a chain (``h2 = _batch_norm(h1, ...)``) settles in a single pass. A local bound
-    more than once, a call whose arity does not match, and a return whose extents do not respell
-    into names the caller holds are all left OUT: absent is what every consumer already handles,
-    a guess is what this exists to stop.
-
-    A chain is not only helper calls. conv_transpose3d_scale_batch_norm_global_avg_pool writes
-    ``h2 = h1 * scale_factor`` between two of them, and conv2d_gelu_global_avg_pool's whole chain
-    becomes plain locals once its first two helpers are inlined. Those links are carried here too
-    -- same forward pass, extents through :func:`iter_extent_of` against the table built so far --
-    because dropping one drops every helper downstream of it: the argument resolves to nothing, the
-    parameter is typed by-value, and the helper indexes a double. This is a CLASSIFYING pass, not a
-    guessing one: a statement is read only when every name it reads is already known to be an array
-    or a scalar, so the broadcast-hint answer ``iter_extent_of`` gives for a half-resolved operand
-    pair is never reached.
+    """``{local: ArrayDesc}`` for ``owner_fn`` locals bound to a user-helper call or to plain array
+    expressions chained between them, with callee return extents respelled in caller names.
+    Otherwise a call's shape falls back to the argument broadcast join, which is wrong when they
+    differ. Bindings resolve in source order, each joining the table the next resolves against.
+    A local bound more than once, an arity mismatch, or extents that do not respell are left out
+    rather than guessed; only statements whose reads are all known arrays or scalars are read.
     """
     hdefs = {h.name: h for h in helper_defs}
     if not hdefs:
@@ -489,10 +399,8 @@ def helper_call_local_arrays(
     )
     sites = assigns_in_run_order(owner_fn)
     before = held_before_table(owner_fn)
-    # Names already known NOT to carry an extent: the caller's own scalars and shape symbols, plus
-    # every loop induction variable. A plain statement is read only when its operands are all in
-    # here or in the array table; anything else leaves its target unclassified, which is what keeps
-    # a half-resolved expression from being sized by whichever operand happened to answer.
+    # Names known not to carry an extent: caller scalars/symbols and loop induction variables.
+    # A statement is read only when all operands are known, so no half-resolved guess is sized.
     base_scalars = (
         {s.name for s in sca_by.values()}
         | {s.name for s in sym_by.values()}
@@ -507,10 +415,7 @@ def helper_call_local_arrays(
     )
 
     def sweep(rebound_ok: bool) -> tuple[dict[str, ArrayDesc], bool]:
-        """One forward pass. ``rebound_ok`` also reads a name the body binds more than once,
-        keeping its FIRST resolved shape; the flag returned says whether every such name's other
-        bindings came back with that same shape, which is what makes the assumption a fixpoint
-        rather than a guess."""
+        """One forward pass; ``rebound_ok`` keeps the first resolved shape of a multiply-bound name and the returned flag reports whether all its bindings agreed."""
         known = dict(arr_by)
         found: dict[str, ArrayDesc] = {}
         scalar_names = set(base_scalars)
@@ -592,16 +497,9 @@ def helper_call_local(
     name: str,
     element: int | None = None,
 ) -> ArrayDesc | None:
-    """The descriptor a caller local gets from the USER HELPER whose call binds it, or ``None``.
-
-    ``element`` is the position of the helper's returned tuple the local is unpacked from: the helper is
-    asked as if it returned that element alone.
-
-    The helper is asked with this site's literal arguments already bound into a COPY of its body,
-    the same specialisation :func:`build_helper_kirs` performs before it reads any extent. Asked
-    raw, resnet101's ``_conv2d`` binds ``oh`` twice -- once in the 1x1 branch, once in the general
-    one -- and ``caller_side_symbol`` declines a symbol that is not bound exactly once, so every
-    one of its hundred-odd specialisations went unresolved and each following layer's input with it.
+    """The descriptor a caller local gets from the user-helper call binding it, or ``None``.
+    ``element`` selects a tuple-return position. Literal arguments are bound into a copy of the
+    helper body first (the same specialisation :func:`build_helper_kirs` does).
     """
     callee = call.func
     if not isinstance(callee, ast.Name):
@@ -641,13 +539,8 @@ def helper_call_local(
 
 
 def assigns_in_run_order(fn: ast.FunctionDef) -> list[ast.Assign]:
-    """Every ``name = ...`` in ``fn``, in the order the statements RUN.
-
-    Not by position: inlining SPLICES a helper's statements into the caller verbatim, so they keep
-    the callee DEF's line numbers and sort ahead of the caller statements they actually follow.
-    conv_transpose3d's inlined ``_batch_norm`` tail carried line 34 into a body whose surrounding
-    statements are at 136 and 146, so a forward pass over sorted positions read it before the
-    local it is computed from and resolved nothing.
+    """Every ``name = ...`` in ``fn`` in the order statements run (not source line: inlined helper
+    statements keep callee line numbers).
     """
     out: list[ast.Assign] = []
 
@@ -674,13 +567,8 @@ def reads_no_array(value: ast.expr, known: dict[str, ArrayDesc]) -> bool:
 def plain_local_array(
     site: ast.Assign, known: dict[str, ArrayDesc], scalar_names: set[str], site_held: set[str]
 ) -> ArrayDesc | None:
-    """The descriptor for ``name = <numpy expression>`` when the caller can be TOLD that shape.
-
-    Declines unless every name the expression reads is already classified -- an array in ``known``
-    or a scalar -- because :func:`iter_extent_of` answers a BinOp with whichever operand it could
-    size when the other comes back ``None``, and that answer is a wrong allocation, not a hint.
-    Declines too when no operand supplies a dtype: the width decides the buffer, and there is
-    nothing to read it off.
+    """The descriptor for ``name = <numpy expression>`` when every name read is already known
+    (array or scalar) and an operand supplies a dtype; declines otherwise.
     """
     value = site.value
     target = site.targets[0]

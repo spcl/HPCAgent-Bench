@@ -93,11 +93,9 @@ def fancy_gather_lines(
     arr: str, elts: Sequence[ast.expr], elt_ranks: list[int | None], driver_rank: int, p: str, named: bool = False
 ) -> list[str]:
     """Source lines gathering ``arr[elts]`` point-wise into ``<p>_o``, one loop per driver axis.
-
-    ``named`` (numba) sizes each axis by the entries that span it, the largest when several do, and reads an entry
-    whose axis is 1 at run time at 0 there: numba asserts on the broadcast sum ``x0 * 0 + x1 * 0`` of same-rank
-    entries with unit axes (cp2k_grid_integrate's open mesh), and a name hides its unit axes (ls3df_scf's
-    ``gx = xs[:, None, None]``), which the loops would otherwise read past."""
+    ``named`` (numba) sizes axes by spanning entries (max when several) and reads unit-axis
+    entries at 0 at run time.
+    """
     iters = [f"{p}_i{k}" for k in range(driver_rank)]
     it = ", ".join(iters)
     # An axis an entry pins to extent 1 is read at 0 in that entry, not at the iterator.
@@ -146,12 +144,10 @@ def fancy_gather_lines(
 
 
 def hoist_fancy_gather(node: ast.expr, hoist: ValueHoist, named: bool = False) -> ast.expr | None:
-    """A point-wise fancy gather ``A[e0, e1, ...]`` (one entry per axis, >=1 index array) -> the
-    temp its gather loop fills. numba supports a single advanced index but not this multi-index form.
-
-    Array entries are hoisted to temps and must share one rank; scalar entries ride each
-    iteration. Entries broadcast against each other: an axis a ``None`` pins to extent 1 in one
-    entry is read at 0 there (see :func:`newaxis_singletons`)."""
+    """Point-wise fancy gather ``A[e0, e1, ...]`` (>=1 index array) -> temp filled by its gather loop
+    (numba cannot type multi-index advanced indexing). Array entries hoisted to temps of one rank;
+    scalar entries ride each iteration; newaxis-pinned entries read at 0.
+    """
     if not (
         isinstance(node, ast.Subscript)
         and isinstance(node.value, ast.Name)
@@ -218,14 +214,10 @@ class ScalarizeMask(ast.NodeTransformer):
 
 
 class MaskedAssignToLoop(ast.NodeTransformer):
-    """``T[mask] = rhs`` -> ``for i, j: if mask[i, j]: T[i, j] = rhs[i, j]``; numba rejects
-    multi-dimensional boolean-mask indexing.
-
-    A loop, not ``np.where``: the masked form evaluates ``rhs`` only on selected elements, so
-    guarded overflow or division by zero stays out of the result.
-
-    The mask is >=2-D and of the target's rank: a non-numeric-kind Name, or an inline
-    Compare / ``& | ^ ~`` expression. An integer index Name is a fancy index and stays verbatim."""
+    """``T[mask] = rhs`` -> guarded loop (numba rejects multi-D boolean-mask indexing); a loop
+    rather than ``np.where`` so ``rhs`` evaluates only on selected elements. Mask is >=2-D of the
+    target's rank.
+    """
 
     __slots__ = ("_ctr", "changed", "dtypes", "ranks")
 
@@ -283,9 +275,7 @@ class MaskedAssignToLoop(ast.NodeTransformer):
 
 
 class DecomposeRollSlice(ast.NodeTransformer):
-    """``T = np.roll(O, shift, axis)`` with a subscripted ``O`` or ``T`` -> bare-name temps, since
-    the native ``expand_roll`` needs bare Names. A sliced self-roll then reads a snapshot, so the
-    in-place write is safe. Native-only: numpy and the Python backends roll a slice verbatim."""
+    """``T = np.roll(O, shift, axis)`` with sliced O/T -> bare-name temps so native ``expand_roll`` applies and self-roll snapshots; Python backends keep it."""
 
     __slots__ = ("_n", "changed")
 
@@ -343,12 +333,9 @@ def ix_vectors(node: ast.expr) -> list[ast.expr] | None:
 
 
 def ix_unpack_scatters(fn: ast.AST) -> dict[int, list[ast.expr]]:
-    """``id`` of each store target ``A[g0, g1, ..]`` whose indices are, in order, the names one
-    ``g0, g1, .. = np.ix_(v0, v1, ..)`` bound earlier in the same block -> that call's vectors.
-
-    The unpacked grids select the same open mesh as ``A[np.ix_(v0, v1, ..)]``, and dace refuses a
-    store through rank-3 index arrays. The vectors stay that selection only until a grid or a name
-    a vector reads is rebound, so the first statement storing one ends the search.
+    """``id`` of each store target ``A[g0, g1, ..]`` whose indices are in order the names one
+    ``g0, g1, .. = np.ix_(v0, v1, ..)`` bound earlier in the block, mapped to its vectors
+    (dace refuses rank-3 store indices). Target selection ends when a grid or read name rebinds.
     """
     found: dict[int, list[ast.expr]] = {}
     for parent in walk_nodes(fn):
@@ -384,14 +371,8 @@ def ix_unpack_scatters(fn: ast.AST) -> dict[int, list[ast.expr]]:
 
 
 class FancySliceStoreToLoop(ast.NodeTransformer):
-    """``A[idx, :, :] (op)= rhs`` (one index array, the other axes sliced) -> a loop over ``idx``.
-
-    pythran silently compiles this store to the wrong elements; its read form is correct, so only
-    the store is lowered.
-
-    A lone advanced index keeps its axis position (``q[:, ja, :nk]`` is ``[dim0, len(ja), nk]``),
-    so the hoisted right-hand side is indexed at the carrier's axis, with a full slice for every
-    axis before it.
+    """``A[idx, :, :] (op)= rhs`` -> loop over ``idx`` (pythran miscompiles the store, read is
+    fine). A lone advanced index keeps its axis position.
     """
 
     __slots__ = ("_ctr", "broadcast", "changed", "dtypes", "ranks")
@@ -456,9 +437,7 @@ class FancySliceStoreToLoop(ast.NodeTransformer):
     def value_at(
         self, p: str, value: ast.expr, target: ast.Subscript, lead: Sequence[ast.expr], k: int, it: str
     ) -> str:
-        """The value stored at iteration ``it``, broadcast as numpy does: the value's axis aligned with the index
-        (the selection's axes right-aligned to the value's) read at ``it``, or at 0 where it has size 1
-        (lulesh's ``areaX[:, None]``); unindexed when the value does not reach that axis."""
+        """Value stored at iteration ``it``, broadcast as numpy: index aligned axes read at it or 0 where size 1; unindexed axes leave value unchanged."""
         # Scalars before the carrier drop out of the selection; slices and the carrier each keep an axis.
         carrier_axis = sum(1 for e in lead[:k] if isinstance(e, ast.Slice))
         target_rank = self.ranks.get(target.value.id) if isinstance(target.value, ast.Name) else None
@@ -487,14 +466,9 @@ class FancySliceStoreToLoop(ast.NodeTransformer):
 
 
 class IxWriteToLoop(ast.NodeTransformer):
-    """``A[np.ix_(i, j, k)] (op)= rhs`` -> one loop per index vector, each read by its own
-    iterator: ``np.ix_`` selects the outer product ``A[i[p], j[q], k[r]]``. DaCe lowers ``np.ix_``
-    to an opaque callback; numba and pythran lack it.
-
-    Only the write form with one vector per axis is lowered. Left verbatim: a partial ``np.ix_``,
-    a boolean vector (its extent is not its length) and a read-position ``np.ix_``. Soundness
-    assumes no duplicates within a vector: a repeated value accumulates here where numpy's
-    ``+=`` applies the update once."""
+    """``A[np.ix_(i, j, k)] (op)= rhs`` -> one loop per index vector. Only write form, one vector
+    per axis, non-boolean; assumes no duplicate values within a vector.
+    """
 
     __slots__ = ("_ctr", "changed", "dtypes", "fn", "ranks", "unpacked")
 

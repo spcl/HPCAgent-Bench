@@ -1,20 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Framework registry: the core types eagerly, every backend on first use.
+"""Framework registry: core types eagerly, backend modules lazily on first attribute access (PEP 562).
 
-The backend modules are the expensive part of this package -- importing dace and tvm
-costs seconds -- and almost nothing that touches this package wants them. The
-harness reaches in for :class:`Benchmark`, :func:`compare_arrays` and
-:func:`tolerances_for`; every forked/spawned child re-imports its worker's module, and
-every pytest worker pays the package once. So the backends resolve on first attribute
-access (PEP 562) instead of at import.
-
-A backend's adapter class needs no entry here: it is the ``adapter`` of its registered columns
-(:mod:`hpcagent_bench.columns`), and ``<Base>Framework`` resolves through
-:func:`~hpcagent_bench.frameworks.framework.base_framework_class` for every registered ``base``. :data:`_LAZY_EXPORTS` lists the other public names a backend module
-defines; ``tests/test_harness_hot_paths`` fails if a name in the map does not resolve, and
-if a backend import creeps back into this module.
+Backend imports (dace, tvm) are slow and rarely needed. Adapter classes resolve through the columns
+registry; :data:`_LAZY_EXPORTS` lists other public names.
 """
 
 import importlib
@@ -28,14 +18,9 @@ from hpcagent_bench.frameworks.framework import *  # noqa: F403
 from hpcagent_bench.frameworks.framework import base_framework_class, framework_bases
 from hpcagent_bench.frameworks.utilities import *  # noqa: F403
 
-#: Public name -> the submodule that defines it, imported on FIRST ACCESS. Everything
-#: here pulls in a heavy optional dependency (dace, torch, tvm ...) that
-#: importing this package must not require.
-#:
-#: Deliberately absent: the dtype globals a framework REBINDS when it configures a
-#: precision (``dc_float``, ``dc_complex_float``, ``tl_float``, ``tvm_dtype``). Resolution
-#: below caches into ``globals()``, which would pin the pre-configuration ``None`` here
-#: forever; read those from the defining submodule, the only binding a rebind updates.
+#: Public name -> defining submodule, imported on first access (heavy optional dependencies).
+#: Deliberately absent: rebound dtype globals (``dc_float``, ``tl_float``, ...), which caching in
+#: ``globals()`` would pin to their pre-configuration value.
 _LAZY_EXPORTS: dict[str, str] = {
     "Test": "test",
     "TOLERANCES": "test",
@@ -59,10 +44,7 @@ _EAGER_NAMES: frozenset[str] = frozenset(name for name in globals() if not name.
 
 
 def __getattr__(name: str, eager_names: frozenset[str] = _EAGER_NAMES) -> Any:  # noqa: ANN401 -- PEP 562: a lazily exported class, or __all__
-    """Resolve a lazily-exported backend name (PEP 562), then cache it in the module.
-
-    ``__all__`` resolves here as well: a backend class's exact spelling (``TVMFramework``) is known
-    only once its module is imported. ``eager_names`` is the namespace before any backend loaded."""
+    """Resolve and cache a lazily-exported backend name; ``eager_names`` is the pre-import namespace."""
     if name == "__all__":
         classes = {base_framework_class(base).__name__ for base in framework_bases()}
         value: Any = sorted(eager_names | set(_LAZY_EXPORTS) | classes)

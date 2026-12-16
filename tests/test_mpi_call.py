@@ -32,8 +32,8 @@ RANKS = 4
 
 
 def driver(cmd: list[str]) -> str:
-    """The compiler a command runs. resolve_compiler returns an ABSOLUTE path when the driver is
-    on PATH, so assert on the basename -- these tests are about WHICH wrapper, not how it is spelled."""
+    """The compiler a command runs. resolve_compiler returns an ABSOLUTE path when the driver is on PATH, so assert
+    on the basename -- these tests are about WHICH wrapper, not how it is spelled."""
     return Path(cmd[0]).name
 
 
@@ -90,9 +90,8 @@ LAYOUT_PROGRAM = (
 def test_a_single_node_launch_splits_the_slot_between_its_ranks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launcher: str, bound: bool
 ) -> None:
-    """Ranks on the judge's node inherited one slot's OMP_NUM_THREADS each and the judge's whole cpuset, so R ranks ran
-    R slots' worth of threads over every slot's cores. A local launch now runs on the grade's slot with the slot's
-    cores split between its ranks (no inherited bind policy); srun and the gang relay place their ranks themselves."""
+    """Ranks on the judge's node inherited one slot's OMP_NUM_THREADS each and the judge's whole cpuset, so R ranks
+    ran R slots' worth of threads over every slot's cores."""
     slot = set(sorted(os.sched_getaffinity(0))[:4])
     monkeypatch.setattr(mpi_call, "slot_cpus", lambda: slot)
     monkeypatch.setenv("OMP_NUM_THREADS", "96")
@@ -159,8 +158,8 @@ def test_build_commands_link_every_kernel_object_into_the_library(monkeypatch: p
     assert "k.hip.o" in " ".join(link)
 
 
-#: What the judge image's ``mpicc.mpich -show`` prints (MPICH 4 on Ubuntu): the underlying compiler
-#: line with the wrapper's own include, rpath/hardening and library tokens.
+#: What the judge image's ``mpicc.mpich -show`` prints (MPICH 4 on Ubuntu): the underlying compiler line with the
+#: wrapper's own include, rpath/hardening and library tokens.
 MPICH_SHOW = (
     "gcc -Wl,-Bsymbolic-functions -Wl,-z,relro -I/usr/include/x86_64-linux-gnu/mpich "
     "-L/usr/lib/x86_64-linux-gnu -lmpich"
@@ -168,9 +167,9 @@ MPICH_SHOW = (
 
 
 def test_mpi_wrapper_flags_extracts_include_and_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """MPICH's ``-show`` carries -I<include> (compile) and -L/-l<lib> (link); kept so nvcc/hipcc can
-    build MPI code. A wrapper on PATH that prints the judge image's line, so the parse is checked on
-    every host, not only where MPICH is installed."""
+    """MPICH's ``-show`` carries -I<include> (compile) and -L/-l<lib> (link); kept so nvcc/hipcc can build MPI code.
+    A wrapper on PATH that prints the judge image's line, so the parse is checked on every host, not only where
+    MPICH is installed."""
     from hpcagent_bench.languages_libraries import mpi_wrapper_flags
 
     wrapper = tmp_path / "mpicc.mpich"
@@ -190,9 +189,8 @@ def test_mpi_wrapper_flags_missing_wrapper_is_empty() -> None:
 
 # with_oversubscribe: family-aware, idempotent launcher rewrite (pure, no launch)
 def test_the_default_launcher_starts_every_rank_on_this_node() -> None:
-    """Inside a Slurm step plain Hydra bootstraps through ``srun`` and fails; ``-launcher fork`` keeps
-    the ranks on this node, and ``-hosts localhost`` keeps Hydra off the job's node list, which crashes it
-    in a one-node step of a multi-node job (several nodes name their own launcher)."""
+    """Inside a Slurm step plain Hydra bootstraps through ``srun`` and fails; ``-launcher fork`` keeps the ranks on
+    this node, and ``-hosts localhost`` keeps Hydra off the job's node list."""
     launcher = config.get("mpi.launcher")
     assert list(launcher) == ["mpiexec.mpich", "-launcher", "fork", "-hosts", "localhost", "-n"]
     assert mpi_call.with_oversubscribe(list(launcher)) == list(launcher)
@@ -255,12 +253,9 @@ _CUDA_DEVICE_TU = "__global__ void yax_k(void) {}\n"
 
 
 def test_build_mpi_writes_both_gpu_translation_units() -> None:
-    """Asserted on DISK, not on the build result, so a runner with no nvcc still grades it.
-
-    This path wrote only ``source``, under the name the DEVICE unit owns: the kernels were dropped
-    and the host entry compiled as the .cu. The link error that followed needed a GPU to reach, so
-    the GPU-less runner saw a green job while the distributed device track could not build at all.
-    """
+    """Asserted on DISK, not on the build result, so a runner with no nvcc still grades it. This path wrote only
+    ``source``, under the name the DEVICE unit owns: the kernels were dropped and the host entry compiled as the
+    .cu."""
     b = yax_binding()
     sub = Submission(language=Language.CUDA, source=_CUDA_HOST_TU, device_source=_CUDA_DEVICE_TU)
     stem = mpi_symbol(b)
@@ -278,11 +273,7 @@ def test_build_mpi_compiles_the_gpu_host_unit_with_the_gpu_compiler(
     monkeypatch: pytest.MonkeyPatch, language: str, compiler: str
 ) -> None:
     """The kernel_mpi stub of a GPU setup types its tiles with the vendor's own types in the HOST unit
-    (``#include <hip/hip_bf16.h>``, ``__hip_bfloat16 *``). The host MPI C++ wrapper wraps g++, which
-    cannot compile that header (no ``__HIP_PLATFORM_AMD__``, no ``_Float16``), so a submission that
-    follows its own signature would fail to build. Like the single-node GPU path, the distributed
-    one builds the host unit with the device unit's compiler. Asserted on the command
-    lines, so no GPU toolchain is needed."""
+    (``#include <hip/hip_bf16.h>``, ``__hip_bfloat16 *``)."""
     monkeypatch.setenv("HPCAGENT_BENCH_GFX", "gfx942")  # the hip line names an arch; no rocminfo here
     seen: list[list[str]] = []
 

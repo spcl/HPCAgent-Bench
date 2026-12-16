@@ -1,12 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A results DB the extractor cannot read stops the extraction, naming the file.
-
-A run root holds every rank's shard and job DB; one the extraction skips reads as if that rank had graded
-nothing. A DB of another schema version and one that fails mid-read are both such skips. A SQLite file that
-holds no results tables at all is not a results DB and stays silent, and a broken ``.db`` an agent left in its
-workspace is no record: it is named and passed over.
-"""
+"""A results DB the extractor cannot read stops the extraction, naming the file."""
 
 import pathlib
 
@@ -53,8 +47,8 @@ def test_a_truncated_regrade_shard_is_named(tmp_path: pathlib.Path) -> None:
 
 
 def test_a_db_that_fails_mid_read_stops_the_extraction_by_name(tmp_path: pathlib.Path) -> None:
-    """A file stamped with the current version but missing the grade tables passes the schema check and
-    fails on the first query."""
+    """A file stamped with the current version but missing the grade tables passes the schema check and fails on the
+    first query."""
     db = tmp_path / "results.db"
     with connect(db) as conn:
         conn.execute(f"PRAGMA user_version = {results_schema.SCHEMA_VERSION}")

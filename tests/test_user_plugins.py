@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""helpers/scripts/user_plugins.py: a pins file is a YAML mapping of plugin name to a release or a commit, validated by
-one model, and ``bump`` rewrites it with its comment block kept."""
+"""helpers/scripts/user_plugins.py: a pins file is a YAML mapping of plugin name to a release or a commit, validated
+by one model, and ``bump`` rewrites it with its comment block kept."""
 
 import pathlib
 import re

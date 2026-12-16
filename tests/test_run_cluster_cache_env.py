@@ -1,14 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``hpcagent_bench/cluster/run_cluster.sh``'s OWN cache-root derivation, inside ``run_vllm_node``.
-
-``run_vllm_node`` cannot be invoked end to end in a unit test: it snapshots a huggingface_hub
-repo over the network, backgrounds a monitor process and ends by exec-ing an inference engine, none
-of which belongs in a login-node test run. So these tests lift the EXACT shell expressions the
-function uses for its cache root and its node-local JIT directory straight out of the file (never
-retyped) and run only those, through bash -- the same "read the real text, run only the real text"
-approach ``tests/test_jit_cache_layer.py`` already takes for this function's body.
-"""
+"""``hpcagent_bench/cluster/run_cluster.sh``'s OWN cache-root derivation, inside ``run_vllm_node``."""
 
 import pathlib
 import re
@@ -38,8 +30,8 @@ def run(script: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 @pytest.mark.parametrize("jit_root_set", [True, False], ids=["jit_cache_root_set", "jit_cache_root_missing"])
 def test_cache_root_is_jit_cache_root(tmp_path: pathlib.Path, jit_root_set: bool) -> None:
-    """An inference node without JIT_CACHE_ROOT refuses to pick a cache root, even with SCRATCH set, rather
-    than deriving one that could disagree with cache_env.sh's."""
+    """An inference node without JIT_CACHE_ROOT refuses to pick a cache root, even with SCRATCH set, rather than
+    deriving one that could disagree with cache_env.sh's."""
     expr = _assignment("cache_root")
     root = tmp_path / "jit"
     env = {"JIT_CACHE_ROOT": str(root)} if jit_root_set else {"SCRATCH": str(tmp_path)}

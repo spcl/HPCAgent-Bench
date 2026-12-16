@@ -1,20 +1,7 @@
 # syntax=docker/dockerfile:1
-#
-# vLLM inference on AMD Instinct, one image for every gpu_arch.env AMD target (MI250X, MI300, MI355X).
-# Serves oss120b on mi300 and Qwen3.8 on mi200; qwen38 and kimi on mi300 are on SGLang. Build context is the repository root:
-#
-#   containers/images/build.sh vllm
-#
-# THIN ON PURPOSE, like vllm-cuda/Dockerfile: the official vLLM ROCm release image already carries
-# the engine, a ROCm torch, triton, aiter and every tool-call / reasoning parser the experiment names.
-# This file pins that base by digest, bakes in the repo's tuned MoE configs, and GATES what the
-# serving configs need. One vLLM release on every platform: the same v0.28.0 as vllm-cuda.
-#
-# No fabric software: the EDF's hooks inject libfabric/CXI and the RCCL net plugin (edf.toml.in);
-# a copy in the image would shadow them, which the last gate refuses.
-#
-# PINNED BY DIGEST: vllm/vllm-openai-rocm:v0.28.0 (amd64), the tag's manifest digest, resolved from
-# the registry without a pull.
+# vLLM inference on AMD Instinct (MI250X/MI300/MI355X), one image for every gpu_arch.env target.
+# Thin wrapper over digest-pinned official vLLM ROCm v0.28.0: bakes tuned MoE configs and gates the rest.
+# Build context is the repository root: containers/images/build.sh vllm. No fabric libraries ship.
 ARG BASE_IMAGE=docker.io/vllm/vllm-openai-rocm:v0.28.0@sha256:e0a3b2bd3fe7ec563916c3a5d949898d133458c18d6b2f460c906885cfb32032
 FROM ${BASE_IMAGE}
 
@@ -32,9 +19,6 @@ LABEL org.opencontainers.image.title="hpcagent-bench-vllm" \
       org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.base.name="${BASE_IMAGE_REF}"
 
-# build.sh passes ROCM_ARCH from ../gpu_arch.env for the build job's partition; there is no default.
-# /opt/gpu-arch records it as a FILE (gpu_arch_check.sh reads it at launch), because the CE does not
-# reliably keep image ENV.
 ARG ROCM_ARCH
 # The same list comma-separated, for hipcc's HCC_AMDGPU_TARGET (it splices it into a shell line).
 ARG ROCM_ARCH_CSV

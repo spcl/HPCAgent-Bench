@@ -3,7 +3,8 @@
 
 """The ``POST /profile`` answer, typed per tool (:class:`ProfileAnswer` is their union, told apart by
 :func:`report_kind`). Reports are sent as the producer built them (a model dump would reorder keys); kept apart from
-:mod:`judge_wire` because it imports the profilers."""
+:mod:`judge_wire` because it imports the profilers.
+"""
 
 import dataclasses
 import json

@@ -1,14 +1,8 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# AMD AOCC, the cc_aocc column's driver, from AMD's tarball into a user PREFIX without root. TARBALL is
-# aocc-compiler-<version>.tar, as a local path or a URL; the default is AMD's download link for VERSION (AMD may ask for
-# its EULA in a browser first, then pass the downloaded file). The column needs AOCC on LLVM >= 19 (-std=c23), so AOCC
-# 6 or later; AOCC 5.x is LLVM 17 and the column reports it tool_missing. The tarball is checked against CHECKSUM
-# (<sha256|sha384|sha512>:<hex>) before it is unpacked; AMD publishes no digest, so take it from a copy you trust.
-#
-#   install-aocc.sh PREFIX [TARBALL]          VERSION=<x.y.z> (default 6.0.0), CHECKSUM=<algo>:<hex>
+# Install AMD AOCC into a user PREFIX without root. Usage: install-aocc.sh PREFIX [TARBALL]
+# Env: VERSION (default 6.0.0), CHECKSUM=<algo>:<hex> (verified before unpack; AMD publishes no digest).
 set -euo pipefail
 
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the

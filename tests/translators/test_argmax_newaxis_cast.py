@@ -1,18 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Unit tests for the emitter feature-gaps surfaced by the viterbi kernel
-(graphical-models dwarf):
-
-* ``np.argmax(a, axis=k)`` / ``np.argmin`` return an INDEX ARRAY (int64),
-  not a scalar -- so the hoisted ``__cb`` temp is allocated + typed.
-* ``A[i] = B`` with a partial-subscript LHS (a row) lowers to a per-element
-  copy loop instead of a pointer store.
-* ``V[:, None]`` newaxis broadcast binds the slice to the LEADING iter
-  (``V[w0]``), not the trailing one -- the ``SubscriptifyNames`` rewriter
-  that drives the whole-array per-element expansion.
-
-Each test pins one rule so a regression points straight at it.
-"""
+"""Unit tests for emitter feature gaps surfaced by the viterbi kernel."""
 
 import ast
 
@@ -26,9 +14,6 @@ def expr_(src: str) -> ast.expr:
     return ast.parse(src, mode="eval").body
 
 
-# A. ``SubscriptifyNames`` -- newaxis binds the slice to the right iter       #
-
-
 def subscriptify(src: str, iters: list[str], shapes: dict[str, tuple[str, ...]]) -> str:
     return ast.unparse(SubscriptifyNames(shapes, iters).visit(expr_(src)))
 
@@ -36,7 +21,7 @@ def subscriptify(src: str, iters: list[str], shapes: dict[str, tuple[str, ...]])
 @pytest.mark.parametrize(
     ("src", "iters", "shapes", "want"),
     [
-        # The slice is axis 0 -> V[w0]; the None axis consumes w1 but adds no source index. (Was wrongly V[w1].)
+        # The slice is axis 0 -> V[w0]; the None axis consumes w1 but adds no source index.
         ("V[:, None]", ["__w0", "__w1"], {"V": ("K",)}, "V[__w0]"),
         # None consumes w0, slice -> V[w1].
         ("V[None, :]", ["__w0", "__w1"], {"V": ("K",)}, "V[__w1]"),
@@ -52,14 +37,10 @@ def test_a_newaxis_binds_the_slice_to_the_iterator_of_its_own_axis(
     assert subscriptify(src, iters, shapes) == want
 
 
-# B. ``np.argmax(a, axis=k)`` hoists to an int64 INDEX ARRAY                    #
-
-
 def hoist(
     src: str, shapes: dict[str, tuple[str, ...]]
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, str], dict[str, str]]:
-    """Run the call-hoister over ``target = <src>`` and return
-    (array_temps, scalar_temps, local_dtypes)."""
+    """Run the call-hoister over ``target = <src>`` and return (array_temps, scalar_temps, local_dtypes)."""
     array_temps, scalar_temps, local_dtypes = {}, {}, {}
     h = CallHoister(shapes, scalar_temps, array_temps, [0], local_dtypes)
     h.visit(expr_(src))
@@ -89,9 +70,6 @@ def test_an_axis_argmax_or_argmin_hoists_to_an_int64_array_temp(
     ((name, shape),) = arr.items()
     assert shape == ("K",)  # the kept axis
     assert dts[name] == "int64"  # index dtype, not double
-
-
-# C. Partial-subscript LHS row copy: ``back[t] = cb``                          #
 
 
 @pytest.mark.parametrize("expands", [True, False], ids=["partial_row", "full_subscript"])

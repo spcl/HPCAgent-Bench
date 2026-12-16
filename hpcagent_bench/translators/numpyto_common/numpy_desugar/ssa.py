@@ -42,11 +42,9 @@ def top_level_plain_bindings(fn: ast.FunctionDef, blocked: set[str]) -> tuple[di
 
 
 def ssa_versionable(fn: ast.AST, pinned: set[str]) -> set[str]:
-    """Names bound more than once by a plain top-level ``name = ...`` of ``fn`` and touched no other way.
-
-    Any other binding blocks the name: a branch/loop binding would need a phi; an element write
-    mutates the current version's buffer; a parameter, ``return``, ``global``/``nonlocal``, closure
-    read or ``pinned`` kir name is read from outside under the original spelling."""
+    """Names bound more than once by plain top-level ``name = ...`` and touched no other way (branch/
+    loop bindings, element writes, params, closure/pinned reads block versioning).
+    """
     if not isinstance(fn, ast.FunctionDef):
         return set()  # module scope: a rename would escape
     args = fn.args

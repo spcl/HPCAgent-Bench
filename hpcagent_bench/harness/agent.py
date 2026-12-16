@@ -115,7 +115,9 @@ REF_GLOB: dict[Language, str] = {Language.C: "*_fp64.c", Language.CPP: "*_fp64.c
 
 
 class Agent(ABC):  # noqa: B024 -- the shared base every agent extends; it declares no abstract method
-    """Base agent: ``solve(task, prompt, budget) -> Submission``, spending an :class:`hpcagent_bench.optimize.OptimizeBudget`."""
+    """Base agent: ``solve(task, prompt, budget) -> Submission``, spending an
+    :class:`hpcagent_bench.optimize.OptimizeBudget`.
+    """
 
     name: str = "agent"
     #: injected completion, beating model_reply; None for stub/scripted agents.
@@ -210,9 +212,9 @@ def emitted_bench_info(spec: BenchSpec) -> bytes:
 
 
 def with_workspace_parameters(source: str, kernel: str, language: Language) -> str:
-    """``source`` whose entry takes the harness's reserved ``workspace``/``workspace_size`` pair last, spelled as the
-    call stub spells it (abi_contract.md Sec. 11): the emit declares the manifest's arguments only, so without the pair
-    the entry links by accident of the calling convention and does not match ``signature.json``."""
+    """``source`` whose entry takes the reserved ``workspace``/``workspace_size`` pair last, spelled as the call stub
+    spells it (abi_contract.md Sec. 11), so the signature matches ``signature.json``.
+    """
     binding = binding_from_spec(BenchSpec.load(kernel))
     stub = gen_call_stub(binding, language, Residency.HOST)
     symbol = re.escape(binding.symbol)
@@ -249,10 +251,9 @@ def with_workspace_parameters(source: str, kernel: str, language: Language) -> s
 
 @functools.lru_cache(maxsize=None, typed=True)
 def cached_reference_source(kernel: str, language: Language, prefer_committed: bool, abi_dtype: str = "") -> str:
-    """The reference source for ``(kernel, language)``, memoized; ``prefer_committed`` and ``abi_dtype`` (the float
-    the kernel crosses the ABI in, :func:`reference_abi_dtype`) are parameters so they are part of the cache key: an
-    ML kernel's emit follows ``ml.datatype``, and a process that grades it at two precisions got the first one's
-    source for both."""
+    """Memoized reference source for ``(kernel, language)``; ``prefer_committed`` and ``abi_dtype`` are cache-key
+    parameters because an ML kernel's emit follows ``ml.datatype``.
+    """
     from hpcagent_bench.emit_bridge import emit_kernel
 
     source_language = IR_SOURCE_LANG.get(language)
@@ -318,10 +319,10 @@ def reference_abi_dtype(kernel: str) -> str:
 
 
 def gpu_reference_submission(kernel: str, language: Language) -> Submission:
-    """The kernel's generated reference in GPU ``language``: the host / device pair DaCe's parallel GPU pipeline
-    renders (:func:`hpcagent_bench.autogen.ensure_native`; the arrays arrive device-resident), submitted as
-    :mod:`hpcagent_bench.cpf.verify` submits a GPU form, with the libraries and workspace its ``.build`` names.
-    A kernel the pipeline cannot lower raises ``RuntimeError`` naming the construct."""
+    """The kernel's generated reference in GPU ``language``: DaCe's parallel GPU host/device pair
+    (:func:`hpcagent_bench.autogen.ensure_native`), submitted as :mod:`hpcagent_bench.cpf.verify` submits a GPU form,
+    with libraries and workspace from ``.build``. An unsupported construct raises RuntimeError naming it.
+    """
     from hpcagent_bench import autogen  # noqa: PLC0415 -- autogen imports the harness
     from hpcagent_bench.frameworks.dace_emit import build_needs  # noqa: PLC0415 -- heavy
     from hpcagent_bench.harness.requests_api import Requests  # noqa: PLC0415 -- the requests model imports the harness
@@ -419,9 +420,9 @@ def json_count(block: JsonObject, key: str) -> int:
 
 
 def anthropic_usage(usage: object) -> TokenUsage:
-    """TokenUsage from an Anthropic message.usage, tolerant of missing fields.
-
-    Anthropic reports the prompt as three disjoint counts, summed here into the whole prompt."""
+    """TokenUsage from an Anthropic ``message.usage``: the three disjoint prompt counts are summed into the whole
+    prompt; missing fields are tolerated.
+    """
     # The SDK's ``Usage`` is a pydantic model; a dict (a recorded event) reads as it is.
     fields = json_object(usage.model_dump() if isinstance(usage, pydantic.BaseModel) else usage)
     uncached = json_count(fields, "input_tokens")
@@ -552,10 +553,9 @@ class AnthropicOptions(TypedDict, total=False):
 
 @dataclass(frozen=True, slots=True)
 class Sampling:
-    """The decoding knobs of a model-backed agent.
-
-    ``temperature=0`` by default; an unset knob is omitted from the request. ``accepts_sampling`` is declared by the
-    caller for endpoints that reject ``temperature`` / ``top_p``; ``seed`` is best-effort."""
+    """Decoding knobs of a model-backed agent. ``temperature=0`` by default, unset knobs are omitted,
+    ``accepts_sampling`` is declared for endpoints rejecting sampling fields, and ``seed`` is best-effort.
+    """
 
     temperature: float = 0.0
     top_p: float | None = None
@@ -631,7 +631,6 @@ class ClaudeAgent(Agent):
                 )
 
     def model_reply(self, prompt: str, budget: object | None) -> str:
-        """Ask Claude for the reply to ``prompt``."""
         import anthropic
 
         client = anthropic.Anthropic()
@@ -654,9 +653,7 @@ class HFTensor(Protocol):
     """The token-tensor surface :class:`LocalHFAgent` uses; transformers and torch ship none."""
 
     @property
-    def shape(self) -> tuple[int, ...]:
-        """The tensor's shape."""
-        ...
+    def shape(self) -> tuple[int, ...]: ...
 
     def __getitem__(self, index: int | slice) -> "HFTensor": ...
 
@@ -666,15 +663,11 @@ class HFBatch(Protocol):
 
     input_ids: HFTensor
 
-    def keys(self) -> Iterable[str]:
-        """The batch's field names."""
-        ...
+    def keys(self) -> Iterable[str]: ...
 
     def __getitem__(self, key: str) -> HFTensor: ...
 
-    def to(self, device: object) -> "HFBatch":
-        """The batch moved to ``device``."""
-        ...
+    def to(self, device: object) -> "HFBatch": ...
 
 
 class HFTokenizer(Protocol):
@@ -688,18 +681,14 @@ class HFTokenizer(Protocol):
 
     def __call__(self, text: str, *, return_tensors: str) -> HFBatch: ...
 
-    def decode(self, token_ids: HFTensor, *, skip_special_tokens: bool) -> str:
-        """Decode ``token_ids`` to text."""
-        ...
+    def decode(self, token_ids: HFTensor, *, skip_special_tokens: bool) -> str: ...
 
 
 class HFModel(Protocol):
     """The causal-LM surface :class:`LocalHFAgent` uses."""
 
     @property
-    def device(self) -> object:
-        """The device the model runs on."""
-        ...
+    def device(self) -> object: ...
 
     def generate(self, *, max_new_tokens: int, **inputs: HFTensor) -> HFTensor:
         """Generate up to ``max_new_tokens`` tokens after ``inputs``."""

@@ -36,11 +36,8 @@ __all__ = [
 
 
 class AxisReshapeToIndexing(ast.NodeTransformer):
-    """``np.expand_dims`` / ``np.swapaxes`` -> indexing forms the pipeline already lowers.
-
-    Both need the operand's rank: ``expand_dims`` to place the newaxis (a negative axis counts from
-    the RESULT rank), ``swapaxes`` to spell the full permutation. Unknown rank leaves the call
-    alone, which surfaces as an unsupported-call error rather than a wrong axis.
+    """``np.expand_dims``/``np.swapaxes`` -> indexing forms; both need operand rank (negative axis
+    counts from result rank), unknown rank leaves the call.
     """
 
     __slots__ = ("ranks", "scalars")
@@ -70,21 +67,13 @@ class AxisReshapeToIndexing(ast.NodeTransformer):
         if rank is None or axes is None:
             return node
         if name in ("moveaxis", "swapaxes") and isinstance(node.args[0], ast.Call):
-            # These two build a PERMUTATION out of the rank alone, and a rank read off a nested
-            # call is a guess. ls3df_scf's ``np.moveaxis(np.tensordot(row, X, axes=([1], [1])),
-            # 0, 1)`` is rank 4; a mis-read rank builds a perm of the wrong LENGTH, which
-            # expand_transpose refuses ("perm size != ndim") -- and that refusal is swallowed, so
-            # the kernel fails much later as "call to np.transpose not supported". Lowering knows
-            # the real shape (the call hoister spills the operand to a sized temp first), so leave
-            # the call for it. A Name/Subscript operand keeps the rewrite: that is the helper-
-            # parameter case this pass exists for.
+            # These build a PERMUTATION from the rank alone, and a rank read off a nested call is a
+            # guess (a wrong perm length is refused and swallowed). Lowering knows the real shape
+            # (the call hoister spills to a sized temp), so leave nested-call operands for it.
             return node
         if rank == 0 and name != "expand_dims":
-            # Every rewrite below normalises its axis with ``% rank``, which a 0-d operand has no
-            # meaning for -- and an operand whose rank the table could not resolve arrives here as
-            # 0, not None. Declining leaves the call for the unsupported-call error rather than
-            # dividing by zero or inventing a permutation. ``expand_dims`` is exempt: it counts
-            # against ``rank + 1``, and wrapping a scalar into a 1-element axis is well defined.
+            # Normalise axes with ``% rank``; rank 0 means unresolvable (not None), so decline rather
+            # than divide by zero or invent a permutation. ``expand_dims`` is exempt (rank + 1).
             return node
         if name == "expand_dims":
             axis = axes[0] % (rank + 1)
@@ -110,27 +99,15 @@ class AxisReshapeToIndexing(ast.NodeTransformer):
         i, j = (a % rank for a in axes[:2])
         perm = list(range(rank))
         perm[i], perm[j] = perm[j], perm[i]
-        # An identity ``perm`` is emitted as a transpose like any other, never dropped: it is built
-        # from ``rank``, so it means either a genuine no-op or a rank this pass read wrong, and the
-        # two are indistinguishable from here. Dropping it on that reading turned
-        # conv_transpose3d_leaky_relu_multiply_leaky_relu_max's rank-5 ``moveaxis(tap, -1, 1)`` into
-        # an identity copy while its consumer went on indexing the permuted layout.
+        # Never drop an identity perm: it comes from the rank alone and could mean a misread rank
+        # (conv_transpose3d's rank-5 moveaxis became an identity copy with a permuted consumer).
         return self.rewrite_(f"np.transpose({ast.unparse(node.args[0])}, ({', '.join(map(str, perm))},))", node)
 
     @staticmethod
     def drop_noop_keepdims(node: ast.Call) -> None:
-        """Delete a literal ``keepdims=False`` from a reduction call -- it is numpy's OWN default, so
-        every reader here already reads its absence as False (:func:`read_axis_keepdims`) and the
-        result rank is unchanged either way.
-
-        Not cosmetic: dace's reductions declare no ``keepdims`` parameter at all
-        (``_sum(pv, sdfg, state, a, axis=None)``), so forwarding the no-op refused the whole program
-        with ``_sum() got an unexpected keyword argument 'keepdims'``.
-
-        A TRUE one is deliberately left in place. It sets the result RANK, and restoring the reduced
-        axis needs the operand's shape TOKENS, which this pass does not carry -- it knows ranks only.
-        An unrestored axis broadcasts against the wrong one, which is a wrong answer rather than a
-        refusal, and the native lowering consumes ``keepdims`` directly.
+        """Delete a literal ``keepdims=False`` from a reduction call (numpy's default; dace reductions
+        accept no ``keepdims`` kwarg). A literal ``True`` is left in place: it sets the result rank,
+        which this pass cannot restore without shape tokens.
         """
         node.keywords = [
             k
@@ -154,11 +131,8 @@ class AxisReshapeToIndexing(ast.NodeTransformer):
         return isinstance(func, ast.Attribute) and isinstance(func.value, ast.Attribute) and func.value.attr == "linalg"
 
     def axis_norm(self, node: ast.Call) -> ast.expr:
-        """``np.linalg.norm(v, axis=k)`` -> ``np.sqrt(np.sum(abs(v) ** 2, axis=k))``.
-
-        Only the default 2-norm; an explicit ``ord`` is a different reduction and is left alone.
-        ``abs(v) ** 2`` rather than ``v * v`` because the two disagree for a COMPLEX operand -- and
-        nothing downstream would have caught that, so the choice is made here where it is free.
+        """``np.linalg.norm(v, axis=k)`` -> ``np.sqrt(np.sum(abs(v) ** 2, axis=k))`` (default 2-norm
+        only; ``abs(v)**2`` for complex operands).
         """
         kw = {k.arg: k.value for k in node.keywords if k.arg is not None}
         if "ord" in kw or len(node.args) > 1 or "axis" not in kw:
@@ -190,13 +164,8 @@ class AxisReshapeToIndexing(ast.NodeTransformer):
         return out or None
 
     def index_(self, operand: ast.expr, entries: Sequence[ast.expr], node: ast.Call) -> ast.expr:
-        """``operand[entries]``, merged into the operand's OWN index list when that is a basic one.
-
-        Nested ``expand_dims`` / ``squeeze`` -- every instance-norm port reduces over
-        ``np.expand_dims(np.expand_dims(z, 1), 1)`` -- otherwise builds the CHAIN
-        ``z[:, None, :][:, None, :, :]``, and no shape resolver reads the extent of a subscript
-        whose base is itself sliced. The reduction over it is then never sized, never hoisted to a
-        temp, and reaches the emitter as an unlowered ``np.mean``.
+        """``operand[entries]``, merged into the operand's own index list when basic. Avoids chained
+        subscripts from nested expand_dims/squeeze that no shape resolver could size.
         """
         merged = self.merge_index(operand, entries)
         subscript = ast.Subscript(
@@ -207,15 +176,11 @@ class AxisReshapeToIndexing(ast.NodeTransformer):
         return ast.fix_missing_locations(ast.copy_location(subscript, node))
 
     def merge_index(self, operand: ast.expr, entries: Sequence[ast.expr]) -> list[ast.expr] | None:
-        """``entries`` applied to ``operand``'s own index list, or ``None`` when they cannot merge.
+        """``entries`` applied to ``operand``'s own index list, or ``None``.
 
-        numpy basic indexing associates: an outer entry lands on the axis the inner subscript left
-        (a scalar entry consumes its source axis and leaves none), and an outer newaxis inserts a
-        fresh size-1 axis ahead of the axis it precedes. Only full slices, newaxes and int entries
-        qualify -- a PARTIAL slice carries an offset an outer scalar index would drop
-        (``a[2:5][0]`` is ``a[2]``, not ``a[0]``), and an Ellipsis or an index ARRAY does not map
-        one entry to one axis. ``entries`` is this pass's own list, so it holds ``:`` / ``None`` /
-        ``0`` and nothing else.
+        numpy basic indexing associates: entries land on the axes the inner subscript left (scalar
+        consumes its axis; newaxis inserts size-1 ahead). Only full slices, newaxes and int entries
+        qualify.
         """
         if not isinstance(operand, ast.Subscript):
             return None
@@ -247,13 +212,9 @@ class AxisReshapeToIndexing(ast.NodeTransformer):
         return ast.copy_location(ast.parse(source, mode="eval").body, node)
 
 
-#: Calls whose ``axis`` selects WHICH loop the lowering writes -- a structural choice, so an axis
-#: that is not a compile-time integer has no emittable form.
-#:
-#: Every op here had a way to swallow an unreadable axis rather than refuse it: a reduction read it
-#: as "no axis" and reduced over ALL of them (``read_axis_keepdims`` returns ``None`` for both),
-#: and an index op whose axis never resolved fell through to the emitter's scalar no-op path, which
-#: dropped it outright -- ``np.flip(x, axis=dim)`` emitted a plain copy.
+#: Calls whose ``axis`` selects which loop the lowering writes -- an unreadable axis must
+#: be refused: reductions would silently reduce over ALL axes, and index ops would fall
+#: through to an emittable scalar no-op.
 AXIS_STRUCTURAL_FNS = frozenset(REDUCE_FNS) | {
     "cumsum",
     "cumprod",
@@ -283,11 +244,8 @@ AXIS_STRUCTURAL_FNS = frozenset(REDUCE_FNS) | {
 }
 
 
-#: Which POSITIONAL slot each call puts ``axis`` in. Most reductions take it second; the ops that
-#: take a count or an index first put it third. Reading the wrong slot let ``np.repeat(A, 2, ax)``
-#: past the guard entirely (slot 1 held the literal repeat count) and made ``np.take(A, idx, ax)``
-#: refuse with the INDEX ARRAY named as the offending axis.
-#: ``np.fft.*`` takes a transform LENGTH first, so its axis is third too.
+#: Which positional slot each call puts ``axis`` in (second for most reductions; third for
+#: repeat/take/fft, which take a count/index/length first).
 AXIS_POSITION: dict[str, int] = {
     "repeat": 2,
     "roll": 2,
@@ -311,21 +269,14 @@ def structural_constants(
     shapes_raw: Mapping[str, str],
     runtime_args: Sequence[str] = (),
 ) -> dict[str, int]:
-    """Preset-constant integers that CANNOT be a size, so folding them into the body is safe.
+    """Preset-constant integers that cannot be a size (absent from every ``init.shapes``
+    expression), so folding them into the body is safe: a symbol reaching an extent stays a
+    runtime argument because one artifact serves every preset.
 
-    "Cannot be a size" is decided structurally: the name is absent from every ``init.shapes``
-    expression. That matters because one emitted artifact serves every preset AND the harness may
-    scale the declared sizes at run time -- a symbol that reaches an extent must stay a runtime
-    argument. A symbol that reaches only an axis, a repeat count, or a slice bound has one value for
-    the life of the artifact, and the loop nest cannot be built until it is a literal.
-
-    A name in ``runtime_args`` is excluded whatever its manifest default says: it reaches the ABI, so
-    the harness passes a value that need not be the default, and baking the default in is a
-    miscompile. gmres declares ``max_iter`` in ``init.scalars`` AND takes it as an argument -- folding
-    it turned the derived symbol ``m = min(max_iter, N)`` into ``min(100, N)``, pinning the iteration
-    count to the manifest's value for every run. When such a name is an AXIS,
-    :func:`specialize_runtime_axis` emits the nest for each axis and picks at run time; when it is a
-    slice STEP it is carried symbolically (``lo + pos * step``), so neither slot needs the fold.
+    A name in ``runtime_args`` is excluded whatever its manifest default says: the caller
+    supplies it, so baking the default in is a miscompile. When such a name is an axis,
+    :func:`specialize_runtime_axis` dispatches at run time; as a slice step it is carried
+    symbolically.
     """
     extent_names: set[str] = set()
     for shape in shapes_raw.values():
@@ -343,14 +294,9 @@ def structural_constants(
 
 
 def rebound_names(fn: ast.FunctionDef) -> frozenset[str]:
-    """Every name ``fn`` BINDS anywhere in its body, targets unpacked.
-
-    A manifest value is only the artifact's value while the name still HOLDS it, so both folds above
-    consult this before substituting. EVERY binding form counts, not just ``=``: this is the sole
-    barrier against folding a stale value into a slot that still compiles, so a form it misses is a
-    wrong axis or a wrong stride with no error attached. ``:=``, ``with ... as``, ``except ... as``
-    and a comprehension target bind exactly as an assignment does -- the comprehension's is its own
-    scope, but treating it as a rebinding only costs a fold that was never necessary.
+    """Every name ``fn`` binds anywhere in its body, targets unpacked. Counts every binding form
+    (``=``, ``:=``, ``with``/``except ... as``, comprehension targets) so stale manifest constants
+    are never folded over a rebinding.
     """
     names: set[str] = set()
     for node in walk_nodes(fn):
@@ -373,11 +319,8 @@ def rebound_names(fn: ast.FunctionDef) -> frozenset[str]:
 
 
 class FoldConstantSymbols(ast.NodeTransformer):
-    """Replace a load of a structural constant with its literal value.
-
-    A name the body REBINDS is left alone. The conv ports normalise a scalar knob to a pair
-    (``if isinstance(stride, int): stride = (stride, stride)``) and then read ``stride[0]``;
-    folding the loads turned that read into ``1[0]``, since the rebinding is what makes it a tuple.
+    """Replace loads of structural constants with literals; a name the body rebinds is left alone
+    (rebinding makes it a tuple that ``[0]`` indexes).
     """
 
     __slots__ = ("const_syms",)
@@ -409,13 +352,8 @@ def axis_argument(call: ast.Call) -> ast.expr | None:
 
 
 def reject_symbolic_axis(fn: ast.FunctionDef) -> None:
-    """Refuse a reduction / scan whose axis is present but not a literal.
-
-    ``read_axis_keepdims`` reports an unreadable axis as ``None``, the SAME value it reports for
-    ``np.sum(x)``, so ``np.sum(x, axis=dim)`` would otherwise lower as a FULL reduction.
-
-    Reached only for an axis :func:`specialize_runtime_axis` could not dispatch on -- a runtime
-    axis with a known operand rank is emitted as one specialised nest per axis, chosen at run time.
+    """Refuse a reduction/scan whose axis is present but non-literal (``read_axis_keepdims`` reports it
+    as ``None``, same as a full reduction). Runtime axes with a known rank are dispatched instead.
     """
     for node in walk_nodes(fn):
         if not isinstance(node, ast.Call) or np_attr_name(node) not in AXIS_STRUCTURAL_FNS:
@@ -438,21 +376,11 @@ def reject_symbolic_axis(fn: ast.FunctionDef) -> None:
 
 
 def reject_unsupported_slices(fn: ast.FunctionDef) -> None:
-    """Refuse the two slice forms the index lowering silently ignores.
-
-    * an UNBOUNDED non-literal step: ``x[::s]`` emitted a contiguous copy, stride gone. A BOUNDED
-      one (``x[lo:hi:s]``, the conv/pool tap) is lowered instead -- see below.
-    * a NEGATIVE lower bound: it is added to the iterator verbatim rather than resolved against the
-      axis length, so ``x[-3:]`` emitted ``x[i - 3]`` and read before the buffer. (A negative UPPER
-      bound is fine: it only shortens the trip count, which comes from the target's extent.)
-
-    Why the bound decides it. A symbolic step's SIGN is unknown at emit time, and the two signs
-    index in opposite directions, so lowering has to pick one. With an upper bound present the
-    choice is forced rather than assumed: under a negative step numpy flips the bound defaults, so
-    ``lo:hi:k`` with ``lo < hi`` yields an EMPTY axis and the assignment consuming it already fails
-    in numpy. Only the positive stride has a run to preserve, and that is what is emitted. Without
-    an upper bound both signs produce a full-length axis and a forward index would silently be the
-    wrong one, so that form keeps the refusal.
+    """Refuse the two slice forms the index lowering would silently mis-lower: an unbounded
+    non-literal step (a bounded one is lowered) and a negative lower bound. A symbolic step's
+    sign is unknown, so only with an upper bound is the positive-stride interpretation forced
+    (under a negative step ``lo < hi`` is an empty axis that fails in numpy). A negative
+    upper bound is fine (it only shortens the trip count).
     """
     for node in walk_nodes(fn):
         if not isinstance(node, ast.Slice):
@@ -493,11 +421,7 @@ MAX_DISPATCH_RANK = 4
 
 
 def sequence_length(value: ast.expr, ranks: dict[str, int]) -> int | None:
-    """Element count of a compile-time sequence, or ``None`` when it is not one.
-
-    Covers the literal and the ``[<elt>] * <array>.ndim`` repeat the ports build a per-axis index
-    list with; that count is what makes ``slices[dim]`` an AXIS index rather than a data index.
-    """
+    """Element count of a compile-time sequence (literal, or ``[<elt>] * <array>.ndim`` repeat), or None."""
     if isinstance(value, (ast.List, ast.Tuple)):
         return len(value.elts)
     if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Mult):
@@ -520,21 +444,14 @@ def sequence_length(value: ast.expr, ranks: dict[str, int]) -> int | None:
 #: inserts one. Reading their axis against the operand's rank would size the dispatch one short.
 AXIS_INSERTS = frozenset({"expand_dims", "stack"})
 
-#: Structural calls whose first argument is a SEQUENCE of arrays, not one array (``np.stack([a, b])``,
-#: ``np.concatenate([a, b])``). ``expr_rank`` of a list literal already counts the container itself
-#: as one axis over its elements, so for these the dispatch reads the ELEMENTS' rank -- one lower --
-#: before :data:`AXIS_INSERTS` adds the axis ``stack`` inserts back.
+#: Structural calls whose first argument is a sequence of arrays (stack/concatenate):
+#: rank is read from the elements (one lower) before :data:`AXIS_INSERTS` adds the inserted axis.
 SEQUENCE_OPERAND_FNS = frozenset({"stack", "concatenate"})
 
 
 def axis_index_spaces(fn: ast.FunctionDef, ranks: dict[str, int]) -> dict[int, int]:
-    """``id(index node) -> how many AXES that index selects among``, for the two sequences an axis
-    may legitimately index: ``x.shape`` and a rank-length per-axis list.
-
-    A negative axis and its normalised form pick the same element only in a sequence with one entry
-    per axis. Indexing anything else with ``dim`` is a DATA read, where ``-1`` means "last element"
-    and substituting ``rank - 1`` would read a different one -- so this is what decides both the
-    axis count and whether substituting into a use is legitimate at all.
+    """``id(index node) -> how many axes that index selects among`` for ``x.shape`` and a rank-length
+    per-axis list. Decides whether substituting a normalized axis for ``-1`` is legitimate.
     """
     out: dict[int, int] = {}
     bound: dict[str, list[ast.expr]] = {}
@@ -566,10 +483,7 @@ AxisChoice = tuple[str, int]
 
 
 def axis_slot_spaces(fn: ast.FunctionDef, ranks: dict[str, int]) -> dict[int, int | None]:
-    """``id(axis node) -> the axis count it addresses`` for every axis argument of a structural call in ``fn``.
-
-    The count is the operand's rank (plus the axis a result-inserting call adds); ``None`` when the operand's
-    rank is not known, which reveals nothing."""
+    """``id(axis node) -> axis count it addresses`` for structural calls in ``fn`` (operand rank plus inserted axis); None when rank unknown."""
     spaces: dict[int, int | None] = {}
     for node in walk_nodes(fn):
         if not isinstance(node, ast.Call):
@@ -600,13 +514,9 @@ def helper_call_ranks(
 
 
 def parameter_axis_space(helper: ast.FunctionDef, param: str, spaces: dict[int, int | None]) -> int | None:
-    """The one axis count ``helper`` reads its parameter ``param`` as, or ``None``.
-
-    ``spaces`` are the helper's axis slots and axis indices at one call (:func:`axis_slot_spaces`,
-    :func:`axis_index_spaces`). ``None`` when some read is not an axis (a value, a loop bound), when two reads
-    disagree on the count, or when no read reveals one. Only then may a caller's runtime axis be substituted by a
-    literal on the way in: a negative axis and its normalised form agree only where every read is an axis of the
-    same rank."""
+    """The one axis count ``helper`` reads parameter ``param`` as, or ``None`` if a read is not an
+    axis, reads disagree, or none reveals a count.
+    """
     uses = [n for n in walk_nodes(helper) if isinstance(n, ast.Name) and n.id == param and isinstance(n.ctx, ast.Load)]
     if not uses or not all(id(u) in spaces for u in uses):
         return None
@@ -617,11 +527,9 @@ def parameter_axis_space(helper: ast.FunctionDef, param: str, spaces: dict[int, 
 def helper_axis_arguments(
     fn: ast.FunctionDef, helpers: Mapping[str, ast.FunctionDef], ranks: dict[str, int]
 ) -> dict[int, tuple[str, int | None]]:
-    """``id(argument node) -> (name, axis count)`` for each bare name ``fn`` passes a kept helper as an axis.
-
-    A name is passed as an axis when the helper's parameter at that position is read only as one
-    (:func:`parameter_axis_space`). The count is ``None`` for a helper whose parameter is not an axis, so the
-    caller's dispatch refuses a name used that way."""
+    """``id(argument node) -> (name, axis count)`` for bare names passed to kept helpers as axes
+    (count None when the parameter is not read only as an axis).
+    """
     found: dict[int, tuple[str, int | None]] = {}
     for node in walk_nodes(fn):
         if not (
@@ -646,26 +554,11 @@ def runtime_axis_dispatch(
 ) -> AxisChoice | None:
     """``(name, rank)`` of the one runtime axis to specialise over, or ``None``.
 
-    What the manifest happens to set the axis to is deliberately NOT a condition. An argument that
-    crosses the ABI is one the caller chooses, so a preset-constant default is a default and not a
-    compile-time fact; a kernel for which it IS a fact says so by keeping the value out of
-    ``input_args`` entirely (a keyword-only default the reference declares), and then there is no
-    runtime axis here to dispatch on.
-
-    Every remaining condition is a precondition for substituting a literal axis into a clone of the
-    whole body, not a convenience:
-
-    * ONE name only -- the branch count is ``rank`` per dispatched name, so two would multiply.
-    * Every use of it is an AXIS: an axis slot, an index into ``x.shape`` / a per-axis list, or an
-      argument a kept helper reads only as an axis (the helper then receives the literal, and gets
-      its own specialised copy). Only there do ``-1`` and ``rank - 1`` denote the same thing, which
-      is what lets one branch serve both spellings.
-    * Every use that reveals an axis COUNT reveals the same one. That count is the branch count and
-      what a negative axis resolves against, so a body mixing two rank spaces has no single
-      dispatch and keeps the refusal.
-    * The kernel writes through its parameters. A RETURNED output is promoted from the body's
-      trailing statement (:func:`synthesize_return_temps`), which a dispatch buries inside a
-      branch -- the kernel would then emit with no output at all.
+    Conditions: exactly one name; every use is an axis position or shape/list index (so ``-1``
+    and ``rank - 1`` denote the same thing); every use revealing an axis count reveals the same
+    one; the kernel writes through its parameters (a returned output promoted from the trailing
+    statement would be buried inside a branch). A preset-constant manifest axis is not a
+    condition: crossing the ABI means the caller chooses it.
     """
     if any(isinstance(node, ast.Return) and node.value is not None for node in walk_nodes(fn)):
         return None
@@ -708,21 +601,11 @@ def specialize_runtime_axis(
 ) -> None:
     """Emit one specialised body per axis, selected at run time by ``name``.
 
-    Scope is the WHOLE body, not the one call whose axis is symbolic: the axis reaches the narrow
-    slice, the take, the expand_dims and the concatenate alike, and the temporaries between them
-    have a different SHAPE per axis (``(N-1, M)`` against ``(N, M-1)``). A per-op dispatch would
-    have to agree on one shape for each of those, so the branch has to contain every statement that
-    produces or consumes an axis-dependent value -- which is all of them.
-
-    Each branch is a full clone with the axis substituted, then run through ``resolve`` (the
-    structural-axis stage) as if it were the whole kernel, so its nest is chosen exactly as a
-    literal-axis kernel's is. Locals are prefixed per branch because one name cannot carry two
-    shapes in the emitter's declaration table.
-
-    An OUT-OF-RANGE axis matches no branch, so the kernel writes nothing and leaves every output
-    buffer as the caller passed it. numpy raises ``AxisError`` here and a void kernel has no way to
-    report that; declining to write is the one behaviour that is neither a wrong answer nor a
-    silent one, since the harness compares against a reference that raised.
+    Scope is the whole body: temporaries between axis-dependent ops have different shapes per
+    axis. Each branch is a clone with the axis substituted then run through the
+    structural-axis stage; locals are prefixed per branch. An out-of-range axis matches no
+    branch (numpy would raise ``AxisError``; a void kernel writes nothing, matching a raising
+    reference).
     """
     branches: list[list[ast.stmt]] = []
     for axis in range(rank):

@@ -1,17 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Array-returning non-inlinable helpers emitted as native out-param functions.
-
-The scalar-return sibling (``test_helper_functions.py``) emits a helper with an
-early ``return`` as a native function that returns by value. A helper that
-returns a whole ARRAY cannot come back by value in C/Fortran, so it is emitted
-with a trailing out-param the body writes into (``return fac`` ->
-``__hret[:] = fac``); the call site materialises any slice arguments into
-contiguous temps and stores the filled result. Config-flag arguments that are
-compile-time constants at the call site are folded into the helper body and the
-now-dead branches pruned -- so a QE-``g2_convolution``-style helper (whose vcut /
-gamma branches carry un-lowerable tuples) reduces to its live path.
-"""
+"""Array-returning non-inlinable helpers emitted as native out-param functions."""
 
 import numpy as np
 import pytest
@@ -22,8 +11,8 @@ from tests.translators.op_oracle import all_ok, run_op
 ALL = ("c", "cpp", "fortran", "numba")
 
 
-#: Early-return array helpers: a result stored into a row slice of the output, and into the whole output (the
-#: out-param is filled in place, no temp copy).
+#: Early-return array helpers: a result stored into a row slice of the output, and into the whole output (the out-param
+#: is filled in place, no temp copy).
 SLICE_TARGET_SRC = (
     "import numpy as np\n"
     "def clamp_row(v, lo):\n"
@@ -81,10 +70,8 @@ def test_array_return_slice_target(
 
 
 def test_array_return_helper_pointer_params_sort_against_source_order() -> None:
-    # Three same-typed pointers (zz, aa and the synthesized out buffer) whose ABI order
-    # (__hret_0, aa, zz) is a non-trivial permutation of the source order. Transposing two of them
-    # compiles and links clean in C, so only numerics can catch a definition/call-site drift; the
-    # body is asymmetric in zz and aa so a swap changes the answer.
+    # Three same-typed pointers (zz, aa and the synthesized out buffer) whose ABI order (__hret_0, aa, zz) is a
+    # non-trivial permutation of the source order.
     src = (
         "import numpy as np\n"
         "def mix(zz, aa, s):\n"
@@ -111,10 +98,9 @@ def test_array_return_helper_pointer_params_sort_against_source_order() -> None:
 
 
 def test_array_return_specialized_config_flag() -> None:
-    # A ``g2_convolution``-shaped helper: a config flag (``use_alt``) is a
-    # compile-time ``False`` at the call site, so its early-return branch folds
-    # away; a strided column arg ``xk[:, k]`` is materialised; the live path runs
-    # a reduction + ``np.where`` and stores into a column slice.
+    # A ``g2_convolution``-shaped helper: a config flag (``use_alt``) is a compile-time ``False`` at the call site, so
+    # its early-return branch folds away; a strided column arg ``xk[:, k]`` is materialised; the live path runs a
+    # reduction + ``np.where`` and stores into a column slice.
     src = (
         "import numpy as np\n"
         "def gconv(g, xk, scale, use_alt):\n"
@@ -149,10 +135,7 @@ def test_array_return_specialized_config_flag() -> None:
 
 
 def test_array_return_helper_native_desugar_bug3() -> None:
-    # A NON-inlined array-returning helper gets the same desugars as the kernel body
-    # (``build_helper_kirs``). This helper is non-inlinable (an early ``if s < 0: return``
-    # inside the body) and carries a ``.ndim`` validation guard plus an ``np.newaxis``;
-    # both must be desugared away on the HELPER for the native backends to emit.
+    # A NON-inlined array-returning helper gets the same desugars as the kernel body (``build_helper_kirs``).
     src = (
         "import numpy as np\n"
         "def scale_row(v, s):\n"
@@ -182,11 +165,7 @@ def test_array_return_helper_native_desugar_bug3() -> None:
 
 
 def helper_kir(src: str, precision: str = "", shape: str = "(n,)", params: dict[str, int] | None = None) -> KernelIR:
-    """Lower ``src``'s one-array-in/one-array-out kernel ``f`` at ``precision`` (``""`` = fp64).
-
-    ``x`` and ``out`` share ``shape``, which every array-helper case here does -- the helper is what
-    is under test, not the ABI's shape handling.
-    """
+    """Lower ``src``'s one-array-in/one-array-out kernel ``f`` at ``precision`` (``""`` = fp64)."""
     import json
     import pathlib
     import tempfile
@@ -216,10 +195,9 @@ def helper_kir(src: str, precision: str = "", shape: str = "(n,)", params: dict[
     return apply_precision(kir, precision) if precision else kir
 
 
-#: A helper whose array argument is a kernel-local allocated with numpy's ``dtype=x.dtype``
-#: idiom -- the shape conv2d_instance_norm_divide / conv3d_multiply_instance_norm_clamp_multiply_max
-#: reach after their conv helper is inlined. The early ``return`` keeps ``scale_up`` from being
-#: inlined, so it survives as its own native function with a trailing out-param.
+#: A helper whose array argument is a kernel-local allocated with numpy's ``dtype=x.dtype`` idiom -- the shape
+#: conv2d_instance_norm_divide / conv3d_multiply_instance_norm_clamp_multiply_max reach after their conv helper is
+#: inlined.
 DTYPE_OF_SRC = (
     "import numpy as np\n"
     "def scale_up(v, s):\n"
@@ -244,10 +222,8 @@ DTYPE_OF_SRC = (
 def test_array_return_helper_buffers_follow_kernel_precision(
     precision: str, dtype: str, c_type: str, f90_kind: str
 ) -> None:
-    # ``dtype=x.dtype`` is "whatever x is", so the helper's argument and its synthesized out-param
-    # must narrow with the kernel. Read as the literal tag ``"dtype"`` they missed every emitter's
-    # dtype table and fell back to double, and an fp32 caller then handed a ``float *`` to a
-    # ``double *`` dummy -- rejected by all three native toolchains.
+    # ``dtype=x.dtype`` is "whatever x is", so the helper's argument and its synthesized out-param must narrow with the
+    # kernel.
     from hpcagent_bench.translators.numpyto_c.emit import emit_c, emit_cpp
     from hpcagent_bench.translators.numpyto_fortran.emit import emit_fortran
 
@@ -267,9 +243,7 @@ def test_array_return_helper_buffers_follow_kernel_precision(
 
 
 def test_dace_call_temporaries_follow_the_run_precision() -> None:
-    # The dace emitter declares a float64 helper parameter ``dc_float``, the run's precision. A call temporary
-    # allocated ``np.float64`` was a float64 buffer in a bf16 or fp32 program, and dace refused the call
-    # (``Argument "__hret_0" ... is declared bfloat16 but "__hret_tmp_0" holds float64``).
+    # The dace emitter declares a float64 helper parameter ``dc_float``, the run's precision.
     import re
 
     from hpcagent_bench.translators.numpyto_c.dace.emit import emit_dace
@@ -283,12 +257,7 @@ def test_dace_call_temporaries_follow_the_run_precision() -> None:
     "kernel", ["dist_mlp_tp", "dist_gemm_gn_swish", "mnist_infer", "gemm_max_subtract_gelu", "conv2d_gelu_gap"]
 )
 def test_a_machine_learning_helper_and_its_buffers_follow_the_run_precision(kernel: str) -> None:
-    # A bf16 kernel's helper temporaries get the compute dtype, float32, which the C emitters declare. The dace
-    # emitter kept that float32 as an explicit ``dc.float32`` helper parameter and an ``np.float32`` buffer, so a
-    # bf16 dace program refused the call (dist_mlp_tp: ``"x" of logsumexp_rows is declared float32 but "x3" holds
-    # bfloat16``). A float64 buffer refused the same way (gemm_max_subtract_gelu: ``"x" of _gelu is declared bfloat16
-    # but "x3" holds float64``), and so did a dtype-less ``np.full(shape, -1.0)`` (conv2d_gelu_gap). An opmath kernel's
-    # dace program computes in the precision global throughout; an explicit float64 CAST in index arithmetic stays.
+    # A bf16 kernel's helper temporaries get the compute dtype, float32, which the C emitters declare.
     import re
 
     from hpcagent_bench.translators.numpyto_c.dace.emit import emit_dace
@@ -305,11 +274,8 @@ def test_a_machine_learning_helper_and_its_buffers_follow_the_run_precision(kern
 
 
 def test_a_helper_local_resolves_its_dtype_against_the_helpers_own_params() -> None:
-    # ``np.zeros(..., dtype=v.dtype)`` inside a HELPER names that helper's parameter, so the
-    # parameter table is the scope it resolves against. ``build_helper_kirs`` asked with an EMPTY
-    # one while classifying the return, which turned a perfectly resolvable dtype into a hard
-    # "does not resolve to a known dtype" refusal -- reported instead of the real reason the
-    # helper could not be emitted (conv_transpose3d_scale_batch_norm_global_avg_pool).
+    # ``np.zeros(..., dtype=v.dtype)`` inside a HELPER names that helper's parameter, so the parameter table is the
+    # scope it resolves against.
     import ast
 
     from hpcagent_bench.translators.numpyto_common.frontend import local_array_def
@@ -338,9 +304,7 @@ INOUT_SRC = (
 
 
 def test_inout_target_takes_one_abi_slot() -> None:
-    # An in-out buffer is ONE parameter. Appending a separate out-param put the same pointer in two
-    # slots, and in C both carry ``restrict`` -- a promise the call itself breaks, so the compiler
-    # is licensed to keep a stale copy of what the helper just wrote (vgg16's _maxpool2d(h, h, n)).
+    # An in-out buffer is ONE parameter.
     from hpcagent_bench.translators.numpyto_c.emit import emit_c
     from hpcagent_bench.translators.numpyto_fortran.emit import emit_fortran
 
@@ -412,10 +376,8 @@ REBOUND_SHAPE_SRC = (
             "does not resolve to a known dtype",
             id="unresolvable-buffer-dtype",
         ),
-        # A local rebound to a DIFFERENT shape resolves to whichever binding came first, and the helper built from
-        # it bakes those extents in as literals. vgg16's _maxpool2d was emitted for (batch, 3, 224, 224) and called
-        # on (batch, 512, 14, 14): wrong numbers and reads past the end, reported by no compiler. Refuse while the
-        # inference cannot tell the two apart.
+        # A local rebound to a DIFFERENT shape resolves to whichever binding came first, and the helper built from it
+        # bakes those extents in as literals.
         pytest.param(REBOUND_SHAPE_SRC, "", "rebound to both", id="rebound-shape"),
     ],
 )
@@ -428,13 +390,6 @@ def test_helper_specialised_on_a_rebound_shape_is_refused(src: str, precision: s
     ("src", "x", "scalar", "out_shape", "params", "shapes"),
     [
         # ``y = pick(x, thr)`` binds a local nothing allocated.
-        #
-        # The bare-Name target is passed as the helper's out-param, so it is never a Store anywhere in
-        # the tree. ``promote_free_names_to_params`` then rescued the name as a scalar int PARAMETER: it
-        # entered the emitted ABI the binding never passes, and the C call handed an integer to a pointer
-        # dummy (``passing argument 1 of 'build_up_b' makes pointer from integer without a cast``). mlp,
-        # vision_transformer, squeezenet_fire_module, mamba2, channel_flow and cp2k_density_matrix_trs4
-        # all sat on it.
         pytest.param(
             "import numpy as np\n"
             "def pick(v, lo):\n"
@@ -452,13 +407,6 @@ def test_helper_specialised_on_a_rebound_shape_is_refused(src: str, precision: s
             id="fresh-local-gets-a-buffer",
         ),
         # A local a helper call binds is sized by the CALLEE'S RETURN, never by joining the call's args.
-        #
-        # Nothing else resolves such a local: it is neither a declared array nor an allocation, so the
-        # resolver fell through to the elementwise route and answered with the broadcast join of the
-        # ARGUMENTS. ``shrink`` returns two columns fewer than it is given, so the join reported ``x``'s
-        # own ``(M, N)`` -- and ``scale``, reading a 4x3 buffer at 4x5 strides, ran off the end of it and
-        # into whatever followed. conv2d_batch_norm_scaling failed exactly this way, silently, because
-        # at preset S its two disagreeing extents happened to hold the same number.
         pytest.param(
             "import numpy as np\n"
             "def shrink(v, k):\n"
@@ -491,13 +439,7 @@ def test_a_fresh_local_bound_by_a_helper_call_gets_its_buffer(
 
 
 def test_an_array_valued_expression_argument_is_passed_as_a_buffer() -> None:
-    """mlp's shape: ``y = step(x * 2.0 + 1.0, thr)``, a helper called on an EXPRESSION.
-
-    ``infer_param_desc`` reached the resolver for a Name and a Subscript only, so every other node
-    fell through to the by-value scalar default: the helper declared a ``double`` where the call
-    passes a buffer (``Rank mismatch in argument 'v' (scalar and rank-2)``; in C a pointer added to
-    a double). Numbers here, not a signature, because the by-value form also loses the argument.
-    """
+    """mlp's shape: ``y = step(x * 2.0 + 1.0, thr)``, a helper called on an EXPRESSION."""
     src = (
         "import numpy as np\n"
         "def step(v, lo):\n"
@@ -523,8 +465,8 @@ def test_an_array_valued_expression_argument_is_passed_as_a_buffer() -> None:
     assert ok, res
 
 
-#: A LEVEL-3 kernel: its helpers are kept as their own native functions rather than inlined, which
-#: is the only shape where a helper ARGUMENT temp exists to be mis-sized.
+#: A LEVEL-3 kernel: its helpers are kept as their own native functions rather than inlined, which is the only shape
+#: where a helper ARGUMENT temp exists to be mis-sized.
 KEPT_HELPER_BENCH = {
     "name": "k",
     "short_name": "k",
@@ -539,8 +481,8 @@ KEPT_HELPER_BENCH = {
     "init": {"arrays": {"x": "(N, K)", "w1": "(K, M)", "w2": "(M, P)", "b2": "(P,)", "out": "(N, P)"}},
 }
 
-#: ``h`` is a kernel LOCAL, so the second call's argument ``h @ w2 + b2`` has one operand the
-#: declared-array table does not carry -- mlp's shape, with the layer count cut to two.
+#: ``h`` is a kernel LOCAL, so the second call's argument ``h @ w2 + b2`` has one operand the declared-array table does
+#: not carry -- mlp's shape, with the layer count cut to two.
 LOCAL_OPERAND_SRC = (
     "import numpy as np\n"
     "def relu(v):\n"
@@ -567,14 +509,7 @@ def kept_helper_c(src: str) -> str:
 
 
 def test_a_helper_argument_temp_keeps_the_axes_of_its_local_operand() -> None:
-    """The broadcast join does not FAIL on an operand it cannot resolve -- it drops that operand's
-    axes.
-
-    ``relu(h @ w2 + b2)`` measured only ``b2``, so the argument temp was allocated rank-1 ``(P,)``
-    instead of ``(N, P)`` and the loop that fills it read the matmul buffer BARE: gcc rejected
-    ``__mm2 + b2[i]`` as ``double * + double``, and mlp did not build on any native backend. The
-    local's own shape is resolvable through the same chase the caller already uses.
-    """
+    """The broadcast join does not FAIL on an operand it cannot resolve -- it drops that operand's axes."""
     c = kept_helper_c(LOCAL_OPERAND_SRC)
     temp = "__harg_1_0"
     decl = next((ln for ln in c.splitlines() if f"*{temp} =" in ln), None)
@@ -587,8 +522,8 @@ def test_a_helper_argument_temp_keeps_the_axes_of_its_local_operand() -> None:
 
 
 def test_the_kept_helper_kernel_is_a_legal_translation_unit() -> None:
-    """A mis-sized temp is not a wrong number here, it is a type error -- so the compiler is the
-    assertion that matters, and it has to be a real one."""
+    """A mis-sized temp is not a wrong number here, it is a type error -- so the compiler is the assertion that matters,
+    and it has to be a real one."""
     import pathlib
     import shutil
     import subprocess

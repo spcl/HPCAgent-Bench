@@ -1,16 +1,11 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The server arguments of a served model: overlays for a benchmark, and the rules a configuration must meet.
+"""Server-argument overlays for a served ``bench.<name>`` configuration and the rules it must meet.
 
-``bench.<name>`` of ``experiments.yaml`` is one benchmark configuration (:class:`env_spec.BenchConfig`): a
-model, flags to set or drop in the model's ``SGLANG_EXTRA_ARGS`` and other env keys to override. ``serve-only.sbatch`` applies it under
-``SERVE_BENCH=<name>`` (``hpcagent-bench serve-bench submit``).
+    python -m hpcagent_bench.cluster.serve_args check ENV_FILE      # rules on a staged setup env
+    python -m hpcagent_bench.cluster.serve_args bench NAME --base experiment:MODEL   # overlay env lines
 
-    python -m hpcagent_bench.cluster.serve_args check ENV_FILE      # the rules, on a staged setup env (submit refuses)
-    python -m hpcagent_bench.cluster.serve_args bench NAME --base experiment:MODEL   # the overlay's env lines
-
-The rules (:data:`RULES`) hold for a launch and for a benchmark alike; a benchmark that hunts a crash on purpose skips
-them with ``--force-rules``.
+The rules (:data:`RULES`) hold for launches and benchmarks alike; ``--force-rules`` skips them.
 """
 
 import argparse

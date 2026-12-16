@@ -1,18 +1,14 @@
-# Pre-commit formatting for HPCAgent-Bench (column limit 120).
+# Pre-commit formatting for HPCAgent-Bench (120 columns).
 #
 #   one-time:   uv sync --extra dev && pre-commit install
-#   all files:  pre-commit run --all-files   (== python helpers/scripts/checks/check_format.py --fix --all)
-#   on commit:  runs automatically over staged files
+#   all files:  pre-commit run --all-files
+#   on commit:  runs on staged files
 #
-# The single hook delegates to helpers/scripts/checks/check_format.py --fix -- the SAME script
-# unit[0]'s Phase 0 lint step runs in check mode -- so local and CI share one
-# routing table (ruff format for .py, clang-format for C/C++, fprettify for Fortran,
-# all at 120 cols) and one skip policy (*_generated.*, plus the NATIVE references under
-# hpcagent_bench/benchmarks/, which are transcriptions). check_format owns the skip logic,
-# so any skipped file pre-commit happens to pass through is left untouched -- the hook is
-# safe to run repo-wide.
+# The format hook delegates to helpers/scripts/checks/check_format.py --fix, the same script CI's
+# Phase 0 lint runs in check mode, sharing one routing table (ruff, clang-format, fprettify at
+# 120 columns) and one skip policy (*_generated.* and native benchmark references).
 repos:
-  # Secret scan of the staged changes under .gitleaks.toml (default rules; BibTeX and known fixtures allowlisted).
+  # Secret scan under .gitleaks.toml.
   - repo: https://github.com/gitleaks/gitleaks
     rev: v8.21.2
     hooks:
@@ -24,31 +20,24 @@ repos:
         entry: bash helpers/scripts/checks/run_hook.sh helpers/scripts/checks/check_format.py --fix
         language: system
         require_serial: true
-        # Extensions check_format can route; the skip policy lives in that script.
+        # Extensions check_format routes; the skip policy lives in that script.
         files: '\.([cC]|cc|cpp|cxx|hpp|hh|hxx|[hH]|py|[fF]|[fF]90|[fF]03|[fF]08|[fF]95|[fF]or)$'
-      # Service keys: no value of a key variable (environment or ~/.config/hpcagent/secrets/*.env) and no literal
-      # assigned to a SWISSAI_/CSCS_ API key variable in any committed text file. Names a file and line, never a value.
+      # No service key values or literal SWISSAI_/CSCS_ key assignments in committed text.
       - id: hpcagent_bench-secrets
         name: no service key values or literal key assignments
         entry: python3 helpers/scripts/checks/check_secrets.py
         language: system
         types: [text]
-      # Copyright / SPDX header on the CORE package (scope + skip policy live in the
-      # script: hpcagent_bench/ minus benchmarks/ + translators/, plus helpers/scripts/ tests/).
+      # Copyright/SPDX header on core package code (scope in check_headers.py).
       - id: hpcagent_bench-headers
         name: copyright / SPDX header (core package)
-        # --fix ADDS the header (as the first content line, after any shebang) rather than only
-        # failing -- the same auto-fix contract as the format hook. ruff leaves the header
-        # byte-for-byte (locked by tests/test_header_hook.py), so the two fixers never fight.
+        # --fix inserts the header after any shebang; ruff leaves it byte-for-byte (tests/test_header_hook.py).
         entry: bash helpers/scripts/checks/run_hook.sh helpers/scripts/checks/check_headers.py --fix
         language: system
         require_serial: true
         files: '\.py$'
-      # Static types: mypy and pyright on the package and the agent, under pyproject.toml's [tool.mypy] and
-      # [tool.pyright]. The benchmark references are task text agents read, so neither checker edits them into
-      # another task; tests and scripts join the scope once they are clean. Both run on the checkout's interpreter
-      # (run_hook.sh), at the locked versions: a mypy or pyright earlier on PATH (a user install on an older Python)
-      # parses the code under another grammar and reports syntax errors CI never sees.
+      # Static types on the package and agent under pyproject.toml's mypy/pyright settings; benchmark
+      # references are excluded. Both run at the locked versions on the checkout interpreter.
       - id: hpcagent_bench-mypy
         name: mypy (package + agent)
         entry: bash helpers/scripts/checks/run_hook.sh -m mypy
@@ -63,108 +52,83 @@ repos:
         require_serial: true
         files: '^(hpcagent_bench|agent)/.*\.py$'
         exclude: '^hpcagent_bench/benchmarks/'
-      # The kernels are task text, so no formatter or fixer touches them; this hook only fails on rules that are
-      # always a bug (undefined or redefined names, mutable defaults, useless expressions) and never rewrites.
+      # Kernels are task text, so only real-bug rules run, without fixes.
       - id: hpcagent_bench-kernel-lint
         name: ruff real-bug rules on the benchmark kernels (no fixes)
         entry: bash helpers/scripts/checks/run_hook.sh -m ruff check --isolated --no-fix --no-cache --select F821,F811,F632,F822,F823,B006,B008,B015,B018
         language: system
         files: '^hpcagent_bench/benchmarks/.*\.py$'
-      # clang-tidy under .clang-tidy on the repo's own C/C++ (not the kernels' original sources). Manual stage, not
-      # CI: `pre-commit run --hook-stage manual hpcagent_bench-clang-tidy --all-files`. signed-bitwise is off: the
-      # OpenMP probe's `failed |= (cond) << CHECK_X` is its idiom.
+      # clang-tidy on repo C/C++ (manual stage); signed-bitwise is off for the OpenMP probe's idiom.
       - id: hpcagent_bench-clang-tidy
         name: clang-tidy (repo C/C++, manual)
         entry: bash -c 'uvx --from clang-tidy==23.1.4 clang-tidy --quiet --checks=-*-signed-bitwise "$@" -- -fopenmp' --
         language: system
         stages: [manual]
         files: '^(containers/images/lib|tests/ports)/.*\.(c|cc|cpp|h|hpp)$'
-      # The gate at the end of an image Dockerfile is python in a heredoc, so no python hook sees
-      # it and a name typed once and never bound costs the whole build.
+      # Dockerfile gate python lives in a heredoc; catch unbound names before the image build.
       - id: hpcagent_bench-dockerfile-python
         name: no unbound names in embedded Dockerfile python
         entry: python helpers/scripts/checks/check_dockerfile_python.py
         language: system
         files: '^containers/images/[^/]+/Dockerfile$'
-      # Call spellings a kernel may not use (helpers/scripts/checks/check_kernel_calls.py RULES): numpy out=
-      # (numba rejects it, pythran ignores it) and astype(copy=) in the *_numpy.py references (may alias).
+      # Banned kernel call spellings: numpy out= (numba rejects, pythran ignores) and astype(copy=).
       - id: hpcagent_bench-kernel-calls
         name: banned call spellings in kernel sources
         entry: bash helpers/scripts/checks/run_hook.sh helpers/scripts/checks/check_kernel_calls.py
         language: system
         files: '^hpcagent_bench/benchmarks/.*\.py$'
-      # The public canary (hpcagent_bench.canary.PUBLIC) as one comment line in every *_numpy.py reference;
-      # --fix inserts it after the leading comment block (helpers/scripts/checks/check_canary.py).
+      # Public canary line in every *_numpy.py reference; --fix inserts it (check_canary.py).
       - id: hpcagent_bench-canary
         name: public canary line in every numpy reference
         entry: bash helpers/scripts/checks/run_hook.sh helpers/scripts/checks/check_canary.py --fix
         language: system
         files: '^hpcagent_bench/benchmarks/.*_numpy\.py$'
-      # General-input-mode inventory (helpers/scripts/checks/check_initializer_general.py): LISTS the
-      # custom initializers that accept neither `variant` nor `general`, which the held-out g1 case
-      # (inputs.general) therefore cannot reach. An inventory, never a gate: it always exits 0 (--strict
-      # is for a standalone run), so a commit is never blocked for an initializer that has not opted in.
+      # Inventory of custom initializers without variant/general support (always exits 0).
       - id: hpcagent_bench-initializer-general
         name: general-input-mode inventory (initializers the g1 case cannot reach)
         entry: bash helpers/scripts/checks/run_hook.sh helpers/scripts/checks/check_initializer_general.py
         language: system
         files: '^hpcagent_bench/benchmarks/.*\.py$'
-      # Repo-wide YAML house style (CONTRIBUTING.md "YAML house style"): '#' header, 2-space
-      # structural indent, no tabs, no trailing whitespace, one final newline. --fix only
-      # applies the lossless mechanical bits (whitespace/newline); an unfixable violation
-      # (missing header, tabs, odd indent) still fails the commit for a human to fix. The
-      # script owns its own skip policy (.github/, docker-compose -- foreign schemas).
+      # YAML house style: '#' header, 2-space indent, no tabs or trailing whitespace, final newline.
+      # --fix handles whitespace/newline only; the script skips foreign schemas (.github/, docker-compose).
       - id: hpcagent_bench-yaml-style
         name: YAML house style (header / 2-space indent / no tabs / final newline)
         entry: python tests/check_yaml_style.py --fix
         language: system
         require_serial: true
         files: '\.ya?ml$'
-      # A core dump lands in the crashing process's CWD, so an agent segfault litters the checkout with core_<host>_<pid> files on a filesystem
-      # whose quota is inodes. `ulimit -c 0` in the script body is the only thing that imposes a
-      # floor -- --propagate can only carry the submitter's limit, never override it. The scope is
-      # EVERY .sbatch AND .sh, not just the submitters: keying on .sbatch left the container launch
-      # wrappers, the login-node helpers and the sourced env layers open. The check also
-      # rejects a later `ulimit -c unlimited` (a substring test would pass straight through one)
-      # unless the line says why with `# core-dumps-ok: <reason>`.
+      # Every shell entry point (.sbatch, .sh, shell shebangs and SBATCH emitters) runs
+      # `ulimit -c 0` in its body; a later non-zero `ulimit -c` needs `# core-dumps-ok: <reason>`.
       - id: hpcagent_bench-core-dumps
         name: shell entry points disable core dumps (ulimit -c 0)
         entry: python helpers/scripts/checks/check_core_dumps.py --fix
         language: system
         require_serial: true
-        # NO `files` filter on purpose: the script owns the scope, because the scope is not a
-        # suffix. It is .sbatch, .sh, any shebang naming a shell (hpcagent-bench-tool has
-        # no suffix at all), and any .py that EMITS an SBATCH header.
-      # Repo-wide rules over tracked files (helpers/scripts/checks/check_repo_rules.py lists them): the
-      # PYTHONHASHSEED homes, no import-path edits, the one container-runtime seam, --no-requeue, --mem=0,
-      # .scratch and .gitignore hygiene, no gfx arch outside gpu_arch.env, no literal optimization
-      # flags outside flags.py, no hardcoded site or user values. Checks the staged files; the
-      # allowlists are checked against the whole tree.
+        # No files filter: the script owns the suffixless and emitter scope.
+      # Repo-wide rules over tracked files (see check_repo_rules.py): seed homes, import paths,
+      # container seam, requeue/memory, ignores, gfx arch, compiler flags, site values.
       - id: hpcagent_bench-repo-rules
         name: repo-wide rules (seed, import path, container seam, requeue, ignores, gfx, flags, site values)
         entry: python helpers/scripts/checks/check_repo_rules.py
         language: system
         require_serial: true
-      # The package imports on the oldest interpreter a job's container may hand it
-      # (helpers/scripts/checks/check_interpreter_floor.py FLOOR): floor grammar, compile, no newer construct
-      # or typing name, no annotation the floor evaluates at import that raises, no postponed
-      # annotations. Checks the staged modules; --all-files adds the untracked generated references.
+      # Package imports on the oldest supported interpreter (check_interpreter_floor.py FLOOR):
+      # grammar, compile, typing names, eager annotations and no postponed annotations.
       - id: hpcagent_bench-interpreter-floor
         name: interpreter floor (grammar, compile, typing names, eager annotations)
         entry: python helpers/scripts/checks/check_interpreter_floor.py
         language: system
         require_serial: true
         files: '\.py$'
-      # Every function carries type hints (ruff ANN, with [tool.ruff.lint]'s excludes and per-file ignores).
+      # Every function carries type hints (ruff ANN).
       - id: hpcagent_bench-annotations
         name: type annotations (ruff ANN)
         entry: bash helpers/scripts/checks/run_hook.sh -m ruff check --select ANN --force-exclude --no-cache
         language: system
         require_serial: true
         files: '\.py$'
-      # Lint (ruff check, [tool.ruff.lint] select): pyflakes F, pycodestyle E/W, isort I, sorted __all__ RUF022,
-      # bugbear B, pyupgrade UP, simplify SIM. --fix applies the safe fixes only. The image tree is excluded:
-      # its files are COPY'd into container builds, so a lint rewrite would bust their layer caches.
+      # ruff lint (F, E, W, I, RUF022, B, UP, SIM) with safe fixes; containers/images/ is excluded
+      # because COPY layers would be invalidated by rewrites.
       - id: hpcagent_bench-ruff-lint
         name: ruff check (F, E, W, I, RUF022, B, UP, SIM)
         entry: bash helpers/scripts/checks/run_hook.sh -m ruff check --fix --force-exclude --no-cache
@@ -172,29 +136,23 @@ repos:
         require_serial: true
         files: '\.py$'
         exclude: '^containers/images/'
-      # No prompt material may name a benchmark kernel: a page written while looking at one
-      # kernel teaches that kernel's shape, and the score then measures how well the packet was
-      # fitted to the corpus rather than how well the agent optimizes -- invisibly, because the
-      # setup just looks better. The names are read from the benchmark tree, never listed in the
-      # script, and only multi-word names count (a page may say "softmax"; nothing says
-      # "matmul_gelu_softmax" by accident).
+      # Prompt material must not name benchmark kernels; names are read from the benchmark tree,
+      # and only multi-word names count so ordinary terms remain allowed.
       - id: hpcagent_bench-no-corpus-leak
         name: no benchmark kernel names in prompt material
         entry: python helpers/scripts/checks/check_no_corpus_leak.py
         language: system
         files: '^(hpcagent_bench/skills/.*/SKILL\.md|hpcagent_bench/benchmarks/hints.*\.j2|hpcagent_bench/harness/prompts/.*\.j2|agent/.*\.md)$'
-      # No leading-underscore module/variable/parameter names, no `import x as x` (redundant
-      # alias), `import x as _y`, or `from m import _name`. Diff mode (the default, no flag
-      # needed) checks only lines this commit adds, so pre-existing `_private` code is untouched.
+      # No leading-underscore names or redundant/underscore import aliases in added lines.
       - id: hpcagent_bench-no-leading-underscore-names
         name: no leading-underscore names / redundant import aliases (added lines)
         entry: python helpers/scripts/checks/check_names.py
         language: system
         files: '\.py$'
-        # Generated sources keep their generator's names (DaCe's _loop_it_0); format and lint skip them too.
+        # Generated sources keep generator names; format and lint skip them too.
         exclude: '_generated\.py$'
-      # Scientific-computing kernel names follow <app>_<computation>[_<variant>], and no two manifests run
-      # the same computation under different names unless kernel_names_allowlist.txt declares the pair.
+      # Scientific-computing kernel names follow <app>_<computation>[_<variant>]; no duplicate
+      # computations under different names unless allowlisted.
       - id: hpcagent_bench-kernel-names
         name: SC kernel naming convention and duplicate computations
         entry: python -m helpers.scripts.checks.check_kernel_names --track scientific_computing

@@ -31,8 +31,8 @@ def test_the_material_step_runs_in_the_setups_language_and_target(
     problems.write_text('{"id": 0, "kernel": "k", "task": "t", "request_actions": {}}\n')
     env_file = tmp_path / ".env.setup"
     env_file.write_text(f"SETUP=setup\nPROBLEMS_FILE={problems}\nLANGUAGE={language}\n{AGENT_EDF}\n")
-    # prepare_job.sh refuses to start a step before its EDF exists on disk, so the
-    # staging container needs one at the default $HOME/.edf path it resolves to.
+    # prepare_job.sh refuses to start a step before its EDF exists on disk, so the staging container needs one at the
+    # default $HOME/.edf path it resolves to.
     edf_dir = tmp_path / ".edf"
     edf_dir.mkdir()
     (edf_dir / "hpcagent-bench-agent-mi300-latest.toml").write_text("")
@@ -52,10 +52,8 @@ def test_the_material_step_runs_in_the_setups_language_and_target(
 
 
 def test_host_steps_run_the_hosts_python311_not_the_sles_python3(tmp_path: pathlib.Path) -> None:
-    """The batch host's python3 (and the login node's) is SLES 3.6, which cannot import
-    hpcagent_bench, so a host step on the bare ``python3`` dies when the inherited PATH lacks the
-    venv. Every host step runs ``HPCAGENT_BENCH_HOST_PYTHON`` (run_cluster.sh exports it), never
-    whatever python3 PATH finds."""
+    """The batch host's python3 (and the login node's) is SLES 3.6, which cannot import hpcagent_bench, so a host
+    step on the bare ``python3`` dies when the inherited PATH lacks the venv."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     sles = bin_dir / "python3"
@@ -84,9 +82,9 @@ def test_host_steps_run_the_hosts_python311_not_the_sles_python3(tmp_path: pathl
 
 
 def test_host_steps_drop_the_container_plugin_paths() -> None:
-    """``HPCAGENT_BENCH_PLUGIN_DIRS`` names the plugins at their container paths, absent on the host; a host step that
-    imports hpcagent_bench with it set fails on the first plugin manifest (767511: the CPF drop-in gate's check
-    crashed), so ``host_python`` runs without it while the container steps keep it."""
+    """``HPCAGENT_BENCH_PLUGIN_DIRS`` names the plugins at their container paths, absent on the host; a host step
+    that imports hpcagent_bench with it set fails on the first plugin manifest (767511: the CPF drop-in gate's
+    check crashed)."""
     text = PREPARE.read_text(encoding="utf-8")
     start = text.index("host_python() {")
     function = text[start : text.index("\n}\n", start) + 3]
@@ -150,8 +148,7 @@ def run_prepare(
 )
 def test_the_container_step_runs_the_setups_own_agent_image(tmp_path: pathlib.Path, env_text: str, image: str) -> None:
     """A setup staged for the mi200 hardware names the mi200 agent image; the step runs that EDF, through the seam;
-    the agent step's override outranks the hardware image. Every prepare step imports hpcagent_bench, which only
-    the judge's launch venv installs, so a setup that names a judge image runs that one."""
+    the agent step's override outranks the hardware image."""
     done, argv = run_prepare(tmp_path, env_text)
     assert f"--environment={tmp_path}/.edf/{image}.toml" in argv, (argv, done.stderr)
 

@@ -1,58 +1,11 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A kept helper that counts or indexes with a scalar parameter declares it an integer.
-
-A parameter's dtype is inferred from the CALL-SITE argument, and an argument the resolver cannot
-type falls through to ``float64``. An element of a kernel LOCAL array is exactly that: spgemm_hash
-passes ``row_bin[row]`` and ``ts`` (itself bound from another helper's call), both ``int64``, and
-both arrived as ``double``. Inlined that cost nothing -- the body was spliced into the caller and
-the value kept its own type -- but as a kept ``@dc.program`` the body then counts and subscripts
-with a double, and g++ refuses the generated code with ``invalid types 'int64_t*[double]' for array
-subscript``. C and gfortran say the same thing in their own words.
-"""
+"""A kept helper that counts or indexes with a scalar parameter declares it an integer."""
 
 import ast
 
 from hpcagent_bench.translators.numpyto_common.frontend import widen_counting_scalar_params
 from hpcagent_bench.translators.numpyto_common.ir import ScalarDesc
-
-#: ``_table_size`` counts with ``b``; the call site passes an element of a kernel LOCAL, which is
-#: the argument shape no resolver types. The reference is spgemm_hash's own bin-size helper.
-COUNTING_HELPER = """import numpy as np
-
-
-def _table_size(b):
-    ts = 32
-    for _ in range(b):
-        ts = ts * 2
-    return ts
-
-
-def k(a, out):
-    bins = np.zeros(n, dtype=np.int64)
-    for i in range(n):
-        bins[i] = a[i]
-    for i in range(n):
-        out[i] = _table_size(bins[i])
-"""
-
-#: ``_pick`` indexes with ``j`` rather than counting with it -- the other half of the same defect.
-INDEXING_HELPER = """import numpy as np
-
-
-def _pick(table, j):
-    if j < 0:
-        return 0
-    return table[j]
-
-
-def k(a, out):
-    bins = np.zeros(n, dtype=np.int64)
-    for i in range(n):
-        bins[i] = a[i]
-    for i in range(n):
-        out[i] = _pick(bins, bins[i])
-"""
 
 
 def test_a_scalar_the_body_only_compares_keeps_its_inferred_dtype() -> None:

@@ -1,18 +1,7 @@
-"""Prove a served endpoint actually round-trips tool calls and reasoning content.
+"""Prove a served endpoint round-trips tool calls and reasoning content.
 
-The concurrency sweep in the smoke scripts SENDS tools, but it only counts tokens: a server whose
-tool-call parser is missing or misnamed returns prose describing the call and the sweep scores it
-as a healthy response. SGLang in particular starts fine with an unnamed or wrong --tool-call-parser
-and fails at the FIRST request, which reads as a serving bug rather than a launch one, so the
-failure has to be asserted rather than eyeballed.
-
-Reasoning is the same shape: an engine that drops reasoning_effort still answers, just without the
-thinking budget the setup was configured for, and nothing in a tok/s number shows it.
-
---api-key-file names a file holding the endpoint's key, sent as ``Authorization: Bearer``; the key
-never appears in argv. Without it no Authorization header is sent.
-
-Exit code is 0 only when every requested check passed.
+Usage: python3 verify-tools-reasoning.py ... [--api-key-file FILE]; the key is sent as Authorization: Bearer
+and never appears in argv. Exit 0 only when every requested check passed.
 """
 
 import argparse

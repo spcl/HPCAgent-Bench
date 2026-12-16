@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Fails a job whose AMD GPU arch disagrees across its three sources: gpu_arch.env for this job's
-# partition, the image's /opt/gpu-arch stamp (the ;-separated archs it carries device code for),
-# and the first GPU agent rocminfo reports in the image. The partition's arch must be the GPU's and
-# one of the image's.
-#
-#   gpu_arch_check.sh <edf name or path>        (inside a Slurm allocation)
-#
-# Exit 2 on a mismatch, printing all three, or on an image with no /opt/gpu-arch stamp (rebuild it).
+# Verify AMD GPU arch agrees across gpu_arch.env (partition), the image's /opt/gpu-arch stamp, and rocminfo's
+# first GPU. Usage: gpu_arch_check.sh <edf name or path> (inside a Slurm allocation). Exit 2 on mismatch.
 set -euo pipefail
 ulimit -c 0
 

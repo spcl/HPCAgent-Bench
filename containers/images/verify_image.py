@@ -1,25 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check that an image carries what the benchmark can call into.
+"""Verify an image carries what the benchmark can call into; run inside the image.
 
-Run INSIDE an image. A missing entry is a link error at grading time, charged to the agent
-instead of the image, so this turns that into a build-time verdict.
-
-"present" means:
-  lib      loader-visible (``ldconfig -p`` or one of the image's own prefixes)
-  header   reachable from the compiler's own search path
-  exe      on PATH and answers a version query
-  py       imports, and reports a version where it has one
-  compile  a source file is compiled, and for codegen checks RUN
-  blas-link
-           a DaCe BLAS+LAPACK kernel is built, RUN, and its ``ldd -r`` closure checked
-
-Exit status is the count of failed REQUIRED checks. Optional entries report but never fail.
-
-    python3 verify_image.py [--profile PROFILE] [--verbose]
-
-PROFILE selects an image's contract (judge-agent-amd, judge, sglang, vllm,
-judge-agent-cuda, judge-cuda, vllm-cuda, judge-agent-cpu, judge-cpu).
+Exit status is the count of failed REQUIRED checks; optional checks report but never fail.
+Usage: python3 verify_image.py [--profile PROFILE] [--verbose]
 """
 
 import argparse
@@ -36,10 +20,8 @@ import sys
 import tempfile
 from collections.abc import Sequence
 
-#: Prefixes the loader is not told about by default. /opt/cscs/netstack is the CSCS netstack
-#: artifact the CE hooks install (images may not ship libcxi/RCCL plugin themselves); its
-#: .so files sit FLAT at the prefix root with no lib/lib64 under it, and only libfabric gets
-#: bind-mounted onto a system path, so ldconfig never learns the rest.
+# /opt/cscs/netstack: CE hooks install the netstack artifact here; .so files sit flat at the prefix root
+# (only libfabric is bind-mounted on a system path), so ldconfig never learns them.
 PREFIXES = (
     "/opt/view",
     "/opt/omp/llvm/view",
@@ -153,6 +135,7 @@ def have_module(name: str) -> tuple[bool, str]:
     )
     # cwd="/" and -P: run from containers/images, `import vllm` can pick up the local `vllm/` build
     # directory as a namespace package and report a missing vLLM as present.
+    # Write to a file, not -c: DaCe reads the decorated function's source via inspect.
     flags = [sys.executable, "-P"] if sys.version_info >= (3, 11) else [sys.executable]
     code, out = run([*flags, "-c", probe], timeout=300.0, cwd="/")
     if code == 0:
@@ -193,18 +176,8 @@ def compile_probe(spec: str, run_it: bool) -> tuple[bool, str]:
         return (code == 0), ("ran" if code == 0 else f"ran rc={code}")
 
 
-#: A REAL DaCe build that reaches BLAS and LAPACK, compiled and run, then read back with ``ldd``.
-#:
-#: A ``lib libopenblas.so`` presence check is not enough: DaCe's ``OpenBLAS._mode()`` can resolve
-#: through the distro ``libblas.so.3`` alternative instead, and that alternative can be BLIS,
-#: which has CBLAS but no LAPACK -- gemm links and runs, every factorization dies at link.
-#:
-#: So the probe builds the two library nodes that break in that case (``MatMul`` -> cblas_dgemm,
-#: ``Cholesky`` -> LAPACKE_dpotrf), links them the way a graded kernel links, RUNS the result
-#: against numpy, then checks the object that came out:
-#:   1. libopenblas IS in the closure;
-#:   2. no other BLAS implementation is (a foreign ``libblas.so.3``/``liblapack.so.3`` winner);
-#:   3. ``ldd -r`` resolves every symbol, which is the half BLIS lacks.
+# Builds and runs a DaCe MatMul+Cholesky kernel, then checks its ldd closure: libopenblas present, no foreign
+# BLAS, and all symbols resolved (BLIS lacks LAPACK). A mere libopenblas.so presence check misses libblas.so.3.
 BLAS_LINK_PROBE = r"""
 import ctypes.util
 import os
@@ -214,10 +187,7 @@ import sys
 import tempfile
 
 FOREIGN = ('blis', 'atlas', 'libblas.so', 'liblapack.so', 'libcblas.so', 'liblapacke.so')
-# Two things in a closure are NOT a foreign BLAS: a generic-named wrapper that lives in an OpenBLAS
-# directory (a libblas.so.3 alternative that NEEDS libopenblas.so.0), and
-# netlib's LAPACKE, an interface layer over whichever liblapack.so.3 won. BLIS and reference BLAS
-# still are: neither path says openblas.
+# Exceptions: a wrapper in an OpenBLAS directory, and netlib LAPACKE over whichever liblapack won.
 OWNED = ('openblas',)
 build = tempfile.mkdtemp(prefix='blas-link-probe-')
 os.environ['DACE_default_build_folder'] = build
@@ -323,9 +293,6 @@ def blas_link_closure(_target: str) -> tuple[bool, str]:
 
     A file that exists is not a library that links, and this is the check that says so about the
     one library everything else is graded through. See :data:`BLAS_LINK_PROBE`."""
-    # Written to a FILE, never passed with -c: the DaCe frontend reads the decorated function's
-    # SOURCE back through inspect, and a -c program has none ("Cannot obtain source code for dace
-    # program"). The probe then fails for its own reason instead of the image's.
     flags = [sys.executable, "-P"] if sys.version_info >= (3, 11) else [sys.executable]
     with tempfile.TemporaryDirectory() as tmp:
         script = pathlib.Path(tmp) / "blas_link_probe.py"
@@ -467,20 +434,8 @@ def have_tilelang(executable: str) -> tuple[bool, str]:
     return (code == 0, (out.splitlines()[-1][:70] if out else "no output"))
 
 
-#: What ``hpcagent_bench/envs/libraries.yaml`` offers an agent on THIS image, per language.
-#:
-#: Driven from that file rather than hand-written, so a library added to libraries.yaml cannot
-#: go unverified: the loop below walks ``languages_build.available_libraries``, the same resolver the
-#: harness uses to decide what a task text may promise (pkg-config or declared link fallback,
-#: then a real TRIAL LINK, then the header).
-#:
-#: The sets below are a RATCHET, not a wishlist, and both directions fail:
-#:   * a name that stops linking is a REGRESSION -- the image lost a library agents are offered;
-#:   * a name that starts linking is also a failure: the agent-facing menu changed unrecorded,
-#:     and setups before and after it are no longer comparable.
-#:
-#: ONE RECORD PER PLATFORM (REGISTRY_RECORDS below). A platform with no record yet reports what
-#: links and stays optional until that output is recorded here.
+# libraries.yaml registry offered on this image. Driven through the harness's own resolver; a ratchet in
+# both directions: a name that stops linking (or starts) fails until the record is updated.
 REGISTRY_OFFERED: dict[str, tuple[str, ...]] = {
     "c": (
         "blas",
@@ -743,10 +698,7 @@ def toolchain_checks(platform: str) -> list[Check]:
         Check("compiler", "OpenMP host", "compile-run", "openmp-host"),
         Check("compiler", "gcc Graphite + autopar", "compile", "graphite"),
         Check("compiler", "clang Polly + parallel", "compile", "polly"),
-        # BLAS and friends. OpenBLAS must be the openmp build, not a wheel's renamed copy.
-        # The `lib` entry is presence only and is NOT the guarantee: BLIS shipped as the
-        # libblas.so.3 alternative and won every DaCe link while this line stayed green. The
-        # blas-link check below is the one that decides, by building and reading the closure.
+        # OpenBLAS presence is not enough; blas-link below builds and checks the actual closure.
         Check("blas", "OpenBLAS", "lib", "libopenblas.so"),
         Check("blas", "DaCe BLAS+LAPACK link closure", "blas-link", "openblas"),
         Check("blas", "cblas.h", "header", "cblas.h"),
@@ -782,9 +734,7 @@ def toolchain_checks(platform: str) -> list[Check]:
             Check("rocm", "hipTENSOR", "lib", "libhiptensor.so", required=False),
             Check("rocm", "rocRAND", "lib", "librocrand.so"),
             Check("rocm", "hipCUB header", "header", "hipcub/hipcub.hpp"),
-            # A device algorithm, NOT the rocprim/rocprim.hpp umbrella: that header fails to
-            # compile upstream on ROCm 7.2 (a memset __host__/__device__ clash), unrelated to
-            # what this image installs. The algorithms below are what a kernel actually includes.
+            # Use a device algorithm header, not rocprim/rocprim.hpp (upstream fails to compile on ROCm 7.2).
             Check("rocm", "rocPRIM header", "header", "rocprim/device/device_scan.hpp"),
             Check("rocm", "rocThrust header", "header", "thrust/device_vector.h"),
         ]
@@ -880,9 +830,8 @@ def checks(profile: str) -> list[Check]:
         found.append(Check("openmp", "catalog record", "omp-catalog", "check"))
         if platform == "amd":
             found.append(Check("rocm", "one HIP runtime and RCCL per process", "one-hip", "amd"))
-        # Driven FROM libraries.yaml through the harness's own resolver, which only a judge image
-        # installs, so a library added to the registry cannot go unverified. Held to a record only
-        # where one was measured; elsewhere it reports what links, to be recorded.
+        # Verify through libraries.yaml's resolver so new libraries cannot go unchecked; require a record only
+        # where one was measured.
         found.append(
             Check(
                 "blas", "libraries.yaml registry", "library-registry", platform, required=platform in REGISTRY_RECORDS
@@ -891,9 +840,8 @@ def checks(profile: str) -> list[Check]:
     return found
 
 
-#: One process loads torch and the ROCm libraries an agent's HIP library links, as a grading rank does, and reads
-#: its own maps: each of these may come from ONE file. A torch wheel bundling its own copies (PyTorch's ROCm index)
-#: maps two HIP runtimes and two RCCLs, and every ML grade then dies on a destroyed context or an RCCL error.
+# Loads torch and agent ROCm libraries in one process and reads its maps: each HIP runtime/RCCL must come
+# from one file (a wheel bundling its own copies crashes grades).
 ONE_HIP_PROBE = r"""
 import ctypes
 import os
@@ -950,9 +898,8 @@ def dace_solver_gate(gate: str) -> tuple[bool, str]:
     return out.strip().endswith("open"), out.strip()[:40]
 
 
-#: The arguments each profiler runs with: no arguments makes papi_avail initialise PAPI and list its events; the others
-#: answer their version or help. A zero exit is required, so a wrapper that cannot find its binary (Ubuntu's perf
-#: names the host kernel) or a profiler missing a library fails here.
+# Arguments each profiler runs with (papi_avail needs none); exit zero is required, catching wrappers that
+# cannot find their binary or a missing library.
 PROFILER_ARGS: dict[str, tuple[str, ...]] = {
     "papi_avail": (),
     "rocprofv3": ("--help",),
@@ -1006,9 +953,7 @@ def papi_has_component(component: str) -> tuple[bool, str]:
     return False, f"no {component} component"
 
 
-#: The programs the profiler checks build and RUN under the profiler. A check passes on a count or a row the
-#: profiler itself wrote about this program, never on an exit status: ``--version`` answers on an image whose
-#: profiler cannot open a counter, find its own modules, or see the device.
+# Probe programs built and run under each profiler; pass on a counter/row the profiler wrote, never exit status.
 CPU_PROBE = r"""
 #include <stdio.h>
 #include <stdlib.h>

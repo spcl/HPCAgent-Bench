@@ -1,19 +1,11 @@
 #!/usr/bin/env python3
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""User plugins at the versions a pins file names. The benchmark ships no pins file and names no plugin: the plugin's own
-repository, or a study's folder, keeps one: an experiment YAML names it under ``plugins`` (``submit.sh`` then checks it
-out), and a manual run passes it with ``--pins``. Run it with the checkout's interpreter (``$HPCAGENT_BENCH_HOST_PYTHON``).
+"""Check out pinned user plugins and print their directories.
 
-A pins file is a YAML mapping of plugin name to its pin (:class:`Pin`): a released PyPI distribution (``package`` at
-``version``) and the plugin folder inside its sdist (``folder``). A plugin with no PyPI release yet is pinned to a git
-``commit`` of its ``repository`` instead of a ``version``; the first ``bump`` after its first release moves it to the
-release.
-
-``checkout DEST [NAME ...]``: unpack each (default: all) into ``DEST/<name>`` (the sdist, or a clone at the commit) and
-print the plugin folders, ``:``-joined (``HPCAGENT_BENCH_USER_PLUGIN_DIRS``). ``bump [NAME ...]``: move each (default:
-all) to its distribution's newest PyPI release; one without a release keeps its pin.
-"""
+``checkout DEST [NAME ...]`` unpacks sdists or clones git commits into ``DEST/<name>`` and prints
+the ``:``-joined plugin folders for ``HPCAGENT_BENCH_USER_PLUGIN_DIRS``. ``bump [NAME ...]``
+updates pins to the newest PyPI release without changing git-pinned plugins."""
 
 import argparse
 import hashlib

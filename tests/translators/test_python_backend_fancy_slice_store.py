@@ -1,16 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""``A[idx, :, :] = rhs`` is lowered to a loop for the Python backends.
-
-pythran compiles that store to the WRONG elements and reports nothing: measured on a 3-D write
-through a length-2 index array, every written plane disagreed with numpy (fv3_xppm's edge
-fixups, ``d=3.49e-02`` on xflux). The matching READ (``q[idx - 1, :, :]``) is correct there, so
-only the store is lowered -- and the loop form was checked against numpy before being adopted.
-
-Structural, because the defect lives in the backend's compiler: what this repo controls is
-whether the statement still reaches it.
-"""
+"""``A[idx, :, :] = rhs`` is lowered to a loop for the Python backends."""
 
 import ast
 from typing import ClassVar
@@ -47,16 +38,16 @@ def test_the_store_becomes_a_loop_over_the_index_array() -> None:
     assert "out[ia, :, :]" not in out, out
     loops = [n for n in ast.walk(ast.parse(out)) if isinstance(n, ast.For)]
     assert len(loops) == 1, out
-    # The written plane is selected by the index array at the loop iter, and the right-hand
-    # side is read at the SAME position -- numpy places a lone advanced index at result axis 0
-    # whether it leads or sits behind a slice, so the hoisted value indexes on its first axis.
+    # The written plane is selected by the index array at the loop iter, and the right-hand side is read at the SAME
+    # position -- numpy places a lone advanced index at result axis 0 whether it leads or sits behind a slice, so the
+    # hoisted value indexes on its first axis.
     it = loops[0].target.id
     body = ast.unparse(loops[0].body[0])
     assert body.startswith(f"out[ia[{it}], :, :] = "), body
     # numba reads the value as numpy broadcasts it: at the iterator, or at 0 along a size-1 axis.
     assert body.endswith(f"[{it} if {it.removesuffix('_i')}_v.shape[0] != 1 else 0]"), body
-    # The read form is correct in pythran; hoisting it into a point-wise gather loop would allocate a rank-1 temp for
-    # a rank-3 result and store a plane into a scalar slot.
+    # The read form is correct in pythran; hoisting it into a point-wise gather loop would allocate a rank-1 temp for a
+    # rank-3 result and store a plane into a scalar slot.
     assert "src[ia - 1, :, :]" in out, out
     assert "__gather" not in out, out
 

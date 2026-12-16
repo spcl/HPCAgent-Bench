@@ -29,10 +29,8 @@ HEAVY = ("dace", "jax", "sympy", "torch", "tvm")
 
 # lazy framework registry
 def test_the_framework_registry_and_the_harness_modules_import_without_a_backend() -> None:
-    """Importing every backend costs seconds of dace + jax in anything that touches
-    ``hpcagent_bench.frameworks`` -- every forked child and every pytest worker. The scorer's own modules
-    reach into the registry for Benchmark / compare_arrays / tolerances_for, so they must not be a
-    backdoor either: a fresh interpreter imports all three with none of the backends loaded."""
+    """Importing every backend costs seconds of dace + jax in anything that touches ``hpcagent_bench.frameworks`` --
+    every forked child and every pytest worker."""
     code = (
         "import sys, hpcagent_bench.frameworks, hpcagent_bench.harness.scoring, hpcagent_bench.harness.native_call;"
         f"print(','.join(m for m in {HEAVY!r} if m in sys.modules))"
@@ -42,8 +40,8 @@ def test_the_framework_registry_and_the_harness_modules_import_without_a_backend
 
 
 def test_every_lazily_exported_name_actually_resolves() -> None:
-    """A name in the map that its module does not define would raise only when first touched,
-    which for a backend can be deep into a sweep."""
+    """A name in the map that its module does not define would raise only when first touched, which for a backend can
+    be deep into a sweep."""
     import importlib
 
     from hpcagent_bench import frameworks
@@ -54,9 +52,8 @@ def test_every_lazily_exported_name_actually_resolves() -> None:
 
 
 def test_the_rebindable_dtype_globals_are_not_lazily_exported() -> None:
-    """``dc_float`` and friends are rebound when a framework configures its precision, and
-    __getattr__ caches into globals() -- exporting them here would pin the pre-configuration
-    ``None`` for the life of the process. They belong to their defining module only."""
+    """``dc_float`` and friends are rebound when a framework configures its precision, and __getattr__ caches into
+    globals() -- exporting them here would pin the pre-configuration ``None`` for the life of the process."""
     from hpcagent_bench import frameworks
 
     for name in ("dc_float", "dc_complex_float", "tl_float", "tvm_dtype"):
@@ -64,8 +61,8 @@ def test_the_rebindable_dtype_globals_are_not_lazily_exported() -> None:
 
 
 def test_a_star_import_still_reaches_every_backend() -> None:
-    """``import *`` consults __all__, never __getattr__: without it each backend becomes a
-    NameError at its USE site, far from here."""
+    """``import *`` consults __all__, never __getattr__: without it each backend becomes a NameError at its USE site,
+    far from here."""
     from hpcagent_bench import frameworks
 
     assert set(frameworks._LAZY_EXPORTS) <= set(frameworks.__all__)
@@ -76,10 +73,8 @@ def test_a_star_import_still_reaches_every_backend() -> None:
 
 
 def test_a_map_entry_its_module_does_not_define_raises_attribute_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """getattr(..., default) and hasattr() absorb only AttributeError, so a KeyError from a
-    stale map entry blows past every caller's fallback.
-
-    __getattr__ must not turn a typo into an import error or a None."""
+    """getattr(..., default) and hasattr() absorb only AttributeError, so a KeyError from a stale map entry blows
+    past every caller's fallback."""
     from hpcagent_bench import frameworks
 
     monkeypatch.setitem(frameworks._LAZY_EXPORTS, "NotDefinedAnywhere", "errors")
@@ -92,8 +87,8 @@ def test_a_map_entry_its_module_does_not_define_raises_attribute_error(monkeypat
 
 # one child per measurement
 def test_a_whole_measurement_runs_in_one_child(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fork per repeat (~21ms round trip, plus a cdef and a dlopen) dwarfs a fast kernel. ``reps``
-    must reach the child, not the fork loop."""
+    """A fork per repeat (~21ms round trip, plus a cdef and a dlopen) dwarfs a fast kernel. ``reps`` must reach the
+    child, not the fork loop."""
     forks = []
     real = native_call.run_forked
 
@@ -109,8 +104,7 @@ def test_a_whole_measurement_runs_in_one_child(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_a_warmup_rep_skips_the_output_marshalling(monkeypatch: pytest.MonkeyPatch) -> None:
-    """sampled_reps passes ``warming`` so the callee can drop work whose result is discarded.
-    On the device path that output map is a real D2H copy of every output, per warmup rep."""
+    """sampled_reps passes ``warming`` so the callee can drop work whose result is discarded."""
     from hpcagent_bench.harness import grading_baselines
 
     real, calls = grading_baselines.bind_kernel_outputs, []
@@ -128,9 +122,8 @@ def test_a_warmup_rep_skips_the_output_marshalling(monkeypatch: pytest.MonkeyPat
 
 
 def test_the_warmup_reps_are_discarded_not_returned(monkeypatch: pytest.MonkeyPatch) -> None:
-    """timing.sampled_reps stays the one owner of the warmup rule even though the loop moved
-    into the child; a warmup rep that leaked into the samples would bias every measurement
-    toward its cold first-touch time."""
+    """timing.sampled_reps stays the one owner of the warmup rule even though the loop moved into the child; a warmup
+    rep that leaked into the samples would bias every measurement toward its cold first-touch time."""
     kernel = _python_kernel()
     for warmup in (0, 1, 5):
         unused, samples, unused, unused, unused_timed = isolated(kernel, reps=3, warmup=warmup)
@@ -138,9 +131,8 @@ def test_the_warmup_reps_are_discarded_not_returned(monkeypatch: pytest.MonkeyPa
 
 
 def test_every_rep_sees_the_reference_inputs(tmp_path: pathlib.Path) -> None:
-    """A kernel writes its outputs in place. Hoisting the input copy out of the rep loop would
-    feed rep N+1 rep N's results -- a different computation, timed and graded as if it were
-    the same one."""
+    """A kernel writes its outputs in place. Hoisting the input copy out of the rep loop would feed rep N+1 rep N's
+    results -- a different computation, timed and graded as if it were the same one."""
     kernel = tmp_path / "accumulate.py"
     kernel.write_text("def kern(x):\n    x += 1.0\n    return x\n")
     unused, samples, unused, unused, unused_timed = isolated(str(kernel), reps=5, warmup=0)
@@ -152,8 +144,8 @@ def test_every_rep_sees_the_reference_inputs(tmp_path: pathlib.Path) -> None:
 
 @pytest.mark.skipif(not osinfo.IS_LINUX, reason="the per-rep guard uses SIGALRM, which is POSIX-only")
 def test_one_hung_rep_dies_at_the_per_rep_bound_not_the_batch_budget(tmp_path: pathlib.Path) -> None:
-    """At the defaults the batch budget is 300s x 101 = 8.4h -- a judge slot held most of a
-    day. A Python SIGALRM handler cannot fix it: it never runs inside a spinning kernel."""
+    """At the defaults the batch budget is 300s x 101 = 8.4h -- a judge slot held most of a day. A Python SIGALRM
+    handler cannot fix it: it never runs inside a spinning kernel."""
     kernel = tmp_path / "hang.py"
     kernel.write_text("def kern(x):\n    while True:\n        pass\n")
     start = time.perf_counter()
@@ -165,8 +157,8 @@ def test_one_hung_rep_dies_at_the_per_rep_bound_not_the_batch_budget(tmp_path: p
 
 @pytest.mark.skipif(not osinfo.IS_LINUX, reason="the per-rep guard uses SIGALRM, which is POSIX-only")
 def test_a_slow_but_finite_run_is_not_killed_by_the_per_rep_guard(tmp_path: pathlib.Path) -> None:
-    """Per REP, not cumulative: a measurement whose TOTAL exceeds one rep's allowance must
-    survive, or every slow kernel is a false timeout."""
+    """Per REP, not cumulative: a measurement whose TOTAL exceeds one rep's allowance must survive, or every slow
+    kernel is a false timeout."""
     kernel = tmp_path / "slow.py"
     kernel.write_text("import time\ndef kern(x):\n    time.sleep(0.05)\n    return x + 1.0\n")
     unused, samples, unused, unused, unused_timed = isolated(str(kernel), timeout=3.0, reps=80, warmup=1)
@@ -175,10 +167,9 @@ def test_a_slow_but_finite_run_is_not_killed_by_the_per_rep_guard(tmp_path: path
 
 @pytest.mark.skipif(not osinfo.IS_LINUX, reason="the per-rep guard uses SIGALRM, which is POSIX-only")
 def test_the_guillotine_bounds_the_kernel_not_its_argument_copies(tmp_path: pathlib.Path) -> None:
-    """The 2026-10-13 paper regrade: tsvc_2_s1244 answers ran in 67 ms against a 98 ms baseline, but each
-    rep also copied 300 MB of arguments in and out and spilled its outputs, about 1 s, under the alarm of the
-    1 s guillotine, so every answer was cut and credited baseline/cap. A kernel that does no work on large
-    arrays must finish all its reps under a guillotine far below its copy time."""
+    """The 2026-10-13 paper regrade: tsvc_2_s1244 answers ran in 67 ms against a 98 ms baseline, but each rep also
+    copied 300 MB of arguments in and out and spilled its outputs, about 1 s, under the alarm of the 1 s
+    guillotine."""
     kernel = tmp_path / "copy_only.py"
     kernel.write_text("def kern(x):\n    return x\n")
     unused, samples, unused, unused, timed = isolated(
@@ -201,9 +192,9 @@ SLOW_FIRST_KERNEL = (
 
 @pytest.mark.skipif(not osinfo.IS_LINUX, reason="the per-rep guard uses SIGALRM, which is POSIX-only")
 def test_the_cold_first_call_gets_its_own_alarm(tmp_path: pathlib.Path) -> None:
-    """``cold_rep_s`` bounds the first call in place of the per-rep ``timeout``: a reference whose first
-    call pays 1.5 s of one-time cost survives a 0.5 s per-rep bound (an early-stop cut) under a 5 s cold
-    alarm, and is killed on that first call without it."""
+    """``cold_rep_s`` bounds the first call in place of the per-rep ``timeout``: a reference whose first call pays
+    1.5 s of one-time cost survives a 0.5 s per-rep bound (an early-stop cut) under a 5 s cold alarm, and is
+    killed on that first call without it."""
     kernel = tmp_path / "cold.py"
     kernel.write_text(SLOW_FIRST_KERNEL)
     call = functools.partial(
@@ -242,10 +233,8 @@ def slow_draw(seconds: float, rep: int) -> dict[str, np.ndarray]:
 
 @pytest.mark.skipif(not osinfo.IS_LINUX, reason="the per-rep guard uses SIGALRM, which is POSIX-only")
 def test_a_slow_input_draw_is_not_charged_to_the_rep_it_feeds(tmp_path: pathlib.Path) -> None:
-    """mixed_precision_ir: each rep's inputs are drawn in the child (two dense QRs at N 9000, minutes on
-    one BLAS thread), and the draw ran under the rep's alarm, so both references died at 300 s before a
-    single timed call. The draw runs before the alarm, and the draw's cost, carried by the draw itself
-    (``RepDraw.seconds``), is in the batch budget: four 0.6 s draws overrun a 4 x 0.5 s budget without it."""
+    """mixed_precision_ir: each rep's inputs are drawn in the child (two dense QRs at N 9000, minutes on one BLAS
+    thread), and the draw ran under the rep's alarm, so both references died at 300 s before a single timed call."""
     kernel = tmp_path / "fast.py"
     kernel.write_text("def kern(x):\n    return x + 1.0\n")
     measured = isolated(
@@ -262,17 +251,14 @@ def test_a_slow_input_draw_is_not_charged_to_the_rep_it_feeds(tmp_path: pathlib.
 
 # the memoized static inputs
 def test_the_manifest_is_parsed_once_per_kernel() -> None:
-    """133 call sites reload the same manifest at ~3ms a parse. One shared instance, so treat
-    a BenchSpec as read-only -- ``frozen`` does not freeze the dicts it holds."""
+    """133 call sites reload the same manifest at ~3ms a parse. One shared instance, so treat a BenchSpec as
+    read-only -- ``frozen`` does not freeze the dicts it holds."""
     assert spec.BenchSpec.load("gemm") is spec.BenchSpec.load("gemm")
 
 
 def test_refreshing_the_registry_drops_the_manifest_cache() -> None:
-    """A migration that writes new manifests calls KERNELS.refresh(); leaving the parsed specs
-    behind would serve the pre-migration content.
-
-    The emitted reference derives from the manifest, so a cache left behind serves source
-    built from the OLD spec, with nothing about it looking stale."""
+    """A migration that writes new manifests calls KERNELS.refresh(); leaving the parsed specs behind would serve the
+    pre-migration content."""
     first = spec.BenchSpec.load("gemm")
     spec.KERNELS.refresh()
     assert spec.BenchSpec.load("gemm") is not first
@@ -284,18 +270,14 @@ def test_refreshing_the_registry_drops_the_manifest_cache() -> None:
 
 
 def test_the_reference_emit_is_memoized_per_kernel_and_language() -> None:
-    """One emit is a full translator run (~0.8s) and a single task asks for the same source up
-    to five times."""
+    """One emit is a full translator run (~0.8s) and a single task asks for the same source up to five times."""
     from hpcagent_bench.harness.agent import emit_reference_source
 
     assert emit_reference_source("gemm", Language.C) is emit_reference_source("gemm", Language.C)
 
 
 def test_flipping_the_committed_reference_knob_is_not_served_from_the_stale_cache() -> None:
-    """``references.prefer_committed`` selects between two DIFFERENT texts for the same
-    ``(kernel, language)``, so the knob has to be part of the memo key: read inside the memoized
-    function, the first call in a process would pin the answer for every later one, and an A/B of
-    the two references would measure the same source twice and report no difference."""
+    """``references.prefer_committed`` selects between two DIFFERENT texts for the same ``(kernel, language)``."""
     from hpcagent_bench import config
     from hpcagent_bench.harness.agent import emit_reference_source
 
@@ -307,18 +289,14 @@ def test_flipping_the_committed_reference_knob_is_not_served_from_the_stale_cach
     assert emit_reference_source(kernel, Language.C) == emitted, "the knob leaked into the default path"
 
 
-# ccache
-#: The ccache path :func:`pretend_ccache` injects. The assertions below compare argv TOKENS against
-#: it: a host with ccache masquerade shims on PATH (Ubuntu's package, every GitHub runner) resolves
-#: its compiler to /usr/lib/ccache/gcc-14, so a substring test for "ccache" reports where the driver
-#: LIVES, not whether the harness applied a launcher.
+# The ccache path :func:`pretend_ccache` injects.
 FAKE_CCACHE = "/usr/bin/ccache"
 
 
 @pytest.fixture
 def pretend_ccache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Detect ccache whether or not the host has it -- skipping would leave the feature
-    untested on exactly the hosts lacking it, CI included. Only ``shutil.which`` is faked."""
+    """Detect ccache whether or not the host has it -- skipping would leave the feature untested on exactly the hosts
+    lacking it, CI included."""
     monkeypatch.setattr(shutil, "which", lambda name: FAKE_CCACHE if name == "ccache" else None)
     monkeypatch.delenv("CCACHE_NAMESPACE", raising=False)
     languages_compilers.compiler_launcher.cache_clear()
@@ -357,12 +335,8 @@ def test_ccache_is_namespaced_by_cpu(
     launcher: tuple[str, ...],
     wrapped: bool,
 ) -> None:
-    """The baseline flags carry -march=native, which ccache hashes literally. Two hosts sharing
-    a CCACHE_DIR would otherwise trade objects built for the wrong microarchitecture.
-
-    ``build.ccache: false`` must beat detection -- the escape hatch for a host where a cache hit would be
-    wrong. Fortran cache hits skip the .mod side-effect, so gfortran stays unwrapped even when ccache is
-    available."""
+    """The baseline flags carry -march=native, which ccache hashes literally. Two hosts sharing a CCACHE_DIR would
+    otherwise trade objects built for the wrong microarchitecture."""
     if not ccache_on:
         languages.config.set_override("build.ccache", False)
         languages_compilers.compiler_launcher.cache_clear()

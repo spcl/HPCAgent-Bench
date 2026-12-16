@@ -1,37 +1,13 @@
 #!/bin/sh
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# The llvm OpenMP context's library variants (hpcagent_bench/openmp/context.py): one spack environment, built with
-# the image's llvm, installed into /opt/omp/llvm/view. The three judge-agent Dockerfiles RUN this one file.
-#
+# Build the llvm OpenMP context's library variants (hpcagent_bench/openmp/context.py) into OMP_LLVM_ENV_DIR.
 #   omp_llvm_env.sh cpu|rocm|cuda
-#
-# A process maps ONE OpenMP runtime, and clang, flang and hipcc cannot use libgomp, so the llvm family runs in
-# a context of its own: libomp, and every library of the gnu view that links -- or, through OpenBLAS, reaches --
-# an OpenMP runtime built AGAIN by the llvm compiler, same versions, variants and sonames, into
-# /opt/omp/llvm/view (containers/images/lib/omp_contexts.sh links their shared libraries into the context's lib/).
-# numpy and scipy were built once, against libopenblas.so.0 by soname, so they pick the variant of the context
-# they run in through LD_LIBRARY_PATH.
-#
-# shared_linking: runpath, unlike the primary environment: an RPATH (spack's default) is searched BEFORE
-# LD_LIBRARY_PATH and would pin each variant to the libomp of whichever llvm built it. The context's lib/
-# names the one libomp every variant maps.
-#
-# `packages:` requires llvm ONLY of the packages that link or reach an OpenMP runtime; everything they need
-# that maps none (METIS, Scotch, HDF5, MPICH ...) is the gnu build installed above, reused. A package that
-# fails to build with llvm fails this layer: it is then reported, and the catalog record
-# (hpcagent_bench/openmp/catalog.py) refuses it to llvm-family submissions rather than the image dropping it.
-#
-# cpu (apt llvm, LLVM_MAJOR): each requirement names every language the package compiles (`%c,fortran=llvm`): in
-# spack 1.x a bare `%llvm` binds one language only, and C then stays on the gcc@16 preference (libgomp). The
-# package list is the CPU image's: OpenBLAS, ScaLAPACK, MUMPS without MPI.
-# rocm and cuda (spack llvm, LLVM_VERSION): the full solver stack with the GPU backend of the image (ROCM_ARCH or
-# CUDA_ARCHS). STRUMPACK is built ~butterflypack here: flang cannot parse ButterflyPACK's fixed-form ScaLAPACK
-# sources.
-#
-# Environment: SPACK_ROOT, OMP_LLVM_ENV_DIR, SPACK_TARGET (may be empty), LLVM_MAJOR (cpu) or LLVM_VERSION
-# (rocm, cuda), ROCM_ARCH (rocm), CUDA_ARCHS (cuda).
+# Each package that links or reaches an OpenMP runtime is rebuilt with the image llvm (same versions, variants
+# and sonames; shared_linking=runpath, not RPATH, so LD_LIBRARY_PATH picks the context's libomp); packages
+# mapping no OpenMP runtime reuse the gnu build. cpu uses apt llvm (LLVM_MAJOR) and requires all compiled
+# languages (%c,fortran=llvm); rocm/cuda use spack llvm (LLVM_VERSION) with ROCM_ARCH or CUDA_ARCHS.
+# Environment: SPACK_ROOT, OMP_LLVM_ENV_DIR, SPACK_TARGET, LLVM_MAJOR or LLVM_VERSION, ROCM_ARCH, CUDA_ARCHS.
 set -eux
 
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
@@ -61,11 +37,7 @@ esac
 "${spack}" compiler find --scope site "${llvm_prefix}"
 mkdir -p "${OMP_LLVM_ENV_DIR}"
 
-# The gnu env's MPICH, as an external the llvm env cannot rebuild: with mpi unnamed, spack reused a cached mpilander
-# for ScaLAPACK (5572682); with a bare [mpich] it built a new mpich@5 ~fortran that ScaLAPACK cannot use (5598064);
-# with 'mpich@4 +fortran' it built a new mpich@4.3.2 whose Fortran was flang, and its configure failed "Incompatible
-# Fortran and C Object File Types" (beverin 800980); the installed hash itself could not be reused under the llvm
-# requirements (beverin 802925, "cannot satisfy a requirement for package 'mpi'"). Exactly one installed MPICH.
+# Reuse the gnu env's sole MPICH external: rebuilding MPI under llvm picks incompatible launchers/Fortran.
 mpich_hash="$("${spack}" find --format '{hash}' 'mpich@4 +fortran')"
 [ "$(printf '%s\n' "${mpich_hash}" | grep -c .)" = 1 ] || {
     echo "omp_llvm_env.sh: expected exactly one installed mpich@4 +fortran, found: ${mpich_hash:-none}" >&2

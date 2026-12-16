@@ -25,11 +25,7 @@ __all__ = ["UNHANDLED", "SubscriptifyNames", "resolve_neg_index"]
 
 
 def resolve_neg_index(idx: ast.expr, axis_len: ast.expr) -> ast.expr:
-    """Resolve a negative constant array index to ``axis_len - K``.
-
-    numpy ``arr[-1]`` reads the last element; C / Fortran have no negative
-    indexing, so a literal ``-K`` must become ``dim - K`` (the stencils'
-    ``w_dist[-1]`` last-weight read). Everything else passes through unchanged."""
+    """Resolve negative constant array index to ``axis_len - K`` (C/Fortran have no negative indexing); everything else passes through."""
     k = negative_literal_offset(idx)
     return idx if k is None else ast.BinOp(left=copy.deepcopy(axis_len), op=ast.Sub(), right=ast.Constant(value=k))
 
@@ -69,20 +65,9 @@ class SubscriptifyNames(ast.NodeTransformer):
         return ast.Subscript(value=node, slice=idx, ctx=ast.Load())
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
-        """Scalarise subscripts that contain ``:`` slices.
-
-        Forms handled:
-
-        * ``arr[:]`` / ``arr[:, :]`` (all-slice): equivalent to a bare
-          Name reference; subscript with the iter vars right-aligned.
-        * ``arr[:, j]`` / ``arr[i, :]`` (one slice + one index): replace
-          each ``:`` with the next iter (in axis order); keep concrete
-          indices as-is (``y -= H[j, k] * Q[:, j]`` lands Q as ``Q[__w0, j]``).
-        * ``arr[:-1, :, k]`` (bounded slice + slices + concrete): each
-          slice element (whether ``:`` or bounded like ``:-1`` /
-          ``1:``) is substituted with the next iter -- the iter loop
-          bounds already enforce the slice range, so the subscript
-          just needs the iter variable. Concrete indices stay.
+        """Scalarise subscripts containing ``:`` slices: all-slice ``arr[:]`` / ``arr[:, :]`` becomes a
+        right-aligned bare-Name read; each slice (unbounded or bounded) takes the next iter in axis
+        order; concrete scalar indices stay as-is.
         """
         if isinstance(node.ctx, ast.Load):
             base = node.value
@@ -99,10 +84,9 @@ class SubscriptifyNames(ast.NodeTransformer):
         return node
 
     def computed_base_reshape(self, node: ast.Subscript) -> ast.expr | NotImplementedType:
-        """A subscript on a NON-Name value (a BinOp / Call result) whose slice is a pure
-        broadcast-reshape -- only ``:`` and ``np.newaxis`` (``(q_nb[:, None, :] * fs)[:, :, :, None]``):
-        the inner expression scalarised at the iters mapped to the ``:`` axes; each newaxis adds a
-        result axis (and consumes an iter) but contributes no source axis."""
+        """Subscript on a non-Name base whose slice is a pure broadcast-reshape (only ``:`` and newaxis):
+        scalarise the inner expression at the iters mapped to ``:`` axes.
+        """
         elts0 = broadcast_reshape_entries(node)
         if elts0 is not None and len(elts0) <= len(self.iters):
             offset = len(self.iters) - len(elts0)
@@ -111,11 +95,9 @@ class SubscriptifyNames(ast.NodeTransformer):
         return UNHANDLED
 
     def fancy_gather(self, node: ast.Subscript, base: ast.Name) -> ast.expr | NotImplementedType:
-        """``arr[idx]`` with an INDEX ARRAY ``idx`` (or any array-valued expression over one, such as
-        ``table[ri + 1]``) -> ``arr[idx[iter...]]``: ``arr`` itself is NOT subscripted by the iter.
-        numpy basic fancy indexing gathers along ``arr``'s LEADING axis -- result shape = idx.shape +
-        arr.shape[1:] -- so the index consumes the first ``r`` result axes and the source's trailing
-        axes the rest (``momentum[nb]`` on (ncells, 3) -> ``momentum[nb[i], j]``)."""
+        """``arr[idx]`` with an index array -> ``arr[idx[iter...]]`` gathering along ``arr``'s leading
+        axis; index consumes first ``r`` result axes, trailing source axes the rest.
+        """
         sl = node.slice
         idx_shape = None
         if isinstance(sl, ast.Name) and self.shape_table.get(sl.id):
@@ -142,10 +124,9 @@ class SubscriptifyNames(ast.NodeTransformer):
         return ast.Subscript(value=base, slice=slot, ctx=ast.Load())
 
     def lone_slice(self, node: ast.Subscript, base: ast.Name) -> ast.expr | NotImplementedType:
-        """``arr[:]`` is the bare Name. A strided / reverse ``arr[::k]`` / ``arr[lo::k]`` reads ``start
-        + iter*k`` (start = ``lower``, or 0 / axis_len-1 for a negative step when omitted; an
-        untracked reverse is refused rather than emitted forward). A bounded ``arr[:k]`` / ``arr[a:b]``
-        reads the (right-aligned) iter plus any ``lower`` -- the loop bound already enforces the range."""
+        """``arr[:]`` is the bare Name; strided/reverse slices read ``start + iter*k`` (reverse without
+        known axis_len is refused); bounded slices read the right-aligned iter plus any ``lower``.
+        """
         sl = node.slice
         if not isinstance(sl, ast.Slice):
             return UNHANDLED
@@ -201,11 +182,9 @@ class SubscriptifyNames(ast.NodeTransformer):
     def advanced_tuple(
         self, node: ast.Subscript, base: ast.Name, elts: Sequence[ast.expr]
     ) -> ast.expr | NotImplementedType:
-        """Advanced indices (index arrays AND plain scalars -- numpy counts a bare integer as advanced
-        next to an index array) that are ADJACENT BROADCAST into one shared block of result axes; a
-        Slice keeps its own axis (``x1[:, PERM]`` with PERM (8,6) -> ``x1[w0, PERM[w1, w2]]``;
-        ``A[idx, lev, blk]`` is rank 3, not the sum). Each operand in the run right-aligns against the
-        SAME shared iters. Advanced indices separated by a slice / newaxis are refused."""
+        """Advanced indices (index arrays and plain scalars) that are adjacent broadcast into one shared
+        block of result axes; a Slice keeps its own axis. Separated advanced indices are refused.
+        """
         runs = advanced_runs(elts)
         if len(runs) > 1:
             raise NotImplementedError(
@@ -242,12 +221,10 @@ class SubscriptifyNames(ast.NodeTransformer):
     def sliced_tuple(
         self, node: ast.Subscript, base: ast.Name, elts: Sequence[ast.expr]
     ) -> ast.expr | NotImplementedType:
-        """Slices and concrete indices: each Slice (full or bounded) takes the next iter in axis order,
-        right-aligned, plus any ``lower``; a concrete index stays. A newaxis consumes a result axis
-        (and its iter) but no source index, so the right-alignment counts it. A source axis the array
-        declares as 1 BROADCASTS along its result axis and pins to 0, as :meth:`visit_Name` does for
-        a bare Name (``pressure[..., None]`` of an ``(ncells, 1)`` array under an ``(ncells, 4, 3)``
-        nest would otherwise read the next cell's row)."""
+        """Each Slice (full or bounded) takes the next iter in axis order (right-aligned) plus any
+        ``lower``; concrete indices stay; newaxis consumes a result axis and iter but no source index.
+        A source axis declared as 1 broadcasts and pins to 0.
+        """
         n_slices = sum(1 for e in elts if isinstance(e, ast.Slice))
         n_newaxis = sum(1 for e in elts if isinstance(e, ast.Constant) and e.value is None)
         result_rank = n_slices + n_newaxis
@@ -281,12 +258,10 @@ class SubscriptifyNames(ast.NodeTransformer):
         return ast.Subscript(value=base, slice=new_slot, ctx=ast.Load())
 
     def partial_scalar_index(self, node: ast.Subscript, base: ast.Name) -> ast.expr | NotImplementedType:
-        """A partial scalar index on a HIGHER-rank array: numpy ``Ham[n]`` == ``Ham[n, :, :]``, so the
-        trailing axes take the right-aligned iters (otherwise the read stays rank-1: a Fortran rank
-        mismatch, silently wrong numerics in C). A subscript that already FULLY indexes the array
-        with scalars (``w_dist[-1]``) is a scalar element read, returned with negatives resolved
-        rather than letting the default visit subscript the base Name. Index-array axes keep the
-        generic gather path."""
+        """A partial scalar index on a higher-rank array: ``Ham[n]`` -> ``Ham[n, :, :]`` (trailing axes
+        take right-aligned iters). A fully scalar-indexed subscript returns the element read with
+        negatives resolved.
+        """
         sl = node.slice
         lead = list(sl.elts) if isinstance(sl, ast.Tuple) else [sl]
         if not (

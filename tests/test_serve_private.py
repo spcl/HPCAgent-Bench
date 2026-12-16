@@ -1,12 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The private serving launcher, inference/serve-private.sbatch, for both presets.
-
-Runs the launcher's refusal and dry-run paths outside Slurm against stub srun/sbatch/curl/ip: the key
-reaches sglang only through --config, every server binds 127.0.0.1 last (ACCESS=alps: the node's hsn0
-address, metrics off), each preset refuses the other partition and serves its own flags, and
-MODE=serve prints a loopback tunnel or an endpoint.json but never the key.
-"""
+"""The private serving launcher, inference/serve-private.sbatch, for both presets."""
 
 import json
 import pathlib
@@ -344,6 +338,6 @@ def test_alps_serve_mode_publishes_the_url_model_and_key_path_but_never_the_key(
     assert f"source {ROOT}/containers/inference/alps-endpoint.sh {run_dir}/endpoint.json" in done.stdout
     assert "ssh -N -J" not in done.stdout
     assert KEY not in done.stdout + done.stderr
-    # A Daint job that finds endpoint.json must be able to trust the server behind it is still there: the file
-    # goes with the secrets when the job exits.
+    # A Daint job that finds endpoint.json must be able to trust the server behind it is still there: the file goes with
+    # the secrets when the job exits.
     assert [path.name for path in run_dir.iterdir() if path.name in SECRETS | {"endpoint.json"}] == []

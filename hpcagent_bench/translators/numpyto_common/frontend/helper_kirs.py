@@ -103,11 +103,9 @@ __all__ = [
 
 
 def collect_called_helper_defs(tree: ast.Module, kernel_fn: ast.FunctionDef) -> list[ast.FunctionDef]:
-    """Top-level helper ``FunctionDef``s still CALLED after inlining -- the ones
-    inlining could not absorb (an early ``return`` / recursion). Collected
-    transitively: a captured helper may call another non-inlinable helper, which
-    must be emitted too. Returned in definition order (a callee defined above its
-    caller emits first, so no forward declaration is needed)."""
+    """Top-level helper FunctionDefs still called after inlining (transitively), returned in definition
+    order so callees emit before callers.
+    """
     defs_by_name: dict[str, ast.FunctionDef] = {
         n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n is not kernel_fn
     }
@@ -133,14 +131,9 @@ def collect_called_helper_defs(tree: ast.Module, kernel_fn: ast.FunctionDef) -> 
 def helper_call_sites(
     fn: ast.FunctionDef,
 ) -> tuple[dict[str, ast.Call], dict[str, ast.Assign], dict[str, list[ast.Assign]]]:
-    """Helper call sites inside ONE scope: the first call of each name, its enclosing assignment
-    (``X = h(...)`` / ``X[:, j] = h(...)`` -- the LHS classifies the return, array out-param vs
-    by-value scalar, and sizes it), and EVERY ``X = h(...)`` site.
-
-    Rewriting only the first left the others spelling the helper's ORIGINAL signature while the
-    definition had moved to the out-param ABI; the arity happened to still match, so the reorder
-    permuted unrelated slots and emitted a call that does not compile (vgg16's
-    ``_maxpool2d(2, h[...], 2)``)."""
+    """Helper call sites in one scope: the first call of each name, its enclosing assignment, and
+    every ``X = h(...)`` site, so all sites match the helper's final ABI.
+    """
     call_of: dict[str, ast.Call] = {}
     assign_of: dict[str, ast.Assign] = {}
     assigns_of: dict[str, list[ast.Assign]] = {}
@@ -162,13 +155,9 @@ def helper_call_sites(
 
 
 def helpers_callers_first(helper_defs: list[ast.FunctionDef], kernel_fn: ast.FunctionDef) -> list[ast.FunctionDef]:
-    """``helper_defs`` reordered so a helper is visited before every helper it calls (a cycle excepted).
-
-    A helper's parameters are inferred from a call site, and when the only site sits in a SIBLING
-    that sibling's descriptor tables are the resolution scope -- which exist only once the sibling
-    itself has been built. Independent helpers keep definition order. The emission order the C
-    backend needs (callee defined above its caller, so no forward declaration) is a property of
-    ``out``, restored by sorting it back at the end of :func:`build_helper_kirs`."""
+    """``helper_defs`` reordered so a helper is visited before every helper it calls (cycles
+    excepted), since call-site inference needs the callee's sibling descriptors.
+    """
     names = {h.name: h for h in helper_defs}
     calls = {
         h.name: sorted(
@@ -194,10 +183,8 @@ def helpers_callers_first(helper_defs: list[ast.FunctionDef], kernel_fn: ast.Fun
         for callee in calls[h.name]:
             visit(names[callee])
 
-    # Seeded from what the KERNEL calls, not from definition order: helpers are conventionally
-    # written callee-above-caller, so walking definition order visits a sibling-only callee before
-    # the caller whose tables resolve it, and it is skipped for having no reachable call site --
-    # which is the very refusal this ordering exists to remove.
+    # Seed from what the kernel calls, not definition order: sibling-only callees are written
+    # above their caller and would be skipped for having no reachable call site.
     for node in walk_nodes(kernel_fn):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in names:
             visit(names[node.func.id])
@@ -265,11 +252,7 @@ class ArraySpec:
 
 
 class HelperKirBuilder:
-    """Builds one :class:`KernelIR` per helper that survives inlining, rewriting its call sites.
-
-    Helpers are visited callers-first, so a helper called only from a sibling resolves its arguments
-    against that sibling's descriptors (registered in ``scopes`` once the sibling is built).
-    """
+    """Builds one :class:`KernelIR` per helper surviving inlining and rewrites its call sites; helpers visited callers-first so sibling descriptors exist."""
 
     __slots__ = (
         "callsite_rewrites",
@@ -416,11 +399,9 @@ class HelperKirBuilder:
         assign = assign_of.get(hdef.name)
         call = call_of[hdef.name]
         hfn = copy.deepcopy(hdef)
-        # A call that stops short of the helper's positional parameters leaves the rest DEFAULTED,
-        # and a defaulted parameter no call passes is a compile-time constant, exactly as a kernel's
-        # own defaulted params are (:func:`fold_default_args`). Left in the signature the parameter
-        # keeps an ABI slot the call never fills -- the call reads one register off from there on --
-        # and the body reads a name no descriptor covers ("unknown parameter 'k'").
+        # Unpassed defaulted helper parameters are compile-time constants (:func:`fold_default_args`);
+        # left in the signature they take an ABI slot the call never fills and the body sees an
+        # unknown parameter.
         fold_default_args(
             hfn, [a.arg for a in hfn.args.args[: len(call.args)]] + [kw.arg for kw in call.keywords if kw.arg]
         )
@@ -491,9 +472,7 @@ class HelperKirBuilder:
     def return_shape_from_body(
         site: Site, returned: ReturnArray | None, helper_defs: Sequence[ast.FunctionDef]
     ) -> ReturnArray | None:
-        """The helper body's own answer when the call-site target says nothing: it wins when it sizes
-        the return, when the target gave nothing, or when every return is provably rank 0 (a
-        reduction must stay by-value even though the target guess broadcast it)."""
+        """Helper body's own return shape when the call-site target says nothing, or wins when it sizes the return or all returns are provably rank 0 (reduction stays by-value)."""
         probe = call_specialized_body(site.hfn, site.pnames, site.call.args)
         others = [h for h in helper_defs if h is not site.hdef]
         from_body = helper_return_shape_from_body(
@@ -574,9 +553,7 @@ class HelperKirBuilder:
             self.bind_tuple_calls(site, calls, elements)
 
     def tuple_layout(self, site: Site, calls: list[tuple[ast.FunctionDef, ast.Call]]) -> list[TupleElement]:
-        """The out-parameters of the tuple the helper returns: none when it returns no tuple, and none when
-        every call discards the result (its returns are then dropped, as a helper that updates its arguments
-        in place and returns them has no other effect)."""
+        """Out-parameters of the helper's returned tuple; none when no tuple or every call discards the result."""
         hfn = site.hfn
         if tuple_arity(hfn) is None:
             return []
@@ -699,11 +676,9 @@ class HelperKirBuilder:
     def materialise_array_arguments(
         self, site: Site, calls: list[tuple[ast.FunctionDef, ast.Call]], arrays: list[ArrayDesc]
     ) -> None:
-        """Bind every array-expression argument of a by-value helper call to a temporary before the statement.
-
-        The helper's array parameter is a pointer, so ``_reduce(x * 2.0, n)`` cannot be passed as written;
-        the call site fills a contiguous temporary of the parameter's extent instead, as an array-returning
-        helper's call site does (:func:`build_callsite_stmts`)."""
+        """Bind every array-expression argument of a by-value helper call to a contiguous temporary before
+        the statement (the parameter is a pointer).
+        """
         by_name = {a.name: a for a in arrays}
         statements: dict[int, ast.Assign | ast.Expr] | None = None
         for owner, call in calls:
@@ -756,12 +731,10 @@ class HelperKirBuilder:
 
     @staticmethod
     def written_window(site: Site, call: ast.Call, k: int, tag: str, pre: list[str]) -> ast.Subscript:
-        """The window argument ``k`` of ``call`` that its helper writes, with every bound and index frozen.
-
-        The copy back runs after the call, so a bound the call site rebinds (``n = h(x[n:n + 4])``) must
-        keep its value from before: each one is bound to a temporary first (appended to ``pre``) and the
-        window is respelled in them. A computed argument has no elements to copy back into, and a window
-        that shares its array with another argument may be written through the other, so both are refused."""
+        """The window argument ``k`` of ``call`` that its helper writes, with every bound and index
+        frozen into temps in ``pre``. Refuses computed arguments and windows sharing their array
+        with another argument.
+        """
         arg = call.args[k]
         name = site.hdef.name
         if not (isinstance(arg, ast.Subscript) and isinstance(arg.value, ast.Name)):
@@ -817,9 +790,7 @@ class HelperKirBuilder:
         return self.parent.arrays, self.parent.scalars, self.parent.symbols
 
     def splice_tuple_returns(self, site: Site, calls: list[tuple[ast.FunctionDef, ast.Call]]) -> bool:
-        """Splice a helper whose folded body only returns a tuple into every call site (a tuple has no
-        C/Fortran return), then fold the spliced tuples in each owner. ``False`` when some call site
-        does not fit the template, in which case the helper must stay a function."""
+        """Splice a helper whose folded body only returns a tuple into every call site then fold tuples in each owner; False when a site does not fit (helper stays a function)."""
         pnames = site.pnames
         templates: dict[int, ast.expr] = {}
         if calls and all(not c.keywords and len(c.args) == len(pnames) for unused, c in calls):
@@ -893,11 +864,9 @@ class HelperKirBuilder:
             self.rewrote(owner)
 
     def build_array_return(self, site: Site, hret_shape: list[str], hret_dtype: str) -> None:
-        """An array-returning helper: specialised on the first site's literal arguments, unused params
-        dropped, the return written into an out-param (or into the argument it already updates).
-
-        A fresh out-param is a TEMPORARY, and temporaries live in the compute dtype: a helper returning
-        into a bf16 / fp8 target returns float, and the caller demotes on its copy into the target."""
+        """An array-returning helper: specialised on first-site literals, unused params dropped, return
+        written into an out-param (or updated argument). Fresh out-params use the compute dtype.
+        """
         hfn, hdef = site.hfn, site.hdef
         hret_dtype = dtypes.compute_dtype(hret_dtype)
         call_consts = {pn: a for pn, a in zip(site.pnames, site.call.args, strict=False) if literal_call_arg(a)}
@@ -1003,11 +972,9 @@ class HelperKirBuilder:
         return inout_param
 
     def callers_of(self, site: Site) -> list[Site]:
-        """``site`` and the same helper's call sites in every OTHER scope, each as a :class:`Site` of its own owner.
-
-        The body is built once, from the first site, but every scope that calls it (the kernel, a sibling
-        helper, a clone of the sibling) has its own call statements to respell into the array-return ABI,
-        against its own descriptors."""
+        """``site`` and the same helper's call sites in every other scope, each a :class:`Site` of its own
+        owner.
+        """
         callers = [site]
         for owner_fn, oarrays, oscalars, osymbols in self.scopes:
             if owner_fn is site.owner_fn:

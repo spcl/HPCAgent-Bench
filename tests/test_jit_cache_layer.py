@@ -1,10 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""hpcagent_bench/cluster/jit_cache_layer.sh: engines compile node-locally and publish add-only to the shared cache.
-
-The shared cache is NFS; engines writing it concurrently turn each other's rewrites into ESTALE.
-These tests pin the contract that makes the layer safe to share.
-"""
+"""hpcagent_bench/cluster/jit_cache_layer.sh: engines compile node-locally and publish add-only to the shared cache."""
 
 import os
 import pathlib
@@ -42,8 +38,8 @@ def tree(root: pathlib.Path) -> dict[str, str]:
             {"abc123/kernel.so": "binary", "abc123/__grp__kernel.json": "group"},
             id="new-directory-published-whole",
         ),
-        # Entries are content-addressed: an existing one is another engine's valid result, and
-        # rewriting it under a concurrent reader is exactly what produced ESTALE.
+        # Entries are content-addressed: an existing one is another engine's valid result, and rewriting it under a
+        # concurrent reader is exactly what produced ESTALE.
         pytest.param(
             {"abc123/kernel.so": "mine"},
             {"abc123/kernel.so": "theirs"},
@@ -139,8 +135,7 @@ def test_seed_sweeps_a_dead_publishers_staging_entry_and_keeps_a_fresh_one(tmp_p
 
 @pytest.mark.parametrize("variable", ["TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR", "VLLM_CACHE_ROOT"])
 def test_the_engine_is_pointed_at_the_local_layer_before_it_starts(variable: str) -> None:
-    """Static: the redirect has to happen in run_vllm_node before its exec, or the engine writes
-    NFS directly again."""
+    """Static: the redirect has to happen in run_vllm_node before its exec, or the engine writes NFS directly again."""
     text = (REPO / "hpcagent_bench" / "cluster" / "run_cluster.sh").read_text()
     body = text[text.index("run_vllm_node() {") :]
     body = body[: body.index('exec "${command[@]}"')]
@@ -155,9 +150,8 @@ def compile_cache(artifacts: list[pathlib.Path]) -> str:
 
 
 def test_seeding_drops_an_entry_whose_recorded_artifact_path_is_gone(tmp_path: pathlib.Path) -> None:
-    """A vLLM entry compiled under another job's node-local root is a TRAP, not a miss: the engine
-    opens the recorded path and dies with FileNotFoundError.
-    """
+    """A vLLM entry compiled under another job's node-local root is a TRAP, not a miss: the engine opens the recorded
+    path and dies with FileNotFoundError."""
     local, shared = tmp_path / "local", tmp_path / "shared"
     entry = shared / "95ea305896" / "rank_0_0" / "backbone"
     write(entry / "artifact_compile_range_1_8192_subgraph_0", "code")

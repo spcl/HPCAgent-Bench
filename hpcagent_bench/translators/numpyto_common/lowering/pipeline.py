@@ -150,13 +150,8 @@ INL_RE = re.compile(r"__inl\w*|\w+\.shape\[")
 
 
 class LoweringContext:
-    """Mutable state threaded across the ordered lowering phases in :func:`lower`.
-
-    Each ``_lp_*`` phase reads and writes fields here. The finalised
-    side-tables (``local_dtypes`` / ``zeros_locals`` / ``zeros_fills`` /
-    ``reassign_shapes`` / ``int_locals`` / ``scalar_call_temps``) are written
-    straight onto :attr:`kir` -- typed :class:`KernelIR` fields the emitter reads
-    directly, not attributes monkey-patched onto ``tree.__dict__``.
+    """Mutable state threaded across ordered lowering phases; finalised side-tables are written
+    straight onto typed :attr:`KernelIR` fields.
     """
 
     __slots__ = (
@@ -214,10 +209,8 @@ class LoweringContext:
         self.kir = lowered
         #: Shortcut to the function-body AST every pass rewrites in place.
         self.tree = lowered.tree
-        #: Boolean-array names, harvested HERE because the producer of a mask
-        #: (``I = np.less(...)``) is itself lowered to an explicit loop by an
-        #: earlier phase than the mask consumers -- collecting later sees only
-        #: ``I[i] = ...`` and cannot prove ``I`` boolean (mandelbrot1).
+        #: Boolean-array names harvested here, before earlier lowering turns mask producers
+        #: (``I = np.less(...)``) into explicit loops.
         self.bool_names: set[str] = collect_bool_names(lowered.tree, lowered.arrays)
         # Shape / dtype tables built up across phases and consumed downstream.
         self.arrays_shapes: dict[str, tuple[str, ...]] = {}
@@ -249,11 +242,9 @@ def required[T](value: T | None, what: str) -> T:
 
 
 def signature_float_dtype(kir: KernelIR) -> str:
-    """The float the C emitter computes this kernel in, before any run precision is applied: the
-    compute dtype of a storage-only ABI format, float32 when every real float in the signature is
-    float32 or float16 (a half kernel's temporaries and accumulators are float32, as numpy's and
-    PyTorch's half loops accumulate; before, an fp16 ABI fell to float64 temporaries), else float64
-    -- the width its gemm call is chosen for."""
+    """The kernel's compute float before run precision: storage-only ABI compute dtype; float32 when
+    every real float in the signature is float32/float16; else float64 (matches gemm choice).
+    """
     storage = {dtypes.compute_dtype(a.dtype) for a in kir.arrays if a.dtype and dtypes.is_storage_only(a.dtype)}
     if len(storage) == 1:
         return storage.pop()
@@ -275,27 +266,17 @@ def user_functions(ctx: LoweringContext) -> set[str]:
 
 
 def lp_seed_shape_table(ctx: LoweringContext) -> None:
-    """Seed the array-shape table, then resolve shape-mid-expressions / ellipses.
-
-    Shape-mid-expression first -- kernels use ``A.shape[0]`` inside loops /
-    array constructors; everything downstream is easier if those are resolved to
-    bare symbol names.
-    """
+    """Seed the array-shape table, then resolve shape-mid-expressions and ellipses (in that order so downstream passes see bare symbols)."""
     lowered = ctx.kir
     ctx.arrays_shapes = {a.name: tuple(a.shape) for a in lowered.arrays}
-    # Sparse arrays carry CSR/etc. buffers, not a dense ArrayDesc, so they
-    # are absent from ``lowered.arrays`` -- but the body still reads
-    # ``A.shape[i]`` (cg/bicgstab/minres' ``n = A.shape[0]``). Seed the
-    # shape table from each sparse desc's logical_shape so the resolver
-    # maps ``A.shape[0]`` -> the logical dim symbol.
+    # Sparse arrays are absent from ``lowered.arrays``, but the body still reads ``A.shape[i]``:
+    # seed the shape table from each sparse desc's logical_shape.
     for sname, sd in (lowered.sparse or {}).items():
         if sd.logical_shape:
             ctx.arrays_shapes.setdefault(sname, tuple(sd.logical_shape))
     ShapeMidExpressionRewriter(ctx.arrays_shapes).visit(ctx.tree)
-    # Index-access normalisation (chained-flatten / ellipsis-expand / trailing-slice
-    # pad) is deferred to the single ``normalize-index-access`` phase, which runs
-    # AFTER the harvest/inlined-shape resolution so post-inline locals' ranks are
-    # known (breaking the harvest<->ellipsis circular dependency for ls3df_scf).
+    # Index-access normalisation is deferred to ``normalize-index-access`` after harvest/inlined
+    # shape resolution, so post-inline locals' ranks are known.
 
 
 def lp_normalize_calls(ctx: LoweringContext) -> None:
@@ -320,19 +301,15 @@ def lp_normalize_calls(ctx: LoweringContext) -> None:
     # to a temp first, so the direct-assign rewriter below sees it.
     FullCallHoister().visit(tree)
     FullLikeRewriter().visit(tree)
-    # ``np.eye`` / ``np.identity`` -> zeros + diagonal fill, BEFORE the zeros
-    # harvest so the resulting ``np.zeros((n, n))`` is picked up normally. A nested
-    # ``... + 1e-12 * np.eye(k)`` (LS3DF's RR jitter) is spilled to a temp first so
-    # the direct-assign diagonal rewriter sees it.
+    # ``np.eye``/``np.identity`` -> zeros + diagonal fill BEFORE zeros harvest; a nested
+    # ``... + 1e-12 * np.eye(k)`` is spilled to a temp first.
     EyeCallHoister().visit(tree)
     EyeToZerosDiagonal().visit(tree)
     # Same reason, same place: a copy must DECLARE its buffer, not just share a shape token.
     CopyToAllocAndFill().visit(tree)
     MatmulCallRewriter().visit(tree)
-    # ``np.<op>.at`` scatter lowering runs later (see ``lp_scatter_at``), once
-    # ``np.arange``/reduction/einsum local temps it may need to size (vexx_k's
-    # ``ikb``, icon_scatter's ``lev``) have been materialised by the LibNode
-    # expander -- run too early, its index/value shapes are simply unknown.
+    # ``np.<op>.at`` lowering runs later (``lp_scatter_at``), once the local temps it sizes
+    # (from arange/reductions/einsum) are materialised.
     TransposeRewriter(set(ctx.original_kir.sparse or {})).visit(tree)
     # Local arrays too, not just declared parameters: fv3_dycore's y-stage reads
     # ``.astype(q_advected_x.dtype)`` off an intermediate, and an unresolved dtype drops the cast,
@@ -379,12 +356,8 @@ def lp_normalize_calls(ctx: LoweringContext) -> None:
 
 
 def lp_promote_params(ctx: LoweringContext) -> None:
-    """Promote shape symbols / free names to params and flag output+index arrays.
-
-    After tuple-unpack expansion, the kernel body may reference shape symbols that
-    the JSON's input_args did not declare (a numpy kernel commonly reads
-    ``n, k = a.shape`` then iterates over ``range(n)``). Promote those symbols to
-    first-class kernel parameters so the emitted C signature carries them.
+    """Promote shape symbols/free names to params and flag output+index arrays after tuple-unpack
+    expansion (e.g. ``n, k = a.shape`` then ``range(n)``).
     """
     lowered = ctx.kir
     fold_shape_aliases(lowered)
@@ -393,10 +366,8 @@ def lp_promote_params(ctx: LoweringContext) -> None:
     # builtin, or assigned local becomes an ``int`` parameter (symbolic strides /
     # chunk sizes in TSVC-2.5 kernels).
     promote_free_names_to_params(lowered)
-    # Body-driven: detect writes (force is_output) and index-array usage (force
-    # int64 dtype) so the emitter picks the right pointer qualifier / element type.
-    # The helpers come along because a write inside one is still a write to the
-    # CALLER's buffer -- see :func:`written_through_helpers`.
+    # Body-driven: detect writes (is_output) and index-array usage (int64 dtype), including
+    # writes through helper calls (:func:`written_through_helpers`).
     detect_output_and_index_arrays(lowered, ctx.original_kir.helpers)
 
 
@@ -415,20 +386,16 @@ def lp_pre_libnode_normalize(ctx: LoweringContext) -> None:
     # fresh arrays get their shape registered like any other local.
     MgridLowering().visit(tree)
     ast.fix_missing_locations(tree)
-    # Forward-substitute a shape-tuple local (``shp = (Lb, Lb, Lb, nstate)`` --
-    # the seed-time fold of a declared-array-based ``shp = Y.shape``) into its uses
-    # BEFORE the harvest, so ``np.reshape(x, shp)`` is sized from the concrete tuple
-    # (not a spurious 1-D ``(shp,)``) when the harvest records the reshape target.
+    # Forward-substitute a shape-tuple local (``shp = (Lb, ..., nstate)``) into its uses
+    # BEFORE harvest so ``np.reshape(x, shp)`` is sized from the concrete tuple.
     TupleLocalPropagator().run(tree)
     ast.fix_missing_locations(tree)
     # Fold ``(a, b, c)[K]`` Tuple subscripts -- comes from ``arr.shape[-2]`` when
     # the shape is a tuple literal.
     TupleSubscriptFolder().visit(tree)
     ast.fix_missing_locations(tree)
-    # Peephole: fuse ``tmp = arr[mask]; X = np.<reduction>(tmp)`` into a single
-    # masked iteration so we avoid materialising the dynamic-length compacted view
-    # from boolean fancy indexing. Seeded with the kernel-array shapes so the loop
-    # bound is the right symbol.
+    # Fuse ``tmp = arr[mask]; X = np.<reduction>(tmp)`` into one masked loop, avoiding the
+    # dynamic-length compacted view; seeded with kernel-array shapes.
     BooleanMaskReductionRewriter(ctx.arrays_shapes, ctx.bool_names).visit(tree)
     ast.fix_missing_locations(tree)
 
@@ -443,10 +410,7 @@ def lp_seed_dtypes_and_harvest(ctx: LoweringContext) -> None:
     """Seed local dtypes (signature + boolean constructors), unify mixed-complex
     selects, SSA-rename reassigned locals, then harvest local-array shapes."""
     tree = ctx.tree
-    # Seed with signature-array dtypes so downstream passes (call hoister
-    # infer_complex, BinOp dtype propagation, emit-time decl) consistently treat
-    # declared inputs/outputs the same way as locals. Every array goes in -- the
-    # table is keyed by name so there is no cost to a uniform copy of all dtypes.
+    # Seed with signature-array dtypes so downstream passes treat declared arrays like locals.
     ctx.local_dtypes = {}
     # Bind the finalised table onto the IR now; the phases below mutate it in
     # place, so the emitter reads the fully-populated dict after ``lower`` returns.
@@ -454,10 +418,8 @@ def lp_seed_dtypes_and_harvest(ctx: LoweringContext) -> None:
     for arr in ctx.kir.arrays:
         if arr.dtype:
             ctx.local_dtypes[arr.name] = arr.dtype
-    # Seed boolean-typed locals from explicit ``np.zeros/empty/ones(..,
-    # dtype=np.bool_)`` constructors (ICON cfl_clip / levmask) so a derived
-    # ``mask = cfl_clip & owner`` is recognised as boolean (and declared bool /
-    # logical) before the whole-array rewriter runs.
+    # Seed boolean locals from explicit ``dtype=np.bool_`` constructors so derived masks are
+    # declared bool/logical before whole-array rewriting.
     for s_ in walk_nodes(tree):
         if (
             isinstance(s_, ast.Assign)
@@ -478,23 +440,15 @@ def lp_seed_dtypes_and_harvest(ctx: LoweringContext) -> None:
     # a bitwise-or on two doubles, which is not a C operation at all.
     for bool_name in ctx.bool_names:
         ctx.local_dtypes.setdefault(bool_name, "bool_")
-    # Seed the complex work-array temps (and their directly-derived scalar reads)
-    # that the eigh / eigvalsh cyclic-Jacobi lowering allocates from a complex
-    # signature array's ``.dtype`` -- BEFORE the true-division and libnode-expand
-    # phases, which otherwise consume those still-untyped temps and mis-lower the
-    # complex divide (``apq / m``) and the ``np.conj`` on the reduction matrices.
+    # Seed complex work-array temps and derived scalar reads (eigh cyclic-Jacobi) BEFORE
+    # true-division and libnode-expand consume them (otherwise wrong float cast and dropped conj).
     seed_complex_work_dtypes(tree, ctx.local_dtypes, {a.name: a.dtype for a in ctx.kir.arrays})
-    # SSA-style rename for Names reassigned with different broadcast extents (hdiff
-    # / vadv ``res = ...; res = ...`` with two distinct shapes). Runs BEFORE harvest
-    # so each version registers under its own name and downstream passes (harvest /
-    # LibNodeRewriter / lifter) see unambiguous shapes per local.
+    # SSA-style rename for locals reassigned with different broadcast extents; runs BEFORE
+    # harvest so each version registers under its own name.
     ssa_rename_reassigned(tree, ctx.arrays_shapes)
     harvest_local_shapes(tree, ctx.lib_shape_table, ctx.local_dtypes, scalar_return_helpers(ctx))
-    # Unify a mixed real/complex conditional's branches (``d = z.real if flag else
-    # z``) so Fortran ``merge`` (strict same-type) and the JIT type unifiers see a
-    # uniform complex select instead of a real-vs-complex pair (QE vexx gamma_only
-    # path). Runs AFTER the harvest so a complex LOCAL branch (``deexx`` typed from
-    # its ``np.zeros(.., complex128)`` constructor) is already known complex.
+    # Unify a mixed real/complex conditional's branches into a complex select for strict
+    # Fortran merge/JIT unifiers; runs AFTER harvest so complex local branches are known.
     PromoteMixedComplexIfExp(ctx.local_dtypes).visit(tree)
 
 
@@ -502,27 +456,18 @@ def lp_resolve_inlined_shapes(ctx: LoweringContext) -> None:
     """Resolve inlined-scalar dim tokens in the harvest table, inherit loop-var
     dtypes, and pre-lift ``alpha * A`` so the matmul hoister sees a bare Name."""
     tree = ctx.tree
-    # Inlined-helper locals (conv2d's ``__inl1_output``) get their shape from
-    # ``__inl<k>_`` scalar-dim locals (``__inl1_N`` ...) that are *assigned later
-    # in the body* -- so an allocation sized from them at function top reads garbage,
-    # and the tokens never bind. Build a resolver that substitutes each ``__inl<k>_``
-    # dim-local away (fixpoint) and concretises the resulting ``param.shape[i]``
-    # against the real param shapes; applied later to the declaration / malloc sink
-    # (``zeros_locals`` / ``shapes``).
+    # Inlined-helper locals (``__inl1_output``) get shape from ``__inl<k>_`` dim-locals assigned
+    # LATER in the body, so fn-top sizing reads garbage. Substitute the dim-locals away
+    # (fixpoint) and concretise ``param.shape[i]`` against real params for declaration/malloc.
     ctx.inl_defs = collect_inlined_scalar_defs(tree)
     ctx.param_seed = {n: tuple(s) for n, s in ctx.arrays_shapes.items()}
     ctx.dim_aliases = collect_dim_aliases(tree, set(ctx.arrays_shapes) | set(ctx.lib_shape_table))
 
     def resolve_inl(shape: tuple[str, ...]) -> tuple[str, ...]:
-        """Substitute ``__inl<k>_`` dim-locals away then resolve
-        ``param.shape[i]`` -> a pure-param shape tuple.
-
-        Best-effort and *never-worse*: a token is only rewritten when the
-        result fully resolves to real parameters. If expansion would leave
-        a residual ``__inl`` name or a ``.shape`` on a non-parameter local
-        (the chained-inline case -- ``__inl3_N = x__v1.shape[0]`` where
-        ``x__v1`` is itself a local), the ORIGINAL token is kept so the
-        downstream source-order ``ResolveArrShape`` pass handles it."""
+        """Substitute ``__inl<k>_`` dim-locals away then resolve ``param.shape[i]`` to a pure-param shape
+        tuple. Never-worse: rewrite a token only when the result fully resolves to real parameters,
+        else keep the original for the source-order pass.
+        """
         if not ctx.inl_defs:
             return tuple(shape)
         subbed = substitute_inlined_scalar_defs(tuple(shape), ctx.inl_defs)
@@ -530,16 +475,13 @@ def lp_resolve_inlined_shapes(ctx: LoweringContext) -> None:
         return tuple(new if not INL_RE.search(new) else str(orig) for orig, new in zip(shape, resolved, strict=False))
 
     def resolve_inl_table_(table: dict[str, tuple[str, ...]]) -> None:
-        for nm in list(table):
+        for nm in table:
             table[nm] = resolve_inl(table[nm])
 
     ctx.resolve_inl_table = resolve_inl_table_
-    # Resolve the harvest table now so the passes that consume it (notably
-    # ``WholeArrayAssignRewriter``, which decides whether ``__hcall1 + bias``
-    # is a same-rank broadcast to expand into a loop vs. a raw pointer add)
-    # see ``__inl1_output``'s real shape. The never-worse guard leaves the
-    # chained-inline locals (whose dims reference another local's ``.shape``)
-    # untouched for the source-order ``ResolveArrShape`` pass downstream.
+    # Resolve the harvest table now so consumers (e.g. WholeArrayAssignRewriter deciding
+    # broadcast vs raw pointer add) see ``__inl1_output``'s real shape; the never-worse guard
+    # leaves chained-inline locals for the source-order resolver.
     if ctx.inl_defs:
         resolve_inl_table_(ctx.lib_shape_table)
     # Loop-var dtype inheritance: ``for b in data:`` (where ``data`` is
@@ -564,57 +506,34 @@ def lp_resolve_inlined_shapes(ctx: LoweringContext) -> None:
 
 
 def lp_normalize_index_access(ctx: LoweringContext) -> None:
-    """Consolidated index-access normalisation, run once after every array shape is
-    known (post ``resolve-inlined-shapes``). Three rewrites, in order:
-
-    1. :class:`ChainedSubscriptFlattener` -- flatten a chained subscript
-       ``A[f][..., 0]`` -> ``A[f, ..., 0]`` so the base is always a Name.
-    2. :class:`EllipsisExpander` -- replace ``...`` with the explicit full slices
-       its array's rank implies (``a[..., 0]`` on a 3-D array -> ``a[:, :, 0]``).
-    3. :class:`PadImplicitTrailingSlices` -- make numpy's implicit trailing full
-       slices explicit (``A[i, j]`` on a 3-D array -> ``A[i, j, :]``).
-
-    Runs after the harvest / inlined-shape resolution to break the
-    harvest<->ellipsis circular dependency: post-inline locals (``hx``, ``vloc``,
-    ``psi_frag[f][..., 0]``) only get a shape at the harvest, which the ellipsis /
-    trailing-slice rewrites need for each array's rank. Shape source is
-    :attr:`ctx.lib_shape_table` (harvest + inlined-resolve table, covering both
-    signature arrays and derived locals) -- not the raw :attr:`ctx.arrays_shapes`,
-    which at this point holds only the declared arrays."""
+    """Index-access normalisation run once after every array shape is known: flatten chained
+    subscripts (:class:`ChainedSubscriptFlattener`), expand ``...`` (:class:`EllipsisExpander`),
+    and pad implicit trailing full slices (:class:`PadImplicitTrailingSlices`). Reads shapes
+    from :attr:`ctx.lib_shape_table` (declared arrays plus harvested/inlined locals).
+    """
     tree = ctx.tree
     shapes = ctx.lib_shape_table
     ChainedSubscriptFlattener(shapes, bool_names=ctx.bool_names).visit(tree)
     EllipsisExpander(shapes).visit(tree)
     PadImplicitTrailingSlices(shapes).visit(tree)
-    # Re-fold ``<array-expr>.shape`` / ``.shape[k]`` now that every post-inline
-    # local's shape is harvested: the seed-time pass only had the DECLARED-array
-    # shapes, so a ``.shape`` read on an inlined local (``v[..., None].shape[-1]``
-    # in ``_hpsi``'s ``X.reshape(-1, X.shape[-1])``, or the eigh helper's
-    # ``a.shape[0]``) could not resolve then. With the full table the newaxis /
-    # subscript base folds to concrete dims BEFORE the reshape / LibNode expander
-    # bakes the (otherwise unresolved) token into a loop bound.
+    # Re-fold ``.shape`` reads now that post-inline local shapes are harvested (the seed-time
+    # pass only knew declared arrays); must resolve before reshape/LibNode expanders bake
+    # unresolved tokens into loop bounds.
     ShapeMidExpressionRewriter(shapes).visit(tree)
     # ...and fold the same reads inside the table's own tokens, so the table agrees with the
     # body it describes. A shape an expander reads as a CONSTANT (squeeze's unit axis) is only
     # a constant once this runs.
     fold_shape_reads_in_table(shapes)
-    # Re-run the tuple splitter for the same reason the fold above re-runs: its first pass
-    # (normalize-calls) only had the DECLARED-array shapes, so ``n, c, oh, ow = x.shape`` on an
-    # inlined local stayed a tuple and reached the emitter as a value -- "expression Tuple", the
-    # single largest emit failure in the corpus. Extends int_locals rather than replacing it; the
-    # first pass's names are still live.
+    # Re-run the tuple splitter now local shapes are known: the first pass only knew declared
+    # arrays, leaving ``n, c, oh, ow = x.shape`` on an inlined local as an unemittable Tuple.
     tuple_rewriter = ShapeTableTupleSplit(shapes)
     tuple_rewriter.visit(tree)
     ctx.kir.int_locals += [n for n in tuple_rewriter.int_locals if n not in ctx.kir.int_locals]
     TupleLocalPropagator().run(tree)
     TupleSubscriptFolder().visit(tree)
     ast.fix_missing_locations(tree)
-    # Re-resolve inlined-scalar dims now that the folds above concretised the
-    # reshape-shape locals (``__inl5_k = shp[-1]`` -> ``= nstate``). The earlier
-    # resolve-inlined-shapes phase ran BEFORE that fold, so a size local defined only
-    # in a LATER inlined solve (``w`` / ``X`` reassigned across the two Rayleigh-Ritz
-    # inlines) kept its ``__inl<k>_`` token and drove a use-before-def allocation
-    # (garbage size). Recollect and reapply against the now-fuller table.
+    # Re-resolve inlined-scalar dims after reshape-shape locals folded (``__inl5_k = shp[-1]``
+    # -> ``nstate``); the earlier phase ran before that fold and left a use-before-def allocation.
     ctx.inl_defs = collect_inlined_scalar_defs(tree)
     if ctx.inl_defs and ctx.resolve_inl_table is not None:
         ctx.resolve_inl_table(ctx.lib_shape_table)
@@ -633,16 +552,10 @@ def lp_libnode_expand(ctx: LoweringContext) -> None:
     # a receiver-shape special case in every expander.
     ArrayMethodRewriter(set(ctx.original_kir.sparse or {})).visit(tree)
     ast.fix_missing_locations(tree)
-    # Seed the INTEGER/UINT element dtype of every kernel-parameter array into
-    # ``local_dtypes`` so the library-node hoister can see, e.g., that ``idx`` in
-    # ``int(np.max(idx))`` is int64 and tag the max-reduction temp int64 rather
-    # than the float default. Without this a value-preserving reduction over an
-    # int array declares a real accumulator, and the Fortran emit's ``merge(int,
-    # real)`` update is a kind mismatch (gfortran rejects it). Only int/uint tags
-    # are seeded: complex is handled by the dedicated complex-propagation pass, and
-    # a float tag would flip untagged-float-default code paths. Param arrays are
-    # declared from the ABI signature (not ``local_dtypes``), so tagging them here
-    # never redeclares them.
+    # Seed INTEGER/UINT element dtypes of parameter arrays into ``local_dtypes`` so the
+    # library-node hoister tags reduction temps with the right dtype (otherwise Fortran's
+    # ``merge(int, real)`` is a kind mismatch). Float tags would flip untagged-float paths;
+    # arrays are declared from the ABI signature, not ``local_dtypes``.
     for arr in ctx.kir.arrays:
         if dtypes.is_integer(arr.dtype):
             ctx.local_dtypes.setdefault(arr.name, arr.dtype)
@@ -673,50 +586,27 @@ def lp_libnode_expand(ctx: LoweringContext) -> None:
         },
     )
     ctx.lib_rewriter.visit(tree)
-    # Second math rename: an intrinsic whose argument only becomes a SCALAR once the library
-    # nodes expand. ``np.sqrt(w @ (cov @ w))`` (portfolio_optimization) defers the rename in
-    # ``lp_normalize_calls`` -- the arg reads arrays, so the elementwise expander gets first
-    # refusal -- but a 1-D x 1-D matmul lowers to a scalar dot temp, leaving ``np.sqrt(__mm2)``
-    # that no later pass renames and the backends reject as an unsupported call. Re-running the
-    # SAME rewriter (rather than special-casing the emitter) with the temps now known keeps the
-    # rule intact: an argument that is still array-valued -- a vector matmul temp, which IS in
-    # ``lib_shape_table`` -- keeps deferring; a scalar one renames to the math intrinsic.
+    # Second math rename: an intrinsic whose argument becomes a scalar only after library
+    #: nodes expand (a 1-D x 1-D matmul lowers to a scalar dot temp, leaving ``np.sqrt(__mm2)``).
+    #: Re-running the same rewriter keeps deferring on array-valued arguments.
     MathRewriter(
         set(ctx.arrays_shapes.keys()) | set(ctx.lib_shape_table.keys()), user_functions=user_functions(ctx)
     ).visit(tree)
-    # Second free-name promotion: sparse matvec dispatchers introduce structural
-    # scalar symbols that don't exist until the hoister runs (SELL-C-sigma's slice
-    # height ``C``), so the first promotion at the top of lower() can't see them.
-    # Re-run now -- matmul temps and the JDS scratch are subscript-store targets, so
-    # they're treated as locals and excluded; only genuinely free Load names get
-    # promoted.
+    # Second free-name promotion: sparse matvec dispatchers introduce structural symbols
+    # (SELL-C-sigma slice height ``C``) only after the hoister. Matmul/JDS temps are locals and
+    # excluded; only genuinely free Load names are promoted.
     promote_free_names_to_params(ctx.kir)
     fix_real_scalar_dtypes(ctx)
 
 
 def fix_real_scalar_dtypes(ctx: LoweringContext) -> None:
-    """Re-derive the dtype of a local (scalar or array) that LibNodeRewriter
-    tagged complex from a complex source but whose value is actually real.
-
-    LibNodeRewriter propagates a complex source's element type onto every
-    derived local, but ``.real``/``.imag``, ``abs``/``hypot``, or a
-    ``np.float64(...)`` cast produce a real value (eigh/eigvalsh cyclic-Jacobi's
-    ``app = A[p, p].real`` / ``m = hypot(...)`` chain; LS3DF GENPOT's ``v =
-    ifftn(v_g).real + ...`` and its ``.mean()`` temp). Left complex, the emitter
-    declares them complex and a comparison, ``conjg(<real>)``, or a real
-    narrowing store fails to compile under C++ (C silently drops the imaginary
-    part). Reuse :func:`walk_complex` (already classifies these forms real);
-    retag to the matching real width when it disagrees with a complex tag.
-
-    Iterates to a fixpoint: the cascade is transitive (``tau`` is real only once
-    ``app``/``aqq``/``m`` are; GENPOT's ``v`` only once its ``.real`` result is).
-    An accumulator's self-reference (``acc = acc + real[...]``) is neutral and
-    resolves real; a genuinely complex injected value keeps it complex. Kernel
-    parameter dtypes (outside ``local_dtypes``) still resolve names on a
-    candidate's RHS, so a complex input is never misread as real. Finally drops
-    stale conjugation on a now-real operand (:class:`RealConjDropper`). Same
-    class of fix as ``abs(complex) -> double``: a real-returning op on a
-    complex operand is real."""
+    """Re-derive the dtype of a local (scalar or array) that LibNodeRewriter tagged complex from a
+    complex source but whose value is actually real (``.real``/``.imag``, ``abs``/``hypot``,
+    ``np.float64(...)`` cast). Retags to the matching real width when :func:`walk_complex`
+    disagrees with a complex tag, iterating to a fixpoint. Accumulator self-references
+    (``acc = acc + real[...]``) resolve real; genuinely complex injected values stay complex.
+    Drops stale conjugation on now-real operands (:class:`RealConjDropper`).
+    """
     tree = ctx.tree
     ld = ctx.local_dtypes
     # Kernel-parameter array dtypes live outside ``local_dtypes``; resolve names
@@ -728,19 +618,12 @@ def fix_real_scalar_dtypes(ctx: LoweringContext) -> None:
         dt = ld.get(nm)
         return dt if dt is not None else array_dtypes.get(nm)
 
-    # Every complex-tagged LOCAL of known real width is a candidate -- scalars and
-    # local temp arrays alike (an array's ``lib_shape_table`` shape is orthogonal
-    # to its element dtype). Kernel input/output arrays are excluded: narrowing
-    # their declaration would break the marshalled ABI.
+    # Complex-tagged locals of known real width are candidates (scalars and temp arrays alike);
+    # kernel input/output arrays are excluded to preserve the marshalled ABI.
     candidates = {n for n, dt in ld.items() if dt in REAL_FOR_COMPLEX and n not in array_dtypes}
-    # A name FFT_LIBRARY_MARKER writes is excluded too: the marker call is a bare
-    # ``Expr`` (``__fft_1d_library(out, src, n, inverse, norm)``), invisible to the
-    # ``writes`` walk below (it only looks at Assign/AugAssign targets). Its output
-    # temp's OWN init marker (``__cb1 = __hpcagent_bench_zeros__()``) then looks like
-    # its only, real-valued write and gets narrowed back to real -- undoing the
-    # unconditional complex128 tag the hoister gave it (lib_nodes.call_hoist.CallHoister,
-    # every np.fft.* transform returns complex regardless of operand). Every 1-D FFT
-    # library call's output is complex by construction, never a narrowing candidate.
+    # Exclude names FFT_LIBRARY_MARKER writes: the marker is a bare ``Expr`` invisible to the
+    # ``writes`` walk, so its complex output temp's zeros-init looks like a real write and would
+    # be narrowed. Every 1-D FFT library output is complex by construction.
     candidates -= {
         call.args[0].id
         for call in walk_nodes(tree)
@@ -760,10 +643,8 @@ def fix_real_scalar_dtypes(ctx: LoweringContext) -> None:
         and len(call.args) > 2
         and isinstance(call.args[2], ast.Name)
     }
-    # A local handed to a kept helper's COMPLEX array parameter is written by that helper, which the
-    # ``writes`` walk below cannot see: ``psic = np.zeros(n, dtype=psi.dtype)`` filled by ``_wave_g2r(.., psic, ..)``
-    # looked written only by the real ``psic[j] * v[j]`` and was narrowed to float64, so the helper's complex
-    # pointer parameter could not bind it (qe_vloc_psi_k_acc).
+    # A local handed to a kept helper's COMPLEX array parameter is written by the helper (the
+    # ``writes`` walk cannot see it) and must not be narrowed to real.
     helpers_by_name = {h.kernel_name: h for h in ctx.original_kir.helpers}
     for call in walk_nodes(tree):
         if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in helpers_by_name):
@@ -816,31 +697,19 @@ def fix_real_scalar_dtypes(ctx: LoweringContext) -> None:
                 candidates.discard(name)
                 changed = True
     RealConjDropper(ld).visit(tree)
-    # A library call in subscript-base position is materialised into a temp by THIS phase, so
-    # ``np.transpose(d, perm)[..., None]`` still carried its Ellipsis through
-    # ``normalize-index-access`` -- that pass only fires on a Name base. The temp now has a
-    # harvested shape, so the rank the expansion needs is finally known.
+    # A library call materialised to a temp in subscript-base position arrives with a harvest
+    # shape, so its Ellipsis can now expand (normalize-index-access only fires on a Name base).
     EllipsisExpander(ctx.lib_shape_table).visit(tree)
     ast.fix_missing_locations(tree)
 
 
 def lp_scatter_at(ctx: LoweringContext) -> None:
-    """Lower ``np.<op>.at(target, idx, vals)`` unbuffered scatters into explicit
-    indexed loops (:class:`ScatterAtRewriter`).
-
-    Deliberately runs AFTER ``lp_libnode_expand``: an idx/value expression is
-    often a LOCAL temp built from a reduction/einsum/``np.arange`` (vexx_k's
-    ``ikb = ofsbeta[:, None] + np.arange(nh)[None, :]``, icon_scatter's ``lev =
-    np.arange(nlev)[None, :, None, None]``), whose shape only lands in
-    ``ctx.lib_shape_table`` once the harvest and LibNode expander have run, and
-    whose ``np.arange`` must already be a materialised array (not the raw call)
-    for the SAME index-array Name path the gather side uses. Running any
-    earlier (e.g. in the C/Fortran ABI-normalisation phase) leaves every
-    non-parameter idx/value unresolvable."""
-    # ``name = <base>.reshape(-1)`` / ``name = np.broadcast_to(base, shape)``
-    # locals read bare inside ``.at()`` (icon_scatter's ``vals``, read twice) --
-    # collect them so ``ScatterAtRewriter`` can look through the alias to the
-    # wrapped operand exactly as it does for a wrapper call spelled inline.
+    """Lower ``np.<op>.at`` scatters (:class:`ScatterAtRewriter`). Runs after
+    ``lp_libnode_expand`` so local idx/value temp shapes and materialised ``np.arange`` arrays
+    exist.
+    """
+    # Collect ``name = <base>.reshape(-1)`` / ``np.broadcast_to(base, shape)`` locals read bare
+    # inside ``.at()`` so ``ScatterAtRewriter`` looks through the alias.
     wrapper_defs: dict[str, ast.expr] = {}
     for stmt in walk_nodes(ctx.tree):
         if (
@@ -852,11 +721,8 @@ def lp_scatter_at(ctx: LoweringContext) -> None:
             wrapper_defs[stmt.targets[0].id] = stmt.value
     ScatterAtRewriter(ctx.lib_shape_table, ctx.bool_names, wrapper_defs).visit(ctx.tree)
     ast.fix_missing_locations(ctx.tree)
-    # Every ``.at()`` use of a wrapper-defined name was just replaced by its
-    # peeled (unwrapped) operand -- if that was the name's ONLY use, its
-    # ``np.broadcast_to``/``.reshape(-1)`` definition is now dead code the
-    # emitter has no lowering for (nothing left reads the wrapped result).
-    # Drop it rather than leave an orphaned unsupported call.
+    # Drop a wrapper alias (``np.broadcast_to``/``.reshape(-1)``) whose only uses were peeled
+    # ``.at()`` operands; otherwise its definition is dead and unlowerable.
     still_read = {n.id for n in walk_nodes(ctx.tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
     dead = set(wrapper_defs) - still_read
     if dead:
@@ -877,11 +743,9 @@ def lp_whole_array_and_zeros(ctx: LoweringContext) -> None:
     local-array declaration tables (``zeros_locals`` / ``zeros_fills`` /
     ``scalar_call_temps`` / ``shapes``)."""
     tree = ctx.tree
-    # Whole-array Augmented / plain assignment between same-shape arrays (``x1 +=
-    # temp`` or ``out = a``) is numpy's elementwise form; expand to a loop nest so
-    # the C/Fortran emitter does not see pointer arithmetic. Pass the set of REAL
-    # kernel arrays (not aliases that LibNodeRewriter added) so the whole-array
-    # rewriter knows which aliases are fresh locals needing declaration.
+    # Whole-array Augmented/plain assignment between same-shape arrays (``x1 += temp`` /
+    # ``out = a``) is numpy's elementwise form: expand to a loop nest. Pass real kernel arrays so
+    # the rewriter knows which aliases are fresh locals.
     real_arrays = set(ctx.arrays_shapes.keys())
     # Boolean masking: ``arr[mask_expr] = value`` -> per-element loop with an ``if
     # mask_expr[i]:`` guard. Runs before the whole-array rewriter so the LHS is a
@@ -895,11 +759,8 @@ def lp_whole_array_and_zeros(ctx: LoweringContext) -> None:
         scalar_helpers=scalar_return_helpers(ctx),
     )
     ctx.wa_rewriter.visit(tree)
-    # Fold the shapes the whole-array pass inferred for genuinely-new locals
-    # (meshgrid ``gx``/``gy``/``gz``, the broadcast ``gsq``) back into the shared
-    # table, so the zeros harvest and slice-fusion scalarizer below size them --
-    # otherwise a shapeless ``gsq`` denominator stays a bare pointer in ``v_g =
-    # rho_g / gsq`` and the C division is ``complex / double *``.
+    # Fold shapes the whole-array pass inferred for new locals back into the shared table so
+    # harvest/fusion size them (otherwise a denominator stays a bare pointer).
     for nm_, shp_ in ctx.wa_rewriter.discovered_shapes.items():
         ctx.lib_shape_table.setdefault(nm_, shp_)
     ctx.zeros = ZerosRewriter(ctx.lib_shape_table)
@@ -911,10 +772,8 @@ def lp_whole_array_and_zeros(ctx: LoweringContext) -> None:
     zeros_locals.update(lib_rewriter.matmul_temps)
     zeros_locals.update(lib_rewriter.fresh_local_allocs)
     zeros_locals.update(ctx.scalar_temps)
-    # setdefault, not update: an alias local is DERIVED (``padded = x``) while the entry already
-    # here came from an allocation (``padded = np.zeros((n, c_in, length + 2 * pa))``). Letting the
-    # alias win sized conv_standard_1d's zero-padded buffer like the unpadded input -- an
-    # out-of-bounds write and wrong numbers at every output position that reads the pad.
+    # setdefault, not update: an alias local (``padded = x``) must not overwrite an allocation's
+    # shape (conv_standard_1d padding), which would size the padded buffer as the input.
     for nm_, shp_ in ctx.wa_rewriter.alias_locals.items():
         zeros_locals.setdefault(nm_, shp_)
     # Pre-pass harvested local arrays (corr = np.eye(M, ...), imgOut = np.copy(...),
@@ -925,12 +784,9 @@ def lp_whole_array_and_zeros(ctx: LoweringContext) -> None:
             zeros_locals[name] = tuple(shape) if shape else ("1",)
     ctx.zeros_locals = zeros_locals
     ctx.kir.zeros_locals = zeros_locals
-    # Fill kind per local (zeros / ones / empty / ...). Only the explicit
-    # ``np.<ctor>`` path (``ZerosRewriter``) carries a meaningful kind; every other
-    # source (matmul temps, slice-fusion lifts, alias locals) is a write-before-read
-    # temp, so it defaults to ``empty``. The emitter consults this only when a local
-    # name aliases an OUTPUT parameter -- to initialise the caller's buffer correctly
-    # without a shadowing declaration.
+    # Fill kind per local: only the explicit ``np.<ctor>`` path carries a kind; other sources
+    # are write-before-read temps defaulting to ``empty``. Used only when a local aliases an
+    # output parameter.
     ctx.kir.zeros_fills = dict(ctx.zeros.fills)
     tag_complex_locals(ctx.kir, zeros_locals, ctx.zeros.dtype_src, ctx.zeros.dtype_literal)
     # Scalar call-hoist temps: declared as plain double locals by the emit walker
@@ -955,54 +811,33 @@ def lp_slice_normalize_and_lift(ctx: LoweringContext) -> None:
     re-resolve ``.size`` / ``.shape`` / ``__inl`` tokens over the new locals."""
     tree = ctx.tree
     shapes = ctx.shapes
-    # Normalise subscript forms BEFORE the slice lifter so a row/column read
-    # ``box = tabxx_box[ia]`` / ``qr = tabxx_qr[ia][:, k]`` (QE ultrasoft
-    # augmentation) is materialised into a rank-1 local the fancy scatter / gather
-    # can index. Flatten chained subscripts ``B[inner][outer]`` into one combined
-    # index, then fold scalar-prefix sub-array aliases (``low = A[i, j]; low[k]`` ->
-    # ``A[i, j, k]``, xsbench). Trailing-slice padding is done once, earlier, in the
-    # ``normalize-index-access`` phase.
+    # Normalise subscripts BEFORE the slice lifter so row/column reads are materialised into
+    # locals: flatten chained subscripts, then fold scalar-prefix sub-array aliases.
+    # Trailing-slice padding already ran in ``normalize-index-access``.
     ChainedSubscriptFlattener(shapes, bool_names=ctx.bool_names, explicit_trailing_axes=True).visit(tree)
     fold_subarray_aliases(tree, shapes)
-    # Fold a name bound to a partial/strided VIEW (a real Slice with bounds/step,
-    # not just a scalar prefix) into every further-subscripted use, composing the
-    # offsets/strides -- grouped conv's ``x_g = padded[:, g*ipg:(g+1)*ipg]`` and
-    # sibling machine_learning kernels, whose further-sliced ``x_g[...]`` uses
-    # otherwise reach the emitter as a bare ``:`` value expression.
-    # A folded-away alias may be a MATERIALISED staging local (the slice lifter's
-    # ``__hcall`` copy): its uses now read the base array directly, so leaving it in
-    # ``zeros_locals`` emits a malloc/free pair for a buffer nothing writes or reads,
-    # hoisted to function top because it has no use to place it against.
+    # Fold a name bound to a partial/strided view into every further-subscripted use
+    # (composing offsets/strides). Remove folded-away materialised staging locals from
+    # ``zeros_locals`` so no unused malloc/free is emitted.
     for dead_ in fold_slice_view_aliases(tree, shapes):
         ctx.kir.zeros_locals.pop(dead_, None)
         ctx.kir.zeros_fills.pop(dead_, None)
         shapes.pop(dead_, None)
-    # Lift array-valued RHS (slice-bearing BinOp / Call / etc) on a bare-Name LHS to
-    # a ``Name = np.zeros(extent); Name[:] = expr`` pair so slice fusion can lower
-    # the per-element loop. Computes the shape from the iteration extent of the RHS,
-    # registers the new local in both ``shapes`` and ``zeros_locals``.
+    # Lift array-valued RHS on bare-Name LHS to ``Name = np.zeros(extent); Name[:] = expr`` so
+    # slice fusion lowers the per-element loop.
     lifter = LiftFreshArrayFromSlices(shapes, local_dtypes=ctx.local_dtypes, scalar_helpers=scalar_return_helpers(ctx))
     new_locals = lifter.run(tree)
     if new_locals:
         for name, shape in new_locals.items():
             shapes[name] = tuple(shape)
             ctx.zeros_locals[name] = tuple(shape)
-    # ``zeros_locals`` / ``local_dtypes`` are the same objects the IR already holds
-    # (bound in earlier phases), so the lifter's in-place additions -- and the
-    # complex dtypes it inferred -- are already visible to the emitter.
-    # Re-resolve ``.size`` / ``.shape`` / ``len(..)`` over the NOW-materialised
-    # locals (``box = tabxx_box[ia, :]`` -> a rank-1 local). The early pass at
-    # parse-shape time saw only params, so ``box.size == 0`` (the QE ultrasoft empty-
-    # box guard) survived unresolved; with ``box`` in ``shapes`` it folds to its
-    # extent. Already-resolved references are bare Names now, so the other branches
-    # are no-ops.
+    # ``zeros_locals`` / ``local_dtypes`` are the IR's own objects, so lifter additions are
+    # already visible to the emitter. Re-resolve ``.size``/``.shape``/``len()`` over the
+    # now-materialised locals (the earlier pass saw only params); resolved refs are bare Names.
     ShapeMidExpressionRewriter(shapes).visit(tree)
-    # ``ZerosRewriter`` re-derives the ``np.empty`` shape straight from the AST
-    # tuple, so ``__inl<k>_`` tokens reappear in ``zeros_locals`` / ``shapes`` even
-    # after the early ``lib_shape_table`` resolve. These are the declaration / malloc
-    # / subscript-stride sink the emitter reads -- resolve them to pure params here
-    # so the top-of-function malloc is sized from real parameters (not yet-unassigned
-    # ``__inl1_N`` locals).
+    # ``ZerosRewriter`` re-derives the ``np.empty`` shape from the AST, reintroducing
+    # ``__inl<k>_`` tokens in ``zeros_locals``/``shapes``: resolve them to pure params so
+    # top-of-function malloc is sized from real parameters.
     if ctx.inl_defs:
         resolve_inl_table = required(ctx.resolve_inl_table, "resolve_inl_table")
         resolve_inl_table(ctx.zeros_locals)
@@ -1012,35 +847,23 @@ def lp_slice_normalize_and_lift(ctx: LoweringContext) -> None:
 def fold_local_shape_attr_tokens(
     tuple_tables: list[dict[str, tuple[str, ...]]], reassign_shapes: dict[str, list[tuple[str, ...]]] | None
 ) -> None:
-    """Fold surviving ``arr.shape[i]`` STRING tokens in the finalised shape tables
-    against the now-resolved shapes of the LOCAL arrays they name.
-
-    The inl resolver (:meth:`LoweringContext.resolve_inl_table`) only resolves a
-    ``.shape[i]`` token against PARAMETER shapes, so a token naming a LOCAL survives
-    it. That happens when a temp is derived from a local operand whose shape is
-    itself resolved LATE -- the eigh eigenvector temps aliased off
-    ``M = Linv @ h_sub @ Linv.T``: the ``M.shape[0]`` token is recorded before the
-    chained-matmul shape of ``M`` is known, and the AST ``ResolveArrShape`` pass
-    rewrites body Attributes, not the malloc / row-major-stride TABLES the emitter
-    reads. By this final phase every local's shape is known, so a token-level fold
-    turns ``M.shape[0]`` into ``k`` in both the allocation extents and the subscript
-    strides. Reuses the frontend's token substituter (it operates on shape tokens,
-    never on source). Iterated to a bounded fixpoint so a temp whose dimension names
-    ANOTHER temp still converges; never-worse (a token whose base is unknown is
-    left untouched)."""
+    """Fold surviving ``arr.shape[i]`` tokens in finalised shape tables against resolved local-array
+    shapes (the inl resolver only resolves parameter shapes). Covers allocation extents and
+    subscript strides; iterated to a bounded fixpoint, leaving unknown bases untouched.
+    """
     for unused in range(SHALLOW_ROUNDS):
         seed: dict[str, tuple[str, ...]] = {}
         for t in tuple_tables:
             seed.update(t)
         changed = False
         for t in tuple_tables:
-            for nm in list(t):
+            for nm in t:
                 new = resolve_shape_attr_tokens(t[nm], seed)
                 if new != t[nm]:
                     t[nm] = new
                     changed = True
         if reassign_shapes:
-            for nm in list(reassign_shapes):
+            for nm in reassign_shapes:
                 new_list = [tuple(resolve_shape_attr_tokens(s, seed)) for s in reassign_shapes[nm]]
                 if new_list != reassign_shapes[nm]:
                     reassign_shapes[nm] = new_list
@@ -1063,23 +886,11 @@ def lp_slice_fusion_and_resolve(ctx: LoweringContext) -> None:
         ctx.zeros_locals[temp] = temp_shape
         if source in ctx.local_dtypes:
             ctx.local_dtypes[temp] = ctx.local_dtypes[source]
-    # Final pass: resolve any surviving ``arr.shape[i]`` references to the concrete
-    # shape token from the harvested table. These survive whenever a harvested helper
-    # variable's shape was a string-form ``arr.shape[i]`` (e.g. inlined maxpool
-    # ``np.empty([x.shape[0], x.shape[1] // 2, ...])`` -- the harvest stage resolves
-    # what it can, but the body's range / loop bounds still reference the attribute
-    # expression). The emit walker has no idea what to do with an Attribute, so we
-    # substitute here.
-    #
-    # Seed the source-order resolver with bench-info parameter shapes only (not the
-    # harvest's final-state shapes for reassigned locals). The resolver then builds
-    # the current shape table per statement as it walks, so ``x.shape[i]`` at line K
-    # resolves against the shape ``x`` had AT line K -- not after the kernel's final
-    # reassignment.
-    #
-    # Stash a fresh copy of the reassign FIFO on the IR -- the emit walker consumes
-    # it in source order to thread per-statement shape into multi-D subscript
-    # flattening. The resolver below consumes its OWN copy (a fresh dict).
+    # Final pass: resolve surviving ``arr.shape[i]`` references to harvested shape tokens
+    # (the emit walker cannot emit an Attribute). Seed the source-order resolver with
+    # bench-info parameter shapes only so ``x.shape[i]`` resolves against ``x``'s shape at
+    # that statement, not its final reassignment. Stash a fresh reassign FIFO copy on the IR
+    # for the emit walker's per-statement subscript flattening.
     wa_rewriter = required(ctx.wa_rewriter, "wa_rewriter")
     ctx.kir.reassign_shapes = {k: list(v) for k, v in wa_rewriter._reassign_shapes.items()}
     ResolveArrShape(
@@ -1089,13 +900,9 @@ def lp_slice_fusion_and_resolve(ctx: LoweringContext) -> None:
         reassign_shapes={k: list(v) for k, v in wa_rewriter._reassign_shapes.items()},
     ).visit(tree)
     ast.fix_missing_locations(tree)
-    # Force index-array LOCALS to int64. A local whose VALUES index another array
-    # (``delv[neigh_safe[w0]]`` -- neigh_safe = np.clip(lxim, ..) is a local, so the
-    # param-only detect_output_and_index_arrays misses it) must be integer;
-    # C/Fortran reject a float subscript. A name used as a subscript index is always
-    # integral, so this is sound.
-    # Ordered: the loop below inserts into ``ctx.local_dtypes``, and that dict's order is what
-    # the fp8 prelude and the Fortran declaration block iterate.
+    # Force index-array LOCALS to int64 (param-only detection misses locals used as subscripts;
+    # C/Fortran reject float subscripts). Keep insertion order: the fp8 prelude and Fortran
+    # declaration block iterate ``local_dtypes``.
     idx_locals: OrderedSet[str] = OrderedSet()
     for node in walk_nodes(tree):
         if isinstance(node, ast.Subscript):
@@ -1107,10 +914,8 @@ def lp_slice_fusion_and_resolve(ctx: LoweringContext) -> None:
                 elif isinstance(e, ast.Name):
                     idx_locals.add(e.id)  # A[B] (whole-array gather) -> B
     for nm_ in idx_locals:
-        # A name the mask harvest PROVED boolean is a mask, never an index set: ``A[m]`` selects
-        # the entries where ``m`` is true. Retyping it int64 is what let azimint_naive's
-        # ``bin_id[valid]`` compile as a gather through 0/1 truth values -- every point binned as
-        # if its index were 0 or 1, and a quiet wrong answer rather than a refusal.
+        # A name proven boolean is a mask, never an index set; retyping it int64 makes ``bin_id[valid]``
+        # gather through 0/1 truth values (silent wrong answer).
         if nm_ in ctx.bool_names:
             continue
         if nm_ in shapes or nm_ in ctx.local_dtypes:
@@ -1124,11 +929,10 @@ def lp_slice_fusion_and_resolve(ctx: LoweringContext) -> None:
 
 
 def lp_loop_fusion(ctx: LoweringContext) -> None:
-    """Greedy loop fusion (#272): merge consecutive nests whose iteration counts provably
-    agree (``0:N:1`` ~ ``1:N+1:1`` ~ ``0:2N:2``) and whose reads are affine-consistent,
-    contracting a producer read nowhere else. Runs right after slice fusion, where
-    whole-array statements are explicit ``for`` nests; before forward substitution, which
-    must not replay a name the fusion has just folded into a loop body."""
+    """Greedy loop fusion: merge consecutive nests with provably agreeing iteration counts and
+    affine-consistent reads, contracting a producer read nowhere else. Runs after slice fusion,
+    before forward substitution.
+    """
     params = {a.name for a in ctx.kir.arrays} | set(ctx.kir.sparse or {})
     tables: list[dict[str, Any]] = [
         ctx.shapes,
@@ -1145,21 +949,10 @@ def lp_loop_fusion(ctx: LoweringContext) -> None:
 def lp_promote_true_division(ctx: LoweringContext) -> None:
     """Promote all-integer ``/`` to a floating divide (numpy true division).
 
-    Runs EARLY -- right after dtype seeding + harvest, BEFORE the LibNode /
-    slice / reshape passes synthesize their own integer index arithmetic
-    (row-major ``idx / stride`` decompositions that MUST stay integer). It
-    therefore only rewrites divisions the numpy SOURCE wrote, never internally
-    generated index math. Array names come from the harvested shape tables so a
-    float array element is not mistaken for an integer; a later scalarization of
-    a whole-array ``np.float64(a) / b`` recurses into the cast operand
-    unchanged.
-
-    The dtype table is ``local_dtypes`` (arrays) WIDENED with the declared scalar params
-    and the body's provable float scalars: neither is in ``local_dtypes``, and
-    ``is_integer_expr`` reads an untagged non-array Name as integer, so without them a
-    float divide (chebyshev_filter_subspace's ``sigma1 / e``, over declared float64
-    params) is promoted as if it were int/int -- baking an fp64 cast into an otherwise
-    fp32 kernel."""
+    Runs early, before library/slice/reshape passes synthesize integer index divisions, so it
+    only touches source divisions. The dtype table widens ``local_dtypes`` with declared scalar
+    params and provably-float scalars, since untagged non-array names read as integer.
+    """
     array_names = set(ctx.lib_shape_table) | set(ctx.arrays_shapes)
     tags: dict[str, str] = {s.name: s.dtype for s in ctx.kir.scalars}
     tags.update(ctx.local_dtypes)  # the harvested tags win over the declaration
@@ -1191,10 +984,9 @@ def lp_forward_substitute_invariant_scalars(ctx: LoweringContext) -> None:
 
 
 def lp_scalarized_math_rename(ctx: LoweringContext) -> None:
-    """Third and last math rename, once slice fusion has turned whole-array statements into
-    per-element ones. An intrinsic whose operand only becomes a scalar HERE (hardsigmoid's
-    ``np.clip((x + 3.0) / 6.0, 0, 1)`` -- array-valued at both earlier renames) has no later pass to
-    catch it and reaches the emitter as an unsupported call. Same rewriter, later state."""
+    """Third math rename after slice fusion makes compared operands scalar (otherwise the call reaches
+    the emitter unsupported).
+    """
     MathRewriter(
         set(ctx.arrays_shapes.keys()) | set(ctx.lib_shape_table.keys()), user_functions=user_functions(ctx)
     ).visit(ctx.tree)
@@ -1235,10 +1027,8 @@ def lp_lower_helpers(ctx: LoweringContext) -> None:
     ]
 
 
-#: The lowering pipeline as data: an ordered list of ``(name, phase)`` pairs run
-#: over a shared :class:`LoweringContext`. The ORDER is load-bearing -- a slice
-#: pass consults the array-shape table, so ``np.zeros`` locals must be registered
-#: before it; see each phase's docstring / inline comments for the rationale.
+#: The lowering pipeline as data: ordered ``(name, phase)`` pairs over a shared
+#: :class:`LoweringContext`. Order is load-bearing (shape registration before slice passes).
 LOWER_PHASES: list[tuple[str, Callable[["LoweringContext"], None]]] = [
     ("seed-shape-table", lp_seed_shape_table),
     ("normalize-calls", lp_normalize_calls),
@@ -1253,10 +1043,8 @@ LOWER_PHASES: list[tuple[str, Callable[["LoweringContext"], None]]] = [
     ("whole-array-and-zeros", lp_whole_array_and_zeros),
     ("slice-normalize-and-lift", lp_slice_normalize_and_lift),
     ("slice-fusion-and-resolve", lp_slice_fusion_and_resolve),
-    # Contract before loop fusion as well as after it (below): loop fusion inserts scalar
-    # assignments into a producer nest's body, after which the nest is no longer the perfect
-    # nest contraction recognises, so a single-read tap-sized temporary would survive fusion
-    # and still be allocated at full size.
+    # Contract before loop fusion as well as after: fusion inserts scalars into a producer
+    #: nest's body, breaking the perfect nest contraction recognises.
     ("contract-elementwise-temporaries-early", lp_contract_elementwise_temporaries),
     ("loop-fusion", lp_loop_fusion),
     ("forward-substitute-invariant-scalars", lp_forward_substitute_invariant_scalars),
@@ -1267,12 +1055,8 @@ LOWER_PHASES: list[tuple[str, Callable[["LoweringContext"], None]]] = [
 
 
 def dtype_verdict(tag: str) -> str | None:
-    """``"complex"`` / ``"real"`` for a dtype token, ``None`` for one that names no width here.
-
-    ``np_float`` / ``np_complex`` are the framework's PRECISION GLOBALS: a reference binds them off
-    the framework module so one source runs at either precision, and they arrive as bare names the
-    dtype registry has never carried. Unknown stays unknown rather than defaulting -- such a token
-    must neither pin a name real nor widen it, and the registry RAISES on one it does not know.
+    """``"complex"`` / ``"real"`` for a dtype token, ``None`` for one naming no width here (e.g.
+    fp8/unknown framework precision globals).
     """
     if tag in ("np_complex", "np_float"):
         return "complex" if tag == "np_complex" else "real"
@@ -1300,16 +1084,8 @@ def elementwise_store(node: ast.AST) -> tuple[str, ast.expr] | None:
 def tag_complex_locals(
     kir: KernelIR, zeros_locals: dict[str, tuple[str, ...]], dtype_src: dict[str, str], dtype_literal: dict[str, str]
 ) -> None:
-    """Give every COMPLEX zeros-local its complex dtype, so the emitter does not default it to real.
-
-    A local array the emitter has no tag for is declared at the kernel's default FLOAT width. For a
-    buffer that holds complex values that is not an approximation, it is half the storage, and the
-    imaginary part is dropped on the way in with nothing to say so -- eigh_test's Jacobi work matrix
-    came out real and its eigenvalues were wrong by 0.24.
-
-    Only the complex verdict is applied, and only where nothing has pinned the name already: real
-    and integer locals already resolve elsewhere, so widening the change past the failure it fixes
-    would re-type buffers across the whole corpus for no stated reason.
+    """Give every complex zeros-local its complex dtype, overriding the kernel's default float
+    width, only where nothing pinned the name already.
     """
     from hpcagent_bench.translators.numpyto_common.numpy_desugar import (
         dtype_kind,
@@ -1332,20 +1108,15 @@ def tag_complex_locals(
 
     stores = [store for store in map(elementwise_store, walk_nodes(kir.tree)) if store is not None]
     for unused in range(FIXPOINT_ROUNDS):
-        # The WHOLE mapping, not its size: after the first pass propagation stops adding names and
-        # only flips a name real -> complex, so a size comparison calls a fixpoint that has not been
-        # reached. A chain whose stores do not appear in dependency order then stops one link short
-        # and the last buffer is declared real -- a silent form of the imaginary-part loss this
-        # function exists to prevent.
+        # Compare the WHOLE mapping, not its size: propagation stops adding names and only flips
+        # real -> complex, so size comparison stops one link before fixpoint and leaves a buffer real.
         before = dict(seed)
         seed.update({n: k for n, k in dtype_table_(kir.tree, seed).items() if k})
         for name, src in dtype_src.items():
             if seed.get(src) == "complex":
                 seed[name] = "complex"
-        # A buffer written ELEMENTWISE from a complex value is a complex buffer. The whole-array
-        # form (``x = <complex expr>``) is what the assignment walk reads, but by this point the
-        # lowering has turned most of them into a store loop, so the name that gets declared is only
-        # ever the base of a subscript.
+        # A buffer written elementwise from a complex value is complex; by now most assignments
+        #: are store loops where the name appears only as a subscript base.
         for base, value in stores:
             if base not in pinned_real and dtype_kind(value, seed) == "complex":
                 seed[base] = "complex"
@@ -1369,41 +1140,13 @@ def lower(
 ) -> KernelIR:
     """Return a lowered copy of ``kir`` ready for backend emission.
 
-    ``native_call(key, call, shapes, dtypes)`` is the target's answer to "do you render this numpy
-    call yourself?", asked with the array-shape and element-dtype tables: a per-axis form needs the
-    operand's rank, and a semantics-sensitive one needs its element type (Fortran and numpy agree on
-    a floating reduction and disagree on an integer one).
-    A call it claims is left UNEXPANDED for the emitter -- Fortran uses it to keep ``SUM``/``MAXVAL``
-    and friends as intrinsics instead of loop nests (see :mod:`numpyto_fortran.intrinsics`). The
-    default claims nothing, which is C's answer and the behaviour every caller had before.
-
-    The body is a fixed sequence of named phases (:data:`LOWER_PHASES`), each
-    mutating a shared :class:`LoweringContext`. Pipeline shape: math rename ->
-    ``np.zeros`` -> slice fusion. Order matters: the slice rewriter consults the
-    array-shape table, and ``np.zeros`` locals must be registered first so their
-    shapes are visible to it.
-
-    Matmul (``A @ B`` / ``np.matmul`` -- normalised to ``@`` by
-    :class:`MatmulCallRewriter`) is loop-lowered for every target EXCEPT a dense 2-D float
-    contraction under ``blas``, which becomes a :data:`lib_nodes.BLAS_GEMM_MARKER` call the
-    target's emitter renders as its own gemm. Every other shape -- batched, transposed, matvec,
-    sparse, non-float -- keeps the loop nest on every target. A pairwise einsum contraction becomes
-    the strided :data:`lib_nodes.BLAS_GEMM_STRIDED_MARKER` under ``blas`` (``lib_nodes.contractions``).
-    ``blas_complex``: the target's gemm also takes complex operands (Fortran's ``MATMUL``; CBLAS here
-    is real only).
-
-    ``fft_library`` is the same "render a real library call instead of a loop nest" signal, for a
-    whole-array 1-D ``np.fft.fft``/``ifft``/``fftn``/``ifftn`` (rank == 1 only -- a batched/N-D
-    transform keeps the naive loop on every target, library or not): it becomes a
-    :data:`lib_nodes.FFT_LIBRARY_MARKER` call, which C/C++/Fortran render as an FFTW3 call and
-    numba renders as an ``objmode`` call into ``numpy.fft``. SEPARATE from ``blas`` -- a target
-    with no BLAS_GEMM_MARKER renderer (Fortran, numba) can still opt into this one.
-    ``fft_library_nd`` (numpyto_c only) also renders a batched / N-D transform as
-    :data:`lib_nodes.FFTN_LIBRARY_MARKER` -- one ``fftw_plan_many_dft`` -- instead of the naive loop.
-    ``sort_library`` renders ``np.sort`` / ``np.argsort`` along the last axis as
-    :data:`lib_nodes.SORT_LIBRARY_MARKER` (qsort / std::sort / Fortran qsort); without it only a 1-D
-    ``np.sort`` lowers (DaCe). ``lapack_library`` (numpyto_c only) renders ``np.linalg.solve`` as
-    :data:`lib_nodes.SOLVE_LIBRARY_MARKER` -- LAPACK ``?gesv`` -- instead of the Gauss-Jordan loop nest.
+    ``native_call(key, call, shapes, dtypes)`` lets a target claim a numpy call it renders
+    itself (left unexpanded for the emitter); default claims nothing. ``blas`` / ``blas_complex``
+    render dense 2-D (complex) contractions as ``BLAS_GEMM_MARKER``; ``fft_library`` /
+    ``fft_library_nd`` render whole-array FFTs as FFT library markers; ``sort_library`` renders
+    last-axis sort/argsort as ``SORT_LIBRARY_MARKER``; ``lapack_library`` renders
+    ``np.linalg.solve`` as ``SOLVE_LIBRARY_MARKER``. :data:`LOWER_PHASES` is the ordered phase
+    sequence over one shared :class:`LoweringContext`.
     """
     # One lower() call == one translation unit, so this is where the lib_nodes scratch-name
     # counters start over; leaving them running makes the text depend on emission order.

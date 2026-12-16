@@ -1,15 +1,6 @@
 #!/bin/sh
-# Image gate: C++ <execution> parallel policies must really enter oneTBB on this image.
-#
-# libstdc++ picks the parallel-algorithm backend per translation unit from
-# __has_include(<tbb/tbb.h>), so a base without libtbb-dev still compiles, links and returns the
-# right answers -- serially, under a parallel name, with nothing in the build log to say so. Fail
-# the image build instead of grading an experiment with it.
-#
-# Runs per C++ driver (compilers.yaml: g++/clang++), since the backend is a property of the
-# standard library each driver picks up, not of the image as a whole. Evidence: compiles and
-# links with -ltbb, the binary records libtbb as NEEDED (the point of -Wl,--as-needed below), and
-# it runs and exits 0 -- the same facts tests/test_parallelism_dispatch.py asserts.
+# Gate that C++ <execution> policies actually use oneTBB per driver, not libstdc++'s silent serial fallback.
+# Evidence: links -ltbb, binary has libtbb NEEDED, and it runs and exits 0.
 set -eu
 
 ulimit -c 0

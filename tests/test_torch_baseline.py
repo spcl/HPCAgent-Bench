@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The compiled-PyTorch denominator (``torch-autotune``): its identity, the reference table, the KernelBench
-binding rules, compiled-vs-eager numbers and the timing child. Needs CPU torch and the KernelBench submodule
-(CI Phase 8b)."""
+"""The compiled-PyTorch denominator (``torch-autotune``): its identity, the reference table, the KernelBench binding
+rules, compiled-vs-eager numbers and the timing child."""
 
 import contextlib
 import importlib
@@ -36,18 +35,16 @@ from hpcagent_bench.harness.task import Task
 from hpcagent_bench.spec import BenchSpec
 from tests.reference_outputs import torch_eager_outputs
 
-#: A covered kernel with no parameters at all, one with many, and one whose upstream model the
-#: vendored corpus does not contain (no map row). The tests that need a kernel with NO reference at
-#: all take the ``uncovered`` fixture, which hides that kernel's own ``_torch.py`` as well: the track
-#: is headed for full coverage, so no real kernel can be relied on to stay without one.
+#: A covered kernel with no parameters at all, one with many, and one whose upstream model the vendored corpus does not
+#: contain (no map row).
 PLAIN_KERNEL = "machine_learning/average_pooling_1d"
 WEIGHTED_KERNEL = "machine_learning/alexnet"
 UNCOVERED_KERNEL = "machine_learning/lenet"
 #: A distributed ML operator: its own ``_torch.py`` is its reference.
 SHIPPED_KERNEL = "machine_learning/dist_rmsnorm"
 
-#: Kernels whose binding only completes because of one specific rule -- named here so a rule that
-#: stops working fails with the reason attached rather than as one number moving in a sweep.
+#: Kernels whose binding only completes because of one specific rule -- named here so a rule that stops working fails
+#: with the reason attached rather than as one number moving in a sweep.
 FLAG_REPAIR_KERNEL = "machine_learning/dwconv2d"
 SHAPE_REPAIR_KERNEL = "machine_learning/conv2d_relu_bias"
 POSITIONAL_KERNEL = "machine_learning/densenet121_transition_layer"
@@ -65,9 +62,8 @@ def load_torch() -> ModuleType:
 
 @pytest.fixture
 def uncovered(monkeypatch: pytest.MonkeyPatch) -> None:
-    """:data:`UNCOVERED_KERNEL` with no PyTorch reference of any kind: no map row (its row names no
-    upstream model) and no ``_torch.py`` (hidden here). The refusal happens in the grading process,
-    before any child starts, so the patch reaches every path under test."""
+    """:data:`UNCOVERED_KERNEL` with no PyTorch reference of any kind: no map row (its row names no upstream model)
+    and no ``_torch.py`` (hidden here)."""
     shipped = torch_reference.has_torch_reference
     monkeypatch.setattr(
         torch_reference, "has_torch_reference", lambda spec: spec.relative_path != UNCOVERED_KERNEL and shipped(spec)
@@ -98,8 +94,8 @@ def bound(kernel: str) -> Bound:
 
 
 def test_the_two_torch_kinds_are_two_denominators() -> None:
-    """One stored name per device, because a ratio over a CPU reference and one over a GPU reference
-    are different quantities -- and the recorded ``baseline`` string is what keeps them apart."""
+    """One stored name per device, because a ratio over a CPU reference and one over a GPU reference are different
+    quantities -- and the recorded ``baseline`` string is what keeps them apart."""
     assert torch_baseline.baseline_device(CPU_KIND) == "cpu"
     assert torch_baseline.baseline_device(GPU_KIND) == "cuda"
     assert set(grading_baselines.TORCH_BASELINES) == {CPU_KIND, GPU_KIND}
@@ -107,8 +103,8 @@ def test_the_two_torch_kinds_are_two_denominators() -> None:
         torch_baseline.baseline_device(Baseline.NUMBA)
     with pytest.raises(ValueError):
         torch_baseline.baseline_device(Baseline.TORCH_AUTOTUNE)
-    # CLI, API and the grading resolver agree on the selectable denominators; the token is an option, never a
-    # recorded kind.
+    # CLI, API and the grading resolver agree on the selectable denominators; the token is an option, never a recorded
+    # kind.
     for kind in torch_baseline.TORCH_BASELINES:
         assert kind in grading_baselines.BASELINE_CHOICES
         assert kind.text in BASELINE_OPTIONS
@@ -138,9 +134,8 @@ def test_the_token_resolves_to_the_kind_of_the_grades_device() -> None:
 
 
 def test_the_machine_learning_default_is_torch_autotune_on_the_grades_device() -> None:
-    """``auto`` on the ML track is the torch denominator, per device: a host grade (a C submission)
-    against the CPU kind, a device grade (a HIP submission) against the GPU kind. No other track's
-    default names a torch kind."""
+    """``auto`` on the ML track is the torch denominator, per device: a host grade (a C submission) against the CPU
+    kind, a device grade (a HIP submission) against the GPU kind."""
     for kernel in (PLAIN_KERNEL, WEIGHTED_KERNEL, UNCOVERED_KERNEL):
         spec = BenchSpec.load(kernel)
         host, device = (
@@ -162,8 +157,8 @@ def test_the_machine_learning_default_is_torch_autotune_on_the_grades_device() -
 
 @pytest.mark.usefixtures("uncovered")
 def test_the_resolver_names_the_source_or_refuses() -> None:
-    """ONE resolver: a kernel's own ``_torch.py`` first, else its KernelBench row, else a refusal that
-    says why -- statically, with no torch import."""
+    """ONE resolver: a kernel's own ``_torch.py`` first, else its KernelBench row, else a refusal that says why --
+    statically, with no torch import."""
     assert torch_baseline.reference_source(BenchSpec.load(SHIPPED_KERNEL)) is torch_baseline.Source.SHIPPED
     assert torch_baseline.reference_source(BenchSpec.load(PLAIN_KERNEL)) is torch_baseline.Source.KERNELBENCH
     with pytest.raises(kernelbench_adapter.TorchBaselineUnavailable, match="no PyTorch reference"):
@@ -177,8 +172,7 @@ def test_the_resolver_names_the_source_or_refuses() -> None:
 
 
 def test_the_table_covers_the_whole_track() -> None:
-    """Every ML kernel has a row, so coverage is a fact the table states rather than a lookup that
-    happens to miss."""
+    """Every ML kernel has a row, so coverage is a fact the table states rather than a lookup that happens to miss."""
     root = paths.BENCHMARKS / "machine_learning"
     kernels = {f"machine_learning/{d.name}" for d in root.iterdir() if d.is_dir() and not d.name.startswith("__")}
     assert kernels == set(kernelbench_adapter.mapping())
@@ -202,9 +196,8 @@ def test_the_table_covers_the_whole_track() -> None:
 
 
 def test_init_arguments_come_from_our_manifest_before_the_upstream_constants() -> None:
-    """The model has to be built for the sizes OUR data was generated at. The upstream file's own
-    constants fill only what the manifest does not name -- ResNet-101's ``layers = [3, 4, 23, 3]``
-    is part of the model's identity, its ``num_classes`` is a size our preset scales."""
+    """The model has to be built for the sizes OUR data was generated at. The upstream file's own constants fill only
+    what the manifest does not name."""
     load_torch()
     spec = BenchSpec.load("machine_learning/resnet101")
     data = kernel_data("machine_learning/resnet101")
@@ -217,8 +210,8 @@ def test_init_arguments_come_from_our_manifest_before_the_upstream_constants() -
 
 
 def test_parameters_bind_by_state_dict_name_with_the_dots_turned_into_underscores() -> None:
-    """The whole naming rule, on the kernel that exercises it hardest: ResNet-101's 522 weights bind
-    with no per-kernel help, and every bind agreed on shape."""
+    """The whole naming rule, on the kernel that exercises it hardest: ResNet-101's 522 weights bind with no
+    per-kernel help, and every bind agreed on shape."""
     case = bound("machine_learning/resnet101")
     assert len(case.reference.parameters) == 522
     assert case.reference.forward_args == ("x",)
@@ -229,8 +222,8 @@ def test_parameters_bind_by_state_dict_name_with_the_dots_turned_into_underscore
 
 
 def test_a_boolean_init_argument_follows_the_arrays_the_corpus_supplies() -> None:
-    """``nn.Conv2d(..., bias=False)`` is the upstream's statement about its OWN test inputs. This
-    corpus declares a ``conv2d_bias``, so the repaired model has that parameter and binds it."""
+    """``nn.Conv2d(..., bias=False)`` is the upstream's statement about its OWN test inputs. This corpus declares a
+    ``conv2d_bias``, so the repaired model has that parameter and binds it."""
     case = bound(FLAG_REPAIR_KERNEL)
     assert "conv2d_bias" in dict(case.reference.parameters)
     # A shape argument (``bias_shape``) is re-derived from our arrays, not the upstream constants.
@@ -242,8 +235,8 @@ def test_a_boolean_init_argument_follows_the_arrays_the_corpus_supplies() -> Non
 
 
 def test_an_uncovered_kernel_refuses_instead_of_falling_back() -> None:
-    """Inside the torch path there is no degradation: a denominator that quietly became the numpy
-    one would record a different reference on the row. The REFUSAL is what the caller scores."""
+    """Inside the torch path there is no degradation: a denominator that quietly became the numpy one would record a
+    different reference on the row."""
     torch = load_torch()
     spec = BenchSpec.load(UNCOVERED_KERNEL)
     with pytest.raises(kernelbench_adapter.TorchBaselineUnavailable):
@@ -254,10 +247,8 @@ def test_an_uncovered_kernel_refuses_instead_of_falling_back() -> None:
 
 
 def test_the_weights_are_refreshed_per_repeat_and_the_answer_follows() -> None:
-    """``rep_variation`` redraws value arrays every timed repeat, weights included, so the reference
-    has to be re-bound per repeat or it would be timed on content the candidate never saw. The
-    rebind is in place -- the compiled graph closed over these tensors -- so this checks that a
-    second draw actually reaches the model."""
+    """``rep_variation`` redraws value arrays every timed repeat, weights included, so the reference has to be
+    re-bound per repeat or it would be timed on content the candidate never saw."""
     torch = load_torch()
     case = bound(WEIGHTED_KERNEL)
     first = dict(case.reference.parameters)["conv1_weight"].clone()
@@ -270,8 +261,8 @@ def test_the_weights_are_refreshed_per_repeat_and_the_answer_follows() -> None:
 
 
 def test_a_bfloat16_array_crosses_into_torch_and_back_bit_for_bit() -> None:
-    """``torch.from_numpy`` takes no ``ml_dtypes`` array; the bytes cross as integers and are
-    reinterpreted, so a bf16 grade's inputs reach the model unrounded and its outputs come back so."""
+    """``torch.from_numpy`` takes no ``ml_dtypes`` array; the bytes cross as integers and are reinterpreted, so a
+    bf16 grade's inputs reach the model unrounded and its outputs come back so."""
     torch = load_torch()
     import ml_dtypes
 
@@ -286,9 +277,7 @@ def test_a_bfloat16_array_crosses_into_torch_and_back_bit_for_bit() -> None:
 
 
 def test_a_low_precision_input_crosses_the_triton_copy_and_comes_back() -> None:
-    """Issue #278: the Triton input copy refused every ``ml_dtypes`` array. A bf16 input now reaches the device
-    bit for bit and comes back as bf16; an fp8 input is computed on in float32 and its output comes back rounded to
-    the oracle's fp8 format, as the torch baseline's does."""
+    """Issue #278: the Triton input copy refused every ``ml_dtypes`` array."""
     torch = load_torch()
     import ml_dtypes
 
@@ -308,8 +297,8 @@ def test_a_low_precision_input_crosses_the_triton_copy_and_comes_back() -> None:
 
 
 def test_the_output_is_conformed_to_the_declared_shape_only_when_the_count_agrees() -> None:
-    """A reduction returns a 0-d tensor and the corpus declares a length-1 buffer: same numbers,
-    same count, one index. A count that DISAGREES is a real difference and must stay one."""
+    """A reduction returns a 0-d tensor and the corpus declares a length-1 buffer: same numbers, same count, one
+    index. A count that DISAGREES is a real difference and must stay one."""
     assert torch_baseline.conform(np.array(3.0), np.zeros(1)).shape == (1,)
     assert torch_baseline.conform(np.zeros(4), np.zeros((2, 2))).shape == (2, 2)
     assert torch_baseline.conform(np.zeros(4), np.zeros(5)).shape == (4,)
@@ -319,9 +308,9 @@ def test_the_output_is_conformed_to_the_declared_shape_only_when_the_count_agree
 
 
 def test_the_timing_runs_in_a_spawned_child_bounded_by_the_configured_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The grading process never imports torch: every call is one spawned child (a CUDA/HIP context
-    does not survive fork, and a torch thread pool in the judge would be forked into every candidate),
-    bounded by ``ml.torch_baseline_timeout_s``. A child that dies is a missing denominator."""
+    """The grading process never imports torch: every call is one spawned child (a CUDA/HIP context does not survive
+    fork, and a torch thread pool in the judge would be forked into every candidate), bounded by
+    ``ml.torch_baseline_timeout_s``."""
     seen: dict[str, Any] = {}
 
     def fake_run_forked(fn: Any, job: torch_baseline.Job, **kwargs: Any) -> RunResult[torch_baseline.Measured]:  # noqa: ANN401
@@ -340,8 +329,8 @@ def test_the_timing_runs_in_a_spawned_child_bounded_by_the_configured_timeout(mo
 
 
 def test_the_child_sees_only_the_grades_gpu_and_runs_on_the_slots_cores(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The child times on the device slot the grading thread holds, never GPU 0 of the node -- which
-    another grade's timed launch may be using -- sees ONE GPU, and a CPU child runs on the slot's cores."""
+    """The child times on the device slot the grading thread holds, never GPU 0 of the node -- which another grade's
+    timed launch may be using -- sees ONE GPU, and a CPU child runs on the slot's cores."""
     import os
 
     monkeypatch.setattr(languages_build, "offload_vendor", lambda: "amd")
@@ -393,8 +382,7 @@ class RefusingTorch:
 
 def test_a_reference_dynamo_cannot_trace_whole_is_compiled_with_graph_breaks_and_refused_only_when_that_fails() -> None:
     """Dynamo cannot trace ``nn.LSTM`` as one graph, which left every lstm grade without a denominator (score_error).
-    The baseline then compiles with graph breaks allowed (torch.compile's default); a reference that fails that way
-    too is still refused, naming both failures. A reference that compiles whole is compiled once, whole."""
+    The baseline then compiles with graph breaks allowed (torch.compile's default)."""
     calls: list[int] = []
 
     def reference(x: int) -> int:
@@ -415,10 +403,9 @@ def test_a_reference_dynamo_cannot_trace_whole_is_compiled_with_graph_breaks_and
 
 
 def test_the_timed_calls_are_the_candidates_own_draws(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Timed sample ``j`` of the denominator runs on the content of the candidate's call
-    ``warmup + j``: the compile call is an extra untimed call on draw 0, then draws ``0 .. warmup +
-    repeat - 1`` exactly as the candidate's loop, the first ``warmup`` untimed. Runs :func:`run_job`
-    in this process, which is what the child executes."""
+    """Timed sample ``j`` of the denominator runs on the content of the candidate's call ``warmup + j``: the compile
+    call is an extra untimed call on draw 0, then draws ``0 .. warmup + repeat - 1`` exactly as the candidate's
+    loop, the first ``warmup`` untimed."""
     monkeypatch.setenv("HPCAGENT_BENCH_ML_TORCH_WORK_ROOT", str(tmp_path / "work"))
     monkeypatch.setenv("HPCAGENT_BENCH_ML_TORCH_ARCHIVE_ROOT", str(tmp_path / "archives"))
     data = kernel_data(PLAIN_KERNEL)
@@ -445,8 +432,8 @@ def test_a_kernels_own_torch_reference_is_timed_on_the_grades_inputs(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A kernel that ships ``<module>_torch.py`` is timed on the grade's OWN inputs, called as
-    :func:`kernelbench_adapter.reference_arguments` names them, draw for draw like the candidate, and its
-    outputs come back in the kernel's storage dtype and agree with the oracle."""
+    :func:`kernelbench_adapter.reference_arguments` names them, draw for draw like the candidate, and its outputs
+    come back in the kernel's storage dtype and agree with the oracle."""
     from hpcagent_bench.support.bindings.contract import graded_datatype
 
     monkeypatch.setenv("HPCAGENT_BENCH_ML_TORCH_WORK_ROOT", str(tmp_path / "work"))
@@ -492,9 +479,9 @@ def test_a_size_alone_is_timed_only_through_make_inputs() -> None:
 
 
 def test_seeding_leaves_a_file_already_in_the_working_cache_untouched(tmp_path: pathlib.Path) -> None:
-    """A newer archive adds what the working directory lacks and rewrites nothing in it: a child on the node may
-    have a compiled library of the cache loaded, and a rewrite in place killed such children (SIGSEGV under 32
-    parallel grades)."""
+    """A newer archive adds what the working directory lacks and rewrites nothing in it: a child on the node may have
+    a compiled library of the cache loaded, and a rewrite in place killed such children (SIGSEGV under 32 parallel
+    grades)."""
     first = torch_baseline.CacheLayer(tmp_path / "node-a", tmp_path / "shared" / "k.tar")
     (first.work / "inductor").mkdir(parents=True)
     (first.work / "inductor" / "lib.so").write_text("a", encoding="ascii")
@@ -511,8 +498,8 @@ def test_seeding_leaves_a_file_already_in_the_working_cache_untouched(tmp_path: 
 
 
 def test_the_working_cache_round_trips_through_one_archive(tmp_path: pathlib.Path) -> None:
-    """A node publishes its working directory as ONE archive; another node's empty working directory is
-    seeded from it, and a later publish merges what either added instead of dropping it."""
+    """A node publishes its working directory as ONE archive; another node's empty working directory is seeded from
+    it, and a later publish merges what either added instead of dropping it."""
     first = torch_baseline.CacheLayer(tmp_path / "node-a", tmp_path / "shared" / "k.tar")
     (first.work / "inductor").mkdir(parents=True)
     (first.work / "inductor" / "graph-1").write_text("a", encoding="ascii")
@@ -540,9 +527,8 @@ def test_the_working_cache_round_trips_through_one_archive(tmp_path: pathlib.Pat
 
 @pytest.fixture
 def fp64_track() -> Any:  # noqa: ANN401
-    """The ML track graded in fp64 (``ml.datatype`` off): these grades are about the denominator, and
-    the kernel's own numpy source, delivered as a submission, accumulates in its storage dtype -- at
-    bf16 that is a submission the oracle rightly fails (tests/test_ml_track_datatype.py)."""
+    """The ML track graded in fp64 (``ml.datatype`` off): these grades are about the denominator, and the kernel's
+    own numpy source, delivered as a submission, accumulates in its storage dtype."""
 
     with config.overridden("ml.datatype", ""):
         yield
@@ -559,8 +545,8 @@ def numpy_submission(kernel: str) -> Submission:
 
 @pytest.mark.usefixtures("fp64_track", "uncovered")
 def test_a_kernel_without_a_reference_is_a_judge_fault_on_the_row_it_asked_for() -> None:
-    """No denominator is the JUDGE's gap: ``harness_fault``, never ``incorrect``, and the row names
-    the torch kind rather than numpy -- the kind a ``one_denominator`` guard reads."""
+    """No denominator is the JUDGE's gap: ``harness_fault``, never ``incorrect``, and the row names the torch kind
+    rather than numpy -- the kind a ``one_denominator`` guard reads."""
     task = Task(UNCOVERED_KERNEL, SourceMode.RESTRICTED, Language.C)
     result = scoring.score(
         numpy_submission(UNCOVERED_KERNEL), task, preset=PRESET, repeat=2, hidden=False, baseline=None
@@ -573,8 +559,8 @@ def test_a_kernel_without_a_reference_is_a_judge_fault_on_the_row_it_asked_for()
 
 @pytest.mark.usefixtures("fp64_track", "uncovered")
 def test_the_advisory_baseline_route_reports_the_torch_kind_or_nothing() -> None:
-    """``GET /baseline`` (``measure_baselines``) shows the agent the torch time it will be graded
-    against, and a kernel with no reference simply has no entry -- as its grade scores it."""
+    """``GET /baseline`` (``measure_baselines``) shows the agent the torch time it will be graded against, and a
+    kernel with no reference simply has no entry -- as its grade scores it."""
     covered = baseline_race.measure_baselines(
         Task(PLAIN_KERNEL, SourceMode.RESTRICTED, Language.C), preset=PRESET, repeat=2, baseline=Baseline.TORCH_AUTOTUNE
     )
@@ -590,8 +576,8 @@ def test_the_advisory_baseline_route_reports_the_torch_kind_or_nothing() -> None
 
 
 def test_the_aa_calibration_times_the_torch_denominator_twice() -> None:
-    """``grade-under run --aa`` re-times the chosen denominator in the candidate's place; a torch kind
-    has a second timer instead of refusing the calibration."""
+    """``grade-under run --aa`` re-times the chosen denominator in the candidate's place; a torch kind has a second
+    timer instead of refusing the calibration."""
     spec = BenchSpec.load(PLAIN_KERNEL)
     task = Task(PLAIN_KERNEL, SourceMode.RESTRICTED, Language.C)
     samples = baseline_race.retime_baseline(
@@ -616,9 +602,9 @@ def test_the_aa_calibration_times_the_torch_denominator_twice() -> None:
 
 @pytest.mark.usefixtures("fp64_track")
 def test_a_final_grade_input_of_an_ml_kernel_is_reduced_against_torch_autotune() -> None:
-    """One input of ``grade-under run``, called as :func:`grade_under_final.final_grade` calls its scorer, under
-    the final grade's settings (:func:`grade_under_final.final_settings`): the torch kind of the grade's device is
-    the denominator and the input reduces under the pooled rule mw4x5 is stamped from."""
+    """One input of ``grade-under run``, called as :func:`grade_under_final.final_grade` calls its scorer, under the
+    final grade's settings (:func:`grade_under_final.final_settings`): the torch kind of the grade's device is the
+    denominator and the input reduces under the pooled rule mw4x5 is stamped from."""
     from hpcagent_bench.harness import grade_under_final, grade_under_worklist
 
     task = Task(PLAIN_KERNEL, SourceMode.RESTRICTED, Language.C)
@@ -638,8 +624,8 @@ def test_a_final_grade_input_of_an_ml_kernel_is_reduced_against_torch_autotune()
 
 
 def test_the_cpu_reference_at_the_track_datatype_matches_the_oracle() -> None:
-    """At the ML track's own bf16 the compiled CPU reference is staged, run and read back in bf16 and
-    agrees with the eager torch reference at the bf16 band."""
+    """At the ML track's own bf16 the compiled CPU reference is staged, run and read back in bf16 and agrees with the
+    eager torch reference at the bf16 band."""
     from hpcagent_bench.support.bindings.contract import graded_datatype
 
     spec = BenchSpec.load(PLAIN_KERNEL)
@@ -661,8 +647,8 @@ def test_warm_compiles_a_setups_ml_kernels_and_names_the_refused(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """``torch_baseline warm`` (``hpcagent_bench/cluster/prepare_job.sh``): the ML kernels of a problems file are
-    compiled into the archive of the setup's kind, non-ML kernels are ignored, and a kernel with no
-    reference is printed as a JSON refusal. One declared rung stands in for the timed cells."""
+    compiled into the archive of the setup's kind, non-ML kernels are ignored, and a kernel with no reference is
+    printed as a JSON refusal."""
     import json
 
     from hpcagent_bench.harness import metric

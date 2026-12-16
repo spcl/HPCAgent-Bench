@@ -19,11 +19,7 @@ __all__ = [
 
 
 class TupleSubscriptFolder(ast.NodeTransformer):
-    """Fold ``(t1, t2, ..., tn)[K]`` to ``tk`` at lowering time so
-    downstream passes don't see Tuple subscripts. Comes up when
-    ``D.shape[-2]`` resolves to ``(Nqz, Nw, NA, NB, N3D, N3D)[-2]``
-    after the shape harvest -- the Tuple is a constant-folded shape
-    expression and the index picks one element."""
+    """Fold ``(t1, ..., tn)[K]`` to ``tk`` at lowering time (shape harvest can leave a tuple-literal subscript like ``D.shape[-2]``)."""
 
     __slots__ = ()
 
@@ -64,10 +60,7 @@ BLOCK_STMT_TYPES = (
 
 
 def fill_empty_blocks(tree: ast.AST) -> None:
-    """Back-fill a ``pass`` into any compound-statement ``body`` emptied by
-    statement removal -- an empty ``for`` / ``while`` / ``if`` body is invalid
-    Python and fails the next parse / compile. An empty ``orelse`` (no ``else``
-    clause) is left as-is; only the primary body must be non-empty."""
+    """Back-fill ``pass`` into compound-statement bodies emptied by statement removal (empty body is invalid Python); empty orelse left alone."""
     for node in walk_nodes(tree):
         if isinstance(node, BLOCK_STMT_TYPES) and not node.body:
             filler = ast.Pass()
@@ -76,27 +69,15 @@ def fill_empty_blocks(tree: ast.AST) -> None:
 
 
 class TupleLocalPropagator(ast.NodeTransformer):
-    """Forward-substitute a local bound exactly once to a Tuple literal into its
-    uses, then drop the now-dead assignment.
+    """Forward-substitute a local bound exactly once to a Tuple literal into its uses, then drop
+    the dead assignment.
 
-    A native backend has no runtime tuple: a ``shp = Y.shape`` that
-    :class:`ShapeMidExpressionRewriter` folded to ``shp = (Lb, Lb, Lb, nstate)`` is
-    a shape descriptor, and left as a bare Tuple assignment the emitter cannot lower
-    it (and a ``np.reshape(x, shp)`` reading the bare Name would size ``x`` as a
-    spurious 1-D ``(shp,)``). Inlining the tuple into ``shp[-1]`` and
-    ``np.reshape(x, shp)`` -- which the tuple-subscript folder and reshape expander
-    already lower -- resolves both.
-
-    The substitution REPLAYS the element expressions (not a captured value) at each
-    use site, so it is sound only when every name they read is stable. Three guards
-    enforce that: (1) the tuple's own target is assigned exactly once; (2) every
-    element is an integer-shape expression -- a Name, an ``int`` literal, or ``+ - *
-    //`` arithmetic over those (a float / str constant or a Call is a genuine runtime
-    value, not a shape, and is left alone); (3) every Name the elements read is itself
-    assigned at most once in the scope (single-static-assign, hence one fixed value --
-    a reassigned dim would make the replay pick up the wrong value). Dropping the dead
-    assign never leaves an empty block: :func:`fill_empty_blocks` back-fills a
-    ``pass`` if the tuple assign was a block's sole statement.
+    A native backend has no runtime tuple: ``shp = Y.shape`` folded to ``shp = (Lb, Lb, ...)``
+    is a shape descriptor whose Name would be lowered incorrectly in ``np.reshape(x, shp)``.
+    Substitution replays the element expressions at each use, so it requires: the tuple target
+    is assigned once; every element is an integer-shape expression (Name, ``int`` literal, or
+    ``+ - * //`` over those); every name the elements read is assigned at most once. Dropping
+    the dead assign never leaves an empty block (:func:`fill_empty_blocks`).
     """
 
     __slots__ = ("tuples",)
@@ -162,19 +143,12 @@ class TupleLocalPropagator(ast.NodeTransformer):
 
 
 class ShapeTableTupleSplit(SplitTupleUnpack):
-    """Native lowering's tuple split: subscript targets too, and ``n, k = arr.shape`` from the shape table.
+    """Native lowering's tuple split: also handles subscript targets and ``n, k = arr.shape`` from
+    the shape table.
 
-    * ``a, b, c = X, Y, Z`` -> three assignments (jacobi_2d_tile_4lvlsilly); ``KE[0], PE[0] = a, b``
-      from a helper's tuple return stores each element into its array.
-    * ``n, k = arr.shape`` -> the shape symbols, when ``arr``'s shape is known (thomas_solve,
-      vertical_flux_prefix_scan).
-
-    Integer names bound either way are collected in :attr:`int_locals` so the emitter declares them
-    ``int`` before first use. A racing element (``a, b = b, a + b``, ``out[i], out[j] = out[j],
-    out[i]``) goes through ``__swap<k>_<position>`` temps, dtyped by the later harvest phase from their
-    right side: this split runs in ``normalize-calls``, before ``seed-dtypes-and-harvest``. A self-copy
-    (``n, m = n, m`` after shape resolution) stays a plain binding, which keeps promote-params seeing
-    ``n`` / ``m`` as scalar parameters; :class:`SelfAssignDropper` deletes it at the end of the phase.
+    Integer names bound either way go in :attr:`int_locals`. Racing element assignments use
+    ``__swap<k>_<position>`` temps; self-copies stay plain bindings for shape resolution and are
+    dropped by :class:`SelfAssignDropper`.
     """
 
     __slots__ = ("arrays_shapes", "int_locals")

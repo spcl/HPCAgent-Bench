@@ -10,8 +10,8 @@ __all__ = [
     "rewrite_lstsq_rcond",
 ]
 
-#: numpy's default ``rcond=None`` cutoff is ``eps * max(M, N)``; numba types only a float ``rcond``
-#: (its ``-1.0`` default means plain ``eps``, a different truncation), so the cutoff is spelled out.
+#: numpy's default ``rcond=None`` cutoff is ``eps * max(M, N)``; numba types only a float ``rcond`` (its ``-1.0``
+#: default means plain ``eps``, a different truncation), so the cutoff is spelled out.
 CUTOFF = "np.finfo({a}.dtype).eps * max({a}.shape[0], {a}.shape[1])"
 
 

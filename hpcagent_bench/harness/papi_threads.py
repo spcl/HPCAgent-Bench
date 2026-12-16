@@ -1,6 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-thread PAPI counts: where each OpenMP worker ran, the cycle imbalance across workers, the caveats that qualify the numbers, and the rendered per-thread report."""
+"""Per-thread PAPI counts: where each OpenMP worker ran, the cycle imbalance across workers, the caveats that qualify
+the numbers, and the rendered per-thread report.
+"""
 
 import functools
 import pathlib
@@ -309,9 +311,9 @@ def imbalance(cycles: Sequence[int]) -> Spread | None:
 def per_thread_rows(
     per_thread: Sequence[tuple[int, tuple[int, ...]]], cycle_terms: Sequence[str], instruction_terms: Sequence[str]
 ) -> list[ThreadRow]:
-    """One row per counted thread: cycles, instructions, CPI, IPC and ``cycle_share``. Pure.
-
-    ``participated`` keeps non-pool threads' zeros out of the imbalance denominator."""
+    """One row per counted thread: cycles, instructions, CPI, IPC and ``cycle_share``; pure. ``participated`` keeps
+    non-pool zeros out of the imbalance denominator.
+    """
     width = len(cycle_terms)
     counts = [
         (tid, combine(cycle_terms, values[:width]), combine(instruction_terms, values[width:]))
@@ -532,10 +534,10 @@ def count_per_thread(
     rep_timeout: float = 0.0,
     memory_gb: float = 0.0,
 ) -> PerThreadReport:
-    """Per-thread cycles, instructions, CPI, IPC and the cycle imbalance, in one measured run in an isolated child.
-
-    The aggregate is a ratio of sums. Pinning, SMT siblings, frequency scaling and multiplexing are probed per run and
-    reported in ``caveats``; absence carries a ``cause`` from :data:`CAUSES`. Never raises for a measurement failure."""
+    """Per-thread cycles, instructions, CPI, IPC and cycle imbalance in one measured run in an isolated child. Aggregate
+    is ratio of sums; pinning, SMT siblings, frequency scaling and multiplexing are probed and reported in ``caveats``
+    (absence in ``cause`` from :data:`CAUSES`). Never raises for measurement failure.
+    """
     report: PerThreadReport
     if lang is Language.PYTHON:
         report = missing_report(

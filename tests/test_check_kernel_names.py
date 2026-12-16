@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""helpers/scripts/checks/check_kernel_names.py: the naming rules fire, a renamed copy fingerprints equal and
-fails the check, a genuinely different kernel does not, and the shipped corpus passes with its allowlist."""
+"""helpers/scripts/checks/check_kernel_names.py: the naming rules fire, a renamed copy fingerprints equal and fails
+the check, a genuinely different kernel does not, and the shipped corpus passes with its allowlist."""
 
 import pathlib
 
@@ -9,8 +9,7 @@ import pytest
 
 from helpers.scripts.checks import check_kernel_names as lint
 
-#: One NumPy reference, parametrized over its entry name: two kernels with this body differ in the
-#: entry's name ONLY.
+#: One NumPy reference, parametrized over its entry name: two kernels with this body differ in the entry's name ONLY.
 JACOBI = """import numpy as np
 
 
@@ -55,9 +54,9 @@ def write_kernel(
     category: str = "structured_grids",
     directory: str | None = None,
 ) -> pathlib.Path:
-    """One synthetic kernel site in ``corpus``: its manifest path (the reference file is skipped when
-    the manifest shares another site's module, exactly like the corpus's ``module_name:`` variants,
-    whose manifests sit in the SHARING site's directory)."""
+    """One synthetic kernel site in ``corpus``: its manifest path (the reference file is skipped when the manifest
+    shares another site's module, exactly like the corpus's ``module_name:`` variants, whose manifests sit in the
+    SHARING site's directory)."""
     directory = corpus / "scientific_computing" / category / (directory or stem)
     directory.mkdir(parents=True, exist_ok=True)
     provenance = ""
@@ -96,8 +95,8 @@ def site(corpus: pathlib.Path, stem: str) -> lint.Site:
 def test_renamed_copy_fingerprints_equal_and_fails_the_check(
     tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str], copy: str, body: str
 ) -> None:
-    """jacobi_1d copied under a new name, or with its arguments and loop variables renamed and a docstring
-    added: equal computation fingerprint, one refused duplicate pair."""
+    """jacobi_1d copied under a new name, or with its arguments and loop variables renamed and a docstring added:
+    equal computation fingerprint, one refused duplicate pair."""
     write_kernel(tmp_path, "jacobi_1d", JACOBI)
     write_kernel(tmp_path, copy, body)
     assert lint.computation_fingerprint(site(tmp_path, "jacobi_1d")) == lint.computation_fingerprint(
@@ -120,8 +119,8 @@ def test_a_genuinely_different_kernel_is_not_a_duplicate(
 
 
 def test_a_shared_module_variant_fingerprints_equal(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """A ``module_name:`` sibling of one reference is the same computation whatever its sizes say, and an
-    allowlisted ``variant`` line accepts it."""
+    """A ``module_name:`` sibling of one reference is the same computation whatever its sizes say, and an allowlisted
+    ``variant`` line accepts it."""
     write_kernel(tmp_path, "gemm", JACOBI)
     write_kernel(tmp_path, "gemm_variant", JACOBI, module_name="gemm", upstream=None, directory="gemm")
     code, out = run(tmp_path, capsys=capsys)
@@ -135,8 +134,8 @@ def test_a_shared_module_variant_fingerprints_equal(tmp_path: pathlib.Path, caps
 @pytest.mark.parametrize(
     ("name", "group", "suites", "rules", "hint"),
     [
-        # An application-derived kernel without its app prefix is flagged; prefixed, app-named, suite-routed
-        # and suite-upstream kernels pass.
+        # An application-derived kernel without its app prefix is flagged; prefixed, app-named, suite-routed and
+        # suite-upstream kernels pass.
         ("velocity_tendencies", "icon", (), ["prefix"], "icon_"),
         ("icon_gather", "icon", (), [], ""),
         ("cegterg", "qe", (), ["prefix"], "qe_"),
@@ -170,8 +169,8 @@ def test_naming_rules(name: str, group: str, suites: tuple[str, ...], rules: lis
 
 
 def test_provenance_parse_and_site_errors(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """A manifest without a reference is a site error, not a crash; provenance comments parse, a list
-    upstream contributes its first entry."""
+    """A manifest without a reference is a site error, not a crash; provenance comments parse, a list upstream
+    contributes its first entry."""
     (tmp_path / "scientific_computing" / "structured_grids" / "lonely").mkdir(parents=True)
     (tmp_path / "scientific_computing" / "structured_grids" / "lonely" / "lonely.yaml").write_text(
         "# provenance: {kind: derived, upstream: [icon, rodinia], via: [npbench]}\nname: Lonely\nlevel: 1\nargs: {}\n",

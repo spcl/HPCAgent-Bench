@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tools on pydantic input models show the agent the same ``tools/list`` bytes as their hand-written schemas
-(key order included), still validate, and accept the old CPF dialect spellings."""
+"""Tools on pydantic input models show the agent the same ``tools/list`` bytes as their hand-written schemas (key
+order included), still validate, and accept the old CPF dialect spellings."""
 
 import json
 from typing import Any

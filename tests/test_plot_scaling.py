@@ -10,8 +10,8 @@ import pandas as pd
 import pytest
 from matplotlib.figure import Figure
 
-# hpcagent_bench.stats.figures selects the headless backend in its own __init__, before any
-# submodule binds pyplot, so this import needs no matplotlib.use of its own.
+# hpcagent_bench.stats.figures selects the headless backend in its own __init__, before any submodule binds pyplot, so
+# this import needs no matplotlib.use of its own.
 from hpcagent_bench.harness import metric
 from hpcagent_bench.harness.mpi_sizing import ScalingLaw
 from hpcagent_bench.results.observation_columns import RowKind
@@ -49,8 +49,8 @@ def row(
 
 
 def perfect_strong(setup: str, kernel: str, t1: float = 4096.0) -> list[dict[str, object]]:
-    """A strong curve on the ideal: T(P) = T(1)/P, so eta(P) = 1. T(1) is a power of two so
-    every T(P) is a whole nanosecond and no point is off the ideal by a truncated clock."""
+    """A strong curve on the ideal: T(P) = T(1)/P, so eta(P) = 1. T(1) is a power of two so every T(P) is a whole
+    nanosecond and no point is off the ideal by a truncated clock."""
     return [row(setup, kernel, "strong", p, t1 / p, single_rank_ns=t1) for p in RANKS]
 
 
@@ -211,8 +211,8 @@ def test_every_figure_carries_one_legend_on_the_figure_and_none_on_an_axes() -> 
 
 
 def test_the_summary_panel_is_the_geomean_over_kernels_and_withholds_a_two_kernel_interval() -> None:
-    """One mark per setup per mode, at the geomean of its per-kernel geomean eta, n on the label; two
-    kernels are below the 6-kernel floor, so the mark carries no interval."""
+    """One mark per setup per mode, at the geomean of its per-kernel geomean eta, n on the label; two kernels are
+    below the 6-kernel floor, so the mark carries no interval."""
     setup = "mlscale-strong-qwen38-hip"
     rows = perfect_strong(setup, "dist_softmax")  # eta = 1 everywhere
     rows += [row(setup, "dist_sdpa", "strong", p, 1000.0 / p * 2.0, single_rank_ns=1000.0) for p in RANKS]  # eta = 0.5
@@ -293,8 +293,8 @@ def test_a_print_size_scaling_figure_keeps_every_text_on_the_print_scale(builder
 
 @pytest.mark.parametrize("geomean_panel", [True, False])
 def test_the_mode_grid_is_one_row_per_law_one_column_per_picked_kernel_and_the_geomean(geomean_panel: bool) -> None:
-    """The paper's scaling figure: weak above strong, the picked kernels in the picked order, the
-    geomean column last only when asked, one key under the figure and one shared Y label."""
+    """The paper's scaling figure: weak above strong, the picked kernels in the picked order, the geomean column last
+    only when asked, one key under the figure and one shared Y label."""
 
     from hpcagent_bench import study_tags
 
@@ -328,8 +328,7 @@ def test_an_efficiency_mode_grid_names_eta_on_a_linear_axis_from_zero() -> None:
 
 
 def test_the_band_at_a_rank_count_is_the_bootstrap_interval_of_the_kernels_geomean() -> None:
-    """Six kernels at P = 2 with efficiency 1, 0.5, 0.25 twice: GM = 0.5, log2 values 0, -1, -2 twice. The BCa
-    resample means are multiples of 1/6 in log2 and the band lands on 0.5 * 2^(-/+ 2/3)."""
+    """Six kernels at P = 2 with efficiency 1, 0.5, 0.25 twice: GM = 0.5, log2 values 0, -1, -2 twice."""
     setup = "mlscale-strong-qwen38-hip"
     t1 = 4096.0
     rows = [
@@ -345,8 +344,8 @@ def test_the_band_at_a_rank_count_is_the_bootstrap_interval_of_the_kernels_geome
 
 
 def test_each_mode_grid_panel_scales_its_own_y_axis() -> None:
-    """Operators sit orders of magnitude apart: a row-shared scale flattened every operator but the
-    fastest into the bottom of its panel, so no two panels may share a Y axis."""
+    """Operators sit orders of magnitude apart: a row-shared scale flattened every operator but the fastest into the
+    bottom of its panel, so no two panels may share a Y axis."""
 
     rows = perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax")
     # dist_sdpa runs 1024 times slower than its baseline at every P.
@@ -362,8 +361,8 @@ def test_each_mode_grid_panel_scales_its_own_y_axis() -> None:
 
 
 def test_a_panels_y_range_hugs_what_it_draws() -> None:
-    """Autoscaling rounded a 1x-16x panel out to whole decades and left it mostly empty; the range
-    must end exactly one pad factor beyond the extreme values drawn (curves and the ideal line)."""
+    """Autoscaling rounded a 1x-16x panel out to whole decades and left it mostly empty; the range must end exactly
+    one pad factor beyond the extreme values drawn (curves and the ideal line)."""
 
     fig = scaling.figure_mode_grid(
         scaling.curves(frame(perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax"))), ["dist_softmax"],
@@ -377,8 +376,8 @@ def test_a_panels_y_range_hugs_what_it_draws() -> None:
 
 
 def test_a_panel_spanning_four_decades_still_labels_its_ticks() -> None:
-    """The default log locator returned no tick at all on a short panel over 0.001x-20x, leaving
-    the SDPA panel without a scale."""
+    """The default log locator returned no tick at all on a short panel over 0.001x-20x, leaving the SDPA panel
+    without a scale."""
 
     rows = [
         row("mlscale-strong-qwen38-hip", "dist_sdpa", "strong", p, 4096.0 * 1000 / p, single_rank_ns=4096.0)

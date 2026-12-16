@@ -1,14 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Statement desugars every backend runs: element iteration over an array, chained assignment, tuple unpack.
-
-dace, native lowering and jax each carried a copy of the first two; dace, native lowering and the C /
-Fortran emitters each carried a tuple-unpack split. The copies differed in where an array's leading
-extent comes from, in how a chained value reaches its targets, and in which right sides an unpack
-spells per target; those are the parameters and hooks.
-
-Entry points: :class:`DesugarArrayIteration`, :class:`SplitChainedAssign` and :class:`SplitTupleUnpack`.
+"""Statement desugars every backend runs: element iteration over an array, chained assignment,
+tuple unpack. Entry points: :class:`DesugarArrayIteration`, :class:`SplitChainedAssign`
+and :class:`SplitTupleUnpack`.
 """
 
 import ast
@@ -119,11 +114,8 @@ class StatementTransformer(ast.NodeTransformer):
 
 
 class DesugarArrayIteration(StatementTransformer):
-    """``for x in arr`` -> ``for i in range(<leading extent>): x = arr[i]``.
-
-    Neither dace, C, Fortran nor a traced jax loop walks an array by element. ``extent_of`` gives an
-    array's leading extent, or ``None`` to leave the loop alone; ``index_name`` names the index from
-    the loop target and the number of loops rewritten before it.
+    """``for x in arr`` -> ``for i in range(leading_extent): x = arr[i]``; ``extent_of`` None leaves
+    the loop; ``index_name`` names the index.
     """
 
     __slots__ = ("extent_of", "index_name", "rewritten", "var_to_array")
@@ -226,18 +218,11 @@ def leaves_block(node: ast.AST) -> bool:
 
 
 class SplitChainedAssign(StatementTransformer):
-    """``a = b = v`` -> one binding per target, ``v`` evaluated once, numpy's aliasing kept.
+    """``a = b = v`` -> one binding per target with ``v`` evaluated once and numpy aliasing kept.
 
-    * ``repeat_literals``: a numeric literal repeats at each target, which is the same value. dace
-      needs it: issue 05 makes ``s0 = tmp`` a second name for ``tmp``'s container, so ``s0 = s1 = 0.0``
-      through a temp collapses every accumulator onto one cell and over-counts by the unroll factor.
-    * A rank-0 value goes through a temp named ``temp_name(k)``: ``t = v; a = t; b = t``.
-    * Any other value may be an array, which numpy binds to every name as ONE buffer, and no emitter
-      has a second name for a buffer. The first name target takes ``v`` and the later uses of the
-      other names are renamed to it, up to a rebinding of any of them; a name still read past that
-      point is bound to the shared name right there.
-
-    ``seed_ranks`` seeds the rank table that tells a scalar from an array.
+    ``repeat_literals``: a numeric literal repeats at each target (dace aliases temporaries).
+    A rank-0 value goes through a temp; an array may be shared as one buffer, with later
+    names renamed to the first target up to a rebinding.
     """
 
     __slots__ = ("ranks", "repeat_literals", "scope", "seed_ranks", "temp_name", "temps")
@@ -409,14 +394,9 @@ def races(targets: Sequence[ast.expr], values: Sequence[ast.expr], changed: list
 
 
 class SplitTupleUnpack(StatementTransformer):
-    """``a, b = x, y`` -> ``a = x; b = y``, python's simultaneous bind kept.
-
-    Python evaluates the whole right side before it binds any target. When a value reads a name a
-    target writes, every changed value is latched in a temp first and the targets bind from the temps;
-    a positional self-copy (``n = n``) writes back what it reads, so it binds plainly after them. A right
-    side with no per-target spelling -- a call returning a tuple, a starred element -- stays whole.
-
-    Per-backend hooks: :attr:`TARGETS`, :meth:`values` and :meth:`temp_name`.
+    """``a, b = x, y`` -> ``a = x; b = y`` keeping simultaneous bind semantics: values reading a
+    written target are latched in temps first; self-copies bind plainly after. Non-spellable RHS
+    stays whole. Per-backend hooks: :attr:`TARGETS`, :meth:`values`, :meth:`temp_name`.
     """
 
     __slots__ = ("racing", "temps")

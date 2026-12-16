@@ -1,8 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Harnesses and plugins. A packet may name the harness its setups run on: it is refused on any other, at submission
-and when an agent starts, by the one check (``harnesses.refusal``) that also refuses subagents and narrowed tools on a
-harness that lacks them. A plugin may ship a harness: it joins the one registry and runs under the runner contract."""
+and when an agent starts, by the one check (``harnesses.refusal``) that also refuses subagents and narrowed tools
+on a harness that lacks them."""
 
 import json
 import os
@@ -43,7 +43,8 @@ if __name__ == "__main__":
 
 
 def write_plugin(root: pathlib.Path, packets: str = "", runner: str = "run_echo.py") -> pathlib.Path:
-    """Plugin ``echoplug`` in ``root``: harness ``echoharness`` (its runner :data:`RUNNER`) and the ``packets`` YAML (a ``packets:`` block)."""
+    """Plugin ``echoplug`` in ``root``: harness ``echoharness`` (its runner :data:`RUNNER`) and the ``packets`` YAML
+    (a ``packets:`` block)."""
     folder = root / "echoplug"
     folder.mkdir(parents=True)
     (folder / "run_echo.py").write_text(RUNNER, encoding="utf-8")
@@ -286,13 +287,11 @@ def test_a_plugin_harness_is_named_on_figures_after_every_shipped_one(tmp_path: 
 
 def test_a_plugin_harness_venv_is_built_from_its_install_with_the_agent_on_its_path(tmp_path: pathlib.Path) -> None:
     """What the launch hook runs for each plugin harness: a venv of its own, the checkout's agent/ on its path, the
-    install argv run into it; a module it declares but cannot import fails the build. The build ignores the
-    launcher's interpreter path variables, which the runner never sees: a sweep run with the checkout on
-    ``PYTHONPATH`` had every harness venv import ``hpcagent_bench`` (758887 to 758901)."""
+    install argv run into it; a module it declares but cannot import fails the build."""
     folder = write_plugin(tmp_path / "user")
     manifest = folder / "plugin.yaml"
-    # What runner_common imports, these packages of the test's interpreter alone, put on the venv's path by the
-    # install argv (no index is asked).
+    # What runner_common imports, these packages of the test's interpreter alone, put on the venv's path by the install
+    # argv (no index is asked).
     deps = tmp_path / "deps"
     deps.mkdir()
     for module in (annotated_types, pydantic, pydantic_core, typing_extensions, typing_inspection):

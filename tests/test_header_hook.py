@@ -1,15 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The copyright/SPDX header must sit at the top of every core ``.py`` AND survive the formatter.
-
-Two pre-commit fixers touch the top of a file: ``check_headers.py --fix`` inserts the two-line
-copyright header (after an optional shebang / coding line, so it is the first line of *content*),
-and ``check_format.py --fix`` runs ``ruff format`` over the body. This test locks both guarantees so
-the two fixers cannot fight -- restamping or shifting the notice on every commit:
-
-* ``--fix`` inserts the header at the top, is idempotent (never a second copy), and honours a shebang.
-* a format pass leaves those header lines BYTE-FOR-BYTE identical while it reformats the code below.
-"""
+"""The copyright/SPDX header must sit at the top of every core ``.py`` AND survive the formatter."""
 
 import shutil
 import subprocess
@@ -43,8 +34,8 @@ def _load_check_headers() -> types.ModuleType:
     ],
 )
 def test_fix_inserts_header_at_content_top_after_a_shebang(tmp_path: Path, body: str, above: list[str]) -> None:
-    """``insert_header`` prepends the two-line header as the first lines of a headerless file; a ``#!`` shebang
-    stays on line 1 and the header follows it (so an executable script still runs)."""
+    """``insert_header`` prepends the two-line header as the first lines of a headerless file; a ``#!`` shebang stays
+    on line 1 and the header follows it (so an executable script still runs)."""
     ch = _load_check_headers()
     f = tmp_path / "mod.py"
     f.write_text(body, encoding="utf-8")
@@ -65,8 +56,8 @@ def test_fix_is_idempotent_and_never_double_stamps(tmp_path: Path) -> None:
 
 
 def test_the_formatter_leaves_the_header_byte_for_byte(tmp_path: Path) -> None:
-    """The OTHER pre-commit fixer must not disturb the header: ruff reformats the mangled body but
-    the shebang + header lines come out identical to what went in."""
+    """The OTHER pre-commit fixer must not disturb the header: ruff reformats the mangled body but the shebang +
+    header lines come out identical to what went in."""
     ruff = shutil.which("ruff")
     assert ruff, "ruff must be installed (the format pre-commit hook + unit[0]'s lint step both require it)"
     f = tmp_path / "mod.py"

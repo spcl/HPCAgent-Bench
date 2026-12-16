@@ -78,8 +78,8 @@ def test_a_gang_launch_through_the_relay_returns_the_steps_status_and_output(
 def test_the_relay_terminates_a_step_whose_judge_stopped_waiting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """mpi_call's timeout kills the judge-side launcher; its step must not run on. SIGTERM first,
-    so srun cancels its own step, and 143 = 128 + SIGTERM is what the judge would read back."""
+    """mpi_call's timeout kills the judge-side launcher; its step must not run on. SIGTERM first, so srun cancels its
+    own step, and 143 = 128 + SIGTERM is what the judge would read back."""
     relay = load_relay()
     monkeypatch.setattr(relay, "HEARTBEAT_S", 0.2)
     (tmp_path / "abc.req").write_text(json.dumps({"argv": [shutil.which("sleep"), "60"]}))
@@ -180,16 +180,16 @@ def test_the_relay_exits_with_its_parent(tmp_path: Path) -> None:
 def test_a_launch_with_no_relay_running_fails_before_the_launch_timeout(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """No relay heartbeat: nothing will ever answer, so do not spend the whole launch timeout
-    finding out. The window counts from the handover, so a relay mid-pass is not a false death."""
+    """No relay heartbeat: nothing will ever answer, so do not spend the whole launch timeout finding out. The window
+    counts from the handover, so a relay mid-pass is not a false death."""
     monkeypatch.setattr(mpi_gang, "HEARTBEAT_S", 0.2)
     with pytest.raises(RuntimeError, match="relay is not running"):
         mpi_gang.relay_call(tmp_path / "relay", "req-1", ["srun", "true"], timeout=600, poll_s=0.05)
 
 
 def test_a_relay_that_never_answers_ends_the_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The step's own --time already ended it; past that slack the judge stops waiting, and the
-    heartbeat it stops touching is what makes the relay cancel the step."""
+    """The step's own --time already ended it; past that slack the judge stops waiting, and the heartbeat it stops
+    touching is what makes the relay cancel the step."""
     relay_dir = tmp_path / "relay"
     relay_dir.mkdir()
     (relay_dir / mpi_gang.RELAY_ALIVE).touch()
@@ -201,9 +201,8 @@ def test_a_relay_that_never_answers_ends_the_launch(monkeypatch: pytest.MonkeyPa
 def test_a_relay_fault_is_its_own_exit_and_leaves_the_judges_fault_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """An mlscale smoke: a stale relay heartbeat ended two launches that were then recorded
-    ``incorrect``. The launcher says the relay failed -- its own exit status and the fault file the
-    judge named -- so the judge never reads it as the launched program failing."""
+    """An mlscale smoke: a stale relay heartbeat ended two launches that were then recorded ``incorrect``. The
+    launcher says the relay failed -- its own exit status and the fault file the judge named."""
     for key, value in GANG_ENV.items():
         monkeypatch.setenv(key, value)
     fault = tmp_path / "result.json.launch-fault"
@@ -217,8 +216,8 @@ def test_a_relay_fault_is_its_own_exit_and_leaves_the_judges_fault_file(
 
 
 def test_a_launch_the_relay_failed_is_a_launch_infra_fault(tmp_path: Path) -> None:
-    """:func:`mpi_call.launch` hands the launcher a per-launch fault file: written, the failed launch
-    is :class:`mpi_call.LaunchInfraFault` (a harness fault), not the RuntimeError of a failed program."""
+    """:func:`mpi_call.launch` hands the launcher a per-launch fault file: written, the failed launch is
+    :class:`mpi_call.LaunchInfraFault` (a harness fault), not the RuntimeError of a failed program."""
     launcher = tmp_path / "launcher"
     launcher.write_text(f'#!/bin/sh\necho "relay gone" > "${mpi_gang.LAUNCH_FAULT_ENV}"\nexit 75\n')
     launcher.chmod(0o755)
@@ -235,8 +234,8 @@ def test_a_launch_the_relay_failed_is_a_launch_infra_fault(tmp_path: Path) -> No
 def test_a_step_the_relay_cancelled_for_a_stale_judge_is_a_relay_fault(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The relay marks a step it cancelled because the judge's heartbeat went stale; the judge reads
-    the marker as the relay's fault, never as the step's exit status (143/137)."""
+    """The relay marks a step it cancelled because the judge's heartbeat went stale; the judge reads the marker as
+    the relay's fault, never as the step's exit status (143/137)."""
     relay = load_relay()
     monkeypatch.setattr(relay, "HEARTBEAT_S", 0.2)
     (tmp_path / "abc.req").write_text(json.dumps({"argv": [shutil.which("sleep"), "60"]}))
@@ -255,8 +254,8 @@ def test_a_step_the_relay_cancelled_for_a_stale_judge_is_a_relay_fault(
 def test_a_stall_of_the_watcher_itself_is_not_a_stale_heartbeat(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A filesystem stall freezes the watcher too (node 0): heartbeats are measured from its own
-    resumption, never across time it was not watching."""
+    """A filesystem stall freezes the watcher too (node 0): heartbeats are measured from its own resumption, never
+    across time it was not watching."""
     relay = load_relay()
     now = time.time()
     (tmp_path / "abc.alive").touch()

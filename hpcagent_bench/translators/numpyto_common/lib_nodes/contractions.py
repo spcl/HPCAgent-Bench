@@ -46,12 +46,8 @@ __all__ = [
 
 
 def expand_einsum_ellipsis(spec: str, ranks: list[int]) -> str:
-    """Rewrite ``...`` in an einsum spec to explicit index letters using each
-    operand's rank, so the plain-subscript lowering handles it:
-    ``'...ij,...jk->...ik'`` on rank-3 operands -> ``'Aij,Ajk->Aik'`` (the
-    broadcast axis becomes a fresh shared index ``A``). Requires an explicit
-    ``->`` and that every ``...`` covers the same axis count (numpy's
-    differing-rank ellipsis broadcasting isn't modelled) -- else raises.
+    """Rewrite ``...`` in an einsum spec to explicit shared index letters using operand ranks
+    (requires explicit ``->`` and equal ellipsis axis count; differing-rank broadcasting raises).
     """
     spec = spec.replace(" ", "")
     if "->" not in spec:
@@ -95,22 +91,10 @@ def materialize_operands(
     local_dtypes: dict[str, str] | None = None,
     fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[list[ast.stmt], list[ast.expr]]:
-    """Spill every non-Name operand into a fresh scratch buffer. Several
-    expanders (einsum, concatenate) are written against bare-Name operands, but
-    a kernel may hand them a slice/call/arithmetic expression -- dwt2d's
-    ``np.concatenate((e[:, 1:], e[:, 0:1]), axis=1)``. Copying each into a local
-    first lets the bare-Name expansion run unchanged, instead of teaching every
-    expander to index arbitrary sub-expressions.
-
-    ``prefix`` is the caller's name stem (``__es_``/``__cc_``): the buffer is
-    ``<prefix>op<N>``, its copy-loop iterators ``<prefix>c<i>``.
-
-    Returns ``(prelude_stmts, operand_exprs)``: the copy loops to emit first,
-    and the operand list with each spill replaced by its buffer Name. The
-    buffer is registered in ``shape_table`` + ``fresh_local_allocs`` so the
-    emitter declares and allocates it, inheriting the source array's dtype. An
-    operand whose extent won't resolve passes through untouched, so the
-    caller's own bare-Name check still reports it.
+    """Spill every non-Name operand into a fresh scratch buffer so bare-Name expanders can run
+    unchanged. ``prefix`` names the buffer/iterators; returns ``(prelude_stmts,
+    operand_exprs)``; the buffer is registered in ``shape_table`` and ``fresh_local_allocs`` with
+    the source dtype. An unresolvable extent passes through untouched.
     """
     prelude: list[ast.stmt] = []
     out: list[ast.expr] = []
@@ -154,16 +138,9 @@ def expand_einsum(
     extent_values: dict[str, int] | None = None,
     blas_complex: bool = False,
 ) -> list[ast.stmt]:
-    """Lower ``np.einsum(subscripts, *operands)``. Three or more operands contract pairwise along
-    numpy's ``optimize='optimal'`` path (:func:`einsum_path`), each intermediate a fresh temp; a pair
-    becomes a strided gemm (:func:`contract_gemm`) when ``blas_float`` names the kernel float a BLAS
-    target computes in and the operands are of it (or, under ``blas_complex``, all of one complex dtype),
-    else a loop nest (:func:`einsum_loop_nest`).
-
-    A non-Name operand (Subscript/Call/BinOp like ``psi_frag[f]``) is first
-    spilled into a fresh scratch buffer (the same copy-into-local pattern
-    ``expand_copy``/``expand_median`` use), so the bare-Name expansion below
-    contracts the buffer.
+    """Lower ``np.einsum(subscripts, *operands)``: 3+ operands contract pairwise along
+    numpy's optimal path into fresh temps; a pair becomes a strided gemm (:func:`contract_gemm`)
+    when BLAS applies, else a loop nest. Non-Name operands are spilled into scratch buffers.
     """
     if not args or not isinstance(args[0], ast.Constant) or not isinstance(args[0].value, str):
         raise NotImplementedError("einsum needs a literal subscript string")
@@ -217,9 +194,7 @@ PATH_SYMBOL_EXTENT = 1024
 def einsum_path(
     inputs: list[str], output: str, letter_extent: dict[str, str], extent_values: dict[str, int]
 ) -> list[tuple[int, ...]]:
-    """numpy's ``optimize='optimal'`` contraction order (its default memory limit, the largest operand or output),
-    planned at :data:`PATH_SYMBOL_EXTENT` for every symbolic extent. Each step names positions in the pending list,
-    which drops the step's operands and appends its result, as ``np.einsum_path`` reports it."""
+    """numpy's optimal contraction order planned at :data:`PATH_SYMBOL_EXTENT` for symbolic extents; each step names pending-list positions."""
     if len(inputs) <= 2:
         return [tuple(range(len(inputs)))]
 
@@ -245,11 +220,7 @@ def gemm_dtype_ok(dtype: str | None, blas_float: str) -> bool:
 
 
 class EinsumContraction:
-    """Lowers the steps of one einsum: a pair to a strided gemm or a loop nest, a larger group to a loop nest.
-
-    Letters index the loop variables ``__es_<letter>``; every buffer the lowering adds is a fresh temp
-    registered in the shape table (and ``fresh_local_allocs``) with an allocation marker ahead of its first write.
-    """
+    """Lowers one einsum's steps: pair to strided gemm or loop nest, larger group to loop nest. Buffers get ``__es_<letter>`` temps registered with allocation markers."""
 
     __slots__ = ("dtypes", "fresh_local_allocs", "gemm", "letter_extent", "shape_table")
 
@@ -309,14 +280,10 @@ class EinsumContraction:
     def contract_gemm(
         self, a: tuple[str, str], b: tuple[str, str], out: str, out_letters: str
     ) -> list[ast.stmt] | None:
-        """``out = a . b`` as gemms: one per index of the letters all three share (the batch), over
-        ``(batch, M, K) x (batch, K, N) -> (batch, M, N)`` with M the letters only ``a`` and ``out`` carry, N
-        only ``b`` and ``out``, K only the two operands. An operand in neither ``(batch, M, K)`` nor
-        ``(batch, K, M)`` order (for ``b``, ``(batch, K, N)`` / ``(batch, N, K)``) is first copied into it;
-        an ``out`` in neither ``(batch, M, N)`` nor ``(batch, N, M)`` order is computed into a temp and copied.
-
-        None when the pair is not a gemm: a repeated letter, a letter summed within one operand, no
-        contracted letter (a broadcast product) or nothing but batch letters (a batched dot product).
+        """``out = a . b`` as gemms: one per shared (batch) index over
+        ``(batch, M, K) x (batch, K, N) -> (batch, M, N)``. Operands or ``out`` in another axis order
+        are copied through a temp. ``None`` for non-gemm pairs (repeated/summed-within letter,
+        broadcast product, batched dot).
         """
         (an, sa), (bn, sb) = a, b
         if any(len(set(s)) != len(s) for s in (sa, sb, out_letters)):
@@ -385,14 +352,9 @@ class EinsumContraction:
 def einsum_loop_nest(
     group: Sequence[tuple[str, str]], out: str, out_letters: str, letter_extent: dict[str, str]
 ) -> list[ast.stmt]:
-    """``out[out_letters] = einsum(group)`` as ONE loop nest. Output indices become nested loops over the
-    result; indices summed away (in the inputs but not the output) become inner accumulation loops. Body:
-    ``out[out_idx] (+)= prod(operand[its idx letters])``.
-
-    Handles N operands and arbitrary index letters, including a letter repeated
-    within one operand (``ii`` -> diagonal ``A[i, i]``). One path subsumes
-    matmul ``ij,jk->ik``, transpose ``ij->ji``, trace ``ii->``, diagonal
-    ``ii->i``, outer ``i,j->ij`` and sum ``ij->``.
+    """``out[out_letters] = einsum(group)`` as one loop nest: output indices as outer loops, summed
+    indices as inner accumulation loops, body ``out[out_idx] (+)= prod(operand[...])``. Handles
+    N operands and repeated letters (diagonal), subsuming matmul/transpose/trace/outer/sum.
     """
     out_letters_list = list(out_letters)
     used = dict.fromkeys(c for _, letters in group for c in letters)
@@ -471,17 +433,8 @@ def expand_tensordot(
     blas_float: str | None = None,
     blas_complex: bool = False,
 ) -> list[ast.stmt]:
-    """``np.tensordot(a, b, axes)`` -> an equivalent einsum.
-
-    ``axes`` is an int K (contract the last K axes of ``a`` with the first K
-    of ``b``) or a pair of axis lists. Default ``axes=2``.
-
-    A non-Name operand (conv2d's sliced ``input[:, ki:ki+H_out, kj:kj+W_out,
-    :]`` and partially-indexed ``weights[ki, kj]``) is spilled into a fresh
-    scratch buffer first, the same ``materialize_operands`` pattern
-    :func:`expand_einsum` uses -- under a distinct ``__td_`` prefix so its
-    temps/copy-iterators cannot collide with einsum's own ``__es_`` spill
-    once the mapped call below runs.
+    """``np.tensordot(a, b, axes)`` -> equivalent einsum (default ``axes=2``). Non-Name operands are
+    spilled into scratch buffers under the ``__td_`` prefix.
     """
     if len(args) < 2:
         raise NotImplementedError("tensordot needs 2 array args")

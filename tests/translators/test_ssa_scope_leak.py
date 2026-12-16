@@ -1,20 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A shape-changing rebinding inside nested control flow must not leak its rename outward.
-
-The shape-versioning pass renames a name that is re-bound to a DIFFERENT extent (``x`` ->
-``x__v1``) so each extent gets its own buffer. Nested scopes were walked with the SAME rename map
-rather than a copy -- the code did not do what its own comment said -- so a rename minted inside an
-``if`` branch stayed active after the branch closed. Every later read of ``x`` then resolved to a
-buffer that was only written on the path not taken:
-
-    c, cpp   -> SIGSEGV (read past the end of the original allocation)
-    fortran  -> silently wrong values, no diagnostic at all
-
-The silent Fortran result is why this is pinned per backend. A rebinding that is only reachable
-conditionally cannot be resolved statically at all, so the pass refuses it rather than guessing;
-the unconditional top-level case keeps working exactly as before.
-"""
+"""A shape-changing rebinding inside nested control flow must not leak its rename outward."""
 
 import ast
 
@@ -70,18 +56,12 @@ REBIND_AT_LOOP_TOP = (
 @pytest.mark.parametrize(
     ("mode", "src"),
     [
-        # Whichever branch runs is a RUNTIME fact, so no static buffer choice is correct. Refusing is
-        # the only sound answer -- silently binding to either one is the bug this pins.
+        # Whichever branch runs is a RUNTIME fact, so no static buffer choice is correct.
         pytest.param("emit", REBIND_IN_UNTAKEN_BRANCH, id="rebinding_in_untaken_branch"),
-        # The kill is what makes the loop case safe, so a body with NO kill before the read must still
-        # be refused. Here ``x`` is bound before the loop and re-bound at a second extent inside it,
-        # with the re-entry read at the top of the body reaching that second binding: which extent that
-        # read sees depends on the iteration.
+        # The kill is what makes the loop case safe, so a body with NO kill before the read must still be refused.
         pytest.param("emit", REBIND_AT_LOOP_TOP, id="reentry_read_before_any_rebinding"),
-        # A guard consulting only the IMMEDIATELY enclosing block lets a rebinding one level deeper
-        # escape -- the same miscompile the guard exists for, just nested. Every enclosing loop's
-        # re-entry POINT is carried down and truncated per name at the mint site (the truncation
-        # depends on the name, so a pre-truncated prefix cannot be passed down).
+        # A guard consulting only the IMMEDIATELY enclosing block lets a rebinding one level deeper escape -- the same
+        # miscompile the guard exists for, just nested.
         pytest.param(
             "lower",
             """
@@ -95,8 +75,7 @@ def k(a, out, n, m, iters):
 """,
             id="rebinding_nested_below_the_loop_body",
         ),
-        # `X = np.zeros(n) + X[0]` kills X, but its RHS reads the previous binding FIRST. Truncating
-        # the prefix before the whole statement skipped that read.
+        # `X = np.zeros(n) + X[0]` kills X, but its RHS reads the previous binding FIRST.
         pytest.param(
             "lower",
             """
@@ -110,8 +89,8 @@ def k(a, out, n, m, T):
 """,
             id="killing_statement_own_rhs_read",
         ),
-        # `e += 1.0` reads and writes the SAME buffer, but its bare-Name target carries ctx=Store, so
-        # it was neither a kill (correctly) nor a read (wrongly) and liveness answered "dead".
+        # `e += 1.0` reads and writes the SAME buffer, but its bare-Name target carries ctx=Store, so it was neither a
+        # kill (correctly) nor a read (wrongly) and liveness answered "dead".
         pytest.param(
             "lower",
             """
@@ -124,8 +103,8 @@ def k(a, out, n, m):
 """,
             id="augmented_assignment_read",
         ),
-        # `for e in range(k)` with a runtime k == 0 never binds e, so the previous binding survives --
-        # may-define, not must-define. Treating it as a kill dropped every read before it.
+        # `for e in range(k)` with a runtime k == 0 never binds e, so the previous binding survives -- may-define, not
+        # must-define.
         pytest.param(
             "lower",
             """
@@ -156,8 +135,6 @@ def k(a, out, n, m):
     ],
 )
 def test_conditional_shape_rebinding_is_refused_not_miscompiled(mode: str, src: str) -> None:
-    """Every backend refuses (the oracle reports an emit-time refusal as a status, so assert on that) and so does
-    the SSA lowering of a rebinding whose read is ambiguous."""
     if mode == "lower":
         with pytest.raises(NotImplementedError, match="conditional control flow"):
             lower_(src)
@@ -184,8 +161,8 @@ def test_conditional_shape_rebinding_is_refused_not_miscompiled(mode: str, src: 
             "    for i in range(n):\n"
             "        out[i] = x[i] + a[i]\n"
         ),
-        # A rebinding to the SAME extent is not a new buffer and must not be renamed at all, inside
-        # control flow or out of it.
+        # A rebinding to the SAME extent is not a new buffer and must not be renamed at all, inside control flow or out
+        # of it.
         (
             "import numpy as np\n"
             "def f(a, out):\n"
@@ -199,10 +176,8 @@ def test_conditional_shape_rebinding_is_refused_not_miscompiled(mode: str, src: 
             "    for i in range(n):\n"
             "        out[i] = x[i]\n"
         ),
-        # The shape ICON's velocity_tendencies actually has: two INDEPENDENT temporaries that happen to
-        # share the name `t`, each written and fully consumed inside its own nest, at different extents.
-        # Nothing reads `t` after either nest, so there is no ambiguity -- refusing this would reject a
-        # working kernel, which an earlier, liveness-blind version of the guard did.
+        # The shape ICON's velocity_tendencies actually has: two INDEPENDENT temporaries that happen to share the name
+        # `t`, each written and fully consumed inside its own nest, at different extents.
         (
             "import numpy as np\n"
             "def f(a, out):\n"
@@ -218,8 +193,8 @@ def test_conditional_shape_rebinding_is_refused_not_miscompiled(mode: str, src: 
             "            t[j] = a[i]\n"
             "        out[i] = out[i] + t[0]\n"
         ),
-        # x is re-bound and fully consumed inside the loop body; nothing after the loop reads it, so
-        # there is no ambiguity to refuse and the kernel must still translate.
+        # x is re-bound and fully consumed inside the loop body; nothing after the loop reads it, so there is no
+        # ambiguity to refuse and the kernel must still translate.
         (
             "import numpy as np\n"
             "def f(a, out):\n"
@@ -238,15 +213,6 @@ def test_a_rebinding_with_no_ambiguous_read_still_translates(src: str) -> None:
 
 
 def test_two_shapes_per_loop_iteration_are_not_refused() -> None:
-    """daubechies_dwt2d's shape: a name re-bound to a second extent inside a loop body, where the
-    re-entry read is preceded by a re-binding at the TOP of the body.
-
-    The rows pass binds ``e`` to one extent, the columns pass re-binds it to another, and the next
-    iteration re-assigns ``e`` before reading it -- so the read never sees the columns binding and
-    there is nothing ambiguous. A liveness check that scanned the whole re-entry prefix without
-    stopping at that kill refused this, breaking daubechies_dwt2d and ls3df_scf on all three native
-    backends. Both had always emitted correct code.
-    """
     src = (
         "import numpy as np\n"
         "def f(a, out):\n"
@@ -266,11 +232,8 @@ def test_two_shapes_per_loop_iteration_are_not_refused() -> None:
     assert_all_ok(run_(src))
 
 
-# holes found by review of the first fix; each was CONFIRMED before being closed
-# These drive the PASS directly instead of emitting and running. The property under test belongs to
-# the lowering pass, and going end-to-end is actively unsafe here: the while-loop case below is a
-# non-terminating kernel whenever the guard fails, so a regression would HANG the suite for minutes
-# per backend instead of failing in milliseconds.
+# holes found by review of the first fix; each was CONFIRMED before being closed These drive the PASS directly instead
+# of emitting and running.
 
 SHAPES = {"a": ["n"], "out": ["n"]}
 
@@ -280,9 +243,6 @@ def lower_(body: str) -> None:
 
 
 def test_starred_and_nested_unpacking_are_recognised_as_kills() -> None:
-    """A target form the kill scan does not recognise is not symmetric: the prefix is not truncated,
-    extra reads are counted, and a WORKING kernel is refused -- the regression class this whole
-    guard has already caused once."""
     for target in ("first, *e = a", "(first, (e, second)) = a", "[e, second] = a"):
         lower_(f"""
 def k(a, out, n, m, T):

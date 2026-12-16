@@ -1,22 +1,16 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Greedy fusion of consecutive loop nests over provably-equal iteration counts (issue #272).
+"""Greedy fusion of adjacent loop nests over provably-equal iteration counts.
 
-Two adjacent top-level ``for`` nests fuse when the later (consumer) nest reads the earlier
-(producer) nest's output array only through indices that are affine-consistent with the
-producer's own write index at the same normalized iteration, and the producer array is read
-nowhere else. The fused nest emits ONE canonical loop per axis -- starting at 0, the original
-step kept unless the span divides by it exactly (``0:2N:2`` -> ``0:N:1``; ``0:N:2`` stays
-``0:N:2``) -- with each side's loop variable rewritten through its affine map
-(``index = low + step * t``) into the emitted index expressions. The producer's store becomes
-a scalar local inside the consumer body, so a producer read nowhere else is contracted: its
-allocation marker and shape-table entries are dropped with the nest.
-
-Legality is refuse-don't-guess throughout: no loop interchange or permutation (axis ``i`` of
-the producer pairs only with axis ``i`` of the consumer), no fusion into a matmul-shaped nest,
-no fusion when a trip count, an index relation, or a dependence cannot be proved from the AST
-alone. A refused pair is simply left unfused.
+Two adjacent ``for`` nests fuse when the consumer reads the producer's output array only
+through indices affine-consistent with the producer's write index at the same normalized
+iteration, and the output is read nowhere else. The fused nest emits one canonical loop
+per axis (from 0; the step is kept unless the span divides by it exactly), with each
+loop variable rewritten through its affine map; the producer's store becomes a scalar
+local in the consumer body. Refuse-don't-guess: no interchange, no fusion into a
+matmul-shaped nest, and no fusion when a trip count, index relation or dependence cannot
+be proved from the AST alone.
 """
 
 import ast
@@ -26,14 +20,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, store_, walk_nodes
+from hpcagent_bench.translators.numpyto_common.ir import is_alloc_marker as is_alloc_marker_stmt
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import const_
 
 __all__ = ["LoopFusion"]
-
-#: The allocation-site marker the hoisters emit for a local buffer (see
-#: ``lib_nodes.helpers.alloc_marker``); the only statement allowed between a producer nest
-#: and its consumer, and the only form a contracted producer's allocation may take.
-ALLOC_MARKER = "__hpcagent_bench_zeros__"
 
 #: An affine form ``const + sum(coeff * name)`` over integer constants and bare names.
 Affine = tuple[int, dict[str, int]]
@@ -199,14 +189,11 @@ def written_bases(node: ast.AST) -> set[str]:
 
 def is_alloc_marker(stmt: ast.stmt, name: str | None = None) -> bool:
     return (
-        isinstance(stmt, ast.Assign)
-        and len(stmt.targets) == 1
+        is_alloc_marker_stmt(stmt)
+        and isinstance(stmt, ast.Assign)
         and isinstance(stmt.targets[0], ast.Name)
         and isinstance(stmt.targets[0].ctx, ast.Store)
         and (name is None or stmt.targets[0].id == name)
-        and isinstance(stmt.value, ast.Call)
-        and isinstance(stmt.value.func, ast.Name)
-        and stmt.value.func.id == ALLOC_MARKER
     )
 
 
@@ -392,11 +379,8 @@ class ProducerReadDropper(ast.NodeTransformer):
 
 
 class LoopFusion:
-    """Fuse consecutive elementwise nests whose iteration counts provably agree.
-
-    ``params`` are the kernel's declared array names (never contracted); ``shape_tables``
-    are the shared name -> shape dicts whose producer entries are dropped on contraction;
-    ``local_dtypes`` loses the producer's entry and gains the fused scalar's.
+    """Fuse consecutive elementwise nests whose counts agree; declared kernel arrays are never
+    contracted; producer shape/dtype entries dropped on contraction.
     """
 
     __slots__ = (
@@ -582,11 +566,9 @@ class LoopFusion:
     def axis_plan(self, producer: Nest, consumer: Nest, pn: str) -> list[Plan] | None:
         """Per-axis canonical emission, or None when any axis cannot be proved to match.
 
-        Mode ``"t"``: both spans divide by their step exactly and give the same count --
-        emit ``0:count:1``. Mode ``"v"``: spans and steps are identical but do not divide
-        exactly -- emit ``0:span:step`` with the original step. Mixed or differing counts
-        refuse. The producer's write index and every consumer read of it must then agree
-        as affine forms over the emitted variable, axis by axis (no permutation).
+        Mode ``"t"``: both spans divide by their step exactly with equal count -> ``0:count:1``.
+        Mode ``"v"``: identical spans/steps that do not divide exactly -> ``0:span:step``. Indices
+        must agree as affine forms over the emitted variable.
         """
         if len(producer.axes) != len(consumer.axes):
             return None

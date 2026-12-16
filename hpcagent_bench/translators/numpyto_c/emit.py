@@ -180,8 +180,8 @@ __all__ = [
 @lru_cache(maxsize=None, typed=True)
 def c_type_(dtype: str) -> str:
     """The C type of NumPy ``dtype``; ``double`` when none is recorded."""
-    # dtype -> C type mapping lives in numpyto_common.dtypes (canonical int is int64_t);
-    # a fixed, module-level static table, so the mapping is pure -- cached per emitted kernel.
+    # dtype -> C type mapping lives in numpyto_common.dtypes (canonical int is int64_t); a fixed, module-level static
+    # table, so the mapping is pure -- cached per emitted kernel.
     if not dtype:
         return "double"  # no dtype recorded: the float default
     try:
@@ -205,9 +205,7 @@ def pluto_ceildiv(lhs: str, rhs: str) -> str:
     return f"ceild({lhs}, {rhs})"
 
 
-#: Prelude helper -> the ``C_HEADER`` macro spelling the SAME semantics with no call. ``max``/``min``
-#: propagate NaN exactly as ``__npb_fmax``/``__npb_fmin`` do (see the header's own guard pair), so
-#: this is a spelling, not a second definition.
+#: Prelude helper -> the ``C_HEADER`` macro spelling the SAME semantics with no call.
 PLUTO_MACRO_SPELLING = {"__npb_fmax": "max", "__npb_fmin": "min"}
 
 
@@ -217,16 +215,7 @@ def shared_allocations(left: dict[str, str], right: dict[str, str]) -> dict[str,
 
 
 def pluto_call_free(name: str, args: str, hoisted: dict[str, str] | None = None) -> str:
-    """``name(args)`` with the CALL removed, for a pluto scop (POLYCC-010's guard).
-
-    pet outlines a ``static inline`` call inside a scop into a return temporary ``__pet_ret_0`` it
-    never declares, so polycc exits 0 and its output does not compile. Two routes remove the call:
-    a prelude helper that has a macro twin is spelled as the macro, which pet expands away; anything
-    else is INTERNED in ``hoisted`` (call text -> scop-external temp) and replaced by that temp,
-    which the caller declares above ``#pragma scop``. Interning needs the call to be scop-invariant,
-    which only the caller can know, so a caller that cannot prove it passes no ``hoisted`` and the
-    call text comes back unchanged.
-    """
+    """``name(args)`` with the CALL removed, for a pluto scop (POLYCC-010's guard)."""
     macro = PLUTO_MACRO_SPELLING.get(name)
     if macro is not None:
         return f"{macro}({args})"
@@ -241,8 +230,8 @@ PLUTO_UNSCOPABLE_RE = re.compile(
     r"\b(?:malloc|calloc|realloc|free|memset|memcpy|memmove|while|npb_(?:arg)?sort_\w+)\s*\("
 )
 
-#: pet DROPS a statement whose only write is a scop-external scalar (POLYCC-009), so a loop-less
-#: region would lose it and buy no schedule.
+#: pet DROPS a statement whose only write is a scop-external scalar (POLYCC-009), so a loop-less region would lose it
+#: and buy no schedule.
 PLUTO_LOOP_RE = re.compile(r"\bfor\s*\(")
 
 #: An enclosing region subsumes the ones its children marked -- scops do not nest.
@@ -266,14 +255,7 @@ def pluto_if_conditions(text: str) -> list[str]:
 
 
 def pluto_scop_regions(texts: list[str], indent: str, unscopable: Callable[[str], bool]) -> str:
-    """One block's emitted statements, each scopable RUN of them wrapped in its own ``#pragma scop``.
-
-    Called at every block depth, so an unscopable statement costs the nests beside it and nothing
-    else. Runs are MAXIMAL: adjacent nests stay fusable, and a loop-less statement inside a run
-    stays inside it -- pushing a leading scalar assign OUT makes its target a second pluto
-    parameter, whose schedule comes back with 2**64-scale coefficients (POLYCC-007, measured on
-    cholesky and smith_waterman).
-    """
+    """One block's emitted statements, each scopable RUN of them wrapped in its own ``#pragma scop``."""
     out: list[str] = []
     run: list[str] = []
 
@@ -299,8 +281,7 @@ def pluto_scop_regions(texts: list[str], indent: str, unscopable: Callable[[str]
 
 
 def is_int_cast(node: ast.AST) -> bool:
-    """True for a call whose result is an integer regardless of its argument dtype
-    (``int(x)``, ``len(x)``, ``np.int32(x)``), so float-ness must not propagate out of it."""
+    """True for a call whose result is an integer regardless of its argument dtype (``int``, ``len``, ``np.int32``)."""
     if not isinstance(node, ast.Call):
         return False
     if isinstance(node.func, ast.Name):
@@ -386,21 +367,14 @@ def default_float_dtype(kir: KernelIR) -> str:
 
 
 def array_signature(arr: ArrayDesc) -> str:
-    """Every array is a 1D pointer; rank is encoded in subscript arithmetic. Reads arr.dtype directly."""
+    """Every array is a 1D pointer; rank is encoded in subscript arithmetic."""
     base = c_type_(arr.dtype)
     qual = "" if arr.is_output else "const "
     return f"{qual}{base} *restrict {arr.name}"
 
 
 def assigned_names(tree: ast.AST) -> OrderedSet[str]:
-    """Names the body writes to, so a by-value parameter it reuses as a local is not declared const.
-
-    A kernel may recompute a size symbol it also receives (spmv's ``M = ((M + 1) - 1)``), and C
-    rejects an assignment to a const parameter. Mirrors the Fortran emitter, which drops
-    ``intent(in)`` on exactly these -- see ``numpyto_fortran.emit.symbol_decl``. Top-level ``const``
-    on a by-value parameter is not part of C's function type, so the ABI is identical either way and
-    the two backends stay in step.
-    """
+    """Names the body writes to, so a by-value parameter it reuses as a local is not declared const."""
     names: OrderedSet[str] = OrderedSet()
     for n in walk_nodes(tree):
         if isinstance(n, ast.Assign):
@@ -411,11 +385,7 @@ def assigned_names(tree: ast.AST) -> OrderedSet[str]:
 
 
 def emit_signature(kir: KernelIR, fn_name: str, order: list[str] | None = None) -> str:
-    """Emit the C signature in ABI (``kir.param_order()``) order -- kernels and internal helpers alike.
-
-    ``order`` overrides it for a helper whose canonical order would not account for every declared
-    parameter; see :meth:`KernelIR.abi_param_order`.
-    """
+    """Emit the C signature in ABI (``kir.param_order()``) order -- kernels and internal helpers alike."""
     parts: list[str] = []
     sym_by_name = {s.name: s for s in kir.symbols}
     arr_by_name = {a.name: a for a in kir.arrays}
@@ -423,8 +393,7 @@ def emit_signature(kir: KernelIR, fn_name: str, order: list[str] | None = None) 
     assigned = assigned_names(kir.tree)
     for name in kir.param_order() if order is None else order:
         if name in sym_by_name:
-            # int64_t (canonical); const per abi_contract Sec. 5 unless the body reuses the symbol
-            # as a local -- see assigned_names.
+            # int64_t (canonical); const per abi_contract Sec.
             qual = "" if name in assigned else "const "
             parts.append(f"{qual}{dtypes.c_type('int')} {name}")
         elif name in arr_by_name:
@@ -464,13 +433,7 @@ def join_offset(
 
 
 def unit_stride_offset(expr: ast.expr, idx: str) -> tuple[ast.expr | None, int] | None:
-    """``(offset, const)`` when ``expr`` is ``idx + offset + const`` with ``offset`` free of ``idx``,
-    else None.
-
-    That is the only index form whose iteration walks memory one element at a time, which is what a
-    standard algorithm's iterator range is. A scaled (``2*i``), reversed (``n-i``) or gathered
-    (``p[i]``) index is not, and returns None so the loop stays a loop.
-    """
+    """``(offset, const)`` when ``expr`` is ``idx + offset + const`` with ``offset`` free of ``idx``, else None."""
     if isinstance(expr, ast.Name):
         return (None, 0) if expr.id == idx else None
     if not (isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.Add, ast.Sub))):
@@ -533,7 +496,8 @@ class CBodyEmitter(BaseEmitter):
         self.multidim_arrays: set[str] = multidim_arrays or set()
         #: Pluto only: emit local arrays as multidimensional pointer-to-array.
         self.pluto: bool = False
-        #: Return handling for a HELPER body: None drops it, "scalar" emits return <expr>, else copies into the out-param.
+        #: Return handling for a HELPER body: None drops it, "scalar" emits return <expr>, else copies into the
+        #: out-param.
         self.return_mode: str | None = None
         #: Parallel emit variant: tag each outermost independent/reduction loop with #pragma omp parallel for.
         self.parallel: bool = False
@@ -547,31 +511,30 @@ class CBodyEmitter(BaseEmitter):
         self.pluto_hoisted: dict[str, str] = {}
         #: Nesting depth of the subscript INDEX currently being emitted; 0 outside one.
         self._index_depth: int = 0
-        #: Branch-scoped local -> (size, C type, fill kind): declared + malloc'd at its marker inside
-        #: the one branch that uses it, freed at that branch's end (see :func:`branch_scoped_locals`).
+        #: Branch-scoped local -> (size, C type, fill kind): declared + malloc'd at its marker inside the one branch
+        #: that uses it, freed at that branch's end (see :func:`branch_scoped_locals`).
         self.branch_local_decls: dict[str, tuple[str, str, str | None]] = {}
         #: Branch-scoped local -> id() of the statement list that owns it.
         self.branch_local_owner: dict[str, int] = {}
-        #: Branch-scoped locals whose declaration has actually been emitted, so a free is only ever
-        #: appended for a pointer that exists on that path.
+        #: Branch-scoped locals whose declaration has actually been emitted, so a free is only ever appended for a
+        #: pointer that exists on that path.
         self._branch_declared: set[str] = set()
         #: Function-top heap locals, in declaration order: what every exit from this body must free.
         self.heap_locals: list[str] = []
-        #: id() of each branch statement-list currently being emitted, outermost first, so a return
-        #: inside a branch can also release what that branch allocated.
+        #: id() of each branch statement-list currently being emitted, outermost first, so a return inside a branch can
+        #: also release what that branch allocated.
         self.branch_stack: list[int] = []
         #: C return type of a scalar-returning helper, for the temporary an early return latches into.
         self.return_ctype: str = c_type_("float64")
         #: Kernel helper -> (its ABI parameter order, the names among them that are ARRAYS).
-        #: A helper body's own kir lists no helpers, so :func:`emit_body` overwrites this with the
-        #: parent's table when it emits one.
         self.helper_params: dict[str, tuple[list[str], set[str]]] = helper_param_table(kir.helpers)
         self.array_shapes: dict[str, list[str]] = {a.name: list(a.shape) for a in kir.arrays}
         zeros = kir.zeros_locals
         for name, shape in zeros.items():
             self.array_shapes[name] = list(shape) if shape else ["1"]
         self._loop_iter_names: set[str] = set()
-        # Per-statement FIFO of shapes for a reassigned local, popped at each __hpcagent_bench_zeros__() marker in source order.
+        # Per-statement FIFO of shapes for a reassigned local, popped at each __hpcagent_bench_zeros__() marker in
+        # source order.
         self._reassign_shapes: dict[str, list[tuple[str, ...]]] = {k: list(v) for k, v in kir.reassign_shapes.items()}
         #: VLA local -> shape tokens; overwritten by :func:`emit_body` with this kernel's actual set.
         self.inline_local_decls: dict[str, tuple[str, ...]] = {}
@@ -598,8 +561,8 @@ class CBodyEmitter(BaseEmitter):
         return pluto_scop_regions(texts, indent, self.pluto_unscopable)
 
     def pluto_unscopable(self, text: str) -> bool:
-        """True when this emitted statement holds a construct no ``#pragma scop`` may contain: an allocation, a
-        ``while``, a data-dependent ``if``, or a call to a kept helper (pet models no call)."""
+        """True when the statement contains a construct ``#pragma scop`` forbids: allocation, ``while``, data-dependent
+        ``if``, or helper call."""
         if PLUTO_UNSCOPABLE_RE.search(text):
             return True
         if any(re.search(rf"\b{re.escape(name)}\s*\(", text) for name in self.helper_params):
@@ -613,10 +576,7 @@ class CBodyEmitter(BaseEmitter):
         return any(self.scalar_ctypes.get(n, "").startswith(("double", "float")) for n in IDENT_RE.findall(cond))
 
     def emit_stmt(self, node: ast.stmt, indent: str) -> str:
-        """Base dispatch, plus the library markers: FFT_LIBRARY_MARKER needs several C statements (plan,
-        execute, destroy, an optional normalize loop -- see :meth:`emit_fft_library`), which the
-        base ``ast.Expr`` case (one expression, one ``;``) cannot hold, and SORT_LIBRARY_MARKER calls a
-        prelude helper (:meth:`emit_sort_library`). Every other statement kind is unchanged."""
+        """Emit a statement, expanding the FFT and sort library markers into their multi-statement forms."""
         if (
             isinstance(node, ast.Expr)
             and isinstance(node.value, ast.Call)
@@ -646,11 +606,9 @@ class CBodyEmitter(BaseEmitter):
         var, lo, hi, step = self.range_loop_bounds(node)
         args = parallelism.range_args(node)
 
-        # A loop whose step SIGN is only known at runtime is emitted with a ternary controlling
-        # predicate below, which is not an OpenMP canonical loop form -- `#pragma omp parallel for`
-        # over it fails to compile with `invalid controlling predicate`. The direction has to be
-        # fixed at compile time for the pragma to be legal, so a runtime-sign loop cannot be
-        # parallelised at all; it still runs correctly in serial.
+        # A loop whose step SIGN is only known at runtime is emitted with a ternary controlling predicate below, which
+        # is not an OpenMP canonical loop form -- `#pragma omp parallel for` over it fails to compile with `invalid
+        # controlling predicate`.
         step_node = args[2] if len(args) == 3 else None
         sign = parallelism.range_step_sign(step_node)
 
@@ -663,9 +621,7 @@ class CBodyEmitter(BaseEmitter):
         self._loop_iter_names.discard(var)
         if entered_parallel:
             self.parallel_active = False
-        # Negative step -> reverse loop (i > hi). When the sign is only known at RUNTIME neither
-        # direction can be baked in, so the guard picks one per evaluation (and the loop above was
-        # kept out of OpenMP, since this ternary is not a canonical parallel-for predicate).
+        # Negative step -> reverse loop (i > hi).
         if sign is None:
             cond = f"(({step}) > 0 ? {var} < {hi} : {var} > {hi})"
         else:
@@ -693,8 +649,7 @@ class CBodyEmitter(BaseEmitter):
         raise NotImplementedError("range() needs 1-3 args")
 
     def omp_loop_prefix(self, node: ast.For, indent: str, sign: int | None) -> str:
-        """The OpenMP pragma line for the outermost eligible loop: an independent map gets ``parallel
-        for``, a reduction adds ``reduction(op:acc)``; empty when the loop stays serial."""
+        """The OpenMP pragma line for the outermost eligible loop, or empty when it stays serial."""
         if not self.parallel or sign is None or self.parallel_active or parallelism.is_timestep_loop(node):
             return ""
         arrays = set(self.kir.zeros_locals) | {a.name for a in self.kir.arrays}
@@ -704,10 +659,8 @@ class CBodyEmitter(BaseEmitter):
             private = self.omp_private_clause(node, arrays, acc)
             return f"{indent}#pragma omp parallel for reduction({op}:{acc}){private}\n"
         if parallelism.loop_is_parallel_safe(node, self.kir.tree):
-            # A perfectly-nested, rectangular run of inner loops that are EACH independently
-            # safe on their own index can share this pragma via collapse(k) -- see
-            # collapsible_depth for the soundness criteria. Left at 1 (no clause) the moment
-            # any of that fails, e.g. an inner reduction or an accumulator init.
+            # A perfectly-nested, rectangular run of inner loops that are EACH independently safe on their own index can
+            # share this pragma via collapse(k) -- see collapsible_depth for the soundness criteria.
             depth = parallelism.collapsible_depth(node)
             clause = f" collapse({depth})" if depth > 1 else ""
             return f"{indent}#pragma omp parallel for{clause}{self.omp_private_clause(node, arrays)}\n"
@@ -719,13 +672,7 @@ class CBodyEmitter(BaseEmitter):
         return f"{indent}while ({self.emit_expr(node.test)}) {{\n{body}\n{indent}}}"
 
     def live_heap_locals(self) -> list[str]:
-        """Heap buffers alive at this point, innermost branch first -- what an exit here must release.
-
-        The frees a function ends with sit AFTER its body, so a return in the middle jumps over all
-        of them. Only helpers can return at all (the kernel is void and its returns are dropped),
-        which is why this leaked quietly: a helper that allocates a workspace and returns early
-        leaks it once per call, and the caller is a benchmark loop.
-        """
+        """Heap buffers alive at this point, innermost branch first -- what an exit here must release."""
         in_branch = [
             name
             for frame in reversed(self.branch_stack)
@@ -746,10 +693,8 @@ class CBodyEmitter(BaseEmitter):
             if node.value is None:
                 return "\n".join([*frees, f"{indent}return;"])
             if isinstance(node.value, ast.Name) and node.value.id in live:
-                # Returning a heap local BY VALUE from a scalar-typed function: the C is already
-                # ill-typed (a pointer where a double is declared), and freeing it here would hand
-                # back a dangling one. An array return is supposed to reach rewrite_returns_to_outparam
-                # instead, so this is a misclassified helper -- say which, rather than emit either.
+                # Returning a heap local BY VALUE from a scalar-typed function: the C is already ill-typed (a pointer
+                # where a double is declared), and freeing it here would hand back a dangling one.
                 raise NotImplementedError(
                     f"helper returns heap buffer {node.value.id!r} from a scalar "
                     "return; an array return must go through the out-param path"
@@ -757,8 +702,8 @@ class CBodyEmitter(BaseEmitter):
             val = self.emit_expr(node.value)
             if not live:
                 return f"{indent}return {val};"
-            # The returned expression may read a buffer this exit releases (``return t[n - 1];``),
-            # so latch the value into a temporary before any free runs.
+            # The returned expression may read a buffer this exit releases (``return t[n - 1];``), so latch the value
+            # into a temporary before any free runs.
             return "\n".join(
                 [
                     f"{indent}{{",
@@ -815,17 +760,7 @@ class CBodyEmitter(BaseEmitter):
         return "\n".join(out)
 
     def declare_inline_locals_before(self, node: ast.If, indent: str) -> str:
-        """Declare, ahead of the ``if``, any inline VLA local one of its branches allocates.
-
-        The declaration is otherwise emitted wherever the allocation marker happens to sit, which
-        for a once-only guard is inside the ``if`` branch -- so the ``else`` branch, and everything
-        after the ``if``, referenced a name out of scope and the C would not build. Moving it to the
-        enclosing block keeps every loop variable its extent names in scope, since the ``if`` sits
-        inside those loops already -- UNLESS the extent names a variable the ``if`` itself binds (an
-        inner ``for`` target, or an assignment inside a branch): hoisted above the ``if`` that name
-        is out of scope and the C does not build, so such a local stays with its marker, which sits
-        inside the scope that binds it.
-        """
+        """Declare, ahead of the ``if``, any inline VLA local one of its branches allocates."""
         inline_locals = self.inline_local_decls
         if not inline_locals:
             return ""
@@ -850,20 +785,15 @@ class CBodyEmitter(BaseEmitter):
             lines = [f"{indent}{c_type} {name}[{size}];"]
             fill = explicit_fill(self.kir.zeros_fills.get(name))
             if fill is not None:
-                # The constructor fill travels with the hoisted declaration, and a later marker is
-                # a reset, not a second declaration -- the rule the fn-top and marker paths follow.
+                # The constructor fill travels with the hoisted declaration, and a later marker is a reset, not a second
+                # declaration -- the rule the fn-top and marker paths follow.
                 lines.append(self.body_fill_stmt(name, size, c_type, fill, indent))
                 self.zeros_refill[name] = (size, c_type, fill)
             decls.append("\n".join(lines))
         return "\n".join(decls)
 
     def branch_block(self, stmts: Sequence[ast.stmt], indent: str) -> str:
-        """Emit one ``if`` branch, then free the buffers that branch declared.
-
-        The free sits on the SAME path as the malloc, so a branch that never runs neither allocates
-        nor frees, and nothing is freed twice. Only a name whose declaration was actually emitted is
-        freed -- an empty branch the emitter drops has no pointer to release.
-        """
+        """Emit one ``if`` branch, then free the buffers that branch declared."""
         self.branch_stack.append(id(stmts))
         try:
             body = self.emit_block(stmts, indent)
@@ -909,15 +839,14 @@ class CBodyEmitter(BaseEmitter):
         return f"{indent}{lhs} = {rhs};"
 
     def emit_zeros_marker(self, t: str, marker_args: Sequence[ast.expr], indent: str) -> str:
-        """The allocation / declaration / refill a local's zeros marker stands for at this point of
-        the body; empty when the local is already declared at the top of the function."""
+        """The allocation, declaration or refill a local's zeros marker stands for at this body point."""
         # Per-statement shape update: each marker for a reassigned local advances the FIFO of shapes.
         is_reassign = bool(marker_args) and (
             isinstance(marker_args[0], ast.Constant) and marker_args[0].value == "__reassign__"
         )
-        # Second marker arg (see lowering.whole_array.WholeArrayAssignRewriter): the RHS reads the
-        # target's OWN old values, so the loop needs them still standing -- never force a fresh
-        # allocation for this one, symbolic size or not.
+        # Second marker arg (see lowering.whole_array.WholeArrayAssignRewriter): the RHS reads the target's OWN old
+        # values, so the loop needs them still standing -- never force a fresh allocation for this one, symbolic size or
+        # not.
         self_ref = len(marker_args) > 1 and isinstance(marker_args[1], ast.Constant) and bool(marker_args[1].value)
         fifo = self._reassign_shapes.get(t)
         if fifo:
@@ -925,9 +854,8 @@ class CBodyEmitter(BaseEmitter):
         # Deferred-malloc local: shape depends on a body-computed scalar; allocate once it's in scope.
         if t in self.deferred_malloc_decls:
             return self.emit_deferred_malloc(t, is_reassign, self_ref, indent)
-        # Branch-scoped local: declare and allocate it HERE, inside the branch that owns it,
-        # so the branches that never run allocate nothing. C99 onward permits a declaration
-        # anywhere in a block; the matching free is appended by ``emit_if``.
+        # Branch-scoped local: declare and allocate it HERE, inside the branch that owns it, so the branches that never
+        # run allocate nothing.
         if t in self.branch_local_decls and t not in self._branch_declared:
             self._branch_declared.add(t)
             size, c_type, fill = self.branch_local_decls[t]
@@ -946,11 +874,11 @@ class CBodyEmitter(BaseEmitter):
             lines = [f"{indent}{c_ty} {t}[{size}];"]
             fill = explicit_fill(self.kir.zeros_fills.get(t))
             if fill is not None:
-                # The constructor fill travels with the declaration: the VLA is scoped to this
-                # block, so np.zeros/np.ones semantics hold only if the fill runs here too.
+                # The constructor fill travels with the declaration: the VLA is scoped to this block, so
+                # np.zeros/np.ones semantics hold only if the fill runs here too.
                 lines.append(self.body_fill_stmt(t, size, c_ty, fill, indent))
-                # A later marker in the same block is a RESET, not a second declaration -- same
-                # rule the function-top and branch-scoped locals follow.
+                # A later marker in the same block is a RESET, not a second declaration -- same rule the function-top
+                # and branch-scoped locals follow.
                 self.zeros_refill[t] = (size, c_ty, fill)
             return "\n".join(lines)
         # A fn-top zeros/ones local reset in a loop must be re-filled; skip the refill for a __reassign__ self-update.
@@ -961,20 +889,12 @@ class CBodyEmitter(BaseEmitter):
         return ""  # local already declared at top of function
 
     def emit_deferred_malloc(self, t: str, is_reassign: bool, self_ref: bool, indent: str) -> str:
-        """(Re)allocate a deferred-malloc local whose size depends on a body-computed scalar.
-
-        Reallocate only when the buffer doesn't exist or its size changed; a same-size
-        __reassign__ may reuse in place only when the size is a literal constant. When the
-        size is symbolic (e.g. ``kdim * nbase`` and ``nbase`` grows in a loop), the textual
-        size stays the same while the runtime footprint changes, so force a fresh allocation
-        -- UNLESS the reassign is self-referential (``U = U * sign(...)``): its loop reads
-        the OLD buffer at every index, which a free+malloc here hands back uninitialised.
-        """
+        """(Re)allocate a deferred-malloc local whose size depends on a body-computed scalar."""
         size, c_type, fill = self.deferred_malloc_decls[t]
         if is_reassign and self.array_shapes.get(t):
-            # The table holds ONE shape per name (the last definition's); a reassign marker names the
-            # shape THIS assignment writes, so a name rebound to arrays of different extents
-            # (gmres: ``y`` is length N, then the length-m lstsq solution) is sized per marker.
+            # The table holds ONE shape per name (the last definition's); a reassign marker names the shape THIS
+            # assignment writes, so a name rebound to arrays of different extents (gmres: ``y`` is length N, then the
+            # length-m lstsq solution) is sized per marker.
             size = flat_size(tuple(self.array_shapes[t]))
         sizes = self._deferred_alloc_size
         prev = sizes.get(t)
@@ -985,9 +905,8 @@ class CBodyEmitter(BaseEmitter):
                 return ""
             return self.body_fill_stmt(t, size, c_type, fill, indent)
         sizes[t] = size
-        # Free before EVERY deferred allocation: a marker inside a loop is emitted once and runs
-        # per iteration, so each iteration must free the pointer the previous one allocated. The
-        # declaration NULL-initialises the name and free(NULL) is a no-op, so the first pass is safe.
+        # Free before EVERY deferred allocation: a marker inside a loop is emitted once and runs per iteration, so each
+        # iteration must free the pointer the previous one allocated.
         lines = [f"{indent}free({t});"]
         # Pluto: cast to the multidimensional pointer-to-array type matching the declaration; else flat T*.
         cast = f"({c_type} (*){self.md_trailing[t]})" if t in self.md_trailing else f"({c_type} *)"
@@ -999,10 +918,8 @@ class CBodyEmitter(BaseEmitter):
 
     def emit_augassign(self, node: ast.AugAssign, indent: str) -> str:
         """Emit an augmented assignment; ``//=`` and ``%=`` expand to their NumPy-semantics helpers."""
-        # // and % have no C compound operator with numpy semantics (// needs int_floor,
-        # % needs python_mod's divisor sign). Expand ``t //= v`` / ``t %= v`` to ``t = t <op> v``
-        # and route the RHS through the BinOp emitter, which applies the right helper (and any
-        # fp8 re-rounding) -- otherwise ``//=`` raises and ``%=`` emits raw C dividend-sign modulo.
+        # // and % have no C compound operator with numpy semantics (// needs int_floor, % needs python_mod's divisor
+        # sign).
         if isinstance(node.op, (ast.FloorDiv, ast.Mod)):
             rhs = self.emit_expr(ast.BinOp(left=node.target, op=node.op, right=node.value))
             fns = self.store_fns(node.target)
@@ -1016,17 +933,13 @@ class CBodyEmitter(BaseEmitter):
         rhs = self.widened_product(node) or self.emit_expr(node.value)
         fns = self.store_fns(node.target)
         if fns is not None:
-            # fp8 storage can't use C's += (target is 1-byte): expand to explicit load/op/store (read promotes, result demotes).
+            # fp8 storage can't use C's += (target is 1-byte): expand to explicit load/op/store (read promotes, result
+            # demotes).
             return f"{indent}{lhs} = {fns.demote}({fns.promote}({lhs}) {op} ({rhs}));"
         return f"{indent}{lhs} {op}= {rhs};"
 
     def widened_product(self, node: ast.AugAssign) -> str | None:
-        """``acc += a * b`` into a float32/float64 accumulator with a half (``_Float16``) operand: the product
-        computed in the accumulator's type, ``((float)(a) * (float)(b))``, else None. A half product is
-        exact in float32, and numpy's and PyTorch's half GEMMs accumulate the unrounded products; left to C,
-        ``a * b`` is a ``_Float16`` operation -- rounded to half where the target has AVX512-FP16, in float
-        elsewhere -- so the same source accumulated differently per machine. The storage-only formats need no
-        cast: their reads already promote to float."""
+        """``acc += a * b`` with a half-precision operand, computing the product in the accumulator's type."""
         if not isinstance(node.op, (ast.Add, ast.Sub)):
             return None
         value = node.value
@@ -1078,7 +991,8 @@ class CBodyEmitter(BaseEmitter):
             parts = [self.emit_expr(v) for v in node.values]
             return "(" + f" {op} ".join(parts) + ")"
         if isinstance(node, ast.Compare):
-            # Python chained comparison (a < b < c) means (a<b) and (b<c); C has no chaining, so emit an explicit conjunction.
+            # Python chained comparison (a < b < c) means (a<b) and (b<c); C has no chaining, so emit an explicit
+            # conjunction.
             operands = [self.emit_compare_operand(node.left)] + [self.emit_compare_operand(c) for c in node.comparators]
             terms = [f"({operands[i]} {CMPOP_[type(op)]} {operands[i + 1]})" for i, op in enumerate(node.ops)]
             return terms[0] if len(terms) == 1 else "(" + " && ".join(terms) + ")"
@@ -1092,8 +1006,7 @@ class CBodyEmitter(BaseEmitter):
         raise NotImplementedError(f"expression {type(node).__name__} (line {line_of(node)}): {ast.unparse(node)[:120]}")
 
     def emit_compare_operand(self, node: ast.expr) -> str:
-        """A comparison operand; in a narrow kernel a float constant expression is folded and compared in double, as
-        the references compare it (:func:`operators.folded_float_constant`)."""
+        """Emit a comparison operand; narrow kernels fold float constants in double like the reference."""
         value = operators.folded_float_constant(node)
         if value is not None and default_float_dtype(self.kir) in NARROW_FLOAT_DTYPES:
             return f"({value!r})" if value < 0 else repr(value)
@@ -1111,7 +1024,8 @@ class CBodyEmitter(BaseEmitter):
                 if math.isnan(v):
                     return "NAN"
                 return "INFINITY" if v > 0 else "-INFINITY"
-            # In a float32 kernel a bare double literal would force the arithmetic into double; the f suffix keeps it single.
+            # In a float32 kernel a bare double literal would force the arithmetic into double; the f suffix keeps it
+            # single.
             lit = repr(v)
             if self.is_float32_kernel():
                 lit += "f"
@@ -1123,7 +1037,7 @@ class CBodyEmitter(BaseEmitter):
 
     def emit_unaryop(self, node: ast.UnaryOp) -> str:
         """Emit a unary operation; ``~`` on a boolean is logical negation."""
-        # ~x on a boolean operand is numpy logical negation, not bitwise NOT -- emit ! so a 0/1 bool inverts to 1/0.
+        # ~x on a boolean operand is numpy logical negation, not bitwise NOT -- emit !
         if isinstance(node.op, ast.Invert) and self.operand_is_bool(node.operand):
             return f"(!{self.emit_expr(node.operand)})"
         op = {ast.USub: "-", ast.UAdd: "+", ast.Not: "!", ast.Invert: "~"}.get(type(node.op))
@@ -1141,10 +1055,9 @@ class CBodyEmitter(BaseEmitter):
                     return f"(({z})*({z}))"
                 return f"cpow({self.emit_expr(node.left)}, {self.emit_expr(node.right)})"
             return self.emit_pow(node.left, node.right)
-        # a // b and a % b ALWAYS go through the emitted helpers: neither C nor C++ has
-        # numpy's floor-division or sign-of-divisor modulo natively, and the helpers pick
-        # the integer vs floating form from the operand TYPE, which the compiler knows exactly
-        # and a dtype inferred from the AST does not.
+        # a // b and a % b ALWAYS go through the emitted helpers: neither C nor C++ has numpy's floor-division or
+        # sign-of-divisor modulo natively, and the helpers pick the integer vs floating form from the operand TYPE,
+        # which the compiler knows exactly and a dtype inferred from the AST does not.
         if isinstance(node.op, ast.FloorDiv):
             return self.emit_floordiv(node.left, node.right)
         if isinstance(node.op, ast.Mod):
@@ -1162,9 +1075,7 @@ class CBodyEmitter(BaseEmitter):
         return f"({self.emit_expr(node.left)} {op} {self.emit_expr(node.right)})"
 
     def emit_scalar_matmult(self, node: ast.BinOp) -> str:
-        """0-D @ 0-D is ordinary multiplication -- but ONLY that. A matmul the hoister declined that
-        reaches here with an array operand is refused: ``*`` would drop the contraction and return
-        wrong numbers from code that compiles."""
+        """0-D @ 0-D is ordinary multiplication -- but ONLY that."""
         for side in (node.left, node.right):
             if not self.is_scalar_operand(side):
                 raise NotImplementedError(
@@ -1175,15 +1086,7 @@ class CBodyEmitter(BaseEmitter):
         return f"({self.emit_expr(node.left)} * {self.emit_expr(node.right)})"
 
     def unchain_subscript(self, node: ast.Subscript) -> tuple[ast.expr, list[str]]:
-        """Collapse a subscript chain a[i][j]... into (base_node, [i, j, ...]) for row-major flattening.
-
-        Concatenating the levels is numpy's combined basic indexing only while every index BELOW
-        the outermost is scalar. A surviving slice there makes the outer index relative to the
-        sliced range -- ``a[1:3][0]`` is ``a[1]``, not ``a[1:3, 0]`` -- so concatenating it drops
-        the offset and returns the wrong row from code that compiles clean. The bare-``:`` case is
-        composed upstream (``ChainedSubscriptFlattener``); anything still chained here is refused
-        rather than guessed at.
-        """
+        """Collapse a subscript chain a[i][j]... into (base_node, [i, j, ...]) for row-major flattening."""
         chain: list[str] = []
         cur: ast.expr = node
         # Index texts are marked so a pluto scop can hoist a call out of one (see pluto_call_free).
@@ -1253,19 +1156,16 @@ class CBodyEmitter(BaseEmitter):
         if len(indices) == 1 or not isinstance(base_node, ast.Name):
             access = base + "".join(f"[{i}]" for i in indices)
             return self.promote_read(node, access)
-        # Pluto declares rank>=2 arrays as true VLA params (`T w[D0][D1]`), where chained `w[i][j]` IS
-        # the correct and only valid C -- so a declared-view name keeps its multidimensional access,
-        # decided BEFORE the flat-pointer guard below (a VLA partially indexed has rank != index count
-        # and must NOT be mistaken for the uncompilable flat-pointer case).
+        # Pluto declares rank>=2 arrays as true VLA params (`T w[D0][D1]`), where chained `w[i][j]` IS the correct and
+        # only valid C -- so a declared-view name keeps its multidimensional access, decided BEFORE the flat-pointer
+        # guard below (a VLA partially indexed has rank != index count and must NOT be mistaken for the uncompilable
+        # flat-pointer case).
         if base_node.id in self.multidim_arrays:
             return self.promote_read(node, base + "".join(f"[{i}]" for i in indices))
         shape = self.array_shapes.get(base_node.id)
         if shape is None or len(shape) != len(indices):
-            # A flat C pointer cannot be multi-subscripted: `w_box[i][j]` on `double *w_box` is a
-            # hard compile error, not a slower-but-correct access. Reaching here with 2+ indices
-            # means the array's rank is unknown or disagrees with the index count -- almost always a
-            # missing/incorrect init.shapes declaration. The chained form would be uncompilable C,
-            # so fail loudly instead.
+            # A flat C pointer cannot be multi-subscripted: `w_box[i][j]` on `double *w_box` is a hard compile error,
+            # not a slower-but-correct access.
             raise NotImplementedError(index_rank_error(base_node.id, shape, len(indices)))
         return self.promote_read(node, f"{base}[{self.flatten_indices(shape, indices)}]")
 
@@ -1274,7 +1174,8 @@ class CBodyEmitter(BaseEmitter):
         """Row-major flat index over already-emitted per-axis index texts: ((i0)*d1 + i1)*d2 + i2 ..."""
         flat = indices[0]
         for k in range(1, len(indices)):
-            # Parenthesise the stride: a compound extent like J+3-1 used bare would mis-associate (the hdiff 3-D-stencil OOB).
+            # Parenthesise the stride: a compound extent like J+3-1 used bare would mis-associate (the hdiff 3-D-stencil
+            # OOB).
             dim = f"({c_shape_token(shape[k])})"
             flat = f"({flat})*{dim} + ({indices[k]})"
         return flat
@@ -1304,20 +1205,12 @@ class CBodyEmitter(BaseEmitter):
         return dt
 
     def element_pointer(self, name: str, indices: list[str]) -> str:
-        """``&a[i]..[0]``: a flat element pointer into the pointer-to-VLA ``a`` (a helper's array
-        parameter is a plain ``T *``, which ``a`` or ``a[i]`` would not convert to)."""
+        """``&a[i]..[0]``: a flat element pointer into the pointer-to-VLA ``a``."""
         zeros = ["0"] * (len(self.array_shapes[name]) - len(indices))
         return f"&{name}" + "".join(f"[{i}]" for i in [*indices, *zeros])
 
     def contiguous_subarray_arg(self, node: ast.expr) -> str | None:
-        """``a[k, :, :]`` as a pointer INTO ``a``, or None when the slice has no pointer spelling.
-
-        Row-major makes the sub-array selected by leading scalar indices plus whole trailing axes
-        contiguous, so a helper declaring the lower rank receives exactly the buffer its own
-        descriptor describes. A slice on a LEADING axis (``a[:, :, k]``) selects a strided view
-        instead; C has no pointer for that, so it stays refused rather than silently handed the
-        wrong elements.
-        """
+        """``a[k, :, :]`` as a pointer INTO ``a``, or None when the slice has no pointer spelling."""
         if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Name):
             return None
         shape = self.array_shapes.get(node.value.id)
@@ -1335,8 +1228,8 @@ class CBodyEmitter(BaseEmitter):
             return None
         if not all(is_full_slice(e) for e in elts[lead:]):
             return None
-        # A leading axis indexed by an index ARRAY is numpy fancy indexing, which gathers rather
-        # than offsets; a tuple/list element is the same story.
+        # A leading axis indexed by an index ARRAY is numpy fancy indexing, which gathers rather than offsets; a
+        # tuple/list element is the same story.
         for e in elts[:lead]:
             if isinstance(e, (ast.Tuple, ast.List, ast.Starred)):
                 return None
@@ -1351,11 +1244,7 @@ class CBodyEmitter(BaseEmitter):
         return f"{node.value.id} + {offset}"
 
     def emit_helper_arg(self, node: ast.expr, param_is_array: bool) -> str:
-        """One argument of a kernel-helper call: an ARRAY parameter takes the pointer.
-
-        ``emit_expr`` renders a size-1 array Name as its sole element, which is what a value
-        expression wants and what a pointer parameter cannot take.
-        """
+        """One argument of a kernel-helper call: an ARRAY parameter takes the pointer."""
         if param_is_array:
             if isinstance(node, ast.Name) and self.array_shapes.get(node.id):
                 if node.id in self.multidim_arrays:
@@ -1378,8 +1267,7 @@ class CBodyEmitter(BaseEmitter):
         raise NotImplementedError(f"call to {ast.unparse(node.func)} not supported")
 
     def emit_name_call(self, node: ast.Call, fn: str) -> str:
-        """A call through a bare name: markers, Python builtins, libm and the prelude's helpers, a
-        kept helper function."""
+        """A call through a bare name: markers, Python builtins, libm and the prelude's helpers, a kept helper function."""
         if fn == "__hpcagent_bench_zeros__":
             return ""
         if fn == BLAS_GEMM_MARKER:
@@ -1393,10 +1281,6 @@ class CBodyEmitter(BaseEmitter):
             return rendered
         if fn in self.helper_params:
             # A helper parameter bound to an array is a POINTER, whatever the array's size.
-            # emit_expr renders a size-1 Name as its sole element (the right thing in a value
-            # expression), which would pass ``cutsq[0]`` into a ``const double *``.
-            # The call is already in ABI order (see ``written_through_helpers``); an arity that
-            # does not match that order says nothing, so every argument keeps the value form.
             order, arrays = self.helper_params[fn]
             aligned = len(order) == len(node.args)
             rendered_args = [self.emit_helper_arg(a, aligned and order[i] in arrays) for i, a in enumerate(node.args)]
@@ -1405,8 +1289,7 @@ class CBodyEmitter(BaseEmitter):
         return f"{self.math_name(fn)}({args})"
 
     def emit_builtin_call(self, node: ast.Call, fn: str) -> str | None:
-        """Complex-aware intrinsics, ``abs``/``pow`` and the ``int``/``bool`` casts; None when ``fn``
-        is none of them."""
+        """Complex-aware intrinsics, ``abs``/``pow`` and the ``int``/``bool`` casts; None when ``fn`` is none of them."""
         # Math intrinsics on a complex operand mishandle by default; route through the c* helpers in the prelude.
         if fn in COMPLEX_INTRINSIC and len(node.args) == 1 and self.is_complex_operand(node.args[0]):
             args = self.emit_expr(node.args[0])
@@ -1423,13 +1306,12 @@ class CBodyEmitter(BaseEmitter):
                 return f"(({z})*({z}))"
             z, w = (self.emit_expr(node.args[0]), self.emit_expr(node.args[1]))
             return f"cpow({z}, {w})"
-        # Real pow(a, b): the SAME routing as the ``a ** b`` BinOp, so a pow call
-        # synthesized downstream of the promoter (np.power's expander) cannot slip
-        # past the integer helper into libm's double pow.
+        # Real pow(a, b): the SAME routing as the ``a ** b`` BinOp, so a pow call synthesized downstream of the promoter
+        # (np.power's expander) cannot slip past the integer helper into libm's double pow.
         if fn == "pow" and len(node.args) == 2:
             return self.emit_pow(node.args[0], node.args[1])
-        # Python int(x) is a typecast to int64_t (a 32-bit cast would truncate past 2^31);
-        # bool(x) is a typecast to C bool (_Bool via stdbool.h).
+        # Python int(x) is a typecast to int64_t (a 32-bit cast would truncate past 2^31); bool(x) is a typecast to C
+        # bool (_Bool via stdbool.h).
         if fn in ("int", "bool") and len(node.args) == 1:
             return f"(({c_type_(fn)})({self.emit_expr(node.args[0])}))"
         # np.sign: numpy sign(nan) == nan (the naive form gives 0 and double-evaluates) -> the __npb_sign helper.
@@ -1452,10 +1334,10 @@ class CBodyEmitter(BaseEmitter):
             helper = "__npb_fmax" if fn == "fmax" else "__npb_fmin"
             args = f"{self.emit_expr(node.args[0])}, {self.emit_expr(node.args[1])}"
             return pluto_call_free(helper, args) if self.pluto else f"{helper}({args})"
-        # floor(a/b) on int/int IS floor-division: route through emit_floordiv/emit_ceildiv
-        # (POLYCC-008's pluto floord/ceild, else the exact int_floor/int_ceil _Generic macro)
-        # instead of C's truncating int64_t / int64_t, which a forward-substituted int/int
-        # divide can reach here past emit_true_divide (only sees a bare top-level Div).
+        # floor(a/b) on int/int IS floor-division: route through emit_floordiv/emit_ceildiv (POLYCC-008's pluto
+        # floord/ceild, else the exact int_floor/int_ceil _Generic macro) instead of C's truncating int64_t / int64_t,
+        # which a forward-substituted int/int divide can reach here past emit_true_divide (only sees a bare top-level
+        # Div).
         if (
             fn in ("floor", "ceil")
             and len(node.args) == 1
@@ -1478,9 +1360,8 @@ class CBodyEmitter(BaseEmitter):
             key = attr.removesuffix("_")
             if key in dtypes.REGISTRY or key in dtypes.SCALAR_KINDS:
                 return f"(({dtypes.c_type(key)})({self.emit_expr(node.args[0])}))"
-        # np.flip/copy/transpose on a SCALAR is a no-op -- slice fusion already folded the index
-        # reversal into the subscript. On a whole array it is not: a plain copy would stand where
-        # the reversal or permutation belongs, so that is refused.
+        # np.flip/copy/transpose on a SCALAR is a no-op -- slice fusion already folded the index reversal into the
+        # subscript.
         if attr in NOOP_UNARY_ATTRS and len(node.args) == 1:
             if not self.is_scalar_operand(node.args[0]):
                 raise NotImplementedError(
@@ -1530,11 +1411,7 @@ class CBodyEmitter(BaseEmitter):
         return None
 
     def blas_gemm_routine(self, operands: Sequence[str]) -> tuple[str, str, str, str]:
-        """``(routine, alpha, beta, declarations)`` of the CBLAS gemm over ``operands`` (a, b, out), read from their
-        declared element types: ``s``/``d`` gemm for real operands at the kernel's float, ``c``/``z`` for complex
-        ones. A complex gemm takes ``alpha`` and ``beta`` by pointer, so ``declarations`` binds them to ``{re, im}``
-        arrays (valid C and C++, which has no compound literals) in a block around the call. Mixed real and complex
-        operands raise here: :meth:`emit_blas_gemm` widens the real ones first, the strided marker never has them."""
+        """``(routine, alpha, beta, declarations)`` for a CBLAS gemm over ``operands`` by declared element types."""
         f32 = self.is_float32_kernel()
         complex_ = [self.is_complex_name(name) for name in operands]
         if not any(complex_):
@@ -1546,11 +1423,7 @@ class CBodyEmitter(BaseEmitter):
         return ("cblas_cgemm" if f32 else "cblas_zgemm"), "__gemm_one", "__gemm_zero", declarations
 
     def emit_blas_gemm(self, node: ast.Call) -> str:
-        """Render the dense 2-D GEMM marker as a CBLAS call.
-
-        Operands are row-major and C-contiguous by ABI, so each leading dimension is the row
-        length: ``k`` for ``a`` (m, k), ``n`` for ``b`` (k, n), ``n`` for the (m, n) output.
-        """
+        """Render the dense 2-D GEMM marker as a CBLAS call."""
         operands = [arg.id for arg in node.args[:3] if isinstance(arg, ast.Name)]
         if len(operands) != 3:
             raise NotImplementedError("the gemm marker takes three array names")
@@ -1559,9 +1432,8 @@ class CBodyEmitter(BaseEmitter):
         if self.is_complex_name(out) and not (self.is_complex_name(a) and self.is_complex_name(b)):
             return self.emit_widened_gemm(a, b, out, (m, n, k))
         gemm, one, zero, declarations = self.blas_gemm_routine(operands)
-        # Explicit (blasint) casts: blasint is 32-bit unless OpenBLAS was built INTERFACE64, while
-        # every extent here is int64_t, so the implicit narrowing is a -Wconversion diagnostic. Only
-        # single extents are passed (never their product), and no corpus dimension approaches 2**31.
+        # Explicit (blasint) casts: blasint is 32-bit unless OpenBLAS was built INTERFACE64, while every extent here is
+        # int64_t, so the implicit narrowing is a -Wconversion diagnostic.
         dims = ", ".join(f"(blasint)({e})" for e in (m, n, k))
         call = (
             f"{gemm}(CblasRowMajor, CblasNoTrans, CblasNoTrans, {dims}, "
@@ -1574,9 +1446,7 @@ class CBodyEmitter(BaseEmitter):
         return str(self.name_dtype(name) or "").startswith("complex")
 
     def emit_widened_gemm(self, a: str, b: str, out: str, extents: tuple[str, str, str]) -> str:
-        """A dense gemm with a real and a complex operand (``A @ B`` with one side real, numpy's promotion): each real
-        operand is copied into a complex scratch of the output's element type, then the complex gemm runs. CBLAS
-        has no mixed gemm; the copy is O(size) beside the O(m n k) product."""
+        """Emit a dense gemm mixing real and complex operands by copying real operands into a complex scratch."""
         m, n, k = extents
         wide = c_type_(str(self.name_dtype(out)))
         lines, scratch = [], []
@@ -1604,8 +1474,8 @@ class CBodyEmitter(BaseEmitter):
         return "{ " + " ".join(lines) + " }"
 
     def emit_blas_gemm_strided(self, node: ast.Call) -> str:
-        """Render the strided gemm marker (see BLAS_GEMM_STRIDED_MARKER) as one CBLAS call, each operand the
-        buffer advanced by its offset."""
+        """Render the strided gemm marker (see BLAS_GEMM_STRIDED_MARKER) as one CBLAS call, each operand the buffer
+        advanced by its offset."""
         buffers = [arg.id for arg in node.args[:3] if isinstance(arg, ast.Name)]
         trans = [arg.value for arg in node.args[6:8] if isinstance(arg, ast.Constant)]
         if len(buffers) != 3 or len(trans) != 2 or len(node.args) != 14:
@@ -1623,9 +1493,8 @@ class CBodyEmitter(BaseEmitter):
         return f"{{ {declarations}{call}; }}" if declarations else call
 
     def emit_eigh_library(self, node: ast.Call, indent: str) -> str:
-        """Render the eigh marker (see EIGH_LIBRARY_MARKER) as one LAPACKE ``?syevd`` / ``?heevd``: ``y`` (n x n,
-        row-major) holds the Hermitian matrix and is overwritten by the eigenvector columns, ``w`` by the ascending
-        eigenvalues."""
+        """Render the eigh marker as one LAPACKE ``?syevd``/``?heevd``, overwriting ``y`` with eigenvectors and ``w``
+        with eigenvalues."""
         w, y, n_node = node.args
         if not isinstance(w, ast.Name) or not isinstance(y, ast.Name):
             raise NotImplementedError("eigh library call: operands must be Names")
@@ -1652,8 +1521,7 @@ class CBodyEmitter(BaseEmitter):
         )
 
     def emit_solve_library(self, node: ast.Call, indent: str) -> str:
-        """Render the solve marker (see SOLVE_LIBRARY_MARKER) as one LAPACKE ``?gesv`` on the row-major working copies:
-        ``aw`` (n x n, overwritten by its LU factors) and ``x`` (the right-hand side, overwritten by the solution)."""
+        """Render the solve marker as one LAPACKE ``?gesv`` on row-major working copies ``aw`` and ``x``."""
         aw, x, n_node, nrhs_node = node.args
         if not isinstance(aw, ast.Name) or not isinstance(x, ast.Name):
             raise NotImplementedError("np.linalg.solve library call: operands must be Names")
@@ -1686,22 +1554,7 @@ class CBodyEmitter(BaseEmitter):
         )
 
     def emit_fft_library(self, node: ast.Call, indent: str) -> str:
-        """Render the 1-D FFT marker as an FFTW3 plan/execute/destroy sequence -- O(N log N).
-
-        Args (see FFT_LIBRARY_MARKER): ``(out, src, n, inverse_flag, norm_kind)``. ``out``/``src``
-        are bare Names (array params/locals; the marker is only ever built that way, see
-        expand_dft_1d_library), so their C spelling is just the identifier -- same as
-        :meth:`emit_blas_gemm`. Both are ``double _Complex*``/``float _Complex*`` already, which
-        C99 defines layout-compatible with ``fftw_complex``/``fftwf_complex`` (FFTW's own manual:
-        "you should find that fftw_complex is the same as ... double complex"), so no repacking.
-
-        Normalization is NOT delegated to FFTW's planner (it has none): FFTW_FORWARD is numpy's
-        unnormalized forward (matches norm='backward'/'forward' forward exactly); FFTW_BACKWARD is
-        numpy's UNNORMALIZED inverse (numpy's own default divides by N) -- both verified against
-        this venv's libfftw3.so.3 via ctypes at N in {16, 17, 97, 1024, 4200, 4201} (prime, pow2,
-        non-pow2), rtol/atol 1e-9. So an explicit scale loop below applies exactly the divisor
-        numpy's own ``norm=`` would (see :func:`read_fft_norm`), covering ortho too.
-        """
+        """Render the 1-D FFT marker as an FFTW3 plan/execute/destroy sequence -- O(N log N)."""
         fft, n_node = fftw.fft_1d(node)
         out, src = fft.out, fft.src
         n = self.emit_expr(n_node)
@@ -1729,16 +1582,7 @@ class CBodyEmitter(BaseEmitter):
         return "\n".join(lines)
 
     def emit_fftn_library(self, node: ast.Call, indent: str) -> str:
-        """Render the N-D FFT marker as ONE FFTW3 ``plan_many_dft`` -- O(P log P) per transform.
-
-        Args (see FFTN_LIBRARY_MARKER): ``(out, src, inverse_flag, norm_kind, n_transform_axes,
-        leading_flag, *extents)``. The operand is C-order, so a LEADING run of transform axes has
-        the batch axes innermost (stride = batch count, distance 1) and a TRAILING run has them
-        outermost (stride 1, distance = transform size). Normalization is the same explicit loop
-        :meth:`emit_fft_library` applies (FFTW is unnormalized both ways). A REAL operand
-        (``np.fft.fftn(rho - rho.mean())``) is widened into a complex scratch buffer first: FFTW's
-        complex plan reads interleaved (re, im) pairs, so handing it the real buffer reads garbage.
-        """
+        """Render the N-D FFT marker as ONE FFTW3 ``plan_many_dft`` -- O(P log P) per transform."""
         plan = fftw.fft_nd(node)
         fft, n_axes, leading = plan.transform, plan.n_axes, plan.leading
         out, src = fft.out, fft.src
@@ -1797,8 +1641,7 @@ class CBodyEmitter(BaseEmitter):
         return "\n".join(lines)
 
     def emit_sort_library(self, node: ast.Call, indent: str) -> str:
-        """Render the sort marker as one call to the ``npb_[arg]sort_<ctype>`` helper :func:`sort_helpers` defines
-        (qsort in C, std::sort / std::stable_sort in C++). The casts flatten a Pluto VLA to the helper's pointer."""
+        """Render the sort marker as one call to the ``npb_[arg]sort_<ctype>`` helper."""
         sort = sort_call(node)
         ctype, out_ctype = (
             c_type_(self.dtype_for_name(name) or default_float_dtype(self.kir)) for name in (sort.src, sort.out)
@@ -1812,20 +1655,7 @@ class CBodyEmitter(BaseEmitter):
         )
 
     def emit_true_divide(self, node: ast.BinOp) -> str:
-        """numpy ``/`` mixing a float and a Python int yields the FLOAT's own precision -- NEP 50
-        reads a Python int as a WEAK scalar, so ``float32_x / k`` is float32, not float64. C reaches
-        the same type by its usual arithmetic conversions, but silently, and a silent conversion is
-        what the conversion gate refuses. Spell it, at the kernel's float type, here where that type
-        is known -- lowering cannot, because precision is applied to the dtype tables after it runs.
-
-        Fires only when one side is PROVABLY float and the other PROVABLY a weak integer; anything
-        it cannot prove is emitted unchanged. Both halves matter. Requiring the float side keeps the
-        rule off integer index arithmetic that later passes synthesize (``idx / stride``), which must
-        stay an integer divide -- the reason the lowering promoter runs early. Requiring the weak
-        integer side (``allow_array=False``) keeps it off an int ARRAY element, which numpy reads as
-        a STRONG operand and widens to float64 -- not the kernel's float type, and not spellable here
-        without also casting at the store.
-        """
+        """Emit true division with NEP 50 precision: a Python int is weak, so ``float32_x / k`` stays float32."""
         left, right = node.left, node.right
         cast = f"({c_type_(default_float_dtype(self.kir))})"
         if self.is_int_operand(right, allow_array=False) and self.is_float_operand(left):
@@ -1835,13 +1665,8 @@ class CBodyEmitter(BaseEmitter):
         return f"({self.emit_expr(left)} / {self.emit_expr(right)})"
 
     def emit_pow(self, left: ast.expr, right: ast.expr) -> str:
-        """The ONE real-valued exponentiation route: integer operands take the exact
-        int64 binary-exponentiation helper, everything else libm's ``pow``.
-
-        libm ``pow`` is double-precision, so an integer power whose result exceeds 2**53
-        is rounded to the nearest double and then saturates (not wraps) on the way back
-        to int64 -- silently wrong for exactly the large-integer kernels that use it.
-        Both spellings (``a ** b`` and a synthesized ``pow(a, b)`` call) come here."""
+        """The ONE real-valued exponentiation route: integer operands take the exact int64 binary-exponentiation helper,
+        everything else libm's ``pow``."""
         if self.is_int_operand(left) and self.is_int_operand(right):
             refuse_negative_int_power(left, right)
             return f"__npb_int_pow({self.emit_expr(left)}, {self.emit_expr(right)})"
@@ -1858,8 +1683,8 @@ class CBodyEmitter(BaseEmitter):
     def emit_rounded_division(
         self, left: ast.expr, right: ast.expr, scop_call: str, scop_form: Callable[[str, str], str], helper: str
     ) -> str:
-        """Integer division rounded one way: pluto's ``scop_call`` form in a scop over provably
-        signed ints, else the numpy-semantics ``helper``."""
+        """Integer division rounded one way: pluto's ``scop_call`` form in a scop over provably signed ints, else the
+        numpy-semantics ``helper``."""
         lhs, rhs = self.emit_expr(left), self.emit_expr(right)
         shift = self.power_of_two_divisor(left, right)
         if shift is not None and helper == "int_floor" and not self.pluto:
@@ -1867,16 +1692,15 @@ class CBodyEmitter(BaseEmitter):
             # pet's quasi-affine floord, which polycc tiles through and a shift would hide
             return f"(({lhs}) >> {shift})"
         if self.pluto and self.is_signed_int_operand(left) and self.is_signed_int_operand(right):
-            # pet name-matches floord/ceild in a loop BOUND, but outlines it in an INDEX (POLYCC-010);
-            # a symbol-only divisor is scop-invariant, so hoisting it keeps the index affine.
+            # pet name-matches floord/ceild in a loop BOUND, but outlines it in an INDEX (POLYCC-010); a symbol-only
+            # divisor is scop-invariant, so hoisting it keeps the index affine.
             if self._index_depth and self.reads_symbols_only(left) and self.reads_symbols_only(right):
                 return pluto_call_free(scop_call, f"{lhs}, {rhs}", self.pluto_hoisted)
             return scop_form(lhs, rhs)
         return f"{helper}({lhs}, {rhs})"
 
     def power_of_two_divisor(self, left: ast.expr, right: ast.expr) -> int | None:
-        """``k`` when ``left // right`` / ``left % right`` divides an integer by the literal ``2**k`` (k >= 1): a shift
-        and a mask then give numpy's floor division and modulo without the helpers' division."""
+        """``k`` when integer ``//`` or ``%`` divides by literal ``2**k``, lowering to a shift and mask."""
         if not (isinstance(right, ast.Constant) and type(right.value) is int and right.value > 1):
             return None
         if right.value & (right.value - 1) or not self.is_int_operand(left):
@@ -1900,20 +1724,12 @@ class CBodyEmitter(BaseEmitter):
         return True
 
     def is_int_operand(self, node: ast.expr, *, allow_array: bool = True) -> bool:
-        """Conservative int-typed operand detection: int Constant, an int-typed Name or
-        array element, or a BinOp/UnaryOp of only those.
-
-        ``allow_array=False`` drops the array-element case, leaving only the integers that
-        come from Python ints in the reference (symbols, loop counters, int locals, literals).
-        numpy's promotion splits exactly there: those are WEAK operands that keep a mixed
-        expression at the float's precision, an int ARRAY element is a STRONG one that widens
-        it to float64. See :meth:`emit_true_divide`.
-        """
+        """Conservative int-typed operand detection: int Constant, an int-typed Name or array element, or a
+        BinOp/UnaryOp of only those."""
         if isinstance(node, ast.Constant):
             return isinstance(node.value, int) and not isinstance(node.value, bool)
         if isinstance(node, ast.Subscript):
-            # An element of an int-typed array is int, so ``a[i] ** b[i]`` on int64 arrays takes
-            # the integer pow.
+            # An element of an int-typed array is int, so ``a[i] ** b[i]`` on int64 arrays takes the integer pow.
             return allow_array and self.element_is_int(node)
         if isinstance(node, ast.Name):
             return self.name_is_int(node.id)
@@ -1937,8 +1753,8 @@ class CBodyEmitter(BaseEmitter):
 
     def name_is_int(self, n: str) -> bool:
         """A name the emitted C declares integer."""
-        # Kernel symbols are always int; int_locals are tuple-unpack int locals; for-loop iter
-        # names are always declared int in the emitted C, so R ** i routes through __npb_int_pow.
+        # Kernel symbols are always int; int_locals are tuple-unpack int locals; for-loop iter names are always declared
+        # int in the emitted C, so R ** i routes through __npb_int_pow.
         if any(s.name == n for s in self.kir.symbols) or n in self.kir.int_locals or n in self._loop_iter_names:
             return True
         # M_PI / M_E / INFINITY / NAN are math macros, not int.
@@ -1958,7 +1774,8 @@ class CBodyEmitter(BaseEmitter):
         return self.is_int_operand(node)
 
     def all_int_locals(self) -> set[str]:
-        """Cached set of all locals known to be int: int kernel scalars + tuple-unpack int_locals + needs_int promotions."""
+        """Cached set of all locals known to be int: int kernel scalars + tuple-unpack int_locals + needs_int
+        promotions."""
         cached = self._int_locals_cache
         if cached is not None:
             return cached
@@ -1968,22 +1785,14 @@ class CBodyEmitter(BaseEmitter):
                 out.add(s.name)
         # needs_int: any Name used as an array subscript / range arg / bitwise operand.
         out.update(names_used_as_int(self.kir.tree))
-        # Locals the decl pass declares int64 because every assignment is integer
-        # arithmetic -- the two must agree, else ``h ** k`` on an ``int64_t h`` would
-        # still route through the double pow.
+        # Locals the decl pass declares int64 because every assignment is integer arithmetic -- the two must agree, else
+        # ``h ** k`` on an ``int64_t h`` would still route through the double pow.
         out.update(integer_valued_locals(self.kir))
         self._int_locals_cache = out
         return out
 
     def refuse_whole_array_operand(self, attr: str, operand: ast.expr) -> None:
-        """Refuse an elementwise complex accessor that reached emit on a whole array.
-
-        These take a VALUE (``__npb_conj(double _Complex)``, ``creal``), so a bare array Name here
-        is a pointer where an element belongs -- which C rejects for conj but happily accepts for
-        creal, returning the real part of the POINTER. The lowering scalarises the argument (they
-        are in ``NP_ELEMENTWISE``); reaching emit unscalarised means it did not, and a diagnosis
-        beats a miscompile.
-        """
+        """Refuse an elementwise complex accessor that reached emit on a whole array."""
         if not self.is_scalar_operand(operand):
             raise NotImplementedError(
                 f"np.{attr}({ast.unparse(operand)}) reached emit on a whole array; "
@@ -1991,8 +1800,8 @@ class CBodyEmitter(BaseEmitter):
             )
 
     def is_scalar_operand(self, node: ast.expr) -> bool:
-        """True when ``node`` reads a single VALUE, not a whole array: a literal, a scalar name, or
-        a fully-indexed element. A bare array Name or a slice-bearing subscript is not."""
+        """True when ``node`` reads a single VALUE, not a whole array: a literal, a scalar name, or a fully-indexed
+        element."""
         if isinstance(node, ast.Constant):
             return True
         if isinstance(node, ast.Name):
@@ -2016,14 +1825,7 @@ class CBodyEmitter(BaseEmitter):
         return walk_complex(node, self.dtype_for_name) is not None
 
     def is_float_operand(self, node: ast.expr, scalars_: set[str] | None = None) -> bool:
-        """True when node is provably floating-point (float Constant or float-dtype array/local); unknown -> False.
-
-        Integer-cast subtrees are PRUNED: ``int(a[i])`` is an integer however float ``a``
-        is, so its argument must not leak float-ness outward -- otherwise ``int(a[i]) // 2``
-        takes the float floor-division path, where both emitted operands are already
-        integers, C truncates toward zero and the wrapping ``floor`` is a no-op
-        (``int(-7.5) // 2`` -> -3 instead of numpy's -4).
-        """
+        """True when node is provably floating-point (float Constant or float-dtype array/local); unknown -> False."""
         scalars = self.float_scalar_names() if scalars_ is None else scalars_
         stack: list[ast.AST] = [node]
         while stack:
@@ -2069,7 +1871,8 @@ class CBodyEmitter(BaseEmitter):
         return floats
 
     def is_float32_kernel(self) -> bool:
-        """True when the kernel's floating-point work is uniformly float32 (float literals get f-suffix, libm gets <name>f)."""
+        """True when the kernel's floating-point work is uniformly float32 (float literals get f-suffix, libm gets
+        <name>f)."""
         return default_float_dtype(self.kir) == "float32"
 
     def math_name(self, fn: str) -> str:
@@ -2089,12 +1892,12 @@ class CBodyEmitter(BaseEmitter):
         return dt
 
     def operand_is_bool(self, node: ast.expr) -> bool:
-        """True when node is a boolean value; used to emit ~mask as logical ! rather than bitwise ~ (truthy -2 on 0/1)."""
+        """True when node is a boolean value; used to emit ~mask as logical !"""
         if isinstance(node, (ast.Compare, ast.BoolOp)):
             return True
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             return True
-        # ~x / m1 & m2 is boolean iff its operands are, so ~(m1 & m2) emits ! rather than bitwise ~.
+        # ~x / m1 & m2 is boolean iff its operands are, so ~(m1 & m2) emits !
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Invert):
             return self.operand_is_bool(node.operand)
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.BitAnd, ast.BitOr, ast.BitXor)):
@@ -2116,14 +1919,12 @@ def is_newaxis_or_ellipsis(e: ast.expr) -> bool:
     return isinstance(e, ast.Attribute) and e.attr == "newaxis"
 
 
-#: Python binary operators with a direct C spelling. ``FloorDiv``/``Mod``/``Pow`` are deliberately
-#: absent -- each needs a helper, see :func:`render_c_shape`.
+#: Python binary operators with a direct C spelling.
 C_SHAPE_BINOPS = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/"}
 
 
 def render_c_shape(node: ast.AST) -> str | None:
-    """One shape token's AST as a C integer expression, or ``None`` if it holds something this
-    cannot render exactly."""
+    """One shape token's AST as a C integer expression, or ``None`` if it holds something this cannot render exactly."""
     if isinstance(node, ast.Expression):
         return render_c_shape(node.body)
     if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
@@ -2155,10 +1956,8 @@ def render_c_shape(node: ast.AST) -> str | None:
         args = [a for a in rendered if a is not None]
         if len(args) != len(rendered):
             return None
-        # ``int(x)`` is a no-op on an already-integral extent in Python and a SYNTAX ERROR in C --
-        # ``int`` is a type, not a function, so it reached the compiler as "expected ')' before
-        # 'group_norm_num_groups'". A defensive ``int()`` around a manifest scalar is how it gets
-        # into a shape. The cast IS the same operation: both truncate toward zero.
+        # ``int(x)`` is a no-op on an already-integral extent in Python and a SYNTAX ERROR in C -- ``int`` is a type,
+        # not a function, so it reached the compiler as "expected ')' before 'group_norm_num_groups'".
         if node.func.id == "int" and len(args) == 1:
             return f"(int64_t)({args[0]})"
         return f"{node.func.id}({', '.join(args)})"
@@ -2166,16 +1965,7 @@ def render_c_shape(node: ast.AST) -> str | None:
 
 
 def c_shape_token(tok: str) -> str:
-    """Translate a Python shape token to a C-valid integer expression.
-
-    ``//`` becomes ``int_floor``, never ``/``: C division truncates toward zero while Python's
-    floors, and the ceiling idiom every padded extent is built from -- ``-(-length // w)`` -- has a
-    negative numerator, which is exactly where the two disagree (a ``/`` would size a padded buffer
-    one block short of the ``int_floor`` fill loop that writes it). ``%`` likewise takes the sign
-    of the divisor in Python, and ``a ** b`` has no C operator at all.
-
-    A token that is not a parseable Python expression, or that has no C spelling, raises.
-    """
+    """Translate a Python shape token to a C-valid integer expression."""
     try:
         rendered = render_c_shape(ast.parse(str(tok), mode="eval"))
     except SyntaxError as error:
@@ -2198,10 +1988,8 @@ def collect_implicit_locals(kir: KernelIR) -> list[tuple[str, str]]:
     # Per-array element-dtype map for Name = Subscript(arr, scalar) inheritance (x = data[i] where data is uint8).
     array_dtypes = {a.name: a.dtype for a in kir.arrays}
     int_valued = integer_valued_locals(kir)
-    # An untyped float local -- a var/std accumulator, a running max -- follows the KERNEL's float
-    # precision, exactly as a local array already does. A hard-coded double here made an fp32
-    # kernel accumulate at a precision numpy never uses (numpy sums a float32 array in float32),
-    # so the emitted result could not match the reference it is graded against.
+    # An untyped float local -- a var/std accumulator, a running max -- follows the KERNEL's float precision, exactly as
+    # a local array already does.
     acc_type = c_type_(dtypes.accumulator_dtype(default_float_dtype(kir)))
 
     def ctype_for(name: str, value: ast.expr | None = None) -> str:
@@ -2216,8 +2004,8 @@ def collect_implicit_locals(kir: KernelIR) -> list[tuple[str, str]]:
             src_dt = array_dtypes.get(value.value.id) or local_dtypes.get(value.value.id)
             if src_dt is not None:
                 return c_type_(src_dt)
-        # Provably integer-valued (every assignment is integer arithmetic): declaring it
-        # double loses exactness above 2**53, and unlike a bitwise/`%` use it is silent.
+        # Provably integer-valued (every assignment is integer arithmetic): declaring it double loses exactness above
+        # 2**53, and unlike a bitwise/`%` use it is silent.
         if name in int_valued:
             return c_type_("int")
         return acc_type
@@ -2235,8 +2023,6 @@ def collect_implicit_locals(kir: KernelIR) -> list[tuple[str, str]]:
 
 
 #: Stack a whole kernel frame may spend on literal-sized locals before the rest go to the heap.
-#: Well under the 8 MiB a default thread gets, because an OpenMP worker's stack is smaller again and
-#: the frame also carries the emitted scalars and whatever the compiler spills.
 STACK_BUDGET_BYTES = 1 << 20
 
 #: Element widths for the C types the emitter declares locals with.
@@ -2259,12 +2045,7 @@ C_TYPE_BYTES = {
 
 
 def literal_stack_bytes(size: str, c_type: str) -> int | None:
-    """Frame bytes a local of ``size`` elements costs, or None when that is not a literal.
-
-    ``size`` is the product of parenthesised extents the emitter built itself, so anything that is
-    not that exact shape -- a symbol, an int_floor, an arithmetic extent -- returns None and lands
-    on the heap, which is the safe direction.
-    """
+    """Frame bytes a local of ``size`` elements costs, or None when that is not a literal."""
     width = C_TYPE_BYTES.get(c_type)
     if width is None:
         return None
@@ -2283,12 +2064,7 @@ def alloc_check(name: str, nbytes: str, indent: str) -> str:
 
 
 def byte_count(size: str, c_type: str) -> str:
-    """``size`` elements of ``c_type`` as a byte count for malloc / memset.
-
-    The extent is a signed ``int64_t`` expression and both callees take ``size_t``, so leaving the
-    conversion implicit is exactly the silent sign change the generated code is not allowed to carry
-    (``-Wsign-conversion``). Written once here rather than at each of the five allocation sites.
-    """
+    """``size`` elements of ``c_type`` as a byte count for malloc / memset."""
     return f"(size_t)({size}) * sizeof({c_type})"
 
 
@@ -2300,9 +2076,7 @@ def zero_fill_stmt(name: str, size: str, c_type: str, kind: str, indent: str) ->
 
 
 def fill_loop_stmt(name: str, dims: Sequence[str], size: str, value: str, indent: str) -> str:
-    """Affine loop nest writing ``value`` into every element of ``name`` -- the pluto desugar of a
-    memset, so a fill between compute nests need not split their region. ``dims`` are a
-    pointer-to-array local's extents (its subscript stays multidimensional); empty means flat."""
+    """Affine loop nest filling ``name`` with ``value``, the Pluto desugar of a memset."""
     if not dims:
         return f"{indent}for (int64_t __zf = 0; __zf < ({size}); ++__zf) {name}[__zf] = {value};"
     ivs = [f"__zf{k}" for k in range(len(dims))]
@@ -2330,21 +2104,7 @@ def alloc_marker_target(stmt: ast.stmt) -> str | None:
 
 
 def branch_scoped_locals(tree: ast.FunctionDef, candidates: set[str]) -> dict[str, int]:
-    """``name -> id()`` of the ``if`` branch that OWNS each local, for the locals one branch owns.
-
-    A local qualifies when every reference to it in the function is inside that one branch AND every
-    allocation marker for it is a direct statement of that branch -- then its declaration, its malloc
-    and its free all fit there, and the branches it does not belong to allocate nothing. A runtime
-    axis dispatch emits one nest per axis and runs exactly one, so at function top it would allocate
-    ``rank`` buffers per call to use one of them; C99 onward allows the declaration at any point in a
-    block.
-
-    Two exclusions, both about not trading memory for something worse:
-
-    * a branch under a LOOP -- allocating per iteration puts a malloc in the hot path;
-    * the ``orelse`` of an ``elif`` chain, which is emitted by recursing into the inner ``if``:
-      there is no statement list of its own to append the free to, so a local owned there would leak.
-    """
+    """``name -> id()`` of the ``if`` branch that OWNS each local, for the locals one branch owns."""
     total: dict[str, int] = {}
     for node in walk_nodes(tree):
         if isinstance(node, ast.Name) and node.id in candidates:
@@ -2359,16 +2119,14 @@ def branch_scoped_locals(tree: ast.FunctionDef, candidates: set[str]) -> dict[st
         branch_id = id(stmts)
         counts, markers, size = branch_census(stmts, candidates)
         for name, seen in counts.items():
-            # Every reference must live in this branch, and every allocation marker for the name must
-            # be a direct statement of this branch.  A marker nested in a loop or sub-branch is NOT
-            # direct: it would declare the pointer in a scope that ends before the appended free.
+            # Every reference must live in this branch, and every allocation marker for the name must be a direct
+            # statement of this branch.
             if seen != total.get(name) or name not in markers:
                 continue
             parents = marker_parent.get(name, [])
             if not parents or any(pid != branch_id for pid in parents):
                 continue
-            # Innermost wins: an enclosing branch contains every use too, but the tighter scope
-            # frees the buffer sooner.
+            # Innermost wins: an enclosing branch contains every use too, but the tighter scope frees the buffer sooner.
             if name not in owner or size < owner[name][1]:
                 owner[name] = (branch_id, size)
     return {name: branch_id for name, (branch_id, unused) in owner.items()}
@@ -2420,8 +2178,7 @@ def branch_census(stmts: Sequence[ast.stmt], candidates: set[str]) -> tuple[dict
 
 
 def value_dependent_test(kir: KernelIR) -> Callable[[ast.expr], bool]:
-    """The AST form of :meth:`CBodyEmitter.data_dependent_cond`: a test that reads an array
-    element, a float literal, or a float scalar is not integer-affine."""
+    """The AST form of :meth:`CBodyEmitter.data_dependent_cond`: whether the test is not integer-affine."""
     floats = {name for name, ctype in collect_implicit_locals(kir) if ctype.startswith(("double", "float"))}
     floats |= {s.name for s in kir.scalars if c_type_(s.dtype).startswith(("double", "float"))}
 
@@ -2463,8 +2220,8 @@ def emit_body_parts(
     return_ctype: str | None = None,
     helper_params: dict[str, tuple[list[str], set[str]]] | None = None,
 ) -> tuple[str, str, str]:
-    """``(declarations, body, frees)``: Pluto keeps allocations and frees out of the loop body so the caller
-    can place them outside ``#pragma scop``."""
+    """``(declarations, body, frees)``: Pluto keeps allocations and frees out of the loop body so the caller can place
+    them outside ``#pragma scop``."""
     emitter = CBodyEmitter(kir, multidim_arrays=multidim_arrays)
     if helper_params is not None:
         emitter.helper_params = helper_params
@@ -2476,22 +2233,21 @@ def emit_body_parts(
     # Tuple targets carry no declaration and no C form; split before the locals are harvested.
     TupleTargetSplitter().visit(kir.tree)
     if pluto:
-        # A value-dependent `if` inside a loop becomes predicated assignments, so the loop stays in a
-        # scop (numpyto_c.pluto_predicate); its flag locals are integers, declared with the others.
+        # A value-dependent `if` inside a loop becomes predicated assignments, so the loop stays in a scop
+        # (numpyto_c.pluto_predicate); its flag locals are integers, declared with the others.
         kir.int_locals = [*kir.int_locals, *if_convert(kir.tree, value_dependent_test(kir))]
     int_locals = kir.int_locals
     implicit = collect_implicit_locals(kir)
     local_dtypes = kir.local_dtypes
     groups = LocalGroups.of(kir, implicit)
-    # A buffer only one branch touches is allocated in that branch, not at function top: a runtime
-    # axis dispatch emits one nest per axis, and allocating all of them means every call heap-
-    # allocates rank buffers to use one of them. Pluto keeps the function-top form -- its
-    # allocations must sit outside ``#pragma scop``.
+    # A buffer only one branch touches is allocated in that branch, not at function top: a runtime axis dispatch emits
+    # one nest per axis, and allocating all of them means every call heap- allocates rank buffers to use one of them.
     branch_owner: dict[str, int] = {} if pluto else branch_scoped_locals(kir.tree, set(groups.fn_top))
     branch_locals = {name: groups.fn_top.pop(name) for name in list(branch_owner)}
     emitter.inline_local_decls = groups.inline
     emitter.local_dtypes_for_inline = local_dtypes
-    # Pluto only: local rank>=2 arrays declare as pointer-to-array so the scop indexes them affinely; empty for pluto=False.
+    # Pluto only: local rank>=2 arrays declare as pointer-to-array so the scop indexes them affinely; empty for
+    # pluto=False.
     md_locals: set[str] = set()
     if pluto:
         for nm_, shp_ in (*groups.fn_top.items(), *groups.deferred.items(), *groups.inline.items()):
@@ -2501,7 +2257,8 @@ def emit_body_parts(
         emitter.multidim_arrays = set(emitter.multidim_arrays) | md_locals
     # Default dtype for a float temp not listed in local_dtypes follows the kernel's float precision.
     default_float = default_float_dtype(kir)
-    # Register each local array's resolved dtype so is_float_operand can prove float-ness (setdefault keeps explicit tags).
+    # Register each local array's resolved dtype so is_float_operand can prove float-ness (setdefault keeps explicit
+    # tags).
     for name in (*groups.fn_top, *groups.deferred, *groups.inline, *branch_locals):
         local_dtypes.setdefault(name, default_float)
     kir.local_dtypes = local_dtypes
@@ -2511,23 +2268,23 @@ def emit_body_parts(
         **dict(implicit),
         **{s.name: c_type_(s.dtype) for s in kir.scalars},
     }
-    # canonical int is int64_t everywhere else (see c_type_ / the int(x) cast); a bare 32-bit
-    # int here overflows on a literal grid unpack like nx, ny = 46341, 46341 (nx*ny > 2^31).
+    # canonical int is int64_t everywhere else (see c_type_ / the int(x) cast); a bare 32-bit int here overflows on a
+    # literal grid unpack like nx, ny = 46341, 46341 (nx*ny > 2^31).
     decls = [f"{indent}{c_type_('int')} {name};" for name in int_locals]
     decls += [f"{indent}{ctype} {name};" for name, ctype in implicit]
     top = FunctionTopDecls(emitter, kir.zeros_fills, md_locals, indent)
     for name, shape in groups.fn_top.items():
         top.declare(name, shape, c_type_(local_dtypes.get(name, default_float)))
     decls += top.decls
-    # Branch-scoped locals: declaration, malloc and free all inside the one branch that uses them,
-    # so a dispatch allocates only the nest it runs. The free is appended by ``emit_if``.
+    # Branch-scoped locals: declaration, malloc and free all inside the one branch that uses them, so a dispatch
+    # allocates only the nest it runs.
     branch_specs: dict[str, tuple[str, str, str | None]] = {}
     for name, shape in branch_locals.items():
         size, c_type = flat_size(shape), c_type_(local_dtypes.get(name, default_float))
         fill = explicit_fill(kir.zeros_fills.get(name))
         branch_specs[name] = (size, c_type, fill)
-        # A later marker in the same branch is a RESET, not a second declaration -- same rule the
-        # function-top locals follow.
+        # A later marker in the same branch is a RESET, not a second declaration -- same rule the function-top locals
+        # follow.
         if fill is not None:
             top.zeros_refill[name] = (size, c_type, fill)
     emitter.branch_local_decls = branch_specs
@@ -2550,8 +2307,8 @@ def emit_body_parts(
     body = emitter.emit_block(kir.tree.body, indent)
     # Calls hoisted out of a scop index read symbols only, so they sit with the other pre-scop decls.
     decls += [f"{indent}{c_type_('int')} {tmp} = {call};" for call, tmp in emitter.pluto_hoisted.items()]
-    # A body ending in a return already freed everything on that path, so the closing frees would be
-    # unreachable -- emit them only where control can actually fall out of the body.
+    # A body ending in a return already freed everything on that path, so the closing frees would be unreachable -- emit
+    # them only where control can actually fall out of the body.
     falls_through = not (return_mode is not None and kir.tree.body and isinstance(kir.tree.body[-1], ast.Return))
     frees = [f"{indent}free({name});" for name in heap] if falls_through else []
     return ("\n".join(d for d in decls if d), body, "\n".join(f for f in frees if f))
@@ -2572,8 +2329,8 @@ def explicit_fill(kind: str | None) -> str | None:
 class LocalGroups:
     """A kernel's zeros locals by where they are declared."""
 
-    #: Output params aliased by a np.zeros/np.empty: initialised in place, never a fresh local
-    #: (which would shadow the caller's buffer).
+    #: Output params aliased by a np.zeros/np.empty: initialised in place, never a fresh local (which would shadow the
+    #: caller's buffer).
     param_inits: dict[str, tuple[str, ...]]
     #: Shape uses a for-loop iter name: allocated inline at its marker (C99 VLA scoping).
     inline: dict[str, tuple[str, ...]]
@@ -2601,12 +2358,7 @@ class LocalGroups:
 
 
 class FunctionTopDecls:
-    """Declarations (and initial fills) of the locals allocated at function top.
-
-    A symbolic-sized local is heap-allocated (a stack VLA could overflow), and so is a
-    literal-sized one once the frame's stack budget is spent -- a fixed extent overflows the
-    stack just as readily as a VLA.
-    """
+    """Declarations (and initial fills) of the locals allocated at function top."""
 
     __slots__ = ("decls", "emitter", "heap", "indent", "md_locals", "stack_used", "zeros_fills", "zeros_refill")
 
@@ -2657,8 +2409,7 @@ class FunctionTopDecls:
 def param_init_stmts(
     kir: KernelIR, param_inits: dict[str, tuple[str, ...]], default_float: str, indent: str
 ) -> list[str]:
-    """Initialise output-parameter aliases in place; the element type is the param's signature type
-    (memset byte count)."""
+    """Initialise output-parameter aliases in place; the element type is the param's signature type (memset byte count)."""
     arr_by_name = {a.name: a for a in kir.arrays}
     stmts: list[str] = []
     for name, shape in param_inits.items():
@@ -2675,10 +2426,8 @@ def param_init_stmts(
     return stmts
 
 
-#: Every prelude helper below is declared ``NPB_HD``: ``__host__ __device__`` under a GPU compiler
-#: (hipcc, nvcc), nothing anywhere else. A statement ppcg moves onto the device may call one (``python_mod``
-#: resolves to ``__npb_mod_i``), and a plain C/C++/Fortran-C build preprocesses to exactly the bytes it did
-#: before the marker existed. ``#ifndef``: defined once per translation unit, whichever copy comes first.
+#: Every prelude helper below is declared ``NPB_HD``: ``__host__ __device__`` under a GPU compiler (hipcc, nvcc),
+#: nothing anywhere else.
 NPB_HD_GUARD = (
     "#ifndef NPB_HD\n"
     "#if defined(__HIPCC__) || defined(__CUDACC__)\n"
@@ -3044,17 +2793,12 @@ CPP_ARITH = (
 
 #: The kernel prologue = the arithmetic definitions plus the C-linkage opener the entry point needs.
 def blas_include(body: str) -> str:
-    """``#include <cblas.h>`` when this body calls a cblas gemm, else nothing.
-
-    OpenBLAS's cblas.h carries its own ``extern "C"`` guard, so C++ needs no wrapper.
-    """
+    """``#include <cblas.h>`` when this body calls a cblas gemm, else nothing."""
     return "#include <cblas.h>\n" if "cblas_" in body else ""
 
 
 def lapack_include(body: str) -> str:
-    """``#include <lapacke.h>`` when this body calls a LAPACKE routine (OpenBLAS ships it), else nothing. Its complex
-    types are the kernel's own ``_Complex`` ones (LAPACK_COMPLEX_CUSTOM): the default pulls in <complex.h>, whose bare
-    ``I`` macro would collide with a kernel variable named ``I``."""
+    """``#include <lapacke.h>`` when this body calls a LAPACKE routine (OpenBLAS ships it), else nothing."""
     if "LAPACKE_" not in body:
         return ""
     return (
@@ -3064,11 +2808,7 @@ def lapack_include(body: str) -> str:
 
 
 def fftw_include(body: str) -> str:
-    """``#include <fftw3.h>`` when this body calls fftw(f)_plan_dft_1d / _plan_many_dft, else nothing.
-
-    FFTW3's header carries its own ``extern "C"`` guard (same convention as cblas.h), so C++
-    needs no wrapper either.
-    """
+    """``#include <fftw3.h>`` when this body calls fftw(f)_plan_dft_1d / _plan_many_dft, else nothing."""
     return "#include <fftw3.h>\n" if "_plan_dft_1d(" in body or "_plan_many_dft(" in body else ""
 
 
@@ -3087,10 +2827,7 @@ def sort_includes(text: str, cpp: bool) -> str:
 
 
 def sort_helpers(text: str, cpp: bool) -> str:
-    """The ``npb_[arg]sort_<ctype>(out, src, rows, n)`` helpers ``text`` calls: each ``n``-long row of ``src`` sorted
-    ascending, NaN last as numpy, into ``out`` -- the values, or for argsort the int64 indices with ties in index
-    order (stable). C sorts with ``qsort``, argsort through (value, index) pairs; C++ with ``std::sort`` and an
-    index ``std::stable_sort``."""
+    """The ``npb_[arg]sort_<ctype>`` helpers: stable row sort ascending, NaNs last."""
     used = used_sorts(text)
     out = []
     for t in sorted({ctype for unused, ctype in used}):
@@ -3162,8 +2899,7 @@ CPP_HEADER = CPP_ARITH + '\nextern "C" {\n'
 CPP_FOOTER = '} // extern "C"\n'
 
 
-# Timing is owned by the harness bracket externally (abi_contract.md Sec. 6); the kernel neither self-times nor
-# takes a timer arg.
+# Timing is owned by the harness bracket externally (abi_contract.md Sec.
 C_PRELUDE = ""
 C_EPILOGUE = ""
 CPP_PRELUDE = ""
@@ -3176,22 +2912,7 @@ ARITH_BODY = {"c": lambda: C_HEADER, "cpp": lambda: CPP_ARITH}
 
 
 def arith_header_source(lang: str) -> str:
-    """The arithmetic support definitions an emitted kernel compiles against, as a standalone
-    include-guarded header.
-
-    Byte-identical to what the emitter inlines above a kernel body, so code that includes (or
-    pastes) this computes what the NumPy reference does:
-
-    * ``min`` / ``max`` propagate NaN, as numpy's do -- libm ``fmin`` / ``fmax`` suppress it;
-    * ``int_floor`` / ``int_ceil`` floor and ceil toward -inf / +inf for BOTH signs, which no C
-      or C++ operator spells (``/`` truncates toward zero, so ``-7 / 2`` is -3, not -4);
-    * ``python_mod`` takes the sign of the divisor, as numpy's ``%`` does, not the dividend's.
-
-    Each dispatches on the operand type (``_Generic`` in C, ``if constexpr`` in C++), so integer
-    operands get the exact integer form and floating ones the libm form -- the caller never
-    spells a width. Write it next to the kernel with :func:`write_arith_header` and
-    ``#include`` it, or paste it inline; the two are the same text.
-    """
+    """The arithmetic support definitions an emitted kernel compiles against, as a standalone include-guarded header."""
     if lang not in ARITH_BODY:
         raise KeyError(f"no arithmetic header for {lang!r}; expected one of {sorted(ARITH_BODY)}")
     guard = ARITH_GUARD[lang]
@@ -3209,7 +2930,6 @@ def write_arith_header(out_dir: str | pathlib.Path, lang: str) -> pathlib.Path:
 
 
 #: Per-fp8-format prelude (storage typedef + promote/round/demote conversions), verified bit-exact against ml_dtypes.
-#: Each carries the (``#ifndef``-guarded) ``NPB_HD`` definition itself, so the text is valid on its own too.
 FP8_HELPERS = {
     "float8_e4m3": (
         NPB_HD_GUARD + "/* OCP float8_e4m3fn: 1 sign / 4 exp (bias 7) / 3 mantissa. 1-byte STORAGE\n"
@@ -3314,10 +3034,9 @@ FP8_HELPERS = {
 }
 
 
-#: The e4m3fn demote's out-of-range answers in an :attr:`KernelIR.opmath` kernel, as ``(numpy line, opmath
-#: line)`` edits of :data:`FP8_HELPERS`: numpy's ml_dtypes turns a finite overflow and +-Inf into NaN, while
-#: PyTorch's cast -- the ML track's oracle -- and the hardware ``satfinite`` conversion saturate them to +-448
-#: (NaN stays NaN). e5m2 has infinities and overflows to them under both.
+#: The e4m3fn demote's out-of-range answers in an :attr:`KernelIR.opmath` kernel, as ``(numpy line, opmath line)`` edits
+#: of :data:`FP8_HELPERS`: numpy's ml_dtypes turns a finite overflow and +-Inf into NaN, while PyTorch's cast -- the ML
+#: track's oracle -- and the hardware ``satfinite`` conversion saturate them to +-448 (NaN stays NaN).
 E4M3_SATURATING: tuple[tuple[str, str], ...] = (
     (
         "    if (rest >= 0x7f800000u) return ({ct})((s << 7) | 0x7Fu);   /* Inf/NaN -> NaN */\n",
@@ -3334,8 +3053,7 @@ E4M3_SATURATING: tuple[tuple[str, str], ...] = (
 
 
 def fp8_prelude(kir: KernelIR) -> str:
-    """Storage typedef + conversions for each fp8 format the kernel uses; empty for a non-fp8 kernel. The e4m3fn
-    demote saturates in an :attr:`KernelIR.opmath` kernel (:data:`E4M3_SATURATING`)."""
+    """Storage typedef + conversions for each fp8 format the kernel uses; empty for a non-fp8 kernel."""
     out = []
     for dt in fp8_dtypes_used(kir):
         ct = dtypes.c_type(dt)
@@ -3361,8 +3079,8 @@ def helper_param_table(helpers: list[KernelIR]) -> dict[str, tuple[list[str], se
 def c_helper_signature(hkir: KernelIR, cpp: bool) -> tuple[str, str]:
     """``(return type, "static <signature>")`` for one helper -- shared by its prototype and its body."""
     rettype = "void" if hkir.return_kind != "scalar" else helper_return_ctype(hkir)
-    # abi_param_order: a helper the canonical order cannot fully describe keeps declaration
-    # order, matching what _rewrite_helper_callsites did to its call.
+    # abi_param_order: a helper the canonical order cannot fully describe keeps declaration order, matching what
+    # _rewrite_helper_callsites did to its call.
     signature = emit_signature(hkir, hkir.kernel_name, order=hkir.abi_param_order()).replace("void ", f"{rettype} ", 1)
     if cpp:
         signature = signature.replace("*restrict ", "*__restrict__ ")
@@ -3387,14 +3105,7 @@ def emit_c_helper(
 
 
 def emit_c_helpers(kir: KernelIR, cpp: bool = False) -> str:
-    """Every helper as PROTOTYPES first, then bodies.
-
-    ``kir.helpers`` is in declaration order, and a helper is free to call another one: gromacs_nbnxm
-    reaches ``_inner_4x4`` from the helper declared above it, so bodies alone put the call before the
-    definition. C calls that an implicit declaration (a warning this suite compiles as an error, and
-    the implicit ``int`` return is wrong anyway), C++ calls it "not declared in this scope". Prototypes
-    make the order of ``kir.helpers`` stop mattering, mutual recursion included.
-    """
+    """Every helper as PROTOTYPES first, then bodies."""
     if not kir.helpers:
         return ""
     prototypes = "".join(f"{c_helper_signature(h, cpp)[1]};\n" for h in kir.helpers)
@@ -3403,9 +3114,8 @@ def emit_c_helpers(kir: KernelIR, cpp: bool = False) -> str:
     return prototypes + "\n" + "".join(emit_c_helper(h, cpp=cpp, helper_params=table) for h in kir.helpers)
 
 
-#: Identifiers the C standard headers this emitter already includes (``<stdlib.h>``, ``<string.h>``,
-#: ``<math.h>``, ``<complex.h>`` and their C++ spellings) declare at FILE SCOPE. A kernel name spelled
-#: like one of these is respelled before it is emitted -- see :func:`c_spelling`.
+#: Identifiers the C standard headers this emitter already includes (``<stdlib.h>``, ``<string.h>``, ``<math.h>``,
+#: ``<complex.h>`` and their C++ spellings) declare at FILE SCOPE.
 STDLIB_STRING_NAMES = [
     "abort",
     "abs",
@@ -3478,8 +3188,8 @@ STDLIB_STRING_NAMES = [
     "wctomb",
 ]
 
-#: ``<math.h>`` / ``<complex.h>`` base names; each also exists with a float (``f``) and a long
-#: double (``l``) suffix, so the suffixes are generated rather than spelled out three times.
+#: ``<math.h>`` / ``<complex.h>`` base names; each also exists with a float (``f``) and a long double (``l``) suffix, so
+#: the suffixes are generated rather than spelled out three times.
 LIBM_BASE_NAMES = [
     "acos",
     "acosh",
@@ -3574,8 +3284,7 @@ LIBM_BASE_NAMES = [
     "yn",
 ]
 
-#: C23 and C++ keywords a Python identifier can spell. ``I`` from ``<complex.h>`` is not listed: the C
-#: header undefines it.
+#: C23 and C++ keywords a Python identifier can spell.
 C_KEYWORD_NAMES = [
     "alignas",
     "alignof",
@@ -3701,13 +3410,7 @@ def spelled_names(kir: KernelIR, declared: OrderedSet[str]) -> OrderedSet[str]:
 
 
 def reserved_name_respellings(kir: KernelIR) -> dict[str, str]:
-    """``{name: spelling}`` for each declared name that C or C++ already owns (:data:`RESERVED_C_NAMES`).
-
-    Spelled verbatim, such a declaration does not compile: a pinned ``atol`` redeclares <stdlib.h>'s
-    at file scope, a helper ``round`` conflicts with libm's, a local ``exp`` shadows the function the
-    body then calls, and ``default`` is a syntax error. The spelling is deterministic and never
-    captures another identifier the kernel spells.
-    """
+    """``{name: spelling}`` for each declared name that C or C++ already owns (:data:`RESERVED_C_NAMES`)."""
     declared = declared_names(kir)
     reserved = [name for name in declared if name in RESERVED_C_NAMES]
     if not reserved:
@@ -3795,11 +3498,7 @@ def respelled_locals(unit: KernelIR, respellings: dict[str, str]) -> KernelIR:
 
 
 def respelled_unit(unit: KernelIR, respellings: dict[str, str], helpers: OrderedSet[str]) -> KernelIR:
-    """A copy of one kernel or helper with every name a C emitter prints respelled; ``unit`` is untouched.
-
-    Tables no C emitter reads (``sparse``, ``inlined_consts``, ``symbol_signs``, ``scalar_call_temps``,
-    ``shape_only_consts``) keep the kernel's spelling.
-    """
+    """A copy of one kernel or helper with every name a C emitter prints respelled; ``unit`` is untouched."""
     respelled = dataclasses.replace(
         unit,
         tree=ReservedNameRespelling(respellings, helpers).visit(copy.deepcopy(unit.tree)),
@@ -3813,13 +3512,7 @@ def respelled_unit(unit: KernelIR, respellings: dict[str, str], helpers: Ordered
 
 
 def c_spelling(kir: KernelIR) -> KernelIR:
-    """``kir`` as the C and C++ emitters print it: every name C or C++ owns respelled.
-
-    Only the emitted source changes. The binding keeps the kernel's own names, which is sound because
-    the harness passes arguments by POSITION -- and position is the one thing a respelling could move,
-    since the ABI sorts by name (``y0`` < ``y0A``, but ``y0_`` > ``y0A``). A respelling that would
-    reorder a signature is refused rather than emitted.
-    """
+    """``kir`` as the C and C++ emitters print it: every name C or C++ owns respelled."""
     respellings = reserved_name_respellings(kir)
     if not respellings:
         return kir
@@ -3834,17 +3527,7 @@ def c_spelling(kir: KernelIR) -> KernelIR:
 
 
 def pinned_const_block(kir: KernelIR) -> str:
-    """File-scope ``constexpr`` for each config knob the manifest pinned to one value.
-
-    A pinned knob has the same value for every preset and every fuzz draw, so passing it in would
-    be spelling a compile-time constant as a runtime argument: the loop bound, the stride and the
-    padding are all knowable while the kernel is being compiled, and only a constant lets the
-    compiler unroll on them. It is declared here, by NAME, rather than folded into a literal at
-    every use, so the emitted code still reads like the reference it came from.
-
-    A knob whose name C or C++ already owns (rk45_ensemble's ``atol``) arrives here respelled by
-    :func:`c_spelling`, at this declaration and at every use alike.
-    """
+    """File-scope ``constexpr`` for each config knob the manifest pinned to one value."""
     if not kir.pinned_consts:
         return ""
     lines = [
@@ -3853,9 +3536,7 @@ def pinned_const_block(kir: KernelIR) -> str:
     return "\n".join(lines) + "\n\n"
 
 
-#: C literal suffix per narrower-than-double floating ctype. A C23 ``constexpr`` initializer must be
-#: EXACTLY representable in the declared type, and a bare ``1e-10`` is a double that is not a float,
-#: so the suffix is what makes the declaration legal rather than a rounding convenience.
+#: C literal suffix per narrower-than-double floating ctype.
 FLOAT_LITERAL_SUFFIX = {"float": "f", "_Float16": "f16"}
 
 
@@ -3916,7 +3597,8 @@ def emit_cpp_omp(kir: KernelIR, fn_name: str | None = None) -> str:
 
 
 def pluto_multidim_array_signature(arr: ArrayDesc) -> str:
-    """Pluto signature for a rank>=2 array: a direct VLA parameter (pet drops a scop that reaches an array via a cast pointer)."""
+    """Pluto signature for a rank>=2 array: a direct VLA parameter (pet drops a scop that reaches an array via a cast
+    pointer)."""
     base = c_type_(arr.dtype)
     qual = "" if arr.is_output else "const "
     dims = f"[restrict {c_shape_token(arr.shape[0])}]" + "".join(f"[{c_shape_token(d)}]" for d in arr.shape[1:])
@@ -3924,7 +3606,8 @@ def pluto_multidim_array_signature(arr: ArrayDesc) -> str:
 
 
 def emit_pluto_signature(kir: KernelIR, fn_name: str, multidim: set[str]) -> str:
-    """Pluto signature with rank>=2 arrays as direct VLA params, regrouped symbols-first (a VLA dim must be lexically in scope)."""
+    """Pluto signature with rank>=2 arrays as direct VLA params, regrouped symbols-first (a VLA dim must be lexically in
+    scope)."""
     sym_by_name = {s.name: s for s in kir.symbols}
     arr_by_name = {a.name: a for a in kir.arrays}
     sca_by_name = {s.name: s for s in kir.scalars}
@@ -3953,8 +3636,8 @@ def emit_pluto(kir: KernelIR, fn_name: str | None = None) -> str:
     # inside, and the body already carries its own scop markers (see CBodyEmitter.emit_block).
     decl_block = (decls + "\n") if decls else ""
     free_block = (frees + "\n") if frees else ""
-    # A helper the frontend could not inline (it returns an array, ...) is a plain C function; its calls stay
-    # outside every scop (CBodyEmitter.pluto_unscopable).
+    # A helper the frontend could not inline (it returns an array, ...) is a plain C function; its calls stay outside
+    # every scop (CBodyEmitter.pluto_unscopable).
     helpers = emit_c_helpers(kir)
     return (
         f"{C_HEADER}{fp8_prelude(kir)}{sort_helpers(helpers + body, cpp=False)}\n{pinned_const_block(kir)}{helpers}"

@@ -1,7 +1,5 @@
-# Build inputs of the CPU-only judge and agent images, sourced by ../build.sh, for the CPU family of the
-# node that builds it (x86_64 or aarch64, the portable cpu_target.env baseline unless
-# CE_IMAGE_FLAVOR=native). `judge` is `FROM agent` plus the hpcagent_bench install.
 
+# Build inputs of the CPU judge/agent image for this CPU family (x86_64 or aarch64); judge is FROM agent.
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
 # SUBMITTER's core limit, so the floor has to be set here.
 ulimit -c 0

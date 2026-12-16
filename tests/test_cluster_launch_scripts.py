@@ -1,10 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Launch-environment lines of the cluster job scripts, lifted from the files and run through bash.
-
-The scripts cannot run end to end in a unit test (they need Slurm, containers and images), so each test
-takes the EXACT text it checks out of the script (never retyped) and runs only that.
-"""
+"""Launch-environment lines of the cluster job scripts, lifted from the files and run through bash."""
 
 import pathlib
 import shutil
@@ -189,8 +185,8 @@ def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
 
 
 def test_a_fused_job_logs_each_runs_own_exit_status(tmp_path: pathlib.Path) -> None:
-    """The end line of a run carries the run's exit status, not that of the $(date) on the same line, and a failed run
-    fails the launcher (a job whose runs all failed must not show COMPLETED)."""
+    """The end line of a run carries the run's exit status, not that of the $(date) on the same line, and a failed
+    run fails the launcher (a job whose runs all failed must not show COMPLETED)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
@@ -269,9 +265,8 @@ def run_launcher(instances: pathlib.Path, env: dict[str, str]) -> subprocess.Com
 
 @pytest.mark.parametrize("hold", [False, True])
 def test_a_fused_pool_server_stops_once_no_setup_serves_from_its_pool(tmp_path: pathlib.Path, hold: bool) -> None:
-    """The server starts with the pool's first setup; when that setup ends, the server gets TERM instead of holding its
-    nodes, and the job, until the allocation ends, also when free nodes are kept (@hold). A server file another job
-    left in the pool is removed first."""
+    """The server starts with the pool's first setup; when that setup ends, the server gets TERM instead of holding
+    its nodes, and the job, until the allocation ends, also when free nodes are kept (@hold)."""
     instances, pool, env = pool_fixture(tmp_path, demand=0)
     if hold:
         instances.write_text("@hold\n" + instances.read_text())
@@ -312,9 +307,8 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
 
 
 def test_a_fused_line_waits_for_the_lines_its_fused_after_names(tmp_path: pathlib.Path) -> None:
-    """``setup`` names ``prep`` and ``gold`` in FUSED_AFTER: it starts only once both ended, though a node was free from
-    the start; ``gold`` fails, and ``setup`` still starts (the wait is for an end, however it ended). ``orphan`` names a
-    line no earlier line is and is dropped at once, failing the job."""
+    """``setup`` names ``prep`` and ``gold`` in FUSED_AFTER: it starts only once both ended, though a node was free
+    from the start; ``gold`` fails, and ``setup`` still starts (the wait is for an end, however it ended)."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2 3\n")
@@ -351,8 +345,8 @@ def test_a_fused_line_waits_for_the_lines_its_fused_after_names(tmp_path: pathli
 
 
 def test_a_fused_pool_server_starts_only_with_a_setup_of_its_pool(tmp_path: pathlib.Path) -> None:
-    """A server that started before its setups could fit held nodes those setups waited for: it is not started until a
-    setup of its pool starts with it, and a setup that cannot fit with its server is dropped at once."""
+    """A server that started before its setups could fit held nodes those setups waited for: it is not started until
+    a setup of its pool starts with it, and a setup that cannot fit with its server is dropped at once."""
     instances, pool, env = pool_fixture(tmp_path, demand=0)
     setup = tmp_path / ".env.setup"
     text = instances.read_text().replace(
@@ -367,8 +361,8 @@ def test_a_fused_pool_server_starts_only_with_a_setup_of_its_pool(tmp_path: path
 
 
 def test_a_fused_pool_server_that_ends_under_running_setups_is_replaced(tmp_path: pathlib.Path) -> None:
-    """The first server registers and dies without its EXIT trap: its file is removed, so no episode stripes onto a dead
-    URL, and a new server starts for the setup still running."""
+    """The first server registers and dies without its EXIT trap: its file is removed, so no episode stripes onto a
+    dead URL, and a new server starts for the setup still running."""
     instances, pool, env = pool_fixture(tmp_path, demand=0)
     crash = tmp_path / "crash.sh"
     crash.write_text(
@@ -386,7 +380,7 @@ def test_a_fused_pool_server_that_ends_under_running_setups_is_replaced(tmp_path
 
 def test_a_fused_pool_grows_on_free_nodes_while_its_setups_have_unstarted_episodes(tmp_path: pathlib.Path) -> None:
     """Under FUSED_REASSIGN=1, nothing queued and a free node: the pool whose setup reports unstarted episodes gets a
-    second server, which the setup then sees. FUSED_REASSIGN=0 (the default) only stops servers."""
+    second server, which the setup then sees."""
     instances, pool, env = pool_fixture(tmp_path, demand=5)
     done = run_launcher(instances, {**env, "FUSED_REASSIGN": "1"})
     assert done.returncode == 0, done.stderr
@@ -397,9 +391,8 @@ def test_a_fused_pool_grows_on_free_nodes_while_its_setups_have_unstarted_episod
 
 
 def test_a_launcher_started_as_a_step_hands_its_runs_the_jobs_cpus_not_the_steps(tmp_path: pathlib.Path) -> None:
-    """A launcher run as a one-CPU step (srun --overlap -c1) must not pass that step's CPU count or CPU binding to its
-    runs: a role srun without its own --cpu-bind applies the inherited SLURM_CPU_BIND, which pinned every inference
-    server and agent of a fused run to 2 of the node's 192 cores."""
+    """A launcher run as a one-CPU step (srun --overlap -c1) must not pass that step's CPU count or CPU binding to
+    its runs: a role srun without its own --cpu-bind applies the inherited SLURM_CPU_BIND."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
@@ -482,8 +475,8 @@ def test_the_job_stops_its_agents_a_reserve_before_its_end(left_s: int, stopped:
 
 @pytest.mark.skipif(shutil.which("taskset") is None, reason="needs taskset to own one CPU")
 def test_a_role_step_derives_its_thread_limit_from_the_cores_it_owns() -> None:
-    """srun --export=ALL hands a role step the batch shell's whole-node OMP_THREAD_LIMIT; a judge owning 24
-    cores must clamp at 24, not at the node's 192, or a 4 * omp_get_num_procs() team is not clamped."""
+    """srun --export=ALL hands a role step the batch shell's whole-node OMP_THREAD_LIMIT; a judge owning 24 cores
+    must clamp at 24, not at the node's 192, or a 4 * omp_get_num_procs() team is not clamped."""
     block = lines_between(CLUSTER / "run_cluster.sh", "ulimit -s ", "export OMP_THREAD_LIMIT=")
     script = f'{block}\necho "${{OMP_THREAD_LIMIT}}"'
     role = bash(f"exec taskset -c 0 bash -c {quote(script)} script --judge-node", env={"OMP_THREAD_LIMIT": "192"})
@@ -509,8 +502,7 @@ def test_serve_only_reads_the_agents_readiness_key_first() -> None:
 
 def test_a_second_gang_job_on_one_out_dir_names_every_file_by_its_gang_offset() -> None:
     """Two grade-under runs in one Slurm job (GANG_OFFSET) share SLURM_JOB_ID; a file named by the job id alone (the
-    judge EDF did) is removed by whichever run ends first, under the other run's next launch. The id is the run's
-    (HPCAGENT_BENCH_RUN_ID, so two fused runs differ too), else the job's."""
+    judge EDF did) is removed by whichever run ends first, under the other run's next launch."""
     script = (CLUSTER / "grade-under.sbatch").read_text()
     assert 'run="${HPCAGENT_BENCH_RUN_ID:-${SLURM_JOB_ID}}"' in script
     gang_part = script[script.index("gang_offset=${GANG_OFFSET:-0}") :]
@@ -522,8 +514,8 @@ def test_a_second_gang_job_on_one_out_dir_names_every_file_by_its_gang_offset() 
 
 
 def test_grade_under_cleanup_survives_a_relay_that_already_died(tmp_path: pathlib.Path) -> None:
-    """A gang relay that crashed mid-job fails its kill at EXIT; the trap must still remove the job's files
-    and leave the job's own exit status."""
+    """A gang relay that crashed mid-job fails its kill at EXIT; the trap must still remove the job's files and leave
+    the job's own exit status."""
     cleanup = lines_between(CLUSTER / "grade-under.sbatch", "cleanup() {", "}")
     leftover = tmp_path / "judge-1.edf.toml"
     leftover.write_text("x")
@@ -566,8 +558,8 @@ def test_serve_only_serves_from_the_inference_roles_derived_edf(
     tmp_path: pathlib.Path, nodes: str, mode: str, hooks: bool
 ) -> None:
     """The registered EDF forces NCCL_NET and the cxi / aws-ofi-nccl hooks, with which a single-node or replica
-    server fails building its tensor-parallel group; serve-only launches what an experiment launches, the
-    role's derived EDF, which drops them there and keeps them for a multi-node pp server."""
+    server fails building its tensor-parallel group; serve-only launches what an experiment launches, the role's
+    derived EDF."""
     text = (CLUSTER / "serve-only.sbatch").read_text()
     assert '--environment="${INFERENCE_CE_ENV' not in text
     assert '"${CONTAINER_SRUN_ARGS[@]}"' in lines_between(CLUSTER / "serve-only.sbatch", "srun --nodes=", '    "')
@@ -703,8 +695,8 @@ def test_staging_refuses_more_agents_than_the_pipelines_serve(tmp_path: pathlib.
 
 
 def test_staging_counts_a_repeated_key_as_the_job_sourcing_the_env_does(tmp_path: pathlib.Path) -> None:
-    """services.sbatch sources the env, so the LAST assignment of a key is the job's: a staged node count read from an
-    earlier one would allocate a job that refuses to start."""
+    """services.sbatch sources the env, so the LAST assignment of a key is the job's: a staged node count read from
+    an earlier one would allocate a job that refuses to start."""
     staged = tmp_path / ".env.some-setup"
     staged.write_text("INFERENCE_NODES=2\nAGENT_NODES=3\nJUDGE_NODES=1\nAGENT_NODES=1\n")
     done = bash(f"set -euo pipefail\n. {CLUSTER / 'setup_nodes.sh'}\nsetup_nodes {staged}")
@@ -733,9 +725,9 @@ def test_a_job_refuses_a_checkout_other_than_its_staged_commit(recorded: str, sn
 def test_the_batch_step_reads_head_over_a_commit_the_submitter_exported(
     tmp_path: pathlib.Path, role: str, recorded: str
 ) -> None:
-    """sbatch exports the submitting shell's environment: a HPCAGENT_BENCH_SNAPSHOT_COMMIT there must not stand in for
-    the checkout's HEAD in the batch step (it would pass the staged-commit check and stamp every row), while a role
-    step keeps the batch step's value."""
+    """sbatch exports the submitting shell's environment: a HPCAGENT_BENCH_SNAPSHOT_COMMIT there must not stand in
+    for the checkout's HEAD in the batch step (it would pass the staged-commit check and stamp every row), while a
+    role step keeps the batch step's value."""
     head = commit_tree(tmp_path)
     block = lines_between(RUN_CLUSTER, 'if [[ -n "${SLURM_JOB_ID:-}" ]] && (( $# == 0 ))', "fi")
     env = {"SLURM_JOB_ID": "1", "REPO_DIR": str(tmp_path), "HPCAGENT_BENCH_SNAPSHOT_COMMIT": "inherited"}
@@ -831,8 +823,8 @@ def test_node_step_cores_counts_cores_not_hardware_threads(tmp_path: pathlib.Pat
 
 
 def test_env_value_reads_the_last_assignment_of_a_key(tmp_path: pathlib.Path) -> None:
-    """env_layers.sh env_value is what the submit path reads a staged env with: a later assignment wins, as
-    sourcing the file reads it, and a key the file never sets reads empty."""
+    """env_layers.sh env_value is what the submit path reads a staged env with: a later assignment wins, as sourcing
+    the file reads it, and a key the file never sets reads empty."""
     env = tmp_path / "setup.env"
     env.write_text("A=1\nB=x=y\nA=2\n", encoding="utf-8")
     done = bash(
@@ -845,8 +837,8 @@ def test_env_value_reads_the_last_assignment_of_a_key(tmp_path: pathlib.Path) ->
 
 
 def test_lang_device_marks_offload_setups_and_gpu_languages() -> None:
-    """submit_common.sh lang_device is the device rule submit.sh stages variant names and prepare renders with:
-    gpu for an offload setup or a GPU language, else cpu."""
+    """submit_common.sh lang_device is the device rule submit.sh stages variant names and prepare renders with: gpu
+    for an offload setup or a GPU language, else cpu."""
     source = f". {CLUSTER / 'submit_common.sh'}; lang_device"
     assert bash(f"{source} c").stdout.strip() == "cpu"
     assert bash(f"{source} cuda").stdout.strip() == "gpu"

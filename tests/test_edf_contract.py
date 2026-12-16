@@ -1,19 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The EDF and the image's ENV PATH are one contract, so both are tested here.
-
-At run time PATH is the image's own ENV (the CE reads the /etc/environment build_common.ce_squash_mounted
-writes) with the launch venv in front: the ENTRYPOINT (containers/images/lib/launch_venv.sh) prepends it and names
-its python in HPCAGENT_BENCH_IMAGE_PYTHON. The CE applies an EDF's [env] AFTER the ENTRYPOINT, so an EDF that
-sets PATH, VIRTUAL_ENV or HPCAGENT_BENCH_IMAGE_PYTHON silently undoes the venv: every step then runs the image
-python, which imports none of the packages installed at launch.
-
-A missing PATH prefix has no diagnostic naming the cause -- it resolves to the distro copy and the run
-continues with the wrong compiler or the wrong MPI. Each prefix below is here because dropping it produced
-a real, silent failure. Without the spack MPICH in ``/opt/view/bin``, ``mpicc`` and ``mpiexec`` come from two
-different MPIs and every rank becomes its own COMM_WORLD of size 1: P processes each solving the whole
-problem, and nothing reports an error.
-"""
+"""The EDF and the image's ENV PATH are one contract, so both are tested here."""
 
 import pathlib
 import re
@@ -28,8 +15,8 @@ IMAGES = ROOT / "containers" / "images"
 #: Every judge and agent EDF of the images that start through the launch hook.
 LAUNCH_EDFS = sorted(IMAGES.glob("judge-agent-*/*.edf.toml.in"))
 
-#: Per image: the prefixes its ENV PATH must put ahead of the base image's (or of ``/usr/bin`` when it
-#: spells the whole PATH), why, and the directory its named toolchain (CC/CXX/FC) lives in.
+#: Per image: the prefixes its ENV PATH must put ahead of the base image's (or of ``/usr/bin`` when it spells the whole
+#: PATH), why, and the directory its named toolchain (CC/CXX/FC) lives in.
 IMAGE_TOOLCHAIN: dict[str, tuple[dict[str, str], str]] = {
     "judge-agent-amd": (
         {
@@ -83,8 +70,8 @@ def test_the_image_path_puts_its_toolchain_ahead_of_the_base(image: str) -> None
 
 
 def test_the_gh200_image_keeps_the_base_images_open_mpi_off_path() -> None:
-    """The NGC base ships HPC-X Open MPI in /usr/local/mpi/bin; on PATH it pairs an Open MPI mpicc
-    with an MPICH mpiexec, and P ranks each come up as their own COMM_WORLD of size 1."""
+    """The NGC base ships HPC-X Open MPI in /usr/local/mpi/bin; on PATH it pairs an Open MPI mpicc with an MPICH
+    mpiexec, and P ranks each come up as their own COMM_WORLD of size 1."""
     assert "/usr/local/mpi/bin" not in image_path("judge-agent-cuda")
 
 
@@ -103,11 +90,7 @@ def test_an_edf_starts_the_launch_hook_and_never_undoes_it(edf: pathlib.Path) ->
         assert env[var].startswith(toolchain), f"{edf_id(edf)}: {var}={env[var]!r} is not under {toolchain}"
     # MPICH inherits FI_PROVIDER and MPI_Init aborts.
     assert "FI_PROVIDER" not in env, edf
-    # The image's own dace must win over anything mounted from the host. dace is installed editable, so
-    # `import dace` resolves through a finder, and a plain DIRECTORY named `dace` on sys.path beats that finder,
-    # importing as an empty namespace package (__file__ None, no SDFG). The EDF's workdir is ${SCRATCH}, which
-    # holds the live extended checkout. PYTHONSAFEPATH drops the CWD, so the container does not depend on where
-    # the job starts.
+    # The image's own dace must win over anything mounted from the host. dace is installed editable.
     assert env.get("PYTHONSAFEPATH") == "1", (
         f"{edf_id(edf)}: PYTHONSAFEPATH=1 is missing: import dace from the workdir returns a broken "
         "namespace package shadowed by ${SCRATCH}/dace"
@@ -123,8 +106,7 @@ def test_rocm_libs_precede_the_distro_libdir(edf: pathlib.Path) -> None:
     assert edf_env(edf)["FI_MR_CACHE_MONITOR"] == "disabled"
 
 
-#: CSCS's NCCL-over-Slingshot settings (https://docs.cscs.ch/software/communication/nccl/). The EDF's ``[env]`` wins
-#: over the netstack hook, which sets ``NCCL_CROSS_NIC=0`` (docs/containers.md, job 754679).
+#: CSCS's NCCL-over-Slingshot settings (https://docs.cscs.ch/software/communication/nccl/).
 CSCS_RCCL_ENV = {
     "NCCL_NET": "AWS Libfabric",
     "NCCL_NET_GDR_LEVEL": "PHB",

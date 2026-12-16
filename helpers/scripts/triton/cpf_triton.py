@@ -1,16 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Dump a kernel's CPF canonical form and, where DaCe's Triton backend handles it, the Triton kernel it generates.
+"""Dump a kernel's CPF canonical form and, when supported, the generated Triton kernel.
 
-    python helpers/scripts/triton/cpf_triton.py --out WORK [--width 4] kernel...
-
-Per kernel, under ``WORK/<kernel>/``: ``canonical.<ext>`` (+ ``canonical_device.<ext>``), the CPF render of the
-GPU canonical SDFG with one ``// par`` / ``// seq`` hint per loop and map; ``triton.py``, the kernel text of the
-canonicalized, offloaded SDFG (without the CUDA tail of ``finalize_for_target``) after ``VectorizeGPUMultiDim`` compiled under ``compiler.backend=python`` and
-``compiler.python.tile_dialect=triton``; and ``summary.json``: the parallel form, each step's verdict, and whether
-the generated program matched the NumPy reference at preset S. ``WORK/summary.json`` collects every kernel. DaCe
-builds go to ``WORK/build``; a step that raises is recorded with its error, never fixed here.
-"""
+Usage: ``python helpers/scripts/triton/cpf_triton.py --out WORK [--width 4] kernel...``
+Writes canonical output, ``triton.py``, and per-kernel and combined ``summary.json``; DaCe builds go to ``WORK/build``."""
 
 import argparse
 import contextlib

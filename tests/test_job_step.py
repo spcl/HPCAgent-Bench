@@ -37,8 +37,7 @@ def run_job(
     **extra_env: str,
 ) -> subprocess.CompletedProcess[str]:
     """``script args`` with 4 tasks of 2 cores on 2 nodes under stubs: ``srun`` logs its options to ``srun.log`` and
-    runs its command; the interpreter logs its argv and launch environment to ``steps/<n>`` and exits 3 when its
-    argv contains ``failing``."""
+    runs its command."""
     stubs = tmp_path / "bin"
     steps = tmp_path / "steps"
     steps.mkdir()
@@ -89,15 +88,7 @@ def step_logs(tmp_path: pathlib.Path) -> list[dict[str, str]]:
 def test_grade_under_runs_every_shard_as_its_own_step_with_its_own_thread_limit_where_its_task_would_run(
     tmp_path: pathlib.Path, srun_help: str
 ) -> None:
-    """Shard r of 4 on 2 nodes: node r // 2, GPU slot r % 2, the first thread of the slot's two cores. Every step
-    survives a dead sibling whatever slurm.conf says (--kill-on-bad-exit=0 --oom-kill-step=0).
-
-    The batch shell's whole-node OMP_THREAD_LIMIT would loosen every graded child's memory cap by the stacks of
-    threads the shard does not own; the step re-derives it from its own cores, and reads its core count as its
-    shard's, not the node's the --overlap step asks for.
-
-    Slurm before 24.05 (ault's 20.11) rejects --oom-kill-step: an srun that does not list it launches every shard
-    without it."""
+    """Shard r of 4 on 2 nodes: node r // 2, GPU slot r % 2, the first thread of the slot's two cores."""
     done = run_job(
         tmp_path, "grade-under.sbatch", str(tmp_path / "w.jsonl"), str(tmp_path / "out"), srun_help=srun_help
     )
@@ -181,10 +172,7 @@ def test_an_srun_without_oom_kill_step_launches_every_shard_without_it(tmp_path:
 def test_a_failing_prepare_shard_stops_no_other_and_fails_the_job(
     tmp_path: pathlib.Path, failing: str, signalled: bool
 ) -> None:
-    """One rank whose kernel fails exits 1; under KillOnBadExit=1 in one step that killed every rank still
-    preparing. Each shard's own step finishes its share, and the job ends nonzero when any shard failed (the waves
-    wait on it afterany). Slurm's early signal (--signal in the header) stops the job before the time limit's own
-    kill, nonzero too: what is left undone fails the job."""
+    """One rank whose kernel fails exits 1; under KillOnBadExit=1 in one step that killed every rank still preparing."""
     if signalled:
         assert "#SBATCH --signal=B:USR1@" in (CLUSTER / "prepare.sbatch").read_text()
         wrapper = tmp_path / "signalled.sh"
@@ -230,8 +218,7 @@ def test_a_step_loads_its_runtimes_at_its_widest_domains_cores(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An uneven split, one core of the first NUMA domain and every CPU of the second: the step's team is the second
-    domain's physical cores, the count jobs.slot_width takes, so the wide slot's child narrows it rather than being
-    refused for a runtime loaded at the first domain's one core."""
+    domain's physical cores, the count jobs.slot_width takes."""
     domains = [sorted(cpus) for cpus in judge_scheduler.node_cpus().values() if cpus]
     if len(domains) < 2:
         pytest.skip("needs two NUMA domains")
@@ -263,8 +250,8 @@ def test_a_node_list_scontrol_could_not_read_ends_the_job_nonzero(
 
 
 def test_a_failed_baseline_begin_or_finish_does_not_stop_the_next_column(tmp_path: pathlib.Path) -> None:
-    """``set -e`` ended the sweep at the first column whose begin or finish step failed; every column runs, a
-    column whose begin failed is skipped (its earlier rows were not dropped), and the job ends nonzero."""
+    """``set -e`` ended the sweep at the first column whose begin or finish step failed; every column runs, a column
+    whose begin failed is skipped (its earlier rows were not dropped), and the job ends nonzero."""
     stubs = tmp_path / "bin"
     bash_stub(stubs, "srun", 'while [[ "$1" == --* ]]; do shift; done\nexec "$@"')
     fails = '[[ "$*" == *"--column numba "*"--phase begin"* || "$*" == *"--column cc "*"--phase finish"* ]] && exit 1'
@@ -328,9 +315,8 @@ def test_a_baseline_column_step_is_a_job_step_launch_with_absolute_paths(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A column's kernels run on the image's interpreter, so each step is a job_step launch (in the judge image under
-    JUDGE_EDF): ``-m hpcagent_bench job baseline``, the stack at its hard limit, the thread limit the step's own, a dead
-    task taking no other down. A relative ``--kernels-file`` is made absolute, since a container step starts in the
-    image's workdir. No step writes the OpenMP catalog: the image carries it."""
+    JUDGE_EDF): ``-m hpcagent_bench job baseline``, the stack at its hard limit, the thread limit the step's own,
+    a dead task taking no other down."""
     monkeypatch.setenv("BASELINE_COLUMNS", "dace_cpu_canon")
     # An exported terminal width must not hijack the column list: COLUMNS is bash's own name for it.
     monkeypatch.setenv("COLUMNS", "137")

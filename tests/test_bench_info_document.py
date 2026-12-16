@@ -1,8 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The translators' ``--bench-info`` JSON is :class:`~hpcagent_bench.emit_bridge.BenchInfoDocument`: what the
-harness writes reads back to the same bytes, and a document the producer would never write is refused where
-the translator reads it instead of being half-read."""
+"""The translators' ``--bench-info`` JSON is :class:`~hpcagent_bench.emit_bridge.BenchInfoDocument`: what the harness
+writes reads back to the same bytes, and a document the producer would never write is refused where the translator
+reads it instead of being half-read."""
 
 import json
 
@@ -21,8 +21,8 @@ MINIMAL = {"func_name": "k", "input_args": ["a", "N"], "array_args": ["a"]}
 
 
 def test_every_kernels_bench_info_reads_back_to_the_bytes_it_was_written_as() -> None:
-    """Every kernel, layout and ABI typing: a value that came back in another type (an int as a float, a
-    flag as an int, a domain bound widened) or a block that came back filled in would change the bytes."""
+    """Every kernel, layout and ABI typing: a value that came back in another type (an int as a float, a flag as an
+    int, a domain bound widened) or a block that came back filled in would change the bytes."""
     for key in sorted(KERNELS):
         spec = BenchSpec.load(key)
         for config in (None, *spec.configurations):
@@ -32,8 +32,8 @@ def test_every_kernels_bench_info_reads_back_to_the_bytes_it_was_written_as() ->
 
 
 def test_the_text_is_spelled_as_json_dumps_spells_the_document() -> None:
-    """The framework cache fingerprints these bytes, so they stay :func:`json.dumps`'s spelling of the
-    document (spaced separators, ASCII escapes), not pydantic's compact one."""
+    """The framework cache fingerprints these bytes, so they stay :func:`json.dumps`'s spelling of the document
+    (spaced separators, ASCII escapes), not pydantic's compact one."""
     spec = BenchSpec.load("gemm")
     document = bench_info_document(spec)
     text = document.text()
@@ -42,8 +42,8 @@ def test_the_text_is_spelled_as_json_dumps_spells_the_document() -> None:
 
 
 def test_an_unknown_key_or_a_missing_required_field_is_refused() -> None:
-    """A key outside the format, at any level, is a producer the reader does not know; ``func_name``,
-    ``input_args`` and ``array_args`` are what an emit cannot be done without."""
+    """A key outside the format, at any level, is a producer the reader does not know; ``func_name``, ``input_args``
+    and ``array_args`` are what an emit cannot be done without."""
     BenchInfoDocument.model_validate({"benchmark": MINIMAL})
     for bad in (
         {**MINIMAL, "shapes": {"a": "(N,)"}},

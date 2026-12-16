@@ -36,8 +36,8 @@ def test_a_family_name_resolves_to_whichever_flavour_is_installed(monkeypatch: p
 
 
 def test_detect_backend_probes_path_rather_than_assuming(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A login node has podman and no dockerd; a laptop often has the reverse. Detection asks
-    the machine instead of trusting the constant."""
+    """A login node has podman and no dockerd; a laptop often has the reverse. Detection asks the machine instead of
+    trusting the constant."""
     monkeypatch.setattr(containers.shutil, "which", lambda name: "/usr/bin/" + name if name == "docker" else None)
     assert containers.detect_backend() == R.DOCKER
     monkeypatch.setattr(containers.shutil, "which", lambda name: None)
@@ -50,8 +50,8 @@ def test_detect_backend_probes_path_rather_than_assuming(monkeypatch: pytest.Mon
 
 
 def test_resolve_backend_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
-    # PATH is pinned so the family fallback is deterministic rather than a property of whichever
-    # runtime this developer happens to have installed.
+    # PATH is pinned so the family fallback is deterministic rather than a property of whichever runtime this developer
+    # happens to have installed.
     monkeypatch.setattr(containers.shutil, "which", lambda name: "/usr/bin/" + name)
     assert containers.resolve_backend(R.PODMAN) == R.PODMAN  # explicit wins
     monkeypatch.setenv("HPCAGENT_BENCH_RUNTIME_BACKEND", "docker")
@@ -62,8 +62,8 @@ def test_resolve_backend_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_config_rejects_an_unknown_backend() -> None:
-    # "singularity" is a Harbor PROVIDER name, not a backend this factory spells (apptainer is);
-    # neither it nor an unsupported runtime may silently resolve to a neighbouring one.
+    # "singularity" is a Harbor PROVIDER name, not a backend this factory spells (apptainer is); neither it nor an
+    # unsupported runtime may silently resolve to a neighbouring one.
     for dropped in ("singularity", "udocker", "shifter"):
         with pytest.raises(pydantic.ValidationError):
             config.set_override("runtime.backend", dropped)
@@ -102,8 +102,8 @@ def stub_installer(
 @pytest.mark.parametrize(
     ("bash_returncodes", "attempts", "expected", "bash_calls", "expected_sleeps"),
     [
-        # A mirror blip is retried in a FRESH process; upstream's own loop cannot recover from this. Backoff grows
-        # and does NOT sleep after the attempt that succeeded.
+        # A mirror blip is retried in a FRESH process; upstream's own loop cannot recover from this. Backoff grows and
+        # does NOT sleep after the attempt that succeeded.
         ([2, 2, 0], 4, 0, 3, [5, 10]),
         # Exhausting the attempts still surfaces the real failure -- never a false success -- with no trailing sleep.
         ([2, 2, 2], 3, 2, 3, [5, 10]),
@@ -177,11 +177,8 @@ def test_clean_partial_install_never_touches_a_preexisting_path(tmp_path: pathli
 
 
 def test_ce_stays_its_own_family_even_though_it_is_podman_underneath() -> None:
-    """CSCS Alps' container engine is podman with SquashFS layers and Cray-tuned OCI hooks, so on
-    runtime alone it belongs in the ``oci`` family. It is kept separate on purpose: ``oci`` is
-    what a user selects to mean "whatever this machine has", and it must never resolve to the one
-    backend with no local launch form, which fails without an EDF and only inside an allocation.
-    The runtime is shared; the launch contract is not."""
+    """CSCS Alps' container engine is podman with SquashFS layers and Cray-tuned OCI hooks, so on runtime alone it
+    belongs in the ``oci`` family."""
     spellings = containers.load_backends()
     assert containers.family_members(R.OCI) == (R.DOCKER, R.PODMAN)
     assert containers.family_members(R.CE) == (R.CE,)

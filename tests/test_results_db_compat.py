@@ -1,9 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A results database written by 0.2.1 is read, merged and extracted by this release, and a file this release writes
-holds the 0.2.1 schema plus the tables created on demand (results_schema.LAZY_TABLES), which a 0.2.1 merge refuses as
-foreign, and the columns later versions added (migrate.ADDED), less the tables they dropped (migrate.DROPPED). The file is
-migrated first (``hpcagent-bench results migrate``): readers accept only the current schema."""
+holds the 0.2.1 schema plus the tables created on demand (results_schema.LAZY_TABLES)."""
 
 import concurrent.futures
 import contextlib
@@ -21,8 +19,8 @@ from hpcagent_bench.results import migrate
 from hpcagent_bench.stats import palette
 from hpcagent_bench.support.collect import canon_db
 
-#: Written by HPCAgent-Bench 0.2.1 (``tests/data/make_results_v021.py``): three graded requests and canon rows naming
-#: a kept column, removed ones (``jax_cpu``, ``pythran``) and one a plugin now registers.
+#: Written by HPCAgent-Bench 0.2.1 (``tests/data/make_results_v021.py``): three graded requests and canon rows naming a
+#: kept column, removed ones (``jax_cpu``, ``pythran``) and one a plugin now registers.
 V021_DB = paths.ROOT / "tests" / "data" / "results-v0.2.1.db"
 
 

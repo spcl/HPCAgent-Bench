@@ -1,26 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""If-conversion for the Pluto emission: a value-dependent ``if`` inside a loop becomes predicated
-assignments, ``t = c ? e : t``, so the loop keeps an affine domain and stays inside a scop.
-
-A scop may not contain an ``if`` whose condition reads an array element or a float: clan cannot
-put it in the iteration domain, so the whole enclosing loop (an argmax, a conditional sum) would
-fall outside the scop. A ternary is part of the
-statement's expression, which Pluto treats as an opaque read, so the domain stays affine.
-
-Two forms, both exact:
-
-* INLINE. When no test of the ``if`` reads anything its branches write, every assignment is guarded
-  by the conjunction of its tests, evaluated in place, in source order. No new variable, so the
-  loop's parallelism is untouched.
-* FLAGGED. Otherwise re-evaluating a test after an earlier branch assignment could read the new
-  value (an argmax tests ``a[i] > x`` and then writes ``x``). Each test is evaluated ONCE, where the
-  ``if`` stood, into an integer flag, and every assignment is guarded by flags alone. The flags are
-  scalars written every iteration, so Pluto sees their dependence and keeps that loop in order.
-
-An ``if`` whose branches hold anything but assignments and nested ``if``s (a ``break``, a loop, a
-call statement) is left as it is, and stays outside the scop.
-"""
+"""If-conversion for the Pluto emission: a value-dependent ``if`` inside a loop becomes predicated assignments, ``t = c
+?"""
 
 import ast
 import copy
@@ -85,8 +66,8 @@ def tests_read(stmts: Iterable[ast.stmt]) -> set[str]:
 
 
 def convertible(stmts: Iterable[ast.stmt]) -> bool:
-    """True when every statement is a single-target assignment, an augmented one, a ``pass``, or a
-    nested ``if`` of the same kind."""
+    """True when every statement is a single-target assignment, an augmented one, a ``pass``, or a nested ``if`` of the
+    same kind."""
     for stmt in stmts:
         if isinstance(stmt, ast.Assign):
             if len(stmt.targets) != 1 or base_name(stmt.targets[0]) is None:
@@ -122,7 +103,7 @@ def negate(test: ast.expr) -> ast.expr:
 
 
 def predicated(stmt: ast.stmt, guard: ast.expr) -> ast.Assign:
-    """``stmt`` (an assignment) as ``target = guard ? value : target``."""
+    """``stmt`` (an assignment) as ``target = guard ?"""
     target: ast.expr
     value: ast.expr
     if isinstance(stmt, ast.AugAssign):

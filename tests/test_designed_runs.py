@@ -27,8 +27,8 @@ def states_of(runs: pd.DataFrame, setup: str, kernel: str) -> list[RunState]:
 
 
 def test_every_planned_cell_counts_its_solved_owed_and_unsolved_runs() -> None:
-    """The stub fixes each cell's outcomes; reading them back any other way means an episode was
-    classified wrong or lost."""
+    """The stub fixes each cell's outcomes; reading them back any other way means an episode was classified wrong or
+    lost."""
     runs = population_answers.designed_runs(stub.stub_observations())
     for (setup, kernel), plan in stub.PLAN.items():
         states = states_of(runs, setup, kernel)
@@ -46,8 +46,8 @@ def cell_of(runs: pd.DataFrame, setup: str, kernel: str) -> pd.DataFrame:
 
 
 def test_a_setup_name_with_a_dot_keeps_its_slot_and_its_name() -> None:
-    """``-t1.5`` put a dot in the setup name: the episode id then parsed as no label, every run of the
-    temperature study landed in slot 1, and the observations named the setup ``...-t1``."""
+    """``-t1.5`` put a dot in the setup name: the episode id then parsed as no label, every run of the temperature
+    study landed in slot 1, and the observations named the setup ``...-t1``."""
     label = "temperature3-qwen38-c-t1.5.n0.p41.w41.s7"
     assert record_identity.slot_of(label) == 7
     assert record_identity.setup_of(label) == "temperature3-qwen38-c-t1.5"

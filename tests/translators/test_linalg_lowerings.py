@@ -1,11 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Numerical validation of the np.linalg.{norm,lstsq} lowerings.
-
-Both expanders emit a numpy-style loop nest; exec it against numpy
-buffers and compare to numpy's reference (the same single-source-of-
-truth approach as ``test_sparse_matvec``).
-"""
+"""Numerical validation of the np.linalg.{norm,lstsq} lowerings."""
 
 import ast
 from collections.abc import Callable
@@ -19,9 +14,7 @@ from tests.translators.source_module import run_source
 
 
 def is_alloc_marker(s: ast.stmt) -> bool:
-    """``X = __hpcagent_bench_zeros__()`` -- a C deferred-malloc directive, not
-    executable Python. The tests pre-allocate these buffers in ``scope``,
-    so the marker is stripped before exec."""
+    """``X = __hpcagent_bench_zeros__()`` -- a C deferred-malloc directive, not executable Python."""
     return (
         isinstance(s, ast.Assign)
         and isinstance(s.value, ast.Call)
@@ -87,8 +80,6 @@ def scaled_b() -> ast.expr:
 def test_lstsq_square_binop_b_materialized(
     b_node: Callable[[], ast.expr], scope_extra: dict[str, object], scale: float, temp: str | None
 ) -> None:
-    """gmres passes ``beta * e1[:m]`` -- a BinOp b is materialized to a
-    fresh temp vector (registered in fresh_local_allocs) before the solve; a bare name b is solved as it is."""
     y, A, b, fla = solve_(6, b_node, scope_extra)
     assert np.allclose(y, np.linalg.solve(A, scale * b))
     if temp is not None:

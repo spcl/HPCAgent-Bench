@@ -1,11 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One driver for the ``*_outputs.json`` corpus-hygiene sweeps (``check_small_outputs``, ``check_noise_outputs``).
+"""Shared driver for the ``check_small_outputs`` and ``check_noise_outputs`` sweeps.
 
-Both sweeps share a shape: per kernel, ``{output: {precision: [class, ...]}}`` held against the recorded file under the
-kernel's current task fingerprint. ``check`` measures every kernel whose fingerprint moved (all with ``--all``), lists the
-known cases, fails on an unrecorded one, and ``--write`` records what was measured. The per-output ``classify`` and the
-per-kernel ``measure`` stay in each check; the known-cases file and the sweep around it live here once."""
+Compares per-kernel ``{output: {precision: [class, ...]}}`` against the recorded file keyed by
+``measured_fingerprint``; ``check`` measures moved kernels (all with ``--all``), reports known
+cases, fails on new ones and ``--write`` records measurements."""
 
 import argparse
 import concurrent.futures

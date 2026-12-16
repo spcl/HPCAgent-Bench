@@ -1,6 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The grading slot of a native call: its CPUs, NUMA binding, thread teams, memory caps, launch environment and device visibility."""
+"""The grading slot of a native call: its CPUs, NUMA binding, thread teams, memory caps, launch environment and device
+visibility.
+"""
 
 import contextlib
 import ctypes
@@ -102,15 +104,17 @@ PROC_STATUS = pathlib.Path("/proc/self/status")
 
 
 def reset_peak_rss() -> None:
-    """Reset the peak-RSS mark to the current RSS, so the next reading is this process's own growth rather than a
-    high-water mark the fork inherited; a no-op where the kernel offers no reset."""
+    """Reset the peak-RSS mark to current RSS so the next reading is this process's own growth, not an inherited
+    high-water mark; no-op where unsupported.
+    """
     with contextlib.suppress(OSError):
         CLEAR_REFS.write_text("5", encoding="ascii")
 
 
 def peak_rss() -> int:
-    """The peak RSS since the last :func:`reset_peak_rss`, in ``ru_maxrss`` units: ``VmHWM`` where ``/proc`` has it,
-    else ``ru_maxrss`` (which no reset touches)."""
+    """Peak RSS since the last :func:`reset_peak_rss` in ``ru_maxrss`` units: ``VmHWM`` where available, else
+    ``ru_maxrss`` (which reset does not touch).
+    """
     import resource  # POSIX-only, imported where used as everywhere in this module
 
     with contextlib.suppress(OSError):
@@ -151,10 +155,9 @@ NARROWING_ENV: dict[str, str] = {"amd": "ROCR_VISIBLE_DEVICES", "nvidia": "CUDA_
 
 
 def restrict_visible_device(env: MutableMapping[str, str], index: int | None, vendor: str | None = None) -> str:
-    """Narrow ``env`` so a grading child reaches exactly one GPU; returns that device's id.
-
-    Needed because events and ``deviceSynchronize`` are per device. The pinned index is a position in the inherited
-    list. Call in the child before any device runtime loads (hence the device path spawns)."""
+    """Narrow ``env`` so a grading child reaches exactly one GPU and return its pinned device id. The pinned index is a
+    position in the inherited list; call in the child before any device runtime loads.
+    """
     inherited = osinfo.inherited_visible(env)
     devices = [d.strip() for d in inherited.split(",") if d.strip()]
     slot = index or 0
@@ -174,9 +177,9 @@ def device_ordinal(device: str) -> int:
 
 
 def grading_cpus(slot: int | None) -> set[int]:
-    """The logical CPUs a timed child may use: one SMT thread per physical core within ``slot``'s share.
-
-    Pinning (not a thread count) because TBB and do-concurrent runtimes size themselves from the affinity mask."""
+    """Logical CPUs a timed child may use: one SMT thread per physical core within ``slot``'s share. Pinning (not a
+    thread count) is required because TBB and do-concurrent size themselves from the affinity mask.
+    """
     affinity = os.sched_getaffinity(0)
     groups: dict[str, int] = {}
     for cpu in affinity:
@@ -213,11 +216,9 @@ def numa_nodes(cpus: set[int]) -> set[int]:
 
 
 def bind_memory(nodes: set[int]) -> bool:
-    """Place every page this process faults in from now on on ``nodes`` only (``set_mempolicy(MPOL_BIND)``): a
-    timed kernel always reads memory of its own cores' NUMA domain.
-
-    Pages already resident stay where they are. True when set; False (policy unchanged) off Linux, for an empty
-    set, or when the kernel refuses."""
+    """Bind every page faulted from now on to ``nodes`` (``set_mempolicy(MPOL_BIND)``) so timed kernels read local NUMA
+    memory; resident pages stay put. Returns True when set, False off Linux, for an empty set, or when refused.
+    """
     number = SET_MEMPOLICY_SYSCALL.get(osinfo.machine())
     if not osinfo.IS_LINUX or number is None or not nodes:
         return False
@@ -239,9 +240,9 @@ CHILD_BIND_ENV: Mapping[str, str] = {"OMP_PROC_BIND": "close", "OMP_PLACES": "co
 
 
 def check_grading_width(cpus: set[int], slot: int | None) -> None:
-    """Refuse to time a child on fewer cores than its slot owns. The launch's ``OMP_NUM_THREADS`` names one slot's
-    width (``run_cluster.sh``, a job step), or every core of a process that grades on all of them as well as on its
-    slots (a test run, a local judge), which the slots split."""
+    """Refuse to time a child on fewer cores than its slot owns. ``OMP_NUM_THREADS`` names one slot's width in a job
+    step, or every core of a process grading both on all cores and on its slots (tests, local judge).
+    """
     launched = os.environ.get(LAUNCH_WIDTH_ENV, "")
     if not launched.isdigit():
         return
@@ -271,16 +272,11 @@ def check_slot_cores() -> None:
 
 
 def check_loaded_team(team: int) -> None:
-    """Team == slot: every threaded runtime already loaded in this child (OpenMP, BLAS) runs ``team`` threads, the
-    slot's cores (fewer for a measurement that asks for fewer), before the first call; one that cannot is refused.
-
-    The runtime read ``OMP_NUM_THREADS`` when the judge loaded it, so the launch names one slot's width
-    (``run_cluster.sh``, a job step) and the child's own env comes too late. A process that grades on every core
-    and on its slots too (a test run, a local judge) loads wider: the team is narrowed to the slot's, since a
-    team wider than the slot oversubscribes its cores and libgomp, which sized its spin throttle on the judge's
-    whole mask, spins at each barrier through the scheduler's slices. A narrower one cannot be raised: in a forked
-    child of a used pool that hangs. A runtime built for fewer threads than the slot (OpenBLAS's ``NUM_THREADS``)
-    runs all it can, the team no launch can widen."""
+    """Require every loaded threaded runtime (OpenMP, BLAS) to run the slot's ``team`` threads (or fewer if the
+    measurement asks less) before the first call; refuse one that cannot. Runtimes read ``OMP_NUM_THREADS`` at judge
+    load, and a wider inherited team is narrowed to avoid oversubscription and libgomp spin penalties; a narrower pool
+    cannot be raised in a fork child and runs what it can.
+    """
     for runtime in flags.loaded_threaded_runtimes():
         if runtime.team() > team:
             runtime.set_team(team)
@@ -297,19 +293,12 @@ PARALLEL_BODY = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
 
 
 def pin_loaded_teams(cpus: set[int], team: int) -> None:
-    """Pin thread ``t`` of every loaded OpenMP runtime's team to core ``t`` of ``cpus`` (ascending), the master
-    included: one parallel region of ``team`` threads in which each thread binds itself.
-
-    As under ``OMP_PROC_BIND``, a thread the master starts later (``std::thread``, a pthreads BLAS pool) inherits
-    the master's one core; unlike it, ``omp_get_num_procs`` (the calling thread's CPUs here, as the runtime loaded
-    without places) answers 1, while ``omp_get_max_threads`` stays the team. A floating master was measured worse:
-    woken onto a worker's core, it timed two threads on one core.
-
-    The judge loads its runtime (numpy's OpenMP OpenBLAS) before it forks, when :data:`CHILD_BIND_ENV` is not set,
-    so that runtime binds nothing and the child's team floats over the slot's cores. Both GNU libgomp and LLVM
-    libomp reuse a region's pool threads in team order for every later region of at most ``team`` threads, so each
-    keeps its core through the timed reps. A runtime without the GNU entry point (``libnvomp``) is left as it
-    loaded; one loaded after this call reads :data:`CHILD_BIND_ENV`. A thread that could not bind is refused."""
+    """Pin thread ``t`` of every loaded OpenMP team to ``cpus[t]`` (master included) via one parallel region with
+    self-binding. Later threads inherit the master's core; ``omp_get_num_procs`` reports 1 while max threads stays
+    ``team``, and a floating master was measured worse. The judge's pre-fork runtime binds nothing so child teams float;
+    GNU libgomp and LLVM libomp reuse pool threads in team order, keeping cores across timed reps. ``libnvomp`` is left
+    as loaded; runtimes loaded later read :data:`CHILD_BIND_ENV`. Unbindable threads are refused.
+    """
     cores = sorted(cpus)
     for path in openmp_runtimes.mapped_runtimes():
         try:
@@ -326,8 +315,9 @@ def pin_loaded_teams(cpus: set[int], team: int) -> None:
 
 
 def pin_team(library: ctypes.CDLL, cores: Sequence[int], team: int) -> list[int] | None:
-    """Run one ``team``-thread region of OpenMP runtime ``library`` in which thread ``t`` binds itself to
-    ``cores[t]``; the members that bound, sorted. None when the runtime has no ``GOMP_parallel``."""
+    """Run one ``team``-thread region of OpenMP runtime ``library`` binding thread ``t`` to ``cores[t]``; returns sorted
+    bound members, or None without ``GOMP_parallel``.
+    """
     try:
         parallel, thread_num = library["GOMP_parallel"], library["omp_get_thread_num"]
     except AttributeError:
@@ -354,9 +344,7 @@ class NumbaParallel(Protocol):
 
     NUM_THREADS: int
 
-    def set_num_threads(self, n: int) -> None:
-        """Set Numba's thread count."""
-        ...
+    def set_num_threads(self, n: int) -> None: ...
 
 
 class NumbaConfig(Protocol):
@@ -372,11 +360,10 @@ class NumbaPackage(Protocol):
 
 
 def size_loaded_numba_pool(team: int) -> None:
-    """Size an already-loaded numba pool to the slot's ``team`` without starting a thread.
-
-    A forked child inherits the parent's pool size, so the env var comes too late; ``set_num_threads`` would launch
-    the pool, which the seal refuses. A pool the parent already launched cannot be resized: its threads are masked
-    to ``team`` instead."""
+    """Size an already-loaded numba pool to the slot's ``team`` without starting threads. Forked children inherit the
+    parent's pool size, the env var comes too late, and ``set_num_threads`` would launch a pool the seal refuses; an
+    already launched pool is masked to ``team`` instead.
+    """
     loaded = sys.modules.get("numba.np.ufunc.parallel")
     if loaded is None:
         return
@@ -425,10 +412,10 @@ def thread_stack_reserve() -> int:
 
 
 def launch_env_problems() -> list[str]:
-    """What this process's launch lacks of the OpenMP environment it grades under; empty when nothing.
-
-    The runtimes read ``OMP_STACKSIZE`` and ``OMP_THREAD_LIMIT`` once when they load (at ``import numpy``), so the
-    outermost launch must set them (:func:`flags.openmp_launch_env`); the main stack must be at its hard limit."""
+    """What this process's launch lacks of the grading OpenMP environment, empty when complete. Runtimes read
+    ``OMP_STACKSIZE`` and ``OMP_THREAD_LIMIT`` once at import, so the outermost launch must set them and the main stack
+    must be at its hard limit.
+    """
     import resource
 
     soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
@@ -485,10 +472,10 @@ def held_input_bytes(src: Mapping[str, KernelValue], template: Mapping[str, Kern
 
 @contextlib.contextmanager
 def call_memory_cap(held_bytes: int, memory_gb: float = 0.0) -> Generator[None]:
-    """The kernel's cap for one call on inputs drawn beside the template (a per-rep draw, a held-out case).
-
-    The armed base plus ``held_bytes`` plus the larger of ``memory_gb`` and the grade's allowance; the previous cap
-    comes back after. A no-op when no cap is armed."""
+    """Kernel memory cap for one call on inputs drawn beside the template (per-rep draw, held-out case): armed base plus
+    ``held_bytes`` plus the larger of ``memory_gb`` and the grade's allowance, restored afterward; no-op when no cap is
+    armed.
+    """
     if KERNEL_CAP is None or MEMORY_CAP_BASELINE is None:
         yield
         return
@@ -581,16 +568,16 @@ def blind_devices() -> None:
 
 
 def host_only_grade(device: bool) -> bool:
-    """Whether this grade must not reach a GPU at all: the CPU-track refusal test.
-
-    Not ``not device``: OpenMP-offload setups and host-resident python setups declaring a GPU keep their devices."""
+    """Whether this grade must not reach a GPU at all (the CPU-track refusal test). Not simply ``not device``:
+    OpenMP-offload and host-resident python setups declaring a GPU keep devices.
+    """
     return not device and not languages_offload.offload_model() and setup_declared_host_only() is not False
 
 
 def mapped_device_runtimes(exclude: Sequence[str] = ()) -> tuple[str, ...]:
-    """The :data:`DEVICE_RUNTIME_SONAMES` mapped into this process now (from ``/proc/self/maps``), minus ``exclude``.
-
-    ``exclude`` is what the parent had mapped before forking. Empty when ``/proc`` is unreadable."""
+    """The :data:`DEVICE_RUNTIME_SONAMES` mapped in this process now from ``/proc/self/maps``, minus ``exclude``
+    (already mapped by the parent); empty when ``/proc`` is unreadable.
+    """
     ignored = set(exclude)
     try:
         lines = pathlib.Path("/proc/self/maps").read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
@@ -609,11 +596,10 @@ def mapped_device_runtimes(exclude: Sequence[str] = ()) -> tuple[str, ...]:
 
 
 def fork_child_threads() -> int:
-    """How many threads a fork child of this process runs right after the fork.
-
-    One, unless a library restarts its pool in every fork child (``pthread_atfork``): scipy.fft's pocketfft pool
-    does once scipy.fft is imported, and the seal's ``unshare`` then refuses the child with EINVAL. Counted, not
-    looked up by library name, so a pool nobody listed is caught too."""
+    """Threads a fork child of this process has right after fork. One unless a library restarts its pool in every fork
+    child (scipy.fft's pocketfft does once imported), which the seal's ``unshare`` refuses with EINVAL; counted rather
+    than name-matched so unlisted pools are caught.
+    """
     read_end, write_end = os.pipe()
     with warnings.catch_warnings():
         # The child only counts its threads and exits: it calls into no pool the parent's threads held.
@@ -631,9 +617,10 @@ def fork_child_threads() -> int:
 
 
 def openmp_runtime_gate() -> None:
-    """Hold this grading child to one OpenMP runtime: a second one raises :class:`OpenMPRuntimeConflict` (a
-    judge/image fault, ``harness_fault``). Enforced only where the host has OpenMP contexts; elsewhere the runtimes
-    are named on stderr. An ``nvc -mp`` grade maps libnvomp alone in the nvhpc context (its BLAS included)."""
+    """Hold this grading child to one OpenMP runtime, raising :class:`OpenMPRuntimeConflict` (a judge/image fault) for a
+    second. Enforced where the host has OpenMP contexts; elsewhere runtimes are named on stderr. An ``nvc -mp`` grade
+    maps libnvomp alone in the nvhpc context.
+    """
     runtimes = openmp_runtimes.mapped_runtimes()
     if len(runtimes) < 2:
         return

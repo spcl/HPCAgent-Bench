@@ -1,9 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Paper figures embed Liberation Sans for text and mathtext and Liberation Mono for code, and no other font.
-
-Reproducer: style.apply() set no font family, so every bench figure embedded matplotlib's DejaVu Sans.
-"""
+"""Reproducer: style.apply() set no font family, so every bench figure embedded matplotlib's DejaVu Sans."""
 
 import pathlib
 import re

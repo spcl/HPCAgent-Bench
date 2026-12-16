@@ -1,23 +1,16 @@
 #!/usr/bin/env python3
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Strict launcher-local YAML experiment compiler: one concrete selected run.
+"""Strict launcher-local YAML experiment compiler for one run.
 
-A run file names ``base`` (an ``experiments.yaml`` experiment), ``kernels`` (exactly one of
-``tag`` or ``file``), ``models`` and, optionally, ``languages``, ``packets``, ``harnesses``,
-``temperatures``, scalar pins, ``resources``, ``scheduler`` and ``settings`` (nested keys matching
-``config.yaml``).
+A run file names ``base``, ``kernels`` (one of ``tag`` or ``file``), ``models`` and optional
+selections/pins/``resources``/``scheduler``/``settings``.
 
 ``python -m hpcagent_bench.cluster.experiment compile FILE --launch LAUNCH --overlay OVERLAY``
 
-writes ``LAUNCH`` (shell assignments the launcher sources) and ``OVERLAY`` (typed YAML preserving
-explicit values, literal ``${...}``, lists/maps and ``false``/``0``/``null`` with round-trip
-equality). Anything invalid raises a meaningful error naming file and field, before any staging or
-submission. Compiler state is immutable. A value under a secret- or carrier-named key
-(``*_API_KEY``, ``*_KEY_ENV``, ``*_KEY_FILE``, ``passwd``, ...) is refused unless it is empty or a
-key-var reference (``${VAR}``, ``VAR``, ``VAR*``): hosted keys travel by reference, never by
-material. A bare alphanumeric string is indistinguishable from a variable name, so material spelled
-like one would pass that check: never write key material in a run file.
+writes shell assignments and typed overlay YAML preserving explicit spellings; invalid input fails
+naming file and field. Secret- or carrier-named keys accept only empty values or key-var references
+(hosted keys travel by reference, never by material).
 """
 
 import argparse

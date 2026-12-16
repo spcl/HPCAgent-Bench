@@ -1,12 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""hpcagent_bench/cluster/submit.sh from an explicit experiment YAML: every setup of a wave is
-staged from one compiled run and differs from its siblings only in the setup's own keys.
-
-The submitter runs from a temp copy of the studies files it reads, generating problems from this
-checkout's corpus, so a test never rewrites the checkout's setup envs. A stub ``sbatch`` records its
-arguments and environment; nothing reaches Slurm.
-"""
+"""hpcagent_bench/cluster/submit.sh from an explicit experiment YAML: every setup of a wave is staged from one
+compiled run and differs from its siblings only in the setup's own keys."""
 
 import collections
 import json
@@ -69,9 +64,9 @@ SETUP_KEYS = frozenset(
 #: Two fx40 kernels: enough to tell a subset from the tag.
 SUBSET = ("fuse_diamond", "tsvc_2_s115")
 
-#: The submitter's knobs, cleared so each run sees only what its test sets: the YAML-owned run
-#: selection (now set through --experiment, never the environment) and every layer the scheduler
-#: resolution reads (flag, environment, system).
+#: The submitter's knobs, cleared so each run sees only what its test sets: the YAML-owned run selection (now set
+#: through --experiment, never the environment) and every layer the scheduler resolution reads (flag, environment,
+#: system).
 KNOBS = frozenset(
     {
         *[
@@ -136,11 +131,10 @@ def tree(root: pathlib.Path) -> pathlib.Path:
 JOB_ENV = {"HPCAGENT_BENCH_HARDWARE": "mi300", "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4"}
 
 #: The scheduler keys every run starts from: no wave prepare job, which has a test of its own (test_submit_waves.py).
-#: One job per setup: the tests here read each setup's own sbatch call (the fused default: test_submit_file_isolation).
 DEFAULT_SCHEDULER: dict[str, object] = {"prepare": 0, "fused": 0}
 
-#: The explicit run every test submits unless it names its own: one model over the fx40 tag as
-#: study ``wave`` (recorded under the tag, like the old TAG-laid runs).
+#: The explicit run every test submits unless it names its own: one model over the fx40 tag as study ``wave`` (recorded
+#: under the tag, like the old TAG-laid runs).
 DEFAULT_RUN: dict[str, object] = {
     "base": "experiment",
     "kernels": {"tag": "fx40"},
@@ -151,7 +145,7 @@ DEFAULT_RUN: dict[str, object] = {
 }
 
 #: Where the experiment YAML names each run key a test passes by its old environment spelling: the YAML is the only
-#: channel of a run key, ``submit`` writes these knobs into it. ``SUBMIT`` is the ``--submit`` flag.
+#: channel of a run key, ``submit`` writes these knobs into it.
 KNOB_YAML: dict[str, tuple[str, ...]] = {
     "STAMP": ("stamp",),
     "SETUP_SUFFIX": ("setup_suffix",),
@@ -211,11 +205,9 @@ def submit(
     ambient: dict[str, str] | None = None,
     **knobs: str | None,
 ) -> subprocess.CompletedProcess[str]:
-    """The copied submit.sh over ``run`` (a mapping over ``DEFAULT_RUN``, or a YAML path; the default
-    run when None), with the job ``flags`` (--experiment is added automatically, plus --system,
-    --account, --partition, --nice, --submit) as its arguments, optionally starting at ``cwd``. A knob that is a
-    run key (:data:`KNOB_YAML`) goes into the YAML and ``SUBMIT="1"`` adds ``--submit``. Any other knob is
-    environment, and so is everything in ``ambient``, which the YAML must override or ignore."""
+    """The copied submit.sh over ``run`` (a mapping over ``DEFAULT_RUN``, or a YAML path; the default run when None),
+    with the job ``flags`` (--experiment is added automatically, plus --system, --account, --partition, --nice,
+    --submit) as its arguments, optionally starting at ``cwd``."""
     if run is None:
         run = DEFAULT_RUN
     submits = knobs.pop("SUBMIT", None) == "1"
@@ -342,8 +334,8 @@ def test_a_kernels_file_setup_owes_exactly_its_kernels_under_its_own_file_names(
 
 
 def test_yaml_run_writes_the_exact_run(tmp_path: pathlib.Path) -> None:
-    """The YAML the submitter compiles is exactly the run the test named: base, kernels, models and
-    every override, nothing else."""
+    """The YAML the submitter compiles is exactly the run the test named: base, kernels, models and every override,
+    nothing else."""
     root = tree(tmp_path)
     path = yaml_run(
         root,
@@ -548,8 +540,9 @@ def test_a_study_overlay_sets_a_task_block_the_setups_packet_inserts(tmp_path: p
 
 
 def test_the_plugins_a_setup_loads_are_the_yamls_pins_never_the_submitters_shell(tmp_path: pathlib.Path) -> None:
-    """The user plugins come from the YAML's ``plugins`` pins file, checked out by submit.sh and pinned into every setup
-    env. A HPCAGENT_BENCH_USER_PLUGIN_DIRS in the submitter's shell is dropped, and a YAML without ``plugins`` loads none."""
+    """The user plugins come from the YAML's ``plugins`` pins file, checked out by submit.sh and pinned into every
+    setup env. A HPCAGENT_BENCH_USER_PLUGIN_DIRS in the submitter's shell is dropped, and a YAML without
+    ``plugins`` loads none."""
     root = tree(tmp_path / "tree")
     user = harness_packet_plugins(tmp_path)
     folder = tmp_path / "shell-plugins"
@@ -829,8 +822,8 @@ def sbatch_args(root: pathlib.Path) -> list[str]:
 
 
 def test_a_generic_cluster_submits_from_yaml_alone(tmp_path: pathlib.Path) -> None:
-    """No systems.yaml entry, no site layer values: the YAML is the whole job shape, and an unset partition is
-    left to the cluster's default rather than named."""
+    """No systems.yaml entry, no site layer values: the YAML is the whole job shape, and an unset partition is left
+    to the cluster's default rather than named."""
     root = tree(tmp_path)
     done = submit(
         root, "--account", "proj", "--nice", "7",
@@ -849,9 +842,8 @@ def test_a_generic_cluster_submits_from_yaml_alone(tmp_path: pathlib.Path) -> No
 
 
 def test_setup_records_resources(tmp_path: pathlib.Path) -> None:
-    """--mem is resolved into the submitted job's sbatch options, and every resource limit the YAML sets is
-    pinned into the setup env under the variable the job applies it through -- which is the record too: a snapshot
-    job reads it, and the driver repeats it into each episode's tokens.json."""
+    """--mem is resolved into the submitted job's sbatch options, and every resource limit the YAML sets is pinned
+    into the setup env under the variable the job applies it through."""
     root = tree(tmp_path)
     done = submit(
         root, "--account", "p",
@@ -879,8 +871,8 @@ def test_setup_records_resources(tmp_path: pathlib.Path) -> None:
 
 
 def test_explicit_yaml_beats_an_explicit_flag_which_beats_the_environment(tmp_path: pathlib.Path) -> None:
-    """Precedence: the YAML's scheduler value wins over the same flag, which wins over the environment,
-    which wins over the system entry."""
+    """Precedence: the YAML's scheduler value wins over the same flag, which wins over the environment, which wins
+    over the system entry."""
     root = tree(tmp_path)
     common = {"kernels": {"file": "subset.txt"}, "experiment": "prec"}
     proceeding = {"SUBMIT": "1", "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": None}
@@ -915,8 +907,8 @@ def test_explicit_yaml_account_beats_an_explicit_flag(tmp_path: pathlib.Path) ->
 
 
 def test_yaml_system_with_only_the_system_flag_leaves_no_empty_job_flag(tmp_path: pathlib.Path) -> None:
-    """B1: the YAML sets system (and account); the only job flag is --system. Stripping it must
-    leave JOB_FLAGS empty, not one empty word for `job options` to refuse (exit 2)."""
+    """B1: the YAML sets system (and account); the only job flag is --system. Stripping it must leave JOB_FLAGS
+    empty, not one empty word for `job options` to refuse (exit 2)."""
     root = tree(tmp_path)
     done = submit(
         root, "--system", "beverin",
@@ -933,8 +925,8 @@ def test_yaml_system_with_only_the_system_flag_leaves_no_empty_job_flag(tmp_path
 
 
 def test_a_submitted_setup_reads_a_snapshot_and_chains_its_finalize_grade(tmp_path: pathlib.Path) -> None:
-    """The job gets a read-only snapshot of the setup env, a CPF view exported by the caller does not
-    reach it, and the fast-submit mode chains the finalize grade on it."""
+    """The job gets a read-only snapshot of the setup env, a CPF view exported by the caller does not reach it, and
+    the fast-submit mode chains the finalize grade on it."""
     root = tree(tmp_path)
     done = submit(
         root,
@@ -967,9 +959,7 @@ def test_a_submitted_setup_reads_a_snapshot_and_chains_its_finalize_grade(tmp_pa
 def submit_mi200(
     root: pathlib.Path, model: str, run: dict[str, object] | None = None, **knobs: str
 ) -> subprocess.CompletedProcess[str]:
-    """One ``model`` setup submitted to the mi200 hardware as study ``x-mi200``, unless overridden. The
-    two-kernel subset stands in for the fx40 tag, so its study is named explicitly, as the old
-    ambient TAG=fx40 did before the YAML migration."""
+    """One ``model`` setup submitted to the mi200 hardware as study ``x-mi200``, unless overridden."""
     return submit(
         root,
         "--account", "p", "--partition", "mi200",
@@ -1019,8 +1009,8 @@ def test_recording_setups_are_not_submitted_on_the_public_seeds(tmp_path: pathli
         ),
         # A tuner serves no model (INFERENCE_SOURCE=none), so the hardware layer alone moves it.
         ("noop", {}, "x-mi200-noop-c", {"INFERENCE_SOURCE": "none", "TUNER": "noop"}),
-        # Setups are keyed by name alone: the same experiment on two machines must be two setups, as its study is.
-        # An experiment that does not name the hardware gains it as its last segment, so the name still parses.
+        # Setups are keyed by name alone: the same experiment on two machines must be two setups, as its study is. An
+        # experiment that does not name the hardware gains it as its last segment.
         (
             "oss120bgateway",
             {"experiment": "x"},
@@ -1067,8 +1057,8 @@ def test_a_served_model_with_no_mi200_serving_layer_is_refused(tmp_path: pathlib
 
 
 def test_the_mi200_system_entry_is_the_whole_job_shape(tmp_path: pathlib.Path) -> None:
-    """`--system beverin-mi200` supplies the partition, the GPUs and the hardware that --partition, --gpus-per-node and
-    --hardware give one at a time."""
+    """`--system beverin-mi200` supplies the partition, the GPUs and the hardware that --partition, --gpus-per-node
+    and --hardware give one at a time."""
     root = tree(tmp_path)
     done = submit(
         root, "--account", "p", "--system", "beverin-mi200",
@@ -1089,9 +1079,7 @@ def test_an_mi200_setup_needs_a_study_naming_mi200(tmp_path: pathlib.Path) -> No
 
 def test_every_cpf_setup_reads_the_one_cpf_cache(tmp_path: pathlib.Path) -> None:
     """One call staging a cpu and a gpu CPF setup: both read the run's CPF cache, spelled through its variable so the
-    .env names no scratch path; the form a setup is served follows from its own device. The CPF packets serve verified
-    forms only (``cpf.verified_only``), and staging refuses a kernel that was never rendered, so the cache holds a
-    form of every kernel for both devices."""
+    .env names no scratch path; the form a setup is served follows from its own device."""
     from hpcagent_bench.cpf.cache import HintDetail, Target
     from tests.cpf_forms import publish_form
 

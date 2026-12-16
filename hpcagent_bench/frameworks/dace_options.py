@@ -1,10 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The opt-in SDFG-pipeline residual shared by the DaCe framework and the ``dace emit`` command: the
-fusion-to-a-fixpoint stage (:data:`DACE_MAXIMAL_ENV`). It defaults OFF -- the shipped pipelines are measured with
-the fixed :data:`~hpcagent_bench.frameworks.dace_framework.PARALLEL_FUSION_ROUNDS` rounds, so an environment that
-merely defines the variable, or a config that leaves it empty, changes nothing.
+"""Opt-in SDFG-pipeline residual shared by the DaCe framework and ``dace emit`` (defaults off).
 
 This module is imported by modules that import dace, so it must never import dace itself."""
 
@@ -36,9 +33,7 @@ FALSY = frozenset({"", "0", "false", "no", "off"})
 
 
 def parse_flag(text: str | None, *, default: bool = False) -> bool:
-    """``text`` as a boolean flag: ``1/true/yes/on``, ``0/false/no/off`` and the empty string (``export VAR=``
-    means off), ``default`` for ``None``. Anything else raises, so a typo'd value fails loudly instead of
-    silently reading as off."""
+    """``text`` as a boolean flag (empty string is off, ``default`` is ``None``); anything else raises."""
     if text is None:
         return default
     lowered = text.strip().lower()
@@ -56,9 +51,7 @@ def env_flag(name: str, *, default: bool = False, environ: Mapping[str, str] | N
 
 @dataclass(frozen=True, slots=True)
 class DacePipelineOptions:
-    """The opt-in pipeline residual, as :func:`from_env` parses it and the ``dace emit`` CLI flag overrides it.
-    OFF: a :class:`~hpcagent_bench.frameworks.dace_framework.PipelineContext` built from the
-    defaults runs the shipped pipeline, byte for byte."""
+    """Opt-in pipeline residuals (off by default, keeping the shipped pipeline byte for byte)."""
 
     #: Fusion to a fixed point instead of the fixed two rounds.
     maximal: bool = False
@@ -70,11 +63,7 @@ def from_env(environ: Mapping[str, str] | None = None) -> DacePipelineOptions:
 
 
 def iterate_to_fixpoint(round_fn: Callable[[], object], fingerprint_fn: Callable[[], object], *, cap: int) -> int:
-    """Run ``round_fn`` (one optimization round) until ``fingerprint_fn()`` -- the artifact's hash -- stops
-    changing, at most ``cap`` rounds: the first round always runs, and a round that leaves the fingerprint where
-    the previous round left it ends the loop.
-
-    :returns: how many rounds ran (``0`` only when ``cap`` is not positive, in which case nothing runs)."""
+    """Run ``round_fn`` until ``fingerprint_fn()`` stops changing, at most ``cap`` rounds; returns rounds run."""
     if cap <= 0:
         return 0
     previous = fingerprint_fn()

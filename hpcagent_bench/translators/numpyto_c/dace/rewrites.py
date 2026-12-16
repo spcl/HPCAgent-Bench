@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""AST rewrites that respell numpy constructs the DaCe frontend rejects: tuple and symbol assignments, zero allocations, dtypes, floor division, ternaries, method receivers, chained compares."""
+"""AST rewrites that respell numpy constructs the DaCe frontend rejects."""
 
 import ast
 import copy
@@ -103,19 +103,7 @@ class ShapeToSymbol(ast.NodeTransformer):
 
 
 class SplitTupleAssign(SplitTupleUnpack):
-    """Lower a tuple assignment into one statement per name.
-
-    ``n, c, h, w = x.shape`` is what the helper inliner emits, and it is the single biggest reason a
-    generated program is refused: each unpacked name reaches the frontend as an ordinary local, so
-    it mints a fresh opaque symbol per use and the buffer sized from them cannot be written from
-    ``x`` -- ``[batch_size, 3, 224, 224]`` against ``[__sym___inl6_n_0, ...]``. Split into
-    ``n = x.shape[0]`` etc., the existing shape passes resolve each one: declared arrays through
-    :class:`ShapeToSymbol`, transients through :func:`inline_transient_shape_scalars`.
-
-    A SWAP (``a, b = b, a``) goes through ``__hpcagent_bench_tuple<k>`` temporaries: emitting the
-    statements in order would overwrite ``a`` before ``b`` reads it, which is a silent wrong answer
-    rather than a refusal.
-    """
+    """Lower a tuple assignment into one statement per name."""
 
     __slots__ = ()
 
@@ -123,14 +111,13 @@ class SplitTupleAssign(SplitTupleUnpack):
         """Spell a ``.shape`` unpacking as one ``.shape[k]`` read per name; other values as the base class does."""
         if not (isinstance(value, ast.Attribute) and value.attr == "shape"):
             return super().values(targets, value)
-        # Re-reading ``.shape`` per name is free: it is resolved to declared extents below, and
-        # never survives as a runtime read.
+        # Re-reading ``.shape`` per name is free: it is resolved to declared extents below, and never survives as a
+        # runtime read.
         base = value.value
         prelude: list[ast.stmt] = []
         if not isinstance(base, ast.Name):
-            # ``n, c, h, w = np.maximum(t, 0.0).shape``: name the operand first, or each of the
-            # four reads would carry its own copy of the call. The temporary is elementwise, so
-            # the shape resolver can follow it to the operand's own extents.
+            # ``n, c, h, w = np.maximum(t, 0.0).shape``: name the operand first, or each of the four reads would carry
+            # its own copy of the call.
             temporary = f"__hpcagent_bench_shaped{self.temps}"
             self.temps += 1
             prelude.append(ast.Assign(targets=[store_(temporary)], value=base))
@@ -219,18 +206,7 @@ def declare_unallocated_zeros_locals(
     default_dtype: str,
     params: set[str],
 ) -> None:
-    """Allocate a lowered local that carries no ``__hpcagent_bench_zeros__`` marker.
-
-    :class:`ResolveZeros` rewrites markers, but not every expander leaves one: ``np.stack``
-    writes its temp straight into a per-operand copy nest and leaves the allocation to the
-    emitter's locals table. C and Fortran declare EVERY ``zeros_locals`` entry from that table, so
-    both were correct; dace only ever saw the marker rewrite, so the program reached the frontend
-    reading a name nothing defines. That is a PARSE-time "Use of undefined variable", raised long
-    after emit reported success -- the emit is what has to change.
-
-    Declared at the top of the body, which is where the C and Fortran locals are declared too, so a
-    shape expressed in the kernel's symbols is in scope wherever the first write happens.
-    """
+    """Allocate a lowered local that carries no ``__hpcagent_bench_zeros__`` marker."""
     used = {n.id for n in walk_nodes(fn) if isinstance(n, ast.Name)}
     missing = [nm for nm in zeros_locals if nm in used and nm not in allocated and nm not in params]
     if not missing:
@@ -247,14 +223,7 @@ def declare_unallocated_zeros_locals(
 
 
 class AnnotateEmptyDtype(ast.NodeTransformer):
-    """Give a bare ``np.empty(shape)`` the dtype dace's replacement requires but never defaults.
-
-    ``array_creation_dace.py``'s ``_numpy_empty(pv, sdfg, state, shape, dtype)`` has no default,
-    unlike its ``zeros``/``ones``/``full`` siblings (which fall back to float64, matching real
-    numpy) -- an asymmetry in dace, not something this generator should keep relying on. A source
-    call with no dtype IS real numpy's own float64 default, so filling in the kernel's
-    precision-driven float global reproduces that default rather than guessing one.
-    """
+    """Give a bare ``np.empty(shape)`` the dtype dace's replacement requires but never defaults."""
 
     __slots__ = ("dtype_expr",)
 
@@ -275,7 +244,6 @@ class AnnotateEmptyDtype(ast.NodeTransformer):
 
 
 #: Value each numpy allocator fills with, for a re-allocation that has to become an in-place fill.
-#: ``full`` carries its own; ``empty`` has none, so its statement is dropped rather than rewritten.
 REALLOC_FILL = {"zeros": "0", "ones": "1", "empty": None, "full": None}
 
 
@@ -289,18 +257,7 @@ def alloc_shape_tokens(call: ast.Call) -> list[str] | None:
 
 
 class FillOutputParamRealloc(ast.NodeTransformer):
-    """Rewrite a re-allocation of an OUTPUT PARAMETER into an in-place fill of it.
-
-    A numpy reference RETURNS what it allocates -- nbody's ``KE = np.zeros(Nt + 1)`` ends in
-    ``return KE, PE`` -- but the emitted program takes the same names as parameters, because that
-    is how the native backends hand a promoted return back. The allocation then rebinds the name
-    to a fresh transient and the caller's array is never written: dace answered
-    ``Missing program argument "KE"`` and, once passed, would have graded untouched zeros.
-
-    Only a SHAPE-MATCHING allocation is rewritten. A local that merely shares the name and has a
-    different extent is a different container, and filling the parameter with it would be a
-    miscompile rather than the missed write it replaces.
-    """
+    """Rewrite a re-allocation of an OUTPUT PARAMETER into an in-place fill of it."""
 
     __slots__ = ("shapes",)
 
@@ -350,15 +307,13 @@ DTYPE_TO_DACE = {
 
 
 def dace_dtype(tag: str) -> str:
-    """Map a numpy dtype tag to its dace spelling, FAILING LOUDLY on an unknown integer tag
-    rather than silently declaring a float. A declared-int array typed as ``dc_float`` reaches
-    the frontend as a double, and the first bitwise op on it dies inside dace with an operand-type
-    error that names nothing in this file (``BitAnd: 'double' and 'int64_t'``). Sub-byte dtypes route through their STORAGE dtype: an int4 array IS an int8 buffer."""
+    """Map a numpy dtype tag to its dace spelling, FAILING LOUDLY on an unknown integer tag rather than silently
+    declaring a float."""
     mapped = DTYPE_TO_DACE.get(tag) or DTYPE_TO_DACE.get(dtypes.storage_dtype(tag))
     if mapped is not None:
         return mapped
-    # float16/float128, bfloat16 and the fp8 pair have no dace spelling of their own here: like float64 and
-    # float32 they compute through the precision-driven float global.
+    # float16/float128, bfloat16 and the fp8 pair have no dace spelling of their own here: like float64 and float32 they
+    # compute through the precision-driven float global.
     if tag.startswith("complex"):
         return "dc_complex_float"
     if tag.startswith(("float", "bfloat")):
@@ -370,8 +325,7 @@ def dace_dtype(tag: str) -> str:
 
 
 class FloorDivToPyFloor(ast.NodeTransformer):
-    """``a // b`` -> ``dc.symbolic.py_floor(a, b)``, recursively: Python's floor, the quotient dace's frontend reads
-    ``//`` in a program body as (``int_floor`` is C's truncating ``/`` and differs on a negative dividend)."""
+    """``a // b`` -> ``dc.symbolic.py_floor(a, b)``, recursively (dace reads ``//`` as Python floor)."""
 
     __slots__ = ()
 
@@ -397,17 +351,7 @@ EXTENT_CACHE_SIZE: int = 4096
 
 @functools.lru_cache(maxsize=EXTENT_CACHE_SIZE, typed=True)
 def extent_without_dead_symbols(text: str) -> str:
-    """``text`` with any symbol that CANCELS out of it gone, or ``text`` unchanged.
-
-    A slice extent arrives as ``hi - lo``: ``x[ci * 4:(ci + 1) * 4]`` declares
-    ``(ci + 1) * 4 - ci * 4``, which is 4 whatever ``ci`` is. dace reads the declaration literally,
-    cannot solve a symbol the shape does not really contain, and asks the caller for it --
-    "Argument number mismatch ... Missing arguments: {'ci'}".
-
-    Only a strictly SMALLER symbol set is taken, and only when the folded form needs no
-    floor/ceiling: an extent this cannot simplify keeps the exact spelling the rest of the emitter
-    matches on, and ``//`` never round-trips through sympy's ``floor``.
-    """
+    """``text`` with any symbol that CANCELS out of it gone, or ``text`` unchanged."""
     named = set(IDENT_RE.findall(text))
     if not named:
         return text
@@ -421,14 +365,7 @@ def extent_without_dead_symbols(text: str) -> str:
 
 
 def declared_extent(dim: str) -> str:
-    """One declared extent, with ``//`` spelled the way the frontend spells it inside the body.
-
-    A signature annotation is evaluated by PYTHON, where ``//`` on a dace symbol is sympy's
-    ``floor(x/2 + 1/2)``; the SAME text inside the program is parsed by dace, which maps
-    ``ast.FloorDiv`` to ``py_floor(x, 2)``. One extent then reaches the write under two spellings
-    and the frontend, unable to prove them equal, refuses the broadcast -- stride-2 dilated conv
-    was the first corpus case where the divisor is not 1 and the two stop folding together.
-    """
+    """One declared extent, with ``//`` spelled the way the frontend spells it inside the body."""
     text = extent_without_dead_symbols(str(dim))
     if "//" not in text:
         return text
@@ -436,20 +373,14 @@ def declared_extent(dim: str) -> str:
     return ast.unparse(ast.fix_missing_locations(tree))
 
 
-#: Element types a helper keeps as written: a kernel's own floats follow the precision global, but a helper handed
-#: an array the reference made single-precision on purpose (mixed_precision_ir's fp32 LU factors) must not be
-#: declared at the run's precision -- dace would bind the float32 buffer to a float64 parameter.
+#: Element types a helper keeps as written: a kernel's own floats follow the precision global, but a helper handed an
+#: array the reference made single-precision on purpose (mixed_precision_ir's fp32 LU factors) must not be declared at
+#: the run's precision -- dace would bind the float32 buffer to a float64 parameter.
 EXPLICIT_HELPER_DTYPES = {"float32": "dc.float32", "complex64": "dc.complex64"}
 
 
 def array_annotation(arr: ArrayDesc, helper: bool = False) -> str:
-    """``a`` of shape ``(LEN_1D,)`` float64 -> ``dc_float[LEN_1D]``; a 0-d array -> a dace scalar.
-
-    A shapeless manifest entry is a SCALAR the harness happens to file under ``arrays``. Declaring
-    it ``[1]`` gave the program a rank the initializer does not build and the other backends do not
-    pass -- the same declared-rank-vs-initialize disagreement that runs and still lies. A ``helper``
-    parameter keeps an explicit single-precision type (:data:`EXPLICIT_HELPER_DTYPES`).
-    """
+    """``a`` of shape ``(LEN_1D,)`` float64 -> ``dc_float[LEN_1D]``; a 0-d array -> a dace scalar."""
     dtype = (EXPLICIT_HELPER_DTYPES.get(arr.dtype) if helper else None) or dace_dtype(arr.dtype)
     if not arr.shape:
         return dtype
@@ -469,13 +400,7 @@ COMPUTE_TO_PRECISION = {
 
 
 class PrecisionAllocations(ast.NodeTransformer):
-    """In an opmath kernel, allocate float buffers in the run precision.
-
-    The frontend gives a bf16 / fp8 kernel's helper temporaries the compute dtype (``float32``), which is what the C
-    emitters declare them as, and numpy's natural ``float64`` to a value whose dtype it does not track (a mean over a
-    reduction temporary). The dace program computes in the precision global throughout, and its helpers are declared
-    in it too, so neither buffer binds them (dist_mlp_tp's ``logsumexp_rows``, gemm_max_subtract_gelu's ``_gelu``).
-    No machine_learning reference asks for a float width on purpose."""
+    """In an opmath kernel, allocate float buffers in the run precision."""
 
     __slots__ = ()
 
@@ -505,12 +430,7 @@ LITERAL_MATH = {"sqrt": math.sqrt, "exp": math.exp, "log": math.log}
 
 
 class FoldLiteralMath(ast.NodeTransformer):
-    """In an opmath kernel, fold ``np.sqrt(2.0)`` (``exp``, ``log``) on a number literal into the Python float it is.
-
-    numpy returns a strong ``float64`` scalar there, so ``x / np.sqrt(2.0)`` is float64 even for a float32 ``x``
-    (NEP 50) and the dace program computes the rest of the expression wide; a helper declared in the precision
-    global then refuses the result (conv2d_gelu_gap's ``_adaptive_avg_pool2d``). PyTorch, which the
-    machine_learning track is graded against, takes the constant as a Python float: a weak operand."""
+    """In an opmath kernel, fold ``np.sqrt(2.0)`` (``exp``, ``log``) on a number literal into the Python float it is."""
 
     __slots__ = ()
 
@@ -550,13 +470,7 @@ class RewriteFrameworkDtype(ast.NodeTransformer):
         return ast.copy_location(ast.Name(id=mapped, ctx=node.ctx), node)
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | None:
-        """Drop a reference's call-time rebinding of the precision globals.
-
-        A reference reads them off the framework module (``np_float = framework.np_float``) rather
-        than importing the names, because a ``from ... import np_float`` snapshots the value at
-        first import and a process that runs two precisions keeps the first one. Renaming that
-        statement's target would emit ``dc_float = framework.np_float`` into a module that has no
-        ``framework`` and already imports ``dc_float`` -- so the whole assignment goes."""
+        """Drop a reference's call-time rebinding of the precision globals."""
         targets: list[ast.expr] = []
         for t in node.targets:
             targets.extend(t.elts if isinstance(t, ast.Tuple) else [t])
@@ -571,20 +485,12 @@ class RewriteFrameworkDtype(ast.NodeTransformer):
         return None
 
 
-#: Python builtin used as a numpy dtype -> the spelling dace accepts. numpy reads the builtin as its
-#: default of that kind, so these are the same dtype written a way dace's property setter takes.
+#: Python builtin used as a numpy dtype -> the spelling dace accepts.
 BUILTIN_DTYPE = {"bool": "np.bool_", "int": "np.int64"}
 
 
 class RewriteBuiltinDtype(ast.NodeTransformer):
-    """Spell a ``dtype=bool`` / ``dtype=int`` / ``dtype=float`` argument the way dace accepts.
-
-    numpy takes the builtin as its default dtype of that kind. dace hands it to the descriptor's
-    dtype property as a plain ``str`` and the property rejects it -- ``Received str for property
-    dtype of type dace.dtypes.typeclass``, from inside ``data.Array.__init__``, naming no allocation
-    and no kernel. ``float`` routes through the precision-driven global, like every other float the
-    emitter declares, so the fp32 leg does not allocate an fp64 workspace.
-    """
+    """Spell a ``dtype=bool`` / ``dtype=int`` / ``dtype=float`` argument the way dace accepts."""
 
     __slots__ = ("float_dtype",)
 
@@ -643,14 +549,7 @@ class DesugarTernary(ast.NodeTransformer):
         self.ranks = ranks or {}
 
     def joined(self, body: ast.expr, orelse: ast.expr) -> tuple[ast.expr, ast.expr]:
-        """Both branch values at numpy's join dtype, when they are arrays of different known kinds.
-
-        The if/else binds one name on both branches, and dace refuses to rebind an array to another
-        dtype, while numpy lets each branch keep its own. vexx_k's ``d.real if gamma_only else d``
-        is float on one side and complex on the other; the join holds every value either produces.
-        The cast names the wider branch's own ``.dtype`` when that branch is a bare name, so an fp32
-        leg joins to the width it declared.
-        """
+        """Both branch values at numpy's join dtype, when they are arrays of different known kinds."""
         kinds = (dtype_kind(body, self.dtypes), dtype_kind(orelse, self.dtypes))
         join = promote_kind(kinds[0], kinds[1])
         ranks = (expr_rank(body, self.ranks), expr_rank(orelse, self.ranks))
@@ -733,17 +632,7 @@ class MethodReceiverHoister(ast.NodeTransformer):
 
 
 class BindMethodReceiver(ast.NodeTransformer):
-    """Give every method call a receiver dace can NAME.
-
-    ``dace.frontend.python.astutils.rname`` resolves a method call by walking the attribute chain
-    down to a Name; anything else (a call, a subscript) raises "Unsupported AST <node> nested inside
-    AST call node" before the frontend looks at what the call means. ``np.asarray(npw).reshape(-1)``
-    is refused for the receiver, not the reshape, so binding the receiver to a temporary is the
-    desugaring -- the value computed is identical.
-
-    A ``while`` test is left alone: its receiver is re-evaluated per iteration, and hoisting it
-    before the loop would freeze the first value. That construct stays refused, which is honest.
-    """
+    """Give every method call a receiver dace can NAME."""
 
     __slots__ = ("ctr",)
 
@@ -792,14 +681,7 @@ ASARRAY_IDENTITY = ("asarray", "ascontiguousarray", "asanyarray")
 
 
 class DropIdentityAsarray(ast.NodeTransformer):
-    """Drop ``np.asarray(x)`` when ``x`` is already an array.
-
-    dace registers no ``asarray`` replacement at all, so the call survives into the frontend as an
-    opaque object and the next method on it reports a type nobody wrote (``Method "reshape" is not
-    registered for object type "Scalar"``). On an ndarray the call is numpy's own identity, so
-    dropping it emits the same numbers with a receiver dace can trace. An argument of unknown rank
-    keeps its call: there the constructor is doing real work.
-    """
+    """Drop ``np.asarray(x)`` when ``x`` is already an array."""
 
     __slots__ = ("ranks",)
 
@@ -824,13 +706,7 @@ class DropIdentityAsarray(ast.NodeTransformer):
 
 
 class DesugarChainedCompare(ast.NodeTransformer):
-    """Split ``a < b < c`` into ``a < b and b < c`` -- dace's frontend takes one comparator only.
-
-    Python evaluates the middle operand once; the split evaluates it twice, so this rewrites only
-    when every repeated operand is a Name or a Constant. Anything else (a call, a subscript) keeps
-    its chain and is refused by dace, which is the honest outcome: a duplicated side effect would
-    be a miscompile, and a duplicated array read would be a second memlet.
-    """
+    """Split ``a < b < c`` into ``a < b and b < c`` -- dace's frontend takes one comparator only."""
 
     __slots__ = ()
 
@@ -850,15 +726,7 @@ class DesugarChainedCompare(ast.NodeTransformer):
 
 
 def is_symbol_expr(node: ast.expr, allowed: set[str]) -> bool:
-    """True iff node is a shape expression dace can evaluate as a symbol (names, int consts, + - * // %, min/max).
-
-    A ``.shape[k]`` read is included whatever its receiver: dace's own array descriptor already
-    carries a symbolic shape, so reading one axis of it is exactly as "symbol" as a name already in
-    ``allowed``. In ``nblocks = -(-length // w)`` feeding a reshape, ``length`` is one array's
-    ``shape[0]`` plus two symbols; excluding the read would make the whole chain look
-    data-dependent and leave ``nblocks`` a plain scalar the reshape then auto-promotes and collides
-    with.
-    """
+    """True iff node is a shape expression dace can evaluate as a symbol (names, int consts, + - * // %, min/max)."""
     if is_shape_subscript(node):
         return True
     if isinstance(node, ast.Name):

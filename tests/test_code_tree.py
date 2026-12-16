@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""code_tree.sh: a job runs a frozen worktree of its staged commit, so a moved checkout neither stops a queued job nor
-changes the code under a running one; trees no queued job runs are removed. Real git, a stub uv (its venv python runs
-this interpreter), a stub squeue."""
+"""code_tree.sh: a job runs a frozen worktree of its staged commit, so a moved checkout neither stops a queued job
+nor changes the code under a running one; trees no queued job runs are removed."""
 
 import os
 import pathlib
@@ -81,9 +80,7 @@ def run(tmp_path: pathlib.Path, script: str, **env: str) -> subprocess.Completed
 
 
 def test_a_job_runs_its_staged_commit_after_the_checkout_moved(tmp_path: pathlib.Path) -> None:
-    """11-17: five queued jobs died at start because the shared checkout moved after staging. The tree of the staged
-    commit keeps that commit's code and its submodule (from the checkout's own clone: the origin is gone), and gets a
-    venv of its own, never the caller's; a second job reuses it."""
+    """11-17: five queued jobs died at start because the shared checkout moved after staging."""
     live = checkout(tmp_path)
     staged = git(live, "rev-parse", "HEAD")
     (live / "code.txt").write_text("v2\n")
@@ -126,8 +123,7 @@ def test_gc_removes_only_trees_no_queued_job_runs(
     tmp_path: pathlib.Path, named: bool, grace: str, kept: bool, readable: bool
 ) -> None:
     """The scratch inode quota holds a few trees: one no PENDING or RUNNING job runs (squeue's command) goes, once
-    past its grace period (a submission that just froze it has not reached the queue yet). Without a readable
-    squeue nothing says which trees are in use, so none is removed."""
+    past its grace period (a submission that just froze it has not reached the queue yet)."""
     live = checkout(tmp_path)
     tree = pathlib.Path(run(tmp_path, f"freeze_code_tree {live} HEAD").stdout.strip())
     command = f"{tree}/hpcagent_bench/cluster/services.sbatch /x/.rendered/a.env" if named else "/other/job.sh"
@@ -140,8 +136,8 @@ def test_gc_removes_only_trees_no_queued_job_runs(
 
 
 def test_gc_keeps_a_tree_a_submission_reused_while_gc_waited_for_its_lock(tmp_path: pathlib.Path) -> None:
-    """freeze_code_tree refreshes a reused tree's grace period under the tree's lock, and the submission then runs it;
-    a gc that read the old grace period before taking the lock must not remove it."""
+    """freeze_code_tree refreshes a reused tree's grace period under the tree's lock, and the submission then runs
+    it; a gc that read the old grace period before taking the lock must not remove it."""
     live = checkout(tmp_path)
     tree = pathlib.Path(run(tmp_path, f"freeze_code_tree {live} HEAD").stdout.strip())
     marker = tree / ".frozen"

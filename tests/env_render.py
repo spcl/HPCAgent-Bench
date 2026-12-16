@@ -31,7 +31,8 @@ def rendered(target: str | pathlib.Path) -> str:
 #: The suite's fixture site (tests/conftest.py names it in HPCAGENT_BENCH_EXPERIMENTS_DIR).
 SITE_FIXTURE: pathlib.Path = REPO / "tests" / "data" / "experiments"
 
-#: What a temp copy of the checkout needs to render any base, relative to the checkout (its site files: :func:`copy_site`).
+#: What a temp copy of the checkout needs to render any base, relative to the checkout (its site files:
+#: :func:`copy_site`).
 SPEC_INPUTS: tuple[str, ...] = (
     "hpcagent_bench/cluster/env_layers.sh",
     "hpcagent_bench/cluster/env_spec.py",

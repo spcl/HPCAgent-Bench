@@ -1,6 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Loop targets, augmented assignments, scatter loops, and the view/rebinding analysis that versions names DaCe would alias."""
+"""Loop targets, augmented assignments, scatter loops, and the view/rebinding analysis that versions names DaCe would
+alias."""
 
 import ast
 import copy
@@ -78,18 +79,7 @@ def for_target_names(node: ast.For) -> list[str]:
 
 
 def uniquify_nested_loop_targets(fn_ast: ast.FunctionDef) -> None:
-    """Rename a ``for`` target that shadows an ENCLOSING one -- dace gives both the same variable.
-
-    Python scopes nothing here but keeps an iterator per loop, so two nested ``for _ in range(...)``
-    are independent. dace's frontend mints ONE symbol per name and codegen declares it once at
-    function scope, so the inner loop's ``_ = 0`` resets the outer loop's counter: distribution_search
-    nests ``range(60)`` inside ``range(200)`` on ``_``, the inner one breaks on its first trial, and
-    the emitted C loops forever. It is a hang, not a slow kernel -- 1200 s of the numeric gate's cap
-    with the answer never arriving.
-
-    Only where the shadowed name is read NOWHERE outside the inner loop's own body. A read after the
-    inner loop sees the INNER value in Python, and renaming would quietly change which value that is.
-    """
+    """Rename a ``for`` target that shadows an ENCLOSING one -- dace gives both the same variable."""
     taken = {n.id for n in walk_nodes(fn_ast) if isinstance(n, ast.Name)}
 
     def rename(node: ast.For, old: str, new: str) -> None:
@@ -128,14 +118,7 @@ def read_outside(fn_ast: ast.FunctionDef, loop: ast.For, name: str) -> bool:
 
 
 def loop_target_ranks(fn_ast: ast.FunctionDef) -> dict[str, int]:
-    """Rank 0 for every ``for`` target name.
-
-    :func:`numpyto_common.numpy_desugar.rank_table` only walks assignments, so a name the loop
-    binds has no rank at all -- and a consumer that reads "unknown" as "array" indexes a scalar.
-    Iterating a rank-1 value (a range, an index vector, a tuple of coefficients) yields rank-0
-    elements; iteration over an array VALUE is already rewritten to an indexed range by
-    :class:`DesugarArrayIteration` before this is read.
-    """
+    """Rank 0 for every ``for`` target name."""
     ranks: dict[str, int] = {}
     for node in walk_nodes(fn_ast):
         if not isinstance(node, ast.For):
@@ -170,19 +153,7 @@ def arange_identities(tree: ast.AST) -> frozenset[str]:
 
 
 class PointwiseScatterToLoop(ast.NodeTransformer):
-    """``A[i, j] = / += rhs`` with INDEX ARRAYS -> the explicit point-wise loop.
-
-    numpy zips the index vectors: element ``p`` of the selection is ``A[i[p], j[p]]``. dace does not
-    lower that write at all -- it produced a uniform garbage value across the whole array for
-    chebyshev's ``lap[idx, (idx + m) % N] += w``, a SILENT wrong answer rather than a refusal, which
-    is why this lowers here instead of waiting for dace to grow the write.
-
-    Only the point-wise WRITE is lowered, and only when every index is a scalar or a rank-1 array:
-    a slice or an Ellipsis among the indices is a mixed basic/advanced selection whose result axes
-    are not the zip, and a rank>=2 index selects a grid. A repeated value inside one index vector
-    ACCUMULATES here where numpy's gather-add-scatter applies the update once -- the same caveat
-    :class:`numpyto_common.numpy_desugar.IxWriteToLoop` carries, and undetectable statically.
-    """
+    """``A[i, j] = / += rhs`` with INDEX ARRAYS -> the explicit point-wise loop."""
 
     __slots__ = ("ctr", "identities", "ranks")
 
@@ -227,8 +198,7 @@ class PointwiseScatterToLoop(ast.NodeTransformer):
         lines: list[str] = []
 
         def bind(expr: ast.expr, tmp: str) -> str:
-            """Name the operand once, before the nest: numpy evaluates the whole right-hand side
-            before the scattered store, and an in-loop array expression would rebuild it per point."""
+            """Name the operand once before the nest: numpy evaluates the whole right-hand side before the store."""
             if isinstance(expr, ast.Name):
                 return expr.id
             lines.append(f"{tmp} = {ast.unparse(expr)}")
@@ -244,8 +214,9 @@ class PointwiseScatterToLoop(ast.NodeTransformer):
         value = ast.unparse(node.value) if value_rank == 0 else bind(node.value, f"{prefix}_v")
         driver = names[ranks.index(1)]
         it = f"{prefix}_i"
-        # ``sx[rows, c] = v`` with ``rows = np.arange(p)`` writes row ``p`` at point ``p``: spelled as the loop variable,
-        # the store is provably one row per iteration (warpx's per-particle shape factors kept their loops sequential).
+        # ``sx[rows, c] = v`` with ``rows = np.arange(p)`` writes row ``p`` at point ``p``: spelled as the loop
+        # variable, the store is provably one row per iteration (warpx's per-particle shape factors kept their loops
+        # sequential).
         index = ", ".join(
             nm if r == 0 else it if nm in self.identities else f"{nm}[{it}]"
             for nm, r in zip(names, ranks, strict=False)
@@ -270,17 +241,7 @@ class PointwiseScatterToLoop(ast.NodeTransformer):
 
 
 class DesugarAugAssign(ast.NodeTransformer):
-    """``t op= v`` -> ``t = t op v``: dace turns every augmented store into a WCR edge.
-
-    Canonicalization privatizes those edges into copies CPF refuses, and a broadcasting one on a
-    name is an invalid SDFG outright. The read-modify-write is also numpy's meaning: a fancy index
-    with repeats updates each element once, where a WCR accumulates the repeats. An array name is
-    written back through ``[:]``, in place and in its own dtype; a rank-0 name rebinds, like a numpy
-    scalar.
-
-    Index parts that call anything are bound to a temp above the store, so they run once. A target
-    that cannot be spelled twice -- a call in its base, a name of unknown rank -- is left alone.
-    """
+    """``t op= v`` -> ``t = t op v``: dace turns every augmented store into a WCR edge."""
 
     __slots__ = ("counter", "ranks")
 
@@ -310,14 +271,7 @@ class DesugarAugAssign(ast.NodeTransformer):
         return sum(1 for part in parts if not isinstance(part, ast.Slice) and (expr_rank(part, self.ranks) or 0) >= 1)
 
     def element_loop(self, store: ast.Subscript, node: ast.AugAssign, prelude: list[ast.stmt]) -> ast.For | None:
-        """``t[r, c] op= v`` as a loop of element read-modify-writes, index arrays paired by position.
-
-        dace refuses a plain store of an array through more than one index array (cp2k_density_matrix_trs4's
-        ``x_blocks[rows, cols, cols] -= s``). A repeated index tuple is updated once per repeat, where numpy's
-        buffered store updates it once; an accumulation is spelled ``np.add.at``. Only 1-D index arrays beside
-        scalars and a scalar or 1-D value: a slice or a multi-dimensional index array moves axes, so such a
-        store keeps its ``op=``.
-        """
+        """``t[r, c] op= v`` as a loop of element read-modify-writes, index arrays paired by position."""
         parts = store.slice.elts if isinstance(store.slice, ast.Tuple) else [store.slice]
         ranks = [None if isinstance(part, ast.Slice) else expr_rank(part, self.ranks) for part in parts]
         value_rank = expr_rank(node.value, self.ranks)
@@ -416,11 +370,7 @@ def binding_rank(value: ast.expr, ranks: dict[str, int]) -> int | None:
 
 
 def settled_ranks(fn: ast.AST, ranks: dict[str, int]) -> dict[str, int]:
-    """``ranks`` plus each unranked name whose bindings all agree on scalar-or-array.
-
-    ``conv = np.zeros(<5-d>)`` then ``conv = conv.reshape(<4-d>)`` has no one rank, but it is an
-    array at every point, and that is all :class:`DesugarAugAssign` asks of a name.
-    """
+    """``ranks`` plus each unranked name whose bindings all agree on scalar-or-array."""
     seen: dict[str, set[int | None]] = {}
     for name, value in name_binding_index(fn)[0]:
         seen.setdefault(name, set()).add(binding_rank(value, ranks))
@@ -440,8 +390,7 @@ def selects_everything(node: ast.expr) -> bool:
 
 
 class DropRedundantSliceStore(ast.NodeTransformer):
-    """``cn[l][:] = v`` -> ``cn[l] = v``: dace mis-sizes the chained store. Base must ALREADY be a
-    subscript -- on a bare name ``y[:] = v`` writes in place where ``y = v`` would rebind."""
+    """``cn[l][:] = v`` -> ``cn[l] = v``: dace mis-sizes the chained store."""
 
     __slots__ = ()
 
@@ -464,7 +413,8 @@ class DropRedundantSliceStore(ast.NodeTransformer):
 
 
 def dace_chained_assign_split(seed_ranks: dict[str, int] | None = None) -> SplitChainedAssign:
-    """dace cannot codegen ``a = b = rhs``: split it, a literal repeated (dace issue 05), a temp ``__hpcagent_bench_chain<k>``."""
+    """dace cannot codegen ``a = b = rhs``: split it, a literal repeated (dace issue 05), a temp
+    ``__hpcagent_bench_chain<k>``."""
     return SplitChainedAssign(lambda ordinal: f"__hpcagent_bench_chain{ordinal}", True, seed_ranks)
 
 
@@ -484,11 +434,7 @@ class DropAliasAssign(ast.NodeTransformer):
 
 
 def view_slice_binding(node: ast.stmt) -> str | None:
-    """The bound name of ``name = arr[...]`` when the subscript keeps a dimension, else ``None``.
-
-    That is the spelling numpy answers with a VIEW rather than a copy or a scalar, and the one dace
-    turns into a View node.
-    """
+    """The bound name of ``name = arr[...]`` when the subscript keeps a dimension, else ``None``."""
     if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
         return None
     target, value = node.targets[0], node.value
@@ -502,28 +448,19 @@ def view_slice_binding(node: ast.stmt) -> str | None:
 
 
 def bare_alias_binding(node: ast.stmt, symbols: frozenset[str] = frozenset()) -> str | None:
-    """The bound name of ``name = other`` -- the whole-array spelling numpy answers with a view.
-
-    ``arr[...]`` is not the only way to reach a View node: dace makes one for a bare rebinding too,
-    and refuses the next one exactly the same way. esirkepov's ``idx`` is bound to ``j`` in two arms
-    of a five-way branch and to ``j - 1`` in the rest, which comes back as ``Variable __inl11_idx
-    has been already defined`` (or ``Cannot reassign View`` when both arms are bare).
-    """
+    """The bound name of ``name = other`` -- the whole-array spelling numpy answers with a view."""
     if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
         return None
     target, value = node.targets[0], node.value
     if not (isinstance(target, ast.Name) and isinstance(value, ast.Name)):
         return None
-    # A dc.symbol is not storage: ``m_iter = m`` reads a scalar the caller bound, and copying it
-    # asks dace for an array of a symbol. gmres seeds its runtime count exactly this way.
+    # A dc.symbol is not storage: ``m_iter = m`` reads a scalar the caller bound, and copying it asks dace for an array
+    # of a symbol.
     return None if value.id in symbols else target.id
 
 
 def reshape_view_binding(node: ast.stmt) -> str | None:
-    """The bound name of ``name = np.reshape(other, ..)`` in C order, which dace answers with a View of
-    ``other``. convolutional_vision_transformer binds ``tokens`` so before its layer loop and rebinds it
-    to each layer's output (``Cannot reassign View``). ``out = out.reshape(..)`` rebinds the name it
-    reads and is not counted: dace accepts that one."""
+    """The bound name of ``name = np.reshape(other, ..)`` in C order, which dace answers with a View of ``other``."""
     if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
         return None
     source = reshape_source(node.value)
@@ -537,8 +474,7 @@ def view_binding(node: ast.stmt, symbols: frozenset[str] = frozenset()) -> str |
     return view_slice_binding(node) or bare_alias_binding(node, symbols) or reshape_view_binding(node)
 
 
-#: numpy calls that build a FRESH buffer, so the name they bind is a new array rather than a rebind
-#: of the old one. dace sizes one descriptor per name and refuses a second of a different shape.
+#: numpy calls that build a FRESH buffer, so the name they bind is a new array rather than a rebind of the old one.
 ALLOCATION_CALLS = frozenset({"empty", "zeros", "ones", "full", "empty_like", "zeros_like", "ones_like", "full_like"})
 
 
@@ -553,17 +489,7 @@ def allocation_binding(node: ast.stmt) -> str | None:
 
 
 def value_binding(node: ast.stmt) -> str | None:
-    """The bound name of any ``name = <expr>``, else ``None``.
-
-    The widest of the binding predicates, and the one that catches what the others miss: a name
-    bound to a COMPUTED value in two arms of a branch. dace gives it one descriptor and refuses the
-    second binding (``Cannot reassign value to variable``), whether or not the two are spelled the
-    same -- esirkepov's ``cum_x = np.cumsum(...)`` appears verbatim in three arms of a five-way
-    branch, and conv_pointwise_2d's ``padded`` is an allocation in one arm and a plain alias in the
-    other. Safe to be this wide only because :func:`version_rebound_names` versions nothing whose
-    bindings do not already have disjoint live ranges: anything needing a phi is declined, not
-    renamed.
-    """
+    """The bound name of any ``name = <expr>``, else ``None``."""
     if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
         return None
     return node.targets[0].id
@@ -572,12 +498,7 @@ def value_binding(node: ast.stmt) -> str | None:
 def binding_regions(
     blocks: list[list[ast.stmt]], name: str, binding_of: Callable[[ast.stmt], str | None]
 ) -> list[tuple[ast.Assign, list[ast.AST]]]:
-    """``(binding, statements the binding owns)`` per binding of ``name``, in source order.
-
-    A binding's region runs from the statement AFTER it to the next binding in the same block. The
-    next binding's own right-hand side belongs to this region, not to itself: ``e = e[1:]`` reads
-    the value the PREVIOUS binding holds.
-    """
+    """``(binding, statements the binding owns)`` per binding of ``name``, in source order."""
     regions: list[tuple[ast.Assign, list[ast.AST]]] = []
     for block in blocks:
         indices = [i for i, stmt in enumerate(block) if binding_of(stmt) == name]
@@ -596,7 +517,7 @@ def binding_regions(
 
 
 def written_through(fn: ast.AST) -> set[str]:
-    """Names an element or slice store lands on. A copy of one of those is not the same array."""
+    """Names an element or slice store lands on."""
     names: set[str] = set()
     for node in walk_nodes(fn):
         targets = (
@@ -604,8 +525,7 @@ def written_through(fn: ast.AST) -> set[str]:
             if isinstance(node, ast.Assign)
             else ([node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
         )
-        # A tuple target is a list of stores, not one: ``a[i], b[j] = ...`` lands on both. Missing
-        # that read daubechies_dwt2d's four quadrant writes as no store at all.
+        # A tuple target is a list of stores, not one: ``a[i], b[j] = ...`` lands on both.
         flat: list[ast.expr] = []
         for target in targets:
             flat.extend(target.elts if isinstance(target, ast.Tuple) else [target])
@@ -616,12 +536,7 @@ def written_through(fn: ast.AST) -> set[str]:
 
 
 def copy_view_bindings(fn: ast.FunctionDef, names: set[str], symbols: frozenset[str] = frozenset()) -> None:
-    """Rewrite each view binding of ``names`` to ``np.copy(..)``, in place.
-
-    The name stops being a View and becomes a plain array, which dace rebinds freely as long as the
-    shape holds. A name written THROUGH is left alone: a copy no longer reaches the base array, and
-    a wrong port is worse than an unported kernel.
-    """
+    """Rewrite each view binding of ``names`` to ``np.copy(..)``, in place."""
     names = set(names) - written_through(fn)
     if not names:
         return
@@ -632,17 +547,7 @@ def copy_view_bindings(fn: ast.FunctionDef, names: set[str], symbols: frozenset[
 
 
 def views_of_written_bases(fn: ast.FunctionDef) -> set[str]:
-    """View names whose BASE array is stored into later in the same block.
-
-    dace's simplify fuses a straight-line block into ONE dataflow state, and inside one state there
-    is no ordering edge between a read through a View and a write to the array that view reads:
-    codegen may serialize the write first. daubechies_dwt2d binds ``block = out[:s, :s]``, reads it
-    for both column bands, then writes four quadrants of ``out``; one term of the high band was
-    emitted after the first quadrant write and read back what that write had just replaced.
-
-    Only bindings whose every read precedes the first such store are named. A kernel that reads the
-    view AFTER writing the base is relying on the aliasing, and a copy would answer the wrong array.
-    """
+    """View names whose BASE array is stored into later in the same block."""
     names: set[str] = set()
     for block in statement_lists(fn):
         # Per statement, once per block: rescanning the tail for every binding was quadratic.
@@ -670,13 +575,7 @@ def views_of_written_bases(fn: ast.FunctionDef) -> set[str]:
 
 
 def mixed_view_names(fn: ast.FunctionDef, symbols: frozenset[str] = frozenset()) -> set[str]:
-    """Names bound BOTH to a view and to a computed value.
-
-    dace makes a View node for ``horiz = padded[:, 0:W]`` and then refuses the ``horiz =
-    np.maximum(horiz, ..)`` that follows (``Cannot reassign View``; the loop-carried spelling says
-    ``Variable .. has been already defined``). Versioning cannot separate them -- the value binding
-    reads the name it rebinds -- so the view becomes the array that binding materializes anyway.
-    """
+    """Names bound BOTH to a view and to a computed value."""
     views: set[str] = set()
     valued: set[str] = set()
     for block in statement_lists(fn):
@@ -695,13 +594,7 @@ def mixed_view_names(fn: ast.FunctionDef, symbols: frozenset[str] = frozenset())
 
 
 def inplace_update_targets(fn: ast.FunctionDef) -> set[int]:
-    """``id()`` of every bare-name ``x += ..`` target -- a store that UPDATES rather than binds.
-
-    numpy and dace agree on what one of these means: the buffer the name already holds is read and
-    written, its shape untouched. So it is not a rebinding, and the name's value still comes from
-    the bindings alone -- which is what :func:`version_rebound_names` has to know before it may
-    split a name whose accumulate sits between two of them.
-    """
+    """``id()`` of every bare-name ``x += ..`` target -- a store that UPDATES rather than binds."""
     return {
         id(node.target)
         for node in walk_nodes(fn)
@@ -710,23 +603,12 @@ def inplace_update_targets(fn: ast.FunctionDef) -> set[int]:
 
 
 def version_rebound_views(fn: ast.FunctionDef, symbols: frozenset[str] = frozenset()) -> list[str]:
-    """Give each rebinding of a view name its own name. Returns the names it DECLINED.
-
-    Both View spellings count. ls3df_scf's inlined CheFSI binds ``X = <reshaped block>`` and swaps
-    ``X, Y = Y, Ynew`` in the loop: every binding of ``X`` is a bare alias, and dace refused the
-    loop's one (``Cannot reassign View``) because only a slice binding was considered here.
-    """
+    """Give each rebinding of a view name its own name."""
     return version_rebound_names(fn, lambda stmt: view_binding(stmt, symbols))
 
 
 def version_reallocations(fn: ast.FunctionDef) -> None:
-    """Give each re-ALLOCATION of a name its own name, where the allocations differ.
-
-    ``padded = np.empty((H, W + 2 * r))`` then ``padded = np.empty((H + 2 * r, W))`` is one dace
-    descriptor asked to hold two shapes: ``Cannot reassign value to variable "padded"``. Two names
-    are two descriptors. Allocations spelled identically are left alone -- dace accepts those, and a
-    second name would cost a second buffer for nothing.
-    """
+    """Give each re-ALLOCATION of a name its own name, where the allocations differ."""
     spellings: dict[str, set[str]] = {}
     for block in statement_lists(fn):
         for stmt in block:
@@ -737,9 +619,7 @@ def version_reallocations(fn: ast.FunctionDef) -> None:
 
 
 def binds_a_view(node: ast.stmt) -> bool:
-    """``name = <expr>[...]`` whose subscript keeps a dimension, over any base: the View dace refuses to
-    rebind. A chained ``a[f][..., 0]`` counts, which :func:`view_slice_binding` does not name; a bare
-    ``name = other`` does not, since without the symbol table ``edge = N`` may read a dc.symbol."""
+    """``name = <expr>[...]`` whose subscript keeps a dimension, over any base: the View dace refuses to rebind."""
     if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Subscript)):
         return False
     index = node.value.slice
@@ -756,10 +636,7 @@ UNBOUND = 0
 
 
 def statements_touching(fn: ast.FunctionDef, name: str) -> set[int]:
-    """``id()`` of every statement whose subtree names ``name`` or leaves its block early.
-
-    Every other statement neither binds, reads nor redirects the name, so a dataflow walk may skip it.
-    """
+    """``id()`` of every statement whose subtree names ``name`` or leaves its block early."""
     touching: set[int] = set()
 
     def visit(node: ast.AST) -> bool:
@@ -777,12 +654,7 @@ def statements_touching(fn: ast.FunctionDef, name: str) -> set[int]:
 
 
 class ReachingBindings:
-    """Which bindings of one name reach each ``Name`` node of it, over a structured function body.
-
-    Reaching definitions on the ast: an ``if`` joins its arms, a loop iterates to a fixed point and
-    joins its ``break`` states, ``return`` and ``raise`` reach nothing. A statement it does not model
-    (``try``, ``with``, ``match``, a nested def) that touches the name clears ``sound``.
-    """
+    """Which bindings of one name reach each ``Name`` node of it, over a structured function body."""
 
     __slots__ = ("bindings", "breaks", "continues", "name", "reached", "sound", "touching")
 
@@ -850,10 +722,7 @@ class ReachingBindings:
 def sole_reaching_bindings(
     fn: ast.FunctionDef, name: str, bindings: set[int], touches: list[ast.Name]
 ) -> dict[int, int] | None:
-    """``id(touch) -> id(binding)`` when exactly one binding of ``name`` reaches every touch, else ``None``.
-
-    A touch two bindings reach needs a phi; one no binding reaches reads a value from outside them.
-    """
+    """``id(touch) -> id(binding)`` when exactly one binding of ``name`` reaches every touch, else ``None``."""
     reaching = ReachingBindings(fn, name, bindings)
     if not reaching.sound:
         return None
@@ -881,42 +750,7 @@ def version_rebound_names(
     binding_of: Callable[[ast.stmt], str | None],
     candidates: set[str] | None = None,
 ) -> list[str]:
-    """Give each rebinding of a name its own name, in place. Returns the names it DECLINED.
-
-    ``col = a[k]`` twice is a numpy REFERENCE rebind, but dace makes a View node per binding and the
-    second has nowhere to go (``Cannot reassign View``). Distinct names say the same thing, and cost
-    nothing -- a view is a descriptor, not a buffer.
-
-    Only names whose bindings already have disjoint live ranges are versioned. A name bound in one
-    branch of a conditional and read after the merge needs a phi, and so does one rebound inside a
-    loop and read after it; both show up as a read reachable from two regions, or from none.
-    Renaming those would bind the read to whichever binding the parser saw last, so they are
-    declined here for :func:`copy_view_bindings`, which pays for a buffer to say the same thing.
-
-    Regions are built per statement list, so a binding NESTED inside another's extent needs its own
-    decline: the outer region's owned statements include the whole loop or branch, and every read
-    the inner binding feeds is counted against the outer region alone. The read-ownership check
-    then passes while the inner region owns nothing, and versioning it produces a dead store --
-    gmres' ``m_iter``, seeded at top level and advanced by ``m_iter = k + 1`` two blocks down,
-    stopped advancing. Bindings in SIBLING blocks are unaffected, which is the common case this
-    function exists for: esirkepov binds ``cum_x`` in three arms of one branch, none inside another.
-    A nested name is still versioned when reaching definitions show exactly one binding reaches each
-    touch (:func:`sole_reaching_bindings`). cegterg binds ``psi_k = psi[:kdim, :nbase]`` before its
-    loop and in three branch arms inside it, each read right after; the copies that declining made
-    were sized by different versions of the reassigned ``nbase`` symbol, which dace refuses to rebind.
-
-    ``acc += tap`` UPDATES the binding in scope rather than making a new one, so it is read like a
-    read and renamed like one -- the accumulate belongs to whichever region reaches it. Counting it
-    as a foreign store instead declined every accumulator that is later reshaped, which is the shape
-    conv_depthwise_2d_square_input_asymmetric_kernel's ``out = out.reshape(..)`` asks dace to give
-    one descriptor.
-
-    A nested value binding is not declined when an OUTER binding of the name is a view and there are
-    two or more outer bindings: it is part of the live range of the outer region enclosing it, and
-    renames with that region. ls3df_scf binds ``v`` to a view, rebinds it to ``v / norm``, then
-    updates it in a loop; declining the whole name for the loop left the View and the value under
-    one name, which dace refuses. A name bound only to values keeps its name: dace rebinds those.
-    """
+    """Give each rebinding of a name its own name, in place."""
     versioner = RebindVersioner(fn, binding_of)
     declined: list[str] = []
     for name in sorted({n for block in versioner.blocks for stmt in block if (n := binding_of(stmt))}):
@@ -968,7 +802,6 @@ class RebindVersioner:
         touches = [node for node in self.loads.get(name, []) + self.stores.get(name, []) if id(node) not in bound_here]
         if nested:
             # A nested value binding belongs to the one outer region enclosing it and renames with it.
-            # Only done to separate a View from the values bound after it: dace rebinds a value name.
             outer = [index for index, (binding, owned_statements) in enumerate(regions) if id(binding) not in nested]
             if not nested_in_one_view_region(regions, reached, nested, outer):
                 return self.declines_by_reaching_bindings(name, regions, touches)
@@ -990,8 +823,7 @@ class RebindVersioner:
     def declines_by_reaching_bindings(
         self, name: str, regions: list[tuple[ast.Assign, list[ast.AST]]], touches: list[ast.Name]
     ) -> bool:
-        """Version a name with a binding NESTED in another's extent when exactly one binding
-        reaches each touch; True (declined) otherwise, since the reads after it belong to both."""
+        """Whether to decline versioning a nested binding unless exactly one binding reaches each touch."""
         owners = sole_reaching_bindings(self.fn, name, {id(binding) for binding, unused in regions}, touches)
         if owners is None:
             return True
@@ -1010,8 +842,7 @@ class RebindVersioner:
 def nested_in_one_view_region(
     regions: list[tuple[ast.Assign, list[ast.AST]]], reached: list[set[int]], nested: set[int], outer: list[int]
 ) -> bool:
-    """Two or more outer bindings, one of them a view, every nested binding a value, and each
-    nested binding inside exactly one outer region: the nested ones rename with that region."""
+    """Whether every nested binding sits in exactly one outer view region and can rename with it."""
     return not (
         len(outer) < 2
         or not any(binds_a_view(regions[index][0]) for index in outer)
@@ -1021,8 +852,6 @@ def nested_in_one_view_region(
 
 
 #: numpy allocators whose first arg is a shape tuple (dims dace requires to be symbolic).
-#: Calls whose result has the same shape as their first shaped argument -- elementwise, so a read of
-#: ``.shape`` on the result is a read of that argument's shape.
 ELEMENTWISE_CALLS = frozenset(
     {
         "maximum",

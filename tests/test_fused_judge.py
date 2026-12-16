@@ -229,8 +229,8 @@ def recorded(db: str) -> dict[str, list[tuple[object, ...]]]:
 def test_a_fused_judge_records_the_row_a_single_setup_judge_records(
     identity: str, fused_job: dict[str, str], tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The same grade, recorded once by a single-setup judge (identity in its process env) and once
-    by a fused one (identity in the request's setup scope only): identical rows."""
+    """The same grade, recorded once by a single-setup judge (identity in its process env) and once by a fused one
+    (identity in the request's setup scope only): identical rows."""
     episode_id = f"{identity}.n0.p4.w4"
     setup = fused_job["cpf-tool"] if identity == CPF_SETUP else fused_job["control"]
     with monkeypatch.context() as single:
@@ -335,8 +335,7 @@ def echo_fixture() -> Iterator[str]:
 
 @pytest.mark.parametrize("token", ["", "episode-token"])
 def test_every_judge_client_sends_its_episodes_token(token: str, echo: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The agent tools and JudgeClient send the token of the agent's environment. The exit promotion runs in the
-    driver, which holds the judge key and mints the token of the episode it promotes."""
+    """The agent tools and JudgeClient send the token of the agent's environment."""
     monkeypatch.setenv(http_json.EPISODE_TOKEN_ENV, token)
     http_json.call_json(f"{echo}/score", b"{}", 10)
     client = tools.JudgeClient(echo)

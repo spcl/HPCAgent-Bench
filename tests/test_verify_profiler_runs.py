@@ -1,10 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """verify_image.py RUNS every profiler an image claims, on a probe program, and reads the count back from the
-profiler's own output: what each profile is held to, how each output is read, and how a failure is named.
-
-The runs themselves need the image on a compute node (containers/images/verify_image.sbatch); here the readers get
-the profilers' real output shapes and the subprocess boundary is faked."""
+profiler's own output: what each profile is held to, how each output is read, and how a failure is named."""
 
 import pathlib
 from collections.abc import Callable
@@ -66,8 +63,8 @@ def runs(verify: ModuleType, profile: str) -> dict[str, bool]:
 
 @pytest.mark.parametrize("profile", ["judge-agent-amd", "judge"])
 def test_every_profiler_the_amd_images_ship_is_run_not_just_found(verify: ModuleType, profile: str) -> None:
-    """A ``--version`` answer passed on an image whose PAPI could not open a counter and whose rocprof-compute
-    could not import itself: the AMD contract runs each one, and only the tool no route serves is optional."""
+    """A ``--version`` answer passed on an image whose PAPI could not open a counter and whose rocprof-compute could
+    not import itself: the AMD contract runs each one, and only the tool no route serves is optional."""
     assert runs(verify, profile) == {
         "perf-stat": True,
         "perf-record": True,

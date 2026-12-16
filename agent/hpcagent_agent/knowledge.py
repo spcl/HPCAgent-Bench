@@ -1,11 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """A knowledge base: a named, versioned, read-only directory of documents an agent searches and reads on demand
-(``agent.knowledge``, ``HPCAGENT_BENCH_AGENT_KNOWLEDGE``) in place of the internet -- an instruction-set reference, a
-vendor manual, a tuning guide. Its ``knowledge.yaml`` manifest states name, version, licence, source and the hash of
-every other file, so an episode record names exactly the documents its agent could consult and two setups that differ
-in them are told apart like two packets. Nothing of it enters the prompt: the ``knowledge_search`` and
-``knowledge_read`` tools return bounded passages, which the model pays for as tool results.
+(``agent.knowledge``, ``HPCAGENT_BENCH_AGENT_KNOWLEDGE``). Its ``knowledge.yaml`` manifest states name, version,
+licence, source and the hash of every other file, so an episode record names exactly the documents its agent
+could consult. Nothing enters the prompt: the ``knowledge_search`` and ``knowledge_read`` tools return bounded
+passages.
 
 ``python -m hpcagent_agent.knowledge hash <dir>`` prints the hash a manifest must state; ``check <dir>`` validates
 one."""
@@ -167,8 +166,8 @@ class KnowledgeBase:
 
 
 def files(root: pathlib.Path) -> list[pathlib.Path]:
-    """Every file of the base but its manifest, sorted by relative POSIX path. A symbolic link is refused: it could
-    name a file outside the directory, which the hash would not cover and the read tool would follow."""
+    """Every file of the base but its manifest, sorted by relative POSIX path; a symlink is refused because it
+    could name a file outside the directory."""
     found = []
     for path in sorted(root.rglob("*"), key=lambda entry: entry.relative_to(root).as_posix()):
         if path.is_symlink():
@@ -270,9 +269,8 @@ def index_path(root: pathlib.Path, stated_hash: str) -> pathlib.Path:
 
 
 def stored_counts(root: pathlib.Path, stated_hash: str, expected: int) -> tuple[Mapping[str, int], ...]:
-    """The per-passage term counts of the persisted index, empty when there is none for this hash and passage
-    cut (then the caller tokenises). Tokenising is the slow part of loading a large base; the hash is checked first
-    either way, so a stale index is never read."""
+    """The per-passage term counts of the persisted index, empty when none matches this hash and passage cut.
+    The hash is checked before the index is read, so a stale index is never used."""
     try:
         stored = json.loads(index_path(root, stated_hash).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -309,7 +307,8 @@ def summary(environ: Mapping[str, str] = os.environ) -> str:
             manifest = read_manifest(where)
         except KnowledgeError:
             return ""
-        about = f": {manifest.description.strip()}" if manifest.description.strip() else ""
+        description = manifest.description.strip()
+        about = f": {description}" if description else ""
         named.append(f"`{manifest.name}` (version {manifest.version}){about}")
     if not named:
         return ""
@@ -428,9 +427,8 @@ def usage_totals(path: pathlib.Path, base: str = "") -> dict[str, int]:
 
 
 def episode_record(base: KnowledgeBase, usage: pathlib.Path, among: int = 1) -> dict[str, Any]:
-    """The ``knowledge`` block of an episode record: which base (name, version, licence, hash) and how much of it the
-    agent retrieved (its own lines of the usage file when the setup has ``among`` > 1 bases). The retrieved text
-    itself is priced with the episode's input tokens, as every tool result is."""
+    """The ``knowledge`` block of an episode record: which base (name, version, licence, hash) and how much of it
+    the agent retrieved. Retrieved text is priced with the episode's input tokens."""
     manifest = base.manifest
     return {
         "name": manifest.name,

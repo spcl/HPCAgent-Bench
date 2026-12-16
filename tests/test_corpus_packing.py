@@ -23,8 +23,8 @@ from hpcagent_bench.sizing import (
 from hpcagent_bench.spec import KERNELS, BenchSpec
 from hpcagent_bench.support.collect.sweep import shard_names
 
-#: Rank counts the partition properties are proved at: one rank, a prime that divides nothing, the
-#: gate's P=4, and the counts the real-corpus measurement quotes.
+#: Rank counts the partition properties are proved at: one rank, a prime that divides nothing, the gate's P=4, and the
+#: counts the real-corpus measurement quotes.
 RANK_COUNTS = (1, 2, 3, 4, 7, 8, 16)
 #: Rank counts the real-corpus improvement is measured at (the design's gate is P=4).
 MEASURED_RANKS = (4, 8, 16)
@@ -63,8 +63,8 @@ def corpus() -> dict[str, object]:
 # It is a partition, and it is the same one twice.                             #
 @pytest.mark.parametrize("ranks", RANK_COUNTS)
 def test_the_packing_covers_every_kernel_exactly_once(ranks: int) -> None:
-    """No overlap, no gap -- a mix of known and unknown costs, and a rank count that divides
-    neither the corpus nor the unknown pile."""
+    """No overlap, no gap -- a mix of known and unknown costs, and a rank count that divides neither the corpus nor
+    the unknown pile."""
     sizes: dict[str, int | None] = {f"k{i:02d}": (i + 1) * (1 << 20) for i in range(23)}
     sizes.update({f"opaque{i}": None for i in range(5)})
     names = sorted(sizes)
@@ -72,8 +72,8 @@ def test_the_packing_covers_every_kernel_exactly_once(ranks: int) -> None:
 
 
 def test_every_rank_computes_the_same_partition_alone(corpus: dict[str, BenchSpec]) -> None:
-    """No master, no communication: each rank runs :func:`shard_names` for its own index and the
-    slices must reassemble into the whole selection exactly once."""
+    """No master, no communication: each rank runs :func:`shard_names` for its own index and the slices must
+    reassemble into the whole selection exactly once."""
     names = sorted(corpus)
     ranks = 8
     shards = [shard_names(names, (index, ranks), Preset.M) for index in range(ranks)]
@@ -83,12 +83,7 @@ def test_every_rank_computes_the_same_partition_alone(corpus: dict[str, BenchSpe
 
 
 def test_the_partition_does_not_depend_on_the_input_order() -> None:
-    """Reordering the selection reorders each shard's contents, never which rank a kernel is on.
-
-    The tie-break is the kernel NAME, not its position, so two ranks handed the same selection in
-    different orders (a set iterated under a different PYTHONHASHSEED, a re-sorted selector) still
-    agree on who runs what.
-    """
+    """Reordering the selection reorders each shard's contents, never which rank a kernel is on."""
     sizes: dict[str, int | None] = {f"k{i:02d}": (1 + i % 4) * (1 << 20) for i in range(20)}
     costs = costs_from(sizes)
     forward = pack_lpt(sorted(sizes), costs, 4)
@@ -98,12 +93,8 @@ def test_the_partition_does_not_depend_on_the_input_order() -> None:
 
 # Unknowns are packed last, and a corpus of pure unknowns falls back.          #
 def test_an_unknown_cost_cannot_skew_the_packing() -> None:
-    """The knowns are balanced first; the unknowns are dealt round-robin on top.
-
-    Four knowns of equal size across four ranks is one each, and the six unknowns must then be
-    spread 2/2/1/1 rather than piled anywhere. If unknowns were packed as free (cost 0) they would
-    all land on whichever rank happened to be least loaded.
-    """
+    """The knowns are balanced first; the unknowns are dealt round-robin on top. Four knowns of equal size across
+    four ranks is one each, and the six unknowns must then be spread 2/2/1/1 rather than piled anywhere."""
     sizes: dict[str, int | None] = {f"big{i}": 4 << 20 for i in range(4)}
     sizes.update({f"opaque{i}": None for i in range(6)})
     partition = pack_lpt(sorted(sizes), costs_from(sizes), 4)
@@ -119,12 +110,7 @@ def test_a_corpus_with_no_resolvable_cost_falls_back_to_the_stride() -> None:
 
 
 def test_a_zero_byte_footprint_is_an_unknown_not_a_free_kernel(corpus: dict[str, BenchSpec]) -> None:
-    """A footprint that evaluates to zero is an unknown wearing a number, never a free kernel.
-
-    No shipped kernel resolves to zero, so a spec is zeroed on purpose to drive the rule, and the
-    corpus itself is held to the invariant: a kernel packed as free is one the packer has silently
-    decided costs nothing.
-    """
+    """A footprint that evaluates to zero is an unknown wearing a number, never a free kernel."""
     spec = next(s for s in corpus.values() if s.short_name == "lulesh")
     zeroed = spec.replace(parameters={**spec.parameters, "M": dict.fromkeys(spec.parameters["M"], 0)})
     cost = preset_cost(zeroed, "scientific_computing/unstructured_grids/lulesh/lulesh", Preset.M)
@@ -135,8 +121,8 @@ def test_a_zero_byte_footprint_is_an_unknown_not_a_free_kernel(corpus: dict[str,
 
 
 def test_one_rank_still_runs_the_whole_selection_in_order(corpus: dict[str, BenchSpec]) -> None:
-    """The single-rank job -- what every test and every unsharded sweep is -- must be untouched by
-    the packing: the same kernels in the same order the selector gave them."""
+    """The single-rank job -- what every test and every unsharded sweep is -- must be untouched by the packing: the
+    same kernels in the same order the selector gave them."""
     names = sorted(corpus)
     assert shard_names(names, (0, 1), Preset.M) == names
 
@@ -150,12 +136,8 @@ def partition_loads(partition: Sequence[Sequence[str]], costs: Mapping[str, Kern
 @pytest.mark.parametrize("ranks", MEASURED_RANKS)
 @pytest.mark.parametrize("preset", PRESETS)
 def test_lpt_beats_the_stride_on_the_real_corpus(corpus: dict[str, BenchSpec], preset: str, ranks: int) -> None:
-    """Measured, not assumed: max-rank predicted load under LPT vs under the stride.
-
-    A failure here is a legitimate finding and not an obstacle -- it says the packer is not worth
-    having at this rung and rank count, and the design's own gate then calls for keeping the
-    stride. Do not relax it into ``<=``; the whole point of the change is that it is ``<``.
-    """
+    """Measured, not assumed: max-rank predicted load under LPT vs under the stride. A failure here is a legitimate
+    finding and not an obstacle."""
     costs = cost_vector(corpus, preset)
     names = sorted(corpus)
     stride_max = max(partition_loads(stride_partition(names, ranks), costs))
@@ -168,10 +150,8 @@ def test_lpt_beats_the_stride_on_the_real_corpus(corpus: dict[str, BenchSpec], p
 
 @pytest.mark.parametrize("ranks", MEASURED_RANKS)
 def test_lpt_lands_within_a_percent_of_a_perfectly_balanced_split(corpus: dict[str, BenchSpec], ranks: int) -> None:
-    """The packing is not merely better than the stride, it is near the floor no static split
-    beats: total predicted work over ranks. LPT's worst case is 4/3 of optimal; the corpus is
-    fine-grained enough that it does far better, and a regression that quietly halves the gain
-    would still pass the beats-the-stride test above."""
+    """The packing is not merely better than the stride, it is near the floor no static split beats: total predicted
+    work over ranks."""
     costs = cost_vector(corpus, Preset.XL)
     names = sorted(corpus)
     ideal = sum(cost.predicted_time for cost in costs.values() if cost.resolved) / ranks
@@ -181,13 +161,8 @@ def test_lpt_lands_within_a_percent_of_a_perfectly_balanced_split(corpus: dict[s
 
 # The memory dimension: refuse, do not OOM.                                    #
 def test_an_over_budget_packing_is_refused_by_name_and_number() -> None:
-    """Four XL-ceiling kernels on four ranks of a node that holds only two of them is twice the
-    concurrent working set the node has. The refusal has to name the kernel and the number, or it
-    is an unactionable stop.
-
-    Every size here is DERIVED from the ceiling rather than written out, so lowering the ceiling
-    moves the scenario instead of dissolving it: at a literal 32 GB node the 4 GB
-    ceiling makes four ranks 16 GB, which fits, and the test would assert nothing."""
+    """Four XL-ceiling kernels on four ranks of a node that holds only two of them is twice the concurrent working
+    set the node has. The refusal has to name the kernel and the number, or it is an unactionable stop."""
     sizes: dict[str, int | None] = {f"xl{i}": XL_BYTE_CEILING for i in range(4)}
     node = 2 * XL_BYTE_CEILING
     with pytest.raises(ValueError) as excinfo:
@@ -199,9 +174,8 @@ def test_an_over_budget_packing_is_refused_by_name_and_number() -> None:
 
 
 def test_spreading_the_same_ranks_over_more_nodes_makes_it_fit() -> None:
-    """The constraint is per NODE, not per job: the same four ranks and the same four kernels fit
-    once two of them sit on a second machine. That is exactly why ranks and nodes cannot stay the
-    same number, which is what both sbatch scripts assume today."""
+    """The constraint is per NODE, not per job: the same four ranks and the same four kernels fit once two of them
+    sit on a second machine."""
     sizes: dict[str, int | None] = {f"xl{i}": XL_BYTE_CEILING for i in range(4)}
     names = sorted(sizes)
     costs = costs_from(sizes)
@@ -212,8 +186,8 @@ def test_spreading_the_same_ranks_over_more_nodes_makes_it_fit() -> None:
 
 
 def test_a_kernel_over_its_own_share_is_named_on_its_own() -> None:
-    """One kernel larger than node RAM / ranks-per-node can never be placed, whatever its
-    neighbours do, and it is reported as that rather than as a node total."""
+    """One kernel larger than node RAM / ranks-per-node can never be placed, whatever its neighbours do, and it is
+    reported as that rather than as a node total."""
     sizes: dict[str, int | None] = {"huge": 20 * XL_BYTE_CEILING, "tiny": 1 << 20}
     partition = [["huge"], ["tiny"]]
     problems = node_footprint_violations(
@@ -223,8 +197,8 @@ def test_a_kernel_over_its_own_share_is_named_on_its_own() -> None:
 
 
 def test_the_memory_cap_needs_both_halves() -> None:
-    """A budget with no layout, or a layout with no budget, checks nothing and must not pass
-    silently as "no cap requested"."""
+    """A budget with no layout, or a layout with no budget, checks nothing and must not pass silently as "no cap
+    requested"."""
     sizes: dict[str, int | None] = {"a": 1 << 20, "b": 1 << 20}
     with pytest.raises(ValueError, match="both"):
         pack_lpt(sorted(sizes), costs_from(sizes), 2, ranks_per_node=2)
@@ -233,11 +207,8 @@ def test_the_memory_cap_needs_both_halves() -> None:
 
 
 def test_the_real_corpus_at_xl_fits_four_ranks_on_a_large_node(corpus: dict[str, BenchSpec]) -> None:
-    """The check is not vacuous on the corpus it ships with: at XL, four ranks per node need a
-    node bigger than four times the largest kernel, and the packer accepts that layout.
-
-    Each kernel is held to the XL ceiling (:data:`XL_BYTE_CEILING`): an oversized kernel has to fail here.
-    """
+    """The check is not vacuous on the corpus it ships with: at XL, four ranks per node need a node bigger than four
+    times the largest kernel, and the packer accepts that layout."""
     costs = cost_vector(corpus, Preset.XL)
     names = sorted(corpus)
     over = [

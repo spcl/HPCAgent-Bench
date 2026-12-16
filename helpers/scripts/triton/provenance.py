@@ -1,17 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Record what a Triton baseline was refined from: the DaCe CPF Triton output, and how much the hand changed.
+"""Record how a Triton baseline was refined from the DaCe CPF output.
 
-    python helpers/scripts/triton/provenance.py --work WORK [--run] [--validate] [--dest DIR] kernel...
-
-Per kernel, from ``cpf_triton.py``'s work folder (``--run`` fills it first): ``WORK/<kernel>/triton.py`` (the tile
-kernels and the host function) and the prelude of the compiled module under ``WORK/build``, normalized into the
-baseline calling contract (the NumPy reference's entry name and parameters, torch tensors in, CuPy over DLPack
-inside) as ``DEST/<kernel>_triton_generated.py``, ruff-formatted. It is then compared with the hand-refined
-``<kernel>_triton.py``: non-blank, non-comment lines in each, and lines added and removed (difflib).
-``DEST/provenance.json`` and ``DEST/provenance.md`` collect every kernel. ``--validate`` (GPU, never by default) runs
-the generated file alone at preset S against the compiled reference. Text only otherwise: no GPU, no DaCe.
-"""
+Usage: ``python helpers/scripts/triton/provenance.py --work WORK [--run] [--validate] [--dest DIR] kernel...``
+Writes normalized generated baselines and ``provenance.json``/``provenance.md`` with line diffs against the hand
+baseline; ``--validate`` runs the generated file on GPU against the compiled reference."""
 
 import argparse
 import ast

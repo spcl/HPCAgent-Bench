@@ -1,16 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Consumers of the kernel speedups figure: the exclusion rules, the pairing rule, and the tables.
-
-The sweep these figures read takes eight hours, so the shapes that break a plotting script -- an
-setup whose CSV never appeared, a setup with one usable kernel and therefore no interval, a miscompile
-that must not be drawn as "no change" -- are exercised against a synthetic sweep directory instead
-of against whichever of them the next real run happens to contain.
-
-The property the paired figure lives or dies on is PAIRING: a kernel only one of the two tools
-compiled must leave the comparison entirely, in both directions. A run where that silently stops
-holding still draws a plausible-looking figure, so it is asserted here rather than eyeballed.
-"""
+"""Consumers of the kernel speedups figure: the exclusion rules, the pairing rule, and the tables."""
 
 import dataclasses
 import logging
@@ -46,9 +36,8 @@ def test_a_ratio_table_with_no_costs_is_refused() -> None:
         rules.require_costs(pd.DataFrame({"speedup": [1.4]}), "speedup", ("numerator_ms",))
 
 
-# Per-kernel figure: two DaCe canon-sweep columns beside every model's CPF setup of a synthetic llr40
-# experiment, all against numba. The helpers below stand in for canon.read_times/population_answers.kernel_answers/
-# graded_episode_rows without a real sweep or a real experiment DB.
+# Per-kernel figure: two DaCe canon-sweep columns beside every model's CPF setup of a synthetic llr40 experiment, all
+# against numba.
 
 CANON_COLUMNS: tuple[str, ...] = ("dace_cpu", "dace_cpu_canon")
 CPF_CONDITIONS: tuple[str, ...] = ("cpf-tool", "cpf-src")
@@ -78,8 +67,8 @@ def kernel_comparison(
 
 TAG40: tuple[str, ...] = ("k1", "k2", "k3")
 
-#: A tag wide enough for the token geomean's interval (summary.MIN_INTERVAL_SAMPLES kernels): a
-#: tokens table over fewer has no interval on any row and is refused under Rule 5.
+#: A tag wide enough for the token geomean's interval (summary.MIN_INTERVAL_SAMPLES kernels): a tokens table over fewer
+#: has no interval on any row and is refused under Rule 5.
 TAG_TOKENS: tuple[str, ...] = ("k1", "k2", "k3", "k4", "k5", "k6")
 
 
@@ -123,8 +112,8 @@ def token_row(setup: str, kernel: str, tokens: float, run_suffix: str = "1") -> 
 
 @pytest.fixture(name="llr40_canon")
 def llr40_canon_fixture() -> pd.DataFrame:
-    """dace_cpu and dace_cpu_canon against numba: k1 and k2 validated on every column, k3
-    validated on numba alone (a compiler that never timed it) -- TAG40 names all three."""
+    """dace_cpu and dace_cpu_canon against numba: k1 and k2 validated on every column, k3 validated on numba alone (a
+    compiler that never timed it) -- TAG40 names all three."""
     return canon_table(
         [
             ("numba", "k1", 100.0), ("numba", "k2", 200.0), ("numba", "k3", 100.0),
@@ -136,9 +125,8 @@ def llr40_canon_fixture() -> pd.DataFrame:
 
 @pytest.fixture(name="llr40_observations")
 def llr40_observations_fixture() -> pd.DataFrame:
-    """Two models, each with a ``cpf-tool`` and a ``cpf-src`` setup, complete over TAG_TOKENS (and so
-    over TAG40); qwen38's cpf-src setup runs k1 twice (a repeat, for the per-kernel interval),
-    everything else once."""
+    """Two models, each with a ``cpf-tool`` and a ``cpf-src`` setup, complete over TAG_TOKENS (and so over TAG40);
+    qwen38's cpf-src setup runs k1 twice (a repeat, for the per-kernel interval), everything else once."""
     rows: list[dict[str, object]] = []
     for model in ("qwen38", "oss120b"):
         for condition, suffix, speedups in (
@@ -150,11 +138,8 @@ def llr40_observations_fixture() -> pd.DataFrame:
                 rows.append(episode_row(setup, kernel, speedup))
                 rows.append(token_row(setup, kernel, 1000.0 + 100.0 * index))
             if model == "qwen38" and condition == "cpf-src":
-                # A second, slightly different episode of k1: the per-kernel interval this row's
-                # ratios_low/ratios_high bound is over THESE repeats, not over the kernel axis.
-                # Its own task row, or "latest" would supersede k1's only token measurement with a
-                # run that spent none (population_answers.latest_episodes: a rerun with no persisted task still
-                # supersedes the earlier one).
+                # A second, slightly different episode of k1: the per-kernel interval this row's ratios_low/ratios_high
+                # bound is over THESE repeats, not over the kernel axis.
                 rows.append(episode_row(setup, "k1", 2.7, run_suffix="2"))
                 rows.append(token_row(setup, "k1", 1200.0, run_suffix="2"))
     return pd.DataFrame(rows)
@@ -167,8 +152,8 @@ def test_canon_row_matches_the_ratio_and_scopes_to_the_tag(llr40_canon: pd.DataF
     assert row.numerator_ms["k2"] == pytest.approx(200.0)
     assert row.denominator_ms["k1"] == pytest.approx(10.0)
     assert row.denominator_ms["k2"] == pytest.approx(20.0)
-    # k3 is FILLED at 1x, not dropped (rule): numba timed it, dace_cpu_canon
-    # never did, and that "no result" is flagged rather than made to look like a real measurement.
+    # k3 is FILLED at 1x, not dropped (rule): numba timed it, dace_cpu_canon never did, and that "no result" is flagged
+    # rather than made to look like a real measurement.
     assert row.ratios["k3"] == 1.0
     assert math.isnan(row.denominator_ms["k3"])
     assert row.delivered == {"k1": True, "k2": True, "k3": False}
@@ -182,16 +167,14 @@ def test_canon_row_matches_the_ratio_and_scopes_to_the_tag(llr40_canon: pd.DataF
 
 
 def test_canon_row_ignores_kernels_outside_the_tag(llr40_canon: pd.DataFrame) -> None:
-    """Regression: a canon sweep commonly spans more kernels than one figure's tag. A row that
-    is not scoped to the tag would let the summary geomean a population the panel never drew."""
+    """Regression: a canon sweep commonly spans more kernels than one figure's tag. A row that is not scoped to the
+    tag would let the summary geomean a population the panel never drew."""
     row = kernel_speedups.canon_kernel_row(llr40_canon, "dace_cpu", ("k1",))
     assert set(row.ratios) == {"k1"}
 
 
 def test_a_best_of_denominator_races_gcc_and_numba_per_kernel() -> None:
-    """The figure says "Best of GCC and Numba", so a compiler column divides the faster of the two. It divided
-    GCC's autopar time alone: examinimd's fastmath Numba read 5271x over a 2911 ms GCC run that Numba itself
-    beat at 0.50 ms."""
+    """The figure says "Best of GCC and Numba", so a compiler column divides the faster of the two."""
     frame = canon_table(
         [
             ("cc_autopar", "k1", 2911.0),
@@ -247,17 +230,16 @@ def test_agent_row_carries_rule4_costs_and_a_repeat_interval(llr40_observations:
     row = kernel_speedups.agent_kernel_row(llr40_observations, "llr40-qwen38-c-cpf-src", "qwen38", "cpf-src", TAG40)
     assert row.ratios["k1"] > 0.0
     assert row.numerator_ms["k1"] == pytest.approx(1.0)
-    # k1 ran twice (2.5x and 2.7x) and k2 once: under summary.MIN_INTERVAL_SAMPLES runs the interval is withheld
-    # (the runs are drawn as dots) rather than fabricated.
+    # k1 ran twice (2.5x and 2.7x) and k2 once: under summary.MIN_INTERVAL_SAMPLES runs the interval is withheld (the
+    # runs are drawn as dots) rather than fabricated.
     assert math.isnan(row.ratios_low["k1"]) and math.isnan(row.ratios_high["k1"])
     assert math.isnan(row.ratios_low["k2"]) and math.isnan(row.ratios_high["k2"])
     assert row.tokens["k1"] == pytest.approx(1200.0)  # "latest" run's own task total, not k1's first
 
 
 def test_the_summary_slot_leaves_out_a_compilers_1x_placeholders(llr40_canon: pd.DataFrame) -> None:
-    """dace_cpu_canon never timed k3, which is drawn crossed at 1x; entering that 1x would
-    make the summary partly a statement about coverage (solved kernels only). Its two
-    solved kernels are both 10x, so the printed geomean is 10x -- not 4.6x with the placeholder."""
+    """dace_cpu_canon never timed k3, which is drawn crossed at 1x; entering that 1x would make the summary partly a
+    statement about coverage (solved kernels only)."""
     rows = kernel_rows(llr40_canon, None, TAG40)
     fig = kernel_speedups.kernel_figure(rows, TAG40)
     printed = [text.get_text() for text in fig.axes[0].texts if text.get_gid() == style.CLEAR_GID]
@@ -278,11 +260,8 @@ def test_rows_keep_only_tag_complete_conditions(llr40_canon: pd.DataFrame, llr40
 def test_adding_compiler_columns_does_not_change_any_agent_rows_ratios(
     llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame
 ) -> None:
-    """Wiring Pluto/ppcg_hip into the figure (``--canon-columns``) only ADDS rows -- it must never change an agent setup's
-    own per-kernel speedup (its S_i). ``pluto``/``ppcg_hip`` are absent from ``llr40_canon`` here
-    (never a validated row, exactly the historical ppcg canon sweep), so every tag
-    kernel on those two rows fills at 1x -- and every agent row's ratios must be BIT-IDENTICAL to
-    the two-column baseline."""
+    """Wiring Pluto/ppcg_hip into the figure (``--canon-columns``) only ADDS rows -- it must never change an agent
+    setup's own per-kernel speedup (its S_i)."""
     columns_2 = CANON_COLUMNS
     columns_4 = (*columns_2, "pluto", "ppcg_hip")
     before = {row.framework: row.ratios for row in kernel_rows(llr40_canon, llr40_observations, TAG40, columns_2)}
@@ -309,8 +288,8 @@ def test_the_per_kernel_figure_renders_with_missing_marks_and_rule_checked_table
     assert stem.with_suffix(".pdf").is_file()
     assert stem.with_suffix(".png").is_file()
     kernels = pd.read_csv(tmp_path / "llr40-kernels.csv")
-    # dace_cpu never timed k3 (test_canon_row_matches_the_ratio_and_scopes_to_the_tag): the
-    # emitted table carries it at 1x rather than dropping the row (rule).
+    # dace_cpu never timed k3 (test_canon_row_matches_the_ratio_and_scopes_to_the_tag): the emitted table carries it at
+    # 1x rather than dropping the row (rule).
     dace_k3 = kernels[(kernels.framework == "dace_cpu") & (kernels.kernel == "k3")]
     assert len(dace_k3) == 1
     assert dace_k3["speedup"].iloc[0] == pytest.approx(1.0)
@@ -330,8 +309,8 @@ def test_the_per_kernel_figure_renders_with_missing_marks_and_rule_checked_table
 def test_the_tokens_table_is_the_token_slots_geomean(
     llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame
 ) -> None:
-    """Paper rule: the token summary is the geomean over the served kernels -- the value and interval
-    the figure's token slot draws."""
+    """Paper rule: the token summary is the geomean over the served kernels -- the value and interval the figure's
+    token slot draws."""
     rows = kernel_rows(llr40_canon, llr40_observations, TAG_TOKENS)
     frame = kernel_speedups.token_summary_table(rows).set_index("framework")
     tokens = kernel_speedups.kernel_metrics(rows, TAG_TOKENS)[1]
@@ -347,8 +326,8 @@ def test_the_tokens_table_is_the_token_slots_geomean(
 def test_a_tokens_table_too_thin_for_any_interval_withholds_every_interval(
     llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame
 ) -> None:
-    """Three kernels are under ``summary.MIN_INTERVAL_SAMPLES``: every row's interval is withheld (blank, its
-    kernels drawn as dots) and its n says why, so Rule 5 accepts the table rather than a fabricated interval."""
+    """Three kernels are under ``summary.MIN_INTERVAL_SAMPLES``: every row's interval is withheld (blank, its kernels
+    drawn as dots) and its n says why, so Rule 5 accepts the table rather than a fabricated interval."""
     rows = kernel_rows(llr40_canon, llr40_observations, TAG40)
     table = kernel_speedups.token_summary_table(rows)
     assert not table.empty
@@ -357,8 +336,8 @@ def test_a_tokens_table_too_thin_for_any_interval_withholds_every_interval(
 
 
 def test_the_summary_table_leaves_out_a_compilers_placeholders(llr40_canon: pd.DataFrame) -> None:
-    """dace_cpu_canon solved k1 and k2 (10x each) and never timed k3 (1x, crossed): the
-    summary row is the slot's number, 10x over n=2, not 4.6x over three."""
+    """dace_cpu_canon solved k1 and k2 (10x each) and never timed k3 (1x, crossed): the summary row is the slot's
+    number, 10x over n=2, not 4.6x over three."""
     (row,) = kernel_rows(llr40_canon, None, TAG40, ("dace_cpu_canon",))
     summary_row = kernel_speedups.summary_table([row]).iloc[0]
     assert summary_row["n"] == 2
@@ -366,9 +345,9 @@ def test_the_summary_table_leaves_out_a_compilers_placeholders(llr40_canon: pd.D
     assert set(kernel_speedups.table([row])["kernel"]) == set(TAG40)  # the placeholder is still a kernel row
 
 
-# The user's four corrections to the rendered figure: log2 geometry read back as ratios, a
-# visible summary whisker, an omitted tokens panel with nothing to draw, and a legend that
-# clears the rotated kernel labels and says what it is showing.
+# The user's four corrections to the rendered figure: log2 geometry read back as ratios, a visible summary whisker, an
+# omitted tokens panel with nothing to draw, and a legend that clears the rotated kernel labels and says what it is
+# showing.
 
 
 def test_log2_change_is_signed_at_one_and_nan_off_a_placeholder() -> None:
@@ -384,9 +363,9 @@ def test_log2_change_is_signed_at_one_and_nan_off_a_placeholder() -> None:
 
 
 def test_the_speedup_panel_is_log2_geometry_read_back_in_ratios(llr40_canon: pd.DataFrame) -> None:
-    """Every doubling the same distance apart (a linear signed change put one 75x outlier 74 units
-    from zero and swamped every other mark), and the ticks still read as speedups: the "2x" tick
-    sits at the ratio 2 on a base-2 log axis."""
+    """Every doubling the same distance apart (a linear signed change put one 75x outlier 74 units from zero and
+    swamped every other mark), and the ticks still read as speedups: the "2x" tick sits at the ratio 2 on a base-2
+    log axis."""
     fig = kernel_speedups.kernel_figure(kernel_rows(llr40_canon, None, TAG40), TAG40)
     ax = fig.axes[0]
     labels = [tick.get_text() for tick in ax.get_yticklabels()]
@@ -421,8 +400,8 @@ def test_figure_omits_the_tokens_panel_when_no_row_spends_tokens(
 
 
 def test_legend_names_each_optimizer_and_the_cross_only_when_one_is_drawn(llr40_canon: pd.DataFrame) -> None:
-    """The legend keys what a reader cannot read off the axes: which shape is which optimizer, and
-    the cross when a kernel carries one. The interval method is the caption's."""
+    """The legend keys what a reader cannot read off the axes: which shape is which optimizer, and the cross when a
+    kernel carries one. The interval method is the caption's."""
     rows = kernel_rows(llr40_canon, None, TAG40)
     labels = [
         handle.get_label()
@@ -435,10 +414,8 @@ def test_legend_names_each_optimizer_and_the_cross_only_when_one_is_drawn(llr40_
 
 
 def test_figure_prints_at_text_width_and_names_its_summary_statistic(llr40_canon: pd.DataFrame) -> None:
-    """Drawn at the size the page prints it: a figure* is text width, and a single speedup panel
-    is a short strip, not a page. The axis label names the baseline and the 1x tick stays a ratio;
-    every kernel has a visible tick, and the one summary statistic is named by an x tick under its
-    slots."""
+    """Drawn at the size the page prints it: a figure* is text width, and a single speedup panel is a short strip,
+    not a page."""
     rows = kernel_rows(llr40_canon, None, TAG40)
     fig = kernel_speedups.kernel_figure(rows, TAG40)
     width, height = (float(v) for v in fig.get_size_inches())
@@ -461,8 +438,7 @@ def test_summary_column_prints_each_geomean_value(llr40_canon: pd.DataFrame) -> 
     rows = kernel_rows(llr40_canon, None, TAG40)
     fig = kernel_speedups.kernel_figure(rows, TAG40)
     texts = [text.get_text() for text in fig.axes[0].texts]
-    # The spelling is the shared speller's, not restated here: the property is that every row's
-    # geomean is printed.
+    # The spelling is the shared speller's, not restated here: the property is that every row's geomean is printed.
     (speed,) = kernel_speedups.kernel_metrics(rows, TAG40)
     expected = [style.ratio_label(per_kernel.summary_geomean(one.cells)[0]) for one in speed.series]
     assert all(value in texts for value in expected), (expected, texts)
@@ -487,9 +463,8 @@ def pending_canon_fixture() -> pd.DataFrame:
 
 
 def test_mark_pending_splits_a_kernel_never_attempted_from_one_that_failed(pending_canon: pd.DataFrame) -> None:
-    """k2 ran and failed: it keeps its cross at 1x, a kernel row, and -- solved kernels only -- no
-    place in the summary. k3 has no row yet: it leaves the ratios and the geomean and is named
-    pending."""
+    """k2 ran and failed: it keeps its cross at 1x, a kernel row, and -- solved kernels only -- no place in the
+    summary. k3 has no row yet: it leaves the ratios and the geomean and is named pending."""
     row = kernel_speedups.canon_kernel_row(pending_canon, "dace_cpu_canon", TAG40, mark_pending=True)
     assert row.ratios == {"k1": pytest.approx(10.0), "k2": 1.0}
     assert row.delivered == {"k1": True, "k2": False}
@@ -507,9 +482,9 @@ def test_mark_pending_splits_a_kernel_never_attempted_from_one_that_failed(pendi
 
 
 def test_a_failed_kernel_draws_at_one_and_enters_no_summary(pending_canon: pd.DataFrame) -> None:
-    """The 1x placeholder is a drawing convention, not a measurement: k2 failed, so it draws in its
-    kernel slot and stays out of the geomean, which would otherwise credit the failure with parity
-    and pull a 10x row down to 3.2x. The success rate is the separate number (``excluded``)."""
+    """The 1x placeholder is a drawing convention, not a measurement: k2 failed, so it draws in its kernel slot and
+    stays out of the geomean, which would otherwise credit the failure with parity and pull a 10x row down to
+    3.2x."""
     row = kernel_speedups.canon_kernel_row(pending_canon, "dace_cpu_canon", TAG40)
     assert row.ratios == {"k1": pytest.approx(10.0), "k2": 1.0, "k3": 1.0}
     summary_row = kernel_speedups.summary_table([row]).iloc[0]
@@ -536,8 +511,8 @@ def test_mark_pending_keeps_a_setup_not_yet_served_every_kernel(
 def test_an_incomplete_setup_is_dropped_by_name_or_kept_with_its_coverage_in_the_key(
     llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """``--include-incomplete`` keeps the setup with the missing kernel pending; without it the drop is logged. A
-    row whose tokens cover fewer kernels than it served says so in its key entry."""
+    """``--include-incomplete`` keeps the setup with the missing kernel pending; without it the drop is logged. A row
+    whose tokens cover fewer kernels than it served says so in its key entry."""
     setup, frame = "llr40-oss120b-c-cpf-tool", llr40_observations
     partial = frame[~((frame["setup"] == setup) & (frame["kernel"] == "k3"))]
     pattern = setup_names.setup_pattern("llr40")
@@ -609,16 +584,14 @@ def test_the_reference_line_names_every_reference_a_best_of_denominator_races(
     assert (kernel_speedups.baseline_color(baseline) == style.INK) is ink
 
 
-# An agent row keeps a kernel it ran but never solved out of its data and summary (no ratio is
-# defined over it), so the row's note carries the count: the caption discloses the omission (Rule 9)
-# instead of leaving the row's n to be read as the whole tag.
+# An agent row keeps a kernel it ran but never solved out of its data and summary (no ratio is defined over it).
 
 
 def test_an_agent_row_notes_the_unsolved_runs_it_omits(
     llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame
 ) -> None:
-    """oss120b's cpf-tool setup ran k3 and never solved it: the row keeps k3 out of its ratios (no
-    ratio is defined) and out of its summary, and its note says so with the count."""
+    """oss120b's cpf-tool setup ran k3 and never solved it: the row keeps k3 out of its ratios (no ratio is defined)
+    and out of its summary, and its note says so with the count."""
     drop = (
         (llr40_observations["setup"] == "llr40-oss120b-c-cpf-tool")
         & (llr40_observations["kernel"] == "k3")
@@ -636,8 +609,8 @@ def test_an_agent_row_notes_the_unsolved_runs_it_omits(
 def test_the_caption_keeps_pending_and_unsolved_apart(
     llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame
 ) -> None:
-    """A kernel never attempted is pending; a kernel run and failed is unsolved. One note, two
-    disjoint counts, each with its own number."""
+    """A kernel never attempted is pending; a kernel run and failed is unsolved. One note, two disjoint counts, each
+    with its own number."""
     frame = llr40_observations
     dropped = (frame["setup"] == "llr40-oss120b-c-cpf-tool") & (
         ((frame["kernel"] == "k3") & (frame["row_kind"] == "submission")) | (frame["kernel"] == "k6")

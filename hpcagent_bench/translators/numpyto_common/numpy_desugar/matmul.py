@@ -80,9 +80,9 @@ class IndexLeadingAxis(ast.NodeTransformer):
 
 
 def matmul_result_dtype(aid: str, bid: str, wa: str | None, wb: str | None) -> str:
-    """Source text of numpy's ``result_type(a, b)``, so a wide product neither wraps in the result nor needs a narrowing
-    store (DaCe cannot emit one). ``np.result_type`` does not survive the DaCe frontend, so integers resolve here from
-    the operands' exact dtypes ``wa`` / ``wb``, known for the kernel's own arrays; any other pair reads as ``aid``'s."""
+    """Source text of numpy's ``result_type(a, b)`` resolved from exact dtypes ``wa``/``wb`` (DaCe
+    cannot emit narrowing); otherwise reads as ``aid``'s.
+    """
     if wa is None or wb is None or not (dtypes.is_integer(wa) and dtypes.is_integer(wb)):
         return f"{aid}.dtype"
     result = dtypes.promote_integers(wa, wb)
@@ -150,9 +150,7 @@ class BatchedMatmulToLoop(MatmulLoopPass):
         return None
 
     def allocation(self, name: str, value: ast.expr) -> ast.stmt | None:
-        """The ``np.empty`` that binds a bare-Name target, or None when its extents are not exact.
-        The loop only writes into the target, so a binding target needs this allocation first.
-        Exact means equal-rank operands: ``A``'s extents with ``B``'s last."""
+        """``np.empty`` binding a bare-Name target, or None when extents are not exact (equal-rank operands)."""
         pairs = matmul_pairs(value)
         if len(pairs) != 1 or pairs[0] is not value:
             return None  # nested matmul: its extents are not the statement's
@@ -360,12 +358,10 @@ def as_reshape(node: ast.expr) -> tuple[ast.expr, ast.expr] | None:
 
 
 class ReshapeMatmulInline(MatmulLoopPass):
-    """``T[:] = np.reshape(np.reshape(X, (*batch, 1, K)) @ Y, (*batch, N))`` -> a contraction
-    loop ``r[*b, n] = sum_k X[*b, k] * Y[k, n]`` into a fresh temp, so ``A = f(A)`` is WAR-safe.
-
-    numba cannot type the reshape-wrapped batched ``@``. Fires only on the unit-dim insertion
-    (``mid[-2] == 1``, ``len(mid) == X.ndim + 1``); other reshapes stay verbatim. A matched
-    form with Y not 2-D or X below 2-D raises DesugarError rather than miscompiling."""
+    """``T[:] = np.reshape(np.reshape(X, (*batch, 1, K)) @ Y, (*batch, N))`` -> contraction loop into
+    fresh temp so ``A = f(A)`` is WAR-safe (numba cannot type reshape-wrapped batched ``@``).
+    Only unit-dim insertion; wrong Y/X ranks raise DesugarError.
+    """
 
     __slots__ = ()
 

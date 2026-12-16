@@ -67,45 +67,14 @@ __all__ = [
 
 
 def native_desugar(fn: ast.FunctionDef) -> None:
-    """Apply the native-backend AST desugars to ``fn`` in place.
-
-    Strips constructs the C/Fortran emitters cannot lower and canonicalises
-    the rest to one form. Runs on the kernel body (:func:`parse_kernel`) and
-    on every non-inlined helper (:func:`build_helper_kirs`), so a surviving
-    helper never keeps forms the kernel body already shed.
-
-    * ``np.newaxis`` -> ``None``.
-    * ufunc ``out=`` forms (``np.multiply(a, b, out=c)``) -> ``c = a <op> b``
-      (native backends have no ufunc dispatch).
-    * ``X[..] = np.roll(X[..], shift, axis)`` on a sliced operand/target ->
-      bare-name temps, so the roll expander applies and a self-roll snapshots
-      its input.
-    * ``z.real``/``z.imag``/``z.conjugate()``/``z.conj()`` -> ``np.real``/
-      ``np.imag``/``np.conj`` calls -- one handler per op.
-    * Drop input-validation guards whole (their ``.ndim``/``.flags`` checks
-      are unemittable).
-    * Fold static ``None is [not] None`` compares and DCE the dead branch --
-      an inlined helper's unsupplied optional arg defaults to ``None``.
-    * ``np.array([<scalar exprs>])`` -> zeros local + element stores (no
-      native ``np.array`` constructor).
-    * ``try: <body> except: <give-up>`` -> ``<body>`` (static backends have
-      no exceptions; the handler can't fire).
-    * ``np.expand_dims(x, axis=k)`` -> ``x[:, ..., None, ...]`` and
-      ``np.swapaxes(x, i, j)`` -> ``np.transpose(x, <perm>)`` -- both are pure index rewrites
-      onto forms the pipeline already lowers.
-    * ``[K] * <extent>`` -> ``np.full((<extent>,), K)`` -- a Python list used as a fixed-size
-      buffer, which is an array everywhere but the spelling.
-    * ``with np.errstate(...):`` -> its body, spliced. The context manager only sets what numpy
-      REPORTS for an invalid operation; the value it produces is unchanged.
-    * ``top = slice(0, nlev)`` used as ``A[i, top, b]`` -> ``A[i, 0:nlev, b]`` -- a slice OBJECT is
-      not a value any backend has, and left standing it also reads as a scalar index, which silently
-      drops an axis from every shape derived through it.
-    * ``ia = np.array([i_start - 1, i_end])`` -> an ``np.empty`` of that length plus one store per
-      element (:class:`ArrayLiteralToFill`). The backends have no array CONSTRUCTOR, only
-      allocations and stores.
-    * ``acc = None`` seeding a first-iteration toggle (``acc = tap if acc is None else
-      combiner(acc, tap)``, or the ``if acc is None: ... else: ...`` spelling) -> an explicit
-      ``__acc_seen`` flag -- see :class:`PeelNoneSeededAccumulators`.
+    """Apply the native-backend AST desugars to ``fn`` in place, for the kernel body and every
+    kept helper: ``np.newaxis`` -> ``None``; ufunc ``out=`` -> plain assign; rolled sliced
+    operands/targets -> bare-name temps; ``z.real``/``.imag``/``.conjugate()``/``.conj()`` ->
+    ``np.*`` calls; dropped input-validation guards; static ``None`` folds with dead-branch DCE;
+    ``np.array`` literals -> allocation + element stores (:class:`ArrayLiteralToFill`);
+    ``try/except:`` -> body; ``np.expand_dims`` / ``np.swapaxes`` -> indexing forms;
+    ``[K] * extent`` -> ``np.full``; ``with np.errstate`` -> body; slice-object locals -> real
+    ``ast.Slice``; ``None``-seeded first-iteration toggles -> :class:`PeelNoneSeededAccumulators`.
     """
     UfuncReduceToReducer().visit(fn)  # np.add.reduce -> np.sum before the elementwise-ufunc desugars
     NewaxisToNone().visit(fn)
@@ -125,21 +94,11 @@ def native_desugar(fn: ast.FunctionDef) -> None:
 
 
 class FoldSliceLocals:
-    """Inline a local bound to a ``slice(...)`` object into the subscripts that use it.
+    """Inline a local bound to a ``slice(...)`` object into the subscripts that use it, and drop
+    the dead bindings.
 
-    ICON's velocity_tendencies names its level windows (``top = slice(0, nlev)``, ``rest =
-    slice(1, nlev)``) and indexes with them. Nothing downstream models a slice OBJECT: the sizer
-    reads the Name in an index slot as a scalar index and drops that axis, so ``gat``'s rank-3
-    gather was recorded rank 2 and the shape derived from it disagreed with the buffer allocated
-    for the same variable -- surfacing as a re-binding refusal several statements later, nowhere
-    near the cause.
-
-    The walk is ORDERED, not name-global: each block carries the bindings live at its entry, and a
-    use is rewritten with the window bound before it. A binding made inside a nested block does not
-    escape that block, and a use that PRECEDES every binding is left alone -- inside a loop body that
-    use reads the previous iteration's window, which is not this pass's to decide. Bindings left
-    with no reader are dropped: the backends have no slice object, so a survivor emits as a call to
-    an undeclared ``slice``.
+    The walk is ordered per block: a use is rewritten with the binding live before it; a use
+    preceding every binding (previous loop iteration) is left alone.
     """
 
     __slots__ = ()
@@ -179,11 +138,9 @@ class FoldSliceLocals:
         return folded
 
     def rewrite_uses(self, stmt: ast.stmt, live: dict[str, ast.Slice]) -> set[str]:
-        """Substitute every live window into this statement's own index slots.
-
-        Nested blocks are skipped: walk_() revisits them with their own live map, and a window
-        rebound inside an if/for body must not be folded with THIS statement's binding (a folded
-        use is deep-copied, leaving no Name for the inner pass to correct)."""
+        """Substitute every live window into this statement's own index slots; nested blocks are skipped
+        (revisited with their own live map).
+        """
         folded: set[str] = set()
         nested = {id(n) for blk in nested_blocks(stmt) for st in blk for n in walk_nodes(st)}
         for node in walk_nodes(stmt):
@@ -285,16 +242,8 @@ def drop_dead_slice_bindings(fn: ast.FunctionDef, folds: set[str]) -> None:
 
 
 class ListRepeatToFull(ast.NodeTransformer):
-    """``[K] * <extent>`` -> ``np.full((<extent>,), K)``.
-
-    A kernel whose state is a fixed-size stack writes it as a Python list (nqueens' ``cols = [0] *
-    (N + 1)``) because that is what carries plain ints without boxing every element as a numpy
-    scalar. Nothing is done to it that an array cannot do -- it is only sized once and indexed --
-    but the backends have no ``List`` expression at all, so the kernel was refused outright.
-
-    Only the single-element repeat is rewritten. A longer literal (``[a, b] * n``) is a REPEATING
-    pattern, not a fill, and a list the body appends to or pops from is a different data structure
-    that happens to share the syntax -- neither is claimed here.
+    """``[K] * <extent>`` -> ``np.full((<extent>,), K)``. Only the single-element repeat; a longer
+    literal is a repeating pattern and an appended/popped list is a different data structure.
     """
 
     __slots__ = ("mutated",)
@@ -351,20 +300,10 @@ def single_element_repeat(value: ast.expr) -> tuple[ast.Constant, ast.expr] | No
 
 
 class ArrayLiteralToFill(ast.NodeTransformer):
-    """``ia = np.array([i0, i1])`` -> ``ia = np.empty((2,), dtype=np.int64)`` plus one store per
-    element.
-
-    A small literal array is how a kernel names a handful of rows it must touch out of order --
-    fv3's ``ia = np.array([i_start - 1, i_end])``, read back as ``al[ia, :, :] = ...``. The
-    backends have no array CONSTRUCTOR, only allocations and stores, so the call was refused where
-    it stood; spelled as an allocation and its stores the result is an ordinary index vector, and
-    the fancy-index gather and scatter that consume it already lower.
-
-    The element type is never guessed. It comes from an explicit ``dtype=``; from the elements when
-    all of them are numeric literals (numpy's own rule -- an int list is an INTEGER buffer); or,
-    for the symbolic elements above, from the name being read ONLY as a subscript index, which
-    makes it an index vector and so ``int64``. Anything else keeps the call and the refusal behind
-    it, because a buffer typed wrong is a miscompile and a refusal is not.
+    """``ia = np.array([i0, i1])`` -> allocation plus one store per element, since backends have
+    no array constructor. Element dtype comes from an explicit ``dtype=``, from all-literal
+    elements (numpy's rule), or int64 when the name is read only as a subscript index;
+    otherwise the call and its refusal are kept.
     """
 
     __slots__ = ("fn",)
@@ -413,11 +352,7 @@ class ArrayLiteralToFill(ast.NodeTransformer):
 
 
 def array_literal(value: ast.expr) -> tuple[list[ast.expr], ast.expr | None] | None:
-    """``np.array([e0, ...])`` with an optional ``dtype=`` -> ``([e0, ...], dtype)``, else ``None``.
-
-    Any other keyword (``copy=``, ``order=``, ``ndmin=``) changes what the call builds, and a
-    nested or starred element makes it either 2-D or of no static length -- none of those is the
-    flat literal claimed here."""
+    """``np.array([e0, ...])`` with optional ``dtype=`` -> ``([e0, ...], dtype)``, else None (other kwargs, nested/starred elements refuse)."""
     if not (
         isinstance(value, ast.Call)
         and isinstance(value.func, ast.Attribute)
@@ -436,13 +371,8 @@ def array_literal(value: ast.expr) -> tuple[list[ast.expr], ast.expr | None] | N
 
 
 def bare_index_list(fn: ast.FunctionDef, value: ast.expr, name: str) -> tuple[list[ast.expr], None] | None:
-    """``corners = [n0, n1, n2, n3]`` read only through a subscript's index slot.
-
-    numpy indexes with a plain list exactly as it does with ``np.array`` of that list, so this is
-    the same index vector spelled without the constructor -- lulesh's face-corner fancy add
-    ``normal[:, corners, 0] += areaX[:, None]``. A TUPLE is deliberately not accepted here: in an
-    index slot a tuple is a MULTI-AXIS index, not a fancy one. Nor is a name anything appends to,
-    which is a growable list and no array at all.
+    """``corners = [n0, n1, n2, n3]`` read only through a subscript index slot (same as
+    ``np.array``). Excludes tuples (multi-axis index) and mutated lists.
     """
     if not isinstance(value, ast.List) or not value.elts:
         return None
@@ -473,12 +403,9 @@ def literal_elt_dtype(elts: Sequence[ast.expr]) -> str | None:
 
 
 def reads_only_as_index(fn: ast.FunctionDef, name: str) -> bool:
-    """Every READ of ``name`` sits inside a subscript's index expression.
-
-    Such a name is an index vector, which settles both open questions at once: its element type is
-    ``int64``, and its elements -- which the AST alone cannot type, being names and arithmetic over
-    them -- are integer expressions for the same reason. A single read anywhere else and the name
-    is something the AST cannot type, so nothing is claimed about it."""
+    """Every read of ``name`` is inside a subscript index expression, so it is an index vector
+    (int64 elements and type). Any other read claims nothing.
+    """
     indexed: OrderedSet[int] = OrderedSet()
     for node in walk_nodes(fn):
         if isinstance(node, ast.Subscript):
@@ -505,19 +432,11 @@ def list_mutated_names(fn: ast.FunctionDef) -> frozenset[str]:
 
 
 def rename_rebound_parameters(fn: ast.FunctionDef, inputs: frozenset[str]) -> None:
-    """``x = <expr>`` on an INPUT array parameter rebinds a local; it never writes the caller's
-    buffer. Give it its own name so the emitter cannot alias the parameter.
-
-    Emitting into the parameter is wrong in both directions: when the new value is larger it runs
-    off the end of a caller-owned array (``x = x @ w.T + b`` with out > in stores past the row),
-    and when it is smaller it silently corrupts an input the caller may still read. ``x[:] = ...``
-    is untouched -- that IS an in-place write -- and an output parameter is excluded, since writing
-    it is the point.
+    """``x = <expr>`` on an input array parameter rebinds a local; rename it so the emitter cannot
+    alias the parameter (in-place ``x[:] = ...`` and output params are excluded).
     """
-    # A rebinding anywhere else -- inside a loop, a branch, or a tuple unpack (``X, Y = Y, Ynew`` in a
-    # Chebyshev recurrence) -- has no single point after which every read sees the new value: the next
-    # iteration reads it through the same name. The function then works on its own copy of the
-    # parameter from entry on, so the caller's buffer is only ever read.
+    # A rebinding inside a loop/branch/unpack has no single cut point (next iteration reads the
+    # same name), so the function works on its own copy of the parameter from entry on.
     top_level = {
         id(s.targets[0])
         for s in fn.body
@@ -582,19 +501,10 @@ def rename_rebound_parameters(fn: ast.FunctionDef, inputs: frozenset[str]) -> No
 
 
 def version_rebound_locals(fn: ast.FunctionDef, skip: frozenset[str]) -> None:
-    """Give each TOP-LEVEL rebinding of a local its own name, so one name never carries two shapes.
+    """Give each top-level rebinding of a local its own name, so one name never carries two shapes.
 
-    This is what npbench's own DaCe port of resnet does by hand: the six ``x = ...`` lines are left
-    commented out and replaced by ``x, x1, x2, x3, x4, x5, x6``, because a shape table with one
-    entry per name cannot answer a name bound to several. Inferring it instead is what miscompiled
-    resnet here -- conv2 and conv3 both read ``x.shape[1]`` across two rebindings and both were
-    answered with the batchnorm binding's ``H + 2``, sizing conv3's output (N, H+2, W+2, C1) where
-    it must be (N, H, W, C1).
-
-    Same restriction as :func:`rename_rebound_parameters`, for the same reason: only a rebinding at
-    function-body top level, and only for a name nothing inside a nested block binds. A loop-carried
-    rebinding (ls3df_scf's Lanczos ``v``) is ONE storage read from the previous iteration, and
-    versioning it would be a different program.
+    Only a rebinding at function-body top level, and only for a name nothing inside a nested
+    block binds (a loop-carried rebinding is one storage and must stay one name).
     """
     counts: dict[str, int] = {}
     for stmt in fn.body:
@@ -606,24 +516,16 @@ def version_rebound_locals(fn: ast.FunctionDef, skip: frozenset[str]) -> None:
             for sub in walk_nodes(stmt):
                 if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
                     nested.add(sub.id)
-    # Only a name whose SHAPE is asked for. One descriptor per name is a problem exactly when
-    # something reads the shape and gets the wrong binding's answer; where nothing does, a second
-    # name buys nothing and costs the in-out helper ABI. ``t = scale_in_place(t, thr)`` is one
-    # buffer read and written -- one parameter -- and renaming the target to ``t__s2`` makes the
-    # target stop being the argument, so the helper gains a second descriptor and both sides carry
-    # ``restrict`` over what the call itself aliases (vgg16's ``_maxpool2d(h, h, n)``).
+    # Rename only a name whose SHAPE is asked for: otherwise a second name costs the in-out
+    # helper ABI (aliasing the argument gains a second descriptor and ``restrict``).
     shape_read = {
         base
         for node in walk_nodes(fn)
         if isinstance(node, ast.Attribute) and node.attr == "shape" and (base := base_name(node.value))
     }
-    # A name a local ALLOCATION is sized by needs separating for the same reason, one step further
-    # out. ``resolve_array_ref`` answers a local array's shape with the SOURCE TEXT of its
-    # allocation, so an extent spelled ``c + 6 * g`` is re-resolved wherever that answer lands --
-    # against whichever binding of ``c`` is in scope there, not the one live at the allocation.
-    # densenet's running concatenation width is rebound once per layer, so chasing the block's
-    # buffer back through its allocation applied the block's own growth a second time and sized a
-    # 256-channel batchnorm at 448.
+    # A name that sizes a local allocation is rebound-sensitive: ``resolve_array_ref`` answers
+    # with the allocation's source text, re-resolved in whatever scope it lands (a running
+    # concatenation width rebound per layer would apply growth twice).
     shape_read |= {
         sub.id
         for node in walk_nodes(fn)
@@ -664,16 +566,9 @@ def version_rebound_locals(fn: ast.FunctionDef, skip: frozenset[str]) -> None:
 
 
 class NonFiniteNormalizer(ast.NodeTransformer):
-    """Canonicalise IEEE infinity/NaN spellings to ``np.inf``/``np.nan``, the one
-    form every backend lowers (native maps it to ``INFINITY``/``NAN``/
-    ``ieee_value``; python backends keep it verbatim). ``math.pi`` / ``math.e``
-    become ``np.pi`` / ``np.e`` the same way: the same IEEE value, one spelling
-    the backends fold to a literal.
-
-    Covers ``math.inf``/``math.nan`` and ``float('inf'|'-inf'|'nan')`` (any
-    casing, ``'infinity'`` spelling too). Without this a bare ``inf`` reaches
-    the C/Fortran constant emitters as an invalid literal, or a string cast
-    trips the ``literal 'inf'`` guard.
+    """Canonicalise IEEE infinity/NaN spellings (``math.inf``/``nan``, ``float('inf'|'-inf'|'nan')``)
+    to ``np.inf``/``np.nan`` and ``math.pi``/``math.e`` to ``np.pi``/``np.e``, the one form every
+    backend lowers.
     """
 
     __slots__ = ()
@@ -707,13 +602,9 @@ class NonFiniteNormalizer(ast.NodeTransformer):
 
 
 class FoldParamNoneGuard(ast.NodeTransformer):
-    """Fold ``if <param> is None:`` / ``is not None:`` guards on a kernel
-    PARAMETER. Every kernel parameter is always supplied across the C ABI
-    (scalars by value, arrays by pointer), so ``param is None`` is statically
-    False and ``param is not None`` statically True. ICON velocity_tendencies'
-    ``if nrdmax_jg is None: nrdmax_jg = nlev`` optional-default guard is dead
-    code -- the initializer always provides ``nrdmax_jg`` -- and folding it
-    removes the otherwise-unlowerable ``None`` literal."""
+    """Fold ``if <param> is None`` / ``is not None`` guards on a kernel parameter (always supplied
+    across the ABI): ``is None`` false, ``is not None`` true.
+    """
 
     __slots__ = ("params",)
 
@@ -740,18 +631,10 @@ class FoldParamNoneGuard(ast.NodeTransformer):
 
 
 class SubstituteParamAliases(ast.NodeTransformer):
-    """Replace whole-array ``local = <param>`` aliases with the parameter.
-
-    numpy ``vt = p_diag_vt`` makes ``vt`` another name for the same buffer, so
-    a later ``vt[:, jk, :] = ...`` writes through to the output parameter. A
-    backend that instead copies ``p_diag_vt`` into a fresh ``vt`` loses those
-    writes, and even a read-only alias wastes a full copy. Substituting every
-    use of the alias with the parameter preserves shared-buffer semantics on
-    every backend. ICON velocity_tendencies aliases ~40 parameters this way.
-
-    Conservative: only fires when the RHS is a parameter, the LHS isn't itself
-    a parameter, and the LHS is bound exactly once in the whole function, at any
-    nesting depth (a genuine reassignment would make the substitution unsound)."""
+    """Replace whole-array ``local = <param>`` aliases with the parameter, preserving shared-buffer
+    write semantics and avoiding a copy. Fires only when the RHS is a parameter, the LHS is not,
+    and the LHS is bound exactly once in the whole function.
+    """
 
     __slots__ = ("params", "subst")
 
@@ -761,13 +644,9 @@ class SubstituteParamAliases(ast.NodeTransformer):
 
     def collect(self, fn: ast.FunctionDef) -> None:
         """Collect the whole-array aliases of parameters that are bound once."""
-        # Census over the WHOLE function, not just its top-level statements. A name rebound inside a
-        # for / while / if is still rebound, and counting only ``fn.body`` made it look bound-once:
-        # cegterg-shaped kernels bind a local at the top level and rebind it inside a nested loop, so
-        # the local folds onto the aliased parameter -- a SHAPE SYMBOL for every array extent -- and
-        # the emitted loop ends up assigning to it, collapsing distinct quantities onto one name.
-        # A Store context covers every binding form at once: Assign (including a tuple target),
-        # AugAssign, a for-loop target and a walrus.
+        # Census over the WHOLE function: a name rebound inside a for/while/if is still rebound.
+        # Folding a locally bound and nested-rebound name onto an aliased parameter collapses
+        # distinct quantities (including shape symbols). A Store context covers every binding form.
         bare_binds: dict[str, int] = {}
         for node in walk_nodes(fn):
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
@@ -793,10 +672,8 @@ class SubstituteParamAliases(ast.NodeTransformer):
 
     def visit_Assign(self, node: ast.Assign) -> ast.stmt | None:
         """Drop a self-assignment or a collected alias assignment."""
-        # Drop a no-op self-assignment ``x = x`` (the kernel author's
-        # documentation alias ``z_kin_hor_e = z_kin_hor_e``): numpy treats it as
-        # a no-op, but a backend that copies it into a fresh shadowing buffer
-        # would split reads/writes off the real parameter.
+        # Drop a no-op self-assignment ``x = x``: copying it into a fresh buffer would split
+        # reads/writes off the real parameter.
         if (
             len(node.targets) == 1
             and isinstance(node.targets[0], ast.Name)
@@ -841,12 +718,8 @@ class NewaxisToNone(ast.NodeTransformer):
 
 
 class UnpackedOpenMeshToGrid(ast.NodeTransformer):
-    """``gx, gy, gz = np.ix_(a, b, c)`` and ``A[gx, gy, gz]`` -> ``grid = np.ix_(a, b, c)`` and ``A[grid]``.
-
-    The per-axis names are one open mesh spelled three ways, and shape inference and lowering read
-    the mesh through a single bound name: a tuple of three index arrays reaching them is taken for an
-    ordinary advanced index, so the gather's result has no extent and everything computed from it
-    fails further down. Only a use naming exactly the unpacked names, in order, is rewritten.
+    """``gx, gy, gz = np.ix_(a, b, c)`` and ``A[gx, gy, gz]`` -> ``grid = np.ix_(a, b, c)`` and
+    ``A[grid]``, so lowering sees one mesh name.
     """
 
     __slots__ = ("grids",)
@@ -893,22 +766,12 @@ def np_ix_operands(value: ast.expr) -> list[ast.expr] | None:
 class FoldTupleLocals(ast.NodeTransformer):
     """Inline tuple-valued local bindings and fold tuple concatenation.
 
-    QE vexx builds an FFT grid shape as ``grid = (n1, n2, n3)`` and reshapes
-    with ``cg.reshape(grid + (-1,))``. A backend has no runtime tuple type, but
-    these tuples are pure compile-time SHAPE values: substitute the tuple-valued
-    local into its uses and fold ``(a, b) + (c,)`` concatenation to a single
-    literal ``(a, b, c)`` so ``reshape`` sees an ordinary shape tuple.
+    A backend has no runtime tuple type, but shape tuples such as ``grid = (n1, n2, n3)`` are
+    compile-time values: substitute the tuple-valued local into its uses and fold
+    ``(a, b) + (c,)`` concatenation so ``reshape`` sees an ordinary shape tuple.
 
-    Conservative: only a ``name = <Tuple>`` bound exactly once and not a parameter is inlined, and
-    only when the tuple is built from values that do not change under a loop or a REBINDING. A
-    binding NESTED in a loop counts: ls3df_scf's ``shp = Y.shape`` sits in the per-fragment loop,
-    and a top-level-only scan left ``reshape(shp)`` reading a name that both the rank table and the
-    extent oracle then sized as a single dimension. What makes that safe to lift out of the loop is
-    the second half of the rule -- an element naming a loop VARIABLE has a different value each
-    iteration, so the definition and its uses are not interchangeable and the local stays. A
-    rebinding is the same hazard off a loop: the substitution re-reads each element at the USE site,
-    so an element bound again after the tuple would trade the snapshot the tuple captured for the
-    live value.
+    Conservative: only a ``name = <Tuple>`` bound exactly once, not a parameter, whose elements
+    do not change under a loop variable or a rebinding, is inlined.
     """
 
     __slots__ = ("params", "subst")
@@ -978,11 +841,8 @@ class FoldTupleLocals(ast.NodeTransformer):
         return node
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
-        """``shp[-1]`` on a literal the substitution just produced -> that element.
-
-        Inlining ``shp`` is what creates the pattern: ``k = shp[-1]`` becomes ``k = (a, b, c, d)[-1]``,
-        and nothing downstream reads a tuple, so the index has to be taken here or the substitution
-        trades a tuple-valued name for a tuple-valued expression.
+        """``shp[-1]`` on a literal the substitution just produced -> that element, so inlining does not
+        replace a tuple local with a tuple expression.
         """
         self.generic_visit(node)
         if not isinstance(node.value, ast.Tuple):
@@ -994,15 +854,8 @@ class FoldTupleLocals(ast.NodeTransformer):
 
 
 def strip_framework_dtype_rebinding(fn: ast.FunctionDef) -> None:
-    """Drop a reference's call-time rebinding of the framework precision globals.
-
-    A reference that follows the run precision reads it off the module inside the kernel
-    (``np_float = framework.np_float``) rather than importing the name, because a
-    ``from ... import np_float`` snapshots the value at first import and a process that runs fp64
-    and then fp32 keeps whichever it imported under. That statement carries no runtime meaning for
-    a translated backend -- ``np_float`` is resolved as a dtype NAME by ``NP_DTYPE_NAMES`` and
-    narrowed by the precision pass -- and every emitter that tried to translate it as an ordinary
-    assignment died on the attribute access (``NotImplementedError: expression Attribute``).
+    """Drop a reference's call-time rebinding ``np_float = framework.np_float``: the name is
+    resolved as a dtype name by the precision pass, and the attribute access is unemittable.
     """
     keep = []
     for stmt in fn.body:

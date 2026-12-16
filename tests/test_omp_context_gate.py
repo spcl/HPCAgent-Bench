@@ -1,15 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The context gate (``containers/images/lib/openmp_gate.py context``) on contexts built from this host's own tools.
-
-The image builds real contexts under /opt/omp (containers/images/lib/omp_contexts.sh) and verify_image.py runs the gate
-in each. These integration tests build the same layout in a temporary directory from what this host has:
-gnu = gcc's libgomp, llvm = the libomp clang links, with ``libgomp.so.1`` a link to libomp inside the llvm
-directory only. In ONE process each then maps exactly one runtime while gcc, gfortran, clang, numba and BLAS
-all run multi-threaded, and the gate refuses a second runtime and a serial team. They need gcc, gfortran, numpy,
-scipy and numba (images and CI carry them and FAIL without); the llvm test needs clang, so it is skipped
-where clang is absent (a login node) and runs in every image and in CI, which install it.
-"""
+"""The context gate (``containers/images/lib/openmp_gate.py context``) on contexts built from this host's own tools."""
 
 import os
 import pathlib
@@ -65,8 +56,8 @@ def run_gate(root: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]
         [sys.executable, str(GATE_PATH), "context", "--root", str(root), *args],
         capture_output=True,
         text=True,
-        # The gate measures threading: a thread count pinned by this process (numerical_oracle pins one
-        # BLAS thread on import) must not reach it.
+        # The gate measures threading: a thread count pinned by this process (numerical_oracle pins one BLAS thread on
+        # import) must not reach it.
         env={key: value for key, value in os.environ.items() if key not in (omp_context.CONTEXT_ENV, *THREAD_PINS)},
         timeout=1800,
         check=False,
@@ -104,14 +95,13 @@ def test_the_gnu_context_maps_libgomp_alone_while_gcc_gfortran_numba_and_blas_ru
 def test_the_llvm_context_maps_libomp_alone_while_clang_and_numbas_gomp_abi_pool_run_multithreaded(
     tmp_path: pathlib.Path,
 ) -> None:
-    """clang code (``__kmpc_*``) and numba's omppool (``GOMP_parallel``, resolved to libomp through the
-    context's ``libgomp.so.1`` link) share one runtime file, both multi-threaded."""
+    """clang code (``__kmpc_*``) and numba's omppool (``GOMP_parallel``, resolved to libomp through the context's
+    ``libgomp.so.1`` link) share one runtime file, both multi-threaded."""
     build_contexts(tmp_path, llvm=True)
     done = run_gate(tmp_path, "--context", "llvm", "--require", "clang", "--any-runtime")
     if numpy_pins_libgomp(tmp_path):
-        # A synthetic context has no OpenBLAS variant of its own: on a host whose numpy runs on an OpenBLAS
-        # that pins libgomp by RPATH (an image's gnu view), the gate must refuse, naming both runtimes. The
-        # image's real llvm context carries the variant, and verify_image.py runs the gate on it.
+        # A synthetic context has no OpenBLAS variant of its own: on a host whose numpy runs on an OpenBLAS that pins
+        # libgomp by RPATH (an image's gnu view), the gate must refuse, naming both runtimes.
         assert done.returncode == 3, done.stdout + done.stderr
         assert "libgomp" in done.stderr, done.stdout + done.stderr
         assert "libomp" in done.stderr, done.stdout + done.stderr
@@ -164,12 +154,12 @@ def test_a_missing_required_probe_compiler_fails_the_gate_and_an_absent_optional
 
 
 @pytest.mark.integration
-# Forked: the probe loads libgomp into this process with a team of GATE_THREADS, and a later sealed grade in the
-# same pytest worker refuses an OpenMP runtime its parent loaded below the grading width.
+# Forked: the probe loads libgomp into this process with a team of GATE_THREADS, and a later sealed grade in the same
+# pytest worker refuses an OpenMP runtime its parent loaded below the grading width.
 @pytest.mark.forked
 def test_a_pragma_compiled_to_serial_code_reports_a_team_of_one_and_the_gate_calls_it_serial() -> None:
-    """The silent failure: OpenMP source built WITHOUT -fopenmp links the runtime for omp_* calls and
-    runs every region on one thread."""
+    """The silent failure: OpenMP source built WITHOUT -fopenmp links the runtime for omp_* calls and runs every
+    region on one thread."""
     gate = load_gate()
     with tempfile.TemporaryDirectory() as raw:
         serial = gate.Probe(
@@ -185,8 +175,8 @@ def test_a_pragma_compiled_to_serial_code_reports_a_team_of_one_and_the_gate_cal
 def test_the_gates_environment_is_the_judges_grading_child_environment(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, context: str
 ) -> None:
-    """openmp_gate.py cannot import hpcagent_bench (it runs at image build): its own copy of
-    ``context_env`` must stay the judge's."""
+    """openmp_gate.py cannot import hpcagent_bench (it runs at image build): its own copy of ``context_env`` must
+    stay the judge's."""
     from hpcagent_bench import config
 
     (tmp_path / context / "lib").mkdir(parents=True)

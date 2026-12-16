@@ -1,12 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Array contraction: an elementwise scratch temporary is recomputed at its read, never stored. Read once, any pure
-expression qualifies. Read several times, only a tiny one does (``MAX_RECOMPUTE_OPS``).
-
-Slice fusion leaves every whole-array statement as its own loop nest over its own local, so a NumPy chain such as
-``ix_b[:] = ix; g = vol[ix_b, ...]; s = np.sum(w * g, axis=...)`` allocates every intermediate at full size. In
-warpx_field_gather each intermediate is ``taps**3 * np_particles`` elements: 2 GiB at one size, 60 GiB at XL, where the
-translated C aborts on ``malloc``. Contracting the chain leaves one loop nest that reads the grid and folds the sum.
+"""Array contraction: an elementwise scratch temporary is recomputed at its read instead of stored.
+Read once, any pure expression qualifies; read several times, only one small enough
+(``MAX_RECOMPUTE_OPS``). Keeps large intermediates (GiB-scale grids) from being allocated.
 """
 
 import ast
@@ -314,16 +310,13 @@ def names_read(expr: ast.AST) -> set[str]:
 
 
 def contract_elementwise_temporaries(kir: KernelIR) -> list[str]:
-    """Recompute, at its one read, every scratch local a perfect loop nest fills elementwise from a pure
-    expression, and drop the local; repeated to a fixed point, so a chain folds into its last consumer.
+    """Recompute, at its one read, every scratch local a perfect loop nest fills elementwise from a
+    pure expression, dropping the local; repeats to a fixpoint.
 
-    A temporary qualifies when it is a function-local scratch array (not a parameter, not filled by its
-    constructor, never reshaped), its producer writes ``T[v0, ..., vk]`` at exactly the nest's variables, the
-    one read indexes every axis, and nothing the producer read is written before the read. A read in loops the
-    producer is not in recomputes the expression per extra iteration; that is allowed only for call-free
-    expressions (index arithmetic, products, gathers), so a contraction never multiplies a math call.
-
-    :returns: the contracted names, in order.
+    Qualifies when the scratch is function-local, not constructor-filled, never reshaped, its
+    producer writes at exactly the nest's variables, the read indexes every axis, and nothing
+    read by the producer is written before the read. Recompute inside extra loops is allowed
+    only for call-free expressions. Returns contracted names in order.
     """
     protected = {array.name for array in kir.arrays} | set(kir.input_args)
     contracted: list[str] = []

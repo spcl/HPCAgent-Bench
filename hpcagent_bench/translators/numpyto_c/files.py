@@ -16,23 +16,21 @@ __all__ = ["pluto_lowered", "write_c_family"]
 
 
 def pluto_lowered(request: EmitRequest, bench_info: pathlib.Path) -> KernelIR:
-    """The kernel parsed afresh and lowered without library calls, at the requested precision. A sort has no
-    loop form, so it stays the library call, outside every scop."""
+    """The kernel parsed afresh and lowered without library calls, at the requested precision."""
     kir = parse_kernel(request.kernel, bench_info, config=request.config, precision=request.precision)
     return with_precision(lower(kir, sort_library=True), request.precision)
 
 
 def write_c_family(request: EmitRequest) -> str:
     """``<base>.{c,cpp}``, the Pluto input and both bindings (without ``scop``, the C pair and its binding only); with
-    ``parallel`` the OpenMP pair instead. An unsound parallel form (a colliding scatter) raises. Returns ``"ok"``."""
+    ``parallel`` the OpenMP pair instead."""
     if request.bench_info is None:
         raise ValueError("the C family needs the kernel's bench_info")
     kir = parse_kernel(
         request.kernel, request.bench_info, config=request.config, precision=request.precision, lapack_eigh=True
     )
-    # C and C++ hand a dense 2-D float or complex GEMM to BLAS (cblas_[sdcz]gemm), a whole-array np.fft.* to FFTW3
-    # and a sort to qsort / std::sort; Pluto keeps the first two as loops (see below). BLAS is gated on the REQUESTED precision:
-    # apply_precision runs after lowering.
+    # C and C++ hand a dense 2-D float or complex GEMM to BLAS (cblas_[sdcz]gemm), a whole-array np.fft.* to FFTW3 and a
+    # sort to qsort / std::sort; Pluto keeps the first two as loops (see below).
     blas = request.precision in BLAS_PRECISIONS
     kir = with_precision(
         lower(
@@ -61,8 +59,7 @@ def write_c_family(request: EmitRequest) -> str:
     emit_binding(kir, out / f"{base}_binding.json", base_name=base, symbol=sym)
     if not request.scop:
         return "ok"
-    # Pluto optimises the contraction itself, so it gets the loop-lowered matmul: a library call is opaque to the
-    # scop. Re-parsed rather than shared, so neither lowering sees the other's rewrites.
+    # Pluto optimises the contraction itself, so it gets the loop-lowered matmul: a library call is opaque to the scop.
     pluto_kir = pluto_lowered(request, request.bench_info)
     write_generated(out / f"{base}_pluto_input.c", emit_pluto(pluto_kir, fn_name=sym), line_comment="// ", source=src)
     # A kept helper that takes an array runs on the host under ppcg, which has moved every array to the device; ppcg

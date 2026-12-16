@@ -2,10 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Matched limits (docs/matched_limits.md): the limits an episode ran under are recorded with it, reach the
 observations table, and every paired comparison states whether its two setups' limits are identical
-(``budgets.matched_limits``: ``flag`` reports, ``strict`` refuses, ``off`` leaves the tables as they were). Two arms
-whose limits came from different places, or that repair differently, never match (the owed side is in
-test_owed.py).
-"""
+(``budgets.matched_limits``: ``flag`` reports, ``strict`` refuses, ``off`` leaves the tables as they were)."""
 
 import contextlib
 import json
@@ -56,8 +53,7 @@ PROTOCOL = BASE._replace(
 def test_a_database_before_schema_27_never_matches_one_after_it_and_strict_says_why() -> None:
     """Rows of schema 26 and earlier record the limits but no run protocol: two such setups compare on their limits
     alone, but against a schema-27 setup at the same limits the pair is not shown identical (``unrecorded``), and
-    strict refuses it naming the schema. A recorded protocol difference is a difference whatever the other side
-    lacks."""
+    strict refuses it naming the schema."""
     rows = setup_rows("new", [PROTOCOL, PROTOCOL]) + setup_rows("old", [BASE, BASE])
     rows += setup_rows("other", [PROTOCOL._replace(source="experiment")] * 2)
     found = limits.setup_limits(pd.DataFrame(rows))
@@ -71,10 +67,8 @@ def test_a_database_before_schema_27_never_matches_one_after_it_and_strict_says_
 
 
 def test_arms_repaired_under_different_settings_match_and_the_sidecar_states_the_repairs() -> None:
-    """The reply cap and the harness's submission are part of the rules: an arm that caps replies elsewhere or submits
-    nothing for the agent is not matched to one that does not. How infrastructure failures are repaired (relaunch
-    fresh, more attempts) changes no agent's budget: such arms match, and the settings sidecar states each setup's
-    settings and what repair cost it."""
+    """The reply cap and the harness's submission are part of the rules: an arm that caps replies elsewhere or
+    submits nothing for the agent is not matched to one that does not."""
     rows = setup_rows("a", [PROTOCOL, PROTOCOL]) + setup_rows("b", [PROTOCOL._replace(crash_relaunch="fresh")] * 2)
     rows += setup_rows("c", [PROTOCOL._replace(crash_attempts="5")] * 2)
     rows += setup_rows("d", [PROTOCOL._replace(reply_cap="16384")] * 2)
@@ -92,13 +86,10 @@ def test_arms_repaired_under_different_settings_match_and_the_sidecar_states_the
     assert (stated["reply_cap"], stated["auto_submit"]) == ("32768", "best_scored")
 
 
-# --- recording: driver record -> episodes row -> observation row ---
-
-
 @pytest.mark.parametrize("capped", [True, False], ids=["caps-set", "no-cap"])
 def test_the_driver_records_the_limits_it_enforces(monkeypatch: pytest.MonkeyPatch, capped: bool) -> None:
     """The record reads the caps where the driver reads them, and states no scale: limits never change for an
-    episode, whatever the environment says. No cap is recorded as zero, not as unrecorded."""
+    episode, whatever the environment says."""
     if not capped:
         for name in ("AGENT_MAX_TOKENS", "AGENT_MAX_OUTPUT_TOKENS", "AGENT_TIMEOUT_SECONDS"):
             monkeypatch.delenv(name, raising=False)
@@ -121,8 +112,8 @@ def test_the_driver_records_the_limits_it_enforces(monkeypatch: pytest.MonkeyPat
 
 
 def test_an_older_record_that_states_a_scale_still_reads() -> None:
-    """A limits block written before limits became fixed per experiment carries the retired scale keys: read past,
-    so its episode is not lost."""
+    """A limits block written before limits became fixed per experiment carries the retired scale keys: read past, so
+    its episode is not lost."""
     older = {"max_tokens": 1, "max_output_tokens": 1, "timeout_seconds": 1, "token_scale": 2, "resubmission": "2x"}
     assert episodes.RecordLimits.model_validate(older).max_tokens == 1
 
@@ -171,8 +162,8 @@ def episode_rows(db: pathlib.Path) -> list[dict]:
 def test_an_episodes_limits_reach_its_row_and_its_observation(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Driver record -> ``episodes`` row -> ``episode`` observation row, with how the attempt before the final
-    one ended (127: the driver's API-timeout code)."""
+    """Driver record -> ``episodes`` row -> ``episode`` observation row, with how the attempt before the final one
+    ended (127: the driver's API-timeout code)."""
     monkeypatch.setenv("AGENT_MAX_TOKENS", str(DOUBLE.tokens))
     monkeypatch.setenv("AGENT_MAX_OUTPUT_TOKENS", str(DOUBLE.output_tokens))
     monkeypatch.setenv("AGENT_TIMEOUT_SECONDS", str(DOUBLE.seconds))
@@ -197,7 +188,7 @@ def test_an_episodes_limits_reach_its_row_and_its_observation(
 
 def test_a_reruns_launch_stamp_reaches_its_row_and_an_unstamped_episode_is_derived(tmp_path: pathlib.Path) -> None:
     """The problem line's ``launch`` and ``previous_result`` -> record -> ``episodes`` -> observation row
-    (``stamped``). Episodes that state none are numbered in start order over the extracted rows (``derived``)."""
+    (``stamped``)."""
     job_dir = tmp_path / str(JOB)
     shard(job_dir)
     driver_record(job_dir, 0, [0], launch=3, previous_result="timeout")
@@ -220,8 +211,7 @@ def test_a_reruns_launch_stamp_reaches_its_row_and_an_unstamped_episode_is_deriv
 
 def test_a_launch_mode_is_stored_and_a_record_without_one_reads_it_from_its_kind(tmp_path: pathlib.Path) -> None:
     """``owed run --mode`` -> the problem's ``launch_mode`` -> record -> ``episodes.launch_mode`` -> observation
-    ``episode_launch_mode``; a launch stamped none (before schema 33) reads it from its ``launch_kind``: an extension
-    resumed, a repair and a changed task started from nothing, a first launch has none."""
+    ``episode_launch_mode``."""
     job_dir = tmp_path / str(JOB)
     shard(job_dir)
     driver_record(job_dir, 0, [0], launch=2, previous_result="crash", launch_kind="infra", launch_mode="resume")
@@ -262,9 +252,6 @@ def test_a_record_without_limits_leaves_them_unrecorded(tmp_path: pathlib.Path) 
     (row,) = episode_rows(out)
 
     assert [row[column] for column in limits.LIMIT_COLUMNS] == [""] * 3
-
-
-# --- the check: per setup, per pair, flag and strict ---
 
 
 def task(setup: str, kernel: str, ran: limits.Limits | None) -> dict[str, object]:
@@ -340,14 +327,11 @@ def test_strict_refuses_a_pair_whose_limits_differ_or_are_unrecorded() -> None:
         assert limits.check([("a", "b")], same) == []
 
 
-# --- the other comparison paths: a figure's two sides, a pairs table it is drawn from, the repeat-run comparison ---
-
-
 def test_a_figures_two_sides_are_checked_as_one_pair(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The efficacy figure's control and treated rows (``efficacy.compare_slice``): flagged in its stats row and
-    on stderr, refused under strict, untouched under off."""
+    """The efficacy figure's control and treated rows (``efficacy.compare_slice``): flagged in its stats row and on
+    stderr, refused under strict, untouched under off."""
     monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
     treated, control = pd.DataFrame(setup_rows("a", [DOUBLE, DOUBLE])), pd.DataFrame(setup_rows("b", [BASE, BASE]))
     assert limits.sides("qwen/C", treated, control) == {"limits_match": "differ"}
@@ -394,8 +378,8 @@ def test_a_pairs_csv_states_its_kernels_identical_only_with_a_true_cell(
 
 
 def test_a_pairs_table_is_checked_on_the_verdicts_it_states(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A figure drawn from a pairs CSV: one note per pair the table does not call identical, and a table that
-    states no verdict shows nothing; strict refuses both."""
+    """A figure drawn from a pairs CSV: one note per pair the table does not call identical, and a table that states
+    no verdict shows nothing; strict refuses both."""
     monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
     table = pd.DataFrame({"setup_a": ["a", "a", "c"], "setup_b": ["b", "b", "b"], "leg": ["s", "t", "s"]})
     stated = table.assign(limits_match=["differ", "differ", "identical"])
@@ -447,8 +431,6 @@ def test_the_repeat_run_comparison_compares_only_setups_that_ran_the_same_kernel
     assert [row.kernel for row in reliability.compare_setups(runs, "a", "b")] == ["k0"]
     assert "note: a,b ran different kernels (1 shared): only a 1 ['k1']" in capsys.readouterr().err
 
-
-# --- the paired comparison states it ---
 
 KERNELS = ("k1", "k2", "k3", "k4", "k5", "k6")
 
@@ -572,8 +554,8 @@ def test_off_writes_the_tables_without_the_limits_columns_and_notes_nothing(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """``off`` is the table of a release without the limits: the flagged table is that one plus the limits
-    columns, so every other cell is the same and the unequal pair goes unnoted."""
+    """``off`` is the table of a release without the limits: the flagged table is that one plus the limits columns,
+    so every other cell is the same and the unequal pair goes unnoted."""
     monkeypatch.setenv("HPCAGENT_BENCH_BUDGETS_MATCHED_LIMITS", "flag")
     path = observations(tmp_path, DOUBLE)
     flagged_pairs, flagged_setups = tables(paired_setups, path, tmp_path)
@@ -586,9 +568,6 @@ def test_off_writes_the_tables_without_the_limits_columns_and_notes_nothing(
     pd.testing.assert_frame_equal(pairs, flagged_pairs.drop(columns=list(limits.PAIR_COLUMNS)))
     pd.testing.assert_frame_equal(setups, flagged_setups.drop(columns=list(limits.SETUP_COLUMNS)))
     assert limits.check([("a", "b")], {}) == []
-
-
-# --- existing data at identical limits: re-scored, not rerun ---
 
 
 def late_answer(tmp_path: pathlib.Path) -> pathlib.Path:

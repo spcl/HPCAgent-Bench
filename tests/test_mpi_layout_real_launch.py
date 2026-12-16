@@ -1,20 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Layout round trip through REAL MPI processes (mpi4py), P in {1,2,3,4,8}, small CPU sizes.
-
-``tests/test_mpi_scatter_gather_roundtrip.py`` proves the pure-numpy scatter/gather math is
-self-consistent, in ONE process. It never launches a second rank, so it cannot catch a bug that
-only a real transport exposes (an object pickled wrong, a rank computing the wrong grid
-coordinate for ITSELF, a scatter ordering mismatch). This file runs the same schemes over an
-actual ``mpirun``/``mpiexec`` job (``tests/mpi_layout_worker.py``, oversubscribed so it fits a
-2-4 core CI runner): every scheme mpi_descriptor supports (block, cyclic, block_cyclic,
-replicated), 1-D/2-D/3-D grids, and uneven/remainder extents. It also states the replication
-refusal the descriptor makes for a bad layout declaration (pure logic, no launch needed).
-
-SKIPS cleanly (reason printed) when no mpi4py-compatible launcher bootstraps here (e.g. this
-repo's own login/dev venv). The CI job that installs a real MPI runs it under
-``tests.no_silent_skips``, so a broken install fails there.
-"""
+"""Layout round trip through REAL MPI processes (mpi4py), P in {1,2,3,4,8}, small CPU sizes."""
 
 import sys
 from pathlib import Path
@@ -25,8 +11,8 @@ from tests.mpi_launch_helpers import mpi4py_launcher, mpi4py_launcher_diagnosis,
 
 WORKER = str(Path(__file__).parent / "mpi_layout_worker.py")
 
-#: (ranks, shape, scheme, block_size) -- every split scheme, 1-D/2-D/3-D grids, ragged extents,
-#: and P values from 1 (no communication) up to 8 (oversubscribed on a 2-4 core CI runner).
+#: (ranks, shape, scheme, block_size) -- every split scheme, 1-D/2-D/3-D grids, ragged extents, and P values from 1 (no
+#: communication) up to 8 (oversubscribed on a 2-4 core CI runner).
 CASES = [
     (1, (7,), "block", 1),
     (2, (7,), "block", 1),
@@ -45,9 +31,9 @@ CASES = [
     (2, (64 * 2 * 100,), "block", 1),  # 12_800
     (4, (64 * 4 * 500,), "block_cyclic", 64),  # 128_000
     (4, (64 * 4 * 500,), "cyclic", 1),
-    # extent = 64*P + a remainder that is NOT a multiple of 64: exercises the remainder
-    # boundary the sizing quantum otherwise hides (block_bounds hands the extra elements to the
-    # first `remainder` ranks; a cyclic/block_cyclic scheme deals them round-robin instead).
+    # extent = 64*P + a remainder that is NOT a multiple of 64: exercises the remainder boundary the sizing quantum
+    # otherwise hides (block_bounds hands the extra elements to the first `remainder` ranks; a cyclic/block_cyclic
+    # scheme deals them round-robin instead).
     (4, (64 * 4 * 500 + 37,), "block", 1),  # 128_037
     (8, (64 * 8 * 900 + 37,), "block_cyclic", 64),  # 460_837
     # replicated: every rank generates the WHOLE array; the round trip must hold with no split axis at all.

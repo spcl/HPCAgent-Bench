@@ -1,9 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The measured-layout layer of :mod:`hpcagent_bench.stats.style`: the protrusions every figure
-module sizes its chrome from, the crowded-tick shrink, the mark boxes, the save-time placement of
-:data:`~hpcagent_bench.stats.style.CLEAR_GID` labels, the ratio formatters, and the minor ticks
-every value axis shares (:func:`~hpcagent_bench.stats.style.minor_ticks`)."""
+"""The measured-layout layer of :mod:`hpcagent_bench.stats.style`: the protrusions every figure module sizes its
+chrome from, the crowded-tick shrink, the mark boxes, the save-time placement of
+:data:`~hpcagent_bench.stats.style.CLEAR_GID` labels, the ratio formatters, and the minor ticks every value axis
+shares (:func:`~hpcagent_bench.stats.style.minor_ticks`)."""
 
 import logging
 import math
@@ -32,8 +32,8 @@ from hpcagent_bench.stats import style
     ],
 )
 def test_a_ratio_beside_its_mark_prints_one_decimal(value: float, want: str) -> None:
-    """One decimal is what a reader quotes; a slowdown prints as its reciprocal, ``1/Yx``, so it never
-    rounds to 0.0x and reads at the same scale as the speedup it mirrors."""
+    """One decimal is what a reader quotes; a slowdown prints as its reciprocal, ``1/Yx``, so it never rounds to 0.0x
+    and reads at the same scale as the speedup it mirrors."""
     assert style.ratio_label(value) == want
 
 
@@ -92,8 +92,8 @@ def test_labels_still_crowded_at_the_floor_are_reported(caplog: pytest.LogCaptur
 
 
 def test_mark_boxes_takes_an_errorbar_cap_drawn_from_python_lists_on_a_log_axis() -> None:
-    """A cap's data arrives as mixed int/float lists, which stacked into an OBJECT array the log
-    transform could not take, and the whole save failed."""
+    """A cap's data arrives as mixed int/float lists, which stacked into an OBJECT array the log transform could not
+    take, and the whole save failed."""
     fig, ax = plt.subplots()
     ax.set_yscale("log")
     ax.errorbar([0], [200_000], yerr=[[10_000], [500_000]], fmt="none", capsize=3.0)
@@ -137,8 +137,8 @@ def test_a_label_above_the_frame_settles_inside_it() -> None:
 
 
 def test_two_labels_drawn_at_one_place_settle_apart() -> None:
-    """Each label is wider than a narrow column, so two neighbouring ones were raised to the same
-    height and printed on top of each other."""
+    """Each label is wider than a narrow column, so two neighbouring ones were raised to the same height and printed
+    on top of each other."""
     fig, ax = plt.subplots(figsize=(2.0, 2.0))
     ax.set_xlim(-1, 1)
     ax.set_ylim(0, 10)
@@ -153,8 +153,8 @@ def log2_of(*ratios: float) -> list[float]:
     return [math.log2(ratio) for ratio in ratios]
 
 
-#: (kind, majors, view, the minors drawn): one row per ratio, log2, token and count axis a figure
-#: rules, all placed by :class:`~hpcagent_bench.stats.style.MinorLocator`.
+#: (kind, majors, view, the minors drawn): one row per ratio, log2, token and count axis a figure rules, all placed by
+#: :class:`~hpcagent_bench.stats.style.MinorLocator`.
 MINOR_CASES = [
     pytest.param(style.MinorKind.RATIO, FixedLocator([1.0, 2.0, 4.0, 8.0]), (1.0, 8.0),
                  [1.25, 1.5, 1.75, 2.5, 3.0, 3.5, 5.0, 6.0, 7.0], id="log2-one-octave"),
@@ -194,9 +194,7 @@ def ruled_axis(kind: style.MinorKind, majors: Locator, view: tuple[float, float]
 def test_minor_ticks_fall_where_the_shared_rule_puts_them(
     kind: style.MinorKind, majors: Locator, view: tuple[float, float], want: list[float]
 ) -> None:
-    """more minor ticks on every value axis. A ratio axis reads its octave spacing
-    off the majors (one-octave majors take the quarters, wider ones every octave between), a token
-    axis takes every whole multiple of a power of ten, a count axis whole-number parts of a step."""
+    """more minor ticks on every value axis."""
     fig, ax = ruled_axis(kind, majors, view)
     assert list(ax.yaxis.get_minorticklocs()) == pytest.approx(want)
 
@@ -205,8 +203,8 @@ def test_minor_ticks_fall_where_the_shared_rule_puts_them(
 def test_no_minor_tick_carries_a_label(
     kind: style.MinorKind, majors: Locator, view: tuple[float, float], want: list[float]
 ) -> None:
-    """A number at every minor doubles the axis' text, and matplotlib's own log minor formatter
-    prints a scientific-notation 3x10^n beside plain majors."""
+    """A number at every minor doubles the axis' text, and matplotlib's own log minor formatter prints a
+    scientific-notation 3x10^n beside plain majors."""
     del want
     fig, ax = ruled_axis(kind, majors, view)
     fig.canvas.draw()
@@ -219,9 +217,8 @@ def test_no_minor_tick_carries_a_label(
 def test_no_minor_tick_lands_on_a_major(
     kind: style.MinorKind, majors: Locator, view: tuple[float, float], want: list[float]
 ) -> None:
-    """A minor on a major draws a second, lighter line through the labelled one. Read off the
-    locator itself: the drawn minors cannot show it, since matplotlib strips a minor that sits on a
-    major before drawing."""
+    """A minor on a major draws a second, lighter line through the labelled one. Read off the locator itself: the
+    drawn minors cannot show it, since matplotlib strips a minor that sits on a major before drawing."""
     del want
     fig, ax = ruled_axis(kind, majors, view)
     located = [float(value) for value in ax.yaxis.get_minor_locator()()]
@@ -230,15 +227,15 @@ def test_no_minor_tick_lands_on_a_major(
 
 
 def test_a_count_step_no_whole_part_divides_gets_no_minor_ticks() -> None:
-    """A count is a whole number of tasks: matplotlib's own rule split a 0/7 axis at 1.75, 3.5 and
-    5.25 tasks, lines that mark no count at all."""
+    """A count is a whole number of tasks: matplotlib's own rule split a 0/7 axis at 1.75, 3.5 and 5.25 tasks, lines
+    that mark no count at all."""
     fig, ax = ruled_axis(style.MinorKind.COUNT, FixedLocator([0.0, 7.0]), (-0.5, 7.5))
     assert list(ax.yaxis.get_minorticklocs()) == []
 
 
 def test_minors_follow_majors_and_limits_set_after_the_axis_was_ruled() -> None:
-    """A figure pins its majors and snaps its limits AFTER styling the axis; minors frozen at styling
-    time would sit at the old spacing."""
+    """A figure pins its majors and snaps its limits AFTER styling the axis; minors frozen at styling time would sit
+    at the old spacing."""
     fig, ax = ruled_axis(style.MinorKind.RATIO, FixedLocator([1.0, 2.0, 4.0]), (1.0, 4.0))
     ax.set_yticks([1.0, 4.0, 16.0])
     ax.set_ylim(1.0, 16.0)
@@ -246,8 +243,8 @@ def test_minors_follow_majors_and_limits_set_after_the_axis_was_ruled() -> None:
 
 
 def test_a_triangle_mark_is_drawn_larger_than_a_square_at_the_same_nominal_size() -> None:
-    """At one ``s`` a triangle inks about half a square, so a blind row read smaller than the CPF
-    row beside it; the mark compensates by shape."""
+    """At one ``s`` a triangle inks about half a square, so a blind row read smaller than the CPF row beside it; the
+    mark compensates by shape."""
     import matplotlib.pyplot as plt
 
     from hpcagent_bench.stats import style

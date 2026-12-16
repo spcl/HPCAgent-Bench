@@ -1,13 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""hpcagent_bench.results.transcripts: each harness's extract against an episode it recorded.
-
-The fixtures under ``tests/fixtures/transcripts/<harness>/`` are worker directories of recorded episodes (harness20
-for Claude Code, mini-SWE-agent and OpenHands, a smoke run for the tuner), trimmed: tool results, prompts and tool
-descriptions cut, Claude Code's content-block deltas and tool heartbeats dropped and its runs of ``thinking_tokens``
-events merged (their sum kept), the OpenHands state reduced to its usage, site paths and host names replaced. Every
-model output (reasoning, text, tool call), every usage count and every record of the harness's own token counts is as
-recorded."""
+"""hpcagent_bench.results.transcripts: each harness's extract against an episode it recorded."""
 
 import hashlib
 import json
@@ -122,8 +115,8 @@ def model_output(records: list[transcripts.Record]) -> list[tuple[str, ...]]:
 
 @pytest.mark.parametrize("harness", sorted(EXPECTED))
 def test_the_extract_holds_every_reasoning_block_and_tool_call_in_order(harness: str, tmp_path: pathlib.Path) -> None:
-    """Every reasoning block, text and tool call (with its full input) of a recorded episode is in its extract, in the
-    order the model produced them, under the harness's own extractor."""
+    """Every reasoning block, text and tool call (with its full input) of a recorded episode is in its extract, in
+    the order the model produced them, under the harness's own extractor."""
     worker = episode(harness, tmp_path)
     assert transcripts.harness_of(worker) == harness
     records = extracted(worker)
@@ -146,8 +139,8 @@ def test_the_extract_holds_every_reasoning_block_and_tool_call_in_order(harness:
 
 def test_claude_token_accounting_runs_on_the_extract_alone(tmp_path: pathlib.Path) -> None:
     """The episode's token totals (T2) and its cost row (cached input under the perfect-prefix fold, output from the
-    ``message_delta`` tier, T8/T9) come out the same from the stream logs :func:`transcripts.restore` writes from the
-    extract as from the recorded logs, and equal the driver's ``tokens.json``."""
+    ``message_delta`` tier, T8/T9) come out the same from the stream logs :func:`transcripts.restore` writes from
+    the extract as from the recorded logs, and equal the driver's ``tokens.json``."""
     worker = episode("claude", tmp_path)
     records = extracted(worker)
     restored = tmp_path / "restored"
@@ -162,8 +155,8 @@ def test_claude_token_accounting_runs_on_the_extract_alone(tmp_path: pathlib.Pat
     assert (totals.tokens_effective, totals.tokens_billed) == (recorded["tokens_effective"], recorded["tokens_billed"])
     for key in ("fresh_input", "cached_input", "output", "thinking_estimate", "turns", "output_source"):
         assert row[key] == recorded[key], key
-    # One usage record per request: their prompts folded by the perfect-prefix model and their outputs summed give
-    # the driver's ``tokens.json`` components.
+    # One usage record per request: their prompts folded by the perfect-prefix model and their outputs summed give the
+    # driver's ``tokens.json`` components.
     usage = [record for record in records if record["kind"] == "usage"]
     fresh = cached = previous = 0
     for record in usage:
@@ -176,8 +169,8 @@ def test_claude_token_accounting_runs_on_the_extract_alone(tmp_path: pathlib.Pat
 
 @pytest.mark.smoke
 def test_claude_stream_and_session_give_one_extract(tmp_path: pathlib.Path) -> None:
-    """A turn in both the stream log and the session file is extracted once, from the log; the session adds only
-    what no log holds (here the task prompt and the CLI's attachments), and none of its request metadata."""
+    """A turn in both the stream log and the session file is extracted once, from the log; the session adds only what
+    no log holds (here the task prompt and the CLI's attachments), and none of its request metadata."""
     worker = episode("claude", tmp_path)
     records = extracted(worker)
     calls = [record["id"] for record in records if record["kind"] == "tool_call"]
@@ -233,8 +226,8 @@ def test_the_extract_flags_a_canary_the_model_wrote_without_being_shown_it(tmp_p
 
 def test_claude_attempts_and_resumes_carry_their_ledger_lines(tmp_path: pathlib.Path) -> None:
     """A crashed attempt's log (``claude.attempt1.log``), then a log the driver resumed in: an attempt record at the
-    top of each log and at the resume line, each with its ``attempts.jsonl`` line, and the token totals of the restored
-    logs the episode's own."""
+    top of each log and at the resume line, each with its ``attempts.jsonl`` line, and the token totals of the
+    restored logs the episode's own."""
     worker = episode("claude", tmp_path)
     log = (worker / "claude.log").read_text().splitlines(keepends=True)
     shutil.copy(worker / "claude.log", worker / "claude.attempt1.log")
@@ -259,8 +252,8 @@ def test_claude_attempts_and_resumes_carry_their_ledger_lines(tmp_path: pathlib.
 
 
 def test_a_tuner_extract_holds_its_attempts_only(tmp_path: pathlib.Path) -> None:
-    """A tuner calls no model and keeps no transcript: its extract reads no file and holds its attempt, marked as
-    one without a transcript."""
+    """A tuner calls no model and keeps no transcript: its extract reads no file and holds its attempt, marked as one
+    without a transcript."""
     worker = episode("tuner", tmp_path)
     records = extracted(worker)
     assert records[0]["sources"] == []

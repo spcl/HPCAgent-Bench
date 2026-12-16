@@ -95,8 +95,8 @@ def test_a_report_build_appends_the_report_flags_to_every_compile_and_no_link(
     links = [argv for argv in cmds if "-c" not in argv]
     assert compiles, cmds
     assert links, cmds
-    # Not necessarily the LAST tokens: gemm always links BLAS, and build_shared_lib_commands puts
-    # its -I after whatever extra_compile (here, the report flags) the caller already asked for.
+    # Not necessarily the LAST tokens: gemm always links BLAS, and build_shared_lib_commands puts its -I after whatever
+    # extra_compile (here, the report flags) the caller already asked for.
     assert all(holds_contiguous(argv, tokens) for argv in compiles), compiles
     assert not any(set(tokens) & set(argv) for argv in links), links
 

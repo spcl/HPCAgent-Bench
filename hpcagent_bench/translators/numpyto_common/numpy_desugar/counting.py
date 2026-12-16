@@ -44,12 +44,7 @@ AT_OPS = {"add": "+=", "subtract": "-=", "multiply": "*="}
 
 
 class DiffToSliceDifference(RewritePass):
-    """``np.diff(p)`` -> ``p[1:] - p[:-1]``.
-
-    Every python backend traces the slice form natively; dace otherwise falls back to a Python
-    callback for the whole program. Only the single-argument form: ``n``/``axis``/``prepend`` compute
-    something else and are left standing.
-    """
+    """``np.diff(p)`` -> ``p[1:] - p[:-1]`` for single-argument form (dace otherwise falls back to a Python callback; n/axis/prepend change semantics)."""
 
     __slots__ = ()
 
@@ -124,12 +119,8 @@ def segment_sum_call(node: ast.AST, rows: str, extent: ast.expr) -> ast.Call | N
 
 
 class SegmentSumInline(RewritePass):
-    """``np.bincount(np.repeat(np.arange(N), np.diff(P)), weights=W, minlength=N)`` -> per-row sums of ``W``.
-
-    A CSR SpMV spells its row sums that way (minife). Lowered one call at a time it is a serial prefix-sum fill of
-    one row index per entry, then a scatter-add through it; as one loop over the rows each sums its own entries
-    ``W[P[i] - P[0] : P[i + 1] - P[0]]`` in index order -- bincount's order -- with no index array, no carried
-    position, and a write ``out[i]`` the rows share nothing through.
+    """``np.bincount(np.repeat(np.arange(N), np.diff(P)), weights=W, minlength=N)`` -> per-row sums
+    of ``W[P[i]-P[0] : P[i+1]-P[0]]`` in index order (CSR SpMV row sums), with no index array.
     """
 
     __slots__ = ("fn", "ranks")
@@ -278,12 +269,8 @@ def element_at(expr: ast.expr, j: ast.Name, ranks: dict[str, int]) -> ast.expr |
 
 
 class RepeatCountsInline(RankedRewritePass):
-    """``np.repeat(src, np.diff(p))`` -> a prefix-sum fill loop.
-
-    numba and dace have no array-count repeat. The destination offset is the running sum of the
-    counts, and the output length ``sum(counts)`` is data -- except for a first difference, where it
-    telescopes to ``p[-1] - p[0]``. That is the only form claimed; any other per-element count is
-    left standing.
+    """``np.repeat(src, np.diff(p))`` -> prefix-sum fill loop, only when counts are a diff (result
+    length telescopes to ``p[-1] - p[0]``); other per-element counts are left.
     """
 
     __slots__ = ()
@@ -327,14 +314,8 @@ class RepeatCountsInline(RankedRewritePass):
 
 
 class BincountInline(RankedRewritePass):
-    """``np.bincount(idx, weights=w, minlength=M)`` -> zero M slots, then a scatter-add loop.
-
-    numba has no bincount and dace routes it to a Python callback. Duplicate indices accumulate,
-    hence ``+=`` and not a store.
-
-    ``minlength`` is required: numpy sizes the result ``max(minlength, idx.max() + 1)``, and the second
-    term is data. Sizing it M agrees with numpy whenever every index is below M, which a caller storing
-    the result into an M-sized buffer already requires.
+    """``np.bincount(idx, weights=w, minlength=M)`` -> zero M slots then scatter-add (duplicates
+    accumulate). ``minlength`` is required (extent is otherwise data-dependent).
     """
 
     __slots__ = ()
@@ -376,10 +357,9 @@ class BincountInline(RankedRewritePass):
 
 
 class AddAtInline(RankedRewritePass):
-    """``np.add.at(A, idx, vals)`` (also subtract/multiply) -> an explicit scatter loop. numba has
-    no ufunc.at; a sequential ``+=`` loop keeps its defining property -- duplicate indices accumulate
-    (unlike ``A[idx] += vals``). ``idx`` is one index array or a tuple of index arrays and scalar
-    indices; the first index array drives the loop, scalars ride each iteration."""
+    """``np.add.at(A, idx, vals)`` (and subtract/multiply) -> sequential scatter loop where duplicate
+    indices accumulate; ``idx`` one array or tuple of arrays/scalars (first array drives loop).
+    """
 
     __slots__ = ()
 
@@ -456,11 +436,8 @@ class AddAtInline(RankedRewritePass):
 
 
 class SearchsortedMaterialize(RewritePass):
-    """``np.searchsorted(<expr>, v)`` -> ``np.searchsorted(np.ascontiguousarray(<expr>), v)``.
-
-    pythran keeps an array expression as a lazy ``numpy_expr`` whose iterator is forward-only, and
-    searchsorted walks it backwards (g++: no ``operator--`` on a numpy_expr_iterator). Materialising
-    is a no-op for an already-contiguous array.
+    """``np.searchsorted(<expr>, v)`` -> ``np.searchsorted(np.ascontiguousarray(<expr>), v)``:
+    pythran's lazy numpy_expr iterator is forward-only.
     """
 
     __slots__ = ()
@@ -517,11 +494,9 @@ def unit_integer_bins(lo: ast.expr | None, hi: ast.expr | None, bins: str) -> in
 
 
 def hoist_histogram(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:
-    """``np.histogram(a, bins[, lo, hi][, weights=w])[0]`` -> the temp its binning loop fills.
-
-    A min/max scan for the default range, the bin edges, then per-element binning
-    ``b = int((a-lo)*bins/(hi-lo))`` clamped to ``[0, bins-1]`` and walked one step against the edges
-    (numpy's own correction), accumulating ``1`` (or ``w[i]``). numba has no np.histogram."""
+    """``np.histogram(a, bins[, lo, hi][, weights=w])[0]`` -> temp from binning loop (min/max scan,
+    edges, per-element bin clamped and walked one step, accumulating 1 or w[i]).
+    """
     if not (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and node.slice.value == 0):
         return None
     call = node.value
@@ -563,12 +538,9 @@ def hoist_histogram(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:
         if not isinstance(weights, ast.Name):
             lines.append(f"{wname} = {ast.unparse(weights)}")
         wdtype, add = f"{wname}.dtype", f"{wname}[{p}_i]"
-    # numpy's bin is defined by its edge array, not the closed form: it truncates the same
-    # index, then walks it one step against linspace's edges, and the two round apart. The
-    # edges are rebuilt with linspace's arithmetic in numpy's edge dtype, one rounding per
-    # statement, since half an ulp of edge already misbins samples: the sample dtype for float
-    # samples, float64 for any other (an integer sample's edges are float). Only edges 0..bins-1
-    # are read (the walk up stops at bins-1), hence ``bins`` entries and no top edge.
+    # numpy's bin is defined by its edge array: truncate the index then walk one step against
+    # linspace edges rebuilt in numpy's edge dtype, one rounding per statement (half an ulp
+    # misbins). Only edges 0..bins-1 are read.
     kind = dtype_kind(call.args[0], hoist.tables.dtypes)
     unit = unit_integer_bins(lo, hi, bins) if kind == "int" else None
     if unit is not None:

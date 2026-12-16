@@ -2,12 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """vLLM reasoning parser ``apertus_tools``: Apertus thinking that a tool call ends.
 
-With thinking on, Apertus-v1.5 opens ``<|inner_prefix|>`` and emits its tool call as
-``<|tools_prefix|>[...]`` WITHOUT closing the block first. vLLM's ``apertus`` parser then labels the
-whole output reasoning, the tool parser never sees the call, and an agent ends after one turn. This
-parser treats ``<|tools_prefix|>`` as an end of reasoning that stays in the content, where the
-``apertus`` tool parser reads it. Loaded with ``--reasoning-parser-plugin <this file>
---reasoning-parser apertus_tools`` (hardware.gh200.models.apertus15).
+Load with --reasoning-parser-plugin <this file> --reasoning-parser apertus_tools. Treats <|tools_prefix|>
+as an end of reasoning that stays in content, where the apertus tool parser sees the call.
 """
 
 from collections.abc import Sequence

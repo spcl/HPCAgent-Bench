@@ -122,9 +122,8 @@ def test_the_violin_mode_draws_a_violin_and_a_darker_interval_per_spread_cell() 
 
 
 def test_unsolved_runs_draw_the_cross_at_1x_like_the_per_kernel_figure() -> None:
-    """One cross per unsolved run, in the speedup row and the cost row alike, and none for a solved
-    run: the cross overlay is style.point_mark's ``delivered=False`` mark, so it is counted by its
-    own marker path (the transformed path is what a scatter stores)."""
+    """One cross per unsolved run, in the speedup row and the cost row alike, and none for a solved run: the cross
+    overlay is style.point_mark's ``delivered=False`` mark."""
     runs = costed_runs(stub_observations())
     unsolved = int((runs[population_answers.RUN_STATE_COLUMN] == population_answers.RunState.UNSOLVED).sum())
     assert unsolved, "the stub must carry unsolved runs, or this test proves nothing"
@@ -140,8 +139,8 @@ def test_unsolved_runs_draw_the_cross_at_1x_like_the_per_kernel_figure() -> None
 
 
 def test_the_key_names_the_unsolved_cross_like_the_per_kernel_figure() -> None:
-    """The key's unsolved entry is the cross itself, drawn and edged as per_kernel.status_handles
-    draws it, so what a reader cannot read off the axes is keyed."""
+    """The key's unsolved entry is the cross itself, drawn and edged as per_kernel.status_handles draws it, so what a
+    reader cannot read off the axes is keyed."""
     states = {population_answers.RunState.SOLVED, population_answers.RunState.UNSOLVED}
     (entry,) = [
         handle for handle in kernel_runs.key_entries([], states, kernel_runs.Mode.BOX)

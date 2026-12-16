@@ -1,19 +1,8 @@
 #!/bin/sh
-# Build Pluto (polycc, the polyhedral source-to-source tool the `pluto` framework shells out to)
-# against a distro clang and install it into PLUTO_PREFIX. Run as root: the judge-agent Dockerfiles
-# COPY and run it (and drop the apt lists after it), CI runs it under sudo.
-#
-#   https://github.com/bondhugula/pluto
-#
-# Not a pip package: it needs isl, clan, candl and pet. pet tracks clang's C++ API closely, so it is
-# built against clang 17, not the image's newest LLVM. polycc is a standalone transformer whose
-# output the graded toolchain compiles afterwards, so which clang parsed the scop is not a property
-# of any graded number.
-#
-# Env: PLUTO_COMMIT (pin), PLUTO_CLANG_MAJOR (17), PLUTO_SRC (/opt/pluto), PLUTO_PREFIX (/usr/local),
-# PLUTO_GCC_INSTALL_DIR (optional: the gcc whose libstdc++ clang uses; a clang this old cannot parse gcc 15+
-# headers). A PLUTO_PREFIX that already holds polycc (CI's restored cache, with PLUTO_SRC beside it) skips the
-# build: only the packages, the loader path and the smoke run.
+# Build Pluto (polycc) against a distro clang and install into PLUTO_PREFIX; run as root.
+# pet tracks clang's C++ API, so build against clang 17, not the image's newest LLVM.
+# Env: PLUTO_COMMIT, PLUTO_CLANG_MAJOR (17), PLUTO_SRC (/opt/pluto), PLUTO_PREFIX (/usr/local),
+# PLUTO_GCC_INSTALL_DIR. A prefix already holding polycc skips the build.
 set -eu
 
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
@@ -56,10 +45,7 @@ if [ -n "${PLUTO_GCC_INSTALL_DIR:-}" ]; then
     gcc_dir=" --gcc-install-dir=${PLUTO_GCC_INSTALL_DIR}"
 fi
 
-# cloog's isl submodule names git://repo.or.cz/isl.git, which refuses some regions (the UK, where CI
-# runners can land); the GitHub mirror holds the pinned commit.
-# Submodules are initialised only after the checkout, so their URLs come from the pinned commit's .gitmodules:
-# pluto's master moved its isl submodule to a repository that lacks the pinned isl commit.
+# isl submodule git://repo.or.cz is blocked in some regions; use the GitHub mirror at the pinned commit.
 isl_mirror="url.https://github.com/Meinersbur/isl.git.insteadOf=git://repo.or.cz/isl.git"
 "${git_net}" -c "${isl_mirror}" clone https://github.com/bondhugula/pluto.git "${PLUTO_SRC}"
 git -C "${PLUTO_SRC}" checkout "${PLUTO_COMMIT}"

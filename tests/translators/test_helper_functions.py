@@ -1,12 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Non-inlinable helpers (early ``return`` / recursion) emitted as native functions.
-
-The inliner only absorbs helpers whose body is a single trailing ``return``. A
-helper with a data-dependent EARLY return (GROMACS-style ``if x > 0: return a``)
-is emitted as its own native function (C/C++/Fortran) where the early ``return``
-is just a native ``return``; the kernel calls it. The python backends run the source verbatim.
-"""
+"""Non-inlinable helpers (early ``return`` / recursion) emitted as native functions."""
 
 import numpy as np
 
@@ -31,10 +25,8 @@ SCALAR_SRC = (
 
 
 def test_scalar_helper_params_sort_against_source_order() -> None:
-    # Both params are ``double``, and their alphabetical order (aa, zz) is the REVERSE of their
-    # source order -- so a definition/call-site disagreement transposes two same-typed arguments,
-    # which every compiler accepts silently. Numerics are the only detector, and the expression is
-    # deliberately asymmetric so a swap changes the answer.
+    # Both params are ``double``, and their alphabetical order (aa, zz) is the REVERSE of their source order -- so a
+    # definition/call-site disagreement transposes two same-typed arguments, which every compiler accepts silently.
     src = (
         "import numpy as np\n"
         "def taper(zz, aa):\n"
@@ -91,19 +83,15 @@ def test_helper_emitted_as_c_function() -> None:
     assert len(kir.helpers) == 1
     assert kir.helpers[0].return_kind == "scalar"
     c = emit_c(kir, fn_name="f")
-    # the helper is a real function with real returns; the kernel signature has
-    # no spurious ``classify`` parameter.
+    # the helper is a real function with real returns; the kernel signature has no spurious ``classify`` parameter.
     assert "static double classify(const double v)" in c
     assert "return 2.0;" in c
     assert "return 0.0;" in c
     assert "int64_t classify" not in c
 
 
-# A kept helper called WITHOUT a defaulted parameter: the default is a compile-time constant of the
-# helper's body, exactly as a kernel's own defaulted params are (``fold_default_args``). Left in the
-# signature the parameter kept an ABI slot the call never filled -- the call site passed the extent
-# symbol into the ``k`` slot and nothing into the one after it -- and the C emitter died with
-# "unknown parameter 'k'" (a ValueError, so parse_kernel's inlined retry never ran).
+# A kept helper called WITHOUT a defaulted parameter: the default is a compile-time constant of the helper's body,
+# exactly as a kernel's own defaulted params are (``fold_default_args``).
 DEFAULT_ARG_HELPER_SRC = (
     "import numpy as np\n"
     "def fill_constant(x, k=2.0):\n"

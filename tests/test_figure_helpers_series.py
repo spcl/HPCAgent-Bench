@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The one series look every overlay figure reads: colour from the model, shape from the packet,
-the control hollow, the torch.distributed baseline grey. The control case is pinned in
-``test_palette.py``; these cover the treated setup and the baseline."""
+"""The one series look every overlay figure reads: colour from the model, shape from the packet, the control hollow,
+the torch.distributed baseline grey."""
 
 from hpcagent_bench.stats import palette
 from hpcagent_bench.stats.figures.helpers import series

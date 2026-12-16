@@ -1,27 +1,10 @@
 #!/usr/bin/env python
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Inventory every environment name the tree reads, as a TSV table (F10 alpha).
+"""Inventory environment variable reads as a TSV table.
 
-The env cleanup needs a measurable baseline: the same kind of scan that substantiated it, re-runnable after
-each migration step, so the remaining surface only shrinks. Two sides:
-
-* Python (AST, not grep): every literal name read through ``os.environ[...]`` / ``.get`` / ``.setdefault`` /
-  ``.pop``, ``os.getenv``, and the ``environ``-style mappings the tree passes around (a bare receiver named
-  ``environ``, ``environment`` or ``env``). Reads through a constant or a computed name are a known lower
-  bound, as is every name assembled at runtime.
-* Shell: every all-caps ``${NAME}`` in ``*.sh`` / ``*.bash`` / ``*.sbatch`` / ``*.env`` and in extensionless
-  scripts with a shell shebang. Includes locals and launcher wiring, so it is an upper bound.
-
-A name is ``project`` unless a vendor/tool prefix (``SLURM_``, ``OMP_``, ``CUDA_``, ``UV_``, ...) or a generic
-name (``PATH``, ``HOME``, ...) claims it; that split is the cleanup's moving part, not a fact about the names.
-
-Output: ``name, py, sh, first_py, first_sh, group`` sorted by total reads then name; ``first_*`` is
-``<path>:<line>`` of the first read, root-relative, the column the cleanup's table is built from. Totals go
-to stderr.
-
-Run standalone: ``python helpers/scripts/checks/check_env_vars.py --out results/env_vars.tsv``
-"""
+Python reads come from AST inspection of ``os.environ`` / ``os.getenv`` and environ-like mappings; shell reads from
+all-caps ``${NAME}`` expansions. Columns ``name, py, sh, first_py, first_sh, group`` sort by total reads then name."""
 
 import argparse
 import ast

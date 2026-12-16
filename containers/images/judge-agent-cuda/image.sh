@@ -1,7 +1,5 @@
-# Build inputs of the NVIDIA judge and agent images, sourced by ../build.sh, for the CPU family of the node that
-# builds it: aarch64 (GH200) or x86_64 (the x86-64-v3 baseline, Turing and newer). `judge` is `FROM agent` plus
-# the hpcagent_bench install.
 
+# Build inputs of the NVIDIA judge/agent image for this CPU family (aarch64 GH200 or x86_64); judge is FROM agent.
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
 # SUBMITTER's core limit, so the floor has to be set here.
 ulimit -c 0

@@ -1,9 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``extract_llr40.read_db`` carries the RECORDED packet (``setups.packet``) onto every observation,
-the same way it carries ``harness`` -- so a downstream reader never has to parse the setup name to know
-which packet a setup ran.
-"""
+"""``extract_llr40.read_db`` carries the RECORDED packet (``setups.packet``) onto every observation, the same way it
+carries ``harness`` -- so a downstream reader never has to parse the setup name to know which packet a setup ran."""
 
 import contextlib
 import pathlib
@@ -64,8 +62,8 @@ def test_the_observation_carries_the_recorded_packet(tmp_path: pathlib.Path, epi
 
 
 def test_a_submissions_attempt_index_counts_within_its_own_job(tmp_path: pathlib.Path) -> None:
-    """Two jobs of one setup reuse an episode label; a DB holding both numbers each job's submissions from 1, as
-    that job's own DB does, so the same submission read from both is one observation (``distinct``)."""
+    """Two jobs of one setup reuse an episode label; a DB holding both numbers each job's submissions from 1, as that
+    job's own DB does, so the same submission read from both is one observation (``distinct``)."""
     label, merged = "setup-c.n0.p0.w0", tmp_path / "merged.db"
     for job, ts_ms in ((100, 10), (200, 20)):
         own = tmp_path / f"{job}.db"

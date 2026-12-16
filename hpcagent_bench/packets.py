@@ -87,8 +87,7 @@ DEVICE_ONLY_LANGUAGES: frozenset[str] = frozenset(lang for langs in DEVICE_LANGU
 
 def spec_parts(spec: str) -> tuple[str, ...]:
     """``spec``'s top-level tokens: split on ``;``/``+``, stripped, aliases resolved, empties and duplicates dropped."""
-    resolved = (tags.canonical("packets", token.strip()) for token in re.split(r"[+;]+", spec))
-    return tuple(dict.fromkeys(token for token in resolved if token))
+    return tags.packet_parts(spec)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

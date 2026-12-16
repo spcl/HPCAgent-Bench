@@ -1,13 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The repo's .gitignore files and .dockerignore keep tool output out, and keep sources in.
-
-Each group of ``.gitignore`` rules gets one representative generated path that must be ignored,
-and the sources that sit beside generated files (numpy references, hand-written C references,
-manifests, build scripts) must stay trackable. No tracked file may match an ignore rule: a hand
-override at a generated name carries its own ``!`` line instead of a silent ``git add -f``.
-``.dockerignore`` is checked the same way for secrets, caches, run outputs and hidden tests.
-"""
+"""The repo's .gitignore files and .dockerignore keep tool output out, and keep sources in."""
 
 import re
 import subprocess
@@ -185,8 +178,8 @@ def test_path_is_kept_out_of_image_contexts(path: str, excluded: bool) -> None:
 
 
 def test_the_docker_matcher_follows_the_last_matching_rule() -> None:
-    """The matcher above is what the docker cases rest on: ``**/`` reaches any depth, a pattern
-    matching a parent dir excludes its contents, and a later ``!`` re-admits."""
+    """The matcher above is what the docker cases rest on: ``**/`` reaches any depth, a pattern matching a parent dir
+    excludes its contents, and a later ``!`` re-admits."""
     assert docker_pattern("**/*.pem").fullmatch("a/b/c.pem")
     assert docker_pattern("**/*.pem").fullmatch("c.pem")
     assert not docker_pattern("*.out").fullmatch("hpcagent_bench/examples/experiments/x.out")

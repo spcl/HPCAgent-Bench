@@ -1,22 +1,9 @@
 #!/usr/bin/env python
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Pre-commit guard: the python embedded in an image Dockerfile must not reference an unbound name.
+"""Reject unbound names in Python heredoc gates at the end of image Dockerfiles.
 
-The image Dockerfiles end with a gate written as ``python <<'PY' ... PY``: it imports the built
-stack and asserts the versions, backends and parser flags the experiment depends on. That block runs
-LAST, so a name typed once and never bound is not a lint -- it fails the whole build after every
-real check in the gate has passed.
-
-Nothing else looks at these blocks: they are heredoc text to the Dockerfile, and the repo's python
-hooks match ``*.py``. Extracting them and asking ruff for its undefined-name rules costs
-milliseconds and catches the one failure mode whose feedback loop is measured in hours.
-
-F821 undefined-name is the rule that matters; F811 redefinition and F822 undefined ``__all__`` come
-along because they are the same class of typo and cost nothing to include.
-
-Exit status: 0 when every embedded block is clean, 1 otherwise.
-"""
+Extracts ``python <<'PY' ... PY`` blocks and checks ruff F821/F811/F822 rules, which normal Python hooks do not see."""
 
 import argparse
 import pathlib

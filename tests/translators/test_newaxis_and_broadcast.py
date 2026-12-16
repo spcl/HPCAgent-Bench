@@ -1,17 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Unit tests for newaxis insertion + broadcasting + reductions in
-NumpyToC's lowering machinery.
-
-These cover the *structural* behaviour of ``iter_extent_of`` and
-``scalarize_at_iters`` -- the two helpers everything in
-``lib_nodes`` builds on. The goal is the contract: given a source AST
-and a shape table, the extent / scalarisation come out matching the
-numpy semantics the user would write by hand.
-
-Each test exercises one axis-shape combination so a regression
-points straight at the failing rule.
-"""
+"""Unit tests for newaxis insertion + broadcasting + reductions in NumpyToC's lowering machinery."""
 
 import ast
 
@@ -31,11 +20,6 @@ def unparse_ext(ext: tuple[ast.Constant | ast.Name, ...]) -> tuple:
 def ivar(name: str) -> ast.Name:
     return ast.Name(id=name, ctx=ast.Load())
 
-
-# A. Plain shape lookup                                                        #
-
-
-# B-C. Extents: slicing, ``np.newaxis`` (== ``None``) and chained indexing                #
 
 GATHER_SHAPES = {
     "x": ("n_atoms", "3"),
@@ -80,9 +64,6 @@ def test_iteration_extent_follows_numpy_slicing_and_newaxis(
     src: str, shapes: dict[str, tuple[str, ...]], extent: tuple[str, ...]
 ) -> None:
     assert unparse_ext(iter_extent_of(expr_(src), shapes)) == extent
-
-
-# E-F. Scalarisation: iter consumption, and newaxis dropping its iter                       #
 
 
 @pytest.mark.parametrize(

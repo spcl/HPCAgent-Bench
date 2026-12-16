@@ -1,30 +1,22 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Frozen code trees: a job runs the code of the commit it was staged at from a worktree of that commit, never from the
-# live checkout, so moving the checkout neither stops a PENDING job (run_cluster.sh's staged-commit check) nor changes
-# the code under a RUNNING one. One tree per commit under code_tree_root, shared by every job of that commit, with its
-# own venv; data roots (experiments/, results, caches, scratch) stay on the live tree. Sourced by submit_common.sh;
-# `code_tree.sh gc <checkout>` removes the trees no queued job names.
-#
-#   freeze_code_tree <checkout> <commit>   -> prints the tree (created once, under a lock)
-#   gc_code_trees <checkout>               -- removes every tree no PENDING or RUNNING job of this user names
+# Frozen code trees: each job runs the commit it was staged at from a shared worktree with its own venv,
+# so moving the checkout cannot stop pending jobs or change code under running ones. Data roots stay on
+# the live tree. freeze_code_tree prints the tree; gc_code_trees removes unused ones.
 
-# A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
-# SUBMITTER's core limit, so the floor has to be set here.
+# Slurm propagates the submitter's core limit into steps.
 ulimit -c 0
 
-#: Minutes a tree stays after it was frozen or reused, before a GC may take it: the submission that asked for it has
-#: not reached the queue yet.
+#: Minutes a tree stays after its last freeze/reuse; the requesting submission may not be queued yet.
 CODE_TREE_GRACE_MINUTES="${CODE_TREE_GRACE_MINUTES:-60}"
-#: The file a complete tree carries; a tree without it is a freeze that died and is rebuilt.
+#: Marker of a complete tree; a tree without it is a dead freeze and is rebuilt.
 CODE_TREE_MARKER=".frozen"
 
-# code_tree_root -> the directory holding one tree per commit: <scratch>/code.
+# code_tree_root -> one tree per commit: <scratch>/code.
 code_tree_root() { printf '%s\n' "${HPCAGENT_BENCH_SCRATCH:?source env.sh}/code"; }
 
-# frozen_submodules <checkout> <tree> -- fills <tree>'s submodules from <checkout>'s own clones of them (no network):
-# each submodule's URL is pointed at the checkout's module repository before the update.
+# frozen_submodules <checkout> <tree> -- fill submodules from the checkout's local clones (no network).
 frozen_submodules() {
     local checkout="$1" tree="$2" key name path source
     [[ -f "${tree}/.gitmodules" ]] || return 0
@@ -38,9 +30,8 @@ frozen_submodules() {
     git -C "${tree}" -c protocol.file.allow=always submodule update -q
 }
 
-# freeze_code_tree <checkout> <commit> -- the tree of <commit> (any name git resolves) under code_tree_root, built once
-# under a lock: a detached worktree of <checkout>, its submodules and a `uv sync --frozen` venv of its own, which
-# host_python.sh requires (a venv of another tree would import that tree's package). Reusing a tree refreshes its grace period.
+# freeze_code_tree <checkout> <commit> -- detached worktree, submodules and own frozen uv venv under
+# code_tree_root, built once under a lock; reuse refreshes its grace period.
 freeze_code_tree() {
     local checkout="$1" sha root tree
     sha="$(git -C "${checkout}" rev-parse --verify --quiet "$2^{commit}")" \
@@ -56,8 +47,7 @@ freeze_code_tree() {
             echo "freezing ${sha} into ${tree}" >&2
             git -C "${checkout}" worktree add -q --detach "${tree}" "${sha}" >&2 || exit 2
             frozen_submodules "${checkout}" "${tree}" >&2 || exit 2
-            # Never the caller's venv: UV_PROJECT_ENVIRONMENT or VIRTUAL_ENV would point uv at the live tree's. Copies,
-            # not uv's default hardlinks into its cache: many hardlinks to one file break capstor.
+            # Ignore the caller's venv; copy instead of hardlinking (many hardlinks break capstor).
             (cd -- "${tree}" && env -u VIRTUAL_ENV UV_PROJECT_ENVIRONMENT="${tree}/.venv" UV_LINK_MODE=copy \
                 uv sync --frozen -q) >&2 \
                 || exit 2
@@ -67,10 +57,8 @@ freeze_code_tree() {
     printf '%s\n' "${tree}"
 }
 
-# gc_code_trees <checkout> -- removes every tree under code_tree_root that no PENDING or RUNNING job of this user runs
-# (squeue's command: the tree's services.sbatch) and that is past its grace period, under its lock (a freeze in
-# progress keeps it). The grace period is read under the lock: a submission that reused the tree while this one waited
-# for it has refreshed it. When squeue cannot answer nothing is removed: nothing says which trees are in use.
+# gc_code_trees <checkout> -- remove trees past their grace period that no queued/running job of this
+# user runs, under each tree's lock; do nothing if squeue cannot answer.
 gc_code_trees() {
     local checkout="$1" root lines tree sha
     root="$(code_tree_root)"

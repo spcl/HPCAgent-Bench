@@ -1,22 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Unit tests for axis-aware reductions.
-
-Cover:
-* ``axis=None`` -- full reduction (scalar result).
-* ``axis=k`` -- single integer axis (keepdims True / False, negative ``k``).
-* ``axis=(k1, k2, ...)`` -- tuple form, reducing multiple axes.
-* ``axis=[k1, k2]`` -- list form, same semantics as the tuple.
-
-Each test parses the source AST, drives ``expand_axis_reduction``
-through ``expand_sum`` (a thin wrapper that supplies the addition
-op_fn and 0.0 init), and inspects the resulting statement list for the
-expected loop structure -- iteration count and inner ``+=`` form.
-
-Section D covers the OPERAND side of the same reductions: an instance norm reduces over
-``np.expand_dims(np.expand_dims(z, 1), 1)``, whose newaxis rewrite must not leave a chained
-subscript no shape resolver can size.
-"""
+"""Unit tests for axis-aware reductions."""
 
 import ast
 
@@ -48,9 +32,6 @@ def count_for_loops(stmts: list[ast.stmt]) -> int:
     return n
 
 
-# A. ``read_axis_keepdims`` parsing                                          #
-
-
 @pytest.mark.parametrize(
     ("src", "want"),
     [
@@ -71,9 +52,6 @@ def test_the_axis_and_keepdims_of_a_reduction_call_are_read_in_every_spelling(
     assert read_axis_keepdims(args, kws) == want
 
 
-# B. Loop structure for axis=int                                              #
-
-
 @pytest.mark.parametrize(
     ("call", "shape", "loops"),
     [
@@ -92,17 +70,11 @@ def test_sum_axis_0_emits_two_loops_for_2d(call: str, shape: tuple[str, ...], lo
     assert count_for_loops(stmts) == loops
 
 
-# C. Axis-tuple reductions                                                    #
-
-
 def test_sum_axis_tuple_with_keepdims_writes_to_const_zero() -> None:
-    """With keepdims=True the target subscript fills the reduced
-    axes with constant 0. Structural check: a Subscript whose slice
-    contains ``Constant(0)`` shows up on the LHS."""
+    """With keepdims=True the target subscript fills the reduced axes with constant 0."""
     args, kws = call_args("np.sum(arr, axis=(1, 2), keepdims=True)")
     stmts = expand_sum(target("out"), args, {"arr": ("N", "H", "W", "C")}, kws)
-    # Walk for any Subscript on Store side that has Constant(0) in
-    # its slice -- the keepdims-zero positions.
+    # Walk for any Subscript on Store side that has Constant(0) in its slice -- the keepdims-zero positions.
     has_const_zero = False
     for stmt in stmts:
         for sub in ast.walk(stmt):
@@ -114,15 +86,9 @@ def test_sum_axis_tuple_with_keepdims_writes_to_const_zero() -> None:
 
 
 def test_sum_axis_tuple_rejects_duplicates() -> None:
-    """``np.sum(arr, axis=(1, 1))`` is a user error -- numpy
-    rejects this with ValueError; the expander raises
-    NotImplementedError so the outer fallback path can take over."""
     args, kws = call_args("np.sum(arr, axis=(1, 1))")
     with pytest.raises(NotImplementedError, match="duplicate"):
         expand_sum(target("out"), args, {"arr": ("N", "M", "K")}, kws)
-
-
-# D. Reducing over an expand_dims / squeeze operand                           #
 
 
 def reshape_to_index(src: str, ranks: dict[str, int]) -> str:
@@ -136,11 +102,7 @@ def test_expand_dims_of_a_partial_slice_is_left_chained() -> None:
 
 
 def test_instance_norm_over_expanded_operand() -> None:
-    """The whole idiom the ML corpus writes: mean + var over the expanded axes, then squeeze back.
-
-    ``np.var`` shares the reduction operand path with ``np.mean``, and the division by the
-    reduction count is what makes a wrong count show up as a wrong value rather than a wrong shape.
-    """
+    """The whole idiom the ML corpus writes: mean + var over the expanded axes, then squeeze back."""
     z = np.linspace(-2.0, 6.0, 12).reshape(3, 4)
     src = (
         "import numpy as np\n"
@@ -165,9 +127,7 @@ def test_instance_norm_over_expanded_operand() -> None:
 
 
 def test_squeeze_of_an_expression_reads_its_elements() -> None:
-    """dist_mlp_tp's logsumexp squeezes an EXPRESSION: ``np.squeeze(np.log(s) + m, axis=1)``. Rewritten to
-    ``(np.log(s) + m)[:, 0]``, no lowering indexed it and C read ``(__cb4 + m)[i][0]``, a sum of two pointers;
-    the call keeps its operand spilled to a temp instead."""
+    """dist_mlp_tp's logsumexp squeezes an EXPRESSION: ``np.squeeze(np.log(s) + m, axis=1)``."""
     x = np.linspace(-1.0, 2.0, 12).reshape(4, 3)
     src = (
         "import numpy as np\n"
@@ -179,9 +139,6 @@ def test_squeeze_of_an_expression_reads_its_elements() -> None:
     res = run_op(src, "f", {"x": x}, {"out": (4,)}, {"M": 4, "N": 3}, shapes=shapes, backends=ALL)
     assert all(v == "ok" or v.startswith("skip") for v in res.values()), res
     assert any(v == "ok" for v in res.values()), res
-
-
-# E. Full-reduction accumulation -- one chain in source order, no blocking.     #
 
 
 @pytest.mark.parametrize(
@@ -209,13 +166,7 @@ def test_full_float_sum_is_one_chain(
 
 
 def test_sum_adds_initial_exactly_once() -> None:
-    """``initial=`` seeds the WHOLE sum, not one seed per partial accumulator.
-
-    The blocked lowering this replaced once initialised every block accumulator to the reduction's
-    ``init``, which with ``initial=`` is the caller's seed -- so the answer gained one seed per
-    block, silently and only for arrays long enough to have more than one. The single chain cannot
-    reproduce that, and this stays as the numerical consumer of the ``initial=`` path.
-    """
+    """``initial=`` seeds the WHOLE sum, not one seed per partial accumulator."""
     n = 1000
     a = np.random.default_rng(0).random(n)
     src = "import numpy as np\ndef f(a, out):\n    out[0] = np.sum(a, initial=7.0)\n"
@@ -233,19 +184,7 @@ def test_sum_adds_initial_exactly_once() -> None:
 
 
 def test_large_fp32_sum_stays_within_the_reassociation_band() -> None:
-    """A long float32 sum against numpy's pairwise one, at a REASSOCIATION tolerance.
-
-    Reassociating a reduction is sanctioned, so the emitted single chain and numpy's pairwise sum
-    are both right answers and only a tolerance separates them. The data is deliberately well
-    conditioned -- uniform [0, 1), one sign, so no catastrophic cancellation and the sum's
-    condition number is 1; what is left is chain-length rounding alone. Measured through this
-    harness on this seeded data, n = 2**22, emitted float32, gcc -O2: **5.2e-05** relative
-    (gfortran, which vectorizes the chain, lands near numpy). ``rtol`` sits a factor ~4 above the
-    worse of the two, so a real defect -- a missed element, a wrong bound -- still fails loudly.
-
-    ``dtypes=`` is not optional: without it the harness emits float64, whose chain error is ~1e-11
-    and which therefore passes whatever the accumulation does -- a green test proving nothing.
-    """
+    """A long float32 sum against numpy's pairwise one, at a REASSOCIATION tolerance."""
     n = 1 << 22
     a = np.random.default_rng(0).random(n, dtype=np.float32)
     src = "import numpy as np\ndef f(a, out):\n    out[0] = np.sum(a)\n"

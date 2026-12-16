@@ -1,10 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""release.sh dates the pending CHANGELOG section; the gate it runs is lifted from the script and run through bash.
-
-The script cannot run end to end in a unit test (it needs a green main, PyPI credentials and a push), so each test
-takes the EXACT heading block out of the script (never retyped) and runs only that against a fixture CHANGELOG.
-"""
+"""release.sh dates the pending CHANGELOG section; the gate it runs is lifted from the script and run through bash."""
 
 import datetime
 import pathlib
@@ -76,7 +72,6 @@ def test_checkout_changelog_has_a_releasable_top_section() -> None:
         old = tomllib.load(handle)["project"]["version"]
     major, minor, patch = (int(part) for part in old.split("."))
     # release.sh releases an untagged version as written, else the next patch; CI clones carry no tags, so both pass.
-    # On the tagged release commit itself, release.sh has just dated ``## {old} (YYYY-MM-DD)``.
     staged = (f"## {old} (unreleased)", f"## {major}.{minor}.{patch + 1} (unreleased)", "## Unreleased")
     top = next(
         line

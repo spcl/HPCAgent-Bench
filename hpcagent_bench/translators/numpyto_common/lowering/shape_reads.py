@@ -30,15 +30,8 @@ def negative_literal_offset(node: ast.expr) -> int | None:
 
 
 def is_newaxis_result_axis(sub: ast.Subscript, k: int) -> bool:
-    """True when result axis ``k`` of ``sub`` is a ``np.newaxis``, whatever the base's rank.
-
-    ``X[:, None, :].shape[1]`` is 1 for every ``X``: a newaxis inserts a unit axis and consumes
-    no source axis. That makes the rank of an ``np.expand_dims`` operand irrelevant, which is
-    what lets the extent resolve before the operand's own shape is harvested.
-
-    Restricted to an all-``:``/newaxis subscript and a non-negative ``k``, so result axis ``k`` IS
-    element ``k``: a scalar index, a gather, an Ellipsis, or an unnamed trailing axis each shift
-    that correspondence by an amount only the base's rank fixes.
+    """True when result axis ``k`` of ``sub`` is a ``np.newaxis`` (all ``:``/newaxis subscript,
+    non-negative ``k``): inserts a unit axis consuming no source axis.
     """
     if k < 0:
         return False
@@ -54,21 +47,8 @@ def is_newaxis(elt: ast.AST) -> bool:
 
 
 class ShapeMidExpressionRewriter(ast.NodeTransformer):
-    """Replace ``arr.shape[k]`` (and bare ``arr.shape``) anywhere in
-    the body with the matching shape symbol from the IR's shape table.
-
-    Kernels read array extents inline -- e.g.
-    ``for i in range(A.shape[0]):`` or ``a = np.zeros(A.shape)`` --
-    which the C / Fortran emitter cannot lower directly. Resolve them
-    at the AST level to the names declared on the array's shape tuple
-    (parsed from the manifest's ``args.<name>.shape``).
-
-    A ``.shape`` / ``.shape[k]`` read whose base is a rank-shifting
-    SUBSCRIPT rather than a bare Name (``v[..., None].shape[-1]`` in an
-    inlined ``X.reshape(-1, X.shape[-1])``) resolves via
-    :func:`iter_extent_of`, which is Ellipsis / newaxis-aware -- so a
-    broadcast subscript's static extent folds the same way a declared
-    array's does. The Name-base path is unchanged.
+    """Replace ``arr.shape[k]`` (and bare ``arr.shape``) in the body with the shape table's symbol
+    or extent expression. A rank-shifting subscript base resolves via :func:`iter_extent_of`.
     """
 
     __slots__ = ("arrays_shapes",)
@@ -78,10 +58,8 @@ class ShapeMidExpressionRewriter(ast.NodeTransformer):
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
         """Replace ``arr.shape[k]`` with its shape symbol."""
-        # Check the ``arr.shape[k]`` pattern BEFORE descending into
-        # the children -- otherwise ``visit_Attribute`` would rewrite
-        # the ``arr.shape`` inner node to a Tuple and the pattern
-        # match below would miss.
+        # Check the ``arr.shape[k]`` pattern BEFORE descending: ``visit_Attribute`` would otherwise
+        # rewrite the inner ``arr.shape`` to a Tuple.
         if (
             isinstance(node.value, ast.Attribute)
             and node.value.attr == "shape"
@@ -116,11 +94,8 @@ class ShapeMidExpressionRewriter(ast.NodeTransformer):
     def visit_Call(self, node: ast.Call) -> ast.AST:
         """Replace ``len(arr)`` with the first extent's symbol."""
         self.generic_visit(node)
-        # ``len(arr)`` -> the array's FIRST-dim size symbol (numpy ``len`` is
-        # ``shape[0]``). C / C++ have no array ``len`` and Fortran's ``len`` is
-        # the CHARACTER-length intrinsic, so the literal call fails to compile;
-        # the python backends (numba / pythran / jax) run the body verbatim and
-        # keep the builtin, so they never reach this native-only rewriter.
+        # ``len(arr)`` -> the array's first-dim size symbol (numpy ``len`` is ``shape[0]``); C/Fortran
+        # have no array ``len``. Native-only (python backends keep the builtin).
         if (
             isinstance(node.func, ast.Name)
             and node.func.id == "len"
@@ -137,11 +112,8 @@ class ShapeMidExpressionRewriter(ast.NodeTransformer):
         """Replace a bare ``.shape`` with the tuple of its extents."""
         self.generic_visit(node)
         if not isinstance(node.value, ast.Name):
-            # Bare ``<array-expr>.shape`` on a Subscript or CALL base (``Y.shape`` where
-            # ``Y`` inlined to ``psi_frag[f]`` or to ``np.maximum(__hcall1, 0.0)``, or
-            # ``v[..., None].shape``) -> the tuple of static extents from
-            # :func:`iter_extent_of`, which sizes an elementwise call from its operands.
-            # Downstream tuple-subscript / reshape folding then consumes the literal tuple.
+            # Bare ``<expr>.shape`` on a Subscript/Call base -> tuple of static extents from
+            # :func:`iter_extent_of`; downstream tuple-subscript/reshape folding consumes the literal tuple.
             if node.attr == "shape" and isinstance(node.value, (ast.Subscript, ast.Call)):
                 ext = iter_extent_of(node.value, self.arrays_shapes)
                 if ext is not None:
@@ -151,11 +123,8 @@ class ShapeMidExpressionRewriter(ast.NodeTransformer):
         if not shape:
             return node
         if node.attr == "shape":
-            # ``const_or_name`` (not a bare ``Name(id=token)``) so a COMPOUND shape
-            # token -- a slice extent like ``"__inl2_na - 1"`` (LS3DF's Lanczos
-            # ``off = betas[:na - 1]``) -- re-parses into a real BinOp rather than a
-            # malformed Name whose id is source text (which the int-context / logical
-            # analyses then misclassify).
+            # Use ``const_or_name`` (not ``Name(id=token)``) so compound extent tokens re-parse into a
+            # real BinOp rather than a malformed Name.
             return ast.Tuple(elts=[const_or_name(s) for s in shape], ctx=ast.Load())
         if node.attr == "size":
             # ``arr.size`` -> product of shape symbols (each token re-parsed).
@@ -173,21 +142,10 @@ class ShapeMidExpressionRewriter(ast.NodeTransformer):
 
 
 def fold_shape_reads_in_table(shapes: dict[str, tuple[str, ...]]) -> None:
-    """Fold ``<expr>.shape[k]`` inside the shape TABLE's own tokens, exactly as
-    :class:`ShapeMidExpressionRewriter` folds them in the body.
-
-    Inlining substitutes a helper's argument EXPRESSION at every use, so an
-    ``np.expand_dims(x, 1)`` argument (already rewritten to ``x[:, None, :]``) leaves the
-    helper's output shape as ``('x[:, None, :].shape[0]', 'x[:, None, :].shape[1]', ...)``.
-    The regex resolver only matches a Name base, so those tokens survive; the body's copies
-    of them get folded but the table's do not, and the two then disagree. Anything reading
-    the table for a CONSTANT sees source text: ``expand_squeeze`` asked to drop axis 1 finds
-    ``'x[:, None, :].shape[1]'`` instead of ``'1'``, cannot prove the axis is a unit axis,
-    and declines -- leaving ``np.squeeze`` for the emitter to reject.
-
-    Never-worse: a token is replaced only when the fold resolves every ``.shape`` read in
-    it, so a self-referential or unknown base keeps the original text for the downstream
-    source-order resolvers.
+    """Fold ``<expr>.shape[k]`` inside the shape table's own tokens, as
+    :class:`ShapeMidExpressionRewriter` does in the body. Keeps the table agreeing with the
+    body after inlining substitutes non-Name expressions. Never-worse: replace a token only when
+    every ``.shape`` read in it resolves.
     """
     rewriter = ShapeMidExpressionRewriter(shapes)
     for name in list(shapes):
@@ -207,15 +165,8 @@ def fold_shape_reads_in_table(shapes: dict[str, tuple[str, ...]]) -> None:
 
 
 def resolve_shape_token(node: ast.expr, shape_table: dict[str, tuple[str, ...]]) -> str:
-    """Stringify a shape-tuple element, resolving ``arr.shape[i]``
-    references against the known shape of ``arr``.
-
-    * ``arr.shape[i]`` -> the ``i``-th token of ``shape_table[arr]``
-      (constant ``i``) so a helper-inlined ``np.empty([x.shape[0],
-      x.shape[1] // 2, ...])`` becomes a concrete shape tuple.
-    * ``arr.shape[i] // K`` -> the resolved token wrapped in the
-      ``//`` BinOp (still printable, still a valid C extent).
-    * Anything else -> ``ast.unparse(node)`` (existing behaviour).
+    """Stringify a shape-tuple element, resolving ``arr.shape[i]`` against ``shape_table[arr]``
+    (constant ``i``) and ``arr.shape[i] // K`` to the wrapped BinOp; else ``ast.unparse``.
     """
     resolved = resolve_arr_shape_subscript(node, shape_table)
     if resolved is not None:
@@ -250,19 +201,9 @@ def resolve_arr_shape_subscript(node: ast.expr, shape_table: dict[str, tuple[str
 
 
 class ResolveArrShape(ast.NodeTransformer):
-    """Replace ``arr.shape[i]`` (where ``i`` is a constant int and
-    ``arr`` is in the shape table) with the corresponding token.
-
-    Walks the function body in source order so a reassigned local
-    (``x = relu(...); x = maxpool2d(x); ...``) has the THEN-current
-    shape used at each reference point. Cross-statement state is
-    tracked via :attr:`current` which is forked at branches.
-
-    The token may be a plain identifier (``N``), an integer literal
-    (``5``), or a compound source expression (``H - K + 1``). Plain
-    identifiers and ints parse back to the appropriate AST; compound
-    forms are re-parsed via :func:`ast.parse` so the result is a real
-    expression node, not an unparsable string.
+    """Replace ``arr.shape[i]`` (constant int ``i``, ``arr`` in the shape table) with the
+    corresponding shape token at each source point, forking state at branches. Compound tokens
+    are re-parsed into real expression nodes.
     """
 
     __slots__ = ("_reassign_shapes", "current", "shapes", "zeros_locals")
@@ -274,24 +215,15 @@ class ResolveArrShape(ast.NodeTransformer):
         zeros_locals: dict[str, tuple[str, ...]] | None = None,
         reassign_shapes: dict[str, list[tuple[str, ...]]] | None = None,
     ) -> None:
-        # ``shapes`` is the harvest's final-state table (used as a
-        # fallback for purely-static lookups). ``current`` is the
-        # WORKING table -- it is seeded ONLY with bench-info
-        # parameter shapes (and any harvested locals that are never
-        # reassigned) and gets updated as we walk statements in
-        # source order. This way ``x.shape[i]`` at line K resolves
-        # against the value of ``x`` AT line K, not the final value.
+        # ``shapes`` is the harvest's final-state table (static fallback). ``current`` is the
+        # working table seeded with bench-info params (and non-reassigned locals), updated in
+        # source order so ``x.shape[i]`` at line K resolves against ``x`` AT line K.
         self.shapes = shapes
-        # ``zeros_locals`` carries the harvested shapes of every
-        # ``Name = __hpcagent_bench_zeros__()`` marker so the resolver can
-        # populate ``current`` when it hits one of those markers
-        # without having to look at the np.zeros original call.
+        # ``zeros_locals`` carries harvested shapes of every zeros marker so the resolver can
+        # populate ``current`` when it hits one.
         self.zeros_locals = zeros_locals or {}
-        # ``reassign_shapes`` is a per-name FIFO of shapes recorded
-        # by ``WholeArrayAssignRewriter`` for every reassignment.
-        # When we hit the Nth marker for a given name we pop the Nth
-        # shape from this list (a name reassigned 3 times will have
-        # 3 entries here, consumed in source order).
+        # ``reassign_shapes`` is a per-name FIFO of shapes recorded by ``WholeArrayAssignRewriter``;
+        # the Nth marker for a name pops its Nth entry in source order.
         self._reassign_shapes: dict[str, list[tuple[str, ...]]] = {
             k: list(v) for k, v in (reassign_shapes or {}).items()
         }
@@ -301,11 +233,7 @@ class ResolveArrShape(ast.NodeTransformer):
             self.current = {k: tuple(v) for k, v in shapes.items()}
 
     def reresolve_token(self, tok: str) -> str:
-        """Re-resolve any ``arr.shape[i]`` references inside ``tok``
-        against the live ``self.current`` shape table. Tokens are
-        re-parsed and substituted axis-wise; the returned string is
-        always re-emittable (passes back through
-        :func:`const_or_name` correctly)."""
+        """Re-resolve ``arr.shape[i]`` inside ``tok`` against ``self.current``; returned string re-parses via :func:`const_or_name`."""
         try:
             tree = ast.parse(str(tok), mode="eval").body
         except (SyntaxError, ValueError):
@@ -376,18 +304,9 @@ class ResolveArrShape(ast.NodeTransformer):
         return out
 
     def update_shape_for(self, stmt: ast.stmt) -> None:
-        """Update ``self.current`` to reflect the shape of an Assign
-        target. Recognises:
-
-        * ``Name = Name`` -- alias, inherit source shape.
-        * ``Name = np.zeros((N, M), ...)`` / ``np.empty([...])`` /
-          ``np.empty_like(other)`` -- shape from the constructor.
-        * ``Name = BinOp/UnaryOp/IfExp`` -- shape from broadcast via
-          :func:`iter_extent_of`.
-        * ``Name = Call(...)`` -- if the call is an elementwise math
-          intrinsic, propagate the first array operand's shape.
-        * Anything else -- leave the existing entry alone (or unset
-          a non-broadcast result).
+        """Update ``self.current`` for an Assign target: Name alias inherits; constructor calls take
+        their shape; BinOp/UnaryOp/IfExp via :func:`iter_extent_of`; elementwise math Call propagates
+        the first array operand's shape; otherwise leave the entry.
         """
         if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)):
             return
@@ -419,11 +338,9 @@ class ResolveArrShape(ast.NodeTransformer):
                 self.current[target] = tuple(ast.unparse(e) for e in ext)
 
     def update_marker_shape(self, target: str) -> bool:
-        """``target = __hpcagent_bench_zeros__()``: the marker is from the WholeArrayAssignRewriter (one
-        per reassignment, shape FIFO in ``_reassign_shapes``) or the ZerosRewriter (one shape per name
-        in ``zeros_locals``, whose ``arr.shape[i]`` tokens are re-resolved against ``self.current`` so
-        a reassigned source array contributes its THEN-current axis lengths -- written back so the
-        emitter's declaration uses them). False when neither knows the name."""
+        """Handle ``target = __hpcagent_bench_zeros__()`` markers against the reassign-shape FIFO or
+        ``zeros_locals``, re-resolving ``arr.shape[i]`` tokens against ``self.current``.
+        """
         if self._reassign_shapes.get(target):
             self.current[target] = self._reassign_shapes[target].pop(0)
             return True

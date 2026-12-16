@@ -50,15 +50,9 @@ def find_none_guard(mid: Sequence[ast.stmt]) -> int | None:
 
 
 def collect_none_guarded_helpers(tree: ast.Module, kernel_fn: ast.FunctionDef) -> dict[str, ast.FunctionDef]:
-    """Top-level helpers shaped like ``_tap_range``/``_transpose_taps``: ordinary computation, ONE
-    ``if <empty range>: return None`` (or ``return None, None, ...``) early exit, more computation,
-    then a final ``return <tuple>``.
-
-    :func:`collect_inlinable_helpers`'s Form 3 refuses ANY early return outright -- a tuple-or-None
-    result has no C/Fortran ABI to inline INTO as a value. This is the one early-return shape
-    :class:`SpliceNoneGuardedCalls` can still splice: every caller in the corpus responds to "no
-    valid range" with a plain control statement (``continue``), never a further use of the sentinel
-    as a value, so the ``None`` never needs an ABI of its own.
+    """Top-level helpers shaped like ``_tap_range``/``_transpose_taps``: computation, one early
+    ``if <empty range>: return None`` (or None-tuple), more computation, final tuple return.
+    The only early-return shape :class:`SpliceNoneGuardedCalls` can splice.
     """
     out: dict[str, ast.FunctionDef] = {}
 
@@ -82,22 +76,12 @@ def collect_none_guarded_helpers(tree: ast.Module, kernel_fn: ast.FunctionDef) -
 
 
 class SpliceNoneGuardedCalls:
-    """Inline one call to a :func:`collect_none_guarded_helpers` helper TOGETHER with the caller's
-    own "is None" guard and tuple unpack, so no intermediate ``None``-or-tuple value ever exists for
-    an emitter to choke on. Handles both caller spellings seen in the corpus:
-
-    * ``X = H(...)``; ``if X is None: continue``; ``a, b, ... = X`` (``_tap_range``: the helper's
-      result is bound to a plain name first, unpacked in a later statement).
-    * ``a, b = H(...)``; ``if a is None: continue`` (``_transpose_taps``: Python destructures the
-      return tuple directly at the call, so the ``is None`` check names one of the unpacked
-      elements instead of the call's own target).
-
-    Reuses the SAME renaming primitives :class:`InlineHelpers` uses (:func:`resolve_call_args`,
-    :class:`SubstNames`, :func:`collect_assigned_names`, the ``__inl<k>_`` prefix for a
-    reassigned param) rather than a second renaming scheme; only the STATEMENT SHAPE spliced in
-    differs (an early-return guard becomes ``if <cond>: continue`` and the tail ``return`` becomes a
-    direct assignment to the caller's own unpack targets, both inline in the caller's block, with no
-    helper function and no intermediate name surviving at all).
+    """Inline one call to a :func:`collect_none_guarded_helpers` helper together with the
+    caller's ``is None`` guard and tuple unpack, so no ``None``-or-tuple value reaches an
+    emitter. Handles both ``X = H(...); if X is None: continue; a, b = X`` and
+    ``a, b = H(...); if a is None: continue``. Reuses :class:`InlineHelpers`' renaming
+    primitives; only the spliced statement shape differs (guard becomes ``if cond:
+    continue``, tail return becomes direct assignment to the caller targets).
     """
 
     __slots__ = ("_counter", "fn_", "helpers")
@@ -134,15 +118,10 @@ class SpliceNoneGuardedCalls:
         return out
 
     def deferred_unpack(self, call_stmt: ast.Assign, name: str) -> ast.Assign | None:
-        """The one ``a, b, c = <name>`` that consumes this call's result from DEEPER in the nest,
-        or ``None``.
-
-        ``_conv_transpose3d`` binds ``rz`` in the ``kz`` loop and unpacks it two loops down, once
-        every tap is known to be in range, so the adjacent-unpack spelling above never matches and
-        the helper stayed a tuple-returning function with no ABI. Splicing is sound here for the
-        same reason it is there -- the unpack is rewritten IN PLACE (nothing moves across the
-        loops), and the requirements below make ``name`` a single-assignment value whose only
-        readers are the guard and that unpack."""
+        """The one ``a, b, c = <name>`` consuming this call's result from deeper in the nest, or
+        ``None``. The unpack is rewritten in place; ``name`` must be single-assignment with only the
+        guard and that unpack as readers.
+        """
         stmts = self.ordered_stmts()
         if call_stmt not in stmts:
             return None
@@ -213,9 +192,8 @@ class SpliceNoneGuardedCalls:
         self, stmts: Sequence[ast.stmt], i: int
     ) -> tuple[ast.Assign, ast.If, list[ast.expr], int, ast.Assign | None] | None:
         """``(call_stmt, guard_stmt, final_targets, consumed, deferred)`` for a recognised call at
-        ``stmts[i]``, or ``None``. ``consumed`` is 2 for the direct-destructure spelling, 3 when a
-        separate unpack statement follows a bare-name call target. ``deferred`` is the unpack
-        statement when it sits deeper in the nest instead (see :meth:`deferred_unpack`)."""
+        ``stmts[i]``, or None (``consumed`` 2 direct-destructure, 3 with separate unpack).
+        """
         call_stmt = stmts[i]
         if not (
             isinstance(call_stmt, ast.Assign)

@@ -1,12 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Which reasoning rung a setup runs at, and which one a client that cannot spell it is sent.
-
-A rung is a measured condition, so it has to be decided once, from data, for every model -- not
-spelled per model in .env files, where `high` for one model and `xhigh` for another hide that both
-are the top of their own ladder. The policy is one rule over a declared ladder, and the clamp a
-narrower client needs is the same rule over the part of the ladder that client can spell.
-"""
+"""Which reasoning rung a setup runs at, and which one a client that cannot spell it is sent."""
 
 import subprocess
 import sys
@@ -35,8 +29,7 @@ def effort_fixture() -> types.ModuleType:
         ("xhigh", False, "xhigh"),
         ("  low   medium   xhigh  ", False, "xhigh"),
         # A client that types the field as a Literal fails validation on a rung outside it, and the episode never
-        # starts. The clamp is recorded in harness-end.json because it is a real difference between that setup
-        # and the same setup under another harness.
+        # starts. The clamp is recorded in harness-end.json.
         ("low medium high", True, "high"),  # oss120b: the whole ladder is spellable
         ("low medium xhigh", True, "xhigh"),  # qwen38: the SDK Literal spells xhigh (llm.py:548)
         ("max", True, ""),  # nothing of the ladder is spellable, so no field
@@ -52,15 +45,15 @@ def test_the_policy_takes_xhigh_where_a_ladder_has_it_and_its_top_rung_otherwise
 
 
 def test_a_model_with_no_ladder_is_sent_no_field_rather_than_a_guessed_rung(effort: types.ModuleType) -> None:
-    """Moonshot documents reasoning_effort as a K3-only field, and a rung sent to a server that has
-    none is not ignored -- it is a 400 on every request until the agent gives up."""
+    """Moonshot documents reasoning_effort as a K3-only field, and a rung sent to a server that has none is not
+    ignored -- it is a 400 on every request until the agent gives up."""
     assert effort.resolve("") == ""
     assert effort.for_client("", LITERAL_RUNGS) == ""
 
 
 def test_an_unknown_policy_refuses_instead_of_falling_back_to_a_rung(effort: types.ModuleType) -> None:
-    """A typo in AGENT_EFFORT_POLICY that silently resolved to the top rung would report an experiment
-    as run at a level nobody chose."""
+    """A typo in AGENT_EFFORT_POLICY that silently resolved to the top rung would report an experiment as run at a
+    level nobody chose."""
     with pytest.raises(SystemExit):
         effort.resolve("low medium xhigh", "maximum")
 

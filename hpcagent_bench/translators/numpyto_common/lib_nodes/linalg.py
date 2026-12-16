@@ -52,13 +52,8 @@ SOLVE_LIBRARY_MARKER = "__solve_library"
 
 
 def classify_norm_ord(node: ast.expr | None) -> str | None:
-    """Classify a ``np.linalg.norm`` ``ord`` argument.
-
-    ``"l2"`` for the default (``None`` / 2 -> Euclidean vector norm or
-    Frobenius matrix norm), ``"l1"`` for ``ord=1``, ``"inf"`` for ``np.inf``
-    / ``math.inf`` / ``float("inf")``. Anything else (3, ``'nuc'``, ``'fro'``
-    spelled out, ``-inf``, the matrix spectral 2-norm) -> ``None``, so the
-    caller raises rather than emit a silently-wrong norm.
+    """Classify a ``np.linalg.norm`` ``ord`` argument: ``"l2"`` (None/2), ``"l1"`` (1), ``"inf"``
+    (np.inf), anything else ``None`` so the caller raises rather than emit a wrong norm.
     """
     if node is None:
         return "l2"
@@ -89,19 +84,13 @@ def expand_linalg_norm(
     kwargs: list[ast.keyword] | None = None,
     local_dtypes: dict[str, str] | None = None,
 ) -> list[ast.stmt]:
-    """``s = np.linalg.norm(v[, ord, axis=None, keepdims=False])``. numpy puts
-    ``ord`` SECOND (positional) -- unlike a reduction, whose second positional
-    is ``axis`` -- so it's parsed explicitly before delegating axis/keepdims
-    handling (else a positional ``ord`` is misread as ``axis``: ``ord=1``
-    spuriously raises, ``ord=np.inf`` silently returns the L2 norm). Supported:
-    ``ord`` in {None, 2} is L2/Frobenius via squared-sum + sqrt, full or
-    axis-aware; ``ord`` in {1, inf} for a 1-D operand is ``sum(|v|)``/``max(|v|)``.
-    A matrix 1/inf norm, an ord+axis combination, or any other ``ord`` raises
-    ``NotImplementedError`` -- never a silent wrong norm.
+    """``s = np.linalg.norm(v[, ord, axis=None, keepdims=False])`` (``ord`` is the second positional
+    argument). Supports ``ord`` None/2 (L2/Frobenius via squared-sum + sqrt, full or axis-aware)
+    and ``ord`` in {1, inf} for a 1-D operand. Anything else raises :class:`NotImplementedError`.
     """
     if not args:
         raise NotImplementedError("np.linalg.norm needs an operand")
-    kwargs = list(kwargs or [])
+    kwargs = kwargs or []
     a = args[0]
     ord_node: ast.expr | None = args[1] if len(args) >= 2 else None
     for kw in kwargs:
@@ -112,9 +101,9 @@ def expand_linalg_norm(
         raise NotImplementedError("np.linalg.norm: unsupported ord (only None/2, 1, inf)")
     # Strip ``ord`` (positional arg[1] or keyword) so the shared axis reader
     # sees the reduction layout (operand, axis, keepdims).
-    reduction_args = [a, *list(args[2:])]
+    reduction_args = [a, *args[2:]]
     reduction_kwargs = [kw for kw in kwargs if kw.arg != "ord"]
-    axes, keepdims = read_axis_keepdims(reduction_args, reduction_kwargs)
+    axes = read_axis_keepdims(reduction_args, reduction_kwargs)[0]
 
     if kind == "l2":
         if axes is None:
@@ -227,11 +216,9 @@ def expand_linalg_norm(
 
 
 def guarded_div(num: ast.expr, denom: ast.expr) -> ast.expr:
-    """``denom != 0 ? num / denom : 0`` -- guards the naive Gaussian-elimination
-    solve against a zero pivot. A rank-deficient system (e.g. GMRES after an
-    early break leaves a singular ``H``) makes a diagonal pivot exactly 0;
-    numpy's SVD-based ``lstsq`` still returns a finite minimum-norm solution,
-    but the unguarded division would emit NaN/inf. Inert for a full-rank system."""
+    """``denom != 0 ? num / denom : 0``: guards Gaussian-elimination solve against zero pivots
+    (rank-deficient systems otherwise emit NaN/inf); inert for full-rank systems.
+    """
     return ast.IfExp(
         test=ast.Compare(left=copy.deepcopy(denom), ops=[ast.NotEq()], comparators=[const_(0.0)]),
         body=ast.BinOp(left=num, op=ast.Div(), right=denom),
@@ -246,23 +233,12 @@ def expand_lstsq(
     kwargs: list[ast.keyword] | None = None,
     fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
 ) -> list[ast.stmt]:
-    """``y = np.linalg.lstsq(A, b, rcond=...)[0]`` -> in-place Gaussian
-    elimination WITHOUT pivoting (a zero pivot yields 0, see :func:`guarded_div`),
-    writing the solution into ``target``. A near-singular ``A`` loses accuracy
-    that numpy's truncated-SVD ``lstsq`` keeps, so a caller must stop building
-    ``A`` before it degenerates (gmres breaks on its residual for this reason).
-
-    Conservative scope: A must be a SQUARE M x M region, either a bare Name
-    (shape (M, M)) or a Subscript like ``H[:m, :]`` whose first slice has a
-    ``stop`` (m); b matches as a Name of shape (M,) or a Subscript ``e1[:m]``.
-    M at codegen time is the slice's ``stop`` symbol or the array's first dim.
-    A and b are mutated in place -- unlike numpy's side-effect-free ``lstsq``,
-    but acceptable since the only caller in scope (gmres) uses the result once
-    and never re-reads H or b after.
-
-    Heuristic: detects the ``np.linalg.lstsq(...)[0]`` form via the caller
-    (LibNodeRewriter handles the Subscript unwrap); takes only the positional
-    args, ``rcond`` in ``kwargs`` is consumed and ignored.
+    """``y = np.linalg.lstsq(A, b, rcond=...)[0]`` -> in-place Gaussian elimination without
+    pivoting (a zero pivot yields 0, :func:`guarded_div`), writing the solution into ``target``.
+    A near-singular ``A`` loses accuracy versus truncated-SVD ``lstsq``; callers must not let
+    ``A`` degenerate (gmres breaks on residual for this reason). Conservative: ``A`` is a square
+    M x M Name or Subscript with a bounded first slice (shape (M, M)), ``b`` a Name or ``e1[:m]``
+    Subscript; ``A`` and ``b`` are mutated in place. ``rcond`` is ignored.
     """
     if len(args) < 2:
         raise NotImplementedError("np.linalg.lstsq needs A and b args")
@@ -273,19 +249,14 @@ def expand_lstsq(
     a_name, a_base = lstsq_array_base(a_node)
     if a_name is None:
         raise NotImplementedError("np.linalg.lstsq: A must be a Name or simple slice")
-    # ``b`` may be an expression (gmres passes ``beta * e1[:m]``); Gaussian
-    # elimination needs an indexable, MUTABLE b, so materialize it into a fresh
-    # length-M temp vector via a fill loop first. A bare Name/simple slice is
-    # used in place.
+    # ``b`` may be an expression (``beta * e1[:m]``): materialise into a fresh length-M temp
+    # vector; a bare Name/simple slice is used in place.
     pre: list[ast.stmt] = []
     b_name, b_base = lstsq_array_base(b_node)
     if b_name is None:
         b_name, b_base = "__lq_b", None
         bi_ = "__lq_bi"
-        # Allocation marker first (mirrors expand_solve/expand_inv): length-M
-        # ``__lq_b``, whose M depends on a body-computed scalar (gmres ``m =
-        # min(max_iter, n)``), is deferred-malloc'd here. Without it the NULL
-        # pointer is dereferenced in the fill loop below.
+        # Allocation marker first: deferred-malloc a length-M temp whose M is body-computed.
         pre.append(
             ast.Assign(
                 targets=[store_(b_name)], value=ast.Call(func=name_("__hpcagent_bench_zeros__"), args=[], keywords=[])
@@ -325,12 +296,8 @@ def expand_lstsq(
     a_rr = lstsq_index2d(a_name, r_name, r_name, a_base)
     b_p = lstsq_index1d(b_name, p_name, b_base)
     b_r = lstsq_index1d(b_name, r_name, b_base)
-    # Forward elimination over pivot p:
-    #   for p in 0..M:
-    #     for r in p+1..M:
-    #       factor = A[r,p] / A[p,p]
-    #       for c in p+1..M: A[r,c] -= factor * A[p,c]
-    #       b[r] -= factor * b[p]
+    # Forward elimination over pivot p: for each row r > p, subtract
+    # ``factor = A[r,p]/A[p,p]`` times row p from A[r, p+1:] and b[r].
     inner_c: list[ast.stmt] = [
         ast.AugAssign(
             target=ast.Subscript(
@@ -351,11 +318,8 @@ def expand_lstsq(
         r_iter, [ast.BinOp(left=p_name, op=ast.Add(), right=const_(1)), a_size], [factor_assign, inner_c_for, b_aug]
     )
     fwd = range_for(p_iter, [a_size], [inner_r])
-    # Back substitution:
-    #   for r in M-1..0 (reverse):
-    #     sum = b[r]
-    #     for c in r+1..M: sum -= A[r,c] * y[c]
-    #     y[r] = sum / A[r,r]
+    # Back substitution: for r from M-1 down to 0, ``y[r] = (b[r] - sum_{c>r} A[r,c] y[c]) /
+    # A[r,r]``.
     y_c = ast.Subscript(value=name_(target.id), slice=c_name, ctx=ast.Load())
     y_r = ast.Subscript(value=name_(target.id), slice=r_name, ctx=ast.Store())
     bs_inner: list[ast.stmt] = [
@@ -399,11 +363,9 @@ def lstsq_first_axis_size(node: ast.expr, shape_table: dict[str, tuple[str, ...]
 
 
 def lstsq_array_base(node: ast.expr) -> tuple[str | None, list[ast.expr | None] | None]:
-    """Return ``(name, base_offsets)`` for a Name or simple slice subscript.
-    ``base_offsets`` is the lower-bound shift per axis (list of ast.expr) so the
-    expander can rewrite ``A[i, j]`` as ``Name[i + base0, j + base1]``. Zero for
-    a Name or ``H[:m, :]`` (lower=None defaults to 0); captured for ``H[2:m,
-    :]`` (non-zero lower)."""
+    """Return ``(name, base_offsets)`` for a Name or simple slice subscript, with the lower-bound
+    shift per axis so ``H[2:m, :]`` indexes as ``Name[i + 2, j]``.
+    """
     if isinstance(node, ast.Name):
         return node.id, None
     if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
@@ -443,10 +405,7 @@ def lstsq_index1d(name: str, i: ast.expr, base: list[ast.expr | None] | None) ->
 
 
 def cholesky_loop(temp: str, a: str, n: str, p: str, column_sum: str, conj: str, diag: str) -> list[str]:
-    """Lines of the Cholesky-Banachiewicz loop filling the lower triangle of ``temp`` from ``a``.
-
-    ``p`` prefixes the iterators and the diagonal sum, ``column_sum`` names the off-diagonal one, ``conj`` is the
-    format spelling the second inner-product factor and ``diag`` the expression of the diagonal entry."""
+    """Cholesky-Banachiewicz loop lines filling the lower triangle of ``temp`` from ``a``; ``p`` prefixes iterators, ``conj``/``diag`` spell format-specific pieces."""
     jk, ik = f"{temp}[{p}_j, {p}_k]", f"{temp}[{p}_i, {p}_k]"
     return [
         f"for {p}_j in range({n}):",
@@ -468,21 +427,8 @@ def expand_cholesky(
     shape_table: dict[str, tuple[str, ...]],
     local_dtypes: dict[str, str] | None = None,
 ) -> list[ast.stmt]:
-    """``L = np.linalg.cholesky(A)`` -> Cholesky-Banachiewicz triple loop.
-    Computes ``L`` such that ``L @ L.conj().T == A`` for Hermitian positive-
-    definite ``A`` (the conjugate is a no-op for real matrices). Naive O(n^3),
-    no blocking::
-
-        for j in range(n):
-            s = A[j, j]
-            for k in range(j):
-                s -= L[j, k] * conj(L[j, k])
-            L[j, j] = sqrt(s)
-            for i in range(j + 1, n):
-                s = A[i, j]
-                for k in range(j):
-                    s -= L[i, k] * conj(L[j, k])
-                L[i, j] = s / L[j, j]
+    """``L = np.linalg.cholesky(A)`` -> Cholesky-Banachiewicz triple loop producing ``L`` with
+    ``L @ L.conj().T == A`` for Hermitian positive-definite ``A``.
     """
     a = first_name(args)
     if a is None:
@@ -497,10 +443,8 @@ def expand_cholesky(
             local_dtypes.setdefault("__s", a_dt)
     n = a_shape[0]
     n_ast = const_or_name(n)
-    # numpy's cholesky returns 0 in the strict upper triangle, but the
-    # Banachiewicz loop below only writes the lower triangle + diagonal.
-    # Pre-zero the upper triangle so unwritten cells aren't malloc garbage;
-    # ``target`` is a fresh temp (!= ``a``), so this can't corrupt the source.
+    # numpy's cholesky returns 0 in the upper triangle; pre-zero it since the loop writes only
+    # the lower triangle/diagonal (target is a fresh temp).
     zero_upper = range_for(
         "__zi",
         [n_ast],
@@ -536,12 +480,9 @@ def expand_linalg_solve(
     fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
     lapack_library: bool = False,
 ) -> list[ast.stmt]:
-    """``x = np.linalg.solve(A, b)`` solves ``Ax = b`` for square A. Implemented
-    as Gauss-Jordan elimination on the augmented [A | b] matrix, or under ``lapack_library`` as one
-    :data:`SOLVE_LIBRARY_MARKER` call on the same working copies. Non-Name
-    arguments are materialised into fresh locals first, so callers can write
-    ``np.linalg.solve(normal + damping * np.diag(scale), -gradient)``. A must
-    be 2-D and b 1-D or 2-D; x is written into target with the same shape as b.
+    """``x = np.linalg.solve(A, b)`` for square A: Gauss-Jordan on augmented [A | b], or one
+    :data:`SOLVE_LIBRARY_MARKER` call under ``lapack_library``. Non-Name arguments materialised
+    into locals first; A 2-D, b 1-D/2-D.
     """
     out, args = materialize_solve_operands(args, shape_table, local_dtypes, fresh_local_allocs)
     a = first_name(args)
@@ -678,12 +619,9 @@ def publish_solve_workspace(
 
 
 class GaussJordanSide:
-    """Cells of one side of the augmented matrix ``[A | b]``, with rows and columns named by tag (``k``, ``p``, ...).
-
-    Every reference is a FRESH node, never a shared one: the Fortran emitter's loop-variable uniquifier mutates Name
-    nodes in place, and the row and column iterators each bind several sibling and nested loops here, so a shared
-    node's rename from the first loop would stick on every later occurrence and read the wrong row (see
-    ``FortranRenameTemps.visit_Name``). A 1-D side has no column."""
+    """Cells of one side of the augmented matrix ``[A | b]``, rows/columns named by tag. Every
+    reference is a fresh node (the Fortran loop uniquifier mutates Name nodes in place).
+    """
 
     __slots__ = ("array", "is_2d", "prefix")
 
@@ -775,23 +713,15 @@ def gauss_jordan_nest(
     return range_for(f"{aw.prefix}_k", [n], k_body)
 
 
-#: Monotone counter for the ``inv`` scratch working-copy buffer. A fixed name
-#: (``__inv_aw``) would alias across call sites: LS3DF's Rayleigh-Ritz runs
-#: ``np.linalg.inv`` once per SCF sub-solve, each a different size, so the
-#: second call's shape would overwrite the first's declaration and the first
-#: inversion would malloc from an uninitialised dimension. A per-call suffix
-#: keeps each buffer distinct. Reset per translation unit by :func:`reset_temp_counters`.
+#: Per-call suffix counter for the ``inv`` scratch working copy: a fixed name would alias
+#: across Sizes/LS3DF's multiple inversions of different sizes. Reset by :func:`reset_temp_counters`.
 LINALG_AW = [0]
 
 
 def reset_temp_counters() -> None:
-    """Zero the scratch-buffer name counters at the start of a translation unit.
-
-    They only have to be unique WITHIN one kernel, but they are module state, so left
-    running they number the second kernel emitted in a process from wherever the first
-    stopped -- the emitted text then depends on what else the process translated, and
-    re-emitting the same kernel twice yields two different sources. Called by
-    :func:`numpyto_common.lowering.lower`, the single entry point of a translation unit."""
+    """Zero the scratch-buffer name counters at the start of a translation unit so emitted text
+    does not depend on earlier translations (called by :func:`numpyto_common.lowering.lower`).
+    """
     OP_SPILL_TEMP[0] = 0
     EINSUM_TEMP[0] = 0
     LINALG_AW[0] = 0
@@ -805,18 +735,9 @@ def expand_linalg_inv(
     local_dtypes: dict[str, str] | None = None,
     fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
 ) -> list[ast.stmt]:
-    """``X = np.linalg.inv(A)`` -- in-place Gauss-Jordan elimination with
-    partial pivoting on the augmented [A | I] matrix (textbook, Golub & Van
-    Loan Algorithm 3.4.1):
-
-    1. Form A_work = copy of A, X = I.
-    2. For each pivot column k: find row with max |A_work[k:, k]|, swap rows k
-       and pivot; divide pivot row by A_work[k, k]; for each row i != k,
-       subtract A_work[i, k] * pivot row.
-    3. Result: A_work becomes I, X becomes A^-1.
-
-    Conservative: ``A`` must be a Name with a known square 2-D shape. A is
-    preserved -- the elimination runs on a copy, ``__inv_aw``.
+    """``X = np.linalg.inv(A)``: in-place Gauss-Jordan with partial pivoting on augmented [A | I]
+    (Golub & Van Loan 3.4.1), working on a copy ``__inv_aw`` so ``A`` is preserved. Requires a Name
+    with known square 2-D shape.
     """
     a = first_name(args)
     if a is None:
@@ -920,15 +841,9 @@ def expand_linalg_det(
     local_dtypes: dict[str, str] | None = None,
     fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
 ) -> list[ast.stmt]:
-    """``s = np.linalg.det(A)`` -- LU factorisation (Gaussian elimination
-    with partial pivoting) on a scratch copy ``__det_aw`` of A. The
-    determinant is the product of the pivots (U's diagonal) times
-    ``(-1) ** (# row swaps)``.
-
-    ``target`` is a scalar (the hoister lifts a nested ``np.linalg.det``
-    to a fresh scalar temp before this fires). Conservative: ``A`` must be
-    a Name with a known square 2-D shape; ``A`` is preserved -- the
-    elimination runs on the copy ``__det_aw``.
+    """``s = np.linalg.det(A)``: LU factorisation with partial pivoting on scratch copy
+    ``__det_aw``; determinant from U's diagonal times ``(-1) ** swaps``. Requires a Name with
+    known square 2-D shape.
     """
     a = first_name(args)
     if a is None:

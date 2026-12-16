@@ -18,13 +18,8 @@ __all__ = [
 
 
 def pure_int_arith(n: ast.expr) -> bool:
-    """True when ``n`` is a value-preserving integer computation over Names
-    and int literals: ``+ - * // %``, unary ``+ -``, and ``min``/``max``/
-    ``abs`` (int in -> int out). Bounds the backward int-ness closure in
-    :func:`names_used_as_int` so it never crosses a float divide, a
-    transcendental call, or -- critically -- an ``int(...)`` truncation.
-
-    ``int(...)`` is a barrier: an integer result says nothing about the type of its argument.
+    """True when ``n`` is integer arithmetic over Names and int literals (``+ - * // %``, unary +/-,
+    min/max/abs). ``int(...)`` is a barrier (says nothing about its argument).
     """
     if isinstance(n, ast.Name):
         return True
@@ -131,11 +126,8 @@ def integer_positions(node: ast.AST) -> list[ast.expr]:
 
 
 def names_used_as_int(tree: ast.AST) -> set[str]:
-    """Names that flow into an integer-only position, so implicit locals are typed ``int``.
-
-    Closed backward over assignments whose right-hand side is pure integer arithmetic
-    (:func:`pure_int_arith`), so ``b[n - k]`` promotes ``n`` and ``k`` and whatever they are
-    computed from, but never across a float divide or an ``int(...)`` truncation.
+    """Names flowing into integer-only positions, closed backward over pure integer arithmetic
+    (never across float divide or ``int(...)``).
     """
     uses = IntUses()
     assigns: list[tuple[str, ast.expr]] = []

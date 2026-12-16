@@ -1,13 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The translator's prelude helpers are host+device (``NPB_HD``) and cost a host build nothing.
-
-Every ``static inline`` / ``constexpr`` / ``inline`` helper the C and C++ preludes (and the fp8/bf16
-prelude) define is declared ``NPB_HD``: ``__host__ __device__`` under hipcc/nvcc, so a statement ppcg
-moves onto the GPU may call it, and NOTHING anywhere else. The second half is what keeps every CPU
-column's numbers valid: a gcc/clang build of the emitted C must preprocess to the same bytes it did
-before the marker existed.
-"""
+"""The translator's prelude helpers are host+device (``NPB_HD``) and cost a host build nothing."""
 
 import pathlib
 import re
@@ -36,8 +29,8 @@ HELPER_HEAD_RE = {
 }
 
 
-#: Helpers that only host code calls: the NULL check after a ``malloc`` runs where the ``malloc`` runs, and it
-#: reports through ``fprintf``/``abort``, which device code cannot call.
+#: Helpers that only host code calls: the NULL check after a ``malloc`` runs where the ``malloc`` runs, and it reports
+#: through ``fprintf``/``abort``, which device code cannot call.
 HOST_ONLY = ("__npb_alloc_check",)
 
 
@@ -91,8 +84,8 @@ def test_a_gpu_compiler_sees_every_helper_as_host_and_device(macro: str, tmp_pat
 
 @pytest.mark.parametrize("dtype", sorted(FP8_HELPERS))
 def test_an_fp8_block_compiles_on_its_own_without_the_c_prelude(dtype: str) -> None:
-    """The fp8/bf16 conversions are also compiled standalone (the bit-exactness tests do), so each
-    block must define the marker it uses rather than lean on the C prelude above it."""
+    """The fp8/bf16 conversions are also compiled standalone (the bit-exactness tests do), so each block must define
+    the marker it uses rather than lean on the C prelude above it."""
     assert FP8_HELPERS[dtype].startswith(NPB_HD_GUARD)
 
 

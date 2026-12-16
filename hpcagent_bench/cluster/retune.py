@@ -1,20 +1,13 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``hpcagent-bench job retune``: change a queued job's env, safely, with the reason on record.
-
-A submitted job reads its env snapshot (``experiments/.rendered/<setup>-<stamp>-<hash>.env``, read-only) when it starts,
-so a setting changed in a pending job takes effect: a serving argument found wrong after queueing, a node count.
-Editing the file by hand leaves no trace of what changed or why. ``retune`` does it in one step:
+"""``hpcagent-bench job retune``: change a pending job's env snapshot safely, with a recorded reason.
 
     hpcagent-bench job retune <jobid> KEY=VALUE ... --reason "why"   # only a PENDING job
-    hpcagent-bench job retune --show <jobid>                         # what was changed in it, from the ledger
+    hpcagent-bench job retune --show <jobid>                         # changes from the ledger
 
-It refuses a running job (it has read its env), a key that is part of the run protocol (the limits, the submission mode),
-the identity of the setup (``SETUP``, ``RUN_ROOT``, ``PROBLEMS_FILE``, every ``HPCAGENT_BENCH_RECORD_*``) or a secret, a key
-the env does not set (``--add`` allows it), and a value that breaks a serving rule (:mod:`serve_args`). The file is
-backed up beside it (``<env>.retune-<n>.bak``, read-only), rewritten by an atomic replace, read back to show that
-only the requested lines differ, and every change is appended to ``retune.jsonl`` in its folder.
-"""
+Refuses running jobs, protocol/identity keys, secrets, unset keys (unless ``--add``) and invalid serving
+rules. Backs up beside the file, rewrites atomically, verifies only requested lines changed, and appends
+to ``retune.jsonl``."""
 
 import argparse
 import datetime

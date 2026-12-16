@@ -1,13 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A store whose right-hand side reads the same array at other cells keeps numpy's meaning.
-
-numpy evaluates the whole right-hand side before it stores. The fused C/Fortran loop nest stores one
-element per iteration, so a read of a cell an earlier iteration already stored saw the new value:
-``a[1:] = a[:-1] + 1`` became a running sum, ``a[:] = a[::-1]`` a palindrome, ``x[:] = x[perm]`` a
-partial permutation -- the baseline every speedup is divided by, silently wrong. numba's in-place
-``a[1:] += a[:-1]`` had the same running-sum defect even in a serial build.
-"""
+"""A store whose right-hand side reads the same array at other cells keeps numpy's meaning."""
 
 import numpy as np
 import pytest
@@ -67,8 +60,8 @@ def test_overlapping_self_read_matches_numpy(label: str, body: str, x: np.ndarra
     ],
 )
 def test_a_read_no_earlier_iteration_stored_stays_one_fused_nest(label: str, body: str, shape: str) -> None:
-    """Staging costs a temp and a second pass; a read of an unchanged cell must not pay it
-    (seidel_2d reads ahead of its write)."""
+    """Staging costs a temp and a second pass; a read of an unchanged cell must not pay it (seidel_2d reads ahead of its
+    write)."""
     kir = op_oracle.parse_source(
         HEAD + body, "f", ["x", "perm"], ["out"], {"x": shape, "perm": "(N,)", "out": shape}, {"N": 6}
     )

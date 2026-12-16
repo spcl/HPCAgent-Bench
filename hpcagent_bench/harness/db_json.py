@@ -2,18 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The JSON values the results database keeps in TEXT columns (``schema.sql``), one pydantic type each.
 
-A value that is always read whole is one JSON column, not a child table (the schema's one deliberate
-exception to third normal form). Each such column has ONE :class:`JsonColumn` here: its pydantic type
-validates what a writer stores and what a reader gets back. The text is :func:`json.dumps` of the
-validated value with sorted keys, the spelling every writer has always used: two equal values are
-equal text, so a column a natural key or a cache key compares (``reference_scaling_points.params``)
-matches across writers, and a non-finite float keeps its ``NaN`` / ``Infinity`` spelling. An empty
-column (``''``, the schema default) means "not recorded" and reads as the column's empty value.
-
-``grades.requests`` is the one JSON column that is not here: it is a request, read and written by
-relayout's models (:data:`hpcagent_bench.harness.requests_api.REQUESTS_ADAPTER`;
-:meth:`Requests.recorded_json <hpcagent_bench.harness.requests_api.Requests.recorded_json>` writes it,
-:func:`hpcagent_bench.harness.results_db.requests_of_row` reads it).
+A value always read whole is one JSON column, not a child table (the schema's one deliberate 3NF exception); each
+column has one :class:`JsonColumn` whose pydantic type validates writes and reads. Text is :func:`json.dumps` with
+sorted keys, so equal values are equal text (natural/cache keys match across writers) and non-finite floats keep
+``NaN`` / ``Infinity``; an empty column (``''`` or NULL) reads as the column's empty value. ``grades.requests`` is
+the one JSON column handled in :mod:`requests_api` (:data:`REQUESTS_ADAPTER`, :func:`results_db.requests_of_row`).
 """
 
 import json

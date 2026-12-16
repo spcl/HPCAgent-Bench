@@ -111,15 +111,11 @@ class ArrayLike(Protocol):
     self-copying, convertible to numpy. See :class:`SparseArray` for the non-convertible case."""
 
     @property
-    def shape(self) -> tuple[int, ...]:
-        """The array's shape."""
-        ...
+    def shape(self) -> tuple[int, ...]: ...
 
     def __array__(self) -> np.ndarray: ...
 
-    def copy(self) -> "ArrayLike":
-        """A copy of the array."""
-        ...
+    def copy(self) -> "ArrayLike": ...
 
 
 class SparseArray(Protocol):
@@ -127,13 +123,9 @@ class SparseArray(Protocol):
     object array); see :meth:`Framework.copy_func`."""
 
     @property
-    def shape(self) -> tuple[int, ...]:
-        """The matrix's shape."""
-        ...
+    def shape(self) -> tuple[int, ...]: ...
 
-    def copy(self) -> "SparseArray":
-        """A copy of the matrix."""
-        ...
+    def copy(self) -> "SparseArray": ...
 
 
 #: Either array shape a kernel argument can take.
@@ -200,41 +192,29 @@ class RetainingImpl(Protocol):
     """A kernel handle that keeps its last call's arrays alive (a compiled DaCe program);
     ``release_retained`` drops them."""
 
-    def release_retained(self) -> None:
-        """Free what the implementation kept from its last call."""
-        ...
+    def release_retained(self) -> None: ...
 
 
 class CudaEvent(Protocol):
     """A CUDA timing event pair (torch.cuda.Event, or CuPy's read through ``cupy.cuda.get_elapsed_time``)."""
 
-    def record(self) -> None:
-        """Record the event on the current stream."""
-        ...
+    def record(self) -> None: ...
 
-    def synchronize(self) -> None:
-        """Wait for the event."""
-        ...
+    def synchronize(self) -> None: ...
 
-    def elapsed_time(self, end_event: Self, /) -> float:
-        """Milliseconds from this event to ``end_event``."""
-        ...
+    def elapsed_time(self, end_event: Self, /) -> float: ...
 
 
 class DeviceStream(Protocol):
     """One device stream; ``synchronize`` blocks until its work is done."""
 
-    def synchronize(self) -> None:
-        """Wait for the stream."""
-        ...
+    def synchronize(self) -> None: ...
 
 
 class DeviceStreamApi(Protocol):
     """The stream API of a CUDA array module."""
 
-    def get_current_stream(self) -> DeviceStream:
-        """The current stream."""
-        ...
+    def get_current_stream(self) -> DeviceStream: ...
 
 
 class DeviceCudaApi(Protocol):
@@ -302,10 +282,8 @@ class CallPlan:
 
     def before_each(self) -> None:
         """Place every array argument where the framework runs it, then bind the call and run ``after_setup()``,
-        all outside the timed bracket. The array arguments are the manifest's arrays plus the buffers a sparse array
-        was unpacked into (:meth:`array_inputs`); each gets a fresh copy per call (a dense array through
-        :meth:`Framework.copy_func`, a sparse matrix through :meth:`Framework.sparse_input`), so no input reaches
-        the timed call in host memory that a device column would upload inside it."""
+        all outside the timed bracket. Each array gets a fresh copy per call, so no input reaches the timed call
+        in host memory that a device column would upload inside it."""
         # Before the copies: a callable retaining the previous call's arrays would otherwise free them
         # inside the timed bracket.
         impl = self.impl
@@ -329,9 +307,8 @@ class CallPlan:
         self._call = self.f.call_args(self.bench, self.impl, self.resolved_args(), self.bdata)
 
     def array_inputs(self) -> tuple[str, ...]:
-        """The array arguments of this call: the manifest's ``array_args``, and the input args the sparse arrays
-        were unpacked into in the layout this call uses (``A_indptr`` / ``A_indices`` / ``A_data``), as the
-        initializer recorded them under :data:`SPARSE_BUFFERS_KEY`."""
+        """The manifest's ``array_args`` plus the input args sparse matrices were unpacked into in this call's
+        layout, as recorded under :data:`SPARSE_BUFFERS_KEY`."""
         recorded = self.bdata.get(SPARSE_BUFFERS_KEY)
         groups = recorded.values() if isinstance(recorded, Mapping) else ()
         buffers = (str(name) for group in groups for name in cast("Sequence[str]", group))
@@ -351,8 +328,7 @@ class CallPlan:
         return self._call
 
     def run(self) -> KernelResult:
-        """One kernel call inside the timed bracket: invoke the impl and apply post_call (arguments are bound
-        in :meth:`before_each`)."""
+        """One kernel call inside the timed bracket (arguments are bound in :meth:`before_each`)."""
         args, kwargs = self._call
         self.result = self.f.post_call(self.impl(*args, **kwargs))
         return self.result
@@ -419,7 +395,6 @@ class TorchCudaEventTiming:
     __slots__ = ()
 
     def create_timer(self, program: KernelImpl) -> Timer:
-        """Allocate a start/stop torch CUDA event pair for device-side timing."""
         import torch
 
         timer = Timer(program)
@@ -428,7 +403,6 @@ class TorchCudaEventTiming:
         return timer
 
     def start_timer(self, timer: Timer) -> None:
-        """Record the timer's start event."""
         start_event_timer(timer)
 
     def stop_timer(self, timer: Timer) -> TimingResult:
@@ -444,10 +418,8 @@ class TorchCudaEventTiming:
 
 
 def check_flavor_registry() -> None:
-    """Validate the naming scheme (``hpcagent_bench.columns``) at import: a flavor declares both ``column`` and
-    ``flavor``, names a registered column, composes back into its name and runs on its column's ``arch``; a column
-    named ``<backend>_<arch>`` declares that ``arch``, and a backend with such a column has no bare ``<backend>`` one;
-    an autotuning (Agent) adapter is a flavor no deterministic sweep selects."""
+    """Validate the framework naming scheme at import: flavors name a registered column, compose into
+    their CLI name and share its arch; two-device backends name columns by arch; optimizers are never swept."""
     for name, entry in FRAMEWORKS.entries.items():
         flavor, column = entry.flavor, entry.column
         if entry.optimizer and (flavor is None or entry.sweep_deterministic):
@@ -479,7 +451,7 @@ def framework_bases() -> tuple[str, ...]:
 
 def adapter_class(adapter: str) -> "type[Framework]":
     """The :class:`Framework` subclass a column's ``adapter`` (``package.module:Class``) names, imported on
-    first use; a module or class that does not exist, or is no :class:`Framework`, is an error naming it."""
+    first use."""
     module_name, _, class_name = adapter.partition(":")
     try:
         module = importlib.import_module(module_name)
@@ -577,7 +549,7 @@ class Framework:
         self.column: Column = FRAMEWORKS.entries[fname]
 
     def imports(self) -> dict[str, ModuleType]:
-        """Returns modules/methods needed for running a benchmark."""
+        """Modules the benchmark's implementation sees bound by name in its execution context."""
         return {}
 
     def copy_func(self) -> CopyFunc:
@@ -601,7 +573,6 @@ class Framework:
         return value if isinstance(value, (int, float, complex)) else self.copy_back_func()(value)
 
     def copy_back_func(self) -> CopyFunc:
-        """Returns the copy-method used for copying benchmark outputs back to the host."""
         return lambda x: x
 
     def autogen_targets(self) -> Sequence[str]:
@@ -629,8 +600,8 @@ class Framework:
         return [(load_impl(bench, self.column.postfix), "default")]
 
     def prepare(self, bench: Benchmark) -> None:
-        """Fill what this framework caches for ``bench`` ahead of any run (the preparation job,
-        :mod:`hpcagent_bench.harness.prepare`): by default its generated sibling, emitted and imported."""
+        """Warm this framework's caches for ``bench`` ahead of any run; by default emits and imports its
+        generated sibling."""
         self.implementations(bench)
 
     # Frameworks customize behaviour by overriding the methods below.
@@ -663,8 +634,7 @@ class Framework:
         return CallPlan(self, bench, impl, bdata)
 
     def set_datatype(self, datatype: str | None) -> None:
-        """Set the framework's dtype globals from a datatype string (numpy or Precision spelling; None ->
-        float64); low precisions are honoured."""
+        """Set the framework's dtype globals from a numpy or Precision spelling (``None`` is fp64)."""
         global np_float, np_complex
         np_float, np_complex = float_complex_for(datatype)
 
@@ -707,17 +677,15 @@ class Framework:
         device_array_module().cuda.stream.get_current_stream().synchronize()
 
     def start_timer(self, timer: Timer) -> None:
-        """Begin one measurement, just before the kernel call (default: stamp perf_counter)."""
         self.synchronize_device()
         timer.t0 = time.perf_counter()
 
     def stop_timer(self, timer: Timer) -> TimingResult:
-        """End one measurement and return its value in ms (default: python wall-clock, native=None)."""
+        """Default host wall-clock; ``native`` stays ``None``."""
         self.synchronize_device()
         return TimingResult(python=(time.perf_counter() - timer.t0) * MS_PER_S)
 
     def free_timer(self, timer: Timer) -> None:
-        """Release timer state after the repeat loop (default no-op)."""
         return
 
     def measure(
@@ -741,7 +709,7 @@ class Framework:
                 self.start_timer(timer)
                 runner()
                 sample = self.stop_timer(timer)
-                if i >= warmup:  # discard the warmup reps -- keep only warm samples
+                if i >= warmup:
                     samples.append(sample)
         finally:
             self.free_timer(timer)

@@ -1,23 +1,10 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# The nvhpc OpenMP context of a site NVHPC install, for an image built without NVHPC (the AMD judge): what
-# omp_contexts.sh writes to /opt/omp/nvhpc where nvc is on PATH at image build, written into the install instead,
-# where hpcagent_bench/openmp/context.py (SITE_CONTEXT) finds it through HPCAGENT_BENCH_NVHPC_ROOT.
-#
-#   ROOT/omp-context/lib   every shared library of ROOT/lib by name: NVHPC's link each other through $ORIGIN, which
-#                          is this directory when the loader finds them here. libgomp.so.1 among them is libnvomp
-#                          (which defines the GOMP ABI), so a GOMP-ABI client found by soname runs on it. And
-#                          libopenblas.so.0, a library with no code that is DT_NEEDED on NVHPC's libblas and
-#                          liblapack: numpy and scipy name OpenBLAS by soname through a RUNPATH, so in this context
-#                          they load NVHPC's BLAS, never the image's OpenBLAS, whose DT_RPATH maps the image's libgomp.
-#   ROOT/omp-context/view  lib/libopenblas.so[.0] and lib/pkgconfig/openblas.pc, which a build in this context links.
-#
-# Run it inside the image (its gcc links the shim). It rewrites the whole context each time, so it is safe to run
-# again, and install-nvhpc.sh and site_compilers.sbatch both do.
-#
-#   nvhpc_context.sh ROOT          ROOT: the directory holding bin/nvc (HPCAGENT_BENCH_NVHPC_ROOT)
+# Build the nvhpc OpenMP context inside a site NVHPC install (ROOT holds bin/nvc), for images built without
+# NVHPC. Writes ROOT/omp-context/{lib,view}: every ROOT/lib library by name (libnvomp as libgomp.so.1,
+# libopenblas.so.0 -> libblas/libopenblas) and a view with libopenblas.so[.0] + openblas.pc for catalog builds.
+# Safe to rerun; it rewrites the context atomically.
 set -euo pipefail
 ulimit -c 0
 if [[ $# -ne 1 ]]; then

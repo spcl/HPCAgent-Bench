@@ -1,26 +1,12 @@
 #!/usr/bin/env python3
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Classify every machine-learning weight by the activation its layer reaches first, and write ``weight_init``.
+"""Classify machine-learning weights by first activation and write manifest ``weight_init``.
 
-A weight whose layer output reaches a ReLU-like activation (ReLU, ReLU6, GELU, SiLU/swish, hardswish, Mish, leaky
-ReLU, ELU, SELU, CELU) before any other activation or layer is drawn at the He bound ``sqrt(6 / fan_in)`` (He et al.,
-"Delving Deep into Rectifiers", ICCV 2015); every other weight -- attention Q/K/V projections, recurrent gates, a layer
-followed by sigmoid, tanh, softmax or nothing -- at the Xavier bound ``sqrt(6 / (fan_in + fan_out))`` (Glorot and
-Bengio, "Understanding the difficulty of training deep feedforward neural networks", AISTATS 2010). Fans follow
-``torch.nn.init``: ``fan_in = in * receptive field``, ``fan_out = out * receptive field``; ``fan_axes: [out, in]``
-names the two axes where the layout is not ``(out, in, ...)`` (a transposed convolution, an ``x @ W`` weight, a
-stacked ``(layers, out, in)`` array).
-
-The trace runs the task's upstream PyTorch model (``harness/kernelbench_map.yaml``) once at preset S, its parameters
-bound to the task's arrays, and records every torch call in order: the layer call that first takes a weight starts a
-frontier, every later call that reads the frontier extends it, and the first activation (or other weight) it reaches
-decides. ``x * sigmoid(x)``, ``x * tanh(...)`` and ``x * (1 + erf(...))`` gates count as ReLU-like. A task without an
-upstream model is classified from its name: the first activation token after the layer.
-
-    python helpers/scripts/ml_weight_init.py show [KERNEL ...]     # the verdicts, with the call that decided
-    python helpers/scripts/ml_weight_init.py write [KERNEL ...]    # rewrite the manifests' weight entries
-"""
+Weights reaching a ReLU-like activation before another layer get the He bound
+``sqrt(6 / fan_in)``; others get Xavier ``sqrt(6 / (fan_in + fan_out))``. Fans follow
+``torch.nn.init`` with ``fan_axes`` overrides. Traces run the upstream PyTorch model at preset
+S; tasks without a model are classified by the activation token after the layer."""
 
 import argparse
 import json

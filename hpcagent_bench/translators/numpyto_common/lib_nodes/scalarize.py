@@ -42,14 +42,10 @@ def resolved_bound(bound: ast.expr, axis_len: ast.expr | None) -> ast.expr:
 
 
 def slice_start(ax: ast.Slice, axis_len: ast.expr | None, step: int | ast.expr | None) -> ast.expr:
-    """First SOURCE index a slice reads. ``lower`` when given (negative resolved
-    against ``axis_len``), else 0 -- except under a NEGATIVE step, where numpy
-    flips the default and starts at the last element ``axis_len - 1``
-    (``a[::-1]``). A reverse slice over an untracked axis cannot be indexed at
-    all; refuse loudly rather than emit the forward ``a[i]`` that would silently
-    drop the reversal (mirrors lowering's slice-assign rewriters).
-
-    ``step`` is a literal int or a symbolic step expression; only a literal can be the reverse."""
+    """First SOURCE index a slice reads: ``lower`` if given (negative resolved against ``axis_len``),
+    else 0, or ``axis_len - 1`` under a negative literal step. A reverse slice over an untracked
+    axis raises.
+    """
     if ax.lower is not None:
         return resolved_bound(ax.lower, axis_len)
     if step_is_negative(step):
@@ -60,12 +56,9 @@ def slice_start(ax: ast.Slice, axis_len: ast.expr | None, step: int | ast.expr |
 
 
 def strided_index(ivar: ast.expr, start: ast.expr, step: int | ast.expr | None) -> ast.expr:
-    """Source index of result position ``ivar`` within a slice ``[start::step]``:
-    ``start + ivar * step``. Must stay in lockstep with :func:`iter_extent_of`,
-    which counts ``ceil(extent / |step|)`` elements -- an index that ignored
-    ``step`` would walk a DIFFERENT (contiguous) run of the same length.
-
-    ``step`` is a literal int or a symbolic step expression; both multiply the position."""
+    """Source index of result position ``ivar`` within slice ``[start::step]``: ``start + ivar *
+    step`` (literal or symbolic step), in lockstep with :func:`iter_extent_of`'s count.
+    """
     if step is None or (isinstance(step, int) and step == 1):
         pos = ivar
     else:
@@ -78,11 +71,8 @@ def strided_index(ivar: ast.expr, start: ast.expr, step: int | ast.expr | None) 
 def subscript_result_rank(
     axes: Sequence[ast.expr], shape: tuple[str, ...] | None, shape_table: dict[str, tuple[str, ...]]
 ) -> int:
-    """Result-axis count of a subscript, counted by the SAME rules that consume iters below.
-
-    A slice or a newaxis contributes one axis; an advanced-index group contributes its shared
-    broadcast rank once; a scalar index contributes none but eats a source axis; and any source
-    axis the subscript never mentions is an implicit trailing full slice.
+    """Result-axis count of a subscript by the same rules that consume iters: slice/newaxis one
+    axis, advanced group its shared broadcast rank once, scalar none, implicit trailing full slices.
     """
     rank = 0
     src = 0
@@ -111,12 +101,9 @@ def subscript_result_rank(
 
 
 def scalarize_at_iters(expr: ast.expr, iters: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]) -> ast.expr:
-    """Render an array-valued expression at the given iter indices. Recursive
-    structural lowering, independent of any one numpy op: ``Name(A)`` ->
-    ``A[iters]``; ``Subscript(A, axes)`` -> walk axes, each Slice axis consumes
-    one iter (offset by ``slice.lower``), scalar axes kept as-is;
-    ``BinOp``/``UnaryOp``/``Call``/``IfExp`` recurse on children; ``Constant``
-    unchanged.
+    """Render an array-valued expression at iter indices: Name -> ``A[iters]``; Subscript axes:
+    Slice consumes one iter (offset by lower), scalar kept; BinOp/UnaryOp/Call/IfExp recurse;
+    Constant unchanged.
     """
     if isinstance(expr, ast.Name):
         return scalarize_name(expr, iters, shape_table)
@@ -164,9 +151,7 @@ def scalarize_children(expr: ast.expr, iters: Sequence[ast.expr], shape_table: d
 
 
 def scalarize_name(expr: ast.Name, iters: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]) -> ast.expr:
-    """``A`` -> ``A[iters]``, the operand's axes right-aligned against the iter nest (numpy broadcasts
-    along the leading axes). A size-1 axis broadcasts and is indexed with constant 0 instead of
-    consuming an iter: a keepdims ``tmp_max`` of (N, H, SM, 1) reads ``tmp_max[i, j, k, 0]``."""
+    """``A`` -> ``A[iters]`` with right-aligned axes; size-1 axis broadcasts with constant 0."""
     shape = shape_table.get(expr.id)
     if shape is None or len(shape) > len(iters):
         return expr
@@ -179,15 +164,10 @@ def scalarize_name(expr: ast.Name, iters: Sequence[ast.expr], shape_table: dict[
 def scalarize_subscript(
     expr: ast.Subscript, iters: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]
 ) -> ast.expr:
-    """``A[axes]`` at the iters: each axis indexed by :class:`SubscriptIndexer`, the source's uncovered
-    trailing axes taking the remaining iters. numpy broadcasts RIGHT-aligned, so a subscript whose
-    result rank is below the nest's reads the TRAILING iters.
-
-    A subscript on a COMPUTED base (``(reduce_shape != 0)[:, None]``) has no name to index -- the BASE
-    is the array. When it is a pure broadcast-reshape (only full slices and newaxis) the base is
-    scalarised at the iters its full-slice axes map to; the newaxis axes consume an iter and
-    contribute nothing. ``SliceToScalarRewriter.visit_Subscript`` and
-    ``SubscriptifyNames.visit_Subscript`` apply the same rule to the same spelling."""
+    """``A[axes]`` at the iters: each axis indexed by :class:`SubscriptIndexer`; uncovered trailing
+    source axes take the remaining iters (right-aligned broadcast). A computed base that is a
+    pure broadcast-reshape is scalarised at the iters its full-slice axes map to.
+    """
     name = name_id(expr.value)
     shape = shape_table.get(name) if name else None
     axes = slice_axes(expr)
@@ -217,12 +197,8 @@ def scalarize_subscript(
 
 
 class SubscriptIndexer:
-    """One subscript's axis walk: the next iter to consume, the next source axis, the index axes
-    built so far, and the iters shared by the subscript's advanced-index group.
-
-    Several integer-array indices form ONE numpy advanced-index group that broadcasts to a single
-    result-axis set and SHARES its iters: ``u2[q, r, s]`` -> ``u2[q[m], r[m], s[m]]`` (one iter
-    ``m``, not three), consumed at the first index-array axis and reused after.
+    """One subscript's axis walk: next iter, next source axis, built index axes and iters shared
+    by one advanced-index group (several integer-array indices share one group).
     """
 
     __slots__ = ("axes", "group_iters", "iter_idx", "iters", "shape", "shape_table", "src_axis")

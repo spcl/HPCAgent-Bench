@@ -225,7 +225,7 @@
   padding: 1.15rem;
 }
 
-/* Four pastel tones restored from 318f73936b; text shades keep >= 4.5:1 on their tint. */
+/* Four pastel tones; text shades keep >= 4.5:1 contrast on their tint. */
 .architecture-card.ice {
   border-color: #d2e2e8;
   background: #edf4f7;
