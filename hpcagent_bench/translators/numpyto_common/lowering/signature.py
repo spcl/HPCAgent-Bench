@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Kernel signature fixes: integer-valued locals, output/index arrays, promoted params and shape symbols."""
 
 import ast
@@ -338,7 +340,7 @@ def refuse_unbindable_argument_dtypes(helper: KernelIR, callers: Sequence[Kernel
     if HELPERS_KEPT_DISABLED.get():
         return
     order = helper.abi_param_order()
-    params = {a.name: canonical_dtype(str(a.dtype)) for a in helper.arrays}
+    params = {a.name: dtypes.canonical(str(a.dtype)) for a in helper.arrays}
     for caller in callers:
         declared = {a.name: str(a.dtype) for a in caller.arrays}
         for node in walk_nodes(caller.tree):
@@ -352,10 +354,10 @@ def refuse_unbindable_argument_dtypes(helper: KernelIR, callers: Sequence[Kernel
                 if pname not in params or not isinstance(arg, ast.Name):
                     continue
                 kind = declared.get(arg.id) or caller.local_dtypes.get(arg.id) or dtypes.compute_dtype(params[pname])
-                if canonical_dtype(kind) != params[pname]:
+                if dtypes.canonical(kind) != params[pname]:
                     raise NotImplementedError(
                         f"helper {helper.kernel_name!r} takes {pname!r} as {params[pname]} but {caller.kernel_name!r} "
-                        f"passes {arg.id!r}, a {canonical_dtype(kind)} buffer; one pointer type cannot bind both, so "
+                        f"passes {arg.id!r}, a {dtypes.canonical(kind)} buffer; one pointer type cannot bind both, so "
                         f"the helper must be inlined into its caller"
                     )
 
@@ -386,11 +388,6 @@ def refuse_real_result_used_as_integer(helper: KernelIR, callers: Sequence[Kerne
                     f"{used} as an integer (a range bound or step, an index); the helper must be inlined into its "
                     f"caller"
                 )
-
-
-def canonical_dtype(dtype: str) -> str:
-    """``dtype`` spelled the one way :mod:`dtypes` knows it, so ``bfloat16`` and ``bf16`` compare equal."""
-    return dtypes.canonical(dtype)
 
 
 def written_through_helpers(tree: ast.AST, helpers: Sequence[KernelIR]) -> set[str]:

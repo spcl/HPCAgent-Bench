@@ -247,10 +247,6 @@ class Site:
     pnames: list[str]
     hconsts: set[str]
 
-    def held_at(self, stmt: ast.AST | None) -> set[str]:
-        """Names the owner can pass at ``stmt`` (see :func:`names_held_at`)."""
-        return names_held_at(self.owner_fn, self.oarrays, self.oscalars, self.osymbols, stmt)
-
 
 @dataclasses.dataclass(slots=True, kw_only=True)
 class ArraySpec:
@@ -598,8 +594,9 @@ class HelperKirBuilder:
         kinds = (ast.Expr,) if bare else (ast.Assign, ast.Expr)
         return next((n for n in walk_nodes(owner) if isinstance(n, kinds) and n.value is call), None)
 
-    def caller_names(self, owner: ast.FunctionDef, stmt: ast.AST) -> set[str]:
-        """What ``owner`` can name where ``stmt`` runs: its descriptors, parameters and the locals bound before."""
+    def caller_names(self, owner: ast.FunctionDef, stmt: ast.AST | None) -> set[str]:
+        """What ``owner`` can name where ``stmt`` runs: its descriptors, parameters and the locals bound before
+        (all of its descriptors when ``stmt`` is ``None``, see :func:`names_held_at`)."""
         return names_held_at(owner, *self.scope_of(owner), stmt)
 
     def bind_tuple_calls(
@@ -913,7 +910,7 @@ class HelperKirBuilder:
         # Shape symbols the array params name that no argument passes; a sibling caller must hold them.
         extra_syms = sorted(s for s in shape_symbols(arrays) if s not in set(pnames))
         if extra_syms and site.owner_fn is not self.kernel_fn:
-            held = site.held_at(site.assign)
+            held = self.caller_names(site.owner_fn, site.assign)
             absent = [sy for sy in extra_syms if sy not in held]
             if absent:
                 raise NotImplementedError(
@@ -1048,7 +1045,7 @@ class HelperKirBuilder:
                     f"while its dimensions are emitted as constants"
                 )
         # What the caller can name at this site (see caller_side_symbol); resolved per site.
-        owner_held = site.held_at(assign)
+        owner_held = self.caller_names(site.owner_fn, assign)
 
         def respell(shape: Sequence[str]) -> list[str]:
             return caller_side_shape(shape, owner_held, spec.decl_pnames, site_args, site.hfn, name, site.oarr_by)

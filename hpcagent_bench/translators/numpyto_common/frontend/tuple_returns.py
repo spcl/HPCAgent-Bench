@@ -26,6 +26,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_shapes import (
     rank_folded_copy,
     scalar_value_names,
 )
+from hpcagent_bench.translators.numpyto_common.frontend.initialize import call_name
 from hpcagent_bench.translators.numpyto_common.frontend.shapes import expr_array_dtype, resolve_array_ref
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc, ScalarDesc, SymbolDesc, descs
 from hpcagent_bench.translators.numpyto_common.lib_nodes import iter_extent_of
@@ -319,13 +320,6 @@ class ScalarTyper:
             marked = seen | {(owner.name, value.id)}
             return any(self.real(e, h, marked) for e, h in self.bindings(value.id, owner)[0])
         return False
-
-
-def call_name(call: ast.Call) -> str | None:
-    """The bare name of the function ``call`` calls (``sqrt`` for ``np.sqrt`` and ``math.sqrt``)."""
-    if isinstance(call.func, ast.Name):
-        return call.func.id
-    return call.func.attr if isinstance(call.func, ast.Attribute) else None
 
 
 def scalar_dtype(

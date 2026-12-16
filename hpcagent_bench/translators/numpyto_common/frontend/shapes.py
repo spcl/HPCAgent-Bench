@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Array shape resolution: constructor, reduction, transpose and subscript extents, ``.shape`` reads."""
 
 import ast
@@ -16,6 +18,7 @@ from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_
 from hpcagent_bench.translators.numpyto_common.frontend.body_rewrites import FoldTupleLocals
 from hpcagent_bench.translators.numpyto_common.frontend.initialize import (
     SHAPE_FIRST_ARG,
+    call_name,
     dtype_from_constructor,
     dtype_from_dtype_arg,
 )
@@ -500,12 +503,6 @@ def refuse_selected_rows(fn: ast.FunctionDef, node: ast.expr) -> None:
                             f"the extent of {ast.unparse(node)!r} is the number of rows {index.id!r} selects, which "
                             f"no symbol names; the helper taking it must be inlined into its caller"
                         )
-
-
-def call_name(call: ast.Call) -> str | None:
-    """The bare name of the function ``call`` calls (``np.nonzero`` -> ``nonzero``), or ``None``."""
-    func = call.func
-    return func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
 
 
 def is_predicate_array(node: ast.expr) -> bool:
