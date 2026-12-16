@@ -225,8 +225,8 @@ def build_kernel_ir(
     sig.align_to(fn)
     inlined_consts = prepare_body(tree, fn, sig.input_args, precision)
     inline_helpers(tree, fn, sig.input_args, keep_helpers, inlined_consts)
-    helper_defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n is not fn}
-    # Only the helpers the kernel still reaches: a call in a helper nothing calls is never emitted.
+    # Only the helpers the kernel still reaches: a call in a helper nothing calls is never emitted. Collected once, here,
+    # for every pass below and the helper build.
     reached = collect_called_helper_defs(tree, fn)
     positional_helper_calls([fn, *reached], reached)
     # A kept helper's ``f = field`` is the parameter under another name, as the kernel's own is: left a local, the emitter
@@ -235,7 +235,7 @@ def build_kernel_ir(
     for helper_def in reached:
         substitute_param_aliases(helper_def, [a.arg for a in helper_def.args.args])
     native_desugar(fn)
-    resolve_structural_axes(fn, sig, helper_defs)
+    resolve_structural_axes(fn, sig, {h.name: h for h in reached})
     rename_rebound_parameters(fn, frozenset(sig.array_args) - frozenset(sig.output_args))
     version_rebound_locals(fn, frozenset(sig.input_args) | frozenset(sig.output_args) | frozenset(sig.array_args))
     # After inlining, so tuples referenced from inlined helper bodies fold too.
@@ -283,7 +283,7 @@ def build_kernel_ir(
         constraints=list(sig.bench.constraints),
     )
     # Helpers still called after inlining become their own functions.
-    kir.helpers = build_helper_kirs(tree, fn, kir, keep_helpers)
+    kir.helpers = build_helper_kirs(tree, fn, reached, kir, keep_helpers)
     # A symbol standing alone as a dimension is positive by allocation.
     stamp_symbol_assumptions(kir)
     for helper in kir.helpers:
