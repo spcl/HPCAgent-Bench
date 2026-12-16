@@ -249,6 +249,9 @@ def test_a_fused_worker_is_launched_exactly_as_its_single_setup_job_launches_it(
     }
     single_env = dict(single.env)
     assert fused_env.pop(http_json.EPISODE_TOKEN_ENV) and single_env.pop(http_json.EPISODE_TOKEN_ENV)
+    # Each launch dates its deadline from its own clock read: the two may straddle a second.
+    fused_deadline = int(fused_env.pop(http_json.DEADLINE_ENV))
+    assert abs(fused_deadline - int(single_env.pop(http_json.DEADLINE_ENV))) <= 5
     assert fused_env == single_env
     argv = [word.replace(fused_root, single_root) for word in without_material(fused_run.argv, material, shared)]
     assert argv == single.argv
