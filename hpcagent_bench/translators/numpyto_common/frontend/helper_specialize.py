@@ -191,8 +191,8 @@ def specialise_helper_by_call_signature(
     after its own call arguments were folded into it, so a helper is split just before it is built,
     once all its callers are.
 
-    Keyed on constant arguments and on the DECLARED shape of any array argument the owner names,
-    since the body is specialised on both. A local rebound to several shapes across the body still
+    Keyed on constant arguments, on the DECLARED shape of any array argument the owner names, and on the
+    parameter the result is written back into, since the body and its ABI are specialised on all three. A local rebound to several shapes across the body still
     refuses: which shape reaches which call site is not decidable before lowering, so there is
     nothing to key on. Returns the clones, in order.
     """
@@ -205,6 +205,14 @@ def specialise_helper_by_call_signature(
             for node in walk_nodes(owner_fn)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == hdef.name
         ]
+        # ``X = h(X, ...)`` writes its result back into the argument (see HelperKirBuilder.inout_param_), so it takes
+        # another ABI than ``Y = h(Z, ...)``: efficientnet_b0's ``b1 = batch_norm(b1, ...)`` and ``b2_p2 =
+        # batch_norm(b2_p1, ...)`` agree on every argument and still need two helpers.
+        target_of = {
+            id(node.value): node.targets[0].id
+            for node in walk_nodes(owner_fn)
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+        }
         # Keying reads the owner's assignments once per argument; the owner is not rewritten until every key is read.
         with indexed_assignments(owner_fn):
             for node in calls:
@@ -213,7 +221,15 @@ def specialise_helper_by_call_signature(
                 args = [*node.args, *(defaults[pn] for pn in pnames[len(node.args) :] if pn in defaults)]
                 if len(args) != len(pnames) or node.keywords:
                     return []  # an arity/keyword mismatch is a different failure; leave it be
-                key = tuple((pn, call_arg_key(a, owner_fn, arr_by)) for pn, a in zip(pnames, args, strict=False))
+                inout = tuple(
+                    pn
+                    for pn, a in zip(pnames, args, strict=False)
+                    if isinstance(a, ast.Name) and a.id == target_of.get(id(node))
+                )
+                key = (
+                    *((pn, call_arg_key(a, owner_fn, arr_by)) for pn, a in zip(pnames, args, strict=False)),
+                    ("<inout>", inout[:1]),
+                )
                 by_key.setdefault(key, []).append(node)
     existing = {node.name for node in walk_nodes(tree) if isinstance(node, ast.FunctionDef)}
     clones: list[ast.FunctionDef] = []

@@ -359,6 +359,33 @@ def test_inout_target_takes_one_abi_slot() -> None:
     assert "call scale_in_place(t, thr)" in f90
 
 
+#: One helper called in place (``t = h(t, ..)``) and into a fresh local (``u = h(w, ..)``) with the same shapes and
+#: constants: efficientnet_b0's ``b1 = batch_norm(b1, ..)`` and ``b2_p2 = batch_norm(b2_p1, ..)``.
+INOUT_AND_FRESH_SRC = (
+    "import numpy as np\n"
+    "def scale_in_place(v, s):\n"
+    " if s < 0.0:\n"
+    "  return -v\n"
+    " return v * s\n"
+    "def f(x, thr, out):\n"
+    " t = np.zeros(8, dtype=x.dtype)\n"
+    " t[:] = x + 1.0\n"
+    " t = scale_in_place(t, thr)\n"
+    " w = np.zeros(8, dtype=x.dtype)\n"
+    " w[:] = x - 1.0\n"
+    " u = scale_in_place(w, thr)\n"
+    " out[:] = t + u\n"
+)
+
+
+def test_an_in_place_call_and_a_fresh_target_call_get_their_own_helpers() -> None:
+    # Sharing one helper gave the fresh-target call the in-place ABI: ``u`` was never written, and the free name was
+    # promoted to an int64 kernel parameter that the harness never passes.
+    kir = helper_kir(INOUT_AND_FRESH_SRC)
+    assert "u" not in kir.input_args
+    assert {h.kernel_name for h in kir.helpers} == {"scale_in_place", "scale_in_place__s2"}
+
+
 REBOUND_SHAPE_SRC = (
     "import numpy as np\n"
     "def half(v):\n"
