@@ -41,11 +41,9 @@ BLAS_GEMM_STRIDED_MARKER = "__blas_gemm_strided"
 #: loop nest, where every read promotes and every write demotes.
 BLAS_INELIGIBLE_DTYPES = ("complex", "int", "uint", "bool", "float16", "bfloat16", "float8")
 
-#: The kernel float a gemm is called at when the caller does not say: the natural precision lowering
-#: runs at. The run's precision is applied after lowering, to every dtype at once, and the emitter
-#: picks ``sgemm`` or ``dgemm`` from that ONE kernel-wide float -- so an operand of any other width
-#: (``A.astype(np.float32)`` in an fp64 kernel) would reach ``dgemm`` as a ``float *``, and keeps the
-#: loop nest instead.
+#: Kernel float lowering runs at; precision is applied after lowering to every dtype and the
+#: emitter picks sgemm/dgemm from the one kernel-wide float. Other-width operands
+#: (``A.astype(np.float32)`` in fp64) keep the loop nest.
 BLAS_LOWERING_FLOAT = "float64"
 
 #: Requested precisions a target's gemm is emitted at; any other (half, the storage-only formats) keeps the
@@ -120,13 +118,8 @@ def expand_matmul(
 
 
 def expand_dot(target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
-    """``s = np.dot(a, b)`` -> accumulator loop.
-
-    Each operand may be a bare Name (whose full shape drives the
-    iteration) OR an array slice such as ``A[i, :j]`` (whose slice
-    extent drives the iteration). The structural rule: derive the
-    iteration extent from the first operand, then scalarize both
-    operands at each iter index via :func:`scalarize_at_iters`.
+    """``s = np.dot(a, b)`` -> accumulator loop; operands may be bare Names or array slices; extent
+    from first operand, both scalarized at each iter.
     """
     if len(args) != 2:
         raise NotImplementedError("np.dot needs 2 args")
@@ -199,12 +192,9 @@ def expand_dot_2d(
     blas_float: str | None = None,
     blas_complex: bool = False,
 ) -> list[ast.stmt]:
-    """``out = np.dot(A, b)`` -> matrix-vector / matrix-matrix. Routes 1-D x 1-D
-    (both operands with 1-D iteration extent -- bare Names or slices like
-    ``A[i, :j]``) to :func:`expand_dot`; the remaining branches handle
-    matrix-vector/vector-matrix, requiring both operands to be bare Names with
-    declared 2-D shape. On a BLAS target (``blas_float``) a 2-D x 2-D product is the einsum
-    ``ij,jk->ik``, which becomes the target's gemm.
+    """``out = np.dot(A, b)``: 1-D x 1-D (any 1-D extent) via :func:`expand_dot`; matrix-vector /
+    vector-matrix / matrix-matrix require bare Names with declared 2-D shapes. BLAS 2-D x 2-D
+    becomes einsum ``ij,jk->ik`` (gemm).
     """
     if len(args) != 2:
         raise NotImplementedError("np.dot needs 2 args")

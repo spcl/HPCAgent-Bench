@@ -27,12 +27,8 @@ __all__ = [
 
 
 def read_in(name: str, blocks: tuple[Sequence[ast.AST], ...]) -> bool:
-    """True when ``name`` is READ anywhere in ``blocks`` (the code that runs after a nested block).
-
-    Liveness is what decides whether a shape re-binding inside an if/loop body is ambiguous. A name
-    that is written and fully consumed inside the block is unambiguous no matter how many sibling
-    blocks re-bind it to other shapes -- that is the ordinary "two independent temporaries in two
-    loop nests" shape, and refusing it would reject working kernels.
+    """True when ``name`` is read anywhere in ``blocks`` (code running after a nested block); a name
+    written and consumed inside the block is unambiguous even if sibling blocks rebind it.
     """
     for block in blocks:
         for stmt in block:
@@ -52,12 +48,8 @@ def read_in(name: str, blocks: tuple[Sequence[ast.AST], ...]) -> bool:
 
 
 def rebinds(stmt: ast.stmt, name: str) -> bool:
-    """True when ``stmt`` unconditionally re-binds ``name`` at its own statement level.
-
-    Only forms that ALWAYS execute when the statement is reached count, so a
-    re-binding buried in an ``if`` does not qualify -- it does not dominate what
-    follows. ``AugAssign`` is a read plus a write of the SAME buffer, so it never
-    kills a binding.
+    """True when ``stmt`` unconditionally re-binds ``name`` at its own level (a branch-buried rebinding
+    does not dominate; AugAssign reads and writes the same buffer and never kills).
     """
     if isinstance(stmt, ast.Assign):
         for tgt in stmt.targets:
@@ -70,11 +62,8 @@ def rebinds(stmt: ast.stmt, name: str) -> bool:
 
 
 def binds_name(target: ast.expr, name: str) -> bool:
-    """True when an assignment TARGET binds ``name``, through any nesting.
-
-    Covers ``x``, ``a, x = ...``, ``a, *x = ...`` and ``(a, (x, b)) = ...``. Missing a form here is
-    not symmetric: an unrecognised target means the kill is not seen, the prefix is not truncated,
-    extra reads are counted, and a working kernel is REFUSED.
+    """True when an assignment target binds ``name`` through any nesting (``x``, tuple/star/nested
+    patterns); missing a form would wrongly refuse a working kernel.
     """
     if isinstance(target, ast.Name):
         return target.id == name
@@ -86,18 +75,8 @@ def binds_name(target: ast.expr, name: str) -> bool:
 
 
 def live_on_loop_reentry(stmts: Sequence[ast.stmt], i: int, name: str) -> tuple[Sequence[ast.AST], ...]:
-    """The loop-body prefix whose reads of ``name`` can see the binding made at
-    ``stmts[i]``.
-
-    Re-entering a loop body runs ``stmts[:i]`` again AFTER ``stmts[i]``, so those
-    reads are part of the liveness question -- but only up to the first statement
-    that re-binds ``name``. Past that point the read sees the fresh binding, not
-    the one minted at ``stmts[i]``.
-
-    Ignoring the kill is what made the refusal reject working kernels:
-    daubechies_dwt2d assigns ``e`` twice per level (rows then columns) and
-    ls3df_scf re-binds ``X`` twice per SCF iteration, both re-assigning at the top
-    of the next iteration before any read. Both had always emitted correct code.
+    """The loop-body prefix whose reads of ``name`` can see the binding made at ``stmts[i]`` on
+    re-entry: ``stmts[:i]`` up to the first statement that rebinds ``name``.
     """
     prefix = stmts[:i]
     for j, stmt in enumerate(prefix):
@@ -110,25 +89,11 @@ def live_on_loop_reentry(stmts: Sequence[ast.stmt], i: int, name: str) -> tuple[
 
 
 def ssa_rename_reassigned(tree: ast.FunctionDef, arrays_shapes: dict[str, tuple[str, ...]]) -> None:
-    """SSA-style rename for Names reassigned with different broadcast
-    extents.
+    """SSA-style rename for Names reassigned with different iteration extents.
 
-    Walks every function body's statement list in source order. For
-    each ``Name = expr`` whose RHS has a derivable iteration extent,
-    tracks the current active extent per Name. When a reassignment
-    yields a different extent, mints ``<name>__v<n>`` and rewrites
-    forward Load-context references to ``<name>`` to the new version
-    until the next reassignment.
-
-    The first occurrence keeps the original name. Recurses into
-    ``For`` / ``If`` / ``While`` bodies but treats each as an
-    independent scope -- nested writes do not poison the outer
-    version map (the outer scope's name stays bound to its outer
-    extent across the nested block).
-
-    Unblocks the canonical hdiff / vadv kernels where ``res`` is
-    reassigned twice with different shapes; without renaming the
-    ``LiftFreshArrayFromSlices`` lifter bails on the shape mismatch.
+    Walks statement lists in source order; when a reassignment yields a new derivable extent,
+    mints ``<name>__v<n>`` and rewrites forward loads until the next reassignment. Recurses
+    into nested blocks as independent scopes; the first occurrence keeps the name.
     """
     renamer = SsaRenamer(arrays_shapes, collect_dim_aliases(tree, set(arrays_shapes)))
     for node in walk_nodes(tree):
@@ -141,10 +106,10 @@ def ssa_rename_reassigned(tree: ast.FunctionDef, arrays_shapes: dict[str, tuple[
 
 @dataclass(frozen=True, slots=True)
 class SsaScope:
-    """Where a statement list sits: ``nested`` inside if/loop bodies; ``live_after`` the code that
-    runs after it; ``loop_body`` a loop body (whose earlier statements run again after each one);
-    ``reentry`` every enclosing loop's re-entry point; ``pin`` the scalars an enclosing branch fixes
-    and ``general_side`` whether this is the side holding the general spelling of an extent."""
+    """Where a statement list sits: ``nested`` in if/loop body, ``live_after`` following code,
+    ``loop_body``, ``reentry`` enclosing loop re-entry points, ``pin`` branch-fixed scalars and
+    ``general_side``.
+    """
 
     nested: bool = False
     live_after: tuple[Sequence[ast.AST], ...] = ()
@@ -155,12 +120,8 @@ class SsaScope:
 
 
 class SsaRenamer:
-    """The state of one :func:`ssa_rename_reassigned` walk.
-
-    A single function-scope rename_map / shape map -- Python does not have block scope for
-    assignments, so a ``bcol = ...`` inside sibling for-loops at function scope is the SAME local
-    being reassigned; sharing ``version`` across nested scopes mints a fresh version for each shape
-    change even when the assignments live in different loop bodies.
+    """State of one :func:`ssa_rename_reassigned` walk: one function-scope rename/shape map
+    (Python has no block scope, so same-name assignments in sibling loops are one local).
     """
 
     __slots__ = ("dim_aliases", "shape_rank", "shape_toks_of", "shapes")
@@ -173,10 +134,7 @@ class SsaRenamer:
         self.shape_rank: dict[str, dict[tuple[str, ...], int]] = {}
 
     def register_alloc(self, target_id: str, rhs: ast.expr) -> None:
-        """Register the shape of ``np.zeros((...))`` / ``np.empty((...))``
-        style allocators so subsequent reads see the allocated extent
-        when the SSA pass computes broadcast extents inside loop
-        bodies. Conservative -- only handles the Tuple-shape form."""
+        """Register the shape of tuple-shape ``np.zeros``/``np.empty`` allocators so later reads see the allocated extent inside loop bodies."""
         if not isinstance(rhs, ast.Call):
             return
         func = rhs.func
@@ -246,10 +204,8 @@ class SsaRenamer:
         # reassignments stay on the same buffer.
         if not isinstance(version.get(orig), dict):
             version[orig] = {}
-        # A binding on the side where the pinned scalar is NOT zero holds the general spelling of
-        # the extent; the other side, and any binding outside the branch, is the special case it
-        # collapses to. Whichever is general is what the buffer must be DECLARED with -- the other
-        # one only has to be reachable under the pin.
+        # A binding on the side where the pinned scalar is nonzero holds the general extent
+        # spelling; the buffer must be declared with the general one.
         rank = 1 if (scope.pin and scope.general_side) else 0
         name_for_shape = version[orig].get(shape_toks)
         merged_under_pin = False
@@ -279,15 +235,10 @@ class SsaRenamer:
     def equal_extent_version(
         self, versions: dict[tuple[str, ...], str], shape_toks: tuple[str, ...], pin: dict[str, int] | None
     ) -> tuple[str | None, bool]:
-        """The version already bound to an EQUAL extent under another spelling, and whether it was only
-        equal under the enclosing branch's pin.
-
-        The key is the extent TEXT, so two spellings of one extent -- ``N`` against the ``R + N - r -
-        (R - r)`` a slice pair unparses to -- look like a second shape. Extent equality is asked the
-        way the rest of the lowering asks it; unresolvable answers False, so a genuine second shape
-        is never merged onto one buffer. ``padded`` is ``(n, c, h + 2*padding, w + 2*padding)`` in the
-        padding branch and ``(n, c, h, w)`` in the else -- two shapes only until the branch's own
-        ``padding == 0`` is applied, exactly the condition under which the else binding can run."""
+        """The version already bound to an equal extent under another spelling, and whether it was
+        equal only under the enclosing branch's pin. Unresolvable answers false (never merge a
+        genuine second shape).
+        """
         for known_toks, known_name in tuple(versions.items()):
             if len(known_toks) != len(shape_toks):
                 continue
@@ -306,13 +257,9 @@ class SsaRenamer:
         shape_toks: tuple[str, ...],
         scope: SsaScope,
     ) -> str:
-        """The name for a NEW shape of ``orig``: the original name on first occurrence, else
+        """The name for a new shape of ``orig``: the original name on first occurrence, else
         ``<orig>__v<n>``.
-
-        Minting a second buffer inside an if/loop body is only a problem when the name is LIVE AFTER
-        that body: the rename cannot survive the block, so a later read would bind to a buffer the
-        untaken path never wrote. Inside a loop body the statements BEFORE this one also run after
-        it, on the next iteration, and every enclosing loop re-enters, not just the innermost."""
+        """
         if not versions:
             return orig
         after = scope.live_after
@@ -340,12 +287,9 @@ class SsaRenamer:
         version: dict[str, dict[tuple[str, ...], str]],
         scope: SsaScope,
     ) -> None:
-        """Recurse into a For / If / While's body and orelse with COPIED maps, so a rename minted
-        inside does not stay active after the block closes. What executes after the body is
-        everything later in this block plus whatever follows the enclosing blocks; a While re-tests
-        its condition and both loop forms may run an ``else`` after the body. The enclosing loops'
-        RE-ENTRY POINTS are carried down (not a pre-truncated prefix: the truncation depends on the
-        name being minted, known only at the mint site)."""
+        """Recurse into a For/If/While body and orelse with copied maps, so a rename minted inside does
+        not escape the block. Enclosing loops' re-entry points are carried down.
+        """
         inner_after = (stmts[i + 1 :], *scope.live_after)
         if isinstance(stmt, ast.While):
             inner_after = ([ast.Expr(value=stmt.test)], *inner_after)
@@ -367,11 +311,9 @@ class SsaRenamer:
 
 
 def rename_reads(stmt: ast.stmt, rename_map: dict[str, str]) -> None:
-    """Rename the Load-context Names ``stmt`` reads before it binds anything: an assignment's value
-    (and an AugAssign's target), an if / while test, a for's iter, an expression, a return value.
-    A plain ``arr[idx] = val`` / ``obj.attr = val`` target carries the buffer's base Name in Load
-    context and is renamed too, so a fill that follows a reassignment writes the new version; the
-    Store-context Name of a ``name = ...`` target is left to the version-mint decision."""
+    """Rename load-context Names ``stmt`` reads before binding: assignment value, AugAssign target,
+    if/while test, for iter, expr, return, and buffer base names of subscript/attribute targets.
+    """
     if isinstance(stmt, (ast.Assign, ast.AugAssign)):
         apply_renames(stmt.value, rename_map)
         if isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):

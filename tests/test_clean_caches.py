@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``hpcagent-bench clean caches``: only allowlisted tool caches and idle build folders go; environments, the uv cache,
-spack and image-build trees, run data, a running job's build folder and a symlink never do; a dry run removes nothing and
-``clean uv`` is refused (the 2026-11-17 incident)."""
+"""``hpcagent-bench clean caches``: only allowlisted tool caches and idle build folders go; environments, the uv
+cache, spack and image-build trees, run data, a running job's build folder and a symlink never do."""
 
 import contextlib
 import io

@@ -1,7 +1,5 @@
-"""In-memory representation: the Python AST + a layout side-table.
-
-The AST is the canonical form (round-trips via :func:`ast.unparse`); the dataclasses carry the
-layout / shape info backends need for typed signatures and subscript resolution.
+"""In-memory representation: the Python AST (round-trips via :func:`ast.unparse`) plus the
+layout/shape side-table backends need for typed signatures and subscript resolution.
 """
 
 import ast
@@ -58,21 +56,9 @@ def apply_precision_(dtype: str, precision: str | None) -> str:
 
 
 def apply_precision(kir: "KernelIR", precision: str | None) -> "KernelIR":
-    """Set the kernel's floating precision on the IR so every emitter just
-    reads ``arr.dtype`` instead of taking a per-emit override.
-
-    Remaps float/complex array, scalar and local dtypes to ``precision``
-    (ints untouched) and records :attr:`KernelIR.float_precision` as the
-    emitter's default for temps not in ``local_dtypes`` (e.g. matmul
-    scratch). ``None``/empty ``precision`` is a no-op (natural fp64 path).
-
-    Spelling is normalized to the canonical registry key first, so
-    ``fp8_e4m3`` and ``float8_e4m3`` are one leg and every
-    ``dtype.startswith("float")`` test still fires.
-
-    Recurses into :attr:`KernelIR.helpers`: each helper is its own KernelIR
-    with its own dtype tables, so narrowing only the caller would leave
-    callees at stale fp64 with emitted calls that don't typecheck.
+    """Set the kernel's floating precision on the IR and record
+    :attr:`KernelIR.float_precision`; ``None``/empty is a no-op. Normalises spelling to the
+    canonical registry key and recurses into :attr:`KernelIR.helpers`.
     """
     if not precision:
         return kir
@@ -95,18 +81,12 @@ SYMBOL_ASSUMPTIONS = ("", "nonnegative", "positive")
 
 @dataclass(slots=True)
 class SymbolDesc:
-    """One scalar shape / scale parameter (always integer-typed).
+    """One integer scalar shape/scale parameter.
 
-    :ivar name: source-level name (``"N"``, ``"LEN_1D"``, ``"ITERATIONS"``).
-    :ivar dtype: integer width this symbol is bound at. The manifest's declared dtype when it
-        gives one, else the ``int64`` every harness binding passes. Emitters that mint a typed
-        symbol (``dc.symbol(..., dtype=...)``) read it instead of hardcoding a width: a DaCe
-        symbol's dtype is part of its cache identity, so a re-mint at the wrong width hands back
-        an expression rebuilt around a foreign symbol.
-    :ivar assumption: what is PROVEN about the sign -- see :data:`SYMBOL_ASSUMPTIONS`. Left ``""``
-        unless :func:`stamp_symbol_assumptions` or the manifest evidence establishes it; an
-        assumption that is merely likely is worse than none, because a solver silently keeps the
-        wrong branch of a comparison it can now decide.
+    :ivar name: source-level name.
+    :ivar dtype: integer width this symbol is bound at (manifest dtype or int64); typed emitters
+        read it (a DaCe symbol's dtype is part of its cache identity).
+    :ivar assumption: proven sign (see :data:`SYMBOL_ASSUMPTIONS`); left "" unless established.
     """
 
     name: str
@@ -126,14 +106,9 @@ class ArrayDesc:
     """One array parameter.
 
     :ivar name: source-level name.
-    :ivar dtype: numpy-style dtype tag (e.g. ``"float64"``, ``"int32"``);
-        each backend maps it to its own concrete type.
-    :ivar shape: list of source-level symbol names making up the
-        logical shape, slow-to-fast. ``("N", "N")`` for a square
-        matrix; ``("LEN_1D",)`` for a vector. Entries may also be
-        integer literals (``("1",)`` for a 1-element output buffer).
-    :ivar is_output: ``True`` when the array appears on the LHS of an
-        assignment in the kernel body. Drives ``const`` qualification.
+    :ivar dtype: numpy-style dtype tag.
+    :ivar shape: source-level symbol names/string ints, slow-to-fast.
+    :ivar is_output: True when written in the body (drives ``const`` qualification).
     """
 
     name: str
@@ -188,17 +163,10 @@ def descs(*tables: Sequence[Desc]) -> list[Desc]:
 class SparseArrayDesc:
     """A logical sparse array that expands into physical buffer arrays.
 
-    The kernel body references the logical name (``A`` in ``A @ B``);
-    the matmul hoister consults this descriptor to emit the per-format
-    loop nest reading the physical buffers. The buffers themselves are
-    registered as ordinary :class:`ArrayDesc` entries so they appear in
-    the C / Fortran signature.
-
-    :ivar name: logical array name as it appears in the kernel body.
+    :ivar name: logical array name in the kernel body.
     :ivar format: one of ``hpcagent_bench.spec.SUPPORTED_SPARSE_FORMATS``.
-    :ivar logical_shape: dense-equivalent shape (``("NI", "NK")``).
-    :ivar buffers: ``{role: physical_name}`` -- e.g.
-        ``{"indptr": "A_indptr", "indices": "A_indices", "data": "A_data"}``.
+    :ivar logical_shape: dense-equivalent shape.
+    :ivar buffers: ``{role: physical_name}``.
     """
 
     name: str
@@ -209,16 +177,12 @@ class SparseArrayDesc:
 
 @dataclass(slots=True)
 class KernelIR:
-    """The full kernel: function-def AST + parameter tables.
+    """The full kernel: function-def AST plus parameter tables.
 
-    :ivar tree: the function-def's AST node (the body is lowered/emitted).
-    :ivar kernel_name: function-symbol the backends use (``"s111"``).
-    :ivar input_args: ordered parameter names, matching
-        :data:`bench_info.input_args`; the C signature emits in this
-        order so positional ctypes calls line up.
-    :ivar symbols: per-name lookup for shape / iteration-count params.
-    :ivar arrays: per-name lookup for array params.
-    :ivar scalars: per-name lookup for non-shape, non-array scalars.
+    :ivar tree: the function-def AST node.
+    :ivar kernel_name: emitted function symbol.
+    :ivar input_args: ordered parameter names matching ``bench_info.input_args``.
+    :ivar symbols/arrays/scalars: per-name lookups.
     :ivar source_path: pathlib.Path of the input file, for diagnostics.
     """
 
@@ -269,45 +233,25 @@ class KernelIR:
     #: Floating precision the sweep pinned (``"float32"`` / ...); the emitter's
     #: default dtype for a temp not in ``local_dtypes``. ``None`` = natural fp64.
     float_precision: str | None = None
-    #: How a storage-only float (bf16, the fp8 pair) is computed on. ``False`` (numpy semantics, the
-    #: default): every arithmetic result touching one is rounded back to its grid, as ml_dtypes rounds
-    #: after each ufunc -- a reduction then accumulates in the narrow format. ``True`` ("opmath", the
-    #: PyTorch semantics the machine_learning track is graded against): reads promote to the compute
-    #: dtype, the arithmetic and every accumulation stay there, and a value is rounded only where it is
-    #: STORED in the narrow format. Set from the bench_info ``track`` (:data:`OPMATH_TRACKS`).
+    #: Storage-only float compute mode. ``False`` (numpy): every arithmetic result is rounded
+    #: back to the grid (reductions accumulate narrow). ``True`` (opmath, PyTorch): reads
+    #: promote to the compute dtype and accumulation stays there, rounded only on store.
     opmath: bool = False
     #: ``{name: value}`` for each ``config:`` knob the manifest pinned to ONE value: a compile-time
     #: constant (C ``constexpr`` / Fortran ``parameter``) left OUT of the ABI by :meth:`param_order`.
     #: Kept in ``symbols`` / ``scalars`` so lowering still resolves body references by name.
     pinned_consts: dict[str, Any] = field(default_factory=dict)
-    #: ``{name: value}`` for each manifest name that reaches the kernel ONLY through a declared
-    #: array shape and holds the SAME integer in every preset (conv_depthwise_separable_2d's
-    #: ``dilation``). An emitter that needs the declared extent to AGREE with the computed one
-    #: substitutes the literal; the others keep the token symbolic, so no ABI moves.
+    #: Manifest names reached ONLY through an array shape and identical in every preset.
+    #: Emitters needing declared-vs-computed agreement substitute the literal; others stay symbolic.
     shape_only_consts: dict[str, int] = field(default_factory=dict)
     #: The manifest's ``constraints:`` (``height % 16 == 0``): facts every preset's sizes satisfy, which an emitter
     #: may state to its compiler (dace reads an ``assert`` over its symbols as a relation it proves extents with).
     constraints: list[str] = field(default_factory=list)
 
     def param_order(self, extra_ref: str | None = None) -> list[str]:
-        """Return the argument names in **ABI order**.
-
-        One source of truth for the emitted C/Fortran signature, the binding
-        JSON the harness calls through, AND the emitted call to an internal
-        helper: all **references** (array / pointer params) sorted
-        alphabetically, then all **scalars** (shape ``symbols`` + value
-        ``scalars``) sorted alphabetically. No parameter has a reserved
-        position -- a result buffer sorts by its own name like any other
-        pointer.
-
-        Ignores ``input_args`` for ordering (it still defines membership), so
-        order depends only on each param's ABI kind -- stable and
-        caller-independent. :meth:`Framework.call_args` reads the same order,
-        keeping the positional ctypes call aligned.
-
-        ``extra_ref`` is a reference param the descriptor lists do not carry
-        (Fortran's synthesized scalar-helper result dummy); it joins the ref
-        sort so that case obeys the same one rule.
+        """Argument names in **ABI order**: all reference (array/pointer) params sorted alphabetically,
+        then all scalars (shape symbols + value scalars) sorted alphabetically. Depends only on each
+        param's ABI kind, not ``input_args`` order. ``extra_ref`` joins the reference sort.
         """
         names = [a.name for a in self.arrays]
         if extra_ref is not None:
@@ -321,15 +265,8 @@ class KernelIR:
     def abi_param_order(self) -> list[str]:
         """:meth:`param_order` when it accounts for every declared parameter, else declaration order.
 
-        A helper can take a parameter that is neither an array, a scalar nor a symbol -- kl_div's
-        ``reduction`` is a config flag carried in ``input_args`` alone. ``param_order`` is built from
-        the typed descriptor lists, so it cannot see such a name: it would drop ``reduction`` from the
-        signature while the body still reads it.
-
-        Reordering only buys one consistent spelling. Losing a parameter is a miscompile. So a helper
-        the canonical order cannot fully describe keeps the order it was declared in -- and since the
-        call site reads this same method, both sides still agree, which is the property that has to
-        hold.
+        A helper can declare a config flag carried in ``input_args`` alone; losing it would be a
+        miscompile. Call sites read the same method, so both sides agree.
         """
         order = self.param_order()
         declared = [n for n in self.input_args if n not in self.pinned_consts]
@@ -342,18 +279,9 @@ def shape_dimension_symbols(arrays: list[ArrayDesc]) -> set[str]:
 
 
 def stamp_symbol_assumptions(kir: "KernelIR") -> None:
-    """Mark every symbol spelled as a WHOLE array dimension ``positive``.
-
-    An array with a dimension of zero or less cannot be allocated, so a symbol standing alone as
-    one is positive whatever the manifest's presets happen to bind it to -- and this is the only
-    rule that reaches a symbol the lowering promoted out of a body shape, which never passed the
-    manifest at all. Deliberately confined to a dimension that IS the bare identifier: ``K`` in
-    ``H - K + 1`` is bounded by the expression, not by itself, and only its own appearance as
-    ``weights``' first dimension proves anything about it.
-
-    Never downgrades: a manifest-derived ``positive`` survives, and a structural ``positive``
-    overrides a preset-derived ``nonnegative`` (the presets are a sample, the allocation is a
-    contract).
+    """Mark every symbol spelled as a whole array dimension ``positive`` (a dimension of zero or
+    less cannot be allocated); this reaches symbols promoted from body shapes. Never downgrades
+    an existing assumption; a structural positive overrides nonnegative.
     """
     dims = shape_dimension_symbols(kir.arrays)
     for sym in kir.symbols:
@@ -370,9 +298,7 @@ NUMPY_NOTE_CHARS = 96
 
 
 def is_alloc_marker(stmt: ast.stmt) -> bool:
-    """``<name> = __hpcagent_bench_zeros__()`` -- the allocation-site marker :func:`lib_nodes.helpers.alloc_marker`
-    emits ahead of a spilled operand's copy loop. A statically-shaped target's marker renders to
-    nothing (the malloc moves to the function top), so tagging it would silently drop the note."""
+    """``<name> = __hpcagent_bench_zeros__()`` allocation-site marker; statically-shaped targets render to nothing so they are not tagged."""
     return (
         isinstance(stmt, ast.Assign)
         and len(stmt.targets) == 1
@@ -384,16 +310,8 @@ def is_alloc_marker(stmt: ast.stmt) -> bool:
 
 
 def tag_numpy_origin(stmts: Sequence[ast.stmt], text: str) -> None:
-    """Record on the first of ``stmts`` which numpy expression they were lowered from.
-
-    A named intrinsic documents itself -- Fortran's ``MATMUL`` says what it is. A loop nest does
-    not, and C has no intrinsic to fall back on, so the operation's numpy spelling is the only thing
-    a reader of the generated source has. The note is attached where the numpy call is replaced by
-    statements, which is the one place that still knows both halves.
-
-    Skips past any leading allocation-site markers (a materialized operand's spill, e.g.
-    ``expand_tensordot``'s ``__td_op1 = __hpcagent_bench_zeros__()``) to the first statement that
-    actually renders, else the note would land on a line the emitter drops.
+    """Record on the first renderable statement of ``stmts`` which numpy expression it lowered
+    from, skipping leading allocation-site markers.
     """
     if not stmts:
         return

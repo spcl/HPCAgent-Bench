@@ -38,11 +38,7 @@ def np_call_attr(func: ast.expr) -> str | None:
 
 
 def eval_axes(node: ast.expr) -> list[int] | None:
-    """``[k]`` / ``[k1, k2, ...]`` for a literal axis spec, ``None`` when it is not one.
-
-    ``None`` here means UNREADABLE, which is not the same as "no axis given" -- callers have to
-    keep the two apart themselves, because only they know whether the slot they read is an axis.
-    """
+    """``[k]`` / ``[k1, k2, ...]`` for literal axis spec, else ``None`` (None means unreadable, distinct from no axis)."""
     value = const_int(node)
     if value is not None:
         return [value]
@@ -58,20 +54,13 @@ def eval_axes(node: ast.expr) -> list[int] | None:
 
 
 def read_axis_keepdims(args: Sequence[ast.expr], kwargs: list[ast.keyword] | None) -> tuple[list[int] | None, bool]:
-    """Return ``(axes, keepdims)`` from a call, keyword or positional. ``axes``:
-    ``None`` for full reduction (``np.X(arr)``); ``[k]`` for single-axis
-    (``np.X(arr, axis=k)``, negative ``axis=-1`` accepted); ``[k1, k2, ...]`` for
-    multi-axis (``axis=(1, 2, 3)``/``axis=[1, 2, 3]``, order preserved for the
-    reduction loop nest, though kept-axes ordering follows the source array).
+    """Return ``(axes, keepdims)`` from a call (keyword or positional): ``None`` for full reduction,
+    ``[k]`` single axis (negative accepted), list for multi-axis tuple/list preserved in order.
     """
-    # ``axes = None`` means "reduce over EVERY axis" downstream, so it may only ever come from an
-    # ABSENT argument. An ``axis=`` KEYWORD that is present but unreadable is refused instead:
-    # reading it as None turned ``np.sum(x, axis=dim)`` into a full reduction that compiled clean.
-    #
-    # The POSITIONAL slot stays best-effort here on purpose. This reader is shared with calls whose
-    # second positional argument is not an axis at all -- ``np.logaddexp(a, b)``, ``np.heaviside(a,
-    # b)``, ``np.isclose(a, b, 1e-12)`` -- so refusing on it rejects the second OPERAND. A caller
-    # that knows its slot 1 really is an axis checks it itself; see ``expand_axis_reduction``.
+    # ``axes = None`` means reduce over EVERY axis, so it may only come from an ABSENT
+    # argument: an unreadable ``axis=`` keyword is refused, never read as None. The positional
+    # slot stays best-effort because it is shared with calls whose second argument is not an
+    # axis; callers that know their slot is an axis check it themselves.
     axes = None
     if len(args) >= 2:
         axes = eval_axes(args[1])
@@ -108,12 +97,8 @@ def read_kwarg(kwargs: list[ast.keyword] | None, name: str) -> ast.expr | None:
 
 
 def kwarg_or_pos(args: Sequence[ast.expr], kwargs: list[ast.keyword] | None, pos: int, name: str) -> ast.expr | None:
-    """Resolve a numpy arg passed positionally OR by keyword: ``args[pos]`` if
-    present, else the ``name=`` keyword value from ``kwargs``, else ``None``.
-    Lets an expander accept both ``np.transpose(A, (1,0,2))`` and
-    ``np.transpose(A, axes=(1,0,2))``. :func:`call_expander` forwards
-    ``node.keywords`` only to expanders declaring a ``kwargs`` parameter, so
-    reading keywords requires that parameter.
+    """Resolve a numpy arg passed positionally or by keyword: ``args[pos]`` else ``kwargs[name]``
+    else ``None`` (expander must declare ``kwargs`` to receive keywords).
     """
     if len(args) > pos:
         return args[pos]
@@ -142,12 +127,8 @@ def const_axis(node: ast.expr | None, rank: int) -> int | None:
 
 
 def axis_literal_or_refuse(node: ast.expr | None, what: str, default: int | None = None) -> int:
-    """The literal axis in ``node``; ``default`` when the argument is ABSENT; a refusal otherwise.
-
-    The distinction is the whole point. Reading an axis as ``default`` when it is merely
-    UNREADABLE is how ``np.concatenate((a, b), axis=dim)`` came to concatenate along axis 0 and
-    compile clean. An axis chooses the loop nest, so a static emitter has exactly two honest
-    answers: the literal, or a refusal.
+    """The literal axis in ``node``; ``default`` only when the argument is ABSENT; refusal otherwise
+    (an unreadable axis must never read as the default).
     """
     if node is None:
         if default is None:
@@ -178,10 +159,7 @@ def stack_axis(args: Sequence[ast.expr], kwargs: list[ast.keyword] | None, rank:
 
 
 def parse_einsum_subscripts(spec: str) -> tuple[list[str], str]:
-    """Split ``"ij,jk->ik"`` into ``(["ij", "jk"], "ik")``. The explicit ``->``
-    form is required; the implicit-output form (no ``->``) is synthesised as
-    numpy does: every index appearing exactly once across all inputs, in
-    alphabetical order. ``...`` ellipsis raises (unsupported)."""
+    """Split ``"ij,jk->ik"`` into ``(["ij", "jk"], "ik")``; implicit output synthesises indices appearing once in alphabetical order; ``...`` raises."""
     spec = spec.replace(" ", "")
     if "..." in spec:
         raise NotImplementedError("einsum ellipsis unsupported")
@@ -206,12 +184,8 @@ def axes_kwarg(kwargs: list[ast.keyword] | None) -> ast.expr:
 
 
 def tensordot_axes(node: ast.expr, ra: int, rb: int) -> tuple[list[int], list[int]]:
-    """Resolve tensordot ``axes`` into ``(a_axes, b_axes)``, normalised against each operand's rank.
-
-    An axis past the operand's rank means the rank we resolved is not the rank the kernel meant --
-    cp2k_grid_integrate contracts axis 3 of a ``np.where`` result whose recorded shape is rank 3,
-    because the broadcast against a 4-D operand was never folded into it. Declining is the only
-    sound answer: a spec built from a wrong rank contracts the wrong axes and still emits.
+    """Resolve tensordot ``axes`` into ``(a_axes, b_axes)`` normalised against operand ranks;
+    declines when an axis is past a resolved rank (wrong rank evidence).
     """
     if isinstance(node, ast.Constant) and isinstance(node.value, int):
         k = node.value
@@ -255,12 +229,10 @@ def tensordot_axes(node: ast.expr, ra: int, rb: int) -> tuple[list[int], list[in
 
 
 def pad_widths(pad_arg: ast.expr | None, n_axes: int) -> list[tuple[ast.expr, ast.expr]] | None:
-    """Per-axis ``(before, after)`` pad widths for an ``np.pad`` call. Accepts
-    the two numpy spellings the corpus uses: a scalar ``R`` (int/Name), padding
-    every axis ``(R, R)``; or a tuple of per-axis ``(before, after)`` pairs --
-    ``((R, R), (R, R), (R, R), (0, 0))`` (vector stencils leave the component
-    axis unpadded), where a bare int means ``(v, v)``. Returns a length-``n_axes``
-    list of ``(before_node, after_node)`` AST exprs, or ``None`` if unresolvable."""
+    """Per-axis ``(before, after)`` pad widths for an ``np.pad`` call: scalar ``R`` pads every
+    axis ``(R, R)``; a tuple holds per-axis pairs (bare int -> ``(v, v)``). Returns a length-
+    ``n_axes`` list of AST pairs or ``None``.
+    """
     if isinstance(pad_arg, (ast.Constant, ast.Name)):
         return [(pad_arg, pad_arg) for unused in range(n_axes)]
     if isinstance(pad_arg, (ast.Tuple, ast.List)) and len(pad_arg.elts) == n_axes:

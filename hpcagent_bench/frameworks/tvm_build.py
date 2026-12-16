@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Shared TVM build/tune plumbing (target construction, the tune_tir/compile_tir/tvm.compile autotuning
-pipeline, a shape-keyed compile cache, output allocation) so a per-kernel file is just TIR + entry point."""
+"""Shared TVM build/tune plumbing (targets, meta_schedule compile cache, output allocation)."""
 
 import os
 import pathlib
@@ -50,8 +49,7 @@ def active_kernel(cpu_kernel: "TvmKernel", gpu_kernel: "TvmKernel") -> "TvmKerne
 
 
 def active_target_device() -> tuple[Callable[[], "tvm.target.Target"], "tvm.runtime.Device"]:
-    """Return ``(target_fn, device)`` for the active backend, for kernels that pass a target/device
-    into a host driver instead of holding a module-level :class:`TvmKernel`."""
+    """``(target_fn, device)`` for the active backend."""
     return (gpu_target, tvm_device(True)) if tvm_backend == "gpu" else (cpu_target, tvm_device(False))
 
 
@@ -63,8 +61,7 @@ def cpu_target() -> "tvm.target.Target":
 
 
 def gpu_target() -> "tvm.target.Target":
-    """cuda target with the device attrs meta_schedule's tuning rules require (queries the live
-    device for warp size/shared-mem/registers); raises if no GPU is present."""
+    """CUDA target with the live-device attrs meta_schedule requires; raises without a GPU."""
     dev = tvm_device(True)
     return tvm.target.Target(
         {
@@ -80,9 +77,8 @@ def gpu_target() -> "tvm.target.Target":
 def tune_compile(
     prim_func: "tvm.tirx.PrimFunc", target: "tvm.target.Target", name: str, key: str
 ) -> "tvm.runtime.Executable":
-    """Autotune ``prim_func`` under meta_schedule and return an Executable (``key`` discriminates
-    presets into separate work dirs). ``HPCAGENT_BENCH_TVM_NOTUNE`` skips tuning for a fast, numerically
-    identical default-schedule compile -- the right mode for correctness verification."""
+    """Autotune ``prim_func`` under meta_schedule into an Executable (``key`` separates work dirs);
+    ``HPCAGENT_BENCH_TVM_NOTUNE`` skips tuning to use the default schedule."""
     if os.environ.get("HPCAGENT_BENCH_TVM_NOTUNE"):
         return default_compile(prim_func, target)
     work_root = os.environ.get(
@@ -102,9 +98,7 @@ def tune_compile(
 
 
 def default_gpu_schedule(prim_func: "tvm.tirx.PrimFunc", max_threads: int = DEFAULT_MAX_THREADS) -> Schedule:
-    """A minimal generic GPU schedule: fuse each block's spatial loops, split off ``max_threads``,
-    and bind to blockIdx.x/threadIdx.x (reductions stay sequential); enough thread environment for
-    tvm.compile when meta_schedule is unavailable or declines to schedule it."""
+    """Minimal generic GPU schedule: fuse spatial loops, split ``max_threads`` and bind block/thread ids."""
     sch = Schedule(prim_func)
     try:
         blocks = sch.get_child_blocks(sch.get_sblock("root"))
@@ -131,8 +125,7 @@ def default_gpu_schedule(prim_func: "tvm.tirx.PrimFunc", max_threads: int = DEFA
 
 
 def default_compile(prim_func: "tvm.tirx.PrimFunc", target: "tvm.target.Target") -> "tvm.runtime.Executable":
-    """Plain default-schedule compile, no meta_schedule; ``cuda`` gets the minimal
-    :func:`default_gpu_schedule` thread binding. Schedule-independent numerics, so this always verifies."""
+    """Compile with the default schedule (``cuda`` uses :func:`default_gpu_schedule`), no meta_schedule."""
     if "cuda" in str(target.kind):
         try:
             return tvm.compile(default_gpu_schedule(prim_func).mod, target=target)
@@ -149,9 +142,7 @@ def empty(shape: tuple[int, ...], dtype: np.dtype | str, device: "tvm.runtime.De
 
 
 class TvmKernel:
-    """Shape-keyed compile cache around one TIR builder: ``build(*key)`` runs whenever the shape
-    changes and the result is tuned + compiled once and reused. Instantiated at module scope by every
-    ``*_tvm*.py`` file; the GPU file reuses the same ``build`` as the CPU file for identical numerics."""
+    """Shape-keyed compile cache around one TIR builder: ``build(*key)`` rebuilds on shape change."""
 
     __slots__ = ("_exe", "_key", "build", "device_fn", "name", "target_fn")
 

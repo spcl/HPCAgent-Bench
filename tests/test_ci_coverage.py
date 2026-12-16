@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Every test file runs somewhere in CI, and .github/workflows/tests.yml keeps the properties its
-jobs rely on. A new test file is inert by default and inertness is silent, so these are asserted."""
+"""Every test file runs somewhere in CI, and .github/workflows/tests.yml keeps the properties its jobs rely on. A new
+test file is inert by default and inertness is silent, so these are asserted."""
 
 import ast
 import pathlib
@@ -132,8 +132,8 @@ def test_the_corpus_reference_phase_is_not_instrumented() -> None:
 
 
 def test_ci_installs_the_tools_that_fail_silently_when_absent() -> None:
-    """Without ninja dace silently skips its compile-command cache; without ccache the build just
-    slows down. Checked on the install lines, not the prose around them."""
+    """Without ninja dace silently skips its compile-command cache; without ccache the build just slows down. Checked
+    on the install lines, not the prose around them."""
     setup = (REPO / ".github" / "actions" / "setup" / "action.yml").read_text()
     joined = re.sub(r"\\\n\s*", " ", setup)
     installs = [line for line in joined.splitlines() if "apt-get install" in line]
@@ -155,8 +155,8 @@ def pytest_invocations() -> list[str]:
 
 
 def test_an_xdist_group_marker_is_never_a_no_op() -> None:
-    """``xdist_group`` only acts under ``--dist loadgroup``; without it every worker rebuilds the
-    file's module fixture (8x the emits for test_generated_references.py at -n16)."""
+    """``xdist_group`` only acts under ``--dist loadgroup``; without it every worker rebuilds the file's module
+    fixture (8x the emits for test_generated_references.py at -n16)."""
     grouped = grouped_test_files()
     assert grouped, "no test file declares an xdist_group marker; this guard has lost its subject"
     claimed = dedicated_files()
@@ -262,8 +262,7 @@ MATRIX_FIELD = re.compile(r"^\$\{\{\s*matrix\.([\w.]+)(?:\s*\|\|\s*'')?\s*\}\}$"
 
 
 def runs_on_leg(step: dict, leg: dict) -> bool:
-    """Whether a step's ``if:`` lets it run on this leg. The workflow's conditions on the matrix are conjunctions of
-    fields (``matrix.shard.native_fp64 && !cancelled()``) and comparisons (``matrix.shard.id == 0``)."""
+    """Whether a step's ``if:`` lets it run on this leg."""
     for path, op, literal in MATRIX_TEST.findall(str(step.get("if", ""))):
         value = matrix_value(leg, path)
         if (op == "==" and str(value) != literal) or (op == "!=" and str(value) == literal) or (not op and not value):
@@ -306,9 +305,8 @@ SLICE_KNOBS = ("HPCAGENT_BENCH_DACE_PARSE_SHARD", "HPCAGENT_BENCH_E2E_SHARD")
 
 
 def test_every_sliced_sweep_runs_each_slice_exactly_once() -> None:
-    """A sweep is the steps, on any job and leg, that run the same test files with the same env but the slice: it
-    has to run each of 0..N-1 exactly once. A dropped slice is corpus nothing runs, and every job still goes green;
-    a doubled one is a runner's minutes paid twice."""
+    """A sweep is the steps, on any job and leg, that run the same test files with the same env but the slice: it has
+    to run each of 0..N-1 exactly once."""
     sweeps: dict[tuple[str, ...], list[str]] = {}
     for name, leg, step, env in leg_steps():
         files = " ".join(sorted(set(re.findall(r"tests/[\w/]+\.py", str(step.get("run", ""))))))
@@ -327,8 +325,8 @@ def test_every_sliced_sweep_runs_each_slice_exactly_once() -> None:
 
 
 def test_every_e2e_backend_is_swept_at_fp64() -> None:
-    """The slice guard sees a sweep only while one of its slices runs; this sees a sweep that no step runs at all
-    (a rider whose leg lost its field, a backend whose leg was dropped)."""
+    """The slice guard sees a sweep only while one of its slices runs; this sees a sweep that no step runs at all (a
+    rider whose leg lost its field, a backend whose leg was dropped)."""
     from tests.test_e2e_numerical import ALL_E2E_BACKENDS
 
     swept = {
@@ -360,8 +358,8 @@ def test_the_unit_sweep_runs_every_shard_it_deals_and_each_file_once() -> None:
 
 
 def test_the_unit_sweep_runs_the_python_floor_and_the_default() -> None:
-    """The full sweep's shards run on the interpreter every other job uses; exactly one leg also imports and
-    collects under ``requires-python``'s floor, in an environment it syncs at ``FLOOR_PYTHON``."""
+    """The full sweep's shards run on the interpreter every other job uses; exactly one leg also imports and collects
+    under ``requires-python``'s floor, in an environment it syncs at ``FLOOR_PYTHON``."""
     floor = re.search(r">=\s*(\d+\.\d+)", pyproject()["project"]["requires-python"])
     assert floor, "requires-python has no >= floor"
     major, minor = floor.group(1).split(".")
@@ -402,8 +400,8 @@ ALWAYS_INSTALLED_EXTRAS = frozenset({"dace"})
 
 
 def optional_extra_modules() -> set[str]:
-    """Module names provided only by a hardware extra, i.e. not installed unless a job asks. The dev
-    extra (pytest and the formatters) is part of every install."""
+    """Module names provided only by a hardware extra, i.e. not installed unless a job asks. The dev extra (pytest
+    and the formatters) is part of every install."""
     out: set[str] = set()
     extras = pyproject()["project"]["optional-dependencies"]
     for requirements in (entries for name, entries in extras.items() if name != "dev"):
@@ -426,8 +424,8 @@ def module_level_imports(path: pathlib.Path) -> list[tuple[int, str]]:
 
 
 def test_no_test_module_imports_an_optional_extra_at_module_scope() -> None:
-    """A module-level import of an extra some job lacks aborts that job's whole collection. Reach it
-    through ``tests.optional_imports.import_or_skip`` inside the test instead."""
+    """A module-level import of an extra some job lacks aborts that job's whole collection. Reach it through
+    ``tests.optional_imports.import_or_skip`` inside the test instead."""
     extras = optional_extra_modules()
     offenders = [
         f"{path.relative_to(REPO)}:{lineno}: {name}"
@@ -444,15 +442,8 @@ def integration_shards() -> list[dict]:
 
 
 def test_the_integration_shards_partition_tests_dir() -> None:
-    """``-m integration tests/`` does not fit one 30-minute step, so it is dealt over shards by
-    naming files on some shards and
-    ``--ignore``-ing exactly those files on the one shard that sweeps ``tests/``.
-
-    The union has to be exactly what the single step ran: a named file the sweeping shard forgot
-    to ignore runs twice (the 903 s kernelbench port sweep, paid twice), and an --ignore no shard
-    names is a file that silently stops running while every shard goes green. The shard ids have to
-    be 0..N-1 and the step has to actually select by the matrix value, or a shard runs nothing new.
-    """
+    """``-m integration tests/`` does not fit one 30-minute step, so it is dealt over shards by naming files on some
+    shards and ``--ignore``-ing exactly those files on the one shard that sweeps ``tests/``."""
     shards = integration_shards()
     ids = [int(shard["id"]) for shard in shards]
     assert sorted(ids) == list(range(len(shards))), f"integration runs shards {ids}; expected 0..{len(shards) - 1}"
@@ -491,9 +482,8 @@ def test_the_integration_shards_partition_tests_dir() -> None:
 
 
 def test_every_integration_shard_keeps_its_own_coverage_and_ccache() -> None:
-    """Both shards upload coverage and save a ccache; one name for both is a collision where the second
-    upload fails and the shards overwrite each other's cache. The finish/setup inputs carry the shard,
-    and the combine job waits for the whole matrix."""
+    """Both shards upload coverage and save a ccache; one name for both is a collision where the second upload fails
+    and the shards overwrite each other's cache."""
     job = workflow_jobs()["integration"]
     uses = {step.get("uses", ""): step.get("with", {}) for step in job["steps"]}
     assert uses["./.github/actions/finish"]["coverage"] == "integration-${{ matrix.shard.id }}"

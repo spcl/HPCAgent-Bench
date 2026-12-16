@@ -27,36 +27,18 @@ __all__ = [
 
 
 class FoldStaticNoneBranches(ast.NodeTransformer):
-    """Constant-fold a decidable ``is [not] None`` compare and eliminate the now-dead
-    ``IfExp``/``if`` branches.
+    """Constant-fold a decidable ``is [not] None`` compare and eliminate the dead branch.
 
-    Inlining a helper with an OPTIONAL parameter (``def f(a, mask=None): ...
-    if mask is not None: ...``) substitutes the call site's argument for that
-    parameter, so the guard becomes decidable either way:
-
-    * the argument was OMITTED -> the literal ``None`` is substituted, leaving
-      ``if None is not None:`` (fv3_dycore's FiniteVolumeTransport);
-    * the argument was SUPPLIED -> the expression passed is substituted, leaving
-      ``x.shape[0] if x.shape[0] is None else int(x.shape[0])`` (examinimd passes
-      ``n_local=x.shape[0]``), and an indexing expression is never ``None``.
-
-    Both fold, because a backend can emit neither: there is no ``is`` operator in
-    the C/Fortran comparison tables and no ``None`` literal to compare against.
-
-    What is NOT folded is a compare whose non-``None`` side is a bare NAME: a local
-    genuinely bound to ``None`` (``out = None`` ... ``if out is None:``) is a real
-    runtime question. A kernel PARAMETER name is decidable -- always supplied across
-    the C ABI -- and :class:`FoldParamNoneGuard` folds that case, where the
-    parameter list is known. ``None`` as a subscript index (``np.newaxis``) is never
-    an ``is`` operand.
+    Inlining an optional-parameter helper substitutes either literal ``None`` or a real
+    expression for the parameter, so the guard becomes decidable. Neither ``is`` nor ``None``
+    is emit-able. A compare whose non-``None`` side is a bare name is NOT folded (a local
+    genuiinely bound to ``None``); :class:`FoldParamNoneGuard` handles the decided parameter case.
     """
 
     __slots__ = ()
 
-    #: Expression forms that cannot evaluate to ``None`` whatever their operands are bound to:
-    #: indexing/attribute access yields an element, arithmetic yields a number, a comparison
-    #: yields a bool, a display yields a container. Deliberately excludes ``Name`` (may be bound
-    #: to ``None``), ``Call`` (a helper may return it) and ``BoolOp`` (``a or None``).
+    #: Expressions that cannot yield ``None`` (indexing, arithmetic, comparison, display).
+    #: Excludes Name, Call and BoolOp (``a or None``).
     NEVER_NONE = (ast.Subscript, ast.Attribute, ast.BinOp, ast.UnaryOp, ast.Compare, ast.Tuple, ast.List)
 
     @staticmethod
@@ -141,9 +123,7 @@ def none_toggle_op(test: ast.expr, name: str) -> bool | None:
 
 
 def assigns_name(stmts: Sequence[ast.stmt], name: str) -> bool:
-    """Whether some statement in ``stmts`` writes ``name`` directly -- ``name = <expr>`` (the seed
-    branch, ``out = patch.copy()``) or ``name += <expr>`` (the combiner branch: avgpool_core's
-    running sum keeps its own ``+=`` rather than an ``np.add(acc, patch, out=acc)`` roundtrip)."""
+    """Whether some statement in ``stmts`` assigns ``name`` directly (``=`` or ``+=``), not via a helper-call/out= round trip."""
     return any(
         (
             isinstance(s, ast.Assign)
@@ -157,9 +137,7 @@ def assigns_name(stmts: Sequence[ast.stmt], name: str) -> bool:
 
 
 def flag_guard(flag: str, seed_when_none: bool) -> ast.Compare:
-    """``flag == 0`` (mirrors an original ``is``) or ``flag != 0`` (mirrors ``is not``) -- ``flag``
-    is 0 exactly while the accumulator would still have read as ``None``, so either comparison keeps
-    the ORIGINAL branch taken on the very first pass and its mirror on every later one."""
+    """``flag == 0`` / ``flag != 0`` mirroring ``is`` / ``is not``: flag is 0 exactly while the accumulator would have been None."""
     op: ast.cmpop = ast.Eq() if seed_when_none else ast.NotEq()
     return ast.Compare(left=name_(flag), ops=[op], comparators=[ast.Constant(value=0)])
 
@@ -170,24 +148,11 @@ def flag_set_stmt(flag: str) -> ast.Assign:
 
 
 def rewrite_none_toggle(stmts: list[ast.stmt], start: int, name: str, flag: str, in_loop: bool) -> bool:
-    """Find the (possibly nested) first-ITERATION toggle on ``name`` at or after index ``start`` of
-    ``stmts`` and rewrite it in place to test ``flag`` instead of ``name``'s ``None``-ness, then mark
-    ``flag`` seen right after it. Recurses into every nested block; returns ``True`` once one toggle
-    is found and rewritten (a second accumulator sharing the same seed name would need its own flag,
-    one call each).
-
-    ``in_loop`` (True once the search has descended into a ``for``/``while``) is what tells a genuine
-    per-ITERATION toggle (max_pooling_2d's ``acc = tap if acc is None else np.maximum(acc, tap)``,
-    re-decided every pass through the loop) apart from a plain default-argument fold resolved once,
-    straight-line (conv2d_avg_pool_sigmoid_sum's inlined ``stride = kernel_size if stride is None
-    else _as_tuple(stride, 2)`` -- ALSO self-referential in its non-None branch, but never
-    re-executed, so :mod:`tuple_desugar`'s own ``x is None`` kind-tracking already folds it; peeling
-    it here first would just hide the ``None`` from that fold behind an equally unresolved flag).
-    Outside a loop this declines and leaves the ``None`` for that pass to handle.
-
-    Takes the REAL statement list plus a start index rather than a pre-sliced sublist: the toggle
-    site gets ``flag = 1`` spliced in with ``list.insert``, which only lands in the tree ``stmts``
-    itself is -- a slice copy's insert is invisible to the caller.
+    """Find the (possibly nested) first-iteration toggle on ``name`` at or after index ``start`` of
+    ``stmts`` and rewrite it in place to test ``flag`` instead of ``name is None``, then mark
+    ``flag`` seen right after it. Returns ``True`` once one toggle is rewritten. Declines
+    outside a loop (``in_loop`` false): a straight-line default fold is handled by
+    :mod:`tuple_desugar`. Takes the real list so the inserted ``flag = 1`` is visible.
     """
     for idx in range(start, len(stmts)):
         stmt = stmts[idx]
@@ -207,13 +172,8 @@ def rewrite_none_toggle(stmts: list[ast.stmt], start: int, name: str, flag: str,
         ):
             seed_when_none = none_toggle_op(stmt.value.test, name)
             if seed_when_none is not None:
-                # A ternary REPLACES the whole Assign with an if/else statement rather than just
-                # swapping its test in place: max_pooling_2d's ``acc`` is an ARRAY, and a C/C++
-                # ternary on two array operands does not compile (confirmed: gcc rejects
-                # ``acc = flag ? tap : fmax(acc, tap)`` outright, "invalid operands ... double and
-                # double *") -- unlike a per-branch ARRAY ASSIGN, which the emitters already lower
-                # as a whole-array copy either way (this is exactly the shape densenet's own
-                # if/else spelling already produces and compiles clean).
+                # A ternary REPLACES the whole Assign with an if/else: C/C++ ternary on two array
+                #: operands does not compile, while a per-branch array assign lowers as a copy.
                 new_if = ast.If(
                     test=flag_guard(flag, seed_when_none),
                     body=[ast.Assign(targets=[store_(name)], value=stmt.value.body)],
@@ -232,26 +192,10 @@ def rewrite_none_toggle(stmts: list[ast.stmt], start: int, name: str, flag: str,
 
 
 class PeelNoneSeededAccumulators(ast.NodeTransformer):
-    """``X = None`` followed (anywhere below, typically inside a loop nest) by a first-iteration
-    toggle on ``X`` -- either ``X = seed if X is None else combiner(X, ...)`` (max_pooling_2d's
-    tap-loop) or ``if X is None: X = seed`` / ``else: X = combiner(X, ...)`` (densenet's
-    ``out``/``acc`` pooling cores) -- rewritten to an explicit ``__x_seen`` flag: ``X = None``
-    becomes ``__x_seen = 0``, the toggle's ``X is[not] None`` becomes ``__x_seen ==[!]= 0``, and
-    ``__x_seen = 1`` is inserted right after the toggle.
-
-    Neither backend has a ``None`` value, so a local that reads as ``None`` on its first use and a
-    real array afterward has no direct C/Fortran translation. This is NOT the same case
-    :class:`numpyto_common.lowering.calls.ConditionalNoneAllocRewriter` handles (a buffer that is
-    genuinely allocated under one runtime condition and never read otherwise, where forcing the
-    allocated branch is sound) -- here ``X``'s ``None``-ness IS observed, every single time the loop
-    runs, which is exactly the case that rewriter declines. The flag replays the SAME state machine
-    the ``None`` check already was (0 = "not seen yet") without assuming anything about the
-    combiner -- no reduction identity (``-inf`` for ``np.maximum``, ``+inf`` for ``np.minimum``, ...)
-    needs to be known or guessed, so this is sound for any first-iteration seed, not only max/min.
-
-    Declines (leaves the ``None`` standing, for :func:`drop_dead_none_bindings` or an eventual
-    refusal to sort out) when no matching toggle is found below the bind -- a local genuinely
-    returned or read as ``None`` is a different, unhandled shape, not this one.
+    """Rewrite ``X = None`` followed by a first-iteration toggle on ``X`` (ternary
+    ``seed if X is None else combiner(X, ...)`` or the if/else spelling) to an explicit
+    ``__x_seen`` 0/1 flag. The flag replays the same state machine without assuming a reduction
+    identity, so any seed is sound. Declines when no matching toggle is found below the bind.
     """
 
     __slots__ = ()

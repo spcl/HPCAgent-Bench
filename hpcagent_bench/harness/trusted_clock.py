@@ -2,14 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The parent's clock around a sealed grading child's kernel call (``parent-clock-v1``).
 
-Per call the child sends READY (its staged input arrays) over a ``SOCK_SEQPACKET`` pair. The parent's end is armed
-with ``O_ASYNC`` + ``F_SETSIG(SIGSTOP)`` + ``F_SETOWN(child's process group)``, so the kernel stops the child inside
-that very send. The parent writes the call's inputs into the stopped child, queues GO, reads t0 and resumes it. The
-child calls the kernel and sends DONE (its outputs): the kernel stops it again in that send and stamps the message
-(``SO_TIMESTAMPNS``): t1. The parent reads the outputs out of the stopped child. Nothing the child runs reads a
-clock that is credited, and a thread, grandchild or forked helper of the child's group is stopped with it.
-
-Messages are JSON, never pickles: the parent parses what an untrusted process wrote."""
+Per call the child sends READY with its staged input arrays over ``SOCK_SEQPACKET``; the parent's end is armed
+with ``O_ASYNC`` + ``F_SETSIG(SIGSTOP)`` + ``F_SETOWN(child's process group)``, so the send stops the child. The
+parent writes the call inputs into the stopped child, queues GO, reads t0 and resumes it; DONE with the outputs
+stops the child again and stamps ``SO_TIMESTAMPNS`` t1, and the parent reads the outputs out. Nothing the child
+runs reads a credited clock, and threads, grandchildren or forked helpers are stopped with its process group.
+Messages are JSON, never pickles.
+"""
 
 import contextlib
 import ctypes
@@ -87,9 +86,9 @@ def supported() -> bool:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Exposed:
-    """One array of the child as the parent reads or writes it: its address in the child, layout and dtype name.
-
-    ``base`` is the index base the child added (a 1-based kernel's index array): added on write, taken off on read."""
+    """One child array as parent reads/writes it: child address, layout and dtype name. ``base`` is the child index base
+    added on write and removed on read.
+    """
 
     name: str
     address: int
@@ -99,7 +98,6 @@ class Exposed:
     base: int = 0
 
     def wire(self) -> list[object]:
-        """The array as its wire list."""
         return [self.name, self.address, list(self.shape), list(self.strides), self.dtype, self.base]
 
 
@@ -203,7 +201,6 @@ def write_array(pid: int, found: Exposed, value: object) -> None:
 
 
 def encode(message: Mapping[str, object]) -> bytes:
-    """``message`` as compact JSON bytes."""
     return json.dumps(message, separators=(",", ":")).encode()
 
 
@@ -219,7 +216,6 @@ def decode(raw: bytes) -> dict[str, object]:
 
 
 def arrays_of(message: Mapping[str, object]) -> tuple[Exposed, ...]:
-    """The arrays a message exposes."""
     raw = message.get("arrays", [])
     if not isinstance(raw, list):
         raise ClockError("bad array list")
@@ -286,8 +282,9 @@ class ChildClock:
         *,
         null: bool = False,
     ) -> R:
-        """``call()`` between READY (``inputs``) and DONE (``done(result)``, a :func:`done_message`); the rep alarm
-        is off while the child is stopped."""
+        """Run ``call()`` between READY (``inputs``) and DONE (``done(result)``, a :func:`done_message`); rep alarm is
+        off while child is stopped.
+        """
         remaining = signal.setitimer(signal.ITIMER_REAL, 0)[0]
         self.sock.send(encode({"k": "ready", "null": null, "arrays": [found.wire() for found in inputs]}))
         go = self.sock.recv(MESSAGE_BYTES)
@@ -328,15 +325,14 @@ class Hold(Protocol):
         """Stop the process tree; return the stopped pids."""
         ...
 
-    def thaw(self, stopped: list[int]) -> None:
-        """Resume the stopped pids."""
-        ...
+    def thaw(self, stopped: list[int]) -> None: ...
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class ClockPlan:
-    """What the parent needs to time a measurement: the warmup count, the per-call draw (None = the child's own
-    inputs every call) and whether the credited time is the child's GPU event pair."""
+    """What parent needs to time a measurement: warmup count, per-call draw (None = child uses its own inputs every
+    call), and whether credited time is the child GPU event pair.
+    """
 
     warmup: int
     draw: Callable[[int], Mapping[str, object]] | None
@@ -392,11 +388,9 @@ class ClockServer:
 
     @property
     def armed(self) -> bool:
-        """Whether a child is attached."""
         return self.pid > 0
 
     def fileno(self) -> int:
-        """The parent end's file descriptor."""
         return self.parent.fileno()
 
     def receive(self) -> tuple[dict[str, object], int, int]:
@@ -511,10 +505,10 @@ class ClockServer:
             hold.thaw(stopped)
 
     def summary(self) -> ClockSummary:
-        """The credited samples: host brackets less the median null call, or the GPU events. A GPU call's bracket is
-        recorded, never a verdict: the host learns of a finished kernel late at times (ROCm on MI300A: ~150 ms on
-        every 1.5 ms call of ``tsvc_2_s2275``, jobs 763497-763672), and what the bracket guarded against, a forged
-        event, is refused in the built library (:mod:`hpcagent_bench.harness.timer_audit`)."""
+        """Credited samples: host brackets minus median null call, or GPU events. GPU brackets are recorded but never a
+        verdict because host learns of a finished MI300A kernel late (~150 ms on 1.5 ms calls); forged events are
+        refused in the library by :mod:`timer_audit`.
+        """
         if len(self.null_ns) < CALIBRATION_CALLS:
             raise ClockError(f"{len(self.null_ns)} of {CALIBRATION_CALLS} calibration calls reached the parent")
         handshake, spread = handshake_cost(self.null_ns)
@@ -531,7 +525,6 @@ class ClockServer:
             os.killpg(self.pid, signal.SIGCONT)
 
     def close(self) -> None:
-        """Release the child and close both ends."""
         self.release()
         for end in (self.parent, self.child):
             with contextlib.suppress(OSError):
@@ -545,9 +538,9 @@ def handshake_cost(null_ns: Sequence[int]) -> tuple[int, int]:
 
 
 def host_samples(brackets: Sequence[int], handshake: int, spread: int) -> tuple[int, ...]:
-    """Each host call's bracket less the median ``handshake``, floored at the handshake's ``spread``: a call the
-    noise hides is credited as the noise, never as the 1 ns a bare subtraction leaves (job 758887 credited an honest
-    100 ns sum 4220x that way and marked it suspect)."""
+    """Each host call bracket minus median ``handshake``, floored at handshake ``spread`` so noise-hidden calls are
+    credited as noise rather than bare subtraction leaving 1 ns.
+    """
     floor = max(1, spread)
     return tuple(max(floor, bracket - handshake) for bracket in brackets)
 

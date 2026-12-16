@@ -1,25 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A comprehension / lambda / walrus / except-handler bound name must not leak
-into ``promote_free_names_to_params``'s free-name promotion.
-
-The ``declared`` seeding walk only bound ``ast.Assign`` / ``ast.AugAssign`` /
-``ast.For`` targets, so any OTHER binding form -- a comprehension's
-``generator.target``, a ``lambda``'s arguments, a walrus (``ast.NamedExpr``)
-target, or an ``except ... as name`` handler -- read as a genuinely FREE name
-and got promoted to a real C-ABI scalar parameter the harness never passes,
-shifting every later positional argument by one slot.
-
-``distribution_search_numpy.py`` hits this for real::
-
-    [int(round(fr * size)) for fr in (...)]
-
-which leaked ``fr`` as a trailing parameter (harmless only because ``fr``
-happens to sort last alphabetically among this kernel's params, and both
-native emitters already fail earlier on unrelated constructs). The other
-cases below are not hit by any live kernel yet, so they are pinned directly
-against the pass rather than through the full emit pipeline.
-"""
+"""A comprehension / lambda / walrus / except-handler bound name must not leak into ``promote_free_names_to_params``'s
+free-name promotion."""
 
 import ast
 
@@ -81,8 +63,8 @@ def test_locally_bound_names_are_not_promoted_to_params(
 
 
 def test_distribution_search_no_longer_leaks_fr() -> None:
-    """distribution_search's ABI must equal the manifest binding exactly, with
-    no resurrected ``fr`` comprehension variable trailing the real params."""
+    """distribution_search's ABI must equal the manifest binding exactly, with no resurrected ``fr`` comprehension
+    variable trailing the real params."""
     from hpcagent_bench.spec import BenchSpec
     from hpcagent_bench.support.bindings import binding_from_spec
     from tests.translators.bench_yaml import kir_for

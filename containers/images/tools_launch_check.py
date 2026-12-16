@@ -3,13 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Fail if the checkout's agent and judge tools do not load inside this image.
 
-The image carries tool dependencies only; the tool scripts are bound from the submitting checkout at
-launch. Run inside the candidate image with the agent tree bound:
-
-    python3 tools_launch_check.py --agent-dir /opt/hpcagent-bench-agent --judge-web-search <repo>/hpcagent_bench/harness/judge_web_search.py
-
-Asks hpcagent_agent/tools/mcp_server.py --describe the way agent/hpcagent_agent/driver/agent_driver.py tool_registry() does, then imports the
-judge's web_search module without calling it. Exit status 0 when both load, 1 otherwise.
+Usage: python3 tools_launch_check.py --agent-dir /opt/hpcagent-bench-agent --judge-web-search <repo>/...py
+Asks the tool MCP server --describe and imports web_search without calling it; exit 0 if both load.
 """
 
 import argparse

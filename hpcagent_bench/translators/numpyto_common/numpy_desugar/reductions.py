@@ -70,11 +70,9 @@ def reduce_axis_stmts(
     ddof: int = 0,
     elem_kind: str | None = None,
 ) -> list[ast.stmt]:
-    """Statements reducing ``sname`` over the sorted ``axes`` into a new ``tname`` with an explicit loop nest.
-
-    The numba/pythran form of ``np.<op>(x, axis=..., keepdims=...)``: numba rejects ``keepdims`` and a tuple
-    axis over a >4-D array, pythran rejects ``keepdims``. ``keepdims`` keeps each reduced axis as a size-1
-    output dim."""
+    """Statements reducing ``sname`` over sorted axes into ``tname`` as an explicit loop nest
+    (keepdims keeps each reduced axis size 1), for numba/pythran.
+    """
     p = f"__rd{ctr}"
     axset = set(axes)
     out_axes = [i for i in range(rank) if i not in axset]
@@ -190,10 +188,7 @@ def reduce_ddof(op: str, ddof: ast.expr | None) -> int | None:
 
 
 def hoist_reduce_axis(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:
-    """``np.<reduce>(x, axis=k)`` or ``x.<reduce>(axis=k)`` -> the temp its reduction loop fills.
-
-    A non-Name ``x`` is hoisted to a temp first. Left verbatim: a non-constant axis or ddof, a rank<2 operand,
-    and a reduction over every axis without keepdims (the backend's scalar form)."""
+    """``np.<reduce>(x, axis=k)`` or method form -> temp filled by reduction loop; non-Name x hoisted; non-constant axis/ddof, rank<2 and full reductions without keepdims left verbatim."""
     if not isinstance(node, ast.Call):
         return None
     kw = {k.arg: k.value for k in node.keywords}
@@ -244,11 +239,7 @@ DACE_NATIVE_REDUCE_FNS = frozenset({"sum", "prod", "mean", "min", "max", "amin",
 
 
 def hoist_reduce_axis_unless_native(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:
-    """:func:`hoist_reduce_axis`, keeping a float reduction the DaCe frontend lowers itself.
-
-    A kept METHOD form is respelled ``np.<op>(x, axis=k)``: DaCe's ``ndarray.max``/``min``
-    methods take no ``axis`` (vgg16's ``x.max(axis=(3, 5))`` is a TypeError), its functions do.
-    """
+    """:func:`hoist_reduce_axis`, keeping a float reduction DaCe lowers natively; kept method form respelled as ``np.<op>(x, axis=k)`` (DaCe methods lack axis)."""
     if isinstance(node, ast.Call) and not any(k.arg == "keepdims" for k in node.keywords):
         parts = reduce_call_parts(node, {k.arg: k.value for k in node.keywords})
         if (
@@ -275,11 +266,8 @@ DACE_REDUCE_AXIS_HOIST = HoistForm(frozenset(REDUCE_FNS), (), hoist_reduce_axis_
 
 
 def keepdims_index(axes: list[int]) -> list[ast.expr] | None:
-    """Subscript entries putting a length-1 axis back at each of ``axes`` WITHOUT knowing the operand's rank.
-
-    An ``...`` absorbs the untouched axes: non-negative axes anchor at the FRONT (``axis=1`` ->
-    ``[:, None, ...]``), negative ones at the BACK (``axis=-2`` -> ``[..., None, :]``). Mixed signs need the
-    rank to interleave, so they get ``None``.
+    """Subscript entries putting a length-1 axis back at each of ``axes`` without operand rank:
+    non-negative anchor front with ``...``, negative anchor back, mixed signs -> ``None``.
     """
     if all(a >= 0 for a in axes):
         entries: list[ast.expr] = [ast.Constant(value=None) if i in axes else ast.Slice() for i in range(max(axes) + 1)]
@@ -293,14 +281,10 @@ def keepdims_index(axes: list[int]) -> list[ast.expr] | None:
 
 
 class KeepdimsToNewaxis(RewritePass):
-    """``np.sum(x, axis=1, keepdims=True)`` -> ``np.sum(x, axis=1)[:, None, ...]``.
-
-    dace's reductions take no ``keepdims`` argument, so the kwarg rejects the whole program. Runs after
-    :func:`hoist_reduce_axis`, which loop-lowers every call whose operand rank it knows; this takes the
-    rest, hence the rank-free :func:`keepdims_index`.
-
-    Left alone: no axis (every axis kept needs the rank), a non-constant or mixed-sign axis, the
-    ``x.sum(...)`` method form, and a ``keepdims`` that is not a literal ``True``."""
+    """``np.sum(x, axis=1, keepdims=True)`` -> ``np.sum(x, axis=1)[:, None, ...]`` for dace, which
+    takes no keepdims. Left alone: no axis, non-constant/mixed-sign axis, method form, or
+    non-literal-True keepdims.
+    """
 
     __slots__ = ()
 
@@ -469,11 +453,9 @@ AXIS_ADDING_OPS = {"stack", "expand_dims"}
 
 
 class NormalizeNegativeAxis(RankedRewritePass):
-    """``np.flip(a, axis=-1)`` -> ``np.flip(a, axis=1)`` for a rank-2 ``a``.
-
-    pythran's ``np.flip``/``np.stack`` with ``axis=-1`` silently return the wrong result. The axis space is
-    the first operand's rank, plus one for an axis-ADDING op; an unknown rank is left verbatim. Only the
-    ``axis=`` keyword is normalized: the positional slot differs per op (``np.roll``'s second is the shift)."""
+    """``np.flip(a, axis=-1)`` -> ``axis=1`` for rank-2 ``a`` (pythran wrong-result bug); axis space
+    is first operand rank (+1 for axis-adding ops); only ``axis=`` keyword, unknown rank kept.
+    """
 
     __slots__ = ()
 
@@ -525,10 +507,7 @@ UFUNC_REDUCE_TO_CALL = {
 
 
 class UfuncReduceToReducer(RewritePass):
-    """``np.add.reduce(x, axis=k)`` -> ``np.sum(x, axis=k)`` (and prod/max/min/all/any).
-
-    ``ufunc.reduce`` defaults to ``axis=0``, the reducer to a full reduction, so a missing axis becomes an
-    explicit ``axis=0``. Runs before the elementwise-ufunc desugars, which would read ``np.add`` as an add."""
+    """``np.add.reduce(x, axis=k)`` -> ``np.sum(x, axis=k)`` (etc.); missing axis becomes explicit ``axis=0`` (ufunc.reduce defaults to 0, reducers to full)."""
 
     __slots__ = ()
 

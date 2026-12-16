@@ -12,7 +12,6 @@ from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_c.dace.extents import (
     INLINE_ALIAS_ROUNDS,
     LowerCallsDaceCannotReplace,
-    StripIdentityIntCasts,
     freeze_pinned_extent_scalars,
     freeze_shape_only_parameters,
     hoist_compound_extents,
@@ -47,6 +46,7 @@ from hpcagent_bench.translators.numpyto_c.dace.rewrites import (
     array_annotation,
     dace_dtype,
     declare_unallocated_zeros_locals,
+    is_symbol_expr,
 )
 from hpcagent_bench.translators.numpyto_c.dace.shape_reads import (
     BroadcastScalarWhere,
@@ -87,6 +87,7 @@ from hpcagent_bench.translators.numpyto_c.dace.views import (
 )
 from hpcagent_bench.translators.numpyto_common.ast_build import (
     RenameNames,
+    StripIntegerCasts,
     SubstituteLoads,
     walk_nodes,
 )
@@ -336,8 +337,11 @@ def render_program(
     # through, but promoting one to a dc.symbol the caller binds would fix it at one iteration.
     loop_syms = set(loop_induction_symbols(fn_ast))
     # Before the inliner runs, not after: an identity int() cast makes an alias unrecognisable, and
-    # the whole point of the inliner is that one quantity keeps one spelling.
-    fn_ast = StripIdentityIntCasts(set(symbol_names) | loop_syms).visit(fn_ast)
+    # the whole point of the inliner is that one quantity keeps one spelling (warpx_field_gather's
+    # ``o = int(depos_order)``). Every dc.symbol is minted int64 and is_symbol_expr admits only
+    # integer-valued forms, so the cast of one computes nothing.
+    integer_syms = set(symbol_names) | loop_syms
+    fn_ast = StripIntegerCasts(lambda arg: is_symbol_expr(arg, integer_syms)).visit(fn_ast)
     ast.fix_missing_locations(fn_ast)
     # Before any inlining: the length name this reads has to still be standing.
     spell_aranges_with_named_lengths(fn_ast, set(arrays) | set(scalars) | set(symbol_names))

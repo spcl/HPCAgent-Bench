@@ -1,7 +1,14 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Gang launcher for the scaling judge: one judge owns N nodes and starts P ranks across them.
+"""Gang launcher for the scaling judge: ``-n P program...`` starts ONE Slurm step of ``P`` ranks across the judge's
+gang nodes through the batch-host relay ``hpcagent_bench/cluster/gang_relay.py``
+(``HPCAGENT_BENCH_GANG_RELAY_DIR``), each rank in a fresh container-engine step (``--environment=<EDF>``).
+``mpi.launcher`` is an argv prefix taking the rank count next, so this module is that prefix. The judge image has
+no usable ``srun`` (Slurm only under spack, no ``/etc/slurm/slurm.conf`` or munge socket; client 25.05.8-1 against
+a 25.05.9 host), so the host's srun runs outside any container. The EDF carries the fabric hooks (cxi + RCCL OFI
+plugin), and ``--mpi=pmi2`` is the one plugin that forms a correct multi-node ``COMM_WORLD`` with the image's
+MPICH.
 
 ``mpi.launcher`` is an argv prefix that takes the rank count next (``mpi_call.run`` appends
 ``[P, program...]``), so this module IS that prefix::
@@ -190,13 +197,10 @@ GANG_MODULE: str = "hpcagent_bench.harness.mpi_gang"
 
 
 def launch_nodes(launcher: Sequence[str], ranks: int, env: Mapping[str, str] | None = None) -> int | None:
-    """Nodes a ``ranks``-rank launch through ``launcher`` is placed on, or None when it is not ours.
-
-    The gang fixes placement per P (:func:`placement`) from the environment the launch inherits --
-    ``os.environ`` overlaid with ``env``, the way ``mpi_call.launch`` builds it -- so this is the
-    SAME placement :func:`srun_argv` hands srun, read at launch time. Any other launcher places the
-    ranks itself and reports nothing, and a gang that cannot place ``ranks`` (no nodelist, ranks
-    that do not fill whole nodes) fails that launch; both are None, never a guess."""
+    """Nodes a ``ranks``-rank launch through ``launcher`` is placed on, or None when not ours. Uses the inherited
+    environment overlaid with ``env`` (as ``mpi_call.launch`` builds it) and the same per-P placement as
+    :func:`srun_argv`; other launchers place themselves and return None.
+    """
     if GANG_MODULE not in launcher:
         return None
     environ = {**os.environ, **{k: str(v) for k, v in (env or {}).items()}}
@@ -208,12 +212,10 @@ def launch_nodes(launcher: Sequence[str], ranks: int, env: Mapping[str, str] | N
 
 
 def srun_argv(gang: Gang, ranks: int, program: Sequence[str], time_limit_s: float, name: str) -> list[str]:
-    """The one srun that starts ``program`` on ``ranks`` ranks of ``gang``.
-
-    ``name`` is the request id, and naming the STEP after it is what lets the relay find the step
-    again (``squeue -s``) and ``scancel`` it: killing the local srun client leaves the ranks it
-    started on the other nodes running. Slurm ignores ``SLURM_JOB_NAME`` inside an allocation, so
-    the name has to ride on the argv."""
+    """The one srun starting ``program`` on ``ranks`` ranks of ``gang``. ``name`` is the request id and names the step
+    so the relay can find and ``scancel`` it; Slurm ignores ``SLURM_JOB_NAME`` inside an allocation, so it rides on
+    argv.
+    """
     nodes, per_node = placement(ranks, gang.ranks_per_node)
     if nodes > len(gang.nodes):
         raise ValueError(f"{ranks} ranks need {nodes} node(s); the gang owns {len(gang.nodes)}")
@@ -255,9 +257,9 @@ def parse_argv(argv: Sequence[str]) -> tuple[int, list[str]]:
 
 
 def relay_env_prefix(environ: Mapping[str, str]) -> list[str]:
-    """``env K=V ...`` carrying the judge's environment into the ranks: the relay's srun exports the
-    batch host's environment, not the judge container's. Slurm and PMI variables stay out -- each
-    rank's own come from the step that starts it -- and so does the judge's narrowed device view."""
+    """``env K=V ...`` carrying the judge environment into ranks because the relay's srun exports the batch host
+    environment. Slurm/PMI variables and the judge's narrowed device view stay out.
+    """
     # The judge narrowed ITS OWN device view to a grading slot; the ranks must see the whole node so the
     # driver's local-rank binding can pick GPU 0..3. The fault file is the judge's, never a rank's.
     dropped = {*osinfo.VISIBLE_DEVICE_ENV, LAUNCH_FAULT_ENV, LAUNCH_TIMEOUT_ENV}
@@ -266,10 +268,9 @@ def relay_env_prefix(environ: Mapping[str, str]) -> list[str]:
 
 
 def relay_is_stale(directory: Path, now: float, since: float) -> bool:
-    """True when the relay's heartbeat is older than :data:`HEARTBEAT_S`.
-
-    A relay that has not published one yet counts from ``since``, the moment this launch was
-    handed over: a judge that submits between two of the relay's passes is not a dead relay."""
+    """True when the relay heartbeat is older than :data:`HEARTBEAT_S`; one not yet published counts from ``since``
+    (launch handoff).
+    """
     try:
         beat = (directory / RELAY_ALIVE).stat().st_mtime
     except OSError:
@@ -283,12 +284,10 @@ def request_id() -> str:
 
 
 def relay_call(directory: Path, ident: str, cmd: Sequence[str], timeout: float, poll_s: float = 0.5) -> int:
-    """Hand ``cmd`` to the host-side relay (hpcagent_bench/cluster/gang_relay.py) and wait for its exit
-    status, touching the heartbeat meanwhile; the step's output is replayed to ours.
-
-    The wait is bounded: the step's own ``--time`` is ``timeout`` plus a minute, so past
-    :data:`RC_WAIT_SLACK_S` beyond it there is nothing left to wait for. Giving up stops the
-    heartbeat, which is what makes the relay cancel the step."""
+    """Hand ``cmd`` to the host-side relay (``hpcagent_bench/cluster/gang_relay.py``), wait for exit status while
+    touching the heartbeat, and replay step output. Wait is bounded by step ``--time`` plus :data:`RC_WAIT_SLACK_S`;
+    giving up stops the heartbeat so the relay cancels the step.
+    """
     directory.mkdir(parents=True, exist_ok=True)
     base = directory / ident
     alive = base.with_name(base.name + ".alive")

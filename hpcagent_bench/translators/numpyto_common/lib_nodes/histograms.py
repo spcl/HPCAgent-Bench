@@ -25,15 +25,9 @@ def expand_bincount(
     shape_table: dict[str, tuple[str, ...]],
     kwargs: list[ast.keyword] | None = None,
 ) -> list[ast.stmt]:
-    """``out = np.bincount(idx, weights=w, minlength=M)`` -> zero ``M`` slots, then scatter-add.
-
-    numpy sizes the result ``max(minlength, idx.max() + 1)``, and the second term is data. ``M`` is
-    the only sound choice here: every corpus caller assigns the result into a buffer of exactly that
-    extent, so an index at or past ``M`` would make numpy return a LONGER array and the assignment
-    itself would raise. Without ``minlength`` the extent is genuinely undecidable, so decline.
-
-    Duplicate indices ACCUMULATE (this is the histogram, not a fancy store), which is why the body
-    is ``+=`` and not a last-write-wins store.
+    """``out = np.bincount(idx, weights=w, minlength=M)`` -> zero ``M`` slots then scatter-add
+    (duplicates accumulate). Requires ``minlength`` (otherwise extent is data-dependent) and
+    bins are sized ``M``.
     """
     if not args:
         raise NotImplementedError("np.bincount needs an index operand")
@@ -81,19 +75,11 @@ def expand_histogram(
     local_dtypes: dict[str, str] | None = None,
     fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
 ) -> list[ast.stmt]:
-    """``hist = np.histogram(a, bins[, range=(lo, hi)][, weights=w])[0]``; ``density=`` is refused.
-    Implements the numpy histogram contract: if ``range`` is None, lo/hi come
-    from an inline min/max pass; if ``weights=w`` is given, each element
-    contributes ``w[i]`` instead of 1.0. Bin index: ``min(bins - 1, max(0, (a[i]
-    - lo) * bins // (hi - lo)))`` -- the clamp is required because numpy's last
-    bin is closed (``[edges[-2], edges[-1]]`` includes the right endpoint,
-    unlike every other half-open bin) -- then WALKED ONE STEP against the
-    materialised bin edges, which is what makes it equal to numpy's answer
-    rather than merely close to it (see the edge block below).
+    """``hist = np.histogram(a, bins[, range][, weights])[0]``; ``density=`` refused.
 
-    Supported call shapes (positional + keyword): ``np.histogram(a, bins)``,
-    ``np.histogram(a, bins, weights=w)``, ``np.histogram(a, bins, lo, hi)``,
-    ``np.histogram(a, bins, lo, hi, weights=w)``.
+    lo/hi from ``range`` or an inline min/max pass; weights replace the 1.0 count. Bin index is
+    ``min(bins - 1, max(0, (a[i] - lo) * bins // (hi - lo)))`` (last bin closed), then walked
+    one step against the materialised edges to match numpy exactly.
     """
     kwargs = kwargs or []
     if any(k.arg == "density" for k in kwargs):
@@ -172,17 +158,11 @@ def expand_histogram(
         )
     ]
     out.append(range_for("__bi", [bins], zero_body))
-    # numpy's bin is defined by its EDGE ARRAY, not by the closed form below: it truncates the
-    # same index and then walks it one step against linspace's edges. The two round apart --
-    # probing every edge and one ulp either side, the closed form alone puts 248 of 3005 probes
-    # one bin over at bins=1000. The edges are therefore rebuilt with linspace's own arithmetic
-    # and in numpy's edge dtype (the sample's if float, else float64), one rounding per statement -- which is why ``step``
-    # is parked in the buffer rather than left in a scalar a backend may evaluate wider. Only
-    # edges 0..bins-1 are read (the walk up stops at bins-1), hence no top edge.
-    #
-    # Named after the histogram it belongs to rather than from a running counter: a counter is
-    # process-global, so the name would depend on how many kernels the interpreter emitted first
-    # and two emitter runs would not agree byte for byte.
+    # numpy's bin is defined by its EDGE ARRAY: truncate the index, then walk one step against
+    # linspace's edges rebuilt with linspace's arithmetic and numpy's edge dtype (one rounding
+    # per statement; ``step`` is parked in a buffer so a backend cannot widen it). Only edges
+    # 0..bins-1 are read. Named after the histogram, not a process-global counter, so emitted
+    # names are deterministic.
     edges_name = f"__hedge_{target.id}"
     step_name = f"__hstep_{target.id}"
     bins_dim = ast.unparse(bins)
@@ -230,10 +210,8 @@ def expand_histogram(
             ],
         )
     )
-    # Per-element binning. Bin index (truncated via ``int()``):
-    #   bidx = min(bins - 1, max(0, int((a[i] - lo) * bins / (hi - lo))))
-    # FloorDiv is wrong here since numerator/denominator are real-valued; numpy
-    # uses floor(real_div), same as int(positive_real_div) for nonneg values.
+    # Per-element binning: ``bidx = min(bins - 1, max(0, int((a[i] - lo) * bins / (hi - lo))))``
+    # (real division, not FloorDiv; truncated via int()).
     a_i = ast.Subscript(value=name_(a.id), slice=name_("__hi"), ctx=ast.Load())
     bin_idx = ast.Call(
         func=name_("int"),

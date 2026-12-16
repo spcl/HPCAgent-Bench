@@ -8,8 +8,8 @@ import pytest
 
 from hpcagent_bench import osinfo
 
-#: rocminfo on an MI300A APU: the CPU agent carries the accelerator's marketing name too, so only the
-#: agent's Device Type tells the GPU apart.
+#: rocminfo on an MI300A APU: the CPU agent carries the accelerator's marketing name too, so only the agent's Device
+#: Type tells the GPU apart.
 ROCMINFO_MI300A = """*******
 Agent 1
 *******

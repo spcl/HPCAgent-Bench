@@ -43,15 +43,9 @@ def matmul_result_shape(
     dim_aliases: dict[str, str] | None = None,
     shape_table: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[str, ...] | None:
-    """``A @ B``'s result shape under numpy broadcasting rules. Supports 1-D x
-    2-D / 2-D x 1-D / 2-D x 2-D; batched ``(*batch, m, k) @ (k, n) -> (*batch,
-    m, n)`` (rank(a) >= 3, rank(b) == 2) and its mirror (rank(a) == 2, rank(b)
-    >= 3); and both-batched ``(*batch, m, k) @ (*batch, k, n) -> (*batch, m,
-    n)`` when both ranks are >= 3 and share the same leading batch dims.
-
-    Dimension agreement goes through :func:`dims_agree` rather than ``==``: the two operands'
-    tokens come from different vocabularies (a body local vs an ``init.shapes`` symbol), so string
-    identity declines contractions whose extents match. ``dim_aliases`` is what reconciles them.
+    """``A @ B``'s result shape under numpy broadcasting: 1-D/2-D combinations, one-batched and
+    both-batched matmul. Dimension agreement goes through :func:`dims_agree`; ``dim_aliases``
+    reconciles vocabularies.
     """
     # Normalise first: a PARAMETER's shape arrives as a list and a hoisted temp's as a tuple, so the
     # ``a_shape[:-2] == b_shape[:-2]`` batch test below was comparing a list against a tuple and
@@ -92,15 +86,8 @@ def hoist_matmul(
     dim_aliases: dict[str, str] | None = None,
     blas: bool = False,
 ) -> tuple[str | None, list[ast.stmt]]:
-    """Hoist a ``lhs @ rhs`` subexpression to a fresh temp array. Returns
-    ``(temp_name, pre_stmts)``: caller substitutes ``temp_name`` for the matmul
-    expression and prepends ``pre_stmts`` before the enclosing assignment.
-    ``None`` signals an unsupported form (caller falls through to
-    ``NotImplementedError``).
-
-    Handles slice operands ``A[i, :j] @ A[:j, j]`` by lowering to a scalar
-    accumulator loop (dot-product form) when both operands have 1-D iteration
-    extent.
+    """Hoist a ``lhs @ rhs`` subexpression to a fresh temp array; returns ``(temp_name, pre_stmts)``
+    or ``None`` for an unsupported form. Slice operands lower to a scalar accumulator loop.
     """
     l_ext = iter_extent_of(matmul.left, shape_table)
     r_ext = iter_extent_of(matmul.right, shape_table)
@@ -134,10 +121,8 @@ def hoist_matmul(
     temp_arrays[temp] = result_shape
     shape_table[temp] = result_shape
 
-    # Batched matmul ``(*batch, m, k) @ (k, n) -> (*batch, m, n)``: wrap a plain
-    # 2-D matmul body in a loop nest over the batch dims, indexing the LHS by
-    # ``[*batch, m, k]`` and writing the temp by ``[*batch, m, n]``. Same shape
-    # for ``(m, k) @ (*batch, k, n)``.
+    # Batched matmul: wrap a plain 2-D matmul body in batch loops, indexing LHS by
+    # ``[*batch, m, k]`` and temp by ``[*batch, m, n]``.
     if (
         (len(a_shape) >= 3 and len(b_shape) == 2)
         or (len(a_shape) == 2 and len(b_shape) >= 3)
@@ -151,11 +136,8 @@ def hoist_matmul(
         m, k = a_shape
         unused, n = b_shape
         if blas:
-            # A bare Expr, NOT an assignment to the temp: an ``Assign`` whose target is an array is
-            # what the later elementwise/slice passes wrap in an iteration nest, which turned the
-            # gemm into a per-element call indexing its own operands. The allocation marker ahead of
-            # it carries what the assignment was needed for -- it stores to ``temp``, so the buffer
-            # is malloc'd and the name is never mistaken for a free one to promote to a parameter.
+            # A bare Expr, NOT an assignment to the temp: an Assign to an array gets wrapped in an
+            # iteration nest by later passes. The allocation marker ahead carries the store/declaration.
             gemm = ast.Call(
                 func=name_(BLAS_GEMM_MARKER),
                 args=[
@@ -294,9 +276,7 @@ def hoist_matmul(
 def named_batched_matmul(
     a_name_b: str, b_name_b: str, a_shape: Sequence[str], b_shape: Sequence[str], temp: str, ctr: int
 ) -> tuple[str | None, list[ast.stmt]]:
-    """Batched ``(*batch, m, k) @ (k, n) -> (*batch, m, n)`` of two Names (and ``(m, k) @ (*batch, k, n)``,
-    and both batched): a plain 2-D matmul body in a loop nest over the batch dims, indexing each
-    batched operand by ``[*batch, ...]`` and writing the temp by ``[*batch, m, n]``."""
+    """Batched matmul of two Names (or one batched): 2-D matmul body in batch loops with ``[*batch, ...]`` indexing."""
     # Which side(s) carry the batch dims. Both-batched broadcasts the SAME
     # batch index into both operands; one-sided indexes only that operand.
     a_batch = len(a_shape) >= 3
@@ -518,10 +498,7 @@ def scalarised_batched_matmul(
     temp_arrays: dict[str, tuple[str, ...]],
     temp_counter: list[int],
 ) -> tuple[str | None, list[ast.stmt]]:
-    """The batched counterpart of :func:`scalarised_matmul`. The bare-Name batched path reads both
-    operands' declared shapes, so it declines the moment one is an expression (``xg_flat @
-    wg[:, :, ky, kx]``); extents come from ``iter_extent_of`` here, which reads through the
-    slice."""
+    """Batched counterpart of :func:`scalarised_matmul`; extents via :func:`iter_extent_of` so expression operands (``wg[:, :, ky, kx]``) resolve through slices."""
     # Both operands batched must agree on the batch RANK: numpy would broadcast a mismatch,
     # and the bare-Name path below does not model that either. Refuse rather than guess.
     if len(l_ext) >= 3 and len(r_ext) >= 3 and len(l_ext) != len(r_ext):
@@ -648,10 +625,7 @@ class MatmulHoister(ast.NodeTransformer):
             )
             if temp is not None:
                 self.pre_stmts.extend(self.prepend_alloc_markers(stmts))
-                # Propagate complex dtype across the matmul: if
-                # either operand carries a complex tag (or a complex
-                # Constant somewhere in the subtree), tag the matmul
-                # temp ``__mm<n>`` so its decl is the right C type.
+                # Tag the matmul temp complex when either operand has a complex tag/literal.
                 for sub in walk_nodes(node):
                     if isinstance(sub, ast.Constant) and isinstance(sub.value, complex):
                         self.local_dtypes[temp] = "complex128"
@@ -665,13 +639,9 @@ class MatmulHoister(ast.NodeTransformer):
         return node
 
     def blas_eligible(self, node: ast.BinOp) -> bool:
-        """True when both operands are real floats of the kernel's own width, so a BLAS gemm computes
-        the same contraction.
-
-        Integer, boolean and complex matmuls have no real-BLAS equivalent and keep the loop nest; complex
-        ones reach the gemm of a ``blas_complex`` target. A complex literal anywhere in the subtree counts,
-        matching how the caller tags the temp. A real operand next to a complex one reaches the gemm too: Fortran's
-        MATMUL takes it as is, the C emitter widens the real operand to complex first (``emit_widened_gemm``).
+        """True when both operands are real floats of the kernel width. Integer/boolean matmuls keep the
+        loop nest; complex operands reach a ``blas_complex`` gemm, and a real operand next to a
+        complex one is widened.
         """
         for sub_node in walk_nodes(node):
             if isinstance(sub_node, ast.Constant) and isinstance(sub_node.value, complex) and not self.blas_complex:
@@ -687,19 +657,10 @@ class MatmulHoister(ast.NodeTransformer):
         return True
 
     def materialise_call_operands(self, node: ast.BinOp) -> ast.BinOp:
-        """Spill a CALL-valued matmul operand to a temp array, so the hoister sees a bare Name.
+        """Spill a CALL-valued matmul operand to a temp array so the hoister sees a bare Name.
 
-        ``relu_self_attention`` writes ``np.maximum(scores, 0.0) @ v``. The elementwise call has a
-        perfectly well-defined extent, but the loop nest below indexes its operands by name, so the
-        matmul was declined -- and a declined matmul reaches slice fusion, where scalarising it
-        would drop the contraction. Materialising is what numpy does anyway; the guard downstream
-        stays exactly as strict.
-
-        Two things are deliberately left alone, on the same principle -- do not reroute what
-        already lowers. A ``Subscript`` operand has its own slice-aware path, and a RANK-1 operand
-        reaches the scalar dot-product form, which reads a call operand happily via
-        ``iter_extent_of``; spilling either would trade a working lowering for an extra temp
-        array and a copy loop.
+        A Subscript operand (slice-aware path) and a rank-1 operand (scalar dot-product form)
+        are left alone.
         """
         left, right = node.left, node.right
         for side in ("left", "right"):
@@ -722,13 +683,8 @@ class MatmulHoister(ast.NodeTransformer):
         return ast.BinOp(left=left, op=ast.MatMult(), right=right)
 
     def prepend_alloc_markers(self, stmts: Sequence[ast.stmt]) -> list[ast.stmt]:
-        """Prepend a ``__hpcagent_bench_zeros__()`` allocation marker for each array
-        temp written in ``stmts`` (first-write order). A matmul/column-slice
-        temp whose shape depends on a body-computed scalar (gmres ``n``/``m``)
-        can't be malloc'd at fn-top -- the marker defers its malloc to this
-        site, which always follows the scalar's assignment. For a
-        param-shaped temp already malloc'd at fn-top the marker is a no-op, so
-        prepending one unconditionally is safe.
+        """Prepend a ``__hpcagent_bench_zeros__()`` allocation marker for each temp written in ``stmts``
+        (first-write order), deferring malloc after body-computed scalars.
         """
         seen: list[str] = []
         for s in stmts:
@@ -747,35 +703,21 @@ class MatmulHoister(ast.NodeTransformer):
         return [*(alloc_marker(n) for n in seen), *stmts]
 
     def try_hoist_sparse_matmul(self, node: ast.BinOp) -> tuple[str, list[ast.stmt]] | None:
-        """Route ``A @ B`` through the sparse emitter when an operand carries a
-        sparse layout. Returns ``(temp_name, stmts)`` for the fresh result
-        temp, or ``None`` when neither operand is sparse (dense path handles
-        it).
+        """Route ``A @ B`` through the sparse emitter when an operand is sparse; returns
+        ``(temp_name, stmts)`` or ``None`` when both are dense.
 
-        Type algebra (raises ``NotImplementedError`` on unsupported combos, so
-        a clear failure surfaces at lowering rather than silent wrong
-        numerics): ``sparse @ dense``/``dense @ sparse`` -> **dense** (matvec
-        if the dense operand is 1-D, matmat -- CSR only for now -- if 2-D);
-        ``csr @ csr`` -> **dense** result temp (the surrounding ``alpha *
-        (A@B) + beta * C`` densifies it anyway, matching scipy's ``sparse @
-        sparse + dense``; a CSR-output Gustavson form exists separately for
-        pure-SpGEMM kernels); every other ``sparse @ sparse`` combo errors.
-        The hoister runs in the dense-accumulation context, so it always
-        densifies rather than emitting a CSR-output SpGEMM.
+        ``sparse @ dense`` / ``dense @ sparse`` -> dense (matvec for 1-D, matmat CSR-only for 2-D);
+        ``csr @ csr`` -> dense result temp; unsupported sparse/sparse combos raise
+        :class:`NotImplementedError`.
         """
         if not self.sparse:
             return None
-        # A sparse operand is always a bare logical Name (slicing a CSR buffer
-        # set is unsupported). When exactly one operand is sparse and the other
-        # is a non-Name dense expression -- e.g. GMRES's column slice ``A @
-        # Q[:, k]`` -- materialise the dense operand into a fresh temp array so
-        # the SpMV/SpMM expanders (which require a declared dense array) can
-        # consume it.
+        # A sparse operand is always a bare logical Name; when one side is sparse and the other a
+        # non-Name dense expression (``A @ Q[:, k]``), materialise the dense side into a temp
+        # array so the SpMV/SpMM expanders get a declared dense array.
         pre: list[ast.stmt] = []
-        # Sparse TRANSPOSE matvec ``A.T @ x`` (bicg's ``A.T @ p_tilde``): A's
-        # CSR buffers are exactly A.T's CSC buffers (and vice versa), and COO
-        # transposes by swapping row/col roles -- so a transpose reuses the
-        # same physical buffers under the dual format, no extra data.
+        # Sparse transpose matvec ``A.T @ x``: CSR buffers are exactly A.T's CSC buffers (and
+        # vice versa); COO transposes by swapping row/col roles.
         tr = self.transpose_sparse_desc(node.left)
         if tr is not None and isinstance(node.right, ast.Name) and node.right.id not in self.sparse:
             td, transposed = tr
@@ -887,15 +829,9 @@ class MatmulHoister(ast.NodeTransformer):
     def materialise_dense_operand(
         self, expr: ast.expr, max_rank: int | None = None
     ) -> tuple[str | None, list[ast.stmt]]:
-        """Copy a non-Name dense matmul operand into a fresh temp array, so the consumer -- which
-        requires a *declared* array -- sees a bare Name. Two callers want this: the SpMV/SpMM
-        expanders, for a column slice like ``Q[:, k]`` in ``A @ Q[:, k]``, and the dense hoister,
-        for a call-valued operand like ``np.maximum(scores, 0.0) @ v``. Returns ``(temp_name,
-        stmts)`` filling the temp, or ``(None, [])`` when the extent doesn't resolve.
-
-        ``max_rank`` bounds what is accepted. The sparse path passes 1 on purpose: a 2-D dense
-        slice on the sparse side (SpMM with a sliced RHS) must fall through and fail loudly rather
-        than emit wrong shapes.
+        """Copy a non-Name dense matmul operand into a fresh temp array so the consumer sees a declared
+        bare Name; returns ``(temp_name, stmts)`` or ``(None, [])`` when the extent does not
+        resolve. ``max_rank`` bounds acceptance (sparse path passes 1).
         """
         ext = iter_extent_of(expr, self.shape_table)
         if not ext:
@@ -928,20 +864,11 @@ class MatmulHoister(ast.NodeTransformer):
 
     def transpose_sparse_desc(self, operand: ast.expr) -> tuple[SparseArrayDesc, bool] | None:
         """If ``operand`` is ``A.T`` for a sparse ``A``, return ``(desc, transposed)`` describing
-        ``A.T`` so the matvec dispatcher emits ``A.T @ x`` directly; ``None`` otherwise.
+        ``A.T`` for the matvec dispatcher; ``None`` otherwise.
 
-        Two kinds of transpose, and the flag says which:
-
-        * **relabelled** (``transposed=False``) -- CSR's buffers ARE its transpose's CSC buffers
-          (and vice versa), and COO transposes by swapping the row/col roles. The descriptor alone
-          carries the transpose, so the forward per-format matvec is correct as-is.
-        * **access-transposed** (``transposed=True``) -- DIA and BCSR have no dual descriptor over
-          the same buffers (negating DIA's offsets re-keys its data columns; BCSR would need
-          indptr/indices rebuilt over block columns AND every block transposed). The format stays
-          put and the ``*_t`` matvec transposes the ACCESS instead.
-
-        ``logical_shape`` is reversed either way, so the caller sizes the result temp off the
-        transpose's own row count without knowing which kind it got.
+        ``transposed=False`` for formats whose buffers carry the transpose (CSR/CSC/COO);
+        ``transposed=True`` for DIA/BCSR, which stay put and use a transposed access. ``logical_shape``
+        is reversed either way.
         """
         if not (
             isinstance(operand, ast.Attribute)
@@ -1003,16 +930,8 @@ class MatmulHoister(ast.NodeTransformer):
     def sparse_matvec(
         self, sp_desc: SparseArrayDesc, dense_name: str, temp: str, transposed: bool = False
     ) -> list[ast.stmt]:
-        """Build the per-format matvec loop nest filling 1-D ``temp``.
-
-        Derives each format's extra size symbols from the sparse
-        descriptor's logical shape + physical buffer shapes, then calls
-        the matching dispatcher in ``sparse_emit``.
-
-        ``transposed`` marks the DIA/BCSR ``A.T @ x`` case, where the descriptor is A's own
-        (only its logical shape is reversed) and the ``*_t`` dispatcher transposes the access --
-        see :meth:`transpose_sparse_desc`. Every other format arrives already relabelled, so a
-        forward matvec on the dual descriptor is the transpose.
+        """Build the per-format matvec loop nest filling 1-D ``temp`` from descriptor and buffer shapes.
+        ``transposed`` selects the ``*_t`` dispatcher for DIA/BCSR whose descriptor stays forward.
         """
         from hpcagent_bench.translators.numpyto_common import sparse_emit as se
 
@@ -1048,10 +967,8 @@ class MatmulHoister(ast.NodeTransformer):
             # njd = len(jd_ptr) - 1
             jdlen = self.buffer_extent(bufs, "jd_ptr", 0)
             njd = f"({jdlen}) - 1" if jdlen else "0"
-            # The dispatcher uses a sorted-order scratch accumulator but relies
-            # on the caller to declare it (see expand_matmul_jds_* docstring):
-            # register it as a fresh (n_rows,) local so the emitter allocates
-            # it -- the dispatcher zeroes it itself.
+            # Register the JDS sorted-order scratch accumulator as a fresh ``(n_rows,)`` local so the
+            # emitter allocates it (the dispatcher zeroes it itself).
             if self.temp_arrays.get("__jds_y_perm", (n_rows,)) != (n_rows,):
                 raise NotImplementedError("JDS matvecs of different row counts share one sorted-order scratch")
             self.temp_arrays["__jds_y_perm"] = (n_rows,)

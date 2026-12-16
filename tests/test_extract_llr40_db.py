@@ -58,8 +58,8 @@ def test_the_db_reads_back_as_the_rows_the_csv_holds(tmp_path: pathlib.Path) -> 
 
 
 def test_a_missing_numeric_cell_is_null_and_a_missing_text_cell_stays_empty(tmp_path: pathlib.Path) -> None:
-    """``packet`` is "" for the CONTROL setup -- a value, which every reader takes as the control -- so
-    the empty-to-NULL rule is confined to the numeric columns."""
+    """``packet`` is "" for the CONTROL setup -- a value, which every reader takes as the control -- so the
+    empty-to-NULL rule is confined to the numeric columns."""
     db = tmp_path / "obs.db"
     extract_llr40.write_db(db, extract_llr40.OBSERVATION_FIELDS, ROWS)
     with connect(db) as conn:

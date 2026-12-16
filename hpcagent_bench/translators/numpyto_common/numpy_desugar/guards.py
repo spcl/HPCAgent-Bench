@@ -28,12 +28,7 @@ __all__ = [
 
 
 class SpliceErrstate(RewritePass):
-    """``with np.errstate(<flags>): <body>`` -> ``<body>``.
-
-    ``errstate`` changes only how numpy reports an invalid operation, never the value; the native
-    backends do not report at all, and pythran rejects ``with``. Other context managers may own a
-    resource and are left standing.
-    """
+    """``with np.errstate(<flags>): <body>`` -> ``<body>`` (only affects numpy reporting, never values; pythran rejects ``with``). Other context managers stay."""
 
     __slots__ = ()
 
@@ -73,10 +68,9 @@ def validates_metadata(test: ast.expr) -> bool:
 
 
 class DropGuards(RewritePass):
-    """``raise ...`` / ``assert ...`` -> ``pass``; ``pass`` keeps an otherwise-empty ``if`` body valid.
-
-    Sound for a validation guard: kernels run on oracle-validated inputs. A guard on data (a CG breakdown, a sanity
-    check) can fire on such inputs, so ``keep_data`` keeps it, with a constant message, for a backend that can raise."""
+    """``raise``/``assert`` -> ``pass`` (validation guards never fire on validated inputs);
+    ``keep_data`` keeps data-dependent guards with a constant message.
+    """
 
     __slots__ = ("data_tests", "keep_data")
 
@@ -117,10 +111,7 @@ class DropGuards(RewritePass):
 
 
 class DropValidationGuards(ast.NodeTransformer):
-    """Remove ``if <cond>: raise/assert`` entirely, condition included.
-
-    The condition (``.ndim`` / ``.flags.c_contiguous`` / ``.dtype``) is often unemittable. Fires only
-    when the body is all raise/assert/pass with no else; inputs are oracle-validated, so it never fires."""
+    """Remove ``if <cond>: raise/assert`` entirely (condition is often unemittable); fires only when body is all raise/assert/pass with no else."""
 
     __slots__ = ()
 
@@ -147,10 +138,7 @@ ISSUBDTYPE_CATEGORY: dict[str, set] = {
 
 
 class IssubdtypeFold(ast.NodeTransformer):
-    """``np.issubdtype(<expr>.dtype | np.<dtype>, np.<category>)`` -> ``True``/``False`` from the known kind.
-
-    The backends cannot evaluate ``np.issubdtype``; folding lets :class:`DeadBranchElim` drop the branch.
-    Left verbatim when the kind or category is unknown."""
+    """``np.issubdtype(<expr>.dtype | np.<dtype>, np.<category>)`` -> constant from known kind, letting DeadBranchElim drop branches; unknown left verbatim."""
 
     __slots__ = ("changed", "dtypes")
 
@@ -242,19 +230,13 @@ def symbolic_eq_test(node: ast.expr) -> bool:
 
 
 class BoolOpIfToChain(RewritePass):
-    """``if A or B: body`` -> ``if A: body elif B: body``; ``if A and B: body`` ->
-    ``if A: (if B: body)``.
+    """``if A or B: body`` -> ``if A: body elif B: body``; ``if A and B: body`` -> nested ifs.
 
-    dace's ``RewriteSympyEquality`` returns a bare ``sympy.Eq``/``Ne`` for a symbolic comparison; inside
-    a ``BoolOp.values`` list ``generic_visit`` tries to iterate it and fails, while as ``If.test`` it
-    works. So no such comparison may stay a direct child of a ``BoolOp``.
-
-    Sound: short-circuit order is preserved (each operand evaluated at most once, in order, under the
-    same condition), and the cloned bodies sit in mutually exclusive branches, so at most one runs.
-
-    Left alone: an ``and`` with an ``else`` (would clone the else per level), a disjunction wider than
-    :data:`BOOLOP_CLONE_MAX`, and a test with no bare ``==``/``!=`` (keeps :class:`DeadBranchElim`'s
-    whole-BoolOp fold)."""
+    Keeps symbolic comparisons out of ``BoolOp`` (dace's sympy Eq cannot iterate there) while
+    preserving short-circuit order and evaluating each operand at most once. Leaves an ``and``
+    with ``else``, a disjunction wider than :data:`BOOLOP_CLONE_MAX`, and tests with no bare
+    ``==``/``!=`` alone.
+    """
 
     __slots__ = ()
 

@@ -19,8 +19,8 @@ def shifted(a: dace.int64[N], out: dace.int64[N, FANOUT]) -> None:
 
 def test_an_unparsed_program_still_values_its_closure_arrays() -> None:
     """A base SDFG loaded from the .cache skips the parse that sets ``program.resolver``, so
-    cp2k_density_matrix_trs4's ``np.arange(3, dtype=np.int64)`` argument was never bound and the
-    GPU canonicalize column died on "Missing program argument"."""
+    cp2k_density_matrix_trs4's ``np.arange(3, dtype=np.int64)`` argument was never bound and the GPU canonicalize
+    column died on "Missing program argument"."""
     declared = set(dace.program(shifted).to_sdfg().arglist())
     lifted = {name for name in declared if name.startswith("__g_")}
     assert lifted, "fixture precondition: the arange is lifted into the signature"

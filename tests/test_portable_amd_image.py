@@ -1,12 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The AMD judge + agent images are ONE portable build for every AMD partition.
-
-Device code for every gpu_arch.env AMD target and cpu_target.env's baseline CPU target, so the
-image built on an mi300 node also runs on mi200. The per-partition part is only the EDF, which
-renders the partition's arch for run-time JIT builds. The GPU arch table and the runtime check are
-tests/test_gpu_arch_table.py.
-"""
+"""The AMD judge + agent images are ONE portable build for every AMD partition. Device code for every gpu_arch.env
+AMD target and cpu_target.env's baseline CPU target, so the image built on an mi300 node also runs on mi200."""
 
 import pathlib
 import platform
@@ -211,8 +206,8 @@ def test_a_release_freezes_every_edf_on_an_image_no_promote_moves(tmp_path: path
 
 @pytest.mark.parametrize(("role", "target"), [("judge-agent-amd", "agent"), ("judge", "judge")])
 def test_promote_moves_each_candidate_over_its_live_name(tmp_path: pathlib.Path, role: str, target: str) -> None:
-    """The verified candidate and its sidecars become the live files, and the EDFs of every row that
-    mounts that image (its partition and mlscale views) are rendered onto it."""
+    """The verified candidate and its sidecars become the live files, and the EDFs of every row that mounts that
+    image (its partition and mlscale views) are rendered onto it."""
     ce, edf_dir = tmp_path / "ce", tmp_path / "edf"
     ce.mkdir()
     edf_dir.mkdir()

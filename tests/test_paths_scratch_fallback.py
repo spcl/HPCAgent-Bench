@@ -1,11 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""hpcagent_bench.paths: the one Python-side fallback for "no $SCRATCH" (repo_root,
-scratch_or_repo, scratch_root's own fallback branch).
-
-When $SCRATCH is unset the answer is $HPCAGENT_BENCH_REPO if a caller resolved one, else this
-checkout's own root (paths.ROOT).
-"""
+"""hpcagent_bench.paths: the one Python-side fallback for "no $SCRATCH" (repo_root, scratch_or_repo, scratch_root's
+own fallback branch)."""
 
 import pathlib
 
@@ -54,7 +50,6 @@ def test_scratch_root_lands_under_scratch_when_set(monkeypatch: pytest.MonkeyPat
         # A container or CI box with no $SCRATCH lands under the checkout it is actually running from, not a guess at
         # the invoking user's home (~/.cache/<name>).
         pytest.param("/some/checkout", pathlib.Path("/some/checkout/.cache/hpcagent_sizing"), id="a-resolved-checkout"),
-        # No env var configured at all (a bare `pytest tests/` with no cluster session sourced) is still the
         # ROOT-relative default, not an error and not a guess at $HOME.
         pytest.param(None, paths.ROOT / ".cache" / "hpcagent_sizing", id="neither-variable-set"),
     ],

@@ -1,18 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The CSR x CSR -> CSR Gustavson expander, EXECUTED against scipy.
-
-``expand_matmul_csr_csr`` is ~200 lines of two-pass symbolic/numeric SpGEMM with a dense mark array
-doubling as an intrusive linked list. Nothing referenced it but its own dispatch-table entry: no test
-built its AST, let alone ran it, so a wrong sentinel or an off-by-one in the drain would have shipped
-silently. These build the emitted AST, execute it as Python, and compare against ``scipy``'s own
-``csr_matmul``.
-
-Running the AST rather than a compiled kernel is deliberate: it is the SAME statements the C and
-Fortran walkers consume, so an algorithmic bug is caught here, at the layer that owns it, without a
-toolchain in the loop. What this does NOT cover is the walker's lowering of those statements -- that
-belongs to the native oracle.
-"""
+"""The CSR x CSR -> CSR Gustavson expander, EXECUTED against scipy."""
 
 import ast
 from collections.abc import Callable
@@ -76,11 +64,7 @@ def run_(A: sp.csr_matrix, B: sp.csr_matrix) -> tuple[np.ndarray, np.ndarray, np
 
 
 def dense(A: sp.csr_matrix, B: sp.csr_matrix) -> tuple[np.ndarray, np.ndarray]:
-    """The emitted result densified, so the comparison does not depend on column order.
-
-    The expander drains columns in linked-list pop order, so C's columns are UNSORTED within a row
-    by design; comparing CSR triples directly would fail on a correct result.
-    """
+    """The emitted result densified, so the comparison does not depend on column order."""
     c_indptr, c_indices, c_data = run_(A, B)
     out = np.zeros((A.shape[0], B.shape[1]), dtype=np.float64)
     for i in range(A.shape[0]):
@@ -97,8 +81,8 @@ def rand(m: int, n: int, density: float, seed: int) -> sp.csr_matrix:
     ("shape_a", "shape_b", "density", "seed_a", "seed_b"),
     [
         *[((9, 7), (7, 11), 0.3, seed, seed + 100) for seed in range(5)],
-        # ``__csr_mark`` / ``__csr_acc`` are sized by cols(B), not the inner dimension: a scratch array
-        # sized off the wrong symbol would index out of bounds exactly here (inner >> cols).
+        # ``__csr_mark`` / ``__csr_acc`` are sized by cols(B), not the inner dimension: a scratch array sized off the
+        # wrong symbol would index out of bounds exactly here (inner >> cols).
         ((3, 40), (40, 4), 0.5, 11, 12),
     ],
     ids=[*[f"random_seed{seed}" for seed in range(5)], "wide_inner_dimension"],
@@ -112,8 +96,7 @@ def test_matches_scipy_on_random_matrices(
 
 
 def test_indptr_row_counts_match_the_distinct_columns_touched() -> None:
-    """PASS 1 counts nnz per row; PASS 2 drains that many. A disagreement corrupts every later row,
-    since PASS 2 writes from C_indptr[i] -- so pin the counts, not just the values."""
+    """PASS 1 counts nnz per row; PASS 2 drains that many."""
     A, B = rand(12, 8, 0.4, 7), rand(8, 9, 0.4, 8)
     unused, c_indptr = dense(A, B)
     ref = (A @ B).tocsr()
@@ -121,18 +104,16 @@ def test_indptr_row_counts_match_the_distinct_columns_touched() -> None:
 
 
 def test_empty_rows_produce_empty_output_rows() -> None:
-    # A row of A with no entries must leave C's row empty and NOT advance the write cursor;
-    # a mis-set __pos would spill the next row's values into it.
+    # A row of A with no entries must leave C's row empty and NOT advance the write cursor; a mis-set __pos would spill
+    # the next row's values into it.
     A = sp.csr_matrix(np.array([[1.0, 0.0], [0.0, 0.0], [0.0, 2.0]]))
     B = sp.csr_matrix(np.array([[3.0, 0.0], [0.0, 4.0]]))
     got, c_indptr = dense(A, B)
     np.testing.assert_allclose(got, (A @ B).toarray())
     assert c_indptr[2] == c_indptr[1], "empty row consumed output slots"
 
-    # The dense accumulator must SUM every contribution to a column, and the linked list must push that column
-    # exactly once: a push-per-contribution would emit duplicate entries whose row count then exceeds what PASS 1
-    # reserved. Every A row hits both B rows, and both B rows hit column 0, so column 0 of C accumulates two
-    # products through one list node.
+    # The dense accumulator must SUM every contribution to a column, and the linked list must push that column exactly
+    # once: a push-per-contribution would emit duplicate entries whose row count then exceeds what PASS 1 reserved.
     A = sp.csr_matrix(np.array([[1.0, 2.0], [3.0, 4.0]]))
     B = sp.csr_matrix(np.array([[5.0, 6.0], [7.0, 0.0]]))
     c_indptr, c_indices, unused = run_(A, B)

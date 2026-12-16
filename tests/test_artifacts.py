@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``hpcagent-bench runs``: one folder per episode of a synthetic run directory (loose files, ``workspaces.tar``,
-secrets beside them), restored exactly, indexed, verified, staged for an extension; nothing removed until the archive
-reads back equal."""
+secrets beside them), restored exactly, indexed, verified, staged for an extension."""
 
 import hashlib
 import io
@@ -96,8 +95,8 @@ def members(directory: pathlib.Path, name: str) -> set[str]:
 
 
 def test_pack_writes_one_folder_per_ended_episode_without_its_secrets_and_indexes_it(tmp_path: pathlib.Path) -> None:
-    """``episodes/<setup>/<label>/`` holds the logs, the rest of the worker directory and the workspace as three tars,
-    the transcript extract and ``episode.json``; no secret; the index states each member's sha256."""
+    """``episodes/<setup>/<label>/`` holds the logs, the rest of the worker directory and the workspace as three
+    tars, the transcript extract and ``episode.json``; no secret; the index states each member's sha256."""
     run = run_dir(tmp_path)
     (directory,) = artifacts.pack_run(run)
     assert directory == run / EPISODE_DIR
@@ -124,8 +123,8 @@ def test_pack_writes_one_folder_per_ended_episode_without_its_secrets_and_indexe
 
 
 def test_the_workspace_archive_keeps_text_and_libraries_and_lists_binary_data_it_omits(tmp_path: pathlib.Path) -> None:
-    """An agent's binary dumps (a 4.7 GB ``work/rap1q.bin`` in one SciComp episode) filled the workspace archives. They
-    go in no tar: ``episode.json`` lists each with its size and sha256. A library is kept, since a regrade links it."""
+    """An agent's binary dumps (a 4.7 GB ``work/rap1q.bin`` in one SciComp episode) filled the workspace archives.
+    They go in no tar: ``episode.json`` lists each with its size and sha256."""
     run = run_dir(tmp_path)
     dump = b"\0\1\2" * 4000
     library = b"\x7fELF\2\1\1" + b"\0" * 64
@@ -152,8 +151,7 @@ def test_a_local_git_clone_in_the_workspace_is_archived_whole_with_its_hard_link
     tmp_path: pathlib.Path,
 ) -> None:
     """A repo-layout agent runs ``git clone repo work``, which hard-links the clone's objects to the repo's. The tar
-    wrote the second name as a hard link, the read-back found no file under it and the pack of job 754888 stopped.
-    A resumed agent commits on in its clone, so ``.git`` is kept whole, binary objects and index included."""
+    wrote the second name as a hard link, the read-back found no file under it and the pack of job 754888 stopped."""
     run = run_dir(tmp_path)
     clone: dict[str, bytes] = {}
     for name, data in (GIT_OBJECTS | {"index": b"DIRC\0\0\0\2"}).items():
@@ -172,9 +170,8 @@ def test_a_local_git_clone_in_the_workspace_is_archived_whole_with_its_hard_link
         name: hashlib.sha256(data).hexdigest() for name, data in clone.items()
     }
 
-    # The same link read from ``workspaces.tar``: ``tar --create`` (data_guard.archive) writes a clone's second name
-    # of an object as a hard link; the pack copied it unchecked while it omitted its target, so the archive could
-    # not be unpacked.
+    # The same link read from ``workspaces.tar``: ``tar --create`` (data_guard.archive) writes a clone's second name of
+    # an object as a hard link; the pack copied it unchecked while it omitted its target.
     linked = run_dir(tmp_path, "linked")
     data = GIT_OBJECTS["objects/1c/9ce2"]
     first, second = f"{FOLDER}/repo/.git/objects/1c/9ce2", f"{FOLDER}/work/.git/objects/1c/9ce2"
@@ -194,8 +191,7 @@ def test_a_local_git_clone_in_the_workspace_is_archived_whole_with_its_hard_link
 
 def test_an_archive_with_a_hard_link_to_a_file_it_omitted_still_unpacks(tmp_path: pathlib.Path) -> None:
     """The archives packed before hard links were stored as files (92 repo-layout episodes) hold links to git objects
-    they omitted; unpacking one raised KeyError, so it could be neither restored nor resumed. The link goes with its
-    target; every other file is restored."""
+    they omitted; unpacking one raised KeyError, so it could be neither restored nor resumed."""
     directory = tmp_path / "episode"
     directory.mkdir()
     (directory / "episode.json").write_text(json.dumps({"worker": WORKER}))
@@ -220,8 +216,7 @@ def ended_second_episode(run: pathlib.Path) -> str:
 
 def test_an_episode_that_does_not_read_back_equal_stops_no_other_episode(tmp_path: pathlib.Path) -> None:
     """One episode's mismatch stopped job 754888's pack after 703 episodes: every later episode and run directory
-    stayed loose. The others are packed and their loose files go; the failing one keeps all of its; the pack still
-    fails at its end, naming it."""
+    stayed loose. The others are packed and their loose files go; the failing one keeps all of its."""
     run = run_dir(tmp_path)
     other = ended_second_episode(run)
     (directory, _) = artifacts.pack_run(run)
@@ -236,8 +231,8 @@ def test_an_episode_that_does_not_read_back_equal_stops_no_other_episode(tmp_pat
 def test_the_pack_verb_packs_every_run_directory_and_exits_nonzero_after_a_failing_one(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``runs pack`` over many run directories (pack.sbatch) goes on past one that fails, prints what failed and
-    what it packed, and exits 1 at the end, so the Slurm log shows the failure and nothing stays unpacked silently."""
+    """``runs pack`` over many run directories (pack.sbatch) goes on past one that fails, prints what failed and what
+    it packed, and exits 1 at the end, so the Slurm log shows the failure and nothing stays unpacked silently."""
     monkeypatch.setenv("SLURM_JOB_ID", "1")
     failing, fine = run_dir(tmp_path, "failing"), run_dir(tmp_path, "fine")
     (directory,) = artifacts.pack_run(failing)
@@ -253,8 +248,7 @@ def test_a_schema_2_archive_is_refused_by_pack_and_slimmed_in_a_copy_by_migrate(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The revision runs were packed as schema 2, binary data and all. A pack of such a run names ``results migrate``
-    and leaves it as it is. The migrated copy has its workspace tar without the binary data, listed under ``omitted``,
-    and every other file reads back."""
+    and leaves it as it is."""
     run = run_dir(tmp_path)
     dump = b"\0\1\2" * 4000
     (run / FOLDER / "work").mkdir(parents=True)
@@ -321,7 +315,7 @@ def test_a_pack_cut_off_before_it_indexed_its_folder_is_indexed_by_the_next_pack
     assert artifacts.verify_run(run) == []
 
     # A job killed mid-append leaves half a JSON line at the end of agent-folders.jsonl or the episode index; reading
-    # either raised on it, so no episode of the run could be packed, verified or restored again.
+    # either raised on it.
     torn = run_dir(tmp_path, "torn")
     with (torn / "agent-folders.jsonl").open("a") as log:
         log.write('{"episode_id": "exp-kimi-c.n1.p7')

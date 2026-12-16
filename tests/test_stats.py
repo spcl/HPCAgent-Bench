@@ -14,8 +14,7 @@ from hpcagent_bench.stats.summary import drop_outliers, median_ci
     ("sample", "expected"),
     [
         ([1.0, 1.0, 1.01, 0.99, 1.02, 0.98, 1.0, 1.0, 10.0], [10.0]),
-        # Tight cluster (MAD == 0 because >= half are identical) + one hiccup: the mean-abs-dev fallback still
-        # flags it.
+        # Tight cluster (MAD == 0 because >= half are identical) + one hiccup: the mean-abs-dev fallback still flags it.
         ([1.0] * 20 + [50.0], [50.0]),
     ],
     ids=["slow-hiccup", "mad-zero-fallback"],

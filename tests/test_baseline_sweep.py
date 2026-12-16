@@ -1,13 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``hpcagent-bench job baseline``: one compiler column over a tag, split over the tasks of a step.
-
-The kernels run through a STUB image interpreter whose ``-m hpcagent_bench.cli`` is a small script (a
-``run-framework`` that records one canon row, one that hangs, one that reports its rlimits), so no dace tree, build
-toolchain or benchmark registry is needed: what is tested is the sweep's own wiring -- the rank split, the wall
-and heap caps, the timeout row, the managed work dir (shard DB redirection, an earlier run's rows dropped, the
-build tree cleared) and the tag resolution -- not ``run-framework``'s row correctness.
-"""
+"""``hpcagent-bench job baseline``: one compiler column over a tag, split over the tasks of a step."""
 
 import contextlib
 import dataclasses
@@ -75,8 +68,8 @@ RLIMIT_CLI = (
 
 
 def stub_checkout(root: pathlib.Path, cli: str) -> pathlib.Path:
-    """A checkout whose ``helpers/scripts/`` are the real ones (the cache roots derive from ``JIT_CACHE_ROOT``) and whose
-    image interpreter answers ``-m hpcagent_bench.cli`` from ``cli``."""
+    """A checkout whose ``helpers/scripts/`` are the real ones (the cache roots derive from ``JIT_CACHE_ROOT``) and
+    whose image interpreter answers ``-m hpcagent_bench.cli`` from ``cli``."""
     opt = root / "opt"
     shutil.copytree(
         paths.ROOT / "helpers" / "scripts", opt / "helpers" / "scripts", ignore=shutil.ignore_patterns("checks", "*.py")
@@ -159,8 +152,8 @@ def test_begin_drops_an_earlier_attempts_claims(tmp_path: pathlib.Path) -> None:
 def test_a_sweep_with_no_kernels_is_a_no_op_that_needs_no_dace_tree(
     tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A rank must neither crash nor need a working checkout or a results DB when there is nothing to time: a
-    nonzero task exit makes ``srun`` tear down the sibling ranks that already have rows."""
+    """A rank must neither crash nor need a working checkout or a results DB when there is nothing to time: a nonzero
+    task exit makes ``srun`` tear down the sibling ranks that already have rows."""
     out_root = tmp_path / "out"
     out_root.mkdir()
     empty = tmp_path / "opt"
@@ -239,8 +232,8 @@ def rlimits_of(out: str) -> dict[str, tuple[int, int]]:
 def test_the_default_cap_bounds_the_heap_not_the_address_space(
     tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    """RLIMIT_AS counts the ~97 GiB VRAM aperture hipInit reserves, so under it a GPU column crashed 7 of 40
-    kernels; RLIMIT_DATA does not count it and still rejects a real over-cap heap allocation."""
+    """RLIMIT_AS counts the ~97 GiB VRAM aperture hipInit reserves, so under it a GPU column crashed 7 of 40 kernels;
+    RLIMIT_DATA does not count it and still rejects a real over-cap heap allocation."""
     opt = stub_checkout(tmp_path, RLIMIT_CLI)
     sweep = sweep_of(tmp_path, opt, ("onlykernel",), managed=False)
     assert baseline.run(sweep, jobs.Rank(0, 1)) == 0
@@ -269,9 +262,7 @@ def test_a_slot_worker_times_each_kernel_pinned_to_its_numa_domain_with_one_thre
     tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A node-shape task forks one worker per NUMA domain and they time kernels at once: each kernel must get its
-    slot's cores (the judge's grading_cpus), memory there, and that many threads -- not the task's whole cpuset.
-    Before, every worker's children ran unpinned with OMP_NUM_THREADS = SLURM_CPUS_PER_TASK (4 x 96 threads on
-    96 cores), and parallel Numba kernels timed 20x slow."""
+    slot's cores (the judge's grading_cpus), memory there, and that many threads -- not the task's whole cpuset."""
     from hpcagent_bench.harness import judge_scheduler, native_slot
 
     cores = sorted(native_slot.grading_cpus(None))
@@ -354,7 +345,7 @@ def test_the_per_rank_db_lands_under_the_work_dir_not_the_cwd(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``run-framework``'s own default is repo-relative, so every rank's shard DB would land in the CWD of a job
-    launched from the checkout. A managed out_root never lets that happen."""
+    launched from the checkout."""
     monkeypatch.chdir(tmp_path)
     opt = stub_checkout(tmp_path, WRITING_CLI)
     sweep = sweep_of(tmp_path, opt, ("fakekernel",))
@@ -452,8 +443,8 @@ def test_a_caller_supplied_build_label_is_left_alone(tmp_path: pathlib.Path, run
 
 
 def test_a_dace_without_a_recorded_commit_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``dace_commit`` raises for a dace whose install records no commit (a PyPI wheel, or none at all):
-    the sweep's rank must exit naming the problem, not on a bare traceback from the CPF's lookup."""
+    """``dace_commit`` raises for a dace whose install records no commit (a PyPI wheel, or none at all): the sweep's
+    rank must exit naming the problem, not on a bare traceback from the CPF's lookup."""
     monkeypatch.setattr(
         baseline.cpf_canonical, "dace_commit", lambda: (_ for _ in ()).throw(RuntimeError("no commit recorded"))
     )
@@ -481,8 +472,8 @@ def test_a_kernel_an_earlier_run_reached_never_resurrects(tmp_path: pathlib.Path
 
 
 def test_a_kernels_file_narrows_the_tag_and_is_read_sorted(tmp_path: pathlib.Path) -> None:
-    """One name per line, comments and blanks dropped, replacing the tag's tag; the loop order must not depend on
-    how the file was written."""
+    """One name per line, comments and blanks dropped, replacing the tag's tag; the loop order must not depend on how
+    the file was written."""
     names = tmp_path / "owed.txt"
     names.write_text("kmp\n# a comment line\ndfa  # rerun\n\n")
     assert baseline.resolve_kernels("fx40", "", names) == ("dfa", "kmp")
@@ -519,11 +510,7 @@ def test_the_whole_tag_is_the_tag_when_nothing_narrows_it() -> None:
 def test_a_column_alias_sweeps_under_the_spelling_its_rows_record(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``--column c`` builds the sweep with the alias's column, so every phase of the job sees one key.
-
-    ``run-framework`` runs ``-f c`` as ``cc`` and records its rows under ``cc``; the sweep must speak that
-    spelling too, so ``begin`` drops and ``finish`` reads the rows an aliased column actually wrote (a ``begin``
-    that deleted ``c`` rows would have left every stale ``cc`` row of an earlier run standing)."""
+    """``--column c`` builds the sweep with the alias's column, so every phase of the job sees one key."""
     import argparse
 
     seen: list[baseline.Sweep] = []
@@ -581,8 +568,8 @@ def test_a_device_column_with_no_gpu_behind_it_says_so(
 
 
 def test_canon_db_writes_wait_for_the_cross_node_lock_and_use_a_rollback_journal(tmp_path: pathlib.Path) -> None:
-    """Ranks on several nodes share ``canon.db``. WAL keeps its locks in one host's shared memory, so the file
-    uses a rollback journal, and a write waits for the ``<db>.lock`` another process holds."""
+    """Ranks on several nodes share ``canon.db``. WAL keeps its locks in one host's shared memory, so the file uses a
+    rollback journal, and a write waits for the ``<db>.lock`` another process holds."""
     db = tmp_path / "canon.db"
     with subprocess.Popen(
         [sys.executable, "-c", (

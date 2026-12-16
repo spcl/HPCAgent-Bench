@@ -1,29 +1,25 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Env rendering and per-submission snapshots. Source for the functions, or run:
+# Env rendering and immutable per-submission snapshots:
 #   ./env_layers.sh render <experiments.yaml entry | env file>
 #   ./env_layers.sh snapshot <env> <setup> [dir]
-# A base is `common` -> `model.<m>` -> one experiments.yaml entry (env_spec.py). A
-# submitter renders one base, applies the setup's keys, and snapshots the result per submission.
-# Jobs only ever source a flat snapshot, never a layer.
+# Bases layer common -> model.<m> -> experiment (env_spec.py); jobs source only flat snapshots.
 
-# A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
-# SUBMITTER's core limit, so the floor has to be set here.
-ulimit -S -c 0  # sourced: the soft limit only, so a judge-core setup can still raise it
+ulimit -S -c 0  # Slurm propagates the submitter's soft core limit; judge-core setups can raise it
 
 env_spec() {
     "${HPCAGENT_BENCH_HOST_PYTHON:?source helpers/scripts/host_python.sh}" "$(dirname -- "${BASH_SOURCE[0]}")/env_spec.py" "$@"
 }
 
-# render_env <entry|file> -- the flat KEY=VALUE env an experiments.yaml entry or an env file stands for.
+# render_env <entry|file> -- flat KEY=VALUE env for an experiments.yaml entry or env file.
 render_env() { env_spec render "$1"; }
 
-# env_value <file> <key> -- <key>'s last value in <file> (a later assignment wins, as sourcing the file reads it).
+# env_value <file> <key> -- <key>'s last value in <file>.
 env_value() { sed -n "s/^$2=//p" "$1" | tail -n 1; }
 
-# publish_readonly <tmp> <dest> -- makes <tmp> read-only and hard-links it to <dest>, which must not
-# exist or must already hold the same bytes; <tmp> is removed either way. ln never replaces a file.
+# publish_readonly <tmp> <dest> -- hard-link read-only <tmp> to <dest> (absent or identical bytes);
+# remove <tmp> either way.
 publish_readonly() {
     local tmp="$1" dest="$2"
     chmod a-w -- "${tmp}"
@@ -35,12 +31,10 @@ publish_readonly() {
     rm -f -- "${tmp}"
 }
 
-# snapshot_env <env> <setup> [dir] -- prints the path of an IMMUTABLE copy of <env> (and of its
-# PROBLEMS_FILE, and of a fused wave's SETUPS_FILE) under <dir> (default .rendered), named
-# <setup>-<UTC time>-<content hash>. A job gets THIS path as CLUSTER_ENV_FILE, so re-staging or
-# dry-running the same setup later can never rewrite what a queued job reads. Relative paths resolve
-# against the current directory (experiments/, where jobs are submitted and where run_cluster.sh
-# resolves a relative PROBLEMS_FILE).
+# snapshot_env <env> <setup> [dir] -- print the path of an immutable copy of <env> and its
+# PROBLEMS_FILE/SETUPS_FILE under <dir> (default .rendered), named <setup>-<UTC time>-<hash>.
+# A queued job's CLUSTER_ENV_FILE points here, so later staging cannot rewrite it. Relative paths
+# resolve against the current directory (experiments/).
 snapshot_env() {
     local env="$1" setup="$2" dir="${3:-.rendered}" problems setups stem tmp
     [[ -f "${env}" ]] || { echo "snapshot_env: no such env ${env}" >&2; return 2; }

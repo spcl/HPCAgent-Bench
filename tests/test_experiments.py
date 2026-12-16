@@ -1,9 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Which rows belong to a study, resolved from the registry alone.
-
-The mapping lives in one place, the site directory's studies.yaml, so a prefix cannot be added to one copy and
-be missing from another."""
+"""Which rows belong to a study, resolved from the registry alone. The mapping lives in one place, the site
+directory's studies.yaml, so a prefix cannot be added to one copy and be missing from another."""
 
 import pathlib
 
@@ -35,8 +33,8 @@ REPO = paths.ROOT
         ("fx40-qwen38-c-blind", "fx40-blind"),
         ("adhoc", ""),
         ("", ""),
-        # ``fxsci`` and ``fxsci-focus`` are different experiments; a bare startswith would let one swallow
-        # setups of the other, so a prefix matches only on a hyphen boundary.
+        # ``fxsci`` and ``fxsci-focus`` are different experiments; a bare startswith would let one swallow setups of the
+        # other, so a prefix matches only on a hyphen boundary.
         ("fxsci-oss120b-claude", "fxsci"),
         ("fxscix-oss120b-claude", ""),
     ],
@@ -62,16 +60,15 @@ def test_a_retired_setup_is_recognised_from_the_registry_regex(setup: str, retir
 
 
 def test_an_unknown_study_raises_and_names_the_ones_that_exist() -> None:
-    """An empty selection would read downstream as an experiment that produced no rows, which is
-    exactly what a real coverage gap looks like."""
+    """An empty selection would read downstream as an experiment that produced no rows, which is exactly what a real
+    coverage gap looks like."""
     with pytest.raises(KeyError, match="no experiment feeds study 'fx-nope'"):
         experiments.resolve("fx-nope")
 
 
 def test_a_run_glob_is_the_prefix_under_the_runs_root(tmp_path: pathlib.Path) -> None:
-    """A launcher names its run root ``<prefix>-<date>``, and dated and lettered suffixes
-    (``fxrepeat-20260917b``) both have to match or a wave goes missing. An owed wave's root is
-    named after the study."""
+    """A launcher names its run root ``<prefix>-<date>``, and dated and lettered suffixes (``fxrepeat-20260917b``)
+    both have to match or a wave goes missing."""
     selection = experiments.resolve("fxrepeat", root=tmp_path)
     assert selection.run_globs() == (
         str(tmp_path / "fxrepeat-*"),

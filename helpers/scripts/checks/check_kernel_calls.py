@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Pre-commit guard: call spellings a kernel source may not use, one :class:`Rule` each.
+"""Reject call spellings that kernel sources may not use.
 
-* ``out=`` on a numpy call (``np.add(a, b, out=c)``): the store happens inside the call, so every consumer has to
-  reconstruct it. numba rejects the keyword; pythran accepts it and silently does nothing, so ``c`` keeps whatever
-  ``np.empty`` handed back. Write the store as a store: ``c[:] = np.add(a, b)``. Scope: every kernel ``.py``.
-* ``copy=`` on ``.astype``: ``a.astype(dt, copy=False)`` may return ``a`` ITSELF when the dtype already matches,
-  which no backend reproduces (each materialises the result); ``copy=True`` is the default and says nothing.
-  Scope: the ``*_numpy.py`` references, the sources the translators read; a hand-written framework sibling's
-  ``copy=True`` is a real defensive copy.
+* ``out=`` on numpy calls: numba rejects it and pythran ignores it, so write ``c[:] = np.f(a, b)``.
+* ``copy=`` on ``.astype`` in ``*_numpy.py``: ``copy=False`` may alias the operand; default is a copy.
 
-Auto-generated siblings are skipped: they are a function of the reference beside them, so an offence there is the
-reference's to fix. Exit status: 0 when no source breaks a rule, 1 otherwise (each offender printed with its fix).
-"""
+Generated siblings are skipped. Exit status 0 clean, 1 on offenders."""
 
 import argparse
 import ast

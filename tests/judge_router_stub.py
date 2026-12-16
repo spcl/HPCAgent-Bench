@@ -72,8 +72,8 @@ REPORT: dict[str, Any] = {
 
 
 class StubJudge(BaseHTTPRequestHandler):
-    """Records every request that reached it; answers ``replies`` in order, then a 200 grade (``/score``'s own
-    shape on ``/score``)."""
+    """Records every request that reached it; answers ``replies`` in order, then a 200 grade (``/score``'s own shape
+    on ``/score``)."""
 
     calls: ClassVar[list[tuple[str, dict[str, Any]]]] = []
     replies: ClassVar[list[tuple[int, dict[str, Any]]]] = []
@@ -136,8 +136,8 @@ def named_episode(body: object, content: bytes | None) -> str:
 
 def sign_posts(client: "TestClient", monkeypatch: pytest.MonkeyPatch, setup: str) -> None:
     """Make ``client`` the agent whose driver minted its token: every POST naming an episode_id that sends no
-    ``X-HPCAgent-Bench-Episode-Token`` header gets that episode's token for ``setup``, signed with the suite's key.
-    A test that sends a header of its own (forged, empty or a sibling's) keeps it."""
+    ``X-HPCAgent-Bench-Episode-Token`` header gets that episode's token for ``setup``, signed with the suite's
+    key."""
     real = cast("Callable[..., httpx.Response]", client.request)
 
     def request(method: str, url: str, **kwargs: object) -> "httpx.Response":

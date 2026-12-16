@@ -257,8 +257,8 @@ def test_harbor_images_follow_an_override_made_after_import() -> None:
     ],
 )
 def test_a_reader_without_an_override_returns_the_model_default(read: Callable[[], object], want: object) -> None:
-    """Every reader used to carry its own fallback; several disagreed with config.yaml (repeat 50, guillotine
-    off, quiescence gates off, launch timeout 1800 s)."""
+    """Every reader used to carry its own fallback; several disagreed with config.yaml (repeat 50, guillotine off,
+    quiescence gates off, launch timeout 1800 s)."""
     assert read() == want
 
 
@@ -273,8 +273,8 @@ def test_a_level_free_budget_still_honours_the_overrides() -> None:
 
 
 def test_a_null_gpu_count_splits_the_node_by_the_detected_gpus(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The scheduler ran one slot per detected GPU while the cpuset split read null as 0 slots, so every
-    slot was handed the whole node."""
+    """The scheduler ran one slot per detected GPU while the cpuset split read null as 0 slots, so every slot was
+    handed the whole node."""
     detected = 4
     monkeypatch.setattr(judge_scheduler, "local_gpu_count", lambda: detected)
     assert config.current().judge.gpus_per_node is None
@@ -289,8 +289,8 @@ def test_a_null_gpu_count_splits_the_node_by_the_detected_gpus(monkeypatch: pyte
     ("device", "gate"), [pytest.param(None, None, id="undeclared"), pytest.param("cpu", True, id="cpu")]
 )
 def test_an_undeclared_device_does_not_gate_and_is_recorded_as_cpu(device: str | None, gate: bool | None) -> None:
-    """``record.device`` null: no host-only gate (the yaml default ``cpu`` gated every undeclared setup when
-    read through the config), and the row is still stamped cpu; a declared ``cpu`` gates."""
+    """``record.device`` null: no host-only gate (the yaml default ``cpu`` gated every undeclared setup when read
+    through the config), and the row is still stamped cpu; a declared ``cpu`` gates."""
     with config.overridden("record.device", device) if device else contextlib.nullcontext():
         if device is None:
             assert config.current().record.device is None

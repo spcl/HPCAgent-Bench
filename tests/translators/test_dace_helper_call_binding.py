@@ -1,14 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What a call to a KEPT helper hands dace, and what dace can solve from it.
-
-A nested ``@dc.program`` call is bound by the frontend: the callee's symbols are SOLVED from the
-shapes the call site passes, and both halves of that can fail. Too little and there is no solution
-("Cannot infer values for symbols in inference"); too much, or the wrong kind, and there is more
-than one ("Ambiguous values for symbols in inference"). Both halves were live at once --
-jfnk_bratu's ``bratu_jvp(u, Q[:, :, k], ...)`` and sgs_pcg's ``sgs_apply``, the two kernels these
-cases come from.
-"""
+"""What a call to a KEPT helper hands dace, and what dace can solve from it."""
 
 import ast
 import json
@@ -22,9 +14,8 @@ from hpcagent_bench.translators.numpyto_c.dace.symbols import contiguous_subscri
 if TYPE_CHECKING:
     from hpcagent_bench.translators.numpyto_common.ir import KernelIR
 
-#: A helper called with a TRAILING-index plane of a rank-3 array -- the non-contiguous view -- and
-#: one called with a leading-index plane, which is contiguous. jfnk_bratu's Arnoldi loop in
-#: miniature.
+#: A helper called with a TRAILING-index plane of a rank-3 array -- the non-contiguous view -- and one called with a
+#: leading-index plane, which is contiguous.
 PLANE_KERNEL = """import numpy as np
 
 
@@ -89,52 +80,8 @@ WRITE_BENCH = {
     "allowed_precisions": ["fp64"],
 }
 
-#: A helper that accumulates one number over row dot products and returns it. Its call site binds a
-#: fresh local, so the target says nothing -- and the call's own arguments are (N, N).
-DOT_KERNEL = """import numpy as np
-
-
-def row_dot(A, B, N):
-    s = 0.0
-    for i in range(N):
-        s = s + A[i, :] @ B[i, :]
-    return s
-
-
-def dot_demo(A, B, H, N):
-    for k in range(N):
-        h = row_dot(A, B, N)
-        H[k] = h
-"""
-
-DOT_BENCH = {
-    "benchmark": {
-        "func_name": "dot_demo",
-        "array_args": ["A", "B", "H"],
-        "input_args": ["A", "B", "H", "N"],
-        "output_args": ["H"],
-        "init": {
-            "arrays": {"A": "(N,N)", "B": "(N,N)", "H": "(N,)"},
-            "dtypes": {"A": "float64", "B": "float64", "H": "float64"},
-        },
-        "parameters": {"S": {"N": 4}},
-        "short_name": "dot_demo",
-    },
-    "track": "loop_level_reasoning",
-    "allowed_precisions": ["fp64"],
-}
-
-
-#: resnet101 in miniature: one stem conv+bn+relu+pool, then ONE bottleneck block (conv1x1 ->
-#: conv3x3 -> conv1x1, each batch-normed), the exact shape ``_conv2d``'s third (1x1) call takes
-#: at resnet101's ``layer1_0``. ``_bottleneck`` recomputes its own ``oh2``/``ow2`` from
-#: ``h_in``/``w_in`` rather than reading the second conv's output extent directly (readability in
-#: the numpy reference), and once ``_bottleneck`` is inlined into the kernel, that recomputed pair
-#: collapses through the caller's OWN symbol for the same quantity (``sh1``/``sw1``, already minted
-#: for the second conv) -- a two-hop rename the emitter must resolve to the end, or the
-#: intermediate name is left in the third conv's body with no ``dc.symbol`` declaring it. The
-#: batch-norm wrapping is load-bearing: a bare chain of ``_conv2d`` calls falls back to a "kept
-#: helper calling a kept helper" form this emitter does not support at all, never reaching the bug.
+#: resnet101 in miniature: one stem conv+bn+relu+pool, then ONE bottleneck block (conv1x1 -> conv3x3 -> conv1x1, each
+#: batch-normed), the exact shape ``_conv2d``'s third (1x1) call takes at resnet101's ``layer1_0``.
 CONV_CHAIN_KERNEL = """import numpy as np
 
 
@@ -265,9 +212,8 @@ CONV_CHAIN_BENCH = {
 
 
 def free_names(source: str, program: str) -> set:
-    """Names ``program``'s body READS but never binds -- as a parameter, an assignment or loop
-    target, or a module-level ``dc.symbol``/constant. What dace's frontend calls "undefined
-    variable" (``DaceSyntaxError: Use of undefined variable ...``), read off the AST alone."""
+    """Names ``program``'s body READS but never binds -- as a parameter, an assignment or loop target, or a module-level
+    ``dc.symbol``/constant."""
     module = ast.parse(source)
     bound = {"np", "dc", "math", "sin", "cos", "log", "exp", "pow", "sqrt", "dc_float", "dc_complex_float"}
     for node in module.body:
@@ -281,12 +227,8 @@ def free_names(source: str, program: str) -> set:
 
 
 def test_a_helpers_own_recipe_collapses_through_to_the_caller_symbol() -> None:
-    # ``_bottleneck``'s ``oh2``/``ow2`` are a SECOND spelling of the same extent the second conv's
-    # own OUT-param already carries as ``sh1``/``sw1`` (both mean "this bottleneck's spatial
-    # size"). Once inlined, the specialised third ``_conv2d`` reads ``oh2``/``ow2`` for its own
-    # ``h``/``w``, and binding must chase that all the way to ``sh1``/``sw1`` -- stopping one hop
-    # short leaves the intermediate ``__inl<k>_oh2`` name in the body with no declaration.
-    # Emitted the way autogen does, with the helpers it can inline inlined.
+    # ``_bottleneck``'s ``oh2``/``ow2`` are a SECOND spelling of the same extent the second conv's own OUT-param already
+    # carries as ``sh1``/``sw1`` (both mean "this bottleneck's spatial size").
     source = emit_dace(kir_of(CONV_CHAIN_KERNEL, CONV_CHAIN_BENCH, "conv_chain_demo", keep_helpers=False))
     programs = [n.name for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)]
     third_conv = programs[-2]  # the kept helpers precede the kernel; the third conv is the last one
@@ -308,8 +250,8 @@ def kir_of(source: str, bench: dict, stem: str, keep_helpers: bool = True) -> "K
 
 
 def test_a_trailing_index_plane_is_copied_once_at_function_scope_before_it_is_passed() -> None:
-    # ``Q[:, :, k]`` strides over the third axis; a parameter declared [N, N] declares strides
-    # (N, 1), and the two say __SOLVE_N = N and __SOLVE_N = K * N at once.
+    # ``Q[:, :, k]`` strides over the third axis; a parameter declared [N, N] declares strides (N, 1), and the two say
+    # __SOLVE_N = N and __SOLVE_N = K * N at once.
     source = emit_dace(kir_of(PLANE_KERNEL, PLANE_BENCH, "plane_demo"))
     assert "__hslice_0 = np.empty((N, N), dtype=np.float64)" in source, source
     assert "__hslice_0[:] = Q[:, :, k]" in source, source
@@ -321,8 +263,8 @@ def test_a_trailing_index_plane_is_copied_once_at_function_scope_before_it_is_pa
     assert any(c.startswith("scale_plane(__hslice_0,") for c in calls), calls
     # The leading-index plane is already contiguous; copying it would be pure cost.
     assert any(c.startswith("scale_plane(R[k, :, :],") for c in calls), calls
-    # One name, one shape, one descriptor: these calls are inside a loop, and an allocation per
-    # trip is a fresh descriptor per trip.
+    # One name, one shape, one descriptor: these calls are inside a loop, and an allocation per trip is a fresh
+    # descriptor per trip.
     fn = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "plane_demo")
     assert "__hslice_0 = np.empty" in ast.unparse(fn.body[0]), ast.unparse(fn)
 
@@ -343,8 +285,8 @@ def test_contiguity_reads_the_subscript_form() -> None:
 
 
 def test_a_written_plane_is_copied_back_after_the_call() -> None:
-    # A copy-in alone would drop the helper's whole result: the callee writes the temp and nothing
-    # ever puts it back into the strided plane it stood for.
+    # A copy-in alone would drop the helper's whole result: the callee writes the temp and nothing ever puts it back
+    # into the strided plane it stood for.
     source = emit_dace(kir_of(WRITE_KERNEL, WRITE_BENCH, "write_demo"))
     fn = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "write_demo")
     loop = next(n for n in ast.walk(fn) if isinstance(n, ast.For))

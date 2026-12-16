@@ -1,5 +1,5 @@
-"""Constructs numba's parfor pass (``parallel=True``) answers differently from numpy, and the body rewrites
-that keep ``parallel=True`` despite them."""
+"""Constructs numba's parfor pass (``parallel=True``) answers differently from numpy, and the body rewrites that keep
+``parallel=True`` despite them."""
 
 import ast
 
@@ -33,10 +33,10 @@ __all__ = [
     "spelled_out_augassign",
 ]
 
-#: Whole-array calls the parfor pass answers differently from numpy (numba 0.65+): ``max`` / ``min`` drop
-#: NaN, a rectangular ``eye(m, n)`` fused with a following parallel loop is read back as square, and
-#: ``linspace`` computes ``start + delta * (i / div)`` with no pinned endpoint where numpy computes
-#: ``i * (delta / div) + start`` and ends on ``stop``, a last-bit difference on some samples.
+#: Whole-array calls the parfor pass answers differently from numpy (numba 0.65+): ``max`` / ``min`` drop NaN, a
+#: rectangular ``eye(m, n)`` fused with a following parallel loop is read back as square, and ``linspace`` computes
+#: ``start + delta * (i / div)`` with no pinned endpoint where numpy computes ``i * (delta / div) + start`` and ends on
+#: ``stop``, a last-bit difference on some samples.
 PARFOR_UNSAFE_CALLS = frozenset({"max", "min", "amax", "amin", "eye", "identity", "linspace"})
 
 
@@ -71,8 +71,7 @@ def has_unroutable_unsafe_call(src: str) -> bool:
 
 
 class RouteUnsafeCalls(ast.NodeTransformer):
-    """Each :data:`PARFOR_UNSAFE_CALLS` call as a call of a module function doing the same (``x.max()`` ->
-    ``serial_max(x)``), one function per spelling (call form, positional count, keyword names)."""
+    """Rewrite :data:`PARFOR_UNSAFE_CALLS` calls to module functions with numpy semantics."""
 
     def __init__(self, numpy_names: set[str], taken: set[str]) -> None:
         self.numpy_names = numpy_names
@@ -111,9 +110,8 @@ class RouteUnsafeCalls(ast.NodeTransformer):
 
 
 def route_parfor_unsafe_calls(src: str) -> tuple[str, frozenset[str]]:
-    """``src`` with every routable unsafe call made through a module function appended to it, and those
-    functions' names. The caller must compile them without ``parallel=True``: a call is opaque to the parfor
-    pass, so the helper runs numba's serial implementation."""
+    """``src`` with every routable unsafe call made through a module function appended to it, and those functions'
+    names."""
     tree = ast.parse(src)
     outermost: list[ast.Call] = []
     inner: set[int] = set()
@@ -142,20 +140,12 @@ def route_parfor_unsafe_calls(src: str) -> tuple[str, frozenset[str]]:
     return src.rstrip("\n") + "\n" + helpers, frozenset(helper[0] for helper in router.helpers.values())
 
 
-#: Ops that REORDER the elements they are handed. Under one of these, an RHS subscript that is
-#: textually identical to the LHS is still a race: ``y[:k] += a * np.flip(y[:k])`` has element i
-#: reading element k-1-i, so a parfor over i reads cells other iterations are writing. Without this
-#: list the identical-subscript rule below would call durbin safe, which it is not.
+#: Ops that REORDER the elements they are handed.
 REORDERING_OPS = frozenset({"flip", "fliplr", "flipud", "roll", "rot90", "transpose", "sort", "argsort"})
 
 
 def provably_disjoint(lhs: ast.Subscript, rhs: ast.Subscript) -> bool:
-    """True when the two subscripts cannot name a common element.
-
-    The only case decided here is the one the corpus actually needs: some axis where BOTH sides
-    are integer constants that differ. ``p[-1, :]`` against ``p[-2, :]`` is the boundary-condition
-    copy every stencil ends with, and it touches disjoint rows. Signs must match -- ``a[0]`` and
-    ``a[-1]`` are the SAME element on a length-1 axis, so mixing them decides nothing."""
+    """True when the two subscripts cannot name a common element."""
     left, right = index_exprs(lhs), index_exprs(rhs)
     for a, b in zip(left, right, strict=False):
         ca, cb = const_int(a), const_int(b)
@@ -169,8 +159,7 @@ def provably_disjoint(lhs: ast.Subscript, rhs: ast.Subscript) -> bool:
 
 
 def reordered(stmt: ast.AST, target: ast.Subscript) -> bool:
-    """True if ``target`` appears anywhere under a :data:`REORDERING_OPS` call in ``stmt``, or
-    under a negative-step slice -- both make an element-for-element read a permuted one."""
+    """True if ``target`` appears under a reordering op or a negative-step slice."""
     for node in walk_nodes(stmt):
         if isinstance(node, ast.Call):
             fn = node.func
@@ -189,8 +178,7 @@ def overlapping_slice_store(stmt: ast.AST) -> bool:
 
 
 def overlapping_reads(stmt: ast.AST) -> list[ast.expr]:
-    """The right-hand-side reads that may name other cells of the array ``stmt`` stores a slice of. A bare
-    read of the whole array counts unless every target axis is a full ``:`` (the elementwise ``a[:] += a``)."""
+    """The right-hand-side reads that may name other cells of the array ``stmt`` stores a slice of."""
     if not isinstance(stmt, (ast.AugAssign, ast.Assign)):
         return []
     targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
@@ -233,10 +221,7 @@ MATERIALIZE_BASE = "materialized"
 
 
 def materialize_overlapping_stores(src: str) -> tuple[str, str | None]:
-    """``src`` with the right-hand side of every :func:`materializable_store` passed through an appended
-    function returning a copy of it, and that function's name (``None`` when no store needs it). The parfor
-    pass may store ``a[1:] = a[:-1]`` straight from the array it writes; the opaque copy restores numpy's
-    evaluate-then-store order."""
+    """``src`` with overlapping store right-hand sides copied by an appended function, and its name."""
     tree = ast.parse(src)
     stores = [s for s in walk_nodes(tree) if isinstance(s, ast.Assign) and materializable_store(s)]
     if not stores:
@@ -265,13 +250,7 @@ def materialize_overlapping_stores(src: str) -> tuple[str, str | None]:
 
 def spell_out_overlapping_augassigns(src: str) -> str:
     """Rewrite each :func:`overlapping_slice_store` augmented assignment into its plain form
-    (:func:`spelled_out_augassign`).
-
-    numba evaluates ``out[1:] += out[:-1]`` in place, element by element, even in a serial build:
-    each cell adds the neighbour it has just updated, a running sum where numpy adds the old
-    values. ``out[1:] = out[1:] + out[:-1]`` builds the right-hand side first, as numpy does, and
-    numba's slice store copies an overlapping source. Statements are spliced in place, so the rest
-    of the body stays verbatim."""
+    (:func:`spelled_out_augassign`)."""
     tree = ast.parse(src)
     edits: list[tuple[int, int, str]] = []
     for stmt in walk_nodes(tree):
@@ -291,8 +270,7 @@ def spell_out_overlapping_augassigns(src: str) -> str:
 
 
 def abs_offset(src: str, lineno: int, col: int) -> int:
-    """Absolute character offset of (1-based ``lineno``, 0-based ``col``). The
-    source is ASCII, so ``col_offset`` (a UTF-8 byte offset) equals the char offset."""
+    """Absolute character offset of (1-based ``lineno``, 0-based ``col``)."""
     lines = src.splitlines(keepends=True)
     return sum(len(line) for line in lines[: lineno - 1]) + col
 
@@ -303,9 +281,7 @@ def is_reshape_call(node: ast.expr) -> bool:
 
 
 def reshape_operand(node: ast.expr, reshaped: set[str]) -> bool:
-    """True if the elementwise expression ``node`` has a reshape as one of its OPERANDS: the call
-    itself or a name in ``reshaped``, reached through arithmetic only. A reshape inside a call's
-    arguments (``np.sum(b.reshape(...))``) or an index is not an operand of the store."""
+    """True if ``node`` has a reshape as an operand, reached through arithmetic only."""
     if isinstance(node, ast.BinOp):
         return reshape_operand(node.left, reshaped) or reshape_operand(node.right, reshaped)
     if isinstance(node, ast.UnaryOp):
@@ -325,9 +301,7 @@ def reshape_bound_names(fn: ast.FunctionDef) -> set[str]:
 
 
 def spelled_out_augassign(stmt: ast.AugAssign) -> ast.Assign:
-    """``t op= v`` as the plain store numba lowers correctly: ``t[...] = t op v`` for a whole array
-    (the store must land in the caller's buffer, not rebind the name), ``s = s op v`` for a
-    subscript target -- numpy's own meaning of an augmented store through an index."""
+    """``t op= v`` as the plain store numba lowers correctly for whole arrays and subscripts."""
     target = stmt.target
     load = name_(target.id) if isinstance(target, ast.Name) else target
     value = ast.BinOp(left=load, op=stmt.op, right=stmt.value)
@@ -341,16 +315,7 @@ def spelled_out_augassign(stmt: ast.AugAssign) -> ast.Assign:
 
 def spell_out_reshape_augassigns(src: str) -> str:
     """Rewrite each augmented assignment with a reshape as a right-hand operand into its plain form
-    (:func:`spelled_out_augassign`).
-
-    Under ``parallel=True`` numba 0.65-0.67 lowers ``out += np.reshape(bias, (1, c, 1))`` -- and
-    ``out[0] += b.reshape(c, 1)``, and the same through a name bound to the reshape -- as if the
-    right-hand side had ``out``'s full shape: it reads the broadcast operand's flat buffer past its
-    end, and the result is garbage or NaN with no error (every conv kernel's closing bias add). The
-    plain store ``out[...] = out + np.reshape(...)`` broadcasts correctly and still runs as a parfor.
-    A broadcast whose size-1 axes are known only at run time does not reach this: numba raises
-    its own AssertionError there, a clean decline. Statements are spliced in place, so the rest of
-    the body stays verbatim."""
+    (:func:`spelled_out_augassign`)."""
     tree = ast.parse(src)
     edits: list[tuple[int, int, str]] = []
     for fn in (n for n in walk_nodes(tree) if isinstance(n, ast.FunctionDef)):

@@ -1,10 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""run_cluster.sh's node-sum check and its COLOCATE mode (three roles on one node).
-
-run_cluster.sh runs from a temp copy against stub ``scontrol``, ``srun``, ``lscpu``, ``lfs`` and
-``prepare_job.sh``. Nothing reaches Slurm: a stub that is called leaves a marker file.
-"""
+"""run_cluster.sh's node-sum check and its COLOCATE mode (three roles on one node). run_cluster.sh runs from a temp
+copy against stub ``scontrol``, ``srun``, ``lscpu``, ``lfs`` and ``prepare_job.sh``."""
 
 import os
 import pathlib
@@ -136,10 +133,8 @@ def mask_bits(mask: str) -> set[int]:
 
 
 def test_colocate_runs_three_overlapping_steps_on_one_node_with_disjoint_cpus(tmp_path: pathlib.Path) -> None:
-    """COLOCATE=1 DRY_RUN=1 on a 1-node allocation: all three roles name that node, overlap instead
-    of --exclusive, take --mem=0, and are bound to disjoint CPUs. The judge gets the 24 first threads
-    of the last socket, the agent 8 cores of the socket below, inference every other core, one thread per core; the
-    judge's port pair moves off 8800."""
+    """COLOCATE=1 DRY_RUN=1 on a 1-node allocation: all three roles name that node, overlap instead of --exclusive,
+    take --mem=0, and are bound to disjoint CPUs."""
     env_file = cluster_tree(tmp_path, {"INFERENCE_NODES": "1", "AGENT_NODES": "0", "JUDGE_NODES": "0", "COLOCATE": "1"})
     result = run_cluster(tmp_path, env_file, DRY_RUN="1")
     assert result.returncode == 0, result.stderr

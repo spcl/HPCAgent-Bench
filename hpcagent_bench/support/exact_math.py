@@ -1,21 +1,12 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Elementary functions and reductions that give the same bits on numpy and on cupy, for kernel initializers.
+"""Elementary functions and reductions giving identical bits on numpy and cupy, for kernel initializers.
 
-glibc and a GPU's math library round ``exp``, ``log``, ``sin`` and ``pow`` differently in the last place, so an
-initializer that calls them builds different inputs on the host and on the device. These versions use only
-operations IEEE 754 rounds exactly the same everywhere -- ``+ - * /``, ``sqrt``, ``rint``, ``ldexp``,
-comparisons and ``where`` -- each as its own array operation, so no compiler fuses two of them into an FMA.
-They are accurate to a few ulp of float64, which is all an input distribution needs. Arguments are converted to
-float64 first; a float32 result is the float64 one rounded once. On the host a large argument takes a numba loop
-doing the same operations in the same order (no fast-math, so no FMA): the same bits without one temporary array
-per operation.
-
-A floating reduction is summed in an order the array library chooses (numpy's pairwise blocks, a GPU's tree), so
-:func:`sum`, :func:`cumsum`, :func:`matvec` and :func:`norm` fix the order themselves: a binary tree of whole-array
-additions (halves added elementwise until one row is left), and a Hillis-Steele scan. An integer or boolean
-reduction is exact in any order and runs as the library's own.
+Uses only IEEE-754-exact operations, each as its own array operation so no compiler fuses an FMA, accurate
+to a few ulp of float64; large host arguments run a numba loop in the same order. Floating reductions
+(:func:`sum`, :func:`cumsum`, :func:`matvec`, :func:`norm`) fix the summation order themselves (binary tree
+or Hillis-Steele scan), since libraries choose their own; integer/boolean reductions use the library's.
 """
 
 import math

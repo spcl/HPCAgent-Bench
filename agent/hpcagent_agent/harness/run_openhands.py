@@ -64,19 +64,17 @@ TERMINAL_SHELL = pathlib.Path(__file__).resolve().parent / "bash-norc"
 
 
 def read_timeout(seconds: float) -> float | datetime.timedelta:
-    """``ClientSession``'s ``read_timeout_seconds``: seconds on mcp 2.x, a ``timedelta`` on 1.x. This venv's
-    ``mcp`` is 1.x (openhands-sdk resolves through fastmcp 3), so the difference is scoped to this runner:
-    every other harness venv pins mcp 2.x only."""
+    """The ``ClientSession`` ``read_timeout_seconds``: seconds on mcp 2.x, a ``timedelta`` on 1.x (this venv's
+    openhands-sdk resolves through fastmcp 3)."""
     if int(importlib.metadata.version("mcp").partition(".")[0]) >= 2:
         return seconds
     return datetime.timedelta(seconds=seconds)
 
 
 async def bench_tools(servers: Mapping[str, Mapping[str, Any]]) -> dict[str, list[str]]:
-    """Each configured MCP server's tool names, one stdio session each on this venv's own ``mcp`` (the
-    :mod:`openhands_stdio` handles): the driver's server runs on the driver's interpreter, so this is the
-    wire probe -- a server that will not list its tools ends the attempt here, before the SDK's first model
-    call burns one."""
+    """Each configured MCP server's tool names, one stdio session each on this venv's own ``mcp``
+    (:mod:`openhands_stdio`): a server that will not list its tools ends the attempt here, before the SDK's
+    first model call."""
     wait = runner_common.mcp_call_timeout(os.environ)
     offered: dict[str, list[str]] = {}
     for name, server in servers.items():
@@ -148,9 +146,8 @@ BROWSER_TOOL_PREFIX = "browser"
 
 
 def web_tools(names: Iterable[str], policy: network_policy.AgentNetwork) -> list[str]:
-    """The browser tools among ``names`` under an isolating network policy (``agent.network`` ``none`` or
-    ``allowlist``), none under ``open``. :func:`build_agent` registers the terminal and the file editor only; this
-    is the check that an SDK preset or upgrade has not added a browser to an agent that is to have no web."""
+    """The browser tools among ``names`` under an isolating network policy, none under ``open``. Checks that
+    an SDK preset has not added a browser to an agent that must have no web."""
     if not policy.isolated:
         return []
     return sorted(str(name) for name in names if str(name).lower().startswith(BROWSER_TOOL_PREFIX))
@@ -231,7 +228,8 @@ def run_episode(
                 telemetry.set_stats_update_callback(usage_recorder(telemetry, usage_log))
             condenser = conversation.agent.condenser
             print(f"harness: tools ready: {', '.join(sorted(conversation.agent.tools_map))}", flush=True)
-            browsing = web_tools(conversation.agent.tools_map, network_policy.current(os.environ))
+            policy = network_policy.current(os.environ)
+            browsing = web_tools(conversation.agent.tools_map, policy)
             if browsing:
                 policy = network_policy.current(os.environ).text
                 return (

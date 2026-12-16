@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Render a base env flat from the bench's ``protocol.yaml`` and the site's ``experiments.yaml``: ``KEY=VALUE`` lines.
+"""Render a base env flat from ``protocol.yaml`` and ``experiments.yaml`` as ``KEY=VALUE`` lines.
 
     env_spec.py render experiment:qwen38      # the experiment for model qwen38
-    env_spec.py render scicomp                # experiment "scicomp", no model: its budget keys
+    env_spec.py render scicomp                # experiment "scicomp", no model
     env_spec.py render my.env                 # a KEY=VALUE env file, as written
-    env_spec.py hardware mi200 --model qwen38 # what apply_hardware pins for hardware mi200 (and the served model)
-    env_spec.py serve                         # serve-only.sbatch's overrides
-    env_spec.py list                          # every experiment:model a submitter can render
+    env_spec.py hardware mi200 --model qwen38 # apply_hardware pins
+    env_spec.py serve                         # serve-only.sbatch overrides
+    env_spec.py list                          # renderable experiment:model pairs
 
-An experiment:model renders, lowest precedence first: ``common``, ``site``, the requests preset the experiment chain names
-(``requests``; ``default`` when none does), the experiment's ``env``, the model's layers (``extends``, parents first,
-each once) and its ``model.<model>.env``, the experiment's ``models.<model>``. An experiment that ``extends``
-another applies the parent's ``env`` (and ``models`` entry) before its own. A later key keeps its first position.
-Values are typed in the files (a number, a flag, a string, a list of words) and written once as shell text here
-(:func:`shell_text`): a value with whitespace is double-quoted, and ``${SCRATCH:?}`` resolves where the job sources the
-result.
+Layering (lowest first): common, site, requests preset, experiment env, model layers (extends first),
+model.<model>.env, experiment models.<model>. Values are written as shell text (:func:`shell_text`).
 """
 
 import argparse

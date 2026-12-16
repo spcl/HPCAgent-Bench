@@ -1,14 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A benchmark has ONE name, and a backend's symbol rules never change it.
-
-A second, shorter identity (for Fortran's 63-character external-name cap) handed out as
-``binding.kernel`` and fed back to ``BenchSpec.load``, which resolves stems, raises ``KeyError`` on
-every python-delivery path. So the labour is divided, and these tests hold both halves of it: identity belongs to the
-corpus (the stem, unique, unabbreviated), and fitting a symbol into Fortran's limit belongs to the
-emitter (:func:`numpyto_common.naming.entry_symbol`, the single rule both the emitters and
-``contract.binding_from_spec`` derive the entry point with).
-"""
+"""A benchmark has ONE name, and a backend's symbol rules never change it."""
 
 import collections
 import pathlib
@@ -43,10 +35,8 @@ def bindings() -> Iterator[tuple[BenchSpec, str | None, Binding]]:
 
 
 def test_every_kernel_reloads_by_the_name_it_hands_out() -> None:
-    """The round trip that was broken: whatever name a binding carries must load back.
-
-    This is the whole bug in one assert. It fails for any kernel that grows a second identity.
-    """
+    """The round trip that was broken: whatever name a binding carries must load back. This is the whole bug in one
+    assert."""
     broken = []
     for spec in ALL:
         try:
@@ -62,12 +52,7 @@ def test_every_kernel_reloads_by_the_name_it_hands_out() -> None:
     ids=["short_name", "func_name"],
 )
 def test_a_manifest_may_not_declare_a_second_identity(tmp_path: pathlib.Path, field: str, line: str) -> None:
-    """The guard itself: a kernel has ONE name, and the manifest stem is it.
-
-    Neither ``short_name`` nor ``func_name`` is a manifest field (the entry function is read off the
-    reference and named for the kernel), so the refusal comes from the unknown-field check: the
-    manifest does not load, which is the property worth pinning -- a second identity that silently
-    aliases is what the field could become."""
+    """The guard itself: a kernel has ONE name, and the manifest stem is it."""
     manifest = tmp_path / "some_kernel.yaml"
     manifest.write_text(f'name: Some Kernel\n{line}\nargs: {{out: {{shape: "(1,)", out: true}}}}\n')
     raw = yaml.safe_load(manifest.read_text())
@@ -87,16 +72,8 @@ def test_every_emitted_symbol_fits_fortran() -> None:
 
 
 def test_symbols_stay_unique_per_native_artifact() -> None:
-    """Two DISTINCT compiled artifacts must never land on one symbol: the harness binds by symbol,
-    so that would silently grade one kernel against another's compiled code.
-
-    Uniqueness is over the ARTIFACT -- ``native_base``, which is ``<module>[_<config>]`` -- not over
-    the registry key. Several keys may name one numpy module (``bicg_solvers`` and ``sp_bicg`` are
-    both views of ``bicg_numpy.py``), and the emitter writes ONE source and ONE symbol for it, so
-    those keys sharing a symbol is identity, not collision. Keying this on ``short_name`` instead
-    made the two look distinct and the assertion passed on symbols no emitter ever defined --
-    ``bicg_solvers_csr_fp64`` was bound while ``bicg_csr_fp64`` was what got compiled.
-    """
+    """Two DISTINCT compiled artifacts must never land on one symbol: the harness binds by symbol, so that would
+    silently grade one kernel against another's compiled code."""
     seen = collections.defaultdict(set)
     for spec, config, binding in bindings():
         seen[binding.symbol].add(spec.native_base(config))
@@ -105,9 +82,8 @@ def test_symbols_stay_unique_per_native_artifact() -> None:
 
 
 def test_every_alias_of_one_artifact_binds_the_same_symbol() -> None:
-    """The other direction: registry keys over one numpy module must AGREE on the symbol. They
-    compile to a single shared object, so two names for it would leave one of them binding a symbol
-    that object does not export -- the failure mode is a clean build then ``undefined symbol``."""
+    """The other direction: registry keys over one numpy module must AGREE on the symbol. They compile to a single
+    shared object, so two names for it would leave one of them binding a symbol that object does not export."""
     seen = collections.defaultdict(set)
     for spec, config, binding in bindings():
         seen[spec.native_base(config)].add(binding.symbol)
@@ -116,9 +92,8 @@ def test_every_alias_of_one_artifact_binds_the_same_symbol() -> None:
 
 
 def test_shortening_is_deterministic_and_injective_on_a_shared_prefix() -> None:
-    """Stable across processes (blake2s, not the salted builtin ``hash``), and two names that
-    differ only past the truncation point must not land on the same symbol. A name that already fits is emitted
-    verbatim -- readable C is worth keeping."""
+    """Stable across processes (blake2s, not the salted builtin ``hash``), and two names that differ only past the
+    truncation point must not land on the same symbol."""
     assert entry_symbol("gemm_fp64") == "gemm_fp64"
     assert entry_symbol("a" * FORTRAN_SYMBOL_LIMIT) == "a" * FORTRAN_SYMBOL_LIMIT
     a = "conv_transposed_2d_asymmetric_input_asymmetric_kernel_strided_grouped_padded_dilated_fp64"
@@ -129,7 +104,7 @@ def test_shortening_is_deterministic_and_injective_on_a_shared_prefix() -> None:
 
 
 def test_a_known_long_kernel_keeps_a_stable_symbol() -> None:
-    """Pins one real mapping: the symbol is an ABI the emitted object and the harness must agree
-    on, so a change to the shortening rule has to be a deliberate edit here, not a silent drift."""
+    """Pins one real mapping: the symbol is an ABI the emitted object and the harness must agree on, so a change to
+    the shortening rule has to be a deliberate edit here, not a silent drift."""
     spec = BenchSpec.load("conv2d_dilated")
     assert binding_from_spec(spec).symbol == "conv_standard_2d_square_input_asymmetric_kernel_dilate_e42c19e8"

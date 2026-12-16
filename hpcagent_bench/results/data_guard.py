@@ -1,25 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The guard that keeps collection and extraction code from overwriting source data.
+"""Guard keeping collection and extraction from overwriting source data.
 
-Run roots and judge databases are the only copy of an experiment.
-
-:func:`check_output`: the output must not be, contain, or sit inside any source it reads, except
-inside a directory of that source the reader skips (its own output directory). The collectors
-(:mod:`hpcagent_bench.results.collect`, :mod:`hpcagent_bench.results.extract`) call it before writing.
-
-Protected roots: the experiment run root (:func:`hpcagent_bench.experiments.runs_root`) and every entry of
-``$HPCAGENT_BENCH_PROTECTED_ROOTS`` (``os.pathsep`` separated).
-
-:func:`seal`: a finished job's graded record (:func:`graded_record`) loses its write bits, files and directories, so a
-plain ``rm -r`` or an overwrite by its owner is refused. Only the sanctioned writers lift it: a job that starts on the
-directory (``unseal``), a re-merge and ``grade-under apply`` (:func:`unsealed`, which seals again), and
-``collect archive --remove-sources`` once the archive is verified.
-
-:func:`archive`: a merged job's agent workspaces and worker scratch go into one tar in the run directory (inodes: an
-episode leaves tens to hundreds of files), with what a regrade, a re-merge and an audit read left in place.
-
-    python -m hpcagent_bench.results.data_guard seal|unseal|archive [--dry-run] RUN_DIR
+:func:`check_output` forbids overlapping outputs, :func:`seal` clears write bits on finished graded
+records (lifted via :func:`unsealed`), and :func:`archive` tars agent scratch.
 """
 
 import contextlib
@@ -54,12 +38,11 @@ __all__ = [
     "within",
 ]
 
-#: Extra protected roots, ``os.pathsep`` separated.
+#: Extra protected roots (os.pathsep).
 ENV = "HPCAGENT_BENCH_PROTECTED_ROOTS"
-#: The mode bits :func:`seal` clears.
+#: Mode bits :func:`seal` clears.
 WRITE_BITS = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
-#: What :func:`archive` leaves in an agent's write folder: the ``lib`` and ``include`` a regrade links against and
-#: digests (``sandbox.library_digest``); the prebuilt libraries grades name are kept besides, by path.
+#: What :func:`archive` keeps in agent write folders.
 ARCHIVE_KEEP = ("lib", "include")
 
 type PathLike = str | os.PathLike[str]
@@ -70,8 +53,8 @@ class ProtectedPathError(ValueError):
 
 
 def protected_roots() -> tuple[pathlib.Path, ...]:
-    """Every root a collection tool scans by default and must not overwrite."""
-    from hpcagent_bench import experiments  # lazy: keeps check_output free of the registry imports
+    """Roots collection tools scan by default and must not overwrite."""
+    from hpcagent_bench import experiments  # Lazy: keeps check_output free of registry imports.
 
     roots = [experiments.runs_root()]
     roots.extend(pathlib.Path(p) for p in os.environ.get(ENV, "").split(os.pathsep) if p)
@@ -79,7 +62,7 @@ def protected_roots() -> tuple[pathlib.Path, ...]:
 
 
 def real(path: PathLike) -> pathlib.Path:
-    """``path`` with the user expanded and resolved."""
+    """Expand and resolve ``path``."""
     return pathlib.Path(path).expanduser().resolve()
 
 
@@ -89,14 +72,7 @@ def within(path: pathlib.Path, root: pathlib.Path) -> bool:
 
 
 def check_output(dest: PathLike, sources: Iterable[PathLike], *, unscanned: Iterable[PathLike] = ()) -> pathlib.Path:
-    """``dest`` resolved; raises :class:`ProtectedPathError` when it overlaps any of ``sources``.
-
-    Overlap is either direction: writing inside a source mixes outputs into inputs (and a rewrite
-    deletes the input it replaces), and writing to an ancestor of a source wraps the source in the
-    output. ``unscanned`` names directories the caller skips when it reads its sources (its own
-    output directory): a ``dest`` inside one of them, strictly inside a source, is not an input and
-    is allowed, unless that directory holds a ``*.db`` -- a judge database the skip would hide.
-    """
+    """Resolve and validate ``dest`` against ``sources``; raises :class:`ProtectedPathError`."""
     out = real(dest)
     skipped = [real(path) for path in unscanned]
     for source in sources:
@@ -111,15 +87,12 @@ def check_output(dest: PathLike, sources: Iterable[PathLike], *, unscanned: Iter
 
 
 def holds_judge_database(path: pathlib.Path) -> bool:
-    """Whether the directory ``path`` holds a ``*.db`` file, the kind a run-root scan reads."""
+    """Whether ``path`` holds a ``*.db`` file."""
     return path.is_dir() and any(p.is_file() for p in path.rglob("*.db"))
 
 
 def graded_record(run_dir: pathlib.Path) -> list[pathlib.Path]:
-    """What :func:`seal` covers in a job's run directory: the directory itself (so no entry of it can be removed), the
-    judge shards with their deferred queues and stores, the shared folder holding graded libraries and agent
-    libraries, the agents' worker directories holding the episodes' transcripts, the episode archives
-    (:mod:`hpcagent_bench.harness.artifacts`), and the merged results DB with its sidecars."""
+    """Paths :func:`seal` covers in a job's run directory."""
     names = (
         run_layout.JUDGE_DIRNAME,
         run_layout.SHARED_DIRNAME,
@@ -133,9 +106,7 @@ def graded_record(run_dir: pathlib.Path) -> list[pathlib.Path]:
 
 
 def seal(run_dir: pathlib.Path, *, writable: bool) -> None:
-    """Clear (``writable=False``) or give back the owner's write bit on every file and directory of
-    :func:`graded_record`; symlinks are left alone. Before sealing, every SQLite file in it leaves WAL mode, so a
-    reader opens it without the ``-shm`` it could no longer create."""
+    """Clear or restore owner write bits on :func:`graded_record`; leaves WAL mode first."""
     if not writable:
         judged = (run_dir / run_layout.JUDGE_DIRNAME).rglob("*.db")
         for db in (path for path in (run_dir / run_layout.MERGED_DB_NAME, *judged) if path.is_file()):
@@ -155,8 +126,7 @@ def seal(run_dir: pathlib.Path, *, writable: bool) -> None:
 
 @contextlib.contextmanager
 def unsealed(run_dir: pathlib.Path) -> Iterator[None]:
-    """Lift :func:`seal` for one sanctioned write to a job's run directory (a re-merge, an apply) and seal it again
-    afterwards; a no-op for a directory that is not sealed (a running job's, or no run directory)."""
+    """Temporarily unseal a sealed run directory, resealing afterwards."""
     sealed = (run_dir / run_layout.JUDGE_DIRNAME).is_dir() and not os.access(run_dir, os.W_OK)
     if sealed:
         seal(run_dir, writable=True)
@@ -168,16 +138,14 @@ def unsealed(run_dir: pathlib.Path) -> Iterator[None]:
 
 
 def remove(root: pathlib.Path) -> None:
-    """Remove the run data ``root``, sealed or not, after giving every directory in it back its owner's write bit. The
-    only caller is ``collect archive --remove-sources``, once the archive is verified to hold the copy of ``root``."""
+    """Remove ``root`` after restoring write bits."""
     for folder in (folder for folder, _, _ in root.walk() if not folder.is_symlink()):
         folder.chmod(folder.stat().st_mode | stat.S_IWUSR)
     shutil.rmtree(root)
 
 
 def graded_libraries(run_dir: pathlib.Path) -> set[pathlib.Path]:
-    """The prebuilt library files the merged results DB's grades name, where a regrade finds them
-    (:func:`~hpcagent_bench.run_layout.run_path`)."""
+    """Prebuilt libraries named by the merged results DB."""
     db = run_dir / run_layout.MERGED_DB_NAME
     with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as conn:
         named = [str(row[0]) for row in conn.execute("SELECT DISTINCT library FROM grades WHERE library != ''")]
@@ -185,13 +153,8 @@ def graded_libraries(run_dir: pathlib.Path) -> set[pathlib.Path]:
 
 
 def archived_entries(run_dir: pathlib.Path) -> list[pathlib.Path]:
-    """What :func:`archive` moves into :data:`~hpcagent_bench.run_layout.WORKSPACES_ARCHIVE`, parents before children:
-    every agent write folder (``shared/agent-*``) but its :data:`ARCHIVE_KEEP` folders and the libraries a grade names,
-    and every folder of an episode's worker directory (the agent's home) but the transcripts the collectors read
-    there (:data:`~hpcagent_bench.run_layout.TRANSCRIPT_DIRS`). What stays is what a regrade (graded sources in the DB, libraries, ``lib`` and
-    ``include``), a re-merge and the transcript reader (the worker's own files: episode record, harness logs, usage)
-    and ``extract`` (``shared/tasks``) read. Symlinks are entries, never followed."""
-    run_dir = real(run_dir)  # the libraries are resolved paths; so must be what is compared with them
+    """Entries :func:`archive` tars (agent scratch), parents before children."""
+    run_dir = real(run_dir)  # Libraries are resolved paths; compare resolved paths.
     libraries = graded_libraries(run_dir)
     kept: list[pathlib.Path] = []
     tops: list[pathlib.Path] = []
@@ -215,18 +178,13 @@ def archived_entries(run_dir: pathlib.Path) -> list[pathlib.Path]:
             if libraries and entry.is_file() and real(entry) in libraries:
                 continue
             entries.append(entry)
-    # A folder holding something kept stays (its other entries go).
+    # A folder holding something kept stays; other entries go.
     holders = {parent for path in (*kept, *libraries) for parent in path.parents}
     return [entry for entry in entries if entry not in holders]
 
 
 def archive(run_dir: pathlib.Path, *, dry_run: bool = False) -> int:
-    """Move :func:`archived_entries` of a merged job into its one tar; returns how many entries left the run directory.
-
-    Refused (nothing moved) without a merged results DB or with ``MERGE_FAILED`` beside it (a re-merge may still read
-    the run as it is), and when the archive already exists. The tar is written beside, compared against the files
-    (``tar --compare``) and renamed into place; only after both exit 0 are the entries removed. A sealed run is
-    lifted for the move and sealed again (:func:`unsealed`)."""
+    """Archive agent scratch into one tar; returns entries removed."""
     run_dir = real(run_dir)
     if (run_dir / run_layout.MERGE_FAILED_NAME).exists() or not (run_dir / run_layout.MERGED_DB_NAME).is_file():
         raise SystemExit(f"data_guard archive: {run_dir} holds no merged {run_layout.MERGED_DB_NAME}; nothing moved")
@@ -236,13 +194,13 @@ def archive(run_dir: pathlib.Path, *, dry_run: bool = False) -> int:
     entries = archived_entries(run_dir)
     if dry_run or not entries:
         return len(entries)
-    # Sockets and FIFOs carry no data (an agent's dead MCP socket): removed, never archived.
+    # Sockets/FIFOs carry no data: removed, never archived.
     kept_kinds = [entry for entry in entries if entry.is_symlink() or entry.is_dir() or entry.is_file()]
     names = "".join(f"{entry.relative_to(run_dir)}\0" for entry in kept_kinds)
     partial = run_dir / f".{run_layout.WORKSPACES_ARCHIVE}.partial"
     with unsealed(run_dir):
         for command in (["--create", f"--file={partial}"], ["--compare", f"--file={partial}"]):
-            # -C is positional: it must precede the names it resolves.
+            # -C precedes the names it resolves.
             tar = ["tar", *command, "--format=posix", "-C", str(run_dir), "--no-recursion", "--null", "--files-from=-"]
             done = subprocess.run(tar, input=names.encode(), capture_output=True, check=False)
             if done.returncode != 0:
@@ -252,7 +210,7 @@ def archive(run_dir: pathlib.Path, *, dry_run: bool = False) -> int:
         for entry in reversed(entries):
             entry.parent.chmod(entry.parent.stat().st_mode | stat.S_IWUSR)
             if entry.is_dir() and not entry.is_symlink():
-                # A folder still holding what its walk could not read stays; everything removed is in the tar.
+                # Unreadable-to-walk folders stay; removed entries are in the tar.
                 with contextlib.suppress(OSError):
                     entry.rmdir()
             else:
@@ -261,8 +219,7 @@ def archive(run_dir: pathlib.Path, *, dry_run: bool = False) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``seal RUN_DIR`` at a job's end, ``unseal RUN_DIR`` at the start of a job that writes into it again, ``archive
-    [--dry-run] RUN_DIR`` after a job's merge."""
+    """CLI for seal, unseal and archive."""
     args = list(argv if argv is not None else sys.argv[1:])
     dry_run = "--dry-run" in args
     args = [arg for arg in args if arg != "--dry-run"]

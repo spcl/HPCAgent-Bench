@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The cc_icx and cc_aocc columns: Intel icx and AMD AOCC on the C source at clang's flags, and tool_missing (never
-another compiler) when their driver is absent. Fake drivers stand in for the real ones, which CI does not carry."""
+another compiler) when their driver is absent."""
 
 import pathlib
 from collections.abc import Iterator
@@ -20,8 +20,7 @@ AOCC_ROOT = "HPCAGENT_BENCH_AOCC_ROOT"
 
 @pytest.fixture(autouse=True)
 def fresh_resolution(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Driver lookups are memoized per name; each test sets its own PATH and install roots. Every root starts unset:
-    the AMD judge's EDF names the site icx and NVHPC, and a set root wins over the fake drivers on PATH."""
+    """Driver lookups are memoized per name; each test sets its own PATH and install roots."""
     for variable, unused_path in languages_compilers.COMPILER_ROOT_ENV.values():
         monkeypatch.delenv(variable, raising=False)
     languages_compilers.resolve_compiler.cache_clear()
@@ -56,8 +55,7 @@ def test_aocc_passes_clangs_flags_and_icx_only_adds_the_precise_fp_model() -> No
     for mode in (Mode.SINGLE_CORE, Mode.MULTI_CORE):
         assert languages_compilers.resolve_baseline(aocc, mode) == serial
         tokens = languages_compilers.resolve_baseline(icx, mode).split()
-        # icx defaults to -fp-model=fast; precise must come before the relax knobs so they win. The rest is clang's
-        # line, its -fopenmp=libomp included: icx's own -fopenmp links libiomp5, a second OpenMP runtime.
+        # icx defaults to -fp-model=fast; precise must come before the relax knobs.
         assert tokens == ["-fp-model=precise", *serial.split()]
         assert flags.OPENMP_CLANG in tokens and "-ffast-math" not in tokens
     assert icx.compile[1:] == clang.compile[1:] and aocc.compile[1:] == clang.compile[1:]
@@ -114,8 +112,8 @@ def test_a_set_aocc_root_without_a_usable_clang_resolves_nothing(
 def test_a_site_install_root_names_the_driver_over_path(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, driver: str, variable: str
 ) -> None:
-    """icx and nvc are site installs the AMD judge mounts (install-{icx,nvhpc}.sh print the root): the root wins,
-    and a root without the driver resolves nothing rather than the one on PATH."""
+    """icx and nvc are site installs the AMD judge mounts (install-{icx,nvhpc}.sh print the root): the root wins, and
+    a root without the driver resolves nothing rather than the one on PATH."""
     on_path = fake_driver(tmp_path / "path", driver, "1.0")
     rooted = fake_driver(tmp_path / "site" / "bin", driver, "2.0")
     monkeypatch.setenv("PATH", str(on_path.parent))

@@ -1,8 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Render a kernel's DaCe SDFG as ONE self-contained C/C++ translation unit (DaCe's CPF): a drop-in whose entry is the
-canonical native symbol with the stub's exact C ABI signature. Rendering runs in a CHILD process with a timeout (the
-DaCe frontend can wedge); this module is both parent (:func:`render_kernel`) and child (``python -m``)."""
+"""Render a kernel's DaCe SDFG as one self-contained C/C++ translation unit (CPF).
+
+Rendering runs in a child process with a timeout; this module is both parent (:func:`render_kernel`)
+and child (``python -m``).
+"""
 
 import argparse
 import ast
@@ -108,21 +110,20 @@ if TYPE_CHECKING:
     from dace import dtypes as dace_dtypes
     from dace.sdfg.graph import MultiConnectorEdge
 
-#: The DaCe GPU code generator (``compiler.cuda.implementation``) a ``gpu`` form renders through, pinned per render
-#: because the dace framework sets the process-wide value per pipeline.
+#: DaCe GPU code generator pinned per render (the dace framework sets it process-wide).
 GPU_CODEGEN = "experimental"
 
-#: Config key for one kernel's render wall clock (see :func:`render_timeout_s`).
+#: Config key for a kernel's render wall clock.
 RENDER_TIMEOUT_KEY = "timeouts.cpf_render_s"
 
 
 def render_timeout_s() -> float:
-    """``timeouts.cpf_render_s`` (s): wall-clock cap on one kernel's canonical-parallel-form render."""
+    """Wall-clock cap (s) on one kernel's CPF render."""
     return config.current().timeouts.cpf_render_s
 
 
 def generated_literal(path: pathlib.Path, name: str) -> object:
-    """The literal the dace emitter assigned to module-level ``name`` in ``path``, or ``None``."""
+    """Literal assigned to module-level ``name`` in ``path``, or ``None``."""
     if not path.is_file():
         return None
     for node in ast.parse(path.read_text()).body:
@@ -137,25 +138,19 @@ def generated_literal(path: pathlib.Path, name: str) -> object:
 
 
 def generated_renames(path: pathlib.Path) -> dict[str, str]:
-    """``{manifest name: emitted name}`` the dace emitter recorded for respelled arguments (``field`` ->
-    ``__field``)."""
+    """``{manifest name: emitted name}`` for respelled arguments."""
     renames = generated_literal(path, "__hpcagent_bench_renames__")
     return renames if isinstance(renames, dict) else {}
 
 
 def generated_symbol_defs(path: pathlib.Path) -> list[tuple[str, str]]:
-    """``[(symbol, recipe)]`` the dace emitter recorded for a size the body computes (gmres's ``m = min(100, N)``),
-    each recipe over the entry's arguments and the symbols before it, in the emitted spelling."""
+    """``[(symbol, recipe)]`` for sizes the body computes, in emitted spelling."""
     recipes = generated_literal(path, "__hpcagent_bench_symbol_defs__")
     return [(str(name), str(recipe)) for name, recipe in recipes] if isinstance(recipes, list) else []
 
 
 def bind_derived_symbols(sdfg: "SDFG", recipes: Sequence[tuple[str, str]], abi: Sequence[str]) -> tuple[str, ...]:
-    """Substitute every derived size symbol the native ABI has no slot for by its recipe, so the entry computes it
-    from the arguments it does take (the recipes in reverse: a later one may name an earlier symbol).
-
-    :returns: the symbols substituted.
-    """
+    """Substitute derived size symbols by recipe in reverse; returns substituted symbols."""
     bound = []
     for name, recipe in reversed(recipes):
         if name in abi:
@@ -168,9 +163,7 @@ def bind_derived_symbols(sdfg: "SDFG", recipes: Sequence[tuple[str, str]], abi: 
 
 
 def returned_slots(path: pathlib.Path, entry: str) -> tuple[str | None, ...]:
-    """What the impl's entry returns, slot by slot (dace's ``__return_i``): the name, or ``None`` for an expression.
-
-    Empty when there is no impl, no return, or more than one return site."""
+    """Names returned by the impl entry per slot, or empty."""
     if not path.is_file():
         return ()
     tree = ast.parse(path.read_text())
@@ -189,8 +182,7 @@ def returned_slots(path: pathlib.Path, entry: str) -> tuple[str | None, ...]:
     return tuple(value.id if isinstance(value, ast.Name) else None for value in values)
 
 
-#: CPF dialect -> the stub language whose ``restrict`` spelling the entry takes: the gpu host unit is its device
-#: dialect's stub's.
+#: CPF dialect -> stub language whose ``restrict`` spelling the entry takes.
 ABI_LANGUAGE: dict[str, Language] = {
     "c": Language.C,
     "c++": Language.CPP,
@@ -198,18 +190,14 @@ ABI_LANGUAGE: dict[str, Language] = {
     "cuda": Language.CUDA,
 }
 
-#: The native 16-bit float a CPF unit computes a storage-only element in, per dialect, typedef'd to the stub's
-#: storage type (same bit layout). C has none: CPF refuses a bf16 kernel in the C dialect.
+#: Native 16-bit float per dialect for storage-only elements (C has none).
 NATIVE_STORAGE_TYPES: dict[str, dict[str, str]] = {
     "bfloat16": {"hip": "__hip_bfloat16", "cuda": "__nv_bfloat16", "c++": "__bf16"},
 }
 
 
 def native_storage_typedefs(binding: Binding, dialect: str) -> str:
-    """``typedef <native> <stub type>;`` for each storage-only element ``binding`` passes in ``dialect``; "" when none.
-
-    :raises ValueError: for a storage-only element ``dialect`` has no native type for.
-    """
+    """Typedefs for storage-only elements in ``dialect``; raises ``ValueError`` if unsupported."""
     lines = []
     for dtype in sorted({canonical(arg.dtype) for arg in binding.args if is_storage_only(arg.dtype)}):
         native = NATIVE_STORAGE_TYPES.get(dtype, {}).get(dialect)
@@ -220,7 +208,7 @@ def native_storage_typedefs(binding: Binding, dialect: str) -> str:
 
 
 def insert_before_entry(code: str, entry: str, text: str) -> str:
-    """``code`` with ``text`` placed before the first declaration of ``entry`` (after every include and helper)."""
+    """Insert ``text`` before the first declaration of ``entry``."""
     if not text:
         return code
     match = re.search(rf'^(?:extern "C" )?void\s+{re.escape(entry)}\s*\(', code, flags=re.MULTILINE)
@@ -230,16 +218,13 @@ def insert_before_entry(code: str, entry: str, text: str) -> str:
 
 
 def abi_parameters(binding: Binding, dialect: str) -> tuple[str, ...]:
-    """The entry's parameter declarations exactly as the prompt's stub spells them for ``dialect``."""
+    """Entry parameter declarations as the stub spells them for ``dialect``."""
     lang = ABI_LANGUAGE[dialect]
     return (*(c_param(arg, lang) for arg in binding.args), *workspace_c_params(lang))
 
 
 def exact_abi_signature(code: str, entry: str, parameters: Sequence[str], renames: Mapping[str, str]) -> str:
-    """Respell every declaration of ``entry`` in ``code`` as ``parameters``, one per line like the stub.
-
-    Only the spelling changes (scalar ``const``, a writable ``restrict`` workspace, emitted names back to manifest
-    names); a declared name list that is not the ABI's is refused."""
+    """Respell declarations of ``entry`` as ``parameters``; name mismatch is refused."""
     for emitted, name in renames.items():
         code = re.sub(rf"\b{re.escape(emitted)}\b", name, code)
     wanted = [declared.split()[-1] for declared in parameters]
@@ -257,35 +242,29 @@ def exact_abi_signature(code: str, entry: str, parameters: Sequence[str], rename
     return respelled
 
 
-#: DaCe's generated-unit banner: wrong for a unit an agent is handed to optimize.
+#: DaCe banner, stripped for agent-facing units.
 DACE_BANNER = "/* DaCe AUTO-GENERATED FILE. DO NOT MODIFY */"
 
-#: Prefix for a forced ABI symbol's local -- unique enough that :func:`clean_form` matches only these.
+#: Prefix for forced ABI locals matched by :func:`clean_form`.
 ABI_SYMBOL_LOCAL = "_abi_unused_"
 
 
 def dace_int64() -> "dace_dtypes.typeclass":
-    """``dace.int64``, imported late -- this module is imported without dace on the parent side."""
+    """``dace.int64``, imported late (parent side runs without dace)."""
     import dace
 
-    return dace.int64  # pyright: ignore[reportReturnType] -- dace declares int64 as an array class under TYPE_CHECKING; it is a typeclass at runtime
+    return dace.int64  # pyright: ignore[reportReturnType] -- dace declares int64 as an array class under TYPE_CHECKING.
 
 
 def force_abi_symbols(sdfg: "SDFG", wanted: Sequence[str]) -> tuple[str, ...]:
-    """Make ``wanted`` symbols part of the entry signature even where nothing uses them.
-
-    ``arglist`` derives scalars from USED free symbols, so a dead assignment is appended to a LIVE tasklet (surviving
-    dead-code elimination); :func:`clean_form` strips the rendered line.
-
-    :returns: the symbols actually forced.
-    """
+    """Force ``wanted`` symbols into the entry signature via live tasklets."""
     from dace import nodes as dace_nodes
 
     have = set(sdfg.arglist())
     missing = [name for name in wanted if name not in have]
     if not missing:
         return ()
-    # The live tasklets may all sit in nested SDFGs: search recursively and map the symbol down to the host.
+    # Live tasklets may sit in nested SDFGs; search recursively to host.
     host = next(
         (
             (node, state.sdfg)
@@ -313,7 +292,7 @@ def force_abi_symbols(sdfg: "SDFG", wanted: Sequence[str]) -> tuple[str, ...]:
 
 
 def copies_whole_value(sdfg: "SDFG", state: "SDFGState", edge: "MultiConnectorEdge[Memlet]") -> bool:
-    """Whether ``edge`` copies all of one container onto all of another of the same shape and type."""
+    """Whether ``edge`` copies a whole container onto another of same shape/type."""
     from dace import nodes as dace_nodes
     from dace import subsets as dace_subsets
 
@@ -334,8 +313,7 @@ def copies_whole_value(sdfg: "SDFG", state: "SDFGState", edge: "MultiConnectorEd
 
 
 def mirror_chain(sdfg: "SDFG", name: str, abi: set[str]) -> set[str] | None:
-    """``name`` and every transient that only mirrors its value (a whole-copy, non-ABI transient such as the GPU
-    offload's host<->device copy), or ``None`` when anything else (incl. an interstate edge or condition) reads it."""
+    """``name`` and transients only mirroring it, or ``None`` if otherwise read."""
     chain = {name}
     pending = [name]
     while pending:
@@ -360,7 +338,7 @@ def mirror_chain(sdfg: "SDFG", name: str, abi: set[str]) -> set[str] | None:
     for interstate in sdfg.all_interstate_edges():
         read |= interstate.data.read_symbols()
     for region in sdfg.all_control_flow_regions():
-        if region.sdfg is sdfg and region is not sdfg:  # an SDFG's own used_symbols drops data names
+        if region.sdfg is sdfg and region is not sdfg:  # SDFG used_symbols drops data names.
             read |= region.used_symbols(all_symbols=True, with_contents=False)
     return None if read & chain else chain
 
@@ -368,15 +346,7 @@ def mirror_chain(sdfg: "SDFG", name: str, abi: set[str]) -> set[str] | None:
 def drop_returned_arguments(
     sdfg: "SDFG", abi: Sequence[str], graded: Sequence[str] = (), returned: Sequence[str | None] = ()
 ) -> tuple[str, ...]:
-    """Remove every return container the native ABI has no slot for and no graded result lives in.
-
-    The native ABI returns nothing. A returned argument has no container: dace's canonicalize records it in
-    ``SDFG.returned_arguments``, which is cleared here. Dropped: a container whose ``returned`` slot names a value
-    outside ``graded``, with its :func:`mirror_chain`. Anything else is kept (the ordered render then refuses it);
-    kept slots are renumbered from ``__return_0``.
-
-    :returns: the containers removed.
-    """
+    """Drop return containers outside ``graded``; renumber kept slots from ``__return_0``."""
     from dace.codegen.cpf import RETURN_PREFIX, is_return_name
     from dace.sdfg import nodes as dace_nodes
 
@@ -387,7 +357,7 @@ def drop_returned_arguments(
         slot = 0 if name == RETURN_PREFIX else int(suffix) if suffix.isdigit() else len(returned)
         if not (slot < len(returned) and returned[slot] is not None and returned[slot] not in graded):
             continue
-        # An ungraded value may still be mirrored by the offload's host<->device copies: they go with it.
+        # Ungraded value may be mirrored by offload copies; drop them too.
         chain = mirror_chain(sdfg, name, wanted)
         if chain is None:
             continue
@@ -403,9 +373,9 @@ def drop_returned_arguments(
         for state in dict.fromkeys(state for state, _ in found):
             removed = [node for owner, node in found if owner is state]
             frontier = [e.src for node in removed for e in state.in_edges(node) if e.src not in removed]
-            for node in removed:  # the chain's readers are the chain itself, so nothing downstream is left
+            for node in removed:  # Chain readers are the chain itself; nothing downstream remains.
                 state.remove_node(node)
-            while frontier:  # code left computing only the dropped value goes with it
+            while frontier:  # Drop code computing only the dropped value.
                 src = frontier.pop()
                 if src not in state.nodes() or state.out_degree(src):
                     continue
@@ -416,24 +386,20 @@ def drop_returned_arguments(
         for container in sorted(chain):
             sdfg.remove_data(container, validate=False)
         dropped.append(name)
-    # Renumbered without gaps: DaCe refuses ``__return_1`` with no ``__return_0``, counting the argument slots too.
-    sdfg.returned_arguments = {}  # pyright: ignore[reportAttributeAccessIssue] -- dace-extended 1.0.8 adds the property
+    # Renumber without gaps (DaCe refuses __return_1 without __return_0).
+    sdfg.returned_arguments = {}  # pyright: ignore[reportAttributeAccessIssue] -- dace-extended adds the property.
     kept = sorted((n for n in sdfg.arrays if n != RETURN_PREFIX and is_return_name(n)), key=return_slot)
     sdfg.replace_dict({old: f"{RETURN_PREFIX}_{i}" for i, old in enumerate(kept) if old != f"{RETURN_PREFIX}_{i}"})
     return tuple(dropped)
 
 
 def return_slot(name: str) -> int:
-    """The tuple slot of a ``__return_<i>`` container."""
+    """Tuple slot of a ``__return_<i>`` container."""
     return int(name.rsplit("_", 1)[1])
 
 
 def privatize_rebound_arguments(sdfg: "SDFG", by_value: Sequence[str]) -> tuple[str, ...]:
-    """Give every by-value ABI scalar the kernel writes a local copy (CPF would turn a WRITTEN non-transient scalar
-    into an out-pointer).
-
-    :returns: the arguments given a local copy.
-    """
+    """Give written by-value ABI scalars a local copy; returns those arguments."""
     from dace import Memlet
     from dace import data as dace_data
     from dace.transformation.passes.length_one_array_scalar_conversion import descriptor_is_written
@@ -449,7 +415,7 @@ def privatize_rebound_arguments(sdfg: "SDFG", by_value: Sequence[str]) -> tuple[
         sdfg.arrays[local].transient = True
         sdfg.add_scalar(name, desc.dtype)
         entry = sdfg.add_state_before(
-            # dace types start_block as ControlFlowBlock and add_state_before as SDFGState
+            # dace types start_block as ControlFlowBlock and add_state_before as SDFGState.
             sdfg.start_block,  # pyright: ignore[reportArgumentType]
             f"copy_{name}_to_local",
             is_start_block=True,
@@ -462,11 +428,7 @@ def privatize_rebound_arguments(sdfg: "SDFG", by_value: Sequence[str]) -> tuple[
 
 
 def bind_pinned_config(sdfg: "SDFG", pinned: Mapping[str, object]) -> tuple[str, ...]:
-    """Assign every entry argument a pinned ``config:`` knob names its manifest value inside the SDFG (the native
-    ABI has no slot for it): a new start state writes a scalar's transient or assigns a symbol on its edge.
-
-    :returns: the knobs bound.
-    """
+    """Bind pinned config knobs inside the SDFG; returns the knobs bound."""
     from dace import Memlet
     from dace import data as dace_data
 
@@ -478,7 +440,7 @@ def bind_pinned_config(sdfg: "SDFG", pinned: Mapping[str, object]) -> tuple[str,
         return ()
     symbols = {n: repr(pinned[n]) for n in names if n not in sdfg.arrays}
     state = sdfg.add_state_before(
-        sdfg.start_block,  # pyright: ignore[reportArgumentType] -- same dace start_block / SDFGState annotation gap
+        sdfg.start_block,  # pyright: ignore[reportArgumentType] -- dace start_block/SDFGState annotation gap.
         "bind_pinned_config",
         is_start_block=True,
         assignments=symbols,
@@ -492,10 +454,10 @@ def bind_pinned_config(sdfg: "SDFG", pinned: Mapping[str, object]) -> tuple[str,
 
 
 def clean_form(code: str, forced: Sequence[str]) -> str:
-    """The rendered TU as a file an agent can be handed: no DaCe banner, no forcing artefacts."""
+    """Rendered TU without DaCe banner or forcing artefacts."""
     code = code.replace(DACE_BANNER + "\n", "").replace(DACE_BANNER, "")
     for name in forced:
-        # The whole line, indentation included; a real use of the symbol is untouched.
+        # Whole line including indentation; real symbol uses untouched.
         code = re.sub(
             rf"(?m)^[ \t]*(?:auto|int64_t|long long)\s+{ABI_SYMBOL_LOCAL}{name}\s*=\s*{name}\s*;\s*\n", "", code
         )
@@ -503,48 +465,47 @@ def clean_form(code: str, forced: Sequence[str]) -> str:
 
 
 class RenderedForm(NamedTuple):
-    """Step 4's output for one language, not yet written anywhere."""
+    """Rendered output for one language."""
 
-    #: ``<short>_<fptype>_cpf.<ext>``; on the gpu target the host unit (``.cpp``, the extern "C" launcher entry).
+    #: Main source filename; on gpu the host unit.
     name: str
     code: str
-    #: The native binding as JSON text: the C ABI the entry takes.
+    #: Native binding JSON text.
     binding: str
-    #: The canonical native symbol the unit defines.
+    #: Canonical native symbol.
     entry: str
     forced: tuple[str, ...]
     lines: int
-    #: The gpu target's device unit (``.cu`` or ``.hip``): the kernels and the launchers ``code`` calls; empty on cpu.
+    #: GPU device unit source (empty on cpu).
     device_code: str = ""
-    #: What the units link against beyond the system's, in order (CPF's ``Rendering.link``).
+    #: Extra link dependencies in order.
     link: tuple[str, ...] = ()
-    #: The catalog libraries the units call (CPF's ``Rendering.libraries``): a submission's ``requests.startup.load``.
+    #: Catalog libraries used by the units.
     libraries: tuple[str, ...] = ()
-    #: Host-unit scratch (CPF's ``Rendering.workspace_bytes``) over the binding's scalar names; ``"0"``: none.
+    #: Host-unit workspace bytes over binding scalar names.
     workspace_bytes: str = "0"
-    #: The SDFG the units were generated from (after the render-time edits), compressed (``.sdfgz``).
+    #: Compressed SDFG (``.sdfgz``) the units came from.
     sdfg: bytes = b""
-    #: The dialect ``device_code`` is written in, which names the device unit.
+    #: Dialect of ``device_code``.
     device_dialect: str = ""
 
     @property
     def binding_name(self) -> str:
-        """The file name of the form's binding."""
+        """Binding filename."""
         return f"{pathlib.Path(self.name).stem}_binding.json"
 
     @property
     def device_name(self) -> str:
-        """The file name of the form's device half."""
+        """Device half filename."""
         return f"{pathlib.Path(self.name).stem}.{LANGUAGE_EXT[self.device_dialect]}"
 
     @property
     def sdfg_name(self) -> str:
-        """The file name of the form's SDFG."""
+        """SDFG filename."""
         return f"{pathlib.Path(self.name).stem}.sdfgz"
 
     def artefacts(self) -> tuple[tuple[Role, str, bytes], ...]:
-        """``(role, file name, bytes)`` of every file this form is: the source, the device unit on gpu, the binding,
-        and the SDFG the units were generated from."""
+        """``(role, filename, bytes)`` for every file of this form."""
         device = ((Role.DEVICE, self.device_name, self.device_code.encode()),) if self.device_code else ()
         sdfg = ((Role.SDFG, self.sdfg_name, self.sdfg),) if self.sdfg else ()
         return (
@@ -556,9 +517,7 @@ class RenderedForm(NamedTuple):
 
 
 def lean_targets() -> frozenset[Target]:
-    """The targets whose lean form the installed dace-extended renders: every one whose dialect is in
-    ``dace.cpf_lowering.NO_BOILERPLATE_DIALECTS`` (the gpu from dace-extended 1.0.5, the cpu from the release whose
-    host dialect ``STANDALONE_C`` drops the runtime too); a dace without that set renders the gpu one only."""
+    """Targets the installed dace-extended can render in lean form."""
     from dace import cpf_lowering
 
     dialects = optional(cpf_lowering, "NO_BOILERPLATE_DIALECTS", frozenset)
@@ -569,7 +528,7 @@ def lean_targets() -> frozenset[Target]:
 
 
 def lean_refusal(kernel: str, target: Target) -> str:
-    """Why the lean form of ``kernel`` cannot be rendered for ``target`` with the installed dace; "" when it can."""
+    """Why lean form is unavailable for ``target``, or ``""``."""
     from dace.codegen.cpf import render
 
     if target not in lean_targets() or "no_boilerplate" not in inspect.signature(render).parameters:
@@ -591,15 +550,7 @@ def render_canonical(
     hints: HintDetail,
     form: FormKind = DEFAULT_FORM,
 ) -> RenderedForm:
-    """Step 4 on a canonical SDFG, copied first so one parse serves every language.
-
-    The entry takes the canonical native symbol and the ABI order (kernel args, then the workspace pair); a mismatch
-    surfaces as a refusal, never as shifted arguments. ``hints`` is passed only when not :data:`DEFAULT_HINTS`.
-
-    A :attr:`FormKind.LEAN` form is one unit (entry and kernels, no DaCe runtime) in the device dialect: ``code``
-    holds everything and ``device_code`` is empty.
-
-    :raises ValueError: a lean form the installed dace-extended cannot render (:func:`lean_refusal`)."""
+    """Render a canonical SDFG in one language; raises ``ValueError`` for unsupported lean forms."""
     import copy
 
     from dace.codegen.cpf import EntrySignature, compile_check, dialect_for, render
@@ -610,7 +561,7 @@ def render_canonical(
     sdfg = copy.deepcopy(canonical)
     native = binding_from_spec(spec)
     impl = spec.folder / f"{spec.module_name}_dace.py"
-    # The SDFG speaks the emitted spelling; the ABI order and the published binding speak the manifest's.
+    # SDFG uses emitted spelling; ABI/binding uses manifest spelling.
     renames = generated_renames(impl)
     emitted_args = [renames.get(arg.name, arg.name) for arg in native.args]
     abi_args = [*emitted_args, WORKSPACE_NAME, WORKSPACE_SIZE_NAME]
@@ -621,8 +572,8 @@ def render_canonical(
     by_value = [renames.get(arg.name, arg.name) for arg in native.args if arg.kind == "scalar"]
     privatize_rebound_arguments(sdfg, [name for name in by_value if name not in outputs])
     forced = force_abi_symbols(sdfg, emitted_args)
-    sdfg.name = native.symbol  # pyright: ignore[reportAttributeAccessIssue] -- dace's SDFG.name is a Property descriptor the checker sees as read-only
-    # The device form is in this host's GPU backend's dialect (a host and a device unit).
+    sdfg.name = native.symbol  # pyright: ignore[reportAttributeAccessIssue] -- dace's SDFG.name is a Property descriptor.
+    # Device form uses this host's GPU backend dialect (host and device unit).
     emitted = cpf_cache.served_dialect(target, language)
     try:
         signature = EntrySignature(abi_args, workspace=WORKSPACE_NAME, workspace_size=WORKSPACE_SIZE_NAME)
@@ -634,19 +585,19 @@ def render_canonical(
         if lean:
             options["no_boilerplate"] = True
         with gpu_codegen_pinned(target):
-            rendering = render(sdfg, language=emitted, signature=signature, check_compiles=False, **options)  # pyright: ignore[reportArgumentType] -- render's keywords are typed one by one
+            rendering = render(sdfg, language=emitted, signature=signature, check_compiles=False, **options)  # pyright: ignore[reportArgumentType] -- render keywords are typed one by one.
         code = exact_abi_signature(
             rendering.code, native.symbol, abi_parameters(native, emitted), {v: k for k, v in renames.items()}
         )
-        # The stub names a bf16 element by its storage type; the unit computes in its dialect's own bfloat16.
+        # Stub names bf16 by storage type; unit computes in dialect bfloat16.
         code = insert_before_entry(code, native.symbol, native_storage_typedefs(native, emitted))
     except ValueError as exc:
         raise ValueError(
             f"{spec.short_name}: cannot render the C ABI -- {exc} The judge links this symbol "
             f"and would call it with its arguments shifted."
         ) from exc
-    # Compiled once, after the respelling, against the catalog's headers as the judge builds it.
-    library_flags, unused_links = languages_build.library_build_flags(ABI_LANGUAGE[emitted], rendering.libraries)
+    # Compiled after respelling against catalog headers.
+    library_flags = languages_build.library_build_flags(ABI_LANGUAGE[emitted], rendering.libraries)[0]
     for unit in filter(None, (code, rendering.device_code)):
         compile_check(unit, native.symbol, dialect_for(emitted), extra_flags=library_flags)
     return RenderedForm(
@@ -668,23 +619,22 @@ def render_canonical(
 
 
 def compressed_sdfg(sdfg: "SDFG") -> bytes:
-    """``sdfg`` as the bytes of its ``.sdfgz`` file."""
+    """``sdfg`` as ``.sdfgz`` bytes."""
     with tempfile.TemporaryDirectory(prefix=".cpf-sdfg.") as staging:
         stored = pathlib.Path(staging) / "form.sdfgz"
         sdfg.save(str(stored), compress=True)
         return stored.read_bytes()
 
 
-#: dace's integer helpers as the judge's evaluator (:func:`hpcagent_bench.fuzz.safe_eval`) spells them: ``ipow`` is
-#: ``**``, ``int_floor`` is ``//``, ``int_ceil(a, b)`` is ``-(-a // b)``, ``Min``/``Max`` are ``min``/``max``.
+#: DaCe integer helper spellings for the judge evaluator.
 DACE_INTEGER_HELPERS = frozenset({"ipow", "int_floor", "int_ceil", "int_sqrt", "Min", "Max"})
 
 
 class PythonIntegerForm(ast.NodeTransformer):
-    """Rewrites the :data:`DACE_INTEGER_HELPERS` calls of a size expression into Python operators."""
+    """Rewrite :data:`DACE_INTEGER_HELPERS` calls into Python operators."""
 
     def visit_Call(self, node: ast.Call) -> ast.expr:
-        """Rewrite a DaCe integer helper call as its Python integer equivalent."""
+        """Rewrite one DaCe integer helper call."""
         self.generic_visit(node)
         name = node.func.id if isinstance(node.func, ast.Name) else ""
         if name not in DACE_INTEGER_HELPERS:
@@ -694,7 +644,7 @@ class PythonIntegerForm(ast.NodeTransformer):
         if name == "int_sqrt":
             return ast.Call(func=ast.Name(id="isqrt", ctx=ast.Load()), args=node.args, keywords=[])
         if len(node.args) != 2 or node.keywords:
-            return node  # not the two-operand helper: left as it is, for the caller's evaluation to report
+            return node  # Leave non-two-operand helpers for caller evaluation to report.
         left, right = node.args
         if name == "ipow":
             return ast.BinOp(left=left, op=ast.Pow(), right=right)
@@ -705,8 +655,7 @@ class PythonIntegerForm(ast.NodeTransformer):
 
 
 def python_integer_form(expr: str) -> str:
-    """``expr`` with dace's integer helpers spelled as Python operators (:class:`PythonIntegerForm`); ``expr``
-    itself when it names none, or does not parse (the caller's evaluation reports that)."""
+    """``expr`` with dace helpers as Python operators."""
     if not any(helper in expr for helper in DACE_INTEGER_HELPERS):
         return expr
     try:
@@ -717,8 +666,7 @@ def python_integer_form(expr: str) -> str:
 
 
 def binding_workspace_bytes(expr: str, native: Binding, renames: Mapping[str, str]) -> str:
-    """CPF's workspace size ``expr`` respelled over the binding's scalar names; ``ValueError`` when it names anything
-    else (the judge would refuse the request)."""
+    """Workspace size ``expr`` over binding scalars; raises ``ValueError`` otherwise."""
     if expr.strip() == "0":
         return "0"
     manifest_of = {renames.get(arg.name, arg.name): arg.name for arg in native.args if arg.kind == "scalar"}
@@ -728,7 +676,7 @@ def binding_workspace_bytes(expr: str, native: Binding, renames: Mapping[str, st
     try:
         safe_eval(spelled, dict.fromkeys(manifest_of.values(), 1))
     except ArithmeticError:
-        pass  # a division by a size that is 1 here; the grade evaluates it at the real sizes
+        pass  # Division by a size that is 1 here; grade evaluates at real sizes.
     except (NameError, SyntaxError, TypeError, ValueError) as exc:
         raise ValueError(
             f"CPF's workspace size {expr!r} is not an expression over the kernel's scalars: {exc}"
@@ -738,8 +686,7 @@ def binding_workspace_bytes(expr: str, native: Binding, renames: Mapping[str, st
 
 @contextlib.contextmanager
 def gpu_codegen_pinned(target: Target) -> Iterator[None]:
-    """For the gpu ``target``: pin ``compiler.cuda.implementation`` to :data:`GPU_CODEGEN` for the block, refusing
-    an outranking environment value (``RuntimeError``)."""
+    """Pin GPU codegen for the block; raises ``RuntimeError`` if env overrides."""
     if target is not Target.GPU:
         yield
         return
@@ -756,7 +703,7 @@ def gpu_codegen_pinned(target: Target) -> Iterator[None]:
 
 
 class RenderOutcome(pydantic.BaseModel):
-    """One language's outcome of a cache render: its key (``None`` if never planned), verdict, hit and error."""
+    """One language's cache-render outcome."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
@@ -767,7 +714,7 @@ class RenderOutcome(pydantic.BaseModel):
 
 
 class CanonicalOutcome(pydantic.BaseModel):
-    """The canonical entry a cache render read or produced, and whether it was already there."""
+    """Canonical entry read/produced, and whether pre-existing."""
 
     model_config = pydantic.ConfigDict(extra="forbid")
 
@@ -776,7 +723,7 @@ class CanonicalOutcome(pydantic.BaseModel):
 
 
 class RenderPlan(pydantic.BaseModel):
-    """The line a cache-render child prints before any render: language -> the key it will render."""
+    """Plan line printed before any render."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
@@ -784,8 +731,7 @@ class RenderPlan(pydantic.BaseModel):
 
 
 class RenderRecord(pydantic.BaseModel):
-    """One kernel's verdict, the last line a render child prints (only the fields set; the parent adds
-    ``seconds``)."""
+    """Render child's final verdict line."""
 
     model_config = pydantic.ConfigDict(extra="forbid")
 
@@ -802,7 +748,7 @@ class RenderRecord(pydantic.BaseModel):
     device: str = ""
     binding: str = ""
     lines: int = 0
-    #: What a submission of the inline form asks for: ``workspace_bytes`` ("0" = none) and its catalog libraries.
+    #: Inline form's workspace bytes and catalog libraries.
     workspace_bytes: str = ""
     libraries: list[str] = pydantic.Field(default_factory=list)
     seconds: float | None = None
@@ -810,11 +756,11 @@ class RenderRecord(pydantic.BaseModel):
     results: dict[str, RenderOutcome] | None = None
 
     def line(self, indent: int | None = None) -> str:
-        """The record as printed: the fields that were set."""
+        """The record as printed (set fields only)."""
         return self.model_dump_json(exclude_unset=True, indent=indent)
 
 
-#: One JSON line of a render child: its plan or its verdict.
+#: One JSON line from a render child.
 CHILD_LINE_ADAPTER: pydantic.TypeAdapter[RenderPlan | RenderRecord] = pydantic.TypeAdapter(RenderPlan | RenderRecord)
 
 
@@ -828,7 +774,7 @@ def render_sdfg(
     hints: HintDetail = DEFAULT_HINTS,
     form_kind: FormKind = DEFAULT_FORM,
 ) -> RenderRecord:
-    """Steps 1-4 for one kernel in THIS process, written to ``out_dir`` (inspection only); returns the verdict."""
+    """Render one kernel in this process into ``out_dir`` (inspection only)."""
     rec = RenderRecord(kernel=spec.short_name, language=language, precision=precision or "fp64", target=target)
     parsed = parse_kernel(spec, numpy_py, precision)
     if isinstance(parsed, cpf_canonical.RenderFailure):
@@ -854,8 +800,7 @@ def render_sdfg(
 def render_options(
     spec: BenchSpec, language: str, precision: str, target: Target, hints: HintDetail, form: FormKind = DEFAULT_FORM
 ) -> dict[str, object]:
-    """Every input besides the SDFG and dace that decides one artefact's text, for its cache key (hint detail
-    included; the form only when it is not :data:`DEFAULT_FORM`, so every recorded key stays what it was)."""
+    """Inputs besides SDFG/dace deciding artefact text, for cache keys."""
     dialect = cpf_cache.served_dialect(target, language)
     native = binding_from_spec(spec)
     lean = {"form": form.text} if form is not DEFAULT_FORM else {}
@@ -875,14 +820,14 @@ def render_options(
 
 
 def dace_root() -> pathlib.Path:
-    """The tree the imported dace package lives in."""
+    """Tree of the imported dace package."""
     import dace
 
     return pathlib.Path(dace.__file__).resolve().parents[1]
 
 
 class FormKeys(NamedTuple):
-    """The keys one kernel's forms are cached under: its canonical entry's, and per language ``(key, options)``."""
+    """Cache keys: canonical entry plus per-language ``(key, options)``."""
 
     canonical: str
     forms: dict[str, tuple[str, dict[str, object]]]
@@ -897,9 +842,7 @@ def form_keys(
     dace_commit: str,
     form: FormKind = DEFAULT_FORM,
 ) -> "FormKeys | cpf_canonical.RenderFailure":
-    """Every key a render of ``spec`` publishes under, computed without dace and without writing the checkout: from
-    the generated program (:func:`~hpcagent_bench.cpf.canonical.program_sha256`), the dace commit and the render
-    options; the ``noemit`` verdict when the program cannot be generated."""
+    """Every cache key a render publishes under, computed without dace."""
     program = cpf_canonical.program_sha256(spec)
     if isinstance(program, cpf_canonical.RenderFailure):
         return program
@@ -929,11 +872,7 @@ def prerender_sdfg(
     hints: HintDetail,
     form_kind: FormKind = DEFAULT_FORM,
 ) -> RenderRecord:
-    """Render every language of one kernel whose key is not already an entry, into the cache; a failure is filed
-    as an entry too, so it is not rendered again.
-
-    Keys are computed and printed before any parse or render, so an all-hit kernel is never parsed and a killed child
-    still names what it was rendering."""
+    """Render missing cache entries for all languages; failures are filed too."""
     if dace_root() != expected_root.resolve():
         raise RuntimeError(f"dace imports from {dace_root()}, but its commit was read in {expected_root}")
     base = RenderRecord(kernel=spec.short_name, precision=fptype_tag(precision), target=target)
@@ -971,7 +910,7 @@ def prerender_sdfg(
                 try:
                     with phase_clock.phase(phase_clock.Phase.CODEGEN):
                         form = render_canonical(spec, short, sdfg, language, precision, target, hints, form_kind)
-                except Exception as exc:  # noqa: BLE001 -- a refusal of one language must not lose the others
+                except Exception as exc:  # noqa: BLE001 -- one language's refusal must not lose others.
                     failed = failure(exc)
                 else:
                     inputs = {"canonical": keys.canonical, "dace_commit": dace_commit, "options": options}
@@ -994,7 +933,7 @@ def prerender_sdfg(
 
 
 class ChildRun(NamedTuple):
-    """What a render child left behind: the plans and verdicts it printed, and how it ended."""
+    """Plans, verdicts and exit of a render child."""
 
     plans: list[RenderPlan]
     records: list[RenderRecord]
@@ -1006,7 +945,7 @@ class ChildRun(NamedTuple):
 
 
 def child_lines(text: str) -> tuple[list[RenderPlan], list[RenderRecord]]:
-    """The plans and verdicts among ``text``'s lines, in order (any other line is skipped)."""
+    """Plans and verdicts in ``text``, in order."""
     plans: list[RenderPlan] = []
     records: list[RenderRecord] = []
     for line in text.splitlines():
@@ -1024,7 +963,7 @@ def child_lines(text: str) -> tuple[list[RenderPlan], list[RenderRecord]]:
 
 
 def run_child(cmd: list[str], target: Target, timeout: float | None, extra_env: dict[str, str] | None) -> ChildRun:
-    """Run one render child under the render budget; a CPU render is blinded to GPUs, a GPU render must not be."""
+    """Run one render child under the render budget."""
     env = {**config.environment(), **(extra_env or {})}
     if target is Target.CPU:
         env["CUDA_VISIBLE_DEVICES"] = ""
@@ -1056,10 +995,7 @@ def render_kernel(
     timeout: float | None = None,
     extra_env: dict[str, str] | None = None,
 ) -> RenderRecord:
-    """Render ``spec``'s kernel to a self-contained TU in ``out_dir``; returns the verdict record.
-
-    ``verdict`` is ``ok`` / ``refused`` (CPF named a construct it cannot render: a result, not an error) /
-    ``noemit`` / ``noprogram`` / ``fail`` / ``timeout``. The child reloads the spec by ``short_name``."""
+    """Render ``spec``'s kernel into ``out_dir``; returns the verdict record."""
     if language not in LANGUAGE_EXT:
         raise ValueError(f"unknown CPF language {language!r}; known: {sorted(LANGUAGE_EXT)}")
     cmd = [sys.executable, "-m", __spec__.name, "--kernel", spec.short_name, "--out", str(out_dir)]
@@ -1105,8 +1041,7 @@ def prerender_kernel(
     timeout: float | None = None,
     extra_env: dict[str, str] | None = None,
 ) -> RenderRecord:
-    """Pre-render one kernel into the cache in a child; returns its record with ``results`` for every language (a
-    dead child included). ``extra_env`` goes to the child only."""
+    """Pre-render one kernel into the cache in a child; returns record with ``results``."""
     cmd = [sys.executable, "-m", __spec__.name, "--kernel", spec.short_name, "--cache", str(cache_root)]
     cmd += ["--dace-commit", dace_commit, "--dace-root", str(dace_package_root)]
     cmd += ["--target", target.text, "--hints", hints.text, "--form", form.text]
@@ -1135,8 +1070,7 @@ def prerender_kernel(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """The child: render ONE kernel (``--out`` inline, ``--cache`` every ``--language``) and print its verdict as one
-    JSON line; every failure mode is a verdict."""
+    """Child entry: render one kernel and print a JSON verdict line."""
     p = argparse.ArgumentParser(description="render one kernel's SDFG as a self-contained TU")
     p.add_argument("--kernel", required=True, help="registry key / manifest stem")
     p.add_argument("--out", default=None, help="directory to write the TU and its binding into")
@@ -1182,10 +1116,10 @@ def main(argv: list[str] | None = None) -> int:
                 rec = render_sdfg(
                     spec, numpy_py, pathlib.Path(args.out), languages[0], args.precision, target, hints, form
                 )
-        except NotImplementedError as exc:  # CPF names the construct it cannot render
+        except NotImplementedError as exc:  # CPF names the construct it cannot render.
             rec.verdict = RenderVerdict.REFUSED
             rec.error = str(exc)[:400]
-        except BaseException as exc:  # noqa: BLE001 -- every failure mode is a verdict, SystemExit included
+        except BaseException as exc:  # noqa: BLE001 -- every failure mode is a verdict, SystemExit included.
             rec.verdict = RenderVerdict.FAIL
             rec.errtype = type(exc).__name__
             rec.error = f"{type(exc).__name__}: {exc}"[:400]

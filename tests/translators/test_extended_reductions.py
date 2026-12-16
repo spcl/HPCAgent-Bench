@@ -1,13 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Unit tests for ``np.var / std / argmax / argmin / any / all /
-count_nonzero / linalg.norm`` expanders with axis = None / int /
-tuple semantics + keepdims.
-
-The contract under test is the LOOP STRUCTURE produced by each
-expander -- iteration count and per-axis subscript form. Numerical
-correctness is checked separately by the compile-and-run sweep.
-"""
+"""Unit tests for extended reduction expanders with axis and keepdims semantics."""
 
 import ast
 
@@ -39,9 +32,6 @@ def count_for_loops(stmts: list[ast.stmt]) -> int:
     return n
 
 
-# A. np.var                                                                   #
-
-
 def has_const_zero_subscript(stmts: list[ast.stmt]) -> bool:
     """Whether any subscript indexes a constant 0 (the reduced axis kept by ``keepdims``)."""
     for stmt in stmts:
@@ -54,10 +44,7 @@ def has_const_zero_subscript(stmts: list[ast.stmt]) -> bool:
 
 
 def test_var_axis_tuple_of_three_on_four_dim() -> None:
-    """conv2d-style: ``np.var(arr, axis=(1, 2, 3))`` on (N, H, W, C) ->
-    keeps axis 0, reduces inner three. 1 outer + 3 inner = 4 loops
-    for mean, 1 outer + 3 inner = 4 loops for the squared-dev pass.
-    Total = 8."""
+    """conv2d-style: ``np.var(arr, axis=(1, 2, 3))`` on (N, H, W, C) -> keeps axis 0, reduces inner three."""
     args, kws = call_args("np.var(A, axis=(1, 2, 3))")
     stmts = expand_var(target("out"), args, {"A": ("N", "H", "W", "C")}, kws)
     assert count_for_loops(stmts) == 8
@@ -69,9 +56,6 @@ def test_var_keepdims_writes_const_zero_on_reduced_axis() -> None:
     assert has_const_zero_subscript(stmts)
 
 
-# B. np.any / np.all                                                          #
-
-
 def test_all_axis_tuple_collapses_to_scalar() -> None:
     args, kws = call_args("np.all(A, axis=(0, 1))")
     stmts = expand_all(target("out"), args, {"A": ("N", "M")}, kws)
@@ -79,27 +63,18 @@ def test_all_axis_tuple_collapses_to_scalar() -> None:
     assert count_for_loops(stmts) == 2
 
 
-# C. np.argmax / np.argmin                                                    #
-
-
 def test_argmax_axis_tuple_two_axes_on_three_dim() -> None:
-    """``np.argmax(A, axis=(0, 1))`` on (N, M, K) -> keeps axis 2;
-    per-K position writes the FLAT index across (N, M). Loop count:
-    1 outer (K) + 2 inner = 3."""
+    """``np.argmax(A, axis=(0, 1))`` on (N, M, K) -> keeps axis 2; per-K position writes the FLAT index across (N, M)."""
     args, kws = call_args("np.argmax(A, axis=(0, 1))")
     stmts = expand_argmax(target("out"), args, {"A": ("N", "M", "K")}, kws)
     assert count_for_loops(stmts) == 3
 
 
 def test_argmax_axis_tuple_duplicate_rejected() -> None:
-    """``np.argmax(A, axis=(0, 0))`` is a user error -- numpy itself
-    raises ValueError on duplicate axes."""
+    """``np.argmax(A, axis=(0, 0))`` is a user error -- numpy itself raises ValueError on duplicate axes."""
     args, kws = call_args("np.argmax(A, axis=(0, 0))")
     with pytest.raises(NotImplementedError, match="duplicate"):
         expand_argmax(target("out"), args, {"A": ("N", "M")}, kws)
-
-
-# D. np.linalg.norm (full axis + keepdims)                                    #
 
 
 def test_linalg_norm_keepdims_true() -> None:
@@ -111,9 +86,7 @@ def test_linalg_norm_keepdims_true() -> None:
 
 
 def test_linalg_norm_rejects_unsupported_ord() -> None:
-    """Supported: the default 2-norm, ``ord=1`` (sum|v|) and ``ord=inf`` (max|v|).
-    An arbitrary p-norm (``ord=3``) has no closed-form elementwise lowering, so it must
-    still raise (callers do it by hand)."""
+    """Supported: the default 2-norm, ``ord=1`` (sum|v|) and ``ord=inf`` (max|v|)."""
     args, kws = call_args("np.linalg.norm(A, ord=3)")
     with pytest.raises(NotImplementedError):
         expand_linalg_norm(target("out"), args, {"A": ("N",)}, kws)

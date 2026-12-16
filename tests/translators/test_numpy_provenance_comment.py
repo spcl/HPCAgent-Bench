@@ -1,17 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""A numpy operation lowered to a loop nest carries its numpy spelling as a comment.
-
-Fortran can say ``MATMUL`` or ``SUM`` and the name documents the operation. C has no array
-intrinsics at all, so the same operation arrives as an anonymous loop nest: nothing in
-``for (i...) for (j...) acc[i] += a[i][j];`` says "this was ``np.sum(a, axis=1)``". The note is what
-the generated source has instead of an intrinsic, and it is attached where the numpy call is
-replaced by statements -- the one place that still knows both halves.
-
-It is a comment and nothing else: no statement changes, so a backend that ignores comments emits
-exactly what it emitted before.
-"""
+"""A numpy operation lowered to a loop nest carries its numpy spelling as a comment."""
 
 from hpcagent_bench.translators.numpyto_c.emit import emit_c
 from hpcagent_bench.translators.numpyto_common.lowering import lower
@@ -35,7 +25,6 @@ def notes(text: str) -> list[str]:
 
 
 #: One op per lowering route: a scan, an axis reduction, a shift, a shape op, a select, a pad.
-#: Each reaches the expander through a different path, and each is anonymous once it is a loop.
 OPS = {
     "np.cumsum(a[:, 0])": "    c = np.cumsum(a[:, 0])\n    out[:] = c * 2.0\n",
     "np.sum(a, axis=1)": "    c = np.sum(a, axis=1)\n    out[:] = c * 2.0\n",
@@ -47,11 +36,7 @@ OPS = {
 
 
 def test_the_note_names_the_numpy_call_not_the_hoisted_temp() -> None:
-    """The call hoister splits ``out[:] = np.sum(a, axis=1) * 2.0`` into a ``__cb`` temp assign.
-
-    The note is captured before that, so it reads as the numpy the kernel was written in rather
-    than as the emitter's bookkeeping -- a note saying ``__cb1 = ...`` documents nothing.
-    """
+    """The call hoister splits ``out[:] = np.sum(a, axis=1) * 2.0`` into a ``__cb`` temp assign."""
     got = notes(emit("    out[:] = np.sum(a, axis=1) * 2.0\n", "c"))
     assert got == ["/* numpy: np.sum(a, axis=1) */"], got
 

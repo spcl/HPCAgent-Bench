@@ -1,7 +1,5 @@
-"""Decoding of the sort library marker (``lib_nodes.SORT_LIBRARY_MARKER``).
-
-The lowering leaves ``np.sort`` / ``np.argsort`` along the last axis as a marker call; each native backend renders
-it as one call to a ``npb_[arg]sort_<type>(out, src, rows, n)`` helper it defines with its library sort.
+"""Decoding of the sort library marker (``lib_nodes.SORT_LIBRARY_MARKER``) into a backend's
+``npb_[arg]sort_<type>(out, src, rows, n)`` helper call.
 """
 
 import ast

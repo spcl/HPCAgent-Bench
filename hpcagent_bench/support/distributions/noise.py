@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""``noise``: an input distribution that multiplies float inputs by ``1 + eps * u``, ``u`` in ``[-1, 1)``.
+"""Opt-in input noise: float inputs scaled by ``1 + eps * u``, ``u`` in ``[-1, 1)``.
 
 It is opt-in and never default. Three ways to select it, none of which a manifest or run gets by accident:
 
@@ -46,9 +46,7 @@ __all__ = [
     "perturb",
 ]
 
-#: The relative step per format: about four units in the last place of the format for the narrow ones, where a
-#: smaller step would round away, and 1e-6 (4.5e9 ulps) for float64, where the step is visible only to a kernel
-#: that reads its input exactly. A format without an entry (float8) has no step that is both seen and small.
+#: Relative step per format: ~4 ulps for narrow formats, 1e-6 for float64. float8 has none.
 DEFAULT_EPS = {"float64": 1e-6, "float32": 1e-5, "float16": 4e-3, "bfloat16": 3e-2}
 
 #: Exclusive upper bound of the 63-bit seed a noise draw takes from the array's generator.
@@ -56,7 +54,7 @@ SEED_LIMIT: int = 2**63
 
 
 def default_eps(dtype: np.typing.DTypeLike) -> float | None:
-    """The step ``noise`` uses for ``dtype`` when none is given; ``None`` for a format with no useful one."""
+    """The step ``noise`` uses for ``dtype``, or ``None`` if it has none."""
     return DEFAULT_EPS.get(np.dtype(dtype).name)
 
 
@@ -67,10 +65,8 @@ def perturb(
     eps: float | None = None,
     interval: tuple[float, float] | None = None,
 ) -> np.ndarray:
-    """``values * (1 + eps * u)`` for the counter draw ``u`` in ``[-1, 1)`` of ``(seed, stream)``, in ``values``' dtype.
-
-    ``eps`` defaults per format (:data:`DEFAULT_EPS`); an array of a format with none is returned unchanged. The
-    result stays inside ``interval`` when one is given, else inside ``+-max|values|``."""
+    """``values * (1 + eps * u)`` for the counter draw ``u`` of ``(seed, stream)``, clipped to ``interval``
+    (else ``+-max|values|``); ``eps`` defaults per format, and a format without one is unchanged."""
     step = eps or default_eps(values.dtype)
     if step is None or values.size == 0:
         return values
@@ -88,8 +84,8 @@ def perturb(
 
 @register_distribution("noise")
 def noise(shape: tuple[int, ...], precision: Precision, spec: dict[str, Any] | None) -> np.ndarray | dict[str, Any]:
-    """The ``base`` distribution (default ``uniform``) perturbed by :func:`perturb`; ``eps`` overrides the step. The
-    noise seed is drawn from the array's own generator, so it is fixed by the run's seed and the array's position."""
+    """The ``base`` distribution (default ``uniform``) perturbed by :func:`perturb`; ``eps`` overrides the
+    step and the noise seed comes from the array's own generator."""
     from hpcagent_bench.support import distributions  # the registry imports this module, so not at the top
 
     spec = dict(spec or {})
@@ -106,8 +102,8 @@ def noise(shape: tuple[int, ...], precision: Precision, spec: dict[str, Any] | N
 def apply_to_inputs(
     spec: "BenchSpec", data: "MutableMapping[str, Any]", seed: int, eps: float | None = None
 ) -> list[str]:
-    """Perturb, in ``data``, every float array of ``spec.init.output_args`` that is not of a structural distribution,
-    by :func:`perturb` with the array's position in ``output_args`` as its stream. Returns the names perturbed."""
+    """Perturb in ``data`` every non-structural float array of ``spec.init.output_args``, streamed by its
+    position; returns the names perturbed."""
     init = spec.init
     if init is None:
         return []

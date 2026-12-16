@@ -99,12 +99,8 @@ active_call_returns: dict[str, int] | None = None
 
 
 def newaxis_singletons(value: ast.expr, rank: int) -> frozenset:
-    """Axes of ``value`` a literal ``None`` in its own subscript pins to extent 1.
-
-    Index arrays in one gather broadcast against each other, so an open mesh (``g_z[:, None, None]``,
-    ``g_y[None, :, None]``) names different shapes of one rank; indexing each at the full iterator tuple
-    reads past its singleton axes without raising. An expression whose axes cannot be placed (an ellipsis,
-    an advanced index, not a subscript) reports no singleton.
+    """Axes of ``value`` a literal ``None`` in its own subscript pins to extent 1, so gathers over
+    correctly shaped entries do not read past singleton axes.
     """
     if not isinstance(value, ast.Subscript):
         return frozenset()
@@ -203,12 +199,9 @@ def boolop_rank(value: ast.BoolOp, ranks: dict[str, int]) -> int | None:
 
 
 def tuple_index_drop(elts: Sequence[ast.expr], ranks: dict[str, int]) -> int:
-    """Axes a tuple index removes from its base.
-
-    A slice or an ellipsis drops nothing and a newaxis adds one. The advanced indices (scalars and index
-    arrays) broadcast against each other: the block consumes one base axis per index and gives back ONE
-    broadcast shape, a drop of ``n_adv - max(rank)``. So ``a[i, j]`` drops 2, ``A[ia, ib]`` with both rank 2
-    drops 0, and ``x[:, idx]`` with a 1-D ``idx`` drops 0. An index of unknown rank counts as a scalar.
+    """Axes a tuple index removes from its base: slices/ellipsis drop nothing, newaxis adds one,
+    advanced indices (scalars and arrays) broadcast to one block, dropping ``n_adv - max(rank)``.
+    Unknown-rank index counts as scalar.
     """
     drop = 0
     adv_ranks = []
@@ -231,12 +224,9 @@ def is_tuple_call(node: ast.expr) -> bool:
 
 
 def name_index_rank(base: int, index: ast.Name, ranks: dict[str, int]) -> int | None:
-    """Rank of ``a[name]``.
-
-    A Name of unknown or zero rank is a scalar (a loop iterator) and drops one axis. An array index may be
-    a gather (adds ``rank - 1`` axes) or a boolean mask (removes them); the two readings agree only for a
-    rank-1 index. An index of more axes than ``a`` is no mask (numpy raises), so it gathers (cfd's ``density[neigh]``,
-    a 2-D table into a 1-D array); any other rank is unknown rather than guessed.
+    """Rank of ``a[name]``: scalar index drops one axis; an array index may be a gather (+rank-1)
+    or boolean mask (removes) which agree only for rank-1; index rank > a's rank is a gather
+    (numpy raises on masks). Otherwise unknown.
     """
     idx_rank = ranks.get(index.id)
     if idx_rank is None or idx_rank < 1:
@@ -321,12 +311,8 @@ def method_call_rank(value: ast.Call, ranks: dict[str, int]) -> int | None:
 
 
 def reshape_args_rank(value: ast.Call, undecided: Callable[[], int | None]) -> int | None:
-    """``x.reshape((a, b))`` method form; ``undecided`` answers a shape argument this cannot count.
-
-    The multi-arg spelling has one positional argument per dimension, so the rank is the argument count
-    whatever each expression is (``X.reshape(-1, X.shape[-1])`` is rank 2). A lone argument counts as one
-    axis only when it is a literal or a Name not bound to a tuple: any other expression may be a
-    whole shape tuple.
+    """``x.reshape((a, b))`` rank: multi-arg spelling has one positional arg per dimension; a lone
+    arg counts one axis only when a literal or a Name not bound to a tuple.
     """
     a0 = value.args[0]
     n = tuple_len(a0)
@@ -594,15 +580,9 @@ def extent_tokens(
     tuple_locals: frozenset[str] = frozenset(),
     arrays: frozenset[str] = frozenset(),
 ) -> tuple[str, ...] | None:
-    """``value``'s shape as unparsed tokens, or ``None`` when this round cannot say.
-
-    An extent still spelled through a ``.shape`` read is reported as unknown rather than recorded:
-    it is the SAME extent as the declared one under a different name, and recording it would make
-    the two bindings of one local look like a disagreement and drop the local entirely. The joint
-    fixpoint in :func:`resolve_shape_reads` re-reads it once the read has been rewritten.
-
-    ``tuple_locals`` names the locals bound to a tuple: ``x.reshape(shp)`` reads ``shp`` as one dimension,
-    a whole rank off for a tuple, and a wrong answer propagates where no answer does not.
+    """``value``'s shape as unparsed tokens, or ``None`` when this round cannot say (e.g. an
+    unresolved ``.shape`` read). ``tuple_locals`` names tuple-bound locals (a tuple read as shape
+    is one rank off).
     """
     # An unsized ARRAY operand makes the whole expression unsized: ``iter_extent_of`` reports a broadcast's
     # known side, which is wrong for ``v[..., None] * X`` while ``X`` is unknown. Scalars contribute no axis
@@ -619,14 +599,8 @@ def extent_tokens(
 
 
 def shape_table(tree: ast.AST, seed: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
-    """Propagate full shapes across straight-line assignments to a fixpoint.
-
-    The rank table's twin. A backward walk from a read to its definition cannot answer a rebound name or a
-    cycle (``X, Y = Y, Ynew`` in a loop); a forward pass takes the extent in from the seed and closes the
-    cycle on the next round.
-
-    A name whose bindings do not AGREE is dropped, as in :func:`drop_rank_conflicts`. A declared array
-    keeps its declared shape whatever a rebinding makes it.
+    """Propagate full shapes across straight-line assignments to a fixpoint (forward pass closes
+    cycles). Conflicting bindings are dropped; declared arrays keep their declared shape.
     """
     tuple_locals = frozenset(
         node.targets[0].id
@@ -672,10 +646,7 @@ def rank_table(
     call_returns: dict[str, int] | None = None,
     index_arrays: frozenset[str] = frozenset(),
 ) -> dict[str, int]:
-    """Propagate ndim across straight-line assignments to a fixpoint. ``call_returns`` (``{helper:
-    return_ndim}``) gives a local bound to a helper call that helper's return rank. ``index_arrays`` names integer
-    arrays, so ``x[idx]`` gathers (cfd's ``momentum[neigh]``) where :func:`name_index_rank` cannot tell it from a
-    mask."""
+    """Propagate ndim across straight-line assignments to a fixpoint; ``call_returns`` gives helper-call return ranks; ``index_arrays`` disambiguates gathers from masks."""
     global active_tuple_lengths, active_call_returns
     ranks = dict(seed)
     outer_returns, active_call_returns = active_call_returns, call_returns
@@ -723,11 +694,7 @@ def gather_rank(value: ast.expr, ranks: dict[str, int], index_arrays: frozenset[
 
 
 def drop_rank_conflicts(tree: ast.AST, ranks: dict[str, int], seed: dict[str, int]) -> None:
-    """Forget any name whose assignments do not AGREE on a rank.
-
-    The table is flow-insensitive: keeping the last writer would hand every consumer one rank at every
-    program point. One rank per name or none; a caller that needs the rank AT a statement tracks it itself.
-    """
+    """Forget any name whose assignments disagree on a rank (flow-insensitive table keeps one rank per name or none)."""
     per_name: dict[str, OrderedSet] = {}
     for node in walk_nodes(tree):
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
@@ -744,11 +711,8 @@ def drop_rank_conflicts(tree: ast.AST, ranks: dict[str, int], seed: dict[str, in
 
 
 def int_expr(value: ast.expr, ranks: dict[str, int], seed_ranks: dict[str, int] | None = None) -> int | None:
-    """Evaluate a small integer expression used as a tuple length or repeat count: constants, names (array
-    rank), ``arr.ndim``, unary minus and ``+ - * / //``.
-
-    ``arr.ndim`` reads ``seed_ranks`` (the immutable seed) first, so a local cannot inflate its own rank
-    through its own tuple-shape expression (``shape = (1, c) + (1,) * (x.ndim - 2)``).
+    """Evaluate a small integer expression used as tuple length/repeat count: constants, names (array
+    rank), ``arr.ndim`` (from seed first), unary minus and ``+ - * / //``.
     """
     if isinstance(value, ast.Constant) and isinstance(value.value, int):
         return value.value
@@ -903,10 +867,9 @@ def tuple_valued(value: ast.expr, assigns: dict[str, ast.expr], visited: frozens
 
 
 def param_body_rank_evidence(fn: ast.FunctionDef) -> dict[str, int]:
-    """Lower bounds on a helper's param ranks from how its BODY uses each param: ``p.shape[k]`` implies
-    rank >= k+1, a tuple subscript ``p[:, a:b, c]`` rank >= its non-newaxis entry count, a slice ``p[a:b]`` rank
-    >= 1. Unlike call-site ranks, these cannot be poisoned by a flow-insensitive table passing a later-reshaped
-    local."""
+    """Lower bounds on a helper param's rank from its body use: ``p.shape[k]`` -> >= k+1; tuple
+    subscript -> non-newaxis entry count; slice -> >= 1.
+    """
     params = {a.arg for a in fn.args.args}
     ev: dict[str, int] = {}
 
@@ -944,13 +907,9 @@ def return_rank(fn: ast.FunctionDef, ranks: dict[str, int], seed_ranks: dict[str
 def infer_param_ranks(
     funcs: list[ast.FunctionDef], kernel_name: str, kir_seed: dict[str, int], tuples: bool = False
 ) -> dict[str, dict[str, int]]:
-    """Per-function ``{param: ndim}`` seeds, iterated to a fixpoint so helper-to-helper calls resolve.
-
-    The kernel's params come from ``kir_seed``; a helper's from its positional call sites and the body
-    lower bounds of :func:`param_body_rank_evidence`, merged by MAX: a smaller conflicting value only
-    comes from a flow-insensitive mix-up (a reshaped local passed on), never from the param's real rank.
-
-    ``tuples`` (numba) also ranks the names a helper's returned tuple unpacks into (:func:`call_unpack_bindings`)."""
+    """Per-function ``{param: ndim}`` seeds iterated to a fixpoint across helper calls, merged by
+    max. ``tuples`` also ranks names a returned tuple unpacks into.
+    """
     by_name = {fn.name: fn for fn in funcs}
     params = {fn.name: [a.arg for a in fn.args.args] for fn in funcs}
     seeds: dict[str, dict[str, int]] = {fn.name: dict(param_body_rank_evidence(fn)) for fn in funcs}
@@ -1018,9 +977,7 @@ def call_site_ranks(
     kernel_seed: dict[str, int],
     returns: dict[str, int],
 ) -> list[tuple[ast.Call, dict[str, int | None]]]:
-    """Every call of a function in ``funcs`` that the kernel reaches, with the rank it passes each parameter, by
-    name: positional or keyword, ``None`` for an unreadable rank, a parameter left at its default, or any parameter
-    of a call with a starred argument."""
+    """Every reachable call in ``funcs`` with the rank passed to each parameter (positional/keyword; None when unreadable, defaulted or starred)."""
     by_name = {fn.name: fn for fn in funcs}
     reachable = reachable_functions(funcs, kernel_name)
     out: list[tuple[ast.Call, dict[str, int | None]]] = []
@@ -1048,12 +1005,10 @@ def split_helpers_by_ndim(
     kernel_seed: dict[str, int],
     returns: dict[str, int],
 ) -> bool:
-    """Clone a helper per rank its call sites pass a parameter it tests with ``.ndim`` (numba only): qe_vexx_k's
-    ``invfft(col, batch=None)`` takes a vector at one site and a batch of rows at another and builds
-    ``grid if col.ndim == 1 else (batch,) + grid``; numba types both arms and cannot unify them. Each clone's call
-    sites agree, so :class:`~hpcagent_bench.translators.numpyto_common.numpy_desugar.numba.NdimFold` keeps the arm
-    that runs. Only a helper whose name is never read except as a callee, that never calls itself, whose tested
-    parameters are never rebound, and whose every call passes them a known rank."""
+    """Clone a helper per rank its call sites pass a parameter tested with ``.ndim`` (numba only),
+    so :class:`NdimFold` keeps the right arm. Requires every call to pass a known rank and the
+    helper to never self-call or rebind tested params.
+    """
     funcs = [n for n in walk_nodes(tree) if isinstance(n, ast.FunctionDef)]
     by_name = {fn.name: fn for fn in funcs}
     sites: dict[str, list[tuple[ast.Call, dict[str, int | None]]]] = {}
@@ -1101,9 +1056,7 @@ def split_helpers_by_ndim(
 
 
 def positional_keywords(call: ast.Call, params: list[str]) -> None:
-    """Pass ``call``'s keyword arguments by position when, with its positionals, they fill a prefix of ``params``:
-    numba inlines a nested function's call and reads a keyword argument as its default (qe_vexx_k's
-    ``invfft(tg, batch=my_n)`` saw ``batch`` as ``None``)."""
+    """Pass keywords by position when they fill a prefix of ``params`` (numba inlines nested calls and misreads keyword args as defaults)."""
     named = {k.arg: k.value for k in call.keywords}
     count = len(call.args) + len(named)
     if None in named or set(named) != set(params[len(call.args) : count]):
@@ -1119,12 +1072,9 @@ def agreed_param_ranks(
     kernel_seed: dict[str, int],
     returns: dict[str, int],
 ) -> dict[str, dict[str, int]]:
-    """Parameter ranks that hold at EVERY call site the kernel reaches, plus the kernel's own.
-
-    :func:`infer_param_ranks` merges call sites by MAX, which is right for sizing a table and wrong for
-    deciding a branch: a helper called with a vector at one site and a matrix at another would have its
-    ``x.ndim == 2`` test answered for both. A parameter only reaches here when every reachable site
-    passes it one known rank, and never for a helper whose name escapes as a value."""
+    """Parameter ranks that hold at every reachable call site, plus the kernel's own; excludes
+    helpers whose name escapes or sites with unknown ranks.
+    """
     by_name = {fn.name: fn for fn in funcs}
     callee_names: set[int] = set()
     observed: dict[tuple[str, str], set[int | None]] = {}

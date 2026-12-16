@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Every supported elementwise math ufunc computes numpy's answer on C, C++ and Fortran (tiny kernels emitted,
-built and called via ctypes; a backend without its compiler skips)."""
+"""Every supported elementwise math ufunc computes numpy's answer on C, C++ and Fortran (tiny kernels emitted, built
+and called via ctypes; a backend without its compiler skips)."""
 
 import ctypes
 import json
@@ -24,8 +24,8 @@ from hpcagent_bench.translators.numpyto_fortran.emit import emit_fortran
 
 _CT = {"int": ctypes.c_int, "double": ctypes.c_double, "int64": ctypes.c_int64, "int32": ctypes.c_int32}
 
-#: unary ufuncs validated on an array operand in (0.1, 0.9) -- a domain
-#: valid for every one (arcsin/arctanh/log included).
+#: unary ufuncs validated on an array operand in (0.1, 0.9) -- a domain valid for every one (arcsin/arctanh/log
+#: included).
 UNARY = [
     "tan",
     "sinh",
@@ -54,9 +54,8 @@ UNARY = [
 ]
 BINARY = ["arctan2", "hypot", "copysign", "fmod", "fmax", "fmin"]
 
-# symbol == file stem == binding symbol (the canonical scheme: one name, no
-# _auto / per-compiler suffix). emit_binding(base_name="k") records "k" for every
-# language, so each backend emits its source with fn_name "k".
+# symbol == file stem == binding symbol (the canonical scheme: one name, no _auto / per-compiler suffix).
+# emit_binding(base_name="k") records "k" for every language.
 _BACKENDS = {
     "c": (emit_c, "c", "k", ["gcc", "-O2", languages_compilers.std_flag(Language.C), "-shared", "-fPIC"], "gcc"),
     "cpp": (
@@ -150,8 +149,8 @@ def test_every_ufunc_matches_numpy(backend: str) -> None:
         for arg in binding["args"]:
             nm, kind = arg["name"], arg["kind"]
             if kind in _CT:
-                # Scalars are passed BY VALUE: the emitted Fortran is C-bound
-                # (``value`` attribute), same as C/C++ -- matching native_runtime.
+                # Scalars are passed BY VALUE: the emitted Fortran is C-bound (``value`` attribute), same as C/C++ --
+                # matching native_runtime.
                 v = int(data[nm]) if kind.startswith("int") else float(data[nm])
                 cargs.append(_CT[kind](v))
             else:

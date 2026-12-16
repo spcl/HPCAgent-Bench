@@ -1,20 +1,9 @@
 #!/usr/bin/env python
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Render CONTRIBUTORS.md and NOTICE from the kernels' provenance lines.
+"""Render CONTRIBUTORS.md and NOTICE from kernel provenance and third_party/upstreams.yaml.
 
-Every kernel manifest carries one provenance line right below its header, a YAML flow mapping in a
-comment (the manifest schema has no provenance field)::
-
-    # provenance: {kind: derived, upstream: pyfai, via: [npbench]}
-
-``third_party/upstreams.yaml`` describes every project, paper and contributor those lines name, and
-documents the vocabulary. The two rendered files are derived data: edit a manifest or the registry,
-then run ``--write``. Without it the script only checks, which is what the test suite does.
-
-    python helpers/scripts/render_attribution.py            # exit 1 on a bad line or a stale file
-    python helpers/scripts/render_attribution.py --write    # rewrite CONTRIBUTORS.md and NOTICE
-"""
+Without ``--write``, check the rendered files and exit 1 on a bad provenance line or stale output."""
 
 import argparse
 import dataclasses

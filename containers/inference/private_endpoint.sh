@@ -1,9 +1,8 @@
 # shellcheck shell=bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The keyed-endpoint helpers of the two launchers that serve off the loopback with a key:
-# containers/inference/serve-private.sbatch and hpcagent_bench/cluster/serve-only.sbatch ACCESS=alps
-# (docs/serving/private-endpoint.md, section 1). Sourced; every refusal calls the caller's refuse <message>.
+# Keyed-endpoint helpers sourced by serve-private.sbatch and serve-only.sbatch ACCESS=alps; refusals call the
+# caller's refuse.
 
 # A core dump lands in the crashing process's CWD and Slurm propagates the SUBMITTER's core limit, so the floor has
 # to be set here.
@@ -22,9 +21,8 @@ private_key() {
     [[ "${API_KEY}" =~ ^[A-Za-z0-9._~+/=-]+$ ]] || refuse "key in ${file} has characters outside [A-Za-z0-9._~+/=-]"
 }
 
-# private_refuse_words <name> <word>...: the server words a keyed SGLang may not take from an operator (<name> says
-# whose): a bind, the key or a config of its own, a second tokenizer worker (the key is checked with one only) or
-# metrics (served without it).
+# Reject operator words that set the bind/key/config, add a tokenizer worker (key checked with one only)
+# or enable unauthenticated metrics.
 private_refuse_words() {
     local name="$1" word
     shift

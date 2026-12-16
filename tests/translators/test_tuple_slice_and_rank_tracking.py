@@ -1,23 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Two ways a compile-time rank was lost, and the group-norm axis fold that needed it back.
-
-``np.mean(y, axis=tuple(range(2, y.ndim)))`` is how every KernelBench port spells "every axis from
-here on". It only folds if ``y``'s rank is known at that point, and two separate gaps meant it was
-not:
-
-* ``tuple_of`` recognised a tuple CONCAT and ``x.shape``, but not a SLICE of one, so
-  ``y = x.reshape((n, g, c // g) + x.shape[2:])`` never collapsed and ``y`` had no rank.
-* ``track_rank`` dropped a name's rank outright for any rebinding inside a branch or a loop.
-  Max-pool allocates ``out`` rank 4 and then rebinds ``out = np.maximum(out, ...)`` inside the tap
-  loops -- a rebinding that provably preserves the rank -- and every statement after it lost the
-  rank, including two inlined helpers later.
-
-Both surface far from the cause, as ``axis must be a compile-time integer``. The conservative
-direction is asserted too: a non-linear rebinding that CHANGES the rank must still drop it, because
-after the loop the name holds one or the other and nothing here knows which.
-"""
+"""Two ways a compile-time rank was lost, and the group-norm axis fold that needed it back."""
 
 import ast
 import dataclasses
@@ -39,8 +23,8 @@ class Folded:
 def fold(
     src: str, ranks: dict, int_scalars: frozenset[str] = frozenset(), arrays: frozenset[str] = frozenset()
 ) -> Folded:
-    """Run the interpreter over ``src``'s single function; ``TupleDesugar`` is slotted, so the folded
-    function travels beside it rather than on it."""
+    """Run the interpreter over ``src``'s single function; ``TupleDesugar`` is slotted, so the folded function travels
+    beside it rather than on it."""
     fn = ast.parse(src).body[0]
     interp = TupleDesugar(int_scalars, frozenset(), arrays, ranks)
     fn.body = interp.run(fn.body, Env(bound=set(int_scalars) | set(arrays)), linear=True)
@@ -52,8 +36,6 @@ def source_of(folded: Folded) -> str:
 
 
 def test_an_allocation_sized_by_a_scalar_expression_is_one_dimensional() -> None:
-    """cp2k_density_matrix_trs4 sizes its index arrays ``np.zeros(n_block_rows * block_size)``; an unranked
-    index array kept the desugar from spelling ``x[rows, cols, cols] -= s`` as a loop dace accepts."""
     fn = ast.parse("def f(n, b):\n    d = np.zeros(n * b, dtype=np.int64)\n    e = np.zeros(n, dtype=np.int64)\n")
     ranks = rank_table(fn.body[0], {"n": 0, "b": 0})
     assert (ranks.get("d"), ranks.get("e")) == (1, 1), ranks
@@ -62,8 +44,7 @@ def test_an_allocation_sized_by_a_scalar_expression_is_one_dimensional() -> None
 @pytest.mark.parametrize(
     ("src", "ranks", "int_scalars", "want", "rank_of_y"),
     [
-        # ``x.shape[2:]`` -- the "trailing axes" idiom. The elements stay symbolic; only the LENGTH
-        # has to be compile-time, which is what the concat and the following ``ndim`` need.
+        # ``x.shape[2:]`` -- the "trailing axes" idiom.
         (
             "def f(x, g):\n    n, c = x.shape[0], x.shape[1]\n    y = x.reshape((n, g, c // g) + x.shape[2:])\n",
             {"x": 4},
@@ -79,10 +60,7 @@ def test_an_allocation_sized_by_a_scalar_expression_is_one_dimensional() -> None
             "x.reshape((x.shape[0], x.shape[1], 1))",
             3,
         ),
-        # The LENGTH is what must be compile-time. A bound that is a runtime scalar leaves the tuple alone rather
-        # than guessing a length: ``x.shape`` still expands to its per-axis tuple (rank-3 knowledge, not a guess),
-        # but a ``[k:]`` left standing is the decline, and any fixed-length tuple in its place would be a length
-        # invented from a runtime scalar.
+        # The LENGTH is what must be compile-time.
         (
             "def f(x, k):\n    y = x.reshape(x.shape[k:] + (1,))\n",
             {"x": 3},
@@ -120,11 +98,10 @@ def test_the_group_norm_axis_folds_once_the_reshape_collapses() -> None:
 @pytest.mark.parametrize(
     ("rebind", "rank"),
     [
-        # The max-pool accumulator. ``out`` is rank 4 before the loop and rank 4 after every iteration, so it is rank
-        # 4 afterwards whether the loop ran or not.
+        # The max-pool accumulator.
         ("np.maximum(out, x)", 4),
-        # The conservative half: after the loop ``out`` is rank 4 or rank 1 depending on a trip count nothing here
-        # can evaluate, so it has no compile-time rank. Reporting either would be a guess.
+        # The conservative half: after the loop ``out`` is rank 4 or rank 1 depending on a trip count nothing here can
+        # evaluate, so it has no compile-time rank.
         ("np.full((5,), 0.0)", None),
     ],
     ids=["preserving", "changing"],

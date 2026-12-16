@@ -1,9 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Iteration bounds shared by the translators' fixpoint passes.
-
-Each pass loops until nothing changes; the bound only stops a pass that would otherwise never converge,
-so it is far above the depth any real kernel needs."""
+"""Iteration bounds shared by the translators' fixpoint passes; far above what any real
+kernel needs, only stopping a non-converging pass.
+"""
 
 __all__ = [
     "CALL_GRAPH_ROUNDS",

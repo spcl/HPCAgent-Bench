@@ -1,16 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``helpers/scripts/cache_env.sh`` is the ONE place the cache layout is derived (see the launch contract,
-``hpcagent_bench/cluster/env.sh``): every submitter sources it instead of naming a cache path itself. These
-tests exercise the real script through bash, with a throwaway ``SCRATCH``, rather than
-reimplementing its arithmetic in Python -- the property under test is what the shell actually
-resolves, not what this file assumes it resolves to.
-
-Two roots exist on purpose (see the script's own header): ``FAST_SCRATCH`` (the site's fast tier, weights) and
-``SCRATCH`` (general scratch, JIT build output). The tests below hold both apart, and hold the
-second one to what ``.cache/README.md`` documents as the default layout -- a script and a doc that
-drift apart is a submitter silently landing on the wrong path.
-"""
+``hpcagent_bench/cluster/env.sh``): every submitter sources it instead of naming a cache path itself."""
 
 import pathlib
 import re
@@ -39,8 +30,8 @@ def run(script: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 @pytest.mark.parametrize("var", ["JIT_CACHE_ROOT", "HPCAGENT_BENCH_CPF_PRERENDER_DIR", "HPCAGENT_BENCH_TOOLS_DIR"])
 def test_every_jit_side_cache_var_lives_under_scratch(tmp_path: pathlib.Path, var: str) -> None:
-    """None of these may drift onto a site mount, ``$HOME`` or a hardcoded user path: they must all
-    resolve somewhere under the ``SCRATCH`` this test hands them, and nowhere else."""
+    """None of these may drift onto a site mount, ``$HOME`` or a hardcoded user path: they must all resolve somewhere
+    under the ``SCRATCH`` this test hands them, and nowhere else."""
     scratch = tmp_path / "scratch"
     proc = run(f'echo "${var}"', {"SCRATCH": str(scratch), "USER": "tester"})
     assert proc.returncode == 0, proc.stderr
@@ -49,9 +40,9 @@ def test_every_jit_side_cache_var_lives_under_scratch(tmp_path: pathlib.Path, va
 
 
 def test_hf_home_lives_under_fast_scratch_not_under_the_jit_cache_root(tmp_path: pathlib.Path) -> None:
-    """The two roots are split on purpose (weights on FAST_SCRATCH, JIT build output on the general
-    scratch): a change that folds HF_HOME under JIT_CACHE_ROOT would serve model weights off the
-    slower filesystem the script's own header says this split exists to avoid."""
+    """The two roots are split on purpose (weights on FAST_SCRATCH, JIT build output on the general scratch): a
+    change that folds HF_HOME under JIT_CACHE_ROOT would serve model weights off the slower filesystem the
+    script's own header says this split exists to avoid."""
     fast, scratch = tmp_path / "fast", tmp_path / "scratch"
     proc = run('echo "$HF_HOME"', {"FAST_SCRATCH": str(fast), "SCRATCH": str(scratch), "USER": "tester"})
     assert proc.returncode == 0, proc.stderr
@@ -68,10 +59,8 @@ def test_hf_home_lives_under_fast_scratch_not_under_the_jit_cache_root(tmp_path:
 def test_missing_scratch_fails_loudly_instead_of_silently_writing_home_or_tmp(
     tmp_path: pathlib.Path, env: dict[str, str]
 ) -> None:
-    """JIT_CACHE_ROOT has no FAST_SCRATCH-style unconditional default: an unset SCRATCH must abort
-    sourcing the file, not quietly resolve under $HOME or /tmp where a later job would never find it. An
-    explicitly EMPTY override is still a missing setting (the account resolver's "absent, not defaulted"
-    rule), not "no override, fall back silently"."""
+    """JIT_CACHE_ROOT has no FAST_SCRATCH-style unconditional default: an unset SCRATCH must abort sourcing the file,
+    not quietly resolve under $HOME or /tmp where a later job would never find it."""
     home = tmp_path / "home"
     home.mkdir()
     proc = run('echo "should not print: $JIT_CACHE_ROOT"', {"HOME": str(home), "USER": "tester", **env})
@@ -96,8 +85,8 @@ def test_missing_scratch_fails_loudly_instead_of_silently_writing_home_or_tmp(
 def test_falls_back_to_hpcagent_bench_repo_when_scratch_is_unset(
     tmp_path: pathlib.Path, env: dict[str, str], expected: str
 ) -> None:
-    """JIT_CACHE_ROOT resolution order: explicit override, SCRATCH, then the HPCAGENT_BENCH_REPO checkout
-    (every real caller has one -- hpcagent_bench/cluster/env.sh exports it before sourcing this file)."""
+    """JIT_CACHE_ROOT resolution order: explicit override, SCRATCH, then the HPCAGENT_BENCH_REPO checkout (every real
+    caller has one -- hpcagent_bench/cluster/env.sh exports it before sourcing this file)."""
     resolved_env = {key: value.format(tmp=tmp_path) for key, value in env.items()}
     proc = run('echo "$JIT_CACHE_ROOT"', {"USER": "tester", **resolved_env})
     assert proc.returncode == 0, proc.stderr
@@ -111,9 +100,9 @@ def _documented_default(var_pattern: str) -> str:
 
 
 def test_the_jit_cache_root_default_matches_the_cache_readme(tmp_path: pathlib.Path) -> None:
-    """.cache/README.md tells a human the default is ``${SCRATCH}/.hpcagentbench-cache``; a rename
-    in the script that nobody updates the README for silently makes every operator doc for this
-    repo describe a directory that does not exist."""
+    """.cache/README.md tells a human the default is ``${SCRATCH}/.hpcagentbench-cache``; a rename in the script that
+    nobody updates the README for silently makes every operator doc for this repo describe a directory that does
+    not exist."""
     documented = _documented_default(r"default `\$\{SCRATCH\}(/[\w.-]+)`")
     scratch = tmp_path / "scratch"
     proc = run('echo "$JIT_CACHE_ROOT"', {"SCRATCH": str(scratch), "USER": "tester"})
@@ -131,9 +120,9 @@ def test_the_cpf_prerender_dir_default_matches_the_cache_readme(tmp_path: pathli
 
 @pytest.mark.parametrize("layer", sorted((paths.EXAMPLE_SITE).glob("site-*.env")), ids=lambda p: p.stem)
 def test_two_users_on_the_same_host_resolve_to_distinct_fast_scratch_roots(layer: pathlib.Path) -> None:
-    """Every site layer of the example site keys FAST_SCRATCH by user (directly or through $SCRATCH); two
-    accounts must never be handed the same weights directory, which would let one user's job load
-    (or evict) another's checkpoint."""
+    """Every site layer of the example site keys FAST_SCRATCH by user (directly or through $SCRATCH); two accounts
+    must never be handed the same weights directory, which would let one user's job load (or evict) another's
+    checkpoint."""
     site = {"HPCAGENT_BENCH_SITE_ENV": str(layer)}
     first = run('echo "$FAST_SCRATCH"', {"USER": "alice", "SCRATCH": "/nonexistent/alice", **site})
     second = run('echo "$FAST_SCRATCH"', {"USER": "bob", "SCRATCH": "/nonexistent/bob", **site})
@@ -145,9 +134,8 @@ def test_two_users_on_the_same_host_resolve_to_distinct_fast_scratch_roots(layer
 
 
 def test_edf_mounts_follow_scratch_and_fast_scratch_instead_of_naming_a_filesystem(tmp_path: pathlib.Path) -> None:
-    """The mounts an EDF writer binds are the top-level filesystems of the two roots, so moving
-    scratch to another filesystem moves the mount with it; one filesystem holding both roots is
-    mounted once."""
+    """The mounts an EDF writer binds are the top-level filesystems of the two roots, so moving scratch to another
+    filesystem moves the mount with it; one filesystem holding both roots is mounted once."""
     proc = run(
         'echo "$HPCAGENT_BENCH_DATA_ROOTS"; hpcagent_bench_edf_mounts',
         {"SCRATCH": "/fsa/scratch/cscs/tester/x86_64", "FAST_SCRATCH": "/fsb/scratch/cscs/tester", "USER": "tester"},

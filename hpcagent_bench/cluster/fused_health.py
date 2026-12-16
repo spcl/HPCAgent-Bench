@@ -1,23 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``hpcagent-bench health``: the current problems of a fused job, from the launcher's own record.
+"""``hpcagent-bench health``: current problems of a fused job, from the launcher's event/state logs.
 
-The launcher (launch_fused.sbatch) appends every queued, start, end, dropped and released event to
-``<instances dir>/logs/events.jsonl`` and rewrites ``logs/state.json`` every round. The report looks at the LATEST
-attempt of each line only, so a line that failed and was requeued (the same name again, or a fixed copy whose
-``FUSED_SUPERSEDES`` word names it) is not a problem once its successor ran. A run that ended with a note (``claimed``,
-``handed-off``, ``cancelled``, or ``stopped`` for a server the launcher stopped) did what it was meant to.
-
-Checks, each one line per current problem:
-
-* FAIL: a line whose latest attempt ended with a non-zero status, or that was dropped unstarted;
-* WARN: a free node with no run for ``idle_minutes`` while lines wait in the queue;
-* WARN: a command line running for ``stuck_minutes`` whose nodes all report a load of at most ``stuck_load``
-  (one child working while the node's other workers sit idle);
-* WARN: ``canon`` rows with ``validated = 0`` in a run's databases, per column;
-* WARN: rate-limit and auth errors per inference key slot, counted in the per-key proxy logs (never a key value).
-
-Login-light: it stats files, reads logs, opens databases read-only and asks ``scontrol`` for node loads.
+Reports only each line's latest attempt (requeued/superseded failures clear). FAIL: latest attempt exited
+non-zero or line dropped unstarted. WARN: idle free nodes while lines queue, stuck running lines with low
+node load, unvalidated canon rows, per-key rate-limit/auth errors.
 """
 
 import argparse

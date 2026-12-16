@@ -95,12 +95,9 @@ def pad_constant_inline_stmts(
 
 
 class PadInline(ast.NodeTransformer):
-    """``name = np.pad(x, pad_width=..., mode="edge")`` -> an inline edge-pad loop nest.
-
-    Only the bare-assign form is matched. ``mode="constant"`` is lowered with ``lower_symbolic_constant`` (dace)
-    and a non-literal width, and always with ``lower_constant`` (numba, which has no ``np.pad``); see
-    :func:`pad_constant_inline_stmts`. ``tuples`` maps a once-bound name to the width tuple it holds (max_filter's
-    ``pad_width = ((0, 0), (0, tail))``), which a bare name would otherwise read as one width for every side.
+    """``name = np.pad(x, pad_width=..., mode="edge")`` -> inline edge-pad loop nest (bare-assign
+    form only). ``constant`` is lowered via :func:`pad_constant_inline_stmts`; ``tuples`` maps a
+    once-bound name to its width tuple.
     """
 
     __slots__ = ("_ctr", "changed", "lower_constant", "lower_symbolic_constant", "ranks", "tuples")

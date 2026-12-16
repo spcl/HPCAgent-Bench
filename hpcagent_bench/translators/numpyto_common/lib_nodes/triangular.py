@@ -19,10 +19,7 @@ def expand_triangular(
     kwargs: list[ast.keyword] | None,
     lower: bool,
 ) -> list[ast.stmt]:
-    """Shared triu/tril lowering: copy ``A[i, j]`` where it's on the kept side of
-    the ``i + k`` diagonal, else 0. ``lower=False`` keeps ``j >= i + k`` (upper);
-    ``lower=True`` keeps ``j <= i + k``. Optional ``k`` offset (positional or
-    ``k=``) defaults to 0."""
+    """Shared triu/tril lowering: copy ``A[i, j]`` on the kept side of ``i + k`` (lower=False keeps j >= i+k), else 0; positional or ``k=`` offset."""
     name = "np.tril" if lower else "np.triu"
     a = first_name(args)
     if a is None:
@@ -119,13 +116,10 @@ def expand_diag(
     shape_table: dict[str, tuple[str, ...]],
     kwargs: list[ast.keyword] | None = None,
 ) -> list[ast.stmt]:
-    """``np.diag(v [, k])`` -- construct a diagonal matrix, or extract one. 1-D
-    ``v`` of shape ``(n,)`` -> an ``(n+|k|, n+|k|)`` matrix, all zeros except
-    ``out[i, i+k] = v[i]`` for ``k >= 0`` (``out[i-k, i] = v[i]`` for ``k < 0``),
-    matching ``numpy.diag``. 2-D operand -> extract the main diagonal (delegates
-    to :func:`expand_diagonal`). ``k`` must be a constant int (sizes the
-    result). The matrix is zeroed first, then the diagonal written, so no
-    out-of-range read occurs."""
+    """``np.diag(v[, k])``: 1-D ``v`` of shape ``(n,)`` -> ``(n+|k|, n+|k|)`` matrix with
+    ``out[i, i+k] = v[i]`` (``out[i-k, i]`` for ``k < 0``), zeroed first; 2-D extracts via
+    :func:`expand_diagonal`. ``k`` must be a constant int.
+    """
     if not args:
         raise NotImplementedError("np.diag needs an operand")
     v = args[0]

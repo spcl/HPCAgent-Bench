@@ -1,16 +1,12 @@
 #!/bin/bash
-# Mirror every repo the container builds clone, from the login node (reaches GitHub reliably);
-# builds then clone from here. Submodules are discovered by BFS, not listed: mirror a repo, read
-# its .gitmodules, enqueue what it names, since a missing submodule mirror fails the build too.
+# Mirror every repo the container builds clone into GIT_MIRRORS, discovering submodules by BFS.
+# Usage: mirror-repos.sh [image ...] (default: every image).
 set -u
 
 ulimit -c 0
 # The same default build_common.sh ce_mirror_args reads.
 MIRROR="${GIT_MIRRORS:-${SCRATCH:?}/git-mirrors}"
 
-#   mirror-repos.sh                    every repo any image clones
-#   mirror-repos.sh judge-agent-cuda   only what the named images clone (several may be named)
-# The judge/agent images share one toolchain recipe; the serving images clone their engines.
 JUDGE_AGENT_REPOS="spack/spack spack/spack-packages ofiwg/libfabric HewlettPackard/shs-cassini-headers
 HewlettPackard/shs-libcxi HewlettPackard/shs-cxi-driver bondhugula/pluto icl-utk-edu/papi spcl/dace
 ThrudPrimrose/relayout"

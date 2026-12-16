@@ -1,10 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""A translator input with no spelling in the target is refused naming it, never rewritten textually or widened.
-
-A shape token that is not Python, a dtype with no Fortran kind and a body the DaCe desugar cannot handle used to be
-passed through, replaced by ``real(c_double)`` or kept verbatim. Each now raises with the name of what failed."""
+"""A translator input with no spelling in the target is refused naming it, never rewritten textually or widened."""
 
 import dataclasses
 

@@ -1,15 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Refuse a commit that holds the value of a service key, or a key variable assigned a literal value.
+"""Fail when a checked file contains a service key value or a literal key assignment.
 
-A key reaches a job only through the environment or a private env file outside every repository
-(``~/.config/hpcagent/secrets/*.env``, mode 600, or the files ``HPCAGENT_SECRETS_DIR`` names). This check reads the
-values of every key variable (a name containing ``API_KEY`` or ``SECRET``, or ending in ``_TOKEN``) from the environment and from
-those files, and fails when a checked file contains one of them. It also fails on a line that assigns a research-service key variable (``SWISSAI_*API_KEY*``,
-``CSCS_*API_KEY*``) a literal (``SWISSAI_RESEARCH_API_KEY=abc...``); a reference (``$VAR``, ``${VAR}``, ``os.environ[...]``) or a
-placeholder (``<key>``, ``...``) passes. A finding names the file, the line and the variable, never the value.
-
-Usage: ``check_secrets.py FILE...`` (pre-commit passes the staged files)."""
+Reads key values from the environment and private env files; flags literal assignments to
+``SWISSAI_*API_KEY*``/``CSCS_*API_KEY*`` while allowing references and placeholders. Findings
+name file, line and variable, never the value."""
 
 import os
 import pathlib

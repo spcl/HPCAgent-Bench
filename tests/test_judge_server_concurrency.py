@@ -1,10 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The judge HTTP server (service.py) is a ThreadingHTTPServer, so grade requests arrive
-concurrently. It must sequentialize the TIMED grade per device -- at most one timed grade per
-DeviceSlot -- or concurrent timings contend and the speedup ratio is corrupted. This test fires
-more concurrent /score requests than there are slots and asserts the server never runs more than
-`len(slots)` grades at once. No real compile / GPU / LLM: `score` is faked to probe concurrency."""
+"""The judge HTTP server (service.py) is a ThreadingHTTPServer, so grade requests arrive concurrently. It must
+sequentialize the TIMED grade per device -- at most one timed grade per DeviceSlot."""
 
 import dataclasses
 import json
@@ -57,14 +54,14 @@ def test_judge_server_bounds_concurrent_grades_to_device_slots(monkeypatch: pyte
     statuses: list[int] = []
 
     def fire() -> None:
-        # `rank` is part of the wire contract on every graded route (the judge below runs at the
-        # default rank 0); without it the request is refused before it ever reaches a device slot.
+        # `rank` is part of the wire contract on every graded route (the judge below runs at the default rank 0);
+        # without it the request is refused before it ever reaches a device slot.
         body = json.dumps({"kernel": "gemm", "language": "c", "rank": 0, "source": "int x;"}).encode()
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/score", data=body, headers={"Content-Type": "application/json"}
         )
-        # A failed request is recorded, not raised: an exception in this thread would only surface as a
-        # pytest warning while the test still passed.
+        # A failed request is recorded, not raised: an exception in this thread would only surface as a pytest warning
+        # while the test still passed.
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 json.loads(resp.read())
@@ -97,8 +94,8 @@ print(",".join(name for name in service_server.JUDGE_PRELOAD if name not in sys.
 
 
 def test_the_judge_imports_its_lazily_imported_packages_before_serving() -> None:
-    """A grade imports scipy.stats (the Mann-Whitney backend) and numba (the baseline) from its
-    request thread; a first import racing another thread's saw a half-built numpy.polynomial and
-    answered a /submit with an HTTP 500. After the startup preload none of them is imported late."""
+    """A grade imports scipy.stats (the Mann-Whitney backend) and numba (the baseline) from its request thread; a
+    first import racing another thread's saw a half-built numpy.polynomial and answered a /submit with an HTTP
+    500."""
     done = subprocess.run([sys.executable, "-c", PRELOAD_PROBE], capture_output=True, text=True, check=True)
     assert done.stdout.strip() == "", done.stdout

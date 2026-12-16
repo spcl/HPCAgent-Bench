@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A pytest plugin failing the run on any skip it does not allow by exact reason, for a CI step that installed
-what its tests need (``-p tests.no_silent_skips``). Test and collection skips count alike, so a ``pytest.skip``,
-a ``skipif`` and an ``importorskip`` fall under one rule, and a reworded reason goes red."""
+"""A pytest plugin failing the run on any skip it does not allow by exact reason, for a CI step that installed what
+its tests need (``-p tests.no_silent_skips``)."""
 
 import pytest
 

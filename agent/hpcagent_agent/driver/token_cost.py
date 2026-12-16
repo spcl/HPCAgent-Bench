@@ -4,24 +4,15 @@
 """Token cost of one agent episode: the perfect-prefix fold of a transcript into fresh input, cached input
 and output (definitions and cards: ``docs/token_accounting.md``).
 
-Standard library only and imports nothing from ``hpcagent_bench``: the agent step runs where that package is
-not importable. Imported by the driver and by the analysis.
+Standard library only, no ``hpcagent_bench`` import: the agent step runs where that package is absent.
 
-Per turn N, with ``input_N`` the turn's prompt tokens (every field of :data:`INPUT_FIELDS`):
+Per turn N, with ``input_N`` the turn's prompt tokens::
 
     fresh_N  = max(0, input_N - input_{N-1})        cached_N = min(input_N, input_{N-1})
 
-Output is every generated token (reasoning, answer text and tool-call arguments), read from the first tier
-that reports it: the per-request ``message_delta`` usage, else the final ``result`` record; per-turn
-``assistant`` events report ``output_tokens: 0`` on these endpoints. The client's streamed
-``estimated_tokens_delta`` is kept as ``thinking_estimate`` and added to nothing (docs/scoring.md 13/F8).
-
-* ``billed`` = sum over turns of ``input_N + output_N`` (every request's prompt in full).
-* ``effective`` = sum of ``fresh_N + output_N`` (:data:`CACHE_DISCOUNT` = 0: each context token counted
-  once). ``effective`` is an upper bound on cache reuse: an evicted prefix costs more than it is charged.
-
-``billed`` scales with turn count; ``effective`` does not. Use ``effective`` to compare setups within one
-study and ``billed`` to compare with per-request API pricing. Neither is converted to money here."""
+``billed`` sums ``input_N + output_N`` over turns; ``effective`` sums ``fresh_N + output_N``
+(:data:`CACHE_DISCOUNT` = 0, each context token counted once). ``billed`` scales with turn count, ``effective``
+does not. Neither is converted to money here."""
 
 import argparse
 import collections
@@ -106,44 +97,23 @@ __all__ = [
 #: One episode's cost row. Mostly counts, plus the two strings that say where ``output`` came from.
 CostRow = dict[str, float | str]
 
-#: What a cache read is charged, as a fraction of a fresh token. ZERO, and the reason is not
-#: generosity -- it is that the alternative charges for a quantity that never existed.
-#:
-#: ``cached`` is a sum over TURNS of the prefix each turn shared with the one before it. A 173-turn
-#: episode measured here summed to 10,329,254 while its context only ever reached 98,723 tokens:
-#: the KV cache held ONE copy, and the other 10.2 million are the same tokens counted again per
-#: turn. Charging any fraction of that -- 50 percent or 5 -- prices a thing with no referent, and
-#: prices it in proportion to TURN COUNT, which differs by model and is exactly what a
-#: cross-model comparison must not absorb.
-#:
-#: At zero the total becomes every token counted ONCE, when it first appeared: fresh input is the
-#: context that was ever built, output is everything generated (reasoning included, see the module
-#: docstring). Each needed exactly one forward pass to produce its KV, so the count maps to work
-#: done. What it omits is the
-#: re-reading of that KV on every decode step -- real, memory-bound rather than compute-bound, and
-#: second-order next to a 106x double count.
+#: What a cache read is charged, as a fraction of a fresh token: zero, so each context token is counted once when it
+#: first appears. Per-turn cache re-reads price the same KV cache again on every turn, scaling with turn count.
 CACHE_DISCOUNT: float = 0.0
 
-#: The PROVIDER's reading of the same fold: a cache read is billed at about a tenth of a fresh input
-#: token (Anthropic, OpenAI and Meta all price it near 10 percent), so ``effective_provider`` charges
-#: every re-read prefix at that rate. It is the number a hosted-service setup pays in dollars, and it
-#: grows with turn count the way the bill does; ``effective`` (the free reading) does not. Both are
-#: recorded per task, beside ``billed``.
+#: The provider's reading of the fold: a cache read billed at about a tenth of a fresh input token.
 PROVIDER_CACHE_DISCOUNT: float = 0.1
 
-#: A crashed attempt's transcript, moved aside by the driver's relaunch loop before the next
-#: attempt starts fresh (``agent_driver.py``): ``<stem>.attemptN.<suffix>``.
+#: A crashed attempt's transcript, moved aside before the next attempt starts fresh: ``<stem>.attemptN.<suffix>``.
 ATTEMPT_MARKER = re.compile(r"\.attempt(\d+)\.")
 
-#: The driver's attempt ledger in a worker directory, one JSON line per attempt (T5): when each
-#: attempt ran, how it ended, its cause, and whether the driver wiped the agent's state after it.
+#: The driver's attempt ledger in a worker directory, one JSON line per attempt.
 ATTEMPTS_NAME = "attempts.jsonl"
 
 
 class AttemptLine(pydantic.BaseModel):
-    """One line of the driver's ``attempts.jsonl``: an attempt that ended, when it began and ended (epoch ms, the
-    judge's ``ts`` unit), how (``returncode``, ``crashed``, :class:`AttemptCause` ``cause``), whether its workspace was
-    cleared for a fresh relaunch, and whether its session continues in the next leg (``resumed``)."""
+    """One line of the driver's ``attempts.jsonl``: one attempt's start/end (epoch ms), returncode, cause,
+    whether its workspace was cleared, and whether its session continues in the next leg."""
 
     model_config = pydantic.ConfigDict(frozen=True, extra="ignore")
 
@@ -158,7 +128,7 @@ class AttemptLine(pydantic.BaseModel):
 
 
 #: The ledger ``cause`` of an attempt lost to infrastructure (``driver_records.AttemptCause.INFRA``): its tokens are
-#: void, never in the cost. Any other cause, or none (a ledger from before causes), counts.
+#: void, never in the cost. Any other cause, or none, counts.
 VOID_CAUSE = "infra"
 
 
@@ -176,8 +146,7 @@ class PromptFold(NamedTuple):
 
 
 class LostTokens(NamedTuple):
-    """The requests a failure lost (in flight), split as the cost fold splits a call, so
-    every cost card can price them: inside every limit, outside the cost."""
+    """Tokens of requests lost in flight at a failure: inside every limit, outside the cost."""
 
     fresh_input: int = 0
     cached_input: int = 0
@@ -204,15 +173,9 @@ class LostTokens(NamedTuple):
 def fold_prompt(prompt: int, previous: int) -> PromptFold:
     """One call's fresh, cached and compacted counts under the perfect-prefix model.
 
-    A transcript only grows, so the fresh part of call N is what exceeds call N-1 and the rest was
-    served from cache. A prompt SHORTER than the previous one is a context compaction (claude-code
-    2.1.197 proactively compacts before a served window overflows, ``driver_launch.claude_context_env``):
-    the transcript was replaced by a summary, so the rebuilt prompt shares no prefix with the last
-    one and is a full cache miss -- the whole prompt is fresh, nothing is cached, and the event is
-    counted so a task can say how often it compacted. Without this rule a compaction charged the
-    rebuilt prompt at zero (fresh = max(0, negative)). This is the REBUILT prompt's own charge, not
-    the compaction REQUEST's -- that one is recovered separately (:func:`fold_compaction_recovery`,
-    the ``events_cost`` addendum beside it), since it never appears as a turn this fold ever sees.
+    A prompt shorter than the previous one is a context compaction (claude-code 2.1.197 compacts before a
+    served window overflows, ``driver_launch.claude_context_env``): the rebuilt prompt shares no prefix and is
+    charged as a full cache miss. The compaction request itself is recovered by :func:`events_cost`.
     """
     if prompt < previous:
         return PromptFold(prompt, 0, 1)
@@ -220,26 +183,18 @@ def fold_prompt(prompt: int, previous: int) -> PromptFold:
 
 
 def usage_episode_cost(path: pathlib.Path) -> CostRow:
-    """:func:`episode_cost` for a runner's usage.jsonl, under the SAME three assumptions.
+    """:func:`episode_cost` for a runner's usage.jsonl under the same assumptions.
 
-    The file states what the claude transcript hides -- the server's cached count and the reasoning
-    tokens -- but the cached count does not set fresh/cached here: pricing one harness off the
-    server's cache and another off the perfect-prefix model would compare two cost models, not two
-    harnesses, so a call's prompt is its uncached plus cached input (:func:`usage_prompt_tokens`).
-
-    SAME OUTPUT RULE AS THE CLAUDE FOLD, spelled differently by the file: the runner splits the
-    completion, writing ``output`` WITHOUT its reasoning and ``reasoning`` beside it
-    (``runner_common.usage_line``), so the row's ``output`` -- all generated tokens, as everywhere
-    else -- is their sum, which is the call's ``completion_tokens``. Reasoning is never a third
-    addend. There is no duration in the file, so the row carries no wall_ms/api_ms.
+    A call's prompt is its uncached plus cached input, so every harness is priced off the same model rather
+    than the server's cache report. ``output`` is the file's ``output`` plus ``reasoning`` (all generated
+    tokens). The file records no timings, so the row has no ``wall_ms``/``api_ms``.
     """
     with path.open(errors="replace") as handle:
         return usage_lines_cost(list(handle))
 
 
-#: A runner transcript's driver line where it resumed the runner (``driver_records.usage_resume_marker``): ``lost``
-#: says what the failure lost, ``in_flight`` (a call that died before returning: the line carries at least the
-#: prompt it sent, counted against the limits and reported lost, never cost), else nothing.
+#: A runner transcript's driver line where it resumed the runner (``driver_records.usage_resume_marker``):
+#: ``lost: in_flight`` marks a call that died before returning (counted against limits and reported lost).
 USAGE_RESUME_KEY = "driver_resume"
 
 
@@ -303,12 +258,12 @@ def usage_lines_cost(lines: list[str]) -> CostRow:
 
 
 class ModelCall(NamedTuple):
-    """One model call of a transcript, as the per-call ledger (``model_calls`` in the results DB) keeps it: raw counts,
-    no weights. ``prompt`` is the call's whole prompt; ``fresh_input`` and ``cached_input`` split it under the
-    perfect-prefix model the episode cost uses (:func:`fold_prompt`); ``output`` is every generated token, reasoning
-    included, and ``reasoning`` the part of it that was reasoning (exact in a runner's usage.jsonl, the client's
-    estimate in a claude transcript). ``ts_ms`` is when the call completed (None where the transcript has no time);
-    ``lost`` marks a request in flight at a failure: never in the cost, always in the limits."""
+    """One model call of a transcript, as the per-call ledger (``model_calls`` in the results DB) keeps it.
+
+    ``prompt`` is the call's whole prompt, split into ``fresh_input``/``cached_input`` by :func:`fold_prompt`;
+    ``output`` is every generated token, reasoning included. ``lost`` marks a request in flight at a failure:
+    never in the cost, always in the limits.
+    """
 
     ts_ms: int | None
     prompt: int
@@ -367,13 +322,12 @@ class OpenCall:
 
 
 def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
-    """:class:`ModelCall` per request of a claude transcript's :func:`claude_events`, in the order they opened.
+    """One :class:`ModelCall` per request of a claude transcript's :func:`claude_events`, in the order opened.
 
-    A request is grouped by the id its ``message_start`` opens (its prompt from that usage, else the assistant
-    event's), its output from its ``message_delta`` readings (:func:`delta_total`, else the assistant usage), its
-    reasoning from the ``thinking_tokens`` estimates that arrive while it is open, and its time from its last
-    assistant event. A request open at a driver resume is lost. A compaction's own request, which no event shows
-    as a turn, is not in the ledger (the episode cost recovers it from ``modelUsage``)."""
+    A request is grouped by its ``message_start`` id: prompt from that usage, output from its ``message_delta``
+    readings (else the assistant usage), reasoning from ``thinking_tokens`` estimates while open, time from its
+    last assistant event. A request open at a driver resume is lost; a compaction's own request is recovered
+    by :func:`events_cost` from ``modelUsage``."""
     calls: dict[str, OpenCall] = {}
     current = ""
     ended: set[str] = set()
@@ -434,35 +388,30 @@ def model_calls(path: pathlib.Path) -> list[ModelCall]:
 
 
 def is_usage_transcript(path: pathlib.Path) -> bool:
-    """Whether ``path`` is a runner's ``usage.jsonl``, or one of its renamed crashed-attempt copies
-    (``usage.attempt1.jsonl``, ...) -- the move-aside rule keeps the base name, only inserting the
-    marker before the suffix, so the stem before ``.attemptN`` is still ``usage``."""
+    """Whether ``path`` is a runner's ``usage.jsonl`` or a renamed crashed-attempt copy (``usage.attempt1.jsonl``)."""
     return path.name == USAGE_NAME or ATTEMPT_MARKER.sub(".", path.name) == USAGE_NAME
 
 
 def claude_events(log: pathlib.Path) -> list[dict[str, object]]:
-    """Every event of a claude stream-json transcript that can carry token usage (:func:`usage_event`),
-    in file order: one read of the file serves both the effective and the billed fold."""
+    """Every event of a claude stream-json transcript that can carry token usage (:func:`usage_event`), in file
+    order."""
     with log.open(errors="replace") as handle:
         return [event for event in map(usage_event, handle) if event is not None]
 
 
 def episode_cost(log: pathlib.Path) -> CostRow:
-    """One episode's fresh, cached and output tokens, plus the effective total.
+    """One episode's fresh, cached and output tokens, plus the effective totals.
 
-    ``output`` is every token the model generated, reasoning included. ``thinking_estimate`` rides
-    along informationally and is never part of a total; in a runner's usage.jsonl it is the server's
-    exact ``reasoning_tokens``, in a claude transcript the client's character estimate.
+    ``output`` is every generated token, reasoning included. ``thinking_estimate`` is informational: the
+    server's exact ``reasoning_tokens`` in a usage.jsonl, the client's character estimate in a claude transcript.
     """
     if is_usage_transcript(log):
         return usage_episode_cost(log)
     return events_cost(claude_events(log))
 
 
-#: ``message.model`` of the CLI's own placeholder assistant turn -- the one it appends in place of a
-#: reply the endpoint never sent (``API Error: The operation timed out.``). It carries a full usage
-#: block of zeros, so a fold that took it for a turn would read a context that had shrunk to nothing
-#: and charge the NEXT real turn's whole prompt as fresh again.
+#: ``message.model`` of the CLI's zero-usage placeholder assistant turn (``API Error: The operation timed out.``).
+#: Ignoring it keeps a shrunk context from charging the next real turn's whole prompt as fresh.
 SYNTHETIC_MODEL = "<synthetic>"
 
 
@@ -478,9 +427,8 @@ def lost_request(
     deltas: dict[str, list[int]],
     started_input: dict[str, int],
 ) -> LostTokens:
-    """Take the request ``message`` out of a fold and return what it spent, its prompt (its own usage, else its
-    ``message_start``'s) folded against the last kept turn's by :func:`fold_prompt` (a compaction charges it whole)
-    and what it generated."""
+    """Remove request ``message`` from a fold and return the tokens it spent: its prompt (own usage, else its
+    ``message_start``'s) folded against the last kept turn's by :func:`fold_prompt`, and what it generated."""
     usage = per_turn.pop(message, None)
     if usage is not None:
         order.remove(message)
@@ -548,20 +496,16 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
                     per_turn[current] = fuller(per_turn[current], closing)
             continue
         if event.get("type") == "result":
-            # Output lives HERE and nowhere else: the per-turn assistant events report
-            # output_tokens: 0 on these endpoints, so summing them gives an episode that generated
-            # nothing. The result record is the only place the endpoint fills it in, and what it
-            # fills in is EVERY generated token, reasoning included (module docstring, 3).
+            # Output lives only here: per-turn assistant events report output_tokens: 0 on these endpoints, and
+            # the result record is the only place the endpoint fills in every generated token (reasoning too).
             result_usage = as_block(event.get("usage"))
             output_total = max(output_total, count(result_usage, "output_tokens"))
             reported = True
             wall_ms = max(wall_ms, count(event, "duration_ms"))
             api_ms = max(api_ms, count(event, "duration_api_ms"))
             if as_block(event.get("modelUsage")):
-                # The session-cumulative reading (:func:`model_usage_totals`), consulted below only
-                # when a compact_boundary marked a compaction happened -- an ordinary episode's
-                # modelUsage disagrees with the per-turn fold by measurement noise alone (~10%),
-                # and that noise must not be mistaken for a compaction's tokens.
+                # Session-cumulative reading, consulted below only when a compact_boundary marked a compaction:
+                # otherwise modelUsage disagrees with the per-turn fold by measurement noise alone (~10%).
                 model_usage_event = event
             continue
         if event.get("type") != "assistant":
@@ -589,10 +533,8 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
         previous_input = turn_input
     output, source, shape = resolve_output(deltas, output_total if reported else None)
     if compacted_by_cli and model_usage_event is not None:
-        # The compaction request's own tokens (:func:`model_usage_totals`), missing from every turn
-        # folded above -- charged as a full cache miss, the same rule already applied to the REBUILT
-        # prompt the next visible turn opens with (:func:`fold_prompt`): nothing here shares a prefix
-        # with anything this fold has already priced.
+        # The compaction request's own tokens (model_usage_totals), absent from every turn above: charged as a
+        # full cache miss, like the rebuilt prompt fold_prompt charges, since it shares no priced prefix.
         model_input, model_output = model_usage_totals(model_usage_event)
         fresh += max(0, model_input - (fresh + cached))
         output += max(0, model_output - output)
@@ -601,29 +543,24 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
         "fresh_input": fresh,
         "cached_input": cached,
         "output": output,
-        # The client's streamed character estimate. INFORMATIONAL and never summed: output above
-        # already counts the same tokens.
+        # The client's streamed character estimate: informational, never summed into output.
         "thinking_estimate": thinking,
         # Prompts that shrank against their predecessor: context compactions, each a full cache miss.
         "compactions": compactions,
-        # WHICH tier counted the output (8.2). "none" is not a zero: it means nobody counted, and a
-        # reader that averages it in with measurements reports the setup low.
+        # Which tier counted the output; "none" means nobody counted, not zero.
         "output_source": source,
-        # Which shape the message_delta readings had, empty when there were none.
+        # Shape of the message_delta readings; empty when there were none.
         "output_delta_shape": shape,
-        # The per-turn sum: what an API would BILL and what the literature reports.
+        # Per-turn sum: what an API bills and the literature reports.
         "naive_total": fresh + cached + output,
-        # Every token once: the context that was ever built, plus everything generated.
+        # Every token once: the context ever built, plus everything generated.
         "effective": fresh + CACHE_DISCOUNT * cached + output,
-        # The same fold priced the way a hosted provider meters it: re-read prefixes at a tenth.
+        # The same fold at the provider's cache-read rate.
         "effective_provider": fresh + PROVIDER_CACHE_DISCOUNT * cached + output,
-        # The requests in flight at a failure the driver resumed from: reported, not cost.
+        # Tokens of requests lost in flight at a failure the driver resumed from: reported, not cost.
         **lost.row(),
-        # The SELF-HOSTED unit. Tokens are a borrowed currency here -- nobody bills us per token,
-        # we pay for nodes by the second -- and api_ms is the share of the shared inference node
-        # this episode actually occupied. An episode's node-seconds is the job's
-        # (nodes x wall) apportioned by api_ms, which needs the job total and so is computed by the
-        # caller rather than guessed here.
+        # The self-hosted unit: api_ms is the share of the shared inference node this episode occupied, from
+        # which the caller apportions the job's node-seconds (no per-token billing here).
         "wall_ms": wall_ms,
         "api_ms": api_ms,
     }
@@ -641,11 +578,10 @@ def resolve_output(
     deltas: dict[str, list[int]],
     result_total: int | None,
 ) -> ResolvedOutput:
-    """PRECEDENCE (8.2): per-request message_delta sum, then the result record, then nothing.
+    """Output tokens by evidence precedence: per-request message_delta sum, then the result record, then 0.
 
-    Each tier is strictly better evidence than the one under it. The deltas are the server's count
-    of each REQUEST and survive a kill; the result record is the server's count of the EPISODE and
-    arrives only if the episode ended.
+    Each tier is stricter evidence than the one below: deltas are the server's count per request and survive a
+    kill; the result record is the server's count of the episode and arrives only if the episode ended.
     """
     shapes: set[str] = set()
     delta_sum = 0
@@ -675,31 +611,30 @@ def numbered_attempts(paths: Iterator[pathlib.Path]) -> list[pathlib.Path]:
 
 
 def attempt_transcripts(worker_dir: pathlib.Path) -> list[pathlib.Path]:
-    """Every attempt's transcript for one task, in relaunch order (T2): ``claude.attempt1.log``,
-    ``claude.attempt2.log``, ..., then ``claude.log``; a runner harness the same way over
-    ``usage.jsonl``. Empty when the worker directory holds no transcript at all -- a task that was
-    never entered, not one that cost 0.
-    """
+    """Every attempt's transcript for one task, in relaunch order: ``claude.attempt1.log``, ..., then
+    ``claude.log`` (or the same over ``usage.jsonl``). Empty when the worker directory holds no transcript."""
     claude = numbered_attempts(worker_dir.glob("claude.attempt*.log"))
     final_claude = worker_dir / "claude.log"
-    if claude or final_claude.is_file():
-        return [*claude, final_claude] if final_claude.is_file() else claude
+    if final_claude.is_file():
+        return [*claude, final_claude]
+    if claude:
+        return claude
 
     usage = numbered_attempts(worker_dir.glob("usage.attempt*.jsonl"))
     final_usage = worker_dir / USAGE_NAME
-    if usage or final_usage.is_file():
-        return [*usage, final_usage] if final_usage.is_file() else usage
+    if final_usage.is_file():
+        return [*usage, final_usage]
+    if usage:
+        return usage
 
     return []
 
 
 class EpisodeTotals(NamedTuple):
-    """T2: one task's token totals, read off the attempts in its worker directory.
+    """One task's token totals off the attempts in its worker directory.
 
-    ``tokens_effective``/``tokens_billed`` are the FINAL attempt's; the two ``_crashed`` fields hold what the
-    attempts before it spent that the cost counts, ``tokens_effective_void`` what those lost to infrastructure
-    spent (:data:`VOID_CAUSE`), ``cause`` how the final attempt ended (``""`` when the ledger does not say), and
-    ``final_attempt_start_ms`` is when it began (:func:`final_attempt_start`).
+    ``tokens_effective``/``tokens_billed`` are the final attempt's; ``_crashed`` holds what earlier attempts
+    spent that still counts, ``tokens_effective_void`` what they lost to infrastructure (:data:`VOID_CAUSE`).
     """
 
     attempts: int
@@ -759,12 +694,11 @@ def leg_cut(items: list[str] | list[dict[str, object]], is_marker: Callable[[obj
 
 
 def attempt_totals(log: pathlib.Path, before_last_leg: bool = False) -> AttemptTotals:
-    """One attempt's effective and billed tokens (8.1) and their components, from ONE read of its transcript: the
-    effective cost model of :func:`events_cost` and the last-usage-per-message-id fold of
-    :func:`fold_billed_event` (plus :func:`fold_compaction_recovery`, the same as
-    :func:`accumulate_total_tokens`) over the same parsed events. Each attempt folds fresh, since the
-    driver starts every attempt with a new transcript (no message id repeats across attempts). ``before_last_leg``
-    reads only the legs before its last resume line (that line included, so the request it lost stays lost)."""
+    """One attempt's effective and billed tokens and their components, from one read of its transcript.
+
+    Each attempt starts with a new transcript, so its message ids never repeat across attempts. ``before_last_leg``
+    folds only the legs before the last resume line (that line included, so its lost request stays lost).
+    """
     if is_usage_transcript(log):
         with log.open(errors="replace") as handle:
             lines = list(handle)
@@ -816,13 +750,10 @@ def attempt_ledger(worker_dir: pathlib.Path) -> list[AttemptLine]:
 
 
 def final_attempt_start(worker_dir: pathlib.Path, logs: list[pathlib.Path]) -> int:
-    """Epoch ms the task's FINAL attempt began, 0 when the task never relaunched.
+    """Epoch ms the task's final attempt began, 0 when it never relaunched.
 
-    The driver's ledger states it (``attempts.jsonl``, T5). A directory written before the ledger
-    existed states it within one attempt boundary: the newest MOVED-ASIDE transcript was renamed
-    while the crash was being handled, so its modification time is where one attempt ended and the
-    next began. Either way the number is in the judge's own ``ts`` unit, so a grade can be told to
-    belong to the final attempt or to a wiped one (X7).
+    The driver's ledger states it; without a ledger line the modification time of the newest moved-aside
+    transcript stands in (renamed while the crash was handled).
     """
     for line in reversed(attempt_ledger(worker_dir)):
         if line.start_ms > 0:
@@ -832,15 +763,13 @@ def final_attempt_start(worker_dir: pathlib.Path, logs: list[pathlib.Path]) -> i
 
 
 def episode_totals(worker_dir: pathlib.Path) -> EpisodeTotals:
-    """The TASK TOKEN TOTAL (T2) of one task: its FINAL attempt, and what the earlier ones spent, by cause.
+    """One task's token totals: its final attempt, and what the earlier attempts spent by cause.
 
-    A resumed crash stays in one transcript (T5), so its legs are one attempt here, counted once, less the request in
-    flight at each failure (``tokens_effective_lost``, reported). Only a fresh
-    relaunch leaves ``.attemptN`` transcripts, each ended by the ledger line that cleared the workspace after it:
-    one whose ``cause`` is :data:`VOID_CAUSE` is void (``tokens_effective_void``), any other counts (``_crashed``).
+    A resumed crash stays in one transcript, so its legs are one attempt, less the request in flight at each
+    failure (``tokens_effective_lost``). Only a fresh relaunch leaves ``.attemptN`` transcripts: one whose
+    ledger line has ``cause`` :data:`VOID_CAUSE` is void (``tokens_effective_void``), any other counts.
 
-    A worker directory with no transcript at all was never entered -- not a zero-token task -- so it
-    reports ``attempts=0`` and ``None`` totals rather than 0.
+    A worker directory with no transcript was never entered, so it reports ``attempts=0`` and ``None`` totals.
     """
     logs = attempt_transcripts(worker_dir)
     ledger = attempt_ledger(worker_dir)

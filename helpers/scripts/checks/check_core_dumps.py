@@ -1,40 +1,11 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Every shell entry point in this repo must disable core dumps before it runs anything.
+"""Require every shell entry point to disable core dumps with ``ulimit -c 0``.
 
-A core dump lands in the CRASHING PROCESS'S CWD -- which for an experiment setup is the repository checkout. A segfaulting agent kernel,
-a wedged engine, an OOM-killed rank: each leaves a ``core_<host>_<pid>`` file behind, and the inode
-cost is paid on a filesystem whose quota is inodes rather than bytes.
-
-``ulimit -c 0`` is the whole fix and it must be in the SCRIPT BODY: slurm propagates the
-submitting shell's rlimits into the job by default, so a login shell with an unlimited core limit
-hands that limit to every step. Setting it inside the script overrides that for the step and
-everything it spawns. There is no ``#SBATCH`` flag that does this -- ``--propagate`` selects which
-of the SUBMITTER'S limits to carry, so it can only pass a bad limit along, never impose a good one.
-With neither ``-S`` nor ``-H``, bash sets BOTH limits (measured), so nothing the script spawns can
-raise it back -- which is the point of a floor, and why the marker below exists for the one script
-that genuinely wants its own dump.
-
-Three rules, because each one alone has been escaped:
-
-1. EVERY shell entry point carries the guard -- ``*.sbatch``, ``*.sh``, and any tracked file whose
-   shebang names a shell (``agent/hpcagent_agent/bin/hpcagent-bench-tool`` carries no suffix and sits closest to the compiler
-   that crashes). A sourced library counts too: setting the limit there is what carries the floor into the caller's shell.
-2. No script RE-ENABLES them: "the text contains ``ulimit -c 0``" would accept a later
-   ``ulimit -c unlimited`` that still dumps, so a non-zero ``ulimit -c`` needs
-   a same-line ``# core-dumps-ok: <reason>`` marker, so a deliberate one (a probe that gdbs its own
-   core in a container's /tmp and deletes it) is reviewed rather than silent.
-3. A script that EMITS a batch script counts as one: a submittable header written from an
-   f-string needs the guard inside the emitted text, which a check keyed on the suffix never sees.
-   Those are reported, never auto-fixed: the
-   insertion point sits inside a quoted template, where a blind splice would land in the wrong
-   string.
-
-Python processes are covered from the other side by :mod:`hpcagent_bench.core_dumps`, which drops
-the limit at package import -- that is what catches an ad-hoc script outside the repo.
-
-    python helpers/scripts/checks/check_core_dumps.py [--fix] [paths...]
-"""
+The guard must be in the script body because Slurm propagates the submitter's rlimit.
+Covers ``*.sbatch``, ``*.sh``, shell shebangs and scripts that emit an SBATCH header.
+A non-zero ``ulimit -c`` needs a same-line ``# core-dumps-ok: <reason>`` marker.
+``--fix`` inserts the guard after the header; re-enables and emitters are reported only."""
 
 import argparse
 import pathlib
@@ -44,9 +15,8 @@ import sys
 
 #: The line every shell entry point must carry, and the comment that says why it is there.
 GUARD = "ulimit -c 0"
-#: The guard as it may be spelled: ``ulimit -c 0``, or ``ulimit -S -c 0`` in a file that is SOURCED
-#: into a caller's shell -- the soft limit alone stops the dumps without taking the hard limit away
-#: from a later judge-core setup (:data:`hpcagent_bench.core_dumps.JUDGE`).
+#: Guard spellings: ``ulimit -c 0``, or ``ulimit -S -c 0`` in sourced files so the hard limit stays for
+#: :data:`hpcagent_bench.core_dumps.JUDGE`.
 GUARDED = re.compile(r"\bulimit\s+(?:-S\s+)?-c\s+0\b")
 
 
@@ -63,9 +33,7 @@ ulimit -c 0
 #: Suffixes that are a shell entry point: something a human or a job runs, or sources into one.
 SHELL_SUFFIXES = (".sbatch", ".sh")
 
-#: ...and a shebang naming a shell, for the entry points that carry no suffix at all. The agent's
-#: own `agent/hpcagent_agent/bin/hpcagent-bench-tool` is an extensionless `#!/bin/sh` wrapper, so a suffix rule never sees
-#: the script closest to the compiler that crashes.
+#: Shell shebang for extensionless entry points such as `agent/hpcagent_agent/bin/hpcagent-bench-tool`.
 SHELL_SHEBANG = re.compile(rb"^#!.*\b(?:ba|da|k|z|a)?sh\b")
 
 #: A real submission header always names the job; `#SBATCH` alone also matches prose about it.
@@ -107,21 +75,15 @@ def is_shell(path: pathlib.Path) -> bool:
 
 
 def shell_scripts(paths: list[str]) -> list[pathlib.Path]:
-    """Every shell entry point: the given paths filtered, or the whole tracked tree.
+    """Return filtered shell entry points, or every tracked shell entry point with no paths.
 
-    With no paths this reads the first line of every tracked file, which is what finds the
-    extensionless ones; the pre-commit run gets staged paths and never pays for the walk.
-    """
+    With no paths, reads the first line of every tracked file to find extensionless scripts."""
     candidates = [pathlib.Path(p) for p in paths] if paths else tracked(repo_root())
     return [p for p in candidates if p.is_file() and is_shell(p)]
 
 
 def emitters(paths: list[str]) -> list[pathlib.Path]:
-    """``.py``/``.sh`` files that write an SBATCH header into a script they generate.
-
-    The suffix scope holds in BOTH modes: the pre-commit hook filters no paths, so it hands over
-    every staged file, and a doc that QUOTES a job header is not an emitter.
-    """
+    """Return ``.py``/``.sh`` files containing an emitted SBATCH header (never a quoted doc)."""
     candidates = [pathlib.Path(p) for p in paths] if paths else tracked(repo_root(), "*.py", "*.sh")
     found = []
     for path in candidates:
@@ -142,12 +104,9 @@ def reenabled(path: pathlib.Path) -> list[tuple[int, str]]:
 
 
 def insertion_point(lines: list[str]) -> int:
-    """After the shebang, the leading comment block, the ``#SBATCH`` header and a leading ``set -``.
+    """Return the line index after shebang, leading comments, SBATCH header and leading ``set -``
 
-    Scanning stops at the first line of real work, so a ``set -x`` inside a quoted inner shell
-    later in the file never receives the guard. Placed after ``set -euo pipefail`` rather than before so
-    a script that has one keeps its failure semantics on the very first command.
-    """
+    Placed after ``set -euo pipefail`` so the first real command keeps its failure semantics."""
     at = 0
     for index, line in enumerate(lines):
         stripped = line.strip()

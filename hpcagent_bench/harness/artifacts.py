@@ -1,26 +1,12 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Episode archives: one folder per episode of a finished job's run directory, ``episodes/<setup>/<label>/``, so
-reading an episode's transcript, restoring it, and resuming it (``owed run --mode resume``) are each one command that
-opens only what it needs. The layout and what each file holds is in docs/data_collection.md (Episode archives).
+reading a transcript, restoring it and resuming it each open only what they need; ``episodes/index.jsonl``
+indexes them. Layout, member list and CLI commands are in docs/data_collection.md (Episode archives).
 
-    episodes/index.jsonl             one line per episode: label, setup, path, result, bytes, members {name: sha256}
-    episodes/<setup>/<label>/
-        episode.json                 plain: schema, worker and shared folders, the record, the attempt ledger, members
-        transcript.extract.jsonl.zst the transcript extract (results/transcripts.py), readable without unpacking
-        logs.tar.zst                 the transcript files the extract is read from (stream logs, sessions), whole
-        worker.tar.zst               the rest of the worker directory (prompt, tokens.json, attempts.jsonl, home, state)
-        workspace.tar.zst            every ``shared/agent-K`` folder the episode worked in (agent-folders.jsonl)
-
-The tars hold their files at their paths relative to the run directory, owner-writable, from the loose files and from
-the job's :data:`~hpcagent_bench.run_layout.WORKSPACES_ARCHIVE` alike. Secrets (:func:`hpcagent_bench.results.collect.
-secret`: ``mcp.json``, ``litellm.yaml``, ``.claude.json``, ...) never enter. The results DB holds no log. Each tar is
+Tars keep paths relative to the run directory, owner-writable; secrets
+(:func:`hpcagent_bench.results.collect.secret`) never enter and the results DB holds no log. Each tar is
 zstd-compressed (:func:`hpcagent_bench.support.zst.zst_tar`).
-
-    python -m hpcagent_bench runs pack [--local] [--remove-loose] <run_dir>...   # a Slurm job; --local: here, politely
-    python -m hpcagent_bench runs unpack <run_dir> [--label L]
-    python -m hpcagent_bench runs verify <run_dir>
-    python -m hpcagent_bench runs stage <problems file> <run_dir>   # run_cluster.sh: an extension's episodes
 """
 
 import argparse
@@ -313,8 +299,9 @@ def source_prints(sources: Iterable[tuple[str, Source]], workspaces: tarfile.Tar
 
 
 def binary_data(head: bytes) -> bool:
-    """Whether a workspace file starting with ``head`` is binary data no archive keeps (the agent's dumps, profiles
-    and inputs: a NUL byte in its first :data:`SNIFF_BYTES`). An ELF object is kept: a regrade links the library."""
+    """Whether a workspace file starting with ``head`` is binary data no archive keeps (a NUL in the first
+    :data:`SNIFF_BYTES`). ELF objects are kept for regrading.
+    """
     return b"\0" in head and not head.startswith(ELF_MAGIC)
 
 
@@ -325,9 +312,9 @@ def omitted_data(name: str, head: bytes) -> bool:
 
 
 def as_file(member: tarfile.TarInfo, workspaces: tarfile.TarFile) -> tarfile.TarInfo:
-    """A member of ``workspaces`` as a file of its own: a hard link (``tar --create`` writes so the second name of a
-    file, as a local git clone's objects are) becomes its target's header under its own name, so each name reads and
-    unpacks alone; any other member is itself."""
+    """A member of ``workspaces`` as its own file: a hard-link target becomes a header under its own name so each name
+    unpacks alone; other members are unchanged.
+    """
     if not member.islnk():
         return member
     try:
@@ -358,10 +345,10 @@ def regular(source: Source) -> bool:
 def plan(
     run_dir: pathlib.Path, episode: Episode, members: Sequence[tarfile.TarInfo]
 ) -> tuple[dict[str, list[tuple[str, Source]]], list[tuple[str, Source]]]:
-    """What goes in each of :data:`TARS`, and the workspace's binary data that goes in none (:func:`binary_data`):
-    the episode's loose files and its workspaces.tar members, no secret. The tar of logs holds the transcript files
-    its extract is read from, the tar of the worker directory the rest of it, the tar of the workspace every shared
-    folder's text and libraries."""
+    """What goes in each of :data:`TARS`, and workspace binary data omitted from all (:func:`binary_data`): loose
+    episode files and workspaces.tar members, excluding secrets. Logs tar holds transcript sources, worker tar the rest
+    of the worker directory, workspace tar shared folders' text and libraries.
+    """
     loose: list[tuple[str, Source]] = [
         (str(entry.relative_to(run_dir)), entry) for entry in loose_entries(run_dir, episode)
     ]
@@ -531,9 +518,9 @@ def proven(
     *,
     totals: bool,
 ) -> None:
-    """The round trip: every file and link of the episode on disk and in workspaces.tar is in the archive with the
-    bytes it has, and (``totals``, the check before anything is removed) the extract gives the episode the token
-    totals its logs do. Raises SystemExit naming the first difference."""
+    """Verify every episode file and link (disk and workspaces.tar) is archived byte-for-byte and, when ``totals``, the
+    extract's token totals match its logs; raises SystemExit naming the first difference.
+    """
     manifest = read_manifest(directory)
     for name, member in manifest.members.items():
         if file_sha256(directory / name) != member.sha256:
@@ -581,8 +568,9 @@ def remove_worker_files(worker: pathlib.Path) -> None:
 
 
 def redundant(run_dir: pathlib.Path, packed_episodes: Sequence[Episode], total: int) -> list[pathlib.Path]:
-    """What a packed job holds that its episodes' archives make redundant: the NCCL debug dumps, and the job's
-    workspaces.tar once every episode is packed and every file in it lies in one of them (or is a secret)."""
+    """What a packed job holds that episode archives make redundant: NCCL dumps and the job's workspaces.tar once every
+    episode is packed and its files are all archived or secret.
+    """
     found = sorted((run_dir / "vllm").glob(NCCL_LOGS))
     archive = run_dir / run_layout.WORKSPACES_ARCHIVE
     if archive.is_file() and len(packed_episodes) == total:
@@ -615,11 +603,10 @@ def finished(run_dir: pathlib.Path, episode: Episode) -> bool:
 def pack_episode(
     run_dir: pathlib.Path, label: str, *, remove_loose: bool = False, threads: int = 0, cut: bool = False
 ) -> pathlib.Path:
-    """Archive episode ``label`` of ``run_dir`` (idempotent): written under a temporary name, read back against the
-    files it was made from, then renamed into place and indexed; only then, with ``remove_loose``, and after the token
-    totals of its extract are shown equal to its logs', its worker directory's loose files go (:data:`LOOSE_KEEP`
-    stays). Refused for a job still in squeue and an episode with no ended attempt, unless ``cut``: its job's end cut
-    it off (owed.cut_episodes), so it is packed to be resumed."""
+    """Idempotently archive episode ``label`` of ``run_dir``: write under a temporary name, verify against source files,
+    rename and index, then with ``remove_loose`` remove loose worker files after token totals match (:data:`LOOSE_KEEP`
+    stays). Refuses a job in squeue or an episode with no ended attempt unless ``cut`` (job end cut it off).
+    """
     run_dir = data_guard.real(run_dir)
     refuse_running(run_dir)
     episode = next((one for one in episodes_of(run_dir) if one.label == label), None)
@@ -641,10 +628,10 @@ class PackFailed(SystemExit):
 
 
 def pack_run(run_dir: pathlib.Path, *, remove_loose: bool = False, threads: int = 0) -> list[pathlib.Path]:
-    """:func:`pack_episode` over every ended episode of ``run_dir``; one that has not ended is skipped. With
-    ``remove_loose`` the job's :func:`redundant` files go after the last. An episode that fails (its archive does not
-    read back equal, a file cannot be read) is left as it is and stops no other: :class:`PackFailed` names each at
-    the end."""
+    """:func:`pack_episode` over every ended episode of ``run_dir``, skipping unfinished ones; with ``remove_loose``
+    remove job :func:`redundant` files after the last. Failed episodes are left untouched and collected in
+    :class:`PackFailed`.
+    """
     run_dir = data_guard.real(run_dir)
     refuse_running(run_dir)
     members = workspace_members(run_dir)
@@ -673,8 +660,9 @@ def pack_run(run_dir: pathlib.Path, *, remove_loose: bool = False, threads: int 
 
 
 def unpack_episode(directory: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
-    """Restore the episode archive ``directory`` under ``dest`` (a run directory, or a fresh one) at the paths the
-    driver wrote, never over an existing entry (idempotent); returns the episode's worker directory."""
+    """Restore archive ``directory`` under ``dest`` at driver paths without overwriting existing entries (idempotent);
+    returns the worker directory.
+    """
     dest.mkdir(parents=True, exist_ok=True)
     worker = ArchiveWorker.model_validate_json((directory / EPISODE_JSON).read_bytes()).worker
 
@@ -723,9 +711,9 @@ def verify_run(run_dir: pathlib.Path) -> list[str]:
 
 
 def stage_earlier_leg(directory: pathlib.Path, kernel: str, worker: pathlib.Path) -> None:
-    """Beside the episode restored at ``worker``, the best correct score the leg archived in ``directory`` made (its
-    job's judge shards, from its final attempt on), for the driver's promotion (:data:`promote_unsubmitted.
-    EARLIER_LEG_NAME`); the better of it and an earlier extension's, a tie to the later."""
+    """Beside the episode restored at ``worker``, stage the leg's best correct score
+    (:data:`promote_unsubmitted.EARLIER_LEG_NAME`), keeping the better of it and an earlier extension (ties to later).
+    """
     record = episodes.read_record(worker / run_layout.TOKENS_NAME)
     since = (record.final_attempt_start_ms or 0) if record else 0
     found = promote_unsubmitted.earlier_leg(directory.parents[2], kernel, directory.name, since)
@@ -737,9 +725,9 @@ def stage_earlier_leg(directory: pathlib.Path, kernel: str, worker: pathlib.Path
 
 
 def stage(problems: pathlib.Path, run_dir: pathlib.Path) -> list[pathlib.Path]:
-    """Restore each episode a problem of ``problems`` continues (``resume_from``, an episode folder) under
-    ``<run_dir>/resume/<problem id>``, where the agent driver takes it from, with its earlier leg's best score
-    (:func:`stage_earlier_leg`)."""
+    """Restore each episode a problem of ``problems`` continues (``resume_from``) under
+    ``<run_dir>/resume/<problem id>`` with its earlier leg's best score (:func:`stage_earlier_leg`).
+    """
     staged: list[pathlib.Path] = []
     for line in read_lines(problems):
         if line.resume_from:
@@ -750,7 +738,6 @@ def stage(problems: pathlib.Path, run_dir: pathlib.Path) -> list[pathlib.Path]:
 
 
 def in_job() -> bool:
-    """Whether this process runs in a Slurm job."""
     return bool(os.environ.get("SLURM_JOB_ID"))
 
 
@@ -792,7 +779,6 @@ def fused_runs(roots: Sequence[pathlib.Path], job: str) -> list[pathlib.Path]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The parser of ``hpcagent-bench runs``."""
     parser = argparse.ArgumentParser(prog="hpcagent-bench runs", description=(__doc__ or "").split("\n\n", 1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
     pack = sub.add_parser("pack", help="archive every ended episode of run directories (a Slurm job)")
@@ -835,7 +821,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def report(paths_: Iterable[pathlib.Path], verb: str) -> int:
-    """Print ``verb`` and each path."""
     for path in paths_:
         print(f"{verb} {path}")
     return 0

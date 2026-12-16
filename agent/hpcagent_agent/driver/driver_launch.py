@@ -118,7 +118,7 @@ def start_agent(
     """Spawn the agent, retrying while its MCP server fails to connect; returns (process, attempts).
 
     Raises :class:`McpUnavailable` once the attempts are spent. The start gate is held across spawn and wait; a
-    retry truncates the log back to byte ``since``, where this run starts (readers take the LAST result event)."""
+    retry truncates the log back to byte ``since``."""
     attempt = 1
     while True:
         with start_gate():
@@ -236,8 +236,8 @@ def api_timeout(log_path: pathlib.Path) -> bool:
     return closing_text_has(log_path, API_TIMEOUT_MARKS)
 
 
-#: The CLI's closing texts for a request the service refused as throttled (HTTP 429), after the CLI's own retries.
-#: Newer CLIs write ``API Error: Request rejected (429) · <the proxy's message>`` (job 775744, 12-03).
+#: The CLI's closing texts for a request the service refused as throttled (HTTP 429), after the CLI's retries
+#: (e.g. newer CLIs: ``API Error: Request rejected (429) · ...``).
 THROTTLE_MARKS = ("api error: 429", "request rejected (429)", "rate limit")
 
 #: The driver's wait before resuming a throttled session: doubling from the first to the last, seconds, over the
@@ -257,7 +257,7 @@ def throttle_wait(streak: int) -> float:
 
 
 def closing_text_has(log_path: pathlib.Path, marks: tuple[str, ...]) -> bool:
-    """True when the run's closing event is an error whose text holds one of ``marks`` (lower case)."""
+    """Whether the run's closing event is an error whose text holds one of ``marks`` (lower case)."""
     event = result_event(log_path)
     return event is not None and event.is_error and any(mark in event.text.lower() for mark in marks)
 
@@ -597,9 +597,9 @@ CLAUDE_SUMMARY_RESERVE = 20000
 
 
 def claude_context_env(environment: Mapping[str, str]) -> dict[str, str]:
-    """The variables that make claude-code compact before a request can overflow the window.
+    """claude-code compacts before a request overflows the context window.
 
-    For an unknown model it assumes a 200000 window and only compacts on Anthropic's own overflow error;
+    For an unknown model it assumes a 200000 window and compacts only on Anthropic's overflow error;
     CLAUDE_CODE_AUTO_COMPACT_WINDOW turns proactive compaction on, CLAUDE_CODE_MAX_CONTEXT_TOKENS sets the real
     window, and the percentage puts the trigger at window - reply reserve - one-turn headroom."""
     limit, reply, threshold = harnesses.context_policy(environment)

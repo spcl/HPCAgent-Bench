@@ -1,14 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""``hpcagent-bench dace emit KERNEL``: run one SDFG pipeline over a kernel and write the generated sources to
-disk, produced without compiling anything (no GPU, no CUDA toolchain, no build folder). A ``cuda``/``hip`` target
-writes the self-contained pair (:func:`device_units`): the host unit with the judge's C ABI entry, the device unit
-and their build line; ``frame`` writes the units a ``dace_gpu_*`` column hands its compiler instead (they need
-DaCe's runtime headers).
-
-Dace is imported lazily, so the command degrades to a clean exit code on a harness install without it. The
-module itself never imports dace: its naming and option plumbing is testable standalone."""
+"""``hpcagent-bench dace emit KERNEL``: write one SDFG pipeline's generated sources without compiling.
+A ``cuda``/``hip`` target writes the self-contained host/device unit pair (:func:`device_units`).
+Dace is imported lazily; naming and option plumbing is testable standalone."""
 
 import contextlib
 import copy
@@ -54,8 +49,7 @@ class DaceEmitUnavailable(ImportError):
 
 
 class CodeObjectLike(Protocol):
-    """The one slice of a dace ``CodeObject`` the writer reads: a name, its code, and the language, which is the
-    file extension dace itself uses for the file (``cpp``, ``h``, ``cu``)."""
+    """The slice of a dace ``CodeObject`` the writer reads: name, code and language (file extension)."""
 
     name: str
     code: str
@@ -78,9 +72,8 @@ def default_pipeline_for(target: str) -> str:
 
 
 def write_code_objects(objects: Iterable[CodeObjectLike], out_dir: str | os.PathLike[str]) -> list[pathlib.Path]:
-    """Write each code object as ``<name>.<language>`` under ``out_dir`` (created); a repeated (name, language)
-    pair gets ``-2``, ``-3``, ... appended to its stem, so dace's frame and device units never overwrite each
-    other. :returns: the written paths, in input order."""
+    """Write code objects as ``<name>.<language>`` under ``out_dir``, suffixing repeated pairs ``-2`` etc.;
+    returns the written paths in input order."""
     root = pathlib.Path(out_dir)
     root.mkdir(parents=True, exist_ok=True)
     seen: dict[tuple[str, str], int] = {}
@@ -97,9 +90,8 @@ def write_code_objects(objects: Iterable[CodeObjectLike], out_dir: str | os.Path
 
 @contextlib.contextmanager
 def pipeline_config(config: Iterable[tuple[tuple[str, ...], str | bool]]) -> Iterator[None]:
-    """The pipeline's code-generator configuration, applied for the duration and restored afterwards (an
-    inspection command must not leak process-global config). A key the ``DACE_*`` environment names keeps that
-    value, exactly as :func:`hpcagent_bench.frameworks.dace_framework.apply_pipeline_config` reads it."""
+    """Context manager applying the pipeline's codegen configuration for the block and restoring it;
+    ``DACE_*`` environment values win."""
     import dace
 
     saved: list[tuple[tuple[str, ...], object]] = []
@@ -125,16 +117,9 @@ def emit_program_sources(
     name: str | None = None,
     spec: "BenchSpec | None" = None,
 ) -> list[pathlib.Path]:
-    """Run one SDFG pipeline over a deep copy of the parsed base ``sdfg`` and write the generated sources under
-    ``out_dir``; :returns: the written paths. The GPU residuals ride in ``options`` (default: the environment's,
-    so ``HPCAGENT_BENCH_DACE_*`` steers this command the way it steers a column); ``name`` renames the SDFG (so
-    the file names carry the kernel and pipeline, not the parsed module path). With the kernel's ``spec`` the
-    pipeline sees its declared symbols as the column does, and a GPU target writes :func:`device_units` in place
-    of DaCe's frame.
-
-    Code generation only: nothing is compiled, so this works on a GPU-less host once the backend is named --
-    which this does for the duration, since dace's generator probes ``compiler.cuda.backend`` even for the CPU
-    frame."""
+    """Run one SDFG pipeline over a deep copy of ``sdfg``, writing generated sources under ``out_dir`` and
+    returning their paths; ``options`` defaults to the environment's. Code generation only (works on a
+    GPU-less host); a GPU target writes :func:`device_units` in place of DaCe's frame."""
     if target not in DACE_EMIT_TARGETS:
         raise DaceEmitError(f"unknown emit target {target!r}; expected one of {', '.join(DACE_EMIT_TARGETS)}")
     try:
@@ -195,10 +180,7 @@ def build_needs(build: str) -> tuple[str | None, tuple[str, ...]]:
 
 
 def device_units(spec: "BenchSpec", sdfg: "SDFG", target: str) -> list[Unit]:
-    """The offloaded ``sdfg`` as the self-contained pair DaCe renders (``dace.codegen.cpf``, no DaCe runtime): the
-    host unit ``<name>.cpp``, whose entry is the judge's C ABI symbol for ``spec``, the device unit
-    (``<name>.cu`` / ``<name>.hip``), and ``<name>.build``, the commands that build the two into one shared
-    library. A construct the renderer cannot hold is refused by name (``NotImplementedError``)."""
+    """The offloaded ``sdfg`` as DaCe's self-contained host/device unit pair plus build commands (no runtime)."""
     from hpcagent_bench import languages
     from hpcagent_bench.categories import Language
     from hpcagent_bench.cpf import bridge
@@ -238,8 +220,7 @@ def device_units(spec: "BenchSpec", sdfg: "SDFG", target: str) -> list[Unit]:
 
 @contextlib.contextmanager
 def backend_config(target: str) -> Iterator[None]:
-    """``compiler.cuda.backend`` pointed at the emit target for the duration (dace autodetects otherwise, and an
-    autodetect on a GPU-less host refuses to run at all)."""
+    """Context manager pinning ``compiler.cuda.backend`` to the emit target (autodetect fails on a GPU-less host)."""
     import dace
 
     key = ("compiler", "cuda", "backend")
@@ -261,10 +242,8 @@ def emit_kernel_sources(
     options: DacePipelineOptions | None = None,
     frame: bool = False,
 ) -> list[pathlib.Path]:
-    """The ``dace emit`` command's body: resolve the selector ``kernel`` to exactly one benchmark, parse its
-    generated ``@dace.program`` fresh (the on-disk SDFG cache is neither read nor written), and
-    :func:`emit_program_sources` it. ``out_dir`` defaults to the kernel's ``.cache/emit/<pipeline>/``. ``frame``
-    writes DaCe's frame units for a GPU target too, not the self-contained pair."""
+    """``dace emit`` body: resolve one benchmark, parse its ``@dace.program`` fresh (no SDFG cache) and
+    emit its sources under ``out_dir``."""
     from hpcagent_bench import modules
     from hpcagent_bench.autogen import ensure as autogen_ensure
     from hpcagent_bench.spec import KERNELS

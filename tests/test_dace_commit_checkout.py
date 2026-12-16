@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The CPF cache keys a render on the dace that renders: a checkout imported ahead of the installed dace names its own
-HEAD, so a form's manifest never records the installed release's commit for code another tree produced."""
+"""The CPF cache keys a render on the dace that renders: a checkout imported ahead of the installed dace names its
+own HEAD, so a form's manifest never records the installed release's commit for code another tree produced."""
 
 import importlib.machinery
 import pathlib
@@ -50,8 +50,8 @@ def test_a_dirty_imported_checkout_is_refused(tmp_path: pathlib.Path, monkeypatc
 def test_a_dace_installed_inside_another_repository_is_no_checkout(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A virtualenv inside some other repository (CI's .venv in this one) holds dace below that repository's .git: the
-    walk up must not take the outer repository's HEAD for dace's."""
+    """A virtualenv inside some other repository (CI's .venv in this one) holds dace below that repository's .git:
+    the walk up must not take the outer repository's HEAD for dace's."""
     dace_checkout(tmp_path)
     site = tmp_path / "venv" / "site-packages"
     (site / "dace").mkdir(parents=True)

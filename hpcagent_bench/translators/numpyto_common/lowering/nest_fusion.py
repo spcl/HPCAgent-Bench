@@ -1,27 +1,18 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Fusion of sibling loops that pass a local array through each iteration, with reduction interchange (issue #272).
+"""Fusion of sibling loops that pass a local array through each iteration, with reduction
+interchange. Three rewrites, each guarded by a dependence check:
 
-``loop_fusion`` fuses perfect element-wise nests. What it leaves behind are chains whose consumer is a reduction
-(``np.sum(x, axis=k)`` lowers to ``out[i, j] = 0`` followed by an accumulator loop) or whose producer is one, and
-chains consumed by two nests. This pass handles them with three rewrites, each guarded by a dependence check:
-
-1. **Fuse sibling loops.** Two ``for`` loops with the same ``range`` header merge into one, the later body after the
-   earlier one, when every array either of them writes and the other touches is indexed, in every access of both
-   loops, by the loop variable itself at one common subscript position. Different iterations then touch different
-   elements and only same-iteration dependences remain, which the merged body keeps in order. The earlier loop may sink
-   past statements it is independent of. A pair fuses only when the earlier loop writes a local array the later one
-   reads, so unrelated loops stay apart. The pass recurses into the merged body, so ``i``, ``j`` and ``k`` levels fuse
-   in turn.
-2. **Interchange a reduction.** ``for k: out[..k..] = 0; for j: out[..k..] += e(j, k)`` becomes
-   ``for k: out[..k..] = 0`` and ``for j: for k: out[..k..] += e(j, k)``. Every accumulator is touched by one ``k`` only
-   and still sums in ``j`` order, so the result is bitwise unchanged. It is applied only when it lets a producer loop
-   over ``j`` fuse into the reduction.
-3. **Contract to a scalar.** A local array whose every mention sits in one loop body, each subscripted by exactly the
-   enclosing loop variables, and whose first mention there is a plain store, becomes a scalar local.
-
-Refuse, never guess: a pair or array that cannot be proved legal stays as it is, which is still correct output.
+1. Fuse two same-header ``for`` loops (later body after earlier) when every array either
+   writes and the other touches is indexed by the loop variable at one common subscript
+   position. The earlier loop may sink past independent statements and must write a local
+   array the later reads. Recurses on the merged body.
+2. Interchange a reduction: ``for k: out[..k..] = 0; for j: out[..k..] += e(j, k)`` becomes
+   ``for k: out[..k..] = 0`` and ``for j: for k: out[..k..] += e(j, k)``, only when it lets
+   a producer over ``j`` fuse in. Bitwise unchanged.
+3. Contract a local array to a scalar when every mention sits in one loop body, each
+   subscripted by exactly the enclosing loop variables and first mentioned as a plain store.
 """
 
 import ast
@@ -180,11 +171,8 @@ class ScalarRewriter(ast.NodeTransformer):
 
 
 class NestFusion:
-    """Fuse sibling loops through local arrays, interchange reductions to enable it, contract what dies.
-
-    ``params`` are the kernel's declared array names (never contracted), ``shape_tables`` the shared name -> shape
-    dicts whose entries of a contracted array are dropped, ``local_dtypes`` loses the array's entry and gains the
-    scalar's.
+    """Fuse sibling loops through local arrays, interchange reductions to enable it, contract what
+    dies. Declared kernel arrays are never contracted.
     """
 
     __slots__ = ("arrays", "blocked", "counter", "footprints", "local_dtypes", "locals", "params", "tables", "used")

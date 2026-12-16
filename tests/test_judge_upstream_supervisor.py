@@ -1,12 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""hpcagent_bench/cluster/judge_upstream.py: a judge rank that loses its upstream gets it back.
-
-The upstream must not be a bare background child of the judge step's shell: when the OOM killer
-takes it, the router in front of it keeps answering /health with 200 and every grade behind it
-comes back 502 -- for hours, with no recorded row, while the sibling judges on the same node keep
-working.
-"""
+"""hpcagent_bench/cluster/judge_upstream.py: a judge rank that loses its upstream gets it back."""
 
 import os
 import pathlib
@@ -67,7 +61,8 @@ def supervise(
 
 
 def finish(proc: "subprocess.Popen[str]") -> str:
-    """The stopped supervisor's output. One that does not stop is killed: left behind, it respawns its child for ever."""
+    """The stopped supervisor's output. One that does not stop is killed: left behind, it respawns its child for
+    ever."""
     try:
         return proc.communicate(timeout=30)[0]
     except subprocess.TimeoutExpired:
@@ -87,8 +82,8 @@ def wait_for(predicate: Callable[[], bool], timeout: float = 30.0) -> bool:
 
 
 def test_an_oom_killed_upstream_is_started_again(tmp_path: pathlib.Path) -> None:
-    """The OOM killer takes ONE process and the node has its memory back a second later; a rank
-    that does not come back loses every grade for the rest of the allocation."""
+    """The OOM killer takes ONE process and the node has its memory back a second later; a rank that does not come
+    back loses every grade for the rest of the allocation."""
     starts = tmp_path / "starts"
     proc = supervise(OOM_KILLED, str(starts))
     try:
@@ -101,8 +96,8 @@ def test_an_oom_killed_upstream_is_started_again(tmp_path: pathlib.Path) -> None
 
 
 def test_stopping_the_supervisor_takes_the_upstream_with_it(tmp_path: pathlib.Path) -> None:
-    """The judge step's teardown kills the supervisor. A child left behind would hold the loopback
-    port and its grading children for the rest of the allocation."""
+    """The judge step's teardown kills the supervisor. A child left behind would hold the loopback port and its
+    grading children for the rest of the allocation."""
     pidfile = tmp_path / "pid"
     proc = supervise(LONG_LIVED, str(pidfile))
     assert wait_for(lambda: pidfile.exists() and pidfile.read_text().strip().isdigit())
@@ -142,8 +137,8 @@ def process_alive(pid: int) -> bool:
 
 
 def test_an_upstream_that_cannot_start_ends_the_supervisor_instead_of_looping() -> None:
-    """A taken port or a refused seal fails in seconds every time. Restarting that forever would
-    hide a judge that never came up, which the launcher's readiness loop reads off this exit."""
+    """A taken port or a refused seal fails in seconds every time. Restarting that forever would hide a judge that
+    never came up, which the launcher's readiness loop reads off this exit."""
     proc = supervise(CRASH_LOOP, uptime="30", quick="2")
     output = proc.communicate(timeout=60)[0]
     assert proc.returncode == 1, output
@@ -152,8 +147,8 @@ def test_an_upstream_that_cannot_start_ends_the_supervisor_instead_of_looping() 
 
 
 def test_a_fatal_signal_in_the_judge_leaves_a_traceback() -> None:
-    """A rank killed by a fatal signal ends its log mid-line and says nothing. faulthandler is what
-    turns that into evidence instead of a guess."""
+    """A rank killed by a fatal signal ends its log mid-line and says nothing. faulthandler is what turns that into
+    evidence instead of a guess."""
     probe = (
         "import faulthandler, os, signal;"
         "from hpcagent_bench.harness.service_server import enable_crash_traces;"

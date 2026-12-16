@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A column's per-phase build times count cached work (a hit credits the production time); pre-column results
-files are upgraded when opened for writing."""
+"""A column's per-phase build times count cached work (a hit credits the production time); pre-column results files
+are upgraded when opened for writing."""
 
 import threading
 import time
@@ -70,8 +70,8 @@ def test_a_shift_moves_reported_seconds_between_phases_and_never_below_zero() ->
 
 
 def test_concurrent_measurements_in_two_threads_see_only_their_own_time_and_credit() -> None:
-    """Judge threads render forms side by side (render_on_demand); one thread's credit and marked phase must
-    not reach the other thread's measurement, nor leave a measurement or mark behind once the spans end."""
+    """Judge threads render forms side by side (render_on_demand); one thread's credit and marked phase must not
+    reach the other thread's measurement, nor leave a measurement or mark behind once the spans end."""
     both_running = threading.Barrier(2, timeout=30)
     credited = threading.Barrier(2, timeout=30)
     clocks: dict[str, phase_clock.Clock] = {}

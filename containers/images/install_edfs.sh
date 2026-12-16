@@ -1,14 +1,7 @@
 #!/usr/bin/env bash
-# Render ~/.edf/<edf>.toml for every images.env row of CE_PLATFORM from its
-# template, with this account's ${SCRATCH}, mount list, GPU arch and live squashfs filled in.
-#
-#   containers/images/install_edfs.sh                     # this host's platform (build_common.sh ce_platform)
-#   CE_PLATFORM=gh200 containers/images/install_edfs.sh   # or name it: amd, gh200, nvidia-x86, cpu
-#   containers/images/install_edfs.sh <role>...           # only these rows (registry.sh promote)
-#   CE_IMAGE_RELEASE=v10 containers/images/install_edfs.sh   # freeze the live images as release v10 (images.env)
-#
-# Refuses to point an existing EDF at a different image unless ALLOW_REPOINT=1: every job that
-# starts afterwards, queued ones included, would move. `registry.sh promote` sets it.
+# Render ~/.edf/<edf>.toml for every images.env row of CE_PLATFORM (or named roles) from its template,
+# filling in SCRATCH, mounts, GPU arch and live squashfs. CE_PLATFORM/CE_IMAGE_RELEASE override the platform
+# or freeze live images as a release. Refuses to repoint an existing EDF unless ALLOW_REPOINT=1.
 set -Eeuo pipefail
 
 ulimit -c 0
@@ -54,9 +47,8 @@ render() {
     printf '  %-40s -> %s\n' "${name}" "${image}"
 }
 
-# freeze <live sqsh>: prints the release's <stem>-<release>.sqsh, a hard link of the live image made the first time
-# (no copy, and a later promote or pull leaves it on the old inode), its sidecars copied: a pull rewrites the live
-# .sha256 in place.
+# freeze <live sqsh>: hard-link the live image as a release and copy its sidecars; a later promote or pull
+# leaves the old inode alone.
 freeze() {
     local live="${CE_IMAGES}/$1" frozen="${CE_IMAGES}/${1%.sqsh}-${CE_IMAGE_RELEASE}.sqsh" ext
     if [[ ! -e "${frozen}" ]]; then

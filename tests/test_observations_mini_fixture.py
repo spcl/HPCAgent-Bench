@@ -1,11 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``tests/data/observations-mini.db`` read through the real loader -- the small, committed,
-multi-treatment fixture the other test files' synthetic frames stand in for
-(:mod:`tests.data.make_observations_mini` documents how it was built). Exercised here end to end
-through :func:`hpcagent_bench.results.studies.setup_rows` and ``plot_score_change``, so at least one test in
-the suite reads a REAL ``.db`` rather than a frame built in the test body.
-"""
+"""``tests/data/observations-mini.db`` read through the real loader -- the small, committed, multi-treatment fixture
+the other test files' synthetic frames stand in for (:mod:`tests.data.make_observations_mini` documents how it was
+built)."""
 
 import pathlib
 
@@ -36,11 +33,8 @@ def test_read_observations_reads_the_extractors_sqlite_name_as_a_database(tmp_pa
 
 
 def test_three_treatments_against_the_fixtures_control_all_produce_a_panel() -> None:
-    """llr-focus40's real treatments -- skills, cpf-cpu, perf-playbook-cpu -- each read against
-    the SAME no-packet control and each yield a comparison, which is what lets them join as square
-    panels side by side. ``tag`` is every kernel ANY setup of the experiment touched, built the same
-    way :func:`plot_score_change.main` builds it, since :func:`one_treatment_panel` gates setup
-    coverage against exactly this list (:func:`hpcagent_bench.stats.population.complete_setups`)."""
+    """llr-focus40's real treatments -- skills, cpf-cpu, perf-playbook-cpu -- each read against the SAME no-packet
+    control and each yield a comparison, which is what lets them join as square panels side by side."""
     frame_all = studies.setup_rows(FIXTURE, prefix="")
     control = score_change.control_rows(frame_all)
     tag_kernels = sorted(frame_all["kernel"].dropna().astype(str).unique())
@@ -49,8 +43,8 @@ def test_three_treatments_against_the_fixtures_control_all_produce_a_panel() -> 
         for treatment in ("lang-skills", "cpf-cpu", "perf-playbook-cpu")
     }
     assert all(panel is not None for panel in built.values())
-    # The tag argument must actually gate coverage, not merely be accepted: a tag kernel no
-    # setup ran drops every setup from the coverage check, so the same call yields nothing.
+    # The tag argument must actually gate coverage, not merely be accepted: a tag kernel no setup ran drops every setup
+    # from the coverage check, so the same call yields nothing.
     unreachable_tag = [*tag_kernels, "kernel-no-setup-ever-ran"]
     assert score_change.one_treatment_panel(frame_all, control, "lang-skills", unreachable_tag) is None, (
         "a tag kernel with zero coverage must fail complete_side_setups for every setup"

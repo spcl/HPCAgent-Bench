@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A judge refusal surfaces through ``JudgeClient`` as an ``HTTPError`` that names the judge's reason,
-keeps its body readable and holds no open response, so a caller that only inspects the code leaks
-nothing."""
+"""A judge refusal surfaces through ``JudgeClient`` as an ``HTTPError`` that names the judge's reason, keeps its body
+readable and holds no open response, so a caller that only inspects the code leaks nothing."""
 
 import email.message
 import io
@@ -24,9 +23,8 @@ def raw_refusal(code: int = 400, body: bytes = BODY) -> urllib.error.HTTPError:
 
 
 def test_the_refusal_carries_the_judges_reason_reads_back_whole_and_leaves_nothing_open() -> None:
-    """A bare 'HTTP Error 400: Bad Request' in a traceback says nothing an agent can act on. Callers read the
-    body to decode the cause, so a second reader must not get an empty string. An open response is collected
-    with a ResourceWarning, and warnings are errors in this suite."""
+    """A bare 'HTTP Error 400: Bad Request' in a traceback says nothing an agent can act on. Callers read the body to
+    decode the cause, so a second reader must not get an empty string."""
     original = raw_refusal()
     refusal = error_with_body(original)
     assert "min_percent must be between 0 and 100" in str(refusal), str(refusal)

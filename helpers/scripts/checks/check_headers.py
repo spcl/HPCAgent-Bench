@@ -1,32 +1,12 @@
 #!/usr/bin/env python
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Enforce the two-line copyright / SPDX header on the core Python package.
+"""Enforce the copyright/SPDX header on core Python package files.
 
-Every tracked ``.py`` file in scope must begin with the copyright + SPDX header::
-
-    # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
-    # SPDX-License-Identifier: GPL-3.0-or-later
-
-(An optional ``#!`` shebang and/or a PEP 263 ``coding`` line may precede it; the
-header is then required immediately after.) A file that already carries this block
-block under a different copyright year -- or the pre-rename ``HPCAgent-Bench authors``
-wording -- is accepted as-is and never rewritten, so ``--fix`` never stacks a
-second notice on top of an existing one. ``--fix`` inserts the canonical 2026
-header only into files that have no such block at all.
-
-Scope -- the CORE package only: ``hpcagent_bench/`` (EXCLUDING ``benchmarks/`` and
-the ``translators/`` packages), plus ``helpers/scripts/`` and ``tests/``. Ported
-kernels under ``benchmarks/`` and the translator's generated sources carry their
-own provenance and are a separate, deferred header pass -- the same dirs the format
-hook skips.
-
-Run standalone with no arguments and the tool discovers the scope via
-``git ls-files``; pre-commit instead passes the staged files as positional
-arguments (already narrowed by the hook's path filter). ``--fix`` inserts the
-header in place; without it the tool only reports, exiting 1 when any in-scope
-file is missing the header (the offenders and the fix command are printed).
-"""
+Scope: ``hpcagent_bench/`` excluding ``benchmarks/`` and ``translators/``, plus
+``helpers/scripts/`` and ``tests/``. A shebang or PEP 263 coding line may precede the two-line
+header. Existing headers with another year or author spelling are accepted; ``--fix`` inserts
+the canonical 2026 header only when no header is present."""
 
 import argparse
 import pathlib
@@ -42,10 +22,8 @@ HEADER = (
     "# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.",
     SPDX_LINE,
 )
-# A header is PRESENT when an ETH-Zurich copyright line is immediately followed by the
-# SPDX line. The year and the authors-org phrase are matched loosely so a pre-existing
-# notice -- any year, and the pre-rename ``HPCAgent-Bench authors`` wording -- counts as headered
-# and is left untouched rather than restamped or stacked under a second copy.
+# A header is present when an ETH-Zurich copyright line is immediately followed by the SPDX line.
+# Year and author spelling match loosely so existing headers are left untouched.
 COPYRIGHT_RE = re.compile(r"^# Copyright \d{4} ETH Zurich and the [\w.-]+ authors\.$")
 
 # Included roots and the sub-prefixes carved back out (their headers are deferred).
@@ -62,10 +40,6 @@ def in_scope(rel: str) -> bool:
     if any(posix.startswith(p) for p in EXCLUDE_PREFIXES):
         return False
     return any(posix.startswith(p) for p in SCOPE_PREFIXES)
-
-
-def tracked_python() -> list[str]:
-    return git_tracked(cwd=paths.ROOT)
 
 
 def prefix_len(lines: list[str]) -> int:
@@ -104,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("files", nargs="*", help="explicit files to check (default: all tracked in-scope .py)")
     args = ap.parse_args(argv)
 
-    candidates = args.files or tracked_python()
+    candidates = args.files or git_tracked(cwd=paths.ROOT)
     targets = [rel for rel in sorted(set(candidates)) if in_scope(rel) and (paths.ROOT / rel).is_file()]
 
     offenders = []

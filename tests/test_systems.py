@@ -205,8 +205,8 @@ def test_a_resource_extra_is_its_flag_then_its_variable_then_the_systems(
 
 def test_job_submit_forwards_the_resolved_resource_extras_through_sbatchs_environment(tmp_path: pathlib.Path) -> None:
     """The four resource limits are the job's own values: `job submit` sets every set one under its variable in
-    sbatch's environment (forwarded by sbatch's default), never as --export (Slurm cancels such a job at its start),
-    so a system's entry or a flag reaches the job without the submitting shell setting it."""
+    sbatch's environment (forwarded by sbatch's default), never as --export (Slurm cancels such a job at its
+    start)."""
     script = job_script(tmp_path)
     command = dry_run(
         tmp_path, "--agent-memory-gb", "24", "--agent-cpus", "8",
@@ -236,8 +236,7 @@ def test_job_submit_holds_the_job_with_the_flag_or_submit_shs_hold_knob(tmp_path
 
 def dry_run(tmp_path: pathlib.Path, *args: str, **knobs: str) -> tuple[str, list[str]]:
     """The system and the sbatch command ``hpcagent-bench job submit --dry-run <args>`` prints under the CSCS site
-    layer (system beverin) and account ``proj``, with no Slurm or HPCAgent-Bench value inherited from the caller. An
-    ``sbatch`` that fails stands first on PATH, so a launcher that submitted would fail the test, not queue a job."""
+    layer (system beverin) and account ``proj``, with no Slurm or HPCAgent-Bench value inherited from the caller."""
     (tmp_path / "sbatch").write_text("#!/bin/sh\necho 'sbatch called' >&2\nexit 3\n", encoding="utf-8")
     (tmp_path / "sbatch").chmod(0o755)
     inherited = {
@@ -275,8 +274,8 @@ def job_script(tmp_path: pathlib.Path, *header: str) -> str:
 
 
 def test_a_script_keeps_the_fields_its_header_pins_and_the_system_fills_the_rest(tmp_path: pathlib.Path) -> None:
-    """One task of 96 cores stays one task of 96 cores under Beverin's 4 x 24; an #SBATCH line past the first
-    command is no header line, so the system's GPUs per node still apply."""
+    """One task of 96 cores stays one task of 96 cores under Beverin's 4 x 24; an #SBATCH line past the first command
+    is no header line, so the system's GPUs per node still apply."""
     script = job_script(tmp_path, "#SBATCH --ntasks=1", "#SBATCH --cpus-per-task 96", "#SBATCH -t 02:00:00  # short")
     assert dry_run(tmp_path, script) == (
         "beverin",

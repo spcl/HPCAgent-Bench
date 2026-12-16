@@ -51,11 +51,8 @@ def kept_eigh_stmts(node: ast.Assign, temp: str) -> list[ast.stmt]:
 
 
 def eigh_w_dtype(is_real: bool, names: tuple[str, str | None], array_dtypes: dict[str, str]) -> str | None:
-    """Eigenvalue dtype for an ``eigh`` lowering, or ``None`` to use the input's own ``.dtype``.
-
-    Eigenvalues carry the real half of the operand dtype. A real operand spells that as
-    ``c.dtype``; for a complex one the DaCe frontend cannot parse ``.real.dtype``, so the width
-    comes from the declared array dtypes, falling back to fp64 like :func:`fft_real_dtype`.
+    """Eigenvalue dtype for an eigh lowering (real half of operand dtype), or ``None`` to use
+    ``c.dtype`` (DaCe cannot parse ``.real.dtype``; width from declared kinds, fallback fp64).
     """
     if is_real:
         return None
@@ -96,17 +93,10 @@ def eigh_library_lines(
 def eigh_jacobi_lines(
     w: str, y: str, c: str, n: str, p: str, is_real: bool = False, w_dtype: str | None = None
 ) -> list[str]:
-    """Source lines diagonalising Hermitian ``n``x``n`` matrix ``c`` by cyclic complex Jacobi
-    into ascending eigenvalues ``w`` and unitary eigenvector columns ``y``.
-
-    Each sweep zeroes every off-diagonal pair ``(pp, qq)`` with a unitary ``J`` (phase
-    ``apq/|apq|``, then a real Jacobi angle) applied as ``A = J^H A J``; a final selection sort
-    gives numpy's ascending order. ``n`` is explicit so C/Fortran see the dimension symbol, not
-    a temp's ``.shape``.
-
-    ``is_real`` marks a provably non-complex ``c``: the ``.real``/``.imag`` accessors are then
-    not emitted, since DaCe lowers them to unqualified ``real()``/``imag()`` C++ calls that ADL
-    cannot resolve for a plain ``double``."""
+    """Source lines diagonalising Hermitian ``n``x``n`` matrix ``c`` by cyclic complex Jacobi into
+    ascending eigenvalues ``w`` and unitary eigenvectors ``y`` (final selection sort). ``n`` is
+    explicit. ``is_real`` suppresses ``.real``/``.imag`` accessors on a provably real operand.
+    """
     # In place: the caller always passes a fresh, disposable matrix.
     a, v = c, f"{p}_jv"
     wd_default = f"{c}.dtype"
@@ -194,16 +184,11 @@ def eigh_stmts(
     is_real: bool = False,
     w_dtype: str | None = None,
 ) -> list[str]:
-    """Source lines for ``w, v = eigh(a[, b])[subset lo:hi]`` (ascending).
-
-    The generalized problem ``a x = w b x`` reduces via ``b = L L^H`` to the Hermitian
-    ``C = L^-1 a L^-H`` (same eigenvalues), back-transformed as ``x = L^-H y``.
-    ``cholesky``/``inv``/``@`` stay ``np.linalg``/matmul; :data:`LINALG_HOIST` lowers them for
-    pythran. The standard solve is the Jacobi loop nest, or one ``np.linalg.eigh`` call with
-    ``native_std`` (backends whose eigh handles complex-Hermitian natively).
-
-    ``is_real`` (see :func:`eigh_jacobi_lines`) must not be set with ``b``: the reduced ``C``
-    is complex whenever either operand is."""
+    """Source lines for ``w, v = eigh(a[, b])[subset lo:hi]`` (ascending). Generalized
+    ``a x = w b x`` reduces via Cholesky ``b = L L^H`` to Hermitian ``C = L^-1 a L^-H`` and
+    back-transforms ``x = L^-H y``. ``native_std`` keeps one ``np.linalg.eigh`` call; ``is_real``
+    must not be set with ``b``.
+    """
     if b is not None:
         pre = [
             f"{p}_L = np.linalg.cholesky({b})",
@@ -243,16 +228,11 @@ def eigh_c_stmts(
     w_dtype: str | None = None,
     lapack: bool = False,
 ) -> list[str]:
-    """Explicit-loop lowering of standard/generalized Hermitian ``eigh`` for C/Fortran, which
-    have no ``np.linalg`` and no matmul lowering for the ``L^-H`` operand.
-
-    Emits Cholesky ``b = L L^H``, ``L^-1`` by forward substitution, ``C = L^-1 a L^-H``, the
-    Jacobi solve and the back-transform ``x = L^-H y``. Matmul outputs are pre-zeroed and
-    ``+=``-accumulated; a typed complex zero is spelled ``z - z``.
-
-    ``eigenvalues_only`` (eigvalsh) binds only ``w`` and skips the back-transform; ``v`` is
-    ``None``. ``is_real`` must not be set with ``b``: the generalized ``Cm`` takes ``b.dtype``. ``lapack`` replaces
-    the Jacobi solve with :func:`eigh_library_lines` (one LAPACK call); the reduction and back-transform stay."""
+    """Explicit-loop lowering of standard/generalized Hermitian ``eigh`` for C/Fortran: Cholesky
+    ``b = L L^H``, forward substitution for ``L^-1``, ``C = L^-1 a L^-H``, Jacobi solve, and
+    back-transform ``x = L^-H y``. ``eigenvalues_only`` skips the back-transform; ``is_real`` must
+    not be set with ``b``; ``lapack`` swaps the Jacobi solve for one LAPACK call.
+    """
     n = f"{a}.shape[0]"
     lines: list[str] = []
     Li = f"{p}_Li"
@@ -357,12 +337,10 @@ def subset_bounds(kw: Mapping[str | None, ast.expr]) -> tuple[str, str]:
 
 
 class EighLoopRewriter(ast.NodeTransformer):
-    """Rewrite ``w, v = eigh(a[, b], subset_by_index=[lo, hi])`` (np.linalg / scipy.linalg /
-    an alias) and ``w = eigvalsh(a)`` to :func:`eigh_c_stmts` for the C/Fortran frontend.
-
-    Runs on the whole module before kernel inlining, so alias imports are still in scope and a
-    helper's names are known only through ``kind_tables`` (:func:`module_kind_tables`).
-    ``dtypes`` is the declared kind table (manifest arrays and preset scalars)."""
+    """Rewrite ``w, v = eigh(a[, b], subset_by_index=[lo, hi])`` / ``eigvalsh`` to
+    :func:`eigh_c_stmts` for C/Fortran. Runs module-wide before inlining so alias imports are in
+    scope; helper kinds come from ``kind_tables``.
+    """
 
     __slots__ = ("_ctr", "alias_names", "array_dtypes", "declared", "dtypes", "keep_library", "kind_tables", "lapack")
 
@@ -389,13 +367,10 @@ class EighLoopRewriter(ast.NodeTransformer):
         self._ctr = 0
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.stmt:
-        """Propagate the declared kinds across this function's own assignments, then rewrite it.
-
-        An ``eigh`` operand is usually a local built from declared arrays, so the table must follow
-        assignments. With ``kind_tables`` a function sees only what :func:`module_kind_tables`
-        proved at its call sites (a helper parameter sharing a kernel array's name is a different
-        value, and a wrong "real" drops an imaginary part); a function it misses starts empty.
-        Without ``kind_tables`` the declared table applies everywhere."""
+        """Propagate declared kinds across this function's assignments, then rewrite it. With
+        ``kind_tables`` a function sees only what :func:`module_kind_tables` proved at its call sites;
+        without it the declared table applies everywhere.
+        """
         outer = self.dtypes
         if self.kind_tables is None:
             self.dtypes = dtype_table_(node, self.declared)
@@ -452,9 +427,7 @@ class EighLoopRewriter(ast.NodeTransformer):
 
 
 class EighCallHoister(ast.NodeTransformer):
-    """Hoist an ``eigh`` / ``eigvalsh`` call nested in an expression (``float(eigvalsh(T).max())``)
-    into its own ``__eigv<k> = <call>`` statement so :class:`EighLoopRewriter` can lower it.
-    Runs on the whole module before the loop rewriter; an eligible eigh-assign stays whole."""
+    """Hoist nested ``eigh``/``eigvalsh`` calls into ``__eigv<k> = <call>`` for :class:`EighLoopRewriter`; direct eigh assignment stays whole."""
 
     __slots__ = ("_ctr", "alias_names", "pre")
 
@@ -534,11 +507,9 @@ class EighCallHoister(ast.NodeTransformer):
 
 
 class EighInline(ast.NodeTransformer):
-    """Lower ``w, v = eigh(a[, b], subset_by_index=[lo, hi])`` (numpy / scipy / an alias) and the
-    eigenvalues-only forms (``eigvalsh``, ``eigvals_only=True``) via :func:`eigh_stmts`.
-
-    Runs before :data:`LINALG_HOIST` so the cholesky/inv it emits are lowered for pythran.
-    ``dtypes`` is the per-function kind table (:func:`dtype_table_`)."""
+    """Lower eigh/eigvalsh calls (numpy/scipy/alias, eigenvalues-only forms) via :func:`eigh_stmts`;
+    runs before :data:`LINALG_HOIST`; ``dtypes`` is the per-function kind table.
+    """
 
     __slots__ = ("_ctr", "alias_names", "array_dtypes", "changed", "dtypes", "keep_library", "keep_uplo", "ranks")
 

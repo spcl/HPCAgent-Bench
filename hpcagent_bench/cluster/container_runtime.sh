@@ -1,52 +1,33 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The ONE container-runtime seam of the cluster launchers. run_cluster.sh sources it (batch shell only), and tests
-# source it alone: it defines functions and defaults, nothing runs.
-#
-# container_wrap <role> <ce-env> <image> leaves the two arrays every launcher composes its step from:
-# CONTAINER_SRUN_ARGS (srun options) and CONTAINER_WRAP (the command prefix), for the runtime in
-# CONTAINER_RUNTIME. Callers never branch on the runtime; run_cluster.sh's role_srun and run_in_judge_container,
-# and prepare_job.sh's container steps, all go through it.
-#
-#   ce         `srun --environment=<per-role EDF>`: the Container Engine (pyxis), whose EDF carries the fabric hooks.
-#   apptainer  `apptainer run [GPU flags] --bind ... <image.sif>`: `run`, as `exec` skips the image's launch hook.
-#   podman     `podman run --rm --network host --security-opt unmask=ALL --env NAME ... [GPU flags] --volume ... <image>`
-#   docker     the same command line, with `--security-opt seccomp=unconfined --security-opt systempaths=unconfined`
-#              for the seal's namespaces and fresh /proc instead of podman's unmask=ALL.
-#
-# Every runtime but ce is a kind=exec row of hpcagent_bench/container_backends.txt, folded by container_wrap.
-#
-# MPI gangs (JUDGE_GANG_NODES) are CE-only (container_gang_supported): a gang's ranks are fresh containers started
-# by `srun --overlap --environment=<judge EDF>` from the batch shell through the gang relay, with the CE's fabric
-# hooks (cxi, aws-ofi-nccl). Apptainer, podman and docker have no such hooks, so a rank would fall back to TCP.
+# The one container-runtime seam of the cluster launchers (sourced by batch shells and tests).
+# container_wrap <role> <ce-env> <image> sets CONTAINER_SRUN_ARGS and CONTAINER_WRAP for the runtime in
+# CONTAINER_RUNTIME, so callers never branch on it. Runtimes: ce (srun --environment=<per-role EDF>),
+# apptainer (`run`, since `exec` skips the launch hook), podman, docker (an exec row of
+# hpcagent_bench/container_backends.txt). MPI gangs are CE-only (container_gang_supported): other runtimes
+# lack the fabric hooks and would fall back to TCP.
 
-# One OCI image per role, four launch idioms. `ce` (the default) is the Container Engine: a
-# per-role EDF through srun --environment (derived_edf). The other runtimes wrap the payload in their
-# own exec/run command. Every runtime keeps HOST networking: the roles talk over node
-# hostnames and ports. Note the CE EDFs carry an [env] block (interconnect settings);
-# other runtimes take environment only from the job and the image, so site settings the
-# EDF injects must come from .env instead.
+# Every runtime keeps host networking, since roles talk over node hostnames and ports. CE EDFs carry
+# an [env] block (interconnect settings); other runtimes only get env from the job and image, so site
+# settings the EDF injects must come from .env instead.
 
-# A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
-# SUBMITTER's core limit, so the floor has to be set here.
+# A core dump lands in the crashing process's CWD and Slurm propagates the submitter's core limit, so
+# set the floor here.
 ulimit -S -c 0  # sourced: the soft limit only, so a judge-core setup can still raise it
 CONTAINER_RUNTIME="${CONTAINER_RUNTIME:-ce}"
-# Non-CE runtimes take an image reference per role kind instead of an EDF name: a
-# .sif path for apptainer, an image reference or loaded archive for podman/docker.
+# Non-CE runtimes take an image reference per role instead of an EDF name.
 INFERENCE_IMAGE="${INFERENCE_IMAGE:-}"
 BENCH_IMAGE="${BENCH_IMAGE:-}"
-# Site GPU flags, passed verbatim: apptainer "--rocm" or "--nv", podman on AMD
-# "--device /dev/kfd --device /dev/dri", docker on NVIDIA "--gpus all".
+# Site GPU flags, passed verbatim: apptainer "--rocm"/"--nv", podman "--device /dev/kfd --device /dev/dri",
+# docker "--gpus all".
 CONTAINER_GPU_FLAGS="${CONTAINER_GPU_FLAGS:-}"
 # The backend table as backend_load read it: SPELL[<backend>.<field>], and the rows in file order.
 declare -gA SPELL=()
 BACKEND_ORDER=()
-# The names job_env_names forwards to a podman/docker step, as grep -E alternatives: what every role reads, then what
-# one role alone reads (run_cluster.sh's role sections, the services they start). Everything else of the host stays out:
-# a module's CC or CPPFLAGS would move what the judge compiles, and no role reads an unrelated token. A job key no name
-# covers silently keeps its default in the step, so a new key a role reads needs a line here. No name but the
-# HPCAGENT_BENCH_ keys may be one a judge image sets with ENV (tests/test_container_runtime.py compares the Dockerfiles).
+# Names job_env_names forwards to a podman/docker step (grep -E alternatives): what every role reads, then
+# what one role alone reads. Other host variables (CC, CPPFLAGS, ...) must stay out; a new job key a role
+# reads needs a line here. Only HPCAGENT_BENCH_ keys may be set by a judge image ENV.
 JOB_ENV_SHARED='HPCAGENT_BENCH_.*|SLURM_.*|SLURMD_NODENAME|CLUSTER_ENV_FILE|CONTAINER_RUNTIME|SCRIPT_DIR'
 JOB_ENV_SHARED+='|RUN_DIR|RUN_ROOT|SCRATCH|FAST_SCRATCH|JIT_CACHE_ROOT|HF_HOME|SHARED_HOST_DIR|SHARED_MOUNT'
 JOB_ENV_SHARED+='|GENERATED_CACHE_(HOST|MOUNT)|SETUP|TUNER|KERNELS|KERNELS_FILE|LANGUAGE|PROBLEMS_FILE|CPF_.*|KNOWLEDGE'
@@ -57,11 +38,10 @@ JOB_ENV_JUDGE='SERPAPI_.*|WEBSEARCH_.*'
 JOB_ENV_AGENT='ANTHROPIC_.*|CLAUDE_.*|OPENAI_.*|LITELLM_.*|API_FORCE_IDLE_TIMEOUT|API_TIMEOUT_MS|CONTEXT_LENGTH'
 JOB_ENV_AGENT+='|AGENTS_PER_NODE|TOOL_TIMEOUT_SECONDS'
 JOB_ENV_AGENT+='|PROMOTE_BUDGET_SECONDS'
-# Paths every runtime must present at the same location inside the container. The shared folder is
-# not one of them: it is mounted at ${SHARED_MOUNT} instead, so both containers spell it alike.
-# Set to override role_mounts entirely; empty means "use the per-role policy", which is the default.
+# Paths every runtime must present at the same location inside the container; the shared folder is mounted
+# at ${SHARED_MOUNT} separately. Set to override role_mounts entirely.
 CONTAINER_MOUNTS="${CONTAINER_MOUNTS:-}"
-# Where the judge image's editable install of hpcagent_bench looks for the package (containers/images/judge-agent-*).
+# Where the judge image's editable hpcagent_bench install looks for the package.
 JUDGE_PACKAGE_MOUNT="/opt/hpcagent-bench"
 
 # isolation.agent_rootfs (config.yaml; the python side resolves the same variable, config.py): the writability of
@@ -97,12 +77,9 @@ agent_rootfs_mode() {
     esac
 }
 
-# agent_rootfs_scratch <runtime> -- the writable scratch mounts an agent step runs over its read-only rootfs,
-# one per line. The exec keeps exec (nothing else of the container can run or load a built object otherwise);
-# nosuid,nodev are the tmpfs hardening the seal itself mounts its fresh dirs with (seal.py build_view).
-# A runtime with a <runtime>.tmpfs flag takes a per-container tmpfs at the same path (fresh, not the node's);
-# one without (apptainer) binds the host dirs at their own paths, as the CE EDF binds them -- its rootfs is
-# already immutable, so only the scratch needs naming.
+# agent_rootfs_scratch <runtime> -- writable scratch mounts over an agent's read-only rootfs, one per line.
+# The exec keeps exec; nosuid,nodev matches the seal's tmpfs hardening. Runtimes with a <runtime>.tmpfs flag
+# get per-container tmpfs; apptainer binds host dirs.
 agent_rootfs_scratch() {
     if [[ -n "${SPELL[$1.tmpfs]:-}" ]]; then
         printf '%s\n' "/tmp:rw,nosuid,nodev,exec" "/dev/shm:rw,nosuid,nodev,exec"
@@ -111,42 +88,24 @@ agent_rootfs_scratch() {
     fi
 }
 
-# ONE mount policy, consulted by every runtime, keyed by ROLE.
-#
-# The agent is why this exists. materialize_shared.sh stages exactly its material into
-# ${SHARED_HOST_DIR} -- per-kernel tasks, the prompt template, each kernel's numpy reference -- and
-# agent_driver.py imports nothing but the standard library. Handing it the checkout on top of that
-# gives it the reference implementations it is being graded against, and a WRITABLE path into the
-# judge's PYTHONPATH (a submission-written `cupy` can shadow the judge's timer). The judge is the
-# opposite case and genuinely needs the
-# tree, since it imports hpcagent_bench and the numpyto_* translators to grade.
+# One mount policy keyed by ROLE. The agent gets only staged material (no checkout: it holds the reference
+# implementations it is graded against, and a writable path into the judge's PYTHONPATH); the judge needs
+# the tree to import hpcagent_bench and the translators.
 role_mounts() {
     if [[ -n "${CONTAINER_MOUNTS}" ]]; then
         printf '%s\n' ${CONTAINER_MOUNTS}
         return
     fi
     case "$1" in
-        # RUN_DIR is where it writes. What it executes and its tools arrive read-only through
-        # agent_ro_binds, never experiments/, which holds every setup's .env and problems file.
-        # agent* not agent-node: role_srun passes "agent-node", but a caller spelling it "agent"
-        # must not silently fall through to the judge's mounts.
-        # The key leases (INFERENCE_SERVICE_LEASE_DIR, run_cluster.sh) are shared by every job of this user, so the
-        # agent container sees that directory too: the driver takes its leases there (job 777426 lost every hosted
-        # line to a read-only ${SCRATCH}/.hpcagent-bench).
+        # RUN_DIR is writable; tool files arrive read-only via agent_ro_binds, never experiments/.
+        # Match agent* (not just agent-node), so a misspelled role cannot fall through to the judge's mounts.
+        # Key leases are shared across this user's jobs, so the driver needs that directory writable.
         agent*) printf '%s\n' "${RUN_DIR}" ${INFERENCE_SERVICE_LEASE_DIR:+"${INFERENCE_SERVICE_LEASE_DIR}"} ;;
-        # The endpoint reads WEIGHTS (HF_HOME) and writes JIT artefacts, never the graded tree.
-        # RUN_ROOT holds its log and readiness marker; SCRIPT_DIR because the step re-executes
-        # run_cluster.sh from there (see role_srun).
-        #
-        # ONLY THE SEVEN JIT CATEGORY SUBDIRS run_vllm_node exports (<cache_root>/.<category>/<key>),
-        # never the whole JIT_CACHE_ROOT: the root also holds .cpf-prerender and results/canon.db,
-        # which a third-party serving stack (trust_remote_code) must not be able to rewrite. The root is
-        # cache_env.sh's JIT_CACHE_ROOT.
-        #
-        # mkdir -p PER CATEGORY, printing a path only when its own mkdir succeeded: a bind source
-        # that does not exist stops the container from starting, so a category that cannot be
-        # created is dropped (ephemeral inside the container) instead. `mkdir ... && printf ...`
-        # does not trip `set -e`.
+        # The endpoint reads weights (HF_HOME) and writes JIT artifacts, never the graded tree;
+        # RUN_ROOT holds its log/readiness marker and SCRIPT_DIR lets the step re-execute run_cluster.sh.
+        # Mount only the seven JIT category subdirs, never the whole JIT_CACHE_ROOT (which also holds
+        # .cpf-prerender and canon.db that a trust_remote_code serving stack must not rewrite).
+        # Print a path only if its own mkdir succeeds: a missing bind source stops container start.
         vllm*|inference*)
             local jit_root="${JIT_CACHE_ROOT:?helpers/scripts/cache_env.sh exports it}"
             local jit_category
@@ -156,20 +115,14 @@ role_mounts() {
             done
             printf '%s\n' "${HF_HOME:-${FAST_SCRATCH}/hf}" "${RUN_ROOT}" "${SCRIPT_DIR}" \
                 "${HPCAGENT_BENCH_REPO}/containers/inference" ;;
-        # The judge needs the TREE: hidden_tests is deliberately absent from the judge image (it would
-        # be published with it) and its router scripts live in experiments/. RUN_ROOT is where the shards are written. SCRIPT_DIR lives inside the repo, so
-        # naming the repo covers it. What this DROPS is the base EDF's wholesale filesystem
-        # mounts -- two whole filesystems the judge inherited and never needed.
-        # A cpf setup's judge serves the canonical_parallel_form tool from the setup's CPF cache and renders a
-        # kernel it lacks into it on its first request: without the mount every call answers "unavailable". A cache
-        # that does not exist yet is created here: a bind source must exist, and the seal covers only existing
-        # paths read-only for graded code.
+        # The judge needs the tree (hidden_tests and router scripts live there/experiments/), replacing the
+        # base EDF's wholesale filesystem mounts. A cpf setup's CPF cache is mounted so the judge can
+        # serve/render canonical forms instead of answering "unavailable"; create it because mount sources
+        # must exist.
         judge*)
             printf '%s\n' "${HPCAGENT_BENCH_REPO}" "${RUN_ROOT}"
-            # Downloaded matrices live in HPCAGENT_BENCH_CACHE_DIR.
             if [[ -n "${HPCAGENT_BENCH_CACHE_DIR:-}" ]]; then mkdir -p "${HPCAGENT_BENCH_CACHE_DIR}"; printf '%s\n' "${HPCAGENT_BENCH_CACHE_DIR}"; fi
-            # The judge's store (harness/disk_cache.py): golden files and shared numba sources. Judge only:
-            # it holds reference outputs of the secret seeds.
+            # Judge store (golden files, shared numba sources; judge only: secret-seed reference outputs).
             judge_store
             local served own_view
             own_view="$(run_value service.canonical_parallel_form_dir)" || return 2
@@ -194,10 +147,9 @@ fused_cpf_views() {
 }
 
 
-# agent_ro_binds <role>: the read-only binds an agent step runs from, as src:dst -- the checkout's
-# tools at AGENT_PAYLOAD_MOUNT, the job's launch directory at its own path, and the checkout's pins (uv.lock and
-# pyproject.toml, nothing else of it) over the image's, so the launch venv (containers/images/lib/launch_venv.sh) installs
-# the versions this job's judge runs. Nothing for other roles.
+# agent_ro_binds <role>: an agent step's read-only src:dst binds -- the checkout's tools at
+# AGENT_PAYLOAD_MOUNT, the launch directory, and the checkout's uv.lock/pyproject.toml so the launch venv
+# installs the versions this job's judge runs. Empty for other roles.
 agent_ro_binds() {
     case "$1" in
         agent*)
@@ -209,11 +161,9 @@ agent_ro_binds() {
     esac
 }
 
-# plugin_entries -- every plugin (hpcagent_agent/plugins.py) as host:container:plugin, one per line: each one in the
-# repository's plugins/ and in the ``:``-separated HPCAGENT_BENCH_USER_PLUGIN_DIRS (a plugin, or a folder of them).
-# The folder bound at PLUGIN_MOUNT/<folder name> is the plugin's own, or the folder its ``install root`` names (the
-# repository its package is built from, which the judge's launch venv installs: launch_venv.sh); ``plugin`` is where
-# the plugin is inside the container. Two plugins in folders of one name are refused.
+# plugin_entries -- every plugin as host:container:plugin, one per line, from plugins/ and
+# HPCAGENT_BENCH_USER_PLUGIN_DIRS. The bound folder is the plugin's own or its ``install root``; two plugins in
+# same-named folders are refused.
 PLUGIN_MOUNT="/opt/hpcagent-bench-plugins"
 plugin_entries() {
     local folder candidate name root
@@ -287,21 +237,17 @@ plugin_agent_binds() {
     done
 }
 
-# plugin_dirs -- the plugins' container paths, ``:``-joined: what every role reads as HPCAGENT_BENCH_PLUGIN_DIRS.
+# plugin_dirs -- the plugins' container paths, ``:``-joined (HPCAGENT_BENCH_PLUGIN_DIRS).
 plugin_dirs() {
     plugin_entries | cut -d: -f3 | paste -sd:
 }
 
-# role_binds <role> -- the binds a step of <role> takes besides the shared folder and role_mounts, as src:dst or
-# src:dst:ro, one per line. derived_edf (ce) and container_wrap (the exec runtimes) both read it, so an agent or a
-# judge sees the same plugins, launch hook, node venv root and skill pages under every runtime.
+# role_binds <role> -- binds besides the shared folder and role_mounts (src:dst or src:dst:ro, one per line),
+# read by derived_edf and container_wrap so every runtime presents the same plugins and hook.
 role_binds() {
     local role="$1" bind
-    # The judge image holds an editable install of hpcagent_bench pointing at /opt/hpcagent-bench and no code of
-    # it: every role that runs that image (the judge and each helper step importing the package) mounts the
-    # checkout there. The agent and the engine run other images and never see it there.
-    # The site directory (HPCAGENT_BENCH_EXPERIMENTS_DIR: experiments.yaml, studies.yaml, tags) is read by
-    # the package at import, so it is mounted read-only at its own path beside the checkout.
+    # The judge image's editable install points at /opt/hpcagent-bench with no code: roles running it mount the
+    # checkout there. The site directory is read at import, so mount it read-only beside the checkout.
     case "${role}" in
         agent* | vllm* | inference*) ;;
         *)
@@ -309,8 +255,7 @@ role_binds() {
             printf '%s:%s:ro\n' "${HPCAGENT_BENCH_EXPERIMENTS_DIR:?helpers/scripts/site_dir.sh exports it}" "${HPCAGENT_BENCH_EXPERIMENTS_DIR}"
             ;;
     esac
-    # The plugins and the checkout's launch hook, read-only for every role that runs benchmark code (an agent able
-    # to write a tool would change what the rest of its own job runs).
+    # Plugins and launch hook are read-only: an agent able to write a tool would change what its job runs.
     case "${role}" in
         vllm* | inference*) ;;
         *)
@@ -318,34 +263,29 @@ role_binds() {
                 printf '%s:ro\n' "${bind}"
             done
             printf '%s:ro\n' "$(launch_hook_bind "${HPCAGENT_BENCH_REPO}")"
-            # The node's /dev/shm with exec: the hook's one launch venv per node (launch_venv.sh).
+            # Node /dev/shm with exec for the launch hook's per-node venv.
             printf '%s\n' "/dev/shm:/opt/node-shm"
             ;;
     esac
     case "${role}" in
-        # The tools and the launch directory, read-only: an agent able to write either would
-        # change what the rest of its own job runs. agent_driver.py is the only reader of the
-        # tools path, so no other role gets it.
+        # Tools and launch directory, read-only (an agent able to write either would change what its job
+        # runs); only the agent driver reads the tools path.
         agent*)
             agent_ro_binds "${role}" | while IFS= read -r bind; do
                 printf '%s:ro\n' "${bind}"
             done
-            # The mount point the seal binds the worker's own setup's skill pages over, read-only: without it the
-            # seal binds none (seal_worker.skills_mount) and a skill setup runs without its treatment.
+            # Mount point for the seal's read-only skill pages; without it a skill setup runs none.
             mkdir -p "${SHARED_HOST_DIR}/skills" 2>/dev/null || true
             printf '%s\n' "${SHARED_HOST_DIR}/skills:/skills:ro"
-            # A pool setup's live servers (INFERENCE_SOURCE=pool), read-only: the driver re-reads them for every
-            # episode, so a server the launcher starts later takes the episodes that start after it.
+            # A pool setup's live servers, read-only: the driver re-reads them each episode.
             if [[ -n "${INFERENCE_POOL_DIR:-}" ]]; then
                 mkdir -p "${INFERENCE_POOL_DIR}/servers" 2>/dev/null || true
                 printf '%s\n' "${INFERENCE_POOL_DIR}/servers:${INFERENCE_POOL_DIR}/servers:ro"
             fi
-            # NOT the generated cache: it holds every kernel's lowering in every language. An
-            # agent is staged its own kernel's translation, in its own language, once
-            # (materialize_shared.sh -> stage_signature.py --reference).
+            # Not the generated cache (every kernel's lowerings): an agent is staged only its own kernel's
+            # translation.
             ;;
-        # The judge is the role that CALLS emit_reference_source to grade, so the generated
-        # cache has to reach it or every lookup is a miss that re-emits at ~4 s.
+        # The judge calls emit_reference_source to grade, so it needs the generated cache.
         judge*)
             if [[ -n "${GENERATED_CACHE_HOST:-}" ]]; then
                 mkdir -p "${GENERATED_CACHE_HOST}" 2>/dev/null || true
@@ -355,8 +295,7 @@ role_binds() {
     esac
 }
 
-# edf_file <name> -- the path of <name>.toml in the first EDF_PATH directory (helpers/scripts/site_env.sh) holding one;
-# fails, naming the search path, when none does.
+# edf_file <name> -- the first <name>.toml in EDF_PATH; fails naming the search path when absent.
 edf_file() {
     local dir
     local -a dirs
@@ -368,9 +307,8 @@ edf_file() {
     return 2
 }
 
-# export_image_sha <edf> -- exports HPCAGENT_BENCH_IMAGE_SHA, the digest registry.sh pull / build.sh write beside the
-# squashfs <edf> names (<sqsh>.sha256), which keys the judge store (disk_cache.image_key) and the ML track's torch
-# caches. An image without one changes nothing: the caches then fall back to a torch + GPU runtime key.
+# export_image_sha <edf> -- exports HPCAGENT_BENCH_IMAGE_SHA from <sqsh>.sha256 beside the EDF's squashfs,
+# keying the judge store and ML-track torch caches; absent, caches fall back to a torch + GPU runtime key.
 export_image_sha() {
     local sqsh
     sqsh="$(sed -n 's/^image *= *"\(.*\)"/\1/p' "$1" | head -1)"
@@ -380,31 +318,15 @@ export_image_sha() {
 }
 
 derived_edf() {
-    # derived_edf <registered EDF name> <role tag> -- leaves in EDF_FILE a per-run COPY of that EDF
-    # which also mounts the shared folder. An EDF is a static registered file, so a run-specific
-    # mount can only enter through a rewritten one; srun --environment takes an absolute .toml path.
-    #
-    # The path carries the ROLE, and the file is renamed into place (rename(2) is atomic). Roles may
-    # share one EDF and role_srun backgrounds each srun, so a truncate could land while another
-    # step's srun is still reading its --environment: a half-written TOML runs the payload on the
-    # BARE HOST.
-    #
-    # Comm hooks: an EDF's [annotations] cxi/aws_ofi_nccl hooks and its forced NCCL_NET/NCCL_NET_PLUGIN
-    # serve cross-node collectives only. With them, a single-node tensor-parallel server fails at init
-    # with "Failed to initialize any NET plugin". The agent and a single-node inference step (one node, or
-    # INFERENCE_MODE=replicas: a standalone server per node) get both switched off; the judge (MPI gang
-    # ranks reuse its EDF) and multi-node pipeline inference keep them.
-    #
-    # The agent container is READ-ONLY (writable = false). A writable CE container is a fuse-overlayfs upper layer,
-    # and one agent command that copies up a large image tree (`rm -rf /root`, `chmod -R /opt`) blocks every
-    # lookup in the container: temperature3 671243 sat 7 h and 675636 an hour with no new process able to
-    # start while running streams kept writing to their bind mounts. Read-only, such a command fails at once
-    # with EROFS. What an agent writes lives in bind mounts (RUN_DIR, /shared, the node's /dev/shm for the launch
-    # venv the entrypoint builds before the seal), the seal's per-worker tmpfs and the node's /tmp.
-    #
-    # The CE hardening is unconditional: the exec runtimes (docker, podman, apptainer) start their agent rootfs
-    # read-only only when isolation.agent_rootfs says so (container_wrap, agent_rootfs_mode), their default stays
-    # writable.
+    # derived_edf <registered EDF name> <role tag> -- writes a per-run EDF copy at EDF_FILE adding the shared
+    # mount. Renamed atomically under a role path: concurrent role steps may read the same EDF, and a
+    # half-written TOML would run the payload on the bare host.
+    # Comm hooks (cxi/aws_ofi_nccl) serve cross-node collectives only; a single-node process fails init with
+    # "Failed to initialize any NET plugin". Single-node inference and agents switch them off; judge and
+    # multi-node pipelines keep them.
+    # Agent containers are read-only (writable = false): a writable CE rootfs is fuse-overlayfs, and one
+    # command copying up a large tree stalls every lookup, while read-only fails at once with EROFS.
+    # Agent writes go to bind mounts, seal tmpfs and node /tmp. Exec runtimes follow isolation.agent_rootfs.
     local name="$1" role="${2:-role}" src tmp hooks_off=0 read_only=0
     if [[ "${role}" == agent-node || ( "${role}" == vllm-node && ( "${INFERENCE_NODES:-1}" -eq 1 || "${INFERENCE_MODE:-pp}" == replicas ) ) ]]; then
         hooks_off=1
@@ -414,14 +336,8 @@ derived_edf() {
     src="$(edf_file "${name}")" || exit 2
     mkdir -p "${RUN_DIR}/edf"
     tmp="${EDF_FILE}.${BASHPID}.tmp"  # BASHPID: parallel judge-rank subshells share $$
-    # The agent tools are the checkout's, bound at launch -- no image carries them -- so they stay in
-    # lockstep with the repo the other roles run from.
-    # REPLACE the mount block for EVERY role, never add to it: the registered EDFs mount two entire
-    # filesystems, which would show the agent the benchmarks it is graded against. Each role gets
-    # exactly what role_mounts names for it.
-    #
-    # workdir has to move with the mounts: the EDF's ${SCRATCH} is not mounted for any role,
-    # and a container whose workdir does not exist never starts.
+    # Replace the mount block for every role: registered EDFs mount whole filesystems that would expose
+    # benchmarks to the agent. Workdir must exist inside the mounts, since an absent one never starts.
     {
         printf 'mounts = [\n'
         mkdir -p "${SHARED_HOST_DIR}" "${GENERATED_CACHE_HOST}" 2>/dev/null || true
@@ -429,13 +345,10 @@ derived_edf() {
         role_binds "${role}" | while IFS= read -r bind; do
             printf '    "%s",\n' "${bind}"
         done
-        # The node's own /tmp: the read-only agent container's only writable scratch before the seal.
+        # Node /tmp is the read-only agent's only writable scratch before the seal.
         [[ "${role}" != agent* ]] || printf '    "/tmp:/tmp",\n'
-        # mkdir before naming: a bind source that does not exist stops the container from
-        # starting, and the JIT root is created by run_vllm_node INSIDE the container -- too late
-        # to be its own mount source. Cheap, idempotent, and runs on the batch host where these
-        # paths are writable. Under the base EDF's wholesale filesystem mounts this could not
-        # bite, because the parent filesystem was always already there.
+        # mkdir before naming: a missing bind source stops the container, and the JIT root is created
+        # inside the container too late to be its own mount source.
         role_mounts "${role}" | while IFS= read -r policy_mount; do
             [[ -z "${policy_mount}" ]] && continue
             mkdir -p "${policy_mount}" 2>/dev/null || true
@@ -475,8 +388,7 @@ derived_edf() {
             }
         }' "${src}" >"${tmp}"
     rm -f "${tmp}.block"
-    # Refuse to launch: without the mount the judge sees no submitted file and blames the agent.
-    # Checked on the temp file, so a rejected rewrite never becomes the file an srun could pick up.
+    # Refuse without the mount: the judge would see no submitted file. Check the temp file before rename.
     if ! grep -qF "${SHARED_HOST_DIR}:${SHARED_MOUNT}" "${tmp}"; then
         rm -f "${tmp}"
         echo "EDF ${src} has no multi-line 'mounts = [' block to add ${SHARED_MOUNT} to" >&2
@@ -485,8 +397,7 @@ derived_edf() {
     mv -f "${tmp}" "${EDF_FILE}"
 }
 
-# backend_program <backend> -- the executable that runs an exec row: the first of its `programs` on PATH, else the first
-# (whose absence the launch then names), else the row's own name. apptainer's row lists singularity too.
+# backend_program <backend> -- first `programs` entry on PATH, else the first entry, else the row name.
 backend_program() {
     local -a programs
     local program
@@ -521,9 +432,8 @@ backend_load() {
     done <"${file}"
 }
 
-# node_step_cores -- the PHYSICAL cores a whole-node step owns, for its --cpus-per-task (always with --hint=nomultithread,
-# so no step runs on an SMT sibling). SLURM_CPUS_ON_NODE counts hardware threads (192 on a 96-core mi300 node), so
-# it is scaled by the node's cores per CPU; without it the node's cores are the answer.
+# node_step_cores -- physical cores a whole-node step owns for --cpus-per-task. SLURM_CPUS_ON_NODE counts
+# hardware threads, so scale by cores per CPU; absent, use the node's cores.
 node_step_cores() {
     local logical physical cpus
     logical="$(lscpu -p=CPU 2>/dev/null | grep -vc '^#')" || true
@@ -537,14 +447,11 @@ node_step_cores() {
 }
 
 # container_wrap <role> <ce-env> <image> [extra bind src ...]
-# Fills CONTAINER_SRUN_ARGS and CONTAINER_WRAP for one step of <role> (the tag of role_mounts and derived_edf:
-# judge-node, agent-node, vllm-node, or a caller's own label). Under ce, <ce-env> is a registered EDF name, rewritten
-# per role by derived_edf, or an absolute path to a .toml, used as it is (a step that wants the EDF's own mounts).
-# Under an exec row of the backend table <image> is a .sif path or an image reference, bound to the shared folder, the
-# role's mounts, its role_binds (the ones the CE EDF carries too) and any extra bind source (same path inside). An
-# AGENT step of a read-only isolation.agent_rootfs (agent_rootfs_mode) also takes the runtime's rootfs_ro flag and its
-# writable scratch mounts (agent_rootfs_scratch) in front of the image. Returns 2 naming what is missing: an unknown runtime, an unnamed EDF
-# or image, or an isolation.agent_rootfs value that is neither writable nor read-only.
+# Fills CONTAINER_SRUN_ARGS and CONTAINER_WRAP for one step of <role>. Under ce, <ce-env> is an EDF name
+# (derived per role by derived_edf) or an absolute .toml path used as is. Under an exec row, <image> is a
+# .sif path or image reference bound with the shared folder, role mounts, role_binds and extra bind sources;
+# a read-only agent also gets the runtime's rootfs_ro flag and scratch mounts. Returns 2 on missing
+# runtime, EDF, image or invalid isolation.agent_rootfs.
 container_wrap() {
     local role="$1" ce_env="$2" image="$3" mount name known=ce
     shift 3
@@ -594,16 +501,12 @@ container_wrap() {
         done
     fi
     read -r -a verb <<<"${SPELL[${CONTAINER_RUNTIME}.verb]}"
-    # The resource limits (--container-memory, --container-cpus) ride the OCI run verbs (--memory, --cpus): the
-    # standard spells both. A SIF has neither option and ce sizes its containers with the EDF, so neither is
-    # offered one; unset, nothing is added and the runtime's own default holds.
+    # Resource limits ride OCI run verbs (--memory, --cpus); SIF has neither and ce sizes via the EDF.
     if [[ "${SPELL[${CONTAINER_RUNTIME}.family]}" == oci ]]; then
         [[ -z "${HPCAGENT_BENCH_CONTAINER_MEMORY:-}" ]] || verb+=(--memory "${HPCAGENT_BENCH_CONTAINER_MEMORY}")
         [[ -z "${HPCAGENT_BENCH_CONTAINER_CPUS:-}" ]] || verb+=(--cpus "${HPCAGENT_BENCH_CONTAINER_CPUS}")
     fi
-    # The agent rootfs, before the mounts: the rootfs flag applies to the whole filesystem, so it reads best in
-    # front of them; only an AGENT step takes it (the judge images run third-party code that writes its install
-    # tree, and CE agents are read-only through their EDF instead -- derived_edf).
+    # Only an agent step gets the rootfs flag (judge images write their install tree).
     if [[ "${role}" == agent* ]]; then
         local mode
         local -a hostfs=()
@@ -625,10 +528,8 @@ container_wrap() {
     CONTAINER_WRAP=("$(backend_program "${CONTAINER_RUNTIME}")" "${verb[@]}" "${env_names[@]}" "${gpu_flags[@]}" "${rootfs[@]}" "${binds[@]}" "${image}")
 }
 
-# job_env_names <role> -- the names a podman/docker step of <role> (container_wrap's) forwards: they do not inherit the
-# step's environment. `--env NAME` takes the value from the srun task that runs the command, so a value set after the
-# job started and a per-task SLURM_PROCID both arrive, no value reaches argv or disk, and an unset name is dropped. The
-# literal names exist in the step but not always in the batch shell, where this runs.
+# job_env_names <role> -- names a podman/docker step forwards (`--env NAME` reads the srun task environment, so
+# later changes and SLURM_PROCID arrive; values never reach argv or disk).
 job_env_names() {
     local allowed="${JOB_ENV_SHARED}" settings=""
     case "$1" in
@@ -636,14 +537,13 @@ job_env_names() {
         judge*) allowed+="|${JOB_ENV_JUDGE}" ;;
         agent* | tuner*) allowed+="|${JOB_ENV_AGENT}" ;;
     esac
-    # The packet settings a plugin's [judge_mcp] meta names: the judge lists its tools with them and the agent's MCP
-    # server sends them back in every call, so both roles read them.
+    # Packet settings from a plugin's [judge_mcp] meta, read by both judge and agent MCP server.
     case "$1" in
         judge* | agent* | tuner*)
             settings="$("${HPCAGENT_BENCH_HOST_PYTHON:-python3}" -m hpcagent_bench.plugins judge-mcp-settings)" || return 1
             ;;
     esac
-    # The judge key reaches only the roles that sign or verify episode tokens (judge, router, agent driver, tuner).
+    # The judge key reaches only roles signing or verifying episode tokens.
     local keyless=HPCAGENT_BENCH_JUDGE_KEY
     case "$1" in judge* | agent* | tuner*) keyless='' ;; esac
     {
@@ -669,22 +569,16 @@ judge_store() {
     printf '%s\n' "${store}"
 }
 
-# edf_with_checkout <edf> <checkout> <out> -- writes <out>, a copy of the registered judge EDF <edf> whose
-# /opt/hpcagent-bench mount names <checkout>, the tree under test. For a step that runs a registered EDF as it is
-# (the CI replay, the scaling grade) rather than a role's derived one: the install-time EDF names the checkout it was
-# installed from. The checkout is also mounted at its own path: a step names its scripts there (prepare_job.sh runs
-# ${PWD}/materialize_shared.sh), and a checkout outside the filesystems the EDF was installed with is otherwise not
-# in the container. The site's data roots (HPCAGENT_BENCH_DATA_ROOTS: SCRATCH and FAST_SCRATCH) the EDF does not
-# mount yet are added, so the step reads and writes the judge store a run's judge uses. Refuses an EDF with no such
-# mount.
+# edf_with_checkout <edf> <checkout> <out> -- writes a copy of the judge EDF <edf> whose /opt/hpcagent-bench
+# mount names <checkout> (and mounts the checkout at its own path), adding any missing HPCAGENT_BENCH_DATA_ROOTS.
+# Refuses an EDF with no /opt/hpcagent-bench mount.
 edf_with_checkout() {
     local edf="$1" checkout="$2" out="$3" extra="" binds bind fs
     grep -qE "\"[^\"]*:${JUDGE_PACKAGE_MOUNT}\"" "${edf}" || {
         echo "edf_with_checkout: ${edf} mounts nothing at ${JUDGE_PACKAGE_MOUNT} (install_edfs.sh renders one that does)" >&2
         return 2
     }
-    # The plugins too (a step importing hpcagent_bench loads them from HPCAGENT_BENCH_PLUGIN_DIRS), and the launch hook
-    # that installs their packages.
+    # Plugins and the launch hook that installs their packages.
     binds="$(plugin_binds && launch_hook_bind "${checkout}")" || return 2
     while IFS= read -r bind; do
         extra+="\\n\\1\"${bind}:ro\","

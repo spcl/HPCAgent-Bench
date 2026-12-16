@@ -37,10 +37,7 @@ def expand_diff(
     shape_table: dict[str, tuple[str, ...]],
     kwargs: list[ast.keyword] | None = None,
 ) -> list[ast.stmt]:
-    """``out = np.diff(A[, n][, axis])`` -> ``A[..., 1:, ...] - A[..., :-1, ...]`` along ``axis``.
-
-    First difference only. ``n > 1`` is this applied again and needs a temporary per stage;
-    ``prepend=``/``append=`` are a concatenate, which the caller can spell directly."""
+    """``out = np.diff(A[, n][, axis])`` -> adjacent axis slice difference; first difference only (n>1 needs staging; prepend/append are concatenates)."""
     a = first_name(args)
     if a is None:
         raise NotImplementedError("np.diff needs Name arg")
@@ -81,12 +78,9 @@ def expand_diff(
 
 
 def scan_target_offsets(target: ast.Name | ast.Subscript, ndim: int) -> tuple[str, list[ast.expr | None]]:
-    """Resolve a cumulative-scan assignment target into ``(base_name, starts)``.
-    ``starts[k]`` is the lower bound to add to the operand's index along axis
-    ``k`` (``None`` for a zero/omitted lower bound). A bare ``Name`` target
-    scans from 0 on every axis; a partial-slice target like ``out[1:]`` shifts
-    the written region by its lower bound -- DBCSR's ``row_offsets[1:] =
-    np.cumsum(m_sizes)``, whose target is one element longer than the operand."""
+    """Resolve a cumulative-scan target into ``(base_name, starts)``: ``starts[k]`` is the lower bound
+    to add along axis k (``None`` for 0). A slice target like ``out[1:]`` scans a shifted region.
+    """
     if isinstance(target, ast.Name):
         return target.id, [None] * ndim
     if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
@@ -118,19 +112,13 @@ def expand_cumulative(
     local_dtypes: dict[str, str] | None = None,
     opmath: bool = False,
 ) -> list[ast.stmt]:
-    """Shared prefix-scan for cumsum/cumprod/maximum.accumulate/minimum.accumulate.
-    1-D (or ``axis=None`` over a 1-D operand): ``out[0] = a[0]``, then ``out[i] =
-    combine(out[i-1], a[i])``. N-D with ``axis=k``: same recurrence along axis
-    ``k``, other axes as outer loops. ``combine`` builds the recurrence from
-    ``(prev, cur)``; ``None`` means the binary ``op`` (Add for cumsum, Mult for
-    cumprod).
+    """Shared prefix scan for cumsum/cumprod/max/min accumulate over a 1-D operand or along
+    ``axis=k`` as outer loops. ``combine(prev, cur)`` builds the recurrence; ``None`` uses the
+    binary op.
 
-    A target stored in a narrow float (:func:`carries_in_compute_dtype`) carries the running value in a
-    float32 scalar instead (``acc = a[0]; out[0] = acc``, then ``acc = combine(acc, a[i]); out[i] = acc``):
-    reading it back from the target rounded the running sum to bf16 / fp8 at every step, which PyTorch's
-    scan never does (an fp8 cumsum of 4096 elements was off by up to 128x). Under numpy semantics the
-    emitter still rounds every update of a storage-only scan to the grid, so only the opmath path changes
-    numerically; a float32 / float64 target keeps the read-back form."""
+    A narrow-float target carries the running value in a float32 scalar instead of reading it
+    back from the rounded target (opmath path).
+    """
     a = first_name(args)
     if a is None:
         raise NotImplementedError("cumulative scan needs a bare-Name array")
@@ -196,9 +184,7 @@ SCAN_CARRY_DTYPE = "float32"
 
 
 def carries_in_compute_dtype(target_dtype: str | None, opmath: bool) -> bool:
-    """Whether a scan into a ``target_dtype`` array carries its running value in a float32 scalar: a storage-only
-    format (bf16, fp8) always -- the emitter rounds each update to the grid under numpy semantics, so the
-    carry changes nothing there -- and a half target under opmath (numpy's half scan rounds per step)."""
+    """True when a scan carries its running value in float32: storage-only formats always (rounding per step), half targets under opmath."""
     if not target_dtype:
         return False
     return dtypes.is_storage_only(target_dtype) or (opmath and dtypes.canonical(target_dtype) == "float16")

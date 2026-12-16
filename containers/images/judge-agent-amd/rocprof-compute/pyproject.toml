@@ -1,10 +1,5 @@
-# The environment of rocprof-compute, which ROCm installs without its Python dependencies. A frozen copy of
-# the tool's requirements.txt (ROCm/rocm-systems, projects/rocprofiler-compute at tag rocm-7.2.0, the version
-# the image's ROCm ships) with the two pins the tool needs on top: pandas 2, because rocprof-compute 3.4.0's
-# v3->v2 CSV converter dies on pandas 3 ("merge on str and int64 for key 'Agent_Id'") and drops every counter
-# row, and numpy below 2.3 for that pandas. Synced into /opt/rocprof-compute-venv, apart from the image
-# environment: its astunparse==1.6.2 pin would downgrade the astunparse that dace and every CPU reference use.
-# Not a package: nothing here is built or installed.
+# rocprof-compute's own venv (ROCm omits its Python deps): frozen requirements plus pandas 2 (<2.3 numpy) because
+# pandas 3 drops the CSV conversion; isolated so astunparse==1.6.2 does not downgrade dace's.
 [project]
 name = "rocprof-compute-environment"
 version = "0"

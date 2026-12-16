@@ -1,17 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Numerical e2e tests for ``np.meshgrid`` and ``np.ix_`` open-mesh indexing.
-
-These two ops block the LS3DF native emit (``ls3df_scf`` uses a 3-D ``meshgrid``
-plus ``np.ix_`` open-mesh gather / scatter-add for the fragment-box placement;
-``fragment_patch_density`` uses the inline ``rho[np.ix_(...)] += ...`` scatter).
-
-``np.meshgrid(x0, ..., x_{k-1}, indexing='ij'|'xy')`` returns k broadcast arrays
-(a multi-output tuple unpack); ``np.ix_(a, b, c)`` builds an open mesh so
-``A[np.ix_(a, b, c)][i, j, k] == A[a[i], b[j], c[k]]`` (a Cartesian-product
-gather) and ``A[np.ix_(a, b, c)] (+)= rhs`` scatters back. Each kernel is emitted
-to C + Fortran, run, and compared against numpy.
-"""
+"""Numerical e2e tests for ``np.meshgrid`` and ``np.ix_`` open-mesh indexing."""
 
 import ast
 
@@ -27,8 +16,7 @@ BACKENDS = ("c", "fortran")
 @pytest.mark.parametrize(
     ("src", "kernel", "inputs", "out_shape", "symbols", "shapes"),
     [
-        # 3-D ``indexing='ij'``: every output has shape (na, nb, nc);
-        # gx[i,j,k]=a[i], gy[i,j,k]=b[j], gz[i,j,k]=c[k].
+        # 3-D ``indexing='ij'``: every output has shape (na, nb, nc); gx[i,j,k]=a[i], gy[i,j,k]=b[j], gz[i,j,k]=c[k].
         pytest.param(
             "import numpy as np\n"
             "def mg_ij(a, b, c, out):\n"
@@ -41,8 +29,8 @@ BACKENDS = ("c", "fortran")
             {"a": "(na,)", "b": "(nb,)", "c": "(nc,)", "out": "(na, nb, nc)"},
             id="ij_3d",
         ),
-        # 2-D ``indexing='xy'`` (numpy default): axes 0 and 1 are swapped, so the
-        # outputs have shape (nb, na); gx[i,j]=a[j], gy[i,j]=b[i].
+        # 2-D ``indexing='xy'`` (numpy default): axes 0 and 1 are swapped, so the outputs have shape (nb, na);
+        # gx[i,j]=a[j], gy[i,j]=b[i].
         pytest.param(
             "import numpy as np\n"
             "def mg_xy(a, b, out):\n"
@@ -121,9 +109,8 @@ def test_ix_open_mesh_gather(src: str) -> None:
 @pytest.mark.parametrize(
     "src",
     [
-        # ``B[np.ix_(xs, ys)] += P`` open-mesh scatter-add (inline ix_ call), the fragment_patch_density
-        # signed density patch. Index arrays distinct per axis -> every scattered cell is unique, so the
-        # accumulate matches numpy exactly.
+        # ``B[np.ix_(xs, ys)] += P`` open-mesh scatter-add (inline ix_ call), the fragment_patch_density signed density
+        # patch.
         pytest.param("import numpy as np\ndef ix_scatter(xs, ys, P, B):\n B[np.ix_(xs, ys)] += P\n", id="inline"),
         # ``B[gx, gy] += P`` through unpacked ``np.ix_`` names: ls3df_scf's signed density patch.
         pytest.param(
@@ -167,8 +154,8 @@ def lowered(src: str, ranks: dict[str, int]) -> str:
 
 
 def test_a_vector_rebound_between_the_unpack_and_the_store_leaves_the_store_alone() -> None:
-    """The grids hold the vectors as they were at the unpack; reading a rebound vector at the store would
-    scatter into other cells."""
+    """The grids hold the vectors as they were at the unpack; reading a rebound vector at the store would scatter into
+    other cells."""
     src = "def k(rho, patch, xs, ys):\n    gx, gy = np.ix_(xs, ys)\n    xs = xs + 1\n    rho[gx, gy] += patch\n"
     rewritten = lowered(src, {"rho": 2, "patch": 2, "xs": 1, "ys": 1})
     assert "rho[gx, gy] += patch" in rewritten, rewritten

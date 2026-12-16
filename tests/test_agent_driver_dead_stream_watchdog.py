@@ -1,15 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""agent_driver.py: the watchdog for a stream that dies mid ``tool_use`` and never says so.
-
-In one job, 23 of 40 agents sat with an open
-Bash ``tool_use`` content block and zero new bytes for 4+ hours -- CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS
-(the CLI's own idle timer) never fired, and the driver's only other backstop is the PROBLEM's wall
-clock (AGENT_TIMEOUT_SECONDS=72000, 20h), shared across every crash-relaunch attempt. Nothing killed
-the stuck attempt until the operator did it by hand. watch_dead_stream polls the transcript tail
-directly instead of trusting the CLI to notice its own silence, so this class of stall is bounded by
-the setup's own derived idle budget again, not by a 20h wall clock nobody wants to wait out.
-"""
+"""agent_driver.py: the watchdog for a stream that dies mid ``tool_use`` and never says so."""
 
 import os
 import pathlib
@@ -28,8 +19,8 @@ def driver_fixture() -> ModuleType:
     return fresh("agent_driver")
 
 
-#: A tool_use block opened and never closed, with no closing "result" event: the LIVE shape (stream
-#: still silent, client has not given up).
+#: A tool_use block opened and never closed, with no closing "result" event: the LIVE shape (stream still silent, client
+#: has not given up).
 OPEN_TOOL_USE_TAIL = (
     '{"type":"stream_event","event":{"type":"content_block_start","index":1,'
     '"content_block":{"type":"text"}}}\n'
@@ -38,8 +29,8 @@ OPEN_TOOL_USE_TAIL = (
     '"content_block":{"type":"tool_use","id":"call_1","name":"Bash","input":{}}}}\n'
 )
 
-#: The same text block, but the tool_use closed too -- an ordinary finished turn, log just idle
-#: between turns (e.g. the agent is thinking about its next message).
+#: The same text block, but the tool_use closed too -- an ordinary finished turn, log just idle between turns (e.g. the
+#: agent is thinking about its next message).
 CLOSED_TOOL_USE_TAIL = OPEN_TOOL_USE_TAIL + '{"type":"stream_event","event":{"type":"content_block_stop","index":2}}\n'
 
 

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The hand installers of the cc_icx, cc_aocc and cc_nvhpc compilers (``containers/images/lib/install-*.sh``) run or
 unpack a vendor download only when its digest is the CHECKSUM given (or pinned): a swapped or truncated download
-never executes. The tests feed each a local stand-in, so nothing is fetched."""
+never executes."""
 
 import hashlib
 import os
@@ -109,9 +109,9 @@ def test_aocc_without_a_checksum_is_refused_before_any_download(tmp_path: pathli
 
 
 def fake_nvhpc_tarball(tmp_path: pathlib.Path) -> pathlib.Path:
-    """A stand-in for NVIDIA's tarball: an ``install`` that copies ``install_components`` into NVHPC_INSTALL_DIR, with
-    a ``compilers/bin/nvc``, a ``makelocalrc`` that writes the localrc, the OpenMP runtime and the BLAS/LAPACK pair
-    (empty shared libraries) in ``compilers/lib``, and a bundled ``cuda`` tree beside it."""
+    """A stand-in for NVIDIA's tarball: an ``install`` that copies ``install_components`` into NVHPC_INSTALL_DIR,
+    with a ``compilers/bin/nvc``, a ``makelocalrc`` that writes the localrc, the OpenMP runtime and the
+    BLAS/LAPACK pair (empty shared libraries) in ``compilers/lib``, and a bundled ``cuda`` tree beside it."""
     tree = tmp_path / "src" / "nvhpc_2026_2611_Linux_x86_64_cuda_13.4"
     release = tree / "install_components" / "Linux_x86_64" / "26.11"
     (release / "compilers" / "bin").mkdir(parents=True)

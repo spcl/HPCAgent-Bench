@@ -1,12 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """One table names the AMD GPU archs; builds, gates, EDF templates and the harness take them from there.
-
-containers/images/gpu_arch.env maps a Slurm partition to the gfx arch of its GPUs and lists the
-targets a portable AMD image carries. These pin the table and its shell lookups (the hook
-helpers/scripts/checks/check_repo_rules.py keeps gfx literals out of everything else), the rendered EDF arch variables, the runtime three-way check on a stub srun, the device-code gate on
-stand-in binaries, and detect_gfx refusing to guess.
-"""
+containers/images/gpu_arch.env maps a Slurm partition to the gfx arch of its GPUs and lists the targets a portable
+AMD image carries."""
 
 import pathlib
 import re
@@ -29,9 +25,8 @@ CHECK = CE / "gpu_arch_check.sh"
 SHELL_PATH = "/usr/bin:/bin"
 #: The AMD image directories; each builds with ROCM_ARCH from the table.
 AMD_IMAGES = ("judge-agent-amd", "sglang", "vllm")
-#: How each AMD image looks its arch list up: portable images take every AMD_GPU_TARGETS arch
-#: (ce_amd_targets); sglang takes the site's partition archs (ce_partition_targets), because sgl_kernel
-#: compiles one FP8 type into the whole binary.
+#: How each AMD image looks its arch list up: portable images take every AMD_GPU_TARGETS arch (ce_amd_targets); sglang
+#: takes the site's partition archs (ce_partition_targets).
 TARGET_LOOKUP = {"judge-agent-amd": "ce_amd_targets", "vllm": "ce_amd_targets", "sglang": "ce_partition_targets"}
 #: Image directories outside the table, with the reason.
 NOT_AMD = {
@@ -99,8 +94,8 @@ def targets() -> str:
 
 
 def build_partitions(image: str) -> list[str]:
-    """The partition column of the images.env row named after an image directory: the hardware its
-    build targets (the Slurm partition itself comes from the site layer)."""
+    """The partition column of the images.env row named after an image directory: the hardware its build targets (the
+    Slurm partition itself comes from the site layer)."""
     done = run(["bash", "-c", 'source "$1"; printf "%s\\n" "${CE_IMAGE_TABLE}"', "bash", str(CE / "images.env")], {})
     assert done.returncode == 0, done.stderr
     rows = [line.split() for line in done.stdout.splitlines() if line.strip()]

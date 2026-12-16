@@ -1,18 +1,11 @@
 #!/usr/bin/env bash
-# Samples cpu/mem/gpu utilization on this node every INTERVAL seconds and appends
-# to a per-node CSV, so a benchmark run can be checked for workload balance
-# (idle judges, saturated inference, starved agents) after the fact. gpu_pct is the
-# cross-GPU average; gpu0_pct..gpu(N-1)_pct (appended after the fixed 8 columns)
-# give per-GPU utilization, for spotting judge-to-GPU imbalance.
-#
-# env: ROLE (vllm|judge|agent, required), OUT_DIR (default "${RUN_DIR:-.}/monitor"),
-#      INTERVAL (default 5, seconds)
+# Append cpu/mem/gpu utilization every INTERVAL seconds to a per-node CSV for post-run balance
+# checks. gpu_pct is the cross-GPU average; gpu0_pct.. are appended after the fixed 8 columns.
+# env: ROLE (vllm|judge|agent), OUT_DIR (default "${RUN_DIR:-.}/monitor"), INTERVAL (default 5)
 set -uo pipefail
 # no set -e: a bad read must produce a blank field, never kill the loop
 
-# A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
-# SUBMITTER's core limit, so the floor has to be set here.
-ulimit -c 0
+ulimit -c 0  # Slurm propagates the submitter's core limit
 ROLE="${ROLE:-${1:-}}"
 OUT_DIR="${OUT_DIR:-${RUN_DIR:-.}/monitor}"
 INTERVAL="${INTERVAL:-5}"
@@ -28,15 +21,10 @@ CSV="${OUT_DIR}/${ROLE}-$(hostname).csv"
 STOP=0
 trap 'STOP=1' TERM INT
 
-# A wedged GPU driver can hang its smi tool forever, which would stall this monitor at startup (no
-# probe answer, so no header and no CSV at all) or mid-run (no more rows, silently): cap every smi
-# call (SMI_TIMEOUT seconds) so a hang costs one probe or one blank sample, and the loop keeps sampling.
-# The bound is generous because a healthy slow startup probe that times out loses the GPU columns for the whole CSV.
+# Cap smi calls so a wedged GPU driver costs one blank sample instead of stalling the monitor.
 smi() { timeout -k 5 "${SMI_TIMEOUT:-30}" "$@"; }
 
-# Decide once which GPU tool works and how many GPUs it reports; per-sample code
-# below just calls that one tool, so a missing/broken rocm-smi never costs a second
-# failing fork every 5s, and the header (below) stays fixed for the life of the CSV.
+# Probe the GPU tool and count once; a failed startup probe would lose GPU columns for the whole CSV.
 GPU_TOOL=none
 NGPU=0
 if command -v rocm-smi >/dev/null 2>&1; then
@@ -54,14 +42,14 @@ if [ "${GPU_TOOL}" = none ] && command -v amd-smi >/dev/null 2>&1; then
     fi
 fi
 
-# Per-GPU columns are appended after the fixed 8, so old consumers keep working.
+# Per-GPU columns follow the fixed 8 so old consumers keep working.
 HEADER="ts,cpu_pct,load1,mem_used_mib,mem_total_mib,gpu_pct,vram_used_mib,vram_total_mib"
 i=0
 while [ "${i}" -lt "${NGPU}" ]; do
     HEADER="${HEADER},gpu${i}_pct"
     i=$((i + 1))
 done
-# A relaunch appends to the file it finds, whose header stays: its width decides every row's.
+# A relaunch keeps the existing file's header width.
 if [ -s "${CSV}" ]; then
     IFS= read -r kept_header < "${CSV}"
     NGPU=$(printf '%s' "${kept_header}" | tr ',' '\n' | grep -cE '^gpu[0-9]+_pct$')
@@ -70,16 +58,13 @@ else
 fi
 
 cpu_fields() {
-    # prints the numeric fields of the "cpu " line from /proc/stat, space separated
+    # Numeric fields of /proc/stat's "cpu " line, space separated.
     awk '/^cpu / {for (i = 2; i <= NF; i++) printf "%s ", $i; print ""; exit}' \
         /proc/stat 2>/dev/null
 }
 
 per_gpu_list() {
-    # reads one per-GPU value per stdin line, echoes exactly NGPU comma-separated
-    # fields (blank-padded if the smi output had fewer entries than expected) -- the
-    # order is the smi tool's own card/gpu index order, which is the assumption the
-    # gpu0_pct.. header columns rely on
+    # Emit NGPU comma-separated values in the smi tool's own GPU index order.
     awk -v n="${NGPU}" '{
         v[NR] = $1
     } END {
@@ -91,7 +76,7 @@ per_gpu_list() {
 }
 
 gpu_row() {
-    # args: util vu vt per_gpu_csv; appends the per-GPU columns only when NGPU > 0
+    # util vu vt per_gpu_csv; append per-GPU columns only when NGPU > 0.
     if [ "${NGPU}" -gt 0 ]; then
         echo "${1},${2},${3},${4}"
     else
@@ -100,8 +85,7 @@ gpu_row() {
 }
 
 sample_gpu() {
-    # echoes "gpu_pct,vram_used_mib,vram_total_mib[,gpu0_pct,...]"; blank fields on
-    # any failure
+    # "gpu_pct,vram_used_mib,vram_total_mib[,gpu0_pct,...]"; blank fields on failure.
     local json util vu vt per blank
     blank=$(per_gpu_list < /dev/null)
     case "${GPU_TOOL}" in
@@ -118,7 +102,7 @@ sample_gpu() {
             gpu_row "${util}" "${vu}" "${vt}" "${per}"
             ;;
         amdsmi)
-            # metric -u is usage-only: no vram fields come back from this call
+            # metric -u returns usage only, no vram.
             json=$(smi amd-smi metric -u --json 2>/dev/null | tr -s '[:space:]' ' ') || { gpu_row "" "" "" "${blank}"; return; }
             util=$(printf '%s' "${json}" | grep -oE '"gfx_activity": *\{ *"value": *[0-9.]+' \
                 | grep -oE '[0-9.]+' | awk '{s += $1; n++} END {if (n > 0) printf "%.1f", s / n}')

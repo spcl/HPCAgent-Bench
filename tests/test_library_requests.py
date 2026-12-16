@@ -13,12 +13,9 @@ from hpcagent_bench.categories import Language
 
 
 def test_every_entry_declares_a_coherent_route_and_what_the_tool_needs() -> None:
-    """Four resolution routes, and each entry must name at least one. pkg-config where the distro
-    ships a .pc, a toolset.yaml entry for the GPU toolkits, a bare -l for a library built into the
-    image's own prefix (hptt, tblis), and header_only for one with no .so at all. An entry may
-    carry pkg AND link: the .pc is preferred and the bare -l is the fallback for an image that
-    packages the same library without one. A header-only entry may carry pkg too -- that is where
-    its -I comes from -- but never link, because there is nothing to link."""
+    """Four resolution routes, and each entry must name at least one. pkg-config where the distro ships a .pc, a
+    toolset.yaml entry for the GPU toolkits, a bare -l for a library built into the image's own prefix (hptt,
+    tblis), and header_only for one with no .so at all."""
     for name, entry in languages_libraries.load_libraries().items():
         fields = entry.model_dump()
         routes = [k for k in ("pkg", "toolset", "link", "header_only") if fields[k]]
@@ -26,8 +23,8 @@ def test_every_entry_declares_a_coherent_route_and_what_the_tool_needs() -> None
         assert not ("toolset" in routes and len(routes) > 1), f"{name} mixes a toolset entry with another route"
         assert not ("header_only" in routes and "link" in routes), f"{name} is header_only and names a link route"
         if entry.header_only:
-            # The compile probe is the only gate a header-only library has, and it needs a header
-            # to include. Without one library_offered can never say yes, so the entry is dead.
+            # The compile probe is the only gate a header-only library has, and it needs a header to include. Without
+            # one library_offered can never say yes, so the entry is dead.
             assert entry.headers, f"{name} is header_only and names no header to probe"
         assert entry.langs, f"{name} declares no languages"
         assert entry.summary.strip(), f"{name} has no agent-facing summary"
@@ -35,10 +32,8 @@ def test_every_entry_declares_a_coherent_route_and_what_the_tool_needs() -> None
 
 
 def test_every_catalog_entry_yields_only_include_paths_link_names_and_rpaths() -> None:
-    """openblas.pc emits -fopenmp in its cflags. Letting that through would mean an agent can turn
-    OpenMP on for its whole translation unit by requesting a library, which is the matrix's call. Link tokens are
-    only paths, names and rpath, and nothing here is on the loader path, so a -L without its rpath builds fine and
-    fails to LOAD -- a runtime error with no visible cause."""
+    """openblas.pc emits -fopenmp in its cflags. Letting that through would mean an agent can turn OpenMP on for its
+    whole translation unit by requesting a library, which is the matrix's call."""
     for name in languages_libraries.load_libraries():
         for lang in (Language.C, Language.CPP, Language.FORTRAN):
             compile_tokens, link_tokens = languages_libraries.library_tokens(name, lang)
@@ -67,8 +62,8 @@ def test_two_names_on_one_shared_object_do_not_duplicate_the_link() -> None:
 
 
 def test_python_delivery_is_never_given_library_flags() -> None:
-    """Python-delivered work (a module, triton, tvm) has no harness-owned link line; its own
-    import system is the library mechanism, so a request there resolves to nothing."""
+    """Python-delivered work (a module, triton, tvm) has no harness-owned link line; its own import system is the
+    library mechanism, so a request there resolves to nothing."""
     for name in languages_libraries.load_libraries():
         assert languages_libraries.library_tokens(name, Language.PYTHON) == ((), ())
     assert languages_build.library_build_flags(Language.PYTHON, ["blas", "lapack", "fftw"]) == ((), ())
@@ -80,8 +75,8 @@ def test_python_delivery_is_never_given_library_flags() -> None:
 
 
 def test_toolkit_entries_point_at_the_discovery_table() -> None:
-    """ROCm and CUDA ship no pkg-config files; their compilers search their own toolkit instead.
-    The link name is derived from toolset.yaml so one library is spelled once in the tree."""
+    """ROCm and CUDA ship no pkg-config files; their compilers search their own toolkit instead. The link name is
+    derived from toolset.yaml so one library is spelled once in the tree."""
     for name, entry in languages_libraries.load_libraries().items():
         if not entry.toolset:
             continue
@@ -100,9 +95,8 @@ def test_toolset_link_tokens_strips_lib_and_suffix() -> None:
     assert languages_libraries.toolset_link_tokens("nope.nothing") == ()
 
 
-#: A minimal use of each library that must compile, link, load and return a known answer. Real
-#: calls, not just a header include: a header can be present while the object is not, and only
-#: loading the result proves the rpath is there.
+#: A minimal use of each library that must compile, link, load and return a known answer. Real calls, not just a header
+#: include: a header can be present while the object is not, and only loading the result proves the rpath is there.
 LIBRARY_PROBES = {
     "blas": (
         "cblas.h",
@@ -116,12 +110,9 @@ LIBRARY_PROBES = {
         "int n = 2, one = 1; double v[2] = {3, 4}; return (int)dnrm2_(&n, v, &one);",
         5,
     ),
-    # BOTH precisions in one probe, because the translator reaches for both behind this one
-    # catalog name: numpyto_c/emit.py renders `fftw_plan_dft_1d` at fp64 and `fftwf_plan_dft_1d`
-    # at fp32, and those live in libfftw3 and libfftw3f. The single-precision half is the half
-    # that was missing -- a shared object keeps undefined symbols, so it linked clean and every
-    # fp32 FFT kernel died at dlopen with `undefined symbol: fftwf_plan_dft_1d`. The double-only
-    # probe here passed throughout, which is why this test never said so.
+    # BOTH precisions in one probe, because the translator reaches for both behind this one catalog name:
+    # numpyto_c/emit.py renders `fftw_plan_dft_1d` at fp64 and `fftwf_plan_dft_1d` at fp32, and those live in libfftw3
+    # and libfftw3f.
     "fftw": (
         "fftw3.h",
         "void *fftw_malloc(size_t); void fftw_free(void *);\nvoid *fftwf_malloc(size_t); void fftwf_free(void *);",
@@ -137,12 +128,9 @@ LIBRARY_PROBES = {
 
 @pytest.mark.parametrize("name", sorted(LIBRARY_PROBES))
 def test_a_requested_library_actually_builds_links_and_loads(name: str, tmp_path: pathlib.Path) -> None:
-    """The whole request path, end to end, for every library this host offers.
-
-    Compiling and linking is not enough: nothing here is on the loader path, so a resolver that
-    forgot the rpath still BUILDS and only fails when the graded .so is loaded. This calls into the
-    library through the built object, which is the step that would catch it.
-    """
+    """The whole request path, end to end, for every library this host offers. Compiling and linking is not enough:
+    nothing here is on the loader path, so a resolver that forgot the rpath still BUILDS and only fails when the
+    graded .so is loaded."""
     _header, decl, body, expected = LIBRARY_PROBES[name]
     compile_tokens, link_tokens = languages_build.library_build_flags(Language.C, [name])
     if not link_tokens:
@@ -161,11 +149,7 @@ def test_a_requested_library_actually_builds_links_and_loads(name: str, tmp_path
     lib = ctypes.CDLL(str(out))
     lib.probe.restype = ctypes.c_int
     assert lib.probe() == expected, f"{name} loaded but returned the wrong answer"
-    # The object must carry the search path it was resolved against. Measured on beverin: without
-    # it a -L-only link still builds AND still loads AND still returns the right answer -- ldd binds
-    # /usr/lib64/libopenblas.so.0, a different build of the library, differently tuned and
-    # differently threaded. A silent substitution is worse than a load error: nothing looks wrong
-    # and the timing is of an implementation nobody chose.
+    # The object must carry the search path it was resolved against.
     searched = [t[2:] for t in link_tokens if t.startswith("-L")]
     if searched:
         dynamic = subprocess.run(["readelf", "-d", str(out)], capture_output=True, text=True, check=False).stdout
@@ -184,9 +168,8 @@ def test_a_bare_link_route_never_invents_a_search_path() -> None:
 
 
 def test_a_header_only_library_is_offered_without_link_tokens() -> None:
-    """eigen is the case the link probe cannot decide: no .so exists, and the only thing that can
-    fail is whether the header resolves. Its -I is the point -- the headers are under
-    /usr/include/eigen3, so advertising eigen without it promises a build that does not compile."""
+    """eigen is the case the link probe cannot decide: no .so exists, and the only thing that can fail is whether the
+    header resolves. Its -I is the point -- the headers are under /usr/include/eigen3."""
     entry = languages_libraries.load_libraries()["eigen"]
     assert entry.header_only is True
     compile_tokens, link_tokens = languages_libraries.library_tokens("eigen", Language.CPP)
@@ -210,9 +193,9 @@ def fake_mpi_prefix(root: pathlib.Path, mpich: bool) -> pathlib.Path:
 def test_mpi_resolves_from_the_first_mpich_wrapper_like_findmpi(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    """hipcc is not an MPI wrapper, so `mpi` hands it the wrapper's own include + link line; the
-    judge image also ships Open MPI and Intel MPI, whose libmpi.so links just as clean, so a
-    wrapper counts only when its -L holds libmpich.so -- and that -L comes first, with an rpath."""
+    """hipcc is not an MPI wrapper, so `mpi` hands it the wrapper's own include + link line; the judge image also
+    ships Open MPI and Intel MPI, whose libmpi.so links just as clean, so a wrapper counts only when its -L holds
+    libmpich.so."""
     ompi = fake_mpi_prefix(tmp_path / "openmpi", mpich=False)
     mpich = fake_mpi_prefix(tmp_path / "mpich", mpich=True)
     lines = {
@@ -238,8 +221,8 @@ def test_mpi_resolves_from_the_first_mpich_wrapper_like_findmpi(
 
 
 def test_libraries_yaml_has_no_duplicate_keys() -> None:
-    """PyYAML keeps the LAST of two equal keys and drops the first without a word: a second `mpi:`
-    entry once silently replaced the first."""
+    """PyYAML keeps the LAST of two equal keys and drops the first without a word: a second `mpi:` entry once
+    silently replaced the first."""
     import yaml
 
     class UniqueKeyLoader(yaml.SafeLoader):

@@ -136,10 +136,9 @@ def tensordot_axes(value: ast.Call, rank_a: int, rank_b: int) -> tuple[list[int]
 
 
 def hoist_tensordot(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:
-    """``np.tensordot(a, b, axes)`` with literal axes and ranked operands -> the einsum loop nest of the same
-    contraction (numba only: numba has no ``np.tensordot``; chebyshev_filter_subspace applies its 1-D Laplacian along
-    each axis this way). ``a``'s free axes come first, then ``b``'s, as numpy orders them; an operand that is no
-    name is bound to a temp first."""
+    """``np.tensordot(a, b, axes)`` with literal axes and ranked operands -> equivalent einsum loop
+    nest (numba only); a's free axes first, then b's; non-Name operand bound to a temp.
+    """
     if not isinstance(node, ast.Call) or numpy_call_attr(node) != "tensordot" or len(node.args) < 2:
         return None
     operands = node.args[:2]

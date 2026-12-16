@@ -1,6 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The results database's schema (``hb-results-v1.0``): its tables and columns, and the checks that open a file only when its schema is this one (``hpcagent-bench results migrate`` rewrites an older file)."""
+"""The results database's schema (``hb-results-v1.0``): its tables and columns, and the checks that open a file only
+when its schema is this one (``hpcagent-bench results migrate`` rewrites an older file).
+"""
 
 import contextlib
 import functools
@@ -134,18 +136,17 @@ class NoResultsError(SchemaVersionError):
 
 
 def schema_version(conn: sqlite3.Connection) -> int:
-    """``PRAGMA user_version`` of ``conn``."""
     return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
 
 def table_names(conn: sqlite3.Connection, schema: str = "main") -> set[str]:
-    """The tables of ``schema`` in ``conn``."""
     return {str(row[0]) for row in conn.execute(f"SELECT name FROM {schema}.sqlite_master WHERE type = 'table'")}
 
 
 def check_schema(conn: sqlite3.Connection, where: str) -> bool:
-    """Whether ``conn`` holds the current schema; ``False`` without results tables. Raises :class:`SchemaVersionError`
-    for any other version, naming the command that rewrites the file (``hpcagent-bench results migrate``)."""
+    """Whether ``conn`` has current schema; False without results tables. Raises :class:`SchemaVersionError` (naming
+    ``hpcagent-bench results migrate``) for any other version.
+    """
     version = schema_version(conn)
     if version == SCHEMA_VERSION:
         return True
@@ -167,8 +168,9 @@ def lazy_table_sql(table: str) -> str:
 
 
 def create_schema(conn: sqlite3.Connection, where: str) -> None:
-    """Run ``schema.sql`` as one transaction, so of the judge's handler threads opening a new file together one
-    creates it and the others wait, then find it whole. One statement at a time: ``executescript`` would commit first."""
+    """Run ``schema.sql`` in one transaction so concurrent threads opening a new file wait for one creator; one
+    statement at a time because ``executescript`` commits first.
+    """
     with conn:
         conn.execute("BEGIN IMMEDIATE")
         if check_schema(conn, where):
@@ -182,9 +184,10 @@ def create_schema(conn: sqlite3.Connection, where: str) -> None:
 
 
 def open_db(path: str | pathlib.Path, journal: str = "WAL") -> sqlite3.Connection:
-    """Open ``path`` for writing (``journal`` mode, busy timeout, foreign keys), creating the schema in a new file and
-    any :data:`LAZY_TABLES` an older file lacks. WAL keeps its lock state in shared memory of one host, so a file that
-    processes on several nodes write passes ``journal="DELETE"`` (:mod:`hpcagent_bench.support.collect.canon_db`)."""
+    """Open ``path`` for writing (``journal`` mode, busy timeout, foreign keys), creating schema in a new file and
+    missing :data:`LAZY_TABLES`. WAL keeps lock state in shared memory of one host, so multi-node writers pass
+    ``journal="DELETE"`` (:mod:`hpcagent_bench.support.collect.canon_db`).
+    """
     target = pathlib.Path(path).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     # A URI connection, so :func:`merge` can ATTACH its sources read-only.
@@ -204,8 +207,6 @@ def open_db(path: str | pathlib.Path, journal: str = "WAL") -> sqlite3.Connectio
         raise
     return conn
 
-
-# ---- merging ------------------------------------------------------------------------------------
 
 #: ``table -> (conflict target, natural-key columns)`` of every table merged row by row.
 NATURAL_KEYS: dict[str, tuple[str, tuple[str, ...]]] = {

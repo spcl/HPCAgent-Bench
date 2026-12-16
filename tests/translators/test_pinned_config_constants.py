@@ -1,15 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A config knob the manifest PINNED to one value is emitted as a constant, not an argument.
-
-``config: {max_iter: {value: 100}}`` says the knob has that value for every preset and every fuzz
-draw. Carrying it across the ABI spells a compile-time constant as a runtime argument: the loop
-bound, the stride and the padding are all knowable while the kernel compiles, and only a constant
-lets the compiler unroll on them. So it is declared -- BY NAME, so the emitted code still reads
-like the reference -- as a C ``constexpr`` / Fortran ``parameter``, and leaves ``param_order()``,
-both binding JSONs and ``binding_from_spec``. A knob with a ``domain:`` is a real axis and stays a
-parameter; see tests/test_spec_dimensions_config.py for that half.
-"""
+"""A config knob the manifest PINNED to one value is emitted as a constant, not an argument."""
 
 import json
 import pathlib
@@ -61,13 +52,7 @@ def kir_(pinned: bool = True, src: str = SRC, **overrides: object) -> KernelIR:
 
 
 def test_a_narrowed_pinned_float_carries_the_literal_suffix_of_its_own_type() -> None:
-    """A C23 ``constexpr`` initializer must be EXACTLY representable in the declared type.
-
-    ``1e-10`` is a DOUBLE literal and no float holds it exactly, so ``constexpr float tol = 1e-10;``
-    is not a rounding convenience gcc performs -- it is rejected outright ("initializer not
-    representable in type of object"), and minife stopped building the moment the fp32 leg narrowed
-    its knob. The suffix is what makes the declaration legal; the value is unchanged either way.
-    """
+    """A C23 ``constexpr`` initializer must be EXACTLY representable in the declared type."""
     from hpcagent_bench.translators.numpyto_common.ir import apply_precision
 
     kir = apply_precision(kir_(), "float32")
@@ -90,9 +75,7 @@ def test_a_narrowed_pinned_float_carries_the_literal_suffix_of_its_own_type() ->
 
 
 def test_without_the_pinned_declaration_the_same_knobs_stay_parameters() -> None:
-    # The control: identical source and identical `parameters`, only the manifest's `config:` block
-    # differs. Without it the knobs are ordinary by-value scalars, which is what a `domain:` knob
-    # and every legacy manifest keep.
+    # The control: identical source and identical `parameters`, only the manifest's `config:` block differs.
     kir = kir_(pinned=False)
     assert kir.pinned_consts == {}
     assert "max_iter" in kir.param_order()
@@ -113,11 +96,7 @@ SHAPE_KNOB_BENCH = {
 
 
 def test_a_pinned_knob_the_kernel_never_names_is_not_declared() -> None:
-    """The filter is still a filter.
-
-    Taking the whole of ``pinned_config`` would fix the ABI and leave every translation unit
-    carrying a file-scope constant nothing reads -- a warning, and warnings are errors here.
-    """
+    """The filter is still a filter."""
     kir = kir_(src=SHAPE_KNOB_SRC, pinned=False, pinned_config={"groups": 2, "unused": 7}, **SHAPE_KNOB_BENCH)
     assert kir.pinned_consts == {"groups": 2}
     assert "unused" not in emit_c(kir, fn_name="f")
@@ -153,15 +132,7 @@ def libc_name_kir() -> KernelIR:
 
 @pytest.mark.parametrize("emit", [emit_c, emit_cpp], ids=["c", "cpp"])
 def test_a_pinned_knob_named_like_a_libc_function_is_declared_under_a_respelled_name(emit: Callable[..., str]) -> None:
-    """``atol`` is rk45_ensemble's absolute tolerance AND ``long atol(const char *)`` in <stdlib.h>.
-
-    A file-scope ``constexpr double atol`` therefore lands beside a declaration the headers already
-    made: C23 rejects it as "underspecified declaration of 'atol', which is already declared in this
-    scope", C++ as "'constexpr const double atol' redeclared as different kind of entity", and the
-    C++ leg then fails a second time on ``atol + rtol`` -- no ``operator+`` for a function and a
-    double. The knob is respelled ``atol_`` at its declaration and at every use, the same respelling
-    every other name C or C++ owns takes (see test_c_reserved_name_respelling.py).
-    """
+    """``atol`` is rk45_ensemble's absolute tolerance AND ``long atol(const char *)`` in <stdlib.h>."""
     kir = libc_name_kir()
     assert kir.pinned_consts == {"atol": 1.0e-09, "rtol": 1.0e-06}
     text = emit(kir, fn_name="f")
@@ -172,8 +143,8 @@ def test_a_pinned_knob_named_like_a_libc_function_is_declared_under_a_respelled_
     body = declarations.split("void f(", 1)[1]
     assert "(atol_ + rtol)" in body, "the use site must read the respelled declaration"
     assert re.search(r"\batol\b", declarations) is None, "past the headers, nothing may still spell <stdlib.h>'s atol"
-    # The alias has to survive the preprocessor, not just a string match: the driver checks that ``atol`` in the
-    # body still means 1e-09 and not <stdlib.h>'s string conversion.
+    # The alias has to survive the preprocessor, not just a string match: the driver checks that ``atol`` in the body
+    # still means 1e-09 and not <stdlib.h>'s string conversion.
     cpp = emit is emit_cpp
     if shutil.which("g++" if cpp else "gcc") is not None:
         assert build_run_c(text, LIBC_NAME_DRIVER, cpp=cpp).returncode == 0

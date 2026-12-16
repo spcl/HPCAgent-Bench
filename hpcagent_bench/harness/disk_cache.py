@@ -1,8 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The judge's on-disk store root (``cache.disk_results_dir``), shared across ranks and jobs, and the identities
-its entries key on: the code digest, the node and the image. It holds secret-seed outputs (:mod:`goldens`), so
-mount it for the judge role only. Active only inside a job (:data:`COMMIT_ENV`), where the code is pinned."""
+"""The judge's on-disk store root (``cache.disk_results_dir``), shared across ranks and jobs, keyed by code digest,
+node and image. It holds secret-seed outputs (:mod:`goldens`), so mount it for the judge role only; active only
+inside a job (:data:`COMMIT_ENV`), where the code is pinned.
+"""
 
 import functools
 import hashlib
@@ -42,20 +43,21 @@ SHARED_SOURCE_MTIME = 1_000_000_000
 
 
 def active() -> bool:
-    """Whether grades read and fill the store: only inside a job, whose commit pins the code (a live checkout
-    changes under a grade: generated siblings, a pull)."""
+    """Whether grades read/fill the store: only inside a job, whose commit pins code (live checkouts change under grades
+    via generated siblings or pulls).
+    """
     return bool(os.environ.get(COMMIT_ENV, ""))
 
 
 def root() -> pathlib.Path:
-    """``cache.disk_results_dir``, else :data:`DIRNAME` under :func:`paths.scratch_root` (``$SCRATCH``: its striped
-    golden files read fastest there, goldens.STRIPE_LAYOUT)."""
+    """``cache.disk_results_dir``, else :data:`DIRNAME` under :func:`paths.scratch_root` (``$SCRATCH`` where striped
+    golden files read fastest, ``goldens.STRIPE_LAYOUT``).
+    """
     raw = config.current().cache.disk_results_dir
     return pathlib.Path(raw) if raw else paths.scratch_root(DIRNAME)
 
 
 def package_root() -> pathlib.Path:
-    """The package directory."""
     return paths.PACKAGE
 
 
@@ -80,8 +82,9 @@ def digest(files: list[pathlib.Path]) -> str:
 
 @functools.lru_cache(maxsize=None, typed=True)
 def node_key() -> str:
-    """CPU and GPU model, the node's CPU count and judge slots per node (the node's, not this process's pinned
-    affinity). The GPU is part of the identity: a baseline race or golden measured on another GPU is not ours."""
+    """CPU and GPU model, node CPU count and judge slots per node (node-wide, not pinned affinity). GPU is part of
+    identity because measurements from another GPU are not ours.
+    """
     gpu = osinfo.gpu_model() or "none"
     return f"{osinfo.cpu_model()}|cpus={os.cpu_count()}|slots={judge_slots()}|gpu={gpu}"
 
@@ -92,8 +95,9 @@ def image_key() -> str:
 
 
 def shared_source(path: pathlib.Path) -> pathlib.Path:
-    """A content-addressed copy of the python module ``path`` under ``<root>/numba/``, so numba's ``cache=True``
-    compile is shared by every rank and job; ``path`` itself when the copy cannot be made."""
+    """Content-addressed copy of Python module ``path`` under ``<root>/numba/`` so numba ``cache=True`` compiles are
+    shared across ranks and jobs; returns ``path`` itself if copy fails.
+    """
     try:
         data = path.read_bytes()
         target = root() / "numba" / sha256_hex(repr((image_key(), path.name)).encode() + data) / path.name

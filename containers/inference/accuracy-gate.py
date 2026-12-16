@@ -1,13 +1,6 @@
 """Long-context retrieval gate for a served OpenAI-compatible endpoint.
 
-Throughput alone does not tell whether a kernel change is safe: aiter #1455 dropped Kimi from
-94.2% to 0.9% on gsm8k with no error anywhere, and a backend can read 78.5 tok/s while quietly
-echoing filler back at long context. So every serving change gets graded here before it reaches
-a setup.
-
-The context is VARIED, not repeated filler: even a correct backend echoes filler on a
-repeated-sentence prompt at temperature 0, so that shape reports corruption where there is none. Numbered sentences carrying distinct facts plus a retrieval question isolate
-real attention damage: a healthy model answers, a corrupt one cannot.
+Uses varied numbered facts rather than repeated filler so a correct model answers and a corrupt one cannot.
 """
 
 import argparse
@@ -46,10 +39,7 @@ def ask(base: str, model: str, context: str, step: int, timeout: int) -> tuple[s
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         payload = json.load(resp)
     choice = payload["choices"][0]
-    # Content only. A reasoning model's chain of thought quotes neighbouring lines, so scoring it
-    # would pass a model that merely echoed the context.
-    # finish_reason separates "answered wrongly" from "spent the whole budget thinking", which are
-    # different findings: the first is a kernel problem, the second is only a budget problem.
+    # Content only (chain of thought quotes context); finish_reason distinguishes wrong answer from budget.
     return choice["message"].get("content") or "", choice.get("finish_reason") or "?"
 
 

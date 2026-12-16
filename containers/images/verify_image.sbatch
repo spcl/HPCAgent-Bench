@@ -8,27 +8,11 @@
 #SBATCH --time=00:40:00
 #SBATCH --output=%x-%j.out
 #SBATCH --no-requeue
-# Verify one image INSIDE itself, mounted exactly as production mounts it, and fail the job on any
-# required failure. The one verification entry: build_and_verify.sbatch runs this body in its own
-# allocation for every role it built.
-#
-#   ROLE=judge hpcagent-bench job submit containers/images/verify_image.sbatch   # on the role's partition
-#   ROLE=judge sbatch containers/images/verify_image.sbatch                 # the role's candidate
-#   ROLE=judge IMAGE=$SCRATCH/ce-images/<file>.sqsh sbatch ...              # any squashfs as that role
-#   ROLE=judge-agent-amd sbatch --partition=mi200 --gpus-per-node=8 ...     # a portable AMD image on
-#                                                                             # the other partition
-#                                                                             # (job submit --partition mi200)
-#
-# ROLE is an images.env role: it names the verify_image.py profile, the production EDF template, the
-# platform and the partition. The EDF is rendered from that template (build_common.sh
-# ce_render_edf, as install_edfs.sh renders ~/.edf) into a temporary file, never into ~/.edf: a
-# checked-in EDF pointing at a candidate is how a candidate goes live by accident. Judge and agent
-# roles also get the checkout's agent/ tree bound where run_cluster.sh binds it (images carry no
-# tool scripts). Checks: verify_image.py (required libraries), selfcontained_check.py (nothing
-# resolves outside the image), the tools launch check (judge/agent roles), a multi-rank MPI run on
-# every platform (judge/agent roles), on AMD the GPU-arch agreement and the GPU-aware MPI/RCCL/PETSc
-# legs, on GH200 the CUDA device allreduce and a device and profiler probe (judge/agent roles);
-# sglang's kernel launch check is reported, not counted.
+# Verify one image inside itself under its production EDF and fail on any required failure.
+# Usage: ROLE=judge sbatch containers/images/verify_image.sbatch   (ROLE is an images.env role)
+#        ROLE=judge IMAGE=$SCRATCH/ce-images/<file>.sqsh sbatch ...   any squashfs as that role
+# ROLE picks profile, EDF template, platform and partition; the EDF is rendered to a temp file (never ~/.edf).
+# Runs verify_image.py, selfcontained_check.py, tools launch check, MPI and vendor GPU checks.
 set -euo pipefail
 ulimit -c 0
 : "${SCRATCH:?set SCRATCH}"
@@ -37,8 +21,8 @@ ROLE="${ROLE:?set ROLE to an images.env role}"
 REPO="${REPO:-${SLURM_SUBMIT_DIR:?submit from the checkout root or set REPO}}"
 # shellcheck source=build_common.sh
 source "${REPO}/containers/images/build_common.sh"
-# HPCAGENT_BENCH_DATA_ROOTS for selfcontained_check.py: ce_render_edf sources this too, but in a pipeline
-# subshell whose exports never reach the srun below.
+# shellcheck source=../../helpers/scripts/cache_env.sh
+# HPCAGENT_BENCH_DATA_ROOTS for selfcontained_check.py; export here because ce_render_edf runs in a subshell.
 # shellcheck source=../../helpers/scripts/cache_env.sh
 source "${REPO}/helpers/scripts/cache_env.sh"
 IMAGE="${IMAGE:-${CE_IMAGES:?}/$(ce_image "${ROLE}" candidate)}"
@@ -57,9 +41,7 @@ case "${PROFILE}" in
     *)       agent_mount=() ;;
 esac
 
-# Every step names its CPUs: srun inherits no --cpus-per-task (nor SRUN_CPUS_PER_TASK on this site), so a step of
-# an exclusive build_and_verify job would get one core and every threading check would fail. Every step is also one
-# task on one node: an unsized step of a multi-node job asks for all its nodes and waits while any one is busy.
+# Name CPUs explicitly: srun inherits none, so threading checks would see one core; stay on one node.
 step=(srun --nodes=1 --ntasks=1 "--cpus-per-task=${SLURM_CPUS_PER_TASK:-${SLURM_CPUS_ON_NODE:-1}}")
 EDF="${SCRATCH}/.tmp/verify-${SLURM_JOB_ID:-$$}-${ROLE}.toml"
 mkdir -p "$(dirname "${EDF}")"

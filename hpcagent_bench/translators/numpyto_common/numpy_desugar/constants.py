@@ -42,25 +42,16 @@ __all__ = [
 
 
 def fd_step(precision: str | None = None) -> str:
-    """``sqrt(machine epsilon)`` of the working float type, as a source literal.
-
-    MINPACK's ``fdjac2`` forward-difference step (``h = sqrt(eps) * |p_j|``); :func:`curve_fit_lm_lines`
-    shares it so the emitted fit has scipy's Jacobian truncation error and stationary point.
-
-    Must track ``precision``: the literal is emitted into the body, which ``apply_precision`` never
-    rewrites, and an fp64 step added to an fp32 parameter rounds away, zeroing the Jacobian. A float
-    with no numpy finfo (fp8 storage) gets the fp64 step.
+    """``sqrt(machine epsilon)`` of the working float type as a source literal (MINPACK's
+    forward-difference step). Tracks ``precision`` because ``apply_precision`` never rewrites
+    body literals; fp8 storage uses the fp64 step.
     """
     return repr(math.sqrt(dtypes.float_eps(working_float_dtype(precision))))
 
 
 class FinfoEpsFold(ast.NodeTransformer):
-    """``np.finfo(<anything>).eps`` -> the machine epsilon of the working float dtype, as a literal.
-
-    A round-off bound (MINPACK's ftol/xtol, a finite-difference step) must follow the precision the
-    kernel is lowered to; an accuracy requirement (a solver's ``tol=1e-6``) is fixed at every width
-    and must not go through here. Folded because the emitters write source text: there is no
-    ``finfo`` at native run time.
+    """``np.finfo(<anything>).eps`` -> machine epsilon of the working float dtype as a literal.
+    Only round-off bounds, not fixed accuracy tolerances.
     """
 
     __slots__ = ("eps",)
@@ -132,10 +123,7 @@ type Value = Any
 
 
 def const_name_values(fn: ast.AST) -> dict[str, object]:
-    """Names bound EXACTLY once inside ``fn``, to a literal -> that literal's value.
-    A name stored anywhere else (a second assignment, a loop target, a parameter)
-    is dropped: this table is flow-insensitive, so it may only hold values that are
-    the same at every program point."""
+    """Names bound exactly once in ``fn`` to a literal -> value; any other store/parameter drops the name (flow-insensitive table)."""
     stores: dict[str, int] = {}
     values: dict[str, object] = {}
     if isinstance(fn, ast.FunctionDef):
@@ -184,13 +172,10 @@ def const_literal_ast(value: object) -> ast.expr | None:
 
 
 class ConstComprehensionFold(ast.NodeTransformer):
-    """``[int(round(fr * 4)) for fr in (0.5, 1.0)]`` -> the literal ``[2, 4]``. The
-    DaCe frontend refuses every comprehension.
-
-    A comprehension touching any runtime value (a parameter, an array element, a
-    symbol) is left alone: unrolling it would pin a trip count only the runtime
-    knows. Attribute and subscript reads, lambdas, and calls to anything but a
-    whitelisted pure builtin count as runtime. Inner comprehensions fold first."""
+    """``[int(round(fr * 4)) for fr in (0.5, 1.0)]`` -> literal list (dace refuses comprehensions).
+    Only pure builtins/literals; runtime values, attributes/subscripts, lambdas are left alone;
+    inner comprehensions fold first.
+    """
 
     __slots__ = ("changed", "consts")
 
@@ -287,10 +272,10 @@ COMPARE_OPS: dict[type[ast.cmpop], Callable[[Value, Value], Value]] = {
 
 
 class ConstEvaluator:
-    """Python's own semantics for the expressions :meth:`ConstComprehensionFold.foldable` admits:
-    literals, displays, operators, conditionals, calls to ``CONST_BUILTINS`` and comprehensions,
-    over names bound in ``names``. A comprehension runs in its own scope, a generator expression
-    stays lazy, and any other node raises, which the caller reads as "not foldable"."""
+    """Python semantics for expressions :meth:`ConstComprehensionFold.foldable` admits: literals,
+    displays, operators, conditionals, ``CONST_BUILTINS`` calls and comprehensions over ``names``;
+    anything else raises.
+    """
 
     __slots__ = ("names",)
 
@@ -446,15 +431,10 @@ def const_iterable(node: ast.expr, consts: dict[str, object]) -> Sequence[object
 
 
 class ListCompUnroll(ast.NodeTransformer):
-    """``[f(x, i) for i in range(3)]`` -> ``[f(x, 0), f(x, 1), f(x, 2)]``.
-
-    A constant iterable driving a runtime body (a comprehension constant end to end is
-    :class:`ConstComprehensionFold`'s). Only the loop goes away; the body stays verbatim.
-
-    Left alone: a non-constant iterable, any ``if`` guard, more than one ``for`` clause,
-    a non-Name target, an element with no literal spelling, and a body holding a lambda
-    or rebinding the target -- either would capture the substituted literal instead of
-    shadowing it."""
+    """``[f(x, i) for i in range(3)]`` -> explicit three-element list when the iterable is
+    constant, with one ``for`` and no ``if``. Body stays verbatim; non-constant iterables,
+    guards, non-Name targets or lambdas stay.
+    """
 
     __slots__ = ("changed", "consts")
 
@@ -501,10 +481,7 @@ def has_defaulted_parameters(fn: ast.FunctionDef) -> bool:
 
 
 def fold_kernel_defaults(fn: ast.FunctionDef, input_args: Sequence[str]) -> bool:
-    """Fold the kernel's defaulted parameters the harness never passes into body constants, through the
-    native frontend's own :func:`numpyto_common.frontend.module_constants.fold_default_args`. True when one folded.
-
-    numba counts a keyword-only parameter as required, so an unfolded one breaks the entry's arity."""
+    """Fold kernel defaulted parameters the harness never passes into body constants via the native frontend's :func:`fold_default_args`; True when one folded (numba requires keyword-only params)."""
     # Imported here: frontend imports this module at its top.
     from hpcagent_bench.translators.numpyto_common.frontend import fold_default_args
 
@@ -514,15 +491,11 @@ def fold_kernel_defaults(fn: ast.FunctionDef, input_args: Sequence[str]) -> bool
 
 
 def fold_constant_helper_arguments(tree: ast.Module, kernel_name: str) -> bool:
-    """Substitute a helper parameter that EVERY call site passes the same ``True``/``False``/``None``
-    literal into that helper's body (numba only). True when one was substituted.
-
-    numba types both arms of ``if flag:`` even when every caller passes ``False``, so a ``None`` buffer
-    read under the dead arm fails typing; the substituted literal lets :class:`DeadBranchElim` drop that
-    arm first. A helper whose name escapes as a value, a call with keywords or a starred argument, or a
-    parameter the body rebinds is left alone. Rounds over the call graph: a literal substituted into one helper is
-    what it passes on to the next (qe_vexx_k's ``use_coulomb_vcut_ws`` reaches ``_g2_convolution`` through
-    ``_g2_convolution_all``)."""
+    """Substitute a helper parameter that every call site passes the same ``True``/``False``/``None``
+    literal into the helper body (numba only): lets :class:`DeadBranchElim` drop dead arms
+    before typing. Rounds over the call graph; leaves escaped helpers, keyword/star calls, and
+    rebound params alone.
+    """
     helpers = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name != kernel_name}
     sites, escaped = helper_call_sites(tree, helpers)
     changed = False
@@ -629,10 +602,10 @@ def call_literals(fn: ast.FunctionDef, call: ast.Call) -> dict[str, int] | None:
 
 
 def specialize_helpers_by_literal(tree: ast.Module, kernel_name: str) -> bool:
-    """Clone a helper per integer literal its call sites pass one parameter differently (numba only): max_filter's
-    ``running_max(..., axis=1)`` and ``running_max(..., axis=0)``. Each clone reads its literal, so a branch on it
-    folds and numba types one arm (``np.pad`` by a ``pad_width`` the ``axis`` picks). Only a parameter every call
-    passes a literal, that the body never rebinds, and only for a helper no value or nested scope reaches."""
+    """Clone a helper per integer literal its call sites pass one parameter differently (numba
+    only), so branches on it fold. Only parameters every call passes literally, never rebound,
+    helper unreached as a value.
+    """
     helpers = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name != kernel_name}
     sites, escaped = helper_call_sites(tree, helpers)
     changed = False
@@ -674,10 +647,10 @@ def specialize_helpers_by_literal(tree: ast.Module, kernel_name: str) -> bool:
 
 
 def specialize_helpers_by_unit_axes(tree: ast.Module, kernel_name: str) -> dict[str, str]:
-    """Clone a helper per pattern of size-1 axes its call sites pass (numba only): cfd's ``physical_flux`` takes
-    ``momentum[:, np.newaxis, :]`` at one site and a ``(N, 4, 3)`` gather at the other, so no one seed fits its
-    ``momentum * normal``. Each clone has call sites that agree, which :func:`unit_axis_seeds` then reads. Only
-    positional calls of a helper no value or nested scope reaches. Returns ``{clone: helper}``."""
+    """Clone a helper per pattern of size-1 axes its call sites pass (numba only), so
+    :func:`unit_axis_seeds` sees agreeing sites. Only positional calls of unreached helpers.
+    Returns ``{clone: helper}``.
+    """
     funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     helpers = {name: fn for name, fn in funcs.items() if name != kernel_name}
     sites, escaped = helper_call_sites(tree, helpers)

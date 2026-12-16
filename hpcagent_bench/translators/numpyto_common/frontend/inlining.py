@@ -589,9 +589,10 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
 
     Operates per-statement: each top-level statement is rewritten in place;
     helper Calls inside non-Assign-of-Call expressions are replaced by fresh
-    ``__hcall<n>`` temps, with their Assigns prepended. With ``every_form`` a call in a position only some
-    paths evaluate (after the first operand of ``and``/``or``, in a conditional branch, after the first
-    comparison of a chain) is left where it is: lifting it would run it when the guard excludes it.
+    ``__hcall<n>`` temps, with their Assigns prepended. A call in a position only some paths evaluate (after
+    the first operand of ``and``/``or``, in a conditional branch, after the first comparison of a chain, in a
+    lambda or a comprehension) is left where it is: lifting it would run it when the guard excludes it, or once
+    where it runs per item.
     """
 
     __slots__ = ("_counter", "_pending", "_taken", "every_form", "helpers", "multi_stmt")
@@ -710,35 +711,29 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
             __slots__ = ()
 
             def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
-                """Kept helpers: lift from the first operand only, the others run only when it does not decide."""
-                if not inliner.every_form:
-                    return self.generic_visit(node)
+                """Lift from the first operand only, the others run only when it does not decide."""
                 node.values[0] = self.visit(node.values[0])
                 return node
 
             def visit_IfExp(self, node: ast.IfExp) -> ast.AST:
-                """Kept helpers: lift from the test only, one branch runs."""
-                if not inliner.every_form:
-                    return self.generic_visit(node)
+                """Lift from the test only, one branch runs."""
                 node.test = self.visit(node.test)
                 return node
 
             def visit_Compare(self, node: ast.Compare) -> ast.AST:
-                """Kept helpers: lift from the first comparison only, a chain stops at the first false one."""
-                if not inliner.every_form:
-                    return self.generic_visit(node)
+                """Lift from the first comparison only, a chain stops at the first false one."""
                 node.left = self.visit(node.left)
                 if node.comparators:
                     node.comparators[0] = self.visit(node.comparators[0])
                 return node
 
             def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
-                """Kept helpers: a lambda body runs when the lambda is called, not where it is written."""
-                return node if inliner.every_form else self.generic_visit(node)
+                """A lambda body runs when the lambda is called, not where it is written."""
+                return node
 
             def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
-                """Kept helpers: a comprehension's element runs once per item, not once where it is written."""
-                return node if inliner.every_form else self.generic_visit(node)
+                """A comprehension's element runs once per item, not once where it is written."""
+                return node
 
             visit_SetComp = visit_GeneratorExp = visit_DictComp = visit_ListComp  # type: ignore[assignment]
 

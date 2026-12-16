@@ -1,28 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The ``sbatch`` options of a job, for the system it runs on: ``hpcagent-bench job submit`` (every job script:
-the helper samples, the container jobs) and ``hpcagent-bench job options`` (the experiment submitter,
-``cluster/submit.sh``).
+"""Resolve a job's ``sbatch`` options (node shape, partition, account) for the system it runs on.
 
-The node shape of a job (tasks per node, cores per task, GPUs per node or per task, partition, account) differs
-between machines, so this module resolves each field and passes it as an ``sbatch`` option. A field's value is, in
-order of precedence:
-
-1. its command-line flag (``--cpus-per-task 72``);
-2. Slurm's own input variable (``SBATCH_PARTITION``, ``SBATCH_ACCOUNT``), which beats a script's ``#SBATCH`` line
-   under plain ``sbatch`` too;
-3. the job script's leading ``#SBATCH`` line (``job submit`` only): a field the script pins stays as it is. An image
-   build or verify job pins its role's ``images.env`` partition the same way, unless ``--system`` names a machine;
-4. its other environment variable (:data:`FIELDS`), which the site layer (``site.env``) also
-   provides, since a layer keeps a value the environment already holds;
-5. the system's entry in ``systems.yaml`` (``$HPCAGENT_BENCH_SYSTEMS_FILE`` adds or replaces entries). The system is
-   ``--system``, else ``$HPCAGENT_BENCH_SYSTEM``, else the entry whose ``cluster`` is ``$SLURM_CLUSTER_NAME``, else
-   none: a cluster with no entry runs from flags and the environment alone. Without ``--system``, a partition set
-   above that another entry of the same cluster names picks that entry (``--partition mi200`` on Beverin is
-   ``beverin-mi200``).
-
-Each pair of :data:`PAIRS` says one thing two ways, so it comes whole from the highest source that sets either
-field: an explicit ``--gpus-per-task`` displaces the system's ``--gpus-per-node``, a script's ``--ntasks`` the
+Precedence per field: CLI flag; Slurm input variable (``SBATCH_*``); job script's ``#SBATCH`` line
+(``job submit`` only); other environment variable (:data:`FIELDS`); system entry in ``systems.yaml``.
+Each pair of :data:`PAIRS` says one thing two ways, so the highest source setting either wins whole.
 system's ``--ntasks-per-node``. A job names the fields it cannot run without (:data:`JOB_REQUIRED`); a missing one
 is an error that names its flag and its environment variable. Six more values resolve the same way and are not
 ``sbatch`` options (:data:`EXTRAS`): the hardware, which names the GPU generation whose images and serving layers an

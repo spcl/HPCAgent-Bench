@@ -1,23 +1,4 @@
-"""Emit a Numba-compiled version of a numpy kernel.
-
-Numba types a large subset of numpy plus plain loops, so a dense kernel keeps its body and gains
-``@nb.njit(parallel=True)``. The body changes only where numba cannot follow numpy:
-
-* a sparse ``A @ x`` against a live ``scipy.sparse`` matrix is lowered onto the unpacked buffer ABI
-  (:mod:`numpyto_numba.sparse`);
-* a default-cutoff ``np.linalg.lstsq(a, b, rcond=None)`` gets numpy's cutoff as an explicit float
-  (:mod:`numpyto_numba.lstsq`), the only ``rcond`` numba types;
-* a 1-D ``np.fft.fft``/``ifft`` runs in ``objmode`` (:mod:`numpyto_numba.objmode_fft`);
-* a ``max`` / ``min`` / ``eye`` call runs through a serial module function and an overlapping slice store
-  stores a copy (:mod:`numpyto_numba.parfor`); ``parallel=True`` is dropped only for a form neither fix
-  takes (an overlapping ``@=``, a starred unsafe call);
-* in a ``parallel=True`` build, the outermost proven independent unit-step ``range`` loop of every loop nest
-  becomes ``nb.prange`` (:mod:`numpyto_numba.prange`), and so does a sparse CSR matvec's row loop; a loop that
-  cannot be proven independent stays a serial ``range``, and a function running inside a prange is a serial build;
-* an augmented store of a reshaped operand is spelled out as a plain store, which numba's parfor
-  pass broadcasts correctly (:func:`numpyto_numba.parfor.spell_out_reshape_augassigns`);
-* a ``functools.lru_cache`` / ``cache`` decorator is dropped (:func:`without_memo_decorators`).
-"""
+"""Emit a Numba-compiled version of a numpy kernel."""
 
 import ast
 import re
@@ -53,11 +34,7 @@ __all__ = [
 
 
 def without_sparse_dispatch(source: str) -> str:
-    """``source`` with its sparse dispatch branch dropped (:class:`PruneSparseDispatch`).
-
-    numba cannot type ``isinstance(x, np.ndarray)``, and the numba build only ever runs on dense
-    arrays, so the branch is dead here as in the static backends (banded_mmt). Returned verbatim,
-    comments kept, when nothing is pruned."""
+    """``source`` with its sparse dispatch branch dropped (:class:`PruneSparseDispatch`)."""
     tree = ast.parse(source)
     before = ast.dump(tree)
     PruneSparseDispatch().visit(tree)
@@ -69,8 +46,7 @@ MEMO_DECORATORS = frozenset({"lru_cache", "cache"})
 
 
 def is_memo_decorator(dec: ast.expr, modules: set[str], names: set[str]) -> bool:
-    """``@lru_cache``, ``@lru_cache(maxsize=None)``, ``@functools.cache``, ... given the names ``functools``
-    (``modules``) and its memoizing decorators (``names``) are imported as."""
+    """Whether a decorator is a memoizing ``functools`` cache given the imported module and decorator names."""
     target = dec.func if isinstance(dec, ast.Call) else dec
     if isinstance(target, ast.Attribute):
         return target.attr in MEMO_DECORATORS and isinstance(target.value, ast.Name) and target.value.id in modules
@@ -78,10 +54,7 @@ def is_memo_decorator(dec: ast.expr, modules: set[str], names: set[str]) -> bool
 
 
 def without_memo_decorators(source: str) -> str:
-    """``source`` with every ``functools`` memoizing decorator of a top-level ``def`` deleted, comments kept.
-
-    The njit decorator goes directly above the ``def``, so a memo decorator would wrap the dispatcher in a global
-    nopython code cannot call (cp2k_grid_integrate's ``coset_triples``). The cache is a pure speed-up."""
+    """``source`` with every ``functools`` memoizing decorator of a top-level ``def`` deleted, comments kept."""
     tree = ast.parse(source)
     modules = {
         a.asname or a.name for n in tree.body if isinstance(n, ast.Import) for a in n.names if a.name == "functools"
@@ -121,10 +94,7 @@ def njit_decorator(parallel: bool, fastmath: bool) -> str:
 
 
 class NarrowFloatLiterals(ast.NodeTransformer):
-    """``0.1`` -> ``np.float32(0.1)``: numba has no weak scalars, so a float64 literal promotes a float32 operation.
-
-    A float constant expression narrows whole, once folded in double; as a comparison operand it stays double, as the
-    references compare it (:func:`operators.folded_float_constant`)."""
+    """``0.1`` -> ``np.float32(0.1)``: numba has no weak scalars, so a float64 literal promotes a float32 operation."""
 
     __slots__ = ()
 
@@ -165,16 +135,7 @@ def declares_float32(kir: KernelIR) -> bool:
 
 
 def emit_numba(numpy_source: str, fastmath: bool = False, kir: KernelIR | None = None) -> str:
-    """Translate one numpy kernel source into its Numba sibling.
-
-    :param numpy_source: contents of ``<short>_numpy.py``.
-    :param fastmath: opt into ``fastmath=True``. Off by default: it lets LLVM reassociate
-        reductions and assume no-nan/no-inf, which diverges from numpy's exact semantics, and it
-        miscompiles some gather/while-loop reductions into a SIGSEGV on numba 0.65 + LLVM.
-    :param kir: parsed :class:`KernelIR`; when supplied, ops numba cannot
-        type verbatim (batched >=3-D ``@``) are desugared into plain loops.
-    :returns: Python source code.
-    """
+    """Translate one numpy kernel source into its Numba sibling."""
     sparse = False
     numpy_source = without_memo_decorators(without_sparse_dispatch(numpy_source))
     if kir is not None:
@@ -199,12 +160,6 @@ def emit_numba(numpy_source: str, fastmath: bool = False, kir: KernelIR | None =
         numpy_source, routed = route_parfor_unsafe_calls(numpy_source)
         numpy_source = spell_out_reshape_augassigns(numpy_source)
 
-    # 1. Make sure ``import numba as nb`` is present, and silence the one warning that
-    #    ALWAYS emitting parallel=True guarantees: numba raises NumbaPerformanceWarning on a
-    #    kernel where nothing could be parallelised (a scan, a scalar reduction). That is a
-    #    statement about the kernel, not a defect in the emit, and it would otherwise fire once
-    #    per such kernel across the whole corpus sweep. Scoped to the category, never a bare
-    #    ignore -- a typing or lowering warning must still be heard.
     out = numpy_source
     preamble = ""
     if "import numba" not in out:
@@ -220,16 +175,6 @@ def emit_numba(numpy_source: str, fastmath: bool = False, kir: KernelIR | None =
     if (sparse and "import numpy" not in out) or (copier is not None and "import numpy as np" not in out):
         preamble = "import numpy as np\n" + preamble
 
-    # 2. Inject the decorator on EVERY top-level ``def`` (``(?m)^`` anchors to
-    #    column 0, so indented / nested defs are skipped). Decorating only the
-    #    first def silently left the real kernel un-njit'd whenever a helper was
-    #    defined first (lenet's ``relu`` before ``lenet``) -- numba then ran the
-    #    kernel as plain numpy, a false pass. numba's njit is lazy, so an unused
-    #    helper is never compiled; a called one must be njit to be callable from
-    #    nopython code, so decorating all top-level defs is both correct and free.
-    #    The helpers the parfor fixes add must run serial, so they get no ``parallel=True``.
-    #    In a parallel build the outermost proven loop of every nest is a ``nb.prange`` first
-    #    (:func:`parallelize_range_loops`); a function that runs inside one is a serial build too.
     serial = routed | ({copier} if copier is not None else set())
     if parallel:
         out, nested = parallelize_range_loops(out, frozenset(serial), None if kir is None else {kir.kernel_name: ranks})

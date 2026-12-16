@@ -1,17 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Deep-audit wave regression tests.
-
-Pins the correctness / robustness fixes from the whole-repo audit:
-
-* simultaneous tuple assignment ``a, b = b, a + b`` evaluates every RHS against
-  the OLD values (the lowering stages the changed targets through temps);
-* the IEEE inf / nan spellings ``np.inf`` / ``math.inf`` / ``float('inf')`` /
-  ``float('nan')`` and a folded ``1e999`` all lower to a valid constant on every
-  backend (C ``INFINITY`` / Fortran ``ieee_value`` / python verbatim);
-* the shared dtype registry resolves a binding ``kind`` back to its numpy dtype
-  and ctypes type (the oracle marshals scalars through it, no name-prefix guess).
-"""
+"""Deep-audit wave regression tests."""
 
 import numpy as np
 import pytest
@@ -20,9 +9,7 @@ from tests.translators import op_oracle
 
 
 def test_tuple_assign_simultaneous_swap_matches_numpy() -> None:
-    # `a, b = b, a + b` is a SIMULTANEOUS bind: b must use the OLD a. A sequential
-    # split (a = b; b = a + b) would double b. The lowering stages the reassigned
-    # targets through temps, so a Fibonacci sweep matches numpy on every backend.
+    # `a, b = b, a + b` is a SIMULTANEOUS bind: b must use the OLD a.
     no = op_oracle.native()
     src = (
         "import numpy as np\n"
@@ -47,10 +34,7 @@ def test_tuple_assign_simultaneous_swap_matches_numpy() -> None:
 
 
 def test_subscript_target_tuple_swap_matches_numpy() -> None:
-    # `out[i], out[j] = out[j], out[i]` is a SIMULTANEOUS bind on subscript
-    # targets: both slots read the OLD values. A sequential split double-reads
-    # the already-overwritten slot, so the native c/cpp/fortran backends must
-    # stage both RHS through temps. Reverse-in-place exercises the path.
+    # `out[i], out[j] = out[j], out[i]` is a SIMULTANEOUS bind on subscript targets: both slots read the OLD values.
     no = op_oracle.native()
     src = (
         "import numpy as np\n"
@@ -74,9 +58,6 @@ def test_subscript_target_tuple_swap_matches_numpy() -> None:
 
 def test_non_finite_in_non_inlinable_helper_matches_numpy() -> None:
     # A helper with an early return is emitted as a Fortran CONTAINED subroutine.
-    # When it returns np.inf, the helper's own specification part must import
-    # ieee_arithmetic -- the host imports it only when ITS OWN body is non-finite,
-    # so a helper-only inf would otherwise reference ieee_value with no import.
     no = op_oracle.native()
     src = (
         "import numpy as np\n"
@@ -112,8 +93,8 @@ def test_non_finite_in_non_inlinable_helper_matches_numpy() -> None:
     ],
 )
 def test_non_finite_forms_match_numpy(expr: str) -> None:
-    # Every IEEE-infinity and NaN spelling lowers to a valid constant on the native
-    # backends (C INFINITY / Fortran ieee_value) and stays verbatim on python.
+    # Every IEEE-infinity and NaN spelling lowers to a valid constant on the native backends (C INFINITY / Fortran
+    # ieee_value) and stays verbatim on python.
     no = op_oracle.native()
     src = f"import numpy as np\nimport math\ndef f(out):\n    out[0] = {expr}\n    out[1] = 1.0\n"
     st = no.run_op(src, "f", {}, {"out": (2,)}, {"N": 2}, shapes={"out": "(N,)"})

@@ -70,17 +70,7 @@ __all__ = [
 
 
 def names_a_clamp(node: ast.expr) -> bool:
-    """Whether ``node`` contains a ``min``/``max`` -- an expression dace does not fold.
-
-    Inlining one is what CREATES the second spelling this pass exists to remove. banded_mmt's
-    reference already names its bounds (``a_start = max(i - a_lbound, 0)``), and inlining them put
-    the clamp in two slices, where dace minted ``__sym_A_dense_slice`` and
-    ``__sym_A_dense_slice_0`` -- two opaque symbols for one bound, which it then cannot prove equal
-    to the ``__sym_expr_minus_expr`` it minted for the same difference on the other side. A name
-    left standing becomes ONE minted symbol every occurrence shares. Plain arithmetic is different:
-    dace evaluates it, so an inlined ``+``/``-``/``*`` chain folds to the same expression wherever
-    it lands.
-    """
+    """Whether ``node`` contains a ``min``/``max`` -- an expression dace does not fold."""
     return any(
         isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in ("min", "max")
         for sub in walk_nodes(node)
@@ -88,21 +78,9 @@ def names_a_clamp(node: ast.expr) -> bool:
 
 
 def spell_aranges_with_named_lengths(fn_ast: ast.FunctionDef, known: set[str]) -> None:
-    """``np.arange(lo, hi)`` -> ``np.arange(<n>) + lo`` where a local already NAMES ``hi - lo``.
-
-    dace hoists each data-dependent slice/arange bound into its own opaque symbol, one per
-    EXPRESSION: cp2k_grid_integrate's ``rel = np.arange(-span, span + 1)`` became
-    ``__sym_span_plus_1 - __sym_neg_span`` while the buffer it feeds, ``np.empty((lp + 1, nrel))``
-    with ``nrel = 2 * span + 1``, became ``__sym_nrel``. Both are the same length and dace has no
-    way to know it. Spelling the arange with the name the kernel already computed leaves ONE
-    symbol, and the write it feeds matches without anything having to be proved.
-
-    Only where the name is bound EARLIER IN THE SAME BLOCK: a binding in another branch does not
-    reach this arange, and one after it is not yet the length.
-    """
-    # One scan for every candidate, not one per candidate: scan_size_assigns walks the whole
-    # function, and densenet121 ran it 879 times for 62 s of a 134 s emit. A target set only
-    # filters which assigns get recorded, so the answer per name is the same either way.
+    """``np.arange(lo, hi)`` -> ``np.arange(<n>) + lo`` where a local already NAMES ``hi - lo``."""
+    # One scan for every candidate, not one per candidate: scan_size_assigns walks the whole function, and densenet121
+    # ran it 879 times for 62 s of a 134 s emit.
     once = once_bound_locals(fn_ast, known)
     first_rhs = scan_size_assigns(fn_ast, once)[0]
     lengths: dict[str, ast.expr] = {}
@@ -131,8 +109,8 @@ def spell_aranges_with_named_lengths(fn_ast: ast.FunctionDef, known: set[str]) -
                     continue
                 lo = call.args[0]
                 call.args = [name_(match)]
-                # ``arange(n) - span``, not ``arange(n) + -span``: the negation is one more node for
-                # every consumer to carry, and dace spells the offset into every memlet that reads it.
+                # ``arange(n) - span``, not ``arange(n) + -span``: the negation is one more node for every consumer to
+                # carry, and dace spells the offset into every memlet that reads it.
                 if isinstance(lo, ast.UnaryOp) and isinstance(lo.op, ast.USub):
                     assign.value = ast.BinOp(left=call, op=ast.Sub(), right=lo.operand)
                 else:
@@ -144,8 +122,7 @@ def spell_aranges_with_named_lengths(fn_ast: ast.FunctionDef, known: set[str]) -
 
 
 def names_rebound(fn_ast: ast.FunctionDef) -> set[str]:
-    """Names stored more than once in the function (an augmented target is a store too): their value depends
-    on the path taken, so an alias reading one is only good up to that store, not past it."""
+    """Names stored more than once in the function (augmented targets count)."""
     counts: dict[str, int] = {}
     for node in walk_nodes(fn_ast):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
@@ -169,8 +146,7 @@ def bind_site(fn_ast: ast.FunctionDef, nm: str, rhs: ast.expr) -> tuple[list[ast
 
 
 def rebind_boundary(block: Sequence[ast.stmt], start: int, sources: set[str]) -> int:
-    """Index of the first statement at ``start`` or later whose subtree stores a name in ``sources``,
-    else ``len(block)``: a nested store counts, same as a store at this list's own level."""
+    """Index of the first statement at or after ``start`` whose subtree stores a name in ``sources``."""
     for idx in range(start, len(block)):
         if any(
             isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in sources
@@ -181,11 +157,7 @@ def rebind_boundary(block: Sequence[ast.stmt], start: int, sources: set[str]) ->
 
 
 def splice_before_rebind(block: list[ast.stmt], start: int, nm: str, rhs: ast.expr, sources: set[str]) -> None:
-    """Splice ``rhs`` into ``nm``'s uses from ``start`` up to the first later store of a name it
-    reads: those uses run before that store, so they still read the value ``nm`` was bound to. A
-    use before ``start``, at the boundary statement, or past it keeps reading ``nm`` itself -- inside
-    a loop that use is either this iteration's own post-store read or a wrap-around from the one
-    before, and either way the store has already run."""
+    """Splice ``rhs`` into ``nm``'s uses from ``start`` up to the first later store of a name it reads."""
     boundary = rebind_boundary(block, start, sources)
     for idx in range(start, boundary):
         block[idx] = SubstituteLoads({nm: rhs}).visit(block[idx])
@@ -200,13 +172,7 @@ def name_loaded(fn_ast: ast.AST, nm: str) -> bool:
 
 
 def inline_symbol_aliases(fn_ast: ast.FunctionDef, symbols: set[str], known: set[str]) -> ast.FunctionDef:
-    """Inline a scalar that is a pure symbolic expression over existing dc.symbols rather than
-    promoting it: a minted second name for one quantity is one dace cannot prove equal.
-
-    An alias whose expression reads a name rebound later (cegterg's ``nb1 = nbase`` ahead of
-    ``nbase = nend``) is spliced flow-sensitively: only the uses that run before that later store
-    get the expression, and ``nm``'s own binding survives for the uses that run after it.
-    """
+    """Inline a scalar that is a pure symbolic expression over existing dc.symbols instead of promoting it."""
     shape_idents = (
         shape_ident_candidates(fn_ast, known)
         | mintable_int_locals(fn_ast, symbols, known)
@@ -223,8 +189,8 @@ def inline_symbol_aliases(fn_ast: ast.FunctionDef, symbols: set[str], known: set
             continue
         if not is_symbol_expr(first_rhs[nm], symbols | set(alias)):
             continue
-        # Folded at every splice, or a deep net nests one layer's extent inside the next until the
-        # expression is hundreds of terms and dace's sympy stops finishing the parse.
+        # Folded at every splice, or a deep net nests one layer's extent inside the next until the expression is
+        # hundreds of terms and dace's sympy stops finishing the parse.
         rhs = fold_expr(SubstituteLoads(alias).visit(copy.deepcopy(first_rhs[nm])))
         sources = {sub.id for sub in walk_nodes(first_rhs[nm]) if isinstance(sub, ast.Name) and sub.id in rebound}
         if not sources:
@@ -247,11 +213,7 @@ def inline_symbol_aliases(fn_ast: ast.FunctionDef, symbols: set[str], known: set
 
 
 def slice_bound_only_locals(fn_ast: ast.FunctionDef) -> set[str]:
-    """Names every one of whose READS sits in a slice bound -- never in a shape, reshape or axis.
-
-    Inlining one cannot change any array's rank or extent, only where a view starts and stops, so
-    the wider atom set below is safe here in a way it is not for a name a shape reads.
-    """
+    """Names every one of whose READS sits in a slice bound -- never in a shape, reshape or axis."""
     inside: set[str] = set()
     outside: set[str] = set()
 
@@ -274,16 +236,7 @@ def slice_bound_only_locals(fn_ast: ast.FunctionDef) -> set[str]:
 
 
 def body_allocated_shape(body: Sequence[ast.stmt], hret: str, values: set[str]) -> list[str] | None:
-    """The shape the BODY allocates for what it writes into ``hret``, or ``None``.
-
-    A kept helper's out-param is declared in the CALLER's vocabulary, because the caller is what
-    allocates the buffer and the C and Fortran legs emit those extents as constants. Its body
-    reaches the same extent through its OWN promoted symbols -- ``out = np.zeros((n, c, oh, ow))``
-    against a declaration reading ``int_floor(227 - 10*dilation, stride) + 1`` -- and dace has no
-    way to prove one equals the other, so the closing ``hret[:] = out`` is refused. Declaring the
-    parameter with the body's spelling makes the two sides the same expression, and dace then
-    SOLVES ``oh`` from the shape the caller passes, which is the caller-vocabulary form.
-    """
+    """The shape the BODY allocates for what it writes into ``hret``, or ``None``."""
     stores = [
         st
         for st in body
@@ -298,8 +251,8 @@ def body_allocated_shape(body: Sequence[ast.stmt], hret: str, values: set[str]) 
     ]
     if len(stores) != 1:
         return None  # two writers spell two extents; neither is THE shape
-    # A kept axis reduction (lenet's ``np.max(split, axis=(2, 4))``) writes its operand's shape
-    # with the reduced axes dropped, so the operand's allocation sizes the store.
+    # A kept axis reduction (lenet's ``np.max(split, axis=(2, 4))``) writes its operand's shape with the reduced axes
+    # dropped, so the operand's allocation sizes the store.
     value = stores[0].value
     reduced: ast.expr | None = None
     if isinstance(value, ast.Call) and not any(k.arg == "keepdims" for k in value.keywords):
@@ -308,9 +261,8 @@ def body_allocated_shape(body: Sequence[ast.stmt], hret: str, values: set[str]) 
             if parts[2] is None:
                 return None  # a scalar result has no extent to declare
             value, reduced = parts[1], parts[2]
-    # ``acc / kernel_size`` is ``acc``'s shape: ``values`` names what carries a VALUE rather than
-    # an extent, so peeling those leaves the one array the store is shaped by. Two of them left is
-    # a broadcast this cannot size, and it declines rather than pick one.
+    # ``acc / kernel_size`` is ``acc``'s shape: ``values`` names what carries a VALUE rather than an extent, so peeling
+    # those leaves the one array the store is shaped by.
     written = list({n.id for n in walk_nodes(value) if isinstance(n, ast.Name) and n.id not in values})
     if len(written) != 1:
         return None
@@ -358,22 +310,7 @@ def with_named_floor_extents(
     symbol_names: list[str],
     taken: set[str],
 ) -> tuple[list[str], list[ast.stmt], list[str]]:
-    """A kept helper's out-param extents, with every FLOOR-DIVIDED one carrying a symbol of its own.
-
-    dace binds a nested ``@dc.program`` by handing sympy one equation per declared extent and
-    solving for the callee's symbols. ``//`` reaches that solver as ``int_floor(a, b)``, a two-
-    argument ``Function`` head sympy cannot invert, and it does not decline: matched against the
-    caller's own ``int_floor`` it raises ``NotImplementedError: equal function with more than 1
-    argument`` and the whole parse dies. conv_standard_1d_dilated_strided declares
-    ``int_floor(length - 2 * k + 1, 2) + 1`` and conv_transpose2d_max_pool_hardtanh_mean_tanh's
-    pooling helper ``int_floor(oh_ct - maxpool_kernel_size, maxpool_stride) + 1``; both died there.
-
-    Such an equation is REDUNDANT in the first place -- ``length``, ``k`` and ``oh_ct`` are each
-    already determined by an input parameter's own extent -- so naming the whole pooled extent
-    costs no information and leaves the system linear. The name has to reach the BODY as well as
-    the declaration: the body allocates the buffer this parameter is written from and slices the
-    taps it pools, and the two sides must stay one expression or dace refuses the closing write.
-    """
+    """A kept helper's out-param extents, with every FLOOR-DIVIDED one carrying a symbol of its own."""
     minted: dict[str, str] = {}
     dims: list[str] = []
     for dim in allocated:
@@ -396,18 +333,7 @@ def with_named_floor_extents(
 
 
 def inline_slice_only_extents(fn_ast: ast.FunctionDef, symbols: set[str], known: set[str]) -> ast.FunctionDef:
-    """Splice a slice bound's definition into the slice, so two spans that ARE one quantity share
-    a spelling.
-
-    dace hoists every data-dependent slice bound into an opaque symbol of its own, one per NAME. A
-    tap loop names three of them for one span -- ``lo``, ``hi`` and the ``dyv = hi - lo`` it writes
-    with -- and dace then has no way to see that ``ceiling(dyv * stride / stride)`` is the extent of
-    the gather spelled ``hi - lo``. Splicing ``dyv`` back in leaves ``lo`` and ``hi`` as the only
-    minted symbols, and both sides fold to the same difference.
-
-    Deliberately narrower than :func:`inline_symbol_aliases`: only names read NOWHERE but in a
-    slice bound, so a spliced expression can never reach an allocation or a contraction axis.
-    """
+    """Splice a slice bound's definition into the slice, so two spans that ARE one quantity share a spelling."""
     cand = slice_bound_only_locals(fn_ast) & once_bound_locals(fn_ast, known)
     if not cand:
         return fn_ast
@@ -428,7 +354,8 @@ def inline_slice_only_extents(fn_ast: ast.FunctionDef, symbols: set[str], known:
 
 
 def inline_transient_shape_scalars(fn_ast: ast.FunctionDef, known: set[str]) -> ast.FunctionDef:
-    """Inline a transient's own .shape[k] dimension read into its uses -- dace forbids a name being both data and symbol."""
+    """Inline a transient's own .shape[k] dimension read into its uses -- dace forbids a name being both data and
+    symbol."""
     cand = shape_ident_candidates(fn_ast, known)
     if not cand:
         return fn_ast
@@ -463,8 +390,8 @@ def plan_size_promotion(
     while changed:
         changed = False
         for nm in list(order):
-            # ``h__ssa3.shape[2]`` reads a DIMENSION: dragging h__ssa3 in makes an array alias
-            # (``h = x``) look like a symbol expression, since ``x`` is a known name.
+            # ``h__ssa3.shape[2]`` reads a DIMENSION: dragging h__ssa3 in makes an array alias (``h = x``) look like a
+            # symbol expression, since ``x`` is a known name.
             bases = shape_base_ids(first_rhs[nm])
             for sub in walk_nodes(first_rhs[nm]):
                 if not isinstance(sub, ast.Name) or id(sub) in bases:
@@ -474,10 +401,8 @@ def plan_size_promotion(
                     changed = True
         if changed:
             first_rhs, order, reassigned = scan_size_assigns(fn_ast, cand)
-    # Drop the names whose size is not symbolic -- and, transitively, whatever depended on them --
-    # rather than abandoning promotion for the WHOLE kernel. The closure above follows every name in
-    # a candidate's right-hand side, including positions that are not sizes at all (np.full's dtype
-    # argument ``np.maximum(__hcall4, 0.0).dtype``). A dropped name keeps its data-dependent shape.
+    # Drop the names whose size is not symbolic -- and, transitively, whatever depended on them -- rather than
+    # abandoning promotion for the WHOLE kernel.
     while True:
         allowed = known | cand
         unpromotable = {nm for nm in order if not is_symbol_expr(first_rhs[nm], allowed)}
@@ -493,10 +418,7 @@ def plan_size_promotion(
 
 
 class SplitReassignedSize(ast.NodeTransformer):
-    """Split a size symbol the body also reassigns: every use, allocation shapes included, reads <name>_iter.
-
-    numpy sizes an allocation by the CURRENT value, and dace promotes a scalar extent per version.
-    """
+    """Split a size symbol the body also reassigns: every use, allocation shapes included, reads <name>_iter."""
 
     __slots__ = ("_droppable", "defined_", "names")
 
@@ -506,20 +428,7 @@ class SplitReassignedSize(ast.NodeTransformer):
         self._droppable: set[int] = set()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.stmt:
-        """Record which assignments are droppable BEFORE rewriting anything.
-
-        Only a statement of the function body itself is the symbol's definition. One inside an
-        ``if``/``for`` is a CONDITIONAL binding -- one of several -- and dropping it does two wrong
-        things: it loses the value on that path, and when it is the branch's only statement it
-        leaves an empty block, which is not valid Python. The emitter's own ``ast.parse`` self-check
-        then fails and the kernel gets no program at all, so the ratchet never even sees it
-        (conv_transpose2d_add_min_gelu_multiply, conv_transpose3d_max_max_sum -- both a
-        ``(0 if k - pad >= 0 else ...)`` ternary desugared into a two-branch assignment).
-
-        A conditional binding renames to ``<name>_iter`` like any reassignment instead; the prologue
-        seeds ``<name>_iter = <name>`` from the caller-bound symbol, so an unassigned path still
-        reads the value it read before.
-        """
+        """Record which assignments are droppable BEFORE rewriting anything."""
         self._droppable = {
             id(stmt)
             for stmt in node.body
@@ -550,17 +459,7 @@ class SplitReassignedSize(ast.NodeTransformer):
 
 @functools.lru_cache(maxsize=None, typed=True)
 def sympy_reserved(name: str) -> bool:
-    """True when dace's parser resolves ``name`` to a sympy CALLABLE instead of a free symbol.
-
-    ``poly``, ``symbols``, ``trace``, ``im``, ``sign`` and friends are sympy functions, so a kernel
-    argument spelled that way is not a variable to dace: the moment the name reaches a symbolic
-    context (a memlet subset, a shape, a promoted scalar) sympify gets the function object back and
-    the parse dies as ``SympifyError: cannot sympify object of type <class 'function'>``, nowhere
-    near the argument that caused it. ``sympy.abc._clash`` only shields one-letter and greek names.
-
-    The probe has to be a COMPOUND expression: ``pystr_to_symbolic`` short-circuits a bare name
-    straight to ``symbol()`` and would call every name safe.
-    """
+    """True when dace's parser resolves ``name`` to a sympy CALLABLE instead of a free symbol."""
     from dace.symbolic import pystr_to_symbolic  # deferred: only the dace emitter needs dace
 
     try:
@@ -571,11 +470,7 @@ def sympy_reserved(name: str) -> bool:
 
 
 def bound_names(body: Sequence[ast.stmt]) -> OrderedSet[str]:
-    """The names the body BINDS -- the only ones a rename may touch.
-
-    A reserved name that is merely CALLED (``sqrt(x)``, ``exp(x)``, ``log(x)``) is resolved by
-    dace's own replacement table and renaming it would break the call.
-    """
+    """The names the body BINDS -- the only ones a rename may touch."""
     names: OrderedSet[str] = OrderedSet()
     for stmt in body:
         for node in walk_nodes(stmt):
@@ -585,13 +480,7 @@ def bound_names(body: Sequence[ast.stmt]) -> OrderedSet[str]:
 
 
 def names_logical_sparse(kir: KernelIR) -> bool:
-    """True when the body still spells a LOGICAL sparse matrix (``A @ x``), i.e. the kir is raw.
-
-    The frontend expands ``A`` into its physical CSR buffers in the SIGNATURE, but only
-    :func:`numpyto_common.lowering.lower` rewrites the BODY onto those buffers; a raw kir therefore
-    reaches dace with a signature and a body that disagree, and dace answers ``Use of undefined
-    variable "A"``.
-    """
+    """True when the body still spells a LOGICAL sparse matrix (``A @ x``), i.e. the kir is raw."""
     if not kir.sparse:
         return False
     logical = set(kir.sparse)
@@ -599,8 +488,7 @@ def names_logical_sparse(kir: KernelIR) -> bool:
 
 
 def called_helpers(body: Sequence[ast.stmt], helpers: list[KernelIR]) -> OrderedSet[str]:
-    """Kept-helper names ``body`` still calls. A specialised helper is spelled ``<name>__s<N>``,
-    so the match is the name or that prefix -- never a substring, which would claim ``relu_scale``."""
+    """Kept-helper names ``body`` still calls."""
     names = OrderedSet(h.kernel_name for h in helpers)
     called: OrderedSet[str] = OrderedSet()
     for stmt in body:
@@ -613,13 +501,8 @@ def called_helpers(body: Sequence[ast.stmt], helpers: list[KernelIR]) -> Ordered
 
 
 def contiguous_subscript(node: ast.Subscript) -> bool:
-    """Whether ``node`` selects a CONTIGUOUS block, so its strides are the ones a plain parameter
-    of that shape declares.
-
-    C order: leading integer indices, then at most one bounded slice, then whole axes.
-    ``Q[k, :, :]`` walks a plane with strides ``(N, 1)``; ``Q[:, :, k]`` walks the same shape with
-    strides ``(N * m, m)``, and a step or an inserted axis is neither.
-    """
+    """Whether ``node`` selects a CONTIGUOUS block, so its strides are the ones a plain parameter of that shape
+    declares."""
     elements = list(node.slice.elts) if isinstance(node.slice, ast.Tuple) else [node.slice]
     spanning = False
     for element in elements:
@@ -637,8 +520,8 @@ def contiguous_subscript(node: ast.Subscript) -> bool:
 
 
 def slice_bound(extent: str, bound: ast.expr) -> str | None:
-    """``bound`` as an offset from the start of an axis of ``extent``; None for a negated symbol, which counts
-    from the end only when the symbol is positive."""
+    """``bound`` as an offset from the start of an axis of ``extent``; None for a negated symbol, which counts from the
+    end only when the symbol is positive."""
     literal = const_int(bound)
     if literal is not None and literal < 0:
         return f"{extent} - {-literal}"
@@ -655,13 +538,7 @@ def slice_extent(extent: str, element: ast.Slice) -> str | None:
 
 
 def sliced_extents(node: ast.Subscript, shapes: dict[str, list[str]], known: set[str]) -> list[str] | None:
-    """The extents a subscript leaves behind, by numpy's rank rules: a slice KEEPS an axis, an
-    index DROPS it. ``None`` when the base or a bound is not one this can spell.
-
-    Narrower than :meth:`ResolveShapeReads.sliced` on purpose, and for the opposite reason: the
-    INDEX expression decides no extent, so an index by a loop variable -- ``Q[:, :, k]``, every
-    one of these call sites -- has to leave the shape known, and that method declines it.
-    """
+    """The extents a subscript leaves behind, by numpy's rank rules: a slice KEEPS an axis, an index DROPS it."""
     if not isinstance(node.value, ast.Name):
         return None
     base = shapes.get(node.value.id)
@@ -691,25 +568,8 @@ def materialize_strided_helper_args(
     dtype_of: dict[str, str],
     known: set[str],
 ) -> list[ast.stmt]:
-    """``body`` with every non-contiguous slice argument of a kept-helper call copied through a
-    contiguous temp, allocations first.
-
-    dace solves a callee's symbols from what the call passes and equates STRIDES as well as shapes.
-    ``bratu_jvp(u, Q[:, :, k], ...)`` hands a rank-3 array's trailing-index view -- strides
-    ``(N * (m + 1), m + 1)`` -- to a parameter declared ``[N, N]``, whose strides are ``(N, 1)``:
-    the two equations say ``__SOLVE_N = N`` and ``__SOLVE_N = (m + 1) * N`` at once, sympy returns
-    nothing, and the frontend reports "Cannot infer values for symbols in inference". Accepting the
-    view would make the callee walk the wrong elements, so the view is copied, as
-    ``build_callsite_stmts`` does for an array-returning call.
-
-    ``written_by`` says, per call-site position, whether the callee WRITES that parameter; one that
-    it does is copied back after the call, or the sweep would be a silent dropped result.
-
-    The temp is allocated at FUNCTION scope, not beside the call: these calls sit in loops, and one
-    name with one shape is what dace wants. An extent naming anything but a declared array, scalar
-    or symbol is not loop-invariant, and declines the rewrite rather than sizing a buffer off a
-    loop variable.
-    """
+    """``body`` with every non-contiguous slice argument of a kept-helper call copied through a contiguous temp,
+    allocations first."""
     allocations: list[ast.stmt] = []
     counter = itertools.count()
 

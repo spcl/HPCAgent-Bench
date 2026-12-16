@@ -70,8 +70,7 @@ def kernel_tolerances(spec: BenchSpec, datatype: str | None) -> tuple[float, flo
 
 
 def tolerance_datatype(requested: str | None, detected: type[np.floating] | None) -> str | None:
-    """The datatype whose tolerance band validates a run: ``requested`` (--datatype) wins, else the
-    materialized precision ``detected``; ``None`` keeps the fp64 band."""
+    """``requested`` (--datatype) wins over ``detected``; ``None`` keeps the fp64 band."""
     if requested is not None:
         return requested
     return None if detected is None else detected.__name__
@@ -85,8 +84,7 @@ NumpyArray = np.ndarray[tuple[int, ...], np.dtype[np.generic]]
 
 
 class GradeBand(NamedTuple):
-    """The band a grade compares at: the kernel's ``(rtol, atol)`` (:func:`kernel_tolerances`) and the atol
-    floor's inputs, each output's accumulation length and the precision's accumulation eps."""
+    """A grade's comparison band and atol-floor inputs (accumulation length and eps)."""
 
     rtol: float
     atol: float
@@ -95,9 +93,8 @@ class GradeBand(NamedTuple):
 
 
 class ImplTiming(TypedDict):
-    """One implementation's result for the CLI: the two millisecond series (``native`` None without an
-    internal timer, both None when nothing was timed), whether the output matched the oracle on the
-    first call and on the median run's last call, and the reason when there are no timings."""
+    """One implementation's result: timing series (None when untimed), oracle match on first and
+    median-last call, and failure reason."""
 
     python: list[float] | None
     native: list[float] | None
@@ -112,8 +109,7 @@ class ImplTiming(TypedDict):
 
 
 def float_scalar_of(value: ArgValue) -> type[np.floating] | None:
-    """The float32/float64 ``value`` is materialized at, or None (a bare Python float counts as neither;
-    an array only when its type is exactly ndarray)."""
+    """The float32/float64 dtype of ``value`` (exact ndarray or scalar), or None."""
     for scalar in FLOAT_SCALARS:
         if isinstance(value, scalar):
             return scalar
@@ -142,10 +138,8 @@ def failed_timing(failure: str) -> ImplTiming:
 
 
 def reference_outputs(bench: Benchmark, bdata: BenchData, preset: Preset | None = None) -> list[OutputValue]:
-    """``bench``'s expected outputs on ``bdata`` in ``output_args`` order, from the grade's compiled reference
-    (the track's oracle, references tried in the grade's order; ``preset`` None = XL).
-
-    Raises :class:`~hpcagent_bench.harness.grading_baselines.ReferenceUnavailable` when none answers: there is no fallback (a
+    """``bench``'s expected outputs on ``bdata`` in ``output_args`` order, from the grade's compiled
+    reference (``preset`` None = XL); raises ``ReferenceUnavailable`` when none answers.is no fallback (a
     ``_numpy.py`` is the task program, never an oracle)."""
     # Deferred: the judge's machinery is only needed by a validating run.
     from hpcagent_bench.harness import timing
@@ -200,9 +194,8 @@ class Test:
         ignore_errors: bool,
         optimized: bool = False,
     ) -> tuple[list[OutputValue] | None, list[float] | None, list[float] | None]:
-        """Run ``impl`` ``repeat`` times via :meth:`Framework.measure`; returns ``(outputs, python_time_list,
-        native_time_list)``. ``repeat=0`` is one untimed run. ``optimized`` means ``impl`` already came from
-        :meth:`Framework.optimize`."""
+        """Run ``impl`` ``repeat`` times via ``measure``; returns ``(outputs, python_ms, native_ms)``.
+        ``repeat=0`` is one untimed run; ``optimized`` means ``impl`` came from ``optimize``."""
         report_str = frmwrk.column.full_name + " - " + impl_name
         self.last_failure = None
         self.measured_impl = impl
@@ -373,9 +366,8 @@ class Test:
         return per_impl_timings
 
     def oracle_output(self, bdata: BenchData, preset: Preset, ignore_errors: bool) -> list[OutputValue] | None:
-        """The compiled reference's outputs for ``bdata`` (:func:`reference_outputs`). When none answers the
-        run fails validation loudly: the failure names the kernel, and it raises unless ``ignore_errors``,
-        where it is ``None`` and no implementation validates."""
+        """Compiled reference outputs for ``bdata``. When none answers, fail loudly unless
+        ``ignore_errors`` (then ``None`` and no implementation validates)."""
         try:
             return reference_outputs(self.bench, bdata, preset)
         except Exception as e:
@@ -395,9 +387,8 @@ class Test:
         ref_out: list[OutputValue] | None,
         band: GradeBand,
     ) -> ImplTiming | None:
-        """Time the handle the first execution optimized (``optimize`` runs once per kernel) and grade the
-        median run's final capture too (a kernel can go wrong on later calls); the failure when that run
-        failed, ``None`` when nothing was asked to be timed."""
+        """Time the optimized handle (``optimize`` once per kernel) and grade the median run's final
+        capture; returns the failure if that run failed, ``None`` when nothing was timed."""
         measured = self.measured_impl
         if measured is None:
             raise RuntimeError(f"{impl_name}: timed_run needs first_execution to have set the optimized handle")
@@ -415,9 +406,8 @@ class Test:
         return {"python": timelist, "native": native_times, "validated": valid}
 
     def grade_band(self, bdata: BenchData, datatype: str) -> GradeBand:
-        """The band a grade at ``datatype`` compares ``bdata``'s outputs at, so a baseline validates exactly as a
-        grade does: the precision's band raised to the manifest's conditioning floors, and the accumulation floor's
-        inputs."""
+        """The grade band at ``datatype`` for ``bdata``'s outputs: precision band, conditioning floors and
+        accumulation floor inputs, matching a real grade."""
         from hpcagent_bench.harness.grade_oracle import grade_eps
         from hpcagent_bench.harness.grading_extents import contracted_extents
 
@@ -436,9 +426,8 @@ class Test:
         band: GradeBand,
         ignore_errors: bool,
     ) -> bool:
-        """Whether ``frmwrk_out`` agrees with the oracle's ``ref_out`` under the grade's comparison
-        (:func:`~hpcagent_bench.harness.grading.grade_against` at ``band``); ``stage`` names the call in the log. A
-        comparison that raised is a failed validation, also under ``ignore_errors``."""
+        """Whether ``frmwrk_out`` agrees with ``ref_out`` under the grade comparison at ``band``; an
+        exception counts as a failed validation, also under ``ignore_errors``."""
         try:
             host = (
                 [self.frmwrk.copy_back_output(a, r) for a, r in zip(frmwrk_out, ref_out, strict=True)]

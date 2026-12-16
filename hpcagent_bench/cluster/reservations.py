@@ -1,14 +1,11 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Slurm reservations a job must not run into: a job that is still running when a reservation it is not part of
-starts is killed, and one whose ``--time`` reaches into it never starts ("ReqNodeNotAvail, Reserved for maintenance").
+"""Slurm reservation avoidance: a job must not run into a reservation it is not part of.
 
-``fit`` gives a job the time it can have before the next such reservation: as requested when it fits, shortened down to a
-minimum (a prepare or golden job resumes from its caches, so a shorter job is useful), else started after the
-reservation (``--begin``). An experiment job's minimum is its requested time: its limits are fixed and a job that ends
-before an agent had its wall clock would make the episode its own control, so it is deferred, never shortened.
-Reservations longer than :data:`STANDING_DAYS` (a standing partition reservation) and those the submitter may use are
-ignored; so is one already running, which no job of ours starts into.
+``fit`` returns the time a job can have before the next reservation: shortened down to a minimum when
+useful (prepare/golden jobs resume), else deferred via ``--begin``. Experiment jobs pass their requested
+time as the minimum, so they are deferred, never shortened. Standing reservations and ones the submitter
+may use are ignored.
 
     python -m hpcagent_bench.cluster.reservations fit --time HH:MM:SS --min HH:MM:SS [--partition P] [--account A]
         prints  walltime=<HH:MM:SS>  and, when the job must wait,  begin=<YYYY-MM-DDTHH:MM:SS>

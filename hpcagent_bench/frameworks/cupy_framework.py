@@ -42,8 +42,7 @@ def cupy_source(numpy_source: str) -> str:
 
 
 class CupyFramework(Framework):
-    """CuPy backend adapter: the NumPy reference run with ``numpy`` bound to cupy (no generated file), cupy.asarray
-    copies, device-stream sync around setup/call, and CUDA-event native timing."""
+    """CuPy adapter: the NumPy reference with ``numpy`` bound to cupy, stream sync and CUDA-event timing."""
 
     __slots__ = ()
 

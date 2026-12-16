@@ -1,9 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build tests: verify the package is installable. The full HPC image is too large to build in a
-unit test, so these cover packaging completeness and the editable-install flow instead.
-``test_apptainer_builds_and_imports`` does a real minimal build; it runs wherever ``apptainer`` is on PATH, pulls a
-base image and takes minutes, so CI gives this file a step of its own."""
+"""Build tests: verify the package is installable."""
 
 import json
 import os
@@ -21,9 +18,9 @@ from hpcagent_bench import paths
 _ROOT = paths.ROOT
 
 
-#: Directories whose tracked non-Python files an installed hpcagent_bench reads at run time: manifests
-#: and reference sources, env specs, headers, prompt templates, skill pages, tool fragments and the
-#: contract docs the agent prompt names.
+#: Directories whose tracked non-Python files an installed hpcagent_bench reads at run time: manifests and reference
+#: sources, env specs, headers, prompt templates, skill pages, tool fragments and the contract docs the agent prompt
+#: names.
 SHIPPED_DATA_DIRS = ("benchmarks/", "envs/", "harness/", "helpers/", "skills/", "tools/", "docs/")
 
 
@@ -42,13 +39,8 @@ def tracked_package_data() -> list[str]:
 
 
 def tracked_numpy_references() -> list[str]:
-    """Every tracked kernel numpy-reference source (``<module>_numpy.py``). export/hf.py and
-    prompts.py read these as TEXT (the leak-free spec each kernel optimizes against), never
-    import them -- so :func:`tracked_package_data` excludes them as ``.py``, but a wheel without
-    them ships every benchmark's YAML manifest and no reference to check an agent's answer
-    against. Most kernel directories under benchmarks/ carry no ``__init__.py`` (only the three
-    track dirs do), so setuptools' package discovery never finds these on its own -- they ship
-    only because ``[tool.setuptools.package-data]`` names them explicitly."""
+    """Every tracked kernel numpy-reference source (``<module>_numpy.py``). export/hf.py and prompts.py read these as
+    TEXT (the leak-free spec each kernel optimizes against), never import them."""
     listed = subprocess.run(
         ["git", "ls-files", "hpcagent_bench/benchmarks"], cwd=_ROOT, capture_output=True, text=True, check=True
     )
@@ -56,9 +48,9 @@ def tracked_numpy_references() -> list[str]:
 
 
 def test_wheel_is_pip_installable_and_complete(tmp_path: pathlib.Path) -> None:
-    """Build a wheel offline the way the judge image does, from hpcagent_bench/ and pyproject.toml alone
-    (no MANIFEST.in), and assert it carries every subpackage, every data file and the console-script
-    entry point: an incomplete wheel installs fine and then cannot load a single kernel manifest."""
+    """Build a wheel offline the way the judge image does, from hpcagent_bench/ and pyproject.toml alone (no
+    MANIFEST.in), and assert it carries every subpackage, every data file and the console-script entry point: an
+    incomplete wheel installs fine and then cannot load a single kernel manifest."""
     source = tmp_path / "src"
     shutil.copytree(
         _ROOT / "hpcagent_bench",
@@ -117,9 +109,9 @@ def test_wheel_is_pip_installable_and_complete(tmp_path: pathlib.Path) -> None:
 
 
 def locked_base_dependencies() -> tuple[list[str], dict[str, str]]:
-    """uv.lock's pins of the package's own dependencies (no extra) as requirement strings, and the
-    git-pinned ones (dace, relayout) as ``{name: uv source}``: a git package must come from its pin, not
-    from a same-named index package."""
+    """uv.lock's pins of the package's own dependencies (no extra) as requirement strings, and the git-pinned ones
+    (dace, relayout) as ``{name: uv source}``: a git package must come from its pin, not from a same-named index
+    package."""
     done = subprocess.run(
         ["uv", "export", "--frozen", "--no-emit-workspace", "--no-hashes", "--project", str(_ROOT)],
         capture_output=True,
@@ -136,10 +128,10 @@ def locked_base_dependencies() -> tuple[list[str], dict[str, str]]:
 
 
 def assert_the_installed_wheel_imports_without_the_checkout(whl: pathlib.Path, tmp_path: pathlib.Path) -> None:
-    """The installed package imports its translators and every module, none reaching into
-    ``tests/`` or ``experiments/``, from outside the checkout: a throwaway uv project synced into a fresh venv,
-    with the wheel, the agent runtime from agent/ dace and relayout at their pins, and every other dependency held to the
-    version uv.lock pins."""
+    """The installed package imports its translators and every module, none reaching into ``tests/`` or
+    ``experiments/``, from outside the checkout: a throwaway uv project synced into a fresh venv, with the wheel,
+    the agent runtime from agent/ dace and relayout at their pins, and every other dependency held to the version
+    uv.lock pins."""
     venv = tmp_path / "venv"
     project = tmp_path / "project"
     project.mkdir()
@@ -197,8 +189,8 @@ def assert_the_installed_wheel_imports_without_the_checkout(whl: pathlib.Path, t
 
 
 def test_pyproject_declares_a_build_system() -> None:
-    """Without a [build-system], an editable install falls back to legacy `setup.py develop` instead of the
-    PEP 660 editable install the judge image relies on."""
+    """Without a [build-system], an editable install falls back to legacy `setup.py develop` instead of the PEP 660
+    editable install the judge image relies on."""
     pyproject = _ROOT / "pyproject.toml"
     assert pyproject.is_file(), "pyproject.toml is missing; an editable install falls back to legacy setup.py develop"
     assert "[build-system]" in pyproject.read_text(), "pyproject.toml declares no [build-system]"
@@ -229,8 +221,8 @@ From: ghcr.io/astral-sh/uv:python3.12-trixie-slim
     os.environ.get("HPCAGENT_BENCH_E2E_SUBSET", "") == "1", reason="a 5-minute image build: dispatched runs only"
 )
 def test_apptainer_builds_and_imports(tmp_path: pathlib.Path) -> None:
-    """Real build: a minimal image that `uv sync --frozen`s the package (no extra) from pyproject.toml, uv.lock
-    and the two package directories, then imports the translator subpackage, not just hpcagent_bench."""
+    """Real build: a minimal image that `uv sync --frozen`s the package (no extra) from pyproject.toml, uv.lock and
+    the two package directories, then imports the translator subpackage, not just hpcagent_bench."""
     sif = tmp_path / "smoke.sif"
     definition = tmp_path / "smoke.def"
     definition.write_text(APPTAINER_DEFINITION.format(root=_ROOT), encoding="utf-8")

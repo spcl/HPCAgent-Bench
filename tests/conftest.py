@@ -21,8 +21,7 @@ from types import MappingProxyType, ModuleType
 from typing import Any
 
 #: The suite reads the fixture site, never a campaign's: its studies, models and tags are tests/data/experiments/. Set
-#: before any hpcagent_bench import, which reads the variable once (hpcagent_bench/paths.py). A campaign's workspace
-#: repository runs its own tests through this conftest and names its site in HPCAGENT_BENCH_SUITE_SITE.
+#: before any hpcagent_bench import.
 os.environ["HPCAGENT_BENCH_EXPERIMENTS_DIR"] = os.environ.get("HPCAGENT_BENCH_SUITE_SITE") or str(
     pathlib.Path(__file__).resolve().parent / "data" / "experiments"
 )
@@ -45,25 +44,22 @@ pytest_plugins = ["tests.probe_flavor"]
 # runtime: each xdist worker is one slot, one GPU and its share of the cores (tests/worker_slot.py).
 pin_worker_gpu()
 pin_worker_cpus()
-# The suite is the outermost launch of every process it starts, so it sets the OpenMP environment grading
-# needs (flags.openmp_launch_env) before anything imports numpy, whose OpenBLAS loads the runtime that
-# reads it once. xdist workers and spawned interpreters inherit it.
+# The suite is the outermost launch of every process it starts, so it sets the OpenMP environment grading needs
+# (flags.openmp_launch_env) before anything imports numpy, whose OpenBLAS loads the runtime that reads it once. xdist
+# workers and spawned interpreters inherit it.
 flags.enter_openmp_launch_env()
 # The suite grades on the published development key, whose seeds anyone holding the repository derives; a deployment
-# sets a key of its own (hpcagent_agent/judge_key.py). Both are explicit: no seed or token exists without a key.
+# sets a key of its own (hpcagent_agent/judge_key.py).
 os.environ[judge_key.JUDGE_KEY_ENV] = judge_key.PUBLIC_DEV_KEY
 os.environ["HPCAGENT_BENCH_SEEDS_PUBLIC_OK"] = "1"
-# A submit test runs against a stub sbatch: it must not chain a pack job after each agent job (submit_pack_job),
-# which a test of it turns back on.
+# A submit test runs against a stub sbatch: it must not chain a pack job after each agent job (submit_pack_job), which a
+# test of it turns back on.
 os.environ["PACK_AFTER"] = "0"
 
 # Before any module that imports dace: the per-worker build folder is a process-wide pin.
 pin_per_worker_dace_build_folder()
 
-#: Where a standalone script may live. Scripts move between these (plot_score_change.py
-#: landed in statistics/), and a test that PINS one directory does not fail as one red test:
-#: importing at module scope makes it a COLLECTION error, which loses every test of that file.
-#: Searched, so the next move costs nothing.
+#: Where a standalone script may live.
 SCRIPT_DIRS: tuple[str, ...] = ("statistics", "helpers/scripts", "hpcagent_bench/cluster")
 
 
@@ -94,9 +90,8 @@ from hpcagent_bench.support.ordered import OrderedSet
 from tests import seal_capability
 from tests.own_process import ISOLATED_ENV
 
-#: Every env var that could make ``record_identity.db_shard()`` see a rank: the explicit override plus
-#: every launcher's own rank variable. A test asserting single-writer (unsharded) behaviour has to
-#: clear all four, or a rank leaked from the host running pytest silently shards it instead.
+#: Every env var that could make ``record_identity.db_shard()`` see a rank: the explicit override plus every launcher's
+#: own rank variable.
 RANK_ENV_VARS = ("HPCAGENT_BENCH_DB_SHARD", "SLURM_PROCID", "OMPI_COMM_WORLD_RANK", "PMI_RANK")
 
 
@@ -147,13 +142,10 @@ JUDGE_IMAGE_MARKER = pathlib.Path("/opt/harness")
 
 
 def judge_image_missing() -> str:
-    """ "" inside the judge image on an AMD GPU node, else what is missing.
-
-    For a test only the judge's own host can answer: device code timed on the GPU (/dev/kfd,
-    rocminfo, hipcc and cupy -- never rocprofv3 or rocprof-compute), or a committed build line
-    whose link tokens and library catalog follow what the image installs. On any other host the
-    second compares the judge's answer against that host's and fails for a reason that is not a
-    defect."""
+    """ "" inside the judge image on an AMD GPU node, else what is missing. For a test only the judge's own host can
+    answer: device code timed on the GPU (/dev/kfd, rocminfo, hipcc and cupy -- never rocprofv3 or
+    rocprof-compute), or a committed build line whose link tokens and library catalog follow what the image
+    installs."""
     missing = device_and_tools_missing(gpu_profiling.KFD_DEVICE, ("rocminfo", "hipcc"))
     no_cupy = "" if importlib.util.find_spec("cupy") else "cupy (python module)"
     no_image = "" if JUDGE_IMAGE_MARKER.is_dir() else f"{JUDGE_IMAGE_MARKER} (a judge-agent image)"
@@ -173,27 +165,22 @@ def cupy_gpu_missing() -> str:
 
 
 def nvcc_missing() -> str:
-    """ "" when nvcc is on PATH, else what is missing. Compile-only checks need the CUDA
-    toolchain, not a device -- keep this separate from the "nvidia" group, which also demands
-    ``/dev/nvidiactl``, ``nsys`` and ``ncu`` a syntax-only test does not use."""
+    """ "" when nvcc is on PATH, else what is missing. Compile-only checks need the CUDA toolchain, not a device --
+    keep this separate from the "nvidia" group."""
     return "" if shutil.which("nvcc") else "nvcc (apt nvidia-cuda-toolkit) -- compile-only, no device needed"
 
 
 def rocm_missing() -> str:
-    """ "" when the ROCm SDK is installed, else what is missing. Compile-only, like ``nvcc``: a HIP
-    build configures against HIP's CMake package (found where ``dace_framework.pin_gpu_toolchain``
-    looks: ``ROCM_PATH``, else ``/opt/rocm``) and needs no device -- keep this separate from the
-    "amd" group, which also demands ``/dev/kfd`` and the profilers a build never touches."""
+    """ "" when the ROCm SDK is installed, else what is missing. Compile-only, like ``nvcc``: a HIP build configures
+    against HIP's CMake package (found where ``dace_framework.pin_gpu_toolchain`` looks: ``ROCM_PATH``, else
+    ``/opt/rocm``) and needs no device -- keep this separate from the "amd" group."""
     hip_cmake = pathlib.Path(os.environ.get("ROCM_PATH") or "/opt/rocm") / "lib" / "cmake" / "hip"
     return "" if hip_cmake.is_dir() else f"the ROCm SDK ({hip_cmake}) -- compile-only, no device needed"
 
 
 def ppcg_missing() -> str:
-    """ "" when this host can run the ppcg_hip column end to end, else what is missing.
-
-    Asked through :func:`hpcagent_bench.polyhedral.ppcg.missing_tool` -- the SAME answer the column's
-    own build gives -- so this group cannot select a test on a host the column would then decline,
-    and cannot deselect one on a host where it would have run."""
+    """ "" when this host can run the ppcg_hip column end to end, else what is missing. Asked through
+    :func:`hpcagent_bench.polyhedral.ppcg.missing_tool` -- the SAME answer the column's own build gives."""
     from hpcagent_bench.polyhedral import ppcg as ppcg_transform
 
     problem = ppcg_transform.missing_tool(Language.HIP)
@@ -213,8 +200,8 @@ def user_plugins_missing() -> str:
 
 
 def full_width_missing() -> str:
-    """ "" when OpenMP runs on every physical core this process owns (its affinity: a CI runner, a Slurm or
-    taskset slice; one thread per core, as a timed child is pinned), else what it runs at."""
+    """ "" when OpenMP runs on every physical core this process owns (its affinity: a CI runner, a Slurm or taskset
+    slice; one thread per core, as a timed child is pinned), else what it runs at."""
     threads, owned = os.environ.get("OMP_NUM_THREADS"), flags.ncores()
     return "" if threads == str(owned) else f"OMP_NUM_THREADS={threads} on {owned} cores"
 
@@ -227,8 +214,8 @@ class HardwareGroup:
     missing: Callable[[], str]
 
 
-#: Hardware groups. Unmarked tests are the CPU group: they run everywhere, CI included, and assert
-#: what a host WITHOUT the hardware answers. A marked test runs only when ``-m`` names its group.
+#: Hardware groups. Unmarked tests are the CPU group: they run everywhere, CI included, and assert what a host WITHOUT
+#: the hardware answers.
 HARDWARE_GROUPS: Mapping[str, HardwareGroup] = MappingProxyType(
     {
         "papi": HardwareGroup("libpapi loadable on Linux", papi_missing),
@@ -282,13 +269,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
-    """A selected hardware test on a host without its hardware fails here, never skips.
-
-    ``sealed`` is the one marker that SKIPS instead, and it is a different kind of claim: the
-    hardware groups are opt-in through ``-m`` (asking for them on a host that lacks them is a
-    mistake worth failing), while every ``sealed`` test is collected by default everywhere and a
-    host with no unprivileged user namespaces is the ordinary case, not an operator error.
-    """
+    """A selected hardware test on a host without its hardware fails here, never skips."""
     for group, hardware in HARDWARE_GROUPS.items():
         if item.get_closest_marker(group) is None:
             continue
@@ -470,18 +451,8 @@ def judge_store_per_session() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def restore_config_overrides() -> Iterator[None]:
-    """Give every test back the config overrides it started with.
-
-    A ``config.set_override`` is process-global and no fixture undoes it -- ``monkeypatch`` cannot,
-    it is not an env var. ``spec.resolve_preset`` pins ``fuzz.anchor`` (and ``seeds.fuzz``) as a
-    side effect of parsing a preset token, so ONE test that resolves a preset re-anchored the fuzz
-    sampler for every later test in that xdist worker: test_fuzz drew sizes around ``S`` while
-    asserting bounds computed from ``XL`` and failed ``50000 <= 7``. It passed alone and failed in
-    the suite, which is the same order-dependence :func:`restore_cpu_affinity` below exists for.
-
-    A snapshot rather than a list of keys to clear, so the next global someone pins is covered
-    too, and restoring rather than clearing so an override a session fixture set legitimately
-    survives."""
+    """Give every test back the config overrides it started with. A ``config.set_override`` is process-global and no
+    fixture undoes it -- ``monkeypatch`` cannot, it is not an env var."""
     snapshot = config.OVERRIDES.snapshot()
     yield
     config.OVERRIDES.replace(snapshot)
@@ -493,8 +464,8 @@ FRESHENED_AT_SETUP = pytest.StashKey[list[str]]()
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
-    """Set aside the re-imports the fixtures made (``tests.fresh_module.fresh``): only the test's own are undone.
-    At the call, not as a second ``pytest_runtest_setup``: that name is the hardware gate's, which it would replace."""
+    """Set aside the re-imports the fixtures made (``tests.fresh_module.fresh``): only the test's own are undone. At
+    the call, not as a second ``pytest_runtest_setup``: that name is the hardware gate's, which it would replace."""
     item.stash[FRESHENED_AT_SETUP] = list(FRESHENED)
     FRESHENED.clear()
     yield
@@ -503,8 +474,7 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
     """Once every fixture is finalized (``monkeypatch`` has put the environment back), execute each module the test
-    re-imported under its own environment once more. Left as the test built it, the submit tool keeps that test's
-    spent marker, and every later test of the worker that submits is told it already did."""
+    re-imported under its own environment once more."""
     yield
     restore_freshened()
     FRESHENED.extend(item.stash.get(FRESHENED_AT_SETUP, []))
@@ -512,10 +482,8 @@ def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
 
 @pytest.fixture(scope="module", autouse=True)
 def restore_module_config_overrides() -> Iterator[None]:
-    """The same restore around each MODULE: a module-scoped fixture (a judge started with
-    ``service.preset=S``) sets its overrides before any per-test snapshot is taken, so the per-test
-    restore keeps them as the starting state, and without this they outlive the module into the
-    next one on that worker (timed shapes drawn around ``S``: ``{"N": 4}``, ``{"N": 3}``, ...)."""
+    """The same restore around each MODULE: a module-scoped fixture (a judge started with ``service.preset=S``) sets
+    its overrides before any per-test snapshot is taken."""
     snapshot = config.OVERRIDES.snapshot()
     yield
     config.OVERRIDES.replace(snapshot)
@@ -561,13 +529,8 @@ def _results_db_per_test(run_config: Callable[[Mapping[str, object]], pathlib.Pa
 
 @pytest.fixture(autouse=True)
 def _restore_cpu_affinity() -> Iterator[None]:
-    """Give every test back the CPU affinity it started with.
-
-    ``timing.pin_threads()`` narrows the PROCESS affinity to one thread per physical core, and any
-    test that grades through ``harbor_verify.grade`` calls it. The narrowing then outlives that test: a
-    later one in the same xdist worker sees a machine that looks bound, which is a different code
-    path (:func:`flags.ncores` only consults ``SLURM_CPUS_PER_TASK`` when affinity still spans the
-    node). That made results depend on test ORDER -- passing alone, failing in the suite."""
+    """Give every test back the CPU affinity it started with. ``timing.pin_threads()`` narrows the PROCESS affinity
+    to one thread per physical core, and any test that grades through ``harbor_verify.grade`` calls it."""
     if not modules.defines(os, "sched_getaffinity"):  # macOS / Windows have no affinity API
         yield
         return
@@ -579,12 +542,9 @@ def _restore_cpu_affinity() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def no_numba_pool_left_launched() -> Iterator[None]:
-    """Fail the test that launches numba's ``omp`` pool in its xdist worker.
-
-    A numba child forked from a worker whose pool is launched is terminated with SIGTERM when it enters a
-    parallel region (:func:`omp_context.numba_omp_pool_launched`), so ONE in-process ``parallel=True`` call
-    breaks every later numba oracle leg on that worker, in whichever test the scheduler put there. Run
-    such a kernel in a forked child, or mark the test :func:`tests.own_process.isolated`."""
+    """Fail the test that launches numba's ``omp`` pool in its xdist worker. A numba child forked from a worker whose
+    pool is launched is terminated with SIGTERM when it enters a parallel region
+    (:func:`omp_context.numba_omp_pool_launched`)."""
     launched_before = omp_context.numba_omp_pool_launched()
     yield
     if not launched_before and not os.environ.get(ISOLATED_ENV) and omp_context.numba_omp_pool_launched():
@@ -602,11 +562,9 @@ def close_figures() -> Iterator[None]:
 
 @pytest.fixture
 def one_mib_thread_stacks(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """OpenMP thread stacks of 1 MiB, for a test of a memory cap far under what the cap also reserves.
-
-    The cap is raised by one ``OMP_STACKSIZE`` stack per thread the process may run, and at the launched
-    512 MiB a many-core host's reserve alone would dwarf the budget such a test is about. The stack and
-    the configured size move together, as a launch with 1 MiB stacks would have them."""
+    """OpenMP thread stacks of 1 MiB, for a test of a memory cap far under what the cap also reserves. The cap is
+    raised by one ``OMP_STACKSIZE`` stack per thread the process may run, and at the launched 512 MiB a many-core
+    host's reserve alone would dwarf the budget such a test is about."""
     monkeypatch.setenv("OMP_STACKSIZE", "1M")
     with config.overridden("limits.thread_stack_mb", 1), config.overridden("limits.thread_reserve_mb", 1):
         yield
@@ -618,13 +576,8 @@ JudgeFactory = Callable[..., tuple[ThreadingHTTPServer, str]]
 
 @contextlib.contextmanager
 def judge_factory() -> Iterator[JudgeFactory]:
-    """Factory that starts an in-process judge on an OS-assigned port.
-
-    Call ``make(cfg)`` -> ``(srv, url)``; every server started is shut down when the block exits, so
-    tests never write their own try/finally cleanup. ``rank`` is the judge's own rank (the
-    ``serve --rank`` identity every request is checked against). A test file's ``__main__`` uses this
-    directly; under pytest it is the :func:`make_judge` fixture.
-    """
+    """Factory that starts an in-process judge on an OS-assigned port. Call ``make(cfg)`` -> ``(srv, url)``; every
+    server started is shut down when the block exits, so tests never write their own try/finally cleanup."""
     servers: list[ThreadingHTTPServer] = []
 
     def make(cfg: RunConfig, rank: int = DEFAULT_RANK) -> tuple[ThreadingHTTPServer, str]:
@@ -648,18 +601,8 @@ def make_judge() -> Iterator[JudgeFactory]:
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
-    """Print a failure's reason WHEN IT FAILS, rather than only in the end-of-run summary.
-
-    pytest defers every traceback to the FAILURES section, which is written by
-    ``pytest_terminal_summary`` after the session ends. Two endings this suite reaches routinely
-    never get there: a job or step cap is a SIGKILL, and an xdist INTERNALERROR aborts the session
-    outright. The failure is then a bare ``F`` with no reason attached, even when the test failed
-    long before the job died.
-
-    This is the argument the ``-v`` on the sweeps already makes, carried to the other half: the
-    name has to be printed BEFORE the test runs, and the reason has to be printed WHEN it fails.
-    Both halves have to survive a kill rather than a clean finish.
-    """
+    """Print a failure's reason WHEN IT FAILS, rather than only in the end-of-run summary. pytest defers every
+    traceback to the FAILURES section, which is written by ``pytest_terminal_summary`` after the session ends."""
     if report.failed and report.longrepr is not None:
         print(f"\n=== FAILED {report.nodeid} ({report.when}) ===\n{report.longrepr}\n", flush=True)
 
@@ -686,8 +629,8 @@ def failure_lines(reporter: pytest.TerminalReporter) -> list[str]:
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
-    """On a GitHub runner, name every failure in error annotations: a job's annotations are readable
-    without its log, which is what a reader without repository access to the log has."""
+    """On a GitHub runner, name every failure in error annotations: a job's annotations are readable without its log,
+    which is what a reader without repository access to the log has."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
     lines = failure_lines(terminalreporter)

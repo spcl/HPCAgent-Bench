@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""promote_unsubmitted.py against a server validating with the judge's own ``rank_error``; the control asserts a
-body without the rank really is refused."""
+"""promote_unsubmitted.py against a server validating with the judge's own ``rank_error``; the control asserts a body
+without the rank really is refused."""
 
 import contextlib
 import http.server
@@ -26,8 +26,8 @@ from tests.fresh_module import fresh
 #: What the router answers a promotion it accepted (the verdict alone, ``judge_wire.SubmitVerdict``).
 GRADE = SubmitVerdict(correct=Correct.YES, request_id="r1")
 
-#: The rank this judge answers to -- deliberately NOT the single-judge default, so a promoter that
-#: merely omits the field, or hardcodes 0, fails instead of passing by luck.
+#: The rank this judge answers to -- deliberately NOT the single-judge default, so a promoter that merely omits the
+#: field, or hardcodes 0, fails instead of passing by luck.
 JUDGE_RANK = 3
 
 
@@ -70,8 +70,8 @@ class Judge(http.server.BaseHTTPRequestHandler):
         except ValueError as exc:
             return self.reply(400, {"error": str(exc)})
         body = parsed.fields
-        # THE judge's own guard, imported rather than restated: a request naming no rank is refused
-        # before anything is graded, which is the failure this exercises.
+        # THE judge's own guard, imported rather than restated: a request naming no rank is refused before anything is
+        # graded, which is the failure this exercises.
         refusal = rank_error(JUDGE_RANK, body.get("rank"))
         if refusal is not None:
             return self.reply(refusal.status, refusal.payload.to_json())
@@ -92,8 +92,8 @@ def judge_fixture() -> Iterator[str]:
 
 
 def run_dir_with_one_verified_kernel(tmp_path: pathlib.Path) -> pathlib.Path:
-    """A run whose judge shard holds one correct-and-faster call and the source behind it, in the
-    judge's OWN schema (a hand-written subset once hid a query the real schema refused)."""
+    """A run whose judge shard holds one correct-and-faster call and the source behind it, in the judge's OWN schema
+    (a hand-written subset once hid a query the real schema refused)."""
     add_worker(tmp_path / "judge" / "rank-0", "setup.n0.p1.w1", "gemm", 7.5, submitted=False)
     return tmp_path
 
@@ -101,8 +101,8 @@ def run_dir_with_one_verified_kernel(tmp_path: pathlib.Path) -> pathlib.Path:
 def test_the_same_judge_refuses_a_body_that_names_no_rank(
     promoter: ModuleType, judge: str, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The control. Without this the test above would pass against a judge that checks nothing,
-    which is exactly how a promoter that never sent a rank looked green for its whole life."""
+    """The control. Without this the test above would pass against a judge that checks nothing, which is exactly how
+    a promoter that never sent a rank looked green for its whole life."""
     run_dir = run_dir_with_one_verified_kernel(tmp_path)
     (item,) = promoter.candidates(run_dir)
     original = promoter.promote
@@ -116,8 +116,8 @@ def test_the_same_judge_refuses_a_body_that_names_no_rank(
     finally:
         promoter.promote = original
     assert outcome.startswith("refused 400: ")
-    # The code alone names the fact of a refusal and nothing about its cause; the report line has
-    # to carry the judge's own words, or a promotion failure is undiagnosable from the setup's log.
+    # The code alone names the fact of a refusal and nothing about its cause; the report line has to carry the judge's
+    # own words, or a promotion failure is undiagnosable from the setup's log.
     assert "rank" in outcome, f"the refusal reason must reach the report line, got {outcome!r}"
     assert Judge.posted == [], "a refused promotion must not be recorded as graded"
 
@@ -151,8 +151,7 @@ def test_a_promotion_re_sends_the_grades_request_envelope_in_the_judges_own_shap
 
 
 def add_worker(rank_dir: pathlib.Path, episode_id: str, bench: str, speedup: float, submitted: bool) -> None:
-    """One more worker's grades in the same judge shard: a verified call with its source, maybe a
-    submission."""
+    """One more worker's grades in the same judge shard: a verified call with its source, maybe a submission."""
     shard = rank_dir / "hpcagent_bench0.db"
     results_seed.score(shard, episode_id, bench, 1, speedup, source=f"void {bench}(void){{}}")
     if submitted:
@@ -160,8 +159,8 @@ def add_worker(rank_dir: pathlib.Path, episode_id: str, bench: str, speedup: flo
 
 
 def test_a_worker_that_did_submit_is_left_alone(promoter: ModuleType, judge: str, tmp_path: pathlib.Path) -> None:
-    """Promoting over a deliberate answer would replace it with an older one, so a worker holding
-    a submission must produce no candidate at all."""
+    """Promoting over a deliberate answer would replace it with an older one, so a worker holding a submission must
+    produce no candidate at all."""
     rank_dir = tmp_path / "judge" / "rank-0"
     rank_dir.mkdir(parents=True)
     add_worker(rank_dir, "setup.n0.p1.w1", "gemm", 7.5, submitted=True)
@@ -171,8 +170,8 @@ def test_a_worker_that_did_submit_is_left_alone(promoter: ModuleType, judge: str
 
 
 def test_a_worker_promotes_only_its_own_run(promoter: ModuleType, judge: str, tmp_path: pathlib.Path) -> None:
-    """Scoring is per EPISODE, so two workers in one shard are two data points. A promoter that
-    ignored episode_id would hand this worker its neighbour's kernel."""
+    """Scoring is per EPISODE, so two workers in one shard are two data points. A promoter that ignored episode_id
+    would hand this worker its neighbour's kernel."""
     rank_dir = tmp_path / "judge" / "rank-0"
     rank_dir.mkdir(parents=True)
     add_worker(rank_dir, "setup.n0.p1.w1", "gemm", 2.0, submitted=False)
@@ -196,12 +195,9 @@ def workspace_file(run_dir: pathlib.Path, problem: str, bench: str) -> None:
 
 
 def add_blind_worker(rank_dir: pathlib.Path, episode_id: str, bench: str, submitted: bool) -> None:
-    """One worker of a setup with NO score route, in the grades such a setup really writes.
-
-    Its calls carry tokens and no verdict, because /score answers 403 there, so no grade holds a
-    source for it and ``candidates`` returns nothing -- which is the state the workspace fallback
-    exists for, and in which it must still not fire over a submission.
-    """
+    """One worker of a setup with NO score route, in the grades such a setup really writes. Its calls carry tokens
+    and no verdict, because /score answers 403 there, so no grade holds a source for it and ``candidates`` returns
+    nothing."""
     shard = rank_dir / "hpcagent_bench0.db"
     results_seed.grade(shard, episode_id, bench, "score", 1, call_index=1, tokens_so_far=120000, status="score_error")
     if submitted:
@@ -211,11 +207,8 @@ def add_blind_worker(rank_dir: pathlib.Path, episode_id: str, bench: str, submit
 def test_a_blind_worker_that_submitted_gets_no_workspace_harvest(
     promoter: ModuleType, judge: str, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The blind setup's shape, and the defect it hid: with no score route ``candidates`` returns
-    nothing for EVERY worker, so the harvest fallback is what runs. A worker that already submitted
-    must still be left alone -- a harvest lands later than the agent's own row, and the scoring rule
-    keeps the LAST row of an episode, so promoting here replaces the answer the agent chose with
-    whatever its folder happened to hold."""
+    """The blind setup's shape, and the defect it hid: with no score route ``candidates`` returns nothing for EVERY
+    worker, so the harvest fallback is what runs."""
     monkeypatch.setenv("AGENT_SUBMISSION_MODE", "blind")
     rank_dir = tmp_path / "judge" / "rank-0"
     rank_dir.mkdir(parents=True)
@@ -231,8 +224,8 @@ def test_a_blind_worker_that_submitted_gets_no_workspace_harvest(
 def test_a_blind_worker_that_never_submitted_still_gets_its_workspace_harvested(
     promoter: ModuleType, judge: str, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The control. Without it the test above would pass against a fallback that harvests nothing at
-    all, which is the other way for a setup with no score route to record no answers."""
+    """The control. Without it the test above would pass against a fallback that harvests nothing at all, which is
+    the other way for a setup with no score route to record no answers."""
     monkeypatch.setenv("AGENT_SUBMISSION_MODE", "blind")
     rank_dir = tmp_path / "judge" / "rank-0"
     rank_dir.mkdir(parents=True)
@@ -252,11 +245,7 @@ ORPHAN_HOLD_LIMIT_S = 30.0
 
 
 class OneSlotJudge(Judge):
-    """The COLOCATE judge: ONE grade slot, held by the killed agent's last request.
-
-    ``/profile`` is that request. It keeps the slot until ``release`` is set, as a killed agent's
-    instrumented run keeps it when that worker's promotion arrives.
-    """
+    """The COLOCATE judge: ONE grade slot, held by the killed agent's last request. ``/profile`` is that request."""
 
     slot: ClassVar[threading.Semaphore] = threading.Semaphore(1)
     held: ClassVar[threading.Event] = threading.Event()
@@ -339,11 +328,7 @@ def test_a_promotion_queued_behind_the_killed_agents_request_still_lands(
 def test_a_promotion_the_job_end_cuts_short_says_the_judge_did_not_answer(
     promoter: ModuleType, busy_judge: str, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The job's end bounds the wait, and the report line names what happened.
-
-    "unreachable (timed out)" for a judge that has taken the body and is busy sends a reader after
-    the network. A promoter with a fixed cap instead waits out the orphan here and reports SUBMITTED
-    for a grade the real teardown would kill."""
+    """The job's end bounds the wait, and the report line names what happened."""
     monkeypatch.setenv("SLURM_JOB_END_TIME", str(int(time.time() + promoter.TEARDOWN_MARGIN_S + 3)))
     rank_dir = tmp_path / "judge" / "rank-0"
     rank_dir.mkdir(parents=True)

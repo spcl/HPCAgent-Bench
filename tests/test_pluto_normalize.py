@@ -1,13 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The respelling polycc gets of a translator scop (``hpcagent_bench.polyhedral.pluto_normalize``).
-
-POLYCC-014: a function-local scalar written inside a scop aborts Pluto's ``pluto_auto_transform``
-(tsvc_2_s316, s3110, s3111, argmax_with_index) or is dropped / shared in the output (s252, s255,
-s3112, s319, s2710). POLYCC-015: pet drops a literal non-unit stride (quasi_affine_reduce_odd's
-``i += 2`` ran over every element). The text tests pin the rewrites and what they refuse to touch;
-the toolchain tests are the numerical consumers, graded by the same oracle the column gates on.
-"""
+"""The respelling polycc gets of a translator scop (``hpcagent_bench.polyhedral.pluto_normalize``)."""
 
 import pathlib
 import shutil
@@ -37,8 +30,8 @@ void s316_fp64(int64_t LEN_1D, const double *restrict a, double *restrict result
 
 
 def test_a_scop_local_scalar_becomes_a_pointer_parameter_cell() -> None:
-    """Every use of each moved scalar is ``name[0]`` inside the static scop function, and the exported
-    symbol keeps its exact signature and hands the scalars' addresses in, in declaration order."""
+    """Every use of each moved scalar is ``name[0]`` inside the static scop function, and the exported symbol keeps
+    its exact signature and hands the scalars' addresses in, in declaration order."""
     out = pluto_normalize.externalize_scop_scalars(S316)
 
     inner = (
@@ -56,8 +49,8 @@ def test_a_scop_local_scalar_becomes_a_pointer_parameter_cell() -> None:
 
 
 def test_a_scalar_used_as_an_index_or_outside_the_scop_stays_local() -> None:
-    """``k`` indexes an array and ``n`` bounds a loop: as ``k[0]`` / ``n[0]`` both would read as
-    data-dependent. ``out`` is also read after the region. None of them move, so nothing changes."""
+    """``k`` indexes an array and ``n`` bounds a loop: as ``k[0]`` / ``n[0]`` both would read as data-dependent.
+    ``out`` is also read after the region."""
     src = """void f_fp64(int64_t N, const double *restrict a, double *restrict r) {
         int64_t k;
         int64_t n;
@@ -162,8 +155,8 @@ def test_a_literal_stride_loop_runs_over_a_unit_counter(src: str, present: list[
 def test_run_polycc_hands_polycc_the_normalized_copy_and_leaves_the_input_alone(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The file on disk is PPCG's input and the build's freshness key: polycc must see the respelled
-    COPY, and the original bytes must survive the call."""
+    """The file on disk is PPCG's input and the build's freshness key: polycc must see the respelled COPY, and the
+    original bytes must survive the call."""
     scop = tmp_path / "s316_fp64_pluto_input.c"
     scop.write_text(S316)
     seen: dict[str, str] = {}
@@ -216,8 +209,8 @@ def test_the_respelled_kernel_transforms_and_agrees_with_numpy(kernel: str) -> N
 @needs_polycc
 @pytest.mark.skipif(shutil.which("gcc") is None, reason="gcc absent: the oracle compiles polycc's C with it")
 def test_a_data_dependent_subscript_is_still_declined() -> None:
-    """The control: compact_threshold_pack writes ``packed[n]`` with a data-dependent ``n``. ``n`` is
-    an index, so it stays local, and the kernel stays outside what the column may time."""
+    """The control: compact_threshold_pack writes ``packed[n]`` with a data-dependent ``n``. ``n`` is an index, so it
+    stays local, and the kernel stays outside what the column may time."""
     assert pluto_transform.oracle_pluto_status("compact_threshold_pack") != "ok"
 
 
@@ -404,8 +397,8 @@ void m_fp64(int64_t N, double *restrict a) {
 
 
 def test_ppcg_gets_no_pointer_cells_and_keeps_helper_names() -> None:
-    """ppcg_hip strips device mirrors from the host half: a pointer cell there would be a host
-    stack address handed to the device, so PPCG's copy keeps its locals and its signature."""
+    """ppcg_hip strips device mirrors from the host half: a pointer cell there would be a host stack address handed
+    to the device, so PPCG's copy keeps its locals and its signature."""
     out = pluto_normalize.normalize_ppcg_input(S316)
 
     assert out == S316

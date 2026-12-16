@@ -1,13 +1,7 @@
 #!/bin/sh
-# Build HPTT (High-Performance Tensor Transpose) from source and install into /usr/local.
-# Not packaged for Ubuntu; agents link it as `-lhptt` with `#include <hptt.h>`.
-#
-# CPU *scalar* target: HPTT's portable reference kernels, not its hand-written AVX/ARM/IBM
-# intrinsics.
-#
-#   https://github.com/springer13/hptt
-#
-# Requires: git, make, a C++ compiler (g++). Override HPTT_REPO / HPTT_REF / CXX via env.
+# Build HPTT (High-Performance Tensor Transpose) into /usr/local for -lhptt and <hptt.h>.
+# CPU scalar target: portable reference kernels, not arch intrinsics.
+# Env overrides: HPTT_REPO, HPTT_REF, CXX. Requires git, make, a C++ compiler.
 set -eu
 export GIT_TERMINAL_PROMPT=0
 
@@ -17,9 +11,7 @@ REPO="${HPTT_REPO:-https://github.com/springer13/hptt.git}"
 REF="${HPTT_REF:-942538649b51ff14403a0c73a35d9825eab2d7de}"
 CXX="${CXX:-g++}"
 
-# gitretry (git_mirror.sh setup) inside an image build retries GitHub's throttling of anonymous clones (a 403 or
-# 401 that reads as a missing repo); plain git elsewhere. `--branch` takes a branch or tag, never a SHA, so the
-# pinned commit is fetched explicitly.
+# gitretry retries transient GitHub throttling in image builds; --branch never takes a SHA, so fetch it.
 git_net="$(command -v gitretry || command -v git)"
 SRC="$(mktemp -d)"
 git init -q "$SRC"
@@ -27,9 +19,7 @@ git init -q "$SRC"
 git -C "$SRC" checkout -q FETCH_HEAD
 cd "$SRC"
 
-# 'scalar' is HPTT's ISA-portable target (no -mavx); keep the lib runnable on any CPU.
-# CXXFLAGS (the image's MARCH) is appended to the Makefile's own flags, which add -march=native only
-# when CXX is literally g++ -- never the case with a full compiler path.
+# Scalar target avoids -march=native; CXXFLAGS (the image MARCH) appends to the Makefile flags.
 if [ -n "${CXXFLAGS:-}" ]; then
     make scalar CXX="$CXX" CXX_FLAGS="-O3 -std=c++11 -DNDEBUG ${CXXFLAGS}" -j"$(nproc)"
 else

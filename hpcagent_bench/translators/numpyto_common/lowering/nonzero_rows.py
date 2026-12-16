@@ -1,22 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``rows = np.nonzero(mask)[0]`` and the row-wise statements after it, as a guarded loop over the mask.
-
-The selection has a data-dependent length, which no static extent can size. When every later statement of the
-block works row by row on ``rows`` -- it indexes arrays with ``rows`` on their first axis, combines the rows
-elementwise or multiplies them by a matrix on the right -- the block is the same computation done one selected row at
-a time:
-
-    rows = np.nonzero(m)[0]                     __nzm1 = m
-    h = x[rows] @ w.T + b              ->       for __nzr1 in range(__nzm1.shape[0]):
-    out[rows] += p[rows, e][:, None] * h            if __nzm1[__nzr1]:
-                                                        h = x[__nzr1] @ w.T + b
-                                                        out[__nzr1] += p[__nzr1, e] * h
-
-``nonzero`` yields each selected row once, in increasing order, so a fancy-index store (``out[rows] += v``) and the
-per-row store agree. Anything the rewrite cannot prove row-wise -- a reduction over the rows, ``rows`` read in any
-other position, a row-local read after the block, an operand whose rank could broadcast against the row axis -- is
-refused by name, so the kernel fails as loudly as before instead of computing something else.
+"""``rows = np.nonzero(mask)[0]`` and the row-wise statements after it, as a guarded loop
+over the mask. Selected rows are emitted in increasing order, so fancy-index stores equal
+per-row stores. Anything not provably row-wise (a reduction over rows, ``rows`` read
+elsewhere, a broadcasting operand) is refused by name.
 """
 
 import ast
@@ -220,10 +207,8 @@ class RowRewriter:
 
 
 class NonzeroRowsToGuardedLoop:
-    """Rewrite every ``rows = np.nonzero(m)[0]`` whose block's remaining statements are row-wise (module docstring).
-
-    :param seed_ranks: the parameters' and scalars' ranks; locals are propagated from them.
-    :raises NotImplementedError: a selection whose block is not row-wise, naming why.
+    """Rewrite row-wise ``rows = np.nonzero(m)[0]`` blocks to a guarded loop (module docstring). :param seed_ranks: parameter/scalar ranks;
+    :raises NotImplementedError: when a block is not provably row-wise.
     """
 
     __slots__ = ("counter", "ranks", "tree")

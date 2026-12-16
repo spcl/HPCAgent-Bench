@@ -4,6 +4,7 @@
 recorded failure is never re-rendered."""
 
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -75,8 +76,8 @@ class FakeRenderer:
 
 @pytest.fixture
 def setup(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
-    """A cpu cpf setup configured the way run_cluster.sh configures its judge: the served cache (which does not
-    exist yet), the setup language and the image's toolchain variables."""
+    """A cpu cpf setup configured the way run_cluster.sh configures its judge: the served cache (which does not exist
+    yet), the setup language and the image's toolchain variables."""
     cache = tmp_path / "cache"
     compiler = tmp_path / "bin" / "g++"
     compiler.parent.mkdir()
@@ -135,8 +136,8 @@ def test_a_miss_is_rendered_on_the_first_request_and_then_served(
 def test_an_on_demand_render_holds_a_device_slot(
     setup: pathlib.Path, monkeypatch: pytest.MonkeyPatch, make_judge: JudgeFactory
 ) -> None:
-    """A render is minutes of compiler work on the judge's cores: run beside a timed grade it would skew
-    that grade's timing, so it waits for, and holds, a device slot like every other request that runs."""
+    """A render is minutes of compiler work on the judge's cores: run beside a timed grade it would skew that grade's
+    timing, so it waits for, and holds, a device slot like every other request that runs."""
     renderer = FakeRenderer()
     free_during_render: list[int] = []
 
@@ -157,8 +158,8 @@ def test_an_on_demand_render_holds_a_device_slot(
 def test_a_form_request_for_another_judge_rank_is_refused(
     setup: pathlib.Path, make_judge: JudgeFactory, rank: str, status: int
 ) -> None:
-    """Like every agent route: a stale judge URL is told it reached the wrong judge, not served (or
-    rendered for) by it."""
+    """Like every agent route: a stale judge URL is told it reached the wrong judge, not served (or rendered for) by
+    it."""
     url = make_judge(RunConfig())[1]
     query = f"&rank={rank}" if rank else ""
     with pytest.raises(HTTPError) as refused:
@@ -246,7 +247,12 @@ def submit_gate(tmp_path: pathlib.Path, cache: pathlib.Path, mode: str) -> subpr
     snippet = (
         f'HPCAGENT_BENCH_HOST_PYTHON="{sys.executable}"\n{function.group(0)}\nforms_missing "$1" c "$2" cpu {KERNEL}\n'
     )
-    env = {"PATH": "/usr/bin:/bin"}
+    # form_key used this process's DACE_*/CPF environment too; the gate must look up that same key.
+    env = {
+        **os.environ,
+        "PATH": "/usr/bin:/bin",
+        framework_cache.TREE_FINGERPRINT_ENV: framework_cache.bench_tree_fingerprint(),
+    }
     return subprocess.run(
         ["bash", "-c", snippet, "bash", str(cache), mode],
         capture_output=True,

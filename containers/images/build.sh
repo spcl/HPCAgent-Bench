@@ -1,23 +1,9 @@
 #!/usr/bin/env bash
-# Build one image and export each of its targets as a squashfs candidate the Container Engine can mount.
-#
-#   containers/images/build.sh <image>     <image> = a directory here: judge-agent-amd, judge-agent-cpu,
-#                                           judge-agent-cuda, sglang, vllm, vllm-cuda
-#   BUILD_TARGETS=judge containers/images/build.sh judge-agent-amd    one target (OUTPUT_SQSH overrides its path)
-#   CE_IMAGE_FLAVOR=native containers/images/build.sh judge-agent-cpu this machine's CPU; never pushed
-#   containers/images/build.sh <image> --roles                        print the images.env roles it writes
-#   containers/images/build.sh <image> --drift                        compare this checkout with the published
-#                                                                     labels (exit 1: a target would rebuild); no build
-#
-# <image>/image.sh holds what differs per image: TARGET_ROLE (Dockerfile target -> images.env role,
-# "-" for a one-stage Dockerfile) with TARGET_ORDER, BASE_IMAGE pinned by digest, ce_image_args (the
-# build args, which key the pull-first fingerprint) and ce_image_inputs (mirror and cache mounts, needed
-# only when it really builds). Everything else is here and the same for every image: candidate names
-# from images.env, the mounted-image guard, pull first (build_common.sh ce_pull_first), the build loop
-# and the .sha256 sidecars. Later targets build FROM earlier ones (judge is FROM agent), so they build
-# in TARGET_ORDER and each is exported before the next starts. The tag carries no version: identity is
-# git plus the digest sidecar ce_export_image writes. Nothing points at a candidate until
-# `registry.sh promote` renames it over the live name.
+# Build one image and export each target as a squashfs candidate (and digest/sha256 sidecars).
+#   containers/images/build.sh <image> [--roles | --drift]
+#   BUILD_TARGETS=judge ... one target (OUTPUT_SQSH overrides its path); CE_IMAGE_FLAVOR=native for this CPU.
+# <image>/image.sh defines TARGET_ROLE/TARGET_ORDER, BASE_IMAGE, build args and inputs; targets build in
+# TARGET_ORDER (judge is FROM agent). Candidates are not live until `registry.sh promote`.
 set -euo pipefail
 # The cluster's core_pattern dumps into the CWD and Slurm propagates the submitter's core limit.
 ulimit -c 0

@@ -16,8 +16,8 @@ from hpcagent_bench import study_tags
         ("fxllr20-oss120b-c", "oss120b"),
         ("fx4-qwen30b-c", "other"),
         ("", "other"),
-        # Dash-bounded tokens: the language ``c`` must not match inside a model's name, nor a
-        # model inside a longer word.
+        # Dash-bounded tokens: the language ``c`` must not match inside a model's name, nor a model inside a longer
+        # word.
         ("fx40-qwen38-c", "qwen38"),
         ("prefix-notoss120bhere-c", "other"),
         ("fx40-oss120bx-c", "other"),
@@ -30,8 +30,8 @@ def test_a_setup_resolves_to_the_model_that_ran_it(setup: str, expected: str) ->
 
 
 def test_registry_order_decides_when_a_setup_names_two_models() -> None:
-    """A malformed setup carrying two model tokens must resolve the same way in every process, so the
-    winner is registry order rather than whichever token came first in the string."""
+    """A malformed setup carrying two model tokens must resolve the same way in every process, so the winner is
+    registry order rather than whichever token came first in the string."""
     order = study_tags.order("models")
     first, second = order[0], order[1]
     assert study_tags.model_of(f"x-{second}-{first}-c") == first

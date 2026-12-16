@@ -1,29 +1,13 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""NumPy-op gaps surfaced auditing the NumpyToC surface (PR#5 follow-up).
-
-Four families, each validated numerically vs numpy across C / C++ / Fortran:
-
-* ``a[::-1]`` reverse (and general strided) slices -- dropping the step turns a
-  reverse copy into a plain forward copy;
-* boolean-mask REDUCTIONS ``np.sum/mean/max/min(a[m])`` inline, not only the
-  two-statement ``t = a[m]; np.sum(t)`` form (otherwise the masked select
-  materialises as a wrong integer gather ``a[m[i]]``);
-* ``np.any`` / ``np.all`` / ``np.count_nonzero`` -- the bool-as-int accumulator
-  (``acc + (x != 0)``) is invalid Fortran arithmetic, so it is an if-guarded
-  integer accumulator, and their non-Name arg hoists like ``sum``;
-* ``~mask`` (bitwise-not on a boolean array) -- numpy logical negation, not integer
-  bitwise NOT (``~1`` -> the truthy ``-2`` in C, an ``i`` argument error in Fortran).
-"""
+"""NumPy-op gaps surfaced auditing the NumpyToC surface (PR#5 follow-up)."""
 
 import numpy as np
 import pytest
 
 from tests.translators.op_oracle import all_ok, run_op
 
-# Full backend matrix: native c/c++/fortran + numba. A backend
-# that does not lower a pattern reports ``skip`` (pythran declines the fancy
-# slice/mask forms) and is accepted; only a real FAIL fails the test.
+# Full backend matrix: native c/c++/fortran + numba.
 ALL = ("c", "cpp", "fortran", "numba")
 
 
@@ -63,11 +47,11 @@ NOT_BODY = " m1 = a > 0.0\n m2 = a < 2.0\n out[:] = np.where(~({}), a, 0.0)"
         ),
         # boolean-mask reductions
         (" m = a > 1.5\n out[0] = np.sum(a[m])", {"a": A}, {"out": (1,)}, S1, SCALAR_OUT),
-        # Index 0 is masked OUT and holds the global max; the accumulator must seed
-        # from the first masked HIT, not ``arr[0]`` (correct masked-max = 3.0).
+        # Index 0 is masked OUT and holds the global max; the accumulator must seed from the first masked HIT, not
+        # ``arr[0]`` (correct masked-max = 3.0).
         (" m = a < 5.0\n out[0] = np.max(a[m])", {"a": MASKED_MAX_A}, {"out": (1,)}, {"N": 4}, SCALAR_OUT),
-        # ``np.sum(a[idx])`` with an INTEGER index array is a gather-sum, NOT a masked reduction --
-        # it must stay a gather (the mask peephole is gated on a known-boolean index).
+        # ``np.sum(a[idx])`` with an INTEGER index array is a gather-sum, NOT a masked reduction -- it must stay a
+        # gather (the mask peephole is gated on a known-boolean index).
         (
             " out[0] = np.sum(a[idx])",
             {"a": A, "idx": np.array([0, 2, 4])},
@@ -101,9 +85,8 @@ NOT_BODY = " m1 = a > 0.0\n m2 = a < 2.0\n out[:] = np.where(~({}), a, 0.0)"
             {"a": "(M, N)", "out": "(M,)"},
         ),
         (" m = a > 1.0\n out[:] = np.where(~m, a, 0.0)", {"a": S}, {"out": (6,)}, S1, VEC6),
-        # ``~`` applied to a ``& | ^`` COMBINE (De Morgan), not just a bare Name -- the operand is a
-        # BinOp, so the bool-detection must recurse. C bitwise ``~`` on the 0/1 combine would give the
-        # truthy -2 (always-true where); Fortran NOT() on a logical is a compile error.
+        # ``~`` applied to a ``& | ^`` COMBINE (De Morgan), not just a bare Name -- the operand is a BinOp, so the
+        # bool-detection must recurse.
         (NOT_BODY.format("m1 & m2"), {"a": S}, {"out": (6,)}, S1, VEC6),
         (NOT_BODY.format("m1 | m2"), {"a": S}, {"out": (6,)}, S1, VEC6),
         (NOT_BODY.format("m1 ^ m2"), {"a": S}, {"out": (6,)}, S1, VEC6),
@@ -137,17 +120,9 @@ def test_slice_and_mask_forms_match_numpy_on_every_backend(
     assert ok, res
 
 
-# masked reductions as an EXPLICIT LOOP
-#
-# The vectorised ``np.sum(a[m])`` above is the source form; a DaCe loop-nest
-# extractor lowers the SAME masked reduction to an explicit
-# ``for i: v = a[i]; if v > K: acc += v`` -- a per-element STAGED READ into a
-# value scalar ``v`` that is REASSIGNED every iteration, plus a guarded
-# accumulate. That scalar is BOTH a by-value dummy argument AND written in the
-# body, which Fortran forbids on an ``intent(in)`` dummy -- so before the
-# intent(in) relaxation this whole family failed to COMPILE for Fortran (C / C++
-# have no intent, so they were unaffected). These lock the loop form across
-# every backend. ``K``/``v`` are float value scalars (never int-truncated).
+# masked reductions as an EXPLICIT LOOP The vectorised ``np.sum(a[m])`` above is the source form; a DaCe loop-nest
+# extractor lowers the SAME masked reduction to an explicit ``for i: v = a[i]; if v > K: acc += v`` -- a per-element
+# STAGED READ into a value scalar ``v`` that is REASSIGNED every iteration, plus a guarded accumulate.
 
 M = np.linspace(-1.0, 2.0, 8)
 

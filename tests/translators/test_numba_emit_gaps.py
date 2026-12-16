@@ -1,9 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""numpy forms the numba emit once handed numba verbatim, which numba 0.68 rejects under ``parallel=True``.
-
-One case per pattern, each from the kernel whose numba e2e check it turned into ``skip:unsupported``. The op-oracle
-emits through the desugar the real oracle uses, so ``ok`` means lowered and equal to numpy."""
+"""numpy forms the numba emit once handed numba verbatim, which numba 0.68 rejects under ``parallel=True``."""
 
 import importlib.util
 import pathlib
@@ -34,10 +31,7 @@ def numba_as_written(
     shapes: dict[str, str],
     dtypes: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, np.ndarray]]:
-    """``(emitted source, outputs)`` of ``src``'s ``f`` emitted the way ``write_numba`` does (the parsed, unlowered
-    IR) and run: the op-oracle's lowering rejects some calls (``ufunc.accumulate``, ``np.ix_``) before any desugar.
-    It runs in a forked child, as the op-oracle's numba leg does: a numba pool launched in the xdist worker
-    terminates every numba child forked from it later (``test_fft_numba_e2e`` read ``RuntimeError``)."""
+    """``(emitted source, outputs)`` of ``src``'s ``f`` emitted unlowered and run."""
     from hpcagent_bench.frameworks.forked import run_forked
 
     outcome = run_forked(written_numba_child, tmp_path, src, ins, outs, syms, shapes, dtypes, label="numba:f")
@@ -72,8 +66,6 @@ def written_numba_child(
 
 
 def test_an_in_place_update_by_an_axis_reduction_matches_numpy_on_numba() -> None:
-    """nbody's ``vel -= (mass * vel).sum(axis=0) / N``: the hoisted reduction temp had no rank, so the in-place
-    broadcast stayed an ``-=`` numba's parfor lowering rejects (``cannot index array(float64, 1d) with 2 indices``)."""
     src = "import numpy as np\ndef f(w, v):\n v -= (w * v).sum(axis=0) / 4.0\n"
     w = np.linspace(1.0, 2.0, 12).reshape(4, 3)
     v = np.linspace(-1.0, 1.0, 12).reshape(4, 3)
@@ -81,8 +73,6 @@ def test_an_in_place_update_by_an_axis_reduction_matches_numpy_on_numba() -> Non
 
 
 def test_a_mask_over_complex_parts_lowers_to_a_guarded_loop_on_numba() -> None:
-    """mandelbrot's ``I = Z.real * Z.real + Z.imag * Z.imag < h; Z[I] = Z[I] * Z[I] + C[I]``: ``.real`` had no rank,
-    so the 2-D mask store stayed verbatim and numba 0.68 raised a bare AssertionError lowering it."""
     src = (
         "import numpy as np\n"
         "def f(z, c, out):\n"
@@ -98,8 +88,6 @@ def test_a_mask_over_complex_parts_lowers_to_a_guarded_loop_on_numba() -> None:
 
 
 def test_a_roll_along_a_runtime_axis_matches_numpy_on_numba() -> None:
-    """dwt2d's helper ``np.roll(even, -1, axis=axis)`` with ``even = x[::2, :] if axis == 0 else x[:, ::2]``: numba's
-    roll takes no axis, and the conditional binding had no rank, so the literal-axis lowering never applied."""
     src = (
         "import numpy as np\n"
         "def shift(x, axis):\n"
@@ -113,9 +101,6 @@ def test_a_roll_along_a_runtime_axis_matches_numpy_on_numba() -> None:
 
 
 def test_a_folded_none_default_drops_its_dead_branch() -> None:
-    """qe_vexx_k's ``if coulomb_fac_q is not None:`` became ``if None is not None:`` once the default folded, and
-    the dead arm's ``None[:nqs, :ngm]`` reached the emitted module as a SyntaxWarning. ``0 is False`` is no
-    singleton test: ``0 == False`` but they are two objects."""
     import ast
 
     from hpcagent_bench.translators.numpyto_common.numpy_desugar.guards import DeadBranchElim
@@ -131,8 +116,7 @@ def test_a_folded_none_default_drops_its_dead_branch() -> None:
 
 def test_a_named_unit_axis_peels_to_scalar_rows() -> None:
     """Inside a prange numba computes ``g[i] * x[i]`` of shapes (1,) and (n,) WRONG, silently, where the whole-array
-    form asserts. A peel a once-bound name's unit axis decides never stops at such a row: ``g = w[:, None] * 2.0;
-    out[:] = g * x`` loops both axes and reads ``g`` at column 0."""
+    form asserts."""
     import ast
 
     from hpcagent_bench.translators.numpyto_common.numpy_desugar.numba import OuterBroadcastPeel
@@ -149,8 +133,6 @@ def test_a_named_unit_axis_peels_to_scalar_rows() -> None:
 
 
 def test_a_helper_tuple_element_keeps_its_rank_on_numba() -> None:
-    """nbody's ``dx, dist2 = pairwise(pos)`` passed on to ``np.triu(-(m * m.T) * dist2, 1)``: an unpacked tuple
-    element had no rank, so ``dist2`` read as a scalar inside the loop the outer product became."""
     src = (
         "import numpy as np\n"
         "def pairwise(p):\n"
@@ -170,8 +152,6 @@ def test_a_helper_tuple_element_keeps_its_rank_on_numba() -> None:
 
 
 def test_a_tuple_element_built_from_unranked_names_stays_unranked() -> None:
-    """The rank table gives ``8.0 * (a * b)`` rank 0 when ``a`` and ``b`` have none, so a returned tuple element of
-    rank 0 is no evidence of a scalar: ranking the unpacked name 0 would make a peel broadcast an array as one."""
     import ast
 
     from hpcagent_bench.translators.numpyto_common.numpy_desugar.ranks import rank_table, tuple_return_ranks
@@ -182,10 +162,6 @@ def test_a_tuple_element_built_from_unranked_names_stays_unranked() -> None:
 
 
 def test_an_offset_window_update_by_a_unit_column_times_a_vector_matches_numpy_on_numba(tmp_path: pathlib.Path) -> None:
-    """warpx_esirkepov_deposition's ``Jz[lo:hi, a:b, c:d, 0] = Jz[...] + gz[:, :, None] * cum_z``: a size-1 axis
-    against an operand of lower rank asserts in numba's parfor pass as a same-rank one does, a peeled row indexes
-    its window at ``lo + i``, and the window's extents may not name the loop variable, or the peel stops a level
-    early and leaves the broadcast in the row."""
     src = (
         "import numpy as np\n"
         "def f(J, g, c, lo, a, b, out):\n"
@@ -215,10 +191,6 @@ def test_an_offset_window_update_by_a_unit_column_times_a_vector_matches_numpy_o
 
 # Reproducer: one nested FFT helper called at two ranks failed to type (qe_vexx_k, 00edfb5a3)
 def test_a_nested_fft_helper_called_at_two_ranks_matches_numpy_on_numba(tmp_path: pathlib.Path) -> None:
-    """qe_vexx_k's ``invfft(col, batch=None)``: one closure takes a vector and a batch of rows and builds
-    ``grid if col.ndim == 1 else (batch,) + grid``, which numba cannot type as one tuple. Each rank gets its own
-    clone, the FFT's operand ranks through the enclosing ``grid``, the keyword ``batch`` reaches the clone, an int32
-    ``int(...)`` count joins the int64 grid, and the strided row view is reshaped."""
     src = (
         "import numpy as np\n"
         "def f(x, xs, counts, out1, out2):\n"
@@ -246,8 +218,6 @@ def test_a_nested_fft_helper_called_at_two_ranks_matches_numpy_on_numba(tmp_path
 
 # Reproducer: a literal flag two helpers down kept its dead arm, float/complex unify failed (qe_vexx_k, 00edfb5a3)
 def test_a_flag_passed_down_two_helpers_drops_the_dead_arm_on_numba(tmp_path: pathlib.Path) -> None:
-    """qe_vexx_k's ``use_coulomb_vcut_ws``: the kernel passes ``False`` and ``None`` to one helper, which passes them
-    on to the next; that one's dead arm reads ``buf.shape`` of the ``None``, which numba cannot type."""
     src = (
         "import numpy as np\n"
         "def inner(a, flag, buf):\n"
@@ -269,8 +239,6 @@ def test_a_flag_passed_down_two_helpers_drops_the_dead_arm_on_numba(tmp_path: pa
 
 # Reproducer: an einsum operand that is an expression was not bound (qe_vexx_k, 00edfb5a3)
 def test_an_einsum_of_a_conjugated_operand_matches_numpy_on_numba(tmp_path: pathlib.Path) -> None:
-    """qe_vexx_k's ``np.einsum("aig,ai->ag", inner1, np.conj(becphi_r))``: an operand that is a call, not a name, kept
-    the whole einsum, which numba does not implement."""
     src = "import numpy as np\ndef f(a, b, out):\n out[:] = np.einsum('ij,j->i', a, np.conj(b)).imag\n"
     a = np.linspace(-1.0, 1.0, 12).reshape(4, 3)
     b = np.linspace(0.5, 1.5, 3) + 1j * np.linspace(-2.0, 2.0, 3)
@@ -283,8 +251,6 @@ def test_an_einsum_of_a_conjugated_operand_matches_numpy_on_numba(tmp_path: path
 
 # Reproducer: an einsum temp took the real operand's dtype (qe_vexx_k, 00edfb5a3)
 def test_an_einsum_of_a_real_and_a_gathered_complex_operand_is_complex_on_numba(tmp_path: pathlib.Path) -> None:
-    """qe_vexx_k's ``np.einsum("aijb,ab->aij", qr, vc_box)``: a gathered operand has no known kind, and the loop
-    nest's temp took the first, real operand's dtype; numba refuses to store a complex product into it."""
     src = (
         "import numpy as np\n"
         "def h(q, v, idx):\n"
@@ -319,8 +285,6 @@ def test_a_real_or_complex_choice_by_a_runtime_flag_matches_numpy_on_numba(tmp_p
 
 # Reproducer: a float literal arm beside a complex arm was cast with .astype, which a float has not (review of 00edfb5a3)
 def test_a_float_literal_or_a_complex_scalar_matches_numpy_on_numba() -> None:
-    """``0.0 if flag else c`` with a complex scalar ``c``: numba unifies a float and a complex scalar itself, and the
-    dtype fixup turned the literal into ``0.0.astype(c.dtype)``."""
     src = "import numpy as np\ndef f(z, flag, out):\n c = z[0]\n w = 0.0 if flag[0] > 0 else c\n out[:] = z * w\n"
     z = np.array([1 + 2j, 3 - 1j, 0.5 + 0.5j])
     shapes = {"z": "(3,)", "flag": "(1,)", "out": "(3,)"}
@@ -330,8 +294,6 @@ def test_a_float_literal_or_a_complex_scalar_matches_numpy_on_numba() -> None:
 
 # Reproducer: an einsum the inline refuses still bound its operand, computing it twice (review of 00edfb5a3)
 def test_a_full_contraction_einsum_evaluates_its_operand_once_on_numba() -> None:
-    """``np.einsum('ij,ij->', np.conj(a), b)`` reduces to a scalar, which the inline refuses; binding the conjugate
-    first left a dead full-array temporary in front of the einsum that conjugated again."""
     from hpcagent_bench.translators.numpyto_numba.emit import emit_numba
     from tests.translators.op_oracle import parse_source
 

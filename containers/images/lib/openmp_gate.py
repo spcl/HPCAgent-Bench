@@ -1,62 +1,17 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The image's OpenMP gates: one runtime per process, one per toolchain context. Standard library only apart
-from the numerical stack it exercises, and one file, so the image build runs it by path before the package
-exists, with nothing beside it to import.
+"""Image OpenMP gates: one runtime per process and one per toolchain context.
 
-    python3 openmp_gate.py runtimes [--import MODULE ...] [--optional MODULE ...]
-    python3 openmp_gate.py one [--optional [MODULE ...]] [--load LIBRARY ...]
-    python3 openmp_gate.py context --context {gnu,llvm,nvhpc} [--root /opt/omp] [--require PROBE ...]
-                                   [--torch] [--wheels] [--blas-in-context] [--expect-runtime PATH | --any-runtime]
-    python3 openmp_gate.py scan [--root /opt/omp] [--context CTX ...] [--extra DIR ...]
+  python3 openmp_gate.py runtimes [--import MODULE ...] [--optional MODULE ...]
+  python3 openmp_gate.py one [--optional [MODULE ...]] [--load LIBRARY ...]
+  python3 openmp_gate.py context --context {gnu,llvm,nvhpc} [--root /opt/omp] ...
+  python3 openmp_gate.py scan [--root /opt/omp] [--context CTX ...] [--extra DIR ...]
 
-``runtimes`` imports the named modules and counts the OpenMP runtimes mapped (the counter is the package's
-``hpcagent_bench/openmp/runtimes.py``, repeated verbatim below; tests/test_one_openmp_runtime.py holds the two
-together).
-
-``one`` imports numpy and scipy, runs a numba prange whose threads call BLAS, loads a ``gcc -fopenmp``
-library, imports each ``--optional`` module that is installed (default: :data:`ONE_OPTIONAL_USERS`; and
-runs a torch op when torch is one), then asserts a single OpenMP runtime realpath is mapped. Run by
-containers/images/lib/one_openmp.sh at image build and by containers/images/verify_image.py in the finished
-image; tests/test_one_openmp_runtime.py runs it with no optional module.
-
-``context`` is run by containers/images/lib/omp_contexts.sh at image build and by containers/images/verify_image.py in the
-finished image, once per context the image carries. It re-executes itself under the context's
-environment (``LD_LIBRARY_PATH`` led by ``<root>/<context>/lib``, the way the judge starts a grading child of
-that family), then, in ONE process:
-
-* builds and RUNS an OpenMP probe (``openmp_probe.c`` / ``openmp_probe.f90``: every schedule, tasks, taskloop,
-  atomic, critical, simd, locks, threadprivate) with each compiler of the family found: gcc and gfortran in
-  ``gnu``; clang, and flang / hipcc / amdclang where present, in ``llvm``; nvc and nvfortran in ``nvhpc``.
-  Each probe reports the team size it saw, and every one must exceed 1: a pragma compiled to serial code (the
-  silent failure: ``clang -fopenmp=libgomp``) reports a team of 1;
-* runs numpy and scipy BLAS (a large matrix product must keep more than one core busy);
-* runs a numba ``prange`` whose iterations call BLAS (``gnu`` and ``llvm``): the threading layer must be
-  ``omp``, the iterations must land on more than one thread;
-* runs a torch op (``--torch``, the gnu context) and imports every wheel that may bundle a runtime
-  (``--wheels``, after ``one_openmp.sh`` linked their bundled copies to the image's);
-
-then asserts exactly ONE OpenMP runtime realpath is mapped, and that it is the context's
-(``<root>/<context>/lib``'s ``libgomp.so.1`` in gnu and llvm, a ``libnvomp`` in nvhpc; ``--expect-runtime`` names
-another). ``--blas-in-context`` also asserts the one mapped ``libopenblas`` is the file the context's
-``lib/libopenblas.so.0`` names, which is what makes numpy and scipy run on that family's variant. Exit status 3 is a
-second runtime, 4 a serial team or a BLAS that used one core, anything else a crash.
-
-``scan``: for each context directory under ``--root``, the loader (``ldd``, under the context's own environment: the one
-``hpcagent_bench.openmp.context.context_env`` gives a grading child) resolves the whole ``DT_NEEDED`` closure of
-
-* every shared library the context's ``lib/`` links to,
-* every shared library of its ``view/`` (the spack variants built with that family's compiler; for the gnu
-  context the image view ``/opt/view``) and any ``--extra`` directory,
-* numpy's, scipy's and numba's compiled extensions (they resolve ``libopenblas.so.0``, ``libgomp.so.1`` by soname),
-
-and fails when a closure maps an OpenMP runtime other than the context's (``libgomp.so.1`` of the context's
-``lib/`` in gnu and llvm, a libnvomp in nvhpc), or two. It fails as well when numpy, scipy or numba carry an
-absolute ``DT_RPATH``: an RPATH is searched BEFORE ``LD_LIBRARY_PATH``, so it would pin those extensions to one
-context's BLAS whatever the child's environment says (``DT_RUNPATH`` and ``$ORIGIN`` entries are fine).
-
-The image gate's static counterpart: ``context`` shows one process runs on one runtime, this shows no
-library on disk would map another. Exit status 1 on any finding.
+runtimes: import modules and count mapped OpenMP runtime files (1 on conflict).
+one: assert one runtime across numpy/scipy/numba/torch/optional wheels.
+context: under the context env, run compiler OpenMP probes, BLAS and numba/torch checks, and assert one
+  runtime (exit 3 = second runtime, 4 = serial team or one-core BLAS).
+scan: assert loader closures of context lib/view/wheels map only that runtime and carry no absolute DT_RPATH.
 """
 
 import argparse
@@ -575,7 +530,8 @@ def shared_files(directory: pathlib.Path) -> list[pathlib.Path]:
     if directory.is_dir():
         for path in sorted(directory.iterdir()):
             if ".so" in path.name and path.is_file():
-                found.setdefault(str(path.resolve()), path.resolve())
+                target = path.resolve()
+                found.setdefault(str(target), target)
     return sorted(found.values())
 
 
@@ -637,8 +593,9 @@ def scan_context(root: pathlib.Path, context: str, extra: list[pathlib.Path]) ->
     directories = [root / context / "lib", *views, *extra]
     files = [file for directory in directories for file in shared_files(directory)]
     files += python_extensions(("numpy", "scipy", "numba"))
+    child_env = {**os.environ, **env}
     for file in dict.fromkeys(files):
-        runtimes = runtimes_needed(file, {**os.environ, **env})
+        runtimes = runtimes_needed(file, child_env)
         other = [r for r in runtimes if expected is not None and r != expected]
         if len(runtimes) > 1 or other:
             findings.append(f"{context}: {file} maps {list(runtimes)}, the context's runtime is {expected}")

@@ -64,8 +64,8 @@ def test_resolve_preset_seed_overrides_config(token: str, config_seed: int, pres
 
 
 def test_a_token_seed_does_not_outlive_its_token() -> None:
-    """``fuzzed:7`` then a bare ``fuzzed`` in one process: the second draws at ``seeds.fuzz``, never at
-    the first token's 7 (the draw a fuzzed grade is made of must not depend on an earlier call)."""
+    """``fuzzed:7`` then a bare ``fuzzed`` in one process: the second draws at ``seeds.fuzz``, never at the first
+    token's 7 (the draw a fuzzed grade is made of must not depend on an earlier call)."""
     config.set_override("seeds.fuzz", 999)
     resolve_preset("fuzzed:7")
     assert fuzz.base_seed() == 7

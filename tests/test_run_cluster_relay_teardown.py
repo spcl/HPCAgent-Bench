@@ -1,15 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``run_cluster.sh`` must end promptly with the gang relay running.
-
-The relay (``hpcagent_bench/cluster/gang_relay.py``) runs as a background child of the batch shell and exits only
-once that shell is gone. ``cleanup_steps_on_exit`` (the EXIT, INT and TERM trap) ends in a bare
-``wait``, which reaps every child, the relay included: without stopping the relay first the two wait
-on each other and the job idles to its time limit (2.5-5 h).
-
-The script cannot be sourced, so the relay start block and the cleanup handler are lifted from its
-shipped text and run against the real relay.
-"""
+"""``run_cluster.sh`` must end promptly with the gang relay running. The relay
+(``hpcagent_bench/cluster/gang_relay.py``) runs as a background child of the batch shell and exits only once that
+shell is gone."""
 
 import os
 import pathlib

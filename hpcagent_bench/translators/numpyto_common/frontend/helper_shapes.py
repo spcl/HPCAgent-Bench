@@ -19,7 +19,11 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_params import (
     infer_helper_params,
     rename_shadowing_bindings,
 )
-from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import bind_call_constants, literal_call_arg
+from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import (
+    bind_array_dtype_arguments,
+    bind_call_constants,
+    literal_call_arg,
+)
 from hpcagent_bench.translators.numpyto_common.frontend.shapes import (
     assigns_to,
     expr_array_dtype,
@@ -125,9 +129,9 @@ def propagate_local_extents(
 
     A local bound inside a branch counts too -- conv2d_gelu_global_avg_pool's ``_adaptive_avg_pool2d``
     reshapes into ``y`` under an ``if`` and returns a reduction over it, and skipping the block left
-    the helper sized off its INPUT. Only when that is the name's ONLY binding: two branches sizing
-    it differently would leave whichever ran last, and a wrong extent allocates a wrong buffer
-    instead of declining.
+    the helper sized off its INPUT. Only when that is the name's ONLY binding, or when every binding is nested and
+    sizes it alike (a pooling tap loop's ``acc = tap`` then ``acc = np.maximum(acc, tap)``): two branches sizing it
+    differently would leave whichever ran last, and a wrong extent allocates a wrong buffer instead of declining.
 
     A local bound to a call of another user helper has the CALLEE's return extent, which
     ``callee_locals`` (:func:`helper_call_local_arrays` over ``hfn``) holds when it resolved. Sizing it
@@ -143,8 +147,14 @@ def propagate_local_extents(
             assert isinstance(st, ast.Assign) and isinstance(st.targets[0], ast.Tuple)
             named.extend((st, t, nested) for t in st.targets[0].elts if isinstance(t, ast.Name))
     bindings: dict[str, int] = {}
+    top_level: set[str] = set()
     for unused, target, nested_ in named:
         bindings[target.id] = bindings.get(target.id, 0) + 1
+        if not nested_:
+            top_level.add(target.id)
+    #: The extent the nested bindings of a name agree on so far, and the names whose bindings disagree.
+    agreed: dict[str, tuple[str, ...]] = {}
+    disagree: set[str] = set()
     # Only the nested locals a RETURN actually depends on, closed transitively over the nested
     # assignments. Sizing every statement in every loop body instead put resnet101's emit an order
     # of magnitude slower for extents no derivation reads.
@@ -157,7 +167,7 @@ def propagate_local_extents(
             needed |= {n.id for n in walk_nodes(stmt.value) if isinstance(n, ast.Name)}
     for stmt, target, nested in named:
         name = target.id
-        if nested and (bindings.get(name, 0) != 1 or name not in needed):
+        if nested and (name not in needed or name in top_level or name in disagree):
             continue
         if (
             isinstance(stmt.value, ast.Call)
@@ -171,10 +181,14 @@ def propagate_local_extents(
                 table[name] = tuple(str(d) for d in resolved.shape)
             continue
         ext = iter_extent_of(stmt.value, table)
-        if ext is None:
+        spelled = None if ext is None else tuple(ast.unparse(d) for d in ext)
+        if nested and bindings[name] > 1 and (spelled is None or agreed.setdefault(name, spelled) != spelled):
+            disagree.add(name)
+            spelled = None
+        if spelled is None:
             table.pop(name, None)
         else:
-            table[name] = tuple(ast.unparse(d) for d in ext)
+            table[name] = spelled
 
 
 def scalar_value_names(hfn: ast.FunctionDef, seed: set[str]) -> set[str]:
@@ -396,8 +410,6 @@ def helper_return_shape_from_body(
     if not returns:
         return None
     arrays, scalars, symbols = infer_helper_params(pnames, args, arr_by, sca_by, sym_by, fn)
-    if not arrays:
-        return None
     hfn = rank_folded_copy(hfn, arrays, scalars, symbols, helper_defs)
     returns = [n.value for n in walk_nodes(hfn) if isinstance(n, ast.Return) and n.value is not None]
     scalar_names = scalar_value_names(hfn, {d.name for d in descs(scalars, symbols)})
@@ -421,8 +433,12 @@ def helper_return_shape_from_body(
         return None
     shape = list(shapes.pop())
     # The result takes the dtype of the array operand it is computed from -- the same rule
-    # ``helper_return_array_shape`` gets for free from the target it writes into.
-    return shape, arrays[0].dtype
+    # ``helper_return_array_shape`` gets for free from the target it writes into. A helper with no array
+    # parameter returns an array it allocates (chebyshev_filter_subspace's ``_laplacian_1d``), typed there.
+    if arrays:
+        return shape, arrays[0].dtype
+    allocated = resolve_array_ref(hfn, returns[0], {})
+    return (shape, allocated[1]) if allocated is not None else None
 
 
 def structure_key(node: ast.AST) -> str:
@@ -473,6 +489,8 @@ def helper_call_local_arrays(
     hdefs = {h.name: h for h in helper_defs}
     if not hdefs:
         return {}
+    # A callee is asked with the caller's ``x.dtype`` arguments bound, as it is built (ls3df_scf's stencil_matrix).
+    bind_array_dtype_arguments(owner_fn, frozenset(hdefs), list(arr_by.values()))
     bindings: dict[str, int] = {}
     for node in walk_nodes(owner_fn):
         if isinstance(node, ast.Assign):

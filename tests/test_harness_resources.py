@@ -1,13 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Direct tests for :func:`available_resources`, the prompt-facing condensation of a discovery
-report into "what may this agent build with".
-
-Coverage through ``build_context``/``build_prompt``, which call it as a side effect, probes the
-REAL host -- non-deterministic (depends on what happens to be installed here) and blind to the one
-branch that matters most: discovery failing must never break prompt assembly. This pins the
-condensation contract against a synthetic report instead.
-"""
+"""Direct tests for :func:`available_resources`, the prompt-facing condensation of a discovery report into "what may
+this agent build with"."""
 
 from collections.abc import Iterator
 from typing import Any
@@ -19,9 +13,7 @@ from hpcagent_bench.harness import discover_tools, resources
 
 @pytest.fixture(autouse=True)
 def _isolated_cache() -> Iterator[None]:
-    """The module memoizes with ``lru_cache(maxsize=1)`` -- clear before AND after so a fake
-    report never leaks into a later test (in this file or, worse, a real host probe elsewhere in
-    the same xdist worker) and a real probe never pollutes a later assertion here."""
+    """The module memoizes with ``lru_cache(maxsize=1)`` -- clear before AND after."""
     resources.available_resources.cache_clear()
     yield
     resources.available_resources.cache_clear()
@@ -46,8 +38,8 @@ def _fake_report() -> dict[str, Any]:
 def test_a_report_condenses_to_the_platform_string_and_the_found_compilers_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Only found entries survive; libraries found on the host are not condensed (the prompt's library list is
-    the request catalog per language family, not what the host probe found)."""
+    """Only found entries survive; libraries found on the host are not condensed (the prompt's library list is the
+    request catalog per language family, not what the host probe found)."""
     monkeypatch.setattr(discover_tools, "discover", _fake_report)
     result = resources.available_resources()
     assert result["platform"] == "ubuntu 24.04 [linux/x86_64]"
@@ -62,8 +54,8 @@ def test_empty_report_condenses_to_empty_lists(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_discovery_failure_degrades_instead_of_raising(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Load-bearing: prompt assembly must never break because the host probe (subprocess calls,
-    # file reads) threw. This is the one branch host-based indirect coverage never reliably hits.
+    # Load-bearing: prompt assembly must never break because the host probe (subprocess calls, file reads) threw. This
+    # is the one branch host-based indirect coverage never reliably hits.
     def boom() -> None:
         raise RuntimeError("ldconfig not on PATH")
 

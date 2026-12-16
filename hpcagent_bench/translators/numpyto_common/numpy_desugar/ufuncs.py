@@ -33,12 +33,10 @@ __all__ = [
 
 
 class CallFixups(RankedRewritePass):
-    """Small call-form fixups for the narrower numba/pythran numpy surface, among them
-    ``np.ndarray(shape, dtype=D)`` -> ``np.empty(shape, D)`` (numba has no
-    ``np.ndarray`` constructor); ``np.linspace(a, b, n, dtype=D)`` ->
-    ``np.linspace(a, b, n).astype(D)`` (numba's linspace takes no dtype kwarg);
-    builtin ``abs(<array>)`` -> ``np.abs(<array>)`` (numba's builtin ``abs``
-    types scalars only)."""
+    """Call-form fixups for numba/pythran: ``np.ndarray(shape, dtype=D)`` -> ``np.empty(shape, D)``;
+    ``np.linspace(..., dtype=D)`` -> linspace then ``.astype(D)``; builtin ``abs(array)`` ->
+    ``np.abs``.
+    """
 
     __slots__ = ()
 
@@ -188,11 +186,8 @@ UFUNC_OUT_CALLS = OrderedSet(("maximum", "minimum", "fmax", "fmin"))
 
 
 class FillDiagonalInline(ast.NodeTransformer):
-    """``np.fill_diagonal(A, v)`` -> ``for __fd in range(min(A.shape[0], A.shape[1])): A[__fd, __fd] = v``.
-
-    numpy's rule for a 2-D target, written out. A higher-rank target keeps the call and is refused
-    downstream: numpy then fills ``A[i, i, ..., i]`` and requires every axis to be equal, and
-    ``wrap=True`` fills a different set of cells again, so neither may be assumed here.
+    """``np.fill_diagonal(A, v)`` -> loop over ``min(shape[0], shape[1])`` writing the diagonal
+    (numpy's 2-D rule); higher-rank targets stay and are refused.
     """
 
     __slots__ = ()
@@ -235,10 +230,9 @@ class FillDiagonalInline(ast.NodeTransformer):
 
 
 class UfuncOutInline(ast.NodeTransformer):
-    """``np.multiply(a, b, out=c)`` (the binary arithmetic ufuncs) -> the explicit assignment
-    ``c = a <op> b``; ``np.maximum(a, b, out=c)`` (and the other ``UFUNC_OUT_CALLS`` members, which
-    have no BinOp form) -> ``c = np.maximum(a, b)``. The C/Fortran backends have no ufunc dispatch,
-    so the ``out=`` form must become a store. ``c`` may be a slice; the target is that slice."""
+    """``np.multiply(a, b, out=c)`` -> ``c = a op b``; ``np.maximum(..., out=c)`` -> ``c =
+    np.maximum(a, b)`` (backends have no ufunc out=). ``c`` may be a slice.
+    """
 
     __slots__ = ()
 
@@ -282,11 +276,9 @@ class UfuncOutInline(ast.NodeTransformer):
 
 
 class ComplexAccessorToFunc(ast.NodeTransformer):
-    """``z.real`` -> ``np.real(z)``, ``z.imag`` -> ``np.imag(z)``, ``z.conjugate()``/``z.conj()`` ->
-    ``np.conj(z)``: one canonical spelling means one native emit handler per op.
-
-    ``conjugate_only`` restricts the rewrite to ``.conjugate()``/``.conj()``, for Python backends that
-    run ``.real``/``.imag`` verbatim but whose pythran path lacks the ``.conjugate()`` method."""
+    """``z.real``/``z.imag`` -> ``np.real``/``np.imag``; ``.conjugate()``/``.conj()`` -> ``np.conj``.
+    ``conjugate_only`` restricts to the method form (pythran lacks it).
+    """
 
     __slots__ = ("changed", "conjugate_only")
 
@@ -340,20 +332,12 @@ def cmp_zero(x: ast.expr, op: ast.cmpop) -> ast.Compare:
 
 
 class ElementalUfuncToPrimitive(RewritePass):
-    """Rewrite two-argument elemental numpy ufuncs with no direct native/JIT
-    lowering (numba has no ``np.heaviside``, pythran no ``np.logaddexp``) into
-    already-supported primitives, which every backend lowers through the normal
-    elementwise expander:
-
-      * ``np.mod(a, b)``/``np.remainder(a, b)`` -> ``a % b`` -- numpy's floored
-        modulo is exactly the ``%`` operator (sign of the divisor).
-      * ``np.logaddexp(a, b)`` -> ``np.maximum(a, b) + np.log(1.0 + np.exp(-np.abs(a - b)))``
-        -- ``log1p`` has no Fortran intrinsic; ``exp(-|a-b|)`` is in ``(0, 1]``
-        so ``log(1 + .)`` is well-conditioned, agreeing with numpy to a few ulp.
-      * ``np.heaviside(a, b)`` -> ``np.where(a < 0, 0.0, np.where(a == 0, b, 1.0))``, a NaN ``a``
-        staying NaN. ``logaddexp`` of equal infinities stays that infinity the same way.
-
-    Reused operands are deep-copied so no AST node is shared between two positions."""
+    """Rewrite elemental two-argument numpy ufuncs with no direct native/JIT lowering into
+    supported primitives: ``np.mod``/``np.remainder`` -> ``a % b``;
+    ``np.logaddexp(a, b)`` -> ``np.maximum(a, b) + np.log(1.0 + np.exp(-np.abs(a - b)))``;
+    ``np.heaviside(a, b)`` -> ``np.where(a < 0, 0.0, np.where(a == 0, b, 1.0))``. Reused
+    operands are deep-copied.
+    """
 
     __slots__ = ()
 

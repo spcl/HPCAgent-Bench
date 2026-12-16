@@ -243,18 +243,11 @@ def plan_list_build(
     index: str,
     complex_names: frozenset[str],
 ) -> tuple[list[ast.stmt], int] | None:
-    """The fold of the list bound at ``block[start]`` -> ``(replacement, end)``, or None to leave it.
+    """The fold of the list bound at ``block[start]`` -> ``(replacement, end)``, or ``None``.
 
-    Recognized, in execution order::
-
-        name = [e, ...]                       # seed display (possibly empty)
-        name.append(e) / name += [e, ...]     # straight growth
-        for v in range(E): name += [e, ...]   # a fixed stride per trip
-        while len(name) < E: name.append(<expr of len(name)>)
-        name = name[:E]                       # or ``other = name[:E]``, then ``name`` is never read
-
-    Every length is an expression in the kernel's symbols, never data-dependent: a ``while`` with no
-    cut leaves ``max(offset, E)`` elements and is refused unless ``offset <= E`` is known.
+    Recognises, in execution order: seed display, ``append``/``+=`` growth, fixed-trip
+    ``for`` growth, ``while len(name) < E`` append, and a final ``name[:E]`` cut (or another
+    name's cut). Every length is an expression in kernel symbols; data-dependent lengths decline.
     """
     stmt = block[start]
     if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)):
@@ -364,13 +357,9 @@ def list_build_statements(
 def fold_list_accumulators(
     fn: ast.FunctionDef, vectors: frozenset[str] = frozenset(), complex_names: frozenset[str] = frozenset()
 ) -> None:
-    """Rewrite a Python list built by growth into an array plus indexed stores, in every block of ``fn``.
-
-    No emitter has a list type, and ``len`` of one is not a symbol, so a list left standing lowers
-    with wrong extents. See :func:`plan_list_build` for the recognized builds. A name mutated anywhere
-    the build does not account for is left alone, and so is a bare display unless the caller names it
-    in ``vectors`` (``curve_fit``'s ``p0``, which the LM lowering indexes). An element reading one of
-    ``complex_names`` makes the build complex.
+    """Rewrite a Python list built by growth into an array plus indexed stores in every block
+    (:func:`plan_list_build`). Untracked mutations and bare displays (unless named in ``vectors``)
+    stay; ``complex_names`` elements make the build complex.
     """
     taken = OrderedSet(sub.id for sub in walk_nodes(fn) if isinstance(sub, ast.Name))
     for block in statement_lists(fn):  # a list built inside a loop or a branch folds too

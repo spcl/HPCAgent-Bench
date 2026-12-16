@@ -204,18 +204,13 @@ def build_kernel_ir(
 ) -> KernelIR:
     """Build a :class:`KernelIR` from ``numpy_py`` + ``bench_info``.
 
-    :param config: sparse configuration key to emit; ``None`` picks the default one.
-    :param precision: working float precision for desugars that embed a precision-dependent
-        constant (curve_fit's finite-difference step, ``finfo`` eps). ``None`` keeps fp64.
-    :param keep_helpers: leave helper calls in place so each helper is emitted as its own function
-        (see :func:`parse_kernel`); forms with no standalone ABI are still spliced.
-    :param open_mesh_grids: rewrite ``gx, gy = np.ix_(..)`` into one grid name (native emitters);
-        dace refuses the packed form, so its path passes False.
-    :param library_eigh: keep numpy's ``linalg.eigh`` / ``eigvalsh`` calls for a backend with an eigensolver library
-        node (dace) instead of lowering them to the Jacobi loop nest.
-    :param lapack_eigh: lower ``eigh`` / ``eigvalsh`` with its eigensolver step as one EIGH_LIBRARY_MARKER call (LAPACK
-        ``?syevd`` / ``?heevd``, numpyto_c) in place of the Jacobi sweeps.
-    :raises ValueError: when the JSON lacks required fields or has no function ``func_name``.
+    :param config: sparse configuration key; ``None`` picks the default.
+    :param precision: working float precision for desugars embedding a constant; ``None`` is fp64.
+    :param keep_helpers: emit helpers as their own functions (see :func:`parse_kernel`).
+    :param open_mesh_grids: rewrite ``gx, gy = np.ix_(..)`` into one grid name (False for dace).
+    :param library_eigh: keep eigh/eigvalsh as a library node (dace).
+    :param lapack_eigh: lower eigh/eigvalsh to ``EIGH_LIBRARY_MARKER`` (LAPACK, numpyto_c).
+    :raises ValueError: when required JSON fields are missing.
     """
     sig = Signature.read(bench_info)
     tree, fn = parse_module(numpy_py, sig, open_mesh_grids, library_eigh, lapack_eigh)
@@ -225,8 +220,8 @@ def build_kernel_ir(
     sig.align_to(fn)
     inlined_consts = prepare_body(tree, fn, sig.input_args, precision)
     inline_helpers(tree, fn, sig.input_args, keep_helpers, inlined_consts)
-    helper_defs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n is not fn}
-    # Only the helpers the kernel still reaches: a call in a helper nothing calls is never emitted.
+    # Only the helpers the kernel still reaches: a call in a helper nothing calls is never emitted. Collected once, here,
+    # for every pass below and the helper build.
     reached = collect_called_helper_defs(tree, fn)
     positional_helper_calls([fn, *reached], reached)
     # A kept helper's ``f = field`` is the parameter under another name, as the kernel's own is: left a local, the emitter
@@ -235,7 +230,7 @@ def build_kernel_ir(
     for helper_def in reached:
         substitute_param_aliases(helper_def, [a.arg for a in helper_def.args.args])
     native_desugar(fn)
-    resolve_structural_axes(fn, sig, helper_defs)
+    resolve_structural_axes(fn, sig, {h.name: h for h in reached})
     rename_rebound_parameters(fn, frozenset(sig.array_args) - frozenset(sig.output_args))
     version_rebound_locals(fn, frozenset(sig.input_args) | frozenset(sig.output_args) | frozenset(sig.array_args))
     # After inlining, so tuples referenced from inlined helper bodies fold too.
@@ -283,7 +278,7 @@ def build_kernel_ir(
         constraints=list(sig.bench.constraints),
     )
     # Helpers still called after inlining become their own functions.
-    kir.helpers = build_helper_kirs(tree, fn, kir, keep_helpers)
+    kir.helpers = build_helper_kirs(tree, fn, reached, kir, keep_helpers)
     # A symbol standing alone as a dimension is positive by allocation.
     stamp_symbol_assumptions(kir)
     for helper in kir.helpers:
@@ -585,9 +580,7 @@ def array_desc(arg: str, src: ArgumentSources, index_names: set[str]) -> ArrayDe
 
 
 def scalar_desc(arg: str, src: ArgumentSources, arrays: list[ArrayDesc], int_names: set[str]) -> ScalarDesc:
-    """A plain scalar: declared dtype, else inferred from its ``init.scalars`` default; a float one
-    used in an integer position or naming an array dimension is an ``int`` (plain int, the shape
-    symbols' kind, since Fortran rejects mixed-kind integer arithmetic)."""
+    """A plain scalar: declared dtype else inferred from ``init.scalars`` default; a float used as integer position or array dimension becomes int."""
     sig = src.sig
     inferred_dt = src.dtypes.get(arg) or infer_scalar_dtype(sig.scalars.get(arg))
     is_array_dim = any(re.search(rf"\b{re.escape(arg)}\b", str(tok)) for a in arrays for tok in a.shape)

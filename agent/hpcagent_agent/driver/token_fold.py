@@ -56,14 +56,12 @@ __all__ = [
 INPUT_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
 
-#: What a runner harness (mini-SWE, the native runners) records instead of a claude transcript: one
-#: JSON line per model call, ``{"input", "cached_input", "output", "reasoning"}`` (agent/hpcagent_agent/driver/harnesses.py).
+#: What a runner harness records instead of a claude transcript: one JSON line per model call,
+#: ``{"input", "cached_input", "output", "reasoning"}``.
 USAGE_NAME = "usage.jsonl"
 
-#: Every ``message.usage`` field one claude TURN is billed for (8.1): the three input fields plus
-#: output. Reasoning needs no field of its own -- ``output_tokens`` is every generated token on both
-#: engines. MUST stay identical to ``agent/hpcagent_agent/tools/http_json.USAGE_FIELDS``, which is the
-#: same list duplicated into the stdlib-only container image; a test asserts the two agree.
+#: Every ``message.usage`` field one claude turn is billed for: the three input fields plus output (which
+#: includes reasoning on both engines). Must stay identical to ``http_json.USAGE_FIELDS``; a test asserts it.
 USAGE_FIELDS = (*INPUT_FIELDS, "output_tokens")
 
 
@@ -72,16 +70,15 @@ def transcripts(run_dir: pathlib.Path) -> Iterator[pathlib.Path]:
 
 
 def as_block(raw: object) -> dict[str, object]:
-    """One parsed JSON object, keys as text, with the weakest TRUE statement about its values; a value
-    that is not an object reads as an empty one. The driver package's one copy (agent_driver imports it):
-    this module stays standard-library-only, so it cannot share ``hpcagent_bench.spec_parse.as_block``."""
+    """One parsed JSON object with the weakest true value types; a non-object reads as empty. Separate from
+    ``hpcagent_bench.spec_parse.as_block`` to keep this module standard-library-only."""
     if not isinstance(raw, dict):
         return {}
     return {str(key): value for key, value in cast("dict[object, object]", raw).items()}
 
 
 def as_list(raw: object) -> list[object]:
-    """One parsed JSON array with the weakest TRUE statement about its members; anything else reads as empty."""
+    """One parsed JSON array with the weakest true member types; anything else reads as empty."""
     return cast("list[object]", raw) if isinstance(raw, list) else []
 
 
@@ -96,8 +93,8 @@ def count(block: dict[str, object], key: str) -> int:
 
 
 def usage_total(usage: dict[str, object]) -> int | None:
-    """One claude turn's BILLED tokens: every field of :data:`USAGE_FIELDS`, ``None`` when the
-    block carries none of them -- that is a line to ignore, not a turn costing zero."""
+    """One claude turn's billed tokens (every field of :data:`USAGE_FIELDS`), or None when the block carries
+    none of them (a line to ignore, not a zero-cost turn)."""
     total = 0
     seen = False
     for field in USAGE_FIELDS:
@@ -117,9 +114,8 @@ def prompt_tokens(usage: dict[str, object]) -> int:
 def fuller(usage: dict[str, object], other: dict[str, object]) -> dict[str, object]:
     """``usage`` with ``other``'s input fields when ``other`` reports the larger prompt.
 
-    A request's prompt can arrive in its ``message_start`` (vLLM through LiteLLM) or only in its closing
-    ``message_delta`` (an OpenAI-shaped service through LiteLLM's chat-completions bridge, whose ``message_start`` and
-    therefore every ``assistant`` event of the request say 0): the fullest reading is the request's prompt.
+    A request's prompt may arrive in its ``message_start`` or only in its closing ``message_delta`` (vLLM through
+    LiteLLM reports 0 in the former); the fullest reading is the request's prompt.
     """
     if prompt_tokens(other) <= prompt_tokens(usage):
         return usage
@@ -132,12 +128,9 @@ def delta_block(event: dict[str, object]) -> dict[str, object] | None:
     return None if delta is None else as_block(delta[0].get("usage"))
 
 
-#: Substrings every event a token fold reads must contain: an ``assistant`` turn, the ``result``
-#: record, a ``thinking_tokens`` delta, a request's ``message_start``, ``message_delta`` and ``message_stop``, a proactive
-#: ``compact_boundary``, the driver's resume line. A line with none of them --
-#: a tool result or a user turn, most of a transcript's bytes -- is skipped without being decoded; a
-#: line that only mentions one is decoded and then rejected by its type, so the filter saves work and
-#: changes no total.
+#: Substrings every event a token fold reads must contain: a turn, the result record, a thinking delta, the
+#: streaming events, a compaction boundary or the driver's resume line. A line with none is skipped without
+#: decoding; a line that only mentions one is decoded and rejected by its type, so no total changes.
 USAGE_EVENT_MARKERS: tuple[str, ...] = (
     '"assistant"',
     '"result"',
@@ -149,12 +142,11 @@ USAGE_EVENT_MARKERS: tuple[str, ...] = (
     "driver_resume",
 )
 
-#: The driver's own line in a claude transcript where it resumed the SAME session after a crash
-#: (``driver_records.resume_marker``): the next leg continues this transcript's context and its counts. The
-#: request in flight at the failure (a ``message_start`` with no ``message_stop``) left nothing in the resumed
-#: context: every fold drops it at this line and reports it as LOST (:data:`LOST_MESSAGE_KEY`, ``lost_effective``),
-#: never in the cost and never hidden. A reply the server cut at the reply cap completed (its ``message_stop``) and
-#: stays in the context the CLI continues from: counted like any other.
+#: The driver's line in a claude transcript where it resumed the same session after a crash
+#: (``driver_records.resume_marker``). The request in flight at the failure (a ``message_start`` with no
+#: ``message_stop``) left nothing in the resumed context: every fold drops it here and reports it lost
+#: (:data:`LOST_MESSAGE_KEY`, ``lost_effective``), never in the cost. A reply cut at the reply cap completed
+#: and stays in the context: counted like any other.
 RESUME_SUBTYPE = "driver_resume"
 
 
@@ -163,31 +155,21 @@ def is_resume(event: dict[str, object]) -> bool:
     return event.get("type") == "system" and event.get("subtype") == RESUME_SUBTYPE
 
 
-#: claude-code's own system event marking a PROACTIVE compaction (2.1.197, claude_context_env in
-#: agent_driver.py): the CLI replaced the transcript with a request for a summary. Measured: that
-#: request's own tokens never appear as an "assistant" stream event the way a normal
-#: turn's do -- only the session-cumulative ``result.modelUsage`` (below) includes them, so every
-#: fold that sums per-turn "assistant" usage undercounts by exactly one such call per compaction.
+#: claude-code's marker for a proactive compaction (2.1.197, ``driver_launch.claude_context_env``): it
+#: replaced the transcript with a summary request. That request never appears as an ``assistant`` event;
+#: only ``result.modelUsage`` includes its tokens, so per-turn folds would undercount it.
 COMPACT_BOUNDARY_SUBTYPE = "compact_boundary"
 
-#: Synthetic message id the recovered compaction tokens are filed under in a ``{message id: tokens}``
-#: fold -- never a real one, which the CLI mints as ``msg_...``. "Last write wins" (the same rule
-#: every real message id folds under) makes a later re-fold of the same lines OVERWRITE this entry
-#: rather than add to it, so the recovery is counted once no matter how many times the transcript is
-#: re-read.
+#: Synthetic message id the recovered compaction tokens are filed under in a ``{message id: tokens}`` fold
+#: ("last write wins" makes a re-fold overwrite rather than add, so it is counted once).
 COMPACTION_MESSAGE_ID = "compaction-recovery"
 
-#: Sentinel key marking that a :data:`COMPACT_BOUNDARY_SUBTYPE` event has been seen in a ``{message
-#: id: tokens}`` fold carried across incremental calls (the live budget watcher hands this function
-#: one new batch of lines per poll, never the whole file at once) -- excluded from every total, kept
-#: only so a LATER call, once the transcript's closing ``result`` line finally exists, still knows a
-#: compaction happened even though the ``compact_boundary`` line itself was folded calls ago.
+#: Sentinel key marking that a :data:`COMPACT_BOUNDARY_SUBTYPE` event was seen in a fold carried across
+#: incremental calls; excluded from every total.
 COMPACTION_SEEN_KEY = "compaction-boundary-seen"
 
 
-#: What a runner harness's usage.jsonl reports instead: an exact per-CALL server count, the same
-#: standing as ``message_delta`` but from a different file, so it is named for the file it came from
-#: rather than borrowed from a stream event that never occurs there.
+#: What a runner harness's usage.jsonl reports instead: an exact per-call server count, named for its file.
 USAGE_JSONL_SOURCE = "usage_jsonl"
 
 
@@ -210,16 +192,10 @@ def usage_event(line: str) -> dict[str, object] | None:
 def delta_usage(event: dict[str, object]) -> tuple[dict[str, object], int] | None:
     """``(the streamed event, its output_tokens)`` when ``event`` is a ``message_delta``, else None.
 
-    Two shapes, because the CLI wraps the raw Anthropic stream: the event itself, and a
-    ``stream_event`` envelope carrying it under ``event``. Only ``--include-partial-messages`` makes
-    either appear.
+    The event is the raw Anthropic one or the CLI's ``stream_event`` envelope around it; only
+    ``--include-partial-messages`` emits either.
     """
-    inner = event
-    if event.get("type") == "stream_event":
-        candidate = event.get("event")
-        if not isinstance(candidate, dict):
-            return None
-        inner = as_block(candidate)
+    inner = stream_event_body(event)
     if inner.get("type") != "message_delta":
         return None
     usage = as_block(inner.get("usage"))
@@ -232,15 +208,10 @@ def delta_usage(event: dict[str, object]) -> tuple[dict[str, object], int] | Non
 def stream_message_id(event: dict[str, object]) -> str | None:
     """The id a ``message_start`` opens, wrapped in the CLI's ``stream_event`` envelope or not.
 
-    This is what groups the ``message_delta`` readings that follow it: a delta names no message, and
-    the assistant event for a message arrives only once it is COMPLETE, which is after its deltas.
+    It groups the following ``message_delta`` readings, which name no message; the assistant event for the
+    message arrives only when it is complete, after its deltas.
     """
-    inner = event
-    if event.get("type") == "stream_event":
-        candidate = event.get("event")
-        if not isinstance(candidate, dict):
-            return None
-        inner = as_block(candidate)
+    inner = stream_event_body(event)
     if inner.get("type") != "message_start":
         return None
     message = as_block(inner.get("message"))
@@ -255,15 +226,10 @@ def request_completed(event: dict[str, object]) -> bool:
 
 
 def delta_total(series: list[int]) -> tuple[int, str]:
-    """One request's output from its ``message_delta`` readings, and which SHAPE they were.
+    """One request's output from its ``message_delta`` readings, and which shape they were.
 
-    A message_delta's ``usage.output_tokens`` is the running total for that message, and in practice
-    exactly one arrives per request -- but a CLI that emitted per-chunk increments instead would be
-    summed to the same number by the wrong rule and to nonsense by the right one. Non-decreasing is
-    read as cumulative and takes the last (largest) reading; anything else is read as increments and
-    summed. A CONSTANT series is non-decreasing, so a stream of equal increments would be read as
-    cumulative and under-counted; the shape is recorded in the row so that is visible rather than
-    silent.
+    A non-decreasing series is read as cumulative (the last reading); anything else as increments (summed).
+    The shape is recorded so a constant series read as cumulative is visible rather than silent.
     """
     if not series:
         return 0, ""
@@ -274,10 +240,8 @@ def delta_total(series: list[int]) -> tuple[int, str]:
 def fold_billed_event(event: dict[str, object], total_by_message: dict[str, int]) -> None:
     """Record one event's billed tokens under its ``message.id``; a later event of the id replaces it.
 
-    One assistant TURN arrives as several ``assistant`` events sharing one ``message.id``, one per
-    content block, and every one of them repeats the whole turn's ``message.usage`` -- summing the
-    events would multiply a turn's cost by its block count. Keeping the LAST usage seen per id is
-    what makes the total the turn count's worth of tokens (8.1, ``billed``).
+    One assistant turn arrives as several ``assistant`` events sharing a ``message.id`` (one per content
+    block), each repeating the whole turn's usage; keeping only the last avoids multiplying by block count.
     """
     if event.get("type") != "assistant":
         return
@@ -298,12 +262,8 @@ def is_compact_boundary(event: dict[str, object]) -> bool:
 def model_usage_totals(event: dict[str, object]) -> tuple[int, int]:
     """Summed ``(input, output)`` over every model in a ``result`` event's ``modelUsage``.
 
-    ``modelUsage`` is claude-code's OWN running tally of every request it made this session
-    (camelCase, distinct from the Anthropic-shaped ``usage`` block the same event carries), and --
-    unlike the per-turn ``assistant`` events :func:`fold_billed_event` and :func:`events_cost` fold --
-    it includes a compaction request, which the CLI never echoes back as an ``assistant`` event of
-    its own. ``input`` folds in both cache fields, matching :data:`INPUT_FIELDS`'s per-turn reading.
-    ``(0, 0)`` when the event carries no ``modelUsage``, which a caller reads as "nothing to recover".
+    ``modelUsage`` is claude-code's session-cumulative tally and includes a compaction request, which the CLI
+    never emits as an ``assistant`` event. Returns ``(0, 0)`` when the event carries none.
     """
     input_total = output_total = 0
     for per_model in as_block(event.get("modelUsage")).values():
@@ -318,17 +278,10 @@ def model_usage_totals(event: dict[str, object]) -> tuple[int, int]:
 def fold_compaction_recovery(event: dict[str, object], total_by_message: dict[str, int]) -> None:
     """Recover a compaction request's tokens into a billed ``{message id: tokens}`` fold.
 
-    Two markers, and both are needed: :data:`COMPACT_BOUNDARY_SUBTYPE` says a compaction happened,
-    ``result.modelUsage`` is the only place its tokens are ever reported (:func:`model_usage_totals`).
-    They can arrive in the SAME call (:func:`episode_cost`'s one-shot re-read of a finished
-    transcript) or across separate ones (the live budget watcher hands this fold one new batch of
-    lines per poll) -- :data:`COMPACTION_SEEN_KEY` is carried IN ``total_by_message`` so either order
-    works, and is excluded from every total a caller sums from it.
-
-    Filed under :data:`COMPACTION_MESSAGE_ID`, the same "last write wins" rule every real message id
-    folds under: a later call over the same lines (the driver's final whole-file re-read after a
-    live-watched run) overwrites this entry rather than adding to it, so a compaction is billed once
-    no matter how many times the transcript is refolded.
+    Both markers are needed: the compaction boundary says one happened, ``result.modelUsage`` holds its
+    tokens. They may arrive in the same call or across incremental ones, so :data:`COMPACTION_SEEN_KEY` is
+    carried in the fold, excluded from every total. Filed under :data:`COMPACTION_MESSAGE_ID`, the last
+    write wins so a re-fold never counts a compaction twice.
     """
     if is_compact_boundary(event):
         total_by_message[COMPACTION_SEEN_KEY] = 1
@@ -415,12 +368,11 @@ def lost_total(by_message: dict[str, int]) -> int:
 
 
 def accumulate_total_tokens(lines: list[str], total_by_message: dict[str, int]) -> int:
-    """Fold stream-json transcript lines into {message id: billed tokens}; return the running total.
+    """Fold stream-json transcript lines into ``{message id: billed tokens}``; return the running total.
 
-    A compaction's own tokens are recovered too (:func:`fold_compaction_recovery`) once its
-    ``compact_boundary`` marker and the transcript's closing ``result.modelUsage`` have both been
-    seen, in this call or an earlier one. This is the total the consumed-token cap enforces, so the request in
-    flight at a failure, which the cost leaves out (:func:`track_open_message`, :func:`lost_total`), is in it.
+    Recovered compaction tokens are included once both its boundary and ``result.modelUsage`` have been seen.
+    This is the total the consumed-token cap enforces, so requests in flight at a failure (reported lost by
+    :func:`lost_total`) are in it.
     """
     for line in lines:
         event = usage_event(line)
@@ -435,12 +387,12 @@ def accumulate_total_tokens(lines: list[str], total_by_message: dict[str, int]) 
 
 
 def accumulate_output_tokens(lines: list[str], output_by_message: dict[str, int]) -> int:
-    """Fold stream-json lines into {message id: generated tokens}; return the running total.
+    """Fold stream-json lines into ``{message id: generated tokens}``; return the running total.
 
-    A message's output is the largest of its ``message_delta`` readings (cumulative; the only count an
-    OpenAI-compatible server fills) and its ``assistant`` usage. A delta names its message through the CLI's
-    ``api_message_id`` envelope, else through the ``message_start`` before it, which may have arrived in an earlier
-    batch (the live budget watcher folds one batch per poll)."""
+    A message's output is the largest of its ``message_delta`` readings (the only count an OpenAI-compatible
+    server fills) and its ``assistant`` usage; a delta names its message through ``api_message_id`` or the
+    ``message_start`` before it, which may have arrived in an earlier batch.
+    """
     for line in lines:
         event = usage_event(line)
         if event is None:

@@ -1,18 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Shared output helper for the per-language emitter CLIs.
+"""Shared output helper for the per-language emitter CLIs: one canonical file per
+(kernel, framework), ``<short>_<framework>.<ext>``.
 
-ONE canonical file per (kernel, framework): ``<short>_<framework>.<ext>``
-(e.g. ``gemm_cupy.py`` / ``gemm_numba.py`` / ``gemm_pythran.py``). There
-is no ``_auto`` suffix -- the canonical name is what the harness loads and
-what a contributor edits.
-
-Override rule (the single source of "if a file with that name exists, use
-it; otherwise emit"): a file already present that does NOT carry the
-:data:`AUTO_MARKER` on its first line is a hand-written OVERRIDE and is
-never overwritten. A generated file carries the marker, so a re-run
-refreshes it but never clobbers an override. To turn a generated file into
-an override, delete the marker line (or replace the file).
+An existing file without :data:`AUTO_MARKER` on its first line is a hand-written override
+and is never overwritten; generated files carry the marker and are refreshed on re-run.
 """
 
 import ast
@@ -43,11 +35,9 @@ DACE_MARKERS = ("auto-generated from the numpy reference",)
 
 
 def assemble_python_module(header: str, preamble: str, source: str) -> str:
-    """A Python sibling module: ``header`` (its docstring), ``preamble`` (the backend's imports), then
-    ``source`` verbatim -- except its ``from __future__`` imports, which move ahead of the preamble.
-
-    A future import is legal only as a module's first statement (after a docstring), so a preamble
-    or a second docstring in front of the kernel's own makes the sibling a SyntaxError."""
+    """A Python sibling module: ``header`` docstring, ``preamble`` imports, then ``source`` verbatim
+    except its ``from __future__`` imports, which move ahead of the preamble (legal only first).
+    """
     lines = source.splitlines(keepends=True)
     future = {
         i
@@ -71,13 +61,10 @@ def first_line(path: pathlib.Path) -> str:
 
 
 def is_generated(out_path: str | pathlib.Path) -> bool:
-    """``True`` when ``out_path`` exists and its FIRST LINE is a generation
-    stamp. The current marker must sit immediately after the line-comment lead
-    (``# `` / ``// `` / ``! ``) -- exactly how :func:`write_generated` writes it
-    -- so a hand override that merely *mentions* ``hpcagent_bench-autogen`` in a line-1
-    docstring is NOT misclassified as generated (the whole point of the guard).
-    The DaCe marker is matched as a substring: it is a distinctive phrase
-    that a hand file would not carry on line 1."""
+    """``True`` when ``out_path`` exists and its first line is a generation stamp immediately
+    after the comment lead (``# `` / ``// `` / ``! ``), so a docstring merely mentioning the
+    marker is not misclassified. The DaCe marker matches as a substring.
+    """
     p = pathlib.Path(out_path)
     if not p.exists():
         return False
@@ -100,14 +87,9 @@ def is_override(out_path: str | pathlib.Path) -> bool:
 
 
 def write_generated(out_path: str | pathlib.Path, src: str, *, line_comment: str = "# ", source: str = "") -> str:
-    """Write ``src`` to ``out_path`` with the auto marker prepended, unless
-    a hand-written override already occupies that name.
-
-    :param line_comment: the language's line-comment lead (``"# "`` Python,
-        ``"// "`` C/C++, ``"! "`` Fortran).
-    :param source: the originating file (e.g. ``gemm_numpy.py``) named in
-        the marker line.
-    :returns: ``"override"`` (left untouched) or ``"ok"`` (written).
+    """Write ``src`` to ``out_path`` with the auto marker prepended unless a hand-written override
+    exists. :param line_comment: comment lead; :param source: originating file name;
+    :returns: ``"override"`` or ``"ok"``.
     """
     p = pathlib.Path(out_path)
     if is_override(p):

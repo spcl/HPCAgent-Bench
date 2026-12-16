@@ -41,11 +41,9 @@ __all__ = [
 
 
 class EllipsisExpander(ast.NodeTransformer):
-    """Replace ``...`` (Ellipsis) in a subscript with the explicit full slices
-    it stands for, using the array's rank: ``a[..., 0]`` on a 3-D array ->
-    ``a[:, :, 0]``. Chained subscripts are flattened to a Name base first by
-    ChainedSubscriptFlattener; a base that is an EXPRESSION is sized through
-    :func:`iter_extent_of`, which is all the rank costs."""
+    """Replace ``...`` in a subscript with explicit full slices from the array's rank (chained
+    subscripts flattened first; expression bases sized via :func:`iter_extent_of`).
+    """
 
     __slots__ = ("array_shapes",)
 
@@ -53,11 +51,7 @@ class EllipsisExpander(ast.NodeTransformer):
         self.array_shapes = array_shapes
 
     def base_rank(self, base: ast.expr) -> int | None:
-        """Axis count of a subscript base, or None when nothing says what it is.
-
-        cfd subscripts an arithmetic expression -- ``(__cb4 / density_i)[..., None]`` -- whose
-        operands are sized even though the expression itself has no name to look up.
-        """
+        """Axis count of a subscript base, or None; handles arithmetic expression bases whose operands are sized."""
         if isinstance(base, ast.Name):
             shape = self.array_shapes.get(base.id)
             return len(shape) if shape else None
@@ -89,19 +83,11 @@ class EllipsisExpander(ast.NodeTransformer):
 
 
 class PadImplicitTrailingSlices(ast.NodeTransformer):
-    """Make numpy's implicit trailing axes explicit on basic-indexed subscripts.
+    """Pad implicit trailing full slices onto basic-indexed subscripts up to the array's rank.
 
-    ``A[i, j]`` on an n-D array (n > 2) means ``A[i, j, :, ...]`` -- the unlisted
-    trailing axes are full slices. The slice / scalar lowering keys off the
-    number of index positions, so a 3-D stencil written ``TN[:, 1:] = T[:, :-1]``
-    (hotspot_3d) would otherwise iterate only 2 axes and drop the innermost,
-    emitting invalid nested ``[][]`` on a flat buffer. Pad each such subscript
-    with explicit full ``Slice()`` entries up to the array's rank.
-
-    Only BASIC indexing is padded -- every existing index must be a Slice, a
-    scalar int Constant, or a Name that is NOT itself an array (a loop iter /
-    symbol). Advanced indexing (``x[src]`` with ``src`` an index array, the
-    fancy-gather path) is left untouched so it is not mis-expanded."""
+    Only basic index entries (Slice, int Constant, non-array Name) are padded; advanced indexing
+    (index arrays) is left untouched.
+    """
 
     __slots__ = ("array_shapes",)
 
@@ -120,11 +106,8 @@ class PadImplicitTrailingSlices(ast.NodeTransformer):
         sl = node.slice
         elts = list(sl.elts) if isinstance(sl, ast.Tuple) else [sl]
 
-        # A newaxis (``None``) inserts a RESULT axis but consumes NO source
-        # axis, so it must not count against the array rank -- ``weights[None,
-        # :, :, :]`` on a 4-D array still leaves one trailing source axis
-        # implicit (conv2d's ``weights[np.newaxis, :, :, :]`` -> 5-D result
-        # over a 4-D operand). Count only source-axis-consuming positions.
+        # A newaxis inserts a result axis but consumes NO source axis, so it must not count
+        # against the array rank when padding trailing slices.
         n_index = sum(1 for e in elts if not is_newaxis(e))
         if n_index >= rank:
             return node
@@ -146,16 +129,11 @@ class PadImplicitTrailingSlices(ast.NodeTransformer):
 
 
 def fold_subarray_aliases(tree: ast.AST, array_shapes: dict[str, tuple[str, ...]]) -> None:
-    """Fold a partial / trailing-slice sub-array alias into ONE flat multi-dim index.
-
-    ``low = A[i, j]`` (or ``A[i, j, :]``) on a 3-D array is a sub-array; each use
-    ``low[k]`` becomes ``A[i, j, k]`` -- a single subscript the emitter lowers to a
-    flat offset -- instead of the chained ``A[i][j]`` a partial index otherwise emits
-    on a flat C pointer (xsbench's ``low`` / ``high`` five-channel reads). Fires only
-    when the alias is a basic-index sub-array of a known array, is assigned exactly
-    once, its base indices are not rebound after it, and EVERY use is a further
-    subscript (a bare whole-array use would need the row materialised, so it is left
-    alone)."""
+    """Fold a partial/trailing-slice sub-array alias into one flat multi-dim index
+    (``low = A[i, j]`` then ``low[k]`` -> ``A[i, j, k]``). Fires only when the alias is a basic-index
+    sub-array of a known array, assigned once, base indices not rebound after it, and every use is
+    a further subscript.
+    """
     aliases = subarray_alias_candidates(tree, array_shapes)
     if not aliases:
         return
@@ -184,9 +162,7 @@ def fold_subarray_aliases(tree: ast.AST, array_shapes: dict[str, tuple[str, ...]
 
 
 def subarray_alias_candidates(tree: ast.AST, array_shapes: dict[str, tuple[str, ...]]) -> dict[str, tuple]:
-    """``{alias: (array, lead indices)}`` for each ``alias = A[i, j(, :...)]``: plain scalar leading
-    indices (trailing ``:`` axes dropped -- they are what ``alias[k]`` fills) that leave at least one
-    trailing source axis (a genuine sub-array, not a full element index)."""
+    """``{alias: (array, lead indices)}`` for ``alias = A[i, j(, :...)]``: plain scalar leading indices with at least one trailing source axis."""
     aliases: dict[str, tuple] = {}
     for stmt in walk_nodes(tree):
         if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)):
@@ -361,15 +337,10 @@ def rebinds(stmt: ast.stmt, name: str) -> bool:
 def write_back_views(tree: ast.AST, shapes: dict[str, tuple[str, ...]]) -> None:
     """Carry stores through a view back to the array it views.
 
-    ``outg = np.reshape(out, shape)`` and ``outg = out[:, g * c:(g + 1) * c]`` are views in numpy: ``outg[...] += x``
-    writes ``out``. The emitter lowers both as a copy, so every statement of the view's block that stores through
-    it is followed by the copy back, ``out[:] = np.reshape(outg, shape(out))`` or ``out[:, g * c:(g + 1) * c] =
-    outg`` (conv_transposed_1d and grouped conv lost every tap's contribution without it), and one that writes the
-    base in place while the view is used later by the copy forward, ``outg[:] = np.reshape(out, shape(outg))`` or
-    ``outg[:] = out[:, g * c:(g + 1) * c]``. A simple statement evaluates its right side before it stores, so the
-    copies stand for the view around it; a loop or branch that stores through one name and reads the other is
-    refused. Rebinding either name ends the view (``x = np.reshape(x, ...)`` rebinds its own base and is no view
-    to carry back). A slice view nothing writes through is left alone: the view folds compose its reads.
+    ``outg = np.reshape(out, shape)`` and slice views are lowered as copies, so each statement
+    storing through the view is followed by a copy back, and one writing the base while the view
+    is later used is preceded by a copy forward. A loop or branch storing through one and
+    reading the other is refused; rebinding either name ends the view.
     """
 
     def copy_into(dst: str, src: str, window: ast.Subscript | None, after: ast.stmt) -> ast.stmt:
@@ -439,10 +410,7 @@ def write_back_views(tree: ast.AST, shapes: dict[str, tuple[str, ...]]) -> None:
 def reject_view_writes_between_bind_and_use(
     tree: ast.AST, candidates: dict[str, tuple[str, list[ast.expr]]]
 ) -> OrderedSet[str]:
-    """Names among ``candidates`` whose base array, or a name their captured bounds
-    read, is written in a statement able to run AFTER the alias's own ``Assign``
-    (same block, recursively) -- folding such an alias would read the value AFTER
-    that write at the use site, not the one the view captured at bind time."""
+    """Candidates whose base array or captured bound name is written after the alias's Assign (same block, recursively); folding them would read post-write values."""
     free_names: dict[str, OrderedSet[str]] = {}
     for name, (base_name, elts) in candidates.items():
         names = OrderedSet((base_name,))
@@ -477,18 +445,9 @@ def reject_view_writes_between_bind_and_use(
 
 
 def flatten_view_chains(good: dict[str, tuple[str, list[ast.expr]]]) -> dict[str, tuple[str, list[ast.expr]]]:
-    """Compose a VIEW-OF-A-VIEW chain down to its root array in one hop.
-
-    ``window = x_g[:, :, iy0:iy0+span_h:stride[0], ...]`` where ``x_g`` is itself a
-    folding view (``x_g = padded[:, g*ipg:(g+1)*ipg]``) binds ``window`` against
-    ``x_g``, not against ``padded``. Composing straight through to ``padded`` here
-    -- instead of leaving ``window`` pointing at ``x_g`` -- matters because ``x_g``'s
-    own ``Assign`` is about to be dropped by the SAME fold pass: an unresolved
-    chain would leave ``window`` referencing a name that no longer exists. Each
-    step reuses :func:`compose_kept_axis`, exactly the math a further SUBSCRIPT of
-    ``x_g`` composes with; a view's own defining indices are algebraically no
-    different from a later use's. ``good`` already proved every entry safe to fold
-    against its OWN direct base, so composing two safe hops is still safe.
+    """Compose a view-of-a-view chain down to its root array in one hop (reusing
+    :func:`compose_kept_axis`), so a view whose base binding is about to be dropped does not
+    reference a removed name.
     """
     resolved: dict[str, tuple[str, list[ast.expr]]] = {}
 
@@ -523,12 +482,8 @@ def flatten_view_chains(good: dict[str, tuple[str, list[ast.expr]]]) -> dict[str
 def is_rank_preserving_slice_view(
     node: ast.Subscript, array_shapes: dict[str, tuple[str, ...]], target_rank: int
 ) -> bool:
-    """Whether ``node`` is a basic slice of a known array that KEEPS every axis.
-
-    ``canvas[:, :, p:p + oh, p:p + ow]`` bound to a name and then used bare has no fold to resolve
-    it -- :func:`fold_slice_view_aliases` only rewrites subscripted uses -- so the crop has to be
-    materialised into the target instead. Restricted to the rank-preserving case: a dropped axis
-    (``x = a[:, i]``) would map the copy nest's iterators onto the wrong right-hand-side positions.
+    """Whether ``node`` is a basic slice of a known array that keeps every axis (a dropped axis would
+    mis-map copy-nest iterators).
     """
     if not isinstance(node.value, ast.Name):
         return False
@@ -544,35 +499,14 @@ def is_rank_preserving_slice_view(
 def fold_slice_view_aliases(tree: ast.AST, array_shapes: dict[str, tuple[str, ...]]) -> OrderedSet[str]:
     """Fold a name bound to a partial/strided VIEW of an array into every subscripted use.
 
-    ``x_g = padded[:, g*in_per_group:(g+1)*in_per_group]`` on a 4-D ``padded`` binds a
-    view whose axis 1 is offset by ``g*in_per_group``, other axes passing through
-    untouched; a further subscript ``x_g[i0, i1, i2, i3]`` composes to
-    ``padded[i0, g*in_per_group + i1, i2, i3]`` (grouped conv's per-group input
-    slab -- conv2d_batch_norm_scaling and the rest of the "expression Slice"
-    machine_learning refusals). Unlike :func:`fold_subarray_aliases` (a scalar
-    index PREFIX plus dropped trailing full slices), this handles a Slice with real
-    bounds/step at ANY axis position, composing offsets/strides against both a
-    further scalar index (``start + step*j``) and a further slice
-    (``start+step*a : start+step*b : step*c``, :func:`compose_kept_axis`). numpy
-    squeeze semantics pick which base axis a kept view axis is: an INTEGER view
-    index drops the axis (it never appears at a use site again), a Slice view
-    index -- even a length-1 one -- keeps it as one of the view's own axes, in
-    the order it appears.
+    A further subscript composes offsets/strides onto the base (integer index: ``start + step*j``;
+    slice: ``start+step*a : start+step*b : step*c``). numpy squeeze semantics select base axes:
+    an integer view index drops the axis, a Slice view index keeps it (even at length 1).
 
-    A store THROUGH the alias DECLINES the fold outright. ``view[0, 0] = 5`` is what makes the name
-    a genuine alias rather than a private copy the emitters may materialise, and the fold's job is
-    to make the name disappear; redirecting the store onto the base at a composed offset is a
-    rewrite of the kernel's aliasing, not of its indexing, and it is not this pass's to make. The
-    refusal costs nothing measured: every transposed-conv kernel in the corpus (the accumulation
-    canvas this once fired on) emits byte-identical C with the store folded or declined.
-
-    Fires only when it is provably sound: the alias is assigned exactly once, every
-    use of it is a further BASIC-indexed subscript READ (never passed
-    around bare, never gathered through an index array, never written through), and neither the
-    source array nor a name the view's bounds read is written before every use
-    (:func:`reject_view_writes_between_bind_and_use`). Any alias failing these
-    checks is left alone -- the existing "expression Slice" refusal stands rather
-    than risk a silently wrong shape or offset.
+    Declines when any use stores THROUGH the alias, or when not provably sound: the alias is
+    assigned exactly once, every use is a basic-indexed subscript read, and neither the source
+    array nor a name its bounds read is written before every use
+    (:func:`reject_view_writes_between_bind_and_use`).
     """
     aliases = view_alias_candidates(tree, array_shapes)
     if not aliases:
@@ -592,20 +526,9 @@ def fold_slice_view_aliases(tree: ast.AST, array_shapes: dict[str, tuple[str, ..
 
 
 def refuse_scalarising_a_contraction(value: ast.expr) -> None:
-    """Raise if ``value`` still holds an array-level ``@``.
-
-    Scalarising a contraction changes what it means: ``C[:] = A @ B`` becomes ``C[i, j] = A[i, j] *
-    B[i, j]``, which drops the sum over k entirely and reads both operands at the OUTPUT's extents.
-    It compiles, it runs, and it returns wrong numbers -- netvlad's
-    ``np.swapaxes(assignment, 1, 2) @ x`` did exactly that.
-
-    The emitter has a guard for a surviving ``@``, but it cannot catch this one: by the time it runs
-    the rewrite has already replaced both operands with scalar subscripts, so the guard's
-    "are the operands scalar" test passes and ``*`` is emitted. The only place the difference is
-    still visible is here, BEFORE the rewrite.
-
-    Reaching this means the matmul hoister declined -- normally a shape it could not resolve. That is
-    a gap to fix, and a refusal names it; the silent product does not.
+    """Raise if ``value`` still holds an array-level ``@``; scalarising it would replace the
+    contraction with an elementwise product and compute wrong numbers. The emitter guard cannot
+    catch it after the rewrite, so refuse before.
     """
     for sub in walk_nodes(value):
         if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.MatMult):
@@ -643,9 +566,7 @@ class SliceViewFold(AliasFold):
 def view_alias_candidates(
     tree: ast.AST, array_shapes: dict[str, tuple[str, ...]]
 ) -> dict[str, tuple[str, list[ast.expr]]]:
-    """``{alias: (base, view entries padded to the base rank)}`` for each ``alias = base[...]`` that
-    is a basic-indexed VIEW: at least one Slice (a fully scalar index is an element read), no index
-    array, no negative step (the offset algebra assumes a positive stride)."""
+    """``{alias: (base, padded view entries)}`` for basic-indexed views: >=1 Slice, no index array, no negative step."""
     aliases: dict[str, tuple[str, list[ast.expr]]] = {}
     for stmt in walk_nodes(tree):
         if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)):

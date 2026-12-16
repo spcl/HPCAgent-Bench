@@ -48,8 +48,8 @@ def canon_fixture() -> pd.DataFrame:
 def test_two_device_variants_of_one_optimizer_get_distinct_row_labels(
     canon: pd.DataFrame, variants: tuple[str, ...], want_labels: list[str] | None
 ) -> None:
-    """The compiler per-kernel figure labels a canon row by its optimizer, and the registry aliases
-    both DaCe device variants to one. Drawn together they printed one name twice in the legend."""
+    """The compiler per-kernel figure labels a canon row by its optimizer, and the registry aliases both DaCe device
+    variants to one. Drawn together they printed one name twice in the legend."""
     rows = kernel_speedups.kernel_rows(canon, None, TAG_KERNELS, variants)
     labels = [row.label for row in rows]
     if want_labels is None:
@@ -59,8 +59,8 @@ def test_two_device_variants_of_one_optimizer_get_distinct_row_labels(
 
 
 def test_an_undelivered_placeholder_is_drawn_hollow() -> None:
-    """A cross in the series' colour on a FILLED mark of that colour is invisible: 34 of 40 PPCG
-    placeholders read as measured 1x results. The placeholder's face must be empty."""
+    """A cross in the series' colour on a FILLED mark of that colour is invisible: 34 of 40 PPCG placeholders read as
+    measured 1x results."""
     fig, ax = plt.subplots()
     style.point_mark(ax, 0.0, 1.0, "#cc79a7", "v", True, delivered=False)
     mark = ax.collections[1]  # the white halo is [0], the mark itself [1]

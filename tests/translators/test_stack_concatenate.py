@@ -1,14 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``np.stack`` (new axis) and ``np.concatenate`` (existing axis) -> copy loop nests.
-
-``np.concatenate`` was already lowered (join operands along an existing axis); ``np.stack``
-adds a NEW axis (out rank = operand rank + 1, the k-th extent = number of operands) and is
-lowered here. Both emit per-operand copy loops for the C / Fortran backends (numba
-runs the numpy verbatim). Validated numerically vs numpy across the full backend matrix
-(C / C++ / Fortran + numba, skip-tolerant). The ``negative_axis_appends`` case
-subsumes the positive last-axis case (``-1`` normalizes to it).
-"""
+"""``np.stack`` (new axis) and ``np.concatenate`` (existing axis) -> copy loop nests."""
 
 import numpy as np
 import pytest
@@ -57,9 +49,6 @@ def stack3d(axis: int, out_shape: tuple[int, int, int], out_sym: str, n_operands
 def test_stack_inserts_the_new_axis_where_asked(axis: int, out_shape: tuple[int, int, int], out_sym: str) -> None:
     ok, res = all_ok(stack3d(axis, out_shape, out_sym))
     assert ok, res
-
-
-# concatenate regression (join along an existing axis) -- already supported.   #
 
 
 def concat(axis: int, out_shape: tuple[int, int], out_sym: str, n_operands: int = 2) -> dict[str, str]:

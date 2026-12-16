@@ -1,13 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The plugin ``hooks`` ``job_init``: manifest parsing, the runner against stub modules, and the entrypoint
-lines that call it.
-
-The runner is tested in-process against stub plugin folders (no container, no venv build); the entrypoint's
-lines are lifted from the file and run through bash, the way the launch scripts are tested elsewhere
-(test_cluster_launch_scripts). What needs a real container is skipped here by design: an image build and an
-EDF run are not reproducible in a unit suite.
-"""
+"""The plugin ``hooks`` ``job_init``: manifest parsing, the runner against stub modules, and the entrypoint lines
+that call it."""
 
 import json
 import pathlib
@@ -26,8 +20,8 @@ LAUNCH = paths.ROOT / "containers" / "images" / "lib" / "launch_venv.sh"
 
 @pytest.fixture(autouse=True)
 def fresh_plugin_packages() -> Iterator[None]:
-    """The runner imports each plugin folder as ``hpcagent_bench_plugins.<name>`` and caches it in
-    ``sys.modules``; drop those, so one test's stub never serves another test's plugin of the same name."""
+    """The runner imports each plugin folder as ``hpcagent_bench_plugins.<name>`` and caches it in ``sys.modules``;
+    drop those, so one test's stub never serves another test's plugin of the same name."""
     yield
     for name in [held for held in sys.modules if held.startswith(agent_plugins.PACKAGE)]:
         del sys.modules[name]
@@ -88,9 +82,8 @@ def test_an_unknown_key_or_table_in_the_manifest_is_refused(tmp_path: pathlib.Pa
         agent_plugins.read(plugin_folder(tmp_path, "probeplugin", manifest))
 
 
-#: The stub a plugin folder ships as ``preload.py``: it records every call (a marker + the context it got)
-#: into a JSON-lines file, so a test counts invocations and inspects the context. It is importable under the
-#: plugin's package namespace only, never as a top-level module -- the path the runner resolves last.
+#: The stub a plugin folder ships as ``preload.py``: it records every call (a marker + the context it got) into a
+#: JSON-lines file, so a test counts invocations and inspects the context.
 STUB = """
 import json
 import pathlib
@@ -201,8 +194,8 @@ def test_a_failing_hook_is_logged_and_the_next_one_still_runs(
     required: bool,
     exit_code: int,
 ) -> None:
-    """A failed hook is the runner's nonzero exit, the entrypoint's cue to log and continue; ``job_init_required =
-    true`` makes the failure the exit code the entrypoint stops the launch on."""
+    """A failed hook is the runner's nonzero exit, the entrypoint's cue to log and continue;
+    ``job_init_required = true`` makes the failure the exit code the entrypoint stops the launch on."""
     calls = tmp_path / "calls.jsonl"
     manifest = manifest_with("boomplugin", "preload:run") + ("  job_init_required: true\n" if required else "")
     boom = plugin_folder(tmp_path, "boomplugin", manifest, stub_module(calls, "boom", "raise RuntimeError('boom')"))

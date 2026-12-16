@@ -24,20 +24,10 @@ __all__ = [
 
 
 class SelfAssignDropper(ast.NodeTransformer):
-    """Delete a tautological ``X = X`` scalar statement.
-
-    Shape resolution mints these: ``ShapeMidExpressionRewriter`` rewrites the RHS of
-    ``N = rank.shape[0]`` to the shape symbol ``N``, and the tuple split turns
-    ``H, W = image.shape`` into ``H = H; W = W``. They compute nothing, and in the C
-    pluto input they WRITE a signature parameter inside ``#pragma scop`` -- pet models
-    that as a data-dependent condition and aborts polycc on an isl assert (POLYCC-003
-    in :mod:`hpcagent_bench.polyhedral.pluto_affine`). Every other backend just carries dead text.
-
-    Two names are never dropped. A kernel ARRAY (``a = a``) is a whole-array write that
-    ``detect_output_and_index_arrays`` reads to flip ``is_output``, so deleting it would
-    change the emitted signature. A name with a recorded shape reassignment is an SSA
-    version marker the shape FIFO counts off. Only a bare ``Name = Name`` pair qualifies:
-    ``A[i] = A[i]`` is a real store and drives the same output detection.
+    """Delete a tautological ``Name = Name`` scalar statement (no-op text that pet treats as a
+    data-dependent write inside ``#pragma scop``). Never drops kernel array names (they drive
+    output detection) or names with recorded shape reassignments (SSA version markers), and
+    never ``A[i] = A[i]``.
     """
 
     __slots__ = ("keep",)
@@ -119,16 +109,9 @@ def fwd_subst_is_pure(expr: ast.expr) -> bool:
 
 
 class ForwardSubstituteInvariantScalars(ast.NodeTransformer):
-    """Replay a loop-invariant scalar's RHS at its deeper use sites and delete the assign.
-
-    pet drops the assign and its deeper consumers then read an uninitialised value: conv_2d's
-    ``w = w_box[di + R, dj + R]`` (POLYCC-001 in :mod:`hpcagent_bench.polyhedral.pluto_affine`). Two things
-    fall out -- laundered indirection becomes literal, so the detector declines lavamd
-    (POLYCC-006), and the OpenMP column loses a scalar ``--parallel`` never privatises (C-001).
-    An AST copy keeps the grouping the assign had, so floating point stays bit-identical.
-    ``qualifies`` carries the guards; one name is substituted per round against the CURRENT
-    tree, so a chain (``first_i`` -> ``ai`` -> ``rv[...]``) resolves with no read left dangling. One
-    :class:`CandidateSearch` census serves every round (:meth:`CandidateSearch.replayed` keeps it current).
+    """Replay a loop-invariant scalar's RHS at deeper use sites and delete the assignment (pet drops
+    otherwise uninitialised reads, POLYCC-001/006). An AST copy preserves grouping/rounding;
+    ``qualifies`` carries the guards; one name per round, census kept current.
     """
 
     __slots__ = ("array_names", "expr_", "name_", "params", "stmt_", "substituted")
@@ -237,9 +220,7 @@ class CandidateSearch:
         return self.found
 
     def replayed(self, name: str, expr: ast.expr) -> None:
-        """Update the census after ``name``'s single assign was deleted and ``expr`` replayed at its reads: ``name`` is
-        neither stored nor read any more, and every name ``expr`` reads is now read as deep as ``name`` was (deeper
-        than the deleted assign, so dropping that read changes no maximum)."""
+        """Update the census after ``name``'s single assign was deleted and ``expr`` replayed at its reads: update stored/read counts and max depth."""
         depth = self.deepest.pop(name)
         del self.store_counts[name]
         if name not in self.stored_into:
@@ -249,10 +230,7 @@ class CandidateSearch:
                 self.deepest[node.id] = depth
 
     def qualifies(self, name: str, expr: ast.expr, depth: int, loop_vars: frozenset[str]) -> bool:
-        """Scalar, in a loop, single-assigned, read deeper than it is written, small and pure, and
-        every operand stable between the assign and the reads. A function-level assign is a
-        whole-kernel constant, not the measured defect -- replaying it only pushes work down a
-        nest."""
+        """Scalar, in a loop, single-assigned, read deeper than written, small/pure, operands stable between assign and reads; function-level assigns are excluded."""
         if not depth or name in self.array_names or name in self.params or name in self.for_targets:
             return False
         if self.store_counts.get(name, 0) != 1 or self.deepest.get(name, -1) <= depth:

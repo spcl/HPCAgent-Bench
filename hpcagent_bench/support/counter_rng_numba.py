@@ -1,16 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The CPU implementation of :mod:`hpcagent_bench.support.counter_rng`: numba kernels that run the same integer
-arithmetic as the array-API reference, over equal ranges of the elements on a pool of Python threads.
+"""CPU numba implementation of :mod:`counter_rng` matching the array-API reference bit for bit.
 
-Each draw fills a flat output array; ``first`` is the flat index of its first element, so a column block of a
-larger array is a call with ``first`` set. The bits equal the reference's on every element: uint64 add, multiply,
-shift and xor wrap alike, the float conversions are exact, and the normal's integer sum is converted once.
-
-The kernels are plain ``njit(nogil=True)`` loops and the parallelism is a ``ThreadPoolExecutor`` over the blocks,
-not numba's ``prange``: a process that launches numba's parallel pool cannot fork a numba child that enters a parallel
-region (the grading children of the judge do), and numba's pool would map an OpenMP runtime of its own beside the
-one the process's context runs on. Threads follow the process's CPU affinity.
+Draws fill flat output arrays from flat index ``first``. Plain ``njit(nogil=True)`` kernels run on a
+``ThreadPoolExecutor`` rather than numba's ``prange``: a launched numba parallel pool would break forking
+of numba grading children and map its own OpenMP runtime beside the process context's.
 """
 
 import concurrent.futures

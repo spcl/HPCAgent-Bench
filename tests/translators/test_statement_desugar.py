@@ -1,10 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Chained assignment and array iteration keep numpy's meaning on the native and dace backends.
-
-``a = b = v`` evaluates ``v`` once and, for an array, binds ONE buffer to both names; ``for x in arr``
-walks the leading axis. The three backends share one pass for each (``numpyto_common.statement_desugar``).
-"""
+"""Chained assignment and array iteration keep numpy's meaning on the native and dace backends."""
 
 import ast
 import textwrap
@@ -69,10 +65,6 @@ def kernel_program(text: str) -> ast.FunctionDef:
     return program
 
 
-# Native lowering: the repeated right-hand side gave each name its own buffer #
-# and ran the value once per target.                                          #
-
-
 @pytest.mark.parametrize(
     ("body", "expected", "buffers"),
     [
@@ -118,9 +110,6 @@ def test_array_enumerate_and_zip_iteration_walk_the_declared_extent_natively() -
     assert run_native(emitted(source, ["a", "b"], native), inputs) == [10.0, 30.0, 70.0, 0.0]
 
 
-# dace: emitted text, since dace itself is not JIT-run here.                  #
-
-
 def test_dace_walks_an_array_through_an_index_over_its_declared_extent() -> None:
     """dace's frontend rejects ``for v in a``: the loop runs over ``range(N)`` and binds ``v`` from ``a``."""
     program = kernel_program(emitted(kernel(["a"], "for v in a:", "    out[0] += v"), ["a"], emit_dace))
@@ -130,9 +119,6 @@ def test_dace_walks_an_array_through_an_index_over_its_declared_extent() -> None
     assert isinstance(declared, ast.Subscript)
     assert ast.unparse(loop.iter) == f"range({ast.unparse(declared.slice)})"
     assert ast.unparse(loop.body[0]) == f"v = a[{ast.unparse(loop.target)}]"
-
-
-# The shared passes on source text: what each backend above is handed.       #
 
 
 def function_tree(body: str) -> ast.Module:

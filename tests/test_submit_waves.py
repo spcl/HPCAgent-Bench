@@ -1,9 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """MAX_NODES in hpcagent_bench/cluster/submit_common.sh: plan_waves splits the setups of one submit call into waves
-whose summed node count is at most MAX_NODES, and submit_waves chains every wave afterany on all jobs of the previous
-one and afterany on the prepare and golden jobs. A stub ``sbatch`` numbers its jobs and records each agent job's name
-and dependency; nothing reaches Slurm."""
+whose summed node count is at most MAX_NODES, and submit_waves chains every wave afterany on all jobs of the
+previous one and afterany on the prepare and golden jobs."""
 
 import pathlib
 import re
@@ -48,8 +47,8 @@ echo "${{id}};cluster"
 
 
 def run_bash(tmp_path: pathlib.Path, script: str, **env: str) -> subprocess.CompletedProcess[str]:
-    """``script`` after sourcing setup_nodes.sh and submit_common.sh, run in ``tmp_path`` with ``tmp_path/bin``
-    first on PATH."""
+    """``script`` after sourcing setup_nodes.sh and submit_common.sh, run in ``tmp_path`` with ``tmp_path/bin`` first
+    on PATH."""
     probe = tmp_path / "probe.sh"
     probe.write_text(f"set -eu\n. {CLUSTER_DIR / 'setup_nodes.sh'}\n. {CLUSTER_DIR / 'submit_common.sh'}\n{script}\n")
     site = tmp_path / "site.env"
@@ -151,8 +150,7 @@ def test_a_dry_run_prints_the_waves_and_submits_nothing(tmp_path: pathlib.Path) 
 
 def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_path: pathlib.Path) -> None:
     """One prepare job renders numba and each setup's reference language (C for hip, which has no CPU reference of
-    its own) in the judge image the setups name; one golden job per language grades the references after it; the
-    wave waits on all of them beside DEPEND_ON, each to end however it ends: no prep job's failure cancels a job."""
+    its own) in the judge image the setups name; one golden job per language grades the references after it."""
     root = tree(tmp_path)
     bash_stub(root / "bin", "sbatch", CHAIN_SBATCH)
     edf = root / "edf"
@@ -189,8 +187,8 @@ def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_pa
     assert not [line for line in calls if "--export" in line], calls
 
 
-#: A stub squeue: this user's queued prep jobs of the experiment ``wave`` over subset.txt -- the prepare job (renders numba,c) and the
-#: c golden job -- as ``<id> <comment>``, for the job name after ``-n``, queued from the submitting checkout (``OPT``).
+#: A stub squeue: this user's queued prep jobs of the experiment ``wave`` over subset.txt -- the prepare job (renders
+#: numba,c) and the c golden job.
 QUEUED_SQUEUE = """name=""
 while [ $# -gt 0 ]; do [ "$1" = -n ] && name="$2"; shift; done
 commit=$(git -C "${OPT}" rev-parse --short=9 HEAD 2>/dev/null || echo unknown)
@@ -225,8 +223,9 @@ def test_a_second_submit_waits_on_the_prep_jobs_the_first_queued(tmp_path: pathl
 
 
 def slurm_outcome(dependency: str, states: dict[str, str]) -> str:
-    """What Slurm does with a job of ``--dependency=<dependency>`` once the jobs it names ended as ``states``: ``type:id
-    [:id...]`` clauses joined by a comma all hold, and an afterok on a job that did not complete cancels the job."""
+    """What Slurm does with a job of ``--dependency=<dependency>`` once the jobs it names ended as ``states``:
+    ``type:id [:id...]`` clauses joined by a comma all hold, and an afterok on a job that did not complete cancels
+    the job."""
     verdict = "RUN"
     for clause in dependency.split(","):
         kind, *ids = clause.split(":")
@@ -268,7 +267,8 @@ def test_the_dependencies_a_dry_run_prints_run_every_wave_after_a_failed_prep_jo
     two_wave_dry_run: str, failed: str
 ) -> None:
     """Replay of the printed dependencies in submission order over one job failing: a prepare or golden job that
-    failed on one kernel cancels no wave (the wave drops what it cannot stage), and a failed wave job stops nothing."""
+    failed on one kernel cancels no wave (the wave drops what it cannot stage), and a failed wave job stops
+    nothing."""
     states = {"prepare-wave": "FAILED" if failed == "prepare-wave" else "COMPLETED"}
     waves = {}
     for line in two_wave_dry_run.splitlines():

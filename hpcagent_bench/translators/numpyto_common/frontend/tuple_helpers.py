@@ -33,18 +33,10 @@ __all__ = [
 def desugar_helper_tuples(
     hfn: ast.FunctionDef, arrays: list[ArrayDesc], scalars: list[ScalarDesc], symbols: Sequence[SymbolDesc] = ()
 ) -> None:
-    """Run :func:`desugar_tuples` on a helper that survived inlining, against ITS OWN param ranks.
+    """Run :func:`desugar_tuples` on a helper that survived inlining, against its own param ranks.
 
-    The kernel body gets this pass once, inside ``parse_kernel`` (ranks from its declared array
-    args). A helper built here by :func:`build_helper_kirs` is a second, separate ``KernelIR`` --
-    without its own call, ``axes = tuple(range(2, x.ndim))`` (the instance-norm idiom) never folds
-    and reaches the structural-axis guard below as a runtime ``Call``, not a literal tuple.
-
-    ``symbols`` (always integer, see :class:`SymbolDesc`) count as int scalars too: a call-site
-    argument classified as a size symbol rather than a plain scalar (``_as_tuple(pool_kernel_size,
-    3)`` where the sizer reads ``pool_kernel_size`` as a dimension) otherwise has no known KIND, so
-    ``isinstance(value, tuple)`` cannot decide and the dead guard branch survives -- which then
-    disqualifies the tuple-returning shape :func:`tuple_template_for_call` looks for.
+    A helper is a separate :class:`KernelIR` that must fold its own ``x.ndim`` idioms.
+    ``symbols`` count as int scalars too so ``isinstance(value, tuple)`` can decide.
     """
     ranks = rank_table(hfn, {a.name: len(a.shape) for a in arrays})
     # ScalarDesc.dtype is already canonicalized (see ScalarDesc.__post_init__), so a plain name-shape
@@ -57,12 +49,8 @@ def desugar_helper_tuples(
 def fold_call_arg_constant(
     arg: ast.expr, arrays: list[ArrayDesc], scalars: list[ScalarDesc], symbols: Sequence[SymbolDesc] = ()
 ) -> ast.Constant | None:
-    """``arg`` reduced to a literal against the kernel's own rank/scalar tables, or ``None``.
-
-    A call-site argument is not always spelled as a bare literal -- ``_as_tuple(v, x.ndim - 2)``
-    picks its count off the operand's rank, same as the ``(1,) * (x.ndim - 2)`` broadcast idiom
-    :mod:`tuple_desugar` already folds. Reuses that SAME fold (via :func:`desugar_helper_tuples`
-    on a throwaway one-line probe) rather than a second constant-arithmetic implementation.
+    """``arg`` reduced to a literal against the kernel's rank/scalar tables, or ``None``.
+    Reuses :func:`desugar_helper_tuples` on a one-line probe.
     """
     probe = ast.parse("def __probe():\n return __ARG__\n").body[0]
     if not (isinstance(probe, ast.FunctionDef) and isinstance(probe.body[0], ast.Return)):
@@ -76,12 +64,8 @@ def fold_call_arg_constant(
 
 
 def rewrite_helper_axes(hfn: ast.FunctionDef, arrays: list[ArrayDesc], scalars: list[ScalarDesc]) -> None:
-    """The axis-to-indexing rewrite the kernel body gets, against the helper's OWN param ranks.
-
-    ``expand_dims`` / ``squeeze`` / ``swapaxes`` / ``moveaxis`` are pure index rewrites, but each
-    needs the operand's rank. A helper that survives inlining never went through the kernel's own
-    pass, so squeezenet's ``np.moveaxis(x, 1, -1)`` on a helper parameter reached lowering as an
-    unsupported call while the SAME line inside an inlined helper folded.
+    """The axis-to-indexing rewrite the kernel body gets (expand_dims/squeeze/swapaxes/moveaxis),
+    run against the helper's own param ranks for helpers that survive inlining.
     """
     ranks = {a.name: len(a.shape) for a in arrays}
     AxisReshapeToIndexing(rank_table(hfn, ranks), frozenset(s.name for s in scalars)).visit(hfn)
@@ -89,16 +73,9 @@ def rewrite_helper_axes(hfn: ast.FunctionDef, arrays: list[ArrayDesc], scalars: 
 
 
 def folded_straight_line(body: Sequence[ast.stmt]) -> list[ast.stmt] | None:
-    """``body`` with its leading single-assignment locals folded into the statements that read them.
-
-    A tuple-returning helper has no ABI to be called across, so it is spliced into each call site as
-    ONE expression -- which needs a body that only ever returns. The useful ones compute a few index
-    locals first: ``_tap_span`` binds ``offset``, ``rhs`` and its four bounds, then picks between
-    three 4-tuples on guards over them. :func:`return_expression` saw an ``Assign`` at the head,
-    declined, and three conv_transpose kernels emitted no DaCe program at all.
-
-    Only a name bound ONCE is folded, and only across a run of such assignments. A rebinding needs
-    the value live at each read, which one substitution cannot express, so it declines instead.
+    """``body`` with its leading single-assignment locals folded into the statements that read them,
+    so a tuple-returning helper can be spliced as one expression. Only across a run of assignments
+    bound once; a rebinding declines.
     """
     folded: dict[str, ast.expr] = {}
     out: list[ast.stmt] = []
@@ -127,12 +104,8 @@ def folded_straight_line(body: Sequence[ast.stmt]) -> list[ast.stmt] | None:
 
 
 def return_expression(body: Sequence[ast.stmt]) -> ast.expr | None:
-    """A body that only ever returns, collapsed into ONE expression, or ``None``.
-
-    A guard the helper-level fold could not decide stays in that expression as an ``IfExp``, for
-    the SPLICE SITE to decide. ``_as_tuple(value, dims)`` returns ``value`` untouched when it
-    already is a tuple, so the guard's answer belongs to each call site, not to whichever site
-    happened to be inspected first.
+    """A body that only ever returns, collapsed into one expression (undecided guards stay as
+    ``IfExp`` for the splice site), or ``None``.
     """
     if not body:
         return None
@@ -165,17 +138,10 @@ def tuple_template_for_call(
     sym_by: dict[str, SymbolDesc],
     kernel_fn: ast.FunctionDef,
 ) -> ast.expr | None:
-    """``hdef`` folded against THIS call's own arguments as one spliceable expression, or ``None``.
+    """``hdef`` folded against this call's arguments as one spliceable expression, or ``None``.
 
-    A helper whose every branch yields a fixed-length tuple has no C/Fortran ABI at all -- there is
-    no tuple return value -- so the correct lowering is to splice its result into the call site
-    rather than emit it as a function.
-
-    Only the ARRAY parameters carry a descriptor into the fold. A scalar one would hand the guard a
-    kind to decide on, and the kind that decides it is the argument's at the splice site, which
-    this helper's own tables cannot see: :func:`infer_param_desc` falls back to "float64 scalar"
-    for a kernel local, and that fallback is what answered ``isinstance(stride, tuple)`` with False
-    for a ``stride`` the line above had already tupled.
+    Only ARRAY parameters carry a descriptor into the fold; a scalar parameter's kind comes from
+    the splice-site argument, which this helper's tables cannot see.
     """
     hfn = copy.deepcopy(hdef)
     pnames = [a.arg for a in hfn.args.args]
@@ -206,15 +172,8 @@ def tuple_template_for_call(
 
 
 class InlineTupleHelperCalls(ast.NodeTransformer):
-    """Replace each call to one tuple-returning helper with THAT CALL'S OWN templated result, each
-    parameter substituted by that call's argument expression.
-
-    One template per call site, never one for the whole helper: ``_as_tuple``'s result depends on
-    its argument's TYPE, so a template resolved against the first call site is wrong at any site
-    passing a different kind. That is how a second ``_as_tuple(stride, 2)`` on an already-tupled
-    ``stride`` became ``(stride, stride)`` -- a self-referential binding that dropped the statement
-    holding the real value and left every later ``stride[i]`` reading the ``None`` it was seeded
-    with, which is a wrong loop nest rather than a refusal.
+    """Replace each call to a tuple-returning helper with that call's own templated result.
+    One template per call site, since ``_as_tuple`` depends on its argument's kind.
     """
 
     __slots__ = ("pnames", "templates")

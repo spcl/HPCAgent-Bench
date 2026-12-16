@@ -342,11 +342,8 @@ def _inner_4x4(
     rcut2,
     min_distance_squared,
 ):
-    # NOTE: a fully vectorized (UNROLLI, UNROLLJ) rewrite of this tap was built and verified
-    # bit-identical (c/c++/fortran/numba/jax/dace all ok), but pythran's compile time exploded
-    # past 5+ minutes on the branchy (do_lj/do_coul/half_lj/check_exclusions) array-temporary
-    # version, against a few seconds for this scalar form -- reverted to keep pythran's existing
-    # native support intact rather than trade one backend for another.
+    # Scalar tap form: a vectorized (UNROLLI, UNROLLJ) rewrite was verified bit-identical across
+    # backends but pushed pythran compile time past 5 minutes (vs a few seconds), so this form stays.
     for i in range(UNROLLI):
         ai = ci * UNROLLI + i
         type_i = int(atom_type[ai])

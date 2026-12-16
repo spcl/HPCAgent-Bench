@@ -1,20 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``int_floor`` / ``int_ceil`` / ``python_mod`` prelude helpers (C and C++).
-
-Neither C nor C++ has numpy's floor-division or sign-of-divisor modulo natively, so
-``//`` and ``%`` always emit these helpers. Each dispatches on the OPERAND TYPE --
-``_Generic`` in C, ``if constexpr`` in C++ -- rather than on a dtype the emitter infers
-from the source AST. That inference is what silently mis-emitted ``int(a[i]) // 2`` as
-``floor((int64)/(int64))``, where the quotient is already truncated and the floor is a
-no-op (-3 instead of numpy's -4).
-
-These compile the real prelude and check every sign combination against Python, which
-defines the semantics the helpers exist to reproduce. ``int_ceil`` has no emitter caller
-yet (the ceil-division idiom ``(a + b - 1) // b`` is still spelled out in lib_nodes and
-holds only for a positive divisor), so it is verified here directly rather than shipped
-unexercised.
-"""
+"""``int_floor`` / ``int_ceil`` / ``python_mod`` prelude helpers (C and C++)."""
 
 import math
 
@@ -24,7 +10,6 @@ from hpcagent_bench.translators.numpyto_c.emit import C_HEADER, CPP_FOOTER, CPP_
 from tests.translators.native_tu import build_run_c, have_gcc, have_gpp
 
 # Sign matrix: same-sign, mixed-sign, exact division, and a unit divisor.
-# The last pair: (a % b + b) % b overflows int64 once |b| > INT64_MAX / 2.
 INT_PAIRS = [
     (7, 2),
     (-7, 2),
@@ -89,9 +74,8 @@ def test_division_helpers_match_python(cpp: bool) -> None:
     check(cpp=cpp)
 
 
-# the _Generic association list must cover every dtype the corpus can reach
-# `default:` is a silent catch-all: a type absent from the list does not fail to compile, it picks
-# the INTEGER helper. Two dtypes fell through -- see each test for what that cost.
+# the _Generic association list must cover every dtype the corpus can reach `default:` is a silent catch-all: a type
+# absent from the list does not fail to compile, it picks the INTEGER helper.
 F16_DRIVER = """#include <stdio.h>
 int main(void) {
     _Float16 a = 0.5f16, b = 0.25f16;
@@ -114,14 +98,9 @@ int main(void) {
 
 @have_gcc
 def test_float16_operands_take_the_floating_helper() -> None:
-    """GCC does not promote _Float16 in arithmetic, so `_Float16 + _Float16` is _Float16 and must
-    not hit `default:` -- the integer helper, where 0.5 // 0.25 becomes int_floor(0, 0) and dies with
-    SIGFPE (exit 136) and any non-zero pair truncates silently. C++ sends it to the floating branch
-    (is_integral_v), so the two backends must agree on the same kernel.
-    """
     run = build_run_c(C_HEADER, F16_DRIVER)
-    # Assert the exit code first: the integer-helper path KILLS the process (SIGFPE, rc 136), and a
-    # test that only parsed stdout would report a confusing IndexError instead of the real failure.
+    # Assert the exit code first: the integer-helper path KILLS the process (SIGFPE, rc 136), and a test that only
+    # parsed stdout would report a confusing IndexError instead of the real failure.
     assert run.returncode == 0, f"exit {run.returncode} (136 = SIGFPE):\n{run.stderr}"
     out = run.stdout.splitlines()
     assert float(out[0]) == 2.0, f"0.5 // 0.25 -> {out[0]}, expected numpy's 2.0"
@@ -130,8 +109,8 @@ def test_float16_operands_take_the_floating_helper() -> None:
 
 @have_gcc
 def test_unsigned_operands_above_int64_max_are_not_reinterpreted_as_negative() -> None:
-    """uint64 is integral, so the integer helper was type-correct but SIGNED: any value above
-    INT64_MAX arrived negative. (2**63 + 5) // 2 returned -4611686018427387902."""
+    """uint64 is integral, so the integer helper was type-correct but SIGNED: any value above INT64_MAX arrived
+    negative."""
     a = (1 << 63) + 5
     run = build_run_c(C_HEADER, U64_DRIVER)
     assert run.returncode == 0, f"exit {run.returncode}:\n{run.stderr}"

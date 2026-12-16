@@ -724,8 +724,8 @@ def test_a_bad_launch_knob_is_refused_naming_its_key(tmp_path: pathlib.Path, key
 
 
 def test_submit_sh_drops_the_shell_value_of_every_key_the_yaml_compiles() -> None:
-    """RUN_KEYS must hold each env name the compiler writes from the YAML (scheduler keys, PLUGINS), or a shell export
-    of one would still reach a run whose YAML omits it."""
+    """RUN_KEYS must hold each env name the compiler writes from the YAML (scheduler keys, PLUGINS), or a shell
+    export of one would still reach a run whose YAML omits it."""
     text = (paths.ROOT / "hpcagent_bench" / "cluster" / "submit.sh").read_text(encoding="utf-8")
     block = text.split("RUN_KEYS=(", 1)[1].split(")", 1)[0]
     dropped = set(block.split())

@@ -16,7 +16,7 @@ runs:
       if: ${{ always() && env.CCACHE_KEY != '' }}
       shell: bash
       run: ccache --show-stats
-    # Saved from a red job too: its objects are what make the next run warm.
+    # Save even from a red job so the next run starts warm.
     - name: ccache save
       if: ${{ always() && env.CCACHE_KEY != '' }}
       uses: actions/cache/save@v5

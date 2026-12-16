@@ -1,8 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``hpcagent-bench runs inventory`` and ``runs nodehours`` over a synthetic run root of two jobs: one row per setup
-from the DB (never from the name), the hardware from the serving image, the tables of the generated page, node-hours
-and medians from a recorded sacct dump, the DBs opened read-only and the output refused inside a run root."""
+from the DB (never from the name), the hardware from the serving image, the tables of the generated page,
+node-hours and medians from a recorded sacct dump, the DBs opened read-only and the output refused inside a run
+root."""
 
 import contextlib
 import csv
@@ -116,9 +117,8 @@ def test_nodehours_are_nodes_times_hours_with_medians_per_model_over_the_full_co
 def test_a_job_sacct_does_not_know_is_counted_from_its_own_monitor_stamps(
     runs: pathlib.Path, tmp_path: pathlib.Path
 ) -> None:
-    """An umbrella instance's run id (``<allocation><k>``, launch_fused.sbatch) is no Slurm job: sacct answers nothing
-    for it. Its node-hours are its slice's nodes (one per host its monitor sampled) times the span of its samples,
-    and a run whose merge completed counts toward the medians."""
+    """An umbrella instance's run id (``<allocation><k>``, launch_fused.sbatch) is no Slurm job: sacct answers
+    nothing for it."""
     job(runs, "75284508", "fxrev-oss120b-noscore", "oss120b", 40, None)
     monitor = runs / "75284508" / "monitor"
     monitor.mkdir()
@@ -147,8 +147,8 @@ def test_a_job_sacct_does_not_know_is_counted_from_its_own_monitor_stamps(
     )
     assert medians["full"] == {"oss120b": (2, pytest.approx(56.2, abs=0.1))}
 
-    # The batch shell's launch stamp (the real allocation, the run id, the slice's nodes and the start; its end adds
-    # the end) reads back.
+    # The batch shell's launch stamp (the real allocation, the run id, the slice's nodes and the start; its end adds the
+    # end) reads back.
     write_stamp(tmp_path, run_id="75284508")
     assert inventory.launch_stamp(tmp_path) == inventory.LaunchStamp("752845", "75284508", 6, 1_763_478_000)
     write_stamp(tmp_path, run_id="75284508", ended=1_763_485_200)

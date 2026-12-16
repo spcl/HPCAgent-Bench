@@ -1,9 +1,5 @@
-"""Timestep-loop detection carried on the IR.
-
-A *source-form* judgement (not a dependence analysis): a ``for t in
-range(TSTEPS)`` loop steps time -- each iteration depends on the last -- so it
-must stay rolled (never unrolled or vectorized). The imperative backends
-(C / Fortran) emit loops regardless.
+"""Timestep-loop detection carried on the IR: a ``for t in range(TSTEPS)`` loop is a
+source-form judgement (not dependence analysis) that must stay rolled.
 """
 
 import ast
@@ -54,11 +50,8 @@ __all__ = [
     "written_partition_consistent",
 ]
 
-#: Symbol-name fragments that mark a time-stepping loop bound (HPCAgent-Bench /
-#: polybench convention). Matched case-insensitively as a substring of the symbol
-#: name, so ``TSTEPS`` / ``tsteps`` / ``NITER`` / ``n_niter_outer`` all count. A
-#: separator inside the fragment breaks it: ``t_steps`` does NOT match, because no
-#: entry below is a substring of it.
+#: Case-insensitive substrings marking a time-stepping loop bound (TSTEPS/NITER/...);
+#: a separator inside the symbol breaks the match.
 TIMESTEP_SYMBOLS: tuple[str, ...] = (
     "TSTEPS",
     "TSTEP",
@@ -97,21 +90,13 @@ def is_timestep_loop(node: ast.AST, timestep_symbols: tuple[str, ...] = TIMESTEP
     return any(s in nm.lower() for nm in names for s in syms)
 
 
-# Parallel-loop analysis (OpenMP parallel-scope emission).
-#
-# A *source-form* dependence check (not a full polyhedral analysis): decide,
-# from a loop's AST alone, whether ``for idx in range(...)`` can be emitted as a
-# ``#pragma omp parallel for`` -- possibly with a ``reduction(op:acc)`` clause --
-# without changing results. Errs toward serial: anything not proven independent
-# stays a plain loop. The imperative backends (C / Fortran) consume these; the
-# same predicates gate numba's ``prange`` (single source of truth).
+# Parallel-loop analysis (OpenMP parallel scopes and numba ``prange``): a source-form
+# dependence check over a loop's AST. Errs toward serial: only proven-independent loops
+# qualify, possibly with a ``reduction(op:acc)`` clause.
 
 
 class UnsupportedParallelError(NotImplementedError):
-    """The kernel cannot be soundly emitted as an OpenMP-parallel region without
-    an atomic (a data-dependent / colliding scatter) or has no parallelizable
-    loop at all. The parallel emit variant raises this and the emit fails: the serial
-    target is requested by name, never substituted."""
+    """The kernel cannot be soundly emitted as an OpenMP-parallel region without an atomic (colliding scatter) or has no parallel loop; parallel emit raises rather than serialising."""
 
 
 def index_exprs(sub: ast.Subscript) -> list[ast.expr]:
@@ -151,15 +136,9 @@ def range_args(node: ast.For) -> list[ast.expr]:
 
 
 def subscript_idx_safe(sub: ast.Subscript, idx: str) -> bool:
-    """A subscript of a WRITTEN array is cross-iteration independent under a
-    parallel loop on ``idx`` iff ``idx`` appears as a BARE index in >=1 axis and
-    never in a derived form. Iteration ``i`` then only ever touches the ``i``-th
-    slice, so reordering iterations cannot make one read a cell another wrote.
-
-    Refused (returns False):
-    * ``idx`` shifted / scaled (``A[i-1]``, ``A[2*i]``) -- a stencil straddles iterations;
-    * ``idx`` inside a data-dependent index (``A[perm[i]]``) -- unknown collision pattern;
-    * ``idx`` absent (``out[0]``, ``A[j]``) -- a same-cell write every iteration (reduction).
+    """A subscript of a written array is cross-iteration independent under a parallel loop on
+    ``idx`` iff ``idx`` appears as a bare index in at least one axis and never in a shifted/scaled
+    or data-dependent form (``A[i-1]``, ``A[perm[i]]``, absent ``idx`` all return False).
     """
     bare = False
     for e in index_exprs(sub):
@@ -214,11 +193,10 @@ def bare_store_names(node: ast.AST) -> set[str]:
 
 
 def reads_before_write(stmts: Sequence[ast.stmt], scalars: set[str], defined: set[str]) -> bool:
-    """True if some scalar in ``scalars`` is READ before it is WRITTEN, in execution
-    order over ``stmts`` (a loop-carried scalar: the read observes a prior iteration's
-    value). ``defined`` is the set already bound on entry. Conservative across control
-    flow: a definition inside one ``if`` branch or a (possibly zero-trip) loop body is
-    NOT treated as binding the outer scope."""
+    """True if some scalar in ``scalars`` is read before written in execution order over ``stmts``.
+    ``defined`` is bound on entry; a definition inside an if branch or maybe-zero-trip loop does
+    not bind the outer scope.
+    """
     for stmt in stmts:
         if isinstance(stmt, (ast.For, ast.While)):
             head = stmt.iter if isinstance(stmt, ast.For) else stmt.test
@@ -250,16 +228,8 @@ def has_carried_scalar(node: ast.For) -> bool:
 
 
 def assigns_a_live_out_scalar(node: ast.For) -> bool:
-    """True if the body assigns a bare scalar it never READS back.
-
-    Such a store cannot be a private temp -- nothing in the loop consumes it -- so it exists only
-    to be read AFTER the loop, and the value that must survive is the one the LAST iteration wrote.
-    A parallel schedule keeps an arbitrary thread's instead. This is the max/argmax pair (``if c: m
-    = a[i]; idx = i``, read once past the loop): :func:`has_carried_scalar` sees no read-before-write
-    inside the body and passed it, and numba's prange then returned the seed value.
-
-    Loop targets are excluded -- an iterator is rebound from its own range every iteration, so it
-    carries nothing even when the body never reads it.
+    """True if the body assigns a bare scalar it never reads back (must be read after the loop, so
+    a parallel schedule would keep an arbitrary thread's value). Loop targets are excluded.
     """
     body = ast.Module(body=list(node.body), type_ignores=[])
     iterators = {node.target.id} if isinstance(node.target, ast.Name) else bare_store_names(node.target)
@@ -280,13 +250,9 @@ def body_scalars(node: ast.For) -> set[str]:
 
 
 def omp_private_scalars(node: ast.For, arrays: set[str], reduction_acc: str | None = None) -> list[str]:
-    """The scalars a parallel ``node``'s ``private(...)`` clause must list, sorted.
-
-    The emitters declare every scalar local once at function top, so without the clause all threads
-    share each body temp and overwrite one another between its store and its load. Arrays (a
-    pointer, or a Fortran array the loop writes elements of) stay shared, the reduction accumulator
-    has its own clause, and a parallel-safe body writes every other scalar before reading it, so
-    no thread needs the value on entry."""
+    """The scalars a parallel ``node``'s ``private(...)`` clause must list, sorted: body scalar
+    temps shared across threads. Arrays and reduction accumulators are excluded.
+    """
     return sorted(body_scalars(node) - arrays - {reduction_acc})
 
 
@@ -307,11 +273,9 @@ def enclosing_blocks(root: ast.AST, stmt: ast.stmt) -> list[tuple[list[ast.stmt]
 
 
 def scalars_live_after(root: ast.AST, node: ast.For) -> set[str]:
-    """The :func:`body_scalars` of ``node`` that something after the loop reads before rebinding.
-
-    "After" is everything that can run next inside the enclosing function: the rest of each block
-    on the way up, and the whole body again of every enclosing loop (its next iteration). A loop
-    that is not under ``root`` has nothing known after it, so nothing is reported."""
+    """:func:`body_scalars` of ``node`` read after the loop before rebinding (rest of enclosing blocks
+    and next iterations of enclosing loops); nothing outside ``root`` is known.
+    """
     after = statements_after(root, node)
     if after is None:
         return set()
@@ -343,10 +307,7 @@ def bare_axes(sub: ast.Subscript, idx: str) -> set[int]:
 
 
 def written_partition_consistent(body: ast.AST, idx: str, written: set[str]) -> bool:
-    """A parallel loop on ``idx`` partitions each written array along ONE axis. If
-    ``idx`` indexes a written array on two DIFFERENT axes across its accesses
-    (``A[i, j]`` written but ``A[j, i]`` read -- an in-place transpose), the
-    per-iteration regions overlap and the iterations are not independent."""
+    """A parallel loop on ``idx`` partitions each written array along one axis; ``idx`` indexing a written array on two different axes (in-place transpose) overlaps iterations."""
     axes: dict = {}
     for n in walk_nodes(body):
         if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id in written:
@@ -355,15 +316,11 @@ def written_partition_consistent(body: ast.AST, idx: str, written: set[str]) -> 
 
 
 def loop_is_parallel_safe(node: ast.AST, root: ast.AST | None = None) -> bool:
-    """Conservatively decide whether ``for idx in range(...)`` can run in parallel
-    (independent iterations) without changing results. Errs toward serial: any
-    pattern not proven independent returns False. Scalar reductions / carried
-    scalars are rejected here -- they are handled by :func:`loop_reduction`.
-
-    ``root`` is the tree the loop sits in. With it, a body scalar that is read after the loop
-    (:func:`scalars_live_after`) also keeps the loop serial: only the LAST iteration's value is
-    numpy's, and a parallel schedule leaves an arbitrary thread's. Without it only the
-    never-read-in-the-body case (:func:`assigns_a_live_out_scalar`) is caught."""
+    """Conservatively decide whether ``for idx in range(...)`` has independent iterations (errs
+    serial). Scalar reductions/carried scalars are rejected here (:func:`loop_reduction` handles
+    them). With ``root``, a body scalar read after the loop (:func:`scalars_live_after`) keeps
+    the loop serial.
+    """
     if not (isinstance(node, ast.For) and is_range_for(node)):
         return False
     idx = loop_index(node)
@@ -410,10 +367,7 @@ def call_leaf(func: ast.AST) -> str | None:
 
 
 def reduction_op(value: ast.AST, acc: str) -> str | None:
-    """If ``value`` combines the accumulator ``acc`` with one other term under an
-    OpenMP-expressible associative operator, return the clause operator
-    ('+', '*', 'max', 'min'); else None. Recognizes ``acc + x`` / ``acc * x``
-    (either operand order) and ``max(acc, x)`` / ``np.maximum(acc, x)`` / min."""
+    """If ``value`` combines accumulator ``acc`` with one term under +, *, max or min, return that operator, else None (recognises max/np.maximum/min and either operand order)."""
     if isinstance(value, ast.BinOp) and isinstance(value.op, (ast.Add, ast.Mult)):
         left_acc, right_acc = reads_acc(value.left, acc), reads_acc(value.right, acc)
         # Exactly one operand must be the BARE accumulator and the other independent of it.
@@ -442,11 +396,9 @@ def reads_acc(node: ast.AST, acc: str) -> bool:
 
 
 def loop_reduction(node: ast.AST) -> tuple[str, str] | None:
-    """If ``node`` is a ``for`` loop whose ONLY cross-iteration dependence is a
-    single scalar accumulator combined under an OpenMP-expressible operator
-    (+, *, max, min), return ``(op, acc_name)`` for a ``reduction(op:acc)``
-    clause; else None. Every array write must be iteration-independent, so the
-    accumulator is the sole race a reduction clause must cover."""
+    """If ``node`` is a for loop whose only cross-iteration dependence is one scalar accumulator under
+    +, *, max or min, return ``(op, acc_name)``; every array write must be iteration-independent.
+    """
     if not (isinstance(node, ast.For) and is_range_for(node)):
         return None
     idx = loop_index(node)
@@ -508,9 +460,7 @@ def accumulator_reset(body: ast.AST, acc: str) -> bool:
 
 
 def accumulator_observed(body: ast.AST, acc: str) -> bool:
-    """Whether the accumulator's LIVE value is read outside its own combine. Captured each iteration
-    (``s = s + a[i]; out[i] = s`` -- a prefix scan) or otherwise read, a ``reduction(op:acc)`` clause
-    would hand out racy per-thread partials, not the running value."""
+    """Whether the accumulator's live value is read outside its own combine (prefix scan); a reduction clause would hand out racy partials."""
     combine_loads: set[int] = set()
     for n in walk_nodes(body):
         combines = (isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id == acc) or (
@@ -554,12 +504,8 @@ def any_parallelizable_loop(tree: ast.AST) -> bool:
 
 def range_step_sign(step_node: ast.AST | None) -> int | None:
     """+1 / -1 when a ``range()`` step's sign is decidable from the AST alone, else ``None``.
-
-    ``None`` means the sign is a RUNTIME fact: the emitted C/Fortran loop then needs a
-    ternary-guarded direction (not a canonical OpenMP loop form), and the direction cannot be
-    baked in. A textual ``startswith("-")`` on the emitted step is only right for a literal: with
-    ``s = -1`` held in a variable the text is ``s``, so C would emit a forward loop that runs zero
-    times and Fortran would adjust the inclusive bound the wrong way and overrun it."""
+    ``None`` means the sign is a runtime fact needing a ternary-guarded loop direction.
+    """
     if step_node is None:
         return 1
     if isinstance(step_node, ast.UnaryOp) and isinstance(step_node.op, ast.USub):
@@ -571,36 +517,12 @@ def range_step_sign(step_node: ast.AST | None) -> int | None:
 
 
 def collapsible_depth(node: ast.For) -> int:
-    """How many loop levels starting at ``node`` (inclusive) may share ONE
-    ``#pragma omp ... collapse(k)`` -- the largest ``k`` for which flattening the first ``k``
-    levels into a single iteration space is still provably sound. Always >= 1 (``node`` alone,
-    no ``collapse`` clause needed). The CALLER must already have proven ``node`` itself safe
-    (``loop_is_parallel_safe(node)`` -- this function does not re-check level 0).
-
-    ``collapse`` lets the runtime interleave iterations of every collapsed level across threads
-    in ANY order, not just serialize the inner levels within one outer iteration. So each
-    additional level ``L`` is only folded in when ALL of the following hold:
-
-    * **Perfectly nested** (OpenMP's canonical loop-nest form): the loop wrapping ``L`` has
-      NOTHING in its body but ``L`` itself -- ``len(body) == 1``. A sibling statement between
-      two loop headers (an accumulator init, a second loop) is exactly what already stops the
-      walk at conv2d_bias's inner reduction and gemm's ``acc = 0.0`` init below.
-    * **Rectangular**: ``L``'s ``range(...)`` bounds do not reference any loop variable already
-      in the collapsed group -- a bound that depends on an outer index (``range(i)``, a
-      triangular solve) makes the iteration space a non-rectangle, which plain ``collapse``
-      cannot express.
-    * **Canonical step**: ``L``'s step sign is known at compile time (:func:`range_step_sign`),
-      matching the same requirement already enforced on ``node`` itself by the caller.
-    * **Not a timestep loop** (:func:`is_timestep_loop`) -- defensive; in practice a timestep
-      bound already fails one of the checks above.
-    * **Independently safe on ITS OWN index**: ``loop_is_parallel_safe(L)`` (not
-      :func:`loop_reduction` -- a level whose only safety comes from a reduction is deliberately
-      excluded, so ``collapse`` never has to reason about a reduction spanning more than one
-      dimension; the reduction loop still gets its own correct ``reduction(op:acc)`` clause,
-      just not folded into an outer ``collapse``). Checking the OUTER index alone is NOT
-      enough here: a write like ``A[i, i]`` is safe to reorder over ``i`` but not over an inner
-      ``j`` that never appears in it, and that hazard only shows up when ``j`` is checked as
-      its own index against the same body.
+    """Largest ``k >= 1`` for which collapsing the first ``k`` loop levels starting at ``node`` into
+    one ``#pragma omp ... collapse(k)`` iteration space is provably sound. The caller must already
+    have proven ``node`` itself safe. Each further level must be perfectly nested (single-statement
+    body), rectangular (bounds independent of collapsed loop variables), have a compile-time
+    canonical step, not be a timestep loop, and be independently ``loop_is_parallel_safe`` on its
+    own index; levels safe only via a reduction are excluded.
     """
     depth = 1
     collapsed_names = {loop_index(node)}

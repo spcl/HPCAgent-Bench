@@ -1,7 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The per-push rotation of a slow set: a push sweeps :data:`PER_PUSH` members picked by its commit, so every member
-runs within ``len(set)`` pushes; a dispatched run (``HPCAGENT_BENCH_E2E_SUBSET=0``) and a local run sweep them all."""
+runs within ``len(set)`` pushes; a dispatched run (``HPCAGENT_BENCH_E2E_SUBSET=0``) and a local run sweep them
+all."""
 
 import functools
 import os
@@ -41,7 +42,7 @@ def rotated(members: Iterable[str]) -> list[str]:
 def kept[Member](members: Sequence[Member], subset: Iterable[str], key: Callable[[Member], str] = str) -> list[Member]:
     """``members``, or on a push's slice the fixed ``subset`` of them (by ``key``). A subset is chosen from the CI
     history (the cases that failed in any run from 2026-10-14 to 11-26) and, among cases that drive the same code,
-    keeps the hardest: one that passes leaves little an easier one could catch. A dispatched run sweeps every member."""
+    keeps the hardest: one that passes leaves little an easier one could catch."""
     if not per_push():
         return list(members)
     names = frozenset(subset)

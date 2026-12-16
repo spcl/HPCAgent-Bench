@@ -1,18 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One OpenMP runtime per process: the counter and the image linker and gate.
-
-A second runtime in one process (libgomp beside libomp, or two libgomp files) cannot see the
-enclosing parallel region, so OpenBLAS inside a numba prange thread opens a team per caller. The
-counter reads realpaths out of ``/proc/self/maps``; ``containers/images/lib/one_openmp.sh`` links every
-libgomp copy to the compiler's (the gnu context); ``containers/images/lib/openmp_gate.py one`` proves one is
-mapped. The other families' runtimes live in their own contexts: tests/test_omp_context.py and
-tests/test_omp_context_gate.py.
-
-The ``integration`` tests build and load real libraries in fresh processes. They need gcc, numpy,
-scipy and numba, which every image (containers/images/verify_image.py runs this file in each) and the
-CI unit and integration jobs carry; they FAIL where those are missing.
-"""
+"""One OpenMP runtime per process: the counter and the image linker and gate. A second runtime in one process
+(libgomp beside libomp, or two libgomp files) cannot see the enclosing parallel region."""
 
 import importlib.util
 import os
@@ -70,8 +59,8 @@ def test_one_file_reached_through_two_symlinks_is_one_runtime(tmp_path: pathlib.
     ids=["libomp", "nvhpc", "wheels-hashed-libgomp-of-its-own"],
 )
 def test_libgomp_and_libomp_are_two_runtimes(tmp_path: pathlib.Path, second: str) -> None:
-    """libgomp and any other runtime file (libomp, NVHPC's libnvomp, a wheel's hashed libgomp that is its own file, not
-    a link to the system one) are two runtimes."""
+    """libgomp and any other runtime file (libomp, NVHPC's libnvomp, a wheel's hashed libgomp that is its own file,
+    not a link to the system one) are two runtimes."""
     gomp, other = touch(tmp_path / "usr" / "libgomp.so.1.0.0"), touch(tmp_path / second)
     found = openmp_runtimes.runtimes_in_maps("\n".join(maps_line(p) for p in (gomp, other)))
     assert found == tuple(sorted((str(gomp), str(other))))
@@ -205,8 +194,8 @@ def llvm_environment(variant: str, tmp_path: pathlib.Path) -> dict:
 def test_every_image_builds_the_llvm_variants_with_runpath_and_clang_only_where_openmp_is_reached(
     image: str, tmp_path: pathlib.Path
 ) -> None:
-    """RPATH is searched before LD_LIBRARY_PATH: spack's default would pin every variant to the libomp of
-    the llvm it was built with, whatever context the child runs in."""
+    """RPATH is searched before LD_LIBRARY_PATH: spack's default would pin every variant to the libomp of the llvm it
+    was built with, whatever context the child runs in."""
     variant = LLVM_ENV_VARIANT[image]
     assert f"RUN sh /omp_llvm_env.sh {variant} " in agent_stage(image), "the image runs the shared script"
     env = llvm_environment(variant, tmp_path)
@@ -215,8 +204,8 @@ def test_every_image_builds_the_llvm_variants_with_runpath_and_clang_only_where_
     packages = env["packages"]
     assert packages["blas"]["require"] == ["openblas"], "a spack BLAS provider left open picks MKL from the image"
     assert packages["lapack"]["require"] == ["openblas"]
-    # beverin 800980: 'mpich@4 +fortran' let spack build a second MPICH with flang, whose configure failed;
-    # beverin 802925: the installed hash could not be reused, so the gnu MPICH is an external the env cannot rebuild
+    # beverin 800980: 'mpich@4 +fortran' let spack build a second MPICH with flang, whose configure failed; beverin
+    # 802925: the installed hash could not be reused.
     assert packages["mpi"]["require"] == ["mpich"]
     assert packages["mpich"] == {
         "buildable": False,
@@ -327,8 +316,8 @@ def run_gate(*args: str) -> subprocess.CompletedProcess[str]:
 
 @pytest.mark.integration
 def test_numpy_scipy_numba_prange_and_a_gcc_openmp_library_map_one_runtime() -> None:
-    """One fresh process: numpy, scipy, a numba prange whose threads call np.dot, and a ``gcc -fopenmp``
-    library. Exactly one OpenMP runtime realpath is mapped. Runs in every image's verify step and in CI."""
+    """One fresh process: numpy, scipy, a numba prange whose threads call np.dot, and a ``gcc -fopenmp`` library.
+    Exactly one OpenMP runtime realpath is mapped."""
     done = run_gate("--optional")
     assert done.returncode == 0, done.stdout + done.stderr
     assert "one OpenMP runtime mapped" in done.stdout
@@ -347,8 +336,7 @@ def test_the_scan_flags_a_gnu_view_library_that_linked_libomp_through_a_libgomp_
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """ROCm ships ``/opt/rocm/llvm/lib/libgomp.so -> libomp.so``; with that directory on spack's link path a
-    ``gcc -fopenmp`` library (fftw's ``libfftw3_omp``) recorded ``NEEDED libomp.so``. The gnu scan reads the
-    image view and names it."""
+    ``gcc -fopenmp`` library (fftw's ``libfftw3_omp``) recorded ``NEEDED libomp.so``."""
     rocm = tmp_path / "rocm" / "llvm" / "lib"
     rocm.mkdir(parents=True)
     (tmp_path / "stub.c").write_text("int omp_stub(void) { return 0; }\n")
@@ -390,8 +378,8 @@ def test_the_scan_flags_a_gnu_view_library_that_linked_libomp_through_a_libgomp_
     assert any(str(victim.resolve()) in line and "libomp.so" in line for line in findings), findings
 
 
-#: A DaCe program whose FFT lowers to FFTW3 and whose matmul to OpenBLAS, the two OpenMP-threaded libraries
-#: a canon kernel links, then the runtimes mapped in that process.
+#: A DaCe program whose FFT lowers to FFTW3 and whose matmul to OpenBLAS, the two OpenMP-threaded libraries a canon
+#: kernel links, then the runtimes mapped in that process.
 DACE_LIBRARIES_PROBE = """
 import numpy as np
 import dace
@@ -422,9 +410,8 @@ runtimes.assert_single_runtime(runtimes.mapped_runtimes(), "a DaCe FFTW3 + OpenB
 
 @pytest.mark.integration
 def test_a_dace_program_on_fftw3_and_openblas_maps_one_runtime(tmp_path: pathlib.Path) -> None:
-    """A canon kernel loads its FFTW and OpenBLAS into the grading process: they run on the one runtime the
-    kernel's gcc ``-fopenmp`` code does (the image's fftw ``_omp`` libraries once mapped libomp beside it).
-    FAILS where FFTW3 or OpenBLAS is not installed: every image carries both."""
+    """A canon kernel loads its FFTW and OpenBLAS into the grading process: they run on the one runtime the kernel's
+    gcc ``-fopenmp`` code does (the image's fftw ``_omp`` libraries once mapped libomp beside it)."""
     probe = tmp_path / "dace_libraries_probe.py"  # a file: DaCe reads the program's source
     probe.write_text(DACE_LIBRARIES_PROBE)
     done = subprocess.run(
@@ -460,7 +447,7 @@ print(probe.to_sdfg().compile().filename)
 def test_a_dace_library_the_framework_builds_carries_no_rpath(tmp_path: pathlib.Path) -> None:
     """DaCe links its stub with the C++ driver, whose own runtime directory a spack gcc writes as an rpath: written
     as DT_RPATH it beats the context's LD_LIBRARY_PATH and loads that driver's libgomp beside the context's
-    runtime. :func:`pin_host_compiler` links it with ``--enable-new-dtags``, so no DT_RPATH is left."""
+    runtime. :func:`pin_host_compiler` links it with ``--enable-new-dtags``."""
     probe = tmp_path / "dace_runpath_probe.py"  # a file: DaCe reads the program's source
     probe.write_text(DACE_RUNPATH_PROBE)
     done = subprocess.run(
@@ -481,9 +468,8 @@ def test_a_dace_library_the_framework_builds_carries_no_rpath(tmp_path: pathlib.
 @pytest.mark.integration
 @pytest.mark.skipif(shutil.which("clang") is None, reason="clang absent: images and CI carry it, where this test runs")
 def test_clang_compiles_the_pragma_away_under_the_libgomp_spelling(tmp_path: pathlib.Path) -> None:
-    """``-fopenmp=libgomp`` links libgomp but emits no OpenMP code: clang generates ``__kmpc_*`` calls only
-    for libomp/libiomp5, so the loop runs serial with no diagnostic. That is why the llvm family gets its
-    own OpenMP context (libomp, hpcagent_bench/openmp/context.py) instead of being pointed at libgomp."""
+    """``-fopenmp=libgomp`` links libgomp but emits no OpenMP code: clang generates ``__kmpc_*`` calls only for
+    libomp/libiomp5, so the loop runs serial with no diagnostic."""
     src = tmp_path / "p.c"
     src.write_text(PARALLEL_C)
     counts = {}
@@ -497,8 +483,8 @@ def test_clang_compiles_the_pragma_away_under_the_libgomp_spelling(tmp_path: pat
     assert counts == {"-fopenmp=libomp": True, "-fopenmp=libgomp": False}
 
 
-#: A kernel that NEEDs both the OpenMP runtime and BLAS: the library shape whose rpath once pinned the gnu
-#: OpenBLAS (and through it libgomp) in the llvm context.
+#: A kernel that NEEDs both the OpenMP runtime and BLAS: the library shape whose rpath once pinned the gnu OpenBLAS (and
+#: through it libgomp) in the llvm context.
 BLAS_OPENMP_C = (
     "double cblas_ddot(int n, const double *x, int incx, const double *y, int incy);\n"
     "double kern(const double *x, int n) {\n  double s = 0.0;\n"
@@ -524,8 +510,7 @@ def judge_built_library(tmp_path: pathlib.Path, compiler: str | None = None) -> 
 @pytest.mark.integration
 def test_the_judge_writes_every_rpath_as_runpath(tmp_path: pathlib.Path) -> None:
     """DT_RPATH is searched BEFORE LD_LIBRARY_PATH, so it would override the OpenMP context's runtime; the judge's
-    link writes DT_RUNPATH, which the context's LD_LIBRARY_PATH precedes. A RUNPATH serves the library's own
-    NEEDED entries only, so the library must still load with every dependency of its dependencies."""
+    link writes DT_RUNPATH, which the context's LD_LIBRARY_PATH precedes."""
     lib = judge_built_library(tmp_path)
     dynamic = subprocess.run(["readelf", "-d", str(lib)], capture_output=True, text=True, check=True).stdout
     assert "(RUNPATH)" in dynamic, dynamic

@@ -1,11 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Parse generated ``*_dace.py`` files through the DaCe frontend and print a JSON verdict each, one kernel per
-process (the child of :mod:`tests.test_dace_frontend_validity`).
-
-    python -m tests.dace_parse_probe <path>      # one kernel
-    python -m tests.dace_parse_probe --serve     # fork server on stdin/stdout
-"""
+process (the child of :mod:`tests.test_dace_frontend_validity`). python -m tests.dace_parse_probe <path> # one
+kernel python -m tests.dace_parse_probe --serve # fork server on stdin/stdout"""
 
 import contextlib
 import importlib
@@ -27,8 +24,6 @@ REPO = paths.ROOT
 IMPL_POSTFIXES = ("_dace_gpu", "_dace_cpu", "_dace")
 
 #: Seconds to wait for a killed child to be reaped before leaving it to the server's next wait.
-#: SIGKILL cannot be caught, so this only ever elapses for a process stuck in an uninterruptible
-#: wait, and the server must not join it there -- that is the hang the timeout exists to end.
 REAP_GRACE_S = 5.0
 
 
@@ -40,12 +35,8 @@ def program_name(path: pathlib.Path) -> str:
 
 
 def bind_precision() -> None:
-    """Give the framework module a precision before any generated impl is imported.
-
-    dc_float is module-level None until a framework binds a precision (dace_framework.set_datatype).
-    Every generated impl annotates with it, so without this the whole corpus fails at import with
-    "NoneType is not subscriptable" -- a harness artifact that would read as a frontend verdict.
-    """
+    """Give the framework module a precision before any generated impl is imported. dc_float is module-level None
+    until a framework binds a precision (dace_framework.set_datatype)."""
     import dace
 
     from hpcagent_bench.frameworks import dace_framework
@@ -55,21 +46,19 @@ def bind_precision() -> None:
 
 
 def parse_path(path: pathlib.Path) -> dict:
-    """The verdict for ONE program, in THIS process. Returns rather than raises: every failure mode
-    of the frontend is an answer this gate wants, including the ones that would end the process."""
+    """The verdict for ONE program, in THIS process. Returns rather than raises: every failure mode of the frontend
+    is an answer this gate wants, including the ones that would end the process."""
     rec = {"file": path.name, "kernel": path.parent.name}
     try:
         rec["file"] = str(path.relative_to(REPO))
         module = importlib.import_module(".".join(path.relative_to(REPO).with_suffix("").parts))
         members = modules.members(module)
-        # The generator names its kernel program: the stem does not (tsvc_2_s000 -> s000, gemm ->
-        # kernel), and a module with kept helpers holds several programs, so neither the stem nor
-        # "the sole program" finds it.
+        # The generator names its kernel program: the stem does not (tsvc_2_s000 -> s000, gemm -> kernel), and a module
+        # with kept helpers holds several programs.
         prog = members.get(members.get("__hpcagent_bench_program__", ""), members.get(program_name(path)))
         if prog is None:
-            # Unnamed and unmatched: a kept helper is emitted above the kernel so a callee is
-            # defined before its call site, so the kernel is the LAST program -- parsing it
-            # parses every helper it reaches.
+            # Unnamed and unmatched: a kept helper is emitted above the kernel so a callee is defined before its call
+            # site, so the kernel is the LAST program -- parsing it parses every helper it reaches.
             programs = [v for v in members.values() if type(v).__name__ == "DaceProgram"]
             prog = programs[-1] if programs else None
         if prog is None:
@@ -86,12 +75,8 @@ def parse_path(path: pathlib.Path) -> dict:
 
 
 def parse_in_child(path: pathlib.Path, budget_s: float) -> dict:
-    """Fork, parse ``path`` in the child, and answer within ``budget_s`` whatever the child does.
-
-    The child gets a session of its own so a timeout kills whatever it started too, and its stdout
-    is redirected before it imports anything: a generated impl that prints at import would
-    otherwise land in the middle of this server's JSONL protocol and be read as the verdict.
-    """
+    """Fork, parse ``path`` in the child, and answer within ``budget_s`` whatever the child does. The child gets a
+    session of its own."""
     verdict_r, verdict_w = os.pipe()
     started = time.monotonic()
     with tempfile.TemporaryFile(mode="w+") as noise:
@@ -132,11 +117,8 @@ def parse_in_child(path: pathlib.Path, budget_s: float) -> dict:
 
 
 def read_until(fd: int, deadline: float) -> bytes | None:
-    """Everything the child wrote before EOF, or ``None`` if the deadline passed first.
-
-    The verdict is a few hundred bytes -- well under the pipe buffer -- so the child never blocks
-    in ``write`` waiting for this reader, and a child that is still parsing writes nothing at all.
-    """
+    """Everything the child wrote before EOF, or ``None`` if the deadline passed first. The verdict is a few hundred
+    bytes -- well under the pipe buffer."""
     chunks: list[bytes] = []
     while True:
         remaining = deadline - time.monotonic()
@@ -170,12 +152,8 @@ def reap(pid: int) -> int:
 
 
 def serve() -> int:
-    """Answer ``<budget_seconds> <path>`` lines on stdin with one JSON verdict line each.
-
-    The protocol keeps a DUP of the real stdout and points fd 1 at stderr for everything else, so a
-    library that greets the world at import -- or a generated impl that prints from module scope --
-    cannot land a line in the middle of the JSONL the sweep is reading.
-    """
+    """Answer ``<budget_seconds> <path>`` lines on stdin with one JSON verdict line each. The protocol keeps a DUP of
+    the real stdout and points fd 1 at stderr for everything else, so a library that greets the world at import."""
     channel = os.fdopen(os.dup(1), "w")
     os.dup2(2, 1)
     bind_precision()

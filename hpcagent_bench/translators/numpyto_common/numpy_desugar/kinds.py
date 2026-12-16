@@ -185,11 +185,9 @@ def dtype_position_kind(dt: ast.expr, dtypes: dict[str, str], calls: CallKinds =
 
 
 def call_kind(value: ast.Call, dtypes: dict[str, str], calls: CallKinds = NO_CALLS) -> str | None:
-    """Kind of a call the numpy-attribute rules of :func:`dtype_kind` do not cover.
-
-    A module helper returns its proven kind. Builtin ``max``/``min`` return one operand UNPROMOTED, so only
-    operands of one kind give a kind. ``np.linalg.norm``/``eigvalsh`` are real for any input,
-    ``np.tensordot`` promotes its operands, ``np.eye`` defaults to float."""
+    """Kind of a call not covered by :func:`dtype_kind`: module helper returns its kind; builtin
+    max/min unpromoted (one kind only); norm/eigvalsh real; tensordot promotes; eye float.
+    """
     f = value.func
     if isinstance(f, ast.Name):
         if f.id in calls.values:
@@ -383,10 +381,7 @@ def assigned_kinds(
 
 
 def tuple_element_kinds(value: ast.expr, dtypes: dict[str, str], calls: CallKinds) -> list[str | None] | None:
-    """Per-element kinds of a value unpacked into a tuple target; ``None`` for a value of no known arity.
-
-    A tuple literal gives each element's kind, a helper its proven element kinds, and ``eigh`` real
-    eigenvalues with eigenvectors of its operands' kind promoted to at least float."""
+    """Per-element kinds of a value unpacked into a tuple target, or None if arity unknown; handles tuple literals, helper returns, and eigh (real w, promoted U)."""
     if isinstance(value, (ast.Tuple, ast.List)):
         if any(isinstance(elt, ast.Starred) for elt in value.elts):
             return None
@@ -579,12 +574,10 @@ def retract_assumptions(seen: dict[KindSlot, set[str | None]], assumed: dict[Kin
 
 
 def module_kind_tables(tree: ast.Module, kernel_name: str, kernel_kinds: dict[str, str]) -> dict[str, dict[str, str]]:
-    """Dtype-KIND tables of the kernel and every top-level helper, kinds carried across calls.
-
-    A helper parameter takes the kind its argument has at EVERY call site; a helper's return (per element of
-    a returned tuple) the kind of every ``return``. Cycles resolve optimistically: each slot is first assumed
-    from its known sites, then every assumption a round does not reproduce exactly is retracted until none
-    is. What survives reproduces itself from the kernel's declared kinds; everything else stays unknown."""
+    """Dtype-kind tables of the kernel and every top-level helper, kinds carried across calls.
+    Parameter kinds come from every call site; return kinds from every return. Cycles resolve
+    optimistically then retract unreproduced assumptions.
+    """
     funcs = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
     arities = {name: arity for name, fn in funcs.items() if (arity := return_arity(returned_values(fn))) is not None}
     module = KindModule(funcs, kernel_name, kernel_kinds, helper_sites(tree, funcs), arities)
@@ -642,11 +635,10 @@ def observe_helper_calls(
 def infer_param_kinds(
     funcs: list[ast.FunctionDef], kernel_name: str, kernel_kinds: dict[str, str]
 ) -> dict[str, dict[str, str]]:
-    """Per-function dtype-KIND seeds across helper boundaries, iterated to a fixpoint.
-
-    A helper parameter takes the kind every call site passes (sites that disagree or cannot be typed leave it
-    unknown); a name bound to a helper call takes that helper's return kind. Only call sites the kernel
-    reaches are read: numba compiles nothing else, and an unreached helper's untyped argument would veto."""
+    """Per-function dtype-kind seeds across helper boundaries, iterated to a fixpoint: parameter
+    kind from every reachable call site (disagree/unknown -> unknown), call results inherit the
+    helper's return kind.
+    """
     by_name = {fn.name: fn for fn in funcs}
     reachable = reachable_functions(funcs, kernel_name)
     seeds: dict[str, dict[str, str]] = {fn.name: {} for fn in funcs}

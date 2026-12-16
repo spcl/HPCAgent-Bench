@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The inference role serves a model snapshot only once every safetensors shard is whole (job 807005: SGLang read
-shards snapshot_download had returned and stopped on "incomplete metadata, file not fully covered"). The check lives
-in run_cluster.sh's snapshot heredoc, which runs on the inference image's python (no hpcagent_bench there)."""
+shards snapshot_download had returned and stopped on "incomplete metadata, file not fully covered")."""
 
 import ast
 import json

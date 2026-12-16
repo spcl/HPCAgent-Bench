@@ -118,12 +118,11 @@ def allowed_endpoints(services: Iterable[str], environ: Mapping[str, str] = os.e
 
 
 def unrelayable(urls: Iterable[str], environ: Mapping[str, str] = os.environ) -> str | None:
-    """Why the setup's policy cannot serve these service URLs (the judge, the model endpoint), None when it can.
+    """Why the setup's policy cannot serve these service URLs, None when it can.
 
-    An isolating policy relays plain ``http://`` endpoints only, so a hosted ``https://`` model cannot be reached
-    from an isolated worker. Asked by the launch script and by the driver before either waits on a service: the
-    refusal is one message at the start of the job, not one failed agent after another. A misspelled policy or
-    allowlist raises ``ValueError`` here, for the same reason."""
+    Isolating policies relay plain ``http://`` endpoints only, so a hosted ``https://`` model is unreachable.
+    Called by the launch script and driver before waiting on services so the refusal is one message up front;
+    a misspelled policy or allowlist raises ``ValueError``."""
     policy = current(environ)
     extra_endpoints(environ)
     if not policy.isolated:

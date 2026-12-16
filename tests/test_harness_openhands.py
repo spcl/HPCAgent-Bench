@@ -1,11 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The OpenHands harness's own uv project and lock (``agent/harness/openhands``) and its stdio MCP client.
-
-The agent package pins mcp >= 2.3 for the benchmark's MCP server while openhands-sdk 1.58.2 resolves
-fastmcp 3, and so mcp < 2, so the harness venv is synced from its own lock like TileLang's overlay and
-never from the ``harness-`` groups: static checks here, the client against the real server this
-interpreter can start, and the built venv where ``launch_venv.sh`` made one (network)."""
+"""The OpenHands harness's own uv project and lock (``agent/harness/openhands``) and its stdio MCP client."""
 
 import asyncio
 import datetime
@@ -53,8 +48,8 @@ def hook() -> str:
 
 
 def test_the_openhands_project_stays_out_of_the_agent_package() -> None:
-    """The own project and a ``harness-`` group are two ways to the same venv: the group would drag the
-    agent package's mcp >= 2.3 into a lock openhands-sdk cannot sign, so exactly one exists."""
+    """The own project and a ``harness-`` group are two ways to the same venv: the group would drag the agent
+    package's mcp >= 2.3 into a lock openhands-sdk cannot sign, so exactly one exists."""
     agent = tomllib.loads((ROOT / "agent" / "pyproject.toml").read_text(encoding="utf-8"))
     assert "harness-openhands" not in agent.get("dependency-groups", {})
     data = project()
@@ -66,9 +61,8 @@ def test_the_openhands_project_stays_out_of_the_agent_package() -> None:
 
 
 def test_the_workspace_lock_stays_single_mcp() -> None:
-    """The agent package's lock carries one mcp, 2.3 or later, and no OpenHands stack: dual 1.x/2.x
-    support was removed again, so only the OpenHands project's own lock may hold an older one. fastmcp
-    is no marker of that stack any more: 4.x (a dependency of harbor) is built on mcp 2.x."""
+    """The agent package's lock carries one mcp, 2.3 or later, and no OpenHands stack: dual 1.x/2.x support was
+    removed again."""
     root = lock(ROOT / "uv.lock")
     assert int(locked(root, "mcp")["version"].partition(".")[0]) >= 2
     assert locked(root, "mcp")["version"] >= "2.3"
@@ -77,8 +71,8 @@ def test_the_workspace_lock_stays_single_mcp() -> None:
 
 
 def test_the_openhands_lock_freezes_the_project_at_the_repos_lock_revision() -> None:
-    """The image's pinned uv reads revision <root lock's>: a newer revision fails ``uv sync --frozen`` at
-    launch, hours after anyone edited the project."""
+    """The image's pinned uv reads revision <root lock's>: a newer revision fails ``uv sync --frozen`` at launch,
+    hours after anyone edited the project."""
     openhands = lock(PROJECT / "uv.lock")
     assert openhands["revision"] == lock(ROOT / "uv.lock")["revision"]
     assert locked(openhands, "openhands-sdk")["version"] == "1.58.2"
@@ -89,8 +83,8 @@ def test_the_openhands_lock_freezes_the_project_at_the_repos_lock_revision() -> 
 
 
 def test_the_read_timeout_spells_each_mcp_generation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``ClientSession``'s ``read_timeout_seconds`` takes seconds on mcp 2.x and a ``timedelta`` on the
-    1.x the OpenHands venv resolves; the runner is the only client that may see either."""
+    """``ClientSession``'s ``read_timeout_seconds`` takes seconds on mcp 2.x and a ``timedelta`` on the 1.x the
+    OpenHands venv resolves; the runner is the only client that may see either."""
     monkeypatch.setattr(run_openhands.importlib.metadata, "version", lambda _name: "1.30.0")
     assert run_openhands.read_timeout(5) == datetime.timedelta(seconds=5)
     monkeypatch.setattr(run_openhands.importlib.metadata, "version", lambda _name: "2.3.0")
@@ -98,8 +92,8 @@ def test_the_read_timeout_spells_each_mcp_generation(monkeypatch: pytest.MonkeyP
 
 
 def test_a_browser_tool_is_named_under_a_closed_network_policy_and_passed_under_open() -> None:
-    """The runner registers a terminal and a file editor; the project's lock still carries the SDK's browser
-    package, so an agent that is to have no web is checked for the tools actually offered."""
+    """The runner registers a terminal and a file editor; the project's lock still carries the SDK's browser package,
+    so an agent that is to have no web is checked for the tools actually offered."""
     from hpcagent_agent.network_policy import AgentNetwork
 
     offered = ["terminal", "file_editor", "score", "submit", "browser_navigate", "Browser_click", "finish", "think"]
@@ -115,8 +109,8 @@ def mcp_major() -> int:
 
 
 def test_the_stdio_factory_imports_without_the_mcp_package() -> None:
-    """``mcp`` lives only in the OpenHands venv, so the factory's imports wait for the first handle: an
-    interpreter without the package still imports the module, and collection with it never breaks."""
+    """``mcp`` lives only in the OpenHands venv, so the factory's imports wait for the first handle: an interpreter
+    without the package still imports the module, and collection with it never breaks."""
     done = subprocess.run(
         [
             sys.executable,
@@ -133,8 +127,8 @@ def test_the_stdio_factory_imports_without_the_mcp_package() -> None:
 
 
 def test_the_stdio_factory_builds_the_drivers_server_command_without_connecting(tmp_path: pathlib.Path) -> None:
-    """The handle is the launch parameters only: the driver's interpreter and its server module from the
-    mcp.json entry, with the entry's non-stdio transport keys dropped -- construction starts no process."""
+    """The handle is the launch parameters only: the driver's interpreter and its server module from the mcp.json
+    entry, with the entry's non-stdio transport keys dropped -- construction starts no process."""
     entry = {
         "command": sys.executable,
         "args": ["-m", "hpcagent_agent.tools.mcp_server"],
@@ -149,8 +143,8 @@ def test_the_stdio_factory_builds_the_drivers_server_command_without_connecting(
 
 
 def agent_installed() -> bool:
-    """Whether the ``hpcagent-agent`` distribution is installed: the real MCP server reads its own version from
-    the package metadata when it starts, so a source tree on ``PYTHONPATH`` alone cannot start it."""
+    """Whether the ``hpcagent-agent`` distribution is installed: the real MCP server reads its own version from the
+    package metadata when it starts, so a source tree on ``PYTHONPATH`` alone cannot start it."""
     try:
         importlib.metadata.version("hpcagent-agent")
     except importlib.metadata.PackageNotFoundError:
@@ -167,9 +161,8 @@ def agent_installed() -> bool:
     reason="the real MCP server needs the hpcagent-agent package installed (it reads its version from the metadata)",
 )
 def test_an_openhands_client_lists_the_bench_tools(tmp_path: pathlib.Path) -> None:
-    """The runner's stdio client lists the core tools of the real server this interpreter starts: the
-    server runs on the driver's interpreter, so a client that cannot list its tools ends the attempt at
-    the runner's probe, before the SDK's first model call."""
+    """The runner's stdio client lists the core tools of the real server this interpreter starts: the server runs on
+    the driver's interpreter."""
     config = tmp_path / "mcp.json"
     config.write_text(
         json.dumps(
@@ -191,8 +184,8 @@ def test_an_openhands_client_lists_the_bench_tools(tmp_path: pathlib.Path) -> No
     reason="the openhands venv is synced at container launch from its own lock (network); none here",
 )
 def test_the_openhands_venv_pins_mcp_1_without_the_bench() -> None:
-    """The harness venv's mcp is 1.x, it imports the runner's common module through the launch hook's .pth,
-    and it cannot import the bench: the driver's judge stack stays out of the agent's clients."""
+    """The harness venv's mcp is 1.x, it imports the runner's common module through the launch hook's .pth, and it
+    cannot import the bench: the driver's judge stack stays out of the agent's clients."""
     probe = (
         "import importlib.metadata, importlib.util\n"
         "import hpcagent_agent.harness.runner_common\n"

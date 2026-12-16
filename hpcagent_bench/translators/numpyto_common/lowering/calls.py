@@ -24,18 +24,9 @@ __all__ = [
 
 
 class AstypeRewriter(ast.NodeTransformer):
-    """Lower ``<expr>.astype(<dtype>)`` on ANY receiver (not just a bare
-    Name, which ``MethodCallRewriter`` is limited to) into the cast form the
-    emitters already handle.
-
-    * ``x.astype(np.int32)`` / ``x.astype(np.float64)`` / ``x.astype("int64")``
-      -> ``np.int32(x)`` -- a per-element cast that the emitters render as a
-      C/Fortran cast (integer targets truncate, matching numpy).
-    * ``x.astype(other.dtype)`` -> ``x`` -- a cast to *another array's* dtype is
-      realised by the destination's declared dtype on store, so it drops to the
-      receiver (the frontend already read the ``.astype`` for dtype inference).
-      This is what makes ``(labels[:, None] == ids).astype(X.dtype)`` (kmeans)
-      and ``(level == d).astype(np.int64)`` (bfs) lowerable.
+    """Lower ``<expr>.astype(<dtype>)`` on any receiver: to ``np.<dtype>(x)`` for a dtype literal,
+    or to ``x`` for ``x.astype(other.dtype)`` (the destination's declared dtype performs the cast
+    on store).
     """
 
     __slots__ = ("array_dtypes", "default_float")
@@ -44,10 +35,8 @@ class AstypeRewriter(ast.NodeTransformer):
         #: ``{array_name: dtype}`` so ``(cmp).astype(X.dtype)`` can resolve
         #: ``X.dtype`` to a concrete cast when the receiver is logical.
         self.array_dtypes = array_dtypes or {}
-        #: What an UNTYPED array is: every other pass reads one as the kernel's float, so a
-        #: ``.astype(tmp.dtype)`` off an intermediate resolves to the same thing rather than
-        #: dropping the cast (fv3_dycore's y stage casts off ``q_advected_x``, which carries no
-        #: recorded dtype).
+        #: What an untyped array reads as: every pass assumes kernel float, so ``.astype(tmp.dtype)``
+        #: off an intermediate resolves to the same thing.
         self.default_float = default_float
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
@@ -65,21 +54,15 @@ class AstypeRewriter(ast.NodeTransformer):
         elif isinstance(dt, ast.Constant) and isinstance(dt.value, str):
             name = dt.value  # "float64" etc.
         if name is None:
-            # ``other.dtype``: normally the destination's declared dtype
-            # realises the cast, so we drop to the receiver. BUT a comparison /
-            # boolean receiver leaves a LOGICAL value -- Fortran cannot store it
-            # into / sum it as the REAL destination (kmeans' one-hot
-            # ``(labels == ids).astype(X.dtype)``). Resolve the source array's
-            # dtype and emit the concrete cast so the merge(1, 0, cond) path
-            # fires and the destination is declared REAL.
+            # ``other.dtype``: normally the destination's declared dtype performs the cast, so drop to
+            # the receiver. But a comparison/boolean receiver is LOGICAL (Fortran cannot store/sum it
+            # as REAL), so resolve the source dtype and emit the concrete cast.
             bitwise = (isinstance(recv, ast.BinOp) and isinstance(recv.op, (ast.BitAnd, ast.BitOr, ast.BitXor))) or (
                 isinstance(recv, ast.UnaryOp) and isinstance(recv.op, (ast.Not, ast.Invert))
             )
-            # A bitwise combination of masks (fv3_xppm's ``(smt5 | smt5_m1).astype(q.dtype)``) is as
-            # LOGICAL as the comparisons it joins; its operands are locals, so their dtype is not in
-            # this table yet and the receiver's own shape is the only evidence. Dropping the cast
-            # left Fortran multiplying REAL(8) by LOGICAL(1). ``& | ^ ~`` reject floats in numpy, so
-            # the operand is boolean or integer either way and the concrete cast is right for both.
+            # A bitwise combination of masks (``(smt5 | smt5_m1).astype(q.dtype)``) is logical like its
+            # operands (``& | ^ ~`` reject floats); drop-to-receiver would multiply REAL by LOGICAL in
+            # Fortran, so emit the concrete cast.
             if (
                 (isinstance(recv, (ast.Compare, ast.BoolOp)) or bitwise)
                 and isinstance(dt, ast.Attribute)
@@ -100,12 +83,9 @@ class AstypeRewriter(ast.NodeTransformer):
 
 
 def match_reshape(node: ast.expr) -> tuple[ast.expr, list[ast.expr]] | None:
-    """If ``node`` is a reshape call (method ``X.reshape(shape...)`` OR func
-    ``np.reshape(X, shape)``), return ``(base_expr, shape_elts)`` -- the array
-    being reshaped and the list of shape AST elements. Else ``None``.
-
-    Both the single-tuple (``X.reshape((a, b))``) and the varargs
-    (``X.reshape(a, b)``) method spellings are accepted."""
+    """If ``node`` is a reshape call (method single-tuple or varargs, or ``np.reshape``), return
+    ``(base_expr, shape_elts)``; else None.
+    """
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "reshape"):
         return None
     recv = node.func.value
@@ -156,11 +136,8 @@ class ReshapeMethodRewriter(ast.NodeTransformer):
 FFT_FNS = {"fftn": (False, True), "ifftn": (True, True), "fft": (False, False), "ifft": (True, False)}
 
 
-#: numpy free-function aliases that are exact synonyms of a name the
-#: translator already lowers. Normalising them at the AST level means the whole
-#: downstream machinery (expander, shape derivation, hoister) is reused with no
-#: duplication. ``permute_dims`` is the array-API spelling of ``transpose``
-#: (both take ``(a, axes)``); ``amax``/``amin`` are the long names of max/min.
+#: numpy free-function aliases that are exact synonyms of already-lowered names
+#: (``permute_dims`` -> transpose, ``amax``/``amin`` -> max/min).
 NP_FUNC_ALIASES: dict[str, str] = {
     "permute_dims": "transpose",
     "permute": "transpose",
@@ -186,18 +163,10 @@ class NpAliasRewriter(ast.NodeTransformer):
 
 
 class ConditionalNoneAllocRewriter(ast.NodeTransformer):
-    """``X = <expr> if cond else None`` (and the mirror ``X = None if cond else <expr>``)
-    -> ``X = <expr>``.
-
-    An array that is a value in one branch and ``None`` in the other is a
-    CONDITIONALLY-ALLOCATED buffer (QE vexx_k's ``deexx``; an ML optional
-    residual/bias accumulator). The backends have no ``None``, and a *valid* kernel
-    only reads ``X`` where it was allocated -- reading it on the ``None`` branch would be a
-    ``None``-index error -- so unconditionally taking the allocated branch is sound: the
-    extra buffer is written/read only under the same guard, and is otherwise never
-    observed. Left untouched when ``X`` is later tested with ``is None`` / ``is not None``
-    (there its None-ness is observable, so allocating unconditionally would flip the
-    guard); that case is the separate is-None allocation-check handling."""
+    """``X = <expr> if cond else None`` (and mirror) -> ``X = <expr>`` when ``X`` is never tested
+    with ``is None``: unconditionally allocating is sound because a valid kernel only reads ``X``
+    where it was allocated. Left untouched when ``X`` is tested for None-ness.
+    """
 
     __slots__ = ("_none_checked",)
 
@@ -264,17 +233,9 @@ class MatmulCallRewriter(ast.NodeTransformer):
 
 
 class ScalarTimesMatmulRewriter(ast.NodeTransformer):
-    """Restructure ``alpha * A @ B`` so the matmul hoister can fire.
-
-    Python parses ``alpha * A @ B`` left-to-right as ``(alpha * A) @ B``;
-    the matmul's left operand is a BinOp not a Name, so the hoister
-    rejects it. We rewrite the assignment to lift ``alpha * A`` into a
-    per-element scaled-copy temp first; the next pass then matmuls the
-    temp with B.
-
-    Triggered only when the assignment LHS is a slice / Subscript --
-    the typical gemm / k2mm shape. The IR's shape table tells us
-    A's shape so we can declare the temp.
+    """Restructure ``alpha * A @ B`` (parsed ``(alpha * A) @ B``) by lifting ``alpha * A`` into a
+    per-element scaled-copy temp so the matmul hoister fires. Only when the LHS is a
+    slice/Subscript.
     """
 
     __slots__ = ("counter", "pre_stmts", "shape_table", "temps")
@@ -366,10 +327,8 @@ class EnumerateZipRewriter(ast.NodeTransformer):
         it = node.iter
         pair = pair_names(node.target)
         if isinstance(it, ast.Call) and isinstance(it.func, ast.Name):
-            # ``for m, w in enumerate((a, b, c), start=s):`` over a LITERAL/const
-            # sequence (the finite-difference-stencil idiom ``enumerate(_CW)``):
-            # unroll to straight-line ``m = s+i; w = <elt i>; <body>`` blocks so the
-            # element values are compile-time constants (an axis/shift a roll needs).
+            # ``for m, w in enumerate(<const seq>, start=s)`` over a literal/const sequence: unroll
+            # into straight-line assignments so elements are compile-time constants.
             if (
                 it.func.id == "enumerate"
                 and it.args
@@ -412,22 +371,16 @@ class EnumerateZipRewriter(ast.NodeTransformer):
 
 
 class TransposeRewriter(ast.NodeTransformer):
-    """Normalize both transpose spellings to the ``np.transpose(A[, axes])``
-    function form so the single ``expand_transpose`` path serves every spelling:
-
-    * the property ``A.T`` -> ``np.transpose(A)``;
-    * the method ``A.transpose()`` / ``A.transpose(axes)`` / ``A.transpose(1, 0)``
-      -> ``np.transpose(A[, (axes)])`` (the varargs ints are packed into a tuple).
+    """Normalize ``A.T`` and ``A.transpose([axes|varargs])`` to ``np.transpose(A[, axes_tuple])``
+    for the single ``expand_transpose`` path.
     """
 
     __slots__ = ("sparse_names",)
 
     def __init__(self, sparse_names: set[str] | None = None) -> None:
-        #: Logical sparse matrices whose ``A.T`` / ``A.transpose()`` must stay a
-        #: transpose ATTRIBUTE/method -- the sparse matmul hoister turns ``A.T @
-        #: x`` into a transpose SpMV on A's own buffers (CSR<->CSC). Densifying it
-        #: via np.transpose would index the sparse buffers as a dense 2-D matrix
-        #: (wrong + uncompilable).
+        #: Logical sparse matrices whose ``A.T``/``A.transpose()`` must stay a transpose
+        #: attribute/method: the sparse matmul hoister turns ``A.T @ x`` into a transpose SpMV on
+        #: A's buffers (CSR<->CSC); densifying would index sparse buffers as dense.
         self.sparse_names = set(sparse_names or ())
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
@@ -450,10 +403,8 @@ class TransposeRewriter(ast.NodeTransformer):
             # Rayleigh-Ritz symmetriser) or another array-valued call. Anything else
             # (a scalar attribute chain) is left intact.
             return node
-        # ``<array-expr>.T`` -> ``np.transpose(<array-expr>)``. The call hoister
-        # materialises a non-Name argument (the matmul) into a temp before
-        # ``expand_transpose`` lowers it, so the transpose never survives as an
-        # attribute the per-element scalarizer would misapply.
+        # ``<array-expr>.T`` -> ``np.transpose(...)``; a non-Name argument is materialised into a
+        # temp by the call hoister before ``expand_transpose`` lowers it.
         return ast.Call(
             func=numpy_attribute("transpose"),
             args=[base],

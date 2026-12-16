@@ -207,21 +207,13 @@ def family_param_ranks(
 
 
 def desugar_for_python_backend(source: str, kir: KernelIR, backend: str | None = None) -> str:
-    """Rewrite ``source`` so numba/dace can compile it.
+    """Rewrite ``source`` so numba/dace can compile it: unsupported numpy ops expanded into
+    plain loops/broadcasts, constants folded/unrolled, locals SSA-renamed. Every function is
+    processed with its own rank table; pattern-guarded, so unchanged when nothing fires.
 
-    Expands numpy ops they don't support (batched ``@``/``np.matmul``, ``np.pad``, ``np.einsum``,
-    ``np.fft.*``, ``np.mgrid``, axis reductions, ufunc.outer, multi-array fancy gather, ``np.ix_``
-    writes, 2-D boolean-mask assignment, ...) into plain loops/broadcasts/``np.where``, folds and
-    unrolls constant comprehensions, and SSA-renames reassigned locals. Every function in the module
-    is processed, each with its own rank table seeded from the kernel arrays (kir) or from inferred
-    call-site param ranks. Every pass is pattern-guarded; ``source`` returns byte-for-byte unchanged
-    when none fire.
-
-    ``backend`` selects the target's native-``np.linalg`` capability: an op it implements natively
-    (numba/dace do cholesky/solve/inv) is left verbatim; one it lacks is
-    lowered to explicit loops. ``None`` lowers no linalg. A capability can be partial:
-    :data:`LOWER_SOLVE_RHS_RANKS` lowers the ``solve`` right-hand-side ranks a nominally-native
-    backend cannot expand."""
+    ``backend`` selects the target's native ``np.linalg`` capability; ``None`` lowers no
+    linalg. :data:`LOWER_SOLVE_RHS_RANKS` lowers the solve ranks a backend cannot expand.
+    """
     lower_solve_rhs_ranks = LOWER_SOLVE_RHS_RANKS.get(backend, frozenset())
     tree = ast.parse(source)
     changed = False

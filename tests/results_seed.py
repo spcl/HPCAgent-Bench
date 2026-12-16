@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What a test writes into a results DB when the judge's own path is beside the point: one
-grade of an episode, its setup and run recorded first."""
+"""What a test writes into a results DB when the judge's own path is beside the point: one grade of an episode, its
+setup and run recorded first."""
 
 import contextlib
 import pathlib
@@ -38,8 +38,8 @@ def grade(
     device_source: str | None = None,
     **values: results_schema.Value,
 ) -> int:
-    """One ``kind`` grade of episode ``label`` (its setup the label's prefix, a C CPU setup unless ``setup``
-    says otherwise), its host ``source`` and ``device_source`` stored when given; returns the grade id."""
+    """One ``kind`` grade of episode ``label`` (its setup the label's prefix, a C CPU setup unless ``setup`` says
+    otherwise), its host ``source`` and ``device_source`` stored when given; returns the grade id."""
     pathlib.Path(db).parent.mkdir(parents=True, exist_ok=True)
     who = setup or results_db.Setup(record_identity.setup_of(label), "c", "cpu")
     with contextlib.closing(results_schema.open_db(db)) as conn:
@@ -73,11 +73,8 @@ DROPPED_TABLES: dict[str, str] = {
 
 
 def as_version(db: Path, version: int) -> None:
-    """Make the file ``db`` one of user_version ``version``: drop every column :data:`migrate.ADDED` gave since,
-    and create, empty, every table a later version dropped (:data:`migrate.DROPPED`).
-
-    SQLite drops a table's last column by cutting its stored CREATE text back to the nearest comma, which can sit in
-    one of schema.sql's comments; the stored text of each table loses its comments first, its columns unchanged."""
+    """Make the file ``db`` one of user_version ``version``: drop every column :data:`migrate.ADDED` gave since, and
+    create, empty, every table a later version dropped (:data:`migrate.DROPPED`)."""
     with contextlib.closing(sqlite3.connect(db)) as conn:
         conn.create_function("uncommented", 1, lambda sql: re.sub(r"--[^\n]*", "", sql), deterministic=True)
         conn.execute("PRAGMA writable_schema = ON")

@@ -2,13 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Each LLM runner, as a real process against a stub model server: a call whose connection dies ends the leg as a
 resumable ``api_timeout``, ``--resume-prompt`` re-sends exactly the cut-off request plus the resume message, and
-``usage.jsonl`` holds each completed call once, split into its four disjoint counts.
-
-The stub answers a leg's requests in order; :data:`DROP` is a request whose response dies mid-body, and it keeps
-dropping every retry the client's SDK makes. A runner whose SDK is not installed in this interpreter is skipped:
-each runs in its own venv (``agent/pyproject.toml``'s ``harness-<name>`` groups), where CI's integration[0] runs
-this file once per runner.
-"""
+``usage.jsonl`` holds each completed call once, split into its four disjoint counts."""
 
 import http.server
 import importlib.util

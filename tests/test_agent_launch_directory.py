@@ -1,12 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""An agent step runs from a per-job launch directory and loads its tools from the payload bound at launch.
-
-Binding all of experiments/ into the agent container would expose every setup's .env and problems
-file beside run_cluster.sh and agent_driver.py. stage_agent_launch copies only what the step executes, and agent_driver.py takes its tools, packets and prompts from
-``$HPCAGENT_BENCH_AGENT_DIR`` (the checkout's agent, bound by the launcher) instead of probing for
-a copy baked into the image. The shell function is cut out of the shipped script and run as-is.
-"""
+"""An agent step runs from a per-job launch directory and loads its tools from the payload bound at launch."""
 
 import ast
 import os
@@ -68,8 +62,8 @@ def staged_checkout(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]
 
 
 def test_the_launch_directory_holds_what_an_agent_step_executes_and_nothing_else(tmp_path: pathlib.Path) -> None:
-    """A file staged here is readable by every agent of the job; another setup's .env or problems file
-    names kernels and treatments this setup must not see."""
+    """A file staged here is readable by every agent of the job; another setup's .env or problems file names kernels
+    and treatments this setup must not see."""
     scripts = tmp_path / "experiments"
     scripts.mkdir()
     for name in (*launch_files(), ".env.other-setup", "problems-other-setup.jsonl", "submit-other.sh"):
@@ -83,10 +77,8 @@ def test_the_launch_directory_holds_what_an_agent_step_executes_and_nothing_else
 
 
 def test_restaging_the_same_job_replaces_the_launch_directory(tmp_path: pathlib.Path) -> None:
-    """A requeued job stages again over its earlier, read-only launch directory (fused setups/ included): the
-    restage must exit 0 and leave the directory complete, with every file read-only. A read-only setups/ once made
-    the second attempt's rm -rf fail (EACCES) and killed the job before any agent work. A restage without a problems
-    file leaves none behind."""
+    """A requeued job stages again over its earlier, read-only launch directory (fused setups/ included): the restage
+    must exit 0 and leave the directory complete, with every file read-only."""
     scripts = tmp_path / "experiments"
     scripts.mkdir()
     for name in launch_files():
@@ -125,16 +117,16 @@ def test_restaging_the_same_job_replaces_the_launch_directory(tmp_path: pathlib.
 
 
 def test_only_the_batch_shell_stages_the_launch_env() -> None:
-    """Staging is not safe to race (one rm -rf, one rename), so no role step may reach it: every
-    --vllm-node, --judge-node and --agent-node invocation exits before the one staging call."""
+    """Staging is not safe to race (one rm -rf, one rename), so no role step may reach it: every --vllm-node,
+    --judge-node and --agent-node invocation exits before the one staging call."""
     script = RUN_CLUSTER.read_text()
     assert script.count('    stage_agent_launch "${ENV_FILE}"') == 1
     assert script.index('case "${1:-}" in\n    --vllm-node)') < script.index('    stage_agent_launch "${ENV_FILE}"')
 
 
 def test_every_file_the_agent_step_reaches_beside_itself_is_staged() -> None:
-    """A file the agent step opens next to run_cluster.sh or agent_driver.py that is missing from the
-    launch directory fails only on a compute node, minutes into a job."""
+    """A file the agent step opens next to run_cluster.sh or agent_driver.py that is missing from the launch
+    directory fails only on a compute node, minutes into a job."""
     staged = set(launch_files())
     shell_refs = set(re.findall(r"\$\{SCRIPT_DIR\}/([\w.-]+)", shell_function("run_agent_node")))
     python_refs = set()
@@ -195,8 +187,8 @@ def test_the_driver_reads_the_payload_the_launcher_bound(
 
 
 def test_a_read_only_snapshot_env_is_staged_with_its_problems_line(tmp_path: pathlib.Path) -> None:
-    """Every job gets a read-only snapshot as its env (env_layers.sh snapshot_env). Copied with its
-    mode, the staged .env refused the PROBLEMS_FILE line and the job died at launch."""
+    """Every job gets a read-only snapshot as its env (env_layers.sh snapshot_env). Copied with its mode, the staged
+    .env refused the PROBLEMS_FILE line and the job died at launch."""
     env_file = tmp_path / "snapshot.env"
     env_file.write_text("SETUP=setup-c\n")
     env_file.chmod(0o400)

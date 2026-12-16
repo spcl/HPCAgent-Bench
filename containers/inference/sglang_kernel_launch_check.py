@@ -1,17 +1,11 @@
 #!/usr/bin/env python3
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Launch the kernels an SGLang serve reaches on the visible GPU and compare them with torch.
+"""Launch SGLang kernels on the visible GPU and compare outputs with torch.
 
-verify_image.py only imports, and importing sgl_kernel loads common_ops.so without launching a
-kernel: an image whose device code targets another gfx arch passes it and fails at the first forward.
-Run inside the image on a GPU node:
-
-    python3 sglang_kernel_launch_check.py
-
-Checks sgl_kernel.silu_and_mul and, when importable, the triton causal_conv1d_fn the GDN backend uses,
-each at bf16 and fp32 against an fp32 torch reference. Exit status is the number of failed checks;
-every failure names its op.
+Imports alone load common_ops.so without launching, so a wrong gfx arch passes import checks and fails
+at the first forward. Usage: python3 sglang_kernel_launch_check.py (on a GPU node).
+Checks sgl_kernel.silu_and_mul and triton causal_conv1d_fn at bf16/fp32; exit status is failed-check count.
 """
 
 import dataclasses

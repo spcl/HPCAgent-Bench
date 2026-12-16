@@ -1,19 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A tool that refuses must say so on the wire, not only in prose.
-
-`docs/extending/skills-and-tools.md` states the contract: "Return a dict and report a failure as
-`{"ok": False, "error": ...}`, which the server marks `isError`." Two consumers read exactly that
-key and nothing else:
-
-    mcp_server.py           "isError": response.get("ok") is False
-    hpcagent_bench_tool.py  return 1 if response.get("ok") is False else 0
-
-So a refusal that carries a beautifully worded ``error`` but no ``ok`` is delivered to the agent as
-a SUCCESS, and exits 0 on the CLI surface -- which is the only surface the shell-only harnesses
-(mini-SWE) has. `submit`'s single-submission guard did exactly this: an agent
-that submitted twice was told "this episode is over" in a result its harness read as fine.
-"""
+"""A tool that refuses must say so on the wire, not only in prose."""
 
 import ast
 import pathlib

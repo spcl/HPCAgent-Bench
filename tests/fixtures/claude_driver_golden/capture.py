@@ -107,8 +107,8 @@ def as_json(value: object) -> object:
 
 
 def load_driver(path: pathlib.Path) -> types.ModuleType:
-    """The driver package executed anew under the current environment (``path`` names its entry module); the
-    conftest executes it once more after the test, so whatever :func:`set_in_driver` set does not leak."""
+    """The driver package executed anew under the current environment (``path`` names its entry module); the conftest
+    executes it once more after the test, so whatever :func:`set_in_driver` set does not leak."""
     assert path.stem == "agent_driver", path
     return fresh("agent_driver")
 
@@ -191,8 +191,8 @@ def accepts_flag(binary: str, flag: str) -> bool:
 
 
 def stable_cost_record(record: dict[str, object]) -> dict[str, object]:
-    """``tokens.json`` with its clock readings marked: the stamp differs every run, its presence and
-    the 0 that says there is none do not."""
+    """``tokens.json`` with its clock readings marked: the stamp differs every run, its presence and the 0 that says
+    there is none do not."""
     marked = {}
     for key, value in record.items():
         # A run the CLI never closed is timed by the driver's clock, not by the transcript.

@@ -37,20 +37,15 @@ def expand_transpose(
     shape_table: dict[str, tuple[str, ...]],
     kwargs: list[ast.keyword] | None = None,
 ) -> list[ast.stmt]:
-    """``out = np.transpose(A[, axes])`` -> nested per-element copy. Supports any
-    rank N >= 1 with an explicit perm (Tuple/List of int constants, positional or
-    ``axes=``); without one, defaults to reversing the axes. Output is a fresh
-    array (already declared by the pre-pass harvester), copied element-by-element
-    through the permuted index map.
+    """``out = np.transpose(A[, axes])`` -> nested copy; any rank N>=1 with explicit perm tuple/list
+    of int constants or reversed default.
     """
     a = first_name(args)
     if a is None:
         raise NotImplementedError("np.transpose needs Name first arg")
     if isinstance(target, ast.Name) and target.id == a.id:
-        # ``tap = np.moveaxis(tap, -1, 1)`` -- the permutation writes back into the buffer it is
-        # reading. Element by element that overwrites source cells before they are read, so the
-        # result is neither the input nor the permutation. Refuse rather than emit it: a wrong
-        # answer that compiles is worse than a kernel that does not.
+        # ``tap = np.moveaxis(tap, -1, 1)`` writes back into the buffer it reads; per-element
+        # lowering would overwrite source cells before they are read. Refuse.
         raise NotImplementedError(f"np.transpose permutes {a.id!r} into itself; give the result its own name")
     shape = shape_table.get(a.id)
     if not shape:
@@ -116,11 +111,9 @@ def expand_moveaxis(
     shape_table: dict[str, tuple[str, ...]],
     kwargs: list[ast.keyword] | None = None,
 ) -> list[ast.stmt]:
-    """``out = np.moveaxis(a, source, destination)`` -> ``np.transpose(a, perm)`` with
-    ``perm`` numpy's own algorithm (drop axis ``source``, reinsert it at ``destination``
-    among the rest). Reuses the transpose loop-lowering like ``expand_swapaxes``.
-    Scalar ``source``/``destination`` only (constant ints); the tuple form of the numpy
-    API is rare enough in this corpus to decline rather than support here."""
+    """``out = np.moveaxis(a, source, destination)`` -> ``np.transpose(a, perm)`` with numpy's
+    algorithm; constant int scalar source/destination only.
+    """
     a = first_name(args)
     if a is None:
         raise NotImplementedError("np.moveaxis needs a Name first arg")
@@ -195,11 +188,9 @@ def expand_take(
     shape_table: dict[str, tuple[str, ...]],
     kwargs: list[ast.keyword] | None = None,
 ) -> list[ast.stmt]:
-    """``out = np.take(a, idx[, axis=k])`` -> a gather loop nest. With ``axis=k``,
-    the k-th axis is indexed by 1-D ``idx`` (out's k-th extent = idx's length),
-    other axes copied straight through: ``out[.., t, ..] = a[.., idx[t], ..]``
-    (the ML embedding lookup). Without ``axis``, the flat take needs a 1-D
-    source: ``out[t] = a[idx[t]]``."""
+    """``np.take(a, idx[, axis=k])`` -> gather loop; with axis k index that axis by 1-D idx; without
+    axis flat take requires 1-D source.
+    """
     a = first_name(args)
     idx = args[1] if len(args) >= 2 else None
     if a is None or not isinstance(idx, ast.Name):
@@ -241,9 +232,7 @@ def expand_flip(
     shape_table: dict[str, tuple[str, ...]],
     kwargs: list[ast.keyword] | None = None,
 ) -> list[ast.stmt]:
-    """``out = np.flip(A[, axis])`` -> reverse-order copy. Without ``axis`` EVERY axis is
-    reversed (numpy's default); with ``axis=k`` only that axis. N-D: a loop nest over the
-    shape where each flipped axis index ``i`` reads ``extent - 1 - i`` from the source."""
+    """``out = np.flip(A[, axis])`` -> reverse-order copy; without axis every axis reversed; flipped axes index ``extent - 1 - i``."""
     a = first_name(args)
     if a is None:
         raise NotImplementedError("np.flip needs Name arg")
@@ -307,10 +296,8 @@ def expand_roll(
         raise NotImplementedError("np.roll axis must be a literal int")
     iters = [f"__rl{i}" for i in range(n)]
     extent = const_or_name(shape[axis])
-    # roll shifts element i to i+shift, so out[i] sources from a[i-shift]. The
-    # double mod ``((i - shift) % ext + ext) % ext`` keeps the index in [0, ext)
-    # for a negative shift too (C/Fortran ``%`` keeps the dividend's sign, so a
-    # bare mod could go negative -> OOB read).
+    # roll shifts i to i+shift, so out[i] reads a[i-shift]; double mod keeps the index in
+    # [0, ext) for negative shift too (C/Fortran ``%`` keeps dividend sign).
     src_axis = ast.BinOp(
         left=ast.BinOp(
             left=ast.BinOp(

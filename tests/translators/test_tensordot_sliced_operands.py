@@ -1,20 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``np.tensordot`` over a SLICED / partially-indexed operand.
-
-conv2d's tap loop contracts a slice of the input against a partially-indexed
-weight tile::
-
-    output += np.tensordot(input[:, ki:ki + H_out, kj:kj + W_out, :], weights[ki, kj], axes=([3], [0]))
-
-Neither operand is a bare ``Name``: the first is a Subscript with two
-non-trivial Slice bounds, the second drops two leading axes via scalar
-indices. Before this fix ``contraction_result_extent`` required both tensordot
-operands to be bare Names, so ``derive_output_shape`` returned ``None``, the
-call hoister left ``np.tensordot(...)`` buried in the AST, and the call reached
-the emitter unexpanded (``NotImplementedError: call to np.tensordot not
-supported``). ``expand_tensordot`` itself also rejected non-Name operands.
-"""
+"""``np.tensordot`` over a SLICED / partially-indexed operand."""
 
 import ast
 
@@ -32,8 +18,7 @@ def unparse_(stmts: list[ast.Assign | ast.For]) -> str:
 
 
 def test_expand_tensordot_materializes_non_name_operands() -> None:
-    # Unit-level: expand_tensordot spills each non-Name operand into a __td_ scratch buffer and
-    # contracts those.
+    # Unit-level: expand_tensordot spills each non-Name operand into a __td_ scratch buffer and contracts those.
     a = ast.parse("x[:, ki:ki + H_out, kj:kj + W_out, :]", mode="eval").body
     b = ast.parse("w[ki, kj]", mode="eval").body
     shape_table = {"x": ("N", "H", "W", "Cin"), "w": ("K", "K", "Cin", "Cout")}
@@ -56,14 +41,6 @@ def test_expand_tensordot_materializes_non_name_operands() -> None:
 
 
 def test_an_axis_past_the_resolved_rank_declines_instead_of_crashing() -> None:
-    """A contracted axis outside the operand's rank means the rank we resolved is not the one the
-    kernel meant, so the sizer must report "unresolved", not raise.
-
-    cp2k_grid_integrate contracts axis 3 of an ``np.where`` result whose recorded shape is rank 3
-    (the broadcast against a 4-D operand never reached the shape table). The IndexError this used
-    to raise escaped the sizer and aborted three whole-corpus ABI sweeps before they could reach a
-    verdict -- a crash where the contract says ``None``.
-    """
     call = ast.parse("np.tensordot(g, a, axes=([3], [2]))", mode="eval").body
     assert iter_extent_of(call, {"g": ("5", "5", "5"), "a": ("3", "3", "5")}) is None
 

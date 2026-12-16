@@ -1,12 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Returning a transposed VIEW must materialize into a fresh output buffer.
-
-Two halves: (1) every transpose spelling desugars to the single ``np.transpose``
-function form (``TransposeRewriter``); (2) a returned transpose promotes to an
-output buffer with the reversed / permuted shape (``shape_from_transpose`` +
-the frontend return-promotion).
-"""
+"""Returning a transposed VIEW must materialize into a fresh output buffer."""
 
 import ast
 
@@ -25,9 +19,6 @@ def rewrite_(src: str, sparse: list[str] | tuple[()] = ()) -> str:
     return ast.unparse(tree)
 
 
-# desugar: every transpose spelling -> np.transpose(...)                       #
-
-
 @pytest.mark.parametrize(
     ("src", "expected"),
     [("y = x.T", "y = np.transpose(x)"), ("y = x.transpose((0, 2, 1))", "y = np.transpose(x, (0, 2, 1))")],
@@ -38,13 +29,10 @@ def test_transpose_spelling_desugars_to_np_transpose(src: str, expected: str) ->
 
 
 def test_sparse_transpose_not_densified() -> None:
-    # a sparse matrix's ``A.T`` / ``A.transpose()`` must stay a method so the
-    # SpMV hoister can flip CSR<->CSC on its own buffers.
+    # a sparse matrix's ``A.T`` / ``A.transpose()`` must stay a method so the SpMV hoister can flip CSR<->CSC on its own
+    # buffers.
     assert rewrite_("y = A.T @ x", sparse=["A"]) == "y = A.T @ x"
     assert rewrite_("y = A.transpose()", sparse=["A"]) == "y = A.transpose()"
-
-
-# frontend: a returned transpose promotes to an output buffer                  #
 
 
 def parse_(src: str, input_args: list[str], shapes: dict[str, str], syms: dict[str, int]) -> KernelIR:
@@ -88,17 +76,8 @@ def test_tuple_return_with_transpose_promotes_both_into_outputs() -> None:
     assert ("M", "N") in outs.values()
 
 
-# a permutation may not write into the buffer it reads                         #
-
-
 def test_transpose_into_its_own_source_is_refused() -> None:
-    """``tap = np.moveaxis(tap, -1, 1)`` reaches the expander as a transpose whose target IS its
-    source. The expansion is an element-by-element copy through a permuted index map, so writing it
-    back into the same buffer overwrites source cells before they are read: the result is neither
-    the input nor its permutation. The SSA pass normally renames the target first -- this is the
-    guard for when it does not, because the failure mode is a kernel that compiles and returns
-    wrong numbers rather than one that refuses.
-    """
+    """``tap = np.moveaxis(tap, -1, 1)`` reaches the expander as a transpose whose target IS its source."""
     target = ast.Name(id="tap", ctx=ast.Store())
     args = [
         ast.Name(id="tap", ctx=ast.Load()),

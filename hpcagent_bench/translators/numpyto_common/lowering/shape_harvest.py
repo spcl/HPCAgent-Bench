@@ -41,14 +41,10 @@ __all__ = [
 
 
 def branch_pin_(stmt: ast.stmt) -> tuple[dict[str, int], bool]:
-    """The zero-pin an ``if`` puts on one of its two sides, and whether that side is the TAKEN one.
+    """The zero-pin an ``if`` puts on one of its two sides, and whether that side is taken.
 
-    ``if padding:`` / ``if pa == 0:`` / ``if tail:`` guard the conv and running-max ports'
-    pad-or-alias pairs. Exactly one side of such a test runs with the scalar equal to zero, and
-    that is what makes ``h + 2 * padding`` and ``h`` one buffer rather than the two shapes the
-    rebinding guard refuses. Returns an empty pin for a test this cannot invert exactly: only a
-    bare name, ``name != 0``, ``name == 0`` and ``name > 0`` (whose false side is zero because an
-    extent knob is non-negative -- a negative padding describes no array).
+    Handles a bare name, ``name != 0``, ``name == 0`` and ``name > 0`` (false side zero because an
+    extent knob is non-negative); empty pin otherwise.
     """
     if not isinstance(stmt, ast.If):
         return {}, False
@@ -82,13 +78,8 @@ def shapes_agree_under(
     aliases: dict[str, str],
     shapes: dict[str, tuple[str, ...]],
 ) -> bool:
-    """Whether two shape token tuples denote the same extent once ``assume`` is substituted.
-
-    The pin goes in FIRST, then ``aliases``: one branch spells the extent with the kernel's own
-    dimension locals (``h`` off ``x.shape[2]``) and the other with the declared symbol
-    (``height``), so without the expansion ``h + 2 * 0`` and ``height`` compare unequal -- but the
-    pinned scalar is often an alias itself (``pad`` for ``(kernel_size - 1) // 2``), and expanding
-    it away first would leave the pin with nothing to bind.
+    """Whether two shape token tuples agree once ``assume`` is substituted. The pin goes in first,
+    then ``aliases`` (the pinned scalar may itself be an alias).
     """
     return all(
         shape_exprs_equal(
@@ -113,12 +104,8 @@ def ctor_shape_arg(call: ast.Call) -> ast.expr | None:
 
 
 def is_scalar_helper_call(node: ast.expr, scalar_helpers: set[str] | None) -> bool:
-    """Whether ``node`` calls a kernel helper emitted as a by-value SCALAR function.
-
-    Such a call is rank 0 whatever its arguments are. :func:`iter_extent_of` reads a call it does
-    not recognise as ELEMENTWISE and answers with the broadcast join of the arguments, which sizes
-    a reduction's scalar result like the array it reduces -- and the caller then broadcasts the
-    call over that buffer, one invocation per element.
+    """Whether ``node`` calls a helper emitted as a by-value scalar function (rank 0 regardless of
+    arguments; otherwise the extent falls back to argument broadcast).
     """
     return (
         scalar_helpers is not None
@@ -134,27 +121,14 @@ def harvest_local_shapes(
     dtype_table: dict[str, str] | None = None,
     scalar_helpers: set[str] | None = None,
 ) -> None:
-    """Pre-scan the body for ``name = np.<alloc>(...)`` and seed the
-    shape table with the inferred output shapes.
+    """Pre-scan the body for ``name = np.<alloc>(...)`` and seed the shape table with inferred
+    output shapes (constructor-like calls with deterministic output shape from args). Runs
+    before LibNodeRewriter so downstream passes see e.g. ``Q``'s shape at ``Q[:, k]``. Also
+    fills ``dtype_table`` from the constructor's ``dtype=`` kwarg when given.
 
-    Recognises ``zeros / empty / ones / zeros_like / empty_like`` and
-    ``np.copy / transpose / triu / flip / linalg.cholesky / outer`` --
-    any registered allocator-style call that has a deterministic
-    output shape from its args. Run before LibNodeRewriter so the
-    downstream call-hoister / scalarizer see ``Q``'s shape when
-    visiting ``Q[:, k]``.
-
-    Also populates ``dtype_table`` (if provided) with the dtype hint
-    from the constructor's ``dtype=`` kwarg, so the emitter can
-    declare ``X = np.zeros((N,), dtype=np.complex128)`` as
-    ``double _Complex X[N]``.
-
-    A ``Name = Name`` alias is applied only after a walk, so within that walk an expression reading
-    the alias has no extent for it and takes the extent of the operands it can resolve: the wrong
-    RANK whenever those are the lower-rank side (lenet's ``held = acc`` then ``held + bias`` came
-    back shaped like the rank-1 ``bias``, not the rank-4 activation). So an assignment that reads
-    an alias not yet resolved waits, and the walk repeats while it still resolves new names. A last
-    walk with nothing waiting answers for an alias whose source never resolves, as a single walk did.
+    A ``Name = Name`` alias waits until its source resolves, repeating the walk while new
+    names resolve, so an expression reading an alias never takes the lower-rank operand's
+    shape; one final walk answers unresolvable aliases.
     """
     aliased = alias_targets(tree)
     if aliased:
@@ -187,11 +161,9 @@ def harvest_walk(
 ) -> None:
     """One walk of :func:`harvest_local_shapes`: every assignment except one reading a ``waiting`` alias, then the
     aliases."""
-    # A name bound BOTH ways -- ``padded = x`` in one branch, ``padded = np.zeros(...)`` in the
-    # other -- must take the ALLOCATION's shape: the alias is derived, the allocation is the
-    # declaration, and the allocation is the larger of the two wherever the branch exists to avoid
-    # it (conv_standard_1d's zero-padded buffer). ast.walk is not source order, so aliases are
-    # deferred and applied only to targets no allocation claimed.
+    # A name bound both as alias (``padded = x``) and allocation (``padded = np.zeros(...)``)
+    # takes the ALLOCATION's shape; defer aliases so only unclaimed targets get them
+    # (ast.walk is not source order).
     aliases: list[tuple[str, str]] = []
     for stmt in walk_nodes(tree):
         if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
@@ -241,9 +213,7 @@ def harvest_eigh(target: ast.expr, call: ast.expr, shape_table: dict[str, tuple[
 
 
 def optional_constructor(rhs: ast.expr) -> ast.expr:
-    """``X = np.zeros(.., dtype=..) if cond else None`` (a buffer allocated only in one branch) read as
-    its constructor, so the local is typed and sized like a direct ``X = np.zeros(..)``: untyped, a
-    complex buffer would default to real, which C++ rejects at the complex accumulation."""
+    """``X = np.zeros(.., dtype=..) if cond else None`` read as its constructor so the local is typed and sized (untyped complex would default real)."""
     if isinstance(rhs, ast.IfExp):
         ctor = [b for b in (rhs.body, rhs.orelse) if isinstance(b, ast.Call)]
         none_br = [b for b in (rhs.body, rhs.orelse) if isinstance(b, ast.Constant) and b.value is None]
@@ -287,12 +257,8 @@ def harvest_assign(
         return
     if is_scalar_helper_call(rhs, scalar_helpers):
         return
-    # Last-ditch: a BinOp / UnaryOp / Compare / BoolOp / Subscript whose operands have known shapes
-    # mirrors the (broadcast / slice / gather) extent -- ``x = a + b``, a boolean mask, a gather local
-    # ``nb = neigh[:, j]`` -- so the downstream rewriters resolve ``arr[nb]`` to ``arr[nb[i]]``.
-    # ``ast.Call`` covers a method-form shape op the pre-normalise harvest sees before it becomes
-    # ``np.<fn>`` (``X = (Yf @ C).reshape(shp)``). An all-size-1 broadcast is a SCALAR local (see
-    # extent_is_scalar).
+    # Last-ditch shape mirroring for BinOp/UnaryOp/Compare/BoolOp/Subscript/Call expressions
+    # from operand shapes (broadcast/slice/gather); an all-size-1 broadcast is a scalar.
     if (
         isinstance(rhs, (ast.BinOp, ast.UnaryOp, ast.Compare, ast.BoolOp, ast.Subscript, ast.Call))
         and target_id not in shape_table
@@ -348,10 +314,9 @@ UNHANDLED = NotImplemented
 
 
 def counted_constructor_shape(attr: str, args: Sequence[ast.expr]) -> tuple[str, ...] | NotImplementedType | None:
-    """The shape a constructor states in its count arguments: ``np.eye(M[, N])`` -> ``(M, M | N)``,
-    ``np.linspace(start, stop, n)`` -> ``(n,)`` (numpy's default of 50 is refused by the expander),
-    ``np.arange(stop)`` -> ``(stop,)`` (None for the multi-argument form), ``np.identity(n)`` ->
-    ``(n, n)``; :data:`UNHANDLED` for anything else."""
+    """Shape from count args: eye(M[,N]) -> (M, M|N), linspace(...,n) -> (n,), arange(stop) -> (stop,),
+    identity(n) -> (n, n); :data:`UNHANDLED` otherwise.
+    """
     if attr == "eye" and args:
         first_tok = ast.unparse(args[0])
         return (first_tok, ast.unparse(args[1]) if len(args) >= 2 else first_tok)
@@ -366,9 +331,7 @@ def counted_constructor_shape(attr: str, args: Sequence[ast.expr]) -> tuple[str,
 
 
 def harvest_zeros_like(target_id: str, rhs: ast.Call, attr: str, shape_table: dict[str, tuple[str, ...]]) -> None:
-    """``np.zeros_like(other)`` -> other's shape; ``np.zeros((N, M))`` / ``np.ndarray(shape=(N, M))`` ->
-    the first positional arg or the ``shape=`` keyword: a tuple, a Name, an int, ``x.shape``, or a
-    scalar ``arr.shape[i]`` (or arithmetic over it) resolved like a shape-tuple element."""
+    """``np.zeros_like(other)`` -> other's shape; ``np.zeros((N,M))``/``np.ndarray(shape=...)`` from positional/shape kw (tuple, Name, int, ``x.shape`` or resolved ``arr.shape[i]`` arithmetic)."""
     if attr.endswith("_like") and rhs.args and isinstance(rhs.args[0], ast.Name):
         src_shape = shape_table.get(rhs.args[0].id)
         if src_shape:
@@ -406,23 +369,13 @@ def harvest_transpose(target_id: str, source: ast.Name, rhs: ast.Call, shape_tab
 
 
 def collect_dim_aliases(tree: ast.FunctionDef, array_names: set[str]) -> dict[str, str]:
-    """Map each DIMENSION local to its definition, for :func:`lib_nodes.dims_agree`.
+    """Map each dimension local to its definition, for :func:`lib_nodes.dims_agree`.
 
-    A kernel names its own dimensions off a parameter's shape -- ``batch, channels, h, w =
-    x.shape``, which the tuple desugar has already folded to ``batch = batch_size`` / ``channels =
-    embed_dim``. Those locals then spell shape tokens the ``init.shapes`` side spells with the
-    symbol, so two operands of one contraction disagree textually while denoting the same extent.
-
-    ``collect_inlined_scalar_defs`` with no prefix over-collects for this purpose: its
-    scalar-vs-array test is structural (a BinOp of Names looks like a dimension), so an ARRAY
-    expression -- vision_attention's ``resid = attn_out + tokens`` -- comes back as a candidate.
-    Substituting one into a shape token would be nonsense, so a name is kept only when neither it
-    nor any identifier it reads is a known array.
-
-    A ``.shape[i]`` read is the exception the filter must not eat: ``__inl91_c =
-    __inl8_y.shape[3]`` names an array precisely to read a DIMENSION off it, and it is the only
-    form swin's inlined stages have. Those reads are masked out before the array test and resolved
-    later, against the then-current shape table, by :func:`lib_nodes.substitute_dim_aliases`.
+    Dimension locals spelled off a parameter's shape (``batch = batch_size``) must be
+    recognised as aliases of the same extent. Unlike ``collect_inlined_scalar_defs``, keep a
+    name only when neither it nor any identifier it reads is a known array (a BinOp over
+    arrays is not a dimension). A ``.shape[i]`` read is masked out before the array test and
+    resolved later by :func:`lib_nodes.substitute_dim_aliases`.
     """
     candidates = collect_inlined_scalar_defs(tree, None)
     return {

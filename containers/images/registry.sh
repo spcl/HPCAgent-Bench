@@ -1,26 +1,14 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Move images between this machine and the registry, and make a verified candidate live.
-#
-#   registry.sh promote <role>... | --all     rename each role's verified candidate over its live name
-#   registry.sh push --check <role>... | --all  preflight only: sizes, flavor, tag, CVE report (nothing published)
-#   registry.sh push <role>... | --all        publish each role's live OCI archive as REGISTRY_REPO:<tag>
-#   registry.sh pull <role> [sha256:<digest>] import the role's tag (or a pinned digest) as its squashfs
-#   registry.sh scan <tag>... | --all          CVE report of each published tag, read from the registry
-#   registry.sh prune [--days N] <role>... | --all  remove unverified candidates and base-image copies idle N days (7)
-#
-# Roles, tags and file names come from images.env; --all means every role of this host's platform
-# (build_common.sh ce_platform) that has what the action needs. A push reads the OCI archive the build saved beside
-# the squashfs (ce_export_image): a squashfs is flattened and cannot stand in for one, and a push that
-# succeeded replaces the archive with a .pushed marker naming the tag and digest; a role whose marker names
-# its target counts as done, with or without --check. Credentials come only from the environment
-# (REGISTRY_USER, REGISTRY_TOKEN), never a file. Only the portable latest flavor is published: a native build
-# or a tag not ending in -latest is refused. The preflight writes a CVE report beside the archive when trivy
-# is on PATH (.scan.txt, its first line the digest); it informs and never refuses. `scan` reports on what users
-# pull: each tag as the registry serves it now, into CE_IMAGES/cve/<tag>.scan.txt (first line ref@digest) beside the
-# full trivy JSON; --all is every tag images.env names, the CPU roles for both architectures.
-# install_trivy.sh puts the pinned trivy in $HOME/.local/bin. registry.sbatch runs this on a compute node.
+# Manage images between this machine and the registry, and promote verified candidates to live names:
+#   registry.sh promote <role>... | --all                   rename verified candidate over live
+#   registry.sh push [--check] <role>... | --all            preflight / publish live OCI archive
+#   registry.sh pull <role> [sha256:<digest>]               import tag or digest as squashfs
+#   registry.sh scan <tag>... | --all                       CVE report of each published tag
+#   registry.sh prune [--days N] <role>... | --all          remove idle unverified candidates/base copies
+# Roles/tags come from images.env; --all is the host platform's roles. Credentials come only from the env
+# (REGISTRY_USER, REGISTRY_TOKEN). Only portable -latest images are published; native/tagged releases refused.
 set -Eeuo pipefail
 ulimit -c 0
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -189,9 +177,7 @@ PY
             printf '%s' "${REGISTRY_TOKEN}" | "${pm[@]}" login --username "${REGISTRY_USER}" --password-stdin \
                 "${REGISTRY_REPO%%/*}"
         fi
-        # OCI manifests, forced: podman would otherwise keep the source's docker v2s2 type. The push compresses
-        # the layers, so the registry's manifest digest differs from the local one: the marker records the
-        # registry's, which `registry.sh pull <role> <digest>` pins.
+        # Force OCI manifests (podman defaults to docker v2s2); record the registry digest in the marker.
         { "${pm[@]}" tag "${local_tag}" "${target}" \
             && "${pm[@]}" push --format oci --digestfile "${root}/pushed.digest" "${target}"; } || rc=1
         if [[ "${rc}" -eq 0 ]]; then
@@ -236,9 +222,7 @@ pull_one() {
     sha256sum "${out}" | tee "${out}.sha256"
     echo "PULLED ${out}; verify it (verify_image.sbatch) before an experiment mounts it"
 }
-# promote_one <role>: rename a verified candidate (and its sidecars and archive) over the live name. A rename is
-# atomic and a running job keeps the inode it mounted, so promoting over a mounted image is safe (ce_refuse_mounted
-# guards only the in-place writes: build, export, pull).
+# Rename verified candidate + sidecars/archive over live; rename is atomic, so mounted jobs keep their inode.
 promote_one() {
     local role="$1" cand live marker ext
     : "${CE_IMAGES:?set SCRATCH or CE_IMAGES}"

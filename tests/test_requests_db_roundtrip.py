@@ -50,8 +50,8 @@ from tests.results_seed import STAMP as GRADE_STAMP
 
 SETUP = "exp-model-c"
 KERNEL = "gemm"
-#: One operation of every relayout action, each optional field both set and left out somewhere, factors both
-#: as literals and as grid expressions. Structurally valid only: the database never runs a request.
+#: One operation of every relayout action, each optional field both set and left out somewhere, factors both as literals
+#: and as grid expressions.
 OPERATIONS: tuple[Operation, ...] = (
     Cast(array="u", to=Precision.FP32),
     Cast(array="v", to=Precision.BF16),
@@ -139,8 +139,8 @@ def test_the_empty_request_records_nothing(tmp_path: pathlib.Path) -> None:
 
 
 def test_the_rows_name_each_entry_in_request_order(tmp_path: pathlib.Path) -> None:
-    """A library, the grid and every operation are one row each; a cast, format or place keeps what it sets
-    in ``value``, a zip (no single array) leaves ``array`` empty."""
+    """A library, the grid and every operation are one row each; a cast, format or place keeps what it sets in
+    ``value``, a zip (no single array) leaves ``array`` empty."""
     db = tmp_path / "r.db"
     grade_id = recorded_grade(db, EVERY_KIND)
     with results_db.reading(db) as conn:
@@ -204,16 +204,16 @@ def test_a_malformed_request_is_refused_before_anything_is_written(tmp_path: pat
 
 
 def test_a_refused_call_records_only_a_valid_request() -> None:
-    """A refused call keeps a request that validates, as a graded call records it; a malformed one is left out
-    (its detail names what was wrong), so ``grades.requests`` always reads back."""
+    """A refused call keeps a request that validates, as a graded call records it; a malformed one is left out (its
+    detail names what was wrong), so ``grades.requests`` always reads back."""
     assert service_requests.refused_requests(EVERY_KIND.to_json()) == EVERY_KIND.recorded_json()
     assert service_requests.refused_requests({"operations": [{"action": "bogus"}]}) is None
     assert service_requests.refused_requests(None) is None
 
 
 def test_the_recorded_request_carries_its_version_and_an_unversioned_row_still_reads() -> None:
-    """``grades.requests`` is stamped ``"v"`` so a later change of relayout's request JSON can tell which shape a
-    row holds; a row written before the stamp (no ``"v"``) reads as the same request, a newer one is refused."""
+    """``grades.requests`` is stamped ``"v"`` so a later change of relayout's request JSON can tell which shape a row
+    holds; a row written before the stamp (no ``"v"``) reads as the same request, a newer one is refused."""
     recorded = json.loads(str(EVERY_KIND.recorded_json()))
     assert recorded.pop(requests_api.RECORDED_VERSION_KEY) == requests_api.RECORDED_VERSION
     assert recorded == EVERY_KIND.to_json()

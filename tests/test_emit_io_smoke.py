@@ -1,20 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The emit_io write path and its hand-override clobber guard.
-
-:func:`numpyto_common.emit_io.write_generated` owns the single "if a file with the
-canonical name already exists, use it; otherwise emit" rule. The clobber guard is the
-override branch: a file present WITHOUT a generation marker on its first line is a
-hand-written override and is never overwritten (``write_generated`` returns
-``"override"`` and leaves it byte-for-byte untouched); a file carrying the marker is
-auto-generated and is refreshed (``"ok"``).
-
-These tests pin that contract -- new write, refresh-of-generated, refuse-to-clobber-
-override, the subtle "a marker MENTIONED in a line-1 docstring is NOT a marker",
-DaCe-marker recognition, the C/Fortran comment leads, missing-path classification,
-and parent-dir creation. No toolchain is involved, so they always run; all writes are
-confined to ``tmp_path``.
-"""
+"""The emit_io write path and its hand-override clobber guard. :func:`numpyto_common.emit_io.write_generated` owns
+the single "if a file with the canonical name already exists, use it; otherwise emit" rule."""
 
 import pathlib
 
@@ -56,9 +43,7 @@ def test_writes_to_new_path_and_stamps_marker(tmp_path: pathlib.Path) -> None:
 )
 def test_hand_override_is_never_clobbered(tmp_path: pathlib.Path, original: str) -> None:
     """The clobber guard: a file present with an ordinary (non-marker) first line is a hand override --
-    ``write_generated`` refuses it and leaves the bytes untouched. A hand file whose line-1 docstring merely NAMES
-    the marker is no generated file either (the marker must follow a comment lead): the misclassification the
-    guard is written to avoid."""
+    ``write_generated`` refuses it and leaves the bytes untouched."""
     out = tmp_path / "gemm_numba.py"
     out.write_text(original)
     assert is_override(out)
@@ -70,8 +55,8 @@ def test_hand_override_is_never_clobbered(tmp_path: pathlib.Path, original: str)
 
 
 def test_the_dace_marker_is_recognized_as_generated(tmp_path: pathlib.Path) -> None:
-    """A file stamped by the DaCe emitter (its docstring marker on line 1) is generated, so it is
-    refreshed rather than mistaken for a hand override."""
+    """A file stamped by the DaCe emitter (its docstring marker on line 1) is generated, so it is refreshed rather
+    than mistaken for a hand override."""
     out = tmp_path / "k_dace.py"
     out.write_text('"""DaCe program auto-generated from the numpy reference by numpyto_c.dace_emit."""\ncode = 1\n')
     assert is_generated(out)

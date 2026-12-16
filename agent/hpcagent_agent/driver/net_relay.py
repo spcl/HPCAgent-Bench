@@ -125,7 +125,8 @@ def request_body_length(head: bytes, prefix: str) -> int | None:
     """The body length of the request whose head (up to, not including, its blank line) is ``head``, or None when it
     is refused: a target outside ``prefix``, a body framed other than by one Content-Length, or a head two parsers
     could split differently (a bare CR or LF, a header name with spaces, a folded line)."""
-    if b"\r" in head.replace(b"\r\n", b"") or b"\n" in head.replace(b"\r\n", b""):
+    bare = head.replace(b"\r\n", b"")
+    if b"\r" in bare or b"\n" in bare:
         return None
     line, *fields = head.split(b"\r\n")
     match = REQUEST_LINE.fullmatch(line)

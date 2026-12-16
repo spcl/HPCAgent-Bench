@@ -1,9 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The hpcagent-agent wheel carries the agent prompt: every built-in overlay's prompt resolves from the wheel's own
-texts, with no checkout behind them. The release smoke (``helpers/scripts/release.sh``) renders them from an install.
-The CI unit sweep runs this file, so it is also the guard that both built wheels resolve every built-in packet's agent
-and task prompt from a temporary directory, with the checkout off the import path."""
+texts, with no checkout behind them."""
 
 import os
 import pathlib
@@ -42,7 +40,7 @@ def test_the_agent_wheel_ships_and_resolves_every_prompt_text(tmp_path: pathlib.
 
 
 #: Resolves the agent and the task prompt of every built-in packet from the installed wheels (``argv[1]`` is the venv
-#: they sit in), which fails if a text, YAML or template the prompts read is not shipped.
+#: they sit in).
 RESOLVE_PACKETS = """
 import sys
 

@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """A worklist every shard of a job takes items from: each shard claims the next unclaimed item through an ``O_EXCL``
-marker file on the shared filesystem, so no shard idles behind a static split of items 100x apart in cost.
-
-A held claim is touched every :data:`HEARTBEAT_S`; one untouched for :data:`STALE_S` belonged to a shard that died
-and is taken over through the item's next claim file, so two shards never both win one claim."""
+marker file on the shared filesystem, so no shard idles behind a static split of items 100x apart in cost. A held
+claim is touched every :data:`HEARTBEAT_S`; one untouched for :data:`STALE_S` is taken over through the item's next
+claim file, so two shards never both win one claim.
+"""
 
 import contextlib
 import dataclasses
@@ -100,8 +100,9 @@ def heartbeat(path: pathlib.Path) -> Iterator[None]:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class ClaimQueue:
-    """The claims on one worklist under ``root``: ``<key>.done`` once an item's grade is written (every job skips
-    it); ``<job>/<key>.<n>`` the job's n-th claim on it; ``<job>/<key>.closed`` an item the job gave up on."""
+    """Claims on one worklist under ``root``: ``<key>.done`` after a grade is written, ``<job>/<key>.<n>`` the job's
+    n-th claim, and ``<job>/<key>.closed`` when the job gives up.
+    """
 
     root: pathlib.Path
     job: str
@@ -110,15 +111,12 @@ class ClaimQueue:
         (self.root / self.job).mkdir(parents=True, exist_ok=True)
 
     def done(self, key: str) -> pathlib.Path:
-        """The marker of a finished ``key``."""
         return self.root / f"{key}.done"
 
     def claim(self, key: str, attempt: int) -> pathlib.Path:
-        """This job's claim of ``key`` for ``attempt``."""
         return self.root / self.job / f"{key}.{attempt}"
 
     def closed(self, key: str) -> pathlib.Path:
-        """This job's marker that ``key`` is closed."""
         return self.root / self.job / f"{key}.closed"
 
     def settled(self, key: str) -> bool:
@@ -134,9 +132,9 @@ class ClaimQueue:
         )
 
     def take(self, key: str) -> pathlib.Path | None:
-        """The claim on ``key`` this shard just won; None while a live shard of any job holds it. An item whose every
-        claim in this job went stale is closed instead. Two jobs that claim at once both see it: the later job name
-        backs off."""
+        """Claim on ``key`` won by this shard, or None while a live shard holds it. An item whose claims in this job all
+        went stale is closed; concurrent jobs back off by job name.
+        """
         if self.live_elsewhere(key):
             return None
         for attempt in range(MAX_CLAIMS):
@@ -170,17 +168,16 @@ class Held[ItemT]:
     finished: bool = False
 
     def finish(self) -> None:
-        """Mark the held claim finished."""
         self.finished = True
 
 
 def claim_each[ItemT](
     items: Sequence[ItemT], queue: ClaimQueue, key: Callable[[ItemT], str], *, wait: bool = True
 ) -> Iterator[Held[ItemT]]:
-    """Every item of ``items`` this shard wins, in worklist order, held (heartbeat) while the caller grades it.
-
-    An item the caller did not :meth:`Held.finish` is closed for this job. With ``wait``, a shard left with nothing to
-    claim polls every :data:`POLL_S` until each item is settled, taking over any claim that went stale."""
+    """Yield items of ``items`` this shard wins in worklist order, heartbeating while the caller grades. Unfinished
+    items are closed for this job; with ``wait``, poll every :data:`POLL_S` until all are settled and take over stale
+    claims.
+    """
     pending = list(items)
     while pending:
         held_elsewhere: list[ItemT] = []

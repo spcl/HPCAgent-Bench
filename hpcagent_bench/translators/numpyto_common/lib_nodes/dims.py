@@ -45,11 +45,7 @@ NP_ZEROS_ALIASES: tuple[str, ...] = (
 
 
 def static_shape_of(expr: ast.expr, axis: int, shape_table: dict[str, tuple[str, ...]]) -> str | None:
-    """Static (loop-var-free) shape token for the given axis of an expression,
-    or None if not derivable. ``Subscript(Name, ...)`` returns the source
-    array's full axis size from its declared shape, regardless of slice
-    bounds, so a temp can be declared at function scope without depending on a
-    loop variable."""
+    """Static (loop-var-free) shape token for an axis of an expression, or None; Subscript returns the source array's full declared axis size."""
     if isinstance(expr, ast.Name):
         shape = shape_table.get(expr.id)
         if shape and axis < len(shape):
@@ -86,17 +82,8 @@ DIM_EXPAND_ROUNDS: int = 8
 def substitute_dim_aliases(
     token: str, aliases: dict[str, str], shape_table: dict[str, tuple[str, ...]] | None = None
 ) -> str:
-    """Rewrite one shape token into the kernel's PARAMETER vocabulary, to a fixpoint.
-
-    A kernel names its own dimensions (``batch, channels, h, w = x.shape``), so the SAME extent
-    reaches a comparison spelled two ways: ``channels`` from a body local, ``embed_dim`` from
-    ``init.shapes``. ``aliases`` maps each dimension local to its definition; expanding both sides
-    puts them in one vocabulary. Cycle-guarded on the active substitution chain, so a
-    self-referential def stops expanding instead of recursing forever.
-
-    An inlined helper spells its dims as a read off a LOCAL array (``__inl91_c =
-    __inl8_y.shape[3]``), which no alias can resolve on its own -- hence ``shape_table``, and hence
-    the rounds: resolving a shape read exposes fresh names to alias-expand, and vice versa.
+    """Rewrite one shape token into the kernel's parameter vocabulary to a fixpoint, expanding
+    dimension aliases and resolving shape reads via ``shape_table``. Cycle-guarded.
     """
 
     def resolve_shape_reads(text: str, table: dict[str, tuple[str, ...]]) -> str:
@@ -110,10 +97,8 @@ def substitute_dim_aliases(
 
         return SHAPE_READ_RE.sub(repl, text)
 
-    # Each round is "aliases to a fixpoint, then resolve shape reads", and a round only REPEATS
-    # when a shape read actually resolved -- that is the only thing that can expose a name the
-    # alias pass has not seen. Looping on any change instead would restart the per-chain cycle
-    # guard, and a self-referential def would grow one level per round instead of stopping.
+    # Each round is aliases-to-fixpoint then shape reads; repeat only when a shape read
+    # resolved, else a self-referential def would grow one level per round.
     text = str(token)
     for unused in range(DIM_EXPAND_ROUNDS):
         grown = expand_definitions(text, aliases)
@@ -130,32 +115,17 @@ def substitute_dim_aliases(
 def sympify_shape(text: str) -> "sympy.Expr | None":
     """``text`` as a sympy expression, or ``None`` when it does not parse.
 
-    One shape token is compared against many others, so without this the same string is re-parsed
-    once per PAIR. Keyed on the string and never on a sympy object: sympy equality is structural
-    and would collapse distinct tokens onto one entry.
-
-    Every non-call identifier is bound to a Symbol first. Bare ``sympify`` resolves a name against
-    sympy's own namespace, where ``N`` is the numeric-evaluation FUNCTION, ``S`` the singleton
-    registry, and ``E``/``I``/``O``/``Q``/``pi``/``beta``/``gamma``/``zeta`` are constants or
-    functions -- so ``N`` came back uncomparable and every extent naming it answered "not equal"
-    however plainly equal it was. Those are ordinary dimension names in this corpus.
-
-    The symbols are integral and non-negative because an extent is: without that, a pooled
-    ``(2 * oh) // 2`` stays a ``floor`` sympy cannot cancel against ``oh``, and the two agreeing
-    extents read as two different shapes. The assumption only lets sympy PROVE equalities that
-    already hold for the integer extents these symbols stand for.
+    Every non-call identifier is bound to an integral non-negative Symbol first, so dimension
+    names like ``N``/``S``/``E`` do not collide with sympy's own namespace and integer extents
+    like ``(2 * oh) // 2`` simplify. Keyed on the string.
     """
     import sympy  # Deferred: sympy costs ~100s of ms to import and most kernels never reach here.
 
     # An unresolved ``A.shape[i]`` is not sympy syntax but a fixed extent: fold it to an atom. Both
     # sides mangle the same way, so the surrounding arithmetic still cancels.
     text = SHAPE_READ_RE.sub(lambda m: f"__shp_{m.group(1)}_{m.group(2)}", text)
-    # ``a // b`` and ``int_floor(a, b)`` are ONE quantity in two spellings -- ``//`` is what a
-    # manifest and a numpy source write, ``int_floor`` is what the C/dace side names it. sympify
-    # turns the first into ``floor(a/b)`` and leaves the second an opaque Function, so a compare
-    # across the two answered "not equal" for extents that are the same number. Normalise onto
-    # sympy's own head, never the other way: ``floor`` over integer symbols CANCELS
-    # (``floor(2*oh/2)`` is ``oh``), and an opaque ``int_floor`` does not -- measured both ways.
+    # ``a // b`` and ``int_floor(a, b)`` are one quantity in two spellings; normalise onto
+    # sympy's ``floor`` so integer symbols cancel (``floor(2*oh/2)`` -> ``oh``).
     names: dict[str, Callable[..., sympy.Expr] | sympy.Symbol] = {
         "int_floor": lambda a, b: sympy.floor(a / b),
         "int_ceil": lambda a, b: sympy.ceiling(a / b),
@@ -167,10 +137,8 @@ def sympify_shape(text: str) -> "sympy.Expr | None":
         # the sympy stubs' ``sympify`` overloads omit the ``locals`` parameter
         return sympy.sympify(text, locals=names)  # pyright: ignore[reportCallIssue]
     except (SyntaxError, TypeError, AttributeError, ValueError, IndexError, sympy.SympifyError):
-        # ``sympify`` EVALUATES the token, so any exception the expression can raise is on this
-        # path: a token that reads past the end of a tuple literal arrives as a bare ``IndexError``
-        # from inside sympy's parser. Unresolvable is None, which the callers read as "not equal"
-        # and decline on -- the safe direction, per :func:`dims_agree`.
+        # ``sympify`` evaluates the token, so any parser exception (even IndexError) means None,
+        # read as not-equal and declined.
         return None
 
 
@@ -181,13 +149,8 @@ DIM_PROBE_POINTS: tuple[tuple[int, ...], ...] = ((7, 11, 13, 17, 19, 23, 29, 31)
 
 
 def shape_exprs_differ_numerically(ea: "sympy.Expr", eb: "sympy.Expr") -> bool:
-    """``True`` when the two expressions disagree at one integer point, which REFUTES equality.
-
-    Shape tokens agree when they agree as FUNCTIONS of their symbols, so one disagreeing
-    assignment settles the question -- in microseconds, against the hundreds of milliseconds
-    ``simplify`` spends reaching the same verdict on a conv extent like ``(h - k) // s + 1``.
-    Agreement at a point proves nothing and falls through to the symbolic rung, so this can only
-    ever answer False faster, never answer True.
+    """``True`` when the two expressions disagree at one integer point, refuting equality in
+    microseconds. Agreement proves nothing (falls through to symbolic compare).
     """
     symbols = sorted(ea.free_symbols | eb.free_symbols, key=str)
     if not symbols or len(symbols) > len(DIM_PROBE_POINTS[0]):
@@ -207,20 +170,10 @@ def shape_exprs_differ_numerically(ea: "sympy.Expr", eb: "sympy.Expr") -> bool:
 
 @lru_cache(maxsize=None, typed=True)
 def shape_exprs_equal(sa: str, sb: str) -> bool:
-    """``True`` when two already alias-substituted shape expressions denote the same extent.
+    """``True`` when two alias-substituted shape expressions denote the same extent.
 
-    Split out of :func:`dims_agree` so the symbolic work is memoized. :func:`reshape_axis_groups`
-    asks about the same pair once per axis of every reshape, and a densenet-sized model reaches
-    this rung thousands of times over a vocabulary of a few dozen tokens -- profiled at 61% of the
-    whole lowering before the cache. Pure in its arguments: the alias table that produced the two
-    strings is already folded into them.
-
-    Four rungs, and ``simplify`` -- measured at 784 ms on one conv-extent pair -- is the last.
-    ``expand`` PROVES the linear cases (swin's ``4 * (4 * embed_dim)`` against ``16 * embed_dim``);
-    a non-zero expansion of a POLYNOMIAL difference is already conclusive, so those need nothing
-    further; and :func:`shape_exprs_differ_numerically` refutes the rest in microseconds. Every
-    rung answers exactly what ``simplify`` alone answered -- this is a cost cut, not a semantic
-    change.
+    Memoized; fast rungs (expand, numerical refutation) answer before sympy ``simplify``. Pure in
+    its arguments.
     """
     import sympy  # Deferred, as in sympify_shape.
 
@@ -241,12 +194,8 @@ def shape_exprs_equal(sa: str, sb: str) -> bool:
 
 
 def constant_difference(sa: str, sb: str) -> int | None:
-    """``sa - sb`` when it is the same integer for every value of the symbols, else ``None``.
-
-    Answers "how far apart are these two index expressions": ``si0 - 1`` against ``si0`` is ``-1``,
-    ``N - 1 - si0`` against ``si0`` is no constant, and an index that does not parse as arithmetic
-    (a gather ``perm[si0]``) is ``None`` too. Shares :func:`sympify_shape`'s parse and symbol
-    binding, so ``//`` and ``int_floor`` cancel the same way they do for an extent.
+    """``sa - sb`` when constant for every value of the symbols, else ``None``. Uses
+    :func:`sympify_shape`'s parsing so ``//`` and ``int_floor`` cancel the same way.
     """
     import sympy  # Deferred, as in sympify_shape.
 
@@ -263,15 +212,9 @@ def constant_difference(sa: str, sb: str) -> int | None:
 def dims_agree(
     a: str, b: str, aliases: dict[str, str] | None = None, shape_table: dict[str, tuple[str, ...]] | None = None
 ) -> bool:
-    """``True`` when two shape tokens denote the same extent.
-
-    Three rungs, cheapest first, because the first answers nearly every call: literal string
-    equality; equality after :func:`substitute_dim_aliases` puts both in the parameter vocabulary;
-    and only then a symbolic compare, for the case where substitution leaves arithmetically-equal
-    but textually different expressions (swin's ``4 * (4 * embed_dim)`` against ``16 * embed_dim``).
-
-    Unresolvable is FALSE, never True: a wrong ``True`` here contracts over two different extents,
-    which is a miscompile, while a wrong ``False`` only declines a matmul the hoister then refuses.
+    """``True`` when two shape tokens denote the same extent: literal equality; equality after
+    :func:`substitute_dim_aliases`; then symbolic compare. Unresolvable is false (a wrong true
+    miscompiles).
     """
     if a == b:
         return True

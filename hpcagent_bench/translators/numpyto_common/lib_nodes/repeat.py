@@ -20,13 +20,7 @@ __all__ = ["diff_operand", "expand_repeat", "expand_repeat_prefix_sum"]
 
 
 def diff_operand(expr: ast.expr) -> ast.Name | None:
-    """``np.diff(p)`` -> ``p``, else ``None``.
-
-    The one per-element ``np.repeat`` count form whose SUM telescopes without
-    touching data: ``sum(np.diff(p)) == p[-1] - p[0]``. ``n``/``axis`` kwargs
-    change which sum telescopes (or whether it does at all), so only the bare
-    single-arg call is recognised.
-    """
+    """``np.diff(p)`` -> ``p``, else None; only single-arg (n/axis change the telescoping sum)."""
     if not (
         isinstance(expr, ast.Call)
         and isinstance(expr.func, ast.Attribute)
@@ -48,24 +42,10 @@ def expand_repeat_prefix_sum(
     local_dtypes: dict[str, str] | None,
     fresh_local_allocs: dict[str, tuple[str, ...]] | None,
 ) -> list[ast.stmt]:
-    """Per-element ``np.repeat`` count -- the destination offset is the
-    RUNNING prefix sum of the counts, not ``outer * K`` (that formula reads
-    the count array as a scalar multiplier and is wrong the moment two counts
-    differ; it also silently skips a zero count instead of writing nothing)::
-
-        pos = 0
-        for i in range(<source extent>):
-            for r in range(counts[i]):
-                out[pos] = src[i]
-                pos += 1
-
-    Only a 1-D source is supported -- there is no per-axis running offset
-    here for the axis-aware case. ``counts`` must be ``np.diff(p)`` so its
-    sum (the result extent) telescopes to ``p[-1] - p[0]``; any other
-    per-element form has a data-dependent sum with no static extent and is
-    refused rather than guessed (an under-sized buffer is a heap overflow).
-    ``np.diff`` is never materialised: ``counts[i]`` is expressed inline as
-    ``p[i + 1] - p[i]``, so no auxiliary array is allocated at all.
+    """Per-element ``np.repeat`` count: destination offsets are the running prefix sum of the
+    counts (not ``outer * K``). Only 1-D sources are supported. ``counts`` must be
+    ``np.diff(p)`` so the result extent telescopes statically; other per-element forms are
+    refused. ``counts[i]`` is expressed inline as ``p[i + 1] - p[i]`` with no aux array.
     """
     if len(a_shape) != 1:
         raise NotImplementedError("np.repeat with a per-element count needs a 1-D source")
@@ -121,19 +101,9 @@ def expand_repeat(
     local_dtypes: dict[str, str] | None = None,
     fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
 ) -> list[ast.stmt]:
-    """``out = np.repeat(A, K, axis=N)`` -> tile-and-write loop nest. Source
-    ``A`` of shape ``(s0, ..., sN, ..., sM-1)`` becomes ``out`` of shape
-    ``(s0, ..., sN*K, ..., sM-1)``. Per-element::
-
-        out[i0, ..., iN_outer * K + iN_inner, ..., iM-1]
-            = A[i0, ..., iN_outer, ..., iM-1]
-
-    The broadcast-from-size-1 case (``sN == 1``, stockham_fft) still applies
-    the formula unchanged: ``iN_outer`` only ranges over 0, so ``A`` reads
-    ``[..., 0, ...]`` regardless of the inner index.
-
-    ``axis`` may be int (positional or kwarg) or None (flat-axis repeat: result
-    is a flat 1-D array of size ``prod(A.shape) * K``).
+    """``out = np.repeat(A, K, axis=N)`` -> tile-and-write loop nest
+    (``out[..., iN_outer*K + iN_inner, ...] = A[..., iN_outer, ...]``). ``sN == 1`` broadcast
+    works unchanged. ``axis`` int or None (flat 1-D result of size ``prod(A.shape) * K``).
     """
     a = first_name(args)
     if a is None:

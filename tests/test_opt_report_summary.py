@@ -1,10 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Unit tests for the opt-reports skill's per-loop-nest summarizer.
-
-Fixtures are real compiler stderr. Assertions are on the CLASSIFIED structure, not on rendered
-lines -- except where bytes are the contract (determinism, output shape).
-"""
+"""Unit tests for the opt-reports skill's per-loop-nest summarizer. Fixtures are real compiler stderr."""
 
 import pathlib
 import random
@@ -26,8 +22,8 @@ def load_loop_report() -> types.ModuleType:
 
 lr = load_loop_report()
 
-#: Line numbers are part of every fixture's contract: nest1 (3, inner 4), nest2 reduction (11),
-#: nest3 backward dependence (17).
+#: Line numbers are part of every fixture's contract: nest1 (3, inner 4), nest2 reduction (11), nest3 backward
+#: dependence (17).
 SOURCE = """#include <stddef.h>
 void nest1(double *a, double *b, size_t n, size_t m) {
   for (size_t i = 0; i < n; i++) {
@@ -64,8 +60,8 @@ k.c:17:24: missed: couldn't vectorize loop
 k.c:18:13: missed: not vectorized, possible dependence between data-refs *_2 and *_7
 """
 
-#: gcc 16.0.1 (trunk r16-8246), verbatim minus the path prefix: "epilogue " precedes the verb,
-#: "masked " follows it. A hand-guessed fixture put both in one place and real gcc 16 disagreed.
+#: gcc 16.0.1 (trunk r16-8246), verbatim minus the path prefix: "epilogue " precedes the verb, "masked " follows it. A
+#: hand-guessed fixture put both in one place and real gcc 16 disagreed.
 GCC16 = """k.c:3:24: missed: couldn't vectorize loop
 k.c:5:23: missed: not vectorized: complicated access pattern.
 k.c:4:26: optimized: loop vectorized using 64 byte vectors and unroll factor 8
@@ -77,8 +73,8 @@ k.c:17:24: missed: couldn't vectorize loop
 k.c:18:13: missed: not vectorized, possible dependence between data-refs *_2 and *_7
 """
 
-#: clang 21.1.8, verbatim: caret diagnostics included, and one remark whose text WRAPS onto its
-#: own line and ends only at the closing tag.
+#: clang 21.1.8, verbatim: caret diagnostics included, and one remark whose text WRAPS onto its own line and ends only
+#: at the closing tag.
 CLANG21 = """k.c:4:5: remark: vectorized loop (vectorization width: 8, interleaved count: 4) [-Rpass=loop-vectorize]
     4 |     for (size_t j = 0; j < m; j++) {
       |     ^
@@ -147,8 +143,7 @@ def test_gcc16_wording_extracts_the_masked_epilogue_and_the_unroll_factor() -> N
 
 
 def test_a_wrapped_clang_remark_keeps_the_cause_on_its_second_line() -> None:
-    """The dependence cause exists ONLY on the wrapped line; dropping it leaves a bare refusal. The same report
-    gives the lane width and the interleave, and its caret lines are neither remarks nor unparsed."""
+    """The dependence cause exists ONLY on the wrapped line; dropping it leaves a bare refusal."""
     grouped = grouped_for(CLANG21, lr.CLANG)
     assert "dependen" in reasons(verdict_at(grouped, 17))
     assert "reorder" in reasons(verdict_at(grouped, 11))
@@ -226,8 +221,8 @@ def test_nests_group_by_outermost_loop_and_carry_a_depth() -> None:
     nests = lr.scan_nests(SOURCE)
     assert [n.start for n in nests] == [3, 11, 17]
     assert [[loop.depth for loop in n.loops] for n in nests] == [[1, 2], [1], [1]]
-    # A remark is charged to the innermost loop containing its line: gcc reports the cause on the offending
-    # STATEMENT, not on the loop header.
+    # A remark is charged to the innermost loop containing its line: gcc reports the cause on the offending STATEMENT,
+    # not on the loop header.
     assert lr.owning_loop(nests, 5)[1].line == 4
     assert lr.owning_loop(nests, 18)[1].line == 17
     assert lr.owning_loop(nests, 2) is None, "a function signature belongs to no loop"
@@ -254,9 +249,7 @@ def test_a_remark_on_the_pragma_directing_a_loop_is_charged_to_that_loop(
     remark_line: int, loop_line: int | None
 ) -> None:
     """clang places an OpenMP loop's remarks on its pragma, above the header: charged to no loop, every CPF loop
-    reads as one the compiler said nothing about. A continuation line belongs to the pragma it continues, an
-    inner loop's pragma to the inner loop rather than the outer body, and a pragma that directs no loop charges
-    none."""
+    reads as one the compiler said nothing about."""
     owner = lr.owning_loop(lr.scan_nests(OMP_SOURCE), remark_line)
     assert (owner if owner is None else owner[1].line) == loop_line
 

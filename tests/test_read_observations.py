@@ -1,11 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A study's observations read the same from its CSV and from its extracted ``.db``.
-
-The reproducibility artifact ships one database per study and every figure reads it through
-:func:`hpcagent_bench.results.studies.read_observations`, so a row, a number or the row order moving
-between the two files would change a published figure without anyone touching the data.
-"""
+"""A study's observations read the same from its CSV and from its extracted ``.db``."""
 
 import pathlib
 import sqlite3
@@ -13,9 +8,9 @@ import sqlite3
 import pandas as pd
 import pytest
 
-#: The pair is written by the extractor that writes every shipped artifact, not by a hand-rolled
-#: CREATE TABLE here: the two files have to agree on the COLUMN TYPES as well as on the rows, and a
-#: writer invented in the test body agrees with nothing.
+#: The pair is written by the extractor that writes every shipped artifact, not by a hand-rolled CREATE TABLE here: the
+#: two files have to agree on the COLUMN TYPES as well as on the rows, and a writer invented in the test body agrees
+#: with nothing.
 from hpcagent_bench.harness import results_db
 from hpcagent_bench.results import extract as extract_llr40
 from hpcagent_bench.results import studies
@@ -55,10 +50,7 @@ def write_pair(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
 
 
 def test_the_token_columns_have_the_same_dtype_from_either_file(tmp_path: pathlib.Path) -> None:
-    """Same rows AND the same dtype. An untyped CREATE TABLE gave the columns no affinity, so the
-    "" the CSV writer spells a missing cell as was stored as TEXT and made the whole column object
-    dtype on the DB path while the CSV path read float64 -- one table, two dtypes, and arithmetic
-    that raised on exactly one of them."""
+    """Same rows AND the same dtype."""
     csv_path, db_path = write_pair(tmp_path)
     from_csv = studies.read_observations(csv_path)
     from_db = studies.read_observations(db_path)
@@ -74,7 +66,8 @@ def test_the_token_columns_have_the_same_dtype_from_either_file(tmp_path: pathli
 
 
 def test_a_db_is_opened_read_only(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The handle ``read_observations`` reads through refuses a write, so a live judge DB is never locked by a reader."""
+    """The handle ``read_observations`` reads through refuses a write, so a live judge DB is never locked by a
+    reader."""
     _, db_path = write_pair(tmp_path)
     connect_ro = results_db.connect_ro
     opened: list[pathlib.Path] = []

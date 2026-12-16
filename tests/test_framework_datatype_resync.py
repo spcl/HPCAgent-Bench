@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Once the inputs exist, the framework is bound to THEIR precision: a compile-time-typed framework built at fp64
-over fp32 inputs corrupts memory. A run with no ``--datatype`` materializes fp64 inputs, whatever default a
-hand-written initializer names, so data, framework and recorded row agree."""
+over fp32 inputs corrupts memory."""
 
 import pathlib
 from collections.abc import Iterator
@@ -22,15 +21,8 @@ PRESET = Preset.S
 
 @pytest.fixture
 def dtype_globals(tmp_path: pathlib.Path) -> Iterator[None]:
-    """Give the process back the framework dtype globals, and send the run's results shard to
-    ``tmp_path``.
-
-    ``Framework.set_datatype`` writes MODULE globals that every framework and every numpy reference
-    reads, so a test that leaves them at fp32 changes what later tests in the same worker compute.
-    The DB override is the same pair ``test_db_aggregate`` uses -- ``allow_memory_db`` because
-    pytest's ``tmp_path`` is tmpfs on most runners, which :func:`record_identity.base_db_path` otherwise
-    (correctly) refuses.
-    """
+    """Give the process back the framework dtype globals, and send the run's results shard to ``tmp_path``.
+    ``Framework.set_datatype`` writes MODULE globals that every framework and every numpy reference reads."""
     before = (framework.np_float, framework.np_complex)
     config.set_override("record.db_path", str(tmp_path / "hpcagent_bench.db"))
     config.set_override("record.allow_memory_db", True)
@@ -51,9 +43,8 @@ def dtype_globals(tmp_path: pathlib.Path) -> Iterator[None]:
 def test_a_datatype_less_run_materializes_fp64_over_an_fp32_initializer_default(
     draws: list[tuple[str | None, type]],
 ) -> None:
-    """``get_data`` passes the run's precision to the initializer, fp64 when none is requested: an initializer's
-    own fp32 default made a "float64" row an fp32 run (nbody). One benchmark object serves each precision its own
-    arrays."""
+    """``get_data`` passes the run's precision to the initializer, fp64 when none is requested: an initializer's own
+    fp32 default made a "float64" row an fp32 run (nbody)."""
     from hpcagent_bench.frameworks import Benchmark
 
     bench = Benchmark(KERNEL)
@@ -67,17 +58,7 @@ def test_a_datatype_less_run_materializes_fp64_over_an_fp32_initializer_default(
 
 
 def test_run_binds_the_framework_to_the_precision_of_the_data(dtype_globals: None) -> None:
-    """An fp32 run leaves the framework bound to the precision the data actually has.
-
-    Asserted on ``np_float`` because that is the binding every ``set_datatype`` override derives its
-    own from (``DaceFramework`` calls ``super().set_datatype`` and reads the same argument for
-    ``dc_float``), so it is the one place the whole family can be checked without a compile. Run
-    through the numpy framework for the same reason: the invariant is the harness's, not a backend's.
-
-    Imported inside the test, as every other caller in ``tests/`` does: the name ``Test`` at module
-    scope makes pytest try to COLLECT the harness class, and the package defers its expensive
-    backend imports to first attribute access.
-    """
+    """An fp32 run leaves the framework bound to the precision the data actually has."""
     from hpcagent_bench.frameworks import Benchmark, Test, generate_framework
 
     Test(Benchmark(KERNEL), generate_framework("numpy")).run(
@@ -90,16 +71,8 @@ def test_run_binds_the_framework_to_the_precision_of_the_data(dtype_globals: Non
 
 
 def test_run_records_the_requested_precision_not_the_detected_one(dtype_globals: None, tmp_path: pathlib.Path) -> None:
-    """The other half of the same run: the FRAMEWORK follows the data, the recorded ROW follows the
-    request.
-
-    ``datatype`` is the column ``plot -d`` filters on and every speedup groups by, so its write side
-    and its read side must name the same quantity. Record the detected width instead and a default
-    sweep splits into two buckets BY KERNEL. An unrequested run resolves to fp64
-    (:func:`hpcagent_bench.precision.precision_from_datatype`), written out.
-
-    Cheap on purpose: the only other guard is a full ``run-framework`` + ``plot`` sweep.
-    """
+    """The other half of the same run: the FRAMEWORK follows the data, the recorded ROW follows the request.
+    ``datatype`` is the column ``plot -d`` filters on and every speedup groups by."""
     from hpcagent_bench.support.collect import canon_db
     from hpcagent_bench.support.collect.sweep import CanonTarget, run_framework_sweep
 

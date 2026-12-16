@@ -1,8 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The test registry (:mod:`hpcagent_bench.stats.significance`): configuration picks every reporting test by
-name, a misspelled name stops the run, each grading protocol names its timing test, and the defaults reproduce
-the published numbers exactly."""
+"""The test registry (:mod:`hpcagent_bench.stats.significance`): configuration picks every reporting test by name, a
+misspelled name stops the run, each grading protocol names its timing test, and the defaults reproduce the
+published numbers exactly."""
 
 import json
 import math
@@ -89,8 +89,8 @@ def test_mcnemar_is_exact_on_the_discordant_kernels(only_left: int, only_right: 
 
 
 def test_a_family_verdict_names_its_correction_and_skips_an_untested_member() -> None:
-    """m = 4, p = .01 .04 .03 .20: Benjamini-Hochberg's step-up minimum from the top gives .04 .0533 .0533 .20.
-    A NaN (a test never run) stays out of m."""
+    """m = 4, p = .01 .04 .03 .20: Benjamini-Hochberg's step-up minimum from the top gives .04 .0533 .0533 .20. A NaN
+    (a test never run) stays out of m."""
     pvalues = [0.01, 0.04, math.nan, 0.03, 0.20]
     assert significance.correct(pvalues) == pytest.approx([0.04, 0.16 / 3.0, math.nan, 0.16 / 3.0, 0.2], nan_ok=True)
     assert significance.correct([]) == []
@@ -173,16 +173,16 @@ def test_the_default_paired_table_corrects_each_leg_on_its_own() -> None:
             "not-significant",
         ),
     ]
-    # statistics.correction_family = family-leg (the default): each leg is its own family. family pools the two
-    # legs, as the paper's tables did, and the speedup p is adjusted over both
+    # statistics.correction_family = family-leg (the default): each leg is its own family. family pools the two legs, as
+    # the paper's tables did, and the speedup p is adjusted over both
     with config.overridden("statistics.correction_family", "family"):
         pooled = paired_setups.pair_rows([("a", "b")], table, tokens, kernels, "f")
     assert [row["p_adjusted"] for row in pooled] == [0.015625, 0.125]
 
 
 def test_a_protocol_cannot_declare_an_unregistered_timing_test(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Another timing test is another protocol: a statistic gated by an unknown test refuses the registration,
-    and an A/A calibration tests exactly as the grade it calibrates."""
+    """Another timing test is another protocol: a statistic gated by an unknown test refuses the registration, and an
+    A/A calibration tests exactly as the grade it calibrates."""
     monkeypatch.setitem(protocols.TIMING_TESTS, protocols.Statistic.MEDIAN, "welch")
     with pytest.raises(RegistryError, match="unknown timing test 'welch'"):
         protocols.protocol("probe", protocols.Role.GRADE, protocols.Statistic.MEDIAN, inputs=1, repeat=5)
@@ -208,8 +208,8 @@ def test_the_grading_test_is_scipys_exact_mann_whitney_on_untied_samples(sizes: 
 
 
 def test_the_stratified_test_convolves_its_phases_and_a_tie_counts_one_half() -> None:
-    """Two fully separated 5 v 5 phases: only the two extreme orderings of 252 x 252 are as extreme. A tie on
-    each side of 1 v 1 is U = 1/2, the centre of its null: p = 1."""
+    """Two fully separated 5 v 5 phases: only the two extreme orderings of 252 x 252 are as extreme. A tie on each
+    side of 1 v 1 is U = 1/2, the centre of its null: p = 1."""
     separated = ([1.0, 2.0, 3.0, 4.0, 5.0], [6.0, 7.0, 8.0, 9.0, 10.0])
     stratified = significance.stratified_mannwhitney([separated, separated], significance.Side.TWO_SIDED)
     assert stratified.pvalue == pytest.approx(2 / 252**2)
@@ -238,8 +238,8 @@ def test_alpha_is_the_level_of_every_verdict_and_interval() -> None:
 
 
 def test_every_table_states_the_settings_it_was_made_with(tmp_path: pathlib.Path) -> None:
-    """``write_settings``: the statistics and budgets sections, each test's name and version, the interval levels
-    and the producer's own choices, beside the table."""
+    """``write_settings``: the statistics and budgets sections, each test's name and version, the interval levels and
+    the producer's own choices, beside the table."""
     with config.overridden("statistics.alpha", 0.1):
         sidecar = significance.write_settings(tmp_path / "pairs.csv", producer="test", cost_model={"name": "billed"})
     assert sidecar == tmp_path / "pairs.settings.json"
@@ -255,9 +255,9 @@ def test_every_table_states_the_settings_it_was_made_with(tmp_path: pathlib.Path
 
 
 def test_the_interval_excludes_zero_exactly_when_the_test_rejects() -> None:
-    """One construction: on synthetic log ratios, exact (n <= 16) and sampled (n = 24), the 95% interval excludes
-    0 exactly when the sign-flip p is below 0.05, and the 90% interval lies inside the margin exactly when the TOST p
-    is below 0.05."""
+    """One construction: on synthetic log ratios, exact (n <= 16) and sampled (n = 24), the 95% interval excludes 0
+    exactly when the sign-flip p is below 0.05, and the 90% interval lies inside the margin exactly when the TOST
+    p is below 0.05."""
     for seed in range(40):
         for n in (6, 9, 24):
             logs = np.random.default_rng(seed).normal(0.15, 0.3, n)
@@ -311,8 +311,8 @@ def null_logs(step: float, pairs: int = 5) -> list[float]:
 
 def test_a_tight_null_is_equivalent_with_the_exact_one_sided_sign_flip_p() -> None:
     """Ten ratios within 1% of 1 against a 20% margin: shifted to either end of the margin every value keeps one
-    sign, so only the identity of the 2**10 sign vectors reaches the observed mean and each one-sided p is
-    1/1024, by hand."""
+    sign, so only the identity of the 2**10 sign vectors reaches the observed mean and each one-sided p is 1/1024,
+    by hand."""
     tested = significance.equivalence(null_logs(0.01), margin=1.2)
     assert tested.pvalue == 1.0 / 2**10
     assert tested.margin == pytest.approx(math.log(1.2))
@@ -324,8 +324,8 @@ def test_a_tight_null_is_equivalent_with_the_exact_one_sided_sign_flip_p() -> No
 
 
 def test_a_wide_null_is_inconclusive_not_equivalent() -> None:
-    """The same mean of exactly 0 with a spread of e per kernel: not significantly different, and nowhere near
-    inside the margin, which is the case a bare "not significant" hides."""
+    """The same mean of exactly 0 with a spread of e per kernel: not significantly different, and nowhere near inside
+    the margin, which is the case a bare "not significant" hides."""
     logs = null_logs(1.0)
     difference, tested = significance.paired(logs), significance.equivalence(logs, margin=1.2)
     assert difference.pvalue == 1.0
@@ -362,8 +362,8 @@ def test_the_margin_is_configured_and_must_be_a_ratio_above_one() -> None:
     ("logs", "method"), [([0.0, 0.1, -0.1], "underpowered"), ([0.0] * 8, "degenerate"), ([], "degenerate")]
 )
 def test_an_untested_comparison_has_no_equivalence_p_and_stays_inconclusive(logs: list[float], method: str) -> None:
-    """Too few pairs or no spread is no test, and no test is never evidence of equivalence -- not even eight
-    ratios of exactly 1."""
+    """Too few pairs or no spread is no test, and no test is never evidence of equivalence -- not even eight ratios
+    of exactly 1."""
     tested = significance.equivalence(logs, margin=1.2)
     assert math.isnan(tested.pvalue)
     assert tested.method == method
@@ -375,8 +375,7 @@ def test_an_untested_comparison_has_no_equivalence_p_and_stays_inconclusive(logs
 
 def test_difference_and_equivalence_are_corrected_as_two_families() -> None:
     """Three comparisons: Benjamini-Hochberg over the three difference p values and, separately, over the two
-    equivalence p values that exist. By hand: differences (0.01, 0.5, 0.9) -> (0.03, 0.75, 0.9); equivalences
-    (0.9, 0.03, nan) -> (0.9, 0.06, nan), so the middle one, which would pass alone, does not pass in its family."""
+    equivalence p values that exist."""
     reached = significance.conclusions([0.01, 0.5, 0.9], [0.9, 0.03, math.nan])
     assert [conclusion.text for conclusion, _ in reached] == ["different", "inconclusive", "inconclusive"]
     assert [adjusted for _, adjusted in reached][:2] == pytest.approx([0.9, 0.06])
@@ -384,8 +383,8 @@ def test_difference_and_equivalence_are_corrected_as_two_families() -> None:
 
 
 def test_the_minimum_detectable_effect_has_the_stated_power() -> None:
-    """Sixteen kernels with unit spread: the effect returned is found by a two-sided paired t test at 0.05 in 80%
-    of 40000 simulated experiments (binomial standard error 0.002), and it scales with the spread."""
+    """Sixteen kernels with unit spread: the effect returned is found by a two-sided paired t test at 0.05 in 80% of
+    40000 simulated experiments (binomial standard error 0.002), and it scales with the spread."""
     logs = np.random.default_rng(0).normal(0.0, 1.0, 16)
     spread = float(np.std(logs, ddof=1))
     effect = significance.detectable(logs, power=0.8)
@@ -404,8 +403,8 @@ def test_the_minimum_detectable_effect_has_the_stated_power() -> None:
 
 
 def test_the_detectable_effect_survives_a_corrected_alpha_on_few_kernels() -> None:
-    """Eight kernels at alpha 0.05 / 3: the root search passes through effects where scipy's noncentral t has
-    no finite far tail, and the answer must still be the effect with 80% power."""
+    """Eight kernels at alpha 0.05 / 3: the root search passes through effects where scipy's noncentral t has no
+    finite far tail, and the answer must still be the effect with 80% power."""
     logs = null_logs(0.3, pairs=4)
     effect = significance.detectable(logs, alpha=0.05 / 3.0, power=0.8)
     critical = stats.t.ppf(1.0 - 0.05 / 6.0, 7)
@@ -415,8 +414,7 @@ def test_the_detectable_effect_survives_a_corrected_alpha_on_few_kernels() -> No
 
 def test_solve_rates_are_equivalent_only_when_the_score_test_excludes_both_ends_of_the_margin() -> None:
     """Forty kernels, none discordant, ten points of margin: Tango's score statistic at either end is
-    ``sqrt(40 * 0.1 / 0.9)`` away, one-sided p 0.0175. Discordant kernels widen it, a setup ahead by nine of
-    forty is outside the margin, the test is symmetric in the two setups, and no kernels is no test."""
+    ``sqrt(40 * 0.1 / 0.9)`` away, one-sided p 0.0175."""
     agree = significance.rate_equivalence(significance.Discordant(0, 0), 40, margin=0.1)
     assert agree.pvalue == pytest.approx(float(stats.norm.sf(math.sqrt(40 * 0.1 / 0.9))))
     assert agree.method == "tost-tango-score"
@@ -434,9 +432,7 @@ def test_solve_rates_are_equivalent_only_when_the_score_test_excludes_both_ends_
 
 
 def test_repeated_episodes_split_a_log_ratios_spread_into_run_to_run_and_kernel_to_kernel() -> None:
-    """Two kernels, two episodes a side. The left cells each vary by +-1 (four squares of 1 over four degrees of
-    freedom: within variance 1), the right ones not at all; the differences of means are 0 and 4 (variance 8), of
-    which run-to-run noise explains ``1 * (1/2 + 1/2)``. Without a repeat the two cannot be told apart."""
+    """Two kernels, two episodes a side."""
     within, between = significance.variance_components([[0.0, 2.0], [4.0, 6.0]], [[1.0, 1.0], [1.0, 1.0]])
     assert (within, between) == (1.0, pytest.approx(math.sqrt(7.0)))
     single = significance.variance_components([[0.0], [4.0]], [[1.0], [1.0]])

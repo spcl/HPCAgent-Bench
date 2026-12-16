@@ -32,7 +32,6 @@ __all__ = [
     "SHAPE_ARG_INDEX",
     "HoistCompoundExtents",
     "LowerCallsDaceCannotReplace",
-    "StripIdentityIntCasts",
     "constant_int_locals",
     "fold_expr",
     "freeze_pinned_extent_scalars",
@@ -431,39 +430,6 @@ def mintable_int_locals(fn_ast: ast.FunctionDef, symbols: set[str], known: set[s
         if not grown:
             return cand
         cand |= grown
-
-
-class StripIdentityIntCasts(ast.NodeTransformer):
-    """Drop ``int(...)`` where the operand is already an integer symbol expression.
-
-    Every dc.symbol is minted int64 and :func:`is_symbol_expr` admits only integer-valued forms,
-    so the cast computes nothing -- but it hides an alias from the inliner, which is what costs the
-    kernel. warpx_field_gather's ``o = int(depos_order)`` stayed a body local; ``__inl1_o + 1`` then
-    reached one allocation as an expression over the minted ``__sym___inl1_o`` and another as the
-    whole-expression symbol ``__sym___inl1_o_plus_1``, and the frontend cannot prove one equals the
-    other. With the cast gone ``o`` folds to ``depos_order`` and both spellings become the same one.
-
-    Only that case: ``int()`` on a float is a truncation and its operand fails ``is_symbol_expr``,
-    so it is left alone.
-    """
-
-    __slots__ = ("symbols",)
-
-    def __init__(self, symbols: set[str]) -> None:
-        self.symbols = symbols
-
-    def visit_Call(self, node: ast.Call) -> ast.AST:
-        """Drop an ``int(...)`` of an integer symbol expression."""
-        self.generic_visit(node)
-        if (
-            isinstance(node.func, ast.Name)
-            and node.func.id == "int"
-            and len(node.args) == 1
-            and not node.keywords
-            and is_symbol_expr(node.args[0], self.symbols)
-        ):
-            return node.args[0]
-        return node
 
 
 def loop_induction_symbols(fn_ast: ast.FunctionDef) -> OrderedSet[str]:

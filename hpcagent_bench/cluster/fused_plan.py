@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The instances file and the allocation of one fused experiment job (launch_fused.sbatch).
+"""Plan the instances file and allocation of one fused experiment job (launch_fused.sbatch).
 
     fused_plan.py <instances> [--max-nodes N] [--max-hours H] < lines
 
-Each stdin line is one staged setup, tab-separated: ``<name> <nodes> <walltime> <checkout> <words> <env file>``,
-``<words>`` the line's own space-separated ``KEY=VALUE`` words (may be empty). The instances file gets one launcher
-line per setup, in input order, each with ``FUSED_LINE_MIN_LEFT`` set to its walltime: a setup never starts without
-its whole wall clock. The allocation is ``--max-nodes`` nodes (every setup at
-once when unset) and the makespan of the launcher's own greedy schedule on them: whenever nodes free up, every
-queued line that fits starts, in file order. Prints ``nodes=<N>`` and ``time=<HH:MM:SS>``. A setup wider than the
-allocation, or a makespan past ``--max-hours``, is refused.
+Each tab-separated stdin line is ``<name> <nodes> <walltime> <checkout> <words> <env file>``. Writes one
+launcher line per setup with ``FUSED_LINE_MIN_LEFT`` set to its walltime; computes nodes (``--max-nodes``,
+all when unset) and greedy makespan, printing ``nodes=<N>`` and ``time=<HH:MM:SS>``. Refuses a setup wider
+than the allocation or a makespan past ``--max-hours``.
 """
 
 import argparse

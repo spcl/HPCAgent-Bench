@@ -31,24 +31,17 @@ __all__ = [
     "walk_complex",
 ]
 
-#: numpy functions / accessors that return a REAL value even from a COMPLEX
-#: operand. The complex-detection walk must NOT descend into their arguments --
-#: else ``np.abs(z)`` / ``np.real(z)`` / ``z.real`` read as complex and mis-drive
-#: both the lifted-temp dtype (declaring a real magnitude ``complex128``) and the
-#: intrinsic router (``csqrt`` on a real, wrong for a negative operand).
+#: numpy functions/accessors that return a REAL value even from a complex operand; the
+#: complex walk must not descend into their arguments.
 REAL_FROM_COMPLEX: frozenset[str] = frozenset({"real", "imag", "abs", "absolute", "angle", "hypot"})
 
-#: Array METHODS that carry their operand's element type through: the value being typed is the
-#: RECEIVER, which is nowhere in ``node.args``. ``ARRAY_METHOD_SHAPE_OPS`` is the shared list of
-#: methods whose numpy twin means the same thing; the reshaping trio is not in it (each has its own
-#: emit branch) and is just as dtype-preserving.
+#: Array methods that carry their receiver's element type through (receiver not in
+#: ``node.args``); ``ARRAY_METHOD_SHAPE_OPS`` lists methods whose numpy twin does the same.
 DTYPE_PRESERVING_METHODS: frozenset[str] = ARRAY_METHOD_SHAPE_OPS | frozenset({"reshape", "ravel", "flatten"})
 
-#: The same rearrange-don't-convert ops in their ``np.<name>(x)`` spelling, where the value being
-#: typed is the FIRST ARGUMENT instead of the receiver. The ``*_like`` allocators belong here for
-#: the same reason -- they take their element type from the PROTOTYPE -- and they matter because
-#: the whole-array pass rewrites ``Y.copy()`` into ``np.empty_like(Y)`` plus a copy loop before
-#: any of this runs, so ``copy`` alone never sees the source again.
+#: The same rearrange-don't-convert ops in function spelling (first arg is the typed value);
+#: ``*_like`` allocators also belong because ``Y.copy()`` is rewritten to ``np.empty_like(Y)``
+#: plus a copy loop before complex typing runs.
 DTYPE_PRESERVING_FUNCS: frozenset[str] = frozenset(
     {
         "copy",
@@ -67,13 +60,8 @@ DTYPE_PRESERVING_FUNCS: frozenset[str] = frozenset(
 
 
 def dtype_carrying_operands(call: ast.Call) -> tuple[str, ...]:
-    """The array NAMES whose element dtype ``call`` could carry, best first.
-
-    The METHOD spelling holds the value in its RECEIVER (``Y.copy()``, ``Y[:, j].reshape(p, q)``)
-    and the FUNCTION spelling in its first argument (``np.copy(Y)``, ``np.empty_like(Y)``); a
-    SLICED receiver still has Y's element type. Both are offered because ``copy`` is spelled both
-    ways -- ``np.copy(Y)`` resolves the ``np`` receiver to nothing and falls through to ``Y``.
-    Empty for a call that CONVERTS (an explicit ``dtype=``, ``astype``) or is neither.
+    """The array names whose element dtype ``call`` could carry, best first: the receiver for method
+    calls, first argument for function calls. Empty for converting calls (explicit dtype/astype).
     """
     func = call.func
     if not isinstance(func, ast.Attribute) or any(kw.arg == "dtype" for kw in call.keywords):
@@ -91,12 +79,10 @@ def dtype_carrying_operands(call: ast.Call) -> tuple[str, ...]:
 
 
 def walk_complex(node: ast.AST, name_dtype: "Callable[[str], str | None]") -> str | None:
-    """Return a complex dtype string if ``node`` produces a complex value, else
-    ``None``. Call-AWARE: a ``np.<real-returning>(...)`` call (:data:`REAL_FROM_COMPLEX`)
-    or a ``.real`` / ``.imag`` accessor is REAL regardless of complex operands (its
-    arguments are NOT walked); complex-preserving ops (``exp``/``sqrt``/``conj``/
-    arithmetic) are complex iff an operand is. ``name_dtype(id)`` resolves a Name's
-    element dtype. This is the single complex predicate for the lowering + emitters."""
+    """Complex dtype string if ``node`` produces a complex value, else ``None``. Call-aware: real-
+    returning calls and ``.real``/``.imag`` are real regardless of operands; complex-preserving
+    ops complex iff an operand is.
+    """
     if isinstance(node, ast.Constant):
         return "complex128" if isinstance(node.value, complex) else None
     if isinstance(node, ast.Name):
@@ -128,11 +114,10 @@ def walk_complex(node: ast.AST, name_dtype: "Callable[[str], str | None]") -> st
 
 
 def call_complex(node: ast.Call, name_dtype: "Callable[[str], str | None]") -> str | None:
-    """:func:`walk_complex` of a call. A real-returning function is real. An explicit ``dtype=`` /
-    ``.astype(...)`` DECIDES, both ways: it produces a complex value even when no operand is complex
-    (a complex array whose only visible write is its zero-init), and ``z.astype(np.float64)`` is real
-    however complex ``z`` is. Otherwise complex iff an argument is -- or, for a dtype-preserving
-    METHOD (``x.copy()``, ``w[:, j].reshape(p, q)``), iff the receiver is."""
+    """:func:`walk_complex` of a call: real-returning functions are real; an explicit ``dtype=`` or
+    ``astype`` decides both ways; otherwise complex iff an argument is (or the receiver, for a
+    dtype-preserving method).
+    """
     fn = (
         node.func.attr
         if isinstance(node.func, ast.Attribute)
@@ -161,11 +146,8 @@ def infer_complex_dtype(expr: ast.expr, local_dtypes: dict[str, str]) -> str | N
     return walk_complex(expr, local_dtypes.get)
 
 
-#: The real element type underlying each complex width -- the inverse of the IR's
-#: real->complex precision map, so a ``.real`` / ``.imag`` / ``abs`` / ``hypot``
-#: scalar temp derived from a complex array is retagged to the matching real
-#: width (never hardcoded: derived from ``ir.COMPLEX_FOR_FLOAT``, first real per
-#: complex, so complex128->float64, complex64->float32, complex256->float128).
+#: Real element type underlying each complex width (inverse of ``ir.COMPLEX_FOR_FLOAT``),
+#: used to retag ``.real``/``.imag``/``abs``/``hypot`` temps to the matching real width.
 REAL_FOR_COMPLEX: dict[str, str] = {}
 for flt, cplx in COMPLEX_FOR_FLOAT.items():
     REAL_FOR_COMPLEX.setdefault(cplx, flt)
@@ -186,15 +168,9 @@ def is_conj_call(node: ast.expr) -> ast.expr | None:
 
 
 class RealConjDropper(ast.NodeTransformer):
-    """Drop a conjugation applied to a provably-REAL operand: ``conj(x) -> x``
-    when :func:`walk_complex` classifies ``x`` real.
-
-    numpy ``conj`` of a real is the identity, but Fortran ``CONJG`` requires a
-    COMPLEX argument, so ``CONJG(<real>)`` is a compile error (the eigh /
-    eigvalsh cyclic-Jacobi's ``ephi`` is real -- ``np.float64(apq) / m`` -- yet is
-    wrapped in ``np.conj`` for the general Hermitian form). Removing the no-op
-    conjugation on a real operand keeps both native backends valid; a genuinely
-    complex operand keeps its conjugation."""
+    """Drop ``conj(x) -> x`` when :func:`walk_complex` proves ``x`` real (Fortran ``CONJG`` requires
+    a complex argument).
+    """
 
     __slots__ = ("local_dtypes",)
 
@@ -211,11 +187,9 @@ class RealConjDropper(ast.NodeTransformer):
 
 
 def ctor_complex_tag(call: ast.Call, local_dtypes: dict[str, str]) -> str | None:
-    """``np.zeros/ones/empty/eye(shape, <dtype>)`` -> a ``complexNN`` tag when the
-    constructor's dtype arg is a complex array's ``Y.dtype``, ``np.complexNN`` or the
-    ``np_complex`` precision alias a helper call temporary is allocated with (else None).
-    The eigh reduction allocates its complex work matrices this way; without this they
-    default to real."""
+    """Constructor calls whose dtype arg is ``Y.dtype`` / ``np.complexNN`` / ``np_complex`` -> a
+    ``complexNN`` tag, else None.
+    """
     if not (isinstance(call.func, ast.Attribute) and call.func.attr in ("zeros", "ones", "empty", "eye")):
         return None
     kw = {k.arg: k.value for k in call.keywords}
@@ -230,11 +204,9 @@ def ctor_complex_tag(call: ast.Call, local_dtypes: dict[str, str]) -> str | None
 
 
 def scalar_expr_complex(expr: ast.expr, local_dtypes: dict[str, str]) -> bool:
-    """True iff a SCALAR arithmetic ``expr`` is complex, by its DIRECT operands
-    (recursing only through BinOp/UnaryOp). It deliberately does NOT descend into
-    ``.real``/``.imag`` accessors or calls (``hypot``/``abs`` produce a real from a
-    complex), so ``tau = (aqq - app) / (2 * m)`` over real parts stays real while
-    ``ephi = apq / m`` / ``acc = L[i, i] - L[i, i]`` over complex values is complex."""
+    """True iff a SCALAR arithmetic expression is complex by its DIRECT operands (recursing only
+    through BinOp/UnaryOp; does not descend into ``.real``/``.imag`` or real-returning calls).
+    """
     if isinstance(expr, ast.Constant):
         return isinstance(expr.value, complex)
     if isinstance(expr, ast.Name):
@@ -269,28 +241,14 @@ def scalar_expr_complex(expr: ast.expr, local_dtypes: dict[str, str]) -> bool:
 def seed_complex_work_dtypes(
     tree: ast.AST, local_dtypes: dict[str, str], array_dtypes: dict[str, str] | None = None
 ) -> None:
-    """Seed ``local_dtypes`` for complex work-array temps and their directly
-    derived scalar reads, before ``promote-true-division`` and ``libnode-expand``
-    consume those dtypes.
+    """Seed ``local_dtypes`` for complex work-array temps and their derived scalar reads before
+    ``promote-true-division`` and ``libnode-expand`` consume those dtypes.
 
-    The eigh / eigvalsh cyclic-Jacobi lowering allocates complex work matrices
-    (``L`` / ``Li`` / ``Tm`` / ``Cm`` / ``X`` / ``jv``) via ``np.zeros((n, n),
-    b.dtype)`` and derives scalars off them (``apq = Cm[i, j]``, ``m =
-    hypot(apq.real, apq.imag)``, ``ephi = apq / m``). Those dtypes are otherwise
-    only recorded at the whole-array phase (:class:`WholeArrayAssignRewriter`),
-    which runs after two phases that already consume them:
-
-    * ``promote-true-division`` reads an untagged ``apq`` as integer, wrongly
-      promoting ``apq / m`` with a ``np.float64(apq)`` cast -- truncating the
-      complex Jacobi phase (and C++ rejects the cast as ``(double)(complex)``);
-    * ``libnode-expand``'s :class:`RealConjDropper` classifies the still-untyped
-      complex arrays as REAL via :func:`walk_complex` and drops every
-      ``np.conj`` on them, computing the wrong eigenvalues.
-
-    Reuses the whole-array rewriter's own predicates (:func:`ctor_complex_tag` /
-    :func:`scalar_expr_complex` / :func:`walk_complex`), iterated to a fixpoint
-    since a derived scalar's dtype depends on the temp it reads (``m`` / ``ephi``
-    <- ``apq`` <- ``Cm``'s constructor)."""
+    Otherwise a complex derived scalar is untagged when true-division promotion runs (wrongly
+    inserting an ``np.float64`` cast) and :class:`RealConjDropper` treats the array as real and
+    drops its ``np.conj``. Reuses the whole-array predicates (:func:`ctor_complex_tag`,
+    :func:`scalar_expr_complex`, :func:`walk_complex`), iterated to a fixpoint.
+    """
     assigns = [
         (s.targets[0].id, s.value)
         for s in walk_nodes(tree)
@@ -346,11 +304,10 @@ class ComplexWorkSeed:
         return None
 
     def call_dtype(self, value: ast.Call) -> str | None:
-        """``np.zeros/ones/empty/eye(shape, Y.dtype | np.complexNN)``; a call that rearranges or selects
-        values without changing what a value IS (``copy`` / ``transpose`` / ``conj`` / ``where``,
-        either arm deciding a ``where``) inherits a complex operand's dtype; a real-returning magnitude
-        (``hypot`` / ``abs`` / ``.real`` / ``.imag``) of a complex operand takes the MATCHING REAL
-        width."""
+        """``np.zeros/ones/empty/eye(...)`` from a dtype expression; rearrange/select calls inherit a
+        complex operand's dtype; real-returning magnitude ops of complex operands take the matching
+        real width.
+        """
         ctag = ctor_complex_tag(value, self.local_dtypes)
         if ctag is not None:
             return ctag
@@ -381,15 +338,10 @@ class ComplexWorkSeed:
 
 
 class PromoteMixedComplexIfExp(ast.NodeTransformer):
-    """Make a mixed real/complex conditional's two branches the SAME type.
-
-    ``d = z.real if gamma_only else z`` pairs a REAL branch (``.real`` strips the
-    imaginary part) with a COMPLEX one. C promotes the real branch implicitly, but
-    Fortran ``merge`` -- and the numba/pythran/jax type unifiers -- are strict and
-    reject a real-vs-complex pair. Promote the real branch to complex with a
-    cast-free ``+ 0j`` (a complex-literal add, NOT a C-style cast), so every
-    backend sees a uniform-type select. Numerically identical: the promoted branch
-    carries a zero imaginary part. (QE vexx ``_add_nlxx_pot`` gamma_only path.)"""
+    """Make a mixed real/complex conditional's branches the same type by promoting the real branch
+    with a cast-free ``+ 0j`` (strict Fortran ``merge``/numba type unifiers reject real vs
+    complex). Numerically identical.
+    """
 
     __slots__ = ("local_dtypes",)
 

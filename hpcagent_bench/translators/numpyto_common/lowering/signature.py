@@ -7,11 +7,11 @@ import re
 from collections.abc import Iterator, Sequence
 
 from hpcagent_bench.translators.numpyto_common import dtypes
-from hpcagent_bench.translators.numpyto_common.ast_build import InlineDefinitions, name_, walk_nodes
+from hpcagent_bench.translators.numpyto_common.ast_build import InlineDefinitions, walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
 from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_RE
 from hpcagent_bench.translators.numpyto_common.frontend import HELPERS_KEPT_DISABLED, names_used_as_int
-from hpcagent_bench.translators.numpyto_common.frontend.shapes import bindings
+from hpcagent_bench.translators.numpyto_common.frontend.helper_params import ScalarTyper
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR, SymbolDesc
 from hpcagent_bench.translators.numpyto_common.lowering.mathfuncs import MATH_INTRINSIC_NAMES
 
@@ -26,9 +26,7 @@ __all__ = [
     "fold_shape_aliases",
     "foldable_shape_aliases",
     "helper_returns_int",
-    "integer_bindings",
     "integer_candidates",
-    "integer_valued_expression",
     "integer_valued_locals",
     "is_real_float",
     "promote_free_names_to_params",
@@ -205,57 +203,6 @@ def provably_integer(
     return False
 
 
-def integer_bindings(fn: ast.FunctionDef, name: str) -> list[ast.expr]:
-    """Every expression ``name`` takes its value from in ``fn``, with a ``range`` loop
-    variable spelled as the integer literal it always is."""
-    bound: list[ast.expr] = []
-    for node in bindings(fn, name):
-        if isinstance(node, ast.Assign):
-            if any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
-                bound.append(node.value)
-        elif isinstance(node, ast.AugAssign):
-            bound.append(ast.BinOp(left=name_(name), op=node.op, right=node.value))
-        elif isinstance(node.target, ast.Name):
-            is_range = (
-                isinstance(node.iter, ast.Call)
-                and isinstance(node.iter.func, ast.Name)
-                and node.iter.func.id == "range"
-            )
-            bound.append(ast.Constant(value=0) if is_range else node.iter)
-    return bound
-
-
-def integer_valued_expression(node: ast.expr, fn: ast.FunctionDef, seen: frozenset[str] = frozenset()) -> bool:
-    """Whether ``node`` evaluates to an INTEGER, judged from ``fn``'s own body.
-
-    Deliberately conservative: anything this cannot prove integer reads as float, which is
-    what every caller already assumed. A local is chased through its bindings, and a name
-    already on the chase is ASSUMED integer so an accumulator (``ts = ts * 2``) is decided by
-    its other bindings instead of recursing forever -- a name whose only binding mentions
-    itself is unbound in Python, so the assumption has nothing to be wrong about.
-    """
-    if isinstance(node, ast.Constant):
-        return isinstance(node.value, int) and not isinstance(node.value, bool)
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub, ast.Invert)):
-        return integer_valued_expression(node.operand, fn, seen)
-    if isinstance(node, ast.BinOp):
-        return (
-            isinstance(node.op, INT_PRESERVING_OPS)
-            and integer_valued_expression(node.left, fn, seen)
-            and integer_valued_expression(node.right, fn, seen)
-        )
-    if isinstance(node, ast.IfExp):
-        return integer_valued_expression(node.body, fn, seen) and integer_valued_expression(node.orelse, fn, seen)
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("int", "len"):
-        return True
-    if isinstance(node, ast.Name):
-        if node.id in seen:
-            return True
-        bound = integer_bindings(fn, node.id)
-        return bool(bound) and all(integer_valued_expression(b, fn, seen | {node.id}) for b in bound)
-    return False
-
-
 def helper_returns_int(hkir: KernelIR) -> bool:
     """Whether a scalar-returning helper's result is an INTEGER -- what types its C return and
     its Fortran result dummy.
@@ -269,9 +216,8 @@ def helper_returns_int(hkir: KernelIR) -> bool:
     ``-(-a // b)`` over two int64 arguments came back REAL(8), and ``max(0, <that>)`` mixed kinds.
     """
     rets = [n.value for n in walk_nodes(hkir.tree) if isinstance(n, ast.Return) and n.value is not None]
-    params = {s.name for s in hkir.symbols} | {s.name for s in hkir.scalars if dtypes.is_integer(s.dtype)}
-    assumed = frozenset(n for n in params if not integer_bindings(hkir.tree, n))
-    return bool(rets) and all(integer_valued_expression(v, hkir.tree, assumed) for v in rets)
+    typer = ScalarTyper(hkir.tree, {s.name: s for s in hkir.scalars}, {s.name: s for s in hkir.symbols}, {})
+    return bool(rets) and all(typer.integer(v, hkir.tree) for v in rets)
 
 
 def retype_int_helper_scalars(helper: KernelIR) -> None:

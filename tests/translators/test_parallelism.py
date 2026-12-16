@@ -1,11 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Parallel-loop analysis + OpenMP parallel-scope emission.
-
-Two layers: pure-AST predicate unit tests (loop classification / reduction /
-scatter detection) and end-to-end ``emit_c_omp`` text assertions (the pragma a
-parallel loop nest gets).
-"""
+"""Parallel-loop analysis + OpenMP parallel-scope emission."""
 
 import ast
 
@@ -118,8 +113,8 @@ def test_loop_reduction_names_its_single_accumulator(src: str, expected: tuple[s
             "            out[i, j, k] = a[i, j, k] * 2.0\n",
             3,
         ),
-        # gemm-shaped: i, j are independent (subscript accumulator, not a bare-Name reduction);
-        # the innermost k is a genuine reduction and must NOT be folded into the collapse.
+        # gemm-shaped: i, j are independent (subscript accumulator, not a bare-Name reduction); the innermost k is a
+        # genuine reduction and must NOT be folded into the collapse.
         (
             "for i in range(N):\n"
             "    for j in range(M):\n"
@@ -128,13 +123,13 @@ def test_loop_reduction_names_its_single_accumulator(src: str, expected: tuple[s
             "            out[i, j] += a[i, k] * b[k, j]\n",
             2,
         ),
-        # A triangular inner bound (range(i)) makes the iteration space non-rectangular --
-        # collapse must not fold it in, however independent the writes look.
+        # A triangular inner bound (range(i)) makes the iteration space non-rectangular -- collapse must not fold it in,
+        # however independent the writes look.
         ("for i in range(N):\n    for j in range(i):\n        out[i, j] = a[i, j] * 2.0\n", 1),
         # A statement alongside the nested loop breaks OpenMP's canonical perfectly-nested form.
         ("for i in range(N):\n    total = 0.0\n    for j in range(N):\n        out[i, j] = a[i, j] * 2.0\n", 1),
-        # out[i] does not depend on j -- every j iteration of a fixed i overwrites the same cell,
-        # so the j level alone is unsafe to reorder even though the outer i level is fine.
+        # out[i] does not depend on j -- every j iteration of a fixed i overwrites the same cell, so the j level alone
+        # is unsafe to reorder even though the outer i level is fine.
         ("for i in range(N):\n    for j in range(M):\n        out[i] = a[i, j]\n", 1),
         ("for i in range(N):\n    for t in range(TSTEPS):\n        out[i, t] = a[i, t]\n", 1),
     ],
@@ -272,7 +267,7 @@ def test_reduction_rejects_self_referential_recurrence() -> None:
     assert loop_reduction(stmt_("for i in range(N):\n s = s + a[i]\n")) == ("+", "s")
     assert loop_reduction(stmt_("for i in range(N):\n p = p * a[i]\n")) == ("*", "p")
     assert loop_reduction(stmt_("for i in range(N):\n m = max(m, a[i])\n")) == ("max", "m")
-    # A self-referential recurrence reads the accumulator on BOTH sides -- reduction(+:ema)
-    # would start each thread at the identity and lose the compounding, so it must NOT match.
+    # A self-referential recurrence reads the accumulator on BOTH sides -- reduction(+:ema) would start each thread at
+    # the identity and lose the compounding, so it must NOT match.
     assert loop_reduction(stmt_("for i in range(N):\n ema = ema + ema * alpha\n")) is None
     assert loop_reduction(stmt_("for i in range(N):\n m = max(m, m * 2.0)\n")) is None

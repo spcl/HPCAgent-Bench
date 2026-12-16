@@ -54,7 +54,7 @@ def test_a_process_with_no_device_runtime_mapped_has_nothing_to_read() -> None:
 
 def test_a_rank_whose_submission_leaves_an_error_pending_is_timed_and_noted() -> None:
     """Known issue 6: the submission's failed IPC open leaves hipErrorInvalidDevicePointer pending, and the next
-    poison (torch's ``fill_`` checks the last error) raised it. Cleared after each call, every repeat runs."""
+    poison (torch's ``fill_`` checks the last error) raised it."""
     hip = FakeHip()
 
     def call() -> None:
