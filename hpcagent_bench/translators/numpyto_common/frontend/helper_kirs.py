@@ -48,6 +48,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.helper_shapes import (
     target_shape_is_the_call_itself,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import (
+    bind_array_dtype_arguments,
     bind_call_constants,
     drop_parameters,
     literal_call_arg,
@@ -331,6 +332,7 @@ class HelperKirBuilder:
                     f"which its kept signature cannot spell"
                 )
         strip_integer_casts(self.kernel_fn, kept_names, integers)
+        bind_array_dtype_arguments(self.kernel_fn, kept_names, self.parent.arrays)
         for hdef in self.helper_defs:
             with indexed_assignments(hdef):
                 local_integers = frozenset(

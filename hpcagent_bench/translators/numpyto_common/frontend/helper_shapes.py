@@ -396,8 +396,6 @@ def helper_return_shape_from_body(
     if not returns:
         return None
     arrays, scalars, symbols = infer_helper_params(pnames, args, arr_by, sca_by, sym_by, fn)
-    if not arrays:
-        return None
     hfn = rank_folded_copy(hfn, arrays, scalars, symbols, helper_defs)
     returns = [n.value for n in walk_nodes(hfn) if isinstance(n, ast.Return) and n.value is not None]
     scalar_names = scalar_value_names(hfn, {d.name for d in descs(scalars, symbols)})
@@ -421,8 +419,12 @@ def helper_return_shape_from_body(
         return None
     shape = list(shapes.pop())
     # The result takes the dtype of the array operand it is computed from -- the same rule
-    # ``helper_return_array_shape`` gets for free from the target it writes into.
-    return shape, arrays[0].dtype
+    # ``helper_return_array_shape`` gets for free from the target it writes into. A helper with no array
+    # parameter returns an array it allocates (chebyshev_filter_subspace's ``_laplacian_1d``), typed there.
+    if arrays:
+        return shape, arrays[0].dtype
+    allocated = resolve_array_ref(hfn, returns[0], {})
+    return (shape, allocated[1]) if allocated is not None else None
 
 
 def structure_key(node: ast.AST) -> str:

@@ -100,6 +100,7 @@ def dtype_from_dtype_arg(node: ast.expr) -> str | None:
     Handles three shapes:
     * ``np.complex128`` (Attribute on Name)
     * ``np_complex`` / ``np_float`` (bare module-aliased Name)
+    * ``"float64"`` (a string literal, as numpy reads it)
     * ``data.dtype`` (Attribute ``.dtype`` -- mirrors source array;
       caller should look it up; here we return ``None`` so the
       caller falls back to its own dtype-tracking table).
@@ -108,6 +109,8 @@ def dtype_from_dtype_arg(node: ast.expr) -> str | None:
         return NP_DTYPE_NAMES[node.attr]
     if isinstance(node, ast.Name) and node.id in NP_DTYPE_NAMES:
         return NP_DTYPE_NAMES[node.id]
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in NP_DTYPE_NAMES:
+        return NP_DTYPE_NAMES[node.value]
     return None
 
 
