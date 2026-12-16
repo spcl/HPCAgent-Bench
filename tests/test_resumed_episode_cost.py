@@ -123,7 +123,7 @@ def extracted(tmp_path: pathlib.Path, **fields: object) -> pd.DataFrame:
     out = job_dir / "results.db"
     merge_results.merge(job_dir, out)
     database = extract_rows.Database(out, "r", out.parent, str(JOB))
-    rows = extract_rows.read_db(database, "", frozenset(), 0).observations
+    rows = extract_rows.read_db(database, "", 0).observations
     observations = tmp_path / "observations.db"
     assert extract_rows.write_db(observations, extract.OBSERVATION_FIELDS, rows) == 2  # the submission and the task
     return studies.read_observations(observations)

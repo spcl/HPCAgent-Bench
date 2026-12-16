@@ -133,8 +133,8 @@ def test_two_jobs_of_one_setup_are_one_identity_and_coverage_is_the_union(tmp_pa
     grade(second, "submissions", TAG_KERNELS[1])
     make_job(tmp_path, "300", "other-qwen38-c")
     (tmp_path / "400").mkdir()
-    by_identity, empty = owed_classes.collect_jobs([tmp_path], excluded={"300"})
-    assert set(by_identity) == {"exp-qwen38-c"}
+    by_identity, empty = owed_classes.collect_jobs([tmp_path])
+    assert set(by_identity) == {"exp-qwen38-c", "other-qwen38-c"}
     assert empty == ["400"]
     assert list(owed_classes.owed(by_identity["exp-qwen38-c"], TAG_RUNS)) == TAG_RUNS[2:]
 
@@ -157,7 +157,7 @@ def test_a_job_with_shards_but_no_setup_is_refused(tmp_path: pathlib.Path) -> No
         conn.execute("delete from episodes")
         conn.commit()
     with pytest.raises(SystemExit, match="names no setup"):
-        owed_classes.collect_jobs([tmp_path], excluded=set())
+        owed_classes.collect_jobs([tmp_path])
 
 
 @pytest.mark.parametrize(

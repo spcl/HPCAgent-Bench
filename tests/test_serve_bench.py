@@ -49,7 +49,7 @@ def test_run_writes_a_report_with_the_phases_the_pool_and_the_guards_verdict(tmp
     (tmp_path / "server-0.log").write_text("KV Cache is allocated. dtype: x, #tokens: 211200, KV size: 1 GB\n")
     args = argparse.Namespace(
         base=f"http://127.0.0.1:{server.server_port}", model="m", name="cfg", run_dir=tmp_path, api_up_s=12,
-        concurrency=[2], seconds=1.0, prefix_tokens=50, turn_tokens=20, output_tokens=4,
+        concurrency=[2], seconds=1.0, prefix_tokens=50,
     )  # fmt: skip
     try:
         assert serve_bench.run(args) == 0

@@ -88,7 +88,6 @@ __all__ = [
     "results_database",
     "run_uid_of",
     "scaling_rows",
-    "setup_admitted",
     "source_entry",
     "source_roots",
     "sql_value",
@@ -204,12 +203,6 @@ def job_assets(job_dir: pathlib.Path, kernels: Iterable[str]) -> JobAssets:
         worker = workspace.name.split("-")[-1]
         saved.update((worker, p.stem) for p in workspace.iterdir() if p.is_file() and p.stem in known)
     return JobAssets(baselines, frozenset(saved))
-
-
-def setup_admitted(setup: str, setup_prefix: str, excluded: frozenset[str]) -> bool:
-    """Whether ``setup`` belongs to the experiment: its label starts with ``setup_prefix`` and none of its
-    hyphen-separated tokens is ``excluded`` (see :func:`read_db`)."""
-    return setup.startswith(setup_prefix) and excluded.isdisjoint(setup.split("-"))
 
 
 TORCH_DIST_SETUP = "torch_dist"
@@ -590,9 +583,9 @@ def before_the_c_fix(grade: Mapping[str, Any], c_fix_ms: int) -> bool:
 
 
 def graded_rows(
-    conn: sqlite3.Connection, db: Database, setup_selection: tuple[str, frozenset[str]], c_fix_ms: int
+    conn: sqlite3.Connection, db: Database, setup_prefix: str, c_fix_ms: int
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Every call and verdict row of ``db``'s grades whose setup the ``setup_selection`` admits, and the graded
+    """Every call and verdict row of ``db``'s grades whose setup label starts with ``setup_prefix``, and the graded
     source behind each (``graded_attempt`` candidates)."""
     observations: list[dict[str, Any]] = []
     sources: list[dict[str, Any]] = []
@@ -601,7 +594,7 @@ def graded_rows(
     ordinals: collections.Counter[tuple[RowKind, object, str, str]] = collections.Counter()
     cheats = results_rewrite.declared_cheats(conn)
     for grade in conn.execute(GRADE_ROWS):
-        if not setup_admitted(grade["setup"], *setup_selection) or before_the_c_fix(grade, c_fix_ms):
+        if not grade["setup"].startswith(setup_prefix) or before_the_c_fix(grade, c_fix_ms):
             continue
         rows = [call_row(db, grade)] if grade["call_index"] > 0 else []
         if grade["kind"] in results_schema.SUBMIT_KINDS and (grade["credited_speedup"] != 0 or grade["reason"] != ""):
@@ -640,13 +633,11 @@ def source_entry(db: Database, grade: Mapping[str, Any], row: Mapping[str, Any])
     }
 
 
-def episode_rows(
-    conn: sqlite3.Connection, db: Database, setup_selection: tuple[str, frozenset[str]]
-) -> list[dict[str, Any]]:
+def episode_rows(conn: sqlite3.Connection, db: Database, setup_prefix: str) -> list[dict[str, Any]]:
     """One ``row_kind = "episode"`` row per recorded episode: its token cost and how it ended, no speedup."""
     rows: list[dict[str, Any]] = []
     for run in conn.execute(EPISODE_ROWS):
-        if not setup_admitted(run["setup"], *setup_selection):
+        if not run["setup"].startswith(setup_prefix):
             continue
         row: dict[str, Any] = dict.fromkeys(OBSERVATION_FIELDS, "")
         row |= identity_row(db, {**dict(run), "episode_job": run["job"]}, RowKind.EPISODE)
@@ -672,13 +663,11 @@ def episode_rows(
     return rows
 
 
-def scaling_rows(
-    conn: sqlite3.Connection, db: Database, setup_selection: tuple[str, frozenset[str]]
-) -> list[dict[str, Any]]:
+def scaling_rows(conn: sqlite3.Connection, db: Database, setup_prefix: str) -> list[dict[str, Any]]:
     """``row_kind = "scaling"`` rows of every admitted setup's scaling points, stamped with the submission measured."""
     out: list[dict[str, Any]] = []
     for row in conn.execute(SCALING_ROWS):
-        if not setup_admitted(row["setup"], *setup_selection):
+        if not row["setup"].startswith(setup_prefix):
             continue
         out.append(
             identity_row(db, row, RowKind.SCALING)
@@ -733,17 +722,15 @@ def baseline_rows(conn: sqlite3.Connection, db: Database) -> list[dict[str, Any]
 def read_db(
     db: Database,
     setup_prefix: str,
-    excluded: frozenset[str],
     c_fix_ms: int,
 ) -> DbResult:
     """One database -> the rows it contributes (read-only); a :class:`ValueError` naming it when it fails mid-read.
 
-    ``setup_prefix`` selects by SETUP LABEL (an experiment spans several run roots); ``excluded`` drops a setup by a
-    whole hyphen-separated token; ``c_fix_ms`` drops C grades stamped before the reference regeneration."""
-    setup_selection = (setup_prefix, excluded)
+    ``setup_prefix`` selects by SETUP LABEL (an experiment spans several run roots); ``c_fix_ms`` drops C grades
+    stamped before the reference regeneration (0: none)."""
     with reading_named(db.path) as conn:
-        observations, sources = graded_rows(conn, db, setup_selection, c_fix_ms)
-        observations += episode_rows(conn, db, setup_selection) + scaling_rows(conn, db, setup_selection)
+        observations, sources = graded_rows(conn, db, setup_prefix, c_fix_ms)
+        observations += episode_rows(conn, db, setup_prefix) + scaling_rows(conn, db, setup_prefix)
         observations += baseline_rows(conn, db)
     return DbResult(observations, sources)
 

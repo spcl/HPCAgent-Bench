@@ -41,7 +41,7 @@ def one_submission(db_path: pathlib.Path, episode_id: str, packet: str) -> None:
 
 def submission_rows(db_path: pathlib.Path) -> list[dict]:
     db = extract_llr40.Database(db_path, "621383", db_path.parent, "621383")
-    result = extract_llr40.read_db(db, "", frozenset(), 0)
+    result = extract_llr40.read_db(db, "", 0)
     return [row for row in result.observations if row["row_kind"] == "submission"]
 
 

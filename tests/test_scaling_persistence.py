@@ -192,7 +192,7 @@ def test_shards_merge_their_curves_without_duplicating_a_grade(tmp_path: pathlib
 
 def extracted(db: pathlib.Path) -> list[dict]:
     database = observations_extract.Database(db, "mlscale", db.parent, "700001")
-    result = observations_extract.read_db(database, "mlscale-", frozenset(), 0)
+    result = observations_extract.read_db(database, "mlscale-", 0)
     return [r for r in result.observations if r["row_kind"] == "scaling"]
 
 
