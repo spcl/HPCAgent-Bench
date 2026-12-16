@@ -64,6 +64,7 @@ __all__ = [
     "DACE_INTEGER_HELPERS",
     "GPU_CODEGEN",
     "RENDER_TIMEOUT_KEY",
+    "RETURN_PREFIX",
     "CanonicalOutcome",
     "ChildRun",
     "FormKeys",
@@ -88,6 +89,7 @@ __all__ = [
     "generated_renames",
     "generated_symbol_defs",
     "gpu_codegen_pinned",
+    "is_return_name",
     "main",
     "mirror_chain",
     "prerender_kernel",
@@ -343,11 +345,19 @@ def mirror_chain(sdfg: "SDFG", name: str, abi: set[str]) -> set[str] | None:
     return None if read & chain else chain
 
 
+#: DaCe's name for a program's return value: ``__return`` alone, or ``__return_<i>`` for tuple slot ``i``.
+RETURN_PREFIX = "__return"
+
+
+def is_return_name(name: str) -> bool:
+    """Whether ``name`` is a DaCe return container (:data:`RETURN_PREFIX` or one of its tuple slots)."""
+    return name == RETURN_PREFIX or name.startswith(f"{RETURN_PREFIX}_")
+
+
 def drop_returned_arguments(
     sdfg: "SDFG", abi: Sequence[str], graded: Sequence[str] = (), returned: Sequence[str | None] = ()
 ) -> tuple[str, ...]:
     """Drop return containers outside ``graded``; renumber kept slots from ``__return_0``."""
-    from dace.codegen.cpf import RETURN_PREFIX, is_return_name
     from dace.sdfg import nodes as dace_nodes
 
     wanted = set(abi)
