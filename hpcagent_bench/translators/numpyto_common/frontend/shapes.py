@@ -12,7 +12,11 @@ from hpcagent_bench.translators.numpyto_common.ast_build import (
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
 from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_RE
 from hpcagent_bench.translators.numpyto_common.frontend.body_rewrites import FoldTupleLocals
-from hpcagent_bench.translators.numpyto_common.frontend.initialize import SHAPE_FIRST_ARG, dtype_from_dtype_arg
+from hpcagent_bench.translators.numpyto_common.frontend.initialize import (
+    SHAPE_FIRST_ARG,
+    dtype_from_constructor,
+    dtype_from_dtype_arg,
+)
 from hpcagent_bench.translators.numpyto_common.frontend.manifest import parse_shape_expression
 from hpcagent_bench.translators.numpyto_common.frontend.shape_arith import literal_axis
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc
@@ -404,7 +408,13 @@ def expr_array_dtype(node: ast.expr, arr_by: dict[str, ArrayDesc]) -> str | None
 
     Guessing here is not safe -- the dtype decides the buffer's width, so an expression built only
     from locals stays unresolved rather than defaulting to a float.
+
+    A cast names its dtype: ``np.trunc(x).astype(np.int64)`` is int64 whatever ``x`` is (warpx's leftmost-grid index
+    came back float64 off ``x``, and the call site then passed a ``double *`` to the helper's int64 parameter).
     """
+    cast = dtype_from_constructor(node)
+    if cast is not None:
+        return cast
     for sub in walk_nodes(node):
         if isinstance(sub, ast.Name) and sub.id in arr_by:
             return arr_by[sub.id].dtype
