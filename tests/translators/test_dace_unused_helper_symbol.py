@@ -4,20 +4,27 @@
 
 A call to a sibling spells the caller's symbols until it is bound, so the pruning that ran at render time kept
 ``idx`` for ``_wave_g2r`` (its body reads it nowhere once the literal is folded) and the call passed ``idx=0``:
-``Invalid keyword argument "idx"`` (qe_vloc_psi_k_acc).
+``Invalid keyword argument "idx"`` (qe_vloc_psi_k_acc). That kernel is now refused on the dace target for its scalar
+named like a symbol, so the pruning is tested on the settled program itself.
 """
 
-from hpcagent_bench import paths
-from hpcagent_bench.emit_bridge import bench_info_tempfile
-from hpcagent_bench.spec import BenchSpec
-from hpcagent_bench.translators.numpyto_c.dace.emit import emit_dace
-from hpcagent_bench.translators.numpyto_common.frontend.kernel_ir import build_kernel_ir
+import ast
+
+from hpcagent_bench.translators.numpyto_c.dace.render import retired_unused_symbols
 
 
-def test_a_kept_helper_call_passes_no_keyword_for_a_symbol_the_helper_does_not_name() -> None:
-    spec = BenchSpec.load("qe_vloc_psi_k_acc")
-    numpy_py = paths.BENCHMARKS / spec.relative_path / f"{spec.module_name}_numpy.py"
-    with bench_info_tempfile(spec) as bench_info:
-        source = emit_dace(build_kernel_ir(numpy_py, bench_info, None, None, True, False, True))
-    assert "def _wave_g2r" in source
-    assert "idx=" not in source
+def retired(body: str, params: list[str], symbols: list[str], defs: list[tuple[str, str]]) -> list[str]:
+    return retired_unused_symbols(params, ast.parse(body).body, symbols, defs, set(symbols))[0]
+
+
+def test_a_symbol_the_settled_body_never_names_is_retired() -> None:
+    assert retired("buf[:] = 1.0", ["buf: dc_float[N]"], ["N", "idx"], [("idx", "0")]) == ["N"]
+
+
+def test_a_symbol_the_body_reads_stays() -> None:
+    assert retired("buf[:] = idx", ["buf: dc_float[N]"], ["N", "idx"], [("idx", "0")]) == ["N", "idx"]
+
+
+def test_a_symbol_a_kept_recipe_reads_stays() -> None:
+    names = retired("buf[:] = hi", ["buf: dc_float[N]"], ["N", "hi", "lo"], [("hi", "lo + 1"), ("lo", "0")])
+    assert names == ["N", "hi", "lo"]
