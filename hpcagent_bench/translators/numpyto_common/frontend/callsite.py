@@ -108,6 +108,10 @@ def names_held_at(
     return held if stmt is None else held | held_before(owner_fn, stmt)
 
 
+#: Functions an extent may call: they are arithmetic on the extent's own symbols, not helpers of the kernel.
+EXTENT_BUILTINS = frozenset({"int", "min", "max", "abs", "len", "float", "round"})
+
+
 def shape_symbols(arrays: Iterable[ArrayDesc]) -> set[str]:
     """Free identifiers appearing in array-param shape expressions (``ngm`` in a
     ``(3, ngm)`` shape) -- the symbols a helper must receive to size its loops. A call's callee
@@ -116,7 +120,18 @@ def shape_symbols(arrays: Iterable[ArrayDesc]) -> set[str]:
     for a in arrays:
         for tok in a.shape:
             try:
-                syms |= value_names(ast.parse(str(tok), mode="eval"))
+                tree = ast.parse(str(tok), mode="eval")
+                called = sorted(
+                    n.func.id
+                    for n in walk_nodes(tree)
+                    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id not in EXTENT_BUILTINS
+                )
+                if called:
+                    raise NotImplementedError(
+                        f"array {a.name!r} has the extent {str(tok)!r}, which calls {called}: a call is no symbol "
+                        f"the helper can take, so the helper must be inlined into its caller"
+                    )
+                syms |= value_names(tree)
             except SyntaxError as exc:
                 raise NotImplementedError(
                     f"array {a.name!r} has the extent {str(tok)!r}, which is not an expression the call site can pass"
