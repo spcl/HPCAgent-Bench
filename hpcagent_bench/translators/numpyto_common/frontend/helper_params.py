@@ -411,7 +411,11 @@ def reject_subscripted_scalar_params(hfn: ast.FunctionDef, scalars: list[ScalarD
     conflicts with FUNCTION attribute"). The body's own use is the evidence the inference was
     wrong, so say so here rather than emit against it.
     """
-    by_name = {s.name for s in scalars}
+    # A parameter the body rebinds (``kernel_size = _as_tuple(kernel_size, 2)``, ``stride = kernel_size``) is indexed as
+    # what it was rebound to, a tuple a later splice of the callee folds; only a parameter indexed as the scalar the call
+    # site passed is the contradiction.
+    rebound = {t.id for n in walk_nodes(hfn) if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+    by_name = {s.name for s in scalars} - rebound
     indexed = sorted(
         {
             n.value.id

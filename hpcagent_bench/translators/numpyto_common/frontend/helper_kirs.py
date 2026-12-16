@@ -864,11 +864,16 @@ class HelperKirBuilder:
         # Also prunes what the substitution makes dead, so ``used`` below sees no dead reads.
         bind_call_constants(hfn, call_consts)
         used = {n.id for n in walk_nodes(hfn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
-        keep = [(pn, a) for pn, a in zip(site.pnames, site.call.args, strict=False) if pn in used]
+        # A literal ``None`` or string has no native spelling: the parameter it binds leaves the signature and the call,
+        # whatever the body still names (``stride = kernel_size`` rebinding it is a local from there on).
+        no_native = {pn for pn, a in zip(site.pnames, site.call.args, strict=False) if has_no_native_value(a)}
+        keep = [
+            (pn, a) for pn, a in zip(site.pnames, site.call.args, strict=False) if pn in used and pn not in no_native
+        ]
         decl_pnames = list(site.pnames)
         pnames = [pn for pn, unused in keep]
         kept_args = [a for unused, a in keep]
-        drop_parameters(hfn, {a.arg for a in hfn.args.args if a.arg not in used})
+        drop_parameters(hfn, {a.arg for a in hfn.args.args if a.arg not in used or a.arg in no_native})
         arrays, scalars, symbols = infer_helper_params(
             pnames, kept_args, site.oarr_by, site.osca_by, site.osym_by, site.owner_fn
         )
