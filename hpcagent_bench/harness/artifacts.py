@@ -39,6 +39,7 @@ import tempfile
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+import pydantic
 from hpcagent_agent.driver import driver_records, promote_unsubmitted, token_cost
 from hpcagent_agent.driver.driver_records import CANCELLED_MARKER
 from hpcagent_agent.driver.promote_unsubmitted import AGENT_FOLDERS_LOG
@@ -59,6 +60,7 @@ __all__ = [
     "WORKER",
     "WORKSPACE",
     "Episode",
+    "EpisodeManifest",
     "PackFailed",
     "build_parser",
     "episodes_of",
@@ -81,6 +83,67 @@ LOOSE_KEEP = frozenset({run_layout.TOKENS_NAME, ATTEMPTS_NAME, CANCELLED_MARKER}
 #: 3: binary data in the workspace (:func:`binary_data`) is listed under ``omitted`` in ``episode.json``, not archived.
 SCHEMA = 3
 EPISODE_JSON = "episode.json"
+
+
+class MemberPrint(pydantic.BaseModel):
+    """One file of an episode archive as its manifest states it."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid")
+
+    sha256: str
+    bytes: int
+
+
+class SchemaStamp(pydantic.BaseModel):
+    """The schema an archive's :data:`EPISODE_JSON` was written at, read before the rest."""
+
+    model_config = pydantic.ConfigDict(extra="ignore", populate_by_name=True)
+
+    version: int = pydantic.Field(validation_alias="schema", serialization_alias="schema")
+
+
+class ArchiveWorker(pydantic.BaseModel):
+    """The one field :func:`unpack_episode` reads, at any schema: the worker directory the archive restores."""
+
+    model_config = pydantic.ConfigDict(extra="ignore")
+
+    worker: str
+
+
+class EpisodeManifest(pydantic.BaseModel):
+    """An episode archive's :data:`EPISODE_JSON` at :data:`SCHEMA` (:func:`manifest_of`)."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+
+    version: int = pydantic.Field(validation_alias="schema", serialization_alias="schema")
+    label: str
+    setup: str
+    worker: str
+    folders: list[str]
+    harness: str
+    record: pydantic.JsonValue
+    attempts: list[dict[str, pydantic.JsonValue]]
+    files: dict[str, int]
+    omitted: dict[str, dict[str, pydantic.JsonValue]]
+    members: dict[str, MemberPrint]
+
+    def text(self) -> str:
+        """The file's text: sorted keys, one space indent, as every archive has been written."""
+        return json.dumps(self.model_dump(mode="json", by_alias=True), indent=1, sort_keys=True) + "\n"
+
+
+def read_manifest(directory: pathlib.Path) -> EpisodeManifest:
+    """The manifest of the episode archive ``directory``; one written at an older schema exits naming the migration."""
+    text = (directory / EPISODE_JSON).read_text(encoding="utf-8")
+    stored = SchemaStamp.model_validate_json(text).version
+    if stored < SCHEMA:
+        raise SystemExit(
+            f"artifacts: {directory} is a schema {stored} archive (this release writes {SCHEMA}): run "
+            f"`hpcagent-bench results migrate {directory} --out DIR` and pack the copy"
+        )
+    return EpisodeManifest.model_validate_json(text)
+
+
 LOGS = "logs.tar.zst"
 WORKER = "worker.tar.zst"
 WORKSPACE = "workspace.tar.zst"
@@ -375,30 +438,30 @@ def manifest_of(
     directory: pathlib.Path,
     tars: dict[str, list[tuple[str, Source]]],
     omitted: Sequence[tuple[str, Source]] = (),
-) -> dict[str, Any]:
+) -> EpisodeManifest:
     """The manifest of one packed episode: its token record, its tars and what was omitted."""
     worker = run_dir / episode.worker
     try:
         record = json.loads((worker / run_layout.TOKENS_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         record = None
-    return {
-        "schema": SCHEMA,
-        "label": episode.label,
-        "setup": setup_of(episode.label),
-        "worker": str(episode.worker),
-        "folders": [str(folder) for folder in episode.folders],
-        "harness": transcripts.harness_of(worker),
-        "record": record,
-        "attempts": [line.model_dump(exclude_unset=True) for line in attempt_ledger(worker)],
-        "files": {name: len(entries) for name, entries in tars.items()},
-        "omitted": omitted_prints(run_dir, omitted),
-        "members": {
-            file.name: {"sha256": file_sha256(file), "bytes": file.stat().st_size}
+    return EpisodeManifest(
+        version=SCHEMA,
+        label=episode.label,
+        setup=setup_of(episode.label),
+        worker=str(episode.worker),
+        folders=[str(folder) for folder in episode.folders],
+        harness=transcripts.harness_of(worker),
+        record=record,
+        attempts=[line.model_dump(mode="json", exclude_unset=True) for line in attempt_ledger(worker)],
+        files={name: len(entries) for name, entries in tars.items()},
+        omitted=omitted_prints(run_dir, omitted),
+        members={
+            file.name: MemberPrint(sha256=file_sha256(file), bytes=file.stat().st_size)
             for file in sorted(directory.iterdir())
             if file.name != EPISODE_JSON
         },
-    }
+    )
 
 
 def omitted_prints(run_dir: pathlib.Path, omitted: Sequence[tuple[str, Source]]) -> dict[str, dict[str, Any]]:
@@ -435,27 +498,21 @@ def packed(
         if extract is not None:
             (partial / transcripts.EXTRACT_NAME).write_bytes(extract)
         manifest = manifest_of(run_dir, episode, partial, tars, omitted)
-        (partial / EPISODE_JSON).write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        (partial / EPISODE_JSON).write_text(manifest.text(), encoding="utf-8")
         proven(run_dir, episode, partial, tars, totals=False)
         partial.rename(directory)
     elif index(run_dir).get(episode.label) is None:
         proven(run_dir, episode, directory, tars, totals=False)
-    stored = int(json.loads((directory / EPISODE_JSON).read_text(encoding="utf-8"))["schema"])
-    if stored < SCHEMA:
-        raise SystemExit(
-            f"artifacts: {directory} is a schema {stored} archive (this release writes {SCHEMA}): run "
-            f"`hpcagent-bench results migrate {directory} --out DIR` and pack the copy"
-        )
+    manifest = read_manifest(directory)
     if index(run_dir).get(episode.label) is None:
-        manifest = json.loads((directory / EPISODE_JSON).read_text(encoding="utf-8"))
         entry = {
             "label": episode.label,
             "setup": setup_of(episode.label),
             "schema": SCHEMA,
             "path": str(episode.directory),
-            "result": record.get("result") if isinstance(record := manifest["record"], dict) else None,
+            "result": record.get("result") if isinstance(record := manifest.record, dict) else None,
             "bytes": sum(file.stat().st_size for file in directory.iterdir()),
-            "members": {name: file_sha256(directory / name) for name in (*manifest["members"], EPISODE_JSON)},
+            "members": {name: file_sha256(directory / name) for name in (*manifest.members, EPISODE_JSON)},
         }
         append_line(
             run_dir / run_layout.EPISODES_DIRNAME / run_layout.EPISODES_INDEX, json.dumps(entry, sort_keys=True)
@@ -477,9 +534,9 @@ def proven(
     """The round trip: every file and link of the episode on disk and in workspaces.tar is in the archive with the
     bytes it has, and (``totals``, the check before anything is removed) the extract gives the episode the token
     totals its logs do. Raises SystemExit naming the first difference."""
-    manifest = json.loads((directory / EPISODE_JSON).read_text(encoding="utf-8"))
-    for name, member in manifest["members"].items():
-        if file_sha256(directory / name) != member["sha256"]:
+    manifest = read_manifest(directory)
+    for name, member in manifest.members.items():
+        if file_sha256(directory / name) != member.sha256:
             raise SystemExit(f"artifacts: {directory / name} is not what {EPISODE_JSON} states; nothing removed")
     with contextlib.ExitStack() as stack:
         workspaces = (
@@ -547,8 +604,7 @@ def redundant(run_dir: pathlib.Path, packed_episodes: Sequence[Episode], total: 
 
 def holds_session(directory: pathlib.Path) -> bool:
     """Whether the episode folder ``directory`` holds the transcript files a resume continues (:data:`LOGS`)."""
-    manifest = json.loads((directory / EPISODE_JSON).read_text(encoding="utf-8"))
-    return LOGS in manifest["files"]
+    return LOGS in read_manifest(directory).files
 
 
 def finished(run_dir: pathlib.Path, episode: Episode) -> bool:
@@ -620,7 +676,7 @@ def unpack_episode(directory: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
     """Restore the episode archive ``directory`` under ``dest`` (a run directory, or a fresh one) at the paths the
     driver wrote, never over an existing entry (idempotent); returns the episode's worker directory."""
     dest.mkdir(parents=True, exist_ok=True)
-    manifest = json.loads((directory / EPISODE_JSON).read_text(encoding="utf-8"))
+    worker = ArchiveWorker.model_validate_json((directory / EPISODE_JSON).read_bytes()).worker
 
     def missing(member: tarfile.TarInfo, path: str) -> tarfile.TarInfo | None:
         if os.path.lexists(dest / member.name):
@@ -635,7 +691,7 @@ def unpack_episode(directory: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
         if (directory / name).is_file():
             with zst_tar(directory / name, "r") as tar:
                 tar.extractall(dest, filter=missing)  # noqa: S202 -- missing() applies tarfile.tar_filter
-    return dest / manifest["worker"]
+    return dest / worker
 
 
 def unpack_run(run_dir: pathlib.Path, label: str | None = None) -> list[pathlib.Path]:
