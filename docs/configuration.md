@@ -1,18 +1,13 @@
 <!-- Copyright 2026 ETH Zurich and the HPCAgent-Bench authors. SPDX-License-Identifier: GPL-3.0-or-later -->
 # Configuration: site, storage and job shape
 
-Nothing in this repository names a cluster's filesystems, Slurm account, partition or node shape. Those
-values resolve in one order, for every script:
+Nothing in this repository names a cluster's filesystems, Slurm account, partition or node shape. A run's settings
+come from one experiment file, which `hpcagent-bench experiment template` writes for you to fill in. Its sections are
+`scheduler`, `resources`, `run` and `config`. The compile freezes the `config` keys of each job, step and fused setup
+into a run file that every process reads (`$HPCAGENT_BENCH_RUN`, [below](#benchmark-settings)). A config key never comes from
+the environment. Secret values never appear in the file: a secret key names only the variable or file that holds it.
 
-0. for `submit.sh` only, the experiment YAML, which wins over every layer below ([below](#job-shape-per-system));
-1. a command-line flag (`hpcagent-bench job submit --cpus-per-task 72`, `submit.sh --nice 10`);
-2. an environment variable (`export SBATCH_PARTITION=gpu`); a job script's own `#SBATCH` line beats every one but
-   Slurm's `SBATCH_*` ([below](#job-shape-per-system));
-3. the site layer, `site.env`, which holds this cluster's values;
-4. a generic default (for a job's node shape: the named system's entry, [below](#job-shape-per-system)).
-
-The site layer keeps the `VAR="${VAR:-value}"` form, so a value already exported beats the file
-and sourcing it twice changes nothing.
+The site layer, `site.env`, still holds this cluster's filesystem roots and the host interpreter.
 
 ## Set up on your system
 
@@ -253,8 +248,7 @@ comment beside it; it must name every key of the models and no other. Code reads
 `config.current().<section>.<key>`. A key resolves in this order, first match wins:
 
 1. a runtime override (`config.set_override`, `config.overridden`), process-global;
-2. a value of the active `config.scoped` block, or the run file of the active `config.scoped_run` block (a fused
-   judge resolves each request from its setup's run file);
+2. a value of the active `config.scoped` block (a fused judge lays each request's setup keys over its own run file);
 3. the run file `$HPCAGENT_BENCH_RUN` names;
 4. the value in `config.yaml`.
 
