@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import Any
+from typing import Any, Literal
 
 import pydantic
 import pydantic.dataclasses
@@ -237,7 +237,8 @@ SUBMIT_SH: pathlib.Path = paths.PACKAGE / "cluster" / "submit.sh"
 #: The languages ``submit.sh`` names a setup with, longest first (``triton-device`` before ``triton``).
 LAUNCH_LANGUAGES: tuple[str, ...] = ("triton-device", "fortran", "triton", "python", "cuda", "cpp", "hip", "c")
 #: The directive-offload models ``submit.sh`` names a setup with (``OFFLOAD``).
-LAUNCH_OFFLOADS: tuple[str, ...] = ("openmp",)
+Offload = Literal["", "openmp", "openacc"]
+LAUNCH_OFFLOADS: tuple[Offload, ...] = ("openmp",)
 
 
 def launch_harnesses() -> tuple[str, ...]:
@@ -272,7 +273,7 @@ class Launch:
     tag: str
     model: str
     language: str
-    offload: str = ""
+    offload: Offload = ""
     residency: Residency = Residency.HOST
     harness: str = ""
     suffix: str = ""
@@ -297,7 +298,7 @@ class Launch:
                 packets=("none",),
                 harnesses=(self.harness,) if self.harness else run_file.Run().harnesses,
                 offload=self.offload,
-                offload_residency=self.residency.text if self.offload else "host",
+                offload_residency="device" if self.offload and self.residency is Residency.DEVICE else "host",
                 experiment=self.experiment,
                 setup_suffix=self.suffix,
             )
@@ -323,9 +324,12 @@ def launch_of(setup: str) -> Launch | None:
     if not language:
         return None
     rest = tokens[1 + language.count("-") + 1 :]
-    offload, residency = "", Residency.HOST
-    if rest[:1] and rest[0] in LAUNCH_OFFLOADS:
-        offload = rest.pop(0)
+    offload: Offload = ""
+    residency = Residency.HOST
+    named: Offload | None = next((name for name in LAUNCH_OFFLOADS if rest[:1] == [name]), None)
+    if named is not None:
+        offload = named
+        rest.pop(0)
         if rest[:1] == [Residency.DEVICE.text]:
             residency = Residency.parse(rest.pop(0))
     harness = rest.pop() if rest and rest[-1] in launch_harnesses() else ""

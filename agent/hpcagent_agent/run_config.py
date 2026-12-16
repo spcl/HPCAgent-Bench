@@ -84,7 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if len(args) < 3 or args[0] != "derive":
         print("usage: python -m hpcagent_agent.run_config derive <out> <run> dotted=text...", file=sys.stderr)
         return 2
-    texts = dict(item.partition("=")[::2] for item in args[3:])
+    texts = {name: text for name, _, text in (item.partition("=") for item in args[3:])}
     try:
         print(derive(pathlib.Path(args[2]), pathlib.Path(args[1]), texts))
     except RunFileError as exc:

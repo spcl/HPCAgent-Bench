@@ -69,7 +69,7 @@ def test_the_launcher_reads_the_same_rung_off_the_run_file(ladder: str, rung: st
     run_file = run_config({"agent.effort_ladder": ladder})
     done = subprocess.run(
         [sys.executable, "-m", "hpcagent_agent.driver.effort"],
-        env={"HPCAGENT_BENCH_RUN": str(run_file), "PYTHONPATH": str(SCRIPT.parents[2]), "PATH": "/usr/bin:/bin"},
+        env={"HPCAGENT_BENCH_RUN": str(run_file), "PATH": "/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=True,
