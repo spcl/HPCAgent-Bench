@@ -171,7 +171,7 @@ def language_tag() -> str | None:
 
 
 def model_tag() -> str | None:
-    """``record.model`` -- the checkpoint the setup served, e.g. ``zai-org/GLM-5.3``."""
+    """``record.model`` -- the checkpoint the setup served, e.g. ``Qwen/Qwen3.8-27B``."""
     return config.current().record.model.strip() or None
 
 

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
-# SGLang inference on AMD: MI300A (gfx942) and MI250X (gfx90a), one image. It serves qwen38, kimi and
-# GLM-5.3; oss120b is on vLLM (SGLang refuses mxfp4 below gfx950).
+# SGLang inference on AMD: MI300A (gfx942) and MI250X (gfx90a), one image. It serves qwen38 and kimi;
+# oss120b is on vLLM (SGLang refuses mxfp4 below gfx950).
 #
 # Build context is the REPOSITORY ROOT, because the tuned fused_moe configs are baked in from
 # there:
@@ -158,40 +158,6 @@ RUN set -eux; \
     cmp "${built}" "${installed}"; \
     /usr/local/bin/device_arch_gate.sh --exact "${ROCM_ARCH}" "${installed}"
 
-# The DSA aiter decode (GLM-5.3, --dsa-decode-backend aiter) hands aiter exactly bs + 1 kv_indptr
-# entries. get_mla_metadata_v1 takes the batch count from the tensor's size, so the whole max_bs + 1
-# buffer makes every decode below max_bs plan stale batches and write past the output: an illegal
-# memory access in graph capture, or NaN where it does not fault. Upstream main has the unsliced
-# line (docs/serving/glm53.md has the reproducer).
-RUN /opt/venv/bin/python3 <<'PY'
-import pathlib
-import sys
-
-SRC = pathlib.Path("/sgl-workspace/sglang/python/sglang/srt/layers/attention/dsa_backend.py")
-OLD = "        kv_indptr = self.kv_indptr\n"
-text = SRC.read_text()
-if text.count(OLD) != 1:
-    sys.exit(f"{SRC}: expected one {OLD!r}, found {text.count(OLD)}; upstream changed, re-derive the edit")
-SRC.write_text(text.replace(OLD, "        kv_indptr = self.kv_indptr[: bs + 1]\n"))
-PY
-
-# After loading weights every tensor-parallel group waits in a monitored barrier hardcoded to 480 s. A group
-# spanning two nodes (GLM-5.3 at tp=8 pp=2) finishes loading up to 18 min apart from the shared filesystem,
-# so the barrier fails with "TP rank N could finish the model loading, but there are other ranks that didn't".
-# SGLANG_UNBALANCED_MODEL_LOADING_TIMEOUT_S sets it; unset keeps upstream's 480.
-RUN /opt/venv/bin/python3 <<'PY'
-import pathlib
-import sys
-
-SRC = pathlib.Path("/sgl-workspace/sglang/python/sglang/srt/model_executor/model_runner_components/load_model_utils.py")
-OLD = "UNBALANCED_MODEL_LOADING_TIMEOUT_S = 480"
-NEW = 'UNBALANCED_MODEL_LOADING_TIMEOUT_S = int(__import__("os").environ.get("SGLANG_UNBALANCED_MODEL_LOADING_TIMEOUT_S", "480"))'
-text = SRC.read_text()
-if text.count(OLD) != 1:
-    sys.exit(f"{SRC}: expected one {OLD!r}, found {text.count(OLD)}; upstream changed, re-derive the edit")
-SRC.write_text(text.replace(OLD, NEW))
-PY
-
 # No RCCL plugin is shipped. CSCS provides one through com.hooks.aws_ofi_nccl.enabled
 # (/opt/cscs/netstack/librccl-net.so, "Using network AWS Libfabric", GPU Direct RDMA on cxi0-2).
 # This image ships no libfabric, libcxi or plugin of its own.
@@ -238,7 +204,7 @@ RUN set -eux; \
 
 # aiter's JIT, built HERE instead of on the first request.
 #
-# SGLANG_USE_AITER=1 is set by every kimi and GLM-5.3 setup, so unlike the vLLM image this engine
+# SGLANG_USE_AITER=1 is set by every kimi setup, so unlike the vLLM image this engine
 # runs aiter ON -- and aiter ships no prebuilt .so. It JIT-builds module_aiter_core on import and
 # each op module on FIRST USE, behind a baton lock that outlives the deadline, so a cold cache can
 # blow the 300 s watchdog. The wedge is a property of the image, so it is fixed in the image.
@@ -339,7 +305,7 @@ _prebuild("rms_norm", _rms_norm)
 _prebuild("top_k_top_p_sampling_from_probs", _top_k_top_p)
 _prebuild("top_p_sampling_from_probs", _top_p)
 _prebuild("top_k_renorm_probs", _top_k_renorm)
-# The serving path calls far more than sampling. These eight are what GLM-5.3 and kimi JIT-build
+# The serving path calls far more than sampling. These eight are what kimi JIT-builds
 # at serve time, so the image ships them instead of paying for them behind a baton lock inside the
 # RPC deadline.
 _bf16, _fp8 = torch.bfloat16, torch.float8_e4m3fnuz
@@ -413,7 +379,7 @@ RUN set -eux; \
     rm -rf /tmp/aiter-home; \
     /usr/local/bin/device_arch_gate.sh --exact "$(cat /opt/aiter-jit-arch)" /opt/aiter-jit
 
-# GLM-5.3 and every other GlmMoeDsa/DeepSeek fp8 checkpoint, fixed IN THE PACKAGE.
+# Every DeepSeek-style fp8 checkpoint, fixed IN THE PACKAGE.
 #
 # The aiter kernel fused_qk_norm_rope_cache_quant.cu does static_cast<float>(__half) while the
 # PyTorch extension build defines -D__HIP_NO_HALF_CONVERSIONS__ / -D__HIP_NO_HALF_OPERATORS__,
@@ -444,9 +410,9 @@ ENV HSA_ENABLE_IPC_MODE_LEGACY=1 \
 #     and `qwen3_coder`. There is no --enable-auto-tool-choice on SGLang -- that is a vLLM flag.
 #   * --mem-fraction-static is NODE-WIDE on an APU (it sizes KV against the whole node's RAM per
 #     rank) and --attention-backend aiter scales it by 0.85: per-model values and the pool they give
-#     are in docs/serving/ (qwen38.md, glm53.md, knobs.md).
+#     are in docs/serving/ (qwen38.md, knobs.md).
 #
-# The only SGLang source edits are the sgl_kernel build and the DSA kv_indptr slice above.
+# The only SGLang source edit is the sgl_kernel build above.
 
 RUN /opt/venv/bin/python3 <<'PY'
 import json

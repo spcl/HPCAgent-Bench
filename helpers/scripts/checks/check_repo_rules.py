@@ -438,8 +438,6 @@ CODE_PATTERNS: Patterns = {
 }
 #: Files (or ``path::matched text``) that legitimately carry a flagged string, one reason each.
 SITE_ALLOW = {
-    "experiments/site-cscs.env": "THE site layer for one real site: its values live here",
-    "experiments/experiments.yaml": "`hardware.mi200` names the MI250X hardware (docs/configuration.md)",
     "hpcagent_bench/cluster/systems.yaml": "the job shape of each named system (docs/configuration.md)",
     "docs/configuration.md": "shows the CSCS site layer's values next to the generic ones",
     "pyproject.toml": "package author contact (PyPI metadata), not a runtime value",
@@ -449,11 +447,9 @@ SITE_ALLOW = {
     "tests/test_iteration_counts.py": "fixtures of recorded keys",
     "tests/test_harbor_images.py": "asserts a generated Harbor task names no storage mount",
     "tests/test_check_repo_rules.py": "synthetic offenders for this check",
-    "experiments/examples/mi300-llr40.yaml::beverin": "the worked MI300 launch selects its shipped system",
-    "experiments/examples/mi300-scicomp40.yaml::beverin": "the worked MI300 launch selects its shipped system",
-    "experiments/examples/mi300-kimi-selfhosted.yaml::beverin": "the worked MI300 launch selects its shipped system",
-    "experiments/examples/hosted-kimi-single-key.yaml::beverin": "the worked MI300 launch selects its shipped system",
-    "experiments/examples/hosted-kimi-multi-key.yaml::beverin": "the worked MI300 launch selects its shipped system",
+    "hpcagent_bench/examples/experiments/site-cscs.env": "the example site's layer for one real site: its values live here",
+    "hpcagent_bench/examples/experiments/mi300-example.yaml::beverin": "the worked MI300 launch selects its shipped system",
+    "hpcagent_bench/examples/experiments/systems.yaml::beverin": "the example site's job shape of the MI300 system",
     "containers/inference/serve-private.sbatch::PRESET_PARTITION=mi300": (
         "MI300A serving recipe: the preset is the hardware, checked against its partition"
     ),

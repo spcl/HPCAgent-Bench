@@ -100,9 +100,9 @@ def muse_setup(**overrides: str) -> dict[str, str]:
         "INFERENCE_SERVICE_TIER": "contributor",
         "INFERENCE_SERVICE_API": "anthropic",
         "INFERENCE_SERVICE_AUTH": "bearer",
-        "INFERENCE_SERVICE_KEY_ENV": "META_MODEL_API_KEY",
+        "INFERENCE_SERVICE_KEY_ENV": "GATEWAY_API_KEY",
         "HPCAGENT_BENCH_AGENT_HARNESS": "claude",
-        "META_MODEL_API_KEY": SECRET,
+        "GATEWAY_API_KEY": SECRET,
     }
     setup.update(overrides)
     return setup
@@ -286,7 +286,7 @@ def test_the_launcher_checks_the_agent_network_before_it_exports_the_service(ser
                 "tier": "contributor",
                 "api": "anthropic",
                 "base_url": "https://api.meta.ai/v1",
-                "key_env": "META_MODEL_API_KEY",
+                "key_env": "GATEWAY_API_KEY",
             },
             id="service",
         ),
@@ -496,7 +496,7 @@ def test_a_service_setup_writes_no_key_into_the_usage_file(
         assert SECRET not in (tmp_path / name).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("name", ["musespark"])
+@pytest.mark.parametrize("name", ["oss120bgateway"])
 def test_every_example_setup_resolves_when_its_key_is_set(service: types.ModuleType, name: str) -> None:
     """Each shipped example must be a WORKING setup, not a template: reading its env plus the one
     variable it names has to produce a resolved service."""
@@ -514,8 +514,8 @@ def test_every_example_setup_resolves_when_its_key_is_set(service: types.ModuleT
 def test_a_service_setup_never_leaks_its_key_into_the_staged_setup_env() -> None:
     """The setup env is copied into the run tree and read by every role; the key is named there, not
     written there, so rotating it never means editing a committed file."""
-    text = rendered("experiment:musespark")
-    assert "META_MODEL_API_KEY=" not in text.replace("INFERENCE_SERVICE_KEY_ENV=META_MODEL_API_KEY", "")
+    text = rendered("experiment:oss120bgateway")
+    assert "GATEWAY_API_KEY=" not in text.replace("INFERENCE_SERVICE_KEY_ENV=GATEWAY_API_KEY", "")
     # The LiteLLM proxy config outlives the job, so it names the variable for LiteLLM to read, never its value.
     script = (paths.ROOT / "hpcagent_bench" / "cluster" / "run_cluster.sh").read_text(encoding="utf-8")
     assert "api_key: ${VLLM_API_KEY" not in script, "the proxy config would hold the key literally"
@@ -533,24 +533,24 @@ def test_an_unreachable_service_fails_loudly(service: types.ModuleType) -> None:
 @pytest.mark.parametrize(
     ("ids", "reason"),
     [
-        (["a", "CSCS-Inference/zai-org/GLM-5.3"], None),
-        (["CSCS-Inference/zai-org/GLM-5.3-Flash"], "does not list CSCS-Inference/zai-org/GLM-5.3 among its 1 models"),
+        (["a", "fx/openai/gpt-oss-120b"], None),
+        (["fx/openai/gpt-oss-120b-mini"], "does not list fx/openai/gpt-oss-120b among its 1 models"),
         ([], "among its 0 models"),
     ],
 )
 def test_a_service_setup_launches_only_when_its_exact_model_is_listed(
     service: types.ModuleType, ids: list[str], reason: str | None
 ) -> None:
-    """A near name (the Flash variant) is another model: the identifier must match exactly."""
+    """A near name (the mini variant) is another model: the identifier must match exactly."""
     listing = service.ModelList.model_validate({"object": "list", "data": [{"id": i, "object": "model"} for i in ids]})
-    got = service.missing_model(listing, "CSCS-Inference/zai-org/GLM-5.3")
+    got = service.missing_model(listing, "fx/openai/gpt-oss-120b")
     assert got == reason if reason is None else reason in str(got)
 
 
 def test_every_model_the_claude_cli_picks_itself_is_pinned_to_the_setup_model(service: types.ModuleType) -> None:
     """Unpinned, the CLI's side requests name a Claude model; a router answers that with a model the
     setup never declared, which on OpenRouter is billed."""
-    text = rendered("experiment:musespark")
+    text = rendered("experiment:oss120bgateway")
     setup = dict(line.split("=", 1) for line in text.splitlines() if line and not line.startswith("#") and "=" in line)
     setup = {key: value.strip('"') for key, value in setup.items()}
     setup[setup["INFERENCE_SERVICE_KEY_ENV"]] = SECRET

@@ -7,7 +7,7 @@ carry to MI300X.
 
 | Page | Covers |
 |---|---|
-| [`qwen38.md`](qwen38.md), [`kimi27sglang.md`](kimi27sglang.md), [`glm53.md`](glm53.md), [`oss120b.md`](oss120b.md) | one model each: configuration, DO / DO NOT, the numbers behind them |
+| [`qwen38.md`](qwen38.md), [`kimi27sglang.md`](kimi27sglang.md), [`oss120b.md`](oss120b.md) | one model each: configuration, DO / DO NOT, the numbers behind them |
 | [`known-issues.md`](known-issues.md) | problems we hit on Beverin (RCCL pipeline crash, fuse-overlayfs freeze, garbled output), with evidence and status |
 | [`old-cuda-driver.md`](old-cuda-driver.md) | serving a CUDA 13 image on a node with an older driver (570, CUDA 12.8) through CUDA forward compatibility |
 | [`knobs.md`](knobs.md) | cross-model: APU memory model, KV pool threshold, aiter derate, HiCache, fabric, Slurm shape |
@@ -39,7 +39,7 @@ Then:
 S=hpcagent_bench/cluster/serve-only.sbatch
 SUBMIT=0 $S                  # print what would be submitted
 $S                           # Qwen3.8 (default MODEL)
-MODEL=kimi27sglang $S        # any `model.<MODEL>`: qwen38, kimi27sglang, glm53, oss120b
+MODEL=kimi27sglang $S        # any `model.<MODEL>`: qwen38, kimi27sglang, oss120b
 SERVE_TIME=08:00:00 $S       # longer than the 4 h default (SBATCH_TIMELIMIT is overridden)
 ```
 
@@ -61,7 +61,7 @@ actually ran.
 `serve-only.sbatch` launches the inference role's derived EDF, as an experiment does: a single-node or replica
 server (one inference node, or `INFERENCE_MODE=replicas`) runs without the cxi / aws-ofi-nccl hooks and the forced
 `NCCL_NET`, with which its tensor-parallel group fails at init (`Failed to initialize any NET plugin`); a
-pipeline-parallel server keeps them. See [`experiments/README.md`](../../experiments/README.md#container-runtimes).
+pipeline-parallel server keeps them. See [`docs/experiments.md`](../experiments.md#container-runtimes).
 
 ## 2. Images (EDFs)
 
@@ -75,7 +75,7 @@ layer alone ([known issue 5](known-issues.md#5-8-fabric-and-memory)).
 
 | EDF | Engine | Models | Rendered by `install_edfs.sh` |
 |---|---|---|---|
-| `hpcagent-bench-sglang-mi300-latest` | SGLang 0.5.20 | Qwen3.8, Kimi K2.7, GLM-5.3 | yes |
+| `hpcagent-bench-sglang-mi300-latest` | SGLang 0.5.20 | Qwen3.8, Kimi K2.7 | yes |
 | `hpcagent-bench-vllm-mi300-latest` | vLLM 0.28.0 | gpt-oss-120b | yes |
 | `hpcagent-bench-vllm-mi200-latest` | vLLM 0.28.0 (same image) | Qwen3.8 and gpt-oss-120b on mi200 | yes |
 
@@ -118,7 +118,7 @@ curl -s "$BASE/metrics"      # Prometheus: throughput, running/waiting requests,
 
 The served name is `hpcagent-bench-vllm` for every model, not the HuggingFace id.
 
-- **Multi-node (Kimi K2.7, GLM-5.3, `pp=4`):** only rank 0 binds the port; talk to the first node.
+- **Multi-node (Kimi K2.7, `pp=4`):** only rank 0 binds the port; talk to the first node.
 - **Single-node models on several nodes:** independent replicas, one per hostname, each with its own
   KV cache. The client spreads load itself.
 
@@ -126,7 +126,6 @@ The served name is `hpcagent-bench-vllm` for every model, not the HuggingFace id
 |---|---|---|---|---|
 | `Qwen/Qwen3.8-27B` | `qwen38` | SGLang | 1 | [`qwen38.md`](qwen38.md) |
 | `moonshotai/Kimi-K2.7-Code` | `kimi27sglang` | SGLang | 4 (`pp=4`) | [`kimi27sglang.md`](kimi27sglang.md) |
-| `zai-org/GLM-5.3` | `glm53` | SGLang | 4 (`pp=4`) | [`glm53.md`](glm53.md) |
 | `openai/gpt-oss-120b` | `oss120b` | vLLM | 1 | [`oss120b.md`](oss120b.md) |
 
 The engine is per model and partition: on mi300, Qwen3.8 on vLLM (`ROCM_AITER_FA`) garbles its output under
@@ -139,7 +138,7 @@ kernels, and Qwen3.8 serves on the AMD vLLM image (`hardware.mi200.models.qwen38
 **Readiness.** `serve-only.sbatch` waits `AGENT_READY_TIMEOUT_SECONDS`, else
 `VLLM_READY_TIMEOUT_SECONDS`, else 7200 s, the precedence the experiment's agent driver uses. Each model's layer
 chain sets `AGENT_READY_TIMEOUT_SECONDS` (`layer.replicas`: 2400 s, with `VLLM_READY_TIMEOUT_SECONDS` 2400 s;
-`model.kimi27sglang`: 7200 s; `model.glm53`: 10800 s). The rendered layers are sourced after the command
+`model.kimi27sglang`: 7200 s). The rendered layers are sourced after the command
 line, so a value on the command line is overwritten. To override, write the key as a `KEY=VALUE` line in an env file and
 pass `SERVE_ENV_FILE=<file>` (sourced last, so it wins). The same applies to
 `VLLM_SERVED_MODEL`.
@@ -184,11 +183,11 @@ colon-dash):
 | `VAR=` | empty: flag omitted | `default` |
 | `VAR=x` | `x` | `x` |
 
-Deleting a key turns the default **on**. To omit a flag, assign it empty (GLM-5.3 does this). When
+Deleting a key turns the default **on**. To omit a flag, assign it empty (a checkpoint that chooses its own attention backend needs this). When
 templating a flag, use the dash form.
 
 **Layers, last assignment wins.** `common` < `site` < `experiments.yaml` experiment < `model.<m>` < `experiments.yaml` `models.<m>`
-([Env layers](../../experiments/README.md#env-layers)); a layer can override a key, never unset it.
+([Env layers](../experiments.md#env-layers)); a layer can override a key, never unset it.
 Render one with `hpcagent_bench/cluster/env_layers.sh render experiment:<m>`. `serve-only.sbatch` sources the render, then
 `serve` (zero judge and agent nodes, `RUN_ROOT`) and an optional `SERVE_ENV_FILE`, under `set -a`.
 
@@ -200,14 +199,14 @@ registered EDF as-is. A model that serves here and fails in an experiment run: s
 ## 7. Where the numbers live
 
 - `hpcagent_bench/cluster/serve-only.sbatch`, `serve` of `hpcagent_bench/cluster/protocol.yaml`: the launcher on this page.
-- `model.<m>`, `experiments/experiments.yaml`: per-model launch lines with inline reasons.
+- `model.<m>`, `experiments.yaml`: per-model launch lines with inline reasons.
 - `containers/inference/`: `accuracy-gate.py`, `verify-tools-reasoning.py` (gates against a live server).
 
 Node-to-node spread is about 30%. Re-measure a flag change **on one node, back to back**.
 
 ## 8. Benchmarking a configuration, and the guards
 
-A serving configuration is measured, not guessed. `bench.<name>` of `experiments/experiments.yaml` is one candidate: the
+A serving configuration is measured, not guessed. `bench.<name>` of `experiments.yaml` is one candidate: the
 `model` whose `SGLANG_EXTRA_ARGS` it edits, flags to `set` (a bare flag is `""`) or `drop`, and other env keys in `env`.
 
 ```bash

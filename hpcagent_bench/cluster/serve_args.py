@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The server arguments of a served model: overlays for a benchmark, and the rules a configuration must meet.
 
-``bench.<name>`` of ``experiments/experiments.yaml`` is one benchmark configuration (:class:`env_spec.BenchConfig`): a
+``bench.<name>`` of ``experiments.yaml`` is one benchmark configuration (:class:`env_spec.BenchConfig`): a
 model, flags to set or drop in the model's ``SGLANG_EXTRA_ARGS`` and other env keys to override. ``serve-only.sbatch`` applies it under
 ``SERVE_BENCH=<name>`` (``hpcagent-bench serve-bench submit``).
 

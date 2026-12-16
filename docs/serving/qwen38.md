@@ -1,7 +1,7 @@
 # Serving Qwen3.8 on MI300A
 
 `Qwen/Qwen3.8-27B` (BF16) on SGLang, one node, `tp=4`; the FP8 checkpoint decodes slower on gfx942 (below). The cheapest useful endpoint here. Source of
-truth: `experiment:qwen38` in `experiments/experiments.yaml` over `model.qwen38`. Background:
+truth: `experiment:qwen38` in `experiments.yaml` over `model.qwen38`. Background:
 [`knobs.md`](knobs.md).
 
 ```bash

@@ -22,9 +22,8 @@ A violation is rejected by the code, not only by review.
 | Page | Covers |
 | --- | --- |
 | [containers/README.md](../containers/README.md) | Building, verifying, publishing and running the judge, agent and inference images. |
-| [experiments/README.md](../experiments/README.md) | Setups, the role split of one allocation, isolation, configuration layers. |
-| [experiments/LAUNCH.md](../experiments/LAUNCH.md) | Sizing, submitting, watching and cancelling on Beverin; regrades; extraction. |
-| [experiments/studies/README.md](../experiments/studies/README.md) | The study registry and each study's page. |
+| [docs/experiments.md](experiments.md) | Setups, the role split of one allocation, isolation, configuration layers. |
+| [docs/jobs.md](jobs.md) | Helper jobs: regrade, final grade, prepare, baseline sweep. |
 | [statistics/README.md](../statistics/README.md) | The reporting protocol and the analysis scripts that read an observations DB. |
 | [.cache/README.md](../.cache/README.md) | What the repo builds once and reuses, and where job work dirs go. |
 

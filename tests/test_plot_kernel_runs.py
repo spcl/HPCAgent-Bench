@@ -31,7 +31,7 @@ def stub_observations() -> pd.DataFrame:
     copies: list[pd.DataFrame] = []
     for index, suffix in enumerate(SUFFIXES):
         frame = stub.stub_observations(seed=index)
-        setup = frame["setup"].str.replace("repeat5", "temperature3") + suffix
+        setup = frame["setup"].str.replace("fxrepeat", "fxtemp") + suffix
         episode = frame["episode_id"].str.replace(r"^[^.]+", "", regex=True)
         tokens = (10_000 * frame["slot"]).where(frame["row_kind"] == "episode")
         copies.append(
@@ -55,9 +55,9 @@ def costed_runs(frame: pd.DataFrame) -> pd.DataFrame:
 @pytest.mark.parametrize(
     ("setup", "want"),
     [
-        pytest.param("temperature3-qwen38-c-t1.5", 1.5, id="fraction"),
-        pytest.param("temperature3-qwen38-c-t0", 0.0, id="zero"),
-        pytest.param("temperature3-qwen38-c", kernel_runs.DEFAULT_TEMPERATURE, id="served-default"),
+        pytest.param("fxtemp-qwen38-c-t1.5", 1.5, id="fraction"),
+        pytest.param("fxtemp-qwen38-c-t0", 0.0, id="zero"),
+        pytest.param("fxtemp-qwen38-c", kernel_runs.DEFAULT_TEMPERATURE, id="served-default"),
     ],
 )
 def test_the_temperature_is_read_off_the_setup_suffix(setup: str, want: float) -> None:
@@ -156,7 +156,7 @@ def test_the_script_writes_the_figure_and_the_runs_behind_it(tmp_path: pathlib.P
     stub_observations().to_csv(observations, index=False)
     out = tmp_path / "temperature.pdf"
     command = [
-        sys.executable, *PLOT, str(observations), "--tag", "repeat5", "--allow-owed",
+        sys.executable, *PLOT, str(observations), "--tag", "fxrepeat", "--allow-owed",
         "--cost-model", "effective", "--out", str(out),
     ]  # fmt: skip
     subprocess.run(command, check=True, capture_output=True, cwd=paths.ROOT)
@@ -171,9 +171,9 @@ def test_the_script_writes_the_figure_and_the_runs_behind_it(tmp_path: pathlib.P
 @pytest.mark.parametrize(
     ("setup", "want"),
     [
-        pytest.param("temperature3-qwen38-c-t1.5", "t1.5", id="temperature"),
-        pytest.param("temperature3-qwen38-c", "", id="default"),
-        pytest.param("llr40-qwen38-c-cpf-cpu", "cpf-cpu", id="packet"),
+        pytest.param("fxtemp-qwen38-c-t1.5", "t1.5", id="temperature"),
+        pytest.param("fxtemp-qwen38-c", "", id="default"),
+        pytest.param("fx40-qwen38-c-cpf-cpu", "cpf-cpu", id="packet"),
     ],
 )
 def test_the_condition_is_read_off_the_setup_name(setup: str, want: str) -> None:

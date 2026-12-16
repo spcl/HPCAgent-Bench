@@ -124,7 +124,6 @@ serving/known-issues
 serving/old-cuda-driver
 serving/qwen38
 serving/qwen38-gh200
-serving/glm53
 serving/kimi27sglang
 serving/oss120b
 serving/swiss-ai-research

@@ -31,7 +31,7 @@ def effort_fixture() -> types.ModuleType:
     [
         ("low medium xhigh", False, "xhigh"),  # qwen38: its template accepts no `high` at all
         ("low medium high", False, "high"),  # oss120b: the ladder stops below xhigh
-        ("", False, ""),  # kimi27sglang, glm53: no ladder, so no field
+        ("", False, ""),  # qwen38pp: no ladder, so no field
         ("xhigh", False, "xhigh"),
         ("  low   medium   xhigh  ", False, "xhigh"),
         # A client that types the field as a Literal fails validation on a rung outside it, and the episode never

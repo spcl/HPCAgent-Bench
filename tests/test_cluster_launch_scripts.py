@@ -72,6 +72,7 @@ def test_a_fused_job_runs_each_line_on_its_own_nodes_and_hands_freed_nodes_to_th
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-4]",
             "FUSED_POLL_SECONDS": "0.1",
+            "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
             "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
@@ -105,6 +106,7 @@ def test_a_run_id_another_launcher_of_the_job_claimed_is_skipped(tmp_path: pathl
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
             "FUSED_POLL_SECONDS": "0.1",
+            "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
             "FUSED_RELEASE_GRACE_SECONDS": "0",
             "SCRATCH": str(scratch),
         },
@@ -135,6 +137,7 @@ def test_a_fused_line_wider_than_the_allocation_is_dropped_so_freed_nodes_still_
             "SLURMD_NODENAME": "n1",
             "UPDATES": str(updates),
             "FUSED_POLL_SECONDS": "0.1",
+            "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
             "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
@@ -172,6 +175,7 @@ def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
             "SLURM_JOB_NODELIST": "n[1-3]",
             "SLURMD_NODENAME": "n1",
             "FUSED_POLL_SECONDS": "0.1",
+            "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
             "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
@@ -204,6 +208,7 @@ def test_a_fused_job_logs_each_runs_own_exit_status(tmp_path: pathlib.Path) -> N
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
             "FUSED_POLL_SECONDS": "0.1",
+            "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
             "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
@@ -245,6 +250,7 @@ def pool_fixture(tmp_path: pathlib.Path, demand: int) -> tuple[pathlib.Path, pat
         "SLURM_JOB_NODELIST": "n[1-3]",
         "SLURMD_NODENAME": "n1",
         "FUSED_POLL_SECONDS": "0.1",
+        "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
         "FUSED_RELEASE_GRACE_SECONDS": "0",
     }
     return instances, pool, env
@@ -296,6 +302,7 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
         "SLURM_JOB_ID": "9",
         "SLURM_JOB_NODELIST": "n[1-2]",
         "FUSED_POLL_SECONDS": "0.1",
+        "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
         "FUSED_RELEASE_GRACE_SECONDS": "0",
     }
     done = run_launcher(instances, env)
@@ -326,6 +333,7 @@ def test_a_fused_line_waits_for_the_lines_its_fused_after_names(tmp_path: pathli
         "SLURM_JOB_ID": "9",
         "SLURM_JOB_NODELIST": "n[1-3]",
         "FUSED_POLL_SECONDS": "0.1",
+        "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
         "FUSED_RELEASE_GRACE_SECONDS": "0",
     }
     done = run_launcher(instances, env)
@@ -413,6 +421,7 @@ def test_a_launcher_started_as_a_step_hands_its_runs_the_jobs_cpus_not_the_steps
             "SLURM_CPU_BIND": "quiet,mask_cpu:1000000000000000000000001",
             "SLURM_CPU_BIND_LIST": "1000000000000000000000001",
             "FUSED_POLL_SECONDS": "0.1",
+            "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
             "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )

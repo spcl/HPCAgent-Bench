@@ -6,8 +6,8 @@
 # download leaves the layout unfixed and nothing notices -- iopsstor delivers 9.45 GB/s at 16
 # readers, but only if the blobs are actually striped.
 #
-# The PFL default on the hub dir is NOT sufficient: run_cluster.sh sets it on ${HF_HOME}/hub, yet GLM-5.3,
-# downloaded into that same directory, came down with all 141 blobs at stripe_count 1 / 1 MiB. Inheritance is not
+# The PFL default on the hub dir is NOT sufficient: run_cluster.sh sets it on ${HF_HOME}/hub, yet a model
+# downloaded into that same directory came down with every blob at stripe_count 1 / 1 MiB. Inheritance is not
 # a property of hf download. RESTRIPE EVERY NEW MODEL AND VERIFY; never assume.
 #
 # WHERE AND HOW. Weights land under FAST_SCRATCH (the site layer's flash tier; HF_HOME derives from it in
@@ -19,8 +19,8 @@
 # directory (helpers/scripts/site_env.sh); AUDIT_ONLY=1 needs neither:
 #   INFERENCE_CE_ENV=hpcagent-bench-sglang-mi300-latest \
 #     hpcagent-bench job submit containers/inference/fetch_weights.sbatch   # the system's partition and account
-#   INFERENCE_CE_ENV=hpcagent-bench-sglang-mi300-latest sbatch fetch_weights.sbatch   # the four served models
-#   MODELS="zai-org/GLM-5.3" INFERENCE_CE_ENV=... sbatch fetch_weights.sbatch
+#   INFERENCE_CE_ENV=hpcagent-bench-sglang-mi300-latest sbatch fetch_weights.sbatch   # the three served models
+#   MODELS="moonshotai/Kimi-K2.7-Code" INFERENCE_CE_ENV=... sbatch fetch_weights.sbatch
 #   AUDIT_ONLY=1 sbatch fetch_weights.sbatch        # check layout, change nothing
 #   WEIGHTS_STRIPE_SIZE=32M sbatch fetch_weights.sbatch   # another stripe size (count: WEIGHTS_STRIPE_COUNT)
 #
@@ -50,13 +50,13 @@ REPO="${REPO:-$(git -C "${SLURM_SUBMIT_DIR:-${PWD}}" rev-parse --show-toplevel 2
 AUDIT_ONLY="${AUDIT_ONLY:-0}"
 if [[ "${FAST_SCRATCH_FROM_SITE}" != 1 && "${ALLOW_SLOW_SCRATCH:-0}" != 1 ]]; then
     echo "FAIL: no site layer sets FAST_SCRATCH, so weights would land on \$SCRATCH (${SCRATCH}); set it in" \
-        "experiments/site.env or HPCAGENT_BENCH_SITE_ENV (ALLOW_SLOW_SCRATCH=1 to accept \$SCRATCH)" >&2
+        "site.env or HPCAGENT_BENCH_SITE_ENV (ALLOW_SLOW_SCRATCH=1 to accept \$SCRATCH)" >&2
     exit 1
 fi
 
 # Every model the experiment serves. Weights are ~1.5 TB in total, so the default is the full set
 # only because a partial one is the thing that bites six hours into an experiment.
-MODELS="${MODELS:-moonshotai/Kimi-K2.7-Code zai-org/GLM-5.3 Qwen/Qwen3.8-27B openai/gpt-oss-120b}"
+MODELS="${MODELS:-moonshotai/Kimi-K2.7-Code Qwen/Qwen3.8-27B openai/gpt-oss-120b}"
 
 STRIPE_SIZE_BYTES="$(numfmt --from=iec "${WEIGHTS_STRIPE_SIZE}")"
 MIN_BLOB_BYTES="${MIN_BLOB_BYTES:-1073741824}"   # only wide-stripe what is worth striping

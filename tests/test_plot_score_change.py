@@ -32,7 +32,7 @@ from hpcagent_bench.stats.significance import Conclusion, Finding, Leg
 REPO = paths.ROOT
 
 #: Models that exist in the tag registry, so the palette resolves them instead of warning.
-MODELS: tuple[str, ...] = ("qwen38", "oss120b", "kimi27sglang")
+MODELS: tuple[str, ...] = ("qwen38", "oss120b", "qwen38pp")
 LANGUAGES: tuple[str, ...] = ("c", "fortran")
 
 #: Kernels per (model, language) cell. Above ``summary.MIN_INTERVAL_SAMPLES``, so every cell in
@@ -822,8 +822,8 @@ def test_parse_spec_reads_semicolon_separated_key_value_pairs() -> None:
         "control-label": "Bare Kernel",
     }  # fmt: skip
     # ``--difference`` is the one place the arrow grammar is decided
-    assert efficacy_figures.parse_differences("HIP:qwen38, Triton:kimi27sglang ") == frozenset(
-        {("qwen38", "HIP"), ("kimi27sglang", "Triton")}
+    assert efficacy_figures.parse_differences("HIP:qwen38, Triton:qwen38pp ") == frozenset(
+        {("qwen38", "HIP"), ("qwen38pp", "Triton")}
     )
 
 
@@ -1277,8 +1277,8 @@ def test_a_pending_model_gets_an_empty_category_in_registry_order() -> None:
     drawn = efficacy_figures.SetupRow(
         "qwen38", "C", "#000000", efficacy_figures.EMPTY_POINT, efficacy_figures.EMPTY_POINT
     )  # fmt: skip
-    rows = efficacy_figures.pending_rows([drawn], ["kimi27sglang", "qwen38", "oss120b"])
-    assert [row.model for row in rows] == palette.in_order(["qwen38", "kimi27sglang", "oss120b"])
+    rows = efficacy_figures.pending_rows([drawn], ["qwen38pp", "qwen38", "oss120b"])
+    assert [row.model for row in rows] == palette.in_order(["qwen38", "qwen38pp", "oss120b"])
     assert {row.leg for row in rows} == {"C"}
     assert efficacy_figures.pending_rows([], []) == []
 
@@ -1289,7 +1289,7 @@ def pending_dot_row(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, mar
     monkeypatch.setattr(plotstyle, "save", lambda fig, stem, fixed=False, **options: kept.append(fig) or stem)
     config = dataclasses.replace(efficacy_figures.PAPER_CONFIG, mark_pending=mark)
     stub = ("Scientific", "cpf-src", pd.DataFrame(), pd.DataFrame())
-    efficacy_figures.figure_dot_row([stub], tmp_path / "dots.pdf", config=config, pending=["oss120b,kimi27sglang"])
+    efficacy_figures.figure_dot_row([stub], tmp_path / "dots.pdf", config=config, pending=["oss120b,qwen38pp"])
     return kept[0]
 
 

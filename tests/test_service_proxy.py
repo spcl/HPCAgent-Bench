@@ -40,7 +40,7 @@ LIVE_KEY_ENV = "SWISSAI_API_KEY"
 #: The upstream replies the mock replays, one file per path LiteLLM calls.
 FIXTURES = paths.ROOT / "tests" / "data" / "service_proxy"
 LIVE_BASE_URL = os.environ.get("SWISSAI_BASE_URL", "")
-LIVE_MODEL = os.environ.get("SWISSAI_MODEL", "CSCS-Inference/zai-org/GLM-5.3-Flash")
+LIVE_MODEL = os.environ.get("SWISSAI_MODEL", "fx/openai/gpt-oss-120b")
 #: The Anthropic-format request every case sends: one tool, one instruction to call it.
 ADD_REQUEST = {
     "max_tokens": 512,
