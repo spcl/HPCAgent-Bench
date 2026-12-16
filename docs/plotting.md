@@ -31,7 +31,7 @@ A figure that breaks one of these is wrong.
    than were served (a task total still to come) is named in the key with its coverage.
 6. **Sizing.** Draw at the placed width (`style.ICLR_TEXT_WIDTH_IN`, `ACM_*`) on `style.PRINT_SCALE`: ticks 7 pt,
    labels 8 pt, keys 6 pt, nothing below 5.5 pt. Save with `style.save(fig, stem, width_in=...)`;
-   `statistics/check_paper_figures.py <paper>` checks every figure is placed at scale 1.0.
+   the campaign workspace's `scripts/check_paper_figures.py <paper>` checks every figure is placed at scale 1.0.
 7. **One legend, below** (`style.legend_below`), naming the interval method, n and the undelivered cross.
 8. **Minor ticks** on log and log2 axes and the solved row (`style.minor_ticks`); a count over a fixed tag is a
    census with no interval.
