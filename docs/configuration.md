@@ -253,10 +253,27 @@ comment beside it; it must name every key of the models and no other. Code reads
 `config.current().<section>.<key>`. A key resolves in this order, first match wins:
 
 1. a runtime override (`config.set_override`, `config.overridden`), process-global;
-2. the key's environment variable in the active `config.scoped_environment` (a fused judge's per-request setup
-   scope; a name mapped to `None` there is unset);
-3. the key's environment variable in the process environment;
+2. a value of the active `config.scoped` block, or the run file of the active `config.scoped_run` block (a fused
+   judge resolves each request from its setup's run file);
+3. the run file `$HPCAGENT_BENCH_RUN` names;
 4. the value in `config.yaml`.
+
+**Run files.** The experiment file is the only configuration channel. The launcher freezes what it resolves into
+read-only run files (`hpcagent_bench/run_file.py`), JSON holding the whole `config` tree, and a process gets only
+the path of one, in `HPCAGENT_BENCH_RUN`. An environment variable named after a key sets nothing.
+
+| Run file | Written by | Read by |
+|---|---|---|
+| `$RUN_DIR/run.json` | `run_cluster.sh`, in the batch shell at job start, kept across a requeue | the job's service steps |
+| `$AGENT_LAUNCH_DIR/run.json` | `stage_agent_launch`, a copy of the job's | the agent steps |
+| `$RUN_DIR/setups/<setup>.run.json` | `prepare_job.sh`, the job's file with the setup's overlay over it | that setup's preparation, its agents (the `.resolved` overlay names it) and the judge for its requests |
+| a derived file | `run_file derive` (or `hpcagent_agent.run_config derive` in the agent image) | the children of a step that computes a key at run time: a judge rank's DB shard and slots, an agent node's served model, effort and knowledge |
+| `.cache/run/step-*.json` | `job_step.sh`, per step of `grade-under`, `prepare`, `baseline` and `optimizer` | that step's tasks |
+
+A child of a Python process inherits the configuration through `config.environment()`, which names the process's
+run file, or a frozen copy holding the scoped and overridden keys. A shell script reads a run file with
+`eval "$(python -m hpcagent_bench.run_file shell RUN)"`, which declares every key as a read-only, unexported
+`HPCAGENT_BENCH_<KEY>` variable.
 
 A default that changes what a grade decides is recorded per grade: the floating-point checks of
 `grading.fp_checks` (default `[strict_small_l2]`) in `grades.gates` as `fp:<key>` and in the `grades` columns
@@ -269,7 +286,7 @@ A default that changes what a grade decides is recorded per grade: the floating-
 | `default` | the `config.yaml` values: `fp_checks.enabled` `[strict_small_l2]` (`l2_factor` 1.0), `inputs.general` false | every graded run: every correct optimized build passes it on all three tracks |
 | `strict` | `fp_checks.enabled` `[relative_atol, strict_small_l2, strict_small_sign]` (`sign_margin` 10, `l2_factor` 1.0), `inputs.general` true | opt-in: a stricter check of small elements and of general inputs |
 
-A key set explicitly (an override or its environment variable) wins over the profile. Every grade records the
+A key set explicitly (an override, a scoped value, or a run-file value other than the default) wins over the profile. Every grade records the
 profile and what it resolved to (`grades.grading_profile`, the `fp:<key>` entries of `gates`, `relative_atol`,
 `strict_small` and its factors,
 `inputs_general`, `inputs_noise`, and `fuzz_shapes`: `fuzz.shapes` of the kernel's track), and
@@ -277,8 +294,9 @@ profile and what it resolved to (`grades.grading_profile`, the `fp:<key>` entrie
 whose two setups were graded under different settings, the gate set included
 ([numerical_validation.md](../hpcagent_bench/docs/numerical_validation.md#grading-profiles)).
 
-The environment variable of key `a.b_c` is `HPCAGENT_BENCH_A_B_C` (`HPCAGENT_BENCH_MEASUREMENT_REPEAT=10`). Its
-text is parsed by the key's type (`config.parse_env`):
+A setup env file the launcher composes still spells key `a.b_c` as `HPCAGENT_BENCH_A_B_C`
+(`HPCAGENT_BENCH_MEASUREMENT_REPEAT=10`) until the launcher freezes it. Its text is parsed by the key's type
+(`run_file.launch_value`):
 
 | Type | Accepted text |
 |---|---|
@@ -294,9 +312,8 @@ Nine keys had short names before the env cleanup (`AGENT_EFFORT`, `HARNESS`, `JU
 A setup `.env` that still sets one is rewritten to the current names by `hpcagent-bench results migrate` (see
 `docs/data_collection.md`).
 
-A value that does not parse, a constraint violation (`int >= 1` given `0`) and an `HPCAGENT_BENCH_<SECTION>_*`
-name that is no key are errors when the configuration is next read; names that other code owns under a section
-prefix (`HPCAGENT_BENCH_JUDGE_URLS`, `HPCAGENT_BENCH_MPI_GANG_*`, ...) are listed in `config.NON_CONFIG_ENV`.
+A value that does not parse or violates a constraint (`int >= 1` given `0`) stops the freeze naming the key, and a
+run file holding one is refused naming the file and the key when the configuration is next read.
 `config.set_override` raises on an unknown key or a value of the wrong type.
 
 Two cross-key rules are part of the model: `requests.precisions` is non-empty exactly when `requests.allow` has

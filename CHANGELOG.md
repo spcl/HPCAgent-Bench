@@ -53,6 +53,15 @@
 
 ### Configuration
 
+- The experiment file is the only configuration channel. Everything except private keys comes from it, and a user
+  starts from `hpcagent-bench experiment template`, which spells out every default and leaves the required lists
+  empty (an empty one is refused naming its key). The launcher freezes what it resolves into read-only run files
+  (`$RUN_DIR/run.json` per job, `$RUN_DIR/setups/<setup>.run.json` per fused setup, one per `job_step.sh` step,
+  and derived ones for keys a step computes at run time), and a process gets only the path, in
+  `HPCAGENT_BENCH_RUN`. An environment variable named after a key (`HPCAGENT_BENCH_<SECTION>_<KEY>`) sets nothing:
+  `config.ENV_KEYS`, `config.parse_env`, `config.NON_CONFIG_ENV` and the misspelled-name checks are gone.
+  Migration: move every exported `HPCAGENT_BENCH_<SECTION>_<KEY>` into the experiment file's `config` section, and
+  in tests use the `run_config` fixture instead of `monkeypatch.setenv`.
 - The launcher writes `HPCAGENT_BENCH_JUDGE_URLS`, the judge routers in rank order, for one judge as for many, and
   the agent driver reads only that list. The driver's `JUDGE_NODELIST` with `JUDGE_PORT` and `JUDGE_BASE_URL`
   fallback, and the pipeline's `JUDGE_URL` fallback, are gone.
