@@ -40,6 +40,7 @@ __all__ = [
     "entry_point_dirs",
     "fingerprint",
     "flavor_plugin",
+    "import_routes",
     "install",
     "install_root",
     "load",
@@ -345,11 +346,16 @@ def load() -> tuple[Plugin, ...]:
 
     found = register()
     for plugin in found:
-        agent_plugins.import_package(plugin)
-        for stem in plugin.modules("routes"):
-            importlib.import_module(f"{plugin.package}.routes.{stem}")
+        import_routes(plugin)
     routes.load()
     return found
+
+
+def import_routes(plugin: Plugin) -> None:
+    """Import ``plugin``'s ``routes/`` modules: their ``@route`` and ``@task_grader`` decorators register them."""
+    agent_plugins.import_package(plugin)
+    for stem in plugin.modules("routes"):
+        importlib.import_module(f"{plugin.package}.routes.{stem}")
 
 
 def openmp_context(name: str) -> str:
