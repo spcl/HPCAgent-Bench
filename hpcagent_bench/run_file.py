@@ -161,6 +161,10 @@ class Resources(Strict):
     agent_nodes: Count | None = None
     agents_per_node: Count | None = None
     judge_nodes: Count | None = None
+    #: The agent and judge EDFs: ``latest`` (registry builds) or ``native`` (built on the target's own ISA).
+    image_flavor: Literal["latest", "native"] = "latest"
+    #: A frozen image release every EDF name carries as ``-<release>`` (``v10``); empty: the live names.
+    image_release: Annotated[StrictStr, Field(pattern=r"^(v[0-9][0-9A-Za-z.]*)?$")] = ""
 
 
 class Kernels(Strict):

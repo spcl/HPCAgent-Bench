@@ -270,7 +270,6 @@ apply_hardware() {
     source="$(env_value "${env}" INFERENCE_SOURCE)"
     [[ "${source:-node}" == node ]] || served=()
     pins="$(env_spec hardware "${hardware}" "${served[@]}")" || { echo "apply_hardware: ${model} has no ${hardware} config" >&2; return 2; }
-    sed -i -E "s/^([A-Z_]*CE_ENV=.*)-${base}-/\1-${hardware}-/" "${env}"
     while IFS= read -r kv; do
         [[ -z "${kv}" ]] || pin_env_kv "${env}" "${kv}" || return 2
     done <<<"${pins}"
@@ -284,27 +283,18 @@ apply_hardware() {
     fi
 }
 
-# apply_flavor <env> -- CE_IMAGE_FLAVOR=native renames agent/judge *_CE_ENV to -native; serving EDFs
-# stay -latest (prebuilt engines).
-apply_flavor() {
-    local env="$1"
-    case "${CE_IMAGE_FLAVOR:-latest}" in
-        latest) return 0 ;;
-        native) sed -i -E '/^INFERENCE_[A-Z_]*CE_ENV=/!s/^([A-Z_]*CE_ENV=.*)-latest$/\1-native/' "${env}" ;;
-        *) echo "apply_flavor: CE_IMAGE_FLAVOR is latest or native, got '${CE_IMAGE_FLAVOR}'" >&2; return 2 ;;
-    esac
+# apply_edfs <env> -- pin every *_CE_ENV to the experiment file's image choice (resources.hardware,
+# resources.image_flavor, resources.image_release; env_spec.edf_names).
+apply_edfs() {
+    local env="$1" pins kv
+    pins="$(env_spec edfs "${env}" --hardware "$(env_value "${env}" HPCAGENT_BENCH_HARDWARE)" \
+        --flavor "${CE_IMAGE_FLAVOR:-latest}" --release "${CE_IMAGE_RELEASE:-}")" || return 2
+    while IFS= read -r kv; do
+        [[ -z "${kv}" ]] || pin_env_kv "${env}" "${kv}" || return 2
+    done <<<"${pins}"
 }
 
-# apply_release <env> -- CE_IMAGE_RELEASE=v<N> appends -v<N> to every *_CE_ENV (frozen EDFs); empty
-# keeps live names.
-apply_release() {
-    [[ -n "${CE_IMAGE_RELEASE:-}" ]] || return 0
-    [[ "${CE_IMAGE_RELEASE}" =~ ^v[0-9][0-9A-Za-z.]*$ ]] \
-        || { echo "apply_release: CE_IMAGE_RELEASE is v<N> (v10, v1.0) or empty, got '${CE_IMAGE_RELEASE}'" >&2; return 2; }
-    sed -i -E "s/^([A-Z_]*CE_ENV=.+)$/\1-${CE_IMAGE_RELEASE}/" "$1"
-}
-
-# finalize_staged_env <staged> <env> [KEY=VALUE ...] -- apply hardware, flavor, release, then rename;
+# finalize_staged_env <staged> <env> [KEY=VALUE ...] -- apply hardware, then the EDF names, then rename;
 # remove staged on failure.
 finalize_staged_env() {
     local staged="$1" env="$2" kv
@@ -312,8 +302,7 @@ finalize_staged_env() {
         || { rm -f "${staged}"; return 2; }
     # The submitter's own pins win over the hardware layer's.
     for kv in "${@:3}"; do pin_env_kv "${staged}" "${kv}" || { rm -f "${staged}"; return 2; }; done
-    apply_flavor "${staged}" || { rm -f "${staged}"; return 2; }
-    apply_release "${staged}" || { rm -f "${staged}"; return 2; }
+    apply_edfs "${staged}" || { rm -f "${staged}"; return 2; }
     mv -- "${staged}" "${env}"
 }
 

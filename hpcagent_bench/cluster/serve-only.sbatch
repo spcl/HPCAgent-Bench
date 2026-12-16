@@ -79,10 +79,10 @@ if [[ "${ACCESS}" == alps ]]; then
         || refuse "ACCESS=alps: ${INFERENCE_ENGINE:-vllm} serves /metrics and other routes without the key"
     KEY_FILE="${KEY_FILE:-${HOME}/.config/hpcagent-bench/${MODEL}-endpoint.key}"
     private_key "${KEY_FILE}"
-    # Drop --enable-metrics (keyless /metrics); refuse any other keyed server argument.
-    read -r -a served_words <<<"${SGLANG_EXTRA_ARGS:-}"
-    kept_words=()
-    for word in "${served_words[@]}"; do [[ "${word}" == --enable-metrics ]] || kept_words+=("${word}"); done
+    # Serve without the keyless routes (serve_args.KEYLESS_ROUTES); refuse any other keyed server argument.
+    SGLANG_EXTRA_ARGS="$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.cluster.serve_args private "${SGLANG_EXTRA_ARGS:-}")" \
+        || exit 2
+    read -r -a kept_words <<<"${SGLANG_EXTRA_ARGS}"
     private_refuse_words SGLANG_EXTRA_ARGS "${kept_words[@]}"
     [[ "${PREWARM:-0}" != 1 ]] || refuse "ACCESS=alps: PREWARM=1 fills the caches of an open server; prewarm without ACCESS"
 elif [[ "${ACCESS}" != open ]]; then
@@ -152,13 +152,12 @@ if [[ "${ACCESS}" == alps ]]; then
         "${VLLM_SERVED_MODEL}" >"${RUN_DIR}/hello.json"
 fi
 mkdir -p "${RUN_DIR}"
-# The flat env run_cluster.sh reads in the container; ACCESS=alps adds the key config and drops --enable-metrics.
+# The flat env run_cluster.sh reads in the container; ACCESS=alps adds the key config and its server arguments.
 { printf '%s\n' "${BASE_FLAT}" "${SERVE_FLAT}" "${BENCH_FLAT}"; [[ -z "${SERVE_ENV}" ]] || cat -- "${SERVE_ENV}"
   printf 'GPUS_PER_NODE=%s\nINFERENCE_CE_ENV=%s\n' "${GPUS_PER_NODE:?}" "${INFERENCE_CE_ENV}"
-  [[ "${ACCESS}" != alps ]] || printf 'INFERENCE_SGLANG_AUTH_CONFIG=%s\n' "${RUN_DIR}/sglang-auth.yaml"
+  [[ "${ACCESS}" != alps ]] \
+      || printf 'INFERENCE_SGLANG_AUTH_CONFIG=%s\nSGLANG_EXTRA_ARGS="%s"\n' "${RUN_DIR}/sglang-auth.yaml" "${SGLANG_EXTRA_ARGS}"
 } >"${RUN_DIR}/serve.env"
-[[ "${ACCESS}" != alps ]] \
-    || sed -i -E '/^SGLANG_EXTRA_ARGS=/ s/(["[:space:]])--enable-metrics([[:space:]"])/\1\2/g' "${RUN_DIR}/serve.env"
 
 export CLUSTER_ENV_FILE="${RUN_DIR}/serve.env"
 export HPCAGENT_BENCH_REPO="${HPCAGENT_BENCH_REPO:-${REPO_DIR}}"

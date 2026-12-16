@@ -71,14 +71,13 @@ sbatch -p mi300 containers/images/build_and_verify.sbatch judge-agent-cpu   # ~1
 containers/images/registry.sh promote judge-agent-amd judge   # after it passes; renders the -native EDFs
 ```
 
-With `CE_IMAGE_FLAVOR=native` set at submission, an experiment's agent and judge EDFs become the
-`-native` ones (`hpcagent_bench/cluster/submit_common.sh` `apply_flavor`), as do the default EDFs of the
-standalone scripts (regrade, preflight).
+An experiment runs on the `-native` agent and judge EDFs when its file sets `resources.image_flavor: native`
+(`hpcagent_bench/cluster/env_spec.py` `edf_names`); serving EDFs stay `-latest`.
 
 ### A frozen release
 
-`CE_IMAGE_RELEASE=v<N>` names one release for every role, so a campaign runs in images nothing can repoint while it
-runs. Freeze the live images once, after the last promote of the release:
+`resources.image_release: v<N>` in the experiment file names one release for every role, so a campaign runs in images
+nothing can repoint while it runs. Freeze the live images once, after the last promote of the release:
 
 ```bash
 CE_IMAGE_RELEASE=v10 containers/images/install_edfs.sh   # hpcagent-bench-agent-mi300-latest-v10, ...-judge-mi200-latest-v10, ...
