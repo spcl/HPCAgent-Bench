@@ -220,13 +220,6 @@ def dace_premise(
     return symbolic.Premise(symbolic.PremiseKind[kind], lo, hi, **kwargs)  # pyright: ignore[reportArgumentType]
 
 
-def distinct_premise(group: str, segments: str | None = None) -> "Premise":
-    """``DISTINCT`` premise over ``DistinctGroup.<group>``, with ``segments`` naming the segment or color container."""
-    from dace import symbolic  # Deferred: dace is heavy; only dace hooks need it.
-
-    return dace_premise("DISTINCT", group=symbolic.DistinctGroup[group], segments=segments)
-
-
 def zero() -> "sympy.Expr":
     """The symbolic zero."""
     import sympy  # Deferred: only dace hooks need it.
@@ -544,11 +537,11 @@ def bounded_dace(ctx: Context) -> "list[Premise]":
         None if side is None else cast("sympy.Expr", sympy.sympify(side))
         for side in (ctx.params.get("low"), ctx.params.get("high"))
     )
-    return [dace_premise("BOUND", low, high)]
+    return [dace_premise("BOUNDED", low, high)]
 
 
 def nondecreasing_dace(ctx: Context) -> "list[Premise]":
-    return [dace_premise("ORDER", zero(), last_index(ctx))]
+    return [dace_premise("NONDECREASING", zero(), last_index(ctx))]
 
 
 def nondecreasing_last_axis_dace(ctx: Context) -> "list[Premise]":
@@ -563,16 +556,16 @@ def permutation_dace(ctx: Context) -> "list[Premise]":
 
 
 def segment_injective_dace(ctx: Context) -> "list[Premise]":
-    return [distinct_premise("SEGMENT", str(ctx.params["segments"]))]
+    return [dace_premise("SEGMENT_INJECTIVE", segments=str(ctx.params["segments"]))]
 
 
 def injective_last_axis_dace(ctx: Context) -> "list[Premise]":
-    # A 1-D array's rows are its entries: the whole array is distinct.
-    return [distinct_premise("ALL" if len(ctx.shape) == 1 else "ROW")]
+    # 1-D arrays get INJECTIVE (rows are entries).
+    return [dace_premise("INJECTIVE")] if len(ctx.shape) == 1 else [dace_premise("ROW_INJECTIVE")]
 
 
 def injective_first_axis_dace(ctx: Context) -> "list[Premise]":
-    return [distinct_premise("ALL" if len(ctx.shape) == 1 else "COLUMN")]
+    return [dace_premise("INJECTIVE")] if len(ctx.shape) == 1 else [dace_premise("COLUMN_INJECTIVE")]
 
 
 def symmetric_last_two_axes_dace(ctx: Context) -> "list[Premise]":
@@ -580,11 +573,11 @@ def symmetric_last_two_axes_dace(ctx: Context) -> "list[Premise]":
 
 
 def color_injective_dace(ctx: Context) -> "list[Premise]":
-    return [distinct_premise("COLOR", str(ctx.params["color"]))]
+    return [dace_premise("COLOR_INJECTIVE", segments=str(ctx.params["color"]))]
 
 
 def unique_pairs_dace(ctx: Context) -> "list[Premise]":
-    return [distinct_premise("COLOR", str(ctx.params["second"]))]
+    return [dace_premise("UNIQUE_PAIRS", segments=str(ctx.params["second"]))]
 
 
 def disjoint_segments_dace(ctx: Context) -> "list[Premise]":
@@ -672,7 +665,7 @@ BUILTINS = (
         prompt={Subject.ARRAY: "the entries of {subject} are pairwise distinct"},
         holds=injective_holds,
         rank_one=True,
-        dace=lambda ctx: [distinct_premise("ALL")],
+        dace=lambda ctx: [dace_premise("INJECTIVE")],
         violator=duplicate_entries,
     ),
     PremiseSpec(
@@ -698,14 +691,14 @@ BUILTINS = (
         lean="def nonnegative [LE α] [LT α] [OfNat α 0] (a : Fin n → α) : Prop := bound 0 none false a",
         prompt={Subject.ARRAY: "every entry of {subject} is non-negative", Subject.SYMBOL: "{subject} is non-negative"},
         holds=nonnegative_holds,
-        dace=lambda ctx: [dace_premise("BOUND", zero())],
+        dace=lambda ctx: [dace_premise("NONNEGATIVE")],
     ),
     PremiseSpec(
         name="positive",
         lean="def positive [LE α] [LT α] [OfNat α 0] (a : Fin n → α) : Prop := bound 0 none true a",
         prompt={Subject.ARRAY: "every entry of {subject} is positive", Subject.SYMBOL: "{subject} is positive"},
         holds=positive_holds,
-        dace=lambda ctx: [dace_premise("BOUND", zero(), strict=True)],
+        dace=lambda ctx: [dace_premise("POSITIVE")],
     ),
     PremiseSpec(
         name="bounded",

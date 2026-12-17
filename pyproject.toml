@@ -218,8 +218,6 @@ members = ["agent", "adapters/hpcagent_bench"]
 
 [tool.uv.sources]
 hpcagent-agent = { workspace = true }
-# dace-extended 1.2.0 candidate until its PyPI release; the premise kinds (BOUND, ORDER, DISTINCT) are 1.2.0 names.
-dace-extended = { git = "https://github.com/ThrudPrimrose/dace", rev = "83b0f9c36410b60801d3786c3d19bc6b4d9a7da8" }
 torch = [
     { index = "pytorch-cpu", extra = "cpu" },
     # AMD builds no CPython 3.14 torch; a transitive torch there (accelerate's) takes PyPI's.
