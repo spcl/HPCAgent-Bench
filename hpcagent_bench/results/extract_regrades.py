@@ -272,6 +272,7 @@ def judgement_flagged(grade: Mapping[str, Any]) -> str:
     (user_version 34), so it falls back to the old ``suspect and not cell_suspect`` subtraction, naming ``row-level``
     when the stored readings cannot name a leg. That fallback dies when no row without a ``gates`` cell is read.
     """
+    grade = dict(grade)  # callers hand sqlite3.Row too, which has no .get
     if not grade.get("suspect"):
         return ""
     gate = row_flagging_gate(grade)

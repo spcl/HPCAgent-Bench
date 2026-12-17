@@ -240,11 +240,11 @@ class FlavorBlock(pydantic.BaseModel):
 
 
 #: Every nested ``plugin.yaml`` block is validated on read; a skipped block would surface only at judge launch.
-NESTED_BLOCKS: tuple[tuple[str, pydantic.TypeAdapter[object]], ...] = (
-    ("packets", pydantic.TypeAdapter(PacketTable)),
-    ("phases", pydantic.TypeAdapter(PhaseBlock)),
-    ("flavors", pydantic.TypeAdapter(FlavorBlock)),
-)
+NESTED_BLOCKS: dict[str, pydantic.TypeAdapter[object]] = {
+    "packets": pydantic.TypeAdapter(PacketTable),
+    "phases": pydantic.TypeAdapter(PhaseBlock),
+    "flavors": pydantic.TypeAdapter(FlavorBlock),
+}
 
 #: The plugin API version a manifest's ``api`` pins: the one constant both packages derive from.
 ApiVersion = Literal[1]
@@ -397,8 +397,9 @@ class Manifest(pydantic.BaseModel):
 
     @pydantic.model_validator(mode="after")
     def nested_blocks_are_valid(self) -> "Manifest":
-        for field, adapter in NESTED_BLOCKS:
-            for key, raw in getattr(self, field).items():
+        tables = {"packets": self.packets, "phases": self.phases, "flavors": self.flavors}
+        for field, adapter in NESTED_BLOCKS.items():
+            for key, raw in tables[field].items():
                 try:
                     adapter.validate_python(raw)
                 except pydantic.ValidationError as exc:
@@ -528,7 +529,7 @@ def candidates(
     if (folder / MANIFEST).is_file():
         yield folder
         return
-    if explicit and not folder.is_dir():
+    if not folder.is_dir():
         message = (
             f"{folder}: no {MANIFEST} here and not a directory; set {USER_PLUGIN_DIRS_ENV} to a plugin folder "
             f"(holding {MANIFEST}) or to a folder of plugin folders"
