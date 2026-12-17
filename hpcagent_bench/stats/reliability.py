@@ -25,12 +25,13 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
-from scipy.stats import binom, binomtest  # pyright: ignore[reportMissingTypeStubs]
+from scipy.stats import binom, binomtest, norm  # pyright: ignore[reportMissingTypeStubs]
 
 from hpcagent_bench import config_codes
-from hpcagent_bench.stats import limits, population_answers, significance, summary
+from hpcagent_bench.stats import limits, population_answers, rules, significance, summary, theme
 
 __all__ = [
+    "AA_NULL_COLUMNS",
     "CONFIDENCE",
     "CellReliability",
     "OwedRunsError",
@@ -41,10 +42,15 @@ __all__ = [
     "clopper_pearson",
     "compare_cells",
     "compare_setups",
+    "detectable_ratio",
     "log2_spread",
     "median_interval",
     "median_ranks",
+    "null_log_ratios",
+    "null_rows",
     "reliability_table",
+    "sd_log",
+    "sigma_log",
     "solve_count",
 ]
 
@@ -102,6 +108,39 @@ def log2_spread(values: Sequence[float]) -> tuple[float, float]:
         return math.nan, math.nan
     quartiles = np.percentile(logs, [25.0, 75.0])
     return float(quartiles[1] - quartiles[0]), float(logs.max() - logs.min())
+
+
+def sd_log(values: Sequence[float]) -> float:
+    """σ_ln of the positive ``values``: the sample standard deviation of their natural logs, NaN for fewer than
+    two. This is the paper's spread of a solved cell's speed-ups, never the spread of failures entered at 1x."""
+    ordered = np.asarray(values, dtype=np.float64)
+    if ordered.size < 2:
+        return math.nan
+    if not np.all(np.isfinite(ordered)) or not np.all(ordered > 0.0):
+        raise rules.FigureInputError(f"sd_log needs finite positive values; got {ordered.tolist()}")
+    return float(np.std(np.log(ordered), ddof=1))
+
+
+def sigma_log(values: Sequence[float], min_repetitions: int | None = None) -> float:
+    """σ_ln of a designed repeat, refusing a cell below ``statistics.min_repetitions`` runs: a spread from a
+    handful of runs is not the paper's σ."""
+    floor = theme.min_repetitions() if min_repetitions is None else min_repetitions
+    if len(values) < floor:
+        raise rules.FigureInputError(f"σ_ln needs at least {floor} runs; got {len(values)}")
+    return sd_log(values)
+
+
+def detectable_ratio(sigma: float, alpha: float | None = None, power: float | None = None) -> float:
+    """The smallest ratio a repeat of this spread can detect at ``alpha`` and ``power`` (both defaulting to the
+    configured ``statistics`` keys): ``exp((z(1-alpha/2) + z(power)) * sigma)``."""
+    if not math.isfinite(sigma) or sigma < 0.0:
+        raise rules.FigureInputError(f"detectable_ratio needs a finite non-negative σ_ln; got {sigma!r}")
+    level = summary.default_alpha() if alpha is None else alpha
+    achieved = float(power) if power is not None else theme.statistics().detectable_power
+    if not 0.0 < level < 1.0 or not 0.0 < achieved < 1.0:
+        raise rules.FigureInputError(f"alpha {level!r} and power {achieved!r} must both lie in (0, 1)")
+    critical = float(norm.ppf(1.0 - level / 2.0)) + float(norm.ppf(achieved))
+    return math.exp(critical * sigma)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -263,3 +302,58 @@ def compare_setups(
         )
         for index, row in enumerate(raw)
     ]
+
+
+#: The columns of the A/A null table (``statistics/aa_null.py`` is the thin CLI over these helpers).
+AA_NULL_COLUMNS: tuple[str, ...] = (
+    "setup", "leg", "n_kernels", "repeats_min", "splits", "seed", "rho_low", "rho_median", "rho_high",
+    "mde_power", "mde_ratio",
+)  # fmt: skip
+
+
+def null_log_ratios(cells: list[tuple[float, ...]], splits: int, rng: np.random.Generator) -> np.ndarray:
+    """``splits`` draws of the mean over kernels of ``median(first half) - median(second half)`` of each kernel's
+    per-episode logs, the halves a fresh random split of its episodes every draw."""
+    if splits < 1:
+        raise rules.FigureInputError(f"the A/A null needs at least one split; got {splits}")
+    if not cells:
+        raise rules.FigureInputError("the A/A null needs at least one repeated kernel")
+    if any(len(logs) < 2 for logs in cells):
+        raise rules.FigureInputError("the A/A null needs at least two episodes per kernel")
+    draws = np.zeros(splits)
+    for logs in cells:
+        shuffled = rng.permuted(np.tile(np.asarray(logs), (splits, 1)), axis=1)
+        half = len(logs) // 2
+        draws += np.median(shuffled[:, :half], axis=1) - np.median(shuffled[:, half:], axis=1)
+    return draws / len(cells)
+
+
+def null_rows(
+    setup: str, observations: pd.DataFrame, splits: int, seed: int, power: float
+) -> list[dict[str, object]]:
+    """One row per leg of ``setup`` that has a kernel with at least two episodes: the null's 2.5/50/97.5%
+    quantiles in ratio units and the empirical minimum detectable ratio at ``power``."""
+    rows: list[dict[str, object]] = []
+    for leg, logs in population_answers.episode_logs(observations[observations.setup == setup]).items():
+        cells = [logs[cell] for cell in sorted(logs) if len(logs[cell]) > 1]
+        if not cells:
+            continue
+        null = null_log_ratios(cells, splits, np.random.default_rng(seed))
+        low, median, high = np.quantile(null, (0.025, 0.5, 0.975))
+        detectable = np.quantile(np.abs(null), 0.95) + np.quantile(null, power)
+        rows.append(
+            {
+                "setup": setup,
+                "leg": leg,
+                "n_kernels": len(cells),
+                "repeats_min": min(map(len, cells)),
+                "splits": splits,
+                "seed": seed,
+                "rho_low": math.exp(low),
+                "rho_median": math.exp(median),
+                "rho_high": math.exp(high),
+                "mde_power": power,
+                "mde_ratio": math.exp(detectable),
+            }
+        )
+    return rows
