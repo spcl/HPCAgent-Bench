@@ -24,6 +24,7 @@ __all__ = [
     "WRITE_BITS",
     "PathLike",
     "ProtectedPathError",
+    "SealError",
     "archive",
     "archived_entries",
     "check_output",
@@ -50,6 +51,10 @@ type PathLike = str | os.PathLike[str]
 
 class ProtectedPathError(ValueError):
     """A write would touch source data."""
+
+
+class SealError(RuntimeError):
+    """A finished record could not be sealed: a database did not leave WAL mode, so the write bits stay as they were."""
 
 
 def protected_roots() -> tuple[pathlib.Path, ...]:
@@ -110,8 +115,15 @@ def seal(run_dir: pathlib.Path, *, writable: bool) -> None:
     if not writable:
         judged = (run_dir / run_layout.JUDGE_DIRNAME).rglob("*.db")
         for db in (path for path in (run_dir / run_layout.MERGED_DB_NAME, *judged) if path.is_file()):
-            with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(db)) as conn:
-                conn.execute("PRAGMA journal_mode = DELETE")
+            try:
+                with contextlib.closing(sqlite3.connect(db)) as conn:
+                    conn.execute("PRAGMA journal_mode = DELETE")
+            except sqlite3.Error as exc:
+                # A WAL database sealed with its sidecars still writable is not sealed: never suppress this.
+                print(f"data_guard: cannot clear journal mode of {db}: {exc}", file=sys.stderr, flush=True)
+                raise SealError(
+                    f"cannot seal {run_dir}: journal mode of {db} could not be set to DELETE: {exc}"
+                ) from exc
     paths = [run_dir]
     for top in graded_record(run_dir)[1:]:
         if top.is_dir() and not top.is_symlink():
