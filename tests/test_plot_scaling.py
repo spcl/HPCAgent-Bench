@@ -15,6 +15,7 @@ from matplotlib.figure import Figure
 from hpcagent_bench.harness import metric
 from hpcagent_bench.harness.mpi_sizing import ScalingLaw
 from hpcagent_bench.results.observation_columns import RowKind
+from hpcagent_bench.stats import rules
 from hpcagent_bench.stats.figures import scaling
 
 #: The sweep both the weak and the strong fixtures are built over.
@@ -61,6 +62,11 @@ def perfect_weak(setup: str, kernel: str, t1: float = 4096.0) -> list[dict[str, 
 
 def frame(rows: list[dict[str, object]]) -> pd.DataFrame:
     return pd.DataFrame(rows)
+
+
+def mutable(rows: list[dict[str, object]]) -> pd.DataFrame:
+    """A frame whose cells can be set to broken text: pandas keeps the numeric columns int64 otherwise."""
+    return frame(rows).astype(object)
 
 
 def only(curves: list[scaling.Curve]) -> scaling.Curve:
@@ -338,3 +344,48 @@ def test_mode_names_use_the_shared_title_case_and_refuse_an_unknown_law() -> Non
     ]
     with pytest.raises(ValueError, match="unknown scaling law 'medium'"):
         scaling.mode_label("medium")
+
+
+def test_a_scaling_frame_missing_a_required_column_is_refused_naming_it() -> None:
+    good = frame(perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax"))
+    with pytest.raises(rules.FigureInputError, match=r"missing column\(s\) \['scaling_ranks'\]"):
+        scaling.curves(good.drop(columns=["scaling_ranks"]))
+
+
+def test_garbage_in_a_scaling_cell_is_refused_naming_column_setup_and_kernel() -> None:
+    """A broken column turns into a hole with a plausible reason unless the reader refuses it."""
+    bad = mutable(perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax"))
+    bad.loc[0, "scaling_ranked_ns"] = "not a number"
+    with pytest.raises(rules.FigureInputError, match="column 'scaling_ranked_ns' of setup .* / kernel 'dist_softmax'"):
+        scaling.curves(bad)
+
+
+def test_a_blank_rank_count_is_refused_naming_the_row() -> None:
+    bad = mutable(perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax"))
+    bad.loc[0, "scaling_ranks"] = ""
+    with pytest.raises(rules.FigureInputError, match="column 'scaling_ranks' of setup .* must name its P"):
+        scaling.curves(bad)
+
+
+def test_an_unnamed_scaling_law_is_refused_by_the_closed_set() -> None:
+    """Neither a stated law outside the closed set nor a setup whose name names no law becomes a dropped row."""
+    bad = mutable(perfect_strong("llr40-qwen38-c", "dist_softmax"))
+    bad["scaling_mode"] = ""
+    with pytest.raises(rules.FigureInputError, match=r"\(scaling_mode\)"):
+        scaling.curves(bad)
+    unnamed = bad.drop(columns=["scaling_mode"])
+    with pytest.raises(rules.FigureInputError, match=r"\(named scaling_mode\)"):
+        scaling.curves(unnamed)
+
+
+def test_an_unparseable_stamp_is_refused_instead_of_sorting_oldest() -> None:
+    bad = mutable(perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax"))
+    bad.loc[0, "ts_ms"] = "oops"
+    with pytest.raises(rules.FigureInputError, match="column 'ts_ms' of setup .* / kernel 'dist_softmax'"):
+        scaling.curves(bad)
+
+
+def test_number_refuses_garbage_text_naming_the_column_and_row() -> None:
+    with pytest.raises(rules.FigureInputError, match="setup 'torch_dist' / kernel 'dist_sdpa': column 'scaling_ranks'"):
+        scaling.number("oops", "scaling_ranks", "setup 'torch_dist' / kernel 'dist_sdpa'")
+    assert scaling.number("", "scaling_ranked_ns") == 0.0  # the schema's own "not recorded" value

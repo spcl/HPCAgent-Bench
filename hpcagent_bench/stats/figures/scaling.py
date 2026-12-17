@@ -23,7 +23,7 @@ from matplotlib.typing import LineStyleType
 from hpcagent_bench import study_tags
 from hpcagent_bench.harness import metric, mpi_sizing
 from hpcagent_bench.results.observation_columns import RowKind
-from hpcagent_bench.stats import distribution, labels, palette, population, summary
+from hpcagent_bench.stats import distribution, labels, palette, population, rules, summary
 from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.figures.series import TORCH_DIST_SETUP, SeriesStyle, series_style, torch_dist_style
 
@@ -102,6 +102,7 @@ __all__ = [
     "text_cell",
     "title_panels",
     "type_axes",
+    "where_of",
 ]
 
 
@@ -309,16 +310,26 @@ def mode_of(setup: str, recorded: object = "") -> str:
 
 
 def cell(row: pd.Series, name: str, default: float = math.nan) -> float:
-    """``row[name]`` as a float; ``default`` when the column is absent, blank or unparseable."""
+    """``row[name]`` as a float; ``default`` when the column is absent or the cell is the extractor's blank / NaN
+    "not recorded". Garbage text is refused by name, not read as a blank: that would turn a broken column into a
+    hole with a plausible-sounding reason."""
     if name not in row.index:
         return default
     value = row[name]
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return default
-    try:
-        return float(str(value).strip())
-    except ValueError:
+    text = str(value).strip()
+    if not text or text.lower() in ("nan", "none"):
         return default
+    try:
+        parsed = float(text)
+    except ValueError as exc:
+        raise rules.FigureInputError(f"{where_of(row, name)} holds {value!r}, not a number") from exc
+    if math.isnan(parsed):
+        return default
+    if not math.isfinite(parsed):
+        raise rules.FigureInputError(f"{where_of(row, name)} holds {value!r}, not a finite number")
+    return parsed
 
 
 def text_cell(row: pd.Series, name: str) -> str:
@@ -331,24 +342,41 @@ def text_cell(row: pd.Series, name: str) -> str:
     return str(value).strip()
 
 
+def where_of(row: pd.Series, column: str) -> str:
+    """``column`` on this row, named by the setup and kernel a reader can find in the observations table."""
+    return f"column {column!r} of setup {text_cell(row, 'setup')!r} / kernel {text_cell(row, 'kernel')!r}"
+
+
 def scaling_rows(frame: pd.DataFrame) -> pd.DataFrame:
     """The frame's per-P scaling rows, one grade per (setup, kernel, mode): the LATEST ``ts_ms`` (a re-grade
-    replaces, never pools)."""
-    if frame.empty or not set(REQUIRED_COLUMNS) <= set(frame.columns):
+    replaces, never pools). An empty frame is a normal state; a frame holding scaling columns but missing a
+    required one, an unnamed law or an unparseable stamp is refused by name."""
+    if frame.empty:
         return frame.iloc[0:0]
+    rules.require_columns(frame, ("row_kind",), "scaling rows")
     # A judge grade row keeps its own row kind (submission / attempt), so the two never mix in one selection.
     rows = frame.loc[frame["row_kind"].astype(str) == RowKind.SCALING.text].copy()
     if rows.empty:
         return rows
+    rules.require_columns(rows, REQUIRED_COLUMNS, "scaling rows")
     setups = [str(setup) for setup in rows["setup"].tolist()]
-    stated = rows["scaling_mode"].tolist() if "scaling_mode" in rows.columns else [""] * len(setups)
+    if "scaling_mode" in rows.columns:
+        rules.require_values(rows["scaling_mode"], MODES, "scaling rows (scaling_mode)")
+        stated = rows["scaling_mode"].tolist()
+    else:
+        stated = [""] * len(setups)
     rows["scaling_mode"] = [mode_of(setup, mode) for setup, mode in zip(setups, stated, strict=False)]
-    rows = rows.loc[rows["scaling_mode"].isin(MODES)]
-    if rows.empty or "ts_ms" not in rows.columns:
+    rules.require_values(rows["scaling_mode"], MODES, "scaling rows (named scaling_mode)")
+    if "ts_ms" not in rows.columns:
         return rows
     rows = baseline_anchored(rows)
-    # An unparseable stamp sorts oldest rather than dropping the row.
-    rows["scaling_ts"] = pd.Series(pd.to_numeric(population.series_of(rows, "ts_ms"), errors="coerce")).fillna(0)
+    # An unparseable or blank stamp used to sort oldest rather than dropping the row: a stale grade then won.
+    stamps = pd.Series(pd.to_numeric(population.series_of(rows, "ts_ms"), errors="coerce"), index=rows.index)
+    finite = np.isfinite(stamps.to_numpy(dtype=float, na_value=math.nan))
+    if not finite.all():
+        position = int(np.flatnonzero(~finite)[0])
+        raise rules.FigureInputError(f"{where_of(rows.iloc[position], 'ts_ms')} holds a stamp that is not a finite number")
+    rows["scaling_ts"] = stamps
     newest = rows.groupby(["setup", "kernel", "scaling_mode"])["scaling_ts"].transform("max")
     return rows.loc[rows["scaling_ts"] == newest].drop(columns=["scaling_ts"])
 
@@ -369,9 +397,10 @@ def baseline_anchored(rows: pd.DataFrame) -> pd.DataFrame:
         if str(record["setup"]) != TORCH_DIST_SETUP:
             continue
         key = (str(record["episode_id"]), str(record["kernel"]), str(record["scaling_mode"]))
-        stamps[key] = max(stamps.get(key, 0.0), number(record["ts_ms"]))
-        time_ns = number(record["scaling_ranked_ns"])
-        if number(record["scaling_ranks"]) == 1 and time_ns > 0:
+        where = f"setup {record['setup']!r} / kernel {record['kernel']!r}"
+        stamps[key] = max(stamps.get(key, 0.0), number(record["ts_ms"], "ts_ms", where))
+        time_ns = number(record["scaling_ranked_ns"], "scaling_ranked_ns", where)
+        if number(record["scaling_ranks"], "scaling_ranks", where) == 1 and time_ns > 0:
             anchors[key] = time_ns
     single: list[object] = []
     stamped: list[object] = []
@@ -385,19 +414,30 @@ def baseline_anchored(rows: pd.DataFrame) -> pd.DataFrame:
     return rows
 
 
-def number(value: object) -> float:
-    """A cell as a float; 0.0 when blank or unparseable."""
-    try:
-        parsed = float(str(value).strip())
-    except ValueError:
+def number(value: object, column: str, where: str = "") -> float:
+    """A scaling cell as a float: 0.0 is the schema's own "not recorded" value (blank / NaN in a CSV). Garbage
+    text is refused by name, not quietly read as zero -- that would hide a broken extraction column."""
+    text = "" if value is None else str(value).strip()
+    if not text or text.lower() in ("nan", "none"):
         return 0.0
-    return 0.0 if math.isnan(parsed) else parsed
+    try:
+        parsed = float(text)
+    except ValueError as exc:
+        raise rules.FigureInputError(f"{where or 'scaling row'}: column {column!r} holds {value!r}, not a number") from exc
+    if math.isnan(parsed):
+        return 0.0
+    if not math.isfinite(parsed):
+        raise rules.FigureInputError(f"{where or 'scaling row'}: column {column!r} holds {value!r}, not a finite number")
+    return parsed
 
 
 def point_of(row: pd.Series, mode: str) -> Point | None:
     """One :class:`Point` from a scaling row via :func:`metric.scaling_point`, or None without a usable
     measurement."""
-    ranks = int(cell(row, "scaling_ranks", 0.0))
+    ranks_value = cell(row, "scaling_ranks")
+    if math.isnan(ranks_value):
+        raise rules.FigureInputError(f"{where_of(row, 'scaling_ranks')} is blank; a scaling row must name its P")
+    ranks = int(ranks_value)
     t1, tp = cell(row, "scaling_single_rank_ns", 0.0), cell(row, "scaling_ranked_ns", 0.0)
     if ranks < 1 or not (t1 > 0 and tp > 0):
         return None
