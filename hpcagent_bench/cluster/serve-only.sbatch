@@ -31,7 +31,7 @@ fi
 export SCRIPT_DIR
 REPO_DIR="${HPCAGENT_BENCH_REPO:-$(cd -- "${SCRIPT_DIR}/../.." && pwd)}"
 
-# Source the idempotent site and host-python layers before env_spec needs HPCAGENT_BENCH_HOST_PYTHON.
+# Source the idempotent job defaults and host-python layers before env_spec needs HPCAGENT_BENCH_HOST_PYTHON.
 . "${REPO_DIR}/helpers/scripts/site_env.sh"
 . "${REPO_DIR}/helpers/scripts/host_python.sh"
 
@@ -297,7 +297,7 @@ key file:   ${KEY_FILE}
 server log: ${RUN_DIR}/server-0.log (in a mode-700 dir: it prints the key)
 
 A setup of yours on another partition reads it (docs/serving/cross-partition.md). In its YAML set:
-  extra_env: {INFERENCE_SOURCE: endpoint, INFERENCE_NODES: "0", INFERENCE_ENDPOINT_FILE: ${RUN_DIR}/endpoint.json}
+  run: {endpoint_file: ${RUN_DIR}/endpoint.json}
 It stays up until this job ends, which deletes endpoint.json first; scancel ${SLURM_JOB_ID} to stop it.
 Only your own jobs: do not share the key, endpoint.json or these URLs with anyone, project members included.
 EOF

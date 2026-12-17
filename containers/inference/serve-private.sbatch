@@ -9,7 +9,6 @@
 # run dir are removed on exit. Never binds a wildcard address; --host/--port are last on the command line.
 # Usage: openssl rand -hex 32 > ~/.config/hpcagent-bench/<preset>-endpoint.key; chmod 600 <that file>
 #   PRESET=mi300 hpcagent-bench job submit containers/inference/serve-private.sbatch
-#   PRESET=mi300 sbatch --partition=mi300 --gpus-per-node=4 containers/inference/serve-private.sbatch
 #   PRESET=mi300 MODE=serve DRY_RUN=1 bash containers/inference/serve-private.sbatch
 # See docs/serving/private-endpoint.md.
 #SBATCH --job-name=serve-private
@@ -110,7 +109,7 @@ use_access() {  # sets BIND_HOST and METRICS_FLAGS
     [[ "${VLLM_SERVED_MODEL}${KEY_FILE}${NODE}" != *[\"\\]* ]] \
         || refuse "ACCESS=alps: VLLM_SERVED_MODEL, KEY_FILE and the node name may not contain a quote or a backslash"
     local iface="${HPCAGENT_BENCH_BIND_IFACE:-}"
-    [[ -n "${iface}" ]] || refuse "ACCESS=alps: set HPCAGENT_BENCH_BIND_IFACE (site layer) to the interface to bind"
+    [[ -n "${iface}" ]] || refuse "ACCESS=alps: the system names no bind_iface (hpcagent_bench/cluster/systems.yaml)"
     BIND_HOST="$(ip -4 -o addr show dev "${iface}" 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }')"
     [[ "${BIND_HOST}" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || refuse "ACCESS=alps: ${NODE} has no ${iface} IPv4 address"
 }

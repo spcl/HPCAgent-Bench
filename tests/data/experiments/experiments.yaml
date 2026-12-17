@@ -143,7 +143,6 @@ hardware:
   gh200:
     env:
       HPCAGENT_BENCH_SYSTEM: daint.alps
-      HPCAGENT_BENCH_LOGIN_HOST: daint
       GRADE_CPUS: 72
       JUDGE_SLOTS_PER_NODE: 4
 

@@ -506,11 +506,9 @@ def stub_repo(root: pathlib.Path) -> pathlib.Path:
     return root
 
 
-def no_site_limits(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No site env, system or partition names a wall-clock limit a rerun is clamped to."""
+def no_site_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No system or partition names a wall-clock limit a rerun is clamped to."""
     monkeypatch.setenv("HPCAGENT_BENCH_HOST_PYTHON", sys.executable)
-    monkeypatch.setenv("HPCAGENT_BENCH_SITE_ENV", str(tmp_path / "no-site.env"))
-    (tmp_path / "no-site.env").write_text("")
     for variable in ("HPCAGENT_BENCH_SYSTEM", "HPCAGENT_BENCH_MAX_TIME_HOURS", "SLURM_CLUSTER_NAME"):
         monkeypatch.delenv(variable, raising=False)
 
@@ -524,7 +522,7 @@ def test_run_reruns_the_owed_problems_under_the_setups_own_limits(
 ) -> None:
     """An infrastructure rerun stages only the owed problems, each saying why it runs, on as many agent nodes as they
     fill, under exactly the limits its launch env recorded."""
-    no_site_limits(tmp_path, monkeypatch)
+    no_site_limits(monkeypatch)
     runs = tmp_path / "runs"
     job = make_job(runs, "100", "exp")
     launch_dir = runs / owed_classes.LAUNCH_DIR / "100"
@@ -591,7 +589,7 @@ def test_run_refuses_a_checkout_other_than_the_staged_commit(
 ) -> None:
     """A repair runs the code of the setup it repairs: the launch env's HPCAGENT_BENCH_RECORD_COMMIT must be the
     checkout's HEAD, with nothing uncommitted."""
-    no_site_limits(tmp_path, monkeypatch)
+    no_site_limits(monkeypatch)
     argv = staged_rerun(tmp_path)
     repo = pathlib.Path(argv[argv.index("--repo") + 1])
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -617,7 +615,7 @@ def test_run_on_main_admits_a_clean_origin_main_that_descends_from_the_staged_co
 ) -> None:
     """``--on-main`` reruns a repair on the campaign's latest code: only from a clean checkout at origin/main that
     descends from the staged commit, and the rerun's env records the commit it runs."""
-    no_site_limits(tmp_path, monkeypatch)
+    no_site_limits(monkeypatch)
     argv = staged_rerun(tmp_path)
     repo = pathlib.Path(argv[argv.index("--repo") + 1])
     git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -643,7 +641,7 @@ def test_run_stamps_each_problem_with_its_launch_and_how_the_one_before_ended(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two jobs of the setup launched both kernels: the rerun is launch 3."""
-    no_site_limits(tmp_path, monkeypatch)
+    no_site_limits(monkeypatch)
     runs = tmp_path / "runs"
     problems = [
         {"id": index, "kernel": f"track/{kernel}", "task": "t", "request_actions": {}}
@@ -719,7 +717,7 @@ def test_a_fused_job_owes_per_setup_as_separate_jobs_would(
 ) -> None:
     """``collect`` holds each setup of a fused job to its own split problems, grades and records: ``exp-a`` owes the
     second kernel, ``exp-b`` both (its graded episode never finished)."""
-    no_site_limits(tmp_path, monkeypatch)
+    no_site_limits(monkeypatch)
     runs, out = tmp_path / "runs", tmp_path / "out"
     job = fused_job(runs)
     assert owed.main(["collect", "--runs", str(runs), "--tag", TAG, "--out", str(out)]) == 0
@@ -805,7 +803,7 @@ def test_a_rerun_job_with_a_larger_limit_is_refused_at_submission(
 ) -> None:
     """submit_setup_job, the one path every agent job is submitted through (submit.sh's waves, owed run), refuses a
     job that raises a limit of the setup's earlier launch before sbatch is called."""
-    no_site_limits(tmp_path, monkeypatch)
+    no_site_limits(monkeypatch)
     monkeypatch.setenv("SCRATCH", str(tmp_path / "scratch"))
     repo = stub_repo(tmp_path / "repo")
     calls = tmp_path / "sbatch.calls"
@@ -888,7 +886,7 @@ def test_run_extend_continues_each_timed_out_episode_from_its_archive(
 ) -> None:
     """Each problem names its episode's archive (packed now), says it extends a timeout and carries no attempt the
     limit ended; the env raises the wall clock alone, says what the episodes already ran, and records the source."""
-    no_site_limits(tmp_path, monkeypatch)
+    no_site_limits(monkeypatch)
     job, argv = extension(tmp_path, TAG_KERNELS[:2])
     ended_episode(job, 0, TAG_KERNELS[0])
     ended_episode(job, 1, TAG_KERNELS[1])
@@ -981,7 +979,7 @@ def test_a_repair_resumes_each_episode_by_default_with_the_clock_it_already_ran(
 ) -> None:
     """``--class infra`` continues the episodes' sessions: each problem names its folder and the seconds it ran, says
     ``resume`` and keeps the setup's own limits; the job's clock is the least any ran."""
-    no_site_limits(tmp_path, monkeypatch)
+    no_site_limits(monkeypatch)
     job, argv = infra_extension(tmp_path)
     assert owed.main([*argv, "--class", "infra"]) == 0
     staged = tmp_path / "repo" / "experiments"
@@ -1020,7 +1018,7 @@ def test_a_repair_resumes_an_episode_its_jobs_time_limit_cut_off_before_its_reco
 ) -> None:
     """A job killed at its time limit leaves its running episodes without a record: each is packed from its folder
     and resumed with the clock its transcript ran (its last write less its prompt's)."""
-    no_site_limits(tmp_path, monkeypatch)
+    no_site_limits(monkeypatch)
     job, argv = extension(tmp_path, TAG_KERNELS[:2])
     cut_episode(job, 0, 9)
     cut_episode(job, 1, 4)
@@ -1055,7 +1053,7 @@ def test_a_repair_resumes_an_episode_its_jobs_time_limit_cut_off_before_its_reco
 def test_a_repair_may_start_fresh_and_a_task_never_resumes_nor_an_extension_restart(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    no_site_limits(tmp_path, monkeypatch)
+    no_site_limits(monkeypatch)
     job, argv = infra_extension(tmp_path)
     for refused, match in (
         (["--class", "task", "--mode", "resume"], "--mode resume is not allowed for --class task"),

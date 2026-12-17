@@ -51,8 +51,7 @@ is compared with the control setup the comparison names (`statistics/paired_setu
 - A model that does not exist yet: [inference.md](inference.md).
 - A harness that does not exist yet: [agent-harness.md](agent-harness.md).
 
-The YAML's `extra_env` map pins additional keys into a one-off setup, and `setup_suffix` distinguishes its name. The
-staged `.env` and regrade overlay preserve them; as before, anything a result depends on belongs in its experiment.
+`setup_suffix` distinguishes a one-off setup's name; anything a result depends on belongs in its experiment.
 
 ## Defining a study
 

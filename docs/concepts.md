@@ -38,11 +38,11 @@ gets a row here in the same commit.
 
 | term | meaning | identifier spelling |
 |---|---|---|
-| system | a machine's job shape in `systems.yaml`: cluster, partition, GPUs per node, time limit | `system` (`--system`, `HPCAGENT_BENCH_SYSTEM`) |
+| system | a machine's entry in `systems.yaml`: cluster, partition, GPUs per node, time limit, flash scratch, tunnel hops | `system` (`scheduler.system`, `job submit --system`) |
 | cluster | the Slurm cluster name (`SLURM_CLUSTER_NAME`) a system is matched on | `cluster` |
 | partition | the Slurm partition | `partition` |
 | hardware | the GPU generation whose images and serving layers a setup uses (`mi300`, `mi200`); the agent's `/profile` route is the profiler and is unrelated | `hardware` (`--hardware`, `HPCAGENT_BENCH_HARDWARE`, `hardware.<hardware>`) |
-| site | the per-user layer of paths and accounts (`site.env`) | `site` |
+| site | a campaign's directory of experiments, studies and tags (`HPCAGENT_BENCH_EXPERIMENTS_DIR`) | `site` |
 | platform | the machine a recorded row was timed on (`mi300a`); a column, not a launch input | `platform` |
 | role | one service of a job: `inference`, `judge`, `agent` | `role` |
 | job | one Slurm job | `job` (`job_id`) |

@@ -146,8 +146,11 @@ def flat_layout_refusal() -> str:
 
 def agent_root(episode_id: str | None) -> pathlib.Path:
     """Folder an episode writes and the judge reads its files and libraries from; resolved once per request, re-reading
-    the folder log. Returns the episode's own folder in a per-agent-folder run, else the shared root; raises ValueError
-    when no folder exists and :func:`flat_layout_refusal` refuses the root.
+    the folder log.
+
+    :param episode_id: the request's episode, or None outside an episode.
+    :return: the episode's own folder in a per-agent-folder run, else the shared root.
+    :raises ValueError: when no folder exists and :func:`flat_layout_refusal` refuses the root.
     """
     folder = episode_folder(episode_id)
     if folder is None and flat_layout_refusal():

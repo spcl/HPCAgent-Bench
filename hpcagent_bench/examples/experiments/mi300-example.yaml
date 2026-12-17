@@ -5,15 +5,15 @@
 # MI300A example (Beverin): three kernels, Qwen3.8-27B and gpt-oss-120b, C, one episode per setup.
 
 scheduler:
-  # The systems.yaml entry of the cluster; empty: the --system flag, else the environment, else the cluster's name.
+  # The systems.yaml entry of the cluster; empty: the entry whose cluster is SLURM_CLUSTER_NAME.
   system: beverin
-  # The project account every job bills; empty: the --account flag, else SBATCH_ACCOUNT.
+  # The project account every job bills; required to submit.
   account: ''
-  # The partition; empty: the --partition flag, else SBATCH_PARTITION, else the system's.
+  # The partition; empty: the system's.
   partition: ''
   # The experiment job's walltime; empty: computed from the kernels and the agent wall clock.
   time: ''
-  # Slurm --nice of every job; null: the --nice flag, else the site's default.
+  # Slurm --nice of every job; null: 100.
   nice: null
   # The most nodes one wave of jobs takes; null: no cap.
   max_nodes: null
@@ -98,6 +98,8 @@ run:
   libraries_of: ''
   # The pins file of the user plugins; a relative path starts at the experiments directory. Empty: none.
   plugins: ''
+  # The endpoint.json of a keyed server another job runs (serve-only.sbatch ACCESS=alps), which the agents call in place of a server of the setup's own; an absolute path. Empty: the setup serves its model or calls its service.
+  endpoint_file: ''
 
 config:
   seeds:
@@ -890,5 +892,3 @@ config:
     verified_only: false     # bool. Serve only forms a judge graded correct: CPF-as-source starts a kernel without one from the reference, the tool answers unavailable. The CPF packets set it.
     dace_commit: ""          # str. The dace commit a form lookup keys on; "" = the installed dace's. Set it to serve forms a release candidate rendered and verified from an image that ships an older dace.
     seed: cpf                # cpf | autoopt. The pipeline that builds a served form: cpf canonicalizes; autoopt runs only dace's auto_optimize (agent-seed control, same backend without CPF).
-
-extra_env: {}

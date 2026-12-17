@@ -7,7 +7,7 @@ judge. It is the same `submit.sh` path as on mi300; only the system changes. A m
 | | |
 |---|---|
 | Partition | `mi200`: 13 nodes, 8x MI250X (`gfx90a`) per node, 64 cores per task |
-| System | `--system beverin-mi200` ([`systems.yaml`](../../hpcagent_bench/cluster/systems.yaml)): sets hardware `mi200`, partition `mi200`, 8 GPUs per node |
+| System | `scheduler.system: beverin-mi200` ([`systems.yaml`](../../hpcagent_bench/cluster/systems.yaml)): sets hardware `mi200`, partition `mi200`, 8 GPUs per node |
 | Models | `qwen38` and `oss120b`: `hardware.mi200.models.*` in `experiments.yaml`, vLLM, BF16 (MI250X has no FP8), tp8 on one node |
 | Images (EDFs) | `hpcagent-bench-vllm-mi200-latest`, `hpcagent-bench-agent-mi200-latest`, `hpcagent-bench-judge-mi200-latest` in `~/.edf` |
 | Shape | 3 nodes per setup: 1 inference, 1 agent node (40 agents), 1 judge |
@@ -31,25 +31,28 @@ judge. It is the same `submit.sh` path as on mi300; only the system changes. A m
 
 ## 2. Dry run, then submit
 
-Every study page gives a YAML recipe and its `submit.sh` command. Add `--system beverin-mi200`, give the
+Every study page gives a YAML recipe and its `submit.sh` command. Set `scheduler.system: beverin-mi200`, give the
 setups an mi200 study name, and leave out `--submit` for the dry run:
 
 ```yaml
 # <study>-mi200.yaml
-base: mlgpu40
-experiment: <study>-mi200
-record_study: <study>-mi200
-kernels: {tag: ml40}
-models: [qwen38, oss120b]
-languages: [hip]
+scheduler:
+  system: beverin-mi200
+  account: <project>
+  max_nodes: 12
 resources:
   hardware: mi200
-scheduler:
-  max_nodes: 12
+run:
+  base: mlgpu40
+  experiment: <study>-mi200
+  record_study: <study>-mi200
+  kernels: {tag: ml40}
+  models: [qwen38, oss120b]
+  languages: [hip]
 ```
 
 ```bash
-../hpcagent_bench/cluster/submit.sh --experiment <study>-mi200.yaml --system beverin-mi200
+../hpcagent_bench/cluster/submit.sh --experiment <study>-mi200.yaml
 ```
 
 The dry run prints one line per setup, for example

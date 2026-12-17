@@ -31,8 +31,9 @@ def canonical_parallel_form_root() -> pathlib.Path | None:
 
 
 def canonical_parallel_form_target() -> cpf_cache.Target:
-    """Pick device for rendering this setup's canonical parallel forms: ``GPU`` for HIP/CUDA, else setup record device,
-    else ``CPU``.
+    """The device this setup's canonical parallel forms render for.
+
+    :return: ``GPU`` for HIP/CUDA, else the setup's recorded device, else ``CPU``.
     """
     language = config.env_value("LANGUAGE") or ""
     if language:

@@ -95,7 +95,7 @@ def targets() -> str:
 
 def build_partitions(image: str) -> list[str]:
     """The partition column of the images.env row named after an image directory: the hardware its build targets (the
-    Slurm partition itself comes from the site layer)."""
+    Slurm partition itself comes from the system or the experiment file)."""
     done = run(["bash", "-c", 'source "$1"; printf "%s\\n" "${CE_IMAGE_TABLE}"', "bash", str(CE / "images.env")], {})
     assert done.returncode == 0, done.stderr
     rows = [line.split() for line in done.stdout.splitlines() if line.strip()]

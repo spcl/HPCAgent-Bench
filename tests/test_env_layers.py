@@ -409,14 +409,12 @@ def test_the_job_gets_the_snapshot_not_the_setup_env(tmp_path: pathlib.Path) -> 
     probe.write_text(
         f"set -eu\n. {CLUSTER / 'submit_common.sh'}\nsetup_nodes() {{ echo 1; }}\nsubmit_setup_job setup.env a 00:10:00\n"
     )
-    (tmp_path / "site.env").write_text("")
     env = {
         "PATH": f"{stub_dir}:/usr/bin:/bin",
         "SUBMITTING": "1",
         "SBATCH_ACCOUNT": "project",
         "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4",
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
-        "HPCAGENT_BENCH_SITE_ENV": str(tmp_path / "site.env"),
         "HPCAGENT_BENCH_REPO": str(tmp_path),  # outside git: no uncommitted change to refuse
         "HPCAGENT_BENCH_SCRATCH": str(tmp_path / "scratch"),
     }

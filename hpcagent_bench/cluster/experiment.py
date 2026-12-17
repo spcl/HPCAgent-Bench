@@ -157,6 +157,7 @@ RUN_PINS: dict[str, str] = {
     "setup_suffix": "SETUP_SUFFIX",
     "libraries_of": "LIBRARIES_OF",
     "repeat": "REPEAT",
+    "endpoint_file": "ENDPOINT_FILE",
 }
 #: Node counts of ``resources`` the launch names under their own shell names.
 NODE_PINS: dict[str, str] = {
@@ -249,9 +250,6 @@ class Compiler:
             lines.append(f"{config.env_name(dotted)}={shlex.quote(setting_text(dotted, value))}")
         if run.plugins:
             lines.append(f"PLUGINS={shlex.quote(str(run_file.plugins_path(run.plugins)))}")
-        if self.experiment.extra_env:
-            words = " ".join(f"{key}={item}" for key, item in sorted(self.experiment.extra_env.items()))
-            lines.append(f"EXTRA_ENV_KV={shlex.quote(words)}")
         return lines
 
     def changed_config(self) -> list[tuple[str, object]]:

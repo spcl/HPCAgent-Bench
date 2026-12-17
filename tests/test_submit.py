@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from hpcagent_bench import paths, tags
+from hpcagent_bench.cluster import systems
 from hpcagent_bench.problem_file import read_lines
 from tests.bash_stub import bash_stub
 from tests.env_render import SITE_FIXTURE, SPEC_INPUTS, copy_site, env_spec
@@ -86,7 +87,7 @@ KNOBS = frozenset(
         ],
         *["RECORD_STUDY", "STAMP", "REPEAT", "AGENTS_PER_NODE", "AGENT_NODES", "JUDGE_NODES"],
         *["PREPARE", "GOLDENS", "RENDERS", "EDF_PATH"],
-        *["DEADLINE", "EXTRA_ENV_KV", "SETUP_SUFFIX", "SUBMIT"],
+        *["DEADLINE", "ENDPOINT_FILE", "SETUP_SUFFIX", "SUBMIT"],
         *[
             "DEPEND_ON",
             "MAX_NODES",
@@ -104,6 +105,8 @@ KNOBS = frozenset(
         *["HPCAGENT_BENCH_JOB_MEM", "HPCAGENT_BENCH_JOB_TIME", "HPCAGENT_BENCH_NICE"],
         *["AGENT_MEMORY_CAP_GB", "HPCAGENT_BENCH_AGENT_CPUS"],
         *["HPCAGENT_BENCH_CONTAINER_MEMORY", "HPCAGENT_BENCH_CONTAINER_CPUS"],
+        *["FAST_SCRATCH", "HF_HOME", "HPCAGENT_BENCH_CACHE", "HPCAGENT_BENCH_BIND_IFACE"],
+        *["HPCAGENT_BENCH_LOGIN_HOST", "HPCAGENT_BENCH_SSH_JUMP"],
     }
 )
 
@@ -120,13 +123,11 @@ def tree(root: pathlib.Path) -> pathlib.Path:
         shutil.copy2(REPO / name, root / name)
     copy_site(root)
     (root / "experiments" / "subset.txt").write_text("\n".join(SUBSET) + "\n")
-    # An empty site layer: the checkout's own (gitignored) site.env must not reach the test.
-    (root / "site.env").write_text("")
     bash_stub(root / "bin", "sbatch", SBATCH)
     return root
 
 
-#: What the base environment says about the job: the base hardware (as a site layer would) and four GPUs per node. A
+#: What the base environment says about the job: the base hardware and four GPUs per node. A
 #: knob given as None removes it, so a test can run a submitter that is told neither.
 JOB_ENV = {"HPCAGENT_BENCH_HARDWARE": "mi300", "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4"}
 
@@ -165,25 +166,26 @@ KNOB_YAML: dict[str, tuple[str, ...]] = {
     "NICE": ("scheduler", "nice"),
     "PACK_AFTER": ("scheduler", "pack_after"),
     "DEADLINE": ("scheduler", "deadline"),
+    "SBATCH_ACCOUNT": ("scheduler", "account"),
+    "SBATCH_PARTITION": ("scheduler", "partition"),
+    "HPCAGENT_BENCH_SYSTEM": ("scheduler", "system"),
 }
 #: The knobs the YAML holds as integers, and as switches.
 INT_KNOBS = frozenset({"REPEAT", "AGENTS_PER_NODE", "AGENT_NODES", "JUDGE_NODES", "MAX_NODES", "NICE"})
 SWITCH_KNOBS = frozenset({"PREPARE", "GOLDENS", "HOLD", "PACK_AFTER"})
 #: The sections of an experiment file besides ``run``; a test's run mapping names the rest of the ``run`` keys.
-SECTIONS = ("scheduler", "resources", "config", "extra_env")
+SECTIONS = ("scheduler", "resources", "config")
 #: ``run`` mapping keys that are ``resources`` keys.
 NODE_KEYS = ("agents_per_node", "agent_nodes", "judge_nodes")
 
 
 def with_knobs(run: dict[str, object], knobs: dict[str, str | None]) -> dict[str, object]:
-    """``run`` with each run-key knob written to its place in the YAML (``EXTRA_ENV_KV`` as the ``extra_env`` map)."""
+    """``run`` with each run-key knob written to its place in the YAML."""
     doc: dict[str, Any] = {**run, "scheduler": dict(run.get("scheduler") or {})}  # type: ignore[call-overload]
     for name, value in knobs.items():
         if value is None:
             continue
-        if name == "EXTRA_ENV_KV":
-            doc["extra_env"] = dict(word.split("=", 1) for word in value.split())
-        elif name in KNOB_YAML:
+        if name in KNOB_YAML:
             *trail, leaf = KNOB_YAML[name]
             node = doc
             for part in trail:
@@ -223,12 +225,12 @@ def submit(
     **knobs: str | None,
 ) -> subprocess.CompletedProcess[str]:
     """The copied submit.sh over ``run`` (a mapping over ``DEFAULT_RUN``, or a YAML path; the default run when None),
-    with the job ``flags`` (--experiment is added automatically, plus --system, --account, --partition, --nice,
-    --submit) as its arguments, optionally starting at ``cwd``."""
+    with the job ``flags`` (--experiment is added automatically, plus --submit) as its arguments, optionally starting
+    at ``cwd``."""
     if run is None:
         run = DEFAULT_RUN
     submits = knobs.pop("SUBMIT", None) == "1"
-    yaml_knobs = {name: knobs.pop(name) for name in [*KNOB_YAML, "EXTRA_ENV_KV"] if name in knobs}
+    yaml_knobs = {name: knobs.pop(name) for name in KNOB_YAML if name in knobs}
     if isinstance(run, dict):
         run_file = yaml_run(root, with_knobs(run, yaml_knobs))
     else:
@@ -241,7 +243,6 @@ def submit(
         STUB_MARKERS=str(root),
         HPCAGENT_BENCH_HOST_PYTHON=sys.executable,
         OPT=str(root),
-        HPCAGENT_BENCH_SITE_ENV=str(root / "site.env"),
         HPCAGENT_BENCH_EXPERIMENTS_DIR=str(root / "experiments"),
         SCRATCH=str(root / "scratch"),
     )
@@ -326,7 +327,7 @@ def test_a_site_directory_holds_the_staged_setups_not_the_checkout(tmp_path: pat
     for name in ("experiments.yaml", "studies.yaml"):
         shutil.copy2(SITE_FIXTURE / name, site / name)
     done = submit(
-        root, "--account", "project", run={"kernels": {"file": "subset.txt"}, "languages": ["c"]},
+        root, SBATCH_ACCOUNT="project", run={"kernels": {"file": "subset.txt"}, "languages": ["c"]},
         HPCAGENT_BENCH_EXPERIMENTS_DIR=str(site),
     )  # fmt: skip
     assert done.returncode == 0, done.stderr
@@ -487,13 +488,19 @@ def test_a_setup_runs_under_the_common_limits_and_records_them(tmp_path: pathlib
     assert "RESUBMISSION" not in env
 
 
-def test_extra_env_in_the_yaml_never_moves_a_limit(tmp_path: pathlib.Path) -> None:
-    """The same refusal at compile time: the YAML names the field, and nothing is staged either."""
+def test_an_endpoint_file_runs_the_setup_on_another_jobs_server(tmp_path: pathlib.Path) -> None:
+    """run.endpoint_file: the setup serves no model and its agents call the keyed server whose endpoint.json it
+    names."""
     root = tree(tmp_path)
-    done = submit(root, run={"kernels": {"file": "subset.txt"}, "extra_env": {"AGENT_MAX_TOKENS": "300000"}})
-    assert done.returncode != 0
-    assert "extra_env" in done.stderr and "run-protocol key" in done.stderr
-    assert not list((root / "experiments").glob(".env.*"))
+    endpoint = "/scratch/serve/endpoint.json"
+    done = submit(root, run={"kernels": {"file": "subset.txt"}, "endpoint_file": endpoint})
+    assert done.returncode == 0, done.stderr
+    env = setup_env(root, "wave-qwen38-c")
+    assert (env["INFERENCE_SOURCE"], env["INFERENCE_NODES"], env["INFERENCE_ENDPOINT_FILE"]) == (
+        "endpoint",
+        "0",
+        endpoint,
+    )
 
 
 def test_yaml_settings_are_resolved_before_problems_and_staged_env(tmp_path: pathlib.Path) -> None:
@@ -683,15 +690,15 @@ def test_a_packet_that_names_a_harness_is_refused_on_another_and_leaves_no_setup
 
 
 @pytest.mark.parametrize(
-    ("flags", "needles"),
-    [((), ("--account", "$SBATCH_ACCOUNT")), (("--account", "root"), ("root is not a project account",))],
+    ("account", "needles"),
+    [(None, ("--account", "$SBATCH_ACCOUNT")), ("root", ("scheduler.account", "root is not a project account"))],
     ids=["no-account", "root-account"],
 )
-def test_a_submission_needs_an_account_and_names_its_flag_and_variable(
-    tmp_path: pathlib.Path, flags: tuple[str, ...], needles: tuple[str, ...]
+def test_a_submission_needs_an_account_and_names_where_it_goes(
+    tmp_path: pathlib.Path, account: str | None, needles: tuple[str, ...]
 ) -> None:
     root = tree(tmp_path)
-    done = submit(root, *flags, run={"kernels": {"file": "subset.txt"}}, SUBMIT="1")
+    done = submit(root, run={"kernels": {"file": "subset.txt"}}, SUBMIT="1", SBATCH_ACCOUNT=account)
     assert done.returncode == 2, done.stderr
     for needle in needles:
         assert needle in done.stderr, done.stderr
@@ -727,11 +734,10 @@ def test_an_experiment_file_is_required_and_names_its_flag(tmp_path: pathlib.Pat
         PATH=f"{root / 'bin'}:{env['PATH']}",
         HPCAGENT_BENCH_HOST_PYTHON=sys.executable,
         OPT=str(root),
-        HPCAGENT_BENCH_SITE_ENV=str(root / "site.env"),
         SCRATCH=str(root / "scratch"),
     )
     done = subprocess.run(
-        ["bash", str(root / "hpcagent_bench" / "cluster" / "submit.sh"), "--account", "p"],
+        ["bash", str(root / "hpcagent_bench" / "cluster" / "submit.sh")],
         env=env,
         capture_output=True,
         text=True,
@@ -830,7 +836,7 @@ def test_an_exported_run_key_is_ignored_and_the_yaml_defaults_apply(tmp_path: pa
         "SETUP_SUFFIX": "-ambient",
         "REPEAT": "9",
         "AGENT_NODES": "7",
-        "EXTRA_ENV_KV": "AMBIENT_MARK=1",
+        "ENDPOINT_FILE": "/ambient/endpoint.json",
         "DEADLINE": "1999-01-01",
         "TIME_LIMIT": "00:01:00",
         "MAX_NODES": "1",
@@ -846,11 +852,11 @@ def test_an_exported_run_key_is_ignored_and_the_yaml_defaults_apply(tmp_path: pa
         "BASE": "mlscale",
         "SUBMIT": "1",
     }
-    done = submit(root, "--account", "p", run={"kernels": {"file": "subset.txt"}}, ambient=ambient)
+    done = submit(root, SBATCH_ACCOUNT="p", run={"kernels": {"file": "subset.txt"}}, ambient=ambient)
     assert done.returncode == 0, done.stderr
     assert [path.name for path in (root / "experiments").glob(".env.*")] == [".env.wave-qwen38-c-subset"]
     env = setup_env(root, "wave-qwen38-c")
-    assert "AMBIENT_MARK" not in env
+    assert "INFERENCE_ENDPOINT_FILE" not in env
     assert sorted(kernels(root, env)) == sorted(SUBSET)
     assert not (root / "sbatch.calls").exists()
 
@@ -858,11 +864,11 @@ def test_an_exported_run_key_is_ignored_and_the_yaml_defaults_apply(tmp_path: pa
 def test_the_submit_flag_submits_and_an_exported_submit_does_not(tmp_path: pathlib.Path) -> None:
     root = tree(tmp_path)
     run = {"kernels": {"file": "subset.txt"}}
-    dry = submit(root, "--account", "p", run=run, ambient={"SUBMIT": "1", "SUBMITTING": "1"})
+    dry = submit(root, SBATCH_ACCOUNT="p", run=run, ambient={"SUBMIT": "1", "SUBMITTING": "1"})
     assert dry.returncode == 0, dry.stderr
     assert "not submitted" in dry.stdout, dry.stdout
     assert not (root / "sbatch.calls").exists()
-    done = submit(root, "--account", "p", "--submit", run=run)
+    done = submit(root, "--submit", run=run, SBATCH_ACCOUNT="p")
     assert done.returncode == 0, done.stderr
     assert "services.sbatch" in (root / "sbatch.calls").read_text()
 
@@ -872,11 +878,11 @@ def sbatch_args(root: pathlib.Path) -> list[str]:
 
 
 def test_a_generic_cluster_submits_from_yaml_alone(tmp_path: pathlib.Path) -> None:
-    """No systems.yaml entry, no site layer values: the YAML is the whole job shape, and an unset partition is left
+    """No systems.yaml entry: the YAML is the whole job shape, and an unset partition is left
     to the cluster's default rather than named."""
     root = tree(tmp_path)
     done = submit(
-        root, "--account", "proj", "--nice", "7",
+        root, SBATCH_ACCOUNT="proj", NICE="7",
         run={
             "kernels": {"file": "subset.txt"},
             "resources": {"gpus_per_node": 2},
@@ -896,7 +902,7 @@ def test_setup_records_resources(tmp_path: pathlib.Path) -> None:
     into the setup env under the variable the job applies it through."""
     root = tree(tmp_path)
     done = submit(
-        root, "--account", "p",
+        root, SBATCH_ACCOUNT="p",
         run={
             "kernels": {"file": "subset.txt"},
             "resources": {
@@ -920,58 +926,50 @@ def test_setup_records_resources(tmp_path: pathlib.Path) -> None:
     assert env["HPCAGENT_BENCH_CONTAINER_CPUS"] == "32"
 
 
-def test_explicit_yaml_beats_an_explicit_flag_which_beats_the_environment(tmp_path: pathlib.Path) -> None:
-    """Precedence: the YAML's scheduler value wins over the same flag, which wins over the environment, which wins
-    over the system entry."""
+def test_the_yaml_partition_beats_the_system_and_the_environments_is_dropped(tmp_path: pathlib.Path) -> None:
+    """The experiment file is the only channel of the scheduler values: its partition beats the system's, and an
+    exported SBATCH_PARTITION never reaches the job."""
     root = tree(tmp_path)
     common = {"kernels": {"file": "subset.txt"}, "experiment": "prec"}
-    proceeding = {"SUBMIT": "1", "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": None}
+    proceeding = {"SUBMIT": "1", "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": None, "SBATCH_ACCOUNT": "p"}
 
-    def partition(*flags: str, run: dict[str, object] | None = None, **knobs: str | None) -> str:
-        done = submit(root, "--account", "p", *flags, run={**common, **(run or {})}, **{**proceeding, **knobs})
+    def partition(run: dict[str, object], ambient: dict[str, str] | None = None) -> str:
+        done = submit(root, run={**common, **run}, ambient=ambient, **proceeding)
         assert done.returncode == 0, done.stderr
         (found,) = [arg for arg in sbatch_args(root) if arg.startswith("--partition=")]
         return found.removeprefix("--partition=")
 
-    assert partition("--system", "beverin", SBATCH_PARTITION="envpart") == "envpart", "the variable beats the system"
+    system = {"scheduler": {"system": "beverin"}}
+    assert partition(system, {"SBATCH_PARTITION": "envpart"}) == "mi300", "the environment's value is dropped"
     assert "--gpus-per-node=4" in sbatch_args(root), "the system's GPUs per node"
-    assert partition("--system", "beverin", "--partition", "flagpart", SBATCH_PARTITION="envpart") == "flagpart", (
-        "the flag beats the variable"
-    )
-    assert (
-        partition("--system", "beverin", "--partition", "flagpart", run={"scheduler": {"partition": "yamlpart"}})
-        == "yamlpart"
-    ), "the YAML beats the flag"
+    assert partition({"scheduler": {"system": "beverin", "partition": "yamlpart"}}) == "yamlpart"
 
 
-def test_explicit_yaml_account_beats_an_explicit_flag(tmp_path: pathlib.Path) -> None:
-    """The single Slurm account: the YAML's scheduler account wins over --account."""
+@pytest.mark.parametrize("flag", ["--account", "--system", "--partition", "--nice"])
+def test_a_scheduler_flag_is_refused_for_the_experiment_files_key(tmp_path: pathlib.Path, flag: str) -> None:
+    root = tree(tmp_path)
+    done = submit(root, flag, "x", run={"kernels": {"file": "subset.txt"}})
+    assert done.returncode == 2, done.stderr
+    assert "usage: --experiment FILE [--submit]" in done.stderr, done.stderr
+    assert not list((root / "experiments").glob(".env.*"))
+
+
+def test_the_system_names_its_site_facts_for_every_job(tmp_path: pathlib.Path) -> None:
+    """A beverin job reads the flash scratch, tunnel hops and bind interface of its system from sbatch's environment;
+    the weight caches move to the flash scratch with it."""
     root = tree(tmp_path)
     done = submit(
-        root, "--account", "flag-acct", "--partition", "p",
-        run={"kernels": {"file": "subset.txt"}, "scheduler": {"account": "yaml-acct"}},
-        SUBMIT="1",
+        root,
+        run={"kernels": {"file": "subset.txt"}, "scheduler": {"system": "beverin"}},
+        SUBMIT="1", SBATCH_ACCOUNT="p", HPCAGENT_BENCH_JOB_GPUS_PER_NODE=None, USER="tester",
     )  # fmt: skip
     assert done.returncode == 0, done.stderr
-    assert "--account=yaml-acct" in sbatch_args(root), sbatch_args(root)
-
-
-def test_yaml_system_with_only_the_system_flag_leaves_no_empty_job_flag(tmp_path: pathlib.Path) -> None:
-    """B1: the YAML sets system (and account); the only job flag is --system. Stripping it must leave JOB_FLAGS
-    empty, not one empty word for `job options` to refuse (exit 2)."""
-    root = tree(tmp_path)
-    done = submit(
-        root, "--system", "beverin",
-        run={
-            "kernels": {"file": "subset.txt"},
-            "scheduler": {"system": "beverin", "account": "yaml-acct"},
-        },
-        SUBMIT="1", HPCAGENT_BENCH_JOB_GPUS_PER_NODE=None,
+    env = dict(line.split("=", 1) for line in (root / "sbatch.env").read_text().splitlines() if "=" in line)
+    fast = systems.resolve("beverin", {}, {"USER": "tester"}).extras["fast_scratch"]
+    assert (env["FAST_SCRATCH"], env["HPCAGENT_BENCH_BIND_IFACE"], env["HPCAGENT_BENCH_LOGIN_HOST"]) == (
+        fast, "hsn0", "beverin",
     )  # fmt: skip
-    assert done.returncode == 0, done.stderr
-    args = sbatch_args(root)
-    assert "--account=yaml-acct" in args, args
-    assert "--partition=mi300" in args, args
+    assert env["HF_HOME"] == f"{fast}/.hpcagentbench-cache/hf"
 
 
 def test_a_submitted_setup_reads_a_snapshot_and_chains_its_finalize_grade(tmp_path: pathlib.Path) -> None:
@@ -980,9 +978,8 @@ def test_a_submitted_setup_reads_a_snapshot_and_chains_its_finalize_grade(tmp_pa
     root = tree(tmp_path)
     done = submit(
         root,
-        "--account",
-        "project",
         run={"base": "harness", "kernels": {"file": "subset.txt"}},
+        SBATCH_ACCOUNT="project",
         SUBMIT="1",
         HPCAGENT_BENCH_CPF_DROPIN_DIR="/leaked",
     )
@@ -1012,7 +1009,7 @@ def submit_mi200(
     """One ``model`` setup submitted to the mi200 hardware as study ``x-mi200``, unless overridden."""
     return submit(
         root,
-        "--account", "p", "--partition", "mi200",
+        SBATCH_ACCOUNT="p", SBATCH_PARTITION="mi200",
         run={
             "kernels": {"file": "subset.txt"},
             "experiment": "x-mi200",
@@ -1107,11 +1104,11 @@ def test_a_served_model_with_no_mi200_serving_layer_is_refused(tmp_path: pathlib
 
 
 def test_the_mi200_system_entry_is_the_whole_job_shape(tmp_path: pathlib.Path) -> None:
-    """`--system beverin-mi200` supplies the partition, the GPUs and the hardware that --partition, --gpus-per-node
-    and --hardware give one at a time."""
+    """`scheduler.system: beverin-mi200` supplies the partition, the GPUs and the hardware that scheduler.partition,
+    resources.gpus_per_node and resources.hardware give one at a time."""
     root = tree(tmp_path)
     done = submit(
-        root, "--account", "p", "--system", "beverin-mi200",
+        root, SBATCH_ACCOUNT="p", HPCAGENT_BENCH_SYSTEM="beverin-mi200",
         run={"kernels": {"file": "subset.txt"}, "experiment": "x-mi200", "models": ["oss120bgateway"]},
         SUBMIT="1", HPCAGENT_BENCH_HARDWARE=None, HPCAGENT_BENCH_JOB_GPUS_PER_NODE=None,
     )  # fmt: skip

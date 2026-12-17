@@ -61,9 +61,8 @@ def shard(configs: list[dict[str, int | bool]]) -> list[dict[str, int | bool]]:
     return configs[i::n]
 
 
-#: The configurations a push runs (:func:`tests.per_push.kept`): no cegterg case failed in any CI run from 2026-10-14 to
-#: 11-26, and these two cover what the six do: the hardest (npol=2 with the ultrasoft S) and the one npol=1 case with
-#: both uspp and lrot.
+#: The configurations a push runs (:func:`tests.per_push.kept`): these two cover what the six do, the hardest (npol=2
+#: with the ultrasoft S) and the one npol=1 case with both uspp and lrot.
 PUSH_CONFIGS = ("npol2-uspp1-lrot0-nks4-k3", "npol1-uspp1-lrot1-nks3-k3")
 
 ALL_CONFIGS = CONFIGS

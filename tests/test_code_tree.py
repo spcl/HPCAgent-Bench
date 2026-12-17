@@ -172,7 +172,6 @@ def test_submit_setup_job_submits_the_frozen_trees_services_sbatch(tmp_path: pat
         f'case "$*" in *services.sbatch*) printf "%s\\n" "$@" > {tmp_path / "sbatch.args"}; '
         f"env > {tmp_path / 'sbatch.env'} ;; esac\necho 4242",
     )
-    (tmp_path / "site.env").write_text("")
     done = run(
         tmp_path,
         f". {CLUSTER / 'setup_nodes.sh'}\n. {CLUSTER / 'submit_common.sh'}\ncd {experiments}\n"
@@ -182,7 +181,6 @@ def test_submit_setup_job_submits_the_frozen_trees_services_sbatch(tmp_path: pat
         USER="tester",
         HPCAGENT_BENCH_REPO=str(live),
         HPCAGENT_BENCH_HOST_PYTHON=sys.executable,
-        HPCAGENT_BENCH_SITE_ENV=str(tmp_path / "site.env"),
         SBATCH_ACCOUNT="project",
         HPCAGENT_BENCH_JOB_GPUS_PER_NODE="4",
     )

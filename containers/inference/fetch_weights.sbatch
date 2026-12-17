@@ -2,10 +2,10 @@
 # Download serving weights under FAST_SCRATCH and restripe them for Lustre.
 # Download runs inside the container (huggingface_hub); audit/restripe runs on the host (lfs exists only there).
 # PFL defaults are not inherited by hf download, so every new model is restriped and verified.
-# Knobs: MODELS, AUDIT_ONLY=1, EDF or INFERENCE_CE_ENV, WEIGHTS_STRIPE_SIZE/WEIGHTS_STRIPE_COUNT,
-# ALLOW_SLOW_SCRATCH=1, SBATCH_PARTITION. Example:
-#   INFERENCE_CE_ENV=hpcagent-bench-sglang-mi300-latest sbatch containers/inference/fetch_weights.sbatch
-#   MODELS="moonshotai/Kimi-K2.7-Code" AUDIT_ONLY=1 sbatch containers/inference/fetch_weights.sbatch
+# Knobs: MODELS, AUDIT_ONLY=1, EDF or INFERENCE_CE_ENV, ALLOW_SLOW_SCRATCH=1. Submit it through `job submit`, which
+# exports the system's fast_scratch (hpcagent_bench/cluster/systems.yaml) as FAST_SCRATCH. Example:
+#   INFERENCE_CE_ENV=hpcagent-bench-sglang-mi300-latest hpcagent-bench job submit containers/inference/fetch_weights.sbatch
+#   MODELS="moonshotai/Kimi-K2.7-Code" AUDIT_ONLY=1 hpcagent-bench job submit containers/inference/fetch_weights.sbatch
 #SBATCH --job-name=fetch-weights
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -25,9 +25,9 @@ REPO="${REPO:-$(git -C "${SLURM_SUBMIT_DIR:-${PWD}}" rev-parse --show-toplevel 2
 [[ -n "${REPO}" && -f "${REPO}/helpers/scripts/cache_env.sh" ]] || { echo "FAIL: no checkout: set REPO or submit from inside one" >&2; exit 1; }
 . "${REPO}/helpers/scripts/cache_env.sh"
 AUDIT_ONLY="${AUDIT_ONLY:-0}"
-if [[ "${FAST_SCRATCH_FROM_SITE}" != 1 && "${ALLOW_SLOW_SCRATCH:-0}" != 1 ]]; then
-    echo "FAIL: no site layer sets FAST_SCRATCH, so weights would land on \$SCRATCH (${SCRATCH}); set it in" \
-        "site.env or HPCAGENT_BENCH_SITE_ENV (ALLOW_SLOW_SCRATCH=1 to accept \$SCRATCH)" >&2
+if [[ "${FAST_SCRATCH_NAMED}" != 1 && "${ALLOW_SLOW_SCRATCH:-0}" != 1 ]]; then
+    echo "FAIL: no system names fast_scratch, so weights would land on \$SCRATCH (${SCRATCH}); submit with" \
+        "hpcagent-bench job submit on a system that names it (ALLOW_SLOW_SCRATCH=1 to accept \$SCRATCH)" >&2
     exit 1
 fi
 

@@ -51,8 +51,6 @@ def run_bash(tmp_path: pathlib.Path, script: str, **env: str) -> subprocess.Comp
     on PATH."""
     probe = tmp_path / "probe.sh"
     probe.write_text(f"set -eu\n. {CLUSTER_DIR / 'setup_nodes.sh'}\n. {CLUSTER_DIR / 'submit_common.sh'}\n{script}\n")
-    site = tmp_path / "site.env"
-    site.write_text("")
     return subprocess.run(
         [BASH, str(probe)],
         env={
@@ -60,7 +58,6 @@ def run_bash(tmp_path: pathlib.Path, script: str, **env: str) -> subprocess.Comp
             "USER": "tester",
             "STUB_MARKERS": str(tmp_path),
             "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
-            "HPCAGENT_BENCH_SITE_ENV": str(site),
             "HPCAGENT_BENCH_REPO": str(tmp_path),  # outside git: no uncommitted change to refuse
             "SBATCH_ACCOUNT": "project",
             "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4",
@@ -160,8 +157,7 @@ def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_pa
     cache = tmp_path / "generated"
     done = submit(
         root,
-        "--account",
-        "project",
+        SBATCH_ACCOUNT="project",
         run={"kernels": {"file": "subset.txt"}, "languages": ["c", "hip"]},
         PREPARE="1",
         EDF_PATH=str(edf),
@@ -207,7 +203,7 @@ def test_a_second_submit_waits_on_the_prep_jobs_the_first_queued(tmp_path: pathl
     edf.mkdir()
     (edf / "hpcagent-bench-judge-mi300-latest.toml").write_text('image = "judge.sqsh"\n')
     done = submit(
-        root, "--account", "project",
+        root, SBATCH_ACCOUNT="project",
         run={"kernels": {"file": "subset.txt"}, "languages": ["c", "hip"]},
         PREPARE="1", EDF_PATH=str(edf), DEPEND_ON="77", SUBMIT="1",
     )  # fmt: skip
@@ -382,7 +378,7 @@ def test_submit_sh_splits_a_study_into_chained_waves(tmp_path: pathlib.Path) -> 
     assert len(nodes) == 1, dry.stdout
     max_nodes = str(2 * nodes.pop())
 
-    done = submit(root, "--account", "project", run=run, MAX_NODES=max_nodes, DEPEND_ON="77", SUBMIT="1")
+    done = submit(root, SBATCH_ACCOUNT="project", run=run, MAX_NODES=max_nodes, DEPEND_ON="77", SUBMIT="1")
     assert done.returncode == 0, done.stderr
     headers = [line for line in done.stdout.splitlines() if line.startswith("wave ")]
     assert headers == [

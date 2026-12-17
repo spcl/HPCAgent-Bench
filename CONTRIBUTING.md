@@ -46,7 +46,7 @@ vX.Y.(Z+1)) is `helpers/scripts/release.sh` on a clean main with green CI: it da
 `TWINE_USER` and `TWINE_TOKEN`, and only then pushes the tag and creates the GitHub release (`--dry-run`
 keeps nothing).
 
-On a cluster, source `hpcagent_bench/cluster/env.sh`: it loads the site layer, names the host interpreter
+On a cluster, source `hpcagent_bench/cluster/env.sh`: it loads the job defaults, names the host interpreter
 (`HPCAGENT_BENCH_HOST_PYTHON`) and sets `PYTHONHASHSEED=0` ([docs/configuration.md](docs/configuration.md)).
 
 ## Code Style

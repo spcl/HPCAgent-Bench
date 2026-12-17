@@ -13,7 +13,6 @@ hpcagent_bench/harness/hidden_tests/
 .env
 **/.env
 hpcagent_bench/examples/experiments/.env.*
-**/site.env
 helpers/scripts/cscs/env.toml
 .claude/
 **/.ssh/

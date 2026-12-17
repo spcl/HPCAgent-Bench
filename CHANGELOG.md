@@ -211,6 +211,16 @@
 - `submit.sh --submit` replaces `SUBMIT=1` and `scheduler.submit`. The thirteen flags `submit.sh` refused are unknown
   flags now, and `resources.agents_per_node`, `agent_nodes`, `judge_nodes` and `repeat` are gone (use the top-level keys).
 - An unquoted `scheduler.time` that YAML reads as a number is refused with a request to quote it.
+- `submit.sh` takes `--experiment FILE [--submit]` and nothing else: `--system`, `--account`, `--partition` and
+  `--nice` are gone, and an exported `HPCAGENT_BENCH_SYSTEM`, `SBATCH_ACCOUNT` or `SBATCH_PARTITION` is dropped like a
+  run key. The experiment file's `scheduler` section names all four.
+- The site layer is gone: `site.env`, `HPCAGENT_BENCH_SITE_ENV`, `examples/experiments/site-example.env`,
+  `site-cscs.env` and the example `systems.yaml`. A system's flash scratch, login host, ssh jump and bind interface
+  are keys of its `systems.yaml` entry (`fast_scratch`, `login_host`, `ssh_jump`, `bind_iface`); `submit.sh` and
+  `hpcagent-bench job submit` export them to every job. The weights' Lustre stripe layout is fixed (every OST, 16M).
+- The experiment file's `extra_env` section is gone. Its one use, a setup calling another job's keyed server, is the
+  typed `run.endpoint_file` (an absolute path to `endpoint.json`), which pins `INFERENCE_SOURCE=endpoint` and no
+  inference nodes. A secret is still refused anywhere in the file, `config` maps included.
 - Removed the inputs nothing set: `KERNELS`, the `BASE` default, `HPCAGENT_BENCH_ACCOUNT`, `FUSED_AUTO_FREE`,
   `HPCAGENT_BENCH_CODE_TREES`, the `MIN_AGENT_SECONDS` and `PACK_TIME` overrides, the `JUDGE_AGENTS_PER_NODE` fallback of
   fused jobs, and `job submit --hardware` and `--max-time-hours`.

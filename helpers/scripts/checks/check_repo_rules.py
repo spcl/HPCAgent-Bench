@@ -399,7 +399,7 @@ RAW_PATTERNS: Patterns = {
 }
 #: Applied to the live text of every file outside tests (a test fixture may name a synthetic host) and lockfiles.
 NON_TEST_PATTERNS: Patterns = {
-    "private IPv4 host address (a placeholder or the site layer)": re.compile(
+    "private IPv4 host address (a placeholder or systems.yaml)": re.compile(
         r"(?<![\w.=-])(?:10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|192\.168(?:\.\d{1,3}){2})"
         r"(?![\w/]|\.\d)"
     ),
@@ -408,7 +408,7 @@ NON_TEST_PATTERNS: Patterns = {
 PROSE_PATTERNS: Patterns = {"node name (a placeholder such as <node>)": re.compile(r"\bnid\d{4,6}\b")}
 #: Node, host and partition literals in executable code outside tests.
 CODE_PATTERNS: Patterns = {
-    "node name (the site layer)": re.compile(r"\bnid(?:\d{4,6}|\[[^\]\s]*\]?)|(?<![\w-])beverin(?![\w.-])"),
+    "node name (systems.yaml)": re.compile(r"\bnid(?:\d{4,6}|\[[^\]\s]*\]?)|(?<![\w-])beverin(?![\w.-])"),
     "literal Slurm partition (SBATCH_PARTITION)": re.compile(
         r"--partition[= ](?![\"'$<{])[A-Za-z]\S*"
         rf"|(?<![\w-])-p[ \t]+{PARTITION_WORDS}\b"
@@ -424,7 +424,7 @@ CODE_PATTERNS: Patterns = {
 }
 #: Files (or ``path::matched text``) that legitimately carry a flagged string, one reason each.
 SITE_ALLOW = {
-    "hpcagent_bench/cluster/systems.yaml": "the job shape of each named system (docs/configuration.md)",
+    "hpcagent_bench/cluster/systems.yaml": "the job shape and site facts of each named system (docs/configuration.md)",
     "docs/configuration.md": "shows the CSCS site layer's values next to the generic ones",
     "pyproject.toml": "package author contact (PyPI metadata), not a runtime value",
     "agent/pyproject.toml": "package author contact (metadata), not a runtime value",
@@ -433,10 +433,8 @@ SITE_ALLOW = {
     "tests/test_iteration_counts.py": "fixtures of recorded keys",
     "tests/test_harbor_images.py": "asserts a generated Harbor task names no storage mount",
     "tests/test_check_repo_rules.py": "synthetic offenders for this check",
-    "hpcagent_bench/examples/experiments/site-cscs.env": "the example site's layer for one real site: its values live here",
     "hpcagent_bench/examples/experiments/mi300-example.yaml::beverin": "the worked MI300 launch selects its shipped system",
     "helpers/scripts/example_experiments.py::beverin": "writes the worked MI300 launch, which selects its shipped system",
-    "hpcagent_bench/examples/experiments/systems.yaml::beverin": "the example site's job shape of the MI300 system",
     "containers/inference/serve-private.sbatch::PRESET_PARTITION=mi300": (
         "MI300A serving recipe: the preset is the hardware, checked against its partition"
     ),

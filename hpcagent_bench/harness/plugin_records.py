@@ -46,8 +46,14 @@ class PluginRecord(pydantic.BaseModel):
 
 
 def keep(folder: pathlib.Path, plugin: str, schema_version: int, data: pydantic.JsonValue) -> pathlib.Path:
-    """Write a plugin record into an episode folder, replacing an earlier one and returning its path. Raises ValueError
-    if ``plugin`` cannot name a file or the record exceeds :data:`CAP_BYTES`.
+    """Write a plugin record into an episode folder, replacing an earlier one.
+
+    :param folder: the episode folder.
+    :param plugin: the plugin's name, which names the record file.
+    :param schema_version: the version of the plugin's own record schema.
+    :param data: the JSON the record keeps.
+    :return: the record's path.
+    :raises ValueError: if ``plugin`` cannot name a file or the record exceeds :data:`CAP_BYTES`.
     """
     if not NAME.fullmatch(plugin):
         raise ValueError(f"plugin name {plugin!r} cannot name a record file")

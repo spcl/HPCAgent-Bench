@@ -4,8 +4,7 @@
 
 ``hpcagent-bench experiment template [--out FILE]`` writes every key with its default and every required value empty;
 an empty required value is refused naming its key. Sections: ``scheduler`` (the Slurm job), ``resources`` (the
-hardware and node shape), ``run`` (what runs), ``config`` (the ``config.yaml`` keys, nested by section) and
-``extra_env`` (setup env pins). Validation needs the run's catalogs (tags, models, packets, harnesses, systems), so
+hardware and node shape), ``run`` (what runs) and ``config`` (the ``config.yaml`` keys, nested by section). Validation needs the run's catalogs (tags, models, packets, harnesses, systems), so
 :func:`load` passes the file's path as the validation context: a relative ``run.kernels.file`` starts at its folder.
 """
 
@@ -90,15 +89,15 @@ def quote_walltime(value: object, info: ValidationInfo) -> object:
 class Scheduler(Strict):
     """``scheduler``: the Slurm job shape the submitter resolves."""
 
-    #: The systems.yaml entry of the cluster; empty: the --system flag, else the environment, else the cluster's name.
+    #: The systems.yaml entry of the cluster; empty: the entry whose cluster is SLURM_CLUSTER_NAME.
     system: StrictStr = ""
-    #: The project account every job bills; empty: the --account flag, else SBATCH_ACCOUNT.
+    #: The project account every job bills; required to submit.
     account: StrictStr = ""
-    #: The partition; empty: the --partition flag, else SBATCH_PARTITION, else the system's.
+    #: The partition; empty: the system's.
     partition: StrictStr = ""
     #: The experiment job's walltime; empty: computed from the kernels and the agent wall clock.
     time: Walltime = ""
-    #: Slurm --nice of every job; null: the --nice flag, else the site's default.
+    #: Slurm --nice of every job; null: 100.
     nice: StrictInt | None = None
     #: The most nodes one wave of jobs takes; null: no cap.
     max_nodes: Count | None = None
@@ -216,6 +215,9 @@ class Run(Strict):
     libraries_of: StrictStr = ""
     #: The pins file of the user plugins; a relative path starts at the experiments directory. Empty: none.
     plugins: StrictStr = ""
+    #: The endpoint.json of a keyed server another job runs (serve-only.sbatch ACCESS=alps), which the agents call in
+    #: place of a server of the setup's own; an absolute path. Empty: the setup serves its model or calls its service.
+    endpoint_file: Annotated[StrictStr, Field(pattern=r"^(/.*)?$")] = ""
 
     @field_validator("languages", "packets", "harnesses", "temperatures")
     @classmethod
@@ -362,10 +364,6 @@ def secret_fields(node: object, where: str = "") -> list[str]:
     return found
 
 
-#: An env name ``extra_env`` may pin.
-ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-
 def config_tree(node: object, prefix: str = "") -> dict[str, Any]:
     """``node`` as a nested mapping of validated ``config.yaml`` leaves (plain YAML data); every refusal names the
     dotted key."""
@@ -429,10 +427,8 @@ class Experiment(Strict):
     run: Run = Run()
     #: ``config.yaml`` keys, nested by section; a key the file omits keeps its config.yaml default.
     config: dict[str, Any] = {}
-    #: Env pins every setup of the run gets (``NAME: value``, no whitespace, never a run-protocol key).
-    extra_env: dict[StrictStr, StrictStr] = {}
 
-    sections: ClassVar[tuple[str, ...]] = ("scheduler", "resources", "run", "config", "extra_env")
+    sections: ClassVar[tuple[str, ...]] = ("scheduler", "resources", "run", "config")
 
     @model_validator(mode="before")
     @classmethod
@@ -447,20 +443,6 @@ class Experiment(Strict):
         tree = config_tree(value)
         Settings.model_validate(merged(yaml_defaults(), tree))
         return tree
-
-    @field_validator("extra_env")
-    @classmethod
-    def env_pins(cls, value: dict[str, str]) -> dict[str, str]:
-        from hpcagent_bench.cluster.env_spec import PROTOCOL_KEYS
-
-        if named := sorted(set(value) & PROTOCOL_KEYS):
-            raise ValueError(f"run-protocol key(s) {named} belong in experiments.yaml, never here")
-        for name, item in value.items():
-            if not ENV_NAME.fullmatch(name):
-                raise ValueError(f"{name}: must be a valid env name")
-            if any(character.isspace() for character in item):
-                raise ValueError(f"{name}: must not contain whitespace")
-        return value
 
     def empty_required(self) -> list[str]:
         """The :data:`REQUIRED` keys this file leaves empty, plus ``run.kernels`` naming both or neither."""
@@ -574,7 +556,7 @@ def template(edits: Mapping[str, object] | None = None, header: str = "") -> str
         model = Experiment.model_fields[name].annotation
         assert isinstance(model, type) and issubclass(model, Strict)
         lines += [f"{name}:", *section_text(model, values[name], "  "), ""]
-    lines += ["config:", *config_text(), "", "extra_env: {}"]
+    lines += ["config:", *config_text()]
     return "\n".join(lines) + "\n"
 
 

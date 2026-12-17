@@ -107,9 +107,9 @@ both on every submission:
 cd "$REPO"
 L=containers/inference/serve-private.sbatch
 
-PRESET=mi300 MODE=serve sbatch --partition=mi300 --gpus-per-node=4 --time=08:00:00 "$L"               # laptop
-PRESET=mi300 MODE=serve ACCESS=alps sbatch --partition=mi300 --gpus-per-node=4 --time=08:00:00 "$L"   # Daint jobs
-PRESET=mi300 sbatch --partition=mi300 --gpus-per-node=4 "$L"                  # smoke every LEGS entry
+PRESET=mi300 MODE=serve hpcagent-bench job submit --system beverin --time 08:00:00 "$L"               # laptop
+PRESET=mi300 MODE=serve ACCESS=alps hpcagent-bench job submit --system beverin --time 08:00:00 "$L"   # Daint jobs
+PRESET=mi300 hpcagent-bench job submit --system beverin "$L"                  # smoke every LEGS entry
 PRESET=mi300 MODE=serve DRY_RUN=1 bash "$L"                                   # checks + argv, starts nothing
 ```
 

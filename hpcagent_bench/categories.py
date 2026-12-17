@@ -103,7 +103,10 @@ def baseline_text(baseline: Baseline | None) -> str:
 
 
 def parse_baseline(text: str) -> Baseline | None:
-    """The baseline choice ``text`` spells: ``None`` for :data:`AUTO_BASELINE`, else the member."""
+    """The baseline choice ``text`` spells.
+
+    :param text: a baseline name or :data:`AUTO_BASELINE`.
+    :return: ``None`` for :data:`AUTO_BASELINE`, else the member."""
     return None if text == AUTO_BASELINE else Baseline.parse(text)
 
 

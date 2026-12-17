@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from hpcagent_bench import paths
+from hpcagent_bench.cluster import systems
 
 REPO = paths.ROOT
 SCRIPT = REPO / "helpers" / "scripts" / "cache_env.sh"
@@ -118,19 +119,15 @@ def test_the_cpf_prerender_dir_default_matches_the_cache_readme(tmp_path: pathli
     assert proc.stdout.strip() == f"{scratch}/.hpcagentbench-cache{documented}"
 
 
-@pytest.mark.parametrize("layer", sorted((paths.EXAMPLE_SITE).glob("site-*.env")), ids=lambda p: p.stem)
-def test_two_users_on_the_same_host_resolve_to_distinct_fast_scratch_roots(layer: pathlib.Path) -> None:
-    """Every site layer of the example site keys FAST_SCRATCH by user (directly or through $SCRATCH); two accounts
-    must never be handed the same weights directory, which would let one user's job load (or evict) another's
-    checkpoint."""
-    site = {"HPCAGENT_BENCH_SITE_ENV": str(layer)}
-    first = run('echo "$FAST_SCRATCH"', {"USER": "alice", "SCRATCH": "/nonexistent/alice", **site})
-    second = run('echo "$FAST_SCRATCH"', {"USER": "bob", "SCRATCH": "/nonexistent/bob", **site})
-    assert first.returncode == 0, first.stderr + second.stderr
-    assert second.returncode == 0, first.stderr + second.stderr
-    assert first.stdout.strip() != second.stdout.strip()
-    assert "alice" in first.stdout
-    assert "bob" in second.stdout
+@pytest.mark.parametrize(
+    "system", sorted(name for name, entry in systems.load_systems({}).items() if entry.fast_scratch)
+)
+def test_two_users_on_the_same_host_resolve_to_distinct_fast_scratch_roots(system: str) -> None:
+    """Every shipped system's fast_scratch is keyed by user: two accounts must never be handed the same weights
+    directory, which would let one user's job load (or evict) another's checkpoint."""
+    first = systems.resolve(system, {}, {"USER": "alice"}).extras["fast_scratch"]
+    second = systems.resolve(system, {}, {"USER": "bob"}).extras["fast_scratch"]
+    assert "alice" in first and "bob" in second and first != second
 
 
 def test_edf_mounts_follow_scratch_and_fast_scratch_instead_of_naming_a_filesystem(tmp_path: pathlib.Path) -> None:
@@ -150,36 +147,12 @@ def test_edf_mounts_follow_scratch_and_fast_scratch_instead_of_naming_a_filesyst
     assert same.stdout.strip() == '"/fsa/:/fsa/"'
 
 
-def site_layer(tmp_path: pathlib.Path, text: str) -> str:
-    """A site layer file (experiments/site-*.env shape) for HPCAGENT_BENCH_SITE_ENV."""
-    layer = tmp_path / "site.env"
-    layer.write_text(text)
-    return str(layer)
-
-
-def test_fast_scratch_defaults_to_scratch_without_a_site_layer(tmp_path: pathlib.Path) -> None:
-    """A generic site has no fast tier: weights land under $SCRATCH, not under a site mount."""
-    scratch = tmp_path / "scratch"
-    env = {"SCRATCH": str(scratch), "USER": "tester", "HPCAGENT_BENCH_SITE_ENV": site_layer(tmp_path, "")}
-    proc = run('echo "$FAST_SCRATCH"; echo "$HF_HOME"', env)
+def test_fast_scratch_defaults_to_scratch_and_a_named_one_wins(tmp_path: pathlib.Path) -> None:
+    """A generic site has no fast tier: weights land under $SCRATCH, not under a site mount. A FAST_SCRATCH the
+    environment names (a system's fast_scratch, exported by the submitter) is kept."""
+    scratch, fast = tmp_path / "scratch", tmp_path / "fast"
+    proc = run('echo "$FAST_SCRATCH"; echo "$HF_HOME"', {"SCRATCH": str(scratch), "USER": "tester"})
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.split() == [str(scratch), str(scratch / ".hpcagentbench-cache" / "hf")]
-
-
-def test_the_site_layer_names_the_fast_tier_and_the_environment_still_wins(tmp_path: pathlib.Path) -> None:
-    fast, mine = tmp_path / "fast", tmp_path / "mine"
-    layer = site_layer(
-        tmp_path, f'FAST_SCRATCH="${{FAST_SCRATCH:-{fast}}}"\nSBATCH_PARTITION="${{SBATCH_PARTITION:-p1}}"\n'
-    )
-    base = {"SCRATCH": str(tmp_path / "scratch"), "USER": "tester", "HPCAGENT_BENCH_SITE_ENV": layer}
-    proc = run('echo "$FAST_SCRATCH $SBATCH_PARTITION"; env | grep -c "^SBATCH_PARTITION=p1$"', base)
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.split() == [str(fast), "p1", "1"], "site values are loaded AND exported"
-    proc = run('echo "$FAST_SCRATCH"', {**base, "FAST_SCRATCH": str(mine)})
-    assert proc.stdout.strip() == str(mine)
-
-
-def test_a_missing_named_site_layer_is_an_error(tmp_path: pathlib.Path) -> None:
-    proc = run("true", {"SCRATCH": str(tmp_path), "HPCAGENT_BENCH_SITE_ENV": str(tmp_path / "nope.env")})
-    assert proc.returncode != 0
-    assert "no such file" in proc.stderr
+    proc = run('echo "$FAST_SCRATCH"', {"SCRATCH": str(scratch), "USER": "tester", "FAST_SCRATCH": str(fast)})
+    assert proc.stdout.strip() == str(fast)

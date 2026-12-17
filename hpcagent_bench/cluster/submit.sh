@@ -4,16 +4,14 @@
 # Stage the setups of one explicit experiment YAML; --submit submits each as one
 # services.sbatch job reading a read-only snapshot of its .env and problems file.
 #
-#   hpcagent_bench/cluster/submit.sh --experiment examples/experiments/mi300-example.yaml --account <project>
-#   hpcagent_bench/cluster/submit.sh --experiment examples/experiments/mi300-example.yaml --account <project> --submit
+#   hpcagent_bench/cluster/submit.sh --experiment examples/experiments/mi300-example.yaml
+#   hpcagent_bench/cluster/submit.sh --experiment examples/experiments/mi300-example.yaml --submit
 #
-# --experiment is required. The only other flags are --system, --account, --partition, --nice and --submit;
-# experiment selections, resources and the remaining scheduler controls belong in the YAML, which is the only
-# channel of a run key (RUN_KEYS): the environment's value of one is dropped, and a key the YAML omits takes the
-# code's default. --system, --account, --partition and --nice resolve as YAML, then the flag, then the
-# environment, then the default. A relative YAML path starts at the caller's
-# directory; its kernels.file starts at the YAML's directory. experiment.py validates every name before staging.
-# The campaign runbook (its workspace repository) describes submissions and waves; docs/configuration.md describes scheduler resources.
+# --experiment and --submit are the only flags. The YAML is the only channel of a run key (RUN_KEYS): the
+# environment's value of one is dropped, and a key the YAML omits takes the code's default. Its scheduler section
+# names the system, account and partition; the system's systems.yaml entry fills the rest of the job shape. A
+# relative YAML path starts at the caller's directory; its kernels.file starts at the YAML's directory. experiment.py
+# validates every name before staging; docs/experiments.md describes the file.
 # ENV_ONLY=<dir> is the internal regrade interface (set by the regrade tooling, no run key). The user plugins a run loads
 # are the YAML's `plugins` pins file, checked out here into HPCAGENT_BENCH_USER_PLUGIN_DIRS (never the submitter's shell).
 set -euo pipefail
@@ -21,10 +19,10 @@ ulimit -c 0
 #: The run keys the experiment YAML alone sets (experiment.py compiles each to one assignment). The environment's
 #: value of any of them must not reach a run, so they are dropped before the compiled YAML is sourced.
 RUN_KEYS=(LANGUAGES PACKETS HARNESSES TEMPERATURES OFFLOAD OFFLOAD_RESIDENCY EXPERIMENT RECORD_STUDY STAMP REPEAT
-    AGENTS_PER_NODE AGENT_NODES JUDGE_NODES HOLD BEGIN DEPEND_ON MAX_NODES PREPARE GOLDENS EXTRA_ENV_KV TAG KERNELS_FILE
+    AGENTS_PER_NODE AGENT_NODES JUDGE_NODES HOLD BEGIN DEPEND_ON MAX_NODES PREPARE GOLDENS ENDPOINT_FILE TAG KERNELS_FILE
     KERNELS BASE SETUP_SUFFIX TIME_LIMIT NICE LIBRARIES_OF DEADLINE FUSED PLUGINS PREPARE_TIME
     PREPARE_MIN_TIME GOLDENS_TIME GOLDENS_MIN_TIME GOLDEN_NODES PACK_AFTER JOINT JOINT_NAME LIMITS_CEILING
-    CE_IMAGE_FLAVOR CE_IMAGE_RELEASE)
+    CE_IMAGE_FLAVOR CE_IMAGE_RELEASE HPCAGENT_BENCH_SYSTEM SBATCH_ACCOUNT SBATCH_PARTITION)
 # HPCAGENT_BENCH_USER_PLUGIN_DIRS is derived from the YAML's `plugins` pins (checkout_user_plugins), so it is dropped too.
 unset "${RUN_KEYS[@]}" HPCAGENT_BENCH_USER_PLUGIN_DIRS
 CLUSTER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,28 +46,7 @@ checkout_user_plugins || exit 2
 compile_experiment || exit 2
 # shellcheck disable=SC1090
 set -a; . "${COMPILED_LAUNCH}"; set +a
-# YAML wins over explicit flags: a scheduler value the YAML sets displaces the flag.
-for _key in HPCAGENT_BENCH_SYSTEM SBATCH_ACCOUNT SBATCH_PARTITION NICE; do
-    if grep -qs "^${_key}=" "${COMPILED_LAUNCH}"; then
-        case "${_key}" in
-            HPCAGENT_BENCH_SYSTEM) _flag="--system" ;;
-            SBATCH_ACCOUNT) _flag="--account" ;;
-            SBATCH_PARTITION) _flag="--partition" ;;
-            NICE) _flag="--nice" ;;
-        esac
-        _kept=()
-        _skip=0
-        for _word in "${JOB_FLAGS[@]}"; do
-            if (( _skip )); then _skip=0; continue; fi
-            if [[ "${_word}" == "${_flag}" ]]; then _skip=1; continue; fi
-            if [[ "${_word}" == "${_flag}="* ]]; then continue; fi
-            _kept+=("${_word}")
-        done
-        JOB_FLAGS=("${_kept[@]}")
-        [[ "${_key}" != NICE ]] || NICE="$(grep -s "^NICE=" "${COMPILED_LAUNCH}" | tail -n 1 | cut -d= -f2- | tr -d "'")"
-    fi
-done
-unset _key _flag _kept _skip _word
+apply_site_facts || exit 2
 
 # Resolve the required typed overlay once, before packet resolution, problem generation or any staged env.
 # A command substitution's status is the producer's status; process substitution would hide its failure.
@@ -368,11 +345,10 @@ HPCAGENT_BENCH_CPF_CACHE=$(printf '%q' "${HPCAGENT_BENCH_CPF_CACHE:-}")" || retu
     [[ "${lang}" != triton-device ]] || kvs+=("HPCAGENT_BENCH_PYTHON_DEVICE=1")
     # the user plugins this submit resolved its packets and tuners against (the YAML's pins) are the ones its jobs load
     [[ -z "${HPCAGENT_BENCH_USER_PLUGIN_DIRS:-}" ]] || kvs+=("HPCAGENT_BENCH_USER_PLUGIN_DIRS=${HPCAGENT_BENCH_USER_PLUGIN_DIRS}")
+    # run.endpoint_file: the agents call a keyed server another job runs (serve-only.sbatch), so the setup serves none
+    [[ -z "${ENDPOINT_FILE:-}" ]] \
+        || user_kvs+=("INFERENCE_SOURCE=endpoint" "INFERENCE_NODES=0" "INFERENCE_ENDPOINT_FILE=${ENDPOINT_FILE}")
     local kv
-    local -a extra=()
-    read -r -a extra <<<"${EXTRA_ENV_KV:-}"
-    user_kvs+=("${extra[@]}")
-    refuse_protocol_pins "${extra[@]}" || { rm -f "${staged}"; return 2; }
     for kv in "${kvs[@]}" "${user_kvs[@]}"; do pin_env_kv "${staged}" "${kv}" || return 2; done
     stage_resources "${staged}" || { rm -f "${staged}"; return 2; }
     # Pin the exact settings already used for packet_env and the generated problems into the final snapshot.

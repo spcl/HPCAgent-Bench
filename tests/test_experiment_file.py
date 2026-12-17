@@ -529,17 +529,22 @@ def test_a_config_string_with_a_control_character_is_refused(tmp_path: pathlib.P
 # secrets: refs travel, material never does
 
 
+def mpi_env(key: str, value: str) -> dict[str, object]:
+    """An experiment file whose ``config.mpi.env`` sets ``key`` to ``value``: a free-form map, where a secret could hide."""
+    return {"config": {"mpi": {"env": {key: value}}}}
+
+
 def test_a_literal_secret_is_refused_naming_the_field(tmp_path: pathlib.Path) -> None:
-    assert "extra_env.SERPAPI_API_KEY" in run_err(tmp_path, {"extra_env": {"SERPAPI_API_KEY": "sk-live"}})
+    assert "config.mpi.env.SERPAPI_API_KEY" in run_err(tmp_path, mpi_env("SERPAPI_API_KEY", "sk-live"))
 
 
 def test_an_empty_secret_value_is_fine(tmp_path: pathlib.Path) -> None:
-    assert run_ok(tmp_path, {"extra_env": {"SERPAPI_API_KEY": ""}}).experiment.extra_env == {"SERPAPI_API_KEY": ""}
+    assert [change[0] for change in run_ok(tmp_path, mpi_env("SERPAPI_API_KEY", "")).changed_config()] == ["mpi.env"]
 
 
 def test_a_key_var_ref_travels_but_no_material(tmp_path: pathlib.Path) -> None:
-    compiler, text, _ = compiled(tmp_path, {"extra_env": {"INFERENCE_SERVICE_KEY_ENV": "SWISSAI_RESEARCH_API_KEY*"}})
-    assert compiler.experiment.extra_env == {"INFERENCE_SERVICE_KEY_ENV": "SWISSAI_RESEARCH_API_KEY*"}
+    text = compiled(tmp_path, mpi_env("INFERENCE_SERVICE_KEY_ENV", "SWISSAI_RESEARCH_API_KEY*"))[1]
+    assert "SWISSAI_RESEARCH_API_KEY*" in text
     assert "sk-" not in text
 
 
@@ -557,44 +562,44 @@ def test_a_key_var_ref_travels_but_no_material(tmp_path: pathlib.Path) -> None:
     ],
 )
 def test_a_literal_under_a_secret_carrier_name_is_refused(tmp_path: pathlib.Path, key: str) -> None:
-    why = run_err(tmp_path, {"extra_env": {key: "sk-live-123"}})
-    assert f"extra_env.{key}" in why and "key-var reference" in why
+    why = run_err(tmp_path, mpi_env(key, "sk-live-123"))
+    assert f"config.mpi.env.{key}" in why and "key-var reference" in why
 
 
 def test_a_token_count_is_no_secret(tmp_path: pathlib.Path) -> None:
-    """Reproducer (experiment-file branch): ``AGENT_MAX_TOKENS`` matched the ``token`` secret name, so its refusal
-    named key material instead of the run-protocol key it is."""
-    why = run_err(tmp_path, {"extra_env": {"AGENT_MAX_TOKENS": "300000"}})
-    assert "secret" not in why and "run-protocol key" in why
+    """Reproducer (experiment-file branch): ``AGENT_MAX_TOKENS`` matched the ``token`` secret name, so a count was
+    refused as key material."""
+    run_ok(tmp_path, mpi_env("AGENT_MAX_TOKENS", "300000"))
 
 
 def test_a_key_file_path_under_a_carrier_name_is_refused(tmp_path: pathlib.Path) -> None:
-    why = run_err(tmp_path, {"extra_env": {"INFERENCE_SERVICE_KEYS_FILE": "/scratch/keys.env"}})
-    assert "extra_env.INFERENCE_SERVICE_KEYS_FILE" in why and "key-var reference" in why
+    why = run_err(tmp_path, mpi_env("INFERENCE_SERVICE_KEYS_FILE", "/scratch/keys.env"))
+    assert "config.mpi.env.INFERENCE_SERVICE_KEYS_FILE" in why and "key-var reference" in why
 
 
 def test_a_key_var_name_in_config_stays_allowed(tmp_path: pathlib.Path) -> None:
     """A var-name value (``mpi.env``'s carrier entry) is a reference, not material: it travels."""
-    compiler = run_ok(tmp_path, {"config": {"mpi": {"env": {"INFERENCE_SERVICE_KEY_ENV": "MY_KEY_VAR"}}}})
+    compiler = run_ok(tmp_path, mpi_env("INFERENCE_SERVICE_KEY_ENV", "MY_KEY_VAR"))
     assert [dotted for dotted, _ in compiler.changed_config()] == ["mpi.env"]
 
 
 def test_a_key_var_fallback_cannot_smuggle_key_material(tmp_path: pathlib.Path) -> None:
-    why = run_err(tmp_path, {"extra_env": {"SERPAPI_API_KEY": "${SERPAPI_API_KEY:-sk-live}"}})
-    assert "extra_env.SERPAPI_API_KEY" in why and "key-var reference" in why
-
-
-def test_an_extra_env_value_cannot_contain_launcher_separators(tmp_path: pathlib.Path) -> None:
-    why = run_err(tmp_path, {"extra_env": {"INFERENCE_SOURCE": "service INFERENCE_NODES=0"}})
-    assert "extra_env" in why and "whitespace" in why
+    why = run_err(tmp_path, mpi_env("SERPAPI_API_KEY", "${SERPAPI_API_KEY:-sk-live}"))
+    assert "config.mpi.env.SERPAPI_API_KEY" in why and "key-var reference" in why
 
 
 def test_a_secret_deep_in_the_file_is_refused(tmp_path: pathlib.Path) -> None:
     assert "resources.api_key" in run_err(tmp_path, {"resources": {"api_key": "sk-live"}})
 
 
-def test_a_run_protocol_key_is_never_an_extra_env(tmp_path: pathlib.Path) -> None:
-    assert "run-protocol key" in run_err(tmp_path, {"extra_env": {"AGENT_SUBMISSION_MODE": "multi"}})
+@pytest.mark.parametrize("path", ["relative/endpoint.json", "~/endpoint.json"])
+def test_an_endpoint_file_is_an_absolute_path(tmp_path: pathlib.Path, path: str) -> None:
+    assert "run.endpoint_file" in run_err(tmp_path, {"run": {"endpoint_file": path}})
+
+
+def test_an_endpoint_file_compiles_to_its_launch_pin(tmp_path: pathlib.Path) -> None:
+    text = compiled(tmp_path, {"run": {"endpoint_file": "/scratch/runs/1/endpoint.json"}})[1]
+    assert "ENDPOINT_FILE=/scratch/runs/1/endpoint.json" in text.splitlines()
 
 
 # serialization: launch quoting, overlay round-trip
