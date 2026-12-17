@@ -12,7 +12,7 @@ import pytest
 from matplotlib.collections import PathCollection, PolyCollection
 
 from hpcagent_bench import config
-from hpcagent_bench.stats import summary
+from hpcagent_bench.stats import labels, summary
 from hpcagent_bench.stats.figures import efficacy, marks
 from tests import test_plot_score_change as fixtures
 
@@ -104,7 +104,8 @@ def test_a_row_of_stub_columns_draws_with_no_key(tmp_path: pathlib.Path) -> None
     ],
 )
 def test_title_case_keeps_acronyms_names_and_units(text: str, titled: str) -> None:
-    assert efficacy.title_case(text) == titled
+    assert labels.title_case(text) == titled
+    assert efficacy.title_case(text) == titled  # the facade still names the one implementation
 
 
 def test_a_packet_column_finds_its_language_verdict() -> None:

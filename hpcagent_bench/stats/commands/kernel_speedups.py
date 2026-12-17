@@ -16,8 +16,7 @@ import pandas as pd
 from hpcagent_bench import study_tags, tags
 from hpcagent_bench.results import studies
 from hpcagent_bench.results.observation_columns import RowKind
-from hpcagent_bench.stats import choices, cost, population, style, theme
-from hpcagent_bench.stats.figures import efficacy as efficacy_figures
+from hpcagent_bench.stats import choices, cost, labels, population, theme
 from hpcagent_bench.stats.figures import kernel_speedups, setup_names
 
 __all__ = [
@@ -169,11 +168,11 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
             else None,
             baseline=baseline,
             title=options.title,
-            labels={key: style.title_case(label) for key, label in options.series_label},
+            labels={key: labels.title_case(label) for key, label in options.series_label},
             offset=options.offset,
             mark_pending=options.mark_pending,
             baseline_fallback=options.baseline_fallback,
-            cost_label=efficacy_figures.cost_axis_label(card),
+            cost_label=labels.cost_axis_label(card),
             include_incomplete=options.include_incomplete,
         )
     except ValueError as refused:

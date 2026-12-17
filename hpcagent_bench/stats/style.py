@@ -84,6 +84,7 @@ __all__ = [
     "SUBTITLE_PT",
     "SVG_HASH_SALT",
     "TICK_PT",
+    "TITLE_ACRONYMS",
     "TITLE_BAND_IN",
     "TITLE_GAP_IN",
     "TITLE_PT",
@@ -202,21 +203,42 @@ MINOR_WORDS: frozenset[str] = frozenset(
 )
 
 
+#: Registry-key words a title spells as acronyms (``cpf`` -> ``CPF``, ``hip`` -> ``HIP``).
+TITLE_ACRONYMS: frozenset[str] = frozenset(
+    {"cpf", "cpu", "gpu", "hip", "mpi", "omp", "llr", "llm", "blas", "fft", "sdfg", "ml", "ai", "api", "abi"}
+)
+
+
 def title_case(text: str) -> str:
-    """``text`` in Title Case: each word capitalized, a minor word lower case unless it opens the label or follows a
-    colon; a word already holding a capital, a digit, ``_``, ``$`` or ``.`` (an identifier, a size, mathtext) keeps
-    its spelling."""
-    words = text.split(" ")
-    out: list[str] = []
-    for index, word in enumerate(words):
-        starts = index == 0 or out[-1].endswith(":")
-        if not word or any(c.isupper() or c.isdigit() or c in "_$." for c in word):
-            out.append(word)
-        elif word.lower() in MINOR_WORDS and not starts:
-            out.append(word.lower())
-        else:
-            out.append(word[0].upper() + word[1:])
-    return " ".join(out)
+    """``text`` as a plot title, tick or key row, in Title Case.
+
+    A lower-case word or registry key is capitalized (``lang-skills`` -> ``Lang Skills``, a leading ``+`` set
+    apart: ``C +lang-skills`` -> ``C + Lang Skills``), with the registered acronyms spelled upper case. A word
+    already holding a capital, a number or a unit (``HIP``, ``Qwen3.8-27B``, ``DaCe+CPF``, ``1x``, ``95%``), a
+    single letter and a minor word inside the label are kept as written. This is the ONE implementation:
+    :func:`hpcagent_bench.stats.labels.title_case` re-exports it."""
+    words: list[str] = []
+    for index, word in enumerate(text.split(" ")):
+        lead = "+" if word.startswith("+") and len(word) > 1 else ""
+        body = word[len(lead) :]
+        core = body.rstrip(",:;)")
+        starts = index == 0 or (bool(words) and words[-1].endswith(":"))
+        if len(core) == 1 and core.isalpha() and core.islower():
+            body = core.upper() + body[len(core) :]
+        elif (
+            len(core) > 1
+            and core.replace("-", "").isalpha()
+            and core.islower()
+            and (starts or core not in MINOR_WORDS)
+        ):
+            body = (
+                " ".join(part.upper() if part in TITLE_ACRONYMS else part.capitalize() for part in core.split("-"))
+                + body[len(core) :]
+            )
+        elif not word or any(c.isupper() or c.isdigit() or c in "_$." for c in word):
+            body = word  # identifiers, sizes and mathtext keep their spelling
+        words.append(f"{lead} {body}" if lead else body)
+    return " ".join(words)
 
 
 #: Type scale, in points, sized for print: a paper reproduces a figure at about half width, so
