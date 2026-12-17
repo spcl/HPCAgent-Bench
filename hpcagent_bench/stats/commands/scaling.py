@@ -49,10 +49,9 @@ class Figure(Coded):
     SPEEDUP = enum.auto()
     PER_KERNEL = enum.auto()
     SUMMARY = enum.auto()
-    MODE_GRID = enum.auto()
 
 
-#: The figures drawn from the curves alone, by ``--figure``; the per-kernel and mode-grid ones take arguments.
+#: The figures drawn from the curves alone, by ``--figure``; the per-kernel one also takes arguments.
 BUILDERS: dict[Figure, Callable[..., matplotlib.figure.Figure | None]] = {
     Figure.EFFICIENCY: scaling.figure_efficiency,
     Figure.SPEEDUP: scaling.figure_speedup,
@@ -180,9 +179,6 @@ def draw(curves: list[scaling.Curve], args: Options) -> list[pathlib.Path]:
                 curves, args.mode, args.quantity, width=width, type_=type_, kernels=args.kernels
             )  # fmt: skip
             stem = args.out.with_name(f"{args.out.name}-{figure.text}-{args.mode}")
-        elif figure is Figure.MODE_GRID:
-            fig = scaling.figure_mode_grid(curves, args.kernels, args.quantity, width=width, type_=type_)
-            stem = args.out.with_name(f"{args.out.name}-{figure.text}")
         else:
             fig = BUILDERS[figure](curves, width=width, type_=type_)
             stem = args.out.with_name(f"{args.out.name}-{figure.text}")

@@ -32,8 +32,6 @@ __all__ = [
     "CHROME_IN",
     "EFFICIENCY_RTOL",
     "GEOMEAN_LABEL",
-    "GEOMEAN_WIDTH_RATIO",
-    "GRID_PANEL_HEIGHT_IN",
     "IDEAL_LABEL",
     "MIN_CURVE_POINTS",
     "MODES",
@@ -45,7 +43,6 @@ __all__ = [
     "REQUIRED_COLUMNS",
     "SMALL_MULTIPLE_COLUMNS",
     "SMALL_MULTIPLE_TITLE_PT",
-    "SPEEDUP_LABEL",
     "TORCH_DIST_LABEL",
     "Y_FIT_PAD",
     "Curve",
@@ -67,7 +64,6 @@ __all__ = [
     "dropped_points",
     "dropped_table",
     "figure_efficiency",
-    "figure_mode_grid",
     "figure_modes",
     "figure_per_kernel",
     "figure_speedup",
@@ -221,10 +217,6 @@ class Curve:
 
 #: An LLM series' line width relative to the type scale's (the torch.distributed baseline keeps full width).
 AGENT_LINE_SCALE: float = 0.9
-
-#: The geomean column's width relative to an operator column: it carries three series with bands.
-GEOMEAN_WIDTH_RATIO: float = 1.3
-
 
 def panel_title(kernel: str, kernels: Sequence[str]) -> str:
     """A kernel name without the prefix every panel shares (``dist_sdpa`` -> ``sdpa``), stripped only at an
@@ -845,58 +837,6 @@ def shared_ylabel(
     fig.text(0.0, middle, text, rotation=90, ha="left", va="center", fontsize=type_.label_pt)
 
 
-def figure_mode_grid(
-    curves_: Sequence[Curve],
-    kernels: Sequence[str] = (),
-    quantity: Quantity = Quantity.SPEEDUP,
-    width: float = plotstyle.ICLR_TEXT_WIDTH_IN,
-    type_: plotstyle.TypeScale = plotstyle.PRINT_SCALE,
-    geomean_panel: bool = True,
-) -> matplotlib.figure.Figure | None:
-    """One row per scaling law (weak above strong), one column per kernel (default: every drawable one), plus an
-    optional geomean column; each panel has its own Y scale."""
-    plotstyle.apply()
-    drawn = drawable(curves_)
-    present = modes_in({curve.mode for curve in drawn})
-    if not present:
-        return None
-    kernels = panel_kernels(drawn, kernels)
-    ranks = rank_axis(drawn)
-    columns = len(kernels) + int(geomean_panel)
-    height = GRID_PANEL_HEIGHT_IN * len(present) + PRINT_CHROME_IN
-    ratios = [1.0] * len(kernels) + [GEOMEAN_WIDTH_RATIO] * int(geomean_panel)
-    fig, axes = plt.subplots(
-        len(present), columns, figsize=(width, height), squeeze=False, sharex=True,
-        gridspec_kw={"width_ratios": ratios},
-    )  # fmt: skip
-    ideals: list[Line2D] = []
-    for row, mode in zip(axes, present, strict=False):
-        panels = kernel_panels([curve for curve in drawn if curve.mode == mode], kernels, geomean_panel)
-        ideals += [
-            panel_curves(ax, part, quantity, ranks, i >= len(kernels), type_)
-            for i, (ax, part) in enumerate(zip(row, panels, strict=False))
-        ]
-        row[0].set_ylabel(mode_label(mode), fontsize=type_.label_pt)
-    title_panels(
-        axes[0],
-        [study_tags.kernel_short_display_name(k) for k in kernels] + [GEOMEAN_LABEL] * geomean_panel,
-        type_,
-    )
-    if quantity == Quantity.SPEEDUP:
-        for ax in axes.flat:
-            fit_y(ax)
-            decade_ticks(ax)
-    # Room for the shared label's one line and no more: tight_layout's own pad would sit between it
-    # and the row labels.
-    ylabel_in = type_.label_pt * 1.25 / plotstyle.POINTS_PER_INCH
-    fig.tight_layout(pad=0.2, w_pad=0.15, h_pad=0.3, rect=(ylabel_in / width, 0.0, 1.0, 1.0))
-    handles = [ideals[0], *series_handles(drawn, type_.line_width, counted=geomean_panel)]
-    place_legend(fig, handles, list(axes[-1]), type_, xlabel="GPUs $P$")
-    label = SPEEDUP_LABEL if quantity == Quantity.SPEEDUP else axis_label(quantity, present[0])
-    shared_ylabel(fig, list(axes[:, 0]), label, type_)
-    return fig
-
-
 def summary_rows(curves_: Sequence[Curve]) -> list[tuple[str, str, str, summary.Interval, int]]:
     """``(setup, model, mode, interval, n_kernels)``: the geomean of the per-kernel geomean eta."""
     grouped: dict[tuple[str, str, str], list[float]] = {}
@@ -1002,14 +942,7 @@ def figure_summary(
     return fig
 
 
-#: One panel's height in :func:`figure_mode_grid`, a fraction of the print panel.
-GRID_PANEL_HEIGHT_IN: float = 0.585 * PRINT_PANEL_HEIGHT_IN
-
-#: The one Y label of :func:`figure_mode_grid`, shared by both rows.
-SPEEDUP_LABEL: str = "Speedup over PyTorch (1 GPU)"
-
-#: The right-hand panel of :func:`figure_per_kernel` and :func:`figure_mode_grid`: every series'
-#: geomean over its kernels.
+#: The right-hand panel of :func:`figure_per_kernel`: every series' geomean over its kernels.
 GEOMEAN_LABEL: str = "Geomean"
 
 
