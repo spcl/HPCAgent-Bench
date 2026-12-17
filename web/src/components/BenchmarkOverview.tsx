@@ -12,9 +12,9 @@ const STEPS = [
   },
   {
     icon: ListChecks,
-    title: "Select an experiment",
-    emphasis: "One controlled setup",
-    detail: "experiments/<name>.yaml",
+    title: "Declare an experiment",
+    emphasis: "One YAML experiment file",
+    detail: "Scheduler · resources · run · config",
     tone: "sage",
   },
   {
