@@ -5,9 +5,9 @@
 
 ``python -m hpcagent_bench.cluster.experiment compile FILE --launch LAUNCH --overlay OVERLAY``
 
-writes ``LAUNCH`` (shell assignments the launcher sources) and ``OVERLAY`` (typed YAML: the base, the staged kernels,
-the models, the packets, the resources and the ``config`` keys the file sets). Every refusal names the file and the
-field, before any staging or submission.
+writes ``LAUNCH`` (every effective run, resource and scheduler value as shell assignments the launcher sources) and
+``OVERLAY`` (typed YAML holding the file's ``config`` keys alone -- its only configuration channel). Every refusal
+names the file and the field, before any staging or submission.
 """
 
 import argparse
@@ -16,12 +16,14 @@ import dataclasses
 import enum
 import json
 import pathlib
+import re
 import shlex
 import sys
 from collections.abc import Mapping
-from typing import Any, NotRequired, TypedDict
+from typing import Any, TypedDict
 
 import yaml
+from hpcagent_agent import yaml_file
 from hpcagent_agent.coded import Coded
 
 from hpcagent_bench import config, run_file
@@ -37,6 +39,7 @@ __all__ = [
     "main",
     "plugins_of",
     "resource_env",
+    "run_keys",
     "scheduler_env",
     "setting_text",
 ]
@@ -44,26 +47,11 @@ __all__ = [
 #: An invalid experiment file (names its file and field).
 ExperimentCompileError = ExperimentFileError
 
-type YamlValue = None | bool | int | float | str | list[YamlValue] | dict[str | int, YamlValue]
-
-
-class OverlayKernels(TypedDict):
-    """The kernel selector and the names it resolved to."""
-
-    tag: NotRequired[str]
-    file: NotRequired[str]
-    staged: list[str]
-
 
 class OverlayDoc(TypedDict):
-    """The typed YAML overlay the launcher reads."""
+    """The typed YAML overlay the launcher reads: the file's ``config`` keys, and nothing else."""
 
-    base: str
-    kernels: OverlayKernels
-    models: list[str]
-    packets: list[str]
     config: dict[str, Any]
-    resources: dict[str, YamlValue]
 
 
 def stage_kernels(path: pathlib.Path, kind: str, name: str) -> tuple[str, ...]:
@@ -117,34 +105,49 @@ def env_text_of(validated: object) -> str:
     raise ValueError(f"no env text for {validated!r}")
 
 
-def same_value(first: object, second: object) -> bool:
-    """Whether two validated config values agree (coded members compare by text)."""
-    if isinstance(first, Coded) or isinstance(second, Coded):
-        return config.jsonable(first) == config.jsonable(second)
-    if isinstance(first, Mapping) and isinstance(second, Mapping):
-        return len(first) == len(second) and all(
-            key in second and same_value(item, second[key]) for key, item in first.items()
-        )
-    if isinstance(first, (list, tuple)) and isinstance(second, (list, tuple)):
-        return len(first) == len(second) and all(same_value(a, b) for a, b in zip(first, second, strict=True))
-    return bool(first == second)
-
-
 def setting_text(dotted: str, value: object) -> str:
     """``value`` as the launch text of config leaf ``dotted``, validated."""
     return env_text_of(config.validate_value(dotted, value))
 
 
 def config_leaves(tree: Mapping[str, Any], prefix: str = "") -> list[tuple[str, object]]:
-    """``(dotted key, value)`` of every leaf of a validated ``config`` tree, in file order."""
+    """``(dotted key, value)`` of every leaf of a ``config`` tree, in file order; an unknown key is refused by name."""
     leaves: list[tuple[str, object]] = []
     for key, item in tree.items():
         dotted = f"{prefix}{key}"
         if dotted in config.FIELDS:
             leaves.append((dotted, item))
-        else:
+        elif any(field.startswith(f"{dotted}.") for field in config.FIELDS):
+            if not isinstance(item, Mapping):
+                raise ExperimentCompileError(f"config.{dotted}: names a section: give its keys")
             leaves += config_leaves(item, f"{dotted}.")
+        else:
+            raise ExperimentCompileError(f"config.{dotted}: unknown config key")
     return leaves
+
+
+#: One ``${NAME}`` reference in serialized shell text (a capturing group so :meth:`re.split` keeps it); only these
+#: expand when the launcher sources the text.
+REFERENCE = re.compile(r"(\$\{[A-Za-z_][A-Za-z0-9_]*\})")
+
+
+def assign_text(dotted: str, value: object) -> str:
+    """The one serialization of config leaf ``dotted`` to shell text: validated, ``${NAME}`` left for the sourcing
+    shell to expand, every other character shlex-quoted. Both the overlay reader and the launch writer use it."""
+    text = setting_text(dotted, value)
+    return "".join(part if REFERENCE.fullmatch(part) else shlex.quote(part) for part in REFERENCE.split(text) if part)
+
+
+def overlay_settings(path: pathlib.Path) -> list[str]:
+    """The overlay's config keys as ``HPCAGENT_BENCH_<KEY>=<shell text>`` lines, in file order; one serializer, so
+    the launcher pins a value exactly as the compiler wrote it."""
+    try:
+        doc = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml_file.UniqueKeyLoader) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise ExperimentCompileError(f"overlay {path}: {exc}") from exc
+    if not isinstance(doc, dict) or not isinstance(doc.get("config", {}), Mapping):
+        raise ExperimentCompileError(f"overlay {path}: config: must be a mapping")
+    return [f"{config.env_name(dotted)}={assign_text(dotted, value)}" for dotted, value in config_leaves(doc["config"])]
 
 
 #: Run-selection keys the launch names (``run.<key>`` -> its shell name) when the file sets them.
@@ -207,6 +210,29 @@ def scheduler_env(key: str) -> str:
     }.get(key, key.upper())
 
 
+#: Names submit.sh deliberately leaves to the submitter: the billing account (a submitter identity, not an experiment
+#: setting) and the two plugin-interface names it unsets separately below the generated list.
+RUN_KEY_EXCEPTIONS = frozenset({"SBATCH_ACCOUNT", "ENV_ONLY", "HPCAGENT_BENCH_USER_PLUGIN_DIRS"})
+
+
+def run_keys() -> tuple[str, ...]:
+    """Every env name submit.sh drops before sourcing the compiled launch, generated from the schema: all
+    ``Scheduler``, ``Resources``, run pin and node pin names, plus every ``systems.py`` field and extra, minus
+    :data:`RUN_KEY_EXCEPTIONS`."""
+    from hpcagent_bench.cluster import systems
+
+    names = {scheduler_env(key) for key in run_file.Scheduler.model_fields}
+    names |= {resource_env(key) for key in run_file.Resources.model_fields}
+    names |= (
+        set(RUN_PINS.values())
+        | set(NODE_PINS.values())
+        | {"BASE", "MODELS", "LANGUAGES", "PACKETS", "HARNESSES", "TEMPERATURES", "PLUGINS", "TAG", "KERNELS_FILE"}
+    )
+    names |= {field[1] for field in systems.FIELDS.values()}
+    names |= {extra[1] for extra in systems.EXTRAS.values()}
+    return tuple(sorted(names - RUN_KEY_EXCEPTIONS))
+
+
 def shell_value(value: object) -> str:
     """A pinned value as launch text (a switch as 0 or 1, null as empty: the launcher's default)."""
     if value is None:
@@ -231,86 +257,61 @@ class Compiler:
         return ("tag", selector.tag) if selector.tag else ("file", selector.file)
 
     def launch_lines(self, kernels_file: pathlib.Path | None = None) -> list[str]:
-        """Shell assignments (``KEY=<shlex.quote(value)>``) the launcher sources: the base, kernels and models always,
-        every other key when the file sets it to a value (null and empty keep the launcher's default)."""
+        """Every effective value as ``KEY=<text>`` the launcher sources, so it reads a plain ``${KEY}``: a field
+        with no value (null or empty) is an explicit empty assignment. A config key is never pinned here -- the
+        overlay's ``config`` is its only channel. ``HARNESSES`` stays empty unless the file names it, so a packet
+        can still adopt its own harness."""
         run = self.experiment.run
         values = run.model_dump()
         kind, name = self.kernels
         kernels_name = str(kernels_file) if kernels_file is not None else name
         lines = [
-            f"BASE={shlex.quote(run.base)}",
+            f"BASE={shlex.quote(values['base'])}",
             # The explicit selector must not inherit another selector from the submitter's environment.
             f"TAG={shlex.quote(name if kind == 'tag' else '')}",
             f"KERNELS_FILE={shlex.quote(kernels_name if kind == 'file' else '')}",
-            f"MODELS={shlex.quote(' '.join(run.models))}",
+            f"MODELS={shlex.quote(' '.join(values['models']))}",
+            f"PLUGINS={shlex.quote(str(run_file.plugins_path(values['plugins'])) if values['plugins'] else '')}",
         ]
-        for key in ("languages", "packets", "harnesses", "temperatures"):
-            if key in run.model_fields_set:
-                lines.append(f"{key.upper()}={shlex.quote(' '.join(values[key]))}")
+        for key in ("languages", "packets", "temperatures"):
+            lines.append(f"{key.upper()}={shlex.quote(' '.join(values[key]))}")
+        lines.append(
+            "HARNESSES=" + shlex.quote(" ".join(values["harnesses"]) if "harnesses" in run.model_fields_set else "")
+        )
         for key, shell in RUN_PINS.items():
-            if key in run.model_fields_set and values[key] not in (None, ""):
-                lines.append(f"{shell}={shlex.quote(shell_value(values[key]))}")
+            lines.append(f"{shell}={shlex.quote(shell_value(values[key]))}")
         resources = self.experiment.resources.model_dump()
-        for key in sorted(self.experiment.resources.model_fields_set):
-            if resources[key] not in (None, ""):
-                lines.append(f"{resource_env(key)}={shlex.quote(shell_value(resources[key]))}")
+        for key in run_file.Resources.model_fields:
+            lines.append(f"{resource_env(key)}={shlex.quote(shell_value(resources[key]))}")
         scheduler = self.experiment.scheduler.model_dump()
-        for key in sorted(self.experiment.scheduler.model_fields_set):
-            # The mode and the launcher knobs are always emitted below, from their resolved values: a
-            # shell export of one cannot survive a compile whose YAML omits it.
-            if key == "launch" or key in LAUNCHER_KNOBS or key in LEGACY_LAUNCH_KEYS:
+        for key in run_file.Scheduler.model_fields:
+            # The mode is emitted below from its resolved value: the legacy switches never reach the launcher.
+            if key == "launch" or key in LEGACY_LAUNCH_KEYS:
                 continue
-            if scheduler[key] not in (None, ""):
-                lines.append(f"{scheduler_env(key)}={shlex.quote(shell_value(scheduler[key]))}")
-        lines.append(f"LAUNCH={shlex.quote(self.experiment.scheduler.launch_mode)}")
-        for key in LAUNCHER_KNOBS:
             lines.append(f"{scheduler_env(key)}={shlex.quote(shell_value(scheduler[key]))}")
-        for dotted, value in sorted(self.changed_config()):
-            lines.append(f"{config.env_name(dotted)}={shlex.quote(setting_text(dotted, value))}")
-        if run.plugins:
-            lines.append(f"PLUGINS={shlex.quote(str(run_file.plugins_path(run.plugins)))}")
+        lines.append(f"LAUNCH={shlex.quote(self.experiment.scheduler.launch_mode)}")
         return lines
 
     def changed_config(self) -> list[tuple[str, object]]:
-        """The ``config`` leaves whose value differs from config.yaml's: only these are pinned over the setup env,
-        so a file written from the template keeps the experiments.yaml values of every key it leaves alone."""
-        return [
-            (dotted, value)
-            for dotted, value in config_leaves(self.experiment.config)
-            if not same_value(config.validate_value(dotted, value), config.default_value(dotted))
-        ]
+        """The ``config`` leaves the file names: presence makes a key explicit, whatever its value, so a file can
+        restore a config.yaml default over a site or protocol value."""
+        return config_leaves(self.experiment.config)
 
     def overlay_doc(self) -> OverlayDoc:
-        """The overlay YAML doc. Its ``config`` holds the leaves of :meth:`changed_config` alone, the keys a setup pins
-        over its env."""
+        """The overlay YAML doc: only the config leaves the file names, nested by section."""
         changed: dict[str, Any] = {}
         for dotted, value in self.changed_config():
             config.nest(changed, dotted, value)
-        kind, name = self.kernels
-        kernels: OverlayKernels = (
-            {"tag": name, "staged": sorted(self.staged)}
-            if kind == "tag"
-            else {"file": name, "staged": sorted(self.staged)}
-        )
-        resources = self.experiment.resources.model_dump()
-        return {
-            "base": self.experiment.run.base,
-            "kernels": kernels,
-            "models": list(self.experiment.run.models),
-            "packets": list(self.experiment.run.packets),
-            "config": changed,
-            "resources": {
-                key: resources[key]
-                for key in sorted(self.experiment.resources.model_fields_set)
-                if resources[key] not in (None, "")
-            },
-        }
+        return {"config": changed}
 
 
 def plugins_of(path: pathlib.Path) -> pathlib.Path | None:
     """The pins file experiment file ``path`` names under ``run.plugins``, resolved; None when it names none. Read
     ahead of the whole file's validation: the packets and tuners it names may come from those plugins."""
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    try:
+        raw = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml_file.UniqueKeyLoader)
+    except (OSError, yaml.YAMLError) as exc:
+        raise ExperimentCompileError(f"{path}: {exc}") from exc
     run = raw.get("run") if isinstance(raw, dict) else None
     plugins = run.get("plugins", "") if isinstance(run, dict) else ""
     if not isinstance(plugins, str):
@@ -363,7 +364,8 @@ def compile_file(path: pathlib.Path, launch: pathlib.Path, overlay: pathlib.Path
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``experiment compile FILE --launch LAUNCH --overlay OVERLAY`` and ``experiment plugins FILE``."""
+    """``experiment compile FILE --launch LAUNCH --overlay OVERLAY``, ``plugins FILE``, ``settings OVERLAY`` and
+    ``run-keys`` (the generated submit.sh name list)."""
     parser = argparse.ArgumentParser(prog="python -m hpcagent_bench.cluster.experiment", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     do = sub.add_parser("compile", help="compile an experiment file to launch + overlay")
@@ -372,11 +374,18 @@ def main(argv: list[str] | None = None) -> int:
     do.add_argument("--overlay", required=True, type=pathlib.Path, help="typed YAML overlay to write")
     where = sub.add_parser("plugins", help="print the pins file an experiment file names (nothing when none)")
     where.add_argument("file", type=pathlib.Path, help="the experiment file")
+    settings = sub.add_parser("settings", help="print the overlay's config as sourced shell assignments")
+    settings.add_argument("overlay", type=pathlib.Path, help="the compiled overlay YAML")
+    sub.add_parser("run-keys", help="print submit.sh's generated RUN_KEYS array")
     args = parser.parse_args(argv)
     try:
         if args.command == "plugins":
             pins = plugins_of(args.file)
             print(pins if pins is not None else "")
+        elif args.command == "settings":
+            print("\n".join(overlay_settings(args.overlay)))
+        elif args.command == "run-keys":
+            print(" ".join(run_keys()))
         else:
             compiler = compile_file(args.file, args.launch, args.overlay)
             run = compiler.experiment.run

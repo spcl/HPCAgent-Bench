@@ -16,14 +16,22 @@
 # are the YAML's `plugins` pins file, checked out here into HPCAGENT_BENCH_USER_PLUGIN_DIRS (never the submitter's shell).
 set -euo pipefail
 # The soft core floor comes from the site_env.sh that site_dir.sh sources below; never floor the hard limit here.
-#: The run keys the experiment YAML alone sets (experiment.py compiles each to one assignment). The environment's
-#: value of any of them must not reach a run, so they are dropped before the compiled YAML is sourced.
-RUN_KEYS=(LANGUAGES PACKETS HARNESSES TEMPERATURES OFFLOAD OFFLOAD_RESIDENCY EXPERIMENT RECORD_STUDY STAMP REPEAT
-    AGENTS_PER_NODE AGENT_NODES JUDGE_NODES HOLD BEGIN DEPEND_ON MAX_NODES PREPARE GOLDENS ENDPOINT_FILE TAG KERNELS_FILE
-    KERNELS BASE SETUP_SUFFIX TIME_LIMIT NICE LIBRARIES_OF DEADLINE FUSED PLUGINS PREPARE_TIME
-    PREPARE_MIN_TIME GOLDENS_TIME GOLDENS_MIN_TIME GOLDEN_NODES PACK_AFTER JOINT JOINT_NAME LIMITS_CEILING
-    CE_IMAGE_FLAVOR CE_IMAGE_RELEASE HPCAGENT_BENCH_SYSTEM SBATCH_ACCOUNT SBATCH_PARTITION)
-# HPCAGENT_BENCH_USER_PLUGIN_DIRS is derived from the YAML's `plugins` pins (checkout_user_plugins), so it is dropped too.
+#: Every run/resource/scheduler and systems name the YAML owns, generated from the schema by
+#: ``experiment.py run-keys`` (regenerate the literal below when the schema changes). All of them are dropped before
+#: the compiled launch is sourced, so a submitter's export cannot outrank the YAML or systems.yaml. The intentional
+#: exceptions in experiment.py's RUN_KEY_EXCEPTIONS stay: SBATCH_ACCOUNT is the billing identity, and ENV_ONLY and
+#: HPCAGENT_BENCH_USER_PLUGIN_DIRS are the separate, documented plugin/regrade interface.
+RUN_KEYS=(AGENTS_PER_NODE AGENT_MEMORY_CAP_GB AGENT_NODES BASE BEGIN CE_IMAGE_FLAVOR CE_IMAGE_RELEASE DEADLINE
+    DEPEND_ON ENDPOINT_FILE EXPERIMENT FAST_SCRATCH FUSED FUSED_INBOX FUSED_MIN_LEFT_SECONDS FUSED_NOTE_FILE
+    FUSED_POLL_SECONDS FUSED_REASSIGN FUSED_RELEASE_GRACE_SECONDS GOLDENS GOLDENS_MIN_TIME GOLDENS_TIME
+    GOLDEN_NODES HARNESSES HOLD HPCAGENT_BENCH_AGENT_CPUS HPCAGENT_BENCH_BIND_IFACE HPCAGENT_BENCH_CONTAINER_CPUS
+    HPCAGENT_BENCH_CONTAINER_MEMORY HPCAGENT_BENCH_HARDWARE HPCAGENT_BENCH_JOB_CPUS_PER_TASK
+    HPCAGENT_BENCH_JOB_GPUS_PER_NODE HPCAGENT_BENCH_JOB_GPUS_PER_TASK HPCAGENT_BENCH_JOB_MEM
+    HPCAGENT_BENCH_JOB_NODES HPCAGENT_BENCH_JOB_NTASKS HPCAGENT_BENCH_JOB_NTASKS_PER_NODE HPCAGENT_BENCH_JOB_TIME
+    HPCAGENT_BENCH_LOGIN_HOST HPCAGENT_BENCH_MAX_TIME_HOURS HPCAGENT_BENCH_NICE HPCAGENT_BENCH_SSH_JUMP
+    HPCAGENT_BENCH_SYSTEM JOINT JOINT_NAME JUDGE_NODES KERNELS_FILE LANGUAGES LAUNCH LIBRARIES_OF LIMITS_CEILING
+    MAX_NODES MODELS NICE OFFLOAD OFFLOAD_RESIDENCY PACKETS PACK_AFTER PLUGINS PREPARE PREPARE_MIN_TIME
+    PREPARE_TIME RECORD_STUDY REPEAT SBATCH_PARTITION SETUP_SUFFIX STAMP TAG TEMPERATURES TIME_LIMIT)
 unset "${RUN_KEYS[@]}" HPCAGENT_BENCH_USER_PLUGIN_DIRS
 CLUSTER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # The checkout this script belongs to. OPT is the code root
@@ -49,37 +57,13 @@ set -a; . "${COMPILED_LAUNCH}"; set +a
 apply_site_facts || exit 2
 
 # Resolve the required typed overlay once, before packet resolution, problem generation or any staged env.
-# A command substitution's status is the producer's status; process substitution would hide its failure.
+# One Python serializer writes these assignments (experiment.py's assign_text); a shell copy would quote them
+# differently. A command substitution's status is the producer's status; process substitution would hide failure.
 [[ -s "${COMPILED_OVERLAY}" ]] || { echo "compiled overlay ${COMPILED_OVERLAY} is missing or empty" >&2; exit 2; }
-COMPILED_SETTINGS=$("${HPCAGENT_BENCH_HOST_PYTHON}" -c '
-import re, sys, yaml
-from hpcagent_bench import config
-from hpcagent_bench.cluster.env_spec import quoted
-from hpcagent_bench.cluster.experiment import setting_text
-try:
-    doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
-except Exception as exc:
-    print(f"overlay {sys.argv[1]}: {exc}", file=sys.stderr)
-    raise SystemExit(2)
-def walk(node, prefix=""):
-    for key, value in (node or {}).items():
-        dotted = f"{prefix}.{key}" if prefix else key
-        if dotted in config.FIELDS:
-            text = setting_text(dotted, value)
-            # A sourced line keeps JSON and whitespace whole; ${...} still expands where the env is sourced.
-            if not re.fullmatch(r"[\w./:,@%+=${}-]*", text):
-                text = quoted(text)
-            print(f"{config.env_name(dotted)}={text}")
-        elif isinstance(value, dict):
-            walk(value, dotted)
-        else:
-            print(f"overlay {sys.argv[1]}: unknown config key {dotted!r}", file=sys.stderr)
-            raise SystemExit(2)
-walk(doc.get("config") or {})
-' "${COMPILED_OVERLAY}") || exit 2
+COMPILED_SETTINGS=$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.cluster.experiment settings "${COMPILED_OVERLAY}") || exit 2
 
-TAG=${TAG:-}
-KERNELS_FILE=${KERNELS_FILE:-}
+# The compiled launch assigned every effective value (empty when the file names none), so read it plainly. Only
+# values derived from other run keys or the clock remain here; none defaults a key the YAML owns.
 [[ -n "${TAG}${KERNELS_FILE}" ]] || { echo "set kernels.tag or kernels.file in ${EXPERIMENT_FILE}" >&2; exit 2; }
 if [[ -n "${KERNELS_FILE}" ]]; then
     if [[ "${KERNELS_FILE}" != /* && ! -f "${KERNELS_FILE}" ]]; then
@@ -92,24 +76,19 @@ fi
 # The kernels identity a prep job's comment carries (submit_prepare/submit_goldens): the tag, or the kernels
 # file's basename -- never the compiled snapshot's private path, which each compile renames, so a queued job's
 # comment could never match a second submit's lookup and the job would be queued again instead of reused.
-PREP_KERNELS_ID="$(basename -- "${KERNELS_FILE:-${TAG}}")"
-MODELS=${MODELS:-qwen38}
-LANGUAGES=${LANGUAGES:-base}
-PACKETS=${PACKETS:-none}
-LIBRARIES_OF=${LIBRARIES_OF:-}
-# A harness named here is recorded with the rows; unnamed, claude runs and the harness column stays NULL.
+PREP_KERNELS_ID="$(basename -- "${KERNELS_FILE}${TAG}")"
+# A harness named here is recorded with the rows; unnamed, claude runs and the harness column stays NULL. The
+# empty value from the compiler means "no harness named", so it is only a default for the staging loop, not a pin.
 NAMED_HARNESS=${HARNESSES:+1}
-HARNESSES=${HARNESSES:-claude}
-TEMPERATURES=${TEMPERATURES:-default}
-OFFLOAD=${OFFLOAD:-}
-OFFLOAD_RESIDENCY=${OFFLOAD_RESIDENCY:-host}
-ENV_ONLY=${ENV_ONLY:-}
-EXPERIMENT=${EXPERIMENT:-${TAG:-$(basename -- "${KERNELS_FILE%.*}")}}
+if [[ -z "${HARNESSES}" ]]; then HARNESSES=claude; fi
 RECORD_STUDY_GIVEN=${RECORD_STUDY:+1}
-RECORD_STUDY=${RECORD_STUDY:-${TAG:-${EXPERIMENT}}}
-STAMP=${STAMP:-$(date +%Y%m%d)}
-deadline_setup "${DEADLINE:-}" 300 || exit 2
-BEGIN=${BEGIN:-}
+# ENV_ONLY is the documented regrade exception, not a run key: it comes from the regrade tooling's environment.
+ENV_ONLY=${ENV_ONLY:-}
+if [[ -z "${EXPERIMENT}" ]]; then EXPERIMENT="${TAG:-$(basename -- "${KERNELS_FILE%.*}")}"; fi
+if [[ -z "${RECORD_STUDY}" ]]; then RECORD_STUDY="${TAG:-${EXPERIMENT}}"; fi
+if [[ -z "${STAMP}" ]]; then STAMP=$(date +%Y%m%d); fi
+if [[ -z "${NICE}" ]]; then NICE="${HPCAGENT_BENCH_NICE}"; fi
+deadline_setup "${DEADLINE}" 300 || exit 2
 [[ "${BEGIN}" != now ]] || BEGIN=""
 
 #: The resource limits (--mem and the four `hpcagent-bench job options` extras): extra name -> the variable the
@@ -215,7 +194,7 @@ check_forms() {
     # below would hand forms_missing an empty list, whose check passes trivially -- a broken tag
     # resolution would silently skip this gate instead of refusing the setup.
     kernels=$(tag_csv) \
-        || { echo "check_forms: cannot resolve the kernels of ${TAG:-${KERNELS_FILE}}; refusing the unchecked cache ${cache}" >&2; return 2; }
+        || { echo "check_forms: cannot resolve the kernels of ${TAG}${KERNELS_FILE}; refusing the unchecked cache ${cache}" >&2; return 2; }
     absent=$(forms_missing "${cache}" "${dialect}" "${mode}" "$3" "${kernels}" "$4" "${6:-}")
     [[ -n "${absent}" ]] || return 0
     echo "the CPF cache ${cache} cannot serve a ${mode} $3 form for:" >&2
@@ -271,11 +250,12 @@ stage_setup() {
         && "${experiment}" != *"${hardware}"* ]]; then
         experiment+="-${hardware}"
     fi
-    SETUP="${experiment}-${model}-${variant}${SETUP_SUFFIX:-}"
+    SETUP="${experiment}-${model}-${variant}${SETUP_SUFFIX}"
     local file_sfx; file_sfx=$(setup_file_suffix)
     ENV="${ENV_ONLY:+${ENV_ONLY}/}.env.${SETUP}${file_sfx}"
     local problems="problems-${SETUP}${file_sfx}.jsonl" staged="${ENV}.staging"
-    local repeat=${REPEAT:-$(base_value "${flat}" SUBMIT_REPEAT)}
+    local repeat="${REPEAT}"
+    if [[ -z "${repeat}" ]]; then repeat=$(base_value "${flat}" SUBMIT_REPEAT); fi
     if [[ -z "${ENV_ONLY}" ]]; then
         refuse_if_queue_references "${PWD}/${ENV}" "${PWD}/${problems}" || return 2
         # make_problems renders the grading contract, the prompt facts and the requests the tools offer: it reads
@@ -316,9 +296,9 @@ HPCAGENT_BENCH_CPF_CACHE=$(printf '%q' "${HPCAGENT_BENCH_CPF_CACHE:-}")" || retu
     [[ -z "${pinned}" ]] || kvs+=("HPCAGENT_BENCH_AGENT_HARNESS=${pinned}")
     # a python submission is called, not compiled: source mode refuses it
     [[ ! "${lang}" =~ ^(triton|triton-device|python)$ ]] || kvs+=("HPCAGENT_BENCH_SERVICE_INPUT_MODE=py-binding")
-    [[ -z "${AGENTS_PER_NODE:-}" ]] || user_kvs+=("AGENTS_PER_NODE=${AGENTS_PER_NODE}")
-    [[ -z "${AGENT_NODES:-}" ]] || user_kvs+=("AGENT_NODES=${AGENT_NODES}")
-    [[ -z "${JUDGE_NODES:-}" ]] || user_kvs+=("JUDGE_NODES=${JUDGE_NODES}")
+    [[ -z "${AGENTS_PER_NODE}" ]] || user_kvs+=("AGENTS_PER_NODE=${AGENTS_PER_NODE}")
+    [[ -z "${AGENT_NODES}" ]] || user_kvs+=("AGENT_NODES=${AGENT_NODES}")
+    [[ -z "${JUDGE_NODES}" ]] || user_kvs+=("JUDGE_NODES=${JUDGE_NODES}")
     [[ -z "${temperature}" ]] || kvs+=("INFERENCE_TEMPERATURE=${temperature}")
     if [[ -n "${packet}" ]]; then
         local line hints form verified_only
@@ -347,7 +327,7 @@ HPCAGENT_BENCH_CPF_CACHE=$(printf '%q' "${HPCAGENT_BENCH_CPF_CACHE:-}")" || retu
     # the user plugins this submit resolved its packets and tuners against (the YAML's pins) are the ones its jobs load
     [[ -z "${HPCAGENT_BENCH_USER_PLUGIN_DIRS:-}" ]] || kvs+=("HPCAGENT_BENCH_USER_PLUGIN_DIRS=${HPCAGENT_BENCH_USER_PLUGIN_DIRS}")
     # run.endpoint_file: the agents call a keyed server another job runs (serve-only.sbatch), so the setup serves none
-    [[ -z "${ENDPOINT_FILE:-}" ]] \
+    [[ -z "${ENDPOINT_FILE}" ]] \
         || user_kvs+=("INFERENCE_SOURCE=endpoint" "INFERENCE_NODES=0" "INFERENCE_ENDPOINT_FILE=${ENDPOINT_FILE}")
     local kv
     for kv in "${kvs[@]}" "${user_kvs[@]}"; do pin_env_kv "${staged}" "${kv}" || return 2; done
@@ -393,7 +373,7 @@ HPCAGENT_BENCH_CPF_CACHE=$(printf '%q' "${HPCAGENT_BENCH_CPF_CACHE:-}")" || retu
     fi
     local walltime
     for part in "${PART_ENVS[@]}"; do
-        walltime="${DEADLINE_WALLTIME:-${TIME_LIMIT:-}}"
+        walltime="${DEADLINE_WALLTIME:-${TIME_LIMIT}}"
         if [[ -z "${walltime}" ]]; then
             part_problems=$(env_value "${part}" PROBLEMS_FILE)
             walltime=$(job_walltime "${part}" "$(grep -c . "${part_problems}")") || return 2
@@ -440,7 +420,7 @@ submit_prepare() {
     cache=${HPCAGENT_BENCH_GENERATED_CACHE_HOST:-${OPT}/.cache/generated}
     if [[ -n "${KERNELS_FILE}" ]]; then args=(--kernels-file "${KERNELS_FILE}"); else args=(--tag "${TAG}"); fi
     if [[ "${SUBMITTING:-0}" != 1 ]]; then
-        echo "prepare: renders ${renders} over ${TAG:-${KERNELS_FILE}} in ${judge} -- not submitted"
+        echo "prepare: renders ${renders} over ${TAG}${KERNELS_FILE} in ${judge} -- not submitted"
         PREPARE_JOB_ID="prepare-${EXPERIMENT}"
         return 0
     fi
@@ -454,7 +434,7 @@ submit_prepare() {
     mkdir -p -- "${cache}" "${HPCAGENT_BENCH_SCRATCH}/logs"
     # the job's values ride sbatch's environment (its default --export=ALL), never --export: Slurm cancels such a job
     # prepare resumes from its caches: a shorter job is useful, so it is trimmed to end before the next reservation
-    fit_walltime "${PREPARE_TIME:-06:00:00}" "${PREPARE_MIN_TIME:-01:00:00}" "${BEGIN}" || return 2
+    fit_walltime "${PREPARE_TIME}" "${PREPARE_MIN_TIME}" "${BEGIN}" || return 2
     # The generated-source cache reaches the job through its run file, the one config channel.
     local prep_run
     prep_run=$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file derive --out "${cache}.run.json" \
@@ -462,7 +442,7 @@ submit_prepare() {
     jid=$(HPCAGENT_BENCH_REPO="${OPT}" JUDGE_EDF="${PREP_EDF}" HPCAGENT_BENCH_RUN="${prep_run}" HPCAGENT_BENCH_USER_PLUGIN_DIRS= \
         sbatch_retry --parsable --no-requeue --nodes=1 --job-name="prepare-${EXPERIMENT}" --comment="renders=${renders};kernels=${PREP_KERNELS_ID};commit=${commit}" \
         --time="${FIT_WALLTIME}" ${FIT_BEGIN:+--begin="${FIT_BEGIN}"} \
-        --output="${HPCAGENT_BENCH_SCRATCH}/logs/prepare-%j.out" --nice="${NICE:-${HPCAGENT_BENCH_NICE:-0}}" \
+        --output="${HPCAGENT_BENCH_SCRATCH}/logs/prepare-%j.out" --nice="${NICE}" \
         "${PREP_OPTIONS[@]}" \
         "${CLUSTER_DIR}/prepare.sbatch" "${args[@]}" --renders "${renders}") || return 2
     PREPARE_JOB_ID="${jid%%;*}"
@@ -503,7 +483,7 @@ submit_goldens() {
     if [[ -n "${KERNELS_FILE}" ]]; then args=(--kernels-file "${KERNELS_FILE}"); else args=(--tag "${TAG}"); fi
     for lang in "$@"; do
         if [[ "${SUBMITTING:-0}" != 1 ]]; then
-            echo "goldens: ${lang} over ${TAG:-${KERNELS_FILE}} on ${GOLDEN_NODES:-2} nodes${after:+ after afterany:${after}} -- not submitted"
+            echo "goldens: ${lang} over ${TAG}${KERNELS_FILE} on ${GOLDEN_NODES} nodes${after:+ after afterany:${after}} -- not submitted"
             GOLDEN_JOB_IDS+=("goldens-${EXPERIMENT}-${lang}")
             continue
         fi
@@ -522,11 +502,11 @@ submit_goldens() {
             *) graded=${lang} device= ;;
         esac
         prep_job_shape || return 2
-        fit_walltime "${GOLDENS_TIME:-06:00:00}" "${GOLDENS_MIN_TIME:-01:00:00}" "${BEGIN}" || return 2
+        fit_walltime "${GOLDENS_TIME}" "${GOLDENS_MIN_TIME}" "${BEGIN}" || return 2
         jid=$(HPCAGENT_BENCH_REPO="${OPT}" JUDGE_EDF="${PREP_EDF}" HPCAGENT_BENCH_USER_PLUGIN_DIRS= HPCAGENT_BENCH_PYTHON_DEVICE="${device}" \
-            sbatch_retry --parsable --no-requeue --nodes="${GOLDEN_NODES:-2}" --job-name="goldens-${EXPERIMENT}-${lang}" --comment="goldens;kernels=${PREP_KERNELS_ID};commit=${commit}" \
+            sbatch_retry --parsable --no-requeue --nodes="${GOLDEN_NODES}" --job-name="goldens-${EXPERIMENT}-${lang}" --comment="goldens;kernels=${PREP_KERNELS_ID};commit=${commit}" \
             --time="${FIT_WALLTIME}" ${FIT_BEGIN:+--begin="${FIT_BEGIN}"} \
-            --output="${HPCAGENT_BENCH_SCRATCH}/logs/goldens-%j.out" --nice="${NICE:-${HPCAGENT_BENCH_NICE:-0}}" \
+            --output="${HPCAGENT_BENCH_SCRATCH}/logs/goldens-%j.out" --nice="${NICE}" \
             ${after:+--dependency="afterany:${after}"} "${PREP_OPTIONS[@]}" \
             "${CLUSTER_DIR}/prepare.sbatch" "${args[@]}" --language "${graded}" --steps grade) || return 2
         GOLDEN_JOB_IDS+=("${jid%%;*}")
@@ -573,7 +553,7 @@ case "${LAUNCH:-}" in
     *) echo "submit.sh: LAUNCH=${LAUNCH:-} is not one of waves | allocation | joint (set scheduler.launch)" >&2; exit 2 ;;
 esac
 # The joint name is a folder in .rendered: a separator or '..' would write outside it.
-if [[ -n "${JOINT_NAME:-}" ]]; then
+if [[ -n "${JOINT_NAME}" ]]; then
     [[ "${JOINT_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "${JOINT_NAME}" != *..* ]] \
         || { echo "submit.sh: JOINT_NAME=${JOINT_NAME} is no setup name (no separators or '..')" >&2; exit 2; }
 fi
@@ -598,19 +578,19 @@ print(max(sys.argv[1:], key=seconds_of))' "${WAVE_WALLTIMES[@]}") || exit 2
     WAVE_ENVS=("${joint_out}/job.env") WAVE_SETUPS=("${joint_out##*/}") WAVE_WALLTIMES=("${joint_walltime}")
 fi
 # Only allocation mode plans one launch_fused job; waves and joint submit one services.sbatch job per setup.
-if [[ "${LAUNCH}" == allocation ]]; then plan_fused "${MAX_NODES:-}" || exit 2; else plan_setup_waves "${MAX_NODES:-}" || exit 2; fi
+if [[ "${LAUNCH}" == allocation ]]; then plan_fused "${MAX_NODES}" || exit 2; else plan_setup_waves "${MAX_NODES}" || exit 2; fi
 PREP_JOB_IDS=""
-if [[ "${PREPARE:-1}" != 0 ]]; then
+if [[ "${PREPARE}" != 0 ]]; then
     submit_prepare "${WAVE_RENDERS[@]}" || exit 2
     PREP_JOB_IDS=${PREPARE_JOB_ID}
-    if [[ "${GOLDENS:-1}" != 0 ]]; then
+    if [[ "${GOLDENS}" != 0 ]]; then
         mapfile -t golden_langs < <(printf '%s\n' "${WAVE_LANGS[@]}" | awk '!seen[$0]++')
         submit_goldens "${PREPARE_JOB_ID}" "${golden_langs[@]}" || exit 2
         for jid in "${GOLDEN_JOB_IDS[@]}"; do PREP_JOB_IDS+=":${jid}"; done
     fi
 fi
 if [[ "${LAUNCH}" == allocation ]]; then
-    submit_fused "${DEPEND_ON:-}" "${BEGIN}" "${PREP_JOB_IDS}" || exit 2
+    submit_fused "${DEPEND_ON}" "${BEGIN}" "${PREP_JOB_IDS}" || exit 2
 else
-    submit_waves "${MAX_NODES:-}" "${DEPEND_ON:-}" "${BEGIN}" "${PREP_JOB_IDS}" || exit 2
+    submit_waves "${MAX_NODES}" "${DEPEND_ON}" "${BEGIN}" "${PREP_JOB_IDS}" || exit 2
 fi

@@ -2,10 +2,12 @@
 # Configuration: experiment file, systems and storage
 
 A run's settings come from one experiment file, which `hpcagent-bench experiment template` writes for you to fill in.
-Its sections are `scheduler`, `resources`, `run` and `config`. The compile freezes the `config` keys of each job, step
-and fused setup into a run file that every process reads (`$HPCAGENT_BENCH_RUN`, [below](#benchmark-settings)). No
-run key and no config key comes from the environment. Secret values never appear in the file: a secret key names only
-the variable or file that holds it.
+Its sections are `scheduler`, `resources`, `run` and `config`; the template's `config: {}` means "no key pinned", and
+`--with-defaults` prints the full inventory of `config.yaml` keys. The compile freezes the `config` keys of each job,
+step and fused setup into a run file that every process reads (`$HPCAGENT_BENCH_RUN`,
+[below](#benchmark-settings)). No run key and no config key comes from the environment. A config key **present** in
+the file is explicit whatever its value, so a file can restore a `config.yaml` default over a site or protocol value.
+Secret values never appear in the file: a secret key names only the variable or file that holds it.
 
 A cluster's facts live in one entry of `hpcagent_bench/cluster/systems.yaml`, which `scheduler.system` names: its
 job shape, its flash scratch and the hops of a laptop tunnel. Nothing else in the repository names a cluster's
@@ -194,8 +196,14 @@ comment beside it; it must name every key of the models and no other. Code reads
 
 1. a runtime override (`config.set_override`, `config.overridden`), process-global;
 2. a value of the active `config.scoped` block (a fused judge lays each request's setup keys over its own run file);
-3. the run file `$HPCAGENT_BENCH_RUN` names;
+3. the run file `$HPCAGENT_BENCH_RUN` names — a key is explicit by **presence**, not by differing from `config.yaml`,
+   so an experiment file can restore a default over a site/protocol line; the grading profile fills only keys none
+   of the higher channels names;
 4. the value in `config.yaml`.
+
+`config.yaml` also carries the run-protocol values credited from `cluster/protocol.yaml` (judge wait, service input
+and submit mode, recording, prompt overlays, grading gates, fp associativity): it is the only place a default is
+written, and `protocol.yaml common` keeps only keys that are no config keys.
 
 **Run files.** The experiment file is the only configuration channel. The launcher freezes what it resolves into
 read-only run files (`hpcagent_bench/run_file.py`), JSON holding the `config` tree, and a process gets only

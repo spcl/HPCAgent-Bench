@@ -5,6 +5,7 @@ template, catalogs, typed config keys, launch/overlay serialization, secrets and
 
 import copy
 import dataclasses
+import json
 import pathlib
 import shlex
 from typing import Any, cast
@@ -80,6 +81,17 @@ def run_with(**keys: object) -> dict[str, Any]:
     return {"run": keys}
 
 
+def overlay_path(doc: experiment.OverlayDoc, tmp_path: pathlib.Path) -> pathlib.Path:
+    path = tmp_path / "settings.yaml"
+    path.write_text(yaml.safe_dump(doc, sort_keys=True), encoding="utf-8")
+    return path
+
+
+def serialized(doc: experiment.OverlayDoc, tmp_path: pathlib.Path) -> dict[str, str]:
+    """The overlay's config through the one serializer, as the launcher sources it (shell-parsed)."""
+    return launch_env_of("\n".join(experiment.overlay_settings(overlay_path(doc, tmp_path))))
+
+
 # schema: required keys, unknown keys, kernels shape
 
 
@@ -106,31 +118,42 @@ def test_the_template_refuses_every_empty_required_value_naming_it(tmp_path: pat
     assert [line.split(":")[0].strip() for line in str(caught.value).splitlines()[1:]] == list(run_file.REQUIRED)
 
 
-def test_the_filled_template_compiles_and_states_every_default(tmp_path: pathlib.Path) -> None:
-    """The template names every key of every section, config.yaml's included, with its default."""
-    text = run_file.template({"run.base": "experiment", "run.kernels.tag": "fx40", "run.models": ["qwen38"]})
+def test_the_defaults_inventory_template_compiles_and_states_every_default(tmp_path: pathlib.Path) -> None:
+    """``--with-defaults`` prints every key of every section, config.yaml's included, with its default."""
+    text = run_file.template(
+        {"run.base": "experiment", "run.kernels.tag": "fx40", "run.models": ["qwen38"]}, with_defaults=True
+    )
     path = tmp_path / "run.yaml"
     path.write_text(text, encoding="utf-8")
     compiler = load_run(path)
     loaded = compiler.experiment
     assert loaded.scheduler == run_file.Scheduler() and loaded.resources == run_file.Resources()
     assert {dotted for dotted, _ in experiment.config_leaves(loaded.config)} == set(config.FIELDS)
-    assert compiler.changed_config() == []
-    lines = compile_file(path, tmp_path / "l.sh", tmp_path / "o.yaml").launch_lines()
-    assert not [line for line in lines if line.startswith(("SBATCH_", "NICE=", "MAX_NODES=", "HPCAGENT_BENCH_SYSTEM="))]
+    assert {leaf[0] for leaf in compiler.changed_config()} == set(config.FIELDS)
+    env = launch_env_of("\n".join(compile_file(path, tmp_path / "l.sh", tmp_path / "o.yaml").launch_lines()))
+    assert (env["SBATCH_ACCOUNT"], env["NICE"], env["MAX_NODES"], env["HPCAGENT_BENCH_SYSTEM"]) == ("", "", "", "")
 
 
-def test_a_file_written_from_the_template_pins_no_config_key(tmp_path: pathlib.Path) -> None:
-    """The overlay carries the config keys whose value differs from config.yaml's, as the launch does, so a file
-    written from the template keeps every experiments.yaml value it leaves alone.
+def test_a_config_key_present_at_its_default_is_explicit(tmp_path: pathlib.Path) -> None:
+    """Presence, not value: a key written at config.yaml's default is pinned over the site/protocol value, so a
+    file can restore that default; the old value-based rule dropped it and let the site's value win.
 
-    Reproducer (dry-run compile of the gh200 example, 2026-12-16): the overlay held every key of the template, and
-    submit.sh pinned each default over the setup env, the base's own values included."""
-    text = run_file.template({"run.base": "experiment", "run.kernels.tag": "fx40", "run.models": ["qwen38"]})
-    path = tmp_path / "run.yaml"
-    path.write_text(text, encoding="utf-8")
+    Reproducer (dry-run compile of the gh200 example, 2026-12-16): the overlay held only the keys differing from
+    config.yaml's defaults, so a key at its default could not be restored over protocol.yaml's line."""
+    default = config.default_value("measurement.repeat")
+    path = write_run(tmp_path, over({"config": {"measurement": {"repeat": default}}}))
     compile_file(path, tmp_path / "l.sh", tmp_path / "o.yaml")
-    assert yaml.safe_load((tmp_path / "o.yaml").read_text(encoding="utf-8"))["config"] == {}
+    assert yaml.safe_load((tmp_path / "o.yaml").read_text(encoding="utf-8"))["config"] == {
+        "measurement": {"repeat": default}
+    }
+
+
+def test_the_template_pins_no_config_key_by_default(tmp_path: pathlib.Path) -> None:
+    """The shipped template's ``config: {}`` pins nothing; the full inventory is opt-in."""
+    text = run_file.template({"run.base": "experiment", "run.kernels.tag": "fx40", "run.models": ["qwen38"]})
+    assert text.endswith("config: {}\n")
+    assert "fp_associative:" not in text
+    assert "fp_associative:" in run_file.template(with_defaults=True)
 
 
 def test_the_template_cli_writes_a_file_and_never_overwrites_one(tmp_path: pathlib.Path) -> None:
@@ -138,6 +161,9 @@ def test_the_template_cli_writes_a_file_and_never_overwrites_one(tmp_path: pathl
     assert run_file.main(["template", "--out", str(out)]) == 0
     assert out.read_text(encoding="utf-8") == run_file.template()
     assert run_file.main(["template", "--out", str(out)]) == 2
+    full = tmp_path / "full.yaml"
+    assert run_file.main(["template", "--with-defaults", "--out", str(full)]) == 0
+    assert full.read_text(encoding="utf-8") == run_file.template(with_defaults=True)
 
 
 def test_an_unknown_top_level_key_is_rejected_naming_it(tmp_path: pathlib.Path) -> None:
@@ -405,17 +431,17 @@ def test_offload_and_its_residency_are_enums(tmp_path: pathlib.Path) -> None:
 
 def test_config_keys_land_as_canonical_env_names(tmp_path: pathlib.Path) -> None:
     _, text, doc = compiled(tmp_path, {"config": {"measurement": {"repeat": 21}}})
-    assert launch_env_of(text)["HPCAGENT_BENCH_MEASUREMENT_REPEAT"] == "21"
+    assert serialized(doc, tmp_path)["HPCAGENT_BENCH_MEASUREMENT_REPEAT"] == "21"
     assert doc["config"] == {"measurement": {"repeat": 21}}
+    assert not [line for line in text.splitlines() if line.startswith("HPCAGENT_BENCH_MEASUREMENT_REPEAT=")]
 
 
-def test_a_config_key_at_its_default_pins_nothing(tmp_path: pathlib.Path) -> None:
-    """A key the file leaves at config.yaml's default keeps the setup env's value (experiments.yaml)."""
+def test_a_config_key_at_its_default_still_pins(tmp_path: pathlib.Path) -> None:
+    """Presence makes a key explicit: the overlay carries it even at config.yaml's default value."""
     default = config.default_value("measurement.repeat")
-    assert (
-        "HPCAGENT_BENCH_MEASUREMENT_REPEAT"
-        not in compiled(tmp_path, {"config": {"measurement": {"repeat": default}}})[1]
-    )
+    assert compiled(tmp_path, {"config": {"measurement": {"repeat": default}}})[2]["config"] == {
+        "measurement": {"repeat": default}
+    }
 
 
 def test_an_unknown_config_section_is_rejected(tmp_path: pathlib.Path) -> None:
@@ -455,6 +481,16 @@ def test_validate_value_is_the_shared_typed_validator() -> None:
         config.validate_value("measurement.repeat", 0)
 
 
+def test_a_run_file_key_at_its_default_outranks_a_grading_profile(tmp_path: pathlib.Path) -> None:
+    """Presence, not value: a key written at its config.yaml default is explicit, so the profile leaves it alone."""
+    run = tmp_path / "run.json"
+    run.write_text(
+        json.dumps({"config": {"grading": {"profile": "strict"}, "inputs": {"general": False}}}), encoding="utf-8"
+    )
+    resolved = config.resolve(run, config.NO_SCOPE, config.OverrideState(0, ()))
+    assert resolved.inputs.general is False
+
+
 def test_setting_text_keeps_explicit_spellings() -> None:
     assert setting_text("grading.seal", False) == "false"
     assert setting_text("fuzz.size_cap", 0) == "0"
@@ -463,27 +499,29 @@ def test_setting_text_keeps_explicit_spellings() -> None:
 
 
 def test_false_zero_and_null_round_trip(tmp_path: pathlib.Path) -> None:
-    """Each value differs from config.yaml's (a key at its default is not carried), so each one travels."""
+    """A false, a zero and a null travel as themselves rather than being dropped as unset."""
     keys = {"grading": {"seal": False}, "fuzz": {"size_cap": 5}, "statistics": {"equivalence_margin_rate": None}}
-    _, text, doc = compiled(tmp_path, {"config": keys})
-    env = launch_env_of(text)
+    doc = compiled(tmp_path, {"config": keys})[2]
+    env = serialized(doc, tmp_path)
     assert (env["HPCAGENT_BENCH_GRADING_SEAL"], env["HPCAGENT_BENCH_FUZZ_SIZE_CAP"]) == ("false", "5")
     assert doc["config"] == keys
 
 
 def test_lists_and_maps_keep_their_shape(tmp_path: pathlib.Path) -> None:
     keys = {"grading": {"seal_hide": ["/a", "/b"]}, "mpi": {"env": {"FOO": "bar"}}}
-    _, text, doc = compiled(tmp_path, {"config": keys})
+    doc = compiled(tmp_path, {"config": keys})[2]
     assert doc["config"] == keys
-    assert run_file.launch_value("grading.seal_hide", launch_env_of(text)["HPCAGENT_BENCH_GRADING_SEAL_HIDE"]) == (
+    assert run_file.launch_value(
+        "grading.seal_hide", serialized(doc, tmp_path)["HPCAGENT_BENCH_GRADING_SEAL_HIDE"]
+    ) == (
         "/a",
         "/b",
     )
 
 
 def test_multiple_coded_capabilities_serialize_as_text(tmp_path: pathlib.Path) -> None:
-    _, text, doc = compiled(tmp_path, {"config": {"requests": {"allow": ["load", "layout"]}}})
-    allow = launch_env_of(text)["HPCAGENT_BENCH_REQUESTS_ALLOW"]
+    doc = compiled(tmp_path, {"config": {"requests": {"allow": ["load", "layout"]}}})[2]
+    allow = serialized(doc, tmp_path)["HPCAGENT_BENCH_REQUESTS_ALLOW"]
     assert allow == "load,layout"
     assert run_file.launch_value("requests.allow", allow) == (
         config.RequestCapability.LOAD,
@@ -497,18 +535,20 @@ def test_nested_coded_map_keys_and_values_recursively_become_text() -> None:
     assert config.jsonable(value) == {"nested": {"load": ["cast"]}}
 
 
-def test_a_literal_dollar_brace_survives_verbatim(tmp_path: pathlib.Path) -> None:
-    _, text, doc = compiled(tmp_path, {"config": {"cache": {"disk_results_dir": "${SCRATCH}/judge"}}})
-    assert launch_env_of(text)["HPCAGENT_BENCH_CACHE_DISK_RESULTS_DIR"] == "${SCRATCH}/judge"
+def test_a_dollar_brace_reference_has_one_expansion_policy(tmp_path: pathlib.Path) -> None:
+    """The overlay keeps the literal text; the one serializer leaves ``${NAME}`` unquoted so the shell that sources
+    the assignments expands it, exactly as it expands a protocol or site value."""
+    doc = compiled(tmp_path, {"config": {"cache": {"disk_results_dir": "${SCRATCH}/judge"}}})[2]
     assert doc["config"] == {"cache": {"disk_results_dir": "${SCRATCH}/judge"}}
+    assert serialized(doc, tmp_path)["HPCAGENT_BENCH_CACHE_DISK_RESULTS_DIR"] == "${SCRATCH}/judge"
 
 
 def test_oracle_overrides_pydantic_values_serialize(tmp_path: pathlib.Path) -> None:
     """``oracle.overrides`` validates to pydantic models: they render as plain JSON that parses back."""
     keys = {"oracle": {"overrides": {"jacobi_2d": {"compile_timeout_s": 30}}}}
-    _, text, doc = compiled(tmp_path, {"config": keys})
+    doc = compiled(tmp_path, {"config": keys})[2]
     assert doc["config"] == keys
-    rendered = launch_env_of(text)["HPCAGENT_BENCH_ORACLE_OVERRIDES"]
+    rendered = serialized(doc, tmp_path)["HPCAGENT_BENCH_ORACLE_OVERRIDES"]
     assert run_file.launch_value("oracle.overrides", rendered) == config.validate_value(
         "oracle.overrides", {"jacobi_2d": {"compile_timeout_s": 30}}
     )
@@ -543,7 +583,8 @@ def test_an_empty_secret_value_is_fine(tmp_path: pathlib.Path) -> None:
 
 
 def test_a_key_var_ref_travels_but_no_material(tmp_path: pathlib.Path) -> None:
-    text = compiled(tmp_path, mpi_env("INFERENCE_SERVICE_KEY_ENV", "SWISSAI_RESEARCH_API_KEY*"))[1]
+    doc = compiled(tmp_path, mpi_env("INFERENCE_SERVICE_KEY_ENV", "SWISSAI_RESEARCH_API_KEY*"))[2]
+    text = "\n".join(experiment.overlay_settings(overlay_path(doc, tmp_path)))
     assert "SWISSAI_RESEARCH_API_KEY*" in text
     assert "sk-" not in text
 
@@ -611,24 +652,17 @@ def test_launch_values_are_shlex_quoted(tmp_path: pathlib.Path) -> None:
     assert line == "MODELS='qwen38 oss120b'"
 
 
-def test_launch_omits_selections_the_yaml_does_not_set(tmp_path: pathlib.Path) -> None:
-    """Only an explicit selection travels: an omitted HARNESSES stays unnamed, so a packet can adopt its harness."""
-    _, text, _ = compiled(tmp_path)
-    for key in ("LANGUAGES=", "PACKETS=", "HARNESSES=", "TEMPERATURES="):
-        assert not [line for line in text.splitlines() if line.startswith(key)]
-    assert "HARNESSES=miniswe" in compiled(tmp_path, run_with(harnesses=["miniswe"]))[1].splitlines()
+def test_launch_omits_only_the_harness_the_yaml_does_not_set(tmp_path: pathlib.Path) -> None:
+    """Every effective selection travels (empty only for the harness a packet may adopt), so the launcher reads a
+    plain variable and no shell copy of a pydantic default is needed."""
+    env = launch_env_of(compiled(tmp_path)[1])
+    assert (env["LANGUAGES"], env["PACKETS"], env["TEMPERATURES"], env["HARNESSES"]) == ("base", "none", "default", "")
+    assert launch_env_of(compiled(tmp_path, run_with(harnesses=["miniswe"]))[1])["HARNESSES"] == "miniswe"
 
 
 def test_overlay_reloads_to_itself(tmp_path: pathlib.Path) -> None:
-    _, _, doc = compiled(tmp_path, {"config": {"measurement": {"repeat": 7}}})
-    assert doc == {
-        "base": "experiment",
-        "kernels": {"tag": "fx40", "staged": sorted(tags.kernels_of("fx40"))},
-        "models": ["qwen38"],
-        "packets": ["none"],
-        "resources": {},
-        "config": {"measurement": {"repeat": 7}},
-    }
+    doc = compiled(tmp_path, {"config": {"measurement": {"repeat": 7}}})[2]
+    assert doc == {"config": {"measurement": {"repeat": 7}}}
 
 
 # immutability
@@ -684,7 +718,7 @@ def test_plugins_names_the_pins_file_and_a_relative_path_starts_at_the_experimen
     monkeypatch.setattr(paths, "EXPERIMENTS_DIR", site)
     text = compiled(tmp_path, run_with(plugins="pins.yaml"))[1]
     assert launch_env_of(text)["PLUGINS"] == str(site / "pins.yaml")
-    assert "PLUGINS" not in launch_env_of(compiled(tmp_path)[1])
+    assert launch_env_of(compiled(tmp_path)[1])["PLUGINS"] == ""
     named = write_run(tmp_path, over(run_with(plugins=str(site / "pins.yaml"))))
     assert experiment.plugins_of(named) == site / "pins.yaml"
 
@@ -695,6 +729,14 @@ def test_plugins_may_name_a_plugin_folder_directly(tmp_path: pathlib.Path) -> No
     (folder / "plugin.yaml").write_text("name: cpf_ablations\n", encoding="utf-8")
     named = write_run(tmp_path, over(run_with(plugins=str(folder))))
     assert experiment.plugins_of(named) == folder
+
+
+def test_plugins_reads_the_pins_file_with_unique_yaml_keys(tmp_path: pathlib.Path) -> None:
+    """The pre-check reads the same loader as the compile: a duplicate key cannot slip past it into plugin checkout."""
+    path = tmp_path / "run.yaml"
+    path.write_text("run:\n  base: experiment\n  plugins: a.yaml\n  plugins: b.yaml\n", encoding="utf-8")
+    with pytest.raises(ExperimentCompileError, match="twice in one mapping"):
+        experiment.plugins_of(path)
 
 
 def test_a_missing_pins_file_is_refused_naming_the_field(tmp_path: pathlib.Path) -> None:
@@ -793,14 +835,12 @@ def test_a_bad_launch_knob_is_refused_naming_its_key(tmp_path: pathlib.Path, key
     assert f"scheduler.{key}" in run_err(tmp_path, {"scheduler": {key: value}})
 
 
-def test_submit_sh_drops_the_shell_value_of_every_key_the_yaml_compiles() -> None:
-    """RUN_KEYS must hold each env name the compiler writes from the YAML (scheduler keys, PLUGINS), or a shell
-    export of one would still reach a run whose YAML omits it."""
+def test_submit_sh_drops_every_generated_run_key() -> None:
+    """RUN_KEYS is generated from the schema (scheduler, resources, run pins, systems fields and extras): the
+    literal in submit.sh must be exactly that set, or a submitter's export would outrank the YAML or systems.yaml."""
     text = (paths.ROOT / "hpcagent_bench" / "cluster" / "submit.sh").read_text(encoding="utf-8")
     block = text.split("RUN_KEYS=(", 1)[1].split(")", 1)[0]
-    dropped = set(block.split())
-    compiled_names = {experiment.scheduler_env(key) for key in run_file.Scheduler.model_fields} | {"PLUGINS"}
-    internal = {"HPCAGENT_BENCH_SYSTEM", "SBATCH_ACCOUNT", "SBATCH_PARTITION"}  # flag > environment > default layers
-    # The mode and the launcher knobs are always compiled (with their defaults), so no shell value reaches a run.
-    always = {"LAUNCH", *(experiment.scheduler_env(key) for key in experiment.LAUNCHER_KNOBS)}
-    assert sorted(compiled_names - dropped - internal - always) == []
+    assert set(block.split()) == set(experiment.run_keys())
+    assert not (experiment.RUN_KEY_EXCEPTIONS & set(block.split()))
+    for name in ("HPCAGENT_BENCH_JOB_MEM", "HPCAGENT_BENCH_HARDWARE", "HPCAGENT_BENCH_NICE", "AGENT_MEMORY_CAP_GB"):
+        assert name in block
