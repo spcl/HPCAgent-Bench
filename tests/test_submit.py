@@ -774,7 +774,7 @@ def test_a_failed_overlay_producer_stops_before_staging(tmp_path: pathlib.Path) 
     host = bash_stub(
         root / "bin",
         "host-python",
-        f'''if [[ "$2" == settings && "${{@: -1}}" == */overlay.yaml ]]; then
+        f'''if [[ "$2" == hpcagent_bench.cluster.experiment && "$3" == settings && "${{@: -1}}" == */overlay.yaml ]]; then
     echo "forced overlay producer failure" >&2
     exit 17
 fi
