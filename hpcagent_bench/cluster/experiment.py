@@ -117,19 +117,6 @@ def env_text_of(validated: object) -> str:
     raise ValueError(f"no env text for {validated!r}")
 
 
-def same_value(first: object, second: object) -> bool:
-    """Whether two validated config values agree (coded members compare by text)."""
-    if isinstance(first, Coded) or isinstance(second, Coded):
-        return config.jsonable(first) == config.jsonable(second)
-    if isinstance(first, Mapping) and isinstance(second, Mapping):
-        return len(first) == len(second) and all(
-            key in second and same_value(item, second[key]) for key, item in first.items()
-        )
-    if isinstance(first, (list, tuple)) and isinstance(second, (list, tuple)):
-        return len(first) == len(second) and all(same_value(a, b) for a, b in zip(first, second, strict=True))
-    return bool(first == second)
-
-
 def setting_text(dotted: str, value: object) -> str:
     """``value`` as the launch text of config leaf ``dotted``, validated."""
     return env_text_of(config.validate_value(dotted, value))
@@ -253,13 +240,9 @@ class Compiler:
         return lines
 
     def changed_config(self) -> list[tuple[str, object]]:
-        """The ``config`` leaves whose value differs from config.yaml's: only these are pinned over the setup env,
-        so a file written from the template keeps the experiments.yaml values of every key it leaves alone."""
-        return [
-            (dotted, value)
-            for dotted, value in config_leaves(self.experiment.config)
-            if not same_value(config.validate_value(dotted, value), config.default_value(dotted))
-        ]
+        """The ``config`` leaves the file names: presence makes a key explicit, whatever its value, so a file can
+        restore a config.yaml default over a site or protocol value."""
+        return config_leaves(self.experiment.config)
 
     def overlay_doc(self) -> OverlayDoc:
         """The overlay YAML doc. Its ``config`` holds the leaves of :meth:`changed_config` alone, the keys a setup pins

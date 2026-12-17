@@ -5,6 +5,7 @@ template, catalogs, typed config keys, launch/overlay serialization, secrets and
 
 import copy
 import dataclasses
+import json
 import pathlib
 import shlex
 from typing import Any, cast
@@ -107,7 +108,7 @@ def test_the_template_refuses_every_empty_required_value_naming_it(tmp_path: pat
 
 
 def test_the_filled_template_compiles_and_states_every_default(tmp_path: pathlib.Path) -> None:
-    """The template names every key of every section, config.yaml's included, with its default."""
+    """The full inventory template names every key of every section, config.yaml's included, with its default."""
     text = run_file.template({"run.base": "experiment", "run.kernels.tag": "fx40", "run.models": ["qwen38"]})
     path = tmp_path / "run.yaml"
     path.write_text(text, encoding="utf-8")
@@ -115,22 +116,23 @@ def test_the_filled_template_compiles_and_states_every_default(tmp_path: pathlib
     loaded = compiler.experiment
     assert loaded.scheduler == run_file.Scheduler() and loaded.resources == run_file.Resources()
     assert {dotted for dotted, _ in experiment.config_leaves(loaded.config)} == set(config.FIELDS)
-    assert compiler.changed_config() == []
+    assert {dotted for dotted, _ in compiler.changed_config()} == set(config.FIELDS)
     lines = compile_file(path, tmp_path / "l.sh", tmp_path / "o.yaml").launch_lines()
     assert not [line for line in lines if line.startswith(("SBATCH_", "NICE=", "MAX_NODES=", "HPCAGENT_BENCH_SYSTEM="))]
 
 
-def test_a_file_written_from_the_template_pins_no_config_key(tmp_path: pathlib.Path) -> None:
-    """The overlay carries the config keys whose value differs from config.yaml's, as the launch does, so a file
-    written from the template keeps every experiments.yaml value it leaves alone.
+def test_a_config_key_present_at_its_default_is_explicit(tmp_path: pathlib.Path) -> None:
+    """Presence, not value: a key written at config.yaml's default is pinned over the site/protocol value, so a
+    file can restore that default; the old value-based rule dropped it and let the site's value win.
 
-    Reproducer (dry-run compile of the gh200 example, 2026-12-16): the overlay held every key of the template, and
-    submit.sh pinned each default over the setup env, the base's own values included."""
-    text = run_file.template({"run.base": "experiment", "run.kernels.tag": "fx40", "run.models": ["qwen38"]})
-    path = tmp_path / "run.yaml"
-    path.write_text(text, encoding="utf-8")
+    Reproducer (dry-run compile of the gh200 example, 2026-12-16): the overlay held only the keys differing from
+    config.yaml's defaults, so a key at its default could not be restored over protocol.yaml's line."""
+    default = config.default_value("measurement.repeat")
+    path = write_run(tmp_path, over({"config": {"measurement": {"repeat": default}}}))
     compile_file(path, tmp_path / "l.sh", tmp_path / "o.yaml")
-    assert yaml.safe_load((tmp_path / "o.yaml").read_text(encoding="utf-8"))["config"] == {}
+    assert yaml.safe_load((tmp_path / "o.yaml").read_text(encoding="utf-8"))["config"] == {
+        "measurement": {"repeat": default}
+    }
 
 
 def test_the_template_cli_writes_a_file_and_never_overwrites_one(tmp_path: pathlib.Path) -> None:
@@ -409,13 +411,12 @@ def test_config_keys_land_as_canonical_env_names(tmp_path: pathlib.Path) -> None
     assert doc["config"] == {"measurement": {"repeat": 21}}
 
 
-def test_a_config_key_at_its_default_pins_nothing(tmp_path: pathlib.Path) -> None:
-    """A key the file leaves at config.yaml's default keeps the setup env's value (experiments.yaml)."""
+def test_a_config_key_at_its_default_still_pins(tmp_path: pathlib.Path) -> None:
+    """Presence makes a key explicit: the overlay carries it even at config.yaml's default value."""
     default = config.default_value("measurement.repeat")
-    assert (
-        "HPCAGENT_BENCH_MEASUREMENT_REPEAT"
-        not in compiled(tmp_path, {"config": {"measurement": {"repeat": default}}})[1]
-    )
+    assert compiled(tmp_path, {"config": {"measurement": {"repeat": default}}})[2]["config"] == {
+        "measurement": {"repeat": default}
+    }
 
 
 def test_an_unknown_config_section_is_rejected(tmp_path: pathlib.Path) -> None:
@@ -455,6 +456,16 @@ def test_validate_value_is_the_shared_typed_validator() -> None:
         config.validate_value("measurement.repeat", 0)
 
 
+def test_a_run_file_key_at_its_default_outranks_a_grading_profile(tmp_path: pathlib.Path) -> None:
+    """Presence, not value: a key written at its config.yaml default is explicit, so the profile leaves it alone."""
+    run = tmp_path / "run.json"
+    run.write_text(
+        json.dumps({"config": {"grading": {"profile": "strict"}, "inputs": {"general": False}}}), encoding="utf-8"
+    )
+    resolved = config.resolve(run, config.NO_SCOPE, config.OverrideState(0, ()))
+    assert resolved.inputs.general is False
+
+
 def test_setting_text_keeps_explicit_spellings() -> None:
     assert setting_text("grading.seal", False) == "false"
     assert setting_text("fuzz.size_cap", 0) == "0"
@@ -463,7 +474,7 @@ def test_setting_text_keeps_explicit_spellings() -> None:
 
 
 def test_false_zero_and_null_round_trip(tmp_path: pathlib.Path) -> None:
-    """Each value differs from config.yaml's (a key at its default is not carried), so each one travels."""
+    """A false, a zero and a null travel as themselves rather than being dropped as unset."""
     keys = {"grading": {"seal": False}, "fuzz": {"size_cap": 5}, "statistics": {"equivalence_margin_rate": None}}
     _, text, doc = compiled(tmp_path, {"config": keys})
     env = launch_env_of(text)

@@ -361,18 +361,18 @@ def run_leaves(tree: Mapping[str, Any], prefix: str = "") -> Iterator[tuple[str,
 def resolve(run: pathlib.Path | None, scope: ScopeState, overrides: OverrideState) -> Settings:
     """The :class:`Settings` of one (run file, scope, override version) state.
 
-    A key counts as set explicitly when the scope or an override sets it, or the run file sets it to a value other
-    than config.yaml's; the grading profile fills its keys except those."""
+    A key counts as explicit when the run file names it (whatever its value: a file can restore a config.yaml
+    default over a site or protocol value), or when the scope or an override sets it; the grading profile fills only
+    the keys none of them names."""
     tree = copy.deepcopy(yaml_defaults())
     explicit: list[str] = []
     for dotted, value in run_leaves(run_config(run) if run is not None else {}):
         nest(tree, dotted, value)
         try:
-            valid = validate_value(dotted, value)
+            validate_value(dotted, value)
         except ValidationError as exc:
             raise ValueError(f"run file {run}: config.{dotted}: {exc}") from exc
-        if valid != default_value(dotted):
-            explicit.append(dotted)
+        explicit.append(dotted)
     for dotted, value in (*scope.items, *overrides.items):
         nest(tree, dotted, value)
         explicit.append(dotted)
