@@ -86,7 +86,7 @@ def test_an_allocation_split_unevenly_over_two_sockets_is_refused(
     """Reproducer: 48 Slurm cores split 40 + 8 over two sockets made two slots of 40 and 8 cores, while the build
     baked in 48 // 2 = 24 threads, so the 8-core slot timed 3x oversubscribed."""
     fake_numa(monkeypatch, tmp_path, [list(range(40)), list(range(64, 72))])
-    with pytest.raises(RuntimeError, match=r"unequal size \(40, 8 CPUs\).*JUDGE_CPU_SLOTS_PER_NODE=1"):
+    with pytest.raises(RuntimeError, match=r"unequal size \(40, 8 CPUs\).*judge.cpu_slots_per_node: 1"):
         js.node_numa_domains()
 
 

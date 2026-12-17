@@ -16,8 +16,9 @@ import pydantic
 import pytest
 from hpcagent_agent.harness import runner_common as runner_common_module
 
-from hpcagent_bench import paths
+from hpcagent_bench import config, paths
 from hpcagent_bench.harness.agent import anthropic_usage, http_chat_json
+from tests.conftest import RunFileWriter
 from tests.env_render import rendered
 from tests.fresh_module import fresh
 
@@ -229,32 +230,36 @@ def test_the_shell_block_is_shell_safe_and_holds_no_key(service: types.ModuleTyp
 
 
 def test_a_tls_service_under_a_closed_agent_network_is_refused_at_launch_with_the_override(
-    service: types.ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    service: types.ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    run_config: RunFileWriter,
 ) -> None:
     """The default agent network (``agent.network: none``) relays plain http endpoints only. A hosted service is
     https, so its agents would have no model: the launcher says so on the batch host, with the line that opens it."""
     setup = openai_setup()
+    closed = {**setup, config.RUN_ENV: str(run_config({"agent.network": "none"}))}
     with pytest.raises(SystemExit) as refused:
-        service.check_network(service.from_environ(setup), setup)
+        service.check_network(service.from_environ(setup), closed)
     message = str(refused.value)
     assert "'https://api.openai.com/v1'" in message
-    assert "HPCAGENT_BENCH_AGENT_NETWORK=none (agent.network)" in message
-    assert "add the one line HPCAGENT_BENCH_AGENT_NETWORK=open" in message
+    assert "agent.network=none gives each agent a network of its own" in message
+    assert "add the one line agent.network: open to its experiment file" in message
     assert message.endswith("Refusing to launch.")
-    service.check_network(service.from_environ(setup), {**setup, "HPCAGENT_BENCH_AGENT_NETWORK": "open"})
-    gateway = {**setup, "INFERENCE_SERVICE_BASE_URL": "http://gw:4000/v1"}
+    opened = {**setup, config.RUN_ENV: str(run_config({"agent.network": "open"}))}
+    service.check_network(service.from_environ(setup), opened)
+    gateway = {**closed, "INFERENCE_SERVICE_BASE_URL": "http://gw:4000/v1"}
     service.check_network(service.from_environ(gateway), gateway)
-    with pytest.raises(SystemExit, match="closed"):
-        service.check_network(service.from_environ(setup), {**setup, "HPCAGENT_BENCH_AGENT_NETWORK": "closed"})
     # The flag the launcher passes; a setup that serves its own model is not asked.
-    for name in [key for key in os.environ if key.startswith(("INFERENCE_", "HPCAGENT_BENCH_AGENT_NETWORK"))]:
+    for name in [key for key in os.environ if key.startswith("INFERENCE_")]:
         monkeypatch.delenv(name)
+    run_config({"agent.network": "none"})
     assert service.main(["--check-network"]) == 0
     for key, value in setup.items():
         monkeypatch.setenv(key, value)
     with pytest.raises(SystemExit, match="Refusing to launch"):
         service.main(["--check-network"])
-    monkeypatch.setenv("HPCAGENT_BENCH_AGENT_NETWORK", "open")
+    run_config({"agent.network": "open"})
     assert service.main(["--check-network"]) == 0
     assert capsys.readouterr().out == ""
 
@@ -495,7 +500,9 @@ def test_a_service_setup_writes_no_key_into_the_usage_file(
 
 
 @pytest.mark.parametrize("name", ["oss120bgateway"])
-def test_every_example_setup_resolves_when_its_key_is_set(service: types.ModuleType, name: str) -> None:
+def test_every_example_setup_resolves_when_its_key_is_set(
+    service: types.ModuleType, run_config: RunFileWriter, name: str
+) -> None:
     """Each shipped example must be a WORKING setup, not a template: reading its env plus the one variable it names
     has to produce a resolved service."""
     text = rendered(f"experiment:{name}")
@@ -505,8 +512,9 @@ def test_every_example_setup_resolves_when_its_key_is_set(service: types.ModuleT
     resolved = service.from_environ(setup)
     assert resolved.tier
     assert SECRET not in service.shell_block(service.launcher_env(resolved))
-    # A hosted example launches as shipped: its https endpoint passes the agent-network check.
-    service.check_network(resolved, setup)
+    # A hosted example launches as shipped: its https endpoint passes the agent-network check under its own policy.
+    policy = {"agent.network": setup[config.env_name("agent.network")]}
+    service.check_network(resolved, {**setup, config.RUN_ENV: str(run_config(policy))})
 
 
 def test_a_service_setup_never_leaks_its_key_into_the_staged_setup_env() -> None:
