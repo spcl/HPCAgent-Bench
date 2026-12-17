@@ -478,14 +478,23 @@ def test_the_job_stops_its_agents_a_reserve_before_its_end(left_s: int, stopped:
 
 @pytest.mark.skipif(shutil.which("taskset") is None, reason="needs taskset to own one CPU")
 def test_a_role_step_derives_its_thread_limit_from_the_cores_it_owns() -> None:
-    """srun --export=ALL hands a role step the batch shell's whole-node OMP_THREAD_LIMIT; a judge owning 24 cores
-    must clamp at 24, not at the node's 192, or a 4 * omp_get_num_procs() team is not clamped."""
-    block = lines_between(CLUSTER / "run_cluster.sh", "ulimit -s ", "export OMP_THREAD_LIMIT=")
-    script = f'{block}\necho "${{OMP_THREAD_LIMIT}}"'
-    role = bash(f"exec taskset -c 0 bash -c {quote(script)} script --judge-node", env={"OMP_THREAD_LIMIT": "192"})
+    """srun --export=ALL hands a role step the batch shell's whole-node OMP_THREAD_LIMIT; a judge owning one core
+    must clamp at one, not at the node's 192. Both values come from flags.openmp_launch_env(), never a shell copy."""
+    block = lines_between(CLUSTER / "run_cluster.sh", "ulimit -s ", "# Every role re-enters")
+    script = (
+        f'. {quote(str(paths.ROOT / "helpers" / "scripts" / "site_env.sh"))}\n'
+        f'{block}\necho "${{OMP_THREAD_LIMIT}}"'
+    )
+    env = {
+        "OMP_THREAD_LIMIT": "192",
+        "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
+        "PYTHONPATH": str(paths.ROOT),
+    }
+    role = bash(f"exec taskset -c 0 bash -c {quote(script)} script --judge-node", env=env)
     assert role.returncode == 0, role.stderr
-    assert role.stdout.strip() == "1"
-    batch = bash(f"exec taskset -c 0 bash -c {quote(script)} script", env={"OMP_THREAD_LIMIT": "192"})
+    assert role.stdout.strip() == "1", role.stdout
+    batch = bash(f"exec taskset -c 0 bash -c {quote(script)} script", env=env)
+    assert batch.returncode == 0, batch.stderr
     assert batch.stdout.strip() == "192", "the batch shell keeps a limit its launcher set"
 
 
@@ -501,6 +510,52 @@ def test_serve_only_reads_the_agents_readiness_key_first() -> None:
     assert (
         bash(f'{line}\necho "${{READY_TIMEOUT}}"', env={"VLLM_READY_TIMEOUT_SECONDS": "3600"}).stdout.strip() == "3600"
     )
+
+
+@pytest.mark.parametrize(
+    ("nodes", "replicas", "mode", "endpoints"),
+    [("8", "2", "pp", ["n0", "n4"]), ("4", "1", "pp", ["n0"]), ("2", "1", "replicas", ["n0", "n1"])],
+)
+def test_serve_only_uses_the_staging_stride_rule(nodes: str, replicas: str, mode: str, endpoints: list[str]) -> None:
+    """serve-only used to divide by INFERENCE_REPLICAS with no check (0 divides by zero) and publish wrong
+    endpoints. It now calls the same validator staging and run_cluster.sh call."""
+    block = lines_between(CLUSTER / "serve-only.sbatch", "validate_replica_stride ", '[[ "${ACCESS}" != alps ]]')
+    script = (
+        f'set -euo pipefail\n. {quote(str(CLUSTER / "setup_nodes.sh"))}\n'
+        f'nodes=(n0 n1 n2 n3 n4 n5 n6 n7)\nINFERENCE_NODES={nodes}\n'
+        f'{block}\nprintf "%s\\n" "${{endpoints[@]}}"'
+    )
+    done = bash(
+        script,
+        env={
+            "INFERENCE_REPLICAS": replicas, "INFERENCE_MODE": mode, "VLLM_PORT": "8000",
+            "ACCESS": "open", "RUN_DIR": "/tmp",
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == [f"http://{node}:8000/v1" for node in endpoints]
+
+
+@pytest.mark.parametrize(("replicas", "mode"), [("0", "pp"), ("3", "pp"), ("2", "replicas")])
+def test_serve_only_refuses_a_replica_stride_the_stager_would_refuse(replicas: str, mode: str) -> None:
+    """An invalid replica count stops before any endpoint is published, naming the value and the rule."""
+    block = lines_between(CLUSTER / "serve-only.sbatch", "validate_replica_stride ", '[[ "${ACCESS}" != alps ]]')
+    script = (
+        f'set -euo pipefail\n. {quote(str(CLUSTER / "setup_nodes.sh"))}\n'
+        f'nodes=(n0 n1 n2 n3 n4 n5 n6 n7)\nINFERENCE_NODES=8\n{block}'
+    )
+    done = bash(script, env={"INFERENCE_REPLICAS": replicas, "INFERENCE_MODE": mode, "ACCESS": "open"})
+    assert done.returncode == 2
+    assert "INFERENCE_REPLICAS" in done.stderr, done.stderr
+
+
+@pytest.mark.parametrize("script", ["services.sbatch", "run_cluster.sh"])
+def test_role_keys_are_required_not_defaulted_in_the_shell(script: str) -> None:
+    """env_spec/protocol.yaml is the only default source: a staged env missing a role key must stop the
+    job instead of silently allocating 2/1/1 nodes."""
+    text = (CLUSTER / script).read_text()
+    for key in ("INFERENCE_NODES", "AGENT_NODES", "JUDGE_NODES"):
+        assert f'{key}="${{{key}:?' in text, f"{script} no longer requires {key}"
 
 
 def test_a_second_gang_job_on_one_out_dir_names_every_file_by_its_gang_offset() -> None:
@@ -616,7 +671,7 @@ def test_pipeline_replicas_must_divide_the_inference_nodes(nodes: str, replicas:
     """INFERENCE_REPLICAS splits a pp setup's nodes into equal pipelines; anything else stops the job before a step."""
     block = lines_between(RUN_CLUSTER, 'INFERENCE_REPLICAS="${INFERENCE_REPLICAS:-1}"', "fi")
     env = {"INFERENCE_NODES": nodes, "INFERENCE_REPLICAS": replicas, "INFERENCE_MODE": mode}
-    done = bash(f"set -euo pipefail\n{block}", env=env)
+    done = bash(f'set -euo pipefail\n. {quote(str(CLUSTER / "setup_nodes.sh"))}\n{block}', env=env)
     assert done.returncode == (2 if refused else 0), done.stderr
 
 

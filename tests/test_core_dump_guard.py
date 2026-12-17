@@ -176,23 +176,26 @@ def test_a_grading_child_of_a_core_keeping_judge_still_dumps_nothing() -> None:
     assert judge_core_limits({core_dumps.JUDGE: "1"})[2] == 0
 
 
-FLOORED = ["hpcagent_bench/cluster/run_cluster.sh"]
-
-
-@pytest.mark.parametrize("script", FLOORED)
-@pytest.mark.parametrize(("flag", "hard_is_zero"), [("", True), ("1", False)], ids=["floor", "judge-setup"])
-def test_the_shell_floor_leaves_the_hard_limit_only_for_a_judge_core_setup(
-    script: str, flag: str, hard_is_zero: bool
-) -> None:
-    """``ulimit -c 0`` sets BOTH limits, after which nothing below can raise its own. Every script on the judge's
-    launch path must floor the soft limit alone on a judge-core setup."""
-    text = (paths.ROOT / script).read_text()
-    (guard,) = [line for line in text.splitlines() if line.startswith("if [[") and "ulimit" in line]
+def test_the_sourced_floor_leaves_the_hard_limit_for_a_judge_core_setup() -> None:
+    """``ulimit -c 0`` sets BOTH limits, after which nothing below can raise its own. site_dir.sh used to do that
+    after site_env.sh's soft floor, so a judge-core setup lost its dump. Sourcing site_env.sh must floor only soft."""
+    probe = (
+        "ulimit -H -c 1024\n"
+        f'. {paths.ROOT}/helpers/scripts/site_env.sh\n'
+        'printf "%s %s\\n" "$(ulimit -H -c)" "$(ulimit -S -c)"'
+    )
     done = subprocess.run(
-        ["bash", "-c", f"{guard}; ulimit -H -c"],
+        ["bash", "-c", probe],
         capture_output=True,
         text=True,
-        env=dict(os.environ, **{core_dumps.JUDGE: flag}),
+        env=dict(os.environ, **{core_dumps.JUDGE: "1"}),
         check=True,
     )
-    assert (done.stdout.strip() == "0") == hard_is_zero, done.stdout
+    assert done.stdout.split() == ["1024", "0"], done.stdout
+
+
+def test_a_launcher_that_sources_the_one_floor_is_guarded(tmp_path: pathlib.Path) -> None:
+    """The checker accepts the sourced floor, so launchers need no second `ulimit -c` of their own."""
+    launcher = tmp_path / "launcher.sh"
+    launcher.write_text(f'#!/usr/bin/env bash\nset -euo pipefail\n. {paths.ROOT}/helpers/scripts/site_dir.sh\n')
+    assert checker_rc(launcher) == 0

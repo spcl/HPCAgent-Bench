@@ -230,7 +230,12 @@ def image_partition(script: pathlib.Path, script_args: Sequence[str], environ: M
         env=dict(environ),
         check=False,
     )
-    return done.stdout.strip() if done.returncode == 0 else ""
+    if done.returncode != 0:
+        raise SystemExit(
+            f"job submit: ce_image {role} partition in {images_env} failed ({done.returncode}): "
+            f"{done.stderr.strip() or 'no stderr'}; the role's partition cannot be derived"
+        )
+    return done.stdout.strip()
 
 
 def choose_system(

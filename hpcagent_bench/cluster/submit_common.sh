@@ -4,8 +4,7 @@
 # submit.sh's plumbing: stage a setup's env from its experiments.yaml base, then report (SUBMITTING=0) or
 # submit as services.sbatch's argument. Sourced; the caller sourced setup_nodes.sh and pin_env_kv.sh.
 
-# Slurm propagates the submitter's core limit, so set the floor here.
-ulimit -c 0
+# The soft core floor comes from site_dir.sh (site_env.sh's core_floor), sourced below.
 CLUSTER_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SUBMIT_REPO_DIR="$(cd -- "${CLUSTER_DIR}/../.." && pwd)"
 . "${SUBMIT_REPO_DIR}/helpers/scripts/site_dir.sh"
@@ -146,8 +145,10 @@ job_walltime() {
 }
 # base_limit <base> <KEY> -> <KEY>'s value in <base>; refuse a base that sets none.
 base_limit() {
-    local configured
-    configured="$(render_env "$1" | grep -oP "^$2=\K[0-9]+" || true)"
+    local configured rc
+    configured="$(render_env "$1" | grep -oP "^$2=\K[0-9]+")"; rc=$?
+    # grep's 1 is a clean no-match; anything else (a broken render or an unreadable pipe) is an error.
+    (( rc == 0 || rc == 1 )) || { echo "base_limit: grep failed reading $2 from $1 (exit ${rc})" >&2; return 2; }
     [[ -n "${configured}" ]] || { echo "base_limit: $1 sets no $2" >&2; return 2; }
     printf '%s\n' "${configured}"
 }
@@ -161,16 +162,17 @@ setup_file_suffix() {
 # refuse_if_queue_references <env-path> [problems-path]
 # Refuse when a pending/running job of this user reads <env-path> as CLUSTER_ENV_FILE or <problems-path> as
 # its PROBLEMS_FILE (from sacct SubmitLine), since files are written before sbatch even on a dry run.
-# A failing squeue/sacct leaves the check undone and says so.
+# A failing squeue/sacct refuses the write: an unchecked queue cannot be treated as an empty one.
 refuse_if_queue_references() {
-    local env_path="$1" problems_path="${2:-}" jids jid cef pf lines="" unchecked
-    unchecked="NOT checking whether a queued job reads ${env_path}"
+    local env_path="$1" problems_path="${2:-}" jids jid cef pf lines="" refusal
+    refusal="refusing to write ${env_path} (a queued job may read it)"
+    # No Slurm on this host at all: there is no queue of this user's jobs to read, so nothing to refuse.
     command -v squeue >/dev/null 2>&1 || return 0
-    jids=$(squeue -u "${USER:-$(id -un)}" -h -t PENDING,RUNNING -o '%i' 2>/dev/null) \
-        || echo "refuse_if_queue_references: squeue failed; ${unchecked}" >&2
+    jids=$(squeue -u "${USER:-$(id -un)}" -h -t PENDING,RUNNING -o '%i' 2>&1) \
+        || { echo "refuse_if_queue_references: squeue failed; ${refusal}: ${jids}" >&2; return 2; }
     [[ -n "${jids}" ]] || return 0
-    lines=$(sacct -j "$(paste -sd, - <<<"${jids}")" -X -P -o JobID,SubmitLine --noheader 2>/dev/null) \
-        || echo "refuse_if_queue_references: sacct failed; ${unchecked}" >&2
+    lines=$(sacct -j "$(paste -sd, - <<<"${jids}")" -X -P -o JobID,SubmitLine --noheader 2>&1) \
+        || { echo "refuse_if_queue_references: sacct failed; ${refusal}: ${lines}" >&2; return 2; }
     while IFS='|' read -r jid cef; do
         [[ -n "${jid}" && -n "${cef}" ]] || continue
         if [[ "${cef}" == "${env_path}" ]]; then
@@ -326,7 +328,7 @@ job_code_tree() {
     [[ "$(git -C "${checkout}" rev-parse --show-toplevel 2>/dev/null)" -ef "${checkout}" ]] || return 0
     refuse_unready_checkout "${checkout}" || return 2
     commit="$(env_value "$2" HPCAGENT_BENCH_RECORD_COMMIT)"
-    gc_code_trees "${checkout}"
+    gc_code_trees "${checkout}" || return 2
     freeze_code_tree "${checkout}" "${commit:-HEAD}"
 }
 

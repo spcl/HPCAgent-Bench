@@ -123,14 +123,18 @@ def test_gc_removes_only_trees_no_queued_job_runs(
     tmp_path: pathlib.Path, named: bool, grace: str, kept: bool, readable: bool
 ) -> None:
     """The scratch inode quota holds a few trees: one no PENDING or RUNNING job runs (squeue's command) goes, once
-    past its grace period (a submission that just froze it has not reached the queue yet)."""
+    past its grace period (a submission that just froze it has not reached the queue yet). An unreadable queue is
+    never an empty one: GC is skipped, with a message naming squeue and the stale trees it kept."""
     live = checkout(tmp_path)
     tree = pathlib.Path(run(tmp_path, f"freeze_code_tree {live} HEAD").stdout.strip())
     command = f"{tree}/hpcagent_bench/cluster/services.sbatch /x/.rendered/a.env" if named else "/other/job.sh"
     if not readable:
         command = "UNREADABLE"
     done = run(tmp_path, f"gc_code_trees {live}", QUEUED_COMMANDS=command, CODE_TREE_GRACE_MINUTES=grace)
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == (2 if not readable else 0), done.stderr
+    if not readable:
+        assert "gc_code_trees: squeue failed" in done.stderr
+        assert "stale frozen trees are kept" in done.stderr
     assert tree.exists() is kept
     assert (tree.name in git(live, "worktree", "list")) is kept
 

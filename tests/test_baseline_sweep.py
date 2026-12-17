@@ -58,6 +58,12 @@ KILLED_CLI = (
     "os.kill(os.getpid(), signal.SIGKILL)\n"
 )
 
+#: A ``run-framework`` that fails for a reason other than a timeout or a signal.
+EXITING_CLI = (
+    "import sys\n\nif sys.argv[1:2] == ['preflight']:\n    raise SystemExit(0)\n"
+    "print('a normal failure', file=sys.stderr)\nraise SystemExit(3)\n"
+)
+
 RLIMIT_CLI = (
     "import resource\n\n"
     "data_soft, data_hard = resource.getrlimit(resource.RLIMIT_DATA)\n"
@@ -139,6 +145,25 @@ def test_slots_claiming_one_queue_time_every_kernel_once(tmp_path: pathlib.Path)
     assert sorted(path.name for path in claims.iterdir()) == ["a", "b", "c"]
 
 
+def test_begin_refuses_a_claims_directory_it_cannot_clear(tmp_path: pathlib.Path) -> None:
+    """An uncleared claims dir makes every kernel look claimed by an earlier attempt: the phase would pass
+    having timed nothing. A failed removal refuses the column with the path and the reason named."""
+    sweep = sweep_of(tmp_path, stub_checkout(tmp_path, WRITING_CLI), ("a",))
+    claims = baseline.claims_dir(sweep, baseline.Phase.RUN)
+    claims.mkdir(parents=True)
+    real_rmtree = shutil.rmtree
+
+    def refuse(path: pathlib.Path, *args: object, **kwargs: object) -> None:
+        if path == claims:
+            raise OSError("read-only scratch")
+        real_rmtree(path, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(baseline.shutil, "rmtree", refuse)
+        with pytest.raises(SystemExit, match=r"could not clear .*\(read-only scratch\)"):
+            baseline.begin(sweep)
+
+
 def test_begin_drops_an_earlier_attempts_claims(tmp_path: pathlib.Path) -> None:
     """A rerun of the column in the same job must not read its kernels as taken."""
     sweep = sweep_of(tmp_path, stub_checkout(tmp_path, WRITING_CLI), ("a",))
@@ -197,6 +222,24 @@ def test_a_kernel_killed_by_a_signal_gets_a_crash_row_not_a_silent_gap(
     assert "1 rows -- 0 ok, 0 unsupported, 0 tool-missing, 1 crashed, 0 failed-in-column, 1 nonzero-exit" in (
         capsys.readouterr().out
     )
+
+
+def test_a_non_timeout_failure_gets_an_error_row(tmp_path: pathlib.Path) -> None:
+    """A plain nonzero exit is as much a gap as a timeout: the kernel must be a row with its reason."""
+    sweep = sweep_of(tmp_path, stub_checkout(tmp_path, EXITING_CLI), ("onlykernel",), managed=False)
+    assert baseline.run(sweep, jobs.Rank(0, 1)) == 0
+    row = canon_rows(sweep)["onlykernel"]
+    assert (row["status"], row["failure"]) == ("crash", "error")
+    assert "run-framework exited 3" in str(row["error"])
+
+
+def test_a_missing_image_interpreter_refuses_instead_of_timing_a_host_python(tmp_path: pathlib.Path) -> None:
+    """The launch hook names the image interpreter; falling back to the host's would time another Python."""
+    opt = stub_checkout(tmp_path, WRITING_CLI)
+    sweep = sweep_of(tmp_path, opt, ("a",))
+    sweep.environ.pop("HPCAGENT_BENCH_IMAGE_PYTHON")
+    with pytest.raises(SystemExit, match="HPCAGENT_BENCH_IMAGE_PYTHON is unset"):
+        baseline.run(sweep, jobs.Rank(0, 1))
 
 
 @pytest.mark.parametrize(
