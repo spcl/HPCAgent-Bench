@@ -213,7 +213,8 @@ class Run(Strict):
     setup_suffix: StrictStr = ""
     #: A control that loads the form libraries of this packet; empty: none.
     libraries_of: StrictStr = ""
-    #: The pins file of the user plugins; a relative path starts at the experiments directory. Empty: none.
+    #: The pins file of the user plugins, or a plugin folder holding plugin.yaml; a relative path starts at the
+    #: experiments directory. Empty: none.
     plugins: StrictStr = ""
     #: The endpoint.json of a keyed server another job runs (serve-only.sbatch ACCESS=alps), which the agents call in
     #: place of a server of the setup's own; an absolute path. Empty: the setup serves its model or calls its service.

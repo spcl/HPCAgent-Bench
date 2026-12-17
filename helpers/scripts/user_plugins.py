@@ -26,22 +26,37 @@ PYPI_JSON = "https://pypi.org/pypi/{package}/json"
 
 
 class Pin(pydantic.BaseModel):
-    """One plugin's pin: a release (``version``) or a commit of a repository, and the plugin folder inside it."""
+    """One plugin's pin: a release (``version``), a commit of a repository, or a workspace ``path`` holding
+    ``plugin.yaml``. The last is recorded by :func:`hpcagent_bench.plugins.provenance` (its folder digest); no
+    publishing is needed."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
     #: The PyPI distribution (``bump`` asks PyPI for its newest release).
-    package: str = pydantic.Field(min_length=1)
+    package: str | None = pydantic.Field(default=None, min_length=1)
     version: str | None = pydantic.Field(default=None, min_length=1)
     repository: str | None = pydantic.Field(default=None, min_length=1)
     commit: str | None = pydantic.Field(default=None, min_length=1)
-    #: The plugin folder inside the sdist or the clone.
-    folder: str = pydantic.Field(min_length=1)
+    #: A folder of the workspace, relative to the pins file, holding ``plugin.yaml``.
+    path: str | None = pydantic.Field(default=None, min_length=1)
+    #: The plugin folder inside the sdist or the clone; a path pin names the folder itself.
+    folder: str = pydantic.Field(default="", min_length=1)
+
+    @pydantic.model_validator(mode="before")
+    @classmethod
+    def published_needs_folder(cls, data: object) -> object:
+        if isinstance(data, dict) and "path" not in data and "folder" not in data:
+            return {**data, "folder": ""}  # reports the missing folder on this pin, not on the whole file
+        return data
 
     @pydantic.model_validator(mode="after")
-    def release_or_commit(self) -> "Pin":
+    def release_commit_or_path(self) -> "Pin":
+        if self.path is not None:
+            if self.version is not None or self.repository is not None or self.commit is not None:
+                raise ValueError("a workspace path pin names no version, repository or commit")
+            return self
         if self.version is None and (self.repository is None or self.commit is None):
-            raise ValueError("a pin names a version, or the repository and the commit of a plugin without a release")
+            raise ValueError("a pin names a version, the repository and commit, or a workspace path")
         if self.version is not None and (self.repository is not None or self.commit is not None):
             raise ValueError("a pin names a version or a repository and commit, not both")
         return self
@@ -59,6 +74,11 @@ def git(*args: str, cwd: pathlib.Path | None = None) -> str:
 
 
 def all_pins(pins_file: pathlib.Path) -> dict[str, Pin]:
+    """The pins file, or a plugin folder named directly by ``run.plugins`` (one path pin to itself)."""
+    if pins_file.is_dir():
+        if not (pins_file / "plugin.yaml").is_file():
+            raise SystemExit(f"{pins_file}: no pins file and no plugin.yaml")
+        return {pins_file.name: Pin(path=".")}
     return yaml_file.load(pins_file, PINS_FILE)
 
 
@@ -123,6 +143,12 @@ def checkout(pins_file: pathlib.Path, dest: pathlib.Path, names: list[str]) -> s
     folders: list[str] = []
     for name, pin in pins(pins_file, names).items():
         repo = dest / name
+        if pin.path is not None:
+            folder = (pins_file.parent / pin.path).resolve()
+            if not (folder / "plugin.yaml").is_file():
+                raise SystemExit(f"{folder}: path pin {name!r} has no plugin.yaml")
+            folders.append(str(folder))
+            continue
         if pin.version is not None:
             root = unpack_release(repo, pin.package, pin.version)
         else:
@@ -154,9 +180,14 @@ def write_pins(pins_file: pathlib.Path, plugins: dict[str, Pin]) -> None:
 
 
 def bump(pins_file: pathlib.Path, names: list[str]) -> None:
+    if pins_file.is_dir():
+        raise SystemExit(f"{pins_file}: a plugin folder has no pins to bump")
     plugins = all_pins(pins_file)
     for name in pins(pins_file, names):
         pin = plugins[name]
+        if pin.path is not None:
+            print(f"{name}: workspace path pin {pin.path!r}; no release to bump")
+            continue
         version = newest_version(pin.package)
         if version is None:
             print(f"{name}: PyPI has no {pin.package} release; keeps {pin.version or pin.commit}")

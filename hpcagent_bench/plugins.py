@@ -236,11 +236,16 @@ def packet_phase(route: str, name: str, mode: Mode, phase: PhaseBlock) -> Packet
 def register_packets(found: tuple[Plugin, ...]) -> None:
     """Add plugin packets to the vocabulary after validating all; collisions raise."""
     shipped_pages = skill_packets.shipped_pages()
-    blocks = [
-        (plugin, key, block)
-        for plugin in found
-        for key, block in skill_packets.validated(plugin.manifest.packets, f"plugin {plugin.name!r}").items()
-    ]
+    # A plugin's own tables win over other sources; then earlier plugins in registration order, then shipped packets.
+    bases = dict(skill_packets.SHIPPED_TABLES)
+    blocks: list[tuple[Plugin, str, PacketTable]] = []
+    for plugin in found:
+        tables = plugin.manifest.packets
+        blocks += [
+            (plugin, key, block)
+            for key, block in skill_packets.validated(tables, f"plugin {plugin.name!r}", bases).items()
+        ]
+        bases.update(tables)
     for plugin in found:
         hidden = sorted({path.parent.name for path in (plugin.root / "skills").glob("*/SKILL.md")} & shipped_pages)
         if hidden:
