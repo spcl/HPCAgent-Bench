@@ -65,21 +65,20 @@ def test_the_install_command_runs_in_its_root_with_the_interpreter_and_root_fill
     assert pathlib.Path(root).name == tmp_path.name and pathlib.Path(root) != tmp_path, "a writable copy of the root"
 
 
-def test_the_fingerprint_follows_the_plugin_sources(tmp_path: pathlib.Path) -> None:
+def test_the_plugin_digest_follows_the_sources_a_copy_takes(tmp_path: pathlib.Path) -> None:
+    """The recorded ``name:sha256`` follows what an install copy takes, and nothing it leaves out: the launch venv's
+    own key is derived by its hook from the same mounted sources."""
     folder = plugin_folder(tmp_path, "probe", install_block({"root": "../..", "command": ["{python}", "-V"]}))
-    found = agent_plugins.find([folder])
-    before = plugins.fingerprint(found)
+    (folder / "module.py").write_text("changed = True\n")
+    before = agent_plugins.digest.__wrapped__(folder)
 
-    (tmp_path / "module.py").write_text("changed = True\n")
+    (folder / "module.py").write_text("changed = False\n")
 
-    assert plugins.fingerprint(found) != before
-    changed = plugins.fingerprint(found)
-    (tmp_path / ".venv").mkdir()
-    (tmp_path / ".venv" / "lib.py").write_text("ignored = True\n")
-    assert plugins.fingerprint(found) == changed, "what the install copy leaves out is not fingerprinted"
-    assert plugins.fingerprint(
-        agent_plugins.find([plugin_folder(tmp_path / "other", "plain", "")])
-    ) == plugins.fingerprint(())
+    assert agent_plugins.digest.__wrapped__(folder) != before
+    changed = agent_plugins.digest.__wrapped__(folder)
+    (folder / ".venv").mkdir()
+    (folder / ".venv" / "lib.py").write_text("ignored = True\n")
+    assert agent_plugins.digest.__wrapped__(folder) == changed
 
 
 def test_a_failing_install_command_names_its_plugin(tmp_path: pathlib.Path) -> None:

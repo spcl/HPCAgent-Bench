@@ -61,6 +61,9 @@ first. `plugins/autokernel` is the small example; tactics (`dace-tactics` on PyP
 
 ## Layout
 
+The `plugin.yaml` keys are exactly `Manifest.model_fields` (`hpcagent_agent.plugins.Manifest`); an unknown key is
+refused, and the nested `packets`, `phases` and `flavors` blocks are validated by field and key when the file is read.
+
 ```
 my_plugin/
   plugin.yaml              # everything the plugin declares: phases, packets, flavors, harnesses, overrides,
@@ -602,8 +605,9 @@ the pins the benchmark owns, and a plugin's own pin of `hpcagent_bench` must not
 On the cluster the launcher binds a plugin's `root` (not only its folder) for each role that runs its install; an agent
 of a judge-only plugin gets the folder alone, so the rest of the repository stays out of its reach. Each image's launch
 venv runs the install per role (`python -m hpcagent_agent.plugins install --role <role>`, from
-`containers/images/lib/launch_venv.sh`) right after its `uv sync`. The plugins' sources are part of that venv's cache
-key (`python -m hpcagent_bench.plugins fingerprint`), so a changed plugin gets a fresh venv.
+`containers/images/lib/launch_venv.sh`) right after its `uv sync`. The plugins' mounted sources are part of that
+venv's cache key (the hook hashes the files under `/opt/hpcagent-bench-plugins`), so a changed plugin gets a fresh
+venv.
 
 A results row (`setups.plugins`) records each plugin its setup uses as `name:<digest>`: the plugins that declare a
 packet the setup reaches, its harness or the flavor it runs, and the plugins whose `hooks` `job_init` **succeeded**

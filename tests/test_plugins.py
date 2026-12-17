@@ -618,6 +618,57 @@ def test_check_names_a_missing_benchmark_folder(tmp_path: pathlib.Path) -> None:
     assert any("benchmarks: no folder absent" in failure for failure in plugins.launch_failures(found[0], found))
 
 
+def test_roots_verbose_shows_the_manifest_description() -> None:
+    """``Manifest.description`` has a production consumer: a reader of the resolved list can tell what each plugin is."""
+    done = subprocess.run(
+        [sys.executable, "-m", "hpcagent_bench.plugins", "roots", "--verbose"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr
+    described = done.stdout.splitlines()
+    assert len(described) == 2
+    assert [line.split(": ", 1)[0].rsplit("/", 1)[-1] for line in described] == ["autokernel", "optimas"]
+    assert all(": " in line for line in described)
+
+
+def test_a_bad_nested_block_is_refused_by_field_and_key_at_read_time(tmp_path: pathlib.Path) -> None:
+    """A typo inside packets/phases/flavors is a manifest error naming the block, not a judge launch failure."""
+    folder = tmp_path / "nested"
+    folder.mkdir()
+    (folder / "plugin.yaml").write_text(
+        "name: nested\n"
+        "packets:\n  bad: {name: Bad, tools: oops}\n"
+        "phases:\n  one: {title: One, summary: S, unknown: x}\n"
+        "flavors:\n  f: {name: F, full_name: Full, optimizer: 'x.y:Z'}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="packets.bad"):
+        worktree_agent().read(folder)
+    manifest = folder / "plugin.yaml"
+    manifest.write_text("name: nested\nphases:\n  one: {title: One, summary: S, unknown: x}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="phases.one"):
+        worktree_agent().read(folder)
+    manifest.write_text(
+        "name: nested\nflavors:\n  f: {name: F, full_name: Full, optimizer: 'x.y:Z'}\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="flavors.f"):
+        worktree_agent().read(folder)
+
+
+def test_a_route_module_without_an_api_pin_is_refused(tmp_path: pathlib.Path) -> None:
+    folder = tmp_path / "routed"
+    (folder / "routes").mkdir(parents=True)
+    (folder / "routes" / "probe.py").write_text("", encoding="utf-8")
+    (folder / "plugin.yaml").write_text("name: routed\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="api: required"):
+        worktree_agent().read(folder)
+    (folder / "plugin.yaml").write_text("name: routed\napi: 1\n", encoding="utf-8")
+    assert worktree_agent().read(folder).manifest.api == 1
+
+
 def test_two_plugins_cannot_ship_the_same_override(tmp_path: pathlib.Path) -> None:
     """A duplicate override would be a silent last-wins registration; ``find`` refuses it by name, like a page."""
     first, second = write_plugin(tmp_path, "first"), write_plugin(tmp_path, "second")

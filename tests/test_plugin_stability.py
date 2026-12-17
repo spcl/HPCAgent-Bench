@@ -13,6 +13,7 @@ import pathlib
 import subprocess
 import sys
 from collections.abc import Callable
+from types import ModuleType
 from typing import Any
 
 import pydantic
@@ -34,6 +35,29 @@ PINNED: dict[str, tuple[str, ...] | None] = {
     "hpcagent_agent.coded": None,
 }
 SCALARS = (str, int, float, bool, type(None))
+_WORKTREE_AGENT: ModuleType | None = None
+#: Nested plugin.yaml blocks whose real models live outside the agent-side Manifest: they are pinned too, so an
+#: opaque ``dict[str, dict[str, object]]`` cannot hide a narrowing inside them.
+NESTED_MODELS: dict[str, Callable[[], type[pydantic.BaseModel]]] = {
+    "PacketTable": lambda: worktree_agent().PacketTable,
+    "PhaseBlock": lambda: worktree_agent().PhaseBlock,
+    "FlavorBlock": lambda: worktree_agent().FlavorBlock,
+    "TaskManifest": lambda: importlib.import_module("hpcagent_bench.plugin_tasks").TaskManifest,
+    "Pin": lambda: importlib.import_module("helpers.scripts.user_plugins").Pin,
+}
+
+
+def worktree_agent() -> ModuleType:
+    """This checkout's agent-side plugins module: the shared venv's editable install can point at another tree."""
+    global _WORKTREE_AGENT  # noqa: PLW0603 -- one module per process, like the installed one
+    if _WORKTREE_AGENT is None:
+        source = TESTS.parent / "agent" / "hpcagent_agent" / "plugins.py"
+        spec = importlib.util.spec_from_file_location("hpcagent_agent.plugins_from_worktree", source)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _WORKTREE_AGENT = module
+    return _WORKTREE_AGENT
 #: Where a constructor is ours to pin by signature (builtins: a class with no __init__ of its own); a class built by
 #: another package's constructor is pinned by that base.
 OWN_PACKAGES = ("hpcagent_bench", "hpcagent_agent", "builtins")
@@ -87,6 +111,7 @@ def surface() -> dict[str, dict[str, str]]:
         namespace = vars(importlib.import_module(module_name))
         exported = names if names is not None else tuple(namespace["__all__"])
         snapshot[module_name] = {name: fingerprint(namespace[name]) for name in sorted(exported)}
+    snapshot["nested_models"] = {name: fingerprint(model()) for name, model in NESTED_MODELS.items()}
     return {"api_version": {"plugin_api": str(plugin_api.API_VERSION)}, **snapshot}
 
 
@@ -202,8 +227,16 @@ def manifest_problems(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
 
 
 def manifest_schema() -> dict[str, Any]:
-    """The current manifest schema, as plain JSON."""
-    return json.loads(json.dumps(agent_plugins.Manifest.model_json_schema()))
+    """The current manifest schema, as plain JSON, with the nested blocks' schemas inlined: the narrowing check must
+    see inside ``packets``, ``phases``, ``flavors``, task manifests and pins, not just an opaque object."""
+    schema = json.loads(json.dumps(worktree_agent().Manifest.model_json_schema()))
+    defs = schema.setdefault("$defs", {})
+    for name, model in NESTED_MODELS.items():
+        nested = json.loads(json.dumps(model().model_json_schema()))
+        defs.update(nested.get("$defs", {}))
+        definition = nested.get("$defs", {}).get(name, nested)
+        defs[name] = definition
+    return schema
 
 
 def write_snapshots() -> None:

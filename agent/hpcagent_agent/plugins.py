@@ -79,7 +79,6 @@ __all__ = [
     "judge_mcp_settings_of",
     "mcp_launches",
     "packet_tools",
-    "plugin_dirs",
     "plugin_file",
     "read",
     "roots",
@@ -180,6 +179,73 @@ class Override(pydantic.BaseModel):
     build: str = pydantic.Field(pattern=r"^[a-z][a-z0-9_]*(/[\w.-]+)*(\?[\w=&.-]+)?$")
     #: What the agent reads as the tool's description and prompt bullet.
     description: str = pydantic.Field(min_length=1)
+
+
+class PacketTable(pydantic.BaseModel):
+    """The shape of one ``packets.<key>`` table: validated in :class:`Manifest` so a typo names the field and key,
+    before a judge tries to compose it into a packet definition."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
+
+    name: str = pydantic.Field(min_length=1)
+    aliases: tuple[str, ...] = ()
+    extends: str = ""
+    skills: tuple[str, ...] = ()
+    packets: tuple[str, ...] = ()
+    tools: tuple[str, ...] = ()
+    mcp: tuple[str, ...] = ()
+    agents: tuple[str, ...] = ()
+    env: dict[str, str] = pydantic.Field(default_factory=dict[str, str])
+    overlays: tuple[str, ...] = ()
+    agent: tuple[str, ...] = ()
+    device: Literal["cpu", "amd", "nvidia"] | None = None
+    frozen: str = ""
+    marker: str = ""
+    short: str = ""
+    harness: str = ""
+
+
+class PhaseCall(pydantic.BaseModel):
+    """A plugin phase's default tool call."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
+
+    tool: str = pydantic.Field(min_length=1)
+    args: dict[str, object] = pydantic.Field(default_factory=dict[str, object])
+
+
+class PhaseBlock(pydantic.BaseModel):
+    """The shape of one ``phases.<id>`` block."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
+
+    title: str = pydantic.Field(min_length=1)
+    summary: str = pydantic.Field(min_length=1)
+    text: str | None = None
+    tools: tuple[str, ...] = ()
+    default: PhaseCall | None = None
+
+
+class FlavorBlock(pydantic.BaseModel):
+    """The shape of one ``flavors.<key>`` block."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    full_name: str
+    optimizer: str = pydantic.Field(pattern=r"^[A-Za-z_][\w.]*:[A-Za-z_]\w*$")
+    extends: tuple[str, ...]
+
+
+#: Every nested ``plugin.yaml`` block is validated on read; a skipped block would surface only at judge launch.
+NESTED_BLOCKS: tuple[tuple[str, pydantic.TypeAdapter[object]], ...] = (
+    ("packets", pydantic.TypeAdapter(PacketTable)),
+    ("phases", pydantic.TypeAdapter(PhaseBlock)),
+    ("flavors", pydantic.TypeAdapter(FlavorBlock)),
+)
+
+#: The plugin API version a manifest's ``api`` pins: the one constant both packages derive from.
+API_VERSION = 1
 
 
 class Hooks(pydantic.BaseModel):
@@ -309,7 +375,7 @@ class Manifest(pydantic.BaseModel):
     gates: dict[str, str] = pydantic.Field(default_factory=dict[str, str])
     overrides: dict[str, Override] = pydantic.Field(default_factory=dict[str, Override])
     harnesses: dict[HarnessName, HarnessBlock] = pydantic.Field(default_factory=dict[HarnessName, HarnessBlock])
-    api: Literal[1] | None = None
+    api: Literal[API_VERSION] | None = None
     install: Install | None = None
     ci: Checks | None = None
     hooks: Hooks | None = None
@@ -325,6 +391,16 @@ class Manifest(pydantic.BaseModel):
     #: harness runners, as paths relative to the folder (a module its tools import, a file an MCP server reads).
     #: Nothing else is bound: the rest of the folder (routes, studies, answers) stays with the judge.
     agent_paths: tuple[str, ...] = ()
+
+    @pydantic.model_validator(mode="after")
+    def nested_blocks_are_valid(self) -> "Manifest":
+        for field, adapter in NESTED_BLOCKS:
+            for key, raw in getattr(self, field).items():
+                try:
+                    adapter.validate_python(raw)
+                except pydantic.ValidationError as exc:
+                    raise ValueError(f"{field}.{key}: {exc}") from exc
+        return self
 
     @pydantic.field_validator("agent_paths")
     @classmethod
@@ -376,7 +452,13 @@ class Plugin:
 
 def read(root: pathlib.Path) -> Plugin:
     """The plugin at ``root``; ValueError naming the file and the field when its manifest is missing or invalid."""
-    return Plugin(yaml_file.load(root / MANIFEST, MANIFEST_FILE), root.resolve())
+    manifest = yaml_file.load(root / MANIFEST, MANIFEST_FILE)
+    if manifest.api is None and any((root / "routes").glob("*.py")):
+        raise ValueError(
+            f"{MANIFEST}: api: required when routes/ holds a route module; declare api: {API_VERSION} to pin the "
+            "public surface those routes import"
+        )
+    return Plugin(manifest, root.resolve())
 
 
 #: What of a plugin folder every agent container sees: the manifest, the package's ``__init__.py``, its tool
@@ -713,9 +795,16 @@ def import_tools(environ: Mapping[str, str] = os.environ) -> tuple[Plugin, ...]:
             mcp_server.load_core_tools()  # an override replaces a core tool, whoever imported the plugins first
         for name, block in plugin.manifest.overrides.items():
             registry.override(name, block.build, block.description)
+    wanted = packet_tools(environ)
     for plugin in found:
-        # listed only when the packet names a tool no module registers: a check or a launcher reaches no judge
-        if plugin.manifest.judge_mcp is not None and packet_tools(environ) - registry.REGISTRY.keys():
+        # A judge MCP is registered only by the plugin whose packet declares the missing tool: the other
+        # declarers' routes must not shadow it (judge_mcp.register refuses a tool two routes already serve).
+        declared = {
+            str(name)
+            for table in plugin.manifest.packets.values()
+            for name in (table.get("tools", ()) if isinstance(table, Mapping) else ())
+        }
+        if plugin.manifest.judge_mcp is not None and declared & (wanted - registry.REGISTRY.keys()):
             judge_mcp.register(plugin.manifest.judge_mcp, environ)
     return found
 

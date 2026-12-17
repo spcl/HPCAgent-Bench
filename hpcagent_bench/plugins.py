@@ -9,7 +9,6 @@ import argparse
 import ast
 import contextlib
 import functools
-import hashlib
 import importlib
 import json
 import os
@@ -38,7 +37,6 @@ __all__ = [
     "PhaseCall",
     "check",
     "entry_point_dirs",
-    "fingerprint",
     "flavor_plugin",
     "import_routes",
     "install_root",
@@ -268,15 +266,24 @@ def register_packets(found: tuple[Plugin, ...]) -> None:
 
 @functools.lru_cache(maxsize=1, typed=True)
 def register_harnesses() -> None:
-    """Add plugin harnesses once per process after shipped ones; matching names keep their slot."""
+    """Add plugin harnesses once per process after shipped ones. A name another harness owns is refused unless the
+    whole block -- runner, api, tools, install and imports as well as the display name -- is identical."""
     found = agent_plugins.find(roots())
     blocks = [(plugin, name, block) for plugin in found for name, block in plugin.manifest.harnesses.items()]
+    owners: dict[str, tuple[str, agent_plugins.HarnessBlock]] = {}
     for plugin, name, block in blocks:
+        if name in owners:
+            owner, declared = owners[name]
+            if declared != block:
+                raise ValueError(
+                    f"plugins {owner!r} and {plugin.name!r} both declare harness {name!r} with different blocks"
+                )
+            continue
+        owners[name] = (plugin.name, block)
+    for name, (owner, block) in owners.items():
         if name in HARNESSES and HARNESSES[name] != block.name:
-            raise ValueError(
-                f"plugin {plugin.name!r}: harness {name!r} is registered as {HARNESSES[name]!r}, not {block.name!r}"
-            )
-    for _, name, block in blocks:
+            raise ValueError(f"plugin {owner!r}: harness {name!r} is registered as {HARNESSES[name]!r}, not {block.name!r}")
+    for name, (_, block) in owners.items():
         if name not in HARNESSES:
             HARNESSES.add(name, block.name)
 
@@ -408,18 +415,7 @@ def page_path(page: str) -> pathlib.Path | None:
     return None
 
 
-copied_without = agent_plugins.copied_without
 install_root = agent_plugins.install_root
-
-
-def fingerprint(found: tuple[Plugin, ...]) -> str:
-    """Digest of every installed plugin's sources (launch venv cache key)."""
-    digest = hashlib.sha256()
-    for plugin in found:
-        root = install_root(plugin)
-        if root is not None:
-            digest.update(f"{plugin.name}:{plugin.manifest.install}:{agent_plugins.tree_digest(root)}\n".encode())
-    return digest.hexdigest()[:16]
 
 
 def import_failure(plugin: Plugin) -> str:
@@ -785,7 +781,8 @@ def main(argv: list[str]) -> int:
     """CLI entry for plugin roots, entries, install roots, agent view, MCP settings and check."""
     parser = argparse.ArgumentParser(prog="python -m hpcagent_bench.plugins", description=main.__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("roots", help="print the plugin directories, one per line")
+    rooted = commands.add_parser("roots", help="print the plugin directories, one per line")
+    rooted.add_argument("--verbose", action="store_true", help="append each plugin's manifest description")
     entered = commands.add_parser("entries", help="print host:mount:plugin lines for the plugins a launcher binds")
     entered.add_argument("--mount", type=pathlib.Path, required=True, help="the container mount point")
     entered.add_argument(
@@ -798,7 +795,6 @@ def main(argv: list[str]) -> int:
         help="shipped folder (default: the shipped root)",
     )
     entered.add_argument("--no-user", action="store_true", help="ignore HPCAGENT_BENCH_USER_PLUGIN_DIRS")
-    commands.add_parser("fingerprint", help="print a digest of the installed plugins' sources")
     rooted = commands.add_parser("install-root", help="print the install root of the plugin in FOLDER")
     rooted.add_argument("folder", type=pathlib.Path)
     rooted.add_argument("--role", choices=("judge", "agent"), help="only a plugin installing into this role")
@@ -835,10 +831,11 @@ def main(argv: list[str]) -> int:
         print("\n".join(sorted(agent_plugins.judge_mcp_settings())))
         return 0
     if args.command == "roots":
-        print("\n".join(str(root) for root in roots()))
-        return 0
-    if args.command == "fingerprint":
-        print(fingerprint(agent_plugins.find(roots())))
+        if args.verbose:
+            for plugin in agent_plugins.find(roots()):
+                print(f"{plugin.root}: {plugin.manifest.description}")
+        else:
+            print("\n".join(str(root) for root in roots()))
         return 0
     raise AssertionError(f"unhandled command {args.command!r}")
 
