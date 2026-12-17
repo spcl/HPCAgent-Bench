@@ -318,8 +318,9 @@ def plugins_of(path: pathlib.Path) -> pathlib.Path | None:
     if not plugins:
         return None
     pins = run_file.plugins_path(plugins)
-    if not pins.is_file():
-        raise ExperimentCompileError(f"{path}:\n  run.plugins: no pins file {str(pins)!r}")
+    # A workspace plugin folder holding plugin.yaml names itself; no pins file or publishing needed.
+    if not pins.is_file() and not (pins.is_dir() and (pins / "plugin.yaml").is_file()):
+        raise ExperimentCompileError(f"{path}:\n  run.plugins: no pins file or plugin folder {str(pins)!r}")
     return pins
 
 

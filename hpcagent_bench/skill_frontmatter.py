@@ -3,6 +3,8 @@
 """A skill page's frontmatter: the leading ``---`` YAML block every page (shipped ``skills/<name>/SKILL.md`` or a
 plugin's) opens with."""
 
+from typing import Literal
+
 import pydantic
 import yaml
 
@@ -28,7 +30,8 @@ class Applies(pydantic.BaseModel):
 
 
 class SkillFrontmatter(pydantic.BaseModel):
-    """A ``SKILL.md``'s leading ``---`` block: its name, what it is for, when to open it, and where it applies."""
+    """A ``SKILL.md``'s leading ``---`` block: its name, what it is for, when to open it, where it applies, and
+    whether the driver's closing reminder may name it. A page that ran without a pointer opts out as ``none``."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
@@ -36,6 +39,7 @@ class SkillFrontmatter(pydantic.BaseModel):
     description: str = ""
     when: str = ""
     applies: Applies = Applies()
+    reminder: Literal["promote", "none"] = "promote"
 
 
 def split_frontmatter(text: str) -> tuple[SkillFrontmatter, str]:

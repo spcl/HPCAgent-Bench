@@ -846,8 +846,8 @@ class Cpf(Section):
     specialize: bool
     verified_only: bool
     dace_commit: Annotated[str, AfterValidator(full_commit_or_empty)]
-    #: Pipelines building a served form.
-    seed: Literal["cpf", "autoopt"]
+    #: The pipeline building a served form.
+    seed: Literal["cpf"]
 
 
 @functools.lru_cache(maxsize=None, typed=True)

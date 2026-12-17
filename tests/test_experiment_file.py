@@ -689,6 +689,14 @@ def test_plugins_names_the_pins_file_and_a_relative_path_starts_at_the_experimen
     assert experiment.plugins_of(named) == site / "pins.yaml"
 
 
+def test_plugins_may_name_a_plugin_folder_directly(tmp_path: pathlib.Path) -> None:
+    folder = tmp_path / "cpf-ablations"
+    folder.mkdir()
+    (folder / "plugin.yaml").write_text("name: cpf_ablations\n", encoding="utf-8")
+    named = write_run(tmp_path, over(run_with(plugins=str(folder))))
+    assert experiment.plugins_of(named) == folder
+
+
 def test_a_missing_pins_file_is_refused_naming_the_field(tmp_path: pathlib.Path) -> None:
     why = run_err(tmp_path, run_with(plugins=str(tmp_path / "no-such-pins.yaml")))
     assert "run.plugins" in why and "no-such-pins.yaml" in why
@@ -738,10 +746,19 @@ def test_launch_is_the_one_mode_and_the_legacy_switches_are_mapped(
         assert compiler.experiment.scheduler.launch_mode == mode
     assert "scheduler.launch" in run_err(tmp_path, {"scheduler": {"launch": "both"}})
     capsys.readouterr()
-    assert experiment.main(
-        ["compile", str(write_run(tmp_path, over({"scheduler": {"fused": False}}))), "--launch",
-         str(tmp_path / "l.sh"), "--overlay", str(tmp_path / "o.yaml")]
-    ) == 0
+    assert (
+        experiment.main(
+            [
+                "compile",
+                str(write_run(tmp_path, over({"scheduler": {"fused": False}}))),
+                "--launch",
+                str(tmp_path / "l.sh"),
+                "--overlay",
+                str(tmp_path / "o.yaml"),
+            ]
+        )
+        == 0
+    )
     assert "deprecated scheduler.fused/scheduler.joint" in capsys.readouterr().out
 
 
@@ -755,7 +772,9 @@ def test_a_joint_name_with_a_separator_or_parent_is_refused(tmp_path: pathlib.Pa
 def test_the_launcher_knobs_are_always_compiled_from_the_scheduler_block(tmp_path: pathlib.Path) -> None:
     """No shell fallback stands in for a knob: every one is written from the YAML, with its default when unset."""
     env = launch_env_of(compiled(tmp_path, {"scheduler": {"fused_reassign": True}})[1])
-    assert {experiment.scheduler_env(name): env[experiment.scheduler_env(name)] for name in experiment.LAUNCHER_KNOBS} == {
+    assert {
+        experiment.scheduler_env(name): env[experiment.scheduler_env(name)] for name in experiment.LAUNCHER_KNOBS
+    } == {
         "FUSED_MIN_LEFT_SECONDS": "3600",
         "FUSED_POLL_SECONDS": "30",
         "FUSED_RELEASE_GRACE_SECONDS": "1800",

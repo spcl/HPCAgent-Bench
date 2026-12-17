@@ -34,6 +34,7 @@ LAUNCHER_ENV = "checks the launcher's env-file composition or a shell script rea
 #: Tests of the launcher's, packets' and shell scripts' env-file names, which still spell the old names.
 ALLOWED_TESTS: dict[str, str] = {
     "tests/test_config.py": "checks that an environment variable named after a key sets nothing",
+    "tests/test_plugins.py": "checks a plugin packet's env after extending a shipped table",
     **dict.fromkeys(
         (
             f"tests/{name}.py"
@@ -43,9 +44,7 @@ ALLOWED_TESTS: dict[str, str] = {
                 "test_code_tree",
                 "test_container_launch",
                 "test_container_runtime",
-                "test_cpf_hints",
                 "test_cpf_library_loads",
-                "test_cpf_unspecialized",
                 "test_display_names",
                 "test_env_common_settings",
                 "test_env_layers",

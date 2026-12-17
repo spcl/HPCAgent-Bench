@@ -57,6 +57,28 @@ def test_a_pin_that_is_no_release_or_commit_is_refused_by_file_and_field(
         user_plugins.all_pins(path)
 
 
+def test_a_workspace_path_pin_is_staged_from_the_pins_file(tmp_path: pathlib.Path) -> None:
+    plugin = tmp_path / "cpf-ablations"
+    plugin.mkdir()
+    (plugin / "plugin.yaml").write_text("name: cpf-ablations\n", encoding="utf-8")
+    pins = write(tmp_path, "cpf-ablations:\n  path: cpf-ablations\n")
+    assert user_plugins.checkout(pins, tmp_path / "checkout", []) == str(plugin.resolve())
+    assert user_plugins.all_pins(plugin) == {"cpf-ablations": user_plugins.Pin(path=".")}
+
+
+def test_a_path_pin_without_a_manifest_stops_the_run(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "empty").mkdir()
+    pins = write(tmp_path, "probe:\n  path: empty\n")
+    with pytest.raises(SystemExit, match=r"empty: path pin 'probe' has no plugin.yaml"):
+        user_plugins.checkout(pins, tmp_path / "checkout", [])
+
+
+def test_a_path_pin_cannot_also_name_a_release(tmp_path: pathlib.Path) -> None:
+    pins = write(tmp_path, "probe:\n  path: here\n  version: '1'\n")
+    with pytest.raises(yaml_file.YamlFileError, match=r"probe: Value error, a workspace path pin names no version"):
+        user_plugins.all_pins(pins)
+
+
 def test_a_name_the_file_does_not_hold_stops_the_run(tmp_path: pathlib.Path) -> None:
     with pytest.raises(SystemExit, match=r"no plugin \['nope'\]"):
         user_plugins.pins(write(tmp_path, PINS), ["nope"])

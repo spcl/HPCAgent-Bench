@@ -90,20 +90,17 @@ PINNED_PACKETS = (
     "web-search",
     "knowledge",
     "requests-check",
-    "cpf-cpu-bare",
     "cpf-gpu-bare",
     "llm-friendly",
     "cpf-cpu-lean",
     "cpf-gpu-lean",
-    "cpf-gpu-lean-bare",
     "cpf-gpu-standard",
-    "cpf-gpu-standard-bare",
-    "cpf-cpu-lean-bare",
     "build-check",
-    "cpf-gpu-lean-nospec",
-    # a plugin's packet registers after every shipped one, so a new shipped packet moves its slot
-    "autokernel",
 )
+
+#: A plugin's packet registers after every shipped one: the core test above cannot see a workspace plugin, so its
+#: slots are pinned here instead. The CPF paper's ablation arms live in the papers/cpf workspace plugin.
+PINNED_PLUGIN_PACKETS = ("autokernel",)
 
 PINNED_FRAMEWORKS = (
     "numpy",
@@ -169,7 +166,26 @@ def test_every_slot_of_a_kind_is_the_one_a_published_figure_drew(kind: str) -> N
     """A reorder repaints every figure already drawn with the moved entities."""
     registry()  # the site's models and the plugins' packets register on first use, not on import
     registered = vocabulary.KINDS[kind]
-    assert tuple(key for key in registered if registered.slot(key) is not None) == PINNED[kind]
+    keys = tuple(key for key in registered if registered.slot(key) is not None)
+    # A user plugin's packets register after the core ones and are pinned separately below.
+    if kind == "packets":
+        keys = tuple(key for key in keys if key in PINNED_PACKETS)
+    assert keys == PINNED[kind]
+
+
+def test_a_plugin_packet_takes_a_slot_after_every_core_one() -> None:
+    """Core slots stay put whatever a user plugin declares; the plugin's own slots are stable in their turn."""
+    from hpcagent_bench import skill_packets
+
+    registry()
+    packets = vocabulary.PACKETS
+    core = tuple(key for key in PINNED_PACKETS if key in packets)
+    assert core == PINNED_PACKETS
+    retired = skill_packets.MOVED_PACKET_SLOTS
+    expected = [slot for slot in range(len(core) + len(retired)) if slot not in retired]
+    assert [packets.slot(key) for key in core] == expected
+    plugins = tuple(key for key in packets if packets.slot(key) is not None and key not in PINNED_PACKETS)
+    assert plugins[: len(PINNED_PLUGIN_PACKETS)] == PINNED_PLUGIN_PACKETS
 
 
 def test_a_site_retires_a_slot_and_the_models_after_it_keep_theirs(tmp_path: pathlib.Path) -> None:
