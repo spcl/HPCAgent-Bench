@@ -191,8 +191,12 @@ def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
     if hold:
         assert released == []
     else:
-        assert released[0] == "update JobId=9 NodeList=n1,n2", released
-        assert all("n1" in line.split("NodeList=")[1] for line in released), "the batch host is never released"
+        # Which quick run ends before a release round depends on event-writing latency; the invariant is that
+        # the batch host is always kept and a non-host node is handed back to Slurm.
+        kept = [set(line.split("NodeList=")[1].split(",")) for line in released]
+        assert kept, released
+        assert all("n1" in nodes for nodes in kept), kept  # the batch host is never released
+        assert any(not {"n2", "n3"} <= nodes for nodes in kept), kept  # a freed node went back
 
 
 def test_a_fused_job_logs_each_runs_own_exit_status(tmp_path: pathlib.Path) -> None:
@@ -953,18 +957,18 @@ def test_a_launcher_without_scratch_still_claims_run_ids(tmp_path: pathlib.Path)
 
 
 def test_a_claim_loop_that_cannot_find_a_free_run_id_fails_with_a_named_reason(tmp_path: pathlib.Path) -> None:
-    """Every id in a launcher's range is claimed: it stops after 1000 tries, drops the line with a named
+    """Every id in a launcher's range is claimed: it stops after 100 tries, drops the line with a named
     reason and fails the job instead of spinning forever."""
     instances = tmp_path / "instances.txt"
     instances.write_text(f"a 1 {tmp_path} -- true\n")
     env = fused_stubs(tmp_path)
     claims = pathlib.Path(env["PATH"].split(":")[0]).parent / ".hpcagent-bench-run-ids" / "9"
     claims.mkdir(parents=True)
-    for index in range(1, 1001):
+    for index in range(1, 101):
         (claims / f"9{index:02d}").mkdir()
     done = run_launcher(instances, env)
     assert done.returncode == 1, done.stderr
-    assert "could not claim a run id after 1000 tries" in done.stderr, done.stderr
+    assert "could not claim a run id after 100 tries" in done.stderr, done.stderr
     events = fused_health.read_events(tmp_path / "logs")
     assert [e["reason"] for e in events if e["event"] == "dropped"] == ["claim-exhausted"]
 

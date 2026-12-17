@@ -314,8 +314,8 @@ start() {
     local claims=0
     while [[ -n "${RUN_ID_CLAIMS}" ]] && ! mkdir -- "${RUN_ID_CLAIMS}/${run_id}" 2>/dev/null; do
         (( claims += 1 )) || true
-        if (( claims >= 1000 )); then
-            echo "$(date -Is) could not claim a run id after 1000 tries under ${RUN_ID_CLAIMS}" >&2
+        if (( claims >= 100 )); then
+            echo "$(date -Is) could not claim a run id after 100 tries under ${RUN_ID_CLAIMS}" >&2
             drop_line "${name}" claim-exhausted
             failed=1
             return 2
