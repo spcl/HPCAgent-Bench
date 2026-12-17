@@ -16,6 +16,7 @@ from hpcagent_agent.tools import http_json
 from hpcagent_bench import config, modules, paths, run_layout
 from hpcagent_bench.cluster import env_spec, judge_service
 from hpcagent_bench.harness import record_identity
+from tests.conftest import RunFileWriter
 
 RUN_CLUSTER = paths.PACKAGE / "cluster" / "run_cluster.sh"
 ENV_SH = paths.PACKAGE / "cluster" / "env.sh"
@@ -36,11 +37,11 @@ def shell_assignments(path: pathlib.Path) -> dict[str, str]:
     return out
 
 
-def test_base_db_path_defaults_to_the_results_dir(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With no override the base DB is ``<ROOT>/results/hpcagent_bench.db``, not ``<ROOT>/hpcagent_bench.db``."""
+def test_base_db_path_defaults_to_the_results_dir(run_config: RunFileWriter) -> None:
+    """With ``record.db_path`` at its default the base DB is ``<ROOT>/results/hpcagent_bench.db``, not
+    ``<ROOT>/hpcagent_bench.db``."""
     config.clear_override("record.db_path")
-    config.clear_override("record.db_path")
-    config.set_override("record.allow_memory_db", True)
+    run_config({"record.db_path": config.default_value("record.db_path"), "record.allow_memory_db": True})
     assert record_identity.base_db_path() == str(paths.ROOT / paths.RESULTS_DIR / run_layout.DB_FILENAME)
 
 

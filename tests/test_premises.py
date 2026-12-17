@@ -317,10 +317,12 @@ def test_the_premises_are_stated_and_handed_to_dace_only_with_the_toggle_on() ->
         ]
         facts = premises.symbol_facts(spec)
         assert facts.small == {"K"} and "K" in facts.positive and "K" in facts.nonnegative
+        from dace import symbolic
+
         dace = premises.dace_premises(spec)
         assert set(dace) == {"perm", "ptr", "idx", "grid"}
-        assert [premise.kind.name for premise in dace["idx"]] == ["SEGMENT_INJECTIVE"]
-        assert [premise.kind.name for premise in dace["grid"]] == ["BOUNDED"]
+        assert [premise.group for premise in dace["idx"]] == [symbolic.DistinctGroup.SEGMENT]
+        assert [premise.kind.name for premise in dace["grid"]] == ["BOUND"]
 
 
 def test_the_prompt_states_the_premises_as_a_list() -> None:
@@ -728,16 +730,16 @@ def test_the_cli_forwards_regrade_premises(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_injective_last_axis_is_stated_for_qe_cegterg_and_injective_on_a_vector() -> None:
     """Each row along the last axis has distinct entries, rows may share values (qe_cegterg's ``nlk``); dace gets
-    ``ROW_INJECTIVE``, and ``INJECTIVE`` on a vector."""
+    ``DISTINCT`` over ``ROW``, and over ``ALL`` on a vector."""
     spec = BenchSpec.load("qe_cegterg")
     with config.overridden("cpf.premises", True):
         assert any(line.startswith("the entries of each row of `nlk` along `npwx`") for line in premises.prose(spec))
         declared = premises.dace_premises(spec).get("nlk", [])
         from dace import symbolic
 
-        assert declared == [symbolic.Premise(symbolic.PremiseKind.ROW_INJECTIVE)]
+        assert declared == [symbolic.Premise(symbolic.PremiseKind.DISTINCT, group=symbolic.DistinctGroup.ROW)]
         vector = spec_of({"perm": ["injective_last_axis"]})
-        assert [premise.kind.name for premise in premises.dace_premises(vector)["perm"]] == ["INJECTIVE"]
+        assert [premise.group for premise in premises.dace_premises(vector)["perm"]] == [symbolic.DistinctGroup.ALL]
 
 
 def test_injective_first_axis_is_stated_for_lulesh_and_injective_on_a_vector() -> None:
@@ -748,9 +750,9 @@ def test_injective_first_axis_is_stated_for_lulesh_and_injective_on_a_vector() -
         declared = premises.dace_premises(spec).get("nodelist", [])
         from dace import symbolic
 
-        assert declared == [symbolic.Premise(symbolic.PremiseKind.COLUMN_INJECTIVE)]
+        assert declared == [symbolic.Premise(symbolic.PremiseKind.DISTINCT, group=symbolic.DistinctGroup.COLUMN)]
         vector = spec_of({"perm": ["injective_first_axis"]})
-        assert [premise.kind.name for premise in premises.dace_premises(vector)["perm"]] == ["INJECTIVE"]
+        assert [premise.group for premise in premises.dace_premises(vector)["perm"]] == [symbolic.DistinctGroup.ALL]
 
 
 def test_symmetric_last_two_axes_is_stated_for_the_qe_pair_tables() -> None:
@@ -802,7 +804,9 @@ def test_a_coloring_is_validated_checked_and_stated() -> None:
         from dace import symbolic
 
         declared = premises.dace_premises(spec).get("idx", [])
-        assert declared == [symbolic.Premise(symbolic.PremiseKind.COLOR_INJECTIVE, segments="color")]
+        assert declared == [
+            symbolic.Premise(symbolic.PremiseKind.DISTINCT, group=symbolic.DistinctGroup.COLOR, segments="color")
+        ]
 
 
 def test_disjoint_segments_is_validated_checked_and_stated() -> None:
@@ -830,7 +834,9 @@ def test_unique_pairs_is_stated_for_coo_todense() -> None:
         from dace import symbolic
 
         declared = premises.dace_premises(spec).get("rows", [])
-        assert declared == [symbolic.Premise(symbolic.PremiseKind.UNIQUE_PAIRS, segments="cols")]
+        assert declared == [
+            symbolic.Premise(symbolic.PremiseKind.DISTINCT, group=symbolic.DistinctGroup.COLOR, segments="cols")
+        ]
 
 
 def test_symmetric_adjacency_is_stated_for_icon_scatter() -> None:
@@ -862,7 +868,7 @@ def test_cg_indices_are_bounded_to_int32() -> None:
     with config.overridden("cpf.premises", True):
         assert "every entry of `A_indices` is in [0, 2147483647]" in premises.prose(spec)
         declared = premises.dace_premises(spec)["A_indices"]
-        assert [premise.kind.name for premise in declared] == ["SEGMENT_INJECTIVE", "BOUNDED"]
+        assert [premise.kind.name for premise in declared] == ["DISTINCT", "BOUND"]
         bounded = declared[1]
         assert bounded.lo is not None and bounded.hi is not None
         assert (int(bounded.lo), int(bounded.hi)) == (0, 2**31 - 1)
