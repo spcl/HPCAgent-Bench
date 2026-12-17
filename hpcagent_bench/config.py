@@ -383,7 +383,7 @@ def resolve(run: pathlib.Path | None, scope: ScopeState, overrides: OverrideStat
     return Settings.model_validate(tree)
 
 
-@functools.cache
+@functools.lru_cache(maxsize=None, typed=True)
 def report_environment_keys() -> tuple[str, ...]:
     """The config keys this process's environment names as ``HPCAGENT_BENCH_<KEY>``, said once on stderr: such a
     variable sets nothing, so a caller that still exports one would otherwise run at the run file's value unaware."""

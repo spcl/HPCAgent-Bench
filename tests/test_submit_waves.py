@@ -4,6 +4,7 @@
 whose summed node count is at most MAX_NODES, and submit_waves chains every wave afterany on all jobs of the
 previous one and afterany on the prepare and golden jobs."""
 
+import json
 import pathlib
 import re
 import shutil
@@ -36,7 +37,7 @@ fi
 last=$(cat "${{STUB_MARKERS}}/sbatch.last" 2>/dev/null || echo {FIRST_JOB_ID - 1})
 id=$(( last + 1 ))
 echo "${{id}}" > "${{STUB_MARKERS}}/sbatch.last"
-printf '%s env:CACHE=%s REPO=%s PLUGIN_DIRS=%s\\n' "$*" "${{HPCAGENT_BENCH_REFERENCES_GENERATED_CACHE_DIR-unset}}" \
+printf '%s env:RUN=%s REPO=%s PLUGIN_DIRS=%s\\n' "$*" "${{HPCAGENT_BENCH_RUN-unset}}" \
     "${{HPCAGENT_BENCH_REPO-unset}}" "${{HPCAGENT_BENCH_USER_PLUGIN_DIRS-unset}}" \
     >> "${{STUB_MARKERS}}/sbatch.calls"
 name="" dependency="-"
@@ -179,7 +180,11 @@ def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_pa
     prep = [line for line in calls if "prepare.sbatch" in line]
     assert len(prep) == 3, calls
     assert all(line.endswith(" PLUGIN_DIRS=") and " REPO=unset" not in line for line in prep), prep
-    assert f"env:CACHE={cache} " in prep[0], "the prepare job renders into the cache the setups read"
+    run_file = pathlib.Path(prep[0].split(" env:RUN=")[1].split(" ")[0])
+    config = json.loads(run_file.read_text())["config"]
+    assert config["references"]["generated_cache_dir"] == str(cache), (
+        "the prepare job renders into the cache the setups read"
+    )
     assert not [line for line in calls if "--export" in line], calls
 
 
