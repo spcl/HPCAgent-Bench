@@ -146,20 +146,38 @@ runs the agent and an in-process judge on one machine, no containers.
 
 ### Several setups in one job
 
-Setups of one model, harness and study can share one job: one inference server, one judge, every setup's kernels
-dealt over the same agents. Each worker gets the env its setup would have in a job of its own, and the judge grades
-each request under its setup (`hpcagent_bench/fused.py`). The YAML names the setups; `scheduler.joint: 1` stages
-them as one job:
+The experiment file's `scheduler.launch` is the one mode key; it takes `waves`, `allocation` (the default) or
+`joint`:
 
-```bash
-# <run>.yaml selects one model and its languages, packets and temperatures, and sets scheduler.joint: 1.
-hpcagent_bench/cluster/submit.sh --experiment <run>.yaml --submit
+- `waves`: one `services.sbatch` job per setup, packed into waves under `scheduler.max_nodes`.
+- `allocation`: one `launch_fused.sbatch` allocation carrying every setup as its own line (see below). This is
+  the default.
+- `joint`: fuse every setup into one setup with `fuse_setups` — one inference server, one judge, every setup's
+  kernels dealt over the same agents — and submit that single job as a wave. Each worker still gets its own
+  setup's env and the judge grades each request under its setup (`hpcagent_bench/fused.py`), so every episode
+  keeps its own setup's name in the records.
+
+The joint job is named `scheduler.joint_name` (default `joint-<first setup>`; a setup name without separators or
+`..`) and runs for the longest setup's time limit. It holds at least one judge node per `AGENTS_PER_JUDGE_NODE`
+(40) agents it runs at once, whatever `JUDGE_NODES` the setups name. A setup split into parts (`-p<k>`) is
+refused. The fusing step alone is `python -m hpcagent_bench.cluster.fuse_setups [--name <job>] <out> <setup env>
+...`, and `sbatch hpcagent_bench/cluster/services.sbatch <out>/job.env` runs its output. A pool setup
+(`INFERENCE_SOURCE=pool`) cannot be submitted this way: `submit.sh` refuses it, naming the pool; launch it
+manually with `launch_fused.sbatch` and its `@serve` line.
+
+A dry run (no `--submit`) prints the mode's launch without queueing anything:
+
+```text
+waves:       prepared <setup> (<n> nodes ...) -- not submitted      # once per setup
+allocation:  fused: <N> setups on <M> nodes for <HH:MM:SS>, lines <instances>
+             prepared fused job (<M> nodes, <HH:MM:SS>) -- not submitted
+joint:       joint: <N> setups (<names>) as <name>, <HH:MM:SS>
+             prepared <name> (<n> nodes ...) -- not submitted
 ```
 
-The job is named `scheduler.joint_name` (default `joint-<first setup>`) and runs for the longest setup's time limit; every
-episode keeps its own setup's name in the records. The fused job holds at least one judge node per `AGENTS_PER_JUDGE_NODE` (40) agents it runs at once, whatever `JUDGE_NODES` the setups name. A setup split into parts (`-p<k>`) is refused. The fusing step
-alone is `python -m hpcagent_bench.cluster.fuse_setups [--name <job>] <out> <setup env> <setup env> ...`, and
-`sbatch hpcagent_bench/cluster/services.sbatch <out>/job.env` runs its output.
+For one release the old `scheduler.fused` and `scheduler.joint` switches are still accepted: `fused: false`
+maps to `waves`, `fused: true` with `joint: true` to `joint`, otherwise to `allocation`. The compile prints a
+one-line deprecation notice; new files should set only `scheduler.launch`.
 
 `<out>/job.env` holds the lines every setup shares, `<out>/problems.jsonl` every setup's problems (numbered 1..N, each
 naming its `env_file` and `setup`), and `<out>/setups.json` each setup's overlay; `prepare_job.sh` splits them back
@@ -197,14 +215,24 @@ sbatch --nodes=10 --time=12:00:00 --account=<a> --partition=<p> --gpus-per-node=
     hpcagent_bench/cluster/launch_fused.sbatch /path/to/instances.txt
 ```
 
-Each run logs to `<instances dir>/logs/<run id>-<name>.{out,err}`, and the launcher's own log records every start and
-end with its exit status; the launcher exits 1 when a run failed. A queued run is not started with less than `FUSED_MIN_LEFT_SECONDS` (default 3600) seconds left in
-the allocation. Scheduling is greedy: whenever nodes free up, every queued run that fits starts, in file order, and
-nodes no queued run fits yet wait for the next end. Every round the launcher also takes the lines files dropped into
-`FUSED_INBOX` (default `<instances>.inbox`; each file is moved to `<inbox>/taken/` once read), so a running job takes
-new work on the nodes it holds. Once nothing was queued for `FUSED_RELEASE_GRACE_SECONDS` (default 1800), free nodes
-(all but the batch host) go back to Slurm. An `@hold` line in the instances file keeps them until the job ends, for a job script that runs more
-work on the same nodes after the launcher. A second launcher can run as a step on nodes the first one freed:
+Each run logs to `<instances dir>/logs/<run id>-<name>.{out,err}` and writes its note to
+`<instances dir>/logs/<run id>-<name>.<fused_note_file>`; the launcher's own log records
+every start and end with its exit status; the launcher exits 1 when a run failed, a line was dropped, an event could
+not be written, or lines were left unstarted. Scheduling is greedy: whenever nodes free up, every queued run that
+fits starts, in file order, and nodes no queued run fits yet wait for the next end.
+
+A line that would start with less than `scheduler.fused_min_left_seconds` (3600 by default, compiled from the
+experiment file into `FUSED_MIN_LEFT_SECONDS`) or its own `FUSED_LINE_MIN_LEFT` seconds left is **dropped and fails
+the job** — it is not merely "not started". A hand-written per-line floor that is not an integer is dropped with a
+named reason. If `squeue` cannot tell the time left, the launcher starts nothing, emits a warning event and keeps
+the line queued; it never substitutes the floor for an unknown. Every launcher knob (`fused_min_left_seconds`,
+`fused_poll_seconds`, `fused_release_grace_seconds`, `fused_reassign`, `fused_inbox`, `fused_note_file`) comes from
+the experiment file: there is no shell default to fall back to. A non-empty `FUSED_INBOX` takes further lines files
+each round (each moved to `<inbox>/taken/` once read); an empty one disables the inbox. Once nothing was queued for
+`fused_release_grace_seconds` (1800 by default), free nodes (all but the batch host) go back to Slurm. An `@hold`
+line in the instances file keeps them until the job ends, for a job script that runs more work on the same nodes
+after the launcher. Lines carry an explicit `KIND=setup|command|server`: a command that happens to invoke
+`services.sbatch` is still a command. A second launcher can run as a step on nodes the first one freed:
 `FUSED_NODES=<nodes> FUSED_FIRST_INDEX=<k> srun --overlap -c1 -N1 bash hpcagent_bench/cluster/launch_fused.sbatch
 <instances>`, with `FUSED_FIRST_INDEX` past the first launcher's last run so that no run id repeats; it releases no
 node. The first launcher still counts those nodes as its own, so it must not start anything on them: give it an
@@ -213,9 +241,15 @@ node. The first launcher still counts those nodes as its own, so it must not sta
 #### Job health
 
 `hpcagent-bench health <instances dir>/logs [--runs-root <runs root>] [--db <results db>]` prints the current
-problems of a fused job, one line each, then one summary line, and exits 1 when there is one. It reads the record
-the launcher keeps next to the run logs: `events.jsonl` (every queued, start, end, dropped and released event; a start
-carries the line's attempt number) and `state.json` (rewritten every round: free nodes, queued lines, running runs).
+problems of a fused job, one line each, then one summary line, and exits 1 when there is one. Pass `--runs-root`
+for the per-run key-log and canon checks, and `--db` for a results database outside those run roots: when they are
+missing the check says so as a WARN naming the source instead of claiming health. It reads the record the launcher
+keeps next to the run logs: `events.jsonl` (every queued, start, end, dropped, released, server and warning event;
+a start carries the line's explicit kind and attempt number) and `state.json` (rewritten every round: free nodes,
+queued lines, running runs). A corrupt record is reported with its file and line number, not raised. A state still
+listing running or queued work but older than ten minutes is a FAIL: the launcher died and its work is stranded;
+queued lines with no running line are a WARN. Unreadable `scontrol` loads, missing databases and missing proxy logs
+each produce a WARN naming that source, so a skipped check never looks like a clean one.
 
 | Level | Problem |
 |---|---|
@@ -227,12 +261,12 @@ carries the line's attempt number) and `state.json` (rewritten every round: free
 
 Only the latest attempt of a line counts: a line queued again under the same name, or replaced by a fixed copy whose
 `FUSED_SUPERSEDES=<name>[,<name>]` word names it, is no longer a failure once its successor succeeds. A run that stops
-as intended says so in the note file the launcher names in `FUSED_NOTE_FILE`: `claimed` (another launcher has its
+as intended says so in the note file the launcher names from `scheduler.fused_note_file`: `claimed` (another launcher has its
 work), `handed-off` (a guard passed it on), or `cancelled`, which the owner writes before stopping a run on purpose
 (`echo cancelled > <logs>/<run id>-<name>.note`). A server the launcher stops is noted `stopped`. `--history` lists
 every attempt. The report only stats files, reads logs, opens databases read-only and asks `scontrol` for node
 loads, so it runs on a login node. The idle and stuck checks run only while the launcher is alive (a `state.json`
-newer than ten minutes).
+newer than ten minutes); stale state with work still listed is reported as a FAIL instead.
 
 #### Inference pools
 
@@ -250,7 +284,7 @@ setup starts only once the nodes of both are free:
 The server writes `<pool>/servers/<run id>.json` once every replica answers, and removes it when it stops (the
 launcher removes the file of a server that ended without doing so, and other jobs' files at start). A setup refuses a
 pool server of another checkpoint. Once no running setup serves from a pool, the launcher stops the pool's servers; a
-server that ends while setups of its pool run is replaced. With `FUSED_REASSIGN=1` and nothing queued, a free node starts one more
+server that ends while setups of its pool run is replaced. With `scheduler.fused_reassign: true` and nothing queued, a free node starts one more
 server for the pool whose setups report the most unstarted episodes (`RUN_DIR/pool-demand`); new episodes reach it,
 running ones stay where they are. Free nodes a server could use are held until every setup of the pool reports no
 unstarted episode, and then released.

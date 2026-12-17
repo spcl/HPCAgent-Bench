@@ -851,6 +851,21 @@ def test_env_value_reads_the_last_assignment_of_a_key(tmp_path: pathlib.Path) ->
     assert done.stdout == "[2][x=y][]"
 
 
+def test_a_lines_kind_comes_from_the_plan_not_its_command_string(tmp_path: pathlib.Path) -> None:
+    """A command whose argv happens to end in services.sbatch is still a command: the launcher used to
+    classify lines by that path, which made a plan's explicit KIND impossible to trust."""
+    script = tmp_path / "services.sbatch"
+    script.write_text("echo ran-as-command\n")
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"a 1 {tmp_path} KIND=command -- bash {script}\n")
+    done = run_launcher(instances, fused_stubs(tmp_path))
+    assert done.returncode == 0, done.stderr
+    starts = [event for event in fused_health.read_events(tmp_path / "logs") if event["event"] == "start"]
+    assert [event["kind"] for event in starts] == ["command"], starts
+    assert fused_schema.validate_event(starts[0]) == ""
+    assert (tmp_path / "logs" / "901-a.out").read_text().strip() == "ran-as-command"
+
+
 def fused_stubs(tmp_path: pathlib.Path, time_answer: str = "4102444800") -> dict[str, str]:
     """Stub Slurm for a launcher probe; a non-numeric ``time_answer`` makes squeue fail to tell the time."""
     bin_dir = tmp_path / "bin"
