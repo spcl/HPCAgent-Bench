@@ -39,8 +39,9 @@
 set -eu
 
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
-# SUBMITTER's core limit, so the floor has to be set here.
-ulimit -c 0
+# SUBMITTER's core limit. Floor the SOFT limit only: a judge-core setup must still be able to
+# raise its own, and bare `ulimit -c 0` here would destroy the hard limit site_env.sh preserved.
+ulimit -S -c 0
 # dace canonicalize and CPF hash iteration order into generated code: every process of the image runs with one hash
 # seed, whether or not its launcher sourced cluster/env.sh.
 export PYTHONHASHSEED=0

@@ -5,8 +5,8 @@
 # so moving the checkout cannot stop pending jobs or change code under running ones. Data roots stay on
 # the live tree. freeze_code_tree prints the tree; gc_code_trees removes unused ones.
 
-# Slurm propagates the submitter's core limit into steps.
-ulimit -c 0
+# Slurm propagates the submitter's core limit into steps. Soft only: the hard limit is the judge's to raise.
+ulimit -S -c 0
 
 #: Minutes a tree stays after its last freeze/reuse; the requesting submission may not be queued yet.
 CODE_TREE_GRACE_MINUTES="${CODE_TREE_GRACE_MINUTES:-60}"
@@ -58,14 +58,17 @@ freeze_code_tree() {
 }
 
 # gc_code_trees <checkout> -- remove trees past their grace period that no queued/running job of this
-# user runs, under each tree's lock; do nothing if squeue cannot answer.
+# user runs, under each tree's lock. An unreadable queue is never an empty one: skip GC and report why,
+# so a submit stops before it can freeze another tree into a full scratch filesystem.
 gc_code_trees() {
-    local checkout="$1" root lines tree sha
+    local checkout="$1" root lines tree sha probe
     root="$(code_tree_root)"
     [[ -d "${root}" ]] || return 0
-    command -v squeue >/dev/null 2>&1 || return 0
-    lines="$(squeue -u "${USER:-$(id -un)}" -h -t PENDING,RUNNING,CONFIGURING,COMPLETING,SUSPENDED -o '%o')" \
-        || return 0
+    command -v squeue >/dev/null 2>&1 \
+        || { echo "gc_code_trees: squeue is not on PATH: skipping GC (stale frozen trees are kept)" >&2; return 2; }
+    probe="$(squeue -u "${USER:-$(id -un)}" -h -t PENDING,RUNNING,CONFIGURING,COMPLETING,SUSPENDED -o '%o' 2>&1)" \
+        || { echo "gc_code_trees: squeue failed: skipping GC (stale frozen trees are kept): ${probe}" >&2; return 2; }
+    lines="${probe}"
     for tree in "${root}"/*/; do
         tree="${tree%/}" sha="${tree##*/}"
         [[ "${sha}" =~ ^[0-9a-f]{40}$ && "${lines}" != *"${tree}/"* ]] || continue

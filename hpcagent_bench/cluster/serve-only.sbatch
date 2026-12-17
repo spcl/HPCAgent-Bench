@@ -21,7 +21,7 @@
 
 set -euo pipefail
 
-ulimit -c 0  # Slurm propagates the submitter's core limit
+# The soft core floor comes from site_env.sh, sourced below; never floor the hard limit here.
 
 # Under sbatch BASH_SOURCE is the spooled copy, not this file.
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,6 +34,9 @@ REPO_DIR="${HPCAGENT_BENCH_REPO:-$(cd -- "${SCRIPT_DIR}/../.." && pwd)}"
 # Source the idempotent job defaults and host-python layers before env_spec needs HPCAGENT_BENCH_HOST_PYTHON.
 . "${REPO_DIR}/helpers/scripts/site_env.sh"
 . "${REPO_DIR}/helpers/scripts/host_python.sh"
+# The same replica-stride validator staging and run_cluster.sh use.
+# shellcheck source=setup_nodes.sh
+. "${SCRIPT_DIR}/setup_nodes.sh"
 
 MODEL="${MODEL:-qwen38}"
 # <experiment>:<model> (experiments.yaml) or an env file
@@ -107,9 +110,11 @@ if [[ -z "${SLURM_JOB_ID:-}" ]]; then
         "${shape[@]}"
         "${SCRIPT_DIR}/serve-only.sbatch")
     if [[ "${SUBMIT:-1}" != 1 ]]; then
+        if [[ "${CONTAINER_RUNTIME:-ce}" == ce ]]; then served_image="${INFERENCE_CE_ENV:-unset}"
+        else served_image="${INFERENCE_IMAGE:-unset}"; fi
         printf 'would serve %s on %s node(s)\n' "${MODEL}" "${INFERENCE_NODES}"
         printf '  env      %s + `serve`%s\n' "${BASE_ENV##*/}" "${SERVE_ENV:+ + ${SERVE_ENV##*/}}"
-        printf '  image    %s\n' "${INFERENCE_CE_ENV:-unset}"
+        printf '  image    %s\n' "${served_image}"
         printf '  access   %s%s\n' "${ACCESS}" "${KEY_FILE:+, key ${KEY_FILE}}"
         printf '  engine   %s (%s), port %s, model name %s\n' \
             "${INFERENCE_ENGINE:-vllm}" "${INFERENCE_MODE}" "${VLLM_PORT}" "${VLLM_SERVED_MODEL}"
@@ -167,6 +172,9 @@ INFERENCE_NODELIST="$(IFS=,; printf '%s' "${nodes[*]}")"
 export INFERENCE_NODELIST
 BASE_URL="http://${VLLM_MASTER_HOST}:${VLLM_PORT}"
 # Serving endpoints: every node in replicas mode, else each pipeline's first.
+# The same divisibility rule as setup_nodes.sh at staging and run_cluster.sh at job start: a zero
+# or non-dividing replica count used to divide by zero here and publish the wrong endpoints.
+validate_replica_stride "${INFERENCE_NODES}" "${INFERENCE_REPLICAS:-1}" "${INFERENCE_MODE}" || exit 2
 stride=$(( INFERENCE_NODES / ${INFERENCE_REPLICAS:-1} ))
 [[ "${INFERENCE_MODE}" != replicas ]] || stride=1
 endpoints=()
@@ -182,14 +190,21 @@ image:   ${INFERENCE_CE_ENV:-unset}
 logs:    ${RUN_DIR}
 EOF
 
-# Check image GPU arch against the partition before weight loading.
-bash "${HPCAGENT_BENCH_REPO}/containers/images/gpu_arch_check.sh" "${INFERENCE_CE_ENV:?INFERENCE_CE_ENV must name a registered EDF}"
+# CE serves from a registered EDF whose GPU arch must match the partition; an exec-image runtime
+# serves the image INFERENCE_IMAGE names and has no EDF to check.
+if [[ "${CONTAINER_RUNTIME:-ce}" == ce ]]; then
+    bash "${HPCAGENT_BENCH_REPO}/containers/images/gpu_arch_check.sh" \
+        "${INFERENCE_CE_ENV:?INFERENCE_CE_ENV must name a registered EDF for CONTAINER_RUNTIME=ce}"
+else
+    [[ -n "${INFERENCE_IMAGE:-}" ]] \
+        || { echo "serve-only: CONTAINER_RUNTIME=${CONTAINER_RUNTIME} needs INFERENCE_IMAGE (there is no EDF to check)" >&2; exit 2; }
+fi
 
 # Derived inference EDF: single-node/replica servers disable fabric hooks that fail local TP init.
 export RUN_ROOT RUN_DIR SHARED_HOST_DIR="${RUN_DIR}/shared" SHARED_MOUNT=/shared
 GENERATED_CACHE_HOST="${HPCAGENT_BENCH_GENERATED_CACHE_HOST:-${HPCAGENT_BENCH_REPO}/.cache/generated}"
 . "${SCRIPT_DIR}/container_runtime.sh"
-container_wrap vllm-node "${INFERENCE_CE_ENV}" "" || exit 2
+container_wrap vllm-node "${INFERENCE_CE_ENV}" "${INFERENCE_IMAGE:-}" || exit 2
 # run_cluster.sh compares this commit against the staged commit; derive it when unfused jobs lack it.
 : "${HPCAGENT_BENCH_SNAPSHOT_COMMIT:=$(git -C "${REPO_DIR}" rev-parse HEAD 2>/dev/null || true)}"
 export HPCAGENT_BENCH_SNAPSHOT_COMMIT

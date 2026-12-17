@@ -116,6 +116,15 @@ def test_plan_waves_refuses_a_limit_that_is_not_a_positive_integer(
     assert message in done.stderr
 
 
+#: prep_commit refuses a failed git probe: the stubbed prep jobs' comments name this commit, not `unknown`.
+PREP_COMMIT = "123456789"
+
+
+def stub_git(root: pathlib.Path) -> None:
+    """A git that answers rev-parse and fails anything else (git_dirty reads that as "cannot tell")."""
+    bash_stub(root / "bin", "git", f'[[ "$*" == *rev-parse* ]] && echo {PREP_COMMIT} || exit 1')
+
+
 def submit_three_setups(tmp_path: pathlib.Path, **env: str) -> subprocess.CompletedProcess[str]:
     """submit_waves over three 4-node setups ``s1 s2 s3`` under MAX_NODES=8 after job 77, with the chain stub."""
     bash_stub(tmp_path / "bin", "sbatch", CHAIN_SBATCH)
@@ -152,6 +161,9 @@ def test_the_wave_waits_on_one_prepare_job_rendering_what_its_setups_read(tmp_pa
     its own) in the judge image the setups name; one golden job per language grades the references after it."""
     root = tree(tmp_path)
     bash_stub(root / "bin", "sbatch", CHAIN_SBATCH)
+    stub_git(root)
+    # queued_job now refuses a failed squeue probe rather than queueing a duplicate prep job: give it an empty queue.
+    bash_stub(root / "bin", "squeue", "exit 0")
     edf = root / "edf"
     edf.mkdir()
     (edf / "hpcagent-bench-judge-mi300-latest.toml").write_text('image = "judge.sqsh"\n')
@@ -205,6 +217,7 @@ def test_a_second_submit_waits_on_the_prep_jobs_the_first_queued(tmp_path: pathl
     root = tree(tmp_path)
     bash_stub(root / "bin", "sbatch", CHAIN_SBATCH)
     bash_stub(root / "bin", "squeue", QUEUED_SQUEUE)
+    stub_git(root)
     edf = root / "edf"
     edf.mkdir()
     (edf / "hpcagent-bench-judge-mi300-latest.toml").write_text('image = "judge.sqsh"\n')
@@ -347,14 +360,50 @@ def test_a_deadline_already_past_is_refused_before_anything_is_staged(tmp_path: 
 
 
 @pytest.mark.parametrize("failing", ["squeue", "sacct"])
-def test_a_queue_guard_that_cannot_look_says_so(tmp_path: pathlib.Path, failing: str) -> None:
+def test_a_queue_guard_that_cannot_look_refuses_to_write(tmp_path: pathlib.Path, failing: str) -> None:
+    """An unchecked queue is not an empty queue: a failed squeue/sacct refuses the write, naming the command and
+    the file it would have overwritten while a queued job might still read it."""
     bash_stub(tmp_path / "bin", "squeue", "echo 7")
     bash_stub(tmp_path / "bin", failing, "exit 1")
     if failing == "squeue":
         bash_stub(tmp_path / "bin", "sacct", "exit 0")
     done = run_bash(tmp_path, f"refuse_if_queue_references {tmp_path}/.env.x")
+    assert done.returncode == 2
+    assert f"refuse_if_queue_references: {failing} failed" in done.stderr
+    assert f"refusing to write {tmp_path}/.env.x" in done.stderr
+
+
+def test_a_queue_guard_without_slurm_has_no_queue_to_check(tmp_path: pathlib.Path) -> None:
+    """No Slurm installed means no queued jobs of this user: there is nothing to check or refuse."""
+    done = run_bash(tmp_path, f"refuse_if_queue_references {tmp_path}/.env.x")
+    assert done.returncode == 0
+    assert done.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("body", "ok", "message"),
+    [
+        ("date -d '@4102444800' '+%Y-%m-%dT%H:%M:%S'", True, ""),
+        ("exit 1", False, "squeue -h -j 77 -o %e failed"),
+        ("echo 4102444800", False, "date -d cannot parse it as an end time"),
+    ],
+    ids=["end_time", "squeue_failed", "unparseable_answer"],
+)
+def test_job_end_epoch_never_guesses_an_unreadable_end(tmp_path: pathlib.Path, body: str, ok: bool, message: str) -> None:
+    """The shared squeue probe prints an epoch only when it can parse one; every failure is non-zero with the
+    command and the value it returned named."""
+    bash_stub(tmp_path / "bin", "squeue", body)
+    done = run_bash(
+        tmp_path,
+        f'. {REPO / "helpers" / "scripts" / "slurm_time.sh"}\n'
+        'if epoch=$(job_end_epoch 77 2>&1); then echo "epoch=${epoch}"; else echo "refused: ${epoch}"; fi',
+    )
     assert done.returncode == 0, done.stderr
-    assert f"{failing} failed; NOT checking" in done.stderr
+    if ok:
+        assert done.stdout.strip() == "epoch=4102444800", done.stderr
+    else:
+        assert done.stdout.strip().startswith("refused: "), done.stdout
+        assert message in done.stdout, done.stdout
 
 
 def test_a_pin_that_cannot_read_its_file_leaves_it_alone(tmp_path: pathlib.Path) -> None:

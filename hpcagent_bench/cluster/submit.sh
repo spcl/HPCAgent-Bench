@@ -15,7 +15,7 @@
 # ENV_ONLY=<dir> is the internal regrade interface (set by the regrade tooling, no run key). The user plugins a run loads
 # are the YAML's `plugins` pins file, checked out here into HPCAGENT_BENCH_USER_PLUGIN_DIRS (never the submitter's shell).
 set -euo pipefail
-ulimit -c 0
+# The soft core floor comes from the site_env.sh that site_dir.sh sources below; never floor the hard limit here.
 #: The run keys the experiment YAML alone sets (experiment.py compiles each to one assignment). The environment's
 #: value of any of them must not reach a run, so they are dropped before the compiled YAML is sourced.
 RUN_KEYS=(LANGUAGES PACKETS HARNESSES TEMPERATURES OFFLOAD OFFLOAD_RESIDENCY EXPERIMENT RECORD_STUDY STAMP REPEAT
@@ -432,7 +432,7 @@ prep_job_shape() {
 # submit_prepare <renders...> -- one prepare job over the tag rendering <renders> (plus RENDERS) into the caches the
 # setups' judges read, in the judge image the first staged setup names; sets PREPARE_JOB_ID (on a dry run its name).
 submit_prepare() {
-    local renders judge cache jid
+    local renders judge cache jid commit
     local -a args
     # shellcheck disable=SC2086  # RENDERS is a word list
     renders=$(printf '%s\n' "$@" ${RENDERS:-} | awk 'NF && !seen[$0]++' | paste -sd,)
@@ -445,7 +445,8 @@ submit_prepare() {
         return 0
     fi
     prep_job_shape || return 2
-    PREPARE_JOB_ID=$(queued_job "prepare-${EXPERIMENT}" "renders=${renders};kernels=${PREP_KERNELS_ID};commit=$(prep_commit)")
+    commit=$(prep_commit) || return 2
+    PREPARE_JOB_ID=$(queued_job "prepare-${EXPERIMENT}" "renders=${renders};kernels=${PREP_KERNELS_ID};commit=${commit}") || return 2
     if [[ -n "${PREPARE_JOB_ID}" ]]; then
         echo "queued prepare-${EXPERIMENT} -> ${PREPARE_JOB_ID}: renders ${renders} (reused)"
         return 0
@@ -459,7 +460,7 @@ submit_prepare() {
     prep_run=$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file derive --out "${cache}.run.json" \
         ${HPCAGENT_BENCH_RUN:+--base "${HPCAGENT_BENCH_RUN}"} "references.generated_cache_dir=${cache}") || return 2
     jid=$(HPCAGENT_BENCH_REPO="${OPT}" JUDGE_EDF="${PREP_EDF}" HPCAGENT_BENCH_RUN="${prep_run}" HPCAGENT_BENCH_USER_PLUGIN_DIRS= \
-        sbatch_retry --parsable --no-requeue --nodes=1 --job-name="prepare-${EXPERIMENT}" --comment="renders=${renders};kernels=${PREP_KERNELS_ID};commit=$(prep_commit)" \
+        sbatch_retry --parsable --no-requeue --nodes=1 --job-name="prepare-${EXPERIMENT}" --comment="renders=${renders};kernels=${PREP_KERNELS_ID};commit=${commit}" \
         --time="${FIT_WALLTIME}" ${FIT_BEGIN:+--begin="${FIT_BEGIN}"} \
         --output="${HPCAGENT_BENCH_SCRATCH}/logs/prepare-%j.out" --nice="${NICE:-${HPCAGENT_BENCH_NICE:-0}}" \
         "${PREP_OPTIONS[@]}" \
@@ -469,15 +470,24 @@ submit_prepare() {
 }
 
 # prep_commit -- this checkout's commit, part of a prep job's comment: a prep job queued from another checkout (a gate
-# worktree, an older launch) never stands in for this one's.
-prep_commit() { git -C "${OPT}" rev-parse --short=9 HEAD 2>/dev/null || echo unknown; }
+# worktree, an older launch) never stands in for this one's. No `unknown`: a comment that cannot name a commit cannot
+# identify the prep job, so a failed git probe refuses the submission instead.
+prep_commit() {
+    local commit
+    commit=$(git -C "${OPT}" rev-parse --short=9 HEAD 2>&1) \
+        || { echo "prep_commit: git -C ${OPT} rev-parse --short=9 HEAD failed: refusing to submit prep jobs without a commit identity: ${commit}" >&2; return 2; }
+    printf '%s\n' "${commit}"
+}
 
 # queued_job <name> <comment> -- the id of this user's pending or running job <name> whose comment is <comment> (it
 # names the kernels, so another TAG of the same EXPERIMENT does not reuse it), so a
 # second submit of the same experiment waits on the prep jobs the first queued instead of queuing them again.
+# A failed squeue refuses the job: an unreadable queue would queue a duplicate prep instead of reusing one.
 queued_job() {
-    { squeue -u "${USER}" -h -t PENDING,RUNNING -n "$1" -o "%i %k" 2>/dev/null || true; } \
-        | awk -v c="$2" '$2 == c { print $1; exit }'
+    local name="$1" comment="$2" lines
+    lines=$(squeue -u "${USER}" -h -t PENDING,RUNNING -n "${name}" -o "%i %k" 2>&1) \
+        || { echo "queued_job: squeue failed for ${name}: refusing to submit it (a duplicate prep job would be queued): ${lines}" >&2; return 2; }
+    printf '%s\n' "${lines}" | awk -v c="${comment}" '$2 == c { print $1; exit }'
 }
 
 # submit_goldens <after-job> <langs...> -- one golden prep job per language (prepare.sbatch --steps grade, GOLDEN_NODES
@@ -487,7 +497,7 @@ queued_job() {
 # render failed on fails its grade here too, loudly, and the others still fill. Appends to GOLDEN_JOB_IDS (on a dry
 # run its name).
 submit_goldens() {
-    local after="$1" lang jid graded device
+    local after="$1" lang jid graded device commit
     local -a args
     shift
     if [[ -n "${KERNELS_FILE}" ]]; then args=(--kernels-file "${KERNELS_FILE}"); else args=(--tag "${TAG}"); fi
@@ -497,7 +507,8 @@ submit_goldens() {
             GOLDEN_JOB_IDS+=("goldens-${EXPERIMENT}-${lang}")
             continue
         fi
-        jid=$(queued_job "goldens-${EXPERIMENT}-${lang}" "goldens;kernels=${PREP_KERNELS_ID};commit=$(prep_commit)")
+        commit=$(prep_commit) || return 2
+        jid=$(queued_job "goldens-${EXPERIMENT}-${lang}" "goldens;kernels=${PREP_KERNELS_ID};commit=${commit}") || return 2
         if [[ -n "${jid}" ]]; then
             GOLDEN_JOB_IDS+=("${jid}")
             echo "queued goldens-${EXPERIMENT}-${lang} -> ${jid} (reused)"
@@ -513,7 +524,7 @@ submit_goldens() {
         prep_job_shape || return 2
         fit_walltime "${GOLDENS_TIME:-06:00:00}" "${GOLDENS_MIN_TIME:-01:00:00}" "${BEGIN}" || return 2
         jid=$(HPCAGENT_BENCH_REPO="${OPT}" JUDGE_EDF="${PREP_EDF}" HPCAGENT_BENCH_USER_PLUGIN_DIRS= HPCAGENT_BENCH_PYTHON_DEVICE="${device}" \
-            sbatch_retry --parsable --no-requeue --nodes="${GOLDEN_NODES:-2}" --job-name="goldens-${EXPERIMENT}-${lang}" --comment="goldens;kernels=${PREP_KERNELS_ID};commit=$(prep_commit)" \
+            sbatch_retry --parsable --no-requeue --nodes="${GOLDEN_NODES:-2}" --job-name="goldens-${EXPERIMENT}-${lang}" --comment="goldens;kernels=${PREP_KERNELS_ID};commit=${commit}" \
             --time="${FIT_WALLTIME}" ${FIT_BEGIN:+--begin="${FIT_BEGIN}"} \
             --output="${HPCAGENT_BENCH_SCRATCH}/logs/goldens-%j.out" --nice="${NICE:-${HPCAGENT_BENCH_NICE:-0}}" \
             ${after:+--dependency="afterany:${after}"} "${PREP_OPTIONS[@]}" \

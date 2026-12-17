@@ -6,7 +6,6 @@ Steps: ``begin`` (drop earlier rows), ``render`` (canonical SDFGs into the CPF c
 slot times the next claimed kernel) and ``finish`` (clean build tree and shard DB); ``all`` runs one task."""
 
 import argparse
-import contextlib
 import dataclasses
 import enum
 import importlib.metadata
@@ -188,9 +187,17 @@ def cores_per_socket(environ: Mapping[str, str]) -> int:
 def begin(sweep: Sweep) -> int:
     """Delete this column's canon rows of the run (a managed work dir only), so no earlier row survives."""
     print(f"=== column {sweep.column} ===")
-    # The render and run phases claim each kernel once per job: an earlier attempt's claims would skip kernels.
+    # The render and run phases claim each kernel once per job: an earlier attempt's claims would skip every
+    # kernel, so a failed removal refuses the column instead of passing with an empty phase.
     for phase in (Phase.RENDER, Phase.RUN):
-        shutil.rmtree(claims_dir(sweep, phase), ignore_errors=True)
+        claims = claims_dir(sweep, phase)
+        if claims.exists():
+            try:
+                shutil.rmtree(claims)
+            except OSError as exc:
+                raise SystemExit(
+                    f"baseline: could not clear {claims} ({exc}); the earlier claims would skip every kernel"
+                ) from exc
     if sweep.managed:
         dropped = canon_db.delete_run(sweep.canon(), sweep.run_label, sweep.column)
         if dropped:
@@ -248,11 +255,21 @@ def kernel_limits(heap_bytes: int, cpus: set[int]) -> Callable[[], None]:
     def apply() -> None:
         resource.setrlimit(resource.RLIMIT_DATA, (heap_bytes, heap_bytes))
         hard = resource.getrlimit(resource.RLIMIT_STACK)[1]
-        with contextlib.suppress(OSError, ValueError):
+        try:
             resource.setrlimit(resource.RLIMIT_STACK, (hard, hard))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(
+                f"baseline: could not raise the stack to its hard limit {hard}: {exc}; a VLA-heavy kernel "
+                "would crash for a reason the row would misreport"
+            ) from exc
         if cpus:
-            with contextlib.suppress(OSError):
+            try:
                 os.sched_setaffinity(0, cpus)
+            except OSError as exc:
+                raise RuntimeError(
+                    f"baseline: could not pin this child to {sorted(cpus)}: {exc}; it would time on the "
+                    "wrong NUMA domain"
+                ) from exc
             native_slot.bind_memory(native_slot.numa_nodes(cpus))
 
     return apply
@@ -284,18 +301,31 @@ def run_capped(
             return TIMEOUT_CODE
 
 
-def record_failure(sweep: Sweep, kernel: str, status: str, error: str) -> None:
-    """Record a RECORDED failure for a ``run-framework`` that never returned, so the kernel is a row, not a gap."""
+def record_failure(sweep: Sweep, kernel: str, status: str, error: str, failure: str = "") -> None:
+    """Record a RECORDED failure for a ``run-framework`` that never returned, so the kernel is a row, not a gap.
+    ``status`` is the DB's coarse verdict (ok/crash/timeout); ``failure`` names the finer reason."""
     canon_db.record(
         sweep.canon(),
         [
             {
                 "run": sweep.run_label, "column": sweep.column, "kernel": kernel, "preset": sweep.preset,
-                "datatype": kernel_datatype(kernel, sweep.datatype or None), "validated": 0, "status": status, "failure": status,
+                "datatype": kernel_datatype(kernel, sweep.datatype or None), "validated": 0, "status": status, "failure": failure or status,
                 "error": error, "build": config.current().record.build or None,
             }
         ],
     )  # fmt: skip
+
+
+def image_python(environ: Mapping[str, str]) -> str:
+    """The interpreter the image's launch hook exports. A host fallback would time a different Python from
+    the one a judged submission runs, so a missing value refuses the column by name."""
+    python = environ.get("HPCAGENT_BENCH_IMAGE_PYTHON", "")
+    if not python:
+        raise SystemExit(
+            "baseline: HPCAGENT_BENCH_IMAGE_PYTHON is unset: run in the judge image (its launch hook names "
+            "the interpreter), or set it to the interpreter this column must be timed with"
+        )
+    return python
 
 
 def positive_knob(environ: Mapping[str, str], name: str, default: int) -> int:
@@ -387,8 +417,8 @@ def run(sweep: Sweep, rank: jobs.Rank) -> int:
             f"canon {sweep.column} rank {rank.index}/{rank.size}: OMP_NUM_THREADS={env['OMP_NUM_THREADS']} "
             f"build_folder={env['DACE_default_build_folder']}"
         )
-        # In an image its launch hook names the interpreter; a host install (docs/sample_sc_triton.md) runs its own.
-        python = env.get("HPCAGENT_BENCH_IMAGE_PYTHON") or sys.executable
+        # In an image its launch hook names the interpreter; a host fallback would time a different Python.
+        python = image_python(env)
         # The column's own compiler, checked once inside the container: otherwise every row would read as declined.
         preflight = [python, "-m", "hpcagent_bench.cli", "preflight", "--frameworks", sweep.column, "--tools-only"]
         if subprocess.run(preflight, env=env, cwd=sweep.opt, check=False).returncode != 0:
@@ -416,7 +446,13 @@ def run(sweep: Sweep, rank: jobs.Rank) -> int:
         claims.mkdir(parents=True, exist_ok=True)
         owner = f"{socket.gethostname()}:rank{rank.index}"
         for kernel in sweep.kernels:
-            if not render_pool.claim(claims, kernel, owner):
+            try:
+                claimed = render_pool.claim(claims, kernel, owner)
+            except OSError as exc:
+                raise SystemExit(
+                    f"baseline: could not claim {kernel} under {claims} ({exc}); another rank would skip it"
+                ) from exc
+            if not claimed:
                 continue
             mine.append(kernel)
             command = [
@@ -438,7 +474,8 @@ def run(sweep: Sweep, rank: jobs.Rank) -> int:
                 print(f"  FAILED {kernel} (killed by signal {-code})")
                 record_failure(ranked, kernel, "crash", f"killed by signal {-code}")
             else:
-                print(f"  FAILED {kernel}")
+                print(f"  FAILED {kernel} (exit {code})")
+                record_failure(ranked, kernel, "crash", f"run-framework exited {code}", "error")
         rows = [row for row in canon_db.read(ranked.canon(), sweep.run_label, sweep.column) if row["kernel"] in mine]
         local = build_root(sweep, rank)
         if local != sweep.out_root:
@@ -465,7 +502,7 @@ def render(sweep: Sweep) -> int:
         claims=claims_dir(sweep, Phase.RENDER),
         scratch=build_root(sweep, jobs.Rank(0, 1)) / "render",
         opt=sweep.opt,
-        python=env.get("HPCAGENT_BENCH_IMAGE_PYTHON") or sys.executable,
+        python=image_python(env),
         environ=env,
         wall=positive_knob(env, "CANON_KERNEL_TIMEOUT_SEC", 7200),
         heap_bytes=positive_knob(env, "CANON_KERNEL_MEM_KB", DEFAULT_KERNEL_MEM_KB) * BYTES_PER_KIB,

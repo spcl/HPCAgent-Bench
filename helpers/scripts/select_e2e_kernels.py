@@ -103,7 +103,13 @@ def measure(keys: list[str], destination: pathlib.Path) -> None:
             while seen < len(chunk):
                 try:
                     record = queue.get(timeout=TIMEOUT_S)
-                except Exception:  # noqa: BLE001 -- a wedged chunk costs the chunk, not the run
+                except Exception as exc:  # noqa: BLE001 -- a wedged chunk costs the chunk, not the run
+                    print(
+                        f"select_e2e_kernels: kernels {chunk[0]}..{chunk[-1]} did not report within "
+                        f"TIMEOUT_S={TIMEOUT_S}s ({exc}); dropping this chunk",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     break
                 if record is None:
                     break
