@@ -11,9 +11,9 @@ import sys
 
 import pytest
 from hpcagent_agent import run_config as agent_run_config
-from hpcagent_agent.driver import agent_driver
+from hpcagent_agent.driver import agent_driver, driver_records
 
-from hpcagent_bench import config, fused, run_file
+from hpcagent_bench import config, fused, paths, run_file
 from hpcagent_bench.cluster import fused_split
 from tests.conftest import write_run_file
 from tests.problem_facts import problem
@@ -171,3 +171,36 @@ def test_each_fused_setup_resolves_its_own_keys_and_nothing_of_another(
         assert values["record.model"] == SETUPS[setup]["HPCAGENT_BENCH_RECORD_MODEL"]
         assert values["agent.effort"] == "high"
         assert values["limits.cores"] == (16 if setup == "s-claude-c" else 8)
+    # An LLM agent's node run file holds the agent keys alone: a setup's other keys stay with the judge.
+    monkeypatch.setenv(config.RUN_ENV, str(run_file.write_agent_run(node_run, tmp_path / "agent.json")))
+    monkeypatch.setenv("RUN_DIR", str(tmp_path / "agent-run"))
+    for setup in SETUPS:
+        tree = agent_run_config.config_tree(agent_driver.setup_run_file(setup))
+        assert tree["record"]["model"] == SETUPS[setup]["HPCAGENT_BENCH_RECORD_MODEL"]
+        assert "limits" not in tree and "warm_problems" not in tree["service"]
+
+
+def test_the_agent_run_file_holds_every_key_the_agent_side_names() -> None:
+    """# Reproducer: an agent step's run file is cut to AGENT_KEYS; a key the agent package reads that is missing
+    there raises RunFileError on a compute node. Every config key the package names (as a dotted literal, its shell
+    name, or ``record.<identity key>``) must be one."""
+    keys = {dotted for dotted, _ in config.leaves()}
+    named = {f"record.{key}" for key in driver_records.IDENTITY_KEYS}
+    for path in (paths.ROOT / "agent" / "hpcagent_agent").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        named |= {dotted for dotted in keys if f'"{dotted}"' in text or config.env_name(dotted) in text}
+    assert named <= agent_run_config.AGENT_KEYS, sorted(named - agent_run_config.AGENT_KEYS)
+    assert keys >= agent_run_config.AGENT_KEYS, sorted(agent_run_config.AGENT_KEYS - keys)
+
+
+def test_an_agent_step_shell_reads_its_keys_and_exports_none(tmp_path: pathlib.Path) -> None:
+    job = write_run_file({"agent.harness": "claude", "record.db_path": str(tmp_path / "judge.db")})
+    agent = run_file.write_agent_run(job, tmp_path / "agent.json")
+    script = (
+        f'eval "$({sys.executable} -m hpcagent_agent.run_config shell {agent})"\n'
+        'printf "%s|%s|" "${HPCAGENT_BENCH_AGENT_HARNESS}" "${HPCAGENT_BENCH_RECORD_DB_PATH-unset}"\n'
+        "env | grep -c ^HPCAGENT_BENCH_AGENT_ || true\n"
+    )
+    env = {key: value for key, value in os.environ.items() if not key.startswith("HPCAGENT_BENCH_")}
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env=env)
+    assert done.stdout == "claude|unset|0\n"

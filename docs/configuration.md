@@ -198,22 +198,23 @@ comment beside it; it must name every key of the models and no other. Code reads
 4. the value in `config.yaml`.
 
 **Run files.** The experiment file is the only configuration channel. The launcher freezes what it resolves into
-read-only run files (`hpcagent_bench/run_file.py`), JSON holding the whole `config` tree, and a process gets only
+read-only run files (`hpcagent_bench/run_file.py`), JSON holding the `config` tree, and a process gets only
 the path of one, in `HPCAGENT_BENCH_RUN`. An environment variable named after a key sets nothing.
 
 | Run file | Written by | Read by |
 |---|---|---|
 | `$RUN_DIR/run.json` | `run_cluster.sh`, in the batch shell at job start, kept across a requeue | the job's service steps |
-| `$AGENT_LAUNCH_DIR/run.json` | `stage_agent_launch`, a copy of the job's | the agent steps |
+| `$AGENT_LAUNCH_DIR/run.json` | `stage_agent_launch`, the job's cut to the keys the agent side reads (`hpcagent_agent.run_config.AGENT_KEYS`); a tuner's is the job's whole | the agent steps |
 | `$RUN_DIR/setups/<setup>.run.json` | `prepare_job.sh`, the job's file with a fused setup's keys over it | that setup's preparation |
-| `<setup>.config.json`, beside the setup's `.resolved` overlay | `prepare_job.sh`, the keys a fused setup sets | the judge, which lays them over its own run file for each request of the setup, and the agent driver, which lays them over its node's for each worker (`$RUN_DIR/agents/node-<n>/setups/<setup>.run.json`): what the serving process computed at run time holds for every setup, as in a single-setup job |
+| `<setup>.config.json`, beside the setup's `.resolved` overlay | `prepare_job.sh`, the keys a fused setup sets | the judge, which lays them over its own run file for each request of the setup, and the agent driver, which lays the ones its node's holds over it for each worker (`$RUN_DIR/agents/node-<n>/setups/<setup>.run.json`): what the serving process computed at run time holds for every setup, as in a single-setup job |
 | a derived file | `run_file derive` (or `hpcagent_agent.run_config derive` in the agent image) | the children of a step that computes a key at run time: a judge rank's DB shard and slots, an agent node's served model, effort and knowledge |
 | `.cache/run/step-*.json` | `job_step.sh`, per step of `grade-under`, `prepare`, `baseline` and `optimizer` | that step's tasks |
 
 A child of a Python process inherits the configuration through `config.environment()`, which names the process's
 run file, or a frozen copy holding the scoped and overridden keys. A shell script reads a run file with
 `eval "$(python -m hpcagent_bench.run_file shell RUN)"`, which declares every key as a read-only, unexported
-`HPCAGENT_BENCH_<KEY>` variable.
+`HPCAGENT_BENCH_<KEY>` variable; an agent step's shell reads its agent keys with `python -m hpcagent_agent.run_config
+shell RUN`. No launch script exports a key.
 
 A default that changes what a grade decides is recorded per grade: the floating-point checks of
 `grading.fp_checks` (default `[strict_small_l2]`) in `grades.gates` as `fp:<key>` and in the `grades` columns

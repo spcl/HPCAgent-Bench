@@ -650,13 +650,16 @@ def start_gate_dir() -> str:
 def setup_run_file(setup: str) -> pathlib.Path:
     """``setup``'s run file on this node: the setup's config keys (``<setup>.config.json`` beside its overlay) over
     this driver's own run file, which holds what the node computed at run time, as a single-setup job of the setup
-    would have them. Written under the node's directory, the same content whichever worker writes it."""
+    would have them. Only the keys that run file holds: an agent's holds :data:`run_config.AGENT_KEYS` alone. Written
+    under the node's directory, the same content whichever worker writes it."""
     directory = pathlib.Path(os.environ.get(SETUPS_DIR_ENV, "").strip())
     own = run_config.run_path()
     if own is None or not SETUP_ID.match(setup):
         raise SystemExit(f"agent_driver: no run file for setup {setup!r} (${run_config.RUN_ENV} unset)")
     try:
         values = json.loads((directory / f"{setup}{SETUP_CONFIG_SUFFIX}").read_text(encoding="utf-8"))
+        tree = run_config.config_tree(own)
+        values = {dotted: item for dotted, item in values.items() if run_config.holds(tree, dotted)}
         node_dir = pathlib.Path(os.environ["RUN_DIR"]) / "agents" / f"node-{node_rank()}"
         return run_config.derive(own, node_dir / "setups" / f"{setup}.run.json", values)
     except (OSError, ValueError, run_config.RunFileError) as exc:

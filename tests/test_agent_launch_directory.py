@@ -3,6 +3,7 @@
 """An agent step runs from a per-job launch directory and loads its tools from the payload bound at launch."""
 
 import ast
+import json
 import os
 import pathlib
 import re
@@ -14,7 +15,8 @@ from types import ModuleType
 
 import pytest
 
-from hpcagent_bench import paths
+from hpcagent_bench import config, paths
+from tests.conftest import RunFileWriter
 from tests.fresh_module import fresh
 
 REPO = paths.ROOT
@@ -36,14 +38,23 @@ def launch_files() -> tuple[str, ...]:
     return tuple(match.group(1).split())
 
 
+def stager(script_dir: pathlib.Path, launch: pathlib.Path) -> list[str]:
+    """The batch shell's lines stage_agent_launch runs with: its launch files, directories and host interpreter."""
+    return [
+        "set -euo pipefail",
+        LAUNCH_FILES_RE.search(RUN_CLUSTER.read_text()).group(0),
+        f"SCRIPT_DIR={shlex.quote(str(script_dir))}",
+        f"AGENT_LAUNCH_DIR={shlex.quote(str(launch))}",
+        f"HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}",
+        shell_function("host_python"),
+        shell_function("stage_agent_launch"),
+    ]
+
+
 def stage(script_dir: pathlib.Path, launch: pathlib.Path, env_file: pathlib.Path, problems: str) -> None:
     script = "\n".join(
         [
-            "set -euo pipefail",
-            LAUNCH_FILES_RE.search(RUN_CLUSTER.read_text()).group(0),
-            f"SCRIPT_DIR={shlex.quote(str(script_dir))}",
-            f"AGENT_LAUNCH_DIR={shlex.quote(str(launch))}",
-            shell_function("stage_agent_launch"),
+            *stager(script_dir, launch),
             f"stage_agent_launch {shlex.quote(str(env_file))} {shlex.quote(problems)}",
         ]
     )
@@ -93,12 +104,8 @@ def test_restaging_the_same_job_replaces_the_launch_directory(tmp_path: pathlib.
     launch = tmp_path / "runs" / ".agent-launch" / "7"
     script = "\n".join(
         [
-            "set -euo pipefail",
-            LAUNCH_FILES_RE.search(RUN_CLUSTER.read_text()).group(0),
-            f"SCRIPT_DIR={shlex.quote(str(scripts))}",
-            f"AGENT_LAUNCH_DIR={shlex.quote(str(launch))}",
+            *stager(scripts, launch),
             f"RUN_DIR={shlex.quote(str(run_dir))}",
-            shell_function("stage_agent_launch"),
             f"stage_agent_launch {shlex.quote(str(env_file))} {shlex.quote(str(scripts / PROBLEMS))}",
         ]
     )
@@ -212,12 +219,8 @@ def test_a_fused_waves_setups_are_staged_beside_the_env(tmp_path: pathlib.Path) 
     launch = tmp_path / "launch"
     script = "\n".join(
         [
-            "set -euo pipefail",
-            LAUNCH_FILES_RE.search(RUN_CLUSTER.read_text()).group(0),
-            f"SCRIPT_DIR={shlex.quote(str(CLUSTER_DIR))}",
-            f"AGENT_LAUNCH_DIR={shlex.quote(str(launch))}",
+            *stager(CLUSTER_DIR, launch),
             f"RUN_DIR={shlex.quote(str(run_dir))}",
-            shell_function("stage_agent_launch"),
             f"stage_agent_launch {shlex.quote(str(env_file))} {shlex.quote(str(tmp_path / PROBLEMS))}",
         ]
     )
@@ -229,3 +232,18 @@ def test_a_fused_waves_setups_are_staged_beside_the_env(tmp_path: pathlib.Path) 
         "setup-c.jsonl",
         "setup-c.resolved",
     ]
+
+
+def test_an_agent_step_gets_the_agent_keys_alone(tmp_path: pathlib.Path, run_config: RunFileWriter) -> None:
+    """# Reproducer: the staged run file and .env carried every config key of the job (judge paths, grading keys) to
+    the agent step. An LLM agent's run file holds the keys the agent side reads, and its .env no config key."""
+    run_config({"agent.claude.model": "probe-model", "record.db_path": str(tmp_path / "judge.db")})
+    env_file = tmp_path / "setup.env"
+    db_path, form = config.env_name("record.db_path"), config.env_name("cpf.form")
+    env_file.write_text(f"SETUP=setup-c\n{db_path}=/judge/only.db\nexport {form}=x\n")
+    launch = tmp_path / "launch"
+    stage(CLUSTER_DIR, launch, env_file, "")
+    staged = json.loads((launch / "run.json").read_text())["config"]
+    assert staged["agent"]["claude"]["model"] == "probe-model"
+    assert "db_path" not in staged["record"] and "limits" not in staged
+    assert (launch / ".env").read_text() == "SETUP=setup-c\n"

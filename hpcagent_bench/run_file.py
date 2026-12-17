@@ -16,7 +16,6 @@ import math
 import os
 import pathlib
 import re
-import shlex
 import sys
 import types
 from collections.abc import Mapping
@@ -24,7 +23,7 @@ from typing import Annotated, Any, ClassVar, Literal, Union, get_args, get_origi
 
 import pydantic
 import yaml
-from hpcagent_agent import yaml_file
+from hpcagent_agent import run_config, yaml_file
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -59,6 +58,7 @@ __all__ = [
     "resolved_values",
     "shell_declarations",
     "template",
+    "write_agent_run",
     "write_run",
     "write_values",
 ]
@@ -669,34 +669,26 @@ def derive(run: pathlib.Path | None, out: pathlib.Path, assignments: list[str]) 
     return write_run(out, tree)
 
 
-def shell_text(value: object) -> str:
-    """``value`` as a shell reader of a run-file key sees it: a boolean ``true``/``false``, null empty, a list or a
-    mapping JSON, else its text."""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if value is None:
-        return ""
-    if isinstance(value, (list, tuple, dict)):
-        return json.dumps(value, separators=(",", ":"))
-    return str(value)
-
-
 def shell_declarations(run: pathlib.Path | None) -> str:
-    """One ``declare -r +x NAME='value'`` per key run file ``run`` (else config.yaml) resolves, named ``HPCAGENT_BENCH_`` + the dotted
-    key upper-cased: read-only and never exported, so a child process reads the run file and nothing else."""
+    """Every key run file ``run`` (else config.yaml) resolves, as :func:`hpcagent_agent.run_config.declarations`."""
     tree = resolved_tree(run)
-    lines = []
-    for dotted in config.FIELDS:
-        node: Any = tree
-        for part in dotted.split("."):
-            node = node[part]
-        lines.append(f"declare -r +x {config.env_name(dotted)}={shlex.quote(shell_text(node))}")
-    return "\n".join(lines) + "\n"
+    return run_config.declarations([(dotted, run_config.key_value(tree, dotted)) for dotted in config.FIELDS])
+
+
+def write_agent_run(run: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
+    """Freeze ``out`` (read-only): run file ``run`` cut to the keys the agent side reads
+    (:data:`hpcagent_agent.run_config.AGENT_KEYS`), an agent step's run file. Returns ``out``."""
+    tree = run_config.agent_tree(run_config.config_tree(run))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+    out.write_text(json.dumps({"config": tree}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    out.chmod(0o444)
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
     """``hpcagent-bench experiment template [--out FILE]`` and ``check FILE``. For launch scripts ``shell [RUN]``,
-    ``freeze --out OUT [--base RUN] RESOLVED``, ``values --out OUT RESOLVED`` and
+    ``names``, ``freeze --out OUT [--base RUN] RESOLVED``, ``values --out OUT RESOLVED``, ``agent --out OUT RUN`` and
     ``derive --out OUT [--base RUN] dotted=value...``."""
     parser = argparse.ArgumentParser(prog="hpcagent-bench experiment", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -706,6 +698,10 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("file", type=pathlib.Path)
     shell = sub.add_parser("shell", help="a run file's keys as read-only shell declarations, for eval")
     shell.add_argument("run", type=pathlib.Path, nargs="?", help="the run file (default config.yaml)")
+    sub.add_parser("names", help="the shell name of every config key, one per line")
+    agent = sub.add_parser("agent", help="freeze a run file cut to the keys the agent side reads and print its path")
+    agent.add_argument("--out", type=pathlib.Path, required=True)
+    agent.add_argument("run", type=pathlib.Path)
     frozen = sub.add_parser("freeze", help="freeze a resolved launch env into a run file and print its path")
     frozen.add_argument("--out", type=pathlib.Path, required=True)
     frozen.add_argument("--base", type=pathlib.Path, help="the run file the lines go over (default config.yaml)")
@@ -720,6 +716,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "shell":
         sys.stdout.write(shell_declarations(args.run))
+        return 0
+    if args.command == "names":
+        print("\n".join(config.env_name(dotted) for dotted in config.FIELDS))
+        return 0
+    if args.command == "agent":
+        try:
+            print(write_agent_run(args.run, args.out))
+        except run_config.RunFileError as exc:
+            print(f"run file: {exc}", file=sys.stderr)
+            return 2
         return 0
     if args.command == "freeze":
         try:
