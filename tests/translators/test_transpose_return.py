@@ -9,6 +9,7 @@ import pytest
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR
 from hpcagent_bench.translators.numpyto_common.lib_nodes import expand_transpose
 from hpcagent_bench.translators.numpyto_common.lowering import TransposeRewriter
+from tests.translators.expand_ctx import expand_ctx
 from tests.translators.op_oracle import parse_source
 
 
@@ -84,4 +85,4 @@ def test_transpose_into_its_own_source_is_refused() -> None:
         ast.Tuple(elts=[ast.Constant(value=i) for i in (0, 2, 1)], ctx=ast.Load()),
     ]
     with pytest.raises(NotImplementedError, match="into itself"):
-        expand_transpose(target, args, {"tap": ("A", "B", "C")})
+        expand_transpose(target, args, {"tap": ("A", "B", "C")}, expand_ctx())

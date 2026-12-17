@@ -9,6 +9,7 @@ import pytest
 
 from hpcagent_bench.translators.numpyto_common.frontend import AxisReshapeToIndexing
 from hpcagent_bench.translators.numpyto_common.lib_nodes import expand_sum, read_axis_keepdims
+from tests.translators.expand_ctx import expand_ctx
 from tests.translators.op_oracle import run_op
 
 ALL = ("c", "cpp", "fortran", "numba")
@@ -66,14 +67,14 @@ def test_the_axis_and_keepdims_of_a_reduction_call_are_read_in_every_spelling(
 )
 def test_sum_axis_0_emits_two_loops_for_2d(call: str, shape: tuple[str, ...], loops: int) -> None:
     args, kws = call_args(call)
-    stmts = expand_sum(target("out"), args, {"arr": shape}, kws)
+    stmts = expand_sum(target("out"), args, {"arr": shape}, expand_ctx(kws))
     assert count_for_loops(stmts) == loops
 
 
 def test_sum_axis_tuple_with_keepdims_writes_to_const_zero() -> None:
     """With keepdims=True the target subscript fills the reduced axes with constant 0."""
     args, kws = call_args("np.sum(arr, axis=(1, 2), keepdims=True)")
-    stmts = expand_sum(target("out"), args, {"arr": ("N", "H", "W", "C")}, kws)
+    stmts = expand_sum(target("out"), args, {"arr": ("N", "H", "W", "C")}, expand_ctx(kws))
     # Walk for any Subscript on Store side that has Constant(0) in its slice -- the keepdims-zero positions.
     has_const_zero = False
     for stmt in stmts:
@@ -88,7 +89,7 @@ def test_sum_axis_tuple_with_keepdims_writes_to_const_zero() -> None:
 def test_sum_axis_tuple_rejects_duplicates() -> None:
     args, kws = call_args("np.sum(arr, axis=(1, 1))")
     with pytest.raises(NotImplementedError, match="duplicate"):
-        expand_sum(target("out"), args, {"arr": ("N", "M", "K")}, kws)
+        expand_sum(target("out"), args, {"arr": ("N", "M", "K")}, expand_ctx(kws))
 
 
 def reshape_to_index(src: str, ranks: dict[str, int]) -> str:
@@ -157,7 +158,7 @@ def test_full_float_sum_is_one_chain(
     call: str, shape: tuple[str, ...], dtypes: dict[str, str], present: list[str], absent: list[str]
 ) -> None:
     args, kws = call_args(call)
-    stmts = expand_sum(target("s"), args, {"a": shape}, kwargs=kws, local_dtypes=dtypes)
+    stmts = expand_sum(target("s"), args, {"a": shape}, expand_ctx(kws, local_dtypes=dtypes))
     txt = ast.unparse(ast.fix_missing_locations(ast.Module(body=stmts, type_ignores=[])))
     for text in present:
         assert text in txt + "\n", txt

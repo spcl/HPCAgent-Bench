@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for
 from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import stack_axis
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.contractions import materialize_operands
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import concat_operands_axis
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
@@ -23,7 +24,7 @@ __all__ = [
 
 
 def expand_hstack(
-    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.hstack((a, b, c, ...))`` -- horizontal concatenation. 2-D
     operands ``(N, K_i)`` -> ``(N, sum K_i)``, each copied into ``out`` at its
@@ -106,12 +107,7 @@ def named_operands(names: Sequence[str | None], op: str) -> list[str]:
 
 
 def expand_concatenate(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.concatenate((a, b, ...), axis=k)``: each operand copies at its cumulative offset
     along axis k (other axes 1:1). Sliced operands are spilled into scratch first.
@@ -119,10 +115,10 @@ def expand_concatenate(
     prelude: list[ast.stmt] = []
     if args and isinstance(args[0], (ast.Tuple, ast.List)):
         prelude, elts = materialize_operands(
-            args[0].elts, shape_table, "__cc_", local_dtypes=local_dtypes, fresh_local_allocs=fresh_local_allocs
+            args[0].elts, shape_table, "__cc_", local_dtypes=ctx.local_dtypes, fresh_local_allocs=ctx.fresh_local_allocs
         )
         args = [ast.Tuple(elts=list(elts), ctx=ast.Load()), *list(args[1:])]
-    names, shapes, axis = concat_operands_axis(args, kwargs, shape_table)
+    names, shapes, axis = concat_operands_axis(args, ctx.keywords, shape_table)
     operand_names = named_operands(names, "np.concatenate")  # materialisation above spilled the rest
     rank = len(shapes[0])
     iters = [make_iter_name("__cc", d) for d in range(rank)]
@@ -149,17 +145,14 @@ def expand_concatenate(
 
 
 def expand_stack(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``np.stack((a, b, ...), axis=k)``: join N same-shape operands along a NEW axis k (out's
     k-th extent = N): ``out[.., s, ..] = operand_s[..]``.
     """
-    names, shapes, unused = concat_operands_axis(args, kwargs, shape_table)
+    names, shapes, unused = concat_operands_axis(args, ctx.keywords, shape_table)
     rank = len(shapes[0])
-    axis = stack_axis(args, kwargs, rank)
+    axis = stack_axis(args, ctx.keywords, rank)
     iters = [make_iter_name("__st", d) for d in range(rank)]
     out: list[ast.stmt] = []
     for s_idx, (nm, s) in enumerate(zip(named_operands(names, "np.stack"), shapes, strict=False)):

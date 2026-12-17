@@ -4,6 +4,7 @@ import ast
 from collections.abc import Callable, Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import name_
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import (
     Extent,
     all_integer_operands,
@@ -108,48 +109,55 @@ def expand_elementwise(
     return wrap_for_loops([i.id for i in iters], extent, body)
 
 
-def expand_minimum(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_minimum(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.minimum`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.Call(func=name_("min"), args=[x, y], keywords=[]))
 
 
-def expand_maximum(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_maximum(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.maximum`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.Call(func=name_("max"), args=[x, y], keywords=[]))
 
 
-def expand_add(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_add(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext) -> list[ast.stmt]:
     """Expand ``np.add`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.BinOp(left=x, op=ast.Add(), right=y))
 
 
-def expand_multiply(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_multiply(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.multiply`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.BinOp(left=x, op=ast.Mult(), right=y))
 
 
-def expand_power(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_power(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """``out = np.power(a, b)`` -> per-element ``a ** b`` (a BinOp, not a ``pow`` call: backends
     route ``**`` by operand type; a double ``pow`` rounded int64 above 2**53).
     """
     return expand_elementwise(t, a, s, lambda x, y: ast.BinOp(left=x, op=ast.Pow(), right=y))
 
 
-def expand_subtract(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_subtract(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.subtract`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.BinOp(left=x, op=ast.Sub(), right=y))
 
 
 def expand_divide(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    local_dtypes: dict[str, str] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.divide(a, b)`` -> per-element true division. Runs after lowering's
     true-division phase, so wrap provably all-integer left operands in ``np.float64(...)``.
     """
-    int_div = all_integer_operands(args, local_dtypes)
+    int_div = all_integer_operands(args, ctx.local_dtypes)
 
     def op_fn(x: ast.expr, y: ast.expr) -> ast.expr:
         return ast.BinOp(left=as_float64(x) if int_div else x, op=ast.Div(), right=y)
@@ -157,86 +165,116 @@ def expand_divide(
     return expand_elementwise(target, args, shape_table, op_fn)
 
 
-def expand_less(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_less(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.less`` into loops."""
     return expand_elementwise(t, a, s, cmp_(ast.Lt))
 
 
-def expand_less_equal(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_less_equal(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.less_equal`` into loops."""
     return expand_elementwise(t, a, s, cmp_(ast.LtE))
 
 
-def expand_greater(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_greater(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.greater`` into loops."""
     return expand_elementwise(t, a, s, cmp_(ast.Gt))
 
 
-def expand_greater_equal(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_greater_equal(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.greater_equal`` into loops."""
     return expand_elementwise(t, a, s, cmp_(ast.GtE))
 
 
-def expand_equal(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_equal(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.equal`` into loops."""
     return expand_elementwise(t, a, s, cmp_(ast.Eq))
 
 
-def expand_not_equal(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_not_equal(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.not_equal`` into loops."""
     return expand_elementwise(t, a, s, cmp_(ast.NotEq))
 
 
-def expand_logical_and(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_logical_and(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.logical_and`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.BoolOp(op=ast.And(), values=[x, y]))
 
 
-def expand_logical_or(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_logical_or(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.logical_or`` into loops."""
     return expand_elementwise(t, a, s, lambda x, y: ast.BoolOp(op=ast.Or(), values=[x, y]))
 
 
 def expand_logical_not(
-    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.logical_not(a)`` -> per-element ``out[i] = not a[i]``."""
     return unary_elementwise(target, args, shape_table, lambda x: ast.UnaryOp(op=ast.Not(), operand=x))
 
 
-def expand_negative(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_negative(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """``out = np.negative(a)`` -> ``out[i] = -a[i]``."""
     if first_name(a) is None:
         raise NotImplementedError("np.negative needs a Name arg")
     return unary_elementwise(t, a, s, lambda x: ast.UnaryOp(op=ast.USub(), operand=x))
 
 
-def expand_tanh(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_tanh(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.tanh`` into loops."""
     return unary_elementwise(t, a, s, lambda x: ast.Call(func=name_("tanh"), args=[x], keywords=[]))
 
 
-def expand_sin_arr(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_sin_arr(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.sin`` of an array into loops."""
     return unary_elementwise(t, a, s, lambda x: ast.Call(func=name_("sin"), args=[x], keywords=[]))
 
 
-def expand_cos_arr(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_cos_arr(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.cos`` of an array into loops."""
     return unary_elementwise(t, a, s, lambda x: ast.Call(func=name_("cos"), args=[x], keywords=[]))
 
 
-def expand_exp_arr(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_exp_arr(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.exp`` of an array into loops."""
     return unary_elementwise(t, a, s, lambda x: ast.Call(func=name_("exp"), args=[x], keywords=[]))
 
 
-def expand_log_arr(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_log_arr(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.log`` of an array into loops."""
     return unary_elementwise(t, a, s, lambda x: ast.Call(func=name_("log"), args=[x], keywords=[]))
 
 
-def expand_sqrt_arr(t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_sqrt_arr(
+    t: ast.Name, a: Sequence[ast.expr], s: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """Expand ``np.sqrt`` of an array into loops."""
     return unary_elementwise(t, a, s, lambda x: ast.Call(func=name_("sqrt"), args=[x], keywords=[]))
 
@@ -267,7 +305,9 @@ def unary_elementwise(
     return wrap_for_loops([i.id for i in iters], extent, body)
 
 
-def expand_clip(target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_clip(
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """``out = np.clip(a, lo, hi)`` -> ``min(hi, max(lo, a[i]))``: numpy defines clip as minimum(a_max, maximum(a, a_min)), so lo > hi resolves to hi."""
     a = first_name(args)
     if len(args) != 3 or a is None:
@@ -287,7 +327,9 @@ def expand_clip(target: ast.Name, args: Sequence[ast.expr], shape_table: dict[st
     return wrap_for_loops(iters, shape, body)
 
 
-def expand_where(target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_where(
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """``out = np.where(cond, a, b)`` -> elementwise ternary; cond/a/b may be Names or whole-array expressions; operands recursively scalarised."""
     if len(args) != 3:
         raise NotImplementedError("np.where needs cond + 2 args")
@@ -324,9 +366,9 @@ def unary_call_expander(c_name: str) -> Callable:
         target: ast.Name,
         args: Sequence[ast.expr],
         shape_table: dict[str, tuple[str, ...]],
-        kwargs: list[ast.keyword] | None = None,
+        ctx: ExpandContext,
     ) -> list[ast.stmt]:
-        if len(args) != 1 or kwargs:
+        if len(args) != 1 or ctx.keywords:
             raise NotImplementedError(f"np ufunc lowered to {c_name}: arguments past the operand are not supported")
         return unary_elementwise(
             target, args, shape_table, lambda x: ast.Call(func=name_(c_name), args=[x], keywords=[])
@@ -366,15 +408,12 @@ def round_to_decimals(x: ast.expr, decimals: int) -> ast.expr:
 
 
 def expand_round(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.round(a, decimals)`` -> ``out[i] = round_to_decimals(a[i], decimals)``."""
     if not args:
         raise NotImplementedError("np.round needs an operand")
-    decimals = decimals_of(args[1:], kwargs or [])
+    decimals = decimals_of(args[1:], ctx.keywords)
     return unary_elementwise(target, args[:1], shape_table, lambda x: round_to_decimals(x, decimals))
 
 
@@ -383,7 +422,7 @@ def unary_expr_expander(make: Callable[[ast.expr], ast.expr]) -> Callable:
     the result is an expression of the (scalarised) operand. ``make`` may
     use the operand twice; it is deep-copied per use to avoid sharing a
     single AST node across the tree."""
-    return lambda t, a, s: unary_elementwise(t, a, s, make)
+    return lambda t, a, s, ctx: unary_elementwise(t, a, s, make)
 
 
 #: numpy unary ufuncs mapping 1:1 to libm calls (array form; scalar in ``MATH_BUILTINS``).
@@ -423,7 +462,9 @@ def binary_call_expander(c_name: str) -> Callable:
     call (``np.arctan2(a, b)`` -> ``out[i] = atan2(a[i], b[i])``).
     Broadcasts a scalar second operand. Mirrors :func:`expand_power`."""
 
-    def expand_(target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+    def expand_(
+        target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
+    ) -> list[ast.stmt]:
         if len(args) != 2:
             raise NotImplementedError(f"np.{c_name} needs 2 args")
         a, b = args

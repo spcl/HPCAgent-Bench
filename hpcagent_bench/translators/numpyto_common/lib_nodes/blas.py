@@ -4,6 +4,7 @@ import ast
 from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for, store_
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import iter_extent_of
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
     alloc_marker,
@@ -145,13 +146,16 @@ def expand_dot(target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str
 
 
 def expand_outer(
-    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], op: ast.operator | None = None
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
-    """``out = np.outer(a, b)`` -> ``out[i, j] = a[i] * b[j]``. ``op`` defaults to
-    ``Mult()``; pass ``ast.Add()`` for ``np.add.outer`` (sum-outer-product).
-    """
-    if op is None:
-        op = ast.Mult()
+    """``out = np.outer(a, b)`` -> ``out[i, j] = a[i] * b[j]``."""
+    return outer_loops(target, args, shape_table, ast.Mult())
+
+
+def outer_loops(
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], op: ast.operator
+) -> list[ast.stmt]:
+    """``out[i, j] = a[i] <op> b[j]``: ``Mult()`` for ``np.outer``, ``Add()`` for ``np.add.outer`` (sum-outer-product)."""
     if len(args) != 2:
         raise NotImplementedError("np.outer needs 2 args")
     a, b = args
@@ -177,20 +181,14 @@ def expand_outer(
 
 
 def expand_add_outer(
-    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.add.outer`` into loops."""
-    return expand_outer(target, args, shape_table, op=ast.Add())
+    return outer_loops(target, args, shape_table, ast.Add())
 
 
 def expand_dot_2d(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
-    blas_float: str | None = None,
-    blas_complex: bool = False,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``out = np.dot(A, b)``: 1-D x 1-D (any 1-D extent) via :func:`expand_dot`; matrix-vector /
     vector-matrix / matrix-matrix require bare Names with declared 2-D shapes. BLAS 2-D x 2-D
@@ -277,23 +275,20 @@ def expand_dot_2d(
             )
         ]
     # 2-D x 2-D: the target's gemm, else the matmul loop nest.
-    if blas_float is not None:
+    if ctx.blas_float is not None:
         from hpcagent_bench.translators.numpyto_common.lib_nodes.contractions import expand_einsum  # noqa: PLC0415
 
         alloc: list[ast.stmt] = []
-        if target.id not in shape_table and fresh_local_allocs is not None:
+        if target.id not in shape_table:
             # A hoisted result nothing sized yet: the gemm writes it through a call, so it needs its
             # allocation (and the declaration the loop nest's element stores would have implied).
             result = (a_shape[0], b_shape[1])
-            shape_table[target.id] = fresh_local_allocs[target.id] = result
+            shape_table[target.id] = ctx.fresh_local_allocs[target.id] = result
             alloc.append(alloc_marker(target.id))
         return alloc + expand_einsum(
             target,
             [const_("ij,jk->ik"), a, b],
             shape_table,
-            local_dtypes=local_dtypes,
-            fresh_local_allocs=fresh_local_allocs,
-            blas_float=blas_float,
-            blas_complex=blas_complex,
+            ctx,
         )
     return expand_matmul(target, a, b, shape_table)

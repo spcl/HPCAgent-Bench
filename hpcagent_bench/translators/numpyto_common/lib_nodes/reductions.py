@@ -10,6 +10,7 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import (
     read_axis_keepdims,
     read_kwarg,
 )
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
     const_,
     const_or_name,
@@ -328,20 +329,16 @@ def nan_reduce_op(cmp: type[ast.cmpop]) -> Callable[[ast.expr, ast.expr], ast.ex
 
 
 def expand_sum(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.sum`` into loops."""
-    is_int = reduction_elem_is_integer(args, local_dtypes)
-    if is_int and local_dtypes is not None and isinstance(target, ast.Name):
-        local_dtypes[target.id] = "int64"
+    is_int = reduction_elem_is_integer(args, ctx.local_dtypes)
+    if is_int and isinstance(target, ast.Name):
+        ctx.local_dtypes[target.id] = "int64"
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=const_(0) if is_int else const_(0.0),
         op_fn=lambda acc, x: ast.BinOp(left=acc, op=ast.Add(), right=x),
@@ -349,18 +346,15 @@ def expand_sum(
 
 
 def expand_max(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.max`` into loops; a zero-size reduction is refused."""
     arr = args[0]
-    reject_zero_size_reduction(args, kwargs, shape_table)
+    reject_zero_size_reduction(args, ctx.keywords, shape_table)
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=ast.Subscript(value=arr, slice=const_(0), ctx=ast.Load()),
         op_fn=nan_reduce_op(ast.Gt),
@@ -368,18 +362,15 @@ def expand_max(
 
 
 def expand_min(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.min`` into loops; a zero-size reduction is refused."""
     arr = args[0]
-    reject_zero_size_reduction(args, kwargs, shape_table)
+    reject_zero_size_reduction(args, ctx.keywords, shape_table)
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=ast.Subscript(value=arr, slice=const_(0), ctx=ast.Load()),
         op_fn=nan_reduce_op(ast.Lt),
@@ -405,10 +396,7 @@ def reject_zero_size_reduction(
 
 
 def expand_mean(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.mean`` into loops, including the masked form ``np.mean(arr[mask])``."""
     # Special form ``np.mean(arr[mask])``, ``mask`` a same-length boolean array:
@@ -454,7 +442,7 @@ def expand_mean(
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=const_(0.0),
         op_fn=lambda acc, x: ast.BinOp(left=acc, op=ast.Add(), right=x),
@@ -463,20 +451,16 @@ def expand_mean(
 
 
 def expand_prod(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.prod`` into loops."""
-    is_int = reduction_elem_is_integer(args, local_dtypes)
-    if is_int and local_dtypes is not None and isinstance(target, ast.Name):
-        local_dtypes[target.id] = "int64"
+    is_int = reduction_elem_is_integer(args, ctx.local_dtypes)
+    if is_int and isinstance(target, ast.Name):
+        ctx.local_dtypes[target.id] = "int64"
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=const_(1) if is_int else const_(1.0),
         op_fn=lambda acc, x: ast.BinOp(left=acc, op=ast.Mult(), right=x),
@@ -484,17 +468,14 @@ def expand_prod(
 
 
 def expand_any(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``s = np.any(A [, axis=k, keepdims=...])`` -- OR reduction. Init=0; each
     truthy element sets the (integer 0/1) accumulator to 1."""
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=const_(0),
         op_fn=None,
@@ -503,30 +484,30 @@ def expand_any(
 
 
 def expand_all(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``s = np.all(A [, axis=k, keepdims=...])`` -- AND reduction. Init=1; each
     falsy element clears the (integer 0/1) accumulator to 0."""
     return expand_axis_reduction(
-        target, args, kwargs, shape_table, init=const_(1), op_fn=None, update_fn=if_set(falsy, lambda load: const_(0))
+        target,
+        args,
+        ctx.keywords,
+        shape_table,
+        init=const_(1),
+        op_fn=None,
+        update_fn=if_set(falsy, lambda load: const_(0)),
     )
 
 
 def expand_count_nonzero(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``s = np.count_nonzero(A [, axis=k, keepdims=...])`` -- count of non-zero
     elements. Init=0; each truthy element increments the integer accumulator."""
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=const_(0),
         op_fn=None,
@@ -535,26 +516,20 @@ def expand_count_nonzero(
 
 
 def expand_argmax(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``i = np.argmax(A [, axis=k, keepdims=...])`` -- index of the maximum.
     Only ``axis=None`` (flat, scalar result) and ``axis=int`` are implemented;
     an axis tuple raises ``NotImplementedError`` (a reshape + flat argmax
     expresses it)."""
-    return expand_arg_reduction(target, args, shape_table, kwargs, op="argmax")
+    return expand_arg_reduction(target, args, shape_table, ctx.keywords, op="argmax")
 
 
 def expand_argmin(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.argmin`` into loops."""
-    return expand_arg_reduction(target, args, shape_table, kwargs, op="argmin")
+    return expand_arg_reduction(target, args, shape_table, ctx.keywords, op="argmin")
 
 
 def expand_arg_reduction(
@@ -627,28 +602,22 @@ def expand_arg_reduction(
 
 
 def expand_std(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``s = np.std(A[, axis=k, keepdims=...])``: mean + sum of squared deviations + sqrt over the
     unified reduction scaffold (two :func:`expand_axis_reduction` calls, mean into target and
     deviations into scratch ``__sd``).
     """
-    return expand_var_or_std(target, args, shape_table, kwargs, finish="sqrt")
+    return expand_var_or_std(target, args, shape_table, ctx.keywords, finish="sqrt")
 
 
 def expand_var(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``s = np.var(A [, axis=k, keepdims=...])`` -- mean + sum of
     squared deviations, no sqrt. Shares the scaffold with
     :func:`expand_std` (axis-tuple supported)."""
-    return expand_var_or_std(target, args, shape_table, kwargs, finish="none")
+    return expand_var_or_std(target, args, shape_table, ctx.keywords, finish="none")
 
 
 def expand_var_or_std(

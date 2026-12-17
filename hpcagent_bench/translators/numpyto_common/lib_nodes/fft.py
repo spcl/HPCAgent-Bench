@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import const_int, name_
 from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import kwarg_or_pos
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import const_, const_or_name, wrap_for_loops
 
 __all__ = [
@@ -127,11 +128,9 @@ def expand_dftn(
     target: ast.Name,
     args: Sequence[ast.expr],
     shape_table: dict[str, tuple[str, ...]],
+    ctx: ExpandContext,
     inverse: bool,
-    is_n: bool = True,
-    kwargs: list[ast.keyword] | None = None,
-    library: bool = False,
-    library_nd: bool = False,
+    is_n: bool,
 ) -> list[ast.stmt]:
     """``out = np.fft.fft/ifft/fft2/ifft2/fftn/ifftn(x)`` -> a DFT.
 
@@ -150,15 +149,15 @@ def expand_dftn(
     if not shape:
         raise NotImplementedError("np.fft.*: source shape unknown")
     rank = len(shape)
-    length = supplied(kwarg_or_pos(args, kwargs, 1, "s" if is_n else "n"))
+    length = supplied(kwarg_or_pos(args, ctx.keywords, 1, "s" if is_n else "n"))
     if length is not None:
         raise NotImplementedError(f"np.fft.*: a transform length crops or pads, got {ast.unparse(length)}")
-    taxes = read_fft_axes(args, kwargs, rank, is_n)
-    if library and rank == 1:
-        return expand_dft_1d_library(target, src, shape[0], inverse, read_fft_norm(args, kwargs))
+    taxes = read_fft_axes(args, ctx.keywords, rank, is_n)
+    if ctx.library and rank == 1:
+        return expand_dft_1d_library(target, src, shape[0], inverse, read_fft_norm(args, ctx.keywords))
     contiguous = taxes == list(range(taxes[0], taxes[0] + len(taxes))) if taxes else False
-    if library_nd and contiguous and (taxes[0] == 0 or taxes[-1] == rank - 1):
-        return expand_dftn_library(target, src, tuple(shape), taxes, inverse, read_fft_norm(args, kwargs))
+    if ctx.library_nd and contiguous and (taxes[0] == 0 or taxes[-1] == rank - 1):
+        return expand_dftn_library(target, src, tuple(shape), taxes, inverse, read_fft_norm(args, ctx.keywords))
     # Output index iterators (one per axis); summation iterators only for the
     # transform axes. The source index uses the summation iterator on transform
     # axes and the (fixed) output iterator on batch axes.
@@ -197,7 +196,7 @@ def expand_dftn(
     body: list[ast.stmt] = [ast.Assign(targets=[out_k], value=const_(0j)), *inner]
     # numpy ``norm``: 'backward' (default) puts ``1/prod(N)`` on the INVERSE; 'forward' puts it on
     # the FORWARD; 'ortho' puts ``1/sqrt(prod(N))`` on BOTH. Divide when this direction carries it.
-    norm = read_fft_norm(args, kwargs)
+    norm = read_fft_norm(args, ctx.keywords)
     if norm == "ortho" or ((norm == "forward") != inverse):
         denom = const_or_name(shape[taxes[0]])
         for t in taxes[1:]:
@@ -211,67 +210,36 @@ def expand_dftn(
 
 
 def expand_fftn(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    library: bool = False,
-    library_nd: bool = False,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.fft.fftn``."""
-    return expand_dftn(
-        target, args, shape_table, inverse=False, is_n=True, kwargs=kwargs, library=library, library_nd=library_nd
-    )
+    return expand_dftn(target, args, shape_table, ctx, inverse=False, is_n=True)
 
 
 def expand_ifftn(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    library: bool = False,
-    library_nd: bool = False,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.fft.ifftn``."""
-    return expand_dftn(
-        target, args, shape_table, inverse=True, is_n=True, kwargs=kwargs, library=library, library_nd=library_nd
-    )
+    return expand_dftn(target, args, shape_table, ctx, inverse=True, is_n=True)
 
 
 def expand_fft(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    library: bool = False,
-    library_nd: bool = False,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.fft.fft``."""
     # 1-D DFT along a single ``axis`` (default last); for a 1-D input == fftn.
-    return expand_dftn(
-        target, args, shape_table, inverse=False, is_n=False, kwargs=kwargs, library=library, library_nd=library_nd
-    )
+    return expand_dftn(target, args, shape_table, ctx, inverse=False, is_n=False)
 
 
 def expand_ifft(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    library: bool = False,
-    library_nd: bool = False,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.fft.ifft``."""
-    return expand_dftn(
-        target, args, shape_table, inverse=True, is_n=False, kwargs=kwargs, library=library, library_nd=library_nd
-    )
+    return expand_dftn(target, args, shape_table, ctx, inverse=True, is_n=False)
 
 
 def expand_fftfreq(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``np.fft.fftfreq(n, d=1.0)`` -> ``out[i] = (i if i <= (n-1)//2 else i-n) / (n * d)``
     (real division; matches numpy for even and odd n).
@@ -279,7 +247,7 @@ def expand_fftfreq(
     if not args:
         raise NotImplementedError("np.fft.fftfreq needs the sample count n")
     n = args[0]
-    d_node = kwarg_or_pos(args, kwargs, 1, "d")
+    d_node = kwarg_or_pos(args, ctx.keywords, 1, "d")
     if d_node is None:
         d_node = const_(1.0)
     it = "__ff"

@@ -98,7 +98,7 @@ def read_kwarg(kwargs: list[ast.keyword] | None, name: str) -> ast.expr | None:
 
 def kwarg_or_pos(args: Sequence[ast.expr], kwargs: list[ast.keyword] | None, pos: int, name: str) -> ast.expr | None:
     """Resolve a numpy arg passed positionally or by keyword: ``args[pos]`` else ``kwargs[name]``
-    else ``None`` (expander must declare ``kwargs`` to receive keywords).
+    else ``None`` (every expander gets the call's keywords as ``ctx.keywords``).
     """
     if len(args) > pos:
         return args[pos]
