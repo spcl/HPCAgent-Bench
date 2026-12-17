@@ -579,7 +579,9 @@ JudgeFactory = Callable[..., tuple[ThreadingHTTPServer, str]]
 @contextlib.contextmanager
 def judge_factory() -> Iterator[JudgeFactory]:
     """Factory that starts an in-process judge on an OS-assigned port. Call ``make(cfg)`` -> ``(srv, url)``; every
-    server started is shut down when the block exits, so tests never write their own try/finally cleanup."""
+    server started is shut down when the block exits, so tests never write their own try/finally cleanup. The judge
+    serves a flat layout (``grading.require_agent_folders`` false): its tests write agent files to the shared root
+    itself, with no per-agent folder log; a test about the folder rule overrides the key inside the block."""
     servers: list[ThreadingHTTPServer] = []
 
     def make(cfg: RunConfig, rank: int = DEFAULT_RANK) -> tuple[ThreadingHTTPServer, str]:
@@ -589,7 +591,8 @@ def judge_factory() -> Iterator[JudgeFactory]:
         return srv, f"http://127.0.0.1:{srv.server_address[1]}"
 
     try:
-        yield make
+        with config.overridden("grading.require_agent_folders", False):
+            yield make
     finally:
         for srv in servers:
             srv.shutdown()
