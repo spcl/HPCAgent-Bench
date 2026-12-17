@@ -16,6 +16,7 @@ from typing import Literal, TypedDict
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib import font_manager
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.axis import Axis, Tick, YAxis
@@ -28,6 +29,7 @@ from matplotlib.text import Annotation, Text
 from matplotlib.ticker import FuncFormatter, Locator, LogLocator, MaxNLocator, NullFormatter
 from matplotlib.transforms import Bbox, Transform
 
+from hpcagent_bench.stats import theme
 from hpcagent_bench.stats.palette import marker_style
 from hpcagent_bench.study_tags import Marker
 
@@ -123,6 +125,7 @@ __all__ = [
     "ratio_minor_candidates",
     "ratio_minor_exponents",
     "ratio_tick_label",
+    "register_fonts",
     "renderer_of",
     "right_protrusion_in",
     "save",
@@ -290,41 +293,76 @@ def print_type_violations(fig: Figure) -> list[tuple[str, float]]:
     return [(text, size) for text, size in text_sizes(fig) if not PRINT_MIN_PT - 1e-6 <= size <= PRINT_LABEL_PT + 1e-6]
 
 
+#: Font directories already registered with matplotlib's global font manager. Registration is process-wide, so
+#: repeating it on every figure would grow ``fontManager.ttflist`` without changing what any figure draws.
+_REGISTERED_FONT_DIRS: set[str] = set()
+
+
+def register_fonts() -> tuple[str, str]:
+    """Register the bundled OFL TTFs and verify both configured families resolve, returning their names.
+
+    A missing directory, a directory with no TTF, or a family matplotlib cannot find after registration raises by
+    name: a silently substituted DejaVu glyph is not a paper figure."""
+    family, monospace = theme.families()
+    directory = theme.fonts_dir()
+    key = str(directory)
+    if key not in _REGISTERED_FONT_DIRS:
+        if not directory.is_dir():
+            raise ValueError(f"plotting.fonts.files_dir {key} is not a directory")
+        ttfs = sorted(directory.glob("Liberation*.ttf"))
+        if not ttfs:
+            raise ValueError(f"plotting.fonts.files_dir {key} holds no Liberation*.ttf files")
+        for ttf in ttfs:
+            font_manager.fontManager.addfont(str(ttf))
+        _REGISTERED_FONT_DIRS.add(key)
+    for name in (family, monospace):
+        try:
+            found = font_manager.findfont(name, fallback_to_default=False)
+        except ValueError as exc:
+            raise ValueError(f"font family {name!r} is not available; bundled fonts live in {key}") from exc
+        if not found:
+            raise ValueError(f"font family {name!r} is not available; bundled fonts live in {key}")
+    return family, monospace
+
+
 def apply() -> None:
-    """Set the process-wide rcParams. Idempotent; call it before creating a figure."""
+    """Set the process-wide rcParams from the resolved ``plotting`` config. Idempotent; call at every figure entry."""
+    family, monospace = register_fonts()
+    chrome = theme.chrome()
+    print_tier = theme.tier("print")
     mpl.rcParams.update(
         {
             "figure.facecolor": "white",
             "axes.facecolor": "white",
-            "axes.edgecolor": RULE,
-            "axes.labelcolor": INK,
-            "axes.labelsize": LABEL_PT,
-            "axes.titlesize": LABEL_PT + 1,
-            "axes.titlecolor": INK,
+            "axes.edgecolor": chrome.rule,
+            "axes.labelcolor": chrome.ink,
+            "axes.labelsize": print_tier.label_pt,
+            "axes.titlesize": print_tier.title_pt,
+            "axes.titlecolor": chrome.ink,
             "axes.grid": False,  # each plot opts in on one axis; a full grid is noise
             "axes.axisbelow": True,  # data over guides, never the reverse
-            "grid.color": RULE,
+            "grid.color": chrome.rule,
             "grid.linewidth": 0.4,  # the grid is a guide, not a mark
-            "xtick.color": MUTED,  # the tick dash stays a guide
-            "ytick.color": MUTED,
-            "xtick.labelcolor": INK,  # its number is text, and text is ink
-            "ytick.labelcolor": INK,
-            "xtick.labelsize": TICK_PT,
-            "ytick.labelsize": TICK_PT,
+            "xtick.color": chrome.muted,  # the tick dash stays a guide
+            "ytick.color": chrome.muted,
+            "xtick.labelcolor": chrome.ink,  # its number is text, and text is ink
+            "ytick.labelcolor": chrome.ink,
+            "xtick.labelsize": print_tier.tick_pt,
+            "ytick.labelsize": print_tier.tick_pt,
             "legend.frameon": False,
-            "legend.fontsize": LABEL_PT,
-            "text.color": INK,
+            "legend.fontsize": print_tier.legend_pt,
+            "text.color": chrome.ink,
             "savefig.bbox": "tight",
-            # Every paper figure: Liberation Sans text, Liberation Mono code; mathtext too, so no DejaVu glyph leaks in.
+            # Every paper figure: configured text and code families; mathtext too, so no DejaVu glyph leaks in.
             "font.family": "sans-serif",
-            "font.sans-serif": ["Liberation Sans"],
-            "font.monospace": ["Liberation Mono"],
+            "font.sans-serif": [family],
+            "font.monospace": [monospace],
             "mathtext.fontset": "custom",
-            "mathtext.rm": "Liberation Sans",
-            "mathtext.sf": "Liberation Sans",
-            "mathtext.it": "Liberation Sans:italic",
-            "mathtext.bf": "Liberation Sans:bold",
-            "mathtext.tt": "Liberation Mono",
+            "mathtext.rm": family,
+            "mathtext.sf": family,
+            "mathtext.it": f"{family}:italic",
+            "mathtext.bf": f"{family}:bold",
+            "mathtext.tt": monospace,
             "pdf.fonttype": 42,  # embed as TrueType so the PDF's text stays selectable
             "ps.fonttype": 42,
         }
@@ -741,17 +779,23 @@ def placed_box(fig: Figure, width_in: float) -> Bbox:
 def save(
     fig: Figure,
     stem: pathlib.Path,
-    formats: Sequence[str] = ("pdf", "png"),
+    formats: Sequence[str] | None = None,
     fixed: bool = False,
-    dpi: float = SAVE_DPI,
+    dpi: float | None = None,
     width_in: float = 0.0,
     print_size: bool = False,
 ) -> pathlib.Path:
     """Write ``fig`` under ``stem`` once per suffix in ``formats`` (:data:`UNDATED`, so reruns are byte-identical),
     close it, and return ``stem``.
 
-    ``fixed`` keeps the figsize instead of cropping to the ink; ``width_in`` saves a paper figure exactly that wide
-    (:func:`placed_box`); ``print_size`` checks a self-sized figure's type against the print scale."""
+    ``formats`` and ``dpi`` default to ``plotting.output`` at call time; ``preview_dir``, when configured, also gets
+    a PNG of the same figure. ``fixed`` keeps the figsize instead of cropping to the ink; ``width_in`` saves a paper
+    figure exactly that wide (:func:`placed_box`); ``print_size`` checks a self-sized figure's type against the print
+    scale."""
+    suffixes = tuple(theme.formats()) if formats is None else tuple(formats)
+    points = theme.dpi() if dpi is None else dpi
+    if not suffixes:
+        raise ValueError("plotting.output.formats is empty; no figure would be written")
     stem.parent.mkdir(parents=True, exist_ok=True)
     settle_clear_labels(fig)
     wrong = print_type_violations(fig) if print_size else []
@@ -759,9 +803,15 @@ def save(
         raise ValueError(f"text outside {PRINT_MIN_PT:g}-{PRINT_LABEL_PT:g}pt: {wrong[:6]}")
     box = placed_box(fig, width_in) if width_in > 0.0 else fig.bbox_inches if fixed else "tight"
     with plt.rc_context({"svg.hashsalt": SVG_HASH_SALT}):
-        for suffix in formats:
+        for suffix in suffixes:
             fig.savefig(  # pyright: ignore[reportUnknownMemberType]
-                stem.with_suffix(f".{suffix}"), dpi=dpi, bbox_inches=box, metadata=UNDATED.get(suffix)
+                stem.with_suffix(f".{suffix}"), dpi=points, bbox_inches=box, metadata=UNDATED.get(suffix)
+            )
+        preview = theme.preview_dir()
+        if preview is not None:
+            preview.mkdir(parents=True, exist_ok=True)
+            fig.savefig(  # pyright: ignore[reportUnknownMemberType]
+                preview / stem.with_suffix(".png").name, dpi=points, bbox_inches=box, metadata=UNDATED.get("png")
             )
     plt.close(fig)
     return stem

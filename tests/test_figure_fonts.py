@@ -9,7 +9,9 @@ import matplotlib as mpl
 
 mpl.use("Agg")  # before any pyplot import -- a headless test must never touch a display
 import matplotlib.pyplot as plt
+import pytest
 
+from hpcagent_bench import config
 from hpcagent_bench.stats import style
 
 
@@ -27,3 +29,22 @@ def test_a_figure_with_text_math_and_code_embeds_only_liberation_fonts(tmp_path:
     fonts = set(re.findall(rb"/BaseFont /(?:[A-Z]{6}\+)?([A-Za-z-]+)", out.read_bytes()))
 
     assert fonts == {b"LiberationSans", b"LiberationSans-Italic", b"LiberationSans-Bold", b"LiberationMono"}
+
+
+def test_apply_registers_the_bundled_fonts_from_the_configured_directory() -> None:
+    """The bench bundles the OFL TTFs itself; no CPF workspace or system Liberation install is needed."""
+    style.apply()
+    with config.overridden("plotting.fonts.files_dir", "hpcagent_bench/stats/fonts"):
+        family, mono = style.register_fonts()
+    assert (family, mono) == ("Liberation Sans", "Liberation Mono")
+
+
+def test_an_unavailable_font_family_is_refused_by_name() -> None:
+    """A missing family must not silently fall back to DejaVu."""
+    with config.overridden("plotting.fonts.family", "No Such Font"), pytest.raises(ValueError, match="No Such Font"):
+        style.apply()
+
+
+def test_an_empty_font_directory_is_refused_by_name(tmp_path: pathlib.Path) -> None:
+    with config.overridden("plotting.fonts.files_dir", str(tmp_path)), pytest.raises(ValueError, match="files_dir"):
+        style.apply()

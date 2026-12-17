@@ -433,6 +433,7 @@ def kernel_runs_figure(
     (default: every condition the runs ran, :func:`order_conditions`). Without ``width_in``, up to
     :data:`SQUARE_GROUPS` groups make a square one-column figure, more a text-wide one. Refuses owed runs
     (:class:`reliability.OwedRunsError`) unless ``allow_owed``, which draws them as "?"."""
+    plotstyle.apply()
     if not allow_owed:
         reliability.cell_runs(runs)
     groups = list(dict.fromkeys(conditions)) or order_conditions([condition_of(str(setup)) for setup in runs["setup"]])

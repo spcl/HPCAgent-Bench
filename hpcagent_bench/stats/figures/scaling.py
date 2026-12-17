@@ -720,6 +720,7 @@ def figure_modes(
 ) -> matplotlib.figure.Figure | None:
     """Weak beside strong, one aggregated line per setup in each, on independent Y axes; None when nothing is
     drawable."""
+    plotstyle.apply()
     drawn = {mode: restrict(curves_, mode, common_kernels(curves_, mode)) for mode in MODES}
     present = [mode for mode in MODES if drawn[mode]]
     if not present:
@@ -769,6 +770,7 @@ def figure_per_kernel(
     """One small panel per kernel of ``mode``, every model overlaid (NOT restricted to common kernels); None when
     nothing is drawable. ``kernels`` picks and orders the panels; ``geomean_panel`` adds each series' geomean over
     ALL its kernels of ``mode`` with its 95% band."""
+    plotstyle.apply()
     drawn = [curve for curve in drawable(curves_) if curve.mode == mode]
     if not drawn:
         return None
@@ -853,6 +855,7 @@ def figure_mode_grid(
 ) -> matplotlib.figure.Figure | None:
     """One row per scaling law (weak above strong), one column per kernel (default: every drawable one), plus an
     optional geomean column; each panel has its own Y scale."""
+    plotstyle.apply()
     drawn = drawable(curves_)
     present = modes_in({curve.mode for curve in drawn})
     if not present:
@@ -976,6 +979,7 @@ def figure_summary(
 ) -> matplotlib.figure.Figure | None:
     """Geomean eta per setup with its 95% interval (a point, not a bar), weak beside strong; None when nothing is
     drawable."""
+    plotstyle.apply()
     rows = summary_rows(curves_)
     if not rows:
         return None

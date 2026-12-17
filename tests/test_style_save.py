@@ -12,7 +12,22 @@ mpl.use("Agg")
 
 import matplotlib.pyplot as plt
 
+from hpcagent_bench import config
 from hpcagent_bench.stats import style
+
+
+def test_save_reads_formats_dpi_and_preview_dir_at_call_time(tmp_path: pathlib.Path) -> None:
+    """``plotting.output`` is the one home of the output contract: no caller needs to pass formats or dpi."""
+    fig, ax = plt.subplots(figsize=(2.0, 1.0))
+    ax.plot([1.0, 2.0])
+    with (
+        config.overridden("plotting.output.formats", ["svg"]),
+        config.overridden("plotting.output.dpi", 100.0),
+        config.overridden("plotting.output.preview_dir", str(tmp_path / "preview")),
+    ):
+        style.save(fig, tmp_path / "figure")
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ["figure.svg"]
+    assert (tmp_path / "preview" / "figure.png").is_file()
 
 
 def test_a_figure_is_written_in_exactly_the_formats_asked_for(
