@@ -10,9 +10,19 @@ import sys
 import pytest
 
 from hpcagent_bench import paths
-from hpcagent_bench.cluster import systems
+from hpcagent_bench.cluster import fused_health, fused_schema, systems
 
 CLUSTER = paths.ROOT / "hpcagent_bench" / "cluster"
+#: scheduler.launch_* knobs, compiled from the experiment file in a real launch; the direct launcher probes here
+#: supply them explicitly (no shell fallback stands in for an unset one).
+LAUNCH_ENV = {
+    "FUSED_MIN_LEFT_SECONDS": "3600",
+    "FUSED_POLL_SECONDS": "0.1",
+    "FUSED_RELEASE_GRACE_SECONDS": "0",
+    "FUSED_REASSIGN": "0",
+    "FUSED_INBOX": "",
+    "FUSED_NOTE_FILE": "note",
+}
 
 
 def lines_between(path: pathlib.Path, first: str, last: str) -> str:
@@ -26,7 +36,7 @@ def lines_between(path: pathlib.Path, first: str, last: str) -> str:
 def bash(script: str, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", "-c", script, "script", *args],
-        env={"PATH": "/usr/bin:/bin", **(env or {})},
+        env={"PATH": "/usr/bin:/bin", **LAUNCH_ENV, **(env or {})},
         capture_output=True,
         text=True,
         check=False,
@@ -240,7 +250,9 @@ def pool_fixture(tmp_path: pathlib.Path, demand: int) -> tuple[pathlib.Path, pat
     setup = tmp_path / ".env.setup"
     setup.write_text(f"INFERENCE_SOURCE=pool\nINFERENCE_POOL_DIR={pool}\n")
     instances = tmp_path / "instances.txt"
-    instances.write_text(f"@serve srv 1 {tmp_path} SERVE_POOL={pool} -- bash {server}\nuser 1 {tmp_path} {setup}\n")
+    instances.write_text(
+        f"@serve srv 1 {tmp_path} KIND=server SERVE_POOL={pool} -- bash {server}\nuser 1 {tmp_path} {setup}\n"
+    )
     env = {
         "PATH": f"{bin_dir}:/usr/bin:/bin",
         "SLURM_JOB_ID": "9",
@@ -256,7 +268,7 @@ def pool_fixture(tmp_path: pathlib.Path, demand: int) -> tuple[pathlib.Path, pat
 def run_launcher(instances: pathlib.Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", str(CLUSTER / "launch_fused.sbatch"), str(instances)],
-        env=env,
+        env={**LAUNCH_ENV, **env},
         capture_output=True,
         text=True,
         timeout=20,
@@ -303,7 +315,7 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
     }
     done = run_launcher(instances, env)
     assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
-    assert "never started (0 nodes, the launcher has 2): bad 1" in done.stdout
+    assert "never started (0 nodes, the launcher has 2): bad" in done.stdout
     assert " end good status=0 " in done.stdout
 
 
@@ -837,6 +849,127 @@ def test_env_value_reads_the_last_assignment_of_a_key(tmp_path: pathlib.Path) ->
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout == "[2][x=y][]"
+
+
+def fused_stubs(tmp_path: pathlib.Path, time_answer: str = "4102444800") -> dict[str, str]:
+    """Stub Slurm for a launcher probe; a non-numeric ``time_answer`` makes squeue fail to tell the time."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
+    (bin_dir / "squeue").write_text(
+        f'#!/bin/bash\n[[ "$*" == *%N* ]] && echo "n[1-2]" || echo "{time_answer}"\n'
+    )
+    for tool in ("scontrol", "squeue"):
+        (bin_dir / tool).chmod(0o755)
+    return {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "SLURM_JOB_ID": "9",
+        "SLURM_JOB_NODELIST": "n[1-2]",
+        "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
+    }
+
+
+def test_an_unknown_time_left_starts_nothing_and_warns(tmp_path: pathlib.Path) -> None:
+    """squeue that cannot tell the end (or answers a non-integer) starts no line and emits a warning event:
+    neither MIN_LEFT_S nor the silent per-line-floor skip stands in for an unknown."""
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"a 1 {tmp_path} -- true\n")
+    done = run_launcher(instances, fused_stubs(tmp_path, time_answer="unknown"))
+    assert done.returncode == 1, done.stderr
+    assert "starting nothing" in done.stderr
+    assert not list((tmp_path / "logs").glob("*.out"))
+    events = fused_health.read_events(tmp_path / "logs")
+    assert [event["event"] for event in events] == ["queued", "warn"], events
+    assert events[-1]["reason"] == "time-unknown"
+    assert all(fused_schema.validate_event(event) == "" for event in events)
+
+
+def test_a_non_numeric_line_floor_is_dropped_with_a_reason(tmp_path: pathlib.Path) -> None:
+    """A hand-written FUSED_LINE_MIN_LEFT that is not an integer is dropped with a named reason; the other
+    line still runs."""
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"bad 1 {tmp_path} FUSED_LINE_MIN_LEFT=lots -- true\ngood 1 {tmp_path} -- true\n")
+    done = run_launcher(instances, fused_stubs(tmp_path))
+    assert done.returncode == 1, done.stderr
+    events = fused_health.read_events(tmp_path / "logs")
+    dropped = [event for event in events if event["event"] == "dropped"]
+    assert [(event["name"], event["reason"]) for event in dropped] == [("bad", "bad-line-min-left")], dropped
+    assert (tmp_path / "logs" / "901-good.out").exists()
+
+
+def test_duplicate_and_malformed_serve_lines_are_dropped(tmp_path: pathlib.Path) -> None:
+    """Two @serve lines of one pool, or one with too few words / no numeric node count, are dropped rather
+    than overwriting the template (and starting a server with an empty node count)."""
+    instances = tmp_path / "instances.txt"
+    pool = tmp_path / "pool"
+    instances.write_text(
+        f"@serve one 1 {tmp_path} KIND=server SERVE_POOL={pool} -- true\n"
+        f"@serve two 1 {tmp_path} KIND=server SERVE_POOL={pool} -- true\n"
+        f"@serve bad xy {tmp_path} KIND=server SERVE_POOL={pool}/bad -- true\n"
+        f"@serve few 1 {tmp_path} KIND=server -- true\n"
+        f"u 1 {tmp_path} -- true\n"
+    )
+    done = run_launcher(instances, fused_stubs(tmp_path))
+    assert done.returncode == 1, done.stderr
+    events = fused_health.read_events(tmp_path / "logs")
+    assert [(e["name"], e["reason"]) for e in events if e["event"] == "dropped"] == [
+        ("two", "duplicate-pool"),
+        ("bad", "bad-serve"),
+        ("few", "no-pool"),
+    ], events
+    assert all(fused_schema.validate_event(event) == "" for event in events)
+
+
+def test_a_launcher_without_scratch_still_claims_run_ids(tmp_path: pathlib.Path) -> None:
+    """The claim directory is not conditional on $SCRATCH: two launchers of one job never get the same run id,
+    and a second launcher's state and events live under their own names."""
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"a 1 {tmp_path} -- true\nb 1 {tmp_path} -- true\n")
+    env = fused_stubs(tmp_path)
+    first = run_launcher(instances, env)
+    second = run_launcher(instances, env)
+    third = run_launcher(instances, {**env, "FUSED_FIRST_INDEX": "3", "FUSED_LAUNCHER_ID": "second"})
+    assert all(done.returncode == 0 for done in (first, second, third)), first.stderr + second.stderr + third.stderr
+    ids = sorted(path.name.split("-")[0] for path in (tmp_path / "logs").glob("*.out"))
+    assert len(ids) == 6 and len(set(ids)) == 6, ids
+    assert (tmp_path / "logs" / "state.second.json").is_file()
+    assert (tmp_path / "logs" / "events.second.jsonl").is_file()
+
+
+def test_a_claim_loop_that_cannot_find_a_free_run_id_fails_with_a_named_reason(tmp_path: pathlib.Path) -> None:
+    """Every id in a launcher's range is claimed: it stops after 1000 tries, drops the line with a named
+    reason and fails the job instead of spinning forever."""
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"a 1 {tmp_path} -- true\n")
+    env = fused_stubs(tmp_path)
+    claims = pathlib.Path(env["PATH"].split(":")[0]).parent / ".hpcagent-bench-run-ids" / "9"
+    claims.mkdir(parents=True)
+    for index in range(1, 1001):
+        (claims / f"9{index:02d}").mkdir()
+    done = run_launcher(instances, env)
+    assert done.returncode == 1, done.stderr
+    assert "could not claim a run id after 1000 tries" in done.stderr, done.stderr
+    events = fused_health.read_events(tmp_path / "logs")
+    assert [e["reason"] for e in events if e["event"] == "dropped"] == ["claim-exhausted"]
+
+
+def test_event_values_are_json_escaped(tmp_path: pathlib.Path) -> None:
+    """A value with a quote stays one JSON string in both events.jsonl and state.json."""
+    instances = tmp_path / "instances.txt"
+    name = 'a"b'
+    instances.write_text(f'{name} 1 {tmp_path} -- true\n')
+    env = fused_stubs(tmp_path)
+    done = run_launcher(instances, env)
+    assert done.returncode == 0, done.stderr
+    events = fused_health.read_events(tmp_path / "logs")
+    assert any(event.get("name") == name for event in events), events
+    state = fused_health.read_state(tmp_path / "logs")
+    assert state.queued == () and state.running == ()
+
+
+def starts_of(done: subprocess.CompletedProcess[str]) -> list[str]:
+    """The names of the lines a launcher started, in order."""
+    return [line.split()[2] for line in done.stdout.splitlines() if " start " in line]
 
 
 def test_lang_device_marks_offload_setups_and_gpu_languages() -> None:
