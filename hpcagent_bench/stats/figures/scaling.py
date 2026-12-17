@@ -23,7 +23,7 @@ from matplotlib.typing import LineStyleType
 from hpcagent_bench import study_tags
 from hpcagent_bench.harness import metric, mpi_sizing
 from hpcagent_bench.results.observation_columns import RowKind
-from hpcagent_bench.stats import palette, population, summary
+from hpcagent_bench.stats import distribution, labels, palette, population, summary
 from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.figures.series import TORCH_DIST_SETUP, SeriesStyle, series_style, torch_dist_style
 
@@ -564,15 +564,18 @@ def rank_ticks(ax: matplotlib.axes.Axes, ranks: Sequence[int]) -> None:
 
 
 def measured_axis(ax: matplotlib.axes.Axes, quantity: Quantity) -> None:
-    """Grid, scale and ticks for Y, the axis carrying the measurement."""
+    """Grid, scale and ticks for Y, the axis carrying the measurement. The ruling and the 1x reference are the
+    shared :mod:`~hpcagent_bench.stats.distribution` marks, not this figure's own chrome."""
     if quantity == Quantity.SPEEDUP:
         # log10 with 1-2-5 ticks: anchored at PyTorch, a speedup can span several decades.
         ax.set_yscale("log", base=plotstyle.LOG_BASE)
         plotstyle.value_axis(ax, "y", log_base=plotstyle.LOG_BASE)
         ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}x"))
-        return
-    ax.set_ylim(bottom=0.0)
-    plotstyle.value_axis(ax, "y")
+        distribution.unity_line(ax)
+    else:
+        ax.set_ylim(bottom=0.0)
+        plotstyle.value_axis(ax, "y")
+    distribution.grid(ax, "major", "y")
 
 
 #: How far past the first and last measured P a panel's X axis runs, as a factor.
@@ -667,8 +670,10 @@ def modes_in(modes: set[str]) -> list[str]:
 
 
 def mode_label(mode: str) -> str:
-    """A panel's own name."""
-    return {"weak": "Weak Scaling", "strong": "Strong Scaling"}[mode]
+    """A panel's own name, in the shared Title Case spelling (:func:`labels.panel_title`)."""
+    if mode not in MODES:
+        raise ValueError(f"unknown scaling law {mode!r}; known: {', '.join(MODES)}")
+    return labels.panel_title(f"{mode} scaling")
 
 
 def title_panels(axes: Iterable[matplotlib.axes.Axes], names: Sequence[str], type_: plotstyle.TypeScale) -> None:

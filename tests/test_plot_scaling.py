@@ -305,3 +305,36 @@ def test_the_band_at_a_rank_count_is_the_bootstrap_interval_of_the_kernels_geome
 
     assert (band.point, band.low, band.high) == pytest.approx((0.5, 0.5 * 2 ** (-2 / 3), 0.5 * 2 ** (2 / 3)))
     assert band.method == "bootstrap-BCa"
+
+
+def test_the_measured_axis_ruling_and_unity_line_are_the_shared_distribution_marks() -> None:
+    """Every Y axis gets distribution.grid's config-owned ruling; a speedup axis also gets its 1x reference."""
+    from hpcagent_bench.stats import theme
+
+    rows = perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax")
+    for builder in (scaling.figure_efficiency, scaling.figure_speedup):
+        fig = builder(scaling.curves(frame(rows)))
+        assert fig is not None
+        ax = fig.axes[0]
+        ruled = [line for line in ax.yaxis.get_gridlines() if line.get_visible()]
+        assert ruled
+        assert {line.get_color() for line in ruled} == {theme.chrome().rule}
+    speedup = scaling.figure_speedup(scaling.curves(frame(rows)))
+    assert speedup is not None
+    assert any(
+        list(line.get_ydata()) == [1.0, 1.0]
+        and line.get_color() == theme.chrome().reference
+        and line.get_linestyle() == "--"
+        and line.get_zorder() == 0
+        for line in speedup.axes[0].lines
+    )
+
+
+def test_mode_names_use_the_shared_title_case_and_refuse_an_unknown_law() -> None:
+    from hpcagent_bench.stats import labels
+
+    assert [scaling.mode_label(mode) for mode in scaling.MODES] == [
+        labels.panel_title(f"{mode} scaling") for mode in scaling.MODES
+    ]
+    with pytest.raises(ValueError, match="unknown scaling law 'medium'"):
+        scaling.mode_label("medium")

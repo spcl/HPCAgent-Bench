@@ -21,7 +21,19 @@ from matplotlib.lines import Line2D
 from hpcagent_bench import packets, study_tags
 from hpcagent_bench.harness import denominator
 from hpcagent_bench.results.observation_columns import RowKind
-from hpcagent_bench.stats import canon, distribution, palette, population, population_answers, rules, style, summary
+from hpcagent_bench.stats import (
+    canon,
+    cost,
+    distribution,
+    labels,
+    palette,
+    population,
+    population_answers,
+    rules,
+    style,
+    summary,
+    theme,
+)
 from hpcagent_bench.stats import setup_names
 from hpcagent_bench.stats.figures import per_kernel
 from hpcagent_bench.stats.summary import geomean_ci, signed_change, usable_ratios
@@ -535,7 +547,10 @@ def row_color(row: Row) -> str:
 
 
 def kernel_metrics(
-    rows: Sequence[Row], tag_kernels: Sequence[str], baseline: str = BASELINE, cost_label: str = "Billed Tokens"
+    rows: Sequence[Row],
+    tag_kernels: Sequence[str],
+    baseline: str = BASELINE,
+    cost_label: str = labels.cost_row_label(cost.DEFAULT_COST_MODEL),
 ) -> list[per_kernel.Metric]:
     """The compiler figure's panels over ``sorted(tag)``: speedup for every row (whiskers = per-kernel 95%
     intervals, placeholders crossed, pending as "?", the 1x line in the baseline's colour), and token cost only when
@@ -600,7 +615,7 @@ def kernel_figure(
     baseline: str = BASELINE,
     offset: float = 0.0,
     panel_height_in: float = PANEL_HEIGHT_IN,
-    cost_label: str = "Billed Tokens",
+    cost_label: str = labels.cost_row_label(cost.DEFAULT_COST_MODEL),
 ) -> matplotlib.figure.Figure:
     """The per-kernel figure: canon-sweep columns and setups on ONE kernel axis, a log2 speedup panel over a token
     panel when any row spends tokens, each with a geomean summary column, drawn at print size by
@@ -615,7 +630,7 @@ def kernel_figure(
         distribution.Body.POINT,
         True,
         title,
-        width_in=style.DOUBLE_COLUMN_WIDTH,
+        width_in=theme.double_column_width(),
         legend=legend_handles(rows, metrics, tag_kernels),
         span=offset,
         panel_height_in=panel_height_in,
@@ -656,17 +671,17 @@ def kernel_comparison(
     conditions: Collection[str] | None = None,
     baseline: str = BASELINE,
     title: str = "",
-    dpi: float = 150.0,
     labels: Mapping[str, str] | None = None,
     offset: float = 0.0,
     mark_pending: bool = False,
     baseline_fallback: str = "",
     panel_height_in: float = PANEL_HEIGHT_IN,
-    cost_label: str = "Billed Tokens",
+    cost_label: str = labels.cost_row_label(cost.DEFAULT_COST_MODEL),
     include_incomplete: bool = False,
 ) -> pathlib.Path:
     """Build the per-kernel rows (:func:`kernel_rows`), write their tables (:func:`write_tables`,
-    :func:`token_summary_table`) and render the figure; ``labels`` renames rows by key, ``dpi`` defaults to 150."""
+    :func:`token_summary_table`) and render the figure; ``labels`` renames rows by key. Formats and dpi are the
+    one :func:`style.save` contract from ``plotting.output``, not this figure's exception."""
     rows = kernel_rows(
         canon_frame,
         observations,
@@ -685,7 +700,7 @@ def kernel_comparison(
     if not tokens.empty:
         tokens.to_csv(out.with_name(f"{out.name}-tokens-summary.csv"), index=False)
     fig = kernel_figure(rows, tag_kernels, title, baseline, offset, panel_height_in, cost_label)
-    return style.save(fig, out, formats=("pdf", "png"), fixed=True, dpi=dpi)
+    return style.save(fig, out, fixed=True)
 
 
 def write_tables(rows: Sequence[Row], stem: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:

@@ -58,10 +58,10 @@ def kernel_rows(
 
 
 def kernel_comparison(
-    canon_frame: pd.DataFrame, observations: pd.DataFrame, tag: tuple[str, ...], out: pathlib.Path, dpi: float
+    canon_frame: pd.DataFrame, observations: pd.DataFrame, tag: tuple[str, ...], out: pathlib.Path
 ) -> pathlib.Path:
     return kernel_speedups.kernel_comparison(
-        canon_frame, observations, tag, out, CANON_COLUMNS, setup_names.setup_pattern("llr40"), CPF_CONDITIONS, dpi=dpi
+        canon_frame, observations, tag, out, CANON_COLUMNS, setup_names.setup_pattern("llr40"), CPF_CONDITIONS
     )
 
 
@@ -284,7 +284,7 @@ def test_the_per_kernel_figure_renders_with_missing_marks_and_rule_checked_table
     llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame, tmp_path: pathlib.Path
 ) -> None:
     out = tmp_path / "llr40"
-    stem = kernel_comparison(llr40_canon, llr40_observations, TAG_TOKENS, out, dpi=72.0)
+    stem = kernel_comparison(llr40_canon, llr40_observations, TAG_TOKENS, out)
     assert stem.with_suffix(".pdf").is_file()
     assert stem.with_suffix(".png").is_file()
     kernels = pd.read_csv(tmp_path / "llr40-kernels.csv")
@@ -444,13 +444,17 @@ def test_summary_column_prints_each_geomean_value(llr40_canon: pd.DataFrame) -> 
     assert all(value in texts for value in expected), (expected, texts)
 
 
-def test_render_at_150dpi_matches_the_requested_dpi(
+def test_the_figure_is_saved_at_the_configured_dpi_not_a_figure_exception(
     llr40_canon: pd.DataFrame, llr40_observations: pd.DataFrame, tmp_path: pathlib.Path
 ) -> None:
+    """The 150-dpi exception is gone: kernel_speedups goes through the one style.save contract."""
+    from hpcagent_bench import config
+
     out = tmp_path / "llr40_dpi"
-    kernel_comparison(llr40_canon, llr40_observations, TAG_TOKENS, out, dpi=150.0)
+    with config.overridden("plotting.output.dpi", 100.0):
+        kernel_comparison(llr40_canon, llr40_observations, TAG_TOKENS, out)
     with Image.open(out.with_suffix(".png")) as image:
-        assert image.info["dpi"][0] == pytest.approx(150.0, abs=1.0)
+        assert image.info["dpi"][0] == pytest.approx(100.0, abs=1.0)
 
 
 @pytest.fixture(name="pending_canon")
