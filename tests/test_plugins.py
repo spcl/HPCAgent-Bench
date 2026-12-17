@@ -22,7 +22,7 @@ import pytest
 from hpcagent_agent import plugins as agent_plugins
 from hpcagent_agent.tools import registry
 
-from hpcagent_bench import config, plugins, spec_parse
+from hpcagent_bench import config, paths, plugins, spec_parse
 from hpcagent_bench.api import RunConfig
 from hpcagent_bench.categories import Preset
 from hpcagent_bench.harness import results_db, results_schema, routes, service, service_requests
@@ -38,7 +38,7 @@ def worktree_agent() -> ModuleType:
     """This checkout's agent-side plugins module: the shared venv's editable install can point at another tree."""
     global _WORKTREE_AGENT  # noqa: PLW0603 -- one module per process, like the installed one
     if _WORKTREE_AGENT is None:
-        source = pathlib.Path(__file__).parent.parent / "agent" / "hpcagent_agent" / "plugins.py"
+        source = paths.ROOT / "agent" / "hpcagent_agent" / "plugins.py"
         spec = importlib.util.spec_from_file_location("hpcagent_agent.plugins_from_worktree", source)
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
@@ -143,6 +143,24 @@ def test_a_packet_naming_an_overlay_its_plugin_does_not_ship_is_refused(
     monkeypatch.setattr(plugins, "PACKETS", Kind[PacketDef]("packets"))
     with pytest.raises(ValueError, match=r"names prompt/overlay\.yaml, which is not a file of the plugin"):
         plugins.register_packets(agent_plugins.find([folder]))
+
+
+def test_a_shipped_plugin_whose_overlay_links_into_the_checkout_registers(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Reproducer: hpcagent_bench/plugins/<name>/ files are symlinks into the checkout's plugins/ folder, and a
+    # resolved-path containment check refused every shipped overlay.
+    folder = write_plugin(tmp_path / "package", "linked")
+    overlay = folder / "prompt" / "overlay.yaml"
+    checkout = tmp_path / "checkout" / "overlay.yaml"
+    checkout.parent.mkdir()
+    checkout.write_text(overlay.read_text())
+    overlay.unlink()
+    overlay.symlink_to(checkout)
+    kind: Kind[PacketDef] = Kind("packets")
+    monkeypatch.setattr(plugins, "PACKETS", kind)
+    plugins.register_packets(agent_plugins.find([folder]))
+    assert kind["linked"].prompt_overlays == ("linked:prompt/overlay.yaml",)
 
 
 @pytest.mark.parametrize(
@@ -506,6 +524,8 @@ def test_a_plugin_route_on_the_public_api_loads_in_a_process_that_imports_the_se
     folder = write_plugin(tmp_path, "routeplugin")
     (folder / "routes").mkdir()
     (folder / "routes" / "probe.py").write_text(ROUTE_ON_PLUGIN_API, encoding="utf-8")
+    manifest = folder / "plugin.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "api: 1\n", encoding="utf-8")
     env = checkout_env(agent_plugins.PLUGIN_DIRS_ENV) | {agent_plugins.USER_PLUGIN_DIRS_ENV: str(tmp_path)}
     code = (
         "import sys\n"
@@ -562,10 +582,10 @@ def test_entries_key_the_container_paths_by_manifest_name(tmp_path: pathlib.Path
     )
     (tmp_path / "plain-name").mkdir()
     (tmp_path / "plain-name" / "plugin.yaml").write_text("name: plainname\n", encoding="utf-8")
-    (lines,) = [plugins.entries_lines(pathlib.Path("/mount"), [tmp_path / "checkout" / "plugin"], [tmp_path / "plain-name"])]
-    assert lines[0] == (
-        f"{tmp_path / 'checkout'}:/mount/manifestname:/mount/manifestname/plugin/folder-name"
-    )
+    (lines,) = [
+        plugins.entries_lines(pathlib.Path("/mount"), [tmp_path / "checkout" / "plugin"], [tmp_path / "plain-name"])
+    ]
+    assert lines[0] == (f"{tmp_path / 'checkout'}:/mount/manifestname:/mount/manifestname/plugin/folder-name")
     assert lines[1] == f"{tmp_path / 'plain-name'}:/mount/plainname:/mount/plainname"
 
 

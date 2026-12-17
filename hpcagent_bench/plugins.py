@@ -165,7 +165,8 @@ def plugin_phases(plugin: Plugin) -> dict[str, PhaseBlock]:
 
 def plain_text(plugin: Plugin, relative: str, what: str) -> str:
     """Text of ``relative`` under ``plugin``'s folder; raises ``ValueError`` if invalid."""
-    path = (plugin.root / relative).resolve()
+    # lexical containment: a shipped plugin's files are symlinks into the checkout's plugins/ folder
+    path = pathlib.Path(os.path.normpath(plugin.root / relative))
     if not path.is_relative_to(plugin.root) or not path.is_file():
         raise ValueError(f"plugin {plugin.name!r}: {what} names {relative}, which is not a file of the plugin")
     return path.read_text(encoding="utf-8")
@@ -282,7 +283,9 @@ def register_harnesses() -> None:
         owners[name] = (plugin.name, block)
     for name, (owner, block) in owners.items():
         if name in HARNESSES and HARNESSES[name] != block.name:
-            raise ValueError(f"plugin {owner!r}: harness {name!r} is registered as {HARNESSES[name]!r}, not {block.name!r}")
+            raise ValueError(
+                f"plugin {owner!r}: harness {name!r} is registered as {HARNESSES[name]!r}, not {block.name!r}"
+            )
     for name, (_, block) in owners.items():
         if name not in HARNESSES:
             HARNESSES.add(name, block.name)
@@ -579,31 +582,10 @@ def name_failures(plugin: Plugin, pages: frozenset[str]) -> list[str]:
     return [f"plugin {plugin.name!r}: {failure}" for failure in failures if failure]
 
 
-def mcp_view_paths(plugin: Plugin) -> tuple[str, ...]:
-    """Paths under ``{root}`` an MCP server's command, args or env names: the agent container must bind them, or the
-    server it launches cannot start. Errors name the mcp key and the field when a path is not inside the folder."""
-    found: list[str] = []
-    for name, server in plugin.manifest.mcp.items():
-        fields = [("command", server.command)]
-        fields += [(f"args[{index}]", arg) for index, arg in enumerate(server.args)]
-        fields += [(f"env[{key}]", value) for key, value in server.env.items()]
-        for field, text in fields:
-            head, marker, relative = text.partition("{root}")
-            if not marker:
-                continue
-            relative = relative.lstrip("/")
-            if not relative or pathlib.PurePosixPath(relative).is_absolute() or ".." in relative.split("/"):
-                raise ValueError(
-                    f"plugin {plugin.name!r}: mcp.{name} {field} names {text!r}: {{root}} must be followed by a "
-                    "relative path inside the plugin folder"
-                )
-            found.append(relative)
-    return tuple(dict.fromkeys(found))
-
-
 def launch_failures(plugin: Plugin, found: tuple[Plugin, ...]) -> list[str]:
-    """What would fail at cluster launch, not at import: a hook that cannot import, an MCP file the agent does not
-    bind, a missing benchmark or kernel folder, an agent subagent no plugin ships, or an absent install root."""
+    """What would fail at cluster launch, not at import: a hook that cannot import, an agent view the container
+    cannot bind, a missing MCP file, benchmark or kernel folder, an agent subagent no plugin ships, or an absent
+    install root."""
     failures: list[str] = []
     hooks = plugin.manifest.hooks
     if hooks is not None and hooks.job_init:
@@ -611,7 +593,10 @@ def launch_failures(plugin: Plugin, found: tuple[Plugin, ...]) -> list[str]:
             agent_plugins.import_hook(plugin, hooks.job_init)
         except (ValueError, ImportError, AttributeError) as exc:
             failures.append(f"hooks.job_init: {hooks.job_init} does not import: {exc}")
-    view = set(agent_plugins.agent_view(plugin)) | set(mcp_view_paths(plugin))
+    try:
+        agent_plugins.agent_view(plugin)
+    except ValueError as exc:
+        failures.append(str(exc).removeprefix(f"plugin {plugin.name!r}: "))
     for name, server in plugin.manifest.mcp.items():
         fields = [("command", server.command)]
         fields += [(f"args[{index}]", arg) for index, arg in enumerate(server.args)]
@@ -622,23 +607,15 @@ def launch_failures(plugin: Plugin, found: tuple[Plugin, ...]) -> list[str]:
             relative = text.partition("{root}")[2].lstrip("/")
             if not (plugin.root / relative).is_file():
                 failures.append(f"mcp.{name}: {field} names {relative}, which the folder does not hold")
-            elif relative not in view:
-                failures.append(f"mcp.{name}: {field} names {relative}, which the agent does not bind")
     if plugin.manifest.benchmarks is not None:
         failures += [
             f"benchmarks: no folder {folder}"
             for folder in plugin.manifest.benchmarks.dirs
             if not (plugin.root / folder).is_dir()
         ]
-    agents = {
-        path.stem for other in found for path in (other.root / agent_plugins.AGENTS_SUBDIR).glob("*.md")
-    }
+    agents = {path.stem for other in found for path in (other.root / agent_plugins.AGENTS_SUBDIR).glob("*.md")}
     for key in plugin.manifest.packets:
-        failures += [
-            f"packet {key!r}: no subagent {name!r}"
-            for name in PACKETS[key].agents
-            if name not in agents
-        ]
+        failures += [f"packet {key!r}: no subagent {name!r}" for name in PACKETS[key].agents if name not in agents]
     if plugin.manifest.ci is not None:
         from hpcagent_bench import spec  # Deferred: only the check scans the corpus.
 
@@ -805,7 +782,15 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.command == "entries":
         shipped = args.folder or [agent_plugins.SHIPPED]
-        user = () if args.no_user else [pathlib.Path(entry) for entry in os.environ.get(agent_plugins.USER_PLUGIN_DIRS_ENV, "").split(":") if entry.strip()]
+        user = (
+            ()
+            if args.no_user
+            else [
+                pathlib.Path(entry)
+                for entry in os.environ.get(agent_plugins.USER_PLUGIN_DIRS_ENV, "").split(":")
+                if entry.strip()
+            ]
+        )
         try:
             lines = entries_lines(args.mount, shipped, user)
         except ValueError as exc:

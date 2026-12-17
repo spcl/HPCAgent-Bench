@@ -93,6 +93,8 @@ MANIFEST = "plugin.yaml"
 ENTRY_POINT_GROUP = "hpcagent_bench.plugins"
 #: The package every folder plugin is imported under.
 PACKAGE = "hpcagent_bench_plugins"
+
+
 def shipped_root() -> pathlib.Path:
     """The shipped plugins, from the package that carries their data: ``hpcagent_bench`` in a bench install or a
     checkout (its ``plugins/`` folder is package data, symlinked to the checkout's folder there); the agent image has
@@ -245,7 +247,8 @@ NESTED_BLOCKS: tuple[tuple[str, pydantic.TypeAdapter[object]], ...] = (
 )
 
 #: The plugin API version a manifest's ``api`` pins: the one constant both packages derive from.
-API_VERSION = 1
+ApiVersion = Literal[1]
+API_VERSION: ApiVersion = 1
 
 
 class Hooks(pydantic.BaseModel):
@@ -375,7 +378,7 @@ class Manifest(pydantic.BaseModel):
     gates: dict[str, str] = pydantic.Field(default_factory=dict[str, str])
     overrides: dict[str, Override] = pydantic.Field(default_factory=dict[str, Override])
     harnesses: dict[HarnessName, HarnessBlock] = pydantic.Field(default_factory=dict[HarnessName, HarnessBlock])
-    api: Literal[API_VERSION] | None = None
+    api: ApiVersion | None = None
     install: Install | None = None
     ci: Checks | None = None
     hooks: Hooks | None = None
@@ -539,9 +542,7 @@ def candidates(
     lookalikes = [
         child
         for child in children
-        if not (child / MANIFEST).is_file()
-        and looks_like_plugin(child)
-        and not (nested and any(child.rglob(MANIFEST)))
+        if not (child / MANIFEST).is_file() and looks_like_plugin(child) and not (nested and any(child.rglob(MANIFEST)))
     ]
     if lookalikes:
         raise ValueError(
@@ -560,9 +561,7 @@ def candidates(
         elif skipped is not None:
             skipped.append(f"{child}: no {MANIFEST}; not a plugin folder")
     if skipped is not None and not found:
-        skipped.append(
-            f"{folder}: no plugin {MANIFEST}; add a plugin folder here or set {USER_PLUGIN_DIRS_ENV} to one"
-        )
+        skipped.append(f"{folder}: no plugin {MANIFEST}; add a plugin folder here or set {USER_PLUGIN_DIRS_ENV} to one")
     if explicit and not found:
         raise ValueError(
             f"{folder}: no {MANIFEST} here or in its subfolders; set {USER_PLUGIN_DIRS_ENV} to a plugin folder "
@@ -581,7 +580,8 @@ def plugin_dirs(environ: Mapping[str, str] = os.environ) -> tuple[pathlib.Path, 
     if exported:
         return tuple(pathlib.Path(entry) for entry in exported.split(":") if entry)
     return tuple(
-        root for folder, explicit in ((SHIPPED, False), *((user, True) for user in user_folders(environ)))
+        root
+        for folder, explicit in ((SHIPPED, False), *((user, True) for user in user_folders(environ)))
         for root in candidates(folder, explicit=explicit)
     )
 
@@ -725,9 +725,7 @@ def find(dirs: Iterable[pathlib.Path]) -> tuple[Plugin, ...]:
     for plugin in found.values():
         for tool in plugin.manifest.overrides:
             if overrides.setdefault(tool, plugin.name) != plugin.name:
-                raise ValueError(
-                    f"plugins {overrides[tool]!r} and {plugin.name!r} both ship the override {tool!r}"
-                )
+                raise ValueError(f"plugins {overrides[tool]!r} and {plugin.name!r} both ship the override {tool!r}")
     return tuple(found.values())
 
 
@@ -753,8 +751,9 @@ def plugin_file(reference: str, environ: Mapping[str, str] = os.environ) -> path
         raise ValueError(f"{reference!r} is not <plugin>:<path>")
     for plugin in find(roots(environ)):
         if plugin.name == name:
-            path = plugin.root / relative
-            if not path.is_file() or not path.resolve().is_relative_to(plugin.root.resolve()):
+            # lexical containment: a shipped plugin's files are symlinks into the checkout's plugins/ folder
+            path = pathlib.Path(os.path.normpath(plugin.root / relative))
+            if not path.is_file() or not path.is_relative_to(plugin.root):
                 raise ValueError(f"plugin {name!r} ships no {relative}")
             return path
     raise ValueError(f"{reference!r}: no plugin {name!r}")
@@ -803,7 +802,8 @@ def import_tools(environ: Mapping[str, str] = os.environ) -> tuple[Plugin, ...]:
         declared = {
             str(name)
             for table in plugin.manifest.packets.values()
-            for name in (table.get("tools", ()) if isinstance(table, Mapping) else ())
+            if isinstance(tools := table.get("tools"), list | tuple)
+            for name in tools
         }
         if plugin.manifest.judge_mcp is not None and declared & (wanted - registry.REGISTRY.keys()):
             judge_mcp.register(plugin.manifest.judge_mcp, environ)
