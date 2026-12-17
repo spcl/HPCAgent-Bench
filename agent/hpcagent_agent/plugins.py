@@ -540,7 +540,8 @@ def candidates(
         child
         for child in children
         if not (child / MANIFEST).is_file()
-        and (looks_like_plugin(child) or (nested and any(child.rglob(MANIFEST))))
+        and looks_like_plugin(child)
+        and not (nested and any(child.rglob(MANIFEST)))
     ]
     if lookalikes:
         raise ValueError(

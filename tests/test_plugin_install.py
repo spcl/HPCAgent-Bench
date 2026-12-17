@@ -141,6 +141,18 @@ def test_an_installed_plugin_of_a_folders_name_is_refused_when_the_folder_instal
         agent_plugins.find(plugins.roots())
 
 
+def test_the_mount_resolver_finds_a_plugin_inside_an_install_root(tmp_path: pathlib.Path) -> None:
+    """The launch venv sees a mount whose child is an install root, not a plugin folder: the resolver finds the
+    manifest inside it and names the bind by the manifest, as the launcher did."""
+    mounted = tmp_path / "mount"
+    folder = plugin_folder(mounted / "checkout", "nested", install_block({"root": "../..", "command": ["{python}", "-V"]}))
+    agent = worktree_agent()
+    (line,) = agent.entries(mounted, [mounted], nested=True)
+    assert line == (
+        f"{folder.parents[1]}:{mounted / 'nested'}:{mounted / 'nested' / 'plugin' / 'nested'}"
+    )
+
+
 def test_the_launchers_resolved_list_wins_over_every_other_source(tmp_path: pathlib.Path) -> None:
     """``HPCAGENT_BENCH_PLUGIN_DIRS`` is already resolved by the launcher: re-reading shipped, user or installed
     folders beside it would bind a different set of plugins in the same job."""
