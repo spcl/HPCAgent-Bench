@@ -371,7 +371,7 @@ def test_an_unquoted_scheduler_time_is_refused(tmp_path: pathlib.Path) -> None:
     assert run_ok(tmp_path, {"scheduler": {"time": "12:00:00"}}).experiment.scheduler.time == "12:00:00"
 
 
-@pytest.mark.parametrize("key", ["hold", "fused"])
+@pytest.mark.parametrize("key", ["hold", "fused_reassign"])
 def test_scheduler_switches_are_booleans(tmp_path: pathlib.Path, key: str) -> None:
     assert f"scheduler.{key}" in run_err(tmp_path, {"scheduler": {key: "yes"}})
     assert f"scheduler.{key}" in run_err(tmp_path, {"scheduler": {key: 2}})
@@ -702,7 +702,7 @@ def test_the_launch_knobs_compile_from_the_scheduler_block(tmp_path: pathlib.Pat
         "goldens_min_time": "00:45:00",
         "golden_nodes": 4,
         "pack_after": False,
-        "joint": True,
+        "launch": "joint",
         "joint_name": "both",
         "limits_ceiling": "/x/limits.env",
     }
@@ -714,10 +714,56 @@ def test_the_launch_knobs_compile_from_the_scheduler_block(tmp_path: pathlib.Pat
         "GOLDENS_MIN_TIME": "00:45:00",
         "GOLDEN_NODES": "4",
         "PACK_AFTER": "0",
-        "JOINT": "1",
+        "LAUNCH": "joint",
         "JOINT_NAME": "both",
         "LIMITS_CEILING": "/x/limits.env",
     }
+
+
+def test_launch_is_the_one_mode_and_the_legacy_switches_are_mapped(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """scheduler.launch is the one key the launcher branches on; fused/joint are accepted for one release, mapped
+    to it once by the compiler, and named in a deprecation line of its output."""
+    assert launch_env_of(compiled(tmp_path)[1])["LAUNCH"] == "allocation"
+    assert launch_env_of(compiled(tmp_path, {"scheduler": {"launch": "waves"}})[1])["LAUNCH"] == "waves"
+    for legacy, mode in (
+        ({"fused": False}, "waves"),
+        ({"fused": True, "joint": False}, "allocation"),
+        ({"fused": True, "joint": True}, "joint"),
+        ({"joint": True, "fused": False}, "joint"),
+    ):
+        compiler, text, _ = compiled(tmp_path, {"scheduler": legacy})
+        assert launch_env_of(text)["LAUNCH"] == mode, legacy
+        assert compiler.experiment.scheduler.launch_mode == mode
+    assert "scheduler.launch" in run_err(tmp_path, {"scheduler": {"launch": "both"}})
+    capsys.readouterr()
+    assert experiment.main(
+        ["compile", str(write_run(tmp_path, over({"scheduler": {"fused": False}}))), "--launch",
+         str(tmp_path / "l.sh"), "--overlay", str(tmp_path / "o.yaml")]
+    ) == 0
+    assert "deprecated scheduler.fused/scheduler.joint" in capsys.readouterr().out
+
+
+def test_a_joint_name_with_a_separator_or_parent_is_refused(tmp_path: pathlib.Path) -> None:
+    """A joint name names a folder inside .rendered: '..' and separators would write outside it."""
+    for name in ("../evil", "a/b", "..", "a..b"):
+        assert "scheduler.joint_name" in run_err(tmp_path, {"scheduler": {"joint_name": name}})
+    assert run_ok(tmp_path, {"scheduler": {"joint_name": "joint-ok"}}).experiment.scheduler.joint_name == "joint-ok"
+
+
+def test_the_launcher_knobs_are_always_compiled_from_the_scheduler_block(tmp_path: pathlib.Path) -> None:
+    """No shell fallback stands in for a knob: every one is written from the YAML, with its default when unset."""
+    env = launch_env_of(compiled(tmp_path, {"scheduler": {"fused_reassign": True}})[1])
+    assert {experiment.scheduler_env(name): env[experiment.scheduler_env(name)] for name in experiment.LAUNCHER_KNOBS} == {
+        "FUSED_MIN_LEFT_SECONDS": "3600",
+        "FUSED_POLL_SECONDS": "30",
+        "FUSED_RELEASE_GRACE_SECONDS": "1800",
+        "FUSED_REASSIGN": "1",
+        "FUSED_INBOX": "",
+        "FUSED_NOTE_FILE": "note",
+    }
+    assert "scheduler.fused_poll_seconds" in run_err(tmp_path, {"scheduler": {"fused_poll_seconds": 0}})
 
 
 @pytest.mark.parametrize(
@@ -736,4 +782,6 @@ def test_submit_sh_drops_the_shell_value_of_every_key_the_yaml_compiles() -> Non
     dropped = set(block.split())
     compiled_names = {experiment.scheduler_env(key) for key in run_file.Scheduler.model_fields} | {"PLUGINS"}
     internal = {"HPCAGENT_BENCH_SYSTEM", "SBATCH_ACCOUNT", "SBATCH_PARTITION"}  # flag > environment > default layers
-    assert sorted(compiled_names - dropped - internal) == []
+    # The mode and the launcher knobs are always compiled (with their defaults), so no shell value reaches a run.
+    always = {"LAUNCH", *(experiment.scheduler_env(key) for key in experiment.LAUNCHER_KNOBS)}
+    assert sorted(compiled_names - dropped - internal - always) == []

@@ -79,6 +79,10 @@ def test_the_fused_job_takes_its_own_setup_name_and_each_overlay_keeps_its_setup
     }
     with pytest.raises(SystemExit, match="distinct from its setups"):
         fuse_setups.fuse(tmp_path / "again", [a, b], experiments, name="s-a")
+    for bad in ("../evil", "a/b", "a..b"):
+        with pytest.raises(SystemExit, match="no setup name"):
+            fuse_setups.fuse(tmp_path / "escape", [a, b], experiments, name=bad)
+    assert not (tmp_path / "escape").exists()
 
 
 def test_a_fused_job_gets_one_judge_node_per_forty_agents_it_runs_at_once(tmp_path: pathlib.Path) -> None:

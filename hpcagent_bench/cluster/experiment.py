@@ -159,6 +159,18 @@ RUN_PINS: dict[str, str] = {
     "repeat": "REPEAT",
     "endpoint_file": "ENDPOINT_FILE",
 }
+#: Scheduler keys the launcher always reads from the compiled file: no shell fallback stands in for one.
+LAUNCHER_KNOBS: tuple[str, ...] = (
+    "fused_min_left_seconds",
+    "fused_poll_seconds",
+    "fused_release_grace_seconds",
+    "fused_reassign",
+    "fused_inbox",
+    "fused_note_file",
+)
+#: The legacy switches one release accepts and maps to ``scheduler.launch``.
+LEGACY_LAUNCH_KEYS: tuple[str, ...] = ("fused", "joint")
+
 #: Node counts of ``resources`` the launch names under their own shell names.
 NODE_PINS: dict[str, str] = {
     "agents_per_node": "AGENTS_PER_NODE",
@@ -244,8 +256,15 @@ class Compiler:
                 lines.append(f"{resource_env(key)}={shlex.quote(shell_value(resources[key]))}")
         scheduler = self.experiment.scheduler.model_dump()
         for key in sorted(self.experiment.scheduler.model_fields_set):
+            # The mode and the launcher knobs are always emitted below, from their resolved values: a
+            # shell export of one cannot survive a compile whose YAML omits it.
+            if key == "launch" or key in LAUNCHER_KNOBS or key in LEGACY_LAUNCH_KEYS:
+                continue
             if scheduler[key] not in (None, ""):
                 lines.append(f"{scheduler_env(key)}={shlex.quote(shell_value(scheduler[key]))}")
+        lines.append(f"LAUNCH={shlex.quote(self.experiment.scheduler.launch_mode)}")
+        for key in LAUNCHER_KNOBS:
+            lines.append(f"{scheduler_env(key)}={shlex.quote(shell_value(scheduler[key]))}")
         for dotted, value in sorted(self.changed_config()):
             lines.append(f"{config.env_name(dotted)}={shlex.quote(setting_text(dotted, value))}")
         if run.plugins:
@@ -361,6 +380,8 @@ def main(argv: list[str] | None = None) -> int:
             compiler = compile_file(args.file, args.launch, args.overlay)
             run = compiler.experiment.run
             print(f"compiled {args.file}: base={run.base} kernels={len(compiler.staged)} models={len(run.models)}")
+            if any(key in compiler.experiment.scheduler.model_fields_set for key in LEGACY_LAUNCH_KEYS):
+                print("deprecated scheduler.fused/scheduler.joint: accepted for one release; use scheduler.launch")
             print(f"staged launch -> {args.launch}")
             print(f"staged overlay -> {args.overlay}")
     except ExperimentCompileError as exc:
