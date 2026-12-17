@@ -28,7 +28,7 @@ def test_the_prepare_step_of_a_podman_setup_forwards_the_job_env_by_name(tmp_pat
     env_file = tmp_path / ".env.setup"
     env_file.write_text(
         f"SETUP=setup\nPROBLEMS_FILE={problems}\nLANGUAGE=c\nCONTAINER_RUNTIME=podman\nBENCH_IMAGE=example/bench\n"
-        f"CONTAINER_GPU_FLAGS=\nSHARED_MOUNT=/shared\nAGENT_PAYLOAD_MOUNT=/payload\n"
+        f"CONTAINER_GPU_FLAGS=\nSHARED_MOUNT=/shared\nAGENT_PAYLOAD_MOUNT=/payload\nRUN_ROOT={tmp_path / 'runs'}\n"
     )
     env = {
         "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
@@ -40,6 +40,7 @@ def test_the_prepare_step_of_a_podman_setup_forwards_the_job_env_by_name(tmp_pat
         "FAST_SCRATCH": str(tmp_path / "fast"),
         "ANTHROPIC_API_KEY": "secret-value",
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
+        "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(tmp_path / "experiments"),  # site_dir.sh exports it in a job
         config.RUN_ENV: os.environ[config.RUN_ENV],
     }
     done = subprocess.run(
