@@ -5,6 +5,7 @@
 import re
 from pathlib import Path
 
+from pygments.lexers.special import TextLexer
 from sphinx.application import Sphinx
 
 project = "HPCAgent-Bench"
@@ -41,3 +42,5 @@ def link_repo_files(app: Sphinx, docname: str, source: list[str]) -> None:
 
 def setup(app: Sphinx) -> None:
     app.connect("source-read", link_repo_files)
+    # GitHub draws a ```mermaid diagram; the HTML build shows its source as plain text.
+    app.add_lexer("mermaid", TextLexer)
