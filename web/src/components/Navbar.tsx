@@ -1,6 +1,6 @@
 // Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { ArrowUpRight, BookOpen, Github } from "lucide-react";
+import { ArrowUpRight, BookOpen, Github, Package } from "lucide-react";
 import type { PaperMeta } from "../types/leaderboard";
 
 const ANCHORS: [string, string][] = [
@@ -50,6 +50,16 @@ export function Navbar({ paper }: { paper: PaperMeta }) {
             <BookOpen className="h-3.5 w-3.5" />
             Docs
             <ArrowUpRight className="h-3 w-3" />
+          </a>
+          <a
+            href={paper.pypi_url}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="PyPI"
+            className="inline-flex min-h-8 min-w-6 items-center justify-center gap-1 text-stone-700 transition hover:text-ink"
+          >
+            <Package className="h-4 w-4" />
+            <span className="hidden sm:inline">PyPI</span>
           </a>
           <a
             href={paper.repo_url}

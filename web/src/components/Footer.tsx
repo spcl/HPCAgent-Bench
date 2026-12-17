@@ -25,6 +25,9 @@ export function Footer({ paper }: { paper: PaperMeta }) {
           <a href={paper.arxiv_url} target="_blank" rel="noreferrer" className="inline-flex min-h-7 items-center hover:text-ink">
             arXiv:{paper.arxiv_id}
           </a>
+          <a href={paper.pypi_url} target="_blank" rel="noreferrer" className="inline-flex min-h-7 items-center hover:text-ink">
+            PyPI
+          </a>
           <a href={paper.repo_url} target="_blank" rel="noreferrer" className="inline-flex min-h-7 items-center hover:text-ink">
             GitHub
           </a>
