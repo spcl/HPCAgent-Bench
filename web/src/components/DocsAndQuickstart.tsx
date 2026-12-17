@@ -71,17 +71,17 @@ export function DocsAndQuickstart({ paper }: { paper: PaperMeta }) {
           <a
             key={href}
             href={`${paper.docs_url}${href}`}
-            className="group border border-rule bg-white p-5 transition hover:border-ink"
+            className="guide-card group rounded border border-rule bg-white p-5 transition hover:border-accent"
           >
             <div className="flex items-center justify-between gap-3">
               <h3 className="text-base font-bold text-ink">{title}</h3>
-              <ArrowUpRight className="h-5 w-5 shrink-0 text-stone-400 transition group-hover:text-accent" />
+              <ArrowUpRight className="h-4 w-4 shrink-0 text-stone-400 transition group-hover:text-accent" />
             </div>
-            <p className="mt-2 text-sm leading-relaxed text-stone-600">{desc}</p>
+            <p className="mt-1.5 text-sm leading-relaxed text-stone-600">{desc}</p>
           </a>
         ))}
       </div>
-      <div className="mt-8">
+      <div className="mt-7">
         <div role="tablist" aria-label="Quickstart" className="flex flex-wrap gap-1 border-b border-rule">
           {TABS.map((name) => (
             <button
@@ -90,10 +90,10 @@ export function DocsAndQuickstart({ paper }: { paper: PaperMeta }) {
               role="tab"
               aria-selected={tab === name}
               onClick={() => setTab(name)}
-              className={`font-mono-num -mb-px min-h-10 border border-b-0 px-3.5 py-2 text-xs font-semibold transition ${
+              className={`font-mono-num -mb-px min-h-10 rounded-t border border-b-0 px-3.5 py-2 text-xs font-semibold transition ${
                 tab === name
                   ? "border-rule border-t-2 border-t-accent bg-white text-ink"
-                  : "border-transparent text-stone-500 hover:bg-white/60 hover:text-ink"
+                  : "border-transparent text-stone-500 hover:bg-surface hover:text-ink"
               }`}
             >
               {name}

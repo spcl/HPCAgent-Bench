@@ -4,7 +4,7 @@ import type { PaperMeta } from "../types/leaderboard";
 
 export function Footer({ paper }: { paper: PaperMeta }) {
   return (
-    <footer className="border-t border-rule bg-white py-8">
+    <footer className="border-t border-rule bg-surface py-7">
       <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 px-5 text-sm text-stone-500 sm:flex-row sm:px-8">
         <div>
           <a href="./" className="inline-flex min-h-7 items-center font-bold text-ink hover:text-accent">HPCAgent-Bench</a> · Scalable Parallel Computing Lab

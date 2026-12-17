@@ -36,7 +36,7 @@ export function DifficultyAgreementSection({ tracks }: { tracks: TrackMeta[] }) 
       lead="Pairwise Spearman rank-correlation ranges between models: strongest on LLR, weaker on Scientific Computing, and most variable on Machine Learning."
       wide={false}
     >
-      <figure className="mx-auto mt-6 max-w-3xl border border-rule bg-white p-5 sm:p-6">
+      <figure className="mx-auto mt-6 max-w-3xl rounded border border-rule bg-white p-5 shadow-[0_1px_2px_rgb(23_33_43/4%)] sm:p-6">
         <div className="space-y-4">
           {tracks.map((t) => (
             <CorrelationBar key={t.id} t={t} />

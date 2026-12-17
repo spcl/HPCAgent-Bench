@@ -69,7 +69,7 @@ export function Navbar({ paper }: { paper: PaperMeta }) {
             </a>
             <a
               href={paper.docs_url}
-              className="font-mono-num inline-flex min-h-8 items-center gap-1 border border-ink bg-ink px-2.5 py-1 text-[11px] font-semibold text-white transition hover:border-accent hover:bg-accent"
+              className="font-mono-num inline-flex min-h-8 items-center gap-1 rounded border border-accent bg-accent px-2.5 py-1 text-[11px] font-semibold text-white transition hover:border-accent-dark hover:bg-accent-dark"
             >
               <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
               Docs

@@ -67,7 +67,7 @@ export function CopyBlock({ title, text, language }: { title: string; text: stri
     }
   };
   return (
-    <div className={`copy-block copy-block-${language} min-w-0 border border-rule bg-white`}>
+    <div className={`copy-block copy-block-${language} min-w-0 overflow-hidden rounded border border-rule bg-white`}>
       <div className="copy-block-header flex items-center justify-between gap-2 border-b border-rule bg-surface px-4 py-2">
         <div className="flex min-w-0 items-center gap-2.5">
           <h3 className="font-mono-num text-xs font-semibold tracking-wider text-ink uppercase">{title}</h3>
@@ -77,7 +77,7 @@ export function CopyBlock({ title, text, language }: { title: string; text: stri
           type="button"
           onClick={copy}
           aria-label={`${statusLabel} · ${title} ${language} code`}
-          className="font-mono-num inline-flex min-h-8 shrink-0 items-center gap-1.5 border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:border-ink hover:text-ink"
+          className="font-mono-num inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:border-accent hover:text-accent"
         >
           {status === "copied" ? <Check className="h-3.5 w-3.5 text-accent" /> : <Copy className="h-3.5 w-3.5" />}
           <span aria-live="polite">{statusLabel}</span>
@@ -87,7 +87,7 @@ export function CopyBlock({ title, text, language }: { title: string; text: stri
         tabIndex={0}
         role="region"
         aria-label={`${title} ${language} code`}
-        className="copy-code font-mono-num overflow-x-auto bg-paper p-4 text-sm leading-relaxed text-ink"
+        className="copy-code font-mono-num overflow-x-auto p-4 text-[0.82rem] leading-relaxed text-ink"
       >
         {text}
       </pre>
