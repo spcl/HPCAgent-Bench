@@ -442,7 +442,7 @@ class Statistics(Section):
 
         try:
             cost.resolve(self.cost_model, [pathlib.Path(path) for path in self.cost_model_paths])
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             raise ValueError(f"statistics.cost_model {self.cost_model!r}: {exc}") from exc
         return self
 
