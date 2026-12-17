@@ -12,6 +12,7 @@ import argparse
 import dataclasses
 import functools
 import pathlib
+from collections.abc import Sequence
 from typing import Annotated
 
 import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas ships none
@@ -115,11 +116,14 @@ def inline_card(spec: str) -> CostModel:
         raise ValueError(f"inline cost model {spec!r}: {exc}") from exc
 
 
-def resolve(spec: str = DEFAULT_COST_MODEL, extra: pathlib.Path | None = None) -> CostModel:
-    """A card by name (``extra`` first, then the shipped file) or inline weights."""
+def resolve(
+    spec: str = DEFAULT_COST_MODEL, extra: pathlib.Path | Sequence[pathlib.Path] | None = None
+) -> CostModel:
+    """A card by name (the ``extra`` file(s) first, then the shipped file) or inline weights."""
     if "=" in spec:
         return inline_card(spec)
-    cards = {**shipped_cards(), **(load_cards(extra) if extra is not None else {})}
+    paths = [extra] if isinstance(extra, pathlib.Path) else list(extra) if extra is not None else []
+    cards = {**shipped_cards(), **{key: card for path in paths for key, card in load_cards(path).items()}}
     if spec not in cards:
         raise ValueError(f"unknown cost model {spec!r}; known: {', '.join(sorted(cards))}")
     return cards[spec]

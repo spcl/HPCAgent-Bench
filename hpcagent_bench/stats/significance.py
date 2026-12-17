@@ -254,6 +254,7 @@ def settings(**used: object) -> dict[str, object]:
     alpha = current.statistics.alpha
     return {
         "statistics": current.statistics.model_dump(mode="json"),
+        "plotting": current.plotting.model_dump(mode="json"),
         "budgets": current.budgets.model_dump(mode="json"),
         "tests": {
             "paired": f"{tests.paired.name} v{tests.paired.version}",
@@ -271,17 +272,21 @@ def settings(**used: object) -> dict[str, object]:
 
 
 def settings_mismatch(table: pathlib.Path) -> list[str]:
-    """How the ``statistics`` and ``budgets`` sections the sidecar of ``table`` records (:func:`write_settings`) differ
-    from the current ones, one line per key; ``["no <sidecar>"]`` when it has none."""
+    """How the ``statistics``, ``plotting`` and ``budgets`` sections the sidecar of ``table`` records
+    (:func:`write_settings`) differ from the current ones, one line per key; ``["no <sidecar>"]`` when it has none."""
     sidecar = table.with_suffix(".settings.json")
     if not sidecar.is_file():
         return [f"no {sidecar.name}"]
     stated = json.loads(sidecar.read_text(encoding="utf-8"))
     now = config.current()
-    current = {"statistics": now.statistics.model_dump(mode="json"), "budgets": now.budgets.model_dump(mode="json")}
+    current = {
+        "statistics": now.statistics.model_dump(mode="json"),
+        "plotting": now.plotting.model_dump(mode="json"),
+        "budgets": now.budgets.model_dump(mode="json"),
+    }
     return [
         f"{section}.{key}: {stated.get(section, {}).get(key)!r} there, {value!r} here"
-        for section in ("statistics", "budgets")
+        for section in ("statistics", "plotting", "budgets")
         for key, value in current[section].items()
         if stated.get(section, {}).get(key) != value
     ]

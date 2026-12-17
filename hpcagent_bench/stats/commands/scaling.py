@@ -18,9 +18,8 @@ import matplotlib.figure
 import pandas as pd
 from hpcagent_agent.coded import Coded
 
-from hpcagent_bench import paths
 from hpcagent_bench.results import studies
-from hpcagent_bench.stats import choices, population
+from hpcagent_bench.stats import choices, population, theme
 from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.figures import scaling
 from hpcagent_bench.stats.figures.helpers.series import TORCH_DIST_SETUP
@@ -86,8 +85,8 @@ class Options:
     print_width: float = 0.0
     kernels: list[str] = dataclasses.field(default_factory=list)
     no_torch_dist: bool = False
-    out: pathlib.Path = paths.repo_root() / paths.PLOTS_DIR / "scaling"
-    table: pathlib.Path = paths.repo_root() / paths.RESULTS_DIR / "scaling.csv"
+    out: pathlib.Path = dataclasses.field(default_factory=lambda: theme.output_path("scaling"))
+    table: pathlib.Path = dataclasses.field(default_factory=lambda: theme.results_path("scaling.csv"))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -131,8 +130,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-torch-dist", action="store_true", help="leave out the torch.distributed baseline curve (setup torch_dist)"
     )
-    parser.add_argument("--out", type=pathlib.Path, default=paths.repo_root() / paths.PLOTS_DIR / "scaling")
-    parser.add_argument("--table", type=pathlib.Path, default=paths.repo_root() / paths.RESULTS_DIR / "scaling.csv")
+    parser.add_argument("--out", type=pathlib.Path, default=theme.output_path("scaling"))
+    parser.add_argument("--table", type=pathlib.Path, default=theme.results_path("scaling.csv"))
     return parser
 
 

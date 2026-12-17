@@ -48,7 +48,8 @@ __all__ = [
     "solve_count",
 ]
 
-#: Every interval here is a 95% one.
+#: The printed default at ``statistics.alpha = 0.05``; every interval resolves it at call time with
+#: :func:`hpcagent_bench.stats.summary.default_confidence`.
 CONFIDENCE: float = summary.DEFAULT_CONFIDENCE
 
 
@@ -56,8 +57,9 @@ class OwedRunsError(ValueError):
     """A cell holds owed runs: a final grade or a rerun still to come."""
 
 
-def clopper_pearson(solved: int, runs: int, confidence: float = CONFIDENCE) -> summary.Interval:
+def clopper_pearson(solved: int, runs: int, confidence: float | None = None) -> summary.Interval:
     """The solve rate ``solved / runs`` with its exact Clopper-Pearson interval; all NaN with no runs."""
+    confidence = summary.default_confidence() if confidence is None else confidence
     if runs == 0:
         return summary.Interval("solve rate", math.nan, math.nan, math.nan, confidence, "clopper-pearson", 0)
     interval = binomtest(solved, runs).proportion_ci(confidence_level=confidence, method="exact")
@@ -66,9 +68,10 @@ def clopper_pearson(solved: int, runs: int, confidence: float = CONFIDENCE) -> s
     )
 
 
-def median_ranks(n: int, confidence: float = CONFIDENCE) -> tuple[int, int] | None:
+def median_ranks(n: int, confidence: float | None = None) -> tuple[int, int] | None:
     """The 1-based order statistics ``(j, n + 1 - j)`` bracketing the median of ``n`` values with at least
     ``confidence`` coverage, the narrowest such pair; ``None`` when even the full range falls short."""
+    confidence = summary.default_confidence() if confidence is None else confidence
     best: tuple[int, int] | None = None
     for low in range(1, n // 2 + 1):
         high = n + 1 - low
@@ -79,9 +82,10 @@ def median_ranks(n: int, confidence: float = CONFIDENCE) -> tuple[int, int] | No
     return best
 
 
-def median_interval(values: Sequence[float], confidence: float = CONFIDENCE) -> summary.Interval:
+def median_interval(values: Sequence[float], confidence: float | None = None) -> summary.Interval:
     """The median of ``values`` with its exact distribution-free interval between two order statistics
     (:func:`median_ranks`); NaN ends when too few values reach ``confidence`` (fewer than six at 95%)."""
+    confidence = summary.default_confidence() if confidence is None else confidence
     ordered = np.sort(np.asarray(values, dtype=np.float64))
     n = int(ordered.size)
     if n == 0:

@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from scipy.stats import fisher_exact  # pyright: ignore[reportMissingTypeStubs]
 
+from hpcagent_bench import config
 from hpcagent_bench.stats import population, population_answers, reliability
 from tests import repeat_runs_stub as stub
 
@@ -59,6 +60,16 @@ def test_the_median_interval_takes_the_narrowest_order_statistics_with_95_percen
 def test_the_median_interval_of_twenty_runs_spans_their_sixth_to_fifteenth_value() -> None:
     interval = reliability.median_interval([float(value) for value in range(20, 0, -1)])
     assert (interval.point, interval.low, interval.high) == (10.5, 6.0, 15.0)
+
+
+def test_the_rate_and_median_intervals_follow_statistics_alpha() -> None:
+    """No interval here carries a hardcoded 95%: both the exact rate and the order-statistic median read the
+    configured level at call time."""
+    assert reliability.clopper_pearson(10, 20).confidence == pytest.approx(0.95)
+    with config.overridden("statistics.alpha", 0.01):
+        assert reliability.clopper_pearson(10, 20).confidence == pytest.approx(0.99)
+        assert reliability.median_interval([float(i) for i in range(1, 21)]).confidence == pytest.approx(0.99)
+        assert reliability.median_ranks(20) == (4, 17)
 
 
 def test_a_cell_with_an_owed_run_is_refused_by_name() -> None:
