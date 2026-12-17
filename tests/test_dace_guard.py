@@ -79,6 +79,24 @@ def test_the_console_script_refuses_every_verb_while_upstream_dace_is_installed(
     assert "pip install dace-extended" in capsys.readouterr().err
 
 
+def test_python_m_hpcagent_bench_cannot_bypass_the_guard(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The cluster launcher spawns ``python -m hpcagent_bench``; it must refuse upstream DaCe just as the console
+    script does."""
+    installs(monkeypatch, {"dace": FakeDist("1.0.2", None)})
+    called: list[object] = []
+    import hpcagent_bench.cli as cli
+
+    monkeypatch.setattr(cli, "main", lambda *_: called.append(True) or 0)
+    assert dace_guard.module_main(["--version"]) == 2
+    assert called == []
+    assert "pip install dace-extended" in capsys.readouterr().err
+    installs(monkeypatch, {"dace-extended": FakeDist("1.0.0", None)})
+    assert dace_guard.module_main(["--version"]) == 0
+    assert called == [True]
+
+
 def test_a_git_install_reports_its_commit_and_an_index_install_without_one_is_refused(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
