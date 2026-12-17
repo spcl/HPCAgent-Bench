@@ -426,7 +426,7 @@ def setup_env_or_problem(
 
 def stored_value(dotted: str, text: str) -> pydantic.JsonValue:
     """The text a stored env holds for config key ``dotted`` as JSON the key accepts: a JSON document as itself, a
-    comma list for a sequence key, else the text."""
+    comma list for a sequence key (empty text: no items), else the text."""
     stripped = text.strip()
     if stripped[:1] in ("[", "{"):
         result: pydantic.JsonValue = json.loads(stripped)
@@ -434,7 +434,7 @@ def stored_value(dotted: str, text: str) -> pydantic.JsonValue:
     try:
         config.validate_value(dotted, stripped)
     except pydantic.ValidationError:
-        return [item.strip() for item in stripped.split(",")]
+        return [item.strip() for item in stripped.split(",") if item.strip()]
     return stripped
 
 
