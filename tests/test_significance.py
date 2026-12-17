@@ -246,12 +246,27 @@ def test_every_table_states_the_settings_it_was_made_with(tmp_path: pathlib.Path
     written = json.loads(sidecar.read_text())
     assert written["statistics"]["alpha"] == 0.1
     assert written["statistics"]["correction_family"] == "family-leg"
+    assert written["statistics"]["cost_model"] == "billed"
+    assert written["statistics"]["min_repetitions"] == 20
+    assert written["statistics"]["bootstrap"]["resamples"] == 9999
+    assert written["plotting"]["output"]["dpi"] == 200
+    assert written["plotting"]["type"]["print"]["min_pt"] == 6.0
     assert written["budgets"]["matched_limits"] == written["budgets"]["matched_tasks"] == "strict"
     assert written["tests"]["paired"].startswith("sign-flip v")
     assert written["tests"]["rate_equivalence"] == "tango-score v1", written["tests"]
     assert written["interval_level"] == pytest.approx(0.9)
     assert written["equivalence_interval_level"] == pytest.approx(0.8)
     assert (written["producer"], written["cost_model"]) == ("test", {"name": "billed"})
+
+
+def test_a_sidecar_notices_look_drift_as_well_as_statistics_drift(tmp_path: pathlib.Path) -> None:
+    """A sidecar made with one type scale is not current when the plotting section changes."""
+    significance.write_settings(tmp_path / "pairs.csv")
+    assert significance.settings_mismatch(tmp_path / "pairs.csv") == []
+    with config.overridden("plotting.output.dpi", 300.0):
+        mismatch = significance.settings_mismatch(tmp_path / "pairs.csv")
+        assert len(mismatch) == 1
+        assert mismatch[0].startswith("plotting.output:")
 
 
 def test_the_interval_excludes_zero_exactly_when_the_test_rejects() -> None:

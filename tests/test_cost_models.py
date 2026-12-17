@@ -39,14 +39,38 @@ def test_priced_cards_charge_their_share_of_every_re_sent_prefix(card: str, tota
     assert priced["tokens"].iloc[0] == pytest.approx(total)
 
 
-def test_effective_card_leaves_the_frame_untouched_even_without_components() -> None:
+def test_even_the_identity_weights_refuse_a_frame_without_components() -> None:
+    """``effective``'s (1, 0, 1) weights are no excuse to keep a raw ``tokens`` value: it could already be priced by
+    another card, and a missing component is a re-extraction error, not a free pass."""
     frame = pd.DataFrame({"row_kind": [RowKind.EPISODE.text], "tokens": [42.0]})
-    assert cost.priced(frame, cost.resolve("effective")) is frame
+    for spec in ("effective", "fresh_input=1,cached_input=0,output=1"):
+        with pytest.raises(ValueError, match="re-extract"):
+            cost.priced(frame, cost.resolve(spec))
+
+
+def test_double_pricing_yields_the_second_cards_price() -> None:
+    """A second card prices from the recorded components, so applying ``billed`` then ``effective`` yields
+    ``effective``'s price (fresh + output), never the first card's tokens."""
+    frame = episode_rows(fresh=1000.0, cached=20000.0, output=300.0)
+    billed = cost.priced(frame, cost.resolve("billed"))
+    assert billed["tokens"].iloc[0] == pytest.approx(1000 + 2000 + 300)
+    effective = cost.priced(billed, cost.resolve("effective"))
+    assert effective["tokens"].iloc[0] == pytest.approx(1000 + 300)
+    assert effective["tokens"].iloc[1] == pytest.approx(5.0)
 
 
 def test_a_card_that_needs_missing_components_refuses_instead_of_mispricing() -> None:
     frame = pd.DataFrame({"row_kind": [RowKind.EPISODE.text], "tokens": [42.0]})
     with pytest.raises(ValueError, match="re-extract"):
+        cost.priced(frame, cost.resolve("billed"))
+
+
+def test_garbage_in_a_component_is_refused_not_coerced_to_nan() -> None:
+    """A NaN is the documented missing measurement; arbitrary text is a broken extraction."""
+    frame = episode_rows(fresh=1.0, cached=1.0, output=1.0)
+    frame["tokens_fresh_input"] = frame["tokens_fresh_input"].astype(object)
+    frame.loc[0, "tokens_fresh_input"] = "many"
+    with pytest.raises(ValueError, match="Unable to parse string"):
         cost.priced(frame, cost.resolve("billed"))
 
 

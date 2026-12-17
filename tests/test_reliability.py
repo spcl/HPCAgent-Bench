@@ -8,7 +8,8 @@ import pandas as pd
 import pytest
 from scipy.stats import fisher_exact  # pyright: ignore[reportMissingTypeStubs]
 
-from hpcagent_bench.stats import population, population_answers, reliability
+from hpcagent_bench import config
+from hpcagent_bench.stats import population, population_answers, reliability, rules
 from tests import repeat_runs_stub as stub
 
 
@@ -59,6 +60,52 @@ def test_the_median_interval_takes_the_narrowest_order_statistics_with_95_percen
 def test_the_median_interval_of_twenty_runs_spans_their_sixth_to_fifteenth_value() -> None:
     interval = reliability.median_interval([float(value) for value in range(20, 0, -1)])
     assert (interval.point, interval.low, interval.high) == (10.5, 6.0, 15.0)
+
+
+def test_the_rate_and_median_intervals_follow_statistics_alpha() -> None:
+    """No interval here carries a hardcoded 95%: both the exact rate and the order-statistic median read the
+    configured level at call time."""
+    assert reliability.clopper_pearson(10, 20).confidence == pytest.approx(0.95)
+    with config.overridden("statistics.alpha", 0.01):
+        assert reliability.clopper_pearson(10, 20).confidence == pytest.approx(0.99)
+        assert reliability.median_interval([float(i) for i in range(1, 21)]).confidence == pytest.approx(0.99)
+        assert reliability.median_ranks(20) == (4, 17)
+
+
+def test_sigma_log_is_the_papers_spread_of_logged_solved_runs() -> None:
+    values = (2.0, 4.0, 8.0, 16.0)
+    expected = math.log(2.0) * math.sqrt(5.0 / 3.0)  # logs ln2..4ln2, sample sd of four equally spaced values
+    assert reliability.sd_log(values) == pytest.approx(expected)
+    assert math.isnan(reliability.sd_log([2.0]))
+    with pytest.raises(rules.FigureInputError, match="finite positive"):
+        reliability.sd_log([2.0, math.nan])
+    with config.overridden("statistics.min_repetitions", 25), pytest.raises(
+        rules.FigureInputError, match="at least 25"
+    ):
+        reliability.sigma_log(values)
+
+
+def test_detectable_ratio_grows_with_spread_and_refuses_a_bad_spread() -> None:
+    assert reliability.detectable_ratio(0.0) == pytest.approx(1.0)
+    assert reliability.detectable_ratio(0.3) > reliability.detectable_ratio(0.1)
+    with pytest.raises(rules.FigureInputError, match="non-negative"):
+        reliability.detectable_ratio(-0.1)
+
+
+def test_the_aa_null_helpers_are_reachable_from_reliability() -> None:
+    """The script is a thin CLI: the null computation lives with the other run-level statistics."""
+    import numpy as np
+
+    from tests.test_paired_setups import STATISTICS, load_study_module
+
+    aa_null = load_study_module("aa_null", STATISTICS)
+    assert aa_null.null_rows is reliability.null_rows
+    assert aa_null.null_log_ratios is reliability.null_log_ratios
+    cells = [(0.0, 0.2, -0.1, 0.3), (0.1, -0.2, 0.05, 0.15)]
+    draws = reliability.null_log_ratios(cells, 8, np.random.default_rng(0))
+    assert draws.shape == (8,)
+    with pytest.raises(rules.FigureInputError, match="at least two episodes"):
+        reliability.null_log_ratios([(1.0,)], 8, np.random.default_rng(0))
 
 
 def test_a_cell_with_an_owed_run_is_refused_by_name() -> None:

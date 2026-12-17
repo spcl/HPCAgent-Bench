@@ -8,12 +8,24 @@ import math
 import numpy as np
 import pytest
 
+from hpcagent_bench import config
 from hpcagent_bench.stats import significance, summary
 
 
 def sign_flip(log_ratios: list[float] | np.ndarray) -> significance.Result:
     """The registered sign-flip paired test, named rather than configured."""
     return significance.paired(log_ratios, test="sign-flip")
+
+
+def test_every_intervals_confidence_follows_statistics_alpha() -> None:
+    """The level has one home: every interval reads ``1 - statistics.alpha`` at call time, not a literal 95%."""
+    assert summary.default_confidence() == pytest.approx(0.95)
+    with config.overridden("statistics.alpha", 0.1):
+        assert summary.default_confidence() == pytest.approx(0.9)
+        values = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6]
+        assert summary.bootstrap_ci(values).confidence == pytest.approx(0.9)
+        assert summary.geomean_interval(values).confidence == pytest.approx(0.9)
+        assert summary.mean_interval(values).confidence == pytest.approx(0.9)
 
 
 @pytest.mark.parametrize(

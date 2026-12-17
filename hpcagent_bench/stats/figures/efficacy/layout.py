@@ -3,7 +3,6 @@
 """The efficacy figure's LAYOUT: its config, category positions, labels and the key's columns."""
 
 import dataclasses
-import enum
 import functools
 import itertools
 import math
@@ -40,6 +39,17 @@ from hpcagent_bench.stats.figures.efficacy.reduce import (
     speedup_mask,
 )
 from hpcagent_bench.stats.figures.marks import Mark, Mode
+from hpcagent_bench.stats.labels import (
+    MEASURE_LABELS,
+    MEASURES,
+    SERVED_SPEEDUP_LABEL,
+    Measure,
+    cost_axis_label,
+    cost_card_name,
+    cost_row_label,
+    speedup_row_label,
+    title_case,
+)
 from hpcagent_bench.study_tags import Marker
 
 __all__ = [
@@ -83,8 +93,6 @@ __all__ = [
     "SUCCESS_TICKS",
     "TICK_ALIASES",
     "TICK_LABEL_CLEARANCE_IN",
-    "TITLE_ACRONYMS",
-    "TITLE_SMALL_WORDS",
     "TREATMENT_NAMES",
     "VERDICT_MARKS",
     "Comparator",
@@ -177,15 +185,6 @@ __all__ = [
     "wrapped_label",
     "x_tick_step",
 ]
-
-
-class Measure(enum.Enum):
-    """One stacked row of a dot-row figure: what each setup REACHED over the experiment baseline
-    (``SPEEDUP``), how many of its kernels it got RIGHT (``SUCCESS``), and what it SPENT (``COST``)."""
-
-    SPEEDUP = enum.auto()
-    SUCCESS = enum.auto()
-    COST = enum.auto()
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -539,24 +538,6 @@ def x_tick_step(span: float, max_ticks: int = MAX_X_TICKS) -> int:
     return step
 
 
-def cost_card_name(name: str) -> str:
-    """A cost card's KEY as a label word: ``billed`` -> ``Billed``."""
-    return str(name).replace("-", " ").replace("_", " ").title()
-
-
-def cost_row_label(name: str) -> str:
-    """The one-line token-cost Y title of a dot row (``billed`` -> ``Billed Tokens``); weights go to the caption."""
-    card = cost_card_name(name)
-    return f"{card} Tokens" if card else "Tokens"
-
-
-def cost_axis_label(card: cost_models.CostModel) -> str:
-    """The token-cost Y title of a panel figure (per-kernel, temperature): the card's name over its (fresh input,
-    cached input, output) weights; no-break spaces keep each line whole when the axis folds a tall label."""
-    weights = f"({card.fresh_input:g}, {card.cached_input:g}, {card.output:g})"
-    return f"{cost_row_label(card.key)}\n{weights}".replace(" ", "\N{NO-BREAK SPACE}")
-
-
 @functools.lru_cache(maxsize=1, typed=True)
 def delivery_order() -> tuple[str, ...]:
     """Every delivery a figure can draw, in SHAPE-assignment order: the registry's languages, then the offload
@@ -609,18 +590,6 @@ def flat_treatments(spec: str | Sequence[str]) -> list[str]:
     return [spec] if isinstance(spec, str) else list(spec)
 
 
-#: The measures a dot-row figure stacks, top to bottom: what each setup REACHED over the experiment
-#: baseline, how many of its kernels it got RIGHT, and what it SPENT. One row each, over one shared
-#: categorical X.
-MEASURES: tuple[Measure, ...] = tuple(Measure)
-
-#: Each measure's default axis label.
-MEASURE_LABELS: dict[Measure, str] = {
-    Measure.SPEEDUP: "Speedup",
-    Measure.SUCCESS: "Solved Rate",
-    Measure.COST: "Token Cost",
-}
-
 #: Each measure's row height as a fraction of ``row_height_in``.
 MEASURE_HEIGHT: dict[Measure, float] = {Measure.SPEEDUP: 0.875, Measure.SUCCESS: 0.45, Measure.COST: 0.7}
 
@@ -629,15 +598,6 @@ DOT_ROW_HEIGHT_IN: float = 0.98
 
 #: Headroom above N on the success row, as a fraction of N, so the dashed ceiling at N is not the frame.
 SUCCESS_HEADROOM: float = 0.05
-
-#: The speedup row's label when failures enter at 1x instead of being left out.
-SERVED_SPEEDUP_LABEL: str = "Speedup (1x Fallback)"
-
-
-def speedup_row_label(over: population.KernelPolicy) -> str:
-    """The speedup row's Y label under ``over``."""
-    return SERVED_SPEEDUP_LABEL if over == population.KernelPolicy.SERVED else MEASURE_LABELS[Measure.SPEEDUP]
-
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class SetupRow:
@@ -788,38 +748,6 @@ def column_limits(rows: Sequence[SetupRow]) -> tuple[float, float]:
 TICK_ALIASES: dict[str, tuple[str, str]] = {
     study_tags.OFFLOAD_DELIVERY_NAME: ("OpenMP", "OpenMP = OpenMP offload"),
 }
-
-
-#: Words :func:`title_case` leaves lower case inside a title.
-TITLE_SMALL_WORDS: frozenset[str] = frozenset({"vs", "of", "and", "per", "on", "in", "to", "the"})
-#: Registry-key words :func:`title_case` spells as acronyms.
-TITLE_ACRONYMS: frozenset[str] = frozenset(
-    {"cpf", "cpu", "gpu", "hip", "mpi", "omp", "llr", "llm", "blas", "fft", "sdfg", "ml", "ai", "api", "abi"}
-)
-
-
-def title_case(text: str) -> str:
-    """``text`` as a title for a tick or a key row: a lower-case word or registry key is capitalized
-    (``lang-skills`` -> ``Lang Skills``, a leading ``+`` set apart: ``C +lang-skills`` -> ``C + Lang Skills``);
-    a word with any capital (``HIP``, ``Qwen3.8-27B``, ``DaCe+CPF``), a number or a unit (``1x``, ``95%``), a single
-    letter and the small words of :data:`TITLE_SMALL_WORDS` are kept as written."""
-    words: list[str] = []
-    for index, word in enumerate(text.split(" ")):
-        lead = "+" if word.startswith("+") and len(word) > 1 else ""
-        body = word[len(lead) :]
-        core = body.rstrip(",:;)")
-        if (
-            len(core) > 1
-            and core.replace("-", "").isalpha()
-            and core.islower()
-            and (index == 0 or core not in TITLE_SMALL_WORDS)
-        ):
-            body = (
-                " ".join(part.upper() if part in TITLE_ACRONYMS else part.capitalize() for part in core.split("-"))
-                + body[len(core) :]
-            )
-        words.append(f"{lead} {body}" if lead else body)
-    return " ".join(words)
 
 
 def category_tick(leg: str, config: FigureConfig) -> str:

@@ -23,8 +23,8 @@ import pathlib
 
 from hpcagent_bench import tags
 from hpcagent_bench.results import studies
-from hpcagent_bench.stats import choices, cost, population, population_answers, reliability
-from hpcagent_bench.stats.figures import efficacy, kernel_runs, per_kernel
+from hpcagent_bench.stats import choices, cost, labels, population, population_answers, reliability
+from hpcagent_bench.stats.figures import kernel_runs, per_kernel
 
 __all__ = [
     "Options",
@@ -111,7 +111,7 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
             options.title,
             options.width,
             options.allow_owed,
-            efficacy.cost_axis_label(card),
+            labels.cost_axis_label(card),
             options.style,
             options.conditions,
         )

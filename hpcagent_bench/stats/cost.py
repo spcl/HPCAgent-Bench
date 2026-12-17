@@ -12,6 +12,7 @@ import argparse
 import dataclasses
 import functools
 import pathlib
+from collections.abc import Sequence
 from typing import Annotated
 
 import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas ships none
@@ -115,11 +116,14 @@ def inline_card(spec: str) -> CostModel:
         raise ValueError(f"inline cost model {spec!r}: {exc}") from exc
 
 
-def resolve(spec: str = DEFAULT_COST_MODEL, extra: pathlib.Path | None = None) -> CostModel:
-    """A card by name (``extra`` first, then the shipped file) or inline weights."""
+def resolve(
+    spec: str = DEFAULT_COST_MODEL, extra: pathlib.Path | Sequence[pathlib.Path] | None = None
+) -> CostModel:
+    """A card by name (the ``extra`` file(s) first, then the shipped file) or inline weights."""
     if "=" in spec:
         return inline_card(spec)
-    cards = {**shipped_cards(), **(load_cards(extra) if extra is not None else {})}
+    paths = [extra] if isinstance(extra, pathlib.Path) else list(extra) if extra is not None else []
+    cards = {**shipped_cards(), **{key: card for path in paths for key, card in load_cards(path).items()}}
     if spec not in cards:
         raise ValueError(f"unknown cost model {spec!r}; known: {', '.join(sorted(cards))}")
     return cards[spec]
@@ -140,7 +144,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def components(frame: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.Series]:
     """``(fresh_input, cached_input, output)`` per row, read off :data:`COMPONENT_COLUMNS`."""
     fresh, cached, output = (
-        pd.Series(pd.to_numeric(frame[column], errors="coerce"), index=frame.index, dtype=float)
+        pd.Series(pd.to_numeric(frame[column], errors="raise"), index=frame.index, dtype=float)
         for column in COMPONENT_COLUMNS
     )
     return fresh, cached, output
@@ -149,12 +153,12 @@ def components(frame: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.Series]:
 def priced(frame: pd.DataFrame, model: CostModel) -> pd.DataFrame:
     """``frame`` with every task row's ``tokens`` replaced by ``model``'s cost of its components.
 
-    The shipped ``effective`` card, a frame with no ``tokens`` column, or one with no task row, is returned unchanged. A
-    card that weights a component the frame does not carry raises rather than pricing at a wrong
-    number. A non-task row (a judge call's running count) keeps its own ``tokens``.
+    Every card, including the ``effective`` card whose weights happen to be (1, 0, 1), prices from
+    :data:`COMPONENT_COLUMNS`: an identity short-circuit kept already-priced tokens when a second card was applied
+    and hid a frame that carries no components. A frame with no task row (judge calls only) is returned unchanged;
+    otherwise absent component columns, an unparsable component or a missing ``tokens`` column for the non-task
+    rows is refused by name. A non-task row keeps its own ``tokens``.
     """
-    if (model.fresh_input, model.cached_input, model.output) == (1.0, 0.0, 1.0) or "tokens" not in frame.columns:
-        return frame
     task = (
         frame["row_kind"].astype(str) == RowKind.EPISODE.text
         if "row_kind" in frame.columns
@@ -165,6 +169,8 @@ def priced(frame: pd.DataFrame, model: CostModel) -> pd.DataFrame:
     needed = [column for column in COMPONENT_COLUMNS if column not in frame.columns]
     if needed:
         raise ValueError(f"cost model {model.key!r} needs column(s) {needed}; re-extract the observations")
+    if "tokens" not in frame.columns:
+        raise ValueError(f"cost model {model.key!r} needs a tokens column; re-extract the observations")
     fresh, cached, output = components(frame)
     cost = model.fresh_input * fresh + model.cached_input * cached + model.output * output
     return frame.assign(tokens=cost.where(task, frame["tokens"]))
