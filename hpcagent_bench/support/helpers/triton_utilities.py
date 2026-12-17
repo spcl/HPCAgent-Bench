@@ -824,26 +824,36 @@ def matmul(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# Chunked parallel scan for deterministic finite-state machines.
+# Chunked parallel execution of deterministic finite-state machines.
 #
-# A DFA run ``s_{i+1} = table[s_i, symbols[i]]`` is a fold of transition functions, and function composition is
-# associative, so the run is a scan. The stream is cut into chunks of ``L`` symbols, and the pipeline exploits that
-# real automata synchronise: started from every state at once, a chunk's lanes collapse onto one state within a few
-# symbols, after which the chunk's outcome no longer depends on the state it was entered in.
+# The stream is cut into chunks run at once, one lane per chunk. Real automata synchronise: runs started in different
+# states soon meet, so a chunk's entry state is guessed by running the symbols just before it from an arbitrary state
+# (speculative DFA execution, cf. Mytkowicz et al., ASPLOS 2014).
+#
+#   speculate  every chunk guesses its entry state, then runs its symbols once, accumulating the outputs
+#   check      a guess is right iff it equals the end state of the preceding chunk; chunk 0's entry is known, so when
+#              all agree the whole run is exact by induction
+#   repair     a wrong chunk is rerun from its guess and from its true entry until the two runs meet, and the
+#              difference of their outputs is added; rounds repeat while an end state changed
+#
+# An automaton whose runs do not meet (repairs keep cascading) goes to an enumerative reduce-then-scan instead, exact
+# for any automaton because function composition is associative:
 #
 #   converge  all NS start states of a chunk advance together until they agree (checked every K symbols); the chunk
 #             records that point and the agreed state -- or, if they never agree, its full transition function
 #   tail      every converged chunk is replayed from its convergence point to its end, giving its exact end state
 #   scan      chunk entry states by reduce-then-scan over the chunk functions (constant for converged chunks)
 #   head      every chunk is replayed from its entry state up to its convergence point (all of it if it has none)
-#
-# Tail and head consume every symbol exactly once between them, so the replay accumulates per-symbol outputs. The
-# result is exact for any automaton: one that never synchronises falls back to enumerating all NS start states.
 # ---------------------------------------------------------------------------------------------------------------
 
 FSM_EMIT_STATE = 0  # count bin ``next_state - offset`` when it lies in ``[0, nvalid)``
 FSM_EMIT_TABLE = 1  # count bin ``emit[state, symbol]`` when it is ``>= 0`` (a Mealy output)
 FSM_EMIT_WEIGHT = 2  # add ``emit[next_state]`` to ``out[0]``
+_FSM_SPEC_CHUNK = 1 << 14  # longest speculative chunk
+_FSM_SPEC_LANES = 1 << 15  # chunk count below which chunks are shortened
+_FSM_SPEC_WARM = 256  # symbols run before a chunk to guess its entry state
+_FSM_SPEC_ROUNDS = 12  # repair rounds before giving up on synchronisation
+_FSM_REV32 = tl.constexpr(tuple(int(f"{i:05b}"[::-1], 2) for i in range(32)))  # 5-bit reversal
 _FSM_CHUNKS = 1 << 14  # target chunk count: enough replay lanes, little per-chunk convergence work
 _FSM_COMPACT_K0 = 32  # symbols run at full width before a wide automaton's lanes are narrowed
 _FSM_COMPACT_D = 32  # most distinct states a narrowed chunk keeps
@@ -894,6 +904,18 @@ def _fsm_advance(
     return s, i, pos, state, done
 
 
+# The FSM kernels below overwrite their outputs from their inputs alone, except the replay, which adds into out.
+@triton.autotune(
+    # Best-first (full sweep, XL float32): the harness tries only the first four.
+    configs=[
+        triton.Config({}, num_warps=1),
+        triton.Config({}, num_warps=2),
+        triton.Config({}, num_warps=4),
+        triton.Config({}, num_warps=8),
+    ],
+    key=["N", "L", "NSP", "CPB", "COMPACT"],
+    cache_results=True,
+)
 @triton.jit
 def _fsm_converge(
     table: tl.tensor,
@@ -951,6 +973,17 @@ def _fsm_converge(
     tl.store(F + rows[:, None] * NSP + lane[None, :], s, mask=(live & ~handed & (pos < 0))[:, None])
 
 
+@triton.autotune(
+    # Best-first (full sweep, XL float32): the harness tries only the first four.
+    configs=[
+        triton.Config({}, num_warps=2),
+        triton.Config({}, num_warps=4),
+        triton.Config({}, num_warps=1),
+        triton.Config({}, num_warps=8),
+    ],
+    key=["N", "L", "NSP", "CPB"],
+    cache_results=True,
+)
 @triton.jit
 def _fsm_converge_compact(
     table: tl.tensor,
@@ -1031,6 +1064,25 @@ def _fsm_step(
     return tl.where(ok, nxt, s), hist, total
 
 
+# restore_value: the replay adds its counts into out, so the autotuner must restore it between trials.
+@triton.autotune(
+    # Best-first (full sweep, XL float32): the harness tries only the first four.
+    configs=[
+        triton.Config({"BLOCK": 64}, num_warps=2),
+        triton.Config({"BLOCK": 64}, num_warps=1),
+        triton.Config({"BLOCK": 128}, num_warps=2),
+        triton.Config({"BLOCK": 256}, num_warps=4),
+        triton.Config({"BLOCK": 32}, num_warps=1),
+        triton.Config({"BLOCK": 128}, num_warps=4),
+        triton.Config({"BLOCK": 256}, num_warps=8),
+        triton.Config({"BLOCK": 256}, num_warps=2),
+        triton.Config({"BLOCK": 128}, num_warps=1),
+        triton.Config({"BLOCK": 256}, num_warps=1),
+    ],
+    key=["N", "L", "n_chunks", "W", "TAIL", "MODE", "NBINS"],
+    restore_value=["out"],
+    cache_results=True,
+)
 @triton.jit
 def _fsm_replay(
     table: tl.tensor,
@@ -1098,6 +1150,17 @@ def _fsm_replay(
         tl.atomic_add(out + bins, hist.to(tl.int64), mask=bins < NVALID)
 
 
+@triton.autotune(
+    # Best-first (full sweep, XL float32): the harness tries only the first four.
+    configs=[
+        triton.Config({}, num_warps=1),
+        triton.Config({}, num_warps=2),
+        triton.Config({}, num_warps=4),
+        triton.Config({}, num_warps=8),
+    ],
+    key=["n", "NSP", "G"],
+    cache_results=True,
+)
 @triton.jit
 def _fsm_compose(
     F: tl.tensor, const: tl.tensor, H: tl.tensor, n: tl.tensor, NSP: tl.constexpr, G: tl.constexpr
@@ -1114,6 +1177,16 @@ def _fsm_compose(
     tl.store(H + grp.to(tl.int64) * NSP + lane, acc)
 
 
+@triton.autotune(
+    # Best-first (full sweep, XL float32): the harness tries only the first four.
+    configs=[
+        triton.Config({}, num_warps=2),
+        triton.Config({}, num_warps=1),
+        triton.Config({}, num_warps=4),
+    ],
+    key=["n", "NSP", "G"],
+    cache_results=True,
+)
 @triton.jit
 def _fsm_resolve(
     F: tl.tensor,
@@ -1138,6 +1211,184 @@ def _fsm_resolve(
                 s = tl.load(F + c * NSP + s)
 
 
+@triton.jit
+def _fsm_tile(
+    symbols: tl.tensor, p: tl.tensor, ok: tl.tensor, W: tl.tensor, BLOCK: tl.constexpr, CLAMP: tl.constexpr
+) -> tuple:
+    # 32 consecutive symbols per lane by one load (whole cache lines), split in registers into 32 per-lane columns,
+    # column j at index _FSM_REV32[j]; -1 marks a position outside the stream.
+    x = tl.load(symbols + p, mask=ok, other=-1)
+    if CLAMP:  # the table's last column stands for every symbol outside [0, W - 1)
+        x = tl.where(ok & ((x < 0) | (x >= W - 1)), W - 1, x)
+    v = (tl.reshape(x.to(tl.int32), (BLOCK, 2, 2, 2, 2, 2)),)
+    for level in tl.static_range(5):
+        nxt = ()
+        for j in tl.static_range(1 << level):
+            a, b = tl.split(v[j])
+            nxt = nxt + (a, b)
+        v = nxt
+    return v
+
+
+# restore_value: the counts are added into out, so the autotuner must restore it between trials.
+@triton.autotune(
+    configs=[
+        triton.Config({"BLOCK": 32}, num_warps=1),
+        triton.Config({"BLOCK": 64}, num_warps=2),
+        triton.Config({"BLOCK": 128}, num_warps=4),
+    ],
+    key=["N", "L", "W", "MODE", "NBINS"],
+    restore_value=["out"],
+    cache_results=True,
+)
+@triton.jit
+def _fsm_speculate(
+    table: tl.tensor,
+    emit: tl.tensor,
+    symbols: tl.tensor,
+    entry: tl.tensor,
+    end: tl.tensor,
+    out: tl.tensor,
+    N: tl.tensor,
+    L: tl.tensor,
+    n_chunks: tl.tensor,
+    s0: tl.tensor,
+    W: tl.tensor,
+    OFF: tl.tensor,
+    NVALID: tl.constexpr,
+    WARM: tl.constexpr,
+    MODE: tl.constexpr,
+    NBINS: tl.constexpr,
+    CLAMP: tl.constexpr,
+    BLOCK: tl.constexpr,
+) -> None:
+    # One lane per chunk: guess the entry state over the WARM preceding symbols (chunk 0 has none and keeps s0), then
+    # run the chunk once.
+    c = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    live = c < n_chunks
+    first = (c * L)[:, None] + tl.arange(0, 32)[None, :]
+    s = tl.zeros((BLOCK,), dtype=tl.int32) + s0
+    for i in range(0, WARM, 32):
+        p = first - WARM + i
+        x = _fsm_tile(symbols, p, (p >= 0) & live[:, None], W, BLOCK, CLAMP)
+        for j in tl.static_range(32):
+            sym = x[_FSM_REV32[j]]
+            s = tl.where(sym >= 0, tl.load(table + s * W + sym, mask=sym >= 0, other=0).to(tl.int32), s)
+    tl.store(entry + c, s, mask=live)
+    FEW: tl.constexpr = (MODE == 0) and (NVALID <= 2)  # at most two bins: per-lane counters instead of a histogram
+    n0, n1 = tl.zeros((BLOCK,), dtype=tl.int32), tl.zeros((BLOCK,), dtype=tl.int32)
+    total = tl.zeros((BLOCK,), dtype=tl.int64)
+    hist = tl.zeros((NBINS,), dtype=tl.int32)
+    for i in range(0, L, 32):
+        x = _fsm_tile(symbols, first + i, first + i < N, W, BLOCK, CLAMP)
+        for j in tl.static_range(32):
+            sym = x[_FSM_REV32[j]]
+            ok = sym >= 0
+            if FEW:
+                nxt = tl.load(table + s * W + sym, mask=ok, other=0).to(tl.int32)
+                n0 += (ok & (nxt == OFF)).to(tl.int32)
+                if NVALID == 2:
+                    n1 += (ok & (nxt == OFF + 1)).to(tl.int32)
+                s = tl.where(ok, nxt, s)
+            else:
+                s, hist, total = _fsm_step(table, emit, s, sym, ok, hist, total, W, OFF, NVALID, MODE, NBINS)
+    tl.store(end + c, s, mask=live)
+    if FEW:
+        tl.atomic_add(out, tl.sum(n0.to(tl.int64)))
+        if NVALID == 2:
+            tl.atomic_add(out + 1, tl.sum(n1.to(tl.int64)))
+    elif MODE == 2:
+        tl.atomic_add(out, tl.sum(total))
+    else:
+        bins = tl.arange(0, NBINS)
+        tl.atomic_add(out + bins, hist.to(tl.int64), mask=bins < NVALID)
+
+
+# restore_value: a repair updates the run in place, so the autotuner must restore it between trials.
+@triton.autotune(
+    configs=[triton.Config({"BLOCK": 32}, num_warps=1), triton.Config({"BLOCK": 64}, num_warps=2)],
+    key=["N", "L", "W", "MODE", "NBINS"],
+    restore_value=["entry", "end", "out"],
+    cache_results=True,
+)
+@triton.jit
+def _fsm_repair(
+    table: tl.tensor,
+    emit: tl.tensor,
+    symbols: tl.tensor,
+    chunk: tl.tensor,
+    truth: tl.tensor,
+    entry: tl.tensor,
+    end: tl.tensor,
+    out: tl.tensor,
+    N: tl.tensor,
+    L: tl.tensor,
+    n_bad: tl.tensor,
+    W: tl.tensor,
+    OFF: tl.tensor,
+    NVALID: tl.tensor,
+    MODE: tl.constexpr,
+    NBINS: tl.constexpr,
+    CLAMP: tl.constexpr,
+    BLOCK: tl.constexpr,
+) -> None:
+    # One lane per wrongly guessed chunk: advance the guessed and the true run together until they meet.
+    lane = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    live = lane < n_bad
+    c = tl.load(chunk + lane, mask=live, other=0)
+    wrong, right = tl.load(entry + c, mask=live, other=0), tl.load(truth + lane, mask=live, other=0)
+    tl.store(entry + c, right, mask=live)
+    length = tl.where(live, tl.minimum(N - c * L, L), 0)
+    plus, minus = tl.zeros((NBINS,), dtype=tl.int32), tl.zeros((NBINS,), dtype=tl.int32)
+    tp, tm = tl.zeros((BLOCK,), dtype=tl.int64), tl.zeros((BLOCK,), dtype=tl.int64)
+    i = 0
+    run = (i < length) & (wrong != right)
+    while tl.sum(run.to(tl.int32)) > 0:
+        x = tl.load(symbols + c * L + i, mask=run, other=0)
+        if CLAMP:
+            x = tl.where((x < 0) | (x >= W - 1), W - 1, x)
+        x = x.to(tl.int32)
+        wrong, minus, tm = _fsm_step(table, emit, wrong, x, run, minus, tm, W, OFF, NVALID, MODE, NBINS)
+        right, plus, tp = _fsm_step(table, emit, right, x, run, plus, tp, W, OFF, NVALID, MODE, NBINS)
+        i += 1
+        run = (i < length) & (wrong != right)
+    tl.store(end + c, right, mask=live & (wrong != right))  # a met run already has the right end state
+    if MODE == 2:
+        tl.atomic_add(out, tl.sum(tp - tm))
+    else:
+        bins = tl.arange(0, NBINS)
+        tl.atomic_add(out + bins, (plus - minus).to(tl.int64), mask=bins < NVALID)
+
+
+def _fsm_speculative(
+    table: torch.Tensor, symbols: torch.Tensor, N: int, s0: int, out: torch.Tensor, mode: int, emit: torch.Tensor,
+    offset: int, nvalid: int, clamp: bool,
+) -> bool:  # fmt: skip
+    """Speculate, check, repair; adds the outputs into ``out`` and returns True, or returns False with ``out``
+    unchanged when the automaton does not synchronise."""
+    W, device = table.shape[1], table.device
+    L = _FSM_SPEC_CHUNK
+    while L > _FSM_SPEC_WARM and triton.cdiv(N, L) < _FSM_SPEC_LANES:
+        L //= 2
+    n = triton.cdiv(N, L)
+    nbins = max(2, triton.next_power_of_2(nvalid))
+    entry, end = (torch.empty((n,), dtype=torch.int32, device=device) for _ in range(2))
+    acc = torch.zeros_like(out)
+    _fsm_speculate[lambda META: (triton.cdiv(n, META["BLOCK"]),)](
+        table, emit, symbols, entry, end, acc, N, L, n, s0, W, offset, nvalid, _FSM_SPEC_WARM, mode, nbins, clamp
+    )
+    for _ in range(_FSM_SPEC_ROUNDS):
+        bad = torch.nonzero(entry[1:] != end[:-1]).view(-1) + 1
+        if bad.numel() == 0:
+            out += acc
+            return True
+        truth = end[bad - 1]  # snapshot: the preceding chunk may be repaired in the same round
+        _fsm_repair[lambda META, m=bad.numel(): (triton.cdiv(m, META["BLOCK"]),)](
+            table, emit, symbols, bad, truth, entry, end, acc, N, L, bad.numel(), W, offset, nvalid, mode, nbins, clamp
+        )
+    return False
+
+
 def _fsm_scan(F: torch.Tensor, const: torch.Tensor, s0: int, group: int) -> torch.Tensor:
     # Reduce-then-scan over the chunk functions: compose groups, recurse on the group functions, then resolve.
     n, nsp = F.shape
@@ -1145,10 +1396,10 @@ def _fsm_scan(F: torch.Tensor, const: torch.Tensor, s0: int, group: int) -> torc
         group_starts = torch.full((1,), s0, dtype=torch.int32, device=F.device)
     else:
         H = torch.empty((triton.cdiv(n, group), nsp), dtype=torch.int32, device=F.device)
-        _fsm_compose[(H.shape[0],)](F, const, H, n, nsp, group, num_warps=max(1, min(8, nsp // 32)))
+        _fsm_compose[(H.shape[0],)](F, const, H, n, nsp, group)
         group_starts = _fsm_scan(H, torch.full((H.shape[0],), -1, dtype=torch.int32, device=F.device), s0, group)
     starts = torch.empty((n,), dtype=torch.int32, device=F.device)
-    _fsm_resolve[(triton.cdiv(n, group),)](F, const, group_starts, starts, n, nsp, group, num_warps=1)
+    _fsm_resolve[(triton.cdiv(n, group),)](F, const, group_starts, starts, n, nsp, group)
     return starts
 
 
@@ -1162,10 +1413,18 @@ def fsm_run(
     emit: torch.Tensor | None = None,
     offset: int = 0,
     nvalid: int = 1,
+    clamp: bool = False,
 ) -> None:
     """Run the DFA ``table`` (``(NS, W)``, next = ``table[s, symbol]``) over ``symbols`` from ``s0`` and add its
-    per-symbol outputs into ``out`` (int64) as ``mode`` (``FSM_EMIT_*``) describes."""
+    per-symbol outputs into ``out`` (int64) as ``mode`` (``FSM_EMIT_*``) describes. With ``clamp``, symbols outside
+    ``[0, W - 1)`` use the table's last column."""
+    if N <= 0:
+        return
+    if _fsm_speculative(table, symbols, N, s0, out, mode, table if emit is None else emit, offset, nvalid, clamp):
+        return
     NS, W = table.shape
+    if clamp:
+        symbols = torch.where((symbols < 0) | (symbols >= W - 1), W - 1, symbols)
     nsp = triton.next_power_of_2(NS)
     L = fsm_chunk_length(N)
     n_chunks = triton.cdiv(N, L)
@@ -1183,22 +1442,22 @@ def fsm_run(
         hand_dc = Dset = Mmap = conv_pos  # unused placeholders
     _fsm_converge[(triton.cdiv(n_chunks, cpb),)](
         table, symbols, F, conv_pos, conv_state, hand_dc, Dset, Mmap, N, L, n_chunks, NS, W,
-        nsp, cpb, 8, compact and cpb == 1, _FSM_COMPACT_K0, _FSM_COMPACT_D, num_warps=4,
+        nsp, cpb, 8, compact and cpb == 1, _FSM_COMPACT_K0, _FSM_COMPACT_D,
     )  # fmt: skip
     if compact and cpb == 1:
         G = torch.empty((n_chunks, _FSM_COMPACT_D), dtype=torch.int32, device=device)
         rows = 256 // _FSM_COMPACT_D
         _fsm_converge_compact[(triton.cdiv(n_chunks, rows),)](
             table, symbols, F, conv_pos, conv_state, hand_dc, Dset, Mmap, G, N, L, n_chunks, W,
-            nsp, rows, 8, _FSM_COMPACT_K0, _FSM_COMPACT_D, num_warps=4,
+            nsp, rows, 8, _FSM_COMPACT_K0, _FSM_COMPACT_D,
         )  # fmt: skip
     const = torch.full((n_chunks,), -1, dtype=torch.int32, device=device)
     emit = table if emit is None else emit
     nbins = max(2, triton.next_power_of_2(nvalid))
-    grid = (triton.cdiv(n_chunks, 128),)
+    grid = lambda META: (triton.cdiv(n_chunks, META["BLOCK"]),)  # noqa: E731
     common = (N, L, n_chunks, W, offset, nvalid)
     _fsm_replay[grid](table, emit, symbols, conv_pos, conv_state, conv_state, const, out, *common,
-                      True, mode, nbins, 128, num_warps=4)  # fmt: skip
+                      True, mode, nbins)  # fmt: skip
     entry = _fsm_scan(F, const, s0, 64)
     _fsm_replay[grid](table, emit, symbols, conv_pos, conv_state, entry, const, out, *common,
-                      False, mode, nbins, 128, num_warps=4)  # fmt: skip
+                      False, mode, nbins)  # fmt: skip
