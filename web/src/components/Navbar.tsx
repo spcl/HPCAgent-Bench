@@ -4,11 +4,11 @@ import { ArrowUpRight, BookOpen, FileText, Github, Package } from "lucide-react"
 import type { PaperMeta } from "../types/leaderboard";
 
 const ANCHORS: [string, string][] = [
+  ["#scores", "Scores"],
   ["#protocol", "Protocol"],
-  ["#scores", "Agent scores"],
-  ["#aa-study", "Variability"],
   ["#ablations", "Interventions"],
-  ["#difficulty", "Transfer"],
+  ["#aa-study", "Variability"],
+  ["#difficulty", "Agreement"],
   ["#quickstart", "Quickstart"],
 ];
 
