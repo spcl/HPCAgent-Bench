@@ -165,7 +165,7 @@ setup_file_suffix() {
 refuse_if_queue_references() {
     local env_path="$1" problems_path="${2:-}" jids jid cef pf lines="" unchecked
     unchecked="NOT checking whether a queued job reads ${env_path}"
-    command -v squeue >/dev/null 2>&1 || return 0
+    command -v squeue >/dev/null 2>&1 || { warn_squeue_absent "${FUNCNAME[0]}"; return 0; }
     jids=$(squeue -u "${USER:-$(id -un)}" -h -t PENDING,RUNNING -o '%i' 2>/dev/null) \
         || echo "refuse_if_queue_references: squeue failed; ${unchecked}" >&2
     [[ -n "${jids}" ]] || return 0

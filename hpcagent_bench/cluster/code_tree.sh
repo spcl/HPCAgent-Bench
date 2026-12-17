@@ -13,6 +13,17 @@ CODE_TREE_GRACE_MINUTES="${CODE_TREE_GRACE_MINUTES:-60}"
 #: Marker of a complete tree; a tree without it is a dead freeze and is rebuilt.
 CODE_TREE_MARKER=".frozen"
 
+# A Slurm host (a job id or cluster name is set) must not read a missing squeue as "no queue": warn once, naming
+# the host facts and the options, so a caller cannot silently skip a queue check. A non-Slurm host stays quiet.
+# Defined here because submit_common.sh sources this file, and `code_tree.sh gc` sources it as a script.
+warn_squeue_absent() {
+    [[ -n "${SLURM_JOB_ID:-}${SLURM_CLUSTER_NAME:-}" ]] || return 0
+    [[ -z "${HPCAGENT_BENCH_SQUEUE_ABSENCE_WARNED:-}" ]] || return 0
+    HPCAGENT_BENCH_SQUEUE_ABSENCE_WARNED=1
+    echo "$1: a Slurm host without squeue on PATH (SLURM_JOB_ID='${SLURM_JOB_ID:-}', " \
+        "SLURM_CLUSTER_NAME='${SLURM_CLUSTER_NAME:-}'): put squeue on PATH, or unset both to run as a local host" >&2
+}
+
 # code_tree_root -> one tree per commit: <scratch>/code.
 code_tree_root() { printf '%s\n' "${HPCAGENT_BENCH_SCRATCH:?source env.sh}/code"; }
 
@@ -63,7 +74,7 @@ gc_code_trees() {
     local checkout="$1" root lines tree sha
     root="$(code_tree_root)"
     [[ -d "${root}" ]] || return 0
-    command -v squeue >/dev/null 2>&1 || return 0
+    command -v squeue >/dev/null 2>&1 || { warn_squeue_absent "${FUNCNAME[0]}"; return 0; }
     lines="$(squeue -u "${USER:-$(id -un)}" -h -t PENDING,RUNNING,CONFIGURING,COMPLETING,SUSPENDED -o '%o')" \
         || return 0
     for tree in "${root}"/*/; do

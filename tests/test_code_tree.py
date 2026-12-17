@@ -198,3 +198,33 @@ def test_submit_setup_job_submits_the_frozen_trees_services_sbatch(tmp_path: pat
     assert exported["HPCAGENT_BENCH_GENERATED_CACHE_HOST"] == f"{live}/.cache/generated"
     assert exported["HPCAGENT_BENCH_SCRATCH"] == str(tmp_path / "scratch")
     assert "VIRTUAL_ENV" not in exported
+
+
+@pytest.mark.parametrize("slurm", [{}, {"SLURM_JOB_ID": "4242"}, {"SLURM_CLUSTER_NAME": "cluster"}])
+def test_gc_warns_once_only_on_a_slurm_host_without_squeue(
+    tmp_path: pathlib.Path, slurm: dict[str, str]
+) -> None:
+    """A missing squeue on a Slurm host must not read as an empty queue: one warning naming the host facts; a
+    non-Slurm host stays quiet."""
+    live = checkout(tmp_path)
+    (tmp_path / "scratch" / "code").mkdir(parents=True)
+    empty = tmp_path / "no-squeue"
+    empty.mkdir()
+    done = subprocess.run(
+        ["bash", "-c", f". {CLUSTER / 'code_tree.sh'}\ngc_code_trees {live}"],
+        env={
+            **os.environ,
+            "PATH": f"{empty}:/usr/bin:/bin",
+            "HPCAGENT_BENCH_SCRATCH": str(tmp_path / "scratch"),
+            **slurm,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    if slurm:
+        assert done.stderr.count("a Slurm host without squeue on PATH") == 1
+        assert any(f"{key}='{value}'" in done.stderr for key, value in slurm.items())
+    else:
+        assert done.stderr == ""

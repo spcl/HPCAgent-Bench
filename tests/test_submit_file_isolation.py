@@ -314,3 +314,18 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
     ]
     assert pack[-5:] == [str(CLUSTER_DIR / "pack.sbatch"), "--remove-loose", "--job", "999000", f"{tmp_path}/runs/exp"]
     assert "--dependency=afterany:999000" in pack
+
+
+def test_a_slurm_host_without_squeue_warns_once_and_a_local_host_stays_quiet(tmp_path: pathlib.Path) -> None:
+    """No squeue on a Slurm host is not "no queue": warn once, name the host facts and the options; a host with no
+    Slurm identity has nothing to say."""
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    script = "refuse_if_queue_references x; refuse_if_queue_references y"
+    slurm = run_common(tmp_path, script, {"SLURM_JOB_ID": "4242"})
+    assert slurm.returncode == 0
+    assert slurm.stderr.count("a Slurm host without squeue on PATH") == 1
+    assert "SLURM_JOB_ID='4242'" in slurm.stderr
+    assert "put squeue on PATH" in slurm.stderr and "unset both" in slurm.stderr
+    local = run_common(tmp_path, script, {})
+    assert local.returncode == 0, local.stderr
+    assert local.stderr == ""
