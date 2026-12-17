@@ -9,7 +9,7 @@
 # job_guard_deadline [margin]   seconds left before job end minus margin (default 600), at least 60;
 #                               nothing outside a job or without Slurm end time.
 
-ulimit -c 0  # Slurm propagates the submitter's core limit
+ulimit -S -c 0  # Slurm propagates the submitter's core limit; floor the soft limit only
 job_guard_local_dirs() {
     [[ -n "${SLURM_JOB_ID:-}" ]] || return 0
     export TMPDIR="${TMPDIR:-/tmp}"

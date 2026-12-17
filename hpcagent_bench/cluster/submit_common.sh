@@ -166,8 +166,8 @@ setup_file_suffix() {
 refuse_if_queue_references() {
     local env_path="$1" problems_path="${2:-}" jids jid cef pf lines="" refusal
     refusal="refusing to write ${env_path} (a queued job may read it)"
-    # No Slurm on this host at all: there is no queue of this user's jobs to read, so nothing to refuse.
-    command -v squeue >/dev/null 2>&1 || return 0
+    # No squeue: no queue of this user's jobs to read, so nothing to refuse (said once on a Slurm host).
+    command -v squeue >/dev/null 2>&1 || { warn_squeue_absent "${FUNCNAME[0]}"; return 0; }
     jids=$(squeue -u "${USER:-$(id -un)}" -h -t PENDING,RUNNING -o '%i' 2>&1) \
         || { echo "refuse_if_queue_references: squeue failed; ${refusal}: ${jids}" >&2; return 2; }
     [[ -n "${jids}" ]] || return 0

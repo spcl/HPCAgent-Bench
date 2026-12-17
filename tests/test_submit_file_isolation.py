@@ -200,7 +200,6 @@ def run_submit_setup_job_probe(
         "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
         "USER": "tester",
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
-        "PYTHONPATH": str(REPO),
         "SUBMITTING": "1",
         "HPCAGENT_BENCH_REPO": str(tmp_path),  # outside git: no uncommitted change to refuse
         "SBATCH_ACCOUNT": "project",
@@ -293,7 +292,6 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
         "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
         "USER": "tester",
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
-        "PYTHONPATH": str(REPO),
         "SUBMITTING": "1",
         "HPCAGENT_BENCH_REPO": str(tmp_path),  # outside git: no frozen tree, the lines run this checkout
         "SBATCH_ACCOUNT": "project",
@@ -340,7 +338,6 @@ def plan_probe(tmp_path: pathlib.Path, body: str) -> subprocess.CompletedProcess
             "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
             "USER": "tester",
             "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
-            "PYTHONPATH": str(REPO),
             "SUBMITTING": "1",
             "HPCAGENT_BENCH_REPO": str(tmp_path),
             "SBATCH_ACCOUNT": "project",
@@ -383,19 +380,19 @@ def test_plan_fused_refuses_setups_from_different_code_trees(tmp_path: pathlib.P
 def mode_region() -> str:
     """submit.sh's mode resolution and pool refusal, lifted for a probe that does not stage any setups."""
     text = (CLUSTER_DIR / "submit.sh").read_text()
-    return text.split("# scheduler.launch is the one mode boundary", 1)[1].split(
-        "# Only allocation mode plans", 1
-    )[0]
+    return text.split("# scheduler.launch is the one mode boundary", 1)[1].split("# Only allocation mode plans", 1)[0]
 
 
-def run_mode_region(tmp_path: pathlib.Path, mode: str, envs: list[pathlib.Path], setup: str = "a") -> subprocess.CompletedProcess[str]:
+def run_mode_region(
+    tmp_path: pathlib.Path, mode: str, envs: list[pathlib.Path], setup: str = "a"
+) -> subprocess.CompletedProcess[str]:
     first = envs[0] if envs else tmp_path / "none.env"
     probe = tmp_path / "mode-probe.sh"
     probe.write_text(
         "set -eu\n"
         f". {CLUSTER_DIR / 'env_layers.sh'}\n"
         f"LAUNCH={mode}\nJOINT_NAME=''\nWAVE_ENVS=({' '.join(str(path) for path in envs)})\n"
-        f'WAVE_SETUPS=({setup})\nWAVE_WALLTIMES=(01:00:00)\nPARTED=()\n'
+        f"WAVE_SETUPS=({setup})\nWAVE_WALLTIMES=(01:00:00)\nPARTED=()\n"
         f"total_nodes=1\nHPCAGENT_BENCH_HOST_PYTHON={sys.executable}\n"
         f"# scheduler.launch is the one mode boundary{mode_region()}"
     )
@@ -429,3 +426,18 @@ def test_the_mode_region_refuses_an_unknown_mode_a_bad_joint_name_and_a_pool(tmp
     assert pooled.returncode == 2, pooled.stderr
     assert "/runs/pool/qwen" in pooled.stderr and "launch_fused.sbatch" in pooled.stderr
     assert run_mode_region(tmp_path, "waves", []).returncode == 0
+
+
+def test_a_slurm_host_without_squeue_warns_once_and_a_local_host_stays_quiet(tmp_path: pathlib.Path) -> None:
+    """No squeue on a Slurm host is not "no queue": warn once, name the host facts and the options; a host with no
+    Slurm identity has nothing to say."""
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    script = "refuse_if_queue_references x; refuse_if_queue_references y"
+    slurm = run_common(tmp_path, script, {"SLURM_JOB_ID": "4242"})
+    assert slurm.returncode == 0
+    assert slurm.stderr.count("a Slurm host without squeue on PATH") == 1
+    assert "SLURM_JOB_ID='4242'" in slurm.stderr
+    assert "put squeue on PATH" in slurm.stderr and "unset both" in slurm.stderr
+    local = run_common(tmp_path, script, {})
+    assert local.returncode == 0, local.stderr
+    assert local.stderr == ""

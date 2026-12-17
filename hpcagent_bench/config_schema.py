@@ -312,8 +312,7 @@ class PlottingTier(Section):
             )
         if self.legend_pt < self.min_pt or self.legend_pt > self.title_pt:
             raise ValueError(
-                f"plotting type tier legend_pt {self.legend_pt} outside min_pt {self.min_pt}.."
-                f"title_pt {self.title_pt}"
+                f"plotting type tier legend_pt {self.legend_pt} outside min_pt {self.min_pt}..title_pt {self.title_pt}"
             )
         return self
 

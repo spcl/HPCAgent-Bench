@@ -5,7 +5,7 @@
 set -uo pipefail
 # no set -e: a bad read must produce a blank field, never kill the loop
 
-ulimit -c 0  # Slurm propagates the submitter's core limit
+ulimit -S -c 0  # Slurm propagates the submitter's core limit; floor the soft limit only
 ROLE="${ROLE:-${1:-}}"
 OUT_DIR="${OUT_DIR:-${RUN_DIR:-.}/monitor}"
 INTERVAL="${INTERVAL:-5}"

@@ -13,7 +13,7 @@
 # containers or on Lustre).
 set -uo pipefail
 
-ulimit -c 0  # Slurm propagates the submitter's core limit
+ulimit -S -c 0  # Slurm propagates the submitter's core limit; floor the soft limit only
 STAGE_PREFIX=".jit-layer-staging"
 
 # vLLM's compile cache records absolute inductor artifact paths; an entry compiled under a dead
