@@ -119,7 +119,7 @@ PUBLISHED_PACKET_COLORS = {
     "cpf-cpu+lang-skills": "#ffa250",
     "divide-and-conquer+profiling": "#af766a",
     "caveman": "#1f77b4",
-    "cpf-cpu-bare": "#e7ba52",
+    # cpf-cpu-bare moved to the papers/cpf workspace plugin and draws in its new slot there, not a shipped one.
     "cpf-gpu-bare": "#d6616b",
 }
 

@@ -155,6 +155,12 @@ def test_a_skill_frontmatter_with_a_singular_applies_key_or_an_empty_list_is_ref
     for block in ("{language: [c]}", "{languages: []}", "{multinode: 1}"):
         with pytest.raises(pydantic.ValidationError):
             packets.split_frontmatter(f"---\nname: p\napplies: {block}\n---\nbody\n")
+    for value in ("promote", "none"):
+        meta, body = packets.split_frontmatter(f"---\nname: p\nreminder: {value}\n---\nbody\n")
+        assert (meta.reminder, body) == (value, "body\n")
+    assert packets.split_frontmatter("---\nname: p\n---\nbody\n")[0].reminder == "promote"
+    with pytest.raises(pydantic.ValidationError):
+        packets.split_frontmatter("---\nname: p\nreminder: bogus\n---\nbody\n")
 
 
 def test_the_binding_document_round_trips_and_writes_shape_for_pointers_only() -> None:

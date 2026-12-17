@@ -14,7 +14,20 @@ from hpcagent_agent import yaml_file
 from hpcagent_bench import paths
 from hpcagent_bench.vocabulary import PACKETS, PacketDef, PacketDevice, PacketPhase
 
-__all__ = ["SHIPPED", "SHIPPED_TABLES", "PacketTable", "definition", "merged_table", "register_shipped", "shipped_pages"]
+__all__ = [
+    "MOVED_PACKET_SLOTS",
+    "SHIPPED",
+    "SHIPPED_TABLES",
+    "PacketTable",
+    "definition",
+    "merged_table",
+    "register_shipped",
+    "shipped_pages",
+]
+
+#: Slots of the CPF ablation arms now declared by the papers/cpf workspace plugin. Kept empty so every packet
+#: registered after one (including the frozen `cpf-gpu-bare`) keeps the colour it drew in published figures.
+MOVED_PACKET_SLOTS: frozenset[int] = frozenset({27, 32, 34, 35, 37})
 
 #: The shipped packets' tables.
 SHIPPED = paths.PACKAGE / "packets.yaml"
@@ -151,6 +164,7 @@ def register_shipped(path: pathlib.Path = SHIPPED) -> tuple[str, ...]:
         raise ValueError(f"{path}: packets {phased} name agent phases, which only a plugin declares")
     SHIPPED_TABLES.update(tables)
     pages = shipped_pages()
+    PACKETS.retired = MOVED_PACKET_SLOTS
     PACKETS.add("", PacketDef(name="No Skill Packet"), slotted=False)
     for key, table in checked.items():
         PACKETS.add(key, definition(key, table, pages), aliases=table.aliases)

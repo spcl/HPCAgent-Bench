@@ -689,6 +689,14 @@ def test_plugins_names_the_pins_file_and_a_relative_path_starts_at_the_experimen
     assert experiment.plugins_of(named) == site / "pins.yaml"
 
 
+def test_plugins_may_name_a_plugin_folder_directly(tmp_path: pathlib.Path) -> None:
+    folder = tmp_path / "cpf-ablations"
+    folder.mkdir()
+    (folder / "plugin.yaml").write_text("name: cpf_ablations\n", encoding="utf-8")
+    named = write_run(tmp_path, over(run_with(plugins=str(folder))))
+    assert experiment.plugins_of(named) == folder
+
+
 def test_a_missing_pins_file_is_refused_naming_the_field(tmp_path: pathlib.Path) -> None:
     why = run_err(tmp_path, run_with(plugins=str(tmp_path / "no-such-pins.yaml")))
     assert "run.plugins" in why and "no-such-pins.yaml" in why

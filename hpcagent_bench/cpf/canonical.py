@@ -257,20 +257,9 @@ def dace_commit() -> str:
     return commit
 
 
-def seed_pipeline() -> str:
-    """The pipeline ``cpf.seed`` selects: ``cpf`` canonicalizes, ``autoopt`` runs only dace's ``auto_optimize``."""
-    value = config.current().cpf.seed
-    if value not in ("cpf", "autoopt"):
-        raise ValueError(f"cpf.seed={value!r}: choose cpf or autoopt")
-    return value
-
-
 def dace_environment() -> dict[str, str]:
-    """The ``DACE_*`` settings that change what dace produces, plus a non-default seed pipeline."""
-    env = {k: v for k, v in sorted(os.environ.items()) if k.startswith("DACE_") and k not in DACE_PATH_VARIABLES}
-    if seed_pipeline() != "cpf":
-        env["cpf.seed"] = seed_pipeline()
-    return env
+    """The ``DACE_*`` settings that change what dace produces."""
+    return {k: v for k, v in sorted(os.environ.items()) if k.startswith("DACE_") and k not in DACE_PATH_VARIABLES}
 
 
 def canonical_key(
@@ -409,25 +398,16 @@ def canonicalize_for(
     symbols: premises.SymbolFacts = premises.NO_SYMBOL_FACTS,
     stats: dict[str, object] | None = None,
     specialize: bool = True,
-    lift: bool = True,
 ) -> None:
     """Step 3, in place: declare the ``symbols`` facts (other symbols have unknown sign), canonicalize,
     offload on GPU, then finalize. Without the finalize tail the unit renders SEQUENTIAL; finalize rejects a GPU
     graph never offloaded. A ``stats`` dict is filled with canonicalize's record: the stage that settled each loop
     and the seconds spent, in total and inside Z3 and isl. ``specialize=False`` offloads and finalizes without the
-    CPU/GPU specialization passes (dace-extended >= 1.0.6); ``lift`` off skips Stage 2 operator lifting (the E4
-    ablation's no-lift setting)."""
+    CPU/GPU specialization passes (dace-extended >= 1.0.6)."""
     from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
 
     declare_symbols(sdfg, symbols)
-    if seed_pipeline() == "autoopt":
-        from dace import dtypes
-        from dace.transformation.auto import auto_optimize
-
-        device = dtypes.DeviceType.GPU if target is Target.GPU else dtypes.DeviceType.CPU
-        auto_optimize.auto_optimize(sdfg, device, use_gpu_storage=True)
-        return
     canonicalize(
         sdfg,
         validate=True,
@@ -435,8 +415,6 @@ def canonicalize_for(
         target=target.text,
         nonnegative_symbols=sorted(symbols.nonnegative),
         stats=stats,
-        lift=lift,
-        semantic_lifting=lift,
     )
     # Named only when off: a dace-extended before 1.0.6 has no such option and keeps every specialized key working.
     unspecialized: dict[str, bool] = {} if specialize else {"specialize": False}

@@ -16,6 +16,8 @@ import time
 from collections.abc import Callable, Mapping
 from typing import NamedTuple, TextIO
 
+import yaml
+
 from hpcagent_agent import prompt_blocks, run_config
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.driver import (
@@ -44,7 +46,6 @@ __all__ = [
     "CLEAN_ENDS",
     "CONTEXT_OVERFLOW_MARK",
     "COST_KEYS",
-    "CPF_PAGES",
     "DRIVER_KILLS",
     "FUSED_PROBLEM_KEYS",
     "IDENTITY_KEYS",
@@ -73,7 +74,6 @@ __all__ = [
     "SPENT_SECONDS_ENV",
     "SUBMISSION_MARKER",
     "TOKEN_POLL_SECONDS",
-    "UNREMINDED_PAGES",
     "AttemptCause",
     "AutoSubmit",
     "CrashRelaunch",
@@ -469,17 +469,23 @@ def budget_tokens() -> int:
 
 #: A staged skill page path wherever the packet prints it (not anchored to a whole line).
 SKILL_PAGE_PATH = re.compile(r"(/(?:\S*/)?skills/([A-Za-z0-9._-]+)\.md)")
-#: The pages the CPF tool packets ship alone, promoted in the closing reminder like a language page.
-CPF_PAGES = ("cpf-tool-cpu", "cpf-tool-gpu")
-#: Pages the closing reminder does NOT name, so the CPF-as-source arms keep the prompt they ran with.
-UNREMINDED_PAGES = frozenset(
-    {
-        "cpf-cpu",
-        "cpf-gpu",
-        "cpf-cpu-bare",
-        "cpf-gpu-bare",
-    }
-)
+#: A page's ``reminder:`` frontmatter: ``promote`` names it in the closing reminder, ``none`` keeps the prompt it ran with.
+REMINDER_VALUES = frozenset({"promote", "none"})
+REMINDER_FRONT = re.compile(r"\A---\n(.*?)\n---", re.DOTALL)
+
+
+def page_reminder(name: str) -> str:
+    """The closing-reminder choice of staged page ``name``, read from the copy under the shared mount."""
+    page = shared_dir() / "skills" / f"{name}.md"
+    text = page.read_text(encoding="utf-8")
+    block = REMINDER_FRONT.match(text)
+    if text.startswith("---") and block is None:
+        raise ValueError(f"{page}: a page that opens with '---' must close the block")
+    reminders = yaml.safe_load(block.group(1)) if block else None
+    value = (reminders or {}).get("reminder", "promote")
+    if value not in REMINDER_VALUES:
+        raise ValueError(f"{page}: reminder={value!r}: choose {sorted(REMINDER_VALUES)}")
+    return value
 
 
 #: Languages whose directives on a GPU setup are OpenMP target offload rather than host OpenMP.
@@ -509,11 +515,13 @@ def skill_reminder(task_text: str, language: str, device: str = "cpu", harness: 
     # The setup's OWN language page, never the first "lang-" name (the index is alphabetical).
     lang_page = own_page(names, "lang-", language)
     omp_page = directive_page(names, language, device)
-    # A CPF tool packet's page is its whole treatment: promoted exactly as much as the lang-skills page.
-    cpf_page = next((page for page in CPF_PAGES if page in paths), "")
-    # A setup with neither ships its treatment as the pages themselves: give them a pointer too.
-    treatment_pages = [] if lang_page or cpf_page else [name for name in names if name not in UNREMINDED_PAGES]
-    if not lang_page and not cpf_page and not treatment_pages:
+    # A page opts out in its own frontmatter; the language and directive pages are named below instead.
+    treatment_pages = (
+        []
+        if lang_page
+        else [name for name in names if name not in (lang_page, omp_page) and page_reminder(name) == "promote"]
+    )
+    if not lang_page and not omp_page and not treatment_pages:
         return ""
     # Python is DELIVERED, not compiled, so the compiled promise would describe a step this setup lacks.
     owns = (
@@ -531,13 +539,6 @@ def skill_reminder(task_text: str, language: str, device: str = "cpu", harness: 
         parts.append(
             f"Before you write your first directive, read `{paths[omp_page]}` -- it owns what a "
             "directive asserts, its clauses and its build errors."
-        )
-    if cpf_page:
-        parts.append(
-            "IMPORTANT: before you design a parallelization of your own, call `canonical_parallel_form` "
-            f"(`{paths[cpf_page]}` explains its answer) -- it returns a parallelized form of THIS kernel whose loop "
-            "verdicts you trust, "
-            "and it is the starting point, not background reading."
         )
     if treatment_pages:
         named = ", ".join(f"`{paths[name]}`" for name in treatment_pages)

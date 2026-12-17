@@ -157,7 +157,9 @@ def doubled(a: dace.float64[N], out: dace.float64[N]) -> None:
         out[i] = 2.0 * a[i]
 
 
-def test_an_autoopt_seed_keys_the_cache_apart_from_the_default_pipeline() -> None:
+def test_the_seed_pipeline_is_fixed_and_adds_no_cache_key() -> None:
+    """Only cpf canonicalizes: an autoopt seed is refused by the model and never enters the dace environment."""
+    assert config.default_value("cpf.seed") == "cpf"
+    with pytest.raises(ValueError):
+        config.validate_value("cpf.seed", "autoopt")
     assert "cpf.seed" not in cpf_canonical.dace_environment()
-    with config.overridden("cpf.seed", "autoopt"):
-        assert cpf_canonical.dace_environment()["cpf.seed"] == "autoopt"

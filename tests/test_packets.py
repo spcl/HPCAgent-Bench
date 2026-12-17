@@ -12,6 +12,17 @@ from hpcagent_bench import study_tags as tags
 from hpcagent_bench.results import migrate
 from hpcagent_bench.stats import palette
 
+#: Keys moved from the shipped registry to the papers/cpf workspace plugin; old DB rows still read under them.
+WORKSPACE_PACKET_KEYS = frozenset(
+    {
+        "cpf-cpu-bare",
+        "cpf-gpu-lean-bare",
+        "cpf-gpu-standard-bare",
+        "cpf-cpu-lean-bare",
+        "cpf-gpu-lean-nospec",
+    }
+)
+
 
 def test_resolve_control_is_empty() -> None:
     resolved = packets.resolve("", "c")
@@ -59,7 +70,6 @@ def test_resolve_cpf_stages_the_page_and_the_dir_env(spec: str, language: str, k
         ("cpf-gpu", "hip", "cpf-gpu"),
         ("cpf-cpu-lean", "c", "cpf-cpu-lean"),
         ("cpf-gpu-lean", "hip", "cpf-gpu-lean"),
-        ("cpf-cpu-lean-bare", "c", "cpf-cpu-lean-bare"),
     ],
 )
 def test_resolve_cpf_src_stages_its_own_page_and_sets_the_dropin_env(spec: str, language: str, key: str) -> None:
@@ -116,12 +126,9 @@ def test_resolve_lang_skills_stages_every_shipped_page_but_a_packet_tools_own_or
         "caveman",
         "cpf-cpu",
         "cpf-gpu",
-        "cpf-cpu-bare",
         "cpf-gpu-bare",
-        "cpf-gpu-lean",  # cpf-cpu-lean and cpf-cpu-lean-bare ship no page: their render is refused
-        "cpf-gpu-lean-bare",
+        "cpf-gpu-lean",  # cpf-cpu-lean ships no page: its render is refused
         "cpf-gpu-standard",
-        "cpf-gpu-standard-bare",
     }
     assert resolved.env == (), "no skill content may ride in the main prompt: the packet sets no hints file"
 
@@ -244,9 +251,10 @@ def test_canonical_of_a_registered_key_is_itself(spec: str) -> None:
 def test_a_retired_cpf_key_is_an_unknown_packet_and_its_current_one_is_registered(old: str, key: str) -> None:
     """Stored rows move to the current key with ``results migrate``: no launch or report takes the old one."""
     assert packets.canonical(old) == old
-    assert key in tags.registry().packet_defs
     with pytest.raises(ValueError, match="unknown packet or skill"):
         packets.resolve(old, "c", environ={"HPCAGENT_BENCH_CPF_CACHE": "/views/cpf"})
+    if key not in WORKSPACE_PACKET_KEYS:
+        assert key in tags.registry().packet_defs
 
 
 def test_has_part_matches_a_bare_packet() -> None:
