@@ -1,8 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Plugins: agent tools, judge routes, skill pages, phases and packets from a folder with a ``plugin.yaml``, shipped
-(``plugins/``), user-supplied (``HPCAGENT_BENCH_USER_PLUGIN_DIRS``) or installed (entry point); first wins, a clash
-is refused. Imported as ``hpcagent_bench_plugins.<name>``; stdlib and pydantic only (the agent image)."""
+(``plugins/``), user-supplied (``HPCAGENT_BENCH_USER_PLUGIN_DIRS``) or installed (entry point); every source joins the
+same list, and a clash of name, skill page, subagent or override is refused. Imported as
+``hpcagent_bench_plugins.<name>``; stdlib and pydantic only (the agent image)."""
 
 import argparse
 import dataclasses
@@ -11,6 +12,7 @@ import hashlib
 import importlib
 import importlib.machinery
 import importlib.metadata
+import importlib.resources
 import importlib.util
 import json
 import os
@@ -92,8 +94,17 @@ MANIFEST = "plugin.yaml"
 ENTRY_POINT_GROUP = "hpcagent_bench.plugins"
 #: The package every folder plugin is imported under.
 PACKAGE = "hpcagent_bench_plugins"
+def shipped_root() -> pathlib.Path:
+    """The shipped plugins, from the package that carries their data: ``hpcagent_bench`` in a bench install or a
+    checkout (its ``plugins/`` folder is package data, symlinked to the checkout's folder there); the agent image has
+    no bench package, so there the root is under ``hpcagent_agent`` and may be absent -- the launcher exports the
+    mounted plugin dirs instead, and :func:`roots_of` says so when it needs a root and finds none."""
+    package = "hpcagent_bench" if importlib.util.find_spec("hpcagent_bench") is not None else "hpcagent_agent"
+    return pathlib.Path(str(importlib.resources.files(package))) / "plugins"
+
+
 #: The plugins shipped with the repository, and a user's own dropped in beside them.
-SHIPPED = pathlib.Path(__file__).resolve().parents[2] / "plugins"
+SHIPPED = shipped_root()
 USER_PLUGIN_DIRS_ENV = "HPCAGENT_BENCH_USER_PLUGIN_DIRS"
 #: The resolved plugin directories a launcher exports to every role.
 PLUGIN_DIRS_ENV = "HPCAGENT_BENCH_PLUGIN_DIRS"
@@ -426,6 +437,11 @@ def roots_of(exported: str, user: str) -> tuple[pathlib.Path, ...]:
     """:func:`roots` for one launcher list and one user list (cached: it reads every manifest)."""
     if exported:
         return tuple(pathlib.Path(entry) for entry in exported.split(":") if entry)
+    if not SHIPPED.is_dir() and not user.strip():
+        raise ValueError(
+            f"no plugin directory: {SHIPPED} is absent, and neither {PLUGIN_DIRS_ENV} nor {USER_PLUGIN_DIRS_ENV} "
+            "is set; set one to a plugin folder (holding plugin.yaml) or a folder of plugin folders"
+        )
     folders = plugin_dirs({USER_PLUGIN_DIRS_ENV: user})
     installing = {plugin.name for plugin in map(read, folders) if plugin.manifest.install is not None}
     installed = (root for root in entry_point_dirs() if read(root).name not in installing)

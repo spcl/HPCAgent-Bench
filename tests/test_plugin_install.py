@@ -5,13 +5,16 @@
 
 import functools
 import json
+import os
 import pathlib
+import shutil
+import subprocess
 import sys
 
 import pytest
 from hpcagent_agent import plugins as agent_plugins
 
-from hpcagent_bench import plugins
+from hpcagent_bench import paths, plugins
 
 
 def install_block(install: dict[str, object]) -> str:
@@ -135,3 +138,67 @@ def test_a_plugin_installs_into_the_roles_it_names_the_judge_by_default(
     sut = {role: agent_plugins.install(found, sys.executable, role) == ["probe"] for role in ("judge", "agent")}
 
     assert sut == {"judge": judge, "agent": agent}
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="the wheel is built and installed with uv")
+def test_the_wheel_ships_the_plugins_a_fresh_install_finds(tmp_path: pathlib.Path) -> None:
+    """The image builds the wheel from hpcagent_bench/ and pyproject.toml alone: its plugin data must be in the
+    wheel, or a fresh install finds none and ``plugins check`` says the empty list is fine."""
+    source, out = tmp_path / "src", tmp_path / "out"
+    shutil.copytree(paths.PACKAGE, source / "hpcagent_bench", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy2(paths.ROOT / "pyproject.toml", source / "pyproject.toml")
+    built = subprocess.run(
+        [
+            "uv",
+            "build",
+            "--wheel",
+            "--no-build-isolation",
+            "--python",
+            sys.executable,
+            "--out-dir",
+            str(out),
+            str(source),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert built.returncode == 0, built.stderr
+    (wheel,) = out.glob("hpcagent_bench-*.whl")
+
+    venv = tmp_path / "venv"
+    created = subprocess.run(
+        [sys.executable, "-m", "venv", "--system-site-packages", str(venv)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert created.returncode == 0, created.stderr
+    installed = subprocess.run(
+        ["uv", "pip", "install", "--python", str(venv / "bin" / "python"), "--no-deps", str(wheel)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert installed.returncode == 0, installed.stderr
+    # Only the wheel is installed here; its dependencies come from this checkout's environment (no network in a test).
+    (site,) = (venv / "lib").glob("python*/site-packages")
+    (site / "zz-dependencies.pth").write_text(
+        str(next((pathlib.Path(sys.prefix) / "lib").glob("python*/site-packages")))
+        + "\n"
+        + str(paths.ROOT / "agent")
+        + "\n"
+    )
+
+    env = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", agent_plugins.PLUGIN_DIRS_ENV, agent_plugins.USER_PLUGIN_DIRS_ENV)}
+    done = subprocess.run(
+        [str(venv / "bin" / "python"), "-m", "hpcagent_bench.plugins", "roots"],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    roots = [pathlib.Path(line) for line in done.stdout.splitlines()]
+    assert [root.name for root in roots] == ["autokernel", "optimas"], done.stdout
