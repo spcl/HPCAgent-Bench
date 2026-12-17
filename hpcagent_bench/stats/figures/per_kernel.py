@@ -5,7 +5,6 @@ per series. Callers build :class:`KernelCell` s into :class:`Series`, pick a :cl
 :func:`figure_panels`; undelivered, pending and flagged cells are drawn but enter no summary."""
 
 import dataclasses
-import enum
 import logging
 import math
 import pathlib
@@ -22,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 from hpcagent_bench import study_tags
-from hpcagent_bench.stats import population, population_answers, summary
+from hpcagent_bench.stats import distribution, population, population_answers, summary
 from hpcagent_bench.stats import style as plotstyle
 
 __all__ = [
@@ -66,7 +65,6 @@ __all__ = [
     "Metric",
     "Run",
     "Series",
-    "Style",
     "SummaryReducer",
     "bootstrap_point",
     "box_cells",
@@ -118,12 +116,6 @@ __all__ = [
 ]
 
 LOG = logging.getLogger(__name__)
-
-
-#: The two drawing modes: the median (+ bootstrap CI), or the raw per-episode boxplot.
-class Style(enum.Enum):
-    CI = enum.auto()
-    BOX = enum.auto()
 
 
 #: Episodes per kernel at or above which ``box`` draws an actual box instead of a point.
@@ -790,7 +782,7 @@ def draw_marks(
     ax: matplotlib.axes.Axes,
     metric: Metric,
     kernels: Sequence[str],
-    style_: Style,
+    body: distribution.Body,
     summary_column: bool,
     size: float,
     span: float = DODGE_SPAN,
@@ -802,7 +794,7 @@ def draw_marks(
     x_of = {kernel: i for i, kernel in enumerate(kernels)}
     width = box_width(len(metric.series), span)
     for one, offset in zip(metric.series, dodge_offsets(len(metric.series), span), strict=True):
-        if style_ == Style.BOX:
+        if body is distribution.Body.BOX:
             draw_box(ax, one, x_of, size, type_, offset, width)
         else:
             draw_ci(ax, one, x_of, metric.log2_space, offset, size, type_)
@@ -850,7 +842,7 @@ def status_handles(metrics: Sequence[Metric]) -> list[matplotlib.artist.Artist]:
 def figure_panels(
     metrics: Sequence[Metric],
     kernels: Sequence[str],
-    style_: Style,
+    body: distribution.Body,
     summary_column: bool,
     title: str,
     width_in: float | None = None,
@@ -877,7 +869,7 @@ def figure_panels(
     fit_canvas(fig, axes, title, legend, type_, panel_height_in, pitch_in)
     size = mark_size(column_pitch_in(axes[0]), slots, span)
     for ax, metric in zip(axes, metrics, strict=True):
-        draw_marks(ax, metric, kernels, style_, summary_column, size, span, type_, summary_values)
+        draw_marks(ax, metric, kernels, body, summary_column, size, span, type_, summary_values)
     return fig
 
 

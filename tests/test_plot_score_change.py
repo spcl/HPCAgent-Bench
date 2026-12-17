@@ -15,6 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
+import types
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.figure import Figure
@@ -24,8 +25,15 @@ from hpcagent_bench.results import studies
 from hpcagent_bench.stats import cost, limits, palette, population, score_rule, significance, summary
 from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.commands import efficacy as efficacy_command
-from hpcagent_bench.stats.figures import efficacy as efficacy_figures
 from hpcagent_bench.stats.figures.efficacy import Measure
+from hpcagent_bench.stats.figures.efficacy import draw as _efficacy_draw
+from hpcagent_bench.stats.figures.efficacy import layout as _efficacy_layout
+from hpcagent_bench.stats.figures.efficacy import reduce as _efficacy_reduce
+
+# The facade is deliberately narrow; these tests reach into the three layers it is built from.
+efficacy_figures = types.SimpleNamespace(
+    **{**vars(_efficacy_reduce), **vars(_efficacy_layout), **vars(_efficacy_draw)}
+)
 from hpcagent_bench.stats.significance import Conclusion, Finding, Leg
 
 #: Models that exist in the tag registry, so the palette resolves them instead of warning.
@@ -1164,8 +1172,8 @@ def test_the_success_row_runs_to_100_percent_and_carries_no_x_ticks() -> None:
     row = efficacy_figures.SetupRow("qwen38", "HIP", "#1f77b4", setup(1.0, 2.0, 2, 8), setup(1.0, 2.0, 8, 8))
     efficacy_figures.draw_success_row(ax, [row], "^", efficacy_figures.PAPER_CONFIG, "Solved Rate")
     fig.canvas.draw()
-    assert list(ax.get_yticks()) == [0.0, 0.5, 1.0]
-    assert [label.get_text() for label in ax.get_yticklabels()] == ["0%", "50%", "100%"]
+    assert list(ax.get_yticks()) == [0.0, 0.25, 0.5, 0.75, 1.0]  # the one rate row's shared ticks
+    assert [label.get_text() for label in ax.get_yticklabels()] == ["0%", "25%", "50%", "75%", "100%"]
     assert ax.get_ylim() == pytest.approx((-0.05, 1.05))
     (ceiling,) = [line for line in ax.lines if line.get_linestyle() == "--"]
     assert list(ceiling.get_ydata()) == [1.0, 1.0]

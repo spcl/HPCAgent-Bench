@@ -48,16 +48,24 @@ from hpcagent_bench.stats import (
     significance,
     theme,
 )
-from hpcagent_bench.stats import style as plotstyle
-from hpcagent_bench.stats.figures import efficacy as efficacy_figures
-from hpcagent_bench.stats.figures import marks
+import types
+
+from hpcagent_bench.stats import distribution, style as plotstyle
+from hpcagent_bench.stats.figures.efficacy import draw as _efficacy_draw
+from hpcagent_bench.stats.figures.efficacy import layout as _efficacy_layout
+from hpcagent_bench.stats.figures.efficacy import reduce as _efficacy_reduce
+
+# The figure's narrow facade names eight entry points; this command reaches into the three layers for the
+# reducers, constants and drawing helpers the CLI needs.
+efficacy_figures = types.SimpleNamespace(
+    **{**vars(_efficacy_reduce), **vars(_efficacy_layout), **vars(_efficacy_draw)}
+)
 
 __all__ = [
     "HARNESS_INTERVENTION",
     "KERNEL_POLICY_COLUMN",
     "PACKETS_INTERVENTION",
     "POINT_COLUMNS",
-    "ROW_WIDTHS",
     "Options",
     "build_comparison",
     "build_multi_comparison",
@@ -120,18 +128,12 @@ class Options:
     control_label: str = ""
     treatment: list[str] = dataclasses.field(default_factory=list)
     comparison: list[str] = dataclasses.field(default_factory=list)
-    row_width: str = "acm-text"
     mark_pending: bool = False
     speedup_over: population.KernelPolicy = efficacy_figures.SPEEDUP_OVER
     difference: str = ""
     success_row: bool = True
-    dots_row_height: float | None = None
     out: pathlib.Path = dataclasses.field(default_factory=lambda: theme.output_path("score_change.pdf"))
     table: pathlib.Path | None = None
-    mode: marks.Mode = marks.Mode.ABSOLUTE
-    mark: marks.Mark = marks.Mark.VIOLIN
-    cost_model: str = cost.DEFAULT_COST_MODEL
-    cost_models: pathlib.Path | None = None
 
     @property
     def table_path(self) -> pathlib.Path:
@@ -283,7 +285,7 @@ def corrected(rows: Sequence[dict[str, float | str | int]]) -> pd.DataFrame:
 def load_all(paths: Sequence[pathlib.Path], card: cost.CostModel | None = None) -> pd.DataFrame:
     """Every observations file as one frame, tokens priced by ``card``."""
     frame = pd.concat([studies.read_observations(path) for path in paths], ignore_index=True)
-    return population.condition_rows(cost.priced(frame, card or cost.resolve()))
+    return population.condition_rows(cost.priced(frame, card or theme.cost_card()))
 
 
 def control_rows(frame_all: pd.DataFrame) -> pd.DataFrame:
@@ -413,7 +415,8 @@ def same_card(table: pd.DataFrame, card: cost.CostModel, source: pathlib.Path) -
     recorded = recorded or {"effective"}
     if recorded != {card.key}:
         raise SystemExit(
-            f"{source} was priced with {sorted(recorded)}, the figure with {card.key!r}; pass --cost-model"
+            f"{source} was priced with {sorted(recorded)}, the figure with {card.key!r}; "
+            "set statistics.cost_model to the card that priced the table"
         )
 
 
@@ -579,7 +582,7 @@ def write_dot_rows(
     return efficacy_figures.figure_setup_dots(
         frame, stats, treatment, args.out, control_name=args.control_label,
         config=config, differences=args.difference, over=args.speedup_over, measures=dot_measures(args), card=card,
-        row_height_in=args.dots_row_height or efficacy_figures.SETUP_DOTS_ROW_HEIGHT_IN,
+        row_height_in=efficacy_figures.SETUP_DOTS_ROW_HEIGHT_IN,
         labels={
             labels.Measure.SPEEDUP: labels.speedup_row_label(args.speedup_over),
             labels.Measure.COST: labels.cost_row_label(card.key),
@@ -601,7 +604,7 @@ def write_row(
     return efficacy_figures.figure_dot_row(
         panels, args.out, config=config,
         row_width_in=row_width or plotstyle.ACM_TEXT_WIDTH_IN,
-        row_height_in=args.dots_row_height or efficacy_figures.DOT_ROW_HEIGHT_IN,
+        row_height_in=efficacy_figures.DOT_ROW_HEIGHT_IN,
         over=args.speedup_over, measures=dot_measures(args), card=card, comparators=comparators,
         labels={
             labels.Measure.SPEEDUP: labels.speedup_row_label(args.speedup_over),
@@ -621,7 +624,7 @@ def figure_from_pairs(args: Options, source: pathlib.Path, config: efficacy_figu
     pairs = family_pairs(table)
     if not pairs:
         raise SystemExit(f"{source} names no pairs")
-    card = cost.resolve(args.cost_model, args.cost_models)
+    card = theme.cost_card()
     same_card(table, card, source)
     same_rule(table, source)
     same_policy(table, source, args.speedup_over)
@@ -652,13 +655,13 @@ def safe_pairs_table(
     over: population.KernelPolicy = efficacy_figures.SPEEDUP_OVER,
     card: cost.CostModel | None = None,
 ) -> pd.DataFrame:
-    """:func:`~hpcagent_bench.stats.figures.efficacy.pairs_table` for the informational per-point CSV; a
-    population mixing timing-reduction stamps is named on stderr and skipped (drawn marks are unaffected)."""
+    """:func:`~hpcagent_bench.stats.figures.efficacy.pairs_table` for the informational per-point CSV. A mixed
+    population is REFUSED by name: exporting an empty table in its place silently hid the reason the points were
+    missing."""
     try:
         return efficacy_figures.pairs_table(frame, over, card)
     except population.MixedPopulationError as error:
-        print(f"{label}: -absolute table skipped ({error})", file=sys.stderr)
-        return pd.DataFrame()
+        raise SystemExit(f"{label}: cannot write the -absolute table: {error}") from error
 
 
 def safe_samples_table(
@@ -667,13 +670,12 @@ def safe_samples_table(
     over: population.KernelPolicy = efficacy_figures.SPEEDUP_OVER,
     card: cost.CostModel | None = None,
 ) -> pd.DataFrame:
-    """:func:`~hpcagent_bench.stats.figures.efficacy.samples_table` with the same mixed-population tolerance as
-    :func:`safe_pairs_table`; a skipped informational export never changes the figure."""
+    """:func:`~hpcagent_bench.stats.figures.efficacy.samples_table`; a mixed population is refused, not
+    exported as an empty CSV."""
     try:
         return efficacy_figures.samples_table(frame, over, card)
     except population.MixedPopulationError as error:
-        print(f"{label}: -samples table skipped ({error})", file=sys.stderr)
-        return pd.DataFrame()
+        raise SystemExit(f"{label}: cannot write the -samples table: {error}") from error
 
 
 def write_panel_tables(
@@ -907,16 +909,6 @@ def build_parser() -> argparse.ArgumentParser:
         "models of a delivery on the speedup and solved rows",
     )  # fmt: skip
     parser.add_argument(
-        "--row-width",
-        choices=("natural", "iclr", "iclr-wrap", "acm-column", "acm-text"),
-        default="acm-text",
-        help=
-        "the joined row's target width: a paper's page budget (style.ACM_TEXT_WIDTH_IN, the full "
-        "width of a two-column page, by default; also ICLR_TEXT_WIDTH_IN / ACM_COLUMN_WIDTH_IN) so "
-        "the PDF drops in at scale 1.0, or 'natural' for the authoring type scale at text width. A page "
-        "budget also sets the type to PAPER_CONFIG, which is the two-column convention",
-    )  # fmt: skip
-    parser.add_argument(
         "--mark-pending",
         action="store_true",
         default=False,
@@ -945,49 +937,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="draw the half-height Solved row between speedup and cost (default); "
         "--no-success-row drops it, which shortens the canvas and leaves every other box unchanged",
     )
-    parser.add_argument(
-        "--dots-row-height",
-        type=float,
-        default=None,
-        help="one stacked row's height, inches. Default: the figure's own -- a single comparison "
-        "gets a tall row, a joined row of comparisons a short one, since the joined figure spends "
-        "its height on two rows across the whole page",
-    )
     parser.add_argument("--out", type=pathlib.Path, default=theme.output_path("score_change.pdf"))
     parser.add_argument(
         "--table", type=pathlib.Path, default=None, help="stats table (default: the figure's path with .csv)"
     )
-    choices.add_argument(
-        parser, "--mode", marks.Mode, marks.Mode.ABSOLUTE,
-        "absolute: each setup against the experiment baseline, the control hollow beside it; relative: each LLM's "
-        "no-packet control is its 1x, the treated mark its change, the control's own level in a baseline band",
-    )  # fmt: skip
-    choices.add_argument(
-        parser, "--mark", marks.Mark, marks.Mark.VIOLIN,
-        "violin (default): a per-kernel density behind each estimate's marker; scatter: the marker alone; bar: a bar "
-        "to each estimate; all with the same 95%% interval. Relative token changes stay scatter under violin",
-    )  # fmt: skip
-    cost.add_arguments(parser)
     return parser
 
 
-#: ``--row-width`` choices -> the joined row's width in inches; ``None`` is the authoring scale.
-ROW_WIDTHS: dict[str, float | None] = {
-    "natural": None,
-    "iclr": plotstyle.ICLR_TEXT_WIDTH_IN,
-    "iclr-wrap": plotstyle.ICLR_WRAP_WIDTH_IN,
-    "acm-column": plotstyle.ACM_COLUMN_WIDTH_IN,
-    "acm-text": plotstyle.ACM_TEXT_WIDTH_IN,
-}
-
-
 def figure_config(args: Options, row_width: float | None) -> efficacy_figures.FigureConfig:
-    """The figure's config from the command line. A ``--row-width`` is a promise to drop the figure
-    in at scale 1.0, so it is drawn at its printed size under the two-column type convention."""
+    """The figure's config: a placed ``row_width`` means print size under the two-column convention. The
+    body, comparison and type tier are config-owned, never command-line knobs."""
     config = efficacy_figures.PAPER_CONFIG if row_width is not None else efficacy_figures.DEFAULT_CONFIG
-    return dataclasses.replace(
-        config, mark_pending=bool(args.mark_pending) or config.mark_pending, mode=args.mode, mark=args.mark
-    )
+    return dataclasses.replace(config, mark_pending=bool(args.mark_pending) or config.mark_pending)
 
 
 def comparison_panel(
@@ -1163,8 +1124,9 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
         )
         raise SystemExit(f"{', '.join(unused)}: not read on the {route} route; drop it")
     significance.configured()  # an unknown test name stops here, before any data is read
-    card = cost.resolve(options.cost_model, options.cost_models)
-    row_width = ROW_WIDTHS[options.row_width]
+    # One config resolution for this figure: card, placed width and look are config-owned.
+    card = theme.cost_card()
+    row_width = theme.double_column_width()
     config = figure_config(options, row_width)
     started = math.floor(time.time())  # whole seconds: a filesystem may keep mtimes no finer
     if options.comparison:

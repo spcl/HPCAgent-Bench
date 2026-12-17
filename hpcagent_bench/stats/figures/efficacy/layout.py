@@ -18,7 +18,7 @@ from matplotlib.typing import LineStyleType
 
 from hpcagent_bench import packets, study_tags
 from hpcagent_bench.stats import cost as cost_models
-from hpcagent_bench.stats import palette, population, population_answers, rules, style, summary
+from hpcagent_bench.stats import distribution, palette, population, population_answers, rate_row, rules, style, summary
 from hpcagent_bench.stats.figures.efficacy.reduce import (
     COST_SIG_MARK,
     EMPTY_POINT,
@@ -38,7 +38,6 @@ from hpcagent_bench.stats.figures.efficacy.reduce import (
     skill_halves,
     speedup_mask,
 )
-from hpcagent_bench.stats.figures.marks import Mark, Mode
 from hpcagent_bench.stats.labels import (
     MEASURE_LABELS,
     MEASURES,
@@ -83,7 +82,6 @@ __all__ = [
     "PER_COLUMN_TREATMENTS",
     "RELATIVE_LABELS",
     "SERVED_SPEEDUP_LABEL",
-    "SHORT_NAMES",
     "SHORT_ROW_IN",
     "SHORT_ROW_TOKEN_SUBS",
     "SNAP_PAD",
@@ -100,7 +98,6 @@ __all__ = [
     "DotColumn",
     "FigureConfig",
     "Measure",
-    "Mode",
     "Panel",
     "SetupRow",
     "alias_footnotes",
@@ -194,13 +191,13 @@ class FigureConfig:
 
     #: Every type size (ticks, labels, titles, annotations, key): one of :mod:`~hpcagent_bench.stats.style`'s scales.
     type_: style.TypeScale = style.AUTHOR_SCALE
-    #: Where a mark sits (:class:`Mode`); relative mode prints the control's own level in a baseline band
-    #: (:func:`draw_baseline_band`): speedup as a geomean of paired ratios, tokens as a ratio of arithmetic means.
-    mode: Mode = Mode.ABSOLUTE
-    #: How a speedup or token estimate is drawn: a sample density (:attr:`Mark.VIOLIN`, default), a marker
-    #: (:attr:`Mark.SCATTER`), or a bar (:attr:`Mark.BAR`), each with the same 95% interval. Relative token changes
-    #: stay scatter under VIOLIN: their estimate is a ratio of means, not a location for per-kernel ratios.
-    mark: Mark = Mark.VIOLIN
+    #: Where a mark sits (:class:`~hpcagent_bench.stats.distribution.ComparisonMode`); relative prints the
+    #: control's own level in a baseline band: speedup as a geomean of paired ratios, tokens as a ratio of means.
+    comparison: distribution.ComparisonMode = distribution.ComparisonMode.ABSOLUTE
+    #: How an estimate is drawn: a density (:attr:`~hpcagent_bench.stats.distribution.Body.VIOLIN`, default),
+    #: a marker or a box. There is no bar body. Relative token changes are refused under VIOLIN: a ratio of
+    #: means is not a location for the per-kernel token ratios.
+    body: distribution.Body = distribution.Body.VIOLIN
     #: A bar or violin body's width, in category units: at most ``2 * dodge`` so a pair never overlaps.
     bar_width: float = 0.24
     #: A legend SWATCH's own size, points, and how far matplotlib scales it past that.
@@ -451,13 +448,12 @@ CONTROL_MARKER: str = palette.CONTROL_MARKER
 
 
 def treatment_marker(treatment: str) -> Marker:
-    """The packet's own shape, never :data:`CONTROL_MARKER`: a treatment drawn as a filled circle
-    beside a hollow one is the ambiguity the control shape exists to remove."""
+    """The packet's own shape, never :data:`CONTROL_MARKER`: a treatment given the control's shape is refused by
+    name, not quietly assigned another one (that would make the figure's shape key a lie)."""
     shape = palette.packet_marker(treatment)
-    if shape != CONTROL_MARKER:
-        return shape
-    shapes = delivery_markers()
-    return shapes[(shapes.index(shape) + 1) % len(shapes)] if shape in shapes else "s"
+    if shape == CONTROL_MARKER:
+        raise rules.FigureInputError(f"treatment {treatment!r} resolved to the control marker {CONTROL_MARKER!r}")
+    return shape
 
 
 #: Key text of a panel whose treated side is not one packet: a harness comparison's columns each name
@@ -677,7 +673,7 @@ def relative_rows(
     over: population.KernelPolicy = SPEEDUP_OVER,
     card: cost_models.CostModel | None = None,
 ) -> list[SetupRow]:
-    """:func:`setup_rows` for :data:`Mode.RELATIVE`: each LLM's control is its own 1x (:data:`UNCHANGED_POINT`, keeping
+    """:func:`setup_rows` for :data:`distribution.ComparisonMode.RELATIVE`: each LLM's control is its own 1x (:data:`UNCHANGED_POINT`, keeping
     its solved count), the treated point its change over it (:func:`relative_point`), and :attr:`SetupRow.baseline`
     the control's absolute point for the baseline band."""
     rows: list[SetupRow] = []
@@ -962,13 +958,9 @@ def is_pending(row: SetupRow) -> bool:
 
 
 def verdicts_of(significance: dict[tuple[str, str], Significance], row: SetupRow) -> Significance:
-    """``row``'s two verdicts. The test table names a column by its LANGUAGE ("C") where the figure's column also
-    names the packet it delivered ("C +lang-skills"): an exact key first, else the language before the ``+``."""
-    exact = significance.get((row.model, row.leg))
-    if exact is not None:
-        return exact
-    language = row.leg.split(" +", 1)[0].strip()
-    return significance.get((row.model, language), NO_SIGNIFICANCE)
+    """``row``'s two verdicts, at its exact canonical ``(model, leg)`` key. A table that names a different column
+    is not this row's verdict: it is refused by absence rather than guessed by stripping a `` +`` suffix."""
+    return significance.get((row.model, row.leg), NO_SIGNIFICANCE)
 
 
 def row_verdict(row: SetupRow, measure: Measure, significance: dict[tuple[str, str], Significance]) -> str:
@@ -1002,8 +994,8 @@ RELATIVE_LABELS: dict[Measure, str] = {Measure.SPEEDUP: "Speedup Change", Measur
 
 
 def mode_labels(config: FigureConfig) -> dict[Measure, str]:
-    """The row names ``config.mode`` overrides: :data:`RELATIVE_LABELS` in relative mode, none otherwise."""
-    return dict(RELATIVE_LABELS) if config.mode is Mode.RELATIVE else {}
+    """The row names ``config.comparison`` overrides: :data:`RELATIVE_LABELS` in relative mode, none otherwise."""
+    return dict(RELATIVE_LABELS) if config.comparison is distribution.ComparisonMode.RELATIVE else {}
 
 
 def baseline_text(point: SetupPoint, measure: Measure) -> str:
@@ -1021,8 +1013,8 @@ def baseline_text(point: SetupPoint, measure: Measure) -> str:
     return f"{ratio:.0f}x" if ratio >= 10.0 else f"{ratio:.1f}x"
 
 
-#: The success row's labelled rates: none, half, all of the kernels served.
-SUCCESS_TICKS: tuple[float, ...] = (0.0, 0.5, 1.0)
+#: The success row's labelled rates: the one rate module's ticks, in fractions of the kernels served.
+SUCCESS_TICKS: tuple[float, ...] = tuple(value / 100.0 for value in rate_row.RATE_TICKS)
 
 
 def success_rate(solved: int, served: int) -> float:
@@ -1112,11 +1104,11 @@ def panel_rows(
     frame: pd.DataFrame | dict[str, pd.DataFrame],
     over: population.KernelPolicy,
     card: cost_models.CostModel | None = None,
-    mode: Mode = Mode.ABSOLUTE,
+    comparison: distribution.ComparisonMode = distribution.ComparisonMode.ABSOLUTE,
 ) -> list[SetupRow]:
-    """A panel's drawn categories (:func:`relative_rows` in relative ``mode``); none for a STUB panel."""
+    """A panel's drawn categories (:func:`relative_rows` in relative ``comparison``); none for a STUB panel."""
     if isinstance(frame, pd.DataFrame) and not frame.empty:
-        return relative_rows(frame, over, card) if mode is Mode.RELATIVE else setup_rows(frame, over, card)
+        return relative_rows(frame, over, card) if comparison is distribution.ComparisonMode.RELATIVE else setup_rows(frame, over, card)
     return []
 
 
@@ -1150,7 +1142,7 @@ def dot_columns(
     over: population.KernelPolicy = SPEEDUP_OVER,
     pending: Sequence[str] = (),
     card: cost_models.CostModel | None = None,
-    mode: Mode = Mode.ABSOLUTE,
+    comparison: distribution.ComparisonMode = distribution.ComparisonMode.ABSOLUTE,
 ) -> list[DotColumn]:
     """Each panel of a joined row reduced to its own :class:`DotColumn`. ``pending[i]`` names, comma
     separated, the models panel ``i`` keeps an empty category for (:func:`pending_rows`)."""
@@ -1158,7 +1150,7 @@ def dot_columns(
     for index, (title, treatment, stats, frame) in enumerate(panels):
         key = str(treatment if isinstance(treatment, str) else (flat_treatments(treatment) or [""])[0])
         table = stats if isinstance(stats, pd.DataFrame) else pd.concat(stats.values(), ignore_index=True)
-        rows = panel_rows(frame, over, card, mode)
+        rows = panel_rows(frame, over, card, comparison)
         named = comma_list(str(nth(placeholders, index)))
         stub_leg = named[0] if named and not rows else ""
         rows = placeholder_rows(rows, named) if rows else rows
@@ -1239,15 +1231,23 @@ def comparator_table(comparators: Sequence[Comparator]) -> pd.DataFrame:
 
 
 def comparator_shapes(names: Sequence[str]) -> dict[str, str]:
-    """Each comparator's shape, keyed by FRAMEWORK: its registered optimizer shape unless a packet or the control
-    wears it, else the first free registry marker (``frameworks`` order). Stable across figures, never shared."""
+    """Each comparator's shape, keyed by FRAMEWORK: its registered optimizer shape, else the first free registry
+    marker. A shape already worn by the control, a packet or another comparator is refused by name."""
     taken: list[object] = [CONTROL_MARKER, *(palette.packet_marker(key) for key in palette.hue_order("packets"))]
     shapes: dict[str, str] = {}
     optimizers = study_tags.order("optimizers")
     for name in palette.in_order([study_tags.canonical("frameworks", name) for name in names], "frameworks"):
         own = palette.marker(name) if study_tags.canonical("optimizers", name) in optimizers else None
         free = [shape for shape in palette.markers() if shape not in taken]
-        shape = own if own is not None and own not in taken else (free[0] if free else CONTROL_MARKER)
+        if own is not None and own not in taken:
+            shape = own
+        elif free:
+            shape = free[0]
+        else:
+            raise rules.FigureInputError(f"no distinct shape left for comparator {name!r}")
+        if shape in taken:
+            raise rules.FigureInputError(f"comparator {name!r} was assigned the taken shape {shape!r}")
+        taken.append(shape)
         shapes[name] = shape
         taken.append(shape)
     return shapes
@@ -1289,29 +1289,14 @@ def with_comparators(columns: Sequence[DotColumn], comparators: Sequence[Sequenc
     return placed
 
 
-#: Short category names for the X ticks (the legend carries the full name).
-SHORT_NAMES: dict[str, str] = {
-    "qwen38": "Qwen",
-    "oss120b": "OSS",
-    "kimi27sglang": "Kimi",
-    "dace_cpu_canon": "DaCe+CPF",
-    "dace_gpu_canon": "DaCe+CPF",
-    "dace_cpu_parallel": "DaCe+AOpt",
-    "pluto": "Pluto",
-    "ppcg_hip": "PPCG",
-}
-
-
 def nth_list(values: Sequence[Sequence[Comparator]], index: int) -> Sequence[Comparator]:
     """``values[index]``, or none past the end: the comparator list may stop short of the row."""
     return values[index] if index < len(values) else ()
 
 
 def comparator_short_name(name: str) -> str:
-    """A comparator's key text: its short name where it has one (``PPCG``; the caption says it is
-    CUDA through hipify), else its ``frameworks`` name."""
-    resolved = study_tags.canonical("frameworks", name)
-    return SHORT_NAMES.get(resolved, study_tags.framework_name(resolved))
+    """A comparator's key text, in the registry's own spelling: no figure-local short-name table."""
+    return study_tags.framework_name(study_tags.canonical("frameworks", name))
 
 
 def first_per_label(handles: Sequence[Line2D]) -> list[Line2D]:

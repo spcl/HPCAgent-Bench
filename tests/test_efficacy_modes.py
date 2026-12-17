@@ -5,16 +5,24 @@
 import dataclasses
 import math
 import pathlib
+import types
 
 import matplotlib.pyplot as plt
 import pandas as pd
 import pytest
-from matplotlib.collections import PathCollection, PolyCollection
 
 from hpcagent_bench import config
-from hpcagent_bench.stats import labels, summary
-from hpcagent_bench.stats.figures import efficacy, marks
+from hpcagent_bench.stats import distribution, labels, rules, summary
+from hpcagent_bench.stats.figures import efficacy
+from hpcagent_bench.stats.figures.efficacy import draw as _efficacy_draw
+from hpcagent_bench.stats.figures.efficacy import layout as _efficacy_layout
+from hpcagent_bench.stats.figures.efficacy import reduce as _efficacy_reduce
 from tests import test_plot_score_change as fixtures
+
+# The facade is deliberately narrow; these tests reach into the three layers it is built from.
+efficacy_figures = types.SimpleNamespace(
+    **{**vars(_efficacy_reduce), **vars(_efficacy_layout), **vars(_efficacy_draw)}
+)
 
 
 @pytest.fixture(autouse=True)
@@ -39,56 +47,59 @@ def pair(control_speedup: float, treated_speedup: float, control_tokens: float, 
 
 
 def test_relative_rows_put_the_control_at_one_and_keep_its_absolute_level() -> None:
-    (row,) = efficacy.relative_rows(pair(2.0, 4.0, 100e3, 50e3))
+    (row,) = efficacy_figures.relative_rows(pair(2.0, 4.0, 100e3, 50e3))
     assert row.control.x == row.control.y == 0.0
     assert 2.0**row.treated.x == pytest.approx(2.0)
     assert 2.0**row.treated.y == pytest.approx(0.5)
     assert row.baseline is not None
-    assert efficacy.baseline_text(row.baseline, efficacy.Measure.SPEEDUP) == "2.0x"
-    assert efficacy.baseline_text(row.baseline, efficacy.Measure.COST) == f"{row.baseline.y / 1e3:.0f}K"
+    assert efficacy_figures.baseline_text(row.baseline, efficacy_figures.Measure.SPEEDUP) == "2.0x"
+    assert efficacy_figures.baseline_text(row.baseline, efficacy_figures.Measure.COST) == f"{row.baseline.y / 1e3:.0f}K"
 
 
 @pytest.mark.parametrize(("tokens", "text"), [(1.15e6, "1.15M"), (820e3, "820K"), (math.nan, "")])
 def test_the_band_prints_tokens_in_thousands_or_millions(tokens: float, text: str) -> None:
-    point = dataclasses.replace(efficacy.UNCHANGED_POINT, y=tokens)
-    assert efficacy.baseline_text(point, efficacy.Measure.COST) == text
+    point = dataclasses.replace(efficacy_figures.UNCHANGED_POINT, y=tokens)
+    assert efficacy_figures.baseline_text(point, efficacy_figures.Measure.COST) == text
 
 
-@pytest.mark.parametrize("base", [efficacy.DEFAULT_CONFIG, efficacy.PAPER_CONFIG], ids=["author", "print"])
+@pytest.mark.parametrize("base", [efficacy_figures.DEFAULT_CONFIG, efficacy_figures.PAPER_CONFIG], ids=["author", "print"])
 def test_relative_mode_draws_one_mark_per_column_and_the_baseline_band(
-    tmp_path: pathlib.Path, base: efficacy.FigureConfig
+    tmp_path: pathlib.Path, base: efficacy_figures.FigureConfig
 ) -> None:
     """At print size ``style.save`` refuses any text outside the print range, the band's label included."""
     frame = pair(2.0, 4.0, 100e3, 50e3)
     stats = fixtures.plot.points(frame[~frame.skills], frame[frame.skills])
-    config = dataclasses.replace(base, mode=marks.Mode.RELATIVE)
-    out = efficacy.figure_dot_row([("Blind", "no-score", stats, frame)], tmp_path / "dots.pdf", config=config)
+    config = dataclasses.replace(base, comparison=distribution.ComparisonMode.RELATIVE)
+    out = efficacy_figures.figure_dot_row([("Blind", "no-score", stats, frame)], tmp_path / "dots.pdf", config=config)
     assert pathlib.Path(out).with_suffix(".pdf").exists()
 
 
-def test_relative_token_changes_stay_scatter_under_the_violin_default() -> None:
-    """The ratio of means is not the location of the differently distributed per-kernel token ratios."""
+def test_a_relative_cost_change_has_no_per_kernel_samples_to_draw() -> None:
+    """A relative token cost is a ratio of arithmetic means, not a location for per-kernel token ratios."""
     frame = fixtures.one_setup_raw(off_tokens=1000.0, on_tokens=500.0)
-    (row,) = efficacy.relative_rows(frame)
-    series = efficacy.reduce_pair(*efficacy.skill_halves(frame))
+    (row,) = efficacy_figures.relative_rows(frame)
+    series = efficacy_figures.reduce_pair(*efficacy_figures.skill_halves(frame))
     assert series is not None
     assert row.treated.y == pytest.approx(math.log2(series.y))
     assert row.treated.y_samples == ()
-    fig, ax = plt.subplots()
-    config = dataclasses.replace(efficacy.DEFAULT_CONFIG, mode=marks.Mode.RELATIVE, mark=marks.Mark.VIOLIN)
-    efficacy.draw_measure_row(ax, [row], efficacy.Measure.COST, "s", {}, config)
-    assert not [collection for collection in ax.collections if isinstance(collection, PolyCollection)]
-    offsets = [
-        tuple(offset)
-        for collection in ax.collections
-        if isinstance(collection, PathCollection)
-        for offset in collection.get_offsets()
-    ]
-    assert offsets == [(0.0, row.treated.y), (0.0, row.treated.y)]  # the marker and its white underlay
+
+
+def test_a_relative_cost_under_a_violin_body_is_refused() -> None:
+    """No silent rewrite to scatter: a violin over per-kernel token ratios would misstate a ratio of means."""
+    frame = fixtures.one_setup_raw(off_tokens=1000.0, on_tokens=500.0)
+    (row,) = efficacy_figures.relative_rows(frame)
+    row = dataclasses.replace(row, treated=dataclasses.replace(row.treated, y_samples=(1.0, 2.0, 3.0)))
+    unused_fig, ax = plt.subplots()
+    config = dataclasses.replace(
+        efficacy_figures.DEFAULT_CONFIG, comparison=distribution.ComparisonMode.RELATIVE,
+        body=distribution.Body.VIOLIN,
+    )
+    with pytest.raises(rules.FigureInputError, match="relative token cost"):
+        efficacy_figures.draw_measure_row(ax, [row], efficacy_figures.Measure.COST, "s", {}, config)
 
 
 def test_a_row_of_stub_columns_draws_with_no_key(tmp_path: pathlib.Path) -> None:
-    out = efficacy.figure_dot_row([("Stub", "cpf-src", pd.DataFrame(), pd.DataFrame())], tmp_path / "dots.pdf")
+    out = efficacy_figures.figure_dot_row([("Stub", "cpf-src", pd.DataFrame(), pd.DataFrame())], tmp_path / "dots.pdf")
     assert pathlib.Path(out).with_suffix(".pdf").exists()
 
 
@@ -104,15 +115,17 @@ def test_a_row_of_stub_columns_draws_with_no_key(tmp_path: pathlib.Path) -> None
     ],
 )
 def test_title_case_keeps_acronyms_names_and_units(text: str, titled: str) -> None:
+    """There is one ``title_case``, in :mod:`labels`; the figure no longer carries a second one."""
     assert labels.title_case(text) == titled
-    assert efficacy.title_case(text) == titled  # the facade still names the one implementation
 
 
-def test_a_packet_column_finds_its_language_verdict() -> None:
-    """The test table names a column by language; the figure's column also names the packet it delivered."""
-    row = efficacy.SetupRow("qwen38", "C +lang-skills", "#000000", efficacy.UNCHANGED_POINT, efficacy.UNCHANGED_POINT)
-    assert efficacy.verdicts_of({("qwen38", "C"): (True, False)}, row) == (True, False)
-    assert efficacy.verdicts_of({("qwen38", "C +lang-skills"): (False, True)}, row) == (False, True)
+def test_a_verdict_is_looked_up_at_its_exact_canonical_key() -> None:
+    """A table naming another column is not this row's verdict: no `` +``-suffix guessing."""
+    row = efficacy_figures.SetupRow(
+        "qwen38", "C +lang-skills", "#000000", efficacy_figures.UNCHANGED_POINT, efficacy_figures.UNCHANGED_POINT
+    )
+    assert efficacy_figures.verdicts_of({("qwen38", "C +lang-skills"): (False, True)}, row) == (False, True)
+    assert efficacy_figures.verdicts_of({("qwen38", "C"): (True, False)}, row) == (False, False)
 
 
 @pytest.mark.parametrize(
@@ -132,12 +145,12 @@ def test_the_key_columns_pad_and_count_per_group(
     sizes: tuple[int, ...], width: int, ncol: int, labels: list[str]
 ) -> None:
     groups = [[fixtures.plt.Line2D([], [], label=f"g{g}-{i}") for i in range(size)] for g, size in enumerate(sizes)]
-    flat, got_ncol = efficacy.key_columns(groups, width)
+    flat, got_ncol = efficacy_figures.key_columns(groups, width)
     assert got_ncol == ncol
     assert [handle.get_label() for handle in flat] == labels
 
 
 def test_two_line_fold_shortens_the_longest_line() -> None:
-    assert efficacy.two_line_fold("Solved Rate") == "Solved\nRate"
-    assert efficacy.two_line_fold("Speedup") == "Speedup"
-    assert max(map(len, efficacy.two_line_fold("Speedup Change").splitlines())) == len("Speedup")
+    assert efficacy_figures.two_line_fold("Solved Rate") == "Solved\nRate"
+    assert efficacy_figures.two_line_fold("Speedup") == "Speedup"
+    assert max(map(len, efficacy_figures.two_line_fold("Speedup Change").splitlines())) == len("Speedup")

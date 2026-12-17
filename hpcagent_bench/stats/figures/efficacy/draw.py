@@ -18,7 +18,7 @@ from matplotlib.transforms import blended_transform_factory
 
 from hpcagent_bench import packets, study_tags
 from hpcagent_bench.stats import cost as cost_models
-from hpcagent_bench.stats import palette, population, style
+from hpcagent_bench.stats import distribution, palette, population, rate_row, rules, style
 from hpcagent_bench.stats.figures.efficacy.layout import (
     BASELINE_BAND_FRACTION,
     BASELINE_BAND_TYPE,
@@ -112,7 +112,7 @@ from hpcagent_bench.stats.figures.efficacy.reduce import (
     drawn_symbols,
     interval_note,
 )
-from hpcagent_bench.stats.figures.marks import Estimate, IntervalStyle, Mark, Mode, draw_estimate
+from hpcagent_bench.stats.figures.marks import Estimate, IntervalStyle, draw_estimate
 from hpcagent_bench.study_tags import Marker
 
 __all__ = [
@@ -216,7 +216,7 @@ def control_legend_mark(
     """The hollow control's one legend row; its text covers every treatment the FIGURE reads against this control
     (``control_over``), unless ``control_name`` overrides it."""
     name = f"Baseline ({control_name or packets.control_label(list(control_over))})"
-    if config.mode is Mode.RELATIVE:
+    if config.comparison is distribution.ComparisonMode.RELATIVE:
         # The control is the 1x line and, on the solved row, a dash: its key swatch is the dash.
         return Line2D(
             [], [], marker="_", linestyle="none", color=palette.control_color(), markeredgewidth=2.0,
@@ -487,7 +487,7 @@ def draw_measure_row(
 ) -> None:
     """ONE measure over the shared categorical X: per category the no-packet setup HOLLOW and the packet setup
     FILLED, dodged apart, each with its 95% interval (the success row: :func:`draw_success_row`)."""
-    relative = config.mode is Mode.RELATIVE
+    relative = config.comparison is distribution.ComparisonMode.RELATIVE
     # The token row is a count in absolute mode; in relative mode it is a change, on the speedup's own log2 axis.
     count = measure is Measure.COST and not relative
     draw_pending(ax, rows, config)
@@ -523,7 +523,7 @@ def setup_marks(
     mark, centred."""
     if row.comparator:
         return ((row.treated, True, 0.0, row.shape, row.colour),)
-    if config.mode is Mode.RELATIVE:
+    if config.comparison is distribution.ComparisonMode.RELATIVE:
         # The control IS the 1x line: only the change is a mark.
         return ((row.treated, True, 0.0, row.shape or shape, row.colour),)
     return (
@@ -536,29 +536,32 @@ def draw_setup(
     ax: Axes, x: float, point: SetupPoint, measure: Measure, bounds: tuple[float, float],
     mark: tuple[bool, Marker, str], config: FigureConfig,
 ) -> tuple[list[float], float]:  # fmt: skip
-    """One setup's estimate (``mark`` = filled, shape, colour) drawn as ``config.mark`` and, over enough kernels,
+    """One setup's estimate (``mark`` = filled, shape, colour) drawn as ``config.body`` and, over enough kernels,
     its interval. Returns the values the axis has to hold and the interval's drawn top (NaN when none is drawn)."""
     filled, shape, colour = mark
     value, low, high = measure_value(point, measure)
-    relative_cost = config.mode is Mode.RELATIVE and measure is Measure.COST
-    selected_mark = Mark.SCATTER if relative_cost and config.mark is Mark.VIOLIN else config.mark
+    relative_cost = config.comparison is distribution.ComparisonMode.RELATIVE and measure is Measure.COST
+    if relative_cost and config.body is distribution.Body.VIOLIN and measure_samples(point, measure):
+        raise rules.FigureInputError(
+            "a relative token cost is a ratio of arithmetic means, not a location for the per-kernel token "
+            "ratios; a violin would misstate it. Draw the cost row with Body.POINT or Body.BOX"
+        )
+    selected_body = config.body
     samples = () if relative_cost else measure_samples(point, measure)
     if interval_kernels(point, measure) < config.min_interval_kernels:
         low, high = math.nan, math.nan
     line = IntervalStyle(config.interval_width, config.cost_linestyle if measure is Measure.COST else "-",
                          config.interval_cap_pt)  # fmt: skip
     # A bar stands on the row's reference: 1x (log2 0) on a ratio row, the interval floor on a token count row.
-    count = measure is Measure.COST and config.mode is Mode.ABSOLUTE
+    count = measure is Measure.COST and config.comparison is distribution.ComparisonMode.ABSOLUTE
     base = bounds[0] if count and math.isfinite(bounds[0]) else 0.0
     low, high = draw_estimate(
-        ax, Estimate(x, value, low, high, samples), palette.Look(colour, shape), filled, selected_mark, line,
+        ax, Estimate(x, value, low, high, samples), palette.Look(colour, shape), filled, selected_body, line,
         bounds=bounds, size=config.mark_size, width=config.bar_width, base=base, log10=count,
     )  # fmt: skip
     held = [v for v in (value, low, high) if math.isfinite(v)]
-    if selected_mark is Mark.VIOLIN:
+    if selected_body is distribution.Body.VIOLIN:
         held.extend(sample for sample in samples if math.isfinite(sample) and (not count or sample > 0.0))
-    if selected_mark is Mark.BAR and count and math.isfinite(value):
-        held.append(base)
     return held, high
 
 
@@ -584,7 +587,7 @@ def draw_measure_marks(
     """Every category's two setups, the faint link between them, its arrow and its star; returns the
     values the Y axis has to hold."""
     span: list[float] = []
-    relative = config.mode is Mode.RELATIVE
+    relative = config.comparison is distribution.ComparisonMode.RELATIVE
     bounds = interval_bounds(
         [measure_value(point, measure)[0] for row in rows for point in (row.control, row.treated)],
         measure is Measure.COST and not relative, config,
@@ -719,7 +722,7 @@ def draw_success_row(
                 ax, x + dodge, success_rate(point.solved, point.served), colour, mark, filled,
                 size=config.mark_size, clip=False,
             )  # fmt: skip
-        relative = config.mode is Mode.RELATIVE
+        relative = config.comparison is distribution.ComparisonMode.RELATIVE
         if relative and not row.comparator and row.control.served:
             # The control's own rate: a short dash in its lighter shade under the change mark, not a second mark.
             ax.hlines(
@@ -730,7 +733,7 @@ def draw_success_row(
             rate = success_rate(row.treated.solved, row.treated.served)
             draw_verdict(ax, x if relative else x + config.dodge, rate, mark, config)
     ax.set_yticks(SUCCESS_TICKS)
-    ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{100.0 * value:.0f}%"))
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: rate_row.rate_label(value)))
     minor_grid(ax, "y", style.MinorKind.COUNT, config)
     ax.yaxis.set_minor_locator(MultipleLocator(0.25))
     # The dashed rule marks 100%; the headroom above it keeps the rule off the frame.
@@ -824,7 +827,7 @@ def figure_setup_dots(
     import matplotlib.pyplot as plt
 
     style.apply()
-    rows = relative_rows(frame, over, card) if config.mode is Mode.RELATIVE else setup_rows(frame, over, card)
+    rows = relative_rows(frame, over, card) if config.comparison is distribution.ComparisonMode.RELATIVE else setup_rows(frame, over, card)
     if not rows:
         raise ValueError("no (model, leg) pair draws a point")
     texts = {**MEASURE_LABELS, **mode_labels(config), **(labels or {})}
@@ -869,6 +872,11 @@ def figure_setup_dots(
     )  # fmt: skip
     stagger_crowded_ticks(fig, axes[-1], config)
     even_row_labels(axes[:, 0], config)
+    return save_figure(fig, out, config)
+
+
+def save_figure(fig: Figure, out: pathlib.Path, config: FigureConfig) -> pathlib.Path:
+    """The figure's one save: the deterministic writer reads formats, dpi and previews from ``plotting.output``."""
     return style.save(fig, out.with_suffix(""), fixed=True, print_size=config.type_ == PAPER_CONFIG.type_)
 
 
@@ -1054,10 +1062,10 @@ def figure_dot_row(
     style.apply()
     columns = dot_columns(
         panels, references, control_names, differences, placeholders, over, pending,
-        card, config.mode,
+        card, config.comparison,
     )  # fmt: skip
     # A comparator (a compiler) has no no-packet control to be relative to: relative mode draws LLM pairs only.
-    columns = with_comparators(columns, comparators) if config.mode is Mode.ABSOLUTE else columns
+    columns = with_comparators(columns, comparators) if config.comparison is distribution.ComparisonMode.ABSOLUTE else columns
     texts = {**MEASURE_LABELS, Measure.SPEEDUP: speedup_row_label(over), **mode_labels(config), **(labels or {})}
     rows_config = measure_row_config(config, row_height_in)
     title_band = text_band(config.type_.title_pt, 2)
@@ -1092,7 +1100,7 @@ def figure_dot_row(
     legend_in = fit_legend(fig, groups, config)
     fit_canvas(fig, axes, row_width_in, data_height, legend_in)
     even_row_labels(np.asarray(axes).ravel(), config)
-    return style.save(fig, out.with_suffix(""), fixed=True, print_size=config.type_ == PAPER_CONFIG.type_)
+    return save_figure(fig, out, config)
 
 
 def draw_grid_rows(
