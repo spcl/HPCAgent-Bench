@@ -1,18 +1,15 @@
 # syntax=docker/dockerfile:1
 # SGLang inference on AMD (MI300A gfx942 / MI250X gfx90a), one portable image; serves qwen38 and kimi.
-# Ubuntu 24.04 (glibc 2.39) is required for the host Slingshot stack (glibc 2.38); base pinned by digest.
-# ROCm 7.2.4/torch 2.10 differs from judge images (7.2.0/2.9.1); inference is a separate container.
-# Build context is repository root: containers/images/build.sh sglang.
 ARG BASE_IMAGE=docker.io/lmsysorg/sglang-rocm:v0.5.20-rocm724-mi30x-20260926\
 @sha256:a964345c1089a9bbabc0894e6c4ebfddb6c80a695b6bb4c904f4c680db953c80
 
-# No fabric software is built or shipped: CE netstack hooks supply libfabric/libcxi/RCCL plugin; gates enforce it.
+# No fabric software is built or shipped
 FROM ${BASE_IMAGE} AS final
 USER root
 
 ARG BASE_IMAGE
-# The registry reference, not whatever FROM resolved to: a cache hit rewrites BASE_IMAGE to a
-# local dir: path, and that must not become the published base.name.
+# The registry reference, not whatever FROM resolved to: a cache hit rewrites BASE_IMAGE to a local dir: path, and that
+# must not become the published base.name.
 ARG BASE_IMAGE_REF="${BASE_IMAGE}"
 LABEL org.opencontainers.image.title="hpcagent-bench-sglang" \
       org.opencontainers.image.description="SGLang inference for MI300A: ROCm 7.2.4, host-supplied fabric, pinned flydsl" \
@@ -59,8 +56,8 @@ RUN /opt/venv/bin/python3 -c "import cupy, flydsl; \
     assert flydsl.__file__.startswith('/opt/'), flydsl.__file__; \
     print('self-contained: cupy', cupy.__version__, '| flydsl', flydsl.__version__)"
 
-# Rebuild sgl_kernel common_ops for every ROCM_ARCH (base is gfx942-only; gfx90a faults otherwise);
-# setup_rocm.py takes one arch, so five asserted edits below teach it the ;-list.
+# Rebuild sgl_kernel common_ops for every ROCM_ARCH (base is gfx942-only; gfx90a faults otherwise); setup_rocm.py takes
+# one arch, so five asserted edits below teach it the ;-list.
 RUN /opt/venv/bin/python3 <<'PY'
 import pathlib
 import sys
@@ -117,8 +114,8 @@ RUN set -eux; \
     cp /opt/moe-configs/E=*.json "${d}/triton_3_7_0/"; \
     ls "${d}/triton_3_7_0/"
 
-# aiter JIT prebuild: import needs a GPU (/dev/kfd) and AITER_JIT_DIR stays inside the image; only the build
-# GPU's arch is prebuilt (gfx90a JITs its own modules into the host cache).
+# aiter JIT prebuild: import needs a GPU (/dev/kfd) and AITER_JIT_DIR stays inside the image; only the build GPU's arch
+# is prebuilt (gfx90a JITs its own modules into the host cache).
 ENV AITER_JIT_DIR=/opt/aiter-jit \
     AITER_ROOT_DIR=/opt/aiter-root
 RUN mkdir -p /opt/aiter-jit /opt/aiter-root /tmp/aiter-home
@@ -265,8 +262,8 @@ RUN set -eux; \
 # aiter's fused_qk_norm_rope kernel casts __half while PyTorch sets -D__HIP_NO_HALF_*; hipcc appends -U to undo it.
 ENV HIPCC_COMPILE_FLAGS_APPEND="-U__HIP_NO_HALF_CONVERSIONS__ -U__HIP_NO_HALF_OPERATORS__"
 
-# Serving ENV restated under the digest; no transport vars (netstack hook supplies fabric; global FI_PROVIDER breaks MPI).
-# Setups must pass both --reasoning-parser and --tool-call-parser; --mem-fraction-static is node-wide on APU.
+# Serving ENV restated under the digest; no transport vars (netstack hook supplies fabric; global FI_PROVIDER breaks
+# MPI).
 ENV HSA_ENABLE_IPC_MODE_LEGACY=1 \
     SAFETENSORS_FAST_GPU=1 \
     HIP_FORCE_DEV_KERNARG=1 \
