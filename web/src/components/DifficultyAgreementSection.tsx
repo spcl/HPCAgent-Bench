@@ -30,24 +30,19 @@ export function DifficultyAgreementSection({ tracks }: { tracks: TrackMeta[] }) 
   return (
     <Section
       id="difficulty"
+      band
       eyebrow="Cross-Track Agreement · Section 4.3"
       title="How similarly do models rank kernel difficulty?"
-      lead="Between-model agreement is strongest on LLR, weaker on Scientific Computing, and most variable on Machine Learning."
+      lead="Pairwise Spearman rank-correlation ranges between models: strongest on LLR, weaker on Scientific Computing, and most variable on Machine Learning."
       wide={false}
     >
-      <figure className="mx-auto mt-8 max-w-3xl border border-rule bg-surface p-5 sm:p-7">
-        <figcaption className="mb-6">
-          <h3 className="text-lg font-bold text-ink">Which kernels do models find difficult?</h3>
-          <p className="mt-1 text-sm leading-relaxed text-stone-600">
-            Each interval shows the range of pairwise Spearman rank correlations between models.
-          </p>
-        </figcaption>
-        <div className="space-y-5">
+      <figure className="mx-auto mt-6 max-w-3xl border border-rule bg-white p-5 sm:p-6">
+        <div className="space-y-4">
           {tracks.map((t) => (
             <CorrelationBar key={t.id} t={t} />
           ))}
         </div>
-        <div className="font-mono-num mt-5 flex justify-between gap-3 border-t border-rule pt-3 text-sm text-stone-600" aria-hidden="true">
+        <div className="font-mono-num mt-4 flex justify-between gap-3 border-t border-rule pt-3 text-xs text-stone-600" aria-hidden="true">
           <span>0.00 · different ordering</span>
           <span>1.00 · same ordering</span>
         </div>

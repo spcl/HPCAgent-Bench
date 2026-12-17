@@ -14,6 +14,7 @@ export function Hero({ corpusKernels }: { corpusKernels: number }) {
         <div className="hero-actions">
           <a href="#scores" className="button button-primary">Explore agent scores</a>
           <a href="#protocol" className="button button-secondary">Read the protocol</a>
+          <a href="#quickstart" className="button button-secondary">Quickstart</a>
         </div>
         <BenchmarkOverview corpusKernels={corpusKernels} />
       </div>
