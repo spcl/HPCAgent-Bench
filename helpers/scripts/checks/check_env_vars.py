@@ -251,13 +251,11 @@ def main(argv: list[str] | None = None) -> int:
         file=sys.stderr,
     )
     print(
-        f"python, hpcagent_bench/ + agent/ (the F10 scope): {len(scoped_py)} distinct, {scoped_project} project"
-        " (the F10 scan said 164 distinct / 127 project)",
+        f"python, hpcagent_bench/ + agent/ (the F10 scope): {len(scoped_py)} distinct, {scoped_project} project",
         file=sys.stderr,
     )
     print(
-        f"shell, whole tree: {len(sh_counts)} distinct ${{NAME}}, {shell_project} project-shaped"
-        " (the F10 scan said 462, an upper bound over locals)",
+        f"shell, whole tree: {len(sh_counts)} distinct ${{NAME}}, {shell_project} project-shaped",
         file=sys.stderr,
     )
     print(

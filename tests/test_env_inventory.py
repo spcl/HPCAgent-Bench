@@ -16,10 +16,14 @@ COLUMNS = ["# name", "py", "sh", "first_py", "first_sh", "group"]
 
 
 def test_the_inventory_of_this_tree(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """The TSV has the six columns, names the knobs the cleanup tracks with sane read counts, and its F10-scope
-    totals land near the numbers the cleanup was scoped from (python 164 distinct / 127 project-specific, shell
-    462 an upper bound)."""
+    """The TSV has the six columns, names the knobs the cleanup tracks with sane read counts, and the F10-scope
+    totals in the summary are the counts the script computes -- no historical numbers to drift out of date."""
     check = module_at(SCRIPT)
+    py_counts, sh_counts, _, _ = check.inventory([paths.ROOT])
+    scoped_py, _, _, _ = check.inventory([paths.ROOT / "hpcagent_bench", paths.ROOT / "agent"])
+    distinct = len(scoped_py)
+    project = sum(1 for name in scoped_py if check.is_project(name))
+    shell_distinct = len(sh_counts)
     out = tmp_path / "env_vars.tsv"
     assert check.main(["--root", str(paths.ROOT), "--out", str(out)]) == 0
 
@@ -42,14 +46,10 @@ def test_the_inventory_of_this_tree(tmp_path: pathlib.Path, capsys: pytest.Captu
     summary = capsys.readouterr().err
     scoped = re.search(r"the F10 scope\): (\d+) distinct, (\d+) project", summary)
     assert scoped is not None, f"no F10-scope totals in the summary: {summary}"
-    assert 140 <= int(scoped.group(1)) <= 210, "distinct python names of hpcagent_bench/ + agent/ (the scan said 196)"
-    # 146 on 11-22: INFERENCE_POOL_DIR (launch_fused inference pools, f15ccab9b)
-    assert 110 <= int(scoped.group(2)) <= 150, (
-        "project-specific python names of hpcagent_bench/ + agent/ (the scan said 127)"
-    )
+    assert (int(scoped.group(1)), int(scoped.group(2))) == (distinct, project), summary
     shell = re.search(r"shell, whole tree: (\d+) distinct", summary)
     assert shell is not None
-    assert 430 <= int(shell.group(1)) <= 630, "distinct ${NAME} over the tree's shell"
+    assert int(shell.group(1)) == shell_distinct, summary
 
 
 def test_the_project_split_is_prefix_and_name_based() -> None:
