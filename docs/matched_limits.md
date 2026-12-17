@@ -66,7 +66,7 @@ merge stores them with the episode:
 | `launch` | `episode_launch` | which launch of its (setup, kernel, slot) the episode is, as `owed run` stamped the rerun's problem: 1 + the setup's earlier jobs under the run root that launched it |
 | `previous_launch_result` | `episode_previous_launch_result` | how the episode of the launch before it ended (a `result` name; `none` when it left no record) |
 
-A launch that stamped none (a first run, a `submit.sh` run over a `KERNELS_FILE`, a record from before schema
+A launch that stamped none (a first run, a `submit.sh` run over `run.kernels.file`, a record from before schema
 version 23) leaves `launch` NULL. The extractor then numbers the episodes of one (setup, kernel, slot) in start
 order over the databases it was given and says so: `episode_launch_source` is `derived` (it misses a job whose
 database was not extracted), else `stamped`.

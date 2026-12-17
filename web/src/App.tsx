@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { AAStudySection } from "./components/AAStudySection";
 import { AblationStudySection } from "./components/AblationStudySection";
-import { DifficultyAgreementSection } from "./components/DifficultyAgreementSection";
 import { DocsAndQuickstart } from "./components/DocsAndQuickstart";
 import { EfficacyProtocolSection } from "./components/EfficacyProtocolSection";
 import { Footer } from "./components/Footer";
@@ -32,7 +31,6 @@ export default function App() {
         <EfficacyProtocolSection docsUrl={data.paper.docs_url} />
         <AblationStudySection ablations={data.ablations} docsUrl={data.paper.docs_url} />
         <AAStudySection />
-        <DifficultyAgreementSection tracks={data.tracks} />
         <DocsAndQuickstart paper={data.paper} />
       </main>
       <Footer paper={data.paper} />

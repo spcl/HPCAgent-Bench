@@ -62,6 +62,7 @@ export function DocsAndQuickstart({ paper }: { paper: PaperMeta }) {
   return (
     <Section
       id="quickstart"
+      band
       eyebrow="Documentation & Citation"
       title="Documentation and quickstart"
       lead="Install from PyPI to run a kernel locally. A cluster run is driven by one YAML experiment file: every scheduler, resource, run, and config setting lives in it, and submit.sh launches directly from it."

@@ -8,7 +8,6 @@ const ANCHORS: [string, string][] = [
   ["#protocol", "Protocol"],
   ["#ablations", "Interventions"],
   ["#aa-study", "Variability"],
-  ["#difficulty", "Agreement"],
   ["#quickstart", "Quickstart"],
 ];
 

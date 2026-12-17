@@ -48,7 +48,7 @@ function SpeedRatioFigure({ ratio }: { ratio: number }) {
 
 export function AblationStudySection({ ablations, docsUrl }: { ablations: AblationEntry[]; docsUrl: string }) {
   const [filter, setFilter] = useState<"all" | Verdict>("all");
-  const [viewMode, setViewMode] = useState<"plot" | "table">("table");
+  const [viewMode, setViewMode] = useState<"plot" | "table">("plot");
   const [loadCostChart, setLoadCostChart] = useState(false);
   const costResultsRef = useRef<HTMLDivElement>(null);
   const visible = filter === "all" ? ablations : ablations.filter((ablation) => ablation.verdict === filter);
@@ -73,7 +73,7 @@ export function AblationStudySection({ ablations, docsUrl }: { ablations: Ablati
       title="Keep /score feedback. Performance Toolkit cuts tokens 1.21×."
       aside={
         <div className="segmented-control" role="group" aria-label="Ablation result view">
-          {(["table", "plot"] as const).map((mode) => (
+          {(["plot", "table"] as const).map((mode) => (
             <button key={mode} type="button" aria-pressed={viewMode === mode} onClick={() => setViewMode(mode)}>
               {mode === "plot" ? "Forest plot" : "Exact values"}
             </button>

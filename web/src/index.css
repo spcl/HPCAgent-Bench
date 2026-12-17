@@ -150,6 +150,36 @@
   background: var(--color-surface);
 }
 
+/* Syntax tokens inside CopyBlock (all >= 4.5:1 on #ffffff). */
+.tok-comment {
+  color: #5c6d7e;
+  font-style: italic;
+}
+
+.tok-key,
+.tok-cmd {
+  color: #154e82;
+  font-weight: 700;
+}
+
+.tok-flag {
+  color: #364f6b;
+  font-weight: 600;
+}
+
+.tok-string {
+  color: #0e635a;
+}
+
+.tok-number {
+  color: #9c4a12;
+  font-weight: 600;
+}
+
+.tok-punct {
+  color: #637787;
+}
+
 .guide-card {
   box-shadow: 0 1px 2px rgb(23 33 43 / 4%);
 }
