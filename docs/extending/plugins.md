@@ -61,6 +61,9 @@ first. `plugins/autokernel` is the small example; tactics (`dace-tactics` on PyP
 
 ## Layout
 
+The `plugin.yaml` keys are exactly `Manifest.model_fields` (`hpcagent_agent.plugins.Manifest`); an unknown key is
+refused, and the nested `packets`, `phases` and `flavors` blocks are validated by field and key when the file is read.
+
 ```
 my_plugin/
   plugin.yaml              # everything the plugin declares: phases, packets, flavors, harnesses, overrides,
@@ -561,10 +564,25 @@ A canon-sweep row keeps no record: a flavor runs as an optimizer, which no deter
 | a pins file | an experiment YAML's `plugins` key names it; `submit.sh` checks each pin out and stages its folder into every setup ([Pinning a plugin for a study](#pinning-a-plugin-for-a-study)) |
 | an installed package | `[project.entry-points."hpcagent_bench.plugins"] name = "package.with.the.plugin"`; read where the package is installed (a judge run outside the cluster launcher); on the cluster, pin it in the experiment's pins file |
 
+The precedence is one list, not a set of overrides:
+
+| In order | Source | Rule |
+|---|---|---|
+| 1 | `HPCAGENT_BENCH_PLUGIN_DIRS` (launcher's resolved list) | used as-is; no other source is read |
+| 2 | shipped `plugins/` (in the wheel: `hpcagent_bench/plugins/`) | always included |
+| 3 | `HPCAGENT_BENCH_USER_PLUGIN_DIRS` | a plugin folder, or a folder of plugin folders; a named path with no `plugin.yaml` is an error naming it |
+| 4 | entry points | an installed plugin whose name a folder plugin with an `install` block already declares is dropped; the same name without that block is a clash and refused |
+
+A name, skill page, subagent or `overrides.<tool>` that two plugins ship is a clash and **refused** (`find()`), not
+first- or last-wins. `plugins check` prints every folder entry it skipped, so an empty or misspelled folder cannot
+look like "plugins are fine". Tool fragments (`tools/<stem>.md`) are the one documented exception: a built-in stem
+wins, and among plugins the first in the list wins, so adding a plugin never changes a built-in tool's prompt text.
+
 The cluster launcher binds every plugin folder read-only into every role's container at
-`/opt/hpcagent-bench-plugins/<folder>` and exports the list as `HPCAGENT_BENCH_PLUGIN_DIRS`, so the agent serves the
-tools and the judge the routes of the same plugins. `python -m hpcagent_bench.plugins roots` prints what a process
-finds.
+`/opt/hpcagent-bench-plugins/<manifest name>` and exports the list as `HPCAGENT_BENCH_PLUGIN_DIRS`, so the agent serves
+the tools and the judge the routes of the same plugins. The binds and the launch venv both come from the one resolver
+(`python -m hpcagent_bench.plugins entries --mount /opt/hpcagent-bench-plugins`, the same command in
+`hpcagent_agent.plugins` for the agent image); `python -m hpcagent_bench.plugins roots` prints what a process finds.
 
 ## Installing a plugin's package
 
@@ -587,13 +605,15 @@ the pins the benchmark owns, and a plugin's own pin of `hpcagent_bench` must not
 On the cluster the launcher binds a plugin's `root` (not only its folder) for each role that runs its install; an agent
 of a judge-only plugin gets the folder alone, so the rest of the repository stays out of its reach. Each image's launch
 venv runs the install per role (`python -m hpcagent_agent.plugins install --role <role>`, from
-`containers/images/lib/launch_venv.sh`) right after its `uv sync`. The plugins' sources are part of that venv's cache
-key (`python -m hpcagent_bench.plugins fingerprint`), so a changed plugin gets a fresh venv.
+`containers/images/lib/launch_venv.sh`) right after its `uv sync`. The plugins' mounted sources are part of that
+venv's cache key (the hook hashes the files under `/opt/hpcagent-bench-plugins`), so a changed plugin gets a fresh
+venv.
 
 A results row (`setups.plugins`) records each plugin its setup uses as `name:<digest>`: the plugins that declare a
-packet the setup reaches, its harness or the flavor it runs, and every plugin with a `hooks` `job_init` (it runs on
-the node of every setup). A plugin the setup does not use is not recorded, so adding or editing one changes no other
-setup's row. The digest is the sha256 of the plugin folder's files, without what an install copy leaves out (`.git`, `.venv`, `__pycache__`, and a top-level `build`, `dist` and `*.egg-info`), plus `+<commit>` of an
+packet the setup reaches, its harness or the flavor it runs, and the plugins whose `hooks` `job_init` **succeeded**
+on the node of every setup. A declared hook that failed is named in the launch venv's `job-init.json` stamp (with its
+status) but not in `job-init.plugins`, so no setup records a plugin that ran nothing. A plugin the setup does not use
+is not recorded, so adding or editing one changes no other setup's row. The digest is the sha256 of the plugin folder's files, without what an install copy leaves out (`.git`, `.venv`, `__pycache__`, and a top-level `build`, `dist` and `*.egg-info`), plus `+<commit>` of an
 `install` root in git (`-dirty` with uncommitted changes, `-status-unknown` when git cannot tell). The launch venv's key is the same digest over the
 install roots.
 

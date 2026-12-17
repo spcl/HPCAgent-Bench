@@ -100,18 +100,14 @@ if [ ! -f "${home}/ready" ]; then
             # The user plugins' packages for this role, over the synced venv. hpcagent_agent runs it, being in both
             # roles' venvs (an agent's has no hpcagent_bench).
             # The ENTRYPOINT sees the image's environment and an EDF's [env], never the step's
-            # HPCAGENT_BENCH_PLUGIN_DIRS: the plugin folders come from the mounts. ${plugins}/<name> is a plugin folder,
-            # or its install root holding the plugin folder named <name> (container_runtime.sh plugin_entries).
+            # HPCAGENT_BENCH_PLUGIN_DIRS: the plugin folders come from the mounts. The same resolver the launcher
+            # used to bind them reads their manifests here (a mount may be an install root holding the plugin
+            # folder); its third field is the plugin's container path, keyed by manifest name.
             dirs=""
             if [ -d "${plugins}" ]; then
-                for mounted in "${plugins}"/*/; do
-                    mounted="${mounted%/}"
-                    name="$(basename "${mounted}")"
-                    folder="${mounted}"
-                    [ -f "${folder}/plugin.yaml" ] || folder="$(find "${mounted}" -path "*/${name}/plugin.yaml" \
-                        -not -path '*/.git/*' -printf '%d %h\n' | sort -n | head -n 1 | cut -d' ' -f2-)"
-                    [ -n "${folder}" ] && dirs="${dirs:+${dirs}:}${folder}"
-                done
+                entries="$("${venv}/bin/python" -m hpcagent_agent.plugins entries --mount "${plugins}" \
+                    --shipped "${plugins}" --nested --no-user)" || exit 1
+                dirs="$(printf '%s\n' "${entries}" | cut -d: -f3 | paste -sd:)"
             fi
             if [ -n "${sources}" ]; then
                 HPCAGENT_BENCH_PLUGIN_DIRS="${dirs}" "${venv}/bin/python" -m hpcagent_agent.plugins install \

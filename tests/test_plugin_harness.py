@@ -21,6 +21,7 @@ from hpcagent_agent.driver import harnesses
 from hpcagent_agent.harness import runner_common, subagents
 
 from hpcagent_bench import paths
+from hpcagent_bench import plugins as bench_plugins
 
 #: A runner that keeps the contract through runner_common: two model calls, then a finished end record.
 RUNNER = """import sys
@@ -237,8 +238,8 @@ def test_the_check_names_a_packet_on_an_unknown_harness_or_one_it_cannot_run_on(
 
 
 def test_optimas_is_the_optimas_plugins_harness_with_the_identity_layer_and_wire_format_it_had() -> None:
-    """Moved out of the core with no change in what a setup records or reads: name ``optimas``, the vocabulary entry
-    and slot of models.py, the harness-native layer, the OpenAI wire format, its runner under the openai argv."""
+    """No core slot any more: the shipped plugin alone registers ``optimas``, after every built-in slot, with the
+    harness-native layer, OpenAI wire format and runner it had when models.py declared it."""
     spec = harnesses.runners({})["optimas"]
     assert (spec.layer, spec.service_api, spec.log_name) == (harnesses.NATIVE_LAYER, "openai", "optimas.log")
     assert "optimas" not in harnesses.RUNNERS
@@ -247,6 +248,11 @@ def test_optimas_is_the_optimas_plugins_harness_with_the_identity_layer_and_wire
     built_in = harnesses.RUNNERS["openai"].command(context(workdir, "openai"))
     assert argv[:2] == [harnesses.interpreter("optimas"), str(plugins.SHIPPED / "optimas" / "run_optimas.py")]
     assert argv[2:] == built_in[3:]
+    from hpcagent_bench.vocabulary import HARNESSES
+
+    assert HARNESSES["optimas"] == "Optimas"
+    assert HARNESSES.slot("optimas") == len(HARNESSES.entries) - 1
+    assert "HARNESSES.add(\"optimas\"" not in (paths.ROOT / "hpcagent_bench" / "models.py").read_text(encoding="utf-8")
 
 
 def test_a_setup_records_only_the_plugins_it_uses() -> None:
@@ -266,6 +272,41 @@ def test_a_setup_records_only_the_plugins_it_uses() -> None:
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines() == ["", "autokernel", "optimas"]
+
+
+def test_two_plugins_cannot_take_a_harness_name_with_different_blocks(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared name keeps its one slot only when the runner, api, tools, install and imports agree."""
+    first, second = write_plugin(tmp_path / "a"), write_plugin(tmp_path / "b")
+    manifest = second / "plugin.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace("name: echoplug\n", "name: echoplug2\n"), encoding="utf-8")
+    monkeypatch.setattr(bench_plugins, "roots", lambda: (first, second))
+    bench_plugins.register_harnesses.cache_clear()
+    try:
+        bench_plugins.register_harnesses()  # identical blocks: one slot
+        changed = second / "plugin.yaml"
+        changed.write_text(changed.read_text(encoding="utf-8").replace("run_echo.py", "other.py"), encoding="utf-8")
+        bench_plugins.register_harnesses.cache_clear()
+        with pytest.raises(ValueError, match="both declare harness 'echoharness' with different blocks"):
+            bench_plugins.register_harnesses()
+    finally:
+        bench_plugins.register_harnesses.cache_clear()
+
+
+def test_a_setup_records_a_job_init_plugin_only_if_its_hook_succeeded(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A declared hook that failed is in the stamp's failed list but not in the exported names, so the setup does
+    not record a plugin that ran nothing."""
+    folder = write_plugin(tmp_path / "user")
+    manifest = folder / "plugin.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "hooks: {job_init: 'preload:run'}\n", encoding="utf-8")
+    monkeypatch.setattr(bench_plugins, "register", lambda: plugins.find([folder]))
+    monkeypatch.setenv(plugins.JOB_INIT_ENV_VAR, "")
+    assert bench_plugins.used(frozenset(), "miniswe", "noop") == ()
+    monkeypatch.setenv(plugins.JOB_INIT_ENV_VAR, "echoplug")
+    assert [plugin.name for plugin in bench_plugins.used(frozenset(), "miniswe", "noop")] == ["echoplug"]
 
 
 def test_a_plugin_harness_is_named_on_figures_after_every_shipped_one(tmp_path: pathlib.Path) -> None:
