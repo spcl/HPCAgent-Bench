@@ -1,3 +1,4 @@
+<!-- Copyright 2026 ETH Zurich and the HPCAgent-Bench authors. SPDX-License-Identifier: GPL-3.0-or-later -->
 # What every image must carry
 
 The specification the Dockerfiles in this directory implement. Build commands are in
@@ -12,7 +13,7 @@ into a node-local venv (`lib/launch_venv.sh`, the image's ENTRYPOINT; below). No
 | `judge-agent-amd` (targets `agent`, `judge`) | `rocm/pytorch` ROCm 7.2, py3.12, x86_64 | judge and agent on MI250X, MI300 and MI355X, one image |
 | `judge-agent-cuda` (targets `agent`, `judge`) | NGC PyTorch 26.09 (CUDA 13.4.1, py3.12), aarch64 or x86_64 | judge and agent on GH200 (aarch64, sm_80-sm_120); on x86-64-v3 hosts with sm_75-sm_120 GPUs (x86_64) |
 | `judge-agent-cpu` (targets `agent`, `judge`) | `ubuntu:24.04`, x86_64 or aarch64 | judge and agent on any CPU node |
-| `sglang` | vendor SGLang ROCm 7.2 (MI300) | qwen38, kimi, GLM-5.3 on beverin mi300 |
+| `sglang` | vendor SGLang ROCm 7.2 (MI300) | qwen38, kimi on beverin mi300 |
 | `vllm` | official vLLM 0.28.0 ROCm | oss120b on mi300, qwen38 on mi200 |
 | `vllm-cuda` | `vllm/vllm-openai:v0.28.0-aarch64-cu129` | qwen38, kimi, oss120b on Daint |
 
@@ -21,25 +22,17 @@ the checkout at `/opt/hpcagent-bench` (`tests/test_judge_package_mount.py`), fro
 installs it editable and the judge reads `third_party/KernelBench`; an agent's never does. Held-out tests are in no image
 (`helpers/scripts/checks/check_no_hidden_in_image.py`).
 
-**The launch venv.** Every container step starts through `lib/launch_venv.sh` (EDF `entrypoint = true`). The CE
-applies an EDF's `[env]` after it, so the EDFs set no `PATH`, `VIRTUAL_ENV` or `HPCAGENT_BENCH_IMAGE_PYTHON`. On the
-first step of a node it runs `uv sync --frozen` from `/opt/hpcagent-bench/uv.lock` (the judge's mounted checkout; an
-agent binds the checkout's `uv.lock` and `pyproject.toml` there) with the image's `/opt/launch/sync.args` (the
-framework extra and the judge proxy, never a package the image built) into `/opt/node-shm/hpcagent-bench-launch-<role>/<key>` (the EDFs bind the host's `/dev/shm` there: the CE mounts the container's `/dev/shm` noexec),
-keyed by the lock, the arguments and the image build; a `.pth` lists the image's site-packages after the venv's own,
-and every wheel's bundled libgomp is linked to the image's (`one_openmp.sh --link-only`). Later steps and jobs on the
-node with the same pins reuse it (a cold build is ~45 s, ~80 s and 6.5 GB more of node RAM with an agent's harnesses); `HPCAGENT_BENCH_IMAGE_PYTHON` names its python. An agent's
-sealed tool calls hide the judge's root. Every check that needs the wheels runs at build time in such a venv, which
-the image does not keep (the launch gate at the end of the agent stage).
+**The launch venv.** Every container step starts through `lib/launch_venv.sh` (EDF `entrypoint = true`). On a node's
+first step it runs `uv sync --frozen` from the checkout's `uv.lock` with the image's `/opt/launch/sync.args` into a
+venv under the host's `/dev/shm`, keyed by the lock, the arguments and the image build; later steps with the same pins
+reuse it. A `.pth` lists the image's site-packages after the venv's own, and every wheel's bundled libgomp is linked to
+the image's. `HPCAGENT_BENCH_IMAGE_PYTHON` names its python; the EDFs set no `PATH`, `VIRTUAL_ENV` or interpreter.
 
-AMD and CUDA stay separate images: different base, architecture, compiler (`hipcc` vs `nvcc`), cupy
-build and library backends. Every judge/agent image uses its base's Python 3.12 (no second
-interpreter). Python installs only through `uv sync --frozen` from `uv.lock`, so numpy, scipy,
-pandas and astunparse are the versions the lock (and the host venv) grades with, recorded in
-`/usr/local/share/image-provenance`. Every image syncs `--exact` into its own `/opt/venv`: on AMD that also removes
-the base's torch and triton, and on CUDA it keeps the NGC base's system Python, and the packages NGC ships outside
-the lock, off the launch venv's `.pth` (the CUDA image's next build). The workspace member `agent/` is linked at `/opt/hpcagent-bench/agent`. The host venv and CI
-run a newer Python: a result that differs between host and container can be the interpreter.
+AMD and CUDA stay separate images: different base, architecture, compiler (`hipcc` vs `nvcc`), cupy build and library
+backends. Every judge/agent image uses its base's Python 3.12 and installs Python only through `uv sync --frozen
+--exact` from `uv.lock` into its own `/opt/venv`, so numpy, scipy and pandas are the versions the host grades with
+(`/usr/local/share/image-provenance`). The host venv and CI run a newer Python: a result that differs between host
+and container can be the interpreter.
 
 ## Toolchain (every judge/agent image)
 
@@ -52,8 +45,8 @@ only as provenance).
 |---|---|
 | compilers | gcc 16 with Graphite (host C/C++/Fortran; not an offload compiler), LLVM 22 with MLIR, Polly, flang and OpenMP offload; `CC`/`CXX`/`FC` set explicitly (a stale configure cache beats `PATH`) |
 | vendor compiler | `amdclang` on AMD; NVHPC (`nvc`, `nvc++`, `nvfortran`) on CUDA, the only OpenACC path |
-| BLAS | spack OpenBLAS 0.3.30 `threads=openmp +dynamic_dispatch` (512 threads, locking; the hpcagent overlay keeps AVX-512 dispatch) owns `libblas.so.3`/`liblapack.so.3`/`libcblas`/`liblapacke` in every image, asserted by a real link and by `containers/images/lib/blas_gate.sh` (tall GEMMs under every kernel family, concurrent callers past the thread count). 0.3.34 crashes tall row-major dgemm in its Haswell/Zen kernels; Ubuntu's MAX_THREADS=64 build crashes past 64 concurrent callers ; numpy and scipy are rebuilt from source against it at their installed versions (`containers/images/lib/numpy_on_openblas.sh`, no bundled scipy-openblas) and numba runs `NUMBA_THREADING_LAYER=omp`, gated by 2 x nproc concurrent prange BLAS callers, on one OpenMP runtime (next row) |
-| OpenMP | ONE runtime per process, chosen by toolchain family: an OpenMP **context** per family under `/opt/omp` (`containers/images/lib/omp_contexts.sh`, LAST in the Dockerfile after `one_openmp.sh`). `gnu` (the image default): the compiler's libgomp, every other libgomp copy (system, spack gcc-runtime, wheel-bundled `libgomp-<hash>.so.1*`) a link to it. `llvm` (clang, flang, hipcc, amdclang, Polly, offload, numba): the libomp hipcc/amdclang resolve (else clang), `libgomp.so.1` and the hashed wheel names links to it INSIDE `/opt/omp/llvm/lib` only, and `/opt/omp/llvm/view`, a second spack environment (`%llvm`, `shared_linking: runpath`, same versions/variants/sonames) holding every library that links or reaches an OpenMP runtime (OpenBLAS, ScaLAPACK, FFTW, SuiteSparse, SuperLU, SuperLU_DIST, MUMPS, STRUMPACK, hypre, ARPACK, MAGMA, SUNDIALS, PETSc, SLEPc; a package that fails `%llvm` fails the build and is refused to llvm-family submissions). `nvhpc` (CUDA image): libnvomp and NVHPC's bundled BLAS/LAPACK behind a `libopenblas.so.0`. numpy and scipy link `libopenblas.so.0` by soname with no absolute RPATH and run in every context. Gates (`containers/images/lib/openmp_gate.py context`: one process per context, the family's compilers, BLAS, numba, torch, each on more than one thread, exactly one runtime mapped; `openmp_gate.py scan`: no library of a context maps another runtime) run in the Dockerfile and again in `verify_image.py`, with `tests/test_omp_context.py`, `tests/test_omp_context_gate.py` and `tests/test_one_openmp_runtime.py` (judge). The image build records which catalog libraries each context serves (`python -m hpcagent_bench.openmp.catalog --write`, into `/opt/omp/catalog.json`, the checkout bind-mounted for that step only). See "Judge fault: a second OpenMP runtime" in `docs/anti_cheat.md` |
+| BLAS | spack OpenBLAS 0.3.30 `threads=openmp +dynamic_dispatch` owns `libblas.so.3`, `liblapack.so.3`, `libcblas` and `liblapacke`, gated by `containers/images/lib/blas_gate.sh`; numpy and scipy are rebuilt from source against it (`lib/numpy_on_openblas.sh`) and numba runs `NUMBA_THREADING_LAYER=omp` |
+| OpenMP | one runtime per process, chosen by toolchain family: an OpenMP context per family under `/opt/omp` (`lib/omp_contexts.sh`). `gnu` (the default) links every libgomp copy to the compiler's; `llvm` (clang, flang, hipcc, amdclang, Polly, offload, numba) uses libomp and a second spack view built `%llvm` of every library that reaches an OpenMP runtime; `nvhpc` (CUDA) uses libnvomp. `lib/openmp_gate.py` checks each context maps exactly one runtime, in the Dockerfile and in `verify_image.py`. See "Judge fault: a second OpenMP runtime" in `docs/anti_cheat.md` |
 | MPI | spack MPICH, GPU-aware for the platform, `device=ch4 netmod=ofi` (no `+slurm`: built-in PMI-1/2, any host Slurm), wrappers in `/opt/view/bin` ahead of every other MPI; Open MPI 5 beside it under `OPENMPI_ROOT`, not on `PATH` |
 | collectives | RCCL (`librccl.so` + `libnccl.so` alias) on AMD, NCCL on CUDA; no net plugin (see Fabric) |
 | polyhedral | `polycc` (Pluto `dc46216`, clang 17) and `ppcg` (`7cbf785`, own prefix `/opt/ppcg-install` so its isl never replaces Pluto's `libisl.so.23`); ppcg emits CUDA only, so AMD also needs `hipify-perl` |
@@ -144,53 +137,30 @@ in a prefix the Dockerfile controls (a copy in the image would be found first).
 * `judge-agent-*` build a providerless libfabric only for MPICH to link against, and delete it
   before the image ships: bound by RPATH it would win over the node's and abort `MPI_Init`.
 * `judge-agent-cpu` EDFs: `com.hooks.cxi.enabled` and the GH200 EDFs' `FI_CXI_*` settings. MPICH builds against
-  a compile-only libfabric (`/opt/ofi-sdk`, fabrics `sockets,tcp`) whose library is deleted before the image ships, and
-  `/opt/ofi-fallback` (verbs, shm, tcp) sits last on `LD_LIBRARY_PATH` for a host without the hook, so the node's
-  libfabric is found first. Measured on Daint (job 5430088, 2 nodes x 1 rank, the image of build 5429444):
-  provider `cxi` and a correct host allreduce with and without the hook and the `FI_CXI_*` settings. The earlier
-  image (job 5428698) ran on `sockets`: its `libmpi.so` RPATHed spack's libfabric 2.6.0, which has no cxi provider.
+  a compile-only libfabric whose library is deleted before the image ships, and `/opt/ofi-fallback` (verbs, shm, tcp)
+  sits last on `LD_LIBRARY_PATH` for a host without the hook, so the node's libfabric is found first.
 * `FI_PROVIDER=cxi` goes on inference EDFs only; MPICH inherits it and aborts.
 * A missing `aws_ofi_nccl` hook does not fail: NCCL/RCCL fall back to TCP sockets over `hsn*` and are
   merely slow. Multi-node checks assert `NET/OFI` in the log, never just a correct result.
 
 ## Build defaults
 
-`build.sh` (and so `build_and_verify.sbatch`) sources `build_common.sh`, which sets two defaults,
-each an environment knob:
+`build.sh` (and so `build_and_verify.sbatch`) sources `build_common.sh`. Each default is an environment knob
+(`docs/configuration.md` lists them):
 
-* **The whole node.** `build_and_verify.sbatch` takes its node exclusively, so every `make -j"$(nproc)"` step uses
-  all its cores (288 on a GH200 node, 96 on MI300A). spack's job budget, `SPACK_BUILD_JOBS`, defaults to the cores,
-  at most one job per `CE_GB_PER_BUILD_JOB` (8) GB of memory (`ce_spack_jobs`): 64 on a 512 GB MI300A or mi200 node,
-  where more jobs OOM-killed llvm's and petsc's links, and about 108 on an 870 GB GH200 node. The budget does not enter
-  the image's fingerprint. A cold `judge-agent-cuda` build can need more than the script's 12 h: pass `--time`.
-
-* **Caches on (`CE_BUILD_CACHE=1`, `CE_LAYER_CACHE=1`).** Every finished step also goes to a layer registry on scratch
-  (`${JIT_CACHE_ROOT}/container-layers`), so a failed build resumes from its last good layer on any node; past
-  `CE_LAYER_CACHE_GB` (300) the next build starts it empty, and a registry that cannot start costs the resume, not the
-  build. The podman layer store on the node's tmpfs (`$CE_TMPFS/root`) lasts only as long as that tmpfs, which on daint
-  is the job. The spack binary buildcache
-  (`$SPACK_BUILDCACHE`, default `$SCRATCH/spack-buildcache[-<arch>]`) and the uv wheel cache
-  (`$UV_BUILD_CACHE`, default `$SCRATCH/uv-cache[/<gpu arch>]`) live on scratch and resume on any node;
-  the Dockerfiles use them when mounted. The kept store occupies node RAM (tmpfs) until the next
-  build on that node. `CE_BUILD_CACHE=0` wipes the store, builds with `--no-cache` and mounts
-  neither cache. The digest-pinned base image copy (`$BASE_CACHE`) is not a build cache and stays.
-  The spack buildcache is unsigned (`--unsigned`) because it is one site's scratch mirror: a cache shared between sites
-  needs signing first.
-* **Pull first (`CE_PULL=1`).** Before building, the script computes the build-inputs fingerprint
-  (`ce_build_fingerprint`: the Dockerfile through the target stage, the build args, the base
-  reference and the git blobs of every path those stages `COPY`) and reads the
-  `org.hpcagent-bench.build-inputs` label of `$PULL_REPO:<images.env tag>` from the registry
-  without pulling layers. `PULL_REPO` is `PUSH_REPO` when set, else `REGISTRY_REPO`. When every
-  target's label matches, the images are pulled and exported like a build (squashfs, `.digest`; no
-  OCI archive, a pulled image is never pushed back); otherwise all targets build and carry the label. Uncommitted
-  edits under a copied path make the inputs unknown: no pull. `CE_PULL=only` pulls the tag whatever
-  its label (and fails when it cannot); `CE_PULL=0` always builds. A role with no tag in
-  `images.env` always builds.
-* **The pins key their steps, not the image.** No judge-agent stage `COPY`s `uv.lock` or `pyproject.toml`: the steps
-  that read them bind them from the context. The build arg `IMAGE_PYTHON_LOCK` (the source-built groups and their
-  build tools) stands for them in the fingerprint and the layer cache (`ce_lock_keys`, which needs `uv` on the build
-  host), so a moved wheel that only the launch venv installs rebuilds nothing, the harnesses included; re-verify such
-  a pin with `VERIFY_ONLY=1`.
+* **The whole node.** `build_and_verify.sbatch` takes its node exclusively; spack runs at most one job per
+  `CE_GB_PER_BUILD_JOB` GB of memory (`ce_spack_jobs`), or the llvm and petsc links are OOM-killed. A cold
+  `judge-agent-cuda` build can need more than the script's 12 h: pass `--time`.
+* **Caches on (`CE_BUILD_CACHE=1`, `CE_LAYER_CACHE=1`).** Every finished step also goes to a layer registry on scratch,
+  so a failed build resumes from its last good layer on any node. The spack binary buildcache and the uv wheel cache
+  live on scratch. `CE_BUILD_CACHE=0` builds cold. The spack buildcache is unsigned: one site's scratch mirror.
+* **Pull first (`CE_PULL=1`).** The script fingerprints the build inputs (`ce_build_fingerprint`: the Dockerfile
+  through the target stage, the build args, the base and every copied path) and pulls `$PULL_REPO:<tag>` when its
+  `org.hpcagent-bench.build-inputs` label matches; otherwise every target builds and carries the label. Uncommitted
+  edits under a copied path mean no pull. `CE_PULL=only` pulls whatever the label, `CE_PULL=0` always builds.
+* **The pins key their steps, not the image.** No judge-agent stage copies `uv.lock`: the build arg
+  `IMAGE_PYTHON_LOCK` (the source-built groups) stands for it in the fingerprint, so a moved wheel that only the launch
+  venv installs rebuilds nothing. Re-verify such a pin with `VERIFY_ONLY=1`.
 
 ## Verification
 
@@ -209,10 +179,9 @@ look for:
 | RCCL plugin | the hook's plugin is selected (`NET/OFI`, not `NET/Socket`) |
 | PETSc GPU | `PETSC_HAVE_HIP` in the llvm context's `petscconf.h` |
 
-A one-node verify cannot see the fabric across nodes: the cross-node `MPI_Init` assertion of a `~pci` hwloc (756270)
-passed every one-node check. Before a judge/agent image is promoted, `mpi_two_node_check.sbatch` runs it under its
-production EDF on two nodes and passes only when one communicator spans both, a host and a GPU-aware allreduce of
-device buffers return the expected sums, and MPICH opened provider `cxi` (GH200: 5415884, 5428698; mi300: 758676).
+A one-node verify cannot see the fabric across nodes. Before a judge/agent image is promoted,
+`mpi_two_node_check.sbatch` runs it under its production EDF on two nodes and passes only when one communicator spans
+both, a host and a GPU-aware allreduce of device buffers return the expected sums, and MPICH opened provider `cxi`.
 At build time each GPU image also requires `libmpi.so` itself to NEED the vendor runtime (`libcuda.so.1`,
 `libamdhip64.so`): `ldd` is transitive, and an MPL built without GPU support passes it.
 
@@ -226,7 +195,7 @@ it got.
 ## Serving images
 
 Each rebuilt inference image is smoked against the experiment's serving arguments (the
-`[model.*]` tables of `experiments/experiments.toml`) before promotion, not just "the server started".
+`model.*` tables of `experiments.yaml`) before promotion, not just "the server started".
 
 * **SGLang (beverin):** `/opt/venv/bin/python3` (named by the EDF's `HPCAGENT_BENCH_IMAGE_PYTHON`), aiter with its JIT
   prebuilt into `/opt/aiter-jit` (each op called, not imported), the ROCm triton attention backend,
@@ -239,23 +208,16 @@ Each rebuilt inference image is smoked against the experiment's serving argument
 
 ## Platform notes
 
-**judge-agent-cuda.** CUDA is a spack external, the base's 13.4.1. It supports host GCC 6-16 and Clang
-7-22, so the image's gcc 16 and LLVM 22 are nvcc's host compilers with no waiver (no
-`-allow-unsupported-compiler`, no `NVCC_CCBIN`, no spack `+allow-unsupported-compilers`). CUDA 13 dropped
-Volta, so the image's targets are sm_80, sm_90, sm_100 and sm_120. MPICH has no `+slurm`: its built-in
-PMI-1/2 client serves any host `srun --mpi=pmi2`, so no site's Slurm release is baked in. NVHPC 26.9 and
-cuTENSOR come from NVIDIA's arm64/sbsa apt repos; NVHPC compiles against the CUDA 13.3 it bundles. Nsight
-Compute 2026.3.0 is installed to match the toolkit; Nsight Systems 2026.5.1 is the base's. The NGC base's
-HPC-X Open MPI stays off `PATH`. No MKL, likwid or msr-tools (x86 only).
+**judge-agent-cuda.** CUDA is the base's 13.4.1, a spack external whose supported host compilers include the image's
+gcc 16 and LLVM 22, so no compiler waiver is set. Targets are sm_80, sm_90, sm_100 and sm_120. MPICH has no `+slurm`:
+its built-in PMI-1/2 client serves any host `srun --mpi=pmi2`. NVHPC and cuTENSOR come from NVIDIA's apt repos; the
+NGC base's HPC-X Open MPI stays off `PATH`. No MKL, likwid or msr-tools.
 
-**judge-agent-cpu.** Binary packages except gcc and the MPI stack (minutes, not hours, from the shared buildcache).
-gcc 16.2.0 from spack in `/opt/gcc`, the GPU images' release (the ubuntu-toolchain-r PPA has only a pre-release
-snapshot for noble); clang/flang 22.1.8 (the GPU images' LLVM release) from apt.llvm.org, pinned to its exact package, with Polly (host OpenMP only, no
-offload, no MLIR); spack builds MPICH `~slurm` with ScaLAPACK, HDF5, Scotch and MUMPS, and the same pinned OpenBLAS
-as the GPU images, into `/opt/view` once, through the shared buildcache; MPICH only (the build fails if Open MPI
-arrives); torch is the CPU wheel. Absent by design: ROCm, CUDA, GPU-aware MPI, PETSc, SLEPc, hypre, MAGMA and the
-other distributed solvers, NVHPC, ppcg (GPU-only), cupy, triton; a column that needs one declines. Its gcc 16.2.0 is a different
-build from beverin's: compare numbers within one image, never across the two.
+**judge-agent-cpu.** Binary packages except gcc and the MPI stack: gcc 16.2.0 from spack (the GPU images'
+release), clang/flang 22 with Polly from apt.llvm.org (host OpenMP only), and spack MPICH `~slurm` with ScaLAPACK,
+HDF5, Scotch, MUMPS and the GPU images' OpenBLAS. Absent by design: ROCm, CUDA, GPU-aware MPI, PETSc, SLEPc, hypre,
+MAGMA and the other distributed solvers, NVHPC, ppcg, cupy and triton; a column that needs one declines. Compare
+numbers within one image, never across images.
 
 ## Platform differences by design
 

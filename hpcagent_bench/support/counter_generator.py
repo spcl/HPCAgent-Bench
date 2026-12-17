@@ -1,21 +1,11 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""numpy's ``Generator`` draw methods on the counter-based generator, for kernel initializers.
+"""numpy ``Generator`` draw methods on the counter-based generator, for kernel initializers.
 
-An initializer receives ``rng``, a :class:`CounterGenerator`, and ``xp``, the array module its arrays live in
-(numpy, or cupy when the grade's data is device-resident). Each draw call takes the next stream of the
-generator's seed and fills its whole array from :mod:`hpcagent_bench.support.counter_rng`, so
-
-* the same calls give the same bits on numpy and cupy: a GPU grade builds its inputs on the device, and they
-  equal the host inputs the cached reference ran on;
-* every call is one parallel fill (numba threads on the host, an elementwise kernel on the device);
-* call ``k``'s values depend on the seed and ``k`` only, never on how large the earlier draws were.
-
-The continuous distributions beyond uniform and normal transform those draws with
-:mod:`hpcagent_bench.support.exact_math`, never with the array library's own ``exp``/``log``, which round
-differently in glibc and in a GPU's math library. ``gamma`` is the Wilson-Hilferty cube of a normal draw: no
-rejection loop (whose draw count would depend on the values), and close to the true law for a shape of 1 or more.
+Each call takes the seed's next stream, so bits match on numpy and cupy, each call is one parallel fill,
+and call ``k`` depends only on seed and ``k``. Transforms use ``exact_math`` (same rounding everywhere);
+``gamma`` is the Wilson-Hilferty cube of a normal draw (no value-dependent rejection loop).
 """
 
 import dataclasses

@@ -185,11 +185,9 @@ def unit_axis_seeds(
     arrays: Sequence[ArrayDesc],
     param_ranks: dict[str, dict[str, int]] | None = None,
 ) -> dict[str, dict[str, list[str]]]:
-    """Per function, the extents of its never-rebound parameters that have a size-1 axis: the kernel's from the
-    manifest (nbody's ``mass`` of shape ``(N, 1)``), a helper's when every call site the kernel reaches passes it a
-    parameter, or a newaxis view (cfd's ``momentum[:, np.newaxis, :]``, :func:`newaxis_view_units`), with the same
-    size-1 axes and as many axes as ``param_ranks`` gives the helper's parameter. :class:`OuterBroadcastPeel` starts
-    from them."""
+    """Per function, extents of never-rebound parameters with a size-1 axis (from manifest, all
+    call sites, or a newaxis view), with the same size-1 axes and rank from ``param_ranks``.
+    """
     by_name = {fn.name: fn for fn in funcs}
     reachable = reachable_functions(funcs, kernel_name)
     counts = {fn.name: name_store_counts(fn) for fn in funcs}
@@ -244,17 +242,11 @@ def unit_axis_seeds(
 
 
 class OuterBroadcastPeel(RankedRewritePass):
-    """Peel an OUTER-PRODUCT broadcast's outermost axis into an explicit loop (numba only).
-
-    Under ``parallel=True`` (the build the benchmark measures) numba's parfor analysis asserts
-    ``Sizes of $a, $b do not match`` when two operands put non-1 extents in different axes, as in
-    ``a[:, None] + b[None, :]``. Each peeled row is an ordinary broadcast the analysis accepts and
-    still a parallelisable array expression; reshapes and ``np.add.outer`` hit the same assert. A row
-    still an outer product is peeled again (:meth:`peel_rows`); a view of one goes through a temp
-    (:meth:`hoist_view_base`).
-
-    Extents are ``<name>.shape[k]`` tokens from the rank table, since manifest shape symbols are
-    not bound in the kernel. An operand whose axes cannot be placed declines the whole statement."""
+    """Peel an outer-product broadcast's outermost axis into an explicit loop (numba's parfor
+    asserts on mismatched sizes under ``parallel=True``). Peeled rows are ordinary broadcasts
+    (:meth:`peel_rows`); a view goes through a temp. Extents are rank-table ``.shape[k]``
+    tokens; unplaceable axes decline the statement.
+    """
 
     __slots__ = ("dtypes", "fn", "known", "once", "scanned", "values")
 
@@ -474,10 +466,7 @@ class OuterBroadcastPeel(RankedRewritePass):
         return False
 
     def outer_product(self, value: ast.expr, rank: int) -> bool:
-        """True when some elementwise node of this rank has a shape numba's analysis asserts on and
-        peeling axis 0 dissolves: non-1 extents in different axes with one on axis 0 (an outer
-        product), or two full-rank operands sharing a non-1 axis 0 that split on a later axis
-        (``g[:, None] * X``)."""
+        """True when some elementwise node has a shape numba asserts on and peeling axis 0 dissolves (non-1 extents split across axes, or full-rank operands)."""
         for node in walk_nodes(value):
             ops = self.operands_(node)
             if ops is None:
@@ -521,12 +510,11 @@ class OuterBroadcastPeel(RankedRewritePass):
         if is_matrix_transpose(expr, self.ranks):
             # Row ``idx`` of ``x.T`` is column ``idx`` of ``x`` (nbody's ``x.T - x``).
             assert isinstance(expr, ast.Attribute)
-            column = ast.Subscript(
+            return ast.Subscript(
                 value=expr.value,
                 slice=ast.Tuple(elts=[ast.Slice(), expr_of("0" if ext[0] == ONE else idx)], ctx=ast.Load()),
                 ctx=ast.Load(),
             )
-            return column
         receiver = astype_receiver(expr)
         if receiver is not None and isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute):
             inner = self.peel(receiver, idx, rank)
@@ -553,10 +541,7 @@ class OuterBroadcastPeel(RankedRewritePass):
         return out
 
     def axis_tokens(self, value: ast.expr, rank: int) -> set[str] | None:
-        """The non-1 extent tokens the operands of the rank-``rank`` ``value`` give its axis 0, or None.
-
-        :func:`bcast_tokens` takes two spellings as one extent, which a size-1 axis breaks: ``p[i, :, None] * n[i]``
-        with ``p`` of shape ``(M, 1)`` would loop ``range(p.shape[1])`` and fill one row of the result."""
+        """Non-1 extent tokens the operands give axis 0, or None; avoids size-1 axis broken broadcasting (``p[i, :, None] * n[i]``)."""
         leaves = self.leaf_extents(value)
         if leaves is None:
             return None
@@ -565,16 +550,11 @@ class OuterBroadcastPeel(RankedRewritePass):
     def peel_rows(
         self, value: ast.expr, ivar: str, rank: int, full: bool = False
     ) -> tuple[list[str], ast.expr, ast.expr, list[list[str]]] | None:
-        """``(loop variables, row, probe, checks)`` peeling one axis per loop until the row is no outer product
-        (warpx_field_gather's ``sx[i] * sy[:, None] * sz`` still is), or None to decline. ``probe`` is the row
-        at index 0 of every peeled axis: only its dtype is read, but it must compile too.
-
-        An inner axis two operands size (force_lj's ``fpair[i, :, None] * dpos[i]``) is peeled only when its
-        tokens read no loop variable, and ``checks`` lists them, axis 0 included: the caller raises unless they
-        agree, so a size-1 axis numpy would broadcast is an error, never a wrong answer (:meth:`axis_tokens`).
-
-        ``full`` peels every axis down to a scalar row, for a value whose rows would still broadcast a size-1 axis
-        against a sized one of the same rank (:meth:`unit_row_hazard`)."""
+        """``(loop variables, row, probe, checks)`` peeling one axis per loop until the row is no
+        outer product, or ``None`` to decline. ``probe`` is the index-0 row per peeled axis (only
+        its dtype is read, but it must compile). ``checks`` lists size tokens (must agree);
+        ``full`` peels to a scalar row for unit-axis broadcast hazards.
+        """
         row = self.peel(copy.deepcopy(value), ivar, rank)
         probe = self.peel(copy.deepcopy(value), "0", rank)
         if row is None or probe is None:
@@ -683,9 +663,7 @@ class OuterBroadcastPeel(RankedRewritePass):
         return target.value.id if self.ranks.get(target.value.id) == rank else None
 
     def visit_Return(self, node: ast.Return) -> ast.AST | list[ast.stmt]:
-        """``return <outer-product broadcast>`` -> the peeled loop into a temp, then ``return`` it
-        (chebyshev_filter_subspace's ``return ... + vloc[..., None] * x``), each element of a returned tuple on its
-        own (cfd's flux ``return mn / d, mn[..., None] * m + ...``); left as is when nothing peels."""
+        """``return <outer-product broadcast>`` -> peeled loop into a temp then return; each tuple element on its own; unchanged when nothing peels."""
         if node.value is None:
             return node
         elements = node.value.elts if isinstance(node.value, ast.Tuple) else [node.value]
@@ -731,12 +709,10 @@ class OuterBroadcastPeel(RankedRewritePass):
             self.changed = True
 
     def drop_newaxes(self, value: ast.expr) -> None:
-        """Drop every leading newaxis the enclosing broadcast makes redundant.
-
-        numba's analysis equates a (1, n) operand with an (m, n) one instead of broadcasting it. Broadcasting is
-        right-aligned, so ``x[None, :]`` -> ``x`` is exact while the rank of the whole elementwise expression around
-        it does not change: raman_fitting's ``delta * delta + w * w[None, :]`` keeps rank 2 though ``w * w`` is 1-D.
-        A reduction or other call bounds the expression, since its own result may depend on the operand's rank."""
+        """Drop leading newaxis redundant under the enclosing broadcast (numba equates a (1, n)
+        operand with (m, n)); only while the surrounding elementwise expression's rank is unchanged
+        and not bounded by a reduction/call.
+        """
         child_ids = {id(o) for node in walk_nodes(value) for o in (self.operands_(node) or [])}
         roots = [node for node in walk_nodes(value) if self.operands_(node) is not None and id(node) not in child_ids]
         for root in roots:
@@ -795,9 +771,7 @@ class OuterBroadcastPeel(RankedRewritePass):
             node.args[i] = operand
 
     def hoist_view_base(self, node: ast.Assign) -> list[ast.stmt] | None:
-        """``x = (a + b[:, None])[:, None, :]`` -> the product bound to a temp and peeled, then
-        ``x = temp[:, None, :]``; None when the value is no view of an outer product (:meth:`axes_` cannot place a
-        computed base's axes), or when two operands size its axis 0, which a single peel does not check."""
+        """``x = (a + b[:, None])[:, None, :]`` -> temp product peeled then view; None when base axes cannot be placed or two operands size axis 0."""
         value = node.value
         if not isinstance(value, ast.Subscript) or self.operands_(value.value) is None:
             return None
@@ -820,10 +794,9 @@ class OuterBroadcastPeel(RankedRewritePass):
         return [*peeled, view]
 
     def hoist_call_operands(self, node: ast.Assign) -> list[ast.stmt] | None:
-        """``ke = 0.5 * np.sum(mass * (vel * vel))`` -> ``t = mass * (vel * vel)`` peeled, then ``ke = 0.5 *
-        np.sum(t)``: an argument of a call that is no elementwise op is never a peeled statement's value, and numba
-        asserts on its same-rank size-1 broadcast (nbody's ``mass`` of shape ``(N, 1)``). None when no such argument
-        peels."""
+        """Peel a non-elementwise call argument into a temp (numba asserts on same-rank size-1
+        broadcast); None when nothing peels.
+        """
         value = copy.deepcopy(node.value)
         out: list[ast.stmt] = []
         for call in walk_nodes(value):
@@ -851,9 +824,7 @@ class OuterBroadcastPeel(RankedRewritePass):
         return [*out, rest]
 
     def hoist_matmul_operands(self, node: ast.Assign) -> list[ast.stmt] | None:
-        """``c = (a @ b) / n[:, None]`` -> ``t = a @ b`` then ``c = t / n[:, None]`` peeled: a product has no
-        extents this pass can place, a bound temp of known rank has. None when no product operand of the
-        elementwise value has a known rank, or the rewritten statement still does not peel."""
+        """``c = (a @ b) / n[:, None]`` -> temp product then elementwise op; None when no product operand has a known rank or still does not peel."""
         ops = self.operands_(node.value)
         if ops is None:
             return None
@@ -988,11 +959,9 @@ class OuterBroadcastPeel(RankedRewritePass):
 
 
 class SliceObjectInline(ast.NodeTransformer):
-    """``b = slice(lo, hi)`` read back as ``X[b, :]`` -> ``X[lo:hi, :]`` (numba only).
-
-    :func:`expr_rank` reads a Name index as a scalar, so ``X[b, :]`` would rank 1, not 2. The
-    substitution is exact when the binding is the name's only store and every name ``lo``/``hi``
-    read is bound at most once. Runs before the rank table is built."""
+    """``b = slice(lo, hi)`` read as ``X[b, :]`` -> ``X[lo:hi, :]`` (numba only) when b's binding is
+    its only store and lo/hi are bound at most once.
+    """
 
     __slots__ = ("changed", "slices")
 
@@ -1079,11 +1048,9 @@ def stored_names(node: ast.AST) -> set[str]:
 
 
 def uncovered_reads(stmts: Sequence[ast.stmt], bound: set[str], names: set[str], unsafe: set[str]) -> None:
-    """Add to ``unsafe`` every name of ``names`` some statement reads bare where it may still hold a ``None``.
-
-    ``bound`` holds the names whose last binding on every path is not ``None``. A compound statement's own
-    bindings do not count after it, and every name it may set to ``None`` is unbound after it, in a loop body
-    and test, and in what follows a ``try`` body."""
+    """Add to ``unsafe`` every name of ``names`` read bare where it may still be ``None``. ``bound``
+    holds names whose last binding on every path is not None; compound statements do not count.
+    """
     bound = set(bound)
     for stmt in stmts:
         if isinstance(stmt, (ast.For, ast.While, ast.If, ast.With, ast.Try, ast.TryStar)):
@@ -1122,13 +1089,10 @@ def uncovered_reads(stmts: Sequence[ast.stmt], bound: set[str], names: set[str],
 
 
 class NonePlaceholderDrop(ast.NodeTransformer):
-    """``a = b = None`` ahead of the array bindings that replace it -> dropped (numba only).
-
-    numba types the name Optional(array) at the join and its parfor analysis asserts ``Dimension mismatch``
-    (warpx_esirkepov_deposition's ``sx_new = sx_old = ... = None``); the rank table drops a name of two ranks.
-    Exact when the name is bound again and read bare (``f(a)``, ``a is None``) only where no ``None`` can reach
-    (:func:`uncovered_reads`): what is left reads the placeholder only as ``a[...]`` / ``a.attr``, which numpy
-    raises on. A placeholder that was a whole statement leaves a ``pass``. Runs before the rank table is built."""
+    """Drop ``a = b = None`` placeholders ahead of the array bindings replacing them (numba types
+    them Optional and parfor mismatches dimensions). Exact when the name is rebound and only
+    subscripted/attributed while None (which numpy raises on). Runs before the rank table.
+    """
 
     __slots__ = ("changed", "names")
 
@@ -1163,11 +1127,7 @@ class NonePlaceholderDrop(ast.NodeTransformer):
 
 
 class ReshapeFortranOrderInline(RewritePass):
-    """``x.reshape(d0, ..., dk, order="F")`` -> ``np.ascontiguousarray(x.T).reshape((dk, ..., d0)).T``
-    (numba only).
-
-    numba's ``reshape`` takes no keyword. Fortran order is C order on the axis-reversed array, so
-    the transposed spelling is exact. A shape passed as one name cannot be reversed and stays verbatim."""
+    """``x.reshape(d0, ..., order="F")`` -> ``np.ascontiguousarray(x.T).reshape((dk, ..., d0)).T`` (numba only; shape by Name stays)."""
 
     __slots__ = ()
 
@@ -1198,10 +1158,7 @@ class ReshapeFortranOrderInline(RewritePass):
 
 
 class BroadcastAugAssignSpellOut(RankedRewritePass):
-    """``t op= v`` where ``v`` broadcasts (lower rank, or a newaxis) -> ``t[...] = t op v`` (numba only).
-
-    numba's parfor lowering refuses an in-place broadcast; the plain store it lowers, and an outer-shaped one
-    is then peeled by :class:`OuterBroadcastPeel`. A whole-array target is stored through full slices."""
+    """``t op= v`` with a broadcasting ``v`` -> ``t[...] = t op v`` (numba parfor refuses in-place broadcast); outer-shaped stores are peeled later."""
 
     __slots__ = ()
 
@@ -1234,14 +1191,10 @@ class BroadcastAugAssignSpellOut(RankedRewritePass):
 
 
 class NumbaCallFixups(RankedRewritePass):
-    """numpy calls numba does not type, spelled in ones it does (numba only).
-
-    ``np.array(<array>)`` -> ``np.copy(<array>)``: numba's ``np.array`` takes a sequence, not an array (vadv's
-    ``np.array(dcol[:, :, K - 1])``). ``enumerate(x, start=k)`` -> ``enumerate(x, k)``: numba's ``enumerate`` takes
-    ``start`` positionally only and fails a bare ``assert not kws`` (laplacian_stencil_3d, chebyshev_filter_subspace).
-    ``np.fft.fftfreq(n, d)`` -> numpy's own two ``np.arange`` halves times ``1.0 / (n * d)``: numba has no ``np.fft``
-    (ls3df_scf's ``2.0 * np.pi * np.fft.fftfreq(n, d=h)``). ``np.linalg.norm(x)`` of a rank-3+ ``x`` ->
-    ``np.linalg.norm(x.ravel())``, which numpy computes for it and numba accepts (ls3df_scf's Lanczos start)."""
+    """numpy calls numba cannot type, spelled in ones it can (numba only): ``np.array(<array>)`` ->
+    ``np.copy``; ``enumerate(x, start=k)`` -> positional; ``np.fft.fftfreq(n, d)`` -> two
+    ``np.arange`` halves scaled by ``1.0 / (n * d)``; ``np.linalg.norm`` of rank-3+ -> raveled.
+    """
 
     __slots__ = ()
 
@@ -1311,10 +1264,9 @@ class NumbaCallFixups(RankedRewritePass):
 
 
 class IxUnpack(RankedRewritePass):
-    """``a, b, c = np.ix_(x, y, z)`` -> ``a = x[:, None, None]``, ``b = y[None, :, None]``, ``c = z[None, None, :]``
-    (numba only: numba has no ``np.ix_``; ls3df_scf's fragment gather ``V_tot[gx, gy, gz]``). ``np.ix_`` takes 1-D
-    sequences alone, so each view is exact for an integer one; a boolean one (which ``np.ix_`` turns into its nonzero
-    indices) declines the statement."""
+    """``a, b, c = np.ix_(x, y, z)`` -> broadcast views ``x[:, None, None]`` etc. (numba only).
+    Integer sequences only; boolean sequences decline.
+    """
 
     __slots__ = ("dtypes",)
 
@@ -1400,18 +1352,11 @@ class RollInline(RankedRewritePass):
 
 
 class NumbaDtypeFixups(ast.NodeTransformer):
-    """Four spellings numba's dtype-strict typing refuses or narrows where numpy accepts them (numba only).
-
-    * ``dtype=bool``: numba does not accept the builtin ``bool`` as a dtype; ``np.bool_`` is the same.
-    * ``int(x)``: numba keeps an int32 ``x`` int32, where Python's ``int`` is 64-bit in practice; a shape tuple
-      mixing it with int64 extents is then heterogeneous and ``reshape`` refuses it (qe_vexx_k's
-      ``my_n = int(nibands[eg])``). ``np.int64(x)`` truncates as ``int`` does.
-    * real ``@`` complex: numba requires equal dtypes. Casting the real side to the complex name's
-      ``.dtype`` is numpy's promotion. Only fires when both kinds are known and the complex side is a
-      Name, so reading its dtype evaluates nothing twice.
-    * a float and a complex arm of one ``a if flag else b``: numba types both arms and cannot unify them (qe_vexx_k's
-      ``d.real if gamma_only else d`` under a runtime flag). The float arm is cast to the complex Name's dtype: the
-      values are unchanged, and only the arm's dtype widens."""
+    """Four spellings numba's dtype-strict typing refuses or narrows where numpy accepts them:
+    ``dtype=bool`` -> ``np.bool_``; ``int(x)`` -> ``np.int64(x)`` (keeps mixed int shapes
+    homogeneous); real ``@`` complex casts the real side to the complex dtype; float/complex
+    arms of one ternary casts the float arm.
+    """
 
     __slots__ = ("changed", "kinds")
 
@@ -1478,9 +1423,7 @@ def cast_like(operand: ast.expr, like: str) -> ast.expr:
 
 
 class NdimFold(ast.NodeTransformer):
-    """``x.ndim`` for a parameter bound once with an agreed rank -> that rank, then fold ``K == K'`` and
-    ``a if <bool constant> else b`` (numba only). ``y = x if x.ndim == 2 else x[:, None]`` has two
-    branch ranks the rank table cannot join; the fold keeps the branch that runs."""
+    """``x.ndim`` for a once-bound parameter with an agreed rank -> rank, then fold ``K == K'`` and constant-bool ternaries (numba only)."""
 
     __slots__ = ("changed", "known")
 
@@ -1573,13 +1516,10 @@ def accumulated_ufunc(node: ast.expr) -> str | None:
 
 
 def hoist_cumulative_axis(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:
-    """``np.cumsum(x, axis=k)`` / ``np.cumprod``, ``k`` a constant -> a temp filled one slice of axis ``k`` at a time
-    (numba only: its cumprod takes no ``axis``, and its cumsum scans serially).
-
-    Each slice is the previous one combined with the next input slice, numpy's left-to-right order, so the result
-    is bit for bit numpy's; the dtype is numba's cumsum's, numpy's but for a narrow unsigned integer (``int64``, not
-    ``uint64``). A negative ``k`` indexes from the back (``x[..., i, :]``), so no rank is read and a helper called at
-    several (mamba2's ``_segsum``) is right at each; it runs before :class:`NormalizeNegativeAxis` pins the axis."""
+    """``np.cumsum(x, axis=k)`` / ``np.cumprod`` with constant ``k`` -> a temp filled one slice at a
+    time in left-to-right order (numba only; dtype is int64 for narrow unsigned). A negative ``k``
+    indexes from the back, so no rank is read.
+    """
     op = numpy_call_attr(node)
     ufunc = accumulated_ufunc(node)
     if (op not in CUMULATIVE_OPS and ufunc is None) or not isinstance(node, ast.Call) or not 1 <= len(node.args) <= 2:

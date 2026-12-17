@@ -1,20 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Affine-index detection for a ``#pragma scop`` Pluto input.
+"""Affine-index detection for ``#pragma scop`` Pluto inputs and measured polycc defects.
 
-Pluto is a polyhedral (affine) optimizer: an array access whose subscript index is non-affine is
-outside its model, and ``polycc`` may silently MISCOMPILE such a scop rather than reject it. The
-detector here scans the scop's array subscripts and returns the first non-affine index pattern, so a
-caller can deem Pluto inapplicable (a clean skip) instead of trusting a transform it cannot soundly
-make.
-
-This lives in the package (not under ``tests/``) so both the numerical oracle AND external consumers
-(e.g. a loop-nest extractor's Pluto lane) import the SAME detector rather than reimplementing it.
-``hpcagent_bench.numerical_oracle`` re-exports it under its historical private name.
-
-Beside the detector sits :data:`KNOWN_POLYCC_ISSUES`, the registry of what pet / Pluto / polycc were
-MEASURED to do wrong, and of the standing caveats that make a green polycc run mean less than it
-looks. Both are consumed the same way: import from here, never restate.
+``polycc`` may silently miscompile a non-affine scop, so callers skip such inputs rather than trust
+the transform. Shared by the numerical oracle and external consumers.
 """
 
 import re
@@ -34,30 +23,21 @@ __all__ = [
 def has_scop(scop_c: str) -> bool:
     """True when ``scop_c`` marks at least one region for polycc.
 
-    A translation unit can come back with NONE -- the emitter scopes each nest on its own merits
-    (``numpyto_c.emit.pluto_scop_regions``) and a kernel built entirely from constructs pet cannot
-    model has no scopable nest at all. Handing such a file to polycc gets a byte-identical file back,
-    so a caller that did not check would compile and grade UNtransformed C under Pluto's name.
+    Without one, polycc returns the input unchanged and the column would grade untransformed C.
     """
     return "#pragma scop" in scop_c
 
 
-#: A C block or line comment.
+#: C block or line comment.
 C_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
 
 
 def scop_nonaffine_reason(scop_c: str) -> str | None:
-    """Return the first non-affine array-subscript pattern across EVERY ``#pragma scop`` body in
-    ``scop_c``, or ``None`` when every subscript index in every region is affine.
+    """First non-affine subscript pattern in ``scop_c``'s scop bodies, or ``None``.
 
-    The patterns, outside Pluto's polyhedral model, are ``indirection`` (``b[ip[i]]``), ``modulo``
-    (``a[i % k]``) and ``integer-division`` (``a[i / k]``). Only the index INSIDE ``[...]`` matters --
-    value-side ``/`` and ``%`` are ignored, so an affine program Pluto merely miscompiles stays a tracked
-    FAIL, not a skip. Text OUTSIDE the regions is not scanned: a translation unit may carry several
-    scops (``numpyto_c.emit.pluto_scop_regions``) and what sits between them is plain C polycc never
-    models. When no ``#pragma scop``/``#pragma endscop`` pair is present the whole string is scanned
-    (an already-extracted scop body). Comments are not code: the translator echoes the NumPy source line
-    above each statement (``/* a[0, 3, i - 1:n] ... */``), whose brackets index nothing."""
+    Checks only indices inside ``[...]``: ``indirection``, ``modulo`` or ``integer-division``.
+    Scans only marked regions when pragmas are present, and ignores comments.
+    """
     code = C_COMMENT_RE.sub(" ", scop_c)
     bodies = re.findall(r"#pragma scop(.*?)#pragma endscop", code, re.DOTALL) or [code]
     for body in bodies:
@@ -68,7 +48,7 @@ def scop_nonaffine_reason(scop_c: str) -> str | None:
 
 
 def body_nonaffine_reason(body: str) -> str | None:
-    """:func:`scop_nonaffine_reason` for ONE already-delimited scop body."""
+    """:func:`scop_nonaffine_reason` for one pre-delimited scop body."""
     i, n = 0, len(body)
     while i < n:
         if body[i] != "[":
@@ -98,20 +78,12 @@ def body_nonaffine_reason(body: str) -> str | None:
 
 @dataclass(slots=True, frozen=True)
 class PolyccIssue:
-    """One entry of :data:`KNOWN_POLYCC_ISSUES`.
+    """One measured polycc/pet/Pluto issue in :data:`KNOWN_POLYCC_ISSUES`.
 
-    ``kind`` is ``bug`` (something is WRONG and was observed) or ``caveat`` (nothing is broken, but
-    the polycc result means less than it appears to). ``component`` names who owns it: ``pet``,
-    ``pluto``, ``polycc`` or ``translator`` (ours). ``severity`` is ``miscompile`` (wrong answer, no
-    diagnostic), ``refusal`` (polycc gives up or aborts), ``latent`` (wrong only under a condition
-    that does not hold today), ``detector-gap`` (we fail to SPOT an unsupported construct) or
-    ``caveat``. ``symptom`` is one observational line -- what was seen, not what it implies.
-    ``repro`` points at the pytest node or the file that reproduces it.
-
-    ``avoided_by`` is the dotted path of the desugar / guard that keeps the bug out of the emitted
-    scop, empty when nothing avoids it yet. It is a TRIPWIRE: a well-formedness test resolves every
-    non-empty path, so deleting a desugar reds the gate BY NAME instead of silently re-opening the
-    bug. ``upstream`` is ``not filed``, a tracker URL, or ``n/a`` when the owner is us.
+    ``kind``: ``bug`` or ``caveat``. ``component``: ``pet``, ``pluto``, ``polycc`` or
+    ``translator``. ``severity``: ``miscompile``, ``refusal``, ``latent``, ``detector-gap`` or
+    ``caveat``. ``avoided_by`` is a dotted path to the desugar/guard avoiding it (empty if
+    none); a test resolves every non-empty path so deleting one fails by name.
     """
 
     id: str
@@ -127,9 +99,8 @@ class PolyccIssue:
 _BENCH = "hpcagent_bench/benchmarks/scientific_computing"
 TRANS_TESTS = "tests/translators"
 
-#: Insertion-ordered registry of measured polycc/pet/Pluto defects (``POLYCC-nnn``) followed by the
-#: standing caveats (``C-nnn``). Keyed by id. Every entry states what was OBSERVED; an entry with an
-#: empty ``avoided_by`` is a bug we currently ship into polycc's input.
+#: Measured defects (``POLYCC-nnn``) and caveats (``C-nnn``); empty ``avoided_by`` means the issue
+#: still reaches polycc's input.
 KNOWN_POLYCC_ISSUES: dict[str, PolyccIssue] = {
     i.id: i
     for i in (

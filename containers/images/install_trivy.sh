@@ -1,12 +1,8 @@
 #!/bin/sh
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# Install the pinned trivy into PREFIX/bin (default $HOME/.local, as uv), checked against its sha256 before it is
-# unpacked. registry.sh writes a CVE report with it: beside an archive at `push --check`, and for a published tag
-# at `scan`. Neither cluster ships trivy, and a user-local binary needs no container.
-#
-#   sh containers/images/install_trivy.sh [PREFIX]
+# Install pinned trivy into PREFIX/bin (default $HOME/.local), verified by sha256.
+# Usage: sh containers/images/install_trivy.sh [PREFIX]; registry.sh uses it for CVE scans.
 set -eu
 ulimit -c 0
 prefix="${1:-${HOME}/.local}"
@@ -19,7 +15,7 @@ esac
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
 tar_name="trivy_${TRIVY_VERSION}_Linux-${arch}.tar.gz"
-curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "${tmp}/${tar_name}" \
+curl -fsSL --retry 5 --retry-delay 10 -o "${tmp}/${tar_name}" \
     "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/${tar_name}"
 (cd "${tmp}" && printf '%s  %s\n' "${sha}" "${tar_name}" | sha256sum -c -)
 tar -xzf "${tmp}/${tar_name}" -C "${tmp}" trivy

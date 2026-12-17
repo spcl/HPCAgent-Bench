@@ -589,14 +589,25 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
 
     Operates per-statement: each top-level statement is rewritten in place;
     helper Calls inside non-Assign-of-Call expressions are replaced by fresh
-    ``__hcall<n>`` temps, with their Assigns prepended.
+    ``__hcall<n>`` temps, with their Assigns prepended. A call in a position only some paths evaluate (after
+    the first operand of ``and``/``or``, in a conditional branch, after the first comparison of a chain, in a
+    lambda or a comprehension) is left where it is: lifting it would run it when the guard excludes it, or once
+    where it runs per item.
     """
 
-    __slots__ = ("_counter", "_pending", "_taken", "helpers", "multi_stmt")
+    __slots__ = ("_counter", "_pending", "_taken", "every_form", "helpers", "multi_stmt")
 
-    def __init__(self, helpers: dict[str, ast.FunctionDef], counter: list[int] | None = None) -> None:
+    def __init__(
+        self, helpers: dict[str, ast.FunctionDef], counter: list[int] | None = None, *, every_form: bool = False
+    ) -> None:
         self.helpers = helpers
-        self.multi_stmt = {name: fn for name, fn in helpers.items() if is_multi_stmt_return_form(fn)}
+        self.every_form = every_form
+        #: ``every_form``: the helpers are KEPT, so a call of any of them in an expression is lifted to an
+        #: assignment (the form an array-returning call site is rewritten from), not only the Form-3 ones the
+        #: inliner consumes.
+        self.multi_stmt = (
+            dict(helpers) if every_form else {name: fn for name, fn in helpers.items() if is_multi_stmt_return_form(fn)}
+        )
         # Shared across the inline fixpoint -- see InlineHelpers re: prefix reuse.
         self._counter = counter if counter is not None else [0]
         self._pending: list[ast.stmt] = []
@@ -652,6 +663,7 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
                 and isinstance(stmt.value.func, ast.Name)
                 and stmt.value.func.id in self.multi_stmt
             ):
+                out.extend(self.hoisted_arguments(stmt.value))
                 out.append(stmt)
                 continue
             # Same skip for a helper called as a bare STATEMENT: its value is discarded, so
@@ -665,6 +677,7 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
                 and isinstance(stmt.value.func, ast.Name)
                 and stmt.value.func.id in self.multi_stmt
             ):
+                out.extend(self.hoisted_arguments(stmt.value))
                 out.append(stmt)
                 continue
             # Recurse into nested control flow first.
@@ -676,6 +689,17 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
             out.append(visited)
         return out
 
+    def hoisted_arguments(self, call: ast.Call) -> list[ast.stmt]:
+        """The assignments of the helper calls nested in ``call``'s arguments, which now read their temps.
+
+        The call itself stays the statement's value, but its arguments are evaluated first, so a helper
+        call among them (``maxpool2d(np.maximum(conv2d(x, ...), 0.0), ...)``) is an ordinary hoist."""
+        call.args = [self.rewrite_expr(arg) for arg in call.args]
+        for kw in call.keywords:
+            kw.value = self.rewrite_expr(kw.value)
+        hoisted, self._pending = self._pending, []
+        return hoisted
+
     def rewrite_expr(self, expr: ast.expr) -> ast.expr:
         """Walk ``expr``; replace every multi-stmt helper Call with a
         fresh ``__hcall<n>`` Name and queue an Assign in
@@ -685,6 +709,33 @@ class HoistMultiStmtHelpers(ast.NodeTransformer):
 
         class Replacer(ast.NodeTransformer):
             __slots__ = ()
+
+            def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
+                """Lift from the first operand only, the others run only when it does not decide."""
+                node.values[0] = self.visit(node.values[0])
+                return node
+
+            def visit_IfExp(self, node: ast.IfExp) -> ast.AST:
+                """Lift from the test only, one branch runs."""
+                node.test = self.visit(node.test)
+                return node
+
+            def visit_Compare(self, node: ast.Compare) -> ast.AST:
+                """Lift from the first comparison only, a chain stops at the first false one."""
+                node.left = self.visit(node.left)
+                if node.comparators:
+                    node.comparators[0] = self.visit(node.comparators[0])
+                return node
+
+            def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+                """A lambda body runs when the lambda is called, not where it is written."""
+                return node
+
+            def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
+                """A comprehension's element runs once per item, not once where it is written."""
+                return node
+
+            visit_SetComp = visit_GeneratorExp = visit_DictComp = visit_ListComp  # type: ignore[assignment]
 
             def visit_Call(self, node: ast.Call) -> ast.AST:
                 # Recurse into args / kwargs first.

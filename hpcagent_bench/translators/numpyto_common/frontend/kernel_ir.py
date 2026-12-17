@@ -1,9 +1,12 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The kernel IR builder behind :func:`parse_kernel`."""
 
 import ast
 import dataclasses
 import pathlib
 import re
+from collections.abc import Mapping
 
 from hpcagent_bench.emit_bridge import BenchDocument
 from hpcagent_bench.fuzz import FuzzValue
@@ -31,8 +34,8 @@ from hpcagent_bench.translators.numpyto_common.frontend.body_rewrites import (
     strip_framework_dtype_rebinding,
     version_rebound_locals,
 )
-from hpcagent_bench.translators.numpyto_common.frontend.helper_kirs import build_helper_kirs
-from hpcagent_bench.translators.numpyto_common.frontend.initialize import dtypes_from_initialize, shapes_from_initialize
+from hpcagent_bench.translators.numpyto_common.frontend.helper_kirs import build_helper_kirs, collect_called_helper_defs
+from hpcagent_bench.translators.numpyto_common.frontend.helper_specialize import positional_helper_calls
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import (
     HoistMultiStmtHelpers,
     InlineHelpers,
@@ -52,7 +55,6 @@ from hpcagent_bench.translators.numpyto_common.frontend.manifest import (
     declared_ranks,
     declared_shapes,
     default_array_dtype,
-    fallback_shape_for_legacy,
     infer_scalar_dtype,
     load_bench_info,
     load_bench_opmath,
@@ -202,18 +204,13 @@ def build_kernel_ir(
 ) -> KernelIR:
     """Build a :class:`KernelIR` from ``numpy_py`` + ``bench_info``.
 
-    :param config: sparse configuration key to emit; ``None`` picks the default one.
-    :param precision: working float precision for desugars that embed a precision-dependent
-        constant (curve_fit's finite-difference step, ``finfo`` eps). ``None`` keeps fp64.
-    :param keep_helpers: leave helper calls in place so each helper is emitted as its own function
-        (see :func:`parse_kernel`); forms with no standalone ABI are still spliced.
-    :param open_mesh_grids: rewrite ``gx, gy = np.ix_(..)`` into one grid name (native emitters);
-        dace refuses the packed form, so its path passes False.
-    :param library_eigh: keep numpy's ``linalg.eigh`` / ``eigvalsh`` calls for a backend with an eigensolver library
-        node (dace) instead of lowering them to the Jacobi loop nest.
-    :param lapack_eigh: lower ``eigh`` / ``eigvalsh`` with its eigensolver step as one EIGH_LIBRARY_MARKER call (LAPACK
-        ``?syevd`` / ``?heevd``, numpyto_c) in place of the Jacobi sweeps.
-    :raises ValueError: when the JSON lacks required fields or has no function ``func_name``.
+    :param config: sparse configuration key; ``None`` picks the default.
+    :param precision: working float precision for desugars embedding a constant; ``None`` is fp64.
+    :param keep_helpers: emit helpers as their own functions (see :func:`parse_kernel`).
+    :param open_mesh_grids: rewrite ``gx, gy = np.ix_(..)`` into one grid name (False for dace).
+    :param library_eigh: keep eigh/eigvalsh as a library node (dace).
+    :param lapack_eigh: lower eigh/eigvalsh to ``EIGH_LIBRARY_MARKER`` (LAPACK, numpyto_c).
+    :raises ValueError: when required JSON fields are missing.
     """
     sig = Signature.read(bench_info)
     tree, fn = parse_module(numpy_py, sig, open_mesh_grids, library_eigh, lapack_eigh)
@@ -223,8 +220,17 @@ def build_kernel_ir(
     sig.align_to(fn)
     inlined_consts = prepare_body(tree, fn, sig.input_args, precision)
     inline_helpers(tree, fn, sig.input_args, keep_helpers, inlined_consts)
+    # Only the helpers the kernel still reaches: a call in a helper nothing calls is never emitted. Collected once, here,
+    # for every pass below and the helper build.
+    reached = collect_called_helper_defs(tree, fn)
+    positional_helper_calls([fn, *reached], reached)
+    # A kept helper's ``f = field`` is the parameter under another name, as the kernel's own is: left a local, the emitter
+    # copied the buffer into ``f`` and wrote the copy, so the helper never wrote the caller's array (fv3_dycore's
+    # ``copy_corners_y``, whose parameter was also declared const).
+    for helper_def in reached:
+        substitute_param_aliases(helper_def, [a.arg for a in helper_def.args.args])
     native_desugar(fn)
-    resolve_structural_axes(fn, sig)
+    resolve_structural_axes(fn, sig, {h.name: h for h in reached})
     rename_rebound_parameters(fn, frozenset(sig.array_args) - frozenset(sig.output_args))
     version_rebound_locals(fn, frozenset(sig.input_args) | frozenset(sig.output_args) | frozenset(sig.array_args))
     # After inlining, so tuples referenced from inlined helper bodies fold too.
@@ -232,8 +238,7 @@ def build_kernel_ir(
     fold_tuples.collect(fn)
     fold_tuples.visit(fn)
     ast.fix_missing_locations(fn)
-    legacy_shapes = shapes_from_initialize(numpy_py, sig.bench)
-    input_array_shapes = input_array_shapes_(sig, legacy_shapes)
+    input_array_shapes = input_array_shapes_(sig)
     resolve_shape_reads_(fn, sig, input_array_shapes)
     returned_shapes, returned_dtypes = promote_returns(fn, sig, input_array_shapes)
     sparse_descs, sparse_buffer_arrays, logical_to_physical = expand_sparse_arrays(sig.bench, config)
@@ -243,8 +248,7 @@ def build_kernel_ir(
             sig=sig,
             bench_info=bench_info,
             sparse=frozenset(sparse_descs),
-            legacy_shapes=legacy_shapes,
-            legacy_dtypes=dtypes_from_initialize(numpy_py, sig.bench) | sig.dtypes_raw,
+            dtypes=sig.dtypes_raw,
             returned_shapes=returned_shapes,
             returned_dtypes=returned_dtypes,
         )
@@ -274,7 +278,7 @@ def build_kernel_ir(
         constraints=list(sig.bench.constraints),
     )
     # Helpers still called after inlining become their own functions.
-    kir.helpers = build_helper_kirs(tree, fn, kir, keep_helpers)
+    kir.helpers = build_helper_kirs(tree, fn, reached, kir, keep_helpers)
     # A symbol standing alone as a dimension is positive by allocation.
     stamp_symbol_assumptions(kir)
     for helper in kir.helpers:
@@ -422,7 +426,7 @@ def inline_regular_helpers(
             break
 
 
-def resolve_structural_axes(fn: ast.FunctionDef, sig: Signature) -> None:
+def resolve_structural_axes(fn: ast.FunctionDef, sig: Signature, helpers: Mapping[str, ast.FunctionDef]) -> None:
     """Make every axis, repeat count and slice bound a literal, fold compile-time tuples, and refuse
     what stays symbolic. A runtime axis argument instead gets one specialised body per axis."""
     scalar_names = frozenset(sig.input_args) - frozenset(sig.array_args)
@@ -448,23 +452,16 @@ def resolve_structural_axes(fn: ast.FunctionDef, sig: Signature) -> None:
         reject_symbolic_axis(target)
         reject_unsupported_slices(target)
 
-    dispatch = runtime_axis_dispatch(fn, scalar_names, rank_table(fn, declared_ranks(sig.shapes_raw)))
+    dispatch = runtime_axis_dispatch(fn, scalar_names, rank_table(fn, declared_ranks(sig.shapes_raw)), helpers)
     if dispatch is None:
         resolve(fn)
     else:
         specialize_runtime_axis(fn, dispatch[0], dispatch[1], frozenset(sig.input_args), resolve)
 
 
-def input_array_shapes_(sig: Signature, legacy_shapes: dict[str, str]) -> dict[str, str]:
-    """Declared (else ``initialize()``-harvested) shape of every array argument that has one."""
-    out: dict[str, str] = {}
-    for a in sig.array_args:
-        s = sig.shapes_raw.get(a)
-        if s is None:
-            s = legacy_shapes.get(a)
-        if s is not None:
-            out[a] = s
-    return out
+def input_array_shapes_(sig: Signature) -> dict[str, str]:
+    """Declared shape of every array argument that has one (a sparse logical array declares none)."""
+    return {a: sig.shapes_raw[a] for a in sig.array_args if a in sig.shapes_raw}
 
 
 def resolve_shape_reads_(fn: ast.FunctionDef, sig: Signature, input_array_shapes: dict[str, str]) -> None:
@@ -524,9 +521,8 @@ class ArgumentSources:
     sig: Signature
     bench_info: pathlib.Path
     sparse: frozenset[str]
-    legacy_shapes: dict[str, str]
-    #: ``initialize()``-harvested dtypes with the declared ones on top.
-    legacy_dtypes: dict[str, str]
+    #: The manifest's declared dtypes.
+    dtypes: dict[str, str]
     returned_shapes: dict[str, tuple[str, ...]]
     returned_dtypes: dict[str, str]
 
@@ -537,16 +533,15 @@ def declare_arguments(src: ArgumentSources) -> tuple[list[SymbolDesc], list[Arra
     symbols: list[SymbolDesc] = []
     arrays: list[ArrayDesc] = []
     scalars: list[ScalarDesc] = []
-    fallback_shape = fallback_shape_for_legacy(sig.preset_symbols)
     index_names = declared_index_arrays(sig.bench.init)
     int_names = names_used_as_int(src.fn)
     for arg in sig.input_args:
         if arg in src.sparse:
             continue  # expanded into its physical buffers by the caller
         if arg in sig.array_args:
-            arrays.append(array_desc(arg, src, index_names, fallback_shape))
+            arrays.append(array_desc(arg, src, index_names))
         elif arg in sig.preset_symbols and arg not in sig.float_presets and arg not in sig.bool_presets:
-            declared_dt = src.legacy_dtypes.get(arg)
+            declared_dt = src.dtypes.get(arg)
             # A symbol is an integer by construction; a declared non-integer dtype must not narrow it.
             dtype = declared_dt if declared_dt and dtypes.is_integer(declared_dt) else "int64"
             symbols.append(SymbolDesc(name=arg, dtype=dtype, assumption=sig.sign_of(arg)))
@@ -557,7 +552,7 @@ def declare_arguments(src: ArgumentSources) -> tuple[list[SymbolDesc], list[Arra
     return symbols, arrays, scalars
 
 
-def array_desc(arg: str, src: ArgumentSources, index_names: set[str], fallback_shape: str | None) -> ArrayDesc:
+def array_desc(arg: str, src: ArgumentSources, index_names: set[str]) -> ArrayDesc:
     """The descriptor of array argument ``arg``."""
     sig = src.sig
     if arg in src.returned_shapes:
@@ -571,16 +566,13 @@ def array_desc(arg: str, src: ArgumentSources, index_names: set[str], fallback_s
         )
     shape_expr = sig.shapes_raw.get(arg)
     if shape_expr is None:
-        shape_expr = src.legacy_shapes.get(arg)
-    if shape_expr is None:
-        if fallback_shape is None:
-            raise ValueError(
-                f"{src.bench_info}: array {arg!r} has no shape expression in init.shapes and no inferrable size symbol"
-            )
-        shape_expr = fallback_shape
+        raise ValueError(
+            f"{sig.bench.short_name or src.bench_info}: array {arg!r} declares no shape. "
+            f"Add `shape` to `args.{arg}` in the manifest"
+        )
     return ArrayDesc(
         name=arg,
-        dtype=src.legacy_dtypes.get(arg, default_array_dtype()),
+        dtype=src.dtypes.get(arg, default_array_dtype()),
         shape=parse_shape_expression(shape_expr),
         is_output=arg in sig.output_args,
         is_index=arg in index_names,
@@ -588,11 +580,9 @@ def array_desc(arg: str, src: ArgumentSources, index_names: set[str], fallback_s
 
 
 def scalar_desc(arg: str, src: ArgumentSources, arrays: list[ArrayDesc], int_names: set[str]) -> ScalarDesc:
-    """A plain scalar: declared dtype, else inferred from its ``init.scalars`` default; a float one
-    used in an integer position or naming an array dimension is an ``int`` (plain int, the shape
-    symbols' kind, since Fortran rejects mixed-kind integer arithmetic)."""
+    """A plain scalar: declared dtype else inferred from ``init.scalars`` default; a float used as integer position or array dimension becomes int."""
     sig = src.sig
-    inferred_dt = src.legacy_dtypes.get(arg) or infer_scalar_dtype(sig.scalars.get(arg))
+    inferred_dt = src.dtypes.get(arg) or infer_scalar_dtype(sig.scalars.get(arg))
     is_array_dim = any(re.search(rf"\b{re.escape(arg)}\b", str(tok)) for a in arrays for tok in a.shape)
     if inferred_dt in {"float64", "double", "float32"} and (arg in int_names or is_array_dim):
         inferred_dt = "int"

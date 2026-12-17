@@ -1,11 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One protocol: only the final grade (mw4x5) is credited.
-
-A grade under any other stamp stays in the results DB, which records history, but no reader credits,
-pools or plots it; its submission is owed a final grade (``grade-under worklist``), which
-``grade-under run`` writes and ``grade-under apply`` merges back beside the submission it re-timed.
-"""
+"""One protocol: only the final grade (mw4x5) is credited."""
 
 import contextlib
 import pathlib
@@ -35,8 +30,8 @@ def shard(tmp_path: pathlib.Path) -> pathlib.Path:
 
 
 def env_dir(tmp_path: pathlib.Path) -> pathlib.Path:
-    """The setup's env file, as a run dir holds it: the owed worklist reads the grading keys from it
-    rather than staging them through submit.sh."""
+    """The setup's env file, as a run dir holds it: the owed worklist reads the grading keys from it rather than
+    staging them through submit.sh."""
     directory = tmp_path / "experiments"
     directory.mkdir(exist_ok=True)
     (directory / f".env.{SETUP}").write_text("HPCAGENT_BENCH_LANGUAGE=c\n", encoding="utf-8")
@@ -91,8 +86,8 @@ def answers(tmp_path: pathlib.Path) -> dict[str, float]:
 def test_only_the_final_grade_is_credited_and_an_old_protocol_only_kernel_is_unanswered(
     tmp_path: pathlib.Path,
 ) -> None:
-    """Kernel ``gemm`` holds an old-protocol grade and a final-graded one: only the final grade
-    counts. Kernel ``spmv`` holds only old-protocol grades: it has no answer, not an old one."""
+    """Kernel ``gemm`` holds an old-protocol grade and a final-graded one: only the final grade counts. Kernel
+    ``spmv`` holds only old-protocol grades: it has no answer, not an old one."""
     db = shard(tmp_path)
     old = submission(db, 0, "gemm", T0 + 10)
     current = submission(db, 1, "gemm", T0 + 20)
@@ -104,9 +99,7 @@ def test_only_the_final_grade_is_credited_and_an_old_protocol_only_kernel_is_una
 
 
 def test_an_owed_submission_is_listed_final_graded_beside_its_older_protocols_final_row(tmp_path: pathlib.Path) -> None:
-    """``worklist --scope owed`` lists the episode's final submission no credited final grade re-timed;
-    the pass's shard, applied to the DB it was listed from, adds the credited final row beside the older
-    protocol's row (never pooled), and the submission is owed no more. An older final pass does not settle it."""
+    """``worklist --scope owed`` lists the episode's final submission no credited final grade re-timed."""
     db = shard(tmp_path)
     earlier = submission(db, 0, "gemm", T0 + 10)
     last = submission(db, 0, "gemm", T0 + 20)
@@ -137,8 +130,8 @@ def test_an_owed_submission_is_listed_final_graded_beside_its_older_protocols_fi
 def test_re_applying_an_older_final_wave_keeps_one_final_row(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Two final waves re-time one submission, and the older wave is applied again afterwards: the DB
-    holds one final row of that (setup, kernel, slot), under the one final protocol, with the newer wave's grade."""
+    """Two final waves re-time one submission, and the older wave is applied again afterwards: the DB holds one final
+    row of that (setup, kernel, slot), under the one final protocol, with the newer wave's grade."""
     db = shard(tmp_path)
     submission(db, 0, "gemm", T0 + 10)
     (item,) = grade_under_worklist.build_owed_worklist([db], [env_dir(tmp_path)])[0]
@@ -162,8 +155,8 @@ def test_re_applying_an_older_final_wave_keeps_one_final_row(
 
 
 def test_a_final_grade_under_another_denominator_leaves_its_submission_owed(tmp_path: pathlib.Path) -> None:
-    """A final grade that divided by numba alone is not the configured best-of(numba,c): the
-    submission has no credited answer and is owed a regrade."""
+    """A final grade that divided by numba alone is not the configured best-of(numba,c): the submission has no
+    credited answer and is owed a regrade."""
     db = shard(tmp_path)
     graded = submission(db, 0, "gemm", T0 + 10)
     with contextlib.closing(results_schema.open_db(db)) as conn:
@@ -180,8 +173,8 @@ def test_a_final_grade_under_another_denominator_leaves_its_submission_owed(tmp_
 def test_two_final_grades_of_one_submission_under_two_denominators_never_replace_each_other(
     tmp_path: pathlib.Path,
 ) -> None:
-    """The newer final grade divided by numba alone; the configured best-of(numba,c) one still
-    answers, as a final grade's key names its denominator."""
+    """The newer final grade divided by numba alone; the configured best-of(numba,c) one still answers, as a final
+    grade's key names its denominator."""
     db = shard(tmp_path)
     graded = submission(db, 0, "gemm", T0 + 10)
     final_grade(db, graded, T0 + 30, 4.0)

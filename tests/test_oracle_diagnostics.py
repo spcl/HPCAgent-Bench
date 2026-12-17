@@ -24,12 +24,8 @@ def _proc(returncode: int = 1, stdout: str = "", stderr: str = "") -> subprocess
 
 
 def test_diag_finds_the_error_line_in_either_compiler_layout() -> None:
-    """gcc and gfortran put the cause at OPPOSITE ends, so neither first-line nor last-line works.
-
-    gfortran ends on ``Error: ...``; gcc announces the error second and trails with caret art. The
-    original last-line rule returned ``| ^~~~`` for every gcc failure -- an informative-looking
-    suffix carrying nothing.
-    """
+    """gcc and gfortran put the cause at OPPOSITE ends, so neither first-line nor last-line works. gfortran ends on
+    ``Error: ...``; gcc announces the error second and trails with caret art."""
     gfortran = "prog.f90:12:7:\n\n   x = not_a_var\n       1\nError: Symbol 'not_a_var' has no IMPLICIT type"
     assert no.process_diag(_proc(stderr=gfortran)) == ": Error: Symbol 'not_a_var' has no IMPLICIT type"
 
@@ -56,8 +52,8 @@ def test_diag_finds_the_error_line_in_either_compiler_layout() -> None:
             id="last-line-when-nothing-announces-an-error",
         ),
         pytest.param(_proc(stdout="only on stdout\n"), ": only on stdout", id="stdout"),
-        # A compiler killed by a signal can leave both streams empty; the suffix must still not vanish,
-        # or the status regresses to the bare phase name this whole change exists to fix.
+        # A compiler killed by a signal can leave both streams empty; the suffix must still not vanish, or the status
+        # regresses to the bare phase name this whole change exists to fix.
         pytest.param(_proc(returncode=-9), ": exit -9", id="exit-code"),
         pytest.param(_proc(stderr="real error\n\n   \n"), ": real error", id="trailing-blank-lines-ignored"),
     ],
@@ -67,8 +63,7 @@ def test_diag_falls_back_to_stdout_then_exit_code(proc: subprocess.CompletedProc
 
 
 def test_diag_is_bounded() -> None:
-    # A status string ends up in test output and survey tables; one runaway template error from g++
-    # must not flood them.
+    # A status string ends up in test output and survey tables; one runaway template error from g++ must not flood them.
     assert len(no.process_diag(_proc(stderr="x" * 10_000))) <= 242
 
 
@@ -80,8 +75,8 @@ def test_emit_returns_the_translator_message(monkeypatch: pytest.MonkeyPatch, tm
         raise NotImplementedError("shape rebinding is not lowerable")
 
     monkeypatch.setattr(targets, "emit", refuse)
-    # Take the layout from the spec rather than hardcoding it, so a moved kernel does not read as
-    # a diagnostic regression.
+    # Take the layout from the spec rather than hardcoding it, so a moved kernel does not read as a diagnostic
+    # regression.
     spec = no.BenchSpec.load("cond_reduce_sum")
     ok, diag = no.emit_kernel("cond_reduce_sum", spec, tmp_path)
     assert not ok
@@ -94,8 +89,8 @@ def test_compile_failure_status_carries_the_compiler_error(monkeypatch: pytest.M
 
     def fake(cmd: list, *a: object, **k: object) -> subprocess.CompletedProcess:
         # The driver is resolved (a path, or gcc-<major>), so match its program name. Only the kernel's build
-        # (``-o <lib>.so``) fails: the patch is process-wide, and a failed toolchain probe (the BLAS trial link)
-        # would be cached for every later test in this worker.
+        # (``-o <lib>.so``) fails: the patch is process-wide, and a failed toolchain probe (the BLAS trial link) would
+        # be cached for every later test in this worker.
         argv = [str(token) for token in cmd] if isinstance(cmd, list) else []
         output = argv[argv.index("-o") + 1] if "-o" in argv[:-1] else ""
         if output.endswith(".so") and pathlib.Path(argv[0]).name.split("-")[0] in ("gcc", "g++", "gfortran"):
@@ -108,8 +103,8 @@ def test_compile_failure_status_carries_the_compiler_error(monkeypatch: pytest.M
     assert "unknown type name" in res["c"], res["c"]
 
 
-#: A DaCe CompilationError carries the whole build transcript and LEADS with ninja progress, so the
-#: head of str(exc) is noise and the cause is somewhere in the middle.
+#: A DaCe CompilationError carries the whole build transcript and LEADS with ninja progress, so the head of str(exc) is
+#: noise and the cause is somewhere in the middle.
 _NINJA_LOG = (
     "Compiler failure:\n"
     "[1/2] Building CXX object CMakeFiles/prog.dir/src/cpu/prog.cpp.o\n"
@@ -125,12 +120,7 @@ _NINJA_LOG = (
 
 def test_dace_probe_verdict_carries_the_decisive_compiler_lines() -> None:
     """A ``compile_fail`` verdict must name the cause. Head-truncating this log reports
-    ``CompilationError: Compiler failure:`` -- the phase again, with the diagnosis thrown away.
-
-    Pure unit test: ``_NINJA_LOG`` stands in for a real DaCe ``CompilationError`` transcript, so
-    this pins the extraction/bounding/centring behaviour without a real dace compile, which is too
-    slow for the unit leg.
-    """
+    ``CompilationError: Compiler failure:`` -- the phase again, with the diagnosis thrown away."""
     from hpcagent_bench import dace_numeric_probe
 
     rec = no.ProbeRecord(kernel="k")
@@ -142,8 +132,8 @@ def test_dace_probe_verdict_carries_the_decisive_compiler_lines() -> None:
     assert no.ProbeRecord.model_validate_json(printed.getvalue()) == rec
 
     assert rec.detail.startswith("RuntimeError: "), rec.detail
-    # The build path in front of the first error is longer than the message, so the clip has to be
-    # centred on the marker: clipping the head of the line keeps the directory and loses the cause.
+    # The build path in front of the first error is longer than the message, so the clip has to be centred on the
+    # marker: clipping the head of the line keeps the directory and loses the cause.
     assert "no match for 'operator/'" in rec.detail, rec.detail
     assert "'real' was not declared" in rec.detail, rec.detail
     assert "Building CXX object" not in rec.detail, rec.detail
@@ -154,15 +144,15 @@ def test_dace_probe_verdict_carries_the_decisive_compiler_lines() -> None:
 
 
 def test_dace_probe_detail_is_bounded_and_falls_back() -> None:
-    """Bounded, or one runaway template error floods every consumer of the status string; and a
-    message with no error line still says something rather than going empty."""
+    """Bounded, or one runaway template error floods every consumer of the status string; and a message with no error
+    line still says something rather than going empty."""
     from hpcagent_bench import dace_numeric_probe
 
     flood = "\n".join(f"prog.cpp:{i}:1: error: {'x' * 500}" for i in range(500))
     assert len(dace_numeric_probe.decisive_lines(flood)) <= dace_numeric_probe.DETAIL_CHARS
     assert dace_numeric_probe.decisive_lines(flood).count(" | ") == dace_numeric_probe.DECISIVE_MAX - 1
-    # Nothing announces an error here -- run_fail and unbound_symbols read like this -- so the
-    # message itself has to survive, flattened onto one line.
+    # Nothing announces an error here -- run_fail and unbound_symbols read like this -- so the message itself has to
+    # survive, flattened onto one line.
     plain = 'Missing program argument "KE"\n  in the compiled SDFG\n'
     assert dace_numeric_probe.decisive_lines(plain) == ""
     rec = no.ProbeRecord(kernel="k")

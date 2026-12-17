@@ -1,20 +1,16 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The plugin ``[hooks]`` ``job_init``: manifest parsing, the runner against stub modules, and the entrypoint
-lines that call it.
+"""The plugin ``hooks`` ``job_init``: manifest parsing, the runner against stub modules, and the entrypoint lines
+that call it."""
 
-The runner is tested in-process against stub plugin folders (no container, no venv build); the entrypoint's
-lines are lifted from the file and run through bash, the way the launch scripts are tested elsewhere
-(test_cluster_launch_scripts). What needs a real container is skipped here by design: an image build and an
-EDF run are not reproducible in a unit suite.
-"""
-
+import importlib.util
 import json
 import pathlib
 import re
 import subprocess
 import sys
 from collections.abc import Iterator
+from types import ModuleType
 
 import pytest
 from hpcagent_agent import plugins as agent_plugins
@@ -22,37 +18,51 @@ from hpcagent_agent import plugins as agent_plugins
 from hpcagent_bench import paths
 
 LAUNCH = paths.ROOT / "containers" / "images" / "lib" / "launch_venv.sh"
+_WORKTREE_AGENT: ModuleType | None = None
+
+
+def worktree_agent() -> ModuleType:
+    """This checkout's agent-side plugins module: the shared venv's editable install can point at another tree."""
+    global _WORKTREE_AGENT  # noqa: PLW0603 -- one module per test process, like the installed one
+    if _WORKTREE_AGENT is None:
+        source = paths.ROOT / "agent" / "hpcagent_agent" / "plugins.py"
+        spec = importlib.util.spec_from_file_location("hpcagent_agent.plugins_from_worktree", source)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _WORKTREE_AGENT = module
+    return _WORKTREE_AGENT
 
 
 @pytest.fixture(autouse=True)
 def fresh_plugin_packages() -> Iterator[None]:
-    """The runner imports each plugin folder as ``hpcagent_bench_plugins.<name>`` and caches it in
-    ``sys.modules``; drop those, so one test's stub never serves another test's plugin of the same name."""
+    """The runner imports each plugin folder as ``hpcagent_bench_plugins.<name>`` and caches it in ``sys.modules``;
+    drop those, so one test's stub never serves another test's plugin of the same name."""
     yield
     for name in [held for held in sys.modules if held.startswith(agent_plugins.PACKAGE)]:
         del sys.modules[name]
 
 
 def plugin_folder(root: pathlib.Path, name: str, manifest: str, module: str = "") -> pathlib.Path:
-    """``root/<name>`` with the given ``plugin.toml`` and, when given, a ``preload.py`` stub module beside it."""
+    """``root/<name>`` with the given ``plugin.yaml`` and, when given, a ``preload.py`` stub module beside it."""
     folder = root / name
     folder.mkdir(parents=True)
-    (folder / "plugin.toml").write_text(manifest, encoding="utf-8")
+    (folder / "plugin.yaml").write_text(manifest, encoding="utf-8")
     if module:
         (folder / "preload.py").write_text(module, encoding="utf-8")
     return folder
 
 
 def manifest_with(name: str, target: str) -> str:
-    return f'name = "{name}"\n\n[hooks]\njob_init = "{target}"\n'
+    return f'name: {name}\n\nhooks:\n  job_init: "{target}"\n'
 
 
 @pytest.mark.parametrize(
     ("manifest", "expected"),
     [
-        ('name = "probeplugin"\n\n[hooks]\njob_init = "pkg.mod:fn"\n', "pkg.mod:fn"),
-        ('name = "probeplugin"\n\n[hooks]\n', None),
-        ('name = "probeplugin"\n', None),
+        ('name: probeplugin\n\nhooks:\n  job_init: "pkg.mod:fn"\n', "pkg.mod:fn"),
+        ("name: probeplugin\n\nhooks: {}\n", None),
+        ("name: probeplugin\n", None),
     ],
 )
 def test_a_hooks_table_parses_its_target_or_stays_absent(
@@ -71,26 +81,32 @@ def test_a_hooks_table_parses_its_target_or_stays_absent(
     ["pkgmod", "pkg.mod", "pkg.mod:", ":fn", "1pkg.mod:fn", "pkg.mod:1fn", "pkg mod:fn", "pkg.mod:fn:x"],
 )
 def test_a_malformed_job_init_target_is_refused_by_the_manifest(tmp_path: pathlib.Path, target: str) -> None:
-    with pytest.raises(ValueError, match=r"plugin\.toml"):
-        agent_plugins.read(plugin_folder(tmp_path, "probeplugin", manifest_with("probeplugin", target)))
+    with pytest.raises(ValueError, match=r"plugin\.yaml"):
+        worktree_agent().read(plugin_folder(tmp_path, "probeplugin", manifest_with("probeplugin", target)))
+
+
+def test_a_required_hook_without_a_hook_is_refused_by_the_manifest(tmp_path: pathlib.Path) -> None:
+    """A required flag with nothing to run can only ever fail a launch; it is a manifest error, not a late exit 3."""
+    manifest = "name: probeplugin\n\nhooks:\n  job_init_required: true\n"
+    with pytest.raises(ValueError, match="job_init_required"):
+        worktree_agent().read(plugin_folder(tmp_path, "probeplugin", manifest))
 
 
 @pytest.mark.parametrize(
     "manifest",
     [
-        manifest_with("probeplugin", "pkg.mod:fn") + 'when = "later"\n',
-        'name = "probeplugin"\n\n[wat]\nkey = "x"\n',
+        manifest_with("probeplugin", "pkg.mod:fn") + "  when: later\n",
+        "name: probeplugin\n\nwat:\n  key: x\n",
     ],
     ids=["unknown_key_inside_hooks", "unknown_top_level_table"],
 )
 def test_an_unknown_key_or_table_in_the_manifest_is_refused(tmp_path: pathlib.Path, manifest: str) -> None:
-    with pytest.raises(ValueError, match=r"plugin\.toml"):
+    with pytest.raises(ValueError, match=r"plugin\.yaml"):
         agent_plugins.read(plugin_folder(tmp_path, "probeplugin", manifest))
 
 
-#: The stub a plugin folder ships as ``preload.py``: it records every call (a marker + the context it got)
-#: into a JSON-lines file, so a test counts invocations and inspects the context. It is importable under the
-#: plugin's package namespace only, never as a top-level module -- the path the runner resolves last.
+#: The stub a plugin folder ships as ``preload.py``: it records every call (a marker + the context it got) into a
+#: JSON-lines file, so a test counts invocations and inspects the context.
 STUB = """
 import json
 import pathlib
@@ -116,7 +132,7 @@ def run_hook_cli(
     home = tmp_path / "launch-home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv(agent_plugins.PLUGIN_DIRS_ENV, ":".join(str(folder) for folder in folders))
-    code = agent_plugins.main(
+    code = worktree_agent().main(
         [
             "job-init",
             "--home",
@@ -201,10 +217,10 @@ def test_a_failing_hook_is_logged_and_the_next_one_still_runs(
     required: bool,
     exit_code: int,
 ) -> None:
-    """A failed hook is the runner's nonzero exit, the entrypoint's cue to log and continue; ``job_init_required =
-    true`` makes the failure the exit code the entrypoint stops the launch on."""
+    """A failed hook is the runner's nonzero exit, the entrypoint's cue to log and continue;
+    ``job_init_required = true`` makes the failure the exit code the entrypoint stops the launch on."""
     calls = tmp_path / "calls.jsonl"
-    manifest = manifest_with("boomplugin", "preload:run") + ("job_init_required = true\n" if required else "")
+    manifest = manifest_with("boomplugin", "preload:run") + ("  job_init_required: true\n" if required else "")
     boom = plugin_folder(tmp_path, "boomplugin", manifest, stub_module(calls, "boom", "raise RuntimeError('boom')"))
     fine = plugin_folder(tmp_path, "fineplugin", manifest_with("fineplugin", "preload:run"), stub_module(calls, "fine"))
 
@@ -216,11 +232,13 @@ def test_a_failing_hook_is_logged_and_the_next_one_still_runs(
     stamp = json.loads((home / agent_plugins.JOB_INIT_STAMP).read_text(encoding="utf-8"))
     assert [entry["status"] for entry in stamp["hooks"]] == ["failed", "ok"]
     assert [entry["required"] for entry in stamp["hooks"]] == [required, False]
-    assert (home / agent_plugins.JOB_INIT_PLUGINS).read_text(encoding="utf-8") == "boomplugin,fineplugin\n"
+    assert stamp["failed"] == [{"plugin": "boomplugin", "target": "preload:run", "status": "failed"}]
+    assert (home / agent_plugins.JOB_INIT_PLUGINS).read_text(encoding="utf-8") == "fineplugin\n"
     err = capsys.readouterr().err
     assert "boomplugin]: preload:run: failed in " in err
     assert "RuntimeError('boom')" in err
     assert "1 ok, 1 failed of 2" in err
+    assert "failed hooks: boomplugin (failed: preload:run)" in err
     stops = f"[ $? -ne {agent_plugins.JOB_INIT_REQUIRED_FAILED} ] || {{"
     assert any(line.strip().startswith(stops) and line.endswith("exit 1; }") for line in entrypoint_lines())
 
@@ -241,13 +259,15 @@ def test_an_unresolvable_target_is_a_failed_hook(
     assert code == 1
     stamp = json.loads((home / agent_plugins.JOB_INIT_STAMP).read_text(encoding="utf-8"))
     assert [entry["status"] for entry in stamp["hooks"]] == ["failed"]
+    assert stamp["failed"] == [{"plugin": "probeplugin", "target": target, "status": "failed"}]
+    assert (home / agent_plugins.JOB_INIT_PLUGINS).read_text(encoding="utf-8") == "\n"
     assert "failed in" in capsys.readouterr().err
 
 
 def test_without_a_hook_nothing_runs_and_nothing_is_written(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    plain = plugin_folder(tmp_path, "plainplugin", 'name = "plain"\n')
+    plain = plugin_folder(tmp_path, "plainplugin", "name: plain\n")
 
     code, home = run_hook_cli(tmp_path, monkeypatch, [plain])
 

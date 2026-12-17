@@ -6,7 +6,7 @@ per-model pages and [`knobs.md`](knobs.md) carry the configuration that avoids t
 
 | # | Issue | Visible as | Status |
 |---|---|---|---|
-| 1 | RCCL internal error on cross-node sends and all-reduces (GLM-5.3, 4 nodes) | server dies after 1-4 h of agent load (tp=4 pp=4), or at graph capture (tp=8 pp=2) | fixed for tp=4 pp=4: a stage OOM-killed mid-send, or #5; the 1.5 M pool and `LOC` serve 15-24 h. tp=8 pp=2 is not used |
+| 1 | RCCL internal error on cross-node sends and all-reduces (an fp8 checkpoint over 4 nodes) | server dies after 1-4 h of agent load (tp=4 pp=4), or at graph capture (tp=8 pp=2) | fixed for tp=4 pp=4: a stage OOM-killed mid-send, or #5; the 1.5 M pool and `LOC` serve 15-24 h. tp=8 pp=2 is not used |
 | 2 | A writable CE container freezes on fuse-overlayfs | every agent on the node stalls at once, no error | fixed in hb: the agent container is read-only |
 | 3 | vLLM `ROCM_AITER_FA` garbles Qwen3.8 under agent load | random tokens in reasoning, invented tool names | avoided: Qwen3.8 serves on SGLang |
 | 4 | Self-tuned GEMM kernel tables break Qwen3.8 numerics | agents loop on degenerate reasoning | avoided: stock aiter tables only |
@@ -18,9 +18,9 @@ per-model pages and [`knobs.md`](knobs.md) carry the configuration that avoids t
 | 10 | A fused launcher started as a one-CPU step passed its CPU binding to every run | inference servers and agents of the run pinned to 2 of 192 cores; vLLM `No available shared memory broadcast block found in 60 seconds` | fixed: `launch_fused.sbatch` unsets `SLURM_CPU_BIND*` |
 | 11 | LiteLLM 1.106 refuses to start a proxy without a master key | a hosted-service setup's agents never reach the model: `LiteLLM proxy refused to start: no master key is set` in `litellm-k<k>.log` | fixed in hb: the service proxies take a random per-job master key |
 
-## 1. GLM-5.3: RCCL `ncclInternalError` on the pipeline send
+## 1. RCCL `ncclInternalError` on the pipeline send
 
-**Setup.** `zai-org/GLM-5.3` fp8 on SGLang, `tp=4 pp=4` over four MI300A nodes, RCCL over Slingshot through
+**Setup.** An fp8 checkpoint on SGLang, `tp=4 pp=4` over four MI300A nodes, RCCL over Slingshot through
 the `aws-ofi-nccl` plugin (`NCCL_NET="AWS Libfabric"`, `FI_PROVIDER=cxi`, `FI_CXI_RX_MATCH_MODE=software`,
 `FI_MR_CACHE_MONITOR=disabled`; GPU-direct RDMA on until 2026-10-13, see #5). 12 to 48 concurrent agent
 conversations.
@@ -43,8 +43,7 @@ RCCL's own internal check, not from SGLang.
 **A second shape fails the same way.** On 4 nodes as `tp=8 pp=2` (`SGLANG_PP_SIZE=2`), each tensor-parallel
 group spans two nodes, and the server dies before serving a request: the cross-node all-reduce raises the same
 RCCL internal error while SGLang captures CUDA graphs. SGLang's post-load barrier is fixed at 480 s, and the two
-nodes of a group can finish loading weights up to 18 minutes apart; the sglang image reads
-`SGLANG_UNBALANCED_MODEL_LOADING_TIMEOUT_S` to lengthen it. Both a pipeline send and a tensor-parallel all-reduce
+nodes of a group can finish loading weights up to 18 minutes apart; that shape is not used. Both a pipeline send and a tensor-parallel all-reduce
 fail inside RCCL when they cross nodes through the plugin.
 
 **CSCS's CXI settings.** The serving EDFs set what CSCS documents for NCCL over Slingshot:
@@ -72,7 +71,7 @@ GPU-direct RDMA on: until 2026-10-13 the netstack hook's `PHB` replaced the laye
 one run, 677838 (1.8 M), served past 4 h (15 h 27 min).
 
 **Fix (2026-10-13).** Two changes went in together: the KV pool is capped at 1.5 M tokens with
-`--max-total-tokens` ([glm53.md](glm53.md)), and `run_cluster.sh` puts `NCCL_NET_GDR_LEVEL=LOC` on the server
+`--max-total-tokens`, and `run_cluster.sh` puts `NCCL_NET_GDR_LEVEL=LOC` on the server
 command. Every `tp=4 pp=4` run since then served until its job ended, with no RCCL error and no OOM kill:
 
 | Job | Inference step | Ended by |
@@ -82,7 +81,7 @@ command. Every `tp=4 pp=4` run since then served until its job ended, with no RC
 | 731329 | 22 h 16 min, 205 k decode batches, pool full at peak | the experiment finished |
 
 No run separates the two changes, so serving keeps both. Serving keeps `LOC` whatever #5 finds for the judge,
-because with GPU-direct RDMA on, three GLM-5.3 servers died at their first cross-node sends. Check the NCCL log of
+because with GPU-direct RDMA on, three servers died at their first cross-node sends. Check the NCCL log of
 a run: `set by environment to LOC` and channels `via NET/AWS Libfabric/<n>` without `/GDRDMA` (the 4-node launch
 747685 on 2026-11-18 shows both).
 
@@ -99,7 +98,7 @@ of a large image tree through fuse-overlayfs is consistent with every symptom. T
 `Transport endpoint is not connected` on `/opt/venv` is the teardown unmounting the image under exiting
 processes, not the cause.
 
-**What we do.** The agent container runs read-only (`writable = false`, set by `derived_edf` in
+**Workaround.** The agent container runs read-only (`writable = false`, set by `derived_edf` in
 `hpcagent_bench/cluster/container_runtime.sh`), with the node's own `/tmp` bound in. Agents write only to bind
 mounts and to the per-agent tmpfs the seal gives each one, so a stray write fails at once with `EROFS`. A run
 that still sees no change under its agent and judge folders for `AGENT_STALL_ABORT_SECONDS` (default 3600) is
@@ -125,7 +124,7 @@ for numerical tolerance against a reference, not only for throughput.
 ## 5-8. Fabric and memory
 
 - **GPU-direct RDMA.** RCCL enables it by itself, and on this fabric it silently corrupts cross-node sums.
-  Its connect can also fail outright: a GLM-5.3 server dies at the first cross-node pipeline send with
+  Its connect can also fail outright: a server dies at the first cross-node pipeline send with
   `NET/OFI Couldn't register memory region with regattr. RC: -22` / `Unable to register memory (type = 1)` in the
   NCCL log and `cxil_map: write error` in the server log.
   Turn it off with `NCCL_NET_GDR_LEVEL=LOC` (not `NCCL_GDR_LEVEL`, and not `0`: RCCL reads a number as an
@@ -140,7 +139,7 @@ for numerical tolerance against a reference, not only for throughput.
   which re-exports the layer's `NCCL_NET_GDR_LEVEL=LOC` over the hook's PHB. Check the NCCL log
   (`vllm/nccl.<host>.<pid>.log`): `set by environment to LOC`, `use ring ... GDR 0`, and channels `via NET/AWS
   Libfabric/<n>` without `/GDRDMA`. The hook sets other values the same way (`NCCL_MIN_NCHANNELS=112`,
-  `FI_MR_CACHE_MAX_COUNT`, `FI_CXI_RDZV_*`, `FI_CXI_SAFE_DEVMEM_COPY_THRESHOLD`); any of them we want different
+  `FI_MR_CACHE_MAX_COUNT`, `FI_CXI_RDZV_*`, `FI_CXI_SAFE_DEVMEM_COPY_THRESHOLD`); any that must differ
   goes on the server command as well.
 - **GPU-direct RDMA: what could fix it (open, 11-19).** RCCL under HIP always asks for a flush after a GPU-direct
   receive (`ncclTopoNeedFlush` sets it unconditionally, `src/graph/paths.cc`). It flushes through the plugin's
@@ -158,11 +157,11 @@ for numerical tolerance against a reference, not only for throughput.
   11-19 (job 754804, two nodes, 20 iterations each, judge EDF): 15 of the 17 runs are correct, zero wrong
   elements, among them plain PHB with every channel `via NET/.../GDRDMA`, PHB with address churn, and LOC. The two
   others give no verdict: `FI_MR_CACHE_MONITOR=memhooks` was killed before printing one, and
-  `OFI_NCCL_PROTOCOL=RDMA` fails the first `all_reduce` with `ncclSystemError`; neither is a setting we use. The
+  `OFI_NCCL_PROTOCOL=RDMA` fails the first `all_reduce` with `ncclSystemError`; neither is a setting in use. The
   corruption did not reproduce in the judge's configuration, so the judge and agent EDFs keep GDR on; serving keeps
   `LOC`, which is where it was seen.
 - **TCP fallback.** Without the plugin RCCL runs over TCP: correct, several times slower, no error.
-  `grep -a "Using network" server-0.log` must say `AWS Libfabric`; our EDFs set `NCCL_NET_PLUGIN=ofi` so a
+  `grep -a "Using network" server-0.log` must say `AWS Libfabric`; the EDFs set `NCCL_NET_PLUGIN=ofi` so a
   missing plugin is an error instead.
 - **Split groups.** Any SGLang/vLLM option that enables split process groups hangs init on this RCCL build.
   No serving setup passes one. `VLLM_DISTRIBUTED_USE_SPLIT_GROUP` is a vLLM variable that SGLang never reads,
@@ -215,7 +214,7 @@ and `_VERBOSE`), and every srun that does not name its own `--cpu-bind` applies 
 
 ## 11. LiteLLM 1.106 refuses a proxy without a master key
 
-**Setup.** A hosted, OpenAI-format service (the Swiss AI research endpoint, `CSCS-Inference/zai-org/GLM-5.3-Flash`)
+**Setup.** A hosted, OpenAI-format service (the Swiss AI research endpoint)
 reached by the claude harness through the per-node LiteLLM proxies (`INFERENCE_SERVICE_API=openai`, one proxy per
 key in `INFERENCE_SERVICE_KEY_ENV`). The image pins `litellm[proxy]==1.106.4`.
 

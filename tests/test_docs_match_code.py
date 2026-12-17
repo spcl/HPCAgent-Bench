@@ -9,20 +9,19 @@ import re
 
 import pytest
 
-from hpcagent_bench import cli, config, config_schema, modules, paths, prompt_build
+from hpcagent_bench import cli, config_schema, modules, paths, prompt_build
 from hpcagent_bench.harness.prompt_config import PromptConfig
 from tests.tracked_files import tracked_files
 
 PROMPTS_DIR = paths.ROOT / "hpcagent_bench/harness/prompts"
-#: Every contributor doc: the README, docs/, experiments/, containers/ and the package's own docs. Skill pages
-#: and kernel notes are agent prompt data, not docs.
+#: Every contributor doc: the README, docs/, containers/ and the package's own docs. Skill pages and kernel notes are
+#: agent prompt data, not docs.
 DOCS = sorted(
     {
         paths.ROOT / "README.md",
         paths.ROOT / "CONTRIBUTING.md",
         paths.ROOT / "hpcagent_bench/harness/README.md",
         *(paths.ROOT / "docs").rglob("*.md"),
-        *(paths.ROOT / "experiments").rglob("*.md"),
         *(paths.ROOT / "containers").rglob("*.md"),
         *(paths.ROOT / "hpcagent_bench/docs").glob("*.md"),
         *(paths.ROOT / "statistics").glob("*.md"),
@@ -196,8 +195,8 @@ ENV_NAME = re.compile(r"(HPCAGENT_BENCH_[A-Z0-9_]*[A-Z0-9])(_\*|_<)?")
 
 
 def test_every_documented_env_name_has_a_reader() -> None:
-    """A documented ``HPCAGENT_BENCH_*`` variable is a config key's env name, a listed non-config name, or a
-    name some tracked non-doc file uses; a documented prefix (``HPCAGENT_BENCH_MPI_GANG_*``) prefixes one. A
+    """A documented ``HPCAGENT_BENCH_*`` variable is a name some tracked non-doc file uses (no config key has an
+    environment name any more); a documented prefix (``HPCAGENT_BENCH_MPI_GANG_*``) prefixes one. A
     renamed or removed variable otherwise leaves the docs telling an operator to set a name nothing reads."""
     tracked = tracked_files(paths.ROOT)
     used: set[str] = set()
@@ -209,18 +208,14 @@ def test_every_documented_env_name_has_a_reader() -> None:
             used |= {m[1] for m in ENV_NAME.finditer(path.read_text(encoding="utf-8"))}
         except UnicodeDecodeError:
             continue
-    known = used | set(config.ENV_KEYS) | config.NON_CONFIG_ENV
+    known = used
     stale = sorted(
         {
             f"{doc}: {m[0]}"
             for doc in DOCS
             if (paths.ROOT / doc).exists()
             for m in ENV_NAME.finditer((paths.ROOT / doc).read_text(encoding="utf-8"))
-            if not (
-                any(name.startswith(f"{m[1]}_") for name in known)
-                if m[2]
-                else m[1] in known or m[1].startswith(config.NON_CONFIG_ENV_PREFIXES)
-            )
+            if not (any(name.startswith(f"{m[1]}_") for name in known) if m[2] else m[1] in known)
         }
     )
     assert not stale, f"documented env names nothing reads: {stale}"

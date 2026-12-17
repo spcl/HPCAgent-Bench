@@ -1,13 +1,9 @@
 /* Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * The OpenMP constructs a baseline kernel uses, run and checked, for `containers/images/lib/openmp_gate.py context`.
- * Built with `gcc -fopenmp`, `clang -fopenmp` and (as C++) `hipcc -fopenmp`, loaded into ONE process, so
- * every compiler's OpenMP code runs on the one runtime the image maps.
- *
- * omp_probe(nthreads, result) returns a bitmask of failed checks (bit i = CHECKS[i] in the gate, 0 = all
- * correct) and writes the team size each construct saw into result[]. A pragma compiled to serial code
- * reports a team of 1 and the gate fails on it.
+ * OpenMP probe for containers/images/lib/openmp_gate.py context. omp_probe(nthreads, result)
+ * returns a bitmask of failed checks (bit i = CHECKS[i] in the gate) and writes each region's
+ * team size into result[].
  */
 #include <omp.h>
 #include <string.h>
@@ -19,7 +15,7 @@ extern "C" {
 enum {
   N = 4096,
   MAX_THREADS = 256,
-  /* result[] slots: the team size inside each region */
+  /* result[] slots: team size inside each region */
   STATIC_TEAM = 0,
   DYNAMIC_TEAM,
   GUIDED_TEAM,
@@ -68,7 +64,6 @@ int omp_probe(int nthreads, int *result) {
     values[i] = 1.0;
   memset(result, 0, SLOTS * sizeof(int));
 
-  /* parallel for, every schedule: the team size seen inside is what proves the loop is not serial */
 #pragma omp parallel for schedule(static) reduction(+ : sum) reduction(max : team)
   for (int i = 0; i < N; i++) {
     sum += i;
@@ -150,7 +145,6 @@ int omp_probe(int nthreads, int *result) {
     failed |= (lowest != 0.0 || highest != N - 1) << CHECK_REDUCTION_MINMAX;
   }
 
-  /* tasks, taskwait, taskloop, task dependences */
   {
     long done = 0, looped = 0, chained = 0;
     int chain_ok = 1;
@@ -171,7 +165,7 @@ int omp_probe(int nthreads, int *result) {
         failed |= (done != 64) << CHECK_TASKS;
 
 #ifdef __NVCOMPILER
-        /* NVHPC's OpenMP subset has no taskloop: nvc rejects the construct. */
+        /* NVHPC has no taskloop: nvc rejects the construct. */
         looped = 256;
 #else
 #pragma omp taskloop grainsize(8) shared(looped)
@@ -225,7 +219,7 @@ int omp_probe(int nthreads, int *result) {
     failed |= (total != N) << CHECK_PARALLEL_FOR_SIMD;
   }
 
-  /* lock types cross the ABI: gcc's omp.h and clang's may lay omp_lock_t out differently */
+  /* omp_lock_t layout crosses the compiler ABI (gcc vs clang omp.h). */
   {
     omp_lock_t lock;
     omp_nest_lock_t nest;
@@ -263,7 +257,6 @@ int omp_probe(int nthreads, int *result) {
     failed |= (!intact) << CHECK_THREADPRIVATE;
   }
 
-  /* every thread of the team is really there: a barrier waits for all of them */
   memset(seen, 0, sizeof seen);
 #pragma omp parallel
   {

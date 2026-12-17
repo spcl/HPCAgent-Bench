@@ -22,8 +22,8 @@ TOOL = ROOT / "hpcagent_bench" / "harness" / "judge_web_search.py"
 
 
 def load_web_search() -> types.ModuleType:
-    """The module ``hpcagent_bench/cluster/judge_service.py`` imports, so ``isinstance(exc,
-    web_search.NotProvisionedError)`` checks the same class the router would catch."""
+    """The module ``hpcagent_bench/cluster/judge_service.py`` imports, so
+    ``isinstance(exc, web_search.NotProvisionedError)`` checks the same class the router would catch."""
     from hpcagent_bench.harness import judge_web_search
 
     return judge_web_search
@@ -141,14 +141,12 @@ def main() -> int:
 
 
 def test_web_search_tool_answers_via_fake_serpapi_crawl_and_llm() -> None:
-    """hpcagent_bench/harness/judge_web_search.py end to end, against a local fake HTTP server --
-    no real network egress, no SERPAPI_API_KEY, no crawl4ai import (WEBSEARCH_FAKE_CRAWL_JSON
-    short-circuits the real Crawl4AI dependency in the tool itself)."""
+    """hpcagent_bench/harness/judge_web_search.py end to end, against a local fake HTTP server."""
     assert main() == 0
 
 
-#: Every ``experiments/.env.*`` ships this empty (98/98 setups), so this is the
-#: config every experiment setup actually runs search under today.
+#: Every ``experiments/.env.*`` ships this empty (98/98 setups), so this is the config every experiment setup actually
+#: runs search under today.
 UNPROVISIONED_ENV = {"SERPAPI_API_KEY": "", "WEBSEARCH_LLM_BASE_URL": "", "WEBSEARCH_LLM_MODEL": ""}
 
 
@@ -173,9 +171,8 @@ UNPROVISIONED_ENV = {"SERPAPI_API_KEY": "", "WEBSEARCH_LLM_BASE_URL": "", "WEBSE
 def test_missing_serpapi_key_raises_not_provisioned_not_a_bare_runtime_error(
     monkeypatch: pytest.MonkeyPatch, setting: dict[str, str], call: Callable[[types.ModuleType], object]
 ) -> None:
-    """``hpcagent_bench/cluster/judge_service.py`` tells a 'never configured' 503 apart from a 'this call
-    failed' 502 by ``isinstance(exc, NotProvisionedError)`` -- so a config gap must raise THAT
-    class, not a plain :class:`RuntimeError` a real SerpAPI/crawl/LLM failure also raises."""
+    """``hpcagent_bench/cluster/judge_service.py`` tells a 'never configured' 503 apart from a 'this call failed' 502
+    by ``isinstance(exc, NotProvisionedError)``."""
     web_search = load_web_search()
     for key, value in setting.items():
         monkeypatch.setenv(key, value)
@@ -188,10 +185,8 @@ def test_missing_serpapi_key_raises_not_provisioned_not_a_bare_runtime_error(
 
 
 def test_a_real_search_failure_is_still_a_plain_runtime_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The distinction only means something if a genuine failure of a PROVISIONED search does NOT
-    also raise ``NotProvisionedError`` -- else every 502 would misreport as a 503. A key and an LLM
-    endpoint are both configured here; what fails is SerpAPI itself answering no usable results,
-    exactly the shape ``run_web_search`` raises for a real, mid-run search failure."""
+    """The distinction only means something if a genuine failure of a PROVISIONED search does NOT also raise
+    ``NotProvisionedError`` -- else every 502 would misreport as a 503."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -215,8 +210,8 @@ def test_a_real_search_failure_is_still_a_plain_runtime_error(monkeypatch: pytes
 @pytest.mark.parametrize(
     ("setting", "cause"),
     [
-        # A hand-run debugging path, same contract as the service: the distinction travels into the JSON error body,
-        # not just the exit code.
+        # A hand-run debugging path, same contract as the service: the distinction travels into the JSON error body, not
+        # just the exit code.
         pytest.param(UNPROVISIONED_ENV, "not_provisioned", id="not-provisioned"),
         pytest.param({"WEBSEARCH_MAX_RESULTS": "abc"}, None, id="bad-setting"),
     ],
@@ -233,3 +228,50 @@ def test_cli_marks_a_not_provisioned_refusal_with_a_cause(setting: dict[str, str
     assert body["ok"] is False
     if cause is not None:
         assert body["cause"] == cause
+
+
+def test_a_failed_crawl_batch_is_refused_naming_the_pages_not_retried_page_by_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    ws = load_web_search()
+    calls: list[str] = []
+
+    class Crawler:
+        def __init__(self, config: object) -> None:
+            pass
+
+        async def __aenter__(self) -> "Crawler":
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+        def arun_many(self, urls: list[str], config: object) -> object:
+            raise ConnectionError("browser died")
+
+        async def arun(self, url: str, config: object) -> object:
+            calls.append(url)
+            raise AssertionError("the batch failure was retried page by page")
+
+    def anything(*args: object, **kwargs: object) -> object:
+        return None
+
+    stub = types.SimpleNamespace(
+        AsyncWebCrawler=Crawler,
+        BrowserConfig=anything,
+        CacheMode=types.SimpleNamespace(BYPASS=0),
+        CrawlerRunConfig=anything,
+        BM25ContentFilter=anything,
+        DefaultMarkdownGenerator=anything,
+    )
+    for name in ("crawl4ai", "crawl4ai.content_filter_strategy", "crawl4ai.markdown_generation_strategy"):
+        monkeypatch.setitem(sys.modules, name, stub)
+    monkeypatch.delenv("WEBSEARCH_FAKE_CRAWL_JSON", raising=False)
+    results = [ws.SearchResult(title="t", url="https://example.test/a", snippet="s")]
+    with pytest.raises(
+        RuntimeError, match=r"Crawl4AI failed on 1 page\(s\) \(https://example.test/a\): ConnectionError"
+    ):
+        asyncio.run(ws.crawl_with_crawl4ai(results, "q", 1, 100))
+    assert calls == []

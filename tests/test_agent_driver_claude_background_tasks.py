@@ -1,15 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""claude runs with its background tasks off, because --print cannot keep the promise they make.
-
-claude-code 2.1.197 gives Bash a ``run_in_background`` parameter and tells the model "you'll be
-notified when it completes". Under ``--print`` the session ends at the first turn without a tool
-call, and the CLI then kills every background task it started (``task_updated`` status ``killed``
-after the ``result`` event). An agent that parks "Start delayed final submit retry (100 min wait,
-one shot)" and ends its turn never runs the submission it believes queued. ``CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`` removes the
-parameter from the Bash schema and the promise from the system prompt, probed on the pinned binary
-under --bare and native alike.
-"""
+"""claude runs with its background tasks off, because --print cannot keep the promise they make. claude-code 2.1.197
+gives Bash a ``run_in_background`` parameter and tells the model "you'll be notified when it completes"."""
 
 import pathlib
 from types import ModuleType, SimpleNamespace
@@ -29,8 +21,8 @@ def driver_fixture() -> ModuleType:
 def test_claude_runs_with_background_tasks_off_whatever_the_submitter_exported(
     driver: ModuleType, tmp_path: pathlib.Path, exported: str | None
 ) -> None:
-    """The agent process gets the switch set to 1; a value leaked from the submitting shell (the driver
-    copies os.environ) cannot turn background tasks back on."""
+    """The agent process gets the switch set to 1; a value leaked from the submitting shell (the driver copies
+    os.environ) cannot turn background tasks back on."""
     base = {"PATH": "/usr/bin:/bin"}
     if exported is not None:
         base["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = exported

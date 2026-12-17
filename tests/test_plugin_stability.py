@@ -1,9 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The user-plugin surface stays stable: a plugin written against one release works on the next without any edit to
-this repository. Three pins: the names a plugin imports (``hpcagent_bench.plugin_api`` and the agent-side tool API),
-the ``plugin.toml`` schema (additive only) and a sample plugin that installs, checks and serves a tool.
-Regenerate the snapshots after a deliberate, additive change with ``python -c "from tests.test_plugin_stability import write_snapshots; write_snapshots()"``."""
+this repository."""
 
 import dataclasses
 import enum
@@ -15,6 +13,7 @@ import pathlib
 import subprocess
 import sys
 from collections.abc import Callable
+from types import ModuleType
 from typing import Any
 
 import pydantic
@@ -27,7 +26,8 @@ SURFACE_SNAPSHOT = TESTS / "plugin_surface.json"
 MANIFEST_SNAPSHOT = TESTS / "plugin_manifest_schema.json"
 SAMPLE = TESTS / "sample_plugin"
 UPDATE = 'python -c "from tests.test_plugin_stability import write_snapshots; write_snapshots()"'
-#: The modules a plugin imports from, and the names of each that count as the pinned surface (``None``: its ``__all__``).
+#: The modules a plugin imports from, and the names of each that count as the pinned surface (``None``: its
+#: ``__all__``).
 PINNED: dict[str, tuple[str, ...] | None] = {
     "hpcagent_bench.plugin_api": None,
     "hpcagent_agent.tools.registry": None,
@@ -35,6 +35,31 @@ PINNED: dict[str, tuple[str, ...] | None] = {
     "hpcagent_agent.coded": None,
 }
 SCALARS = (str, int, float, bool, type(None))
+_WORKTREE_AGENT: ModuleType | None = None
+#: Nested plugin.yaml blocks whose real models live outside the agent-side Manifest: they are pinned too, so an
+#: opaque ``dict[str, dict[str, object]]`` cannot hide a narrowing inside them.
+NESTED_MODELS: dict[str, Callable[[], type[pydantic.BaseModel]]] = {
+    "PacketTable": lambda: worktree_agent().PacketTable,
+    "PhaseBlock": lambda: worktree_agent().PhaseBlock,
+    "FlavorBlock": lambda: worktree_agent().FlavorBlock,
+    "TaskManifest": lambda: importlib.import_module("hpcagent_bench.plugin_tasks").TaskManifest,
+    "Pin": lambda: importlib.import_module("helpers.scripts.user_plugins").Pin,
+}
+
+
+def worktree_agent() -> ModuleType:
+    """This checkout's agent-side plugins module: the shared venv's editable install can point at another tree."""
+    global _WORKTREE_AGENT  # noqa: PLW0603 -- one module per process, like the installed one
+    if _WORKTREE_AGENT is None:
+        source = TESTS.parent / "agent" / "hpcagent_agent" / "plugins.py"
+        spec = importlib.util.spec_from_file_location("hpcagent_agent.plugins_from_worktree", source)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _WORKTREE_AGENT = module
+    return _WORKTREE_AGENT
+
+
 #: Where a constructor is ours to pin by signature (builtins: a class with no __init__ of its own); a class built by
 #: another package's constructor is pinned by that base.
 OWN_PACKAGES = ("hpcagent_bench", "hpcagent_agent", "builtins")
@@ -57,7 +82,16 @@ def fingerprint(value: object) -> str:
         if issubclass(value, pydantic.BaseModel):
             return "model:" + ",".join(value.model_fields)
         if dataclasses.is_dataclass(value):
-            return "dataclass:" + ",".join(field.name for field in dataclasses.fields(value))
+            # A defaulted field reads ``name=``: appending one keeps every caller working.
+            return "dataclass:" + ",".join(
+                field.name
+                + (
+                    "="
+                    if field.default is not dataclasses.MISSING or field.default_factory is not dataclasses.MISSING
+                    else ""
+                )
+                for field in dataclasses.fields(value)
+            )
         if issubclass(value, enum.Enum):
             return "enum:" + ",".join(member.name for member in value)
         owner = next(base for base in value.__mro__ if "__init__" in vars(base))
@@ -88,7 +122,23 @@ def surface() -> dict[str, dict[str, str]]:
         namespace = vars(importlib.import_module(module_name))
         exported = names if names is not None else tuple(namespace["__all__"])
         snapshot[module_name] = {name: fingerprint(namespace[name]) for name in sorted(exported)}
+    snapshot["nested_models"] = {name: fingerprint(model()) for name, model in NESTED_MODELS.items()}
     return {"api_version": {"plugin_api": str(plugin_api.API_VERSION)}, **snapshot}
+
+
+def dataclass_grew(before: str, after: str) -> bool:
+    """Whether dataclass fingerprint ``after`` keeps every field of ``before`` in place (none newly required) and
+    appends only defaulted ones."""
+    if not (before.startswith("dataclass:") and after.startswith("dataclass:")):
+        return False
+    old, new = before.removeprefix("dataclass:").split(","), after.removeprefix("dataclass:").split(",")
+    if len(new) < len(old):
+        return False
+    kept = all(
+        o.rstrip("=") == n.rstrip("=") and not (o.endswith("=") and not n.endswith("="))
+        for o, n in zip(old, new[: len(old)], strict=True)
+    )
+    return kept and all(field.endswith("=") for field in new[len(old) :])
 
 
 def surface_problems(old: dict[str, dict[str, str]], new: dict[str, dict[str, str]]) -> list[str]:
@@ -97,11 +147,12 @@ def surface_problems(old: dict[str, dict[str, str]], new: dict[str, dict[str, st
     for module_name in sorted(old.keys() | new.keys()):
         before, after = old.get(module_name, {}), new.get(module_name, {})
         problems += [f"{module_name}.{name}: removed" for name in sorted(before.keys() - after.keys())]
-        problems += [
-            f"{module_name}.{name}: {before[name]} -> {after[name]}"
-            for name in sorted(before.keys() & after.keys())
-            if before[name] != after[name]
-        ]
+        for name in sorted(before.keys() & after.keys()):
+            if before[name] == after[name]:
+                continue
+            # A dataclass that only appended defaulted fields grew; any other change breaks a plugin.
+            suffix = "added" if dataclass_grew(before[name], after[name]) else f"{before[name]} -> {after[name]}"
+            problems.append(f"{module_name}.{name}: {suffix}")
         problems += [f"{module_name}.{name}: added" for name in sorted(after.keys() - before.keys())]
     return problems
 
@@ -196,15 +247,23 @@ def api_values(schema: dict[str, Any]) -> list[Any]:
 
 
 def manifest_problems(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
-    """Where the new manifest schema rejects a ``plugin.toml`` the old one accepted; none when ``api`` moved."""
+    """Where the new manifest schema rejects a ``plugin.yaml`` the old one accepted; none when ``api`` moved."""
     if api_values(old) != api_values(new):
         return []
     return narrowing(old, new, old.get("$defs", {}), new.get("$defs", {}), "Manifest", set())
 
 
 def manifest_schema() -> dict[str, Any]:
-    """The current manifest schema, as plain JSON."""
-    return json.loads(json.dumps(agent_plugins.Manifest.model_json_schema()))
+    """The current manifest schema, as plain JSON, with the nested blocks' schemas inlined: the narrowing check must
+    see inside ``packets``, ``phases``, ``flavors``, task manifests and pins, not just an opaque object."""
+    schema = json.loads(json.dumps(worktree_agent().Manifest.model_json_schema()))
+    defs = schema.setdefault("$defs", {})
+    for name, model in NESTED_MODELS.items():
+        nested = json.loads(json.dumps(model().model_json_schema()))
+        defs.update(nested.get("$defs", {}))
+        definition = nested.get("$defs", {}).get(name, nested)
+        defs[name] = definition
+    return schema
 
 
 def write_snapshots() -> None:
@@ -228,12 +287,12 @@ def test_the_names_a_plugin_imports_keep_their_signatures() -> None:
 
 
 def test_the_manifest_schema_only_grows() -> None:
-    """A ``plugin.toml`` the pinned schema accepted is still accepted: new optional fields pass (after a regenerated
+    """A ``plugin.yaml`` the pinned schema accepted is still accepted: new optional fields pass (after a regenerated
     snapshot), a removed or renamed field, a newly required one or a narrowed type fails unless ``api`` moved."""
     old = json.loads(MANIFEST_SNAPSHOT.read_text(encoding="utf-8"))
     new = manifest_schema()
     problems = manifest_problems(old, new)
-    assert not problems, "plugin.toml schema narrowed:\n" + "\n".join(problems)
+    assert not problems, "plugin.yaml schema narrowed:\n" + "\n".join(problems)
     assert old == new, f"the manifest schema grew; regenerate with: {UPDATE}"
 
 
@@ -265,13 +324,11 @@ def run_module(args: list[str], folder: pathlib.Path, cwd: pathlib.Path) -> subp
 
 
 def test_a_sample_plugin_installs_checks_and_serves_its_tool(tmp_path: pathlib.Path) -> None:
-    """A plugin folder that lives outside this repository passes ``plugins install`` and ``plugins check`` and its
-    agent tool is served to a setup whose packet lists it, and answers a call. No stub episode: the sample ships no
-    tuner, and the episode path (``tests/test_user_plugin_episodes.py``) needs a plugin's ``[ci]`` block. Its own MCP
-    server (``[mcp.sample]``) is exported by its packet and answers a tool call over stdio, launched as the agent's
-    mcp.json names it."""
-    for command in ("install", "check"):
-        done = run_module(["-m", "hpcagent_bench.plugins", command], SAMPLE, tmp_path)
+    """A plugin folder that lives outside this repository passes ``hpcagent_agent.plugins install`` and
+    ``hpcagent_bench.plugins check`` and its agent tool is served to a setup whose packet lists it, and answers a
+    call."""
+    for module, command in (("hpcagent_agent.plugins", "install"), ("hpcagent_bench.plugins", "check")):
+        done = run_module(["-m", module, command], SAMPLE, tmp_path)
         assert done.returncode == 0, done.stdout + done.stderr
     assert "plugins are fine" in done.stdout, done.stdout
     script = (
@@ -305,8 +362,8 @@ def test_a_sample_plugin_installs_checks_and_serves_its_tool(tmp_path: pathlib.P
     assert done.returncode == 0 and '{"shout": "HI"}' in done.stdout, done.stdout + done.stderr
 
 
-#: Resolves the sample packet, checks it exports its MCP server, launches the server the way the agent's mcp.json
-#: names it, and calls its tool over stdio.
+#: Resolves the sample packet, checks it exports its MCP server, launches the server the way the agent's mcp.json names
+#: it, and calls its tool over stdio.
 SERVE_PLUGIN_MCP = """
 import sys
 import anyio
@@ -329,3 +386,12 @@ async def main():
 
 anyio.run(main)
 """
+
+
+def test_a_dataclass_that_appends_a_defaulted_field_grew() -> None:
+    """Reproducer: ``AgentRun`` gained ``note=""`` last, which every positional caller survives, yet the check read
+    it as a break demanding an ``API_VERSION`` bump."""
+    assert dataclass_grew("dataclass:returncode,stdout,seconds", "dataclass:returncode,stdout,seconds,note=")
+    assert not dataclass_grew("dataclass:returncode,seconds", "dataclass:returncode,seconds,note")
+    assert not dataclass_grew("dataclass:returncode,seconds=", "dataclass:returncode,seconds")
+    assert not dataclass_grew("dataclass:returncode,seconds", "dataclass:seconds,returncode")

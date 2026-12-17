@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The CPF cache keys a render on the dace that renders: a checkout imported ahead of the installed dace names its own
-HEAD, so a form's manifest never records the installed release's commit for code another tree produced."""
+"""The CPF cache keys a render on the dace that renders: a checkout imported ahead of the installed dace names its
+own HEAD, so a form's manifest never records the installed release's commit for code another tree produced."""
 
 import importlib.machinery
 import pathlib
@@ -50,8 +50,8 @@ def test_a_dirty_imported_checkout_is_refused(tmp_path: pathlib.Path, monkeypatc
 def test_a_dace_installed_inside_another_repository_is_no_checkout(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A virtualenv inside some other repository (CI's .venv in this one) holds dace below that repository's .git: the
-    walk up must not take the outer repository's HEAD for dace's."""
+    """A virtualenv inside some other repository (CI's .venv in this one) holds dace below that repository's .git:
+    the walk up must not take the outer repository's HEAD for dace's."""
     dace_checkout(tmp_path)
     site = tmp_path / "venv" / "site-packages"
     (site / "dace").mkdir(parents=True)
@@ -88,11 +88,11 @@ def test_a_staged_tree_that_records_no_commit_is_refused(
 def test_a_pin_to_another_dace_refuses_a_render_and_its_own_commit_does_not(monkeypatch: pytest.MonkeyPatch) -> None:
     """A form rendered under a pin to another commit would key on the imported one, which no lookup serves."""
     monkeypatch.setattr(canonical, "dace_commit", lambda: "a" * 40)
-    monkeypatch.setenv("HPCAGENT_BENCH_CPF_DACE_COMMIT", "b" * 40)
+    config.set_override("cpf.dace_commit", "b" * 40)
     assert "never be served" in canonical.pinned_render_refusal()
-    monkeypatch.setenv("HPCAGENT_BENCH_CPF_DACE_COMMIT", "a" * 40)
+    config.set_override("cpf.dace_commit", "a" * 40)
     assert canonical.pinned_render_refusal() == ""
-    monkeypatch.delenv("HPCAGENT_BENCH_CPF_DACE_COMMIT")
+    config.clear_override("cpf.dace_commit")
     assert canonical.pinned_render_refusal() == ""
 
 
@@ -103,12 +103,11 @@ def test_a_pin_refuses_a_render_by_a_dace_that_names_no_commit(monkeypatch: pyte
         raise RuntimeError("no clean git checkout")
 
     monkeypatch.setattr(canonical, "dace_commit", unnamed)
-    monkeypatch.setenv("HPCAGENT_BENCH_CPF_DACE_COMMIT", "b" * 40)
+    config.set_override("cpf.dace_commit", "b" * 40)
     assert "names no commit (no clean git checkout)" in canonical.pinned_render_refusal()
 
 
 def test_an_abbreviated_pin_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Cache keys record full hashes: an abbreviated pin would match no form, so the configuration refuses it."""
-    monkeypatch.setenv("HPCAGENT_BENCH_CPF_DACE_COMMIT", "94fa45fab")
     with pytest.raises(ValueError, match="no full 40-digit"):
-        config.current()
+        config.set_override("cpf.dace_commit", "94fa45fab")

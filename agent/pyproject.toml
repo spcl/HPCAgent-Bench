@@ -20,6 +20,11 @@ authors = [{ name = "SPCL @ ETH Zurich", email = "yakupkoray.budanaz@inf.ethz.ch
 dependencies = [
     "mcp>=2.3,<3",  # the benchmark MCP server is written against the mcp 2.x API
     "pydantic>=2.12",
+    "pydantic-settings>=2.16.4",  # the judge key: environment or secrets directory (hpcagent_agent/judge_key.py)
+    "pyyaml",  # the plugin manifests and every other configuration file are YAML (hpcagent_agent.yaml_file)
+    # Imported directly: the server's async runtime and pydantic's error types.
+    "anyio",
+    "pydantic-core",
 ]
 
 # The Python agent harnesses, each in its own venv inside the launch venv (harness/<name>, `uv sync --package
@@ -29,13 +34,15 @@ dependencies = [
 [dependency-groups]
 harness-miniswe = [
     "mini-swe-agent==2.4.6",  # the harness the recorded miniswe setups ran
+    "pyyaml",  # run_miniswe.py reads the harness config
 ]
 # The native-API runners: each vendor's SDK as an MCP client of the one benchmark MCP server.
 harness-anthropic = [
     "anthropic>=1.15.0",
 ]
 harness-openai = [
-    "openai-agents>=0.24.0",
+    "openai-agents>=0.27.0",
+    "openai",  # the runner builds its client directly
 ]
 
 [tool.uv.build-backend]

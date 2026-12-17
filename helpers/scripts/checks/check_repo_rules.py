@@ -9,10 +9,8 @@ entry carries its reason and must still name a tracked file:
 * ``hash-seed``: PYTHONHASHSEED=0 is set in exactly four places, the job environment
   (hpcagent_bench/cluster/env.sh), CI's workflow env, the images' entrypoint
   (containers/images/lib/launch_venv.sh) and the verifier image, whose grader never passes that entrypoint, because
-  dace hashes iteration order into generated code. The archival paper-revision scripts under
-  ``statistics/revision/`` are exempt (see :data:`ARCHIVAL_PREFIX`): offline, hashseed/PYTHONPATH by design.
+  dace hashes iteration order into generated code.
 * ``import-path``: no file edits ``sys.path`` or ``PYTHONPATH``; the packages are installed.
-  The same ``statistics/revision/`` archival scripts are exempt for the same reason.
 * ``no-requeue``: every submittable batch script carries ``#SBATCH --no-requeue``: a NODE_FAIL
   requeue reruns the job id into the same run directory and stacks duplicate rows.
 * ``mem-zero``: every submittable batch script carries ``#SBATCH --mem=0``: without it the job's memory follows its
@@ -110,18 +108,6 @@ def stale(allow: Iterable[str], rule: str) -> list[str]:
     return [f"{rel}: allowlisted for {rule} but untracked" for rel in allow if rel not in set(tracked())]
 
 
-#: Archival paper-revision scripts (Tables 18/19, Section 4.5): offline one-offs run from a
-#: checkout/copied tree inside a container, so they set PYTHONHASHSEED=0 and PYTHONPATH /
-#: ``sys.path`` by design, as recorded when they were archived. Exempt from ``hash-seed``
-#: and ``import-path`` only; every other rule still applies to them.
-ARCHIVAL_PREFIX = "statistics/revision/"
-
-
-def is_archival(rel: str) -> bool:
-    """Whether ``rel`` is one of the archival paper-revision scripts."""
-    return rel.startswith(ARCHIVAL_PREFIX)
-
-
 # hash-seed
 
 HASH_SEED = re.compile(r"PYTHONHASHSEED\s*[=:]\s*['\"]?0|[\"']PYTHONHASHSEED[\"']\s*(:|\]\s*=(?!=))")
@@ -136,7 +122,7 @@ HASH_SEED_HOMES = {
 def hash_seed(files: list[str]) -> list[str]:
     out = []
     for rel in files:
-        if rel in HASH_SEED_HOMES or rel == SELF or is_archival(rel) or rel.startswith("tests/") or rel.endswith(".md"):
+        if rel in HASH_SEED_HOMES or rel == SELF or rel.startswith("tests/") or rel.endswith(".md"):
             continue
         text = text_of(rel)
         if text is not None and HASH_SEED.search(text):
@@ -173,7 +159,7 @@ def import_path(files: list[str]) -> list[str]:
     out = stale(IMPORT_PATH_ALLOW, "import-path")
     for rel in files:
         text = text_of(rel)
-        if rel != SELF and rel not in IMPORT_PATH_ALLOW and not is_archival(rel) and text is not None:
+        if rel != SELF and rel not in IMPORT_PATH_ALLOW and text is not None:
             out += [
                 f"{hit}: edits the import path" for hit in line_hits(rel, text, IMPORT_PATH_EDIT, skip_comments=True)
             ]
@@ -413,7 +399,7 @@ RAW_PATTERNS: Patterns = {
 }
 #: Applied to the live text of every file outside tests (a test fixture may name a synthetic host) and lockfiles.
 NON_TEST_PATTERNS: Patterns = {
-    "private IPv4 host address (a placeholder or the site layer)": re.compile(
+    "private IPv4 host address (a placeholder or systems.yaml)": re.compile(
         r"(?<![\w.=-])(?:10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|192\.168(?:\.\d{1,3}){2})"
         r"(?![\w/]|\.\d)"
     ),
@@ -422,7 +408,7 @@ NON_TEST_PATTERNS: Patterns = {
 PROSE_PATTERNS: Patterns = {"node name (a placeholder such as <node>)": re.compile(r"\bnid\d{4,6}\b")}
 #: Node, host and partition literals in executable code outside tests.
 CODE_PATTERNS: Patterns = {
-    "node name (the site layer)": re.compile(r"\bnid(?:\d{4,6}|\[[^\]\s]*\]?)|(?<![\w-])beverin(?![\w.-])"),
+    "node name (systems.yaml)": re.compile(r"\bnid(?:\d{4,6}|\[[^\]\s]*\]?)|(?<![\w-])beverin(?![\w.-])"),
     "literal Slurm partition (SBATCH_PARTITION)": re.compile(
         r"--partition[= ](?![\"'$<{])[A-Za-z]\S*"
         rf"|(?<![\w-])-p[ \t]+{PARTITION_WORDS}\b"
@@ -438,9 +424,7 @@ CODE_PATTERNS: Patterns = {
 }
 #: Files (or ``path::matched text``) that legitimately carry a flagged string, one reason each.
 SITE_ALLOW = {
-    "experiments/site-cscs.env": "THE site layer for one real site: its values live here",
-    "experiments/experiments.toml": "[hardware.mi200] names the MI250X hardware (docs/configuration.md)",
-    "hpcagent_bench/cluster/systems.yaml": "the job shape of each named system (docs/configuration.md)",
+    "hpcagent_bench/cluster/systems.yaml": "the job shape and site facts of each named system (docs/configuration.md)",
     "docs/configuration.md": "shows the CSCS site layer's values next to the generic ones",
     "pyproject.toml": "package author contact (PyPI metadata), not a runtime value",
     "agent/pyproject.toml": "package author contact (metadata), not a runtime value",
@@ -449,11 +433,8 @@ SITE_ALLOW = {
     "tests/test_iteration_counts.py": "fixtures of recorded keys",
     "tests/test_harbor_images.py": "asserts a generated Harbor task names no storage mount",
     "tests/test_check_repo_rules.py": "synthetic offenders for this check",
-    "experiments/examples/mi300-llr40.yaml::beverin": "the worked MI300 launch selects its shipped system",
-    "experiments/examples/mi300-scicomp40.yaml::beverin": "the worked MI300 launch selects its shipped system",
-    "experiments/examples/mi300-kimi-selfhosted.yaml::beverin": "the worked MI300 launch selects its shipped system",
-    "experiments/examples/hosted-kimi-single-key.yaml::beverin": "the worked MI300 launch selects its shipped system",
-    "experiments/examples/hosted-kimi-multi-key.yaml::beverin": "the worked MI300 launch selects its shipped system",
+    "hpcagent_bench/examples/experiments/mi300-example.yaml::beverin": "the worked MI300 launch selects its shipped system",
+    "helpers/scripts/example_experiments.py::beverin": "writes the worked MI300 launch, which selects its shipped system",
     "containers/inference/serve-private.sbatch::PRESET_PARTITION=mi300": (
         "MI300A serving recipe: the preset is the hardware, checked against its partition"
     ),

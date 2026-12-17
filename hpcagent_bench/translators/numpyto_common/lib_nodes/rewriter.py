@@ -2,7 +2,6 @@
 
 import ast
 import copy
-import inspect
 from collections.abc import Callable, Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import const_int, store_, walk_nodes
@@ -10,6 +9,7 @@ from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import i
 from hpcagent_bench.translators.numpyto_common.ir import SparseArrayDesc, tag_numpy_origin
 from hpcagent_bench.translators.numpyto_common.lib_nodes.blas import BLAS_LOWERING_FLOAT
 from hpcagent_bench.translators.numpyto_common.lib_nodes.call_hoist import CallHoister, numpy_call_key
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext, Expander
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import NP_ZEROS_ALIASES
 from hpcagent_bench.translators.numpyto_common.lib_nodes.elementwise import UNARY_C_MATH
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import is_integer_expr, iter_extent_of, reshape_tokens
@@ -28,75 +28,11 @@ __all__ = [
     "SLICE_TARGET_EXPANDERS",
     "LibNodeRewriter",
     "accumulation_addend",
-    "call_expander",
     "canonicalize_call_assign",
     "index_axes",
     "reduction_misses_target",
     "retarget_scalar_accumulator",
 ]
-
-
-def call_expander(
-    expander: Callable,
-    target: ast.expr,
-    args: Sequence[ast.expr],
-    keywords: list[ast.keyword],
-    shape_table: dict[str, tuple[str, ...]],
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
-    dim_aliases: dict[str, str] | None = None,
-    library: bool = False,
-    library_nd: bool = False,
-    blas_float: str | None = None,
-    extent_values: dict[str, int] | None = None,
-    blas_complex: bool = False,
-    element_dtypes: dict[str, str] | None = None,
-    opmath: bool = False,
-    sort_library: bool = False,
-    lapack_library: bool = False,
-) -> list[ast.stmt]:
-    """Adapter: pass ``keywords``/``local_dtypes``/``fresh_local_allocs``/``library`` to
-    expanders that accept them, else call with the legacy signature. The two
-    extra tables let an expander register internal working buffers (shape +
-    dtype) so the emit declares them correctly. ``library`` is the same "prefer a real library
-    over a loop nest" signal :data:`BLAS_GEMM_MARKER` uses for matmul (``expand_fft``/
-    ``expand_ifft``/``expand_fftn``/``expand_ifftn`` are its other consumer, see
-    FFT_LIBRARY_MARKER). ``blas_float`` is the float of the gemm a BLAS target renders (None: no BLAS),
-    ``extent_values`` the compile-time integer behind a shape token (a pinned knob), ``blas_complex`` whether
-    that gemm also takes complex operands, ``element_dtypes`` every array's element dtype (a scan picks its carry
-    from its target's), ``opmath`` the kernel's arithmetic on narrow floats (:attr:`KernelIR.opmath`),
-    ``sort_library`` whether the target renders SORT_LIBRARY_MARKER.
-    """
-    sig = inspect.signature(expander)
-    params = sig.parameters
-    extras: dict[str, object] = {}
-    if "kwargs" in params:
-        extras["kwargs"] = keywords
-    if "local_dtypes" in params and local_dtypes is not None:
-        extras["local_dtypes"] = local_dtypes
-    if "fresh_local_allocs" in params and fresh_local_allocs is not None:
-        extras["fresh_local_allocs"] = fresh_local_allocs
-    if "dim_aliases" in params and dim_aliases is not None:
-        extras["dim_aliases"] = dim_aliases
-    if "library" in params:
-        extras["library"] = library
-    if "library_nd" in params:
-        extras["library_nd"] = library_nd
-    if "blas_float" in params:
-        extras["blas_float"] = blas_float
-    if "blas_complex" in params:
-        extras["blas_complex"] = blas_complex
-    if "extent_values" in params and extent_values is not None:
-        extras["extent_values"] = extent_values
-    if "element_dtypes" in params and element_dtypes is not None:
-        extras["element_dtypes"] = element_dtypes
-    if "opmath" in params:
-        extras["opmath"] = opmath
-    if "sort_library" in params:
-        extras["sort_library"] = sort_library
-    if "lapack_library" in params:
-        extras["lapack_library"] = lapack_library
-    return expander(target, args, shape_table, **extras)
 
 
 SLICE_TARGET_EXPANDERS = {("np", "cumsum"), ("np", "cumprod")}
@@ -164,10 +100,8 @@ ELEMENT_WRITE_EXPANDERS = {
     # Same shape again: the tile-and-write nest replaces the Assign that carried the marker, so a
     # fresh ``row_of = np.repeat(...)`` was emitted with no declaration at all.
     ("np", "repeat"),
-    # An AXIS reduction writes one element per kept-axes position, so its fresh LHS is an array and
-    # needs the marker like any other element-write. Without it the Fortran backend declared
-    # ``valid = match.any(axis=-1)`` allocatable -- its extent names a computed scalar -- and then
-    # had no site to allocate it at, so the reduction's first store went into an unallocated array.
+    # Axis reductions write per kept-axes element: their fresh LHS needs an allocation marker
+    # (Fortran otherwise declares it allocatable with no allocation site).
     ("np", "sum"),
     ("np", "prod"),
     ("np", "mean"),
@@ -196,13 +130,8 @@ def index_axes(sub: ast.Subscript) -> tuple[str, ...] | None:
 
 
 def reduction_misses_target(target: ast.Subscript, loop: ast.For, body: ast.expr) -> bool:
-    """True when moving the reduction onto ``target`` cannot change what ``body``
-    reads: either ``body`` never touches the target's array, or every read of it
-    provably misses ``target``'s cell for all iterations of ``loop``.
-
-    ``trmm``'s ``B[i, j] += sum_k A[k, i] * B[k, j]`` needs the second rung: ``k``
-    runs from ``i + 1``, so the accumulating cell is never read back. ``symm``
-    takes the first (``temp2`` is write-only in the body).
+    """True when moving a reduction onto ``target`` cannot change what ``body`` reads: the array is
+    untouched or every read provably misses the target cell (e.g. trmm's ``k > i``).
     """
     if not isinstance(target.value, ast.Name):
         return False
@@ -271,21 +200,10 @@ def accumulation_addend(step: ast.stmt, scalar: str) -> ast.expr | None:
 
 
 def retarget_scalar_accumulator(node: ast.stmt, prelude: Sequence[ast.stmt]) -> list[ast.stmt] | None:
-    """Fold ``s = 0.0; for k: s += f(k); T[idx] (+)= s`` into an in-place
-    reduction on ``T[idx]``, dropping the scalar. Returns ``None`` when the
-    statement is not that shape.
+    """Fold ``s = 0.0; for k: s += f(k); T[idx] (+)= s`` into an in-place reduction on ``T[idx]``.
 
-    ``emit_pluto`` hoists every scalar declaration above ``#pragma scop``, so
-    ``s`` models to pet as a one-element array live across the whole iteration
-    domain: the false WAW/WAR fragments the schedule, and Pluto's ``--parallel``
-    privatises only its own tile counters, leaving ``s`` shared in the parallel
-    band -- a race. An array cell carries the same reduction with no
-    scop-external state, which is why ``syrk`` (reducing into ``C[i, si1]``) was
-    never affected.
-
-    pet goes further than racing on that scalar: a statement whose only write is one drops out of
-    the transformed output entirely (POLYCC-009), so the same fold is what keeps a full
-    ``np.sum`` into an array cell computing at all.
+    Keeps the reduction inside the array cell so Pluto/pet do not model a scop-external scalar
+    state (race / dropped statement, POLYCC-009). Returns ``None`` when not that shape.
     """
     if len(prelude) < 2:
         return None
@@ -345,15 +263,9 @@ def retarget_scalar_accumulator(node: ast.stmt, prelude: Sequence[ast.stmt]) -> 
 
 
 class LibNodeRewriter(ast.NodeTransformer):
-    """Single-pass rewriter for the library-node registry. Consumes
-    :class:`KernelIR`'s array-shape table so reduction expanders know how many
-    loop levels to emit and matmul knows the M/K/N bounds. Assignments whose
-    RHS matches a registered idiom are replaced in-place by the expander's
-    statement list; other statements pass through.
-
-    Propagates shapes through whole-array aliases (``x = __cb2``): the LHS
-    Name inherits the RHS's shape so subsequent uses of ``x`` can be
-    matmul-hoisted/scalarised.
+    """Single-pass rewriter for the library-node registry: registered RHS idioms are replaced
+    in-place by expander statements using the shape table. Propagates shapes through whole-array
+    aliases.
     """
 
     __slots__ = (
@@ -472,10 +384,8 @@ class LibNodeRewriter(ast.NodeTransformer):
 
     def hoist_value(self, value: ast.expr) -> tuple[ast.expr, list[ast.stmt]]:
         """Hoist the library calls and matmuls out of ``value``; return it and the hoisted statements."""
-        # First hoist registered library-node calls, so e.g. ``A[i, j] -=
-        # np.dot(A[i, :j], A[j, :j])`` becomes ``__cb1 = np.dot(...); A[i, j]
-        # -= __cb1`` -- the next matmul hoist + expansion passes then handle
-        # the synthetic assignment uniformly.
+        # First hoist registered library-node calls so the next matmul hoist/expand passes see
+        # synthetic assignments uniformly.
         call_hoister = CallHoister(
             self.shape_table,
             self.scalar_call_temps,
@@ -507,12 +417,9 @@ class LibNodeRewriter(ast.NodeTransformer):
         return new_value, pre
 
     def update_shape_for_assign(self, target_id: str, rhs: ast.AST) -> None:
-        """Update ``shape_table[target_id]`` to reflect the broadcast extent of
-        ``rhs``. Mirrors the post-pipeline source-order shape resolver but
-        runs inside the LibNodeRewriter pass so the hoister sees the
-        then-current shape of every reassigned local. Also propagates
-        ``local_dtypes`` for complex-RHS so the next statement's hoister sees
-        the up-to-date dtype tag."""
+        """Update ``shape_table[target_id]`` to the broadcast extent of ``rhs`` (and complex dtype tag)
+        so the hoister sees each reassigned local's current shape inside the pass.
+        """
         if isinstance(rhs, ast.Name):
             # Name = Name alias.
             src = self.shape_table.get(rhs.id)
@@ -531,10 +438,8 @@ class LibNodeRewriter(ast.NodeTransformer):
             else None
         )
         if rhs_call is not None and np_attr is not None and np_attr in NP_ZEROS_ALIASES:
-            # The ZerosRewriter owns the ALLOCATION, in a later phase. The _like forms still publish
-            # their EXTENT here: the source array's shape may only become known during this pass
-            # (``scaled = np.zeros_like(bu)`` with ``bu`` an eigh output this rewriter expands), and a
-            # local with no shape declines every matmul it feeds.
+            # ZerosRewriter owns the allocation later; ``_like`` forms publish their extent here so a
+            # local whose source shape becomes known during this pass can feed matmuls.
             if np_attr.endswith("_like") and rhs_call.args and isinstance(rhs_call.args[0], ast.Name):
                 src = self.shape_table.get(rhs_call.args[0].id)
                 if src is not None:
@@ -546,10 +451,8 @@ class LibNodeRewriter(ast.NodeTransformer):
                 self.local_dtypes.setdefault(target_id, self.local_dtypes[dtype_of])
             return
         if rhs_call is not None and np_attr in {"reshape", "repeat", "transpose"}:
-            # Shape-CHANGING ops: ``iter_extent_of`` would report the source operand's extent. A
-            # reshape with a readable newshape publishes it; otherwise (and for repeat/transpose)
-            # the dedicated expander plus the harvested declaration shape are authoritative --
-            # never downgrade a known shape from the source operand's extent.
+            # Shape-changing ops (reshape/repeat/transpose): publish a readable reshape newshape;
+            # otherwise let the dedicated expander and harvested declaration shape win.
             if np_attr == "reshape" and len(rhs_call.args) >= 2:
                 toks = self.reshape_result_tokens(rhs_call)
                 if toks is not None:
@@ -575,12 +478,10 @@ class LibNodeRewriter(ast.NodeTransformer):
         return reshape_tokens(elts, rhs.args[0], self.shape_table)
 
     def update_broadcast_result(self, target_id: str, rhs: ast.expr) -> None:
-        """BinOp/UnaryOp/IfExp/Call/Subscript: the broadcast extent. ``Subscript`` covers a dynamic-bound
-        slice (``cols = A_col[A_row[i]:A_row[i+1]]``) and a fancy gather (``y = arr[idx]``).
-
-        ``ngm = qgm.shape[0]`` reads a DIMENSION -- int64 whatever the array's dtype, and never tagged
-        complex off its base Name. Otherwise a subtree that reads a complex Constant or Name (``.shape``
-        subtrees skipped) promotes the LHS complex."""
+        """BinOp/UnaryOp/IfExp/Call/Subscript broadcast extent (Subscript covers dynamic slices and
+        gathers). A ``.shape[k]`` read is int64, never complex-tagged; otherwise a complex literal or
+        name in the subtree tags the LHS complex.
+        """
         ext = iter_extent_of(rhs, self.shape_table)
         if ext is not None:
             self.shape_table[target_id] = tuple(ast.unparse(e) for e in ext)
@@ -604,10 +505,8 @@ class LibNodeRewriter(ast.NodeTransformer):
         node.value, prelude = self.hoist_value(node.value)
         # Lower any prelude assigns that are themselves registered calls.
         prelude = self.lower_prelude_calls(prelude)
-        # Reassigned local (lenet's ``x = relu(conv2d(x))`` chain): refresh shape_table[target] so
-        # the NEXT statement sees the new shape. Strictly AFTER hoisting this RHS -- Python evaluates
-        # the RHS against the OLD binding, and refreshing first makes ``x = x @ w.T + b`` contract over
-        # the RESULT's extent.
+        # Reassigned local (``x = relu(conv2d(x))``): refresh ``shape_table[target]`` strictly
+        # AFTER hoisting the RHS, which evaluates against the OLD binding.
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             self.update_shape_for_assign(node.targets[0].id, node.value)
         self.propagate_alias(node)
@@ -657,13 +556,9 @@ class LibNodeRewriter(ast.NodeTransformer):
         except NotImplementedError:
             return None
         if key in ELEMENT_WRITE_EXPANDERS and target.id in self.shape_table and target.id not in self.known_arrays:
-            # Linspace/arange/similar element-write expanders consume the original Assign, leaving the
-            # target without a decl or an allocation SITE (a hoisted temp is registered as an array
-            # temp but still carries none): register a fresh-local allocation and mark its site. A
-            # local whose extent depends on a body-computed scalar is declared NULL at fn-top and
-            # malloc'd at its ``__hpcagent_bench_zeros__`` marker; the marker is a no-op for a
-            # fn-top-malloc'd local, so it is emitted unconditionally (as ``prepend_alloc_markers``
-            # does for matmul temps).
+            # Linspace/arange-like expanders consume the original Assign, leaving the target without
+            # a decl or allocation site: register a fresh-local and emit its allocation marker (a
+            # no-op for fn-top-malloc'd locals).
             self.fresh_local_allocs.setdefault(target.id, tuple(self.shape_table[target.id]))
             prelude = [*prelude, alloc_marker(target.id)]
         # ``np.arange`` over integer bounds yields an integer iota (numpy intp) -- int64, so a gather
@@ -678,9 +573,7 @@ class LibNodeRewriter(ast.NodeTransformer):
         return [*prelude, *expanded]
 
     def expand_slice_target_call(self, node: ast.Assign) -> list[ast.stmt] | None:
-        """A cumulative scan into a partial-slice target (``row_offsets[1:] = np.cumsum(m_sizes)``):
-        the full-slice case is canonicalised to a bare Name, but a shifted slice keeps its offset and
-        routes to the offset-aware cumulative expander. None when it does not apply or declines."""
+        """A cumulative scan into a partial-slice target (``row_offsets[1:] = np.cumsum(...)``): keeps offset and routes to the offset-aware expander."""
         if not (
             len(node.targets) == 1
             and isinstance(node.targets[0], ast.Subscript)
@@ -696,14 +589,10 @@ class LibNodeRewriter(ast.NodeTransformer):
         except NotImplementedError:
             return None
 
-    def expand(self, expander: Callable, target: ast.expr, call: ast.Call) -> list[ast.stmt]:
+    def expand(self, expander: Expander, target: ast.expr, call: ast.Call) -> list[ast.stmt]:
         """``target = call`` through ``expander``, handed this target's tables and library choices."""
-        return call_expander(
-            expander,
-            target,
-            call.args,
-            call.keywords,
-            self.shape_table,
+        ctx = ExpandContext(
+            keywords=call.keywords,
             local_dtypes=self.local_dtypes,
             fresh_local_allocs=self.fresh_local_allocs,
             dim_aliases=self.dim_aliases,
@@ -717,23 +606,17 @@ class LibNodeRewriter(ast.NodeTransformer):
             sort_library=self.sort_library,
             lapack_library=self.lapack_library,
         )
+        return expander(target, call.args, self.shape_table, ctx)
 
     def target_renders(self, key: tuple[str, str] | None, call: ast.Call) -> bool:
-        """The target claims this call as its own intrinsic, so leave it unexpanded.
-
-        The shape table goes with it: the claim has to be decidable here, because past this point
-        the loop nest the call would have become no longer exists to fall back to.
-        """
+        """The target claims this call as its own intrinsic; leave it unexpanded (claim must be decidable now as no loop fallback exists later)."""
         if self.native_call is None or key is None:
             return False
         return self.native_call(key, call, self.shape_table, self.native_dtypes)
 
     def lower_prelude_calls(self, prelude: Sequence[ast.stmt]) -> list[ast.stmt]:
-        """Recursively lower any registered-call assigns inside the prelude
-        that the call-hoister produced. The hoister synthesises ``__cb<n> =
-        np.<op>(args)`` statements, each an Assign-to-Name with a registered
-        call -- feed them through the same expander pipeline so the prelude
-        emits as plain loops, not an unsupported np.<op> call.
+        """Recursively lower registered-call assigns inside a hoister-synthesised prelude so they emit
+        as plain loops.
         """
         out: list[ast.stmt] = []
         for stmt in prelude:
@@ -809,11 +692,7 @@ class LibNodeRewriter(ast.NodeTransformer):
         return hoisted
 
     def hoist_test_call(self, node: ast.If | ast.While) -> ast.AST | list[ast.stmt]:
-        """Hoist any registered ``np.X(...)`` call inside the ``if`` test
-        expression -- the common iterative-solver pattern ``if
-        np.linalg.norm(r) < tol: break`` puts the call on the Compare LHS,
-        where the Assign-only hoister never reaches it. Returns ``[prelude...,
-        If]`` when hoisting happened."""
+        """Hoist a registered ``np.X(...)`` call inside an ``if`` test (e.g. ``if np.linalg.norm(r) < tol: break``); returns ``[prelude..., If]`` when hoisting happened."""
         node.body = self.flatten_visit_list(node.body)
         node.orelse = self.flatten_visit_list(node.orelse)
         node.test, prelude = self.hoist_value(node.test)
@@ -835,10 +714,7 @@ class LibNodeRewriter(ast.NodeTransformer):
         return node
 
     def visit_Return(self, node: ast.Return) -> ast.AST | list[ast.stmt]:
-        """A kept helper's ``return <value>``: a registered call in it is hoisted and lowered as an
-        assignment's is. ``return -np.mean(log_probs[rows, targets])`` reached the backend whole:
-        C refused the bare ``np.mean``, and Fortran rendered the zipped gather as an outer-product
-        section (cross_entropy_loss)."""
+        """Hoist and lower a registered call inside a kept helper's ``return <value>`` as an assignment's is."""
         if node.value is None:
             return node
         self.generic_visit(node)
@@ -850,10 +726,7 @@ class LibNodeRewriter(ast.NodeTransformer):
 
 
 def canonicalize_call_assign(node: ast.Assign) -> None:
-    """Put a registered call where its expander fires. ``D[:] = np.repeat(...)`` / ``D[:, :] =
-    np.transpose(...)`` -- a full-slice LHS with a registered call -- becomes ``D = call(...)``; and
-    ``y = np.linalg.lstsq(A, b, rcond=...)[0]`` (or ``np.histogram``'s) drops the trailing ``[0]``
-    on the tuple-returning call."""
+    """Put a registered call where its expander fires: full-slice LHS ``D[:] = call(...)`` -> ``D = call(...)``; trailing ``[0]`` on tuple-returning lstsq/histogram calls dropped."""
     if (
         len(node.targets) == 1
         and isinstance(node.targets[0], ast.Subscript)
@@ -876,9 +749,7 @@ def canonicalize_call_assign(node: ast.Assign) -> None:
 
 
 def constructor_dtype_source(call: ast.Call, np_attr: str) -> str | None:
-    """The array whose dtype a ``np.zeros``-family constructor takes: the ``x`` of an explicit ``x.dtype`` argument
-    (second positional or ``dtype=``), else a ``_like`` form's source array; None for any other spelling (a literal
-    dtype is the ZerosRewriter's)."""
+    """The array whose dtype a zeros-family constructor takes (explicit ``x.dtype`` arg or ``_like`` source); None for other spellings."""
     explicit = next((kw.value for kw in call.keywords if kw.arg == "dtype"), None)
     if explicit is None and len(call.args) >= 2:
         explicit = call.args[1]

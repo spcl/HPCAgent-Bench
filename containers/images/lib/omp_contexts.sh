@@ -1,39 +1,13 @@
 #!/bin/sh
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# The OpenMP contexts of an image: one directory per toolchain family, each holding the ONE OpenMP runtime a
-# process of that family maps and every library that must resolve beside it.
-#
-#   omp_contexts.sh [--check-only] <gnu view> [<llvm view>]        (e.g. /opt/view /opt/omp/llvm/view)
-#
-# OMP_ROOT (default /opt/omp) holds them. hpcagent_bench/openmp/context.py starts a grading child of a family
-# with LD_LIBRARY_PATH led by <OMP_ROOT>/<context>/lib, so the loader finds these before anything else:
-#
-#   gnu    lib/libgomp.so.1[.0.0], libgomp.so -> the image gcc's libgomp (the file one_openmp.sh unified every
-#          copy to). view -> the image view. The image's own environment IS this context; the directory
-#          exists so every context is inspected the same way.
-#   llvm   lib/libomp.so[.N] -> the libomp the image's clang drivers resolve (hipcc and amdclang first, then
-#          clang); libgomp.so.1, libgomp.so.1.0.0, libgomp.so and every hashed wheel copy name
-#          (libgomp-<hash>.so.1*) are links to it INSIDE this directory only: numba's OpenMP pool and any
-#          other GOMP-ABI client resolve to libomp here, and nowhere else. lib/ also links every shared
-#          library of <llvm view>, the spack variants of the OpenMP-linking libraries built with clang
-#          (same versions, variants and sonames as the gnu ones), so libopenblas.so.0 resolves to the
-#          llvm build for numpy and scipy.
-#   nvhpc  (only when NVHPC is installed) every library of NVHPC's lib/, libgomp.so.1 among them libnvomp, with a
-#          libopenblas.so.0 that pulls in libblas.so and liblapack.so so numpy and scipy find a BLAS under
-#          the soname they were built for; view/lib/pkgconfig/openblas.pc names it for catalog builds.
-#
-# SAFETY, before the llvm links exist: libomp must define every GOMP_*/OMP_* symbol, with its version, that
-# the GOMP-ABI clients of that context reference (numba's omppool, torch's libtorch_cpu when installed, every
-# library of the llvm view): a missing one is a crash at first call, and libomp lacks some (the GOMP_5.1+,
-# 6.0 and target-offload entry points gcc 16 can emit are not among what those clients use). The script lists
-# what is missing and exits 1 with nothing changed. --check-only stops there.
-#
-# OMP_REQUIRE_NVHPC=1 makes a missing NVHPC a failure instead of an image without the nvhpc context.
-#
-# Run it AFTER the last layer that can install an OpenMP runtime or an llvm-view library, and BEFORE
-# `openmp_gate.py context`; it is safe to run again.
+# Create the OpenMP contexts under OMP_ROOT (default /opt/omp) for a process of each toolchain family:
+#   omp_contexts.sh [--check-only] <gnu view> [<llvm view>]   (e.g. /opt/view /opt/omp/llvm/view)
+# Each context's lib/ holds the one runtime that family maps plus the libraries that must resolve beside it:
+# gnu = image libgomp + image view; llvm = libomp (every libgomp name links to it) + llvm-view libs;
+# nvhpc (when nvc is installed) = NVHPC's lib/ with libnvomp as libgomp and libopenblas.so.0.
+# Before linking llvm, verify libomp defines every versioned GOMP_*/OMP_* symbol its GOMP-ABI clients reference;
+# --check-only stops there. OMP_REQUIRE_NVHPC=1 fails when nvc is absent. Safe to rerun.
 set -eu
 ulimit -c 0
 check_only=0
@@ -149,9 +123,7 @@ if [ -n "${libomp}" ]; then
     echo "omp_contexts: llvm -> ${libomp}, $(find "${root}/llvm/lib" -type l | wc -l) links"
 fi
 
-# write: nvhpc
-# OMP_REQUIRE_NVHPC=1 (the CUDA image, whose Dockerfile asserts nvc on PATH): a missing nvc is a bug, not a
-# context this image lacks.
+# write: nvhpc; a missing nvc is a bug only when OMP_REQUIRE_NVHPC=1 (the CUDA image).
 nvc="$(command -v nvc 2>/dev/null || true)"
 if [ -z "${nvc}" ] && [ "${OMP_REQUIRE_NVHPC:-0}" = 1 ]; then
     echo "omp_contexts: OMP_REQUIRE_NVHPC=1 and nvc is not on PATH" >&2

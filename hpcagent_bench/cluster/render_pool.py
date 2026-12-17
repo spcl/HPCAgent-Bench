@@ -1,16 +1,11 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The render phase of a baseline sweep: every canonical SDFG a dace canon column times, rendered into the CPF cache
-before the column is timed, so a slow canonicalization (warpx_field_gather: 44 min) never holds a timing slot.
+"""Render a dace canon column's canonical SDFGs into the CPF cache before the timing phase.
 
     python -m hpcagent_bench.cluster.render_pool one --kernel K --cache C --target cpu [--datatype D]
 
-``one`` renders one kernel's entry (:func:`hpcagent_bench.cpf.canonical.column_key`, the key the column reads) in
-the calling process. :func:`render` runs the pool: one worker per core of the task, each pinned to its core with
-one OpenMP thread, taking the next kernel off a queue shared by every node of the job. A kernel is claimed by
-creating its file in the claims directory (``O_EXCL``, atomic on a shared file system), so no scheduler process is
-needed; the queue holds the slowest kernels of the last render first, and those never rendered before them.
-"""
+``one`` renders one entry in-process; ``render`` runs one pinned worker per core claiming kernels via
+exclusive file creation (``O_EXCL``, atomic on shared filesystems), slowest previously rendered first."""
 
 import argparse
 import dataclasses

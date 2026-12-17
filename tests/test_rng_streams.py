@@ -45,9 +45,8 @@ def test_generators_are_reproducible_and_distinct() -> None:
 
 
 def test_generator_k_does_not_depend_on_how_many_were_made() -> None:
-    """The whole point: asking for more arrays must not move the ones already there.
-
-    Drawing array 5 first must give array 5 the same values -- a shared stream cannot do this."""
+    """The whole point: asking for more arrays must not move the ones already there. Drawing array 5 first must give
+    array 5 the same values -- a shared stream cannot do this."""
     short = [g.random(8) for g in streams.array_generators(7, 3)]
     long = [g.random(8) for g in streams.array_generators(7, 9)]
     assert all(np.array_equal(x, y) for x, y in zip(short, long[:3], strict=True))
@@ -59,10 +58,7 @@ def test_generator_k_does_not_depend_on_how_many_were_made() -> None:
     assert all(np.array_equal(x, y) for x, y in zip(forward, backward, strict=True))
 
 
-#: A spec far outside anything a real manifest asks for. The point of the ceiling is that it holds
-#: for the arguments a manifest CAN pass, not only for the defaults -- fp32 and bf16 carried an
-#: ``inf`` ceiling (i.e. no clip at all) and went non-finite here, raising numpy's "overflow
-#: encountered in cast" on the way.
+#: A spec far outside anything a real manifest asks for.
 EXTREME = {"sigma": 90.0, "scale": 1e30, "loc": 1e30}
 
 
@@ -70,8 +66,8 @@ EXTREME = {"sigma": 90.0, "scale": 1e30, "loc": 1e30}
 @pytest.mark.parametrize("precision", list(Precision))
 @pytest.mark.parametrize("spec", [{}, EXTREME], ids=["default", "extreme"])
 def test_standard_distributions_stay_in_the_safe_range(name: str, precision: Precision, spec: dict[str, float]) -> None:
-    """EVERY precision, not just the two wide ones: the narrow formats are where the clip does the
-    work, and the wide ones are where its absence went unnoticed."""
+    """EVERY precision, not just the two wide ones: the narrow formats are where the clip does the work, and the wide
+    ones are where its absence went unnoticed."""
     got = distributions.generate(name, (2048,), precision, {"rng": CounterGenerator(5), **spec})
     assert got.dtype == numpy_dtype(precision)
     as_f64 = np.asarray(got, dtype=np.float64)
@@ -80,8 +76,8 @@ def test_standard_distributions_stay_in_the_safe_range(name: str, precision: Pre
 
 
 def test_no_precision_has_an_unbounded_ceiling() -> None:
-    """``inf`` in the table reads as "wide enough not to worry" and silently disables the clip.
-    Every format has a largest finite value, so every entry has to be one."""
+    """``inf`` in the table reads as "wide enough not to worry" and silently disables the clip. Every format has a
+    largest finite value, so every entry has to be one."""
     unbounded = [p.value for p in Precision if not np.isfinite(safe_max(p))]
     assert not unbounded, f"safe_max is inf for {unbounded}, which makes clip_to_precision a no-op"
 

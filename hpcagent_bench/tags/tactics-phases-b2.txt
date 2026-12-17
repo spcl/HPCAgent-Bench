@@ -1,3 +1,0 @@
-# Tactics Phases, batch 2 of 2 (experiments/studies/tactics-phases.md).
-mg_vcycle
-fv3_dycore

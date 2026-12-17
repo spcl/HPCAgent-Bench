@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""run_forked must SURFACE a child's failure (exception / segfault / timeout) as a
-structured result instead of eating it -- the native-collection contract."""
+"""run_forked must SURFACE a child's failure (exception / segfault / timeout) as a structured result instead of
+eating it -- the native-collection contract."""
 
 import faulthandler
 import itertools
@@ -34,8 +34,8 @@ def _boom() -> None:
 
 
 def boom_multiline() -> None:
-    # Mirrors a real SQLAlchemy OperationalError: the header carries the type and cause, then
-    # unindented continuation lines (a statement dump, a doc-link URL) that are NOT the header.
+    # Mirrors a real SQLAlchemy OperationalError: the header carries the type and cause, then unindented continuation
+    # lines (a statement dump, a doc-link URL) that are NOT the header.
     raise ValueError(
         "table results already exists\n"
         "[SQL: CREATE TABLE results (...)"
@@ -45,9 +45,8 @@ def boom_multiline() -> None:
 
 
 def _segfault() -> None:
-    # Deliberate: this child is proving the harness survives a fatal signal. pytest enables
-    # faulthandler by default and the fork inherits it, so without this the child dumps a
-    # traceback to stderr and a passing run reads like six real crashes in the CI log.
+    # Deliberate: this child is proving the harness survives a fatal signal. pytest enables faulthandler by default and
+    # the fork inherits it.
     faulthandler.disable()
     os.kill(os.getpid(), signal.SIGSEGV)
 
@@ -57,13 +56,12 @@ def _hang() -> None:
 
 
 def _ignore_sigterm_then_segfault() -> None:
-    # Outlives the deadline, survives the SIGTERM the timeout path sends, then dies of its own
-    # fatal signal while the parent is still joining -- the window a vendor runtime really crashes in.
+    # Outlives the deadline, survives the SIGTERM the timeout path sends, then dies of its own fatal signal while the
+    # parent is still joining -- the window a vendor runtime really crashes in.
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     time.sleep(4.0)
-    # Deliberate: this child is proving the harness survives a fatal signal. pytest enables
-    # faulthandler by default and the fork inherits it, so without this the child dumps a
-    # traceback to stderr and a passing run reads like six real crashes in the CI log.
+    # Deliberate: this child is proving the harness survives a fatal signal. pytest enables faulthandler by default and
+    # the fork inherits it.
     faulthandler.disable()
     os.kill(os.getpid(), signal.SIGSEGV)
 
@@ -91,10 +89,8 @@ def test_exception_is_surfaced_not_eaten() -> None:
 
 
 def test_failure_reason_keeps_the_exception_type_and_message_not_the_last_line() -> None:
-    # cholesky crashed the compiler-baseline sweep on every column with a
-    # SQLAlchemy OperationalError whose STR spans a header, a statement dump, and a doc-link URL.
-    # Cutting the last line of the traceback text left "(Background on this error at:
-    # https://sqlalche.me/e/20/e3q8)" as the one-line cause -- useless for triage.
+    # cholesky crashed the compiler-baseline sweep on every column with a SQLAlchemy OperationalError whose STR spans a
+    # header, a statement dump, and a doc-link URL.
     r = run_forked(boom_multiline, label="race")
     assert not r.ok
     reason = forked_failure_reason(r)
@@ -103,8 +99,8 @@ def test_failure_reason_keeps_the_exception_type_and_message_not_the_last_line()
 
 
 def test_exception_header_takes_the_last_match_of_a_chained_traceback() -> None:
-    # A chained exception ("raise ... from e") prints TWO headers; the one that actually
-    # propagated is the LAST one, not the first (the original cause).
+    # A chained exception ("raise ... from e") prints TWO headers; the one that actually propagated is the LAST one, not
+    # the first (the original cause).
     text = (
         "Traceback (most recent call last):\n"
         '  File "a.py", line 1, in <module>\n'
@@ -128,10 +124,8 @@ def test_segfault_decoded_to_signal() -> None:
 
 
 def test_timeout_reports_signal_and_detail() -> None:
-    # A timeout is a kill: `signal` names it AND `error` keeps the human-readable
-    # detail (the timeout seconds) that the native runner tabulates as RunRow.detail.
-    # Both are set on purpose -- dropping `error` would silently degrade that detail --
-    # and forked_failure_reason still prefers the signal for the one-line cause.
+    # A timeout is a kill: `signal` names it AND `error` keeps the human-readable detail (the timeout seconds) that the
+    # native runner tabulates as RunRow.detail.
     r = run_forked(_hang, timeout=0.5, label="hang")
     assert not r.ok
     assert r.signal == "TIMEOUT"
@@ -144,50 +138,24 @@ def test_timeout_reports_signal_and_detail() -> None:
 def test_a_core_dumping_child_is_waited_out_rather_than_killed(
     monkeypatch: pytest.MonkeyPatch, term_grace: float | None
 ) -> None:
-    """The grace expiring MID-DUMP must not turn the crash into a timeout.
-
-    This is what took CI down twice while the deadline was being widened: the child dies on time,
-    and the kernel then spends a second or more reaping it through the ``core_pattern`` helper --
-    which is charged against the SIGTERM grace, not the deadline. A SIGKILL landing in that window
-    replaces the child's SIGSEGV with SIGKILL and the parent reports TIMEOUT, the exact
-    misattribution run_forked exists to prevent.
-
-    2.5s puts the escalation squarely inside the dump: the SIGTERM lands at 2.0s, the child
-    segfaults at 4.0s, and the grace runs out at 4.5s with the image still being written. Without
-    the ``CoreDumping`` check this returns TIMEOUT (verified by stubbing the predicate to False).
-
-    With the default grace the same child shows the plain race: its own signal beats the timeout it raced.
-    """
+    """The grace expiring MID-DUMP must not turn the crash into a timeout."""
     if term_grace is not None:
         monkeypatch.setattr(forked, "TERM_GRACE_S", term_grace)
-    # The caller attributes a failure by its cause, and "TIMEOUT" for a child that segfaulted is
-    # the wrong cause: a profiler turns this string into the reason a measurement has no number, so
-    # a crash that lost a scheduling race would be filed as a slow kernel.
-    # The child arms the deadline itself (run_forked waits for its "started" message), so the
-    # SIGTERM lands 2s into the CHILD'S life rather than 2s after p.start() -- the handler is
-    # installed by then no matter how slow the box was to schedule the fork. Widening the headroom
-    # was the earlier answer to this and it does not converge: the same race took CI down again
-    # after the deadline had already gone 0.5s -> 2s.
+    # The caller attributes a failure by its cause, and "TIMEOUT" for a child that segfaulted is the wrong cause: a
+    # profiler turns this string into the reason a measurement has no number.
     r = run_forked(_ignore_sigterm_then_segfault, timeout=2.0, label="dumping")
     assert not r.ok
     assert r.signal == "SIGSEGV", f"child's own signal must win over the timeout, got {r.signal}"
 
 
 def test_is_core_dumping_denies_every_pid_that_is_not_dumping() -> None:
-    """The predicate says False wherever the kernel reports no dump, including where it cannot answer.
-
-    False means "escalate", which is what the parent did before this existed, so it is the safe
-    direction: a True here would leave a genuinely hung child un-killed for the whole dump grace.
-    The True case is not stubbed anywhere -- the test above only passes if the predicate really
-    fires on a really dumping child.
-    """
+    """The predicate says False wherever the kernel reports no dump, including where it cannot answer."""
     assert is_core_dumping(os.getpid()) is False  # running, not dying
     assert is_core_dumping(2**22) is False  # above pid_max on any default configuration
 
 
 def test_timeout_preserves_last_streamed_progress() -> None:
-    # the online-exam snapshot: a child killed by the timeout still yields its last
-    # reported best-so-far, not nothing.
+    # the online-exam snapshot: a child killed by the timeout still yields its last reported best-so-far, not nothing.
     r = run_forked(stream_then_hang, timeout=0.6, stream_progress=True)
     assert not r.ok
     assert r.signal == "TIMEOUT"
@@ -195,10 +163,8 @@ def test_timeout_preserves_last_streamed_progress() -> None:
 
 
 def test_a_host_oom_is_told_apart_from_a_bad_submission() -> None:
-    # numpy raises _ArrayMemoryError (a MemoryError subclass) from the child, and it reaches the
-    # parent as traceback TEXT, so the classifier matches on the name. A host OOM is contention
-    # between concurrent grades, not a property of the submission, and is retried rather than
-    # recorded as a wrong answer.
+    # numpy raises _ArrayMemoryError (a MemoryError subclass) from the child, and it reaches the parent as traceback
+    # TEXT, so the classifier matches on the name.
     from hpcagent_bench.frameworks.forked import RunResult
     from hpcagent_bench.harness import native_core, native_failures
 
@@ -223,17 +189,7 @@ def test_a_host_oom_is_told_apart_from_a_bad_submission() -> None:
     ids=["run_forked", "numerical_oracle"],
 )
 def test_a_forked_child_does_not_outlive_the_process_that_forked_it(tmp_path: pathlib.Path, fork_call: str) -> None:
-    """run_forked reaps its child on every path it controls; this pins the one it does NOT.
-
-    When the PARENT is what dies -- pytest-timeout's thread method calls os._exit on an xdist
-    worker, a CI step cap is a SIGKILL -- nothing is left to terminate the child, and the orphan
-    keeps every descriptor it inherited. Under xdist one of those is the pipe execnet talks to the
-    controller over, so the controller never sees EOF, xdist never reports the worker down, and the
-    session waits on an empty queue until the job cap kills it having printed nothing. That is the
-    whole failure, so what is asserted is the child's DEATH, not a flag: kill the forker outright
-    and the grandchild must be gone. The numerical oracle forks on its own rather than through
-    run_forked, and its jax leg wedged unit shard 0 of run 34690017930 exactly this way.
-    """
+    """run_forked reaps its child on every path it controls; this pins the one it does NOT."""
     marker = tmp_path / "child.pid"
     script = tmp_path / "forker.py"
     script.write_text(
@@ -281,9 +237,8 @@ def test_a_forked_child_does_not_outlive_the_process_that_forked_it(tmp_path: pa
 def test_reparented_is_a_change_from_entry_not_a_literal_pid(
     parent_at_entry: int, parent_now: int, expected: bool
 ) -> None:
-    """The sealed worker is PID 1 of its own PID namespace, so ``getppid() == 1`` is what every one
-    of its direct children reads from the START, not a sign of reparenting. Comparing against the
-    pid recorded at entry (not the literal constant 1) is what tells the two apart."""
+    """The sealed worker is PID 1 of its own PID namespace, so ``getppid() == 1`` is what every one of its direct
+    children reads from the START, not a sign of reparenting."""
     assert forked.reparented(parent_at_entry, parent_now) is expected
 
 
@@ -294,8 +249,8 @@ def test_reparented_is_a_change_from_entry_not_a_literal_pid(
         pytest.param((1,), [], id="pid-namespace-init-is-the-real-parent"),
         # A child of an ordinary (non-namespaced) parent reads the same real pid before and after.
         pytest.param((4242,), [], id="normal-live-parent"),
-        # The parent that forked us is gone by the time prctl armed: entry reads the real parent, then the
-        # reparented 1 (the signal never comes).
+        # The parent that forked us is gone by the time prctl armed: entry reads the real parent, then the reparented 1
+        # (the signal never comes).
         pytest.param((5000, 1), [0], id="parent-died-in-the-arming-gap"),
     ],
 )
@@ -342,8 +297,8 @@ def test_an_abandoned_run_forked_kills_its_child_and_says_so() -> None:
 
 
 def test_an_abandoned_command_kills_every_process_it_started() -> None:
-    """A profile is perf over a python child over a forked measurement; killing perf alone leaves the
-    measurement on the cores the next grade is timed on."""
+    """A profile is perf over a python child over a forked measurement; killing perf alone leaves the measurement on
+    the cores the next grade is timed on."""
     abandoned = threading.Event()
     threading.Timer(0.5, abandoned.set).start()
     with forked.abandoned_by(abandoned):
@@ -354,15 +309,15 @@ def test_an_abandoned_command_kills_every_process_it_started() -> None:
 
 
 def test_a_command_past_its_timeout_kills_every_process_it_started(tmp_path: pathlib.Path) -> None:
-    """Outside an :func:`forked.abandoned_by` block the timeout still kills the whole group: a profiler
-    killed alone at its timeout leaves its measurement on the cores the next grade is timed on."""
+    """Outside an :func:`forked.abandoned_by` block the timeout still kills the whole group: a profiler killed alone
+    at its timeout leaves its measurement on the cores the next grade is timed on."""
     pid_file = tmp_path / "grandchild.pid"
     with pytest.raises(subprocess.TimeoutExpired):
         forked.run_command(["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"], timeout=0.5)
     grandchild = int(pid_file.read_text())
     assert process_gone(grandchild, within=10), f"grandchild {grandchild} outlived the timed-out command"
-    # The profilers report a wedged run from the output on its TimeoutExpired, as subprocess.run hands it,
-    # including inside a served request that nobody has abandoned.
+    # The profilers report a wedged run from the output on its TimeoutExpired, as subprocess.run hands it, including
+    # inside a served request that nobody has abandoned.
     with forked.abandoned_by(threading.Event()), pytest.raises(subprocess.TimeoutExpired) as wedged:
         forked.run_command(["sh", "-c", "echo early; sleep 60"], timeout=0.5)
     assert wedged.value.stdout == "early\n"
@@ -381,20 +336,9 @@ def no_thread_for_you(self: object) -> None:
 def test_a_refused_seal_is_reported_even_when_the_child_cannot_start_a_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The refused-seal report must not need the queue's feeder thread, because the child that
-    carries it cannot start one.
-
-    A refused seal leaves the child inside a user namespace with no id map, where every uid is the
-    overflow uid and pthread_create fails with EAGAIN. ``multiprocessing.Queue.put`` starts a
-    feeder thread on first use, so the report died as ``RuntimeError: can't start new thread``
-    ON TOP of the SealError, the queue stayed empty, and run_forked reported "child exited 1 with
-    no result" -- naming neither cause. Worse, native_call recognises a seal fault only by the
-    SealError name in that string, so the misreport also lost the routing: the judge blamed the
-    SUBMISSION for a host it could not seal on.
-
-    Both halves are asserted: the real cause survives, and it survives a queue that cannot be used
-    at all. mp_context is pinned to fork because the monkeypatches have to reach the child.
-    """
+    """The refused-seal report must not need the queue's feeder thread, because the child that carries it cannot
+    start one. A refused seal leaves the child inside a user namespace with no id map, where every uid is the
+    overflow uid and pthread_create fails with EAGAIN."""
     monkeypatch.setattr(forked, "enter", refuse_the_seal)
     monkeypatch.setattr(multiprocessing.queues.Queue, "_start_thread", no_thread_for_you)
     run = run_forked(child_ok, seal=SealPlan(hide=(), workdir="/"), timeout=60, mp_context="fork")
@@ -410,8 +354,8 @@ def run_under_forkserver() -> bool:
 
 
 def test_a_forked_child_starts_its_own_forkserver_when_its_parent_runs_one() -> None:
-    """The child inherits the parent's forkserver handle; without forgetting it, the child's first forkserver
-    start ``waitpid``s a process that is not its child and raises ``ChildProcessError`` (CI replay 671509)."""
+    """The child inherits the parent's forkserver handle; without forgetting it, the child's first forkserver start
+    ``waitpid``s a process that is not its child and raises ``ChildProcessError`` (CI replay 671509)."""
     started = multiprocessing.get_context("forkserver").Process(target=child_ok)
     started.start()
     started.join()
@@ -467,8 +411,8 @@ def test_a_large_argument_reaches_a_started_child_without_a_copy_in_the_parent(
     method: str, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A spawn/forkserver start stages an array of SHM_ARG_BYTES or more as a file the child maps copy-on-write: the
-    parent allocates no pickled copy, the child sees the values and layout, its writes stay its own, and no file is
-    left behind."""
+    parent allocates no pickled copy, the child sees the values and layout, its writes stay its own, and no file
+    is left behind."""
     monkeypatch.setattr(forked, "shm_root", lambda: str(tmp_path))  # this test's own: workers share /dev/shm
     array = np.asfortranarray(np.ones((forked.SHM_ARG_BYTES // 8 // 1024 + 1, 1024)))
     tracemalloc.start()

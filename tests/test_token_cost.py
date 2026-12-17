@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``token_cost``: the task token total (T2) of one worker directory (final attempt, earlier attempts beside it;
-an untouched directory is not 0), and the output rule (streamed thinking is never added)."""
+"""``token_cost``: the task token total (T2) of one worker directory (final attempt, earlier attempts beside it; an
+untouched directory is not 0), and the output rule (streamed thinking is never added)."""
 
 import ast
 import json
@@ -65,8 +65,8 @@ def write_attempts(module: ModuleType, folder: pathlib.Path, attempts: list[tupl
 
 
 def usage_line(call_input: int, output: int, reasoning: int = 0) -> str:
-    """One runner call's usage line, whose four counts are DISJOINT (``runner_common.usage_line``):
-    ``output`` is the completion WITHOUT its reasoning, so the call generated their sum."""
+    """One runner call's usage line, whose four counts are DISJOINT (``runner_common.usage_line``): ``output`` is the
+    completion WITHOUT its reasoning, so the call generated their sum."""
     return json.dumps({"input": call_input, "cached_input": 0, "output": output, "reasoning": reasoning})
 
 
@@ -79,25 +79,24 @@ def load_http_json() -> ModuleType:
 def test_a_legacy_dir_without_attempts_jsonl_also_counts_only_its_final_attempt(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """Not the sum over attempts: one rule holds for every directory, legacy ones included -- the
-    last agent ran the task from nothing to its end, so the total is its attempt's and the earlier
-    ones are reported as crashed spend (T2/T5)."""
+    """Not the sum over attempts: one rule holds for every directory, legacy ones included -- the last agent ran the
+    task from nothing to its end, so the total is its attempt's and the earlier ones are reported as crashed spend
+    (T2/T5)."""
     write_claude_log(tmp_path / "claude.attempt1.log", input_tokens=1000, output_tokens=100)
     write_claude_log(tmp_path / "claude.log", input_tokens=2000, output_tokens=200)
 
     totals = token_cost.episode_totals(tmp_path)
 
     assert totals.attempts == 2
-    # effective adds the result event's output; billed folds only the per-turn assistant usage,
-    # which reports output_tokens: 0 on this endpoint (episode_cost's own docstring) -- so the two
-    # totals differ by exactly the output component, which is the point of carrying both (8.1).
+    # effective adds the result event's output; billed folds only the per-turn assistant usage, which reports
+    # output_tokens: 0 on this endpoint (episode_cost's own docstring).
     assert totals.tokens_effective == 2000 + 200
     assert totals.tokens_billed == 2000
     assert totals.tokens_effective_crashed == 1000 + 100
     assert totals.tokens_billed_crashed == 1000
 
-    # Old runs carry no ledger, so the cut comes from the rename: the moved-aside transcript was renamed while the
-    # crash was handled, which is where the final attempt began.
+    # Old runs carry no ledger, so the cut comes from the rename: the moved-aside transcript was renamed while the crash
+    # was handled, which is where the final attempt began.
     os.utime(tmp_path / "claude.attempt1.log", (1_700_000_000, 1_700_000_000))
     assert token_cost.episode_totals(tmp_path).final_attempt_start_ms == 1_700_000_000_000
 
@@ -118,10 +117,7 @@ def test_a_legacy_dir_without_attempts_jsonl_also_counts_only_its_final_attempt(
 def test_skipping_lines_that_cannot_carry_usage_changes_no_total(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """The fold decodes only lines that can hold usage, to avoid parsing megabytes of tool output. A
-    line that merely mentions "assistant" is decoded and rejected, stderr and a half-written tail are
-    skipped, and every real turn, thinking delta and result is still read -- so the totals are the
-    cost model's own numbers, computed here by hand."""
+    """The fold decodes only lines that can hold usage, to avoid parsing megabytes of tool output."""
     lines = [
         assistant_line("m1", 1000, 0),
         json.dumps({"type": "user", "note": "assistant", "message": {"content": "result usage 999999"}}),
@@ -138,19 +134,19 @@ def test_skipping_lines_that_cannot_carry_usage_changes_no_total(
     cost = token_cost.episode_cost(log)
     uncached, cached = 1000 + (1500 - 1000), 1000
     assert (cost["fresh_input"], cost["cached_input"], cost["output"]) == (uncached, cached, 70)
-    # The thinking delta is READ and reported, and is not part of any total: the result record's 70
-    # output tokens already count it (module docstring, 3).
+    # The thinking delta is READ and reported, and is not part of any total: the result record's 70 output tokens
+    # already count it (module docstring, 3).
     assert cost["thinking_estimate"] == 40
     assert cost["effective"] == uncached + token_cost.CACHE_DISCOUNT * cached + 70
-    # The three readings of ONE fold: free (cache reads at 0), provider (cache reads
-    # at a tenth, what a hosted service meters) and billed (every prompt in full). 1500 + 0.1 * 1000 + 70.
+    # The three readings of ONE fold: free (cache reads at 0), provider (cache reads at a tenth, what a hosted service
+    # meters) and billed (every prompt in full). 1500 + 0.1 * 1000 + 70.
     assert cost["effective_provider"] == uncached + 0.1 * cached + 70 == 1670
     assert cost["effective"] < cost["effective_provider"] < cost["naive_total"]
     assert token_fold.accumulate_total_tokens(lines, {}) == 1000 + 1500
     totals = token_cost.episode_totals(tmp_path)
     assert (totals.tokens_effective, totals.tokens_billed) == (int(cost["effective"]), 1000 + 1500)
-    # The components a cost card weights ride on the task, and they are NOT recoverable from billed:
-    # billed (2500) carries no output here, so billed - effective is not the cached count.
+    # The components a cost card weights ride on the task, and they are NOT recoverable from billed: billed (2500)
+    # carries no output here, so billed - effective is not the cached count.
     assert (totals.tokens_fresh_input, totals.tokens_cached_input, totals.tokens_output) == (uncached, cached, 70)
     assert totals.tokens_billed - totals.tokens_effective != cached
 
@@ -158,11 +154,8 @@ def test_skipping_lines_that_cannot_carry_usage_changes_no_total(
 def test_the_streamed_thinking_estimate_is_reported_but_never_added_to_the_effective_total(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """Both engines' ``/v1/messages`` fills ``output_tokens`` with EVERY generated token -- reasoning,
-    answer text and tool arguments alike -- so adding the client's ``estimated_tokens_delta`` on top
-    charges the same reasoning twice (13/F8): ``effective`` is ``fresh + output``, not
-    ``fresh + output + thinking``.
-    """
+    """Both engines' ``/v1/messages`` fills ``output_tokens`` with EVERY generated token -- reasoning, answer text
+    and tool arguments alike."""
     log = tmp_path / "claude.log"
     log.write_text(
         "\n".join(
@@ -187,10 +180,8 @@ def test_the_streamed_thinking_estimate_is_reported_but_never_added_to_the_effec
 def test_an_episode_whose_server_never_reported_output_says_so_instead_of_claiming_zero(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """A timed-out episode has no ``result`` record, and the per-turn events carry output_tokens: 0
-    on these endpoints -- so its output is unknown, not measured as nothing. ``output_source`` says
-    which tier counted it, because a reader that averages a silence in with a measurement reports
-    every timeout setup as having generated less than it did."""
+    """A timed-out episode has no ``result`` record, and the per-turn events carry output_tokens: 0 on these
+    endpoints -- so its output is unknown, not measured as nothing."""
     write_claude_log(tmp_path / "claude.log", input_tokens=500, output_tokens=50)
     killed = tmp_path / "claude.attempt1.log"
     killed.write_text(assistant_line("m1", 700, 0) + "\nagent_driver: killed after AGENT_TIMEOUT_SECONDS\n")
@@ -200,12 +191,8 @@ def test_an_episode_whose_server_never_reported_output_says_so_instead_of_claimi
 
 
 def message_start(message_id: str) -> str:
-    """The CLI's ``stream_event`` envelope around an Anthropic ``message_start``.
-
-    CRAFTED from the documented streaming event shapes rather than captured: these events only
-    appear under ``--include-partial-messages``, which no recorded experiment ran, and this repository
-    has no cluster to record a new one from.
-    """
+    """The CLI's ``stream_event`` envelope around an Anthropic ``message_start``. CRAFTED from the documented
+    streaming event shapes rather than captured: these events only appear under ``--include-partial-messages``."""
     return json.dumps(
         {
             "type": "stream_event",
@@ -216,8 +203,7 @@ def message_start(message_id: str) -> str:
 
 
 def message_delta(output_tokens: int) -> str:
-    """The ``message_delta`` that closes a request, whose usage is that request's running total.
-    Crafted from the documented event shapes, for the same reason as :func:`message_start`."""
+    """The ``message_delta`` that closes a request, whose usage is that request's running total."""
     return json.dumps(
         {
             "type": "stream_event",
@@ -232,10 +218,8 @@ def message_delta(output_tokens: int) -> str:
 
 
 def test_per_request_usage_outranks_the_episodes_result_record(token_cost: ModuleType, tmp_path: pathlib.Path) -> None:
-    """PRECEDENCE (8.2). ``--include-partial-messages`` makes the server report each REQUEST's
-    output as it finishes, which is the only exact count an episode killed at its wall leaves
-    behind. Where both exist the per-request sum wins: it is the same server counting the same
-    tokens, and it survives the kill that the result record does not."""
+    """PRECEDENCE (8.2). ``--include-partial-messages`` makes the server report each REQUEST's output as it finishes,
+    which is the only exact count an episode killed at its wall leaves behind."""
     log = tmp_path / "claude.log"
     log.write_text(
         "\n".join(
@@ -277,10 +261,9 @@ def test_a_killed_episode_still_has_its_per_request_counts(token_cost: ModuleTyp
 def test_per_chunk_increments_are_summed_and_a_running_total_is_not(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """A message_delta's usage is the running total for its message, so several readings of one
-    request are one number and not several. A CLI that streamed per-chunk increments instead would
-    be counted correctly by summing -- which is what a non-monotone series gets. The shape that was
-    seen is recorded, because the two are told apart by a heuristic and not by the protocol."""
+    """A message_delta's usage is the running total for its message, so several readings of one request are one
+    number and not several. A CLI that streamed per-chunk increments instead would be counted correctly by
+    summing."""
     cumulative = tmp_path / "cumulative.log"
     cumulative.write_text(
         "\n".join([message_start("m1"), assistant_line("m1", 100, 0), message_delta(40), message_delta(90)]) + "\n",
@@ -300,10 +283,8 @@ def test_per_chunk_increments_are_summed_and_a_running_total_is_not(
 
 
 def test_the_clis_synthetic_placeholder_turn_is_not_a_turn(token_cost: ModuleType, tmp_path: pathlib.Path) -> None:
-    """When the endpoint answers nothing the CLI appends its own assistant message, model
-    ``<synthetic>``, carrying a usage block of zeros. Folded as a turn it says the context shrank to
-    nothing, so the next real turn's whole prompt is charged as fresh a second time -- and it ends
-    the transcript as a turn that generated nothing, hiding the last real one."""
+    """When the endpoint answers nothing the CLI appends its own assistant message, model ``<synthetic>``, carrying a
+    usage block of zeros."""
     lines = [
         assistant_line("m1", 1000, 0),
         json.dumps(
@@ -326,18 +307,16 @@ def test_the_clis_synthetic_placeholder_turn_is_not_a_turn(token_cost: ModuleTyp
     cost = token_cost.episode_cost(log)
 
     assert cost["turns"] == 2, "the placeholder is not a model turn"
-    # 1000 fresh, then 500 more: without the skip the placeholder resets the prefix and m2's whole
-    # 1500 is charged fresh again.
+    # 1000 fresh, then 500 more: without the skip the placeholder resets the prefix and m2's whole 1500 is charged fresh
+    # again.
     assert (cost["fresh_input"], cost["cached_input"]) == (1500, 1000)
     assert cost["effective"] == 1500 + 70
 
 
 def test_a_runner_harnesss_output_counts_its_reasoning_once(token_cost: ModuleType, tmp_path: pathlib.Path) -> None:
-    """The runner splits what the chat-completions API reports as one number: ``completion_tokens``
-    counts every generated token in both engines, and ``runner_common.usage_line`` writes it out as
-    ``output`` (without reasoning) plus ``reasoning``. So the episode's output is their SUM -- the
-    same quantity the claude fold reads off ``output_tokens`` -- and reasoning is never a third
-    addend."""
+    """The runner splits what the chat-completions API reports as one number: ``completion_tokens`` counts every
+    generated token in both engines, and ``runner_common.usage_line`` writes it out as ``output`` (without
+    reasoning) plus ``reasoning``."""
     (tmp_path / "usage.jsonl").write_text(usage_line(400, 60, reasoning=40) + "\n", encoding="utf-8")
 
     cost = token_cost.episode_cost(tmp_path / "usage.jsonl")
@@ -351,10 +330,8 @@ def test_a_runner_harnesss_output_counts_its_reasoning_once(token_cost: ModuleTy
 def test_the_budget_fold_reads_a_partial_message_transcript_as_it_read_the_old_one(
     token_cost: ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``--include-partial-messages`` adds stream_event lines to every new transcript, and the token
-    cap the agent is killed on folds that same file inside the container (``http_json``). The new
-    lines are not assistant turns and must change no billed total, or every setup's budget moves the
-    day the flag lands."""
+    """``--include-partial-messages`` adds stream_event lines to every new transcript, and the token cap the agent is
+    killed on folds that same file inside the container (``http_json``)."""
     lines = [
         message_start("m1"),
         assistant_line("m1", 1000, 0),
@@ -375,9 +352,9 @@ def test_the_budget_fold_reads_a_partial_message_transcript_as_it_read_the_old_o
 def test_a_runner_harnesss_totals_come_from_its_final_attempts_usage_file(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """A non-Claude harness (mini-SWE, the native runners) leaves ``usage.jsonl`` per attempt, moved
-    aside on a crash the same way ``claude.log`` is (harnesses.py's ``records``), and is read under
-    the same rule: the final attempt is the task, the earlier ones are crashed spend."""
+    """A non-Claude harness (mini-SWE, the native runners) leaves ``usage.jsonl`` per attempt, moved aside on a crash
+    the same way ``claude.log`` is (harnesses.py's ``records``), and is read under the same rule: the final
+    attempt is the task, the earlier ones are crashed spend."""
     (tmp_path / "usage.attempt1.jsonl").write_text(usage_line(300, 30) + "\n", encoding="utf-8")
     (tmp_path / "usage.jsonl").write_text(usage_line(700, 70) + "\n", encoding="utf-8")
 
@@ -401,12 +378,8 @@ def test_is_usage_transcript_recognizes_a_renamed_crashed_attempt(
 def test_the_container_tool_and_the_analysis_agree_on_a_calls_prompt(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """Two copies of one rule, in two files that cannot import each other (the deliberate-duplication
-    note on ``USAGE_FIELDS``). Duplication nothing compares is duplication that drifts, and a drift
-    here makes the token cap the agent is killed on and the cost the analysis reports disagree.
-
-    Compared on the quantity both derive: the call's whole prompt, counted once.
-    """
+    """Two copies of one rule, in two files that cannot import each other (the deliberate-duplication note on
+    ``USAGE_FIELDS``)."""
     http_json = load_http_json()
     cases = (
         {"input": 100, "cached_input": 900, "output": 50, "reasoning": 0},
@@ -425,9 +398,8 @@ def test_the_container_tool_and_the_analysis_agree_on_a_calls_prompt(
 def test_a_compaction_charges_the_rebuilt_prompt_as_fresh_and_is_counted(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """the claude setups compact proactively (driver_launch.claude_context_env). After a
-    compaction the prompt is SHORTER than the previous one and shares no prefix with it -- a full
-    cache miss -- so the whole rebuilt prompt is fresh, not charged at zero (max(0, 400 - 1500))."""
+    """the claude setups compact proactively (driver_launch.claude_context_env). After a compaction the prompt is
+    SHORTER than the previous one and shares no prefix with it -- a full cache miss."""
     lines = [
         assistant_line("m1", 1000, 0),
         assistant_line("m2", 1500, 0),
@@ -446,11 +418,8 @@ def test_a_compaction_charges_the_rebuilt_prompt_as_fresh_and_is_counted(
     assert token_cost.fold_prompt(1500, 1000) == (500, 1000, 0)
 
 
-# a proactive compaction's own REQUEST -- the call that reads the transcript and
-# asks for a summary -- never appears as an "assistant" stream event the way a normal turn's does.
-# Its tokens land only in the closing `result` event's `modelUsage` (claude-code's own
-# session-cumulative tally, camelCase, distinct from the `usage` block `result_line` above writes),
-# so every per-turn fold is blind to it unless a `compact_boundary` marker says to look there.
+# a proactive compaction's own REQUEST -- the call that reads the transcript and asks for a summary -- never appears as
+# an "assistant" stream event the way a normal turn's does.
 
 
 def compact_boundary_line() -> str:
@@ -459,24 +428,21 @@ def compact_boundary_line() -> str:
 
 
 def tmp_path_log(tmp_path: pathlib.Path, lines: list[str]) -> pathlib.Path:
-    """A throwaway ``claude.log`` under ``tmp_path`` holding ``lines``, for a test that needs both
-    folds over the same transcript without redeclaring the write-and-join boilerplate."""
+    """A throwaway ``claude.log`` under ``tmp_path`` holding ``lines``, for a test that needs both folds over the
+    same transcript without redeclaring the write-and-join boilerplate."""
     log = tmp_path / "compare.log"
     log.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return log
 
 
 def result_line_with_model_usage(output_tokens: int, model_usage: dict[str, dict[str, int]]) -> str:
-    """The claude ``result`` event, carrying claude-code's own session-cumulative ``modelUsage``
-    beside the ``usage`` block :func:`result_line` writes."""
+    """The claude ``result`` event, carrying claude-code's own session-cumulative ``modelUsage`` beside the ``usage``
+    block :func:`result_line` writes."""
     return json.dumps({"type": "result", "usage": {"output_tokens": output_tokens}, "modelUsage": model_usage})
 
 
-#: Two real turns (input only, as these endpoints report output_tokens: 0 on every per-turn event),
-#: a compaction, and a result whose modelUsage totals 7500 input + 270 output -- 5000 input and 200
-#: output more than the two visible turns (2500) and the result's own output (70) account for. That
-#: 5000/200 gap is the compaction request's own tokens: never sent as a turn, so it is invisible to
-#: every fold below unless the compact_boundary marker recovers it from modelUsage.
+#: Two real turns (input only, as these endpoints report output_tokens: 0 on every per-turn event), a compaction, and a
+#: result whose modelUsage totals 7500 input + 270 output.
 COMPACTED_LINES = [
     assistant_line("m1", 1000, 0),
     assistant_line("m2", 1500, 0),
@@ -498,16 +464,15 @@ COMPACTED_LINES = [
 def test_a_compaction_requests_own_tokens_are_recovered_once_in_the_effective_and_billed_folds(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """``events_cost`` (``episode_cost``, what ``AGENT_MAX_TOKENS`` and the extractor's ``effective``
-    both trace back to): the missing 5000 input is charged as fresh -- a full cache miss, like the
-    rebuilt prompt's own rule -- and the missing 200 output added to the result tier's 70."""
+    """``events_cost`` (``episode_cost``, what ``AGENT_MAX_TOKENS`` and the extractor's ``effective`` both trace back
+    to): the missing 5000 input is charged as fresh -- a full cache miss, like the rebuilt prompt's own rule."""
     log = tmp_path / "claude.log"
     log.write_text("\n".join(COMPACTED_LINES) + "\n", encoding="utf-8")
 
     cost = token_cost.episode_cost(log)
 
-    # Two real turns: fresh 1000 (turn 1) + 500 (turn 2's growth over turn 1) = 1500, cached 1000.
-    # Plus the compaction's own missing input (5000), charged entirely as fresh.
+    # Two real turns: fresh 1000 (turn 1) + 500 (turn 2's growth over turn 1) = 1500, cached 1000. Plus the compaction's
+    # own missing input (5000), charged entirely as fresh.
     assert (cost["fresh_input"], cost["cached_input"]) == (1500 + 5000, 1000)
     assert cost["output"] == 70 + 200
     assert cost["naive_total"] == 7500 + 2500 + 270 - 2500  # == fresh + cached + output, spelled out below
@@ -515,8 +480,7 @@ def test_a_compaction_requests_own_tokens_are_recovered_once_in_the_effective_an
     assert cost["effective"] == (1500 + 5000) + (70 + 200)
 
     # ``accumulate_total_tokens`` (what the live ``AGENT_MAX_TOKENS`` watcher sums and ``transcript_total_tokens``
-    # writes into ``tokens.json``) recovers the SAME gap under a synthetic message id, so the billed total picks up
-    # the compaction's tokens exactly once too, and agrees with the effective fold's naive total.
+    # writes into ``tokens.json``) recovers the SAME gap under a synthetic message id.
     total_by_message: dict[str, int] = {}
     total = token_fold.accumulate_total_tokens(COMPACTED_LINES, total_by_message)
     assert total == 1000 + 1500 + (7500 + 270 - 2500)
@@ -525,10 +489,8 @@ def test_a_compaction_requests_own_tokens_are_recovered_once_in_the_effective_an
 
 
 def test_the_compact_boundary_and_the_result_may_arrive_in_separate_polls(token_cost: ModuleType) -> None:
-    """The live budget watcher hands this fold one new BATCH of lines per poll, never the whole file
-    at once -- the compact_boundary marker is typically consumed calls before the transcript's
-    closing result line even exists. The sentinel that says "a compaction happened" has to survive
-    across those calls for the recovery to ever fire."""
+    """The live budget watcher hands this fold one new BATCH of lines per poll, never the whole file at once -- the
+    compact_boundary marker is typically consumed calls before the transcript's closing result line even exists."""
     total_by_message: dict[str, int] = {}
     token_fold.accumulate_total_tokens(COMPACTED_LINES[:3], total_by_message)  # up to compact_boundary
     assert token_fold.COMPACTION_MESSAGE_ID not in total_by_message, "nothing to recover yet"
@@ -537,17 +499,15 @@ def test_the_compact_boundary_and_the_result_may_arrive_in_separate_polls(token_
 
     assert total == 1000 + 1500 + (7500 + 270 - 2500)
 
-    # A re-fold over lines this dict has already seen -- the driver's whole-file re-read after a live-watched run --
-    # must not add the recovery twice: the synthetic id is "last write wins", like every real message id.
+    # A re-fold over lines this dict has already seen -- the driver's whole-file re-read after a live-watched run.
     assert token_fold.accumulate_total_tokens(COMPACTED_LINES, total_by_message) == total
 
 
 def test_modelusage_noise_without_a_compaction_is_never_mistaken_for_one(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """An UNCOMPACTED episode's modelUsage can disagree with the per-turn fold by measurement noise
-    alone (~10%, ``token_report.py``'s own docstring) -- without a compact_boundary that noise must
-    never be charged as a compaction's tokens, in either fold."""
+    """An UNCOMPACTED episode's modelUsage can disagree with the per-turn fold by measurement noise alone (~10%,
+    ``token_report.py``'s own docstring)."""
     lines = [
         assistant_line("m1", 1000, 0),
         assistant_line("m2", 1500, 0),
@@ -581,8 +541,8 @@ def resume_line(token_cost: ModuleType) -> str:
 
 
 def resumed_transcript(token_cost: ModuleType, *, resumed: bool) -> list[str]:
-    """Two completed turns, a third the crash cut off (a ``message_start`` and its first block, no delta), then
-    -- when ``resumed`` -- the driver's resume line and two turns of the resumed leg in the SAME transcript."""
+    """Two completed turns, a third the crash cut off (a ``message_start`` and its first block, no delta), then --
+    when ``resumed`` -- the driver's resume line and two turns of the resumed leg in the SAME transcript."""
     first_leg = [
         message_start("m1"),
         assistant_line("m1", 1000, 0),
@@ -613,9 +573,7 @@ def test_a_resumed_crash_counts_both_legs_once_and_reports_the_cut_off_request_a
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
     """A crash resumes its own session in the same transcript: the first leg's turns keep counting and the resumed
-    leg's add to them. The one request the crash cut off (m3) is lost (docs/matched_limits.md, "Limits and cost"):
-    the limit folds still count it, every limit runs on across a resume, and the cost leaves it out, reported as
-    ``tokens_effective_lost``. Exact numbers, every fold."""
+    leg's add to them."""
     lines = resumed_transcript(token_cost, resumed=True)
     billed = 1000 + 1200 + 1350 + 1500
     lost = 1300 + 30
@@ -645,8 +603,7 @@ def test_a_lost_request_after_a_compaction_is_its_whole_prompt_split_as_the_cost
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
     """The request in flight at the crash was sent after a compaction (its prompt, 400, shrank below the last kept
-    turn's 1200): like a compacted turn in the cost, it is charged whole as fresh input. The lost tokens are reported
-    as fresh, cached and output, so every cost card can price them."""
+    turn's 1200): like a compacted turn in the cost, it is charged whole as fresh input."""
     lines = [
         message_start("m1"),
         assistant_line("m1", 1000, 0),
@@ -685,8 +642,9 @@ def test_the_live_watcher_folds_a_resumed_transcript_to_the_same_totals_line_by_
 
 
 #: The third-party packages the agent runtime may import at module level: its declared dependencies
-#: (``agent/pyproject.toml``: the MCP SDK and pydantic, with pydantic_core) and anyio, the async runtime the SDK runs on.
-AGENT_DEPENDENCIES = frozenset({"mcp", "pydantic", "pydantic_core", "anyio"})
+#: (``agent/pyproject.toml``: the MCP SDK, pydantic with pydantic_core and pydantic_settings, and yaml) and anyio, the
+#: async runtime the SDK runs on.
+AGENT_DEPENDENCIES = frozenset({"mcp", "pydantic", "pydantic_core", "pydantic_settings", "yaml", "anyio"})
 
 
 def test_the_agent_runtime_imports_the_standard_library_only() -> None:
@@ -728,8 +686,8 @@ def closing_delta(output_tokens: int, input_tokens: int, cache_read: int) -> str
 
 
 def test_a_prompt_reported_only_in_the_closing_delta_is_the_requests_prompt(token_cost: ModuleType) -> None:
-    """Every reader takes a request's prompt from its message_delta when its message_start and assistant events say 0:
-    the episode fold, the per-call ledger and the consumed-token cap all see the 1816 and 2400 token prompts."""
+    """Every reader takes a request's prompt from its message_delta when its message_start and assistant events say
+    0: the episode fold, the per-call ledger and the consumed-token cap all see the 1816 and 2400 token prompts."""
     lines = [
         message_start("m1"),
         assistant_line("m1", 0, 0),

@@ -1,27 +1,10 @@
 #!/usr/bin/env python
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Inventory every environment name the tree reads, as a TSV table (F10 alpha).
+"""Inventory environment variable reads as a TSV table.
 
-The env cleanup needs a measurable baseline: the same kind of scan that substantiated it, re-runnable after
-each migration step, so the remaining surface only shrinks. Two sides:
-
-* Python (AST, not grep): every literal name read through ``os.environ[...]`` / ``.get`` / ``.setdefault`` /
-  ``.pop``, ``os.getenv``, and the ``environ``-style mappings the tree passes around (a bare receiver named
-  ``environ``, ``environment`` or ``env``). Reads through a constant or a computed name are a known lower
-  bound, as is every name assembled at runtime.
-* Shell: every all-caps ``${NAME}`` in ``*.sh`` / ``*.bash`` / ``*.sbatch`` / ``*.env`` and in extensionless
-  scripts with a shell shebang. Includes locals and launcher wiring, so it is an upper bound.
-
-A name is ``project`` unless a vendor/tool prefix (``SLURM_``, ``OMP_``, ``CUDA_``, ``UV_``, ...) or a generic
-name (``PATH``, ``HOME``, ...) claims it; that split is the cleanup's moving part, not a fact about the names.
-
-Output: ``name, py, sh, first_py, first_sh, group`` sorted by total reads then name; ``first_*`` is
-``<path>:<line>`` of the first read, root-relative, the column the cleanup's table is built from. Totals go
-to stderr.
-
-Run standalone: ``python helpers/scripts/checks/check_env_vars.py --out results/env_vars.tsv``
-"""
+Python reads come from AST inspection of ``os.environ`` / ``os.getenv`` and environ-like mappings; shell reads from
+all-caps ``${NAME}`` expansions. Columns ``name, py, sh, first_py, first_sh, group`` sort by total reads then name."""
 
 import argparse
 import ast
@@ -60,10 +43,6 @@ ENV_RECEIVERS = frozenset({"env", "environ", "environment"})
 
 #: Read methods of an environment mapping, besides subscripting.
 ENV_METHODS = frozenset({"get", "pop", "setdefault"})
-
-#: The table of deprecated names (agent/hpcagent_agent/env_aliases.py ``DEPRECATED``): its translation at process entry
-#: reads every key, by iterating the table rather than by a literal, so each counts as one read there.
-ALIAS_TABLE = ("env_aliases.py", "DEPRECATED")
 
 #: Prefixes of the vendor and tool stacks whose names the project does not own; the env cleanup never moves one.
 VENDOR_PREFIXES = (
@@ -178,21 +157,6 @@ def py_names(path: pathlib.Path, root: pathlib.Path, counts: Counter, first: dic
         name = read_name(node)
         if name is not None:
             record(counts, first, name, where.format(line=node.lineno))
-        for key in alias_keys(path, node):
-            record(counts, first, key, where.format(line=node.lineno))
-
-
-def alias_keys(path: pathlib.Path, node: ast.AST) -> list[str]:
-    """The deprecated names ``node`` lists when it is the :data:`ALIAS_TABLE` assignment; none otherwise."""
-    if path.name != ALIAS_TABLE[0] or not isinstance(node, ast.Assign | ast.AnnAssign):
-        return []
-    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-    if not any(isinstance(target, ast.Name) and target.id == ALIAS_TABLE[1] for target in targets):
-        return []
-    if not isinstance(node.value, ast.Dict):
-        return []
-    names = (literal(key) for key in node.value.keys if key is not None)
-    return [name for name in names if name is not None]
 
 
 def read_name(node: ast.AST) -> str | None:
@@ -287,13 +251,11 @@ def main(argv: list[str] | None = None) -> int:
         file=sys.stderr,
     )
     print(
-        f"python, hpcagent_bench/ + agent/ (the F10 scope): {len(scoped_py)} distinct, {scoped_project} project"
-        " (the F10 scan said 164 distinct / 127 project)",
+        f"python, hpcagent_bench/ + agent/ (the F10 scope): {len(scoped_py)} distinct, {scoped_project} project",
         file=sys.stderr,
     )
     print(
-        f"shell, whole tree: {len(sh_counts)} distinct ${{NAME}}, {shell_project} project-shaped"
-        " (the F10 scan said 462, an upper bound over locals)",
+        f"shell, whole tree: {len(sh_counts)} distinct ${{NAME}}, {shell_project} project-shaped",
         file=sys.stderr,
     )
     print(

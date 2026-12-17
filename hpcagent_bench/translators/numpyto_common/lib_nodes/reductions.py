@@ -10,6 +10,7 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import (
     read_axis_keepdims,
     read_kwarg,
 )
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
     const_,
     const_or_name,
@@ -134,22 +135,15 @@ def expand_axis_reduction(
     post_fn: PostFn | None = None,
     update_fn: UpdateFn | None = None,
 ) -> list[ast.stmt]:
-    """Generic axis-aware reduction. Lowers ``out = np.X(arr, axis=k,
-    keepdims=True)`` into a nested loop, non-reduction axes outside and the
-    reduction axis inside; writes through to ``out`` at the kept axes (axis
-    ``k`` writes ``out[..., 0, ...]`` when ``keepdims=True``). Full reduction
-    (``axis=None``) walks all axes and writes one scalar to ``target``.
+    """Generic axis-aware reduction: non-reduction axes outside, reduction axis inside; writes
+    through to ``out`` at kept axes (``out[..., 0, ...]`` when ``keepdims``). Full reduction
+    (``axis=None``) walks all axes onto one scalar.
 
-    :param post_fn: optional ``(target_lvalue, divisor) -> ast.stmt`` invoked
-        after the loop closes; used by mean to divide by the reduction size.
-    :param update_fn: optional ``(store, load, src) -> ast.stmt`` overriding the
-        default ``store = op_fn(load, src)``; used by if-guarded boolean
-        reductions (any/all/count_nonzero), which can't rely on C's
-        bool-as-int arithmetic (invalid in Fortran).
-
-    A float sum accumulates in ONE chain, matching the source order rather than numpy's pairwise
-    blocking: reassociation is sanctioned, so the extra block loop bought only a scop that pet
-    refuses (POLYCC-008) and a scop-external block accumulator it silently drops (POLYCC-009).
+    :param post_fn: optional ``(target_lvalue, divisor) -> ast.stmt`` run after the loop (mean).
+    :param update_fn: optional ``(store, load, src) -> ast.stmt`` overriding the default update
+        (if-guarded boolean reductions, since C's bool-as-int is invalid in Fortran).
+    A float sum accumulates in one chain matching source order: reassociation was rejected by
+    polycc (POLYCC-008/009).
     """
     arr = first_name(args)
     if arr is None:
@@ -159,10 +153,8 @@ def expand_axis_reduction(
     axes, keepdims = read_axis_keepdims(args, kwargs)
     n_dim = len(shape)
 
-    # ``initial=`` (sum/prod/max/min) seeds the reduction instead of the default
-    # identity/first element. The loop still walks every element (max/min are
-    # idempotent, so re-including index 0 is harmless) -- numpy's
-    # ``op(initial, *elements)``.
+    # ``initial=`` seeds the reduction instead of the default identity/first element (max/min
+    # are idempotent so re-including index 0 is harmless).
     initial = read_kwarg(kwargs, "initial")
     if initial is not None:
         init = initial
@@ -226,9 +218,7 @@ def refuse_unreadable_axis(args: Sequence[ast.expr]) -> None:
 
 
 def refuse_dropped_reduction_kwargs(kwargs: list[ast.keyword] | None) -> None:
-    """``where=`` masks which elements take part and ``dtype=`` pins the ACCUMULATOR type (the
-    classic case being a float64 accumulator over a float32 operand, which changes the result, not
-    just its storage). The reduction loop honours neither, so neither may be ignored."""
+    """``where=`` and ``dtype=`` change which elements take part / the accumulator dtype; the reduction loop honours neither, so refuse rather than ignore."""
     for dropped in ("where", "dtype", "out"):
         if read_kwarg(kwargs, dropped) is not None:
             raise NotImplementedError(
@@ -318,11 +308,9 @@ def reduction_elem_is_integer(args: Sequence[ast.expr], local_dtypes: dict[str, 
 
 
 def nan_reduce_op(cmp: type[ast.cmpop]) -> Callable[[ast.expr, ast.expr], ast.expr]:
-    """Running max/min update that propagates NaN like numpy: ``x if (x <cmp> acc
-    or x != x) else acc``. The ``x != x`` test lets a NaN element win, and once
-    the accumulator is NaN it stays (nothing compares ``<cmp>`` against a NaN).
-    Matches numpy (``np.max``/``np.min`` return NaN if any element is NaN),
-    unlike C's ``fmax``/the ``max`` macro, which suppress NaN."""
+    """Running max/min update propagating NaN: ``x if (x <cmp> acc or x != x) else acc``; once the
+    accumulator is NaN it stays.
+    """
 
     def f_(acc: ast.expr, x: ast.expr) -> ast.expr:
         return ast.IfExp(
@@ -341,20 +329,16 @@ def nan_reduce_op(cmp: type[ast.cmpop]) -> Callable[[ast.expr, ast.expr], ast.ex
 
 
 def expand_sum(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.sum`` into loops."""
-    is_int = reduction_elem_is_integer(args, local_dtypes)
-    if is_int and local_dtypes is not None and isinstance(target, ast.Name):
-        local_dtypes[target.id] = "int64"
+    is_int = reduction_elem_is_integer(args, ctx.local_dtypes)
+    if is_int and isinstance(target, ast.Name):
+        ctx.local_dtypes[target.id] = "int64"
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=const_(0) if is_int else const_(0.0),
         op_fn=lambda acc, x: ast.BinOp(left=acc, op=ast.Add(), right=x),
@@ -362,18 +346,15 @@ def expand_sum(
 
 
 def expand_max(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.max`` into loops; a zero-size reduction is refused."""
     arr = args[0]
-    reject_zero_size_reduction(args, kwargs, shape_table)
+    reject_zero_size_reduction(args, ctx.keywords, shape_table)
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=ast.Subscript(value=arr, slice=const_(0), ctx=ast.Load()),
         op_fn=nan_reduce_op(ast.Gt),
@@ -381,18 +362,15 @@ def expand_max(
 
 
 def expand_min(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.min`` into loops; a zero-size reduction is refused."""
     arr = args[0]
-    reject_zero_size_reduction(args, kwargs, shape_table)
+    reject_zero_size_reduction(args, ctx.keywords, shape_table)
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=ast.Subscript(value=arr, slice=const_(0), ctx=ast.Load()),
         op_fn=nan_reduce_op(ast.Lt),
@@ -402,11 +380,9 @@ def expand_min(
 def reject_zero_size_reduction(
     args: Sequence[ast.expr], kwargs: list[ast.keyword] | None, shape_table: dict[str, tuple[str, ...]]
 ) -> None:
-    """Refuse to lower ``np.max``/``np.min`` over a statically zero-length
-    reduction axis: numpy raises ``zero-size array to reduction ... which has no
-    identity``, and the seed ``arr[..., 0]`` would read OOB. Raise
-    ``NotImplementedError`` instead of emitting an OOB seed. (A symbolic extent
-    that's 0 only at runtime can't be caught here.)"""
+    """Refuse ``np.max``/``np.min`` over a statically zero-length axis (numpy raises; seed ``arr[...,
+    0]`` would read OOB).
+    """
     if not args or not isinstance(args[0], ast.Name):
         return
     shape = shape_table.get(args[0].id)
@@ -420,10 +396,7 @@ def reject_zero_size_reduction(
 
 
 def expand_mean(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.mean`` into loops, including the masked form ``np.mean(arr[mask])``."""
     # Special form ``np.mean(arr[mask])``, ``mask`` a same-length boolean array:
@@ -469,7 +442,7 @@ def expand_mean(
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=const_(0.0),
         op_fn=lambda acc, x: ast.BinOp(left=acc, op=ast.Add(), right=x),
@@ -478,20 +451,16 @@ def expand_mean(
 
 
 def expand_prod(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.prod`` into loops."""
-    is_int = reduction_elem_is_integer(args, local_dtypes)
-    if is_int and local_dtypes is not None and isinstance(target, ast.Name):
-        local_dtypes[target.id] = "int64"
+    is_int = reduction_elem_is_integer(args, ctx.local_dtypes)
+    if is_int and isinstance(target, ast.Name):
+        ctx.local_dtypes[target.id] = "int64"
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=const_(1) if is_int else const_(1.0),
         op_fn=lambda acc, x: ast.BinOp(left=acc, op=ast.Mult(), right=x),
@@ -499,17 +468,14 @@ def expand_prod(
 
 
 def expand_any(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``s = np.any(A [, axis=k, keepdims=...])`` -- OR reduction. Init=0; each
     truthy element sets the (integer 0/1) accumulator to 1."""
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=const_(0),
         op_fn=None,
@@ -518,30 +484,30 @@ def expand_any(
 
 
 def expand_all(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``s = np.all(A [, axis=k, keepdims=...])`` -- AND reduction. Init=1; each
     falsy element clears the (integer 0/1) accumulator to 0."""
     return expand_axis_reduction(
-        target, args, kwargs, shape_table, init=const_(1), op_fn=None, update_fn=if_set(falsy, lambda load: const_(0))
+        target,
+        args,
+        ctx.keywords,
+        shape_table,
+        init=const_(1),
+        op_fn=None,
+        update_fn=if_set(falsy, lambda load: const_(0)),
     )
 
 
 def expand_count_nonzero(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``s = np.count_nonzero(A [, axis=k, keepdims=...])`` -- count of non-zero
     elements. Init=0; each truthy element increments the integer accumulator."""
     return expand_axis_reduction(
         target,
         args,
-        kwargs,
+        ctx.keywords,
         shape_table,
         init=const_(0),
         op_fn=None,
@@ -550,26 +516,20 @@ def expand_count_nonzero(
 
 
 def expand_argmax(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``i = np.argmax(A [, axis=k, keepdims=...])`` -- index of the maximum.
     Only ``axis=None`` (flat, scalar result) and ``axis=int`` are implemented;
     an axis tuple raises ``NotImplementedError`` (a reshape + flat argmax
     expresses it)."""
-    return expand_arg_reduction(target, args, shape_table, kwargs, op="argmax")
+    return expand_arg_reduction(target, args, shape_table, ctx.keywords, op="argmax")
 
 
 def expand_argmin(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.argmin`` into loops."""
-    return expand_arg_reduction(target, args, shape_table, kwargs, op="argmin")
+    return expand_arg_reduction(target, args, shape_table, ctx.keywords, op="argmin")
 
 
 def expand_arg_reduction(
@@ -579,15 +539,9 @@ def expand_arg_reduction(
     kwargs: list[ast.keyword] | None,
     op: str,
 ) -> list[ast.stmt]:
-    """``argmax``/``argmin`` shared scaffold. Supports the full ``axis = None /
-    int / tuple / list`` matrix: ``None`` is a full reduction to a single flat
-    index; an int reduces one axis, keeping the others at the input's extent,
-    indexed 0..shape[axis]-1; a tuple ravels the chosen axes and returns the
-    flat index across them (output keeps the axes not in the tuple; per
-    kept-axes position, walk the reduction axes in source order tracking
-    (best_val, best_flat_idx), with the flat index using row-major mapping over
-    the reduction-axis sizes). ``keepdims=True`` adds a size-1 axis at each
-    reduced position in all three forms.
+    """``argmax``/``argmin`` scaffold supporting ``axis`` = None / int / tuple / list: None reduces
+    to one flat index; int keeps other axes; tuple ravels the chosen axes in source order with a
+    row-major flat index. ``keepdims=True`` adds size-1 axes at reduced positions.
     """
     a = first_name(args)
     if a is None:
@@ -612,10 +566,8 @@ def expand_arg_reduction(
     init_slot = init_src_elts[0] if n_dim == 1 else ast.Tuple(elts=init_src_elts, ctx=ast.Load())
     init_val = ast.Subscript(value=name_(a.id), slice=init_slot, ctx=ast.Load())
     out_sub, unused = reduction_output_refs(target, out_elts)
-    # The running-best temp is named after its TARGET. A fixed name collided across two argmax
-    # expansions in one kernel, and when the two operands had different dtypes the second
-    # expansion's temp inherited the first's declared type -- cp2k_density_matrix_trs4 compared an
-    # integer temp with .eqv. because the other argmax in the same body ran over a boolean plane.
+    # Name the running-best temp after its target so two argmax expansions with different
+    # dtypes cannot collide and inherit each other's type.
     best_val = f"__ar_val_{target.id}" if isinstance(target, ast.Name) else "__ar_val"
     init_stmts: list[ast.stmt] = [
         ast.Assign(targets=[store_(best_val)], value=init_val),
@@ -624,12 +576,9 @@ def expand_arg_reduction(
     # Flat index across the reduction axes (in source order):
     #   ((red_iter[0] * shape[axis1]) + red_iter[1]) * shape[axis2] + red_iter[2] + ...
     flat_idx = flat_index_([red_iter_map[ax] for ax in axes_norm], tuple(shape[ax] for ax in axes_norm))
-    # NaN semantics (numpy): argmax/argmin return the index of the FIRST NaN.
-    # Update rule ``(best == best) and (src != src or src <cmp> best)``:
-    # ``best == best`` goes false once ``best`` is NaN, locking the index at the
-    # first NaN; ``src != src`` lets a NaN element win (sets best = NaN); else the
-    # ordinary ``src <cmp> best`` drives the arg. (Element 0 already NaN: the seed
-    # ``best == best`` is false and the index stays 0.)
+    # NaN semantics (numpy): argmax/argmin return the index of the FIRST NaN. Update rule
+    # ``(best == best) and (src != src or src <cmp> best)`` locks at the first NaN; a NaN
+    # ``src`` wins; element 0 NaN keeps index 0.
     best_not_nan = ast.Compare(left=name_(best_val), ops=[ast.Eq()], comparators=[name_(best_val)])
     src_is_nan = ast.Compare(left=copy.deepcopy(src_sub), ops=[ast.NotEq()], comparators=[copy.deepcopy(src_sub)])
     ordinary = ast.Compare(left=copy.deepcopy(src_sub), ops=[cmp_op], comparators=[name_(best_val)])
@@ -653,32 +602,22 @@ def expand_arg_reduction(
 
 
 def expand_std(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
-    """``s = np.std(A [, axis=k, keepdims=...])`` -- mean + sum of squared
-    deviations + sqrt, over the unified axis-aware reduction scaffold (axis=None
-    full reduction, axis=k vector along kept axes, keepdims preserves a size-1
-    axis at k). Composed as a mean reduction (sum/count) then a
-    sum-of-squared-deviations reduction over the same axes then sqrt(sum/count);
-    goes through ``expand_axis_reduction`` twice -- once into ``target`` for the
-    mean, once into a scratch ``__sd`` for the squared deviations.
+    """``s = np.std(A[, axis=k, keepdims=...])``: mean + sum of squared deviations + sqrt over the
+    unified reduction scaffold (two :func:`expand_axis_reduction` calls, mean into target and
+    deviations into scratch ``__sd``).
     """
-    return expand_var_or_std(target, args, shape_table, kwargs, finish="sqrt")
+    return expand_var_or_std(target, args, shape_table, ctx.keywords, finish="sqrt")
 
 
 def expand_var(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``s = np.var(A [, axis=k, keepdims=...])`` -- mean + sum of
     squared deviations, no sqrt. Shares the scaffold with
     :func:`expand_std` (axis-tuple supported)."""
-    return expand_var_or_std(target, args, shape_table, kwargs, finish="none")
+    return expand_var_or_std(target, args, shape_table, ctx.keywords, finish="none")
 
 
 def expand_var_or_std(
@@ -688,11 +627,9 @@ def expand_var_or_std(
     kwargs: list[ast.keyword] | None,
     finish: str,
 ) -> list[ast.stmt]:
-    """Shared scaffold for ``np.var``/``np.std`` -- variance with optional sqrt
-    finalisation. Supports the full ``axis = None/int/tuple/list`` and
-    ``keepdims`` matrix: walks kept axes outside, reduces each reduction axis
-    inside (deepest first), writes back ``sqrt(sum_of_squared_dev / divisor)``
-    per kept-axis position (``divisor`` = product of the reduction-axis sizes).
+    """Shared scaffold for ``np.var``/``np.std`` (optional sqrt) over the full axis=None/int/tuple/
+    list and keepdims matrix: kept axes outside, each reduction axis inside, writing
+    ``sqrt(sum_of_squared_dev / divisor)`` per kept position.
     """
     a = first_name(args)
     if a is None:
@@ -715,10 +652,8 @@ def expand_var_or_std(
         post_fn=divide_in_place,
     )
 
-    # Step 2: accumulate squared deviations into ``__sd_acc`` (scalar per
-    # kept-axes position), then finalise as ``out = (__sd_acc / divisor)``, sqrt
-    # wrapped for std. The mean target slot stays alive through the inner
-    # reduction loops; only the outer (kept) loop nest overwrites it.
+    # Accumulate squared deviations into ``__sd_acc`` then finalise ``out = __sd_acc / divisor``
+    # (sqrt for std); the mean target stays alive through inner loops.
     outer_iter_names = [make_iter_name("__sax", i) for i in range(len(kept_axes))]
     red_iter_names = [make_iter_name("__srd", i) for i in range(len(axes_norm))]
     red_iter_map = dict(zip(axes_norm, red_iter_names, strict=False))
@@ -743,10 +678,8 @@ def expand_var_or_std(
     sq = ast.BinOp(left=diff, op=ast.Mult(), right=diff)
     init_acc = ast.Assign(targets=[store_(sd_acc)], value=const_(0.0))
     add_acc = ast.AugAssign(target=store_(sd_acc), op=ast.Add(), value=sq)
-    # Divisor = product of every reduction-axis size, minus ``ddof`` (numpy's
-    # ``np.var``/``np.std`` divide by ``N - ddof``; ddof defaults to 0). The
-    # mean above always divides by the full ``N`` -- only the variance honors
-    # ddof.
+    # Divisor is the product of reduction-axis sizes minus ``ddof`` for var/std; the mean
+    # always divides by the full N.
     divisor: ast.expr = const_or_name(shape[axes_norm[0]])
     for ax in axes_norm[1:]:
         divisor = ast.BinOp(left=divisor, op=ast.Mult(), right=const_or_name(shape[ax]))

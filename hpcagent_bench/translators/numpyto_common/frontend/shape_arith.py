@@ -64,25 +64,10 @@ def binding_counts(fn: ast.FunctionDef) -> dict[str, int]:
 
 
 def collect_inlined_scalar_defs(fn: ast.FunctionDef, prefix: str | None = "__inl") -> dict[str, str]:
-    """Map each SCALAR-dimension local under ``fn`` to its RHS.
+    """Map each single-assignment scalar-dimension local under ``fn`` to its RHS (as unparsed text).
 
-    Helper inlining (:class:`InlineHelpers`) lifts a helper's body locals
-    into the kernel under an ``__inl<k>_`` prefix. The scalar ones are
-    dimension definitions (``__inl1_N = input.shape[0]``) that end up inside
-    the inlined output array's shape (``np.empty((__inl1_N, ...))``); left
-    unresolved they're un-bindable shape symbols. Substituting them away
-    (:func:`substitute_inlined_scalar_defs`) makes the shape a pure function
-    of real kernel parameters again.
-
-    ``prefix`` restricts collection to names starting with it (the default,
-    the inliner's own ``__inl`` prefix); pass ``None`` to collect every
-    single-assignment scalar-dim local regardless of name -- used to harvest
-    a legacy ``initialize()`` companion module's own derived locals (conv2d's
-    ``H_out = H - K + 1``, lulesh's ``NE = numElem``).
-
-    Only scalar-expression RHS (Name/Constant/BinOp/``arr.shape[i]``/etc.) is
-    collected -- an array-valued RHS is the inlined local array itself, not
-    a dimension. Returns ``{name: ast.unparse(rhs)}`` for first assignments.
+    ``prefix`` restricts collection to names starting with it (default ``"__inl"``; ``None``
+    collects every such local). Only scalar-expression RHS is collected, never an array.
     """
     # A rebound name is a runtime value (a step counter), not a fixed dimension.
     rebind_counts = binding_counts(fn)
@@ -104,12 +89,8 @@ def collect_inlined_scalar_defs(fn: ast.FunctionDef, prefix: str | None = "__inl
 
 
 def is_scalar_dim_rhs(node: ast.expr) -> bool:
-    """``True`` when ``node`` is a scalar-dimension expression (the RHS of
-    an inlined ``__inl<k>_`` size local) rather than an array value.
-
-    Accepts Names, integer Constants, ``arr.shape[i]`` subscripts and
-    BinOps thereof. Rejects array constructors / generic calls / slices
-    (those are the inlined local *array*, not one of its dimensions).
+    """True when ``node`` is a scalar-dimension expression (Names, int Constants, ``arr.shape[i]``
+    and BinOps thereof) rather than an array value.
     """
     if isinstance(node, ast.Name):
         return True
@@ -129,16 +110,9 @@ def is_scalar_dim_rhs(node: ast.expr) -> bool:
 
 
 def substitute_inlined_scalar_defs(tokens: tuple[str, ...], defs: dict[str, str]) -> tuple[str, ...]:
-    """Rewrite shape ``tokens`` by inlining the ``__inl<k>_`` scalar-dim
-    definitions from ``defs`` to a fixpoint (defs may reference one
-    another, e.g. ``__inl1_H_out`` uses ``__inl1_K``).
-
-    Substitution is identifier-boundary safe (``IDENT_RE``) so it never
-    partial-matches a longer name. After the fixpoint every ``__inl``
-    token is gone, leaving real params and ``arr.shape[i]`` references the
-    existing resolvers concretise. Cycle-guarded: bounded by the number of
-    defs (a self/mutually-referential def stops expanding once it would
-    re-introduce a name already on the active substitution chain)."""
+    """Rewrite shape ``tokens`` by inlining ``__inl<k>_`` scalar-dim definitions to a fixpoint,
+    identifier-boundary safe and cycle-guarded.
+    """
     if not defs:
         return tokens
 
@@ -155,13 +129,8 @@ FOLD_OPS: dict[type[ast.operator], Callable[[int, int], int]] = {
 
 
 def exact_multiple_factor(numerator: ast.expr, denominator: ast.expr) -> int | None:
-    """``k`` iff ``numerator`` is literally ``k * denominator`` or ``denominator * k``.
-
-    ``(k * x) // x`` is ``k`` for every nonzero integer ``x`` -- no divisibility assumption is
-    needed, ``k * x`` IS a multiple of ``x`` by construction. This is what a shape alias's own
-    definition (``nnz = 3 * n``) folds back into once ``nnz`` is substituted into ``nnz // n``:
-    without it the emitted extent is ``n * int_floor(3 * n, n)``, which the destination shape
-    ``3 * n`` textually is but the DaCe frontend cannot prove equal to.
+    """``k`` iff ``numerator`` is literally ``k * denominator`` or ``denominator * k`` (so
+    ``(k * x) // x`` folds to ``k``).
     """
     if not isinstance(numerator, ast.BinOp) or not isinstance(numerator.op, ast.Mult):
         return None
@@ -188,15 +157,9 @@ def divide_multiple_term(term: ast.expr, divisor: int) -> ast.expr | None:
 
 
 def exact_quotient_with_remainder(numerator: ast.expr, divisor: int) -> ast.expr | None:
-    """``(d*A + c) // d`` -> ``A + c//d`` -- true for EVERY integer ``A`` and ``c``.
-
-    Not the distribution the folder refuses below: that one splits a numerator whose terms are not
-    multiples of the divisor, and is wrong exactly because the division is inexact. Here every
-    non-constant term is a LITERAL multiple, so ``floor((d*A + c)/d) == A + floor(c/d)`` regardless
-    of either sign -- the leftover constant carries whatever it contributes and nothing is rounded
-    away. raman_fitting's jacobian is allocated ``3 * ((3 * K + 2) // 3) + 1`` and its columns
-    written through slices of the same shape; unfolded, the frontend saw ``K`` on one side and
-    ``int_floor(3*K + 2, 3)`` on the other and could not prove the two equal.
+    """``(d*A + c) // d`` -> ``A + c//d`` when every non-constant term is a literal multiple of
+    ``d`` (true for either sign of ``A`` and ``c``). Makes shapes like
+    ``3 * ((3 * K + 2) // 3) + 1`` compare equal.
     """
     if divisor <= 0:
         return None
@@ -238,16 +201,9 @@ def exact_quotient_with_remainder(numerator: ast.expr, divisor: int) -> ast.expr
 
 
 class ShapeArithFolder(ast.NodeTransformer):
-    """Simplify a shape expression using integer identities that hold for EVERY value.
-
-    Four rewrites, each unconditionally true over the integers (for a nonzero divisor, which a
-    shape denominator always is): literal-op-literal folds to its value; ``x + 0`` / ``x - 0`` /
-    ``x * 1`` / ``x // 1`` collapse to ``x``; ``(k * x) // x`` collapses to ``k``; and a chain of
-    ``+``/``-`` gathers its literals into one trailing term.
-
-    Deliberately absent beyond that: anything else about ``//``'s operands. ``(x + 2) // 2`` is NOT
-    ``x // 2 + 1`` when x is not a multiple of 2, and floor division rounds toward -inf, so
-    distributing it is wrong in general -- those divisions stay exactly where they were.
+    """Simplify a shape expression using integer identities valid for every value: literal folds,
+    ``x + 0``/``x * 1``/``x // 1`` collapse, ``(k * x) // x`` -> ``k``, and literal gathering in
+    ``+``/``-`` chains. No other ``//`` distribution.
     """
 
     __slots__ = ()
@@ -295,11 +251,8 @@ def scaled_term(coefficient: int, term: ast.expr) -> ast.expr:
 
 
 def combine_like_terms(terms: list[tuple[int, ast.expr]]) -> list[tuple[int, ast.expr]]:
-    """Sum the signs of structurally identical terms, dropping any that cancel to zero.
-
-    ``span - (-span)`` is ``2 * span`` and ``a - a`` is nothing at all. Keyed on ``ast.dump``, so
-    only terms spelled the same combine -- this decides no equality the text does not already make
-    obvious. First-appearance order is kept, since the emitted extent is read by people.
+    """Sum signs of structurally identical terms (``ast.dump``), dropping zero results; keeps first-
+    appearance order.
     """
     order: list[str] = []
     coefficients: dict[str, int] = {}
@@ -314,18 +267,9 @@ def combine_like_terms(terms: list[tuple[int, ast.expr]]) -> list[tuple[int, ast
 
 
 def gather_add_chain(node: ast.BinOp) -> ast.expr:
-    """``((h + 6) - 7) + 1`` -> ``h + 0`` -> ``h``: sum the literals in one ``+``/``-`` chain.
-
-    Without this the identities above never fire. Each inlined helper layer appends its own ``+ pad``
-    / ``- kernel`` / ``+ 1``, so the literals arrive interleaved with the symbol and no single
-    rewrite sees ``x + 0``; folding the chain is what makes a five-deep conv output-size expression
-    collapse instead of growing one parenthesised layer per helper.
-
-    A unary minus is part of the chain, and repeated terms COMBINE: ``(span + 1) - (-span)`` is
-    ``2 * span + 1``, which is how cp2k_grid_integrate spells one length twice -- once as
-    ``nrel = 2 * span + 1`` and once as the extent of ``np.arange(-span, span + 1)``. Left apart,
-    the two became separate minted symbols the frontend could not prove equal. Both rewrites are
-    ordinary integer identities, like everything else here.
+    """Fold a ``+``/``-`` chain's literal terms (``((h + 6) - 7) + 1`` -> ``h``) and combine
+    repeated symbols (``(span + 1) - (-span)`` -> ``2 * span + 1``). Makes nested helper
+    output-size expressions collapse.
     """
     terms: list[tuple[int, ast.expr]] = []
     total = 0
@@ -362,18 +306,10 @@ def gather_add_chain(node: ast.BinOp) -> ast.expr:
 
 @lru_cache(maxsize=None, typed=True)
 def fold_shape_expr(text: str) -> str:
-    """Simplify a shape-token expression; returns ``text`` unchanged if it does not parse.
+    """Simplify a shape-token expression, returning ``text`` unchanged if it does not parse.
 
-    Inlining a helper's size locals wraps one more layer of parentheses per level
-    (:func:`substitute_inlined_scalar_defs`), so a network whose helpers nest five deep emits a
-    single extent hundreds of characters long -- repeated at every loop bound and every allocation.
-    densenet121's Fortran came out at 10k lines and did not finish compiling. The arithmetic is
-    almost entirely ``+ 0`` / ``- 1 + 1`` / ``// 1`` that the identities above erase.
-
-    Cached: a parse and an unparse per call, asked once per extent per pass over the same handful
-    of distinct tokens -- 33% of a mobilenet lowering once the symbolic compare stopped dominating.
-    Pure in ``text`` (the folder rebuilds its tree from the string every call), so the entry can
-    never go stale.
+    Cached (pure in ``text``) and erases inlining-induced ``+ 0`` / ``// 1`` noise so nested
+    helper extents stay short.
     """
     if not isinstance(text, str) or not any(c in text for c in "+-*/"):
         return text

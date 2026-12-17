@@ -1,21 +1,6 @@
-"""Shared statement-dispatch skeleton for the imperative body emitters.
-
-Only the genuinely target-agnostic part of the walk lives here: ``emit_block``
-and the ``emit_stmt`` dispatch (For / While / If / Assign / AugAssign / Expr /
-Break / Continue / Pass / Return). The leaves that differ per target are small
-hooks (statement terminator, break / continue keyword, return handling).
-
-Also shared: the ``emit_expr`` wrapper that re-rounds fp8 results and re-wraps narrow
-integers (targets supply the fp8 function names and the narrowing spelling), and the
-tuple-target splitter both imperative backends run before emitting.
-
-The body of each statement/expression *form* (loops, subscripts, calls, the
-type system) is legitimately language-specific -- C flattens N-D subscripts and
-runs an int-typing pass, Fortran is 1-based / column-major with kind inference,
-their indent step differs (2 vs 4 spaces), control flow is braces vs
-``do/end do`` -- so those stay overridden in the subclass rather than forced
-through a leaky hook surface. A subclass is free to override ``emit_stmt``
-wholesale if a target ever needs a different dispatch.
+"""Shared statement-dispatch skeleton for the imperative body emitters: ``emit_block``,
+``emit_stmt`` dispatch, the ``emit_expr`` fp8/narrow-int wrapper and the tuple-target
+splitter. Language-specific forms stay overridden in the target subclass.
 """
 
 import ast
@@ -43,14 +28,8 @@ __all__ = [
 
 
 def index_rank_error(name: str, shape: Sequence[str] | None, n_indices: int) -> str:
-    """The one diagnostic both backends raise for an index the target cannot express.
-
-    WHEN to raise it is language-specific and stays in the backend: C flattens row-major onto a
-    flat pointer, so the axis count must MATCH the declared rank; Fortran emits a genuine
-    multidimensional reference, where fewer axes is a valid array section but more is not. WHAT
-    to say is not -- both mean the array's rank is unknown or disagrees with the source, almost
-    always a missing ``init.shapes`` declaration or a numpy construct with no static rank (a
-    boolean-mask gather). Neither may emit anyway: the result does not compile.
+    """The one diagnostic both backends raise for an index the target cannot express (unknown rank
+    or rank mismatch, usually a missing shape declaration or unranked construct).
     """
     rank = "unknown" if shape is None else list(shape)
     return (
@@ -73,9 +52,7 @@ FP8_NON_ARITH_OPS = (ast.BitAnd, ast.BitOr, ast.BitXor, ast.LShift, ast.RShift)
 
 
 def fp8_function_names(prefix: str) -> dict[str, Fp8Fns]:
-    """The prelude function names per storage-only registry dtype (the fp8 pair and bfloat16), each
-    spelled ``<prefix><function>``. Every dtype :func:`dtypes.is_storage_only` accepts needs an entry
-    here, or :func:`fp8_functions` raises KeyError on the first kernel that uses it."""
+    """Prelude function names per storage-only registry dtype (fp8 pair, bfloat16) spelled ``<prefix><function>``."""
     short = {"float8_e4m3": "e4m3", "float8_e5m2": "e5m2", "bfloat16": "bf16"}
     return {
         dtype: Fp8Fns(f"{prefix}{fmt}_to_f32", f"{prefix}f32_to_{fmt}", f"{prefix}rn_{fmt}")
@@ -124,14 +101,8 @@ def tuple_element(node: ast.expr, i: int, n: int) -> ast.expr | None:
 
 
 class TupleTargetSplitter(SplitTupleUnpack):
-    """Rewrite ``a, b, c = <tuple-valued expr>`` into one scalar assignment per element.
-
-    Neither C nor Fortran has a tuple. The frontend splices a tuple-returning helper into its call
-    site as a SINGLE expression -- a conditional selecting between tuple literals -- which the
-    lowering split (matching a bare tuple RHS) leaves alone. Every element repeats the guards.
-
-    A racing statement stays whole: python binds every target from the OLD values, and a temp minted
-    here would reach the emitter after its locals are harvested, undeclared.
+    """Rewrite ``a, b, c = <tuple-valued expr>`` into one scalar assignment per element (no tuples in
+    C/Fortran). A racing statement stays whole.
     """
 
     __slots__ = ()
@@ -168,12 +139,8 @@ class BaseEmitter:
     kir: KernelIR
 
     def numpy_note(self, node: ast.stmt, indent: str) -> str:
-        """The comment line naming the numpy expression ``node`` was lowered from, or ``""``.
-
-        Emitted only where the operation became an explicit loop nest, so the generated source says
-        what it is doing. Where a target renders the operation as a named intrinsic instead
-        (Fortran's ``MATMUL``, ``SUM``) no note is attached, because the intrinsic never reaches
-        this path -- the name is already the documentation.
+        """The comment line naming the numpy expression ``node`` was lowered from, or ``""`` (only for
+        explicit loop nests, not named intrinsics like Fortran MATMUL/SUM).
         """
         if not self.COMMENT:
             return ""
@@ -184,12 +151,7 @@ class BaseEmitter:
         return f"{indent}{open_} numpy: {text}{' ' + close if close else ''}\n"
 
     def emit_stmt_with_note(self, node: ast.stmt, indent: str) -> str:
-        """``emit_stmt`` prefixed by its numpy provenance note, when it has one.
-
-        Read the note only after the statement emits to something: a dropped statement (a bare
-        return temp, an input-validation raise) would otherwise leave its comment behind with
-        nothing under it.
-        """
+        """``emit_stmt`` prefixed by its numpy provenance note; reads the note only after something emitted (dropped statements leave no dangling comment)."""
         text = self.emit_stmt(node, indent)
         return (self.numpy_note(node, indent) + text) if text else text
 
@@ -232,11 +194,9 @@ class BaseEmitter:
             return self.emit_augassign(node, indent)
         if isinstance(node, ast.Expr):
             v = node.value
-            # Drop bare docstrings AND no-op bare-name / constant expression
-            # statements: an inlined in-place helper leaves its unused return temp
-            # as ``x_hcall1`` on its own line -- a harmless no-op in C but an
-            # unclassifiable statement in Fortran (minife's ``_matvec_std_arrays``).
-            # A Call statement (real side effect) still falls through and is emitted.
+            # Drop bare docstrings and no-op bare-name/constant expression statements (an inlined
+            # in-place helper leaves its unused return temp; Fortran cannot classify it). A Call
+            # statement still falls through.
             if isinstance(v, (ast.Constant, ast.Name)):
                 return ""
             return f"{indent}{self.emit_expr(v)}{self.STMT_TERM}"
@@ -247,11 +207,8 @@ class BaseEmitter:
         if isinstance(node, ast.Pass):
             return ""
         if isinstance(node, (ast.Raise, ast.Assert)):
-            # Input-validation guards (``if bad: raise ValueError(...)`` /
-            # ``assert n > 0``). HPCAgent-Bench kernels run on oracle-validated inputs, so
-            # the guard never fires; drop it (an empty ``if`` body is valid C/
-            # Fortran). Dropping -- not lowering -- because the message is a Python
-            # string/f-string the backends cannot express and need not.
+            # Drop input-validation guards (``if bad: raise`` / ``assert``): kernels run on validated
+            # inputs, and the message string/f-string is unemittable. An empty if body is valid.
             return ""
         if isinstance(node, ast.Return):
             return self.emit_return(node, indent)
@@ -282,9 +239,7 @@ class BaseEmitter:
         return f" private({', '.join(self.emit_expr(name_(n)) for n in names)})" if names else ""
 
     def emit_expr(self, node: ast.expr) -> str:
-        """Emit an expression, re-rounding a float BinOp result to the fp8 grid (per-op in numpy)
-        and re-wrapping a narrow-int +/-/* result back to its element width (numpy wraps there;
-        the promoting read computes wide, so an intermediate that overflows would not)."""
+        """Emit an expression, re-rounding a float BinOp result to the fp8 grid (numpy per-op) and re-wrapping narrow-int +-*/ results to element width."""
         text = self.emit_expr_inner(node)
         if isinstance(node, ast.BinOp):
             text = self.fp8_round(node, text)
@@ -305,9 +260,9 @@ class BaseEmitter:
         return fp8_functions(dtype, self.fp8_names)
 
     def fp8_round(self, node: ast.BinOp, text: str) -> str:
-        """Wrap a float BinOp result in the fp8 round-to-grid helper (per-op rounding is load-bearing, not decorative)
-        -- numpy semantics only: an :attr:`KernelIR.opmath` kernel keeps the result in the compute dtype and rounds
-        where it is stored, so neither a reduction's running sum nor a GEMM's products are rounded to the grid."""
+        """Wrap a float BinOp result in the fp8 round-to-grid helper (numpy semantics only; opmath
+        kernels stay in the compute dtype and round on store).
+        """
         if isinstance(node.op, FP8_NON_ARITH_OPS) or self.kir.opmath:
             return text
         fns = self.kernel_fp8_fns

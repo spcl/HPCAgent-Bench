@@ -1,9 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A weak/strong scaling curve persists to the results DB (one ``scaling_grades`` row per law of a
-grade, one ``scaling_points`` row per P) and comes back out of the extractor as ``record =
-"scaling"`` rows, so every scaling figure can be rebuilt from stored rows instead of from a grade
-that lived only in memory."""
+"""A weak/strong scaling curve persists to the results DB (one ``scaling_grades`` row per law of a grade, one
+``scaling_points`` row per P) and comes back out of the extractor as ``record = "scaling"`` rows."""
 
 import contextlib
 import math
@@ -116,9 +114,8 @@ def test_a_weak_point_keeps_its_work_ratio_and_its_rounding_note(tmp_path: pathl
 
 
 def test_both_laws_of_one_grade_are_two_curves_side_by_side(tmp_path: pathlib.Path) -> None:
-    """An ML grade records BOTH laws under its one stamp: the law is part of the key, so recording
-    the weak curve neither replaces nor collides with the strong one, and re-recording one law
-    leaves the other alone."""
+    """An ML grade records BOTH laws under its one stamp: the law is part of the key, so recording the weak curve
+    neither replaces nor collides with the strong one, and re-recording one law leaves the other alone."""
     db = tmp_path / "r.db"
     record(db, strong_curve(), ScalingLaw.STRONG)
     record(db, weak_curve(), ScalingLaw.WEAK)
@@ -192,7 +189,7 @@ def test_shards_merge_their_curves_without_duplicating_a_grade(tmp_path: pathlib
 
 def extracted(db: pathlib.Path) -> list[dict]:
     database = observations_extract.Database(db, "mlscale", db.parent, "700001")
-    result = observations_extract.read_db(database, "mlscale-", frozenset(), 0)
+    result = observations_extract.read_db(database, "mlscale-", 0)
     return [r for r in result.observations if r["row_kind"] == "scaling"]
 
 
@@ -251,8 +248,8 @@ def test_the_extracted_efficiency_is_the_one_recomputed_from_the_times(tmp_path:
 def test_the_scaling_figures_rebuild_the_recorded_curve_from_the_extracted_table(
     tmp_path: pathlib.Path, suffix: str
 ) -> None:
-    """The consumer the table exists for: the figures module reads the extracted file back into the
-    same curve the grade measured, holes included, and finds no efficiency it disagrees with."""
+    """The consumer the table exists for: the figures module reads the extracted file back into the same curve the
+    grade measured, holes included, and finds no efficiency it disagrees with."""
     from hpcagent_bench.results import studies
     from hpcagent_bench.stats.figures import scaling
 

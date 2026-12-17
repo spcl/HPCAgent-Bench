@@ -22,8 +22,8 @@ __all__ = [
 
 
 class BindingArg(pydantic.BaseModel):
-    """One C-ABI argument: its name, its ``kind`` (``ptr_<type>`` for an array, the C type for a scalar) and an
-    array's symbolic shape."""
+    """One C-ABI argument: its name, its ``kind`` (``ptr_<type>`` for an array, the C type for a scalar) and an array's
+    symbolic shape."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
@@ -33,8 +33,8 @@ class BindingArg(pydantic.BaseModel):
 
 
 class BindingFile(pydantic.BaseModel):
-    """``<base>[_<variant>]_binding.json``: the C-ABI argument list in call order, and the entry symbol and source
-    file per language."""
+    """``<base>[_<variant>]_binding.json``: the C-ABI argument list in call order, and the entry symbol and source file
+    per language."""
 
     model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
@@ -56,10 +56,7 @@ def write_binding(binding: BindingFile, out_path: pathlib.Path) -> None:
 
 
 def ptr_kind_(dtype: str) -> str:
-    """binding pointer ``kind`` for ``dtype`` from the single dtype registry.
-
-    An unknown dtype is a defect (typo'd manifest, unmapped type): raising beats marshalling
-    the buffer as float64."""
+    """binding pointer ``kind`` for ``dtype`` from the single dtype registry."""
     return dtypes.ptr_kind(dtype)
 
 
@@ -91,9 +88,8 @@ def emit_binding(
     arr_by_name = {a.name: a for a in kir.arrays}
     sca_by_name = {s.name: s for s in kir.scalars}
     args = [arg_entry(name, sym_by_name, arr_by_name, sca_by_name) for name in kir.param_order()]
-    # base_name must match the emitted FILE stem exactly; symbol is the exported entry point,
-    # which is that stem lowercased (Fortran folds case -- see naming.entry_symbol). Both fall
-    # back if omitted.
+    # base_name must match the emitted FILE stem exactly; symbol is the exported entry point, which is that stem
+    # lowercased (Fortran folds case -- see naming.entry_symbol).
     base = base_name or kir.short_name or kir.kernel_name
     sym = symbol or entry_symbol(base)
     binding = BindingFile(

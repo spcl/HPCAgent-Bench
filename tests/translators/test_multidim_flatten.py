@@ -1,16 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A multi-dimensional array read must FLATTEN to 1-D pointer arithmetic in C, never chain.
-
-C arrays passed across the ABI are flat ``double *`` pointers, so ``w[i][j]`` is a hard compile
-error ("subscripted value is neither array nor pointer"), not a slower-but-correct access. The
-emitter flattens ``w[i, j]`` to ``w[i*stride + j]`` using the array's declared shape; a missing or
-wrong-rank shape (conv_2d's ``w_box`` inferred 1-D but indexed 2-D) must not fall back to the
-chained ``w[i][j]`` and ship uncompilable C.
-
-Both halves are pinned here: the read flattens when the rank is known (so conv-style kernels emit
-and run), and the emitter RAISES rather than emit the chained form when it cannot.
-"""
+"""A multi-dimensional array read must FLATTEN to 1-D pointer arithmetic in C, never chain."""
 
 import numpy as np
 import pytest
@@ -21,8 +11,8 @@ from tests.translators.op_oracle import parse_source, run_op
 
 NATIVE = ("c", "cpp", "fortran")
 
-# A conv-style body: a 2-D weight read producing a scalar, times a shifted slice of a 2-D grid --
-# the exact shape conv_2d has, minus the np.pad boundary handling.
+# A conv-style body: a 2-D weight read producing a scalar, times a shifted slice of a 2-D grid -- the exact shape
+# conv_2d has, minus the np.pad boundary handling.
 WEIGHTED_STENCIL = (
     "import numpy as np\n"
     "def f(g, w, out):\n"
@@ -60,11 +50,7 @@ def test_weighted_stencil_matches_numpy_on_every_native_backend() -> None:
 
 
 def test_multi_index_without_a_matching_rank_raises_not_chains() -> None:
-    """The hardening: a 2-D index of an array declared 1-D must fail loudly, not emit chained C.
-
-    This is the state conv_2d shipped in -- w_box declared/inferred 1-D, read 2-D. The emitter used
-    to emit ``w[i][j]`` on a flat pointer; it must raise instead so the gap is caught at emit time.
-    """
+    """The hardening: a 2-D index of an array declared 1-D must fail loudly, not emit chained C."""
     body = (
         "import numpy as np\n"
         "def f(w, out):\n"
@@ -72,7 +58,7 @@ def test_multi_index_without_a_matching_rank_raises_not_chains() -> None:
         "        for j in range(3):\n"
         "            out[i] = w[i, j]\n"
     )
-    # The message names the offending array, both ranks and the remedy; pinned so the raise cannot
-    # decay into a generic one that leaves the reader to find which array is under-declared.
+    # The message names the offending array, both ranks and the remedy; pinned so the raise cannot decay into a generic
+    # one that leaves the reader to find which array is under-declared.
     with pytest.raises(NotImplementedError, match=r"cannot index 'w' with 2 axes.*rank 1"):
         emit_c_source(body, {"w": "(3,)", "out": "(3,)"}, {"n": 3})

@@ -10,14 +10,10 @@
 #SBATCH --time=00:20:00
 #SBATCH --output=%x-%j.out
 #SBATCH --no-requeue
-# The fabric check a one-node verify cannot make: MPI across two nodes of an image, under its production EDF.
-#
+# Two-node MPI check under an image's production EDF: one COMM_WORLD over two nodes, host and GPU-aware
+# allreduces, and MPICH opens libfabric provider cxi. Usage:
 #   EDF=hpcagent-bench-judge-amd-latest sbatch -A <account> -p mi300 containers/images/mpi_two_node_check.sbatch
-#   EDF=... sbatch -A <account> -p normal containers/images/mpi_two_node_check.sbatch       # GH200 (Daint)
-#
-# Passes when one COMM_WORLD spans two distinct nodes, a host and a GPU-aware allreduce of device buffers (a second
-# host allreduce in a CPU image, which has neither hipcc nor the CUDA headers) return the expected sums, and rank 0's MPICH opened libfabric provider cxi. One-node verifies miss what this catches:
-# the cross-node MPI_Init assertion of a ~pci hwloc (756270) and a silent tcp fallback.
+#   EDF=... sbatch -A <account> -p normal containers/images/mpi_two_node_check.sbatch   # GH200
 set -uo pipefail
 
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { AAStudySection } from "./components/AAStudySection";
 import { AblationStudySection } from "./components/AblationStudySection";
-import { DifficultyAgreementSection } from "./components/DifficultyAgreementSection";
 import { DocsAndQuickstart } from "./components/DocsAndQuickstart";
 import { EfficacyProtocolSection } from "./components/EfficacyProtocolSection";
 import { Footer } from "./components/Footer";
@@ -23,16 +22,15 @@ export default function App() {
     );
   }
   return (
-    <div className="min-h-screen bg-[#fffefc] text-ink">
+    <div className="min-h-screen bg-paper text-ink">
       <a href="#main-content" className="skip-link">Skip to main content</a>
       <Navbar paper={data.paper} />
       <main id="main-content" tabIndex={-1}>
         <Hero corpusKernels={data.paper.corpus_kernels} />
-        <EfficacyProtocolSection docsUrl={data.paper.docs_url} />
         <TrackScores data={data} />
-        <AAStudySection />
+        <EfficacyProtocolSection docsUrl={data.paper.docs_url} />
         <AblationStudySection ablations={data.ablations} docsUrl={data.paper.docs_url} />
-        <DifficultyAgreementSection tracks={data.tracks} />
+        <AAStudySection />
         <DocsAndQuickstart paper={data.paper} />
       </main>
       <Footer paper={data.paper} />

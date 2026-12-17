@@ -41,8 +41,8 @@ def registered_plugin(root: pathlib.Path, name: str, overlay: str) -> pathlib.Pa
     for file, text in TEXTS.items():
         (folder / "prompt" / file).write_text(text, encoding="utf-8")
     (folder / "prompt" / "overlay.yaml").write_text(overlay.replace("{name}", name), encoding="utf-8")
-    (folder / "plugin.toml").write_text(
-        f'name = "{name}"\n\n[packets.{name}]\nname = "{name}"\noverlays = ["{name}:prompt/overlay.yaml"]\n',
+    (folder / "plugin.yaml").write_text(
+        f"name: {name}\n\npackets:\n  {name}: {{name: {name}, overlays: ['{name}:prompt/overlay.yaml']}}\n",
         encoding="utf-8",
     )
     plugins.register_packets(agent_plugins.find([folder]))
@@ -202,10 +202,10 @@ SHARED_BLOCKS = ("keep_improving", "stop_policy")
 
 @pytest.mark.parametrize("packet", sorted(key for key in PACKETS if key.startswith("cpf")))
 def test_a_cpf_packet_keeps_the_stop_rule_of_the_plain_prompt(packet: str) -> None:
-    """Under the ``cpf-paper`` variant the stop rule is the same text with and without a CPF packet: the arms of an
+    """Under the ``stop-rule`` variant the stop rule is the same text with and without a CPF packet: the arms of an
     A/A study differ in the source they start from, never in when they are told to stop. Without the variant both
     arms keep the stop policy of ``prompt.md``."""
-    variant = [prompt_blocks.CPF_PAPER]
+    variant = [prompt_blocks.STOP_RULE]
     plain = prompt_build.resolve_layers([], "", user=variant)
     cpf = prompt_build.resolve_layers([], packet, user=variant)
 

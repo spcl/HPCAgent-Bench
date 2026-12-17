@@ -32,8 +32,7 @@ SITE = hermetic_site("pubtest", "x", "N", "nlev", "istep", "K")
 
 
 def full_public() -> dict[str, Any]:
-    """A block with every part: a note, a variable stated by its values and one by its range, and two
-    configurations."""
+    """A block with every part: a note, a variable stated by its values and one by its range, and two configurations."""
     return {
         "description": "kernel-wide note",
         "variables": {

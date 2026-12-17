@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Leaf AST builders, literal readers and name rewriters shared by every numpyto_common pass and backend
 (imports nothing of the package)."""
 
@@ -13,6 +15,7 @@ __all__ = [
     "ConstantValue",
     "InlineDefinitions",
     "RenameNames",
+    "StripIntegerCasts",
     "SubstituteLoads",
     "attach",
     "attached",
@@ -23,6 +26,7 @@ __all__ = [
     "line_of",
     "literal_loads",
     "map_blocks",
+    "map_returns",
     "map_statement_lists",
     "name_",
     "name_ids",
@@ -268,3 +272,45 @@ def map_statement_lists(root: ast.AST, rewrite: Callable[[list[ast.stmt]], list[
         for field, value in ast.iter_fields(node):
             if isinstance(value, list) and any(isinstance(v, ast.stmt) for v in value):
                 set_field(node, field, rewrite(value))
+
+
+def map_returns(fn: ast.AST, rewrite: Callable[[ast.Return], list[ast.stmt] | None]) -> None:
+    """Replace each ``return`` under ``fn`` by the statements ``rewrite`` gives for it, placed at the return
+    (``None`` keeps the return as it is)."""
+
+    class MapReturns(ast.NodeTransformer):
+        __slots__ = ()
+
+        def visit_Return(self, node: ast.Return) -> ast.stmt | list[ast.stmt]:
+            """The statements ``rewrite`` gives for this return."""
+            stmts = rewrite(node)
+            if stmts is None:
+                return node
+            return [ast.copy_location(stmt, node) for stmt in stmts]
+
+    MapReturns().visit(fn)
+    ast.fix_missing_locations(fn)
+
+
+class StripIntegerCasts(ast.NodeTransformer):
+    """``int(x)`` -> ``x`` where ``is_integer(x)``: a cast of an integer is the integer, and the cast's text only hides
+    the value from the passes that read it (an extent derived from a helper argument, an alias the DaCe inliner
+    folds). ``int()`` of anything ``is_integer`` does not vouch for is a truncation and stays."""
+
+    __slots__ = ("is_integer",)
+
+    def __init__(self, is_integer: Callable[[ast.expr], bool]) -> None:
+        self.is_integer = is_integer
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        """Drop the cast around an integer operand, after the arguments underneath it."""
+        self.generic_visit(node)
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "int"
+            and len(node.args) == 1
+            and not node.keywords
+            and self.is_integer(node.args[0])
+        ):
+            return node.args[0]
+        return node

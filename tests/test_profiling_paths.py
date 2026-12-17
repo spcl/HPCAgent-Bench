@@ -29,16 +29,16 @@ from tests.fresh_module import fresh
 #: The executable a patched perf_check hands back; only fakes ever see it.
 FAKE_PERF = "/fake/bin/perf"
 
-#: A C delivery that defines the submitted symbol and needs no BLAS headers, so it builds on any
-#: host with a C compiler; nothing here measures it.
+#: A C delivery that defines the submitted symbol and needs no BLAS headers, so it builds on any host with a C compiler;
+#: nothing here measures it.
 TRIVIAL_GEMM = Submission(language=Language.C, source="void gemm_fp64(void) {}")
 
 
 def test_a_wedged_perf_record_is_a_timed_out_refusal_not_a_raw_timeout(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """subprocess signals a deadline by raising, and the route turned that raw exception into a 500
-    with no cause, which an agent cannot tell apart from a broken judge."""
+    """subprocess signals a deadline by raising, and the route turned that raw exception into a 500 with no cause,
+    which an agent cannot tell apart from a broken judge."""
 
     def wedge(argv: list[str], **kwargs: float) -> None:
         raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
@@ -66,8 +66,8 @@ def test_a_wedged_perf_record_is_a_timed_out_refusal_not_a_raw_timeout(
     ids=lambda entry: entry.__name__,
 )
 def test_every_profiling_entry_point_needs_the_preset_named(entry: str) -> None:
-    """A defaulted preset measured size S whenever a caller forgot to pass the run's size, which is
-    a problem no study grades, and nothing in the answer said so."""
+    """A defaulted preset measured size S whenever a caller forgot to pass the run's size, which is a problem no
+    study grades, and nothing in the answer said so."""
     parameter = inspect.signature(entry).parameters["preset"]
     assert parameter.default is inspect.Parameter.empty, parameter
     assert parameter.kind is inspect.Parameter.KEYWORD_ONLY, parameter
@@ -86,7 +86,6 @@ def stub_builds(monkeypatch: pytest.MonkeyPatch) -> list[list[list[str]]]:
         cwd: pathlib.Path,
         artifact: pathlib.Path,
         *,
-        as_exe: bool,
         devices: bool = False,
         agent_root: pathlib.Path | None = None,
         audit: bool = True,
@@ -152,7 +151,8 @@ TWELVE_CORE_SLOT = frozenset(range(12))
     ids=["below-the-slot", "above-the-slot", "zero", "unrequested-is-the-grading-contract"],
 )
 def test_a_requested_pool_is_clamped_to_the_slots_physical_cores(requested: int | None, want: int) -> None:
-    """More threads than the slot has cores oversubscribes cores another grade owns; no request keeps grading as it was."""
+    """More threads than the slot has cores oversubscribes cores another grade owns; no request keeps grading as it
+    was."""
     assert native_slot.slot_threads(set(TWELVE_CORE_SLOT), requested) == want
 
 
@@ -165,7 +165,7 @@ def stub_slot(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         sandbox,
         "finalize_build",
-        lambda cmds, cwd, artifact, *, as_exe, devices=False, agent_root=None, audit=True: sandbox.BuildResult(
+        lambda cmds, cwd, artifact, *, devices=False, agent_root=None, audit=True: sandbox.BuildResult(
             True, artifact, ""
         ),
     )
@@ -179,8 +179,8 @@ def stub_slot(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_none_route_runs_the_requested_pool_clamped_to_the_slot(
     monkeypatch: pytest.MonkeyPatch, requested: int | None, want: int
 ) -> None:
-    """The measured child sized OpenMP from the slot and ignored the request: asking for 4 ran 12. Unasked, it
-    runs the whole slot as a grade does: a one-thread default read as a one-thread judge."""
+    """The measured child sized OpenMP from the slot and ignored the request: asking for 4 ran 12. Unasked, it runs
+    the whole slot as a grade does: a one-thread default read as a one-thread judge."""
     stub_slot(monkeypatch)
     seen: dict[str, int] = {}
 
@@ -216,9 +216,8 @@ def test_the_papi_routes_count_at_the_requested_pool_clamped_to_the_slot(
     fields: dict[str, object],
     entry: str,
 ) -> None:
-    """The counting routes count at the requested pool clamped to the slot. Left out, ``threads`` reaches every
-    route as unasked, which runs the whole slot as a grade does: a default of 1 read as a one-thread judge, and an
-    agent tuned its kernel for one core."""
+    """The counting routes count at the requested pool clamped to the slot. Left out, ``threads`` reaches every route
+    as unasked."""
     if entry.startswith("count_"):
         stub_slot(monkeypatch)
         monkeypatch.setattr(profiling, "counter_gate", lambda task, group: None)
@@ -257,8 +256,8 @@ def refuse_perf() -> str:
 def test_a_min_percent_outside_zero_to_one_hundred_is_the_request_s_fault(
     make_judge: Callable[..., tuple[ThreadingHTTPServer, str]], monkeypatch: pytest.MonkeyPatch, min_percent: float
 ) -> None:
-    """A negative threshold keeps every path perf saw and one above 100 keeps none. Both are a
-    malformed body, refused with a 400 before the host is even asked whether it can sample."""
+    """A negative threshold keeps every path perf saw and one above 100 keeps none. Both are a malformed body,
+    refused with a 400 before the host is even asked whether it can sample."""
     monkeypatch.setattr(perf_reports, "perf_check", refuse_perf)
     url = make_judge(ServiceConfig())[1]
     with pytest.raises(urllib.error.HTTPError) as caught:
@@ -289,8 +288,8 @@ COUNTING_ROUTES = [{"tool": "papi"}, {"tool": "linuxperf", "counters": True}]
 def test_an_unknown_counter_group_is_refused_as_the_request_s_fault_on_both_counting_routes(
     make_judge: Callable[..., tuple[ThreadingHTTPServer, str]], monkeypatch: pytest.MonkeyPatch, route: str
 ) -> None:
-    """The alternative to refusing a typo is measuring some other group under the name asked for.
-    PAPI is present here, so a 503 would blame a host that could have counted."""
+    """The alternative to refusing a typo is measuring some other group under the name asked for. PAPI is present
+    here, so a 503 would blame a host that could have counted."""
     monkeypatch.setattr(perf_reports, "perf_check", lambda: FAKE_PERF)
     monkeypatch.setattr(papi, "check", lambda: None)
     status, answer = post_profile(make_judge(ServiceConfig())[1], {**route, "counter_group": "nope"})
@@ -302,8 +301,8 @@ def test_an_unknown_counter_group_is_refused_as_the_request_s_fault_on_both_coun
 def test_a_python_submission_is_refused_counters_by_the_not_native_cause_on_both_counting_routes(
     make_judge: Callable[..., tuple[ThreadingHTTPServer, str]], monkeypatch: pytest.MonkeyPatch, route: str
 ) -> None:
-    """Counters bracket the native call the judge times and a python delivery has none. On a host
-    that can count, the refusal must name the submission, not the machine."""
+    """Counters bracket the native call the judge times and a python delivery has none. On a host that can count, the
+    refusal must name the submission, not the machine."""
     monkeypatch.setattr(perf_reports, "perf_check", lambda: FAKE_PERF)
     monkeypatch.setattr(papi, "check", lambda: None)
     python = {"language": "python", "source": "def gemm(alpha, beta, C, A, B):\n    pass\n"}
@@ -330,8 +329,8 @@ python 4242 [003] 10.000003: 1000000 cycles:u:
 
 
 def fake_perf(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``perf record`` prints the measured child's result line and ``perf script`` prints
-    :data:`KERNEL_SAMPLES`; every other subprocess (the real build among them) runs for real."""
+    """``perf record`` prints the measured child's result line and ``perf script`` prints :data:`KERNEL_SAMPLES`;
+    every other subprocess (the real build among them) runs for real."""
     real_run = subprocess.run
 
     def run(argv: object, *args: object, **kwargs: object) -> object:
@@ -352,8 +351,8 @@ def fake_perf(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_passing_linuxperf_profile_reaches_the_agent_through_the_router_with_its_call_graph(
     make_judge: Callable[..., tuple[ThreadingHTTPServer, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An agent reads /profile only through the router, so the hotspots and the call graph have to
-    survive the real build, the fold, the judge's JSON and the relay together."""
+    """An agent reads /profile only through the router, so the hotspots and the call graph have to survive the real
+    build, the fold, the judge's JSON and the relay together."""
     from fastapi.testclient import TestClient
 
     fake_perf(monkeypatch)
@@ -423,9 +422,9 @@ def graph_nodes(tree: perf_reports.CallGraphJSON) -> list[perf_reports.CallGraph
 
 @pytest.mark.parametrize("past_the_limit", [True, False], ids=["past_the_limit", "under_the_limit"])
 def test_a_call_graph_past_the_node_limit_keeps_the_hottest_nodes_and_says_it_was_cut(past_the_limit: bool) -> None:
-    """min_percent 0 on a wide profile serialised every node perf saw into an answer the agent
-    carries for the rest of its episode. The cut must drop the coldest, and must be visible; a graph under the
-    limit says it was not cut."""
+    """min_percent 0 on a wide profile serialised every node perf saw into an answer the agent carries for the rest
+    of its episode. The cut must drop the coldest, and must be visible; a graph under the limit says it was not
+    cut."""
     limit = perf_reports.CALL_GRAPH_NODE_LIMIT
     root, samples = wide_graph(limit + 50 if past_the_limit else 3)
     tree = root.to_json(samples, min_percent=0.0)

@@ -45,10 +45,8 @@ __all__ = [
 
 def const_(v: Any) -> ast.Constant:  # noqa: ANN401 -- any literal an ast.Constant holds, or a numpy scalar
     """A constant node of ``v``, a NumPy scalar converted to its Python value."""
-    # numpy scalars (np.int64(0)) aren't Python int, so Fortran emit misclassifies
-    # a size symbol built from one as REAL, and numpy 2.0's repr unparses it as
-    # ``np.int64(0)``, breaking dace's sympy range parse. Coerce so every backend
-    # sees a bare ``0`` / ``0.0``.
+    # Coerce numpy scalars (np.int64(0)): Fortran emit misclassifies them as REAL and
+    # numpy 2 repr breaks dace's sympy range parse.
     if type(v).__module__.startswith("numpy"):
         v = v.item()
     return ast.Constant(value=v)
@@ -113,11 +111,8 @@ def simplify_sub(hi: ast.expr, lo: ast.expr) -> ast.expr | None:
         # ``hi - (hi - K)`` -> K: the count of a negative-start slice ``a[-K:]``, whose start resolves to ``n - K``.
         return lo.right
     if isinstance(hi, ast.BinOp) and isinstance(hi.op, ast.Add):
-        # ``(lo + K) - lo`` -> K, at ANY depth of the ``+`` chain. A convolution tap slice spells
-        # its upper bound ``ky + (oh - 1) * stride + 1``, which puts ``lo`` one level down where the
-        # top-level match missed it. The extent is the same number either way, but the unsimplified
-        # form NAMES the tap loop's variable, and the buffer it sizes is declared outside that loop
-        # -- so the emitted C does not compile (alexnet, lenet5).
+        # ``(lo + K) - lo`` -> K at any depth of the ``+`` chain: a convolution tap bound names
+        # the loop variable one level down and would declare a buffer outside that loop.
         for near, far in ((hi.left, hi.right), (hi.right, hi.left)):
             if ast_eq(near, lo):
                 return far
@@ -141,14 +136,8 @@ def is_full_slice_subscript(node: ast.Subscript) -> bool:
 
 
 def const_or_name(token: str) -> ast.expr:
-    """Render a shape token as the matching AST node: int literal -> ``Constant``,
-    bare identifier -> ``Name``, compound expression (``"N * 2"``, ``"x.shape[3]"``)
-    -> re-parsed via ``ast.parse(mode="eval")`` into real Subscript/BinOp nodes.
-
-    Compound support matters because ``resolve_shape_token`` stringifies BinOps
-    and ``arr.shape[i]`` refs into the shape table; without re-parsing, downstream
-    AST walkers (e.g. the source-order shape resolver) would only see an opaque
-    ``Name(id=full-text)``.
+    """Render a shape token as an AST node: int literal -> Constant, bare identifier -> Name,
+    compound expression -> re-parsed via ``ast.parse(mode="eval")``.
     """
     try:
         return const_(int(token))
@@ -173,10 +162,9 @@ def shape_total_product(shape: tuple[str, ...]) -> ast.expr:
 
 
 def slice_step_const(sl: ast.Slice) -> int | None:
-    """Return a Slice's constant integer step (``a[lo:hi:k]`` -> ``k``), or ``None`` when
-    there is no step or it is not a nonzero integer constant. A NEGATIVE step (``a[::-1]``
-    reverse, ``a[::-2]``) is returned as-is; callers handle the reverse index mapping and
-    take ``abs`` for the element count. A symbolic step is unsupported (``None``)."""
+    """A Slice's constant integer step (negative returned as-is; callers map reverse and take abs),
+    or ``None`` for no/symbolic/non-integer step.
+    """
     step = sl.step
     if step is None:
         return None
@@ -185,16 +173,9 @@ def slice_step_const(sl: ast.Slice) -> int | None:
 
 
 def slice_step_expr(sl: ast.Slice) -> ast.expr | None:
-    """A slice's step when it is SYMBOLIC -- an expression rather than a literal.
-
-    ``None`` for no step and for a literal one; :func:`slice_step_const` answers that question.
-    The value is a runtime stride the kernel takes across the ABI (a conv/pool ``stride``), so it
-    cannot be folded to a literal and the loop nest has to carry it.
-
-    Only a BOUNDED slice reaches here (see ``reject_unsupported_slices``), and that is what makes
-    the positive-stride lowering ``start + pos * step`` sound without knowing the sign: under a
-    negative step numpy flips the bound defaults, so ``lo:hi:k`` with ``lo < hi`` is EMPTY, and the
-    assignment consuming it already fails in numpy. There is no correct run to preserve.
+    """A slice's step when it is symbolic (an expression rather than a literal), else ``None``.
+    Only bounded slices reach here, so the positive-stride lowering ``start + pos * step`` is
+    sound.
     """
     step = sl.step
     if step is None or const_int(step) is not None:
@@ -203,11 +184,7 @@ def slice_step_expr(sl: ast.Slice) -> ast.expr | None:
 
 
 def slice_step_any(sl: ast.Slice) -> int | ast.expr | None:
-    """A slice's step as a literal ``int``, as an ``ast.expr`` when it is symbolic, or ``None``.
-
-    The one accessor the index and extent builders share, so a symbolic stride can never reach one
-    of them while the other still reads the slice as contiguous -- the two must walk the same run.
-    """
+    """A slice's step as literal int, symbolic ``ast.expr``, or None; shared by index and extent builders so both walk the same run."""
     const = slice_step_const(sl)
     return const if const is not None else slice_step_expr(sl)
 
@@ -233,11 +210,9 @@ def is_shape_scalar(node: ast.AST) -> bool:
 
 
 def reads_complex(expr: ast.AST, local_dtypes: dict[str, str]) -> bool:
-    """True iff evaluating ``expr`` reads a complex value: a ``Constant(complex)``
-    or a ``Name`` tagged complex in ``local_dtypes``. ``.shape`` subtrees are
-    skipped -- always integer dimensions even when the array is complex.
-    Shared predicate for the dtype-propagation passes (``CallHoister.infer_complex``,
-    ``LibNodeRewriter.visit_Assign``)."""
+    """True iff ``expr`` reads a complex Constant or Name tagged complex in ``local_dtypes``;
+    ``.shape`` subtrees skipped (always integer dimensions).
+    """
     if is_shape_scalar(expr):
         return False
     if isinstance(expr, ast.Constant):
@@ -362,13 +337,10 @@ def resolve_shape(arr_node: ast.expr, shape_table: dict[str, tuple[str, ...]]) -
 
 
 def alloc_marker(name: str) -> ast.Assign:
-    """``<name> = __hpcagent_bench_zeros__()`` -- the allocation-SITE marker. A local
-    whose extent depends on a body-computed scalar can't be malloc'd at fn-top
-    (the scalar is garbage there), so the emitter declares it NULL and defers the
-    malloc to this marker, placed after the scalar's assignment. An expander that
-    consumes the original Assign must re-emit the marker or the buffer stays
-    NULL; for a fn-top-malloc'd static local the marker is a no-op, so emitting
-    it unconditionally is always safe."""
+    """``<name> = __hpcagent_bench_zeros__()`` allocation-site marker: defers malloc to after a
+    body-computed scalar's assignment. A no-op for fn-top-malloc'd locals, so emitting
+    unconditionally is safe.
+    """
     return ast.Assign(
         targets=[store_(name)],
         value=ast.Call(func=name_("__hpcagent_bench_zeros__"), args=[], keywords=[]),

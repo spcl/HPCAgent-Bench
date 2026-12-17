@@ -1,25 +1,11 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# Check a private endpoint (serve-private.sbatch) from anywhere you can ssh from. Every check runs ON
-# the serving node over ssh, so the endpoint never listens beyond 127.0.0.1 and the key never leaves
-# the node's home directory.
-#
-#   ping-endpoint.sh <node> <preset>                                              # on the cluster's login node
-#   HPCAGENT_BENCH_LOGIN_HOST=<login host> ping-endpoint.sh <node> <preset>       # from another host
-#   HPCAGENT_BENCH_SSH_JUMP=<jump> HPCAGENT_BENCH_LOGIN_HOST=<login host> ping-endpoint.sh <node> <preset>
-#
-# The ssh hops are HPCAGENT_BENCH_SSH_JUMP then HPCAGENT_BENCH_LOGIN_HOST (the site layer's keys,
-# experiments/site-example.env), each skipped when empty.
-#
-# <node> is the node the job's "private endpoint is live" line names (squeue -j <jobid> -o %N),
-# <preset> the job's PRESET (mi300 or mi200); it picks the key file. Checks, in order: /health
-# answers 200; a POST without the key answers 401; a chat completion with it answers 200 with
-# content. Prints the completion and its tokens per second. Exit 1 when a check fails.
-#
-# PORT (default 30000) is the leg's port, KEY_FILE the key on the node (default
-# ~/.config/hpcagent-bench/<preset>-endpoint.key), MAX_TOKENS the completion's length.
+# Check a private endpoint (serve-private.sbatch) on its node over ssh, so it stays on loopback and the key
+# stays on the node. Usage: ping-endpoint.sh <node> <preset>
+# Hops: HPCAGENT_BENCH_SSH_JUMP then HPCAGENT_BENCH_LOGIN_HOST, skipped when empty.
+# PORT (default 30000), KEY_FILE (~/.config/hpcagent-bench/<preset>-endpoint.key), MAX_TOKENS.
+# Checks /health 200, unauthenticated POST 401, authenticated chat completion 200; exit 1 on failure.
 set -euo pipefail
 ulimit -c 0
 

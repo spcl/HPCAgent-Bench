@@ -5,8 +5,11 @@
 import ast
 from collections.abc import Sequence
 
-from hpcagent_bench.translators.numpyto_c.dace.helper_calls import bind_helper_calls, render_helper_closure
-from hpcagent_bench.translators.numpyto_c.dace.render import RenderedProgram, render_program
+from hpcagent_bench.translators.numpyto_c.dace.helper_calls import (
+    bind_helper_calls,
+    render_helper_closure,
+)
+from hpcagent_bench.translators.numpyto_c.dace.render import RenderedProgram, render_program, retired_unused_symbols
 from hpcagent_bench.translators.numpyto_c.dace.rewrites import dace_dtype
 from hpcagent_bench.translators.numpyto_common.frontend import PinnedValue
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR, shape_dimension_symbols
@@ -22,14 +25,12 @@ __all__ = [
 def symbol_declarations(kir: KernelIR, helpers: list[KernelIR], symbol_names: list[str]) -> list[str]:
     """One ``dc.symbol`` declaration per symbol of the module's programs."""
     decls: list[str] = []
-    # dtype and sign are per-symbol facts. The assumption reaches sympy through
-    # dace.symbol's ``**assumptions`` and decides comparisons the solver would otherwise
-    # leave symbolic -- so only what is proven is declared, never what is merely likely.
+    # dtype and sign are per-symbol facts.
     desc_of = {s.name: s for s in kir.symbols}
     for helper in helpers:
         desc_of.update({s.name: s for s in helper.symbols if s.name not in desc_of})
-    # Re-derived rather than read off the descriptor: render_program's promotions append
-    # emit-local names no :func:`stamp_symbol_assumptions` pass has seen.
+    # Re-derived rather than read off the descriptor: render_program's promotions append emit-local names no
+    # :func:`stamp_symbol_assumptions` pass has seen.
     dims = shape_dimension_symbols([*kir.arrays, *(a for h in helpers for a in h.arrays)])
     signs = dict(kir.symbol_signs)
     for helper in helpers:
@@ -37,8 +38,8 @@ def symbol_declarations(kir: KernelIR, helpers: list[KernelIR], symbol_names: li
     for sym_name in symbol_names:
         desc = desc_of.get(sym_name)
         dtype = dace_dtype(desc.dtype) if desc else "dc.int64"
-        # A promoted scalar has no descriptor; its sign comes from the manifest binding
-        # the frontend carried over (``conv_padding: 0`` -> nonnegative).
+        # A promoted scalar has no descriptor; its sign comes from the manifest binding the frontend carried over
+        # (``conv_padding: 0`` -> nonnegative).
         sign = "positive" if sym_name in dims else (desc.assumption if desc else signs.get(sym_name, ""))
         assumption = f", {sign}=True" if sign else ""
         decls.append(f"{sym_name} = dc.symbol('{sym_name}', dtype={dtype}{assumption})")
@@ -46,10 +47,7 @@ def symbol_declarations(kir: KernelIR, helpers: list[KernelIR], symbol_names: li
 
 
 def size_assertions(constraints: Sequence[str], rendered: RenderedProgram) -> list[str]:
-    """``assert <constraint>`` for each manifest constraint over the program's symbols alone, in its emitted
-    spelling: dace proves extents with it (unet_softmax pools ``height`` by 16 and upsamples back to ``height // 8``,
-    one extent only because 16 divides ``height``). A pinned config knob reads as its value; a constraint naming
-    anything else (a free knob, a scalar) is left out."""
+    """``assert <constraint>`` for each manifest constraint over the program's symbols, with pinned knobs folded."""
     symbols = set(rendered.symbol_names)
     asserted = []
     for constraint in constraints:
@@ -77,25 +75,19 @@ class PinnedValues(ast.NodeTransformer):
 
 
 def emit_dace(kir: KernelIR, fn_name: str | None = None) -> str:
-    """Return the source of a ``<short>_dace.py`` module for ``kir``.
-
-    A kept helper is emitted as its own ``@dc.program`` above the kernel, not inlined into it.
-    dace's frontend BINDS a nested program call and rebinds the callee's shape symbols per call
-    site, so one shape-generic helper serves call sites of different extents -- which is the whole
-    reason the un-inlined form exists. Inlining would specialize the helper to one call site's
-    shapes and recopy its body once per call.
-
-    A symbol of the callee's that appears in a parameter's declared SHAPE is inferred from the
-    argument and must not be passed; one that appears only in the callee's BODY is a required
-    argument, passed BY KEYWORD (positionally, dace's ``closure_resolver`` indexes its
-    parameter-name list with the argument's position and raises ``IndexError``).
-    """
+    """Return the source of a ``<short>_dace.py`` module for ``kir``."""
     main = render_program(kir, fn_name or kir.kernel_name, kir.helpers)
     helpers = render_helper_closure(kir, main)
     rendered_by_name = {h.kernel_name: r for h, r in helpers}
     kir_by_name = {h.kernel_name: h for h, unused in helpers}
-    for unused, rendered in [*helpers, (None, main)]:
+    for helper, rendered in [*helpers, (None, main)]:
         bind_helper_calls(rendered.body, rendered_by_name, kir_by_name)
+        if helper is not None:
+            # Only now does the body say which symbols it names: a call to a sibling spelled this program's symbols for
+            # it until the call was bound.
+            rendered.symbol_names, rendered.symbol_defs = retired_unused_symbols(
+                rendered.params, rendered.body, rendered.symbol_names, rendered.symbol_defs, set(rendered.symbol_names)
+            )
     programs = [r for unused, r in helpers] + [main]
 
     out: list[str] = []
@@ -104,20 +96,20 @@ def emit_dace(kir: KernelIR, fn_name: str | None = None) -> str:
     out.append("import dace as dc")
     imp = "dc_float, dc_complex_float" if any(r.needs_complex for r in programs) else "dc_float"
     out.append(f"from hpcagent_bench.frameworks.dace_framework import {imp}")
-    # BOTH spellings: the lowering emits bare `sqrt(x)` for a desugared numpy ufunc and keeps a
-    # QUALIFIED `math.sqrt(x)` the reference wrote by hand, and the name-import alone makes the
-    # second one a DaceSyntaxError ('Use of undefined variable "math"').
+    # BOTH spellings: the lowering emits bare `sqrt(x)` for a desugared numpy ufunc and keeps a QUALIFIED `math.sqrt(x)`
+    # the reference wrote by hand, and the name-import alone makes the second one a DaceSyntaxError ('Use of undefined
+    # variable "math"').
     out.append("import math")
     out.append("from math import sin, cos, log, exp, pow, sqrt")
     out.append("")
-    # Pooled across the programs: a declaration is a module-level fact, and a helper shares the
-    # kernel's spelling for a quantity they both take.
+    # Pooled across the programs: a declaration is a module-level fact, and a helper shares the kernel's spelling for a
+    # quantity they both take.
     pinned: dict[str, PinnedValue] = {}
     for rendered in programs:
         pinned.update(rendered.pinned)
     for const_name, const_value in pinned.items():
-        # Module scope, which the dace frontend reads as a compile-time constant, so the body keeps
-        # the manifest's spelling instead of an inlined literal.
+        # Module scope, which the dace frontend reads as a compile-time constant, so the body keeps the manifest's
+        # spelling instead of an inlined literal.
         out.append(f"{const_name} = {const_value!r}")
     if pinned:
         out.append("")
@@ -128,19 +120,14 @@ def emit_dace(kir: KernelIR, fn_name: str | None = None) -> str:
         out += symbol_declarations(kir, [helper for helper, unused in helpers], symbol_names)
         out.append("")
     if main.symbol_defs:
-        # Per-dimension binding recipe: caller evaluates these in order at call time. See
-        # sparse_oracle.run_dace. The KERNEL's alone -- a helper's extents come from the shapes
-        # its call site passes, which dace resolves without the caller knowing they exist.
+        # Per-dimension binding recipe: caller evaluates these in order at call time.
         out.append(f"__hpcagent_bench_symbol_defs__ = {main.symbol_defs!r}")
         out.append("")
     if main.renames:
-        # ``{manifest name: emitted name}``. See dace_framework.call_args, the one place that
-        # applies it -- everything downstream of there already speaks the emitted spelling.
+        # ``{manifest name: emitted name}``.
         out.append(f"__hpcagent_bench_renames__ = {main.renames!r}")
         out.append("")
-    # Which of the module's programs is the KERNEL. Kept helpers are @dc.programs too, so a reader
-    # can no longer take the sole one, and the name matches neither the file stem (tsvc_2_s000 ->
-    # s000) nor a fixed word (gemm -> kernel).
+    # Which of the module's programs is the KERNEL.
     out.append(f"__hpcagent_bench_program__ = {main.name!r}")
     out.append("")
     for rendered in programs:

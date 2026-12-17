@@ -1,19 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""CI lint: a kernel's round-off bound must be READ OFF THE DATA (``np.finfo(x.dtype).eps``),
-never pinned to a literal float width (``np.finfo(np.float64).eps``).
-
-Machine epsilon in a kernel states "no better than round-off is possible", so it has to follow the
-width the kernel is actually run at. The translators already honour that -- ``FinfoEpsFold``
-rewrites every ``np.finfo(...).eps`` to the emitted precision -- but the numpy reference is run as
-plain Python with no such rewrite, so a pinned width makes the two sides solve DIFFERENT problems
-the moment the precision sweep drops below fp64, and the sweep reports it as a wrong answer.
-
-jfnk_bratu is the witness: pinned to float64 and swept at fp32 its finite-difference step came out
-~23000x too small, which amplified u's own fp32 representation error into the Jacobian-vector
-product and made Newton diverge (|u|max 15.5 against a true 0.795) on c, cpp and fortran alike.
-Reading the bound off ``u.dtype`` puts the fp32 solve 1.4e-06 from the fp64 answer.
-"""
+"""CI lint: a kernel's round-off bound must be READ OFF THE DATA (``np.finfo(x.dtype).eps``), never pinned to a
+literal float width (``np.finfo(np.float64).eps``)."""
 
 import ast
 

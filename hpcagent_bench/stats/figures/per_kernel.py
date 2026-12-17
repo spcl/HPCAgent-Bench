@@ -863,6 +863,7 @@ def figure_panels(
 ) -> matplotlib.figure.Figure:
     """``metrics`` as panels stacked on one kernel axis, names under the last; ``width_in`` draws at print size,
     else double-column authoring width (or ``pitch_in`` per column). Every panel reserves the same summary slots."""
+    plotstyle.apply()
     type_, width, panel_height_in, tick_label = size_defaults(width_in, panel_height_in, tick_label)
     fig, grid = plt.subplots(
         len(metrics), 1, sharex=True, figsize=(width, len(metrics) * panel_height_in), squeeze=False

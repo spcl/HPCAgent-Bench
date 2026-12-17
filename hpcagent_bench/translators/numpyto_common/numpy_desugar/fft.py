@@ -14,11 +14,9 @@ __all__ = ["NATIVE_FFT_BACKENDS", "FftInline", "SubstituteFftCalls", "fft_axes",
 
 
 def fft_axes(fattr: str, call: ast.Call, rank: int) -> tuple[list[int] | None, bool]:
-    """``(transform_axes, inverse)`` for an ``np.fft.<fattr>`` call; axes are ``None`` for a form the DFT loops
-    do not reproduce: a transform length, a ``norm``, non-constant axes, or axes past ``rank``.
-
-    ``fft``: one ``axis`` (default last); ``fftn``: ``axes`` (default all); ``fft2``: last two.
-    Negative axes wrap modulo ``rank``."""
+    """``(transform_axes, inverse)`` for an ``np.fft.<fattr>`` call; axes None for transform length,
+    norm, non-constant or out-of-range axes.
+    """
     inverse = fattr.startswith("i")
     base = fattr[1:] if inverse else fattr
     kwargs = {k.arg: k.value for k in call.keywords}
@@ -48,19 +46,13 @@ def fft_axes(fattr: str, call: ast.Call, rank: int) -> tuple[list[int] | None, b
 def fft_inline_stmts(
     tname: str, sname: str, taxes: list[int], rank: int, inverse: bool, ctr: int, alloc: bool, real_dtype: str
 ) -> list[ast.stmt]:
-    """Statements computing ``np.fft.*`` of ``sname`` into ``tname`` as naive DFT loop nests, one per
-    transformed axis.
+    """Statements computing ``np.fft.*`` of ``sname`` into ``tname`` as naive DFT loop nests, one
+    separable pass per transformed axis (cost ``sum(N_t)`` vs ``prod(N)`` per output).
 
-    A multi-axis DFT is separable: each pass sums over ONE axis of the previous pass's output, into a
-    ``__ft<ctr>_s<j>`` temporary, the last pass into ``tname``. One nest summing every axis at once costs
-    ``prod(N)`` per output element instead of ``sum(N_t)`` (a 16^3 grid: 4096 against 48). Output indices
-    iterate every axis; inverse uses ``+1j`` and divides each pass by its ``N_t``. ``alloc`` allocates
-    ``tname``; otherwise the existing buffer is written.
-
-    ``real_dtype`` (real half of the transform's complex dtype) casts the phase divisor: dace folds the
-    leading ``1j`` into the product and emits a ``complex/int64`` division that its complex.h has no
-    ``operator/`` for, while a same-precision real divisor resolves. It must match the transform's
-    precision, or an fp32 build silently computes in fp64."""
+    Inverse uses ``+1j`` and divides each pass by its ``N_t``. ``alloc`` allocates ``tname``;
+    otherwise the existing buffer is written. ``real_dtype`` casts the phase divisor so dace
+    does not divide complex by int64.
+    """
     p = f"__ft{ctr}"
     sign = "1j" if inverse else "-1j"
     # Int locals for the extents: pythran otherwise forward-substitutes ``sname.shape[i]`` of a lazy
@@ -103,13 +95,10 @@ def fft_real_dtype(sname: str, tname: str, array_dtypes: dict[str, str]) -> str:
 
 
 class FftInline(ast.NodeTransformer):
-    """``out = np.fft.fft/ifft/fftn/ifftn/fft2/ifft2(x)`` (or ``out[:] = ...``) -> a naive-DFT loop nest.
-
-    numba has no ``np.fft``; pythran lacks N-D ``fftn``, so all variants take one code path. A non-Name
-    argument, or a transform nested in a larger expression or a ``return``, is bound to a temp first;
-    a non-constant axis spec leaves the call verbatim. Not applied to :data:`NATIVE_FFT_BACKENDS`. ``keep_call``
-    (numba) only binds each transform to its own assignment and keeps numpy's call, which the backend runs through
-    its library (numba: ``objmode``) in place of the O(N^2) loop."""
+    """``out = np.fft.fft/ifft/fftn/ifftn/fft2/ifft2(x)`` (or ``out[:] = ...``) -> naive DFT loop
+    nest. Non-Name/nested arguments are bound to temps first; non-constant axis left verbatim;
+    not for :data:`NATIVE_FFT_BACKENDS`. ``keep_call`` only binds the call to its own assignment.
+    """
 
     __slots__ = ("_ctr", "array_dtypes", "changed", "keep_call", "ranks", "tuples")
 

@@ -6,15 +6,13 @@ nodes. This page covers what such a setup needs, the models it can name, and the
 
 ## The model blocks
 
-`experiments/experiments.toml` declares one `[model.<name>]` block per hosted model. Each extends the `service`
+`experiments.yaml` declares one `model.<name>` block per hosted model. Each extends the `service`
 layer (`INFERENCE_SOURCE=service`, `INFERENCE_NODES=0`) and sets the provider to `swissai`:
 
 | Block | Served model | Keys | Requests per key at once |
 |---|---|---|---|
-| `glm53swissai` | `CSCS-Inference/zai-org/GLM-5.3` | `SWISSAI_RESEARCH_API_KEY*` | 10 |
 | `oss120bswissai` | `RCP-AIaaS/openai/gpt-oss-120b` | `SWISSAI_RESEARCH_API_KEY*` | 10 |
 | `qwen38swissai` | `SwissAI-Research/Qwen/Qwen3.8-27B` | `SWISSAI_RESEARCH_API_KEY*` | 10 |
-| `glm53flashswissai` | `RCP-AIaaS/zai-org/GLM-5.3-Flash` | `SWISSAI_RESEARCH_API_KEY*` | 40 |
 | `kimik31swissai` | `RCP-AIaaS/moonshotai/Kimi-K3.1-Pro` | `SWISSAI_RESEARCH_API_KEY*` | 40 |
 | `kimik31mxfp4swissai` | `RCP-AIaaS/moonshotai/Kimi-K3.1-Pro-mxfp4` | keys 1-5 only | 16 |
 
@@ -68,6 +66,6 @@ waits on the other's leases.
 ## Checks before a long run
 
 1. Render the setup and confirm the seven variables above are set; print the names, never the values.
-2. Submit with `SUBMIT=0` first; the dry run validates the service block without starting agents.
+2. Run `submit.sh` without `--submit` first; the dry run validates the service block without starting agents.
 3. In the first minutes of the run, check the agent logs for 429 and authentication errors, filtering out any line
    that echoes a key.

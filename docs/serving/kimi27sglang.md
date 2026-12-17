@@ -1,7 +1,7 @@
 # Serving Kimi K2.7 on MI300A
 
 `moonshotai/Kimi-K2.7-Code` on SGLang, four nodes, `tp=4` per node and `pp=4` across them (it does
-not fit fewer). Source of truth: `[model.kimi27sglang]` (render:
+not fit fewer). Source of truth: `model.kimi27sglang` (render:
 `experiment:kimi27sglang`). Background: [`knobs.md`](knobs.md).
 
 ```bash
@@ -43,7 +43,7 @@ The pool has not been measured against a working set; if the hit rate falls unde
 conversations, since the fraction has no headroom left.
 
 One pipeline serves 20 agents (24 request slots and decode graphs; the fraction leaves no room for a larger
-pool). `submit.sh` splits a setup of more problems into one job per 20 (`-p1`, `-p2`, ...; [LAUNCH.md](../../experiments/LAUNCH.md#sizing-agents-and-walltime)).
+pool). `submit.sh` splits a setup of more problems into one job per 20 (`-p1`, `-p2`, ...; the workspace's LAUNCH.md).
 By hand, more pipelines serve in one job: `INFERENCE_NODES=8 INFERENCE_REPLICAS=2` runs two `pp=4` pipelines on consecutive
 nodes, each answering on its first node, and the driver stripes the agents over them by problem index (`AGENTS_PER_NODE=40`
 on one agent node: 20 per pipeline).
@@ -51,7 +51,7 @@ on one agent node: 20 per pipeline).
 ## Tuning record (2026-11-17)
 
 Measured with `hpcagent-bench serve-bench` ([README](README.md#8-benchmarking-a-configuration-and-the-guards); the
-`[bench.kimi-*]` tables of `experiments.toml` are the configurations): one `pp=4` server per job and an agent-shaped load
+`bench.kimi-*` tables of `experiments.yaml` are the configurations): one `pp=4` server per job and an agent-shaped load
 (per agent a 30k-token prefix, then turns of 1.5k new tokens and 400 output tokens, 15 min at 20 agents, then 15 min at
 40). Server logs: `$SCRATCH/inference-server/<job>/`. Read this before running a new sweep; every row below has been
 measured once. The pool floor below is `KV_TOKENS_PER_AGENT = 80000` x 20 agents = 1.6M tokens; 0.52 (1.85M) passes, 0.48

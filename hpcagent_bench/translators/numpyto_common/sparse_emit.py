@@ -1,18 +1,11 @@
-"""Per-format sparse-matmul dispatchers.
-
-Each function takes an AST snippet for one sparse-matmul op and returns the
-lowered loop nest (incl. output zero-init). Routed from
-:mod:`numpyto_common.lib_nodes`'s matmul hoister via
-:data:`SPARSE_MATMUL_DISPATCH`. Common shape::
+"""Per-format sparse-matmul dispatchers: each takes an AST snippet for one sparse-matmul op
+and returns the lowered loop nest including output zero-init. Routed from the matmul
+hoister via :data:`SPARSE_MATMUL_DISPATCH`::
 
     def expand_matmul_<lhs_fmt>_<rhs_fmt>(target, lhs, rhs, shape_table) -> list[ast.stmt]
 
-* ``target`` -- ``ast.Name`` for the output array.
-* ``lhs``, ``rhs`` -- ``ast.Name`` for the operand arrays.
-* ``shape_table`` -- hoister's symbolic-dimension dict, passed through.
-
-Raises :class:`NotImplementedError` for unimplemented combinations so the
-hoister falls back to the dense path or reports an actionable error.
+``target``/``lhs``/``rhs`` are ``ast.Name`` nodes; unimplemented combinations raise
+:class:`NotImplementedError`.
 """
 
 import ast
@@ -113,25 +106,8 @@ def expand_matmul_csr_csr_dense(
     n_rows_sym: str,  # NI
     n_cols_sym: str,  # NJ (output columns)
 ) -> list[ast.stmt]:
-    """``M = A @ B`` for CSR-A, CSR-B accumulated into a DENSE ``M``::
-
-        for i in range(NI):
-            for k in range(NJ):
-                M[i, k] = 0.0
-        for i in range(NI):
-            for jj in range(A_indptr[i], A_indptr[i + 1]):
-                j = A_indices[jj]
-                v = A_data[jj]
-                for kk in range(B_indptr[j], B_indptr[j + 1]):
-                    k = B_indices[kk]
-                    M[i, k] += v * B_data[kk]
-
-    spmm form: scipy's ``alpha*A@B + beta*C`` is dense (sparse+dense->dense),
-    so the temp is dense ``(NI, NJ)`` and the surrounding expression lowers
-    through the existing dense path. Gustavson row-by-row, writing straight
-    into the dense temp -- no symbolic pass, no CSR output buffers.
-
-    Reference: Gustavson, ACM TOMS 4(3) 1978.
+    """``M = A @ B`` for CSR-A and CSR-B accumulated into dense ``M``: zero-init then Gustavson
+    row-by-row into the dense temp (no symbolic pass, no CSR output).
     """
     a_indptr = lhs_buffers["indptr"]
     a_indices = lhs_buffers["indices"]
@@ -178,20 +154,8 @@ def expand_matmul_csr_dense_mat(
     n_rows_sym: str,  # NR
     n_cols_sym: str,  # NC (columns of dense B / result)
 ) -> list[ast.stmt]:
-    """``M = A @ B`` for CSR-A and DENSE-B -> dense ``M`` (NR x NC)::
-
-        for i in range(NR):
-            for c in range(NC):
-                M[i, c] = 0.0
-        for i in range(NR):
-            for jj in range(A_indptr[i], A_indptr[i + 1]):
-                j = A_indices[jj]
-                v = A_data[jj]
-                for c in range(NC):
-                    M[i, c] += v * B[j, c]
-
-    Row-of-A times dense-B: one nonzero of A scales a whole row of B into
-    the result row. Output zero-initialised first.
+    """``M = A @ B`` for CSR A and dense B: zero-init result, then each nonzero of A scales a whole
+    row of B into ``M[i, c]``.
     """
     a_indptr = lhs_buffers["indptr"]
     a_indices = lhs_buffers["indices"]
@@ -268,24 +232,8 @@ def expand_matmul_jds_dense_vec(
     n_rows_sym: str,
     n_jds_sym: str,  # number of jagged diagonals
 ) -> list[ast.stmt]:
-    """``y = A @ x`` for JDS-A and dense-x -> dense-y::
-
-        for i in range(NR):
-            y_perm[i] = 0
-        for jd in range(njd):
-            jd_start = A_jd_ptr[jd]
-            jd_len   = A_jd_ptr[jd + 1] - jd_start
-            for r in range(jd_len):
-                y_perm[r] += A_jdiag[jd_start + r] * x[A_col_ind[jd_start + r]]
-        for i in range(NR):
-            y[A_perm[i]] = y_perm[i]
-
-    JDS sorts rows by descending length, then stores each row's first
-    nonzero (the "1st jagged diagonal"), then each row's second if it has
-    one, etc. The permutation unscatters sorted-y back to row order.
-
-    Reference: Saad's SPARSKIT; `Netlib Templates
-    <https://netlib.org/linalg/html_templates/node95.html>`_.
+    """``y = A @ x`` for JDS A and dense x: scatter-accumulate diagonals into permuted ``y_perm``,
+    then unscatter via ``A_perm``.
     """
     perm = lhs_buffers["perm"]
     jd_ptr = lhs_buffers["jd_ptr"]
@@ -339,32 +287,9 @@ def expand_matmul_sell_c_sigma_dense_vec(
     n_slices_sym: str,
     slice_height_sym: str,  # C parameter
 ) -> list[ast.stmt]:
-    """``y = A @ x`` for SELL-C-sigma-A and dense-x -> dense-y::
-
-        for s in range(nslices):
-            sl_start = slice_ptr[s]
-            sl_end   = slice_ptr[s + 1]
-            sl_width = (sl_end - sl_start) / C    # padded row length
-            for r in range(C):
-                global_r = s * C + r
-                if global_r >= NR: break
-                acc = 0
-                for col in range(sl_width):
-                    e = sl_start + col * C + r    # column-major slice
-                    if col < row_len[global_r]:
-                        acc += val[e] * x[col_idx[e]]
-                y[perm[global_r]] = acc
-
-    SELL-C-sigma stores each slice column-major so SIMD lanes (width C) load
-    contiguously. ``row_len`` skips padded zeros; ``perm`` unscatters the
-    sorted-y back to original row order.
-
-    Emitted form avoids ``break`` (not expressible in the per-element C/
-    Fortran emit) by guarding trailing rows of the final slice with
-    ``if global_r < NR`` instead.
-
-    Reference: Kreutzer et al. SIAM SISC 36(5) 2014; `arXiv:1307.6209
-    <https://arxiv.org/abs/1307.6209>`_.
+    """``y = A @ x`` for SELL-C-sigma A (slices of column-major chunks of width C) and dense x.
+    ``row_len`` skips padded zeros and ``perm`` unscatters rows back to original order. Trailing
+    rows of the final slice are guarded by ``if global_r < NR`` instead of ``break``.
     """
     slice_ptr = lhs_buffers["slice_ptr"]
     col_idx = lhs_buffers["col_idx"]
@@ -429,19 +354,8 @@ def expand_matmul_csc_dense_vec(
     n_rows_sym: str,
     n_cols_sym: str,
 ) -> list[ast.stmt]:
-    """``y = A @ x`` for CSC-A (NR x NK) and dense-x (NK,) -> dense-y::
-
-        for i in range(NR): y[i] = 0
-        for j in range(NK):
-            for k in range(A_indptr[j], A_indptr[j + 1]):
-                y[A_indices[k]] += A_data[k] * x[j]
-
-    CSC stores by column: column ``j`` contributes ``A[:, j] * x[j]``, a
-    scatter-add into ``y`` (data-dependent row index) needing zero-init
-    first. Equivalent to a CSR-transpose spmv.
-
-    Reference: `scipy.sparse.csc_matrix
-    <https://docs.scipy.org/doc/scipy/reference/generated/scipy.sparse.csc_matrix.html>`_.
+    """``y = A @ x`` for CSC A and dense x: zero-init then scatter-add each column
+    ``y[A_indices[k]] += A_data[k] * x[j]``.
     """
     indptr = lhs_buffers["indptr"]
     indices = lhs_buffers["indices"]
@@ -472,18 +386,8 @@ def expand_matmul_coo_dense_vec(
     n_rows_sym: str,
     nnz_sym: str,
 ) -> list[ast.stmt]:
-    """``y = A @ x`` for COO-A and dense-x -> dense-y::
-
-        for i in range(NR): y[i] = 0
-        for k in range(nnz):
-            y[A_row[k]] += A_data[k] * x[A_col[k]]
-
-    Flat ``(row, col, val)`` triples; each scatter-adds one product into
-    ``y[row]`` (needs zero-init first). Order-independent; duplicate
-    coordinates accumulate (scipy summed-duplicates semantics).
-
-    Reference: `scipy.sparse.coo_matrix
-    <https://docs.scipy.org/doc/scipy/reference/generated/scipy.sparse.coo_matrix.html>`_.
+    """``y = A @ x`` for COO A and dense x: zero-init then scatter-add ``y[A_row[k]] +=
+    A_data[k] * x[A_col[k]]``; duplicates accumulate.
     """
     row = lhs_buffers["row"]
     col = lhs_buffers["col"]
@@ -509,23 +413,9 @@ def expand_matmul_dia_dense_vec(
     n_cols_sym: str,
     n_diags_sym: str,
 ) -> list[ast.stmt]:
-    """``y = A @ x`` for DIA-A (NR x NK) and dense-x -> dense-y::
-
-        for i in range(NR): y[i] = 0
-        for d in range(ndiag):
-            o = A_offsets[d]
-            for i in range(NR):
-                j = i + o
-                if 0 <= j < NK:
-                    y[i] += A_data[d, j] * x[j]
-
-    ``A_offsets[d]`` is the diagonal's offset from the main (scipy/LAPACK:
-    ``o > 0`` super-diagonal, ``o < 0`` sub-diagonal). scipy keys the data
-    column by the *destination* column ``j`` -- read is ``A_data[d, j]``,
-    NOT ``A_data[d, i]``. ``0 <= j < NK`` guards off-matrix padding.
-
-    Reference: `scipy.sparse.dia_matrix
-    <https://docs.scipy.org/doc/scipy/reference/generated/scipy.sparse.dia_matrix.html>`_.
+    """``y = A @ x`` for DIA A and dense x: zero-init, then for each diagonal offset accumulate
+    ``y[i] += A_data[d, j] * x[j]`` where ``j = i + o`` and ``0 <= j < NK``. Data columns are
+    keyed by the destination column ``j``.
     """
     return dia_spmv(target, lhs_buffers, rhs_name, n_rows_sym, n_cols_sym, n_diags_sym, transposed=False)
 
@@ -538,23 +428,9 @@ def expand_matmul_dia_t_dense_vec(
     n_cols_sym: str,  # NK: cols of A == rows of A.T == len(y)
     n_diags_sym: str,
 ) -> list[ast.stmt]:
-    """``y = A.T @ x`` for DIA-A (NR x NK) and dense-x -> dense-y (length NK)::
-
-        for j in range(NK): y[j] = 0
-        for d in range(ndiag):
-            o = A_offsets[d]
-            for i in range(NR):
-                j = i + o
-                if 0 <= j < NK:
-                    y[j] += A_data[d, j] * x[i]
-
-    A DIA transpose is NOT a relabelling: negating the offsets also re-keys the
-    data columns, so unlike CSR<->CSC there is no dual descriptor over the same
-    buffers. Transpose the ACCESS instead -- walk the identical ``(d, i)`` space
-    the forward SpMV walks and swap which index reads and which accumulates,
-    which is the same scatter form :func:`expand_matmul_csc_dense_vec` uses.
-    ``A_data[d, j]`` is unchanged: scipy keys the data column by the destination
-    column ``j`` either way.
+    """``y = A.T @ x`` for DIA A (NR x NK) and dense x: walk the same ``(d, i)`` space as the
+    forward SpMV and scatter into ``y[j]`` (``j = i + offset`` in bounds), reading the unchanged
+    ``A_data[d, j]``. A DIA transpose cannot relabel buffers.
     """
     return dia_spmv(target, lhs_buffers, rhs_name, n_rows_sym, n_cols_sym, n_diags_sym, transposed=True)
 
@@ -612,24 +488,9 @@ def expand_matmul_bcsr_dense_vec(
     block_c_sym: str,  # C: cols per block
     n_rows_sym: str,  # total scalar rows = n_block_rows * R
 ) -> list[ast.stmt]:
-    """``y = A @ x`` for BCSR-A (block R x C) and dense-x -> dense-y::
-
-        for i in range(NR): y[i] = 0
-        for bi in range(nbrows):
-            for k in range(A_indptr[bi], A_indptr[bi + 1]):
-                bj = A_indices[k]
-                for r in range(R):
-                    for c in range(C):
-                        y[bi*R + r] += A_data[k, r, c] * x[bj*C + c]
-
-    BCSR is CSR over a grid of dense ``R x C`` blocks: ``indptr``/``indices``
-    index *block* rows/columns, ``data`` is 3-D ``[nnz_blocks, R, C]``. ``y``
-    (length ``NR = n_block_rows * R``) is zero-initialized first. ``NR`` is
-    its own symbol rather than ``n_block_rows_sym * R`` because the latter
-    may be a compound expression (``len(indptr) - 1``) unsafe to multiply.
-
-    Reference: `scipy.sparse.bsr_matrix
-    <https://docs.scipy.org/doc/scipy/reference/generated/scipy.sparse.bsr_matrix.html>`_.
+    """``y = A @ x`` for BCSR A (dense R x C blocks, block indptr/indices, 3-D data) and dense x:
+    zero-init ``y`` of length ``NR`` then accumulate each stored block. ``NR`` is its own
+    symbol because ``n_block_rows * R`` may be a compound expression.
     """
     return bcsr_spmv(
         target, lhs_buffers, rhs_name, n_block_rows_sym, block_r_sym, block_c_sym, n_rows_sym, transposed=False
@@ -645,21 +506,9 @@ def expand_matmul_bcsr_t_dense_vec(
     block_c_sym: str,  # C: cols per block
     n_cols_sym: str,  # total scalar cols of A == rows of A.T == len(y)
 ) -> list[ast.stmt]:
-    """``y = A.T @ x`` for BCSR-A (block R x C) and dense-x -> dense-y (length NC)::
-
-        for i in range(NC): y[i] = 0
-        for bi in range(nbrows):
-            for k in range(A_indptr[bi], A_indptr[bi + 1]):
-                bj = A_indices[k]
-                for r in range(R):
-                    for c in range(C):
-                        y[bj*C + c] += A_data[k, r, c] * x[bi*R + r]
-
-    Transposing BCSR would mean rebuilding indptr/indices over block COLUMNS and
-    transposing every stored block, so -- as for DIA -- the transpose is applied
-    to the ACCESS, not the layout: the same block traversal, with the block's row
-    and column roles exchanged on the two vectors. Note ``A_data[k, r, c]`` keeps
-    its forward index order; it is the vector subscripts that swap.
+    """``y = A.T @ x`` for BCSR A (dense R x C blocks) and dense x (length NC): zero-init then
+    walk the same blocks accumulating ``y[bj*C + c] += A_data[k, r, c] * x[bi*R + r]`` (vector
+    subscripts swap; ``A_data`` keeps its forward index order).
     """
     return bcsr_spmv(
         target, lhs_buffers, rhs_name, n_block_rows_sym, block_r_sym, block_c_sym, n_cols_sym, transposed=True
@@ -715,29 +564,8 @@ def expand_matmul_bcoo_dense_vec(
     block_r_sym: str,  # R: rows per block
     block_c_sym: str,  # C: cols per block
 ) -> list[ast.stmt]:
-    """``y = A @ x`` for BCOO-A (block R x C) and dense-x -> dense-y::
-
-        for i in range(NR): y[i] = 0
-        for k in range(n_blocks):
-            bi = A_row[k]
-            bj = A_col[k]
-            for r in range(R):
-                for c in range(C):
-                    y[bi*R + r] += A_data[k, r, c] * x[bj*C + c]
-
-    BCOO is COO over a grid of dense ``R x C`` blocks: ``row``/``col`` hold
-    each stored block's *block* coordinates, ``data`` is 3-D ``[n_blocks, R,
-    C]``. One scatter-add pass; ``y`` (length ``NR = n_block_rows * R``) is
-    zero-initialized first. Order-independent; duplicates accumulate (COO
-    summed-duplicates semantics). Block analogue of
-    :func:`expand_matmul_coo_dense_vec`, sharing the block layout of
-    :func:`expand_matmul_bcsr_dense_vec`.
-
-    Reference: block generalization of `scipy.sparse.coo_matrix
-    <https://docs.scipy.org/doc/scipy/reference/generated/scipy.sparse.coo_matrix.html>`_
-    over `scipy.sparse.bsr_matrix
-    <https://docs.scipy.org/doc/scipy/reference/generated/scipy.sparse.bsr_matrix.html>`_
-    block structure.
+    """``y = A @ x`` for BCOO A (blocks R x C) and dense x: zero-init ``y`` then scatter-add
+    each stored block; duplicates accumulate (COO semantics).
     """
     row = lhs_buffers["row"]
     col = lhs_buffers["col"]
@@ -772,21 +600,8 @@ def expand_matmul_ell_dense_vec(
     n_rows_sym: str,
     max_nnz_sym: str,  # max nonzeros per row (slot count)
 ) -> list[ast.stmt]:
-    """``y = A @ x`` for ELL-A (NR x maxnz padded) and dense-x -> dense-y::
-
-        for i in range(NR):
-            y[i] = 0
-            for s in range(maxnz):
-                col = A_indices[i, s]
-                if col >= 0:
-                    y[i] += A_data[i, s] * x[col]
-
-    ``A_indices``/``A_data`` are rectangular ``[NR, maxnz]``; padding slots
-    carry sentinel column ``-1`` (data ``0``), masked by ``col >= 0``.
-    Per-row reduction, so ``y[i]`` resets inside the outer loop.
-
-    Reference: `cusparse ELL / ELLPACK
-    <https://docs.nvidia.com/cuda/cusparse/index.html#ellpack-ell>`_.
+    """``y = A @ x`` for ELL A (rectangular ``[NR, maxnz]`` indices/data; padding col ``-1`` masked
+    by ``col >= 0``) and dense x: reset ``y[i]`` then accumulate each row.
     """
     indices = lhs_buffers["indices"]
     data = lhs_buffers["data"]
@@ -822,36 +637,14 @@ def expand_matmul_csr_csr(
     n_rows_sym: str,  # NR  = rows(A) = rows(C)
     n_cols_sym: str,  # NK  = cols(B) = cols(C)
 ) -> list[ast.stmt]:
-    """``C = A @ B`` for CSR-A (NR x NM), CSR-B (NM x NK) -> CSR-C (NR x NK).
+    """``C = A @ B`` for CSR-A (NR x NM), CSR-B (NM x NK) -> CSR-C (NR x NK): Gustavson's
+    row-by-row SpGEMM (scipy ``csr_matmul``) in two passes, symbolic then numeric.
 
-    Gustavson's row-by-row SpGEMM, scipy's two-pass ``csr_matmul``.
-
-    PASS 1 (symbolic, fills ``C_indptr``)::
-
-        for i in range(NR):
-            for k in range(NK): __mark[k] = -1
-            __nnz = 0
-            for jj in range(A_indptr[i], A_indptr[i+1]):
-                j = A_indices[jj]
-                for kk in range(B_indptr[j], B_indptr[j+1]):
-                    k = B_indices[kk]
-                    if __mark[k] != i:
-                        __mark[k] = i; __nnz += 1
-            C_indptr[i+1] = C_indptr[i] + __nnz
-
-    PASS 2 (numeric, fills ``C_indices``/``C_data``) uses a dense
-    accumulator ``__acc`` (size NK) and an intrusive linked list in
-    ``__mark`` over the touched columns, so output columns drain without a
-    per-row sort.
-
-    LHS-format-wins: CSR @ CSR -> CSR. Worst-case output nnz is
-    ``sum_i sum_{j in A[i]} nnz(B[j])``; the caller sizes ``C_indices``/
-    ``C_data`` to that bound. ``__csr_mark`` (int, NK) and ``__csr_acc``
-    (float, NK) are scratch the caller lifts to fresh locals via
-    zeros_locals. Output columns are unsorted within each row (linked-list
-    pop order) -- downstream code needing sorted CSR must sort per row.
-
-    Reference: Gustavson, ACM TOMS 4(3) 1978; scipy ``csr_matmul``.
+    Pass 1 fills ``C_indptr``; pass 2 fills ``C_indices``/``C_data`` via a dense accumulator
+    ``__acc`` and an intrusive linked list in ``__mark`` over touched columns (no per-row
+    sort). LHS-format-wins; worst-case output nnz is ``sum_i sum_{j in A[i]} nnz(B[j])``
+    (``__csr_mark`` and ``__csr_acc`` are caller-lifted scratch). Output columns are unsorted
+    within each row.
     """
     a_indptr = lhs_buffers["indptr"]
     a_indices = lhs_buffers["indices"]
@@ -1018,9 +811,7 @@ ENTRY_ROW, ENTRY_COL, ENTRY_VALUE = "__er", "__ec", "__ev"
 
 @dataclass(frozen=True, slots=True)
 class EntryExtents:
-    """The size expressions a format's entry walk needs (source text over the ABI's symbols):
-    the logical ``rows`` / ``cols``, the format's own ``count`` (coo's stored entries, bcsr's block
-    rows, dia's diagonals, ell's slots per row) and bcsr's block edges."""
+    """Size expressions a format's entry walk needs: logical rows/cols, format count (nnz/block rows/diagonals/slots) and bcsr block edges."""
 
     rows: str
     cols: str

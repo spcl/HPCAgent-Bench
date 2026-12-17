@@ -121,11 +121,9 @@ def eigh_alias_names(tree: ast.AST) -> set:
 def eigh_call_kind(
     node: ast.expr, alias_names: set
 ) -> tuple[str, ast.expr, ast.expr | None, dict[str | None, ast.expr]] | None:
-    """``eigh(a[, b], ...)`` / ``eigvalsh(a, ...)`` -> ``(kind, a_node, b_node_or_None, kwargs)``, else None.
-
-    Matches ``np.linalg``, ``scipy.linalg`` and an imported ``eigh`` alias. ``kind`` is ``"eigh"`` (an
-    eigenpair ``(w, U)``) or ``"eigvalsh"`` (eigenvalues only). numpy has no generalized ``eigvalsh``, so
-    its second positional argument is ``UPLO``, never a metric ``b``."""
+    """``eigh(a[, b], ...)`` / ``eigvalsh(a, ...)`` -> ``(kind, a_node, b_node_or_None, kwargs)``,
+    else None. Matches np.linalg/scipy.linalg/alias; eigvalsh's second positional is UPLO.
+    """
     if not isinstance(node, ast.Call) or not node.args:
         return None
     f = node.func
@@ -219,9 +217,7 @@ def reachable_functions(funcs: list[ast.FunctionDef], entry: str) -> set[str]:
 
 
 def newaxis_view_units(fn: ast.FunctionDef, name: str) -> tuple[bool, ...] | None:
-    """Where ``name``'s size-1 axes sit when ``fn`` binds it exactly once to a view of a name by full slices and at
-    least one newaxis (cfd's ``momentum_i = momentum[:, np.newaxis, :]`` gives ``(False, True, False)``); None for
-    any other binding. A full slice keeps an axis whose size this cannot see, so it reads as sized."""
+    """Where ``name``'s size-1 axes sit when bound once to a full-slice+newaxis view of a name, else None."""
     if name_store_counts(fn).get(name) != 1:
         return None
     for node in walk_nodes(fn):

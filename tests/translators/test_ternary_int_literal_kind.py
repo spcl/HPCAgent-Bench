@@ -1,22 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A negative integer literal in a ternary must not narrow its partner branch's KIND.
-
-Fortran has no ternary. GROMACS' ``ci_sh = ci if ish == 0 else -1`` -- where ``ci`` is an
-``integer(c_int64_t)`` local (assigned ``int(cluster_array[i])``) and the ``-1`` literal defaults
-to int32 -- is a kind clash whichever way the conditional is lowered:
-
-* ``merge(t, f, cond)`` is strict on TYPE *and* KIND at the CALL SITE, so it would need the
-  literal itself kind-suffixed (``-1_c_int64_t``); it is not used, because ``merge`` is an
-  ordinary function call that evaluates BOTH branches and defeats the guard an ``IfExp`` is
-  usually written for (see ``test_fortran_ifexp_guard_not_eager``).
-* the ``if/else`` over a fresh temp puts the same join on the temp's DECLARATION. A Fortran
-  assignment converts silently, so the declaration is the only thing
-  standing between an int64 partner and a wrapped-at-32-bit value -- and a bare ``-1`` in the
-  else branch is legal precisely because the temp is declared int64.
-
-This file pins the second form: the negative literal must not drag the temp down to int32.
-"""
+"""A negative integer literal in a ternary must not narrow its partner branch's KIND."""
 
 import re
 
@@ -27,8 +11,8 @@ from tests.translators.op_oracle import all_ok, run_op
 ALL = ("c", "cpp", "fortran", "numba")
 
 
-# ``c = int(idx[i])`` -> an int64 local (the loop iter makes it int64, ``tab[c]``
-# makes it int-used); ``s = c if c > 0 else -1`` is the int64-vs-(-1) ternary.
+# ``c = int(idx[i])`` -> an int64 local (the loop iter makes it int64, ``tab[c]`` makes it int-used); ``s = c if c > 0
+# else -1`` is the int64-vs-(-1) ternary.
 SRC = (
     "import numpy as np\n"
     "def f(idx, tab, out):\n"
@@ -61,8 +45,8 @@ IFEXP_DECL = re.compile(r"^\s*integer\((?P<kind>c_int\d+_t)\)\s*::\s*(?P<name>\w
 
 
 def test_ifexp_temp_declares_the_int64_kind_of_its_partner_branch() -> None:
-    # Fortran emit: ``c if c > 0 else -1`` becomes an if/else over a temp, and that temp is
-    # declared with the JOIN of the two branches -- int64 from ``c``, not int32 from the literal.
+    # Fortran emit: ``c if c > 0 else -1`` becomes an if/else over a temp, and that temp is declared with the JOIN of
+    # the two branches -- int64 from ``c``, not int32 from the literal.
     import json
     import pathlib
     import tempfile
@@ -84,10 +68,8 @@ def test_ifexp_temp_declares_the_int64_kind_of_its_partner_branch() -> None:
             "input_args": ["idx", "tab", "out"],
             "array_args": ["idx", "tab", "out"],
             "output_args": ["out"],
-            # ``init.arrays`` is the spelling a real manifest carries (a bare shape string per
-            # declared array); ``init.dtypes`` types the one whose element type is not the
-            # kernel float. Fed here exactly as the bridge exports it, so this fixture cannot
-            # pass on a surface the emitter does not receive in production.
+            # ``init.arrays`` is the spelling a real manifest carries (a bare shape string per declared array);
+            # ``init.dtypes`` types the one whose element type is not the kernel float.
             "init": {"arrays": {"idx": "(N,)", "tab": "(T,)", "out": "(N,)"}, "dtypes": {"idx": "int64"}},
         }
     }
@@ -99,8 +81,7 @@ def test_ifexp_temp_declares_the_int64_kind_of_its_partner_branch() -> None:
     assert len(decls) == 1, f"expected exactly one hoisted IfExp temp:\n{f90}"
     kind, name = decls[0]
     assert kind == "c_int64_t", f"temp narrowed to {kind} by the int32 literal:\n{f90}"
-    # Both branches assign that temp, and the else branch is the negative literal. It needs no
-    # kind suffix of its own -- the declaration above carries the kind and the assignment converts.
+    # Both branches assign that temp, and the else branch is the negative literal.
     assigns = [ln.strip() for ln in f90.splitlines() if ln.strip().startswith(f"{name} =")]
     assert len(assigns) == 2, f"{name} is not assigned on both branches:\n{f90}"
     assert assigns[0] == f"{name} = c", f90

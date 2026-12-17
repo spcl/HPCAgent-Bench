@@ -1,8 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The results database (schema ``hb-results-v1.0``): open, write and read setups, episodes, grades and their sources.
-
-The schema lives in :mod:`hpcagent_bench.harness.results_schema`, merging in :mod:`hpcagent_bench.harness.results_merge` and the grade rewrites in :mod:`hpcagent_bench.harness.results_rewrite`."""
+The schema is :mod:`results_schema`, with merging in :mod:`results_merge` and grade rewrites in
+:mod:`results_rewrite`.
+"""
 
 import contextlib
 import dataclasses
@@ -11,6 +12,7 @@ import pathlib
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
 
+from hpcagent_agent import judge_key
 from relayout.requests import expr_json, operation_json
 
 from hpcagent_bench import run_layout
@@ -18,7 +20,6 @@ from hpcagent_bench.cache_files import sha256_hex
 from hpcagent_bench.harness import db_json
 from hpcagent_bench.harness.requests_api import Requests
 from hpcagent_bench.harness.results_schema import (
-    ADDED,
     BUSY_TIMEOUT_S,
     CALL_KINDS,
     DEFAULT_HARNESS,
@@ -27,13 +28,11 @@ from hpcagent_bench.harness.results_schema import (
     NATURAL_KEYS,
     REQUEST_VALUE_FIELDS,
     RUN_UID_ENV,
-    SCHEMA_VERSION,
     UNKNOWN_RUN_UID,
     NoResultsError,
     Value,
     check_schema,
     column_defaults,
-    schema_version,
 )
 
 __all__ = [
@@ -121,24 +120,19 @@ def requests_from_rows(conn: sqlite3.Connection, grade_id: int) -> Requests:
 
 
 def finished_db(path: str | pathlib.Path) -> bool:
-    """Whether ``path`` is a job's merged DB and its merge completed, which ``ro_uri``'s ``finished`` may state:
-    the job's end built the file whole, and :data:`~hpcagent_bench.run_layout.MERGE_FAILED_NAME` stands from the
-    job's start until then."""
+    """Whether ``path`` is a job's merged DB and merge completed: end built file whole after :data:`MERGE_FAILED_NAME`
+    stood until then.
+    """
     target = pathlib.Path(path)
     return target.name == run_layout.MERGED_DB_NAME and not (target.parent / run_layout.MERGE_FAILED_NAME).exists()
 
 
 def ro_uri(path: str | pathlib.Path, finished: bool = False) -> str:
-    """The URI that reads the SQLite file ``path``.
-
-    By default SQLite's ``mode=ro``: the locking protocol, safe beside any writer, even one that opens later. A short
-    writer's close checkpoints into the file and removes the ``-wal``, so a missing ``-wal`` says nothing about writers.
-    On a WAL file that protocol leaves a ``-shm`` and an empty ``-wal``, and needs a writable directory. ``finished`` is
-    the caller's statement that nothing writes ``path`` any more: without ``-wal`` content the file alone is the
-    database, and ``immutable`` reads it with no lock and nothing left beside it. Rows in a ``-wal`` a dead writer left
-    are only reachable by the protocol.
-
-    The URI comes from :meth:`pathlib.Path.as_uri`, which escapes ``#`` and ``%`` in the path."""
+    """Read-only SQLite URI for ``path``. Default ``mode=ro`` uses locking safe beside writers; missing ``-wal`` does
+    not imply no writers, and WAL may create ``-shm``/empty ``-wal`` needing a writable directory. ``finished`` asserts
+    no writers remain: without WAL content, read ``immutable`` with no lock or side files. A dead writer's WAL rows are
+    reachable only via protocol. URI uses :meth:`Path.as_uri`, escaping ``#`` and ``%``.
+    """
     target = pathlib.Path(path).resolve()
     with contextlib.suppress(FileNotFoundError):
         finished = finished and target.with_name(f"{target.name}-wal").stat().st_size == 0
@@ -161,18 +155,6 @@ def open_ro(path: str | pathlib.Path, finished: bool = False) -> sqlite3.Connect
     try:
         if not check_schema(conn, str(path)):
             raise NoResultsError(f"{path} holds no results")
-        version = schema_version(conn)
-        if version < SCHEMA_VERSION:  # a finished file is read as it is, never upgraded: the columns later
-            # versions added to grades and episodes (results_db.ADDED) read at their declared default, as an upgrade
-            # or a merge stores them: a text one as '', a numeric one without a default (an episode's limits, its
-            # launch, a grade's strict floor) as NULL, not recorded and never a guessed value
-            later = [
-                statement.split() for added in range(version + 1, SCHEMA_VERSION + 1) for statement in ADDED[added]
-            ]
-            for table in ("grades", "episodes"):
-                defaults = column_defaults(table)
-                added = "".join(f", {defaults[words[5]]} AS {words[5]}" for words in later if words[2] == table)
-                conn.execute(f"CREATE TEMP VIEW {table} AS SELECT *{added} FROM main.{table}")
     except BaseException:
         conn.close()
         raise
@@ -181,7 +163,6 @@ def open_ro(path: str | pathlib.Path, finished: bool = False) -> sqlite3.Connect
 
 @contextlib.contextmanager
 def reading(path: str | pathlib.Path, finished: bool = False) -> Iterator[sqlite3.Connection]:
-    """:func:`open_ro`, closed on exit."""
     conn = open_ro(path, finished)
     with contextlib.closing(conn):
         yield conn
@@ -205,10 +186,9 @@ def upsert(
     *,
     fill: bool = False,
 ) -> int:
-    """Insert ``values`` unless a row already holds its natural key; return that row's rowid.
-
-    With ``fill``, the existing row's columns still at their default take ``values``'; ``target`` is the conflict
-    target and ``key`` its columns, never updated."""
+    """Insert ``values`` unless its natural key exists; return rowid. With ``fill``, existing row defaults take
+    ``values``; ``target`` is conflict target, ``key`` columns are never updated.
+    """
     values = {name: value for name, value in values.items() if value is not None}
     columns = list(values)
     marks = ", ".join("?" * len(columns))
@@ -224,9 +204,6 @@ def upsert(
         f"ON CONFLICT ({target}) DO UPDATE SET {action} RETURNING rowid"
     )
     return int(conn.execute(sql, tuple(values.values())).fetchone()[0])
-
-
-# ---- writing ------------------------------------------------------------------------------------
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -252,8 +229,9 @@ def ensure_setup(conn: sqlite3.Connection, setup: Setup) -> None:
 
 
 def run_uid(environ: Mapping[str, str] = os.environ) -> str:
-    """The ``run_uid`` a row written now carries: the job's (:data:`RUN_UID_ENV`, ``run_cluster.sh``), else
-    :data:`UNKNOWN_RUN_UID` (:mod:`hpcagent_bench.results.run_identity`)."""
+    """``run_uid`` written now: job's (:data:`RUN_UID_ENV`, run_cluster.sh), else :data:`UNKNOWN_RUN_UID`
+    (:mod:`hpcagent_bench.results.run_identity`).
+    """
     return environ.get(RUN_UID_ENV, "").strip() or UNKNOWN_RUN_UID
 
 
@@ -287,10 +265,10 @@ def call_index(conn: sqlite3.Connection, episode_id: int, kernel: str) -> int:
 def add_grade(
     conn: sqlite3.Connection, episode_id: int, kernel: str, kind: str, *, ts_ms: int, values: Mapping[str, Value]
 ) -> tuple[int, int]:
-    """Insert one grade and return ``(grade id, ts_ms)``; a same-millisecond twin moves to the next free ms. Its
-    ``run_uid`` is this process's run (:func:`run_uid`) unless ``values`` names one.
-
-    Its ``requests`` are validated first (ValueError) and stored as JSON and ``grade_requests`` rows."""
+    """Insert one grade and return ``(grade id, ts_ms)``; same-millisecond twins move to next free ms. Uses process
+    ``run_uid`` unless supplied, and judge key ``key_id``. Validates and stores ``requests`` as JSON and
+    ``grade_requests`` rows.
+    """
     requests = requests_of_row(values) if "requests" in values else Requests()
     while True:
         row = {
@@ -299,6 +277,7 @@ def add_grade(
             "kind": kind,
             "ts_ms": ts_ms,
             "run_uid": run_uid(),
+            "key_id": judge_key.key_id(judge_key.judge_key()),
             **values,
             "requests": requests.recorded_json() or None,
         }
@@ -344,8 +323,7 @@ def add_scaling(
     law: Mapping[str, Value],
     points: Sequence[Mapping[str, Value]],
 ) -> int:
-    """One scaling law of ``grade_id`` on one input and its points, replacing what the grade held for them;
-    returns the number of points."""
+    """One scaling law of ``grade_id`` on one input and its points, replacing prior rows for them; returns point count."""
     mode, label = law["mode"], law.get("input") or ""
     key = (grade_id, mode, label)
     conn.execute("DELETE FROM scaling_points WHERE grade_id = ? AND mode = ? AND input = ?", key)
@@ -354,9 +332,6 @@ def add_scaling(
     for point in points:
         insert(conn, "scaling_points", {"grade_id": grade_id, "mode": mode, "input": label, **point})
     return len(points)
-
-
-# ---- reading ------------------------------------------------------------------------------------
 
 
 def grade_sources(conn: sqlite3.Connection, grade_id: int) -> dict[str, tuple[str, str, str]]:

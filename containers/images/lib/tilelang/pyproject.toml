@@ -1,7 +1,5 @@
-# TileLang's overlay venv (containers/images/lib/launch_venv.sh), synced over the framework venv: its libtvm links
-# libz3.so.4.15, and the framework venv keeps the z3 5.1 dace's canon proofs run on. Every other tilelang
-# requirement (torch, numpy, ml-dtypes, ...) is the framework venv's, which the overlay sees through a .pth; the
-# overrides below drop them from this lock so the overlay never shadows them.
+# TileLang overlay venv synced over the framework venv. libtvm links libz3.so.4.15 while the framework keeps z3 5.1;
+# overrides drop duplicated requirements so the overlay never shadows framework packages.
 [project]
 name = "hpcagent-bench-tilelang"
 version = "0"

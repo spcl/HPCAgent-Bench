@@ -5,7 +5,6 @@
 import ast
 import copy
 import dataclasses
-import logging
 from collections.abc import Sequence
 from typing import NamedTuple
 
@@ -13,7 +12,6 @@ from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_c.dace.extents import (
     INLINE_ALIAS_ROUNDS,
     LowerCallsDaceCannotReplace,
-    StripIdentityIntCasts,
     freeze_pinned_extent_scalars,
     freeze_shape_only_parameters,
     hoist_compound_extents,
@@ -48,6 +46,7 @@ from hpcagent_bench.translators.numpyto_c.dace.rewrites import (
     array_annotation,
     dace_dtype,
     declare_unallocated_zeros_locals,
+    is_symbol_expr,
 )
 from hpcagent_bench.translators.numpyto_c.dace.shape_reads import (
     BroadcastScalarWhere,
@@ -88,6 +87,7 @@ from hpcagent_bench.translators.numpyto_c.dace.views import (
 )
 from hpcagent_bench.translators.numpyto_common.ast_build import (
     RenameNames,
+    StripIntegerCasts,
     SubstituteLoads,
     walk_nodes,
 )
@@ -111,6 +111,7 @@ __all__ = [
     "RenderedProgram",
     "body_extent_names",
     "caller_side_recipe",
+    "constant_seeded_parameters",
     "desugared_function",
     "exits_with_valueless_return",
     "folded_with_constants",
@@ -220,6 +221,9 @@ def render_program(
     arr_shapes = {a.name: [str(s) for s in a.shape] for a in kir.arrays}
     symbol_names, shape_scalars = program_symbols(kir, arrays, scalars, arr_shapes)
 
+    # A kept helper's parameter that its body seeds with a constant before anything reads it takes no argument: as a
+    # data container it cannot be a slice step or an extent, as a local assigned a constant it is a symbol.
+    seeded = constant_seeded_parameters(kir.tree) if nested else set()
     # Program signature: arrays + scalars in original input_args order; symbols are module-level.
     params: list[str] = []
     for arg in kir.input_args:
@@ -227,7 +231,7 @@ def render_program(
             # An opmath (machine-learning) kernel's helper follows the run precision like the kernel itself: its
             # single-precision parameters are the compute dtype of a bf16 / fp8 argument, not a deliberate float32.
             params.append(f"{arg}: {array_annotation(arrays[arg], helper=nested and not kir.opmath)}")
-        elif arg in scalars and arg not in shape_scalars:
+        elif arg in scalars and arg not in shape_scalars and arg not in seeded:
             params.append(f"{arg}: {dace_dtype(scalars[arg].dtype)}")
         # symbols (and scalars promoted to symbols): skip (declared at module scope below)
 
@@ -333,8 +337,11 @@ def render_program(
     # through, but promoting one to a dc.symbol the caller binds would fix it at one iteration.
     loop_syms = set(loop_induction_symbols(fn_ast))
     # Before the inliner runs, not after: an identity int() cast makes an alias unrecognisable, and
-    # the whole point of the inliner is that one quantity keeps one spelling.
-    fn_ast = StripIdentityIntCasts(set(symbol_names) | loop_syms).visit(fn_ast)
+    # the whole point of the inliner is that one quantity keeps one spelling (warpx_field_gather's
+    # ``o = int(depos_order)``). Every dc.symbol is minted int64 and is_symbol_expr admits only
+    # integer-valued forms, so the cast of one computes nothing.
+    integer_syms = set(symbol_names) | loop_syms
+    fn_ast = StripIntegerCasts(lambda arg: is_symbol_expr(arg, integer_syms)).visit(fn_ast)
     ast.fix_missing_locations(fn_ast)
     # Before any inlining: the length name this reads has to still be standing.
     spell_aranges_with_named_lengths(fn_ast, set(arrays) | set(scalars) | set(symbol_names))
@@ -438,6 +445,22 @@ def render_program(
     )
 
 
+def constant_seeded_parameters(tree: ast.FunctionDef) -> set[str]:
+    """The parameters ``tree`` starts by assigning a constant (``stride = 2``, the seed of a parameter its body
+    rebinds): the argument is never read."""
+    parameters = {a.arg for a in tree.args.args}
+    seeded: set[str] = set()
+    for stmt in without_docstring(list(tree.body)):
+        if not (
+            isinstance(stmt, ast.Assign)
+            and isinstance(stmt.value, ast.Constant)
+            and all(isinstance(t, ast.Name) for t in stmt.targets)
+        ):
+            break
+        seeded.update(t.id for t in stmt.targets if isinstance(t, ast.Name) and t.id in parameters)
+    return seeded
+
+
 def program_symbols(
     kir: KernelIR, arrays: dict[str, ArrayDesc], scalars: dict[str, ScalarDesc], arr_shapes: dict[str, list[str]]
 ) -> tuple[list[str], OrderedSet[str]]:
@@ -498,22 +521,17 @@ def body_extent_names(tree: ast.FunctionDef) -> set[str]:
 
 
 def desugared_function(kir: KernelIR) -> ast.FunctionDef:
-    """The body desugared with the same pass numba uses for feature parity; the verbatim
-    body when that pass fails."""
+    """The body desugared with the same pass numba uses for feature parity. A body the pass
+    cannot desugar raises naming the kernel."""
     fn_ast = copy.deepcopy(kir.tree)
     fn_ast.name = kir.kernel_name
     try:
         desugared = desugar_for_python_backend(ast.unparse(fn_ast), kir, backend="dace")
-        return next(n for n in ast.parse(desugared).body if isinstance(n, ast.FunctionDef))
-    except Exception as error:  # noqa: BLE001 -- keep the verbatim body if desugar fails
-        logging.getLogger(__name__).warning(
-            "dace desugar fell back to the verbatim body for %s (%s): %s: %s",
-            kir.kernel_name,
-            kir.source_path,
-            type(error).__name__,
-            error,
-        )
-        return kir.tree
+    except Exception as error:  # noqa: BLE001 -- re-raised naming the kernel
+        raise ValueError(
+            f"dace desugar of {kir.kernel_name} ({kir.source_path}) failed: {type(error).__name__}: {error}"
+        ) from error
+    return next(n for n in ast.parse(desugared).body if isinstance(n, ast.FunctionDef))
 
 
 def inline_exposed_aliases(

@@ -6,13 +6,28 @@ Rules 4, 5, 7 and 12 of Hoefler and Belli, "Scientific Benchmarking of Parallel 
 SC15 (see :data:`RULE_TEXT`). A check raises :class:`RuleViolation` at the point the figure is built.
 """
 
+import math
 from collections.abc import Sequence
 
+import numpy as np
 import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas ships none
 
-from hpcagent_bench.stats import summary
+from hpcagent_bench.stats import summary, theme
 
-__all__ = ["CITATION", "RULE_TEXT", "RuleViolation", "require_costs", "require_interval"]
+__all__ = [
+    "CITATION",
+    "RULE_TEXT",
+    "FigureInputError",
+    "RuleViolation",
+    "require_columns",
+    "require_costs",
+    "require_finite",
+    "require_identity",
+    "require_interval",
+    "require_min_repetitions",
+    "require_run_counts",
+    "require_values",
+]
 
 #: Paper and rule text this module enforces, for a caption or an error message.
 CITATION: str = 'Hoefler and Belli, "Scientific Benchmarking of Parallel Computing Systems", SC15'
@@ -43,6 +58,72 @@ class RuleViolation(ValueError):
     def __init__(self, rule: int, detail: str) -> None:
         super().__init__(f"SC15 Rule {rule}: {RULE_TEXT[rule]}\n  {detail}\n  ({CITATION})")
         self.rule: int = rule
+
+
+class FigureInputError(ValueError):
+    """A figure was handed data it cannot draw honestly: a missing column, an unknown value, too few runs, a
+    non-finite measurement or two identities that should match and do not. Every message names the offender."""
+
+
+def require_columns(frame: pd.DataFrame, columns: Sequence[str], where: str = "figure input") -> pd.DataFrame:
+    """Refuse a frame missing any of ``columns``, naming them all."""
+    missing = [column for column in columns if column not in frame.columns]
+    if missing:
+        raise FigureInputError(f"{where} is missing column(s) {missing}; has {list(frame.columns)}")
+    return frame
+
+
+def require_values(series: pd.Series, values: Sequence[object], where: str) -> pd.Series:
+    """Refuse any entry of ``series`` outside the closed set ``values``, naming the value and the set."""
+    allowed = set(values)
+    bad = [value for value in series.dropna().tolist() if value not in allowed]
+    if bad:
+        raise FigureInputError(f"{where} has value(s) {bad}; valid: {sorted(map(str, allowed))}")
+    return series
+
+
+def require_run_counts(
+    frame: pd.DataFrame, column: str = "runs", groups: Sequence[str] = ("setup", "kernel")
+) -> pd.DataFrame:
+    """Refuse non-positive run counts and groups whose two sides ran a different number of times."""
+    require_columns(frame, [*groups, column], "run counts")
+    bad = frame.loc[~pd.to_numeric(frame[column], errors="coerce").gt(0), [*groups, column]]
+    if not bad.empty:
+        raise FigureInputError(f"non-positive or non-numeric {column!r} on rows {bad.head(5).to_dict('records')}")
+    counts = frame.groupby(list(groups), dropna=False)[column].nunique()
+    uneven = counts.loc[counts > 1]
+    if not uneven.empty:
+        raise FigureInputError(f"groups with more than one {column!r} value: {list(uneven.index)[:5]}")
+    return frame
+
+
+def require_min_repetitions(
+    frame: pd.DataFrame, column: str = "runs", groups: Sequence[str] = ("setup", "kernel")
+) -> pd.DataFrame:
+    """Refuse a cell below ``statistics.min_repetitions`` runs: an interval over fewer is not reportable."""
+    require_columns(frame, [*groups, column], "repetitions")
+    floor = theme.min_repetitions()
+    short = frame.loc[pd.to_numeric(frame[column], errors="coerce") < floor, [*groups, column]]
+    if not short.empty:
+        raise FigureInputError(
+            f"cell(s) below statistics.min_repetitions {floor} on {column!r}: {short.head(5).to_dict('records')}"
+        )
+    return frame
+
+
+def require_finite(series: pd.Series, where: str) -> pd.Series:
+    """Refuse NaN and infinities, naming the column and the offending row labels."""
+    values = pd.to_numeric(series, errors="coerce")
+    bad = series.index[~np.isfinite(values.to_numpy(dtype=float, na_value=math.nan))]
+    if len(bad):
+        raise FigureInputError(f"{where} holds non-finite values on rows {list(bad)[:5]}")
+    return series
+
+
+def require_identity(actual: object, expected: object, where: str) -> None:
+    """Refuse two identities that should match (a sidecar card versus the configured one), naming both."""
+    if actual != expected:
+        raise FigureInputError(f"{where}: got {actual!r}, expected {expected!r}")
 
 
 def require_costs(table: pd.DataFrame, ratio: str, costs: Sequence[str]) -> pd.DataFrame:

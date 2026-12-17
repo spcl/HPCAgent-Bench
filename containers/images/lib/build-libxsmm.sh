@@ -1,13 +1,7 @@
 #!/bin/sh
-# Build LIBXSMM (JIT-generated small matrix multiplications) from source and install into /usr/local.
-# dace's ``LIBXSMM`` GEMM lowering links it (``LIBXSMM_ROOT``); agents link it as `-lxsmm` with
-# `#include <libxsmm/libxsmm.h>`. Built without BLAS: ``libxsmm_?gemm`` resolves the BLAS ``?gemm_`` of
-# the program that links it (OpenBLAS) for a shape it does not generate. The kernels are generated
-# for the CPU they run on, so the library itself is ISA-portable.
-#
-#   https://github.com/libxsmm/libxsmm
-#
-# Requires: git, make, a C compiler. Override LIBXSMM_REPO / LIBXSMM_REF / CC / CXX via env.
+# Build LIBXSMM into /usr/local (LIBXSMM_ROOT) for -lxsmm and <libxsmm/libxsmm.h>.
+# Built without BLAS: libxsmm_?gemm falls back to the linking program's ?gemm_ (OpenBLAS); kernels are
+# generated at run time, so the library is ISA-portable. Env overrides: LIBXSMM_REPO, LIBXSMM_REF, CC, CXX.
 set -eu
 export GIT_TERMINAL_PROMPT=0
 
@@ -18,9 +12,7 @@ REF="${LIBXSMM_REF:-7944bf36cf847c846b3fa0eb194789295e00b624}"
 CC="${CC:-gcc}"
 CXX="${CXX:-g++}"
 
-# gitretry (git_mirror.sh setup) inside an image build retries GitHub's throttling of anonymous clones (a 403 or
-# 401 that reads as a missing repo); plain git elsewhere. `--branch` takes a branch or tag, never a SHA, so the
-# pinned commit is fetched explicitly.
+# gitretry retries transient GitHub throttling in image builds; --branch never takes a SHA, so fetch it.
 git_net="$(command -v gitretry || command -v git)"
 SRC="$(mktemp -d)"
 git init -q "$SRC"

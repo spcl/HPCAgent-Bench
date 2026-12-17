@@ -1,13 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Direct tests for :func:`exit_after`, the wall-clock watchdog decorator.
-
-No test file named it (it is only exercised indirectly by ``frameworks/test.py`` wrapping a real
-kernel run, where the timeout is normally never hit). Two things are worth pinning directly: the
-watchdog timer is always cancelled once the wrapped call returns or raises (a leaked timer would
-later fire an unrelated ``KeyboardInterrupt`` into whatever runs next), and a call that truly
-overruns really does raise ``KeyboardInterrupt``.
-"""
+"""Direct tests for :func:`exit_after`, the wall-clock watchdog decorator. No test file named it (it is only
+exercised indirectly by ``frameworks/test.py`` wrapping a real kernel run, where the timeout is normally never
+hit)."""
 
 import time
 import types
@@ -48,10 +43,8 @@ def reset_fake_timer() -> Iterator[None]:
 
 @pytest.mark.parametrize("fails", [False, True], ids=["returns", "raises"])
 def test_fast_call_returns_its_value_and_cancels_the_watchdog(monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
-    # Rebind the NAME the module looks up, not an attribute on the real (process-wide, shared)
-    # threading module -- mutating threading.Timer itself would leak into every other thread.
-    # The finally-cancel must run on the exception path too, or a raise inside the wrapped function would leak a
-    # live timer that fires later, into an unrelated caller.
+    # Rebind the NAME the module looks up, not an attribute on the real (process-wide, shared) threading module --
+    # mutating threading.Timer itself would leak into every other thread.
     monkeypatch.setattr(timeout_decorator, "threading", types.SimpleNamespace(Timer=_FakeTimer))
 
     @timeout_decorator.exit_after(30)
@@ -72,8 +65,8 @@ def test_fast_call_returns_its_value_and_cancels_the_watchdog(monkeypatch: pytes
 
 
 def test_a_call_that_overruns_the_deadline_raises_keyboard_interrupt() -> None:
-    # Real timer, real overrun -- deadline well under the wrapped sleep so this is not a race,
-    # and both numbers stay small enough that the test finishes in well under a second either way.
+    # Real timer, real overrun -- deadline well under the wrapped sleep so this is not a race, and both numbers stay
+    # small enough that the test finishes in well under a second either way.
     @timeout_decorator.exit_after(0.05)
     def slow() -> str:
         time.sleep(0.4)

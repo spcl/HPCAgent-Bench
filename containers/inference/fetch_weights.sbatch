@@ -1,34 +1,11 @@
 #!/usr/bin/env bash
-# Download the serving weights AND leave them with a Lustre layout that loads fast.
-#
-# WHY THIS EXISTS. The two halves cannot be done in one place: `hf download` runs inside the CE
-# container (that is where huggingface_hub lives), and `lfs` exists only on the HOST. So a plain
-# download leaves the layout unfixed and nothing notices -- iopsstor delivers 9.45 GB/s at 16
-# readers, but only if the blobs are actually striped.
-#
-# The PFL default on the hub dir is NOT sufficient: run_cluster.sh sets it on ${HF_HOME}/hub, yet GLM-5.3,
-# downloaded into that same directory, came down with all 141 blobs at stripe_count 1 / 1 MiB. Inheritance is not
-# a property of hf download. RESTRIPE EVERY NEW MODEL AND VERIFY; never assume.
-#
-# WHERE AND HOW. Weights land under FAST_SCRATCH (the site layer's flash tier; HF_HOME derives from it in
-# cache_env.sh), and the job refuses to run when no site layer set FAST_SCRATCH, unless ALLOW_SLOW_SCRATCH=1. The
-# layout is cache_env.sh's: past 64 MiB a blob spans WEIGHTS_STRIPE_COUNT OSTs (default -1, every OST) in
-# WEIGHTS_STRIPE_SIZE stripes (default 16M); set either in the site layer or on the submit line.
-#
-# The download's image is EDF (an EDF name or .toml path), else ${INFERENCE_CE_ENV}.toml in the first EDF_PATH
-# directory (helpers/scripts/site_env.sh); AUDIT_ONLY=1 needs neither:
-#   INFERENCE_CE_ENV=hpcagent-bench-sglang-mi300-latest \
-#     hpcagent-bench job submit containers/inference/fetch_weights.sbatch   # the system's partition and account
-#   INFERENCE_CE_ENV=hpcagent-bench-sglang-mi300-latest sbatch fetch_weights.sbatch   # the four served models
-#   MODELS="zai-org/GLM-5.3" INFERENCE_CE_ENV=... sbatch fetch_weights.sbatch
-#   AUDIT_ONLY=1 sbatch fetch_weights.sbatch        # check layout, change nothing
-#   WEIGHTS_STRIPE_SIZE=32M sbatch fetch_weights.sbatch   # another stripe size (count: WEIGHTS_STRIPE_COUNT)
-#
-# Under plain sbatch the partition is SBATCH_PARTITION (site layer). On Daint (GH200) the partition and the
-# image differ; -p (job submit --system daint.alps) overrides it:
-#   EDF=hpcagent-bench-vllm-gh200-latest MODELS="Qwen/Qwen3.8-27B-FP8" \
-#     sbatch -A <project> -p normal fetch_weights.sbatch
-#
+# Download serving weights under FAST_SCRATCH and restripe them for Lustre.
+# Download runs inside the container (huggingface_hub); audit/restripe runs on the host (lfs exists only there).
+# PFL defaults are not inherited by hf download, so every new model is restriped and verified.
+# Knobs: MODELS, AUDIT_ONLY=1, EDF or INFERENCE_CE_ENV, ALLOW_SLOW_SCRATCH=1. Submit it through `job submit`, which
+# exports the system's fast_scratch (hpcagent_bench/cluster/systems.yaml) as FAST_SCRATCH. Example:
+#   INFERENCE_CE_ENV=hpcagent-bench-sglang-mi300-latest hpcagent-bench job submit containers/inference/fetch_weights.sbatch
+#   MODELS="moonshotai/Kimi-K2.7-Code" AUDIT_ONLY=1 hpcagent-bench job submit containers/inference/fetch_weights.sbatch
 #SBATCH --job-name=fetch-weights
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -48,15 +25,15 @@ REPO="${REPO:-$(git -C "${SLURM_SUBMIT_DIR:-${PWD}}" rev-parse --show-toplevel 2
 [[ -n "${REPO}" && -f "${REPO}/helpers/scripts/cache_env.sh" ]] || { echo "FAIL: no checkout: set REPO or submit from inside one" >&2; exit 1; }
 . "${REPO}/helpers/scripts/cache_env.sh"
 AUDIT_ONLY="${AUDIT_ONLY:-0}"
-if [[ "${FAST_SCRATCH_FROM_SITE}" != 1 && "${ALLOW_SLOW_SCRATCH:-0}" != 1 ]]; then
-    echo "FAIL: no site layer sets FAST_SCRATCH, so weights would land on \$SCRATCH (${SCRATCH}); set it in" \
-        "experiments/site.env or HPCAGENT_BENCH_SITE_ENV (ALLOW_SLOW_SCRATCH=1 to accept \$SCRATCH)" >&2
+if [[ "${FAST_SCRATCH_NAMED}" != 1 && "${ALLOW_SLOW_SCRATCH:-0}" != 1 ]]; then
+    echo "FAIL: no system names fast_scratch, so weights would land on \$SCRATCH (${SCRATCH}); submit with" \
+        "hpcagent-bench job submit on a system that names it (ALLOW_SLOW_SCRATCH=1 to accept \$SCRATCH)" >&2
     exit 1
 fi
 
 # Every model the experiment serves. Weights are ~1.5 TB in total, so the default is the full set
 # only because a partial one is the thing that bites six hours into an experiment.
-MODELS="${MODELS:-moonshotai/Kimi-K2.7-Code zai-org/GLM-5.3 Qwen/Qwen3.8-27B openai/gpt-oss-120b}"
+MODELS="${MODELS:-moonshotai/Kimi-K2.7-Code Qwen/Qwen3.8-27B openai/gpt-oss-120b}"
 
 STRIPE_SIZE_BYTES="$(numfmt --from=iec "${WEIGHTS_STRIPE_SIZE}")"
 MIN_BLOB_BYTES="${MIN_BLOB_BYTES:-1073741824}"   # only wide-stripe what is worth striping
@@ -115,9 +92,7 @@ for repo in ${MODELS}; do
     echo "=== ${repo}"
     total=0; narrow=0; fixed=0; still=0
 
-    # `while read` fed by process substitution, NOT xargs: xargs takes its file list from stdin,
-    # so the </dev/null that lfs needs would feed xargs an empty list -- it then migrates nothing,
-    # prints done in the same second, and exits 0.
+    # Use process substitution, not xargs: lfs needs stdin from /dev/null, which would starve xargs.
     while read -r blob; do
         total=$((total + 1))
         # Digits only, then the last: lfs getstripe prints a TRAILING BLANK LINE (a bare tail -1 reads "" and every

@@ -1,14 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Negative CONSTANT index ``a[-k]`` -> explicit ``a[N-k]`` for the C / C++ ABI.
-
-numpy (and fortran / numba) wrap a negative index from the end
-(``a[-1]`` is the last element), but C has no negative indexing -- ``a[-1]``
-underflows the pointer and reads garbage. The C emitter therefore normalizes a
-negative constant index against the array's known dimension size, at both read
-and write positions. A negative SLICE bound (``a[:-1]``) is a different construct
-and is left to the slice lowering (it already works).
-"""
+"""Negative CONSTANT index ``a[-k]`` -> explicit ``a[N-k]`` for the C / C++ ABI."""
 
 import numpy as np
 import pytest
@@ -18,20 +10,11 @@ from tests.translators.op_oracle import all_ok, parse_source, run_op
 ALL = ("c", "cpp", "fortran", "numba")
 
 
-# negative_literal_offset: -1 is a UnaryOp, not a Constant                   #
-
-
-# the C emit turns ``a[-1]`` into ``a[N - 1]`` (no literal ``[-1]``)          #
-
-
 def emit_c_(src: str, inputs: list[str], shapes: dict[str, str], syms: dict[str, int]) -> str:
     from hpcagent_bench.translators.numpyto_c.emit import emit_c
     from hpcagent_bench.translators.numpyto_common.lowering import lower
 
     return emit_c(lower(parse_source(src, "f", inputs, [], shapes, syms)), fn_name="f")
-
-
-# numerical: bit-exact vs numpy across every backend                          #
 
 
 @pytest.mark.parametrize(

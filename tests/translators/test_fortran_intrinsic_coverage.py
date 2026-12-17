@@ -1,24 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Coverage ratchet: every numpy op Fortran HAS an intrinsic for must reach it.
-
-Fortran's intrinsics are the compiler's own -- vectorized, and self-documenting where a loop nest is
-anonymous. The default lowering expands a numpy call to loops for EVERY backend, which is the only
-choice C has and throws the intrinsic away in Fortran. This file is the standing list of which ops
-have crossed over and which have not.
-
-``KNOWN_NOT_YET_INTRINSIC`` is the backlog, and every entry carries the REASON it is still a loop.
-Two kinds live in it and they are not the same:
-
-* a semantics disagreement -- ``MAXVAL`` does not propagate NaN where ``np.max`` does. These are not
-  backlog at all; emitting the intrinsic would be a wrong answer. Removing such an entry requires a
-  NaN-faithful spelling, not just a claim.
-* a missing rendering -- nothing is wrong, the work is simply not done.
-
-The dict may only SHRINK. An op that starts reaching its intrinsic and is still listed fails here,
-so the list cannot rot into a description of the past.
-"""
+"""Coverage ratchet: every numpy op Fortran HAS an intrinsic for must reach it."""
 
 from hpcagent_bench.translators.numpyto_common.lowering import lower
 from hpcagent_bench.translators.numpyto_fortran.emit import emit_fortran
@@ -28,8 +11,7 @@ from tests.translators import op_oracle as oo
 A2 = ({"a": "(N, M)", "out": "(N,)"}, {"N": 6, "M": 4})
 V1 = ({"v": "(N,)", "out": "(N,)"}, {"N": 6})
 
-#: op -> why it is not an intrinsic yet. EMPTY is the goal; an entry is a claim about Fortran or
-#: about this backend, not a shrug.
+#: op -> why it is not an intrinsic yet.
 KNOWN_NOT_YET_INTRINSIC = {
     "max": "MAXVAL does not propagate NaN; np.max does. Needs a NaN-faithful spelling, not a claim.",
     "min": "MINVAL does not propagate NaN; np.min does.",
@@ -45,9 +27,12 @@ KNOWN_NOT_YET_INTRINSIC = {
     "where": "MERGE is rendered, but the claim only fires when both branches are float Names.",
     "ceil": "Fortran CEILING returns INTEGER; numpy ceil returns a float, so it needs a REAL() wrap.",
     "floor": (
-        "Fortran FLOOR returns INTEGER and overflows past the integer kind; numpy floor returns a float "
-        "and never does, so floor is spelled by the AINT adjust (numpyto_fortran/emit.py), not FLOOR."
+        "Fortran FLOOR returns INTEGER: an inf, a NaN or |x| >= 2**63 has no INTEGER floor, where np.floor returns "
+        "the float itself. Spelled by the AINT adjust (numpyto_fortran/emit.py), which needs no guard."
     ),
+    "all": "Lowered to a flag loop with an early clear; ALL over the mask array is not wired.",
+    "any": "Lowered to a flag loop with an early set; ANY over the mask array is not wired.",
+    "transpose": "Lowered to a copy nest into a temporary; TRANSPOSE is not wired.",
     "matmul": "MATMUL; lowering loop-lowers @ uniformly for every backend.",
     "tensordot": "MATMUL after RESHAPE where the axes pair up.",
     "moveaxis": "Lowers to loops for every backend now; the Fortran RESHAPE form is not wired.",
@@ -131,7 +116,9 @@ def reaches_intrinsic(name: str) -> bool:
         text = emitted(body, spec)
     except NotImplementedError:
         return False
-    return (want + "(") in text.upper()
+    # Code only: the emitter's provenance comments (``!
+    code = "\n".join(line.split("!", 1)[0] for line in text.splitlines())
+    return (want + "(") in code.upper()
 
 
 def test_every_covered_op_still_reaches_its_intrinsic() -> None:
@@ -144,9 +131,6 @@ def test_every_covered_op_still_reaches_its_intrinsic() -> None:
 
 
 def test_the_backlog_only_shrinks() -> None:
-    """An op that reaches its intrinsic must be removed from the backlog.
-
-    Without this the dict silently goes stale, and the next reader trusts it.
-    """
+    """An op that reaches its intrinsic must be removed from the backlog."""
     stale = [n for n in KNOWN_NOT_YET_INTRINSIC if n in CASES and reaches_intrinsic(n)]
     assert not stale, f"reach their intrinsic now and must leave KNOWN_NOT_YET_INTRINSIC: {stale}"

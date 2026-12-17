@@ -11,8 +11,8 @@ from helpers.scripts import render_attribution as ra
 
 
 def test_every_manifest_carries_a_provenance_line_the_registry_resolves() -> None:
-    """A kernel added without a provenance line, or naming a project the registry does not
-    describe, would ship uncredited."""
+    """A kernel added without a provenance line, or naming a project the registry does not describe, would ship
+    uncredited."""
     entries, errors = ra.collect()
     errors += ra.problems(entries, ra.load_registry())
     assert not errors, "\n".join(errors)
@@ -21,8 +21,8 @@ def test_every_manifest_carries_a_provenance_line_the_registry_resolves() -> Non
 
 @pytest.mark.parametrize("path", [ra.CONTRIBUTORS, ra.NOTICE], ids=lambda p: p.name)
 def test_the_rendered_attribution_file_is_in_sync(path: pathlib.Path) -> None:
-    """CONTRIBUTORS.md and NOTICE are derived from the manifests; a stale copy credits the wrong
-    upstreams or drops a license notice."""
+    """CONTRIBUTORS.md and NOTICE are derived from the manifests; a stale copy credits the wrong upstreams or drops a
+    license notice."""
     entries = ra.collect()[0]
     registry = ra.load_registry()
     render = ra.render_contributors if path == ra.CONTRIBUTORS else ra.render_notice

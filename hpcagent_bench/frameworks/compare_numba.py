@@ -1,9 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Fast threaded Numba path for host float32/float64 array comparison (:func:`hpcagent_bench.frameworks.utilities.compare_arrays`).
+"""Fast threaded Numba path for host float32/float64 array comparison.
 
-Replaces dozens of chunked NumPy passes over multi-GB arrays with two streaming passes (nonfinite/peak, then band +
-strict-small L2/sign) on the shared :func:`hpcagent_bench.support.counter_rng_numba.pool` threads, allocating zero
+Two zero-allocation streaming passes (nonfinite/peak, then band + strict-small L2/sign) replace dozens of
+chunked NumPy passes over multi-GB arrays, matching :func:`~hpcagent_bench.frameworks.utilities.compare_arrays`.nch.support.counter_rng_numba.pool` threads, allocating zero
 full-size temporaries. Any nonfinite mismatch falls back to :func:`utilities.nonfinite_mismatch` for its message."""
 
 import math

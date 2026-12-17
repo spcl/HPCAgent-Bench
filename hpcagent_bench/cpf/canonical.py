@@ -398,14 +398,12 @@ def canonicalize_for(
     symbols: premises.SymbolFacts = premises.NO_SYMBOL_FACTS,
     stats: dict[str, object] | None = None,
     specialize: bool = True,
-    lift: bool = True,
 ) -> None:
     """Step 3, in place: declare the ``symbols`` facts (other symbols have unknown sign), canonicalize,
     offload on GPU, then finalize. Without the finalize tail the unit renders SEQUENTIAL; finalize rejects a GPU
     graph never offloaded. A ``stats`` dict is filled with canonicalize's record: the stage that settled each loop
     and the seconds spent, in total and inside Z3 and isl. ``specialize=False`` offloads and finalizes without the
-    CPU/GPU specialization passes (dace-extended >= 1.0.6); ``lift`` off skips Stage 2 operator lifting (the E4
-    ablation's no-lift setting)."""
+    CPU/GPU specialization passes (dace-extended >= 1.0.6)."""
     from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
 
@@ -417,8 +415,6 @@ def canonicalize_for(
         target=target.text,
         nonnegative_symbols=sorted(symbols.nonnegative),
         stats=stats,
-        lift=lift,
-        semantic_lifting=lift,
     )
     # Named only when off: a dace-extended before 1.0.6 has no such option and keeps every specialized key working.
     unspecialized: dict[str, bool] = {} if specialize else {"specialize": False}
@@ -494,16 +490,9 @@ def canonical_sdfg(
 def column_key(spec: BenchSpec, impl: pathlib.Path, precision: str, target: Target, cache_root: pathlib.Path) -> str:
     """The canonical entry a dace canon column of ``target`` times ``spec`` from (``DaceFramework.cached_canonical``)
     and the baseline render phase fills ahead of it (:mod:`hpcagent_bench.cluster.render_pool`): the served dace
-    commit's entry when ``cache_root`` holds it, else the installed dace's, the only one a render may publish under."""
-    program = file_sha256(impl)
-    keys = [
-        canonical_key(
-            program,
-            commit,
-            precision,
-            target,
-            premises.key(spec),
-        )
-        for commit in dict.fromkeys((served_dace_commit(), dace_commit()))
-    ]
-    return next((found for found in keys if cpf_cache.read_entry(cache_root, found) is not None), keys[-1])
+    commit's entry. A pin on another dace than the imported one must find its entry in ``cache_root``: this process
+    cannot render it, so a miss raises :func:`pinned_render_refusal`'s reason."""
+    key = canonical_key(file_sha256(impl), served_dace_commit(), precision, target, premises.key(spec))
+    if cpf_cache.read_entry(cache_root, key) is None and (refusal := pinned_render_refusal()):
+        raise RuntimeError(f"{spec.short_name}: no canonical entry {key} in {cache_root}: {refusal}")
+    return key

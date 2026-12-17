@@ -1,13 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A pluto translation unit scopes each NEST on its own merits, not the whole program at once.
-
-pet rejects the entire scop a construct it cannot model lands in, so wrapping the kernel in one
-region costs every loop nest in it whenever a single allocation or zero-fill prologue sits
-anywhere inside. The emitter splits at those statements (``numpyto_c.emit.pluto_scop_regions``) and
-desugars a body-level memset into the affine loop it is (``fill_loop_stmt``), so several scops per
-translation unit is the normal output.
-"""
+"""A pluto translation unit scopes each NEST on its own merits, not the whole program at once."""
 
 import re
 
@@ -113,8 +106,7 @@ def while_kir() -> KernelIR:
 
 
 def test_a_sized_zeros_kernel_keeps_its_allocation_outside_every_region_and_fills_with_a_loop() -> None:
-    """Splitting must not DROP the prologue -- it moves out of the regions, not out of the kernel.
-    A fill adjacent to compute is spelled as the affine nest it is, so it can stay in."""
+    """Splitting must not DROP the prologue -- it moves out of the regions, not out of the kernel."""
     text = emit_pluto(sized_zeros_kir(), fn_name="sz")
     regions = regions_(text)
     assert regions, text
@@ -146,10 +138,7 @@ def test_a_nest_between_two_others_splits_the_kernel_into_several_regions() -> N
 
 
 def test_an_unmodellable_nest_does_not_cost_its_scopable_neighbours() -> None:
-    """Per-NEST, never per-program: the while nest is excluded, the nests around it are still scoped.
-
-    Not the value-dependent clamp: the emitter if-converts it into a ternary and keeps it IN the
-    scop (the test below), so it splits nothing."""
+    """Per-NEST, never per-program: the while nest is excluded, the nests around it are still scoped."""
     text = emit_pluto(while_kir(), fn_name="wl")
     regions = regions_(text)
     assert len(regions) == 2, f"expected the while nest to split, not to swallow, the kernel:\n{text}"
@@ -158,8 +147,6 @@ def test_an_unmodellable_nest_does_not_cost_its_scopable_neighbours() -> None:
 
 
 def test_a_value_dependent_clamp_is_if_converted_and_stays_scoped() -> None:
-    """The clamp's ``if`` becomes a ternary assignment, so its loop is affine and one region holds
-    all three nests -- the whole kernel stays visible to Pluto."""
     text = emit_pluto(clamp_kir(), fn_name="cl")
     regions = regions_(text)
     assert len(regions) == 1, f"expected one region over the whole kernel:\n{text}"
@@ -215,8 +202,6 @@ def test_a_declaration_that_went_out_of_scope_is_not_deduped_against() -> None:
 
 
 def test_every_scop_gets_its_own_block_so_polycc_counters_do_not_collide() -> None:
-    """POLYCC-012: polycc declares ``t1..`` where each scop starts; two scops in one block redeclare
-    them in polycc's own re-parse (gem: 'redefinition of t1', rc 1)."""
     src = (
         "void f(int N, double *a) {\n"
         "  #pragma scop\n  for (int i = 0; i < N; ++i) a[i] = 0;\n  #pragma endscop\n"

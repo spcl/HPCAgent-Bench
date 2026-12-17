@@ -33,34 +33,18 @@ __all__ = [
 
 
 class BooleanMaskRewriter(ast.NodeTransformer):
-    """Lower ``arr[mask_expr] = value`` / ``arr[mask_expr] op= value``
-    into a per-element loop with a conditional guard.
+    """Lower ``arr[mask_expr] (=|op=) value`` into a per-element loop with a conditional guard.
 
-    Three shapes recognised on the LHS index expression:
-
-    * A ``Compare`` whose left side is the LHS array (or any operand
-      with the LHS array's shape) -- ``stddev[stddev <= 0.1] = 1.0``.
-    * A ``BoolOp`` over per-element comparisons.
-    * A bare ``Name`` referencing a previously-computed boolean array
-      of the LHS array's shape (mandelbrot ``Z[I] = ...`` where ``I``
-      came from ``np.less(abs(Z), horizon)``).
-
-    The rewritten form is a per-element loop nest over the LHS array's
-    shape; the ``if`` body holds the original assignment with the LHS
-    array indexed at the iter vars and the RHS scalarised at the same
-    iters (so ``Z[I] = Z[I]**2 + C[I]`` becomes
-    ``for i: if I[i]: Z[i] = Z[i]**2 + C[i]``).
+    Recognises a Compare on the array, a BoolOp of comparisons, or a bare Name of a previously
+    computed boolean array. The RHS is scalarised at the loop iters.
     """
 
     __slots__ = ("bool_names", "shape_table")
 
     def __init__(self, shape_table: dict[str, tuple[str, ...]], bool_names: set[str]) -> None:
         self.shape_table = shape_table
-        #: Names :func:`collect_bool_names` proved boolean. A bare ``Name`` index is a mask ONLY
-        #: if it is in here: shape equality alone cannot tell ``arr[mask]`` from ``arr[int_idx]``,
-        #: and an index array whose declared shape happens to match the target then lowers to
-        #: ``if (idx[i])`` -- reading values as truth at the wrong positions, and off the end of
-        #: the buffer whenever the declared shape is an upper bound (lulesh's symmX/Y/Z).
+        #: Names :func:`collect_bool_names` proved boolean. A bare Name index is a mask ONLY if in
+        #: here (shape equality cannot distinguish a mask from an index array whose shape matches).
         self.bool_names = bool_names
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
@@ -139,14 +123,9 @@ class BooleanMaskRewriter(ast.NodeTransformer):
         return found, tup.elts[found]
 
     def leading_mask_rank(self, expr: ast.expr, lhs_shape: tuple[str, ...], lhs_name: str) -> int | None:
-        """``A[m] = v`` where ``m`` ranks BELOW ``A`` -- numpy consumes the LEADING axes and leaves
-        the rest whole, so ``A[m]`` on a rank-2 ``A`` means ``A[m, :]``.
-
-        Returns the mask's rank, or ``None``. cp2k_density_matrix_trs4's
-        ``c_blocks[block_norm_sq < eps_sq] = 0.0`` is the live case: a rank-1 norm test zeroing
-        whole rows of a (nblocks, bs * bs) buffer. Checked against the leading axes only -- against
-        the WHOLE shape it failed, fell to the integer-gather path and was refused as
-        "a boolean here is a MASK, not a gather"."""
+        """``A[m] = v`` where ``m`` ranks below ``A``: numpy consumes the leading axes. Returns the
+        mask's rank or ``None``.
+        """
         for rank in range(1, len(lhs_shape)):
             if self.is_mask_expr(expr, tuple(lhs_shape[:rank]), lhs_name):
                 return rank
@@ -157,10 +136,8 @@ class BooleanMaskRewriter(ast.NodeTransformer):
         ``lhs_shape``. Conservative: only the recognised shapes."""
 
         def array_shaped(e: ast.expr) -> bool:
-            # A bare Name fast-path, then any array-valued EXPRESSION whose
-            # iteration extent has the LHS rank: ``abs(Z) < horizon`` (the
-            # operand is a Call wrapping the array, not a bare Name) is a valid
-            # mask, as is ``N_out == 0`` (mandelbrot2 ``&``-combined masks).
+            # A bare Name fast-path, then any array-valued EXPRESSION with the LHS rank is a valid
+            # mask (``abs(Z) < horizon``, ``N_out == 0``).
             if isinstance(e, ast.Name):
                 shape = self.shape_table.get(e.id)
                 return bool(shape) and tuple(shape or ()) == tuple(lhs_shape)
@@ -205,14 +182,8 @@ def mask_names_(mask_expr: ast.expr) -> set[str]:
 
 
 def strip_mask_subscripts(expr: ast.expr, mask_names: set[str], mask_expr: ast.expr | None = None) -> ast.expr:
-    """Recursively replace ``arr[name]`` (where ``name`` is one of
-    ``mask_names``) with the bare ``arr`` so the surrounding scalariser
-    can subscript ``arr`` at the per-element iters. The mask itself is
-    pulled out and applied as an ``if`` guard upstream.
-
-    Also strips ``arr[<mask_expr>]`` reads on the RHS where the slice is
-    the same Compare / BoolOp as the LHS-side mask (the
-    ``inv_r3[inv_r3 > 0] = inv_r3[inv_r3 > 0]**(-1.5)`` self-mask form).
+    """Recursively strip ``arr[mask_name]`` to bare ``arr`` so the scalariser can index it at the
+    iters (mask becomes an upstream guard). Also strips RHS ``arr[<same mask expr>]``.
     """
     mask_src = ast.unparse(mask_expr) if mask_expr is not None else None
 
@@ -237,13 +208,9 @@ def strip_mask_subscripts(expr: ast.expr, mask_names: set[str], mask_expr: ast.e
 
 
 def collect_bool_names(tree: ast.AST, arrays: list[ArrayDesc]) -> set[str]:
-    """Names known to hold a boolean array.
-
-    The conservative criterion that separates ``arr[bool_mask]`` (a masked
-    select) from ``arr[int_idx]`` (an integer gather): only unambiguously
-    boolean producers count, so an integer index array is never misread as a
-    mask. Iterated to a fixed point: the walk is breadth-first, so ``m2 = m & other`` can be met before
-    a nested ``m = a > c``."""
+    """Names known to hold a boolean array: only unambiguous boolean producers, iterated to a
+    fixpoint (so ``m2 = m & other`` before nested ``m = a > c`` is handled).
+    """
     bn: set[str] = {a.name for a in arrays if a.dtype in ("bool", "bool_")}
     bindings = [
         (node.targets[0].id, node.value)
@@ -350,19 +317,9 @@ def reads_before_rebind(stmts: Sequence[ast.stmt], name: str) -> bool:
 
 
 class BooleanMaskReductionRewriter(ast.NodeTransformer):
-    """Peephole: rewrite ``tmp = arr[mask]; X = np.<reduction>(tmp)``
-    into a single masked-iteration form that skips materialising the
-    compacted view.
-
-    Recognises ``np.mean`` / ``np.sum`` / ``np.max`` / ``np.min``.
-    For ``mean`` the masked iteration tracks both sum and count;
-    for ``sum`` only the sum is needed; for ``max``/``min`` the
-    accumulator tracks the running extreme.
-
-    Required because boolean fancy indexing (``arr[bool_mask]``)
-    produces a dynamic-length compacted view that NumpyToC has no
-    materialised representation for. By fusing the consumer into the
-    same loop we avoid the dynamic shape.
+    """Peephole: rewrite ``tmp = arr[mask]; X = np.<reduction>(tmp)`` (mean/sum/max/min) into one
+    masked loop, avoiding the dynamic-length compacted view boolean fancy indexing would
+    require. Mean tracks sum and count; max/min track the running extreme.
     """
 
     __slots__ = ("bool_names", "shape_table")
@@ -379,11 +336,8 @@ class BooleanMaskReductionRewriter(ast.NodeTransformer):
         i = 0
         while i < len(stmts):
             stmt = stmts[i]
-            # Inline single-statement form ``X = np.<reduction>(arr[mask])``
-            # (X a Name or Subscript LHS): the masked select is nested directly
-            # in the reduction call rather than bound to a temp. Gate on a
-            # KNOWN-boolean mask so an integer gather ``np.sum(a[idx])`` is left
-            # for the gather materialiser instead of becoming a masked loop.
+            # Inline single-statement form ``X = np.<reduction>(arr[mask])``: gate on a known-boolean
+            # mask so an integer gather is left for the gather materialiser.
             inline = self.inline_masked_reduction(stmt)
             if inline is not None:
                 arr, mask, op, tgt = inline
@@ -399,11 +353,8 @@ class BooleanMaskReductionRewriter(ast.NodeTransformer):
                     out.extend(replacement)
                     i += 1
                     continue
-            # ``Name = Subscript(Name(arr), Name(mask))`` followed by
-            # ``Name2 = np.<reduction>(Name)``. Gated on a KNOWN-boolean mask
-            # (like the inline form) so an integer-index gather ``t = a[idx];
-            # s = t.sum()`` is left for the gather materialiser, not mis-lowered
-            # into a mask-guarded accumulate loop.
+            # ``Name = arr[mask]`` then ``Name2 = np.<reduction>(Name)``, gated on a known-boolean mask
+            # (an integer-index gather stays for the gather materialiser).
             if (
                 isinstance(stmt, ast.Assign)
                 and len(stmt.targets) == 1
@@ -442,11 +393,8 @@ class BooleanMaskReductionRewriter(ast.NodeTransformer):
         return out
 
     def emit_consumer(self, stmt: ast.stmt, arr: str | ast.expr, mask: str, op: str, seq: int) -> list[ast.stmt] | None:
-        """Emit one masked reduction for consumer ``stmt``, keeping its LHS and any cast wrapper.
-
-        A bare ``Name = np.min(tmp)`` computes straight into the target; anything else
-        (``res[i] = tmp.mean()``, ``jmin = int(np.min(tmp))``) computes into a scratch that the
-        original expression then consumes, so an int cast still truncates where numpy did.
+        """Emit one masked reduction for consumer ``stmt`` keeping its LHS/cast wrapper: a bare Name target
+        computes directly; other forms compute into a scratch consumed by the original expression.
         """
         assert isinstance(stmt, ast.Assign)
         tgt = stmt.targets[0]
@@ -465,13 +413,9 @@ class BooleanMaskReductionRewriter(ast.NodeTransformer):
         return [*list(emitted), tail]
 
     def masked_source(self, arr: str | ast.expr, mask: str) -> tuple[Callable[[ast.expr], ast.expr], ast.expr] | None:
-        """Element-load builder and iteration extent for a masked select's source.
-
-        ``arr`` is either an array Name or a basic-indexed VIEW of one
-        (``egrp_pairs[1, :max_pairs, eg][match]``). A view has exactly one kept axis -- the one the
-        mask runs over -- so the load rebases the loop index onto it with the same
-        ``start + step*i`` algebra :func:`compose_kept_axis` uses. Returns ``None`` when the
-        source is neither shape.
+        """Element-load builder and iteration extent for a masked select's source, which is an array
+        Name or a basic-indexed view with one kept axis (loads rebased ``start + step*i``). ``None``
+        otherwise.
         """
         if isinstance(arr, str):
             shape = self.shape_table.get(arr) or self.shape_table.get(mask)
@@ -512,12 +456,9 @@ class BooleanMaskReductionRewriter(ast.NodeTransformer):
         return load, n_expr
 
     def inline_masked_reduction(self, stmt: ast.stmt) -> tuple[str, str, str, ast.Name | ast.Subscript] | None:
-        """Detect ``X = np.<reduction>(arr[mask])`` / ``X = arr[mask].<reduction>()``
-        as a single statement with a KNOWN-boolean ``mask``.
-
-        Returns ``(arr, mask, op, target)`` or ``None``. ``target`` is the LHS
-        (a Name or Subscript). The masked select is the sole reduction argument
-        (``np.sum``) or the call receiver (``.sum()``)."""
+        """Detect ``X = np.<reduction>(arr[mask])`` / ``arr[mask].<reduction>()`` with known-boolean
+        mask; returns ``(arr, mask, op, target)`` or None.
+        """
         if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
             return None
         tgt = stmt.targets[0]
@@ -557,16 +498,8 @@ class BooleanMaskReductionRewriter(ast.NodeTransformer):
         return None
 
     def consumer_op(self, stmt: ast.stmt, expected_name: str) -> str | None:
-        """Detect a reduction consumer of ``expected_name`` in ``stmt``.
-
-        Recognises three forms:
-        1. Bare ``Name = np.<reduction>(Name(expected_name))``
-        2. Bare ``Name = Name(expected_name).<reduction>()``
-        3. ``Subscript = ...`` of either form above (treat as Name LHS
-           when the Subscript is on a scalar / bare-Name target).
-
-        Returns the reduction op string ("mean" / "sum" / "max" /
-        "min") and the resolved result Name; else None.
+        """Detect a reduction consumer of ``expected_name`` in ``stmt`` (bare Name, method form, or
+        scalar Subscript form); returns op string and result Name, else None.
         """
         if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
             return None
@@ -633,10 +566,8 @@ class BooleanMaskReductionRewriter(ast.NodeTransformer):
             body = [ast.AugAssign(target=store_(res_name), op=ast.Add(), value=arr_load)]
             out.append(range_for(i_name, [n_expr], [ast.If(test=mask_load, body=body, orelse=[])]))
         elif op in {"max", "min"}:
-            # The FIRST masked hit seeds the accumulator; subsequent hits
-            # compare and update. Seeding from ``arr[0]`` unconditionally would
-            # be wrong when index 0 is masked out and more extreme than every
-            # masked value -- so a ``seen`` flag guards the seed instead.
+            # The FIRST masked hit seeds the accumulator (a ``seen`` flag guards it); seeding from
+            # ``arr[0]`` would be wrong when index 0 is masked out and more extreme.
             cmp = ast.Gt() if op == "max" else ast.Lt()
             out.append(ast.Assign(targets=[store_(res_name)], value=load(ast.Constant(value=0))))
             out.append(ast.Assign(targets=[store_(cnt_name)], value=ast.Constant(value=0)))

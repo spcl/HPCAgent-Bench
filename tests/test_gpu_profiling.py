@@ -33,19 +33,15 @@ from hpcagent_bench.harness.task import Task
 
 
 def gpu_submission(language: str) -> Submission:
-    """A well-formed GPU delivery: the host C-ABI entry AND the device TU carrying the kernels.
-
-    ``Submission`` refuses a GPU submission that arrives as one translation unit, so a fixture that
-    sends only ``source`` never reaches the route under test -- it fails in the envelope."""
+    """A well-formed GPU delivery: the host C-ABI entry AND the device TU carrying the kernels. ``Submission``
+    refuses a GPU submission that arrives as one translation unit."""
     return Submission(
         language=language, source='extern "C" void gemm_fp64(void) {}', device_source="__global__ void k(){}"
     )
 
 
-#: One `nsys stats --format csv --output -` stdout carrying all four reports, in the shape nsys
-#: 2024.x emits: a progress line, then a `** Title (report_id):` banner per report. Two kernels,
-#: two transfer directions, and a trace whose first row is a memcpy (no grid dimensions) -- the row
-#: that must NOT be read as a launch.
+#: One `nsys stats --format csv --output -` stdout carrying all four reports, in the shape nsys 2024.x emits: a progress
+#: line, then a `** Title (report_id):` banner per report.
 NSYS_STATS = """Processing [gpu-profile.sqlite] with [/opt/nvidia/reports/cuda_gpu_kern_sum.py]...
 
  ** CUDA GPU Kernel Summary (cuda_gpu_kern_sum):
@@ -79,9 +75,8 @@ Bytes (MB),Throughput (MBps),SrcMemKd,DstMemKd,Device,Ctx,Strm,Name
 960000,56512,103,32,1,1,100,1,1,24,0.000,0.000,,,,,NVIDIA A100 (0),1,7,"scale_kernel(double *, int)"
 """
 
-#: One `rocprofv3 --kernel-trace --memory-copy-trace --stats --output-format csv` output set, in
-#: the shape ROCm 6.x writes it: one CSV per report rather than nsys's banner-separated stream.
-#: Deliberately the SAME workload as NSYS_STATS, so the two readers can be compared row for row.
+#: One `rocprofv3 --kernel-trace --memory-copy-trace --stats --output-format csv` output set, in the shape ROCm 6.x
+#: writes it: one CSV per report rather than nsys's banner-separated stream.
 ROCPROF_CSVS = {
     gpu_profiling.KERNEL_STATS_CSV: '"Name","Calls","TotalDurationNs","AverageNs","Percentage","MinNs","MaxNs","StdDev"\n'
     '"gemm_fp64_kernel(double*, double*, int)",24,10650240,443760.0,88.70,441120,449280,2048.5\n'
@@ -106,10 +101,8 @@ ROCPROF_CSVS = {
     '1,1,"GPU",0,1216,8,64,64,8,304,"gfx942","AMD Instinct MI300X"\n',
 }
 
-#: The SAME kernel trace as rocprofiler-sdk wrote it BEFORE 1.1.0: `Group_Segment_Size` for the LDS
-#: size and no register columns at all. Kept as its own fixture because the reader has to satisfy
-#: both generations at once -- pinning only the current spelling is what turned a 1 KB workgroup
-#: into `0.0 B` on whichever install was not the one this was written against.
+#: The SAME kernel trace as rocprofiler-sdk wrote it BEFORE 1.1.0: `Group_Segment_Size` for the LDS size and no register
+#: columns at all.
 LEGACY_KERNEL_TRACE = (
     '"Kind","Agent_Id","Queue_Id","Kernel_Id","Kernel_Name","Correlation_Id","Start_Timestamp",'
     '"End_Timestamp","Private_Segment_Size","Group_Segment_Size","Workgroup_Size_X","Workgroup_Size_Y",'
@@ -117,16 +110,16 @@ LEGACY_KERNEL_TRACE = (
     '"KERNEL_DISPATCH",2,1,17,"gemm_fp64_kernel(double*, double*, int)",102,1000,444520,0,1024,256,1,1,16384,64,1\n'
 )
 
-#: A kernel trace with NEITHER LDS spelling -- the case that must read as "not measured". Every
-#: other column is present, so a reader that reports 0 here is reporting a number nothing produced.
+#: A kernel trace with NEITHER LDS spelling -- the case that must read as "not measured". Every other column is present,
+#: so a reader that reports 0 here is reporting a number nothing produced.
 NO_LDS_KERNEL_TRACE = (
     '"Kind","Kernel_Name","Workgroup_Size_X","Workgroup_Size_Y","Workgroup_Size_Z",'
     '"Grid_Size_X","Grid_Size_Y","Grid_Size_Z"\n'
     '"KERNEL_DISPATCH","gemm_fp64_kernel(double*, double*, int)",256,1,1,16384,64,1\n'
 )
 
-#: A stats report with kernel totals and nothing else -- no min/max, no geometry, no memory report.
-#: The fixture that proves an absent column comes back absent.
+#: A stats report with kernel totals and nothing else -- no min/max, no geometry, no memory report. The fixture that
+#: proves an absent column comes back absent.
 TOTALS_ONLY_STATS = (
     '"Name","Calls","TotalDurationNs","AverageNs","Percentage"\n'
     '"gemm_fp64_kernel(double*, double*, int)",24,10650240,443760.0,88.70\n'
@@ -145,8 +138,8 @@ def rocprof_sections() -> dict[str, list[dict[str, str]]]:
 
 
 def write_rocprof(outdir: pathlib.Path, csvs: dict, *, nested: bool = False) -> pathlib.Path:
-    """Lay ROCPROF_CSVS out on disk the way rocprofv3 does -- flat, or under the per-process
-    directory some releases nest their output in."""
+    """Lay ROCPROF_CSVS out on disk the way rocprofv3 does -- flat, or under the per-process directory some releases
+    nest their output in."""
     root = outdir / "hostname" / "4711" if nested else outdir
     root.mkdir(parents=True, exist_ok=True)
     for suffix, text in csvs.items():
@@ -155,16 +148,16 @@ def write_rocprof(outdir: pathlib.Path, csvs: dict, *, nested: bool = False) -> 
 
 
 def test_split_reports_keys_each_csv_by_its_report_id() -> None:
-    """The banner's title is prose that nsys has reworded across releases; the parenthesised id is
-    the contract, so it is what keys the sections."""
+    """The banner's title is prose that nsys has reworded across releases; the parenthesised id is the contract, so
+    it is what keys the sections."""
     found = gpu_profile_stats.split_reports(NSYS_STATS)
     assert list(found) == list(gpu_profiling.REPORTS)
     assert found[gpu_profiling.KERNEL_REPORT].lstrip().startswith("Time (%)")
 
 
 def test_parse_csv_drops_the_lines_nsys_interleaves_with_the_table() -> None:
-    """A 'Processing ...' line read as a header renames every column; a 'SKIPPED' line read as a
-    row becomes a kernel that took no time."""
+    """A 'Processing ...' line read as a header renames every column; a 'SKIPPED' line read as a row becomes a kernel
+    that took no time."""
     assert gpu_profile_stats.parse_csv("Processing [x.sqlite] with [y.py]...\n") == []
     assert gpu_profile_stats.parse_csv("SKIPPED: report.sqlite does not contain CUDA kernel data.\n") == []
     rows = gpu_profile_stats.parse_csv("Processing [x]...\nA,B\n1,2\n")
@@ -191,8 +184,8 @@ def test_kernel_stats_prunes_below_min_percent_but_counts_what_it_dropped() -> N
 
 
 def test_find_locates_a_column_nsys_renamed_between_releases() -> None:
-    """Columns are read by prefix because nsys renamed them (Average -> Avg (ns), Operations ->
-    Count) and carries the unit in the header."""
+    """Columns are read by prefix because nsys renamed them (Average -> Avg (ns), Operations -> Count) and carries
+    the unit in the header."""
     legacy = [
         {
             "Time(%)": "100.0",
@@ -212,8 +205,8 @@ def test_find_locates_a_column_nsys_renamed_between_releases() -> None:
 
 
 def test_memory_stats_join_the_time_report_to_the_size_report() -> None:
-    """Time without volume cannot be turned into a bandwidth, which is the only reading either
-    number supports on its own."""
+    """Time without volume cannot be turned into a bandwidth, which is the only reading either number supports on its
+    own."""
     parsed = sections()
     memory = gpu_profile_stats.memory_stats(
         parsed[gpu_profiling.MEM_TIME_REPORT], parsed[gpu_profiling.MEM_SIZE_REPORT]
@@ -264,8 +257,7 @@ def test_launch_configs_collapse_repeated_launches_of_one_geometry() -> None:
 def test_launch_configs_report_a_column_the_trace_lacks_as_absent_not_zero(
     header: str, cells: str, registers: int | None
 ) -> None:
-    """A trace without Reg/Trd or a SMem column has not measured it. Read as 0, the row says the
-    kernel used no registers or no shared memory; the AMD reader already answers null there."""
+    """A trace without Reg/Trd or a SMem column has not measured it."""
     trace = f'{header}\n{cells},"gemm_fp64_kernel(double *, double *, int)"\n'
     (config,) = gpu_profile_stats.launch_configs(gpu_profile_stats.parse_csv(trace))
     assert (config["blocks"], config["threads_per_block"], config["warps_per_block"]) == (4096, 256, 8)
@@ -278,8 +270,8 @@ def test_launch_configs_report_a_column_the_trace_lacks_as_absent_not_zero(
 def test_nsys_check_names_every_cause_it_can_refuse_for(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each reason the GPU cannot be profiled is a distinct machine-readable cause, and each
-    message names the fix -- an unnamed refusal is what an empty profile already looks like."""
+    """Each reason the GPU cannot be profiled is a distinct machine-readable cause, and each message names the fix --
+    an unnamed refusal is what an empty profile already looks like."""
     with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         gpu_profiling.nsys_check(Language.HIP)
     assert ei.value.cause == "rocprof_unsupported"
@@ -309,8 +301,8 @@ def test_nsys_check_names_every_cause_it_can_refuse_for(
 
 
 def test_record_failure_separates_a_permission_refusal_from_a_broken_install() -> None:
-    """A container that merely lacks a capability otherwise looks identical to a missing tool, and
-    only one of the two is the operator's to fix."""
+    """A container that merely lacks a capability otherwise looks identical to a missing tool, and only one of the
+    two is the operator's to fix."""
     denied = gpu_profiling.record_failure(
         completed(1, stderr="Insufficient permissions to collect GPU metrics (ERR_NVGPUCTRPERM)")
     )
@@ -333,8 +325,8 @@ def test_record_failure_separates_a_permission_refusal_from_a_broken_install() -
 def test_nsys_stats_names_the_upgrade_when_no_known_report_came_back(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, stdout: str, stderr: str, upgrade_hint: bool
 ) -> None:
-    """An nsys too old to know these report names returns nothing, which must not be read as a run
-    that launched nothing."""
+    """An nsys too old to know these report names returns nothing, which must not be read as a run that launched
+    nothing."""
     monkeypatch.setattr(gpu_profiling, "nsys_check", lambda _lang: "/usr/bin/nsys")
     monkeypatch.setattr(gpu_profiling.subprocess, "run", lambda *a, **k: completed(1, stdout=stdout, stderr=stderr))
     with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
@@ -364,8 +356,8 @@ def test_nsys_stats_asks_for_the_documented_reports(tmp_path: pathlib.Path, monk
 def test_nsys_record_traces_cuda_without_turning_on_cpu_sampling(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """CPU sampling answers the host path's question and needs perf_event_paranoid <= 2; leaving it
-    on would make a GPU profile fail for a host reason."""
+    """CPU sampling answers the host path's question and needs perf_event_paranoid <= 2; leaving it on would make a
+    GPU profile fail for a host reason."""
     seen = {}
     monkeypatch.setattr(gpu_profiling, "nsys_check", lambda _lang: "/usr/bin/nsys")
     monkeypatch.setattr(gpu_profiling, "run_command", lambda cmd, **k: seen.update(cmd=cmd, kw=k))
@@ -379,8 +371,8 @@ def test_nsys_record_traces_cuda_without_turning_on_cpu_sampling(
 
 
 def test_every_raised_cause_is_declared() -> None:
-    """CAUSES is what the endpoint contract and the agent docs quote; a cause raised but not listed
-    is a 503 nobody can look up. The compute profilers raise the same exception from their own module."""
+    """CAUSES is what the endpoint contract and the agent docs quote; a cause raised but not listed is a 503 nobody
+    can look up. The compute profilers raise the same exception from their own module."""
     from hpcagent_bench.harness import compute_profiling
 
     source = "".join(
@@ -443,12 +435,8 @@ def test_render_report_shows_the_device_host_split_and_the_geometry() -> None:
 
 
 def test_measurement_request_takes_the_residency_from_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
-    """One request schema for both profilers -- and ``device`` comes from the TASK's residency, so a
-    device-resident submission is not silently measured down the host path.
-
-    The host half is a host LANGUAGE, not a host-residency cuda task: a GPU language derives device
-    residency in ``Task.__post_init__``, so ``(cuda, host)`` cannot be constructed -- the same guarantee
-    one layer earlier, pinned here as the first assertion."""
+    """One request schema for both profilers -- and ``device`` comes from the TASK's residency, so a device-resident
+    submission is not silently measured down the host path."""
     from hpcagent_bench.spec import BenchSpec
     from hpcagent_bench.support.bindings.contract import binding_from_spec
 
@@ -487,10 +475,8 @@ def test_measurement_request_takes_the_residency_from_the_task(monkeypatch: pyte
 
 
 def test_run_workload_honours_the_requested_residency(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The request also carries no ``threads`` key here -- the shape a request written before that
-    field existed, or one built by hand, takes. A ``KeyError`` there would fail every graded run
-    that predates the field; the grading contract reads its absence as "every core of the slot",
-    so the child must see ``None``, not a crash."""
+    """The request also carries no ``threads`` key here -- the shape a request written before that field existed, or
+    one built by hand, takes."""
     seen = {}
     monkeypatch.setattr(profile_request, "data_seeded", lambda *a, **k: {})
     monkeypatch.setattr(
@@ -532,9 +518,8 @@ def test_profile_endpoint_routes_a_cuda_submission_to_nsys(
     cause: str,
     tool: str,
 ) -> None:
-    """A host without the vendor profiler answers 503 + cause naming the tool it wants -- never an empty
-    (or host-path) profile. The dispatch is the LANGUAGE, so a cuda submission does not fall through to
-    perf or rocprof, and a hip submission is not answered with an nsys cause."""
+    """A host without the vendor profiler answers 503 + cause naming the tool it wants -- never an empty (or
+    host-path) profile. The dispatch is the LANGUAGE."""
     monkeypatch.setattr(gpu_profiling.shutil, "which", lambda _name: None)
     _srv, url = make_judge(ServiceConfig())
     with pytest.raises(urllib.error.HTTPError) as ei:
@@ -548,8 +533,8 @@ def test_profile_endpoint_routes_a_cuda_submission_to_nsys(
 def test_profile_endpoint_refuses_amd_host_counters_by_the_amd_tool_name(
     make_judge: Callable[..., tuple[ThreadingHTTPServer, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The counters refusal must name the tool that WOULD answer on THIS vendor; sending an AMD
-    user to ncu is a dead end dressed as a fix."""
+    """The counters refusal must name the tool that WOULD answer on THIS vendor; sending an AMD user to ncu is a dead
+    end dressed as a fix."""
     monkeypatch.setattr(gpu_profiling.shutil, "which", lambda name: f"/opt/rocm/bin/{name}")
     _srv, url = make_judge(ServiceConfig())
     with pytest.raises(urllib.error.HTTPError) as ei:
@@ -563,8 +548,8 @@ def test_profile_endpoint_refuses_amd_host_counters_by_the_amd_tool_name(
 def test_profile_endpoint_refuses_host_counters_for_a_device_kernel(
     make_judge: Callable[..., tuple[ThreadingHTTPServer, str]],
 ) -> None:
-    """PAPI counts host CPU events; returning them under a GPU profile would answer a question
-    nobody asked with numbers that look like the ones they did."""
+    """PAPI counts host CPU events; returning them under a GPU profile would answer a question nobody asked with
+    numbers that look like the ones they did."""
     _srv, url = make_judge(ServiceConfig())
     with pytest.raises(urllib.error.HTTPError) as ei:
         tools.JudgeClient(url).profile(gpu_submission("cuda"), "gemm", counters=True)
@@ -586,8 +571,8 @@ def test_profile_endpoint_rejects_an_impossible_residency(
     assert ei.value.code == 400
 
 
-#: rocminfo names the CPU as an agent too, so an agent list is not by itself a GPU. The ISA line
-#: repeats the name, which is why the reader dedupes.
+#: rocminfo names the CPU as an agent too, so an agent list is not by itself a GPU. The ISA line repeats the name, which
+#: is why the reader dedupes.
 ROCMINFO_GPU = """Agent 1
 *******
   Name:                    AMD EPYC 9654 96-Core Processor
@@ -611,8 +596,8 @@ ROCMINFO_CPU_ONLY = """Agent 1
 
 
 def which_map(names: tuple[str, ...]) -> Callable[[str], str | None]:
-    """``shutil.which`` restricted to ``names`` -- these tests are about which binary is probed
-    for, and in what order."""
+    """``shutil.which`` restricted to ``names`` -- these tests are about which binary is probed for, and in what
+    order."""
     return lambda name: f"/opt/rocm/bin/{name}" if name in names else None
 
 
@@ -623,9 +608,9 @@ def deny_kfd(monkeypatch: pytest.MonkeyPatch, kfd: pathlib.Path, allowed: bool) 
 
 
 def test_kernel_stats_read_rocprofv3_columns_into_exactly_the_nsys_rows() -> None:
-    """The point of sharing the reader: the two tools spell the same seven quantities differently
-    (Calls/Instances, TotalDurationNs/Total Time (ns), Percentage/Time (%)), and the /profile row
-    must not be able to tell which one measured it."""
+    """The point of sharing the reader: the two tools spell the same seven quantities differently (Calls/Instances,
+    TotalDurationNs/Total Time (ns), Percentage/Time (%)), and the /profile row must not be able to tell which one
+    measured it."""
     amd, omitted = gpu_profile_stats.kernel_stats(rocprof_sections()[gpu_profiling.KERNEL_STATS_CSV])
     nvidia = gpu_profile_stats.kernel_stats(sections()[gpu_profiling.KERNEL_REPORT])[0]
     assert omitted == 0
@@ -643,8 +628,8 @@ def test_kernel_stats_read_rocprofv3_columns_into_exactly_the_nsys_rows() -> Non
 
 
 def test_memory_stats_read_rocprofs_underscored_operation_names() -> None:
-    """rocprof spells a copy MEMORY_COPY_HOST_TO_DEVICE where nsys spells it Host-to-Device; both
-    must land in the same h2d row or 'how much did I move each way' is unanswerable across vendors."""
+    """rocprof spells a copy MEMORY_COPY_HOST_TO_DEVICE where nsys spells it Host-to-Device; both must land in the
+    same h2d row or 'how much did I move each way' is unanswerable across vendors."""
     memory = gpu_profile_stats.memory_stats(rocprof_sections()[gpu_profiling.MEMORY_STATS_CSV], [])
     assert [m["direction"] for m in memory] == ["h2d", "d2h"]
     assert (memory[0]["count"], memory[0]["total_ns"], memory[0]["mean_ns"]) == (48, 2411520, 50240.0)
@@ -654,8 +639,8 @@ def test_memory_stats_read_rocprofs_underscored_operation_names() -> None:
 
 
 def test_rocprof_launch_configs_divide_the_hsa_grid_into_blocks() -> None:
-    """HSA counts a grid in WORK-ITEMS, CUDA in BLOCKS. Passing Grid_Size_X through would report
-    16384 blocks where the dispatch had 64 -- a 256x error that reads as a real geometry."""
+    """HSA counts a grid in WORK-ITEMS, CUDA in BLOCKS. Passing Grid_Size_X through would report 16384 blocks where
+    the dispatch had 64 -- a 256x error that reads as a real geometry."""
     parsed = rocprof_sections()
     configs = gpu_profile_stats.rocprof_launch_configs(
         parsed[gpu_profiling.KERNEL_TRACE_CSV], gpu_profile_stats.wavefront_size(parsed[gpu_profiling.AGENT_INFO_CSV])
@@ -678,8 +663,8 @@ def test_rocprof_launch_configs_divide_the_hsa_grid_into_blocks() -> None:
 
 
 def test_rocprof_launch_configs_report_what_the_trace_never_carries_as_absent() -> None:
-    """Without an agent report the wavefront width is unknown, so it comes back null rather than
-    being guessed. What the trace DOES carry is reported alongside it."""
+    """Without an agent report the wavefront width is unknown, so it comes back null rather than being guessed. What
+    the trace DOES carry is reported alongside it."""
     parsed = rocprof_sections()
     configs = gpu_profile_stats.rocprof_launch_configs(parsed[gpu_profiling.KERNEL_TRACE_CSV], None)
     assert configs[0]["warps_per_block"] is None, "an unknown wavefront width must not be guessed at 32 or 64"
@@ -687,8 +672,7 @@ def test_rocprof_launch_configs_report_what_the_trace_never_carries_as_absent() 
 
 
 def test_rocprof_launch_configs_read_lds_under_either_column_spelling() -> None:
-    """rocprofiler-sdk renamed `Group_Segment_Size` to `LDS_Block_Size`. A reader pinned to one
-    spelling reads the other generation's 1 KB workgroup as 0 B -- a budget it says is free."""
+    """rocprofiler-sdk renamed `Group_Segment_Size` to `LDS_Block_Size`."""
     modern = gpu_profile_stats.rocprof_launch_configs(rocprof_sections()[gpu_profiling.KERNEL_TRACE_CSV], 64)
     legacy = gpu_profile_stats.rocprof_launch_configs(gpu_profile_stats.parse_csv(LEGACY_KERNEL_TRACE), 64)
     assert (modern[0]["shared_memory"], modern[0]["shared_memory_unit"]) == (1024, "B")
@@ -703,9 +687,8 @@ def test_rocprof_launch_configs_read_lds_under_either_column_spelling() -> None:
 def test_rocprof_check_names_every_cause_it_can_refuse_for(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Four things must hold and each has its own fix, so each has its own machine-readable cause:
-    a profiler, a GPU, the right to open it, and a runtime to enumerate it with. Overloading
-    rocprof_unsupported for all four would send every operator to the same wrong page."""
+    """Four things must hold and each has its own fix, so each has its own machine-readable cause: a profiler, a GPU,
+    the right to open it, and a runtime to enumerate it with."""
     kfd = tmp_path / "kfd"
     monkeypatch.setattr(gpu_profiling, "KFD_DEVICE", kfd)
     monkeypatch.setattr(gpu_profiling, "rocm_agents", lambda *a, **k: ["gfx942"])
@@ -779,8 +762,8 @@ def test_rocprof_command_asks_rocprofv3_for_every_report_as_csv(tmp_path: pathli
 
 
 def test_rocprof_reports_find_the_csvs_even_when_v3_nests_them(tmp_path: pathlib.Path) -> None:
-    """rocprofv3 writes flat in some releases and under <hostname>/<pid> in others. A glob that
-    assumed one would report a successful trace as a run that launched nothing."""
+    """rocprofv3 writes flat in some releases and under <hostname>/<pid> in others. A glob that assumed one would
+    report a successful trace as a run that launched nothing."""
     write_rocprof(tmp_path, ROCPROF_CSVS, nested=True)
     reports = gpu_profiling.rocprof_reports(tmp_path, tool="rocprofv3", proc=completed(0))
     assert list(reports) == list(gpu_profiling.ROCPROF_REPORTS)
@@ -789,8 +772,8 @@ def test_rocprof_reports_find_the_csvs_even_when_v3_nests_them(tmp_path: pathlib
 
 
 def test_rocprof_reports_name_which_kind_of_nothing_came_back(tmp_path: pathlib.Path) -> None:
-    """Three different silences: the device was refused, the tool died, or the tool ran and wrote
-    no report. They have three different fixes, so they get three different causes."""
+    """Three different silences: the device was refused, the tool died, or the tool ran and wrote no report. They
+    have three different fixes, so they get three different causes."""
     denied = gpu_profiling.rocprof_reports
     with pytest.raises(gpu_profile_stats.GpuProfilerUnavailable) as ei:
         denied(tmp_path, tool="rocprofv3", proc=completed(1, stderr="rocr: unable to open /dev/kfd: Permission denied"))
@@ -809,8 +792,8 @@ def test_rocprof_reports_name_which_kind_of_nothing_came_back(tmp_path: pathlib.
 
 
 def test_render_report_marks_the_amd_fields_that_have_no_counterpart() -> None:
-    """An absent field printed as 0 reads as a kernel using no registers; printed as None it reads
-    as a bug. It is '--', and the note says which tool would answer."""
+    """An absent field printed as 0 reads as a kernel using no registers; printed as None it reads as a bug. It is
+    '--', and the note says which tool would answer."""
     parsed = rocprof_sections()
     kernels, omitted = gpu_profile_stats.kernel_stats(parsed[gpu_profiling.KERNEL_STATS_CSV], 1.0)
     payload = {
@@ -848,8 +831,8 @@ def test_render_report_marks_the_amd_fields_that_have_no_counterpart() -> None:
     assert "1 kernel(s) below 1% omitted" in text
 
 
-#: The ROCTX summary `rocprofv3 --marker-trace --stats --output-format csv` wrote on mi300 (ROCm 7.2.3)
-#: for a C program pushing `alpha` once and `beta` three times.
+#: The ROCTX summary `rocprofv3 --marker-trace --stats --output-format csv` wrote on mi300 (ROCm 7.2.3) for a C program
+#: pushing `alpha` once and `beta` three times.
 MARKER_STATS = (
     '"Name","Calls","TotalDurationNs","AverageNs","Percentage","MinNs","MaxNs","StdDev"\n'
     '"alpha",1,549993,549993.000000,86.66,549993,549993,0.00000000e+00\n'
@@ -889,8 +872,8 @@ def test_range_stats_read_the_marker_summary_rocprofv3_writes() -> None:
 def test_a_trace_with_ranges_reads_the_marker_summary_beside_the_kernels(
     tmp_path: pathlib.Path, with_ranges: bool, names: list[str]
 ) -> None:
-    """The marker summary is found with the other reports, flat or nested; rocprofv3 writes none when
-    nothing was pushed, and that is `ranges: []`, not a failure."""
+    """The marker summary is found with the other reports, flat or nested; rocprofv3 writes none when nothing was
+    pushed, and that is `ranges: []`, not a failure."""
     csvs = {**ROCPROF_CSVS, gpu_profiling.MARKER_STATS_CSV: MARKER_STATS} if with_ranges else ROCPROF_CSVS
     write_rocprof(tmp_path, csvs, nested=with_ranges)
     reports = gpu_profiling.rocprof_reports(tmp_path, tool="rocprofv3", proc=completed(0))
@@ -972,9 +955,8 @@ def test_rocprofv3_records_two_roctx_ranges_on_a_real_amd_node(tmp_path: pathlib
 def test_rocprofv3_traces_a_hip_submission_through_the_judge_on_a_real_amd_node(
     make_judge: Callable[..., tuple[ThreadingHTTPServer, str]], monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    """The whole /profile route under the grading seal, the way an agent reaches it. Every fixture
-    in this file stands in for part of it; only a real rocprofv3 shows that the seal and the
-    tracer's preloaded threads can coexist (a seal UNDER the tracer fails unshare with EINVAL)."""
+    """The whole /profile route under the grading seal, the way an agent reaches it. Every fixture in this file
+    stands in for part of it."""
     from tests.test_agent_bench import _DEVICE_CUDA_GEMM_HOST
     from tests.test_compute_profiling import HIP_GEMM_KERNELS
 
@@ -994,16 +976,8 @@ def completed(returncode: int, *, stdout: str = "", stderr: str = "") -> subproc
 
 
 def test_no_message_this_module_returns_hands_the_agent_a_command() -> None:
-    """The routing rule, enforced where it is easiest to break it. The skill pages were cleaned of
-    profiler invocations because a profile an agent takes itself measures a binary it built, from a
-    harness it wrote -- a different program from the one scored. A refusal that quotes a runnable
-    line defeats that exactly as a page would, and it is more tempting to write: the message is
-    explaining what could not be served, and a command looks like help.
-
-    So an outward-facing string may NAME the tool that owns a question (a reader who is told only
-    "unavailable" invents a number instead) and may not show how to run it. Both halves are checked:
-    every ``GpuProfilerUnavailable`` reason plus the notes that travel in a payload.
-    """
+    """The routing rule, enforced where it is easiest to break it. The skill pages were cleaned of profiler
+    invocations because a profile an agent takes itself measures a binary it built, from a harness it wrote."""
     source = pathlib.Path(gpu_profiling.__file__).read_text()
     tree = ast.parse(source)
     outward = [
@@ -1026,8 +1000,8 @@ def test_no_message_this_module_returns_hands_the_agent_a_command() -> None:
 
 
 def test_the_amd_occupancy_note_promises_no_agent_report_column_the_payload_does_not_return() -> None:
-    """The note rides in every AMD payload, so a column it says comes back is one an agent then
-    searches the rows for; it named three agent-report columns no payload field carries."""
+    """The note rides in every AMD payload, so a column it says comes back is one an agent then searches the rows
+    for; it named three agent-report columns no payload field carries."""
     header = ROCPROF_CSVS[gpu_profiling.AGENT_INFO_CSV].splitlines()[0]
     columns = [name.strip('"') for name in header.split(",")]
     returned = gpu_profile_stats.GpuPayload.__required_keys__ | gpu_profile_stats.GpuPayload.__optional_keys__
@@ -1038,8 +1012,8 @@ def test_the_amd_occupancy_note_promises_no_agent_report_column_the_payload_does
 
 
 def test_the_amd_counter_note_gives_the_papi_this_image_builds_as_the_reason() -> None:
-    """The AMD image builds PAPI 7.2.0 without rocp_sdk. Calling the component newer than that PAPI
-    sends a reader after a PAPI upgrade that would not add it."""
+    """The AMD image builds PAPI 7.2.0 without rocp_sdk. Calling the component newer than that PAPI sends a reader
+    after a PAPI upgrade that would not add it."""
     dockerfile = paths.ROOT / "containers/images/judge-agent-amd/Dockerfile"
     built = re.search(r'--with-components="([^"]+)"', dockerfile.read_text())
     assert built, "the AMD image no longer names its PAPI components in one --with-components list"
@@ -1054,11 +1028,7 @@ def test_the_amd_counter_note_gives_the_papi_this_image_builds_as_the_reason() -
 def test_a_rocprofv3_trace_is_sealed_outside_the_tracer(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """rocprofv3 LD_PRELOADs rocprofiler-sdk, whose threads start at load and start again in every
-    forked child. A seal run UNDER it is therefore always multi-threaded and unshare(CLONE_NEWUSER)
-    refuses it with EINVAL ("seal: cannot enter new namespaces"; reproducible with rocprofv3 on a
-    node without a GPU).
-    The seal wraps the tracer, and the measured child inside it is not sealed a second time."""
+    """rocprofv3 LD_PRELOADs rocprofiler-sdk, whose threads start at load and start again in every forked child."""
     seen: dict[str, list[str]] = {}
 
     def record(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -1089,9 +1059,8 @@ def test_a_rocprofv3_trace_is_sealed_outside_the_tracer(
 def test_a_child_sealed_around_its_tracer_enters_no_seal_of_its_own(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, sealed_outside: bool
 ) -> None:
-    """Under rocprofiler-sdk no seal below the tracer can be entered (unshare EINVAL), the native
-    call's per-grade seal included, so a child launched inside the seal around its tracer grades
-    with no plan of its own; a child sealed on its own (the NVIDIA tracers) keeps its per-grade seal."""
+    """Under rocprofiler-sdk no seal below the tracer can be entered (unshare EINVAL), the native call's per-grade
+    seal included, so a child launched inside the seal around its tracer grades with no plan of its own."""
     from hpcagent_bench import config, seal
 
     plans: list[object] = []

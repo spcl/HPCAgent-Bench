@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for, store_
 from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import const_axis, kwarg_or_pos, read_axis_keepdims
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import iter_extent_of
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
     const_,
@@ -25,13 +26,9 @@ __all__ = [
     "make_sort_routine",
 ]
 
-#: Pseudo-call a ``sort_library`` target renders as a library sort of every row of a C-order
-#: operand along its LAST axis: C ``qsort``, C++ ``std::sort`` / ``std::stable_sort``, Fortran
-#: ``qsort`` through ``iso_c_binding``. Args are ``(out, src, argsort_flag, *extents)`` with
-#: ``extents`` the operand's full shape (rows = the product of all but the last, row length = the
-#: last). Ascending with NaN last, as numpy. ``argsort_flag`` 1 writes each row's int64 index order
-#: instead of the values, ties in index order: a STABLE argsort, which numpy's default
-#: (``kind='quicksort'``) matches whenever the keys are distinct.
+#: Pseudo-call a ``sort_library`` target renders as a last-axis row sort (qsort/std::sort/
+#: Fortran qsort): ascending with NaN last; ``argsort_flag`` 1 writes each row's int64
+#: index order (stable). Args: ``(out, src, argsort_flag, *extents)``.
 SORT_LIBRARY_MARKER = "__sort_library"
 
 
@@ -84,12 +81,7 @@ def make_sort_routine(buf: str, n: ast.expr, prefix: str) -> list[ast.stmt]:
 
 
 def expand_median(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``np.median(a)`` (full, flattened) -> copy + insertion-sort + pick the
     middle element (mean of the two middles for an even count).
@@ -102,15 +94,14 @@ def expand_median(
     # ONLY the full flattened median. An axis was silently ignored: the expander flattened every
     # element and returned one scalar, so ``np.median(A, axis=1)`` computed a whole-array median
     # and reported no error at all.
-    if read_axis_keepdims(args, kwargs or [])[0] is not None:
+    if read_axis_keepdims(args, ctx.keywords)[0] is not None:
         raise NotImplementedError("np.median(axis=...) is not implemented; only the flattened median is")
     shape = shape_table.get(a.id)
     if shape is None:
         raise NotImplementedError("np.median: operand shape unknown")
     total = shape[0] if len(shape) == 1 else "(" + ") * (".join(shape) + ")"
     buf = "__md_buf"
-    if fresh_local_allocs is not None:
-        fresh_local_allocs[buf] = (total,)
+    ctx.fresh_local_allocs[buf] = (total,)
     n_node = const_or_name(total)
     # Flat copy a -> buf.
     cp_iters = [f"__mdc{i}" for i in range(len(shape))]
@@ -154,20 +145,14 @@ def expand_median(
 
 
 def expand_sort(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    sort_library: bool = False,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
-    """``np.sort(a, axis=-1)``: a :data:`SORT_LIBRARY_MARKER` call when the target sorts with a
-    library (``sort_library``), else (DaCe) the 1-D form only, as a copy of ``a`` into the target
-    buffer and an in-place insertion sort of that buffer. The target may be an output parameter
-    (``out[:] = np.sort(a)``) or a fresh local (``t = np.sort(a)``, allocated via
-    :data:`ELEMENT_WRITE_EXPANDERS`); registering ``shape_table[target]`` here makes the sorted
-    buffer's shape available to that auto-alloc and any later use of ``t``."""
-    if sort_library:
-        return sort_library_call(target, args, shape_table, kwargs, argsort=False)
+    """``np.sort(a, axis=-1)``: :data:`SORT_LIBRARY_MARKER` when the target sorts with a library,
+    else (DaCe) the 1-D insertion sort into a copy. Registers ``shape_table[target]`` for
+    auto-allocation.
+    """
+    if ctx.sort_library:
+        return sort_library_call(target, args, shape_table, ctx.keywords, argsort=False)
     a = first_name(args)
     if a is None:
         raise NotImplementedError("np.sort needs a bare-Name array")
@@ -193,20 +178,15 @@ def expand_sort(
 
 
 def expand_argsort(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
-    sort_library: bool = False,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``np.argsort(a, axis=-1)`` -> a :data:`SORT_LIBRARY_MARKER` call writing int64 indices; a
     target without a library sort declines."""
-    if not sort_library:
+    if not ctx.sort_library:
         raise NotImplementedError("np.argsort lowers only to a library sort")
-    if local_dtypes is not None and isinstance(target, ast.Name):
-        local_dtypes.setdefault(target.id, "int64")
-    return sort_library_call(target, args, shape_table, kwargs, argsort=True)
+    if isinstance(target, ast.Name):
+        ctx.local_dtypes.setdefault(target.id, "int64")
+    return sort_library_call(target, args, shape_table, ctx.keywords, argsort=True)
 
 
 def sort_library_call(
@@ -216,10 +196,7 @@ def sort_library_call(
     kwargs: list[ast.keyword] | None,
     argsort: bool,
 ) -> list[ast.stmt]:
-    """The :data:`SORT_LIBRARY_MARKER` statement for ``np.sort`` / ``np.argsort`` of a bare-Name
-    operand along its last axis. ``kind`` does not change sorted values, and the marker's stable
-    order is every kind's on distinct keys; a flattening ``axis=None``, another axis or a structured
-    ``order`` declines."""
+    """The :data:`SORT_LIBRARY_MARKER` statement for last-axis sort/argsort of a bare Name; kind ignored (marker stable order matches on distinct keys); axis=None/other axis/structured order decline."""
     op = "np.argsort" if argsort else "np.sort"
     a = first_name(args)
     if a is None or not isinstance(target, ast.Name):
@@ -241,22 +218,11 @@ def sort_library_call(
 
 
 def expand_searchsorted(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
-    local_dtypes: dict[str, str] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
-    """``np.searchsorted(a, v, side=...)`` -> a binary search per element of ``v``.
-
-    ``a`` is a sorted 1-D array; the result is an int64 array shaped like ``v``, holding for each
-    element the index where it would be inserted to keep ``a`` sorted. ``side='left'`` counts the
-    entries STRICTLY below the value, ``side='right'`` counts those at or below it -- one comparison
-    apart, and the difference is exactly what a bin lookup's ``- 1`` relies on.
-
-    A binary search, not a scan: numpy's is O(log n) per element and the corpus calls this with a
-    grid of tens of thousands of edges. A linear count would return the same indices and turn the
-    kernel's complexity class into something the reference never had.
+    """``np.searchsorted(a, v, side=...)`` -> binary search per element of ``v``, returning an
+    int64 array shaped like ``v``. ``side='left'`` counts strictly below, ``side='right'`` at or
+    below.
     """
     if len(args) < 2 or not isinstance(args[0], ast.Name):
         raise NotImplementedError("np.searchsorted needs a bare-Name sorted array and a values operand")
@@ -268,12 +234,11 @@ def expand_searchsorted(
     values_shape = iter_extent_of(args[1], shape_table)
     if values_shape is None:
         raise NotImplementedError("np.searchsorted: shape of the values operand unknown")
-    side_node = kwarg_or_pos(args, kwargs or [], 2, "side")
+    side_node = kwarg_or_pos(args, ctx.keywords, 2, "side")
     side = "left" if side_node is None else (side_node.value if isinstance(side_node, ast.Constant) else None)
     if side not in ("left", "right"):
         raise NotImplementedError("np.searchsorted: side must be the literal 'left' or 'right'")
-    if local_dtypes is not None:
-        local_dtypes.setdefault(target.id, "int64")
+    ctx.local_dtypes.setdefault(target.id, "int64")
     shape_table.setdefault(target.id, tuple(ast.unparse(e) for e in values_shape))
 
     iters = [f"__ss{k}" for k in range(len(values_shape))]

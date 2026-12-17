@@ -1,18 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``x.shape[k]`` is rewritten to the extent the manifest declares for ``x``.
-
-The emitted kernel has no descriptor beside its buffers: the extents cross the ABI as named
-symbols and nothing on the other side can ask an array how long it is. Every shape read must
-therefore be gone before an emitter runs, and it always can be -- the manifest declares a shape
-for every array in the corpus, and the resolver carries that shape through allocations, aliases
-and slices to whichever local does the reading.
-
-Left in place the read does not fail loudly; it forks the SPELLING of an extent. ls3df_scf's ``v``
-is ``(Lb, Lb, Lb)`` going in and ``(vcol.shape[0], nb1, nb2)`` coming back out of ``hpsi``, and
-lowering's rebind check then sees one name bound to two shapes and refuses a kernel that has only
-ever had one.
-"""
+"""``x.shape[k]`` is rewritten to the extent the manifest declares for ``x``."""
 
 import ast
 
@@ -42,9 +30,7 @@ def axes_(dims: tuple[str, ...], expr: str) -> list[str]:
 @pytest.mark.parametrize(
     ("src", "shapes", "resolved"),
     [
-        # ``psi_frag[f]`` picks a fragment and ``[..., 0]`` its first state. Stopping the resolver at
-        # a Name base left the whole chain unresolved, so every extent read off the local it binds
-        # stayed spelled ``local.shape[k]``.
+        # ``psi_frag[f]`` picks a fragment and ``[..., 0]`` its first state.
         (
             "def f(psi_frag, out):\n v = psi_frag[0][..., 0]\n out[:] = v.shape[0] + v.shape[2]\n",
             {"psi_frag": "(nfrag, Lb, Lb, Lb, nstate)", "out": "(1,)"},
@@ -61,22 +47,18 @@ def test_a_shape_read_resolves_to_the_declared_extent(src: str, shapes: dict[str
 
 
 def test_an_unresolvable_read_is_reported_and_left_alone() -> None:
-    # Nothing is guessed. An extent that does not resolve is handed back to the caller by name,
-    # and the read stays exactly as written so the pass that owns its refusal still sees it.
+    # Nothing is guessed.
     fn = fn_("def f(x, out):\n out[:] = q.shape[0]\n")
     assert resolve_shape_reads(fn, env(x="(n,)", out="(1,)")) == ["q.shape[0]"]
     assert "q.shape[0]" in ast.unparse(fn)
-    # ``()`` is a resolver out of evidence, not a rank-0 array. Folded, the ``[k]`` beside the read
-    # becomes ``()[k]`` -- an index off the end of a tuple that no emitter has a form for and no
-    # reader can trace back to the array it came from.
+    # ``()`` is a resolver out of evidence, not a rank-0 array.
     fn = fn_("def f(x, out):\n s = x[0].shape\n out[:] = s[0]\n")
     assert resolve_shape_reads(fn, env(x="(n,)", out="(1,)")) != []
     assert "()" not in ast.unparse(fn)
 
 
 def test_a_rebound_scalar_is_not_folded() -> None:
-    # Only a local bound ONCE to a declared extent is interchangeable with it. A counter that
-    # happens to start at an extent is not, and substituting it would move the loop bound.
+    # Only a local bound ONCE to a declared extent is interchangeable with it.
     fn = fn_("def f(x, out):\n k = x.shape[0]\n k = k - 1\n out[:] = k\n")
     resolve_shape_reads(fn, env(x="(n,)", out="(1,)"))
     src = ast.unparse(fn)
@@ -86,8 +68,7 @@ def test_a_rebound_scalar_is_not_folded() -> None:
 
 
 def test_a_name_read_inside_a_store_target_is_not_a_rebinding() -> None:
-    # ``row[i % nb0] += w`` writes ``row`` and only READS ``nb0``. Counting every name in the
-    # target subtree made the index look rebound, and the extent local stopped folding.
+    # ``row[i % nb0] += w`` writes ``row`` and only READS ``nb0``.
     fn = fn_("def f(x, row, out):\n nb0 = x.shape[0]\n row[0, 0 % nb0] += 1.0\n out[:] = nb0\n")
     resolve_shape_reads(fn, env(x="(n,)", row="(n, n)", out="(1,)"))
     src = ast.unparse(fn)
@@ -103,11 +84,11 @@ def test_a_name_read_inside_a_store_target_is_not_a_rebinding() -> None:
         (("M",), "a[2:7]", ["(7) - (2)"]),
         (("M",), "a[::2]", ["((M) + 1) // 2"]),
         (("M",), "a[:-1]", ["(M) - 1"]),
-        # A whole-axis slice is the one case where the source extent IS the answer, and it stays the very object it
-        # was handed -- callers pass AST exprs through this untouched.
+        # A whole-axis slice is the one case where the source extent IS the answer, and it stays the very object it was
+        # handed -- callers pass AST exprs through this untouched.
         (("M", "N"), "a[:, :]", ["M", "N"]),
-        # A symbolic or reversed step has no ceiling form here, and answering with the source extent would be a
-        # wrong number presented as a resolved one. Empty == the callers' "unresolved".
+        # A symbolic or reversed step has no ceiling form here, and answering with the source extent would be a wrong
+        # number presented as a resolved one.
         (("M",), "a[::k]", []),
         (("M",), "a[::-1]", []),
         # One unsizable axis takes the whole shape with it -- a partially-right shape is not a shape.
@@ -117,8 +98,5 @@ def test_a_name_read_inside_a_store_target_is_not_a_rebinding() -> None:
 def test_a_bounded_or_strided_slice_is_sized_not_passed_through(
     dims: tuple[str, ...], expr: str, axes: list[str]
 ) -> None:
-    # A slice axis keeps the SOURCE extent only for a whole-axis slice. raman_fitting reads
-    # ``centres.shape[0]`` off ``p[0:3 * npeaks:3]``; the full ``3 * npeaks + 1`` there would allocate
-    # the jacobian three times over and stride it against a count it does not have -- wrong numbers,
-    # and nothing downstream reports it.
+    # A slice axis keeps the SOURCE extent only for a whole-axis slice.
     assert axes_(dims, expr) == axes

@@ -8,12 +8,24 @@ import math
 import numpy as np
 import pytest
 
+from hpcagent_bench import config
 from hpcagent_bench.stats import significance, summary
 
 
 def sign_flip(log_ratios: list[float] | np.ndarray) -> significance.Result:
     """The registered sign-flip paired test, named rather than configured."""
     return significance.paired(log_ratios, test="sign-flip")
+
+
+def test_every_intervals_confidence_follows_statistics_alpha() -> None:
+    """The level has one home: every interval reads ``1 - statistics.alpha`` at call time, not a literal 95%."""
+    assert summary.default_confidence() == pytest.approx(0.95)
+    with config.overridden("statistics.alpha", 0.1):
+        assert summary.default_confidence() == pytest.approx(0.9)
+        values = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6]
+        assert summary.bootstrap_ci(values).confidence == pytest.approx(0.9)
+        assert summary.geomean_interval(values).confidence == pytest.approx(0.9)
+        assert summary.mean_interval(values).confidence == pytest.approx(0.9)
 
 
 @pytest.mark.parametrize(
@@ -32,17 +44,14 @@ def test_an_unmeasured_cell_is_not_no_change(bad: float) -> None:
 
 @pytest.mark.parametrize("bad", [[], [2.0, 0.0], [2.0, -1.0], [2.0, math.nan], [2.0, math.inf]])
 def test_geomean_refuses_what_is_not_a_set_of_ratios(bad: list[float]) -> None:
-    """A zero or a negative is a MISSING measurement, not a slow one. Six copies of this function
-    disagreed about that, and the one that clamped reported a catastrophic regression that never
-    happened -- so the arithmetic raises and the caller has to say that dropping is what it means."""
+    """A zero or a negative is a MISSING measurement, not a slow one. Six copies of this function disagreed about
+    that, and the one that clamped reported a catastrophic regression that never happened."""
     with pytest.raises(ValueError):
         summary.geomean(bad)
 
 
 def test_geomean_asked_to_drop_skips_missing_measurements_and_has_none_for_an_empty_set() -> None:
-    """``Unusable.DROP`` is the caller saying a zero, a negative or a non-finite entry is a missing
-    measurement. What is left is averaged; nothing left has no geometric mean, which is NaN rather
-    than the 0.0 of a collapse or the 1.0 of no change."""
+    """``Unusable.DROP`` is the caller saying a zero, a negative or a non-finite entry is a missing measurement."""
     assert summary.geomean([2.0, 0.0, -1.0, math.nan, 8.0], unusable=summary.Unusable.DROP) == pytest.approx(4.0)
     assert math.isnan(summary.geomean([0.0, -1.0], unusable=summary.Unusable.DROP))
     assert math.isnan(summary.geomean([], unusable=summary.Unusable.DROP))
@@ -57,7 +66,7 @@ def test_geomean_asked_to_drop_skips_missing_measurements_and_has_none_for_an_em
 @pytest.mark.parametrize("n", [1, 3, 5, 6])
 def test_an_interval_is_withheld_below_six_values(n: int) -> None:
     """Below six values no interval can hold 95% (three values have ten distinct bootstrap resamples): the point
-    stays, the ends are NaN, and it must not raise. The figure's geomean draws its interval from six values on."""
+    stays, the ends are NaN, and it must not raise."""
     figure = summary.geomean_interval([1.0, 2.0, 4.0, 1.0, 2.0, 4.0][:n])
     assert figure.method == ("bootstrap-BCa" if n >= 6 else "underpowered")
     assert math.isfinite(figure.low) == (n >= 6) == math.isfinite(figure.high)
@@ -71,8 +80,7 @@ def test_an_interval_is_withheld_below_six_values(n: int) -> None:
 
 
 def test_the_geomean_interval_is_the_95_percent_bca_bootstrap_and_reproducible() -> None:
-    """Ratios 1,2,4,1,2,4: log2 values 0,1,2,0,1,2. Every BCa resample mean is a multiple of 1/6 in log2,
-    and the ends land on 2^(1/3) and 2^(5/3); the fixed seed makes a second call identical."""
+    """Ratios 1,2,4,1,2,4: log2 values 0,1,2,0,1,2."""
     first = summary.geomean_ci([1.0, 2.0, 4.0, 1.0, 2.0, 4.0])
     assert (first.point, first.low, first.high) == pytest.approx((2.0, 2.0 ** (1 / 3), 2.0 ** (5 / 3)))
     assert first.method == "bootstrap-BCa"
@@ -80,10 +88,8 @@ def test_the_geomean_interval_is_the_95_percent_bca_bootstrap_and_reproducible()
 
 
 def test_the_paired_geomean_is_an_exact_sign_flip_test() -> None:
-    """Six log ratios 0, 1, 2, 0, 1, 2 (x ln 2), mean ln 2. Of the 64 sign vectors, a flipped mean as far from
-    0 as the observed one needs the four nonzero ratios to share a sign: 2 x 4 vectors (the two zeros flip
-    freely), so p = 8/64 = 0.125 by hand. The interval inverts the test, so it holds no change (1x) exactly
-    because p is above 0.05."""
+    """Six log ratios 0, 1, 2, 0, 1, 2 (x ln 2), mean ln 2. Of the 64 sign vectors, a flipped mean as far from 0 as
+    the observed one needs the four nonzero ratios to share a sign: 2 x 4 vectors (the two zeros flip freely)."""
     change = sign_flip([math.log(2.0) * value for value in (0, 1, 2, 0, 1, 2)])
     assert change.method == "sign-flip-exact"
     assert change.pvalue == pytest.approx(8 / 64)
@@ -92,8 +98,7 @@ def test_the_paired_geomean_is_an_exact_sign_flip_test() -> None:
 
 
 def test_a_cost_has_an_arithmetic_mean_with_its_own_interval() -> None:
-    """Hoefler and Belli Rule 3: a cost is summarized by its arithmetic mean. One expensive kernel moves it
-    as it moves the bill; the interval is withheld below six values like every other."""
+    """Hoefler and Belli Rule 3: a cost is summarized by its arithmetic mean."""
     interval = summary.mean_interval([100.0, 200.0, 300.0, 400.0, 500.0, 10000.0])
     assert interval.point == pytest.approx(1916.6666666666667)
     assert interval.low < interval.point < interval.high
@@ -101,14 +106,14 @@ def test_a_cost_has_an_arithmetic_mean_with_its_own_interval() -> None:
 
 
 def test_paired_geomean_is_the_geometric_mean_of_the_paired_ratios() -> None:
-    """A setup comparison is reported as the geomean of its per-kernel ratios, so one kernel at 40x
-    moves the estimate exactly as it moves that geomean."""
+    """A setup comparison is reported as the geomean of its per-kernel ratios, so one kernel at 40x moves the
+    estimate exactly as it moves that geomean."""
     ratios = [1.05, 1.1, 0.95, 1.2, 0.9, 1.15, 1.02, 40.0]
     change = sign_flip([math.log(ratio) for ratio in ratios])
     assert math.exp(change.estimate) == pytest.approx(summary.geomean(ratios))
 
-    # The kernels that did not change stay: dropping their zero logs would report the change of the kernels that
-    # moved as the setup's change.
+    # The kernels that did not change stay: dropping their zero logs would report the change of the kernels that moved
+    # as the setup's change.
     logs = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
     unchanged = sign_flip(logs)
     assert (unchanged.n, summary.signs(logs).ties) == (6, 4)
@@ -117,8 +122,8 @@ def test_paired_geomean_is_the_geometric_mean_of_the_paired_ratios() -> None:
 
 @pytest.mark.parametrize("shift", [0.0, 0.1, 0.2, 0.35, 0.6])
 def test_paired_geomean_interval_excludes_no_change_exactly_when_its_test_rejects(shift: float) -> None:
-    """The interval and the p value are on the same mean log, so a reader cannot get a starred point
-    whose interval crosses 1x, or an interval clear of 1x without a star."""
+    """The interval and the p value are on the same mean log, so a reader cannot get a starred point whose interval
+    crosses 1x, or an interval clear of 1x without a star."""
     change = sign_flip(np.random.default_rng(11).normal(shift, 0.5, 25))
     clear_of_zero = change.low > 0.0 or change.high < 0.0
     assert clear_of_zero == (change.pvalue < summary.default_alpha()), (change.low, change.high, change.pvalue)
@@ -130,8 +135,8 @@ def test_paired_geomean_interval_excludes_no_change_exactly_when_its_test_reject
     ids=["four-pairs", "one-below-the-floor"],
 )
 def test_paired_change_withholds_interval_and_p_below_the_floor(logs: list[float]) -> None:
-    """Below six pairs the two-sided test cannot reach 0.05 whatever the data says, so an interval
-    would be decoration."""
+    """Below six pairs the two-sided test cannot reach 0.05 whatever the data says, so an interval would be
+    decoration."""
     change = sign_flip(logs)
     assert change.method == "underpowered"
     assert math.isnan(change.low)
@@ -140,8 +145,8 @@ def test_paired_change_withholds_interval_and_p_below_the_floor(logs: list[float
 
 
 def test_paired_geomean_without_spread_reports_no_test() -> None:
-    """Every kernel changing by exactly the same ratio has no t statistic; a p of 0 or 1 there would
-    enter a correction as a test that never ran."""
+    """Every kernel changing by exactly the same ratio has no t statistic; a p of 0 or 1 there would enter a
+    correction as a test that never ran."""
     change = sign_flip([0.2] * 8)
     assert change.method == "degenerate"
     assert change.estimate == pytest.approx(0.2)
@@ -165,8 +170,8 @@ def test_a_cell_below_the_interval_floor_reports_its_median_without_an_interval(
 
 
 def test_a_bootstrap_over_log_ratios_keeps_the_negative_values() -> None:
-    """A log speedup below zero is a slow-down, not a broken timer reading; cleaning it away would move
-    every interval of a regressing setup toward zero."""
+    """A log speedup below zero is a slow-down, not a broken timer reading; cleaning it away would move every
+    interval of a regressing setup toward zero."""
     logs = [-1.0, -0.8, -0.6, -0.5, -0.4, -0.2, 0.1, 0.3]
     interval = summary.bootstrap_ci(logs, np.median, "median", n_resamples=999, method="percentile")
     assert interval.n == len(logs)

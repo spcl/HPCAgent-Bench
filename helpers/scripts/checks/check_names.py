@@ -1,36 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Forbid leading-underscore names and redundant/underscore import aliases.
+"""Forbid leading-underscore bindings and redundant or underscore import aliases.
 
-Flags, by AST inspection:
-
-1. A module file name starting with ``_`` (dunders such as ``__init__.py`` are
-   allowed).
-2. Any NAME BOUND in the file that starts with ``_``: assignment targets
-   (plain, tuple/list unpacking, augmented, annotated, walrus), for/with/except
-   targets, match-statement captures (``case _x``, ``case *_rest``,
-   ``case {**_kw}``), comprehension variables, function and class names, every
-   parameter kind (positional, positional-only, keyword-only, ``*args``,
-   ``**kwargs``), lambda parameters, ``global``/``nonlocal`` names, and import
-   bindings. Dunders (``__x__``) are allowed. A bare ``_`` is a violation unless
-   ``--allow-bare-underscore`` is passed. Attribute access and other
-   read-only uses are never flagged.
-3. Import patterns: a redundant self-alias (``import x as x`` or
-   ``from m import x as x``), any import alias starting with ``_``, and
-   ``from m import _name`` with no alias.
-
-Two modes. ``--diff [REF]`` (the default, used by pre-commit) reports only
-violations on lines added relative to the git index (``git diff --cached``) or
-to REF when given; the module-name rule then applies only to newly added
-files, so pre-existing ``_private`` code never blocks a commit. ``--all``
-audits whole files regardless of git history.
-
-Kept in sync with dace's tools/check_names.py; port every change to the other copy.
-
-Output: ``path:line:col: NAMEnnn message``, one per violation, sorted by
-position; exit 1 when any violation is reported. Non-``.py`` arguments are
-skipped, so it accepts file lists the way pre-commit passes them.
-"""
+Flags module names starting with ``_`` (except dunders), any bound name starting with ``_``
+(parameters, assignments, imports, classes, functions; dunders allowed), ``import x as x`` and
+``from m import _name``. ``--diff`` checks added lines only; ``--all`` audits whole files."""
 
 import argparse
 import ast
@@ -131,13 +105,13 @@ class NameVisitor(ast.NodeVisitor):
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            self.flag_import_alias(alias, node, dotted=True)
+            self.flag_import_alias(alias, dotted=True)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
-            self.flag_import_alias(alias, node, dotted=False)
+            self.flag_import_alias(alias, dotted=False)
 
-    def flag_import_alias(self, alias: ast.alias, stmt: ast.stmt, dotted: bool) -> None:
+    def flag_import_alias(self, alias: ast.alias, dotted: bool) -> None:
         line, col = alias.lineno, alias.col_offset + 1
         bound_name = alias.asname or (alias.name.split(".")[0] if dotted else alias.name)
         if alias.asname and alias.asname == alias.name:
@@ -195,12 +169,8 @@ def parse_diff(diff_output: str) -> dict[str, tuple[bool, set[int]]]:
     return ranges
 
 
-def collect_diff_ranges(file_args: list[str], ref: str | None) -> dict[str, tuple[bool, set[int]]]:
-    # No `-- file_args` pathspec here: restricting the diff to only the NEW side of a pure
-    # rename stops git from pairing it with its old path, so a `git mv` with no content change
-    # reads back as a brand-new file with every line "added" -- a false-positive ratchet trip on
-    # files that were never touched. The full diff still pairs renames; parse_diff's per-path map
-    # is filtered down to file_args by the caller below.
+def collect_diff_ranges(ref: str | None) -> dict[str, tuple[bool, set[int]]]:
+    # Do not pathspec-filter the diff: that stops git pairing renames and flags untouched files.
     diff_target = [ref] if ref else ["--cached"]
     command = ["git", "diff", *diff_target, "-U0"]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
@@ -238,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
 
     diff_ranges: dict[str, tuple[bool, set[int]]] = {}
     if not args.all:
-        diff_ranges = collect_diff_ranges(file_args, args.diff or None)
+        diff_ranges = collect_diff_ranges(args.diff or None)
 
     violations: list[Violation] = []
     exit_code = 0
@@ -257,10 +227,7 @@ def main(argv: list[str] | None = None) -> int:
             exit_code = 1
             continue
         except (OSError, ValueError) as exc:
-            # UnicodeDecodeError is a ValueError: a PEP 263 source declaring a non-UTF-8 codec is
-            # valid Python, and read_text(encoding="utf-8") must report it, not crash the hook with
-            # a traceback. A file that cannot be read at all (deleted between is_file and read)
-            # lands here too.
+            # Report undecodable PEP 263 sources and unreadable files as hook findings, not tracebacks.
             print(f"{file_arg}: error: cannot read: {exc}", file=sys.stderr)
             exit_code = 1
             continue

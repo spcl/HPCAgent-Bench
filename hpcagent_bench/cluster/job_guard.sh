@@ -1,19 +1,15 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Keeps a job off a hung shared file system (capstor/Lustre): one stuck node I/O call cannot be SIGKILLed, so a job that
-# waits on it to its time limit ends with every node drained ("Kill task failed"). Sourced by a long step; defines
-# functions, nothing runs.
+# Keep long steps off a hung shared filesystem (capstor/Lustre): a stuck node I/O call cannot be
+# SIGKILLed, so a job waiting on it to its time limit ends with every node drained.
 #
-# job_guard_local_dirs <name>   inside a Slurm job, unset TMPDIR and DACE_default_build_folder go to the node's /tmp
-#                               (<name>-<job id>): per-job build trees are disposable, only logs and results stay on
-#                               the shared file system. A value the caller set is kept.
-# job_guard_deadline [margin]   seconds left before the job's end minus margin (default 600), at least 60; prints
-#                               nothing outside a job or when Slurm does not say.
+# job_guard_local_dirs <name>   put unset TMPDIR and DACE_default_build_folder on node /tmp/<name>-<job>;
+#                               caller-set values stay.
+# job_guard_deadline [margin]   seconds left before job end minus margin (default 600), at least 60;
+#                               nothing outside a job or without Slurm end time.
 
-# A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
-# SUBMITTER's core limit, so the floor has to be set here.
-ulimit -c 0
+ulimit -S -c 0  # Slurm propagates the submitter's core limit; floor the soft limit only
 job_guard_local_dirs() {
     [[ -n "${SLURM_JOB_ID:-}" ]] || return 0
     export TMPDIR="${TMPDIR:-/tmp}"

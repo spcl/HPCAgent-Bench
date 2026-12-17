@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A figure may only colour an entity the registry can also NAME (the hash-colour fallback is loud, not absent);
-the drawing-side sibling of ``tests/test_display_names.py``."""
+"""A figure may only colour an entity the registry can also NAME (the hash-colour fallback is loud, not absent); the
+drawing-side sibling of ``tests/test_display_names.py``."""
 
 import logging
 import pathlib
@@ -35,8 +35,7 @@ def test_every_framework_the_palette_hues_is_named() -> None:
 def test_drawing_an_unregistered_entity_is_never_silent(
     caplog: pytest.LogCaptureFixture, draw: Callable[[str], object], tag: str
 ) -> None:
-    """The fallback keeps the plot drawing. The warning is what stops it reaching a paper unseen. Shape is the
-    model in every figure, so an unregistered model loses its identity twice."""
+    """The fallback keeps the plot drawing. The warning is what stops it reaching a paper unseen."""
     with caplog.at_level(logging.WARNING, logger=palette.LOG.name):
         drawn = draw(tag)
     assert drawn
@@ -47,29 +46,29 @@ def test_drawing_an_unregistered_entity_is_never_silent(
 def test_a_figure_that_colours_a_whole_unregistered_set_warns_once_per_entity(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A builder hands the palette a whole column at once, so the warning has to survive the batch
-    call and not only the scalar one."""
+    """A builder hands the palette a whole column at once, so the warning has to survive the batch call and not only
+    the scalar one."""
     with caplog.at_level(logging.WARNING, logger=palette.LOG.name):
-        palette.colors(["cpf-src", "mystery-one", "mystery-two"])
+        palette.colors(["cpf-cpu", "mystery-one", "mystery-two"])
     assert caplog.text.count("is not registered") == 2
 
 
 def test_a_setup_name_resolves_to_a_registered_model_or_to_nothing() -> None:
-    """`model_of` is the last resort for a CSV that predates the identity columns. It must return a
-    tag the palette can shape, or the explicit `other` -- never a half-parsed fragment."""
+    """`model_of` is the last resort for a CSV that predates the identity columns. It must return a tag the palette
+    can shape, or the explicit `other` -- never a half-parsed fragment."""
     registered = set(study_tags.order("models"))
-    for setup in ("llr40-oss120b-c-skills", "cpf-kimi27sglang-fortran", "llr40-gpt-oss-120b-c", "llr4-qwen30b-c"):
+    for setup in ("llr40-oss120b-c-skills", "cpf-qwen38pp-fortran", "llr40-gpt-oss-120b-c", "llr4-qwen30b-c"):
         resolved = study_tags.model_of(setup)
         assert resolved in registered or resolved == "other", f"{setup} -> {resolved!r}"
 
 
 def test_setup_rows_read_the_condition_off_the_recorded_packet(tmp_path: pathlib.Path) -> None:
-    """A setup whose name carries no ``-cpf`` suffix but which records the ``cpf-tool`` packet loads under
-    that packet, read as the CPU tool packet it was: the recorded column decides, never the setup name."""
+    """A setup whose name carries no ``-cpf`` suffix but which records the ``cpf-tool-cpu`` packet loads under that
+    packet, read as the CPU tool packet it was: the recorded column decides, never the setup name."""
     path = tmp_path / "observations.csv"
-    pd.DataFrame([{"setup": "renamed-qwen38-c", "packet": "cpf-tool", "kernel": "k", "row_kind": "submission"}]).to_csv(
-        path, index=False
-    )
+    pd.DataFrame(
+        [{"setup": "renamed-qwen38-c", "packet": "cpf-tool-cpu", "kernel": "k", "row_kind": "submission"}]
+    ).to_csv(path, index=False)
 
     frame = studies.setup_rows(path, prefix="")
 

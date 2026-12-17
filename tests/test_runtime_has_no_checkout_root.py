@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Runtime modules find their files through their own package (``paths.PACKAGE``, ``paths.TREE``, the agent's
 ``prompt_blocks.PROMPTS``) or the launcher's ``paths.repo_root()``, never through ``paths.ROOT``: that name is the
-checkout's root, which a wheel install does not have. Tests, ``helpers/`` and the docs build may use it."""
+checkout's root."""
 
 import ast
 import pathlib

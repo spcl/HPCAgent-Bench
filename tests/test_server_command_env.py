@@ -1,13 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Fabric settings that must reach the inference server inside its container.
-
-The CSCS netstack hook writes its own NCCL defaults into the container after the step environment,
-``NCCL_NET_GDR_LEVEL=PHB`` among them, so a layer's ``NCCL_NET_GDR_LEVEL`` only takes effect set on the
-server command itself (docs/serving/known-issues.md #5). The role step cannot re-read the layer env inside
-its container, so the batch shell hands the value over as ``SERVER_NCCL_NET_GDR_LEVEL``. ``run_vllm_node``
-cannot be sourced, so the command is pinned against the shipped text, as tests/test_sglang_pp_serve_args.py does.
-"""
+"""Fabric settings that must reach the inference server inside its container."""
 
 import re
 
@@ -31,4 +24,4 @@ def test_the_gdr_level_is_set_on_the_server_command_of_both_engines() -> None:
 
 def test_the_pipeline_layer_turns_gpu_direct_rdma_off_by_name() -> None:
     """RCCL reads a number as an old-style path level: ``0`` left GPU-direct RDMA on, ``LOC`` turns it off."""
-    assert env_spec.TABLES["layer"]["pp"]["NCCL_NET_GDR_LEVEL"] == "LOC"
+    assert env_spec.LAYERS["pp"].env["NCCL_NET_GDR_LEVEL"] == "LOC"

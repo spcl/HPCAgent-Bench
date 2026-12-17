@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A fresh import of a module that reads the environment at import time (the agent driver, its siblings,
-the MCP tools, the judge router), so a test's ``monkeypatch.setenv`` reaches the module-level constants."""
+"""A fresh import of a module that reads the environment at import time (the agent driver, its siblings, the MCP
+tools, the judge router), so a test's ``monkeypatch.setenv`` reaches the module-level constants."""
 
 import importlib
 import importlib.util
@@ -64,8 +64,8 @@ WHERE: dict[str, str] = {
 }
 
 
-#: The driver modules a fresh ``agent_driver`` executes anew first, lowest layer first: each reads the
-#: environment at import time, and ``agent_driver`` binds names from all of them.
+#: The driver modules a fresh ``agent_driver`` executes anew first, lowest layer first: each reads the environment at
+#: import time, and ``agent_driver`` binds names from all of them.
 DRIVER_LAYERS = tuple(
     f"hpcagent_agent.driver.{name}"
     for name in ("driver_problems", "driver_env", "driver_records", "driver_sandbox", "driver_launch", "driver_prompt")
@@ -76,8 +76,8 @@ FRESHENED: list[str] = []
 
 
 def fresh(name: str) -> ModuleType:
-    """``name`` (a dotted module, or a bare name from :data:`WHERE`) executed anew under the current
-    environment. Reloaded in place when already imported, so a sibling holding it sees the new state."""
+    """``name`` (a dotted module, or a bare name from :data:`WHERE`) executed anew under the current environment.
+    Reloaded in place when already imported, so a sibling holding it sees the new state."""
     dotted = WHERE.get(name, name)
     layers = DRIVER_LAYERS if dotted == WHERE["agent_driver"] else ()
     module = None
@@ -91,8 +91,8 @@ def fresh(name: str) -> ModuleType:
 
 
 def set_in_driver(name: str, value: object) -> None:
-    """``name`` set to ``value`` in every driver module that binds it (a split module calls its own binding).
-    Only after :func:`fresh` loaded the driver: :func:`restore_freshened` executes the modules again, undoing it."""
+    """``name`` set to ``value`` in every driver module that binds it (a split module calls its own binding). Only
+    after :func:`fresh` loaded the driver: :func:`restore_freshened` executes the modules again, undoing it."""
     bound = [module for module in map(sys.modules.get, (*DRIVER_LAYERS, WHERE["agent_driver"])) if name in vars(module)]
     assert bound, f"no driver module binds {name}"
     for module in bound:
@@ -118,9 +118,8 @@ DRIVER_DIR = paths.ROOT / "agent" / "hpcagent_agent" / "driver"
 
 
 def module_at(path: pathlib.Path, name: str = "") -> ModuleType:
-    """The Python file at ``path`` imported under ``name`` (default: its stem), for a script or kernel
-    file no package import reaches. Registered in ``sys.modules`` BEFORE it executes: ``dataclasses``
-    resolves a string annotation through ``sys.modules[cls.__module__]``."""
+    """The Python file at ``path`` imported under ``name`` (default: its stem), for a script or kernel file no
+    package import reaches."""
     spec = importlib.util.spec_from_file_location(name or path.stem, path)
     assert spec is not None, f"{path} is not importable"
     assert spec.loader is not None, f"{path} is not importable"

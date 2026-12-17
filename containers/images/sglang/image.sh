@@ -1,8 +1,6 @@
-# Build inputs of the AMD SGLang serving image, sourced by ../build.sh: device code for the GPU arch of
-# EVERY partition gpu_arch.env names (MI300A gfx942, MI250X gfx90a), one image serving both. Not the
-# portable AMD_GPU_TARGETS list: sgl_kernel picks one FP8 type for the whole binary (FNUZ, gfx942's),
-# which would be wrong on gfx950. Built on mi300: the aiter prebuild launches on the build node's GPU.
 
+# Build inputs of the AMD SGLang serving image: device code for every gpu_arch.env partition arch (not
+# AMD_GPU_TARGETS: sgl_kernel selects one FP8 type), built on mi300 because aiter prebuild uses the node GPU.
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
 # SUBMITTER's core limit, so the floor has to be set here.
 ulimit -c 0

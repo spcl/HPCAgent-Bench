@@ -21,9 +21,7 @@ IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def expand_definitions(text: str, defs: Mapping[str, str], active: tuple[str, ...] = ()) -> str:
-    """``text`` with every identifier in ``defs`` replaced by its parenthesised definition, expanded
-    recursively. Cycle-guarded: a name already on the active substitution chain stays as written,
-    so a self- or mutually-referential definition stops expanding instead of recursing forever."""
+    """``text`` with identifiers in ``defs`` replaced by parenthesised definitions recursively; cycle-guarded."""
 
     def repl(m: re.Match[str]) -> str:
         ident = m.group(0)

@@ -1,23 +1,10 @@
 #!/bin/sh
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# One GNU OpenMP runtime file per image, then a gate that proves one is mapped.
-#
-#   one_openmp.sh [--link-only] <view prefix>      (e.g. /opt/view)
-#
-# ONE_OPENMP_ROOTS (default: /usr /lib /lib64 /opt /root /home and the view) lists the trees searched for copies.
-#
-# Two runtimes in one process cannot see each other's parallel region: OpenBLAS inside a numba
-# prange thread opened a full team per caller (nproc^2 threads). Every libgomp copy the image holds
-# -- the system one, spack's gcc-runtime copies, a wheel's bundled libgomp-<hash>.so.1* (torch,
-# scikit-learn, xgboost, ...) -- becomes a link to the file the image compiler (CC, else gcc) ships.
-# The loader keys objects by file, so a wheel that names its own copy maps the compiler's.
-#
-# Run it AFTER the last layer that can install an OpenMP runtime (a later uv sync of a wheel
-# that bundles one puts a copy back), and it is safe to run again. LLVM's libgomp shim (a link to
-# libomp) and libiomp5/libomp copies are not GNU libgomp: they are left alone, and the gate fails
-# when one is mapped. openmp_gate.py (COPYed beside this script) does the counting.
+# Unify every GNU libgomp copy in the image to a link to the compiler's (CC, else gcc) real file, then run
+# openmp_gate.py to prove one runtime is mapped. Usage: one_openmp.sh [--link-only] <view prefix>
+# ONE_OPENMP_ROOTS lists trees searched for copies (default /usr /lib /lib64 /opt /root /home plus the view).
+# Run after the last layer that can install a runtime; libomp/libiomp5 and LLVM's libgomp shim are left alone.
 set -eu
 ulimit -c 0
 gate=1
@@ -31,9 +18,8 @@ py="$(command -v python3)"
 gomp="$(readlink -f "$("${CC:-gcc}" -print-file-name=libgomp.so.1)")"
 test -f "${gomp}"
 
-# Only regular libgomp copies and links to one: never a 32-bit multilib, never LLVM's shim. A copy
-# that defines a symbol version the compiler's libgomp lacks is not replaced but reported (a wheel
-# built against a newer GCC than the image's would then fail at its first call into it).
+# Only regular libgomp copies/links to one: skip multilib and LLVM's shim; report copies defining a symbol
+# version the compiler's libgomp lacks instead of replacing them.
 roots=""
 for dir in ${ONE_OPENMP_ROOTS:-/usr /lib /lib64 /opt /root /home} "${view}"; do
     [ -d "${dir}" ] && roots="${roots} ${dir}"

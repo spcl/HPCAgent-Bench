@@ -1,16 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Numerical validation of every sparse matvec / matmul dispatcher.
-
-Each dispatcher in ``numpyto_common.sparse_emit`` emits a numpy-style loop
-nest (``for`` loops + subscripts). We exec that AST directly against
-numpy/scipy buffers and compare to scipy's reference product. This
-validates the dispatcher ALGORITHM independent of the C/Fortran emit
-(the loop nest is the single source of truth both backends render).
-
-Covers all 9 layouts for matvec (csr/csc/coo/dia/bcsr/bcoo/ell/jds/
-sell_c_sigma) plus csr@csr->dense and csr@dense-matrix.
-"""
+"""Numerical validation of every sparse matvec / matmul dispatcher."""
 
 import ast
 
@@ -22,8 +12,8 @@ from tests.translators.source_module import run_source
 
 
 def run_(stmts: list[ast.For], scope: dict[str, float | np.ndarray]) -> dict[str, float | np.ndarray]:
-    """Wrap ``stmts`` in a module, exec it against ``scope`` (a dict of
-    numpy arrays + size ints), return the mutated scope."""
+    """Wrap ``stmts`` in a module, exec it against ``scope`` (a dict of numpy arrays + size ints), return the mutated
+    scope."""
     mod = ast.Module(body=list(stmts), type_ignores=[])
     ast.fix_missing_locations(mod)
     scope.update({"range": range})
@@ -119,8 +109,8 @@ def test_bcoo_matvec() -> None:
     M, N = Mb * R, Nb * C
     Acsr = make_csr(M, N, density=0.5, seed=9)
     A = Acsr.tobsr(blocksize=(R, C))
-    # block-COO: expand bsr block-row pointers into per-block row coords;
-    # scipy has no bcoo, so this is the canonical bsr -> bcoo conversion.
+    # block-COO: expand bsr block-row pointers into per-block row coords; scipy has no bcoo, so this is the canonical
+    # bsr -> bcoo conversion.
     nbrows = A.indptr.shape[0] - 1
     brow = np.repeat(np.arange(nbrows), np.diff(A.indptr)).astype(np.int64)
     bcol = A.indices.astype(np.int64)
@@ -136,8 +126,7 @@ def test_bcoo_matvec() -> None:
 
 
 def to_ell(A: sp.csr_matrix) -> tuple[np.ndarray, np.ndarray, int]:
-    """Build ELLPACK (indices[M, maxnz], data[M, maxnz]) from a CSR A.
-    Padding: index -1, data 0."""
+    """Build ELLPACK (indices[M, maxnz], data[M, maxnz]) from a CSR A."""
     A = A.tocsr()
     A.sort_indices()
     M = A.shape[0]
@@ -167,11 +156,7 @@ def test_ell_matvec() -> None:
 
 
 def to_jds(A: sp.csr_matrix) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
-    """Build JDS (perm, jd_ptr, col_ind, jdiag) from a CSR A.
-
-    Rows sorted by DESCENDING length; jagged diagonals stored
-    column-major (the d-th nonzero of every row that has one).
-    """
+    """Build JDS (perm, jd_ptr, col_ind, jdiag) from a CSR A."""
     A = A.tocsr()
     A.sort_indices()
     M = A.shape[0]
@@ -229,8 +214,7 @@ def test_jds_matvec() -> None:
 
 
 def to_sell(A: sp.csr_matrix, C: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
-    """Build SELL-C-sigma (slice_ptr, col_idx, val, row_len, perm) with
-    sigma = C (sort within each C-row slice). Column-major within slice."""
+    """Build SELL-C-sigma (slice_ptr, col_idx, val, row_len, perm) with sigma = C (sort within each C-row slice)."""
     A = A.tocsr()
     A.sort_indices()
     M = A.shape[0]

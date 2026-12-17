@@ -10,19 +10,11 @@
 #SBATCH --time=02:00:00
 #SBATCH --output=%x-%j.out
 #SBATCH --no-requeue
-# The two-node MPI check on an image as users get it (#265): pull the role's tag from the registry, compare the digest
-# the registry serves with the role's .pushed marker, squash it next to (never over) the live image, and run
-# mpi_two_node_check.sbatch under the role's EDF pointed at that pull. Run it by hand after each push, on each
-# cluster: CI cannot run Slurm jobs.
-#
-#   ROLE=judge sbatch -A <account> -p mi300 containers/images/published_mpi_check.sbatch         # Beverin, AMD
-#   ROLE=judge-cuda sbatch -A <account> -p normal containers/images/published_mpi_check.sbatch   # Daint, GH200
-#   ROLE=judge-cpu sbatch -A <account> -p normal containers/images/published_mpi_check.sbatch    # Daint, aarch64
-#
-# As a line of a fused job (launch_fused.sbatch) set REPO: the launcher points SLURM_SUBMIT_DIR at its own checkout.
-#
-# One line per run is appended to $CE_IMAGES/published-check/mpi-two-node.log: date, job, tag, served digest, whether
-# it matches the marker, and the check's verdict.
+# Two-node MPI check on a published image: pull the role's tag, compare its served digest with .pushed, squash
+# beside (not over) the live image, and run mpi_two_node_check.sbatch under the role's EDF.
+# Usage: ROLE=judge sbatch -A <account> -p mi300 containers/images/published_mpi_check.sbatch
+#        ROLE=judge-cuda sbatch -A <account> -p normal containers/images/published_mpi_check.sbatch
+# Appends one result line per run to $CE_IMAGES/published-check/mpi-two-node.log. Set REPO in fused jobs.
 set -uo pipefail
 ulimit -c 0
 export PATH="${HOME}/.local/bin:${PATH}"

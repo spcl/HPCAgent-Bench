@@ -1,29 +1,13 @@
 #!/usr/bin/env bash
-# Build an image AND prove it works, in one job -- the end-to-end entry point.
-#
-#   hpcagent-bench job submit containers/images/build_and_verify.sbatch judge-agent-amd
-#   sbatch -p mi300 -A <account> containers/images/build_and_verify.sbatch judge-agent-amd
-#   sbatch -p <cpu partition> containers/images/build_and_verify.sbatch judge-agent-cpu
-#   VERIFY_ONLY=1 sbatch ... <image>        re-verify the candidates an earlier build wrote
-#
-# `job submit` takes the partition from the image's images.env row and the account and GPUs from the system (its
-# flags override them); plain sbatch takes SBATCH_PARTITION unless the command line names one.
-# An AMD image is portable (every gpu_arch.env target, cpu_target.env's baseline CPU), so it builds
-# once, on the partition its images.env row names, and verify_image.sbatch then checks it on the
-# other partitions.
-#
-# One job builds and verifies, so a build that cannot pass verification never reports success.
-# With no CE_IMAGE_FLAVOR / CE_PULL given, a judge/agent image is the portable one, pulled when the published tag
-# was built from this checkout's inputs (its build-inputs label, CE_PULL=1 in build_common.sh) and built otherwise;
-# only when that fails is the native flavor built for this machine. A pulled image is verified exactly like a
-# built one.
-# Every role the build wrote is verified (verify_image.sbatch) and marked .verified for
-# `registry.sh promote`.
-#
+# Build an image and verify every role it wrote in one job, then leave candidates ready for promote.
+# Usage: hpcagent-bench job submit containers/images/build_and_verify.sbatch <image>
+#        VERIFY_ONLY=1 sbatch ... <image>   re-verify existing candidates without building.
+# Pulls a published tag when its build-inputs label matches this checkout, otherwise builds; if that fails
+# and no flavor was requested, builds the native flavor. A pulled image is verified the same way.
 #SBATCH --job-name=build-verify-image
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-# The whole node: every physical core builds (SMT siblings add no compute); ce_spack_jobs sizes spack by its memory.
+# The whole node: every physical core builds; ce_spack_jobs sizes spack by memory.
 #SBATCH --exclusive
 #SBATCH --hint=nomultithread
 #SBATCH --mem=0
@@ -48,10 +32,6 @@ IMAGE="${1:?usage: build_and_verify.sbatch <image directory under containers/ima
 # uninitialised submodule would fail verification only after the whole build.
 [[ "${IMAGE}" != judge-agent-* || -d "${REPO}/third_party/KernelBench/KernelBench" ]] \
     || { echo "FATAL: third_party/KernelBench is empty: git submodule update --init third_party/KernelBench" >&2; exit 2; }
-# No flavor asked for: the portable image, pulled only when the published tag's build inputs equal this
-# checkout's (CE_PULL=1; CE_PULL=only would pull a stale image for a branch that changes the Dockerfile), and only
-# when that fails the native flavor for this machine (an image whose names carry no flavor, the serving
-# engines, builds as it always does). Decided before build_common.sh is sourced, which fixes the names.
 pull_or_native=0
 if [[ -z "${CE_IMAGE_FLAVOR:-}" && -z "${CE_PULL:-}" && "${VERIFY_ONLY:-0}" != 1 ]] \
     && grep -q "^[^#]*[[:space:]]${IMAGE}[[:space:]].*CE_IMAGE_FLAVOR" "${REPO}/containers/images/images.env"; then

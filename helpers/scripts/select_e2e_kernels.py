@@ -1,22 +1,10 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Choose the smallest kernel set that preserves the translators' EMIT coverage.
+"""Select the smallest kernel set preserving translator emit coverage.
 
-tests/test_e2e_numerical.py collects 2848 cases -- the corpus crossed with every backend, and about
-two thirds of the whole suite. Most of that is not coverage: the corpus holds 151 tsvc_2_s* kernels,
-27 matmul, 22 gemm, 20 conv2d. Each is a distinct BENCHMARK (that is the point of TSVC) but as a
-TRANSLATOR test the 140th exercises the same emitter lines as the 10th.
-
-So measure it rather than guess from names. For every kernel, emit it to every target under
-coverage and record which lines of the translators it touched; then greedily pick kernels
-until the union is covered. What comes out is a per-push set whose emit coverage equals the full
-corpus, with the remainder left for a scheduled run.
-
-The measurement is EMIT coverage, not runtime numerics: it answers "which kernels drive different
-translation logic", which is the question kernel selection asks. It does NOT claim two kernels
-covering the same lines must produce the same numbers -- a per-kernel numerical bug still needs the
-full sweep, which is why the remainder moves to a schedule instead of being deleted.
-"""
+Measures which translator lines each kernel's emit reaches across targets under coverage, then
+greedily covers the union. This is emit coverage, not runtime numerical coverage; remaining
+kernels belong in a scheduled full sweep."""
 
 import argparse
 import multiprocessing as mp
@@ -66,11 +54,10 @@ def emit_under_coverage(key: str) -> tuple[str, list[tuple[str, int]], str]:
         kdir = paths.BENCHMARKS / spec.relative_path
         numpy_py = kdir / f"{spec.module_name}_numpy.py"
         with bench_info_tempfile(spec) as info:
-            for emitter in (emit.emit_dace,):
-                try:
-                    emit_with_inline_fallback(lambda fn=emitter: fn(parse_kernel(numpy_py, info)))
-                except Exception:  # noqa: BLE001 -- a refusal still covers the lines that decided it
-                    status = "partial"
+            try:
+                emit_with_inline_fallback(lambda: emit.emit_dace(parse_kernel(numpy_py, info)))
+            except Exception:  # noqa: BLE001 -- a refusal still covers the lines that decided it
+                status = "partial"
     except Exception as exc:  # noqa: BLE001
         status = f"error: {type(exc).__name__}: {exc}"[:120]
     finally:
@@ -116,7 +103,13 @@ def measure(keys: list[str], destination: pathlib.Path) -> None:
             while seen < len(chunk):
                 try:
                     record = queue.get(timeout=TIMEOUT_S)
-                except Exception:  # noqa: BLE001 -- a wedged chunk costs the chunk, not the run
+                except Exception as exc:  # noqa: BLE001 -- a wedged chunk costs the chunk, not the run
+                    print(
+                        f"select_e2e_kernels: kernels {chunk[0]}..{chunk[-1]} did not report within "
+                        f"TIMEOUT_S={TIMEOUT_S}s ({exc}); dropping this chunk",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     break
                 if record is None:
                     break

@@ -1,14 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A value-dependent ``if`` inside a loop reaches the pluto scop as predicated assignments.
-
-Before, the emitter left any loop holding ``if (a[i] > x)`` outside every ``#pragma scop``, so Pluto
-never saw an argmax, a conditional sum or TSVC s2710 and the column recorded "the translator emitted
-no #pragma scop". ``numpyto_c.pluto_predicate`` rewrites such an ``if`` into ``t = c ? e : t``: in
-place when no test reads what the branches write, and through a flag set once where the ``if`` stood
-otherwise. The semantic tests execute the rewritten Python against the original, so the ordering
-argument is checked by running it, not by reading the emitted text.
-"""
+"""A value-dependent ``if`` inside a loop reaches the pluto scop as predicated assignments."""
 
 import ast
 import re
@@ -49,8 +41,6 @@ ARGMAX = (
 
 
 def test_an_argmax_loop_is_inside_a_scop_with_its_test_taken_once_into_a_flag() -> None:
-    """The test reads ``x`` and the branch writes it, so the test is evaluated once into a flag that
-    both assignments read; the flag is declared outside the region, where locals belong."""
     text = pluto_c(
         ARGMAX, "argmax", ["a"], ["out_value", "out_index"], {"a": "(N,)", "out_value": "(1,)", "out_index": "(1,)"}
     )
@@ -65,8 +55,8 @@ def test_an_argmax_loop_is_inside_a_scop_with_its_test_taken_once_into_a_flag() 
 
 
 def test_a_conditional_sum_is_guarded_in_place_without_a_flag() -> None:
-    """Nothing the test reads is written, so the guard stays in the statement and no scalar is added
-    that would serialize the loop."""
+    """Nothing the test reads is written, so the guard stays in the statement and no scalar is added that would
+    serialize the loop."""
     text = pluto_c(
         "import numpy as np\n"
         "def csum(a, b, N):\n"
@@ -86,8 +76,8 @@ def test_a_conditional_sum_is_guarded_in_place_without_a_flag() -> None:
 
 
 def test_a_loop_with_an_early_exit_stays_outside_every_scop() -> None:
-    """A ``break`` makes the trip count depend on data; no predication expresses that, so the loop is
-    left as written, outside the regions."""
+    """A ``break`` makes the trip count depend on data; no predication expresses that, so the loop is left as written,
+    outside the regions."""
     text = pluto_c(
         "import numpy as np\n"
         "def first(a, out, N):\n"
@@ -161,8 +151,8 @@ ARGMAX_SRC = textwrap.dedent("""
         out[0] = x
         out[1] = idx
 """)
-#: Both branches write an input of the outer test and nest a further test: the case where re-evaluating any test
-#: after a branch assignment would change the result.
+#: Both branches write an input of the outer test and nest a further test: the case where re-evaluating any test after a
+#: branch assignment would change the result.
 S2710_SRC = textwrap.dedent("""
     def s2710(a, b, c, d, e, x, n):
         for i in range(n):

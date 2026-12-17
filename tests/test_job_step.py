@@ -4,6 +4,7 @@
 ``scontrol`` and ``lscpu``: one step per shard, each placed where a task of one N-task step would run, re-deriving
 its own thread limit, and no shard or column stopping another."""
 
+import json
 import os
 import pathlib
 import subprocess
@@ -14,6 +15,7 @@ from hpcagent_bench import paths
 from hpcagent_bench.cluster import jobs
 from hpcagent_bench.harness import judge_scheduler, native_slot
 from tests.bash_stub import bash_stub
+from tests.conftest import write_run_file
 
 REPO = paths.ROOT
 CLUSTER = REPO / "hpcagent_bench" / "cluster"
@@ -37,8 +39,7 @@ def run_job(
     **extra_env: str,
 ) -> subprocess.CompletedProcess[str]:
     """``script args`` with 4 tasks of 2 cores on 2 nodes under stubs: ``srun`` logs its options to ``srun.log`` and
-    runs its command; the interpreter logs its argv and launch environment to ``steps/<n>`` and exits 3 when its
-    argv contains ``failing``."""
+    runs its command."""
     stubs = tmp_path / "bin"
     steps = tmp_path / "steps"
     steps.mkdir()
@@ -89,15 +90,7 @@ def step_logs(tmp_path: pathlib.Path) -> list[dict[str, str]]:
 def test_grade_under_runs_every_shard_as_its_own_step_with_its_own_thread_limit_where_its_task_would_run(
     tmp_path: pathlib.Path, srun_help: str
 ) -> None:
-    """Shard r of 4 on 2 nodes: node r // 2, GPU slot r % 2, the first thread of the slot's two cores. Every step
-    survives a dead sibling whatever slurm.conf says (--kill-on-bad-exit=0 --oom-kill-step=0).
-
-    The batch shell's whole-node OMP_THREAD_LIMIT would loosen every graded child's memory cap by the stacks of
-    threads the shard does not own; the step re-derives it from its own cores, and reads its core count as its
-    shard's, not the node's the --overlap step asks for.
-
-    Slurm before 24.05 (ault's 20.11) rejects --oom-kill-step: an srun that does not list it launches every shard
-    without it."""
+    """Shard r of 4 on 2 nodes: node r // 2, GPU slot r % 2, the first thread of the slot's two cores."""
     done = run_job(
         tmp_path, "grade-under.sbatch", str(tmp_path / "w.jsonl"), str(tmp_path / "out"), srun_help=srun_help
     )
@@ -130,30 +123,29 @@ def test_grade_under_runs_every_shard_as_its_own_step_with_its_own_thread_limit_
 
 @pytest.mark.parametrize("facts", ["false", "true"])
 def test_a_container_step_keeps_the_cpf_key_configuration(tmp_path: pathlib.Path, facts: str) -> None:
-    """A judge container strips the batch environment; the facts choice and DaCe pin must reach its cache lookups,
-    and a dace checkout the job names is imported ahead of the image's."""
+    """A judge container strips the batch environment: the facts choice and DaCe pin of the job's run file reach its
+    cache lookups through the step's run file, and a dace checkout the job names is imported ahead of the image's."""
     bash_stub(
         tmp_path / "bin",
         "srun",
         '[[ "$1" == --help ]] && exit 0\n'
         'while [[ "$1" == --* ]]; do shift; done\n'
-        "exec env -u HPCAGENT_BENCH_CPF_PREMISES -u HPCAGENT_BENCH_CPF_DACE_COMMIT -u HPCAGENT_BENCH_DACE_CHECKOUT "
-        '-u PYTHONPATH "$@"',
+        'exec env -u HPCAGENT_BENCH_DACE_CHECKOUT -u PYTHONPATH "$@"',
     )
     bash_stub(
         tmp_path / "bin",
         "python",
-        "printf 'facts=%s dace=%s path=%s argv=%s\\n' \"${HPCAGENT_BENCH_CPF_PREMISES:-}\" "
-        '"${HPCAGENT_BENCH_CPF_DACE_COMMIT:-}" "${PYTHONPATH:-}" "$*"',
+        'printf \'run=%s path=%s argv=%s\\n\' "${HPCAGENT_BENCH_RUN:-}" "${PYTHONPATH:-}" "$*"',
     )
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    job_run = write_run_file({"cpf.premises": facts == "true", "cpf.dace_commit": commit})
     done = subprocess.run(
         ["bash", "-c", f". {CLUSTER / 'job_step.sh'}; JOB_STEP_EDF=container job_step -- probe"],
         env={
             **os.environ,
             "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
             "HPCAGENT_BENCH_IMAGE_PYTHON": str(tmp_path / "bin" / "python"),
-            "HPCAGENT_BENCH_CPF_PREMISES": facts,
-            "HPCAGENT_BENCH_CPF_DACE_COMMIT": "candidate",
+            "HPCAGENT_BENCH_RUN": str(job_run),
             "HPCAGENT_BENCH_DACE_CHECKOUT": "/checkouts/dace",
         },
         capture_output=True,
@@ -161,7 +153,10 @@ def test_a_container_step_keeps_the_cpf_key_configuration(tmp_path: pathlib.Path
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == f"facts={facts} dace=candidate path=/checkouts/dace argv=-m hpcagent_bench probe"
+    run, sep, rest = done.stdout.strip().removeprefix("run=").partition(" ")
+    assert sep and rest == "path=/checkouts/dace argv=-m hpcagent_bench probe"
+    cpf = json.loads(pathlib.Path(run).read_text(encoding="utf-8"))["config"]["cpf"]
+    assert (cpf["premises"], cpf["dace_commit"]) == (facts == "true", commit)
 
 
 def test_an_srun_without_oom_kill_step_launches_every_shard_without_it(tmp_path: pathlib.Path) -> None:
@@ -181,10 +176,7 @@ def test_an_srun_without_oom_kill_step_launches_every_shard_without_it(tmp_path:
 def test_a_failing_prepare_shard_stops_no_other_and_fails_the_job(
     tmp_path: pathlib.Path, failing: str, signalled: bool
 ) -> None:
-    """One rank whose kernel fails exits 1; under KillOnBadExit=1 in one step that killed every rank still
-    preparing. Each shard's own step finishes its share, and the job ends nonzero when any shard failed (the waves
-    wait on it afterany). Slurm's early signal (--signal in the header) stops the job before the time limit's own
-    kill, nonzero too: what is left undone fails the job."""
+    """One rank whose kernel fails exits 1; under KillOnBadExit=1 in one step that killed every rank still preparing."""
     if signalled:
         assert "#SBATCH --signal=B:USR1@" in (CLUSTER / "prepare.sbatch").read_text()
         wrapper = tmp_path / "signalled.sh"
@@ -230,8 +222,7 @@ def test_a_step_loads_its_runtimes_at_its_widest_domains_cores(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An uneven split, one core of the first NUMA domain and every CPU of the second: the step's team is the second
-    domain's physical cores, the count jobs.slot_width takes, so the wide slot's child narrows it rather than being
-    refused for a runtime loaded at the first domain's one core."""
+    domain's physical cores, the count jobs.slot_width takes."""
     domains = [sorted(cpus) for cpus in judge_scheduler.node_cpus().values() if cpus]
     if len(domains) < 2:
         pytest.skip("needs two NUMA domains")
@@ -250,11 +241,11 @@ def test_a_step_loads_its_runtimes_at_its_widest_domains_cores(
     assert done.stdout.strip() == str(jobs.slot_width()) == str(len(native_slot.grading_cpus(None)) - 1)
 
 
-@pytest.mark.parametrize("shape", [{}, {"GANG_NODES": "2"}], ids=["shards", "gangs"])
+@pytest.mark.parametrize("shape", [{}, {"JUDGE_GANG_NODES": "2"}], ids=["shards", "gangs"])
 def test_a_node_list_scontrol_could_not_read_ends_the_job_nonzero(
     tmp_path: pathlib.Path, shape: dict[str, str]
 ) -> None:
-    """An empty list read as 0 % GANG_NODES == 0: zero gangs, nothing graded, exit 0."""
+    """An empty list read as 0 % JUDGE_GANG_NODES == 0: zero gangs, nothing graded, exit 0."""
     work = (str(tmp_path / "w.jsonl"), str(tmp_path / "o"))
     done = run_job(tmp_path, "grade-under.sbatch", *work, scontrol="exit 1", **shape)
     assert done.returncode == 2, done.stderr
@@ -263,8 +254,8 @@ def test_a_node_list_scontrol_could_not_read_ends_the_job_nonzero(
 
 
 def test_a_failed_baseline_begin_or_finish_does_not_stop_the_next_column(tmp_path: pathlib.Path) -> None:
-    """``set -e`` ended the sweep at the first column whose begin or finish step failed; every column runs, a
-    column whose begin failed is skipped (its earlier rows were not dropped), and the job ends nonzero."""
+    """``set -e`` ended the sweep at the first column whose begin or finish step failed; every column runs, a column
+    whose begin failed is skipped (its earlier rows were not dropped), and the job ends nonzero."""
     stubs = tmp_path / "bin"
     bash_stub(stubs, "srun", 'while [[ "$1" == --* ]]; do shift; done\nexec "$@"')
     fails = '[[ "$*" == *"--column numba "*"--phase begin"* || "$*" == *"--column cc "*"--phase finish"* ]] && exit 1'
@@ -328,9 +319,8 @@ def test_a_baseline_column_step_is_a_job_step_launch_with_absolute_paths(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A column's kernels run on the image's interpreter, so each step is a job_step launch (in the judge image under
-    JUDGE_EDF): ``-m hpcagent_bench job baseline``, the stack at its hard limit, the thread limit the step's own, a dead
-    task taking no other down. A relative ``--kernels-file`` is made absolute, since a container step starts in the
-    image's workdir. No step writes the OpenMP catalog: the image carries it."""
+    JUDGE_EDF): ``-m hpcagent_bench job baseline``, the stack at its hard limit, the thread limit the step's own,
+    a dead task taking no other down."""
     monkeypatch.setenv("BASELINE_COLUMNS", "dace_cpu_canon")
     # An exported terminal width must not hijack the column list: COLUMNS is bash's own name for it.
     monkeypatch.setenv("COLUMNS", "137")

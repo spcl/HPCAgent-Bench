@@ -1,23 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``np.pad(a, w, mode=...)`` edge / reflect / wrap / symmetric -> a per-axis
-boundary index remap, lowered by ``expand_pad`` (the native c / c++ / fortran path).
-
-Each output cell reads the source cell whose index folds ``out - before`` back
-into ``[0, d)``: ``edge`` = clamp, ``wrap`` = periodic (mod d), ``symmetric`` =
-mirror INCLUDING the edge (period 2d), ``reflect`` = mirror EXCLUDING the edge
-(period 2(d-1)).
-
-Validated bit-exact vs numpy, including a pad width larger than the axis
-(multi-period wraparound) and BOTH a symbolic-int64 extent (period bound to an
-int local) and a literal extent (period folded to a literal) -- the modulus must
-match the int64 index kind under Fortran's kind-strict MODULO.
-
-``edge`` also carries a SHAPE assertion (see the emit test at the bottom): its
-clamp must lower to a conditional EXPRESSION, not to guard ``if``s. Guard ifs are
-data-dependent control flow inside the loop body, which pet/pluto refuses to
-schedule -- measured, the whole scop came back with empty statement bodies.
-"""
+"""``np.pad`` edge/reflect/wrap/symmetric modes lowered to per-axis boundary index remaps."""
 
 import re
 
@@ -55,16 +38,16 @@ def test_pad_boundary_mode(mode: str, n: int, w: int, symbolic: bool) -> None:
 
 
 def test_pad_reflect_size1_axis_repeats() -> None:
-    # reflect on a size-1 axis has period 0 in numpy -> it just repeats the one
-    # element; the lowering guards this (no modulo-by-zero) and returns index 0.
+    # reflect on a size-1 axis has period 0 in numpy -> it just repeats the one element; the lowering guards this (no
+    # modulo-by-zero) and returns index 0.
     src = "import numpy as np\ndef pad_op(a, out):\n    out[:] = np.pad(a, 2, mode='reflect')\n"
     a = np.array([7.0])
     assert_all_ok(run_op(src, "pad_op", {"a": a}, {"out": (5,)}, {}, backends=NATIVE), "pad-reflect-size1")
 
 
 def emit_c_(mode: str) -> str:
-    """The C the minimal 1-D pad fixture emits, from ``void pad_op(`` on (the
-    preamble's own helpers are full of ``if``s and are not what is asserted)."""
+    """The C the minimal 1-D pad fixture emits, from ``void pad_op(`` on (the preamble's own helpers are full of ``if``s
+    and are not what is asserted)."""
     src = f"import numpy as np\ndef pad_op(a, out):\n    out[:] = np.pad(a, 2, mode='{mode}')\n"
     kir = parse_source(src, "pad_op", ["a"], ["out"], {"a": "(N,)", "out": "(N + 4,)"}, {"N": 6})
     text = emit_c(lower(kir), fn_name="pad_op")
@@ -72,7 +55,7 @@ def emit_c_(mode: str) -> str:
 
 
 def test_pad_edge_clamp_never_self_reads_the_index_scalar() -> None:
-    # Each setup recomputes the pre-clamp index; reading __ps<k> back would add a
-    # RAW dependence on top of the WAW the single assign already carries.
+    # Each setup recomputes the pre-clamp index; reading __ps<k> back would add a RAW dependence on top of the WAW the
+    # single assign already carries.
     for clamp in re.findall(r"^\s+(__ps\d+) = (.+);$", emit_c_("edge"), re.MULTILINE):
         assert clamp[0] not in clamp[1], clamp

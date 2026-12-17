@@ -17,21 +17,21 @@ def tool_use(index: int, name: str) -> dict[str, object]:
 
 
 def assistant(message_id: str, block: dict[str, object]) -> dict[str, object]:
-    """ONE content block per assistant event, which is what the CLI actually emits: a turn that
-    thinks and then calls a tool arrives as two events sharing one ``message.id``."""
+    """ONE content block per assistant event, which is what the CLI actually emits: a turn that thinks and then calls
+    a tool arrives as two events sharing one ``message.id``."""
     return {"type": "assistant", "message": {"id": message_id, "role": "assistant", "content": [block]}}
 
 
-#: The stderr agent_driver.py merges into claude.log (``stderr=subprocess.STDOUT``). It sits in
-#: front of the first JSON line, so a first-line-only mode check would call this a text transcript.
+#: The stderr agent_driver.py merges into claude.log (``stderr=subprocess.STDOUT``). It sits in front of the first JSON
+#: line, so a first-line-only mode check would call this a text transcript.
 LEADING_STDERR_LINE = "warning: MCP server hpcagent-bench took 3.2s to become ready\n"
 
 #: The syntax_check call, held in a name so a variant log can drop it and prove the column reads 0.
 SYNTAX_CHECK_EVENT = assistant("msg_2", tool_use(4, "mcp__hpcagent-bench__syntax_check"))
 
-#: What ``claude --print --verbose --output-format stream-json`` writes, in its real shape: two
-#: turns (``msg_1``, ``msg_2``) spread over EIGHT assistant events, carrying seven tool_use blocks,
-#: closed by the terminal ``result`` verdict (a real run's 80 assistant events are 40 turns).
+#: What ``claude --print --verbose --output-format stream-json`` writes, in its real shape: two turns (``msg_1``,
+#: ``msg_2``) spread over EIGHT assistant events, carrying seven tool_use blocks, closed by the terminal ``result``
+#: verdict (a real run's 80 assistant events are 40 turns).
 STREAM_JSON_EVENTS = (
     {"type": "system", "subtype": "init", "session_id": "s1"},
     assistant("msg_1", {"type": "thinking", "thinking": "looking at the kernel"}),
@@ -121,13 +121,13 @@ def test_iteration_counts_counts_turns_and_tool_calls_and_records_the_result_eve
     assert (row["turns"], row["tool_uses"]) == ("2", "7")
     assert (row["score_calls"], row["submit_calls"]) == ("2", "1")
     assert row["profile_calls"] == "1"
-    # The log calls the retired `task` tool: it counts toward tool_uses and has no column. Every registered
-    # tool has one, called or not.
+    # The log calls the retired `task` tool: it counts toward tool_uses and has no column. Every registered tool has
+    # one, called or not.
     assert "task_calls" not in row
     assert (row["canonical_parallel_form_calls"], row["search_calls"]) == ("0", "0")
     assert row["syntax_check_calls"] == "1"
-    # The CLI's own verdict: ``error_max_turns`` says the agent ran out of budget rather than
-    # finishing, which is a different explanation for a missing submission than a crash.
+    # The CLI's own verdict: ``error_max_turns`` says the agent ran out of budget rather than finishing, which is a
+    # different explanation for a missing submission than a crash.
     assert (row["outcome"], row["num_turns_reported"]) == ("error_max_turns", "41")
 
     err = capsys.readouterr().err
@@ -147,8 +147,8 @@ def test_iteration_counts_counts_turns_and_tool_calls_and_records_the_result_eve
         ),
         # A job killed mid-write leaves a half-line; the turns already recorded must survive it.
         pytest.param([(0, STREAM_JSON_LOG + '{"type":"assis')], [{"turns": "2"}], None, id="truncated-tail"),
-        # A worker dir the driver created but never wrote into: skipped and COUNTED, so the short CSV cannot be
-        # mistaken for a short run.
+        # A worker dir the driver created but never wrote into: skipped and COUNTED, so the short CSV cannot be mistaken
+        # for a short run.
         pytest.param([(0, None)], [], "skipped 1/1", id="no-log-at-all"),
         pytest.param(
             [(2, STREAM_JSON_LOG), (10, STREAM_JSON_LOG), (1, STREAM_JSON_LOG)],
@@ -184,8 +184,8 @@ def test_iteration_counts_leaves_the_result_columns_empty_without_a_result_event
 def test_iteration_counts_parses_a_transcript_behind_merged_stderr(
     iteration_counts: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """agent_driver.py merges the container's stderr into claude.log, so JSON can start well below
-    line 1. Deciding text mode on the first line alone would throw the whole transcript away."""
+    """agent_driver.py merges the container's stderr into claude.log, so JSON can start well below line 1. Deciding
+    text mode on the first line alone would throw the whole transcript away."""
     run_dir = tmp_path / "run"
     worker = run_dir / "agents" / "node-0" / "problem-0-worker-0"
     worker.mkdir(parents=True)
@@ -200,8 +200,8 @@ def test_iteration_counts_parses_a_transcript_behind_merged_stderr(
 def test_iteration_counts_benchmark_column_joins_on_the_kernel_stem(
     iteration_counts: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """``submissions.benchmark`` holds the manifest short_name, which is the kernel path's stem --
-    the whole point of the column is that the CSV joins to the results DB."""
+    """``submissions.benchmark`` holds the manifest short_name, which is the kernel path's stem -- the whole point of
+    the column is that the CSV joins to the results DB."""
     run_dir = build_run_dir(tmp_path)
     problems = tmp_path / "problems.jsonl"
     problems.write_text(
@@ -231,9 +231,9 @@ def test_iteration_counts_rejects_a_problems_file_that_is_not_a_manifest(
 
 @pytest.mark.parametrize("server", ["optarena", "hpcagent-bench", "hpcagent_bench"])
 def test_iteration_counts_reads_the_server_key_off_the_init_event(iteration_counts: ModuleType, server: str) -> None:
-    """Runs carry one of three MCP server keys; the key this run connected is the one its tool calls
-    carry, and a call under any other prefix is the model misspelling it (gpt-oss-120b wrote
-    ``mcp__hpcagent_bench__score`` under the ``hpcagent-bench`` key, answered "No such tool")."""
+    """Runs carry one of three MCP server keys; the key this run connected is the one its tool calls carry, and a
+    call under any other prefix is the model misspelling it (gpt-oss-120b wrote ``mcp__hpcagent_bench__score``
+    under the ``hpcagent-bench`` key, answered "No such tool")."""
     misspelled = "hpcagent_bench" if server == "hpcagent-bench" else "hpcagent-bench"
     events = (
         {"type": "system", "subtype": "init", "mcp_servers": [{"name": server, "status": "connected"}]},

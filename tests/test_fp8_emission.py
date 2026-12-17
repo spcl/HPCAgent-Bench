@@ -17,15 +17,15 @@ from tests.optional_imports import import_or_skip
 
 ml_dtypes = import_or_skip("ml_dtypes")
 
-#: The two OCP fp8 formats: (CLI ``--precision`` spelling, canonical registry dtype,
-#: ml_dtypes type). The CLI takes the enum spelling, which the registry aliases.
+#: The two OCP fp8 formats: (CLI ``--precision`` spelling, canonical registry dtype, ml_dtypes type). The CLI takes the
+#: enum spelling, which the registry aliases.
 FP8_FORMATS = [
     ("fp8_e4m3", "float8_e4m3", "float8_e4m3fn"),
     ("fp8_e5m2", "float8_e5m2", "float8_e5m2"),
 ]
 
-#: The elementwise reference kernel: ``y[i] = y[i] + alpha * x[i]``. Two ops, so
-#: it is exactly the case that distinguishes per-op rounding from round-on-store.
+#: The elementwise reference kernel: ``y[i] = y[i] + alpha * x[i]``. Two ops, so it is exactly the case that
+#: distinguishes per-op rounding from round-on-store.
 KERNEL = "scaled_add"
 
 #: backend -> the toolchain binary it needs (each test gates on its own).

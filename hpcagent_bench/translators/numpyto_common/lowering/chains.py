@@ -42,10 +42,9 @@ def counts_from_end(bound: ast.expr | None) -> bool:
     return isinstance(bound, ast.UnaryOp) and isinstance(bound.op, ast.USub) and negative_literal_offset(bound) is None
 
 
-#: Where one result axis of a subscript comes from, so two spellings compare axis for axis:
-#: ``("axis", i)`` inner slice i, ``("trail", t)`` the t-th base axis after the inner's entries,
-#: ``("rest", 0)`` every base axis after those, ``("adv", k)`` / ``("outer", k)`` the k-th broadcast
-#: axis of the inner / outer index arrays, ``("new", i)`` the newaxis at outer entry i.
+#: Where one result axis of a subscript comes from: ``("axis", i)`` inner slice i, ``("trail", t)``
+#: t-th base axis after inner entries, ``("rest", 0)`` all remaining base axes, ``("adv", k)`` /
+#: ``("outer", k)`` k-th broadcast axis of inner/outer index arrays, ``("new", i)`` outer newaxis i.
 AxisLabel = tuple[str, int]
 #: One subscript entry as numpy lays out its result: a ``"slice"`` or ``"newaxis"`` keeps its one
 #: labelled axis, a ``"scalar"`` keeps none, an ``"array"`` keeps its right-aligned broadcast axes.
@@ -53,11 +52,9 @@ IndexEntry = tuple[str, tuple[AxisLabel, ...]]
 
 
 def result_axes(entries: Sequence[IndexEntry]) -> list[AxisLabel] | None:
-    """numpy's result-axis order for one subscript, or ``None`` when its index arrays do not line up.
-
-    Slices and newaxes keep their axes in order. The broadcast axes of the index arrays sit where the
-    advanced entries (arrays AND scalars) are when those form one unbroken run, and move to the FRONT
-    once a slice or newaxis separates them.
+    """numpy's result-axis order for one subscript, or ``None`` when index arrays do not line up:
+    advanced broadcast axes stay in place for one unbroken run and move to the FRONT when a
+    slice/newaxis separates them.
     """
     kept = [axes[0] for kind, axes in entries if kind in ("slice", "newaxis")]
     arrays = [axes for kind, axes in entries if kind == "array"]
@@ -169,24 +166,16 @@ def outermost_chains(tree: ast.AST) -> list[tuple[ast.AST, str, int | None, ast.
 
 
 class ChainedSubscriptFlattener(ast.NodeTransformer):
-    """Rewrite a chained subscript ``A[inner][outer]`` into one that selects the same elements in the
+    """Rewrite a chained subscript ``A[inner][outer]`` into one selecting the same elements in the
     same axis order.
 
-    Helper inlining leaves these where the source sliced a view and indexed it -- vexx_k's
-    ``tabxx_qr[ia][:, ijtoh[ih, jh]]`` and ``becxx[:, jbnd, ikq][ikb]``. The outer entries index the
-    inner's RESULT axes in order, and each composes with what made its axis: a bare ``:`` takes it
-    as-is, a partial slice rebases it (``a[1:3][0]`` -> ``a[1 + 0]``), an index array's axis indexes
-    INTO the array (``A[idx][j]`` -> ``A[idx[j]]``), and an axis after the inner's entries takes it
-    appended (``psi[f][..., 0]`` -> ``psi[f, ..., 0]``).
-
-    numpy moves the broadcast axes of advanced indices to the FRONT once a slice separates them, so
-    ``A[2][:3, idx]`` (3, P) and ``A[2, :3, idx]`` (P, 3) differ. The flat form is emitted only when
-    :func:`result_axes` lays both out the same. Otherwise the chain stays two-step with its outer
-    slices folded inward, ``A[2, :3][:, idx]``, which numpy lays out like the original.
-
-    ``explicit_trailing_axes`` spells out every base axis a known rank names (``A[i][j]`` on rank 3 ->
-    ``A[i, j, :]``), for phases whose consumers look for an explicit ``Slice``. ``bool_names`` are
-    masks: ``A[mask][j]`` is not ``A[mask[j]]``.
+    The outer entries index the inner result axes in order: a bare ``:`` passes through, a
+    partial slice rebases it, an index array indexes into the array, and trailing axes are
+    appended. numpy moves advanced-index broadcast axes to the front when separated by a
+    slice, so the flat form is emitted only when :func:`result_axes` lays both out the same;
+    otherwise the chain stays two-step with outer slices folded inward.
+    ``explicit_trailing_axes`` spells out trailing ``:`` for a known rank; ``bool_names`` are
+    masks (``A[mask][j]`` != ``A[mask[j]]``).
     """
 
     __slots__ = ("bool_names", "explicit_trailing_axes", "shape_table")
@@ -329,9 +318,7 @@ class ChainedSubscriptFlattener(ast.NodeTransformer):
             fold.slots[pos], fold.slot_models[pos] = indexed
 
     def inner_entries(self, inner: ast.Subscript, rank: int | None) -> list[ast.expr] | None:
-        """The inner subscript's entries with a single Ellipsis expanded to full slices (and, under
-        ``explicit_trailing_axes``, the base's trailing axes spelled out); None when an Ellipsis or
-        newaxis leaves the axis count unknowable or the entries exceed the base rank."""
+        """Inner subscript entries with a single Ellipsis expanded to full slices (and trailing axes under ``explicit_trailing_axes``); None when the axis count is unknowable."""
         inner_elts = slice_axes(inner)
         ellipses = [pos for pos, elt in enumerate(inner_elts) if is_ellipsis(elt)]
         if ellipses:
@@ -431,10 +418,9 @@ def flat_entries(
 
 @dataclasses.dataclass(slots=True)
 class ChainFold:
-    """A chain ``inner[outer]`` being folded: the single-subscript slots (and their result-axis
-    models and attached newaxes), the outer entries that land past the inner entries (``tail``) or on
-    an inner index array's axes (``adv_uses``), and the two-step fallback in which only the bounded
-    outer slices are folded into the inner subscript."""
+    """A chain ``inner[outer]`` being folded: single-subscript slots, outer entries landing past inner
+    entries (``tail``) or on index-array axes (``adv_uses``), and the two-step fallback.
+    """
 
     inner_elts: list[ast.expr]
     slots: list[ast.expr]

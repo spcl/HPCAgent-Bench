@@ -1,17 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""ABI argument-ordering rule for the emitted C / Fortran signatures.
-
-The convention (``hpcagent_bench/docs/abi_contract.md`` Sec. 4, mirrored by the canonical
-``hpcagent_bench/bindings`` generator): all **references** (array / pointer params)
-sorted alphabetically, then all **scalars** (the integer shape ``symbols``
-together with the value ``scalars``) sorted alphabetically. The emitted kernels
-carry no in-kernel timer parameter -- the harness times them externally -- so
-``param_order`` holds only these references and scalars.
-
-``KernelIR.param_order`` is the single source of truth driving both the emitted
-signature and the binding JSON, so pinning it here pins the whole ABI.
-"""
+"""ABI argument-ordering rule for the emitted C / Fortran signatures."""
 
 import json
 import pathlib
@@ -23,9 +12,8 @@ from tests.translators.bench_yaml import bench_info_for, kir_for, numpy_py_for
 
 
 def kir_(short: str) -> KernelIR:
-    # parse + lower (off the YAML): lowering is what materialises the integer
-    # shape symbols (NI, NJ, NK ...) the signature declares, so param_order
-    # sees them.
+    # parse + lower (off the YAML): lowering is what materialises the integer shape symbols (NI, NJ, NK ...) the
+    # signature declares, so param_order sees them.
     return kir_for(short, do_lower=True)
 
 
@@ -36,10 +24,8 @@ def abi_expected(kir: KernelIR) -> list[str]:
 
 
 def test_signature_and_binding_agree_with_param_order() -> None:
-    # The emitted C signature, the binding JSON, and param_order must all be
-    # the same ABI order (else the positional ctypes call is permuted). The
-    # bench_info is synthesized from the YAML (the source of truth); the
-    # canonical native name carries the fp tag (no _auto / symbol-suffix).
+    # The emitted C signature, the binding JSON, and param_order must all be the same ABI order (else the positional
+    # ctypes call is permuted).
     kir = kir_("gemm")
     expected = kir.param_order()
     out = pathlib.Path(tempfile.mkdtemp())
@@ -50,22 +36,14 @@ def test_signature_and_binding_agree_with_param_order() -> None:
 
 
 def test_inlined_module_constant_stays_out_of_the_signature() -> None:
-    """A manifest shape token naming a MODULE-LEVEL CONSTANT must not resurrect it as a param.
-
-    gemm (pinned above) has no such token, which is why this ABI class went untested.
-    cloudsc declares ``pclv: (nclv, nlev, klon)`` while ``nclv = 5`` is a module constant the
-    frontend folds away: the shape token has to fold with it, or the shape-symbol promotion
-    re-adds ``nclv`` as a 59th parameter the 58-arg manifest binding never passes -- every
-    trailing scalar then shifts one slot in the positional ctypes call (garbage ``nlev`` ->
-    corrupt output or SIGSEGV, never a compile error).
-    """
+    """A manifest shape token naming a MODULE-LEVEL CONSTANT must not resurrect it as a param."""
     from hpcagent_bench.spec import BenchSpec
     from hpcagent_bench.support.bindings import binding_from_spec
 
     spec = BenchSpec.load("cloudsc")
     kir = kir_("cloudsc")
-    # Premise: the constant is really module-level and really spelled in a declared shape
-    # (a manifest rewritten to ``(5, nlev, klon)`` would make the test vacuous).
+    # Premise: the constant is really module-level and really spelled in a declared shape (a manifest rewritten to ``(5,
+    # nlev, klon)`` would make the test vacuous).
     assert "nclv" not in spec.init.input_args
     assert "nclv" in spec.init.shapes["pclv"]
     assert "nclv = 5" in numpy_py_for(spec).read_text()
@@ -81,17 +59,8 @@ def test_inlined_module_constant_stays_out_of_the_signature() -> None:
 
 
 def test_pinned_config_knob_reached_only_through_a_shape_stays_out_of_the_signature() -> None:
-    """A ``config:`` knob pinned to one value is a compile-time constant, even when the only thing
-    that names it is a declared SHAPE.
-
-    conv_standard_1d_dilated_strided declares ``conv1d_weight: (out_channels, in_channels // conv1d_groups,
-    kernel_size)``, so ``conv1d_groups`` is absent from the kernel signature at parse time.
-    Matching ``pinned_config`` against ``input_args`` there dropped it from
-    ``KernelIR.pinned_consts``; lowering's shape-symbol promotion then made it a runtime symbol
-    and it entered the emitted ABI. ``bindings.contract`` reads the whole of
-    ``BenchSpec.pinned_config`` and never passes it, so every positional argument after it
-    shifted -- 40 kernels, the conv family and both seissol ports.
-    """
+    """A ``config:`` knob pinned to one value is a compile-time constant, even when the only thing that names it is a
+    declared SHAPE."""
     from hpcagent_bench.spec import BenchSpec
     from hpcagent_bench.support.bindings import binding_from_spec
 

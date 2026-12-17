@@ -1,25 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Numerical checks for four numpy ops recently added to the native translators
-so a DaCe loop-nest extractor can round-trip its ``dace -> numpy``
-emit through ``numpy -> C/C++/Fortran``:
-
-* ``np.sort`` / ``np.argsort`` along the last axis -- ``SORT_LIBRARY_MARKER`` (qsort / std::sort);
-* ``np.maximum.accumulate`` / ``np.minimum.accumulate`` -- running max / min
-  prefix scans (``expand_cummax`` / ``expand_cummin``, sharing the cumsum /
-  cumprod ``expand_cumulative`` engine);
-* ufunc ``.reduce`` (``np.add`` / ``np.multiply`` / ``np.maximum`` / ``np.minimum``
-  / ``np.logical_and`` / ``np.logical_or``) -- rewritten early to the plain
-  reducer (sum / prod / max / min / all / any) by ``UfuncReduceToReducer`` in
-  ``native_desugar``;
-* ``np.fft.fft`` / ``np.fft.ifft`` with a ``norm=`` argument -- the
-  ``'forward'`` / ``'backward'`` / ``'ortho'`` scaling in ``expand_dftn``.
-
-All four are NATIVE lowerings (the ufunc-reduce rewrite is wired only into
-``native_desugar``; the python-backend fft loop ignores ``norm``), so every case
-runs on C / C++ / Fortran and is compared bit-exact-ish vs numpy. Fortran
-auto-skips when gfortran is absent -- an accepted skip, not a failure.
-"""
+"""Numerical checks for four numpy ops added to the native translators."""
 
 import shutil
 
@@ -28,23 +9,16 @@ import pytest
 
 from tests.translators.op_oracle import run_op
 
-# The ops under test are native-only lowerings, so restrict to the compiled
-# backends; a legitimately skipping fortran (no gfortran) is accepted.
+# The ops under test are native-only lowerings, so restrict to the compiled backends; a legitimately skipping fortran
+# (no gfortran) is accepted.
 NATIVE = ("c", "cpp", "fortran")
 
-#: The only skip a first-party backend may report. c/cpp/fortran are OUR emitters, so
-#: "unsupported" from one is a gap in the translator, not an environment fact -- the single
-#: legitimate reason one does not run is that its compiler is not installed.
+#: The only skip a first-party backend may report.
 NO_COMPILER = "skip:no-compiler"
 
 
 def ok_(res: dict[str, str]) -> tuple[bool, dict[str, str]]:
-    """True iff every backend either ran ``ok`` or legitimately skipped (never a
-    FAIL / compile / emit error) AND at least one backend actually ran -- an
-    all-skip result validates nothing and must not pass.
-
-    A c/cpp/fortran backend is held to the stricter rule above: ``skip:unsupported:*``
-    from one of them must not read as a pass, or a translator regression ships green."""
+    """True iff every backend ran or legitimately skipped, and at least one backend actually ran."""
     for backend in ("c", "cpp", "fortran"):
         status = res.get(backend)
         if status is not None and status not in ("ok", NO_COMPILER):
@@ -73,8 +47,8 @@ def sort_cases() -> list[object]:
             None,
             id="1d",
         ),
-        # ``np.sort`` / stable ``np.argsort`` of each row of a 2-D array, through expression operands: a NaN sorts
-        # last and repeated keys keep their index order
+        # ``np.sort`` / stable ``np.argsort`` of each row of a 2-D array, through expression operands: a NaN sorts last
+        # and repeated keys keep their index order
         pytest.param(
             "import numpy as np\ndef f(a, out, idx):\n    out[:] = -np.sort(-a, axis=1)\n"
             "    idx[:] = np.argsort(a * 2.0, axis=-1, kind='stable') * 1.0\n",
@@ -85,8 +59,8 @@ def sort_cases() -> list[object]:
             None,
             id="last_axis",
         ),
-        # int64 keys with repeats: an integer key has no NaN test (C's ``isnan`` and Fortran's ``ieee_is_nan``
-        # refuse one), and the long integer helper names stay inside Fortran's 132 columns
+        # int64 keys with repeats: an integer key has no NaN test (C's ``isnan`` and Fortran's ``ieee_is_nan`` refuse
+        # one), and the long integer helper names stay inside Fortran's 132 columns
         pytest.param(
             "import numpy as np\ndef f(a, out, idx):\n    out[:] = np.sort(a, axis=1)\n"
             "    idx[:] = np.argsort(a, axis=1, kind='stable')\n",
@@ -120,8 +94,8 @@ def test_sort_1d(
 
 
 def test_cummax_cummin() -> None:
-    """``out[:] = np.maximum.accumulate(a)`` and the ``minimum`` running-min
-    counterpart -- 1-D prefix scans over a random array."""
+    """``out[:] = np.maximum.accumulate(a)`` and the ``minimum`` running-min counterpart -- 1-D prefix scans over a
+    random array."""
     rng = np.random.default_rng(1)
     a = rng.standard_normal(8)
     for op in ("maximum", "minimum"):
@@ -131,21 +105,13 @@ def test_cummax_cummin() -> None:
         assert ok, (op, r)
 
 
-# np.<ufunc>.reduce (axis=None full reduction)
-#
-# a nest extractor emits an explicit ``axis=None`` (or a tuple axis) form. A bare
-# ``np.add.reduce(a)`` on a 1-D array would lower to ``np.sum(a, axis=0)`` and hit
-# a PRE-EXISTING 1-D ``axis=0`` reducer bug -- so this covers only the axis=None
-# full-reduction form, which leaves the backend's own full reduction and works.
+# np.<ufunc>.reduce (axis=None full reduction) a nest extractor emits an explicit ``axis=None`` (or a tuple axis) form.
 
 
 def test_ufunc_reduce() -> None:
-    """``add`` / ``multiply`` / ``maximum`` / ``minimum`` ``.reduce(a, axis=None)``
-    over a 2-D array into a scalar output, plus ``logical_and`` / ``logical_or``
-    ``.reduce`` over a boolean mask."""
     rng = np.random.default_rng(2)
-    # [0.5, 1.5]: keeps the multiply-reduce product well-scaled and gives the
-    # boolean masks below a genuine mix of True / False at threshold 1.0.
+    # [0.5, 1.5]: keeps the multiply-reduce product well-scaled and gives the boolean masks below a genuine mix of True
+    # / False at threshold 1.0.
     a = rng.random((3, 4)) + 0.5
     for op in ("add", "multiply", "maximum", "minimum"):
         src = f"import numpy as np\ndef f(a, out):\n    out[0] = np.{op}.reduce(a, axis=None)\n"
@@ -154,9 +120,8 @@ def test_ufunc_reduce() -> None:
         )
         ok, r = ok_(res)
         assert ok, (op, r)
-    # logical_and.reduce -> np.all, logical_or.reduce -> np.any over a boolean
-    # array (the mask is built inside so no bool INPUT dtype is needed). The mix
-    # at threshold 1.0 makes ``all`` genuinely False and ``any`` genuinely True.
+    # logical_and.reduce -> np.all, logical_or.reduce -> np.any over a boolean array (the mask is built inside so no
+    # bool INPUT dtype is needed).
     for op in ("logical_and", "logical_or"):
         src = f"import numpy as np\ndef f(a, out):\n    m = a > 1.0\n    out[0] = np.{op}.reduce(m, axis=None)\n"
         res = run_op(
@@ -166,23 +131,12 @@ def test_ufunc_reduce() -> None:
         assert ok, (op, r)
 
 
-# np.fft.fft / np.fft.ifft with norm=
-#
-# Complex in/out; native-only because the python-backend fft loop hardcodes the
+# np.fft.fft / np.fft.ifft with norm= Complex in/out; native-only because the python-backend fft loop hardcodes the
 # 'backward' convention (ignores norm), which would silently mis-scale.
-# ``expand_dftn`` scales: 'forward' divides the forward, 'backward' the inverse,
-# 'ortho' both by sqrt(N). a nest extractor emits ``np.fft.ifft(x, norm='forward')``.
 
 
 @pytest.mark.parametrize("norm", ["forward", "ortho"])
 def test_fft_ifft_norm(norm: str) -> None:
-    """``np.fft.ifft(x, norm='forward')`` (a nest extractor's form) and the ``'forward'``-scaled forward transform
-    use a plain ``/ N``; ``norm='ortho'`` scales both directions by ``1/sqrt(N)``. All native backends.
-
-    Regression guard: ``expand_dftn`` builds the ortho denominator as ``sqrt(prod(N_t))`` where the extents are
-    INTEGER shape symbols. C / C++ promote the int to double, but gfortran rejects ``sqrt`` of an integer
-    (``must be REAL or COMPLEX``). The emitter coerces the product to real via a ``* 1.0`` (rendered at the real
-    kind on the Fortran side), so ``sqrt`` is valid on all three native backends and the scaling is bit-exact."""
     rng = np.random.default_rng(3)
     x = (rng.standard_normal(6) + 1j * rng.standard_normal(6)).astype(np.complex128)
     for spec in (f"np.fft.ifft(x, norm='{norm}')", f"np.fft.fft(x, norm='{norm}')"):
@@ -201,19 +155,13 @@ def test_fft_ifft_norm(norm: str) -> None:
         assert ok, (spec, r)
 
 
-# ScatterConflictCheck TAGCOUNT round-trip (int-array reduction)
-#
-# a nest extractor's scatter-conflict check emits `int(np.max(idx))` over an int64
-# index array to size the ownership buffer. This guards that the whole TAGCOUNT
-# kernel round-trips numpy -> C/C++/Fortran. Regression guard for the Fortran
-# int-reduction dtype fix: a value-preserving reduction (np.max/min/sum/prod) over
-# an int array must declare an INTEGER accumulator, else the Fortran running-max
-# `merge(int_elem, real_acc, ...)` update is a kind mismatch gfortran rejects.
+# ScatterConflictCheck TAGCOUNT round-trip (int-array reduction) a nest extractor's scatter-conflict check emits
+# `int(np.max(idx))` over an int64 index array to size the ownership buffer.
 
 
 def test_scatter_conflict_check_tagcount() -> None:
-    """The TAGCOUNT duplicate-count (`count == N - #distinct`, 0 iff a permutation)
-    with an int64 index round-trips on every native backend."""
+    """The TAGCOUNT duplicate-count (`count == N - #distinct`, 0 iff a permutation) with an int64 index round-trips on
+    every native backend."""
     idx = np.array([0, 2, 2, 5, 5, 5, 1, 9, 9], dtype=np.int64)  # 9 elems, 5 distinct -> 4
     src = (
         "import numpy as np\n"
@@ -238,10 +186,8 @@ def test_scatter_conflict_check_tagcount() -> None:
         dtypes={"idx": "int64", "cnt": "int64"},
         backends=NATIVE,
     )
-    # This guard exists ONLY for the Fortran int-reduction accumulator (a real accumulator
-    # makes the running-max `merge(int, real)` a kind mismatch); c/cpp promote silently and
-    # would pass either way. So where gfortran exists, Fortran must actually have run --
-    # otherwise the one backend the test is about never compiled and nothing says so.
+    # This guard exists ONLY for the Fortran int-reduction accumulator (a real accumulator makes the running-max
+    # `merge(int, real)` a kind mismatch); c/cpp promote silently and would pass either way.
     if shutil.which("gfortran"):
         assert res.get("fortran") == "ok", res
     ok, r = ok_(res)

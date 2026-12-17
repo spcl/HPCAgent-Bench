@@ -1,47 +1,43 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Guards for :func:`hpcagent_bench.flags.ncores` -- the core count that sizes autopar and OMP. Not advisory:
-``-ftree-parallelize-loops=N`` bakes N into the generated call, overriding ``OMP_NUM_THREADS`` at run
-time, so whatever ncores() returns at build time is the thread count for the life of the cached .so.
-Getting it wrong oversubscribes: hyperthreads counted as cores (2x on SMT), or the whole machine read
-instead of the rank's share (4x on a 288-core node running 4 ranks of 72)."""
+"""Guards for :func:`hpcagent_bench.flags.ncores` -- the core count that sizes autopar and OMP."""
 
 import os
 import pathlib
 
+import pydantic
 import pytest
 
-from hpcagent_bench import flags
+from hpcagent_bench import config, flags
 
 
 def test_reports_physical_cores_not_hyperthreads(monkeypatch: pytest.MonkeyPatch) -> None:
     """os.cpu_count() counts hyperthreads; sizing autopar by it oversubscribes every SMT host 2x."""
-    monkeypatch.delenv("HPCAGENT_BENCH_LIMITS_CORES", raising=False)
+    config.clear_override("limits.cores")
     logical = os.cpu_count() or 1
     assert flags.ncores() <= logical
     assert flags.ncores() == flags.physical_cores(os.sched_getaffinity(0))
 
 
 @pytest.mark.parametrize(
-    "env",
+    ("settings", "env"),
     [
-        pytest.param({}, id="no_override"),
-        pytest.param({"HPCAGENT_BENCH_LIMITS_CORES": "512"}, id="node_wide_override"),
-        pytest.param({"SLURM_CPUS_PER_TASK": "512"}, id="slurm_cpus_per_task"),
+        pytest.param({}, {}, id="no_override"),
+        pytest.param({"limits.cores": 512}, {}, id="node_wide_override"),
+        pytest.param({}, {"SLURM_CPUS_PER_TASK": "512"}, id="slurm_cpus_per_task"),
     ],
 )
 def test_a_process_confined_to_one_cpu_reads_one_core_whatever_the_environment_says(
-    monkeypatch: pytest.MonkeyPatch, env: dict[str, str]
+    monkeypatch: pytest.MonkeyPatch, settings: dict[str, int], env: dict[str, str]
 ) -> None:
-    """os.cpu_count() is affinity-blind; a rank confined to its share must size autopar to that share,
-    not to the node (the 288-core/4-rank bug in miniature). run_cluster.sh exports the NODE's physical
-    cores, so a pinned rank must still read its share, or the override re-creates the oversubscription
-    silently. SLURM_CPUS_PER_TASK counts logical cpus, so believing it would undercount a
-    --hint=nomultithread allocation: when the rank is bound, affinity is exact."""
+    """os.cpu_count() is affinity-blind; a rank confined to its share must size autopar to that share, not to the
+    node (the 288-core/4-rank bug in miniature). run_cluster.sh exports the NODE's physical cores."""
     full = os.sched_getaffinity(0)
     if len(full) < 2:
         pytest.fail("need >= 2 cpus in the affinity mask to prove affinity is honoured")
     subset = set(sorted(full)[:1])
+    for dotted, number in settings.items():
+        config.set_override(dotted, number)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     try:
@@ -49,16 +45,16 @@ def test_a_process_confined_to_one_cpu_reads_one_core_whatever_the_environment_s
         confined = flags.ncores()
     finally:
         os.sched_setaffinity(0, full)
-    assert confined == 1, f"confined to cpu {sorted(subset)} with {env} but ncores() said {confined}"
+    assert confined == 1, f"confined to cpu {sorted(subset)} with {settings} {env} but ncores() said {confined}"
     assert os.sched_getaffinity(0) == full, "affinity was not restored"
-    if not env:
+    if not env and not settings:
         assert flags.ncores() == flags.physical_cores(full), "affinity was not restored"
 
 
-@pytest.mark.parametrize(("value", "exact"), [("3", 3), ("", None)], ids=str)
-def test_an_override_is_obeyed_or_absent(monkeypatch: pytest.MonkeyPatch, value: str, exact: int | None) -> None:
-    """A valid value wins outright; an empty one is unset and falls back to the detected share."""
-    monkeypatch.setenv("HPCAGENT_BENCH_LIMITS_CORES", value)
+@pytest.mark.parametrize(("value", "exact"), [(3, 3), (None, None)], ids=str)
+def test_an_override_is_obeyed_or_absent(value: int | None, exact: int | None) -> None:
+    """A valid value wins outright; null is unset and falls back to the detected share."""
+    config.set_override("limits.cores", value)
     if exact is not None:
         assert flags.ncores() == exact
     else:
@@ -66,12 +62,11 @@ def test_an_override_is_obeyed_or_absent(monkeypatch: pytest.MonkeyPatch, value:
 
 
 @pytest.mark.parametrize("value", ["0", "-4", "many"])
-def test_a_bogus_override_is_refused_explicitly(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    """A value that cannot size a thread pool is a configuration error, refused where it is read -- not a
+def test_a_bogus_override_is_refused_explicitly(value: str) -> None:
+    """A value that cannot size a thread pool is a configuration error, refused where it is set -- not a
     silently ignored hint (0 must never size a pool to zero either)."""
-    monkeypatch.setenv("HPCAGENT_BENCH_LIMITS_CORES", value)
-    with pytest.raises(ValueError, match="LIMITS_CORES"):
-        flags.ncores()
+    with pytest.raises(pydantic.ValidationError):
+        config.set_override("limits.cores", value)
 
 
 def test_smt_siblings_collapse_to_one_core() -> None:
@@ -99,14 +94,12 @@ def test_a_cpu_with_no_readable_topology_counts_as_its_own_core() -> None:
 
 @pytest.mark.parametrize("one_core", [True, False], ids=["exactly_one_cores_worth", "beyond_the_machine"])
 def test_an_unbound_rank_falls_back_to_the_slurm_allocation(monkeypatch: pytest.MonkeyPatch, one_core: bool) -> None:
-    """The user's case: one node, 288 cpus, 4 ranks -> 72 per rank. When SLURM allocates a share but
-    doesn't confine us to it, affinity spans the node, so the allocation is the only remaining signal; it never
-    inflates the pool beyond the cores that exist."""
+    """The user's case: one node, 288 cpus, 4 ranks -> 72 per rank. When SLURM allocates a share but doesn't confine
+    us to it, affinity spans the node, so the allocation is the only remaining signal."""
     total = os.cpu_count() or 1
     smt = max(1, total // max(1, flags.physical_cores(set(range(total)))))
-    # State the precondition rather than inheriting it: "unbound" means affinity spans the whole
-    # node, and a co-resident test that pinned threads (harbor_verify.grade does) leaves this process
-    # bound, which is the other branch entirely.
+    # State the precondition rather than inheriting it: "unbound" means affinity spans the whole node, and a co-resident
+    # test that pinned threads (harbor_verify.grade does) leaves this process bound.
     monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(total)))
     monkeypatch.setenv("SLURM_CPUS_PER_TASK", str(smt) if one_core else "100000")
     if one_core:
@@ -116,8 +109,8 @@ def test_an_unbound_rank_falls_back_to_the_slurm_allocation(monkeypatch: pytest.
 
 
 def test_omp_num_threads_is_not_a_source(monkeypatch: pytest.MonkeyPatch) -> None:
-    """OMP_NUM_THREADS is a request cpu_env() itself sets; if ncores() read it, a parent's
-    OMP_NUM_THREADS=1 would bake a single-threaded .so that every later run would silently reuse."""
+    """OMP_NUM_THREADS is a request cpu_env() itself sets; if ncores() read it, a parent's OMP_NUM_THREADS=1 would
+    bake a single-threaded .so that every later run would silently reuse."""
     real = flags.ncores()
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     assert flags.ncores() == real, "ncores() read OMP_NUM_THREADS; a single-core parent can now poison the .so"
@@ -150,8 +143,8 @@ def test_the_numba_pool_follows_the_slot_team() -> None:
 
 
 def sizing_after_a_launched_pool(team: int) -> tuple[int, int, int]:
-    """In a child that launched numba's pool: (its pool size, then a forked grandchild's started threads and
-    numba team after sizing to ``team``)."""
+    """In a child that launched numba's pool: (its pool size, then a forked grandchild's started threads and numba
+    team after sizing to ``team``)."""
     from numba.np.ufunc import parallel
 
     from hpcagent_bench.frameworks.forked import run_forked

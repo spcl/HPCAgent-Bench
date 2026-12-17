@@ -14,12 +14,8 @@ __all__ = [
 
 
 class MembershipToComparisons(ast.NodeTransformer):
-    """``x in (a, b)`` -> ``x == a or x == b``; ``x not in (a, b)`` -> ``x != a and x != b``.
-
-    C and Fortran have no membership operator, so the tuple reached the emitter as a literal it
-    cannot spell (warpx's ``if geom in (GEOM_RZ, GEOM_RCYLINDER)``). The expansion is the
-    definition of ``in`` over a fixed sequence, and only a literal tuple/list is expanded -- a
-    membership test against an ARRAY is a numpy search, not a comparison chain.
+    """``x in (a, b)`` -> ``x == a or x == b`` (and ``not in`` -> ``!=`` and-chain). Only literal
+    tuple/list sequences; membership against an array is a numpy search.
     """
 
     __slots__ = ()
@@ -43,13 +39,9 @@ class MembershipToComparisons(ast.NodeTransformer):
 
 
 class UnrollConstRangeComprehension(ast.NodeTransformer):
-    """``[e(i, j) for i in range(2) for j in range(3)]`` -> the explicit 6-element list.
-
-    A comprehension has no native form at all, so one that survives reaches the emitter as an
-    unlowerable expression. When every generator walks a CONSTANT ``range`` and none carries an
-    ``if``, the element list is known at translation time and writing it out is exact -- which is
-    what lets ``np.concatenate``'s operand list resolve (unet_softmax builds its 3x3 im2col taps
-    this way). Anything with a symbolic bound, a filter, or a non-range iterable is left alone.
+    """``[e(i, j) for i in range(2) for j in range(3)]`` -> explicit list when every generator
+    walks a constant ``range`` with no ``if``. Symbolic bounds, filters or other iterables are left
+    alone.
     """
 
     __slots__ = ()

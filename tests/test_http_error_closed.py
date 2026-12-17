@@ -1,11 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""An HTTP refusal is also the open response: the library clients close it before they re-raise.
-
-Left open, Python 3.14 collects it with a ResourceWarning (``Implicitly cleaning up <HTTPError ...>``),
-which fails a ``-W error`` run in whichever test the collector happens to run in. Python 3.12 stays
-silent, so these assert the closed state of the error each client chains, not the warning.
-"""
+"""An HTTP refusal is also the open response: the library clients close it before they re-raise. Left open, Python
+3.14 collects it with a ResourceWarning (``Implicitly cleaning up <HTTPError ...>``)."""
 
 import http.server
 import threading

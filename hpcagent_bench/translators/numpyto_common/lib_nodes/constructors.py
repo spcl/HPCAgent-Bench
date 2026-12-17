@@ -5,6 +5,7 @@ import copy
 from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import RenameNames, const_int, name_, range_for
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import iter_extent_of
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import alloc_marker, const_, wrap_for_loops
 from hpcagent_bench.translators.numpyto_common.lib_nodes.scalarize import scalarize_at_iters
@@ -23,16 +24,10 @@ __all__ = [
 
 
 def expand_copy(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    local_dtypes: dict[str, str] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
-    """``out = np.copy(a)`` -> elementwise copy loop into the LHS. Source may be
-    a bare Name (``np.copy(a)``) or an array-valued Subscript (``grid[0].copy()``
-    -- a row lowered into a fresh local); for the Subscript case the iteration
-    extent comes from the *result* shape (un-indexed axes) via
-    ``iter_extent_of``, scalarized per element like the elementwise expanders.
+    """``out = np.copy(a)`` -> elementwise copy loop. Source may be a Name or array-valued Subscript
+    (extent from result shape via ``iter_extent_of``, scalarized per element).
     """
     if not args:
         raise NotImplementedError("np.copy needs an operand")
@@ -40,28 +35,22 @@ def expand_copy(
     shape = iter_extent_of(src, shape_table)
     if not shape:
         raise NotImplementedError("np.copy: source shape unknown")
-    # Register + allocate the fresh target, mirroring the matmul/linalg expanders.
-    # Without the ``__hpcagent_bench_zeros__`` marker, a copy target with a RUNTIME
-    # (symbolic) shape -- eigh Jacobi's ``Cm = np.ascontiguousarray(a)`` or
-    # ``__eigh<k>_a = np.ascontiguousarray(Linv @ h_sub @ Linv.T)`` -- is declared
-    # a null pointer and never malloc'd, so the copy loop writes through NULL.
-    # The emitter treats a static-shape target's marker as a no-op stack
-    # declaration, so emitting it unconditionally is safe for both.
+    # Register + allocate the fresh target. Its ``__hpcagent_bench_zeros__`` marker defers
+    # malloc for runtime-shaped targets (otherwise NULL deref); a no-op for static shapes.
     shape_table.setdefault(target.id, tuple(ast.unparse(e) for e in shape))
-    if local_dtypes is not None:
-        src_name = None
-        if isinstance(src, ast.Name):
-            src_name = src.id
-        elif isinstance(src, ast.Subscript):
-            base = src.value
-            while isinstance(base, ast.Subscript):
-                base = base.value
-            if isinstance(base, ast.Name):
-                src_name = base.id
-        if src_name:
-            src_dt = local_dtypes.get(src_name)
-            if src_dt:
-                local_dtypes[target.id] = src_dt
+    src_name = None
+    if isinstance(src, ast.Name):
+        src_name = src.id
+    elif isinstance(src, ast.Subscript):
+        base = src.value
+        while isinstance(base, ast.Subscript):
+            base = base.value
+        if isinstance(base, ast.Name):
+            src_name = base.id
+    if src_name:
+        src_dt = ctx.local_dtypes.get(src_name)
+        if src_dt:
+            ctx.local_dtypes[target.id] = src_dt
     iters = [f"__r{i}" for i in range(len(shape))]
     iter_nodes: list[ast.expr] = [name_(i) for i in iters]
     idx = iter_nodes[0] if len(iters) == 1 else ast.Tuple(elts=iter_nodes, ctx=ast.Load())
@@ -72,20 +61,11 @@ def expand_copy(
 
 
 def expand_linspace(
-    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
-    """``out = np.linspace(start, stop, n)`` -> ``for i in range(n): out[i] =
-    (stop - start) / max(n - 1, 1) * i + start``, then ``out[n - 1] = stop`` when ``n > 1``.
-
-    Both details are numpy's arithmetic, not cosmetics. numpy divides FIRST and scales the index by
-    that step (``y = arange(num) * step; y += start``); folding the division to the end --
-    ``start + span * i / div`` -- is a different rounding, and it was off by an ulp on the very
-    first grid this expansion was used for. numpy then PINS the last sample to ``stop``, because
-    the computed one need not land on it exactly. An ulp is not a rounding nit wherever the grid
-    seeds an iteration: mandelbrot's escape-time map turned 4.4e-16 at the seed into 1.3 in the
-    result. ``max(n - 1, 1)`` is numpy's divisor too, so ``np.linspace(start, stop, 1)`` returns
-    ``[start]`` rather than dividing by zero -- which is also why the endpoint pin is guarded:
-    at ``n == 1`` numpy keeps ``start`` and pinning would overwrite it with ``stop``.
+    """``out = np.linspace(start, stop, n)`` -> per-element interpolation with numpy's rounding
+    order (divide first, then scale by index), pinning ``out[n - 1] = stop`` when ``n > 1`` and
+    divisor ``max(n - 1, 1)`` so ``n == 1`` yields ``[start]``.
     """
     if len(args) != 3:
         raise NotImplementedError("np.linspace needs (start, stop, n)")
@@ -131,20 +111,10 @@ def is_numeric_literal(node: ast.expr) -> bool:
 
 
 def arange_count(args: Sequence[ast.expr]) -> ast.expr:
-    """Element count of ``np.arange(*args)``: ``ceil(span / step)``, clamped at zero.
-
-    The obvious ``(span + step - 1) // step`` is a POSITIVE-STEP identity. Under a negative step
-    it over-counts -- ``np.arange(10, 0, -1)`` came out 12, so the iota loop wrote 12 elements
-    into an array sized ``stop - start`` = -10: a negative C VLA (which does not compile) and a
-    zero-length Fortran array the loop then ran off the end of, returning garbage that graded
-    green. ``-((-span) // step)`` is ceil for either sign, given floor division.
-
-    Constant arguments fold here, so the common literal ``arange`` keeps a plain integer extent
-    rather than an expression a Fortran declaration would have to be able to evaluate.
-
-    Shared with the shape inference in :class:`~hpcagent_bench.translators.numpyto_common.lib_nodes.call_hoist.CallHoister` so the extent an array is
-    declared with and the trip count the loop runs cannot disagree -- disagreeing is what turned
-    a wrong count into an out-of-bounds write."""
+    """Element count of ``np.arange(*args)``: ``ceil(span / step)`` (sign-safe via floor division),
+    clamped at zero. Shared with the call hoister's shape inference so the declared extent and
+    trip count cannot disagree; constant args fold.
+    """
     if len(args) == 1:
         span, step = args[0], None
     elif len(args) == 2:
@@ -174,13 +144,11 @@ def arange_count(args: Sequence[ast.expr]) -> ast.expr:
 
 
 def expand_arange(
-    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
-    """``out = np.arange(stop)`` -> ``for i in range(stop): out[i] = i``;
-    ``np.arange(start, stop)`` -> ``out[i] = start + i``;
-    ``np.arange(start, stop, step)`` -> ``out[i] = start + i*step`` over
-    :func:`arange_count` elements. The iota value casts to ``out``'s declared dtype on
-    assignment. Mirrors :func:`expand_linspace`."""
+    """``np.arange(stop)`` -> ``out[i] = i``; ``arange(start, stop)`` -> ``start + i``; with step ->
+    ``start + i*step`` over :func:`arange_count` elements.
+    """
     start: ast.expr
     step: ast.expr | None
     if len(args) == 1:
@@ -203,13 +171,11 @@ def expand_arange(
 
 
 def expand_fromfunction(
-    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
-    """``out = np.fromfunction(lambda i, j: f(i, j), (N, M))`` -> ``for i in
-    range(N): for j in range(M): out[i, j] = f(i, j)``. The lambda body is
-    inlined per-element with its parameters bound to the loop iters, realising
-    the lambda as the loop body rather than a separate callable. Captured free
-    variables are left untouched."""
+    """``np.fromfunction(lambda i, j: f(i, j), (N, M))`` -> loop nest with the lambda body inlined
+    per-element (parameters bound to iters; captured free variables untouched).
+    """
     if len(args) < 2 or not isinstance(args[0], ast.Lambda):
         raise NotImplementedError("np.fromfunction needs (lambda, shape)")
     lam, shape_node = args[0], args[1]
@@ -234,26 +200,22 @@ MESHGRID_AXIS_KW = "__meshgrid_axis__"
 
 
 def expand_meshgrid(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    kwargs: list[ast.keyword] | None = None,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
-    """Emit ONE broadcast output of ``np.meshgrid(a0, a1, ..., a_{k-1})``. Given
-    1-D inputs of lengths ``(N0, ..., N_{k-1})``: ``indexing='ij'`` gives every
-    output shape ``(N0, ..., N_{k-1})`` with ``out_d[i0, ..., i_{k-1}] =
-    a_d[i_d]``; ``indexing='xy'`` (numpy's default) swaps axes 0 and 1, so the
-    output shape is ``(N1, N0, N2, ...)`` and output ``d`` varies with input axis
-    ``perm[d]``.
+    """``out = np.meshgrid(...)`` as :func:`meshgrid_output` builds one of its outputs."""
+    return meshgrid_output(target, args, shape_table, ctx.keywords)
 
-    A meshgrid call returns a TUPLE of arrays; the lowering-side unpack splits it
-    into one call per output and marks each with :data:`MESHGRID_AXIS_KW` so this
-    expander builds that output's broadcast-copy loop nest. Each input must be a
-    1-D array of known length."""
-    kwargs = kwargs or []
+
+def meshgrid_output(
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], keywords: list[ast.keyword]
+) -> list[ast.stmt]:
+    """Emit one broadcast output of ``np.meshgrid(a0, ..., a_{k-1})``: ``indexing='ij'`` gives shape
+    ``(N0, ..., N_{k-1})`` with ``out_d[i...] = a_d[i_d]``; default ``'xy'`` swaps axes 0 and 1
+    (shape ``(N1, N0, N2, ...)``). Inputs must be 1-D of known length.
+    """
     indexing = "xy"
     axis: int | None = None
-    for kw in kwargs:
+    for kw in keywords:
         if kw.arg == "indexing" and isinstance(kw.value, ast.Constant):
             indexing = str(kw.value.value)
         elif kw.arg == MESHGRID_AXIS_KW and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, int):
@@ -288,7 +250,9 @@ def expand_meshgrid(
     return wrap_for_loops(iters, [copy.deepcopy(d) for d in out_dims], body)
 
 
-def expand_eye(target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
+def expand_eye(
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
+) -> list[ast.stmt]:
     """``out = np.eye(n)`` -> ``out[i, j] = (i == j) ? 1.0 : 0.0``."""
     if not args:
         raise NotImplementedError("np.eye needs at least 1 arg")

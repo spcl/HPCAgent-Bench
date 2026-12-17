@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Every CPU baseline reaches glibc's libmvec by its compiler family's knob (clang ``-fveclib``, gcc ``-include
-vecmath.h``, gfortran via the driver spec), so the compiler axis compares compilers, not libraries."""
+"""Every CPU baseline reaches glibc's libmvec by its compiler family's knob (clang ``-fveclib``, gcc
+``-include vecmath.h``, gfortran via the driver spec), so the compiler axis compares compilers, not libraries."""
 
 import ctypes.util
 import pathlib
@@ -51,8 +51,8 @@ end subroutine kern
 def compile_object(
     tmp_path: pathlib.Path, source: str, suffix: str, exe: str, baseline: str, *extra: str
 ) -> pathlib.Path:
-    """Compile ``source`` with ``baseline`` and return the object path; ``baseline`` is passed exactly
-    as the build path expands it, so this exercises the same string a kernel build gets."""
+    """Compile ``source`` with ``baseline`` and return the object path; ``baseline`` is passed exactly as the build
+    path expands it, so this exercises the same string a kernel build gets."""
     src = tmp_path / f"probe{suffix}"
     src.write_text(source)
     obj = tmp_path / f"probe{suffix}.o"
@@ -75,18 +75,7 @@ def declared_functions() -> list:
 # Config guards: no toolchain needed, so they run in every job
 
 
-#: Every CPU baseline constant, and the route by which it reaches libmvec. Enumerated so that
-#: ADDING a baseline without classifying it fails :func:`test_every_cpu_baseline_is_classified`
-#: -- checking only the two obvious ones is how pythran and flang came to build libm scalar.
-#:
-#: ``header``  the -include decl header (gcc has no -fveclib, and glibc gates its decls behind
-#:             __FAST_MATH__); accepted by clang too, which is why pythran uses it.
-#: ``flag``    -fveclib=libmvec, a clang-family driver option.
-#: ``block``   probe-gated at use, declared as a ``veclib_ref`` in compilers.yaml.
-#: ``driver``  the distro driver spec pre-includes glibc's Fortran directives -- a host property,
-#:             asserted for real by test_gcc_vectorizes_libm_at_the_baseline.
-#: ``builtin`` the compiler ships its own vector libm (NVHPC) and needs no knob.
-#: ``device``  device code, where libmvec (a host glibc library) does not apply at all.
+#: Every CPU baseline constant, and the route by which it reaches libmvec.
 VECLIB_ROUTE = {
     "CPU_BASELINE_GCC": "header",
     "CPU_BASELINE_CLANG": "flag",
@@ -96,16 +85,16 @@ VECLIB_ROUTE = {
     "CPU_BASELINE_GFORTRAN": "driver",
     "CUDA_BASELINE": "device",
     "HIP_BASELINE": "device",
-    # NVHPC ships its own vector math library and has no libmvec knob -- there is nothing to
-    # classify beyond "needs none", which is what this guard asks each baseline to declare.
+    # NVHPC ships its own vector math library and has no libmvec knob -- there is nothing to classify beyond "needs
+    # none", which is what this guard asks each baseline to declare.
     "CPU_BASELINE_NVHPC": "builtin",
     "CPU_BASELINE_NVCXX": "builtin",
 }
 
 
 def test_every_cpu_baseline_is_classified() -> None:
-    """A new CPU baseline must declare how it reaches libmvec. Without this the guard below only
-    checks the constants someone remembered to list, which is exactly how the gaps survived."""
+    """A new CPU baseline must declare how it reaches libmvec. Without this the guard below only checks the constants
+    someone remembered to list, which is exactly how the gaps survived."""
     declared = {
         name for name in modules.members(flags) if name.endswith("_BASELINE") or name.startswith("CPU_BASELINE_")
     }
@@ -116,16 +105,15 @@ def test_every_cpu_baseline_is_classified() -> None:
     )
 
 
-#: libmvec is glibc's. The seven tests below used a bare ``if not osinfo.IS_LINUX: return``, which
-#: reports PASS having asserted nothing -- worse than a skip, because nothing in the summary says
-#: the body never ran. A mark makes the exclusion visible and countable.
+#: libmvec is glibc's. The seven tests below used a bare ``if not osinfo.IS_LINUX: return``, which reports PASS having
+#: asserted nothing -- worse than a skip.
 LINUX_ONLY = pytest.mark.skipif(not osinfo.IS_LINUX, reason="libmvec is glibc-only; no macOS equivalent")
 
 
 @pytest.mark.parametrize("name", sorted(n for n, route in VECLIB_ROUTE.items() if route in ("header", "flag")))
 def test_every_cpu_baseline_reaches_libmvec(name: str) -> None:
-    """The point of the whole file: no CPU baseline may silently lack the vector libm while another
-    has it, or the compiler axis measures libmvec instead of the compiler."""
+    """The point of the whole file: no CPU baseline may silently lack the vector libm while another has it, or the
+    compiler axis measures libmvec instead of the compiler."""
     baseline = modules.member(flags, name)
     if not osinfo.IS_LINUX:
         # Not a skip: on macOS there is no libmvec, so the correct state is that no knob is present.
@@ -141,8 +129,8 @@ def test_every_cpu_baseline_reaches_libmvec(name: str) -> None:
 
 @pytest.mark.parametrize("name", sorted(n for n, route in VECLIB_ROUTE.items() if route == "block"))
 def test_a_block_routed_baseline_declares_its_veclib_ref(name: str) -> None:
-    """A ``block``-routed baseline carries no knob in the constant, so the knob must be declared by
-    every compilers.yaml block that uses it -- otherwise the route is a comment, not a flag."""
+    """A ``block``-routed baseline carries no knob in the constant, so the knob must be declared by every
+    compilers.yaml block that uses it -- otherwise the route is a comment, not a flag."""
     users = [b for b in load_compilers().values() if b.baseline_ref == name]
     assert users, f"{name} is classified 'block' but no compilers.yaml block names it"
     for block in users:
@@ -160,8 +148,8 @@ def test_fortran_compilers_use_the_fortran_baseline(block: str) -> None:
 
 @LINUX_ONLY
 def test_the_header_declares_nothing_libmvec_does_not_export() -> None:
-    """Declaring a function libmvec does not export makes every kernel using it fail to link; assert it
-    here, where the message says which function, instead of mid-build."""
+    """Declaring a function libmvec does not export makes every kernel using it fail to link; assert it here, where
+    the message says which function, instead of mid-build."""
     libmvec = ctypes.util.find_library("mvec")
     assert libmvec, "glibc libmvec not found on this host; CPU_BASELINE_GCC would emit unresolvable calls"
     path = subprocess.run(
@@ -184,10 +172,8 @@ def test_the_header_declares_nothing_libmvec_does_not_export() -> None:
 @LINUX_ONLY
 @pytest.mark.parametrize("compiler", ["gcc", "g++", "gfortran"])
 def test_gcc_vectorizes_libm_at_the_baseline(tmp_path: pathlib.Path, compiler: str) -> None:
-    """The regression this file exists for: before the header, gcc called scalar libm in a loop while
-    clang vectorized the same source. C++ is a separate risk from C: the decls must survive <cmath>'s extern "C" +
-    noexcept. gfortran gets libmvec for free via the driver spec's pre-include; a host whose spec omits it
-    silently loses libmvec while C keeps it, so the fortran column stops being comparable."""
+    """The regression this file exists for: before the header, gcc called scalar libm in a loop while clang
+    vectorized the same source."""
     assert shutil.which(compiler), f"{compiler} is required to build native kernels"
     if compiler == "gcc":
         obj = compile_object(
@@ -244,8 +230,8 @@ def test_the_fortran_baseline_compiles_without_warnings(tmp_path: pathlib.Path) 
 
 @LINUX_ONLY
 def test_the_header_does_not_leak_fast_math_into_libstdcxx(tmp_path: pathlib.Path) -> None:
-    """-D__FAST_MATH__ was rejected because <bits/c++config.h> turns it into _GLIBCXX_FAST_MATH=1,
-    changing libstdc++'s complex infinity handling; our header must not do that."""
+    """-D__FAST_MATH__ was rejected because <bits/c++config.h> turns it into _GLIBCXX_FAST_MATH=1, changing
+    libstdc++'s complex infinity handling; our header must not do that."""
     assert shutil.which("g++"), "g++ is required to build native C++ kernels"
     probe = tmp_path / "leak.cpp"
     probe.write_text(

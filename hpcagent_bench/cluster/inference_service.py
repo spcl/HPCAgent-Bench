@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Where a setup's inference comes from (``INFERENCE_SOURCE``): a server this job starts (``node``, default), a hosted
-endpoint (``service``, the ``INFERENCE_SERVICE_*`` block) or the keyed endpoint another job of ours serves
-(``endpoint``, the ``endpoint.json`` that ``serve-only.sbatch ACCESS=alps`` writes, ``INFERENCE_ENDPOINT_FILE``). Each
-resolves to a base URL, model and key (:func:`launcher_env`); the key travels by variable or file NAME only. Runs on
-the batch host under the host python."""
+"""Resolve a setup's inference source (``node``, ``service`` or keyed ``endpoint``) to base URL, model and
+key reference (:func:`launcher_env`). Keys travel only by variable or file name. Runs on the batch host."""
 
 import argparse
 import dataclasses

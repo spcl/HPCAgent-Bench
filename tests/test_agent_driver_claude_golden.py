@@ -1,8 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The goldens pin what the claude setup of ``agent_driver.py`` (HARNESS unset) launches, renders, folds and
-classifies over the fixture templates and logs. An intentional driver change edits ``golden/*.json`` in the same
-commit, where the diff is the review; a red test means either a bug or such a commit."""
+classifies over the fixture templates and logs."""
 
 import json
 import pathlib
@@ -31,8 +30,8 @@ def golden(name: str) -> dict[str, object]:
 
 @pytest.mark.parametrize("scenario", list(capture.LAUNCHES))
 def test_the_claude_argv_and_environment_are_the_golden_ones(scenario: str, tmp_path: pathlib.Path) -> None:
-    """argv, cwd and every Popen environment variable in order: the budget, autocompact, effort and litellm
-    knobs each change them, and a setup's recorded condition is exactly what the process was given."""
+    """argv, cwd and every Popen environment variable in order: the budget, autocompact, effort and litellm knobs
+    each change them, and a setup's recorded condition is exactly what the process was given."""
     got = capture.launch(DRIVER, tmp_path, scenario)
     assert got["launches"] == golden("launches")[scenario]["launches"]
 
@@ -53,8 +52,8 @@ def test_the_stream_json_token_fold_and_cost_breakdown_are_the_golden_ones(tmp_p
 
 @pytest.mark.parametrize("budget", capture.TOKEN_BUDGETS)
 def test_the_token_budget_trips_after_the_same_transcript_line(budget: int, tmp_path: pathlib.Path) -> None:
-    """The kill point of watch_token_budget on a transcript written line by line, including the repeated-id
-    update that crosses a budget and the total equal to it that does not."""
+    """The kill point of watch_token_budget on a transcript written line by line, including the repeated-id update
+    that crosses a budget and the total equal to it that does not."""
     assert capture.budget_trip(DRIVER, tmp_path, budget) == golden("token_fold")["budget_trips"][str(budget)]
 
 

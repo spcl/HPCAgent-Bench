@@ -41,6 +41,7 @@ args:
   step: {value: 1000, returned: false}
 trip_counts: [step]
 mpi:
+  reference: dist_adamw_zero_torch.py
   decomposition:
     axis:
     - num_params

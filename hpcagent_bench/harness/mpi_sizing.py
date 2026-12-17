@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Strong / weak scaling problem-size transforms for the distributed track (pure ``{symbol: value}`` maps).
-
 ``strong`` keeps the XL total; ``weak`` grows the decomposition-axis symbols so each rank keeps the 1-node work
-(exact at ``R = m**k``, rounded otherwise and corrected by :func:`work_ratio`). No ``work_exponent`` = strong-only."""
+(exact at ``R = m**k``, rounded otherwise and corrected by :func:`work_ratio`). No ``work_exponent`` = strong-only.
+"""
 
 from collections.abc import Iterable, Mapping
 
@@ -73,11 +73,11 @@ def weak(
     work_exponent: int | None = None,
     aligned: Iterable[str] = (),
 ) -> dict[str, FuzzValue]:
-    """Weak scaling: grow the total problem with ``ranks`` so each rank keeps the 1-node XL work.
-
-    At ``R = m**k`` every decomposition-axis symbol is multiplied by ``m`` exactly; otherwise by ``R ** (1/k)``,
-    rounded per symbol (:func:`work_ratio` recovers the realized ratio). ``work_exponent`` None or < 1 raises
-    ``ValueError``, never defaulted. Symbols in ``aligned`` snap to multiples of ``RANK_BLOCK_QUANTUM * ranks``."""
+    """Weak scaling: grow the total problem with ``ranks`` so each rank keeps the 1-node XL work. At ``R = m**k``
+    decomposition symbols multiply by ``m``; otherwise by ``R ** (1/k)`` rounded per symbol (:func:`work_ratio` recovers
+    the realized ratio). ``work_exponent`` None or < 1 raises ValueError; symbols in ``aligned`` snap to multiples of
+    ``RANK_BLOCK_QUANTUM * ranks``.
+    """
     if work_exponent is None:
         raise ValueError(
             "weak scaling needs mpi.decomposition.work_exponent, the degree k of the work in the "
@@ -104,10 +104,9 @@ def weak(
 
 
 def work_ratio(base_params: Params, grown_params: Params, axis_symbols: Iterable[str], work_exponent: int) -> float:
-    """The REALIZED work ratio ``W(N_P)/W(N_1)`` from the actual (rounded) per-symbol sizes.
-
-    Exact for work homogeneous of degree ``k`` and symmetric over its ``d`` axis symbols; 1.0 with none declared,
-    exactly ``P`` at ``P = m**k``."""
+    """Realized work ratio ``W(N_P)/W(N_1)`` from actual rounded symbol sizes: exact for work homogeneous of degree
+    ``k`` and symmetric over ``d`` axis symbols; 1.0 with none declared and exactly ``P`` at ``P = m**k``.
+    """
     axes = sorted(s for s in set(axis_symbols) if s in base_params and s in grown_params)
     if not axes:
         return 1.0

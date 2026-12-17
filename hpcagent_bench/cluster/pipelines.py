@@ -1,16 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One job per pipeline: a pp model's setup split into jobs of ``AGENTS_PER_PIPELINE`` problems each.
+"""Split a pp model's setup into one job per pipeline of ``AGENTS_PER_PIPELINE`` problems.
 
-A pp model serves ``AGENTS_PER_PIPELINE`` agents per pipeline (docs/serving/kimi27sglang.md): more queue at the server,
-whose radix cache then evicts the waiting conversations, and every turn re-prefills. A setup with more problems than
-one pipeline serves becomes ``ceil(problems / AGENTS_PER_PIPELINE)`` jobs, each with one pipeline, the problems dealt
-over them by KernelBench level so every job holds the same mix and within one problem of the same count. The jobs
-are the setup's: the same ``SETUP``, so the recorded identity and the analysis pool them; only their names carry
-``-p<k>``. ``submit.sh`` calls this on the staged env (``SPLIT_PIPELINES=0`` keeps one job):
-
-    python -m hpcagent_bench.cluster.pipelines split ENV PROBLEMS   # prints one env file per job, in order
-"""
+Parts share the setup name (only their names carry ``-p<k>``) and are dealt by KernelBench level;
+``SPLIT_PIPELINES=0`` keeps one job. ``split ENV PROBLEMS`` prints one env path per job."""
 
 import argparse
 import dataclasses

@@ -1,12 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The private serving launcher, inference/serve-private.sbatch, for both presets.
-
-Runs the launcher's refusal and dry-run paths outside Slurm against stub srun/sbatch/curl/ip: the key
-reaches sglang only through --config, every server binds 127.0.0.1 last (ACCESS=alps: the node's hsn0
-address, metrics off), each preset refuses the other partition and serves its own flags, and
-MODE=serve prints a loopback tunnel or an endpoint.json but never the key.
-"""
+"""The private serving launcher, inference/serve-private.sbatch, for both presets."""
 
 import json
 import pathlib
@@ -59,9 +53,6 @@ def launch(
     key.chmod(key_mode)
     for repo in ("Qwen--Qwen3.8-27B", "Qwen--Qwen3.8-27B-FP8"):
         (tmp_path / "hf" / "hub" / f"models--{repo}").mkdir(parents=True, exist_ok=True)
-    # An empty site layer: the checkout's own experiments/site.env, where one exists, would set the knobs under test.
-    site = tmp_path / "site.env"
-    site.write_text("", encoding="utf-8")
     env = {
         "PATH": f"{stub}:/usr/bin:/bin",
         "HOME": str(tmp_path),
@@ -74,7 +65,6 @@ def launch(
         "DRY_RUN": "1",
         "HSN0_LINE": HSN0_LINE,
         "HPCAGENT_BENCH_BIND_IFACE": "hsn0",
-        "HPCAGENT_BENCH_SITE_ENV": str(site),
         **({} if preset is None else {"PRESET": preset}),
         **extra,
     }
@@ -135,7 +125,7 @@ def experiment_sglang_flags() -> dict[str, str]:
         pytest.param(
             "mi300",
             {"ACCESS": "alps", "HPCAGENT_BENCH_BIND_IFACE": ""},
-            "ACCESS=alps: set HPCAGENT_BENCH_BIND_IFACE",
+            "ACCESS=alps: the system names no bind_iface",
             True,
             id="alps-no-interface",
         ),
@@ -300,7 +290,7 @@ def test_serve_mode_starts_one_server_and_prints_a_loopback_tunnel_but_never_the
     )
     assert done.returncode == 0, done.stderr
     assert len(argv_lines(done.stdout)) == 1
-    # The hosts come from the site layer (experiments/site-*.env), never from the script.
+    # The hosts come from the system's systems.yaml entry, exported by the submitter, never from the script.
     tunnels = [line.strip() for line in done.stdout.splitlines() if "ssh -N -J jumphost,loginhost" in line]
     assert len(tunnels) == 1
     assert "-L 127.0.0.1:30123:127.0.0.1:30123 serve-private-test-user@" in tunnels[0]
@@ -344,6 +334,6 @@ def test_alps_serve_mode_publishes_the_url_model_and_key_path_but_never_the_key(
     assert f"source {ROOT}/containers/inference/alps-endpoint.sh {run_dir}/endpoint.json" in done.stdout
     assert "ssh -N -J" not in done.stdout
     assert KEY not in done.stdout + done.stderr
-    # A Daint job that finds endpoint.json must be able to trust the server behind it is still there: the file
-    # goes with the secrets when the job exits.
+    # A Daint job that finds endpoint.json must be able to trust the server behind it is still there: the file goes with
+    # the secrets when the job exits.
     assert [path.name for path in run_dir.iterdir() if path.name in SECRETS | {"endpoint.json"}] == []

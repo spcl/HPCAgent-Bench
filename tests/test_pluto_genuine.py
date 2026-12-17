@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The Pluto column times what polycc wrote, or nothing: no fallback to the untransformed source, polycc's
-argument order, no stale ``.so``, and (with a toolchain) correct results."""
+"""The Pluto column times what polycc wrote, or nothing: no fallback to the untransformed source, polycc's argument
+order, no stale ``.so``, and (with a toolchain) correct results."""
 
 import concurrent.futures
 import ctypes
@@ -32,10 +32,9 @@ from hpcagent_bench.translators.numpyto_c.bindings import BindingArg, BindingFil
 from tests.own_process import isolated
 from tests.polyhedral_support import needs_clang, needs_openmp, needs_polycc
 
-#: An affine matmul in the shape the translator emits for polycc: ``int64_t`` counters (which is why
-#: the invocation needs ``--pet``; the default clan extractor rejects them) and rank-2 arrays as VLA
-#: parameters, whose extents C requires declared BEFORE them -- the reason polycc's signature puts
-#: the size symbol first and the canonical C ABI's does not.
+#: An affine matmul in the shape the translator emits for polycc: ``int64_t`` counters (which is why the invocation
+#: needs ``--pet``; the default clan extractor rejects them) and rank-2 arrays as VLA parameters, whose extents C
+#: requires declared BEFORE them.
 SCOP = """#include <stdint.h>
 #include <math.h>
 void mm_fp64(const int64_t N, double (*restrict A)[N], double (*restrict B)[N], double (*restrict C)[N]) {
@@ -68,12 +67,7 @@ def write_scop(cpp_backend: pathlib.Path, base: str = "mm", fptype: str = "fp64"
 
 
 class ManifestFreeBench(Benchmark):
-    """A ``Benchmark`` that skips the manifest load.
-
-    ``call_args`` reads ``bname`` and nothing else -- the paths come through ``cpp_backend_dir`` and
-    ``native_base``, which these tests point at a tmp dir. Loading a real corpus entry would tie an
-    argument-ordering test to a kernel whose manifest says nothing about argument ordering.
-    """
+    """A ``Benchmark`` that skips the manifest load."""
 
     def __init__(self, bname: str = "mm") -> None:
         self.bname = bname
@@ -97,8 +91,7 @@ def failing_polycc(cmd: Any, **kwargs: Any) -> subprocess.CompletedProcess:  # n
     return subprocess.CompletedProcess(cmd, 1, "", "pet: data dependent conditions not supported")
 
 
-# Decline, never fall back. Each of these has a tempting "just build the C++ instead" answer, and
-# taking it is how the column reported clang numbers under Pluto's name for as long as it did.
+# Decline, never fall back.
 
 
 def wedged_polycc(cmd: Any, **kwargs: Any) -> subprocess.CompletedProcess:  # noqa: ANN401
@@ -111,8 +104,8 @@ def wedged_polycc(cmd: Any, **kwargs: Any) -> subprocess.CompletedProcess:  # no
     [
         # A kernel the translator emitted no ``#pragma scop`` for has nothing for polycc to transform.
         pytest.param(False, None, None, None, ["scop"], None, id="no-scop"),
-        # polycc may silently MISCOMPILE a scop outside its affine model rather than reject it, so
-        # "exited 0" is not evidence the transform was sound. The gate is the detector, not the exit code.
+        # polycc may silently MISCOMPILE a scop outside its affine model rather than reject it, so "exited 0" is not
+        # evidence the transform was sound.
         pytest.param(
             True,
             "/usr/bin/polycc",
@@ -122,8 +115,8 @@ def wedged_polycc(cmd: Any, **kwargs: Any) -> subprocess.CompletedProcess:  # no
             None,
             id="nonaffine",
         ),
-        # A rejected scop must name WHY in the decline; an opaque "polycc failed" sends the reader back
-        # to a run they cannot reproduce.
+        # A rejected scop must name WHY in the decline; an opaque "polycc failed" sends the reader back to a run they
+        # cannot reproduce.
         pytest.param(
             True,
             "/usr/bin/polycc",
@@ -133,8 +126,8 @@ def wedged_polycc(cmd: Any, **kwargs: Any) -> subprocess.CompletedProcess:  # no
             None,
             id="rejected",
         ),
-        # The build path bounds polycc under the oracle's ``polycc_timeout_s``: a wedged polycc is a
-        # DECLINE, never a measurement session that hangs forever.
+        # The build path bounds polycc under the oracle's ``polycc_timeout_s``: a wedged polycc is a DECLINE, never a
+        # measurement session that hangs forever.
         pytest.param(True, "/usr/bin/polycc", None, wedged_polycc, ["timed out"], None, id="timeout"),
         # Like ppcg: an absent polycc is a host problem, never a statement that the kernel is unsupported.
         pytest.param(True, "", None, None, [], "tool_missing", id="polycc-missing"),
@@ -170,14 +163,8 @@ def test_no_emitted_scop_declines(
 
 @needs_polycc
 def test_concurrent_runs_on_the_same_out_do_not_corrupt_each_other(tmp_path: pathlib.Path) -> None:
-    """The flake this pins: ``out`` is a FIXED path (a tracked override's real ``cpp_backend``
-    sibling is exactly this shape), so the timed build, the numerical oracle and a second pytest
-    worker can all hand polycc the SAME ``-o`` argument for the SAME scop at once. Before the
-    scratch-name-then-``os.replace`` fix, that raced two polycc PROCESSES truncating one shared
-    file -- measured, six such concurrent runs came back with five different byte counts (one of
-    them 0 bytes) from identical inputs and an otherwise fully deterministic polycc. ``out`` at
-    rest after several concurrent runs must be BYTE-IDENTICAL to a plain serial run -- never a
-    torn write from a sibling that happened to still be writing."""
+    """The flake this pins: ``out`` is a FIXED path (a tracked override's real ``cpp_backend`` sibling is exactly
+    this shape)."""
     scop = write_scop(tmp_path)
     out = pluto_transform.transformed_path(scop)
 
@@ -195,8 +182,8 @@ def test_concurrent_runs_on_the_same_out_do_not_corrupt_each_other(tmp_path: pat
 
 
 def test_call_args_declines_when_the_binding_is_absent(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A positional ctypes call cannot detect a permuted argument list -- it runs and returns numbers.
-    With no binding there is no safe default, so the only correct answer is to decline."""
+    """A positional ctypes call cannot detect a permuted argument list -- it runs and returns numbers. With no
+    binding there is no safe default, so the only correct answer is to decline."""
     framework = PlutoFramework.__new__(PlutoFramework)
     monkeypatch.setattr(PlutoFramework, "cpp_backend_dir", lambda self, bench: tmp_path)
     monkeypatch.setattr(PlutoFramework, "native_base", lambda self, bench: "mm")
@@ -210,8 +197,8 @@ def test_call_args_declines_when_the_binding_is_absent(tmp_path: pathlib.Path, m
 def test_the_build_selects_polyccs_output_over_the_emitted_cpp(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With both on disk, the pluto column must take ``<base>_fpNN_pluto.c``. The emitted ``.cpp``
-    sitting beside it is what the llvm column builds, and picking it up is the original bug."""
+    """With both on disk, the pluto column must take ``<base>_fpNN_pluto.c``. The emitted ``.cpp`` sitting beside it
+    is what the llvm column builds, and picking it up is the original bug."""
     scop = write_scop(tmp_path)
     (tmp_path / "mm_fp64.cpp").write_text("// what the llvm column compiles\n")
     monkeypatch.setattr(pluto_transform, "polycc_exe", lambda: "/usr/bin/polycc")
@@ -229,13 +216,7 @@ def test_the_build_selects_polyccs_output_over_the_emitted_cpp(
 
 
 def test_the_ppcg_column_follows_the_local_gpu_toolchain(monkeypatch: pytest.MonkeyPatch) -> None:
-    """PPCG has no AMD target, so on a ROCm box its CUDA is hipified and built by hipcc. Both halves
-    of that -- the language the build compiles and the extension ppcg's output is handed over with --
-    have to move together, and compilers.yaml turns the language into the compiler, so a hardcoded
-    ``cuda``/``nvcc`` was a column that could only ever run on one vendor.
-
-    ``ppcg_cuda`` and ``ppcg_hip`` MEAN the vendor they are named for on every host: flipping the probe
-    moves the derived column, never the named ones, so a result row says which GPU produced it."""
+    """PPCG has no AMD target, so on a ROCm box its CUDA is hipified and built by hipcc."""
     from hpcagent_bench import languages, languages_compilers
     from hpcagent_bench.polyhedral import ppcg as ppcg_transform
 
@@ -259,14 +240,7 @@ def test_the_ppcg_column_follows_the_local_gpu_toolchain(monkeypatch: pytest.Mon
 
 
 def test_every_ppcg_column_compiles_ppcg_output_for_its_own_vendor(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The build path routes all three ppcg columns through the transform, each with ITS vendor.
-
-    Two failures this catches, both silent: a new flavor missing from the dispatch falls through to
-    ``cpp_backend/<short>_fpNN.<ext>`` and compiles the UNTRANSFORMED translator output -- an nvcc
-    column wearing PPCG's label, the failure the module docstring describes -- and a flavor that reaches
-    the transform with the wrong vendor generates ``.cu`` for a column that then asks hipcc for
-    ``.hip``, which fails as a missing file rather than as a wrong answer.
-    """
+    """The build path routes all three ppcg columns through the transform, each with ITS vendor."""
     from hpcagent_bench.polyhedral import ppcg as ppcg_transform
 
     seen: list[tuple] = []
@@ -283,18 +257,7 @@ def test_every_ppcg_column_compiles_ppcg_output_for_its_own_vendor(monkeypatch: 
 def test_a_scop_ppcg_passed_through_is_declined_rather_than_timed(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ppcg's REFUSAL looks exactly like its success, and only the device half tells them apart.
-
-    Handed a scop outside its model, ppcg exits 0, writes both output files, says nothing on stderr,
-    and copies the loop nest into the host half with ``#pragma scop`` still in it -- the ``_kernel``
-    half holds only its own ``#include``. A "returncode == 0 and both files exist" check accepts
-    that, so the column compiles the ORIGINAL serial loop, runs it on the CPU, and reports it as a
-    polyhedral GPU number.
-
-    The gate is checked on the PUBLISHED files rather than on the run, because the second call for
-    the same kernel finds them fresh and never runs ppcg at all; a gate wired into ``run_ppcg``
-    would fire on the first call and wave the same passthrough through on every one after it.
-    """
+    """ppcg's REFUSAL looks exactly like its success, and only the device half tells them apart."""
     from hpcagent_bench.polyhedral import ppcg as ppcg_transform
 
     cpp_backend = tmp_path / "cpp_backend"
@@ -321,10 +284,8 @@ def test_a_scop_ppcg_passed_through_is_declined_rather_than_timed(
 
 
 def test_ppcgs_c_output_is_repaired_into_the_cpp_the_gpu_drivers_compile() -> None:
-    """ppcg copies everything outside the scop through verbatim, so its output carries the
-    translator's C11 prelude into a file nvcc/hipcc compile as C++. Three spellings do not survive
-    that, and the third is the dangerous one: an entry point left with C++ linkage BUILDS and LINKS,
-    and is then missing at the ctypes lookup that has to find it by name."""
+    """ppcg copies everything outside the scop through verbatim, so its output carries the translator's C11 prelude
+    into a file nvcc/hipcc compile as C++."""
     from hpcagent_bench.polyhedral import ppcg as ppcg_transform
 
     source = (
@@ -338,8 +299,8 @@ def test_ppcgs_c_output_is_repaired_into_the_cpp_the_gpu_drivers_compile() -> No
     assert "return conj(z);" not in out
     assert 'extern "C" void mm_fp64(' in out
     assert ppcg_transform.entry_symbol(pathlib.Path("/x/mm_fp64_pluto_input.c")) == "mm_fp64"
-    # C++ gives each spelling of a VLA type its own type, so a transient's ``(T (*)[E])malloc(...)`` is
-    # respelled as the variable's own type; a plain pointer cast is not a VLA cast and stays as it is.
+    # C++ gives each spelling of a VLA type its own type, so a transient's ``(T (*)[E])malloc(...)`` is respelled as the
+    # variable's own type; a plain pointer cast is not a VLA cast and stays as it is.
     host = (
         "void k_fp32(int64_t NI, int64_t NJ) {\n"
         "  float (*__mm1)[NJ] = (float (*)[NJ])malloc((size_t)((NI) * (NJ)) * sizeof(float));\n"
@@ -352,11 +313,9 @@ def test_ppcgs_c_output_is_repaired_into_the_cpp_the_gpu_drivers_compile() -> No
 
 
 def test_a_prelude_helper_the_kernel_calls_is_copied_into_the_device_half() -> None:
-    """ppcg moves ``python_mod(i, K)`` into the device half as a call to the translator's
-    ``__npb_mod_i``, whose definition stays in the HOST half: hipcc then refused
-    ``quasi_affine_mod_k_stripe`` ("use of undeclared identifier '__npb_mod_i'"). The translator
-    declares it host+device already, so the definition is copied VERBATIM, behind the ``NPB_HD``
-    guard, with its own callees first, and nothing else."""
+    """ppcg moves ``python_mod(i, K)`` into the device half as a call to the translator's ``__npb_mod_i``, whose
+    definition stays in the HOST half: hipcc then refused ``quasi_affine_mod_k_stripe`` ("use of undeclared
+    identifier '__npb_mod_i'")."""
     from hpcagent_bench.polyhedral import ppcg as ppcg_transform
     from hpcagent_bench.translators.numpyto_c.emit import NPB_HD_GUARD
 
@@ -390,10 +349,7 @@ def test_a_prelude_helper_the_kernel_calls_is_copied_into_the_device_half() -> N
 
 def test_a_read_only_input_array_does_not_make_ppcgs_output_unbuildable(tmp_path: pathlib.Path) -> None:
     """``const`` on an input array propagates into ppcg's device pointer and then into its
-    ``cudaFree``/``cudaMemcpy`` calls, which take ``void *``. C casts that away silently; the C++
-    nvcc and hipcc compile does not, so the generated host half stops building on any kernel with a
-    read-only input -- most of them. Stripped from the COPY ppcg reads, never from the file, which is
-    the Pluto column's input as well."""
+    ``cudaFree``/``cudaMemcpy`` calls, which take ``void *``."""
     from hpcagent_bench.polyhedral import ppcg as ppcg_transform
 
     scop = write_scop(tmp_path / "cpp_backend", base="mm", fptype="fp32")
@@ -412,10 +368,8 @@ def test_a_read_only_input_array_does_not_make_ppcgs_output_unbuildable(tmp_path
 
 
 def test_polycc_runs_under_the_pet_parse_shim(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """pet extracts the scop with a flag-less libclang. On aarch64 its default target has no ``neon``
-    feature, so glibc's ``<bits/math-vector.h>`` -- reached through the preamble's ``<math.h>`` --
-    rejects the whole translation unit before any scop is seen. Wired into ``run_polycc`` so the
-    timed build and the oracle parse the scop identically."""
+    """pet extracts the scop with a flag-less libclang. On aarch64 its default target has no ``neon`` feature, so
+    glibc's ``<bits/math-vector.h>`` -- reached through the preamble's ``<math.h>``."""
     scop = write_scop(tmp_path)
     seen: dict[str, Any] = {}
     monkeypatch.setattr(pluto_transform, "polycc_exe", lambda: "/usr/bin/polycc")
@@ -430,24 +384,23 @@ def test_polycc_runs_under_the_pet_parse_shim(tmp_path: pathlib.Path, monkeypatc
 
     assert "libm-simd-decl-stubs.h" in seen["shadowed"], "math-vector.h was not shadowed for the pet parse"
 
-    # Scoped as narrowly as it can be: one header, prepended to an existing ``C_INCLUDE_PATH`` rather than
-    # replacing it, and only for the polycc subprocess -- nothing that gets MEASURED is built under it.
+    # Scoped as narrowly as it can be: one header, prepended to an existing ``C_INCLUDE_PATH`` rather than replacing it,
+    # and only for the polycc subprocess -- nothing that gets MEASURED is built under it.
     monkeypatch.setenv("C_INCLUDE_PATH", "/opt/site/include")
     first, unused, rest = pluto_transform.pet_parse_env(tmp_path)["C_INCLUDE_PATH"].partition(":")
     assert rest == "/opt/site/include", "the shim replaced the caller's include path instead of leading it"
     assert sorted(p.name for p in (pathlib.Path(first) / "bits").iterdir()) == ["math-vector.h"]
 
 
-# Marshalling: consuming polycc's order. test_native_autogen pins that the emitted order DIFFERS from
-# the canonical one; this pins that call_args actually reorders the values by it.
+# Marshalling: consuming polycc's order. test_native_autogen pins that the emitted order DIFFERS from the canonical one;
+# this pins that call_args actually reorders the values by it.
 
 
 def test_call_args_marshals_in_polyccs_order_not_the_canonical_abis(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The transformed function takes each size SYMBOL before the VLA array it dimensions, so the
-    canonical order would hand a pointer to an ``int64_t`` parameter -- measured elsewhere in this
-    tree as an immediate SIGSEGV, which is the good outcome; the bad one is plausible numbers."""
+    """The transformed function takes each size SYMBOL before the VLA array it dimensions, so the canonical order
+    would hand a pointer to an ``int64_t`` parameter -- measured elsewhere in this tree as an immediate SIGSEGV."""
     pluto_binding(
         tmp_path / "mm_fp64_pluto_binding.json",
         ("N", "int"),
@@ -473,8 +426,8 @@ def test_call_args_marshals_in_polyccs_order_not_the_canonical_abis(
 def test_call_args_still_allocates_declared_outputs_after_reordering(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Reordering must not drop the base class's output allocation: a kernel whose numpy reference
-    RETURNS a buffer has no init-provided value, and the C signature still declares the pointer."""
+    """Reordering must not drop the base class's output allocation: a kernel whose numpy reference RETURNS a buffer
+    has no init-provided value, and the C signature still declares the pointer."""
     pluto_binding(tmp_path / "mm_fp64_pluto_binding.json", ("N", "int"), ("C", "ptr_double"))
     declared = [fake_arg("C", "ptr"), fake_arg("N", "scalar")]
     monkeypatch.setattr(PlutoFramework, "cpp_backend_dir", lambda self, bench: tmp_path)
@@ -488,9 +441,8 @@ def test_call_args_still_allocates_declared_outputs_after_reordering(
     assert args == [8, "allocated:C"]
 
 
-# The oracle gate: what the column refuses to TIME. assert_affine reads subscripts, so it cannot see
-# a transform that is affine and wrong -- pet drops every statement whose only write is a
-# scop-external scalar (KNOWN_POLYCC_ISSUES POLYCC-009), rc 0 and no diagnostic.
+# The oracle gate: what the column refuses to TIME. assert_affine reads subscripts, so it cannot see a transform that is
+# affine and wrong.
 
 #: What the oracle reports for pagerank: its transformed output computes inf where the source computes 1.0.
 MISCOMPILE_VERDICT = "skip:unsupported:pluto-miscompile:rank:nonfinite=48/48"
@@ -499,9 +451,8 @@ MISCOMPILE_VERDICT = "skip:unsupported:pluto-miscompile:rank:nonfinite=48/48"
 def test_the_oracle_transforms_with_the_columns_own_flags(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """PLUTO-4: the oracle ran ``--pet`` alone while the column ran ``--pet --tile --parallel``, so
-    an ``ok`` verdict was a verdict on a binary nothing measured. Asserted on the ARGV the oracle's
-    transform step actually reaches the process layer with, not on the constant it was built from."""
+    """PLUTO-4: the oracle ran ``--pet`` alone while the column ran ``--pet --tile --parallel``, so an ``ok`` verdict
+    was a verdict on a binary nothing measured."""
     from hpcagent_bench import numerical_oracle as oracle
 
     write_scop(tmp_path)
@@ -524,11 +475,11 @@ def test_the_oracle_transforms_with_the_columns_own_flags(
 @pytest.mark.parametrize(
     ("kernel", "verdict", "text"),
     [
-        # The failure mode being refused is a graded Pluto number computed from dropped statements: the
-        # transform is affine, polycc exits 0, the binary links and runs, and the answer is not the kernel's.
+        # The failure mode being refused is a graded Pluto number computed from dropped statements: the transform is
+        # affine, polycc exits 0, the binary links and runs, and the answer is not the kernel's.
         pytest.param("pagerank", MISCOMPILE_VERDICT, "pluto-miscompile", id="miscompile"),
-        # Not just the miscompile tag: a kernel the oracle could not grade is a kernel whose transform is
-        # UNVERIFIED, and timing an unverified polycc output is the state this gate exists to end.
+        # Not just the miscompile tag: a kernel the oracle could not grade is a kernel whose transform is UNVERIFIED,
+        # and timing an unverified polycc output is the state this gate exists to end.
         pytest.param("mm", "FAIL:compile: undeclared", "FAIL:compile", id="compile-fail"),
     ],
 )
@@ -557,13 +508,11 @@ def fake_device_module(log: list[str]) -> types.SimpleNamespace:
 
 
 def test_the_ppcg_columns_are_not_gated_on_polyccs_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The oracle grades what POLYCC produced. ppcg is a different transform with no entry there, so
-    a PPCG column asking anyway declines on kernels polycc merely happens not to be graded for -- and
-    says "not supported by pluto" while doing it, naming a tool it never runs. It keeps the
-    validation every other column gets; what it must not do is inherit this one."""
+    """The oracle grades what POLYCC produced. ppcg is a different transform with no entry there, so a PPCG column
+    asking anyway declines on kernels polycc merely happens not to be graded for."""
     for fname in native_runtime.PPCG_FRAMEWORKS:
-        # The real constructor, not ``__new__``: these columns declare ``arch: gpu``, so the timers
-        # around ``measure`` wait on the device, and a half-built object has no ``info`` to read.
+        # The real constructor, not ``__new__``: these columns declare ``arch: gpu``, so the timers around ``measure``
+        # wait on the device, and a half-built object has no ``info`` to read.
         framework = PlutoFramework(fname)
         framework.gate_kernel = "pagerank"
         synced: list[str] = []
@@ -580,8 +529,8 @@ def test_the_ppcg_columns_are_not_gated_on_polyccs_verdict(monkeypatch: pytest.M
 
 
 def test_a_kernel_the_oracle_grades_ok_is_still_timed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The gate must not become a column that declines everything: an ``ok`` verdict times normally,
-    and the verdict is fetched BEFORE the timer so its cost cannot land in a kept sample."""
+    """The gate must not become a column that declines everything: an ``ok`` verdict times normally, and the verdict
+    is fetched BEFORE the timer so its cost cannot land in a kept sample."""
     framework = PlutoFramework("pluto")
     framework.gate_kernel = "gemm"
     order: list[str] = []
@@ -628,15 +577,15 @@ def test_an_fp32_measurement_is_gated_at_fp32(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_preflight_is_fatal_for_a_pluto_job_without_polycc(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With polycc absent the column declines every kernel, so the job burns its allocation producing
-    nothing but skips. Fatal for the same reason a dace without the fork's pipeline is."""
+    """With polycc absent the column declines every kernel, so the job burns its allocation producing nothing but
+    skips. Fatal for the same reason a dace without the fork's pipeline is."""
     monkeypatch.setattr(pluto_transform, "polycc_exe", lambda: None)
     code, report, env = preflight.run(["pluto"], print_env=True)
     assert code == 1
     assert any("polycc" in line for line in report)
     assert env == [], "a refused job must hand the caller nothing to eval"
-    # Only the column that COMPILES polycc's output needs it; gating a numpy job on Pluto's toolchain
-    # would refuse a run that is perfectly valid without it.
+    # Only the column that COMPILES polycc's output needs it; gating a numpy job on Pluto's toolchain would refuse a run
+    # that is perfectly valid without it.
     assert preflight.needs_polycc(["numpy", "cc", "llvm"]) == []
     assert preflight.run(["numpy"])[0] == 0
 
@@ -648,10 +597,8 @@ def test_preflight_is_fatal_for_a_pluto_job_without_polycc(monkeypatch: pytest.M
 @needs_clang
 @needs_openmp
 def test_the_transformed_library_computes_the_right_answer(tmp_path: pathlib.Path) -> None:
-    """The whole path with nothing faked: polycc transforms the scop, the column compiles ITS output
-    as C, and the resulting symbol -- called through polycc's symbols-first signature -- agrees with
-    numpy. The transformed source is checked for polycc's marks first, so a library that happened to
-    be built from the untransformed input could not pass this by computing the right answer."""
+    """The whole path with nothing faked: polycc transforms the scop, the column compiles ITS output as C, and the
+    resulting symbol -- called through polycc's symbols-first signature -- agrees with numpy."""
     write_scop(tmp_path)
 
     so_path = native_runtime.ensure_built(tmp_path, "mm", "pluto")
@@ -680,13 +627,8 @@ def test_the_transformed_library_computes_the_right_answer(tmp_path: pathlib.Pat
 @needs_polycc
 @needs_clang
 def test_a_miscompiled_kernel_is_declined_and_an_affine_matmul_kernel_is_not() -> None:
-    """The gate on the real toolchain. tsvc_2_s341 packs through an index scalar that only the data
-    advances; every subscript passes ``scop_nonaffine_reason``, polycc transforms it clean, and the
-    answer is wrong -- so the only thing standing between it and a graded Pluto number is this
-    verdict. pagerank keeps its accumulator because its scalars reach polycc as pointer cells
-    (POLYCC-014), and tsvc_2_s128 its induction scalars as closed forms (POLYCC-017), so pagerank is
-    an affine control: a gate that declines everything measures nothing and would pass the first
-    half."""
+    """The gate on the real toolchain. tsvc_2_s341 packs through an index scalar that only the data advances; every
+    subscript passes ``scop_nonaffine_reason``, polycc transforms it clean, and the answer is wrong."""
     assert "pluto-miscompile" in pluto_transform.oracle_pluto_status("tsvc_2_s341")
     with pytest.raises(NotSupportedByFramework):
         pluto_transform.assert_numeric_agreement("tsvc_2_s341")
@@ -699,9 +641,7 @@ def test_a_miscompiled_kernel_is_declined_and_an_affine_matmul_kernel_is_not() -
 @needs_clang
 @needs_openmp
 def test_a_stale_library_is_rebuilt_rather_than_timed(tmp_path: pathlib.Path) -> None:
-    """The ``.so`` name says which framework built it and nothing about which SOURCES it compiled, so
-    a tree holding one from before this column compiled polycc's output would be loaded, timed and
-    recorded as a Pluto number while being a clang one."""
+    """The ``.so`` name says which framework built it and nothing about which SOURCES it compiled."""
     write_scop(tmp_path)
     build = tmp_path / "build"
     build.mkdir()
@@ -716,19 +656,14 @@ def test_a_stale_library_is_rebuilt_rather_than_timed(tmp_path: pathlib.Path) ->
 
 
 # Atomic publication, the properties `test_concurrent_runs_on_the_same_out_do_not_corrupt_each_other` above does NOT
-# cover (`test_a_failed_polycc_never_writes_out_directly` below covers the failure, expiry and scratch cases): what a reader
-# sees WHILE a transform is in flight, that what lands is the post-processed whole, that the expiry
-# path is as safe as the non-zero-exit one, and that no scratch survives a SUCCESSFUL run either.
-# These drive stand-in polycc's, so they run on a box with no Pluto installed, where the real
-# concurrency test above skips.
+# cover (`test_a_failed_polycc_never_writes_out_directly` below covers the failure, expiry and scratch cases): what a
+# reader sees WHILE a transform is in flight, that what lands is the post-processed whole, that the expiry path is as
+# safe as the non-zero-exit one, and that no scratch survives a SUCCESSFUL run either.
 
 
 def emitted_to(cmd: list[str]) -> pathlib.Path:
-    """Where the polycc invocation ``cmd`` was told to write -- the operand of its ``-o``.
-
-    The stand-ins below honour it instead of assuming the destination, which is the whole point:
-    a stand-in that wrote the destination directly would pass against the bug being pinned.
-    """
+    """Where the polycc invocation ``cmd`` was told to write -- the operand of its ``-o``. The stand-ins below honour
+    it instead of assuming the destination."""
     return pathlib.Path(cmd[cmd.index("-o") + 1])
 
 
@@ -738,9 +673,7 @@ def timing_out_polycc(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProc
     raise subprocess.TimeoutExpired(cmd, 1.0)
 
 
-#: What a stand-in polycc "transforms" the scop into. Two scratch declarations of ``t1`` in one
-#: scope, so the dedupe pass has something to do and the published file is provably POST-processed
-#: rather than the raw emission.
+#: What a stand-in polycc "transforms" the scop into. Two scratch declarations of ``t1`` in one scope.
 TRANSFORMED = (
     "void mm_fp64(const int64_t N, double (*restrict C)[N]) {\n"
     "  int t1, t2;\n"
@@ -757,11 +690,9 @@ PUBLISHED = pluto_transform.dedupe_scratch_declarations(TRANSFORMED)
 def writing_polycc(
     text: str = TRANSFORMED, watch: pathlib.Path | None = None, seen: list[str | None] | None = None
 ) -> Any:  # noqa: ANN401
-    """A polycc that emits ``text`` in two steps, sampling ``watch`` between them.
-
-    The sample is the evidence for "the destination is never exposed mid-transform": it is taken at
-    the one instant a half-written translation unit exists on disk.
-    """
+    """A polycc that emits ``text`` in two steps, sampling ``watch`` between them. The sample is the evidence for
+    "the destination is never exposed mid-transform": it is taken at the one instant a half-written translation
+    unit exists on disk."""
 
     def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess:  # noqa: ANN401
         dst = emitted_to(cmd)
@@ -776,20 +707,16 @@ def writing_polycc(
 
 
 def polycc_scratch(directory: pathlib.Path) -> list[pathlib.Path]:
-    """Every scratch file ``run_polycc`` could have left in ``directory``.
-
-    Matches the name ``run_polycc`` reserves -- ``.<out name>.<random>.tmp`` -- so this tracks that
-    function's own spelling rather than restating it.
-    """
+    """Every scratch file ``run_polycc`` could have left in ``directory``. Matches the name ``run_polycc`` reserves
+    -- ``.<out name>.<random>.tmp`` -- so this tracks that function's own spelling rather than restating it."""
     return sorted(p for p in directory.glob(".*.tmp"))
 
 
 def test_the_destination_is_never_exposed_mid_transform(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """While polycc is half-way through emitting, the path the build compiles still holds the
-    previous COMPLETE output -- never the partial one. A reader that arrives at the wrong instant is
-    the whole failure mode, and it cannot be fixed by cleaning up afterwards."""
+    """While polycc is half-way through emitting, the path the build compiles still holds the previous COMPLETE
+    output -- never the partial one."""
     scop = write_scop(tmp_path)
     out = pluto_transform.transformed_path(scop)
     out.write_text(PUBLISHED)
@@ -805,9 +732,8 @@ def test_the_destination_is_never_exposed_mid_transform(
 def test_a_successful_transform_publishes_the_whole_post_processed_result(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """What lands is the COMPLETE transform after the dedupe pass -- not the raw emission, and not a
-    prefix of either. The returned argv keeps naming the destination, because the report echoes it
-    as the command a reader can re-run, while polycc was actually pointed at the scratch name."""
+    """What lands is the COMPLETE transform after the dedupe pass -- not the raw emission, and not a prefix of
+    either. The returned argv keeps naming the destination."""
     scop = write_scop(tmp_path)
     out = pluto_transform.transformed_path(scop)
     executed: list[list[str]] = []
@@ -878,13 +804,8 @@ def test_a_failed_polycc_never_writes_out_directly(
     polycc: Callable[..., subprocess.CompletedProcess],
     outcome: str,
 ) -> None:
-    """polycc is pointed at a private scratch name, never ``out``, so a failed or killed run cannot
-    leave a truncated ``out`` behind, and two overlapping callers on the shared ``out`` path cannot
-    truncate each other's output. A failed or expired run leaves a PRE-EXISTING ``out`` (a stale but
-    complete transform) BYTE-IDENTICAL, mtime included, rather than deleted: there is no truncated
-    content there for a cleanup to protect against. A successful run publishes. All three leave no
-    scratch file behind: a build directory that accumulates half-written ``.c`` files per run is how
-    a shared destination gets recreated one level down."""
+    """polycc is pointed at a private scratch name, never ``out``, so a failed or killed run cannot leave a truncated
+    ``out`` behind, and two overlapping callers on the shared ``out`` path cannot truncate each other's output."""
     scop = write_scop(tmp_path)
     out = pluto_transform.transformed_path(scop)
     out.write_text("/* stale but complete, from an earlier good run */\n")
@@ -910,10 +831,7 @@ def test_a_failed_polycc_never_writes_out_directly(
 def test_an_exception_out_of_the_invoke_is_not_blamed_on_polycc(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reclassification exists for a transform that COMPUTES the wrong numbers. An exception
-    escaping ``_invoke_isolated`` is a defect in this harness -- the invoke reports a run failure as
-    a status string -- so it must keep its own prefix instead of being laundered into
-    ``pluto-miscompile``, which is exactly what hid the undefined ``index_names`` above."""
+    """The reclassification exists for a transform that COMPUTES the wrong numbers."""
     from hpcagent_bench import numerical_oracle as oracle
 
     write_scop(tmp_path)
@@ -940,11 +858,9 @@ def test_an_exception_out_of_the_invoke_is_not_blamed_on_polycc(
 
 
 def _make_exe(path: pathlib.Path) -> pathlib.Path:
-    """A runnable stand-in at ``path``, for the lookup tests below.
-
-    It has to RUN and exit 0, not merely carry the executable bit: :func:`ppcg_transform.ppcg_lookup`
-    probes each candidate with its own ``--version`` and walks past one that fails, so a file that
-    only looks executable is deliberately not a ppcg as far as the lookup is concerned."""
+    """A runnable stand-in at ``path``, for the lookup tests below. It has to RUN and exit 0, not merely carry the
+    executable bit: :func:`ppcg_transform.ppcg_lookup` probes each candidate with its own ``--version`` and walks
+    past one that fails."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("#!/bin/sh\nexit 0\n")
     path.chmod(0o755)
@@ -954,9 +870,8 @@ def _make_exe(path: pathlib.Path) -> pathlib.Path:
 def test_ppcg_exe_prefers_an_explicit_home_over_the_shared_tools_dir_and_path(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """:data:`ppcg_transform.PPCG_HOME_ENV` names ONE specific prefix and must win over both the
-    shared tools cache and PATH -- otherwise a host pinning a particular build to test it would
-    still get whatever every other job on that host finds instead."""
+    """:data:`ppcg_transform.PPCG_HOME_ENV` names ONE specific prefix and must win over both the shared tools cache
+    and PATH."""
     from hpcagent_bench.polyhedral import ppcg as ppcg_transform
 
     home_ppcg = _make_exe(tmp_path / "explicit" / "bin" / "ppcg")
@@ -974,10 +889,8 @@ def test_ppcg_exe_prefers_an_explicit_home_over_the_shared_tools_dir_and_path(
 def test_ppcg_exe_falls_back_from_the_shared_tools_dir_to_path(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without :data:`ppcg_transform.PPCG_HOME_ENV`, a ppcg built into the shared tools cache (a
-    build script's ``ppcg`` symlink -- ``helpers/scripts/cache_env.sh``) is found next; with NEITHER env
-    var pointing at a real build, this falls back to PATH -- the only lookup a host without a cache
-    build ever had, and it must keep working exactly as before."""
+    """Without :data:`ppcg_transform.PPCG_HOME_ENV`, a ppcg built into the shared tools cache (a build script's
+    ``ppcg`` symlink -- ``helpers/scripts/cache_env.sh``) is found next."""
     from hpcagent_bench.polyhedral import ppcg as ppcg_transform
 
     on_path = _make_exe(tmp_path / "path" / "bin" / "ppcg")
@@ -994,10 +907,8 @@ def test_ppcg_exe_falls_back_from_the_shared_tools_dir_to_path(
 def test_hipify_exe_falls_back_to_rocm_path_when_path_omits_it(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The image already puts ``hipify-perl`` on PATH via ``$ROCM_PATH/bin``, but the fallback
-    exists for a launch mode where PATH does not carry that -- and it must read ``ROCM_PATH``, the
-    SAME env var ``compilers.yaml``'s hipcc block and the EDF both set, never a literal
-    ``/opt/rocm``."""
+    """The image already puts ``hipify-perl`` on PATH via ``$ROCM_PATH/bin``, but the fallback exists for a launch
+    mode where PATH does not carry that."""
     from hpcagent_bench.polyhedral import ppcg as ppcg_transform
 
     monkeypatch.setattr(ppcg_transform.shutil, "which", lambda _name: None)
@@ -1008,8 +919,8 @@ def test_hipify_exe_falls_back_to_rocm_path_when_path_omits_it(
     monkeypatch.setenv("ROCM_PATH", str(tmp_path / "rocm"))
     assert ppcg_transform.hipify_exe() == str(hipify)
 
-    # PATH is checked first: it is what the image's own EDF declares, so a stale or foreign ``ROCM_PATH``
-    # must never shadow a ``hipify-perl`` the launch environment already resolved.
+    # PATH is checked first: it is what the image's own EDF declares, so a stale or foreign ``ROCM_PATH`` must never
+    # shadow a ``hipify-perl`` the launch environment already resolved.
     monkeypatch.setattr(
         ppcg_transform.shutil,
         "which",
@@ -1019,72 +930,15 @@ def test_hipify_exe_falls_back_to_rocm_path_when_path_omits_it(
     assert ppcg_transform.hipify_exe() == "/opt/rocm/bin/hipify-perl"
 
 
-def test_ppcg_run_env_puts_its_own_lib_dir_ahead_of_ld_library_path(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """ppcg's binaries carry a correct RPATH into their own install prefix, but RPATH/RUNPATH is
-    consulted AFTER ``LD_LIBRARY_PATH`` -- and this image's own EDF sets ``LD_LIBRARY_PATH`` to
-    include ``/usr/lib/x86_64-linux-gnu``, where Ubuntu packages an OLDER ``libisl23`` (a gcc
-    build dependency) under the SAME soname as the isl ppcg was built against. Left alone, that
-    shadows the correct isl and ppcg dies at startup with ``undefined symbol: isl_id_set_alloc``
-    -- so ``ppcg_run_env`` has to WIN the race by prepending ppcg's own lib dir,
-    not merely appending it or leaving RPATH to sort it out."""
-    from hpcagent_bench.polyhedral import ppcg as ppcg_transform
-
-    prefix = tmp_path / "ppcg-install"
-    (prefix / "bin").mkdir(parents=True)
-    (prefix / "lib").mkdir()
-    exe = prefix / "bin" / "ppcg"
-    exe.write_text("#!/bin/sh\n")
-    exe.chmod(0o755)
-
-    monkeypatch.setenv("LD_LIBRARY_PATH", "/usr/lib/x86_64-linux-gnu")
-    env = ppcg_transform.ppcg_run_env(str(exe))
-    assert env is not None
-    assert env["LD_LIBRARY_PATH"].split(":")[0] == str(prefix / "lib")
-    assert "/usr/lib/x86_64-linux-gnu" in env["LD_LIBRARY_PATH"].split(":")
-
-
-def test_ppcg_run_env_works_through_a_path_symlink(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``ppcg_exe()`` may return a PATH entry that is a symlink into the real install (the
-    Dockerfile's own ``/usr/local/bin/ppcg -> /opt/ppcg-install/bin/ppcg``) -- the lib dir has to
-    be resolved from the REAL prefix, not from the symlink's own directory (``/usr/local/lib``,
-    which is where Pluto's isl lives and is exactly the collision this design avoids)."""
-    from hpcagent_bench.polyhedral import ppcg as ppcg_transform
-
-    real_prefix = tmp_path / "opt" / "ppcg-install"
-    (real_prefix / "bin").mkdir(parents=True)
-    (real_prefix / "lib").mkdir()
-    real_exe = real_prefix / "bin" / "ppcg"
-    real_exe.write_text("#!/bin/sh\n")
-    real_exe.chmod(0o755)
-
-    local_bin = tmp_path / "usr" / "local" / "bin"
-    local_bin.mkdir(parents=True)
-    symlinked = local_bin / "ppcg"
-    symlinked.symlink_to(real_exe)
-
-    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
-    env = ppcg_transform.ppcg_run_env(str(symlinked))
-    assert env is not None
-    assert env["LD_LIBRARY_PATH"] == str(real_prefix / "lib")
-
-
-# A MISSING TOOL IS NOT A KERNEL VERDICT. A sweep on a host without ppcg must not record its rows as
-# the `unsupported` decline a kernel outside the polyhedral model gets, nor blame a kernel's missing
-# scop. The tests below pin the three things that keep them apart: the recorded WORD differs, the
-# tool is asked about BEFORE the kernel, and the job refuses to start.
+# A MISSING TOOL IS NOT A KERNEL VERDICT. A sweep on a host without ppcg must not record its rows as the `unsupported`
+# decline a kernel outside the polyhedral model gets, nor blame a kernel's missing scop.
 
 
 def test_a_missing_ppcg_is_recorded_as_tool_missing_and_a_real_decline_is_not(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The two declines must not share a spelling in the CSV's ``failure`` field.
-
-    Both stop the kernel being measured, so both are :class:`NotSupportedByFramework` and every
-    existing handler keeps working; what changes is that ``errors.decline_kind`` gives the host
-    problem its own word. A reader who cannot tell them apart reads an empty image as a statement
-    about the corpus."""
+    """The two declines must not share a spelling in the CSV's ``failure`` field. Both stop the kernel being
+    measured, so both are :class:`NotSupportedByFramework` and every existing handler keeps working."""
     from hpcagent_bench.frameworks.errors import ToolMissing, decline_kind
 
     cpp_backend = tmp_path / "cpp_backend"
@@ -1095,8 +949,8 @@ def test_a_missing_ppcg_is_recorded_as_tool_missing_and_a_real_decline_is_not(
     assert "ppcg is not installed on this host" in str(absent.value)
     assert decline_kind(absent.value) == "tool_missing"
 
-    # The tool question comes first: with no ppcg on the host, a kernel that also has no scop is still
-    # a missing tool, never a "no #pragma scop" blamed on the kernel for the image's gap.
+    # The tool question comes first: with no ppcg on the host, a kernel that also has no scop is still a missing tool,
+    # never a "no #pragma scop" blamed on the kernel for the image's gap.
     with pytest.raises(ToolMissing, match="ppcg is not installed"):
         ppcg_transform.transformed_sources(tmp_path / "no_scop_here", "mm", Language.HIP)
 
@@ -1112,15 +966,7 @@ def test_a_missing_ppcg_is_recorded_as_tool_missing_and_a_real_decline_is_not(
 def test_a_broken_ppcg_is_walked_past_rather_than_shadowing_a_working_one(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ "Installed" and "works" are different claims, and the ORDER is what makes that matter.
-
-    The shared tools cache outranks the image on purpose -- a host pinning a build to test it has
-    to win -- so an executable there that dies at startup would otherwise shadow the pinned ppcg the
-    image carries and take the whole column down. Measured, and not hypothetical: the cache build
-    left over from a scratch migration still has its executable bit and still fails with
-    ``libLLVM-17.so.1: cannot open shared object file``, and ppcg has a standing reason to die this
-    way anyway (``undefined symbol: isl_id_set_alloc``, an isl the EDF's
-    LD_LIBRARY_PATH wins). So the lookup runs each candidate and takes the first that answers."""
+    """ "Installed" and "works" are different claims, and the ORDER is what makes that matter."""
     broken = tmp_path / "tools" / "ppcg" / "bin" / "ppcg"
     broken.parent.mkdir(parents=True)
     broken.write_text("#!/bin/sh\necho 'symbol lookup error: undefined symbol: isl_id_set_alloc' >&2\nexit 127\n")
@@ -1147,9 +993,7 @@ def test_a_broken_ppcg_is_walked_past_rather_than_shadowing_a_working_one(
 
 
 def test_the_hip_column_declines_when_only_hipify_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ppcg emits CUDA and nothing else, so on ROCm the column is ppcg PLUS hipify-perl. A host with
-    ppcg and no hipify can build the CUDA column and not this one, and the message has to name the
-    tool that is actually absent rather than blame ppcg."""
+    """ppcg emits CUDA and nothing else, so on ROCm the column is ppcg PLUS hipify-perl."""
     monkeypatch.setattr(ppcg_transform, "ppcg_lookup", lambda: ("/usr/bin/true", ""))
     monkeypatch.setattr(ppcg_transform, "hipify_exe", lambda: None)
 
@@ -1162,15 +1006,8 @@ def test_the_hip_column_declines_when_only_hipify_is_missing(monkeypatch: pytest
 def test_hipify_translates_both_ppcg_halves_and_the_shared_header_in_place(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The HIP column's translation step, argv and all.
-
-    ppcg writes ``<stem>_host.cu``, ``<stem>_kernel.cu`` and a ``<stem>_kernel.hu`` the two halves
-    ``#include`` by name. Both .cu files are translated to NEW ``.hip`` files (the extension is what
-    makes hipcc build them for an AMD device); the header is translated ``-inplace`` and keeps its
-    name, because ppcg has already written that include and offers no way to rename it. A stand-in
-    hipify on disk records its own argv and does the rename hipify-perl does, so this pins the whole
-    invocation -- including that the translation is read from STDOUT -- on a host with no ROCm.
-    """
+    """The HIP column's translation step, argv and all. ppcg writes ``<stem>_host.cu``, ``<stem>_kernel.cu`` and a
+    ``<stem>_kernel.hu`` the two halves ``#include`` by name."""
     log = tmp_path / "argv.log"
     stub = tmp_path / "hipify-perl"
     stub.write_text(
@@ -1201,9 +1038,9 @@ def test_hipify_translates_both_ppcg_halves_and_the_shared_header_in_place(
 def test_hipify_absent_makes_the_translation_step_a_tool_problem(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """:func:`ppcg_transform.hipify` is reachable from ``run_ppcg`` as well as from the column's
-    own gate, and its refusal has to carry the same word: a host with no hipify is a host problem,
-    never a kernel that ppcg could not transform."""
+    """:func:`ppcg_transform.hipify` is reachable from ``run_ppcg`` as well as from the column's own gate, and its
+    refusal has to carry the same word: a host with no hipify is a host problem, never a kernel that ppcg could
+    not transform."""
     from hpcagent_bench.frameworks.errors import ToolMissing, decline_kind
 
     monkeypatch.setattr(ppcg_transform, "hipify_exe", lambda: None)
@@ -1213,12 +1050,7 @@ def test_hipify_absent_makes_the_translation_step_a_tool_problem(
 
 
 def test_preflight_refuses_a_ppcg_column_whose_toolchain_is_absent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The startup gate: one loud FATAL line instead of one silent row per kernel.
-
-    ``--tools-only`` is what ``hpcagent_bench/cluster/canon_column.sh`` runs inside the container before its
-    first kernel, and it must check ONLY the toolchain: the canon experiment runs columns
-    (numba, the ppcg family) that :data:`preflight.DETERMINISTIC_FRAMEWORKS` does not list, so the
-    full preflight would refuse an experiment over a label rather than over a missing compiler."""
+    """The startup gate: one loud FATAL line instead of one silent row per kernel."""
     monkeypatch.setattr(ppcg_transform, "ppcg_lookup", lambda: (None, "ppcg is not installed on this host: nowhere"))
     assert preflight.needs_ppcg(["ppcg", "ppcg_hip", "numba", "cc"]) == ["ppcg", "ppcg_hip"]
 
@@ -1237,17 +1069,8 @@ def test_preflight_refuses_a_ppcg_column_whose_toolchain_is_absent(monkeypatch: 
 
 @pytest.mark.ppcg
 def test_the_ppcg_hip_column_times_and_validates_one_kernel(tmp_path: pathlib.Path) -> None:
-    """The whole chain with nothing faked: ppcg transforms the scop to CUDA, hipify-perl rewrites it
-    as HIP, hipcc builds it for this GPU, it RUNS on device-resident arrays, it agrees with numpy,
-    and it produces a time.
-
-    The transformed source is checked for its marks before the arithmetic is: a ``__global__`` (so
-    ppcg really offloaded, rather than copying the serial nest through -- its silent refusal),
-    ``hip``-prefixed runtime calls with no ``cuda`` ones left (so the file hipcc compiled is the
-    translated one), and none of ppcg's device mirrors (the column's contract: the caller's arrays
-    are already on the device, ``device_resident_host``). Without those, a library that happened to
-    answer correctly on the host would pass this as a GPU measurement. The arrays are staged the way
-    the column's ``copy_func`` stages them."""
+    """The whole chain with nothing faked: ppcg transforms the scop to CUDA, hipify-perl rewrites it as HIP, hipcc
+    builds it for this GPU, it RUNS on device-resident arrays, it agrees with numpy, and it produces a time."""
     from hpcagent_bench.harness.native_python import import_device_array_module
 
     write_scop(tmp_path)
@@ -1287,17 +1110,8 @@ def test_the_ppcg_hip_column_times_and_validates_one_kernel(tmp_path: pathlib.Pa
 def test_the_transform_publishes_from_a_scratch_dir_beside_the_scop(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ppcg's outputs are published with ``os.replace``, so its cwd has to be on the scop's own
-    filesystem.
-
-    ppcg has no ``-o`` for the pair it writes, so it runs in a throwaway cwd and the results are
-    moved next to the scop. ``os.replace`` is atomic and therefore cannot cross a filesystem
-    boundary, and ``$TMPDIR`` on a cluster node is node-local while the checkout is on Lustre: with
-    the default temporary directory every kernel died with ``Invalid cross-device link`` (eight
-    affine kernels, eight ``runtime_error`` rows). Pinned on the MECHANISM -- the cwd
-    is a sibling of the scop -- because a tmp_path test has only one filesystem and could not
-    reproduce the EXDEV itself.
-    """
+    """ppcg's outputs are published with ``os.replace``, so its cwd has to be on the scop's own filesystem. ppcg has
+    no ``-o`` for the pair it writes, so it runs in a throwaway cwd and the results are moved next to the scop."""
     cpp_backend = tmp_path / "cpp_backend"
     scop = write_scop(cpp_backend)
     record = tmp_path / "cwd"
@@ -1332,21 +1146,7 @@ def test_the_transform_publishes_from_a_scratch_dir_beside_the_scop(
 def test_a_validation_that_could_not_run_is_not_recorded_as_validated(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A comparison that raised is not a comparison that passed.
-
-    ``valid`` starts optimistic so an unvalidated run still produces timings, and under
-    ``ignore_errors`` -- which every canon column runs with -- the except branch must not leave it
-    that way: a ``ppcg_hip`` kernel whose own ``np.allclose`` raises ``ArrayMemoryError`` (the
-    per-kernel RLIMIT_AS cap, on arrays that size) would be recorded ``validated=True`` -- a compiler
-    column publishing agreement with NumPy that was never checked.
-
-    Driven through NUMBA with the numpy oracle handed in as the third constructor argument --
-    the shape ``collect.sweep`` uses. Both halves are load-bearing and both were measured: numpy
-    alone IS the reference and never reaches the comparison, and a Test built without
-    the oracle sets ``validate = False`` outright, so either one passes this vacuously.
-    The ``called`` flag is what refuses to let it. The DB override is the pair
-    ``test_framework_datatype_resync`` uses, so the run's rows land in ``tmp_path`` instead of the
-    checkout's results DB."""
+    """A comparison that raised is not a comparison that passed."""
     from hpcagent_bench import config
     from hpcagent_bench.frameworks import Benchmark, Test, generate_framework
     from hpcagent_bench.harness import grading

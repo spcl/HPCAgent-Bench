@@ -1,13 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""node_monitor.sh's CSV shape and monitor_report.py's parser for it.
-
-The judge nodes run many concurrent grading builds; gpu_pct alone (a cross-GPU
-average) hides per-GPU imbalance that a judge-to-GPU pinning decision needs to see.
-node_monitor.sh appends gpu0_pct..gpu(N-1)_pct after the fixed 8 columns, and
-monitor_report.py must read both 8-column files and extended ones -- pinned here so
-neither format regresses.
-"""
+"""node_monitor.sh's CSV shape and monitor_report.py's parser for it."""
 
 import os
 import shutil
@@ -33,11 +26,8 @@ BASH = shutil.which("bash")
 
 OLD_HEADER = "ts,cpu_pct,load1,mem_used_mib,mem_total_mib,gpu_pct,vram_used_mib,vram_total_mib"
 
-# node_monitor.sh needs these on PATH to run at all -- including "bash" itself, since
-# the fake smi tools below are `#!/usr/bin/env bash` scripts and env resolves that
-# through PATH too. The real smi tools are deliberately excluded so a test controls
-# exactly which GPU tool (if any) the script finds, regardless of what happens to be
-# installed on the machine running the suite.
+# node_monitor.sh needs these on PATH to run at all -- including "bash" itself, since the fake smi tools below are
+# `#!/usr/bin/env bash` scripts and env resolves that through PATH too.
 BASE_TOOLS = ("hostname", "mkdir", "awk", "grep", "wc", "tr", "sleep", "date", "cat", "bash", "timeout")
 
 
@@ -52,9 +42,9 @@ def restricted_bin(tmp_path: Path) -> Path:
 
 
 def fake_smi(tmp_path: Path, name: str, body: str) -> Path:
-    """A directory holding one fake smi executable that always answers with ``body``,
-    so node_monitor.sh's ``command -v`` probe finds a controlled tool instead of
-    whatever rocm-smi/amd-smi happen to be installed on the test host."""
+    """A directory holding one fake smi executable that always answers with ``body``, so node_monitor.sh's
+    ``command -v`` probe finds a controlled tool instead of whatever rocm-smi/amd-smi happen to be installed on
+    the test host."""
     return bash_stub(tmp_path / f"fake_{name}", name, body).parent
 
 
@@ -156,8 +146,8 @@ def test_a_wedged_smi_tool_costs_blank_samples_and_never_stalls_the_loop(
 def test_a_relaunch_keeps_the_header_and_writes_rows_of_its_width(
     tmp_path: Path, header: str, per_gpu: list[str]
 ) -> None:
-    """A relaunch appends to the CSV it finds; a GPU tool that now reports another GPU count (here two) must
-    neither rewrite that header nor write rows that shift against it."""
+    """A relaunch appends to the CSV it finds; a GPU tool that now reports another GPU count (here two) must neither
+    rewrite that header nor write rows that shift against it."""
     out_dir = tmp_path / "monitor"
     out_dir.mkdir()
     csv = out_dir / f"judge-{socket.gethostname()}.csv"
@@ -240,8 +230,8 @@ def test_extended_format_reports_per_gpu_mean_and_imbalance_spread(
 
 
 def test_gpu_columns_are_read_header_driven_not_by_position(tmp_path: Path) -> None:
-    """A file whose per-GPU columns are NOT contiguous with the fixed 8 (e.g. reordered
-    by hand) still parses correctly -- gpu_columns() keys off the header, not offsets."""
+    """A file whose per-GPU columns are NOT contiguous with the fixed 8 (e.g. reordered by hand) still parses
+    correctly -- gpu_columns() keys off the header, not offsets."""
     mod = monitor_report()
     assert mod.gpu_columns(["ts", "gpu2_pct", "cpu_pct", "gpu0_pct", "gpu1_pct"]) == [
         "gpu0_pct",

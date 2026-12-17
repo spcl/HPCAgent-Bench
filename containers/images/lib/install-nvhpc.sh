@@ -1,18 +1,10 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# NVIDIA HPC SDK (nvc, nvc++, nvfortran), the cc_nvhpc column's driver on a host whose image does not carry it (the AMD
-# judge), from NVIDIA's tarball into a user PREFIX without root. TARBALL is nvhpc_<year>_<ver>_Linux_<arch>_cuda_<x>.tar.gz
-# as a local path or a URL; the default is NVIDIA's link for VERSION on this machine's arch. Several GB. It unpacks
-# only when its digest is CHECKSUM: NVIDIA publishes md5 alone (https://developer.download.nvidia.com/hpc-sdk/<ver>/
-# md5sum.txt), so md5 is accepted here and nowhere else; the default tarballs' are pinned below. Run it where the
-# column runs (inside the judge image): the installer records the gcc it finds in nvc's localrc. CPU_ONLY=1 (the
-# default) leaves the bundled CUDA, math and comm libraries, profilers and examples out of the unpack: a CPU column
-# needs only the compilers, and the rest is most of the files. Last, lib/nvhpc_context.sh writes the nvhpc OpenMP
-# context into the install.
-#
-#   install-nvhpc.sh PREFIX [TARBALL]          VERSION=<yy.m> (default 26.11), CHECKSUM=<md5|sha256|...>:<hex>, CPU_ONLY=0|1
+# Install NVIDIA HPC SDK into a user PREFIX without root. Usage: install-nvhpc.sh PREFIX [TARBALL]
+# Env: VERSION (default 26.11), CHECKSUM=<md5|...>:<hex>, CPU_ONLY=1|0 (default 1 leaves out CUDA/math/libs).
+# Only md5 is accepted for NVIDIA's published md5sum.txt. Run inside the judge image (localrc records its gcc);
+# last, nvhpc_context.sh writes the nvhpc OpenMP context into the install.
 set -euo pipefail
 
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the

@@ -16,9 +16,9 @@ from hpcagent_bench.translators.numpyto_common.ast_build import (
     store_,
     walk_nodes,
 )
-from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
+from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module, numpy_call_attr
 from hpcagent_bench.translators.numpyto_common.frontend import fold_shape_expr, substitute_inlined_scalar_defs
-from hpcagent_bench.translators.numpyto_common.lib_nodes.constructors import MESHGRID_AXIS_KW, expand_meshgrid
+from hpcagent_bench.translators.numpyto_common.lib_nodes.constructors import MESHGRID_AXIS_KW, meshgrid_output
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import shape_exprs_equal
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import (
     extent_is_scalar,
@@ -71,11 +71,7 @@ __all__ = [
 
 
 def is_constructor_call(node: ast.Call) -> bool:
-    """``True`` for ``np.zeros / np.empty / np.ones / np.full /
-    np.zeros_like / np.empty_like`` -- the constructors whose
-    semantics is allocation, NOT a shape-preserving elementwise op.
-    Used by the whole-array rewriter to refuse expanding these
-    forms into per-element loops."""
+    """True for allocation constructors (zeros/empty/ones/full and _like) whose semantics is allocation, not elementwise ops."""
     if not (isinstance(node.func, ast.Attribute) and is_numpy_module(node.func.value)):
         return False
     return node.func.attr in {
@@ -103,21 +99,9 @@ def is_constructor_call(node: ast.Call) -> bool:
 
 
 def normalise_shape(shape: tuple[str, ...]) -> tuple[str, ...]:
-    """Normalise shape tokens for structural comparison.
-
-    Tokens like ``"H + 2"`` and ``"(H + 2)"`` denote the same extent
-    but mismatch on a plain ``==``. Re-parse compound tokens via
-    :func:`ast.parse` (mode='eval') and unparse back -- the result
-    is canonical Python syntax that compares correctly regardless of
-    the original wrapper parens.
-
-    Parens are not the only spelling difference that survives an unparse: neighbouring slices of one
-    array give ``hi - lo``, ``hi + 1 - (lo + 1)`` and ``hi - 1 - (lo - 1)`` for the SAME extent, and
-    fv3_xppm builds every PPM limiter out of exactly that. Textual inequality read as a broadcast
-    mismatch, so the whole-array expansion declined and the assignment reached emit as arithmetic on
-    two pointers. :func:`fold_shape_expr` gathers the literals of such a chain, which is enough to
-    make the three agree; it is evaluation-preserving (test_shape_expr_folding re-evaluates every
-    rewrite), so an extent it equates really is equal.
+    """Normalise shape tokens for structural comparison: re-parse compound tokens and unparse so
+    wrapper parens compare equal, then fold literal chains (:func:`fold_shape_expr`) so equal
+    extents like ``hi - lo`` and ``hi + 1 - (lo + 1)`` match.
     """
     out = []
     for tok in shape:
@@ -133,10 +117,7 @@ def normalise_shape(shape: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def is_bool_expr(node: ast.expr, local_dtypes: dict[str, str]) -> bool:
-    """True when ``node`` evaluates to a BOOLEAN (array): a comparison, a
-    boolean connective (``and``/``or``/``not``), a bitwise ``& | ^`` of boolean
-    operands, or a reference to a boolean-typed array. Used to type a derived
-    local array (``mask = cfl_clip & owner``) as bool on every backend."""
+    """True when ``node`` evaluates to boolean: comparison, and/or/not, bitwise &|^ of booleans, or reference to a boolean-typed array."""
     if isinstance(node, (ast.Compare, ast.BoolOp)):
         return True
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
@@ -152,11 +133,8 @@ def is_bool_expr(node: ast.expr, local_dtypes: dict[str, str]) -> bool:
     if isinstance(node, ast.Subscript):
         if isinstance(node.value, ast.Name):
             return local_dtypes.get(node.value.id) in ("bool", "bool_")
-        # A broadcast-reshaped COMPARISON is still boolean: ``(cj_list == ci_sh)[:, None, None]``.
-        # Reading only the Name form declared such a local real and then assigned a LOGICAL into
-        # it. Deliberately narrow -- a chained subscript of a bool ARRAY is left alone, because
-        # cloudsc's int-as-bool locals are read back through ``INT()`` and retyping them logical
-        # breaks that intrinsic.
+        # A broadcast-reshaped comparison is still boolean. Deliberately narrow: a chained
+        # subscript of a bool array is left alone (cloudsc int-as-bool locals use ``INT()``).
         return bool(isinstance(node.value, (ast.Compare, ast.BoolOp)))
     return False
 
@@ -181,14 +159,7 @@ def has_index_array(node: ast.Subscript, shape_table: dict[str, tuple[str, ...]]
 def np_func_call(value: ast.expr, name: str) -> ast.Call | None:
     """Return ``value`` when it is ``np.<name>(...)`` / ``numpy.<name>(...)``,
     else ``None`` -- used to recognise ``np.ix_`` / ``np.meshgrid`` calls."""
-    if (
-        isinstance(value, ast.Call)
-        and isinstance(value.func, ast.Attribute)
-        and value.func.attr == name
-        and is_numpy_module(value.func.value)
-    ):
-        return value
-    return None
+    return value if isinstance(value, ast.Call) and numpy_call_attr(value) == name else None
 
 
 def ix_call_args(value: ast.expr) -> list[ast.expr] | None:
@@ -207,16 +178,8 @@ type Lowered = ast.AST | list[ast.stmt] | NotImplementedType | None
 
 
 class WholeArrayAssignRewriter(ast.NodeTransformer):
-    """Turn whole-array Assign / AugAssign between named arrays into
-    per-element loops.
-
-    Examples (where ``shape_table[name]`` returns the array shape)::
-
-        x1 += __mm1                ->  for i in range(N): x1[i] += __mm1[i]
-        out = a                    ->  for i in range(N): out[i] = a[i]
-
-    Without this, the emitter would render ``x1 += __mm1`` as pointer
-    arithmetic in C and as undefined Fortran.
+    """Turn whole-array Assign/AugAssign between named arrays into per-element loops
+    (``x1 += __mm1`` -> loop), since emitters would render pointer arithmetic.
     """
 
     __slots__ = (
@@ -246,10 +209,8 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         # source order. Use a local copy so the caller's table is not
         # repeatedly clobbered when an alias gets reassigned.
         self.shape_table = dict(shape_table)
-        #: Keys present in the caller's table at entry -- anything the pass adds
-        #: beyond these (a meshgrid output, a ``gsq = gx**2 + ...`` broadcast local)
-        #: is a genuinely NEW local whose shape the later slice-fusion pass needs;
-        #: see :attr:`discovered_shapes`.
+        #: Keys present at entry; anything added (meshgrid outputs, broadcast locals) is a new
+        #: local whose shape the later slice-fusion pass needs (:attr:`discovered_shapes`).
         self._input_keys = set(shape_table)
         #: Kernel helpers emitted as by-value scalar functions -- see :func:`is_scalar_helper_call`.
         self.scalar_helpers: set[str] = set(scalar_helpers or ())
@@ -261,27 +222,19 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         #: (``x = __cb2`` where ``x`` wasn't previously an array) --
         #: emitter must declare them as stack arrays.
         self.alias_locals: dict[str, tuple[str, ...]] = {}
-        #: Scalar-dim definitions (``ny = nhalo + nj + nhalo``), for shape comparison only.
-        #: Inlining leaves one extent spelled through the local and its sibling spelled out,
-        #: and the two never compare equal as text -- fv3_dycore's whole PPM stack declined on
-        #: ``__inl1_ny`` vs ``nhalo + nj + nhalo`` and reached emit as a slice expression.
+        #: Scalar-dim definitions, for shape comparison only (inlined locals vs declared extents
+        #: otherwise never compare equal as text).
         self._scalar_defs: dict[str, str] = dict(scalar_defs or {})
         self._norm_memo: dict[tuple[str, ...], tuple[str, ...]] = {}
         #: Monotonic id for the buffered fancy ``A[idx] += rhs`` snapshot temps.
         self._scatter_ctr = 0
         #: Monotonic id for the temps an overlapping RHS is staged through (see :mod:`.overlap`).
         self.overlap_ctr = 0
-        #: Per-name list of shapes recorded in source order, one entry
-        #: per ``Name = expr`` reassignment that the rewriter
-        #: expanded to a per-element loop nest. Consumed by the
-        #: source-order shape resolver so reassigned locals (lenet's
-        #: ``x = relu(...); x = maxpool2d(x); ...``) carry the
-        #: THEN-current shape at each ``arr.shape[i]`` reference.
+        #: Per-name list of shapes recorded in source order, one per reassignment expanded by the
+        #: whole-array rewriter; consumed by the source-order shape resolver.
         self._reassign_shapes: dict[str, list[tuple[str, ...]]] = {}
-        # Names that existed as declared kernel arrays before any
-        # alias / matmul-hoist temps were synthesised. When the LHS of
-        # a whole-array alias is not in this set we register it as a
-        # fresh local for the emitter to declare.
+        # Names that existed as declared kernel arrays before aliases/hoist temps; an alias LHS
+        # not in this set is registered as a fresh local for the emitter.
         self._known_arrays = set(real_arrays) if real_arrays else set(shape_table.keys())
         #: ``grid = np.ix_(a, b, c)`` bindings: grid name -> the open-mesh index
         #: arrays, resolved at each ``A[grid]`` gather / ``A[grid] (+)= rhs``
@@ -292,10 +245,7 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
 
     @property
     def discovered_shapes(self) -> dict[str, tuple[str, ...]]:
-        """Shapes the pass inferred for locals the caller's table did not yet know
-        (meshgrid outputs, broadcast-BinOp locals such as ``gsq``). Merged back into
-        the shared table so the downstream slice-fusion scalarizer sizes them, rather
-        than treating a shapeless denominator (``rho_g / gsq``) as a bare pointer."""
+        """Shapes inferred for locals the caller's table did not know (meshgrid outputs, broadcast locals like ``gsq``), merged back for the slice-fusion scalarizer."""
         return {k: tuple(v) for k, v in self.shape_table.items() if k not in self._input_keys and v}
 
     def expand_(
@@ -314,11 +264,8 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         iters = [f"__w{i}" for i in range(len(shape))]
         idx = name_(iters[0]) if len(iters) == 1 else ast.Tuple(elts=[name_(i) for i in iters], ctx=ast.Load())
         lhs_sub = ast.Subscript(value=name_(target.id), slice=idx, ctx=ast.Store())
-        # A slice- or newaxis-bearing RHS (``delta = xi[None, :, None, :] - x[aj][:, None, :, :]``)
-        # has no Name to subscriptify: the operands are already Subscripts, and left alone they
-        # reach the emitter as whole-array slices. Scalarise them against the nest first, with the
-        # same rewriter a sliced LHS uses -- the target is a fresh full-extent local, so every axis
-        # is a full slice starting at 0.
+        # A slice-/newaxis-bearing RHS has no Name to subscriptify: scalarise its operands against
+        # the nest first (fresh full-extent local, all axes full slices from 0).
         rhs = copy.deepcopy(value)
         if any(isinstance(n, ast.Slice) or is_newaxis(n) for n in walk_nodes(rhs)):
             iter_nodes = [name_(i) for i in iters]
@@ -326,10 +273,8 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
             zero_ranges = [(const_(0), const_(0)) for unused in iters]
             rewriter = SliceToScalarRewriter(self.shape_table, iter_nodes, zero_ranges, target.id, full_dims)
             rhs = rewriter.visit(rhs)
-            # Its own ``maybe_subscriptify`` at the TOP level only, exactly as the sliced-LHS
-            # driver does. ``SubscriptifyNames`` must NOT follow it: that walker rewrites every
-            # bare array Name it meets, including the base of a subscript this pass has already
-            # scalarised, which chained ``nbfp[i, j, k]`` onto ``nbfp[ti[..], tj[..], 0]``.
+            # Run ``maybe_subscriptify`` at the TOP level only: ``SubscriptifyNames`` would rewrite
+            # bases of already-scalarised subscripts and chain subscripts wrongly.
             rhs = rewriter.maybe_subscriptify(rhs)
         else:
             # Replace any Name(value) whose shape matches with a per-element
@@ -353,17 +298,11 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
                 body = [ast.AugAssign(target=lhs_sub, op=op, value=rhs)]
             out = wrap_for_loops(iters, shape, body)
         # Prepend a ``Name = __hpcagent_bench_zeros__("__reassign__", self_ref)`` marker so
-        # the source-order shape resolver (``ResolveArrShape``) can pick
-        # up the THEN-current shape of the LHS. The marker is a no-op at
-        # emit-time -- the emitter declares the LHS once at the function
-        # start. The ``"__reassign__"`` sentinel distinguishes it from a
-        # genuine ``np.zeros(...)`` reset: a reassignment is immediately
-        # followed by a per-element loop that FULLY overwrites the LHS, so
-        # the emitter must NOT re-zero (memset) the buffer first -- doing
-        # so corrupts a self-referential reassignment like bicgstab's
-        # ``p = r + beta * (p - omega * v)`` (the loop reads the old p).
-        # ``self_ref`` says the same about a symbolic size: rayleigh_ritz's ``U = U * np.sign(...)``
-        # reads the OLD U at every index, so a deferred-malloc emitter may not realloc it either.
+        # ``ResolveArrShape`` sees the LHS's THEN-current shape (no-op at emit). The sentinel
+        # tells the emitter not to re-zero: a reassignment is fully overwritten by the loop,
+        # and zeroing would corrupt self-referential reassignments like ``p = r + beta * (p - omega * v)``.
+        # ``self_ref`` also forbids a deferred-malloc emitter from reallocating a symbolically sized
+        # buffer whose old values are read.
         if op is None:
             self_ref = any(isinstance(n, ast.Name) and n.id == target.id for n in walk_nodes(value))
             marker = ast.Assign(
@@ -382,12 +321,8 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         return out
 
     def expand_partial(self, target: ast.Subscript, value: ast.Name) -> list[ast.stmt]:
-        """Lower ``A[i] = B`` where ``A[i]`` is a PARTIAL subscript (a row /
-        sub-array, fewer integer indices than ``A``'s rank) and ``B`` is a
-        whole array of the remaining shape, into a per-element copy loop over
-        the trailing dims. This is the ``back[t] = np.argmax(scores, axis=0)``
-        pattern after the reduction is hoisted to a temp ``B`` -- without the
-        expansion the emitter renders ``A[i] = B`` as a pointer store.
+        """Lower ``A[i] = B`` (partial subscript LHS, whole-array RHS of residual shape) into a copy
+        loop over trailing dims; otherwise the emitter renders a pointer store.
         """
         if not isinstance(target.value, ast.Name):
             return []
@@ -427,12 +362,9 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         def loop_(body_stmt: ast.stmt) -> ast.stmt:
             return nest_at_iters(body_stmt, iters, bounds)
 
-        # numpy fancy ``A[idx] += rhs`` is BUFFERED: it reads the OLD A[idx],
-        # applies the op against rhs, and scatters back with LAST-WRITE-WINS for
-        # a repeated index -- it does NOT accumulate (that is ``np.add.at``,
-        # routed elsewhere). Snapshot the gathered old values into a temp, then
-        # store, so a duplicate index matches numpy (a single in-place ``+=``
-        # loop would over-count). The snapshot is a rank-1 local of A's dtype.
+        # numpy fancy ``A[idx] += rhs`` is BUFFERED: reads old A[idx], applies op, scatters back
+        # last-write-wins on duplicate indices (NOT accumulate; that is ``np.add.at``). Snapshot
+        # old values into a rank-1 local of A's dtype before storing.
         gname = f"__scg{self._scatter_ctr}"
         self._scatter_ctr += 1
         # What numpy buffers is the whole written PLANE, so the snapshot carries one axis per
@@ -463,13 +395,10 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         extent: str,
         rhs_carries_index: bool,
     ) -> tuple[list[ast.expr], list[tuple[str, ast.expr]]]:
-        """The fancy store's LHS subscript entries, and its ``(iter, bound)`` loops in numpy
-        RESULT-axis order. A sliced axis gets its own ``__scs<n>`` loop offset by its ``lower``; the
-        index arrays share ``__sc0``, opened only by a position that actually CARRIES one (a plain
-        scalar axis contributes no result axis). A single advanced position keeps its place in
-        numpy's result, so the iters follow subscript order -- unless the RHS carries the index
-        array too: the substitution consumes that result axis from it, so the shared iter leads and
-        the RHS's remaining axes right-align against the innermost iters."""
+        """The fancy store's LHS subscript entries and its ``(iter, bound)`` loops in numpy RESULT-axis
+        order. Sliced axes get their own ``__scs<n>`` loop; index arrays share ``__sc0``, opened by a
+        position carrying one. If the RHS carries the index array too, the shared iter leads.
+        """
         it = "__sc0"
         new_lead: list[ast.expr] = []
         plan: list[tuple[str, ast.expr]] = []
@@ -494,32 +423,17 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
     def expand_fancy_scatter_store(
         self, target: ast.Subscript, value: ast.expr, op: ast.operator | None
     ) -> list[ast.stmt]:
-        """Lower a fancy-index scatter store ``A[idx, c] (op)= rhs`` where one or
-        more lead components CONTAIN an INDEX ARRAY (``idx``, or an expression
-        over it like ``(idx + m) % n``) and the rest are scalars, into a
-        per-element loop ``for k: A[idx[k], ...] (op)= rhs[k]``.
+        """Lower a fancy-index scatter store ``A[idx, c] (op)= rhs`` whose leading components contain
+        one index array (or an expression over it) and whose rest are scalars, into
+        ``for k: A[idx[k], ...] (op)= rhs[k]``.
 
-        numpy iterates equal-length 1-D index arrays elementwise together, so a
-        REPEATED index array (``lap[idx, idx] = c``, the diagonal) or the SAME
-        array buried inside an arithmetic expression (``lap[idx, (idx + m) %
-        n] += w``, chebyshev's circulant band) shares ONE loop iterator across
-        every position that touches it -- not a separate one per occurrence, and
-        not left as a raw array reference (which would emit invalid index-array
-        pointer arithmetic, or silently leave stale un-iterated reads).
-
-        The C/Fortran emitter has no notion of array-valued subscripts, so a
-        raw ``facb[nl] = v`` / ``tg[nl, 0] = psi[:, i]`` would emit an invalid
-        ``arr[ptr] = ...``. The index array(s) give the trip count (they must
-        all agree on length); the RHS is scalarised at the loop iter.
-
-        A sliced axis may sit beside the index array (fv3's ``al[ia, :, :nk]``) and gets a loop of
-        its own over that slice's extent, offset by its ``lower``. The iters are emitted in numpy's
-        RESULT order -- the single advanced position first when a ``:`` precedes it (numpy moves
-        that group to the FRONT), otherwise in subscript order -- so the RHS, which the shared
-        scalarizer right-aligns against those iters, pairs element for element with the LHS whatever
-        axis each side happens to carry its own index array on. Two advanced positions broadcast
-        together and are not claimed, nor is a strided or negative-bounded slice, whose iter would
-        need arithmetic this loop does not do."""
+        Equal-length 1-D index arrays iterate elementwise together, so a repeated index array or the
+        same array inside an arithmetic expression shares one loop iterator per occurrence position.
+        The index array length gives the trip count; the RHS is scalarised at the loop iter. A sliced
+        axis beside an index array gets its own loop over that slice's extent; iters follow numpy's
+        RESULT order (single advanced group moved to the front after a preceding ``:``). Two advanced
+        positions (broadcast together) or a strided/negative-bound slice are refused.
+        """
         if not isinstance(target.value, ast.Name):
             return []
         name = target.value.id
@@ -543,10 +457,8 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         if len(extents) != 1:
             return []  # disagreeing lengths -- not one broadcastable iteration plane
         idx_name0 = next(iter(idx_names))
-        # A GATHER needs integer indices. A boolean array in this position is a MASK, and the mask
-        # rewriter declines whenever it cannot prove the dtype -- ``m = flags.astype(bool);
-        # out[m] = 0`` then landed here and scattered through the 0/1 truth values, writing only
-        # out[0] and out[1]. Unknown dtype is unsafe for the same reason, so require integer.
+        # A gather needs integer indices: a boolean array here is a MASK, and unknown dtype is
+        # unsafe; require integer so ``out[flags.astype(bool)] = 0`` cannot scatter through 0/1.
         for idx_name in idx_names:
             if not dtypes.is_integer(self.local_dtypes.get(idx_name, "")):
                 raise NotImplementedError(
@@ -561,10 +473,8 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         bounds = [b for unused, b in plan]
         lhs_slice = new_lead[0] if len(new_lead) == 1 else ast.Tuple(elts=new_lead, ctx=ast.Load())
         lhs = ast.Subscript(value=name_(name), slice=lhs_slice, ctx=ast.Store())
-        # The RHS reads the same index arrays at the same iter. An index EXPRESSION
-        # (``src[ia - 1, :]``) reaches emit with the array name still bare otherwise, which is
-        # the invalid pointer arithmetic this rewriter exists to avoid; substituting first
-        # leaves ``SubscriptifyNames`` an already-scalarised element read, which it keeps.
+        # The RHS reads the same index arrays at the same iter; substituting first prevents an
+        # index expression reaching emit as bare pointer arithmetic.
         rhs = SubscriptifyNames(self.shape_table, iters).visit(
             IndexArraysAtIter(idx_names, it).visit(copy.deepcopy(value))
         )
@@ -653,11 +563,9 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
     def expand_ix_scatter(
         self, arr: ast.Name, ops: Sequence[ast.expr], value: ast.expr, op: ast.operator | None
     ) -> list[ast.stmt] | None:
-        """``A[np.ix_(a, b, c)] (op)= rhs`` -> a nested loop
-        ``A[a[i], b[j], c[k]] (op)= rhs[i, j, k]`` over the Cartesian product of
-        the index arrays. The index arrays are distinct per axis (the LS3DF
-        periodic fragment-box placement), so every scattered cell is unique and a
-        plain accumulate matches numpy's buffered ``A[ix_] += rhs`` bit-for-bit."""
+        """``A[np.ix_(a, b, c)] (op)= rhs`` -> nested loops over the index Cartesian product; distinct
+        per-axis arrays so plain accumulate matches numpy's buffered update.
+        """
         dims = self.ix_dims(ops)
         if dims is None:
             return None
@@ -681,10 +589,7 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         return body
 
     def expand_meshgrid_unpack(self, target: ast.Tuple, value: ast.expr) -> list[ast.stmt] | None:
-        """``g0, ..., g_{k-1} = np.meshgrid(a0, ..., a_{k-1}, indexing=...)`` ->
-        per-output allocator + broadcast-copy loop nest (via
-        :func:`expand_meshgrid`). Each output is a fresh local of its input's
-        dtype whose shape follows the ``ij`` / ``xy`` convention."""
+        """``g0, ..., g_{k-1} = np.meshgrid(...)`` -> per-output fresh local + broadcast copy loop via :func:`expand_meshgrid`."""
         call = np_func_call(value, "meshgrid")
         if call is None:
             return None
@@ -725,7 +630,7 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
                 ast.keyword(arg="indexing", value=ast.Constant(value=indexing)),
                 ast.keyword(arg=MESHGRID_AXIS_KW, value=ast.Constant(value=d)),
             ]
-            loops = expand_meshgrid(store_(gname), [copy.deepcopy(a) for a in args], self.shape_table, kwargs=kwargs)
+            loops = meshgrid_output(store_(gname), [copy.deepcopy(a) for a in args], self.shape_table, kwargs)
             out_stmts.append(self.empty_alloc(gname, out_dims))
             out_stmts.extend(loops)
         for s in out_stmts:
@@ -797,10 +702,8 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
 
     def refresh_reassigned_shape(self, node: ast.Assign, target: ast.expr) -> None:
         """Per-statement shape of a reassigned local, so a later statement sees its current shape."""
-        # Per-statement shape table update for reassigned locals.
-        # Without this, resnet's ``x = (padded - mean) / sqrt(std + eps)``
-        # (after batchnorm inlining) sees ``x`` with its harvest-time
-        # final shape and skips the whole-array expansion.
+        # Per-statement shape table update for reassigned locals, so resnet's ``x = (padded - mean)
+        # / ...`` does not see x's final harvest shape and skip expansion.
         if (
             isinstance(target, ast.Name)
             and isinstance(node.value, (ast.BinOp, ast.UnaryOp, ast.IfExp, ast.Call))
@@ -831,21 +734,16 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
             and target.value.id in self.shape_table
             and is_full_slice(target.slice)
         ):
-            # Skip constructor-style calls (np.repeat / reshape /
-            # transpose / mgrid / zeros etc.) -- they are NOT
-            # shape-preserving elementwise ops and lowering them
-            # per-element produces nonsense like
-            # ``D[w0, w1, w2] = np.repeat(arr[w0, w1, 0], K, axis=2)``.
+            # Skip constructor-style calls (repeat/reshape/transpose/mgrid/zeros): they are not
+            # shape-preserving elementwise ops and per-element lowering is nonsense.
             if isinstance(node.value, ast.Call) and is_constructor_call(node.value):
                 return node
             name = target.value.id
             expanded = self.expand_(store_(name), node.value, None)
             if expanded:
                 return expanded
-        # ``A[i] = B`` -- partial-subscript LHS (a row / sub-array) assigned a
-        # whole array of the remaining shape (the reduction-into-a-row pattern
-        # ``back[t] = np.argmax(scores, axis=0)`` once the RHS is hoisted to a
-        # temp Name). Expand to a per-element copy over the trailing dims.
+        # ``A[i] = B``: partial-subscript LHS row assigned a whole array (e.g. hoisted argmax
+        # RHS) -> per-element copy over trailing dims.
         if (
             isinstance(target, ast.Subscript)
             and isinstance(target.value, ast.Name)
@@ -857,15 +755,9 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
             expanded = self.expand_partial(target, node.value)
             if expanded:
                 return expanded
-        # ``A[b] = <Nd slice/BinOp expression>`` -- a partial-subscript LHS (a
-        # sub-array, plain SCALAR leading index) assigned a whole arithmetic
-        # expression of the remaining shape (stencil_4d's
-        # ``out_grid[b] = w_dist[-1]*padded[...]``). The trailing residual axes
-        # loop element-by-element, mirroring the AugAssign partial-subscript path.
-        # Guarded narrowly so gather stores / scatter (index-array lead, bare
-        # Subscript gather RHS) keep their own handling: the lead must be plain
-        # scalars (no index arrays) and the RHS broadcast extent must match the
-        # residual rank.
+        # ``A[b] = <Nd slice/BinOp expression>``: partial-subscript LHS (plain scalar leading
+        # index) assigned a whole expression of the residual shape. Lead must be plain scalars
+        # (no index arrays) and RHS broadcast extent must match the residual rank.
         if (
             isinstance(target, ast.Subscript)
             and isinstance(target.value, ast.Name)
@@ -890,10 +782,8 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
 
     def track_alias_and_dtype(self, node: ast.Assign, target: ast.expr) -> None:
         """Name = Name aliases in source order, and the dtype a Name target inherits from its RHS."""
-        # Track Name = Name aliases in source order so a reassigned ``x``
-        # gets the shape of whichever RHS preceded each use. If the LHS
-        # is a fresh local (not already an array), record it so the
-        # emitter declares it.
+        # Track ``Name = Name`` aliases in source order so a reassigned x gets the shape of the
+        # RHS that preceded each use; record fresh locals for declaration.
         if isinstance(target, ast.Name) and isinstance(node.value, ast.Name) and node.value.id in self.shape_table:
             rhs_shape = self.shape_table[node.value.id]
             self.shape_table[target.id] = rhs_shape
@@ -925,10 +815,8 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
             if ctag is not None:
                 self.local_dtypes[target.id] = ctag
         self.inherit_value_preserving_dtype(node, target)
-        # ``X = <scalar complex arithmetic>`` (``ephi = apq / m``) -- a scalar
-        # BinOp/UnaryOp over complex operands. The array-BinOp branch below only
-        # fires when the value is a whole-array expr (``iter_extent_of`` non-None);
-        # a scalar complex temp needs its own tag or the emit declares it real.
+        # Scalar complex arithmetic on a Name (``ephi = apq / m``) needs its own complex tag
+        # (the array-BinOp branch only fires for array expressions).
         if (
             isinstance(target, ast.Name)
             and target.id not in self.local_dtypes
@@ -940,15 +828,9 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
     def inherit_value_preserving_dtype(self, node: ast.Assign, target: ast.expr) -> None:
         """A complex dtype carried through a call that rearranges or selects values without changing
         what a value IS."""
-        # ``X = Y.copy()`` / ``np.copy(Y)`` / ``np.ascontiguousarray(Y)`` -- inherit
-        # the source's (complex) dtype (the Jacobi copies its working matrix).
-        #
-        # ``np.transpose`` / ``np.conj`` / ``np.where`` belong here for the same reason: they
-        # rearrange or select values, they do not change what a value IS. Left out, a matrix
-        # reached through one of them was UNTYPED, and ``RealConjDropper`` reads untyped as real
-        # -- so it deleted the ``conj`` from the eigh Jacobi's own rotation. The rotation stopped
-        # being unitary and the eigenvalues of ``np.linalg.eigh(np.transpose(m))`` came back as
-        # zeros, with nothing failing to say so.
+        # ``X = Y.copy()`` / ``np.copy(Y)`` / ``np.ascontiguousarray(Y)`` and value-rearranging
+        # ``np.transpose``/``np.conj``/``np.where`` inherit the source's (complex) dtype;
+        # untyped reads as real and ``RealConjDropper`` would drop their ``conj``.
         if (
             isinstance(target, ast.Name)
             and target.id not in self.local_dtypes
@@ -974,20 +856,15 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
 
     def infer_whole_array_result(self, node: ast.Assign, target: ast.expr) -> None:
         """Shape and dtype of a Name bound to a whole-array expression."""
-        # ``x = BinOp(array, array)`` where ``x`` is a Name: infer
-        # x's shape from the broadcast extent of the RHS and treat as
-        # whole-array assignment. ``iter_extent_of`` returns ``None``
-        # for purely-scalar RHS expressions like
-        # ``__inl_H_out = x.shape[1] - K + 1`` so they are not
-        # misclassified as arrays.
+        # ``x = BinOp(array, array)``: infer x's shape from the broadcast extent of the RHS and
+        # treat as whole-array assignment; purely scalar RHS (``iter_extent_of`` gives None) is not
+        # misclassified.
         if isinstance(target, ast.Name) and isinstance(
             node.value, (ast.BinOp, ast.UnaryOp, ast.IfExp, ast.Compare, ast.BoolOp)
         ):
             ext = iter_extent_of(node.value, self.shape_table)
-            # An all-size-1 broadcast (``t = (a[i] > x)`` with ``x`` shape ``(1,)``) is a SCALAR, not a
-            # ``T t[1]`` array: numpyto reads size-1 arrays element-wise as ``x[0]``, so registering ``t`` as
-            # an array here desyncs its scalar declaration (from ``t = 0`` / ``if t`` / ``out[0] = t``) from
-            # the array-style ``t[__w0] = ...`` writes the extent drives below (a mix that will not compile).
+            # An all-size-1 broadcast is a SCALAR, not a size-1 array: numpyto reads size-1 arrays
+            # elementwise, so registering it as an array desyncs scalar and array uses.
             if ext is not None and not extent_is_scalar(ext):
                 rhs_widest = tuple(ast.unparse(e) for e in ext)
                 # Propagate inferred shape to the LHS so downstream
@@ -995,27 +872,18 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
                 self.shape_table[target.id] = rhs_widest
                 if target.id not in self._known_arrays:
                     self.alias_locals[target.id] = tuple(rhs_widest)
-                # A whole-array boolean expression -- a Compare / BoolOp
-                # (``owner = mask != 0``), a ``not``, or a bitwise ``& | ^`` of
-                # boolean operands (``mask = cfl_clip & owner``) -- yields a
-                # BOOLEAN array. Type it so both backends declare it bool
-                # (Fortran ``logical``, C ``bool``) rather than real.
+                # Whole-array boolean expression (Compare/BoolOp/not/bitwise of bools) yields a boolean
+                # array; type it so backends declare bool/logical rather than real.
                 if is_bool_expr(node.value, self.local_dtypes) and target.id not in self.local_dtypes:
                     self.local_dtypes[target.id] = "bool_"
-                # Complex-dtype propagation for BinOp / UnaryOp RHS:
-                # a subtree carrying a complex literal or a complex-
-                # tagged Name promotes the LHS to ``complex128`` so
-                # the emit declares the right C dtype.
-                # By the expression's OPERANDS, not by ast.walk: walking promoted the result of
-                # ``np.abs(v)`` to complex merely because the complex ``v`` appears inside it, and
-                # a magnitude is real. scalar_expr_complex stops at the calls that return a real.
+                # Complex-dtype propagation for BinOp/UnaryOp RHS: a complex literal or complex-tagged
+                # Name promotes the LHS to ``complex128``. By the expression's OPERANDS, not ast.walk,
+                # so ``np.abs(v)`` stays real.
                 if target.id not in self.local_dtypes:
                     if scalar_expr_complex(node.value, self.local_dtypes):
                         self.local_dtypes[target.id] = "complex128"
-                    # Integer-typed whole-array result (``q = j % nx`` where
-                    # j is int64) stays integer -- so an index array derived
-                    # from arange keeps its int dtype through the % / * chain
-                    # (fft_3d's q/r/s gather indices).
+                    # Integer whole-array result (``q = j % nx``) stays integer so index arrays derived from
+                    # arange keep their dtype.
                     elif isinstance(node.value, ast.BinOp) and is_integer_expr(
                         node.value, self.local_dtypes, set(self.shape_table)
                     ):
@@ -1029,46 +897,27 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
                 expanded = self.expand_(target, node.value, None)
                 if expanded:
                     return expanded
-            # Whole-array BinOp / UnaryOp / IfExp / Call on the RHS:
-            # lower to per-element loop. The SubscriptifyNames walker
-            # rewrites every array reference inside the expression to
-            # its subscripted form. ``Call`` covers cases like
-            # ``x = fmax(x, 0)`` (relu post math-rename) or
-            # ``x = sqrt(arr)`` where every array operand has the same
-            # shape as the LHS.
+            # Whole-array BinOp/UnaryOp/IfExp/Call RHS: lower to a per-element loop, rewriting array
+            # references via ``SubscriptifyNames``. ``Call`` covers math-renamed elementwise calls.
             elif isinstance(
                 node.value, (ast.BinOp, ast.UnaryOp, ast.IfExp, ast.Call, ast.Subscript, ast.Compare, ast.BoolOp)
             ):
-                # Skip constructor calls (np.zeros / np.empty etc.) --
-                # those are NOT shape-preserving Calls, and lowering
-                # them per-element would emit garbage like
-                # ``N[w0, w1] = np.zeros(...)``.
+                # Skip constructor calls (zeros/empty etc.): not shape-preserving elementwise ops.
                 if isinstance(node.value, ast.Call) and is_constructor_call(node.value):
                     return node
-                # A bare-Subscript RHS is handled here ONLY when it is a fancy
-                # gather (>=1 integer index-ARRAY index) -- ``__cb = u2[q, r, s]``
-                # whose result extent equals the LHS (fft_3d's checksum gather).
-                # A plain slice/scalar read (``x = a[:, i]``) must NOT be
-                # whole-array-expanded here; it has its own handling and doing so
-                # corrupts dense kernels (resnet / softmax / mlp).
+                # A bare-Subscript RHS is handled here ONLY when it is a fancy gather (index array, extent
+                # equals LHS); plain slice/scalar reads have their own handling.
                 if isinstance(node.value, ast.Subscript):
-                    # A basic-slice view bound to a name and then used BARE keeps no subscript for
-                    # ``fold_slice_view_aliases`` to compose into, so materialise the crop here
-                    # (transposed conv's ``out = canvas[:, :, p:p + oh, p:p + ow]``). Left alone it
-                    # reached the emitter as a whole-array slice, and the next reassignment of the
-                    # same name allocated over it -- a zeroed crop, not a refusal.
+                    # A basic-slice view used bare has no subscript for ``fold_slice_view_aliases`` to compose
+                    # into, so materialise the crop here; otherwise it emits a whole-array slice.
                     if is_rank_preserving_slice_view(node.value, self.shape_table, len(self.shape_table[target.id])):
                         expanded = self.expand_(target, node.value, None)
                         if expanded:
                             return expanded
                     if not has_index_array(node.value, self.shape_table):
                         return node
-                    # Fancy gather ``pos_nb = pos[nb]`` (cfd / lavamd): the
-                    # result extent already equals the LHS shape (registered by
-                    # the harvest), so expand DIRECTLY. ``rhs_is_whole_array``
-                    # would mis-reject it -- it treats the index array ``nb``
-                    # (shape ``(nboxes,)``) as a value operand that must
-                    # broadcast against the (nboxes, npart, 3) result.
+                    # Fancy gather ``pos_nb = pos[nb]``: expand directly since the harvest already registered
+                    # the result extent; ``rhs_is_whole_array`` would mis-reject the index array as an operand.
                     expanded = self.expand_(target, node.value, None)
                     if expanded:
                         return expanded
@@ -1082,13 +931,9 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         return UNCHANGED
 
     def refuse_boolean_gather(self, value: ast.expr) -> None:
-        """Refuse ``arr[m]`` where ``m`` is a proven BOOLEAN array.
-
-        That is numpy COMPACTION -- a shorter result holding the entries where ``m`` is true -- not
-        a gather. Scalarised as a gather it indexes through the 0/1 truth values, which compiles
-        cleanly and bins every element as if its index were 0 or 1: azimint_naive returned NaN in 7
-        of 8 bins that way, and nothing on the path said a word. The scatter side already refuses
-        this (see "index array ... is not a known integer dtype"); the read side did not.
+        """Refuse ``arr[m]`` where ``m`` is a proven boolean array: numpy compacts rather than gathers,
+        and indexing through 0/1 truth values silently bins wrong. The scatter side already refuses
+        this.
         """
         for sub in walk_nodes(value):
             if not (
@@ -1112,13 +957,8 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
         return got
 
     def rhs_is_whole_array(self, expr: ast.expr, lhs_name: str) -> bool:
-        """Check that every array Name referenced in ``expr`` has a
-        shape compatible with ``lhs_name``: equal, or broadcastable
-        (rank <= LHS rank with each axis either equal to LHS or
-        equal to 1). Names that appear as the ``.value`` of a
-        Subscript are SKIPPED -- the Subscript itself yields a
-        possibly lower-rank value, so the bare Name's declared
-        rank does not constrain whole-array compatibility.
+        """Every array Name referenced in ``expr`` has a shape equal or broadcastable to the LHS
+        (rank <=, axis equal or 1). Names under a Subscript's ``.value`` are skipped.
         """
         target_shape = self.shape_table.get(lhs_name)
         if target_shape is None:
@@ -1210,19 +1050,14 @@ class WholeArrayAssignRewriter(ast.NodeTransformer):
                 scattered = self.expand_ix_scatter(node.target.value, ops, node.value, node.op)
                 if scattered is not None:
                     return scattered
-        # Fancy-index scatter ``A[idx, c] += rhs`` (idx an index array): lowered by
-        # ``expand_fancy_scatter_store`` to a snapshot-gather + store pair, matching
-        # numpy's BUFFERED fancy ``+=`` (old value, last-write-wins on a duplicate
-        # index -- NOT an accumulate) (the QE ultrasoft ``rhoc[nl] += aux2 * sf`` /
-        # ``rhoc[box] += ...``).
+        # Fancy-index scatter ``A[idx, c] += rhs``: lowered to snapshot-gather + store (numpy's
+        # BUFFERED fancy ``+=``: old value, last-write-wins on duplicate index, NOT accumulate).
         if isinstance(node.target, ast.Subscript) and isinstance(node.target.value, ast.Name):
             scattered = self.expand_fancy_scatter_store(node.target, node.value, node.op)
             if scattered:
                 return scattered
-        # Partial-index subscript target: ``Sigma[k, E, a] += __mm2`` on a
-        # rank-5 Sigma indexes only 3 axes, leaving a (Norb, Norb) residual
-        # slice. Loop the residual axes so the matrix accumulate lands
-        # element-by-element (scattering_self_energies).
+        # Partial-index target (``Sigma[k, E, a] += __mm2`` on rank-5): loop the residual axes
+        # so the accumulate lands element-by-element.
         if isinstance(node.target, ast.Subscript):
             expanded = self.expand_partial_subscript(node.target, node.value, node.op)
             if expanded:
@@ -1272,11 +1107,10 @@ def is_plain_unit_slice(e: ast.Slice) -> bool:
 
 
 def bare_index_arrays(lead: Sequence[ast.expr], name: str, shape_table: dict[str, tuple[str, ...]]) -> OrderedSet[str]:
-    """Every Name referenced in ``lead`` AS A BARE ARRAY -- a whole position (``idx``) or one buried
-    inside a BinOp/Mod expression (``(idx + m) % n``) -- that is itself a known 1-D index array, once
-    each. A Name that is already the BASE of a Subscript (``src[__sat1]``) is an ALREADY-scalarised
-    element read, not a raw array still needing its own iteration; re-treating it as one would
-    double-wrap it (``src[__sc0][__sat1]``)."""
+    """Every Name referenced in ``lead`` as a bare array (whole position or inside arithmetic) that
+    is a known 1-D index array, once each. A Name already a Subscript base is an already-
+    scalarised element read and is excluded.
+    """
     idx_names: OrderedSet[str] = OrderedSet()
 
     def collect(node: ast.AST, is_subscript_base: bool) -> None:

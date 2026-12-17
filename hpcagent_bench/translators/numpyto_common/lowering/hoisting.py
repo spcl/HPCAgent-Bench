@@ -10,23 +10,11 @@ __all__ = ["ComputedIndexCallHoister", "MethodCallRewriter", "StmtHoister"]
 
 
 class StmtHoister(ast.NodeTransformer):
-    """Base for rewriters that must lift a sub-expression into a fresh temp
-    assignment emitted immediately before the statement that contains it.
-
-    A subclass calls :meth:`spill` from its expression visitor to swap an
-    inline sub-expression for a fresh Name and stage ``<temp> = <expr>`` in
-    :attr:`pre_stmts`; this base flushes the staged assignments into the
-    enclosing block right before the current statement. Mirrors the
-    ``pre_stmts`` lift ``ScalarTimesMatmulRewriter`` uses -- generalised so the
-    splice happens inline (``NodeTransformer`` flattens a returned statement
-    list into the parent body) rather than at the top-level driver, so a spill
-    inside a loop / branch body lands in that same body at any nesting depth.
-
-    The per-statement save/restore of :attr:`pre_stmts` keeps a spill from a
-    compound statement's header (``if`` test / ``for`` iter) separate from
-    spills produced by its body statements: the header's temps flush before the
-    compound statement, each body statement's temps flush before that body
-    statement.
+    """Base for rewriters that lift a sub-expression into a fresh temp assignment emitted before
+    the enclosing statement. A subclass calls :meth:`spill` to replace an inline expression
+    with a fresh Name and stage ``<temp> = <expr>`` in :attr:`pre_stmts`; pre_stmts is
+    saved/restored per statement so header temps flush before the compound statement and body
+    temps before each body statement, at any nesting depth.
     """
 
     __slots__ = ("_hoist_ctr", "pre_stmts")
@@ -88,16 +76,9 @@ class StmtHoister(ast.NodeTransformer):
 
 
 class MethodCallRewriter(StmtHoister):
-    """Translate ``a.copy()``, ``A.max()`` etc. into their ``np.``
-    counterparts so the LibNodeRewriter picks them up uniformly.
-
-    Fires when the receiver is a bare Name (a parameter or declared local) or a
-    Subscript of one -- neither a module-like identifier (``np`` / ``numpy`` /
-    ``math`` / ``scipy``), else ``np.max(x)`` would wrongly become
-    ``np.max(np, x)``. A Call receiver (``np.abs(rho_in - rho_out).sum()``) is
-    hoisted to a fresh temp first (:class:`StmtHoister`), so the method operates
-    on a bare Name -- the reduction expanders and backends never accept an
-    inline sub-expression receiver.
+    """Translate ``a.copy()``, ``A.max()`` etc. into ``np.`` counterparts. Fires when the receiver
+    is a bare Name or Subscript of one (never a module-like identifier); a Call receiver is
+    hoisted to a temp first (:class:`StmtHoister`).
     """
 
     __slots__ = ()
@@ -126,16 +107,11 @@ class MethodCallRewriter(StmtHoister):
         if not (isinstance(func, ast.Attribute) and func.attr in METHOD_TO_NP):
             return node
         recv = func.value
-        # Receiver may be a bare Name (a parameter / declared local) or a
-        # Subscript of one (``grid[0].copy()`` -- a row materialised into a
-        # fresh local). Both lower through the same ``np.<fn>`` expanders, which
-        # scalarize Subscript operands. A module identifier (``np.max(x)``) is
-        # never a receiver here -- that ``x`` is the argument, not the receiver.
+        # Receiver may be a bare Name or a Subscript of one (``grid[0].copy()``); a module
+        # identifier is never a receiver.
         if isinstance(recv, ast.Call):
-            # Call receiver (``np.abs(rho_in - rho_out).sum()``): materialise the
-            # inner Call into a fresh temp emitted before this statement, then
-            # reduce over the bare Name. The reduction expanders / backends only
-            # accept a Name or Subscript receiver, never an inline Call.
+            # Materialise a Call receiver into a temp before this statement; expanders/backends only
+            # accept a Name or Subscript receiver.
             recv = self.spill(recv, "__mc")
         elif not (
             (isinstance(recv, ast.Name) and recv.id not in self.MODULE_NAMES)
@@ -154,25 +130,12 @@ class MethodCallRewriter(StmtHoister):
 
 
 class ComputedIndexCallHoister(StmtHoister):
-    """Hoist a Call used as a subscript index into a fresh temp Name assignment
-    emitted before the statement, so the index is a bare Name the backends emit.
+    """Hoist a Call used as a subscript index into a fresh temp assignment before the statement.
 
-    ``U[np.argmax(absU[:, j]), j]`` / ``v[np.argmax(np.abs(v))]`` -- a library
-    Call sitting in index position -- becomes ``__ix = np.argmax(...)`` staged
-    before the statement and the subscript indexes with ``__ix``. Structural, not
-    argmax-specific: any Call index (single-index or ANY position of a tuple
-    subscript) is spilled EXCEPT the scalar builtins the emitters already render
-    inline as an index expression (``int`` / ``abs`` / ``min`` / ``max`` /
-    ``len`` / ``round``), which need no pre-statement.
-
-    ``argmax`` / ``argmin`` index calls need one extra step: their expander
-    requires a bare-Name operand, but the LibNode call-hoister only materialises a
-    non-Name first arg for the VALUE reductions (max / min / sum / ...), never for
-    argmax / argmin. So when the hoisted index call is an argmax / argmin over a
-    non-Name operand -- a slice (``absU[:, j]``) or a nested Call
-    (``np.abs(w)``) -- that operand is materialised into its own temp Name first
-    (a whole-array copy the later lift lowers), so the reduction reaches its
-    expander with a Name operand.
+    Any Call index is spilled except scalar builtins the emitters render inline as index
+    expressions (``int``/``abs``/``min``/``max``/``len``/``round``). For ``argmax``/``argmin``
+    over a non-Name operand (slice or nested Call), the operand is materialised into its own
+    temp Name first, since their expander requires a Name operand.
     """
 
     __slots__ = ()

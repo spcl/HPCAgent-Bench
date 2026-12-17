@@ -1,14 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``ConditionalNoneAllocRewriter``: ``X = <expr> if cond else None`` -> ``X = <expr>``.
-
-A conditionally-allocated buffer (an array in one branch, ``None`` in the other) has no
-backend representation -- the C/Fortran emitters have no ``None``. A valid kernel only
-reads the buffer where it was allocated (reading the ``None`` branch would be a
-``None``-index error), so unconditionally taking the allocated branch is sound. These
-unit-test the rewrite in isolation plus the guard that leaves ``is None``-observed names
-alone, and a numerical end-to-end check that the always-allocated form still matches numpy.
-"""
+"""``ConditionalNoneAllocRewriter``: ``X = <expr> if cond else None`` -> ``X = <expr>``."""
 
 import ast
 
@@ -37,9 +29,6 @@ def test_a_conditional_none_allocation_takes_the_alloc_branch(src: str, expected
 
 
 def test_name_observed_via_is_none_is_not_forced() -> None:
-    """When the buffer's None-ness is later observed (``x is not None``) the conditional
-    is load-bearing, so the rewrite must NOT fire (else the guard would always take the
-    allocated branch)."""
     tree = ast.parse(
         "def f(cond):\n    x = np.zeros((n,)) if cond else None\n    if x is not None:\n        x[0] = 1.0\n"
     )

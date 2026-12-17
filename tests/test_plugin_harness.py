@@ -1,8 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Harnesses and plugins. A packet may name the harness its setups run on: it is refused on any other, at submission
-and when an agent starts, by the one check (``harnesses.refusal``) that also refuses subagents and narrowed tools on a
-harness that lacks them. A plugin may ship a harness: it joins the one registry and runs under the runner contract."""
+and when an agent starts, by the one check (``harnesses.refusal``) that also refuses subagents and narrowed tools
+on a harness that lacks them."""
 
 import json
 import os
@@ -21,6 +21,7 @@ from hpcagent_agent.driver import harnesses
 from hpcagent_agent.harness import runner_common, subagents
 
 from hpcagent_bench import paths
+from hpcagent_bench import plugins as bench_plugins
 
 #: A runner that keeps the contract through runner_common: two model calls, then a finished end record.
 RUNNER = """import sys
@@ -43,13 +44,14 @@ if __name__ == "__main__":
 
 
 def write_plugin(root: pathlib.Path, packets: str = "", runner: str = "run_echo.py") -> pathlib.Path:
-    """Plugin ``echoplug`` in ``root``: harness ``echoharness`` (its runner :data:`RUNNER`) and the ``packets`` TOML."""
+    """Plugin ``echoplug`` in ``root``: harness ``echoharness`` (its runner :data:`RUNNER`) and the ``packets`` YAML
+    (a ``packets:`` block)."""
     folder = root / "echoplug"
     folder.mkdir(parents=True)
     (folder / "run_echo.py").write_text(RUNNER, encoding="utf-8")
-    (folder / "plugin.toml").write_text(
-        'name = "echoplug"\n[harnesses.echoharness]\nname = "Echo Harness"\n'
-        f'runner = "{runner}"\ninstall = ["true"]\n{packets}',
+    (folder / "plugin.yaml").write_text(
+        "name: echoplug\nharnesses:\n  echoharness:\n    name: Echo Harness\n"
+        f"    runner: {runner}\n    install: ['true']\n{packets}",
         encoding="utf-8",
     )
     return folder
@@ -144,7 +146,7 @@ def test_a_plugin_harness_runner_writes_the_records_the_driver_reads(tmp_path: p
 
 def test_a_plugin_harness_may_not_take_a_built_in_name(tmp_path: pathlib.Path) -> None:
     folder = write_plugin(tmp_path / "user")
-    manifest = folder / "plugin.toml"
+    manifest = folder / "plugin.yaml"
     manifest.write_text(manifest.read_text(encoding="utf-8").replace("echoharness", "miniswe"), encoding="utf-8")
     with pytest.raises(ValueError, match="'miniswe' is already a harness"):
         harnesses.runners({plugins.USER_PLUGIN_DIRS_ENV: str(tmp_path / "user")})
@@ -179,8 +181,7 @@ def test_a_packet_that_names_a_harness_runs_on_it_and_is_refused_on_another(tmp_
     """Submission: no harness named takes the packet's; the same harness passes; another is refused with exit 2."""
     folder = write_plugin(
         tmp_path / "user",
-        '[packets.on_echo]\nname = "On Echo"\nharness = "echoharness"\n'
-        '[packets.with_helper]\nname = "Helper"\nagents = ["helper"]\n',
+        "packets:\n  on_echo: {name: On Echo, harness: echoharness}\n  with_helper: {name: Helper, agents: [helper]}\n",
     )
     (folder / "agents").mkdir()
     (folder / "agents" / "helper.md").write_text(
@@ -205,10 +206,10 @@ def test_a_packet_that_names_a_harness_runs_on_it_and_is_refused_on_another(tmp_
     ("packets", "runner", "named", "unnamed"),
     [
         pytest.param(
-            '[packets.on_ghost]\nname = "Ghost"\nharness = "ghost"\n'
-            '[packets.narrow_cli]\nname = "Narrow"\nharness = "miniswe"\n'
-            'env = { HPCAGENT_BENCH_NATIVE_TOOLS = "Read" }\n'
-            '[packets.on_echo]\nname = "On Echo"\nharness = "echoharness"\n',
+            "packets:\n"
+            "  on_ghost: {name: Ghost, harness: ghost}\n"
+            "  narrow_cli: {name: Narrow, harness: miniswe, env: {HPCAGENT_BENCH_NATIVE_TOOLS: Read}}\n"
+            "  on_echo: {name: On Echo, harness: echoharness}\n",
             "run_echo.py",
             [
                 "packet 'on_ghost': no harness 'ghost'",
@@ -237,8 +238,8 @@ def test_the_check_names_a_packet_on_an_unknown_harness_or_one_it_cannot_run_on(
 
 
 def test_optimas_is_the_optimas_plugins_harness_with_the_identity_layer_and_wire_format_it_had() -> None:
-    """Moved out of the core with no change in what a setup records or reads: name ``optimas``, the vocabulary entry
-    and slot of models.py, the harness-native layer, the OpenAI wire format, its runner under the openai argv."""
+    """No core slot any more: the shipped plugin alone registers ``optimas``, after every built-in slot, with the
+    harness-native layer, OpenAI wire format and runner it had when models.py declared it."""
     spec = harnesses.runners({})["optimas"]
     assert (spec.layer, spec.service_api, spec.log_name) == (harnesses.NATIVE_LAYER, "openai", "optimas.log")
     assert "optimas" not in harnesses.RUNNERS
@@ -247,6 +248,11 @@ def test_optimas_is_the_optimas_plugins_harness_with_the_identity_layer_and_wire
     built_in = harnesses.RUNNERS["openai"].command(context(workdir, "openai"))
     assert argv[:2] == [harnesses.interpreter("optimas"), str(plugins.SHIPPED / "optimas" / "run_optimas.py")]
     assert argv[2:] == built_in[3:]
+    from hpcagent_bench.vocabulary import HARNESSES
+
+    assert HARNESSES["optimas"] == "Optimas"
+    assert HARNESSES.slot("optimas") == len(HARNESSES.entries) - 1
+    assert "HARNESSES.add(\"optimas\"" not in (paths.ROOT / "hpcagent_bench" / "models.py").read_text(encoding="utf-8")
 
 
 def test_a_setup_records_only_the_plugins_it_uses() -> None:
@@ -268,6 +274,41 @@ def test_a_setup_records_only_the_plugins_it_uses() -> None:
     assert done.stdout.splitlines() == ["", "autokernel", "optimas"]
 
 
+def test_two_plugins_cannot_take_a_harness_name_with_different_blocks(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared name keeps its one slot only when the runner, api, tools, install and imports agree."""
+    first, second = write_plugin(tmp_path / "a"), write_plugin(tmp_path / "b")
+    manifest = second / "plugin.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace("name: echoplug\n", "name: echoplug2\n"), encoding="utf-8")
+    monkeypatch.setattr(bench_plugins, "roots", lambda: (first, second))
+    bench_plugins.register_harnesses.cache_clear()
+    try:
+        bench_plugins.register_harnesses()  # identical blocks: one slot
+        changed = second / "plugin.yaml"
+        changed.write_text(changed.read_text(encoding="utf-8").replace("run_echo.py", "other.py"), encoding="utf-8")
+        bench_plugins.register_harnesses.cache_clear()
+        with pytest.raises(ValueError, match="both declare harness 'echoharness' with different blocks"):
+            bench_plugins.register_harnesses()
+    finally:
+        bench_plugins.register_harnesses.cache_clear()
+
+
+def test_a_setup_records_a_job_init_plugin_only_if_its_hook_succeeded(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A declared hook that failed is in the stamp's failed list but not in the exported names, so the setup does
+    not record a plugin that ran nothing."""
+    folder = write_plugin(tmp_path / "user")
+    manifest = folder / "plugin.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "hooks: {job_init: 'preload:run'}\n", encoding="utf-8")
+    monkeypatch.setattr(bench_plugins, "register", lambda: plugins.find([folder]))
+    monkeypatch.setenv(plugins.JOB_INIT_ENV_VAR, "")
+    assert bench_plugins.used(frozenset(), "miniswe", "noop") == ()
+    monkeypatch.setenv(plugins.JOB_INIT_ENV_VAR, "echoplug")
+    assert [plugin.name for plugin in bench_plugins.used(frozenset(), "miniswe", "noop")] == ["echoplug"]
+
+
 def test_a_plugin_harness_is_named_on_figures_after_every_shipped_one(tmp_path: pathlib.Path) -> None:
     """Its display name joins the vocabulary last, so it repaints no recorded harness."""
     write_plugin(tmp_path / "user")
@@ -287,13 +328,11 @@ def test_a_plugin_harness_is_named_on_figures_after_every_shipped_one(tmp_path: 
 
 def test_a_plugin_harness_venv_is_built_from_its_install_with_the_agent_on_its_path(tmp_path: pathlib.Path) -> None:
     """What the launch hook runs for each plugin harness: a venv of its own, the checkout's agent/ on its path, the
-    install argv run into it; a module it declares but cannot import fails the build. The build ignores the
-    launcher's interpreter path variables, which the runner never sees: a sweep run with the checkout on
-    ``PYTHONPATH`` had every harness venv import ``hpcagent_bench`` (758887 to 758901)."""
+    install argv run into it; a module it declares but cannot import fails the build."""
     folder = write_plugin(tmp_path / "user")
-    manifest = folder / "plugin.toml"
-    # What runner_common imports, these packages of the test's interpreter alone, put on the venv's path by the
-    # install argv (no index is asked).
+    manifest = folder / "plugin.yaml"
+    # What runner_common imports, these packages of the test's interpreter alone, put on the venv's path by the install
+    # argv (no index is asked).
     deps = tmp_path / "deps"
     deps.mkdir()
     for module in (annotated_types, pydantic, pydantic_core, typing_extensions, typing_inspection):
@@ -304,8 +343,8 @@ def test_a_plugin_harness_venv_is_built_from_its_install_with_the_agent_on_its_p
     write_pth = (
         f"import pathlib, sysconfig\npathlib.Path(sysconfig.get_paths()['purelib'], 'zz-deps.pth').write_text({line!r})"
     )
-    install = f"install = {json.dumps(['{python}', '-c', write_pth])}"
-    manifest.write_text(manifest.read_text(encoding="utf-8").replace('install = ["true"]', install), encoding="utf-8")
+    install = f"install: {json.dumps(['{python}', '-c', write_pth])}"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace("install: ['true']", install), encoding="utf-8")
     venv = tmp_path / "venv"
     leaked = dict(zip(plugins.INTERPRETER_PATH_ENV, (str(paths.ROOT), str(tmp_path / "no-such-home")), strict=True))
     with pytest.MonkeyPatch.context() as patch:
@@ -329,7 +368,7 @@ def test_a_plugin_harness_venv_is_built_from_its_install_with_the_agent_on_its_p
         )
         assert (done.returncode, done.stdout) == (0, "None\n"), done.stderr
         declared = manifest.read_text(encoding="utf-8").replace(
-            "install = [", 'imports = ["no_such_module"]\ninstall = ['
+            "    install: ", "    imports: [no_such_module]\n    install: "
         )
         manifest.write_text(declared, encoding="utf-8")
         with pytest.raises(RuntimeError, match="no_such_module"):

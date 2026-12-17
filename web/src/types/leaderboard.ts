@@ -171,6 +171,7 @@ export interface PaperMeta {
   arxiv_id: string;
   arxiv_url: string;
   repo_url: string;
+  pypi_url: string;
   docs_url: string;
   license: string;
   corpus_kernels: number;

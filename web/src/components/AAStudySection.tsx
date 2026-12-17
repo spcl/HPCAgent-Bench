@@ -86,7 +86,6 @@ function AAInteractivePlot({
         Speedup, billed tokens, and solve rates for repeated identical episodes. Each model group is a button; focus
         it or press Enter or Space to inspect its exact values.
       </desc>
-      {/* Panel 1: Speedup */}
       {SPEED_TICKS.map((t) => {
         const y = ySpeed(t);
         const isOne = t === 1;
@@ -119,7 +118,6 @@ function AAInteractivePlot({
         SPEEDUP (LOG)
       </text>
 
-      {/* Panel 2: Billed Tokens */}
       {showTokens && (
         <>
           {TOKEN_TICKS.map((t) => {
@@ -148,7 +146,6 @@ function AAInteractivePlot({
         </>
       )}
 
-      {/* Panel 3: Solved Rate */}
       {[0, 50, 100].map((pct) => {
         const y = ySolved(pct);
         return (
@@ -173,7 +170,6 @@ function AAInteractivePlot({
         SOLVED
       </text>
 
-      {/* Temperature column headers */}
       {temps.map((t, ti) => {
         const xStart = pad.left + ti * KERNELS.length * slotW;
         const xMid = xStart + (KERNELS.length * slotW) / 2;
@@ -197,7 +193,6 @@ function AAInteractivePlot({
         );
       })}
 
-      {/* 16 groups across 3 panels */}
       {temps.map((temp, ti) =>
         KERNELS.map((k, ki) => {
           const slotIdx = ti * KERNELS.length + ki;
@@ -268,7 +263,6 @@ function AAInteractivePlot({
                       fillOpacity={isSelected ? 0.07 : 0}
                     />
 
-                    {/* Panel 1: Speedup box + whiskers + dots + unsolved x markers at 1x */}
                     <line x1={gx} x2={gx} y1={ySpeed(g.max)} y2={ySpeed(g.min)} stroke={color} strokeWidth={isSelected ? 1.8 : 1.2} />
                     <line x1={gx - 4} x2={gx + 4} y1={ySpeed(g.max)} y2={ySpeed(g.max)} stroke={color} strokeWidth="1.2" />
                     <line x1={gx - 4} x2={gx + 4} y1={ySpeed(g.min)} y2={ySpeed(g.min)} stroke={color} strokeWidth="1.2" />
@@ -308,7 +302,6 @@ function AAInteractivePlot({
                     )}
                     <line x1={gx - 7} x2={gx + 7} y1={ySpeed(g.median)} y2={ySpeed(g.median)} stroke="var(--color-ink)" strokeWidth="2.1" />
 
-                    {/* Panel 2: Billed tokens */}
                     {showTokens && g.billedTokensM.length > 0 && (
                       <>
                         <line x1={gx} x2={gx} y1={yTok(tMaxVal)} y2={yTok(tMinVal)} stroke={color} strokeWidth={isSelected ? 1.8 : 1.2} />
@@ -346,7 +339,6 @@ function AAInteractivePlot({
                       </>
                     )}
 
-                    {/* Panel 3: Solved rate bar */}
                     <rect
                       x={gx - 5.5}
                       y={barY}
@@ -399,7 +391,6 @@ export function AAStudySection() {
   return (
     <Section
       id="aa-study"
-      band
       eyebrow="Run-to-run variability"
       title="Identical prompts still produce different algorithms"
       lead="Twenty repeats per group. Select a group to inspect its speed and token distribution."
@@ -527,15 +518,14 @@ export function AAStudySection() {
           </div>
         </div>
 
-        {/* Table 13 */}
-        <div className="mt-6 chart-panel">
-          <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-baseline">
-            <h3 className="text-lg font-bold text-ink">Six algorithms from one KMP prompt</h3>
-            <span className="font-mono-num text-sm text-stone-600">20 runs · T = 1 · 0.51×–99.5×</span>
-          </div>
+        <details className="mt-5 chart-panel">
+          <summary className="flex cursor-pointer flex-col justify-between gap-1 sm:flex-row sm:items-baseline">
+            <span className="text-base font-bold text-ink">Six algorithms from one KMP prompt</span>
+            <span className="font-mono-num text-xs text-stone-600">20 runs · T = 1 · 0.51×–99.5×</span>
+          </summary>
           <p className="overflow-hint mt-3">↔ Scroll for both models.</p>
           <div
-            className="data-scroll mt-2 overflow-x-auto"
+            className="data-scroll mt-3 overflow-x-auto"
             role="region"
             aria-label="Algorithmic divergence table; scroll horizontally for both models"
             tabIndex={0}
@@ -543,27 +533,27 @@ export function AAStudySection() {
             <table className="w-full border-collapse text-left font-mono-num text-sm">
               <thead>
                 <tr className="border-b border-rule bg-surface text-xs text-stone-600 uppercase">
-                  <th scope="col" className="px-3 py-3">Implemented Optimization</th>
-                  <th scope="col" className="border-l border-rule px-3 py-3">Qwen3.8-27B Runs</th>
-                  <th scope="col" className="px-3 py-3">Qwen Median</th>
-                  <th scope="col" className="border-l border-rule px-3 py-3">OSS-120B Runs</th>
-                  <th scope="col" className="px-3 py-3">OSS Median</th>
+                  <th scope="col" className="px-3 py-2.5">Implemented Optimization</th>
+                  <th scope="col" className="border-l border-rule px-3 py-2.5">Qwen3.8-27B Runs</th>
+                  <th scope="col" className="px-3 py-2.5">Qwen Median</th>
+                  <th scope="col" className="border-l border-rule px-3 py-2.5">OSS-120B Runs</th>
+                  <th scope="col" className="px-3 py-2.5">OSS Median</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
                 {KMP_STRATEGIES.map((row) => (
                   <tr key={row.strategy} className="hover:bg-stone-50">
-                    <th scope="row" className="px-3 py-3 text-left font-sans font-medium text-ink">{row.strategy}</th>
-                    <td className="border-l border-stone-100 px-3 py-3 text-stone-700">{row.qwenRuns}</td>
-                    <td className="px-3 py-3 font-semibold" style={{ color: MODEL_COLOR["Qwen3.8-27B"] }}>{row.qwenMedian}</td>
-                    <td className="border-l border-stone-100 px-3 py-3 text-stone-700">{row.ossRuns}</td>
-                    <td className="px-3 py-3 font-semibold text-secondary">{row.ossMedian}</td>
+                    <th scope="row" className="px-3 py-2.5 text-left font-sans font-medium text-ink">{row.strategy}</th>
+                    <td className="border-l border-stone-100 px-3 py-2.5 text-stone-700">{row.qwenRuns}</td>
+                    <td className="px-3 py-2.5 font-semibold" style={{ color: MODEL_COLOR["Qwen3.8-27B"] }}>{row.qwenMedian}</td>
+                    <td className="border-l border-stone-100 px-3 py-2.5 text-stone-700">{row.ossRuns}</td>
+                    <td className="px-3 py-2.5 font-semibold text-secondary">{row.ossMedian}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </div>
+        </details>
       </>
     </Section>
   );

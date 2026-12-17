@@ -1,9 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The helpers/scripts/checks/check_*.py pre-commit hooks share these two helpers rather than each copying them.
-
-git_tracked (a `git ls-files` subprocess call) and is_generated_source live here once.
-"""
+git_tracked (a `git ls-files` subprocess call) and is_generated_source live here once."""
 
 import pathlib
 

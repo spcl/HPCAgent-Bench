@@ -1,7 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""zstd without the ``zstd`` binary: the standard library's ``compression.zstd`` from Python 3.14, the
-``backports.zstd`` package (the same API) before, and :func:`zst_tar`, the one tar stream over it."""
+"""zstd without the ``zstd`` binary (stdlib on 3.14+, ``backports.zstd`` before) and a tar stream over it."""
 
 import contextlib
 import os
@@ -25,19 +24,16 @@ ZstdError: type[Exception] = zstd.ZstdError
 
 
 def compress(data: bytes, level: int) -> bytes:
-    """``data`` as one zstd frame at ``level``."""
     return zstd.compress(data, level=level)
 
 
 def decompress(data: bytes) -> bytes:
-    """The bytes of the zstd frames ``data``."""
     return zstd.decompress(data)
 
 
 @contextlib.contextmanager
 def zst_tar(path: pathlib.Path, mode: Literal["r", "w"], threads: int = 0) -> Iterator[tarfile.TarFile]:
-    """A tar stream of the zstd file ``path``, read (``r``) or written (``w``, :data:`TAR_LEVEL` on ``threads`` worker
-    threads, 0 = every core)."""
+    """Read or write a tar stream over zstd at ``path`` (``threads=0`` uses every core)."""
     if mode == "r":
         with zstd.open(path, "rb") as raw, tarfile.open(fileobj=raw, mode="r|") as tar:
             yield tar

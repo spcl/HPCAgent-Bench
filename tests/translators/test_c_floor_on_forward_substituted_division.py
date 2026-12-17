@@ -1,23 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""``np.floor``/``np.ceil`` on an int/int division must not use C's truncating ``/``.
-
-The Fortran twin of this bug (``test_fortran_floor_on_forward_substituted_division.py``) failed
-loudly: gfortran refuses ``aint()`` on an INTEGER argument. C's ``floor``/``ceil`` accept any
-numeric argument via an implicit int -> double conversion at the call boundary, so the SAME
-``ForwardSubstituteInvariantScalars`` replay (a scalar's ``float(x) - float(int(y))`` definition,
-its casts already dropped by ``BuiltinCastRewriter``, inlined straight into ``np.floor(shifted /
-period)``) compiles clean here -- but ``shifted / period`` still runs as C's truncating
-``int64_t / int64_t`` before ``floor()`` ever sees it. Silent, and only visible on data where
-truncation and flooring disagree: a negative numerator.
-
-So a provably-int/int divide reaching ``floor``/``ceil`` goes through
-``emit_floordiv``/``emit_ceildiv`` -- the SAME pluto-aware machinery ``a // b`` uses
-(POLYCC-008's ``floord``/``ceild`` spelling in a scop, else the exact ``int_floor``/``int_ceil``
-``_Generic`` macro) -- rather than a float cast, which would throw the divide out of scop
-affinity. The pluto-mode test below pins that the ``floord`` spelling still fires.
-"""
+"""``np.floor``/``np.ceil`` on an int/int division must not use C's truncating ``/``."""
 
 import ast
 import json
@@ -32,10 +16,7 @@ from hpcagent_bench.translators.numpyto_common.ir import KernelIR
 from hpcagent_bench.translators.numpyto_common.lowering import lower
 from tests.translators import op_oracle as oo
 
-#: Mirrors cp2k_grid_integrate's periodic-wrap shape (see the Fortran test for the full kernel
-#: this is distilled from). a[0] = 5 with i = 0 makes shifted = -5.0, period = 4.0: floor(-5/4) =
-#: floor(-1.25) = -2, giving out = -5 - 4*(-2) = 3.0. C's int64_t / int64_t would instead TRUNCATE
-#: -5/4 to -1, giving -5 - 4*(-1) = -1.0 -- the negative numerator is what tells the two apart.
+#: Mirrors cp2k_grid_integrate's periodic-wrap shape (see the Fortran test for the full kernel this is distilled from).
 SRC = (
     "import numpy as np\n"
     "def f(a, b, out):\n"
@@ -81,20 +62,15 @@ def test_emitted_c_never_truncates_the_divide_feeding_floor() -> None:
         )
     )
     text = emit_c(lower(parse_kernel(npy, bi)), fn_name="f")
-    # The int/int divide feeding floor() must route through int_floor (exact, non-truncating),
-    # never a bare C64 ``/`` between the two INT() casts BuiltinCastRewriter left behind.
+    # The int/int divide feeding floor() must route through int_floor (exact, non-truncating), never a bare C64 ``/``
+    # between the two INT() casts BuiltinCastRewriter left behind.
     body = text[text.rindex("void f(") :]
     assert "int_floor(" in body, body
     assert ") / (" not in body, body
 
 
-#: N, K as plain shape symbols, so the emitter's own ``kir.symbols`` (no lowering pass involved)
-#: makes ``is_signed_int_operand`` -- ``emit_floordiv``/``emit_ceildiv``'s stricter, array-free
-#: pluto gate -- true for both. ``lower()`` runs to produce a real KernelIR; a hand-built ``floor(N
-#: / K)`` Call is then fed straight to the emitter, bypassing ``TrueDivisionPromoter`` (which would
-#: otherwise wrap a BARE symbol/symbol divide in ``np.float64(...)`` before this code ever sees it --
-#: exactly why the pluto-int/int case this fix targets only arises via forward substitution, whose
-#: replayed text always carries the ``int(...)`` casts that make the SAME classifier decline it).
+#: N, K as plain shape symbols, so the emitter's own ``kir.symbols`` (no lowering pass involved) makes
+#: ``is_signed_int_operand`` -- ``emit_floordiv``/``emit_ceildiv``'s stricter, array-free pluto gate -- true for both.
 SYM_SRC = (
     "import numpy as np\n"
     "def g(a, out):\n"

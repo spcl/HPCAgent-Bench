@@ -29,27 +29,17 @@ ARRAY_METHOD_SHAPE_OPS: frozenset[str] = frozenset(
     }
 )
 
-#: Array REDUCTION methods with the same property. Kept beside the shape ops rather than merged
-#: into them: a reduction CHANGES the rank and a shape op does not, and the sizer routes the two
-#: differently. ``sort`` is absent on purpose -- the METHOD sorts in place and ``np.sort`` returns
-#: a copy, so they are not the same call.
+#: Array reduction methods kept separate from shape ops (rank changes). ``sort`` is absent:
+#: the method sorts in place while ``np.sort`` returns a copy.
 ARRAY_METHOD_REDUCTIONS: frozenset[str] = frozenset(
     {"sum", "prod", "mean", "max", "min", "argmax", "argmin", "std", "var", "any", "all", "ptp"}
 )
 
 
 class ArrayMethodRewriter(ast.NodeTransformer):
-    """Normalize ``X.<m>(...)`` to ``np.<m>(X, ...)`` for every array method whose numpy function
-    twin takes the array first (:data:`lib_nodes.ARRAY_METHOD_REDUCTIONS`).
-
-    The method spelling only ever reached the expanders when the RECEIVER was a bare Name; an
-    expression receiver walked straight through to the emitter, where correlation's
-    ``((data - mean) ** 2).sum(axis=0)`` and nbody's ``(mass[i, 0] * vel[i, j]).sum()`` both died
-    as "call to <expr>.sum not supported". One rewrite here serves every backend and every
-    receiver shape, and the reduction expanders keep their single function-form path.
-
-    A LOGICAL SPARSE receiver keeps its method: its buffers are not a dense array, and
-    ``np.sum(A)`` over them would index a CSR triple as a 2-D matrix.
+    """Normalize ``X.<m>(...)`` to ``np.<m>(X, ...)`` for methods whose numpy twin takes the array
+    first (:data:`lib_nodes.ARRAY_METHOD_REDUCTIONS`), so expression receivers lower too.
+    A logical sparse receiver keeps its method (not a dense array).
     """
 
     __slots__ = ("sparse_names",)

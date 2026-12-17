@@ -2,16 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Free inodes by removing regenerable tool caches under given roots, and nothing else.
 
-    hpcagent-bench clean caches --root DIR [--root DIR ...]            # a dry run: what would go, by class, with df -i
-    hpcagent-bench clean caches --root DIR [--root DIR ...] --apply    # remove it
+    hpcagent-bench clean caches --root DIR [--root DIR ...]            # dry run
+    hpcagent-bench clean caches --root DIR [--root DIR ...] --apply    # remove
 
-An allowlist, not a blocklist: only directories named :data:`TOOL_CACHES` (``__pycache__``, ``.ruff_cache``, ...) and
-``dacecache*``/``.dacecache*`` build folders are candidates. Checked first, whatever the name: never a virtual
-environment (``.venv``, ``venv``), the ``uv`` cache, a spack build cache, an image-build or container-image tree, the
-protected run roots and archives (:func:`hpcagent_bench.results.data_guard.protected_roots`), nor anything beneath a
-``dacecache*`` or a directory a running job of the user works in (a build folder in use). A symlink is never followed or
-removed. There is no ``uv cache clean`` here, on purpose: the ``uv`` cache is mounted into image builds, and cleaning it
-broke one (2026-11-17); ``clean uv`` refuses.
+Allowlist only (:data:`TOOL_CACHES`, ``dacecache*``/``.dacecache*``), never a venv, uv/spack/image cache,
+protected run root, symlink or directory a running job works in. ``clean uv`` refuses because the uv cache
+is mounted into image builds.
 """
 
 import argparse

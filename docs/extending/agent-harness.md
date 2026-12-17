@@ -9,7 +9,7 @@ harnesses plugins ship. `claude` is built in `agent_driver.py`; `driver_launch.h
 `runners()[name]` for every other name. `submit.sh` (the prompt layer), `record_identity.sh` (the recorded name),
 `inference_service.py` (the wire format a service may serve) and the driver read the same registry.
 
-**From a plugin** (no file of the benchmark changes): a `[harnesses.<name>]` block in the plugin's `plugin.toml`,
+**From a plugin** (no file of the benchmark changes): a `harnesses.<name>` block in the plugin's `plugin.yaml`,
 the runner script in the plugin folder, and an `install` argv for its venv ([plugins.md](plugins.md#harnesses)).
 `plugins/optimas` is the shipped example: its runner drives the `openai` runner's agent in process
 (`hpcagent_agent.harness.run_openai.run_agent`) and its venv installs `plugins/optimas/requirements.txt`.

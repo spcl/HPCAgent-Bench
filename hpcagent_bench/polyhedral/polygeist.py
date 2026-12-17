@@ -1,24 +1,11 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Running Polygeist: the ONE place the ``polygeist_gpu`` pipeline is spelled.
+"""The single ``polygeist_gpu`` pipeline: ``cgeist`` to affine MLIR, parallelize, map to ROCDL.
 
-The columns compile what this module writes from the C target's scop (``_pluto_input.c``, the file polycc reads,
-selected by :func:`hpcagent_bench.polyhedral.pluto.scop_inputs`): ``cgeist`` lowers it to affine MLIR,
-``polygeist-opt`` parallelizes it with MLIR's own passes, and the image's LLVM turns it into LLVM IR that the
-column's clang compiles (``compilers.yaml``: ``clang-polygeist-gpu``). The CPU polyhedral column is Pluto's.
-
-``affine-parallelize`` up to three levels, each parallel nest tiled 16x16x1 into blocks and threads,
-  ``convert-parallel-loops-to-gpu`` launches it, ROCDL compiles the kernel for ``<gfx>:xnack+``. The arrays stay
-  where the caller allocated them (``HSA_XNACK=1``, see :func:`run_env`), so there is no data-movement step.
-  Polymer is not run here: its tiled bounds are ``min``/``max`` expressions the GPU mapping does not accept, and a
-  nest that is not mapped would run on the host.
-
-cgeist types a VLA parameter ``double (*A)[N]`` as ``memref<?x?xf64>``, which only MLIR's memref-descriptor ABI can
-pass, so the MLIR function is renamed ``<fn>_polygeist`` and :func:`shim_source` writes the C function the column
-calls: the scop's own name and argument order (the pluto binding's), building each descriptor from the binding's
-shape.
-
-Every failure declines (:class:`NotSupportedByFramework`) rather than compile anything else under this label.
+Arrays stay in caller memory via XNACK (``HSA_XNACK=1``). Polymer is not run: its ``min``/``max`` bounds
+break GPU mapping and unmapped nests would run on the host. cgeist's memref ABI differs from the C
+binding, so the MLIR function is renamed ``<fn>_polygeist`` and :func:`shim_source` wraps it in the
+original signature. Every failure declines with :class:`NotSupportedByFramework`.
 """
 
 import pathlib
@@ -45,10 +32,10 @@ __all__ = [
     "transformed_sources",
 ]
 
-#: The framework name this module transforms for -- used in every decline message.
+#: Framework name used in decline messages.
 FRAMEWORK = "polygeist"
 
-#: cgeist, C scop -> affine MLIR. ``--raise-scf-to-affine`` is what makes the loops affine at all.
+#: cgeist, C scop to affine MLIR; ``--raise-scf-to-affine`` makes loops affine.
 CGEIST_ARGS: tuple[str, ...] = ("-S", flags.OPT_LEVEL, "--raise-scf-to-affine")
 
 #: polygeist-opt, GPU: parallel nests to tiled ``gpu.launch_func`` kernels.
@@ -64,10 +51,8 @@ GPU_PASSES: tuple[str, ...] = (
     "--canonicalize",
 )
 
-#: polygeist-opt, GPU: the kernels to ROCDL for ``<gfx>:xnack+`` (``{chip}`` = the node's gfx target), the host to the
-#: LLVM dialect -- upstream passes only, run by polygeist-opt because only it parses what cgeist emits. The
-#: kernels are then serialized by the image's mlir-opt (``gpu-module-to-binary``), which initializes the AMDGPU
-#: backend that polygeist-opt does not.
+#: polygeist-opt, GPU: kernels to ROCDL for ``<gfx>:xnack+`` and host to LLVM dialect; kernels are
+#: then serialized by mlir-opt (``gpu-module-to-binary``), which initializes AMDGPU.
 GPU_LOWERING = (
     "builtin.module(gpu.module(strip-debuginfo,convert-scf-to-cf,"
     "convert-gpu-to-rocdl{{chipset={chip} index-bitwidth=64}},reconcile-unrealized-casts),"
@@ -76,7 +61,7 @@ GPU_LOWERING = (
     "reconcile-unrealized-casts)"
 )
 
-#: Every executable a transform runs.
+#: Executables a transform runs.
 TOOLS: tuple[str, ...] = ("cgeist", "polygeist-opt", "mlir-opt", "mlir-translate", "clang")
 
 #: The scop's own function: the last ``void <name>(`` before ``#pragma scop``.
@@ -84,18 +69,17 @@ FUNCTION_RE = re.compile(r"\bvoid\s+(\w+)\s*\(")
 
 
 def run_env() -> dict[str, str]:
-    """What a ``polygeist_gpu`` process must run under: its kernels read host memory, which faults
-    (\"memory access fault by GPU\") unless XNACK is on when HSA initializes."""
+    """Environment for ``polygeist_gpu``: XNACK must be on at HSA init for host-memory reads."""
     return {"HSA_XNACK": "1"}
 
 
 def missing_tools() -> list[str]:
-    """The :data:`TOOLS` not on PATH."""
+    """The :data:`TOOLS` missing from PATH."""
     return [tool for tool in TOOLS if shutil.which(tool) is None]
 
 
 def scop_function(scop_text: str) -> str:
-    """The name of the function holding ``#pragma scop``."""
+    """Name of the function holding ``#pragma scop``."""
     names = FUNCTION_RE.findall(scop_text[: scop_text.index("#pragma scop")])
     if not names:
         raise ValueError("no function encloses #pragma scop")
@@ -103,8 +87,7 @@ def scop_function(scop_text: str) -> str:
 
 
 def shim_source(function: str, args: list[BindingArg]) -> str:
-    """The C function ``function(args...)`` that calls MLIR's ``_mlir_ciface_<function>_polygeist`` with one
-    memref descriptor per array, its strides the suffix products of the binding's shape."""
+    """C shim calling MLIR's ``_mlir_ciface_<function>_polygeist`` with one memref descriptor per array."""
     params: list[str] = []
     callee: list[str] = []
     setup: list[str] = []
@@ -141,9 +124,10 @@ def shim_source(function: str, args: list[BindingArg]) -> str:
 
 
 def entry_point(mlir: str, function: str) -> str:
-    """``mlir`` with ``function`` renamed ``<function>_polygeist`` and given MLIR's C interface (the
-    ``_mlir_ciface_`` wrapper :func:`shim_source` calls) -- that function only: the prelude's helpers are emitted
-    into every precision's module, and a wrapper for each would be defined twice."""
+    """Rename ``function`` to ``<function>_polygeist`` and give it MLIR's C interface.
+
+    Only the entry point: prelude helpers appear in every precision's module and would collide.
+    """
     head, sep, rest = mlir.partition(f"func.func @{function}(")
     if not sep:
         raise ValueError(f"cgeist emitted no function {function}")
@@ -156,7 +140,7 @@ def entry_point(mlir: str, function: str) -> str:
 
 
 def run_tool(cmd: list[str], scop: pathlib.Path, base: str) -> subprocess.CompletedProcess:
-    """One pipeline step under Pluto's polycc time bound; a failure declines with the tool's own stderr."""
+    """One pipeline step under Pluto's time bound; failure declines with the tool's stderr."""
     try:
         proc = run_bounded(
             cmd,
@@ -174,15 +158,14 @@ def run_tool(cmd: list[str], scop: pathlib.Path, base: str) -> subprocess.Comple
 
 
 def transform_scop(scop: pathlib.Path, base: str) -> list[pathlib.Path]:
-    """``[<stem>_polygeist_gpu.ll, <stem>_polygeist_gpu_shim.c]`` for one scop."""
+    """Output paths ``[.ll, _shim.c]`` for one scop."""
     function = scop_function(scop.read_text())
     precision = re.search(r"_(fp\d+)_", scop.name)
     binding_path = scop.parent / f"{base}_{precision.group(1) if precision else ''}_pluto_binding.json"
     if not binding_path.is_file():
         raise NotSupportedByFramework(FRAMEWORK, base, f"no pluto binding {binding_path.name} for {scop.name}")
     final = scop.parent / f"{scop.stem}_polygeist_gpu"
-    # Built in a scratch dir beside the scop and published with os.replace: a failed or concurrent build never
-    # leaves a half-written .ll or shim at the paths the column compiles.
+    # Build in a scratch dir beside the scop; atomic replace publishes only complete outputs.
     with tempfile.TemporaryDirectory(dir=scop.parent, prefix=".polygeist_gpu_") as scratch:
         stem = pathlib.Path(scratch) / final.name
         affine = stem.with_suffix(".affine.mlir")
@@ -221,10 +204,10 @@ def transform_scop(scop: pathlib.Path, base: str) -> list[pathlib.Path]:
 
 
 def transformed_sources(cpp_backend: pathlib.Path, base: str) -> list[pathlib.Path]:
-    """The LLVM IR and C shims the ``polygeist_gpu`` column compiles, regenerated on every build.
+    """LLVM IR and C shims compiled by ``polygeist_gpu``, regenerated every build.
 
-    Declines -- never returns the untransformed source -- when a tool is missing, when the translator emitted no
-    scop, or when any step of the pipeline rejects one."""
+    Declines when a tool is missing, no scop was emitted, or any pipeline step fails.
+    """
     scops = scop_inputs(cpp_backend, base)
     if not scops:
         raise NotSupportedByFramework(FRAMEWORK, base, "the translator emitted no #pragma scop for this kernel")

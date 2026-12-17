@@ -21,23 +21,14 @@ SHIPPED = systems.load_systems({})
 ROOT = paths.ROOT
 
 
-def site_environment(values: dict[str, str]) -> Callable[[Mapping[str, str]], dict[str, str]]:
-    """A stand-in for ``systems.site_environment`` whose environment and site layer hold ``values`` alone."""
+def job_environment(values: dict[str, str]) -> Callable[[Mapping[str, str]], dict[str, str]]:
+    """A stand-in for ``systems.job_environment`` whose environment holds ``values`` alone."""
     return lambda environ: dict(values)
 
 
-def test_a_named_site_layer_that_does_not_exist_is_an_error_not_ignored(tmp_path: pathlib.Path) -> None:
-    with pytest.raises(SystemExit, match="site layer failed to load"):
-        systems.site_environment({**os.environ, "HPCAGENT_BENCH_SITE_ENV": str(tmp_path / "missing.env")})
-
-
-def test_a_site_layer_value_reaches_the_environment(tmp_path: pathlib.Path) -> None:
-    layer = tmp_path / "site.env"
-    layer.write_text('SBATCH_PARTITION="${SBATCH_PARTITION:-fromlayer}"\n')
-    environ = {k: v for k, v in os.environ.items() if k != "SBATCH_PARTITION"}
-    assert (
-        systems.site_environment({**environ, "HPCAGENT_BENCH_SITE_ENV": str(layer)})["SBATCH_PARTITION"] == "fromlayer"
-    )
+def test_the_job_environment_nices_a_job_unless_the_environment_names_its_nice() -> None:
+    assert systems.job_environment({})["HPCAGENT_BENCH_NICE"] == systems.DEFAULT_NICE
+    assert systems.job_environment({"HPCAGENT_BENCH_NICE": "0"})["HPCAGENT_BENCH_NICE"] == "0"
 
 
 def test_the_shipped_systems_name_every_shape_field_a_job_needs() -> None:
@@ -78,14 +69,7 @@ def test_the_cluster_name_picks_the_system_and_an_unknown_cluster_picks_none() -
         None, {"gpus_per_node": "2"}, {"SBATCH_ACCOUNT": "proj", "SBATCH_PARTITION": "gpu"}, systems.JOB_FIELDS
     )
     assert (resolved.system, resolved.values) == ("", {"partition": "gpu", "account": "proj", "gpus_per_node": "2"})
-    assert resolved.extras == {
-        "hardware": "",
-        "max_time_hours": "",
-        "agent_memory_gb": "",
-        "agent_cpus": "",
-        "container_memory": "",
-        "container_cpus": "",
-    }
+    assert resolved.extras == dict.fromkeys(systems.EXTRAS, "")
     assert systems.resolve(None, {}, {}).values == {}
 
 
@@ -148,7 +132,7 @@ def printed(argv: list[str]) -> str:
 def test_the_options_command_prints_one_option_per_line_or_the_hardware(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    monkeypatch.setattr(systems, "site_environment", site_environment({"SBATCH_ACCOUNT": "proj"}))
+    monkeypatch.setattr(systems, "job_environment", job_environment({"SBATCH_ACCOUNT": "proj"}))
     lines = printed(["--system", "beverin", "--partition", "gpu"]).splitlines()
     assert lines == ["--partition=gpu", "--account=proj", "--gpus-per-node=4"]
     assert printed(["--system", "beverin-mi200", "--print", "hardware"]) == "mi200\n"
@@ -172,7 +156,7 @@ def test_print_names_one_resolved_value_and_require_refuses_it_unset(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     """`--print` answers one value (empty when unset); `--require` makes unset an error naming flag and variable."""
-    monkeypatch.setattr(systems, "site_environment", site_environment({}))
+    monkeypatch.setattr(systems, "job_environment", job_environment({}))
     assert printed(["--print", "gpus_per_node"]) == "\n"
     with pytest.raises(SystemExit, match=r"--gpus-per-node or set \$HPCAGENT_BENCH_JOB_GPUS_PER_NODE"):
         systems.options_main(["--print", "gpus_per_node", "--require", "gpus_per_node"])
@@ -180,24 +164,24 @@ def test_print_names_one_resolved_value_and_require_refuses_it_unset(
     # `--print` repeats: the submitter reads several values with one interpreter instead of five.
     extra = tmp_path / "systems.yaml"
     extra.write_text("ours:\n  hardware: gfx\n")
-    site = site_environment({systems.SYSTEMS_FILE: str(extra), "HPCAGENT_BENCH_SYSTEM": "ours"})
-    monkeypatch.setattr(systems, "site_environment", site)
+    site = job_environment({systems.SYSTEMS_FILE: str(extra), "HPCAGENT_BENCH_SYSTEM": "ours"})
+    monkeypatch.setattr(systems, "job_environment", site)
     assert printed(["--print", "hardware", "--print", "mem"]).splitlines() == ["gfx", ""]
 
 
 def test_a_resource_extra_is_its_flag_then_its_variable_then_the_systems(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    monkeypatch.setattr(systems, "site_environment", site_environment({}))
+    monkeypatch.setattr(systems, "job_environment", job_environment({}))
     assert printed(["--print", "agent_memory_gb"]) == "\n"
-    monkeypatch.setattr(systems, "site_environment", site_environment({"AGENT_MEMORY_CAP_GB": "24"}))
+    monkeypatch.setattr(systems, "job_environment", job_environment({"AGENT_MEMORY_CAP_GB": "24"}))
     assert printed(["--print", "agent_memory_gb"]) == "24\n"
-    monkeypatch.setattr(systems, "site_environment", site_environment({}))
+    monkeypatch.setattr(systems, "job_environment", job_environment({}))
     assert printed(["--agent-memory-gb", "12", "--print", "agent_memory_gb"]) == "12\n"
     extra = tmp_path / "systems.yaml"
     extra.write_text("ours:\n  agent_memory_gb: 24\n  agent_cpus: 8\n  container_memory: 200G\n")
-    site = site_environment({systems.SYSTEMS_FILE: str(extra), "HPCAGENT_BENCH_SYSTEM": "ours"})
-    monkeypatch.setattr(systems, "site_environment", site)
+    site = job_environment({systems.SYSTEMS_FILE: str(extra), "HPCAGENT_BENCH_SYSTEM": "ours"})
+    monkeypatch.setattr(systems, "job_environment", site)
     assert printed(["--print", "agent_memory_gb", "--print", "agent_cpus", "--print", "container_memory"]) == (
         "24\n8\n200G\n"
     )
@@ -205,14 +189,14 @@ def test_a_resource_extra_is_its_flag_then_its_variable_then_the_systems(
 
 def test_job_submit_forwards_the_resolved_resource_extras_through_sbatchs_environment(tmp_path: pathlib.Path) -> None:
     """The four resource limits are the job's own values: `job submit` sets every set one under its variable in
-    sbatch's environment (forwarded by sbatch's default), never as --export (Slurm cancels such a job at its start),
-    so a system's entry or a flag reaches the job without the submitting shell setting it."""
+    sbatch's environment (forwarded by sbatch's default), never as --export (Slurm cancels such a job at its
+    start)."""
     script = job_script(tmp_path)
     command = dry_run(
         tmp_path, "--agent-memory-gb", "24", "--agent-cpus", "8",
         "--container-memory", "200G", "--container-cpus", "32", script,
     )[1]  # fmt: skip
-    assert command[: command.index("sbatch")] == [
+    assert command[: command.index("sbatch")][:5] == [
         "env",
         "AGENT_MEMORY_CAP_GB=24",
         "HPCAGENT_BENCH_AGENT_CPUS=8",
@@ -220,8 +204,20 @@ def test_job_submit_forwards_the_resolved_resource_extras_through_sbatchs_enviro
         "HPCAGENT_BENCH_CONTAINER_CPUS=32",
     ]
     unset = dry_run(tmp_path, script)[1]
-    assert unset[0] == "sbatch", "an unset limit is not forwarded"
+    assert not [word for word in unset if word.startswith("AGENT_MEMORY_CAP_GB=")], "an unset limit is not forwarded"
     assert not [word for word in command + unset if word.startswith("--export")]
+
+
+def test_job_submit_forwards_the_systems_site_facts_with_user_expanded(tmp_path: pathlib.Path) -> None:
+    """A job reads the site facts of its system from its environment: `job submit` sets each the entry names."""
+    command = submitted(tmp_path, job_script(tmp_path), USER="tester")[1]
+    exports = command[: command.index("sbatch")]
+    assert {
+        f"FAST_SCRATCH={systems.resolve('beverin', {}, {'USER': 'tester'}).extras['fast_scratch']}",
+        "HPCAGENT_BENCH_LOGIN_HOST=beverin",
+        "HPCAGENT_BENCH_SSH_JUMP=ela",
+        "HPCAGENT_BENCH_BIND_IFACE=hsn0",
+    } <= set(exports)
 
 
 def test_job_submit_holds_the_job_with_the_flag_or_submit_shs_hold_knob(tmp_path: pathlib.Path) -> None:
@@ -234,20 +230,30 @@ def test_job_submit_holds_the_job_with_the_flag_or_submit_shs_hold_knob(tmp_path
     assert "--hold" not in dry_run(tmp_path, script)[1]
 
 
+#: The variables the shipped systems' site facts export.
+SITE_VARIABLES = frozenset(systems.EXTRAS[extra][1] for extra in systems.SITE_EXTRAS)
+
+
 def dry_run(tmp_path: pathlib.Path, *args: str, **knobs: str) -> tuple[str, list[str]]:
-    """The system and the sbatch command ``hpcagent-bench job submit --dry-run <args>`` prints under the CSCS site
-    layer (system beverin) and account ``proj``, with no Slurm or HPCAgent-Bench value inherited from the caller. An
-    ``sbatch`` that fails stands first on PATH, so a launcher that submitted would fail the test, not queue a job."""
+    """:func:`submitted` without the site facts every beverin job carries."""
+    system, words = submitted(tmp_path, *args, **knobs)
+    words = [word for word in words if word.partition("=")[0] not in SITE_VARIABLES]
+    return system, words[1:] if words[:2] == ["env", "sbatch"] else words
+
+
+def submitted(tmp_path: pathlib.Path, *args: str, **knobs: str) -> tuple[str, list[str]]:
+    """The system and the sbatch command ``hpcagent-bench job submit --dry-run <args>`` prints for system beverin and
+    account ``proj``, with no Slurm or HPCAgent-Bench value inherited from the caller."""
     (tmp_path / "sbatch").write_text("#!/bin/sh\necho 'sbatch called' >&2\nexit 3\n", encoding="utf-8")
     (tmp_path / "sbatch").chmod(0o755)
     inherited = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("SBATCH_", "SLURM_", "HPCAGENT_BENCH_")) and key not in ("ROLE", "HOLD")
+        if not key.startswith(("SBATCH_", "SLURM_", "HPCAGENT_BENCH_")) and key not in ("ROLE", "HOLD", "FAST_SCRATCH")
     }
     environ = inherited | {
         "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
-        "HPCAGENT_BENCH_SITE_ENV": str(ROOT / "experiments" / "site-cscs.env"),
+        "HPCAGENT_BENCH_SYSTEM": "beverin",
         "SBATCH_ACCOUNT": "proj",
         **knobs,
     }
@@ -275,8 +281,8 @@ def job_script(tmp_path: pathlib.Path, *header: str) -> str:
 
 
 def test_a_script_keeps_the_fields_its_header_pins_and_the_system_fills_the_rest(tmp_path: pathlib.Path) -> None:
-    """One task of 96 cores stays one task of 96 cores under Beverin's 4 x 24; an #SBATCH line past the first
-    command is no header line, so the system's GPUs per node still apply."""
+    """One task of 96 cores stays one task of 96 cores under Beverin's 4 x 24; an #SBATCH line past the first command
+    is no header line, so the system's GPUs per node still apply."""
     script = job_script(tmp_path, "#SBATCH --ntasks=1", "#SBATCH --cpus-per-task 96", "#SBATCH -t 02:00:00  # short")
     assert dry_run(tmp_path, script) == (
         "beverin",

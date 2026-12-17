@@ -1,10 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``sqlite3.connect`` as a block that commits AND closes.
-
-A connection's own context manager only commits; the handle it leaves open is garbage-collected later as
-a ResourceWarning, which fails a ``-W error`` run and drowns a zero-warning one.
-"""
+"""``sqlite3.connect`` as a block that commits AND closes. A connection's own context manager only commits; the
+handle it leaves open is garbage-collected later as a ResourceWarning."""
 
 import contextlib
 import pathlib

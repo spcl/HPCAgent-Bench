@@ -1,66 +1,16 @@
 # syntax=docker/dockerfile:1
-#
-# hpcagent-bench-judge-agent-amd -- ONE image serving BOTH the judge and the agent role on
-# MI300A: run_cluster.sh hands the same AMD_CE_ENV to both role_srun calls. Build context is the
-# repository root:
-#
-#   containers/images/build.sh judge-agent-amd
-#
-# Everything the two roles need is INSIDE except hpcagent_bench itself, which a judge job's launch sync
-# (containers/images/lib/launch_venv.sh, step 12) installs editable from the checkout the judge EDF mounts at
-# /opt/hpcagent-bench. Nothing is reached through an out-of-image PYTHONPATH:
-# anything outside is invisible to the image digest, so two runs of "the same image" could otherwise
-# differ by it.
-#
-# LAYER ORDER is build cost, most expensive first, so that the things which change often sit at
-# the bottom where rebuilding them is cheap:
-#   1  apt + ROCm packages          minutes, moves when the base moves
-#   2  spack bootstrap              minutes
-#   3  gcc 16 + llvm 22 (spack)     HOURS. The most expensive and the least likely to change.
-#   4  MPI + core HPC libraries
-#   5  sparse solvers
-#   6  PETSc + SLEPc                its OWN layer -- it pulls hypre/METIS/ParMETIS/Scotch and
-#                                   builds against the vendor stack, so nothing downstream of it
-#                                   may invalidate it
-#   7  OpenMPI, tblis, HPTT, PAPI, Pluto
-#   8  the image's own Python       numpy, scipy, mpi4py and cupy, built from source against this image
-#                                   (step 11); every other locked package -- torch, triton, dace, ... -- is
-#                                   installed at job start (launch_venv.sh), so a moved pin needs no rebuild
-#   9  final gate (harnesses install and tool scripts are bound at launch)
-#
-# ROCm 7.2.0 is the GLOBAL pin: SGLang consumes a vendor prebuilt already tagged rocm720, so
-# everything else matches it. AMD tags the .0 release without a patch digit -- `rocm7.2_*` IS
-# 7.2.0.
-#
-# Pinned by DIGEST, not by the tag alone: rocm/pytorch:rocm7.2_... is a mutable tag. (The vllm and sglang
-# images pin their own vendor bases, not this one.)
+# hpcagent-bench-judge-agent-amd -- ONE image serving BOTH the judge and the agent role on MI300A: run_cluster.sh hands
+# the same AMD_CE_ENV to both role_srun calls.
 ARG BASE_IMAGE=docker.io/rocm/pytorch:rocm7.2_ubuntu24.04_py3.12_pytorch_release_2.9.1\
 @sha256:a3b65813621095e3389269417e963725b59310184588c9d2490d44e6e83fa01c
-# Two targets from ONE file. `agent` is everything below and is what the AGENT setups run: it
-# carries no hpcagent_bench, so an agent cannot reach the references it is graded against.
-# `judge` at the end of this file is `agent` PLUS the graded tree -- one extra layer, so building
-# both costs the agent build plus a uv install rather than two full builds.
-# build.sh picks with --target; BUILD_TARGET=agent is the default.
+# Two targets from ONE file.
 # ------------------------------------------------------------------------------------------------
 # Stage 0: a compile-only libfabric, and nothing else.
-#
-# This image does NOT build an RCCL network plugin. CSCS ships one, matched to the host driver,
-# installed by the CE hook when the EDF sets com.hooks.aws_ofi_nccl.enabled.
-#
-# So the only thing left to build here is a libfabric to LINK against, because spack's MPICH needs
-# one at build time and the artifact does not exist then. Providers are disabled: this .so is a
-# link target and is DELETED from the shipped image, so MPI resolves at run time to the host's
-# libfabric instead -- MPICH binds by RPATH, RPATH is searched before everything else, and a stub
-# left in place would make FI_PROVIDER=cxi abort MPI_Init against a libfabric with only
-# psm3/sockets/verbs.
 # ------------------------------------------------------------------------------------------------
 FROM ${BASE_IMAGE} AS ofi-builder
 ARG BASE_IMAGE
 ARG LIBFABRIC_REF=v2.6.0
-# The SHA each tag resolved to, passed in by build.sh. A tag is a mutable pointer, and podman's
-# layer cache keys on the command string, so resolving the sha outside the build makes it part
-# of the cache key and turns a moved tag into a BUILD FAILURE rather than silently different
-# source.
+# The SHA each tag resolved to, passed in by build.sh.
 ARG LIBFABRIC_COMMIT=
 USER root
 
@@ -75,14 +25,6 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Compile-only libfabric: headers and a .so to LINK against, every provider disabled.
-#
-# Compile-only on purpose. Building our own PROVIDER would pin a userspace against a kernel
-# driver CSCS upgrades without us; a stub keeps the link correct at build time and leaves the
-# implementation correct at run time. LIBFABRIC_REF stays as the compile-time header/link target
-# even where it no longer matches the runtime library that the host or netstack artifact actually
-# loads -- building against headers older than the library you load is not a thing to leave
-# standing, but --disable-verbs and friends keep this build to the sockets/tcp core regardless,
-# since at run time the host hook's libfabric (with cxi) is what gets loaded.
 WORKDIR /tmp/build
 RUN set -eux; \
     gitretry clone --branch "${LIBFABRIC_REF}" --depth 1 https://github.com/ofiwg/libfabric.git libfabric; \
@@ -113,14 +55,11 @@ RUN { \
 FROM ${BASE_IMAGE} AS agent
 
 # base.name is the reproducibility claim in one label, readable without unpacking the image.
-# BASE_IMAGE is re-declared because an ARG from before the first FROM is out of scope inside a
-# stage.
 ARG BASE_IMAGE
-# The REGISTRY reference, not whatever FROM resolved to: a base-image cache hit rewrites
-# BASE_IMAGE to a local dir: path, and that must not become the published base.name.
+# The REGISTRY reference, not whatever FROM resolved to: a base-image cache hit rewrites BASE_IMAGE to a local dir:
+# path, and that must not become the published base.name.
 ARG BASE_IMAGE_REF="${BASE_IMAGE}"
-# Without this the label is INHERITED from the base and reads "24.04" -- the Ubuntu release,
-# not this image. A published artifact then names a version nobody can map to a build.
+# Without this the label is INHERITED from the base and reads "24.04" -- the Ubuntu release, not this image.
 ARG IMAGE_VERSION=dev
 LABEL org.opencontainers.image.title="hpcagent-bench-judge-agent-amd" \
       org.opencontainers.image.description="HPCAgent-Bench judge+agent for MI300A: gcc 16, llvm 22, GPU-aware MPICH, PETSc/MAGMA, ROCm profilers" \
@@ -130,31 +69,24 @@ LABEL org.opencontainers.image.title="hpcagent-bench-judge-agent-amd" \
       org.opencontainers.image.base.name="${BASE_IMAGE_REF}"
 
 ARG DEBIAN_FRONTEND=noninteractive
-# Every GPU arch the device code below targets, ;-separated (spack and clang take it ,-separated).
-# build.sh passes gpu_arch.env's AMD_GPU_TARGETS, so one image runs on every listed arch; there is
-# no default.
+# Every GPU arch the device code below targets, ;-separated (spack and clang take it ,-separated). build.sh passes
+# gpu_arch.env's AMD_GPU_TARGETS, so one image runs on every listed arch; there is no default.
 ARG ROCM_ARCH
 # The same list comma-separated, for hipcc's HCC_AMDGPU_TARGET (it splices it into a shell line).
 ARG ROCM_ARCH_CSV
 ARG ROCM_VERSION=7.2.0
 ARG ROCM_APT_CHANNEL=7.2
 
-# Toolchain pins. gcc 16 + llvm 22 is the known-good pairing. These are FULL versions rather than
-# majors because spack pins each version by sha256, so an exact version stays buildable after
-# upstream rolls a point release (apt can only pin majors).
+# Toolchain pins. gcc 16 + llvm 22 is the known-good pairing.
 ARG GCC_VERSION=16.2.0
 ARG LLVM_VERSION=22.1.8
 
-# spack itself, and its package repository, both pinned. spack 1.x keeps packages in a separate
-# git repo fetched at first use, so leaving that unpinned would make the image a function of the
-# day it was built exactly like a floating base tag would.
-# SPACK_REF is the HEAD of the house tree at $SCRATCH/spack (spack 1.3.0.dev0).
+# spack itself, and its package repository, both pinned. spack 1.x keeps packages in a separate git repo fetched at
+# first use, so leaving that unpinned would make the image a function of the day it was built exactly like a floating
+# base tag would.
 ARG SPACK_REF=66ff2229e4ff1fbae9006dddd067e45120a5cba8
 ARG SPACK_PACKAGES_REF=3936d6c1796a095cd29f24f3082a5f32f4b5f938
-# The spack CPU target every spack build is pinned to. Empty -- a plain `podman build` from scratch --
-# is spack's host detection: everything tuned for the build machine (-march=native). build.sh passes
-# cpu_target.env's portable baseline instead, so a published image runs on every CPU of its family
-# and takes AVX-512 through the libraries that dispatch at run time.
+# The spack CPU target every spack build is pinned to.
 ARG SPACK_TARGET=
 # What a registry reader needs to know before pulling: the CPU baseline, or native (not publishable).
 LABEL org.hpcagent-bench.cpu-target="${SPACK_TARGET:-native}"
@@ -184,41 +116,8 @@ COPY containers/images/lib/git_mirror.sh /tmp/git_mirror.sh
 RUN sh /tmp/git_mirror.sh setup && rm -f /tmp/git_mirror.sh
 
 # ---------------------------------------------------------------------------------------------
-# 1. Base system packages.
-#
-# linux-perf and linux-cpupower are DEBIAN names on an Ubuntu base, so they go down a fallback
-# chain rather than into the main list where one missing name fails the whole layer. The
-# /usr/bin/perf from linux-tools-common resolves its real binary through the HOST kernel's
-# `uname -r`, which never matches inside a container, so the versioned binaries are symlinked
-# onto PATH directly.
-#
-# Deliberately NOT installed: libpapi-dev / papi-tools. PAPI is rebuilt from source below with
-# the rocm and rocm_smi components, and a second PAPI on the default search path is how a
-# measurement ends up reading the one WITHOUT them.
-# Deliberately NOT installed: the distro BLAS/LAPACK/solver stack. Those come from spack, so the
-# OpenBLAS the generated code links is the threads=openmp build and nothing else.
-# The ONE exception is blis, and it is here rather than in the spack list because spack builds it
-# from source and gcc 16 rejects its haswell sup kernels ("bp cannot be used in `asm` here"). The
-# distro ships a BINARY, so no compiler of ours ever sees that asm. libblis-openmp-dev is the
-# OPENMP flavor by name, the same choice made for OpenBLAS; it registers
-# /usr/include/x86_64-linux-gnu/blis.h and /usr/lib/x86_64-linux-gnu/libblis.so through
-# update-alternatives, which is what makes the `-lblis` and `#include <blis.h>` that
-# libraries.yaml declares resolve without any -I of its own. blis ships no blis.pc, so that entry
-# resolves through its `link: [-lblis]` fallback.
-#
-# IT ALSO WINS /usr/lib/x86_64-linux-gnu/libblas.so.3 (priority 80, over netlib's 10). DaCe's
-# OpenBLAS environment asks for exactly that name: `_system_blas_libs()` is
-# ctypes.util.find_library('lapacke'/'cblas'/'blas'), so `libblas.so.3` resolving puts `_mode()`
-# in find_package and `cmake_libraries()` then returns THAT alternative instead of the spack
-# OpenBLAS beside it. BLIS has CBLAS and NO LAPACK, so gemm links and computes the right numbers
-# while every factorization dies at link, undefined reference to LAPACKE_dpotrf/dgetrf/etc. Step
-# 13b below takes those alternatives back for OpenBLAS; blis keeps its own names. Removing blis is
-# NOT the fix: libraries.yaml offers it to agents by name.
-#
-# The base image ships amdgpu-dkms, whose kernel-header hook rebuilds that module for every linux-headers package
-# the perf fallback below pulls in, and fails for a kernel newer than the module (linux-headers-6.8.0-147,
-# 2026-10-16): dpkg is left half-configured, and the NEXT layer's apt-get install fails on it. A container loads
-# no kernel module, so the hook goes.
+# 1. Base system packages. linux-perf and linux-cpupower are DEBIAN names on an Ubuntu base, so they go down a fallback
+# chain rather than into the main list where one missing name fails the whole layer.
 RUN set -eux; \
     rm -f /etc/kernel/header_postinst.d/dkms; \
     apt-get update; \
@@ -248,21 +147,6 @@ RUN set -eux; \
 
 # ---------------------------------------------------------------------------------------------
 # 2. ROCm math libraries and profilers, from AMD's own 7.2 apt channel.
-#
-# From apt rather than spack: these are the VENDOR stack the image is pinned to, and asking spack
-# to rebuild rocBLAS/rocFFT/rocSOLVER from source would take longer than everything else in this
-# file and produce a second, differently-versioned ROCm beside the one /opt/rocm already holds.
-#
-# hipCUB is listed next to rocPRIM because hipCUB does not build without it, and hiptensor-dev is
-# named explicitly because rocm-libs does not pull it in.
-#
-# rccl/rccl-dev are named for the same reason and matter more than the others: RCCL IS the NCCL
-# API on AMD (`rccl.h` provides ncclAllReduce and friends, and libnccl.so is an alias), so a
-# submission written against NCCL builds against it unchanged. Declared to spack only as an
-# external at /opt/rocm, it would be there only for as long as some other metapackage pulls it in.
-#
-# Every result is asserted afterwards: a metapackage install succeeding says nothing about which
-# of its members actually landed.
 RUN set -eux; \
     wget -qO- https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor \
       > /etc/apt/trusted.gpg.d/rocm.gpg; \
@@ -300,46 +184,15 @@ RUN set -eux; \
     command -v amdclang; \
     command -v rocprofv3; \
     command -v rocprof-sys-sample; \
-    # ROCm's libgomp compat links point at LLVM libomp. mpich +rocm puts /opt/rocm/llvm/lib on the link
-    # path of every MPI dependent, so a gcc `-fopenmp` (-lgomp) there linked libomp: fftw's _omp
-    # libraries, sundials and superlu-dist then mapped libomp beside libgomp in gnu-context processes.
+    # ROCm's libgomp compat links point at LLVM libomp. mpich +rocm puts /opt/rocm/llvm/lib on the link path of every
+    # MPI dependent, so a gcc `-fopenmp` (-lgomp) there linked libomp: fftw's _omp libraries, sundials and superlu-dist
+    # then mapped libomp beside libgomp in gnu-context processes.
     rm -f /opt/rocm/llvm/lib/libgomp.so /opt/rocm/llvm/lib/libgomp.so.1; \
     ! ls /opt/rocm/llvm/lib/libgomp.so* 2>/dev/null \
       || { echo "ROCm still ships a libgomp link in /opt/rocm/llvm/lib" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------------------------
 # 3. spack: bootstrap, configuration, and the externals that keep ROCm out of the build graph.
-#
-# Building the compilers with spack rather than apt is what makes Graphite, Polly, MLIR and the
-# offload variants SELECTABLE instead of hoped for. The standing preference for running spack
-# outside containers is about doing WORK on a host; it does not apply to CONSTRUCTING an image,
-# where the point is that the toolchain is reproducible from this file alone.
-#
-# ROCm is declared external and non-buildable. Without that, magma+rocm / petsc+rocm / mpich+rocm
-# each drag a full ROCm source build in behind them.
-#
-# The config files are written with printf rather than a heredoc on purpose: a Dockerfile RUN
-# joins its continuation lines into ONE line, which would flatten a heredoc body, and BuildKit's
-# native heredoc form is not something every podman on this cluster supports.
-#
-# build_jobs is capped at SPACK_BUILD_JOBS (build_common.sh ce_spack_jobs: the node's cores, one job per 8 GB): llvm's
-# and petsc's link steps at 192-way parallelism are what turn a long build into an OOM-killed one. spack's own
-# default of min(nproc, 16) is the other direction, and costs hours here.
-# The package repo is fetched HERE rather than left to spack. Spack clones a `git:` repo entry
-# in-process, so that clone goes through no retry of any kind, and a rate-limited GitHub kills
-# it with a single warning line. The path written below is the repo's INNER directory, the one
-# holding repo.yaml: pointing at the clone root makes spack warn and carry on with NO packages,
-# then die twenty lines later as `no compiler configured`. The test makes a layout change fail
-# here, where the cause is legible, instead of there, where it is not.
-# The libfabric SDK: headers and a link stub, so MPICH can be BUILT against libfabric without
-# this image carrying a libfabric implementation. The one that LOADS is the host's, injected by
-# com.hooks.cxi.enabled -- libfabric and libcxi are the only two things taken from outside,
-# because they are the pair that must match the kernel driver.
-#
-# Its OWN instruction, ahead of the spack RUN, never spliced into it: a COPY placed after a line
-# ending in a backslash is swallowed into that shell (`COPY: not found`) and orphans everything
-# after it (`unknown instruction: PRINTF`). The spack libfabric external written in that RUN
-# points at /opt/ofi-sdk, so this has to land first regardless.
 COPY --from=ofi-builder /opt/ofi-sdk /opt/ofi-sdk
 RUN set -eux; \
     "/opt/ofi-sdk/bin/fi_info" --version 2>/dev/null | head -1 \
@@ -347,10 +200,8 @@ RUN set -eux; \
     test -s /opt/ofi-sdk/VERSION; \
     echo "libfabric SDK $(cat /opt/ofi-sdk/VERSION) -- link target only, host provides runtime"
 
-# The hpcagent overlay repo (containers/images/lib/spack-overlay) sits ahead of builtin: its openblas keeps
-# runtime dispatch whole (no NO_AVX512 under +dynamic_dispatch). OpenBLAS is pinned to 0.3.30:
-# 0.3.34 segfaults row-major dgemm at M >= 8192, K >= 512 in its Haswell/Zen kernels (blas_gate.sh).
-# spack's global job budget; build.sh passes it (ce_spack_jobs).
+# The hpcagent overlay repo (containers/images/lib/spack-overlay) sits ahead of builtin: its openblas keeps runtime
+# dispatch whole (no NO_AVX512 under +dynamic_dispatch).
 ARG SPACK_BUILD_JOBS=64
 COPY containers/images/lib/spack-overlay /opt/spack-overlay
 RUN set -eux; \
@@ -400,10 +251,7 @@ RUN set -eux; \
       '      prefix: /opt/rocm/llvm' \
       '    buildable: false' \
       >> "${SPACK_ROOT}/etc/spack/packages.yaml"; \
-    # libfabric: OURS, not spack's. buildable:false is the load-bearing half -- without it spack
-    # concretizes its own with default fabrics (psm3 sockets verbs, no cxi), MPICH links THAT by
-    # RPATH, and cross-node MPI silently runs on sockets. The version is read from what the build
-    # actually produced, so the external cannot drift from the library behind it.
+    # libfabric
     printf '%s\n' \
       '  libfabric:' \
       '    externals:' \
@@ -411,8 +259,8 @@ RUN set -eux; \
       '      prefix: /opt/ofi-sdk' \
       '    buildable: false' \
       >> "${SPACK_ROOT}/etc/spack/packages.yaml"; \
-    # SPACK_TARGET pins every spack build, the standalone gcc included, to one portable CPU target:
-    # an image built for the build node's own CPU dies on SIGILL on an older one. Empty: host detection.
+    # SPACK_TARGET pins every spack build, the standalone gcc included, to one portable CPU target: an image built for
+    # the build node's own CPU dies on SIGILL on an older one.
     if [ -n "${SPACK_TARGET}" ]; then \
       printf '%s\n' '  all:' "    require: [\"target=${SPACK_TARGET}\"]" \
         >> "${SPACK_ROOT}/etc/spack/packages.yaml"; \
@@ -423,15 +271,8 @@ RUN set -eux; \
     "${SPACK_ROOT}/bin/spack" compiler find --scope site; \
     "${SPACK_ROOT}/bin/spack" compiler list
 
-# Binary buildcache on scratch, so a rebuild does not recompile gcc 16 and llvm 22 -- 60-80 minutes
-# paid again on every rebuild that fails at a gate AFTER them. The podman LAYER cache cannot do
-# this job: the nodes are diskless and no persistent filesystem here
-# supports the xattrs its storage drivers need, so the store lives in RAM and dies with the job.
-# A spack buildcache is plain tarballs, so it survives on Lustre.
-#
-# Both halves are no-ops when build.sh mounted nothing, so a cacheless build compiles everything.
-# The mirror is registered only when the cache is non-empty, because an empty one has no
-# index to fetch; pushing needs no registered mirror, it takes the path.
+# Binary buildcache on scratch, so a rebuild does not recompile gcc 16 and llvm 22 -- 60-80 minutes paid again on every
+# rebuild that fails at a gate AFTER them.
 RUN set -eux; \
     if [ -d /spack-buildcache ] && [ -n "$(ls -A /spack-buildcache 2>/dev/null)" ]; then \
       "${SPACK_ROOT}/bin/spack" mirror add --scope site --unsigned localcache /spack-buildcache; \
@@ -452,28 +293,6 @@ RUN set -eux; \
 
 # ---------------------------------------------------------------------------------------------
 # 4. gcc 16 with Graphite, then llvm 22 with MLIR, Polly and flang, built BY that gcc.
-#
-# This is the layer that costs hours and the one least likely to change, which is why it is first.
-#
-# Offload split, stated once because it is easy to invert: OpenMP offload -> LLVM, OpenACC -> GCC.
-# LLVM carries amdgpu in `targets` by default, and +offload/+libomptarget build the amdgpu plugin
-# against the external ROCm above; that half is HARD-GATED in the next step. The OpenACC half is
-# NOT complete -- see the gate for exactly what is missing and why.
-#
-# gcc is installed OUTSIDE the environment and STAYS outside it: the environment requires it as
-# its compiler and cannot be concretized until spack knows it exists, and a root listed both
-# standalone and inside a unified environment can concretize to a second hash and pay for a
-# second multi-hour build. It is reached through the fixed /opt/gcc symlink instead.
-#
-# Concretization then happens ONCE: every later layer installs a root out of the lockfile this
-# step writes, so no later layer can re-concretize and silently rebuild what an earlier one
-# already installed.
-#
-# spack.yaml is WRITTEN, not built up by `spack config add`: a fresh environment has `view: true`,
-# a bool, and the first `config add view:default:...` walks into it and dies with `argument of
-# type 'bool' is not iterable` -- forty minutes after the gcc build it sits behind.
-# The spec names the variants: a bare gcc@16.2.0 also matches the external gcc spack detected, and `location -i`
-# refuses an ambiguous spec ("matches multiple packages").
 RUN set -eux; \
     spack="${SPACK_ROOT}/bin/spack"; \
     gcc_spec="gcc@${GCC_VERSION} +graphite +binutils"; \
@@ -595,9 +414,7 @@ RUN set -eux; \
       '      link_type: symlink' \
       > "${SPACK_ENV_DIR}/spack.yaml"; \
     "${spack}" -e "${SPACK_ENV_DIR}" concretize -f | tail -80; \
-    # Ask the LOCKFILE which libfabric won, before spending 25 minutes to learn it from the MPI
-    # gate below. An external node carries "external": {"path": ...}; anything else is a source
-    # build or a buildcache reuse, and both end with MPICH RPATH-bound to a libfabric with no cxi.
+    # Ask the LOCKFILE which libfabric won, before spending 25 minutes to learn it from the MPI gate below.
     printf '%s\n' \
       'import json, sys' \
       'lock = json.load(open(sys.argv[1]))' \
@@ -620,18 +437,14 @@ RUN set -eux; \
       > /tmp/lockgate.py; \
     python3 /tmp/lockgate.py "${SPACK_ENV_DIR}/spack.lock"; \
     rm -f /tmp/lockgate.py; \
-    # -pipe: no /tmp/cc*.s files; llvm units fail on truncated ones in the podman build. \
-    # Through the compiler wrapper's own override variables, not as `cflags=-pipe cxxflags=-pipe` on the \
-    # spec: llvm then fails in python's build hook with KeyError: no compiler-wrapper in the llvm spec. \
+    # -pipe: no /tmp/cc*.s files; llvm units fail on truncated ones in the podman build.
     SPACK_ALWAYS_CFLAGS=-pipe SPACK_ALWAYS_CXXFLAGS=-pipe \
       "${spack}" -e "${SPACK_ENV_DIR}" install --fail-fast "llvm@${LLVM_VERSION}"; \
     spack-cache-push; \
     "${spack}" clean --stage
 
-# The toolchain is NAMED, not left to PATH: a stale configure cache beats PATH, so a toolchain
-# that looks selected can still be ignored -- dace-env.sh:39-44 says the same thing on the host.
-# Two fixed prefixes, so nothing downstream has to know a spack hash: /opt/gcc is the compiler,
-# /opt/view is the environment's symlink view holding llvm and every library.
+# The toolchain is NAMED, not left to PATH: a stale configure cache beats PATH, so a toolchain that looks selected can
+# still be ignored -- dace-env.sh:39-44 says the same thing on the host.
 ENV PATH=/opt/gcc/bin:/opt/view/bin:/opt/papi/bin:/opt/rocm/bin:${PATH} \
     CC=/opt/gcc/bin/gcc \
     CXX=/opt/gcc/bin/g++ \
@@ -650,28 +463,8 @@ ENV PATH=/opt/gcc/bin:/opt/view/bin:/opt/papi/bin:/opt/rocm/bin:${PATH} \
     PAPI_ROCM_ROOT=/opt/rocm \
     PAPI_ROCMSMI_ROOT=/opt/rocm
 
-# Toolchain gate, here rather than at the end so that six more hours of library builds are not
-# spent on top of a compiler that cannot do what the image claims.
-#
-# HARD, because experiments depend on them:
-#   * bare gcc/clang/flang ARE the pinned spack builds. The harness probes BARE names, so a
-#     stray driver earlier on PATH is how a setup silently compiles with another toolchain.
-#   * Graphite really runs. A gcc without ISL rejects -floop-nest-optimize outright, so the
-#     compile itself is the evidence.
-#   * OpenMP offload really reaches amdgcn, checked on the emitted offload bundle rather than on
-#     the exit code.
-#
-# Polly is deliberately NOT probed here: parallelizer-gate.sh below already asks the question with
-# flags.POLLY_PAR on flags._AUTOPAR_PROBE_SOURCE (1 polly_subfn, 4 runtime calls on llvm 22.1.7). A
-# lone trivial loop outlines nothing under Polly's profitability model, so a second, smaller probe
-# here would reject a working toolchain.
-#
-# RECORDED, not enforced: GCC's OpenACC offload target. spack's gcc package exposes `+nvptx` and
-# NOTHING for amdgcn, so an amdgcn-amdhsa offload GCC is not reachable from any spack spec -- it
-# needs a hand-rolled --enable-offload-targets=amdgcn-amdhsa build with an amdgcn newlib and
-# LLVM's assembler and linker. `-fopenacc` here therefore parallelizes on the HOST. That goes
-# into the provenance file rather than staying invisible, because an OpenACC build that quietly
-# stayed on the CPU is exactly the result nobody can attribute afterwards.
+# Toolchain gate, here rather than at the end so that six more hours of library builds are not spent on top of a
+# compiler that cannot do what the image claims.
 RUN set -eux; \
     work="$(mktemp -d)"; \
     gcc -dumpversion | cut -d. -f1 | grep -qx "${GCC_VERSION%%.*}" \
@@ -701,11 +494,7 @@ RUN set -eux; \
     clang -fopenmp --offload-arch="$(echo "${ROCM_ARCH}" | tr ";" ",")" -c "${work}/off.c" -o "${work}/off.o"; \
     llvm-objdump --offloading "${work}/off.o" | grep -q amdgcn \
       || { echo "clang emitted no amdgcn offload bundle: OpenMP offload is not in this LLVM" >&2; exit 1; }; \
-    # COMPILING an offload object is not the same claim as LINKING one. MEASURED on this image:
-    # spack llvm 22.1.8 emits the amdgcn bundle above and then fails the link with "unable to find
-    # library -lompdevice" -- its +offload build ships no amdgcn device runtime (no
-    # libompdevice.a, no amdgcn-amd-amdhsa dir), while ROCm's does. So the gate links too, and records
-    # WHICH driver can actually produce an offload binary rather than asserting that both can.
+    # COMPILING an offload object is not the same claim as LINKING one.
     llvm_links_offload=no; \
     clang -fopenmp --offload-arch="$(echo "${ROCM_ARCH}" | tr ";" ",")" "${work}/off.c" -o "${work}/off.llvm" \
       2>"${work}/off.llvm.log" && llvm_links_offload=yes; \
@@ -731,11 +520,6 @@ RUN set -eux; \
 
 # ---------------------------------------------------------------------------------------------
 # 5. MPI and the core HPC libraries DaCe codegen can emit a call to.
-#
-# The list is not a wishlist: a missing one turns a valid lowering into a link error at grading
-# time (dace/libraries/*/environments). OpenBLAS is the threads=openmp spack build and nothing
-# else -- a pthreads build spawns its own pool inside dace's OpenMP maps and oversubscribes, and
-# the scipy wheel's bundled copy renames every symbol (scipy_cblas_dgemm) so it never links.
 RUN set -eux; \
     "${SPACK_ROOT}/bin/spack" -e "${SPACK_ENV_DIR}" install --fail-fast \
       mpich openblas netlib-scalapack fftw hdf5 intel-tbb mimalloc eigen \
@@ -754,24 +538,7 @@ RUN set -eux; \
       | grep -qE 'NEEDED.*\[(libomp|libiomp5)'; then echo "${f}"; fi; done)"; \
     [ -z "${bad}" ] || { echo "gnu view libraries NEED LLVM libomp: ${bad}" >&2; exit 1; }
 
-# GPU-aware MPI gate. HARD, and it exists because the failure mode is silence.
-#
-# The distro ships its own MPICH at /usr/bin, built `ch4:ucx` against a UCX with no ROCm
-# transport. If that one wins on PATH -- which is exactly what happened in the image this
-# replaces, whose EDF re-declared PATH absolutely and left /opt/view/bin out of it -- then
-# `mpicc` compiles, `mpiexec` launches, ranks talk, and every host-buffer benchmark passes. Only
-# a device pointer handed to MPI behaves differently, and it does so as a hang or a wrong number
-# rather than as an error. So the check is not "is there an mpicc" but "is it THE one".
-#
-# Three questions, because two of them can pass on the wrong MPI:
-#   1. Do the wrappers resolve into /opt/view (the spack env), not /usr/bin?
-#   2. Does mpichversion report the spack build's configure line, with ROCm in it?
-#   3. Does libmpi actually LINK the ROCm runtime? That is the one the other two cannot fake.
-#
-# RCCL is checked in the same layer because it answers the other half of "GPU-aware collectives":
-# MPI carries the point-to-point and the harness comm, RCCL/NCCL carries what a submission reaches
-# for when it wants device-side collectives. `libnccl.so` is asserted too -- a submission written
-# against NCCL links that name, and on ROCm it is RCCL wearing it.
+# GPU-aware MPI gate.
 RUN set -eux; \
     for wrapper in mpicc mpicxx mpifort mpiexec; do \
       case "$(command -v "${wrapper}")" in \
@@ -785,10 +552,7 @@ RUN set -eux; \
     hw="$(ldd /opt/view/lib/libmpi.so | awk '/libhwloc/ {print $3}')"; \
     { ldd "${hw}" | grep -q libpciaccess || ls "$(dirname "${hw}")"/hwloc/hwloc_pci.so >/dev/null 2>&1; } \
       || { echo "MPI links ${hw:-no hwloc}, built without PCI support: cross-node MPI_Init would assert" >&2; exit 1; }; \
-    # WHICH libfabric does this MPI actually link? Without this check cross-node MPI can run on
-    # sockets undetected: a libfabric with providers
-    # `psm3 sockets verbs` satisfies every check about MPICH itself. RPATH is what decides, so
-    # read it off the binary rather than trusting PATH or LD_LIBRARY_PATH.
+    # WHICH libfabric does this MPI actually link?
     readelf -d /opt/view/lib/libmpi.so | grep -q 'NEEDED.*libfabric\.so\.1' \
       || { echo "MPI does not link libfabric at all -- netmod=ofi did not take" >&2; exit 1; }; \
     lf="$(ldd /opt/view/lib/libmpi.so | awk '/libfabric/ {print $3}')"; \
@@ -817,8 +581,7 @@ RUN set -eux; \
     ldd "${libmpi}" | grep -qiE 'libamdhip64|libhsa-runtime64' \
       || { echo "${libmpi} links no ROCm runtime -- GPU buffers would go through host staging at best" >&2; \
            ldd "${libmpi}" >&2; exit 1; }; \
-    # ldd is transitive: a dependency that links ROCm satisfies it. MPICH's own GPU layer NEEDs the HIP runtime;
-    # judge-agent-cuda's MPL built without CUDA under a configure line that said CUDA, and only the query said NO.
+    # ldd is transitive: a dependency that links ROCm satisfies it.
     readelf -d "${libmpi}" | grep -qE 'NEEDED.*libamdhip64\.so' \
       || { echo "${libmpi} NEEDs no libamdhip64: MPL built without HIP, MPIX_GPU_query_support will say NO" >&2; \
            exit 1; }; \
@@ -831,10 +594,6 @@ RUN set -eux; \
 
 # ---------------------------------------------------------------------------------------------
 # 6. Sparse-direct solvers and iterative kernels.
-#
-# The partitioners are NOT optional extras: MUMPS and SuperLU_DIST want METIS/ParMETIS/Scotch,
-# and omitting them silently drops solver features rather than failing a build. MAGMA, the HIP
-# dense solver, is not here: it is GPU-only and lives in the llvm view (7b).
 RUN set -eux; \
     "${SPACK_ROOT}/bin/spack" -e "${SPACK_ENV_DIR}" install --fail-fast \
       superlu-dist mumps strumpack hypre arpack-ng sundials; \
@@ -843,11 +602,6 @@ RUN set -eux; \
 
 # ---------------------------------------------------------------------------------------------
 # 7. PETSc and SLEPc -- their OWN layer, on purpose.
-#
-# PETSc is the expensive node in this graph: it pulls hypre, METIS, ParMETIS and Scotch, and
-# building it with GPU support against the vendor stack dominates the tail of the build. Nothing
-# downstream of this line may invalidate it, which is why every fast-moving thing -- the python
-# frameworks, dace, the agent harnesses -- comes after it.
 RUN set -eux; \
     "${SPACK_ROOT}/bin/spack" -e "${SPACK_ENV_DIR}" install --fail-fast petsc slepc; \
     spack-cache-push; \
@@ -859,29 +613,15 @@ RUN set -eux; \
     true
 
 # ---------------------------------------------------------------------------------------------
-# 7b. The llvm OpenMP context's library variants (hpcagent_bench/openmp/context.py), built by the one script
-# every judge-agent image runs (containers/images/lib/omp_llvm_env.sh, which documents the environment and its
-# rocm package list).
+# 7b. The llvm OpenMP context's library variants (hpcagent_bench/openmp/context.py), built by the one script every
+# judge-agent image runs (containers/images/lib/omp_llvm_env.sh, which documents the environment and its rocm package
+# list).
 ENV OMP_LLVM_ENV_DIR=/opt/omp/llvm/env
 COPY containers/images/lib/omp_llvm_env.sh /omp_llvm_env.sh
 RUN sh /omp_llvm_env.sh rocm && rm /omp_llvm_env.sh
 
 # ---------------------------------------------------------------------------------------------
 # 8. The stack that must stay OUT of that environment, plus the two source-built libraries.
-#
-# OpenMPI collides with mpich over `mpi`, so under `unify: true` it cannot share the environment. It is
-# installed standalone and reached through a fixed symlink. Its bin deliberately does NOT go on PATH, so
-# bare `mpicc` stays mpich; the `ref_openmpi` environment finds it through OPENMPI_ROOT.
-#
-# Intel MKL is NOT shipped: its threading layer is Intel's libiomp5, a second OpenMP runtime that no
-# context of this image runs on (docs/anti_cheat.md, "Judge fault: a second OpenMP runtime"). OpenBLAS is the
-# BLAS.
-#
-# `+openshmem` is not a request for OpenSHMEM. Spack only ever ADDS `--enable-oshmem`, never
-# `--disable-oshmem`, and OpenMPI 5 builds OSHMEM whenever an SPML is present -- `fabrics=ucx`
-# guarantees one. So it is compiled either way, and the variant's only effect at 5.0.0:5.0.10 is
-# whether spack applies its gcc-16 patch (ompi 13757). `~openshmem` pays for the build and
-# skips the patch.
 RUN set -eux; \
     spack="${SPACK_ROOT}/bin/spack"; \
     "${spack}" install --fail-fast \
@@ -896,12 +636,6 @@ RUN set -eux; \
     fi
 
 # tblis and HPTT are packaged nowhere, so both CE images build them with the repo's own scripts.
-# TBLIS_REF is the v1.3.0 tag, restated here so the image records the version it built rather than
-# inheriting a default. The 2.0-beta line that master carries vendors BLIS and does not compile
-# under gcc 16; v1.3.0 does -- build-tblis.sh holds the detail.
-# The library is asserted alongside the header: header-only success is how a half-install ships.
-# Comment here, not inside the RUN -- one between line continuations is passed to the shell and
-# comments out the rest.
 COPY containers/images/lib/build-hptt.sh /build-hptt.sh
 COPY containers/images/lib/build-tblis.sh /build-tblis.sh
 ARG TBLIS_REF=v1.3.0
@@ -915,22 +649,6 @@ RUN set -eux; \
 
 # ---------------------------------------------------------------------------------------------
 # 9. PAPI, rebuilt with the rocm and rocm_smi components.
-#
-# Neither is a shipped component, and the reason to build them anyway is honesty rather than
-# capability: rocm_smi was MEASURED failing at "Error while initializing device tables" even
-# after a rebuild, which is a driver/device/permission problem no rebuild fixes. Built in, so
-# that harness/papi.py component_reason() reports that instead of "not built". AMD device
-# counters come from `rocprofv3 --pmc`; PAPI's job here is the CPU perf_event path, which works
-# and is what the profiling skill relies on.
-#
-# perf_event is named alongside the two new components so the build is right under either
-# reading of --with-components -- additive, or replacing the default list.
-#
-# --allow-multiple-definition, because sysdetect puts linux_cpu_utils.c and x86_cpu_utils.c on the
-# libpapi.so link line TWICE and every symbol in them collides with itself. The duplicate is the
-# SAME object built from the SAME source, so first-definition-wins is the correct resolution and
-# not a papering-over; what changed is only that newer binutils refuses by default where the
-# linkers PAPI 7.2 was released against did not.
 ARG PAPI_REF=papi-7-2-0-t
 RUN set -eux; \
     git init -q /tmp/papi; \
@@ -954,12 +672,7 @@ RUN set -eux; \
         || { echo "PAPI was built without the ${component} component" >&2; exit 1; }; \
     done
 
-# likwid from source, not Ubuntu's package. That package predates the MI300A CPU (family 0x19, model 0x90): likwid-perfctr
-# answers "Unsupported AMD Zen Processor" and knows no group. The model is in likwid after 5.5.1 (55575b48f7, "Add AMD
-# MI300A (Zen4)"), so a master commit is pinned. ACCESSMODE=perf_event: a container reaches no MSR, and the kernel's
-# perf_event interface is the one likwid can count through (live on the mi300 judge image, job 750681: Zen4 detected,
-# FLOPS_DP counted). No daemon and no frequency module, both need MSRs. The build only checks the binary runs: the
-# groups depend on the CPU of the node that builds the image.
+# likwid from source, not Ubuntu's package.
 ARG LIKWID_REF=653ba0a01a4ce4bb6eeac66aa2a2ffb947239ea5
 RUN set -eux; \
     git init -q /tmp/likwid; \
@@ -977,40 +690,14 @@ RUN set -eux; \
     likwid-perfctr -v
 
 # ---------------------------------------------------------------------------------------------
-# 10. Pluto -- polycc, the polyhedral source-to-source tool the `pluto` framework shells out to,
-# built against distro clang 17 by containers/images/lib/build-pluto.sh (which says why).
+# 10. Pluto -- polycc, the polyhedral source-to-source tool the `pluto` framework shells out to, built against distro
+# clang 17 by containers/images/lib/build-pluto.sh (which says why).
 ARG PLUTO_CLANG_MAJOR=17
 COPY containers/images/lib/build-pluto.sh /build-pluto.sh
 RUN PLUTO_CLANG_MAJOR="${PLUTO_CLANG_MAJOR}" sh /build-pluto.sh && rm -rf /build-pluto.sh /var/lib/apt/lists/*
 
 # ---------------------------------------------------------------------------------------------
-# 10b. PPCG -- the `ppcg` binary the ppcg/ppcg_cuda/ppcg_hip columns shell out to
-# (hpcagent_bench/polyhedral/ppcg.py). Same polyhedral pair as Pluto above (pet + isl, the
-# ``#pragma scop`` front end), CUDA out instead of tiled OpenMP C, so it is built with the exact
-# same recipe and the exact same distro clang already installed for step 10 -- no new apt package.
-#
-# hipify-perl is NOT the gap here: ROCm's own apt channel (step 2) already installs it at
-# $ROCM_PATH/bin/hipify-perl, which is on PATH (see the EDF template's PATH line).
-#
-# INSTALLED TO ITS OWN PREFIX (/opt/ppcg-install), NOT bare `make install` into /usr/local like
-# Pluto above. ppcg clones its OWN isl+pet submodules and a bare install would overwrite Pluto's
-# already-installed /usr/local/lib/libisl.so.23 with a different isl commit under the same
-# SONAME -- silently changing what polycc links against too. A private prefix plus one symlink
-# on PATH (below) keeps the two builds from ever touching the same file.
-#
-# THE ISL CLASH THAT MATTERS EVEN SO: ppcg's own binaries carry a correct RPATH into
-# /opt/ppcg-install/lib, but RPATH/RUNPATH is the THIRD place the dynamic linker looks, after
-# LD_LIBRARY_PATH -- and the agent EDF's LD_LIBRARY_PATH includes /usr/lib/x86_64-linux-gnu, where
-# Ubuntu packages `libisl23` as a build dependency of gcc's Graphite pass. That copy shares ppcg's
-# isl's SONAME but predates `isl_id_set_alloc`, so at RUN time ppcg would die with a symbol lookup
-# error unless something puts /opt/ppcg-install/lib ahead of LD_LIBRARY_PATH. That "something" is
-# hpcagent_bench.polyhedral.ppcg.ppcg_run_env, which every ppcg invocation goes through -- the
-# smoke test below exercises the SAME fix, not a build-time-only workaround, so a green image
-# build is actually evidence the run-time path works too.
-#
-# The commit is pinned and must stay set: ppcg has no tagged releases, so `master` is a moving
-# target and an unpinned clone would make two builds of "the same" image measure two different
-# transforms. An empty PPCG_COMMIT fails the build.
+# 10b. PPCG -- the `ppcg` binary the ppcg/ppcg_cuda/ppcg_hip columns shell out to (hpcagent_bench/polyhedral/ppcg.py).
 ARG PPCG_COMMIT=7cbf785210cdc1bd68fd277d2ecf7dd824da874a
 RUN set -eux; \
     gitretry clone --recursive https://repo.or.cz/ppcg.git /opt/ppcg; \
@@ -1021,6 +708,7 @@ RUN set -eux; \
     ./autogen.sh; \
     ./configure --prefix=/opt/ppcg-install --with-clang-prefix="/usr/lib/llvm-${PLUTO_CLANG_MAJOR}" \
       CC="clang-${PLUTO_CLANG_MAJOR}" CXX="clang++-${PLUTO_CLANG_MAJOR}" \
+      LDFLAGS='-Wl,--disable-new-dtags' \
       CXXFLAGS='-std=c++17 -include cstdint'; \
     make -j"$(nproc)"; \
     make install; \
@@ -1033,29 +721,23 @@ RUN set -eux; \
       '#pragma endscop' \
       '}' > /tmp/smoke.c; \
     cd /tmp; \
-    LD_LIBRARY_PATH="/opt/ppcg-install/lib:${LD_LIBRARY_PATH:-}" \
-      ppcg --target=cuda --tile --tile-size=32 smoke.c; \
+    readelf -d /opt/ppcg-install/bin/ppcg | grep -q '(RPATH).*/opt/ppcg-install/lib'; \
+    ppcg --target=cuda --tile --tile-size=32 smoke.c; \
     test -s smoke_host.cu; \
     test -s smoke_kernel.cu; \
     grep -q __global__ smoke_kernel.cu; \
     hipify-perl smoke_kernel.cu | grep -q __global__; \
     rm -f /tmp/smoke.c /tmp/smoke_host.cu /tmp/smoke_kernel.cu /tmp/smoke_kernel.hu
-# The /opt/ppcg build tree is KEPT for the same reason /opt/pluto is (see above): its build-tree
-# paths are not relocated by `make install`.
+# The /opt/ppcg build tree is KEPT for the same reason /opt/pluto is (see above): its build-tree paths are not relocated
+# by `make install`.
 
 # ---------------------------------------------------------------------------------------------
-# 11. The image's own Python: only what is built from source against this image's toolchain.
-#
-# numpy, scipy (on the image's OpenBLAS, below), mpi4py (on its MPICH) and cupy (for HIP, below): the
-# `image-python` and `image-cupy-rocm` groups of pyproject.toml, at the versions uv.lock pins. Every other locked
-# package -- torch, triton and jax's ROCm plugin from AMD's ROCm 7.2 page, dace, the judge proxy, ... -- is
-# installed when a job starts, into a node-local venv that sees these through a .pth (containers/images/lib/launch_venv.sh,
-# the image's ENTRYPOINT, step 12), so a moved pin needs no rebuild. --exact also removes the base image's own
-# torch and triton from /opt/venv. uv comes from the pins (agent/harness/pins.env, sha256-checked by install_tools.sh).
+# 11. The image's own Python: only what is built from source against this image's toolchain. numpy, scipy (on the
+# image's OpenBLAS, below), mpi4py (on its MPICH) and cupy (for HIP, below): the `image-python` and `image-cupy-rocm`
+# groups of pyproject.toml, at the versions uv.lock pins.
 COPY agent/harness/pins.env agent/harness/install_tools.sh /opt/harness/
 # The pins are bound for this step, never COPYed: a COPY would make every uv.lock or pyproject.toml edit rebuild these
-# source builds and all that follows. IMAGE_PYTHON_LOCK (build_common.sh ce_lock_keys) keys the step instead: it moves
-# with the locked packages built here and nothing else in the lock. /opt/hpcagent-bench keeps a copy for the steps below.
+# source builds and all that follows.
 ARG IMAGE_PYTHON_LOCK
 RUN --mount=type=bind,source=pyproject.toml,target=/tmp/pins/pyproject.toml \
     --mount=type=bind,source=uv.lock,target=/tmp/pins/uv.lock \
@@ -1072,25 +754,15 @@ RUN --mount=type=bind,source=pyproject.toml,target=/tmp/pins/pyproject.toml \
       --only-group image-python --no-binary-package mpi4py; \
     python3 -c "import mpi4py.MPI as M; print('mpi4py', M.Get_library_version().splitlines()[0])"
 
-# numpy and scipy on the image's OpenBLAS rather than their wheels' bundled scipy-openblas (a second,
-# pthreads MAX_THREADS=64 BLAS that crashed under numba prange), and numba on OpenMP, so every BLAS
-# caller shares one OpenMP runtime (containers/images/lib/numpy_on_openblas.sh).
+# numpy and scipy on the image's OpenBLAS rather than their wheels' bundled scipy-openblas (a second, pthreads
+# MAX_THREADS=64 BLAS that crashed under numba prange), and numba on OpenMP, so every BLAS caller shares one OpenMP
+# runtime (containers/images/lib/numpy_on_openblas.sh).
 ENV NUMBA_THREADING_LAYER=omp
 COPY containers/images/lib/numpy_on_openblas.sh containers/images/lib/one_openmp.sh containers/images/lib/openmp_gate.py /tmp/one-openmp/
 RUN sh /tmp/one-openmp/numpy_on_openblas.sh /opt/view /opt/hpcagent-bench --only-group image-python && rm -rf /tmp/one-openmp
 
-# cupy is the GPU track's array module: every arch == "gpu" flavor stages its arrays through it,
-# so without it the GPU legs die at import and no dace_gpu column can exist at all. Built from
-# source because there is no ROCm wheel -- the cupy-rocm-* lines are dead and PyPI carries only
-# the sdist. This is also why the AMD and CUDA judge/agent images cannot be one Dockerfile.
-#
-# The `image-cupy-rocm` group, so uv.lock decides the version and the numpy it builds against;
-# --no-binary-package keeps uv from looking for a wheel.
-#
-# NOT verified beyond the import: the first HIPRTC compile needs repair_hiprtc_include_path
-# (cupy flattens hipcc's include list and loses the -internal-isystem kinds, so device code dies
-# inside <initializer_list>). The harness applies that on the one path it imports cupy through,
-# so a bare device op here would fail for that reason and prove nothing.
+# cupy is the GPU track's array module: every arch == "gpu" flavor stages its arrays through it, so without it the GPU
+# legs die at import and no dace_gpu column can exist at all.
 RUN set -eux; \
     cd /opt/hpcagent-bench; \
     CUPY_INSTALL_USE_HIP=1 ROCM_HOME=/opt/rocm HCC_AMDGPU_TARGET="$(echo "${ROCM_ARCH}" | tr ";" ",")" \
@@ -1105,24 +777,7 @@ RUN set -eux; \
     d="$(python3 -P -c 'import importlib.util as u; print(u.find_spec("cupy").submodule_search_locations[0])')"; \
     /usr/local/bin/device_arch_gate.sh --exact "${ROCM_ARCH}" "${d}"
 
-# rocprof-compute needs its OWN interpreter. ROCm installs the tool and not its python deps, and
-# installing its requirements.txt into the image environment is WORSE than the breakage: it pins
-# astunparse==1.6.2 and dace declares astunparse, so it downgrades a package every CPU reference
-# is computed with -- and it still produces nothing, because rocprof-compute 3.4.0's v3->v2 CSV
-# converter dies on pandas 3 ("merge on str and int64 for key 'Agent_Id'"): all thirteen counter
-# passes run and all thirteen rows are dropped, ending at "No profiling data found". The environment is
-# the small locked project beside the Dockerfile (a frozen copy of ROCm's requirements.txt plus pandas 2),
-# synced into /opt/rocprof-compute-venv.
-#
-# The packaged entry point is kept beside the wrapper as .image rather than deleted, and it is a
-# WRAPPER rather than a PATH entry so the fix holds whatever PATH order a caller has.
-#
-# The wrapper also names PYTHONPATH. PYTHONSAFEPATH=1 -- set further down and in the EDF, so the
-# image's own dace wins over a CWD that holds one -- drops the script's directory from sys.path,
-# and the launcher imports rocprof_compute_base from beside itself, which fails with `No module
-# named 'rocprof_compute_base'` unless PYTHONPATH names it explicitly. The version check below
-# therefore runs UNDER PYTHONSAFEPATH=1: without that it passes at build time only, because the
-# ENV that breaks it is set later in this file, and the breakage only appears in a job.
+# rocprof-compute needs its OWN interpreter.
 COPY containers/images/judge-agent-amd/rocprof-compute/pyproject.toml containers/images/judge-agent-amd/rocprof-compute/uv.lock /opt/rocprof-compute/
 RUN set -eux; \
     rc=/opt/rocm/libexec/rocprofiler-compute; \
@@ -1138,14 +793,10 @@ RUN set -eux; \
     PYTHONSAFEPATH=1 rocprof-compute --version >/dev/null
 
 # ---------------------------------------------------------------------------------------------
-# 12. The launch venv (containers/images/lib/launch_venv.sh, the ENTRYPOINT set at the end of this stage).
-#
-# /opt/launch holds what the hook needs: the image python the venv is made from, the image's sync arguments, an
-# id that changes with every build (a new image never reuses an old image's venv), and one_openmp.sh, which links
-# every wheel's bundled libgomp in the venv to the image's. The agent's sync installs the locked dependencies only
-# (--no-install-project: hpcagent_bench is never in an agent's environment; the agent package comes in editable as
-# a dependency, from the agent/ a step binds); the judge stage drops that flag, so a judge job also installs
-# hpcagent_bench editable from its mounted checkout. The packages this image built are never reinstalled.
+# 12. The launch venv (containers/images/lib/launch_venv.sh, the ENTRYPOINT set at the end of this stage). /opt/launch
+# holds what the hook needs: the image python the venv is made from, the image's sync arguments, an id that changes with
+# every build (a new image never reuses an old image's venv), and one_openmp.sh, which links every wheel's bundled
+# libgomp in the venv to the image's.
 COPY containers/images/lib/launch_venv.sh containers/images/lib/one_openmp.sh containers/images/lib/openmp_gate.py /opt/launch/
 COPY containers/images/lib/tilelang/pyproject.toml containers/images/lib/tilelang/uv.lock /opt/launch/tilelang/
 RUN set -eux; \
@@ -1155,44 +806,11 @@ RUN set -eux; \
     date +%s%N > /opt/launch/image.id; \
     chmod +x /opt/launch/launch_venv.sh
 
-# Agent and judge tool scripts are bound from the submitting checkout at launch (run_cluster.sh);
-# the image carries only their dependencies.
+# Agent and judge tool scripts are bound from the submitting checkout at launch (run_cluster.sh); the image carries only
+# their dependencies.
 
 # ---------------------------------------------------------------------------------------------
 # 13b. The BLAS/LAPACK alternatives point at the spack OpenBLAS, not at blis and not at netlib.
-#
-# THE DEFECT THIS FIXES is described in full at step 1 (the libblis-openmp-dev note): a generic
-# `libblas.so.3` resolving to something that is not OpenBLAS silently retargets every DaCe BLAS
-# build, because DaCe locates BLAS through ctypes.util.find_library and links whatever answers.
-# As shipped by apt this image had THREE BLAS-family providers and OpenBLAS was none of them:
-#
-#   libblas.so.3   -> blis-openmp/libblas.so.3   priority 80   CBLAS, no LAPACK  <- what linked
-#   libblas.so.3   -> blas/libblas.so.3          priority 10   netlib reference
-#   liblapack.so.3 -> lapack/liblapack.so.3      priority 10   netlib reference
-#
-# So the fix is not to remove anything -- it is to make the spack OpenBLAS the winner of the
-# generic names, above both. Everything then agrees: a hand-written `-lblas`/`-llapack`/`-lcblas`/
-# `-llapacke` reaches OpenBLAS, LAPACKE_* resolves because OpenBLAS carries LAPACK and LAPACKE,
-# and DaCe stops finding a foreign BLAS to prefer. blis is untouched -- its own libblis.so,
-# libblis.so.4 and blis.h alternatives still point at it, and those are the only names
-# libraries.yaml declares for it (it ships no blis.pc, so that entry resolves through its
-# `link: [-lblis]` fallback).
-#
-# WHAT THIS DOES TO DaCe, exactly, because it is not the obvious thing: ldconfig indexes a library
-# by its own SONAME, and OpenBLAS's is libopenblas.so.0 -- so with OpenBLAS behind libblas.so.3
-# the cache no longer carries a `libblas.so.3` entry at all, `_system_blas_libs()` comes back
-# empty, and `_mode()` becomes direct_link. DaCe then passes the ABSOLUTE path of the spack
-# OpenBLAS instead of a generic soname, which is the outcome worth having: the link line names the
-# build it linked. The assertion below therefore checks the RESOLVED library, not the mode.
-#
-# HERE and not beside the apt install, because the target must exist when update-alternatives is
-# told about it, and /opt/view/lib/libopenblas.so arrives with the spack view in step 5.
-#
-# update-alternatives ONLY where a group already exists. libblas.so.3, libblas.so and
-# liblapack.so.3 are real alternatives groups here; liblapack.so, libcblas.so and liblapacke.so
-# are not (no -dev package provides them -- measured: `-llapack` fails with "cannot find
-# -llapack"), so a plain symlink is what those names need, and handing update-alternatives a link
-# path it does not manage is not a thing to find out at layer 13b of a multi-hour build.
 RUN set -eux; \
     openblas_so="$(readlink -f /opt/view/lib/libopenblas.so)"; \
     test -f "${openblas_so}"; \
@@ -1235,25 +853,15 @@ RUN set -eux; \
     /tmp/blis_probe; \
     rm -f /tmp/blis_probe.c /tmp/blis_probe
 
-# The BLAS gate: tall GEMMs under every kernel family and concurrent callers past the host's thread
-# count, against the OpenBLAS every -lblas / -lopenblas link now resolves to (containers/images/lib/blas_gate.sh).
+# The BLAS gate: tall GEMMs under every kernel family and concurrent callers past the host's thread count, against the
+# OpenBLAS every -lblas / -lopenblas link now resolves to (containers/images/lib/blas_gate.sh).
 COPY containers/images/lib/blas_gate.sh /tmp/blas_gate.sh
 RUN sh /tmp/blas_gate.sh /opt/view/include /opt/view/lib && rm -f /tmp/blas_gate.sh
 
-# 13c. The `.mpich` wrapper names the MPI compiler blocks actually spell.
-#
-# envs/compilers.yaml gives its three MPI CPU blocks `cc: mpicc.mpich` / `mpicxx.mpich` /
-# `mpifort.mpich` -- the Debian alternatives spelling, because that is what the apt images had --
-# and languages.resolve_compiler carries no alias for it: it tries the name, then `<name>-<major>`,
-# then gives up and hands back the literal string, which execs nothing. The spack MPICH here
-# installs the UNSUFFIXED wrappers only, so without these links every MPI C/C++/Fortran build in
-# this image would run a command that is not on PATH. envs/libraries.yaml's `mpi_wrapper` names
-# the same spelling first.
-#
-# Symlinks rather than a repo-side alias: this is the image making the name it is asked for mean
-# the MPI it ships, and both halves then agree without a code change reaching every consumer. The
-# targets are asserted to be the spack build, not the distro MPICH -- the same question step 5
-# asks of the bare names, for the same reason (the distro MPICH is not GPU-aware).
+# 13c. The `.mpich` wrapper names the MPI compiler blocks actually spell. envs/compilers.yaml gives its three MPI CPU
+# blocks `cc: mpicc.mpich` / `mpicxx.mpich` / `mpifort.mpich` -- the Debian alternatives spelling, because that is what
+# the apt images had -- and languages.resolve_compiler carries no alias for it: it tries the name, then
+# `<name>-<major>`, then gives up and hands back the literal string, which execs nothing.
 RUN set -eux; \
     for wrapper in mpicc mpicxx mpifort mpiexec; do \
       target="$(command -v "${wrapper}")"; \
@@ -1271,13 +879,9 @@ RUN set -eux; \
     rm -f /tmp/mpi_probe.c /tmp/mpi_probe
 
 # ---------------------------------------------------------------------------------------------
-# 13d. Polygeist -- cgeist + polygeist-opt (+ Polymer's Pluto scheduler, + MLIR's ROCm runtime) for the
-# polygeist_gpu column (hpcagent_bench/polyhedral/polygeist.py), from the hpcagent overlay's
-# `polygeist` package (which says why that source and that patch).
-#
-# Built against the environment's llvm by HASH, not by version: a standalone root concretized by version alone
-# may pick another llvm variant and pay for a second multi-hour LLVM build. The spack buildcache carries it to
-# the next rebuild like gcc and llvm. Last in the agent stage, so a change to it rebuilds only what follows.
+# 13d. Polygeist -- cgeist + polygeist-opt (+ Polymer's Pluto scheduler, + MLIR's ROCm runtime) for the polygeist_gpu
+# column (hpcagent_bench/polyhedral/polygeist.py), from the hpcagent overlay's `polygeist` package (which says why that
+# source and that patch).
 RUN set -eux; \
     spack="${SPACK_ROOT}/bin/spack"; \
     llvm_hash="$("${spack}" -e "${SPACK_ENV_DIR}" find --format '{hash}' "llvm@${LLVM_VERSION}" | head -1)"; \
@@ -1307,27 +911,6 @@ RUN set -eux; \
 
 # ---------------------------------------------------------------------------------------------
 # 14. The final gate.
-#
-# Guarded the way the rocprof-compute layer is guarded: an install that silently moved a
-# dependency produces an experiment whose numbers cannot be compared, so it fails the build instead
-# of shipping.
-#
-# The framework check imports the MODULE each adapter dispatches to, not the adapter itself:
-# hpcagent_bench is bind-mounted at run time and is not in the image, which is the same
-# constraint parallelizer-gate.sh already lives with.
-# LLVM's OpenMP runtime, put where the loader can find it.
-#
-# LLVM 17+ moved libomp.so into a per-target libdir, lib/x86_64-unknown-linux-gnu/, which is on no
-# loader path. clang links it by absolute path -- it knows its own layout -- and writes no RUNPATH,
-# so a `clang -fopenmp=libomp -shared` builds clean and then dies at dlopen with `libomp.so: cannot
-# open shared object file`, which kills the REFERENCE build of every OpenMP-offload setup: a missing
-# baseline means no ratio and every call scores score_error whatever the agent wrote.
-#
-# ONE SYMLINK, not the directory, and that distinction is the whole point: that same libdir ships
-# LLVM's libgomp.so.1 SHIM, so putting the directory on the loader path -- via ld.so.conf.d, or via
-# LD_LIBRARY_PATH in the EDF -- would silently replace real GNU libgomp under every gcc setup. The
-# gate below asserts both halves: clang's OpenMP .so loads, and gcc's still resolves to the GNU
-# runtime out of the spack install rather than to the shim.
 RUN set -eux; \
     omp_so="$(/opt/view/bin/clang -print-file-name=libomp.so)"; \
     test -f "${omp_so}"; \
@@ -1347,8 +930,8 @@ RUN set -eux; \
     esac; \
     rm -f omp_probe.c libompprobe.so libgompprobe.so
 
-# SLEEF, shared and static (lib/install-sleef.sh): the vector math library Alloy's matrix offers beside libmvec; a
-# scope that picks it links a private copy from the static archive.
+# SLEEF, shared and static (lib/install-sleef.sh): the vector math library Alloy's matrix offers beside libmvec; a scope
+# that picks it links a private copy from the static archive.
 COPY containers/images/lib/install-sleef.sh /tmp/install-sleef.sh
 RUN set -eux; /tmp/install-sleef.sh /usr/local; rm -f /tmp/install-sleef.sh
 
@@ -1382,9 +965,9 @@ RUN set -eux; \
     } > /usr/local/share/image-provenance; \
     cat /usr/local/share/image-provenance
 
-# LIBXSMM (dace's small-GEMM lowering; agents link -lxsmm): built before the OpenMP catalog step below, which
-# records what links, so the shipped catalog names libxsmm (12-08: built after it, every image shipped
-# libxsmm: null and failed verify_image's catalog record). Before the mirror drop: it clones through the mirror.
+# LIBXSMM (dace's small-GEMM lowering; agents link -lxsmm): built before the OpenMP catalog step below, which records
+# what links, so the shipped catalog names libxsmm (12-08: built after it, every image shipped libxsmm: null and failed
+# verify_image's catalog record).
 COPY containers/images/lib/build-libxsmm.sh /build-libxsmm.sh
 RUN set -eux; \
     sh /build-libxsmm.sh; \
@@ -1395,23 +978,10 @@ RUN set -eux; \
 ENV LIBXSMM_ROOT=/usr/local
 
 # 14b. The launch gate: everything above that needs the wheel packages, run in the venv a job would get.
-#
-# The launch hook builds that venv here exactly as it does at job start (same uv.lock, same sync arguments), under
-# /opt so the OpenMP steps find the wheels' bundled runtimes, and the venv is deleted at the end of this RUN: the
-# image ships none of it. Checked: torch and triton are HIP builds on this image's /opt/rocm (a torch bundling its
-# own libamdhip64 or librccl puts a second HIP runtime into every grading rank that loads an agent's HIP library),
-# jax is the ROCm build, every framework adapter's module imports, islpy and z3 open dace's solver gates (both fail
-# closed and SILENT: without them WavefrontSkew and LoopToMap's proof are no-ops), the judge proxy is the pinned
-# stack, and chromium's system libraries are installed for crawl4ai. Then one OpenMP runtime file (one_openmp.sh) and the
-# contexts (containers/images/lib/omp_contexts.sh): gnu, llvm, each gated in its own process and scanned so that no
-# library on disk maps another family's runtime. containers/images/verify_image.py runs the same in a job.
 COPY containers/images/lib/openmp_gate.py containers/images/lib/omp_contexts.sh \
      containers/images/lib/openmp_probe.c containers/images/lib/openmp_probe.f90 containers/images/lib/judge_proxy_gate.py /tmp/one-openmp/
 # The gate's venv installs hpcagent-agent editable, and uv_build needs its module root and its README; an agent step
 # binds the real agent/ over /opt/hpcagent-bench-agent, so the stub lives only for this step.
-# The OpenMP catalog (hpcagent_bench/openmp/catalog.py) is measured here, once per image, into /opt/omp/catalog.json
-# where every job reads it. hpcagent_bench and the agent package are bind-mounted for this step only: no layer
-# carries them.
 RUN --mount=type=bind,source=hpcagent_bench,target=/hb-src/hpcagent_bench \
     --mount=type=bind,source=agent/hpcagent_agent,target=/hb-src/hpcagent_agent \
     mkdir -p /opt/hpcagent-bench-agent/hpcagent_agent && touch /opt/hpcagent-bench-agent/hpcagent_agent/__init__.py /opt/hpcagent-bench-agent/README.md \
@@ -1462,28 +1032,6 @@ RUN sh /tmp/git_mirror.sh drop && rm -f /tmp/git_mirror.sh
 WORKDIR /work
 
 # The RCCL network plugin, placed after every expensive layer so it never invalidates them.
-# THE STUB MUST NOT SHIP. MPICH was linked against /opt/ofi-sdk with an RPATH pointing there, and
-# RPATH is searched BEFORE LD_LIBRARY_PATH and the default paths. Leave it and MPI binds to a
-# libfabric with no providers, aborting MPI_Init once FI_PROVIDER=cxi is set, because spack's
-# build carries only psm3/sockets/verbs. Delete it and the RPATH points at nothing, so the loader
-# falls through to the libfabric the netstack hook supplies.
-#
-# No RCCL plugin is shipped either. CSCS provides one through com.hooks.aws_ofi_nccl.enabled.
-# Shipping a second copy would only make it ambiguous which one RCCL loads.
-#
-# Ship no fabric library OF OUR OWN, but the gate below checks only paths this image controls: the
-# hook bind-mounts (or, in host mode, binds from the node) its own libfabric/RCCL plugin at run
-# time, and refusing any libfabric anywhere on the filesystem would forbid the hook its own mount
-# point.
-#
-# What must NOT ship is a fabric library in a prefix WE control, because those are what RPATH can
-# bind to, and RPATH is searched before everything else: a providerless libfabric there would
-# shadow the hook's and neither it nor LD_LIBRARY_PATH could displace it.
-#
-# A PORTABLE FALLBACK does ship, where RPATH cannot see it: the same build's libfabric (its tcp and
-# sockets providers) in /opt/ofi-fallback/lib, appended to the image's own LD_LIBRARY_PATH below. Under
-# docker, podman or apptainer MPI loads it and runs over TCP; on Alps the EDF's [env] replaces the
-# image's LD_LIBRARY_PATH and never names it, so the netstack hook's libfabric is still the one loaded.
 RUN set -eux; \
     mkdir -p /opt/ofi-fallback/lib; \
     cp -a /opt/ofi-sdk/lib/libfabric.so* /opt/ofi-fallback/lib/; \
@@ -1500,38 +1048,25 @@ ENV LD_LIBRARY_PATH=${LD_LIBRARY_PATH}:/opt/ofi-fallback/lib
 # The fallback is resolvable and serves tcp without any hook.
 RUN /opt/ofi-sdk/bin/fi_info -p tcp -l >/dev/null
 
-# LD_PRELOAD last, after every RUN: set earlier it would preload mimalloc into the apt, uv and
-# compiler steps of the build itself, which can break them.
+# LD_PRELOAD last, after every RUN: set earlier it would preload mimalloc into the apt, uv and compiler steps of the
+# build itself, which can break them.
 ENV LD_PRELOAD=/usr/local/lib/libmimalloc.so
 
-# PYTHONSAFEPATH last, for the same reason as LD_PRELOAD: it changes how python resolves imports,
-# and the build's own uv and setup steps run before this point.
-#
-# It drops the CWD from sys.path, which is what makes this image's dace win over anything mounted
-# from the host: sys.path starts with the CWD, and ${SCRATCH} (the live host checkout, mounted by
-# every EDF) holds a `dace` directory of its own. Declared here as well as in the EDF, so the
-# image is correct on its own and not only when launched through our TOML.
+# PYTHONSAFEPATH last, for the same reason as LD_PRELOAD: it changes how python resolves imports, and the build's own uv
+# and setup steps run before this point.
 ENV PYTHONSAFEPATH=1
 
-# Every container step starts through the launch hook (step 12): this node's venv of the locked wheel packages in
-# front of the image python, HPCAGENT_BENCH_IMAGE_PYTHON naming it. The EDFs set entrypoint = true.
+# Every container step starts through the launch hook (step 12): this node's venv of the locked wheel packages in front
+# of the image python, HPCAGENT_BENCH_IMAGE_PYTHON naming it.
 ENTRYPOINT ["/opt/launch/launch_venv.sh"]
 
 
 # ============================== judge stage ==============================
 # Neither stage holds hpcagent_bench (the references).
-#
-# WHY A STAGE AND NOT A SECOND DOCKERFILE: the judge needs the whole toolchain the agent needs --
-# compilers, MPI, ROCm, dace, the solvers -- and duplicating that is a second 2 h build that can
-# drift from the first. FROM agent makes the judge exactly "the agent image plus what only the
-# judge may have", and the difference is one layer.
 FROM agent AS judge
 
-# hpcagent_bench is NOT baked: it ships the
-# references agents are graded against and changes with every commit, while this image is the toolchain. The judge
-# EDF mounts the checkout at /opt/hpcagent-bench, and a judge job's launch sync (step 12, without the agent's
-# --no-install-project) installs it editable from there. hidden_tests stays out too: .dockerignore keeps it from
-# the build context, and the judge reads it from the host mount.
+# hpcagent_bench is NOT baked: it ships the references agents are graded against and changes with every commit, while
+# this image is the toolchain.
 
 # Opens the launch sync to the mounted checkout and asserts the firewall (neither the package nor a held-out test is in
 # this image): containers/images/lib/judge_stage.py, shared by every judge-agent image.

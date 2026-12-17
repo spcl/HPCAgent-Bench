@@ -1,10 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Comment stripping across the benchmark languages (python / c / cpp /
-fortran / cuda / hip).
-
-Backed by **tree-sitter** (``tree-sitter-language-pack``, a core dependency): uniform, grammar-faithful comment
-removal that never touches string or char literals.
+"""Comment stripping across the benchmark languages (python / c / cpp / fortran / cuda / hip),
+backed by tree-sitter so string and char literals are never touched.
 """
 
 import re
@@ -83,12 +80,8 @@ def strip_with_tree_sitter(src: str, lang: str) -> str:
     return out.decode("utf-8")
 
 
-# License / attribution notices we must preserve verbatim: CC-BY and friends
-# REQUIRE the notice to survive redistribution, so stripping it from a ported
-# kernel (a microapp adapted from a real, licensed code) would violate the
-# license. Synthetic microkernels carry no such header, so nothing is kept.
-# The last alternative is the copyright SIGN, spelled as an escape so this source stays ASCII --
-# it is the only branch that catches a bare glyph, which "copyright" and "\(c\)" both miss.
+# License/attribution notices we preserve verbatim: CC-BY and friends require the notice to
+# survive redistribution. The final alternative is the copyright sign as an escape.
 ATTRIBUTION_RE = re.compile("licen[sc]e|attribution|copyright|spdx|creative commons|\\(c\\)|\\u00a9", re.IGNORECASE)
 
 # The leading COMMENT-line marker per language. Deliberately language-specific: '#' is a
@@ -104,15 +97,12 @@ def carries_attribution(text: str) -> bool:
 
 
 def leading_license_block(src: str, norm: str) -> str:
-    """The top-of-file license / attribution comment block to keep verbatim, or ``""``.
+    """The top-of-file license/attribution comment block to keep verbatim, or ``""``.
 
-    It is the FIRST contiguous run of comment lines (language-aware: python ``#``,
-    fortran ``!``, C-family ``//`` + ``/* */``), starting at the top of the file and
-    STOPPING at the first blank line or blank comment line. Stopping there is what keeps
-    a DESCRIPTION block sitting below the notice out of the preserved region -- e.g.
-    force_lj's closed-form formula, separated from the copyright by a bare ``#``: only the
-    notice survives, the description is stripped with the body. Returns ``""`` when that
-    first block carries no license marker (a synthetic kernel)."""
+    It is the first contiguous run of comment lines (``#``, ``!``, ``//``/``/* */``) from the
+    top, stopping at the first blank or blank-comment line so a description block below is not
+    preserved. Empty when the first block carries no license marker.
+    """
     starts = COMMENT_STARTS.get(norm, ("//",))
     c_family = norm not in COMMENT_STARTS
     block: list[str] = []
@@ -148,12 +138,9 @@ def strip_dispatch(src: str, norm: str) -> str:
 
 
 def strip_comments(src: str, lang: str) -> str:
-    """Return ``src`` with all comments removed for ``lang``.
-
-    Uses tree-sitter's grammar for the language; string / char literals are never disturbed. A leading license / attribution NOTICE (the first
-    top-of-file comment block, per :func:`leading_license_block`) is preserved verbatim
-    so a ported microapp keeps its CC-BY / copyright line; everything else -- including
-    any description comments below the notice -- is stripped.
+    """Return ``src`` with all comments removed for ``lang`` (tree-sitter grammar; literals
+    untouched). The leading license/attribution notice is preserved verbatim; everything else,
+    including description comments below it, is stripped.
     """
     norm = normalize_lang(lang)
     if norm not in TS_GRAMMAR:

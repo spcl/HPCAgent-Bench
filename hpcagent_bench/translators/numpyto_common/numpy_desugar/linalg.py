@@ -24,21 +24,16 @@ __all__ = [
 
 
 def cholesky_lines(temp: str, a: str, n: str, p: str, hermitian: bool = False) -> list[str]:
-    """Lines computing ``np.linalg.cholesky(a)`` into a fresh ``temp`` (Cholesky-Banachiewicz).
-
-    The ``np.zeros`` init supplies numpy's zero strict upper triangle. ``hermitian`` (complex ``a``)
-    conjugates the second inner-product factor (``a = L L^H``) and takes the real part before ``sqrt``."""
+    """Lines computing ``np.linalg.cholesky(a)`` into fresh ``temp`` (Cholesky-Banachiewicz); zeros init supplies zero upper triangle; ``hermitian`` conjugates second factor and takes real before sqrt."""
     cj = "np.conj({0})" if hermitian else "{0}"
     diag = f"np.sqrt({p}_s.real)" if hermitian else f"np.sqrt({p}_s)"
     return [f"{temp} = np.zeros(({n}, {n}), {a}.dtype)", *cholesky_loop(temp, a, n, p, f"{p}_t", cj, diag)]
 
 
 def gauss_jordan_lines(aw: str, o: str, n: str, m: str | None, p: str) -> list[str]:
-    """Lines for in-place Gauss-Jordan with partial pivoting on ``(aw | o)``: ``o`` -> ``aw^-1 @ o``.
-
-    ``m`` is non-None for a 2-D ``o``, ``None`` for 1-D. Core of ``solve`` (``o`` = copy of ``b``) and
-    ``inv`` (``o`` = identity). Row-vectorized: a per-element loop's scalar temp aliasing an array
-    element is mis-typed as an ndarray by pythran."""
+    """Lines for in-place Gauss-Jordan with partial pivoting on ``(aw | o)`` (``o`` -> ``aw^-1 @ o``);
+    ``m`` non-None for 2-D o; core of solve and inv; row-vectorised for pythran.
+    """
     k, r = f"{p}_k", f"{p}_r"
     o_swap = [f"        {p}_to = {o}[{k}].copy()"] if m is not None else [f"        {p}_to = {o}[{k}]"]
     o_swap += [f"        {o}[{k}] = {o}[{p}_pv]", f"        {o}[{p}_pv] = {p}_to"]
@@ -105,10 +100,7 @@ def hoist_solve(node: ast.Call, hoist: ValueHoist) -> ast.expr | None:
 
 
 def hoist_linalg(node: ast.expr, hoist: ValueHoist) -> ast.expr | None:
-    """A ``np.linalg.solve(...)`` whose rhs rank is in ``solve_rhs_ranks`` -> the temp its loop nest fills.
-
-    The temp is filled before the statement runs, so ``x[:] = np.linalg.solve(A, x) + ...`` stays safe. A >2-D
-    operand raises :class:`DesugarError`; an unknown-rank operand is left verbatim."""
+    """A ``np.linalg.solve`` with rhs rank in ``solve_rhs_ranks`` -> temp filled before the statement (safe for ``x[:] = solve(A, x) + ...``); >2-D raises DesugarError."""
     if not isinstance(node, ast.Call) or not node.args:
         return None
     return hoist_solve(node, hoist) if numpy_submodule_attr(node, "linalg") == "solve" else None

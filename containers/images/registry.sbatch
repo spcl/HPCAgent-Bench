@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
-# Run registry.sh on a compute node: pushes and pulls move tens of GB through podman and mksquashfs,
-# which the login node has neither the tmpfs nor the patience for.
-#
-#   hpcagent-bench job submit containers/images/registry.sbatch pull judge-agent-amd   # the system's options
-#   sbatch containers/images/registry.sbatch push --check --all
-#   REGISTRY_USER=... REGISTRY_TOKEN=... sbatch containers/images/registry.sbatch push --all
-#   sbatch containers/images/registry.sbatch pull judge-agent-amd
-#   sbatch containers/images/registry.sbatch scan --all          # CVE report per published tag
-#
+# Run registry.sh on a compute node where podman and mksquashfs have tmpfs and CPU.
+# Usage: hpcagent-bench job submit containers/images/registry.sbatch pull judge-agent-amd
+#        sbatch containers/images/registry.sbatch push --check --all
+#        REGISTRY_USER=... REGISTRY_TOKEN=... sbatch containers/images/registry.sbatch push --all
+#        sbatch containers/images/registry.sbatch scan --all
 #SBATCH --job-name=registry
 #SBATCH --nodes=1
 #SBATCH --hint=nomultithread
 #SBATCH --ntasks=1
-# The whole node: without it the job gets one CPU, and mksquashfs and podman's layer compression crawl.
+# Whole node: mksquashfs and layer compression need CPU.
 #SBATCH --exclusive
 #SBATCH --mem=0
 #SBATCH --time=04:00:00

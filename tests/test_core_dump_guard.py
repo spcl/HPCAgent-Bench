@@ -1,14 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Nothing this repo runs may leave core dumps in the checkout.
-
-Beverin's ``core_pattern`` is the machine-global ``core_%h_%p``, so a crashing process writes a
-multi-GB dump into its CWD -- the checkout -- on a filesystem whose quota is inodes. One experiment
-left 131 of them, 43 GB; a login-node CPF repro left 21.6 GB in two files. The guard
-is ``ulimit -c 0`` in every shell entry point, plus :func:`hpcagent_bench.core_dumps.disable` for a
-python process started by a script outside the repo. These tests keep both there, including in
-scripts that are GENERATED rather than checked in, and prove the check FAILS on a regression.
-"""
+"""Nothing this repo runs may leave core dumps in the checkout. Beverin's ``core_pattern`` is the machine-global
+``core_%h_%p``, so a crashing process writes a multi-GB dump into its CWD -- the checkout."""
 
 import os
 import pathlib
@@ -44,8 +37,8 @@ def test_every_sbatch_emitter_disables_core_dumps() -> None:
 
 
 def test_an_emitter_scan_keeps_the_script_scope_for_staged_paths(tmp_path: pathlib.Path) -> None:
-    """The core-dumps hook filters no paths itself, so a doc that QUOTES a job header reaches the
-    check with the staged set: the emitter scan keeps the .py/.sh scope of the whole-tree run."""
+    """The core-dumps hook filters no paths itself, so a doc that QUOTES a job header reaches the check with the
+    staged set: the emitter scan keeps the .py/.sh scope of the whole-tree run."""
     doc = tmp_path / "submit.md"
     doc.write_text("# How to submit\n\n    #SBATCH --job-name=demo\n    srun ./kernel\n")
     assert check_core_dumps.emitters([str(doc)]) == []
@@ -56,11 +49,9 @@ def test_an_emitter_scan_keeps_the_script_scope_for_staged_paths(tmp_path: pathl
 
 
 def test_unguarded_shell_script_is_reported(tmp_path: pathlib.Path) -> None:
-    """A deliberately unguarded .sh fails the check, and the same file passes once guarded.
-
-    The repo being clean proves only that nothing is wrong today, not that the check looks -- and
-    the scope it looks at is exactly what was widened, so a .sh (not a .sbatch) is the case to pin.
-    """
+    """A deliberately unguarded .sh fails the check, and the same file passes once guarded. The repo being clean
+    proves only that nothing is wrong today, not that the check looks -- and the scope it looks at is exactly what
+    was widened."""
     bad = tmp_path / "launcher.sh"
     bad.write_text("#!/usr/bin/env bash\nset -euo pipefail\nsrun ./kernel\n")
     assert checker_rc(bad) == 1, "an unguarded .sh must fail the check"
@@ -69,16 +60,16 @@ def test_unguarded_shell_script_is_reported(tmp_path: pathlib.Path) -> None:
     good.write_text("#!/usr/bin/env bash\nset -euo pipefail\nulimit -c 0\nsrun ./kernel\n")
     assert checker_rc(good) == 0
 
-    # No suffix at all: hpcagent-bench-tool is a `#!/bin/sh` one-liner, and the
-    # suffix rule that replaced the .sbatch rule still walked straight past it.
+    # No suffix at all: hpcagent-bench-tool is a `#!/bin/sh` one-liner, and the suffix rule that replaced the .sbatch
+    # rule still walked straight past it.
     extensionless = tmp_path / "agent-tool"
     extensionless.write_text('#!/bin/sh\nexec python3 "$0.py" "$@"\n')
     assert checker_rc(extensionless) == 1, "a shell shebang is an entry point whatever it is called"
 
 
 def test_a_non_utf8_script_is_reported_not_crashed_on(tmp_path: pathlib.Path) -> None:
-    """A latin-1 comment byte must not traceback the checker (the hook then dies with no verdict):
-    the unguarded script is still named, and --fix leaves the byte it only meant to read in place."""
+    """A latin-1 comment byte must not traceback the checker (the hook then dies with no verdict): the unguarded
+    script is still named, and --fix leaves the byte it only meant to read in place."""
     bad = tmp_path / "latin1.sh"
     bad.write_bytes(b"#!/usr/bin/env bash\n# Fr\xe9d\xe9ric's launcher, 5 \xb5s per step\nsrun ./kernel\n")
     assert checker_rc(bad) == 1
@@ -111,17 +102,8 @@ def test_fix_does_not_splice_into_a_quoted_inner_shell(tmp_path: pathlib.Path) -
 
 
 def test_nothing_samples_stacks_with_the_faulthandler_watchdog() -> None:
-    """``faulthandler.dump_traceback_later`` is the one API that reliably CAUSES the core dump.
-
-    Its watchdog is a C thread that walks every other thread's ``_PyInterpreterFrame`` chain with
-    no GIL and no synchronisation. Against an interpreter churning frames -- a dace parse, a sympy
-    rewrite -- it dereferences a frame the main thread has already popped and the process dies in
-    ``dump_frame``. Measured: a 20-line recursion loop plus a 10 ms sampler segfaults in
-    seconds on 3.12.3 and 3.14.7, and the same sampler killed a ``warpx_field_gather``
-    canonicalize twice for 21.6 GB of core files. The SAFE sampler is
-    ``faulthandler.register(signal.SIGUSR1)`` plus an external ``kill -USR1``: that dumps
-    synchronously on the signalled thread. The same run, sampled that way, never crashed.
-    """
+    """``faulthandler.dump_traceback_later`` is the one API that reliably CAUSES the core dump. Its watchdog is a C
+    thread that walks every other thread's ``_PyInterpreterFrame`` chain with no GIL and no synchronisation."""
     needle = "dump_traceback_later"
     here = pathlib.Path(__file__).resolve()
     hits = [
@@ -150,8 +132,8 @@ def core_limit_after_import(extra: dict[str, str]) -> tuple[int, int]:
 
 @pytest.mark.parametrize("opt_out", [False, True], ids=["floor", "opt-out"])
 def test_importing_the_package_drops_the_core_limit(opt_out: bool) -> None:
-    """The python-side half: a python process started outside the repo still cannot write a core. A debugger
-    session that asks for the dump gets it -- the guard is a floor, not a wall."""
+    """The python-side half: a python process started outside the repo still cannot write a core. A debugger session
+    that asks for the dump gets it -- the guard is a floor, not a wall."""
     soft, hard = core_limit_after_import({core_dumps.ALLOW: "1"} if opt_out else {})
     if opt_out:
         assert soft == hard, f"{core_dumps.ALLOW}=1 must leave the caller's limit alone"
@@ -171,8 +153,8 @@ print(soft, hard, grading_child.stdout.strip())
 
 
 def judge_core_limits(extra: dict[str, str]) -> tuple[int, int, int]:
-    """(judge soft, judge hard, grading child soft) for a judge that imported the package (soft 0)
-    and then called keep_for_judge, with one child started the way it starts a grading child."""
+    """(judge soft, judge hard, grading child soft) for a judge that imported the package (soft 0) and then called
+    keep_for_judge, with one child started the way it starts a grading child."""
     done = subprocess.run(
         [sys.executable, "-c", JUDGE_PROBE], capture_output=True, text=True, env=dict(os.environ, **extra), check=True
     )
@@ -189,28 +171,66 @@ def test_the_judge_keeps_its_own_core_only_when_the_setup_asks() -> None:
 
 
 def test_a_grading_child_of_a_core_keeping_judge_still_dumps_nothing() -> None:
-    """The judge's children run submissions, which crash by the dozen: they re-import the package
-    and drop back to 0 although they inherit the judge's raised limit."""
+    """The judge's children run submissions, which crash by the dozen: they re-import the package and drop back to 0
+    although they inherit the judge's raised limit."""
     assert judge_core_limits({core_dumps.JUDGE: "1"})[2] == 0
 
 
-FLOORED = ["hpcagent_bench/cluster/run_cluster.sh"]
-
-
-@pytest.mark.parametrize("script", FLOORED)
-@pytest.mark.parametrize(("flag", "hard_is_zero"), [("", True), ("1", False)], ids=["floor", "judge-setup"])
-def test_the_shell_floor_leaves_the_hard_limit_only_for_a_judge_core_setup(
-    script: str, flag: str, hard_is_zero: bool
-) -> None:
-    """``ulimit -c 0`` sets BOTH limits, after which nothing below can raise its own. Every script on
-    the judge's launch path must floor the soft limit alone on a judge-core setup."""
-    text = (paths.ROOT / script).read_text()
-    (guard,) = [line for line in text.splitlines() if line.startswith("if [[") and "ulimit" in line]
+def test_the_sourced_floor_leaves_the_hard_limit_for_a_judge_core_setup() -> None:
+    """``ulimit -c 0`` sets BOTH limits, after which nothing below can raise its own. site_dir.sh used to do that
+    after site_env.sh's soft floor, so a judge-core setup lost its dump. Sourcing site_env.sh must floor only soft."""
+    probe = (
+        "ulimit -H -c 1024\n"
+        f". {paths.ROOT}/helpers/scripts/site_env.sh\n"
+        'printf "%s %s\\n" "$(ulimit -H -c)" "$(ulimit -S -c)"'
+    )
     done = subprocess.run(
-        ["bash", "-c", f"{guard}; ulimit -H -c"],
+        ["bash", "-c", probe],
         capture_output=True,
         text=True,
-        env=dict(os.environ, **{core_dumps.JUDGE: flag}),
+        env=dict(os.environ, **{core_dumps.JUDGE: "1"}),
         check=True,
     )
-    assert (done.stdout.strip() == "0") == hard_is_zero, done.stdout
+    assert done.stdout.split() == ["1024", "0"], done.stdout
+
+
+def test_a_launcher_that_sources_the_one_floor_is_guarded(tmp_path: pathlib.Path) -> None:
+    """The checker accepts the sourced floor, so launchers need no second `ulimit -c` of their own."""
+    launcher = tmp_path / "launcher.sh"
+    launcher.write_text(f"#!/usr/bin/env bash\nset -euo pipefail\n. {paths.ROOT}/helpers/scripts/site_dir.sh\n")
+    assert checker_rc(launcher) == 0
+
+
+#: Sourced helpers on the judge's launch path: a bare `ulimit -c 0` in one of them destroys the hard limit.
+SOURCED_FLOORED = (
+    "hpcagent_bench/cluster/job_step.sh",
+    "hpcagent_bench/cluster/prepare_job.sh",
+    "hpcagent_bench/cluster/job_guard.sh",
+    "hpcagent_bench/cluster/pin_env_kv.sh",
+    "hpcagent_bench/cluster/record_identity.sh",
+    "hpcagent_bench/cluster/node_monitor.sh",
+    "hpcagent_bench/cluster/jit_cache_layer.sh",
+)
+
+
+@pytest.mark.parametrize("script", SOURCED_FLOORED)
+def test_a_sourced_cluster_helper_floors_only_the_soft_core_limit(script: str, tmp_path: pathlib.Path) -> None:
+    """Sourcing a helper's leading region (job_step.sh's included) leaves ``ulimit -H -c`` intact, so a judge-core
+    setup can still raise its own soft limit; the soft floor still reads 0."""
+    lines = (paths.ROOT / script).read_text().splitlines()
+    guard = next(i for i, line in enumerate(lines) if line.startswith("ulimit ") and "-c 0" in line)
+    region = tmp_path / "region.sh"
+    region.write_text("\n".join(lines[: guard + 1]) + "\n")
+    done = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'ulimit -H -c 1024; . "$1"; printf "%s %s\\n" "$(ulimit -H -c)" "$(ulimit -S -c)"',
+            "bash",
+            str(region),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert done.stdout.split() == ["1024", "0"], done.stderr

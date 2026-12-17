@@ -48,3 +48,12 @@ def test_the_slot_is_the_registration_position() -> None:
     unslotted.add("y", "Y")
     assert unslotted.keys() == ("", "x", "y")
     assert (unslotted.slot(""), unslotted.slot("y")) == (None, 1)
+
+
+def test_a_retired_slot_stays_empty_and_the_entries_after_it_keep_their_slots() -> None:
+    kind: Kind[str] = Kind("widgets", retired=frozenset({1}))
+    for key in ("a", "b", "c"):
+        kind.add(key, key.upper())
+    assert [kind.slot(key) for key in "abc"] == [0, 2, 3]
+    assert kind.next_slot() == 4
+    assert tuple(kind) == ("a", "b", "c")

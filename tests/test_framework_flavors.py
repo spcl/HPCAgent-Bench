@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The consolidated framework registry: one Framework subclass per ``base`` family, native languages and autopar
-variants, polly and Pluto. Pure metadata."""
+variants, polly and Pluto."""
 
 import dataclasses
 import pathlib
@@ -32,17 +32,13 @@ def framework_flavors(base: str) -> list[str]:
     return [name for name, column in FRAMEWORKS.entries.items() if column.base == base]
 
 
-#: The C family, one flavor per (vendor, autopar) pair (icx and AOCC have no autopar one). Pinned here so a vendor setup cannot be
-#: dropped, or a serial one added back, without this test saying so.
+#: The C family, one flavor per (vendor, autopar) pair (icx and AOCC have no autopar one). Pinned here so a vendor setup
+#: cannot be dropped, or a serial one added back, without this test saying so.
 C_FAMILY = ["cc", "cc_autopar", "cc_llvm", "cc_llvm_autopar", "cc_nvhpc", "cc_nvhpc_autopar", "cc_icx", "cc_aocc"]
 
 
 def test_native_family_is_the_base_languages_their_autopar_and_polly() -> None:
     # Each base language (c/cpp/fortran) plus its auto-parallelizing variant, plus polly.
-    # The C family spans three vendors (C_FAMILY); cc_autopar/fortran_autopar are the gcc autopar
-    # route; flang is LLVM Fortran; llvm/polly are the C++ clang pair and ``cpp`` its gcc half, so
-    # a C-vs-C++ reading is within one compiler family instead of across two. All build through
-    # the one NativeFramework wrapper.
     assert sorted(framework_flavors("native")) == sorted(
         [*C_FAMILY, *(f"{n}_fastmath" for n in C_FAMILY), "llvm", "cpp", "fortran", "fortran_autopar", "flang", "polly"]
     )
@@ -51,9 +47,9 @@ def test_native_family_is_the_base_languages_their_autopar_and_polly() -> None:
 
 
 def test_pluto_is_its_own_base_and_a_native_subclass() -> None:
-    # Pluto is a separate toolchain (polycc source-to-source), not a native flavor, and the base
-    # carries the polyhedral columns that compile a tool's output of the same scop: polycc on the CPU,
-    # Polygeist on the GPU and PPCG, the polyhedral GPU generator.
+    # Pluto is a separate toolchain (polycc source-to-source), not a native flavor, and the base carries the polyhedral
+    # columns that compile a tool's output of the same scop: polycc on the CPU, Polygeist on the GPU and PPCG, the
+    # polyhedral GPU generator.
     assert sorted(framework_flavors("pluto")) == [
         "pluto",
         "polygeist_gpu",
@@ -68,9 +64,8 @@ def test_pluto_is_its_own_base_and_a_native_subclass() -> None:
         assert fw.kernel_attr == f"kernel_{name}"
     assert FRAMEWORKS.entries["pluto"].arch is Arch.CPU
     assert FRAMEWORKS.entries["ppcg"].arch is Arch.GPU
-    # PPCG emits CUDA and the LOCAL toolchain decides what that compiles as (hipify runs in between
-    # on ROCm). Pinned against ``gpu_backend()`` rather than a literal, because a literal here is
-    # what left the entry claiming nvcc on an AMD node.
+    # PPCG emits CUDA and the LOCAL toolchain decides what that compiles as (hipify runs in between on ROCm). Pinned
+    # against ``gpu_backend()`` rather than a literal.
     assert FRAMEWORKS.entries["ppcg"].language == gpu_backend().text
     # ...and the two flavors of that column state theirs instead, so they do not move with the host.
     assert FRAMEWORKS.entries["ppcg_cuda"].language == "cuda"
@@ -82,12 +77,11 @@ def test_arch_families_share_one_class(probe_flavor: str) -> None:
     # Listed so adding one stays a deliberate edit here rather than a silent asymmetry.
     assert sorted(framework_flavors("dace")) == sorted(
         [f"dace_{arch}" for arch in ("cpu", "gpu")]
-        + [f"dace_{arch}_{stage}" for arch in ("cpu", "gpu") for stage in ("canon", "parallel", "autoopt")]
+        + [f"dace_{arch}_{stage}" for arch in ("cpu", "gpu") for stage in ("canon", "parallel", "autoopt", "normopt")]
         + [f"dace_{arch.text}_{stage.text}_{probe_flavor}" for arch, stage in PROBE_STAGES]
     )
     # The shape that makes the inventory mean something: a column names no ``column`` and no ``flavor`` and runs
-    # nothing, and every flavor names its column AND exactly one pipeline. A flavor that searched two would report
-    # the fastest of them under one pipeline's name, which is the measurement these columns exist to avoid.
+    # nothing, and every flavor names its column AND exactly one pipeline.
     parents = {n for n in framework_flavors("dace") if FRAMEWORKS.entries[n].column is None}
     assert parents == {"dace_cpu", "dace_gpu"}
     for name in framework_flavors("dace"):
@@ -108,8 +102,8 @@ def test_an_autotuning_flavor_names_the_command_that_runs_it(probe_flavor: str) 
         framework_class(f"dace_cpu_canon_{probe_flavor}")
 
 
-#: The adapter class every base resolves to, by name: ``framework_class`` reads it from the column's
-#: ``adapter``, and a registry edit must not hand a column another adapter.
+#: The adapter class every base resolves to, by name: ``framework_class`` reads it from the column's ``adapter``, and a
+#: registry edit must not hand a column another adapter.
 BASE_CLASS_NAMES = {
     "numpy": "Framework",
     "numba": "NumbaFramework",
@@ -187,8 +181,8 @@ def test_the_native_tables_are_projections_of_the_registry() -> None:
 
 
 def test_the_build_tables_are_projections_of_the_registry() -> None:
-    """A native column's compiler block, flag preset, autopar gate and source transform are read from its
-    one ``FRAMEWORKS.entries`` entry; ``native_runtime`` holds no second hand-kept copy."""
+    """A native column's compiler block, flag preset, autopar gate and source transform are read from its one
+    ``FRAMEWORKS.entries`` entry; ``native_runtime`` holds no second hand-kept copy."""
     from hpcagent_bench import flags
     from hpcagent_bench.frameworks import native_runtime
     from hpcagent_bench.languages_compilers import compiler_names
@@ -206,8 +200,8 @@ def test_the_build_tables_are_projections_of_the_registry() -> None:
 def test_a_new_base_is_one_adapter_module_plus_its_registered_column(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Dropping ``<base>_framework.py`` into the package path and registering one flavor is all a new
-    backend needs: the class, the instance and the lazy package export resolve with no other edit."""
+    """Dropping ``<base>_framework.py`` into the package path and registering one flavor is all a new backend needs:
+    the class, the instance and the lazy package export resolve with no other edit."""
     (tmp_path / "probedrop_framework.py").write_text(
         "from hpcagent_bench.frameworks.framework import Framework\n\n\n"
         "class ProbeDropFramework(Framework):\n"

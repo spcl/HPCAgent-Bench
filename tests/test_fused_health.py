@@ -7,6 +7,8 @@ import pathlib
 import sqlite3
 import subprocess
 
+import pytest
+
 from hpcagent_bench import paths
 from hpcagent_bench.cluster import fused_health
 
@@ -59,15 +61,17 @@ def test_only_a_line_whose_latest_attempt_failed_is_a_failure(tmp_path: pathlib.
     ]
     write_log(tmp_path, events)
     problems, summary = fused_health.report(tmp_path, [], [])
-    assert [p.level for p in problems] == ["FAIL"], problems
-    assert problems[0].text.startswith("broken: attempt 1 (run 908) ended with status 2")
+    assert [p.level for p in problems if p.level == "FAIL"] == ["FAIL"], problems
+    assert next(p for p in problems if p.level == "FAIL").text.startswith(
+        "broken: attempt 1 (run 908) ended with status 2"
+    )
     assert "1 failed" in summary[0] and "1 superseded" in summary[0], summary
 
 
 def test_a_line_dropped_unstarted_is_a_failure(tmp_path: pathlib.Path) -> None:
     write_log(tmp_path, [event("10:00:00", "dropped", name="wide", reason="too-wide")])
     problems, _ = fused_health.report(tmp_path, [], [])
-    assert [p.text for p in problems] == ["wide: never started (too-wide)"]
+    assert [p.text for p in problems if p.level == "FAIL"] == ["wide: never started (too-wide)"]
 
 
 def test_an_idle_node_while_lines_wait_is_one_warning(tmp_path: pathlib.Path) -> None:
@@ -151,8 +155,13 @@ def test_the_launcher_records_attempts_notes_and_state(tmp_path: pathlib.Path) -
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
+            "FUSED_MIN_LEFT_SECONDS": "3600",
             "FUSED_POLL_SECONDS": "0.1",
             "FUSED_RELEASE_GRACE_SECONDS": "0",
+            "FUSED_REASSIGN": "0",
+            "FUSED_INBOX": "",
+            "FUSED_NOTE_FILE": "note",
+            "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
         },
         capture_output=True,
         text=True,
@@ -161,8 +170,99 @@ def test_the_launcher_records_attempts_notes_and_state(tmp_path: pathlib.Path) -
     )
     logs = tmp_path / "logs"
     problems, _ = fused_health.report(logs, [], [])
-    assert [p.text.split(":")[0] for p in problems] == ["broken"], problems
+    assert [p.text.split(":")[0] for p in problems if p.level == "FAIL"] == ["broken"], problems
     ends = {e["name"]: e for e in fused_health.read_events(logs) if e["event"] == "end"}
     assert ends["claim"]["note"] == "claimed" and ends["claim"]["status"] == "1"
     state = fused_health.read_state(logs)
     assert state.running == () and state.queued == ()
+
+
+def test_stale_state_with_work_is_a_failure(tmp_path: pathlib.Path) -> None:
+    """A launcher killed at its time limit left running work in a state.json nobody rewrites: that is a
+    FAIL, not an idle/stuck check quietly skipped and a clean exit."""
+    now = fused_health.stamp("2026-12-08T10:00:00Z")
+    running = (fused_health.Running("a", ("n1",), now - 1200, False),)
+    write_log(
+        tmp_path,
+        [start("09:40:00", "a", "901")],
+        {"t": now - 1200, "free": "", "queued": [], "running": [
+            {"name": "a", "nodes": "n1", "since": now - 1200, "server": False}
+        ]},
+    )
+    problems, summary = fused_health.report(tmp_path, [], [], now=now)
+    assert [p.level for p in problems if p.level == "FAIL"] == ["FAIL"], problems
+    assert "launcher died" in next(p for p in problems if p.level == "FAIL").text
+    assert len(running) == 1 and "free nodes" not in summary
+
+
+def test_queued_lines_with_no_running_line_are_a_warning(tmp_path: pathlib.Path) -> None:
+    now = fused_health.stamp("2026-12-08T10:00:00Z")
+    write_log(tmp_path, [], {"t": now, "free": "n1", "queued": ["a", "b"], "running": []})
+    problems, _ = fused_health.report(tmp_path, [], [], now=now)
+    assert not [p for p in problems if p.level == "FAIL"], problems
+    assert [p.text for p in problems if "queued with no running line" in p.text] == [
+        "state.json: 2 line(s) queued with no running line: the launcher is idle"
+    ]
+
+
+def test_degraded_check_inputs_are_warnings_naming_their_source(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """scontrol absent or silent, a missing database and a missing proxy log each say where the check could
+    not run, instead of letting the report claim health."""
+    monkeypatch.setattr(fused_health.shutil, "which", lambda _: None)
+    assert "scontrol unavailable" in fused_health.node_load_problems(["n1"], {})[0].text
+    monkeypatch.setattr(fused_health.shutil, "which", lambda _: "/usr/bin/scontrol")
+    assert "gave no CPULoad for n1" in fused_health.node_load_problems(["n1"], {})[0].text
+    missing = tmp_path / "missing.db"
+    assert str(missing) in fused_health.canon_problems([missing])[0].text
+    run = tmp_path / "exp" / "901"
+    run.mkdir(parents=True)
+    assert "no proxy logs" in fused_health.key_problems(fused_health.run_dirs([tmp_path], ["901"]))[0].text
+
+
+def test_corrupt_json_records_are_reported_not_raised(tmp_path: pathlib.Path) -> None:
+    """One torn event or state record must not crash the health check: the record is reported with its source
+    and the rest of the log is still read."""
+    write_log(tmp_path, [start("10:00:00", "a", "901")], {"t": 1, "free": "", "queued": [], "running": []})
+    with (tmp_path / "events.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write("{not json}\n")
+    (tmp_path / "state.json").write_text("{not json}\n", encoding="utf-8")
+    events, event_problems = fused_health.read_events_with_problems(tmp_path)
+    state, state_problems = fused_health.read_state_with_problems(tmp_path)
+    assert [event["event"] for event in events] == ["start"]
+    assert "events.jsonl:2" in event_problems[0].text and "unreadable event" in event_problems[0].text
+    assert state == fused_health.State()
+    assert "state.json" in state_problems[0].text
+    problems, _ = fused_health.report(tmp_path, [], [])
+    assert any("unreadable" in p.text for p in problems)
+
+
+def test_a_second_launchers_records_are_read_too(tmp_path: pathlib.Path) -> None:
+    """A launcher on freed nodes writes its own state/events: a health check that read only the main files
+    would miss its failed line."""
+    write_log(tmp_path, [event("10:00:00", "dropped", name="second-line", reason="too-wide")])
+    (tmp_path / "events.second.jsonl").write_text(
+        json.dumps(event("10:01:00", "dropped", name="second-line", reason="too-wide")) + "\n"
+    )
+    (tmp_path / "state.second.json").write_text(json.dumps({"t": 1, "free": "", "queued": [], "running": []}))
+    problems, _ = fused_health.report(tmp_path, [], [])
+    assert any(p.level == "FAIL" and "second-line" in p.text for p in problems), problems
+
+
+def test_stamps_honour_the_timezone_offset() -> None:
+    """date -Is writes an offset-bearing stamp while state.json uses epoch: parsing it as local time shifts
+    every duration by the launcher's timezone."""
+    assert fused_health.stamp("2026-12-08T10:00:00+01:00") == fused_health.stamp("2026-12-08T09:00:00Z")
+
+
+def test_the_missing_input_warnings_name_the_flags() -> None:
+    """The health CLI says that --runs-root and --db are required for the checks that read those sources."""
+    import inspect
+
+    from hpcagent_bench.cluster import fused_health as module
+
+    source = inspect.getsource(module.main)
+    assert "--runs-root" in source and "required for the key-log" in source
+    assert "--db" in source and "required for canon" in source
+

@@ -54,7 +54,7 @@ The weights must already be in `$HF_HOME/hub` (`helpers/scripts/cache_env.sh` se
 From a checkout on Beverin:
 
 ```bash
-PRESET=mi200 MODE=serve sbatch --partition=mi200 --gpus-per-node=8 --time=08:00:00 \
+PRESET=mi200 MODE=serve hpcagent-bench job submit --system beverin-mi200 --time 08:00:00 \
     containers/inference/serve-private.sbatch
 ```
 

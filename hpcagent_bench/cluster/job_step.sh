@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The ONE launch of an `hpcagent-bench <verb>` step from a job script (grade-under.sbatch, prepare.sbatch,
-# optimizer.sbatch). The scripts source it in the batch shell; it defines functions, nothing runs.
+# Launch helpers for `hpcagent-bench <verb>` job steps; sourced by job scripts, defines functions only.
 #
-# job_step_judge_edf <path>     the judge EDF (JUDGE_EDF) with this checkout mounted, written to <path> and removed
-#                               when the batch shell exits; every later step runs in it (JOB_STEP_EDF).
+# job_step_judge_edf <path>  judge EDF (JUDGE_EDF) with this checkout mounted and removed on shell exit.
 # job_step <srun-args> -- <argv>
 #                               one srun step running `python -m hpcagent_bench <argv>` in every task. A dead task takes
 #                               no other down (--kill-on-bad-exit=0) and an OOM kills only its victim (--oom-kill-step=0
@@ -16,29 +14,29 @@
 #                               stacks of threads the task does not own (native_call.thread_stack_reserve).
 #                               The interpreter is the image's in the judge EDF, else JOB_STEP_PYTHON
 #                               (default ${HPCAGENT_BENCH_PYTHON:-python3}). JOB_STEP_ENV holds the NAME=value pairs
-#                               a container step must be handed (its environment is sanitised).
+#                               a container step must be handed (its environment is sanitised), never a config key.
+#                               JOB_STEP_KEYS holds the dotted=value config keys the batch shell computed: they reach
+#                               the step through its run file (job_step_run_file), HPCAGENT_BENCH_RUN.
 # job_step_paths <flag>... -- <argv>
-#                               sets JOB_STEP_ARGS to <argv> with the value of every <flag> (`--flag value` or
-#                               `--flag=value`) made absolute: a container step starts in the image's workdir.
-# run_job_shards <argv>         `hpcagent-bench job --shard r --shards N --slot l <argv>` as its OWN step for every
-#                               task r of the allocation (SLURM_NTASKS), so one shard that runs the node out of
-#                               memory or dies cannot take a sibling down with it. Shard r runs where it would in
-#                               one N-task step: node r / tasks-per-node, GPU slot l = r % tasks-per-node, on the
-#                               first thread of the l-th block of SLURM_CPUS_PER_TASK cores (socket-major, the
-#                               --hint=nomultithread block an N-task step gives it). Returns the last failing
-#                               shard's status, 0 when every shard succeeded.
+#                             make the value of each named flag absolute in JOB_STEP_ARGS.
+# run_job_shards <argv>       one overlapping step per shard (SLURM_NTASKS) with its own node, GPU slot
+#                             and socket-major core mask; returns the last failing shard status.
 
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
 # SUBMITTER's core limit, so the floor has to be set here.
-ulimit -c 0
+ulimit -S -c 0  # soft core floor only; a judge-core setup can raise its own
+#: The checkout this file belongs to: its .cache holds the step run files, and every step's container mounts it.
+JOB_STEP_CHECKOUT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+# The batch shell freezes each step's run file with the host interpreter.
+. "${JOB_STEP_CHECKOUT}/helpers/scripts/host_python.sh"
 JOB_STEP_EDF=""
 JOB_STEP_ENV=()
+JOB_STEP_KEYS=()
 JOB_STEP_ARGS=()
 
-#: What every step task runs: the launch environment the OpenMP runtimes read once, then the verb. OMP_NUM_THREADS
-#: is one grading slot's width, the task's physical cores in its widest NUMA domain (one slot per domain,
-#: jobs.task_slots; jobs.slot_width counts the same): libgomp and OpenBLAS load with numpy and keep it, and every
-#: graded child narrows it to exactly its slot's cores, which it could not raise (native_call.check_loaded_team).
+#: Step task shell: raise stack to hard limit, derive OMP_NUM_THREADS from the widest NUMA domain
+#: (loaded once by numpy and kept by graded children), then exec the verb. Contains no single quotes
+#: because job_step passes it through bash -c.
 JOB_STEP_SCRIPT='ulimit -s "$(ulimit -H -s)"
 export PYTHONUNBUFFERED=1
 # HPCAGENT_BENCH_DACE_CHECKOUT: a dace checkout every DaCe column imports ahead of the image'"'"'s dace (a run on the
@@ -62,8 +60,7 @@ job_step_judge_edf() {
     mkdir -p "$(dirname "${out}")"
     edf_with_checkout "${JUDGE_EDF:?job_step_judge_edf: no JUDGE_EDF}" "${repo}" "${out}" || return 2
     judge_store >/dev/null
-    # The judge image's digest (disk_cache.image_key), as a run's judge exports it (run_cluster.sh): a race this job
-    # stores is keyed by it, and a judge would miss one keyed by the interpreter version instead.
+    # Judge image digest (disk_cache.image_key): race keys must match the run judge's.
     [[ -n "${HPCAGENT_BENCH_IMAGE_SHA:-}" ]] || export_image_sha "${JUDGE_EDF}"
     JOB_STEP_EDF="${out}"
     trap 'rm -f "${JOB_STEP_EDF}"' EXIT
@@ -90,13 +87,12 @@ job_step_paths() {
 
 job_step() {
     local -a srun_args=(--kill-on-bad-exit=0 --mem-bind=local)
-    # Slurm before 24.05 (ault's 20.11) rejects the option; there an OOM kills the step as slurm.conf says.
+    # Slurm before 24.05 rejects --oom-kill-step.
     [[ "$(srun --help 2>/dev/null)" == *--oom-kill-step* ]] && srun_args+=(--oom-kill-step=0)
     while (($#)) && [[ "$1" != -- ]]; do srun_args+=("$1"); shift; done
     shift
-    # A run of a fused allocation (HPCAGENT_BENCH_RUN_ID, launch_fused.sbatch) owns only its slice of the job's nodes,
-    # and srun places a step on any node of the job: a step that names none runs on the slice, a one-task step on its
-    # first node.
+    # A fused-allocation run owns only its node slice; srun would otherwise pick any job node. One-task
+    # steps use the slice's first node.
     if [[ -n "${HPCAGENT_BENCH_RUN_ID:-}" && " ${srun_args[*]} " != *" --nodelist="* ]]; then
         local slice="${SLURM_JOB_NODELIST:?job_step: no SLURM_JOB_NODELIST}"
         [[ " ${srun_args[*]} " != *" --ntasks=1 "* && " ${srun_args[*]} " != *" --nodes=1 "* ]] \
@@ -106,21 +102,41 @@ job_step() {
     local -a env_args=(-u OMP_THREAD_LIMIT)
     if [[ -n "${JOB_STEP_EDF}" ]]; then
         srun_args+=(--environment="${JOB_STEP_EDF}")
-        # The judge store's root (disk_cache.root): the same tree a run's judge reads.
+        # Forward the judge store root (disk_cache.root) and the image identity to the container.
         env_args+=(-u JOB_STEP_PYTHON ${FAST_SCRATCH:+FAST_SCRATCH="${FAST_SCRATCH}"}
             ${HPCAGENT_BENCH_IMAGE_SHA:+HPCAGENT_BENCH_IMAGE_SHA="${HPCAGENT_BENCH_IMAGE_SHA}"}
-            ${HPCAGENT_BENCH_CPF_PREMISES:+HPCAGENT_BENCH_CPF_PREMISES="${HPCAGENT_BENCH_CPF_PREMISES}"}
-            ${HPCAGENT_BENCH_CPF_DACE_COMMIT:+HPCAGENT_BENCH_CPF_DACE_COMMIT="${HPCAGENT_BENCH_CPF_DACE_COMMIT}"}
             ${HPCAGENT_BENCH_DACE_CHECKOUT:+HPCAGENT_BENCH_DACE_CHECKOUT="${HPCAGENT_BENCH_DACE_CHECKOUT}"})
     else
         env_args+=(JOB_STEP_PYTHON="${JOB_STEP_PYTHON:-${HPCAGENT_BENCH_PYTHON:-python3}}")
     fi
-    srun "${srun_args[@]}" env "${env_args[@]}" "${JOB_STEP_ENV[@]}" bash -c "${JOB_STEP_SCRIPT}" _ "$@"
+    local step_run
+    step_run="$(job_step_run_file "${JOB_STEP_KEYS[@]}")" || return 2
+    srun "${srun_args[@]}" env "${env_args[@]}" "${JOB_STEP_ENV[@]}" HPCAGENT_BENCH_RUN="${step_run}" \
+        bash -c "${JOB_STEP_SCRIPT}" job-step "$@"
+}
+
+# job_step_run_file <dotted=value>... -> the run file a step reads (hpcagent_bench.run_file): the assignments over
+# the batch shell's own run file (HPCAGENT_BENCH_RUN, else config.yaml), frozen under the checkout's .cache
+# (JOB_STEP_CHECKOUT).
+job_step_run_file() {
+    local dir="${JOB_STEP_CHECKOUT}/.cache/run"
+    mkdir -p -- "${dir}"
+    "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file derive \
+        --out "${dir}/step-${SLURM_JOB_ID:-local}-${RANDOM}${RANDOM}.json" \
+        ${HPCAGENT_BENCH_RUN:+--base "${HPCAGENT_BENCH_RUN}"} "$@"
+}
+
+# job_step_cpf_cache -> the CPF cache a step renders into: the job's run file's cpf.cache, else the site's
+# (helpers/scripts/cache_env.sh, through env.sh). A step gets it as cpf.cache in JOB_STEP_KEYS.
+job_step_cpf_cache() {
+    local cache
+    cache="$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file get cpf.cache ${HPCAGENT_BENCH_RUN:+"${HPCAGENT_BENCH_RUN}"})" \
+        || return 2
+    printf '%s\n' "${cache:-${HPCAGENT_BENCH_CPF_CACHE:?job_step_cpf_cache: source env.sh first}}"
 }
 
 job_step_core_mask() {
-    # job_step_core_mask <slot> <cores-per-slot> -> hex mask_cpu of the first thread of the slot-th block of
-    # <cores-per-slot> physical cores, the cores in socket-major order; fails when the node has too few.
+    # job_step_core_mask <slot> <cores-per-slot> -> hex mask_cpu of the first thread of each socket-major core block.
     lscpu -p=CPU,CORE,SOCKET | grep -v '^#' | sort -t, -k3,3n -k2,2n -k1,1n | awk -F, -v slot="$1" -v per="$2" '
         BEGIN { top = 0 }
         seen[$3 "," $2]++ { next }
@@ -143,7 +159,7 @@ run_job_shards() {
     local cpus="${SLURM_CPUS_PER_TASK:?run_job_shards: no --cpus-per-task: name the cores a shard grades on}"
     local -a nodes masks pids
     mapfile -t nodes < <(scontrol show hostnames "${SLURM_JOB_NODELIST:?run_job_shards: no SLURM_JOB_NODELIST}")
-    # mapfile cannot carry a scontrol failure out of the substitution: the list is empty instead.
+    # A failed scontrol leaves an empty list (mapfile hides its status).
     if (( ${#nodes[@]} == 0 || ntasks % ${#nodes[@]} != 0 )); then
         echo "run_job_shards: ${ntasks} tasks do not split evenly over ${#nodes[@]} nodes" >&2
         return 2
@@ -155,15 +171,15 @@ run_job_shards() {
             return 2
         }
     done
-    # The task reads its core count from SLURM_CPUS_PER_TASK (jobs.bind_task), which the step below sets to the node.
+    # jobs.bind_task reads the shard core count from SLURM_CPUS_PER_TASK.
     local -a step_env=("${JOB_STEP_ENV[@]}" SLURM_CPUS_PER_TASK="${cpus}")
-    # A step asks for the cores the node's shards use, never SLURM_CPUS_ON_NODE: that counts SMT siblings (192 on a
-    # 96-core mi300 node), more than the job's --cpus-per-task, and srun warns the step "may never run".
+    # Request the cores the shards use, not SLURM_CPUS_ON_NODE (which counts SMT siblings and exceeds
+    # the job's --cpus-per-task).
     local step_cpus=$(( per_node * cpus ))
     for (( shard = 0; shard < ntasks; shard++ )); do
         slot=$(( shard % per_node ))
-        # --overlap over the node's CPUs: the shards' steps share the job's GPUs, memory and cpuset as the tasks of
-        # one step did, and the mask keeps their cores apart (srun refuses a --cpu-bind beside the job's --hint).
+        # --overlap shares the job's GPUs/memory/cpuset across shard steps; the mask keeps cores apart
+        # (srun refuses --cpu-bind beside the job's --hint).
         (
             unset SLURM_HINT
             JOB_STEP_ENV=("${step_env[@]}")

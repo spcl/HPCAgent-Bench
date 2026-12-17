@@ -1,20 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The shipped arithmetic header: same text the emitter inlines, but standalone.
-
-``arith_header_source(lang)`` hands out the helpers an emitted kernel compiles against so a
-hand-written kernel can have them too -- either by ``#include``ing the file
-:func:`write_arith_header` drops next to the source, or by pasting the string. The point is that
-the idiomatic spelling is always available and always means the numpy thing: ``min`` / ``max``
-propagate NaN (libm's ``fmin`` / ``fmax`` suppress it), ``python_mod`` takes the sign of the
-divisor, and ``int_floor`` / ``int_ceil`` round toward -inf / +inf for both signs -- which is why
-those two keep an explicit name: no C or C++ operator spells them, and ``/`` truncating toward
-zero is silently wrong for a negative operand rather than loudly wrong.
-
-These tests check the claims that make it shippable: it compiles ALONE (its own system includes),
-it survives a double include, and it is byte-identical to what the emitter inlines -- so an agent
-that includes it cannot be compiling against different semantics than the graded reference.
-"""
+"""The shipped arithmetic header: same text the emitter inlines, but standalone."""
 
 import pathlib
 from subprocess import CompletedProcess
@@ -35,10 +21,7 @@ PAIRS = [(7, 2), (-7, 2), (7, -2), (-7, -2), (8, 4), (-8, 4), (0, 5)]
 
 
 def driver(header: str) -> str:
-    """Print int_floor / int_ceil / python_mod per pair, then the NaN-propagating min/max.
-
-    The header is included TWICE: a shipped header that breaks on re-inclusion is unusable from
-    a kernel that pulls in two of our headers."""
+    """Print int_floor / int_ceil / python_mod per pair, then the NaN-propagating min/max."""
     lines = [f'#include "{header}"', f'#include "{header}"', "#include <stdio.h>", "int main(void) {"]
     for a, b in PAIRS:
         lines.append(f'    printf("%lld\\n", (long long)int_floor((int64_t){a}, (int64_t){b}));')
@@ -97,15 +80,12 @@ def test_header_is_guarded_and_written_under_its_documented_name(tmp_path: pathl
     assert text == arith_header_source("c")
 
 
-#: GNU-only spellings. Reserved identifiers, so `-std=c23 -pedantic-errors` does NOT reject them
-#: (verified on gcc 15 and clang 21) -- nothing but this test keeps them out of the C prelude.
+#: GNU-only spellings.
 GNU_SPELLINGS = ("__builtin_", "__real__", "__imag__", "__restrict__", "__attribute__", "__typeof__")
 
 
 def test_c_header_uses_no_gnu_only_spellings() -> None:
-    """The C prelude is standard C23. It includes ``<complex.h>``, so the conjugate helper is
-    ``conj``, not ``__builtin_complex(__real__ z, -__imag__ z)``, which is portable to exactly gcc
-    and clang."""
+    """The C prelude is standard C23."""
     src = arith_header_source("c")
     found = [name for name in GNU_SPELLINGS if name in src]
     assert not found, f"GNU-only spellings in the C prelude: {found}"

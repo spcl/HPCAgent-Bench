@@ -82,6 +82,7 @@ __all__ = [
     "inner_spec",
     "is_integer_expr",
     "iter_extent_of",
+    "matmul_call_extent",
     "matmul_extent",
     "method_extent",
     "method_reshape_extent",
@@ -125,13 +126,9 @@ type ShapeTable = Mapping[str, Sequence[str]]
 
 
 def operand_token_shape(node: ast.expr, shape_table: ShapeTable) -> tuple[str, ...] | None:
-    """Residual shape TOKENS (not AST nodes -- stays consistent with the shape
-    table) of an einsum/contraction operand. Bare ``Name(A)`` -> A's declared
-    shape. Anything else (a Subscript slice/index chain, a matmul, a
-    shape-preserving call...) routes through the general ``iter_extent_of``
-    sizer, which already knows a partial slice's actual bound (``a[k:k+H]``
-    -> ``H``, not the base axis's full extent) alongside every other form it
-    resolves. ``None`` if unresolvable."""
+    """Residual shape tokens of a contraction operand: bare Name -> declared shape; else via
+    ``iter_extent_of``. ``None`` when unresolvable.
+    """
     nm = name_id(node)
     if nm:
         named = shape_table.get(nm)
@@ -141,19 +138,13 @@ def operand_token_shape(node: ast.expr, shape_table: ShapeTable) -> tuple[str, .
 
 
 def chained_base_shape(node: ast.expr, shape_table: ShapeTable) -> tuple[str, ...] | None:
-    """Residual token-shape of a SCALAR-chained subscript base ``A[i, j][...]``,
-    when every inner index is a single-axis scalar (int Constant / bare Name):
-    numpy combined-basic-indexing drops one leading axis per scalar, e.g.
-    ``psi_frag[f]`` on ``(F, X, Y, Z, K)`` -> ``(X, Y, Z, K)``. Lets
-    :func:`iter_extent_of` size a chained access like ``psi_frag[f][..., 0]``
-    whose base isn't yet flattened to a single Name subscript. ``None`` for a
-    non-Name base or a Slice/Ellipsis/newaxis inner index."""
+    """Residual token-shape of a scalar-chained subscript base ``A[i, j][...]`` (numpy drops one
+    leading axis per scalar). ``None`` for non-Name base or Slice/Ellipsis/newaxis inner index.
+    """
     if not (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)):
         return None
-    # A bare Name axis is scalar ONLY when it is not a known array: ``x[aj]`` with aj an index
-    # ARRAY is a gather, which KEEPS the axis (broadcast to aj's shape) instead of dropping it.
-    # Treating it as a scalar shortened the residual shape, and an outer subscript
-    # (``x[aj][:, None, :, :]``) then ran off the end and gave up on the whole extent.
+    # A bare Name axis is scalar only when not a known array: an index-array name gathers
+    # and keeps the axis.
     for axis in slice_axes(node):
         if not is_scalar_axis(axis):
             return None
@@ -176,10 +167,8 @@ def contraction_result_extent(expr: ast.Call, shape_table: ShapeTable) -> tuple[
             return None
         operand_nodes = expr.args[1:]
     else:
-        # tensordot / inner: build the equivalent spec from operand ranks. Operands need not be
-        # bare Names -- ``operand_token_shape`` resolves a slice/index-chain's residual rank too
-        # (conv2d's tensordot contracts a sliced 4-D input against a partially-indexed
-        # ``weights[ki, kj]``).
+        # tensordot/inner: build the equivalent spec from operand ranks; operands need not be
+        # bare Names (``operand_token_shape`` resolves slices/index chains).
         a, b = expr.args[0], expr.args[1]
         shape_a, shape_b = operand_token_shape(a, shape_table), operand_token_shape(b, shape_table)
         if not shape_a or not shape_b:
@@ -210,11 +199,8 @@ def contraction_result_extent(expr: ast.Call, shape_table: ShapeTable) -> tuple[
 
 
 def concat_extent(attr: str, expr: ast.Call, shape_table: ShapeTable) -> tuple[ast.expr, ...] | None:
-    """Extent of a concatenation call, or ``None`` when the operands do not agree on one.
-
-    Every operand must size, share a rank, and agree on every axis but the joined one, whose
-    extents are summed. Anything else -- a mixed rank, an unresolved operand, an axis numpy would
-    broadcast -- returns ``None`` rather than a shape that is merely plausible.
+    """Concatenation extent: every operand sized, same rank, agreeing on non-joined axes; joined
+    axis extents summed; else ``None``.
     """
     operands = (
         list(expr.args[0].elts)
@@ -255,11 +241,7 @@ def concat_extent(attr: str, expr: ast.Call, shape_table: ShapeTable) -> tuple[a
 
 
 def sum_width_tokens(tokens: Sequence[str]) -> str:
-    """The concatenated width of ``tokens``, folded when every one of them is a literal.
-
-    ``"3"``, not ``"1+1+1"``: this token becomes a stride in the emitted index arithmetic, and the
-    same buffer is sized through a second path that folds. One buffer spelled two ways reads as two.
-    """
+    """Concatenated width of ``tokens``, folded to a literal when all literal (so stride and allocation spell it identically)."""
     values = [int(tok) for tok in tokens if str(tok).lstrip("-").isdigit()]
     return str(sum(values)) if len(values) == len(tokens) else "+".join(str(tok) for tok in tokens)
 
@@ -273,11 +255,9 @@ UNHANDLED = NotImplemented
 
 
 def iter_extent_of(expr: ast.expr, shape_table: ShapeTable) -> Extent | None:
-    """Iteration extent of an array-valued expression. ``Name(A)`` -> A's full
-    shape; ``Subscript(A, axes)`` -> upper-minus-lower per Slice axis in order
-    (non-Slice axes are scalar, contribute nothing); negative slice bounds
-    resolve against the operand's declared shape. ``None`` for unsupported
-    forms -- caller falls through to ``NotImplementedError``.
+    """Iteration extent of an array-valued expression: Name -> full shape; Subscript -> upper-minus-
+    lower per Slice axis (negative bounds resolved against declared shape); ``None`` for unsupported
+    forms.
     """
     sizer = EXPR_EXTENT.get(type(expr))
     return None if sizer is None else sizer(expr, shape_table)
@@ -290,26 +270,16 @@ def name_extent(expr: ast.Name, shape_table: ShapeTable) -> Extent | None:
 
 
 def binop_extent(expr: ast.BinOp, shape_table: ShapeTable) -> Extent | None:
-    """``@`` contracts (:func:`matmul_extent`); every other operator broadcasts its operands axis by
-    axis, aligned from the right, picking the non-1 axis at each position (numpy rules): ``A + b``
-    with A:(N, M), b:(M,) -> (N, M); ``X + Y[:, None]`` with X:(M,), Y[:, None]:(N, 1) -> (N, M)."""
+    """``@`` contracts via :func:`matmul_extent`; other operators broadcast right-aligned axis by axis picking the non-1 extent."""
     if isinstance(expr.op, ast.MatMult):
         return matmul_extent(expr, shape_table)
     return broadcast_children([expr.left, expr.right], shape_table)
 
 
 def matmul_extent(expr: ast.BinOp, shape_table: ShapeTable) -> Extent | None:
-    """numpy ``@`` treats the last two axes as the matrix; leading axes are batched and broadcast::
-
-    1-D @ 1-D                  -> scalar (None)
-    2-D @ 1-D                  -> (M,)
-    1-D @ 2-D                  -> (N,)
-    2-D @ 2-D                  -> (M, N)
-    (..., M, K) @ (..., K, N)  -> (..., M, N)  (batched)
-    (..., M, K) @ (K, N)       -> (..., M, N)  (broadcast 2-D rhs)
-    (M, K) @ (..., K, N)       -> (..., M, N)  (broadcast 2-D lhs)
-    (K,) @ (..., K, N)         -> (..., N)
-    (..., M, K) @ (K,)         -> (..., M)
+    """numpy ``@`` result extent: leading axes batched/broadcast, trailing two as matrix
+    (1-D @ 1-D -> scalar; 1-D @ 2-D -> (N,); 2-D @ 1-D -> (M,); batched combinations preserve
+    batch dims).
     """
     l_ext = iter_extent_of(expr.left, shape_table)
     r_ext = iter_extent_of(expr.right, shape_table)
@@ -387,10 +357,8 @@ def call_extent(expr: ast.Call, shape_table: ShapeTable) -> Extent | None:
         sized = np_call_extent(attr, expr, shape_table)
         if sized is not UNHANDLED:
             return sized
-    # A BINARY ufunc BROADCASTS its operands; the first-arg rule below is only right when one
-    # operand carries the whole extent. ``np.equal(a[:, None, :], b[:, :, None])`` -- what the
-    # frontend rewrites ``a[:, None, :] == b[:, :, None]`` into -- is (N, F, F), not the left
-    # side's (N, 1, F), the same answer the Compare spelling gives.
+    # Binary ufuncs broadcast operands; the first-arg rule is only right when one operand
+    # carries the whole extent.
     if isinstance(expr.func, ast.Attribute) and expr.func.attr in BROADCASTING_UFUNCS and len(expr.args) >= 2:
         ext = broadcast_children(list(expr.args), shape_table)
         if ext is not None:
@@ -405,10 +373,9 @@ def call_extent(expr: ast.Call, shape_table: ShapeTable) -> Extent | None:
 
 
 def fft_extent(fft: str, expr: ast.Call, shape_table: ShapeTable) -> Extent | None:
-    """``np.fft.*`` is a two-level attribute (``func.value`` is ``np.fft``). ``fftfreq(n)`` builds a
-    length-n 1-D array; complex transforms/shifts are shape-preserving. REAL-FFT variants change the
-    transformed axis length (``rfftfreq(n)`` -> ``n//2+1``; ``rfftn``/``irfftn`` resize the last
-    axis) and are NOT sized here -- None rather than a wrong extent."""
+    """``np.fft.*`` extent: ``fftfreq(n)`` length n; complex transforms/shifts shape-preserving;
+    real-FFT resizing variants return ``None``.
+    """
     if fft == "fftfreq" and expr.args:
         return (copy.deepcopy(expr.args[0]),)
     if fft in ("fftn", "ifftn", "fft", "ifft", "fft2", "ifft2", "fftshift", "ifftshift") and expr.args:
@@ -417,9 +384,7 @@ def fft_extent(fft: str, expr: ast.Call, shape_table: ShapeTable) -> Extent | No
 
 
 def reshape_target(elts: list[ast.expr], source: ast.expr, shape_table: ShapeTable) -> Extent | None:
-    """``elts`` with a single ``-1`` placeholder resolved to ``total_source_size / product(other
-    target dims)`` (``/`` renders as integer division in C/Fortran for int dims; ``//`` is not valid
-    C when the token is emitted). More than one ``-1`` is ambiguous: None."""
+    """``elts`` with a single ``-1`` resolved to ``total_source_size / product(other dims)`` (``/`` renders integer division); multiple ``-1`` -> None."""
     neg1 = [i for i, e in enumerate(elts) if const_int(e) == -1]
     if len(neg1) == 1:
         base = iter_extent_of(source, shape_table)
@@ -485,12 +450,9 @@ def tensordot_spec(a_axes: Sequence[int], b_axes: Sequence[int], rank_a: int, ra
 
 
 def reduction_extent(expr: ast.Call, shape_table: ShapeTable, *, method_form: bool) -> Extent | None:
-    """Axis-aware reduction: ``np.sum(operand, axis=k)`` -> operand's extent with axis k removed
-    (size 1 if keepdims); axis=None collapses to a scalar (None).
-
-    The METHOD spelling carries its operand in the RECEIVER, not in ``args[0]``; ``m.any(axis=-1)``
-    must size exactly as ``np.any(m, axis=-1)`` does. ``read_axis_keepdims`` reads the axis from
-    positional slot 1, so the method's args are shifted by one into the vocabulary it expects."""
+    """Axis-aware reduction extent: operand extent with axis k removed (size 1 if keepdims);
+    axis=None -> scalar. Handles method spelling by reading receiver as operand.
+    """
     red_args = ([callee_attribute(expr).value, *expr.args]) if method_form else list(expr.args)
     if not red_args:
         return None
@@ -504,9 +466,7 @@ def reduction_extent(expr: ast.Call, shape_table: ShapeTable, *, method_form: bo
 
 
 def method_extent(method: str, expr: ast.Call, shape_table: ShapeTable) -> CallSize:
-    """Method spelling of a shape op: the receiver IS the operand, so ``rho.copy()`` says what
-    ``np.copy(rho)`` says and is routed to that sizer once, here. ``astype`` and ``flatten`` have no
-    numpy function twin and answer directly. :data:`UNHANDLED` for any other method."""
+    """Method spelling of a shape op: receiver is the operand, routed like the function form; astype/flatten answer directly; :data:`UNHANDLED` otherwise."""
     if method == "astype":
         return iter_extent_of(callee_attribute(expr).value, shape_table)  # dtype only, never the shape
     if method in ("ravel", "flatten"):
@@ -571,10 +531,9 @@ def second_operand_extent(attr: str, expr: ast.Call, shape_table: ShapeTable) ->
 
 
 def constructor_extent(attr: str, expr: ast.Call, shape_table: ShapeTable) -> CallSize:
-    """An array CONSTRUCTOR states its extent in its shape argument -- read directly, since an inline
-    constructor (never assigned to a Name) is never sized by the harvest. ``*_like`` takes an array,
-    not a shape: it mirrors that operand's extent. ``np.full`` is sized here but is not a zeros
-    alias: it carries a fill VALUE the alias rewriter would drop."""
+    """Array constructor extent read directly from its shape argument (inline constructors bypass
+    harvest); ``*_like`` mirrors operand; ``np.full`` is not a zeros alias (carries a fill value).
+    """
     if not expr.args:
         return UNHANDLED
     if attr.endswith("_like"):
@@ -626,6 +585,14 @@ def swapaxes_extent(attr: str, expr: ast.Call, shape_table: ShapeTable) -> CallS
     out = list(base)
     out[i], out[j] = out[j], out[i]
     return tuple(out)
+
+
+def matmul_call_extent(attr: str, expr: ast.Call, shape_table: ShapeTable) -> CallSize:
+    """``np.matmul(a, b)`` is ``a @ b``. Unsized it fell to the elementwise rule, which answers with the first
+    operand's extent: ``np.matmul(q, k^T)`` over (B, H, S, E) came out (B, H, S, E) instead of (B, H, S, S)."""
+    if len(expr.args) != 2 or expr.keywords:
+        return UNHANDLED
+    return matmul_extent(ast.BinOp(left=expr.args[0], op=ast.MatMult(), right=expr.args[1]), shape_table)
 
 
 def moveaxis_extent(attr: str, expr: ast.Call, shape_table: ShapeTable) -> CallSize:
@@ -809,11 +776,10 @@ def stack_extent(attr: str, expr: ast.Call, shape_table: ShapeTable) -> CallSize
 
 
 def subscript_extent(expr: ast.Subscript, shape_table: ShapeTable) -> Extent | None:
-    """One result axis per Slice (its element count), per newaxis (1) and per Ellipsis-covered source
-    axis; scalar axes consume a source axis and contribute nothing. Several integer-ARRAY indices
-    broadcast into ONE group of result axes at the first one's position (numpy advanced indexing:
-    ``u2[q, r, s]`` with q/r/s all (J,) is (J,), not (J, J, J)). Omitted trailing axes keep their full
-    extent."""
+    """One result axis per Slice/newaxis/Ellipsis-covered axis; scalar axes contribute none; several
+    integer-array indices broadcast into one group at the first's position; omitted trailing
+    axes keep full extent.
+    """
     shape = subscript_base_shape(expr, shape_table)
     axes = slice_axes(expr)
     ext: list[ast.expr] = []
@@ -872,10 +838,7 @@ def ellipsis_extent(shape: tuple[str, ...] | None, src_axis: int, n_consumers: i
 
 
 def subscript_base_shape(expr: ast.Subscript, shape_table: ShapeTable) -> tuple[str, ...] | None:
-    """The shape the subscript's axes index: a Name's table entry; a chained scalar-indexed base
-    ``A[i, j][outer]``'s residual shape; else any sized base, such as a CALL result indexed
-    directly (``np.expand_dims(np.take(x, 0, axis=k), axis=k)`` after the frontend rewrites
-    expand_dims to a newaxis index)."""
+    """Shape the subscript axes index: Name table entry, chained scalar-indexed base residual, or any sized base (e.g. a Call result)."""
     name = name_id(expr.value)
     if name:
         named = shape_table.get(name)
@@ -900,10 +863,9 @@ def index_array_extent(ax: ast.expr, shape_table: ShapeTable) -> Extent | None:
 
 
 def slice_count(ax: ast.Slice, axis_len: ast.expr | None) -> ast.expr | None:
-    """Element count of slice ``ax`` over an axis of length ``axis_len``: ``hi - lo`` (simplified), or
-    ``ceil((hi - lo) / |k|)`` for a stride k (``== len(range(lo, hi, k))``). None when a bound does
-    not resolve, and for a BOUNDED reverse slice (``a[lo::-1]`` / ``a[:hi:-1]``): numpy flips the
-    bound defaults under a negative step, so ``hi - lo`` is not its element count."""
+    """Element count of slice ``ax`` over length ``axis_len``: ``hi - lo`` or ``ceil((hi-lo)/|k|)``
+    for stride k; None when unresolvable or for a bounded reverse slice (numpy flips defaults).
+    """
     lo = resolve_negative(ax.lower, axis_len) if ax.lower is not None else const_(0)
     hi = resolve_negative(ax.upper, axis_len) if ax.upper is not None else axis_len
     if hi is None or lo is None:
@@ -976,6 +938,7 @@ NP_CALL_EXTENT: dict[str, Callable[[str, ast.Call, ShapeTable], CallSize]] = {
     "reshape": reshape_call_extent,
     "transpose": transpose_extent,
     "swapaxes": swapaxes_extent,
+    "matmul": matmul_call_extent,
     "moveaxis": moveaxis_extent,
     "expand_dims": expand_dims_extent,
     "squeeze": squeeze_extent,
@@ -1000,28 +963,16 @@ NP_CALL_EXTENT: dict[str, Callable[[str, ast.Call, ShapeTable], CallSize]] = {
 
 
 def broadcast_extents(l_ext: tuple[ast.expr, ...], r_ext: tuple[ast.expr, ...]) -> tuple[ast.expr, ...]:
-    """Numpy broadcasting on two extent tuples: align from the right, pad the
-    shorter on the left with implicit 1. Per aligned axis, a literal ``1``
-    stretches to the other side; otherwise the left side wins (shape mismatches
-    surface later, at scalarise time)."""
+    """Numpy broadcasting on two extent tuples: right-align, pad shorter left with 1; literal 1 stretches to the other side else left wins."""
     rank = max(len(l_ext), len(r_ext))
     l_pad = (const_(1),) * (rank - len(l_ext)) + l_ext
     r_pad = (const_(1),) * (rank - len(r_ext)) + r_ext
     out: list[ast.expr] = []
     for left, right in zip(l_pad, r_pad, strict=False):
-        # A size-1 axis on either side stretches to the other's extent -- a size-1
-        # RIGHT axis must yield the LEFT extent, not silently keep the (already
-        # equal) left, so ``B(N, M) * a(N, 1)`` broadcasts to ``M`` rather than
-        # dropping it.
-        if extent_is_one(left):
-            out.append(right)
-        elif extent_is_one(right):
-            out.append(left)
-        else:
-            # Equal extents keep either; a genuine runtime-1 mismatch can't resolve
-            # statically, so take the left (the scalarizer indexes each operand by
-            # its own shape, so a per-operand size-1 axis still reads with a 0).
-            out.append(left)
+        # A size-1 left axis stretches to the right extent; otherwise keep left (a size-1 right
+        # axis yields left, equal extents keep either, and a runtime-1 mismatch takes left: the
+        # scalarizer indexes each operand by its own shape, so a size-1 axis still reads with 0).
+        out.append(right if extent_is_one(left) else left)
     return tuple(out)
 
 
@@ -1039,23 +990,16 @@ def extent_is_one(node: ast.expr) -> bool:
 
 
 def extent_is_scalar(ext: tuple[ast.expr, ...] | None) -> bool:
-    """True when a broadcast extent is entirely size-1: such a value is a SCALAR
-    in numpyto's model, not a ``T t[1]`` array (e.g. ``t = (a[i] > x)`` with ``x``
-    shape ``(1,)``). Misregistering it as an array desyncs scalar uses (``t = 0``,
-    ``if t``) from the array-style ``memset``/``t[__w0] = ...`` writes the extent
-    would drive -- doesn't compile. Rank-0 (empty tuple) is already scalar."""
+    """True when a broadcast extent is all size-1: numpyto models this as a scalar, not a size-1
+    array (registering it as an array desyncs scalar uses from array-style stores).
+    """
     return ext is not None and all(extent_is_one(e) for e in ext)
 
 
 def is_integer_expr(node: ast.AST, local_dtypes: dict[str, str], array_names: AbstractSet[str] = frozenset()) -> bool:
-    """Best-effort: does ``node`` evaluate to an integer? Recognises int Constants,
-    Names tagged integer in ``local_dtypes``, and ``+ - * % //`` over integer
-    operands.
-
-    An ARRAY Name (in ``array_names``) counts as integer only when
-    ``local_dtypes`` explicitly tags it int -- untagged arrays default to float.
-    A non-array Name (loop iter/shape symbol) is integer by default, so
-    ``j % nx`` (j int-tagged, nx a symbol) stays integer."""
+    """Best-effort integer test: int Constants, names tagged integer in ``local_dtypes``, and
+    ``+ - * % //`` over integers. Untagged non-array names are integer; untagged arrays float.
+    """
     if isinstance(node, ast.Constant):
         return isinstance(node.value, int) and not isinstance(node.value, bool)
     if isinstance(node, ast.Name):
@@ -1091,14 +1035,9 @@ def as_float64(node: ast.expr) -> ast.expr:
 
 
 def provably_integer(node: ast.expr, local_dtypes: dict[str, str]) -> bool:
-    """True when ``node``'s VALUE is certainly integer: an int Constant, or a Name /
-    element-of-Name tagged with an integer dtype.
-
-    Deliberately stricter than :func:`is_integer_expr`, which reads an UNTAGGED
-    non-array Name as integer -- right when classifying size symbols, wrong here:
-    a ufunc operand that is merely untagged (an undeclared float scalar, a float
-    array) must not be taken for an integer, because that decides whether the
-    result dtype is integral."""
+    """True when ``node``'s value is certainly integer (int Constant, or Name/element tagged
+    integer). Stricter than :func:`is_integer_expr`: untagged names are not assumed integer.
+    """
     if isinstance(node, ast.Constant):
         return isinstance(node.value, int) and not isinstance(node.value, bool)
     if isinstance(node, ast.Name):
@@ -1117,15 +1056,11 @@ def all_integer_operands(args: Sequence[ast.expr], local_dtypes: dict[str, str] 
     return all(provably_integer(a, local_dtypes) for a in args)
 
 
-#: Elementwise ufuncs whose numpy result dtype is the PROMOTED OPERAND dtype, so an
-#: all-integer call returns an integer array. Their hoisted temp must be declared
-#: integer, not the double default: a double temp rounds every value above 2**53
-#: (``np.power(3, 39)`` came back 11 short). ``divide`` is NOT here -- it always
-#: returns float, and its cast is applied in :func:`expand_divide`.
-#: numpy ufuncs whose result extent is the BROADCAST of their operands, not the first one's. Only
-#: functions whose every argument is an OPERAND belong here: a call whose second positional slot is
-#: an axis, a shape or a tolerance must keep the first-arg rule, or that slot's extent would be
-#: folded into the result.
+#: Elementwise ufuncs whose numpy result dtype is the promoted operand dtype (an
+#: all-integer call returns integer; its temp must not default to double, which rounds
+#: above 2**53). ``divide`` is excluded (always float).
+#: numpy ufuncs whose result extent is the broadcast of their operands; only functions
+#: whose every argument is an operand belong here (axis/shape/tolerance slots excluded).
 BROADCASTING_UFUNCS: set[str] = {
     "add",
     "subtract",
@@ -1207,12 +1142,9 @@ def sliced_index_rank(axes: Sequence[ast.expr]) -> int | None:
 
 
 def advanced_index_rank(expr: ast.expr, shape_table: ShapeTable) -> int | None:
-    """Broadcast rank of an advanced-index EXPRESSION used as one axis of an outer
-    gather, or ``None`` if ``expr`` isn't one: a Subscript on a known array with
-    >=1 Slice axis, possibly wrapped in arithmetic (ICON's ``edge_idx[:, :, 0] -
-    1``). Rank = number of Slice axes. Lets the SliceFusion RHS scalarizer
-    recognise ``w[idx[:, :, 0] - 1, jk, blk[:, :, 0] - 1]`` as an advanced-index
-    group, not a plain scalar axis."""
+    """Broadcast rank of an advanced-index expression (Subscript on a known array with >=1 Slice
+    axis, possibly under arithmetic), or ``None``; rank = number of Slice axes.
+    """
     if isinstance(expr, ast.Subscript):
         name = name_id(expr.value)
         if name and shape_table.get(name):
@@ -1249,13 +1181,8 @@ def ctor_fill_element(expr: ast.Call) -> ast.expr | None:
 
 
 def span_multiple_of(span: ast.expr, step: ast.expr) -> ast.expr | None:
-    """The other factor when ``span`` is syntactically ``<expr> * step``, else ``None``.
-
-    ``ceil(A * s / s) == A`` exactly, for every positive ``s``, so a strided slice whose span is a
-    multiple of its stride has a plain extent. The pooling kernels slice
-    ``padded[kz:kz + out * stride:stride]``; unfolded that extent reads
-    ``(out * stride + stride - 1) // stride`` -- the same number as ``out``, spelled so that no
-    token comparison can see it.
+    """The other factor when ``span`` is syntactically ``<expr> * step``, else ``None``, so
+    ``ceil(A*s/s)`` folds to ``A`` and equal strided extents compare equal.
     """
     if not (isinstance(span, ast.BinOp) and isinstance(span.op, ast.Mult)):
         return None
@@ -1269,21 +1196,15 @@ def span_multiple_of(span: ast.expr, step: ast.expr) -> ast.expr | None:
 def concat_operands_axis(
     args: Sequence[ast.expr], kwargs: list[ast.keyword] | None, shape_table: ShapeTable
 ) -> tuple[list[str | None], list[tuple[str, ...]], int]:
-    """Shared parse for ``np.concatenate`` / ``np.stack``-style calls: return
-    ``(names, shapes, axis)``. The sequence is the first positional arg (a
-    tuple/list of array Names); ``axis`` is a keyword or the 2nd positional
-    (default 0, normalised against the operand rank)."""
+    """Shared parse for concatenate/stack calls: ``(names, shapes, axis)``, sequence first positional arg, axis keyword or 2nd positional (default 0, normalised)."""
     kwargs = kwargs or []
     if not args:
         raise NotImplementedError("np.concatenate needs a sequence arg")
     seq = args[0]
     if not isinstance(seq, (ast.Tuple, ast.List)):
         raise NotImplementedError("np.concatenate: sequence must be a tuple/list")
-    # ``axis`` may be a plain or negated literal (``axis=-1`` parses as
-    # ``UnaryOp(USub, Constant(1))``, not ``Constant(-1)``); ``const_int``
-    # accepts both, and the ``axis < 0`` fixup below resolves it mod rank.
-    # ``axis=None`` is not "no axis": numpy FLATTENS every operand and concatenates the results,
-    # which is a different output rank. Refuse rather than fall through to the axis-0 default.
+    # ``axis`` may be a literal or negated literal (``const_int`` accepts both). ``axis=None``
+    # flattens and concatenates (different rank), not axis 0: refuse instead of defaulting.
     axis_node = kwarg_or_pos(args, kwargs, 1, "axis")
     if isinstance(axis_node, ast.Constant) and axis_node.value is None:
         raise NotImplementedError("np.concatenate(axis=None) flattens every operand first; not lowered")
@@ -1298,11 +1219,8 @@ def concat_operands_axis(
             names.append(op.id)
             shapes.append(tuple(s))
             continue
-        # A non-Name operand -- dwt2d's rotate ``np.concatenate((e[:, 1:], e[:,
-        # 0:1]), axis=1)`` -- still has a resolvable EXTENT, all the shape rule
-        # needs. The expander materialises such operands into Names before
-        # calling this, so ``names`` stays complete; reject a leftover None
-        # rather than emit a nameless read.
+        # A non-Name operand (``np.concatenate((e[:, 1:], e[:, 0:1]), axis=1)``) still has a
+        # resolvable extent; the expander materialises operands to Names first, so reject a leftover None.
         ext = iter_extent_of(op, shape_table)
         if ext is None:
             raise NotImplementedError("np.concatenate: operand must be a Name")

@@ -1,6 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The prompt's template sources: the jinja2 environment and its recording loader, the skill pages, and the tool and build-family fragments a setup offers."""
+"""The prompt's template sources: the jinja2 environment and its recording loader, the skill pages, and the tool and
+build-family fragments a setup offers.
+"""
 
 import dataclasses
 import os
@@ -89,12 +91,10 @@ SOURCE_MARKER = "# Generated from: "
 
 
 class RecordingLoader(jinja2.ChoiceLoader):
-    """A ChoiceLoader that records which file each template resolved to and, with ``annotate``, prefixes each
-    source with :data:`SOURCE_MARKER`.
-
-    ``blocks`` (the task prompt's overlays, :class:`~hpcagent_bench.harness.prompt_sections.TaskBlocks`) turn a
-    section off, replace its text, and add blocks before and after it; every include goes through :meth:`get_source`,
-    so a section is changed wherever it is included."""
+    """ChoiceLoader recording which file each template resolved to and, with ``annotate``, prefixing sources with
+    :data:`SOURCE_MARKER`. ``blocks`` (:class:`prompt_sections.TaskBlocks`) disable, replace, and insert blocks around
+    sections; every include uses :meth:`get_source`.
+    """
 
     def __init__(
         self,
@@ -156,8 +156,9 @@ class RecordingLoader(jinja2.ChoiceLoader):
 
 
 def prompt_env(prompt_config: "PromptConfig | None" = None) -> jinja2.Environment:
-    """Jinja environment for the prompt templates: the built-in ``prompts/``, then ``paths.PACKAGE`` (for
-    ``tools/<name>.md``), then the plugins; ``StrictUndefined`` fails on a missing variable."""
+    """Jinja environment for prompt templates: built-in ``prompts/``, then ``paths.PACKAGE`` (for ``tools/<name>.md``),
+    then plugins; ``StrictUndefined`` fails on missing variables.
+    """
     if prompt_config is None:
         prompt_config = PromptConfig.from_config()
     loaders = [jinja2.FileSystemLoader(str(paths.PROMPTS_DIR))]
@@ -253,8 +254,9 @@ LANGUAGE_TOOL_FRAGMENTS: dict[str, frozenset[Language]] = {
 
 
 def tool_fragment_offered(stem: str, language: Language = Language.C) -> bool:
-    """Whether this run documents ``tools/<stem>.md``: where the agent's MCP server or this judge's config serves
-    it; a route no tool wraps (``baseline``) always."""
+    """Whether this run documents ``tools/<stem>.md``: offered by the agent MCP server or judge config; routes with no
+    wrapping tool (``baseline``) always.
+    """
     mcp_server.load_tools()
     entry = tool_registry.REGISTRY.get(stem)
     environ = {**os.environ, tool_registry.PACKET_TOOLS_ENV: config.env_value(packets.PACKET_TOOLS_ENV) or ""}
@@ -266,10 +268,10 @@ def tool_fragment_offered(stem: str, language: Language = Language.C) -> bool:
 
 
 def tool_fragments(off: Collection[str] = (), language: Language = Language.C) -> list[str]:
-    """Template names of the offered per-tool fragments: :data:`TOOL_ORDER` first, then alphabetical, minus ``off``.
-
-    Found in :func:`prompt_env`'s loader order (built-in, plugins), so a listed name renders the file it was found
-    as: a plugin adds fragments, it never replaces a built-in one."""
+    """Template names of offered per-tool fragments: :data:`TOOL_ORDER` first, then alphabetical, minus ``off``. Found
+    in :func:`prompt_env` loader order so a listed name renders the file found; plugins add fragments but never replace
+    built-ins.
+    """
     found = discover("tools/*.md", lambda p: p.stem, paths.PACKAGE)
     for root in plugins.roots():
         for path in sorted(root.glob("tools/*.md")):

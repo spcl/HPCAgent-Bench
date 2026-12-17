@@ -61,14 +61,7 @@ def reshape_target(node: ast.Call) -> tuple[str | None, list[ast.expr]]:
 
 
 class ResolveInferredReshape(ast.NodeTransformer):
-    """Replace the ``-1`` in ``x.reshape(1, -1, 1, 1)`` with the extent numpy would infer.
-
-    numpy reads ``-1`` as "work it out from the size"; dace takes the shape literally and rejects
-    a negative dimension. The inferred extent is the operand's size over the product of the dims
-    that were spelled out, so it is only computable here when the operand's shape is known and
-    every other dim is a literal -- otherwise the chain is left for dace to refuse rather than
-    guessed at.
-    """
+    """Replace the ``-1`` in ``x.reshape(1, -1, 1, 1)`` with the extent numpy would infer."""
 
     __slots__ = ("arr_shapes",)
 
@@ -97,18 +90,7 @@ class ResolveInferredReshape(ast.NodeTransformer):
 
 
 class NormalizeReshape(ast.NodeTransformer):
-    """Spell a reshape the two ways dace can follow: a tuple shape, and ``ravel`` for a bare ``-1``.
-
-    numpy takes ``a.reshape(6)`` and ``a.reshape((6,))`` as the same call. dace's
-    ``_ndarray_reshape`` unconditionally unwraps its varargs to the first element and then iterates
-    it, so a single scalar extent reaches ``reshape`` as a bare symbol and dies with ``'symbol'
-    object is not iterable`` -- a message that names no reshape and no kernel.
-
-    A lone ``-1`` cannot become a tuple: dace takes the shape literally and allocates a negative
-    extent. It is numpy's flatten-to-1-D, which is exactly ``ravel``, and dace does register that.
-    The ``order=`` keyword goes with it: a plain ``ravel()`` reads C order, so an F-order flatten
-    would come back permuted.
-    """
+    """Spell a reshape the two ways dace can follow: a tuple shape, and ``ravel`` for a bare ``-1``."""
 
     __slots__ = ()
 
@@ -136,8 +118,7 @@ class NormalizeReshape(ast.NodeTransformer):
         return ast.fix_missing_locations(node)
 
 
-#: numpy calls that return a new array no other name refers to. The ``np.fft`` transforms always
-#: allocate their result (vexx_k's ``fwfft`` reshapes an ``fftn`` result and writes through it).
+#: numpy calls that return a new array no other name refers to.
 FRESH_ARRAY_CALLS = frozenset(
     {"zeros", "empty", "ones", "full", "zeros_like", "empty_like", "ones_like", "full_like", "copy"}
     | {f"fft.{kind}{axes}" for kind in ("fft", "ifft", "rfft", "irfft") for axes in ("", "2", "n")}
@@ -210,16 +191,7 @@ def fresh_binding_index(block: Sequence[ast.stmt], at: int, name: str) -> int | 
 
 
 class MaterializeWrittenReshape(ast.NodeTransformer):
-    """Copy a non-C-order reshape that is later written through, when its source is private to it.
-
-    numpy returns a fresh array for such a reshape. dace materializes it as well, then refuses a store
-    through the result because the write would not reach the source (vexx_k's ``rhocg[nl0] += ...``
-    on what ``fwfft`` returned). An explicit ``np.copy`` is the same program without that view.
-
-    Copied only when the source is bound to a new array in the same block, above the reshape, and is
-    neither rebound in between nor named anywhere else in the function. Then nothing can observe
-    whether the write reached the source, whatever layout numpy gave it.
-    """
+    """Copy a non-C-order reshape that is later written through, when its source is private to it."""
 
     __slots__ = ()
 
@@ -247,8 +219,8 @@ class MaterializeWrittenReshape(ast.NodeTransformer):
 
 
 class DesugarUnreplacedCalls(ast.NodeTransformer):
-    """Rewrite a numpy call dace has no replacement for; unrewritten it becomes an untyped callback
-    ("KeyError: pyobject"). outer -> broadcast product, ascontiguousarray -> copy (also contiguous)."""
+    """Rewrite a numpy call dace has no replacement for; unrewritten it becomes an untyped callback ("KeyError:
+    pyobject")."""
 
     __slots__ = ("ranks",)
 
@@ -274,20 +246,7 @@ class DesugarUnreplacedCalls(ast.NodeTransformer):
 
 
 class DesugarContractionFreeEinsum(ast.NodeTransformer):
-    """Rewrite a two-operand einsum that sums NOTHING into the broadcast product it already is.
-
-    ``np.einsum('ei,ek->eik', a, b)`` is ``np.outer`` batched over ``e``: every index survives into
-    the output, so no index is contracted. dace routes every two-operand einsum through its GEMM
-    path anyway, and with an empty sum that mints a batched MatMul of K=1. ``simplify`` then
-    collapses the ``[E, 4, 1]`` and ``[E, 1, 8]`` operand views back to rank 2, which MatMul's
-    dispatch has no case for, so expansion dies in ``NotImplementedError: Matrix multiplication not
-    implemented for shapes: [E, 4] and [E, 8]`` -- shapes that never conform as a matrix product
-    because they were never meant to be one.
-
-    Value-preserving by construction: with nothing summed, each output element is a single product
-    of one element from each operand, so there is no accumulation to reorder. Same rewrite
-    ``np.outer`` already gets above, generalised to leading batch axes.
-    """
+    """Rewrite a two-operand einsum that sums NOTHING into the broadcast product it already is."""
 
     __slots__ = ()
 
@@ -295,8 +254,8 @@ class DesugarContractionFreeEinsum(ast.NodeTransformer):
     def broadcast_index(operand: str, out: str) -> str | None:
         """``operand``'s subscripts as an index into ``out``'s axes, or None if it needs a transpose."""
         positions = [out.index(ch) for ch in operand]
-        # An operand whose axes reach the output out of order needs a real transpose; leave it for
-        # dace rather than guess a permutation this kernel has never asked for.
+        # An operand whose axes reach the output out of order needs a real transpose; leave it for dace rather than
+        # guess a permutation this kernel has never asked for.
         if positions != sorted(positions):
             return None
         return ", ".join(":" if ch in operand else "None" for ch in out)
@@ -311,8 +270,8 @@ class DesugarContractionFreeEinsum(ast.NodeTransformer):
             and len(node.args) == 3
         ):
             return node
-        # ``optimize`` picks a contraction ORDER, and there is no contraction here; any other
-        # keyword (``out``, ``dtype``) changes what the call means, so it keeps its einsum.
+        # ``optimize`` picks a contraction ORDER, and there is no contraction here; any other keyword (``out``,
+        # ``dtype``) changes what the call means, so it keeps its einsum.
         if any(kw.arg != "optimize" for kw in node.keywords):
             return node
         spec = node.args[0]
@@ -323,8 +282,7 @@ class DesugarContractionFreeEinsum(ast.NodeTransformer):
         if len(operands) != 2:
             return node
         a, b = operands
-        # A repeated subscript is a diagonal and a dropped one is a reduction -- neither is a plain
-        # product. Requiring the union to BE the output rules both out, along with any summed index.
+        # A repeated subscript is a diagonal and a dropped one is a reduction -- neither is a plain product.
         if len({*a}) != len(a) or len({*b}) != len(b) or len({*out}) != len(out):
             return node
         if {*a} | {*b} != {*out}:
@@ -337,15 +295,8 @@ class DesugarContractionFreeEinsum(ast.NodeTransformer):
 
 
 class DesugarReverseSlice(ast.NodeTransformer):
-    """Rewrite a reversed read to the positive-step slice it reverses, flipped -- dace rejects negative-stride subscripts.
-
-    ``x[::-1]`` -> ``np.flip(x, axis=0)``; ``x[a:b, ::-1]`` -> ``np.flip(x[a:b, :], axis=1)``; ``x[u:l:-1]`` reads
-    ``x[l + 1:u + 1]`` backwards. Only step ``-1`` over literal non-negative bounds is rewritten: a negative bound
-    counts from the end, which the ascending spelling would not. An integer index before a reversed axis drops
-    its axis, so the flip's axis counts it out; any other non-slice element there (an index array, ``None``,
-    ``...``) could change the numbering, and the subscript stays as written. A STORE through a reversed slice
-    stays too, and dace refuses it loudly.
-    """
+    """Rewrite a reversed read to the positive-step slice it reverses, flipped -- dace rejects negative-stride
+    subscripts."""
 
     __slots__ = ()
 
@@ -402,8 +353,8 @@ class DesugarReverseSlice(ast.NodeTransformer):
         if positive:
             index = ast.Tuple(elts=positive, ctx=ast.Load()) if len(positive) > 1 else positive[0]
             source = ast.Subscript(value=node.value, slice=index, ctx=ast.Load())
-        # ``axis`` is not decoration: ``x[::-1]`` reverses the FIRST axis only, while a bare ``np.flip`` reverses
-        # every one of them. The two agree at rank 1 and diverge above it.
+        # ``axis`` is not decoration: ``x[::-1]`` reverses the FIRST axis only, while a bare ``np.flip`` reverses every
+        # one of them.
         flip_axis = (
             ast.Constant(value=axes[0])
             if len(axes) == 1
@@ -416,22 +367,7 @@ class DesugarReverseSlice(ast.NodeTransformer):
 
 
 class DivisibleStridedSpan(ast.NodeTransformer):
-    """Respell a strided slice's stop so its length is DIVISIBLE by the step.
-
-    The tap-loop idiom every pooling and convolution port uses takes one wide strided slice per
-    kernel tap: ``padded[..., ky:ky + span:stride]`` with ``span = (out_len - 1) * stride + 1``. That
-    span is the tight one -- it stops exactly on the last element -- and it is what makes dace refuse
-    the write. dace sizes the slice as ``ceiling(span / stride)``, which for ``A * stride + 1``
-    simplifies to ``A + ceiling(1/stride)`` and no further: ``stride`` is a runtime scalar, so sympy
-    cannot rule out 0 and will not fold ``ceiling(1/stride)`` to 1. The accumulator it is added into
-    is ``A + 1`` long, spelled directly, and the two shapes then fail to broadcast even though they
-    are the same number.
-
-    Spelling the span ``(A + 1) * stride`` instead makes ``ceiling((A + 1) * stride / stride)`` fold
-    to ``A + 1`` exactly, matching the target with no assumption about ``stride`` at all. The slice
-    selects the SAME elements either way -- both yield ``A + 1`` of them for any ``stride >= 1``; only
-    the stop moves, from the last element to one full step past it, which a slice clamps.
-    """
+    """Respell a strided slice's stop so its length is DIVISIBLE by the step."""
 
     __slots__ = ()
 
@@ -452,8 +388,8 @@ class DivisibleStridedSpan(ast.NodeTransformer):
         span = self.span_expr(element)
         if span is None:
             return
-        # ``A * step + 1``: the multiplier must be the step ITSELF, or the rewrite changes which
-        # elements the slice picks rather than only where it stops.
+        # ``A * step + 1``: the multiplier must be the step ITSELF, or the rewrite changes which elements the slice
+        # picks rather than only where it stops.
         if not (isinstance(span, ast.BinOp) and isinstance(span.op, ast.Add) and is_literal_one(span.right)):
             return
         product = span.left
@@ -477,13 +413,8 @@ class DivisibleStridedSpan(ast.NodeTransformer):
 
     @staticmethod
     def span_expr(element: ast.Slice) -> ast.expr | None:
-        """The span out of ``upper``: ``upper`` itself when the slice starts at 0, else what is left
-        once ``lower`` is taken out of it. A stop that does not contain ``lower`` is not this idiom.
-
-        Over the whole ``+`` chain, not just its top node: ``oy0 + (h - 1) * stride + 1`` parses
-        left-associatively, so ``upper.left`` is ``oy0 + (h - 1) * stride`` and ``upper.right`` is
-        ``1``, and a match against ``lower`` on either one fails for a slice that carries the idiom.
-        """
+        """The span out of ``upper``: ``upper`` itself when the slice starts at 0, else what is left once ``lower`` is
+        taken out of it."""
         upper = element.upper
         if element.lower is None:
             return upper
@@ -511,19 +442,7 @@ def is_literal_one(node: ast.expr) -> bool:
 
 
 def negative_step(step: ast.expr) -> bool:
-    """True when ``step`` is negative on its face.
-
-    The respelling is only an identity for a POSITIVE step: ``ceiling((A*s + 1)/s)`` and
-    ``ceiling((A + 1)*s/s)`` are both ``A + 1`` for ``s >= 1``, and disagree for every ``s <= -1``
-    (measured: 635 disagreements over lengths 1..24, steps -1..-3). A reverse slice never carries
-    this idiom -- ``A*s + 1`` is at most 1 with a negative ``s``, so the tight slice is empty -- and
-    ``DesugarReverseSlice`` has already rewritten the literal ones by the time this pass runs. The
-    guard is here so the rewrite does not depend on that ordering.
-
-    A symbolic step is treated as positive: it is a stride, positive by construction, and it is the
-    same assumption dace's own nonnegative symbol canonicalization makes. A step that is zero is
-    rejected by the slice itself, under either spelling.
-    """
+    """True when ``step`` is negative on its face."""
     if isinstance(step, ast.UnaryOp) and isinstance(step.op, ast.USub):
         return True
     return isinstance(step.value, (int, float)) and step.value < 0 if isinstance(step, ast.Constant) else False

@@ -823,6 +823,7 @@ def figure_setup_dots(
     overrides Y labels), one column per (LLM, delivery), two marks per column."""
     import matplotlib.pyplot as plt
 
+    style.apply()
     rows = relative_rows(frame, over, card) if config.mode is Mode.RELATIVE else setup_rows(frame, over, card)
     if not rows:
         raise ValueError("no (model, leg) pair draws a point")
@@ -1050,6 +1051,7 @@ def figure_dot_row(
 ) -> pathlib.Path:
     """N comparisons as a GRID of stacked 1-D panels: one column per comparison (as wide as its categories), one ROW
     per measure; ``comparators[i]`` are drawn in column ``i`` (:func:`with_comparators`)."""
+    style.apply()
     columns = dot_columns(
         panels, references, control_names, differences, placeholders, over, pending,
         card, config.mode,

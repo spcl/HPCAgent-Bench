@@ -4,6 +4,7 @@ import ast
 from collections.abc import Sequence
 
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for, store_
+from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import iter_extent_of
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
     alloc_marker,
@@ -41,11 +42,9 @@ BLAS_GEMM_STRIDED_MARKER = "__blas_gemm_strided"
 #: loop nest, where every read promotes and every write demotes.
 BLAS_INELIGIBLE_DTYPES = ("complex", "int", "uint", "bool", "float16", "bfloat16", "float8")
 
-#: The kernel float a gemm is called at when the caller does not say: the natural precision lowering
-#: runs at. The run's precision is applied after lowering, to every dtype at once, and the emitter
-#: picks ``sgemm`` or ``dgemm`` from that ONE kernel-wide float -- so an operand of any other width
-#: (``A.astype(np.float32)`` in an fp64 kernel) would reach ``dgemm`` as a ``float *``, and keeps the
-#: loop nest instead.
+#: Kernel float lowering runs at; precision is applied after lowering to every dtype and the
+#: emitter picks sgemm/dgemm from the one kernel-wide float. Other-width operands
+#: (``A.astype(np.float32)`` in fp64) keep the loop nest.
 BLAS_LOWERING_FLOAT = "float64"
 
 #: Requested precisions a target's gemm is emitted at; any other (half, the storage-only formats) keeps the
@@ -120,13 +119,8 @@ def expand_matmul(
 
 
 def expand_dot(target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]) -> list[ast.stmt]:
-    """``s = np.dot(a, b)`` -> accumulator loop.
-
-    Each operand may be a bare Name (whose full shape drives the
-    iteration) OR an array slice such as ``A[i, :j]`` (whose slice
-    extent drives the iteration). The structural rule: derive the
-    iteration extent from the first operand, then scalarize both
-    operands at each iter index via :func:`scalarize_at_iters`.
+    """``s = np.dot(a, b)`` -> accumulator loop; operands may be bare Names or array slices; extent
+    from first operand, both scalarized at each iter.
     """
     if len(args) != 2:
         raise NotImplementedError("np.dot needs 2 args")
@@ -152,13 +146,16 @@ def expand_dot(target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str
 
 
 def expand_outer(
-    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], op: ast.operator | None = None
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
-    """``out = np.outer(a, b)`` -> ``out[i, j] = a[i] * b[j]``. ``op`` defaults to
-    ``Mult()``; pass ``ast.Add()`` for ``np.add.outer`` (sum-outer-product).
-    """
-    if op is None:
-        op = ast.Mult()
+    """``out = np.outer(a, b)`` -> ``out[i, j] = a[i] * b[j]``."""
+    return outer_loops(target, args, shape_table, ast.Mult())
+
+
+def outer_loops(
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], op: ast.operator
+) -> list[ast.stmt]:
+    """``out[i, j] = a[i] <op> b[j]``: ``Mult()`` for ``np.outer``, ``Add()`` for ``np.add.outer`` (sum-outer-product)."""
     if len(args) != 2:
         raise NotImplementedError("np.outer needs 2 args")
     a, b = args
@@ -184,27 +181,18 @@ def expand_outer(
 
 
 def expand_add_outer(
-    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]]
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """Expand ``np.add.outer`` into loops."""
-    return expand_outer(target, args, shape_table, op=ast.Add())
+    return outer_loops(target, args, shape_table, ast.Add())
 
 
 def expand_dot_2d(
-    target: ast.Name,
-    args: Sequence[ast.expr],
-    shape_table: dict[str, tuple[str, ...]],
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
-    blas_float: str | None = None,
-    blas_complex: bool = False,
+    target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
-    """``out = np.dot(A, b)`` -> matrix-vector / matrix-matrix. Routes 1-D x 1-D
-    (both operands with 1-D iteration extent -- bare Names or slices like
-    ``A[i, :j]``) to :func:`expand_dot`; the remaining branches handle
-    matrix-vector/vector-matrix, requiring both operands to be bare Names with
-    declared 2-D shape. On a BLAS target (``blas_float``) a 2-D x 2-D product is the einsum
-    ``ij,jk->ik``, which becomes the target's gemm.
+    """``out = np.dot(A, b)``: 1-D x 1-D (any 1-D extent) via :func:`expand_dot`; matrix-vector /
+    vector-matrix / matrix-matrix require bare Names with declared 2-D shapes. BLAS 2-D x 2-D
+    becomes einsum ``ij,jk->ik`` (gemm).
     """
     if len(args) != 2:
         raise NotImplementedError("np.dot needs 2 args")
@@ -287,23 +275,20 @@ def expand_dot_2d(
             )
         ]
     # 2-D x 2-D: the target's gemm, else the matmul loop nest.
-    if blas_float is not None:
+    if ctx.blas_float is not None:
         from hpcagent_bench.translators.numpyto_common.lib_nodes.contractions import expand_einsum  # noqa: PLC0415
 
         alloc: list[ast.stmt] = []
-        if target.id not in shape_table and fresh_local_allocs is not None:
+        if target.id not in shape_table:
             # A hoisted result nothing sized yet: the gemm writes it through a call, so it needs its
             # allocation (and the declaration the loop nest's element stores would have implied).
             result = (a_shape[0], b_shape[1])
-            shape_table[target.id] = fresh_local_allocs[target.id] = result
+            shape_table[target.id] = ctx.fresh_local_allocs[target.id] = result
             alloc.append(alloc_marker(target.id))
         return alloc + expand_einsum(
             target,
             [const_("ij,jk->ik"), a, b],
             shape_table,
-            local_dtypes=local_dtypes,
-            fresh_local_allocs=fresh_local_allocs,
-            blas_float=blas_float,
-            blas_complex=blas_complex,
+            ctx,
         )
     return expand_matmul(target, a, b, shape_table)

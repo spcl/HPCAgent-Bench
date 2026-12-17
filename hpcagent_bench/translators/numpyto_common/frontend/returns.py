@@ -30,20 +30,11 @@ __all__ = [
 
 
 def synthesize_return_temps(fn: ast.FunctionDef) -> tuple[list[str], Callable[[], None]]:
-    """Rewrite a trailing ``return <expr>`` into ``ret_arr0 = <expr>; return
-    ret_arr0`` so a computed (non-Name) return flows through the same
-    output-promotion path as ``return X``.
-
-    No leading underscore on the temp name on purpose: it becomes a public
-    output PARAMETER, and a leading ``__`` is a reserved/illegal identifier in
-    C/C++/Fortran -- forcing a per-backend rename that could desync the
-    positional ABI from the binding.
-
-    ``return (A @ x) @ A`` -> ``ret_arr0 = (A @ x) @ A; return ret_arr0``; a
-    tuple return gets one temp per non-Name element (``return Q, R`` is
-    unchanged). Returns ``(names, revert)``: ``revert()`` restores the
-    original body when a synthesised temp's shape can't be derived, so an
-    un-promotable kernel is left exactly as it was.
+    """Rewrite a trailing ``return <expr>`` into ``ret_arr0 = <expr>; return ret_arr0`` so computed
+    returns flow through output promotion. No leading underscore (it becomes a public output
+    parameter; ``__`` is reserved/illegal in C/C++/Fortran). Tuple returns get one temp per
+    non-Name element. Returns ``(names, revert)``; ``revert()`` restores the body if a temp's
+    shape cannot be derived.
     """
     noop = lambda: None
     if not fn.body or not isinstance(fn.body[-1], ast.Return):
@@ -86,15 +77,9 @@ def strip_trailing_return(fn: ast.FunctionDef) -> None:
 
 
 def promote_scalar_returns(fn: ast.FunctionDef, names: list[str]) -> list[str]:
-    """Rewrite a trailing ``return x[, y]`` of SCALAR values into 1-element
-    output buffer writes ``hpcagent_bench_ret<i>[0] = x`` and drop the return.
-
-    A kernel whose only result is a scalar (xsbench ``grid_search`` returns a
-    binary-search index) has no array to promote, so without this the value
-    is silently dropped (a bare ``return`` in a void kernel becomes a no-op).
-    The buffer is declared at float64 (the framework compares every output as
-    float64, and an index/step-count is exact in a double), so no per-return
-    dtype inference is needed. Returns the synthesised output names."""
+    """Rewrite a trailing ``return x[, y]`` of scalar values into 1-element float64 output buffer
+    writes and drop the return (a void kernel otherwise discards them). Returns synthesized names.
+    """
     if not fn.body or not isinstance(fn.body[-1], ast.Return):
         return []
     writes: list[ast.stmt] = []
@@ -165,11 +150,8 @@ def derive_returned_array_metadata(
     names: list[str],
     seed_shapes: dict[str, str] | None = None,
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, str]]:
-    """Shape and dtype of each returned name, from its assignments; ``seed_shapes`` are the input
-    arrays' declared shapes, so ``Q = np.zeros_like(A)`` inherits A's.
-
-    Which names promote is decided by a conservative sweep (first assignment, no call routing);
-    their shape is the one live at the return (latest assignment, calls routed).
+    """Shape and dtype of each returned name from its assignments; ``seed_shapes`` from input arrays;
+    shape taken at the return (calls routed), promotion decided conservatively.
     """
     cons_strs, unused = shape_sweep(fn, names, seed_shapes, latest_wins=False, route_calls=False)
     imp_strs, dtypes = shape_sweep(fn, names, seed_shapes, latest_wins=True, route_calls=True)

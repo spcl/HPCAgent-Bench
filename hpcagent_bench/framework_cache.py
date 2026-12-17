@@ -192,8 +192,8 @@ def sdfg_cache_path(cache_dir: pathlib.Path, module_name: str, device_tag: str) 
 
 
 def load_sdfg(cache_dir: pathlib.Path, module_name: str, device_tag: str, fingerprint: str) -> "dace.SDFG | None":
-    """The cached base SDFG for ``(module_name, device_tag)`` if fresh for ``fingerprint``, else ``None`` (also on
-    any load failure: a bad entry degrades to a rebuild)."""
+    """The cached base SDFG for ``(module_name, device_tag)`` if fresh for ``fingerprint``, else ``None``. An entry
+    that is fresh but cannot be parsed raises: it is a corrupt or incompatible file to delete, not a miss."""
     path = sdfg_cache_path(cache_dir, module_name, device_tag)
     try:
         payload = path.read_bytes()
@@ -205,8 +205,10 @@ def load_sdfg(cache_dir: pathlib.Path, module_name: str, device_tag: str, finger
         import dace
 
         sdfg = dace.SDFG.from_file(str(path))
-    except Exception:  # noqa: BLE001 -- a corrupt/incompatible cache entry must fall back to a rebuild
-        return None
+    except Exception as error:  # noqa: BLE001 -- re-raised naming the entry
+        raise RuntimeError(
+            f"cached SDFG {path} is fresh but unreadable ({type(error).__name__}: {error}): delete it"
+        ) from error
     # Another writer may have replaced the file between the check and the parse: then what was parsed is unchecked.
     try:
         if path.read_bytes() != payload:
@@ -220,8 +222,8 @@ def load_sdfg(cache_dir: pathlib.Path, module_name: str, device_tag: str, finger
 def save_sdfg(
     cache_dir: pathlib.Path, module_name: str, device_tag: str, fingerprint: str, sdfg: "dace.SDFG", seconds: float
 ) -> None:
-    """Save ``sdfg`` as ``.sdfgz`` with ``fingerprint`` and parse ``seconds``; the sidecar is written last, and a
-    failed save is swallowed (its partial file removed)."""
+    """Save ``sdfg`` as ``.sdfgz`` with ``fingerprint`` and parse ``seconds``; the sidecar is written last. A write the
+    filesystem refuses (full, read-only) leaves no entry and the run goes on, a SDFG that cannot be saved raises."""
     path = sdfg_cache_path(cache_dir, module_name, device_tag)
     try:
         with replacing(path) as tmp:
@@ -230,5 +232,5 @@ def save_sdfg(
             payload = tmp.read_bytes()
         write_atomic(seconds_path(path), f"{seconds:.6f}".encode())
         write_atomic(sidecar_path(path), sidecar_text(fingerprint, payload))
-    except Exception:  # noqa: BLE001 -- never let a cache write fail a run
+    except OSError:
         path.unlink(missing_ok=True)

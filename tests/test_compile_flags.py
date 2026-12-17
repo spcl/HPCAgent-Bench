@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The compile-options matrix (``hpcagent_bench/flags.py``) must produce flag sets a real compiler accepts
-and that yield a runnable program; each case skips when its compiler is not installed."""
+"""The compile-options matrix (``hpcagent_bench/flags.py``) must produce flag sets a real compiler accepts and that
+yield a runnable program; each case skips when its compiler is not installed."""
 
 import pathlib
 import shutil
@@ -28,9 +28,7 @@ _CC_CASES = [
     ("clang++", "clang++", flags.CPU_BASELINE_CLANG, ".cpp", _CPP_SRC),
 ]
 
-# Fortran: GNU (gfortran, GCC baseline) + LLVM (flang, FLANG_BASELINE). Driver name ->
-# path resolution (versioned spellings, the flang/flang-new rename) is
-# languages_compilers.resolve_compiler's job, not this test's -- it just names the driver.
+# Fortran: GNU (gfortran, GCC baseline) + LLVM (flang, FLANG_BASELINE).
 _FORT_SRC = (
     "program t\n  real(8) :: x\n  integer :: i\n  x = 1.0d0\n"
     "  do i = 1, 1000\n    x = x * 1.0000001d0\n  end do\n"
@@ -96,20 +94,7 @@ def test_every_compilers_yaml_ref_resolves() -> None:
 
 
 def test_every_shared_library_block_compiles_position_independent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Position-independent code is enforced globally, not remembered per block.
-
-    Every non-MPI block links ``-shared`` and the judge ``dlopen``s the result, so an object built
-    without PIC either fails to link or -- on a toolchain that relocates it anyway -- produces text
-    relocations in a library loaded into a long-lived Python host. Two independent sources satisfy
-    it (the compile line AND the baseline), so a block copied from a neighbour can keep either one
-    and look fine; asserting the PROPERTY over the flags a build actually runs with trusts neither.
-
-    The MPI blocks are exempt by construction: they link an executable (``{exe}``, because MPI_Init
-    must own ``main``), where PIE is the toolchain default and PIC is not required.
-
-    nvcc counts through ``-Xcompiler``: the flag is for the host compiler, and there is no
-    device-side equivalent -- relocatable device code is ``-dc``, a different thing.
-    """
+    """Position-independent code is enforced globally, not remembered per block."""
     from hpcagent_bench.flags import Mode
     from hpcagent_bench.languages_compilers import resolve_baseline
 
@@ -136,14 +121,7 @@ def test_every_shared_library_block_compiles_position_independent(monkeypatch: p
 
 
 def test_every_native_flavor_is_wired_end_to_end() -> None:
-    """A flavor built through the C-ABI path must be registered in every table that path reads.
-
-    Both bases, not just ``native``: ``pluto`` subclasses NativeFramework and its flavors compile,
-    link and dlopen through exactly the same machinery. Scoping this to ``base == "native"`` is what
-    let the PPCG columns ship with no ``autogen.NATIVE_FRAMEWORKS`` entry -- so the generated
-    ``<module>_cpp.py`` exposed no ``kernel_ppcg*``, and every run of those columns ended as
-    ``status="error"`` with the framework's own name as the reason.
-    """
+    """A flavor built through the C-ABI path must be registered in every table that path reads."""
     from hpcagent_bench.autogen import NATIVE_FRAMEWORKS
     from hpcagent_bench.columns import FRAMEWORKS
     from hpcagent_bench.frameworks.native_runtime import FRAMEWORK_COMPILER, FRAMEWORK_LANG
@@ -214,13 +192,7 @@ def fake_path(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathli
 
 
 def test_a_driver_below_its_floor_is_not_resolved(fake_path: pathlib.Path) -> None:
-    """A too-old driver must MISS, not be handed a flag its release cannot parse.
-
-    Each floor in COMPILER_MIN_MAJOR is a flag the block pins: gcc 14 for -std=c23 (gcc-13 answers
-    "did you mean '-std=c2x'?"), flang 20 for -fdo-concurrent-to-openmp=host. Resolving one of
-    these would not degrade gracefully -- it fails EVERY build in that language, so the driver has
-    to fall through to a versioned sibling or to nothing at all.
-    """
+    """A too-old driver must MISS, not be handed a flag its release cannot parse."""
     for name, floor in (("gcc", 14), ("flang", 20)):
         make_fake_driver(fake_path, f"{name}-{floor - 1}")
         languages_compilers.resolve_compiler.cache_clear()
@@ -237,9 +209,8 @@ def test_a_driver_below_its_floor_is_not_resolved(fake_path: pathlib.Path) -> No
         (("zzc-9", "zzc-14", "zzc-21"), "zzc", "zzc-21"),
         # The unversioned driver is the distro's chosen default; a higher sibling must not win.
         (("zzc", "zzc-21"), "zzc", "zzc"),
-        # LLVM renamed ``flang-new`` to ``flang``; either spelling must find what is installed. The 22 is
-        # load-bearing: flang carries a COMPILER_MIN_MAJOR of 20, so a fixture below it would be rejected for the
-        # version and prove nothing about the rename.
+        # LLVM renamed ``flang-new`` to ``flang``; either spelling must find what is installed. The 22 is load-bearing:
+        # flang carries a COMPILER_MIN_MAJOR of 20.
         (("flang-new-22",), "flang", "flang-new-22"),
     ],
     ids=["highest-version-numerically", "unversioned-driver", "flang-rename"],
@@ -252,24 +223,20 @@ def test_resolve_compiler_picks_the_driver_the_site_means(
     assert languages_compilers.resolve_compiler(name) == str(fake_path / expected)
 
 
-#: Blocks that pin no ``-std=`` and are RIGHT not to, each for a stated reason. Anything else that
-#: compiles C or C++ must pin one, or the same submission is graded at two language standards
-#: depending on which setup built it.
+#: Blocks that pin no ``-std=`` and are RIGHT not to, each for a stated reason. Anything else that compiles C or C++
+#: must pin one, or the same submission is graded at two language standards depending on which setup built it.
 _NO_STD_BY_DESIGN = {
-    # Fortran drivers whose dialect is selected differently or not at all; the C/C++ policy this
-    # test enforces does not apply to them.
+    # Fortran drivers whose dialect is selected differently or not at all; the C/C++ policy this test enforces does not
+    # apply to them.
     "flang",
     "nvfortran",
     # The Polygeist column compiles LLVM IR (and a generated C shim); clang refuses -std= on IR input.
     "clang-polygeist-gpu",
 }
 
-#: ONE C++ standard, host and device alike. nvcc tops out at c++20 (`nvcc -std=c++23` is "Value
-#: 'c++23' is not defined for option 'std'") and a device kernel has to build under every backend
-#: the corpus targets, so c++20 is the intersection -- and the host was lowered to meet it rather
-#: than the device raised, because a `.cu` or `.hip` is compiled end to end by one driver: its host
-#: half was never built at the host standard anyway. That split is what a separate `lang-hostcpp`
-#: page existed to explain, and it is gone with it.
+#: ONE C++ standard, host and device alike. nvcc tops out at c++20 (`nvcc -std=c++23` is "Value 'c++23' is not defined
+#: for option 'std'") and a device kernel has to build under every backend the corpus targets, so c++20 is the
+#: intersection.
 _CPP_STD = "-std=c++20"
 
 #: nvc is the C driver and spells its dialect without the `std=` prefix.
@@ -277,12 +244,7 @@ _VENDOR_CAPPED = {"nvc": "-c23"}
 
 
 def test_every_c_family_block_pins_a_language_standard() -> None:
-    """A C or C++ block with no ``-std=`` inherits the driver's default, which is not the policy.
-
-    Measured: hipcc defaults to ``__cplusplus 201703L`` -- C++17 -- while every other C++ block
-    pins a standard, so a kernel using a C++20 feature compiled on the CPU setups and failed on the
-    GPU setup for a reason no diagnostic named.
-    """
+    """A C or C++ block with no ``-std=`` inherits the driver's default, which is not the policy."""
     from hpcagent_bench.languages import load_compilers
 
     missing = []
@@ -293,8 +255,7 @@ def test_every_c_family_block_pins_a_language_standard() -> None:
             missing.append(f"{name} (lang={block.lang})")
     assert not missing, f"C-family blocks pinning no language standard: {sorted(missing)}"
 
-    # Every C++ target -- host, CUDA and HIP -- pins the SAME standard, so a C++ rule is true wherever it is
-    # written.
+    # Every C++ target -- host, CUDA and HIP -- pins the SAME standard, so a C++ rule is true wherever it is written.
     disagree = {}
     for name, block in load_compilers().items():
         if block.lang not in ("cpp", "hip", "cuda") or name in _NO_STD_BY_DESIGN:

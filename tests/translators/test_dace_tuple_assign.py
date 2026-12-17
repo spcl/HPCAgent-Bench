@@ -1,16 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""A tuple assignment is lowered to one statement per name before the DaCe emitter's shape passes.
-
-``n, c, h, w = x.shape`` is what the helper inliner emits, and leaving it whole was the single
-biggest reason a generated program was refused: each unpacked name reached the frontend as an
-ordinary local, so it minted a fresh opaque symbol per use and the buffer sized from them could not
-be written from ``x`` -- ``[batch_size, 3, 224, 224]`` against ``[__sym___inl6_n_0, ...]``.
-
-The SWAP case is the one that must not be lowered naively: statements in source order would
-overwrite a name before the other read it, which is a wrong answer rather than a refusal.
-"""
+"""A tuple assignment is lowered to one statement per name before the DaCe emitter's shape passes."""
 
 import ast
 
@@ -45,8 +36,8 @@ def test_a_shape_unpack_becomes_one_indexed_read_per_name() -> None:
     [
         # Any read of a bound name is enough: ``c`` is untouched but ``a`` and ``b`` still rotate.
         ("a, b, c = b, c, a", 6),
-        # The read need not be the whole element: ``b + 1`` reads ``b``, so ``b`` must be latched
-        # before ``a`` is overwritten.
+        # The read need not be the whole element: ``b + 1`` reads ``b``, so ``b`` must be latched before ``a`` is
+        # overwritten.
         ("a, b = b + 1, a * 2", 4),
     ],
     ids=["rotation_through_a_shared_name", "expression_reading_a_bound_name"],

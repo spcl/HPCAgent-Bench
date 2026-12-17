@@ -43,7 +43,7 @@ def test_a_canon_db_alone_draws_its_columns_over_the_baseline(tmp_path: pathlib.
 
 def test_an_indented_comment_in_a_tag_file_is_not_a_kernel(tmp_path: pathlib.Path) -> None:
     """A phantom kernel would leave every setup incomplete over the tag."""
-    tag = tmp_path / "tag.txt"
-    tag.write_text("  # dace_cpu still pending\n", encoding="utf-8")
+    tag = tmp_path / "tag.yaml"
+    tag.write_text("  # dace_cpu still pending\n[]\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="no tag kernel named"):
         plot.main(["--tag-file", str(tag), "--out", str(tmp_path / "f.pdf")])

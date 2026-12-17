@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The environment-name inventory (helpers/scripts/checks/check_env_vars.py) runs on this tree and measures
-what the env cleanup keeps count of."""
+"""The environment-name inventory (helpers/scripts/checks/check_env_vars.py) runs on this tree and measures what the
+env cleanup keeps count of."""
 
 import pathlib
 import re
@@ -16,10 +16,14 @@ COLUMNS = ["# name", "py", "sh", "first_py", "first_sh", "group"]
 
 
 def test_the_inventory_of_this_tree(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """The TSV has the six columns, names the knobs the cleanup tracks with sane read counts, and its F10-scope
-    totals land near the numbers the cleanup was scoped from (python 164 distinct / 127 project-specific,
-    shell 462 an upper bound)."""
+    """The TSV has the six columns, names the knobs the cleanup tracks with sane read counts, and the F10-scope
+    totals in the summary are the counts the script computes -- no historical numbers to drift out of date."""
     check = module_at(SCRIPT)
+    py_counts, sh_counts, _, _ = check.inventory([paths.ROOT])
+    scoped_py, _, _, _ = check.inventory([paths.ROOT / "hpcagent_bench", paths.ROOT / "agent"])
+    distinct = len(scoped_py)
+    project = sum(1 for name in scoped_py if check.is_project(name))
+    shell_distinct = len(sh_counts)
     out = tmp_path / "env_vars.tsv"
     assert check.main(["--root", str(paths.ROOT), "--out", str(out)]) == 0
 
@@ -35,33 +39,17 @@ def test_the_inventory_of_this_tree(tmp_path: pathlib.Path, capsys: pytest.Captu
     )
     assert run_dir[5] == "project"
     assert table["SLURM_JOB_ID"][5] == "vendor"
-    for name in (
-        "AGENT_EFFORT",
-        "CLAUDE_MODEL",
-        "JUDGE_TIMEOUT_SECONDS",
-        "HPCAGENT_BENCH_NCORES",
-        "HPCAGENT_BENCH_REPO",
-    ):
+    for name in ("HPCAGENT_BENCH_RUN", "HPCAGENT_BENCH_REPO"):
         assert int(table[name][1]) + int(table[name][2]) >= 1, f"{name} must appear in the inventory"
         assert table[name][3] or table[name][4], f"{name} must carry a first-read location"
 
     summary = capsys.readouterr().err
     scoped = re.search(r"the F10 scope\): (\d+) distinct, (\d+) project", summary)
     assert scoped is not None, f"no F10-scope totals in the summary: {summary}"
-    # 191 on 11-20: XLA_PYTHON_CLIENT_PREALLOCATE (JAX must not take 75% of an MI300A node's memory per process)
-    # 196 on 12-01: the service key slots (INFERENCE_SERVICE_KEY_AGENTS, AGENT_NODES read by key_slots, 24cfd5c45)
-    assert 140 <= int(scoped.group(1)) <= 210, "distinct python names of hpcagent_bench/ + agent/ (the scan said 196)"
-    # 146 on 11-22: INFERENCE_POOL_DIR (launch_fused inference pools, f15ccab9b)
-    assert 110 <= int(scoped.group(2)) <= 150, (
-        "project-specific python names of hpcagent_bench/ + agent/ (the scan said 127)"
-    )
+    assert (int(scoped.group(1)), int(scoped.group(2))) == (distinct, project), summary
     shell = re.search(r"shell, whole tree: (\d+) distinct", summary)
     assert shell is not None
-    # 601 on 11-23: WEIGHTS_STRIPE_COUNT and WEIGHTS_STRIPE_SIZE (weights layout on FAST_SCRATCH, 4f502851f)
-    # 616 on 12-11: CALLER_DIR, COMPILED_LAUNCH, COMPILED_OVERLAY, COMPILED_SETTINGS, EXPERIMENT_FILE,
-    # HPCAGENT_BENCH_ACCOUNT and PREP_KERNELS_ID (the --experiment YAML compile wiring in
-    # submit.sh/submit_common.sh, and the prep jobs' stable kernels identity in their comments)
-    assert 430 <= int(shell.group(1)) <= 620, "distinct ${NAME} over the tree's shell"
+    assert int(shell.group(1)) == shell_distinct, summary
 
 
 def test_the_project_split_is_prefix_and_name_based() -> None:

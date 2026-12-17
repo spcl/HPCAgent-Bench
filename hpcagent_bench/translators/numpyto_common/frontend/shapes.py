@@ -1,9 +1,13 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Array shape resolution: constructor, reduction, transpose and subscript extents, ``.shape`` reads."""
 
 import ast
+import contextlib
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
+from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.translators.numpyto_common.ast_build import (
     const_int,
     map_statement_lists,
@@ -12,7 +16,12 @@ from hpcagent_bench.translators.numpyto_common.ast_build import (
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
 from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_RE
 from hpcagent_bench.translators.numpyto_common.frontend.body_rewrites import FoldTupleLocals
-from hpcagent_bench.translators.numpyto_common.frontend.initialize import SHAPE_FIRST_ARG, dtype_from_dtype_arg
+from hpcagent_bench.translators.numpyto_common.frontend.initialize import (
+    SHAPE_FIRST_ARG,
+    call_name,
+    dtype_from_constructor,
+    dtype_from_dtype_arg,
+)
 from hpcagent_bench.translators.numpyto_common.frontend.manifest import parse_shape_expression
 from hpcagent_bench.translators.numpyto_common.frontend.shape_arith import literal_axis
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc
@@ -27,12 +36,15 @@ __all__ = [
     "apply_subscript_axes",
     "assigns_to",
     "base_shape_tokens",
+    "bindings",
     "bound_token",
     "conflicting_rebind_shapes",
     "ctor_dtype_tag",
     "expr_array_dtype",
     "fold_dtype_aliases",
     "fold_extent_locals",
+    "indexed_assignments",
+    "is_predicate_array",
     "local_array_def",
     "resolve_array_ref",
     "resolve_extent_of",
@@ -45,25 +57,20 @@ __all__ = [
     "shape_from_transpose",
     "shape_tuple_string",
     "sliced_extent",
+    "store_count",
     "transpose_operands",
 ]
 
 
 def shape_from_iter_extent(node: ast.expr, known: dict[str, str], route_calls: bool = False) -> str | None:
-    """Fall back to ``iter_extent_of`` to derive a shape for an
-    array-valued BinOp / Subscript -- needed when a returned local is
-    assigned via broadcasting (e.g. ``C = X + Y[:, None] * 1j``).
-
-    With ``route_calls`` also resolves array-valued Calls (``np.maximum(x
-    @ W + b, 0)``, ``np.reshape(x, (N, M))`` -- lenet's MLP tail):
-    ``iter_extent_of`` resolves matmul rank / broadcast / reshape-to-
-    newshape / elementwise and bails (``None``) on reductions / transpose
-    / repeat. This is OFF by default because resolving a Call shape can
-    PROMOTE a return that otherwise falls back to bench_info
-    (softmax/mlp/resnet); the caller enables it only for the shape-VALUE
-    pass, gated by the conservative promote decision."""
+    """Fall back to ``iter_extent_of`` to derive a shape for an array-valued BinOp/Subscript.
+    With ``route_calls`` also resolves array-valued Calls; off by default because that can
+    promote a return that otherwise falls back to bench_info.
+    """
     accepted = (
-        (ast.BinOp, ast.Subscript, ast.UnaryOp, ast.Call) if route_calls else (ast.BinOp, ast.Subscript, ast.UnaryOp)
+        (ast.BinOp, ast.Subscript, ast.UnaryOp, ast.Call, ast.Compare)
+        if route_calls
+        else (ast.BinOp, ast.Subscript, ast.UnaryOp)
     )
     if not isinstance(node, accepted):
         return None
@@ -102,13 +109,9 @@ RETURN_REDUCTIONS = {
 
 
 def shape_from_reduction(node: ast.expr, known: dict[str, str]) -> str | None:
-    """``np.<reduction>(operand, axis=k[, keepdims=True])`` -> the operand's
-    broadcast shape with axis ``k`` removed (size 1 if keepdims). The operand
-    may itself be a broadcast/elementwise expression (force_lj / gem:
-    ``np.sum(fpair[:, :, None] * dpos, axis=1)`` -> ``(N, 3)``). This is the
-    deterministic, axis-aware reduction shape -- it lets a returned reduction
-    promote to an output param. ``axis=None`` (full reduction) -> scalar -> not
-    an array, so returns None."""
+    """``np.<reduction>(operand, axis=k[, keepdims=True])`` -> operand broadcast shape with axis ``k``
+    removed (size 1 if keepdims); unresolvable or axis=None returns ``None``.
+    """
     if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -225,19 +228,11 @@ def index_array_names(sub_slice: ast.expr, shape_of: Callable[[ast.Name], tuple 
 
 
 def apply_subscript_axes(dims: list[str], sub_slice: ast.expr, index_arrays: set[str]) -> list[str]:
-    """Result shape of subscripting a ``dims``-shaped array with ``sub_slice``:
-    a full-``Slice`` axis keeps its dimension, an integer/scalar index drops it,
-    and any trailing un-indexed axes are kept. A kept dimension is passed through untouched.
-    No answer (``[]``) for an axis indexed by a mask or by a name in ``index_arrays``: that axis takes
-    the index's extent, not the source dimension.
-
-    ``...`` stands for as many whole axes as are left unindexed, so it is expanded to them first.
-    Read positionally it lands on the wrong end of the array: ls3df_scf's ``psi_frag[f][..., 0]``
-    selects the first state of every point and came back as the first two axes instead, which is a
-    wrong rank AND a wrong extent, reported by nothing downstream."""
-    axes: list[ast.expr] = list(sub_slice.elts) if isinstance(sub_slice, ast.Tuple) else []
-    if not isinstance(sub_slice, ast.Tuple) and isinstance(sub_slice, ast.expr):
-        axes = [sub_slice]
+    """Result shape of subscripting a ``dims``-shaped array with ``sub_slice``: Slice keeps the
+    dimension, integer index drops it, trailing axes are kept, ``...`` expands to the remaining
+    whole axes. Returns ``[]`` for an axis indexed by a mask or a name in ``index_arrays``.
+    """
+    axes: list[ast.expr] = list(sub_slice.elts) if isinstance(sub_slice, ast.Tuple) else [sub_slice]
     ell = [i for i, ax in enumerate(axes) if isinstance(ax, ast.Constant) and ax.value is Ellipsis]
     if ell:
         # Counted over the axes that CONSUME a source dimension: a newaxis consumes none, so
@@ -247,10 +242,8 @@ def apply_subscript_axes(dims: list[str], sub_slice: ast.expr, index_arrays: set
     kept: list[str] = []
     source = 0
     for ax in axes:
-        # ``None`` / ``np.newaxis`` INSERTS a length-1 axis and consumes no source dimension.
-        # Walked positionally against ``dims`` it consumed one instead, so ``x1[:, None, :]`` on
-        # an (batch, features) array came back rank-1 ``(batch,)`` -- a helper parameter then
-        # declared one axis for an argument carrying three.
+        # ``None``/``np.newaxis`` inserts a size-1 axis and consumes no source dim; positional
+        #: walk against ``dims`` otherwise dropped a dimension.
         if is_newaxis(ax):
             kept.append("1")
             continue
@@ -263,10 +256,8 @@ def apply_subscript_axes(dims: list[str], sub_slice: ast.expr, index_arrays: set
                 return []
             continue
         extent = sliced_extent(dim, ax)
-        # A slice this cannot size is a whole shape this cannot answer. Returning the SOURCE dim for
-        # it -- what a pass-through does -- is not a partial answer, it is a wrong extent presented
-        # as a resolved one: raman_fitting's ``p[0:3*npeaks:3]`` came back the full ``3*npeaks + 1``,
-        # so the jacobian was allocated three times over and strided against the wrong count.
+        # A slice that cannot be sized is an unresolvable shape; returning the SOURCE dim is a
+        # wrong resolved extent (allocates wrong sizes).
         if extent is None:
             return []
         kept.append(extent)
@@ -289,13 +280,9 @@ def bound_token(node: ast.expr, dim: str) -> str:
 
 
 def sliced_extent(dim: str, sl: ast.Slice) -> str | None:
-    """Extent of one ``dim``-long axis under ``sl``, or ``None`` when it does not resolve.
-
-    A whole-axis slice keeps the dimension object untouched -- that is what every caller relied on
-    before this sized anything, and it is the only case where the source extent IS the answer. A
-    bounded or strided one is ``ceil((stop - start) / step)`` written in integer arithmetic. A
-    negative or non-literal step is refused rather than guessed: a reversed axis has the same LENGTH
-    but the callers here spell an extent, not a direction, and a symbolic step has no ceiling form.
+    """Extent of a ``dim``-long axis under ``sl``, or ``None`` when unresolvable. Whole-axis slice
+    keeps dim; bounded/strided is ``ceil((stop - start) / step)``; negative or non-literal step
+    is refused.
     """
     if sl.lower is None and sl.upper is None and sl.step is None:
         return dim
@@ -312,17 +299,8 @@ def sliced_extent(dim: str, sl: ast.Slice) -> str | None:
 
 
 def ctor_dtype_tag(fn: ast.FunctionDef, node: ast.expr, arr_by: dict[str, ArrayDesc], seen: set[str] | None) -> str:
-    """The dtype tag a ``np.zeros/empty/ones(.., dtype=<node>)`` kwarg names.
-
-    ``np.float32`` / ``np_float`` / ``bool`` resolve through the one spelling table
-    :func:`dtype_from_dtype_arg` owns. ``dtype=x.dtype`` is numpy for "whatever x is",
-    so it chases ``x`` through the same alias walk :func:`resolve_array_ref` uses for
-    the shape -- the dtype must FOLLOW the source array, not be guessed.
-
-    Refuses anything else. Reading the last attribute segment as the tag would store
-    the literal ``"dtype"`` on the descriptor: no dtype table has that key and every
-    emitter falls back to double on a miss, so a helper built at fp32 would declare
-    ``double *`` parameters the caller fills with ``float *``.
+    """The dtype tag a constructor's ``dtype=<node>`` kwarg names, following ``x.dtype`` through
+    the alias chain. Refuses unknown forms rather than storing a bogus tag.
     """
     tag = dtype_from_dtype_arg(node)
     if tag is not None:
@@ -337,19 +315,84 @@ def ctor_dtype_tag(fn: ast.FunctionDef, node: ast.expr, arr_by: dict[str, ArrayD
     )
 
 
+#: A statement that binds a name: an assignment, an augmented assignment, or a ``for`` loop.
+Binding = ast.Assign | ast.AugAssign | ast.For
+
+#: The function :func:`indexed_assignments` has indexed, with its bindings and store counts by name.
+ASSIGNMENT_INDEX: list[tuple[ast.FunctionDef, dict[str, list[Binding]], dict[str, int]]] = []
+
+
+def indexed_frame(fn: ast.FunctionDef) -> tuple[ast.FunctionDef, dict[str, list[Binding]], dict[str, int]] | None:
+    """The open :func:`indexed_assignments` frame of ``fn``, or ``None`` when no sweep indexed it."""
+    return next((frame for frame in reversed(ASSIGNMENT_INDEX) if frame[0] is fn), None)
+
+
+def bound_names(node: ast.AST) -> OrderedSet[str]:
+    """The names ``node`` binds when it is a :data:`Binding`: every name stored in its targets (an unpacked one
+    included), none for any other node."""
+    if isinstance(node, ast.Assign):
+        targets: list[ast.expr] = list(node.targets)
+    elif isinstance(node, (ast.AugAssign, ast.For)):
+        targets = [node.target]
+    else:
+        return OrderedSet()
+    return OrderedSet(
+        n.id for t in targets for n in walk_nodes(t) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+    )
+
+
+@contextlib.contextmanager
+def indexed_assignments(fn: ast.FunctionDef) -> Iterator[None]:
+    """Answer :func:`bindings` and :func:`assigns_to` for ``fn`` from one cached walk (a per-query sweep over a kernel's helpers was a third of parse time)."""
+    if indexed_frame(fn) is not None:
+        yield
+        return
+    index: dict[str, list[Binding]] = {}
+    stores: dict[str, int] = {}
+    for node in walk_nodes(fn):
+        if isinstance(node, (ast.Assign, ast.AugAssign, ast.For)):
+            for name in bound_names(node):
+                index.setdefault(name, []).append(node)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            stores[node.id] = stores.get(node.id, 0) + 1
+    ASSIGNMENT_INDEX.append((fn, index, stores))
+    try:
+        yield
+    finally:
+        ASSIGNMENT_INDEX.pop()
+
+
+def store_count(fn: ast.FunctionDef, name: str) -> int:
+    """How many times ``name`` is stored to anywhere in ``fn`` (an assignment target, an unpacked or loop target, a walrus)."""
+    frame = indexed_frame(fn)
+    if frame is not None:
+        return frame[2].get(name, 0)
+    return sum(1 for n in walk_nodes(fn) if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store))
+
+
+def bindings(fn: ast.FunctionDef, name: str) -> list[Binding]:
+    """Every statement of ``fn`` that binds ``name`` (:func:`bound_names`), in walk order. A walrus, a ``with`` or an
+    ``except`` binds it too and is not listed: compare with :func:`store_count` for whether these are all."""
+    frame = indexed_frame(fn)
+    if frame is not None:
+        return list(frame[1].get(name, ()))
+    return [
+        node
+        for node in walk_nodes(fn)
+        if isinstance(node, (ast.Assign, ast.AugAssign, ast.For)) and name in bound_names(node)
+    ]
+
+
 def assigns_to(fn: ast.FunctionDef, name: str) -> list[ast.Assign]:
-    """Every ``name = <value>`` in ``fn``, in walk order.
+    """Every ``name = <value>`` in ``fn``, in walk order, a chained ``name = other = <value>`` included.
 
     Collected ONCE per name: :func:`resolve_array_ref` needs it for the allocation and for the
     alias chase, and recurses down the alias chain.
     """
     return [
         node
-        for node in walk_nodes(fn)
-        if isinstance(node, ast.Assign)
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name)
-        and node.targets[0].id == name
+        for node in bindings(fn, name)
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)
     ]
 
 
@@ -360,12 +403,9 @@ def local_array_def(
     seen: set[str] | None = None,
     assigns: list[ast.Assign] | None = None,
 ) -> tuple[list[ast.expr], str] | None:
-    """Shape (list of AST exprs) and dtype string of a local array from its
-    ``name = np.zeros/empty/ones(<shape>, dtype=...)`` definition, or ``None``.
-    Used to size the out-param temp when an array-returning helper writes into a
-    slice of a kernel-local array (``coulomb_fac[:, j] = h(...)``).
-
-    ``assigns`` is this name's assignments when the caller already collected them."""
+    """Shape AST list and dtype of a local from its ``np.zeros/empty/ones`` definition, or ``None``;
+    used to size out-param temps for helper writes into a local slice.
+    """
     for node in assigns_to(fn, name) if assigns is None else assigns:
         if not isinstance(node.value, ast.Call):
             continue
@@ -400,48 +440,88 @@ def shape_tuple_string(tokens: tuple[str, ...]) -> str:
 
 
 def expr_array_dtype(node: ast.expr, arr_by: dict[str, ArrayDesc]) -> str | None:
-    """dtype of an array expression: the first declared array it reads, or ``None``.
-
-    Guessing here is not safe -- the dtype decides the buffer's width, so an expression built only
-    from locals stays unresolved rather than defaulting to a float.
+    """Dtype of an array expression: the first declared array it reads or an explicit cast's dtype;
+    ``None`` otherwise (no guessing, since width decides the buffer).
     """
+    cast = dtype_from_constructor(node)
+    if cast is not None:
+        return cast
+    # The condition of ``np.where(cond, a, b)`` selects, it does not type the result: ``eta = np.where(cold, f(t), 0.0)``
+    # is a float array, not the bool its mask is (icon_graupel_rates).
+    conditions = {
+        id(sub.args[0])
+        for sub in walk_nodes(node)
+        if isinstance(sub, ast.Call) and call_name(sub) == "where" and len(sub.args) == 3
+    }
+    skipped = {id(inner) for sub in walk_nodes(node) if id(sub) in conditions for inner in walk_nodes(sub)}
     for sub in walk_nodes(node):
-        if isinstance(sub, ast.Name) and sub.id in arr_by:
+        if isinstance(sub, ast.Name) and sub.id in arr_by and id(sub) not in skipped:
             return arr_by[sub.id].dtype
     return None
+
+
+#: numpy calls whose result is a list of selected positions, so its length is data.
+SELECTION_CALLS = frozenset({"nonzero", "flatnonzero", "argwhere", "where"})
+
+
+def refuse_selected_rows(fn: ast.FunctionDef, node: ast.expr) -> None:
+    """Raise when ``node`` indexes an array with positions selected by data (``x[rows]``,
+    ``rows = np.nonzero(m)[0]``): the extent is not nameable, so the broadcast join would size
+    wrongly; the helper must be inlined.
+    """
+    for sub in walk_nodes(node):
+        if not isinstance(sub, ast.Subscript):
+            continue
+        for index in walk_nodes(sub.slice):
+            if not (isinstance(index, ast.Name) and isinstance(index.ctx, ast.Load)):
+                continue
+            for assign in assigns_to(fn, index.id):
+                for call in walk_nodes(assign.value):
+                    if isinstance(call, ast.Call) and call_name(call) in SELECTION_CALLS:
+                        raise NotImplementedError(
+                            f"the extent of {ast.unparse(node)!r} is the number of rows {index.id!r} selects, which "
+                            f"no symbol names; the helper taking it must be inlined into its caller"
+                        )
+
+
+def is_predicate_array(node: ast.expr) -> bool:
+    """Whether ``node`` is a mask by construction (comparison or &/|/^/~/not of masks); dtype is bool whatever the first array is."""
+    if isinstance(node, ast.Compare):
+        return True
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.BitAnd, ast.BitOr, ast.BitXor)):
+        return is_predicate_array(node.left) and is_predicate_array(node.right)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.Invert, ast.Not)):
+        return is_predicate_array(node.operand)
+    return False
 
 
 def shape_from_expression(
     fn: ast.FunctionDef, node: ast.expr, arr_by: dict[str, ArrayDesc], seen: set[str] | None = None
 ) -> tuple[tuple[str, ...], str] | None:
-    """``(shape, dtype)`` of an array-valued EXPRESSION, or ``None``.
-
-    A local bound from a numpy expression rather than an allocation or an alias -- mamba2's
-    ``a_blocks = np.transpose(np.reshape(A, ...), (0, 3, 1, 2))`` -- resolved to nothing, so a
-    helper called on it had its array parameter typed by-value and the helper body's own
-    ``x.shape`` reached the emitter with no shape behind it. The derivation for these already
-    exists; this is the route from the resolver to it.
+    """``(shape, dtype)`` of an array-valued expression (e.g. local bound from ``np.transpose(...)``),
+    or ``None`` when unresolvable.
     """
-    if not isinstance(node, (ast.Call, ast.BinOp, ast.UnaryOp)):
+    if not isinstance(node, (ast.Call, ast.BinOp, ast.UnaryOp, ast.Compare)):
         return None
-    dtype = expr_array_dtype(node, arr_by)
-    if dtype is None:
-        return None
+    refuse_selected_rows(fn, node)
     # Declared arrays only. The body-wide shape harvest resolves more, but it reaches this
     # resolver back through the constructor dtype path, and a table built per unresolved
     # expression re-sweeps the whole body -- neither is worth what it adds here.
     declared = {n: shape_tuple_string(tuple(str(s) for s in a.shape)) for n, a in arr_by.items()}
-    # A kernel LOCAL operand carries a shape too, and the broadcast join does not FAIL on a name it
-    # cannot resolve -- it drops that operand's axes. mlp's ``relu(x @ w2 + b2)`` then measured only
-    # b2, so the helper argument temp was allocated rank-1 (S1,) instead of (N, S1) and the copy loop
-    # that fills it read the matmul buffer BARE (``__mm2 + b2[i]``, a pointer plus a double).
-    # Resolved through the same chase the caller used, ``seen`` threaded so an operand naming the
-    # local being resolved terminates instead of recursing.
+    # A kernel local operand carries a shape too: the broadcast join silently drops axes of
+    # an unresolvable name, mis-sizing helper temps. Resolved through the same chase as the
+    # caller (``seen`` guards recursion); dtype reads the locals too.
+    known = dict(arr_by)
     for operand in walk_nodes(node):
         if isinstance(operand, ast.Name) and operand.id not in declared:
             local = resolve_array_ref(fn, operand, arr_by, seen)
             if local is not None:
                 declared[operand.id] = shape_tuple_string(tuple(str(s) for s in local[0]))
+                known[operand.id] = ArrayDesc(name=operand.id, dtype=local[1], shape=tuple(str(s) for s in local[0]))
+    # A comparison is a mask whatever it compares: ``safe_div(a, b, b > 0.0, 1.0)`` hands the helper a bool array.
+    dtype = "bool" if is_predicate_array(node) else expr_array_dtype(node, known)
+    if dtype is None:
+        return None
     shape_str = shape_from_iter_extent(node, declared, route_calls=True)
     if shape_str is None:
         return None
@@ -452,21 +532,12 @@ def shape_from_expression(
 def resolve_array_ref(
     fn: ast.FunctionDef, node: ast.expr, arr_by: dict[str, ArrayDesc], seen: set[str] | None = None
 ) -> tuple[tuple[str, ...], str] | None:
-    """``(shape, dtype)`` of an array-VALUED expression, or ``None`` when it is not resolvable.
-
-    Handles a declared param (``arr_by`` hit), a kernel-local ``np.zeros/empty/ones`` allocation
-    (:func:`local_array_def`), a bare alias of either -- chased through the WHOLE alias chain, not
-    just one hop -- and a slice of any of those (``arr[:, k]``). A helper call's array arg or an
-    array-returning helper's assignment target can be ANY of these: helper inlining rebinds a
-    surviving helper's array arg through its own renamed local (``__rb_x = __inl1_out`` where
-    ``__inl1_out = np.zeros(...)`` is itself the inlined callee's renamed return buffer), so a
-    single-hop check stops one alias short and mistypes the arg/target as a scalar.
+    """``(shape, dtype)`` of an array-valued expression, or ``None``. Handles a declared param, a
+    local allocation, a bare alias (chased through the whole chain), and a slice of those.
     """
     if isinstance(node, ast.Subscript) and isinstance(node.value, (ast.Name, ast.Subscript)):
-        # A CHAIN of subscripts is one too: ls3df_scf's ``psi_frag[f][..., 0]`` picks a fragment
-        # and then its first state. Stopping at a Name base left the whole chain unresolved, and
-        # every extent read off the local it binds was then spelled ``local.shape[k]`` instead of
-        # the declared symbol.
+        # A chain of subscripts (``psi_frag[f][..., 0]``) is array-valued too; otherwise its
+        # extents stay spelled ``local.shape[k]``.
         base = resolve_array_ref(fn, node.value, arr_by, seen)
         if base is None:
             return None
@@ -495,18 +566,9 @@ def resolve_array_ref(
 
 
 def fold_dtype_aliases(fn: ast.FunctionDef) -> None:
-    """Fold ``d = x.dtype`` into every read of ``d``, then drop the binding.
-
-    A dtype read is not a value the emitted kernel can compute -- there is no descriptor beside the
-    buffer to ask. Every consumer of one (a constructor's ``dtype=``, ``astype``, the local-dtype
-    harvest) matches the ``x.dtype`` ATTRIBUTE, so a read reached through a local name matches
-    nothing: newdxx_g allocates ``eigqts`` from ``dtype = deexx.dtype`` and got the real default
-    though ``deexx`` is complex128, which drops the imaginary half of ``cos(arg) - 1j * sin(arg)``.
-
-    The binding is dead once folded, and dead is the only thing it can be -- ``.dtype`` has no
-    native spelling, so left standing it refuses the kernel at the emitter instead. Only a name
-    bound exactly once, to a bare ``.dtype`` read, is folded; a rebound one keeps its binding and
-    the refusal that comes with it.
+    """Fold ``d = x.dtype`` into every read of ``d``, then drop the binding; ``.dtype`` has no
+    native spelling and consumers match the ``x.dtype`` attribute directly. Only a name bound
+    exactly once to a bare ``.dtype`` read is folded.
     """
     stores = binding_counts(fn)
 
@@ -545,22 +607,12 @@ def binding_counts(fn: ast.FunctionDef) -> dict[str, int]:
 
 
 def resolve_shape_reads(fn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> list[str]:
-    """Rewrite every ``x.shape[k]`` in ``fn`` to the extent the manifest already declares for it.
+    """Rewrite every ``x.shape[k]`` in ``fn`` to the manifest-declared extent.
 
-    A shape read is not a value the emitted kernel can compute: the extents live in the ABI as
-    symbols, not in a descriptor beside the buffer. Every backend therefore needs the read gone
-    before it emits, and the extent is always available -- the manifest declares a shape for every
-    array (646 manifests, 6118 arrays, none without one), and :func:`resolve_array_ref` carries
-    that shape through allocations, aliases and slices to the local doing the reading.
-
-    Left in place the read does not fail, it forks the SPELLING. ls3df_scf's ``v`` is ``(Lb, Lb,
-    Lb)`` on the way in and ``(__inl2_vcol.shape[0], __inl2_nb1, __inl2_nb2)`` after a round trip
-    through ``hpsi``; the two are the same three extents, so lowering's rebind check reads one name
-    bound to two shapes and refuses a kernel that has only ever had one.
-
-    Runs to a fixpoint -- a local's own shape can be spelled with a shape read of its own -- and
-    returns the reads that did not resolve, for the caller to report. Nothing is guessed: an
-    unresolved read stays as it is.
+    Emitters have no buffer descriptor, so a shape read must be gone; :func:`resolve_array_ref`
+    carries the declared shape through allocations, aliases and slices. Left in place, the read
+    forks the spelling of one extent and makes lowering's rebind check refuse the kernel. Runs
+    to a fixpoint and returns reads that did not resolve; nothing is guessed.
     """
 
     seed = {n: tuple(str(s) for s in a.shape) for n, a in arr_by.items()}
@@ -582,10 +634,8 @@ def resolve_shape_reads(fn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> li
             try:
                 return resolve_extent_of(fn, node, arr_by, self.shapes, rebound, tuple_locals)
             except NotImplementedError:
-                # The resolver refuses a construct it cannot type (an unresolvable ``dtype=``
-                # expression). This pass only reads the shape half of its answer and must not
-                # decide which kernels are refused: leave the read alone and let the refusal fire
-                # at the site that owns it.
+                # The resolver refuses constructions it cannot type; this pass only needs the shape half
+                # and must leave the refusal to the site that owns it.
                 return None
 
         def visit_Subscript(self, node: ast.Subscript) -> ast.AST:
@@ -593,10 +643,8 @@ def resolve_shape_reads(fn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> li
             if not (isinstance(base, ast.Attribute) and base.attr == "shape"):
                 self.generic_visit(node)
                 return node
-            # Resolved BEFORE descending, and left whole when it does not resolve: ``visit_Attribute``
-            # would otherwise expand the ``.shape`` underneath into a tuple literal, and a
-            # non-literal axis would be left indexing that tuple at run time -- which is the runtime
-            # tuple this whole pass exists to remove.
+            # Resolve ``.shape`` BEFORE descending and leave unresolved ones whole: expanding to a
+            # tuple literal under a non-literal index would leave a runtime tuple.
             axis = literal_axis(node.slice)
             shape = self.extent(base.value) if axis is not None else None
             if axis is None or shape is None or axis >= len(shape) or axis < -len(shape):
@@ -606,21 +654,14 @@ def resolve_shape_reads(fn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> li
             return ast.copy_location(ast.parse(str(shape[axis]), mode="eval").body, node)
 
         def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-            """A WHOLE ``x.shape`` becomes the tuple of its declared extents.
-
-            Reaching only ``x.shape[k]`` leaves the bare read standing as a name with no rank, and
-            ls3df_scf's ``shp = Y.shape; ... .reshape(shp)`` is what that costs: both the rank table
-            and the extent oracle read the tuple-valued local as ONE dimension, so the reshaped
-            block came back rank 1 and every extent derived from it was built on that.
+            """A whole ``x.shape`` becomes the tuple of its declared extents; a bare shape local otherwise
+            reads as one dimension and yields wrong ranks.
             """
             self.generic_visit(node)
             if node.attr != "shape":
                 return node
             shape = self.extent(node.value)
-            # An EMPTY extent is a resolver that ran out of evidence, not a rank-0 array. Folded, it
-            # becomes ``()`` and the ``[k]`` beside it becomes ``()[k]`` -- an index off the end of a
-            # tuple that no emitter has a form for and no reader can trace back to the array it came
-            # from. raman_fitting's ``centres.shape[0]`` is the one in the corpus; report it instead.
+            # An empty extent is missing evidence, not rank 0; folding it yields ``()[k]``.
             if not shape:
                 self.unresolved.append(ast.unparse(node))
                 return node
@@ -628,15 +669,9 @@ def resolve_shape_reads(fn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> li
             elts = [ast.parse(str(tok), mode="eval").body for tok in shape]
             return ast.copy_location(ast.Tuple(elts=elts, ctx=ast.Load()), node)
 
-    # The table and the rewrite are one fixpoint, not two passes: a local's own extent can be
-    # spelled through a shape read, so the table cannot be built until that read is rewritten, and
-    # the read cannot be rewritten until the table knows the local. Each round rebuilds the table
-    # from a body whose reads are one level more resolved than the last.
-    #
-    # The tuple fold belongs INSIDE the loop for the same reason. ls3df_scf binds ``shp = Y.shape``
-    # and reshapes with it; until that tuple is inlined the extent oracle sees ``reshape(shp)`` and
-    # reads the tuple-valued name as a SINGLE dimension, so the block came back rank 1 and the wrong
-    # rank was then substituted into every shape read that resolved against it.
+    # The table and the rewrite are one fixpoint: a local's extent may be spelled through a
+    # shape read. Each round rebuilds the table from a body one level more resolved. The tuple
+    # fold belongs inside the loop so ``reshape(shp)`` sees a tuple, not one dimension.
     params = {a.arg for a in fn.args.args}
     unresolved: list[str] = []
     for unused in range(FIXPOINT_ROUNDS):
@@ -664,17 +699,8 @@ def resolve_extent_of(
 ) -> tuple[str, ...] | None:
     """Shape tokens of an array-valued expression, forward table first, or ``None``.
 
-    Shape only. :func:`resolve_array_ref` answers with a dtype as well and stays the fallback for
-    what the table cannot hold, but the forward table has no dtype to give and no caller here needs
-    one -- inventing a placeholder to fit that signature would put a wrong dtype within reach of
-    every other caller of it.
-
-    A NAME is the table's to answer or nobody's. The fallback walks BACKWARD to the first
-    definition it reaches, which is not a second opinion about a name with several -- it is one
-    binding's answer given for all of them. ls3df_scf's ``X`` is bound by two Rayleigh-Ritz calls;
-    answering from the first wrote that shape into the second, and once written the fixpoint cannot
-    take it back. Everything the walk knew about a name -- allocations, aliases, chains -- the
-    forward table derives anyway, and derives it from every binding rather than one.
+    Shape only (no placeholder dtype). A Name is answered by the table or nobody: the fallback
+    walks backward to the first definition, which is wrong for a name bound several times.
     """
 
     def usable(shape: tuple[str, ...] | None) -> tuple[str, ...] | None:
@@ -709,17 +735,8 @@ def resolve_extent_of(
 
 
 def fold_extent_locals(fn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> None:
-    """Substitute away a scalar local that is bound once to a declared extent.
-
-    Resolving the reads is only half of it. ls3df_scf's ``nb0, nb1, nb2 = v.shape`` becomes three
-    locals, and once each is ``Lb`` the local is a second NAME for an extent the ABI already
-    carries -- so the buffer allocated from them keeps being described as ``(nb0, nb1, nb2)`` while
-    the same buffer coming the other way is ``(Lb, Lb, Lb)``, and the rebind check sees two shapes.
-
-    The substitution is safe exactly when the local is bound once, to an expression built only from
-    the symbols the manifest declares. Those are free ABI symbols, constant for the whole call, so
-    the name and its definition are interchangeable at every use. Anything rebound, augmented, or
-    bound by a loop or a comprehension is left alone -- it is not that.
+    """Substitute away a scalar local bound once to a declared extent symbol/expression built from
+    declared symbols. Eliminates duplicate spellings of one ABI extent before rebind checks.
     """
     symbols = {ident for a in arr_by.values() for tok in a.shape for ident in IDENT_RE.findall(str(tok))}
     if not symbols:
@@ -735,10 +752,8 @@ def fold_extent_locals(fn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> Non
         name = node.targets[0].id
         if name in params or name in arr_by or bound.get(name, 0) != 1:
             continue
-        # A single declared SYMBOL, not any expression built out of declared symbols. This pass
-        # exists to collapse a second NAME for one extent (``nb0`` after ``nb0 = v.shape[0]``
-        # resolved to ``Lb``); an expression is a derived quantity that was never a shape read, and
-        # folding it rewrites arithmetic the kernel spelled deliberately (``H_out = H - K + 1``).
+        # Alias folding is only for a single declared SYMBOL (a second name for one extent),
+        # not expressions like ``H_out = H - K + 1``.
         if isinstance(node.value, ast.Name) and node.value.id in symbols:
             defs[name] = node.value
     if not defs:
@@ -768,39 +783,23 @@ def conflicting_rebind_shapes(
 ) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
     """Two disagreeing shapes for ``node``, or ``None`` when it resolves to one.
 
-    :func:`resolve_array_ref` chases a local to its FIRST binding, which is the only answer
-    there is before lowering assigns a name its per-reassignment shapes. A local REBOUND to a
-    differently shaped array (vgg16's ``h``, rebound eleven times as the feature map shrinks
-    224 -> 112 -> 56 -> 28 -> 14) therefore resolves to whatever the first write happened to
-    be, and every consumer of that answer is silently wrong: the helper built from it bakes
-    ``c = 3; h = 224; w = 224`` into a body its callers invoke on (batch, 512, 14, 14).
-
-    A wrong extent in an emitted helper is a wrong number or a read past the end, neither of
-    which any compiler or gate reports, so the disagreement is detected here and refused by the
-    caller. Only bare local Names are checked -- a declared parameter has one shape by
-    construction, and a subscript is resolved against its base, which is checked in its place.
+    :func:`resolve_array_ref` follows only the first binding, which is wrong for a local rebound
+    to differently shaped arrays. Only bare local Names are checked.
     """
     if not isinstance(node, ast.Name) or node.id in arr_by:
         return None
     shapes: list[tuple[str, ...] | None] = []
-    for stmt in walk_nodes(fn):
-        if stmt is ignore:
-            # The site under construction. ``X = h(X, ...)`` always rebinds X, and its own result
+    with indexed_assignments(fn):
+        for stmt in assigns_to(fn, node.id):
+            # ``ignore`` is the site under construction. ``X = h(X, ...)`` always rebinds X, and its own result
             # is exactly what is not resolvable yet -- counting it would make every in-place call
             # look like a disagreement with itself.
-            continue
-        if (
-            isinstance(stmt, ast.Assign)
-            and len(stmt.targets) == 1
-            and isinstance(stmt.targets[0], ast.Name)
-            and stmt.targets[0].id == node.id
-        ):
+            if stmt is ignore or len(stmt.targets) != 1:
+                continue
             res = resolve_array_ref(fn, stmt.value, arr_by, {node.id})
             if res is None and isinstance(stmt.value, ast.Call):
-                # A direct ``np.zeros(...)`` binding is a shape ``resolve_array_ref`` only reads
-                # through a NAME, so spell it out here -- otherwise a local allocated once and then
-                # rebound from a call has two unresolvable bindings that collapse to one "unknown"
-                # and the disagreement goes unseen.
+                # Spell out a direct ``np.zeros`` binding's shape here: otherwise a local allocated and
+                # rebound from a call has two unresolvable bindings collapsing to one unknown.
                 alloc = alloc_call_shape(stmt.value)
                 res = (alloc, "") if alloc is not None else None
             shape = res[0] if res is not None else None

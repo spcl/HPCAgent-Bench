@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The rules of ``helpers/scripts/checks/check_interpreter_floor.py`` on synthetic text: each is shown the
-exact source a py3.12 judge failed to import, and the fallback or ordering that makes it safe."""
+"""The rules of ``helpers/scripts/checks/check_interpreter_floor.py`` on synthetic text: each is shown the exact
+source a py3.12 judge failed to import, and the fallback or ordering that makes it safe."""
 
 from collections.abc import Callable
 
@@ -96,6 +96,6 @@ def test_the_too_new_lists_name_only_what_the_floor_cannot_run() -> None:
 def test_the_floor_rules_flag_the_defects_that_reached_a_judge(
     source: str, rule: Callable[[str], list[str]], flagged: bool
 ) -> None:
-    """Each rule is shown the exact text a py3.12 judge failed to import, and the fallback or
-    ordering that makes the same line safe, so a rule that stops firing fails here."""
+    """Each rule is shown the exact text a py3.12 judge failed to import, and the fallback or ordering that makes the
+    same line safe, so a rule that stops firing fails here."""
     assert bool(rule(source)) is flagged, rule(source)

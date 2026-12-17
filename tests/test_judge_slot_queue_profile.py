@@ -1,11 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``/profile`` in the judge's device-slot queue: it waits for the slot a grade holds, and a queued
-profile whose client was killed gives its place up exactly like a queued ``/score``.
-
-No compile and no profiler: ``score`` and ``profile_submission`` are fakes that record the order
-the slot was handed out in.
-"""
+"""``/profile`` in the judge's device-slot queue: it waits for the slot a grade holds, and a queued profile whose
+client was killed gives its place up exactly like a queued ``/score``."""
 
 import dataclasses
 import json
@@ -27,8 +23,8 @@ from tests.test_judge_slot_queue import AGENT, BODY, FREED_WITHIN_S, SETTLE_S, W
 def test_a_queued_profile_waits_for_the_slot_and_is_never_run_once_its_client_is_killed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A killed agent's last /profile must not take the slot from the promotions queued behind it,
-    and a live one must not run against a grade that holds the device."""
+    """A killed agent's last /profile must not take the slot from the promotions queued behind it, and a live one
+    must not run against a grade that holds the device."""
     grades = Grades()
 
     def profiled(*args: object, **kwargs: object) -> dict[str, object]:

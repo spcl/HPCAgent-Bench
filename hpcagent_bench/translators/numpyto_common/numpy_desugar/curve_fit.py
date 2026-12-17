@@ -22,28 +22,18 @@ __all__ = [
 def curve_fit_lm_lines(
     popt: str, f: str, x: str, y: str, p0: str, pfx: str, iters: int, precision: str | None = None
 ) -> list[str]:
-    """Source lines for a naive Levenberg-Marquardt fit replacing ``curve_fit``.
-
-    ``curve_fit`` with no bounds/sigma is an unconstrained nonlinear least-squares
-    fit, which MINPACK's ``lmdif`` solves by LM over a forward-difference Jacobian.
-    Emits the damped-normal-equations form::
+    """Source lines for a naive Levenberg-Marquardt fit replacing ``curve_fit`` (no bounds or
+    sigma): forward-difference Jacobian, damped normal equations::
 
         r = f(x, p) - y
         J[:, c] = (f(x, p + h e_c) - f(x, p)) / h
         (J^T J + lam * diag(J^T J)) dp = -J^T r
         accept dp if it lowers ||r||^2 (lam /= 10), else keep p (lam *= 10)
 
-    A rejected step is not retried within the trip; the next trip re-solves with a
-    larger lam, so the nest stays a flat fixed-trip loop (static backends want a
-    static trip count; surplus trips are rejected steps at the ``lam`` ceiling).
-
-    The step ``h`` is MINPACK's own (:func:`fd_step`): a finite-difference
-    Jacobian shifts the stationary point, and sharing the step makes both solvers
-    inherit the same shift, so the result agrees with scipy's to 1e-9.
-
-    ``np.linalg.solve`` is left to the Gauss-Jordan expander; the damping keeps the
-    system positive definite. Generated names differ by more than case, since
-    Fortran identifiers are case-insensitive.
+    A rejected step is not retried within the trip (the nest stays fixed-trip; surplus trips
+    are rejected steps at the lam ceiling). The step ``h`` is MINPACK's (:func:`fd_step`) so
+    results agree with scipy. ``np.linalg.solve`` is left to the Gauss-Jordan expander. Names
+    differ by more than case (Fortran is case-insensitive).
     """
     n, m = f"{p0}.shape[0]", f"{y}.shape[0]"
     i, c, a, b, it = f"{pfx}_i", f"{pfx}_c", f"{pfx}_a", f"{pfx}_b", f"{pfx}_it"
@@ -149,18 +139,11 @@ def curve_fit_guess(call: ast.Call) -> ast.expr | None:
 
 
 class CurveFitRewriter(ast.NodeTransformer):
-    """``popt, pcov = curve_fit(f, x, y, p0=g)`` -> a naive LM loop nest.
+    """``popt, pcov = curve_fit(f, x, y, p0=g)`` -> naive LM loop nest (:func:`curve_fit_lm_lines`).
 
-    Static backends have no scipy, so the fit lowers to plain loops
-    (:func:`curve_fit_lm_lines`).
-
-    Model ``f`` is a nested/module-level ``def f(grid, *p)``: curve_fit calls it
-    as ``f(x, *popt)``, so its varargs tuple is the parameter vector. Rebinding
-    ``*p`` to one ndarray parameter makes ``f`` an ordinary array-in-array-out
-    helper the inliner handles. Negative constant indices into ``p`` are rewritten
-    against the parameter count, which the emitters cannot fold themselves.
-
-    ``pcov`` is not computed; a target binding it to anything but ``_`` raises.
+    Model ``f(grid, *p)``'s varargs tuple becomes one ndarray parameter so it is an ordinary
+    helper; negative constant ``p`` indices are rewritten against the parameter count. ``pcov`` is
+    not computed.
     """
 
     __slots__ = ("changed", "ctr", "fitted", "kernel", "precision", "tree")
@@ -280,13 +263,8 @@ class NegParamIndexFold(ast.NodeTransformer):
 
 
 def rewrite_curve_fit(tree: ast.Module, kernel: ast.FunctionDef, precision: str | None = None) -> None:
-    """Lower every ``curve_fit`` in ``kernel`` to a naive LM loop nest, in place.
-
-    Runs before helper inlining so the model ``def`` is still distinct to rebind;
-    the LM's calls to it are inlined afterwards.
-
-    ``precision`` is the working float type, needed here because the step is a
-    literal in the emitted body (see :func:`fd_step`); ``None`` keeps fp64.
+    """Lower every ``curve_fit`` in ``kernel`` to a naive LM loop nest in place before helper inlining
+    (model def still distinct); ``precision`` needed for the literal step.
     """
     fits = [n for n in walk_nodes(kernel) if isinstance(n, ast.Call) and curve_fit_call(n) is not None]
     if not fits:

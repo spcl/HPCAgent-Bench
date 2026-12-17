@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Sweep ranks racing the first write to a not-yet-existing canon DB all record; cholesky's numpy reference is
-finite and DB-free."""
+"""Sweep ranks racing the first write to a not-yet-existing canon DB all record; cholesky's numpy reference is finite
+and DB-free."""
 
 import multiprocessing
 import multiprocessing.queues
@@ -22,8 +22,7 @@ def run_framework_worker(
     cpus: frozenset[int],
 ) -> None:
     """One rank's ``run-framework -b cholesky -f numba --canon-db <shared>``: every sibling records into the same
-    fresh canon DB. The rank runs on ``cpus``, its quarter of the worker's share, as a Slurm rank runs on its own
-    cores."""
+    fresh canon DB."""
     os.sched_setaffinity(0, cpus)
     os.environ.pop("SLURM_PROCID", None)
     os.environ.pop("HPCAGENT_BENCH_DB_SHARD", None)
@@ -43,8 +42,8 @@ def test_cholesky_survives_four_ranks_recording_through_run_framework_sweep(tmp_
     """The production shape: four ranks each running ``run-framework -b cholesky -f numba`` against ONE shared,
     not-yet-existing canon DB must all record, and the file holds the one row they share."""
     db_path = str(tmp_path / "canon.db")
-    # forkserver: ranks forked from a multithreaded xdist worker never reported in any sweep of 758901 or 758921,
-    # while the file alone on one worker's 12 cores passes in 44 s.
+    # forkserver: ranks forked from a multithreaded xdist worker never reported in any sweep of 758901 or 758921, while
+    # the file alone on one worker's 12 cores passes in 44 s.
     ctx = multiprocessing.get_context("forkserver")
     barrier = ctx.Barrier(4)
     outcome: multiprocessing.queues.Queue[str] = ctx.Queue()

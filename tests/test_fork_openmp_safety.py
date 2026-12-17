@@ -1,18 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``run_forked`` must survive a live OpenMP pool in the parent -- whichever runtime holds it.
-
-``fork()`` duplicates only the calling thread. A child that enters a parallel region while the
-parent's pool is live blocks forever on pool threads that no longer exist, and the failure has
-no symptom beyond a wall-clock timeout: no crash, no compiler running, the parent simply sits
-in ``select()``.
-
-libgomp deadlocks exactly this way and installs no ``pthread_atfork`` handler; LLVM's libomp
-installs one and recovers. Since the OpenMP runtime is a configurable axis -- libgomp is a
-valid gnu-only choice -- ``run_forked`` must not be safe merely because the default runtime
-happens to be the forgiving one. :func:`hpcagent_bench.openmp.isolation.pause_openmp_pools` is what
-makes that true, so these tests poison the parent on purpose and assert the child still runs.
-"""
+"""``run_forked`` must survive a live OpenMP pool in the parent -- whichever runtime holds it. ``fork()`` duplicates
+only the calling thread."""
 
 import ctypes
 import inspect
@@ -48,15 +37,7 @@ void kern(double *a, int n) {
 
 N = 4096
 
-#: (runtime, mode) -> does omp_pause_resource_all ACTUALLY tear the thread pool down? MEASURED
-#: here, not assumed, by counting threads in /proc/self/task across the call:
-#:     libgomp soft 16->1   libgomp hard 16->1   libomp soft 16->16   libomp hard 16->2
-#: libomp's SOFT pause is the outlier: it leaves the pool fully up and still returns 0
-#: ("success"), so the return code cannot detect it -- only the thread count can. That cell's
-#: fork is safe anyway, but for a different reason (libomp's pthread_atfork handler rebuilds
-#: the child's pool), which is precisely why "the child didn't hang" is too weak an observable
-#: to pin tear-down with. The default -- libgomp + soft -- is the one that must genuinely tear
-#: down, and does.
+#: (runtime, mode) -> does omp_pause_resource_all ACTUALLY tear the thread pool down?
 TEARS_DOWN_POOL: dict[tuple[str, str], bool] = {
     ("gomp", "soft"): True,
     ("gomp", "hard"): True,
@@ -66,24 +47,19 @@ TEARS_DOWN_POOL: dict[tuple[str, str], bool] = {
 
 
 def thread_count() -> int:
-    """Live threads in THIS process, straight from procfs -- no ``ps`` shell-out. A live OpenMP
-    pool shows up here as one thread per core beyond the baseline, so tear-down is directly
-    observable rather than inferred from a fork that happened not to hang."""
+    """Live threads in THIS process, straight from procfs -- no ``ps`` shell-out. A live OpenMP pool shows up here as
+    one thread per core beyond the baseline."""
     return len(list(pathlib.Path("/proc/self/task").iterdir()))
 
 
-# The runtime lookup lives in hpcagent_bench.languages so this test and the CI provisioning gate
-# ask the SAME question: a gate that probes differently from the code it guards reports a tool
-# missing that every test uses.
+# The runtime lookup lives in hpcagent_bench.languages so this test and the CI provisioning gate ask the SAME question:
+# a gate that probes differently from the code it guards reports a tool missing that every test uses.
 runtime_dir = languages_compilers.resolve_library_dir
 lib_linkable = languages_compilers.library_linkable
 
 
-# gcc and both OpenMP runtimes are hard requirements of this file, not optional extras: gcc is
-# the repo's default compiler and libgomp is what it links by default, so "no gcc" or "no
-# libgomp" is a broken environment to surface, never a skip to hide behind -- a skip here would
-# silently retire THE regression this file exists to pin, and this repo runs no skipped tests
-# (a missing hard requirement asserts).
+# gcc and both OpenMP runtimes are hard requirements of this file, not optional extras: gcc is the repo's default
+# compiler and libgomp is what it links by default.
 def build(tmp_path: pathlib.Path, runtime: str) -> pathlib.Path:
     """A kernel with an OpenMP region, linked against ``runtime`` ("gomp" or "omp")."""
     assert shutil.which("gcc"), "gcc is required to build the OpenMP kernel this file's regression needs"
@@ -108,23 +84,18 @@ def build(tmp_path: pathlib.Path, runtime: str) -> pathlib.Path:
     )
     assert proc.returncode == 0, proc.stderr[-800:]
     needed = subprocess.run(["readelf", "-d", str(so)], capture_output=True, text=True, check=False).stdout
-    # DT_NEEDED may show libomp.so.5 for a libiomp5 request (ABI-compat symlink); accept the
-    # resolved one.
+    # DT_NEEDED may show libomp.so.5 for a libiomp5 request (ABI-compat symlink); accept the resolved one.
     assert any(f"[lib{r}.so" in needed for r in (runtime, "omp")), f"expected lib{runtime} in DT_NEEDED, got:\n{needed}"
     return so
 
 
-#: Worker threads the poisoning region must bring up. Pinned through omp_set_num_threads rather
-#: than left to the environment: the repo's standard test prefix exports OMP_NUM_THREADS=1,
-#: under which libgomp spawns no workers at all -- there is then no pool to deadlock a forked
-#: child on and none to tear down, so every regression in this file passes VACUOUSLY and the
-#: 900s-hang guarantee is silently unpinned.
+#: Worker threads the poisoning region must bring up.
 POOL_THREADS = min(4, os.cpu_count() or 1)
 
 
 def call_kernel(so: pathlib.Path, n: int = N, threads: int = POOL_THREADS) -> np.ndarray:
-    """Enter an OpenMP parallel region. Used for BOTH the parent's poisoning and the child's
-    work, so the two differ only in which side of the fork they run on."""
+    """Enter an OpenMP parallel region. Used for BOTH the parent's poisoning and the child's work, so the two differ
+    only in which side of the fork they run on."""
     lib = ctypes.CDLL(str(so))
     # resolves through the .so's DT_NEEDED runtime; overrides OMP_NUM_THREADS for this thread
     lib.omp_set_num_threads.argtypes = [ctypes.c_int]
@@ -138,8 +109,8 @@ def call_kernel(so: pathlib.Path, n: int = N, threads: int = POOL_THREADS) -> np
 
 
 def kernel_total(so_path: str) -> float:
-    """Child-side work: enter a parallel region and return a picklable scalar. Module level, not a
-    lambda -- run_forked uses spawn on macOS, where a lambda target cannot be pickled."""
+    """Child-side work: enter a parallel region and return a picklable scalar. Module level, not a lambda --
+    run_forked uses spawn on macOS, where a lambda target cannot be pickled."""
     return float(call_kernel(so_path).sum())
 
 
@@ -147,13 +118,8 @@ def kernel_total(so_path: str) -> float:
 @pytest.mark.parametrize("runtime", ["gomp", "omp"])
 @isolated
 def test_forked_child_runs_openmp_after_the_parent_already_did(tmp_path: pathlib.Path, runtime: str) -> None:
-    """THE regression: parent enters a parallel region, THEN forks a child that enters one.
-
-    Without pause_openmp_pools the libgomp case hangs until the caller's timeout -- which is
-    what took out two s000 cells in CI for 900s apiece, with no compiler running and no error
-    to read. A short timeout here means a regression reports in seconds rather than wedging the
-    suite.
-    """
+    """THE regression: parent enters a parallel region, THEN forks a child that enters one. Without
+    pause_openmp_pools the libgomp case hangs until the caller's timeout."""
     so = build(tmp_path, runtime)
     call_kernel(so)  # poison: the parent's pool is now live
     res = run_forked(kernel_total, str(so), timeout=60.0)
@@ -166,17 +132,9 @@ def test_forked_child_runs_openmp_after_the_parent_already_did(tmp_path: pathlib
 @pytest.mark.parametrize("mode", [OMP_PAUSE_HARD, OMP_PAUSE_SOFT], ids=["hard", "soft"])
 @isolated
 def test_both_teardown_modes_make_the_fork_safe(tmp_path: pathlib.Path, runtime: str, mode: int) -> None:
-    """BOTH omp_pause_resource_t options must buy fork safety -- but NOT always by tearing the
-    pool down: libgomp drops it under either mode, whereas libomp's SOFT pause leaves the whole
-    pool up (see TEARS_DOWN_POOL) and the child runs anyway on libomp's pthread_atfork handler.
-    Where a pause DOES tear down, the modes differ only in what else is freed (hard also
-    discards threadprivate data, soft keeps it).
-
-    Tested explicitly because the default is the WEAKER one: soft is chosen so pausing cannot
-    destroy state a caller expected to keep, which is only defensible if soft genuinely tears
-    the pool down. An unmeasured assumption there would silently return every libgomp fork to a
-    900s hang.
-    """
+    """BOTH omp_pause_resource_t options must buy fork safety -- but NOT always by tearing the pool down: libgomp
+    drops it under either mode, whereas libomp's SOFT pause leaves the whole pool up (see TEARS_DOWN_POOL) and the
+    child runs anyway on libomp's pthread_atfork handler."""
     so = build(tmp_path, runtime)
     call_kernel(so)  # poison the parent
     pause_openmp_pools(mode)
@@ -199,9 +157,8 @@ def test_both_teardown_modes_make_the_fork_safe(tmp_path: pathlib.Path, runtime:
     os.waitpid(pid, 0)
     why = "produced nothing (hung on its parallel region, then was killed)" if not got else f"computed {got.decode()}"
     assert got == b"ok", f"lib{runtime} + omp_pause_{mode}: child {why}"
-    # Pausing must not cost the parent anything, under EITHER tear-down mode: a paused runtime
-    # re-initialises on its next parallel region, so run_forked does not break every caller that
-    # later runs a kernel itself. Checked after the fork, which a fresh parallel region would re-poison.
+    # Pausing must not cost the parent anything, under EITHER tear-down mode: a paused runtime re-initialises on its
+    # next parallel region.
     np.testing.assert_allclose(call_kernel(so), np.ones(N))  # pool rebuilt, still correct
 
 
@@ -212,10 +169,7 @@ def mapped_omp() -> list[str]:
 
 
 def test_pausing_is_safe_when_no_openmp_runtime_is_loaded() -> None:
-    """The common case: most calls fork from a process holding no OpenMP runtime at all.
-    Pausing must be a silent no-op there and, above all, must not LOAD a runtime to ask it
-    (RTLD_NOLOAD) -- that would add a runtime the process never needed, on the very path meant
-    to keep the fork clean."""
+    """The common case: most calls fork from a process holding no OpenMP runtime at all."""
     before = mapped_omp()
     pause_openmp_pools()
     pause_openmp_pools()  # idempotent
@@ -225,21 +179,14 @@ def test_pausing_is_safe_when_no_openmp_runtime_is_loaded() -> None:
 @pytest.mark.integration
 @isolated  # its poisoning region sets this process's team to POOL_THREADS: every later grade here would refuse
 def test_the_pause_drops_the_thread_count_for_the_default_runtime(tmp_path: pathlib.Path) -> None:
-    """The DIRECT observable of tear-down -- not the weaker inference 'a forked child did not
-    hang'. After a poisoning parallel region libgomp holds a thread per core; pause_openmp_pools()
-    must DROP that count (pool torn down), where doing nothing leaves it up. This is the default
-    cell (gomp, soft), which TEARS_DOWN_POOL records as a genuine tear-down and on which the
-    whole guarantee rests; the count comes straight from /proc/self/task. The libomp+soft
-    outlier (pool left fully up, yet forks safely via its atfork handler) is deliberately NOT
-    asserted here: with both runtimes mapped in one interpreter its survival cannot be isolated
-    from libgomp's drop, so TEARS_DOWN_POOL only documents it."""
+    """The DIRECT observable of tear-down -- not the weaker inference 'a forked child did not hang'. After a
+    poisoning parallel region libgomp holds a thread per core."""
     assert TEARS_DOWN_POOL[("gomp", "soft")], "the default cell must be a genuine tear-down"
     so = build(tmp_path, "gomp")
     call_kernel(so)  # poison: libgomp's pool is now POOL_THREADS deep
     busy = thread_count()
-    # A pool that never came up makes "the count dropped" unfalsifiable, and the drop is the
-    # ONLY direct observable of tear-down -- assert the precondition rather than let the test
-    # pass on an empty pool.
+    # A pool that never came up makes "the count dropped" unfalsifiable, and the drop is the ONLY direct observable of
+    # tear-down -- assert the precondition rather than let the test pass on an empty pool.
     assert busy > 1, f"the poisoning region brought up no worker threads (count {busy}); nothing to tear down"
     assert thread_count() == busy, "the thread count moved with no pause -- the measurement is not stable"
     pause_openmp_pools()  # default mode is soft (asserted separately)
@@ -247,11 +194,8 @@ def test_the_pause_drops_the_thread_count_for_the_default_runtime(tmp_path: path
 
 
 def test_the_default_pause_mode_is_soft() -> None:
-    """SOFT is the DEFAULT on purpose: the weakest reset that still buys fork safety, because it
-    KEEPS threadprivate data where hard destroys it. Assert the default ITSELF -- not merely
-    that soft works when asked for explicitly -- so a silent flip of the default to hard (which
-    would discard caller state on every fork) is caught here, not later in some caller's lost
-    threadprivate buffer."""
+    """SOFT is the DEFAULT on purpose: the weakest reset that still buys fork safety, because it KEEPS threadprivate
+    data where hard destroys it."""
     default = inspect.signature(pause_openmp_pools).parameters["mode"].default
     assert default == OMP_PAUSE_SOFT, (
         f"pause_openmp_pools default mode is {default!r}, expected soft ({OMP_PAUSE_SOFT}) -- soft is the "
@@ -260,11 +204,7 @@ def test_the_default_pause_mode_is_soft() -> None:
 
 
 def test_a_mapped_runtime_without_the_pause_symbol_is_warned_not_silent(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The best-effort skip must be VISIBLE. Simulate a runtime that is mapped but predates
-    OpenMP 5.0 (no omp_pause_resource_all): pause_openmp_pools must WARN that it left that
-    runtime's pool up, never pass over it in silence -- a silent skip hides exactly the
-    condition under which a forked child deadlocks. A plain object() stands in for the
-    mapped-but-symbol-less library."""
+    """The best-effort skip must be VISIBLE."""
 
     def fake_cdll(name: str, mode: int = 0) -> object:
         if name == OMP_RUNTIME_SONAMES[0]:
@@ -279,8 +219,8 @@ def test_a_mapped_runtime_without_the_pause_symbol_is_warned_not_silent(monkeypa
 @pytest.mark.integration
 @isolated
 def test_a_second_pause_of_an_idle_libomp_is_not_reported_as_a_live_pool(tmp_path: pathlib.Path) -> None:
-    """libomp refuses a pause with no parallel region since the last one. run_forked pauses before
-    EVERY fork, so reading that refusal as a live pool warned on each fork after the first."""
+    """libomp refuses a pause with no parallel region since the last one. run_forked pauses before EVERY fork, so
+    reading that refusal as a live pool warned on each fork after the first."""
     so = build(tmp_path, "omp")
     call_kernel(so)
     with warnings.catch_warnings():
@@ -291,8 +231,8 @@ def test_a_second_pause_of_an_idle_libomp_is_not_reported_as_a_live_pool(tmp_pat
 
 @pytest.mark.integration
 def test_a_mapped_but_never_started_libomp_is_not_reported_as_a_live_pool(tmp_path: pathlib.Path) -> None:
-    """A fresh interpreter, so no earlier test has started libomp: mapped without a parallel region
-    it holds no pool, and it refuses the pause for exactly that reason."""
+    """A fresh interpreter, so no earlier test has started libomp: mapped without a parallel region it holds no pool,
+    and it refuses the pause for exactly that reason."""
     so = build(tmp_path, "omp")
     script = (
         "import ctypes, pathlib, sys, warnings\n"
@@ -336,8 +276,8 @@ class RefusingRuntime:
 def test_only_a_refusal_from_a_runtime_without_libomps_recovery_is_warned(
     monkeypatch: pytest.MonkeyPatch, kmp: bool, rc: int, warns: bool
 ) -> None:
-    """libgomp refuses a pause only inside a parallel region, where its pool is live and a forked
-    child hangs. The LLVM family refuses when there is no live pool, which is nothing to report."""
+    """libgomp refuses a pause only inside a parallel region, where its pool is live and a forked child hangs. The
+    LLVM family refuses when there is no live pool, which is nothing to report."""
     runtime = RefusingRuntime(kmp, rc)
 
     def fake_cdll(name: str, mode: int = 0) -> RefusingRuntime:

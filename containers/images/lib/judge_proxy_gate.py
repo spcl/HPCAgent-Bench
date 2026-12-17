@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build gate: the launch venv carries the exact pins of pyproject.toml's ``judge-proxy`` group. The group is the one
-place these versions are written, so a bump there never has to touch an image."""
+"""Build gate: the launch venv carries the exact pins of pyproject.toml's judge-proxy group."""
 
 import importlib.metadata
 import pathlib

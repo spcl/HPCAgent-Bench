@@ -1,30 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""A Fortran ``IfExp`` must run only the TAKEN branch.
-
-Fortran has no ternary operator, and ``merge(b, c, t)`` for ``b if t else c`` is wrong:
-``merge`` is an ORDINARY FUNCTION CALL: all three arguments are evaluated
-before it selects one. That is exactly backwards for the guard an ``IfExp`` is usually written
-for -- ``y = a / x if x != 0.0 else 0.0`` divides by zero on the excluded value anyway, and
-``a[idx[i]] if idx[i] < n else 0.0`` reads out of bounds anyway. C's ``?:`` short-circuits, so
-this is Fortran-only. ``numpyto_fortran.emit.hoist_ifexp`` lowers every ``IfExp`` to an
-explicit ``if/else`` over a fresh temp on the Fortran-only tree copy.
-
-Both probes run the compiled kernel from a generated Fortran PROGRAM, in a subprocess:
-
-* the FPE trap ``-ffpe-trap=zero`` setups is installed by ``libgfortran``'s PROGRAM-level startup
-  code, which never runs for a bare ``dlopen``ed subroutine -- a ctypes call into a shared object
-  does not trap however the object was compiled;
-* an aborting kernel is the SIGNAL these tests read, so it must not be able to take the pytest
-  worker down with it.
-
-Compiled at ``-O0``. Measured on this box at ``-O1``/``-O2``/``-O3``: GCC will not speculate a
-trapping operation, so it turns the eager ``merge`` back into a real branch and neither probe
-fires for the unfixed emitter either -- the test would pass vacuously. ``-O0`` tests the emitted
-SOURCE's semantics rather than an optimizer's mercy, which is why these do not reuse the shared
-oracle's ``-O2`` flags (``hpcagent_bench/numerical_oracle.py::COMPILE``).
-"""
+"""A Fortran ``IfExp`` must run only the TAKEN branch."""
 
 import json
 import pathlib
@@ -60,22 +37,18 @@ OOB_SRC = (
     "  out[i] = a[idx[i]] if idx[i] < a.shape[0] else 0.0\n"
 )
 
-#: ``x[1]``, ``x[3]``, ``x[5]`` are the excluded (guarded-out) elements: the eager ``merge`` form
-#: divides ``a[i]`` by that zero before selecting the 0.0 the guard asks for.
+#: ``x[1]``, ``x[3]``, ``x[5]`` are the excluded (guarded-out) elements: the eager ``merge`` form divides ``a[i]`` by
+#: that zero before selecting the 0.0 the guard asks for.
 DIV_A = np.array([10.0, 999.0, 20.0, -999.0, 30.0, 5.0])
 DIV_X = np.array([1.0, 0.0, 2.0, 0.0, -3.0, 0.0])
 
-#: ``idx[1]``, ``idx[3]``, ``idx[5]`` are far past the end of ``a``: the eager form subscripts
-#: ``a`` with them anyway. 4096 elements past a 6-element array is well outside the allocation,
-#: so this is a genuine out-of-bounds read, not a neighbouring-object one.
+#: ``idx[1]``, ``idx[3]``, ``idx[5]`` are far past the end of ``a``: the eager form subscripts ``a`` with them anyway.
 OOB_A = np.array([10.0, 11.0, 12.0, 13.0, 14.0, 15.0])
 OOB_IDX = np.array([0, 4096, 2, 4096, 4, 4096], dtype=np.int64)
 
 
 def python_reference(src: str, func: str, args: Sequence[np.ndarray], out: np.ndarray) -> np.ndarray:
-    """Run the kernel's OWN Python body. Python's conditional expression short-circuits, so the
-    excluded branch is never evaluated -- no divide-by-zero warning and no out-of-range index, and
-    no hand-derived vectorized stand-in that could silently drift from the source under test."""
+    """Run the kernel's OWN Python body."""
     ns: dict[str, Any] = {}
     run_source(src, ns, "<ref>")
     ns[func](*args, out)
@@ -96,9 +69,7 @@ def emit_(
 
 
 def driver_source(binding: dict[str, Any], out_names: Sequence[str]) -> str:
-    """A Fortran PROGRAM calling the emitted ``bind(C)`` subroutine through an interface built from
-    its own binding JSON: every array arg is read from stdin in binding order and every output is
-    written back to stdout, so the driver needs no knowledge of the kernel beyond that file."""
+    """A Fortran driver calling the emitted ``bind(C)`` subroutine through an interface from its binding JSON."""
     iface: list[str] = []
     decls: list[str] = []
     setup: list[str] = []
@@ -141,8 +112,8 @@ def run_driver(
     out_names: Sequence[str],
     extra_flags: Sequence[str],
 ) -> subprocess.CompletedProcess:
-    """Compile kernel + generated driver at -O0 with ``extra_flags`` and run it, feeding every array
-    arg on stdin in binding order. Returns the completed subprocess (exit status IS the probe)."""
+    """Compile kernel + generated driver at -O0 with ``extra_flags`` and run it, feeding every array arg on stdin in
+    binding order."""
     drv = tdp / "drv.f90"
     drv.write_text(driver_source(binding, out_names))
     exe = tdp / "drv"
@@ -209,11 +180,6 @@ def test_guarded_division_does_not_divide_by_zero(
 
 
 def test_while_test_ifexp_is_reevaluated_across_continue() -> None:
-    """A ``while`` whose TEST is an ``IfExp`` re-runs that test every iteration, so the hoisted temp
-    has to be recomputed at the loop tail AND before every ``continue`` -- ``continue`` emits as
-    Fortran ``cycle``, which jumps straight past the tail. Reading a stale temp is a wrong VALUE,
-    not a trap, so the ordinary oracle catches it: on this data the stale form runs two extra
-    iterations and reports ``t = 3.0, i = 4`` instead of ``t = 2.0, i = 2``."""
     src = (
         "import numpy as np\n"
         "def w(x, out):\n"

@@ -47,12 +47,10 @@ def drops_nothing(stmt: ast.stmt, tables: HoistTables) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class HoistForm:
-    """One expression form :class:`ValueHoist` lowers into loops.
-
-    ``rewrite`` swaps a matched node for a fresh temp (numbered from the hoist's ``ctr``) and queues the statements
-    computing it on the hoist, or returns None. It can only match in a statement holding a cue: a node whose type is
-    in ``cue_kinds`` or an attribute named in ``cue_attrs``. ``live`` says whether a scope's tables let the form match
-    at all; ``drop`` removes a whole statement.
+    """One expression form :class:`ValueHoist` lowers into loops. ``rewrite`` swaps a matched node
+    for a fresh temp (numbered from ``ctr``) and queues statements, or returns ``None``; only
+    matches nodes with a cue kind/attribute. ``live`` gates matching per scope; ``drop`` removes a
+    whole statement.
     """
 
     cue_attrs: frozenset[str]
@@ -131,9 +129,7 @@ class FormRewriter(ast.NodeTransformer):
 
 
 class ValueHoist:
-    """Hoist one :class:`HoistForm` out of every value-bearing statement (Assign / AugAssign / Return / Expr), splicing
-    the statements computing each temp in front of it. Walks statements only and rewrites just the values holding the
-    form's cue. ``ctr`` carries across statements so every temp name is fresh."""
+    """Hoist one :class:`HoistForm` out of value-bearing statements, splicing temp assignments ahead; walks statements only; ``ctr`` keeps names fresh across statements."""
 
     __slots__ = ("changed", "ctr", "flow", "form", "live", "pre", "tables")
 

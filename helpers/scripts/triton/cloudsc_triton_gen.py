@@ -2,15 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Generate the Triton cloudsc baseline from the per-column stages of ``cloudsc_numba.py``.
 
-    python helpers/scripts/triton/cloudsc_triton_gen.py [--source cloudsc_numba.py] [--output cloudsc_triton.py]
-    ruff format <output>
-
-The column driver ``column_chunk`` and every stage it calls are inlined into one kernel whose lanes are columns.
-Loops over species (constant bounds) are unrolled and their indices folded; loops over levels stay loops. The
-klon-wide workspace rows (wa, wc, wd, ia, ic) become registers, the level-indexed ones (wb, we) a scratch area, and
-every ``if`` on a column value becomes a predicate: a local takes ``tl.where(pred, new, old)``, a store is masked.
-Within one level iteration, loads are cached per address and stores write through.
-"""
+Usage: ``python helpers/scripts/triton/cloudsc_triton_gen.py [--source ...] [--output ...]`` then format output.
+Constant-bound species loops unroll and fold; level loops stay. Workspace rows become registers or scratch,
+and column-conditioned branches become predicates and masked stores."""
 
 import argparse
 import ast

@@ -3,25 +3,10 @@
 
 """Scalarize compile-time tuples so no tuple value ever reaches an emitter.
 
-C has no tuple, Fortran has no tuple, and none of these tuples needs one: the ports build them
-from source literals (``stride = (stride, stride)``), fix their length in the source, and index
-them with constants. The whole layer is compile-time, so it folds away rather than lowering to a
-struct / derived type / ``std::tuple`` -- a runtime aggregate would be an emitter feature and an
-ABI question in exchange for nothing the kernel actually computes with.
-
-What folds, in one forward pass that interprets the tuple-valued names:
-
-* ``t = (a, b)``, ``t = u + v``, ``t = tuple(<expr> for i in range(K))`` -- bound, not emitted;
-* ``t[K]`` -> the K-th element expression, ``t[i:j]`` -> a shorter tuple, ``len(t)`` -> a constant;
-* ``x.shape`` (rank known) -> ``(x.shape[0], ..., x.shape[r-1])``, so ``x.shape[2:]`` has a
-  compile-time LENGTH while its extents stay symbolic -- that is what makes the group-norm idiom
-  ``x.reshape((n, g, c // g) + x.shape[2:])`` a plain rank-3 reshape;
-* ``isinstance(x, T)`` -> a constant, from the kind the pass already knows for ``x``;
-* ``x is None`` -> a constant once ``x`` is known bound;
-* a static ``if`` / ``IfExp`` -> its live branch, which is what exposes the tuple binding beneath;
-* ``slice(a, b)`` inside a subscript index -> a real ``ast.Slice``.
-
-Anything undecidable is left exactly as it was: this pass narrows, it never guesses.
+Folds in one forward pass over tuple-valued names: tuple literals, concatenation and
+comprehensions; ``t[K]``/``t[i:j]``/``len(t)``; ``x.shape`` and its slices;
+``isinstance(x, T)`` and ``x is None``; static ``if``/``IfExp``; ``slice(a, b)`` in a
+subscript. Anything undecidable is left unchanged.
 
 Entry point: :func:`desugar_tuples`.
 """
@@ -84,11 +69,9 @@ __all__ = [
 #: Module aliases a kernel may spell numpy as (the one table in emit_helpers.numpy_names).
 NUMPY_MODULES = frozenset(NUMPY_MODULE_NAMES)
 
-#: Type name as written in an ``isinstance`` -> the concrete runtime types it accepts. Provenance is
-#: tracked because ``isinstance(np.int64(3), int)`` is FALSE: a fold that ignored that would emit a
-#: kernel taking a branch the numpy oracle never takes. ``int`` accepts a bool since Python's bool
-#: subclasses int. ``float`` deliberately does NOT list ``np_float`` even though np.float64 happens
-#: to subclass float -- np.float32 does not, and this pass cannot tell them apart.
+#: ``isinstance`` type name -> concrete runtime types it accepts. ``isinstance(np.int64(3),
+#: int)`` is false; ``int`` accepts bool; ``float`` excludes numpy floats (np.float32 is
+#: not a float subclass).
 TYPE_ACCEPTS: dict[str, tuple[str, ...]] = {
     "int": ("py_int", "py_bool"),
     "bool": ("py_bool",),
@@ -107,11 +90,9 @@ TYPE_ACCEPTS: dict[str, tuple[str, ...]] = {
     "ndarray": ("ndarray",),
 }
 
-#: Value kind -> the concrete runtime types a value of that kind may actually have. A DECLARED
-#: scalar parameter is ``integer``/``floating``: the harness hands a preset symbol over as a Python
-#: int but an ``init.scalars`` entry as a numpy scalar, and nothing here can tell which. That is why
-#: a bare ``isinstance(knob, int)`` stays unfolded while ``isinstance(knob, (int, np.integer))``
-#: folds -- the second is true either way, the first is not.
+#: Value kind -> concrete runtime types it may have. A declared scalar may arrive as Python
+#: int or numpy scalar, so a bare ``isinstance(knob, int)`` stays unfolded while a
+#: ``(int, np.integer)`` check folds.
 KIND_TYPES: dict[str, tuple[str, ...]] = {
     "int": ("py_int",),
     "float": ("py_float",),
@@ -191,16 +172,10 @@ def is_index_element(node: ast.expr) -> bool:
 
 
 def target_names(target: ast.expr) -> OrderedSet[str]:
-    """The name(s) one assignment TARGET actually binds -- a bare Name, every element of a
-    Tuple/List/Starred pattern, or (for a Subscript/Attribute LValue) the base object being
-    written THROUGH, e.g. ``a`` in ``a[i] = x``.
-
-    Does NOT recurse into a Subscript's INDEX or an Attribute's name: those are read, not bound.
-    A bare ``ast.walk`` over ``out[lo:hi:stride[0]] += tap`` (a strided-slice tap loop) would pick
-    up ``stride`` from inside the slice STEP as if this statement rebound it; ``assigned_names``
-    would then invalidate ``stride``'s compile-time tuple tracking (see below) on every loop the
-    statement sits in, and a stride already folded to a literal outside the loop would revert to an
-    un-foldable ``stride[0]``."""
+    """The name(s) an assignment target binds: a bare Name, every element of a Tuple/List/Starred
+    pattern, or the base object written through by a Subscript/Attribute. Does not descend into a
+    Subscript index or Attribute name (those are reads).
+    """
     if isinstance(target, ast.Name):
         return OrderedSet((target.id,))
     if isinstance(target, ast.Starred):
@@ -230,11 +205,7 @@ def assigned_names(node: ast.AST) -> OrderedSet[str]:
 
 
 def own_targets(node: ast.stmt) -> OrderedSet[str]:
-    """The names this ONE statement rebinds, not counting the blocks nested under it.
-
-    :func:`assigned_names` answers the whole subtree, which is the right kill set for a branch but
-    the wrong question when a scan needs to know where in source order a write lands.
-    """
+    """Names this one statement rebinds, not counting nested blocks (:func:`assigned_names` is the subtree variant)."""
     targets: list[ast.expr] = []
     if isinstance(node, ast.Assign):
         targets = list(node.targets)
@@ -405,15 +376,8 @@ class TupleDesugar:
         return list(node.elts) if elements is None and isinstance(node, ast.List) else elements
 
     def slice_of(self, node: ast.Subscript, env: Env) -> list[ast.expr] | None:
-        """``x.shape[2:]`` -- a SLICE of a compile-time tuple is still one.
-
-        The ports spell "the trailing axes" this way, and group-norm's
-        ``x.reshape((n, g, c // g) + x.shape[2:])`` is the live case: without this the concat could
-        not collapse, so ``y`` had no compile-time rank and the next line's ``y.ndim`` never folded
-        either -- which surfaces much later as "axis must be a compile-time integer".
-
-        Every present bound must fold to an int; the length is what has to be compile-time, not the
-        extents, which stay symbolic.
+        """``x.shape[2:]`` -- a slice of a compile-time tuple is still one. Present bounds must fold to
+        ints; extents stay symbolic.
         """
         elements = self.tuple_of(node.value, env)
         if elements is None:
@@ -563,10 +527,8 @@ class TupleDesugar:
     def capture_self_reference(
         self, name: str, elements: list[ast.expr], at: ast.stmt, env: Env
     ) -> tuple[list[ast.expr], list[ast.stmt]]:
-        """``x = (x, x)`` -- what every port's ``_as_tuple(x, 2)`` folds to. Its elements mean x's
-        PREVIOUS value, but recording them as they stand leaves the name denoting both that value
-        and the tuple, so a later read of an element folds straight back into the tuple. Capture the
-        old value in a fresh local and point the elements at that instead.
+        """``x = (x, x)``: elements mean x's previous value, so capture it in a fresh local first or a
+        later element read folds back into the tuple.
         """
         reads_itself = any(
             isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
@@ -586,17 +548,10 @@ class TupleDesugar:
         return captured, [bind]
 
     def unpack(self, stmt: ast.Assign, env: Env, linear: bool) -> list[ast.stmt] | None:
-        """``oh, ow = output_size`` -> one binding per name, folded like any other assignment.
-
-        Neither backend has a tuple to unpack, and the adaptive-pool ports spell their output size
-        this way. Returns ``None`` -- leaving the statement exactly as it is -- when the right-hand
-        side is not a compile-time tuple of matching length, which is the only case where splitting
-        it would be a guess.
-
-        It also returns ``None`` on a simultaneous bind whose elements still read a target the
-        split would have overwritten (``a, b = b, a + b``). A sequential split reads the NEW ``a``
-        and the kernel computes the wrong numbers with no diagnostic. Left standing, the statement
-        reaches ``lowering.ShapeTableTupleSplit``, which stages the elements through temps.
+        """``oh, ow = output_size`` -> one binding per name, folded as any assignment. Returns
+        ``None`` (leaving the statement) when the RHS is not a compile-time tuple of matching
+        length or when a simultaneous bind reads a target the sequential split would overwrite
+        (``a, b = b, a + b``, left for lowering's tuple split).
         """
         unpacked = stmt.targets[0]
         if not isinstance(unpacked, (ast.Tuple, ast.List)):
@@ -624,11 +579,8 @@ class TupleDesugar:
         return out
 
     def assign_element(self, stmt: ast.Assign, target: ast.Subscript, env: Env, linear: bool) -> list[ast.stmt] | None:
-        """``slices[k] = <index>`` on a bound index list -> rebind the list, emit nothing.
-
-        The ports build a full-slice list, overwrite ONE axis, then tuple it
-        (``slices = [slice(None)] * x.ndim; slices[dim] = slice(a, b); x[tuple(slices)]``). Returns
-        ``None`` when this is an ordinary array store, which must be left exactly as it is.
+        """``slices[k] = <index>`` on a bound index list -> rebind the list, emit nothing; ``None`` for
+        an ordinary array store.
         """
         if not (isinstance(target.value, ast.Name) and target.value.id in env.tuples and linear):
             return None
@@ -640,16 +592,8 @@ class TupleDesugar:
         return []
 
     def track_rank(self, name: str, value: ast.expr, linear: bool) -> None:
-        """Record the target's rank from the ALREADY-FOLDED RHS. Folding is what makes it knowable:
-        ``y = x.reshape((n, g, c // g) + x.shape[2:])`` has no compile-time rank until the concat
-        collapses, and without ``y``'s rank the next line's ``y.ndim`` never folds either.
-
-        A rebinding inside a branch or loop (``linear=False``) may or may not run, so the name
-        afterwards holds either value -- but if BOTH readings have the same rank, that IS the rank.
-        Dropping it unconditionally is what lost max-pool's accumulator: ``out`` is allocated rank 4
-        and then rebound as ``out = np.maximum(out, ...)`` inside the tap loops, which cost every
-        LATER statement its rank, and group-norm's ``tuple(range(2, y.ndim))`` two helpers on could
-        no longer fold.
+        """Record the target's rank from the already-folded RHS (folding enables knowing it). A
+        rebinding inside a branch or loop counts if both readings have the same rank.
         """
         rank = expr_rank(value, self.ranks)
         if not linear:
@@ -803,15 +747,8 @@ class Folder(ast.NodeTransformer):
         return self.interp.rank(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-        """``x.ndim`` -> the rank literal; ``x.shape`` -> ``(x.shape[0], ..., x.shape[r-1])``.
-
-        The shape expansion fires wherever the attribute stands, not only where a tuple context
-        already forced it. A ``.shape`` left whole carries no compile-time rank, so the shape
-        resolver cannot size the statement that consumes it and leaves the target's PREVIOUS extent
-        recorded. Group-norm's ``y = (...).reshape(x.shape)`` is the live case: ``y`` kept the
-        rank-5 extent of the line above, whose trailing axis then read past the end of a rank-3
-        broadcast shape and fell out of sympy as a bare ``IndexError``. The rank is what becomes
-        compile-time here; the extents stay symbolic.
+        """``x.ndim`` -> rank literal; ``x.shape`` -> ``(x.shape[0], ..., x.shape[r-1])`` wherever it
+        stands, giving the result a compile-time rank while extents stay symbolic.
         """
         self.generic_visit(node)
         if node.attr == "ndim":
@@ -844,10 +781,8 @@ class Folder(ast.NodeTransformer):
         decide = EXACT_COMPARE.get(type(node.ops[0]))
         if decide is not None:
             lv, rv = const_value(left), const_value(right)
-            # Literal-vs-literal only, and only for types whose comparison is exact -- a float
-            # compare folded here would bake in a rounding decision the backend might make
-            # differently. Ordering counts: a padding folded to its manifest value leaves
-            # ``if 3 > 0:`` guarding a rebinding, and an unfolded guard is a second buffer shape.
+            # Literal-vs-literal only, and only exact types (a folded float compare could bake in a
+            # rounding decision); ordering counts so ``if 3 > 0:`` still folds.
             if (
                 lv is not NO_VALUE
                 and rv is not NO_VALUE
@@ -915,10 +850,7 @@ def fold_int_arithmetic(node: ast.BinOp) -> ast.Constant | None:
 
 
 def slice_calls_to_slices(index: ast.expr) -> ast.expr:
-    """``a[slice(i, j)]`` / ``a[(slice(None), slice(i, j))]`` -> real slice syntax.
-
-    The ports build index tuples out of ``slice`` objects because a tuple is the only way to
-    concatenate index positions in Python; once concatenated the calls are plain slices again."""
+    """``a[slice(i, j)]`` / tuple of slice calls -> real ``ast.Slice`` subscripts."""
     elts = index.elts if isinstance(index, ast.Tuple) else [index]
     converted = [as_slice(e) for e in elts]
     if all(c is None for c in converted):
@@ -965,19 +897,8 @@ def desugar_tuples(
 
 
 def collapse_capture_aliases(fn: ast.FunctionDef, captured: list[tuple[str, str]]) -> None:
-    """Fold ``__taN_x = x`` back into ``x`` where the fold left ``x`` with no store of its own.
-
-    :meth:`TupleDesugar.capture_self_reference` mints the alias so that ``x = (x,)`` cannot fold
-    its own element back into the tuple it is binding. That is a hygiene device for the fold, not a
-    value the kernel needs: once the tuple is gone the alias is a plain copy of a name nothing ever
-    writes, and the copy is what a reader of the emitted source -- and the emitter's own scalar
-    declaration pass -- trips over.
-
-    Sound on the same condition that makes it pointless. Nothing may write ``x`` from the bind
-    onwards -- not later in the body, and not anywhere inside a loop the bind sits in, since that
-    body runs again after it. Then ``x`` holds one value over the alias's whole live range and the
-    two names denote the same thing at every read. A name written after the bind keeps its alias:
-    there the copy is the only thing pinning the pre-store value.
+    """Fold ``__taN_x = x`` back into ``x`` where the fold left ``x`` with no store of its own
+    (hygiene alias from :meth:`TupleDesugar.capture_self_reference`).
     """
     minted: dict[str, int] = {}
     for unused, name in captured:
@@ -1030,26 +951,11 @@ def written_after_capture(fn: ast.FunctionDef, alias: str, name: str) -> bool:
 
 
 def drop_dead_none_bindings(fn: ast.FunctionDef) -> None:
-    """Drop ``name = None`` where nothing reads ``name`` any more, OR where the very next
-    statement in the same block unconditionally rebinds it.
-
-    Folding ``if stride is None: stride = kernel_size`` leaves the helper's ``stride = None`` default
-    behind, and ``None`` has no C spelling -- the emitter would refuse the kernel over a statement
-    that no longer does anything. The "no readers anywhere" check alone misses the common case: the
-    call-site argument was itself a literal ``None`` (matmul_max_pool_sum_scale calling its own
-    ``_maxpool1d(..., None, ...)``), so inlining binds the reassigned param through a fresh
-    ``__inl1_stride = None`` init (see ``InlineHelpers``'s ``reassigned_params``) that sits directly
-    beside the now-unconditional ``__inl1_stride = kernel_size`` the guard folded to -- and
-    ``__inl1_stride`` genuinely IS read later on, just never through this dead write. Adjacency makes
-    that safe to see without a full liveness pass: nothing between the two statements can read the
-    ``None``, so whatever the second statement writes is the only value that ever reaches a reader.
-
-    A third case needs no liveness either: a name some BRANCH rebinds with a real value, that no
-    surviving test compares against ``None``. Every read of such a name is a read of its VALUE, and
-    numpy raises on any path that reaches one with the sentinel still live -- so the sentinel write
-    is unobservable in every run the kernel is defined for (warpx's ``sx_new = ... = None`` declared
-    ahead of the per-geometry branches that fill them). A name still tested against ``None`` is left
-    alone: there the sentinel IS the value being read.
+    """Drop ``name = None`` where nothing reads ``name`` any more, where the next statement in the
+    same block unconditionally rebinds it, or where some branch rebinds it with a real value and
+    no surviving test compares it against ``None``. ``None`` has no C spelling and is unobservable
+    in these cases (numpy raises on any path that reads the sentinel); a name still tested
+    against ``None`` is left alone.
     """
     read = OrderedSet(n.id for n in walk_nodes(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
     tested, rebound = none_sentinel_uses(fn)

@@ -1,12 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-rank results DBs and their aggregation.
-
-A distributed run cannot share one SQLite file: WAL needs a ``-shm`` mapping that Lustre/NFS do not
-provide, and rollback-journal locking over them is unreliable. Each rank therefore writes its own
-persistent shard and the shards are merged afterwards by natural key (:func:`results_merge.merge`, through
-:func:`record_identity.aggregate`).
-"""
+"""Per-rank results DBs and their aggregation. A distributed run cannot share one SQLite file: WAL needs a ``-shm``
+mapping that Lustre/NFS do not provide, and rollback-journal locking over them is unreliable."""
 
 import contextlib
 import os
@@ -35,11 +30,8 @@ from tests.results_rows import attempts, submissions
 def seed_shard(
     path: str, *, run: str, kernels: list[str], with_canon: bool = True, language: str = "c", timestamp: int = 1
 ) -> None:
-    """Write one shard: the run's setup and identity, one credited and one failed grade per kernel.
-
-    The grades carry no ``language`` of their own -- the identity a figure groups by is the setup the
-    run belongs to -- so the shard has to hold that row or the merged DB describes grades nothing
-    can attribute. ``timestamp`` stamps the sweep rows: two shards' sweeps ran at different times."""
+    """Write one shard: the run's setup and identity, one credited and one failed grade per kernel. The grades carry
+    no ``language`` of their own -- the identity a figure groups by is the setup the run belongs to."""
     setup = run.split(".", maxsplit=1)[0]
     with contextlib.closing(record_identity.connect(path)) as conn:
         results_db.ensure_setup(conn, results_db.Setup(setup, language, "cpu", study="agg", model="stub-model"))
@@ -109,16 +101,14 @@ def test_aggregate_merges_every_table_and_reassigns_ids(tmp_path: pathlib.Path) 
     # Both shards number their own rows from 1; the destination must reassign, not collide.
     assert len(set(ids)) == 4
     assert runs == {"r0", "r1"}
-    # A merged grade must still reach its setup: the identity is on `setups`, so a merge that carried the
-    # grades and dropped the identity would leave four rows nothing can group.
+    # A merged grade must still reach its setup: the identity is on `setups`, so a merge that carried the grades and
+    # dropped the identity would leave four rows nothing can group.
     assert tagged == [("c", 2), ("fortran", 2)]
 
 
 def test_two_ranks_of_one_run_merge_instead_of_colliding(tmp_path: pathlib.Path) -> None:
-    """A run is keyed by its job and label, and every rank of a run writes its own shard with that
-    same row. Merged with a plain INSERT the second copy raises UNIQUE and takes the WHOLE merge
-    down, so a multi-rank experiment would lose every table, not one row. The same grade seen by two
-    ranks is one grade too."""
+    """A run is keyed by its job and label, and every rank of a run writes its own shard with that same row. Merged
+    with a plain INSERT the second copy raises UNIQUE and takes the WHOLE merge down."""
     base = str(tmp_path / "hpcagent_bench.db")
     for rank in (0, 1):
         seed_shard(record_identity.shard_db_path(rank, base), run="llr2-c.n0.p3.w1", kernels=["gemm"], language="c")
@@ -179,8 +169,8 @@ def test_aggregate_carries_the_sources_inside_the_db(tmp_path: pathlib.Path) -> 
 
 
 def test_aggregate_cut_short_by_a_corrupt_shard_leaves_no_partial_aggregate(tmp_path: pathlib.Path) -> None:
-    """The merge commits once per shard: built in place, a failure on shard 1 left shard 0's rows as an
-    aggregate newer than every shard, which a reader then took as current."""
+    """The merge commits once per shard: built in place, a failure on shard 1 left shard 0's rows as an aggregate
+    newer than every shard, which a reader then took as current."""
     base = str(tmp_path / "hpcagent_bench.db")
     seed_shard(record_identity.shard_db_path(0, base), run="r0", kernels=["gemm"])
     pathlib.Path(record_identity.shard_db_path(1, base)).write_bytes(b"truncated by an OOM-killed rank")
@@ -193,8 +183,8 @@ def test_aggregate_cut_short_by_a_corrupt_shard_leaves_no_partial_aggregate(tmp_
 
 
 def test_merge_results_cut_short_by_a_corrupt_shard_leaves_no_partial_results_db(tmp_path: pathlib.Path) -> None:
-    """A job's ``results.db`` makes every reader skip its shards (:func:`studies.merged_shard`), so one
-    holding only the shards before a corrupt one would hide the rest."""
+    """A job's ``results.db`` makes every reader skip its shards (:func:`studies.merged_shard`), so one holding only
+    the shards before a corrupt one would hide the rest."""
     seed_shard(str(tmp_path / "judge" / "rank-0" / "hpcagent_bench0.db"), run="r0", kernels=["gemm"])
     corrupt = tmp_path / "judge" / "rank-1" / "hpcagent_bench1.db"
     corrupt.parent.mkdir(parents=True)
@@ -252,8 +242,7 @@ def test_a_re_merge_after_grade_under_apply_keeps_the_applied_finals(
     tmp_path: pathlib.Path, stamp: str, on_change: results_rewrite.ProtocolChange
 ) -> None:
     """``grade-under apply`` rewrote the shard's final grade of a submission (``collapse_finals``) into the
-    regrade's; merging the job again (to fold in a late episode record) succeeds and keeps exactly the finals the
-    apply left, whatever its protocol policy, never the shard's rewritten one."""
+    regrade's."""
     shard = tmp_path / "judge" / "rank-0" / "hpcagent_bench0.db"
     seed_shard(str(shard), run="r0", kernels=["gemm"], with_canon=False)
     final = {"preset": "S", "datatype": "float64", "source_mode": "restricted", "task_hash": "test-task"}
@@ -333,8 +322,8 @@ def test_a_re_merge_writes_through_a_finished_jobs_seal_and_seals_it_again(tmp_p
 
 
 def test_merge_results_without_shards_still_records_the_episodes(tmp_path: pathlib.Path) -> None:
-    """An agent that timed out before its first submit leaves no judge shard; its episode and token spend
-    are still the run's data."""
+    """An agent that timed out before its first submit leaves no judge shard; its episode and token spend are still
+    the run's data."""
     (tmp_path / "judge").mkdir()
     worker = tmp_path / "agents" / "node-0" / "problem-0-worker-0"
     worker.mkdir(parents=True)
@@ -350,8 +339,8 @@ def test_merge_results_without_shards_still_records_the_episodes(tmp_path: pathl
 
 
 def test_a_single_writer_run_still_writes_a_shard(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    """Nothing writes the base file. It is BOTH authoritative and derived otherwise -- the next
-    merge erases it, and its mtime makes a stale aggregate look fresh."""
+    """Nothing writes the base file. It is BOTH authoritative and derived otherwise -- the next merge erases it, and
+    its mtime makes a stale aggregate look fresh."""
     from hpcagent_bench import config
 
     for name in ("HPCAGENT_BENCH_DB_SHARD", "SLURM_PROCID", "OMPI_COMM_WORLD_RANK", "PMI_RANK"):
@@ -376,8 +365,8 @@ def test_memory_backed_storage_is_refused(tmp_path: pathlib.Path) -> None:
     """Results on tmpfs vanish with the allocation and steal RAM from the kernel being measured."""
     from hpcagent_bench import config
 
-    # Whichever of the host's temp locations is actually in RAM -- named by the probe rather than
-    # hardcoded, since which mounts are tmpfs differs per host and per CI image.
+    # Whichever of the host's temp locations is actually in RAM -- named by the probe rather than hardcoded, since which
+    # mounts are tmpfs differs per host and per CI image.
     memory_dir = next(
         (
             d
@@ -399,9 +388,8 @@ def test_memory_backed_storage_is_refused(tmp_path: pathlib.Path) -> None:
 def test_aggregate_db_cli_merges_explicit_per_rank_sources_once(
     tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``hpcagent-bench aggregate-db --source`` is how a cluster run's per-rank shards, which sit in
-    ``rank-N/`` subdirectories and not beside the destination, are merged. Re-running it rebuilds
-    the destination instead of appending, so the counts do not double."""
+    """``hpcagent-bench aggregate-db --source`` is how a cluster run's per-rank shards, which sit in ``rank-N/``
+    subdirectories and not beside the destination, are merged."""
     shards = []
     for rank, kernels in enumerate((["gemm"], ["gemm", "atax"])):
         directory = tmp_path / "judge" / f"rank-{rank}"

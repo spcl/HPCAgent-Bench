@@ -1,20 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""numpy-faithfulness tests.
-
-Each idiom round-trips through the ``run_op`` oracle against numpy:
-
-* ``np.clip(a, lo, hi)`` with ``lo > hi`` returns a_max -- numpy defines clip as
-  ``minimum(a_max, maximum(a, a_min))`` so the outer op is ``min``.
-* ``np.linspace(start, stop, 1)`` returns ``[start]`` -- the divisor is
-  ``max(n - 1, 1)`` so a single point does not divide by zero.
-* axis ``np.max``/``np.min``/``np.argmax``/``np.argmin`` PROPAGATE NaN on the
-  imperative (numba/c) path; arg* return the FIRST NaN index.
-* ``a, b = b, a + b`` is a SIMULTANEOUS assignment -- the lowering captures the
-  RHS into temps before writing any target (C/C++/Fortran), so the sequential
-  split does not double ``b``.
-* Fortran integer ``//`` above 2**53 floors exactly (no lossy REAL() round-trip).
-"""
+"""numpy-faithfulness tests."""
 
 import numpy as np
 import pytest
@@ -25,9 +11,8 @@ from tests.translators import op_oracle
 @pytest.mark.parametrize(
     ("src", "inputs", "backends", "label"),
     [
-        # c/cpp/fortran go through the shared expand_clip lowering; pythran's native
-        # np.clip has the same reversed order and is rewritten in its emitter to
-        # np.minimum(hi, np.maximum(a, lo)). All backends must match numpy.
+        # c/cpp/fortran go through the shared expand_clip lowering; pythran's native np.clip has the same reversed order
+        # and is rewritten in its emitter to np.minimum(hi, np.maximum(a, lo)).
         pytest.param(
             "import numpy as np\ndef f(a, lo, hi, out):\n    out[:] = np.clip(a, lo, hi)\n",
             {"a": np.array([1.0, 4.0, 10.0]), "lo": 5.0, "hi": 3.0},
@@ -83,9 +68,9 @@ def test_axis_max_propagates_nan(func: str, a: np.ndarray, dtypes: dict[str, str
     ("func", "backends"),
     [
         ("std", ("c", "cpp", "fortran", "numba")),
-        # np.var(axis, ddof=1) on the imperative path only: c/cpp/fortran are EXCLUDED, since the
-        # native np.var(x, axis=k) lowering fails to compile (output temp __cb1 left undeclared)
-        # regardless of ddof -- a separate pre-existing bug, not this fix.
+        # np.var(axis, ddof=1) on the imperative path only: c/cpp/fortran are EXCLUDED, since the native np.var(x,
+        # axis=k) lowering fails to compile (output temp __cb1 left undeclared) regardless of ddof -- a separate
+        # pre-existing bug, not this fix.
         ("var", ("numba",)),
     ],
 )
@@ -112,8 +97,7 @@ def test_axis_reduction_ddof_matches_numpy(func: str, backends: tuple[str, ...])
             "int-floordiv-2e53",
             id="above-2e53",
         ),
-        # numpy ``//`` floors toward -inf; Fortran integer ``/`` truncates toward zero. The floor correction must
-        # make -7 // 2 == -4 (not -3), 7 // -2 == -4.
+        # numpy ``//`` floors toward -inf; Fortran integer ``/`` truncates toward zero.
         pytest.param(
             "import numpy as np\ndef f(a, b, out):\n    for i in range(a.shape[0]):\n        out[i] = a[i] // b[i]\n",
             {"a": np.array([-7, 7, -8, 9, -9], dtype=np.int64), "b": np.array([2, -2, 2, -4, 4], dtype=np.int64)},

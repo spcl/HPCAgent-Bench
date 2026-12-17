@@ -1,10 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``hpcagent_bench.stats.figures.setup_names``: setup selection, conditions, tokens and tag.
-
-Condition comes from the SETUP NAME (:func:`setup_names.setup_pattern`), never the
-``language``/``packet`` columns.
-"""
+"""``hpcagent_bench.stats.figures.setup_names``: setup selection, conditions, tokens and tag. Condition comes from
+the SETUP NAME (:func:`setup_names.setup_pattern`), never the ``language``/``packet`` columns."""
 
 import pandas as pd
 import pytest
@@ -20,9 +17,8 @@ TAG_KERNELS: tuple[str, ...] = ("k1", "k2", "k3")
 def submission_rows(
     setup: str, benchmark_speedups: dict[str, float], baseline: str = "numba"
 ) -> list[dict[str, object]]:
-    """One graded episode per (setup, kernel): the columns ``population_answers.kernel_answers`` needs.
-
-    ``baseline`` is the reference that won the row's denominator (``numba`` here)."""
+    """One graded episode per (setup, kernel): the columns ``population_answers.kernel_answers`` needs. ``baseline``
+    is the reference that won the row's denominator (``numba`` here)."""
     rows = []
     for kernel, speedup in benchmark_speedups.items():
         run = f"{setup}-{kernel}"
@@ -48,8 +44,8 @@ def submission_rows(
 
 
 def call_rows(setup: str, benchmark_tokens: dict[str, float]) -> list[dict[str, object]]:
-    """One ``call`` row per (setup, kernel): a running count mid-task, NEVER a token cost (T4) --
-    used only to test that a frame with call rows and no task rows is refused for tokens."""
+    """One ``call`` row per (setup, kernel): a running count mid-task, NEVER a token cost (T4) -- used only to test
+    that a frame with call rows and no task rows is refused for tokens."""
     rows = []
     for kernel, tokens in benchmark_tokens.items():
         run = f"{setup}-{kernel}"
@@ -73,8 +69,7 @@ def episode_rows(
     setup: str, benchmark_tokens: dict[str, float], ts_ms: int = 1, run_suffix: str = ""
 ) -> list[dict[str, object]]:
     """One ``row_kind=episode`` row per (setup, kernel): the columns ``population_answers.kernel_tokens`` needs
-    (T2-T4) -- one row per worker directory, ``tokens`` the task's own effective total.
-    ``run_suffix`` distinguishes several tasks of the same kernel (a rerun or a designed repeat)."""
+    (T2-T4) -- one row per worker directory, ``tokens`` the task's own effective total."""
     rows = []
     for kernel, tokens in benchmark_tokens.items():
         run = f"{setup}-{kernel}{run_suffix}"
@@ -115,9 +110,9 @@ def canon_frame(rows: list[tuple[str, str, float, int]]) -> pd.DataFrame:
     ("setup", "expected"),
     [
         ("llr40-qwen38-c", ("qwen38", "")),
-        ("llr40-qwen38-c-cpf-tool", ("qwen38", "cpf-tool-cpu")),
-        ("llr40-oss120b-c-cpf-src", ("oss120b", "cpf-cpu")),
-        ("llr40-oss120b-c-cpf-src-bare", ("oss120b", "cpf-cpu-bare")),
+        ("llr40-qwen38-c-cpf-tool-cpu", ("qwen38", "cpf-tool-cpu")),
+        ("llr40-oss120b-c-cpf-cpu", ("oss120b", "cpf-cpu")),
+        ("llr40-oss120b-c-cpf-cpu-bare", ("oss120b", "cpf-cpu-bare")),
         ("llr40-qwen38-fortran", None),
         ("llr40-qwen38-c-lang-skills", ("qwen38", "lang-skills")),
         ("gitscicomp10-qwen38-c", None),
@@ -142,8 +137,8 @@ def test_candidate_setups_keeps_only_setups_the_pattern_names() -> None:
 
 
 def test_setup_tokens_reads_one_tasks_total_never_a_sum() -> None:
-    """``setup_tokens`` reads a kernel's token total off its task record (T1-T4), never sums call
-    rows -- a kernel with one task simply reports that task's own total."""
+    """``setup_tokens`` reads a kernel's token total off its task record (T1-T4), never sums call rows -- a kernel
+    with one task simply reports that task's own total."""
     frame = observations(
         [
             *submission_rows("llr40-qwen38-c", {"k1": 2.0}),
@@ -157,8 +152,8 @@ def test_setup_tokens_reads_one_tasks_total_never_a_sum() -> None:
 
 
 def test_setup_tokens_reads_a_rerun_kernels_latest_task_total_not_the_sum_of_both() -> None:
-    """A rerun kernel's token cell is the LATEST task's own total (R4): summing both tasks would
-    bill a setup twice for being resubmitted, which the earlier reduction did (spec F1)."""
+    """A rerun kernel's token cell is the LATEST task's own total (R4): summing both tasks would bill a setup twice
+    for being resubmitted, which the earlier reduction did (spec F1)."""
     setup = "llr40-qwen38-c"
     frame = observations(
         [
@@ -174,9 +169,8 @@ def test_setup_tokens_reads_a_rerun_kernels_latest_task_total_not_the_sum_of_bot
 
 
 def test_setup_tokens_refuses_a_frame_with_call_rows_and_no_task_records() -> None:
-    """``calls.tokens`` is a running count of the CURRENT attempt at a judge call (T4): a frame
-    extracted before task records existed cannot cost a setup off it, and must say so rather than
-    silently reading a partial total."""
+    """``calls.tokens`` is a running count of the CURRENT attempt at a judge call (T4): a frame extracted before task
+    records existed cannot cost a setup off it, and must say so rather than silently reading a partial total."""
     frame = observations(
         [
             *submission_rows("llr40-qwen38-c", {"k1": 2.0}),
@@ -194,35 +188,33 @@ def test_setup_tokens_of_a_setup_with_submissions_and_no_task_record_is_empty() 
 
 
 def test_the_control_condition_reads_no_packet_not_the_registry_skill_wording() -> None:
-    """Beside CPF treatments (not skills) the control does not borrow the skills studies' "No Skill
-    Packet" wording (``hpcagent_bench.packets.control_label``)."""
-    assert setup_names.condition_label("", ["cpf-tool", "cpf-src"]) == "No Packet"
+    """Beside CPF treatments (not skills) the control does not borrow the skills studies' "No Skill Packet" wording
+    (``hpcagent_bench.packets.control_label``)."""
+    assert setup_names.condition_label("", ["cpf-tool-cpu", "cpf-cpu"]) == "No Packet"
     assert setup_names.condition_label("", ["lang-skills"]) == "No Skill Packet"
 
 
 def test_cpf_src_reads_as_source_and_cpf_tool_reads_as_the_tool() -> None:
-    """The treatments the paper contrasts must read as different THINGS, not abbreviations of the same
-    phrase, and each names its device; a recorded device-neutral key reads as the CPU packet it ran."""
+    """The treatments the paper contrasts must read as different THINGS, not abbreviations of the same phrase, and
+    each names its device; a recorded device-neutral key reads as the CPU packet it ran."""
     assert setup_names.condition_label("cpf-cpu", []) == "Canonical Parallel Form as Source, CPU"
     assert setup_names.condition_label("cpf-gpu", []) == "Canonical Parallel Form as Source, GPU"
     assert setup_names.condition_label("cpf-tool-gpu", []) == "Canonical Parallel Form Tool, GPU"
-    assert setup_names.condition_label("cpf-tool", []) == "Canonical Parallel Form Tool, CPU"
+    assert setup_names.condition_label("cpf-tool-cpu", []) == "Canonical Parallel Form Tool, CPU"
 
 
 def test_a_combined_packet_setup_is_drawn_and_names_both_packets() -> None:
-    """``cpf-src+cpf-tool`` setups carry a ``+``; the pattern once rejected it and the arm vanished."""
-    assert setup_names.parse_setup("llr40-qwen38-c-cpf-src+cpf-tool", LLR40) == ("qwen38", "cpf-src+cpf-tool")
+    """``cpf-cpu+cpf-tool-cpu`` setups carry a ``+``; the pattern once rejected it and the arm vanished."""
+    assert setup_names.parse_setup("llr40-qwen38-c-cpf-cpu+cpf-tool-cpu", LLR40) == ("qwen38", "cpf-cpu+cpf-tool-cpu")
     assert (
-        setup_names.condition_label("cpf-src+cpf-tool", [])
+        setup_names.condition_label("cpf-cpu+cpf-tool-cpu", [])
         == "Canonical Parallel Form as Source, CPU + Canonical Parallel Form Tool, CPU"
     )
 
 
 def test_git_scicomps_two_conditions_both_read_as_proper_names() -> None:
-    """git-scicomp's own condition axis (no packet, no CPF): ``repo`` already read "Whole
-    Repository" off the registry, but ``kernel`` fell through to the bare setup-name token because
-    nothing named it there -- the legend read "kernel" beside "Repository Formulation", one condition
-    properly named and the other not."""
+    """git-scicomp's own condition axis (no packet, no CPF): ``repo`` already read "Whole Repository" off the
+    registry, but ``kernel`` fell through to the bare setup-name token because nothing named it there."""
     assert setup_names.condition_label("repo", []) == "Git Reformulation"  # registry display name
     assert setup_names.condition_label("kernel", []) == "Bare Kernel"
 
@@ -234,8 +226,8 @@ def test_rank_condition_puts_the_control_first_then_registry_order_then_unknowns
 
 
 def test_a_pattern_selects_one_experiment_and_language() -> None:
-    assert setup_names.parse_setup("llr40-qwen38-c-cpf-src", LLR40) == ("qwen38", "cpf-cpu")
-    assert setup_names.parse_setup("llr40-qwen38-fortran-cpf-src", setup_names.setup_pattern("llr40", "fortran")) == (
+    assert setup_names.parse_setup("llr40-qwen38-c-cpf-cpu", LLR40) == ("qwen38", "cpf-cpu")
+    assert setup_names.parse_setup("llr40-qwen38-fortran-cpf-cpu", setup_names.setup_pattern("llr40", "fortran")) == (
         "qwen38",
         "cpf-cpu",
     )

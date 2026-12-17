@@ -1,12 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""agent_driver.py: the context-window death, the one budget the CLI spends without saying so.
-
-Experiment 594529 lost agents at ~60 turns to vLLM refusing a prompt longer than the served window.
-The CLI closes such a run with subtype ``success`` and exit 0 (2.1.197: exit 1) -- the refusal appears only as
-``is_error`` plus the served text in ``result`` -- so without this check the driver records the
-death as a finished run and the setup reads as complete.
-"""
+"""agent_driver.py: the context-window death, the one budget the CLI spends without saying so. Experiment 594529 lost
+agents at ~60 turns to vLLM refusing a prompt longer than the served window."""
 
 import pathlib
 import types
@@ -22,8 +17,8 @@ OVERFLOW = (
     '{"type":"result","subtype":"success","is_error":true,"num_turns":61,'
     '"result":"API Error: 500 Input length (66001) exceeds model\'s maximum context length (65536)"}\n'
 )
-#: The same death on SGLang, verbatim in shape from an autokernel worker: "the model's", which an
-#: "exceeds model's maximum context length" mark does not match.
+#: The same death on SGLang, verbatim in shape from an autokernel worker: "the model's", which an "exceeds model's
+#: maximum context length" mark does not match.
 SGLANG_OVERFLOW = (
     '{"type":"result","subtype":"success","is_error":true,"num_turns":61,'
     '"result":"API Error: 400 Requested token count exceeds the model\'s maximum context length of 262144 '

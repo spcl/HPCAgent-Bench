@@ -1,13 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""``np.eye`` / ``np.identity`` native lowering.
-
-``np.eye(n)`` has no direct C/Fortran spelling, so a native kernel that builds
-an identity matrix (vexx's lattice ``at_ = np.eye(3)``) did not lower.
-``EyeToZerosDiagonal`` rewrites ``X = np.eye(n)`` into a zeros allocation plus
-an explicit diagonal fill -- primitives every backend already lowers -- so no
-per-emitter identity path is needed. The python backends keep the builtin.
-"""
+"""``np.eye`` / ``np.identity`` native lowering."""
 
 import numpy as np
 import pytest
@@ -53,7 +46,7 @@ RECTANGULAR_SOURCE = (
 @pytest.mark.parametrize(
     ("source", "x", "out_shape", "symbols", "shapes"),
     [
-        # out = eye(N) @ x  ==  x (identity), so a wrong identity is loud.
+        # out = eye(N) @ x == x (identity), so a wrong identity is loud.
         pytest.param(
             SQUARE_SOURCE,
             np.arange(5, dtype=np.float64) + 1.0,

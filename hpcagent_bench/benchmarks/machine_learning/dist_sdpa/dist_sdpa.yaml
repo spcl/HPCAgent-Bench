@@ -46,6 +46,7 @@ args:
     out: true
     partitioned: true
 mpi:
+  reference: dist_sdpa_torch.py
   decomposition:
     axis:
     - sequence_length

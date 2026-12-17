@@ -53,14 +53,10 @@ def broadcast_reshape_entries(node: ast.Subscript) -> list[ast.expr] | None:
 
 
 def advanced_runs(dims: Sequence[ast.expr]) -> list[list[int]]:
-    """Group subscript ``dims`` positions into maximal runs of ADVANCED entries.
-
-    numpy counts a plain scalar index as "advanced" for this purpose, same as an
-    index array -- only a real ``Slice`` or a newaxis breaks a run (numpy docs:
-    "not x[arr1, :, 1] since 1 is an advanced index in this regard"). Two or more
-    runs means the advanced indices are SEPARATED, and numpy moves their broadcast
-    result to the FRONT instead of leaving it in place; callers that only implement
-    the in-place (single-run) placement use this to detect and refuse that case."""
+    """Group subscript positions into maximal runs of advanced entries (a plain scalar counts as
+    advanced; only Slice/newaxis breaks a run). Two or more runs means numpy moves the broadcast
+    result to the front.
+    """
     runs: list[list[int]] = []
     cur: list[int] = []
     for i, d in enumerate(dims):
@@ -78,9 +74,7 @@ def advanced_runs(dims: Sequence[ast.expr]) -> list[list[int]]:
 def slice_free_gather_layout(
     dims: Sequence[ast.expr], run_rank: int, source_rank: int
 ) -> tuple[list[ast.expr], int, int, int]:
-    """``(entries that read a source axis, first result axis of the broadcast block, result rank, implicit
-    trailing axes)`` of a gather with no slice. A newaxis inserts a unit result axis and reads nothing. The
-    block stays behind the newaxes before it, and moves to the FRONT once a newaxis separates advanced entries."""
+    """``(entries reading a source axis, first result axis of broadcast block, result rank, implicit trailing axes)`` of a slice-free gather; newaxis adds a unit axis and the block moves to the FRONT when separated by one."""
     kept = [d for d in dims if not is_newaxis(d)]
     trailing = max(0, source_rank - len(kept))
     runs = advanced_runs(dims)
@@ -103,12 +97,8 @@ def iter_var_name(axis: int) -> str:
     return f"si{axis}"
 
 
-#: Spellings an elementwise ufunc has ALREADY been lowered to by the time the slice-to-scalar
-#: rewriter runs -- ``np.maximum`` becomes a bare ``fmax`` well before this pass.
-#: The POST-rename spellings of the elementwise intrinsics: ``MathRewriter`` turns ``np.atan2``
-#: into a bare ``atan2``, and the per-element rewriter has to recognise the renamed form to
-#: subscriptify its arguments. Restating four of them left ``atan2``/``hypot``/``asin``/``pow`` with
-#: whole-array pointers inside a per-element store, which does not compile. Derived, not restated.
+#: Post-math-rename spellings of elementwise intrinsics the slice-to-scalar rewriter must
+#: recognise (``np.atan2`` -> bare ``atan2``). Derived from the table, not restated.
 LOWERED_ELEMENTWISE: set[str] = set(MATH_BUILTINS.values()) | {"max", "min"}
 
 
@@ -128,9 +118,7 @@ def binop(left: ast.expr, op: ast.operator, right: ast.expr) -> ast.BinOp:
 
 
 def gather_slice_offset(e: ast.Slice) -> ast.expr | None:
-    """Source offset of result element 0 of a step-free slice, or ``None`` when the axis is not one
-    a gather can bind at ``offset + iter``: a strided slice reads every ``step``-th element and a
-    negative start counts from the end, neither of which a bare ``offset + iter`` expresses."""
+    """Source offset of result element 0 of a step-free slice, or None when strided/negative start cannot be expressed as ``offset + iter``."""
     if e.step is not None:
         return None
     if e.lower is None:
@@ -150,11 +138,7 @@ def shift_index(idx: ast.expr, offset: ast.expr) -> ast.expr:
 
 def rebases_onto_view_axis(view_slice: ast.Slice, use_slice: ast.Slice) -> bool:
     """Can ``use_slice`` be rebased onto view axis ``view_slice`` by :func:`compose_kept_axis`?
-
-    That algebra is ``start + step*use``, which is only the numpy answer when both slices run
-    forward and no bound counts from an end: a negative literal bound is measured from the view's
-    LAST element, and a use stop under an existing view stop is the ``min`` numpy clamps to, which
-    the composition would silently drop.
+    Only when both run forward with no negative/end-relative bounds (clamping min not modelled).
     """
     if has_negative_step([view_slice, use_slice]):
         return False
@@ -181,15 +165,8 @@ def view_offset(start: ast.expr | None, step: ast.expr | None, index: ast.expr) 
 
 
 def compose_kept_axis(view_slice: ast.Slice, use_dim: ast.expr) -> ast.expr:
-    """Compose one KEPT (Slice) view axis with the use-site index/slice landing on it.
-
-    ``view_slice`` is the view's own ``start:stop:step`` on the underlying base axis
-    (any part possibly ``None``, meaning the numpy default). A further slice
-    ``a:b:c`` on the view axis composes to ``(start+step*a):(start+step*b):(step*c)``
-    on the base axis; a bare use ``:`` reuses the view's own bound on that side
-    unchanged. A scalar use index ``j`` composes to the single point
-    ``start + step*j`` -- numpy squeeze then drops the axis, same as it would for a
-    direct integer index into the base array.
+    """Compose one kept (Slice) view axis with a use-site slice
+    (``(start+step*a):(start+step*b):(step*c)``) or scalar index (``start + step*j``).
     """
     vstart, vstop, vstep = view_slice.lower, view_slice.upper, view_slice.step
     if isinstance(use_dim, ast.Slice):
@@ -202,14 +179,8 @@ def compose_kept_axis(view_slice: ast.Slice, use_dim: ast.expr) -> ast.expr:
 
 
 def has_negative_step(elts: Sequence[ast.expr]) -> bool:
-    """``True`` iff any ``Slice`` among ``elts`` carries a literal NEGATIVE step.
-
-    A negative step flips numpy's default bounds (``a[::-2]`` starts at the LAST
-    element, not 0), which :func:`compose_kept_axis`'s ``start + step*index``
-    algebra assumes is never the case (same "positive stride" convention
-    :func:`slice_step_expr` documents for the rest of this file). A SYMBOLIC step
-    is never flagged -- it is always emitted as a positive stride, per that same
-    convention -- only a literal negative one is provably wrong to compose.
+    """True iff any Slice among ``elts`` carries a literal negative step (flips numpy default bounds,
+    which the positive-stride algebra assumes). A symbolic step is never flagged.
     """
     return any(isinstance(e, ast.Slice) and step_is_negative(slice_step_any(e)) for e in elts)
 

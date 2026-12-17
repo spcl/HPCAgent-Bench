@@ -1,12 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The judge-agent images carry tool dependencies and the hpcagent_agent hook, never the tool code.
-
-The agent runtime (hpcagent_agent) is bound from the submitting checkout at launch; the image holds only its
-editable-install hook (containers/images/lib/package_hook.sh). A tool script or registry copied
-into an image goes stale the next commit, which is how a stale registry reached the suite. Static checks
-over the recipes and the verifier, plus a run of the launch check against a fake agent tree.
-"""
+"""The judge-agent images carry tool dependencies and the hpcagent_agent hook, never the tool code. The agent runtime
+(hpcagent_agent) is bound from the submitting checkout at launch."""
 
 import pathlib
 import re
@@ -28,16 +23,16 @@ JUDGE_AGENT_DOCKERFILES: tuple[str, ...] = (
 LAUNCH_CHECK: pathlib.Path = CE_IMAGES / "tools_launch_check.py"
 #: Image paths the tool code is bound at; a recipe names them only to install the package hook.
 TOOL_MOUNTS: tuple[str, ...] = ("/opt/hpcagent-bench-agent", "/opt/hpcagent-bench-judge")
-#: The launch gate's editable install of hpcagent-agent needs a module root and the readme its pyproject names under
-#: the agent mount: an empty package and an empty README the same RUN creates and removes
+#: The launch gate's editable install of hpcagent-agent needs a module root and the readme its pyproject names under the
+#: agent mount: an empty package and an empty README the same RUN creates and removes
 #: (:func:`test_the_launch_gate_stub_never_outlives_its_run`).
 GATE_STUB_CREATE = (
     "mkdir -p /opt/hpcagent-bench-agent/hpcagent_agent && touch /opt/hpcagent-bench-agent/hpcagent_agent/__init__.py"
     " /opt/hpcagent-bench-agent/README.md"
 )
 GATE_STUB_REMOVE = "/opt/hpcagent-bench-agent/hpcagent_agent /opt/hpcagent-bench-agent/README.md \\"
-#: The kinds of recipe line that may name a tool mount: the hook's pyproject, the workspace link to it and the
-#: launch gate's stub.
+#: The kinds of recipe line that may name a tool mount: the hook's pyproject, the workspace link to it and the launch
+#: gate's stub.
 HOOK_LINE: re.Pattern[str] = re.compile(
     r"(?:mkdir -p /opt/hpcagent-bench|cp /tmp/pins/agent/pyproject\.toml) /opt/hpcagent-bench-agent.*"
     r"|(?:RUN set -eux; \\\s*)?ln -s /opt/hpcagent-bench-agent /opt/hpcagent-bench/agent;.*"

@@ -1,8 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Merging results files: two copies of a row must agree (only an episode's unset counters fill in, and a later
-canon measurement replaces an older one), a framework sweep's rows are copied once, the destination keeps its
-journal mode, and a grade row reads its requests straight from :mod:`sqlite3`."""
+"""Merging results files: two copies of a row must agree (only an episode's unset counters fill in, and a later canon
+measurement replaces an older one), a framework sweep's rows are copied once, the destination keeps its journal
+mode, and a grade row reads its requests straight from :mod:`sqlite3`."""
 
 import contextlib
 import json
@@ -19,8 +19,8 @@ SETUP = "exp-model-c"
 
 
 def one_grade(path: pathlib.Path, *, temperature: float, tokens: int, speedup: float, study: str | None = None) -> None:
-    """A file holding ``SETUP`` at ``temperature`` of ``study``, its local episode with ``tokens`` output tokens
-    and one correct submission credited ``speedup``."""
+    """A file holding ``SETUP`` at ``temperature`` of ``study``, its local episode with ``tokens`` output tokens and
+    one correct submission credited ``speedup``."""
     with contextlib.closing(results_schema.open_db(path)) as conn:
         results_db.ensure_setup(conn, results_db.Setup(SETUP, "c", "cpu", study=study, temperature=temperature))
         episode = results_db.ensure_episode(conn, SETUP, "L", results_schema.LOCAL_JOB)
@@ -63,8 +63,8 @@ def test_two_copies_of_one_key_that_disagree_are_refused(
 
 
 def two_finals_one_ms(path: pathlib.Path, submissions: int) -> None:
-    """``submissions`` correct submissions of one episode and kernel, then the final grade of the LAST one,
-    stamped at ms 10 (each regrade file holds every submission, as ``copy_grade`` writes them)."""
+    """``submissions`` correct submissions of one episode and kernel, then the final grade of the LAST one, stamped
+    at ms 10 (each regrade file holds every submission, as ``copy_grade`` writes them)."""
     with contextlib.closing(results_schema.open_db(path)) as conn:
         results_db.ensure_setup(conn, results_db.Setup(SETUP, "c", "cpu"))
         episode = results_db.ensure_episode(conn, SETUP, "L", results_schema.LOCAL_JOB)
@@ -79,8 +79,8 @@ def two_finals_one_ms(path: pathlib.Path, submissions: int) -> None:
 
 
 def test_finals_of_two_submissions_stamped_in_one_ms_stay_two_rows(tmp_path: pathlib.Path) -> None:
-    """Two regrade ranks re-time two submissions of one episode and kernel in the same millisecond: the final
-    grade's key holds the submission it re-timed, so both finals and their cells survive the merge."""
+    """Two regrade ranks re-time two submissions of one episode and kernel in the same millisecond: the final grade's
+    key holds the submission it re-timed, so both finals and their cells survive the merge."""
     two_finals_one_ms(tmp_path / "a.db", 1)
     two_finals_one_ms(tmp_path / "b.db", 2)
     results_merge.merge(tmp_path / "m.db", [tmp_path / "a.db", tmp_path / "b.db"])
@@ -113,8 +113,8 @@ def test_add_grade_stores_the_request_canonically(tmp_path: pathlib.Path) -> Non
 
 
 def test_a_later_canon_measurement_wins_whatever_file_order(tmp_path: pathlib.Path) -> None:
-    """A re-run of a kernel landing in another shard than its stale row replaces it, even when the stale shard
-    merges last (shards merge in rank order, not time order)."""
+    """A re-run of a kernel landing in another shard than its stale row replaces it, even when the stale shard merges
+    last (shards merge in rank order, not time order)."""
     row = {"run": "r", "column": "numpy", "kernel": "gemm", "preset": "S", "datatype": "float64", "status": "ok"}
     canon_db.record(tmp_path / "new.db", [row | {"median_ms": 1.0, "ts_ms": 2_000}])
     canon_db.record(tmp_path / "old.db", [row | {"median_ms": None, "status": "crash", "ts_ms": 1_000}])
@@ -178,17 +178,16 @@ def test_copy_grade_refuses_a_re_time_of_a_re_time(tmp_path: pathlib.Path) -> No
         results_rewrite.copy_grade(tmp_path / "a.db", again, dest)
 
 
-def test_copy_grade_reads_a_numeric_column_an_old_file_lacks_as_null(tmp_path: pathlib.Path) -> None:
-    """A file written before the strict floor columns (user_version 25) reads them as NULL, not '', so its grade
-    copies into a current STRICT file: the regrade of an old run's submission."""
+def test_copy_grade_refuses_a_file_of_an_older_schema_naming_migrate(tmp_path: pathlib.Path) -> None:
+    """The regrade of an old run's submission reads the migrated copy: the file as it is, written before the strict
+    floor columns (user_version 25), is refused."""
     graded = results_seed.submission(tmp_path / "a.db", "setup.n0.p1.w1", "gemm", 1)
     results_seed.as_version(tmp_path / "a.db", 25)
-    with contextlib.closing(results_schema.open_db(tmp_path / "d.db")) as dest:
-        copied = results_rewrite.copy_grade(tmp_path / "a.db", graded, dest)
-        row = dest.execute(
-            "SELECT strict_small_sign_margin, strict_small_l2_factor, kernel FROM grades WHERE id = ?", (copied,)
-        ).fetchone()
-    assert tuple(row) == (None, None, "gemm")
+    with (
+        contextlib.closing(results_schema.open_db(tmp_path / "d.db")) as dest,
+        pytest.raises(results_schema.SchemaVersionError, match="results migrate"),
+    ):
+        results_rewrite.copy_grade(tmp_path / "a.db", graded, dest)
 
 
 def test_reading_leaves_a_finished_db_alone_and_sees_what_a_running_writer_holds_in_its_wal(

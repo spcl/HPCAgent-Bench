@@ -1,14 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests for hpcagent_bench.translators.numpyto_common.sanitize (Workstream J).
-
-Covers comment-stripping for a small C snippet and a small Python snippet:
-
-* all comments removed;
-* stripped C still compiles (``gcc -fsyntax-only``; skipped if gcc absent).
-
-The suite runs the tree-sitter path, the only one (tree-sitter-language-pack is a core dependency).
-"""
+"""Tests for hpcagent_bench.translators.numpyto_common.sanitize (Workstream J). Covers comment-stripping for a small
+C snippet and a small Python snippet: * all comments removed."""
 
 import shutil
 import subprocess
@@ -55,7 +48,7 @@ def relu(a):
     ("source", "language", "dropped", "kept"),
     [
         # A bare ``//`` survives inside the string literal asserted below, so the check is that comment *content* is
-        # gone rather than the comment delimiters. The string literal containing comment-like text survives verbatim.
+        # gone rather than the comment delimiters.
         (
             C_SRC,
             "c",
@@ -110,7 +103,7 @@ def spmv(a):
     ("source", "kept", "dropped"),
     [
         # A microapp's leading CC-BY / license block is preserved VERBATIM (the license requires the notice to survive
-        # redistribution); only the body is stripped -- so the whole leading block, not just the marked line, stays.
+        # redistribution); only the body is stripped.
         (APP_PY, ["Creative Commons Attribution CC-BY 4.0", "BSD-3 license"], ["hint: fuse"]),
         # A synthetic microkernel has no license header, so its leading description comment is stripped like any other
         # comment (nothing to attribute).

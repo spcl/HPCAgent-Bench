@@ -1,32 +1,11 @@
 """Shared narrow-int wrap oracle for the imperative backends (C / C++ / Fortran).
 
-numpy evaluates an elementwise integer op at the OPERAND dtype and wraps at that
-width. The native backends promote a narrow read (int8/16/32, uint8/16/32) to the
-int64 ABI integer and compute wide, so an INTERMEDIATE that overflows the element
-width does not wrap. That gap is observable only when a narrow ``+``/``-``/``*``
-result feeds a NON-ring op: ``+``/``-``/``*`` compose as a ring homomorphism mod
-2**w, so wrapping every step and wrapping only at the store give congruent bytes --
-but ``//`` (floor-division) is not a homomorphism and reads the un-wrapped
-intermediate, so ``(a + b) // 2`` at int8 diverges (numpy -28, wide 100).
-
-So the wide result of every narrow-int ``+``/``-``/``*``/``**``/
-``<<`` (and unary ``-``) is re-wrapped back to its element width. To decide WHEN, an emitter
-needs the numpy result dtype of a subtree; this module is the ONE
-differentially-tested definition of that inference: integer true division and
-int*float are FLOAT results it reports as non-integer, so no wrap fires on them.
-
-The inference is deliberately CONSERVATIVE: an operand it cannot resolve to a
-concrete dtype (a call result, an unknown name) makes the whole subtree UNKNOWN and
-no wrap fires -- the unwrapped emit for that subtree rather than risking a wrong
-wrap. ``+``/``-``/``*``/``**``/``<<`` and unary ``-`` are wrapped because each
-can produce a magnitude exceeding its narrow operands (``**`` is exponential and
-``<<`` shifts set bits past the top of the width, exactly like ``*`` by a power of
-two -- int8 ``16 ** 2`` wraps 256 -> 0 and ``50 << 2`` wraps 200 -> -56 the same way
-``100 + 100`` wraps 200 -> -56). ``//``/``%`` are bounded by their in-range operands
-(a floor-divide or remainder cannot exceed the dividend's magnitude) so they never
-overflow their own width; ``&``/``|``/``^``/``>>`` only combine or drop bits already
-inside the width, so they cannot either. Only their sub-expressions can overflow,
-which the recursion already covers.
+numpy evaluates an elementwise integer op at the operand dtype and wraps there; the
+backends promote narrow reads to int64 and compute wide, which diverges where an
+overflowing narrow ``+``/``-``/``*``/``**``/``<<`` or unary ``-`` feeds a non-ring op
+(``//``, ``%``). Every such narrow op is re-wrapped to its element width. The result-dtype
+inference is conservative: an unresolved operand yields UNKNOWN and no wrap fires.
+``//``/``%`` and bitwise/shift-right ops cannot overflow their width and are not wrapped.
 """
 
 import ast
@@ -167,12 +146,8 @@ def infer(node: ast.expr, name_dtype: NameDtype) -> Category:
 
 
 def wrap_dtype(node: ast.expr, name_dtype: NameDtype) -> str | None:
-    """The canonical narrow integer dtype a node's numpy result must be wrapped to
-    (e.g. ``"int8"``), or None when no wrap is needed.
-
-    ``name_dtype(name)`` resolves a bare name to its numpy dtype tag (or None when
-    unknown -- a shape symbol / loop index should resolve to ``"int64"`` so it is
-    the wide, no-wrap operand).
+    """Canonical narrow integer dtype a node's numpy result must be wrapped to (e.g. ``"int8"``),
+    or None when no wrap is needed; unknown names resolve wide.
     """
     if (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub)) or (
         isinstance(node, ast.BinOp) and isinstance(node.op, WRAP_BINOPS)

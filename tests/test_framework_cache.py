@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The per-kernel framework-autogen cache serves an entry ONLY for the source it was built from: autogen
-sources, DaCe SDFGs (a mismatch or corrupt file is a miss), the no-op base hook, and the ``.gitkeep`` rule."""
+"""The per-kernel framework-autogen cache serves an entry ONLY for the source it was built from: autogen sources,
+DaCe SDFGs (a mismatch or corrupt file is a miss), the no-op base hook, and the ``.gitkeep`` rule."""
 
 import pathlib
 import subprocess
@@ -32,9 +32,7 @@ def test_source_fingerprint_tracks_source_and_bench_info(tmp_path: pathlib.Path)
 
 
 def test_source_fingerprint_folds_in_the_translator_tree(tmp_path: pathlib.Path) -> None:
-    """An emitter edit must move the key even when the reference and bench_info are untouched --
-    otherwise every generated sibling is a false HIT against the PREVIOUS emitter's output, and a
-    sweep run right after a translator change reports a confident, wrong number."""
+    """An emitter edit must move the key even when the reference and bench_info are untouched."""
     numpy_py = tmp_path / "x_numpy.py"
     numpy_py.write_text("def kernel(A):\n    return A\n")
     key = fc.source_fingerprint(numpy_py, b"bench-info-1")
@@ -70,7 +68,7 @@ def test_generated_source_cache_hit_restore_and_invalidation(tmp_path: pathlib.P
 
 def test_interleaved_writers_leave_a_miss_never_the_other_writers_source(tmp_path: pathlib.Path) -> None:
     """Two emitters of one kernel under different fingerprints: A writes its payload, B writes payload and sidecar,
-    then A writes its sidecar. The cache now holds B's source under A's fingerprint, which A must not be served."""
+    then A writes its sidecar."""
     kdir = tmp_path / "k"
     kdir.mkdir()
     cache = fc.kernel_cache_dir(kdir)
@@ -109,8 +107,8 @@ def widget_kernel(benchmarks_root: pathlib.Path) -> pathlib.Path:
 def test_ensure_emits_once_reuses_then_reemits_on_source_change(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The maintainer's autogen-cache proof: first ensure() emits + caches, a second reuses the cache
-    WITHOUT re-emitting (emit counter unchanged), and mutating the numpy source re-emits (invalidation)."""
+    """The maintainer's autogen-cache proof: first ensure() emits + caches, a second reuses the cache WITHOUT
+    re-emitting (emit counter unchanged), and mutating the numpy source re-emits (invalidation)."""
     from hpcagent_bench import autogen, paths
     from hpcagent_bench.spec import KERNELS
     from hpcagent_bench.translators.numpyto_common.emit_io import write_generated
@@ -155,10 +153,7 @@ def test_ensure_emits_once_reuses_then_reemits_on_source_change(
 def test_ensure_removes_a_stale_canonical_whose_emit_failed(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A broken generator must not serve yesterday's file. The emit only runs because the
-    fingerprint says the bytes are wrong for the current source, so on a failure the stale
-    canonical is DELETED and its cache entry left un-refreshed -- the caller's import then raises
-    on a missing module, which is what a clean checkout (no file to keep) already does."""
+    """A broken generator must not serve yesterday's file."""
     from hpcagent_bench import autogen, paths
     from hpcagent_bench.spec import KERNELS
     from hpcagent_bench.translators.numpyto_common.emit_io import write_generated
@@ -205,9 +200,9 @@ def test_ensure_removes_a_stale_canonical_whose_emit_failed(
 def test_ensure_never_restores_a_stale_cache_entry_over_a_hand_override(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A hand reference committed at the generated name (``<module>_numba.py``) wins over a
-    ``.cache/`` entry left by an earlier emit, even one fingerprinted for the CURRENT source: the
-    override check runs before the cache is consulted, so a warm cache never shadows the hand file."""
+    """A hand reference committed at the generated name (``<module>_numba.py``) wins over a ``.cache/`` entry left by
+    an earlier emit, even one fingerprinted for the CURRENT source: the override check runs before the cache is
+    consulted."""
     from hpcagent_bench import autogen, paths
     from hpcagent_bench.emit_bridge import bench_info_tempfile
     from hpcagent_bench.spec import KERNELS, BenchSpec
@@ -261,8 +256,8 @@ def test_sdfg_cache_roundtrip_invalidation_and_corruption(
     import_or_skip("dace")
     from hpcagent_bench.frameworks import Benchmark, generate_framework
 
-    # implementations() -> ensure() populates a SOURCE cache; redirect it into tmp so the real
-    # gemm/.cache stays clean, then use a plain tmp dir for the SDFG cache calls below.
+    # implementations() -> ensure() populates a SOURCE cache; redirect it into tmp so the real gemm/.cache stays clean,
+    # then use a plain tmp dir for the SDFG cache calls below.
     monkeypatch.setattr(fc, "kernel_cache_dir", lambda kdir: tmp_path / "src")
     (tmp_path / "src").mkdir()
     fw = generate_framework("dace_cpu_parallel")
@@ -288,9 +283,14 @@ def test_sdfg_cache_roundtrip_invalidation_and_corruption(
     # A changed fingerprint MISSES even though the file is present (source/precision moved on).
     assert fc.load_sdfg(cache, "gemm", "cpu", sha256_hex(b"gemm-fp64-v2")) is None
 
-    # A corrupt/incompatible .sdfgz degrades to a rebuild (None), never a crash.
+    # A fresh but unreadable .sdfgz is refused naming the file, never served as a miss.
     saved.write_bytes(b"this is not a valid sdfgz")
-    assert fc.load_sdfg(cache, "gemm", "cpu", fp) is None
+    sidecar = fc.sidecar_path(saved)
+    sidecar.write_bytes(fc.sidecar_text(fp, saved.read_bytes()))
+    with pytest.raises(RuntimeError, match="gemm_cpu.sdfgz is fresh but unreadable"):
+        fc.load_sdfg(cache, "gemm", "cpu", fp)
+    saved.unlink()
+    sidecar.unlink()
 
     # build_with_cache on the same framework and benchmark: a hit bypasses the build, a precision change misses.
     src = tmp_path / "src"
@@ -321,11 +321,7 @@ def test_sdfg_cache_roundtrip_invalidation_and_corruption(
 
 
 def test_cache_tree_is_fully_gitignored() -> None:
-    """The whole per-kernel ``.cache/`` is ignored -- artifacts, sidecars AND the ``.gitkeep``.
-
-    Nothing needs to be tracked to keep the directory alive (``kernel_cache_dir`` mkdirs on demand),
-    and re-including the ``.gitkeep`` would add one empty file per kernel (356 of them) plus an
-    untracked ``.cache/`` in ``git status`` for every kernel ever run."""
+    """The whole per-kernel ``.cache/`` is ignored -- artifacts, sidecars AND the ``.gitkeep``."""
     from hpcagent_bench import paths
 
     repo = paths.ROOT

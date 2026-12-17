@@ -13,11 +13,10 @@ import pathlib
 
 import pandas as pd
 
-from hpcagent_bench import paths, study_tags, tags
+from hpcagent_bench import study_tags, tags
 from hpcagent_bench.results import studies
 from hpcagent_bench.results.observation_columns import RowKind
-from hpcagent_bench.stats import choices, cost, population, style
-from hpcagent_bench.stats.figures import efficacy as efficacy_figures
+from hpcagent_bench.stats import choices, cost, labels, population, theme
 from hpcagent_bench.stats.figures import kernel_speedups, setup_names
 
 __all__ = [
@@ -50,7 +49,7 @@ class Options:
     series_label: list[tuple[str, str]] = dataclasses.field(default_factory=list)
     offset: float = 0.0
     title: str = ""
-    out: pathlib.Path = paths.repo_root() / paths.PLOTS_DIR / "kernel_speedups.pdf"
+    out: pathlib.Path = dataclasses.field(default_factory=lambda: theme.output_path("kernel_speedups.pdf"))
     cost_model: str = cost.DEFAULT_COST_MODEL
     cost_models: pathlib.Path | None = None
 
@@ -107,7 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--offset", type=float, default=0.0, help="spread a kernel's rows over this fraction of its slot"
     )
     parser.add_argument("--title", default="", help="figure title; default none")
-    parser.add_argument("--out", type=pathlib.Path, default=paths.repo_root() / paths.PLOTS_DIR / "kernel_speedups.pdf")
+    parser.add_argument("--out", type=pathlib.Path, default=theme.output_path("kernel_speedups.pdf"))
     cost.add_arguments(parser)
     return parser
 
@@ -135,11 +134,7 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
     canon_frame = studies.read_table(options.canon_db, "canon") if options.canon_db is not None else pd.DataFrame()
     if options.canon_run:
         canon_frame = canon_frame.loc[canon_frame["run"].isin(options.canon_run)]
-    tag_kernels = (
-        tags.split_names(options.tag_file.read_text())
-        if options.tag_file is not None
-        else setup_names.tag_of(canon_frame)
-    )
+    tag_kernels = tags.read_file(options.tag_file) if options.tag_file is not None else setup_names.tag_of(canon_frame)
     if not tag_kernels:
         raise SystemExit("no tag kernel named: pass --tag-file or a --canon-db with rows")
     observations = None
@@ -173,11 +168,11 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
             else None,
             baseline=baseline,
             title=options.title,
-            labels={key: style.title_case(label) for key, label in options.series_label},
+            labels={key: labels.title_case(label) for key, label in options.series_label},
             offset=options.offset,
             mark_pending=options.mark_pending,
             baseline_fallback=options.baseline_fallback,
-            cost_label=efficacy_figures.cost_axis_label(card),
+            cost_label=labels.cost_axis_label(card),
             include_incomplete=options.include_incomplete,
         )
     except ValueError as refused:

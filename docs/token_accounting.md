@@ -138,7 +138,7 @@ claude-code compacts proactively only when the context window comes from the env
 `CONTEXT_LENGTH` / `--context-length` / `--max-model-len` in the setup env):
 
     limit     = min(served window, 262144)                  # CLAUDE_CODE_MAX_CONTEXT_TOKENS, CLAUDE_CODE_AUTO_COMPACT_WINDOW
-    reply     = CLAUDE_CODE_MAX_OUTPUT_TOKENS                # [common]: 32768 at every window; exported as is
+    reply     = CLAUDE_CODE_MAX_OUTPUT_TOKENS                # `common`: 32768 at every window; exported as is
     effective = limit - min(reply, 20000)
     threshold = limit - reply - round(0.12 * limit)         # 0.12 * limit = one turn's growth headroom
     pct       = floor(threshold * 1e6 / effective) / 1e4    # CLAUDE_AUTOCOMPACT_PCT_OVERRIDE

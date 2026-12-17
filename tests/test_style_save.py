@@ -12,7 +12,22 @@ mpl.use("Agg")
 
 import matplotlib.pyplot as plt
 
+from hpcagent_bench import config
 from hpcagent_bench.stats import style
+
+
+def test_save_reads_formats_dpi_and_preview_dir_at_call_time(tmp_path: pathlib.Path) -> None:
+    """``plotting.output`` is the one home of the output contract: no caller needs to pass formats or dpi."""
+    fig, ax = plt.subplots(figsize=(2.0, 1.0))
+    ax.plot([1.0, 2.0])
+    with (
+        config.overridden("plotting.output.formats", ["svg"]),
+        config.overridden("plotting.output.dpi", 100.0),
+        config.overridden("plotting.output.preview_dir", str(tmp_path / "preview")),
+    ):
+        style.save(fig, tmp_path / "figure")
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ["figure.svg"]
+    assert (tmp_path / "preview" / "figure.png").is_file()
 
 
 def test_a_figure_is_written_in_exactly_the_formats_asked_for(
@@ -22,9 +37,8 @@ def test_a_figure_is_written_in_exactly_the_formats_asked_for(
     fig, _ = plt.subplots()
     stem = style.save(fig, tmp_path / "nested" / "figure", formats=("pdf", "svg"))
     assert sorted(p.name for p in stem.parent.iterdir()) == ["figure.pdf", "figure.svg"]
-    # A published figure is regenerated and diffed against the committed one. A file that stamps the time of its
-    # write differs on every rerun, so a changed number cannot be told from a rerun. ``SOURCE_DATE_EPOCH`` is
-    # matplotlib's clock for that stamp; the two saves run a day apart.
+    # A published figure is regenerated and diffed against the committed one. A file that stamps the time of its write
+    # differs on every rerun, so a changed number cannot be told from a rerun.
     for epoch, folder in (("0", "first"), ("86400", "second")):
         monkeypatch.setenv("SOURCE_DATE_EPOCH", epoch)
         fig, axes = plt.subplots()
@@ -40,9 +54,8 @@ def test_a_figure_is_written_in_exactly_the_formats_asked_for(
     ("log", True),
 ])  # fmt: skip
 def test_the_value_axis_helper_rules_minors_on_a_log_axis_only(scale: str, minor_grid: bool) -> None:
-    """One helper, one grid. Every figure goes through ``value_axis``, so the minor ruling it draws
-    on a log axis is what every log value axis gets; a linear axis does not know
-    whether it holds log2 units or a count, so its caller names that to ``minor_ticks``."""
+    """One helper, one grid. Every figure goes through ``value_axis``, so the minor ruling it draws on a log axis is
+    what every log value axis gets; a linear axis does not know whether it holds log2 units or a count."""
     fig, ax = plt.subplots()
     ax.set_yscale(scale)
     style.value_axis(ax, "y")
@@ -53,8 +66,8 @@ def test_the_value_axis_helper_rules_minors_on_a_log_axis_only(scale: str, minor
 
 
 def test_a_log_value_axis_labels_no_minor_tick_in_scientific_notation() -> None:
-    """Matplotlib's own log minor formatter labels a 3x10^n tick whenever few majors are visible,
-    which puts a scientific-notation number on an axis whose majors are plain ones."""
+    """Matplotlib's own log minor formatter labels a 3x10^n tick whenever few majors are visible, which puts a
+    scientific-notation number on an axis whose majors are plain ones."""
     fig, ax = plt.subplots()
     ax.set_yscale("log")
     ax.set_ylim(400.0, 3000.0)
@@ -66,9 +79,8 @@ def test_a_log_value_axis_labels_no_minor_tick_in_scientific_notation() -> None:
 
 
 def test_a_point_mark_that_never_delivered_an_answer_carries_a_cross_on_the_model_shape() -> None:
-    """A kernel the setup was served and never solved enters every aggregate at 1x and keeps its
-    tokens, so the mark is a PLACEHOLDER, not a measurement. The cross says so while the shape still
-    names the model and the colour still names the intervention."""
+    """A kernel the setup was served and never solved enters every aggregate at 1x and keeps its tokens, so the mark
+    is a PLACEHOLDER, not a measurement."""
     fig, ax = plt.subplots()
     style.point_mark(ax, 0.0, 1.0, "#0072b2", "o", True, delivered=True)
     delivered_marks = len(ax.collections)
@@ -88,8 +100,8 @@ def small_figure(width_in: float, fontsize: float = style.PRINT_TICK_PT) -> plt.
 
 
 def test_a_paper_figure_is_saved_exactly_as_wide_as_it_is_placed(tmp_path: pathlib.Path) -> None:
-    """A tight crop sets the width from the ink, and the page then rescales the type by placed/drawn:
-    the cost figure was drawn 2.586in wide, placed at 2.475in, and printed its 7pt ticks at 6.7pt."""
+    """A tight crop sets the width from the ink, and the page then rescales the type by placed/drawn: the cost figure
+    was drawn 2.586in wide, placed at 2.475in, and printed its 7pt ticks at 6.7pt."""
     style.save(
         small_figure(style.ICLR_WRAP_WIDTH_IN), tmp_path / "wrap", formats=("pdf",), width_in=style.ICLR_WRAP_WIDTH_IN
     )
@@ -101,8 +113,8 @@ def test_a_paper_figure_is_saved_exactly_as_wide_as_it_is_placed(tmp_path: pathl
 
 @pytest.mark.parametrize("fontsize", [style.PRINT_MIN_PT - 1.0, style.PRINT_LABEL_PT + 2.0])
 def test_a_paper_figure_with_type_off_the_print_scale_is_refused(tmp_path: pathlib.Path, fontsize: float) -> None:
-    """Text that one figure shrinks to fit (or draws at authoring size) prints at a size no other
-    figure on the page uses; the save refuses it instead of writing it."""
+    """Text that one figure shrinks to fit (or draws at authoring size) prints at a size no other figure on the page
+    uses; the save refuses it instead of writing it."""
     with pytest.raises(ValueError, match="text outside"):
         style.save(small_figure(3.0, fontsize), tmp_path / "f", formats=("pdf",), width_in=3.0)
 

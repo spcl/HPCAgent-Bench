@@ -1,8 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The serving rules and the benchmark overlays of ``hpcagent_bench/cluster/serve_args.py``: a flag edit keeps the rest of
-the string as it was, the int4 checkpoint refuses expert parallelism without the Triton MoE runner, and every
-``[bench.*]`` of experiments.toml applies to its model and passes the rules."""
+"""The serving rules and the benchmark overlays of ``hpcagent_bench/cluster/serve_args.py``: a flag edit keeps the
+rest of the string as it was, the int4 checkpoint refuses expert parallelism without the Triton MoE runner, and
+every ``bench.*`` of experiments.yaml applies to its model and passes the rules."""
 
 import contextlib
 import io
@@ -60,24 +60,26 @@ def test_expert_parallelism_on_the_int4_checkpoint_needs_the_triton_runner(
     assert not refused or "--moe-runner-backend triton" in message
 
 
-def test_every_bench_config_of_experiments_toml_applies_and_keeps_the_rules() -> None:
-    for name, table in env_spec.TABLES["bench"].items():
-        base = f"experiment:{table['model']}"
+def test_every_bench_config_of_experiments_yaml_applies_and_keeps_the_rules() -> None:
+    for name, config in env_spec.SITE.bench.items():
+        base = f"experiment:{config.model}"
         changed = serve_args.bench_env(name, base)
         assert serve_args.refusal(env_spec.render(base) | changed) == "", name
-    assert "0.48" in serve_args.bench_env("kimi-fraction-048", "experiment:kimi27sglang")["SGLANG_EXTRA_ARGS"]
+    assert "0.48" in serve_args.bench_env("qwen-pp-fraction-048", "experiment:qwen38pp")["SGLANG_EXTRA_ARGS"]
 
 
 def test_a_bench_config_for_another_model_or_none_is_refused() -> None:
-    with pytest.raises(SystemExit, match="is for kimi27sglang"):
-        serve_args.bench_env("kimi-base", "experiment:qwen38")
-    with pytest.raises(SystemExit, match="no .bench.nope"):
-        serve_args.bench_env("nope", "experiment:kimi27sglang")
+    with pytest.raises(SystemExit, match="is for qwen38pp"):
+        serve_args.bench_env("qwen-pp-base", "experiment:qwen38")
+    with pytest.raises(SystemExit, match="no bench.nope"):
+        serve_args.bench_env("nope", "experiment:qwen38pp")
 
 
-def test_the_rule_refuses_a_staged_kimi_env_with_ep_and_not_the_one_the_toml_renders(tmp_path: pathlib.Path) -> None:
+def test_the_rule_refuses_a_staged_pipeline_env_with_ep_and_not_the_one_the_yaml_renders(
+    tmp_path: pathlib.Path,
+) -> None:
     env = tmp_path / ".env.s"
-    rendered = env_spec.render("experiment:kimi27sglang")
+    rendered = env_spec.render("experiment:qwen38pp")
     env.write_text(env_spec.as_text(rendered))
     assert serve_args.main(["check", str(env)]) == 0
     ep4 = serve_args.apply(rendered["SGLANG_EXTRA_ARGS"], {"--ep-size": "4"}, [])
@@ -91,7 +93,7 @@ def test_the_rule_refuses_a_staged_kimi_env_with_ep_and_not_the_one_the_toml_ren
 def test_the_cli_prints_the_overlay_and_force_rules_skips_the_rules() -> None:
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        assert serve_args.main(["bench", "kimi-ep4-triton", "--base", "experiment:kimi27sglang"]) == 0
+        assert serve_args.main(["bench", "qwen-pp-ep4-triton", "--base", "experiment:qwen38pp"]) == 0
     printed = out.getvalue()
     assert printed.startswith("SGLANG_EXTRA_ARGS=")
     assert "--ep-size 4" in printed and "--moe-runner-backend triton" in printed

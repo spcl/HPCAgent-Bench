@@ -26,17 +26,10 @@ __all__ = [
 
 
 class FullCallHoister(StmtHoister):
-    """Materialise a nested ``np.full(...)`` / ``np.full_like(...)`` call into its own
-    ``__full<k> = <call>`` statement, so the direct-assign :class:`FullLikeRewriter`
-    can split it into an allocation plus a broadcast fill.
-
-    The causal-mask idiom builds its ``-inf`` band inline --
-    ``scores + np.triu(np.full((n, n), -np.inf, dtype=x.dtype), 1)`` -- where ``np.full``
-    is buried two calls deep. ``CallHoister``'s triu first-arg spill is gated on a
-    resolvable extent, and an inline constructor is never sized by the harvest, so
-    without this the whole ``np.triu`` reaches the emitter unlowered. Mirrors
-    :class:`EyeCallHoister`; a call already the direct RHS of an assignment is left
-    for :class:`FullLikeRewriter` to consume."""
+    """Materialise a nested ``np.full``/``np.full_like`` call into its own ``__full<k> = <call>``
+    statement so :class:`FullLikeRewriter` can split it. A call already the direct RHS of an
+    assignment is left alone.
+    """
 
     __slots__ = ()
 
@@ -66,14 +59,14 @@ class FullCallHoister(StmtHoister):
 
 
 class FullLikeRewriter(ast.NodeTransformer):
-    """``X = np.full_like(src, val)`` -> ``X = np.empty_like(src); X[:] = val`` and
-    ``X = np.full(shape, val)`` -> ``X = np.empty(shape); X[:] = val``.
+    """``X = np.full_like(src, val)`` -> ``np.empty_like(src); X[:] = val`` and ``np.full(shape,
+    val)`` -> ``np.empty(shape); X[:] = val`` (existing empty-alias harvest + broadcast assign).
+    """
 
-    The existing empty-alias shape harvest declares X (shape from src / the shape
-    arg) and the whole-array scalar-broadcast assign fills it -- so no dedicated
-    full/full_like emitter path is needed (lulesh ``pbvc = np.full_like(bvc, c1s)``)."""
+    __slots__ = ("models",)
 
-    __slots__ = ()
+    def __init__(self) -> None:
+        self.models = 0
 
     def visit_Assign(self, node: ast.Assign) -> ast.AST | list[ast.stmt]:
         """Rewrite ``np.full`` and ``np.full_like`` assignments as an allocation and a fill."""
@@ -92,11 +85,20 @@ class FullLikeRewriter(ast.NodeTransformer):
         tgt = node.targets[0]
         alloc_attr = "empty_like" if v.func.attr == "full_like" else "empty"
         dtype_kw = [kw for kw in v.keywords if kw.arg == "dtype"]
+        # ``np.empty_like`` sizes itself off a NAMED array. A spliced helper hands the model its local as the
+        # expression it was bound to (``np.full_like(2.0 / 3.0 * (comp + 1.0), c)``), which is bound first.
+        model = v.args[0]
+        pre: list[ast.stmt] = []
+        if alloc_attr == "empty_like" and not isinstance(model, ast.Name):
+            self.models += 1
+            model_name = f"__like{self.models}"
+            pre.append(ast.copy_location(ast.Assign(targets=[store_(model_name)], value=model), node))
+            model = name_(model_name)
         alloc = ast.Assign(
             targets=[store_(tgt.id)],
             value=ast.Call(
                 func=numpy_attribute(alloc_attr),
-                args=[v.args[0]],
+                args=[model],
                 keywords=dtype_kw,
             ),
         )
@@ -110,22 +112,17 @@ class FullLikeRewriter(ast.NodeTransformer):
             ],
             value=v.args[1],
         )
-        for s in (alloc, fill):
-            ast.copy_location(s, node)
-        ast.fix_missing_locations(alloc)
-        ast.fix_missing_locations(fill)
-        return [alloc, fill]
+        stmts: list[ast.stmt] = [*pre, alloc, fill]
+        for stmt in stmts:
+            ast.copy_location(stmt, node)
+            ast.fix_missing_locations(stmt)
+        return stmts
 
 
 class EyeCallHoister(StmtHoister):
-    """Materialise a nested ``np.eye(...)`` / ``np.identity(...)`` call into its own
-    ``__eye<k> = <call>`` statement, so the direct-assign :class:`EyeToZerosDiagonal`
-    can lower it to a zeros + diagonal fill.
-
-    LS3DF's generalized Rayleigh-Ritz adds an identity jitter inline --
-    ``s_sub = 0.5 * (...) + 1.0e-12 * np.eye(k)`` -- where ``np.eye`` is buried in an
-    expression, not a standalone assignment. A call that is already the direct RHS of
-    an assignment is left in place for the diagonal rewriter to consume."""
+    """Materialise a nested ``np.eye``/``np.identity`` call into ``__eye<k> = <call>`` so
+    :class:`EyeToZerosDiagonal` can lower it. A direct RHS assignment is left alone.
+    """
 
     __slots__ = ()
 
@@ -157,16 +154,8 @@ class EyeCallHoister(StmtHoister):
 class CopyToAllocAndFill(ast.NodeTransformer):
     """``X = a.copy()`` / ``X = np.copy(a)`` -> ``X = np.empty_like(a)`` plus ``X[:] = a``.
 
-    The shape harvest already SHARES ``a``'s shape for a copy, but sharing a shape is not
-    declaring a buffer: ``X`` never became an array descriptor, so a later whole-array read of it
-    (``X[0, :, :]``) had no rank to scalarize against and the bare slice reached the emitter. Both
-    halves here are primitives every backend lowers, so the existing zeros harvest declares ``X``
-    and the whole-array assign lowers as any other copy would -- the same shape as the ``np.eye``
-    desugar beside it.
-
-    Name source only: a copy of a temporary (``grid[0].copy()``) has no name for ``empty_like`` to
-    size against, and the shape-sharing path already declines it for the same reason. The method
-    form is matched here as well as the function form, since ``MethodCallRewriter`` runs later.
+    Gives ``X`` an array descriptor so later whole-array reads have a rank. Name source only;
+    method form matched too because MethodCallRewriter runs later.
     """
 
     __slots__ = ()
@@ -209,17 +198,8 @@ def copied_name(node: ast.Assign) -> ast.Name | None:
 
 
 class EyeToZerosDiagonal(ast.NodeTransformer):
-    """``X = np.eye(n)`` / ``np.eye(m, n)`` / ``np.identity(n)`` -> a zeros
-    allocation plus an explicit diagonal fill::
-
-        X = np.zeros((n, n))            # or (m, n)
-        for __eye<k> in range(n):       # range(min(m, n)) when rectangular
-            X[__eye<k>, __eye<k>] = 1.0
-
-    Built from primitives every backend already lowers (``np.zeros`` + a loop +
-    a scalar store), so no per-emitter identity path is needed. The zeros
-    harvest then declares X and picks up the ``(n, n)`` shape as usual. Native
-    lowering only -- the python backends keep the builtin ``np.eye``.
+    """``X = np.eye(...)``/``np.identity(n)`` -> ``np.zeros`` allocation plus diagonal store loop
+    (range ``min(m, n)`` when rectangular). Native lowering only.
     """
 
     __slots__ = ("_n",)
@@ -251,10 +231,9 @@ class EyeToZerosDiagonal(ast.NodeTransformer):
             and not (isinstance(v.args[1], ast.Constant) and v.args[1].value is None)
         )
         cols = v.args[1] if rectangular else copy.deepcopy(rows)
-        # ``k=`` (or eye's 3rd positional) shifts the unit diagonal: numpy writes 1.0 at
-        # (i, i+k). Fill X[t + off_r, t + off_c] for t in range(min(M - off_r, N - off_c))
-        # with off_r = max(0, -k), off_c = max(0, k); k == 0 is the plain main diagonal.
-        # ``identity`` has no k.
+        # ``k=`` (or eye's 3rd positional) shifts the unit diagonal to (i, i+k): fill
+        # ``X[t + off_r, t + off_c]`` for t in range(min(M - off_r, N - off_c)) with
+        # off_r = max(0, -k), off_c = max(0, k). ``identity`` has no k.
         k_node = None
         for kw in v.keywords:
             if kw.arg == "k":
@@ -342,35 +321,23 @@ class EyeToZerosDiagonal(ast.NodeTransformer):
 
 
 class ZerosRewriter(ast.NodeTransformer):
-    """Turn ``x = np.zeros((N, K))`` (and family) into a side-table entry.
-
-    Recognises every member of :data:`numpyto_common.lib_nodes.NP_ZEROS_ALIASES`
-    (``np.zeros`` / ``np.empty`` / ``np.ones`` / ``np.zeros_like`` /
-    ``np.empty_like``). For the ``_like`` forms the LHS shape comes
-    from the named array (looked up in :attr:`shape_table`) instead
-    of from the call's explicit shape argument.
+    """Turn ``x = np.zeros((N, K))`` and family (:data:`numpyto_common.lib_nodes.NP_ZEROS_ALIASES`)
+    into a side-table entry; ``_like`` forms take shape from the named array in
+    :attr:`shape_table`.
     """
 
     __slots__ = ("aliases", "dtype_literal", "dtype_src", "fills", "shape_table", "zeros")
 
     def __init__(self, shape_table: dict[str, tuple[str, ...]] | None = None) -> None:
         self.zeros: dict[str, tuple[str, ...]] = {}
-        # Fill kind per harvested local, keyed by name: the constructor
-        # attr (``zeros`` / ``ones`` / ``empty`` / ``zeros_like`` / ...).
-        # Lets the emitter pick the right initialiser when a constructor
-        # aliases an OUTPUT parameter (zeros -> memset 0, ones -> fill 1,
-        # empty -> nothing) instead of declaring a shadowing local.
+        # Fill kind per harvested local: constructor attr (zeros/ones/empty/zeros_like/...), so an
+        # emitter initialises an output-aliased constructor correctly instead of shadowing it.
         self.fills: dict[str, str] = {}
-        #: Harvested local -> the array whose dtype it was built to match, for the two constructors
-        #: that say so: ``np.zeros_like(a)`` and ``np.zeros(shape, a.dtype)``. Without it every such
-        #: local falls back to the kernel's default float, which is not a slower answer for a
-        #: COMPLEX source -- it is a buffer half the width, and the imaginary part is dropped on the
-        #: way in, with nothing on the path saying so.
+        #: Harvested local -> source array dtype for ``np.zeros_like(a)`` / ``np.zeros(shape,
+        #: a.dtype)``; otherwise a complex source would silently lose its imaginary half.
         self.dtype_src: dict[str, str] = {}
-        #: Harvested local -> the dtype its constructor named OUTRIGHT (``np.zeros(n, np.float64)``).
-        #: A stated dtype is a decision, not a hint: the eigenVALUE array of a complex Hermitian
-        #: problem is declared real on purpose, and inference that reaches it through the complex
-        #: matrix it was computed from would widen it and then compare two complex with ``<``.
+        #: Harvested local -> explicitly stated constructor dtype. A stated dtype is a decision:
+        #: eigh's eigenvalue array is intentionally real even though computed from a complex matrix.
         self.dtype_literal: dict[str, str] = {}
         self.aliases = set(NP_ZEROS_ALIASES)
         self.shape_table = shape_table or {}
@@ -439,12 +406,7 @@ def ctor_dtype_literal(call: ast.Call) -> str | None:
 
 
 def shape_from_ast(node: ast.expr | None, shape_table: dict[str, tuple[str, ...]] | None = None) -> tuple[str, ...]:
-    """Return the source-level shape ``(N, K)`` from an AST tuple / list / int.
-
-    ``np.empty([x.shape[0], x.shape[1] // 2, ...])`` resolves the per-axis
-    ``arr.shape[i]`` references against the optional ``shape_table``.
-    ``np.zeros(C.shape, ...)`` mirrors C's shape from the table.
-    """
+    """Source-level shape ``(N, K)`` from an AST tuple/list/int, resolving ``arr.shape[i]`` and ``C.shape`` against the optional ``shape_table``."""
     if node is None:
         return ()
     if isinstance(node, (ast.Tuple, ast.List)):
@@ -461,30 +423,16 @@ def shape_from_ast(node: ast.expr | None, shape_table: dict[str, tuple[str, ...]
         src = shape_table.get(node.value.id)
         if src is not None:
             return tuple(src)
-    # A single scalar shape arg (``np.zeros(M.shape[0], np.float64)`` -- the eigh
-    # eigenvalue vector's 1-D extent over a LOCAL operand): resolve an
-    # ``arr.shape[i]`` token the same way a shape-TUPLE element already is, so the
-    # local's ``.shape[0]`` folds to its dimension symbol instead of surviving as an
-    # unlowerable ``M.shape[0]`` malloc / allocate extent.
+    # Single scalar shape arg (``np.zeros(M.shape[0], np.float64)``): resolve ``arr.shape[i]``
+    # the same way a shape-tuple element is, folding to its dimension symbol.
     if shape_table is not None:
         return (resolve_shape_token(node, shape_table),)
     return (ast.unparse(node),)
 
 
 class MgridLowering(ast.NodeTransformer):
-    """Lower ``X0, X1, ... = np.mgrid[a0:b0, a1:b1, ...]`` to a
-    sequence of ``Xk = np.zeros(shape, dtype=np.int64)`` markers
-    plus one per-element init loop per axis.
-
-    ``np.mgrid[0:R, 0:S]`` returns two 2-D arrays of shape (R, S)::
-
-        I[i, j] = i
-        J[i, j] = j
-
-    NumpyToC has no shape-mutating ``mgrid`` object; we expand it
-    eagerly into the per-element initialisers and emit `np.empty`
-    declarations whose shape harvest then picks them up like any
-    other local array.
+    """Lower ``X0, X1, ... = np.mgrid[a0:b0, a1:b1, ...]`` into ``np.zeros(..., dtype=np.int64)``
+    markers plus one per-element init loop per axis.
     """
 
     __slots__ = ()

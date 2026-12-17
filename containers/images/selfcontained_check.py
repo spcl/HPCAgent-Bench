@@ -1,13 +1,8 @@
 #!/usr/bin/env python3
-"""Fail if anything the image needs to FUNCTION comes from outside the image.
+"""Fail if anything the image needs to function resolves outside the image.
 
-Run inside a container. Mounted host filesystems are fine as DATA, but nothing the software stack
-needs to run may resolve to one: that makes the image's behaviour depend on a host scratch
-directory instead of its digest.
-
-  python3 -P selfcontained_check.py [--modules numpy,torch,...]   # -P: its sibling sglang/ and vllm/ dirs must not shadow
-
-Exit status is the number of things resolving outside, so a gate can use it directly.
+Usage: python3 -P selfcontained_check.py [--modules numpy,torch,...]
+Exit status is the number of findings; mounted host paths may supply data, never runtime dependencies.
 """
 
 import argparse

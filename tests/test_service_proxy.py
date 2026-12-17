@@ -1,18 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The key-slot proxy that run_cluster.sh starts for a proxied service, run for real: the pinned LiteLLM, the
-launcher's own config, one Anthropic-format tool call through it.
-
-The launcher's config keeps LiteLLM 1.106 on the service's Chat Completions API (``/v1/chat/completions``) for an
-Anthropic ``/v1/messages`` call; without it LiteLLM calls the Responses API, which the service does not serve. The
-integration test puts a local mock of the service behind the proxy, so CI holds no key. The live test sends the
-same call to the hosted service and runs only when the key is in the environment::
-
-    SWISSAI_API_KEY=... SWISSAI_BASE_URL=https://<service>/v1 pytest -m integration tests/test_service_proxy.py -k live
-
-``SWISSAI_RECORD=1`` also writes the service's replies to ``tests/data/service_proxy``, the fixtures the mock
-replays, so the mock answers what the service answers. ``SWISSAI_MODEL`` overrides the model. With the
-``claude`` CLI on PATH, the live test also runs one tool-using CLI turn through the proxy."""
+launcher's own config, one Anthropic-format tool call through it."""
 
 import collections.abc
 import contextlib
@@ -40,7 +29,7 @@ LIVE_KEY_ENV = "SWISSAI_API_KEY"
 #: The upstream replies the mock replays, one file per path LiteLLM calls.
 FIXTURES = paths.ROOT / "tests" / "data" / "service_proxy"
 LIVE_BASE_URL = os.environ.get("SWISSAI_BASE_URL", "")
-LIVE_MODEL = os.environ.get("SWISSAI_MODEL", "CSCS-Inference/zai-org/GLM-5.3-Flash")
+LIVE_MODEL = os.environ.get("SWISSAI_MODEL", "fx/openai/gpt-oss-120b")
 #: The Anthropic-format request every case sends: one tool, one instruction to call it.
 ADD_REQUEST = {
     "max_tokens": 512,
@@ -149,8 +138,8 @@ def fixture_name(path: str) -> str:
 
 
 class MockService(http.server.BaseHTTPRequestHandler):
-    """An OpenAI-format service that replays the recorded reply of each path LiteLLM calls (FIXTURES) and answers
-    a path without one with 404, so a LiteLLM that changes its upstream call fails here first."""
+    """An OpenAI-format service that replays the recorded reply of each path LiteLLM calls (FIXTURES) and answers a
+    path without one with 404, so a LiteLLM that changes its upstream call fails here first."""
 
     seen: list[tuple[str, str]] = []
     bodies: list[dict[str, object]] = []
@@ -173,7 +162,7 @@ class MockService(http.server.BaseHTTPRequestHandler):
 
 class RecordingRelay(http.server.BaseHTTPRequestHandler):
     """Forwards the proxy's upstream calls to the live service; with ``record_into`` set, writes each JSON reply as
-    the fixture MockService replays. The relay forwards the proxy's Authorization header and never stores it."""
+    the fixture MockService replays."""
 
     record_into: pathlib.Path | None = None
 

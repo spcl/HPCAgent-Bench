@@ -1,31 +1,13 @@
 #!/usr/bin/env python
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Enforce the repo formatters on changed source files (column limit 120).
+"""Check or apply repo formatters to changed source files (120 columns).
 
-Routing by extension:
-  * Python  (.py)            -> ruff format ([tool.ruff] line-length = 120), plus ruff's
-                                pyupgrade rules (UP) at the py312 floor
-  * C / C++ (.c .cc .cpp ...) -> clang-format (.clang-format, ColumnLimit 120)
-  * Fortran (.f90 .F90 ...)   -> fprettify  (.fprettify.rc, line-length 120)
-
-Scope: by default the files changed versus ``--base`` (merge-base with
-``origin/main``) plus any staged/working-tree edits, so unit[0]'s Phase 0 lint
-step and a local run agree. ``--all`` checks every tracked source file.
-
-Generated sources are never style-gated (``*_generated.*``). NATIVE kernel references under
-``hpcagent_bench/benchmarks/`` are not either: those C / C++ / Fortran files are faithful
-transcriptions of an upstream source and reformatting them breaks the line-level correspondence
-with it. Their Python siblings ARE gated -- see :data:`SKIP_PREFIXES`.
-
-Python goes through ONE ``ruff format`` invocation for the whole file list; ruff is the repo's only Python
-formatter. C / C++ / Fortran keep the process-per-file thread pool, because neither clang-format nor
-fprettify reports which of a batch it would rewrite.
-
-Exit status: 0 when every checked file is already formatted; 1 when one or more
-need reformatting (the offenders and the fix command are printed); 2 on a setup
-error (a needed formatter is missing, or a formatter run failed). ``--fix`` reformats in place instead.
-"""
+Routes Python to ``ruff format`` plus ruff pyupgrade rules at py312, C/C++ to ``clang-format``
+and Fortran to ``fprettify``. Skips ``*_generated.*`` and native benchmark references; Python
+benchmark references are formatted. ``--all`` checks every tracked source file, ``--base``
+selects the comparison ref and ``--fix`` rewrites in place. Exit status: 0 clean, 1 offenders,
+2 setup error."""
 
 import argparse
 import concurrent.futures
@@ -50,11 +32,8 @@ PY_EXT = {".py"}
 CPP_EXT = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh", ".hxx"}
 FORT_EXT = {".f", ".f90", ".f03", ".f08", ".f95", ".for"}  # matched case-insensitively
 
-# Prefixes skipped for the NATIVE languages only. hpcagent_bench/benchmarks carries the C, C++ and
-# Fortran references, which are transcribed from an upstream source: reformatting them breaks the
-# line-level correspondence with the source they were ported from, which is provenance rather than
-# a style backlog. The numpy kernels in those same directories are ordinary hand-written Python and
-# are formatted like the rest of the repo.
+# Skip native benchmark references only: they are upstream transcriptions and reformatting would break
+# line-level provenance. Benchmark Python references are formatted normally.
 SKIP_PREFIXES = ("hpcagent_bench/benchmarks/",)
 SKIP_NAME_MARKERS = ("_generated.",)
 
@@ -92,10 +71,6 @@ def changed_files(base: str) -> set[str]:
     return files
 
 
-def all_tracked_files() -> set[str]:
-    return set(git_lines(["ls-files"]))
-
-
 def is_skipped(rel: str, lang: str) -> bool:
     posix = rel.replace(os.sep, "/")
     name = posix.rsplit("/", 1)[-1]
@@ -115,10 +90,7 @@ def classify(rel: str) -> str | None:
     return None
 
 
-# Each checker returns True when the file NEEDS formatting (an offender). With
-# fix=True it additionally applies the formatter in place -- so the caller's count
-# of "True"s is accurate in both modes (check: how many fail; fix: how many were
-# reformatted).
+# Each checker returns True when a file needs formatting; with fix=True it rewrites in place first.
 def needs_format_cpp(path: str, fix: bool) -> bool:
     needs = repo_run(["clang-format", "--dry-run", "-Werror", path]).returncode != 0
     if fix and needs:
@@ -159,23 +131,9 @@ def ruff_offenders(rels: list[str], fix: bool) -> list[str]:
     if not rels:
         return []
     check = ["ruff", "format", "--check", "--output-format", "json", "--line-length", str(PY_LINE_LENGTH), *rels]
-    # json, not the prose. ruff's concise/full output changed shape between releases -- 0.16.5 emits
-    # "unformatted: File would be reformatted" with the path on a following "--> path:line:col"
-    # line, so a parser keyed on "Would reformat:" finds NOTHING and the gate passes every file
-    # silently, in check AND in --fix. Measured on 0.16.5: prose parser 0 offenders, json parser 1.
-    try:
-        offenders = sorted({entry["filename"] for entry in ruff_json(check)})
-    except json.JSONDecodeError:
-        # `--output-format` is PREVIEW-GATED on the formatter, so a ruff that does not honour it
-        # prints prose here ("1 file already formatted") and the parse above dies -- taking the
-        # pre-commit hook down with it on 0.15.10. The per-file EXIT CODE is the one shape that has
-        # not moved across releases, so fall back to it: a process per file is slower than the one
-        # batched call, but it is only reached on a ruff whose json this cannot read.
-        offenders = sorted(
-            rel
-            for rel in rels
-            if repo_run(["ruff", "format", "--check", "--line-length", str(PY_LINE_LENGTH), rel]).returncode != 0
-        )
+    # Parse JSON, not prose: ruff's human output shape changed across releases (0.16.5 moved the path
+    # off the "Would reformat:" line), which silently hid offenders.
+    offenders = sorted({entry["filename"] for entry in ruff_json(check)})
     if fix and offenders:
         repo_run(["ruff", "format", "--line-length", str(PY_LINE_LENGTH), *offenders])
     return offenders
@@ -211,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.files:
         candidates = set(args.files)
     elif args.all:
-        candidates = all_tracked_files()
+        candidates = set(git_lines(["ls-files"]))
     else:
         candidates = changed_files(args.base)
 
@@ -232,11 +190,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    # One formatter PROCESS per file, so the cost is process spawns, not python: 664 in-scope files
-    # took 105s serially and timed out pre-commit runs outright. Threads, not processes -- every
-    # worker is blocked in subprocess.run with the GIL released, and a thread pool needs no pickling
-    # and keeps the offender list in one address space. Each file is independent: the formatters
-    # read and rewrite one path, so concurrent workers never touch the same file.
+    # One formatter subprocess per file in a thread pool (workers wait in subprocess.run): avoids serial
+    # pre-commit timeouts without pickling; each file is independent.
     offenders = [(rel, "ruff") for rel in ruff_offenders(by_lang["py"], args.fix)]
     upgrades = [(rel, "ruff UP") for rel in pyupgrade_offenders(by_lang["py"], args.fix)]
     work = [(lang, rel) for lang in ("cpp", "fortran") for rel in by_lang[lang]]

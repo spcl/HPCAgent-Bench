@@ -7,16 +7,15 @@ import pytest
 
 from hpcagent_bench.precision import DATATYPE_CHOICES, DTYPES, Precision, numpy_dtype, precision_from_datatype
 
-#: Frameworks that can express fp8: numpy carries it through ml_dtypes. The native/static backends are absent ON
-#: PURPOSE -- no native fp8 type.
-#: The static backends fp8 must NOT claim to support (mirrors NON_FP16_FRAMEWORKS).
+#: Frameworks that can express fp8: numpy carries it through ml_dtypes. The native/static backends are absent ON PURPOSE
+#: -- no native fp8 type.
 
 _FP8 = (Precision.FP8_E4M3, Precision.FP8_E5M2)
 
 
 def test_fp8_precisions_are_registered() -> None:
-    """Both OCP fp8 formats resolve, and to the DISTINCT ml_dtypes types (not silently aliased
-    to each other or downgraded to fp16)."""
+    """Both OCP fp8 formats resolve, and to the DISTINCT ml_dtypes types (not silently aliased to each other or
+    downgraded to fp16)."""
     import ml_dtypes
 
     assert precision_from_datatype("fp8_e4m3") is Precision.FP8_E4M3

@@ -37,12 +37,8 @@ __all__ = ["SliceToScalarRewriter", "fold_offset", "is_unit_extent"]
 
 
 class SliceToScalarRewriter(ast.NodeTransformer):
-    """Replace each slice-bearing Subscript in an expression with the
-    equivalent scalar subscript indexed off the iteration variables.
-
-    The offset between the RHS slice's start and the LHS slice's start
-    flows through: at iter var ``i``, an RHS slice ``X[c:d]`` is read
-    as ``X[i + (c - lhs_start)]``.
+    """Replace slice-bearing Subscripts with scalar subscripts at the iteration variables; offset between RHS and LHS slice starts flows through
+    (``X[c:d]`` -> ``X[i + (c - lhs_start)]``).
     """
 
     __slots__ = ("_slice_iter_names", "array_shapes", "iter_vars", "lhs_dims", "lhs_name", "lhs_ranges")
@@ -95,31 +91,17 @@ class SliceToScalarRewriter(ast.NodeTransformer):
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
         """Scalarize the arguments of an elementwise call."""
-        # Same rule as BinOp/UnaryOp for the ARGUMENTS of an elementwise ufunc:
-        # ``out[:] = np.maximum(y, 0)`` on a whole-array ``y`` emitted
-        # ``__npb_fmax(y, 0)`` -- the array POINTER where the element belongs, which
-        # then picked the integer overload and failed to compile. Only elementwise
-        # names: a reduction (``np.sum(y)``) legitimately takes the whole array.
+        # Scalarise ARGUMENTS of elementwise ufuncs as for BinOp/UnaryOp (a whole-array pointer
+        # picks the wrong overload); reductions legitimately take the whole array.
         self.generic_visit(node)
         if np_func_name(node.func) in (NP_ELEMENTWISE | LOWERED_ELEMENTWISE):
             node.args = [self.maybe_subscriptify(a) for a in node.args]
         return node
 
     def maybe_subscriptify(self, node: ast.expr) -> ast.expr:
-        """If ``node`` is a bare Name(arr) whose shape rank fits the
-        LHS iteration nest, return ``arr[iter_vars]``.
-
-        Two cases are supported:
-
-        * ``rank == len(slice_iter_names)`` -- straight per-axis mapping.
-        * ``rank < len(slice_iter_names)`` -- numpy broadcasting: a
-          lower-rank array reads from the trailing iter vars (the
-          ``b + A`` shape with b:(M,) and A:(N, M) -> b[j], A[i, j]).
-
-        Conservative: only fires from inside ``visit_BinOp`` so we
-        don't accidentally subscript names that are receivers of an
-        outer Subscript (e.g. ``B[i, j]`` where the rewriter already
-        turned the outer slice into a scalar subscript).
+        """If ``node`` is a bare Name(arr) whose rank fits the LHS iteration nest, return
+        ``arr[iter_vars]``: straight mapping when equal rank, trailing iters (broadcast) when lower.
+        Only called from inside ``visit_BinOp``.
         """
         if not isinstance(node, ast.Name):
             return node
@@ -130,14 +112,8 @@ class SliceToScalarRewriter(ast.NodeTransformer):
             return node
         if len(shape) > len(self._slice_iter_names):
             return node
-        # A bare Name reaching here is a 0-based operand (typically a
-        # hoisted matmul/dot temp whose logical index 0 aligns with the
-        # LHS slice start). Read it at ``iter - lhs_start`` so a slice
-        # assignment into a non-zero-start destination
-        # (``cov[i:M, i] = data[:, i] @ data[:, i:M] / ...``) pulls the
-        # temp's element 0 into destination row ``i``, not row ``2*i``.
-        # ``visit_Subscript`` applies the same correction to real sliced
-        # operands; this is its bare-Name counterpart.
+        # A bare Name here is a 0-based operand (hoisted matmul/dot temp): read it at
+        # ``iter - lhs_start`` so a non-zero-start destination pulls element 0 into row ``i``.
         lhs_slice_starts = [
             rng[0]
             for iv, dim, rng in zip(self.iter_vars, self.lhs_dims, self.lhs_ranges, strict=False)
@@ -147,10 +123,8 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         starts = lhs_slice_starts[-len(shape) :]
         elts: list[ast.expr] = []
         for dim, iv, start in zip(shape, iters, starts, strict=False):
-            # A size-1 axis broadcasts: pin it to index 0 rather than consuming
-            # the (larger) result-axis iter. ``w.reshape(1, -1)`` multiplied
-            # against an (N, N) array is (1, N) -- dim 0 must read row 0, not the
-            # row iter (which would run off the single-row temp -> OOB).
+            # A size-1 axis broadcasts: pin it to index 0 rather than consuming the result-axis iter
+            # (otherwise the single-row temp is read out of bounds).
             if str(dim).strip() == "1":
                 elts.append(const_(0))
                 continue
@@ -165,11 +139,8 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         return ast.Subscript(value=node, slice=slot, ctx=ast.Load())
 
     def advanced_rank(self, d: ast.expr) -> int:
-        """Result-axis count an ADVANCED index dim contributes: an index array's rank, else 0.
-
-        A bare ``ib`` and the expression ``ib - 1`` are the same advanced index to numpy. Only the
-        Name spelling was recognised, so ``dxa[ib - 1, :, :]`` took the plain-slice path and the
-        index array reached :meth:`visit_BinOp` as an ordinary operand.
+        """Result-axis count an advanced index dim contributes: an index array's rank, else 0. Recognises
+        expressions like ``ib - 1`` as advanced indices, not just bare Names.
         """
         if isinstance(d, ast.Name):
             return len(self.array_shapes.get(d.id) or ())
@@ -179,11 +150,8 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         return len(ext) if ext is not None and not extent_is_scalar(ext) else 0
 
     def advanced_extent(self, d: ast.expr) -> Sequence[str]:
-        """The result extent an advanced-index dim contributes -- the shape :meth:`advanced_rank`
-        counted, as shape TOKENS. Its axis lengths decide which of them broadcast (a size-1 axis
-        pins to 0), and the caller makes that decision by comparing the token to ``"1"``.
-        ``iter_extent_of`` hands back AST nodes, whose ``str()`` is the object repr, so no axis
-        ever compared equal to ``"1"`` and a broadcasting operand consumed a full iter instead.
+        """Result extent tokens an advanced-index dim contributes (shape tokens, so ``"1"`` comparison
+        works for broadcasting).
         """
         if isinstance(d, ast.Name):
             return self.array_shapes.get(d.id) or ()
@@ -191,13 +159,8 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         return tuple(ast.unparse(e) for e in ext) if ext else ()
 
     def bind_gather_operand(self, d: ast.expr, giters: list[ast.expr]) -> ast.expr:
-        """Subscript every index-array Name inside ``d`` at the shared gather iters.
-
-        For a bare Name this is the ``d[giters]`` the Name-only path built; for an expression it
-        reaches the array one operator down. A Name that is already a subscript's base is skipped --
-        it names its own element, not this gather's -- UNLESS that subscript is what carries the
-        gathered axes as bare ``:`` (``nbr_idx[:, :, n]``), in which case those slots ARE this
-        gather's result axes and take the iters.
+        """Subscript every index-array Name inside ``d`` at the shared gather iters. A Name already a
+        subscript base is skipped unless that subscript carries the gathered axes as bare ``:``.
         """
         shapes = self.array_shapes
 
@@ -213,12 +176,8 @@ class SliceToScalarRewriter(ast.NodeTransformer):
                 offs = {k: gather_slice_offset(e) for k, e in enumerate(elts) if isinstance(e, ast.Slice)}
                 axes = [k for k, off in offs.items() if off is not None]
                 slice_offsets = {k: off for k, off in offs.items() if off is not None}
-                # A newaxis carries a RESULT axis but no SOURCE axis: it consumes one of the shared
-                # gather iters and then emits nothing. Aligning only the slice axes read
-                # ``gather_z[:, None, None]`` at the INNERMOST iter and left the ``None``s in the
-                # emitted subscript -- the wrong element, and a literal no backend renders. The
-                # source-axis pointer skips them too, so the size-1 broadcast test below still asks
-                # the array about the axis it actually indexes.
+                # A newaxis carries a result axis but no source axis: it consumes one shared gather iter
+                # and emits nothing; the source-axis pointer skips it so axis sizes still match.
                 newaxes = [k for k, e in enumerate(elts) if is_newaxis(e)]
                 result_axes = sorted(axes + newaxes)
                 src_axis_of: dict[int, int] = {}
@@ -278,20 +237,13 @@ class SliceToScalarRewriter(ast.NodeTransformer):
             merged = self.merge_view_gather(node)
             if merged is not None:
                 return merged
-        # Advanced indices SEPARATED by a real slice/newaxis (numpy moves their
-        # broadcast result to the FRONT) must be pre-resolved BEFORE generic_visit
-        # touches them: a compound advanced-index operand (``edge_blk[:, :, e]``)
-        # is itself a Subscript, and generic_visit would recurse into it and
-        # align it as an ordinary standalone operand -- against the TRAILING
-        # iters -- with no idea it belongs to a front-placed group.
+        # Advanced indices separated by a slice/newaxis are front-placed in numpy, so pre-resolve
+        # them BEFORE generic_visit recurses into compound index operands and aligns them trailing.
         front = self.front_placed_gather(node)
         if front is not None:
             node = front
-        # An advanced index EXPRESSION must survive generic_visit intact: ``visit_BinOp``
-        # subscriptifies the index array inside one as an ordinary operand, right-aligned against
-        # the whole nest, so fv3_xppm's length-2 edge-column vector was read at the VERTICAL iter --
-        # a wrong answer, and out of bounds as soon as nk exceeds it. Bound to its own result axes
-        # below, from the pre-visit form.
+        # An advanced index EXPRESSION must survive generic_visit intact (visit_BinOp would
+        # subscript it right-aligned against the whole nest, reading the wrong iter).
         keep = {
             i: copy.deepcopy(d)
             for i, d in enumerate(slice_axes(node))
@@ -309,11 +261,9 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         return self.sliced_read(node, dims)
 
     def computed_base_reshape(self, node: ast.Subscript) -> ast.expr | None:
-        """Pure broadcast-reshape on a NON-Name value (a BinOp / Call result):
-        ``(q_nb[:, None, :] * fs)[:, :, :, None]``. The slice is only ``:`` and ``np.newaxis``; the
-        inner expression is scalarised against just the iters mapped to the ``:`` axes (each newaxis
-        adds a result axis with no source axis), BEFORE generic_visit, so the inner expression gets
-        the newaxis-aware iter mapping rather than the raw right-aligned one."""
+        """Pure broadcast-reshape on a non-Name value: slice is only ``:`` and newaxis; scalarise the
+        inner expression against the iters mapped to ``:`` axes before generic_visit.
+        """
         elts0 = broadcast_reshape_entries(node)
         if elts0 is not None:
             lhs_slice_iters = [
@@ -335,32 +285,19 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         return None
 
     def slice_free_read(self, node: ast.Subscript, dims: list[ast.expr]) -> ast.expr:
-        """A subscript with no explicit ``:``: an advanced-index gather (:meth:`slice_free_gather`), a
-        PARTIAL scalar index on a higher-rank array (``dH[a, b, j]`` on rank-5 dH reads ``dH[a, b, j,
-        :, :]``, so the residual axes take the trailing LHS slice iters at the LOCAL position ``iter -
-        lhs_start``), or a FULLY scalar-indexed element read (``w_dist[-1]``) with negative indices
-        resolved (C / Fortran have none)."""
-        # No explicit ``:`` slice, but a PARTIAL scalar index on a
-        # higher-rank array (``dH[a, b, j]`` on rank-5 dH) leaves the
-        # trailing axes implicit: numpy reads ``dH[a, b, j, :, :]``.
-        # Pad those residual axes with the trailing LHS slice iters so
-        # the read spans every source axis
-        # (scattering_self_energies' ``dHD[si0,si1] = dH[a,b,j]*D``).
-        # A full index (num indices == rank) needs no padding.
+        """A subscript with no explicit ``:``: advanced-index gather (:meth:`slice_free_gather`), partial
+        scalar index on a higher-rank array (residual axes take trailing LHS iters at local
+        position), or fully scalar-indexed element read with negatives resolved.
+        """
+        # A partial scalar index on a higher-rank array leaves trailing axes implicit
+        # (``dH[a, b, j]`` -> ``dH[a, b, j, :, :]``): pad them with the trailing LHS slice iters.
         name = name_of_subscript(node)
         source_shape = self.array_shapes.get(name) if name else None
-        # Fancy gather: a dim that is an index-array Name (its own shape is
-        # in the table) gathers along that source axis. ``momentum[nb]`` on
-        # (ncells, 3) -> ``momentum[nb[i], j]`` (cfd / lavamd). Several such
-        # index arrays adjacent to each other (no Slice divides ``dims``, or
-        # the pre-check above would have skipped this branch) BROADCAST into
-        # ONE shared block of result axes -- ``A[idx, lev, blk]`` all rank-3
-        # broadcasts to rank 3, not the sum (9); the source's remaining
-        # trailing axes consume the rest.
-        # An index array SLICED down to the gathered rank (icon_gather's
-        # ``A[nbr_idx[:, :, n], jk, nbr_blk[:, :, n]]``) is the same advanced index as a bare
-        # Name -- gating on the Name spelling alone dropped it through to the fully-scalar
-        # branch below, which left the ``:`` for the expression emitter to reject.
+        # Fancy gather: a dim that is an index-array Name gathers along that source axis
+        # (``momentum[nb]`` on (ncells, 3) -> ``momentum[nb[i], j]``). Adjacent index arrays
+        # broadcast into ONE shared block of result axes (``A[idx, lev, blk]`` rank 3, not 9);
+        # trailing source axes consume the rest. A sliced index array trimmed to the gathered rank
+        # is the same advanced index as a bare Name.
         if name is not None and source_shape is not None and any(self.advanced_rank(d) >= 1 for d in dims):
             gathered = self.slice_free_gather(node, dims, name, source_shape)
             if gathered is not None:
@@ -377,18 +314,13 @@ class SliceToScalarRewriter(ast.NodeTransformer):
             ]
             n_trailing = len(source_shape) - len(dims)
             if 0 < n_trailing <= len(lhs_pairs):
-                # The implicit trailing source axes read at the LOCAL slice
-                # position ``iter - lhs_start`` -- a partial-scalar read
-                # (``out[k:k+m] = dH[a, b]``) into a NON-zero-start destination
-                # must span the source's length-``m`` trailing axis from 0, not
-                # from ``k`` (the sibling gather branch applies the same offset).
+                # Implicit trailing source axes read at local slice position ``iter - lhs_start`` so a
+                # non-zero-start destination spans the source from 0.
                 pad = [self.iter_minus_start(iv, st) for iv, st in lhs_pairs[-n_trailing:]]
                 new_slice = ast.Tuple(elts=list(dims) + pad, ctx=ast.Load())
                 return ast.Subscript(value=node.value, slice=new_slice, ctx=node.ctx)
-        # A FULLY scalar-indexed read (``w_dist[-1]``) is a scalar element:
-        # resolve any negative index against the axis length (C / Fortran
-        # have no negative indexing) and keep it -- the stencil_*_vc
-        # last-weight read inside a slice-fused statement.
+        # A fully scalar-indexed read (``w_dist[-1]``) is a scalar element: resolve negative
+        # index against the axis length and keep it.
         if source_shape is not None and len(dims) == len(source_shape):
             resolved = [self.resolve_bound(d, name, axis, default=d) for axis, d in enumerate(dims)]
             if any(r is not d for r, d in zip(resolved, dims, strict=False)):
@@ -399,13 +331,11 @@ class SliceToScalarRewriter(ast.NodeTransformer):
     def slice_free_gather(
         self, node: ast.Subscript, dims: list[ast.expr], name: str, source_shape: tuple[str, ...]
     ) -> ast.Subscript | None:
-        """Fancy gather along the source axes the index arrays sit on (``momentum[nb]`` on (ncells, 3) ->
-        ``momentum[nb[i], j]``). Adjacent index arrays BROADCAST into ONE shared block of result
-        axes (``A[idx, lev, blk]`` all rank 3 is rank 3, not 9), each right-aligning its OWN rank in
-        the block with a size-1 own axis pinned to 0; the gather index reads the LOCAL result
-        position ``iter - lhs_start`` so a non-zero-start destination stays within the index array.
-        An index array SLICED down to the gathered rank is the same advanced index as a bare Name.
-        None when the result does not fit the LHS slice iters."""
+        """Fancy gather along source axes with index arrays: adjacent index arrays broadcast into one
+        shared block of result axes, each right-aligned with size-1 axes pinned to 0; the gather
+        index reads local result position ``iter - lhs_start``. ``None`` when it does not fit the LHS
+        slice iters.
+        """
         lhs_pairs = [
             (iv, rng[0])
             for iv, dim, rng in zip(self.iter_vars, self.lhs_dims, self.lhs_ranges, strict=False)
@@ -423,17 +353,11 @@ class SliceToScalarRewriter(ast.NodeTransformer):
                 r = self.advanced_rank(d)
                 if r >= 1:
                     own_shape = self.advanced_extent(d)
-                    # Right-align this operand's OWN rank within the shared
-                    # broadcast block (numpy right-alignment); a size-1 own
-                    # axis broadcasts -- pin it to 0 instead of the shared
-                    # iter, which a higher-rank sibling may run past 1.
+                    # Right-align this operand's own rank within the shared broadcast block; pin size-1 own
+                    # axes to 0.
                     base = group_pos + (run_rank - r)
-                    # The gather INDEX is the LOCAL result position, so read
-                    # it at ``iter - lhs_start`` -- a slice assignment into a
-                    # non-zero-start destination (vexx_k noncolin
-                    # ``big_result[ip*n:ip*n+n] -= rg[nlg]``, ip=1) must read
-                    # ``nlg[si0 - ip*n]``, not ``nlg[si0]`` (which runs off
-                    # the length-n index array).
+                    # The gather index is the LOCAL result position: read at ``iter - lhs_start`` so a
+                    # non-zero-start destination does not run off the index array.
                     giters = [
                         const_(0)
                         if str(own_shape[k]).strip() == "1"
@@ -453,25 +377,17 @@ class SliceToScalarRewriter(ast.NodeTransformer):
     def sliced_read(self, node: ast.Subscript, dims: list[ast.expr]) -> ast.Subscript:
         """A subscript with explicit ``:`` axes, each mapped onto the LHS slice iters."""
         rhs_name = name_of_subscript(node)
-        # The LHS has N slice axes -- collect the iter vars + LHS lo
-        # for those in order. RHS slice axes (which may live on
-        # different positions) consume that sequence in order.
-        # ``C[i, :i+1] += A[:i+1, k]`` -> LHS slice axis 1, RHS slice
-        # axis 0; both use iter var ``si0``.
+        # The LHS has N slice axes: collect iter vars + LHS lo in order; RHS slice axes consume
+        # that sequence in order.
         lhs_slice_iters = [
             (iv, rng[0])
             for iv, dim, rng in zip(self.iter_vars, self.lhs_dims, self.lhs_ranges, strict=False)
             if isinstance(dim, ast.Slice) and iv is not None
         ]
-        # numpy broadcasting aligns operand axes from the RIGHT: a Slice or
-        # newaxis contributes one result axis, an ADVANCED index (a Name whose
-        # own shape is known, e.g. lulesh ``x1[:, _VOLU_PERM]``) contributes its
-        # RANK, a scalar index contributes none. Those result axes map onto the
-        # LHS slice iters right-aligned -- so a row vector ``A[k, k:]`` (one
-        # result axis) inside a 2-slice-axis LHS ``A[k+1:, k:]`` reads the COLUMN
-        # iter ``si1``, not the row iter ``si0`` (gaussian's rank-1 update).
-        # ``align`` shifts the per-axis consumption by the rank difference.
-        # Adjacent index arrays broadcast into ONE block of result axes (separated ones were front-placed above).
+        # numpy broadcasting aligns operand axes from the RIGHT: Slice/newaxis contributes one
+        # result axis, an advanced index contributes its rank, a scalar index none. Result axes map
+        # onto LHS slice iters right-aligned (``align`` = rank difference). Adjacent index arrays
+        # broadcast into one block of result axes.
         run_rank = max((self.advanced_rank(d) for d in dims), default=0)
         block: list[tuple[ast.Name, ast.expr]] | None = None
         # Source axes past the last index are implicit full slices, result axes like any other:
@@ -483,10 +399,8 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         align = max(0, len(lhs_slice_iters) - run_rank - basic_axis_count(dims) - implicit)
         idx_nodes: list[ast.expr] = []
         rhs_slice_idx = 0
-        # ``axis`` below is the SOURCE axis a dim reads, not its position in ``dims``: a newaxis
-        # inserts a RESULT axis and consumes no source axis, so ``conv1[np.newaxis, :, :, :]``
-        # reads source axes 0, 1, 2 where enumerate() would say 1, 2, 3. The axis picks which
-        # extent decides a broadcast PIN, so getting it wrong would pin the wrong axis.
+        # ``axis`` is the SOURCE axis a dim reads, not its position in ``dims``: a newaxis consumes
+        # no source axis, so broadcast pinning checks the right axis.
         source_axes = []
         consumed = 0
         for d in dims:
@@ -526,11 +440,8 @@ class SliceToScalarRewriter(ast.NodeTransformer):
             ivar_node, lhs_start = lhs_slice_iters[align + rhs_slice_idx]
             rhs_slice_idx += 1
             idx_nodes.append(self.slice_axis_index(d, axis, rhs_name, ivar_node, lhs_start))
-        # Implicit trailing axes: ``conv1[np.newaxis, :, :, :]`` on a
-        # 4-D conv1 has only 4 dim elements (1 newaxis + 3 slices) but
-        # the source array has 4 axes -- the 4th axis is implicit (all
-        # of it). Pad ``idx_nodes`` with the remaining LHS iters so the
-        # emitted Subscript covers every source axis.
+        # Implicit trailing axes: pad ``idx_nodes`` with remaining LHS iters so the emitted
+        # Subscript covers every source axis (newaxis consumes no source axis).
         if source_shape is not None:
             while source_axes_consumed < len(source_shape) and align + rhs_slice_idx < len(lhs_slice_iters):
                 ivar_node, lhs_start = lhs_slice_iters[align + rhs_slice_idx]
@@ -543,44 +454,33 @@ class SliceToScalarRewriter(ast.NodeTransformer):
     def slice_axis_index(
         self, d: ast.Slice, axis: int, rhs_name: str | None, ivar_node: ast.Name, lhs_start: ast.expr
     ) -> ast.expr:
-        """The source index an RHS slice axis reads at the LHS iter ``ivar_node`` (whose slice starts at
-        ``lhs_start``): the slice's start for a length-1 slice (numpy keeps and BROADCASTS it),
-        ``lo + (ivar - lhs_start) * k`` for a stride k (a reverse slice with the start omitted begins
-        at ``axis_len - 1``), else the iter shifted by ``rhs_start - lhs_start``."""
+        """Source index an RHS slice axis reads at LHS iter ``ivar_node``: slice start for length-1
+        (broadcast), ``lo + (ivar - lhs_start) * k`` for stride k (reverse without start begins at
+        ``axis_len - 1``), else iter shifted by ``rhs_start - lhs_start``.
+        """
         step = slice_step_any(d)
         rhs_start = self.resolve_bound(d.lower, rhs_name, axis, default=const_(0))
         ivar = name_(ivar_node.id)
-        # numpy KEEPS an axis a slice produced even at length 1, and then BROADCASTS it: every
-        # result position along that axis reads the SAME source element. Advancing it with the
-        # iter var instead reads a whole row -- ``out[:, :] = a[:, 0:1] + b`` came out as
-        # ``a[i][j] + b[i][j]``, wrong numbers in C, C++ and Fortran alike and no diagnostic.
-        # (An INTEGER index is the other rule and is already handled: it drops the axis, so it
-        # never reaches here.) Emitting the start is right whichever extent the destination has:
-        # where the destination is also length 1 the iter var only ever takes that one value.
+        # numpy KEEPS an axis a slice produced even at length 1 and broadcasts it: advance with
+        # the iter var only when the length is > 1; otherwise emit the start (an integer index is
+        # the separate rule that drops the axis).
         rhs_stop = self.resolve_bound(d.upper, rhs_name, axis, default=const_(0)) if d.upper is not None else None
         src_shape = self.array_shapes.get(rhs_name)
         axis_len = src_shape[axis] if src_shape and axis < len(src_shape) else None
         if is_unit_extent(rhs_start, rhs_stop, axis_len):
             return rhs_start
         if step is not None and step != 1:
-            # Strided RHS slice ``a[lo:hi:k]``: the source index for the
-            # result position ``pos = ivar - lhs_start`` is ``lo + pos*k``.
-            # ``k`` may be a symbolic stride the kernel takes across the ABI.
-            # dwt2d Haar ``b[:, 0::2]`` with a full-slice LHS (lhs_start 0)
-            # -> ``b[i, 2*j]``.
-            # A NEGATIVE step with the start omitted (``a[::-1]`` / ``a[:hi:-1]``)
-            # begins at the LAST index ``axis_len - 1``, not 0 (numpy reverse), so
-            # ``a[::-1]`` reads ``a[(N - 1) - pos]`` rather than the wrong ``a[-pos]``.
+            # Strided RHS slice ``a[lo:hi:k]``: source index for position ``pos = ivar - lhs_start``
+            # is ``lo + pos*k`` (``k`` may be a symbolic ABI stride). A negative step with omitted
+            # start begins at ``axis_len - 1``, not 0.
             if step_is_negative(step) and d.lower is None:
                 ss = self.array_shapes.get(rhs_name)
                 if ss and axis < len(ss):
                     al_ = const_or_name(str(ss[axis]))
                     rhs_start = binop(al_, ast.Sub(), const_(1))
                 else:
-                    # Without the axis length we cannot seed the reverse start at
-                    # ``axis_len - 1``; emitting ``pos * -1`` would be a negative,
-                    # out-of-bounds read. Refuse rather than miscompile (a loud,
-                    # rare skip -- untracked-shape reverse slice).
+                    # Without the axis length a reverse slice cannot be seeded at ``axis_len - 1``; refuse
+                    # rather than emit a negative out-of-bounds read.
                     raise NotImplementedError(f"reverse slice of {rhs_name!r} needs a known axis length")
             pos: ast.expr = ivar
             if not (isinstance(lhs_start, ast.Constant) and lhs_start.value == 0):
@@ -599,12 +499,8 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         return binop(ivar, ast.Sub(), const_(-offset))
 
     def merge_view_gather(self, node: ast.Subscript) -> ast.Subscript | None:
-        """``A[2, :3][:, idx]`` read as one element of ``A``, or ``None`` when ``node`` is not a gather on a
-        basic view of a sized array.
-
-        No flat subscript says this: ``A[2, :3, idx]`` counts the 2 as advanced and moves ``idx`` to the
-        front. The outer entries scalarize against the view's own axes first, which settles numpy's
-        placement, and each view index then lands on the base axis that kept it.
+        """``A[2, :3][:, idx]`` read as one element of ``A``, or ``None`` if not a gather on a basic view
+        of a sized array. Outer entries scalarize against view axes first to settle numpy placement.
         """
         base = self.view_base(node)
         inner = node.value
@@ -663,14 +559,9 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         return None if unbound or len(index) != rank else index
 
     def front_placed_gather(self, node: ast.Subscript) -> ast.Subscript | None:
-        """Pre-resolve a subscript whose advanced indices are SEPARATED by a real
-        slice (``z_kin_hor_e[edge_blk[:, :, e], :, edge_idx[:, :, e]]``): numpy
-        moves the broadcast result to the FRONT, so the advanced operands (bare
-        Names or compound array-valued expressions) consume the LEADING iters as
-        ONE shared block, and every Slice/newaxis then consumes the iters after
-        that block, in order. Returns ``None`` when this is not that case --
-        the caller falls back to the existing (verified) no-slice / adjacent-run
-        handling, unchanged.
+        """Pre-resolve a subscript whose advanced indices are separated by a real slice: the advanced
+        operands consume the leading iters as one shared block, then slices/newaxes consume the rest.
+        ``None`` otherwise.
         """
         if not (isinstance(node.value, ast.Name) and isinstance(node.slice, ast.Tuple)):
             return None
@@ -724,12 +615,8 @@ class SliceToScalarRewriter(ast.NodeTransformer):
                 gslot = giters[0] if r == 1 else ast.Tuple(elts=giters, ctx=ast.Load())
                 new_dims.append(ast.Subscript(value=d, slice=gslot, ctx=ast.Load()))
             else:
-                # A compound array-valued expression (``edge_blk[:, :, e]``) --
-                # scalarise it with a fresh sub-rewriter scoped to the FRONT
-                # iters, the same technique the non-Name broadcast-reshape case
-                # above uses. Left to generic_visit, it would align against the
-                # wrong (trailing) iters -- it has no idea it is part of a
-                # front-placed group.
+                # Scalarise a compound array-valued index expression with a fresh sub-rewriter scoped to
+                # the FRONT iters so it does not align against trailing iters.
                 sub = SliceToScalarRewriter(
                     self.array_shapes,
                     list(front_iters),
@@ -742,13 +629,8 @@ class SliceToScalarRewriter(ast.NodeTransformer):
         return node
 
     def resolve_bound(self, bound: ast.expr | None, array_name: str | None, axis: int, default: ast.expr) -> ast.expr:
-        """Mirror :meth:`SliceFusion.resolve_bound` for the RHS scalarizer.
-
-        Resolves a negative slice bound or scalar index (``imgIn[:, -1]``) against the operand
-        array's shape (not the LHS shape). Required so a stencil read
-        ``A[1:-1, 1:-1, 1:-1]`` on a 3-D ``A`` rewrites to
-        ``A[i, j, k]`` with iter vars whose upper bound is ``N - 1``
-        rather than the literal ``-1`` (which would generate an empty loop).
+        """Mirror of :meth:`SliceFusion.resolve_bound` for the RHS scalarizer: resolve negative bounds
+        against the operand's shape (not LHS) so ``A[1:-1, ...]`` gets proper loop bounds.
         """
         if bound is None:
             return default
@@ -761,17 +643,9 @@ class SliceToScalarRewriter(ast.NodeTransformer):
 
 
 def is_unit_extent(start: ast.expr, stop: ast.expr | None, axis_len: object = None) -> bool:
-    """Is this slice exactly one element long -- ``[0:1]``, the symbolic ``[k:k+1]``, or a full
-    ``[:]`` over an axis the array itself declares as 1?
-
-    Length 1 is the case where numpy's two indexing rules visibly differ: the slice keeps its axis
-    and broadcasts along it, while the integer index would have removed the axis entirely.
-
-    An open upper bound is the whole axis, so it is length 1 exactly when the AXIS is -- which is
-    what ``axis_len`` answers. cfd's ``pressure[..., np.newaxis]`` expands to ``pressure[:, :, None]``
-    over an ``(ncells, 1)`` array, and that axis-1 full slice lands on a result axis of extent 4:
-    consuming the result iter walks off the single column into the next cell's row, and off the
-    allocation entirely at the last cell.
+    """Whether a slice is exactly one element long (``[0:1]``, ``[k:k+1]``, or a full slice over an
+    axis whose ``axis_len`` is 1). A length-1 slice keeps its axis and broadcasts, unlike an
+    integer index.
     """
     if stop is None:
         return str(axis_len).strip() == "1"
@@ -787,14 +661,8 @@ def is_unit_extent(start: ast.expr, stop: ast.expr | None, axis_len: object = No
 
 
 def fold_offset(rhs_start: ast.expr, lhs_start: ast.expr) -> int | None:
-    """Return the integer offset ``rhs_start - lhs_start`` when both
-    sides are integer constants; ``None`` otherwise.
-
-    Used by :class:`SliceToScalarRewriter` so the emitted body reads
-    ``A[i-1]`` / ``A[i+1]`` / ``A[i]`` instead of ``A[i+(0-1)]`` /
-    ``A[i+(2-1)]`` / ``A[i+(1-1)]`` -- the C compiler folds these
-    anyway, but the human-readable form is the whole point of slice
-    fusion.
+    """Integer offset ``rhs_start - lhs_start`` when both are int constants, else ``None`` (keeps
+    emitted offsets readable, e.g. ``A[i-1]``).
     """
     if (
         isinstance(rhs_start, ast.Constant)

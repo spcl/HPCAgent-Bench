@@ -1,13 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Greedy loop fusion (#272): consecutive nests fuse only on provably-equal iteration
-counts with affine-consistent producer reads; everything else is refused and left unfused.
-
-The numeric assertions matter as much as the structural ones: a shifted-range fusion that
-emit the right loop header but folds the wrong offset into an index is a silent wrong
-answer, so each emitted form is executed against the unfused numpy reference.
-"""
+"""Greedy loop fusion over nests with provably equal iteration counts; other cases are refused."""
 
 import ast
 import json
@@ -116,8 +110,6 @@ def test_perfectly_divisible_step_normalises_to_one() -> None:
 
 
 def test_non_divisible_step_stays_unchanged() -> None:
-    """``0:N:2`` on both sides: counts agree (ceil(N/2)) but no exact division -- the
-    emitted header keeps the original step instead of inventing a stop adjustment."""
     src = (
         "def f(x, out):\n"
         f"    p = {MARKER}()\n"
@@ -221,8 +213,6 @@ def test_read_after_write_hazards_refuse() -> None:
 
 
 def test_consumer_writing_producer_input_refuses() -> None:
-    """The producer reads ``x``; the consumer writes ``x`` -- fused, later producer
-    iterations would read the consumer's fresh values instead of the originals."""
     src = (
         "def f(x, out):\n"
         f"    p = {MARKER}()\n"
@@ -265,8 +255,8 @@ def test_second_consumer_refuses() -> None:
 
 
 def test_reduction_with_identical_iteration_space_fuses() -> None:
-    """Producer (i,k) into a nested-reduction consumer (i,k): identical counts per axis,
-    accumulator order unchanged, so the sum is bitwise the unfused one."""
+    """Producer (i,k) into a nested-reduction consumer (i,k): identical counts per axis, accumulator order unchanged, so
+    the sum is bitwise the unfused one."""
     src = (
         "def f(x, out):\n"
         f"    p = {MARKER}()\n"
@@ -306,8 +296,6 @@ def test_matmul_shaped_consumer_refuses() -> None:
 
 
 def test_force_lj_chain_contracts_dead_intermediates() -> None:
-    """Translator level: the rsq/safe_rsq/r2inv chain, __cb1 and dpos contract away (dpos is recomputed at its three
-    reads, bit for bit; nest fusion removes the N x N chain, see test_nest_fusion)."""
     path = (
         paths.repo_root() / "hpcagent_bench/benchmarks/scientific_computing/n_body_methods/force_lj/force_lj_numpy.py"
     )
@@ -319,15 +307,8 @@ def test_force_lj_chain_contracts_dead_intermediates() -> None:
     assert "dpos" not in lowered.zeros_locals
 
 
-# -- Cross-target indexing base (#322 audit) -------------------------------------------------
-#
-# Fusion normalizes in the shared AST, where ``range`` is Python's: 0-based, stop-exclusive.
-# The emitters preserve those loop-variable VALUES exactly -- C ``for (t = 0; t < N; ...)``,
-# Fortran ``do t = 0, (N) - 1`` (inclusive end, adjusted -1) -- and Fortran adds a uniform
-# ``+ 1`` at every subscript. Trip counts therefore agree by construction on both targets,
-# and affine index expressions (``2*t``, ``1 + t``) mean the same element everywhere. The
-# tests below pin that contract numerically on both backends, because a base or endpoint
-# slip in either emitter would read/work the wrong element while looking plausible.
+# -- Cross-target indexing base (#322 audit) ------------------------------------------------- Fusion normalizes in the
+# shared AST, where ``range`` is Python's: 0-based, stop-exclusive.
 
 
 def emit_both(src: str, shapes: dict[str, str], syms: dict[str, int]) -> tuple[str, str, str]:
@@ -357,10 +338,9 @@ def assert_c_fortran_agree(src: str, x: np.ndarray, shapes: dict[str, str], syms
 
 
 @pytest.mark.parametrize(
-    ("label", "body", "xlen", "syms", "shapes", "fortran_loop"),
+    ("body", "xlen", "syms", "shapes", "fortran_loop"),
     [
         pytest.param(
-            "shifted-consumer",
             "    p = np.zeros(out.shape[0])\n"
             "    for i in range(out.shape[0]):\n"
             "        p[i] = x[i] * 2.0\n"
@@ -373,7 +353,6 @@ def assert_c_fortran_agree(src: str, x: np.ndarray, shapes: dict[str, str], syms
             id="shifted-1-to-N+1",
         ),
         pytest.param(
-            "step2-producer",
             "    p = np.zeros(2 * out.shape[0])\n"
             "    for i in range(0, 2 * out.shape[0], 2):\n"
             "        p[i] = x[i] * 2.0\n"
@@ -386,7 +365,6 @@ def assert_c_fortran_agree(src: str, x: np.ndarray, shapes: dict[str, str], syms
             id="step2-perfect-division",
         ),
         pytest.param(
-            "nondiv-step2",
             "    p = np.zeros(x.shape[0])\n"
             "    for i in range(0, x.shape[0], 2):\n"
             "        p[i] = x[i] * 2.0\n"
@@ -399,7 +377,6 @@ def assert_c_fortran_agree(src: str, x: np.ndarray, shapes: dict[str, str], syms
             id="step2-not-divisible",
         ),
         pytest.param(
-            "var-as-value",
             "    p = np.zeros(out.shape[0] + 1)\n"
             "    for i in range(1, out.shape[0] + 1):\n"
             "        p[i] = x[i] + i * 1.0\n"
@@ -414,11 +391,8 @@ def assert_c_fortran_agree(src: str, x: np.ndarray, shapes: dict[str, str], syms
     ],
 )
 def test_fused_loops_agree_in_c_and_fortran(
-    label: str, body: str, xlen: int, syms: dict[str, int], shapes: dict[str, str], fortran_loop: str
+    body: str, xlen: int, syms: dict[str, int], shapes: dict[str, str], fortran_loop: str
 ) -> None:
-    """The canonical fused loop runs the same trip count and reads the same elements in
-    C (0-based exclusive) and Fortran (1-based inclusive): header arithmetic pinned, then
-    numerics vs numpy on both backends."""
     src = "import numpy as np\ndef f(x, out):\n" + body
     lowered_ast, c_text, fortran_text = emit_both(src, shapes, syms)
     assert "__lfv" in lowered_ast and "p[" not in lowered_ast, lowered_ast  # fusion, not contraction

@@ -1,9 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""A counter-based random generator over the array API: a value is a pure function of ``(seed, stream, element
-index)`` (splitmix64 in uint64), so numpy and cupy give the same bits and arrays may be built in blocks. Normals are
-Irwin-Hall sums (no libm); the ``*_field`` builders use fast backends that must equal the reference bit for bit."""
+"""Counter-based array random generator: each value is a pure splitmix64 hash of ``(seed, stream, index)``,
+so numpy and cupy give identical bits and arrays build in blocks. Normals are Irwin-Hall sums (no libm)."""
 
 import math
 from collections.abc import Callable
@@ -49,36 +48,32 @@ __all__ = [
     "uniform_field",
 ]
 
-#: Bits of the generator's word.
 WORD_BITS = 64
 MASK = (1 << WORD_BITS) - 1
-#: The three right shifts of splitmix64's finalizer.
+#: splitmix64 finalizer shifts.
 MIX_SHIFT_1 = 30
 MIX_SHIFT_2 = 27
 MIX_SHIFT_3 = 31
-#: Mantissa bits of float64 and float32; a uniform draw keeps that many top bits of a word, so the float holds it exactly.
+#: Uniform draws keep this many top bits of a word (exact in float64/float32).
 F64_BITS = 53
 F32_BITS = 24
-#: splitmix64's increment (the golden ratio in 64 bits) and the two multipliers of its finalizer.
 GAMMA = 0x9E3779B97F4A7C15
 MULTIPLIER_1 = 0xBF58476D1CE4E5B9
 MULTIPLIER_2 = 0x94D049BB133111EB
-#: A normal draw takes twelve pieces of 21 bits from four hashed words.
+#: Normal draws sum twelve 21-bit pieces from four hashed words.
 NORMAL_WORDS = 4
 PIECE_BITS = 21
 PIECE_MASK = (1 << PIECE_BITS) - 1
 PIECES = 12
-#: The unit of a normal draw's integer sum (one piece is ``2**-21`` of a unit) and its centre (twelve uniform pieces,
-#: so the mean is ``PIECES / 2`` pieces): one definition for the reference and both fast backends, so the bits match.
+#: Shared by reference and fast backends so bits match.
 NORMAL_SCALE = 0.5**PIECE_BITS
 NORMAL_CENTRE = PIECES * (1.0 - NORMAL_SCALE) / 2.0
-#: Elements per block of the reference ``*_field`` builder on numpy without a fast backend (temporaries stay in
-#: cache).
+#: Reference field block size on numpy (temporaries stay in cache).
 BLOCK = 1 << 16
 
 
 def mix(value: int) -> int:
-    """The splitmix64 finalizer of a Python integer, modulo 2**64."""
+    """splitmix64 finalizer of a Python integer modulo 2**64."""
     value &= MASK
     value = ((value ^ (value >> MIX_SHIFT_1)) * MULTIPLIER_1) & MASK
     value = ((value ^ (value >> MIX_SHIFT_2)) * MULTIPLIER_2) & MASK
@@ -86,19 +81,17 @@ def mix(value: int) -> int:
 
 
 def key(seed: int, stream: int = 0) -> int:
-    """The 64-bit key of one ``(seed, stream)``: two finalizer rounds, so neighbouring seeds and streams share
-    no structure."""
+    """64-bit key of ``(seed, stream)``: two finalizer rounds decorrelate neighbours."""
     return mix(mix(seed) + (stream + 1) * GAMMA)
 
 
 def counter(shape: tuple[int, ...], xp: ModuleType = np) -> NDArray[np.uint64]:
-    """The flat (C-order) index of every element of ``shape``, as uint64."""
+    """Flat C-order indices of ``shape`` as uint64."""
     return xp.arange(math.prod(shape), dtype=xp.uint64).reshape(shape)
 
 
 def bits(index: NDArray[np.integer[Any]], seed: int, stream: int = 0, xp: ModuleType = np) -> NDArray[np.uint64]:
-    """64 random bits for each element of ``index`` (an integer array): the splitmix64 output at that position of
-    the sequence the key ``key(seed, stream)`` starts."""
+    """64 random bits per ``index`` position from the sequence seeded by ``key(seed, stream)``."""
     state = index.astype(xp.uint64)
     state += xp.uint64(1)
     state *= xp.uint64(GAMMA)
@@ -114,8 +107,7 @@ def bits(index: NDArray[np.integer[Any]], seed: int, stream: int = 0, xp: Module
 def uniform(
     index: NDArray[np.integer[Any]], seed: int, stream: int = 0, xp: ModuleType = np, dtype: DTypeLike = np.float64
 ) -> NDArray[np.floating[Any]]:
-    """A value in [0, 1) for each element of ``index``: the top 53 bits (float64) or 24 bits (float32) of
-    :func:`bits`, which the float holds exactly."""
+    """A value in [0, 1) per ``index`` from the top 53 (float64) or 24 (float32) bits of :func:`bits`."""
     if np.dtype(dtype) == np.float32:
         return (bits(index, seed, stream, xp) >> xp.uint64(WORD_BITS - F32_BITS)).astype(xp.float32) * np.float32(
             0.5**F32_BITS
@@ -126,9 +118,7 @@ def uniform(
 def normal(
     index: NDArray[np.integer[Any]], seed: int, stream: int = 0, xp: ModuleType = np, dtype: DTypeLike = np.float64
 ) -> NDArray[np.floating[Any]]:
-    """A value of mean 0 and variance 1 (less 2**-42) for each element of ``index``: twelve uniform pieces of 21 bits
-    summed exactly as integers, as float64 or rounded to float32. Bit-identical across array libraries; tails end
-    at +-6."""
+    """Mean-0, variance-~1 draw per ``index`` from twelve summed 21-bit pieces; bit-identical everywhere, tails +-6."""
     base = index.astype(xp.uint64) * xp.uint64(NORMAL_WORDS)
     total = xp.zeros(base.shape, dtype=xp.uint64)
     for word in range(NORMAL_WORDS):
@@ -140,21 +130,19 @@ def normal(
 
 
 def mantissa_bits(dtype: DTypeLike) -> int:
-    """Mantissa bits a fast backend's uniform draw keeps at ``dtype``: 53 for float64, 24 otherwise (the float
-    holds them exactly). The backends only fill float32 or float64; the reference keeps its own rule."""
+    """Mantissa bits a fast uniform draw keeps: 53 for float64, 24 otherwise."""
     return F64_BITS if np.dtype(dtype) == np.dtype(np.float64) else F32_BITS
 
 
 def integers(
     index: NDArray[np.integer[Any]], seed: int, bound: int, stream: int = 0, xp: ModuleType = np
 ) -> NDArray[np.int64]:
-    """An int64 in [0, bound) for each element of ``index``. The modulo bias is ``bound / 2**64``."""
+    """An int64 in [0, bound) per element; modulo bias is ``bound / 2**64``."""
     return (bits(index, seed, stream, xp) % xp.uint64(bound)).astype(xp.int64)
 
 
 def accelerator(xp: ModuleType) -> ModuleType | None:
-    """The module of fast kernels for ``xp``: numba for numpy when numba imports, a cupy kernel set for cupy, else
-    ``None`` (the array-API reference runs). Both compute the reference's bits."""
+    """Fast kernel module for ``xp`` (numba for numpy, cupy kernels for cupy), else ``None``."""
     if xp is np:
         try:
             from hpcagent_bench.support import counter_rng_numba
@@ -175,8 +163,7 @@ def field(
     dtype: DTypeLike,
     first: int = 0,
 ) -> NDArray[Any]:
-    """``draw(index)`` for the flat indices ``first`` onward of ``shape``, written into one array, in blocks of
-    :data:`BLOCK` elements on numpy and in one block elsewhere. The reference path of the ``*_field`` builders."""
+    """``draw(index)`` for flat indices ``first`` onward of ``shape``, blocked by :data:`BLOCK` on numpy."""
     size = math.prod(shape)
     step = BLOCK if xp is np else max(size, 1)
     out = xp.empty(size, dtype=dtype)
@@ -194,8 +181,7 @@ def uniform_field(
     dtype: DTypeLike = np.float64,
     first: int = 0,
 ) -> NDArray[np.floating[Any]]:
-    """An array of ``shape`` of :func:`uniform` values at the flat indices ``first`` onward. On the fast backend
-    (:func:`accelerator`) when there is one; the same bits either way."""
+    """An array of :func:`uniform` values at flat indices ``first`` onward (matched by the fast backend)."""
     fast = accelerator(xp)
     if fast is None:
         return field(lambda index: uniform(index, seed, stream, xp, dtype), shape, xp, dtype, first)
@@ -210,8 +196,7 @@ def normal_field(
     dtype: DTypeLike = np.float64,
     first: int = 0,
 ) -> NDArray[np.floating[Any]]:
-    """An array of ``shape`` of :func:`normal` values at the flat indices ``first`` onward, on the fast backend when
-    there is one."""
+    """An array of :func:`normal` values at flat indices ``first`` onward (matched by the fast backend)."""
     fast = accelerator(xp)
     if fast is None:
         return field(lambda index: normal(index, seed, stream, xp, dtype), shape, xp, dtype, first)
@@ -228,7 +213,7 @@ def uniform_affine_field(
     dtype: DTypeLike = np.float64,
     first: int = 0,
 ) -> NDArray[np.floating[Any]]:
-    """``low + (high - low) * uniform_field(...)`` in one allocation when the host accelerator is present."""
+    """``low + (high - low) * uniform_field(...)``, one allocation with the host accelerator."""
     fast = accelerator(xp)
     if xp is np and fast is not None and np.dtype(dtype) == np.dtype(np.float64):
         return fast.uniform_affine(np.empty(shape, dtype=np.float64), first, seed, stream, low, high)
@@ -246,7 +231,7 @@ def normal_affine_field(
     dtype: DTypeLike = np.float64,
     first: int = 0,
 ) -> NDArray[np.floating[Any]]:
-    """``loc + scale * normal_field(...)`` in one allocation when the host accelerator is present."""
+    """``loc + scale * normal_field(...)``, one allocation with the host accelerator."""
     fast = accelerator(xp)
     if xp is np and fast is not None and np.dtype(dtype) == np.dtype(np.float64):
         return fast.normal_affine(np.empty(shape, dtype=np.float64), first, seed, stream, loc, scale)
@@ -272,8 +257,7 @@ def abs_max(values: NDArray[Any]) -> float:
 def integers_field(
     shape: tuple[int, ...], seed: int, bound: int, stream: int = 0, xp: ModuleType = np, first: int = 0
 ) -> NDArray[np.int64]:
-    """An int64 array of ``shape`` of :func:`integers` values at the flat indices ``first`` onward, on the fast
-    backend when there is one."""
+    """An int64 array of :func:`integers` values at flat indices ``first`` onward (matched by the fast backend)."""
     fast = accelerator(xp)
     if fast is None:
         return field(lambda index: integers(index, seed, bound, stream, xp), shape, xp, np.int64, first)

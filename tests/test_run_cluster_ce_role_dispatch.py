@@ -1,21 +1,12 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""run_cluster.sh's derived_edf switches the comm hooks off for a role that never crosses a node.
-
-An EDF's cxi/aws_ofi_nccl hooks and its forced NCCL_NET/NCCL_NET_PLUGIN serve cross-node
-collectives only; a single-node tensor-parallel server fails at init with them ("Failed to
-initialize any NET plugin"). The agent and single-node inference therefore get an EDF with both
-switched off; the judge (MPI gang ranks reuse its EDF) and multi-node inference keep them.
-
-``run_cluster.sh`` cannot be sourced (its top level needs a real allocation), so ``role_srun`` is cut out of the
-shipped text and run with the sourced container-runtime seam (``container_runtime.sh``) and a fake ``srun`` that
-records its argv.
-"""
+"""run_cluster.sh's derived_edf switches the comm hooks off for a role that never crosses a node."""
 
 import pathlib
 import re
 import shlex
 import subprocess
+import sys
 import tomllib
 from typing import Any
 
@@ -45,11 +36,16 @@ REGISTERED_EDF = (
 )
 
 
-def run_role_srun(
-    tmp_path: pathlib.Path, role_flag: str, *, inference_nodes: int = 1, inference_mode: str = "pp"
-) -> dict[str, Any]:
-    """Runs ``role_srun 1 nid001 bench-ce-env "" <role_flag>`` with CONTAINER_RUNTIME=ce and returns
-    the parsed TOML of the EDF srun was handed through --environment."""
+def role_srun_proc(
+    tmp_path: pathlib.Path,
+    role_flag: str,
+    *,
+    inference_nodes: int = 1,
+    inference_mode: str = "pp",
+    experiments_dir: bool = True,
+) -> tuple[subprocess.CompletedProcess[str], pathlib.Path]:
+    """Runs ``role_srun 1 nid001 bench-ce-env "" <role_flag>`` with CONTAINER_RUNTIME=ce: the shell and the folder
+    the srun stub writes its argv to."""
     edf_dir = tmp_path / "edf"
     edf_dir.mkdir()
     (edf_dir / "bench-ce-env.toml").write_text(REGISTERED_EDF)
@@ -75,6 +71,11 @@ def run_role_srun(
             f"SCRATCH={shlex.quote(str(tmp_path))}",
             f"JIT_CACHE_ROOT={shlex.quote(str(tmp_path / '.hpcagentbench-cache'))}",
             "AGENT_PAYLOAD_MOUNT=/opt/hpcagent-bench-agent",
+            # helpers/scripts/site_dir.sh exports these on every launch.
+            f"HPCAGENT_BENCH_EXPERIMENTS_DIR={shlex.quote(str(tmp_path / 'experiments'))}"
+            if experiments_dir
+            else "unset HPCAGENT_BENCH_EXPERIMENTS_DIR",
+            f"HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}",
             f"AGENT_LAUNCH_DIR={shlex.quote(str(run_dir / '.agent-launch'))}",
             'CONTAINER_MOUNTS=""',
             f"GENERATED_CACHE_HOST={shlex.quote(str(run_dir / 'generated'))}",
@@ -92,7 +93,16 @@ def run_role_srun(
             'wait "${ROLE_PID}"',
         ]
     )
-    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False), marker_dir
+
+
+def run_role_srun(
+    tmp_path: pathlib.Path, role_flag: str, *, inference_nodes: int = 1, inference_mode: str = "pp"
+) -> dict[str, Any]:
+    """The parsed TOML of the EDF ``role_srun`` handed srun through --environment."""
+    proc, marker_dir = role_srun_proc(
+        tmp_path, role_flag, inference_nodes=inference_nodes, inference_mode=inference_mode
+    )
     assert proc.returncode == 0, proc.stderr
     argv = (marker_dir / "srun-argv").read_text().splitlines()
     edf = [a.removeprefix("--environment=") for a in argv if a.startswith("--environment=")]
@@ -135,12 +145,20 @@ def assert_hooks_kept(edf: dict[str, Any]) -> None:
 def test_a_role_with_no_cross_node_collective_gets_no_comm_hooks(
     tmp_path: pathlib.Path, role_flag: str, inference_nodes: int, inference_mode: str, keeps: bool
 ) -> None:
-    """A role with no cross-node collective gets the hooks and the forced NCCL_NET removed. Replicas are a
-    standalone server per node, so no collective crosses nodes however many there are, and a forced NCCL_NET would
-    fail every replica's TP init. Multi-node inference needs the fabric plugin; the judge keeps the hooks whatever
-    INFERENCE_NODES is."""
+    """A role with no cross-node collective gets the hooks and the forced NCCL_NET removed. Replicas are a standalone
+    server per node, so no collective crosses nodes however many there are, and a forced NCCL_NET would fail every
+    replica's TP init."""
     edf = run_role_srun(tmp_path, role_flag, inference_nodes=inference_nodes, inference_mode=inference_mode)
     if keeps:
         assert_hooks_kept(edf)
     else:
         assert_hooks_off(edf)
+
+
+def test_a_judge_edf_missing_a_bind_stops_the_step_before_srun(tmp_path: pathlib.Path) -> None:
+    """Reproducer: role_binds failed inside a pipeline under ``container_wrap ||`` (set -e off), so srun started the
+    judge with an --environment file that was never written."""
+    proc, marker_dir = role_srun_proc(tmp_path, "--judge-node", experiments_dir=False)
+    assert proc.returncode != 0
+    assert "site_dir.sh exports it" in proc.stderr, proc.stderr
+    assert not (marker_dir / "srun-argv").exists()

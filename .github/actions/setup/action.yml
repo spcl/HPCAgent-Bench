@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: "HPCAgent-Bench CI setup"
 description: >
-  Python, the native toolchain (GCC 16, LLVM 22, OpenBLAS, FFTW, LAPACKE), and the project's `cpu`
+  Python, the native toolchain (GCC 16.2.0, LLVM 22, OpenBLAS, FFTW, LAPACKE), and the project's `cpu`
   environment from uv.lock (DaCe extended as the locked dace-extended release), one `uv sync` per job.
   Optionally a per-job ccache. Pair with ./.github/actions/finish at the end of a job.
 
@@ -69,91 +69,36 @@ runs:
         [ "${blas#/}" != "$blas" ] || { echo "::error::gcc cannot find libopenblas.so"; exit 1; }
         echo "OPENBLAS_DIR=$(dirname "$blas")" >> "$GITHUB_ENV"
 
-    # The PPA serves the GCC 16 debs slowly (13 min for ~350 MB on a bad day); the debs are cached and
-    # apt installs them from its archive, contacting the PPA only for the index.
-    - name: GCC 16 debs restore
-      id: gcc-debs
+    # GCC 16.2.0, the release the graded images ship, built once by the workflow's `gcc` job
+    # (.github/scripts/build_gcc.sh) and restored here; the PPA has only a pre-release gcc 16 snapshot.
+    - name: GCC 16.2.0 restore
       uses: actions/cache/restore@v5
       with:
-        path: ~/gcc-ppa-debs
-        key: gcc-ppa-debs-16-${{ runner.os }}-${{ runner.arch }}-v1
+        path: ~/gcc-16.2.0
+        key: gcc-16.2.0-${{ runner.os }}-${{ runner.arch }}-v1
+        fail-on-cache-miss: true
 
-    - name: GNU toolchain matching the graded image (GCC 16)
+    - name: GNU toolchain matching the graded image (GCC 16.2.0)
       shell: bash
       run: |
         # The graded image pins GCC 16: C builds use -std=c23 and Fortran uses F2018 DO CONCURRENT
-        # locality specs, neither of which the runner's GCC 13 accepts. libstdc++-16-dev is required
-        # because clang picks the highest /usr/lib/gcc/<triple>/<major> for its C++ headers.
+        # locality specs, neither of which the runner's GCC 13 accepts.
         set -euo pipefail
-        GCC_MAJOR=16
-        if ! command -v add-apt-repository >/dev/null 2>&1; then
-          # Tolerant update (as below): a flaky source must not end the step under set -e before the
-          # install, which fails on its own if the index is short.
-          sudo apt-get update -qq || true
-          sudo apt-get install -y --no-install-recommends software-properties-common
-        fi
-        command -v add-apt-repository >/dev/null 2>&1 || {
-          echo "::error::add-apt-repository is absent after installing software-properties-common"
-          exit 1; }
-        # The cached debs are one consistent set: when the PPA is down (503 for hours on 2026-10-21), they
-        # install on their own, every other dependency coming from the Ubuntu archive.
-        from_cache() {
-          compgen -G "$HOME/gcc-ppa-debs/*.deb" > /dev/null || return 1
-          echo "::warning::the PPA is unreachable; installing GCC ${GCC_MAJOR} from the cached debs"
-          sudo apt-get update -qq || true
-          sudo apt-get install -y "$HOME"/gcc-ppa-debs/*.deb
-        }
-        # One bounded attempt, then the cached debs: Launchpad timing out per connection held this step for 35
-        # of a job's 45 minutes (2026-11-11) before the fifth attempt reached the cache.
-        installed=0
-        for attempt in 1 2 3 4 5; do
-          sudo timeout 120 add-apt-repository -y ppa:ubuntu-toolchain-r/test && break
-          from_cache && installed=1 && break
-          if [ "$attempt" = 5 ]; then
-            echo "::error::add-apt-repository failed 5 times; the PPA is unreachable"
-            exit 1
-          fi
-          sleep $((attempt * 10))
-        done
-        if [ "$installed" = 0 ] && compgen -G "$HOME/gcc-ppa-debs/*.deb" > /dev/null; then
-          sudo cp "$HOME"/gcc-ppa-debs/*.deb /var/cache/apt/archives/
-        fi
-        # The PPA intermittently answers 503 or times out; apt keeps the debs it already fetched,
-        # so a retry only downloads the missing ones.
-        for attempt in 1 2 3 4 5; do
-          [ "$installed" = 1 ] && break
-          # A PPA answering 503 makes `apt-get update` exit 100 under set -e, which ended the step before any retry
-          # or the cached debs (dace-numeric[1] of e1fdef7d7); the install below fails on its own if the index is short.
-          sudo apt-get update || true
-          sudo apt-get install -y -o Acquire::Retries=5 -o APT::Keep-Downloaded-Packages=true "gcc-${GCC_MAJOR}" "g++-${GCC_MAJOR}" \
-            "gfortran-${GCC_MAJOR}" "libstdc++-${GCC_MAJOR}-dev" && installed=1 && break
-          if [ "$attempt" = 5 ]; then
-            from_cache && installed=1 && break
-            echo "::error::installing GCC ${GCC_MAJOR} from the PPA failed 5 times"
-            exit 1
-          fi
-          sleep $((attempt * 30))
-        done
-        mkdir -p "$HOME/gcc-ppa-debs"
-        cp /var/cache/apt/archives/*ppa*.deb "$HOME/gcc-ppa-debs/" 2>/dev/null || true
+        # Moved out of home, as in the image: a sealed build child hides the home folder.
+        sudo mv "$HOME/gcc-16.2.0" /opt/gcc
         # compilers.yaml, dace and CMake all name the drivers unversioned (dace falls back to `c++`).
-        for driver in gcc g++ gfortran; do
-          sudo ln -sf "/usr/bin/${driver}-${GCC_MAJOR}" "/usr/local/bin/${driver}"
+        for tool in gcc g++ gfortran cpp gcov gcc-ar gcc-nm gcc-ranlib; do
+          sudo ln -sf "/opt/gcc/bin/${tool}" "/usr/local/bin/${tool}"
         done
-        sudo ln -sf "/usr/bin/gcc-${GCC_MAJOR}" /usr/local/bin/cc
-        sudo ln -sf "/usr/bin/g++-${GCC_MAJOR}" /usr/local/bin/c++
+        sudo ln -sf /opt/gcc/bin/gcc /usr/local/bin/cc
+        sudo ln -sf /opt/gcc/bin/g++ /usr/local/bin/c++
+        # Its libstdc++, libgomp and libgfortran ahead of the distro's older ones, as in the image.
+        printf '%s\n' /opt/gcc/lib64 /opt/gcc/lib | sudo tee /etc/ld.so.conf.d/00-gcc.conf > /dev/null
+        sudo ldconfig
         # An absolute CXX, as the graded image exports; the CPF render refuses a bare driver name.
         echo "CXX=/usr/local/bin/g++" >> "$GITHUB_ENV"
         gcc --version | head -1
         gfortran --version | head -1
-
-    - name: GCC 16 debs save
-      if: ${{ steps.gcc-debs.outputs.cache-hit != 'true' }}
-      continue-on-error: true
-      uses: actions/cache/save@v5
-      with:
-        path: ~/gcc-ppa-debs
-        key: gcc-ppa-debs-16-${{ runner.os }}-${{ runner.arch }}-v1
 
     - name: LLVM toolchain (clang / clang++ / flang / libomp)
       shell: bash
@@ -188,6 +133,11 @@ runs:
         # llvm-objdump, llvm-mca: on PATH for the user plugins' tools that call them.
         for driver in clang clang++ flang llvm-objdump llvm-mca; do
           sudo ln -sf "/usr/bin/${driver}-${LLVM_MAJOR}" "/usr/local/bin/${driver}"
+        done
+        # clang takes gcc 16.2.0's libstdc++ headers, as the image's clang config files say.
+        gcc_dir="$(dirname "$(/opt/gcc/bin/gcc -print-libgcc-file-name)")"
+        for driver in clang clang++; do
+          echo "--gcc-install-dir=${gcc_dir}" | sudo tee "/usr/lib/llvm-${LLVM_MAJOR}/bin/${driver}.cfg" > /dev/null
         done
         clang --version | head -1
         flang --version | head -1

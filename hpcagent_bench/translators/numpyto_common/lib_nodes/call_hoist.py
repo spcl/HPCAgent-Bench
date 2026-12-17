@@ -91,11 +91,9 @@ type RuleResult = ShapeTokens | NotImplementedType | None
 def routed_extent(
     hoister: "CallHoister", op: str, args: Sequence[ast.expr], keywords: list[ast.keyword] | None
 ) -> RuleResult:
-    """Size ``np.<op>(*args, **keywords)`` with :func:`iter_extent_of`, so the shape logic lives in
-    one place: contractions (``tensordot``'s ``axes`` is often a KEYWORD; dropping it would default to
-    ``axes=2`` and mis-size the temp), ``np.pad``, ``np.diag`` and the axis movers ``swapaxes`` /
-    ``expand_dims`` / ``squeeze`` / ``moveaxis`` (NON_ELEMENTWISE, so without this they would
-    silently decline to hoist, leaving ``q @ np.swapaxes(k, -1, -2)`` for the emitter)."""
+    """Size ``np.<op>(*args, **keywords)`` with :func:`iter_extent_of` (including keyword args and
+    contractions/axis movers).
+    """
     if len(args) < (2 if op in {"einsum", "tensordot", "inner"} else 1):
         return UNHANDLED
     call = attr_call("np", op, list(args))
@@ -123,9 +121,7 @@ def values_operand_shape(
 def allocator_shape(
     hoister: "CallHoister", op: str, args: Sequence[ast.expr], keywords: list[ast.keyword] | None
 ) -> RuleResult:
-    """linspace(start, stop, n) -> (n,); arange(stop) -> (stop,); arange(start, stop[, step]) -> its
-    element count. The 3-arg form goes through arange_count: ``stop - start`` ignores the step, which
-    over-allocates for step > 1 and is NEGATIVE for a step < 0."""
+    """linspace(..., n) -> (n,); arange(stop) -> (stop,); arange(start, stop[, step]) element count via arange_count."""
     if op == "linspace":
         return (ast.unparse(args[2]),) if len(args) >= 3 else UNHANDLED
     if len(args) == 1:
@@ -158,9 +154,7 @@ def leading_count_shape(
 
 
 def named_operand_shape(position: int) -> Callable[..., RuleResult]:
-    """A rule for an op whose result has the declared shape of its Name operand at ``position``:
-    ``np.linalg.inv``, ``cholesky``, the ``np.fft`` transforms, ``roll``, ``tril``, ``triu``, ``sort``,
-    ``argsort`` (first operand) and ``np.linalg.solve`` (x has b's shape)."""
+    """Rule for ops whose result has a Name operand's declared shape at ``position`` (inv, cholesky, fft, roll, tril/triu, sort/argsort; solve uses b)."""
 
     def rule(
         hoister: "CallHoister", op: str, args: Sequence[ast.expr], keywords: list[ast.keyword] | None
@@ -286,10 +280,9 @@ def permuted_shape(
 def reduction_shape(
     hoister: "CallHoister", op: str, args: Sequence[ast.expr], keywords: list[ast.keyword] | None
 ) -> RuleResult:
-    """Axis-aware reductions: the reduced axes removed (size 1 under keepdims). ``argmax`` / ``argmin``
-    return the index array over the kept axes; axis-aware ``linalg.norm`` is a per-line L2 reduction;
-    ``var`` sizes as ``std`` does. The axis / keepdims come from the stash visit_Call set (``args``
-    does not carry the parent call's keywords)."""
+    """Axis-aware reduction extent: reduced axes removed (size 1 under keepdims); argmax/argmin
+    return index array over kept axes; axis-aware norm is per-line L2; var sizes like std.
+    """
     if not (args and isinstance(args[0], ast.Name)):
         return UNHANDLED
     src_shape = hoister.shape_table.get(args[0].id)
@@ -341,9 +334,7 @@ def diagonal_shape(
 def scan_shape(
     hoister: "CallHoister", op: str, args: Sequence[ast.expr], keywords: list[ast.keyword] | None
 ) -> RuleResult:
-    """``np.cumsum`` / ``np.cumprod`` of a known Name keep its shape along an axis (or over a 1-D
-    operand); without an axis an N-D operand flattens, which the scan expander refuses anyway. Unsized,
-    an inline ``np.cumsum(m, axis=0)[rows, cols]`` stayed buried in the subscript and reached the emitter."""
+    """``np.cumsum``/``np.cumprod`` of a known Name keep its shape along an axis (or 1-D); axis-less N-D flattens and is refused."""
     if not (args and isinstance(args[0], ast.Name)):
         return UNHANDLED
     shape = hoister.shape_table.get(args[0].id)
@@ -387,10 +378,8 @@ OUTPUT_SHAPE_RULES: tuple[tuple[frozenset[str] | set[str], Callable[..., RuleRes
 )
 
 
-#: ``np.<name>`` calls whose non-Name first operand spills to a temp before the call hoists, so the
-#: expander sees a Name: the reductions, the arg-reductions (whose scaffold requires a Name), and the
-#: shape-preserving index ops -- ``np.roll(psi_frag[f], m, axis)`` spills ``psi_frag[f]`` instead of
-#: leaving the whole-array roll buried in a broadcast BinOp for the scalariser to mangle.
+#: ``np.<name>`` calls whose non-Name first operand spills to a temp before hoisting
+#: (reductions, arg-reductions, shape-preserving index ops like roll).
 SPILL_FIRST_OPERAND: frozenset[tuple[str, str]] = frozenset(
     {
         ("np", k)
@@ -487,11 +476,8 @@ SHAPE_PRESERVING_OPS = frozenset(
 
 
 class CallHoister(ast.NodeTransformer):
-    """Hoist any registered ``np.*`` call buried in an expression to a fresh
-    temp ``__cb<n>``; the expander then lowers ``__cb<n> = call(...)``. A
-    scalar-returning call (reduction/dot/std) hoists to a scalar local; an
-    array-returning call (copy/outer/transpose) hoists to an array temp whose
-    shape is inferred from its arguments.
+    """Hoist any registered ``np.*`` call buried in an expression to a temp ``__cb<n>`` for the
+    expander; scalar-returning calls become scalar locals, array-returning ones array temps.
     """
 
     __slots__ = (
@@ -570,11 +556,8 @@ class CallHoister(ast.NodeTransformer):
             self.type_array_temp(temp, key[1], node)
         else:
             self.type_scalar_temp(temp, key[1], node)
-        # Emit a ``__cb<n> = __hpcagent_bench_zeros__()`` marker first so the emit
-        # walker can inline-declare the temp at the marker site -- required
-        # when the temp's shape depends on an enclosing for-loop iter
-        # (stockham_fft's ``R ** i``). The subsequent ``__cb<n> = call(...)``
-        # then lowers into a per-element copy via the existing call-expansion path.
+        # Emit a ``__cb<n> = __hpcagent_bench_zeros__()`` marker first so the emit walker declares
+        # the temp at the marker when its shape depends on a loop iter (``R ** i``).
         if not is_scalar:
             self.pre_stmts.append(
                 ast.Assign(
@@ -587,10 +570,9 @@ class CallHoister(ast.NodeTransformer):
         return name_(temp)
 
     def visit_call_children(self, node: ast.Call) -> None:
-        """Visit the call's children -- except the ``np.diff`` count of ``np.repeat(src,
-        np.diff(p))``: its telescoping sum (see expand_repeat / diff_operand) needs the ORIGINAL
-        ``np.diff`` call form, and ``np.diff`` is itself a registered call that a plain visit would
-        hoist into an opaque ``__cb<n>`` temp before the repeat expander ever ran."""
+        """Visit call children except the ``np.diff`` count of ``np.repeat``: its telescoping form must
+        survive until the repeat expander.
+        """
         if numpy_call_key(node) == ("np", "repeat") and len(node.args) >= 2 and diff_operand(node.args[1]) is not None:
             node.func = self.visit(node.func)
             node.args = [(a if i == 1 else self.visit(a)) for i, a in enumerate(node.args)]
@@ -617,14 +599,9 @@ class CallHoister(ast.NodeTransformer):
         self.pre_stmts.extend(mm.pre_stmts)
 
     def spill_first_operand(self, node: ast.Call) -> None:
-        """Spill a sized non-Name first operand into a fresh ``__cb<n>`` temp, so the expander sees a
-        Name: ``np.mean(a * b)`` -> ``__cb<n> = a * b; np.mean(__cb<n>)``.
-
-        When the operand carries slice-bearing Subscripts (``np.max(x[:, 2i:2i+2, :], axis=(1, 2))``)
-        the post-LibNodeRewriter lift can no longer recover x's per-statement shape, so the spill is
-        the slice-LHS form instead -- marker + ``__cb[:, ...] = first`` -- which slice-fusion lowers
-        into a per-element copy; otherwise ``__cb<n> = first``, which lower_prelude_calls turns into a
-        per-element copy via WholeArrayAssignRewriter."""
+        """Spill a sized non-Name first operand into a fresh ``__cb<n>`` temp so the expander sees a
+        Name. Slice-bearing Subscripts use the slice-LHS marker form so fusion lowers the copy.
+        """
         first = node.args[0]
         ext = iter_extent_of(first, self.shape_table)
         if ext is None:
@@ -658,12 +635,11 @@ class CallHoister(ast.NodeTransformer):
         node.args[0] = name_(temp)
 
     def stash_axis_keepdims(self, key: tuple[str, str], node: ast.Call) -> None:
-        """Stash the call's axis / keepdims for :meth:`derive_output_shape`. ``linalg.norm``'s
-        positional layout is ``(v, ord, axis, keepdims)``, unlike a reduction's 2nd-positional
-        ``axis``: its ``ord`` is stripped first (mirroring ``expand_linalg_norm``), else a positional
-        ord (``norm(a, 1)``) would read as ``axis=1``."""
+        """Stash axis/keepdims for :meth:`derive_output_shape`; for ``linalg.norm`` strip ``ord``
+        first (positional layout is ``(v, ord, axis, keepdims)``).
+        """
         if key == ("np", "linalg.norm"):
-            norm_args = [node.args[0], *list(node.args[2:])] if node.args else []
+            norm_args = [node.args[0], *node.args[2:]] if node.args else []
             norm_kwargs = [kw for kw in node.keywords if kw.arg != "ord"]
             self._cur_axis, self._cur_keepdims = read_axis_keepdims(norm_args, norm_kwargs)
         else:
@@ -681,11 +657,10 @@ class CallHoister(ast.NodeTransformer):
         return not (key[1] in AXIS_REDUCTIONS and self._cur_axis is not None)
 
     def type_array_temp(self, temp: str, op: str, node: ast.Call) -> None:
-        """The element dtype of an array temp, where it is not the double default: ``argmax`` /
-        ``argmin`` / ``argsort`` produce int64 indices; complex operands (and every ``np.fft`` transform, even of
-        a real input) give complex128; a shape-preserving op inherits its source's dtype; an
-        all-integer elementwise ufunc, or an ``np.where`` over integer VALUES (the condition's dtype
-        is ignored), stays int64 rather than round-tripping through a double."""
+        """Element dtype of an array temp where not double: argmax/argmin/argsort -> int64; complex
+        operands and every ``np.fft`` transform -> complex128; shape-preserving ops inherit; all-int
+        ufuncs or ``np.where`` over int values stay int64.
+        """
         if op in {"argmax", "argmin", "argsort"}:
             self.local_dtypes[temp] = "int64"
         if op in {"cumsum", "cumprod"} and node.args and isinstance(node.args[0], ast.Name):
@@ -719,10 +694,9 @@ class CallHoister(ast.NodeTransformer):
             self.local_dtypes[temp] = "int64"
 
     def type_scalar_temp(self, temp: str, op: str, node: ast.Call) -> None:
-        """Record a scalar temp and its dtype: complex operands give complex128; a value-preserving
-        reduction (max / min / sum / prod) of an INTEGER-tagged Name keeps that integer dtype, so
-        Fortran's running-max ``merge(int_elem, acc, ...)`` is not a kind mismatch (mean / std / var /
-        median produce a float even from an int input)."""
+        """Record a scalar temp dtype: complex operands -> complex128; value-preserving reduction of an
+        integer-tagged Name keeps int64 (mean/std/var/median float).
+        """
         self.scalar_temps[temp] = True
         if self.infer_complex(node):
             self.local_dtypes[temp] = "complex128"

@@ -66,9 +66,8 @@ SO_CACHE: dict[pathlib.Path, ctypes.CDLL] = {}
 
 
 def native_sources(cpp_backend: pathlib.Path, short: str, framework: str) -> list[pathlib.Path]:
-    """The per-precision source files that compose ``lib<short>_<framework>.so``: the translator's output, or for
-    the polyhedral columns their tool's transform of it, generated on demand (keyed on the column, not the
-    language)."""
+    """Per-precision source files composing ``lib<short>_<framework>.so`` (translator or tool output, keyed on
+    the column)."""
     column = FRAMEWORKS.entries[framework]
     if column.transform is Transform.PLUTO:
         from hpcagent_bench.polyhedral import pluto as pluto_transform
@@ -102,8 +101,8 @@ AUTOPAR_GATED: dict[str, str] = {n: c.autopar_gate for n, c in FRAMEWORKS.entrie
 
 
 def assert_autopar_capable(framework: str, short: str) -> None:
-    """Refuse to build ``framework`` when its autopar flags are VACUOUS on this host, through
-    :class:`NotSupportedByFramework` (a deliberate decline), instead of timing a relabelled serial build."""
+    """Refuse (``NotSupportedByFramework``) when the autopar flags are vacuous on this host, instead of timing
+    a serial build."""
     probe_name = AUTOPAR_GATED.get(framework)
     if probe_name is None:
         return
@@ -131,8 +130,7 @@ def missing_compiler(framework: str) -> str:
 
 
 def ensure_built(cpp_backend: pathlib.Path, short: str, framework: str) -> pathlib.Path:
-    """Lazily compile + link ``lib<short>_<framework>.so`` from the framework's per-precision sources; a cached
-    ``.so`` is reused only while NEWER than every source (its name does not say which sources built it)."""
+    """Compile and link ``lib<short>_<framework>.so``; reuse a cached ``.so`` only while newer than every source."""
     problem = missing_compiler(framework)
     if problem:
         raise ToolMissing(framework, short, problem)
@@ -190,8 +188,7 @@ def load_backend_so(wrapper_file: str, short: str, framework: str) -> ctypes.CDL
 
 
 def pointee_ctype(dtype: "DTypeLike") -> type:
-    """ctypes type to POINT AT for an array of ``dtype`` (a complex array uses its real component's type);
-    by-value complex stays refused."""
+    """ctypes pointer target type for an array of ``dtype`` (complex uses its real component's type)."""
     import numpy as np
 
     from hpcagent_bench.dtypes import ctype_for, real_component_dtype
@@ -203,8 +200,7 @@ def pointee_ctype(dtype: "DTypeLike") -> type:
 
 
 def is_device_array(a: object) -> bool:
-    """Whether ``a`` is a cupy array (by its type's package, so a CPU-only run never imports cupy); its device
-    pointer is what :func:`to_ctypes` hands the .so."""
+    """Whether ``a`` is a cupy array (by module name, so CPU-only runs never import cupy)."""
     return type(a).__module__.partition(".")[0] == "cupy"
 
 
@@ -239,9 +235,8 @@ def to_ctypes(arg: Any, fcty: type, int_ctype: type) -> object:  # noqa: ANN401
 
 
 def index_rebase(kernel: str, framework: str) -> tuple[int, ...]:
-    """Per-argument delta to the 0-based numpy buffers for a 1-based target language (empty when 0-based): an
-    index array is delivered in the CALLING language's base, as ``native_call`` does at its seam. ``kernel`` is the
-    manifest's ``short_name`` (unique corpus-wide; artifact stems are not)."""
+    """Per-argument index-base delta from 0-based numpy buffers to a 1-based target language (empty when
+    0-based); ``kernel`` is the manifest's unique ``short_name``."""
     from hpcagent_bench.support.bindings.contract import index_base
 
     base = index_base(FRAMEWORK_LANG[framework])
@@ -256,8 +251,7 @@ def index_rebase(kernel: str, framework: str) -> tuple[int, ...]:
 
 
 def binds_double(args: Sequence[Any]) -> bool:
-    """The ``_fp64`` symbol unless a single-precision array (float32, complex64) is passed: an integer-only kernel
-    (CoMet, spgemm) computes its float temporaries and its gemm in double, as numpy does."""
+    """The ``_fp64`` symbol unless a single-precision array is passed (integer-only kernels compute in double)."""
     import numpy as np
 
     single = (np.dtype(np.float32), np.dtype(np.complex64))
@@ -265,10 +259,8 @@ def binds_double(args: Sequence[Any]) -> bool:
 
 
 class NativeKernel:
-    """A native build's Python entry: ``ms`` is the last call's ctypes call alone, in ms (argument marshalling and
-    the index rebase excluded), None until a call completes; :meth:`NativeFramework.stop_timer` reports it.
-    ``load`` builds and loads the library, which the first call otherwise does: :meth:`NativeFramework.build_call`
-    runs it where the phase clock measures the build."""
+    """A native build's Python entry: ``ms`` is the last ctypes call alone in ms (None until a call);
+    ``load`` builds and loads the library."""
 
     __slots__ = ("call", "load", "ms")
 
@@ -282,8 +274,8 @@ class NativeKernel:
 
 
 def wrap_kernel(wrapper_file: str, short: str, framework: str, kernel: str) -> NativeKernel:
-    """Build a Python callable for a native ``framework`` build of ``short``: ``wrapper_file`` locates the build
-    directory, ``short`` names the artifact stem, ``kernel`` the manifest (all three from ``autogen.wrapper_src``)."""
+    """Build a Python callable wrapping the native ``framework`` build of ``short`` (``wrapper_file`` from
+    ``autogen.wrapper_src``)."""
     if framework not in FRAMEWORK_LANG:
         raise ValueError(f"unknown native framework {framework!r}; known: {sorted(FRAMEWORK_LANG)}")
     state: dict[str, Any] = {

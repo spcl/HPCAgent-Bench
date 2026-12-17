@@ -1,13 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The repo's .gitignore files and .dockerignore keep tool output out, and keep sources in.
-
-Each group of ``.gitignore`` rules gets one representative generated path that must be ignored,
-and the sources that sit beside generated files (numpy references, hand-written C references,
-manifests, build scripts) must stay trackable. No tracked file may match an ignore rule: a hand
-override at a generated name carries its own ``!`` line instead of a silent ``git add -f``.
-``.dockerignore`` is checked the same way for secrets, caches, run outputs and hidden tests.
-"""
+"""The repo's .gitignore files and .dockerignore keep tool output out, and keep sources in."""
 
 import re
 import subprocess
@@ -59,15 +52,14 @@ GIT_IGNORED = [
     "agent/skills/opt-reports/SKILL.md",
     ".env",
     "id_ed25519",
-    "experiments/.env.llr40-qwen38-c",
-    "experiments/.rendered/setup.env",
-    "experiments/site.env",
-    "experiments/problems-harness20.jsonl",
-    "experiments/problems-harness20.kernels.resolved.txt",
-    "experiments/owed/promote-owed-llr-0924.jsonl",
-    "experiments/services-645720.out",
-    "experiments/services-645720.err",
-    "experiments/mwd-final-regrades-tol0925/x.db",
+    "hpcagent_bench/examples/experiments/.env.llr40-qwen38-c",
+    "hpcagent_bench/examples/experiments/.rendered/setup.env",
+    "hpcagent_bench/examples/experiments/problems-harness20.jsonl",
+    "hpcagent_bench/examples/experiments/problems-harness20.kernels.resolved.txt",
+    "hpcagent_bench/examples/experiments/owed/promote-owed-llr-0924.jsonl",
+    "hpcagent_bench/examples/experiments/services-645720.out",
+    "hpcagent_bench/examples/experiments/services-645720.err",
+    "hpcagent_bench/examples/experiments/mwd-final-regrades-tol0925/x.db",
 ]
 
 #: Sources that live next to generated files and must stay trackable.
@@ -81,8 +73,7 @@ GIT_KEPT = [
     "results/plots/.gitkeep",
     ".cache/README.md",
     "tests/data/llr40/data/rows.csv",
-    "experiments/site-cscs.env",
-    "hpcagent_bench/tags/harness20.txt",
+    "hpcagent_bench/examples/experiments/tags/example.yaml",
     "containers/images/build_common.sh",
     "containers/tools/lib/helper.sh",
 ]
@@ -91,8 +82,7 @@ GIT_KEPT = [
 DOCKER_EXCLUDED = [
     "hpcagent_bench/harness/hidden_tests/seeds.py",
     ".env",
-    "experiments/.env.setup",
-    "experiments/site.env",
+    "hpcagent_bench/examples/experiments/.env.setup",
     "helpers/scripts/cscs/env.toml",
     "hpcagent_bench/server.pem",
     ".git/HEAD",
@@ -105,9 +95,9 @@ DOCKER_EXCLUDED = [
     "results/hpcagent_bench.db",
     "hpcagent_bench0.db",
     ".scratch/native_runs/run1/gemm/submission.c",
-    "experiments/.rendered/setup.env",
-    "experiments/owed/list.txt",
-    "experiments/problems-harness20.jsonl",
+    "hpcagent_bench/examples/experiments/.rendered/setup.env",
+    "hpcagent_bench/examples/experiments/owed/list.txt",
+    "hpcagent_bench/examples/experiments/problems-harness20.jsonl",
     "core_nid002536_17693",
     "hf_dataset/data.parquet",
 ]
@@ -185,11 +175,11 @@ def test_path_is_kept_out_of_image_contexts(path: str, excluded: bool) -> None:
 
 
 def test_the_docker_matcher_follows_the_last_matching_rule() -> None:
-    """The matcher above is what the docker cases rest on: ``**/`` reaches any depth, a pattern
-    matching a parent dir excludes its contents, and a later ``!`` re-admits."""
+    """The matcher above is what the docker cases rest on: ``**/`` reaches any depth, a pattern matching a parent dir
+    excludes its contents, and a later ``!`` re-admits."""
     assert docker_pattern("**/*.pem").fullmatch("a/b/c.pem")
     assert docker_pattern("**/*.pem").fullmatch("c.pem")
-    assert not docker_pattern("*.out").fullmatch("experiments/x.out")
+    assert not docker_pattern("*.out").fullmatch("hpcagent_bench/examples/experiments/x.out")
     assert docker_pattern(".scratch/*").fullmatch(".scratch/.gitkeep")
     assert docker_excluded(".scratch/native_runs/r/k/x.c")
     assert not docker_excluded(".scratch/.gitkeep")

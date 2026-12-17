@@ -1,8 +1,8 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A plugin packet's phases and prompt overlays: the agent is served the tools of the phases it runs, the workflow names
-every phase in order with who runs it, ``extends`` starts a packet from another, and the overlays it lists
-(``<plugin>:<path>``) change both prompts. A malformed manifest is refused before anything registers."""
+"""A plugin packet's phases and prompt overlays: the agent is served the tools of the phases it runs, the workflow
+names every phase in order with who runs it, ``extends`` starts a packet from another, and the overlays it lists
+(``<plugin>:<path>``) change both prompts."""
 
 import contextlib
 import pathlib
@@ -23,32 +23,32 @@ from hpcagent_bench.registry import Kind
 from hpcagent_bench.vocabulary import PacketDef
 
 MANIFEST = """
-name = "phased"
+name: phased
 
-[phases.shape]
-title = "Shape"
-summary = "The default shape."
-text = "prompt/shape.md"
-tools = ["shape_tool"]
+phases:
+  shape:
+    title: Shape
+    summary: The default shape.
+    text: prompt/shape.md
+    tools: [shape_tool]
+  build:
+    title: Build
+    summary: The default build.
+    text: prompt/build.md
+    tools: [build_tool]
+    default: {tool: build_tool, args: {level: 2}}
 
-[phases.build]
-title = "Build"
-summary = "The default build."
-text = "prompt/build.md"
-tools = ["build_tool"]
-default = { tool = "build_tool", args = { level = 2 } }
-
-[packets.phased]
-name = "Phased"
-agent = ["shape"]
-tools = ["measure"]
-overlays = ["phased:prompt/overlay.yaml"]
-
-[packets.phased-full]
-extends = "phased"
-name = "Phased (all phases)"
-agent = ["shape", "build"]
-overlays = ["phased:prompt/overlay.yaml", "phased:prompt/no-optimizations.yaml"]
+packets:
+  phased:
+    name: Phased
+    agent: [shape]
+    tools: [measure]
+    overlays: ["phased:prompt/overlay.yaml"]
+  phased-full:
+    extends: phased
+    name: Phased (all phases)
+    agent: [shape, build]
+    overlays: ["phased:prompt/overlay.yaml", "phased:prompt/no-optimizations.yaml"]
 """
 
 OVERLAY = """
@@ -85,7 +85,7 @@ def write_plugin(root: pathlib.Path, manifest: str = MANIFEST, texts: dict[str, 
         (folder / relative).parent.mkdir(parents=True, exist_ok=True)
         (folder / relative).write_text(text, encoding="utf-8")
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "plugin.toml").write_text(manifest, encoding="utf-8")
+    (folder / "plugin.yaml").write_text(manifest, encoding="utf-8")
     return folder
 
 
@@ -167,12 +167,12 @@ def test_the_packet_changes_the_agent_prompt(tmp_path: pathlib.Path, packets: Ki
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (('tools = ["measure"]', 'tools = ["measure"]\nworkflow = "prompt/shape.md"'), "workflow"),
-        (('agent = ["shape", "build"]', 'agent = ["shape", "nope"]'), r"names phases \['nope'\]"),
-        (('extends = "phased"', 'extends = "phased-full"'), "extends itself"),
+        (("    tools: [measure]\n", "    tools: [measure]\n    workflow: prompt/shape.md\n"), "workflow"),
+        (("agent: [shape, build]", "agent: [shape, nope]"), r"names phases \['nope'\]"),
+        (("extends: phased\n", "extends: phased-full\n"), "extends itself"),
         (('"phased:prompt/overlay.yaml"]', '"phased:prompt/missing.yaml"]'), "not a file of the plugin"),
-        (('text = "prompt/build.md"\n', ""), r"lets the agent run phases \['build'\], which have no text"),
-        (('text = "prompt/shape.md"', 'text = "../outside.md"'), "phase 'shape'"),
+        (("    text: prompt/build.md\n", ""), r"lets the agent run phases \['build'\], which have no text"),
+        (("text: prompt/shape.md", "text: ../outside.md"), "phase 'shape'"),
     ],
 )
 def test_a_malformed_packet_is_refused_and_adds_nothing(
@@ -196,8 +196,8 @@ def test_template_syntax_in_a_text_bound_for_the_agent_prompt_is_refused(
 
 
 def test_a_shipped_packet_takes_no_phases(tmp_path: pathlib.Path) -> None:
-    shipped = tmp_path / "packets.toml"
-    shipped.write_text('[packets.page]\nname = "Page"\nagent = ["shape"]\n', encoding="utf-8")
+    shipped = tmp_path / "packets.yaml"
+    shipped.write_text("page: {name: Page, agent: [shape]}\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="only a plugin declares"):
         skill_packets.register_shipped(shipped)
@@ -303,7 +303,8 @@ def test_a_grade_records_its_phase_while_a_default_phase_waits(
     tmp_path: pathlib.Path, packets: Kind[PacketDef], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A default phase may wait for a device slot while next_phase holds the episode; a grade of the same episode
-    holding that slot records its phase (``current``) meanwhile, so reading the phase must not wait for next_phase."""
+    holding that slot records its phase (``current``) meanwhile, so reading the phase must not wait for
+    next_phase."""
     plugin = phased_run(tmp_path, packets, monkeypatch)
     recorded: list[str] = []
 

@@ -1,12 +1,9 @@
 """Overlap between the cells a fused loop nest stores and the cells its right-hand side reads.
 
-numpy evaluates the whole right-hand side of ``a[1:] = a[:-1] + 1.0`` before it stores anything. The
-fused nest :class:`~numpyto_common.lowering.slice_fusion.SliceFusion` and
-:class:`~numpyto_common.lowering.whole_array.WholeArrayAssignRewriter` build stores one element per
-iteration instead, so a read of a cell an EARLIER iteration already stored sees the new value: the
-shift above turns into a running sum. :func:`reads_a_stored_cell` says when that can happen, and
-:func:`staged_through_temp` splits such a statement into two nests through a temp, which is what
-numpy's own evaluation order amounts to.
+numpy evaluates the whole RHS before storing, while slice fusion and whole-array rewrites
+store one element per iteration; a read of a cell an earlier iteration stored would see
+the new value. :func:`reads_a_stored_cell` detects that, and :func:`staged_through_temp`
+splits the statement into two nests through a temp.
 """
 
 import ast
@@ -43,26 +40,12 @@ def reads_a_stored_cell(
 ) -> bool:
     """True when some read of ``array`` in ``rhs`` may load a cell an earlier iteration stored.
 
-    ``write_index`` is the per-axis index of the store, and ``loops`` the nest's ``(var, lo, hi)``,
-    outermost first. Each axis index of the store must increase with its loop variable, as the
-    slice-fusion and whole-array nests build it.
-
-    A read is safe when it provably never looks back in iteration order:
-
-    * on an axis the store holds fixed (no loop variable), a read index that is also fixed either
-      names the same cells or disjoint ones: a constant nonzero distance proves them disjoint, and
-      otherwise the axis decides nothing; a read index that moves with a loop variable is a
-      transposed or gathered read and is not decided here;
-    * on an axis a loop variable walks, a read index that does not move is disjoint from the store
-      when it lies a constant distance outside the range the store walks (gaussian elimination reads
-      pivot row ``k`` while it writes rows ``k + 1:``);
-    * over the axes the loop variables walk, outermost first, the first nonzero distance must be
-      positive -- the read is of a cell a LATER iteration stores, still unchanged -- and every
-      distance before it must be zero. A distance that is not one integer (a reversed, strided or
-      gathered read) is not decided here.
-
-    Anything not decided is reported as a possible overlap: staging it costs a temp, while a wrong
-    "safe" is a silent miscompile.
+    ``write_index`` is the per-axis store index and ``loops`` the nest's ``(var, lo, hi)``,
+    outermost first; each store axis index must increase with its loop variable. Safe when: an
+    axis with a fixed store index has a fixed read index at a constant nonzero distance (or
+    decides nothing); a walked axis has a fixed read index a constant distance outside the
+    store's range; and over walked axes the first nonzero read-minus-write distance is positive
+    (later iteration), all earlier ones zero. Anything undecided reports a possible overlap.
     """
     subscript_bases = {id(n.value) for n in walk_nodes(rhs) if isinstance(n, ast.Subscript)}
     for node in walk_nodes(rhs):
@@ -131,11 +114,9 @@ def staged_through_temp(
     loops: Sequence[tuple[str, ast.expr, ast.expr]],
     temp: str,
 ) -> list[ast.stmt]:
-    """Two nests over ``loops`` (``(var, lo, hi)``, outermost first): the first evaluates ``rhs``
-    into ``temp``, the second stores ``temp`` (or combines it under ``aug_op``) into ``store``.
-
-    ``temp`` is indexed by each loop variable's position ``var - lo``, so its extents are
-    ``hi - lo`` -- :func:`temp_extents` -- whatever the store's own offsets and strides are."""
+    """Two nests over ``loops``: first evaluates ``rhs`` into ``temp``, second stores/combines it into
+    ``store``; ``temp`` indexed by ``var - lo`` so extents are ``hi - lo``.
+    """
     pos: list[ast.expr] = []
     for var, lo, unused in loops:
         is_zero = isinstance(lo, ast.Constant) and lo.value == 0
