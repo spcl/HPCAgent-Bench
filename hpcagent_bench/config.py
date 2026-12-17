@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import threading
 from collections.abc import Generator, Iterator, Mapping
@@ -382,8 +383,23 @@ def resolve(run: pathlib.Path | None, scope: ScopeState, overrides: OverrideStat
     return Settings.model_validate(tree)
 
 
+@functools.cache
+def report_environment_keys() -> tuple[str, ...]:
+    """The config keys this process's environment names as ``HPCAGENT_BENCH_<KEY>``, said once on stderr: such a
+    variable sets nothing, so a caller that still exports one would otherwise run at the run file's value unaware."""
+    named = tuple(dotted for dotted in FIELDS if env_name(dotted) in os.environ)
+    if named:
+        print(
+            f"config: {', '.join(env_name(dotted) for dotted in named)} in the environment set nothing; set "
+            f"{', '.join(named)} in the run file (${RUN_ENV}, hpcagent_bench.run_file derive) or config.overridden",
+            file=sys.stderr,
+        )
+    return named
+
+
 def current() -> Settings:
     """The configuration this context resolves (module docstring); cached per run file, scope and override state."""
+    report_environment_keys()
     return resolve(run_path(), scope_state(), OVERRIDES.state())
 
 

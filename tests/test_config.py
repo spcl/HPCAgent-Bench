@@ -148,6 +148,21 @@ def test_an_environment_variable_named_after_a_key_sets_nothing(monkeypatch: pyt
     assert config.current() == before
 
 
+def test_a_process_whose_environment_names_a_key_says_so_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """# Reproducer: downstream CI exported HPCAGENT_BENCH_FUZZ_SIZE_CAP and ran at the run file's value, unaware.
+    The process names the variable and the key on stderr, once."""
+    monkeypatch.setenv("HPCAGENT_BENCH_FUZZ_SIZE_CAP", "4096")
+    config.report_environment_keys.cache_clear()
+    config.current()
+    config.current()
+    err = capsys.readouterr().err
+    assert err.count("HPCAGENT_BENCH_FUZZ_SIZE_CAP in the environment set nothing") == 1
+    assert "fuzz.size_cap" in err
+    config.report_environment_keys.cache_clear()
+
+
 @pytest.mark.parametrize(
     ("call", "exception", "match"),
     [
