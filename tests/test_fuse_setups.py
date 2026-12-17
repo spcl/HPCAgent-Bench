@@ -5,6 +5,7 @@ on it) gives every setup back the env and problems a single-setup job of it woul
 
 import json
 import pathlib
+import re
 
 import pytest
 
@@ -101,3 +102,65 @@ def test_a_fused_job_gets_one_judge_node_per_forty_agents_it_runs_at_once(tmp_pa
     assert fuse_setups.judge_nodes(gang, 120) == 2
     # The pre-rename JUDGE_AGENTS_PER_NODE spelling sizes nothing.
     assert fuse_setups.judge_nodes({"JUDGE_NODES": "1", "JUDGE_AGENTS_PER_NODE": "40"}, 41) == 1
+
+
+@pytest.mark.parametrize("bad", ["forty", "1.5", "-1", "１", " 2x"])
+def test_a_malformed_sizing_key_is_refused_not_read_as_zero(tmp_path: pathlib.Path, bad: str) -> None:
+    """A typo in the one-judge-per-N-agents sizing key would silently disable the floor this feature exists
+    to keep: an unparseable or negative value is refused, as is a Unicode digit int() rejects."""
+    experiments = tmp_path / "experiments"
+    a = rendered(experiments, "s-a", [f"AGENTS_PER_JUDGE_NODE={bad}"], ["k1"])
+    b = rendered(experiments, "s-b", [], ["k2"])
+    with pytest.raises(SystemExit, match="AGENTS_PER_JUDGE_NODE"):
+        fuse_setups.fuse(tmp_path / "fused", [a, b], experiments)
+    assert not (tmp_path / "fused").exists()
+
+
+def test_a_setup_with_no_problems_is_refused_at_fuse_time(tmp_path: pathlib.Path) -> None:
+    """An empty problems file is refused before a job is staged, not much later inside the allocation."""
+    experiments = tmp_path / "experiments"
+    a = rendered(experiments, "empty", [], [])
+    b = rendered(experiments, "fine", [], ["k1"])
+    with pytest.raises(SystemExit, match="setup empty has no problem"):
+        fuse_setups.fuse(tmp_path / "fused", [a, b], experiments)
+    assert not (tmp_path / "fused").exists()
+
+
+def test_a_shared_line_referencing_a_later_setups_key_stays_in_the_overlay(tmp_path: pathlib.Path) -> None:
+    """shared_keys resolves references against the union of all setups: a shared TAG=${MODE} whose MODE only
+    a later setup sets cannot move into the job's env, where the first setup would read an empty MODE."""
+    experiments = tmp_path / "experiments"
+    a = rendered(experiments, "s-a", ["TAG=${MODE}"], ["k1"])
+    b = rendered(experiments, "s-b", ["TAG=${MODE}", "MODE=late"], ["k2"])
+    fuse_setups.fuse(tmp_path / "fused", [a, b], experiments)
+    job = (tmp_path / "fused" / "job.env").read_text()
+    overlays = json.loads((tmp_path / "fused" / "setups.json").read_text())["setups"]
+    assert "TAG=${MODE}" not in job.splitlines()
+    assert all("TAG=${MODE}" in spec["env"] for spec in overlays.values())
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "VLLM_MODEL",
+        "INFERENCE_NODES",
+        "JUDGE_NODES",
+        "AGENT_NODES",
+        "AGENTS_PER_NODE",
+        "AGENTS_PER_JUDGE_NODE",
+        "RUN_ROOT",
+        "HPCAGENT_BENCH_RECORD_STUDY",
+        "HPCAGENT_BENCH_RECORD_MODEL",
+        "HPCAGENT_BENCH_AGENT_HARNESS",
+        "AGENT_TIMEOUT_SECONDS",
+        "HPCAGENT_BENCH_RECORD_AGENT_TIMEOUT_SECONDS",
+    ],
+)
+def test_every_job_level_key_one_job_holds_once_is_enforced(tmp_path: pathlib.Path, key: str) -> None:
+    """The rendered keys JOB_LEVEL names are all enforced: one model, harness, judge, node shape, run root
+    and limit, including the keys a judge reads once per process."""
+    experiments = tmp_path / "experiments"
+    a = rendered(experiments, "s-a", [f"{key}=one"], ["k1"])
+    b = rendered(experiments, "s-b", [f"{key}=two"], ["k2"])
+    with pytest.raises(SystemExit, match=re.escape(key)):
+        fuse_setups.fuse(tmp_path / "fused", [a, b], experiments)

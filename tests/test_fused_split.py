@@ -11,7 +11,7 @@ import pytest
 
 from hpcagent_bench.cluster import fused_split
 
-SETUPS = {"setups": {"a": {"env": ["SETUP=rec-a"]}, "b": {"env": ["SETUP=rec-b"], "unset": ["X"]}}}
+SETUPS = {"setups": {"a": {"env": ["SETUP=rec-a"]}, "b": {"env": ["SETUP=rec-b"]}}}
 
 
 def write(directory: pathlib.Path, rows: list[dict[str, object]], setups: dict[str, object] = SETUPS) -> pathlib.Path:
@@ -39,9 +39,11 @@ def test_problems_are_grouped_by_their_env_file_and_keep_their_recorded_setup(tm
     assert all(row["setup"] == "rec-a" for row in grouped["a"])
     env = (out / "b.env").read_text().splitlines()
     assert "KEEP=1" in env
-    assert "X=1" not in env
+    # No setup spec can unset a key: a job-level X stays in every split env.
+    assert "X=1" in env
     assert "SETUP=rec-b" in env
-    assert (out / "b.unset").read_text() == "X\n"
+    # No production writer emits unset keys: the file stays empty for readers that still expect one.
+    assert (out / "b.unset").read_text() == ""
     assert (out / "a.keys").read_text() == "SETUP\n"
 
 

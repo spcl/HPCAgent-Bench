@@ -165,6 +165,20 @@ def test_a_setup_without_its_config_keys_is_refused(tmp_path: pathlib.Path, monk
         fused.setup_config(CONTROL_SETUP)
 
 
+def test_a_fused_job_without_setup_config_files_is_refused(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No config files in a fused setups dir means the judge would mount no CPF view: refuse instead of
+    quietly grading under the wrong mounts (the CLI carries the refusal to the container runtime)."""
+    monkeypatch.setenv(fused.SETUPS_DIR_ENV, str(tmp_path))
+    fused.cpf_views.cache_clear()
+    with pytest.raises(fused.FusedRefusal, match="no config files"):
+        fused.cpf_views(str(tmp_path))
+    capsys.readouterr()
+    assert fused.main(["cpf-views", str(tmp_path)]) == 2
+    assert "no config files" in capsys.readouterr().err
+
+
 def test_outside_a_fused_job_nothing_is_fused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(fused.SETUPS_DIR_ENV, raising=False)
     assert not fused.fused()
