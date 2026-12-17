@@ -541,7 +541,7 @@
   },
   "Pin": {
    "additionalProperties": false,
-   "description": "One plugin's pin: a release (``version``) or a commit of a repository, and the plugin folder inside it.",
+   "description": "One plugin's pin: a release (``version``), a commit of a repository, or a workspace ``path`` holding\n``plugin.yaml``. The last is recorded by :func:`hpcagent_bench.plugins.provenance` (its folder digest); no\npublishing is needed.",
    "properties": {
     "commit": {
      "anyOf": [
@@ -557,14 +557,36 @@
      "title": "Commit"
     },
     "folder": {
+     "default": "",
      "minLength": 1,
      "title": "Folder",
      "type": "string"
     },
     "package": {
-     "minLength": 1,
-     "title": "Package",
-     "type": "string"
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Package"
+    },
+    "path": {
+     "anyOf": [
+      {
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Path"
     },
     "repository": {
      "anyOf": [
@@ -593,10 +615,6 @@
      "title": "Version"
     }
    },
-   "required": [
-    "package",
-    "folder"
-   ],
    "title": "Pin",
    "type": "object"
   },

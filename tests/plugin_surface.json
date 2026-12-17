@@ -84,7 +84,7 @@
   "with_default_workspace": "callable(body:dict[str, typing.Any])"
  },
  "hpcagent_agent.tools.registry": {
-  "Hints": "dataclass:read_only,destructive,idempotent,open_world",
+  "Hints": "dataclass:read_only=,destructive=,idempotent=,open_world=",
   "InputSchema": "class<pydantic.json_schema.GenerateJsonSchema>",
   "KEY_ORDER": "const:('type', 'description', 'enum', 'properties', 'required')",
   "NAMED_SCHEMAS": "value:frozenset",
@@ -94,10 +94,10 @@
   "Run": "callable(args,kwargs)",
   "SKILL_DIR_DEFAULT": "const:'/skills'",
   "SKILL_DIR_ENV": "const:'AGENT_SKILL_DIR'",
-  "Served": "dataclass:name,description,input_schema,prompt,run,hints",
-  "Setup": "dataclass:language,language_enforced,request_actions,packet_tools,preview_served,skill_pages,environ,network",
-  "Spec": "dataclass:description,input,prompt,hints",
-  "Tool": "dataclass:name,spec,run,core,preview,source",
+  "Served": "dataclass:name,description,input_schema,prompt,run,hints=",
+  "Setup": "dataclass:language,language_enforced,request_actions,packet_tools,preview_served,skill_pages,environ,network=",
+  "Spec": "dataclass:description,input,prompt=,hints=",
+  "Tool": "dataclass:name,spec,run,core,preview,source=",
   "entry_for": "callable(name:<class 'str'>,setup:<class 'hpcagent_agent.tools.registry.Setup'>)",
   "offered": "callable(entry:<class 'hpcagent_agent.tools.registry.Tool'>,setup:<class 'hpcagent_agent.tools.registry.Setup'>)",
   "override": "callable(name:<class 'str'>,build:<class 'str'>,description:<class 'str'>)",
@@ -113,9 +113,9 @@
   "AGENT_FOLDERS_LOG": "const:'agent-folders.jsonl'",
   "API_VERSION": "const:1",
   "AgentFolderLine": "model:episode_id,folder",
-  "AgentRun": "dataclass:returncode,stdout,stderr,seconds",
+  "AgentRun": "dataclass:returncode,stdout,stderr,seconds,note=",
   "Baseline": "enum:NUMBA,C,C_AUTOPAR,CPP_AUTOPAR,FORTRAN_AUTOPAR,TORCH_AUTOTUNE,TORCH_AUTOTUNE_CPU,TORCH_AUTOTUNE_GPU,TRITON_GPU",
-  "DeviceSlot": "dataclass:kind,index,capacity_bytes",
+  "DeviceSlot": "dataclass:kind,index,capacity_bytes=",
   "EpisodeStore": "class(build:collections.abc.Callable[[str], State],idle_seconds:<class 'float'>=)",
   "FUZZ_SUFFIX": "const:'fuzz'",
   "InputMode": "enum:PY_BINDING,SOURCE,LIBRARY,ANY",
@@ -127,7 +127,7 @@
   "PluginTask": "dataclass:plugin,folder,manifest",
   "ReferenceUnavailable": "class",
   "RouteRequest": "class(method:<enum 'HTTPMethod'>,parts:list[str],query:dict[str, list[str]],body:collections.abc.Mapping[str, object],episode_id:<class 'str'>)",
-  "ServiceConfig": "dataclass:mode,oracle,baseline,input_mode,preset,datatype,repeat,judge_url,judge_rank,rtol,atol,hidden",
+  "ServiceConfig": "dataclass:mode=,oracle=,baseline=,input_mode=,preset=,datatype=,repeat=,judge_url=,judge_rank=,rtol=,atol=,hidden=",
   "Target": "enum:CPU,GPU",
   "TaskGrade": "model:valid,status,reason,metric,value,score,detail",
   "TaskSubmission": "model:task,folder,manifest,episode_id,agent_folder",
@@ -154,7 +154,7 @@
   "FlavorBlock": "model:name,full_name,optimizer,extends",
   "PacketTable": "model:name,aliases,extends,skills,packets,tools,mcp,agents,env,overlays,agent,device,frozen,marker,short,harness",
   "PhaseBlock": "model:title,summary,text,tools,default",
-  "Pin": "model:package,version,repository,commit,folder",
+  "Pin": "model:package,version,repository,commit,path,folder",
   "TaskManifest": "model:name,title,prompt,public,plugin"
  }
 }

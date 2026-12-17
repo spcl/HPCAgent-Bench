@@ -6,6 +6,7 @@
 import collections.abc
 import os
 import pathlib
+import re
 import resource
 import subprocess
 import sys
@@ -345,7 +346,8 @@ def test_a_job_script_parses_and_runs_its_action_under_srun(action: str) -> None
         or (f"(job {path.stem} " in text and "job_step " in text)
     )
     assert "srun" in text or "job_step.sh" in text
-    assert "ulimit -c 0" in text
+    # grade-under and services floor only the soft limit so a judge-core setup can raise its own.
+    assert re.search(r"^ulimit (-S )?-c 0\b", text, re.MULTILINE), path
     assert os.access(path, os.R_OK)
 
 

@@ -58,6 +58,8 @@ def worktree_agent() -> ModuleType:
         spec.loader.exec_module(module)
         _WORKTREE_AGENT = module
     return _WORKTREE_AGENT
+
+
 #: Where a constructor is ours to pin by signature (builtins: a class with no __init__ of its own); a class built by
 #: another package's constructor is pinned by that base.
 OWN_PACKAGES = ("hpcagent_bench", "hpcagent_agent", "builtins")
@@ -80,7 +82,16 @@ def fingerprint(value: object) -> str:
         if issubclass(value, pydantic.BaseModel):
             return "model:" + ",".join(value.model_fields)
         if dataclasses.is_dataclass(value):
-            return "dataclass:" + ",".join(field.name for field in dataclasses.fields(value))
+            # A defaulted field reads ``name=``: appending one keeps every caller working.
+            return "dataclass:" + ",".join(
+                field.name
+                + (
+                    "="
+                    if field.default is not dataclasses.MISSING or field.default_factory is not dataclasses.MISSING
+                    else ""
+                )
+                for field in dataclasses.fields(value)
+            )
         if issubclass(value, enum.Enum):
             return "enum:" + ",".join(member.name for member in value)
         owner = next(base for base in value.__mro__ if "__init__" in vars(base))
@@ -115,17 +126,33 @@ def surface() -> dict[str, dict[str, str]]:
     return {"api_version": {"plugin_api": str(plugin_api.API_VERSION)}, **snapshot}
 
 
+def dataclass_grew(before: str, after: str) -> bool:
+    """Whether dataclass fingerprint ``after`` keeps every field of ``before`` in place (none newly required) and
+    appends only defaulted ones."""
+    if not (before.startswith("dataclass:") and after.startswith("dataclass:")):
+        return False
+    old, new = before.removeprefix("dataclass:").split(","), after.removeprefix("dataclass:").split(",")
+    if len(new) < len(old):
+        return False
+    kept = all(
+        o.rstrip("=") == n.rstrip("=") and not (o.endswith("=") and not n.endswith("="))
+        for o, n in zip(old, new[: len(old)], strict=True)
+    )
+    return kept and all(field.endswith("=") for field in new[len(old) :])
+
+
 def surface_problems(old: dict[str, dict[str, str]], new: dict[str, dict[str, str]]) -> list[str]:
     """What moved between two surface snapshots: a removed or changed name is breaking, an added one needs a regen."""
     problems: list[str] = []
     for module_name in sorted(old.keys() | new.keys()):
         before, after = old.get(module_name, {}), new.get(module_name, {})
         problems += [f"{module_name}.{name}: removed" for name in sorted(before.keys() - after.keys())]
-        problems += [
-            f"{module_name}.{name}: {before[name]} -> {after[name]}"
-            for name in sorted(before.keys() & after.keys())
-            if before[name] != after[name]
-        ]
+        for name in sorted(before.keys() & after.keys()):
+            if before[name] == after[name]:
+                continue
+            # A dataclass that only appended defaulted fields grew; any other change breaks a plugin.
+            suffix = "added" if dataclass_grew(before[name], after[name]) else f"{before[name]} -> {after[name]}"
+            problems.append(f"{module_name}.{name}: {suffix}")
         problems += [f"{module_name}.{name}: added" for name in sorted(after.keys() - before.keys())]
     return problems
 
@@ -359,3 +386,12 @@ async def main():
 
 anyio.run(main)
 """
+
+
+def test_a_dataclass_that_appends_a_defaulted_field_grew() -> None:
+    """Reproducer: ``AgentRun`` gained ``note=""`` last, which every positional caller survives, yet the check read
+    it as a break demanding an ``API_VERSION`` bump."""
+    assert dataclass_grew("dataclass:returncode,stdout,seconds", "dataclass:returncode,stdout,seconds,note=")
+    assert not dataclass_grew("dataclass:returncode,seconds", "dataclass:returncode,seconds,note")
+    assert not dataclass_grew("dataclass:returncode,seconds=", "dataclass:returncode,seconds")
+    assert not dataclass_grew("dataclass:returncode,seconds", "dataclass:seconds,returncode")

@@ -187,7 +187,9 @@ launch_hook_bind() {
 # plugin_binds -- what every role but the engines binds for the plugins, host:container, one per line, so the agent
 # serves the tools and the judge the routes of the same plugins.
 plugin_binds() {
-    plugin_entries | cut -d: -f1,2
+    local entries
+    entries="$(plugin_entries)" || return 2
+    [[ -z "${entries}" ]] || cut -d: -f1,2 <<<"${entries}"
 }
 
 # plugin_agent_binds -- plugin_binds for an agent: of each plugin's own folder, only what the agent side reads
@@ -199,8 +201,11 @@ plugin_binds() {
 # file took the agent EDF of beverin smoke 809783 to 22 mounts, which pyxis refuses ("failed to parse environment
 # definition file"). Without it (a bare call), each path is bound by itself.
 plugin_agent_binds() {
-    local host mount plugin folder view path
-    plugin_entries | while IFS=: read -r host mount plugin; do
+    local host mount plugin folder view path entries
+    # A refused plugin must stop the launch: a pipe from plugin_entries would hide its status.
+    entries="$(plugin_entries)" || return 2
+    [[ -n "${entries}" ]] || return 0
+    while IFS=: read -r host mount plugin; do
         folder="${host}${plugin#"${mount}"}"
         if [[ -n "$(install_root "${folder}" agent)" ]]; then
             printf '%s:%s\n' "${host}" "${mount}"
@@ -215,7 +220,7 @@ plugin_agent_binds() {
             [[ -n "${path}" ]] || continue
             printf '%s/%s:%s/%s\n' "${folder}" "${path}" "${plugin}" "${path}"
         done <<<"${view}"
-    done
+    done <<<"${entries}"
 }
 
 # plugin_agent_view <folder> <name> <paths> -- copy the newline-separated <paths> of <folder> into
@@ -250,7 +255,7 @@ plugin_dirs() {
 # role_binds <role> -- binds besides the shared folder and role_mounts (src:dst or src:dst:ro, one per line),
 # read by derived_edf and container_wrap so every runtime presents the same plugins and hook.
 role_binds() {
-    local role="$1" bind
+    local role="$1" bind binds
     # The judge image's editable install points at /opt/hpcagent-bench with no code: roles running it mount the
     # checkout there. The site directory is read at import, so mount it read-only beside the checkout.
     case "${role}" in
@@ -264,9 +269,10 @@ role_binds() {
     case "${role}" in
         vllm* | inference*) ;;
         *)
-            case "${role}" in agent*) plugin_agent_binds ;; *) plugin_binds ;; esac | while IFS= read -r bind; do
-                printf '%s:ro\n' "${bind}"
-            done
+            case "${role}" in agent*) binds="$(plugin_agent_binds)" ;; *) binds="$(plugin_binds)" ;; esac || return 2
+            while IFS= read -r bind; do
+                [[ -z "${bind}" ]] || printf '%s:ro\n' "${bind}"
+            done <<<"${binds}"
             printf '%s:ro\n' "$(launch_hook_bind "${HPCAGENT_BENCH_REPO}")"
             # Node /dev/shm with exec for the launch hook's per-node venv.
             printf '%s\n' "/dev/shm:/opt/node-shm"
@@ -347,9 +353,12 @@ derived_edf() {
         printf 'mounts = [\n'
         mkdir -p "${SHARED_HOST_DIR}" "${GENERATED_CACHE_HOST}" 2>/dev/null || true
         printf '    "%s:%s",\n' "${SHARED_HOST_DIR}" "${SHARED_MOUNT}"
-        role_binds "${role}" | while IFS= read -r bind; do
+        # A failing producer must fail the EDF (derived_edf runs under `||`, where set -e is off).
+        role_binds "${role}" >"${tmp}.binds" || { rm -f -- "${tmp}.binds"; return 2; }
+        while IFS= read -r bind; do
             printf '    "%s",\n' "${bind}"
-        done
+        done <"${tmp}.binds"
+        rm -f -- "${tmp}.binds"
         # Node /tmp is the read-only agent's only writable scratch before the seal.
         [[ "${role}" != agent* ]] || printf '    "/tmp:/tmp",\n'
         # mkdir before naming: a missing bind source stops the container, and the JIT root is created
@@ -461,7 +470,7 @@ node_step_cores() {
 # a read-only agent also gets the runtime's rootfs_ro flag and scratch mounts. Returns 2 on missing
 # runtime, EDF, image or invalid isolation.agent_rootfs.
 container_wrap() {
-    local role="$1" ce_env="$2" image="$3" mount name known=ce
+    local role="$1" ce_env="$2" image="$3" mount name known=ce listed
     shift 3
     local -a gpu_flags=() volumes=() verb=() env_names=() binds=() rootfs=()
     CONTAINER_SRUN_ARGS=()
@@ -487,17 +496,20 @@ container_wrap() {
     [[ -n "${image}" ]] || { echo "CONTAINER_RUNTIME=${CONTAINER_RUNTIME} needs an image for ${role}" >&2; return 2; }
     [[ -z "${CONTAINER_GPU_FLAGS}" ]] || read -r -a gpu_flags <<<"${CONTAINER_GPU_FLAGS}"
     [[ -z "${SHARED_HOST_DIR:-}" ]] || volumes+=("${SHARED_HOST_DIR}:${SHARED_MOUNT:?SHARED_MOUNT}")
-    # One mount per line, as role_binds below: a path with a space stays one mount.
+    # One mount per line, as role_binds below: a path with a space stays one mount. Captured first: a process
+    # substitution would hide a failing producer.
+    listed="$(role_mounts "${role}")" || return 2
     while IFS= read -r mount; do
         [[ -z "${mount}" ]] || volumes+=("${mount}:${mount}")
-    done < <(role_mounts "${role}")
+    done <<<"${listed}"
     for mount in "$@"; do
         volumes+=("${mount}:${mount}")
     done
     # One bind per line: a path with a space stays one bind.
+    listed="$(role_binds "${role}")" || return 2
     while IFS= read -r mount; do
         [[ -z "${mount}" ]] || volumes+=("${mount}")
-    done < <(role_binds "${role}")
+    done <<<"${listed}"
     for mount in "${volumes[@]}"; do
         binds+=("${SPELL[${CONTAINER_RUNTIME}.bind]}" "${mount}")
     done

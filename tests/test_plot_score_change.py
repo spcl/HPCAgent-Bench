@@ -215,8 +215,8 @@ def test_the_family_the_marks_are_corrected_over_is_every_test_the_figure_could_
     assert list(pooled.cost_p_adjusted) == pytest.approx(both[6:], nan_ok=True)
 
 
-#: The card for a frame that carries only ``setup`` and ``packet``: ``effective`` leaves the frame unpriced, so a test
-#: about packets needs no token columns.
+#: The card for a frame about packets. Every card prices from the token components, so its rows carry
+#: :func:`spent` too.
 PACKET_ONLY = cost.resolve("effective")
 
 
@@ -275,7 +275,7 @@ def test_skills_are_read_off_the_recorded_packet_not_the_setup_name(
     """The skilled side of a pair is read from the packet a setup recorded, never from its name."""
     if via_csv:
         path = tmp_path / "observations.csv"
-        pd.DataFrame(rows).to_csv(path, index=False)
+        pd.DataFrame([{**row, **spent(1.0)} for row in rows]).to_csv(path, index=False)
         frame_all = studies.setup_rows(path, prefix="", card=PACKET_ONLY)
     else:
         frame_all = pd.DataFrame(rows)
@@ -294,10 +294,10 @@ def test_control_rows_is_exactly_the_no_packet_setup(tmp_path: pathlib.Path) -> 
     path = tmp_path / "observations.csv"
     pd.DataFrame(
         [
-            {"setup": "llr40-qwen38-c-perf-playbook-cpu", "packet": "perf-playbook-cpu"},
-            {"setup": "llr40-qwen38-c-cpf-src", "packet": "cpf-src"},
-            {"setup": "llr40-qwen38-c-lang-skills", "packet": "lang-skills"},
-            {"setup": "llr40-qwen38-c", "packet": ""},
+            {"setup": "llr40-qwen38-c-perf-playbook-cpu", "packet": "perf-playbook-cpu", **spent(1.0)},
+            {"setup": "llr40-qwen38-c-cpf-src", "packet": "cpf-src", **spent(1.0)},
+            {"setup": "llr40-qwen38-c-lang-skills", "packet": "lang-skills", **spent(1.0)},
+            {"setup": "llr40-qwen38-c", "packet": "", **spent(1.0)},
         ]
     ).to_csv(path, index=False)
 
