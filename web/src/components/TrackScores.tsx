@@ -160,7 +160,7 @@ function ParetoView({
               type="button"
               aria-pressed={trackId === t.id}
               onClick={() => setTrackId(t.id)}
-              className="border px-3 py-1 font-semibold transition"
+              className="rounded border px-3 py-1 font-semibold transition"
               style={{
                 borderColor: t.accent_hex,
                 backgroundColor: trackId === t.id ? t.accent_hex : "#ffffff",
@@ -465,7 +465,7 @@ function WaffleView({
                 setHoveredKernel(null);
                 setFocusedIndex(0);
               }}
-              className="border px-3 py-1 font-semibold transition"
+              className="rounded border px-3 py-1 font-semibold transition"
               style={{
                 borderColor: t.accent_hex,
                 backgroundColor: trackId === t.id ? t.accent_hex : "#ffffff",
@@ -610,7 +610,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
       eyebrow="Agent scores"
       title="Read speedups together with token costs"
       aside={
-        <div role="group" aria-label="Leaderboard view" className="grid w-full grid-cols-2 items-center gap-1 border border-stone-300 bg-white p-0.5 font-mono-num text-sm sm:flex sm:w-auto">
+        <div role="group" aria-label="Leaderboard view" className="segmented-control">
           {(
             [
               ["table", "Score table"],
@@ -624,9 +624,6 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
               type="button"
               aria-pressed={viewMode === mode}
               onClick={() => setViewMode(mode)}
-              className={`px-3 py-1 font-semibold transition ${
-                viewMode === mode ? "bg-accent text-white" : "text-stone-600 hover:text-ink"
-              }`}
             >
               {label}
             </button>
@@ -666,10 +663,10 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
                   type="button"
                   aria-pressed={active}
                   onClick={() => setPresetId(preset.id)}
-                  className={`font-mono-num border px-2.5 py-1.5 text-sm font-medium transition ${
+                  className={`font-mono-num rounded border px-2.5 py-1 text-xs font-medium transition ${
                     active
                       ? "border-accent bg-accent text-white"
-                      : "border-stone-300 bg-white text-stone-700 hover:border-ink"
+                      : "border-stone-300 bg-white text-stone-700 hover:border-accent hover:text-accent"
                   }`}
                 >
                   {preset.shortLabel}{" "}
@@ -681,10 +678,10 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
               type="button"
               aria-pressed={presetId === "custom"}
               onClick={() => setPresetId("custom")}
-              className={`font-mono-num border px-2.5 py-1.5 text-sm font-medium transition ${
+              className={`font-mono-num rounded border px-2.5 py-1 text-xs font-medium transition ${
                 presetId === "custom"
                   ? "border-accent bg-accent text-white"
-                  : "border-stone-300 bg-white text-stone-700 hover:border-ink"
+                  : "border-stone-300 bg-white text-stone-700 hover:border-accent hover:text-accent"
               }`}
             >
               custom
@@ -737,7 +734,7 @@ export function TrackScores({ data }: { data: LeaderboardData }) {
       )}
       {board && viewMode === "table" && (
         <div
-          className="data-scroll mt-2 overflow-x-auto border border-rule bg-white"
+          className="data-scroll mt-3 overflow-x-auto rounded border border-rule bg-white shadow-[0_1px_2px_rgb(23_33_43/4%)]"
           role="region"
           aria-label="Agent score comparison; scroll horizontally for all tracks"
           tabIndex={0}

@@ -25,7 +25,7 @@ const VERDICT_SYMBOLS: Record<Verdict, string> = {
 
 export function VerdictBadge({ ab }: { ab: AblationEntry }) {
   return (
-    <span className={`inline-block border px-2 py-0.5 font-mono-num text-[11px] ${VERDICT_STYLES[ab.verdict]}`}>
+    <span className={`inline-block rounded border px-2 py-0.5 font-mono-num text-[11px] ${VERDICT_STYLES[ab.verdict]}`}>
       <span aria-hidden="true" className="mr-1">{VERDICT_SYMBOLS[ab.verdict]}</span>
       {ab.verdict_label}
     </span>
@@ -116,7 +116,7 @@ export function AblationStudySection({ ablations, docsUrl }: { ablations: Ablati
         ) : (
           <>
           <div
-            className="data-scroll mt-2 overflow-x-auto border border-rule bg-white"
+            className="data-scroll mt-2 overflow-x-auto rounded border border-rule bg-white shadow-[0_1px_2px_rgb(23_33_43/4%)]"
             role="region"
             aria-label="Exact intervention values; scroll horizontally for all columns"
             tabIndex={0}
