@@ -114,7 +114,11 @@ class Scheduler(Strict):
     goldens: StrictBool = True
     #: A wall-clock deadline the run must end by (``YYYY-MM-DD HH:MM``); empty: none.
     deadline: StrictStr = ""
-    #: One fused job of every setup; false: one job per setup, in waves.
+    #: The one launch mode: waves (one job per setup), allocation (one launch_fused.sbatch job over every setup),
+    #: joint (fuse every setup into one setup, then submit that one job). Takes precedence over the legacy
+    #: ``fused``/``joint`` switches, which are accepted for one release and mapped to it.
+    launch: Literal["waves", "allocation", "joint"] = "allocation"
+    #: Deprecated for one release: use ``launch``. One fused job of every setup; false: one job per setup, in waves.
     fused: StrictBool = True
     prepare_time: Walltime = "06:00:00"
     prepare_min_time: Walltime = "01:00:00"
@@ -124,12 +128,20 @@ class Scheduler(Strict):
     golden_nodes: Count = 2
     #: Pack the run's episode archives in a job after it.
     pack_after: StrictBool = True
-    #: Fuse every setup into one joint setup (one judge pool, one inference server).
+    #: Deprecated for one release: use ``launch``. Fuse every setup into one joint setup (one judge pool, one server).
     joint: StrictBool = False
-    #: The joint setup's name; empty: joint-<first setup>.
+    #: The joint setup's name; empty: joint-<first setup>. No separators or ``..``: it names a folder in .rendered.
     joint_name: StrictStr = ""
     #: An env file of the most each limit may be (reservations); empty: none.
     limits_ceiling: StrictStr = ""
+    #: Launcher knobs, compiled from this file: the launcher takes no shell default for any of them.
+    fused_min_left_seconds: Count = 3600
+    fused_poll_seconds: Annotated[StrictInt, Field(ge=1)] = 30
+    fused_release_grace_seconds: Annotated[StrictInt, Field(ge=0)] = 1800
+    fused_reassign: StrictBool = False
+    fused_inbox: StrictStr = ""
+    #: The suffix of each run's note file under the launcher's logs directory.
+    fused_note_file: StrictStr = "note"
 
     check_walltimes = field_validator(
         "time", "prepare_time", "prepare_min_time", "goldens_time", "goldens_min_time", mode="before"
@@ -144,6 +156,22 @@ class Scheduler(Strict):
         if value and value not in known:
             raise ValueError(f"no system {value!r}; known: {sorted(known)}")
         return value
+
+    @field_validator("joint_name")
+    @classmethod
+    def setup_name(cls, value: str) -> str:
+        if value and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value) or ".." in value):
+            raise ValueError(f"must be a setup name (no separators or '..'), got {value!r}")
+        return value
+
+    @property
+    def launch_mode(self) -> str:
+        """The one launch mode: ``launch`` when set, else the legacy ``fused``/``joint`` switches mapped once."""
+        if "launch" in self.model_fields_set:
+            return self.launch
+        if not self.fused:
+            return "joint" if self.joint else "waves"
+        return "joint" if self.joint else "allocation"
 
 
 class Resources(Strict):

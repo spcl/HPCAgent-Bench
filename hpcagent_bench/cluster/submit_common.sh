@@ -382,51 +382,76 @@ pin_live_data_roots() {
     export RUN_ROOT="${RUN_ROOT:-${SUBMIT_REPO_DIR}/results/cluster}"
 }
 
-# submit_setup_job <env> <setup> <walltime> [dependency] [begin] [detail]
-# SUBMITTING=1 submits a read-only snapshot as services.sbatch's argument with dependency, begin, nice and hold,
-# setting SUBMITTED_JOB_ID to the job id; otherwise reports and sets it to <setup>. --no-requeue: a NODE_FAIL
-# requeue would stack duplicate rows in the same run directory.
-submit_setup_job() {
-    local env="$1" setup="$2" walltime="$3" dependency="${4:-}" begin="${5:-}" detail="${6:-}" nodes snapshot jid
-    SUBMITTED_JOB_ID=""
-    nodes=$(setup_nodes "${env}") || return 2
+# stage_setup_snapshot <env> <setup> -- the staging sequence both submission paths share: resolve the setup's
+# nodes, check its owed limits, snapshot its env and (when submitting) freeze its code tree, and find its run
+# root. Sets STAGED_ENV, STAGED_NODES, STAGED_CODE and STAGED_ROOT.
+stage_setup_snapshot() {
+    local env="$1" setup="$2"
+    STAGED_NODES="$(setup_nodes "${env}")" || return 2
     # A relaunch never raises a limit: check every launch under the run root and LIMITS_CEILING.
     "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.results.owed check-limits "${env}" \
         ${LIMITS_CEILING:+--ceiling "${LIMITS_CEILING}"} || return 2
-    if [[ "${SUBMITTING:-0}" != 1 ]]; then
-        echo "prepared ${setup} (${nodes} nodes${detail})${begin:+ begin ${begin}}${dependency:+ after ${dependency}} -- not submitted"
-        SUBMITTED_JOB_ID="${setup}"
-        return 0
+    STAGED_ENV="${env}"
+    STAGED_CODE=""
+    if [[ "${SUBMITTING:-0}" == 1 ]]; then
+        # Absolute: the job reads it from a frozen tree, whose experiments/ holds none of the generated files.
+        STAGED_ENV="$(snapshot_env "${env}" "${setup}" "${PWD}/.rendered")" || return 2
+        STAGED_CODE="$(job_code_tree "${HPCAGENT_BENCH_REPO:?the checkout to submit from}" "${STAGED_ENV}")" || return 2
     fi
-    submit_options || return 2
-    # Turn a reservation-avoiding walltime into --begin; time itself is never shortened.
+    STAGED_ROOT="$(run_root_of "${STAGED_ENV}")" || return 2
+}
+
+# submit_slurm_job <job-name> <label> <log-prefix> <script> <walltime> <dependency> <begin> <nodes> [script args...]
+# The one sbatch sequence of an agent job and the fused launcher: fit the walltime, build the options from
+# SUBMIT_OPTIONS, pin a frozen code tree when SUBMIT_CODE_TREE names one, and set SUBMITTED_JOB_ID. SUBMIT_NOTE
+# is the caller's tail of the "submitted ..." line. --no-requeue: a NODE_FAIL requeue would stack duplicate rows.
+submit_slurm_job() {
+    local name="$1" label="$2" log_prefix="$3" script="$4" walltime="$5" dependency="$6" begin="$7" nodes="$8"
+    shift 8
+    local jid
     fit_walltime "${walltime}" "${walltime}" "${begin}" || return 2
-    [[ -z "${FIT_BEGIN}" ]] || { echo "${setup}: ${walltime} does not fit before the next reservation: begins ${FIT_BEGIN}"; begin="${FIT_BEGIN}"; }
-    # Absolute: the job reads it from a frozen tree, whose experiments/ holds none of the generated files.
-    snapshot=$(snapshot_env "${env}" "${setup}" "${PWD}/.rendered") || return 2
-    local code live="${HPCAGENT_BENCH_REPO:?the checkout to submit from}"
-    code=$(job_code_tree "${live}" "${snapshot}") || return 2
-    local logs="${HPCAGENT_BENCH_SCRATCH}/logs"
-    mkdir -p -- "${logs}"
-    local -a args=(--parsable --no-requeue --nodes="${nodes}" --time="${walltime}" --job-name="${setup}"
-        --output="${logs}/services-%j.out" --error="${logs}/services-%j.err"
+    [[ -z "${FIT_BEGIN}" ]] || { echo "${name}: ${walltime} does not fit before the next reservation: begins ${FIT_BEGIN}"; begin="${FIT_BEGIN}"; }
+    local logs="${SUBMIT_LOG_DIR:-${HPCAGENT_BENCH_SCRATCH}/logs}"
+    mkdir -p -- "${logs}" || return 2
+    local -a args=(--parsable --no-requeue ${nodes:+--nodes="${nodes}"} --time="${walltime}" --job-name="${name}"
+        --output="${logs}/${log_prefix}-%j.out" --error="${logs}/${log_prefix}-%j.err"
         --nice="${NICE:-${HPCAGENT_BENCH_NICE:-0}}" "${SUBMIT_OPTIONS[@]}")
     [[ -z "${dependency}" ]] || args+=(--dependency="${dependency}")
     [[ -z "${begin}" ]] || args+=(--begin="${begin}")
     [[ "${HOLD:-0}" != 1 ]] || args+=(--hold)
     # CLUSTER_SCRIPT_DIR: under sbatch BASH_SOURCE is a spooled copy, so the job finds run_cluster.sh through this.
+    if [[ -n "${SUBMIT_CODE_TREE:-}" ]]; then
+        script="${SUBMIT_CODE_TREE}/hpcagent_bench/cluster/${script##*/}"
+    fi
     jid=$(export CLUSTER_SCRIPT_DIR="${CLUSTER_DIR}"
-        if [[ -n "${code}" ]]; then
-            pin_live_data_roots "${live}" "${code}"
-            CLUSTER_SCRIPT_DIR="${code}/hpcagent_bench/cluster"
+        if [[ -n "${SUBMIT_CODE_TREE:-}" ]]; then
+            pin_live_data_roots "${HPCAGENT_BENCH_REPO:?the checkout to submit from}" "${SUBMIT_CODE_TREE}"
+            CLUSTER_SCRIPT_DIR="${SUBMIT_CODE_TREE}/hpcagent_bench/cluster"
         fi
-        sbatch_retry "${args[@]}" "${CLUSTER_SCRIPT_DIR}/services.sbatch" "${snapshot}") || return 2
+        sbatch_retry "${args[@]}" "${script}" "$@") || return 2
     # --parsable prints <id> or <id>;<cluster>; dependencies name the id alone.
     SUBMITTED_JOB_ID="${jid%%;*}"
-    echo "submitted ${setup} -> ${jid} (${nodes} nodes${detail}) env ${snapshot}"
-    local root
-    root=$(run_root_of "${snapshot}") || return 2
-    submit_pack_job "${SUBMITTED_JOB_ID}" "${root}/${SUBMITTED_JOB_ID}" || return 2
+    echo "submitted ${label} -> ${jid}${SUBMIT_NOTE:-}"
+}
+
+# submit_setup_job <env> <setup> <walltime> [dependency] [begin] [detail]
+# SUBMITTING=1 submits a read-only snapshot as services.sbatch's argument; otherwise reports and sets
+# SUBMITTED_JOB_ID to <setup>.
+submit_setup_job() {
+    local env="$1" setup="$2" walltime="$3" dependency="${4:-}" begin="${5:-}" detail="${6:-}"
+    SUBMITTED_JOB_ID=""
+    stage_setup_snapshot "${env}" "${setup}" || return 2
+    if [[ "${SUBMITTING:-0}" != 1 ]]; then
+        echo "prepared ${setup} (${STAGED_NODES} nodes${detail})${begin:+ begin ${begin}}${dependency:+ after ${dependency}} -- not submitted"
+        SUBMITTED_JOB_ID="${setup}"
+        return 0
+    fi
+    submit_options || return 2
+    SUBMIT_CODE_TREE="${STAGED_CODE}"
+    SUBMIT_NOTE=" (${STAGED_NODES} nodes${detail}) env ${STAGED_ENV}"
+    submit_slurm_job "${setup}" "${setup}" services "${CLUSTER_DIR}/services.sbatch" "${walltime}" \
+        "${dependency}" "${begin}" "${STAGED_NODES}" "${STAGED_ENV}" || return 2
+    submit_pack_job "${SUBMITTED_JOB_ID}" "${STAGED_ROOT}/${SUBMITTED_JOB_ID}" || return 2
 }
 
 #: The walltime of a pack job.
@@ -463,26 +488,32 @@ submit_pack_job() {
 plan_fused() {
     local max="$1" index env setup nodes code words root hours plan key value
     local live="${HPCAGENT_BENCH_REPO:?the checkout to submit from}" dir rows=""
-    dir="${PWD}/.rendered/fused-${EXPERIMENT:-run}-$(date -u +%Y%m%dT%H%M%SZ)"
+    mkdir -p -- "${PWD}/.rendered"
+    # Two submits in the same second must not write one another's instances file.
+    dir="$(mktemp -d "${PWD}/.rendered/fused-${EXPERIMENT:-run}-XXXXXX")" || return 2
     FUSED_INSTANCES="${dir}/instances" FUSED_ROOTS=() FUSED_CODE=""
-    mkdir -p -- "${dir}"
     for index in "${!WAVE_ENVS[@]}"; do
-        env="${WAVE_ENVS[index]}" setup="${WAVE_SETUPS[index]}" code="" words=""
-        nodes=$(setup_nodes "${env}") || return 2
-        "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.results.owed check-limits "${env}" \
-            ${LIMITS_CEILING:+--ceiling "${LIMITS_CEILING}"} || return 2
-        if [[ "${SUBMITTING:-0}" == 1 ]]; then
-            env=$(snapshot_env "${env}" "${setup}" "${PWD}/.rendered") || return 2
-            code=$(job_code_tree "${live}" "${env}") || return 2
+        env="${WAVE_ENVS[index]}" setup="${WAVE_SETUPS[index]}" words=""
+        stage_setup_snapshot "${env}" "${setup}" || return 2
+        if [[ -n "${STAGED_CODE}" ]]; then
+            # Every line runs the same frozen tree: the last line's tree must not silently choose the launcher's.
+            if [[ -n "${FUSED_CODE}" && "${FUSED_CODE}" != "${STAGED_CODE}" ]]; then
+                echo "plan_fused: setups ${setup} and an earlier line have different code trees (${STAGED_CODE}, ${FUSED_CODE})" >&2
+                return 2
+            fi
+            words="KIND=setup HPCAGENT_BENCH_HOST_PYTHON=${STAGED_CODE}/.venv/bin/python"
+            FUSED_CODE="${STAGED_CODE}"
+        else
+            words="KIND=setup"
         fi
-        [[ -z "${code}" ]] || { words="HPCAGENT_BENCH_HOST_PYTHON=${code}/.venv/bin/python" FUSED_CODE="${code}"; }
-        root=$(run_root_of "${env}") || return 2
-        [[ " ${FUSED_ROOTS[*]} " == *" ${root} "* ]] || FUSED_ROOTS+=("${root}")
-        rows+="${setup}"$'\t'"${nodes}"$'\t'"${WAVE_WALLTIMES[index]}"$'\t'"${code:-${live}}"$'\t'"${words}"$'\t'"$(realpath -- "${env}")"$'\n'
+        [[ " ${FUSED_ROOTS[*]} " == *" ${STAGED_ROOT} "* ]] || FUSED_ROOTS+=("${STAGED_ROOT}")
+        rows+="${setup}"$'\t'"${STAGED_NODES}"$'\t'"${WAVE_WALLTIMES[index]}"$'\t'"${STAGED_CODE:-${live}}"$'\t'"${words}"$'\t'"$(realpath -- "${STAGED_ENV}")"$'\n'
     done
     hours=$(job_options --print max_time_hours) || return 2
+    [[ -n "${hours}" ]] || echo "plan_fused: WARNING: the system sets no max_time_hours: the allocation is uncapped" >&2
     plan=$(printf '%s' "${rows}" | "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.cluster.fused_plan \
-        "${FUSED_INSTANCES}" ${max:+--max-nodes "${max}"} ${hours:+--max-hours "${hours}"}) || return 2
+        "${FUSED_INSTANCES}" ${max:+--max-nodes "${max}"} ${hours:+--max-hours "${hours}"} \
+        --min-left "${FUSED_MIN_LEFT_SECONDS:?scheduler.fused_min_left_seconds}") || return 2
     while IFS='=' read -r key value; do
         case "${key}" in nodes) FUSED_NODE_COUNT="${value}" ;; time) FUSED_TIME="${value}" ;; esac
     done <<<"${plan}"
@@ -492,33 +523,22 @@ plan_fused() {
 # submit_fused <dep-ids> <begin> [prep-ids] -- SUBMITTING=1 submits launch_fused.sbatch FUSED_INSTANCES with
 # afterany dependencies on <dep-ids> and <prep-ids>, then one pack job of its runs; a dry run reports.
 submit_fused() {
-    local dependency begin="$2" jid
+    local dependency begin="$2"
     dependency=$(job_dependency "$1" "${3:-}")
     if [[ "${SUBMITTING:-0}" != 1 ]]; then
         echo "prepared fused job (${FUSED_NODE_COUNT} nodes, ${FUSED_TIME})${begin:+ begin ${begin}}${dependency:+ after ${dependency}} -- not submitted"
         return 0
     fi
     submit_options || return 2
-    fit_walltime "${FUSED_TIME}" "${FUSED_TIME}" "${begin}" || return 2
-    [[ -z "${FIT_BEGIN}" ]] || { echo "fused: ${FUSED_TIME} does not fit before the next reservation: begins ${FIT_BEGIN}"; begin="${FIT_BEGIN}"; }
-    local logs="${FUSED_INSTANCES%/*}/logs"
-    mkdir -p -- "${logs}"
-    local -a args=(--parsable --nodes="${FUSED_NODE_COUNT}" --time="${FUSED_TIME}" --job-name="fused-${EXPERIMENT:-run}"
-        --output="${logs}/launcher-%j.out" --error="${logs}/launcher-%j.err"
-        --nice="${NICE:-${HPCAGENT_BENCH_NICE:-0}}" "${SUBMIT_OPTIONS[@]}")
-    [[ -z "${dependency}" ]] || args+=(--dependency="${dependency}")
-    [[ -z "${begin}" ]] || args+=(--begin="${begin}")
-    [[ "${HOLD:-0}" != 1 ]] || args+=(--hold)
     # The data roots stay on the live checkout (pin_live_data_roots); each line names its own tree and interpreter.
-    jid=$(launcher="${CLUSTER_DIR}/launch_fused.sbatch"
-        if [[ -n "${FUSED_CODE}" ]]; then
-            pin_live_data_roots "${HPCAGENT_BENCH_REPO}" "${FUSED_CODE}"
-            launcher="${FUSED_CODE}/hpcagent_bench/cluster/launch_fused.sbatch"
-        fi
-        sbatch_retry "${args[@]}" "${launcher}" "${FUSED_INSTANCES}") || return 2
-    jid="${jid%%;*}"
-    echo "submitted fused job -> ${jid} (${FUSED_NODE_COUNT} nodes, ${FUSED_TIME}) lines ${FUSED_INSTANCES}"
-    submit_pack_job "${jid}" --job "${jid}" "${FUSED_ROOTS[@]}" || return 2
+    local launcher="${CLUSTER_DIR}/launch_fused.sbatch"
+    if [[ -n "${FUSED_CODE}" ]]; then launcher="${FUSED_CODE}/hpcagent_bench/cluster/launch_fused.sbatch"; fi
+    SUBMIT_CODE_TREE="${FUSED_CODE}"
+    SUBMIT_LOG_DIR="${FUSED_INSTANCES%/*}/logs"
+    SUBMIT_NOTE=" (${FUSED_NODE_COUNT} nodes, ${FUSED_TIME}) lines ${FUSED_INSTANCES}"
+    submit_slurm_job "fused-${EXPERIMENT:-run}" "fused job" launcher "${launcher}" "${FUSED_TIME}" \
+        "${dependency}" "${begin}" "${FUSED_NODE_COUNT}" "${FUSED_INSTANCES}" || return 2
+    submit_pack_job "${SUBMITTED_JOB_ID}" --job "${SUBMITTED_JOB_ID}" "${FUSED_ROOTS[@]}" || return 2
 }
 
 # plan_waves <max-nodes> <nodes>... -- set WAVE_NUMBERS (1-based) greedily packing counts under <max-nodes>;
