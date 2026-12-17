@@ -59,6 +59,7 @@ __all__ = [
     "shell_declarations",
     "template",
     "write_agent_run",
+    "write_agent_values",
     "write_run",
     "write_values",
 ]
@@ -623,12 +624,7 @@ def freeze(resolved: pathlib.Path, out: pathlib.Path, base: pathlib.Path | None 
 def write_values(resolved: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
     """Freeze ``out`` (read-only): the keys a resolved launch env sets (:func:`resolved_values`) as one JSON object,
     what a fused setup lays over the run file of the process that serves it. Returns ``out``."""
-    values = resolved_values(resolved)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.unlink(missing_ok=True)
-    out.write_text(json.dumps(values, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    out.chmod(0o444)
-    return out
+    return write_frozen(out, resolved_values(resolved))
 
 
 def write_run(path: pathlib.Path, tree: Mapping[str, Any]) -> pathlib.Path:
@@ -678,10 +674,21 @@ def shell_declarations(run: pathlib.Path | None) -> str:
 def write_agent_run(run: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
     """Freeze ``out`` (read-only): run file ``run`` cut to the keys the agent side reads
     (:data:`hpcagent_agent.run_config.AGENT_KEYS`), an agent step's run file. Returns ``out``."""
-    tree = run_config.agent_tree(run_config.config_tree(run))
+    return write_frozen(out, {"config": run_config.agent_tree(run_config.config_tree(run))})
+
+
+def write_agent_values(values: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
+    """Freeze ``out`` (read-only): a fused setup's config keys (:func:`write_values`) cut to
+    :data:`hpcagent_agent.run_config.AGENT_KEYS`, what an agent step lays over its run file. Returns ``out``."""
+    setup = json.loads(values.read_text(encoding="utf-8"))
+    return write_frozen(out, {dotted: item for dotted, item in setup.items() if dotted in run_config.AGENT_KEYS})
+
+
+def write_frozen(out: pathlib.Path, document: Mapping[str, object]) -> pathlib.Path:
+    """Write ``document`` to ``out`` as JSON, read-only, replacing an earlier file. Returns ``out``."""
     out.parent.mkdir(parents=True, exist_ok=True)
     out.unlink(missing_ok=True)
-    out.write_text(json.dumps({"config": tree}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    out.write_text(json.dumps(document, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     out.chmod(0o444)
     return out
 
@@ -701,6 +708,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("names", help="the shell name of every config key, one per line")
     agent = sub.add_parser("agent", help="freeze a run file cut to the keys the agent side reads and print its path")
     agent.add_argument("--out", type=pathlib.Path, required=True)
+    agent.add_argument("--values", action="store_true", help="the file is a fused setup's keys, not a run file")
     agent.add_argument("run", type=pathlib.Path)
     frozen = sub.add_parser("freeze", help="freeze a resolved launch env into a run file and print its path")
     frozen.add_argument("--out", type=pathlib.Path, required=True)
@@ -722,7 +730,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "agent":
         try:
-            print(write_agent_run(args.run, args.out))
+            print((write_agent_values if args.values else write_agent_run)(args.run, args.out))
         except run_config.RunFileError as exc:
             print(f"run file: {exc}", file=sys.stderr)
             return 2

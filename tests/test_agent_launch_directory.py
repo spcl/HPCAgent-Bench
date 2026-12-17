@@ -99,8 +99,9 @@ def test_restaging_the_same_job_replaces_the_launch_directory(tmp_path: pathlib.
     (scripts / PROBLEMS).write_text("{}\n")
     run_dir = tmp_path / "run"
     (run_dir / "setups").mkdir(parents=True)
-    for name in ("a.resolved", "a.env", "a.jsonl", "a.config.json"):
+    for name in ("a.resolved", "a.env", "a.jsonl"):
         (run_dir / "setups" / name).write_text(f"{name}\n")
+    (run_dir / "setups" / "a.config.json").write_text("{}\n")
     launch = tmp_path / "runs" / ".agent-launch" / "7"
     script = "\n".join(
         [
@@ -211,8 +212,9 @@ def test_a_fused_waves_setups_are_staged_beside_the_env(tmp_path: pathlib.Path) 
     run_dir = tmp_path / "run"
     setups = run_dir / "setups"
     setups.mkdir(parents=True)
-    for suffix in (".resolved", ".env", ".jsonl", ".keys", ".config.json", ".run.json"):
+    for suffix in (".resolved", ".env", ".jsonl", ".keys", ".run.json"):
         (setups / f"setup-c{suffix}").write_text("x\n")
+    (setups / "setup-c.config.json").write_text(json.dumps({"record.model": "m", "record.db_path": "/judge.db"}))
     env_file = tmp_path / "job.env"
     env_file.write_text("SETUP=owed-w1\n")
     (tmp_path / PROBLEMS).write_text("{}\n")
@@ -232,6 +234,8 @@ def test_a_fused_waves_setups_are_staged_beside_the_env(tmp_path: pathlib.Path) 
         "setup-c.jsonl",
         "setup-c.resolved",
     ]
+    # Cut like the agent's run file: the judge reads the full keys from RUN_DIR/setups.
+    assert json.loads((launch / "setups" / "setup-c.config.json").read_text()) == {"record.model": "m"}
 
 
 def test_an_agent_step_gets_the_agent_keys_alone(tmp_path: pathlib.Path, run_config: RunFileWriter) -> None:

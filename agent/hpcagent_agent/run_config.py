@@ -22,7 +22,6 @@ __all__ = [
     "config_tree",
     "declarations",
     "derive",
-    "holds",
     "key_value",
     "main",
     "run_path",
@@ -106,15 +105,6 @@ def key_value(tree: Mapping[str, object], dotted: str) -> object:
             raise RunFileError(f"run file config names no config key {dotted!r}")
         node = node[part]
     return node
-
-
-def holds(tree: Mapping[str, object], dotted: str) -> bool:
-    """Whether ``tree`` (a run file's ``config``) holds key ``dotted``."""
-    try:
-        key_value(tree, dotted)
-    except RunFileError:
-        return False
-    return True
 
 
 def agent_tree(tree: Mapping[str, object]) -> dict[str, dict[str, object]]:

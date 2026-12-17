@@ -171,7 +171,12 @@ def test_each_fused_setup_resolves_its_own_keys_and_nothing_of_another(
         assert values["record.model"] == SETUPS[setup]["HPCAGENT_BENCH_RECORD_MODEL"]
         assert values["agent.effort"] == "high"
         assert values["limits.cores"] == (16 if setup == "s-claude-c" else 8)
-    # An LLM agent's node run file holds the agent keys alone: a setup's other keys stay with the judge.
+    # An LLM agent's node run file and setup keys hold the agent keys alone: a setup's other keys stay with the judge.
+    agent_dir = tmp_path / "agent-setups"
+    for setup in SETUPS:
+        name = f"{setup}{fused.SETUP_CONFIG_SUFFIX}"
+        run_file.write_agent_values(fused_dir / name, agent_dir / name)
+    monkeypatch.setenv(fused.SETUPS_DIR_ENV, str(agent_dir))
     monkeypatch.setenv(config.RUN_ENV, str(run_file.write_agent_run(node_run, tmp_path / "agent.json")))
     monkeypatch.setenv("RUN_DIR", str(tmp_path / "agent-run"))
     for setup in SETUPS:
