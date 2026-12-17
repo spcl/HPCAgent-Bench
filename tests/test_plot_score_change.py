@@ -273,6 +273,9 @@ def test_skills_are_read_off_the_recorded_packet_not_the_setup_name(
     absent: list[str],
 ) -> None:
     """The skilled side of a pair is read from the packet a setup recorded, never from its name."""
+    # These rows are about packet spellings, not cost: still give them priced components, since cost.priced now
+    # refuses a card whose component columns are absent rather than silently keeping a stale token column.
+    rows = [{**row, **spent(0.0)} for row in rows]
     if via_csv:
         path = tmp_path / "observations.csv"
         pd.DataFrame(rows).to_csv(path, index=False)
@@ -292,14 +295,13 @@ def test_control_rows_is_exactly_the_no_packet_setup(tmp_path: pathlib.Path) -> 
     """``control_rows`` needs no treatment list at all: the control is exactly the canonical empty packet, whatever
     treatments an experiment happens to run."""
     path = tmp_path / "observations.csv"
-    pd.DataFrame(
-        [
-            {"setup": "llr40-qwen38-c-perf-playbook-cpu", "packet": "perf-playbook-cpu"},
-            {"setup": "llr40-qwen38-c-cpf-src", "packet": "cpf-src"},
-            {"setup": "llr40-qwen38-c-lang-skills", "packet": "lang-skills"},
-            {"setup": "llr40-qwen38-c", "packet": ""},
-        ]
-    ).to_csv(path, index=False)
+    rows = [
+        {"setup": "llr40-qwen38-c-perf-playbook-cpu", "packet": "perf-playbook-cpu"},
+        {"setup": "llr40-qwen38-c-cpf-src", "packet": "cpf-src"},
+        {"setup": "llr40-qwen38-c-lang-skills", "packet": "lang-skills"},
+        {"setup": "llr40-qwen38-c", "packet": ""},
+    ]
+    pd.DataFrame([{**row, **spent(0.0)} for row in rows]).to_csv(path, index=False)
 
     frame_all = studies.setup_rows(path, prefix="", card=PACKET_ONLY)
     control = plot.control_rows(frame_all)

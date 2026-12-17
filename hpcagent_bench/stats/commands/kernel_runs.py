@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Every run (slot) of a designed repeat per kernel and model, the conditions it ran under stacked side by side
 (:func:`hpcagent_bench.stats.figures.kernel_runs.kernel_runs_figure`): speedup and token cost per run as dots
-over a box (or ``--style violin``), and solved/graded runs. A condition is a served temperature (``t0``,
+of their solved runs, and solved/graded runs. A condition is a served temperature (``t0``,
 ``t1.5``), a skill packet, or ``default``; ``--conditions`` picks and orders the groups, all by default.
 Writes the PDF, a PNG beside it and the CSV of every run drawn; ``--table`` also writes the per-cell
 reliability statistics (:mod:`hpcagent_bench.stats.reliability`).
@@ -23,7 +23,7 @@ import pathlib
 
 from hpcagent_bench import tags
 from hpcagent_bench.results import studies
-from hpcagent_bench.stats import choices, cost, labels, population, population_answers, reliability
+from hpcagent_bench.stats import choices, cost, distribution, labels, population, population_answers, reliability, theme
 from hpcagent_bench.stats.figures import kernel_runs, per_kernel
 
 __all__ = [
@@ -45,13 +45,9 @@ class Options:
     setups: str = ""
     conditions: tuple[str, ...] = ()
     allow_owed: bool = False
-    style: kernel_runs.Mode = kernel_runs.Mode.BOX
     title: str = ""
-    width: float | None = None
     out: pathlib.Path | None = None
     table: pathlib.Path | None = None
-    cost_model: str = cost.DEFAULT_COST_MODEL
-    cost_models: pathlib.Path | None = None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -70,20 +66,9 @@ def build_parser() -> argparse.ArgumentParser:
         "(e.g. t0,default); all when unset",
     )
     parser.add_argument("--allow-owed", action="store_true", help="draw owed runs (final grade or rerun) as '?'")
-    choices.add_argument(
-        parser, "--style", kernel_runs.Mode, kernel_runs.Mode.BOX,
-        "box: median, quartiles, whiskers to min/max; violin: run density and the median's bootstrap interval",
-    )  # fmt: skip
     parser.add_argument("--title", default="")
-    parser.add_argument(
-        "--width",
-        type=float,
-        default=None,
-        help="print width in inches; default one ACM column (square) for up to two conditions, else text width",
-    )
     parser.add_argument("--out", type=pathlib.Path, required=True, help="figure .pdf (a .png and .csv beside it)")
     parser.add_argument("--table", type=pathlib.Path, default=None, help="per-cell reliability statistics .csv")
-    cost.add_arguments(parser)
     return parser
 
 
@@ -93,7 +78,9 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
     if options.observations is None or options.out is None:
         raise SystemExit("pass the observations db and --out")
     out = options.out
-    card = cost.resolve(options.cost_model, options.cost_models)
+    # The one config resolution for this figure: card, body and type are config-owned, never flags.
+    card = theme.cost_card()
+    mark = distribution.Body(theme.plotting().defaults.body)
     frame = population.select_setups(
         studies.read_observations(options.observations), options.experiment, options.setups
     )
@@ -108,12 +95,11 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
         fig = kernel_runs.kernel_runs_figure(
             runs,
             kernels,
-            options.title,
-            options.width,
-            options.allow_owed,
-            labels.cost_axis_label(card),
-            options.style,
-            options.conditions,
+            title=options.title,
+            allow_owed=options.allow_owed,
+            cost_label=labels.cost_axis_label(card),
+            conditions=options.conditions,
+            mark=mark,
         )
         table = reliability.reliability_table(reliability.cell_reliability(runs)) if options.table else None
     except reliability.OwedRunsError as refused:

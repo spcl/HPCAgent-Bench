@@ -6,22 +6,20 @@ The x axis holds one group per CONDITION (:func:`condition_of`: a served tempera
 packet, or the default), dashed rules between them and the condition named above, and in each group one
 column per kernel; one condition is one group and no rule. In a column the models sit side by side in
 their colours.
-The three rows of the efficacy dot row (:mod:`hpcagent_bench.stats.figures.efficacy`: its labels, its row
-heights, print type) share that axis:
 
-- speedup: the final-grade speedup of every run as a dot, solved filled and unsolved hollow and crossed at
-  1x (the per-kernel figure's convention), with the box over the graded runs;
-- token cost: every run's tokens as a dot with its box, priced by the caller;
-- solved: solved over graded runs per cell, a census mark with ``solved/graded`` beside it.
+The rows are chosen by ``measures=`` (:data:`MEASURES`). The speed-up row is a SOLVED-ONLY distribution
+(:mod:`hpcagent_bench.stats.solved`): a failure is absent, never entered at 1x, and the geomean of the
+solved runs carries a log-t interval marker. The solved-rate row is the shared percent row
+(:mod:`hpcagent_bench.stats.rate_row`). A numbers strip below names each cell's solved/graded count, mean
+cost and σ_ln of the solved speed-ups; a cell with nothing solved says so explicitly.
 
 The condition comes from the setup name: ``temperature3-<model>-c-t<T>`` served temperature ``T`` (condition
 ``t<T>``), ``llr40-<model>-c-cpf-cpu`` ran packet ``cpf-cpu``, and a setup with neither ran the default
-(condition ``""``: the model's own temperature, :data:`DEFAULT_TEMPERATURE`, and no packet).
+(condition ``""``, :data:`DEFAULT_TEMPERATURE`, no packet).
 
     fig = kernel_runs_figure(runs, kernels, conditions=parse_conditions("t0,default"))
 """
 
-import enum
 import math
 import re
 import statistics
@@ -34,83 +32,77 @@ import matplotlib.figure
 import matplotlib.lines
 import matplotlib.patches
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
-from hpcagent_agent.coded import Coded
+from scipy.stats import t as student_t  # pyright: ignore[reportMissingTypeStubs]
 
 from hpcagent_bench import study_tags
-from hpcagent_bench.stats import labels, palette, population, population_answers, reliability, summary
+from hpcagent_bench.stats import (
+    annotations,
+    distribution,
+    labels,
+    palette,
+    population,
+    population_answers,
+    rate_row,
+    reliability,
+    solved,
+    summary,
+    theme,
+)
 from hpcagent_bench.stats import style as plotstyle
-from hpcagent_bench.stats.figures import efficacy, marks
 from hpcagent_bench.stats.figures import per_kernel as pk
 
 __all__ = [
     "DEFAULT_TEMPERATURE",
+    "MEASURES",
     "TEMPERATURE_SUFFIX",
-    "Mode",
+    "cell_width",
     "column_key",
     "condition_label",
     "condition_of",
     "kernel_runs_figure",
+    "key_entries",
+    "log_t_interval",
     "order_conditions",
     "parse_conditions",
     "run_costs",
-    "run_mark",
     "select_conditions",
+    "solved_cells",
     "temperature_label",
     "temperature_of",
 ]
 
-
-class Mode(Coded):
-    """How a cell's runs are summarized under their dots (``--style``): a box, or a violin of their density with the
-    median's 95% bootstrap interval."""
-
-    BOX = enum.auto()
-    VIOLIN = enum.auto()
-
-
 #: ``-t<T>`` closing a setup name: the temperature the job served.
 TEMPERATURE_SUFFIX: re.Pattern[str] = re.compile(r"-t(?P<value>\d+(?:\.\d+)?)$")
-#: What a setup without the suffix served: the model's ``generation_config.json`` value (1.0 for every
-#: model temperature3 runs; the job logs it).
+#: What a setup without the suffix served: the model's own temperature (1.0 for the temperature3 runs).
 DEFAULT_TEMPERATURE: float = 1.0
-#: The rows top to bottom, as the efficacy dot row names them.
-MEASURES: tuple[labels.Measure, ...] = (labels.Measure.SPEEDUP, labels.Measure.COST, labels.Measure.SUCCESS)
-#: How far apart a column's outermost two models sit, in columns: close, so one column reads as one group,
-#: and the share of a model's step its box (or violin) takes, so neighbours never touch.
+#: The rows top to bottom, as the labels module names them.
+MEASURES: tuple[labels.Measure, ...] = labels.MEASURES
+#: How far apart a column's outermost two models sit, in columns, and each body's share of a model's step.
 DODGE_SPAN: float = 0.34
 BOX_STEP_SHARE: float = 0.6
 VIOLIN_STEP_SHARE: float = 0.9
-#: A run dot's and a solved-share mark's diameter in points: twenty runs share one narrow box at print size.
+POINT_STEP_SHARE: float = 0.4
+#: A run dot's diameter in points.
 RUN_MARK_PT: float = 1.6
-RATE_MARK_PT: float = 3.0
-#: The solved row's axis in percent, and above which a cell's count is printed under its mark.
-RATE_TICKS: tuple[float, ...] = (0.0, 50.0, 100.0)
-RATE_HEADROOM: float = 8.0
-COUNT_BELOW: float = 50.0
-#: Key entries for an unsolved run and for a run still owed its final grade.
-UNSOLVED_LABEL: str = "Unsolved Run (at 1x)"
-#: The box: every run is drawn, so its whiskers reach the extremes rather than a Tukey fence.
-BOX_LABEL: str = "Box: Median and Quartiles of the Graded Runs, Whiskers to Min and Max"
-WHISKERS: tuple[float, float] = (0.0, 100.0)
-#: The square one-column figure's shorter key entries and group titles (``T = 0``).
-COMPACT_BOX_LABEL: str = "Box: Median, Quartiles, Min to Max"
-COMPACT_VIOLIN_LABEL: str = "Violin: Run Density"
-#: The violin mode's key entries, how many lightness steps darker than its model the interval is drawn,
-#: and its line weights (interval, median tick) in points.
-VIOLIN_LABEL: str = "Violin: Density of the Graded Runs"
-CI_LABEL: str = f"Median with {summary.DEFAULT_CONFIDENCE:.0%} Bootstrap Interval"
+#: Key entries: the body and the geomean's interval, plus what a pending cell says.
+BODY_LABEL: dict[distribution.Body, str] = {
+    distribution.Body.POINT: "Point: Solved Runs' Geomean",
+    distribution.Body.BOX: "Box: Solved Runs' Median and Quartiles",
+    distribution.Body.VIOLIN: "Violin: Solved Runs' Density",
+}
+PENDING_LABEL: str = "Pending: No Solved Run"
 CI_DARKEN: int = 2
-CI_LINE_WIDTH: float = 1.8
-MEDIAN_LINE_WIDTH: float = 1.2
 #: The kernel names under the columns: horizontal, folded at this width onto at most :data:`NAME_LINES`.
 NAME_WRAP: int = 10
 NAME_LINES: int = 3
-OWED_LABEL: str = "Not Final-Graded Yet"
 #: The column key's separator between the condition and the kernel.
 KEY_SEP: str = "|"
 #: Up to this many condition groups the figure is one ACM column wide and square.
 SQUARE_GROUPS: int = 2
+#: How the numbers strip spells a cell with no measurement.
+NO_MEASUREMENT: str = "NaN"
 
 
 #: How ``--conditions`` spells the default condition (no temperature suffix, no packet).
@@ -148,8 +140,7 @@ def temperature_label(value: float, defaults: bool, compact: bool = False) -> st
 
 def condition_label(condition: str, temperatures: bool, compact: bool = False) -> str:
     """A group's title: ``Temperature = 0`` (``T = 0`` when ``compact``) for a temperature; the default as
-    ``Temperature = 1 (Default)`` when ``temperatures`` (the figure compares temperatures), else as the
-    packet control; a packet by its display name."""
+    ``Temperature = 1 (Default)`` when ``temperatures``, else as the packet control; a packet by its name."""
     if is_temperature(condition):
         return temperature_label(condition_temperature(condition), False, compact)
     if condition == "" and temperatures:
@@ -163,8 +154,6 @@ def order_conditions(conditions: Sequence[str]) -> list[str]:
     packet_rank = {key: rank for rank, key in enumerate(study_tags.order("packets"))}
 
     def key(condition: str) -> tuple[int, float, str]:
-        # The condition itself breaks ties -- the default against an explicit t1 at the same value,
-        # two unregistered packets -- else their order is left to the hash-seeded set iteration.
         if is_temperature(condition) or (condition == "" and temperatures):
             return 0, condition_temperature(condition), condition
         return 1, float(packet_rank.get(condition, len(packet_rank))), condition
@@ -193,8 +182,8 @@ def kernel_of_key(key: str) -> str:
 
 
 def run_costs(frame: pd.DataFrame, runs: pd.DataFrame) -> pd.DataFrame:
-    """``runs`` (:func:`population_answers.designed_runs`) with each run's ``tokens``: its episode row's total
-    (:func:`population_answers.episode_tokens`), already priced by the caller; NaN where none was recorded."""
+    """``runs`` (:func:`population_answers.designed_runs`) with each run's ``tokens``: its episode row's total,
+    already priced by the caller; NaN where none was recorded."""
     tokens = population_answers.episode_tokens(frame).loc[:, [*population.EPISODE_KEY, "tokens"]]
     return runs.merge(tokens, on=list(population.EPISODE_KEY), how="left")
 
@@ -235,31 +224,75 @@ def model_series(
     return tuple(score), tuple(cost)
 
 
+def type_scale() -> plotstyle.TypeScale:
+    """The print type scale whose sizes come from ``plotting.type`` for the kernel-runs family."""
+    tier = theme.tier("kernel_runs")
+    return plotstyle.TypeScale(
+        tick_pt=tier.tick_pt,
+        label_pt=tier.label_pt,
+        title_pt=tier.title_pt,
+        legend_pt=tier.legend_pt,
+        annotation_pt=tier.tick_pt,
+        line_width=plotstyle.PRINT_SCALE.line_width,
+        marker_size=plotstyle.PRINT_SCALE.marker_size,
+    )
+
+
 def kernel_name(kernel: str) -> str:
     """The kernel's short manifest name folded onto at most :data:`NAME_LINES` horizontal lines."""
     name = study_tags.kernel_short_display_name(kernel)
     return "\n".join(textwrap.wrap(name, NAME_WRAP, max_lines=NAME_LINES, placeholder="."))
 
 
-def cell_width(n_series: int, mode: "Mode") -> float:
-    """One model's box or violin width: its share of the dodge step, a lone model's at the same share."""
-    share = BOX_STEP_SHARE if mode == Mode.BOX else VIOLIN_STEP_SHARE
+def cell_width(n_series: int, body: distribution.Body) -> float:
+    """One model's body width: its share of the dodge step, a lone model's at the same share."""
+    share = {
+        distribution.Body.POINT: POINT_STEP_SHARE,
+        distribution.Body.BOX: BOX_STEP_SHARE,
+        distribution.Body.VIOLIN: VIOLIN_STEP_SHARE,
+    }[body]
     return share * DODGE_SPAN / max(n_series - 1, 1)
 
 
-def style_rate_panel(ax: matplotlib.axes.Axes, columns: Sequence[str], type_: plotstyle.TypeScale) -> None:
-    """The solved row's chrome: the shared column axis with the kernel names, a 0-100 % axis."""
-    ax.set_xlim(-0.6, len(columns) - 0.4)
-    ax.set_xticks(list(range(len(columns))))
-    ax.set_xticklabels(
-        [kernel_name(kernel_of_key(key)) for key in columns], fontsize=type_.annotation_pt, linespacing=0.95
+def solved_cells(series: pk.Series) -> dict[str, solved.SolvedCell]:
+    """One :class:`~hpcagent_bench.stats.solved.SolvedCell` per cell of ``series``, keyed by the column key.
+
+    A run still owed its final grade is left out; an unsolved run counts as graded but contributes neither a
+    speed-up nor a cost, so a failure is never entered at 1x."""
+    made: dict[str, solved.SolvedCell] = {}
+    for cell in series.cells:
+        graded = [run for run in cell.runs if run.state != population_answers.RunState.OWED]
+        won = [run for run in graded if run.state == population_answers.RunState.SOLVED]
+        made[cell.kernel] = solved.SolvedCell(
+            series.label,
+            cell.kernel,
+            len(graded),
+            len(won),
+            tuple(run.value for run in won),
+            tuple(run.value for run in won),
+        )
+    return made
+
+
+def log_t_interval(values: Sequence[float], confidence: float | None = None) -> summary.Interval:
+    """Geomean of ``values`` with its log-t interval: the t interval of their natural logs, exponentiated.
+
+    The confidence is the resolved ``1 - statistics.alpha`` unless the caller states one; a cell with fewer
+    than two solved runs has its interval withheld (NaN ends), never drawn as a point interval."""
+    level = theme.confidence() if confidence is None else confidence
+    ordered = np.asarray(values, dtype=float)
+    if ordered.size and (not np.all(np.isfinite(ordered)) or not np.all(ordered > 0.0)):
+        raise ValueError(f"a log-t interval needs finite positive values; got {ordered.tolist()}")
+    point = math.exp(float(np.mean(np.log(ordered)))) if ordered.size else math.nan
+    if ordered.size < 2:
+        return summary.Interval("geomean", point, math.nan, math.nan, level, "underpowered", int(ordered.size))
+    logs = np.log(ordered)
+    half = float(student_t.ppf(1.0 - (1.0 - level) / 2.0, logs.size - 1)) * float(
+        np.std(logs, ddof=1) / math.sqrt(logs.size)
     )
-    ax.set_ylim(0.0, 100.0 + RATE_HEADROOM)
-    ax.set_yticks(list(RATE_TICKS))
-    ax.tick_params(axis="y", labelsize=type_.tick_pt)
-    ax.yaxis.grid(True, color=plotstyle.RULE, linewidth=pk.GRID_LINE_WIDTH, zorder=0)
-    ax.set_ylabel(labels.MEASURE_LABELS[labels.Measure.SUCCESS], fontsize=type_.label_pt)
-    plotstyle.despine(ax)
+    mean = float(np.mean(logs))
+    return summary.Interval("geomean", math.exp(mean), math.exp(mean - half), math.exp(mean + half), level, "log-t",
+                            int(logs.size))
 
 
 def draw_groups(
@@ -288,133 +321,110 @@ def draw_groups(
         )  # fmt: skip
 
 
-def run_mark(state: population_answers.RunState) -> tuple[bool, bool]:
-    """A run dot's ``(filled, delivered)`` for :func:`~hpcagent_bench.stats.style.point_mark`: solved filled,
-    unsolved hollow with the cross over it at 1x -- the per-kernel figure's convention
-    (:func:`hpcagent_bench.stats.figures.per_kernel.draw_runs`); an owed run is a "?" instead and never
-    reaches this."""
-    solved = state == population_answers.RunState.SOLVED
-    return solved, solved
-
-
-def draw_runs(ax: matplotlib.axes.Axes, cell: pk.KernelCell, x: float, color: str, width: float) -> None:
-    """Every run of ``cell`` as a small dot across its box in run order at its value: solved filled,
-    unsolved hollow and crossed at 1x (:func:`run_mark`), a run owed its final grade a "?"."""
-    size = RUN_MARK_PT**2
-    for run, dx in zip(cell.runs, pk.dodge_offsets(len(cell.runs), pk.RUN_SPREAD * width), strict=True):
-        if run.state == population_answers.RunState.OWED:
-            plotstyle.pending_mark(ax, x + dx, run.value, plotstyle.MUTED, size=pk.OWED_SCALE * size)
-        else:
-            filled, delivered = run_mark(run.state)
-            plotstyle.point_mark(ax, x + dx, run.value, color, "o", filled, size, delivered=delivered)
-
-
-def draw_violin(ax: matplotlib.axes.Axes, cell: pk.KernelCell, x: float, color: str, width: float) -> None:
-    """A violin of ``cell``'s graded runs, its density estimated over their logarithms so it keeps its
-    shape on the log axis; none when the runs are too few or all equal."""
-    marks.draw_violin(
-        ax,
-        cell.episodes,
-        x,
-        color,
-        width,
-        log10=True,
-        min_samples=pk.MIN_EPISODES_FOR_SPREAD,
-        alpha=pk.RUN_BOX_ALPHA,
-        line_width=pk.BOX_LINE_WIDTH,
-    )
-
-
-def draw_interval(
-    ax: matplotlib.axes.Axes, cell: pk.KernelCell, x: float, color: str, width: float, log2: bool
-) -> None:
-    """``cell``'s median as a short tick with its bootstrap interval (:func:`per_kernel.bootstrap_point`) as
-    a line through it, both darker than the model, over the run dots; the interval is withheld below
-    :data:`~hpcagent_bench.stats.summary.MIN_INTERVAL_SAMPLES` runs."""
-    median, low, high = pk.bootstrap_point(cell, log2)
-    if not math.isfinite(median):
-        return
-    dark, z = palette.darken(color, CI_DARKEN), plotstyle.MARK_Z + 2.0
-    if math.isfinite(low) and math.isfinite(high) and low < high:
-        ax.vlines(x, low, high, color=dark, linewidth=CI_LINE_WIDTH, zorder=z)
-    ax.hlines(median, x - width / 3.0, x + width / 3.0, color=dark, linewidth=MEDIAN_LINE_WIDTH, zorder=z)
-
-
-def draw_cells(
+def draw_bodies(
     ax: matplotlib.axes.Axes,
-    metric: pk.Metric,
+    series: Sequence[pk.Series],
     x_of: dict[str, int],
+    body: distribution.Body,
+    kind: labels.Measure,
+    solved_only: bool,
     type_: plotstyle.TypeScale,
-    mode: Mode,
 ) -> None:
-    """Per model and column the ``mode`` summary of the graded runs, every run a dot (:func:`draw_runs`)."""
-    width = cell_width(len(metric.series), mode)
-    for one, offset in zip(metric.series, pk.dodge_offsets(len(metric.series), DODGE_SPAN), strict=True):
-        if mode == Mode.BOX:
-            boxed = [cell for cell in one.cells if cell.n >= pk.MIN_EPISODES_FOR_SPREAD]
-            positions = [x_of[cell.kernel] + offset for cell in boxed]
-            pk.box_cells(ax, boxed, positions, one.color, type_, width, pk.RUN_BOX_ALPHA, WHISKERS)
-        for cell in one.cells:
-            x = x_of[cell.kernel] + offset
-            if mode == Mode.VIOLIN:
-                draw_violin(ax, cell, x, one.color, width)
-            draw_runs(ax, cell, x, one.color, width)
-            if mode == Mode.VIOLIN:
-                draw_interval(ax, cell, x, one.color, width, metric.log2_space)
+    """One solved-only body per model and column. The speed-up row adds the geomean's log-t interval marker."""
+    width = cell_width(len(series), body)
+    for one, offset in zip(series, pk.dodge_offsets(len(series), DODGE_SPAN), strict=True):
+        cells = solved_cells(one)
+        for key, x in x_of.items():
+            cell = cells.get(key)
+            if cell is None:
+                continue
+            if cell.pending:
+                if not solved_only:
+                    solved.pending_cell(ax, x + offset).set_fontsize(type_.annotation_pt)
+                continue
+            values = cell.speedups if kind is labels.Measure.SPEEDUP else cell.costs
+            distribution.violin(ax, x + offset, values, width) if body is distribution.Body.VIOLIN else (
+                distribution.box_with_dots(ax, x + offset, values, width)
+                if body is distribution.Body.BOX
+                else [ax.scatter([x + offset], [statistics.fmean(values)], s=RUN_MARK_PT**2, color=one.color)]
+            )
+            if kind is labels.Measure.SPEEDUP:
+                interval = log_t_interval(cell.speedups)
+                if math.isfinite(interval.low) and math.isfinite(interval.high):
+                    distribution.interval_marker(
+                        ax, x + offset, interval.low, interval.high, point=interval.point,
+                        color=palette.darken(one.color, CI_DARKEN),
+                    )
 
 
 def draw_rates(
     ax: matplotlib.axes.Axes, series: Sequence[pk.Series], x_of: dict[str, int], type_: plotstyle.TypeScale
 ) -> None:
-    """Each model's solved share of the graded runs per column with its ``solved/graded`` beside it,
-    under the mark above :data:`COUNT_BELOW`; a cell whose runs are all owed draws nothing. The owed runs stay
-    out of the label: their "?" marks show them, and a ``+N?`` suffix ran into the kernel names below."""
+    """Each model's solved share of the graded runs per column, in the shared percent row."""
+    rate_row.rate_axis(ax)
+    ax.tick_params(axis="y", labelsize=type_.tick_pt)
+    ax.set_ylabel(labels.MEASURE_LABELS[labels.Measure.SUCCESS], fontsize=type_.label_pt)
     for one, offset in zip(series, pk.dodge_offsets(len(series), DODGE_SPAN), strict=True):
-        for cell in one.cells:
-            graded = [run for run in cell.runs if run.state != population_answers.RunState.OWED]
-            if not graded:
+        cells = solved_cells(one)
+        xs, rates = [], []
+        for key, x in x_of.items():
+            cell = cells.get(key)
+            if cell is None or not cell.runs:
                 continue
-            solved = sum(run.state == population_answers.RunState.SOLVED for run in graded)
-            x, rate = x_of[cell.kernel] + offset, 100.0 * solved / len(graded)
-            plotstyle.point_mark(ax, x, rate, one.color, "o", True, size=RATE_MARK_PT**2)
-            below = rate > COUNT_BELOW
-            ax.annotate(
-                f"{solved}/{len(graded)}", xy=(x, rate), xytext=(0, -3 if below else 3),
-                textcoords="offset points", ha="center", va="top" if below else "bottom", rotation=90,
-                fontsize=type_.legend_pt, color=plotstyle.INK, annotation_clip=False,
-            )  # fmt: skip
+            xs.append(x + offset)
+            rates.append(cell.rate)
+        for text in rate_row.rate_marks(ax, xs, rates):
+            text.set_fontsize(type_.annotation_pt)
+
+
+def numbers_strip(
+    ax: matplotlib.axes.Axes,
+    series: Sequence[pk.Series],
+    x_of: dict[str, int],
+    extra: Sequence[tuple[float, str]],
+    type_: plotstyle.TypeScale,
+) -> None:
+    """Below the last row: each cell's solved/graded count, mean cost and σ_ln, plus the caller's ``extra`` rows.
+
+    A cell with no solved run, or fewer than two speed-ups, spells its missing number out rather than leaving a
+    hole a reader could mistake for zero."""
+    counts: list[tuple[float, str]] = []
+    costs: list[tuple[float, str]] = []
+    spreads: list[tuple[float, str]] = []
+    for one, offset in zip(series, pk.dodge_offsets(len(series), DODGE_SPAN), strict=True):
+        cells = solved_cells(one)
+        for key, x in x_of.items():
+            cell = cells.get(key)
+            if cell is None:
+                continue
+            counts.append((x + offset, f"{cell.solved}/{cell.runs}"))
+            costs.append((x + offset, NO_MEASUREMENT if cell.pending else labels.format_cost(cell.mean_cost)))
+            spread = NO_MEASUREMENT if len(cell.speedups) < 2 else labels.plain_number(reliability.sd_log(cell.speedups))
+            spreads.append((x + offset, spread))
+    fig = ax.get_figure(root=True)
+    for points, pad in ((counts, 4.0), (costs, 13.0), (spreads, 22.0), (extra, 31.0)):
+        if points:
+            for text in annotations.below(ax, fig, points, pad_pt=pad):
+                text.set_fontsize(type_.annotation_pt)
 
 
 def key_entries(
-    series: Sequence[pk.Series], states: set[population_answers.RunState], mode: Mode, compact: bool = False
+    series: Sequence[pk.Series], body: distribution.Body, compact: bool = False
 ) -> list[matplotlib.artist.Artist]:
-    """The models, the ``mode`` statistic, and the run states the figure actually draws; ``compact`` for the
-    one-column figure."""
+    """The models, the solved-only body and the geomean interval; ``compact`` for the one-column figure."""
     mark = pk.LEGEND_MARK_PT
     entries: list[matplotlib.artist.Artist] = [
         matplotlib.lines.Line2D([], [], marker="o", linestyle="none", color=one.color, markersize=mark, label=one.label)
         for one in series
     ]
-    if mode == Mode.BOX:
-        summary_label = COMPACT_BOX_LABEL if compact else BOX_LABEL
-    else:
-        summary_label = COMPACT_VIOLIN_LABEL if compact else VIOLIN_LABEL
-    entries.append(matplotlib.patches.Patch(facecolor=plotstyle.MUTED, alpha=pk.RUN_BOX_ALPHA, label=summary_label))
-    if mode == Mode.VIOLIN:
-        entries.append(matplotlib.lines.Line2D([], [], color=plotstyle.INK, linewidth=CI_LINE_WIDTH, label=CI_LABEL))
-    if population_answers.RunState.UNSOLVED in states:
-        # The key entry mirrors the per-kernel figure's cross (per_kernel.status_handles): the mark an
-        # unsolved run draws is hollow with the cross over it, and the cross is what names the state.
-        entries.append(
-            matplotlib.lines.Line2D(
-                [], [], marker="x", linestyle="none", color=plotstyle.MUTED,
-                markeredgewidth=pk.CROSS_EDGE_WIDTH, markersize=mark, label=UNSOLVED_LABEL,
-            )
-        )  # fmt: skip
-    if population_answers.RunState.OWED in states:
-        owed = plotstyle.pending_legend_mark(mark)
-        owed.set_label(OWED_LABEL)
-        entries.append(owed)
+    entries.append(matplotlib.patches.Patch(facecolor=plotstyle.MUTED, alpha=0.6, label=BODY_LABEL[body]))
+    entries.append(matplotlib.lines.Line2D([], [], color=palette.darken(plotstyle.INK, CI_DARKEN),
+                                            linewidth=pk.SUMMARY_LINE_WIDTH,
+                                            label=f"Geomean with {theme.confidence():.0%} Log-t Interval"))
+    if not compact:
+        pending = plotstyle.pending_legend_mark(mark)
+        pending.set_label(PENDING_LABEL)
+        entries.append(pending)
     return entries
 
 
@@ -425,44 +435,69 @@ def kernel_runs_figure(
     width_in: float | None = None,
     allow_owed: bool = False,
     cost_label: str = labels.MEASURE_LABELS[labels.Measure.COST],
-    mode: Mode = Mode.BOX,
     conditions: Sequence[str] = (),
+    measures: Sequence[labels.Measure] = MEASURES,
+    annotations: Sequence[tuple[float, str]] = (),
+    solved_only: bool = True,
+    mark: distribution.Body = distribution.Body.VIOLIN,
 ) -> matplotlib.figure.Figure:
-    """The three rows over (condition, kernel) columns for ``runs`` (:func:`run_costs`), drawn at ``width_in``
-    on the print scale, each cell's runs summarized by ``mode``. ``conditions`` picks and orders the groups
-    (default: every condition the runs ran, :func:`order_conditions`). Without ``width_in``, up to
-    :data:`SQUARE_GROUPS` groups make a square one-column figure, more a text-wide one. Refuses owed runs
-    (:class:`reliability.OwedRunsError`) unless ``allow_owed``, which draws them as "?"."""
+    """The ``measures`` rows over (condition, kernel) columns for ``runs`` (:func:`run_costs`), drawn at
+    ``width_in`` on the print scale. The speed-up row is a solved-only ``mark`` body with the geomean's log-t
+    interval; the solved-rate row is the shared percent row; a numbers strip below names each cell's count,
+    mean cost and σ_ln. ``solved_only`` hides cells with no solved run, ``annotations`` adds below-axis
+    ``(x, text)`` rows. Without ``width_in``, up to :data:`SQUARE_GROUPS` groups make a square one-column figure.
+    Refuses owed runs unless ``allow_owed``."""
     plotstyle.apply()
     if not allow_owed:
         reliability.cell_runs(runs)
+    measures = tuple(measures)
+    if not measures:
+        raise ValueError("a kernel-runs figure needs at least one measure")
     groups = list(dict.fromkeys(conditions)) or order_conditions([condition_of(str(setup)) for setup in runs["setup"]])
     columns = [column_key(condition, kernel) for condition in groups for kernel in kernels]
     score_series, cost_series = model_series(runs, kernels, groups)
-    score = pk.speedup_series_metric(score_series, labels.MEASURE_LABELS[labels.Measure.SPEEDUP])
-    cost = pk.token_series_metric(cost_series, cost_label)
 
     square = len(groups) <= SQUARE_GROUPS
     if width_in is None:
-        width_in = plotstyle.ACM_COLUMN_WIDTH_IN if square else plotstyle.ACM_TEXT_WIDTH_IN
-    type_ = plotstyle.PRINT_SCALE
-    heights = [efficacy.DOT_ROW_HEIGHT_IN * efficacy.MEASURE_HEIGHT[measure] for measure in MEASURES]
+        width_in = theme.double_column_width() if not square else theme.single_column_width()
+    type_ = type_scale()
+    heights = [efficacy_height(measure) for measure in measures]
     fig, grid = plt.subplots(
-        len(MEASURES), 1, sharex=True, figsize=(width_in, sum(heights)), squeeze=False,
+        len(measures), 1, sharex=True, figsize=(width_in, sum(heights)), squeeze=False,
         gridspec_kw={"height_ratios": heights},
     )  # fmt: skip
-    fig.set_dpi(plotstyle.SAVE_DPI)
+    fig.set_dpi(theme.dpi())
     axes = [row[0] for row in grid]
-    for ax, metric in zip(axes[:2], (score, cost), strict=True):
-        pk.style_panel(ax, metric, columns, False, False, type_)
-    style_rate_panel(axes[2], columns, type_)
-    draw_groups(axes, groups, len(kernels), type_, square)
-    states = {run.state for cell in score.cells for run in cell.runs}
-    legend = key_entries(score_series, states, mode, square)
-    pk.fit_canvas(fig, axes, title, legend, type_, statistics.fmean(heights), height_in=width_in if square else None)
-
     x_of = {key: index for index, key in enumerate(columns)}
-    for ax, metric in zip(axes[:2], (score, cost), strict=True):
-        draw_cells(ax, metric, x_of, type_, mode)
-    draw_rates(axes[2], score_series, x_of, type_)
+    strip_on = axes[-1]
+    for ax, measure in zip(axes, measures, strict=True):
+        ax.set_xlim(-0.6, len(columns) - 0.4)
+        ax.set_xticks(list(range(len(columns))))
+        ax.set_xticklabels(
+            [kernel_name(kernel_of_key(key)) for key in columns], fontsize=type_.annotation_pt, linespacing=0.95
+        )
+        plotstyle.despine(ax)
+        if measure is labels.Measure.SPEEDUP:
+            ax.set_ylabel(labels.speedup_row_label(population.KernelPolicy.SOLVED), fontsize=type_.label_pt)
+            distribution.grid(ax, "both")
+            distribution.unity_line(ax)
+            draw_bodies(ax, score_series, x_of, mark, measure, solved_only, type_)
+        elif measure is labels.Measure.COST:
+            ax.set_ylabel(cost_label, fontsize=type_.label_pt)
+            draw_bodies(ax, cost_series, x_of, mark, measure, solved_only, type_)
+        else:
+            draw_rates(ax, score_series, x_of, type_)
+    draw_groups(axes, groups, len(kernels), type_, square)
+    legend = key_entries(score_series, mark, square)
+    numbers_strip(strip_on, score_series, x_of, annotations, type_)
+    # Reuse per-kernel's canvas fit: every band (names, key, the numbers strip) is measured, not guessed.
+    pk.fit_canvas(fig, axes, title, legend, type_, statistics.fmean(heights),
+                  height_in=width_in if square else None)
     return fig
+
+
+def efficacy_height(measure: labels.Measure) -> float:
+    """A row's height, mirroring the efficacy dot row so a shared x axis stacks identically."""
+    from hpcagent_bench.stats.figures.efficacy.layout import DOT_ROW_HEIGHT_IN, MEASURE_HEIGHT
+
+    return DOT_ROW_HEIGHT_IN * MEASURE_HEIGHT[measure]

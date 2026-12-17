@@ -1,6 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The kernel runs figure: every run per kernel and model, one group per condition, three rows."""
+"""The kernel-runs figure: solved-only speed-up bodies, a shared rate row and a numbers strip, one group per
+condition."""
 
 import pathlib
 import subprocess
@@ -13,12 +14,12 @@ mpl.use("Agg")
 import numpy as np
 import pandas as pd
 import pytest
-from matplotlib.markers import MarkerStyle
+from matplotlib.collections import FillBetweenPolyCollection, LineCollection
 
-from hpcagent_bench import paths, study_tags
-from hpcagent_bench.stats import palette, population_answers
-from hpcagent_bench.stats import style as plotstyle
-from hpcagent_bench.stats.figures import kernel_runs, per_kernel
+from hpcagent_bench import paths
+from hpcagent_bench.stats import labels, population_answers, theme
+from hpcagent_bench.stats.distribution import Body
+from hpcagent_bench.stats.figures import kernel_runs
 from tests import repeat_runs_stub as stub
 
 #: The figure's command, as a user runs it.
@@ -52,6 +53,11 @@ def costed_runs(frame: pd.DataFrame) -> pd.DataFrame:
     return kernel_runs.run_costs(frame, population_answers.designed_runs(frame))
 
 
+def strip_texts(fig: mpl.figure.Figure) -> list[str]:
+    """Every label in the numbers strip below the last row."""
+    return [text.get_text() for text in fig.axes[-1].texts]
+
+
 @pytest.mark.parametrize(
     ("setup", "want"),
     [
@@ -69,12 +75,13 @@ def test_three_rows_share_one_column_per_temperature_and_kernel_with_rules_betwe
     assert len(fig.axes) == 3
     columns = len(SUFFIXES) * len(stub.KERNELS)
     assert len(fig.axes[-1].get_xticks()) == columns
-    for ax in fig.axes:
-        rules = [line for line in ax.get_lines() if line.get_linestyle() == "--"]
-        assert len(rules) == len(SUFFIXES) - 1
+    # The rate row carries only the between-group rules (no unity line), so it counts them exactly.
+    rules = [line for line in fig.axes[1].get_lines() if line.get_linestyle() == "--"]
+    assert len(rules) == len(SUFFIXES) - 1
     groups = [text.get_text() for text in fig.axes[0].texts]
     assert groups == ["Temperature = 0", "Temperature = 1 (Default)", "Temperature = 1.5"]
-    assert len(fig.axes[1].patches) == columns * len(stub.SETUPS), "one cost box per model and column"
+    violins = [c for c in fig.axes[0].collections if isinstance(c, FillBetweenPolyCollection)]
+    assert violins, "the speed-up row is a solved-only violin per cell"
 
 
 @pytest.mark.parametrize("repeated", [False, True], ids=["two-conditions", "a-condition-spelled-twice"])
@@ -89,65 +96,83 @@ def test_two_temperatures_make_a_square_one_column_figure_with_short_group_title
         frame = kernel_runs.select_conditions(stub_observations(), kernel_runs.parse_conditions("t0,default"))
         fig = kernel_runs.kernel_runs_figure(costed_runs(frame), list(stub.KERNELS), allow_owed=True)
         width, height = fig.get_size_inches()
-        assert width == pytest.approx(plotstyle.ACM_COLUMN_WIDTH_IN)
+        assert width == pytest.approx(theme.single_column_width())
         assert height == pytest.approx(width)
     assert [text.get_text() for text in fig.axes[0].texts] == ["T = 0", "T = 1 (Default)"]
     assert len(fig.axes[-1].get_xticks()) == 2 * len(stub.KERNELS)
 
 
-def test_the_rate_row_prints_solved_over_graded_per_model_and_column() -> None:
+def test_the_rate_row_prints_solved_shares_and_the_strip_the_counts() -> None:
     fig = kernel_runs.kernel_runs_figure(costed_runs(stub_observations()), list(stub.KERNELS), allow_owed=True)
-    counts = sorted(text.get_text() for text in fig.axes[2].texts)
+    rates = [text.get_text() for text in fig.axes[1].texts]
+    assert rates and all(text.endswith("%") for text in rates)
+    counts = [text for text in strip_texts(fig) if "/" in text]
     want = sorted(
         f"{stub.SOLVED[cell]}/{stub.RUNS - plan.owed}" for cell, plan in stub.PLAN.items() for unused in SUFFIXES
     )
-    assert counts == want
+    assert sorted(counts) == want
 
 
-def test_the_violin_mode_draws_a_violin_and_a_darker_interval_per_spread_cell() -> None:
-    runs = costed_runs(stub_observations())
-    fig = kernel_runs.kernel_runs_figure(runs, list(stub.KERNELS), allow_owed=True, mode=kernel_runs.Mode.VIOLIN)
-    ax = fig.axes[1]
-    violins = [artist for artist in ax.collections if isinstance(artist, mpl.collections.PolyCollection)]
-    assert len(violins) == len(SUFFIXES) * len(stub.SETUPS) * len(stub.KERNELS), "one violin per cost cell"
-    assert not ax.patches, "no boxes in the violin mode"
-    darker = {
-        palette.darken(palette.model_color(study_tags.model_of(setup)), kernel_runs.CI_DARKEN) for setup in stub.SETUPS
-    }
-    intervals = [
-        artist for artist in ax.collections
-        if isinstance(artist, mpl.collections.LineCollection) and mpl.colors.to_hex(artist.get_color()[0]) in darker
-    ]  # fmt: skip
-    assert intervals, "the median and its interval are drawn in the darker shade"
-
-
-def test_unsolved_runs_draw_the_cross_at_1x_like_the_per_kernel_figure() -> None:
-    """One cross per unsolved run, in the speedup row and the cost row alike, and none for a solved run: the cross
-    overlay is style.point_mark's ``delivered=False`` mark."""
-    runs = costed_runs(stub_observations())
-    unsolved = int((runs[population_answers.RUN_STATE_COLUMN] == population_answers.RunState.UNSOLVED).sum())
-    assert unsolved, "the stub must carry unsolved runs, or this test proves nothing"
-    fig = kernel_runs.kernel_runs_figure(runs, list(stub.KERNELS), allow_owed=True)
-    styled = MarkerStyle("x")
+def test_the_speedup_row_is_a_solved_only_violin_with_a_log_t_interval_marker() -> None:
+    fig = kernel_runs.kernel_runs_figure(costed_runs(stub_observations()), list(stub.KERNELS), allow_owed=True)
+    ax = fig.axes[0]
+    bodies = [c for c in ax.collections if isinstance(c, FillBetweenPolyCollection)]
+    assert bodies, "a solved cell draws a violin"
+    intervals = [c for c in ax.collections if isinstance(c, LineCollection)]
+    assert intervals, "the geomean's log-t interval is drawn over each violin"
+    # An unsolved run is absent: no cross is drawn at 1x for it.
+    styled = mpl.markers.MarkerStyle("x")
     cross = styled.get_path().transformed(styled.get_transform()).vertices
-    for ax in fig.axes[:2]:
-        crosses = [
-            artist for artist in ax.collections
-            if artist.get_paths() and np.array_equal(artist.get_paths()[0].vertices, cross)
-        ]  # fmt: skip
-        assert len(crosses) == unsolved
+    crosses = [c for c in ax.collections if c.get_paths() and np.array_equal(c.get_paths()[0].vertices, cross)]
+    assert not crosses
 
 
-def test_the_key_names_the_unsolved_cross_like_the_per_kernel_figure() -> None:
-    """The key's unsolved entry is the cross itself, drawn and edged as per_kernel.status_handles draws it, so what a
-    reader cannot read off the axes is keyed."""
-    states = {population_answers.RunState.SOLVED, population_answers.RunState.UNSOLVED}
-    (entry,) = [
-        handle for handle in kernel_runs.key_entries([], states, kernel_runs.Mode.BOX)
-        if handle.get_label() == kernel_runs.UNSOLVED_LABEL
-    ]  # fmt: skip
-    assert entry.get_marker() == "x"
-    assert entry.get_markeredgewidth() == per_kernel.CROSS_EDGE_WIDTH
+def test_the_numbers_strip_names_count_cost_and_spread_with_explicit_nan() -> None:
+    fig = kernel_runs.kernel_runs_figure(costed_runs(stub_observations()), list(stub.KERNELS), allow_owed=True)
+    texts = strip_texts(fig)
+    assert any("/" in text for text in texts), "solved/graded count"
+    assert any(text.replace(".", "", 1).isdigit() for text in texts), "mean cost C^w"
+    # The three numbers are three separate point-offset rows below the axis.
+    assert len([text for text in texts if "/" in text]) == len(stub.SETUPS) * len(stub.KERNELS) * len(SUFFIXES)
+
+
+def test_a_cell_with_too_few_solved_runs_prints_its_spread_as_nan() -> None:
+    import matplotlib.pyplot as plt
+
+    from hpcagent_bench.stats.figures.per_kernel import KernelCell, Run, Series
+
+    one = Series("m", (KernelCell("k", (), runs=(Run(0, 2.0, population_answers.RunState.SOLVED),)),), "#000000")
+    _, ax = plt.subplots()
+    kernel_runs.numbers_strip(ax, [one], {"k": 0}, [], kernel_runs.type_scale())
+    texts = [text.get_text() for text in ax.texts]
+    assert "1/1" in texts
+    assert "NaN" in texts, "one solved run has no σ_ln; the cell says so instead of leaving a hole"
+
+
+def test_measures_and_annotations_are_knobs_not_hard_codes() -> None:
+    runs = costed_runs(stub_observations())
+    fig = kernel_runs.kernel_runs_figure(
+        runs, list(stub.KERNELS), allow_owed=True,
+        measures=(labels.Measure.SPEEDUP, labels.Measure.COST), annotations=[(0.0, "note")],
+        mark=Body.BOX,
+    )  # fmt: skip
+    assert len(fig.axes) == 2
+    assert "Note" in strip_texts(fig), "an extra below-axis row is titled in the one Title Case spelling"
+    assert not [c for c in fig.axes[0].collections if isinstance(c, FillBetweenPolyCollection)], "boxes, not violins"
+
+
+def test_the_speedup_interval_is_a_log_t_interval_of_the_solved_runs() -> None:
+    interval = kernel_runs.log_t_interval([2.0, 4.0, 8.0, 16.0, 32.0], confidence=0.95)
+    assert interval.method == "log-t"
+    assert interval.point == pytest.approx((2.0 * 4.0 * 8.0 * 16.0 * 32.0) ** 0.2)
+    assert interval.low < interval.point < interval.high
+    short = kernel_runs.log_t_interval([2.0])
+    assert np.isnan(short.low) and np.isnan(short.high), "an interval is withheld below two samples"
+
+
+def test_a_log_t_interval_refuses_non_positive_values() -> None:
+    with pytest.raises(ValueError):
+        kernel_runs.log_t_interval([1.0, -2.0])
 
 
 def test_the_script_writes_the_figure_and_the_runs_behind_it(tmp_path: pathlib.Path) -> None:
@@ -156,7 +181,7 @@ def test_the_script_writes_the_figure_and_the_runs_behind_it(tmp_path: pathlib.P
     out = tmp_path / "temperature.pdf"
     command = [
         sys.executable, *PLOT, str(observations), "--tag", "fxrepeat", "--allow-owed",
-        "--cost-model", "effective", "--out", str(out),
+        "--out", str(out),
     ]  # fmt: skip
     subprocess.run(command, check=True, capture_output=True, cwd=paths.ROOT)
     for name in ("temperature.pdf", "temperature.png", "temperature.csv"):
@@ -183,7 +208,7 @@ def test_one_condition_draws_one_unruled_untitled_group() -> None:
     frame = kernel_runs.select_conditions(stub_observations(), ("",))
     fig = kernel_runs.kernel_runs_figure(costed_runs(frame), list(stub.KERNELS), allow_owed=True)
     assert len(fig.axes[-1].get_xticks()) == len(stub.KERNELS)
-    assert not [line for line in fig.axes[0].get_lines() if line.get_linestyle() == "--"]
+    assert not [line for line in fig.axes[1].get_lines() if line.get_linestyle() == "--"]
     assert not fig.axes[0].texts
 
 
