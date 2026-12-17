@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The experiment file: the one configuration channel of a run, validated by :class:`Experiment`.
 
-``hpcagent-bench experiment template [--out FILE]`` writes every key with its default and every required value empty;
-an empty required value is refused naming its key. Sections: ``scheduler`` (the Slurm job), ``resources`` (the
-hardware and node shape), ``run`` (what runs) and ``config`` (the ``config.yaml`` keys, nested by section). Validation needs the run's catalogs (tags, models, packets, harnesses, systems), so
-:func:`load` passes the file's path as the validation context: a relative ``run.kernels.file`` starts at its folder.
+``hpcagent-bench experiment template [--out FILE]`` writes every run key with its default, every required value empty
+and ``config: {}`` (no config key pinned); ``--with-defaults`` adds the full ``config.yaml`` inventory. An empty
+required value is refused naming its key. Sections: ``scheduler`` (the Slurm job), ``resources`` (the hardware and
+node shape), ``run`` (what runs) and ``config`` (the ``config.yaml`` keys, nested by section). The two relative paths
+have different bases: ``run.kernels.file`` starts at the experiment file's own folder (:func:`stage_kernels`' caller
+in the experiment compiler), while ``run.plugins`` starts at the site's experiments directory (:func:`plugins_path`,
+``$HPCAGENT_BENCH_EXPERIMENTS_DIR``); neither is read from a validation context.
 """
 
 import argparse
@@ -532,9 +535,10 @@ def config_text() -> list[str]:
     return [f"  {line}" if line else "" for line in body[start:]]
 
 
-def template(edits: Mapping[str, object] | None = None, header: str = "") -> str:
-    """The experiment file template: every key with its default, every required value empty. ``edits`` (a dotted key
-    of ``scheduler``, ``resources`` or ``run`` -> its value) replaces defaults, ``header`` adds comment lines."""
+def template(edits: Mapping[str, object] | None = None, header: str = "", *, with_defaults: bool = False) -> str:
+    """The experiment file template: every run key with its default, every required value empty, ``config: {}`` for
+    no pinned config key. ``with_defaults`` adds the full ``config.yaml`` inventory instead. ``edits`` (a dotted
+    key of ``scheduler``, ``resources`` or ``run`` -> its value) replaces defaults; ``header`` adds comment lines."""
     values = Experiment.model_construct().model_dump()
     for dotted, value in (edits or {}).items():
         *trail, leaf = dotted.split(".")
@@ -556,7 +560,14 @@ def template(edits: Mapping[str, object] | None = None, header: str = "") -> str
         model = Experiment.model_fields[name].annotation
         assert isinstance(model, type) and issubclass(model, Strict)
         lines += [f"{name}:", *section_text(model, values[name], "  "), ""]
-    lines += ["config:", *config_text()]
+    if with_defaults:
+        lines += ["config:", *config_text()]
+    else:
+        lines += [
+            "# Config keys pinned over config.yaml's defaults: a key present here is explicit even at its default.",
+            "# See hpcagent_bench/config.yaml for the inventory; `experiment template --with-defaults` prints it all.",
+            "config: {}",
+        ]
     return "\n".join(lines) + "\n"
 
 
@@ -702,6 +713,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     write = sub.add_parser("template", help="write the experiment file template (stdout without --out)")
     write.add_argument("--out", type=pathlib.Path, help="the file to write; refused when it exists")
+    write.add_argument(
+        "--with-defaults", action="store_true", help="include every config.yaml key with its default"
+    )
     check = sub.add_parser("check", help="validate an experiment file")
     check.add_argument("file", type=pathlib.Path)
     shell = sub.add_parser("shell", help="a run file's keys as read-only shell declarations, for eval")
@@ -743,7 +757,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
     if args.command == "template":
-        text = template()
+        text = template(with_defaults=args.with_defaults)
         if args.out is None:
             sys.stdout.write(text)
         elif args.out.exists():
