@@ -705,7 +705,7 @@ def add_equivalence(rows: list[dict[str, object]], differences: list[tuple[float
         size = sum(1 for i in indices if math.isfinite(float(rows[i]["p_value"])))
         for i, outcome in zip(indices, found, strict=True):
             family[i], tested[i] = outcome, size
-    power = config.current().statistics.detectable_power
+    power = significance.DETECTABLE_POWER
     rate_p = {(str(row["setup_a"]), str(row["setup_b"])): float(row["coverage_equivalence_p"]) for row in rows}
     rate_adjusted = dict(zip(rate_p, significance.correct(list(rate_p.values())), strict=True))
     for row, logs, test, (conclusion, adjusted), size in zip(rows, differences, tests, family, tested, strict=True):

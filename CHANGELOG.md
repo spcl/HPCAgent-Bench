@@ -221,6 +221,9 @@
 - The experiment file's `extra_env` section is gone. Its one use, a setup calling another job's keyed server, is the
   typed `run.endpoint_file` (an absolute path to `endpoint.json`), which pins `INFERENCE_SOURCE=endpoint` and no
   inference nodes. A secret is still refused anywhere in the file, `config` maps included.
+- Four config keys no experiment changed are constants: `seeds.input_dist` (0), `seeds.kernel_sample` (0, `tags sample
+  --seed` still picks another), `measurement.local_repeat` (5) and `statistics.detectable_power` (0.8, `aa_null.py
+  --power` still picks another).
 - Removed the inputs nothing set: `KERNELS`, the `BASE` default, `HPCAGENT_BENCH_ACCOUNT`, `FUSED_AUTO_FREE`,
   `HPCAGENT_BENCH_CODE_TREES`, the `MIN_AGENT_SECONDS` and `PACK_TIME` overrides, the `JUDGE_AGENTS_PER_NODE` fallback of
   fused jobs, and `job submit --hardware` and `--max-time-hours`.
