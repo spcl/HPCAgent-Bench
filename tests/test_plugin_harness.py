@@ -21,6 +21,7 @@ from hpcagent_agent.driver import harnesses
 from hpcagent_agent.harness import runner_common, subagents
 
 from hpcagent_bench import paths
+from hpcagent_bench import plugins as bench_plugins
 
 #: A runner that keeps the contract through runner_common: two model calls, then a finished end record.
 RUNNER = """import sys
@@ -266,6 +267,21 @@ def test_a_setup_records_only_the_plugins_it_uses() -> None:
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines() == ["", "autokernel", "optimas"]
+
+
+def test_a_setup_records_a_job_init_plugin_only_if_its_hook_succeeded(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A declared hook that failed is in the stamp's failed list but not in the exported names, so the setup does
+    not record a plugin that ran nothing."""
+    folder = write_plugin(tmp_path / "user")
+    manifest = folder / "plugin.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "hooks: {job_init: 'preload:run'}\n", encoding="utf-8")
+    monkeypatch.setattr(bench_plugins, "register", lambda: plugins.find([folder]))
+    monkeypatch.setenv(plugins.JOB_INIT_ENV_VAR, "")
+    assert bench_plugins.used(frozenset(), "miniswe", "noop") == ()
+    monkeypatch.setenv(plugins.JOB_INIT_ENV_VAR, "echoplug")
+    assert [plugin.name for plugin in bench_plugins.used(frozenset(), "miniswe", "noop")] == ["echoplug"]
 
 
 def test_a_plugin_harness_is_named_on_figures_after_every_shipped_one(tmp_path: pathlib.Path) -> None:

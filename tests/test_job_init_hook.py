@@ -3,12 +3,14 @@
 """The plugin ``hooks`` ``job_init``: manifest parsing, the runner against stub modules, and the entrypoint lines
 that call it."""
 
+import importlib.util
 import json
 import pathlib
 import re
 import subprocess
 import sys
 from collections.abc import Iterator
+from types import ModuleType
 
 import pytest
 from hpcagent_agent import plugins as agent_plugins
@@ -16,6 +18,20 @@ from hpcagent_agent import plugins as agent_plugins
 from hpcagent_bench import paths
 
 LAUNCH = paths.ROOT / "containers" / "images" / "lib" / "launch_venv.sh"
+_WORKTREE_AGENT: ModuleType | None = None
+
+
+def worktree_agent() -> ModuleType:
+    """This checkout's agent-side plugins module: the shared venv's editable install can point at another tree."""
+    global _WORKTREE_AGENT  # noqa: PLW0603 -- one module per test process, like the installed one
+    if _WORKTREE_AGENT is None:
+        source = paths.ROOT / "agent" / "hpcagent_agent" / "plugins.py"
+        spec = importlib.util.spec_from_file_location("hpcagent_agent.plugins_from_worktree", source)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _WORKTREE_AGENT = module
+    return _WORKTREE_AGENT
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +82,14 @@ def test_a_hooks_table_parses_its_target_or_stays_absent(
 )
 def test_a_malformed_job_init_target_is_refused_by_the_manifest(tmp_path: pathlib.Path, target: str) -> None:
     with pytest.raises(ValueError, match=r"plugin\.yaml"):
-        agent_plugins.read(plugin_folder(tmp_path, "probeplugin", manifest_with("probeplugin", target)))
+        worktree_agent().read(plugin_folder(tmp_path, "probeplugin", manifest_with("probeplugin", target)))
+
+
+def test_a_required_hook_without_a_hook_is_refused_by_the_manifest(tmp_path: pathlib.Path) -> None:
+    """A required flag with nothing to run can only ever fail a launch; it is a manifest error, not a late exit 3."""
+    manifest = "name: probeplugin\n\nhooks:\n  job_init_required: true\n"
+    with pytest.raises(ValueError, match="job_init_required"):
+        worktree_agent().read(plugin_folder(tmp_path, "probeplugin", manifest))
 
 
 @pytest.mark.parametrize(
@@ -109,7 +132,7 @@ def run_hook_cli(
     home = tmp_path / "launch-home"
     home.mkdir(exist_ok=True)
     monkeypatch.setenv(agent_plugins.PLUGIN_DIRS_ENV, ":".join(str(folder) for folder in folders))
-    code = agent_plugins.main(
+    code = worktree_agent().main(
         [
             "job-init",
             "--home",
@@ -209,11 +232,13 @@ def test_a_failing_hook_is_logged_and_the_next_one_still_runs(
     stamp = json.loads((home / agent_plugins.JOB_INIT_STAMP).read_text(encoding="utf-8"))
     assert [entry["status"] for entry in stamp["hooks"]] == ["failed", "ok"]
     assert [entry["required"] for entry in stamp["hooks"]] == [required, False]
-    assert (home / agent_plugins.JOB_INIT_PLUGINS).read_text(encoding="utf-8") == "boomplugin,fineplugin\n"
+    assert stamp["failed"] == [{"plugin": "boomplugin", "target": "preload:run", "status": "failed"}]
+    assert (home / agent_plugins.JOB_INIT_PLUGINS).read_text(encoding="utf-8") == "fineplugin\n"
     err = capsys.readouterr().err
     assert "boomplugin]: preload:run: failed in " in err
     assert "RuntimeError('boom')" in err
     assert "1 ok, 1 failed of 2" in err
+    assert "failed hooks: boomplugin (failed: preload:run)" in err
     stops = f"[ $? -ne {agent_plugins.JOB_INIT_REQUIRED_FAILED} ] || {{"
     assert any(line.strip().startswith(stops) and line.endswith("exit 1; }") for line in entrypoint_lines())
 
@@ -234,6 +259,8 @@ def test_an_unresolvable_target_is_a_failed_hook(
     assert code == 1
     stamp = json.loads((home / agent_plugins.JOB_INIT_STAMP).read_text(encoding="utf-8"))
     assert [entry["status"] for entry in stamp["hooks"]] == ["failed"]
+    assert stamp["failed"] == [{"plugin": "probeplugin", "target": target, "status": "failed"}]
+    assert (home / agent_plugins.JOB_INIT_PLUGINS).read_text(encoding="utf-8") == "\n"
     assert "failed in" in capsys.readouterr().err
 
 

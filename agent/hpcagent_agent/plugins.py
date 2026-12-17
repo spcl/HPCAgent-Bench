@@ -197,6 +197,12 @@ class Hooks(pydantic.BaseModel):
     #: line.
     job_init_required: bool = False
 
+    @pydantic.model_validator(mode="after")
+    def required_hook_needs_a_hook(self) -> "Hooks":
+        if self.job_init_required and self.job_init is None:
+            raise ValueError("hooks.job_init_required: true needs hooks.job_init")
+        return self
+
 
 #: The env a launcher exports the resolved packet's plugin MCP servers under, comma-separated
 #: (``hpcagent_bench.packets``).
@@ -378,29 +384,112 @@ def read(root: pathlib.Path) -> Plugin:
 AGENT_VIEW = (MANIFEST, "__init__.py", "tools", "skills", AGENTS_SUBDIR, "prompt")
 
 
+def mcp_view_paths(plugin: Plugin) -> tuple[str, ...]:
+    """Paths under ``{root}`` an MCP server's command, args or env reads: the agent binds them without a separate
+    ``agent_paths`` entry, since a server that cannot read its own module is useless."""
+    found: list[str] = []
+    for name, server in plugin.manifest.mcp.items():
+        fields = [("command", server.command)]
+        fields += [(f"args[{index}]", arg) for index, arg in enumerate(server.args)]
+        fields += [(f"env[{key}]", value) for key, value in server.env.items()]
+        for field, text in fields:
+            _, marker, relative = text.partition("{root}")
+            if not marker:
+                continue
+            relative = relative.lstrip("/")
+            if not relative or pathlib.PurePosixPath(relative).is_absolute() or ".." in relative.split("/"):
+                raise ValueError(
+                    f"plugin {plugin.name!r}: mcp.{name} {field} names {text!r}: {{root}} must be followed by a "
+                    "relative path inside the plugin folder"
+                )
+            found.append(relative)
+    return tuple(dict.fromkeys(found))
+
+
 def agent_view(plugin: Plugin) -> tuple[str, ...]:
     """The paths of ``plugin``'s folder the agent container binds, relative to it; ValueError on a missing
-    ``agent_paths`` entry."""
+    ``agent_paths`` entry or a duplicate path."""
     extra = plugin.manifest.agent_paths
-    missing = [path for path in extra if not (plugin.root / path).exists()]
+    derived = mcp_view_paths(plugin)
+    missing = [path for path in (*extra, *derived) if not (plugin.root / path).exists()]
     if missing:
         raise ValueError(f"plugin {plugin.name!r}: agent_paths names {missing}, which the folder does not hold")
     runners = tuple(block.runner for block in plugin.manifest.harnesses.values())
-    repeated = [path for path in extra if path in AGENT_VIEW or path in runners]
+    repeated = [path for path in extra if path in AGENT_VIEW or path in runners or path in derived]
     if repeated or len(set(extra)) != len(extra):
         raise ValueError(
             f"plugin {plugin.name!r}: agent_paths repeats {repeated or extra}, which the agent sees already"
         )
     present = tuple(path for path in AGENT_VIEW if (plugin.root / path).exists())
-    return (*present, *runners, *extra)
+    return tuple(dict.fromkeys((*present, *runners, *extra, *derived)))
 
 
-def candidates(folder: pathlib.Path) -> Iterable[pathlib.Path]:
-    """``folder`` when it is a plugin, else its subdirectories that are, by name."""
+#: A subfolder that looks like a plugin without carrying a manifest: a Python module, a skill page or subagents.
+PLUGIN_LOOKS = ("*.py", "*/SKILL.md", f"{AGENTS_SUBDIR}/*.md")
+
+
+def looks_like_plugin(folder: pathlib.Path) -> bool:
+    """Whether ``folder`` carries any of the files a plugin ships, even without a manifest."""
+    return any(any(folder.glob(pattern)) for pattern in PLUGIN_LOOKS) or (folder / "prompt").is_dir()
+
+
+def candidates(
+    folder: pathlib.Path, *, explicit: bool = False, nested: bool = False, skipped: list[str] | None = None
+) -> Iterable[pathlib.Path]:
+    """``folder`` when it is a plugin, else its subdirectories that are. An ``explicit`` folder (a user named it)
+    must be a plugin or a folder of plugins: a missing manifest is an error naming the path, never a silent skip.
+    ``nested`` looks for manifests below a child folder too (a container mount of install roots). ``skipped`` collects
+    one line per entry this resolver leaves out, for ``plugins check``."""
     if (folder / MANIFEST).is_file():
         yield folder
-    elif folder.is_dir():
-        yield from sorted(child for child in folder.iterdir() if (child / MANIFEST).is_file())
+        return
+    if explicit and not folder.is_dir():
+        message = (
+            f"{folder}: no {MANIFEST} here and not a directory; set {USER_PLUGIN_DIRS_ENV} to a plugin folder "
+            f"(holding {MANIFEST}) or to a folder of plugin folders"
+        )
+        if explicit:
+            raise ValueError(message)
+        if skipped is not None:
+            skipped.append(message)
+        return
+    children = sorted(child for child in folder.iterdir() if child.is_dir())
+    lookalikes = [
+        child
+        for child in children
+        if not (child / MANIFEST).is_file()
+        and (looks_like_plugin(child) or (nested and any(child.rglob(MANIFEST))))
+    ]
+    if lookalikes:
+        raise ValueError(
+            f"{folder}: {lookalikes} look like plugins but have no {MANIFEST}; add one to each, or set "
+            f"{USER_PLUGIN_DIRS_ENV} to the plugin folders themselves"
+        )
+    found = 0
+    for child in children:
+        if (child / MANIFEST).is_file():
+            yield child
+            found += 1
+        elif nested:
+            for manifest in sorted(child.rglob(MANIFEST)):
+                yield manifest.parent
+                found += 1
+        elif skipped is not None:
+            skipped.append(f"{child}: no {MANIFEST}; not a plugin folder")
+    if skipped is not None and not found:
+        skipped.append(
+            f"{folder}: no plugin {MANIFEST}; add a plugin folder here or set {USER_PLUGIN_DIRS_ENV} to one"
+        )
+    if explicit and not found:
+        raise ValueError(
+            f"{folder}: no {MANIFEST} here or in its subfolders; set {USER_PLUGIN_DIRS_ENV} to a plugin folder "
+            f"(holding {MANIFEST}) or to a folder of plugin folders"
+        )
+
+
+def user_folders(environ: Mapping[str, str] = os.environ) -> tuple[pathlib.Path, ...]:
+    """The folders ``USER_PLUGIN_DIRS_ENV`` names, each an explicit plugin or folder of plugins."""
+    return tuple(pathlib.Path(entry) for entry in environ.get(USER_PLUGIN_DIRS_ENV, "").split(":") if entry.strip())
 
 
 def plugin_dirs(environ: Mapping[str, str] = os.environ) -> tuple[pathlib.Path, ...]:
@@ -408,8 +497,81 @@ def plugin_dirs(environ: Mapping[str, str] = os.environ) -> tuple[pathlib.Path, 
     exported = environ.get(PLUGIN_DIRS_ENV, "").strip()
     if exported:
         return tuple(pathlib.Path(entry) for entry in exported.split(":") if entry)
-    user = [pathlib.Path(entry) for entry in environ.get(USER_PLUGIN_DIRS_ENV, "").split(":") if entry.strip()]
-    return tuple(root for folder in (SHIPPED, *user) for root in candidates(folder))
+    return tuple(
+        root for folder, explicit in ((SHIPPED, False), *((user, True) for user in user_folders(environ)))
+        for root in candidates(folder, explicit=explicit)
+    )
+
+
+def skips(environ: Mapping[str, str] = os.environ) -> tuple[str, ...]:
+    """Why entries of the shipped and user folders were left out, for ``plugins check``: an empty list is not
+    silently reported as 'plugins are fine'."""
+    if environ.get(PLUGIN_DIRS_ENV, "").strip():
+        return ()
+    report: list[str] = []
+    list(candidates(SHIPPED, skipped=report))
+    for folder in user_folders(environ):
+        list(candidates(folder, explicit=True, skipped=report))
+    return tuple(report)
+
+
+def entries(
+    mount: pathlib.Path,
+    folders: Iterable[pathlib.Path],
+    *,
+    user: Iterable[pathlib.Path] = (),
+    nested: bool = False,
+) -> tuple[str, ...]:
+    """The one plugin resolution both launchers consume: ``host:mount:plugin`` lines, one per plugin, keyed by the
+    manifest's name (never the folder's basename). A plugin with an install root is bound at that root, with its own
+    folder at the relative path inside it; the rest are bound at the manifest name. ``user`` folders are explicit:
+    they must be plugins or folders of plugins. ``nested`` also finds manifests below a container mount's children."""
+    roots: list[pathlib.Path] = []
+    for folder in folders:
+        roots.extend(candidates(folder, nested=nested))
+    for folder in user:
+        roots.extend(candidates(folder, explicit=True, nested=nested))
+    lines: list[str] = []
+    for plugin in find(dict.fromkeys(roots)):
+        root = install_root(plugin)
+        if root is None:
+            lines.append(f"{plugin.root}:{mount / plugin.name}:{mount / plugin.name}")
+        else:
+            relative = plugin.root.resolve().relative_to(root)
+            lines.append(f"{root}:{mount / plugin.name}:{mount / plugin.name / relative}")
+    return tuple(lines)
+
+
+def entries_cli(argv: list[str]) -> int:
+    """The ``entries`` CLI shared by ``python -m hpcagent_agent.plugins`` and ``python -m hpcagent_bench.plugins``."""
+    parser = argparse.ArgumentParser(prog="plugins entries", description=entries.__doc__)
+    parser.add_argument("--mount", type=pathlib.Path, required=True, help="the container mount point")
+    parser.add_argument(
+        "--folder",
+        "--shipped",
+        dest="folder",
+        type=pathlib.Path,
+        action="append",
+        default=[],
+        help="shipped folder (default: the shipped root)",
+    )
+    parser.add_argument("--nested", action="store_true", help="look for manifests below a mounted folder's children")
+    parser.add_argument("--no-user", action="store_true", help="ignore USER_PLUGIN_DIRS_ENV")
+    args = parser.parse_args(argv)
+    shipped = args.folder or [SHIPPED]
+    try:
+        lines = entries(
+            args.mount,
+            shipped,
+            user=() if args.no_user else user_folders(),
+            nested=args.nested,
+        )
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    if lines:
+        print("\n".join(str(line) for line in lines))
+    return 0
 
 
 @functools.lru_cache(maxsize=1, typed=True)
@@ -443,9 +605,14 @@ def roots_of(exported: str, user: str) -> tuple[pathlib.Path, ...]:
             "is set; set one to a plugin folder (holding plugin.yaml) or a folder of plugin folders"
         )
     folders = plugin_dirs({USER_PLUGIN_DIRS_ENV: user})
-    installing = {plugin.name for plugin in map(read, folders) if plugin.manifest.install is not None}
-    installed = (root for root in entry_point_dirs() if read(root).name not in installing)
-    return tuple(dict.fromkeys((*folders, *installed)))
+    found = [(root, read(root)) for root in folders]
+    installing = {plugin.name for _, plugin in found if plugin.manifest.install is not None}
+    installed = [(root, read(root)) for root in entry_point_dirs() if read(root).name not in installing]
+    # Symmetric: whichever side declares an install is the source the other side duplicates; with no install on
+    # either side both stay and ``find`` refuses the clash by name.
+    installed_installing = {plugin.name for _, plugin in installed if plugin.manifest.install is not None}
+    kept = [(root, plugin) for root, plugin in found if plugin.name not in installed_installing]
+    return tuple(dict.fromkeys((*(root for root, _ in kept), *(root for root, _ in installed))))
 
 
 #: What two plugins may not both ship, by name: ``(folder, glob, what)``; the name is the matched path's parent
@@ -457,7 +624,7 @@ SHIPPED_NAMES: tuple[tuple[str, str, str], ...] = (
 
 
 def find(dirs: Iterable[pathlib.Path]) -> tuple[Plugin, ...]:
-    """The plugins at ``dirs``; ValueError when two share a name, skill page or subagent."""
+    """The plugins at ``dirs``; ValueError when two share a name, skill page, subagent or override."""
     found: dict[str, Plugin] = {}
     for root in dirs:
         plugin = read(root)
@@ -471,6 +638,13 @@ def find(dirs: Iterable[pathlib.Path]) -> tuple[Plugin, ...]:
                 name = path.stem if folder == AGENTS_SUBDIR else path.parent.name
                 if owner.setdefault(name, plugin.name) != plugin.name:
                     raise ValueError(f"plugins {owner[name]!r} and {plugin.name!r} both ship the {what} {name!r}")
+    overrides: dict[str, str] = {}
+    for plugin in found.values():
+        for tool in plugin.manifest.overrides:
+            if overrides.setdefault(tool, plugin.name) != plugin.name:
+                raise ValueError(
+                    f"plugins {overrides[tool]!r} and {plugin.name!r} both ship the override {tool!r}"
+                )
     return tuple(found.values())
 
 
@@ -761,8 +935,9 @@ def run_job_init(
     environ: Mapping[str, str] = os.environ,
 ) -> int:
     """Run every plugin's ``job_init`` hook for ``role``; nonzero exit when any failed
-    (:data:`JOB_INIT_REQUIRED_FAILED` when a required one did). Records the stamp and exports the hooks'
-    plugins as :data:`JOB_INIT_PLUGINS`; writes nothing without a hook."""
+    (:data:`JOB_INIT_REQUIRED_FAILED` when a required one did). The stamp records every hook's status and the failed
+    ones by name; :data:`JOB_INIT_PLUGINS` exports only the hooks that succeeded, so a setup records a plugin only for
+    a hook that actually ran. Writes nothing without a hook."""
     hooks = [
         (plugin, plugin.manifest.hooks.job_init or "", plugin.manifest.hooks.job_init_required)
         for plugin in find(roots(environ))
@@ -802,20 +977,36 @@ def run_job_init(
                 "workspace": str(workspace),
                 "seconds": round(time.monotonic() - began, 3),
                 "hooks": stamps,
+                # The names and statuses of what did not run: a failed hook is not in JOB_INIT_PLUGINS, so a
+                # reader of the export alone cannot see that it was declared.
+                "failed": [
+                    {"plugin": entry["plugin"], "target": entry["target"], "status": entry["status"]}
+                    for entry in stamps
+                    if entry["status"] != "ok"
+                ],
             },
             indent=2,
         )
         + "\n",
         encoding="utf-8",
     )
-    (home / JOB_INIT_PLUGINS).write_text(",".join(str(entry["plugin"]) for entry in stamps) + "\n", encoding="utf-8")
     failed = [entry for entry in stamps if entry["status"] != "ok"]
+    (home / JOB_INIT_PLUGINS).write_text(
+        ",".join(str(entry["plugin"]) for entry in stamps if entry["status"] == "ok") + "\n", encoding="utf-8"
+    )
     print(
         f"job-init: {len(stamps) - len(failed)} ok, {len(failed)} failed of {len(stamps)}; "
         f"env file {home / JOB_INIT_ENV}",
         file=sys.stderr,
         flush=True,
     )
+    if failed:
+        print(
+            "job-init: failed hooks: "
+            + ", ".join(f"{entry['plugin']} ({entry['status']}: {entry['target']})" for entry in failed),
+            file=sys.stderr,
+            flush=True,
+        )
     if any(entry["required"] for entry in failed):
         return JOB_INIT_REQUIRED_FAILED
     return 1 if failed else 0
@@ -837,6 +1028,8 @@ def main(argv: list[str]) -> int:
     hooking.add_argument("--venv", type=pathlib.Path, required=True, help="the launch venv")
     hooking.add_argument("--workspace", type=pathlib.Path, required=True, help="the checkout the venv synced")
     hooking.add_argument("--role", choices=("judge", "agent"), default="judge", help="the container role")
+    if argv[:1] == ["entries"]:
+        return entries_cli(argv[1:])
     args = parser.parse_args(argv)
     if args.command == "job-init":
         return run_job_init(args.home, args.venv, args.workspace, args.role)

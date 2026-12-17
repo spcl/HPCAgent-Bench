@@ -161,41 +161,14 @@ agent_ro_binds() {
     esac
 }
 
-# plugin_entries -- every plugin as host:container:plugin, one per line, from plugins/ and
-# HPCAGENT_BENCH_USER_PLUGIN_DIRS. The bound folder is the plugin's own or its ``install root``; two plugins in
-# same-named folders are refused.
+# plugin_entries -- every plugin as host:container:plugin, one per line. The one resolver is the Python CLI: it
+# reads each manifest, keys the container path by the manifest's name (not the folder's), applies install roots and
+# refuses clashes with a named error. This shell no longer re-derives any of that.
 PLUGIN_MOUNT="/opt/hpcagent-bench-plugins"
 plugin_entries() {
-    local folder candidate name root
-    local -A seen=()
-    local -a folders=("${HPCAGENT_BENCH_REPO}/plugins")
-    IFS=: read -r -a user_folders <<<"${HPCAGENT_BENCH_USER_PLUGIN_DIRS:-}"
-    folders+=("${user_folders[@]}")
-    for folder in "${folders[@]}"; do
-        [[ -n "${folder}" && -d "${folder}" ]] || continue
-        if [[ -f "${folder}/plugin.yaml" ]]; then
-            set -- "${folder}"
-        else
-            set -- "${folder}"/*/
-        fi
-        for candidate in "$@"; do
-            candidate="${candidate%/}"
-            [[ -f "${candidate}/plugin.yaml" ]] || continue
-            name="$(basename "${candidate}")"
-            if [[ -n "${seen[${name}]:-}" ]]; then
-                echo "plugin folder ${name} is both ${seen[${name}]} and ${candidate}" >&2
-                return 2
-            fi
-            seen[${name}]="${candidate}"
-            root="$(install_root "${candidate}")" || return 2
-            if [[ -n "${root}" ]]; then
-                printf '%s:%s/%s:%s/%s/%s\n' "${root}" "${PLUGIN_MOUNT}" "${name}" "${PLUGIN_MOUNT}" "${name}" \
-                    "$(realpath --relative-to="${root}" "${candidate}")"
-            else
-                printf '%s:%s/%s:%s/%s\n' "$(realpath "${candidate}")" "${PLUGIN_MOUNT}" "${name}" "${PLUGIN_MOUNT}" "${name}"
-            fi
-        done
-    done
+    HPCAGENT_BENCH_USER_PLUGIN_DIRS="${HPCAGENT_BENCH_USER_PLUGIN_DIRS:-}" \
+        "${HPCAGENT_BENCH_HOST_PYTHON:-python3}" -m hpcagent_bench.plugins entries \
+        --mount "${PLUGIN_MOUNT}" --shipped "${HPCAGENT_BENCH_REPO}/plugins"
 }
 
 # install_root <plugin folder> [role] -- the resolved ``install root`` of its plugin.yaml, or nothing without one

@@ -4,6 +4,7 @@
 packet takes the next free slot, its POST route answers one episode at a time, and a clash is refused."""
 
 import contextlib
+import importlib.util
 import json
 import os
 import pathlib
@@ -14,6 +15,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
 from http import HTTPMethod, HTTPStatus
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -28,6 +30,22 @@ from hpcagent_bench.harness.judge_wire import JudgeError
 from hpcagent_bench.registry import Kind
 from hpcagent_bench.vocabulary import PacketDef
 from tests.own_process import REPO, checkout_env
+
+_WORKTREE_AGENT = None
+
+
+def worktree_agent() -> ModuleType:
+    """This checkout's agent-side plugins module: the shared venv's editable install can point at another tree."""
+    global _WORKTREE_AGENT  # noqa: PLW0603 -- one module per process, like the installed one
+    if _WORKTREE_AGENT is None:
+        source = pathlib.Path(__file__).parent.parent / "agent" / "hpcagent_agent" / "plugins.py"
+        spec = importlib.util.spec_from_file_location("hpcagent_agent.plugins_from_worktree", source)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _WORKTREE_AGENT = module
+    return _WORKTREE_AGENT
+
 
 TOOL = """
 from typing import Any
@@ -499,3 +517,113 @@ def test_a_plugin_route_on_the_public_api_loads_in_a_process_that_imports_the_se
     )
     proc = subprocess.run([sys.executable, "-c", code], env=env, cwd=REPO, capture_output=True, text=True, timeout=300)
     assert proc.returncode == 0, proc.stderr[-2000:]
+
+
+def test_an_explicit_user_folder_without_a_manifest_is_refused_by_name(tmp_path: pathlib.Path) -> None:
+    """A path a user named is never skipped silently; the error names it and the two valid ways to spell a plugin."""
+    folder = tmp_path / "forgot"
+    folder.mkdir()
+    with pytest.raises(ValueError, match="forgot") as refused:
+        list(worktree_agent().candidates(folder, explicit=True))
+    assert "plugin.yaml" in str(refused.value)
+    (folder / "echo.py").write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="look like plugins but have no plugin.yaml"):
+        list(worktree_agent().candidates(tmp_path))
+
+
+def test_check_lists_the_entries_it_skipped(tmp_path: pathlib.Path) -> None:
+    """A container folder's stray child is reported: 'plugins are fine' would hide why the expected plugin was
+    not loaded."""
+    container = tmp_path / "user"
+    write_plugin(container, "probeplugin")
+    (container / "stray").mkdir()
+    done = subprocess.run(
+        [sys.executable, "-m", "hpcagent_bench.plugins", "check"],
+        env={**os.environ, agent_plugins.USER_PLUGIN_DIRS_ENV: str(container)},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert f"skipped: {container / 'stray'}" in done.stdout
+    assert "no plugin.yaml" in done.stdout
+    assert "plugins are fine" not in done.stdout
+
+
+def test_entries_key_the_container_paths_by_manifest_name(tmp_path: pathlib.Path) -> None:
+    """The launcher's resolver reads the manifest rather than guessing from a folder's basename, and binds an
+    install root with the plugin folder at the relative path inside it."""
+    folder = tmp_path / "checkout" / "plugin" / "folder-name"
+    folder.mkdir(parents=True)
+    (folder / "plugin.yaml").write_text(
+        'name: manifestname\ninstall: {root: "../..", command: ["{python}", "-V"]}\n', encoding="utf-8"
+    )
+    (tmp_path / "plain-name").mkdir()
+    (tmp_path / "plain-name" / "plugin.yaml").write_text("name: plainname\n", encoding="utf-8")
+    (lines,) = [plugins.entries_lines(pathlib.Path("/mount"), [tmp_path / "checkout" / "plugin"], [tmp_path / "plain-name"])]
+    assert lines[0] == (
+        f"{tmp_path / 'checkout'}:/mount/manifestname:/mount/manifestname/plugin/folder-name"
+    )
+    assert lines[1] == f"{tmp_path / 'plain-name'}:/mount/plainname:/mount/plainname"
+
+
+def test_check_names_what_would_only_fail_at_cluster_launch(tmp_path: pathlib.Path) -> None:
+    """A bad hook, an MCP module the agent never binds, a missing benchmark/kernel/subagent and an absent install
+    root are reported before a job starts."""
+    plugin = tmp_path / "launch"
+    plugin.mkdir()
+    (plugin / "server").mkdir()
+    (plugin / "server" / "sample_server.py").write_text("", encoding="utf-8")
+    (plugin / "kernels").mkdir()
+    (plugin / "plugin.yaml").write_text(
+        "name: launch\n"
+        "hooks: {job_init: 'no.such.module:fn'}\n"
+        "mcp:\n"
+        "  serv: {command: '{python}', args: ['{root}/server/absent.py']}\n"
+        "benchmarks: {dirs: [kernels]}\n"
+        "ci: {optimizers: [noop], kernels: [no_such_kernel]}\n"
+        "install: {root: absent_root, command: ['{python}', '-V']}\n"
+        "packets:\n"
+        "  launch: {name: Launch, agents: [no_such_agent]}\n",
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        [sys.executable, "-m", "hpcagent_bench.plugins", "check"],
+        env={**os.environ, agent_plugins.USER_PLUGIN_DIRS_ENV: str(plugin)},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert done.returncode == 1, done.stdout + done.stderr
+    lines = [line for line in done.stdout.splitlines() if line.startswith("plugin 'launch': ")]
+    for text in (
+        "hooks.job_init: no.such.module:fn does not import",
+        "mcp.serv: args[0] names server/absent.py",
+        "ci: no kernel 'no_such_kernel'",
+        "install.root:",
+        "packet 'launch': no subagent 'no_such_agent'",
+    ):
+        assert any(text in line for line in lines), (text, done.stdout)
+
+
+def test_check_names_a_missing_benchmark_folder(tmp_path: pathlib.Path) -> None:
+    folder = tmp_path / "nobench"
+    folder.mkdir()
+    (folder / "plugin.yaml").write_text("name: nobench\nbenchmarks: {dirs: [absent]}\n", encoding="utf-8")
+    found = (agent_plugins.read(folder),)
+    assert any("benchmarks: no folder absent" in failure for failure in plugins.launch_failures(found[0], found))
+
+
+def test_two_plugins_cannot_ship_the_same_override(tmp_path: pathlib.Path) -> None:
+    """A duplicate override would be a silent last-wins registration; ``find`` refuses it by name, like a page."""
+    first, second = write_plugin(tmp_path, "first"), write_plugin(tmp_path, "second")
+    override = '\noverrides:\n  submit: {build: "first/finalize", description: First}\n'
+    for folder in (first, second):
+        manifest = folder / "plugin.yaml"
+        manifest.write_text(manifest.read_text(encoding="utf-8") + override, encoding="utf-8")
+    with pytest.raises(ValueError, match="both ship the override 'submit'"):
+        worktree_agent().find([first, second])

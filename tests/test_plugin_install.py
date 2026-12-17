@@ -4,17 +4,34 @@
 ``{root}`` are filled in, it runs in ``root``, a plugin without one is left alone, and a failure names the plugin."""
 
 import functools
+import importlib.util
 import json
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
+from types import ModuleType
 
 import pytest
 from hpcagent_agent import plugins as agent_plugins
 
 from hpcagent_bench import paths, plugins
+
+_WORKTREE_AGENT: ModuleType | None = None
+
+
+def worktree_agent() -> ModuleType:
+    """This checkout's agent-side plugins module: the shared venv's editable install can point at another tree."""
+    global _WORKTREE_AGENT  # noqa: PLW0603 -- one module per process, like the installed one
+    if _WORKTREE_AGENT is None:
+        source = paths.ROOT / "agent" / "hpcagent_agent" / "plugins.py"
+        spec = importlib.util.spec_from_file_location("hpcagent_agent.plugins_from_worktree", source)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _WORKTREE_AGENT = module
+    return _WORKTREE_AGENT
 
 
 def install_block(install: dict[str, object]) -> str:
@@ -123,6 +140,45 @@ def test_an_installed_plugin_of_a_folders_name_is_refused_when_the_folder_instal
 
     with pytest.raises(ValueError, match="plugin 'twin' is both"):
         agent_plugins.find(plugins.roots())
+
+
+def test_the_launchers_resolved_list_wins_over_every_other_source(tmp_path: pathlib.Path) -> None:
+    """``HPCAGENT_BENCH_PLUGIN_DIRS`` is already resolved by the launcher: re-reading shipped, user or installed
+    folders beside it would bind a different set of plugins in the same job."""
+    exported = plugin_folder(tmp_path / "exported", "exported", "")
+    plugin_folder(tmp_path / "user", "userone", "")
+    agent = worktree_agent()
+    roots = agent.roots_of(str(exported), str(tmp_path / "user"))
+    assert [agent.read(root).name for root in roots] == ["exported"]
+
+
+@pytest.mark.parametrize(
+    ("folder_install", "installed_install", "winner"),
+    [
+        (True, False, "folder"),
+        (False, True, "installed"),
+        (False, False, "clash"),
+    ],
+)
+def test_entry_point_dedupe_is_symmetric_in_install_presence(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, folder_install: bool, installed_install: bool, winner: str
+) -> None:
+    """The side that declares an install is the source of the package; neither declaring one is a real clash."""
+    install = install_block({"root": ".", "command": ["{python}", "-V"]})
+    folder = plugin_folder(tmp_path / "checkout", "twin", install if folder_install else "")
+    installed = plugin_folder(tmp_path / "site-packages", "twin", install if installed_install else "")
+    agent = worktree_agent()
+    monkeypatch.setattr(agent, "entry_point_dirs", lambda: (installed,))
+    monkeypatch.delenv(agent.PLUGIN_DIRS_ENV, raising=False)
+    agent.roots_of.cache_clear()
+    roots = agent.roots_of("", str(tmp_path / "checkout" / "plugin"))
+    if winner == "clash":
+        with pytest.raises(ValueError, match="plugin 'twin' is both"):
+            agent.find(roots)
+    else:
+        twins = [root for root in agent.find(roots) if root.name == "twin"]
+        assert [root.name for root in twins] == ["twin"]
+        assert twins[0].root == (folder if winner == "folder" else installed).resolve()
 
 
 @pytest.mark.parametrize(
