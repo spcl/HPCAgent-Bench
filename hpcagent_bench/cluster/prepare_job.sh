@@ -30,7 +30,7 @@ set -Eeuo pipefail
 # run_cluster.sh exports SCRIPT_DIR, so the snapshot lands in the right directory; a standalone
 # invocation has none and falls back to where the file actually is.
 cd -- "${SCRIPT_DIR:-$(dirname -- "${BASH_SOURCE[0]}")}"
-ulimit -c 0
+ulimit -S -c 0  # soft core floor only; a judge-core setup can raise its own
 
 ENV_FILE="${1:?usage: prepare_job.sh <.env file>}"
 [[ -f "${ENV_FILE}" ]] || { echo "no such env file: ${ENV_FILE}" >&2; exit 2; }

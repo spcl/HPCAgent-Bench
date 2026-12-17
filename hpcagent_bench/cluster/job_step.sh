@@ -23,7 +23,7 @@
 
 # A core dump lands in the crashing process's CWD (the checkout) and Slurm propagates the
 # SUBMITTER's core limit, so the floor has to be set here.
-ulimit -c 0
+ulimit -S -c 0  # soft core floor only; a judge-core setup can raise its own
 #: The checkout this file belongs to: its .cache holds the step run files, and every step's container mounts it.
 JOB_STEP_CHECKOUT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 # The batch shell freezes each step's run file with the host interpreter.
