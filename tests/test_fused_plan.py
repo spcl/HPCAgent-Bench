@@ -11,7 +11,7 @@ from hpcagent_bench.cluster import fused_plan
 
 
 def row(name: str, nodes: int, walltime: str, words: str = "") -> str:
-    return f"{name}\t{nodes}\t{walltime}\t/code\t{words}\t/site/.rendered/{name}.env\n"
+    return f"{name}\t{nodes}\t{walltime}\t/code\tKIND=setup {words}\t/site/.rendered/{name}.env\n"
 
 
 def test_every_setup_at_once_takes_the_longest_walltime() -> None:
@@ -47,6 +47,51 @@ def test_each_line_carries_its_walltime_as_its_start_floor(
     monkeypatch.setattr("sys.stdin", io.StringIO(row("a", 2, "1-01:00:00", "HPCAGENT_BENCH_HOST_PYTHON=/code/py")))
     assert fused_plan.main([str(tmp_path / "instances.txt"), "--max-hours", "48"]) == 0
     assert (tmp_path / "instances.txt").read_text() == (
-        "a 2 /code FUSED_LINE_MIN_LEFT=90000 HPCAGENT_BENCH_HOST_PYTHON=/code/py /site/.rendered/a.env\n"
+        "a 2 /code FUSED_LINE_MIN_LEFT=90000 KIND=setup HPCAGENT_BENCH_HOST_PYTHON=/code/py /site/.rendered/a.env\n"
     )
     assert capsys.readouterr().out == "nodes=2\ntime=25:00:00\n"
+
+
+def test_a_plan_needs_explicit_kinds_and_unique_clean_names() -> None:
+    """The tab-separated rows are a plan, not raw words: a missing/odd KIND, a repeated name, a separator or
+    a control character is refused before any launcher line is written."""
+    with pytest.raises(SystemExit, match="names no KIND"):
+        fused_plan.parse(["a\t1\t01:00:00\t/code\t\t/e/a.env\n"])
+    with pytest.raises(SystemExit, match="KIND"):
+        fused_plan.parse(["a\t1\t01:00:00\t/code\tKIND=other\t/e/a.env\n"])
+    with pytest.raises(SystemExit, match="repeats a name"):
+        fused_plan.parse([row("a", 1, "01:00:00"), row("a", 1, "01:00:00")])
+    with pytest.raises(SystemExit, match="setup name"):
+        fused_plan.parse([row("../evil", 1, "01:00:00")])
+    with pytest.raises(SystemExit, match="2 fields"):
+        fused_plan.parse(["a\t1\n"])
+
+
+def test_after_and_supersedes_reference_known_earlier_lines() -> None:
+    """FUSED_AFTER must name a prior line of the plan; FUSED_SUPERSEDES a line the plan holds."""
+    rows = [row("a", 1, "01:00:00"), row("b", 1, "01:00:00", "FUSED_AFTER=a FUSED_SUPERSEDES=a")]
+    lines = fused_plan.parse(rows)
+    assert lines[1].after == ("a",) and lines[1].supersedes == ("a",)
+    with pytest.raises(SystemExit, match="names no earlier line"):
+        fused_plan.parse([row("a", 1, "01:00:00", "FUSED_AFTER=b"), row("b", 1, "01:00:00")])
+    with pytest.raises(SystemExit, match="names no line of the plan"):
+        fused_plan.parse([row("a", 1, "01:00:00", "FUSED_SUPERSEDES=zzz")])
+
+
+def test_a_line_that_would_start_too_late_refuses_the_plan() -> None:
+    """The launcher drops a line that starts with less than MIN_LEFT_SECONDS left; the planner refuses the
+    plan before queueing it, naming the bound that makes it infeasible."""
+    monkeypatch_rows = [
+        row("a", 1, "02:00:00"),
+        row("b", 1, "02:00:00"),
+        row("late", 1, "00:10:00", "FUSED_AFTER=a,b"),
+    ]
+    with pytest.raises(SystemExit, match="MIN_LEFT_SECONDS=3600"):
+        fused_plan.allocation(fused_plan.parse(monkeypatch_rows), 1, None)
+    assert fused_plan.allocation(fused_plan.parse(monkeypatch_rows), 1, None, min_left=0) == (1, 4 * 3600 + 600)
+
+
+def test_an_uncapped_allocation_names_the_missing_time_limit(capsys: pytest.CaptureFixture[str]) -> None:
+    """A system without max_time_hours is named as a warning, not a silently boundless plan."""
+    fused_plan.allocation(fused_plan.parse([row("a", 1, "01:00:00")]), None, None)
+    assert "no max_time_hours" in capsys.readouterr().err

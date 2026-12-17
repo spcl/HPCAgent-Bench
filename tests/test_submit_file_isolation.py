@@ -200,6 +200,7 @@ def run_submit_setup_job_probe(
         "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
         "USER": "tester",
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
+        "PYTHONPATH": str(REPO),
         "SUBMITTING": "1",
         "HPCAGENT_BENCH_REPO": str(tmp_path),  # outside git: no uncommitted change to refuse
         "SBATCH_ACCOUNT": "project",
@@ -292,6 +293,7 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
         "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
         "USER": "tester",
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
+        "PYTHONPATH": str(REPO),
         "SUBMITTING": "1",
         "HPCAGENT_BENCH_REPO": str(tmp_path),  # outside git: no frozen tree, the lines run this checkout
         "SBATCH_ACCOUNT": "project",
@@ -299,6 +301,7 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
         "SCRATCH": str(tmp_path),
         "EXPERIMENT": "exp",
         "PACK_AFTER": "1",
+        "FUSED_MIN_LEFT_SECONDS": "3600",
     }
     result = subprocess.run(
         [BASH, str(probe)], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False
@@ -314,3 +317,115 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
     ]
     assert pack[-5:] == [str(CLUSTER_DIR / "pack.sbatch"), "--remove-loose", "--job", "999000", f"{tmp_path}/runs/exp"]
     assert "--dependency=afterany:999000" in pack
+
+
+def plan_probe(tmp_path: pathlib.Path, body: str) -> subprocess.CompletedProcess[str]:
+    """Two staged setups, and a plan_fused call in a sourced submit_common.sh."""
+    for name, nodes in (("a", 1), ("b", 2)):
+        (tmp_path / f".env.{name}").write_text(
+            f"INFERENCE_NODES={nodes}\nAGENT_NODES=1\nJUDGE_NODES=1\nRUN_ROOT=${{SCRATCH:?}}/runs/exp\n"
+        )
+    probe = tmp_path / "plan-probe.sh"
+    probe.write_text(
+        "set -eu\n"
+        f". {CLUSTER_DIR / 'setup_nodes.sh'}\n"
+        f". {CLUSTER_DIR / 'submit_common.sh'}\n"
+        f'cd "{tmp_path}"\n'
+        f'WAVE_ENVS=("{tmp_path}/.env.a" "{tmp_path}/.env.b") WAVE_SETUPS=(a b) WAVE_WALLTIMES=(02:00:00 05:00:00)\n'
+        f"{body}\n"
+    )
+    return subprocess.run(
+        [BASH, str(probe)],
+        env={
+            "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+            "USER": "tester",
+            "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
+            "PYTHONPATH": str(REPO),
+            "SUBMITTING": "1",
+            "HPCAGENT_BENCH_REPO": str(tmp_path),
+            "SBATCH_ACCOUNT": "project",
+            "HPCAGENT_BENCH_JOB_GPUS_PER_NODE": "4",
+            "SCRATCH": str(tmp_path),
+            "EXPERIMENT": "exp",
+            "FUSED_MIN_LEFT_SECONDS": "3600",
+        },
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def test_two_plans_in_the_same_second_get_different_instances_files(tmp_path: pathlib.Path) -> None:
+    """The output directory comes from mktemp -d: a second plan cannot overwrite the first's instances file."""
+    result = plan_probe(
+        tmp_path,
+        'plan_fused ""; echo "$FUSED_INSTANCES"; plan_fused ""; echo "$FUSED_INSTANCES"',
+    )
+    assert result.returncode == 0, result.stderr
+    paths_named = [line for line in result.stdout.splitlines() if line.startswith("/") and "/.rendered/fused-" in line]
+    assert len(paths_named) == 2 and paths_named[0] != paths_named[1], paths_named
+    assert all(pathlib.Path(path).is_file() for path in paths_named)
+
+
+def test_plan_fused_refuses_setups_from_different_code_trees(tmp_path: pathlib.Path) -> None:
+    """A launcher tree belongs to every line: two different frozen trees are refused rather than the last
+    line's tree choosing the launcher."""
+    result = plan_probe(
+        tmp_path,
+        'job_code_tree() { case "$(basename "$2")" in a-*) echo /code/a ;; *) echo /code/b ;; esac; }\nplan_fused ""',
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "different code trees" in result.stderr
+
+
+def mode_region() -> str:
+    """submit.sh's mode resolution and pool refusal, lifted for a probe that does not stage any setups."""
+    text = (CLUSTER_DIR / "submit.sh").read_text()
+    return text.split("# scheduler.launch is the one mode boundary", 1)[1].split(
+        "# Only allocation mode plans", 1
+    )[0]
+
+
+def run_mode_region(tmp_path: pathlib.Path, mode: str, envs: list[pathlib.Path], setup: str = "a") -> subprocess.CompletedProcess[str]:
+    first = envs[0] if envs else tmp_path / "none.env"
+    probe = tmp_path / "mode-probe.sh"
+    probe.write_text(
+        "set -eu\n"
+        f". {CLUSTER_DIR / 'env_layers.sh'}\n"
+        f"LAUNCH={mode}\nJOINT_NAME=''\nWAVE_ENVS=({' '.join(str(path) for path in envs)})\n"
+        f'WAVE_SETUPS=({setup})\nWAVE_WALLTIMES=(01:00:00)\nPARTED=()\n'
+        f"total_nodes=1\nHPCAGENT_BENCH_HOST_PYTHON={sys.executable}\n"
+        f"# scheduler.launch is the one mode boundary{mode_region()}"
+    )
+    del first
+    return subprocess.run(
+        [BASH, str(probe)],
+        env={"PATH": "/usr/bin:/bin", "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(tmp_path)},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def test_the_mode_region_refuses_an_unknown_mode_a_bad_joint_name_and_a_pool(tmp_path: pathlib.Path) -> None:
+    bad_mode = run_mode_region(tmp_path, "both", [])
+    assert bad_mode.returncode == 2 and "LAUNCH=both" in bad_mode.stderr
+    probe = tmp_path / "joint-probe.sh"
+    probe.write_text(
+        "set -eu\n"
+        f". {CLUSTER_DIR / 'env_layers.sh'}\n"
+        f"LAUNCH=joint\nJOINT_NAME='../evil'\nWAVE_ENVS=()\nWAVE_SETUPS=()\nWAVE_WALLTIMES=()\nPARTED=()\n"
+        f"# scheduler.launch is the one mode boundary{mode_region()}"
+    )
+    bad_name = subprocess.run([BASH, str(probe)], cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert bad_name.returncode == 2 and "JOINT_NAME=../evil" in bad_name.stderr
+    env = tmp_path / ".env.pool"
+    env.write_text("INFERENCE_SOURCE=pool\nINFERENCE_POOL_DIR=/runs/pool/qwen\n")
+    pooled = run_mode_region(tmp_path, "allocation", [env], setup="pool-setup")
+    assert pooled.returncode == 2, pooled.stderr
+    assert "/runs/pool/qwen" in pooled.stderr and "launch_fused.sbatch" in pooled.stderr
+    assert run_mode_region(tmp_path, "waves", []).returncode == 0
