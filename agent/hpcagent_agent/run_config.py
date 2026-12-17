@@ -25,6 +25,7 @@ __all__ = [
     "key_value",
     "main",
     "run_path",
+    "shell_text",
     "value",
 ]
 

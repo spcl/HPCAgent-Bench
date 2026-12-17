@@ -14,8 +14,9 @@
 #                               stacks of threads the task does not own (native_call.thread_stack_reserve).
 #                               The interpreter is the image's in the judge EDF, else JOB_STEP_PYTHON
 #                               (default ${HPCAGENT_BENCH_PYTHON:-python3}). JOB_STEP_ENV holds the NAME=value pairs
-#                               a container step must be handed (its environment is sanitised). The config keys among
-#                               them reach the step through its run file (job_step_run_file), HPCAGENT_BENCH_RUN.
+#                               a container step must be handed (its environment is sanitised), never a config key.
+#                               JOB_STEP_KEYS holds the dotted=value config keys the batch shell computed: they reach
+#                               the step through its run file (job_step_run_file), HPCAGENT_BENCH_RUN.
 # job_step_paths <flag>... -- <argv>
 #                             make the value of each named flag absolute in JOB_STEP_ARGS.
 # run_job_shards <argv>       one overlapping step per shard (SLURM_NTASKS) with its own node, GPU slot
@@ -30,6 +31,7 @@ JOB_STEP_CHECKOUT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "${JOB_STEP_CHECKOUT}/helpers/scripts/host_python.sh"
 JOB_STEP_EDF=""
 JOB_STEP_ENV=()
+JOB_STEP_KEYS=()
 JOB_STEP_ARGS=()
 
 #: Step task shell: raise stack to hard limit, derive OMP_NUM_THREADS from the widest NUMA domain
@@ -100,37 +102,37 @@ job_step() {
     local -a env_args=(-u OMP_THREAD_LIMIT)
     if [[ -n "${JOB_STEP_EDF}" ]]; then
         srun_args+=(--environment="${JOB_STEP_EDF}")
-        # Forward the judge store root (disk_cache.root) and run identity to the container.
+        # Forward the judge store root (disk_cache.root) and the image identity to the container.
         env_args+=(-u JOB_STEP_PYTHON ${FAST_SCRATCH:+FAST_SCRATCH="${FAST_SCRATCH}"}
             ${HPCAGENT_BENCH_IMAGE_SHA:+HPCAGENT_BENCH_IMAGE_SHA="${HPCAGENT_BENCH_IMAGE_SHA}"}
-            ${HPCAGENT_BENCH_CPF_PREMISES:+HPCAGENT_BENCH_CPF_PREMISES="${HPCAGENT_BENCH_CPF_PREMISES}"}
-            ${HPCAGENT_BENCH_CPF_DACE_COMMIT:+HPCAGENT_BENCH_CPF_DACE_COMMIT="${HPCAGENT_BENCH_CPF_DACE_COMMIT}"}
             ${HPCAGENT_BENCH_DACE_CHECKOUT:+HPCAGENT_BENCH_DACE_CHECKOUT="${HPCAGENT_BENCH_DACE_CHECKOUT}"})
     else
         env_args+=(JOB_STEP_PYTHON="${JOB_STEP_PYTHON:-${HPCAGENT_BENCH_PYTHON:-python3}}")
     fi
     local step_run
-    step_run="$(job_step_run_file "${env_args[@]}" "${JOB_STEP_ENV[@]}")" || return 2
+    step_run="$(job_step_run_file "${JOB_STEP_KEYS[@]}")" || return 2
     srun "${srun_args[@]}" env "${env_args[@]}" "${JOB_STEP_ENV[@]}" HPCAGENT_BENCH_RUN="${step_run}" \
         bash -c "${JOB_STEP_SCRIPT}" job-step "$@"
 }
 
-# job_step_run_file <NAME=value>... -> the run file a step reads (hpcagent_bench.run_file): the config keys among
-# the pairs over the batch shell's own run file (HPCAGENT_BENCH_RUN, else config.yaml), frozen under the checkout's
-# .cache (JOB_STEP_CHECKOUT).
+# job_step_run_file <dotted=value>... -> the run file a step reads (hpcagent_bench.run_file): the assignments over
+# the batch shell's own run file (HPCAGENT_BENCH_RUN, else config.yaml), frozen under the checkout's .cache
+# (JOB_STEP_CHECKOUT).
 job_step_run_file() {
-    local dir="${JOB_STEP_CHECKOUT}/.cache/run" resolved pair
+    local dir="${JOB_STEP_CHECKOUT}/.cache/run"
     mkdir -p -- "${dir}"
-    resolved="$(mktemp "${dir}/resolved.XXXXXX")"
-    for pair in "$@"; do
-        [[ "${pair}" != *=* ]] || printf '%s\n' "${pair}"
-    done >"${resolved}"
-    "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file freeze \
+    "${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file derive \
         --out "${dir}/step-${SLURM_JOB_ID:-local}-${RANDOM}${RANDOM}.json" \
-        ${HPCAGENT_BENCH_RUN:+--base "${HPCAGENT_BENCH_RUN}"} "${resolved}"
-    local status=$?
-    rm -f -- "${resolved}"
-    return "${status}"
+        ${HPCAGENT_BENCH_RUN:+--base "${HPCAGENT_BENCH_RUN}"} "$@"
+}
+
+# job_step_cpf_cache -> the CPF cache a step renders into: the job's run file's cpf.cache, else the site's
+# (helpers/scripts/cache_env.sh, through env.sh). A step gets it as cpf.cache in JOB_STEP_KEYS.
+job_step_cpf_cache() {
+    local cache
+    cache="$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.run_file get cpf.cache ${HPCAGENT_BENCH_RUN:+"${HPCAGENT_BENCH_RUN}"})" \
+        || return 2
+    printf '%s\n' "${cache:-${HPCAGENT_BENCH_CPF_CACHE:?job_step_cpf_cache: source env.sh first}}"
 }
 
 job_step_core_mask() {

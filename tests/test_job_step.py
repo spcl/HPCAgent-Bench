@@ -15,6 +15,7 @@ from hpcagent_bench import paths
 from hpcagent_bench.cluster import jobs
 from hpcagent_bench.harness import judge_scheduler, native_slot
 from tests.bash_stub import bash_stub
+from tests.conftest import write_run_file
 
 REPO = paths.ROOT
 CLUSTER = REPO / "hpcagent_bench" / "cluster"
@@ -122,15 +123,14 @@ def test_grade_under_runs_every_shard_as_its_own_step_with_its_own_thread_limit_
 
 @pytest.mark.parametrize("facts", ["false", "true"])
 def test_a_container_step_keeps_the_cpf_key_configuration(tmp_path: pathlib.Path, facts: str) -> None:
-    """A judge container strips the batch environment: the facts choice and DaCe pin reach its cache lookups through
-    the step's run file, and a dace checkout the job names is imported ahead of the image's."""
+    """A judge container strips the batch environment: the facts choice and DaCe pin of the job's run file reach its
+    cache lookups through the step's run file, and a dace checkout the job names is imported ahead of the image's."""
     bash_stub(
         tmp_path / "bin",
         "srun",
         '[[ "$1" == --help ]] && exit 0\n'
         'while [[ "$1" == --* ]]; do shift; done\n'
-        "exec env -u HPCAGENT_BENCH_CPF_PREMISES -u HPCAGENT_BENCH_CPF_DACE_COMMIT -u HPCAGENT_BENCH_DACE_CHECKOUT "
-        '-u PYTHONPATH "$@"',
+        'exec env -u HPCAGENT_BENCH_DACE_CHECKOUT -u PYTHONPATH "$@"',
     )
     bash_stub(
         tmp_path / "bin",
@@ -138,14 +138,14 @@ def test_a_container_step_keeps_the_cpf_key_configuration(tmp_path: pathlib.Path
         'printf \'run=%s path=%s argv=%s\\n\' "${HPCAGENT_BENCH_RUN:-}" "${PYTHONPATH:-}" "$*"',
     )
     commit = "0123456789abcdef0123456789abcdef01234567"
+    job_run = write_run_file({"cpf.premises": facts == "true", "cpf.dace_commit": commit})
     done = subprocess.run(
         ["bash", "-c", f". {CLUSTER / 'job_step.sh'}; JOB_STEP_EDF=container job_step -- probe"],
         env={
             **os.environ,
             "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
             "HPCAGENT_BENCH_IMAGE_PYTHON": str(tmp_path / "bin" / "python"),
-            "HPCAGENT_BENCH_CPF_PREMISES": facts,
-            "HPCAGENT_BENCH_CPF_DACE_COMMIT": commit,
+            "HPCAGENT_BENCH_RUN": str(job_run),
             "HPCAGENT_BENCH_DACE_CHECKOUT": "/checkouts/dace",
         },
         capture_output=True,
