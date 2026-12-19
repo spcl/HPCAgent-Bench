@@ -1,6 +1,5 @@
 # backtrack_branch_bound
 subset_sum
-nqueens
 
 # dense_linear_algebra
 qe_addusxx_g
