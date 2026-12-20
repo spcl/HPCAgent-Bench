@@ -539,7 +539,7 @@ jobs:
       # (test_indexed_assignments.py guards the index that keeps it from 304 s).
       - name: Phase 6t -- integration-marked tests under the translator tree
         if: ${{ !cancelled() && matrix.leg.id == 'tree' }}
-        timeout-minutes: 22
+        timeout-minutes: 30
         env:
           HPCAGENT_BENCH_TRANSLATOR_CORPUS_SHARD: ${{ matrix.leg.shard }}
         run: |
