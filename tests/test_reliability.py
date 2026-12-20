@@ -79,8 +79,9 @@ def test_sigma_log_is_the_papers_spread_of_logged_solved_runs() -> None:
     assert math.isnan(reliability.sd_log([2.0]))
     with pytest.raises(rules.FigureInputError, match="finite positive"):
         reliability.sd_log([2.0, math.nan])
-    with config.overridden("statistics.min_repetitions", 25), pytest.raises(
-        rules.FigureInputError, match="at least 25"
+    with (
+        config.overridden("statistics.min_repetitions", 25),
+        pytest.raises(rules.FigureInputError, match="at least 25"),
     ):
         reliability.sigma_log(values)
 

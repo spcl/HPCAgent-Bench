@@ -35,8 +35,9 @@ def test_run_counts_must_be_positive_and_equal_within_a_group() -> None:
 def test_repetitions_follow_the_configured_floor() -> None:
     frame = pd.DataFrame({"setup": ["a"], "kernel": ["k"], "runs": [20]})
     assert rules.require_min_repetitions(frame) is frame
-    with config.overridden("statistics.min_repetitions", 25), pytest.raises(
-        rules.FigureInputError, match="min_repetitions 25"
+    with (
+        config.overridden("statistics.min_repetitions", 25),
+        pytest.raises(rules.FigureInputError, match="min_repetitions 25"),
     ):
         rules.require_min_repetitions(frame)
 

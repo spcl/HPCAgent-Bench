@@ -389,13 +389,15 @@ def test_a_queue_guard_without_slurm_has_no_queue_to_check(tmp_path: pathlib.Pat
     ],
     ids=["end_time", "squeue_failed", "unparseable_answer"],
 )
-def test_job_end_epoch_never_guesses_an_unreadable_end(tmp_path: pathlib.Path, body: str, ok: bool, message: str) -> None:
+def test_job_end_epoch_never_guesses_an_unreadable_end(
+    tmp_path: pathlib.Path, body: str, ok: bool, message: str
+) -> None:
     """The shared squeue probe prints an epoch only when it can parse one; every failure is non-zero with the
     command and the value it returned named."""
     bash_stub(tmp_path / "bin", "squeue", body)
     done = run_bash(
         tmp_path,
-        f'. {REPO / "helpers" / "scripts" / "slurm_time.sh"}\n'
+        f". {REPO / 'helpers' / 'scripts' / 'slurm_time.sh'}\n"
         'if epoch=$(job_end_epoch 77 2>&1); then echo "epoch=${epoch}"; else echo "refused: ${epoch}"; fi',
     )
     assert done.returncode == 0, done.stderr

@@ -252,7 +252,7 @@ def test_optimas_is_the_optimas_plugins_harness_with_the_identity_layer_and_wire
 
     assert HARNESSES["optimas"] == "Optimas"
     assert HARNESSES.slot("optimas") == len(HARNESSES.entries) - 1
-    assert "HARNESSES.add(\"optimas\"" not in (paths.ROOT / "hpcagent_bench" / "models.py").read_text(encoding="utf-8")
+    assert 'HARNESSES.add("optimas"' not in (paths.ROOT / "hpcagent_bench" / "models.py").read_text(encoding="utf-8")
 
 
 def test_a_setup_records_only_the_plugins_it_uses() -> None:
@@ -280,7 +280,9 @@ def test_two_plugins_cannot_take_a_harness_name_with_different_blocks(
     """A shared name keeps its one slot only when the runner, api, tools, install and imports agree."""
     first, second = write_plugin(tmp_path / "a"), write_plugin(tmp_path / "b")
     manifest = second / "plugin.yaml"
-    manifest.write_text(manifest.read_text(encoding="utf-8").replace("name: echoplug\n", "name: echoplug2\n"), encoding="utf-8")
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace("name: echoplug\n", "name: echoplug2\n"), encoding="utf-8"
+    )
     monkeypatch.setattr(bench_plugins, "roots", lambda: (first, second))
     bench_plugins.register_harnesses.cache_clear()
     try:

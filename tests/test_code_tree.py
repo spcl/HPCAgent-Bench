@@ -205,9 +205,7 @@ def test_submit_setup_job_submits_the_frozen_trees_services_sbatch(tmp_path: pat
 
 
 @pytest.mark.parametrize("slurm", [{}, {"SLURM_JOB_ID": "4242"}, {"SLURM_CLUSTER_NAME": "cluster"}])
-def test_gc_warns_once_only_on_a_slurm_host_without_squeue(
-    tmp_path: pathlib.Path, slurm: dict[str, str]
-) -> None:
+def test_gc_warns_once_only_on_a_slurm_host_without_squeue(tmp_path: pathlib.Path, slurm: dict[str, str]) -> None:
     """A missing squeue on a Slurm host must not read as an empty queue: one warning naming the host facts; a
     non-Slurm host stays quiet."""
     live = checkout(tmp_path)

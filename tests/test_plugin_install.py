@@ -145,12 +145,12 @@ def test_the_mount_resolver_finds_a_plugin_inside_an_install_root(tmp_path: path
     """The launch venv sees a mount whose child is an install root, not a plugin folder: the resolver finds the
     manifest inside it and names the bind by the manifest, as the launcher did."""
     mounted = tmp_path / "mount"
-    folder = plugin_folder(mounted / "checkout", "nested", install_block({"root": "../..", "command": ["{python}", "-V"]}))
+    folder = plugin_folder(
+        mounted / "checkout", "nested", install_block({"root": "../..", "command": ["{python}", "-V"]})
+    )
     agent = worktree_agent()
     (line,) = agent.entries(mounted, [mounted], nested=True)
-    assert line == (
-        f"{folder.parents[1]}:{mounted / 'nested'}:{mounted / 'nested' / 'plugin' / 'nested'}"
-    )
+    assert line == (f"{folder.parents[1]}:{mounted / 'nested'}:{mounted / 'nested' / 'plugin' / 'nested'}")
 
 
 def test_the_launchers_resolved_list_wins_over_every_other_source(tmp_path: pathlib.Path) -> None:
@@ -257,7 +257,11 @@ def test_the_wheel_ships_the_plugins_a_fresh_install_finds(tmp_path: pathlib.Pat
         + "\n"
     )
 
-    env = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", agent_plugins.PLUGIN_DIRS_ENV, agent_plugins.USER_PLUGIN_DIRS_ENV)}
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("PYTHONPATH", agent_plugins.PLUGIN_DIRS_ENV, agent_plugins.USER_PLUGIN_DIRS_ENV)
+    }
     done = subprocess.run(
         [str(venv / "bin" / "python"), "-m", "hpcagent_bench.plugins", "roots"],
         env=env,

@@ -226,10 +226,7 @@ def title_case(text: str) -> str:
         if len(core) == 1 and core.isalpha() and core.islower():
             body = core.upper() + body[len(core) :]
         elif (
-            len(core) > 1
-            and core.replace("-", "").isalpha()
-            and core.islower()
-            and (starts or core not in MINOR_WORDS)
+            len(core) > 1 and core.replace("-", "").isalpha() and core.islower() and (starts or core not in MINOR_WORDS)
         ):
             body = (
                 " ".join(part.upper() if part in TITLE_ACRONYMS else part.capitalize() for part in core.split("-"))

@@ -498,8 +498,7 @@ def test_a_role_step_derives_its_thread_limit_from_the_cores_it_owns() -> None:
     must clamp at one, not at the node's 192. Both values come from flags.openmp_launch_env(), never a shell copy."""
     block = lines_between(CLUSTER / "run_cluster.sh", "ulimit -s ", "# Every role re-enters")
     script = (
-        f'. {quote(str(paths.ROOT / "helpers" / "scripts" / "site_env.sh"))}\n'
-        f'{block}\necho "${{OMP_THREAD_LIMIT}}"'
+        f'. {quote(str(paths.ROOT / "helpers" / "scripts" / "site_env.sh"))}\n{block}\necho "${{OMP_THREAD_LIMIT}}"'
     )
     env = {
         "OMP_THREAD_LIMIT": "192",
@@ -537,15 +536,18 @@ def test_serve_only_uses_the_staging_stride_rule(nodes: str, replicas: str, mode
     endpoints. It now calls the same validator staging and run_cluster.sh call."""
     block = lines_between(CLUSTER / "serve-only.sbatch", "validate_replica_stride ", '[[ "${ACCESS}" != alps ]]')
     script = (
-        f'set -euo pipefail\n. {quote(str(CLUSTER / "setup_nodes.sh"))}\n'
-        f'nodes=(n0 n1 n2 n3 n4 n5 n6 n7)\nINFERENCE_NODES={nodes}\n'
+        f"set -euo pipefail\n. {quote(str(CLUSTER / 'setup_nodes.sh'))}\n"
+        f"nodes=(n0 n1 n2 n3 n4 n5 n6 n7)\nINFERENCE_NODES={nodes}\n"
         f'{block}\nprintf "%s\\n" "${{endpoints[@]}}"'
     )
     done = bash(
         script,
         env={
-            "INFERENCE_REPLICAS": replicas, "INFERENCE_MODE": mode, "VLLM_PORT": "8000",
-            "ACCESS": "open", "RUN_DIR": "/tmp",
+            "INFERENCE_REPLICAS": replicas,
+            "INFERENCE_MODE": mode,
+            "VLLM_PORT": "8000",
+            "ACCESS": "open",
+            "RUN_DIR": "/tmp",
         },
     )
     assert done.returncode == 0, done.stderr
@@ -557,8 +559,8 @@ def test_serve_only_refuses_a_replica_stride_the_stager_would_refuse(replicas: s
     """An invalid replica count stops before any endpoint is published, naming the value and the rule."""
     block = lines_between(CLUSTER / "serve-only.sbatch", "validate_replica_stride ", '[[ "${ACCESS}" != alps ]]')
     script = (
-        f'set -euo pipefail\n. {quote(str(CLUSTER / "setup_nodes.sh"))}\n'
-        f'nodes=(n0 n1 n2 n3 n4 n5 n6 n7)\nINFERENCE_NODES=8\n{block}'
+        f"set -euo pipefail\n. {quote(str(CLUSTER / 'setup_nodes.sh'))}\n"
+        f"nodes=(n0 n1 n2 n3 n4 n5 n6 n7)\nINFERENCE_NODES=8\n{block}"
     )
     done = bash(script, env={"INFERENCE_REPLICAS": replicas, "INFERENCE_MODE": mode, "ACCESS": "open"})
     assert done.returncode == 2
@@ -688,7 +690,7 @@ def test_pipeline_replicas_must_divide_the_inference_nodes(nodes: str, replicas:
     """INFERENCE_REPLICAS splits a pp setup's nodes into equal pipelines; anything else stops the job before a step."""
     block = lines_between(RUN_CLUSTER, 'INFERENCE_REPLICAS="${INFERENCE_REPLICAS:-1}"', "fi")
     env = {"INFERENCE_NODES": nodes, "INFERENCE_REPLICAS": replicas, "INFERENCE_MODE": mode}
-    done = bash(f'set -euo pipefail\n. {quote(str(CLUSTER / "setup_nodes.sh"))}\n{block}', env=env)
+    done = bash(f"set -euo pipefail\n. {quote(str(CLUSTER / 'setup_nodes.sh'))}\n{block}", env=env)
     assert done.returncode == (2 if refused else 0), done.stderr
 
 
@@ -931,9 +933,7 @@ def fused_stubs(tmp_path: pathlib.Path, time_answer: str = "4102444800") -> dict
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
-    (bin_dir / "squeue").write_text(
-        f'#!/bin/bash\n[[ "$*" == *%N* ]] && echo "n[1-2]" || echo "{time_answer}"\n'
-    )
+    (bin_dir / "squeue").write_text(f'#!/bin/bash\n[[ "$*" == *%N* ]] && echo "n[1-2]" || echo "{time_answer}"\n')
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     return {
@@ -1032,7 +1032,7 @@ def test_event_values_are_json_escaped(tmp_path: pathlib.Path) -> None:
     """A value with a quote stays one JSON string in both events.jsonl and state.json."""
     instances = tmp_path / "instances.txt"
     name = 'a"b'
-    instances.write_text(f'{name} 1 {tmp_path} -- true\n')
+    instances.write_text(f"{name} 1 {tmp_path} -- true\n")
     env = fused_stubs(tmp_path)
     done = run_launcher(instances, env)
     assert done.returncode == 0, done.stderr

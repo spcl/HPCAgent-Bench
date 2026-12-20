@@ -85,9 +85,16 @@ class Line(BaseModel):
     def text(self) -> str:
         """The instances-file line, with its start floor and explicit kind first."""
         words = (f"FUSED_LINE_MIN_LEFT={self.seconds}", f"KIND={self.kind}")
-        words += tuple(filter(None, (self.word("FUSED_AFTER", ",".join(self.after)),
-                                     self.word("FUSED_SUPERSEDES", ",".join(self.supersedes)),
-                                     self.word("SERVE_POOL", self.pool))))
+        words += tuple(
+            filter(
+                None,
+                (
+                    self.word("FUSED_AFTER", ",".join(self.after)),
+                    self.word("FUSED_SUPERSEDES", ",".join(self.supersedes)),
+                    self.word("SERVE_POOL", self.pool),
+                ),
+            )
+        )
         return f"{self.name} {self.nodes} {self.checkout} {' '.join((*words, *self.words))} {self.env}\n"
 
 

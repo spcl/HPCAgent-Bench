@@ -63,8 +63,12 @@ def group_headers(ax: Axes, headers: Sequence[tuple[str, int]], y: float = 1.02)
         centre = column + (span - 1) / 2.0
         placed.append(
             ax.annotate(
-                labels.title_case(name), xy=(centre, y), xycoords=ax.get_xaxis_transform(),
-                ha="center", va="bottom", annotation_clip=False,
+                labels.title_case(name),
+                xy=(centre, y),
+                xycoords=ax.get_xaxis_transform(),
+                ha="center",
+                va="bottom",
+                annotation_clip=False,
             )
         )
         column += span

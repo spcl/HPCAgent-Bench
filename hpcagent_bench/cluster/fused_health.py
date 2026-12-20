@@ -135,7 +135,9 @@ def read_state_with_problems(log_dir: pathlib.Path) -> tuple[State, list[Problem
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             running = tuple(
-                Running(str(entry["name"]), split_nodes(str(entry["nodes"])), float(entry["since"]), bool(entry["server"]))
+                Running(
+                    str(entry["name"]), split_nodes(str(entry["nodes"])), float(entry["since"]), bool(entry["server"])
+                )
                 for entry in raw.get("running", [])
             )
             states.append(
@@ -371,7 +373,9 @@ def key_problems(dirs: Mapping[str, pathlib.Path]) -> list[Problem]:
         counts: dict[str, list[int]] = collections.defaultdict(lambda: [0, 0])
         logs = sorted(run_dir.glob("agents/node-*/litellm-k*.log"))
         if not logs:
-            problems.append(Problem("WARN", f"run {run_id}: no proxy logs under {run_dir}/agents/node-*/litellm-k*.log"))
+            problems.append(
+                Problem("WARN", f"run {run_id}: no proxy logs under {run_dir}/agents/node-*/litellm-k*.log")
+            )
         for log in logs:
             slot = log.stem.removeprefix("litellm-")
             text = log.read_text(encoding="utf-8", errors="replace")
@@ -416,7 +420,9 @@ def report(
     elif active:
         if state.queued and not state.running:
             problems.append(
-                Problem("WARN", f"state.json: {len(state.queued)} line(s) queued with no running line: the launcher is idle")
+                Problem(
+                    "WARN", f"state.json: {len(state.queued)} line(s) queued with no running line: the launcher is idle"
+                )
             )
         if state.running:
             problems += idle_problems(events, state, now, limits)
@@ -450,11 +456,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="hpcagent-bench health", description="the current problems of a fused job")
     parser.add_argument("log_dir", type=pathlib.Path, help="the fused job's logs folder (<instances dir>/logs)")
     parser.add_argument(
-        "--runs-root", type=pathlib.Path, action="append", default=[],
+        "--runs-root",
+        type=pathlib.Path,
+        action="append",
+        default=[],
         help="required for the key-log and per-run canon checks: where run dirs live",
     )
     parser.add_argument(
-        "--db", type=pathlib.Path, action="append", default=[],
+        "--db",
+        type=pathlib.Path,
+        action="append",
+        default=[],
         help="required for canon checks without --runs-root: an extra results database",
     )
     parser.add_argument("--idle-minutes", type=float, default=30.0)

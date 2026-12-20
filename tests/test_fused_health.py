@@ -185,9 +185,12 @@ def test_stale_state_with_work_is_a_failure(tmp_path: pathlib.Path) -> None:
     write_log(
         tmp_path,
         [start("09:40:00", "a", "901")],
-        {"t": now - 1200, "free": "", "queued": [], "running": [
-            {"name": "a", "nodes": "n1", "since": now - 1200, "server": False}
-        ]},
+        {
+            "t": now - 1200,
+            "free": "",
+            "queued": [],
+            "running": [{"name": "a", "nodes": "n1", "since": now - 1200, "server": False}],
+        },
     )
     problems, summary = fused_health.report(tmp_path, [], [], now=now)
     assert [p.level for p in problems if p.level == "FAIL"] == ["FAIL"], problems
@@ -265,4 +268,3 @@ def test_the_missing_input_warnings_name_the_flags() -> None:
     source = inspect.getsource(module.main)
     assert "--runs-root" in source and "required for the key-log" in source
     assert "--db" in source and "required for canon" in source
-
