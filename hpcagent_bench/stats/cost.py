@@ -8,7 +8,6 @@ A card is a linear weight on ``fresh_input``, ``cached_input`` and ``output`` (`
 task rows and every statistic downstream (:mod:`hpcagent_bench.stats.population`) is unchanged.
 """
 
-import argparse
 import dataclasses
 import functools
 import pathlib
@@ -30,7 +29,6 @@ __all__ = [
     "CostCard",
     "CostModel",
     "Weight",
-    "add_arguments",
     "components",
     "cost_model",
     "inline_card",
@@ -116,9 +114,7 @@ def inline_card(spec: str) -> CostModel:
         raise ValueError(f"inline cost model {spec!r}: {exc}") from exc
 
 
-def resolve(
-    spec: str = DEFAULT_COST_MODEL, extra: pathlib.Path | Sequence[pathlib.Path] | None = None
-) -> CostModel:
+def resolve(spec: str = DEFAULT_COST_MODEL, extra: pathlib.Path | Sequence[pathlib.Path] | None = None) -> CostModel:
     """A card by name (the ``extra`` file(s) first, then the shipped file) or inline weights."""
     if "=" in spec:
         return inline_card(spec)
@@ -127,18 +123,6 @@ def resolve(
     if spec not in cards:
         raise ValueError(f"unknown cost model {spec!r}; known: {', '.join(sorted(cards))}")
     return cards[spec]
-
-
-def add_arguments(parser: argparse.ArgumentParser) -> None:
-    """``--cost-model`` and ``--cost-models``: the card every token number a script reports is priced
-    with, :data:`DEFAULT_COST_MODEL` unless named; pass both to :func:`resolve`."""
-    parser.add_argument(
-        "--cost-model",
-        default=DEFAULT_COST_MODEL,
-        help="cost card for every token number: a name in envs/cost_models.yaml or --cost-models, "
-        "or inline weights fresh_input=1,cached_input=0.1,output=5",
-    )
-    parser.add_argument("--cost-models", type=pathlib.Path, default=None, help="a YAML file of extra cost cards")
 
 
 def components(frame: pd.DataFrame) -> tuple[pd.Series, pd.Series, pd.Series]:

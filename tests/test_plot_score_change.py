@@ -24,8 +24,10 @@ from hpcagent_bench.results import studies
 from hpcagent_bench.stats import cost, limits, palette, population, score_rule, significance, summary
 from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.commands import efficacy as efficacy_command
-from hpcagent_bench.stats.figures import efficacy as efficacy_figures
 from hpcagent_bench.stats.figures.efficacy import Measure
+from hpcagent_bench.stats.figures.efficacy import draw as efficacy_draw
+from hpcagent_bench.stats.figures.efficacy import layout as efficacy_layout
+from hpcagent_bench.stats.figures.efficacy import reduce as efficacy_reduce
 from hpcagent_bench.stats.significance import Conclusion, Finding, Leg
 
 #: Models that exist in the tag registry, so the palette resolves them instead of warning.
@@ -155,12 +157,12 @@ def one_setup_stats(
 
 def test_reductions_carry_immutable_violin_populations_without_changing_their_estimates() -> None:
     frame = one_setup_raw(off_speedup=2.0, on_speedup=4.0, off_tokens=1000.0, on_tokens=500.0)
-    control, treated = efficacy_figures.skill_halves(frame)
-    paired = efficacy_figures.paired_kernels(control, treated)
-    timed = efficacy_figures.speedup_mask(paired)
-    series = efficacy_figures.reduce_pair(control, treated)
-    points = efficacy_figures.setup_points(control, treated)
-    change = efficacy_figures.relative_point(control, treated)
+    control, treated = efficacy_reduce.skill_halves(frame)
+    paired = efficacy_layout.paired_kernels(control, treated)
+    timed = efficacy_reduce.speedup_mask(paired)
+    series = efficacy_layout.reduce_pair(control, treated)
+    points = efficacy_layout.setup_points(control, treated)
+    change = efficacy_layout.relative_point(control, treated)
     assert series is not None and points is not None and change is not None
     control_point, treated_point = points
     assert isinstance(series.x_samples, tuple)
@@ -204,19 +206,19 @@ def test_the_family_the_marks_are_corrected_over_is_every_test_the_figure_could_
     before, after = observations(MARGINAL, winner=("qwen38", "c"))
     frame = plot.points(before, after)
     assert len(frame) == 6
-    assert plot.efficacy_figures.family_sizes(frame) == (6, 6)
+    assert plot.efficacy_reduce.family_sizes(frame) == (6, 6)
     assert list(frame.score_p_adjusted) == pytest.approx(significance.correct(list(frame.score_p)), nan_ok=True)
     assert list(frame.cost_p_adjusted) == pytest.approx(significance.correct(list(frame.cost_p)), nan_ok=True)
     with bench_config.overridden("statistics.correction_family", "family"):
         pooled = plot.points(before, after)
-    assert plot.efficacy_figures.family_sizes(pooled) == (12, 12)
+    assert plot.efficacy_reduce.family_sizes(pooled) == (12, 12)
     both = significance.correct([*pooled.score_p, *pooled.cost_p])
     assert list(pooled.score_p_adjusted) == pytest.approx(both[:6], nan_ok=True)
     assert list(pooled.cost_p_adjusted) == pytest.approx(both[6:], nan_ok=True)
 
 
-#: The card for a frame about packets. Every card prices from the token components, so its rows carry
-#: :func:`spent` too.
+#: The card for a frame that carries only ``setup`` and ``packet``: ``effective`` leaves the frame unpriced, so a test
+#: about packets needs no token columns.
 PACKET_ONLY = cost.resolve("effective")
 
 
@@ -273,9 +275,12 @@ def test_skills_are_read_off_the_recorded_packet_not_the_setup_name(
     absent: list[str],
 ) -> None:
     """The skilled side of a pair is read from the packet a setup recorded, never from its name."""
+    # These rows are about packet spellings, not cost: still give them priced components, since cost.priced now
+    # refuses a card whose component columns are absent rather than silently keeping a stale token column.
+    rows = [{**row, **spent(0.0)} for row in rows]
     if via_csv:
         path = tmp_path / "observations.csv"
-        pd.DataFrame([{**row, **spent(1.0)} for row in rows]).to_csv(path, index=False)
+        pd.DataFrame(rows).to_csv(path, index=False)
         frame_all = studies.setup_rows(path, prefix="", card=PACKET_ONLY)
     else:
         frame_all = pd.DataFrame(rows)
@@ -292,14 +297,13 @@ def test_control_rows_is_exactly_the_no_packet_setup(tmp_path: pathlib.Path) -> 
     """``control_rows`` needs no treatment list at all: the control is exactly the canonical empty packet, whatever
     treatments an experiment happens to run."""
     path = tmp_path / "observations.csv"
-    pd.DataFrame(
-        [
-            {"setup": "llr40-qwen38-c-perf-playbook-cpu", "packet": "perf-playbook-cpu", **spent(1.0)},
-            {"setup": "llr40-qwen38-c-cpf-src", "packet": "cpf-src", **spent(1.0)},
-            {"setup": "llr40-qwen38-c-lang-skills", "packet": "lang-skills", **spent(1.0)},
-            {"setup": "llr40-qwen38-c", "packet": "", **spent(1.0)},
-        ]
-    ).to_csv(path, index=False)
+    rows = [
+        {"setup": "llr40-qwen38-c-perf-playbook-cpu", "packet": "perf-playbook-cpu"},
+        {"setup": "llr40-qwen38-c-cpf-src", "packet": "cpf-src"},
+        {"setup": "llr40-qwen38-c-lang-skills", "packet": "lang-skills"},
+        {"setup": "llr40-qwen38-c", "packet": ""},
+    ]
+    pd.DataFrame([{**row, **spent(0.0)} for row in rows]).to_csv(path, index=False)
 
     frame_all = studies.setup_rows(path, prefix="", card=PACKET_ONLY)
     control = plot.control_rows(frame_all)
@@ -408,7 +412,7 @@ def test_error_bars_are_drawn_on_both_axes_from_the_paired_geomean() -> None:
     """Every setup's mark carries a crossed 95% interval: SC15 Rule 5/7, computed from ``summary.geomean_ci`` on the
     paired per-kernel ratios."""
     frame = one_setup_raw(on_speedup=2.0, on_tokens=400.0)
-    series = efficacy_figures.reduce_pair(frame[~frame.skills], frame[frame.skills])
+    series = efficacy_layout.reduce_pair(frame[~frame.skills], frame[frame.skills])
     assert series is not None
     assert series.x_low < series.x < series.x_high
     assert series.y_low < series.y < series.y_high
@@ -420,12 +424,12 @@ def test_a_marks_significance_superscript_reads_off_the_corrected_verdict_per_ax
     import matplotlib.pyplot as plt
 
     def symbols_of(stats: pd.DataFrame) -> dict[Measure, list[str]]:
-        significance = efficacy_figures.axis_significance(stats)
+        significance = efficacy_reduce.axis_significance(stats)
         row = dataclasses.replace(arrow_row(), leg="C")
         drawn: dict[Measure, list[str]] = {}
         for measure in (Measure.SPEEDUP, Measure.COST):
             fig, ax = plt.subplots()
-            efficacy_figures.draw_measure_row(ax, [row], measure, "^", significance)
+            efficacy_draw.draw_measure_row(ax, [row], measure, "^", significance)
             drawn[measure] = [text.get_text() for text in ax.texts]
         return drawn
 
@@ -433,8 +437,8 @@ def test_a_marks_significance_superscript_reads_off_the_corrected_verdict_per_ax
     both = symbols_of(one_setup_stats(score_verdict=Finding.SIGNIFICANT.text, cost_verdict=Finding.SIGNIFICANT.text))
     assert neither == {Measure.SPEEDUP: [], Measure.COST: []}, neither
     assert both == {
-        Measure.SPEEDUP: [efficacy_figures.SCORE_SIG_MARK],
-        Measure.COST: [efficacy_figures.COST_SIG_MARK],
+        Measure.SPEEDUP: [efficacy_reduce.SCORE_SIG_MARK],
+        Measure.COST: [efficacy_reduce.COST_SIG_MARK],
     }, both
 
 
@@ -445,8 +449,8 @@ def test_a_marks_significance_superscript_reads_off_the_corrected_verdict_per_ax
 def test_x_tick_step_widens_before_the_tick_budget_is_crossed(span: float, expected_step: int) -> None:
     """A step of 1 (every power of 2) crams a label onto every few pixels once the window is wide enough -- two
     crashed-to-1/512x and ran-away-to-256x kernels in the same panel widened it past twenty octaves in production."""
-    assert efficacy_figures.x_tick_step(span) == expected_step
-    assert span / efficacy_figures.x_tick_step(span) <= efficacy_figures.MAX_X_TICKS - 1
+    assert efficacy_layout.x_tick_step(span) == expected_step
+    assert span / efficacy_layout.x_tick_step(span) <= efficacy_layout.MAX_X_TICKS - 1
 
 
 def y_axis_left_margin(low: float, high: float) -> float:
@@ -464,7 +468,7 @@ def y_axis_left_margin(low: float, high: float) -> float:
     ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: plotstyle.ratio_tick_label(value)))
     ax.set_ylabel("Token-Cost Ratio, Treated / Control", fontsize=plotstyle.LABEL_PT * 0.68)
     ax.tick_params(axis="both", labelsize=plotstyle.TICK_PT * 0.6)
-    return efficacy_figures.required_left_margin(fig, ax)
+    return efficacy_draw.required_left_margin(fig, ax)
 
 
 def test_required_left_margin_grows_with_the_widest_tick_the_range_draws() -> None:
@@ -478,9 +482,9 @@ def test_required_left_margin_grows_with_the_widest_tick_the_range_draws() -> No
     ("symbols", "wanted"),
     [
         ((False, False), []),
-        ((True, False), [efficacy_figures.SCORE_SIG_LABEL]),
-        ((False, True), [efficacy_figures.COST_SIG_LABEL]),
-        ((True, True), [efficacy_figures.SCORE_SIG_LABEL, efficacy_figures.COST_SIG_LABEL]),
+        ((True, False), [efficacy_reduce.SCORE_SIG_LABEL]),
+        ((False, True), [efficacy_reduce.COST_SIG_LABEL]),
+        ((True, True), [efficacy_reduce.SCORE_SIG_LABEL, efficacy_reduce.COST_SIG_LABEL]),
     ],
 )
 def test_the_key_explains_a_superscript_exactly_when_the_panel_drew_one(
@@ -488,20 +492,20 @@ def test_the_key_explains_a_superscript_exactly_when_the_panel_drew_one(
 ) -> None:
     """A reader meeting ``*`` beside a mark has to be able to look it up. A row for a symbol NO mark wears is the
     opposite problem: a lookup made for nothing."""
-    labels = [h.get_label() for h in efficacy_figures.legend_tail(symbols)]
+    labels = [h.get_label() for h in efficacy_draw.legend_tail(symbols)]
     explained = [line for line in labels if "Significant" in line]
     assert explained == [
         f"{mark}  {text}"
         for mark, text in zip(
-            (efficacy_figures.SCORE_SIG_MARK, efficacy_figures.COST_SIG_MARK),
-            (efficacy_figures.SCORE_SIG_LABEL, efficacy_figures.COST_SIG_LABEL),
+            (efficacy_reduce.SCORE_SIG_MARK, efficacy_reduce.COST_SIG_MARK),
+            (efficacy_reduce.SCORE_SIG_LABEL, efficacy_reduce.COST_SIG_LABEL),
             strict=True,
         )
         if text in wanted
     ], explained
     # whatever the symbols, the figure's ONE key carries one interval note per axis
-    assert efficacy_figures.interval_note("Speedup") in labels, labels
-    assert efficacy_figures.interval_note("Token Cost") in labels, labels
+    assert efficacy_reduce.interval_note("Speedup") in labels, labels
+    assert efficacy_reduce.interval_note("Token Cost") in labels, labels
 
 
 def test_an_undelivered_kernel_still_counts_in_the_served_geomean() -> None:
@@ -539,11 +543,11 @@ def test_an_undelivered_kernel_still_counts_in_the_served_geomean() -> None:
     control = pd.DataFrame(control_rows_list)
     treated = pd.DataFrame(treated_rows_list)
 
-    series = efficacy_figures.reduce_pair(control, treated, over=population.KernelPolicy.SERVED)
+    series = efficacy_layout.reduce_pair(control, treated, over=population.KernelPolicy.SERVED)
 
     assert series is not None
     assert series.delivered < series.kernels
-    assert not efficacy_figures.paired_kernels(control, treated).delivered.all()
+    assert not efficacy_layout.paired_kernels(control, treated).delivered.all()
 
 
 # The EXPLICIT-PAIR entry point: a comparison whose two sides are two experiments, or whose condition is not a packet
@@ -561,7 +565,7 @@ def family_csv(pairs: list[tuple[str, str]], score_verdict: str, cost_verdict: s
                 "family": "demo",
                 "score_rule": score_rule.SCORE_RULE,
                 "cost_model": cost.DEFAULT_COST_MODEL,
-                "kernel_policy": efficacy_figures.SPEEDUP_OVER.text,
+                "kernel_policy": efficacy_reduce.SPEEDUP_OVER.text,
                 "setup_a": treated,
                 "setup_b": control,
                 "leg": leg.text,
@@ -588,26 +592,26 @@ def test_an_equivalent_measure_wears_its_own_mark_only_when_the_family_csv_carri
     table = family_csv([SCICOMP_PAIR], Finding.NOT_SIGNIFICANT.text, Finding.SIGNIFICANT.text)
     with bench_config.overridden("statistics.equivalence", False):
         plain = plot.family_stats(table, "repo")
-    assert not set(efficacy_figures.CONCLUSION_COLUMNS) & set(plain.columns)
-    assert efficacy_figures.drawn_symbols(plain) == (False, True)
+    assert not set(efficacy_reduce.CONCLUSION_COLUMNS) & set(plain.columns)
+    assert efficacy_reduce.drawn_symbols(plain) == (False, True)
     conclusions = {Leg.SPEEDUP.text: Conclusion.EQUIVALENT.text, Leg.TOKENS.text: Conclusion.DIFFERENT.text}
     stats = plot.family_stats(table.assign(conclusion=table.leg.map(conclusions)), "repo")
-    assert stats[list(efficacy_figures.CONCLUSION_COLUMNS)].iloc[0].tolist() == list(conclusions.values())
-    assert efficacy_figures.drawn_symbols(stats) == (False, True, True, False)
+    assert stats[list(efficacy_reduce.CONCLUSION_COLUMNS)].iloc[0].tolist() == list(conclusions.values())
+    assert efficacy_reduce.drawn_symbols(stats) == (False, True, True, False)
     row = dataclasses.replace(arrow_row(), model=str(stats.model.iloc[0]), leg=str(stats.leg.iloc[0]))
     drawn = {}
     for measure in (Measure.SPEEDUP, Measure.COST):
         _, ax = plt.subplots()
-        efficacy_figures.draw_measure_row(ax, [row], measure, "^", efficacy_figures.axis_significance(stats))
+        efficacy_draw.draw_measure_row(ax, [row], measure, "^", efficacy_reduce.axis_significance(stats))
         drawn[measure] = [text.get_text() for text in ax.texts]
     assert drawn == {
-        Measure.SPEEDUP: [efficacy_figures.EQUIVALENT_MARK],
-        Measure.COST: [efficacy_figures.COST_SIG_MARK],
+        Measure.SPEEDUP: [efficacy_reduce.EQUIVALENT_MARK],
+        Measure.COST: [efficacy_reduce.COST_SIG_MARK],
     }
-    labels = [handle.get_label() for handle in efficacy_figures.legend_tail(efficacy_figures.drawn_symbols(stats))]
+    labels = [handle.get_label() for handle in efficacy_draw.legend_tail(efficacy_reduce.drawn_symbols(stats))]
     assert labels[-2:] == [
-        f"{efficacy_figures.COST_SIG_MARK}  {efficacy_figures.COST_SIG_LABEL}",
-        f"{efficacy_figures.EQUIVALENT_MARK}  {efficacy_figures.EQUIVALENT_LABEL}",
+        f"{efficacy_reduce.COST_SIG_MARK}  {efficacy_reduce.COST_SIG_LABEL}",
+        f"{efficacy_reduce.EQUIVALENT_MARK}  {efficacy_reduce.EQUIVALENT_LABEL}",
     ]
 
 
@@ -636,7 +640,7 @@ def test_the_stars_come_off_the_family_csv_and_are_never_recomputed_here() -> No
     assert list(stats.score_verdict) == [Finding.SIGNIFICANT.text]
     assert list(stats.cost_verdict) == [Finding.NOT_SIGNIFICANT.text]
     assert list(stats.kernels) == [40]
-    assert plot.efficacy_figures.family_sizes(stats) == (1, 1)
+    assert plot.efficacy_reduce.family_sizes(stats) == (1, 1)
     # the family's own declared order of pairs, not a re-sort
     ordered = family_csv([BLIND_PAIR, SCICOMP_PAIR], Finding.NOT_SIGNIFICANT.text, Finding.NOT_SIGNIFICANT.text)
     assert plot.family_pairs(ordered) == [BLIND_PAIR, SCICOMP_PAIR]
@@ -698,7 +702,7 @@ def test_pair_frame_tags_each_setup_by_name_and_which_side_of_the_pair_it_is() -
     assert set(tagged[tagged.skills].setup) == {BLIND_PAIR[0]}
     assert set(tagged[~tagged.skills].setup) == {BLIND_PAIR[1]}
 
-    series = efficacy_figures.reduce_pair(tagged[~tagged.skills], tagged[tagged.skills])
+    series = efficacy_layout.reduce_pair(tagged[~tagged.skills], tagged[tagged.skills])
     assert series is not None
     assert series.y == pytest.approx(150e3 / 200e3)
 
@@ -710,13 +714,13 @@ def test_pair_frame_tags_each_setup_by_name_and_which_side_of_the_pair_it_is() -
 def test_no_packet_is_ever_given_the_shape_the_control_wears(treatment: str) -> None:
     """The control is HOLLOW, and hollow-versus-filled alone does not separate two marks once a figure is reduced to
     a column: it is a different OUTLINE."""
-    assert efficacy_figures.treatment_marker(treatment) != efficacy_figures.CONTROL_MARKER
+    assert efficacy_layout.treatment_marker(treatment) != efficacy_layout.CONTROL_MARKER
     # a comparator never wears a packet's shape or shares one
-    shapes = efficacy_figures.comparator_shapes(["ppcg_hip", "jax_gpu", "pluto", "jax_cpu"])
+    shapes = efficacy_layout.comparator_shapes(["ppcg_hip", "jax_gpu", "pluto", "jax_cpu"])
     packets_worn = {palette.packet_marker(key) for key in palette.hue_order("packets")}
     assert set(shapes) == {"pluto", "ppcg_hip", "jax"}  # jax_cpu and jax_gpu are one JAX
     assert len(set(shapes.values())) == 3
-    assert not set(shapes.values()) & (packets_worn | {efficacy_figures.CONTROL_MARKER})
+    assert not set(shapes.values()) & (packets_worn | {efficacy_layout.CONTROL_MARKER})
 
 
 @pytest.mark.parametrize(
@@ -728,11 +732,11 @@ def test_an_arrows_factor_is_printed_to_one_decimal(value: float, want: str) -> 
     assert plotstyle.ratio_label(value) == want
 
 
-def arrow_row() -> efficacy_figures.SetupRow:
+def arrow_row() -> efficacy_layout.SetupRow:
     """One category whose packet setup is 4x its control on both measures."""
-    control = efficacy_figures.SetupPoint(1.0, 0.9, 1.1, 1e6, 0.9e6, 1.1e6, 40, 40)
-    treated = efficacy_figures.SetupPoint(3.0, 2.9, 3.1, 4e6, 3.9e6, 4.1e6, 40, 40)
-    return efficacy_figures.SetupRow("qwen38", "HIP", "#1f77b4", control, treated)
+    control = efficacy_reduce.SetupPoint(1.0, 0.9, 1.1, 1e6, 0.9e6, 1.1e6, 40, 40)
+    treated = efficacy_reduce.SetupPoint(3.0, 2.9, 3.1, 4e6, 3.9e6, 4.1e6, 40, 40)
+    return efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", control, treated)
 
 
 @pytest.mark.parametrize("measure", [Measure.SPEEDUP, Measure.COST])
@@ -744,7 +748,7 @@ def test_only_a_named_comparison_gets_an_arrow_and_it_carries_the_factor(measure
 
     def texts(differences: frozenset[tuple[str, str]]) -> list[str]:
         fig, ax = plt.subplots()
-        efficacy_figures.draw_measure_row(ax, [arrow_row()], measure, "^", {}, differences=differences)
+        efficacy_draw.draw_measure_row(ax, [arrow_row()], measure, "^", {}, differences=differences)
         return [text.get_text() for text in ax.texts]
 
     # Printed as every value beside a mark is, to one decimal (``style.ratio_label``).
@@ -759,14 +763,14 @@ def test_a_measure_row_border_never_opens_an_empty_tick_step(measure: Measure) -
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots()
-    efficacy_figures.draw_measure_row(ax, [arrow_row()], measure, "^", {}, efficacy_figures.PAPER_CONFIG)
+    efficacy_draw.draw_measure_row(ax, [arrow_row()], measure, "^", {}, efficacy_layout.PAPER_CONFIG)
     low, high = ax.get_ylim()
     data_low, data_high = ax.dataLim.y0, ax.dataLim.y1
     ticks = sorted(ax.get_yticks())
     log = ax.get_yscale() == "log"
     span = (lambda a, b: math.log(b / a)) if log else (lambda a, b: b - a)
     step = min(span(a, b) for a, b in itertools.pairwise(ticks))
-    reach = efficacy_figures.SNAP_REACH * step + 1e-9
+    reach = efficacy_layout.SNAP_REACH * step + 1e-9
     assert span(low, data_low) <= reach, (low, data_low, step)
     assert span(data_high, high) <= reach, (high, data_high, step)
 
@@ -777,8 +781,8 @@ def test_a_measure_row_border_never_opens_an_empty_tick_step(measure: Measure) -
 def test_a_panel_name_never_folds_onto_a_third_line(name: str) -> None:
     """A third line comes out of the panel. The width is SEARCHED because the first line carries the tag as well as
     its first word ("(c) Repository"), which no per-word rule predicts."""
-    lines = efficacy_figures.PAPER_CONFIG.max_name_lines
-    folded = efficacy_figures.wrapped_label(name, efficacy_figures.name_line_width(name, 11, lines))
+    lines = efficacy_layout.PAPER_CONFIG.max_name_lines
+    folded = efficacy_layout.wrapped_label(name, efficacy_layout.name_line_width(name, 11, lines))
     assert folded.count("\n") + 1 <= lines, folded
 
 
@@ -792,7 +796,7 @@ def test_parse_spec_reads_semicolon_separated_key_value_pairs() -> None:
         "control-label": "Bare Kernel",
     }  # fmt: skip
     # ``--difference`` is the one place the arrow grammar is decided
-    assert efficacy_figures.parse_differences("HIP:qwen38, Triton:qwen38pp ") == frozenset(
+    assert efficacy_layout.parse_differences("HIP:qwen38, Triton:qwen38pp ") == frozenset(
         {("qwen38", "HIP"), ("qwen38pp", "Triton")}
     )
 
@@ -837,13 +841,13 @@ def test_several_treatments_of_one_experiment_draw_one_dot_row(
 ) -> None:
     """Two ``--treatment`` flags join as columns of ONE row, each against the same control."""
     drawn: list[list[str]] = []
-    real = efficacy_figures.figure_dot_row
+    real = efficacy_draw.figure_dot_row
 
     def record(panels: object, *args: object, **kwargs: object) -> object:
         drawn.append([treatment for _, treatment, _, _ in panels])
         return real(panels, *args, **kwargs)  # pyright: ignore[reportArgumentType]
 
-    monkeypatch.setattr(plot.efficacy_figures, "figure_dot_row", record)
+    monkeypatch.setattr(plot.efficacy_draw, "figure_dot_row", record)
     obs = one_setup_observations_csv(tmp_path)
     out = tmp_path / "fig.pdf"
     old_argv = sys.argv
@@ -865,7 +869,7 @@ def test_the_experiment_route_reads_every_observations_file(
     """A scored experiment and its blind control are TWO extracted databases (the
     ``hpcagent-bench plot efficacy scored.csv blind.csv`` example): every named file is read."""
     monkeypatch.setattr(
-        efficacy_figures, "figure_setup_dots",
+        efficacy_command.efficacy_draw, "figure_setup_dots",
         lambda *args, **kwargs: args[3].with_suffix(""),  # the drawing itself is not this test's concern
     )  # fmt: skip
     control = [{**row, "language": "c", "packet": ""} for row in observation_rows("exp-qwen38-c", 2.0, 1000.0)]
@@ -909,7 +913,7 @@ def test_write_panel_tables_merges_a_multi_treatment_panel_into_one_packet_tagge
     for packet, one_frame in frame.items():
         drawn = samples.loc[samples.packet == packet].drop(columns="packet").reset_index(drop=True)
         pd.testing.assert_frame_equal(
-            drawn, efficacy_figures.samples_table(one_frame), check_exact=False, check_dtype=False
+            drawn, efficacy_layout.samples_table(one_frame), check_exact=False, check_dtype=False
         )
 
 
@@ -922,7 +926,7 @@ def test_a_kernel_without_a_token_total_keeps_its_speed_up_and_the_table_says_n(
     unpriced = {f"k{kernel}" for kernel in range(0, KERNELS, 2)}
     frame = frame[~(frame.skills & (frame.row_kind == "episode") & frame.kernel.isin(unpriced))]
 
-    series = efficacy_figures.reduce_pair(frame[~frame.skills], frame[frame.skills])
+    series = efficacy_layout.reduce_pair(frame[~frame.skills], frame[frame.skills])
 
     assert series is not None
     assert (series.kernels, series.token_kernels) == (KERNELS, KERNELS - len(unpriced))
@@ -930,10 +934,10 @@ def test_a_kernel_without_a_token_total_keeps_its_speed_up_and_the_table_says_n(
     assert 2.0**series.x == pytest.approx(math.exp(np.mean(np.log(ratios))))
     priced = [0.5 / (1.03 if kernel % 2 == 0 else 0.97) for kernel in range(KERNELS) if f"k{kernel}" not in unpriced]
     assert series.y == pytest.approx(math.exp(np.mean(np.log(priced))))
-    table = efficacy_figures.pairs_table(frame.assign(baseline_ns=2.0e6, native_ns=1.0e6))
+    table = efficacy_layout.pairs_table(frame.assign(baseline_ns=2.0e6, native_ns=1.0e6))
     assert table.token_kernels.tolist() == [series.token_kernels]
     assert table.kernels.tolist() == [KERNELS]
-    samples = efficacy_figures.samples_table(frame)
+    samples = efficacy_layout.samples_table(frame)
     assert samples.speedup_change_log2.notna().sum() == KERNELS
     assert samples.control_speedup_log2.notna().sum() == KERNELS
     assert samples.control_tokens.notna().sum() == series.token_kernels
@@ -978,7 +982,7 @@ def test_by_default_a_wrong_answer_is_no_speedup_and_counts_against_the_success_
     solved: tuple[int, int, int, int] | None,
 ) -> None:
     pair = solved_and_failed_pair()
-    points = efficacy_figures.setup_points(*pair) if over is None else efficacy_figures.setup_points(*pair, over=over)
+    points = efficacy_layout.setup_points(*pair) if over is None else efficacy_layout.setup_points(*pair, over=over)
     assert points is not None
     control, treated = points
     assert 2.0**control.x == pytest.approx(control_x)
@@ -991,8 +995,8 @@ def test_by_default_a_wrong_answer_is_no_speedup_and_counts_against_the_success_
         assert treated.kernels == kernels
     if solved is not None:
         assert (control.solved, control.served, treated.solved, treated.served) == solved
-    policy = efficacy_figures.SPEEDUP_OVER if over is None else over
-    samples = efficacy_figures.samples_table(pd.concat(pair), over=policy)
+    policy = efficacy_reduce.SPEEDUP_OVER if over is None else over
+    samples = efficacy_layout.samples_table(pd.concat(pair), over=policy)
     assert samples.control_speedup_log2.notna().sum() == kernels
     assert samples.treated_speedup_log2.notna().sum() == kernels
     assert samples.speedup_change_log2.notna().sum() == kernels
@@ -1004,7 +1008,7 @@ def drawn_dot_row(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, measu
     monkeypatch.setattr(plotstyle, "save", lambda fig, stem, fixed=False, **options: kept.append(fig) or stem)
     control, treated = solved_and_failed_pair()
     panel = ("Blind", "no-score", plot.points(control, treated), pd.concat([control, treated]))
-    efficacy_figures.figure_dot_row([panel], tmp_path / "dots.pdf", measures=measures)
+    efficacy_draw.figure_dot_row([panel], tmp_path / "dots.pdf", measures=measures)
     return kept[0]
 
 
@@ -1019,7 +1023,7 @@ def test_dropping_the_success_row_keeps_the_width_and_every_other_box(
 ) -> None:
     """The success row is optional: turning it off may only shorten the canvas. A figure with and one without it sit
     in one paper, so the speedup and cost boxes must be the same size in both."""
-    full = drawn_dot_row(tmp_path, monkeypatch, efficacy_figures.MEASURES)
+    full = drawn_dot_row(tmp_path, monkeypatch, efficacy_layout.MEASURES)
     short = drawn_dot_row(tmp_path, monkeypatch, (Measure.SPEEDUP, Measure.COST))
     assert full.get_size_inches()[0] == pytest.approx(short.get_size_inches()[0])
     assert full.get_size_inches()[1] > short.get_size_inches()[1]
@@ -1031,7 +1035,7 @@ def test_dropping_the_success_row_keeps_the_width_and_every_other_box(
         assert full_box[1] == pytest.approx(short_box[1], abs=1e-3)
         assert full_box[0] == pytest.approx(short_box[0], abs=0.12)
     width, height = box_inches(full, speedup)
-    share = efficacy_figures.MEASURE_HEIGHT[Measure.SUCCESS] / efficacy_figures.MEASURE_HEIGHT[Measure.SPEEDUP]
+    share = efficacy_layout.MEASURE_HEIGHT[Measure.SUCCESS] / efficacy_layout.MEASURE_HEIGHT[Measure.SPEEDUP]
     assert box_inches(full, success) == pytest.approx((width, height * share), abs=1e-3), "the success row's share"
     # the measures keep their order, with the success row stacked between speedup and cost
     assert plot.dot_measures(plot.Options(success_row=True)) == (Measure.SPEEDUP, Measure.SUCCESS, Measure.COST)
@@ -1042,8 +1046,8 @@ def test_the_success_row_draws_its_marks_and_no_interval() -> None:
     """The tag is fixed, so the count solved is a census, not a sample: a Wilson bar under a 10/10 mark reaching down
     to 7 read as seven solved."""
     fig, ax = plt.subplots()
-    row = efficacy_figures.SetupRow("qwen38", "HIP", "#1f77b4", setup(1.0, 2.0, 7, 10), setup(1.0, 2.0, 10, 10))
-    efficacy_figures.draw_success_row(ax, [row], "^", efficacy_figures.PAPER_CONFIG, "Solved Rate")
+    row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", setup(1.0, 2.0, 7, 10), setup(1.0, 2.0, 10, 10))
+    efficacy_draw.draw_success_row(ax, [row], "^", efficacy_layout.PAPER_CONFIG, "Solved Rate")
     marks = [collection for collection in ax.collections if isinstance(collection, PathCollection)]
     assert marks
     assert not [collection for collection in ax.collections if isinstance(collection, LineCollection)]
@@ -1065,8 +1069,8 @@ def test_a_success_mark_sits_at_the_solved_rate(
     ceiling."""
     fig, ax = plt.subplots()
     control, treated = (setup(1.0, 2.0, count, served) for count in solved)
-    row = efficacy_figures.SetupRow("qwen38", "HIP", "#1f77b4", control, treated)
-    efficacy_figures.draw_success_row(ax, [row], "^", efficacy_figures.PAPER_CONFIG, "Solved Rate")
+    row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", control, treated)
+    efficacy_draw.draw_success_row(ax, [row], "^", efficacy_layout.PAPER_CONFIG, "Solved Rate")
     marks = [collection for collection in ax.collections if isinstance(collection, PathCollection)]
     drawn = sorted({(float(x), float(y)) for mark in marks for x, y in mark.get_offsets()})
     assert [value for point in drawn for value in point] == pytest.approx([value for point in want for value in point])
@@ -1082,7 +1086,7 @@ def test_every_value_row_of_the_dot_row_carries_a_minor_grid(
     rows = observation_rows(BLIND_PAIR[1], 2.0, 100.0) + observation_rows(BLIND_PAIR[0], 4.0, 1000.0)
     frame = plot.pair_frame(pd.DataFrame(rows), [BLIND_PAIR], "no-score-tool")
     stats = plot.points(frame[~frame.skills], frame[frame.skills])
-    efficacy_figures.figure_dot_row([("Blind", "no-score", stats, frame)], tmp_path / "dots.pdf")
+    efficacy_draw.figure_dot_row([("Blind", "no-score", stats, frame)], tmp_path / "dots.pdf")
     for ax in kept[0].axes[:3]:
         assert [tick for tick in ax.yaxis.get_minor_ticks() if tick.gridline.get_visible()], ax.get_ylabel()
 
@@ -1094,10 +1098,10 @@ def test_a_key_too_tall_for_its_band_grows_the_canvas_instead_of_covering_the_na
     was drawn over the category names."""
     kept: list[Figure] = []
     monkeypatch.setattr(plotstyle, "save", lambda fig, stem, fixed=False, **options: kept.append(fig) or stem)
-    config = dataclasses.replace(efficacy_figures.PAPER_CONFIG, legend_chrome_in=0.05, legend_min_scale=1.0)
+    config = dataclasses.replace(efficacy_layout.PAPER_CONFIG, legend_chrome_in=0.05, legend_min_scale=1.0)
     control, treated = solved_and_failed_pair()
     panel = ("Blind", "no-score", plot.points(control, treated), pd.concat([control, treated]))
-    efficacy_figures.figure_dot_row([panel], tmp_path / "dots.pdf", config=config)
+    efficacy_draw.figure_dot_row([panel], tmp_path / "dots.pdf", config=config)
     fig = kept[0]
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
@@ -1107,9 +1111,9 @@ def test_a_key_too_tall_for_its_band_grows_the_canvas_instead_of_covering_the_na
     assert legend.get_window_extent(renderer).y0 >= 0.0
 
 
-def setup(x: float, high: float, solved: int = 4, served: int = 6) -> efficacy_figures.SetupPoint:
+def setup(x: float, high: float, solved: int = 4, served: int = 6) -> efficacy_reduce.SetupPoint:
     """A setup at ``log2`` speedup ``x`` whose interval tops out at ``high``."""
-    return efficacy_figures.SetupPoint(x, x - 1.0, high, 1e5, 5e4, 2e5, served, served, solved, served)
+    return efficacy_reduce.SetupPoint(x, x - 1.0, high, 1e5, 5e4, 2e5, served, served, solved, served)
 
 
 def test_a_success_row_nobody_was_served_is_not_a_singular_axis() -> None:
@@ -1119,8 +1123,8 @@ def test_a_success_row_nobody_was_served_is_not_a_singular_axis() -> None:
 
     fig, ax = plt.subplots()
     unserved = setup(1.0, 2.0, solved=0, served=0)
-    row = efficacy_figures.SetupRow("qwen38", "HIP", "#1f77b4", unserved, unserved)
-    efficacy_figures.draw_success_row(ax, [row], "^", efficacy_figures.PAPER_CONFIG, "")
+    row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", unserved, unserved)
+    efficacy_draw.draw_success_row(ax, [row], "^", efficacy_layout.PAPER_CONFIG, "")
     low, high = ax.get_ylim()
     assert low < 0.0 < high
 
@@ -1130,8 +1134,8 @@ def test_a_difference_label_sits_above_both_intervals_not_on_the_treated_mark() 
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots()
-    row = efficacy_figures.SetupRow("qwen38", "HIP", "#1f77b4", setup(4.0, 5.0), setup(4.5, 6.0))
-    efficacy_figures.draw_measure_row(ax, [row], Measure.SPEEDUP, "^", {}, differences=frozenset({("qwen38", "HIP")}))
+    row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", setup(4.0, 5.0), setup(4.5, 6.0))
+    efficacy_draw.draw_measure_row(ax, [row], Measure.SPEEDUP, "^", {}, differences=frozenset({("qwen38", "HIP")}))
     (label,) = [text for text in ax.texts if text.get_text().endswith("x")]
     assert label.xy == (0, 6.0), label.xy
     assert (label.get_ha(), label.get_va()) == ("center", "bottom")
@@ -1139,8 +1143,8 @@ def test_a_difference_label_sits_above_both_intervals_not_on_the_treated_mark() 
     # The label starts above both intervals; where one ends at the top tick it printed across the frame, and holding it
     # under the frame must not land it back on a mark.
     fig, ax = plt.subplots(figsize=(1.2, 1.0))
-    row = efficacy_figures.SetupRow("qwen38", "HIP", "#1f77b4", setup(1.0, 2.0), setup(3.5, 4.0))
-    efficacy_figures.draw_measure_row(ax, [row], Measure.SPEEDUP, "^", {}, differences=frozenset({("qwen38", "HIP")}))
+    row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", setup(1.0, 2.0), setup(3.5, 4.0))
+    efficacy_draw.draw_measure_row(ax, [row], Measure.SPEEDUP, "^", {}, differences=frozenset({("qwen38", "HIP")}))
     plotstyle.settle_clear_labels(fig)
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
@@ -1159,11 +1163,11 @@ def test_the_success_row_runs_to_100_percent_and_carries_no_x_ticks() -> None:
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots()
-    row = efficacy_figures.SetupRow("qwen38", "HIP", "#1f77b4", setup(1.0, 2.0, 2, 8), setup(1.0, 2.0, 8, 8))
-    efficacy_figures.draw_success_row(ax, [row], "^", efficacy_figures.PAPER_CONFIG, "Solved Rate")
+    row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", setup(1.0, 2.0, 2, 8), setup(1.0, 2.0, 8, 8))
+    efficacy_draw.draw_success_row(ax, [row], "^", efficacy_layout.PAPER_CONFIG, "Solved Rate")
     fig.canvas.draw()
-    assert list(ax.get_yticks()) == [0.0, 0.5, 1.0]
-    assert [label.get_text() for label in ax.get_yticklabels()] == ["0%", "50%", "100%"]
+    assert list(ax.get_yticks()) == [0.0, 0.25, 0.5, 0.75, 1.0]  # the one rate row's shared ticks
+    assert [label.get_text() for label in ax.get_yticklabels()] == ["0%", "25%", "50%", "75%", "100%"]
     assert ax.get_ylim() == pytest.approx((-0.05, 1.05))
     (ceiling,) = [line for line in ax.lines if line.get_linestyle() == "--"]
     assert list(ceiling.get_ydata()) == [1.0, 1.0]
@@ -1187,12 +1191,12 @@ def test_crowded_category_ticks_alternate_two_lines_and_sparse_ones_do_not(
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(figsize=(width, 1.0))
-    config = efficacy_figures.PAPER_CONFIG
-    rows = [efficacy_figures.SetupRow("qwen38", leg, "#1f77b4", setup(1.0, 2.0), setup(1.0, 2.0)) for leg in legs]
+    config = efficacy_layout.PAPER_CONFIG
+    rows = [efficacy_layout.SetupRow("qwen38", leg, "#1f77b4", setup(1.0, 2.0), setup(1.0, 2.0)) for leg in legs]
     ax.set_xlim(-0.6, len(rows) - 0.4)
-    efficacy_figures.draw_category_axis(ax, rows, config)
+    efficacy_draw.draw_category_axis(ax, rows, config)
     before = [tick.get_pad() for tick in ax.xaxis.get_major_ticks()]
-    efficacy_figures.stagger_crowded_ticks(fig, [ax], config)
+    efficacy_draw.stagger_crowded_ticks(fig, [ax], config)
     if staggered is None:
         renderer = fig.canvas.get_renderer()
         size = ax.get_xticklabels()[0].get_fontsize()
@@ -1224,11 +1228,11 @@ def test_a_per_column_panel_never_asks_the_registry_for_its_pseudo_intervention(
     kept: list[Figure] = []
     monkeypatch.setattr(plotstyle, "save", lambda fig, stem, fixed=False, **options: kept.append(fig) or stem)
     stub = ("Per Column", intervention, pd.DataFrame(), pd.DataFrame())
-    config = dataclasses.replace(efficacy_figures.PAPER_CONFIG, mark_pending=True)
+    config = dataclasses.replace(efficacy_layout.PAPER_CONFIG, mark_pending=True)
     with caplog.at_level("WARNING", logger=palette.__name__):
-        (column,) = efficacy_figures.dot_columns([stub], [], placeholders=[leg],
+        (column,) = efficacy_layout.dot_columns([stub], [], placeholders=[leg],
                                                  pending=["qwen38"])  # fmt: skip
-        efficacy_figures.figure_dot_row([stub], tmp_path / "dots.pdf", config=config, placeholders=[leg],
+        efficacy_draw.figure_dot_row([stub], tmp_path / "dots.pdf", config=config, placeholders=[leg],
                                         pending=["qwen38"])  # fmt: skip
     assert [record.getMessage() for record in caplog.records if record.name == palette.__name__] == []
     assert column.shape == ""
@@ -1236,22 +1240,22 @@ def test_a_per_column_panel_never_asks_the_registry_for_its_pseudo_intervention(
 
 
 def test_a_pending_model_gets_an_empty_category_in_registry_order() -> None:
-    drawn = efficacy_figures.SetupRow(
-        "qwen38", "C", "#000000", efficacy_figures.EMPTY_POINT, efficacy_figures.EMPTY_POINT
+    drawn = efficacy_layout.SetupRow(
+        "qwen38", "C", "#000000", efficacy_reduce.EMPTY_POINT, efficacy_reduce.EMPTY_POINT
     )  # fmt: skip
-    rows = efficacy_figures.pending_rows([drawn], ["qwen38pp", "qwen38", "oss120b"])
+    rows = efficacy_layout.pending_rows([drawn], ["qwen38pp", "qwen38", "oss120b"])
     assert [row.model for row in rows] == palette.in_order(["qwen38", "qwen38pp", "oss120b"])
     assert {row.leg for row in rows} == {"C"}
-    assert efficacy_figures.pending_rows([], []) == []
+    assert efficacy_layout.pending_rows([], []) == []
 
 
 def pending_dot_row(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, mark: bool) -> Figure:
     """A stub panel with two pending models, drawn and kept open."""
     kept: list[Figure] = []
     monkeypatch.setattr(plotstyle, "save", lambda fig, stem, fixed=False, **options: kept.append(fig) or stem)
-    config = dataclasses.replace(efficacy_figures.PAPER_CONFIG, mark_pending=mark)
+    config = dataclasses.replace(efficacy_layout.PAPER_CONFIG, mark_pending=mark)
     stub = ("Scientific", "cpf-src", pd.DataFrame(), pd.DataFrame())
-    efficacy_figures.figure_dot_row([stub], tmp_path / "dots.pdf", config=config, pending=["oss120b,qwen38pp"])
+    efficacy_draw.figure_dot_row([stub], tmp_path / "dots.pdf", config=config, pending=["oss120b,qwen38pp"])
     return kept[0]
 
 
@@ -1269,7 +1273,7 @@ def test_mark_pending_draws_a_question_mark_per_pending_category_on_every_row(
     # The slots are kept either way: two models of one language share one tick and the pending one still holds its
     # column's width.
     assert len(fig.axes[0].get_xticks()) == 1
-    assert fig.axes[0].get_xlim() == pytest.approx((-0.6, efficacy_figures.GROUP_STEP + 0.6))
+    assert fig.axes[0].get_xlim() == pytest.approx((-0.6, efficacy_layout.GROUP_STEP + 0.6))
 
 
 def test_the_key_is_centred_on_the_canvas_and_never_wider(
@@ -1291,7 +1295,7 @@ def test_a_single_value_axis_is_left_unsnapped() -> None:
     ax.set_ylim(-1.0, 1.0)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        efficacy_figures.snap_axis_to_ticks(ax, 0.0, 0.0)
+        efficacy_draw.snap_axis_to_ticks(ax, 0.0, 0.0)
     assert ax.get_ylim() == (-1.0, 1.0)
 
 
@@ -1310,15 +1314,15 @@ def test_intervals_reach_a_factor_four_past_the_outermost_marks(
 ) -> None:
     """A few-kernel interval down to 0.004x stretched the GPU panel over twenty octaves and its ticks read 0.00391x;
     the panel now spans its marks and a bounded reach."""
-    assert efficacy_figures.interval_bounds(marks, cost, efficacy_figures.PAPER_CONFIG) == pytest.approx(want)
+    assert efficacy_layout.interval_bounds(marks, cost, efficacy_layout.PAPER_CONFIG) == pytest.approx(want)
 
 
 def test_an_interval_past_the_reach_is_cut_at_it_with_an_arrowhead() -> None:
     """The axis must not follow the interval out, and the cut end has to say the interval goes on."""
     fig, ax = plt.subplots()
-    wide = efficacy_figures.SetupPoint(0.0, -9.0, 12.0, 1e5, 5e4, 2e5, 6, 6, 6, 6)
-    row = efficacy_figures.SetupRow("qwen38", "HIP", "#1f77b4", setup(1.0, 2.0), wide)
-    efficacy_figures.draw_measure_row(ax, [row], Measure.SPEEDUP, "^", {})
+    wide = efficacy_reduce.SetupPoint(0.0, -9.0, 12.0, 1e5, 5e4, 2e5, 6, 6, 6, 6)
+    row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", setup(1.0, 2.0), wide)
+    efficacy_draw.draw_measure_row(ax, [row], Measure.SPEEDUP, "^", {})
     low, high = ax.get_ylim()
     assert high < 12.0, (low, high)
     assert low > -9.0, (low, high)
@@ -1326,9 +1330,9 @@ def test_an_interval_past_the_reach_is_cut_at_it_with_an_arrowhead() -> None:
     assert heads == {"^", "v"}, heads
 
 
-def few_kernel_setup(x: float, kernels: int) -> efficacy_figures.SetupPoint:
+def few_kernel_setup(x: float, kernels: int) -> efficacy_reduce.SetupPoint:
     """A setup at ``log2`` speedup ``x`` over ``kernels`` kernels whose interval runs 20 octaves wide."""
-    return efficacy_figures.SetupPoint(x, x - 10.0, x + 10.0, 1e5, 5e4, 2e5, kernels, 40, kernels, 40)
+    return efficacy_reduce.SetupPoint(x, x - 10.0, x + 10.0, 1e5, 5e4, 2e5, kernels, 40, kernels, 40)
 
 
 def test_a_mark_from_fewer_than_six_kernels_draws_no_interval_and_does_not_stretch_the_axis() -> None:
@@ -1340,8 +1344,8 @@ def test_a_mark_from_fewer_than_six_kernels_draws_no_interval_and_does_not_stret
     for kernels in (5, 6):
         fig, ax = plt.subplots()
         point = few_kernel_setup(2.0, kernels)
-        row = efficacy_figures.SetupRow("qwen38", "OpenMP Offload", "#1f77b4", point, point)
-        efficacy_figures.draw_measure_row(ax, [row], Measure.SPEEDUP, "^", {}, config=efficacy_figures.PAPER_CONFIG)
+        row = efficacy_layout.SetupRow("qwen38", "OpenMP Offload", "#1f77b4", point, point)
+        efficacy_draw.draw_measure_row(ax, [row], Measure.SPEEDUP, "^", {}, config=efficacy_layout.PAPER_CONFIG)
         lines[kernels] = len(ax.lines)
         limits[kernels] = ax.get_ylim()
     assert lines[5] < lines[6], lines
@@ -1359,8 +1363,8 @@ def test_a_mark_from_fewer_than_six_kernels_draws_no_interval_and_does_not_stret
 )
 def test_the_key_notes_a_missing_interval_only_when_a_few_kernel_mark_is_drawn(kernels: int, want: bool) -> None:
     point = few_kernel_setup(1.0, kernels)
-    row = efficacy_figures.SetupRow("qwen38", "HIP", "#1f77b4", point, point)
-    assert efficacy_figures.few_kernel_marks([row], efficacy_figures.PAPER_CONFIG) is want
+    row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", point, point)
+    assert efficacy_draw.few_kernel_marks([row], efficacy_layout.PAPER_CONFIG) is want
 
 
 def comparator_csv(speedups: dict[str, list[float | None]]) -> pd.DataFrame:
@@ -1375,8 +1379,8 @@ def comparator_csv(speedups: dict[str, list[float | None]]) -> pd.DataFrame:
 
 def test_a_comparators_mark_is_the_geomean_over_its_valid_kernels_and_its_solved_share() -> None:
     table = comparator_csv({"pluto": [2.0, 8.0, None, None]})
-    (pluto,) = efficacy_figures.comparators_from_table(table, [("pluto", "C")])
-    point = efficacy_figures.comparator_point(pluto)
+    (pluto,) = efficacy_layout.comparators_from_table(table, [("pluto", "C")])
+    point = efficacy_layout.comparator_point(pluto)
     assert 2.0**point.x == pytest.approx(4.0)
     assert (point.solved, point.served) == (2, 4)
     assert point.x_samples == (1.0, 3.0)
@@ -1386,7 +1390,7 @@ def test_a_comparators_mark_is_the_geomean_over_its_valid_kernels_and_its_solved
 @pytest.mark.parametrize(("kernels", "interval"), [(5, False), (6, True)])
 def test_a_comparator_gets_no_interval_below_min_pairs_for_interval(kernels: int, interval: bool) -> None:
     values = [1.5, 2.0, 3.0, 2.5, 4.0, 1.2][:kernels]
-    point = efficacy_figures.comparator_point(efficacy_figures.Comparator("pluto", "C", tuple(values), 40))
+    point = efficacy_layout.comparator_point(efficacy_layout.Comparator("pluto", "C", tuple(values), 40))
     assert math.isfinite(point.x_low) is interval
     assert math.isfinite(point.x_high) is interval
     if interval:
@@ -1400,8 +1404,8 @@ def comparator_dot_row(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(plotstyle, "save", lambda fig, stem, fixed=False, **options: kept.append(fig) or stem)
     control, treated = solved_and_failed_pair()
     panel = ("Blind", "no-score", plot.points(control, treated), pd.concat([control, treated]))
-    pluto = efficacy_figures.Comparator("pluto", "", (2.0, 3.0, 4.0, 1.5, 2.5, 3.5), 10)
-    efficacy_figures.figure_dot_row([panel], tmp_path / "dots.pdf", row_width_in=plotstyle.ICLR_TEXT_WIDTH_IN,
+    pluto = efficacy_layout.Comparator("pluto", "", (2.0, 3.0, 4.0, 1.5, 2.5, 3.5), 10)
+    efficacy_draw.figure_dot_row([panel], tmp_path / "dots.pdf", row_width_in=plotstyle.ICLR_TEXT_WIDTH_IN,
                                     comparators=[[pluto]])  # fmt: skip
     return kept[0]
 
@@ -1431,7 +1435,7 @@ def test_a_comparator_is_drawn_on_the_speedup_and_solved_rows_and_never_on_cost(
 
 def test_the_paper_key_sets_five_columns(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Five columns, so the paper key takes two lines instead of three."""
-    assert efficacy_figures.PAPER_CONFIG.legend_ncol == 5
+    assert efficacy_layout.PAPER_CONFIG.legend_ncol == 5
     fig = comparator_dot_row(tmp_path, monkeypatch)
     renderer = fig.canvas.get_renderer()
     (legend,) = fig.legends
@@ -1444,14 +1448,14 @@ def test_the_solved_row_is_never_starred_because_the_solved_rate_is_not_tested()
     the solved rate had been tested."""
     stats = pd.DataFrame([{"model": "qwen38", "leg": "C", "score_verdict": Finding.SIGNIFICANT.text,
                            "cost_verdict": Finding.SIGNIFICANT.text}])  # fmt: skip
-    significance = efficacy_figures.axis_significance(stats)
-    row = efficacy_figures.SetupRow("qwen38", "C", "#000000", setup(1.0, 1.5), setup(2.0, 2.5))
+    significance = efficacy_reduce.axis_significance(stats)
+    row = efficacy_layout.SetupRow("qwen38", "C", "#000000", setup(1.0, 1.5), setup(2.0, 2.5))
     texts = {}
     for measure in (Measure.SPEEDUP, Measure.SUCCESS):
         fig, ax = plt.subplots()
-        efficacy_figures.draw_measure_row(ax, [row], measure, "D", significance)
+        efficacy_draw.draw_measure_row(ax, [row], measure, "D", significance)
         texts[measure] = [text.get_text() for text in ax.texts]
-    assert efficacy_figures.SCORE_SIG_MARK in texts[Measure.SPEEDUP]
+    assert efficacy_reduce.SCORE_SIG_MARK in texts[Measure.SPEEDUP]
     assert texts[Measure.SUCCESS] == [], texts[Measure.SUCCESS]
 
 
@@ -1460,7 +1464,7 @@ def test_the_cost_row_is_priced_with_the_billed_card_unless_told_otherwise() -> 
     cached = {"tokens_cached_input": 1000.0}
     control = control.assign(**{k: np.where(control.row_kind == "episode", v, np.nan) for k, v in cached.items()})
     treated = treated.assign(**{k: np.where(treated.row_kind == "episode", v, np.nan) for k, v in cached.items()})
-    billed = efficacy_figures.paired_kernels(control, treated)
-    effective = efficacy_figures.paired_kernels(control, treated, card=cost.resolve("effective"))
+    billed = efficacy_layout.paired_kernels(control, treated)
+    effective = efficacy_layout.paired_kernels(control, treated, card=cost.resolve("effective"))
     # billed charges the 1000 cached tokens at a tenth; effective charges them nothing.
     assert (billed.control_tokens - effective.control_tokens).to_numpy() == pytest.approx(100.0)

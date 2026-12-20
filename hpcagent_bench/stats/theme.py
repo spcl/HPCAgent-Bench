@@ -18,6 +18,7 @@ __all__ = [
     "chrome",
     "confidence",
     "cost_card",
+    "double_column_width",
     "dpi",
     "families",
     "fonts_dir",
@@ -29,6 +30,7 @@ __all__ = [
     "plotting",
     "preview_dir",
     "results_path",
+    "single_column_width",
     "statistics",
     "tier",
     "type_scale_name",
@@ -110,6 +112,16 @@ def formats() -> tuple[str, ...]:
 def dpi() -> float:
     """The dpi a figure is saved and measured at."""
     return plotting().output.dpi
+
+
+def single_column_width() -> float:
+    """The one-column placed width, in inches, from ``plotting.widths``."""
+    return plotting().widths.single_column_in
+
+
+def double_column_width() -> float:
+    """The full-text placed width, in inches, from ``plotting.widths``."""
+    return plotting().widths.double_column_in
 
 
 def _anchored(stated: str) -> pathlib.Path:

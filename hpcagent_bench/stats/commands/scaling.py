@@ -18,11 +18,12 @@ import matplotlib.figure
 import pandas as pd
 from hpcagent_agent.coded import Coded
 
+from hpcagent_bench import config
 from hpcagent_bench.results import studies
 from hpcagent_bench.stats import choices, population, theme
 from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.figures import scaling
-from hpcagent_bench.stats.figures.helpers.series import TORCH_DIST_SETUP
+from hpcagent_bench.stats.figures.series import TORCH_DIST_SETUP
 
 __all__ = [
     "BUILDERS",
@@ -49,10 +50,9 @@ class Figure(Coded):
     SPEEDUP = enum.auto()
     PER_KERNEL = enum.auto()
     SUMMARY = enum.auto()
-    MODE_GRID = enum.auto()
 
 
-#: The figures drawn from the curves alone, by ``--figure``; the per-kernel and mode-grid ones take arguments.
+#: The figures drawn from the curves alone, by ``--figure``; the per-kernel one also takes arguments.
 BUILDERS: dict[Figure, Callable[..., matplotlib.figure.Figure | None]] = {
     Figure.EFFICIENCY: scaling.figure_efficiency,
     Figure.SPEEDUP: scaling.figure_speedup,
@@ -72,8 +72,8 @@ def load(path: pathlib.Path, prefix: str, setups: str, torch_dist: bool = True) 
 
 @dataclasses.dataclass(kw_only=True, slots=True)
 class Options:
-    """What ``hpcagent-bench plot scaling`` takes: one field per flag (``--print-width`` is ``print_width``), at the
-    flag's default. :func:`plot` draws from it, on the command line and from Python alike."""
+    """What ``hpcagent-bench plot scaling`` takes: one field per flag, at the flag's default. The placed width and
+    type tier are ``plotting`` config, not flags; :func:`plot` resolves them once at entry."""
 
     observations: pathlib.Path | None = None
     experiment: str = ""
@@ -81,8 +81,6 @@ class Options:
     figure: Figure = Figure.ALL
     mode: str = "weak"
     quantity: scaling.Quantity = scaling.Quantity.EFFICIENCY
-    width: float = 0.0
-    print_width: float = 0.0
     kernels: list[str] = dataclasses.field(default_factory=list)
     no_torch_dist: bool = False
     out: pathlib.Path = dataclasses.field(default_factory=lambda: theme.output_path("scaling"))
@@ -111,19 +109,6 @@ def build_parser() -> argparse.ArgumentParser:
         parser, "--quantity", scaling.Quantity, scaling.Quantity.EFFICIENCY,
         "what the per-kernel small multiples put on Y (default: efficiency)",
     )  # fmt: skip
-    parser.add_argument(
-        "--width",
-        type=float,
-        default=0.0,
-        help="figure width in inches; default is the double-column paper width",
-    )
-    parser.add_argument(
-        "--print-width",
-        type=float,
-        default=0.0,
-        help="draw at PRINT size for a paper that places the figure at exactly this width in inches "
-        "(e.g. 2.475 for an ICLR wrap figure); overrides --width",
-    )
     parser.add_argument(
         "--kernels", nargs="+", default=[], help="per-kernel figure: the kernels that get a panel, in order"
     )
@@ -168,10 +153,9 @@ def report(curves: list[scaling.Curve]) -> None:
             )
 
 
-def draw(curves: list[scaling.Curve], args: Options) -> list[pathlib.Path]:
-    """Every requested figure, saved under ``--out``. A figure with nothing to draw is skipped."""
-    type_ = plotstyle.PRINT_SCALE if args.print_width else plotstyle.AUTHOR_SCALE
-    width = args.print_width or args.width or plotstyle.DOUBLE_COLUMN_WIDTH
+def draw(curves: list[scaling.Curve], args: Options, width: float, type_: plotstyle.TypeScale) -> list[pathlib.Path]:
+    """Every requested figure, saved under ``--out`` at the config's placed ``width`` and ``type_`` tier. A figure
+    with nothing to draw is skipped."""
     written: list[pathlib.Path] = []
     wanted = tuple(Figure)[1:] if args.figure is Figure.ALL else (args.figure,)
     for figure in wanted:
@@ -180,16 +164,13 @@ def draw(curves: list[scaling.Curve], args: Options) -> list[pathlib.Path]:
                 curves, args.mode, args.quantity, width=width, type_=type_, kernels=args.kernels
             )  # fmt: skip
             stem = args.out.with_name(f"{args.out.name}-{figure.text}-{args.mode}")
-        elif figure is Figure.MODE_GRID:
-            fig = scaling.figure_mode_grid(curves, args.kernels, args.quantity, width=width, type_=type_)
-            stem = args.out.with_name(f"{args.out.name}-{figure.text}")
         else:
             fig = BUILDERS[figure](curves, width=width, type_=type_)
             stem = args.out.with_name(f"{args.out.name}-{figure.text}")
         if fig is None:
             print(f"nothing drawable for --figure {figure.text}", file=sys.stderr)
             continue
-        written.append(plotstyle.save(fig, stem, width_in=args.print_width))
+        written.append(plotstyle.save(fig, stem, fixed=True, print_size=type_ is plotstyle.PRINT_SCALE))
     return written
 
 
@@ -198,6 +179,10 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
     each figure's actual ``.pdf`` path (a ``.png`` is written beside it)."""
     if options.observations is None:
         raise SystemExit("pass the observations file")
+    # One config resolution at entry: the placed width and type tier are plotting config, never flags.
+    resolved = config.current()
+    width = resolved.plotting.widths.double_column_in
+    type_ = plotstyle.PRINT_SCALE if resolved.plotting.defaults.scaling == "print" else plotstyle.AUTHOR_SCALE
     frame = load(options.observations, options.experiment, options.setups, not options.no_torch_dist)
     curves = scaling.curves(frame)
     if not curves:
@@ -213,7 +198,7 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
 
     write_tables(curves, options.table)
     report(curves)
-    figures = tuple(stem.with_suffix(".pdf") for stem in draw(curves, options))
+    figures = tuple(stem.with_suffix(".pdf") for stem in draw(curves, options, width, type_))
     for path in figures:
         print(f"figure -> {path} (+ .png)")
     return figures

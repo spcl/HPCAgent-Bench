@@ -17,6 +17,7 @@ from matplotlib.collections import PathCollection
 
 from hpcagent_bench import paths, study_tags
 from hpcagent_bench.stats import population, style
+from hpcagent_bench.stats.distribution import Body
 from hpcagent_bench.stats.figures import per_kernel as pk
 
 REPO = paths.ROOT
@@ -89,7 +90,7 @@ def test_a_figure_with_one_summary_statistic_names_it_as_a_horizontal_x_tick(
     metrics = [speed_metric([pk.KernelCell(k, (2.0 * (i + 1),)) for i, k in enumerate(kernels)])]
     if stacked:
         metrics.append(token_metric([pk.KernelCell("k1", (100.0,))]))
-    fig = pk.figure_panels(metrics, kernels, pk.Style.CI, True, "")
+    fig = pk.figure_panels(metrics, kernels, Body.POINT, True, "")
     ticks = fig.axes[-1].get_xticklabels()
     names = [tick.get_text() for tick in ticks]
     texts = [text.get_text() for ax in fig.axes for text in ax.texts]
@@ -106,7 +107,7 @@ def test_a_caller_spells_the_kernel_ticks() -> None:
     choose; the library's own spelling is only the default."""
     speed = speed_metric([pk.KernelCell("tsvc_2_s115", (2.0,))])
     fig = pk.figure_panels(
-        [speed], ["tsvc_2_s115"], pk.Style.CI, True, "", tick_label=lambda kernel: kernel.split("_")[-1]
+        [speed], ["tsvc_2_s115"], Body.POINT, True, "", tick_label=lambda kernel: kernel.split("_")[-1]
     )
     assert fig.axes[0].get_xticklabels()[0].get_text() == "s115"
 
@@ -123,7 +124,7 @@ def test_folded_kernel_names_too_wide_for_their_columns_go_back_on_one_line(fold
     """A rotated name folded on several lines is that many lines wide; forty overprinted at the floor before."""
     kernels = [f"k{index}" for index in range(40)]
     speed = speed_metric([pk.KernelCell(kernel, (2.0,)) for kernel in kernels])
-    fig = pk.figure_panels([speed], kernels, pk.Style.CI, True, "", tick_label=lambda kernel: folded.format(kernel))
+    fig = pk.figure_panels([speed], kernels, Body.POINT, True, "", tick_label=lambda kernel: folded.format(kernel))
     names = [label.get_text() for label in fig.axes[0].get_xticklabels()]
     assert names[0] == joined
     assert not style.crowded_at(fig, fig.axes, float(fig.axes[0].get_xticklabels()[0].get_fontsize()))
@@ -345,7 +346,7 @@ def three_series_metric() -> pk.Metric:
 def test_every_series_gets_one_summary_slot_and_one_settled_value_label() -> None:
     """Summaries that agree to a few percent, drawn in one column, hid all but the top mark; and the value a caption
     quotes has to be on the figure, tagged so it settles clear of the marks."""
-    fig = pk.figure_panels([three_series_metric()], ["k1", "k2"], pk.Style.CI, True, "")
+    fig = pk.figure_panels([three_series_metric()], ["k1", "k2"], Body.POINT, True, "")
     (ax,) = fig.axes
     separator = pk.summary_separator_x(2)
     slots = sorted(
@@ -389,8 +390,8 @@ def test_a_key_grows_the_canvas_and_never_overprints_the_kernel_names() -> None:
     kernels = [f"k{i}" for i in range(12)]
     metric = speed_metric([pk.KernelCell(k, (2.0,)) for k in kernels])
     key = [mpl.lines.Line2D([], [], marker="o", linestyle="none", label=f"series {i}") for i in range(9)]
-    bare = pk.figure_panels([metric], kernels, pk.Style.CI, False, "", width_in=3.3)
-    keyed = pk.figure_panels([metric], kernels, pk.Style.CI, False, "", width_in=3.3, legend=key)
+    bare = pk.figure_panels([metric], kernels, Body.POINT, False, "", width_in=3.3)
+    keyed = pk.figure_panels([metric], kernels, Body.POINT, False, "", width_in=3.3, legend=key)
     assert keyed.get_size_inches()[1] > bare.get_size_inches()[1]
     keyed.canvas.draw()
     names = ink_box_in(keyed, [t for t in keyed.axes[0].get_xticklabels() if t.get_text()])
@@ -406,7 +407,7 @@ def test_every_panel_of_a_stack_ends_where_the_widest_summary_does() -> None:
     shared axis clips the upper panel's last summary slot."""
     speed = three_series_metric()
     tokens = pk.token_series_metric([pk.Series("a", (pk.KernelCell("k1", (100.0,)),), "#1155cc")], "Tokens")
-    fig = pk.figure_panels([speed, tokens], ["k1", "k2"], pk.Style.CI, True, "")
+    fig = pk.figure_panels([speed, tokens], ["k1", "k2"], Body.POINT, True, "")
     top, bottom = fig.axes
     assert top.get_xlim() == bottom.get_xlim()
     assert top.get_xlim()[1] > pk.summary_slot_x(2, 2)
@@ -417,7 +418,7 @@ def test_a_stated_pitch_sizes_the_canvas_to_the_kernel_axis() -> None:
     page width."""
     kernels = [f"k{i}" for i in range(40)]
     metric = speed_metric([pk.KernelCell(k, (2.0,)) for k in kernels])
-    fig = pk.figure_panels([metric], kernels, pk.Style.CI, True, "", pitch_in=0.3)
+    fig = pk.figure_panels([metric], kernels, Body.POINT, True, "", pitch_in=0.3)
     assert pk.column_pitch_in(fig.axes[0]) == pytest.approx(0.3)
 
 
@@ -451,7 +452,7 @@ def test_a_y_label_taller_than_its_panel_is_fitted_to_the_panel() -> None:
     printed over each other in the gap."""
     long = "Speedup Ratio (Repository Formulation / Bare Kernel)"
     metric = pk.speedup_series_metric([pk.Series("", (pk.KernelCell("k1", (2.0,)),), "#1155cc")], long)
-    fig = pk.figure_panels([metric, metric], ["k1"], pk.Style.CI, True, "")
+    fig = pk.figure_panels([metric, metric], ["k1"], Body.POINT, True, "")
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     heights = [ax.yaxis.label.get_window_extent(renderer).height / fig.dpi for ax in fig.axes]
@@ -464,7 +465,7 @@ def test_a_print_size_figure_gets_the_short_print_panel() -> None:
     """a paper figure of forty kernels is a strip 30% shorter than the authored panel, and the height is the
     library's to set, not each caller's."""
     speed = speed_metric([pk.KernelCell("k1", (2.0,))])
-    fig = pk.figure_panels([speed], ["k1"], pk.Style.CI, True, "", width_in=5.5)
+    fig = pk.figure_panels([speed], ["k1"], Body.POINT, True, "", width_in=5.5)
     height = fig.axes[0].get_position().height * fig.get_size_inches()[1]
     assert height == pytest.approx(pk.PRINT_PANEL_HEIGHT_IN, abs=1e-3)
 

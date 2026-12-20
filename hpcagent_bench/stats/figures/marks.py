@@ -1,29 +1,27 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The options a speedup figure shares (:class:`Mode`, :class:`Mark`) and :func:`draw_estimate`, the one
-primitive that draws a point estimate with its interval under every mark. Text spellings live in
-:mod:`hpcagent_agent.coded` (the ``Coded`` base of every closed category)."""
+"""The one primitive that draws a point estimate with its interval, and the forms it can take.
 
-import enum
+The three old mark enums are gone: a body is :class:`hpcagent_bench.stats.distribution.Body` and a comparison
+is :class:`hpcagent_bench.stats.distribution.ComparisonMode`. A body never changes what it draws silently.
+"""
+
 import math
 from collections.abc import Sequence
 from typing import NamedTuple, cast
 
 import matplotlib.collections
 import numpy as np
-from hpcagent_agent.coded import Coded
 from matplotlib.axes import Axes
 from matplotlib.typing import LineStyleType
 
-from hpcagent_bench.stats import style
+from hpcagent_bench.stats import distribution, style
 from hpcagent_bench.stats.palette import Look, darken
 
 __all__ = [
     "BAR_INTERVAL_DARKEN",
     "Estimate",
     "IntervalStyle",
-    "Mark",
-    "Mode",
     "draw_estimate",
     "draw_interval",
     "draw_violin",
@@ -31,27 +29,7 @@ __all__ = [
 ]
 
 
-class Mode(Coded):
-    """What a speedup figure measures a setup against."""
-
-    #: Each setup against the experiment baseline; the control drawn beside its treated setup.
-    ABSOLUTE = enum.auto()
-    #: Each treated setup as its change over its own control (the control is 1x).
-    RELATIVE = enum.auto()
-
-
-class Mark(Coded):
-    """How a point estimate is drawn; its interval is drawn the same way under every mark."""
-
-    #: A marker at the estimate.
-    SCATTER = enum.auto()
-    #: A bar from the axis reference to the estimate.
-    BAR = enum.auto()
-    #: A sample-density body behind the estimate's marker.
-    VIOLIN = enum.auto()
-
-
-#: How many lightness steps (:func:`~hpcagent_bench.stats.palette.darken`) darker than its bar a bar's interval is.
+#: How many lightness steps (:func:`~hpcagent_bench.stats.palette.darken`) darker an interval over a filled body is.
 BAR_INTERVAL_DARKEN: int = 2
 
 
@@ -133,7 +111,7 @@ def draw_estimate(
     estimate: Estimate,
     look: Look,
     filled: bool,
-    mark: Mark,
+    body: distribution.Body,
     line: IntervalStyle,
     *,
     bounds: tuple[float, float] = (-math.inf, math.inf),
@@ -142,26 +120,31 @@ def draw_estimate(
     base: float = 0.0,
     log10: bool = False,
 ) -> tuple[float, float]:
-    """``estimate`` as ``mark`` in ``look``, with its interval (when both ends are finite) cut to ``bounds``.
-
-    :data:`Mark.SCATTER` draws ``look.marker`` at the value (hollow unless ``filled``, area ``size``);
-    :data:`Mark.BAR` a bar ``width`` wide from ``base`` to the value, its interval :data:`BAR_INTERVAL_DARKEN`
-    steps darker; :data:`Mark.VIOLIN` adds a ``width``-wide density of ``estimate.samples`` behind that marker.
+    """``estimate`` drawn as ``body`` in ``look``, with its interval (when both ends are finite) cut to
+    ``bounds``. A :class:`~hpcagent_bench.stats.distribution.Body.POINT` is a marker,
+    :class:`~hpcagent_bench.stats.distribution.Body.VIOLIN` adds a density behind it, and
+    :class:`~hpcagent_bench.stats.distribution.Body.BOX` draws the samples as a box. There is no bar body.
     Returns the interval ends drawn, NaN when none is."""
     drawn = (math.nan, math.nan)
     if math.isfinite(estimate.low) and math.isfinite(estimate.high):
-        # Over a filled bar of its own colour the interval would vanish: a bar's is drawn two steps darker.
-        ink = darken(look.colour, BAR_INTERVAL_DARKEN) if mark is Mark.BAR else look.colour
+        ink = look.colour if body is not distribution.Body.BOX else darken(look.colour, BAR_INTERVAL_DARKEN)
         drawn = draw_interval(ax, estimate.x, estimate.low, estimate.high, bounds, ink, line)
-    if mark is Mark.BAR:
-        if not math.isfinite(estimate.value):
-            return drawn
-        ax.bar(
-            estimate.x, estimate.value - base, width=width, bottom=base, color=look.colour if filled else "white",
-            edgecolor=look.colour, linewidth=line.width, zorder=style.FILL_Z,
-        )  # fmt: skip
-    else:
-        if mark is Mark.VIOLIN:
-            draw_violin(ax, estimate.samples, estimate.x, look.colour, width, log10=log10)
-        style.point_mark(ax, estimate.x, estimate.value, look.colour, look.marker, filled, size=size)
+    if not math.isfinite(estimate.value):
+        return drawn
+    if body is distribution.Body.VIOLIN:
+        draw_violin(ax, estimate.samples, estimate.x, look.colour, width, log10=log10)
+    elif body is distribution.Body.BOX and estimate.samples:
+        parts = ax.boxplot(
+            np.asarray(estimate.samples, dtype=float),
+            positions=[estimate.x],
+            widths=width,
+            showfliers=False,
+            patch_artist=True,
+        )
+        for box in parts["boxes"]:
+            box.set(facecolor="none", edgecolor=look.colour)
+        for part in ("whiskers", "caps", "medians"):
+            for item in parts[part]:
+                item.set(color=look.colour)
+    style.point_mark(ax, estimate.x, estimate.value, look.colour, look.marker, filled, size=size)
     return drawn

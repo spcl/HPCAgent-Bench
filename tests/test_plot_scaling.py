@@ -15,6 +15,7 @@ from matplotlib.figure import Figure
 from hpcagent_bench.harness import metric
 from hpcagent_bench.harness.mpi_sizing import ScalingLaw
 from hpcagent_bench.results.observation_columns import RowKind
+from hpcagent_bench.stats import rules
 from hpcagent_bench.stats.figures import scaling
 
 #: The sweep both the weak and the strong fixtures are built over.
@@ -61,6 +62,11 @@ def perfect_weak(setup: str, kernel: str, t1: float = 4096.0) -> list[dict[str, 
 
 def frame(rows: list[dict[str, object]]) -> pd.DataFrame:
     return pd.DataFrame(rows)
+
+
+def mutable(rows: list[dict[str, object]]) -> pd.DataFrame:
+    """A frame whose cells can be set to broken text: pandas keeps the numeric columns int64 otherwise."""
+    return frame(rows).astype(object)
 
 
 def only(curves: list[scaling.Curve]) -> scaling.Curve:
@@ -291,42 +297,6 @@ def test_a_print_size_scaling_figure_keeps_every_text_on_the_print_scale(builder
         pass
 
 
-@pytest.mark.parametrize("geomean_panel", [True, False])
-def test_the_mode_grid_is_one_row_per_law_one_column_per_picked_kernel_and_the_geomean(geomean_panel: bool) -> None:
-    """The paper's scaling figure: weak above strong, the picked kernels in the picked order, the geomean column last
-    only when asked, one key under the figure and one shared Y label."""
-
-    from hpcagent_bench import study_tags
-
-    rows = []
-    for kernel in ("dist_softmax", "dist_sdpa", "dist_matmul"):
-        rows += perfect_strong("mlscale-strong-qwen38-hip", kernel) + perfect_weak("mlscale-weak-qwen38-hip", kernel)
-    fig = scaling.figure_mode_grid(
-        scaling.curves(frame(rows)), ["dist_sdpa", "dist_softmax"], geomean_panel=geomean_panel
-    )
-    assert fig is not None
-    columns = 2 + int(geomean_panel)
-    assert len(fig.axes) == 2 * columns
-    top, bottom = fig.axes[:columns], fig.axes[columns:]
-    assert [ax.get_ylabel() for ax in (top[0], bottom[0])] == ["Weak Scaling", "Strong Scaling"]
-    names = [study_tags.kernel_short_display_name(k) for k in ("dist_sdpa", "dist_softmax")]
-    assert [ax.get_title() for ax in top] == names + [scaling.GEOMEAN_LABEL] * geomean_panel
-    assert len(fig.legends) == 1
-    assert all(ax.get_legend() is None for ax in fig.axes)
-    assert [text.get_text() for text in fig.texts].count(scaling.SPEEDUP_LABEL) == 1
-
-
-def test_an_efficiency_mode_grid_names_eta_on_a_linear_axis_from_zero() -> None:
-    """Quantity.EFFICIENCY is the command's default: the speedup label and the log-decade ruling would misname it."""
-
-    rows = perfect_strong("llr40-qwen38-c", "dist_sdpa") + perfect_weak("llr40-qwen38-c", "dist_sdpa")
-    fig = scaling.figure_mode_grid(scaling.curves(frame(rows)), ["dist_sdpa"], scaling.Quantity.EFFICIENCY)
-    assert fig is not None
-    assert scaling.axis_label(scaling.Quantity.EFFICIENCY, "strong") in [text.get_text() for text in fig.texts]
-    assert all(ax.get_yscale() == "linear" and ax.get_ylim()[0] == 0.0 for ax in fig.axes)
-    assert all(1.0 in ax.get_yticks() and 0.1 not in ax.get_yticks() for ax in fig.axes)
-
-
 def test_the_band_at_a_rank_count_is_the_bootstrap_interval_of_the_kernels_geomean() -> None:
     """Six kernels at P = 2 with efficiency 1, 0.5, 0.25 twice: GM = 0.5, log2 values 0, -1, -2 twice."""
     setup = "mlscale-strong-qwen38-hip"
@@ -343,53 +313,79 @@ def test_the_band_at_a_rank_count_is_the_bootstrap_interval_of_the_kernels_geome
     assert band.method == "bootstrap-BCa"
 
 
-def test_each_mode_grid_panel_scales_its_own_y_axis() -> None:
-    """Operators sit orders of magnitude apart: a row-shared scale flattened every operator but the fastest into the
-    bottom of its panel, so no two panels may share a Y axis."""
+def test_the_measured_axis_ruling_and_unity_line_are_the_shared_distribution_marks() -> None:
+    """Every Y axis gets distribution.grid's config-owned ruling; a speedup axis also gets its 1x reference."""
+    from hpcagent_bench.stats import theme
 
     rows = perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax")
-    # dist_sdpa runs 1024 times slower than its baseline at every P.
-    rows += [
-        row("mlscale-strong-qwen38-hip", "dist_sdpa", "strong", p, 4096.0 * 1024 / p, single_rank_ns=4096.0)
-        for p in RANKS
+    for builder in (scaling.figure_efficiency, scaling.figure_speedup):
+        fig = builder(scaling.curves(frame(rows)))
+        assert fig is not None
+        ax = fig.axes[0]
+        ruled = [line for line in ax.yaxis.get_gridlines() if line.get_visible()]
+        assert ruled
+        assert {line.get_color() for line in ruled} == {theme.chrome().rule}
+    speedup = scaling.figure_speedup(scaling.curves(frame(rows)))
+    assert speedup is not None
+    assert any(
+        list(line.get_ydata()) == [1.0, 1.0]
+        and line.get_color() == theme.chrome().reference
+        and line.get_linestyle() == "--"
+        and line.get_zorder() == 0
+        for line in speedup.axes[0].lines
+    )
+
+
+def test_mode_names_use_the_shared_title_case_and_refuse_an_unknown_law() -> None:
+    from hpcagent_bench.stats import labels
+
+    assert [scaling.mode_label(mode) for mode in scaling.MODES] == [
+        labels.panel_title(f"{mode} scaling") for mode in scaling.MODES
     ]
-    fig = scaling.figure_mode_grid(scaling.curves(frame(rows)), ["dist_sdpa", "dist_softmax"], geomean_panel=False)
-    assert fig is not None
-    first, second = fig.axes[:2]
-    assert not first.get_shared_y_axes().joined(first, second)
-    assert first.get_ylim() != second.get_ylim(), (first.get_ylim(), second.get_ylim())
+    with pytest.raises(ValueError, match="unknown scaling law 'medium'"):
+        scaling.mode_label("medium")
 
 
-def test_a_panels_y_range_hugs_what_it_draws() -> None:
-    """Autoscaling rounded a 1x-16x panel out to whole decades and left it mostly empty; the range must end exactly
-    one pad factor beyond the extreme values drawn (curves and the ideal line)."""
-
-    fig = scaling.figure_mode_grid(
-        scaling.curves(frame(perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax"))), ["dist_softmax"],
-        geomean_panel=False,
-    )  # fmt: skip
-    assert fig is not None
-    ax = fig.axes[0]
-    drawn = [float(y) for line in ax.get_lines() for y in line.get_ydata() if float(y) > 0]
-    assert ax.get_ylim() == pytest.approx((min(drawn) / scaling.Y_FIT_PAD, max(drawn) * scaling.Y_FIT_PAD))
-    assert max(drawn) < 16.0 * 2  # no decade rounding: the top is the data, not 100x
+def test_a_scaling_frame_missing_a_required_column_is_refused_naming_it() -> None:
+    good = frame(perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax"))
+    with pytest.raises(rules.FigureInputError, match=r"missing column\(s\) \['scaling_ranks'\]"):
+        scaling.curves(good.drop(columns=["scaling_ranks"]))
 
 
-def test_a_panel_spanning_four_decades_still_labels_its_ticks() -> None:
-    """The default log locator returned no tick at all on a short panel over 0.001x-20x, leaving the SDPA panel
-    without a scale."""
+def test_garbage_in_a_scaling_cell_is_refused_naming_column_setup_and_kernel() -> None:
+    """A broken column turns into a hole with a plausible reason unless the reader refuses it."""
+    bad = mutable(perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax"))
+    bad.loc[0, "scaling_ranked_ns"] = "not a number"
+    with pytest.raises(rules.FigureInputError, match="column 'scaling_ranked_ns' of setup .* / kernel 'dist_softmax'"):
+        scaling.curves(bad)
 
-    rows = [
-        row("mlscale-strong-qwen38-hip", "dist_sdpa", "strong", p, 4096.0 * 1000 / p, single_rank_ns=4096.0)
-        for p in RANKS
-    ]
-    rows += [
-        row("mlscale-strong-oss120b-hip", "dist_sdpa", "strong", p, 4096.0 / (20 * p), single_rank_ns=4096.0)
-        for p in RANKS
-    ]
-    fig = scaling.figure_mode_grid(scaling.curves(frame(rows)), ["dist_sdpa"], geomean_panel=False)
-    assert fig is not None
-    fig.canvas.draw()
-    low, high = fig.axes[0].get_ylim()
-    shown = [t for t in fig.axes[0].yaxis.get_majorticklocs() if low <= t <= high]
-    assert len(shown) >= 2, (low, high, shown)
+
+def test_a_blank_rank_count_is_refused_naming_the_row() -> None:
+    bad = mutable(perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax"))
+    bad.loc[0, "scaling_ranks"] = ""
+    with pytest.raises(rules.FigureInputError, match="column 'scaling_ranks' of setup .* must name its P"):
+        scaling.curves(bad)
+
+
+def test_an_unnamed_scaling_law_is_refused_by_the_closed_set() -> None:
+    """Neither a stated law outside the closed set nor a setup whose name names no law becomes a dropped row."""
+    bad = mutable(perfect_strong("llr40-qwen38-c", "dist_softmax"))
+    bad["scaling_mode"] = ""
+    with pytest.raises(rules.FigureInputError, match=r"\(scaling_mode\)"):
+        scaling.curves(bad)
+    unnamed = bad.drop(columns=["scaling_mode"])
+    with pytest.raises(rules.FigureInputError, match=r"\(named scaling_mode\)"):
+        scaling.curves(unnamed)
+
+
+def test_an_unparseable_stamp_is_refused_instead_of_sorting_oldest() -> None:
+    bad = mutable(perfect_strong("mlscale-strong-qwen38-hip", "dist_softmax"))
+    bad.loc[0, "ts_ms"] = "oops"
+    with pytest.raises(rules.FigureInputError, match="column 'ts_ms' of setup .* / kernel 'dist_softmax'"):
+        scaling.curves(bad)
+
+
+def test_number_refuses_garbage_text_naming_the_column_and_row() -> None:
+    with pytest.raises(rules.FigureInputError, match="setup 'torch_dist' / kernel 'dist_sdpa': column 'scaling_ranks'"):
+        scaling.number("oops", "scaling_ranks", "setup 'torch_dist' / kernel 'dist_sdpa'")
+    assert scaling.number("", "scaling_ranked_ns") == 0.0  # the schema's own "not recorded" value

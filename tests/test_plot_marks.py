@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The speedup figure's scatter, bar and violin forms draw the same estimate and interval, and a framework column
+"""The speedup figure's point, box and violin bodies draw the same estimate and interval, and a framework column
 registered at runtime plots in its own slot's colour and marker."""
 
 import dataclasses
@@ -13,9 +13,11 @@ from matplotlib.collections import LineCollection, PathCollection, PolyCollectio
 from matplotlib.patches import Rectangle
 
 from hpcagent_bench import vocabulary
-from hpcagent_bench.stats import palette
-from hpcagent_bench.stats.commands import efficacy as efficacy_command
+from hpcagent_bench.stats import distribution, palette
 from hpcagent_bench.stats.figures import efficacy, kernel_speedups, marks
+from hpcagent_bench.stats.figures.efficacy import Measure
+from hpcagent_bench.stats.figures.efficacy import draw as efficacy_draw
+from hpcagent_bench.stats.figures.efficacy import layout as efficacy_layout
 from tests import test_plot_score_change as fixtures
 
 #: Kernels per setup: past ``summary.MIN_INTERVAL_SAMPLES``, so every mark carries its interval.
@@ -32,24 +34,24 @@ def synthetic_rows() -> list[efficacy.SetupRow]:
             row["speedup"] = float(row["speedup"]) * spread  # pyright: ignore[reportArgumentType]
             row["native_ns"] = float(row["baseline_ns"]) / float(row["speedup"])  # pyright: ignore[reportArgumentType]
     frame = fixtures.plot.pair_frame(pd.DataFrame(control + treated), [fixtures.BLIND_PAIR], "no-score-tool")
-    return efficacy.setup_rows(frame)
+    return efficacy_layout.setup_rows(frame)
 
 
-def drawn_speedup_row(mark: marks.Mark) -> tuple[list[efficacy.SetupRow], plt.Axes, efficacy.FigureConfig]:
-    """The speedup row of :func:`synthetic_rows` drawn under ``mark``, intervals never cut."""
+def drawn_speedup_row(body: distribution.Body) -> tuple[list[efficacy.SetupRow], plt.Axes, efficacy.FigureConfig]:
+    """The speedup row of :func:`synthetic_rows` drawn with ``body``, intervals never cut."""
     rows = synthetic_rows()
-    config = dataclasses.replace(efficacy.DEFAULT_CONFIG, mark=mark, interval_reach=2.0**20)
+    config = dataclasses.replace(efficacy.DEFAULT_CONFIG, body=body, interval_reach=2.0**20)
     unused_fig, ax = plt.subplots()
-    efficacy.draw_measure_row(ax, rows, "speedup", "s", {}, config)
+    efficacy_draw.draw_measure_row(ax, rows, Measure.SPEEDUP, "s", {}, config)
     return rows, ax, config
 
 
 def expected_intervals(rows: list[efficacy.SetupRow], config: efficacy.FigureConfig) -> list[tuple[float, ...]]:
     """``(x, low, high)`` of every setup's speedup CI, at the x it is drawn at."""
     out: list[tuple[float, ...]] = []
-    for x, row in zip(efficacy.column_x(rows), rows, strict=True):
+    for x, row in zip(efficacy_layout.column_x(rows), rows, strict=True):
         for point, dodge in ((row.control, -config.dodge), (row.treated, config.dodge)):
-            unused_value, low, high = efficacy.measure_value(point, "speedup")
+            unused_value, low, high = efficacy_layout.measure_value(point, Measure.SPEEDUP)
             out.append((x + dodge, low, high))
     return sorted(out)
 
@@ -66,45 +68,48 @@ def flat(pairs: list[tuple[float, ...]]) -> list[float]:
 
 
 def test_violin_is_the_default_at_every_public_configuration_layer() -> None:
-    parsed = efficacy_command.build_parser().parse_args([], namespace=efficacy_command.Options())
-    assert efficacy_command.Options().mark is marks.Mark.VIOLIN
-    assert parsed.mark is marks.Mark.VIOLIN
-    assert efficacy.DEFAULT_CONFIG.mark is marks.Mark.VIOLIN
-    assert efficacy.PAPER_CONFIG.mark is marks.Mark.VIOLIN
+    """The body is config-owned; there is no command-line mark knob and no bar body any more."""
+    assert efficacy.DEFAULT_CONFIG.body is distribution.Body.VIOLIN
+    assert efficacy.DEFAULT_CONFIG.comparison is distribution.ComparisonMode.ABSOLUTE
+    assert efficacy.PAPER_CONFIG.body is distribution.Body.VIOLIN
 
 
-def test_the_scatter_form_draws_a_marker_at_each_estimate_and_its_ci_as_the_error_bar() -> None:
-    rows, ax, config = drawn_speedup_row(marks.Mark.SCATTER)
+def test_the_point_body_draws_a_marker_at_each_estimate_and_its_ci_as_the_error_bar() -> None:
+    rows, ax, config = drawn_speedup_row(distribution.Body.POINT)
     expected = expected_intervals(rows, config)
     assert all(high > low for unused_x, low, high in expected), expected
     assert flat(drawn_intervals(ax)) == pytest.approx(flat(expected))
-    values = sorted(efficacy.measure_value(point, "speedup")[0] for row in rows for point in (row.control, row.treated))
+    values = sorted(
+        efficacy_layout.measure_value(point, Measure.SPEEDUP)[0] for row in rows for point in (row.control, row.treated)
+    )
     offsets = [tuple(o) for c in ax.collections if isinstance(c, PathCollection) for o in c.get_offsets()]
     assert sorted({y for unused_x, y in offsets}) == pytest.approx(values)
     assert not [patch for patch in ax.patches if isinstance(patch, Rectangle) and patch.get_width() < 1.0]
 
 
-def test_the_bar_form_draws_one_bar_per_estimate_and_its_ci_as_the_error_bar() -> None:
-    rows, ax, config = drawn_speedup_row(marks.Mark.BAR)
+def test_the_box_body_draws_one_box_per_estimate_and_keeps_the_same_interval() -> None:
+    """``Mark.BAR`` is gone; the spread body is a box over the samples, with the same CI on top."""
+    rows, ax, config = drawn_speedup_row(distribution.Body.BOX)
     assert flat(drawn_intervals(ax)) == pytest.approx(flat(expected_intervals(rows, config)))
-    bars = sorted(
-        (patch.get_x() + patch.get_width() / 2.0, patch.get_y() + patch.get_height())
+    boxes = sorted(
+        patch.get_path().get_extents().x0 + patch.get_path().get_extents().width / 2.0
         for patch in ax.patches
-        if isinstance(patch, Rectangle) and patch.get_width() == pytest.approx(config.bar_width)
+        if patch.get_path().get_extents().width == pytest.approx(config.bar_width)
     )
     expected = sorted(
-        (x + dodge, efficacy.measure_value(point, "speedup")[0])
-        for x, row in zip(efficacy.column_x(rows), rows, strict=True)
-        for point, dodge in ((row.control, -config.dodge), (row.treated, config.dodge))
+        x + dodge
+        for x, row in zip(efficacy_layout.column_x(rows), rows, strict=True)
+        for dodge in (-config.dodge, config.dodge)
     )
-    assert flat(bars) == pytest.approx(flat(expected))
-    assert all(patch.get_y() == 0.0 for patch in ax.patches if isinstance(patch, Rectangle) and patch.get_width() < 1.0)
+    assert boxes == pytest.approx(expected)
 
 
-def test_the_violin_form_keeps_each_estimate_and_ci_and_uses_the_bar_body_width() -> None:
-    rows, ax, config = drawn_speedup_row(marks.Mark.VIOLIN)
+def test_the_violin_body_keeps_each_estimate_and_ci_and_uses_the_bar_body_width() -> None:
+    rows, ax, config = drawn_speedup_row(distribution.Body.VIOLIN)
     assert flat(drawn_intervals(ax)) == pytest.approx(flat(expected_intervals(rows, config)))
-    values = sorted(efficacy.measure_value(point, "speedup")[0] for row in rows for point in (row.control, row.treated))
+    values = sorted(
+        efficacy_layout.measure_value(point, Measure.SPEEDUP)[0] for row in rows for point in (row.control, row.treated)
+    )
     offsets = [tuple(o) for c in ax.collections if isinstance(c, PathCollection) for o in c.get_offsets()]
     assert sorted({y for unused_x, y in offsets}) == pytest.approx(values)
     bodies = [collection for collection in ax.collections if isinstance(collection, PolyCollection)]
@@ -127,7 +132,7 @@ def test_a_violin_without_enough_spread_still_draws_its_marker_and_interval(samp
     estimate = marks.Estimate(0.0, 1.0, 0.5, 1.5, samples)
     look = palette.Look("#1f77b4", "o")
     line = marks.IntervalStyle(1.0, "-", 2.0)
-    drawn = marks.draw_estimate(ax, estimate, look, True, marks.Mark.VIOLIN, line)
+    drawn = marks.draw_estimate(ax, estimate, look, True, distribution.Body.VIOLIN, line)
     assert drawn == pytest.approx((0.5, 1.5))
     assert not [collection for collection in ax.collections if isinstance(collection, PolyCollection)]
     offsets = [

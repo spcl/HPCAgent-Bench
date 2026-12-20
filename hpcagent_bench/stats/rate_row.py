@@ -9,6 +9,7 @@ figures. A fraction outside the unit interval is refused, not clipped.
 from collections.abc import Sequence
 
 from matplotlib.axes import Axes
+from matplotlib.text import Annotation
 
 from hpcagent_bench.stats import labels, rules, theme
 
@@ -35,7 +36,7 @@ def rate_axis(ax: Axes, label: str = "Solved Rate", ticks: Sequence[float] = RAT
     ax.grid(True, axis="y", which="major", color=theme.chrome().rule, linewidth=0.4, zorder=0)
 
 
-def rate_marks(ax: Axes, xs: Sequence[float], fractions: Sequence[float]) -> list[object]:
+def rate_marks(ax: Axes, xs: Sequence[float], fractions: Sequence[float]) -> list[Annotation]:
     """Percent labels over one rate row, one per x, refusing a mismatched or out-of-range row."""
     if len(xs) != len(fractions):
         raise rules.FigureInputError(f"rate row has {len(fractions)} values for {len(xs)} positions")

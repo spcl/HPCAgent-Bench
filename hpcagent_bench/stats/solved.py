@@ -12,6 +12,7 @@ import math
 from collections.abc import Sequence
 
 from matplotlib.axes import Axes
+from matplotlib.text import Annotation
 
 from hpcagent_bench.stats import distribution, labels, rules, theme
 
@@ -77,7 +78,7 @@ def unsolved_margin(cell: SolvedCell) -> int:
     return cell.runs - cell.solved
 
 
-def pending_cell(ax: Axes, x: float, text: str = "Pending") -> object:
+def pending_cell(ax: Axes, x: float, text: str = "Pending") -> Annotation:
     """A cell with no solved run: an explicit word, never an empty or estimated bar."""
     return ax.annotate(
         labels.title_case(text), xy=(x, 0.5), xycoords=ax.get_xaxis_transform(), ha="center", va="center",
@@ -85,13 +86,19 @@ def pending_cell(ax: Axes, x: float, text: str = "Pending") -> object:
     )  # fmt: skip
 
 
-def solved_distribution(ax: Axes, x: float, cell: SolvedCell, body: distribution.Body | None = None) -> distribution.BodyOutcome:
+def solved_distribution(
+    ax: Axes, x: float, cell: SolvedCell, body: distribution.Body | None = None
+) -> distribution.BodyOutcome:
     """The solved runs' speed-up body; a pending cell gets a word and no body."""
     kind = body or distribution.Body.VIOLIN
     if cell.pending:
         pending_cell(ax, x)
         return distribution.BodyOutcome(None, reason="no solved run: pending, never imputed at 1x")
-    return distribution.violin(ax, x, cell.speedups) if kind is distribution.Body.VIOLIN else distribution.box_with_dots(ax, x, cell.speedups)
+    return (
+        distribution.violin(ax, x, cell.speedups)
+        if kind is distribution.Body.VIOLIN
+        else distribution.box_with_dots(ax, x, cell.speedups)
+    )
 
 
 def solved_count_row(ax: Axes, x: float, cell: SolvedCell) -> object:
@@ -127,7 +134,9 @@ def best_mark(value: float, best: float, higher_is_better: bool = True) -> Marke
     return Marked(labels.plain_number(value), bold=equal or wins)
 
 
-def gap_row(ax: Axes, cells: Sequence[SolvedCell], values: Sequence[float], higher_is_better: bool = True) -> list[object]:
+def gap_row(
+    ax: Axes, cells: Sequence[SolvedCell], values: Sequence[float], higher_is_better: bool = True
+) -> list[object]:
     """One row of best-marked value labels over ``values`` (one per cell), with gaps read against the best."""
     if len(cells) != len(values):
         raise rules.FigureInputError(f"gap row has {len(values)} values for {len(cells)} cells")
