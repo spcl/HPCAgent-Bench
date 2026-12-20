@@ -134,14 +134,14 @@ def read_state_with_problems(log_dir: pathlib.Path) -> tuple[State, list[Problem
     for path in paths:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            running = tuple(
+            entries = tuple(
                 Running(
                     str(entry["name"]), split_nodes(str(entry["nodes"])), float(entry["since"]), bool(entry["server"])
                 )
                 for entry in raw.get("running", [])
             )
             states.append(
-                State(float(raw["t"]), split_nodes(str(raw.get("free", ""))), tuple(raw.get("queued", [])), running)
+                State(float(raw["t"]), split_nodes(str(raw.get("free", ""))), tuple(raw.get("queued", [])), entries)
             )
         except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
             problems.append(Problem("WARN", f"{path}: unreadable state record ({exc})"))

@@ -56,7 +56,7 @@ class Line(BaseModel):
     @field_validator("name", "pool")
     @classmethod
     def plain_word(cls, value: str, info: ValidationInfo) -> str:
-        return clean(value, info.field_name) if value else ""
+        return clean(value, str(info.field_name)) if value else ""
 
     @field_validator("name")
     @classmethod
@@ -68,14 +68,14 @@ class Line(BaseModel):
     @field_validator("checkout", "env")
     @classmethod
     def plain_path(cls, value: pathlib.Path, info: ValidationInfo) -> pathlib.Path:
-        clean(str(value), info.field_name)
+        clean(str(value), str(info.field_name))
         return value
 
     @field_validator("words", "after", "supersedes")
     @classmethod
     def plain_words(cls, value: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
         for item in value:
-            clean(item, info.field_name)
+            clean(item, str(info.field_name))
         return value
 
     def word(self, key: str, value: str) -> str:
@@ -84,7 +84,7 @@ class Line(BaseModel):
 
     def text(self) -> str:
         """The instances-file line, with its start floor and explicit kind first."""
-        words = (f"FUSED_LINE_MIN_LEFT={self.seconds}", f"KIND={self.kind}")
+        words: tuple[str, ...] = (f"FUSED_LINE_MIN_LEFT={self.seconds}", f"KIND={self.kind}")
         words += tuple(
             filter(
                 None,
@@ -143,23 +143,25 @@ def parse(rows: Sequence[str]) -> list[Line]:
             raise SystemExit(f"fused_plan: row {number} ({name}) names no KIND (setup, command or server)")
         try:
             lines.append(
-                Line(
-                    name=name,
-                    nodes=int(nodes),
-                    seconds=seconds_of(walltime),
-                    checkout=pathlib.Path(checkout),
-                    words=tuple(plain),
-                    env=pathlib.Path(env),
-                    kind=special["KIND"],
-                    after=tuple(name for name in special.get("FUSED_AFTER", "").split(",") if name),
-                    supersedes=tuple(name for name in special.get("FUSED_SUPERSEDES", "").split(",") if name),
-                    pool=special.get("SERVE_POOL", ""),
+                Line.model_validate(
+                    {
+                        "name": name,
+                        "nodes": int(nodes),
+                        "seconds": seconds_of(walltime),
+                        "checkout": pathlib.Path(checkout),
+                        "words": tuple(plain),
+                        "env": pathlib.Path(env),
+                        "kind": special["KIND"],
+                        "after": tuple(name for name in special.get("FUSED_AFTER", "").split(",") if name),
+                        "supersedes": tuple(name for name in special.get("FUSED_SUPERSEDES", "").split(",") if name),
+                        "pool": special.get("SERVE_POOL", ""),
+                    }
                 )
             )
         except ValueError as exc:
             raise SystemExit(f"fused_plan: row {number} ({name}): invalid KIND or field: {exc}") from exc
     try:
-        LaunchPlan(lines=lines)
+        LaunchPlan(lines=tuple(lines))
     except ValueError as exc:
         raise SystemExit(f"fused_plan: {exc}") from exc
     return lines
