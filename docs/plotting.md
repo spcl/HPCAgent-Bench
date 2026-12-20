@@ -40,7 +40,7 @@ A figure that breaks one of these is wrong.
 
 Names come from the registry (`study_tags.display_name`, `model_name`, `packet_name`, `framework_name`), Title
 Case, without serving details. The baseline is read from the data (`population.one_denominator` refuses a mix).
-Tokens come from episode rows, priced with `billed` unless `--cost-model` says otherwise. Values print as `6.3x`
+Tokens come from episode rows, priced with the `statistics.cost_model` card (default `billed`). Values print as `6.3x`
 (`style.ratio_label`) and `35.5K` (`style.decade_label`). An optional connector joins one setup's control and treated marks
 (efficacy layout `link_pairs`, off by default and not a flag), never a trend.
 
@@ -71,7 +71,7 @@ Every command takes `-h`; worked examples: [statistics/README.md](../statistics/
 and check the CSV's `solved` and `n` columns before quoting a number.
 
 The four commands share their spelling: the observations are positional, `--experiment` (setup prefix) and
-`--setups` (full-match regex) select setups, `--out` names the figure, `--cost-model` the token card. Flags are
+`--setups` (full-match regex) select setups, `--out` names the figure, `statistics.cost_model` the token card. Flags are
 spelled in full; a flag that holds one value is refused when given twice, and `efficacy` refuses a flag its route
 does not read (`--experiment` beside `--pairs-csv`).
 
