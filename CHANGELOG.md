@@ -14,6 +14,10 @@
     `specialize` is always passed.
   - The returned-argument names come from `dace.transformation.passes.returns_to_output_buffers`.
   - The codegen configurations no longer set `compiler.emit_tree_reductions`, which dace dropped.
+  - **`build.hip_chiplets`** (default 6, MI300A) names the chiplets HIP code is generated for. dace-extended 1.2.0
+    spreads every kernel's grid over them and otherwise asks `amdsmi`, which no bench venv carries.
+  - dace dropped `SDFG.openmp_array_reductions`, so the canonicalize tests watch `canonicalize` itself, and a kernel's
+    per-thread tile no longer follows its block (`BlockTileKernels`).
 
 ## 1.2.0 (2026-12-21)
 

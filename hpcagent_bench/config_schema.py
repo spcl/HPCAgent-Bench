@@ -711,6 +711,7 @@ class Build(Section):
 
     ccache: bool
     compiler: BuildCompiler
+    hip_chiplets: PositiveInt
 
 
 class Judge(Section):

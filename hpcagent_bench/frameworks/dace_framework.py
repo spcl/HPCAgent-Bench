@@ -274,10 +274,17 @@ def pin_gpu_toolchain() -> None:
         os.environ["CMAKE_PREFIX_PATH"] = os.pathsep.join([str(root), prefix]) if prefix else str(root)
     if dace.Config.get("compiler", "cuda", "backend") == "auto":
         dace.Config.set("compiler", "cuda", "backend", value="hip")
+    pin_hip_chiplets()
     if not dace.Config.get("compiler", "cuda", "hip_arch"):
         arch = local_gpu_arch(root)
         if arch:
             dace.Config.set("compiler", "cuda", "hip_arch", value=arch)
+
+
+def pin_hip_chiplets() -> None:
+    """Name the chiplets HIP code is generated for (``build.hip_chiplets``): DaCe's own probe needs ``amdsmi``, which
+    no venv here carries."""
+    dace.Config.set("compiler", "cuda", "chiplet_number", value=config.current().build.hip_chiplets)
 
 
 def local_gpu_arch(rocm_root: pathlib.Path) -> str:
