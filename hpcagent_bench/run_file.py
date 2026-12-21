@@ -251,6 +251,9 @@ class Run(Strict):
     #: The endpoint.json of a keyed server another job runs (serve-only.sbatch ACCESS=alps), which the agents call in
     #: place of a server of the setup's own; an absolute path. Empty: the setup serves its model or calls its service.
     endpoint_file: Annotated[StrictStr, Field(pattern=r"^(/.*)?$")] = ""
+    #: The study's assignment plan (results.assignments.AssignmentPlan), persisted before launch by ``hpcagent-bench
+    #: results assignments``; a relative path starts at the experiment file's folder. Empty: no plan.
+    assignments: StrictStr = ""
 
     @field_validator("languages", "packets", "harnesses", "temperatures")
     @classmethod

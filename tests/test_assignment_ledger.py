@@ -1,0 +1,545 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""ICML B6: assignments persisted before launch, joined to launches, attempts, costs, choices and replay grades by
+stable ids, exported with exclusion reasons, and carried through a reconciled migration (design/07-migration.md)."""
+
+import contextlib
+import json
+import pathlib
+import sqlite3
+
+import pandas as pd
+import pytest
+import yaml
+
+from hpcagent_bench import anticheat
+from hpcagent_bench.cluster import merge_results
+from hpcagent_bench.harness import episodes, grade_inputs, results_db, results_merge, results_rewrite, results_schema
+from hpcagent_bench.harness.study_rows import Attempt, Choice, Cost, Replay, record
+from hpcagent_bench.results import assignment_ledger, assignments, migrate
+from hpcagent_bench.results.assignment_ledger import Reason
+from hpcagent_bench.stats import population
+from tests import results_seed
+
+PLAN: dict[str, object] = {
+    "study_revision": "icml-pilot-r1",
+    "panel": "pilot",
+    "budget_id": "oss120b-30min",
+    "frozen_ms": 1_000,
+    "repeats": 1,
+    "conditions": [
+        {
+            "condition": "on",
+            "setup": "pilot-on",
+            "setup_hash": "h-on",
+            "feedback_policy": "on",
+            "model": "qwen38",
+            "harness": "claude",
+        },
+        {
+            "condition": "off",
+            "setup": "pilot-off",
+            "setup_hash": "h-off",
+            "feedback_policy": "off",
+            "model": "qwen38",
+            "harness": "claude",
+        },
+    ],
+    "tasks": [{"task": "gemm", "task_hash": "t-gemm"}, {"task": "atax", "task_hash": "t-atax"}],
+}
+
+
+def plan(**over: object) -> assignments.AssignmentPlan:
+    return assignments.AssignmentPlan.model_validate(PLAN | over)
+
+
+def ids(**over: object) -> dict[tuple[str, str], str]:
+    """(condition, task) -> assignment id of the plan."""
+    return {(row.condition, row.task): row.assignment_id for row in assignments.expand(plan(**over))}
+
+
+def launch(db: pathlib.Path, setup: str, kernel: str, job: int, *, slot: int = 1, **values: object) -> int:
+    """One episode of ``setup`` on ``kernel`` in ``job``; ``values`` are the columns its record filled (none: no
+    record, returncode NULL)."""
+    with contextlib.closing(results_schema.open_db(db)) as conn, conn:
+        results_db.ensure_setup(conn, results_db.Setup(setup, "c", "cpu"))
+        episode = results_db.ensure_episode(conn, setup, f"{setup}.n0.p{kernel}.w{slot}", job, slot)
+        episodes.fill(conn, episode, {"kernel": kernel, **values})  # type: ignore[dict-item]
+    return episode
+
+
+def recorded(**values: object) -> dict[str, object]:
+    """The columns a complete tokens.json fills."""
+    return {
+        "returncode": 0,
+        "result": "submitted",
+        "wall_ms": 60_000,
+        "fresh_input_tokens": 300,
+        "cached_input_tokens": 700,
+        "output_tokens": 100,
+        "effective_tokens": 1_000,
+    } | values
+
+
+def write(db: pathlib.Path, *rows: object) -> None:
+    with contextlib.closing(results_schema.open_db(db)) as conn, conn:
+        for row in rows:
+            record(conn, row)  # type: ignore[arg-type]
+
+
+def ledger_of(db: pathlib.Path) -> assignment_ledger.Ledger:
+    with results_db.reading(db) as conn:
+        return assignment_ledger.extract(conn)
+
+
+def row_of(ledger: assignment_ledger.Ledger, assignment: str) -> assignment_ledger.AssignmentRow:
+    return next(row for row in ledger.assignments if row.assignment_id == assignment)
+
+
+def reasons(ledger: assignment_ledger.Ledger, key: str = "") -> list[Reason]:
+    return [found.reason for found in ledger.exclusions if key in found.key]
+
+
+#: The replay namespace's own episode: a setup outside the plan, so its grades are no launch of any assignment.
+REPLAY_LABEL = "replay.n0.p0.w1"
+
+
+def final_replay(db: pathlib.Path, assignment: str, bundle: str, block: str, decision: str = "validated") -> None:
+    """A recorded final replay of ``bundle`` in the replay namespace: its regrade row and its replay row."""
+    submit = results_seed.submission(db, REPLAY_LABEL, "gemm", 10)
+    with contextlib.closing(results_schema.open_db(db)) as conn, conn:
+        grade = results_db.add_grade(
+            conn,
+            results_db.ensure_episode(conn, "replay", REPLAY_LABEL, 0),
+            "gemm",
+            "regrade",
+            ts_ms=100,
+            values=results_seed.STAMP | {"of_grade_id": submit},
+        )[0]
+        record(
+            conn,
+            Replay(
+                replay_id=f"r-{bundle}-{block}",
+                request_id=f"q-{bundle}-{block}",
+                grade_id=grade,
+                assignment_id=assignment,
+                bundle_id=bundle,
+                purpose="final",
+                draw_set_id="d-final",
+                timing_block=block,
+                policy_revision="p1",
+                decision=decision,
+                reason="" if decision == "validated" else "missing seal proof",
+            ),
+        )
+
+
+# --- Persist the plan before launch ---------------------------------------------------------------------------------
+
+
+def test_assignment_ids_exclude_everything_observed_and_paired_conditions_share_one_block() -> None:
+    rows = assignments.expand(plan())
+    again = assignments.expand(plan(frozen_ms=2_000, budget_id="other"))
+
+    assert [row.assignment_id for row in rows] == [row.assignment_id for row in again]
+    by = {(row.condition, row.task): row for row in rows}
+    assert by["on", "gemm"].block_id == by["off", "gemm"].block_id != by["on", "atax"].block_id
+    assert len({row.assignment_id for row in rows}) == 4
+    assert ids(study_revision="icml-pilot-r2").keys() == ids().keys()
+    assert set(ids(study_revision="icml-pilot-r2").values()).isdisjoint(ids().values()), "a new revision, new ids"
+
+
+def test_persisting_a_plan_twice_is_a_no_op_and_another_plan_under_the_same_ids_is_refused(
+    tmp_path: pathlib.Path,
+) -> None:
+    db = tmp_path / "assignments.db"
+    first = assignments.persist(db, plan())
+    second = assignments.persist(db, plan())
+
+    assert (first.written, first.unchanged) == (4, 0)
+    assert (second.written, second.unchanged) == (0, 4)
+    with pytest.raises(results_merge.MergeConflict, match="budget_id"):
+        assignments.persist(db, plan(budget_id="raised-cap"))
+
+
+def run_file(tmp_path: pathlib.Path, tasks: str = "gemm\natax\n", **plan_over: object) -> pathlib.Path:
+    """An experiment file running ``tasks`` that names the plan file."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "kernels.txt").write_text(tasks, encoding="utf-8")
+    (tmp_path / "plan.yaml").write_text(yaml.safe_dump(PLAN | plan_over), encoding="utf-8")
+    run = {
+        "run": {
+            "base": "experiment",
+            "kernels": {"file": "kernels.txt"},
+            "models": ["qwen38"],
+            "repeat": 1,
+            "assignments": "plan.yaml",
+        }
+    }
+    path = tmp_path / "run.yaml"
+    path.write_text(yaml.safe_dump(run), encoding="utf-8")
+    return path
+
+
+def test_a_run_file_plan_is_persisted_into_the_run_dir_and_one_it_would_not_launch_is_refused(
+    tmp_path: pathlib.Path,
+) -> None:
+    run_dir = tmp_path / "run"
+    persisted = assignments.persist_run(run_file(tmp_path), run_dir)
+
+    assert persisted.written == 4 and pathlib.Path(persisted.db).parent == run_dir
+    with pytest.raises(assignments.PlanError, match="atax"):
+        assignments.persist_run(run_file(tmp_path / "narrow", tasks="gemm\n"), tmp_path / "other")
+    with pytest.raises(assignments.PlanError, match="repeats 2"):
+        assignments.persist_run(run_file(tmp_path / "twice", repeats=2), tmp_path / "other")
+
+
+def test_a_run_that_never_starts_keeps_its_full_planned_denominator_through_the_merge(tmp_path: pathlib.Path) -> None:
+    run_dir = tmp_path / "run"
+    (run_dir / "judge").mkdir(parents=True)
+    assignments.persist(run_dir / "assignments.db", plan())
+
+    merge_results.merge(run_dir, run_dir / "results.db")
+
+    ledger = ledger_of(run_dir / "results.db")
+    assert len(ledger.assignments) == 4 and not ledger.strict
+    assert reasons(ledger).count(Reason.NOT_STARTED) == 4
+    assert all(row.spend.output is None and row.attempts is None for row in ledger.assignments), "unknown, never 0"
+
+
+# --- Join launches, attempts, costs, choices and grades -------------------------------------------------------------
+
+
+def test_an_extended_timeout_keeps_both_cutoffs_under_one_assignment(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    launch(db, "pilot-on", "gemm", 1, **recorded(result="timeout", time_limit_s=600, wall_ms=600_000))
+    launch(db, "pilot-on", "gemm", 2, **recorded(launch=2, launch_kind="extend", time_limit_s=1200, relaunches=1))
+
+    row = row_of(ledger_of(db), ids()["on", "gemm"])
+
+    assert [(item.job, item.result, item.time_limit_s) for item in row.launches] == [
+        (1, "timeout", 600),
+        (2, "submitted", 1200),
+    ]
+    assert row.attempts == 3, "one attempt, then an extension with one resume: never reset to the last launch"
+    assert row.spend.output == 200 and row.spend.mode == "episodes"
+
+
+def test_a_launch_without_record_leaves_its_assignment_s_spend_unknown_never_zero(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    launch(db, "pilot-off", "gemm", 1, **recorded())
+    launch(db, "pilot-off", "gemm", 2)  # cut off before its tokens.json: returncode NULL, token columns 0
+
+    ledger = ledger_of(db)
+    row = row_of(ledger, ids()["off", "gemm"])
+
+    assert row.spend.fresh_input is None and row.spend.output is None and row.spend.effective is None
+    assert row.launches[1].result is None and row.launches[1].wall_ms is None
+    assert Reason.LAUNCH_WITHOUT_RECORD in reasons(ledger, "pilot-off.n0.pgemm.w1")
+
+
+def test_without_a_choice_the_last_successful_launch_is_not_picked(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    launch(db, "pilot-on", "gemm", 1, **recorded(result="timeout"))
+    launch(db, "pilot-on", "gemm", 2, **recorded())
+    results_seed.submission(db, "pilot-on.n0.pgemm.w1", "gemm", 5, job=2)
+
+    ledger = ledger_of(db)
+    row = row_of(ledger, ids()["on", "gemm"])
+
+    assert row.choices == () and not row.strict
+    assert Reason.NO_CHOICE in reasons(ledger, ids()["on", "gemm"])
+
+
+def test_replays_add_measurements_but_never_assignments_attempts_or_spend(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    launch(db, "pilot-on", "gemm", 0, **recorded())
+    assignment = ids()["on", "gemm"]
+    write(db, Choice(assignment_id=assignment, policy_id="delivery", policy_version="1", bundle_id="B", lock_ms=5))
+    final_replay(db, assignment, "B", "block-1")
+    before = ledger_of(db)
+
+    final_replay(db, assignment, "B", "block-22")
+    final_replay(db, assignment, "B", "block-333")
+    after = ledger_of(db)
+
+    assert len(after.assignments) == len(before.assignments) == 4
+    assert row_of(after, assignment).spend == row_of(before, assignment).spend
+    assert row_of(after, assignment).attempts == row_of(before, assignment).attempts == 1
+    assert (row_of(before, assignment).measurements, row_of(after, assignment).measurements) == (1, 3)
+    assert row_of(after, assignment).strict, "three agreeing final measurements settle one choice"
+
+
+def test_a_choice_enters_the_strict_view_only_with_an_agreeing_validated_or_failed_final_grade(
+    tmp_path: pathlib.Path,
+) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    for setup in ("pilot-on", "pilot-off"):
+        for kernel in ("gemm", "atax"):
+            launch(db, setup, kernel, 0, **recorded())
+    on_gemm, off_gemm, on_atax, off_atax = (
+        ids()[key] for key in (("on", "gemm"), ("off", "gemm"), ("on", "atax"), ("off", "atax"))
+    )
+    write(
+        db,
+        *(
+            Choice(assignment_id=assignment, policy_id="delivery", policy_version="1", bundle_id=bundle, lock_ms=5)
+            for assignment, bundle in ((on_gemm, "V"), (off_gemm, "U"), (on_atax, "C"))
+        ),
+        Choice(assignment_id=off_atax, policy_id="delivery", policy_version="1", absence_reason="timeout", lock_ms=5),
+    )
+    final_replay(db, on_gemm, "V", "b1")
+    final_replay(db, off_gemm, "U", "b1", decision="unverified")
+    final_replay(db, on_atax, "C", "b1")
+    final_replay(db, on_atax, "C", "b22", decision="infra_fault")
+
+    ledger = ledger_of(db)
+
+    assert [row.assignment_id for row in ledger.strict] == [on_gemm]
+    assert Reason.UNVERIFIED_GRADE in reasons(ledger, off_gemm)
+    assert Reason.CONFLICTING_GRADES in reasons(ledger, on_atax)
+    assert Reason.NO_ANSWER in reasons(ledger, off_atax)
+    assert len(ledger.assignments) == 4, "every unresolved assignment stays in the denominator"
+
+
+def test_a_conflicting_terminal_choice_is_refused_when_recorded_and_when_merged(tmp_path: pathlib.Path) -> None:
+    assignment = ids()["on", "gemm"]
+    choice = Choice(assignment_id=assignment, policy_id="delivery", policy_version="1", bundle_id="A", lock_ms=5)
+    other = choice.model_copy(update={"bundle_id": "B"})
+    write(tmp_path / "one.db", choice)
+    write(tmp_path / "two.db", other)
+
+    with pytest.raises(results_merge.MergeConflict, match="bundle_id"):
+        write(tmp_path / "one.db", other)
+    with pytest.raises(results_merge.MergeConflict, match="choices"):
+        results_merge.merge(tmp_path / "merged.db", [tmp_path / "one.db", tmp_path / "two.db"])
+
+
+def test_an_attempt_naming_another_assignment_than_its_launch_is_refused(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    launch(db, "pilot-on", "gemm", 7, **recorded())
+    write(db, Attempt(job=7, label="pilot-on.n0.pgemm.w1", attempt=1, assignment_id=ids()["off", "gemm"]))
+
+    with pytest.raises(assignment_ledger.LedgerIntegrityError, match="pilot-on.n0.pgemm.w1"):
+        ledger_of(db)
+
+
+def test_unplanned_launches_and_orphan_evidence_are_reported_never_dropped(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    launch(db, "pilot-on", "gemm", 0, slot=2, **recorded())  # a repeat the plan does not hold
+    write(
+        db,
+        Cost(
+            assignment_id="a-unknown",
+            charge_key="r1",
+            charge_kind="request",
+            attribution="search",
+            completeness="observed",
+            output=5,
+        ),
+    )
+
+    ledger = ledger_of(db)
+
+    assert Reason.UNPLANNED_LAUNCH in reasons(ledger, "pilot-on.n0.pgemm.w2")
+    assert Reason.ORPHAN_EVIDENCE in reasons(ledger, "a-unknown/r1")
+
+
+def test_ledger_costs_charge_each_request_once_and_an_unknown_charge_makes_spend_unknown(
+    tmp_path: pathlib.Path,
+) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    on_gemm, off_gemm = ids()["on", "gemm"], ids()["off", "gemm"]
+    request = Cost(
+        assignment_id=on_gemm,
+        charge_key="req-1",
+        charge_kind="request",
+        attribution="search",
+        completeness="observed",
+        fresh_input=300,
+        cached_input=700,
+        output=100,
+        reasoning=40,
+    )
+    grade_span = Cost(
+        assignment_id=on_gemm,
+        charge_key="final-1",
+        charge_kind="span",
+        attribution="final_grade",
+        completeness="observed",
+        elapsed_ms=5_000.0,
+    )
+    lost = Cost(
+        assignment_id=off_gemm,
+        charge_key="req-9",
+        charge_kind="request",
+        attribution="search",
+        completeness="unknown",
+        unknown_reason="lost terminal event",
+    )
+    write(db, request, request, grade_span, lost)  # the repeated stream event writes nothing
+
+    ledger = ledger_of(db)
+
+    assert row_of(ledger, on_gemm).spend.model_dump() == {
+        "mode": "ledger",
+        "fresh_input": 300,
+        "cached_input": 700,
+        "output": 100,
+        "effective": None,
+    }
+    assert row_of(ledger, off_gemm).spend.output is None
+    assert Reason.UNKNOWN_COST in reasons(ledger, f"{off_gemm}/req-9")
+    with pytest.raises(ValueError, match="unknown_reason"):
+        Cost(
+            assignment_id=off_gemm, charge_key="r", charge_kind="request", attribution="search", completeness="unknown"
+        )
+
+
+# --- Strict admission beside the legacy pool ------------------------------------------------------------------------
+
+
+def test_strict_gate_admission_refuses_absent_blank_and_unrun_gates_the_legacy_pool_keeps() -> None:
+    shipped = json.dumps(sorted(anticheat.STANDARD_GATES))
+    frame = pd.DataFrame(
+        {
+            "gates": [shipped, "", json.dumps([anticheat.FINAL_REGRADE_NOTE]), shipped],
+            "grading_protocol": [
+                grade_inputs.GRADING_PROTOCOL,
+                grade_inputs.GRADING_PROTOCOL,
+                grade_inputs.GRADING_PROTOCOL,
+                "",
+            ],
+        }
+    )
+
+    admitted, excluded = population.strict_gates(frame)
+    nothing = population.strict_gates(frame.drop(columns=["gates", "grading_protocol"]))[1]
+
+    assert list(admitted.index) == [0]
+    assert excluded.to_dict() == {1: "gates_not_recorded", 2: "gates_not_run", 3: "protocol_not_recorded"}
+    assert set(nothing) == {"gates_not_recorded"} and len(nothing) == 4
+    assert len(population.standard_gates(frame.drop(columns=["gates", "grading_protocol"]))) == 4, "legacy unchanged"
+    assert 2 in population.standard_gates(frame).index, "the legacy pool still accepts the final-regrade note"
+
+
+# --- Migration ------------------------------------------------------------------------------------------------------
+
+
+def old_run_db(path: pathlib.Path, version: int = 21) -> pathlib.Path:
+    """A run DB of user_version ``version`` (before the limits were recorded): one finished and one cut-off episode."""
+    launch(path, "pilot-on", "gemm", 1, **recorded(result="timeout"))
+    launch(path, "pilot-off", "gemm", 1)
+    results_seed.score(path, "pilot-on.n0.pgemm.w1", "gemm", 3, 2.0, job=1)
+    results_seed.as_version(path, version)
+    return path
+
+
+def test_old_and_current_inputs_reconcile_into_independent_destinations_with_equal_rows(tmp_path: pathlib.Path) -> None:
+    source = old_run_db(tmp_path / "in" / "results.db")
+    first = migrate.reconcile(source, tmp_path / "out1", "iclr")
+    second = migrate.reconcile(pathlib.Path(first.target), tmp_path / "out2", "iclr")
+
+    assert first.error == second.error == ""
+    assert first.source_sha256 == first.source_sha256_after, "the input is never written"
+    assert first.source_version == 21 and first.target_version == results_schema.SCHEMA_VERSION
+    assert first.source_rows == {
+        table: count for table, count in first.target_rows.items() if table in first.source_rows
+    }
+    assert first.missing["episodes.time_limit_s"] == 2 and first.missing["episodes.record"] == 1
+    assert second.missing == first.missing and second.source_sha256 == first.target_sha256
+    assert results_rewrite.held_rows(pathlib.Path(first.target)) == results_rewrite.held_rows(
+        pathlib.Path(second.target)
+    )
+    stored = json.loads((pathlib.Path(first.target).parent / migrate.RECONCILIATION_FILE).read_text(encoding="utf-8"))
+    assert migrate.Reconciliation.model_validate(stored) == first
+
+
+def test_two_same_named_inputs_reconcile_into_distinct_destinations_and_none_is_reused(tmp_path: pathlib.Path) -> None:
+    one = old_run_db(tmp_path / "a" / "results.db")
+    two = tmp_path / "b" / "results.db"
+    launch(two, "pilot-on", "atax", 4, **recorded())
+
+    first = migrate.reconcile(one, tmp_path / "out", "r1")
+    second = migrate.reconcile(two, tmp_path / "out", "r1")
+
+    assert pathlib.Path(first.target).parent != pathlib.Path(second.target).parent
+    with pytest.raises(ValueError, match="fresh destination"):
+        migrate.reconcile(one, tmp_path / "out", "r1")
+
+
+def test_a_damaged_input_is_recorded_with_its_error_and_leaves_no_copy(tmp_path: pathlib.Path) -> None:
+    source = old_run_db(tmp_path / "in" / "results.db")
+    source.write_bytes(source.read_bytes()[:2048])
+
+    result = migrate.reconcile(source, tmp_path / "out", "r1")
+
+    assert "DatabaseError" in result.error and result.target == "" and result.target_rows == {}
+    assert not list((tmp_path / "out").glob("*/results.db"))
+    assert list((tmp_path / "out").glob(f"*/{migrate.RECONCILIATION_FILE}"))
+
+
+def test_a_read_only_input_migrates_and_keeps_its_bytes(tmp_path: pathlib.Path) -> None:
+    source = old_run_db(tmp_path / "in" / "results.db")
+    before = source.read_bytes()
+    source.chmod(0o444)
+
+    result = migrate.reconcile(source, tmp_path / "out", "r1")
+
+    assert result.error == "" and source.read_bytes() == before
+
+
+# --- The acceptance round trip --------------------------------------------------------------------------------------
+
+
+def test_round_trip_through_run_file_database_migration_extraction_and_report(tmp_path: pathlib.Path) -> None:
+    """Zero-start, timeout, extension, duplicate and missing records, and replays, from the run file to the report."""
+    run_dir = tmp_path / "run"
+    assignments.persist_run(run_file(tmp_path), run_dir)
+    # Job 1 ran under an older release: on/gemm timed out (its cap not recorded then), off/gemm lost its record.
+    old = migrate.reconcile(old_run_db(tmp_path / "job1" / "results.db"), tmp_path / "migrated", "iclr")
+    # Job 2 extended on/gemm under a recorded higher cap and ran on/atax; its shard was copied twice.
+    job2 = tmp_path / "job2" / "results.db"
+    launch(job2, "pilot-on", "gemm", 2, **recorded(launch=2, launch_kind="extend", time_limit_s=1200))
+    launch(job2, "pilot-on", "atax", 2, **recorded())
+    results_seed.submission(job2, "pilot-on.n0.patax.w1", "atax", 9, job=2)
+    copy = tmp_path / "job2-copy" / "results.db"
+    copy.parent.mkdir()
+    copy.write_bytes(job2.read_bytes())
+    study = tmp_path / "study.db"
+    results_merge.merge(study, [run_dir / "assignments.db", pathlib.Path(old.target), job2, copy])
+    on_gemm = ids()["on", "gemm"]
+    write(study, Choice(assignment_id=on_gemm, policy_id="delivery", policy_version="1", bundle_id="X", lock_ms=9))
+    final_replay(study, on_gemm, "X", "b1")
+    final_replay(study, on_gemm, "X", "b22")
+
+    current = migrate.reconcile(study, tmp_path / "final", "icml")
+    ledger = ledger_of(pathlib.Path(current.target))
+    text = assignment_ledger.report(ledger)
+
+    assert current.error == "" and current.assignments == 4 and current.started == 3
+    assert len(ledger.assignments) == 4 and [row.assignment_id for row in ledger.strict] == [on_gemm]
+    gemm = row_of(ledger, on_gemm)
+    assert [(item.job, item.result, item.time_limit_s) for item in gemm.launches] == [
+        (1, "timeout", None),  # unknown in the old release, never 0 or the later cap
+        (2, "submitted", 1200),
+    ]
+    assert gemm.measurements == 2 and gemm.spend.output == 200
+    assert (
+        row_of(ledger, ids()["on", "atax"]).launches[0].job == 2
+        and len(row_of(ledger, ids()["on", "atax"]).launches) == 1
+    )
+    assert row_of(ledger, ids()["off", "gemm"]).spend.output is None
+    assert reasons(ledger, ids()["off", "atax"]) == [Reason.NOT_STARTED, Reason.NO_CHOICE]
+    assert "| planned assignments | 4 |" in text and "| replay measurements | 2 |" in text
+    assert "| not_started | 1 |" in text and "| launch_without_record | 1 |" in text
+    with contextlib.closing(sqlite3.connect(pathlib.Path(current.target))) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM grades WHERE kernel = 'atax'").fetchone()[0] == 1, "one duplicate"
