@@ -238,16 +238,16 @@ def test_reduction_loop_whose_temp_is_set_on_both_branches_keeps_its_pragma(tmp_
 
 # Reproducer: x[:N + 2] on an axis of length N got extent ``N + 2`` (numpy clamps it to N), reading and writing past the end
 @pytest.mark.parametrize(
-    ("source", "count"), [("x[:N + 2]", "N"), ("x[1:N + 2]", "N - 1"), ("x[:5]", "5"), ("x[:N - 1]", "N - 1")]
+    ("source", "length"), [("x[:N + 2]", "N"), ("x[1:N + 2]", "N"), ("x[:5]", "3")], ids=["end", "offset", "constant"]
 )
-def test_slice_count_clamps_a_bound_past_the_axis(source: str, count: str) -> None:
+def test_slice_count_refuses_a_bound_past_the_axis(source: str, length: str) -> None:
     sub = ast.parse(source, mode="eval").body
     assert isinstance(sub, ast.Subscript) and isinstance(sub.slice, ast.Slice)
-    got = slice_count(sub.slice, ast.Name(id="N", ctx=ast.Load()))
-    assert got is not None and ast.unparse(got) == count
+    with pytest.raises(NotImplementedError, match="past the end"):
+        slice_count(sub.slice, ast.parse(length, mode="eval").body)
 
 
-def test_sum_over_a_slice_past_the_end_stops_at_the_axis(tmp_path: pathlib.Path) -> None:
+def test_sum_over_a_slice_past_the_end_is_refused(tmp_path: pathlib.Path) -> None:
     body = "import numpy as np\ndef k(a, out):\n    out[0] = np.sum(a[:N + 2])\n"
-    src = emit_c(kernel_ir(tmp_path, body, {"a": "(N,)", "out": "(N,)"}, ["out"]), fn_name="k")
-    assert "N + 2" not in src
+    with pytest.raises(NotImplementedError, match="past the end"):
+        emit_c(kernel_ir(tmp_path, body, {"a": "(N,)", "out": "(N,)"}, ["out"]), fn_name="k")

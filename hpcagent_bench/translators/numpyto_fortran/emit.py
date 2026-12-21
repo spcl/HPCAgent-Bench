@@ -52,6 +52,7 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes import (
     FFT_LIBRARY_MARKER,
     SORT_LIBRARY_MARKER,
 )
+from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import ast_eq
 from hpcagent_bench.translators.numpyto_common.lowering import (
     MATH_INTRINSIC_NAMES,
     helper_returns_int,
@@ -2088,56 +2089,62 @@ class FortranBodyEmitter(BaseEmitter):
         ):
             return f"SIZE({base_name}, {f_dim}) - {e.operand.value} + 1"
         if isinstance(e, ast.Slice):
-            return self.fortran_section(e, f"SIZE({base_name}, {f_dim})")
+            declared = self.array_shapes.get(base_name)
+            extent = None if declared is None else str(declared[len(declared) - f_dim])
+            return self.fortran_section(e, f"SIZE({base_name}, {f_dim})", extent)
         if self.reads_index_array(e):
             return self.emit_expr(e)
         return f"({self.emit_expr(e)}) + 1"
 
-    def fortran_section(self, e: ast.Slice, dim: str) -> str:
-        """``arr[lo:hi:step]`` as a 1-based inclusive Fortran section."""
+    def fortran_section(self, e: ast.Slice, dim: str, extent: str | None) -> str:
+        """``arr[lo:hi:step]`` as a 1-based inclusive Fortran section of an axis declared ``extent`` long."""
         step = e.step
         step_val = const_int(step)
         if step is not None and step_val is not None and step_val < 0:
-            lo = self.section_start(e.lower, dim, default=dim)
+            lo = self.section_start(e.lower, dim, extent, default=dim)
             if e.upper is None:
                 hi = "1"
             else:
                 uv = const_int(e.upper)
-                hi = (
-                    f"({self.emit_expr(e.upper)}) + 2"
-                    if uv is None
-                    else (str(uv + 2) if uv >= 0 else f"{dim} + ({uv}) + 2")
-                )
+                if uv is None:
+                    hi = f"{self.section_end(e.upper, dim, extent)} + 2"
+                else:
+                    hi = str(uv + 2) if uv >= 0 else f"{dim} + ({uv}) + 2"
             return f"{lo}:{hi}:{self.emit_expr(step)}"
-        lo = self.section_start(e.lower, dim, default="1")
-        if e.upper is None:
-            hi = dim
-        else:
-            uv = const_int(e.upper)
-            if uv is None:
-                hi = self.symbolic_bound(e.upper, dim)
-            elif uv < 0:
-                hi = f"{dim} + ({uv})"
-            else:
-                hi = f"min({uv}, {dim})"
+        lo = self.section_start(e.lower, dim, extent, default="1")
+        hi = dim if e.upper is None else self.section_end(e.upper, dim, extent)
         if e.step is None:
             return f"{lo}:{hi}"
         return f"{lo}:{hi}:{self.emit_expr(e.step)}"
 
-    def symbolic_bound(self, bound: ast.expr, dim: str) -> str:
-        """A run-time slice bound as numpy reads it: a negative value counts from the end (``dim + bound``), a larger
-        one than the axis is clamped to ``dim``. The kinds are spelled out because ``min`` and ``merge`` take one."""
-        ik = fortran_type("int64").partition("(")[2].rstrip(")")
-        value, extent = f"int({self.emit_expr(bound)}, {ik})", f"int({dim}, {ik})"
-        return f"merge({extent} + {value}, min({value}, {extent}), {value} < 0_{ik})"
+    def section_end(self, bound: ast.expr, dim: str, extent: str | None) -> str:
+        """A slice bound that is provably within the axis, as Fortran text: a negative constant (from the end), a
+        constant no larger than a constant ``extent``, ``extent`` itself, or ``extent - K`` (a lowered ``-K``). Any
+        other bound is refused: numpy would clamp it or count it from the end, and a section does neither."""
+        value = const_int(bound)
+        if value is not None and value < 0:
+            return f"{dim} + ({value})"
+        if extent is not None:
+            length = ast.parse(extent, mode="eval").body
+            size = const_int(length)
+            if value is not None and size is not None and value <= size:
+                return str(value)
+            if ast_eq(bound, length):
+                return dim
+            if isinstance(bound, ast.BinOp) and isinstance(bound.op, ast.Sub) and ast_eq(bound.left, length):
+                back = const_int(bound.right)
+                if back is not None and back >= 0:
+                    return f"{dim} - {back}"
+        raise NotImplementedError(f"slice bound {ast.unparse(bound)} is not provably within an axis of length {extent}")
 
-    def section_start(self, lower: ast.expr | None, dim: str, default: str) -> str:
-        """A slice's 1-based start: ``default`` when omitted, else lower + 1 (a negative constant wraps: dim + K + 1)."""
+    def section_start(self, lower: ast.expr | None, dim: str, extent: str | None, default: str) -> str:
+        """A slice's 1-based start: ``default`` when omitted, else lower + 1 (a negative constant wraps: dim + K + 1).
+        A constant past the end leaves an empty section, as in numpy."""
         if lower is None:
             return default
         lv = const_int(lower)
         if lv is None:
-            return f"{self.symbolic_bound(lower, dim)} + 1"
+            return f"{self.section_end(lower, dim, extent)} + 1"
         return str(lv + 1) if lv >= 0 else f"{dim} + ({lv}) + 1"
 
     def promoted_element_read(self, access: str, base_name: str) -> str:

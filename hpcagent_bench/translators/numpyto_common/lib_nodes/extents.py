@@ -865,17 +865,15 @@ def index_array_extent(ax: ast.expr, shape_table: ShapeTable) -> Extent | None:
     return None
 
 
-def clamp_to_axis(hi: ast.expr, axis_len: ast.expr) -> ast.expr:
-    """``hi`` clamped to the axis length, as numpy clamps a slice bound past the end, where that is statically known:
-    ``n + K`` with ``K > 0`` is ``n``, and two integer constants take their minimum. Any other symbolic bound is
-    left as written."""
+def refuse_bound_past_axis(hi: ast.expr, axis_len: ast.expr) -> None:
+    """Refuse a slice bound that is statically past the end of its axis (``n + K`` with ``K > 0``, or a larger integer
+    constant). numpy would clamp it, so no extent spelled from the bound as written is right."""
     over = const_int(simplify_sub(hi, axis_len))
-    if over is not None and over > 0:
-        return axis_len
     hi_value, len_value = const_int(hi), const_int(axis_len)
-    if hi_value is not None and len_value is not None:
-        return const_(min(hi_value, len_value))
-    return hi
+    if (over is not None and over > 0) or (hi_value is not None and len_value is not None and hi_value > len_value):
+        raise NotImplementedError(
+            f"slice bound {ast.unparse(hi)} is past the end of an axis of length {ast.unparse(axis_len)}"
+        )
 
 
 def slice_count(ax: ast.Slice, axis_len: ast.expr | None) -> ast.expr | None:
@@ -887,7 +885,7 @@ def slice_count(ax: ast.Slice, axis_len: ast.expr | None) -> ast.expr | None:
     if hi is None or lo is None:
         return None
     if ax.upper is not None and axis_len is not None:
-        hi = clamp_to_axis(hi, axis_len)
+        refuse_bound_past_axis(hi, axis_len)
     if (
         isinstance(hi, ast.Constant)
         and isinstance(lo, ast.Constant)

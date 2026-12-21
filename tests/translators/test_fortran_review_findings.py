@@ -45,12 +45,17 @@ def test_fortran_partial_index_takes_the_trailing_axes_whole(index: str, tmp_pat
 
 
 # Reproducer: ``a[:n + 2]`` was emitted as ``1:n + 2``, past the end where numpy clamps
-def test_fortran_symbolic_section_bound_is_clamped(tmp_path: pathlib.Path) -> None:
-    src = fortran_with_tail(tmp_path, "out[0] = np.sum(a[:N + 3])", {"a": "(N,)", "out": "(N,)"})
-    assert "min(int(" in src  # the bound is clamped to the dimension
-    a, out = np.arange(1.0, N + 1), np.zeros(N)
-    run_fortran(src, tmp_path, [a, out])
-    assert out[0] == a.sum()
+def test_fortran_section_bound_past_the_axis_is_refused(tmp_path: pathlib.Path) -> None:
+    with pytest.raises(NotImplementedError, match="not provably within an axis"):
+        fortran_with_tail(tmp_path, "out[0] = np.sum(a[:N + 3])", {"a": "(N,)", "out": "(N,)"})
+
+
+# A constant bound on a symbolic axis is unprovable, on a constant axis it is compared
+def test_fortran_constant_section_bound_needs_a_long_enough_axis(tmp_path: pathlib.Path) -> None:
+    src = fortran_with_tail(tmp_path, "out[0] = np.sum(a[:5])", {"a": "(8,)", "out": "(8,)"})
+    assert ":5)" in src
+    with pytest.raises(NotImplementedError, match="not provably within an axis"):
+        fortran_with_tail(tmp_path, "out[0] = np.sum(a[:5])", {"a": "(N,)", "out": "(N,)"})
 
 
 # Reproducer: integer ``//`` and ``%`` by zero (and ``// -1``) trapped with SIGFPE in the Fortran helpers; numpy gives 0
@@ -69,16 +74,12 @@ def test_fortran_integer_division_by_zero_is_zero(tmp_path: pathlib.Path) -> Non
 
 # Reproducer: ``a[:k]`` and ``a[k:]`` with a run-time ``k`` of -3 were emitted as ``1:k`` and ``k + 1:``, an empty
 # section where numpy counts from the end
-@pytest.mark.parametrize(("section", "want"), [("a[:kk]", slice(0, N - 3)), ("a[kk:]", slice(N - 3, N))])
-def test_fortran_negative_symbolic_section_bound_counts_from_the_end(
-    section: str, want: slice, tmp_path: pathlib.Path
-) -> None:
+@pytest.mark.parametrize("section", ["a[:kk]", "a[kk:]"])
+def test_fortran_run_time_section_bound_is_refused(section: str, tmp_path: pathlib.Path) -> None:
     kir = kernel_ir(
         tmp_path, "import numpy as np\ndef k(a, out):\n    out[0] = 0.0\n", {"a": "(N,)", "out": "(N,)"}, ["out"]
     )
     kir.tree.body.append(ast.parse("kk = N - N - 3").body[0])
-    upper = "N - 3" if section.startswith("a[:") else "3"
-    kir.tree.body.append(ast.parse(f"out[0:{upper}] = {section}").body[0])
-    a, out = np.arange(1.0, N + 1), np.zeros(N)
-    run_fortran(emit_fortran(kir, fn_name="k"), tmp_path, [a, out])
-    np.testing.assert_array_equal(out[: want.stop - want.start], a[want])
+    kir.tree.body.append(ast.parse(f"out[:] = {section}").body[0])
+    with pytest.raises(NotImplementedError, match="not provably within an axis"):
+        emit_fortran(kir, fn_name="k")
