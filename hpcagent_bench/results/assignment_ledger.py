@@ -17,6 +17,7 @@ what reading it assumes. A value the source stores as its "not recorded" sentine
 
 import collections
 import enum
+import itertools
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Literal, NamedTuple
@@ -29,7 +30,9 @@ from hpcagent_bench.harness import results_schema
 __all__ = [
     "FIELD_MAP",
     "AssignmentRow",
+    "CapUsage",
     "ChoiceOutcome",
+    "ClockSegment",
     "Exclusion",
     "FieldMapEntry",
     "Launch",
@@ -37,6 +40,7 @@ __all__ = [
     "LedgerIntegrityError",
     "ObservedSpend",
     "Reason",
+    "SearchClock",
     "Spend",
     "extract",
     "report",
@@ -172,6 +176,87 @@ FIELD_MAP: tuple[FieldMapEntry, ...] = tuple(
             "study tables",
         ),
         ("measurements", "replays", "replay_id", "count", "0", "never an assignment, attempt or spend", "study tables"),
+        (
+            "clock.segments",
+            "attempts | costs",
+            "start_utc_ms, stop_utc_ms, clock_domain | elapsed_ms of the attempt's span charge",
+            "ms",
+            "NULL = not observed (a lost terminal event, an older driver)",
+            "one per attempt, ordered by UTC start; measured_ms is monotonic inside its clock domain",
+            "study tables",
+        ),
+        (
+            "clock.attempts_ms",
+            "costs",
+            "elapsed_ms (span, search)",
+            "ms",
+            "None unless every attempt's span was measured",
+            "monotonic time inside attempts, judge waits included once",
+            "study tables",
+        ),
+        (
+            "clock.between_ms",
+            "attempts",
+            "next start_utc_ms - stop_utc_ms, inside one launch",
+            "ms",
+            "None unless every anchor is known and no gap is negative",
+            "resume and relaunch delays, on the UTC anchors",
+            "study tables",
+        ),
+        (
+            "clock.downtime_ms",
+            "attempts",
+            "next start_utc_ms - stop_utc_ms, from one launch to the next",
+            "ms",
+            "as between_ms",
+            "outside the episode clock and so outside search_ms (an extension or a rerun waiting for its job)",
+            "study tables",
+        ),
+        (
+            "launch.cap.used_ms",
+            "attempts | costs | episodes",
+            "attempts + gaps of the launch + (first start - start_ms of a resumed launch) - throttled_seconds",
+            "ms",
+            "None when a term is None",
+            "what the wall-clock limiter charged: throttled waits moved its deadline",
+            "study tables",
+        ),
+        (
+            "launch.cap.overrun_ms",
+            "derived",
+            "max(0, used_ms - time_limit_s)",
+            "ms",
+            "None without a limit or a used_ms",
+            "the time to end the agent past its deadline",
+            "study tables",
+        ),
+        (
+            "launch.cap.tokens_used",
+            "episodes",
+            "billed_tokens + lost_*_tokens",
+            "tokens",
+            "None without a record, or when a fresh relaunch hides which attempt lost a request",
+            "the token limits are per attempt: the final one, its resumed legs included",
+            "24",
+        ),
+        (
+            "clock.search_ms",
+            "attempts | costs",
+            "attempts_ms + between_ms",
+            "ms",
+            "None when either is None (never filled from a configured timeout)",
+            "each launch's first attempt start through its submission or cutoff",
+            "study tables",
+        ),
+        (
+            "clock.final_grade_ms",
+            "costs",
+            "elapsed_ms (span, final_grade)",
+            "ms",
+            "None without a final-grade span",
+            "never part of search_ms",
+            "study tables",
+        ),
     )
 )
 
@@ -218,6 +303,20 @@ class Exclusion(Strict):
         return reason.text
 
 
+class CapUsage(Strict):
+    """What a launch's limits allowed and what they charged (design/05-cost.md, cap usage); None = not known.
+    ``throttled_ms`` is the waiting the limiter excluded, ``cause`` why the final attempt ended."""
+
+    time_limit_s: int | None
+    used_ms: float | None
+    throttled_ms: float | None
+    overrun_ms: float | None
+    token_limit: int | None
+    tokens_used: int | None
+    output_token_limit: int | None
+    cause: str
+
+
 class Launch(Strict):
     """One episode of an assignment, as recorded; None = not recorded."""
 
@@ -229,6 +328,7 @@ class Launch(Strict):
     attempts: int | None
     time_limit_s: int | None
     wall_ms: int | None
+    cap: CapUsage
 
 
 class Spend(Strict):
@@ -251,6 +351,38 @@ class ObservedSpend(Strict):
     cached_input: int | None
     output: int | None
     incomplete: tuple[str, ...]
+
+
+class ClockSegment(Strict):
+    """One attempt's run: its UTC anchors, its clock domain and the monotonic length measured there; None = not
+    observed."""
+
+    job: int
+    label: str
+    attempt: int
+    clock_domain: str
+    start_utc_ms: int | None
+    stop_utc_ms: int | None
+    measured_ms: float | None
+
+
+class SearchClock(Strict):
+    """An assignment's elapsed search (design/05-cost.md): the monotonic time inside its attempts plus the UTC gaps
+    between the attempts of one launch; the downtime from a launch to the next (outside the episode clock) and the
+    final grade stand apart. ``coverage`` is ``complete`` only when every term is known; otherwise
+    ``gaps`` names what is missing, the segments stay and the totals that need a missing term are None.
+    ``clock_jumps`` counts attempts whose UTC anchors disagree with their measured span by more than
+    :data:`CLOCK_JUMP_MS` (the span stands)."""
+
+    coverage: Literal["complete", "partial", "none"]
+    gaps: tuple[str, ...]
+    segments: tuple[ClockSegment, ...]
+    attempts_ms: float | None
+    between_ms: int | None
+    downtime_ms: int | None
+    search_ms: float | None
+    clock_jumps: int
+    final_grade_ms: float | None
 
 
 class ChoiceOutcome(Strict):
@@ -281,6 +413,7 @@ class AssignmentRow(Strict):
     attempts: int | None
     spend: Spend
     observed: ObservedSpend
+    clock: SearchClock
     choices: tuple[ChoiceOutcome, ...]
     measurements: int
     strict: bool
@@ -301,7 +434,8 @@ class Ledger(Strict):
 #: The columns of an episode the ledger reads.
 LAUNCH_COLUMNS = (
     "run_uid, job, label, setup, kernel, slot, launch, launch_kind, result, returncode, relaunches, time_limit_s, wall_ms, "
-    "launch_mode, turns, "
+    "launch_mode, turns, cause, start_ms, throttled_seconds, token_limit, output_token_limit, billed_tokens, "
+    "lost_fresh_input_tokens, lost_cached_input_tokens, lost_output_tokens, fresh_relaunches, "
     "fresh_input_tokens, cached_input_tokens, output_tokens, effective_tokens, crashed_effective_tokens"
 )
 #: The study tables holding evidence keyed by an assignment id.
@@ -333,7 +467,43 @@ def optional(value: object) -> int | None:
     return None if value is None else integer(value)
 
 
-def launch_of(episode: Mapping[str, object]) -> Launch:
+def tokens_charged(episode: Mapping[str, object]) -> int | None:
+    """The final attempt's tokens as its token limits count them, requests lost in flight included; None when a fresh
+    relaunch hides which attempt lost them."""
+    lost = sum(optional(episode[f"lost_{part}_tokens"]) or 0 for part in ("fresh_input", "cached_input", "output"))
+    if lost and optional(episode["fresh_relaunches"]):
+        return None
+    return integer(episode["billed_tokens"]) + lost
+
+
+def cap_usage(episode: Mapping[str, object], segments: Sequence[ClockSegment]) -> CapUsage:
+    """The :class:`CapUsage` of ``episode``, whose attempts are ``segments`` in UTC order. A resumed launch's clock
+    starts at what its episode had already run (``episodes.start_ms`` lies that far back)."""
+    recorded = episode["returncode"] is not None
+    limit = optional(episode["time_limit_s"])
+    throttled_s = real(episode["throttled_seconds"])
+    inside, between = measured_total(segments), gap_total(segments)
+    started = optional(episode["start_ms"])
+    carried: int | None = 0
+    if episode["launch_mode"] == "resume":
+        first = segments[0].start_utc_ms if segments else None
+        carried = None if first is None or started is None else first - started
+    used = None
+    if recorded and inside is not None and between is not None and carried is not None and throttled_s is not None:
+        used = carried + inside + between - throttled_s * 1000
+    return CapUsage(
+        time_limit_s=limit,
+        used_ms=used,
+        throttled_ms=None if throttled_s is None else throttled_s * 1000,
+        overrun_ms=max(0.0, used - limit * 1000) if used is not None and limit else None,
+        token_limit=optional(episode["token_limit"]),
+        tokens_used=tokens_charged(episode) if recorded else None,
+        output_token_limit=optional(episode["output_token_limit"]),
+        cause=str(episode["cause"]),
+    )
+
+
+def launch_of(episode: Mapping[str, object], segments: Sequence[ClockSegment]) -> Launch:
     """The episode as a launch; its record's fields are None when it has no record (returncode NULL)."""
     recorded = episode["returncode"] is not None
     wall = integer(episode["wall_ms"])
@@ -346,6 +516,7 @@ def launch_of(episode: Mapping[str, object]) -> Launch:
         attempts=integer(episode["relaunches"]) + 1 if recorded else None,
         time_limit_s=optional(episode["time_limit_s"]),
         wall_ms=wall if recorded and wall else None,
+        cap=cap_usage(episode, segments),
     )
 
 
@@ -506,6 +677,119 @@ def spend_of(
     )
 
 
+#: How far an attempt's UTC anchors may disagree with its monotonic span before it counts as a clock jump: a second,
+#: well above the reading delay between the two clocks.
+CLOCK_JUMP_MS = 1_000
+
+
+def real(value: object) -> float | None:
+    """A REAL column's value; None stays None."""
+    if value is None:
+        return None
+    if not isinstance(value, int | float):
+        raise TypeError(f"expected a number, got {value!r}")
+    return float(value)
+
+
+def span_sum(costs: Sequence[Mapping[str, object]], attribution: str) -> float | None:
+    """The summed ``elapsed_ms`` of the span charges of ``attribution``; None without one or with an unknown one."""
+    spans = [
+        real(row["elapsed_ms"]) for row in costs if row["charge_kind"] == "span" and row["attribution"] == attribution
+    ]
+    known = [span for span in spans if span is not None]
+    return sum(known) if spans and len(known) == len(spans) else None
+
+
+def segment_of(row: Mapping[str, object], measured: Mapping[tuple[object, ...], float | None]) -> ClockSegment:
+    key = (row["job"], row["label"], row["attempt"])
+    return ClockSegment(
+        job=integer(row["job"]),
+        label=str(row["label"]),
+        attempt=integer(row["attempt"]),
+        clock_domain=str(row["clock_domain"]),
+        start_utc_ms=optional(row["start_utc_ms"]),
+        stop_utc_ms=optional(row["stop_utc_ms"]),
+        measured_ms=measured.get(key),
+    )
+
+
+def jumped(segment: ClockSegment) -> bool:
+    """Whether ``segment``'s UTC anchors disagree with its measured span by more than :data:`CLOCK_JUMP_MS`."""
+    if segment.start_utc_ms is None or segment.stop_utc_ms is None or segment.measured_ms is None:
+        return False
+    return abs(segment.stop_utc_ms - segment.start_utc_ms - segment.measured_ms) > CLOCK_JUMP_MS
+
+
+def segments_of(
+    attempts: Sequence[Mapping[str, object]], costs: Sequence[Mapping[str, object]]
+) -> tuple[ClockSegment, ...]:
+    """One assignment's attempts with their measured spans, in UTC order (an attempt without an anchor last)."""
+    measured: dict[tuple[object, ...], float | None] = {
+        (row["job"], row["label"], row["attempt"]): real(row["elapsed_ms"])
+        for row in costs
+        if row["charge_kind"] == "span" and row["attribution"] == "search"
+    }
+    return tuple(
+        sorted(
+            (segment_of(row, measured) for row in attempts),
+            key=lambda one: (one.start_utc_ms is None, one.start_utc_ms or 0, one.job, one.label, one.attempt),
+        )
+    )
+
+
+def of_launch(segments: Sequence[ClockSegment], job: object, label: object) -> tuple[ClockSegment, ...]:
+    return tuple(one for one in segments if (one.job, one.label) == (job, label))
+
+
+def measured_total(segments: Sequence[ClockSegment]) -> float | None:
+    """The monotonic time inside ``segments``; None without any or with an unmeasured one."""
+    spans = [one.measured_ms for one in segments if one.measured_ms is not None]
+    return sum(spans) if segments and len(spans) == len(segments) else None
+
+
+def gap_total(segments: Sequence[ClockSegment]) -> int | None:
+    """The UTC gaps between consecutive ``segments``; None without any, with a missing anchor or a negative gap."""
+    total = 0
+    for before, after in itertools.pairwise(segments):
+        if before.stop_utc_ms is None or after.start_utc_ms is None or after.start_utc_ms < before.stop_utc_ms:
+            return None
+        total += after.start_utc_ms - before.stop_utc_ms
+    return total if segments else None
+
+
+def search_clock(
+    segments: Sequence[ClockSegment], costs: Sequence[Mapping[str, object]], unrecorded: bool
+) -> SearchClock:
+    """The :class:`SearchClock` of one assignment's ``segments`` and ``costs`` rows; ``unrecorded`` when a launch of
+    it has no record (its last attempts may be missing)."""
+    gaps: list[str] = ["a launch without record"] if unrecorded else []
+    if not segments:
+        gaps.append("no attempt recorded")
+    attempts_ms = measured_total(segments)
+    if segments and attempts_ms is None:
+        gaps.append("an attempt without a measured span")
+    anchored = all(one.start_utc_ms is not None and one.stop_utc_ms is not None for one in segments)
+    whole = gap_total(segments)
+    launches = dict.fromkeys((one.job, one.label) for one in segments)
+    inside = [gap_total(of_launch(segments, job, label)) for job, label in launches]
+    between = summed(inside) if segments and whole is not None else None
+    if not anchored:
+        gaps.append("an attempt without UTC anchors")
+    elif segments and between is None:
+        gaps.append("attempts overlap in UTC")
+    return SearchClock(
+        coverage="none" if not segments else "partial" if gaps else "complete",
+        gaps=tuple(gaps),
+        segments=tuple(segments),
+        attempts_ms=attempts_ms,
+        between_ms=between,
+        downtime_ms=None if whole is None or between is None else whole - between,
+        search_ms=None if gaps or attempts_ms is None or between is None else attempts_ms + between,
+        clock_jumps=sum(jumped(one) for one in segments),
+        final_grade_ms=span_sum(costs, "final_grade"),
+    )
+
+
 def choice_outcome(choice: Mapping[str, object], replays: Sequence[Mapping[str, object]]) -> ChoiceOutcome:
     """``choice`` and the decisions of the final replays of its bundle (one decision when they all agree)."""
     bundle = str(choice["bundle_id"])
@@ -610,7 +894,8 @@ def extract(conn: sqlite3.Connection) -> Ledger:
             unsettled.append(Exclusion(record="assignments", key=assignment, reason=Reason.NO_CHOICE))
         exclusions += unsettled
         spend, observed = spend_of(costs, own)
-        launched = tuple(launch_of(episode) for episode in own)
+        segments = segments_of(grouped["attempts"].get(assignment, []), costs)
+        launched = tuple(launch_of(episode, of_launch(segments, episode["job"], episode["label"])) for episode in own)
         exported.append(
             AssignmentRow(
                 assignment_id=assignment,
@@ -628,6 +913,11 @@ def extract(conn: sqlite3.Connection) -> Ledger:
                 attempts=summed(launch.attempts for launch in launched) if launched else None,
                 spend=spend,
                 observed=observed,
+                clock=search_clock(
+                    segments,
+                    costs,
+                    any(episode["returncode"] is None for episode in own),
+                ),
                 choices=outcomes,
                 measurements=len(grouped["replays"].get(assignment, [])),
                 strict=bool(own) and not unsettled,
@@ -654,6 +944,7 @@ def report(ledger: Ledger) -> str:
         f"| replay measurements | {sum(row.measurements for row in ledger.assignments)} |",
         f"| output tokens, known assignments | {sum(known)} over {len(known)} |",
         f"| output tokens unknown | {planned - len(known)} |",
+        f"| search time known | {sum(row.clock.search_ms is not None for row in ledger.assignments)} |",
         "",
         "| exclusion reason | records |",
         "|---|---|",

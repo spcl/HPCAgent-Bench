@@ -113,7 +113,13 @@ ATTEMPTS_NAME = "attempts.jsonl"
 
 class AttemptLine(pydantic.BaseModel):
     """One line of the driver's ``attempts.jsonl``: one attempt's start/end (epoch ms), returncode, cause,
-    whether its workspace was cleared, and whether its session continues in the next leg."""
+    whether its workspace was cleared, and whether its session continues in the next leg.
+
+    ``start_ms`` is the start of the attempt's relaunch (every resumed run of it repeats it) and ``end_ms`` when the
+    line was written: their meaning predates the span fields and is kept for older readers. The span fields
+    (0, "" or None on a line of an older driver) time the attempt's own run: its UTC anchors, the monotonic
+    length measured between them in one ``clock_domain``, the ``launch`` it ran in and the attempt whose session it
+    continued (``resume_of``)."""
 
     model_config = pydantic.ConfigDict(frozen=True, extra="ignore")
 
@@ -125,6 +131,12 @@ class AttemptLine(pydantic.BaseModel):
     cleared: bool = False
     cause: str = ""
     resumed: bool = False
+    clock_domain: str = ""
+    span_start_ms: int = 0
+    span_stop_ms: int = 0
+    span_ms: int | None = None
+    launch: int | None = None
+    resume_of: int | None = None
 
 
 #: The ledger ``cause`` of an attempt lost to infrastructure (``driver_records.AttemptCause.INFRA``): its tokens are
@@ -262,7 +274,9 @@ class ModelCall(NamedTuple):
 
     ``prompt`` is the call's whole prompt, split into ``fresh_input``/``cached_input`` by :func:`fold_prompt`;
     ``output`` is every generated token, reasoning included. ``lost`` marks a request in flight at a failure:
-    never in the cost, always in the limits.
+    never in the cost, always in the limits. ``attempt`` is the attempt the driver's last resume marker before the
+    call named (0: no marker before it in its transcript). ``reported_cached`` and ``reported_reasoning`` are the
+    provider's own readings, None when it reported none (never read as 0).
     """
 
     ts_ms: int | None
@@ -272,28 +286,50 @@ class ModelCall(NamedTuple):
     output: int
     reasoning: int
     lost: bool = False
+    attempt: int = 0
+    reported_cached: int | None = None
+    reported_reasoning: int | None = None
 
 
 def usage_model_calls(lines: list[str]) -> list[ModelCall]:
     """:class:`ModelCall` per line of a runner's usage.jsonl, folded as :func:`usage_lines_cost` folds them."""
     records = usage_records(lines)
     calls: list[ModelCall] = []
-    previous = 0
+    previous = attempt = 0
     for record in records:
-        lost = record.get(USAGE_RESUME_KEY) is not None
-        if lost and record.get("lost") != "in_flight":
+        marker = record.get(USAGE_RESUME_KEY)
+        lost = marker is not None
+        if lost and record.get("lost") == "in_flight":
+            prompt = usage_prompt_tokens(record)
+            fold = fold_prompt(prompt, previous)
+            calls.append(ModelCall(None, prompt, fold.fresh, fold.cached, count(record, "output"), 0, True, attempt))
+        if lost:
+            attempt = whole(marker) or attempt
             continue
         prompt = usage_prompt_tokens(record)
         fold = fold_prompt(prompt, previous)
         reasoning = count(record, "reasoning")
-        stamp = record.get("ts_ms")
-        ts_ms = int(stamp) if isinstance(stamp, int | float) and not isinstance(stamp, bool) else None
         calls.append(
-            ModelCall(ts_ms, prompt, fold.fresh, fold.cached, count(record, "output") + reasoning, reasoning, lost)
+            ModelCall(
+                whole(record.get("ts_ms")),
+                prompt,
+                fold.fresh,
+                fold.cached,
+                count(record, "output") + reasoning,
+                reasoning,
+                False,
+                attempt,
+                whole(record.get("cached_input")),
+                whole(record.get("reasoning")),
+            )
         )
-        if not lost:
-            previous = prompt
+        previous = prompt
     return calls
+
+
+def whole(value: object) -> int | None:
+    """``value`` as a whole count; None when it is absent or not a number (a provider that reported none)."""
+    return int(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
 
 
 def iso_ms(value: object) -> int | None:
@@ -309,6 +345,10 @@ def iso_ms(value: object) -> int | None:
     return int(moment.timestamp() * 1000)
 
 
+#: The Messages API usage field of the prompt tokens read from the provider's cache.
+CACHE_READ_FIELD = "cache_read_input_tokens"
+
+
 @dataclasses.dataclass(slots=True)
 class OpenCall:
     """A claude request while its events are read: its prompt, output readings, reasoning estimate and time."""
@@ -319,6 +359,14 @@ class OpenCall:
     reasoning: int = 0
     ts_ms: int | None = None
     lost: bool = False
+    attempt: int = 0
+    cache_read: int | None = None
+
+    def read_cache(self, usage: dict[str, object]) -> None:
+        """Take the provider's cache read from ``usage`` when it reports one (its largest reading)."""
+        read = whole(usage.get(CACHE_READ_FIELD))
+        if read is not None:
+            self.cache_read = max(read, self.cache_read or 0)
 
 
 def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
@@ -330,6 +378,7 @@ def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
     by :func:`events_cost` from ``modelUsage``."""
     calls: dict[str, OpenCall] = {}
     current = ""
+    attempt = 0
     ended: set[str] = set()
     for event in events:
         if event.get("subtype") == "thinking_tokens":
@@ -340,12 +389,15 @@ def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
         if started is not None:
             current = started
             usage = as_block(as_block(stream_event_body(event).get("message")).get("usage"))
-            calls.setdefault(started, OpenCall()).prompt = prompt_tokens(usage)
+            opened = calls.setdefault(started, OpenCall(attempt=attempt))
+            opened.prompt = prompt_tokens(usage)
+            opened.read_cache(usage)
             continue
         if is_resume(event):
             if current in calls and current not in ended:
                 calls[current].lost = True
             current = ""
+            attempt = whole(event.get("attempt")) or attempt
             continue
         if request_completed(event) and current:
             ended.add(current)
@@ -353,7 +405,9 @@ def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
         if delta is not None:
             if current in calls:
                 calls[current].series.append(delta[1])
-                calls[current].prompt = max(calls[current].prompt, prompt_tokens(as_block(delta[0].get("usage"))))
+                usage = as_block(delta[0].get("usage"))
+                calls[current].prompt = max(calls[current].prompt, prompt_tokens(usage))
+                calls[current].read_cache(usage)
             continue
         if event.get("type") != "assistant":
             continue
@@ -362,8 +416,9 @@ def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
         if not isinstance(turn_id, str) or not turn_id or is_synthetic(message):
             continue
         usage = as_block(message.get("usage"))
-        call = calls.setdefault(turn_id, OpenCall())
+        call = calls.setdefault(turn_id, OpenCall(attempt=attempt))
         call.prompt = max(prompt_tokens(usage), call.prompt)
+        call.read_cache(usage)
         call.output = max(call.output, count(usage, "output_tokens"))
         call.ts_ms = iso_ms(event.get("timestamp")) or call.ts_ms
     ledger: list[ModelCall] = []
@@ -372,7 +427,17 @@ def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
         fold = fold_prompt(call.prompt, previous)
         output = delta_total(call.series)[0] if call.series else call.output
         ledger.append(
-            ModelCall(call.ts_ms, call.prompt, fold.fresh, fold.cached, output, min(call.reasoning, output), call.lost)
+            ModelCall(
+                call.ts_ms,
+                call.prompt,
+                fold.fresh,
+                fold.cached,
+                output,
+                min(call.reasoning, output),
+                call.lost,
+                call.attempt,
+                call.cache_read,
+            )
         )
         if not call.lost:
             previous = call.prompt
