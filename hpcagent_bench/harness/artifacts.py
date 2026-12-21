@@ -45,9 +45,13 @@ __all__ = [
     "LOOSE_KEEP",
     "WORKER",
     "WORKSPACE",
+    "ArchiveManifest",
     "Episode",
     "EpisodeManifest",
+    "IndexEntry",
+    "MemberPrint",
     "PackFailed",
+    "SchemaStamp",
     "build_parser",
     "episodes_of",
     "holds_session",
@@ -96,8 +100,9 @@ class ArchiveWorker(pydantic.BaseModel):
     worker: str
 
 
-class EpisodeManifest(pydantic.BaseModel):
-    """An episode archive's :data:`EPISODE_JSON` at :data:`SCHEMA` (:func:`manifest_of`)."""
+class ArchiveManifest(pydantic.BaseModel):
+    """What an episode archive's :data:`EPISODE_JSON` holds at every schema: a schema-2 file is this and no more
+    (:func:`hpcagent_bench.results.migrate.slim_episode` reads it)."""
 
     model_config = pydantic.ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
@@ -107,15 +112,36 @@ class EpisodeManifest(pydantic.BaseModel):
     worker: str
     folders: list[str]
     harness: str
-    record: pydantic.JsonValue
+    #: The episode's ``tokens.json``; None for an episode its worker never recorded.
+    record: episodes.EpisodeRecord | None
     attempts: list[dict[str, pydantic.JsonValue]]
     files: dict[str, int]
-    omitted: dict[str, dict[str, pydantic.JsonValue]]
     members: dict[str, MemberPrint]
 
     def text(self) -> str:
         """The file's text: sorted keys, one space indent, as every archive has been written."""
-        return json.dumps(self.model_dump(mode="json", by_alias=True), indent=1, sort_keys=True) + "\n"
+        dumped = self.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        return json.dumps(dumped, indent=1, sort_keys=True) + "\n"
+
+
+class EpisodeManifest(ArchiveManifest):
+    """An episode archive's :data:`EPISODE_JSON` at :data:`SCHEMA` (:func:`manifest_of`)."""
+
+    omitted: dict[str, dict[str, pydantic.JsonValue]]
+
+
+class IndexEntry(pydantic.BaseModel):
+    """One line of ``episodes/index.jsonl``: an episode archive, its end and the sha256 of each member."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+
+    label: str
+    setup: str
+    version: int = pydantic.Field(validation_alias="schema", serialization_alias="schema")
+    path: str
+    result: str | None
+    bytes: int
+    members: dict[str, str]
 
 
 def read_manifest(directory: pathlib.Path) -> EpisodeManifest:
@@ -207,14 +233,19 @@ def refuse_running(run_dir: pathlib.Path) -> None:
         raise SystemExit(f"artifacts: job {run_dir.name} is still in squeue; its episodes are not packed")
 
 
-def index(run_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
-    """``episodes/index.jsonl`` by label, a later line winning; a torn line (a pack killed mid-append) is skipped."""
+def index(run_dir: pathlib.Path) -> dict[str, IndexEntry]:
+    """``episodes/index.jsonl`` by label, a later line winning. A torn line (a pack killed mid-append, its end then
+    closed by the next append) is not JSON and is skipped; a line of JSON that is no :class:`IndexEntry` raises."""
     path = run_dir / run_layout.EPISODES_DIRNAME / run_layout.EPISODES_INDEX
-    entries: dict[str, dict[str, Any]] = {}
+    entries: dict[str, IndexEntry] = {}
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else ():
-        with contextlib.suppress(ValueError):
-            entry = json.loads(line)
-            entries[entry["label"]] = entry
+        try:
+            entry = IndexEntry.model_validate_json(line)
+        except pydantic.ValidationError as exc:
+            if all(error["type"] == "json_invalid" for error in exc.errors()):
+                continue
+            raise
+        entries[entry.label] = entry
     return entries
 
 
@@ -428,10 +459,10 @@ def manifest_of(
 ) -> EpisodeManifest:
     """The manifest of one packed episode: its token record, its tars and what was omitted."""
     worker = run_dir / episode.worker
-    try:
-        record = json.loads((worker / run_layout.TOKENS_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        record = None
+    tokens = worker / run_layout.TOKENS_NAME
+    record = (
+        episodes.EpisodeRecord.model_validate_json(tokens.read_text(encoding="utf-8")) if tokens.is_file() else None
+    )
     return EpisodeManifest(
         version=SCHEMA,
         label=episode.label,
@@ -492,17 +523,17 @@ def packed(
         proven(run_dir, episode, directory, tars, totals=False)
     manifest = read_manifest(directory)
     if index(run_dir).get(episode.label) is None:
-        entry = {
-            "label": episode.label,
-            "setup": setup_of(episode.label),
-            "schema": SCHEMA,
-            "path": str(episode.directory),
-            "result": record.get("result") if isinstance(record := manifest.record, dict) else None,
-            "bytes": sum(file.stat().st_size for file in directory.iterdir()),
-            "members": {name: file_sha256(directory / name) for name in (*manifest.members, EPISODE_JSON)},
-        }
+        entry = IndexEntry(
+            label=episode.label,
+            setup=setup_of(episode.label),
+            version=SCHEMA,
+            path=str(episode.directory),
+            result=manifest.record.result if manifest.record is not None else None,
+            bytes=sum(file.stat().st_size for file in directory.iterdir()),
+            members={name: file_sha256(directory / name) for name in (*manifest.members, EPISODE_JSON)},
+        )
         append_line(
-            run_dir / run_layout.EPISODES_DIRNAME / run_layout.EPISODES_INDEX, json.dumps(entry, sort_keys=True)
+            run_dir / run_layout.EPISODES_DIRNAME / run_layout.EPISODES_INDEX, entry.model_dump_json(by_alias=True)
         )
     if remove_loose:
         proven(run_dir, episode, directory, tars, totals=True)
@@ -690,9 +721,7 @@ def unpack_run(run_dir: pathlib.Path, label: str | None = None) -> list[pathlib.
         raise SystemExit(f"artifacts: {run_dir} indexes no archive of {label}")
     with data_guard.unsealed(run_dir):
         return [
-            unpack_episode(run_dir / str(entry["path"]), run_dir)
-            for name, entry in entries.items()
-            if label in (None, name)
+            unpack_episode(run_dir / entry.path, run_dir) for name, entry in entries.items() if label in (None, name)
         ]
 
 
@@ -701,8 +730,8 @@ def verify_run(run_dir: pathlib.Path) -> list[str]:
     index's; empty when every one holds."""
     problems: list[str] = []
     for label, entry in index(run_dir).items():
-        for name, sha in entry["members"].items():
-            file = run_dir / str(entry["path"]) / name
+        for name, sha in entry.members.items():
+            file = run_dir / entry.path / name
             if not file.is_file():
                 problems.append(f"{label}: {file} is missing")
             elif file_sha256(file) != sha:

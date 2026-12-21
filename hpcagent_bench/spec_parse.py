@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, cast
 
 import yaml
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 #: The loader :func:`load_yaml` parses manifests with: libyaml's ``CSafeLoader`` (the YAML 1.1 safe subset, ~8x
 #: faster than ``SafeLoader``), which every PyYAML wheel ships.
@@ -127,10 +127,14 @@ def value_of(raw: object, field_name: str, source: str) -> FuzzValue:
     return value
 
 
+#: A manifest document before validation: a mapping of text keys to the YAML nodes as parsed.
+RAW_MANIFEST: TypeAdapter[dict[str, object]] = TypeAdapter(dict[str, object])
+
+
 def load_yaml(text: str) -> dict[str, object]:
-    """The manifest in ``text`` as ``{field: unconverted value}`` (libyaml where available); a non-mapping document
-    reads as empty."""
-    return as_block(yaml.load(text, Loader=MANIFEST_LOADER))
+    """The manifest in ``text`` as ``{field: unconverted value}`` (libyaml where available); a document that is not
+    a mapping of text keys raises a ValidationError."""
+    return RAW_MANIFEST.validate_python(yaml.load(text, Loader=MANIFEST_LOADER))
 
 
 #: The SIZE RUNGS: the presets that name a fixed size (what ``+fuzz`` can attach to).

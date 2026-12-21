@@ -923,7 +923,7 @@ def test_a_lines_kind_comes_from_the_plan_not_its_command_string(tmp_path: pathl
     assert done.returncode == 0, done.stderr
     starts = [event for event in fused_health.read_events(tmp_path / "logs") if event["event"] == "start"]
     assert [event["kind"] for event in starts] == ["command"], starts
-    assert fused_schema.validate_event(starts[0]) == ""
+    assert fused_schema.Event.model_validate(starts[0])
     assert (tmp_path / "logs" / "901-a.out").read_text().strip() == "ran-as-command"
 
 
@@ -955,7 +955,7 @@ def test_an_unknown_time_left_starts_nothing_and_warns(tmp_path: pathlib.Path) -
     events = fused_health.read_events(tmp_path / "logs")
     assert [event["event"] for event in events] == ["queued", "warn"], events
     assert events[-1]["reason"] == "time-unknown"
-    assert all(fused_schema.validate_event(event) == "" for event in events)
+    assert all(fused_schema.Event.model_validate(event) for event in events)
 
 
 def test_a_non_numeric_line_floor_is_dropped_with_a_reason(tmp_path: pathlib.Path) -> None:
@@ -991,7 +991,7 @@ def test_duplicate_and_malformed_serve_lines_are_dropped(tmp_path: pathlib.Path)
         ("bad", "bad-serve"),
         ("few", "no-pool"),
     ], events
-    assert all(fused_schema.validate_event(event) == "" for event in events)
+    assert all(fused_schema.Event.model_validate(event) for event in events)
 
 
 def test_a_launcher_without_scratch_still_claims_run_ids(tmp_path: pathlib.Path) -> None:

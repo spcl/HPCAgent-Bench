@@ -332,3 +332,18 @@ def test_archive_runs_on_the_host_under_the_jobs_container_plugin_dirs(finished_
     done = subprocess.run(archive, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
     assert "entries to move" in done.stdout
+
+
+@pytest.mark.parametrize("argv", [["wipe", "RUN"], ["seal"], ["seal", "RUN", "--dry-run"]])
+def test_the_command_line_refuses_an_unknown_action_a_missing_run_and_a_dry_run_that_means_nothing(
+    argv: list[str], tmp_path: pathlib.Path
+) -> None:
+    """``--dry-run`` only counts an archive's move; on seal it used to be dropped without a word."""
+    run = tmp_path / "RUN"
+    run.mkdir()
+    (run / "f").write_text("x")
+    run.chmod(0o755)
+    with pytest.raises(SystemExit) as refused:
+        data_guard.main([str(run) if arg == "RUN" else arg for arg in argv])
+    assert refused.value.code == 2
+    assert os.access(run / "f", os.W_OK), "a refused command seals nothing"

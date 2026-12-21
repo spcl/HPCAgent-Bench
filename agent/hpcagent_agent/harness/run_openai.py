@@ -24,6 +24,7 @@ from typing import Any, cast
 import pydantic
 
 from hpcagent_agent.harness import runner_common, subagents
+from hpcagent_agent.records import TaskCall
 
 __all__ = [
     "HEAD_ITEMS",
@@ -219,9 +220,9 @@ async def run_agent(
 
             async def task(tool_context: Any, arguments: str) -> str:  # noqa: ANN401
                 try:
-                    call = json.loads(arguments or "{}")
-                    helper, prompt = helpers[call["subagent_type"]], call["prompt"]
-                except (json.JSONDecodeError, KeyError, TypeError) as exc:
+                    call = TaskCall.model_validate_json(arguments or "{}")
+                    helper, prompt = helpers[call.subagent_type], call.prompt
+                except (pydantic.ValidationError, KeyError) as exc:
                     return f"unusable task call ({exc!r}): send a subagent_type of {sorted(helpers)} and a prompt"
                 runs.append(helper.name)
                 log = transcript.with_name(f"openai.subagent-{len(runs)}-{helper.name}.jsonl")

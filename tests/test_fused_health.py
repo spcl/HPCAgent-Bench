@@ -268,3 +268,25 @@ def test_the_missing_input_warnings_name_the_flags() -> None:
     source = inspect.getsource(module.main)
     assert "--runs-root" in source and "required for the key-log" in source
     assert "--db" in source and "required for canon" in source
+
+
+@pytest.mark.parametrize(
+    ("record", "why"),
+    [
+        ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "exploded"}, "event"),
+        ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "dropped", "reason": "bored"}, "reason"),
+        ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "dropped"}, "reason"),
+        ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "start", "kind": "gadget"}, "kind"),
+        ({"t": "2026-01-01T00:00:00+00:00", "event": "start"}, "job"),
+        ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "start", "attempt": 2}, "attempt"),
+    ],
+)
+def test_an_event_outside_the_shared_vocabulary_is_a_warning_naming_the_field(
+    tmp_path: pathlib.Path, record: dict[str, object], why: str
+) -> None:
+    """A launcher event the schema does not name is reported, never used; a good line beside it is still read."""
+    good = {"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "queued", "name": "a"}
+    (tmp_path / "events.jsonl").write_text(json.dumps(record) + "\n" + json.dumps(good) + "\n", encoding="utf-8")
+    events, problems = fused_health.read_events_with_problems(tmp_path)
+    assert [event["name"] for event in events] == ["a"]
+    assert len(problems) == 1 and "events.jsonl:1" in problems[0].text and why in problems[0].text

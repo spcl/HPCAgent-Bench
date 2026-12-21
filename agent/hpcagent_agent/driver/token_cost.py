@@ -19,11 +19,10 @@ import collections
 import csv
 import dataclasses
 import datetime
-import json
 import pathlib
 import re
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import NamedTuple, cast
 
 import pydantic
@@ -31,25 +30,22 @@ import pydantic
 from hpcagent_agent.driver.token_fold import (
     USAGE_JSONL_SOURCE,
     USAGE_NAME,
-    as_block,
     billed_total,
-    count,
     delta_total,
     delta_usage,
     fold_billed_event,
     fold_compaction_recovery,
-    fuller,
     is_compact_boundary,
     is_resume,
     model_usage_totals,
-    prompt_tokens,
     request_completed,
-    stream_event_body,
     stream_message_id,
     track_open_message,
     transcripts,
     usage_event,
 )
+from hpcagent_agent.records import UsageLine, parse_usage_line
+from hpcagent_agent.stream_models import ClaudeEvent, Message, Usage, as_claude_events
 
 __all__ = [
     "ATTEMPTS_NAME",
@@ -132,9 +128,9 @@ class AttemptLine(pydantic.BaseModel):
 VOID_CAUSE = "infra"
 
 
-def usage_prompt_tokens(record: dict[str, object]) -> int:
+def usage_prompt_tokens(record: Mapping[str, object]) -> int:
     """One usage.jsonl call's WHOLE prompt: its disjoint uncached and cached input."""
-    return count(record, "input") + count(record, "cached_input")
+    return UsageLine.model_validate(record).prompt()
 
 
 class PromptFold(NamedTuple):
@@ -198,39 +194,26 @@ def usage_episode_cost(path: pathlib.Path) -> CostRow:
 USAGE_RESUME_KEY = "driver_resume"
 
 
-def usage_records(lines: list[str]) -> list[dict[str, object]]:
-    """The JSON objects of usage.jsonl ``lines`` (a half-written tail and non-JSON skipped)."""
-    records: list[dict[str, object]] = []
-    for raw in lines:
-        line = raw.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue  # the tail can be half-written while the runner is mid-append
-        if isinstance(record, dict):
-            records.append(cast("dict[str, object]", record))
-    return records
+def usage_records(lines: list[str]) -> list[UsageLine]:
+    """The call and marker lines of usage.jsonl ``lines`` (a half-written tail and non-JSON skipped)."""
+    return [record for record in map(parse_usage_line, lines) if record is not None]
 
 
 def usage_lines_cost(lines: list[str]) -> CostRow:
     """:func:`usage_episode_cost` over the lines of a usage.jsonl."""
     records = usage_records(lines)
     lost_calls = {
-        index
-        for index, record in enumerate(records)
-        if record.get(USAGE_RESUME_KEY) is not None and record.get("lost") == "in_flight"
+        index for index, record in enumerate(records) if record.driver_resume is not None and record.lost == "in_flight"
     }
     fresh = cached = previous_input = output = thinking = calls = compactions = 0
     lost = LostTokens()
     for index, record in enumerate(records):
-        if record.get(USAGE_RESUME_KEY) is not None and index not in lost_calls:
+        if record.driver_resume is not None and index not in lost_calls:
             continue
-        call_input = usage_prompt_tokens(record)
+        call_input = record.prompt()
         fold = fold_prompt(call_input, previous_input)
-        reasoning = count(record, "reasoning")
-        generated = count(record, "output") + reasoning
+        reasoning = record.reasoning or 0
+        generated = (record.output or 0) + reasoning
         if index in lost_calls:
             lost = lost.plus(fold.fresh, fold.cached, generated)
             continue
@@ -280,16 +263,14 @@ def usage_model_calls(lines: list[str]) -> list[ModelCall]:
     calls: list[ModelCall] = []
     previous = 0
     for record in records:
-        lost = record.get(USAGE_RESUME_KEY) is not None
-        if lost and record.get("lost") != "in_flight":
+        lost = record.driver_resume is not None
+        if lost and record.lost != "in_flight":
             continue
-        prompt = usage_prompt_tokens(record)
+        prompt = record.prompt()
         fold = fold_prompt(prompt, previous)
-        reasoning = count(record, "reasoning")
-        stamp = record.get("ts_ms")
-        ts_ms = int(stamp) if isinstance(stamp, int | float) and not isinstance(stamp, bool) else None
+        reasoning = record.reasoning or 0
         calls.append(
-            ModelCall(ts_ms, prompt, fold.fresh, fold.cached, count(record, "output") + reasoning, reasoning, lost)
+            ModelCall(record.ts_ms, prompt, fold.fresh, fold.cached, (record.output or 0) + reasoning, reasoning, lost)
         )
         if not lost:
             previous = prompt
@@ -321,7 +302,7 @@ class OpenCall:
     lost: bool = False
 
 
-def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
+def claude_model_calls(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> list[ModelCall]:
     """One :class:`ModelCall` per request of a claude transcript's :func:`claude_events`, in the order opened.
 
     A request is grouped by its ``message_start`` id: prompt from that usage, output from its ``message_delta``
@@ -331,16 +312,16 @@ def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
     calls: dict[str, OpenCall] = {}
     current = ""
     ended: set[str] = set()
-    for event in events:
-        if event.get("subtype") == "thinking_tokens":
+    for event in as_claude_events(events):
+        if event.subtype == "thinking_tokens":
             if current in calls:
-                calls[current].reasoning += count(event, "estimated_tokens_delta")
+                calls[current].reasoning += event.estimated_tokens_delta or 0
             continue
         started = stream_message_id(event)
         if started is not None:
             current = started
-            usage = as_block(as_block(stream_event_body(event).get("message")).get("usage"))
-            calls.setdefault(started, OpenCall()).prompt = prompt_tokens(usage)
+            opened = event.body().message
+            calls.setdefault(started, OpenCall()).prompt = opened.usage.prompt() if opened and opened.usage else 0
             continue
         if is_resume(event):
             if current in calls and current not in ended:
@@ -353,19 +334,16 @@ def claude_model_calls(events: list[dict[str, object]]) -> list[ModelCall]:
         if delta is not None:
             if current in calls:
                 calls[current].series.append(delta[1])
-                calls[current].prompt = max(calls[current].prompt, prompt_tokens(as_block(delta[0].get("usage"))))
+                calls[current].prompt = max(calls[current].prompt, delta[0].prompt())
             continue
-        if event.get("type") != "assistant":
+        message = event.message
+        if event.type != "assistant" or message is None or not message.id or is_synthetic(message):
             continue
-        message = as_block(event.get("message"))
-        turn_id = message.get("id")
-        if not isinstance(turn_id, str) or not turn_id or is_synthetic(message):
-            continue
-        usage = as_block(message.get("usage"))
-        call = calls.setdefault(turn_id, OpenCall())
-        call.prompt = max(prompt_tokens(usage), call.prompt)
-        call.output = max(call.output, count(usage, "output_tokens"))
-        call.ts_ms = iso_ms(event.get("timestamp")) or call.ts_ms
+        usage = message.usage or Usage()
+        call = calls.setdefault(message.id, OpenCall())
+        call.prompt = max(usage.prompt(), call.prompt)
+        call.output = max(call.output, usage.output_tokens or 0)
+        call.ts_ms = iso_ms(event.timestamp) or call.ts_ms
     ledger: list[ModelCall] = []
     previous = 0
     for call in calls.values():
@@ -392,7 +370,7 @@ def is_usage_transcript(path: pathlib.Path) -> bool:
     return path.name == USAGE_NAME or ATTEMPT_MARKER.sub(".", path.name) == USAGE_NAME
 
 
-def claude_events(log: pathlib.Path) -> list[dict[str, object]]:
+def claude_events(log: pathlib.Path) -> list[ClaudeEvent]:
     """Every event of a claude stream-json transcript that can carry token usage (:func:`usage_event`), in file
     order."""
     with log.open(errors="replace") as handle:
@@ -415,14 +393,14 @@ def episode_cost(log: pathlib.Path) -> CostRow:
 SYNTHETIC_MODEL = "<synthetic>"
 
 
-def is_synthetic(message: dict[str, object]) -> bool:
+def is_synthetic(message: Message) -> bool:
     """Whether this assistant message is the CLI's zero-usage placeholder (:data:`SYNTHETIC_MODEL`)."""
-    return message.get("model") == SYNTHETIC_MODEL
+    return message.model == SYNTHETIC_MODEL
 
 
 def lost_request(
     message: str,
-    per_turn: dict[str, dict[str, object]],
+    per_turn: dict[str, Usage],
     order: list[str],
     deltas: dict[str, list[int]],
     started_input: dict[str, int],
@@ -433,16 +411,16 @@ def lost_request(
     if usage is not None:
         order.remove(message)
     series = deltas.pop(message, [])
-    prompt = max(prompt_tokens(usage) if usage else 0, started_input.get(message, 0))
-    before = prompt_tokens(per_turn[order[-1]]) if order else 0
-    generated = max(delta_total(series)[0] if series else 0, count(usage, "output_tokens") if usage else 0)
+    prompt = max(usage.prompt() if usage else 0, started_input.get(message, 0))
+    before = per_turn[order[-1]].prompt() if order else 0
+    generated = max(delta_total(series)[0] if series else 0, (usage.output_tokens or 0) if usage else 0)
     fold = fold_prompt(prompt, before)
     return LostTokens(fold.fresh, fold.cached, generated)
 
 
-def events_cost(events: list[dict[str, object]]) -> CostRow:
+def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow:
     """:func:`episode_cost` over a transcript's already-parsed :func:`claude_events`."""
-    per_turn: dict[str, dict[str, object]] = {}
+    per_turn: dict[str, Usage] = {}
     order: list[str] = []
     thinking = 0
     output_total = 0
@@ -451,25 +429,25 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
     current = ""
     wall_ms = api_ms = 0
     compacted_by_cli = False
-    model_usage_event: dict[str, object] | None = None
+    model_usage_event: ClaudeEvent | None = None
     # The requests whose message_stop arrived.
     ended: set[str] = set()
     started_input: dict[str, int] = {}
     # Input fields a request's message_delta reported, by request.
-    delta_inputs: dict[str, dict[str, object]] = {}
+    delta_inputs: dict[str, Usage] = {}
     lost = LostTokens()
-    for event in events:
+    for event in as_claude_events(events):
         if is_compact_boundary(event):
             compacted_by_cli = True
             continue
-        if event.get("subtype") == "thinking_tokens":
-            thinking += count(event, "estimated_tokens_delta")
+        if event.subtype == "thinking_tokens":
+            thinking += event.estimated_tokens_delta or 0
             continue
         started = stream_message_id(event)
         if started is not None:
             current = started
-            usage = as_block(as_block(stream_event_body(event).get("message")).get("usage"))
-            started_input[started] = prompt_tokens(usage)
+            opened = event.body().message
+            started_input[started] = opened.usage.prompt() if opened and opened.usage else 0
             continue
         if is_resume(event):
             # The request in flight at the failure left nothing in the resumed context: lost, not cost.
@@ -489,43 +467,41 @@ def events_cost(events: list[dict[str, object]]) -> CostRow:
             deltas.setdefault(key, []).append(delta[1])
             if current:
                 # A prompt reported only here (:func:`fuller`): the turn's, and a lost request's.
-                closing = as_block(delta[0].get("usage"))
-                delta_inputs[current] = fuller(delta_inputs.get(current, {}), closing)
-                started_input[current] = max(started_input.get(current, 0), prompt_tokens(closing))
+                closing = delta[0]
+                delta_inputs[current] = delta_inputs.get(current, Usage()).fuller(closing)
+                started_input[current] = max(started_input.get(current, 0), closing.prompt())
                 if current in per_turn:
-                    per_turn[current] = fuller(per_turn[current], closing)
+                    per_turn[current] = per_turn[current].fuller(closing)
             continue
-        if event.get("type") == "result":
+        if event.type == "result":
             # Output lives only here: per-turn assistant events report output_tokens: 0 on these endpoints, and
             # the result record is the only place the endpoint fills in every generated token (reasoning too).
-            result_usage = as_block(event.get("usage"))
-            output_total = max(output_total, count(result_usage, "output_tokens"))
+            output_total = max(output_total, event.usage.output_tokens or 0 if event.usage else 0)
             reported = True
-            wall_ms = max(wall_ms, count(event, "duration_ms"))
-            api_ms = max(api_ms, count(event, "duration_api_ms"))
-            if as_block(event.get("modelUsage")):
+            wall_ms = max(wall_ms, event.duration_ms or 0)
+            api_ms = max(api_ms, event.duration_api_ms or 0)
+            if event.modelUsage:
                 # Session-cumulative reading, consulted below only when a compact_boundary marked a compaction:
                 # otherwise modelUsage disagrees with the per-turn fold by measurement noise alone (~10%).
                 model_usage_event = event
             continue
-        if event.get("type") != "assistant":
+        message = event.message
+        if event.type != "assistant" or message is None:
             continue
-        message = as_block(event.get("message"))
-        usage = as_block(message.get("usage"))
-        turn_id = message.get("id")
-        if not isinstance(turn_id, str) or not turn_id or not usage or is_synthetic(message):
+        usage, turn_id = message.usage, message.id
+        if not turn_id or usage is None or not usage.reported() or is_synthetic(message):
             continue
         # LAST usage per message id: one turn arrives as several events, each repeating the whole
         # turn's usage, so summing the events multiplies a turn by its content-block count.
         if turn_id not in per_turn:
             order.append(turn_id)
-        per_turn[turn_id] = fuller(usage, delta_inputs.get(turn_id, {}))
+        per_turn[turn_id] = usage.fuller(delta_inputs.get(turn_id, Usage()))
 
     fresh = cached = compactions = 0
     previous_input = 0
     for key in order:
         usage = per_turn[key]
-        turn_input = prompt_tokens(usage)
+        turn_input = usage.prompt()
         fresh_now, cached_now, compacted = fold_prompt(turn_input, previous_input)
         fresh += fresh_now
         cached += cached_now
@@ -686,7 +662,7 @@ class AttemptTotals(NamedTuple):
         )
 
 
-def leg_cut(items: list[str] | list[dict[str, object]], is_marker: Callable[[object], bool]) -> int:
+def leg_cut[T](items: Sequence[T], is_marker: Callable[[T], bool]) -> int:
     """The index just past the last resume marker of ``items`` (0 when there is none): the attempt's legs before its
     last one."""
     marks = [index for index, item in enumerate(items) if is_marker(item)]
@@ -709,7 +685,7 @@ def attempt_totals(log: pathlib.Path, before_last_leg: bool = False) -> AttemptT
     else:
         events = claude_events(log)
         if before_last_leg:
-            events = events[: leg_cut(events, lambda event: is_resume(cast("dict[str, object]", event)))]
+            events = events[: leg_cut(events, is_resume)]
         billed_by_message: dict[str, int] = {}
         for event in events:
             if track_open_message(event, billed_by_message):

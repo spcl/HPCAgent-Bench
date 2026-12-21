@@ -87,12 +87,17 @@ def test_a_gang_without_nodes_or_image_is_refused(missing: str) -> None:
         # mpi_call.run appends [P, program...] to the launcher prefix that ends in -n
         pytest.param(["-n", "8", "/run/bench", "in", "out"], (8, ["/run/bench", "in", "out"]), id="shape-parses"),
         pytest.param(["-n", "8"], None, id="no-program-is-refused"),
+        pytest.param(["8", "prog"], None, id="no-rank-flag-is-refused"),
+        pytest.param(["-n", "x", "prog"], None, id="non-numeric-ranks-are-refused"),
+        # the program's own flags, including a -n of its own, are its arguments, not the launcher's
+        pytest.param(["-n", "2", "prog", "-n", "3", "--flag"], (2, ["prog", "-n", "3", "--flag"]), id="program-flags"),
     ],
 )
 def test_the_mpi_call_launcher_shape_parses(argv: list[str], want: tuple[int, list[str]] | None) -> None:
     if want is None:
-        with pytest.raises(ValueError, match="usage"):
+        with pytest.raises(SystemExit) as refused:
             mpi_gang.parse_argv(argv)
+        assert refused.value.code == 2
         return
     assert mpi_gang.parse_argv(argv) == want
 

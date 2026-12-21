@@ -14,7 +14,6 @@ import collections
 import dataclasses
 import functools
 import hashlib
-import json
 import math
 import os
 import pathlib
@@ -39,9 +38,11 @@ __all__ = [
     "PASSAGE_STEP",
     "SNIPPET_CHARS",
     "USAGE_ENV",
+    "CallLine",
     "Hit",
     "KnowledgeBase",
     "KnowledgeError",
+    "KnowledgeIndex",
     "Manifest",
     "Passage",
     "configured",
@@ -269,33 +270,41 @@ def index_path(root: pathlib.Path, stated_hash: str) -> pathlib.Path:
     return root / f"{INDEX_PREFIX}{stated_hash.removeprefix(HASH_PREFIX)[:12]}.json"
 
 
+class KnowledgeIndex(pydantic.BaseModel):
+    """The persisted index of a base (:func:`write_index`): its hash, the passage cut and each passage's term counts."""
+
+    model_config = pydantic.ConfigDict(extra="forbid")
+
+    content_hash: str
+    passage_lines: tuple[int, int]
+    counts: list[dict[str, int]]
+
+
 def stored_counts(root: pathlib.Path, stated_hash: str, expected: int) -> tuple[Mapping[str, int], ...]:
-    """The per-passage term counts of the persisted index, empty when none matches this hash and passage cut.
-    The hash is checked before the index is read, so a stale index is never used."""
-    try:
-        stored = json.loads(index_path(root, stated_hash).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    """The per-passage term counts of the persisted index, empty when there is none or it is for another hash or
+    passage cut. A file that is no index raises."""
+    path = index_path(root, stated_hash)
+    if not path.is_file():
         return ()
+    stored = KnowledgeIndex.model_validate_json(path.read_bytes())
     usable = (
-        isinstance(stored, dict)
-        and stored.get("content_hash") == stated_hash
-        and stored.get("passage_lines") == [PASSAGE_LINES, PASSAGE_STEP]
-        and isinstance(stored.get("counts"), list)
-        and len(stored["counts"]) == expected
+        stored.content_hash == stated_hash
+        and stored.passage_lines == (PASSAGE_LINES, PASSAGE_STEP)
+        and len(stored.counts) == expected
     )
-    return tuple(stored["counts"]) if usable else ()
+    return tuple(stored.counts) if usable else ()
 
 
 def write_index(root: pathlib.Path) -> pathlib.Path:
     """Persist the validated base's term counts beside it (the staging step); returns the file."""
     base = load(root)
     path = index_path(root, base.manifest.content_hash)
-    body = {
-        "content_hash": base.manifest.content_hash,
-        "passage_lines": [PASSAGE_LINES, PASSAGE_STEP],
-        "counts": [dict(count) for count in base.counts],
-    }
-    path.write_text(json.dumps(body), encoding="utf-8")
+    body = KnowledgeIndex(
+        content_hash=base.manifest.content_hash,
+        passage_lines=(PASSAGE_LINES, PASSAGE_STEP),
+        counts=[dict(count) for count in base.counts],
+    )
+    path.write_text(body.model_dump_json(), encoding="utf-8")
     return path
 
 
@@ -394,13 +403,27 @@ def read(base: KnowledgeBase, document: str, first_line: int = 1, lines: int = P
     }
 
 
+class CallLine(pydantic.BaseModel):
+    """One line of the knowledge usage log: a tool call, the base it answered from (``""`` for a single base) and the
+    characters it returned."""
+
+    model_config = pydantic.ConfigDict(extra="forbid")
+
+    tool: str
+    base: str = ""
+    returned_chars: int
+    ts_ms: int
+
+
 def log_usage(tool: str, returned_chars: int, environ: Mapping[str, str] = os.environ, base: str = "") -> None:
     """Append one call to :data:`USAGE_ENV`'s file (nothing without it). Never raises: bookkeeping cannot fail a
     tool call."""
     where = environ.get(USAGE_ENV, "").strip()
     if not where:
         return
-    line = json.dumps({"tool": tool, "base": base, "returned_chars": returned_chars, "ts_ms": int(time.time() * 1000)})
+    line = CallLine(
+        tool=tool, base=base, returned_chars=returned_chars, ts_ms=int(time.time() * 1000)
+    ).model_dump_json()
     try:
         with pathlib.Path(where).open("a", encoding="utf-8") as handle:
             handle.write(line + "\n")
@@ -410,20 +433,17 @@ def log_usage(tool: str, returned_chars: int, environ: Mapping[str, str] = os.en
 
 def usage_totals(path: pathlib.Path, base: str = "") -> dict[str, int]:
     """``calls`` and ``returned_chars`` summed over a usage file (only ``base``'s lines when one is named); zeros
-    when it is missing. Never raises."""
+    when it is missing."""
     calls = chars = 0
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError:
         lines = []
     for line in lines:
-        try:
-            entry = json.loads(line)
-            if base and entry.get("base", base) != base:
-                continue
-            chars += int(entry["returned_chars"])
-        except (ValueError, KeyError, TypeError):
+        entry = CallLine.model_validate_json(line)
+        if base and entry.base != base:
             continue
+        chars += entry.returned_chars
         calls += 1
     return {"calls": calls, "returned_chars": chars}
 

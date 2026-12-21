@@ -33,6 +33,7 @@ import pydantic
 from hpcagent_agent import judge_mcp, yaml_file
 from hpcagent_agent.harness import subagents
 from hpcagent_agent.judge_mcp import JudgeMcp
+from hpcagent_agent.records import McpEntry
 from hpcagent_agent.tools import registry
 
 __all__ = [
@@ -294,17 +295,17 @@ class McpServer(pydantic.BaseModel):
     args: tuple[str, ...] = ()
     env: dict[str, str] = pydantic.Field(default_factory=dict[str, str])
 
-    def launch(self, root: pathlib.Path, python: str) -> dict[str, object]:
+    def launch(self, root: pathlib.Path, python: str) -> McpEntry:
         """The ``mcpServers`` entry of an mcp.json: the argv and env with ``{python}`` and ``{root}`` filled."""
 
         def filled(text: str) -> str:
             return text.replace("{python}", python).replace("{root}", str(root))
 
-        return {
-            "command": filled(self.command),
-            "args": [filled(arg) for arg in self.args],
-            "env": {key: filled(value) for key, value in self.env.items()},
-        }
+        return McpEntry(
+            command=filled(self.command),
+            args=[filled(arg) for arg in self.args],
+            env={key: filled(value) for key, value in self.env.items()},
+        )
 
 
 #: A ``benchmarks`` folder: identifier segments under the plugin folder, so its kernels import as a package.
@@ -730,7 +731,7 @@ def find(dirs: Iterable[pathlib.Path]) -> tuple[Plugin, ...]:
     return tuple(found.values())
 
 
-def mcp_launches(names: Iterable[str], python: str, environ: Mapping[str, str] = os.environ) -> dict[str, object]:
+def mcp_launches(names: Iterable[str], python: str, environ: Mapping[str, str] = os.environ) -> dict[str, McpEntry]:
     """The ``mcpServers`` entries of the plugin MCP servers ``names``, by name; ValueError for an undeclared or
     ambiguously declared name."""
     owners: dict[str, Plugin] = {}

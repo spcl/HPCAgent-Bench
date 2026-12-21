@@ -21,7 +21,9 @@ import sys
 import time
 from collections.abc import Iterable, Mapping, Sequence
 
-from hpcagent_bench.cluster.fused_schema import INTENDED_NOTES, validate_event
+from pydantic import ValidationError
+
+from hpcagent_bench.cluster.fused_schema import INTENDED_NOTES, Event
 
 __all__ = [
     "Attempt",
@@ -181,18 +183,12 @@ def read_events_with_problems(log_dir: pathlib.Path) -> tuple[list[dict[str, str
             if not line:
                 continue
             try:
-                event = json.loads(line)
-                if not isinstance(event, dict):
-                    raise ValueError("not an event record")
-                event = {str(key): str(value) for key, value in event.items()}
-            except (ValueError, TypeError) as exc:
-                problems.append(Problem("WARN", f"{path}:{number}: unreadable event ({exc})"))
-                continue
-            bad = validate_event(event)
-            if bad:
-                problems.append(Problem("WARN", f"{path}:{number}: {bad}"))
-                continue
-            events.append(event)
+                events.append(Event.model_validate_json(line).fields())
+            except ValidationError as exc:
+                why = "; ".join(
+                    f"{'.'.join(map(str, error['loc'])) or 'line'}: {error['msg']}" for error in exc.errors()
+                )
+                problems.append(Problem("WARN", f"{path}:{number}: unreadable event ({why})"))
     return events, problems
 
 

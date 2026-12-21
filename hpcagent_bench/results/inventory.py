@@ -15,13 +15,15 @@ umbrella instance, whose run id is no Slurm job id) from its own nodes' monitor 
 import collections
 import csv
 import datetime
-import json
+import os
 import pathlib
 import re
 import statistics
 import subprocess
 from collections.abc import Collection, Iterable, Sequence
 from typing import NamedTuple
+
+from pydantic import BaseModel, ConfigDict
 
 from hpcagent_bench import run_layout
 from hpcagent_bench.cluster import monitor_report
@@ -34,6 +36,7 @@ __all__ = [
     "NODEHOUR_COLUMNS",
     "SACCT_FIELDS",
     "UNMERGED",
+    "InferenceInfo",
     "JobRow",
     "LaunchStamp",
     "NodeHours",
@@ -42,6 +45,7 @@ __all__ = [
     "main",
     "nodehours",
     "own_spans",
+    "write_launch_stamp",
 ]
 
 #: One row per setup of a job, in this order.
@@ -88,10 +92,12 @@ class JobRow(NamedTuple):
     path: pathlib.Path
 
 
-class LaunchStamp(NamedTuple):
-    """A run directory's :data:`~hpcagent_bench.run_layout.LAUNCH_STAMP_NAME` (run_cluster.sh write_launch_stamp):
-    the Slurm allocation it ran in, its run id, its nodes, its start and (once its steps stopped) its end, epoch
-    seconds."""
+class LaunchStamp(BaseModel):
+    """A run directory's :data:`~hpcagent_bench.run_layout.LAUNCH_STAMP_NAME` (:func:`write_launch_stamp`, and
+    run_cluster.sh write_launch_stamp, which writes the same JSON): the Slurm allocation it ran in, its run id, its
+    nodes, its start and (once its steps stopped) its end, epoch seconds."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     slurm_job_id: str
     run_id: str
@@ -105,20 +111,28 @@ class LaunchStamp(NamedTuple):
         return self.run_id != self.slurm_job_id
 
 
+class InferenceInfo(BaseModel):
+    """The one field of a job's ``inference.json`` this module reads; the file holds more."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    ce_env: str = ""
+
+
 def launch_stamp(run_dir: pathlib.Path) -> LaunchStamp | None:
-    """The launch stamp of ``run_dir``; None for a run from before the stamp, or one whose stamp is unreadable."""
-    try:
-        data = json.loads((run_dir / run_layout.LAUNCH_STAMP_NAME).read_text(encoding="utf-8"))
-        ended = data.get("ended_s")
-        return LaunchStamp(
-            str(data["slurm_job_id"]),
-            str(data["run_id"]),
-            int(data["nodes"]),
-            int(data["started_s"]),
-            None if ended is None else int(ended),
-        )
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    """The launch stamp of ``run_dir``; None for a run from before the stamp. An unreadable stamp raises."""
+    path = run_dir / run_layout.LAUNCH_STAMP_NAME
+    if not path.is_file():
         return None
+    return LaunchStamp.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def write_launch_stamp(run_dir: pathlib.Path, stamp: LaunchStamp) -> None:
+    """Write ``stamp`` as the launch stamp of ``run_dir``, whole then renamed, so a reader never sees half of it."""
+    path = run_dir / run_layout.LAUNCH_STAMP_NAME
+    partial = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    partial.write_text(stamp.model_dump_json() + "\n", encoding="utf-8")
+    partial.replace(path)
 
 
 class NodeHours(NamedTuple):
@@ -145,7 +159,7 @@ def hardware_of(job: JobRow) -> str:
     """The hardware of a job: the generation in its serving image's name, else in its root's name, else ''."""
     inference = job.path.with_name("inference.json")
     if inference.is_file():
-        found = HARDWARE.search(str(json.loads(inference.read_text(encoding="utf-8")).get("ce_env", "")))
+        found = HARDWARE.search(InferenceInfo.model_validate_json(inference.read_text(encoding="utf-8")).ce_env)
         if found:
             return found[1]
     found = HARDWARE.search(job.root)
