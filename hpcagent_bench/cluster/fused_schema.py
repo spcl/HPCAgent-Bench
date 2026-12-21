@@ -13,7 +13,6 @@ __all__ = [
     "EVENT_KINDS",
     "INTENDED_NOTES",
     "LINE_KINDS",
-    "STATE_KEYS",
     "validate_event",
 ]
 
@@ -38,8 +37,6 @@ DROP_REASONS = frozenset(
 LINE_KINDS = frozenset({"setup", "command", "server"})
 #: Notes a run leaves in FUSED_NOTE_FILE that make a non-zero (or an immediate) exit what was meant to happen.
 INTENDED_NOTES = frozenset({"claimed", "handed-off", "cancelled", "stopped"})
-#: The top-level keys of state.json.
-STATE_KEYS = frozenset({"t", "job", "hold", "free", "queued", "running"})
 
 
 def validate_event(event: Mapping[str, str]) -> str:

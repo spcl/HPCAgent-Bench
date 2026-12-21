@@ -42,7 +42,6 @@ __all__ = [
     "device_regroup",
     "device_relayout",
     "extent_names",
-    "host_functions",
     "host_library",
     "layout_conversion",
     "storage_view_dtype",
@@ -155,11 +154,6 @@ def pairs(dtypes: Iterable[str]) -> list[Conversion]:
     """The conversion of every unordered pair of ``dtypes``."""
     ordered = sorted(set(dtypes))
     return [conversion(a, b) for k, a in enumerate(ordered) for b in ordered[k + 1 :]]
-
-
-def host_functions(dtypes: Iterable[str]) -> str:
-    """The C source of the casts between every two of ``dtypes``, for inlining (the MPI driver)."""
-    return host_source(pairs(dtypes))
 
 
 @functools.lru_cache(maxsize=16, typed=True)
