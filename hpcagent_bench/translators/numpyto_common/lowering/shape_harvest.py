@@ -152,6 +152,28 @@ def alias_targets(tree: ast.AST) -> frozenset[str]:
     )
 
 
+def waiting_closure(tree: ast.AST, waiting: frozenset[str]) -> frozenset[str]:
+    """``waiting`` plus every name assigned from an expression that reads a waiting name, transitively. An
+    expression over such a name (``slot = np.arange(M_1)`` then ``valid = slot[None, :] < c``) must wait too,
+    or it takes the shape of its other operands alone and a later walk never corrects it."""
+    if not waiting:
+        return waiting
+    closed = set(waiting)
+    assigns = [
+        (stmt.targets[0].id, stmt.value)
+        for stmt in walk_nodes(tree)
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+    ]
+    grew = True
+    while grew:
+        grew = False
+        for name, value in assigns:
+            if name not in closed and reads_any(value, closed):
+                closed.add(name)
+                grew = True
+    return frozenset(closed)
+
+
 def harvest_walk(
     tree: ast.AST,
     shape_table: dict[str, tuple[str, ...]],
@@ -165,6 +187,7 @@ def harvest_walk(
     # takes the ALLOCATION's shape; defer aliases so only unclaimed targets get them
     # (ast.walk is not source order).
     aliases: list[tuple[str, str]] = []
+    waiting = waiting_closure(tree, waiting)
     for stmt in walk_nodes(tree):
         if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
             continue
