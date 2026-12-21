@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 
 import pydantic
 from hpcagent_agent.driver import harnesses, token_cost, token_fold
+from hpcagent_agent.episode_record import EpisodeRecord
 from hpcagent_agent.harness import run_miniswe, run_openhands, runner_common
 from hpcagent_agent.records import Checkpoint, UsageLine
 from hpcagent_agent.stream_models import (
@@ -735,26 +736,12 @@ def logs() -> dict[str, str]:
     return {harnesses.CLAUDE: CLAUDE_LOG, **{name: spec.log_name for name, spec in harnesses.runners().items()}}
 
 
-class RecordedHarness(pydantic.BaseModel):
-    """The one field of an episode's ``tokens.json`` that names its harness (``harness.episodes.EpisodeRecord`` is
-    the whole record, which refuses a record cut to its identity)."""
-
-    model_config = pydantic.ConfigDict(extra="ignore")
-
-    class Identity(pydantic.BaseModel):
-        model_config = pydantic.ConfigDict(extra="ignore")
-
-        harness: str = ""
-
-    identity: Identity = Identity()
-
-
 def harness_of(worker: pathlib.Path) -> str:
     """Harness of the episode in ``worker``, or ``""``."""
-    with contextlib.suppress(OSError, pydantic.ValidationError):
-        named = RecordedHarness.model_validate_json((worker / TOKENS_NAME).read_bytes()).identity.harness
-        if named:
-            return named
+    with contextlib.suppress(OSError):
+        identity = EpisodeRecord.model_validate_json((worker / TOKENS_NAME).read_bytes()).identity
+        if identity is not None and identity.harness:
+            return identity.harness
     found = []
     for name, log in logs().items():
         stem, suffix = log.rsplit(".", 1)

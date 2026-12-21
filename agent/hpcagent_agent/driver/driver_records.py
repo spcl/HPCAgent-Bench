@@ -32,8 +32,9 @@ from hpcagent_agent.driver.driver_env import AGENT_CRASH_ATTEMPTS, shared_dir, t
 from hpcagent_agent.driver.driver_problems import Problem, ProblemValue, kernel_stem
 from hpcagent_agent.driver.harnesses import Closing
 from hpcagent_agent.driver.token_cost import ATTEMPTS_NAME
+from hpcagent_agent.episode_record import EpisodeRecord
 from hpcagent_agent.harness import runner_common
-from hpcagent_agent.records import CostRecord, PageFront, UsageLine
+from hpcagent_agent.records import PageFront, UsageLine
 from hpcagent_agent.tools import http_json
 
 __all__ = [
@@ -221,9 +222,8 @@ def earlier_leg(workdir: pathlib.Path) -> promote_unsubmitted.EarlierLeg | None:
 def stamp_promoted_leg(path: pathlib.Path, leg: str) -> None:
     """Add ``promoted_leg`` to the cost record at ``path``; a record that cannot be written is left as it was."""
     with contextlib.suppress(OSError):
-        record = CostRecord.model_validate_json(path.read_bytes())
-        record.promoted_leg = leg
-        path.write_text(record.model_dump_json() + "\n", encoding="utf-8")
+        record = EpisodeRecord.model_validate_json(path.read_bytes()).model_copy(update={"promoted_leg": leg})
+        path.write_text(record.model_dump_json(exclude_unset=True) + "\n", encoding="utf-8")
 
 
 #: Suffixes of the files a task folder stages beside its start source: the NumPy reference and the signature.
@@ -833,7 +833,8 @@ def write_cost_record(
     interventions: Mapping[str, ProblemValue] | None = None,
     reply_cap_continuations: int = 0,
 ) -> None:
-    """Write this worker's cost record beside its transcript (the ``episodes`` row of ``episode_id``); never raises.
+    """Write this worker's cost record beside its transcript (the ``episodes`` row of ``episode_id``). A record the model refuses raises; an unwritable
+    path does not.
 
     ``interventions`` are the blocks saying what the agent could reach (``agent_network``, ``knowledge``).
     ``reply_cap_continuations`` counts sessions continued after the harness ended on a reply cut at the cap."""
@@ -882,8 +883,9 @@ def write_cost_record(
     if layers:  # a setup on the base prompt writes the record it always wrote
         record["prompt_layers"] = layers
     record.update(interventions or {})
+    typed = EpisodeRecord.model_validate(record)  # a key the record does not name raises: the record never drifts
     with contextlib.suppress(OSError):
-        path.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+        path.write_text(typed.model_dump_json(exclude_unset=True) + "\n", encoding="utf-8")
 
 
 #: Environment variable overriding one agent's memory cap, in GiB (0: no cap).

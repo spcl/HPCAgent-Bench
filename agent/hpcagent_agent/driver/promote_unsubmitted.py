@@ -21,7 +21,7 @@ import pydantic
 
 from hpcagent_agent import judge_key, submission_mode
 from hpcagent_agent.driver import driver_env
-from hpcagent_agent.records import CostRecord
+from hpcagent_agent.episode_record import EpisodeRecord
 from hpcagent_agent.tools import http_json
 
 __all__ = [
@@ -293,7 +293,7 @@ def worker_cuts(run_dir: pathlib.Path) -> dict[str, int]:
     """``episode_id`` -> the epoch ms its final attempt started, from every worker's ``tokens.json``."""
     cuts: dict[str, int] = {}
     for tokens_path in sorted(run_dir.glob("agents/*/*/tokens.json")):
-        record = CostRecord.model_validate_json(tokens_path.read_bytes())
+        record = EpisodeRecord.model_validate_json(tokens_path.read_bytes())
         if record.final_attempt_start_ms and record.final_attempt_start_ms > 0 and record.episode_id:
             cuts[record.episode_id] = record.final_attempt_start_ms
     return cuts
