@@ -1,7 +1,7 @@
 <!-- Copyright 2026 ETH Zurich and the HPCAgent-Bench authors. SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog
 
-## Unreleased (1.2.1)
+## 1.2.1 (unreleased)
 
 ### Dependencies
 
