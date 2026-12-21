@@ -14,6 +14,7 @@ import subprocess
 
 import pytest
 
+from hpcagent_bench import run_layout
 from hpcagent_bench.harness import artifacts, results_db, results_schema
 from hpcagent_bench.results import data_guard, inventory
 from tests import results_seed
@@ -150,7 +151,9 @@ def test_a_job_sacct_does_not_know_is_counted_from_its_own_monitor_stamps(
     # The batch shell's launch stamp (the real allocation, the run id, the slice's nodes and the start; its end adds the
     # end) reads back.
     write_stamp(tmp_path, run_id="75284508")
-    assert inventory.launch_stamp(tmp_path) == inventory.LaunchStamp("752845", "75284508", 6, 1_763_478_000)
+    assert inventory.launch_stamp(tmp_path) == inventory.LaunchStamp(
+        slurm_job_id="752845", run_id="75284508", nodes=6, started_s=1_763_478_000
+    )
     write_stamp(tmp_path, run_id="75284508", ended=1_763_485_200)
     assert inventory.launch_stamp(tmp_path).ended_s == 1_763_485_200
     assert inventory.launch_stamp(tmp_path / "missing") is None
@@ -171,6 +174,18 @@ def test_a_job_sacct_does_not_know_is_counted_from_its_own_monitor_stamps(
     assert [(row["nodes"], row["node_hours"], row["state"], row["name"]) for row in stamped_rows] == [
         ("6", "12.0", inventory.ENDED, "fxrev-oss120b-noscore")
     ]
+
+
+def test_the_python_launch_stamp_writer_reads_back_and_a_malformed_stamp_raises(tmp_path: pathlib.Path) -> None:
+    stamp = inventory.LaunchStamp(
+        slurm_job_id="752845", run_id="75284508", nodes=6, started_s=1_763_478_000, ended_s=1_763_485_200
+    )
+    inventory.write_launch_stamp(tmp_path, stamp)
+    assert inventory.launch_stamp(tmp_path) == stamp
+    assert [path.name for path in tmp_path.iterdir()] == [run_layout.LAUNCH_STAMP_NAME]
+    (tmp_path / run_layout.LAUNCH_STAMP_NAME).write_text('{"slurm_job_id": "752845"}\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="run_id"):
+        inventory.launch_stamp(tmp_path)
 
 
 def write_stamp(run_dir: pathlib.Path, *, run_id: str, ended: int | None = None, started: int = 1_763_478_000) -> None:
