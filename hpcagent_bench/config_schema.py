@@ -388,7 +388,6 @@ class Plotting(Section):
 class Bootstrap(Section):
     """``statistics.bootstrap``: the shared resampling defaults of every reported bootstrap interval."""
 
-    method: Literal["percentile", "basic", "bca"]
     resamples: PositiveInt
     seed: NonNegativeInt
     #: Replicates drawn from timed runs for one answer's ``S_i`` interval.
