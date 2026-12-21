@@ -186,15 +186,10 @@ def resolve_shared(path: str, root: pathlib.Path | None = None) -> pathlib.Path:
 
 
 def read_resolved(resolved: pathlib.Path) -> str:
-    """Read ``resolved`` only if the opened file is still that path, else raise OSError; refuses FIFOs and devices and
-    closes symlink-swap races through the checked descriptor.
+    """The UTF-8 text of ``resolved`` (universal newlines) through :func:`~hpcagent_bench.cache_files.read_regular`:
+    OSError unless it is still that regular file, so FIFOs, devices and symlink-swap races are refused.
     """
-    fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, encoding="utf-8") as handle:
-        opened = pathlib.Path(os.readlink(f"/proc/self/fd/{fd}")) if pathlib.Path("/proc/self/fd").is_dir() else None
-        if opened not in (None, resolved) or not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(f"{resolved.name!r} changed while it was read, or is not a regular file")
-        return handle.read()
+    return read_regular(resolved).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def preprocessed_name(language: Language, name: str, text: str | None) -> str:
@@ -218,25 +213,23 @@ def installed_libraries(root: pathlib.Path) -> list[str]:
 
 def library_digest(root: pathlib.Path, copy_to: pathlib.Path | None = None) -> str:
     """Digest of every relative path and the sha256 of each regular file's content under ``root``'s ``lib`` and
-    ``include`` (a symlink counts by its target text), or ``""`` when neither holds a file. Each file is read once
-    through :func:`~hpcagent_bench.cache_files.read_regular`; with ``copy_to`` those same bytes are written under it
-    at the same relative paths, so a copy is exactly what was hashed. A link leaving ``root`` raises ValueError.
+    ``include``, or ``""`` when neither holds a file. A symlink counts as a regular file holding its target's bytes
+    (a target change moves the digest), and a link whose target is outside ``root`` raises ValueError. Each file is
+    read once through :func:`~hpcagent_bench.cache_files.read_regular`; with ``copy_to`` those same bytes are written
+    under it at the same relative paths (a link as a regular file), so a copy is exactly what was hashed.
     """
     entries: list[str] = []
     for path in (path for sub in ("lib", "include") for path in sorted((root / sub).rglob("*"))):
         rel = path.relative_to(root)
         with contextlib.suppress(OSError):  # a file removed or swapped while listed
             kind = stat.S_IFMT(path.lstat().st_mode)
-            if kind == stat.S_IFLNK:
-                target = os.readlink(path)
-                if os.path.normpath(rel.parent / target).startswith(("..", "/")):
-                    raise ValueError(f"{rel} is a link out of {root}")
-                entries.append(f"{rel}:link:{target}")
-                if copy_to is not None:
-                    (copy_to / rel).parent.mkdir(parents=True, exist_ok=True)
-                    (copy_to / rel).symlink_to(target)
-            elif kind == stat.S_IFREG:
-                data = read_regular(path)
+            if kind in (stat.S_IFLNK, stat.S_IFREG):
+                source = path
+                if kind == stat.S_IFLNK:
+                    source = path.resolve(strict=True)
+                    if not source.is_relative_to(root.resolve()):
+                        raise ValueError(f"{rel} is a link out of {root}")
+                data = read_regular(source)
                 entries.append(f"{rel}:{hashlib.sha256(data).hexdigest()}")
                 if copy_to is not None:
                     (copy_to / rel).parent.mkdir(parents=True, exist_ok=True)
