@@ -77,7 +77,10 @@ def test_a_problem_file_line_is_a_task_string_or_an_object_else_refused(tmp_path
 def test_the_pool_reader_skips_a_server_that_stopped_but_refuses_a_malformed_file(tmp_path: pathlib.Path) -> None:
     servers = tmp_path / "servers"
     servers.mkdir()
-    (servers / "a.json").write_text('{"replicas": ["http://h1:8000/"], "served_model": "m"}', encoding="utf-8")
+    (servers / "a.json").write_text(
+        '{"replicas": ["http://h1:8000/"], "served_model": "m", "model": "m", "engine": "vllm", "ce_env": "ce", "run_id": "1"}',
+        encoding="utf-8",
+    )
     assert driver_problems.pool_urls(str(tmp_path)) == ["http://h1:8000"]
     (servers / "b.json").write_text('{"replica": []}', encoding="utf-8")
     with pytest.raises(pydantic.ValidationError):

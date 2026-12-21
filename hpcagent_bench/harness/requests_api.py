@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Annotated, Any, NamedTuple
 import numpy as np
 import pydantic
 import relayout.ops
+from hpcagent_agent.tools.http_json import RequestActions
 from relayout.convert import Group, Member
 from relayout.layout import IndexMap
 from relayout.ops import (
@@ -71,8 +72,8 @@ __all__ = [
     "Location",
     "PlannedArray",
     "RecordedRequests",
-    "RequestActions",
     "RequestAllowances",
+    "RequestOffer",
     "Requests",
     "RequestsCheck",
     "RequestsField",
@@ -176,7 +177,7 @@ REGROUP_ACTIONS = (Action.ZIP, Action.UNZIP)
 DISTRIBUTED_ACTIONS = (*SINGLE_NODE_LAYOUT_ACTIONS, Action.DISTRIBUTE, Action.REPLICATE)
 
 
-class RequestActions(pydantic.BaseModel):
+class RequestOffer(pydantic.BaseModel):
     """What one task's agent tools offer in ``requests``: :class:`RequestAllowances` narrowed to the task's prompt
     (:meth:`RequestAllowances.actions`, used by :func:`hpcagent_bench.harness.prompts.build_context`). The agent runtime
     reads :meth:`wire` from ``$HPCAGENT_BENCH_REQUEST_ACTIONS``.
@@ -215,13 +216,13 @@ class RequestActions(pydantic.BaseModel):
         offered = {action for actions, on in groups if on for action in actions}
         return tuple(action for action in Action if action in offered)
 
-    def wire(self) -> dict[str, list[str]]:
-        """What the agent runtime reads: ``{"startup": [...], "operations": [...], "cast_to": [...]}``."""
-        return {
-            "startup": list(self.startup()),
-            "operations": [action.value for action in self.operations()],
-            "cast_to": [precision.value for precision in self.casts],
-        }
+    def wire(self) -> RequestActions:
+        """What the agent runtime reads (``$HPCAGENT_BENCH_REQUEST_ACTIONS``)."""
+        return RequestActions(
+            startup=self.startup(),
+            operations=tuple(action.value for action in self.operations()),
+            cast_to=tuple(precision.value for precision in self.casts),
+        )
 
 
 class RequestAllowances(pydantic.BaseModel):
@@ -247,14 +248,12 @@ class RequestAllowances(pydantic.BaseModel):
     def allows(self, capability: RequestCapability) -> bool:
         return capability in self.allow
 
-    def actions(
-        self, *, distributed: bool, device: bool, castable: bool, layable: bool, sparse: bool
-    ) -> RequestActions:
+    def actions(self, *, distributed: bool, device: bool, castable: bool, layable: bool, sparse: bool) -> RequestOffer:
         """What one task's tools offer: a distributed task's layout and placement, a cast where arrays are ``castable``,
         single-node layouts where arrays are ``layable``, a format on a sparse kernel. ``place`` applies on distributed
         and (under ``place_single_node``) single-node device grades.
         """
-        return RequestActions(
+        return RequestOffer(
             load=self.allows(RequestCapability.LOAD),
             distributed=distributed and self.allows(RequestCapability.DISTRIBUTE),
             grid=self.grid is GridChooser.AGENT,

@@ -159,12 +159,17 @@ def judge_urls() -> list[str]:
 
 
 class PoolServer(pydantic.BaseModel):
-    """``<pool>/servers/<run id>.json`` as this side reads it: the replicas of one live server. The inference service
-    that writes it (``hpcagent_bench.cluster.inference_service.PoolServer``) records more, which is ignored here."""
+    """``<pool>/servers/<run id>.json``: one live server of a pool, written once every replica answered by the
+    inference service (``hpcagent_bench.cluster.inference_service.write_pool_server``) and read here."""
 
-    model_config = pydantic.ConfigDict(extra="ignore")
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
 
-    replicas: list[str]
+    replicas: tuple[str, ...]
+    served_model: str
+    model: str
+    engine: str
+    ce_env: str
+    run_id: str
 
 
 def pool_urls(pool: str) -> list[str]:
