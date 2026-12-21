@@ -39,7 +39,7 @@ ARCHIVED = {
 }
 #: Secrets beside them: never archived.
 SECRETS = {
-    f"{WORKER}/mcp.json": "secret mcp\n",
+    f"{WORKER}/mcp.json": '{"mcpServers": {"secret": {"env": {"KEY": "secret"}}}}\n',
     "agents/node-1/litellm.yaml": "secret key\n",
     f"{WORKER}/home/.claude.json": "approved key\n",
 }
@@ -115,10 +115,10 @@ def test_pack_writes_one_folder_per_ended_episode_without_its_secrets_and_indexe
     assert manifest["record"] == {"cause": "limit"} and manifest["attempts"] == [{"attempt": 1, "cause": "limit"}]
     assert manifest["omitted"] == {}
     (line,) = artifacts.index(run).values()
-    assert (line["path"], line["setup"], line["schema"]) == (EPISODE_DIR, "exp-kimi-c", 3)
-    assert line["bytes"] == sum(path.stat().st_size for path in directory.iterdir())
-    assert line["members"]["logs.tar.zst"] == hashlib.sha256((directory / "logs.tar.zst").read_bytes()).hexdigest()
-    assert set(line["members"]) == {path.name for path in directory.iterdir()}
+    assert (line.path, line.setup, line.version) == (EPISODE_DIR, "exp-kimi-c", 3)
+    assert line.bytes == sum(path.stat().st_size for path in directory.iterdir())
+    assert line.members["logs.tar.zst"] == hashlib.sha256((directory / "logs.tar.zst").read_bytes()).hexdigest()
+    assert set(line.members) == {path.name for path in directory.iterdir()}
     assert artifacts.verify_run(run) == []
 
 
@@ -257,6 +257,10 @@ def test_a_schema_2_archive_is_refused_by_pack_and_slimmed_in_a_copy_by_migrate(
         old.setattr(artifacts, "SCHEMA", 2)
         old.setattr(artifacts, "binary_data", lambda head: False)
         (directory,) = artifacts.pack_run(run)
+    # A real schema-2 file predates ``omitted``.
+    schema_2 = json.loads((directory / "episode.json").read_text())
+    del schema_2["omitted"]
+    (directory / "episode.json").write_text(json.dumps(schema_2, indent=1, sort_keys=True) + "\n")
     assert f"{FOLDER}/work/dump.bin" in members(directory, "workspace.tar.zst")
     with pytest.raises(SystemExit, match="results migrate"):
         artifacts.pack_run(run)
