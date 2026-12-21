@@ -149,11 +149,12 @@ def without_kept_helpers() -> Iterator[None]:
 
 
 def emit_with_inline_fallback[Emitted](run: Callable[[], Emitted]) -> Emitted:
-    """Call ``run()``; on any failure repeat it once with helpers inlined. The second failure is
-    the kernel's real refusal and propagates."""
+    """Call ``run()``; when the kept-helper form is refused (:class:`NotImplementedError`) repeat it once with
+    helpers inlined. The second refusal is the kernel's real one and propagates, and so does any other error: a bug
+    in the first attempt must not be hidden by a second one that happens to succeed."""
     try:
         return run()
-    except Exception:
+    except NotImplementedError:
         if HELPERS_KEPT_DISABLED.get():
             raise
         with without_kept_helpers():

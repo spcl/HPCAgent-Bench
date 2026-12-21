@@ -22,7 +22,6 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.blas import BLAS_GEMM_M
 from hpcagent_bench.translators.numpyto_common.lib_nodes.dims import DIM_IDENT_RE
 from hpcagent_bench.translators.numpyto_common.lib_nodes.fft import FFT_LIBRARY_MARKER, FFTN_LIBRARY_MARKER
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import const_or_name
-from hpcagent_bench.translators.numpyto_common.lib_nodes.linalg import reset_temp_counters
 from hpcagent_bench.translators.numpyto_common.lib_nodes.rewriter import LibNodeRewriter
 from hpcagent_bench.translators.numpyto_common.limits import FIXPOINT_ROUNDS, SHALLOW_ROUNDS
 from hpcagent_bench.translators.numpyto_common.lowering.calls import (
@@ -1148,9 +1147,6 @@ def lower(
     ``np.linalg.solve`` as ``SOLVE_LIBRARY_MARKER``. :data:`LOWER_PHASES` is the ordered phase
     sequence over one shared :class:`LoweringContext`.
     """
-    # One lower() call == one translation unit, so this is where the lib_nodes scratch-name
-    # counters start over; leaving them running makes the text depend on emission order.
-    reset_temp_counters()
     ctx = LoweringContext(kir, copy.deepcopy(kir))
     ctx.native_call = native_call
     ctx.blas = blas
