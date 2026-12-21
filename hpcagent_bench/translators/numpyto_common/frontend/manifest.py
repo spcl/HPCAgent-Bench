@@ -5,12 +5,11 @@
 import ast
 import pathlib
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import cast
 
 from hpcagent_bench.emit_bridge import BenchDocument, BenchInfoDocument, InitDocument
-from hpcagent_bench.fuzz import FuzzValue
-from hpcagent_bench.spec_parse import as_block, as_list
+from hpcagent_bench.fuzz import FuzzValue, ParameterTable
 from hpcagent_bench.translators.numpyto_common.ast_build import walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_RE
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc
@@ -161,13 +160,12 @@ def declared_dtypes(init: InitDocument) -> dict[str, str]:
     return out
 
 
-def preset_constant_symbols(parameters: Mapping[str, object], scalars: Mapping[str, object]) -> dict[str, int]:
+def preset_constant_symbols(parameters: ParameterTable, scalars: Mapping[str, object]) -> dict[str, int]:
     """Symbols with the SAME integer value in every preset. Only those may be folded into a
     structural position: one artifact serves all presets, so a symbol that varies across them would
     bake preset S's choice into the code the others run."""
     per_name: dict[str, list[int | None]] = {}
-    tables = [as_block(v) for v in parameters.values() if isinstance(v, dict)]
-    tables.append(dict(scalars))
+    tables: list[Mapping[str, object]] = [*parameters.values(), scalars]
     for values in tables:
         for name, value in values.items():
             # A plain int only. A manifest scalar may hold a list (a per-axis stride/padding), which
@@ -187,20 +185,20 @@ PRESET_FALLBACK = "S"
 
 def symbol_sign_from_bindings(
     name: str,
-    parameters: Mapping[str, object],
+    parameters: ParameterTable,
     scalars: Mapping[str, object] | None = None,
-    config_values: Mapping[str, object] | None = None,
+    config_values: Mapping[str, Sequence[FuzzValue]] | None = None,
 ) -> str:
     """What the manifest's declared values prove about ``name``'s sign: positive when positive in
     every preset and ``init.scalars`` binding; nothing when unbound or mixed. ``bool`` is
     excluded (an ``int`` subtype).
     """
-    values: list[object] = [as_block(preset)[name] for preset in parameters.values() if name in as_block(preset)]
+    values: list[object] = [preset[name] for preset in parameters.values() if name in preset]
     if scalars and name in scalars:
         values.append(scalars[name])
     # A config knob's presets hold one representative; every value its domain takes is evidence too.
     if config_values and name in config_values:
-        values.extend(as_list(config_values[name]))
+        values.extend(config_values[name])
     ints = [v for v in values if isinstance(v, int) and not isinstance(v, bool)]
     if not values or len(ints) != len(values):
         return ""
@@ -209,27 +207,25 @@ def symbol_sign_from_bindings(
     return "nonnegative" if all(v >= 0 for v in ints) else ""
 
 
-def collect_symbols(parameters: Mapping[str, object]) -> list[str]:
+def collect_symbols(parameters: ParameterTable) -> list[str]:
     """Return the union of symbol names across every preset."""
     seen: list[str] = []
     for preset_name in (PRESET_FALLBACK, *parameters):
         if preset_name not in parameters:
             continue
-        for k in as_block(parameters[preset_name]):
+        for k in parameters[preset_name]:
             if k not in seen:
                 seen.append(k)
     return seen
 
 
-def collect_float_preset_names(parameters: Mapping[str, object], scalars: Mapping[str, object]) -> set[str]:
+def collect_float_preset_names(parameters: ParameterTable, scalars: Mapping[str, object]) -> set[str]:
     """Preset/scalar names whose value is a non-integer float (tol/dt/softening): must be declared
     double, not int (1e-6 would truncate to 0). ``bool`` is excluded.
     """
     out: set[str] = set()
     for vals in parameters.values():
-        if not isinstance(vals, dict):
-            continue
-        for k, v in as_block(vals).items():
+        for k, v in vals.items():
             if isinstance(v, float) and not isinstance(v, bool):
                 out.add(k)
     for k, v in scalars.items():
@@ -238,16 +234,14 @@ def collect_float_preset_names(parameters: Mapping[str, object], scalars: Mappin
     return out
 
 
-def collect_bool_preset_names(parameters: Mapping[str, object]) -> set[str]:
+def collect_bool_preset_names(parameters: ParameterTable) -> set[str]:
     """Preset names whose value is a boolean config flag (not an integer size): typed ``bool`` so
     Fortran declares ``logical(c_bool)``. Excludes names that are plain int/float in any preset.
     """
     plain_bool: set[str] = set()
     non_bool: set[str] = set()
     for vals in parameters.values():
-        if not isinstance(vals, dict):
-            continue
-        for k, v in as_block(vals).items():
+        for k, v in vals.items():
             if isinstance(v, bool):
                 plain_bool.add(k)
             elif isinstance(v, (int, float, str)):
