@@ -510,8 +510,6 @@ def load(path: pathlib.Path) -> Experiment:
         raise ExperimentFileError(f"{path}: invalid YAML: {exc}") from exc
     if raw is None:
         raise ExperimentFileError(f"{path}: empty experiment file")
-    if not isinstance(raw, dict):
-        raise ExperimentFileError(f"{path}: top level must be a mapping")
     try:
         experiment = Experiment.model_validate(raw, context={"source": path})
     except pydantic.ValidationError as exc:

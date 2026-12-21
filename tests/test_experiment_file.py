@@ -197,7 +197,9 @@ def test_invalid_yaml_is_rejected_naming_the_file(tmp_path: pathlib.Path) -> Non
 def test_a_non_mapping_file_is_rejected(tmp_path: pathlib.Path) -> None:
     path = tmp_path / "list.yaml"
     path.write_text("- run\n", encoding="utf-8")
-    with pytest.raises(ExperimentCompileError, match="top level must be a mapping"):
+    with pytest.raises(
+        ExperimentCompileError, match=r"(?s)list\.yaml.*\(whole file\): Input should be a valid dictionary"
+    ):
         load_run(path)
 
 
