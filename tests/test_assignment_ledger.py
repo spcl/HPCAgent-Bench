@@ -15,8 +15,8 @@ import yaml
 from hpcagent_bench import anticheat
 from hpcagent_bench.cluster import merge_results
 from hpcagent_bench.harness import episodes, grade_inputs, results_db, results_merge, results_rewrite, results_schema
-from hpcagent_bench.harness.study_rows import Attempt, Choice, Cost, Replay, record
-from hpcagent_bench.results import assignment_ledger, assignments, migrate
+from hpcagent_bench.harness.study_rows import Attempt, Capture, Choice, Cost, DrawSet, Replay, record
+from hpcagent_bench.results import assignment_ledger, assignments, migrate, policy_outcomes
 from hpcagent_bench.results.assignment_ledger import Reason
 from hpcagent_bench.stats import population
 from tests import results_seed
@@ -104,7 +104,16 @@ def reasons(ledger: assignment_ledger.Ledger, key: str = "") -> list[Reason]:
 REPLAY_LABEL = "replay.n0.p0.w1"
 
 
-def final_replay(db: pathlib.Path, assignment: str, bundle: str, block: str, decision: str = "validated") -> None:
+def final_replay(
+    db: pathlib.Path,
+    assignment: str,
+    bundle: str,
+    block: str,
+    decision: str = "validated",
+    *,
+    draw_set: str = "d-final",
+    revision: str = "p1",
+) -> None:
     """A recorded final replay of ``bundle`` in the replay namespace: its regrade row and its replay row."""
     submit = results_seed.submission(db, REPLAY_LABEL, "gemm", 10)
     with contextlib.closing(results_schema.open_db(db)) as conn, conn:
@@ -119,15 +128,15 @@ def final_replay(db: pathlib.Path, assignment: str, bundle: str, block: str, dec
         record(
             conn,
             Replay(
-                replay_id=f"r-{bundle}-{block}",
-                request_id=f"q-{bundle}-{block}",
+                replay_id=f"r-{assignment}-{bundle}-{block}-{draw_set}-{revision}",
+                request_id=f"q-{assignment}-{bundle}-{block}-{draw_set}-{revision}",
                 grade_id=grade,
                 assignment_id=assignment,
                 bundle_id=bundle,
                 purpose="final",
-                draw_set_id="d-final",
+                draw_set_id=draw_set,
                 timing_block=block,
-                policy_revision="p1",
+                policy_revision=revision,
                 decision=decision,
                 reason="" if decision == "validated" else "missing seal proof",
             ),
@@ -443,6 +452,198 @@ def test_ledger_costs_charge_each_request_once_and_an_unknown_charge_makes_spend
         Cost(
             assignment_id=off_gemm, charge_key="r", charge_kind="request", attribution="search", completeness="unknown"
         )
+
+
+# --- One outcome per assignment and policy (design/07-migration.md, the seven cases of 00-contract.md) ---------------
+
+CASES = "abcdefg"
+#: One condition and one task per contract case.
+CASE_PLAN: dict[str, object] = {
+    "conditions": [PLAN["conditions"][0]],  # type: ignore[index]
+    "tasks": [{"task": case, "task_hash": f"t-{case}"} for case in CASES],
+}
+REQUEST = policy_outcomes.OutcomeRequest(
+    policies=("delivery", "validation"), gate_policy_revision="p1", non_delivery_reasons=("timeout", "no_submit")
+)
+
+
+def chosen(assignment: str, policy: str, bundle: str = "", absent: str = "") -> Choice:
+    return Choice(
+        assignment_id=assignment,
+        policy_id=policy,
+        policy_version="v1",
+        event_id=f"e-{bundle}" if bundle else "",
+        bundle_id=bundle,
+        absence_reason=absent,
+        lock_ms=5,
+    )
+
+
+def reserve(assignment: assignments.Assignment, draw_set: str) -> DrawSet:
+    return DrawSet(
+        draw_set_id=draw_set,
+        purpose="final",
+        block_id=assignment.block_id,
+        task=assignment.task,
+        task_revision="1",
+        generator_hash="g",
+        key_id="k",
+        manifest_digest="m",
+    )
+
+
+def fault(assignment: str) -> Capture:
+    return Capture(
+        assignment_id=assignment,
+        event_id="lost",
+        seq=1,
+        job=1,
+        label="l",
+        attempt=1,
+        boundary="turn",
+        status="observer_fault",
+    )
+
+
+def seven_cases(db: pathlib.Path) -> dict[str, str]:
+    """The seven contract cases, case f before its unresolved selector is added; case -> assignment id."""
+    assignments.persist(db, plan(**CASE_PLAN))
+    planned = {row.task: row for row in assignments.expand(plan(**CASE_PLAN))}
+    case = {name: row.assignment_id for name, row in planned.items()}
+    for name in "abcdef":
+        launch(db, "pilot-on", name, 1, **recorded())
+    write(db, *(reserve(row, f"d-{name}") for name, row in planned.items()))
+    for name, delivered, selected in (("a", "B", "A"), ("b", "B", "A"), ("d", "A", "A")):
+        write(db, chosen(case[name], "delivery", delivered), chosen(case[name], "validation", selected))
+    write(
+        db,
+        chosen(case["c"], "delivery", absent="no_submit"),
+        chosen(case["c"], "validation", "C"),
+        chosen(case["e"], "delivery", absent="timeout"),
+        chosen(case["e"], "validation", absent="timeout"),
+        chosen(case["f"], "delivery", "V"),
+        fault(case["f"]),
+    )
+    for name, bundle, decision in (
+        ("a", "A", "validated"),
+        ("a", "B", "failed"),
+        ("b", "A", "failed"),
+        ("b", "B", "validated"),
+        ("c", "C", "validated"),
+        ("d", "A", "validated"),
+        ("f", "V", "validated"),
+    ):
+        final_replay(db, case[name], bundle, "b1", decision, draw_set=f"d-{name}")
+    return case
+
+
+def outcomes_of(
+    db: pathlib.Path, request: policy_outcomes.OutcomeRequest = REQUEST
+) -> dict[tuple[str, str], policy_outcomes.PolicyOutcome]:
+    with results_db.reading(db) as conn:
+        found = policy_outcomes.outcomes(conn, request).outcomes
+    return {(row.assignment_id, row.policy_id): row for row in found}
+
+
+def test_the_seven_contract_cases_give_every_assignment_an_outcome_under_every_policy(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    case = seven_cases(db)
+    write(db, chosen(case["f"], "validation", "W"))
+
+    found = outcomes_of(db)
+
+    success = {name: (found[case[name], "delivery"].success, found[case[name], "validation"].success) for name in CASES}
+    assert success == {
+        "a": (False, True),
+        "b": (True, False),
+        "c": (False, True),
+        "d": (True, True),
+        "e": (False, False),
+        "f": (True, None),
+        "g": (None, None),
+    }
+    assert len(found) == 14
+    reason = policy_outcomes.OutcomeReason
+    assert found[case["e"], "validation"].reason == reason.NO_DELIVERY
+    assert found[case["f"], "validation"].reason == reason.NO_REQUESTED_GRADE
+    assert found[case["g"], "delivery"].reason == reason.NOT_STARTED
+    shared = found[case["d"], "delivery"].measurements
+    assert len(shared) == 1 and shared == found[case["d"], "validation"].measurements
+    link = shared[0].grade
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        linked = conn.execute(
+            "SELECT COUNT(*) FROM grades g JOIN replays r ON r.grade_id = g.id "
+            "WHERE r.replay_id = ? AND g.run_uid = ? AND g.kernel = ? AND g.ts_ms = ? AND g.kind = ?",
+            (shared[0].replay_id, link.run_uid, link.kernel, link.ts_ms, link.kind),
+        ).fetchone()
+    assert linked == (1,) and (link.label, link.kind) == (REPLAY_LABEL, "regrade")
+    assert shared[0].reference.baseline == "c" and shared[0].reference.baseline_ns is None
+
+
+def test_an_unresolved_selector_leaves_the_verified_delivery_and_the_spend_unchanged(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    case = seven_cases(db)
+    delivery = outcomes_of(db)[case["f"], "delivery"]
+    before = row_of(ledger_of(db), case["f"])
+
+    write(db, chosen(case["f"], "validation", "W"))
+    after = row_of(ledger_of(db), case["f"])
+
+    assert before.strict and not after.strict, "the all-choices flag keeps its meaning"
+    assert after.spend == before.spend
+    assert outcomes_of(db)[case["f"], "delivery"] == delivery and delivery.success is True
+
+
+def test_a_grade_of_another_draw_or_gate_revision_never_fills_the_requested_one(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    case = seven_cases(db)
+    write(db, chosen(case["f"], "validation", "W"))
+    final_replay(db, case["f"], "W", "b1", draw_set="d-other")
+    final_replay(db, case["f"], "W", "b1", draw_set="d-f", revision="p0")
+
+    missing = outcomes_of(db)[case["f"], "validation"]
+    final_replay(db, case["f"], "W", "b1", "failed", draw_set="d-f")
+    measured = outcomes_of(db)[case["f"], "validation"]
+    final_replay(db, case["f"], "W", "b2", draw_set="d-f")
+    conflicting = outcomes_of(db)[case["f"], "validation"]
+
+    assert (missing.success, missing.measurements) == (None, ())
+    assert (measured.success, len(measured.measurements)) == (False, 1), "the other draws disagree and are not read"
+    assert conflicting.success is None and conflicting.reason == policy_outcomes.OutcomeReason.CONFLICTING_GRADES
+    assert len(outcomes_of(db)) == 14, "timing blocks add measurements, never rows"
+
+
+def test_an_absence_is_a_known_failure_only_with_a_listed_reason_and_a_whole_record(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    case = seven_cases(db)
+    write(
+        db,
+        chosen(case["f"], "validation", absent="no_submit"),  # the recorder lost an event
+        chosen(case["g"], "delivery", absent="timeout"),  # never launched
+        chosen(case["a"], "rerank", absent="selector_crashed"),
+    )
+
+    found = outcomes_of(db, REQUEST.model_copy(update={"policies": ("delivery", "validation", "rerank")}))
+
+    for key in ((case["f"], "validation"), (case["g"], "delivery"), (case["a"], "rerank")):
+        assert found[key].success is None and found[key].reason == policy_outcomes.OutcomeReason.ABSENCE_UNCONFIRMED
+    assert len(found) == 21 and found[case["b"], "rerank"].reason == policy_outcomes.OutcomeReason.NO_CHOICE
+
+
+def test_the_ledger_command_writes_the_requested_outcomes(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    seven_cases(db)
+    request = tmp_path / "request.yaml"
+    request.write_text(yaml.safe_dump(REQUEST.model_dump(mode="json")), encoding="utf-8")
+    out = tmp_path / "outcomes.json"
+
+    code = migrate.main(
+        ["ledger", str(db), "--out", str(tmp_path / "ledger.json"), "--outcomes", str(request), str(out)]
+    )
+
+    exported = json.loads(out.read_text(encoding="utf-8"))
+    assert code == 0 and len(exported["outcomes"]) == 14
+    assert [(item["policy_id"], item["planned"]) for item in exported["counts"]] == [("delivery", 7), ("validation", 7)]
 
 
 # --- Strict admission beside the legacy pool ------------------------------------------------------------------------
