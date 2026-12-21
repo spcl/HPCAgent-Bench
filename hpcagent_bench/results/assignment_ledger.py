@@ -31,6 +31,8 @@ __all__ = [
     "FIELD_MAP",
     "AssignmentRow",
     "CapUsage",
+    "CaptureHistory",
+    "CaptureHistory",
     "ChoiceOutcome",
     "ClockSegment",
     "Exclusion",
@@ -257,6 +259,15 @@ FIELD_MAP: tuple[FieldMapEntry, ...] = tuple(
             "never part of search_ms",
             "study tables",
         ),
+        (
+            "captures.turn_bundles",
+            "captures",
+            "count(distinct bundle_id) where boundary = turn",
+            "bundles",
+            "a lower bound unless captures.complete",
+            "a cutoff folder and an observer fault count in no turn",
+            "study tables",
+        ),
     )
 )
 
@@ -385,6 +396,21 @@ class SearchClock(Strict):
     final_grade_ms: float | None
 
 
+class CaptureHistory(Strict):
+    """The candidates captured over an assignment's launches (``captures``): its completed turns, the distinct bundles
+    among them, its explicit submissions, its cutoff folders (a diagnostic, in no turn count) and its observer faults.
+    ``complete`` only when every launch left captures and none of them a fault, so no turns then means the agent
+    wrote nothing; ``reasons`` names what is missing."""
+
+    turns: int
+    turn_bundles: int
+    submits: int
+    cutoffs: int
+    faults: int
+    complete: bool
+    reasons: tuple[str, ...]
+
+
 class ChoiceOutcome(Strict):
     """A locked choice and the decision of the final replays of its bundle."""
 
@@ -414,6 +440,7 @@ class AssignmentRow(Strict):
     spend: Spend
     observed: ObservedSpend
     clock: SearchClock
+    captures: CaptureHistory
     choices: tuple[ChoiceOutcome, ...]
     measurements: int
     strict: bool
@@ -790,6 +817,27 @@ def search_clock(
     )
 
 
+def capture_history(
+    captures: Sequence[Mapping[str, object]], launches: Sequence[Mapping[str, object]]
+) -> CaptureHistory:
+    """The captures of an assignment that ran ``launches``."""
+    sound = [row for row in captures if row["status"] != "observer_fault"]
+    turns = [row for row in sound if row["boundary"] == "turn"]
+    captured = {(row["job"], row["label"]) for row in captures}
+    missing = [f"launch {row['job']}/{row['label']} left no captures" for row in launches]
+    reasons = [text for text, row in zip(missing, launches, strict=True) if (row["job"], row["label"]) not in captured]
+    reasons += [str(row["reason"]) for row in captures if row["status"] == "observer_fault"]
+    return CaptureHistory(
+        turns=len(turns),
+        turn_bundles=len({row["bundle_id"] for row in turns if row["bundle_id"]}),
+        submits=sum(row["boundary"] == "submit" for row in sound),
+        cutoffs=sum(row["boundary"] == "cutoff" for row in sound),
+        faults=len(captures) - len(sound),
+        complete=bool(launches) and not reasons,
+        reasons=tuple(sorted(set(reasons))),
+    )
+
+
 def choice_outcome(choice: Mapping[str, object], replays: Sequence[Mapping[str, object]]) -> ChoiceOutcome:
     """``choice`` and the decisions of the final replays of its bundle (one decision when they all agree)."""
     bundle = str(choice["bundle_id"])
@@ -918,6 +966,7 @@ def extract(conn: sqlite3.Connection) -> Ledger:
                     costs,
                     any(episode["returncode"] is None for episode in own),
                 ),
+                captures=capture_history(grouped["captures"].get(assignment, []), own),
                 choices=outcomes,
                 measurements=len(grouped["replays"].get(assignment, [])),
                 strict=bool(own) and not unsettled,
