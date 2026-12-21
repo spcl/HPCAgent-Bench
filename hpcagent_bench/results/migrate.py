@@ -44,6 +44,7 @@ import pathlib
 import re
 import shutil
 import sqlite3
+import stat
 import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import IO, Any
@@ -688,7 +689,10 @@ def migrate_one(source: pathlib.Path, target: pathlib.Path, kind: str) -> str:
                 migrate_env(source.read_text(encoding="utf-8"), source.name.startswith(".env.")), encoding="utf-8"
             )
         case _:
-            shutil.copytree(source, target, dirs_exist_ok=True)
+            # copyfile and the chmod below: a sealed input's read-only modes must not reach the copy slimmed here.
+            shutil.copytree(source, target, copy_function=shutil.copyfile, dirs_exist_ok=True)
+            for folder, _, _ in target.walk():
+                folder.chmod(folder.stat().st_mode | stat.S_IWUSR)
             slim_episode(target)
             target = target / EPISODE_JSON
     return file_sha256(target)
