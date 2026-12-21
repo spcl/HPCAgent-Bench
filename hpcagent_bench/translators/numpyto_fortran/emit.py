@@ -144,6 +144,7 @@ __all__ = [
     "libm_interface",
     "logical_locals_",
     "merge_used_procedures",
+    "mod_int_helper",
     "nan_minmax_helper",
     "peel_int_casts",
     "pinned_const_decls",
@@ -451,14 +452,37 @@ def sign_helper(rk: str) -> str:
 
 
 def floordiv_int_helper(ik: str) -> str:
-    """Contained integer ``//``: Fortran / truncates toward zero, numpy floors toward -inf."""
+    """Contained integer ``//``: Fortran / truncates toward zero, numpy floors toward -inf. Division by zero is 0 and
+    ``-huge - 1 // -1`` wraps, as in numpy; Fortran traps (SIGFPE) on both."""
     return f"""\
 
     elemental function npb_floordiv_i(a, b) result(r)
         integer({ik}), intent(in) :: a, b
         integer({ik}) :: r
-        r = a / b - merge(1_{ik}, 0_{ik}, (mod(a, b) /= 0_{ik}) .and. ((a < 0_{ik}) .neqv. (b < 0_{ik})))
+        if (b == 0_{ik}) then
+            r = 0_{ik}
+        else if (b == -1_{ik}) then
+            r = merge(a, -a, a == -huge(a) - 1_{ik})
+        else
+            r = a / b - merge(1_{ik}, 0_{ik}, (mod(a, b) /= 0_{ik}) .and. ((a < 0_{ik}) .neqv. (b < 0_{ik})))
+        end if
     end function npb_floordiv_i
+"""
+
+
+def mod_int_helper(ik: str) -> str:
+    """Contained integer ``%``: the sign of the divisor, and 0 for a divisor of 0 or -1 (numpy), where Fortran traps."""
+    return f"""\
+
+    elemental function npb_mod_i(a, b) result(r)
+        integer({ik}), intent(in) :: a, b
+        integer({ik}) :: r
+        if (b == 0_{ik} .or. b == -1_{ik}) then
+            r = 0_{ik}
+        else
+            r = modulo(a, b)
+        end if
+    end function npb_mod_i
 """
 
 
@@ -1027,6 +1051,7 @@ class FortranBodyEmitter(BaseEmitter):
         "_size1_arrays",
         "_used_fftw",
         "_used_floordiv_int",
+        "_used_mod_int",
         "_used_floordiv_real",
         "_used_gemm",
         "_used_ieee",
@@ -1232,6 +1257,7 @@ class FortranBodyEmitter(BaseEmitter):
         # Same again for ``//``: the integer form names each operand three times and the float form twice, so a chain
         # (conv index decomposition is ``i // (H*W) // C``) grows as 3**depth.
         self._used_floordiv_int: set[str] = set()
+        self._used_mod_int: set[str] = set()
         self._used_floordiv_real = False
         # Whether the body references IEEE infinity/NaN, which Fortran expresses via ieee_value -- gates a `use,
         # intrinsic :: ieee_arithmetic` in the preamble.
@@ -1826,6 +1852,10 @@ class FortranBodyEmitter(BaseEmitter):
             # Python/numpy % takes the sign of the divisor; Fortran MOD takes the dividend's, MODULO the divisor's --
             # use MODULO, kind-matched like the bitwise pairs since it requires same-kind args.
             left, right = self.emit_bitwise_pair(node.left, node.right)
+            if self.expr_is_integer(node.left) and self.expr_is_integer(node.right):
+                ik = self.int_kind_selector()
+                self._used_mod_int.add(ik)
+                return f"npb_mod_i(INT({left}, {ik}), INT({right}, {ik}))"
             return f"MODULO({left}, {right})"
         return f"({self.as_numeric_operand(node.left)} {op} {self.as_numeric_operand(node.right)})"
 
@@ -2085,9 +2115,7 @@ class FortranBodyEmitter(BaseEmitter):
         else:
             uv = const_int(e.upper)
             if uv is None:
-                # numpy clamps a bound past the end; the kinds are spelled out because ``min`` takes one kind.
-                ik = fortran_type("int64").partition("(")[2].rstrip(")")
-                hi = f"min(int({self.emit_expr(e.upper)}, {ik}), int({dim}, {ik}))"
+                hi = self.symbolic_bound(e.upper, dim)
             elif uv < 0:
                 hi = f"{dim} + ({uv})"
             else:
@@ -2096,13 +2124,20 @@ class FortranBodyEmitter(BaseEmitter):
             return f"{lo}:{hi}"
         return f"{lo}:{hi}:{self.emit_expr(e.step)}"
 
+    def symbolic_bound(self, bound: ast.expr, dim: str) -> str:
+        """A run-time slice bound as numpy reads it: a negative value counts from the end (``dim + bound``), a larger
+        one than the axis is clamped to ``dim``. The kinds are spelled out because ``min`` and ``merge`` take one."""
+        ik = fortran_type("int64").partition("(")[2].rstrip(")")
+        value, extent = f"int({self.emit_expr(bound)}, {ik})", f"int({dim}, {ik})"
+        return f"merge({extent} + {value}, min({value}, {extent}), {value} < 0_{ik})"
+
     def section_start(self, lower: ast.expr | None, dim: str, default: str) -> str:
         """A slice's 1-based start: ``default`` when omitted, else lower + 1 (a negative constant wraps: dim + K + 1)."""
         if lower is None:
             return default
         lv = const_int(lower)
         if lv is None:
-            return f"({self.emit_expr(lower)}) + 1"
+            return f"{self.symbolic_bound(lower, dim)} + 1"
         return str(lv + 1) if lv >= 0 else f"{dim} + ({lv}) + 1"
 
     def promoted_element_read(self, access: str, base_name: str) -> str:
@@ -3447,6 +3482,8 @@ def contained_procedures(kir: KernelIR, body_emitter: "FortranBodyEmitter", help
         contained += sign_helper(body_emitter._rk)
     for ik in sorted(body_emitter._used_floordiv_int):
         contained += floordiv_int_helper(ik)
+    for ik in sorted(body_emitter._used_mod_int):
+        contained += mod_int_helper(ik)
     if body_emitter._used_floordiv_real:
         contained += floordiv_real_helper(double_kind())
     for ftype in sorted(body_emitter._used_gemm):
@@ -3964,6 +4001,7 @@ def merge_used_procedures(parent: "FortranBodyEmitter", be: "FortranBodyEmitter"
     parent._used_fftw |= be._used_fftw
     parent._used_nan_minmax |= be._used_nan_minmax
     parent._used_floordiv_int |= be._used_floordiv_int
+    parent._used_mod_int |= be._used_mod_int
     parent._used_round_even |= be._used_round_even
     parent._used_sign |= be._used_sign
     parent._used_floordiv_real |= be._used_floordiv_real

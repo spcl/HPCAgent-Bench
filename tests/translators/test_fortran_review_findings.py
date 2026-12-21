@@ -51,3 +51,34 @@ def test_fortran_symbolic_section_bound_is_clamped(tmp_path: pathlib.Path) -> No
     a, out = np.arange(1.0, N + 1), np.zeros(N)
     run_fortran(src, tmp_path, [a, out])
     assert out[0] == a.sum()
+
+
+# Reproducer: integer ``//`` and ``%`` by zero (and ``// -1``) trapped with SIGFPE in the Fortran helpers; numpy gives 0
+def test_fortran_integer_division_by_zero_is_zero(tmp_path: pathlib.Path) -> None:
+    body = (
+        "import numpy as np\ndef k(out):\n    zero = N - N\n    minus_one = zero - N // N\n"
+        "    out[0] = N // zero\n    out[1] = N % zero\n    out[2] = N // minus_one\n    out[3] = N % minus_one\n"
+        "    out[4] = (zero - N) // 3\n    out[5] = (zero - N) % 3\n"
+    )
+    src = emit_fortran(kernel_ir(tmp_path, body, {"out": "(6,)"}, ["out"]), fn_name="k")
+    assert "npb_mod_i" in src and "npb_floordiv_i" in src
+    out = np.zeros(6)
+    run_fortran(src, tmp_path, [out])
+    np.testing.assert_array_equal(out, [0, 0, -N, 0, -3, 1])
+
+
+# Reproducer: ``a[:k]`` and ``a[k:]`` with a run-time ``k`` of -3 were emitted as ``1:k`` and ``k + 1:``, an empty
+# section where numpy counts from the end
+@pytest.mark.parametrize(("section", "want"), [("a[:kk]", slice(0, N - 3)), ("a[kk:]", slice(N - 3, N))])
+def test_fortran_negative_symbolic_section_bound_counts_from_the_end(
+    section: str, want: slice, tmp_path: pathlib.Path
+) -> None:
+    kir = kernel_ir(
+        tmp_path, "import numpy as np\ndef k(a, out):\n    out[0] = 0.0\n", {"a": "(N,)", "out": "(N,)"}, ["out"]
+    )
+    kir.tree.body.append(ast.parse("kk = N - N - 3").body[0])
+    upper = "N - 3" if section.startswith("a[:") else "3"
+    kir.tree.body.append(ast.parse(f"out[0:{upper}] = {section}").body[0])
+    a, out = np.arange(1.0, N + 1), np.zeros(N)
+    run_fortran(emit_fortran(kir, fn_name="k"), tmp_path, [a, out])
+    np.testing.assert_array_equal(out[: want.stop - want.start], a[want])
