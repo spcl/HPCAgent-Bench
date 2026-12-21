@@ -89,3 +89,11 @@ def test_the_cli_reads_scontrol_and_prints_walltime_and_begin(
     assert [one.name for one in reservations.read()] == ["cscs", "maintenance", "mine", "other-partition"]
     assert reservations.fit(hours(6), hours(6), "mi300", "someone", []).seconds == hours(6)
     assert reservations.seconds_of("1-02:00:00") == hours(26) and reservations.clock_of(hours(6)) == "06:00:00"
+
+
+# Reproducer: a failing scontrol read as "no reservations", so fit() planned a job into a maintenance window.
+def test_a_failing_scontrol_stops_the_plan(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bash_stub(tmp_path / "bin", "scontrol", "echo 'slurm_load_reservations error: Socket timed out' >&2; exit 1")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    with pytest.raises(SystemExit, match="Socket timed out"):
+        reservations.read()

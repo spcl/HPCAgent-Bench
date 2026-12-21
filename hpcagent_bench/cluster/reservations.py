@@ -81,7 +81,8 @@ def parse(text: str) -> list[Reservation]:
 
 
 def read() -> list[Reservation]:
-    """The cluster's reservations; none when ``scontrol`` is absent or fails (no Slurm, nothing to avoid)."""
+    """The cluster's reservations; none when ``scontrol`` is absent (no Slurm, nothing to avoid). A failing
+    ``scontrol`` raises: planning around reservations it could not read would submit into one."""
     try:
         shown = subprocess.run(
             ["scontrol", "--oneliner", "show", "reservation"],
@@ -92,7 +93,9 @@ def read() -> list[Reservation]:
         )
     except FileNotFoundError:
         return []
-    return parse(shown.stdout) if shown.returncode == 0 else []
+    if shown.returncode != 0:
+        raise SystemExit(f"scontrol show reservation failed ({shown.returncode}): {shown.stderr.strip()}")
+    return parse(shown.stdout)
 
 
 def blocking(
