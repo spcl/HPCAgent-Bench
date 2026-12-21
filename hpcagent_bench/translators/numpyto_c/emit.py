@@ -655,7 +655,7 @@ class CBodyEmitter(BaseEmitter):
         if not self.parallel or sign is None or self.parallel_active or parallelism.is_timestep_loop(node):
             return ""
         arrays = set(self.kir.zeros_locals) | {a.name for a in self.kir.arrays}
-        red = parallelism.loop_reduction(node)
+        red = parallelism.loop_reduction(node, self.kir.tree)
         if red is not None:
             op, acc = red
             private = self.omp_private_clause(node, arrays, acc)
@@ -2526,7 +2526,17 @@ C_HEADER = (
     "static inline NPB_HD int64_t __npb_floordiv_i(int64_t a, int64_t b) {\n"
     "    return a / b - ((a % b != 0) && ((a < 0) ^ (b < 0)));\n"
     "}\n"
-    "static inline NPB_HD double __npb_floordiv_f(double a, double b) { return floor(a / b); }\n"
+    "/* Float ``//`` is numpy's ``npy_divmod``, not ``floor(a / b)``: the quotient is formed from the\n"
+    " * fmod remainder and snapped to the nearest integer, so ``1.0 // 0.1`` is 9.0 as in numpy. */\n"
+    "static inline NPB_HD double __npb_floordiv_f(double a, double b) {\n"
+    "    if (b == 0.0) return a / b;\n"
+    "    double m = fmod(a, b);\n"
+    "    double div = (a - m) / b;\n"
+    "    if (m != 0.0 && ((b < 0.0) != (m < 0.0))) div -= 1.0;\n"
+    "    if (div == 0.0) return copysign(0.0, a / b);\n"
+    "    double fl = floor(div);\n"
+    "    return div - fl > 0.5 ? fl + 1.0 : fl;\n"
+    "}\n"
     "/* Unsigned operands need their own form: floor == truncate for them, and routing\n"
     " * them through the SIGNED helper reinterprets any value above INT64_MAX as\n"
     " * negative ((2**63 + 5) // 2 came back negative). */\n"
@@ -2749,12 +2759,21 @@ CPP_ARITH = (
     " * INTEGRAL/floating split is decided by the operand TYPE here rather than\n"
     " * inferred from the source AST -- guessing it wrong emitted a no-op floor\n"
     " * over an already-truncated integer quotient. */\n"
+    "inline NPB_HD double npb_floordiv_real(double a, double b) {\n"
+    "    if (b == 0.0) return a / b;\n"
+    "    double m = std::fmod(a, b);\n"
+    "    double div = (a - m) / b;\n"
+    "    if (m != 0.0 && ((b < 0.0) != (m < 0.0))) div -= 1.0;\n"
+    "    if (div == 0.0) return std::copysign(0.0, a / b);\n"
+    "    double fl = std::floor(div);\n"
+    "    return div - fl > 0.5 ? fl + 1.0 : fl;\n"
+    "}\n"
     "template <class A, class B>\n"
     "constexpr NPB_HD auto int_floor(A a, B b) {\n"
     "    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {\n"
     "        return a / b - ((a % b != 0) && ((a < 0) ^ (b < 0)));\n"
     "    } else {\n"
-    "        return std::floor(static_cast<double>(a) / static_cast<double>(b));\n"
+    "        return npb_floordiv_real(static_cast<double>(a), static_cast<double>(b));\n"
     "    }\n"
     "}\n"
     "/* Ceil-division counterpart (toward +inf), exact for both signs -- unlike\n"

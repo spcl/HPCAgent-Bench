@@ -1279,7 +1279,7 @@ class FortranBodyEmitter(BaseEmitter):
         omp_prefix = ""
         if self.parallel and not self.parallel_active and not parallelism.is_timestep_loop(node):
             arrays = set(self.kir.zeros_locals) | {a.name for a in self.kir.arrays}
-            red = parallelism.loop_reduction(node)
+            red = parallelism.loop_reduction(node, self.kir.tree)
             if red is not None:
                 op, acc = red
                 private = self.omp_private_clause(node, arrays, acc)

@@ -1119,20 +1119,23 @@ def broadcast_children(children: Sequence[ast.expr], shape_table: ShapeTable) ->
 
 
 def resolve_negative(node: ast.expr, axis_len: ast.expr | None) -> ast.expr | None:
-    """Resolve a slice bound: negative int -> ``axis_len - K``."""
+    """Resolve a slice bound: negative int (a ``Constant`` or the ``UnaryOp(USub)`` the parser makes of ``-K``)
+    -> ``axis_len - K``, or ``None`` when the axis length is unknown."""
+    neg: int | None = None
     if isinstance(node, ast.Constant) and isinstance(node.value, int) and node.value < 0:
-        if axis_len is None:
-            return None
-        return ast.BinOp(left=axis_len, op=ast.Sub(), right=const_(-node.value))
-    if (
+        neg = -node.value
+    elif (
         isinstance(node, ast.UnaryOp)
         and isinstance(node.op, ast.USub)
         and isinstance(node.operand, ast.Constant)
         and isinstance(node.operand.value, int)
-        and axis_len is not None
     ):
-        return ast.BinOp(left=axis_len, op=ast.Sub(), right=const_(node.operand.value))
-    return node
+        neg = node.operand.value
+    if neg is None:
+        return node
+    if axis_len is None:
+        return None
+    return ast.BinOp(left=axis_len, op=ast.Sub(), right=const_(neg))
 
 
 def sliced_index_rank(axes: Sequence[ast.expr]) -> int | None:

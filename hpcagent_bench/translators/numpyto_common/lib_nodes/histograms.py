@@ -80,26 +80,34 @@ def expand_histogram(
         raise NotImplementedError("np.histogram: density= is not lowered")
     a = first_name(args)
     if len(args) < 2 or a is None:
-        raise NotImplementedError("np.histogram needs (a, bins[, lo, hi])")
+        raise NotImplementedError("np.histogram needs (a, bins[, range])")
     bins = args[1]
     a_shape = shape_table.get(a.id)
     if not a_shape or len(a_shape) != 1:
         raise NotImplementedError("np.histogram: only 1-D input")
     n = a_shape[0]
     n_ast = const_or_name(n)
-    # ``range`` keyword (numpy: a 2-tuple) or positional lo / hi.
+    # numpy's signature is ``histogram(a, bins, range, density, weights)``: the third positional is ``range``.
+    if len(args) > 3:
+        raise NotImplementedError("np.histogram: only (a, bins, range) are lowered positionally")
+    for kw in ctx.keywords:
+        if kw.arg not in ("range", "weights"):
+            raise NotImplementedError(f"np.histogram: {kw.arg}= is not lowered")
     lo: ast.expr | None = None
     hi: ast.expr | None = None
-    if len(args) >= 4:
-        lo, hi = args[2], args[3]
-    for kw in ctx.keywords:
-        if kw.arg == "range" and isinstance(kw.value, ast.Tuple) and len(kw.value.elts) == 2:
-            lo, hi = kw.value.elts[0], kw.value.elts[1]
-    # ``weights`` keyword.
+    range_arg = kwarg_or_pos(args, ctx.keywords, 2, "range")
+    if isinstance(range_arg, (ast.Tuple, ast.List)) and len(range_arg.elts) == 2:
+        lo, hi = range_arg.elts
+    elif not (range_arg is None or (isinstance(range_arg, ast.Constant) and range_arg.value is None)):
+        raise NotImplementedError("np.histogram: range must be a literal (lo, hi) pair")
     weights: ast.Name | None = None
     for kw in ctx.keywords:
-        if kw.arg == "weights" and isinstance(kw.value, ast.Name):
+        if kw.arg != "weights":
+            continue
+        if isinstance(kw.value, ast.Name):
             weights = kw.value
+        elif not (isinstance(kw.value, ast.Constant) and kw.value.value is None):
+            raise NotImplementedError("np.histogram: weights must be a bare array name")
     out: list[ast.stmt] = []
     # When range is unspecified, compute a.min() / a.max() inline.
     if lo is None or hi is None:

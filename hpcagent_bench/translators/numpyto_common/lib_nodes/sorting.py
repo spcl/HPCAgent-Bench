@@ -20,6 +20,7 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
 from hpcagent_bench.translators.numpyto_common.lib_nodes.scalarize import scalarize_at_iters
 
 __all__ = [
+    "MEDIAN_TEMP",
     "SORT_LIBRARY_MARKER",
     "expand_argsort",
     "expand_median",
@@ -27,6 +28,10 @@ __all__ = [
     "expand_sort",
     "make_sort_routine",
 ]
+
+#: Per-call suffix counter for the ``median`` scratch copy: one fixed name would give two medians of different
+#: sizes one buffer. Reset per translation unit by :func:`linalg.reset_temp_counters`.
+MEDIAN_TEMP = [0]
 
 #: Pseudo-call a ``sort_library`` target renders as a last-axis row sort (qsort/std::sort/
 #: Fortran qsort): ascending with NaN last; ``argsort_flag`` 1 writes each row's int64
@@ -88,7 +93,7 @@ def expand_median(
     """``np.median(a)`` (full, flattened) -> copy + insertion-sort + pick the
     middle element (mean of the two middles for an even count).
 
-    A scratch buffer ``__md_buf`` of the operand's total size holds the sorted
+    A scratch buffer ``__md_buf<k>`` of the operand's total size holds the sorted
     copy so the input is not mutated."""
     a = first_name(args)
     if a is None:
@@ -102,7 +107,8 @@ def expand_median(
     if shape is None:
         raise NotImplementedError("np.median: operand shape unknown")
     total = shape[0] if len(shape) == 1 else "(" + ") * (".join(shape) + ")"
-    buf = "__md_buf"
+    buf = f"__md_buf{MEDIAN_TEMP[0]}"
+    MEDIAN_TEMP[0] += 1
     ctx.fresh_local_allocs[buf] = (total,)
     n_node = const_or_name(total)
     # Flat copy a -> buf.

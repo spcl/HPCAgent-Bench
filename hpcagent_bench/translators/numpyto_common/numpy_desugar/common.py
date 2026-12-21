@@ -20,7 +20,6 @@ __all__ = [
     "RewritePass",
     "as_stmts",
     "eigh_alias_names",
-    "eigh_call_ab",
     "eigh_call_kind",
     "is_eigh_assign_target",
     "name_store_counts",
@@ -149,14 +148,6 @@ def eigh_call_kind(
     a = node.args[0]
     b = None if kind == "eigvalsh" else (node.args[1] if len(node.args) > 1 else kw.get("b"))
     return kind, a, b, kw
-
-
-def eigh_call_ab(
-    node: ast.expr, alias_names: set
-) -> tuple[ast.expr, ast.expr | None, dict[str | None, ast.expr]] | None:
-    """:func:`eigh_call_kind` without the kind: ``(a_node, b_node_or_None, kwargs)``, else None."""
-    hit = eigh_call_kind(node, alias_names)
-    return None if hit is None else hit[1:]
 
 
 def is_eigh_assign_target(node: ast.AST, alias_names: set) -> bool:

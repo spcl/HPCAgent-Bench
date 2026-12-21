@@ -194,6 +194,19 @@ def bare_store_names(node: ast.AST) -> set[str]:
     return {n.id for n in walk_nodes(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
 
 
+def bound_after(stmts: Sequence[ast.stmt]) -> set[str]:
+    """Names ``stmts`` bind on EVERY path through them: a straight-line store, or a store in both arms of an
+    ``if``/``else`` (an ``elif`` chain closed by an ``else`` included). A one-armed ``if`` and a maybe-zero-trip
+    loop bind nothing for the code after them."""
+    bound: set[str] = set()
+    for stmt in stmts:
+        if isinstance(stmt, ast.If):
+            bound |= bound_after(stmt.body) & bound_after(stmt.orelse)
+        elif not isinstance(stmt, (ast.For, ast.While)):
+            bound |= bare_store_names(stmt)
+    return bound
+
+
 def reads_before_write(stmts: Sequence[ast.stmt], scalars: set[str], defined: set[str]) -> bool:
     """True if some scalar in ``scalars`` is read before written in execution order over ``stmts``.
     ``defined`` is bound on entry; a definition inside an if branch or maybe-zero-trip loop does
@@ -214,6 +227,7 @@ def reads_before_write(stmts: Sequence[ast.stmt], scalars: set[str], defined: se
                 stmt.orelse, scalars, set(defined)
             ):
                 return True
+            defined |= bound_after(stmt.body) & bound_after(stmt.orelse)
         else:
             if any(nm in scalars and nm not in defined for nm in load_names(stmt)):
                 return True
@@ -221,24 +235,26 @@ def reads_before_write(stmts: Sequence[ast.stmt], scalars: set[str], defined: se
     return False
 
 
-def has_carried_scalar(node: ast.For) -> bool:
+def has_carried_scalar(node: ast.For, acc: str | None = None) -> bool:
     """True if the loop body reads a body-assigned scalar before it writes it -- a
     loop-carried scalar (a lag/shift like ``b[i] = s; s = a[i]``) that a parallel
-    schedule races on. The loop index is pre-bound (defined every iteration)."""
-    scalars = bare_store_names(ast.Module(body=list(node.body), type_ignores=[]))
+    schedule races on. The loop index is pre-bound (defined every iteration). ``acc`` is
+    the loop's reduction accumulator, whose carried value the reduction clause handles."""
+    scalars = bare_store_names(ast.Module(body=list(node.body), type_ignores=[])) - {acc}
     return reads_before_write(node.body, scalars, {loop_index(node)})
 
 
-def assigns_a_live_out_scalar(node: ast.For) -> bool:
+def assigns_a_live_out_scalar(node: ast.For, acc: str | None = None) -> bool:
     """True if the body assigns a bare scalar it never reads back (must be read after the loop, so
-    a parallel schedule would keep an arbitrary thread's value). Loop targets are excluded.
+    a parallel schedule would keep an arbitrary thread's value). Loop targets and the reduction
+    accumulator ``acc`` are excluded.
     """
     body = ast.Module(body=list(node.body), type_ignores=[])
     iterators = {node.target.id} if isinstance(node.target, ast.Name) else bare_store_names(node.target)
     for n in walk_nodes(body):
         if isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
             iterators |= bare_store_names(n.target)
-    return bool(bare_store_names(body) - iterators - load_names(body))
+    return bool(bare_store_names(body) - iterators - load_names(body) - {acc})
 
 
 def body_scalars(node: ast.For) -> set[str]:
@@ -274,14 +290,14 @@ def enclosing_blocks(root: ast.AST, stmt: ast.stmt) -> list[tuple[list[ast.stmt]
     return None
 
 
-def scalars_live_after(root: ast.AST, node: ast.For) -> set[str]:
-    """:func:`body_scalars` of ``node`` read after the loop before rebinding (rest of enclosing blocks
-    and next iterations of enclosing loops); nothing outside ``root`` is known.
+def scalars_live_after(root: ast.AST, node: ast.For, acc: str | None = None) -> set[str]:
+    """:func:`body_scalars` of ``node`` (less the reduction accumulator ``acc``) read after the loop before
+    rebinding (rest of enclosing blocks and next iterations of enclosing loops); nothing outside ``root`` is known.
     """
     after = statements_after(root, node)
     if after is None:
         return set()
-    return {name for name in body_scalars(node) if reads_before_write(after, {name}, set())}
+    return {name for name in body_scalars(node) - {acc} if reads_before_write(after, {name}, set())}
 
 
 def statements_after(root: ast.AST, node: ast.stmt) -> list[ast.stmt] | None:
@@ -397,9 +413,11 @@ def reads_acc(node: ast.AST, acc: str) -> bool:
     return isinstance(node, ast.Name) and node.id == acc
 
 
-def loop_reduction(node: ast.AST) -> tuple[str, str] | None:
+def loop_reduction(node: ast.AST, root: ast.AST | None = None) -> tuple[str, str] | None:
     """If ``node`` is a for loop whose only cross-iteration dependence is one scalar accumulator under
     +, *, max or min, return ``(op, acc_name)``; every array write must be iteration-independent.
+    The other body scalars get the checks :func:`loop_is_parallel_safe` runs: none may be carried across
+    iterations, assigned for a reader past the loop, or (with ``root``) read after it.
     """
     if not (isinstance(node, ast.For) and is_range_for(node)):
         return None
@@ -410,6 +428,10 @@ def loop_reduction(node: ast.AST) -> tuple[str, str] | None:
         return None  # 0 -> not a reduction; >1 -> too complex to clause soundly
     acc, op = next(iter(accs.items()))
     if accumulator_observed(body, acc) or accumulator_reset(body, acc):
+        return None
+    if has_carried_scalar(node, acc) or assigns_a_live_out_scalar(node, acc):
+        return None
+    if root is not None and scalars_live_after(root, node, acc):
         return None
     written = written_arrays(body)
     for n in walk_nodes(body):
@@ -498,7 +520,7 @@ def any_parallelizable_loop(tree: ast.AST) -> bool:
     iteration-independent or a recognized scalar reduction -- i.e. the parallel
     variant would emit at least one ``#pragma omp parallel for``."""
     return any(
-        not is_timestep_loop(n) and (loop_is_parallel_safe(n, tree) or loop_reduction(n) is not None)
+        not is_timestep_loop(n) and (loop_is_parallel_safe(n, tree) or loop_reduction(n, tree) is not None)
         for n in walk_nodes(tree)
         if isinstance(n, ast.For)
     )

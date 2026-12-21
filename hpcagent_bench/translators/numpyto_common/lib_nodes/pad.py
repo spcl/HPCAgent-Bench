@@ -49,9 +49,11 @@ def pad_src_base_and_lead(src_node: ast.expr) -> tuple[str, list[ast.expr]] | No
 def pad_mode_str(args: Sequence[ast.expr], kwargs: list[ast.keyword] | None) -> str:
     """The ``mode`` string of an ``np.pad`` call (default numpy ``constant``)."""
     m = kwarg_or_pos(args, kwargs or [], 2, "mode")
+    if m is None:
+        return "constant"
     if isinstance(m, ast.Constant) and isinstance(m.value, str):
         return m.value
-    return "constant"
+    raise NotImplementedError("np.pad: mode must be a string literal")
 
 
 def pad_fill(kwargs: list[ast.keyword] | None) -> ast.expr:

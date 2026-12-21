@@ -21,6 +21,7 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
 )
 from hpcagent_bench.translators.numpyto_common.lib_nodes.reductions import expand_axis_reduction
 from hpcagent_bench.translators.numpyto_common.lib_nodes.scalarize import scalarize_at_iters
+from hpcagent_bench.translators.numpyto_common.lib_nodes.sorting import MEDIAN_TEMP
 
 __all__ = [
     "LINALG_AW",
@@ -696,7 +697,7 @@ def gauss_jordan_nest(
     return range_for(f"{aw.prefix}_k", [n], k_body)
 
 
-#: Per-call suffix counter for the ``inv`` scratch working copy: a fixed name would alias
+#: Per-call suffix counter for the ``inv`` / ``det`` scratch working copies: a fixed name would alias
 #: across Sizes/LS3DF's multiple inversions of different sizes. Reset by :func:`reset_temp_counters`.
 LINALG_AW = [0]
 
@@ -708,6 +709,7 @@ def reset_temp_counters() -> None:
     OP_SPILL_TEMP[0] = 0
     EINSUM_TEMP[0] = 0
     LINALG_AW[0] = 0
+    MEDIAN_TEMP[0] = 0
 
 
 def expand_linalg_inv(
@@ -813,7 +815,7 @@ def expand_linalg_det(
     target: ast.Name, args: Sequence[ast.expr], shape_table: dict[str, tuple[str, ...]], ctx: ExpandContext
 ) -> list[ast.stmt]:
     """``s = np.linalg.det(A)``: LU factorisation with partial pivoting on scratch copy
-    ``__det_aw``; determinant from U's diagonal times ``(-1) ** swaps``. Requires a Name with
+    ``__det_aw<k>``; determinant from U's diagonal times ``(-1) ** swaps``. Requires a Name with
     known square 2-D shape.
     """
     a = first_name(args)
@@ -826,30 +828,30 @@ def expand_linalg_det(
         raise NotImplementedError("np.linalg.det: only 2-D square input supported")
     n = shape[0]
     n_ast = const_or_name(n)
+    aw_name = f"__det_aw{LINALG_AW[0]}"
+    LINALG_AW[0] += 1
     out: list[ast.stmt] = []
     # Publish the working buffer's shape + dtype + fresh-local alloc so the
-    # emit declares ``__det_aw`` as a flat 2-D buffer of A's element dtype
+    # emit declares ``__det_aw<k>`` as a flat 2-D buffer of A's element dtype
     # (same registration logic as ``expand_linalg_inv``).
-    shape_table["__det_aw"] = (n, n)
+    shape_table[aw_name] = (n, n)
     a_dt = None
     a_dt = ctx.local_dtypes.get(a.id)
     if a_dt is not None:
-        ctx.local_dtypes["__det_aw"] = a_dt
+        ctx.local_dtypes[aw_name] = a_dt
         for nm in ("__det_tmp", "__det_factor"):
             ctx.local_dtypes.setdefault(nm, a_dt)
         # The determinant of a complex matrix is complex; keep the
         # accumulator's dtype aligned with A's element dtype.
         ctx.local_dtypes.setdefault(target.id, a_dt)
-    ctx.fresh_local_allocs["__det_aw"] = (n, n)
-    aw = lambda r, c: ast.Subscript(
-        value=name_("__det_aw"), slice=ast.Tuple(elts=[r, c], ctx=ast.Load()), ctx=ast.Load()
-    )
+    ctx.fresh_local_allocs[aw_name] = (n, n)
+    aw = lambda r, c: ast.Subscript(value=name_(aw_name), slice=ast.Tuple(elts=[r, c], ctx=ast.Load()), ctx=ast.Load())
     aw_store = lambda r, c: ast.Subscript(
-        value=name_("__det_aw"), slice=ast.Tuple(elts=[r, c], ctx=ast.Load()), ctx=ast.Store()
+        value=name_(aw_name), slice=ast.Tuple(elts=[r, c], ctx=ast.Load()), ctx=ast.Store()
     )
     out.append(
         ast.Assign(
-            targets=[store_("__det_aw")], value=ast.Call(func=name_("__hpcagent_bench_zeros__"), args=[], keywords=[])
+            targets=[store_(aw_name)], value=ast.Call(func=name_("__hpcagent_bench_zeros__"), args=[], keywords=[])
         )
     )
     # Copy A into the working buffer.
