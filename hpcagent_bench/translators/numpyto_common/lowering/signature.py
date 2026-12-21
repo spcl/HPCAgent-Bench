@@ -13,11 +13,11 @@ from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_
 from hpcagent_bench.translators.numpyto_common.frontend import HELPERS_KEPT_DISABLED, names_used_as_int
 from hpcagent_bench.translators.numpyto_common.frontend.helper_params import ScalarTyper
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR, SymbolDesc
+from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import provably_integer
 from hpcagent_bench.translators.numpyto_common.lowering.mathfuncs import MATH_INTRINSIC_NAMES
 
 __all__ = [
     "BUILTIN_NAMES",
-    "INT_PRESERVING_OPS",
     "ArrayUseScan",
     "assignment_counts",
     "body_defined_locals",
@@ -31,7 +31,6 @@ __all__ = [
     "is_real_float",
     "promote_free_names_to_params",
     "promote_shape_symbols_to_params",
-    "provably_integer",
     "refuse_real_result_used_as_integer",
     "refuse_unbindable_argument_dtypes",
     "retype_helper_temporaries",
@@ -91,23 +90,6 @@ BUILTIN_NAMES: set[str] = {
 } | MATH_INTRINSIC_NAMES
 
 
-#: Binary operators whose result is an integer when both operands are. ``/`` is absent on
-#: purpose: numpy true division is float even on two ints (see lp_promote_true_division).
-INT_PRESERVING_OPS = (
-    ast.Add,
-    ast.Sub,
-    ast.Mult,
-    ast.FloorDiv,
-    ast.Mod,
-    ast.Pow,
-    ast.LShift,
-    ast.RShift,
-    ast.BitAnd,
-    ast.BitOr,
-    ast.BitXor,
-)
-
-
 def integer_valued_locals(kir: KernelIR) -> set[str]:
     """Body-computed scalar locals that provably hold an INTEGER value.
 
@@ -163,44 +145,6 @@ def integer_candidates(kir: KernelIR) -> tuple[dict[str, bool], dict[str, list[a
         elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
             assigns.setdefault(node.target.id, []).append(ast.BinOp(left=node.target, op=node.op, right=node.value))
     return pinned, assigns
-
-
-def provably_integer(
-    node: ast.expr, assumed: set[str], local_dtypes: dict[str, str], array_dtypes: dict[str, str]
-) -> bool:
-    """``node`` is an INTEGER value given the names ``assumed`` integer: int literals, reads of
-    integer arrays, integer-preserving operators over integers, ``int(x)`` / ``len(x)``, calls of the integer helpers
-    ``assumed`` names."""
-    if isinstance(node, ast.Constant):
-        return isinstance(node.value, int) and not isinstance(node.value, bool)
-    if isinstance(node, ast.Name):
-        return node.id in assumed
-    if isinstance(node, ast.Subscript):
-        base = node.value
-        while isinstance(base, ast.Subscript):
-            base = base.value
-        if not isinstance(base, ast.Name):
-            return False
-        dt = local_dtypes.get(base.id) or array_dtypes.get(base.id)
-        return dt is not None and dtypes.is_integer(dt)
-    if isinstance(node, ast.BinOp):
-        return (
-            isinstance(node.op, INT_PRESERVING_OPS)
-            and provably_integer(node.left, assumed, local_dtypes, array_dtypes)
-            and provably_integer(node.right, assumed, local_dtypes, array_dtypes)
-        )
-    if isinstance(node, ast.UnaryOp):
-        return isinstance(node.op, (ast.USub, ast.UAdd, ast.Invert)) and provably_integer(
-            node.operand, assumed, local_dtypes, array_dtypes
-        )
-    if isinstance(node, ast.IfExp):
-        return provably_integer(node.body, assumed, local_dtypes, array_dtypes) and provably_integer(
-            node.orelse, assumed, local_dtypes, array_dtypes
-        )
-    # int(x) / len(x) are integer whatever the argument is, and so is a call of a helper that answers with one.
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-        return node.func.id in ("int", "len") or node.func.id in assumed
-    return False
 
 
 def helper_returns_int(hkir: KernelIR) -> bool:

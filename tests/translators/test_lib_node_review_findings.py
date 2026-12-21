@@ -81,3 +81,24 @@ def test_inline_fallback_retries_only_a_refusal() -> None:
 
     with pytest.raises(KeyError):
         emit_with_inline_fallback(has_a_bug)
+
+
+# Reproducer: two ``binding_counts`` (one missed ``for`` / ``with`` / walrus targets, the other counted an update once)
+def test_binding_counts_is_one_rule() -> None:
+    from hpcagent_bench.translators.numpyto_common.frontend import shape_arith, shapes
+
+    fn = ast.parse("def f(a):\n    n = 1\n    for i in a:\n        n += i\n    m = (j := 2)\n").body[0]
+    assert isinstance(fn, ast.FunctionDef)
+    assert shape_arith.binding_counts(fn) == {"n": 3, "i": 1, "m": 1, "j": 1}
+    assert shapes.binding_counts is shape_arith.binding_counts
+
+
+# Reproducer: ``provably_integer`` in ``extents`` knew only literals and tagged names, so ``np.floor_divide(i + 1, k)``
+# over integer locals took the float floor path while the signature pass knew ``i + 1`` is an integer
+def test_integer_operands_include_integer_arithmetic() -> None:
+    from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import all_integer_operands
+
+    args = [ast.parse(text, mode="eval").body for text in ("i + 1", "-k", "len(x)", "i // k if k else 0")]
+    assert all_integer_operands(args, {"i": "int64", "k": "int32", "x": "float64"})
+    assert not all_integer_operands([ast.parse("i / k", mode="eval").body], {"i": "int64", "k": "int64"})
+    assert not all_integer_operands([ast.parse("i + 1.5", mode="eval").body], {"i": "int64"})
