@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import pydantic
 import pydantic.dataclasses
@@ -426,7 +426,7 @@ def setup_env_or_problem(
 
 def stored_value(dotted: str, text: str) -> pydantic.JsonValue:
     """The text a stored env holds for config key ``dotted`` as JSON the key accepts: a JSON document as itself, a
-    comma list for a sequence key (empty text: no items), else the text."""
+    comma list for a sequence key (empty text: no items) parsed to the key's item type, else the text."""
     stripped = text.strip()
     if stripped[:1] in ("[", "{"):
         result: pydantic.JsonValue = json.loads(stripped)
@@ -434,7 +434,7 @@ def stored_value(dotted: str, text: str) -> pydantic.JsonValue:
     try:
         config.validate_value(dotted, stripped)
     except pydantic.ValidationError:
-        return [item.strip() for item in stripped.split(",") if item.strip()]
+        return cast("pydantic.JsonValue", config.jsonable(run_file.launch_value(dotted, stripped)))
     return stripped
 
 
