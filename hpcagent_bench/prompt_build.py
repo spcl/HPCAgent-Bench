@@ -40,7 +40,6 @@ from hpcagent_bench import config, packets
 
 __all__ = [
     "AGENT",
-    "HALVES",
     "INTRO",
     "LAYERS_ENV",
     "WORKFLOW_BLOCK",
@@ -99,20 +98,41 @@ def text_value(value: str, folder: pathlib.Path, agent: pathlib.Path) -> str:
     return expand_includes(path.read_text(encoding="utf-8"), agent / "partials")
 
 
-#: The halves an overlay file may hold.
-HALVES = ("agent", "task")
+class InsertFile(pydantic.BaseModel):
+    """One ``insert`` item of an overlay file: ``before`` or ``after`` a block id (read by
+    :class:`hpcagent_agent.prompt_blocks.Insert`) and the ``block`` to put there."""
+
+    model_config = pydantic.ConfigDict(extra="allow")
+
+    block: dict[str, Any]
 
 
-def overlay_from(raw: Mapping[str, Any], name: str, folder: pathlib.Path, agent: pathlib.Path) -> PromptOverlay:
-    """An overlay from its YAML mapping (an ``agent`` and a ``task`` half), its ``file:`` values read relative to
+class HalfFile(pydantic.BaseModel):
+    """One half of an overlay file: its ``set``, ``insert`` and ``remove``."""
+
+    model_config = pydantic.ConfigDict(extra="forbid")
+
+    set: dict[str, dict[str, Any]] | None = None
+    insert: list[InsertFile] | None = None
+    remove: list[str] | None = None
+
+
+class OverlayFile(pydantic.BaseModel):
+    """A prompt overlay YAML file: an ``agent`` and a ``task`` half."""
+
+    model_config = pydantic.ConfigDict(extra="forbid")
+
+    agent: HalfFile | None = None
+    task: HalfFile | None = None
+
+
+def overlay_from(raw: OverlayFile, name: str, folder: pathlib.Path, agent: pathlib.Path) -> PromptOverlay:
+    """An overlay from its validated file (an ``agent`` and a ``task`` half), its ``file:`` values read relative to
     ``folder``."""
-    unknown = sorted(set(raw) - set(HALVES))
-    if unknown:
-        raise ValueError(f"prompt overlay {name!r}: unknown keys {unknown}; an overlay holds {list(HALVES)}")
     overlay = PromptOverlay(
         name=name,
-        agent=half_from(mapping(raw.get("agent"), name, "agent"), name, folder, agent),
-        task=half_from(mapping(raw.get("task"), name, "task"), name, folder, agent),
+        agent=half_from(raw.agent or HalfFile(), name, folder, agent),
+        task=half_from(raw.task or HalfFile(), name, folder, agent),
     )
     refuse_template_syntax(overlay.agent)
     return overlay
@@ -135,21 +155,10 @@ def refuse_template_syntax(half: Overlay) -> None:
             )
 
 
-def mapping(raw: object, name: str, part: str) -> Mapping[str, Any]:
-    """``raw`` (an overlay's ``part``) as a mapping; absent is empty, anything else is refused."""
-    if raw is None:
-        return {}
-    if not isinstance(raw, Mapping):
-        raise ValueError(f"prompt overlay {name!r}: {part} is a mapping of set/insert/remove, got {raw!r}")
-    return raw
-
-
-def half_from(raw: Mapping[str, Any], name: str, folder: pathlib.Path, agent: pathlib.Path) -> Overlay:
+def half_from(raw: HalfFile, name: str, folder: pathlib.Path, agent: pathlib.Path) -> Overlay:
     """One half of an overlay: its ``set``, ``insert`` and ``remove``."""
 
-    def fields(raw_fields: object) -> dict[str, Any]:
-        if not isinstance(raw_fields, Mapping):
-            raise ValueError(f"prompt overlay {name!r}: a block or edit is a mapping, got {raw_fields!r}")
+    def fields(raw_fields: Mapping[str, Any]) -> dict[str, Any]:
         out = dict(raw_fields)
         if isinstance(out.get("text"), str):
             out["text"] = text_value(out["text"], folder, agent)
@@ -161,16 +170,12 @@ def half_from(raw: Mapping[str, Any], name: str, folder: pathlib.Path, agent: pa
         }
         return out
 
-    inserts = raw.get("insert") or []
-    if not isinstance(inserts, list) or not all(isinstance(item, Mapping) and "block" in item for item in inserts):
-        raise ValueError(f"prompt overlay {name!r}: insert is a list of {{before|after, block}} mappings")
-
     return Overlay.model_validate(
         {
             "name": name,
-            "set": {key: fields(value) for key, value in mapping(raw.get("set"), name, "set").items()},
-            "insert": [{**item, "block": fields(item["block"])} for item in inserts],
-            "remove": raw.get("remove") or (),
+            "set": {key: fields(value) for key, value in (raw.set or {}).items()},
+            "insert": [{**item.model_dump(), "block": fields(item.block)} for item in raw.insert or []],
+            "remove": raw.remove or (),
         }
     )
 
@@ -204,9 +209,7 @@ def load_overlay(ref: str, agent: pathlib.Path = AGENT) -> PromptOverlay:
         raise ValueError(f"no prompt overlay {ref!r}; the built-in ones are {known}")
     try:
         raw = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml_file.UniqueKeyLoader) or {}  # noqa: S506  # a SafeLoader subclass
-        if not isinstance(raw, Mapping):
-            raise ValueError(f"an overlay file is a mapping of {list(HALVES)}")
-        return overlay_from(raw, ref, path.parent, agent)
+        return overlay_from(OverlayFile.model_validate(raw), ref, path.parent, agent)
     except (yaml.YAMLError, pydantic.ValidationError, TypeError) as exc:
         raise ValueError(f"prompt overlay {ref!r} ({path}): {exc}") from exc
 
