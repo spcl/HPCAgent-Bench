@@ -662,21 +662,51 @@ def test_the_run_file_freezes_the_default_mode_and_auto_submit(
     )
 
 
-@pytest.mark.parametrize("missing", ["no-run-file", "null-keys", "fused-setup-study"])
-def test_a_run_without_a_frozen_mode_or_with_a_study_setup_is_refused(
+def fused_setup(run_dir: pathlib.Path, name: str, monkeypatch: pytest.MonkeyPatch, mode: str, auto: str) -> None:
+    """Fused setup ``name`` as prepare_job.sh leaves it in ``run_dir/setups``: its resolved overlay (``SETUP``, the
+    prefix of its episode ids, and its mode) and its frozen run file."""
+    monkeypatch.delenv("AGENT_SUBMISSION_MODE", raising=False)
+    monkeypatch.delenv("AGENT_AUTO_SUBMIT", raising=False)
+    (run_dir / "setups").mkdir(exist_ok=True)
+    resolved = run_dir / "setups" / f"{name}.resolved"
+    resolved.write_text(f"SETUP={name}\nAGENT_SUBMISSION_MODE={mode}\nAGENT_AUTO_SUBMIT={auto}\n", encoding="utf-8")
+    run_file.freeze(resolved, run_dir / "setups" / f"{name}.run.json")
+
+
+@pytest.mark.parametrize("missing", ["no-run-file", "null-keys", "fused-study-only", "fused-no-setup-line"])
+def test_a_run_without_a_frozen_mode_or_without_a_legacy_setup_sends_nothing(
     missing: str, promoter: ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No frozen run file, one that froze no mode (null: written outside a launch), or a fused setup whose own run
-    file froze a study preset: the sweep sends nothing, whatever the shell says."""
+    """No frozen run file, one that froze no mode (null: written outside a launch), a fused run whose one setup froze
+    a study preset, or a fused setup whose overlay names no SETUP to attribute episodes by: the sweep sends nothing,
+    whatever the shell says."""
     run_dir = make_run_dir_many(tmp_path, [("gemm", 2.0)])
     if missing == "null-keys":
         run_file.derive(None, run_dir / "run.json", [])
-    elif missing == "fused-setup-study":
+    elif missing == "fused-study-only":
         frozen_run(run_dir, monkeypatch)
-        (run_dir / "setups").mkdir()
-        resolved = run_dir / "setups" / "study.resolved"
-        resolved.write_text("AGENT_SUBMISSION_MODE=icml-preview-off\nAGENT_AUTO_SUBMIT=off\n", encoding="utf-8")
-        run_file.freeze(resolved, run_dir / "setups" / "study.run.json")
+        fused_setup(run_dir, "setup", monkeypatch, "icml-preview-off", "off")
+    elif missing == "fused-no-setup-line":
+        frozen_run(run_dir, monkeypatch)
+        fused_setup(run_dir, "setup", monkeypatch, "single", "best_scored")
+        overlay = run_dir / "setups" / "setup.resolved"
+        overlay.write_text(overlay.read_text(encoding="utf-8").replace("SETUP=setup\n", ""), encoding="utf-8")
     monkeypatch.setenv("AGENT_SUBMISSION_MODE", "multi")
     monkeypatch.setenv("AGENT_AUTO_SUBMIT", "best_scored")
     assert frozen_sweep(promoter, run_dir, monkeypatch) == (2, [])
+
+
+def test_a_fused_run_sweeps_its_legacy_setup_and_skips_its_study_setup(
+    promoter: ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each fused setup's own frozen run file decides: the legacy setup's unsubmitted kernel is sent, the study
+    setup's is not, and the skip is named rather than blocking the run."""
+    results_seed.score(tmp_path / SHARD, "legacy.n0.p0.w0", "gemm", 1, 2.0, source="/* gemm */")
+    results_seed.score(tmp_path / SHARD, "study.n0.p1.w0", "axpy", 1, 9.0, source="/* axpy */")
+    frozen_run(tmp_path, monkeypatch)
+    fused_setup(tmp_path, "legacy", monkeypatch, "single", "best_scored")
+    fused_setup(tmp_path, "study", monkeypatch, "icml-preview-on", "off")
+    monkeypatch.setenv("AGENT_SUBMISSION_MODE", "icml-preview-off")
+    monkeypatch.setenv("AGENT_AUTO_SUBMIT", "off")
+    assert frozen_sweep(promoter, tmp_path, monkeypatch) == (0, ["gemm"])
+    assert "skipping setup study: AGENT_SUBMISSION_MODE=icml-preview-on promotes nothing" in capsys.readouterr().err
