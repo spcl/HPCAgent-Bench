@@ -403,9 +403,9 @@ def canonicalize_for(
     offload on GPU, then finalize. Without the finalize tail the unit renders SEQUENTIAL; finalize rejects a GPU
     graph never offloaded. A ``stats`` dict is filled with canonicalize's record: the stage that settled each loop
     and the seconds spent, in total and inside Z3 and isl. ``specialize=False`` offloads and finalizes without the
-    CPU/GPU specialization passes (dace-extended >= 1.0.6)."""
-    from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
+    CPU/GPU specialization passes."""
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
+    from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 
     declare_symbols(sdfg, symbols)
     canonicalize(
@@ -416,11 +416,9 @@ def canonicalize_for(
         nonnegative_symbols=sorted(symbols.nonnegative),
         stats=stats,
     )
-    # Named only when off: a dace-extended before 1.0.6 has no such option and keeps every specialized key working.
-    unspecialized: dict[str, bool] = {} if specialize else {"specialize": False}
     if target is Target.GPU:
-        offload_to_gpu(sdfg, **unspecialized)
-    finalize_for_target(sdfg, target.text, validate=True, **unspecialized)
+        offload_to_gpu(sdfg, specialize=specialize)
+    finalize_for_target(sdfg, target.text, validate=True, specialize=specialize)
 
 
 def produce(

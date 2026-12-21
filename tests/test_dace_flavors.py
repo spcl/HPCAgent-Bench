@@ -267,19 +267,16 @@ def test_codegen_configs_keep_their_distinct_identities() -> None:
     assert CLASSIC_CODEGEN == (
         (("compiler", "cpu", "implementation"), "legacy"),
         (("compiler", "cuda", "implementation"), "legacy"),
-        (("compiler", "emit_tree_reductions"), False),
         (("compiler", "cpu", "explicit_copy"), False),
     )
     assert PARALLEL_CODEGEN == (
         (("compiler", "cpu", "implementation"), "legacy"),
         (("compiler", "cuda", "implementation"), "experimental"),
-        (("compiler", "emit_tree_reductions"), False),
         (("compiler", "cpu", "explicit_copy"), False),
     )
     assert READABLE_CODEGEN == (
         (("compiler", "cpu", "implementation"), "experimental_readable"),
         (("compiler", "cuda", "implementation"), "experimental"),
-        (("compiler", "emit_tree_reductions"), True),
         (("compiler", "cpu", "explicit_copy"), True),
     )
     assert len({CLASSIC_CODEGEN, PARALLEL_CODEGEN, READABLE_CODEGEN}) == 3

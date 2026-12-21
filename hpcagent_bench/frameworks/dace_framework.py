@@ -418,7 +418,7 @@ def pipeline_parallel(sdfg: dace.SDFG, ctx: PipelineContext) -> None:
             FuseMaps().apply_pass(sdfg, {})
             sdfg.apply_transformations_repeated([MapCollapse])
     if ctx.device is dace_dtypes.DeviceType.GPU:
-        from dace.transformation.passes.canonicalize.finalize import offload_to_gpu
+        from dace.transformation.passes.finalize.finalize import offload_to_gpu
 
         offload_to_gpu(sdfg)
 
@@ -452,8 +452,8 @@ PARALLEL_FUSION_ROUNDS = 2
 def pipeline_canonicalize(sdfg: dace.SDFG, ctx: PipelineContext) -> None:
     """The fork's ``canonicalize`` plus ``finalize_for_target`` (required: library nodes stay unexpanded); on GPU
     ``offload_to_gpu`` runs between them. Imported inside: only spcl/dace@extended has it."""
-    from dace.transformation.passes.canonicalize.finalize import finalize_for_target, offload_to_gpu
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
+    from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 
     target = "gpu" if ctx.device is dace_dtypes.DeviceType.GPU else "cpu"
     cpf_canonical.declare_symbols(sdfg, ctx.symbols)
@@ -532,7 +532,6 @@ def enforce_gpu_residency(sdfg: dace.SDFG) -> None:
 CLASSIC_CODEGEN: tuple[tuple[tuple[str, ...], str | bool], ...] = (
     (("compiler", "cpu", "implementation"), "legacy"),
     (("compiler", "cuda", "implementation"), "legacy"),
-    (("compiler", "emit_tree_reductions"), False),
     (("compiler", "cpu", "explicit_copy"), False),
 )
 #: The classic CPU generator and the new GPU one: the knobs the classic CPU generator reads keep
@@ -540,7 +539,6 @@ CLASSIC_CODEGEN: tuple[tuple[tuple[str, ...], str | bool], ...] = (
 PARALLEL_CODEGEN: tuple[tuple[tuple[str, ...], str | bool], ...] = (
     (("compiler", "cpu", "implementation"), "legacy"),
     (("compiler", "cuda", "implementation"), "experimental"),
-    (("compiler", "emit_tree_reductions"), False),
     (("compiler", "cpu", "explicit_copy"), False),
 )
 #: Stated for canon too (the experimental generators ignore them) to keep the key sets identical.
@@ -549,7 +547,6 @@ PARALLEL_CODEGEN: tuple[tuple[tuple[str, ...], str | bool], ...] = (
 READABLE_CODEGEN: tuple[tuple[tuple[str, ...], str | bool], ...] = (
     (("compiler", "cpu", "implementation"), "experimental_readable"),
     (("compiler", "cuda", "implementation"), "experimental"),
-    (("compiler", "emit_tree_reductions"), True),
     (("compiler", "cpu", "explicit_copy"), True),
 )
 

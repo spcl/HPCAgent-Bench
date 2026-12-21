@@ -213,12 +213,17 @@ def last_index(ctx: Context) -> "sympy.Expr":
 
 
 def dace_premise(
-    kind: str, lo: "sympy.Expr | None" = None, hi: "sympy.Expr | None" = None, **kwargs: object
+    kind: str,
+    lo: "sympy.Expr | None" = None,
+    hi: "sympy.Expr | None" = None,
+    group: str | None = None,
+    **kwargs: object,
 ) -> "Premise":
-    """``dace.symbolic.Premise(PremiseKind.<kind>, lo, hi, **kwargs)``."""
+    """``dace.symbolic.Premise(PremiseKind.<kind>, lo, hi, group=DistinctGroup.<group>, **kwargs)``."""
     from dace import symbolic  # Deferred: dace is heavy; only dace hooks need it.
 
-    return symbolic.Premise(symbolic.PremiseKind[kind], lo, hi, **kwargs)  # pyright: ignore[reportArgumentType]
+    grouped = None if group is None else symbolic.DistinctGroup[group]
+    return symbolic.Premise(symbolic.PremiseKind[kind], lo, hi, group=grouped, **kwargs)  # pyright: ignore[reportArgumentType]
 
 
 def zero() -> "sympy.Expr":
@@ -538,11 +543,11 @@ def bounded_dace(ctx: Context) -> "list[Premise]":
         None if side is None else cast("sympy.Expr", sympy.sympify(side))
         for side in (ctx.params.get("low"), ctx.params.get("high"))
     )
-    return [dace_premise("BOUNDED", low, high)]
+    return [dace_premise("BOUND", low, high)]
 
 
 def nondecreasing_dace(ctx: Context) -> "list[Premise]":
-    return [dace_premise("NONDECREASING", zero(), last_index(ctx))]
+    return [dace_premise("ORDER", zero(), last_index(ctx))]
 
 
 def nondecreasing_last_axis_dace(ctx: Context) -> "list[Premise]":
@@ -557,16 +562,16 @@ def permutation_dace(ctx: Context) -> "list[Premise]":
 
 
 def segment_injective_dace(ctx: Context) -> "list[Premise]":
-    return [dace_premise("SEGMENT_INJECTIVE", segments=str(ctx.params["segments"]))]
+    return [dace_premise("DISTINCT", group="SEGMENT", segments=str(ctx.params["segments"]))]
 
 
 def injective_last_axis_dace(ctx: Context) -> "list[Premise]":
-    # 1-D arrays get INJECTIVE (rows are entries).
-    return [dace_premise("INJECTIVE")] if len(ctx.shape) == 1 else [dace_premise("ROW_INJECTIVE")]
+    # 1-D arrays: their one row is all of it.
+    return [dace_premise("DISTINCT", group="ALL" if len(ctx.shape) == 1 else "ROW")]
 
 
 def injective_first_axis_dace(ctx: Context) -> "list[Premise]":
-    return [dace_premise("INJECTIVE")] if len(ctx.shape) == 1 else [dace_premise("COLUMN_INJECTIVE")]
+    return [dace_premise("DISTINCT", group="ALL" if len(ctx.shape) == 1 else "COLUMN")]
 
 
 def symmetric_last_two_axes_dace(ctx: Context) -> "list[Premise]":
@@ -574,11 +579,11 @@ def symmetric_last_two_axes_dace(ctx: Context) -> "list[Premise]":
 
 
 def color_injective_dace(ctx: Context) -> "list[Premise]":
-    return [dace_premise("COLOR_INJECTIVE", segments=str(ctx.params["color"]))]
+    return [dace_premise("DISTINCT", group="COLOR", segments=str(ctx.params["color"]))]
 
 
 def unique_pairs_dace(ctx: Context) -> "list[Premise]":
-    return [dace_premise("UNIQUE_PAIRS", segments=str(ctx.params["second"]))]
+    return [dace_premise("DISTINCT", group="COLOR", segments=str(ctx.params["second"]))]
 
 
 def disjoint_segments_dace(ctx: Context) -> "list[Premise]":
@@ -666,7 +671,7 @@ BUILTINS = (
         prompt={Subject.ARRAY: "the entries of {subject} are pairwise distinct"},
         holds=injective_holds,
         rank_one=True,
-        dace=lambda ctx: [dace_premise("INJECTIVE")],
+        dace=lambda ctx: [dace_premise("DISTINCT")],
         violator=duplicate_entries,
     ),
     PremiseSpec(
@@ -692,14 +697,14 @@ BUILTINS = (
         lean="def nonnegative [LE α] [LT α] [OfNat α 0] (a : Fin n → α) : Prop := bound 0 none false a",
         prompt={Subject.ARRAY: "every entry of {subject} is non-negative", Subject.SYMBOL: "{subject} is non-negative"},
         holds=nonnegative_holds,
-        dace=lambda ctx: [dace_premise("NONNEGATIVE")],
+        dace=lambda ctx: [dace_premise("BOUND", zero())],
     ),
     PremiseSpec(
         name="positive",
         lean="def positive [LE α] [LT α] [OfNat α 0] (a : Fin n → α) : Prop := bound 0 none true a",
         prompt={Subject.ARRAY: "every entry of {subject} is positive", Subject.SYMBOL: "{subject} is positive"},
         holds=positive_holds,
-        dace=lambda ctx: [dace_premise("POSITIVE")],
+        dace=lambda ctx: [dace_premise("BOUND", zero(), strict=True)],
     ),
     PremiseSpec(
         name="bounded",

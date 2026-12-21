@@ -1,6 +1,20 @@
 <!-- Copyright 2026 ETH Zurich and the HPCAgent-Bench authors. SPDX-License-Identifier: GPL-3.0-or-later -->
 # Changelog
 
+## Unreleased (1.2.1)
+
+### Dependencies
+
+- **dace-extended >= 1.2.0.** The port to its new premise model, its finalize module and its removed config key:
+  - Premises are stated through dace's three Lean primitives: `BOUND` (with `strict` for positive), `ORDER` and
+    `DISTINCT` grouped by `ALL`, `ROW`, `COLUMN`, `SEGMENT` or `COLOR` (`premises.dace_premise` takes `group`). The
+    named kinds `BOUNDED`, `NONNEGATIVE`, `POSITIVE`, `NONDECREASING`, `INJECTIVE`, `ROW_INJECTIVE`,
+    `COLUMN_INJECTIVE`, `SEGMENT_INJECTIVE`, `COLOR_INJECTIVE` and `UNIQUE_PAIRS` are gone from dace.
+  - `finalize_for_target` and `offload_to_gpu` come from `dace.transformation.passes.finalize.finalize`, and
+    `specialize` is always passed.
+  - The returned-argument names come from `dace.transformation.passes.returns_to_output_buffers`.
+  - The codegen configurations no longer set `compiler.emit_tree_reductions`, which dace dropped.
+
 ## 1.2.0 (2026-12-21)
 
 ### Stored data
