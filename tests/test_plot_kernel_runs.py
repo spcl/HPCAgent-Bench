@@ -17,7 +17,7 @@ import pytest
 from matplotlib.collections import FillBetweenPolyCollection, LineCollection
 
 from hpcagent_bench import paths
-from hpcagent_bench.stats import labels, population_answers, theme
+from hpcagent_bench.stats import labels, population_answers, style, theme
 from hpcagent_bench.stats.distribution import Body
 from hpcagent_bench.stats.figures import kernel_runs
 from tests import repeat_runs_stub as stub
@@ -143,7 +143,7 @@ def test_a_cell_with_too_few_solved_runs_prints_its_spread_as_nan() -> None:
 
     one = Series("m", (KernelCell("k", (), runs=(Run(0, 2.0, population_answers.RunState.SOLVED),)),), "#000000")
     ax = plt.subplots()[1]
-    kernel_runs.numbers_strip(ax, [one], {"k": 0}, [], kernel_runs.type_scale())
+    kernel_runs.numbers_strip(ax, [one], {"k": 0}, [], style.type_scale("kernel_runs"))
     texts = [text.get_text() for text in ax.texts]
     assert "1/1" in texts
     assert "NaN" in texts, "one solved run has no σ_ln; the cell says so instead of leaving a hole"

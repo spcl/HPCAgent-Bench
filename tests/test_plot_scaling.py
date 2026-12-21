@@ -284,15 +284,15 @@ def test_an_empty_frame_draws_nothing_and_raises_nothing() -> None:
 @pytest.mark.parametrize("builder", [scaling.figure_summary, scaling.figure_efficiency])
 def test_a_print_size_scaling_figure_keeps_every_text_on_the_print_scale(builder: Callable[..., Figure]) -> None:
     """The ML figure sits in a wrap beside the cost figure: both must print at the same type sizes and width."""
-    from hpcagent_bench.stats import style
+    from hpcagent_bench.stats import style, theme
 
     setup = "mlscale-strong-qwen38-hip"
     rows = perfect_strong(setup, "dist_softmax") + perfect_weak("mlscale-weak-qwen38-hip", "dist_softmax")
-    fig = builder(scaling.curves(frame(rows)), width=style.ICLR_WRAP_WIDTH_IN, type_=style.PRINT_SCALE)
+    fig = builder(scaling.curves(frame(rows)), width=theme.iclr_wrap_width(), type_=style.type_scale("print"))
     assert fig is not None
     try:
         assert style.print_type_violations(fig) == []
-        assert float(fig.get_size_inches()[0]) == pytest.approx(style.ICLR_WRAP_WIDTH_IN)
+        assert float(fig.get_size_inches()[0]) == pytest.approx(theme.iclr_wrap_width())
     finally:
         pass
 

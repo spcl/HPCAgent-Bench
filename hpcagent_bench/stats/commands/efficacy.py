@@ -48,7 +48,6 @@ from hpcagent_bench.stats import (
     significance,
     theme,
 )
-from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.figures.efficacy import draw as efficacy_draw
 from hpcagent_bench.stats.figures.efficacy import layout as efficacy_layout
 from hpcagent_bench.stats.figures.efficacy import reduce as efficacy_reduce
@@ -593,7 +592,7 @@ def write_row(
     :func:`~hpcagent_bench.stats.figures.efficacy.figure_dot_row`'s per-column lists."""
     return efficacy_draw.figure_dot_row(
         panels, args.out, config=config,
-        row_width_in=row_width or plotstyle.ACM_TEXT_WIDTH_IN,
+        row_width_in=row_width or theme.double_column_width(),
         row_height_in=efficacy_layout.DOT_ROW_HEIGHT_IN,
         over=args.speedup_over, measures=dot_measures(args), card=card, comparators=comparators,
         labels={
@@ -937,7 +936,7 @@ def build_parser() -> argparse.ArgumentParser:
 def figure_config(args: Options, row_width: float | None) -> efficacy_layout.FigureConfig:
     """The figure's config: a placed ``row_width`` means print size under the two-column convention. The
     body, comparison and type tier are config-owned, never command-line knobs."""
-    config = efficacy_layout.PAPER_CONFIG if row_width is not None else efficacy_layout.DEFAULT_CONFIG
+    config = efficacy_layout.paper_config() if row_width is not None else efficacy_layout.default_config()
     return dataclasses.replace(config, mark_pending=bool(args.mark_pending) or config.mark_pending)
 
 

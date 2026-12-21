@@ -23,7 +23,7 @@ from matplotlib.typing import LineStyleType
 from hpcagent_bench import study_tags
 from hpcagent_bench.harness import metric, mpi_sizing
 from hpcagent_bench.results.observation_columns import RowKind
-from hpcagent_bench.stats import distribution, labels, palette, population, rules, summary
+from hpcagent_bench.stats import distribution, labels, palette, population, rules, summary, theme
 from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.figures.series import TORCH_DIST_SETUP, SeriesStyle, series_style, torch_dist_style
 
@@ -36,7 +36,6 @@ __all__ = [
     "MIN_CURVE_POINTS",
     "MODES",
     "PANEL_HEIGHT_IN",
-    "PRINT_CHROME_IN",
     "PRINT_PANEL_HEIGHT_IN",
     "RANKS_PER_NODE",
     "RANK_MARGIN",
@@ -134,9 +133,8 @@ MIN_CURVE_POINTS: int = 2
 #: A single panel's height in inches, and the extra the chrome (ticks, axis labels, legend) needs.
 PANEL_HEIGHT_IN: float = 2.4
 CHROME_IN: float = 1.35
-#: The same at print size (:data:`~hpcagent_bench.stats.style.PRINT_SCALE`): the shared print body height.
+#: The same at print size (``plotting.type.print``): the shared print body height.
 PRINT_PANEL_HEIGHT_IN: float = 1.1
-PRINT_CHROME_IN: float = plotstyle.PRINT_BODY_HEIGHT_IN - PRINT_PANEL_HEIGHT_IN
 
 #: The small-multiple grid's columns.
 SMALL_MULTIPLE_COLUMNS: int = 5
@@ -148,14 +146,14 @@ SMALL_MULTIPLE_TITLE_PT: float = 9.0
 
 def canvas_height(type_: plotstyle.TypeScale, rows: int = 1) -> float:
     """The figure height before its legend: ``rows`` panels plus the axis chrome, per type scale."""
-    if type_ == plotstyle.PRINT_SCALE:
-        return PRINT_PANEL_HEIGHT_IN * rows + PRINT_CHROME_IN
+    if type_ == plotstyle.type_scale("print"):
+        return PRINT_PANEL_HEIGHT_IN * rows + theme.print_body_height() - PRINT_PANEL_HEIGHT_IN
     return PANEL_HEIGHT_IN * rows + CHROME_IN
 
 
 def small_title_pt(type_: plotstyle.TypeScale) -> float:
     """A small multiple's kernel name size under ``type_``."""
-    return type_.tick_pt if type_ == plotstyle.PRINT_SCALE else SMALL_MULTIPLE_TITLE_PT
+    return type_.tick_pt if type_ == plotstyle.type_scale("print") else SMALL_MULTIPLE_TITLE_PT
 
 
 #: How close a recorded ``scaling_point_efficiency`` must sit to the one :func:`metric.scaling_point` computes
@@ -255,11 +253,10 @@ def series_keys(pairs: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
     return sorted(pairs, key=lambda pair: (packets.index(pair[0]), models.index(pair[1])))
 
 
-def series_handles(
-    curves_: Sequence["Curve"], line_width: float = plotstyle.AUTHOR_SCALE.line_width, counted: bool = False
-) -> list[Line2D]:
+def series_handles(curves_: Sequence["Curve"], line_width: float | None = None, counted: bool = False) -> list[Line2D]:
     """One legend entry per (packet, model) over EVERY panel's curves, in draw order; ``counted`` appends each
     series' kernel count (each geomean is over its own n)."""
+    line_width = plotstyle.type_scale("author").line_width if line_width is None else line_width
     keys = series_keys((packet_of(curve), curve.model) for curve in curves_)
     kernels = {key: {c.kernel for c in curves_ if (packet_of(c), c.model) == key} for key in keys}
     return [
@@ -275,12 +272,13 @@ def place_legend(
     fig: matplotlib.figure.Figure,
     handles: Sequence[Line2D],
     axes: Sequence[matplotlib.axes.Axes],
-    type_: plotstyle.TypeScale = plotstyle.AUTHOR_SCALE,
+    type_: plotstyle.TypeScale | None = None,
     xlabel: str = "",
 ) -> None:
     """The shared legend under the figure. The canvas GROWS by the legend's height, so the panels keep
     their size, and the bottom margin is what the lowest axes' tick labels and axis label measure.
     ``xlabel`` is one X label for every column, set between the tick labels and the legend."""
+    type_ = plotstyle.type_scale("author") if type_ is None else type_
     width, body = (float(value) for value in fig.get_size_inches())
     below = max(plotstyle.below_protrusion_in(fig, ax) for ax in axes) + 0.04
     label_in = type_.label_pt * 1.5 / plotstyle.POINTS_PER_INCH if xlabel else 0.0
@@ -659,10 +657,11 @@ def draw_series(
     style: SeriesStyle,
     label: str,
     band: bool = True,
-    type_: plotstyle.TypeScale = plotstyle.AUTHOR_SCALE,
+    type_: plotstyle.TypeScale | None = None,
     linestyle: LineStyleType = "-",
 ) -> None:
     """One series' line: the per-P geomean, its marks, and its interval as a band."""
+    type_ = plotstyle.type_scale("author") if type_ is None else type_
     if not points:
         return
     xs = [float(p) for p in sorted(points)]
@@ -684,10 +683,11 @@ def panel_curves(
     quantity: Quantity,
     ranks: Sequence[int],
     band: bool = True,
-    type_: plotstyle.TypeScale = plotstyle.AUTHOR_SCALE,
+    type_: plotstyle.TypeScale | None = None,
 ) -> Line2D:
     """One panel: an ideal reference, one aggregated line per (packet, model) and the torch.distributed
     baseline dashed. Returns the ideal's legend handle; the series' are :func:`series_handles`'."""
+    type_ = plotstyle.type_scale("author") if type_ is None else type_
     ideal = ideal_mark(ax, quantity, ranks)
     agents = [curve for curve in curves_ if curve.model != TORCH_DIST_SETUP]
     agent_type = dataclasses.replace(type_, line_width=type_.line_width * AGENT_LINE_SCALE)
@@ -758,12 +758,14 @@ def small_multiples(
 def figure_modes(
     curves_: Sequence[Curve],
     quantity: Quantity,
-    width: float = plotstyle.DOUBLE_COLUMN_WIDTH,
+    width: float | None = None,
     band: bool = True,
-    type_: plotstyle.TypeScale = plotstyle.AUTHOR_SCALE,
+    type_: plotstyle.TypeScale | None = None,
 ) -> matplotlib.figure.Figure | None:
     """Weak beside strong, one aggregated line per setup in each, on independent Y axes; None when nothing is
     drawable."""
+    width = theme.double_column_width() if width is None else width
+    type_ = plotstyle.type_scale("author") if type_ is None else type_
     plotstyle.apply()
     drawn = {mode: restrict(curves_, mode, common_kernels(curves_, mode)) for mode in MODES}
     present = [mode for mode in MODES if drawn[mode]]
@@ -786,19 +788,23 @@ def figure_modes(
 
 def figure_efficiency(
     curves_: Sequence[Curve],
-    width: float = plotstyle.DOUBLE_COLUMN_WIDTH,
-    type_: plotstyle.TypeScale = plotstyle.AUTHOR_SCALE,
+    width: float | None = None,
+    type_: plotstyle.TypeScale | None = None,
 ) -> matplotlib.figure.Figure | None:
     """eta(P) against P, weak and strong, with the ideal at 1.0."""
+    width = theme.double_column_width() if width is None else width
+    type_ = plotstyle.type_scale("author") if type_ is None else type_
     return figure_modes(curves_, Quantity.EFFICIENCY, width=width, type_=type_)
 
 
 def figure_speedup(
     curves_: Sequence[Curve],
-    width: float = plotstyle.DOUBLE_COLUMN_WIDTH,
-    type_: plotstyle.TypeScale = plotstyle.AUTHOR_SCALE,
+    width: float | None = None,
+    type_: plotstyle.TypeScale | None = None,
 ) -> matplotlib.figure.Figure | None:
     """sigma(P) against P -- work-scaled on the weak panel -- with the ideal y = P line."""
+    width = theme.double_column_width() if width is None else width
+    type_ = plotstyle.type_scale("author") if type_ is None else type_
     return figure_modes(curves_, Quantity.SPEEDUP, width=width, type_=type_)
 
 
@@ -806,14 +812,16 @@ def figure_per_kernel(
     curves_: Sequence[Curve],
     mode: str,
     quantity: Quantity = Quantity.EFFICIENCY,
-    width: float = plotstyle.DOUBLE_COLUMN_WIDTH,
-    type_: plotstyle.TypeScale = plotstyle.AUTHOR_SCALE,
+    width: float | None = None,
+    type_: plotstyle.TypeScale | None = None,
     kernels: Sequence[str] = (),
     geomean_panel: bool = False,
 ) -> matplotlib.figure.Figure | None:
     """One small panel per kernel of ``mode``, every model overlaid (NOT restricted to common kernels); None when
     nothing is drawable. ``kernels`` picks and orders the panels; ``geomean_panel`` adds each series' geomean over
     ALL its kernels of ``mode`` with its 95% band."""
+    width = theme.double_column_width() if width is None else width
+    type_ = plotstyle.type_scale("author") if type_ is None else type_
     plotstyle.apply()
     drawn = [curve for curve in drawable(curves_) if curve.mode == mode]
     if not drawn:
@@ -966,11 +974,13 @@ def summary_panel(
 
 def figure_summary(
     curves_: Sequence[Curve],
-    width: float = plotstyle.DOUBLE_COLUMN_WIDTH,
-    type_: plotstyle.TypeScale = plotstyle.AUTHOR_SCALE,
+    width: float | None = None,
+    type_: plotstyle.TypeScale | None = None,
 ) -> matplotlib.figure.Figure | None:
     """Geomean eta per setup with its 95% interval (a point, not a bar), weak beside strong; None when nothing is
     drawable."""
+    width = theme.double_column_width() if width is None else width
+    type_ = plotstyle.type_scale("author") if type_ is None else type_
     plotstyle.apply()
     rows = summary_rows(curves_)
     if not rows:

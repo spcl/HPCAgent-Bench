@@ -225,20 +225,6 @@ def model_series(
     return tuple(score), tuple(cost)
 
 
-def type_scale() -> plotstyle.TypeScale:
-    """The print type scale whose sizes come from ``plotting.type`` for the kernel-runs family."""
-    tier = theme.tier("kernel_runs")
-    return plotstyle.TypeScale(
-        tick_pt=tier.tick_pt,
-        label_pt=tier.label_pt,
-        title_pt=tier.title_pt,
-        legend_pt=tier.legend_pt,
-        annotation_pt=tier.tick_pt,
-        line_width=plotstyle.PRINT_SCALE.line_width,
-        marker_size=plotstyle.PRINT_SCALE.marker_size,
-    )
-
-
 def kernel_name(kernel: str) -> str:
     """The kernel's short manifest name folded onto at most :data:`NAME_LINES` horizontal lines."""
     name = study_tags.kernel_short_display_name(kernel)
@@ -476,7 +462,7 @@ def kernel_runs_figure(
     square = len(groups) <= SQUARE_GROUPS
     if width_in is None:
         width_in = theme.double_column_width() if not square else theme.single_column_width()
-    type_ = type_scale()
+    type_ = plotstyle.type_scale("kernel_runs")
     heights = [efficacy_height(measure) for measure in measures]
     fig, grid = plt.subplots(
         len(measures), 1, sharex=True, figsize=(width_in, sum(heights)), squeeze=False,

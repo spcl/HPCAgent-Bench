@@ -40,7 +40,7 @@ def synthetic_rows() -> list[efficacy.SetupRow]:
 def drawn_speedup_row(body: distribution.Body) -> tuple[list[efficacy.SetupRow], plt.Axes, efficacy.FigureConfig]:
     """The speedup row of :func:`synthetic_rows` drawn with ``body``, intervals never cut."""
     rows = synthetic_rows()
-    config = dataclasses.replace(efficacy.DEFAULT_CONFIG, body=body, interval_reach=2.0**20)
+    config = dataclasses.replace(efficacy.default_config(), body=body, interval_reach=2.0**20)
     unused_fig, ax = plt.subplots()
     efficacy_draw.draw_measure_row(ax, rows, Measure.SPEEDUP, "s", {}, config)
     return rows, ax, config
@@ -69,9 +69,9 @@ def flat(pairs: list[tuple[float, ...]]) -> list[float]:
 
 def test_violin_is_the_default_at_every_public_configuration_layer() -> None:
     """The body is config-owned; there is no command-line mark knob and no bar body any more."""
-    assert efficacy.DEFAULT_CONFIG.body is distribution.Body.VIOLIN
-    assert efficacy.DEFAULT_CONFIG.comparison is distribution.ComparisonMode.ABSOLUTE
-    assert efficacy.PAPER_CONFIG.body is distribution.Body.VIOLIN
+    assert efficacy.default_config().body is distribution.Body.VIOLIN
+    assert efficacy.default_config().comparison is distribution.ComparisonMode.ABSOLUTE
+    assert efficacy.paper_config().body is distribution.Body.VIOLIN
 
 
 def test_the_point_body_draws_a_marker_at_each_estimate_and_its_ci_as_the_error_bar() -> None:

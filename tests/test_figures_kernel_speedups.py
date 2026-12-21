@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 from PIL import Image
 
-from hpcagent_bench.stats import canon, palette, rules, setup_names, style, summary
+from hpcagent_bench.stats import canon, palette, rules, setup_names, style, summary, theme
 from hpcagent_bench.stats.figures import kernel_speedups, per_kernel
 
 
@@ -423,7 +423,7 @@ def test_figure_prints_at_text_width_and_names_its_summary_statistic(llr40_canon
     kernel_ticks = [label.get_text() for label in fig.axes[0].get_xticklabels()]
     tick_length = fig.axes[0].xaxis.get_major_ticks()[0].tick1line.get_markersize()
     annotations = [text.get_text() for text in fig.axes[0].texts]
-    assert width == pytest.approx(style.DOUBLE_COLUMN_WIDTH)
+    assert width == pytest.approx(theme.double_column_width())
     assert height < 2.6
     assert "1x" in labels
     assert fig.axes[0].get_ylabel() == "Speedup over Numba"

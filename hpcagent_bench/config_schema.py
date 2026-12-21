@@ -301,6 +301,10 @@ class PlottingTier(Section):
     legend_pt: PositiveFloat
     #: Smallest point size allowed at print size; below it, change the layout instead of shrinking type.
     min_pt: PositiveFloat
+    #: Line weight in points of the curves and rules a figure of this tier draws.
+    line_width: PositiveFloat
+    #: Marker size in points of the marks a figure of this tier draws.
+    marker_size: PositiveFloat
 
     @model_validator(mode="after")
     def ordered_points(self) -> "PlottingTier":
@@ -322,6 +326,10 @@ class PlottingType(Section):
 
     print: PlottingTier
     author: PlottingTier
+    #: Size in points of a whole-figure title, shrunk down to ``min_figure_title_pt`` to fit.
+    figure_title_pt: PositiveFloat
+    #: Floor for that shrink.
+    min_figure_title_pt: PositiveFloat
 
 
 class PlottingWidths(Section):
@@ -329,6 +337,11 @@ class PlottingWidths(Section):
 
     single_column_in: PositiveFloat
     double_column_in: PositiveFloat
+    #: ICLR text width and the body width of one of its wrapfigures, inches.
+    iclr_text_in: PositiveFloat
+    iclr_wrap_in: PositiveFloat
+    #: A print-size figure's body height including axis chrome, inches; shared so print figures share one box.
+    print_body_height_in: PositiveFloat
     #: Allowed drift between a saved figure's width and the width it is placed at in the paper.
     placed_rtol: Annotated[float, Gt(0), Lt(1)]
 
