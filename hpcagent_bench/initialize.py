@@ -11,12 +11,12 @@ from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import numpy.typing as npt
+from pydantic import StrictFloat, StrictInt, TypeAdapter
 
 from hpcagent_bench.categories import Preset, Track
 from hpcagent_bench.dtypes import compute_view, is_float_dtype, storage_dtype
 from hpcagent_bench.fuzz import EVAL_ERRORS, FuzzValue, safe_eval
 from hpcagent_bench.precision import Precision, numpy_dtype
-from hpcagent_bench.spec_parse import as_block
 from hpcagent_bench.support import distributions
 from hpcagent_bench.support.array_module import is_array, module_of
 from hpcagent_bench.support.counter_generator import CounterGenerator
@@ -56,14 +56,16 @@ type InitValue = npt.NDArray[np.generic] | np.generic | dict[str, object]
 type SpecBlock = dict[str, object]
 
 
+#: A variant's ``scalars`` block: names to numbers, an integer staying an integer. Absent is empty.
+SCALAR_MAP: TypeAdapter[dict[str, StrictInt | StrictFloat] | None] = TypeAdapter(
+    dict[str, StrictInt | StrictFloat] | None
+)
+
+
 def as_scalar_map(raw: object) -> dict[str, float]:
-    """One ``{name: number}`` block (a variant's ``scalars``), or empty; a non-numeric value is a named error."""
-    values: dict[str, float] = {}
-    for key, value in as_block(raw).items():
-        if not isinstance(value, (int, float)):
-            raise ValueError(f"variant scalar {key!r} is {value!r}, not a number")
-        values[key] = value
-    return values
+    """One ``{name: number}`` block (a variant's ``scalars``), or empty; anything else raises a ValidationError naming
+    the value."""
+    return dict(SCALAR_MAP.validate_python(raw) or {})
 
 
 def as_array(raw: object) -> npt.NDArray[np.generic] | None:
