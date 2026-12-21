@@ -845,7 +845,7 @@ def submission_from_body(
     # file; a replayed body already names its spool copy.
     parsed = deferred.spooled(library) if replayed and library else None
     if library and parsed is None:
-        parsed = deferred.spool(deferred.queue_path(), sandbox.resolve_shared(library, root))
+        parsed = deferred.spool(deferred.spool_queue(), sandbox.resolve_shared(library, root))
     return Submission(
         language=language,
         source=source,

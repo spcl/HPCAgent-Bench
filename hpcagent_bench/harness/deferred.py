@@ -31,9 +31,9 @@ import httpx
 from hpcagent_agent.timeouts import upstream_timeout
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from hpcagent_bench import fused, seal
+from hpcagent_bench import config, fused, seal
 from hpcagent_bench.cache_files import append_line, read_regular, replacing
-from hpcagent_bench.harness import claims, record_identity, sandbox
+from hpcagent_bench.harness import claims, disk_cache, record_identity, sandbox
 
 __all__ = [
     "DONE_SUFFIX",
@@ -56,6 +56,7 @@ __all__ = [
     "spool",
     "spool_collect",
     "spool_dir",
+    "spool_queue",
     "spool_refusal",
     "spooled",
     "thaw",
@@ -101,6 +102,15 @@ def queue_path() -> pathlib.Path:
     """This judge rank's queue, beside the results DB it records into."""
 
     return queue_beside(pathlib.Path(record_identity.db_path()))
+
+
+def spool_queue() -> pathlib.Path:
+    """The queue whose spool (:func:`spool_dir`) holds the judge's copies: :func:`queue_path` while grades are
+    recorded, else a name under the judge's disk store (hidden from graded code), which needs no results DB.
+    """
+    if config.current().record.enabled:
+        return queue_path()
+    return disk_cache.root() / f"unrecorded{QUEUE_SUFFIX}"
 
 
 def queue_beside(db: pathlib.Path) -> pathlib.Path:
