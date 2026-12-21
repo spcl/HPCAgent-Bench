@@ -146,9 +146,21 @@ trap 'rm -rf "${work}"' EXIT
 mkdir -p "${work}/src" "${work}/dist" "${work}/smoke-tests"
 git archive --format=tar HEAD | tar -x -C "${work}/src"
 uv build -q --python "${PY}" --out-dir "${work}/dist" "${work}/src"
-uv build -q --python "${PY}" --out-dir "${work}/dist" "${work}/src/agent"
+# uv_build 0.14 is the first to write POSIX (pax) sdist headers (--force-pep517: uv's built-in copy is older). The
+# floor in agent/pyproject.toml stays at the images' uv (agent/harness/pins.env), which builds the agent offline.
+uv build -q --force-pep517 --python "${PY}" --out-dir "${work}/dist" --build-constraint <(echo "uv_build>=0.14") "${work}/src/agent"
 dists=("${work}"/dist/*)
 uvx twine check --strict "${dists[@]}"
+# PyPI requires POSIX (pax) sdists: a GNU tar header ("ustar  \0" magic) fails the release here.
+"${PY}" - "${work}"/dist/*.tar.gz <<'EOF'
+import gzip
+import sys
+
+for path in sys.argv[1:]:
+    data = gzip.open(path).read()
+    gnu = any(data[i + 257 : i + 265] == b"ustar  \0" for i in range(0, len(data) - 512, 512))
+    assert not gnu, f"{path} uses GNU tar headers: PyPI wants pax sdists"
+EOF
 # No binaries, files over 1 MiB, or repo-level tests/experiments/containers in the wheel.
 "${PY}" - "${work}"/dist/hpcagent_bench-"${new}"-*.whl <<'EOF'
 import sys
@@ -228,6 +240,6 @@ if ((dry)); then
     exit 0
 fi
 TWINE_USERNAME="${TWINE_USER}" TWINE_PASSWORD="${TWINE_TOKEN}" uvx twine upload --non-interactive "${dists[@]}"
-git push -q origin main "${tag}"
+git push -q origin main "refs/tags/${tag}"  # a branch can share the tag name
 gh release create "${tag}" -R "${SLUG}" --verify-tag --title "HPCAgent-Bench ${new}" --generate-notes "${dists[@]}"
 echo "released https://github.com/${SLUG}/releases/tag/${tag} and https://pypi.org/project/hpcagent-bench/${new}/"
