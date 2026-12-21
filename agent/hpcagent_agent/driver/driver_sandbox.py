@@ -15,7 +15,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple, TextIO
 
-from hpcagent_agent import knowledge, network_policy
+from hpcagent_agent import knowledge, network_policy, run_config
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.driver import (
     harnesses,
@@ -497,12 +497,12 @@ MCP_FAILURE_TAIL_CHARS = 600
 
 
 class LlmMode(Coded):
-    """How claude reaches the model (``AGENT_LLM_MODE``): DIRECT to the engine's /v1/messages, or via LITELLM."""
+    """How claude reaches the model (``agent.llm_mode``): DIRECT to the engine's /v1/messages, or via LITELLM."""
 
     DIRECT = enum.auto()
     LITELLM = enum.auto()
 
 
 def llm_mode() -> LlmMode:
-    """``$AGENT_LLM_MODE``, :attr:`LlmMode.DIRECT` when unset; an unknown mode is refused."""
-    return LlmMode.parse(os.environ.get("AGENT_LLM_MODE", "").strip() or LlmMode.DIRECT.text)
+    """``agent.llm_mode`` of the run, :attr:`LlmMode.DIRECT` outside a launched run; an unknown mode is refused."""
+    return LlmMode.parse(str(run_config.value("agent.llm_mode", LlmMode.DIRECT.text)))

@@ -20,7 +20,6 @@ from hpcagent_agent.driver.driver_problems import Problem, kernel_stem
 from hpcagent_agent.tools import http_json, mcp_server
 
 __all__ = [
-    "AGENT_CRASH_ATTEMPTS",
     "AGENT_DIR_ENV",
     "AGENT_EFFORT_DEFAULT",
     "AGENT_ENV_CREDENTIALS",
@@ -31,16 +30,18 @@ __all__ = [
     "AGENT_ENV_PREFIXES",
     "AGENT_ENV_SECRET",
     "AGENT_ENV_SUFFIXES",
-    "AGENT_MCP_ATTEMPTS",
-    "AGENT_MCP_READY_SECONDS",
-    "AGENT_START_CONCURRENCY",
-    "AGENT_START_STAGGER_MAX_SECONDS",
-    "AGENT_START_STAGGER_SECONDS",
     "BUILD_TOKENS_DEFAULT",
     "CATALOG_PARAGRAPH",
     "CRASH_RESUME_PROMPT",
     "DEFAULT_CLAUDE_MODEL",
+    "DEFAULT_CRASH_ATTEMPTS",
     "DEFAULT_LOAD_KEY",
+    "DEFAULT_MCP_ATTEMPTS",
+    "DEFAULT_MCP_READY_S",
+    "DEFAULT_READY_TIMEOUT_S",
+    "DEFAULT_START_CONCURRENCY",
+    "DEFAULT_START_STAGGER_MAX_S",
+    "DEFAULT_START_STAGGER_S",
     "DEFAULT_WORKSPACE_KEY",
     "DRIVER_STARTED_ENV",
     "FUSED_SETUP_ENV",
@@ -49,7 +50,6 @@ __all__ = [
     "RECORD_DEVICE_DEFAULT",
     "REPLY_CAP_CONTINUE_PROMPT",
     "REQUEST_ACTIONS_KEY",
-    "START_GATE",
     "START_GATE_DIR_ENV",
     "START_GATE_POLL_SECONDS",
     "acquire_start_slot",
@@ -62,13 +62,17 @@ __all__ = [
     "build_list_status_text",
     "claude_model",
     "claude_supports_flag",
+    "crash_attempt_limit",
     "default_load_env",
     "default_workspace_env",
     "experiment_setup",
     "fill_mode_slots",
     "identity_env",
     "judge_setup",
+    "local_gate",
     "material_dir",
+    "mcp_attempt_limit",
+    "mcp_ready_s",
     "mode_sections",
     "node_rank",
     "offered_requests",
@@ -79,8 +83,13 @@ __all__ = [
     "record_device",
     "request_actions_env",
     "resolve_shared_file",
+    "run_float",
+    "run_int",
     "shared_dir",
+    "start_concurrency",
     "start_gate",
+    "start_stagger_max_s",
+    "start_stagger_s",
     "startup_load_offered",
     "task_dir",
     "tool_registry",
@@ -91,24 +100,25 @@ __all__ = [
 #: Seconds of delay per worker index before an agent starts, counted from the node driver's start: the first wave
 #: of agents spreads out (their MCP servers, and their first grades, do not all arrive at once), and an episode a
 #: worker picks up later starts at once.
-AGENT_START_STAGGER_SECONDS = float(os.environ.get("AGENT_START_STAGGER_SECONDS", "0.5"))
-#: Cap on that delay: the last agent of the first wave starts at most this long after the driver.
-AGENT_START_STAGGER_MAX_SECONDS = float(os.environ.get("AGENT_START_STAGGER_MAX_SECONDS", "60"))
+#: (``agent.start_stagger_s``). Config is read at call time: a run file names it, the agent image carries no config.yaml.
+DEFAULT_START_STAGGER_S = 10.0
+#: Cap on that delay (``agent.start_stagger_max_s``): the last agent of the first wave starts at most this long after
+#: the driver.
+DEFAULT_START_STAGGER_MAX_S = 600.0
 #: When the node driver started (epoch seconds), set by :func:`main` and inherited by every fused child.
 DRIVER_STARTED_ENV = "HPCAGENT_AGENT_DRIVER_STARTED_S"
 
 #: How many agents may be INSIDE MCP startup at once (a semaphore, so it drains at the real startup rate).
-AGENT_START_CONCURRENCY = int(os.environ.get("AGENT_START_CONCURRENCY", "8"))
-if AGENT_START_CONCURRENCY < 1:
-    raise SystemExit(f"AGENT_START_CONCURRENCY={AGENT_START_CONCURRENCY} would never start an agent: it must be >= 1")
+#: (``agent.start_concurrency``).
+DEFAULT_START_CONCURRENCY = 8
 
 #: Attempts of an episode that infrastructure keeps ending (:func:`closing_crashed`): the first plus at most
-#: ``AGENT_CRASH_ATTEMPTS - 1`` resumes, fresh restarts and ``owed`` reruns in new jobs together
+#: ``agent.crash_attempts - 1`` resumes, fresh restarts and ``owed`` reruns in new jobs together
 #: (:func:`problem_infra_attempts` carries the count across jobs). A timeout is not a crash: relaunching it would
 #: grant a second budget its peers never had. An agent resumes its own session in its own workspace
 #: (``Harness.resume_point``); one with nothing to resume from, or under ``AGENT_CRASH_RELAUNCH=fresh``, starts over.
 #: Past the last attempt the episode ends unsolved with cause ``relaunch_limit`` (never owed again).
-AGENT_CRASH_ATTEMPTS = int(os.environ.get("AGENT_CRASH_ATTEMPTS", "4"))
+DEFAULT_CRASH_ATTEMPTS = 4
 #: Most crashes are a reply that outgrew the reply cap inside one tool call (a whole file in one heredoc), which the
 #: server ends without a stop reason; a resume told only "the connection dropped" repeats the same call.
 CRASH_RESUME_PROMPT = (
@@ -126,10 +136,61 @@ REPLY_CAP_CONTINUE_PROMPT = (
 )
 
 #: Attempts to get an agent's MCP server connected: without it the agent silently runs with no score/submit tools.
-AGENT_MCP_ATTEMPTS = int(os.environ.get("AGENT_MCP_ATTEMPTS", "3"))
+#: (``agent.mcp_attempts``).
+DEFAULT_MCP_ATTEMPTS = 3
 
 #: How long one attempt may take to write its init line before we stop waiting on it.
-AGENT_MCP_READY_SECONDS = float(os.environ.get("AGENT_MCP_READY_SECONDS", "180"))
+#: (``agent.mcp_ready_s``).
+DEFAULT_MCP_READY_S = 180.0
+#: How long the node driver waits for the inference endpoint before its agents start (``agent.ready_timeout_s``).
+DEFAULT_READY_TIMEOUT_S = 7200.0
+
+
+def run_float(dotted: str, default: float) -> float:
+    """Number key ``dotted`` of the run as a float; ``default`` outside a launched run."""
+    raw = run_config.value(dotted, default)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise SystemExit(f"{dotted} must be a number, got {raw!r}")
+    return float(raw)
+
+
+def run_int(dotted: str, default: int) -> int:
+    """Integer key ``dotted`` of the run; ``default`` outside a launched run."""
+    raw = run_config.value(dotted, default)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise SystemExit(f"{dotted} must be an integer, got {raw!r}")
+    return raw
+
+
+def start_stagger_s() -> float:
+    """``agent.start_stagger_s`` of the run."""
+    return run_float("agent.start_stagger_s", DEFAULT_START_STAGGER_S)
+
+
+def start_stagger_max_s() -> float:
+    """``agent.start_stagger_max_s`` of the run."""
+    return run_float("agent.start_stagger_max_s", DEFAULT_START_STAGGER_MAX_S)
+
+
+def start_concurrency() -> int:
+    """``agent.start_concurrency`` of the run (the config model refuses one below 1)."""
+    return run_int("agent.start_concurrency", DEFAULT_START_CONCURRENCY)
+
+
+def crash_attempt_limit() -> int:
+    """``agent.crash_attempts`` of the run."""
+    return run_int("agent.crash_attempts", DEFAULT_CRASH_ATTEMPTS)
+
+
+def mcp_attempt_limit() -> int:
+    """``agent.mcp_attempts`` of the run."""
+    return run_int("agent.mcp_attempts", DEFAULT_MCP_ATTEMPTS)
+
+
+def mcp_ready_s() -> float:
+    """``agent.mcp_ready_s`` of the run."""
+    return run_float("agent.mcp_ready_s", DEFAULT_MCP_READY_S)
+
 
 #: The model name a run without ``agent.claude.model`` (null) uses.
 DEFAULT_CLAUDE_MODEL = "hpcagent-bench-llm"
@@ -215,7 +276,11 @@ def agent_env_allowed(name: str) -> bool:
 
 
 #: Serialises MCP startup across this node's agent threads.
-START_GATE = threading.Semaphore(AGENT_START_CONCURRENCY)
+@functools.cache
+def local_gate(concurrency: int) -> threading.Semaphore:
+    """This process's gate of ``concurrency`` slots (one per concurrency, made on first use)."""
+    return threading.Semaphore(concurrency)
+
 
 #: A fused wave's node-local directory of lock files that are the start-gate slots across driver processes.
 START_GATE_DIR_ENV = "HPCAGENT_BENCH_START_GATE_DIR"
@@ -241,13 +306,13 @@ def acquire_start_slot(directory: pathlib.Path, slots: int) -> int:
 
 @contextlib.contextmanager
 def start_gate() -> Generator[None]:
-    """Hold one MCP-startup slot: :data:`START_GATE`, or a file slot under a fused parent."""
+    """Hold one MCP-startup slot: :func:`local_gate`, or a file slot under a fused parent."""
     directory = os.environ.get(START_GATE_DIR_ENV, "").strip()
     if not directory:
-        with START_GATE:
+        with local_gate(start_concurrency()):
             yield
         return
-    descriptor = acquire_start_slot(pathlib.Path(directory), AGENT_START_CONCURRENCY)
+    descriptor = acquire_start_slot(pathlib.Path(directory), start_concurrency())
     try:
         yield
     finally:
@@ -466,7 +531,7 @@ def problem_slot(problem: Problem) -> int | None:
 
 def problem_infra_attempts(problem: Problem) -> int:
     """The attempts earlier launches of this episode lost to infrastructure (``owed run`` stamps ``infra_attempts``),
-    which :data:`AGENT_CRASH_ATTEMPTS` bounds together with this launch's own; 0 for a first launch."""
+    which :func:`crash_attempt_limit` bounds together with this launch's own; 0 for a first launch."""
     spent = problem.get("infra_attempts")
     return spent if isinstance(spent, int) and not isinstance(spent, bool) and spent > 0 else 0
 

@@ -18,15 +18,13 @@ from hpcagent_agent.driver import (
     harnesses,
 )
 from hpcagent_agent.driver.driver_env import (
-    AGENT_CRASH_ATTEMPTS,
-    AGENT_START_STAGGER_MAX_SECONDS,
-    AGENT_START_STAGGER_SECONDS,
     DRIVER_STARTED_ENV,
     MCP_SERVER_NAME,
     agent_effort,
     agent_env_allowed,
     build_command_text,
     build_list_status_text,
+    crash_attempt_limit,
     default_load_env,
     default_workspace_env,
     fill_mode_slots,
@@ -37,6 +35,8 @@ from hpcagent_agent.driver.driver_env import (
     record_device,
     request_actions_env,
     resolve_shared_file,
+    start_stagger_max_s,
+    start_stagger_s,
     tool_registry,
 )
 from hpcagent_agent.driver.driver_launch import (
@@ -392,8 +392,8 @@ def ended_reason(returncode: int, timeout_s: float, max_tokens: int, state: Agen
 
 def stagger_start(worker_index: int, environ: Mapping[str, str] = os.environ) -> None:
     """Hold this worker until its slot after the driver's start (:data:`DRIVER_STARTED_ENV`; now when unset)."""
-    if AGENT_START_STAGGER_SECONDS > 0:
-        delay = min(worker_index * AGENT_START_STAGGER_SECONDS, AGENT_START_STAGGER_MAX_SECONDS)
+    if start_stagger_s() > 0:
+        delay = min(worker_index * start_stagger_s(), start_stagger_max_s())
         started = float(environ.get(DRIVER_STARTED_ENV, "") or time.time())
         time.sleep(max(0.0, started + delay - time.time()))
 
@@ -414,7 +414,7 @@ def note_relaunch(log: TextIO, returncode: int, crash_attempts: int, *, out_of_c
     if relaunching:
         log.write(
             f"\nagent_driver: agent crashed (rc={returncode}); "
-            f"relaunching (attempt {crash_attempts + 1} of {AGENT_CRASH_ATTEMPTS}) from an empty workspace\n"
+            f"relaunching (attempt {crash_attempts + 1} of {crash_attempt_limit()}) from an empty workspace\n"
         )
     elif out_of_clock:
         log.write("\nagent_driver: crashed with no wall clock left to relaunch in\n")

@@ -343,9 +343,9 @@ OPENAI_RUNGS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "
 def client_effort(accepted: frozenset[str]) -> str:
     """The rung a client that can only spell ``accepted`` is sent (:func:`effort.for_client`); without a declared
     ladder, the resolved rung when spellable, else nothing."""
-    declared, policy = effort.declared()
-    if declared:
-        return effort.for_client(declared, accepted, policy)
+    rungs, policy = effort.declared()
+    if rungs:
+        return effort.for_client(rungs, accepted, policy)
     resolved = reasoning_effort()
     return resolved if resolved in accepted else ""
 
