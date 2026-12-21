@@ -9,7 +9,9 @@ from typing import Annotated, Literal
 import pydantic
 
 __all__ = [
+    "ApiKeyResponses",
     "Checkpoint",
+    "ClaudeJson",
     "CostRecord",
     "HarnessEnd",
     "McpConfig",
@@ -147,3 +149,20 @@ class TaskCall(pydantic.BaseModel):
 
     subagent_type: str
     prompt: str
+
+
+class ApiKeyResponses(pydantic.BaseModel):
+    """Claude Code's answers to its API-key prompt: the key suffixes approved or rejected."""
+
+    model_config = pydantic.ConfigDict(extra="forbid")
+
+    approved: list[str]
+    rejected: list[str] = []
+
+
+class ClaudeJson(pydantic.BaseModel):
+    """The ``.claude.json`` the driver writes into a worker's home so the CLI does not prompt for the API key."""
+
+    model_config = pydantic.ConfigDict(extra="forbid")
+
+    customApiKeyResponses: ApiKeyResponses  # noqa: N815 -- the name Claude Code's file fixes

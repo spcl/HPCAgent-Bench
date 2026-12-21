@@ -3,7 +3,6 @@
 """Starting an agent and watching it: the claude command line and environment, transcript closing events, dead streams, and the submission and token-budget watchers."""
 
 import contextlib
-import json
 import math
 import os
 import pathlib
@@ -31,7 +30,6 @@ from hpcagent_agent.driver.driver_env import (
     plugin_mcp_names,
     start_gate,
 )
-from hpcagent_agent.driver.driver_problems import as_int
 from hpcagent_agent.driver.driver_records import (
     AGENT_AUTO_SUBMIT,
     API_TIMEOUT_MARKS,
@@ -56,8 +54,8 @@ from hpcagent_agent.driver.driver_sandbox import (
     terminate,
 )
 from hpcagent_agent.driver.harnesses import Closing, Context, Harness
-from hpcagent_agent.driver.token_fold import as_block
 from hpcagent_agent.harness import runner_common, subagents
+from hpcagent_agent.stream_models import ClaudeEvent, claude_event
 from hpcagent_agent.tools import http_json
 
 __all__ = [
@@ -179,12 +177,12 @@ class ResultEvent(NamedTuple):
     text: str
 
 
-def leg_start(event: dict[str, object]) -> bool:
+def leg_start(event: ClaudeEvent) -> bool:
     """Whether ``event`` opens a leg of the transcript: the CLI's ``init`` line or the driver's resume line."""
-    return event.get("type") == "system" and event.get("subtype") in ("init", token_fold.RESUME_SUBTYPE)
+    return event.type == "system" and event.subtype in ("init", token_fold.RESUME_SUBTYPE)
 
 
-def closing_record(log_path: pathlib.Path) -> dict[str, object] | None:
+def closing_record(log_path: pathlib.Path) -> ClaudeEvent | None:
     """The transcript's closing ``result`` event as parsed, ``None`` when there is none; never raises."""
     try:
         with log_path.open("rb") as handle:
@@ -194,17 +192,13 @@ def closing_record(log_path: pathlib.Path) -> dict[str, object] | None:
     except OSError:
         return None
     for raw in reversed(tail.splitlines()):
-        line = raw.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            event = as_block(json.loads(line))
-        except ValueError:  # the tail's first line is usually partial
+        event = claude_event(raw)  # None for a partial line: the tail's first line usually is
+        if event is None:
             continue
         if leg_start(event):
             # A later run in this log (a resume leg) has started and not closed.
             return None
-        if event.get("type") == "result":
+        if event.type == "result":
             return event
     return None
 
@@ -215,10 +209,10 @@ def result_event(log_path: pathlib.Path) -> ResultEvent | None:
     if event is None:
         return None
     return ResultEvent(
-        subtype=str(event.get("subtype") or ""),
-        num_turns=as_int(event.get("num_turns")),
-        is_error=bool(event.get("is_error")),
-        text=str(event.get("result") or ""),
+        subtype=event.subtype or "",
+        num_turns=event.num_turns or 0,
+        is_error=bool(event.is_error),
+        text=event.result or "",
     )
 
 
@@ -269,20 +263,13 @@ def open_tool_use_index(tail: str) -> int | None:
     """The ``content_block`` index left open by a ``tool_use`` start with no matching stop, if any."""
     open_index: int | None = None
     for raw in tail.splitlines():
-        line = raw.strip()
-        if not line.startswith("{"):
+        event = claude_event(raw)
+        if event is None or event.type != "stream_event":
             continue
-        try:
-            event = as_block(json.loads(line))
-        except ValueError:
-            continue
-        if event.get("type") != "stream_event":
-            continue
-        inner = as_block(event.get("event"))
-        kind = inner.get("type")
-        if kind == "content_block_start" and as_block(inner.get("content_block")).get("type") == "tool_use":
-            open_index = as_int(inner.get("index"))
-        elif kind == "content_block_stop" and as_int(inner.get("index")) == open_index:
+        inner = event.body()
+        if inner.type == "content_block_start" and inner.content_block and inner.content_block.type == "tool_use":
+            open_index = inner.index or 0
+        elif inner.type == "content_block_stop" and (inner.index or 0) == open_index:
             open_index = None
     return open_index
 
@@ -587,8 +574,8 @@ def claude_session(workdir: pathlib.Path) -> str:
     with contextlib.suppress(OSError), (workdir / "claude.log").open(encoding="utf-8", errors="replace") as log:
         for line in log:
             if line.startswith(INIT_PREFIX):
-                with contextlib.suppress(ValueError):
-                    session = str(as_block(json.loads(line)).get("session_id") or "") or session
+                init = claude_event(line)
+                session = (init.session_id if init else "") or session
     return session
 
 
