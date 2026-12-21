@@ -22,6 +22,7 @@ __all__ = [
     "RUN_ENV",
     "FrozenRun",
     "RunFileError",
+    "SetupValues",
     "agent_tree",
     "config_tree",
     "declarations",
@@ -83,6 +84,11 @@ class FrozenRun(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(extra="forbid")
 
     config: dict[str, pydantic.JsonValue] = {}
+
+
+class SetupValues(pydantic.RootModel[dict[str, pydantic.JsonValue]]):
+    """A setup's config keys (``<setup>.config.json``): dotted key -> JSON value, what :func:`derive` lays over a run
+    file."""
 
 
 @functools.lru_cache(maxsize=64, typed=True)
