@@ -34,8 +34,8 @@ from collections.abc import Set as AbstractSet
 
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.driver.driver_env import MCP_SERVER_NAME
+from hpcagent_agent.records import McpConfig
 from hpcagent_agent.tools.http_json import IDENTITY_ENV
-from pydantic import BaseModel, ConfigDict, Field
 
 from hpcagent_bench import experiments, paths
 from hpcagent_bench.cache_files import file_sha256
@@ -464,22 +464,6 @@ def job_dir_of(db: pathlib.Path) -> pathlib.Path | None:
     if RANK_DIR.fullmatch(db.parent.name) and db.parent.parent.name == JUDGE_DIRNAME:
         return db.parents[2]
     return None
-
-
-class McpServer(BaseModel):
-    """The one field of an ``mcp.json`` ``mcpServers`` entry :func:`worker_label` reads."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    env: dict[str, str] = Field(default_factory=dict[str, str])
-
-
-class McpConfig(BaseModel):
-    """The ``mcp.json`` the driver wrote into a worker directory, as far as :func:`worker_label` reads it."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    mcpServers: dict[str, McpServer]
 
 
 def worker_label(worker: pathlib.Path) -> str | None:

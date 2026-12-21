@@ -27,6 +27,7 @@ from typing import Any
 import pydantic
 
 from hpcagent_agent import run_config, yaml_file
+from hpcagent_agent.records import parse_log
 
 __all__ = [
     "CONFIG_KEY",
@@ -436,11 +437,10 @@ def usage_totals(path: pathlib.Path, base: str = "") -> dict[str, int]:
     when it is missing."""
     calls = chars = 0
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    except FileNotFoundError:
         lines = []
-    for line in lines:
-        entry = CallLine.model_validate_json(line)
+    for entry in parse_log(lines, CallLine):
         if base and entry.base != base:
             continue
         chars += entry.returned_chars

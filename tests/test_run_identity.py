@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import tarfile
 
+import pydantic
 import pytest
 
 from hpcagent_bench import run_layout
@@ -49,13 +50,13 @@ def test_ensure_writes_one_record_and_a_second_job_in_the_folder_keeps_it(tmp_pa
     assert first.run_uid not in ("", run_identity.UNKNOWN_UID)
 
 
-def test_a_record_with_a_field_this_release_does_not_know_still_reads(tmp_path: pathlib.Path) -> None:
-    """A later release adds fields with defaults; this one ignores what it does not know."""
+def test_a_record_with_an_unknown_field_raises(tmp_path: pathlib.Path) -> None:
+    """A malformed record reads neither as itself nor as 'no record' (which would hand the run a new uid)."""
     folder = tmp_path / "run"
     folder.mkdir()
     (folder / run_layout.RUN_RECORD_NAME).write_text(json.dumps({"run_uid": "abc", "version": 2, "future": 1}))
-    record = run_identity.read(folder)
-    assert record is not None and record.run_uid == "abc" and record.version == 2
+    with pytest.raises(pydantic.ValidationError, match="future"):
+        run_identity.read(folder)
 
 
 def test_rows_carry_the_uid_the_job_exports_and_0_outside_a_run(

@@ -33,7 +33,7 @@ from hpcagent_agent.driver.harnesses import Closing
 from hpcagent_agent.driver.token_cost import ATTEMPTS_NAME
 from hpcagent_agent.episode_record import EpisodeRecord
 from hpcagent_agent.harness import runner_common
-from hpcagent_agent.records import PageFront, UsageLine
+from hpcagent_agent.records import PageFront, UsageLine, drop_torn_tail
 from hpcagent_agent.tools import http_json
 
 __all__ = [
@@ -286,8 +286,11 @@ def mark_resume(
     if tokens_path != log_path:
         # A runner's token transcript is its usage.jsonl: the driver says there what was lost.
         checkpoint = workdir / runner_common.CHECKPOINT
+        marker = usage_resume_marker(tokens_path, checkpoint, attempt)  # reads the mtime the drop would change
+        drop_torn_tail(tokens_path)
         with tokens_path.open("a", encoding="utf-8") as usage:
-            usage.write(usage_resume_marker(tokens_path, checkpoint, attempt))
+            usage.write(marker)
+    drop_torn_tail(workdir / KNOWLEDGE_USAGE_NAME)
     return log_path.stat().st_size
 
 
@@ -559,7 +562,7 @@ def skill_reminder(task_text: str, language: str, device: str = "cpu", harness: 
 
 
 def read_new_lines(path: pathlib.Path, offset: int) -> tuple[int, list[str]]:
-    """Whole lines appended to ``path`` since ``offset``, plus the new offset; a partial tail is left unconsumed and
+    """Whole lines, ends kept, appended to ``path`` since ``offset``, plus the new offset; a partial tail is left unconsumed and
     a missing file is no error."""
     try:
         with path.open("rb") as handle:
@@ -570,7 +573,7 @@ def read_new_lines(path: pathlib.Path, offset: int) -> tuple[int, list[str]]:
     cut = data.rfind(b"\n")
     if cut < 0:
         return offset, []
-    return offset + cut + 1, data[:cut].decode("utf-8", errors="replace").splitlines()
+    return offset + cut + 1, data[: cut + 1].decode("utf-8", errors="replace").splitlines(keepends=True)
 
 
 def transcript_total_tokens(
@@ -579,7 +582,7 @@ def transcript_total_tokens(
     """Total tokens the finished agent consumed, folded from its whole transcript (0 if unreadable); ``fold`` is the
     harness's reader."""
     try:
-        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
     except OSError:
         return 0
     return fold(lines, {})
@@ -724,6 +727,7 @@ def append_attempt(
         resumed=resumed,
     )
     try:
+        drop_torn_tail(path)  # an extension appends to the ledger of a leg that may have been killed mid-write
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(line.model_dump(), sort_keys=True) + "\n")
     except OSError:
@@ -928,9 +932,9 @@ def usage_resume_marker(usage: pathlib.Path, checkpoint: pathlib.Path, attempt: 
 
 
 def read_lines(path: pathlib.Path) -> list[str]:
-    """The lines of ``path``; none when it is unreadable."""
+    """The lines of ``path``, ends kept; none when it is unreadable."""
     try:
-        return path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
     except OSError:
         return []
 

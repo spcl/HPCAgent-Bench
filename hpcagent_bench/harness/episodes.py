@@ -90,11 +90,12 @@ def identity_of_setup(identity: RecordIdentity, setup: str) -> record_identity.I
 
 
 def read_record(path: pathlib.Path) -> EpisodeRecord | None:
-    """The record at ``path``; None when unreadable or not an episode record."""
+    """The record at ``path``; None when there is none. A malformed one raises."""
     try:
-        return EpisodeRecord.model_validate_json(path.read_bytes())
-    except (OSError, ValueError):
+        data = path.read_bytes()
+    except FileNotFoundError:
         return None
+    return EpisodeRecord.model_validate_json(data)
 
 
 def episode_values(record: EpisodeRecord, cancelled: bool = False) -> dict[str, results_schema.Value]:

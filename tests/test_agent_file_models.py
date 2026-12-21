@@ -8,9 +8,11 @@ import pathlib
 
 import pydantic
 import pytest
-from hpcagent_agent import run_config
-from hpcagent_agent.driver import driver_env, driver_problems
+from hpcagent_agent import knowledge, records, run_config
+from hpcagent_agent.driver import driver_env, driver_problems, driver_records, token_cost
 from hpcagent_agent.tools import hpcagent_bench_tool, http_json
+
+from hpcagent_bench.harness import artifacts, episodes
 
 
 def test_the_driver_writes_the_request_actions_the_tools_read() -> None:
@@ -197,3 +199,46 @@ def test_a_cut_mini_swe_trajectory_reads_empty_but_a_malformed_checkpoint_raises
     checkpoint.write_text('{"history": "x"}', encoding="utf-8")
     with pytest.raises(pydantic.ValidationError):
         transcripts.history(checkpoint)
+
+
+#: One whole line of each append-only log.
+LOG_LINES: list[tuple[type[pydantic.BaseModel], str]] = [
+    (records.UsageLine, '{"input": 1, "output": 2}'),
+    (knowledge.CallLine, '{"tool": "knowledge_search", "returned_chars": 3, "ts_ms": 4}'),
+    (
+        artifacts.IndexEntry,
+        '{"label": "a", "setup": "s", "schema": 3, "path": "p", "result": null, "bytes": 1, "members": {}}',
+    ),
+    (token_cost.AttemptLine, '{"attempt": 1}'),
+]
+
+
+@pytest.mark.parametrize(("model", "whole"), LOG_LINES, ids=lambda value: getattr(value, "__name__", ""))
+def test_a_log_skips_and_logs_only_a_torn_last_line(
+    model: type[pydantic.BaseModel], whole: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    torn = whole[: len(whole) // 2]
+    assert len(records.parse_log([whole + "\n", torn], model)) == 1
+    assert "torn last line" in caplog.text
+    for damaged in ([torn + "\n", whole + "\n"], [whole + "\n", torn + "\n"], [whole + "\n", '{"no_such_key": 1}']):
+        with pytest.raises(pydantic.ValidationError):
+            records.parse_log(damaged, model)
+
+
+def test_a_resumed_leg_drops_the_torn_tail_before_it_appends(tmp_path: pathlib.Path) -> None:
+    """A runner killed mid-append leaves half a line: the next line written must not bury it in the middle."""
+    usage, known = tmp_path / "usage.jsonl", tmp_path / driver_records.KNOWLEDGE_USAGE_NAME
+    usage.write_text('{"input": 1, "output": 2}\n{"inp', encoding="utf-8")
+    known.write_text('{"tool": "knowledge_search", "returned_chars": 3, "ts_ms": 4}\n{"to', encoding="utf-8")
+    with (tmp_path / "claude.log").open("w", encoding="utf-8") as log:
+        driver_records.mark_resume(log, tmp_path / "claude.log", usage, tmp_path, "session", 1, 2)
+    assert [line.input for line in token_cost.usage_records(driver_records.read_lines(usage))] == [1, None]
+    assert knowledge.usage_totals(known) == {"calls": 1, "returned_chars": 3}
+
+
+def test_a_malformed_tokens_json_raises_where_a_missing_one_reads_as_none(tmp_path: pathlib.Path) -> None:
+    tokens = tmp_path / "tokens.json"
+    assert episodes.read_record(tokens) is None
+    tokens.write_text('{"episode_id": "x", "no_such_key": 1}', encoding="utf-8")
+    with pytest.raises(pydantic.ValidationError):
+        episodes.read_record(tokens)

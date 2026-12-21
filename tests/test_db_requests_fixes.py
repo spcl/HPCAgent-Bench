@@ -9,6 +9,7 @@ import json
 import pathlib
 import sqlite3
 
+import pydantic
 import pytest
 from hpcagent_agent.driver import driver_records
 
@@ -67,11 +68,12 @@ def test_every_key_the_driver_writes_is_named_and_read(run_config: RunFileWriter
     assert values["final_attempt_start_ms"] == 1_700
     assert values["kernel"] == "gemm"
     assert values["result"] == "timeout"
-    # a record naming a key the model does not know is not read
+    # a record naming a key the model does not know raises
     unknown = tmp_path / "unknown" / "tokens.json"
     unknown.parent.mkdir()
     unknown.write_text(json.dumps({"episode_id": "s.n0.p0.w0", "tokens_effectiv": 5}), encoding="utf-8")
-    assert episodes.read_record(unknown) is None
+    with pytest.raises(pydantic.ValidationError, match="tokens_effectiv"):
+        episodes.read_record(unknown)
 
 
 def test_an_episode_that_never_reached_the_judge_takes_its_records_identity(

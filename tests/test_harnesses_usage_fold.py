@@ -1,11 +1,12 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""C6-live: ``experiments/harnesses.call_tokens`` / ``accumulate_usage_tokens`` are the LIVE ``AGENT_MAX_TOKENS``
+"""C6-live: ``harnesses.accumulate_usage_tokens`` is the LIVE ``AGENT_MAX_TOKENS``
 enforcement path for the non-claude harnesses (mini-SWE, the native runners)."""
 
 import json
 from types import ModuleType
 
+import pydantic
 import pytest
 
 from tests.fresh_module import fresh
@@ -14,41 +15,6 @@ from tests.fresh_module import fresh
 @pytest.fixture(name="harnesses")
 def harnesses_fixture() -> ModuleType:
     return fresh("harnesses")
-
-
-# call_tokens: one usage.jsonl line's own count
-
-
-@pytest.mark.parametrize(
-    ("record", "expected"),
-    [
-        ({}, None),
-        ({"output": 7}, 7),
-        ({"input": 10, "output": 7}, 17),
-        ({"input": "lots", "output": 7}, 7),
-        ({"input": True, "output": 7}, 7),  # bool is an int subclass; count() excludes it explicitly
-        ({"model": "qwen38"}, None),
-        # The four fields (uncached prompt, cached prompt, completion, reasoning) are declared disjoint (harnesses.py's
-        # module docstring): a call that carries all four is charged their sum.
-        ({"input": 1000, "cached_input": 20000, "output": 300, "reasoning": 150}, 1000 + 20000 + 300 + 150),
-        ({"input": 100, "output": 50, "latency_ms": 900, "retries": 3}, 150),
-    ],
-    ids=[
-        "none",
-        "output-only",
-        "input-and-output",
-        "junk-string",
-        "bool-field",
-        "no-token-field",
-        "all-four",
-        "extra-numeric-fields",
-    ],
-)
-def test_call_tokens_treats_missing_and_junk_fields_as_absent_not_zero(
-    harnesses: ModuleType, record: dict, expected: int | None
-) -> None:
-    """A record with none of the four fields is ``None`` -- a line worth skipping, not a call that cost nothing."""
-    assert harnesses.call_tokens(record) == expected
 
 
 # accumulate_usage_tokens: the running total over usage.jsonl lines
@@ -81,17 +47,25 @@ def test_accumulate_usage_tokens_running_total_survives_across_polls(harnesses: 
     assert second_total == 1100 + 2800
 
 
-def test_accumulate_usage_tokens_skips_non_object_and_malformed_lines(harnesses: ModuleType) -> None:
-    """A half-written tail while the runner is mid-append, and a stray non-JSON line, cost nothing and do not raise
-    -- the same tolerance ``token_fold.accumulate_total_tokens`` has for a partially flushed claude transcript."""
+def test_a_line_without_counts_is_no_call(harnesses: ModuleType) -> None:
+    """Blank lines and a resume marker carry no tokens: they are not recorded as zero-cost calls."""
     total_by_call: dict[str, int] = {}
-    lines = [
-        "",
-        "not json at all",
-        '{"input": 100, "outpu',  # truncated tail
-        json.dumps([1, 2, 3]),  # valid JSON, not an object
-        line({"model": "qwen38"}),  # none of the four fields: not recorded as a zero-cost call
-        line({"input": 400, "output": 40}),
-    ]
+    lines = ["\n", line({"driver_resume": 2}) + "\n", line({"input": 400, "output": 40}) + "\n"]
     assert harnesses.accumulate_usage_tokens(lines, total_by_call) == 440
-    assert len(total_by_call) == 1, "only the one well-formed call line counted"
+    assert len(total_by_call) == 1
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        "not json at all",
+        '{"input": 100, "outpu',
+        "[1, 2, 3]",
+        '{"model": "qwen38"}',
+        '{"input": "lots", "output": 7}',
+        '{"input": true, "output": 7}',
+    ],
+)
+def test_a_malformed_complete_line_raises(harnesses: ModuleType, malformed: str) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        harnesses.accumulate_usage_tokens([malformed + "\n", line({"input": 1, "output": 1}) + "\n"], {})

@@ -84,7 +84,7 @@ SKIPPED_DIRS = frozenset(
 class RunRecord(pydantic.BaseModel):
     """Run folder record."""
 
-    model_config = pydantic.ConfigDict(frozen=True, extra="ignore")
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid")
 
     #: Record layout version.
     version: int = 1
@@ -101,7 +101,7 @@ class RunRecord(pydantic.BaseModel):
 class ArchivedRun(pydantic.BaseModel):
     """One archived run in :data:`ARCHIVE_INDEX`."""
 
-    model_config = pydantic.ConfigDict(frozen=True, extra="ignore")
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid")
 
     run_uid: str = pydantic.Field(min_length=1)
     archive: str
@@ -109,11 +109,12 @@ class ArchivedRun(pydantic.BaseModel):
 
 
 def read(run_dir: pathlib.Path) -> RunRecord | None:
-    """Record of ``run_dir``, or None."""
+    """Record of ``run_dir``; None when it has none. A malformed one raises."""
     try:
-        return RunRecord.model_validate_json((run_dir / run_layout.RUN_RECORD_NAME).read_bytes())
-    except (OSError, pydantic.ValidationError):
+        data = (run_dir / run_layout.RUN_RECORD_NAME).read_bytes()
+    except FileNotFoundError:
         return None
+    return RunRecord.model_validate_json(data)
 
 
 def write(run_dir: pathlib.Path, record: RunRecord) -> None:
@@ -230,26 +231,21 @@ def archived_records(archive: pathlib.Path) -> Iterator[tuple[str, RunRecord | N
             handle = tar.extractfile(member)
             if handle is None:
                 continue
-            with contextlib.suppress(pydantic.ValidationError):
-                record = RunRecord.model_validate_json(handle.read())
-                recorded.add(folder)
-                yield folder, record
+            record = RunRecord.model_validate_json(handle.read())
+            recorded.add(folder)
+            yield folder, record
     for folder in unrecorded:
         if folder not in recorded:
             yield folder, None
 
 
 def read_index(folder: pathlib.Path) -> list[ArchivedRun]:
-    """Valid lines of ``folder``'s archive index."""
+    """The lines of ``folder``'s archive index (written whole); none without one."""
     try:
         lines = (folder / ARCHIVE_INDEX).read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except FileNotFoundError:
         return []
-    entries: list[ArchivedRun] = []
-    for line in lines:
-        with contextlib.suppress(pydantic.ValidationError):
-            entries.append(ArchivedRun.model_validate_json(line))
-    return entries
+    return [ArchivedRun.model_validate_json(line) for line in lines]
 
 
 def index_archive(archive: pathlib.Path) -> list[ArchivedRun]:

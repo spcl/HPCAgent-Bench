@@ -44,7 +44,7 @@ from hpcagent_agent.driver.token_fold import (
     transcripts,
     usage_event,
 )
-from hpcagent_agent.records import UsageLine, parse_usage_line
+from hpcagent_agent.records import UsageLine, parse_log
 from hpcagent_agent.stream_models import ClaudeEvent, Message, Usage, as_claude_events
 
 __all__ = [
@@ -111,7 +111,7 @@ class AttemptLine(pydantic.BaseModel):
     """One line of the driver's ``attempts.jsonl``: one attempt's start/end (epoch ms), returncode, cause,
     whether its workspace was cleared, and whether its session continues in the next leg."""
 
-    model_config = pydantic.ConfigDict(frozen=True, extra="ignore")
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid")
 
     attempt: int = 0
     start_ms: int = 0
@@ -195,8 +195,8 @@ USAGE_RESUME_KEY = "driver_resume"
 
 
 def usage_records(lines: list[str]) -> list[UsageLine]:
-    """The call and marker lines of usage.jsonl ``lines`` (a half-written tail and non-JSON skipped)."""
-    return [record for record in map(parse_usage_line, lines) if record is not None]
+    """The call and marker lines of usage.jsonl ``lines``, ends kept (:func:`hpcagent_agent.records.parse_log`)."""
+    return parse_log(lines, UsageLine)
 
 
 def usage_lines_cost(lines: list[str]) -> CostRow:
@@ -709,20 +709,12 @@ def attempt_totals(log: pathlib.Path, before_last_leg: bool = False) -> AttemptT
 
 
 def attempt_ledger(worker_dir: pathlib.Path) -> list[AttemptLine]:
-    """The driver's ``attempts.jsonl`` lines, in file order; empty when there is no readable one."""
+    """The driver's ``attempts.jsonl`` lines, in file order; empty when there is none."""
     path = worker_dir / ATTEMPTS_NAME
     if not path.is_file():
         return []
-    records: list[AttemptLine] = []
     with path.open(errors="replace") as handle:
-        for line in handle:
-            if not line.startswith("{"):
-                continue
-            try:
-                records.append(AttemptLine.model_validate_json(line))
-            except ValueError:
-                continue  # a half-written tail is one lost attempt line, not an unreadable task
-    return records
+        return parse_log(list(handle), AttemptLine)
 
 
 def final_attempt_start(worker_dir: pathlib.Path, logs: list[pathlib.Path]) -> int:

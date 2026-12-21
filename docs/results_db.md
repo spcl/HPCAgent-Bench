@@ -217,6 +217,10 @@ Every JSON file and wire format the package reads or writes is a pydantic model 
 where it is read (`model_validate_json`, a `TypeAdapter`'s `validate_json` / `validate_python`) and
 dumped from the model where it is written, unknown fields refused (`extra="forbid"`) unless the format
 is someone else's. There is one current shape of each, no older one is read and none is converted.
+A malformed file raises. The one tolerated case is a torn last line of an append-only log (`usage.jsonl`,
+the knowledge usage log, `attempts.jsonl`, `episodes/index.jsonl`), left by a writer killed mid-append: it
+is logged and skipped, and a writer that appends after it drops it first (`records.parse_log`,
+`records.drop_torn_tail`).
 
 | format | model |
 |---|---|
