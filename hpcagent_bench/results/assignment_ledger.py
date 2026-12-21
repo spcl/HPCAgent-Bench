@@ -19,7 +19,7 @@ import collections
 import enum
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import pydantic
 from hpcagent_agent.coded import Coded
@@ -35,6 +35,7 @@ __all__ = [
     "Launch",
     "Ledger",
     "LedgerIntegrityError",
+    "ObservedSpend",
     "Reason",
     "Spend",
     "extract",
@@ -120,8 +121,8 @@ FIELD_MAP: tuple[FieldMapEntry, ...] = tuple(
             "costs | episodes",
             "fresh_input | fresh_input_tokens",
             "tokens",
-            "NULL, unknown completeness, or a launch without record",
-            "costs rows (search attribution) when the assignment has any, else the episodes columns summed over launches",
+            "NULL when any launch lacks it (observed.incomplete says why)",
+            "per launch, its search request charges when they cover it, else its record's counters (final attempt), never both",
             "13 / study tables",
         ),
         (
@@ -141,6 +142,15 @@ FIELD_MAP: tuple[FieldMapEntry, ...] = tuple(
             "as fresh_input",
             "reasoning included",
             "13 / study tables",
+        ),
+        (
+            "observed.*",
+            "costs | episodes",
+            "as spend.*",
+            "tokens",
+            "None without usage evidence",
+            "the observed subtotal; a lower bound while observed.incomplete names a reason",
+            "study tables",
         ),
         (
             "spend.effective",
@@ -222,13 +232,25 @@ class Launch(Strict):
 
 
 class Spend(Strict):
-    """An assignment's spend, aggregated once over its launches; a None component is not known."""
+    """The whole-assignment search spend, a component None when not known in full (:class:`ObservedSpend` then holds
+    what was observed): ``ledger`` from the B3 request charges, ``episodes`` from the launches' token counters,
+    ``mixed`` from both, each launch and component read from one of them only."""
 
-    mode: Literal["ledger", "episodes", "none"]
+    mode: Literal["ledger", "episodes", "mixed", "none"]
     fresh_input: int | None
     cached_input: int | None
     output: int | None
     effective: int | None
+
+
+class ObservedSpend(Strict):
+    """The observed part of an assignment's search spend, a lower bound where :attr:`incomplete` says why a total is
+    not known; None = no usage evidence for the component."""
+
+    fresh_input: int | None
+    cached_input: int | None
+    output: int | None
+    incomplete: tuple[str, ...]
 
 
 class ChoiceOutcome(Strict):
@@ -258,6 +280,7 @@ class AssignmentRow(Strict):
     launches: tuple[Launch, ...]
     attempts: int | None
     spend: Spend
+    observed: ObservedSpend
     choices: tuple[ChoiceOutcome, ...]
     measurements: int
     strict: bool
@@ -278,6 +301,7 @@ class Ledger(Strict):
 #: The columns of an episode the ledger reads.
 LAUNCH_COLUMNS = (
     "run_uid, job, label, setup, kernel, slot, launch, launch_kind, result, returncode, relaunches, time_limit_s, wall_ms, "
+    "launch_mode, turns, "
     "fresh_input_tokens, cached_input_tokens, output_tokens, effective_tokens, crashed_effective_tokens"
 )
 #: The study tables holding evidence keyed by an assignment id.
@@ -335,31 +359,150 @@ def summed(values: Iterable[object]) -> int | None:
     return total
 
 
-def spend_of(costs: Sequence[Mapping[str, object]], episodes: Sequence[Mapping[str, object]]) -> Spend:
-    """The search spend of one assignment: its ``costs`` rows when it has any (an unknown charge makes its components
-    unknown; an excluded one is left out), else its launches' episode columns (a launch without record makes it
-    unknown); no launch and no cost row: nothing known."""
-    if costs:
-        charged = [row for row in costs if row["attribution"] == "search" and row["completeness"] != "excluded"]
-        unknown = any(row["completeness"] == "unknown" for row in charged)
-        components = {
-            name: None if unknown else summed(row[name] for row in charged)
-            for name in ("fresh_input", "cached_input", "output")
-        }
-        return Spend(mode="ledger", effective=None, **components)
-    if not episodes:
-        return Spend(mode="none", fresh_input=None, cached_input=None, output=None, effective=None)
-    recorded = all(row["returncode"] is not None for row in episodes)
+#: The token components of a spend, and the ones that split one prompt: read together from one source, because the
+#: provider's split and the transcript fold's (docs/token_accounting.md) may differ.
+COMPONENTS = ("fresh_input", "cached_input", "output")
+PROMPT_SPLIT = ("fresh_input", "cached_input")
 
-    def total(*columns: str) -> int | None:
-        return sum(integer(row[name]) for row in episodes for name in columns) if recorded else None
 
-    return Spend(
-        mode="episodes",
-        fresh_input=total("fresh_input_tokens"),
-        cached_input=total("cached_input_tokens"),
-        output=total("output_tokens"),
-        effective=total("effective_tokens", "crashed_effective_tokens"),
+class Usage(NamedTuple):
+    """Component counts read from one source (``mode`` "" = no usage evidence), the components whose count is short
+    of the whole, and why."""
+
+    mode: Literal["ledger", "episodes", ""]
+    counts: Mapping[str, int | None]
+    short: frozenset[str]
+    reasons: tuple[str, ...]
+
+    def of(self, names: Sequence[str]) -> int:
+        return sum(self.counts[name] or 0 for name in names)
+
+    def covers(self, names: Sequence[str]) -> bool:
+        return bool(self.mode) and self.short.isdisjoint(names)
+
+
+def known_sum(values: Iterable[object]) -> int | None:
+    """The sum of the known values; None without one."""
+    known = [integer(value) for value in values if value is not None]
+    return sum(known) if known else None
+
+
+def launch_key(row: Mapping[str, object]) -> tuple[object, object]:
+    return (row["job"], row["label"])
+
+
+def launch_chains(episodes: Sequence[Mapping[str, object]]) -> list[list[Mapping[str, object]]]:
+    """The launches grouped by session: a ``resume`` launch continues the one before it, and its record counts the
+    restored transcript again, so a chain's last record covers the whole chain."""
+    chains: list[list[Mapping[str, object]]] = []
+    for episode in sorted(episodes, key=lambda row: (optional(row["launch"]) or 1, integer(row["job"]))):
+        if chains and episode["launch_mode"] == "resume":
+            chains[-1].append(episode)
+        else:
+            chains.append([episode])
+    return chains
+
+
+#: Why a launch leaves its assignment's spend short.
+UNCOVERED_LAUNCH = "a launch without record or request charges"
+
+
+def record_usage(chain: Sequence[Mapping[str, object]]) -> Usage:
+    """The token counters of ``chain``'s latest record. They are the final attempt's, so tokens an earlier attempt
+    spent leave them short; a record that took turns and counted nothing holds no usage evidence."""
+    recorded = [row for row in chain if row["returncode"] is not None]
+    reasons = [UNCOVERED_LAUNCH] if len(recorded) < len(chain) else []
+    counts: dict[str, int | None] = dict.fromkeys(COMPONENTS)
+    if recorded:
+        last = recorded[-1]
+        counts = {name: integer(last[f"{name}_tokens"]) for name in COMPONENTS}
+        if not any(counts.values()) and integer(last["turns"]):
+            counts = dict.fromkeys(COMPONENTS)
+            reasons.append("a record without token counts")
+        elif integer(last["crashed_effective_tokens"]):
+            reasons.append("an earlier attempt whose token split the record lacks")
+    counted = counts["output"] is not None
+    return Usage("episodes" if counted else "", counts, frozenset(COMPONENTS if reasons else ()), tuple(reasons))
+
+
+def request_usage(chain: Sequence[Mapping[str, object]], charges: Sequence[Mapping[str, object]]) -> Usage:
+    """The search request ``charges`` of ``chain``, each once, excluded ones left out. An unknown charge or a launch
+    without one leaves every component short, a missing count its own component."""
+    charged = [row for row in charges if row["completeness"] != "excluded"]
+    observed = [row for row in charged if row["completeness"] == "observed"]
+    counts = {name: known_sum(row[name] for row in observed) for name in COMPONENTS}
+    missing = [name for name in COMPONENTS if any(row[name] is None for row in observed)]
+    whole: list[str] = []
+    if len(observed) < len(charged):
+        whole.append("a request charge of unknown completeness")
+    if len(chain) > 1 and not {launch_key(row) for row in chain} <= {launch_key(row) for row in charged}:
+        whole.append(UNCOVERED_LAUNCH)
+    reasons = (*whole, *(f"a request without its {name} count" for name in missing))
+    return Usage("ledger" if observed else "", counts, frozenset(COMPONENTS if whole else missing), reasons)
+
+
+def chosen_usage(requests: Usage, record: Usage, names: Sequence[str]) -> Usage:
+    """The one source the components ``names`` are read from. Requests that cover them win unless they total less
+    than the record (a compaction's own request is in the counters only), then a record that covers them, then
+    the requests when they cover one of them, then whichever observed more."""
+    if requests.covers(names) and requests.of(names) >= record.of(names):
+        return requests
+    if record.covers(names) or not (requests.mode or requests.reasons):
+        return record
+    if not record.mode or any(requests.covers((name,)) for name in names):
+        return requests
+    return requests if requests.of(names) >= record.of(names) else record
+
+
+def spend_of(
+    costs: Sequence[Mapping[str, object]], episodes: Sequence[Mapping[str, object]]
+) -> tuple[Spend, ObservedSpend]:
+    """The search spend of one assignment and its observed part. Its prompt split and its output are each read, per
+    launch chain, from the search request charges or from the record's counters (:func:`chosen_usage`), never from
+    both. Spans and charges of another attribution are no token evidence."""
+    requests: dict[tuple[object, object], list[Mapping[str, object]]] = collections.defaultdict(list)
+    for row in costs:
+        if row["charge_kind"] == "request" and row["attribution"] == "search":
+            requests[launch_key(row)].append(row)
+    chains = launch_chains(episodes)
+    reasons: list[str] = []
+    unplaced = requests.pop((None, ""), [])
+    parts: list[tuple[list[Mapping[str, object]], list[Mapping[str, object]]]] = [
+        (chain, [row for episode in chain for row in requests.pop(launch_key(episode), [])]) for chain in chains
+    ]
+    # A charge whose launch has no episode row is a launch of its own.
+    parts += [([], charges) for charges in requests.values()]
+    if unplaced and len(parts) <= 1:
+        chain, charges = parts[0] if parts else ([], [])
+        parts = [(chain, [*charges, *unplaced])]
+    elif unplaced:
+        reasons.append("a request charge that names no launch")
+    totals: dict[str, list[int | None]] = {name: [] for name in COMPONENTS}
+    short: set[str] = set(COMPONENTS if reasons else ())
+    modes: set[str] = set()
+    for chain, charges in parts:
+        ledger, record = request_usage(chain, charges), record_usage(chain)
+        for names in (PROMPT_SPLIT, ("output",)):
+            usage = chosen_usage(ledger, record, names)
+            modes |= {usage.mode} - {""}
+            short |= usage.short & set(names)
+            if not usage.short.isdisjoint(names):
+                reasons += usage.reasons
+            for name in names:
+                totals[name].append(usage.counts[name])
+    observed = {name: known_sum(values) for name, values in totals.items()}
+    effective = None
+    if modes == {"episodes"} and all(row["returncode"] is not None for row in episodes):
+        effective = sum(
+            integer(chain[-1]["effective_tokens"]) + integer(chain[-1]["crashed_effective_tokens"]) for chain in chains
+        )
+    return (
+        Spend(
+            mode="none" if not modes else "mixed" if len(modes) > 1 else "ledger" if "ledger" in modes else "episodes",
+            effective=effective,
+            **{name: None if name in short else count for name, count in observed.items()},
+        ),
+        ObservedSpend(incomplete=tuple(dict.fromkeys(reasons)), **observed),
     )
 
 
@@ -456,7 +599,7 @@ def extract(conn: sqlite3.Connection) -> Ledger:
                 detail=str(row["unknown_reason"]),
             )
             for row in costs
-            if row["completeness"] == "unknown"
+            if row["charge_kind"] == "request" and row["completeness"] == "unknown"
         ]
         outcomes = tuple(
             choice_outcome(choice, grouped["replays"].get(assignment, []))
@@ -466,6 +609,7 @@ def extract(conn: sqlite3.Connection) -> Ledger:
         if not outcomes:
             unsettled.append(Exclusion(record="assignments", key=assignment, reason=Reason.NO_CHOICE))
         exclusions += unsettled
+        spend, observed = spend_of(costs, own)
         launched = tuple(launch_of(episode) for episode in own)
         exported.append(
             AssignmentRow(
@@ -482,7 +626,8 @@ def extract(conn: sqlite3.Connection) -> Ledger:
                 budget_id=str(plan["budget_id"]),
                 launches=launched,
                 attempts=summed(launch.attempts for launch in launched) if launched else None,
-                spend=spend_of(costs, own),
+                spend=spend,
+                observed=observed,
                 choices=outcomes,
                 measurements=len(grouped["replays"].get(assignment, [])),
                 strict=bool(own) and not unsettled,

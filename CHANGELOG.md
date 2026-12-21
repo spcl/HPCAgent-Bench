@@ -19,6 +19,13 @@
   - dace dropped `SDFG.openmp_array_reductions`, so the canonicalize tests watch `canonicalize` itself, and a kernel's
     per-thread tile no longer follows its block (`BlockTileKernels`).
 
+### Study accounting
+
+- **Search spend survives joins.** `results ledger` chose the source of an assignment's tokens by the presence of any
+  cost row, so a grading span zeroed them, a timing span erased them and an uncounted second launch looked complete.
+  It now chooses per launch and component by coverage, and exports the observed subtotal with the reasons a total is
+  open (`observed`).
+
 ## 1.2.0 (2026-12-21)
 
 ### Stored data
