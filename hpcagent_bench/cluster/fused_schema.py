@@ -9,7 +9,7 @@ here: a new event kind, drop reason or note has to be named in one place before 
 import enum
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, model_validator
 
 __all__ = [
     "INTENDED_NOTES",
@@ -65,8 +65,6 @@ class Event(BaseModel):
 
     model_config = ConfigDict(extra="allow", frozen=True)
 
-    __pydantic_extra__: dict[str, str] = Field(init=False)
-
     t: str
     job: str
     event: EventKind
@@ -78,6 +76,14 @@ class Event(BaseModel):
         """A ``dropped`` event states why."""
         if self.event is EventKind.DROPPED and self.reason is None:
             raise ValueError("a dropped event names its reason")
+        return self
+
+    @model_validator(mode="after")
+    def extras_are_strings(self) -> Self:
+        """The launcher writes every value as a string."""
+        for key, value in (self.model_extra or {}).items():
+            if not isinstance(value, str):
+                raise ValueError(f"{key} is not a string: {value!r}")
         return self
 
     def fields(self) -> dict[str, str]:
