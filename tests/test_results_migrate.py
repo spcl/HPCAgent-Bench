@@ -353,3 +353,21 @@ def test_an_out_directory_inside_an_input_is_refused(
     old_file(tree / "results.db", 30)
     assert migrate.main(["migrate", str(tree), "--out", str(tree / "out")]) == 1
     assert "fresh directory" in capsys.readouterr().err
+
+
+def test_two_inputs_that_would_write_one_file_are_refused_before_anything_is_written(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """# Reproducer: two jobs' ``results.db`` both went to ``<out>/results.db``, and the second replaced the first."""
+    sources = [tmp_path / job / "results.db" for job in ("jobA", "jobB")]
+    for source in sources:
+        source.parent.mkdir()
+        old_file(source, 30)
+    out = tmp_path / "out"
+
+    assert migrate.main(["migrate", str(sources[0]), str(sources[1]), "--out", str(out)]) == 1
+
+    error = capsys.readouterr().err
+    assert str(sources[0]) in error
+    assert str(sources[1]) in error
+    assert not out.exists()

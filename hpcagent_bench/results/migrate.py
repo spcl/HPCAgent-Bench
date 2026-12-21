@@ -696,8 +696,10 @@ def migrate_one(source: pathlib.Path, target: pathlib.Path, kind: str) -> str:
 
 def migrate(paths: Iterable[pathlib.Path], out: pathlib.Path) -> list[Migrated]:
     """Migrate every file and episode folder under ``paths`` into ``out`` (a directory input keeps its name there).
-    Raises :class:`ValueError` for an ``out`` inside or equal to an input, which would read its own output."""
-    done: list[Migrated] = []
+    Raises :class:`ValueError`, before anything is written, for an ``out`` inside or equal to an input, which would
+    read its own output, and for two inputs that would write one target."""
+    planned: list[tuple[pathlib.Path, str, pathlib.Path | None]] = []
+    written_by: dict[pathlib.Path, pathlib.Path] = {}
     for path in paths:
         root = path.resolve()
         if (root.is_file() and out.resolve() == root.parent) or (root.is_dir() and out.resolve().is_relative_to(root)):
@@ -706,10 +708,22 @@ def migrate(paths: Iterable[pathlib.Path], out: pathlib.Path) -> list[Migrated]:
         for unit in units(root):
             kind = kind_of(unit)
             if kind == "skipped":
-                done.append(Migrated(unit, kind, None))
+                planned.append((unit, kind, None))
                 continue
             target = out / (root.name if root.is_dir() else "") / unit.relative_to(base)
-            done.append(Migrated(unit, kind, target, migrate_one(unit, target, kind)))
+            if target in written_by:
+                raise ValueError(
+                    f"{written_by[target]} and {unit} would both write {target}: migrate them into two --out directories"
+                )
+            written_by[target] = unit
+            planned.append((unit, kind, target))
+    done: list[Migrated] = []
+    for unit, kind, out_path in planned:
+        if out_path is None:
+            done.append(Migrated(unit, kind, None))
+            continue
+        written = out_path / EPISODE_JSON if kind == "archive" else out_path
+        done.append(Migrated(unit, kind, written, migrate_one(unit, out_path, kind)))
     return done
 
 
