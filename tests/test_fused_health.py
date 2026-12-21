@@ -26,6 +26,16 @@ def write_log(log_dir: pathlib.Path, events: list[dict[str, str]], state: dict[s
         (log_dir / "state.json").write_text(json.dumps(state))
 
 
+def state_record(
+    t: float, *, free: str = "", queued: tuple[str, ...] = (), running: tuple[str, ...] = ()
+) -> dict[str, object]:
+    """state.json as ``write_state`` writes it; each name of ``running`` runs on n1 since ``t``."""
+    runs = [
+        {"name": n, "run_id": "901", "nodes": "n1", "since": int(t), "attempt": 1, "server": False} for n in running
+    ]
+    return {"t": int(t), "job": "9", "hold": False, "free": free, "queued": list(queued), "running": runs}
+
+
 def start(
     t: str, name: str, run_id: str, *, attempt: int = 1, nodes: str = "n1", supersedes: str = ""
 ) -> dict[str, str]:
@@ -185,12 +195,7 @@ def test_stale_state_with_work_is_a_failure(tmp_path: pathlib.Path) -> None:
     write_log(
         tmp_path,
         [start("09:40:00", "a", "901")],
-        {
-            "t": now - 1200,
-            "free": "",
-            "queued": [],
-            "running": [{"name": "a", "nodes": "n1", "since": now - 1200, "server": False}],
-        },
+        state_record(now - 1200, running=("a",)),
     )
     problems, summary = fused_health.report(tmp_path, [], [], now=now)
     assert [p.level for p in problems if p.level == "FAIL"] == ["FAIL"], problems
@@ -200,7 +205,7 @@ def test_stale_state_with_work_is_a_failure(tmp_path: pathlib.Path) -> None:
 
 def test_queued_lines_with_no_running_line_are_a_warning(tmp_path: pathlib.Path) -> None:
     now = fused_health.stamp("2026-12-08T10:00:00Z")
-    write_log(tmp_path, [], {"t": now, "free": "n1", "queued": ["a", "b"], "running": []})
+    write_log(tmp_path, [], state_record(now, free="n1", queued=("a", "b")))
     problems, _ = fused_health.report(tmp_path, [], [], now=now)
     assert not [p for p in problems if p.level == "FAIL"], problems
     assert [p.text for p in problems if "queued with no running line" in p.text] == [
@@ -227,7 +232,7 @@ def test_degraded_check_inputs_are_warnings_naming_their_source(
 def test_corrupt_json_records_are_reported_not_raised(tmp_path: pathlib.Path) -> None:
     """One torn event or state record must not crash the health check: the record is reported with its source
     and the rest of the log is still read."""
-    write_log(tmp_path, [start("10:00:00", "a", "901")], {"t": 1, "free": "", "queued": [], "running": []})
+    write_log(tmp_path, [start("10:00:00", "a", "901")], state_record(1))
     with (tmp_path / "events.jsonl").open("a", encoding="utf-8") as handle:
         handle.write("{not json}\n")
     (tmp_path / "state.json").write_text("{not json}\n", encoding="utf-8")
@@ -239,6 +244,8 @@ def test_corrupt_json_records_are_reported_not_raised(tmp_path: pathlib.Path) ->
     assert "state.json" in state_problems[0].text
     problems, _ = fused_health.report(tmp_path, [], [])
     assert any("unreadable" in p.text for p in problems)
+    (tmp_path / "state.json").write_text(json.dumps(state_record(1) | {"gueued": []}), encoding="utf-8")
+    assert "gueued" in fused_health.read_state_with_problems(tmp_path)[1][0].text
 
 
 def test_a_second_launchers_records_are_read_too(tmp_path: pathlib.Path) -> None:
@@ -248,7 +255,7 @@ def test_a_second_launchers_records_are_read_too(tmp_path: pathlib.Path) -> None
     (tmp_path / "events.second.jsonl").write_text(
         json.dumps(event("10:01:00", "dropped", name="second-line", reason="too-wide")) + "\n"
     )
-    (tmp_path / "state.second.json").write_text(json.dumps({"t": 1, "free": "", "queued": [], "running": []}))
+    (tmp_path / "state.second.json").write_text(json.dumps(state_record(1)))
     problems, _ = fused_health.report(tmp_path, [], [])
     assert any(p.level == "FAIL" and "second-line" in p.text for p in problems), problems
 

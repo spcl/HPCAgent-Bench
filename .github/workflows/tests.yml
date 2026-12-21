@@ -123,19 +123,19 @@ jobs:
           # The lint step diffs against the merge base.
           fetch-depth: 0
 
-      - name: Setup -- deal this shard's files (by measured runtime over the discovered sweep)
-        id: sweep
-        run: |
-          # Weighted by .github/unit_durations.json, so the shards finish together; every shard computes the
-          # same partition.
-          files=$(python3 .github/scripts/deal_shards.py ${{ matrix.shard }} 4)
-          echo "files=$files" >> "$GITHUB_OUTPUT"
-
       - uses: ./.github/actions/setup
         with:
           # docs: the floor leg also builds docs/ (harbor and gym come with every job's setup).
           sync-args: ${{ matrix.floor && '--extra docs' || '' }}
           ccache: unit-${{ matrix.shard }}
+
+      - name: Setup -- deal this shard's files (by measured runtime over the discovered sweep)
+        id: sweep
+        run: |
+          # Weighted by .github/unit_durations.json, so the shards finish together; every shard computes the
+          # same partition.
+          files=$(python .github/scripts/deal_shards.py ${{ matrix.shard }} 4)
+          echo "files=$files" >> "$GITHUB_OUTPUT"
 
       # Format (ruff / clang-format / fprettify) and ruff's pyupgrade rules at the py312 floor, on
       # the files the change touches. Once, on the floor leg.

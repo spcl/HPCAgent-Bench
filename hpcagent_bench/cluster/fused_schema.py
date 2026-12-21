@@ -17,6 +17,8 @@ __all__ = [
     "Event",
     "EventKind",
     "LineKind",
+    "StateRecord",
+    "StateRun",
 ]
 
 
@@ -89,3 +91,35 @@ class Event(BaseModel):
     def fields(self) -> dict[str, str]:
         """Every key of the line with its string value."""
         return {key: str(value) for key, value in self.model_dump(mode="json", exclude_none=True).items()}
+
+
+class StateRun(BaseModel):
+    """One running line of state.json."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    run_id: str
+    #: Comma-separated node names.
+    nodes: str
+    #: Epoch seconds the run started.
+    since: int
+    attempt: int
+    server: bool
+
+
+class StateRecord(BaseModel):
+    """state.json, rewritten whole every launcher round (``write_state``) and read by ``fused_health``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    #: Epoch seconds of the write.
+    t: int
+    job: str
+    #: Whether the job keeps its idle nodes (never releases them).
+    hold: bool
+    #: Comma-separated free node names.
+    free: str
+    #: Queued line names.
+    queued: tuple[str, ...]
+    running: tuple[StateRun, ...]
