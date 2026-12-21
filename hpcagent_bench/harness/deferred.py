@@ -27,7 +27,7 @@ from hpcagent_agent.timeouts import upstream_timeout
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from hpcagent_bench import fused
-from hpcagent_bench.cache_files import append_line, replacing
+from hpcagent_bench.cache_files import append_line, read_regular, replacing
 from hpcagent_bench.harness import claims, record_identity
 
 __all__ = [
@@ -136,14 +136,7 @@ def spool(queue: pathlib.Path, library: pathlib.Path) -> pathlib.Path:
     returns the copy. Unreadable, symlink or non-regular files raise ValueError.
     """
     try:
-        fd = os.open(library, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise OSError("not a regular file")
-            # O_NOFOLLOW guards the last component only: a directory swapped for a symlink in between is caught here.
-            if os.readlink(f"/proc/self/fd/{fd}") != str(library):
-                raise OSError("its path changed while it was opened")
-            data = handle.read()
+        data = read_regular(library)
     except OSError as exc:
         raise ValueError(f"'library' {library.name!r} is not readable in the shared folder: {exc}") from exc
     target = spool_dir(queue) / f"{hashlib.sha256(data).hexdigest()}.so"
