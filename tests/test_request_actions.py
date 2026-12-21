@@ -123,7 +123,7 @@ def offer_config(
 @contextlib.contextmanager
 def preset_config(preset: str) -> Iterator[None]:
     """The block resolves the setup ``preset`` renders: its layer's keys as config overrides."""
-    with keys_config(env_spec.env_of(env_spec.PROTOCOL.requests[preset], f"requests.{preset}")):
+    with keys_config(env_spec.shell_env(env_spec.PROTOCOL.requests[preset].config)):
         yield
 
 
@@ -231,7 +231,7 @@ def test_every_experiment_renders_a_preset_into_its_setup_env() -> None:
 
 def test_an_experiment_env_cannot_set_a_requests_key() -> None:
     """Only a preset sets the allowance, so the recorded preset is the whole of it."""
-    spec = {"x": env_spec.Experiment(env={"HPCAGENT_BENCH_REQUESTS_ALLOW": "cast"})}
+    spec = {"x": env_spec.Experiment(config={"requests.allow": ["cast"]})}
     with pytest.raises(SystemExit, match="belong in a requests preset"):
         env_spec.render_track("x", spec)
 
