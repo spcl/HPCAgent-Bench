@@ -345,7 +345,8 @@ def expected_runner_argv(harness: str, workdir: pathlib.Path) -> list[str]:
     # The launcher's common reply cap, sent by every harness; the fixture sets no AGENT_EFFORT, so no rung is on the
     # contract argv. It names no window either.
     endpoint += ["--max-output-tokens", "32768"]
-    compaction = ["--compaction-trigger", "197919"]
+    # then the whole-request cap of the run file (agent.claude.api_timeout_ms), in seconds
+    compaction = ["--compaction-trigger", "197919", "--request-timeout", "3600"]
     # optimas is the shipped optimas plugin's harness: its runner is a script of the plugin.
     module = ["-m", f"hpcagent_agent.harness.run_{harness}"]
     runner = [str(paths.PACKAGE / "plugins" / "optimas" / "run_optimas.py")] if harness == "optimas" else module
@@ -442,15 +443,16 @@ def test_a_runner_is_told_the_launchers_reply_cap(
 ) -> None:
     """One reply cap for every harness: a harness comparison that also compared reply lengths would
     credit the difference to the harness."""
-    run_config({"agent.harness": harness, "agent.claude.max_output_tokens": 16384})
-    # run_cluster.sh's API_TIMEOUT_MS is claude's whole-request cap; mini-SWE's litellm (600 s) would give up sooner on
-    # the same queued request
-    monkeypatch.setenv("API_TIMEOUT_MS", "3600000")
+    # agent.claude.api_timeout_ms is claude's whole-request cap; mini-SWE's litellm (600 s) would give up sooner on the
+    # same queued request
+    run_config(
+        {"agent.harness": harness, "agent.claude.max_output_tokens": 16384, "agent.claude.api_timeout_ms": 1800000}
+    )
     launches = launcher(monkeypatch, driver, runner_run(end=FINISHED))
     run(driver, tmp_path)
     argv = launches[0]["argv"]
     assert argv[argv.index("--max-output-tokens") + 1] == "16384"
-    assert (argv[argv.index("--request-timeout") + 1] if "--request-timeout" in argv else None) == "3600"
+    assert (argv[argv.index("--request-timeout") + 1] if "--request-timeout" in argv else None) == "1800"
 
 
 #: qwen38's declared ladder, and what each runner's client can be sent off it: the Messages API's output_config.effort

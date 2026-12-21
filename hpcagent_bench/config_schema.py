@@ -648,6 +648,8 @@ class Timeouts(Section):
     #: One judge call's wait (was ``$JUDGE_TIMEOUT_SECONDS``); null = the tools' own default. Read by the agent
     #: image from the run file directly: it carries no hpcagent_bench.
     judge_s: Seconds | None
+    #: One call's wait on a non-judge tool endpoint (the search service).
+    tool_s: Seconds
 
 
 class Limits(Section):

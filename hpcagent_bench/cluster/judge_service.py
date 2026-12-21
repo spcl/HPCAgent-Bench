@@ -477,6 +477,7 @@ async def search(request: SearchRequest, caller: Request) -> Response:
         found = await asyncio.to_thread(
             judge_web_search.run_web_search,
             query,
+            config.current().websearch,
             request.limit,
         )
     except judge_web_search.NotProvisionedError as exc:

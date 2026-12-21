@@ -99,10 +99,22 @@ SHELL_NAMES: dict[str, str] = {
     "inference.service.key_agents": "INFERENCE_SERVICE_KEY_AGENTS",
     "inference.service.proxies": "INFERENCE_SERVICE_PROXIES",
     "inference.service.lease_dir": "INFERENCE_SERVICE_LEASE_DIR",
+    "timeouts.tool_s": "TOOL_TIMEOUT_SECONDS",
     "websearch.serpapi_url": "SERPAPI_URL",
     "websearch.max_results": "WEBSEARCH_MAX_RESULTS",
     "websearch.max_pages": "WEBSEARCH_MAX_PAGES",
     "websearch.timeout_s": "WEBSEARCH_TIMEOUT_SECONDS",
+    "websearch.bm25_threshold": "WEBSEARCH_BM25_THRESHOLD",
+    "websearch.bm25_language": "WEBSEARCH_BM25_LANGUAGE",
+    "websearch.page_timeout_ms": "WEBSEARCH_PAGE_TIMEOUT_MS",
+    "websearch.crawl_concurrency": "WEBSEARCH_CRAWL_CONCURRENCY",
+    "websearch.check_robots_txt": "WEBSEARCH_CHECK_ROBOTS_TXT",
+    "websearch.llm.token_field": "WEBSEARCH_LLM_TOKEN_FIELD",
+    "websearch.llm.max_tokens": "WEBSEARCH_LLM_MAX_TOKENS",
+    "websearch.llm.reasoning_effort": "WEBSEARCH_LLM_REASONING_EFFORT",
+    "websearch.llm.verbosity": "WEBSEARCH_LLM_VERBOSITY",
+    "websearch.llm.temperature": "WEBSEARCH_LLM_TEMPERATURE",
+    "websearch.llm.empty_retry_multiplier": "WEBSEARCH_LLM_EMPTY_RETRY_MULTIPLIER",
     "images.base_hardware": "HPCAGENT_BENCH_BASE_HARDWARE",
     "images.edf.inference": "INFERENCE_CE_ENV",
     "images.edf.judge": "JUDGE_CE_ENV",
@@ -115,7 +127,22 @@ SHELL_NAMES: dict[str, str] = {
 }
 #: The keys of :data:`SHELL_NAMES` whose ``config.yaml`` default a script does not take (a script's own default differs, or the
 #: key predates the launch names): they reach a script only when a table sets them.
-EXPLICIT_ONLY: frozenset[str] = frozenset({"runtime.backend", "record.language", "record.device"})
+EXPLICIT_ONLY: frozenset[str] = frozenset(
+    {"runtime.backend", "record.language", "record.device", "timeouts.tool_s"}
+    | {
+        "websearch.bm25_threshold",
+        "websearch.bm25_language",
+        "websearch.page_timeout_ms",
+        "websearch.crawl_concurrency",
+        "websearch.check_robots_txt",
+        "websearch.llm.token_field",
+        "websearch.llm.max_tokens",
+        "websearch.llm.reasoning_effort",
+        "websearch.llm.verbosity",
+        "websearch.llm.temperature",
+        "websearch.llm.empty_retry_multiplier",
+    }
+)
 #: Keys a script reads under the name of the engine that uses them (``inference.engine`` picks the name; an engine that
 #: has none ignores the key).
 ENGINE_NAMES: dict[str, dict[str, str]] = {
