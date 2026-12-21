@@ -17,13 +17,13 @@ not counted, and the probe can only shorten ``l`` (``grading`` takes ``min(symbo
 """
 
 import functools
-import json
 import math
 import pathlib
 from collections.abc import Callable, Mapping
 from typing import Any
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, RootModel
 
 __all__ = [
     "CANCELLATION_SAMPLES",
@@ -33,6 +33,8 @@ __all__ = [
     "PROBE_TRIES",
     "REDUCTION_AXES_PATH",
     "UNMEASURED",
+    "ReductionTable",
+    "TableEntry",
     "changed_mask",
     "load_table",
     "probe_axis_roles",
@@ -234,31 +236,43 @@ def probed_length(roles: Mapping[str, list[float]], data: Mapping[str, object], 
     return math.ceil(extent * max(1.0, kappa) ** 2)
 
 
-def load_table(path: pathlib.Path = REDUCTION_AXES_PATH) -> dict[str, Any]:
-    """Shipped table ``{kernel: {"fingerprint": str, "roles": {output: {input: [h...]}}, "kappa": {output: k}}}``; empty
-    if absent.
-    """
+class TableEntry(BaseModel):
+    """One kernel of the shipped table: the fingerprint it was measured under, its measured roles
+    ``{output: {input: [h per axis]}}`` and its cancellation factors ``{output: kappa}``. Fields in the file's order."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    fingerprint: str
+    kappa: dict[str, float]
+    roles: dict[str, dict[str, list[float]]]
+
+
+class ReductionTable(RootModel[dict[str, TableEntry]]):
+    """``reduction_axes.json``: ``{kernel: entry}``, written by ``helpers/scripts/reduction_axes_table.py`` and read by
+    :func:`load_table`."""
+
+
+def load_table(path: pathlib.Path = REDUCTION_AXES_PATH) -> ReductionTable:
+    """The table at ``path``; empty if absent. A file that is there and malformed raises."""
     if not path.is_file():
-        return {}
-    return json.loads(path.read_text(encoding="utf-8"))
+        return ReductionTable({})
+    return ReductionTable.model_validate_json(path.read_text(encoding="utf-8"))
 
 
 @functools.lru_cache(maxsize=1, typed=True)
-def shipped_table() -> dict[str, Any]:
+def shipped_table() -> ReductionTable:
     """:func:`load_table` of the shipped path, read once per process."""
     return load_table()
 
 
-def table_entry(short_name: str, fingerprint: Callable[[str], str]) -> dict[str, Any] | None:
-    """Table entry for ``short_name`` (``roles`` and ``kappa``), or None if absent or fingerprint stale (reference,
-    initializer, manifest args or S rung changed); symbolic rule then stands.
+def table_entry(short_name: str, fingerprint: Callable[[str], str]) -> TableEntry | None:
+    """Table entry for ``short_name``, or None if absent or fingerprint stale (reference, initializer, manifest args
+    or S rung changed); symbolic rule then stands.
     """
-    entry = shipped_table().get(short_name)
-    if not entry:
+    entry = shipped_table().root.get(short_name)
+    if entry is None:
         return None
     try:
-        if entry.get("fingerprint") != fingerprint(short_name):
-            return None
+        return entry if entry.fingerprint == fingerprint(short_name) else None
     except KeyError:
         return None
-    return entry if isinstance(entry.get("roles"), dict) and isinstance(entry.get("kappa"), dict) else None
