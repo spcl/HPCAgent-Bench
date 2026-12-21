@@ -277,7 +277,7 @@ class Ledger(Strict):
 
 #: The columns of an episode the ledger reads.
 LAUNCH_COLUMNS = (
-    "job, label, setup, kernel, slot, launch, launch_kind, result, returncode, relaunches, time_limit_s, wall_ms, "
+    "run_uid, job, label, setup, kernel, slot, launch, launch_kind, result, returncode, relaunches, time_limit_s, wall_ms, "
     "fresh_input_tokens, cached_input_tokens, output_tokens, effective_tokens, crashed_effective_tokens"
 )
 #: The study tables holding evidence keyed by an assignment id.
@@ -413,7 +413,7 @@ def extract(conn: sqlite3.Connection) -> Ledger:
     episodes = rows(conn, f"SELECT {LAUNCH_COLUMNS} FROM episodes WHERE setup IN ({marks}) ORDER BY job, label", setups)
     exclusions: list[Exclusion] = []
     launches: dict[str, list[dict[str, object]]] = collections.defaultdict(list)
-    owner: dict[tuple[object, object], str] = {}
+    owner: dict[tuple[object, object, object], str] = {}
     for episode in episodes:
         found = slots.get((episode["setup"], episode["kernel"], episode["slot"]))
         if found is None:
@@ -422,14 +422,14 @@ def extract(conn: sqlite3.Connection) -> Ledger:
             )
             continue
         launches[found].append(episode)
-        owner[(episode["job"], episode["label"])] = found
+        owner[(episode["run_uid"], episode["job"], episode["label"])] = found
         if episode["returncode"] is None:
             exclusions.append(
                 Exclusion(record="episodes", key=key_text(episode, "episodes"), reason=Reason.LAUNCH_WITHOUT_RECORD)
             )
     evidence = {table: table_rows(conn, table, present) for table in EVIDENCE_TABLES}
     for attempt in evidence["attempts"]:
-        owning = owner.get((attempt["job"], attempt["label"]))
+        owning = owner.get((attempt["run_uid"], attempt["job"], attempt["label"]))
         if owning is not None and owning != attempt["assignment_id"]:
             raise LedgerIntegrityError(
                 f"attempt {key_text(attempt, 'attempts')} names {attempt['assignment_id']}, its launch is {owning}"

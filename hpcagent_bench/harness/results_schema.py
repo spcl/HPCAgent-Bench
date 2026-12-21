@@ -236,7 +236,7 @@ NATURAL_KEYS: dict[str, tuple[str, tuple[str, ...]]] = {
     "assignments": ("assignment_id", ("assignment_id",)),
     "draw_sets": ("draw_set_id", ("draw_set_id",)),
     "bundles": ("bundle_id", ("bundle_id",)),
-    "attempts": ("job, label, attempt", ("job", "label", "attempt")),
+    "attempts": ("run_uid, job, label, attempt", ("run_uid", "job", "label", "attempt")),
     "costs": ("assignment_id, charge_key", ("assignment_id", "charge_key")),
     "captures": ("assignment_id, event_id", ("assignment_id", "event_id")),
     "choices": ("assignment_id, policy_id", ("assignment_id", "policy_id")),

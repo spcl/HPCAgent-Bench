@@ -569,8 +569,10 @@ CREATE TABLE IF NOT EXISTS assignments (
     UNIQUE (setup, task, repeat)
 ) STRICT;
 
--- B3: one attempt of one launch (an episode, by its natural key (job, label)), in order across resumes.
+-- B3: one attempt of one launch (an episode of one run, by (run_uid, job, label)), in order across resumes. The run
+-- keeps two local runs (job 0) of one label apart.
 CREATE TABLE IF NOT EXISTS attempts (
+    run_uid         TEXT NOT NULL CHECK (run_uid <> ''),  -- the run that launched it (episodes.run_uid)
     job             INTEGER NOT NULL,
     label           TEXT NOT NULL,
     attempt         INTEGER NOT NULL CHECK (attempt >= 1),
@@ -583,7 +585,7 @@ CREATE TABLE IF NOT EXISTS attempts (
     cause           TEXT NOT NULL DEFAULT '',           -- driver_records.AttemptCause; '' = not recorded
     time_limit_s    INTEGER,                            -- the cap in force during the attempt; NULL = not recorded
     usage_ledger_id TEXT NOT NULL DEFAULT '',           -- the cost rows' ledger
-    PRIMARY KEY (job, label, attempt)
+    PRIMARY KEY (run_uid, job, label, attempt)
 ) STRICT;
 
 -- B3: one charge of an assignment, each request or timed span once (charge_key is its unique request or span id).
@@ -665,7 +667,8 @@ CREATE TABLE IF NOT EXISTS draw_sets (
     manifest_digest TEXT NOT NULL
 ) STRICT;
 
--- B5: one recorded replay measurement of a bundle (a grade row of its own): adds a measurement, never an
+-- B5: one recorded replay measurement of a bundle (its own grade row, kind 'regrade', which collapse_finals never
+-- rewrites): adds a measurement, never an
 -- assignment, an attempt or spend.
 CREATE TABLE IF NOT EXISTS replays (
     replay_id       TEXT PRIMARY KEY CHECK (replay_id <> ''),

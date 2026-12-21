@@ -324,10 +324,51 @@ def test_an_attempt_naming_another_assignment_than_its_launch_is_refused(tmp_pat
     db = tmp_path / "study.db"
     assignments.persist(db, plan())
     launch(db, "pilot-on", "gemm", 7, **recorded())
-    write(db, Attempt(job=7, label="pilot-on.n0.pgemm.w1", attempt=1, assignment_id=ids()["off", "gemm"]))
+    write(
+        db,
+        Attempt(
+            run_uid=results_schema.UNKNOWN_RUN_UID,
+            job=7,
+            label="pilot-on.n0.pgemm.w1",
+            attempt=1,
+            assignment_id=ids()["off", "gemm"],
+        ),
+    )
 
     with pytest.raises(assignment_ledger.LedgerIntegrityError, match="pilot-on.n0.pgemm.w1"):
         ledger_of(db)
+
+
+def test_two_local_runs_of_one_label_keep_their_attempts_apart(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    assignment = ids()["on", "gemm"]
+    first, second = (
+        Attempt(run_uid=run, job=0, label="pilot-on.n0.pgemm.w1", attempt=1, assignment_id=assignment, cause=cause)
+        for run, cause in (("run-a", "limit"), ("run-b", "agent"))
+    )
+
+    write(db, first, second)
+
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        stored = conn.execute("SELECT run_uid, cause FROM attempts ORDER BY run_uid").fetchall()
+    assert stored == [("run-a", "limit"), ("run-b", "agent")], "job 0 of two runs is two attempts, not a conflict"
+
+
+def test_collapsing_duplicate_finals_keeps_a_replayed_regrade_linked(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    final_replay(db, ids()["on", "gemm"], "B", "b1")
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        (submit,) = conn.execute("SELECT id FROM grades WHERE kind = 'submit'").fetchone()
+    for ts_ms in (20, 21):  # one submission timed twice under one protocol: collapse_finals keeps one
+        results_seed.grade(db, REPLAY_LABEL, "gemm", "final", ts_ms, of_grade_id=submit)
+
+    with contextlib.closing(results_schema.open_db(db)) as conn, conn:
+        removed = results_rewrite.collapse_finals(conn, apart=())
+        linked = conn.execute("SELECT g.kind FROM replays r JOIN grades g ON g.id = r.grade_id").fetchall()
+        dangling = conn.execute("PRAGMA foreign_key_check").fetchall()
+
+    assert removed == 1
+    assert linked == [("regrade",)] and dangling == []
 
 
 def test_unplanned_launches_and_orphan_evidence_are_reported_never_dropped(tmp_path: pathlib.Path) -> None:
