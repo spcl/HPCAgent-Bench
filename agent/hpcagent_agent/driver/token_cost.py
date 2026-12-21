@@ -19,11 +19,10 @@ import collections
 import csv
 import dataclasses
 import datetime
-import json
 import pathlib
 import re
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import NamedTuple, cast
 
 import pydantic
@@ -50,6 +49,7 @@ from hpcagent_agent.driver.token_fold import (
     transcripts,
     usage_event,
 )
+from hpcagent_agent.records import UsageLine, parse_usage_line
 
 __all__ = [
     "ATTEMPTS_NAME",
@@ -132,9 +132,9 @@ class AttemptLine(pydantic.BaseModel):
 VOID_CAUSE = "infra"
 
 
-def usage_prompt_tokens(record: dict[str, object]) -> int:
+def usage_prompt_tokens(record: Mapping[str, object]) -> int:
     """One usage.jsonl call's WHOLE prompt: its disjoint uncached and cached input."""
-    return count(record, "input") + count(record, "cached_input")
+    return UsageLine.model_validate(record).prompt()
 
 
 class PromptFold(NamedTuple):
@@ -198,39 +198,26 @@ def usage_episode_cost(path: pathlib.Path) -> CostRow:
 USAGE_RESUME_KEY = "driver_resume"
 
 
-def usage_records(lines: list[str]) -> list[dict[str, object]]:
-    """The JSON objects of usage.jsonl ``lines`` (a half-written tail and non-JSON skipped)."""
-    records: list[dict[str, object]] = []
-    for raw in lines:
-        line = raw.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue  # the tail can be half-written while the runner is mid-append
-        if isinstance(record, dict):
-            records.append(cast("dict[str, object]", record))
-    return records
+def usage_records(lines: list[str]) -> list[UsageLine]:
+    """The call and marker lines of usage.jsonl ``lines`` (a half-written tail and non-JSON skipped)."""
+    return [record for record in map(parse_usage_line, lines) if record is not None]
 
 
 def usage_lines_cost(lines: list[str]) -> CostRow:
     """:func:`usage_episode_cost` over the lines of a usage.jsonl."""
     records = usage_records(lines)
     lost_calls = {
-        index
-        for index, record in enumerate(records)
-        if record.get(USAGE_RESUME_KEY) is not None and record.get("lost") == "in_flight"
+        index for index, record in enumerate(records) if record.driver_resume is not None and record.lost == "in_flight"
     }
     fresh = cached = previous_input = output = thinking = calls = compactions = 0
     lost = LostTokens()
     for index, record in enumerate(records):
-        if record.get(USAGE_RESUME_KEY) is not None and index not in lost_calls:
+        if record.driver_resume is not None and index not in lost_calls:
             continue
-        call_input = usage_prompt_tokens(record)
+        call_input = record.prompt()
         fold = fold_prompt(call_input, previous_input)
-        reasoning = count(record, "reasoning")
-        generated = count(record, "output") + reasoning
+        reasoning = record.reasoning or 0
+        generated = (record.output or 0) + reasoning
         if index in lost_calls:
             lost = lost.plus(fold.fresh, fold.cached, generated)
             continue
@@ -280,16 +267,14 @@ def usage_model_calls(lines: list[str]) -> list[ModelCall]:
     calls: list[ModelCall] = []
     previous = 0
     for record in records:
-        lost = record.get(USAGE_RESUME_KEY) is not None
-        if lost and record.get("lost") != "in_flight":
+        lost = record.driver_resume is not None
+        if lost and record.lost != "in_flight":
             continue
-        prompt = usage_prompt_tokens(record)
+        prompt = record.prompt()
         fold = fold_prompt(prompt, previous)
-        reasoning = count(record, "reasoning")
-        stamp = record.get("ts_ms")
-        ts_ms = int(stamp) if isinstance(stamp, int | float) and not isinstance(stamp, bool) else None
+        reasoning = record.reasoning or 0
         calls.append(
-            ModelCall(ts_ms, prompt, fold.fresh, fold.cached, count(record, "output") + reasoning, reasoning, lost)
+            ModelCall(record.ts_ms, prompt, fold.fresh, fold.cached, (record.output or 0) + reasoning, reasoning, lost)
         )
         if not lost:
             previous = prompt

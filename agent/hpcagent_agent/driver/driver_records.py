@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import NamedTuple, TextIO
 
+import pydantic
 import yaml
 
 from hpcagent_agent import prompt_blocks, run_config
@@ -32,6 +33,7 @@ from hpcagent_agent.driver.driver_problems import Problem, ProblemValue, kernel_
 from hpcagent_agent.driver.harnesses import Closing
 from hpcagent_agent.driver.token_cost import ATTEMPTS_NAME
 from hpcagent_agent.harness import runner_common
+from hpcagent_agent.records import CostRecord, PageFront, UsageLine
 from hpcagent_agent.tools import http_json
 
 __all__ = [
@@ -116,7 +118,7 @@ __all__ = [
     "resume_marker",
     "skill_reminder",
     "spent_seconds",
-    "stamp_record",
+    "stamp_promoted_leg",
     "start_source",
     "task_token_totals",
     "transcript_total_tokens",
@@ -211,14 +213,17 @@ def earlier_leg(workdir: pathlib.Path) -> promote_unsubmitted.EarlierLeg | None:
     """An extended episode's best score before the extension (:data:`promote_unsubmitted.EARLIER_LEG_NAME`);
     None when that leg scored nothing correct."""
     path = workdir / promote_unsubmitted.EARLIER_LEG_NAME
-    return promote_unsubmitted.EarlierLeg(**json.loads(path.read_text(encoding="utf-8"))) if path.is_file() else None
+    if not path.is_file():
+        return None
+    return pydantic.TypeAdapter(promote_unsubmitted.EarlierLeg).validate_json(path.read_bytes())
 
 
-def stamp_record(path: pathlib.Path, **fields: ProblemValue) -> None:
-    """Add ``fields`` to the cost record at ``path``; never raises."""
-    with contextlib.suppress(OSError, ValueError):
-        record = json.loads(path.read_text(encoding="utf-8"))
-        path.write_text(json.dumps(record | fields, sort_keys=True) + "\n", encoding="utf-8")
+def stamp_promoted_leg(path: pathlib.Path, leg: str) -> None:
+    """Add ``promoted_leg`` to the cost record at ``path``; a record that cannot be written is left as it was."""
+    with contextlib.suppress(OSError):
+        record = CostRecord.model_validate_json(path.read_bytes())
+        record.promoted_leg = leg
+        path.write_text(record.model_dump_json() + "\n", encoding="utf-8")
 
 
 #: Suffixes of the files a task folder stages beside its start source: the NumPy reference and the signature.
@@ -472,8 +477,6 @@ def budget_tokens() -> int:
 SKILL_PAGE_PATH = re.compile(r"(/(?:\S*/)?skills/([A-Za-z0-9._-]+)\.md)")
 #: The pages the CPF tool packets ship alone, promoted in the closing reminder like a language page.
 CPF_TOOL_PAGES = ("cpf-tool-cpu", "cpf-tool-gpu")
-#: A page's ``reminder:`` frontmatter: ``promote`` names it in the closing reminder, ``none`` keeps the prompt it ran with.
-REMINDER_VALUES = frozenset({"promote", "none"})
 REMINDER_FRONT = re.compile(r"\A---\n(.*?)\n---", re.DOTALL)
 
 
@@ -484,11 +487,8 @@ def page_reminder(name: str) -> str:
     block = REMINDER_FRONT.match(text)
     if text.startswith("---") and block is None:
         raise ValueError(f"{page}: a page that opens with '---' must close the block")
-    reminders = yaml.safe_load(block.group(1)) if block else None
-    value = (reminders or {}).get("reminder", "promote")
-    if value not in REMINDER_VALUES:
-        raise ValueError(f"{page}: reminder={value!r}: choose {sorted(REMINDER_VALUES)}")
-    return value
+    front = PageFront.model_validate(yaml.safe_load(block.group(1)) or {} if block else {})
+    return front.reminder
 
 
 #: Languages whose directives on a GPU setup are OpenMP target offload rather than host OpenMP.
@@ -911,14 +911,19 @@ def usage_resume_marker(usage: pathlib.Path, checkpoint: pathlib.Path, attempt: 
     """A runner's usage.jsonl line where the driver resumed it (``token_cost.USAGE_RESUME_KEY``). When the
     checkpoint (rewritten before every call) is newer than the last usage line, the call died before returning:
     the line carries ``in_flight``, its prompt's input and 0 output (counted against limits, reported lost)."""
-    marker: dict[str, object] = {token_cost.USAGE_RESUME_KEY: attempt}
     records = token_cost.usage_records(read_lines(usage))
-    calls = [record for record in records if token_cost.USAGE_RESUME_KEY not in record]
+    calls = [record for record in records if record.driver_resume is None]
+    marker = UsageLine(driver_resume=attempt)
     if calls and checkpoint.is_file() and checkpoint.stat().st_mtime > usage.stat().st_mtime:
-        last = calls[-1]
-        sent = sum(token_fold.count(last, field) for field in harnesses.CONSUMED_FIELDS)
-        marker |= {"lost": "in_flight", "input": sent, "cached_input": 0, "output": 0, "reasoning": 0}
-    return json.dumps(marker, sort_keys=True) + "\n"
+        marker = UsageLine(
+            driver_resume=attempt,
+            lost="in_flight",
+            input=calls[-1].consumed() or 0,
+            cached_input=0,
+            output=0,
+            reasoning=0,
+        )
+    return marker.model_dump_json(exclude_none=True) + "\n"
 
 
 def read_lines(path: pathlib.Path) -> list[str]:
