@@ -8,7 +8,6 @@ this)."""
 import dataclasses
 import enum
 import functools
-import json
 import math
 import pathlib
 import types
@@ -16,6 +15,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from hpcagent_agent.coded import Coded
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 from hpcagent_bench import config, config_codes
 from hpcagent_bench.registry import Kind, RegistryError
@@ -249,7 +249,22 @@ def scoped[T](legs: Sequence[object], values: Sequence[float], adjust: Callable[
     return [out[index] for index in range(len(values))]
 
 
-def settings(**used: object) -> dict[str, object]:
+class SettingsSidecar(BaseModel):
+    """``<table stem>.settings.json``: the settings a table rests on. The producer's own choices (``used`` of
+    :func:`settings`) ride along as extra keys."""
+
+    model_config = ConfigDict(extra="allow", frozen=True)
+
+    statistics: dict[str, JsonValue]
+    plotting: dict[str, JsonValue]
+    budgets: dict[str, JsonValue]
+    tests: dict[str, str]
+    interval_level: float
+    equivalence_interval_level: float
+    detectable_effect: str
+
+
+def settings(**used: object) -> SettingsSidecar:
     """Every setting a paired comparison's tables rest on: the ``statistics`` and ``budgets`` keys, each
     configured test's registered name and version, the equivalence test's interval, and ``used`` (the caller's
     own: cost card, kernel policy, score rule)."""
@@ -257,11 +272,11 @@ def settings(**used: object) -> dict[str, object]:
     tests = configured()
     rate = named(RATE_EQUIVALENCE_TESTS, DEFAULT_RATE_EQUIVALENCE)
     alpha = current.statistics.alpha
-    return {
-        "statistics": current.statistics.model_dump(mode="json"),
-        "plotting": current.plotting.model_dump(mode="json"),
-        "budgets": current.budgets.model_dump(mode="json"),
-        "tests": {
+    return SettingsSidecar(
+        statistics=current.statistics.model_dump(mode="json"),
+        plotting=current.plotting.model_dump(mode="json"),
+        budgets=current.budgets.model_dump(mode="json"),
+        tests={
             "paired": f"{tests.paired.name} v{tests.paired.version}",
             "proportion": f"{tests.proportion.name} v{tests.proportion.version}",
             "paired_proportion": f"{tests.paired_proportion.name} v{tests.paired_proportion.version}",
@@ -269,11 +284,11 @@ def settings(**used: object) -> dict[str, object]:
             "two_sample": f"{tests.two_sample.name} v{tests.two_sample.version}",
             "rate_equivalence": f"{rate.name} v{rate.version}",
         },
-        "interval_level": 1.0 - alpha,
-        "equivalence_interval_level": 1.0 - 2.0 * alpha,
-        "detectable_effect": "two-sided paired t at alpha, noncentral t (significance.detectable)",
+        interval_level=1.0 - alpha,
+        equivalence_interval_level=1.0 - 2.0 * alpha,
+        detectable_effect="two-sided paired t at alpha, noncentral t (significance.detectable)",
         **used,
-    }
+    )
 
 
 def settings_mismatch(table: pathlib.Path) -> list[str]:
@@ -282,25 +297,26 @@ def settings_mismatch(table: pathlib.Path) -> list[str]:
     sidecar = table.with_suffix(".settings.json")
     if not sidecar.is_file():
         return [f"no {sidecar.name}"]
-    stated = json.loads(sidecar.read_text(encoding="utf-8"))
+    stated = SettingsSidecar.model_validate_json(sidecar.read_text(encoding="utf-8"))
     now = config.current()
     current = {
         "statistics": now.statistics.model_dump(mode="json"),
         "plotting": now.plotting.model_dump(mode="json"),
         "budgets": now.budgets.model_dump(mode="json"),
     }
+    recorded = {"statistics": stated.statistics, "plotting": stated.plotting, "budgets": stated.budgets}
     return [
-        f"{section}.{key}: {stated.get(section, {}).get(key)!r} there, {value!r} here"
-        for section in ("statistics", "plotting", "budgets")
+        f"{section}.{key}: {recorded[section].get(key)!r} there, {value!r} here"
+        for section in recorded
         for key, value in current[section].items()
-        if stated.get(section, {}).get(key) != value
+        if recorded[section].get(key) != value
     ]
 
 
 def write_settings(table: pathlib.Path, **used: object) -> pathlib.Path:
     """:func:`settings` as ``<table stem>.settings.json`` beside ``table``; returns its path."""
     sidecar = table.with_suffix(".settings.json")
-    sidecar.write_text(json.dumps(settings(**used), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    sidecar.write_text(settings(**used).model_dump_json(indent=2) + "\n", encoding="utf-8")
     return sidecar
 
 
