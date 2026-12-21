@@ -16,6 +16,7 @@ The result is validated as a site file before the command returns."""
 import argparse
 import dataclasses
 import json
+import os
 import pathlib
 import re
 import sys
@@ -26,7 +27,7 @@ import yaml
 from hpcagent_agent import yaml_file
 
 from hpcagent_bench import config, run_file
-from hpcagent_bench.cluster import site_schema
+from hpcagent_bench.cluster import site_schema, systems
 
 __all__ = ["MigrateError", "convert", "main", "migrate"]
 
@@ -84,6 +85,10 @@ def split_comment(rest: str) -> tuple[str, str]:
     return rest.strip(), ""
 
 
+#: Old launch names that are fields of a ``systems.yaml`` entry, by the field they stand for.
+SYSTEM_FACTS = {"HPCAGENT_BENCH_LOGIN_HOST": "login_host", "HPCAGENT_BENCH_SSH_JUMP": "ssh_jump"}
+
+
 def old_text(value: object) -> str:
     """An old env value as the text the launch file held (``shell_text`` of the old form)."""
     if isinstance(value, bool):
@@ -117,6 +122,8 @@ class Table:
     seen: dict[str, str] = dataclasses.field(default_factory=dict)
     engine_env: dict[str, str] = dataclasses.field(default_factory=dict)
     system: str | None = None
+    #: The system entry's site facts a table spells (line number, field, text): they belong to ``systems.yaml``.
+    facts: list[tuple[int, str, str]] = dataclasses.field(default_factory=list)
 
 
 class Converter:
@@ -141,6 +148,9 @@ class Converter:
         if name == "HPCAGENT_BENCH_SYSTEM" and table.path[:1] == ("hardware",):
             table.system = old_text(value)
             return None
+        if name in SYSTEM_FACTS:
+            table.facts.append((number, SYSTEM_FACTS[name], old_text(value)))
+            return None
         dotted = self.names.get(name)
         if dotted is None:
             if name.startswith(site_schema.ENGINE_ENV_PREFIXES):
@@ -162,8 +172,18 @@ class Converter:
         return f"{dotted}: {inline(typed)}"
 
     def flush(self, table: Table) -> None:
-        """Write what ``table`` collected (its engine variables, its hardware ``system``) after its last entry."""
+        """Write what ``table`` collected (its engine variables, its hardware ``system``) after its last entry; a site
+        fact the system entry already holds is dropped, any other is refused (``systems.yaml`` owns them)."""
         extra: list[str] = []
+        entry = systems.load_systems(os.environ).get(table.system or "")
+        for number, field, text in table.facts:
+            held = None if entry is None else entry.given().get(field)
+            if held is None or str(held) != text:
+                self.fail(
+                    number,
+                    f"{field} {text!r} is a systems.yaml field: set it on the entry of "
+                    f"{table.system or 'its system'} (it holds {held!r}), not in the site file",
+                )
         pad = " " * table.entry_indent
         if table.engine_env:
             extra.append(f"{pad}inference.engine_env:")

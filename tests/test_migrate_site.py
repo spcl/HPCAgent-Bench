@@ -65,19 +65,40 @@ def test_a_misspelled_key_or_an_invalid_value_is_refused_naming_the_field(table:
         site_schema.Site.model_validate({"experiment": {"x": {"config": table}}})
 
 
-def test_the_converter_turns_a_spaced_effort_ladder_into_a_list_and_a_login_host_into_its_key(
-    tmp_path: pathlib.Path,
-) -> None:
+def test_the_converter_turns_a_spaced_effort_ladder_into_a_list(tmp_path: pathlib.Path) -> None:
     old, new = tmp_path / "old.yaml", tmp_path / "new.yaml"
     old.write_text(
-        "hardware:\n  gh200:\n    env:\n      HPCAGENT_BENCH_LOGIN_HOST: daint\n"
-        "model:\n  m:\n    env:\n      HPCAGENT_BENCH_AGENT_EFFORT_LADDER: low medium xhigh\n",
-        encoding="utf-8",
+        "model:\n  m:\n    env:\n      HPCAGENT_BENCH_AGENT_EFFORT_LADDER: low medium xhigh\n", encoding="utf-8"
     )
     assert migrate_site.main([str(old), str(new)]) == 0
     site = site_schema.Site.model_validate(yaml.safe_load(new.read_text(encoding="utf-8")))
-    assert site.hardware["gh200"].config == {"cluster.login_host": "daint"}
     assert site.model["m"].config == {"agent.effort_ladder": ["low", "medium", "xhigh"]}
+
+
+def hardware_with(host: str) -> str:
+    return (
+        "hardware:\n  gh200:\n    env:\n      HPCAGENT_BENCH_SYSTEM: daint.alps\n"
+        f"      HPCAGENT_BENCH_LOGIN_HOST: {host}\n      GRADE_CPUS: 72\n"
+    )
+
+
+def test_a_login_host_the_system_entry_holds_is_dropped(tmp_path: pathlib.Path) -> None:
+    old, new = tmp_path / "old.yaml", tmp_path / "new.yaml"
+    old.write_text(hardware_with("daint"), encoding="utf-8")
+    assert migrate_site.main([str(old), str(new)]) == 0
+    assert "login" not in new.read_text(encoding="utf-8")
+
+
+def test_a_login_host_the_system_entry_does_not_hold_is_refused_naming_systems_yaml(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old, new = tmp_path / "old.yaml", tmp_path / "new.yaml"
+    old.write_text(hardware_with("elsewhere"), encoding="utf-8")
+    assert migrate_site.main([str(old), str(new)]) == 2
+    err = capsys.readouterr().err
+    assert "systems.yaml" in err
+    assert "daint.alps" in err
+    assert not new.exists()
 
 
 def test_the_converter_names_a_plugin_variable_it_refuses(

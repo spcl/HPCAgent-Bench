@@ -88,6 +88,7 @@ __all__ = [
     "hardware_env",
     "layer_chain",
     "legacy_text",
+    "limits_stamp",
     "load_spec",
     "main",
     "merged",
@@ -391,6 +392,13 @@ def track_config(lineage: list[Experiment]) -> dict[str, object]:
 def effective(cfg: Mapping[str, object], dotted: str) -> object:
     """Key ``dotted`` as a setup with override map ``cfg`` resolves it: the map's value, else ``config.yaml``'s."""
     return cfg[dotted] if dotted in cfg else config.jsonable(config.default_value(dotted))
+
+
+def limits_stamp(source: str) -> dict[str, str]:
+    """The one writer of the stamp's launch text: staged-env pairs naming ``source`` (a render's own, or ``owed run
+    --class extend``'s ``extended``); refused unless ``record.limits_source`` accepts it."""
+    config.validate_value(LIMITS_SOURCE_KEY, source)
+    return {LIMITS_SOURCE_ENV: source}
 
 
 def limits_source(cfg: Mapping[str, object]) -> dict[str, object]:
