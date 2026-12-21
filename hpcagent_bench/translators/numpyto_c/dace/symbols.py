@@ -45,7 +45,7 @@ __all__ = [
     "SplitReassignedSize",
     "bind_site",
     "body_allocated_shape",
-    "bound_names",
+    "body_store_names",
     "called_helpers",
     "contiguous_subscript",
     "inline_slice_only_extents",
@@ -469,8 +469,8 @@ def sympy_reserved(name: str) -> bool:
     return not any(str(s) == name for s in expr.free_symbols)
 
 
-def bound_names(body: Sequence[ast.stmt]) -> OrderedSet[str]:
-    """The names the body BINDS -- the only ones a rename may touch."""
+def body_store_names(body: Sequence[ast.stmt]) -> OrderedSet[str]:
+    """Every name the statements of ``body`` store or delete -- the only ones a rename may touch."""
     names: OrderedSet[str] = OrderedSet()
     for stmt in body:
         for node in walk_nodes(stmt):

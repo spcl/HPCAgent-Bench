@@ -23,9 +23,9 @@ __all__ = [
     "FoldConstantSymbols",
     "axis_argument",
     "axis_index_spaces",
+    "binding_target_leaf_names",
     "is_literal_axis",
     "np_attr_name",
-    "rebound_names",
     "reject_symbolic_axis",
     "reject_unsupported_slices",
     "runtime_axis_dispatch",
@@ -293,9 +293,9 @@ def structural_constants(
     }
 
 
-def rebound_names(fn: ast.FunctionDef) -> frozenset[str]:
-    """Every name ``fn`` binds anywhere in its body, targets unpacked. Counts every binding form
-    (``=``, ``:=``, ``with``/``except ... as``, comprehension targets) so stale manifest constants
+def binding_target_leaf_names(fn: ast.FunctionDef) -> frozenset[str]:
+    """Every ``Name`` anywhere inside a binding target of ``fn``, so subscript bases and indices count too. Counts
+    every binding form (``=``, ``:=``, ``with``/``except ... as``, comprehension targets) so stale manifest constants
     are never folded over a rebinding.
     """
     names: set[str] = set()
@@ -330,7 +330,7 @@ class FoldConstantSymbols(ast.NodeTransformer):
 
     def apply(self, fn: ast.FunctionDef) -> None:
         """Fold the constants that ``fn`` never rebinds."""
-        self.const_syms = {k: v for k, v in self.const_syms.items() if k not in rebound_names(fn)}
+        self.const_syms = {k: v for k, v in self.const_syms.items() if k not in binding_target_leaf_names(fn)}
         self.visit(fn)
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
@@ -611,7 +611,7 @@ def specialize_runtime_axis(
     for axis in range(rank):
         clone = copy.deepcopy(fn)
         literal_loads({name: axis}).visit(clone)
-        rename = {n: f"__ax{axis}_{n}" for n in rebound_names(clone) - params}
+        rename = {n: f"__ax{axis}_{n}" for n in binding_target_leaf_names(clone) - params}
         RenameNames(rename).visit(clone)
         ast.fix_missing_locations(clone)
         resolve(clone)

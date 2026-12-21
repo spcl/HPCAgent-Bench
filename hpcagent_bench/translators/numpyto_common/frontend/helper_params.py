@@ -29,7 +29,7 @@ __all__ = [
     "DescEntry",
     "DescKey",
     "boolean_valued_argument",
-    "bound_names",
+    "call_site_renames",
     "constant_param",
     "infer_helper_params",
     "infer_param_desc",
@@ -251,12 +251,12 @@ def infer_helper_params(
                 symbols.append(desc)
             else:
                 scalars.append(desc)
-    renamed = bound_names(pnames, args, {d.name for d in descs(scalars, symbols)})
+    renamed = call_site_renames(pnames, args, {d.name for d in descs(scalars, symbols)})
     arrays = [dataclasses.replace(a, shape=tuple(rename_dims(dim, renamed) for dim in a.shape)) for a in arrays]
     return arrays, scalars, symbols
 
 
-def bound_names(pnames: list[str], args: Sequence[ast.expr], params: set[str]) -> dict[str, str]:
+def call_site_renames(pnames: list[str], args: Sequence[ast.expr], params: set[str]) -> dict[str, str]:
     """Caller name -> the helper's scalar or symbol parameter bound to it at this call site (``c_in``
     for ``in_channels``). An array argument's shape arrives in the CALLER's vocabulary, so a helper
     computing ``c_in // groups`` could not prove it equal to its weight's ``in_channels //
@@ -278,7 +278,7 @@ def rename_shadowing_bindings(
     """Rename each parameter or local of ``hfn`` that shares a name with one of its CALLER's names.
 
     Extents cross the call in both directions spelled in names: an array argument's arrive in the
-    caller's vocabulary (:func:`bound_names` translates only the names the call passes, the free ones
+    caller's vocabulary (:func:`call_site_renames` translates only the names the call passes, the free ones
     are threaded in as extra symbols under the same names), and the return buffer's are respelled for
     the caller, keeping every name the caller holds. A helper binding one of those names reads its
     own value in place of the caller's, or hands its own to the caller.

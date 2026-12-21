@@ -58,7 +58,7 @@ from hpcagent_bench.translators.numpyto_c.dace.shape_reads import (
 from hpcagent_bench.translators.numpyto_c.dace.symbols import (
     SplitReassignedSize,
     body_allocated_shape,
-    bound_names,
+    body_store_names,
     inline_slice_only_extents,
     inline_symbol_aliases,
     inline_transient_shape_scalars,
@@ -612,7 +612,7 @@ def redeclared_helper_return(
         # Only a NESTED program: the kernel's own symbols are bound by recipe from the
         # harness (``symbol_defs``), and a name minted here would have none.
         allocated, body, symbol_names = with_named_floor_extents(
-            name, allocated, body, symbol_names, resolvable | set(bound_names(body))
+            name, allocated, body, symbol_names, resolvable | set(body_store_names(body))
         )
     rebuilt = array_annotation(dataclasses.replace(arrays[hret], shape=tuple(allocated)))
     params = [f"{hret}: {rebuilt}" if p.split(":", 1)[0].strip() == hret else p for p in params]
@@ -648,7 +648,7 @@ def renamed_sympy_reserved(
     sympy_reserved) and return the map with the renamed parts: the emitted program is the only
     place the new spelling exists, so the caller rewrites its keyword arguments to match."""
     param_names = [p.split(":", 1)[0].strip() for p in params]
-    candidates = OrderedSet([*param_names, *symbol_names, *bound_names(body)])
+    candidates = OrderedSet([*param_names, *symbol_names, *body_store_names(body)])
     renames = {n: f"__{n}" for n in candidates if sympy_reserved(n)}
     if renames:
         body = [RenameNames(renames).visit(stmt) for stmt in body]

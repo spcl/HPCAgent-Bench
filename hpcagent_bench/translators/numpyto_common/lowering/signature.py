@@ -21,7 +21,7 @@ __all__ = [
     "ArrayUseScan",
     "assignment_counts",
     "body_defined_locals",
-    "bound_names",
+    "bound_or_written_names",
     "detect_output_and_index_arrays",
     "fold_shape_aliases",
     "foldable_shape_aliases",
@@ -466,7 +466,7 @@ def promote_free_names_to_params(kir: KernelIR) -> None:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             declared.add(node.func.id)
 
-    declared |= bound_names(kir.tree)
+    declared |= bound_or_written_names(kir.tree)
 
     free: list[str] = []
     seen: set[str] = set()
@@ -683,9 +683,9 @@ def target_names(tgt: ast.expr) -> list[str]:
     return []
 
 
-def bound_names(tree: ast.AST) -> set[str]:
+def bound_or_written_names(tree: ast.AST) -> set[str]:
     """Names the body binds anywhere -- assignment / for / comprehension / walrus targets, lambda
-    parameters, exception names: local variables, never free parameters."""
+    parameters, exception names -- or writes through a subscript: local variables, never free parameters."""
     bound: set[str] = set()
     for node in walk_nodes(tree):
         if isinstance(node, ast.Assign):
