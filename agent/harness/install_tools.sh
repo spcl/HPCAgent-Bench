@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Install the uv and node pinned in pins.env into PREFIX: uv and uvx in PREFIX/bin, node in
 # PREFIX/lib/nodejs with node, npm and npx linked into PREFIX/bin. Each tarball is checked against
 # its sha256 before it is unpacked. `uv` as the second argument installs uv alone (a serving image).

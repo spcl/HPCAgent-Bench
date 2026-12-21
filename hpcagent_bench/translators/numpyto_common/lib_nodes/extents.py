@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Iteration extent of array-valued expressions and numpy broadcasting over them."""
 
 import ast

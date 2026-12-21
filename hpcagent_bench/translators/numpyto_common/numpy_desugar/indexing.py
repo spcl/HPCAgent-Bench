@@ -1,3 +1,5 @@
+# Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Grids, fancy gathers, masked and ``np.ix_`` stores, slice-object and roll rewrites."""
 
 import ast
