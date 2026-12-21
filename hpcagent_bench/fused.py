@@ -32,6 +32,7 @@ import sys
 from collections.abc import Sequence
 from http import HTTPStatus
 
+from hpcagent_agent import submission_mode
 from hpcagent_agent.driver.agent_driver import (
     RESOLVED_SUFFIX,
     SETUP_CONFIG_SUFFIX,
@@ -54,7 +55,9 @@ __all__ = [
     "SETUP_ID",
     "SETUP_KEY",
     "FusedRefusal",
+    "caller_mode",
     "check_episode_id",
+    "contract_value",
     "cpf_views",
     "fused",
     "main",
@@ -161,6 +164,19 @@ def read_setup_config(directory: str, setup: str) -> tuple[tuple[str, object], .
     except OSError as exc:
         raise FusedRefusal(HTTPStatus.FORBIDDEN, f"no setup {setup!r} in this fused job (no {path.name})") from exc
     return tuple(values.items())
+
+
+def contract_value(setup: str, key: str) -> str:
+    """``key`` as the caller's SETUP CONTRACT sets it ("" when unset): in a fused job the caller's overlay (``-KEY``
+    unsets), else the job's environment (the router and the judge run under the setup's ``.env``)."""
+    overlay = setup_overlay(setup) if setup else {}
+    value = overlay[key] if key in overlay else os.environ.get(key)
+    return (value or "").strip()
+
+
+def caller_mode(setup: str) -> submission_mode.SubmissionMode:
+    """The submission mode of the caller's setup contract (:func:`contract_value`), for the router and the judge."""
+    return submission_mode.current({submission_mode.KEY: contract_value(setup, submission_mode.KEY)})
 
 
 def setup_config(setup: str) -> dict[str, object]:
