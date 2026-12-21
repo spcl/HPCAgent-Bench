@@ -35,7 +35,7 @@ from hpcagent_bench import (
     run_layout,
     seal,
 )
-from hpcagent_bench.cache_files import replacing
+from hpcagent_bench.cache_files import read_regular, replacing
 from hpcagent_bench.categories import Language, SourceMode
 from hpcagent_bench.flags import Mode
 from hpcagent_bench.harness import python_envs, timer_audit
@@ -216,16 +216,31 @@ def installed_libraries(root: pathlib.Path) -> list[str]:
     return sorted(names)
 
 
-def library_digest(root: pathlib.Path) -> str:
-    """Digest of every relative path, size and mtime under ``root``'s ``lib`` and ``include``, or ``""`` when neither
-    exists.
+def library_digest(root: pathlib.Path, copy_to: pathlib.Path | None = None) -> str:
+    """Digest of every relative path and the sha256 of each regular file's content under ``root``'s ``lib`` and
+    ``include`` (a symlink counts by its target text), or ``""`` when neither holds a file. Each file is read once
+    through :func:`~hpcagent_bench.cache_files.read_regular`; with ``copy_to`` those same bytes are written under it
+    at the same relative paths, so a copy is exactly what was hashed. A link leaving ``root`` raises ValueError.
     """
     entries: list[str] = []
-    for path in (path for sub in ("lib", "include") for path in (root / sub).rglob("*")):
-        with contextlib.suppress(OSError):  # a dangling link or a file removed while listed
-            if path.is_file():
-                stat = path.stat()
-                entries.append(f"{path.relative_to(root)}:{stat.st_size}:{stat.st_mtime_ns}")
+    for path in (path for sub in ("lib", "include") for path in sorted((root / sub).rglob("*"))):
+        rel = path.relative_to(root)
+        with contextlib.suppress(OSError):  # a file removed or swapped while listed
+            kind = stat.S_IFMT(path.lstat().st_mode)
+            if kind == stat.S_IFLNK:
+                target = os.readlink(path)
+                if os.path.normpath(rel.parent / target).startswith(("..", "/")):
+                    raise ValueError(f"{rel} is a link out of {root}")
+                entries.append(f"{rel}:link:{target}")
+                if copy_to is not None:
+                    (copy_to / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (copy_to / rel).symlink_to(target)
+            elif kind == stat.S_IFREG:
+                data = read_regular(path)
+                entries.append(f"{rel}:{hashlib.sha256(data).hexdigest()}")
+                if copy_to is not None:
+                    (copy_to / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (copy_to / rel).write_bytes(data)
     entries.sort()
     return hashlib.sha256("\n".join(entries).encode()).hexdigest() if entries else ""
 

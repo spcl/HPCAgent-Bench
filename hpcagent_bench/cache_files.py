@@ -11,10 +11,11 @@ import hashlib
 import json
 import os
 import pathlib
+import stat
 import uuid
 from collections.abc import Iterator
 
-__all__ = ["append_line", "file_sha256", "json_digest", "replacing", "sha256_hex", "write_atomic"]
+__all__ = ["append_line", "file_sha256", "json_digest", "read_regular", "replacing", "sha256_hex", "write_atomic"]
 
 
 def sha256_hex(data: bytes) -> str:
@@ -26,6 +27,21 @@ def file_sha256(path: pathlib.Path) -> str:
     """The sha256 of ``path``'s bytes, read in blocks."""
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def read_regular(path: pathlib.Path) -> bytes:
+    """The bytes of regular file ``path``, read through one no-follow descriptor: a symlink, FIFO or device, or a path
+    whose parent folders were swapped while it was opened, raises OSError.
+    """
+    # Resolved before the open: O_NOFOLLOW guards the last component only, a swapped folder shows in the fd's path.
+    expected = str(path.parent.resolve() / path.name)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file")
+        if os.readlink(f"/proc/self/fd/{fd}") != expected:
+            raise OSError("its path changed while it was opened")
+        return handle.read()
 
 
 def json_digest(value: object) -> str:
