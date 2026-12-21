@@ -22,6 +22,7 @@ from hpcagent_bench.harness.judge_wire import Correct, RouterHealthAnswer, Submi
 from hpcagent_bench.harness.service_requests import RequestBody, rank_error
 from tests import results_seed
 from tests.fresh_module import fresh
+from tests.test_promote_unsubmitted import frozen_run
 
 #: What the router answers a promotion it accepted (the verdict alone, ``judge_wire.SubmitVerdict``).
 GRADE = SubmitVerdict(correct=Correct.YES, request_id="r1")
@@ -135,6 +136,7 @@ def test_a_promotion_re_sends_the_grades_request_envelope_in_the_judges_own_shap
     envelope = recording.envelope_values(["-O3"], json.dumps({"startup": {"load": ["rccl"]}}), "n*8")
     shard = tmp_path / "judge" / "rank-0" / "hpcagent_bench0.db"
     results_seed.score(shard, "setup.n0.p1.w1", "gemm", 1, 7.5, source="void gemm(void){}", **envelope)
+    frozen_run(tmp_path, monkeypatch)
     monkeypatch.setattr(sys, "argv", ["promote_unsubmitted.py", str(tmp_path), "--judge", judge])
     assert promoter.main() == 0
     out = capsys.readouterr().out

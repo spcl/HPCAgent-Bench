@@ -26,7 +26,7 @@ from typing import Annotated, Any, ClassVar, Literal, Union, get_args, get_origi
 
 import pydantic
 import yaml
-from hpcagent_agent import run_config, yaml_file
+from hpcagent_agent import run_config, submission_mode, yaml_file
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -57,6 +57,7 @@ __all__ = [
     "launch_value",
     "load",
     "main",
+    "protocol_values",
     "resolved_tree",
     "resolved_values",
     "shell_declarations",
@@ -652,11 +653,32 @@ def resolved_values(resolved: pathlib.Path) -> dict[str, object]:
     return values
 
 
+def protocol_values(resolved: pathlib.Path, environ: Mapping[str, str] = os.environ) -> dict[str, object]:
+    """``agent.submission_mode`` and ``agent.auto_submit`` as the launch resolves ``AGENT_SUBMISSION_MODE`` and
+    ``AGENT_AUTO_SUBMIT``: a ``KEY=value`` or ``-KEY`` line of ``resolved`` (a fused setup's overlay), else the
+    launching shell's ``environ``; unset is the agent's own default (multi, best_scored)."""
+    lines: dict[str, str] = {}
+    for line in resolved.read_text(encoding="utf-8").splitlines():
+        name, sep, text = line.partition("=")
+        if line.startswith("-"):
+            lines[line[1:].strip()] = ""
+        elif sep:
+            lines[name] = text
+
+    def launched(key: str) -> str:
+        return (lines[key] if key in lines else environ.get(key, "")).strip()
+
+    mode = submission_mode.current({submission_mode.KEY: launched(submission_mode.KEY)})
+    auto_submit = launched(submission_mode.AUTO_SUBMIT_KEY) or submission_mode.AUTO_SUBMIT_DEFAULT
+    return {"agent.submission_mode": mode.text, "agent.auto_submit": auto_submit}
+
+
 def freeze(resolved: pathlib.Path, out: pathlib.Path, base: pathlib.Path | None = None) -> pathlib.Path:
     """Freeze run file ``out`` from a resolved launch env (:func:`resolved_values`) over run file ``base`` (else
-    config.yaml). Returns ``out``."""
+    config.yaml), with the run's resolved submission mode and auto-submit (:func:`protocol_values`) for every job,
+    fused or not, the default included. Returns ``out``."""
     tree = resolved_tree(base) if base is not None else copy.deepcopy(yaml_defaults())
-    for dotted, value in resolved_values(resolved).items():
+    for dotted, value in {**resolved_values(resolved), **protocol_values(resolved)}.items():
         config.nest(tree, dotted, value)
     return write_run(out, tree)
 
