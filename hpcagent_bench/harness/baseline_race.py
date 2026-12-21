@@ -629,7 +629,7 @@ class BaselineRace:
         """Drop the recorded reps' spills (and, for a run that failed, their memo entries)."""
         if not keep_memos:
             for seed in self.rep_seeds:
-                self.cell.memos.oracle_outputs.pop(self.cell.run_key(self.oracle, seed), None)
+                self.cell.memos.oracle_drop(self.cell.run_key(self.oracle, seed))
             self.cleanup_private_spills()
         self.rep_seeds.clear()
         self.rep_spills.clear()
