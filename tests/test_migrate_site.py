@@ -63,3 +63,28 @@ def test_the_converter_never_overwrites(tmp_path: pathlib.Path) -> None:
 def test_a_misspelled_key_or_an_invalid_value_is_refused_naming_the_field(table: dict[str, object], match: str) -> None:
     with pytest.raises(pydantic.ValidationError, match=match):
         site_schema.Site.model_validate({"experiment": {"x": {"config": table}}})
+
+
+def test_the_converter_turns_a_spaced_effort_ladder_into_a_list_and_a_login_host_into_its_key(
+    tmp_path: pathlib.Path,
+) -> None:
+    old, new = tmp_path / "old.yaml", tmp_path / "new.yaml"
+    old.write_text(
+        "hardware:\n  gh200:\n    env:\n      HPCAGENT_BENCH_LOGIN_HOST: daint\n"
+        "model:\n  m:\n    env:\n      HPCAGENT_BENCH_AGENT_EFFORT_LADDER: low medium xhigh\n",
+        encoding="utf-8",
+    )
+    assert migrate_site.main([str(old), str(new)]) == 0
+    site = site_schema.Site.model_validate(yaml.safe_load(new.read_text(encoding="utf-8")))
+    assert site.hardware["gh200"].config == {"cluster.login_host": "daint"}
+    assert site.model["m"].config == {"agent.effort_ladder": ["low", "medium", "xhigh"]}
+
+
+def test_the_converter_names_a_plugin_variable_it_refuses(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old, new = tmp_path / "old.yaml", tmp_path / "new.yaml"
+    old.write_text("experiment:\n  e:\n    env:\n      TACTICS_TOOL_TEXTS: /x/tools.yaml\n", encoding="utf-8")
+    assert migrate_site.main([str(old), str(new)]) == 2
+    assert "TACTICS_TOOL_TEXTS" in capsys.readouterr().err
+    assert not new.exists()

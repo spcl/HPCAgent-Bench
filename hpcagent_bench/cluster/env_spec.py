@@ -60,6 +60,7 @@ __all__ = [
     "GATES_KEY",
     "LAYERS",
     "LIMITS_SOURCE_ENV",
+    "LIMITS_SOURCE_KEY",
     "LIMIT_OVERRIDE_KEYS",
     "PREMISES_ENV",
     "PREMISES_KEY",
@@ -128,9 +129,11 @@ PROTOCOL_KEYS: frozenset[str] = frozenset(
 )
 #: The two token limits whose override is recorded as ``limits_source = experiment``.
 TOKEN_LIMIT_KEYS: tuple[str, str] = ("agent.max_tokens", "agent.max_output_tokens")
-#: The record name a render stamps: where the token limits came from (read by the agent driver and ``owed``).
-#: Launcher-computed, no config key.
-LIMITS_SOURCE_ENV = "HPCAGENT_BENCH_RECORD_LIMITS_SOURCE"
+#: The config key a render stamps: where the token limits came from (read by the agent driver and ``owed``). No
+#: table sets it.
+LIMITS_SOURCE_KEY = "record.limits_source"
+#: Its launch name, as ``owed`` pins it in a staged env.
+LIMITS_SOURCE_ENV = config.env_name(LIMITS_SOURCE_KEY)
 #: The ``config`` keys no table but the named one sets: ``premises:`` and ``gates:`` of an experiment.
 PREMISES_KEY = "cpf.premises"
 GATES_KEY = "anticheat.disabled"
@@ -379,8 +382,10 @@ def track_config(lineage: list[Experiment]) -> dict[str, object]:
     for part in (requests_config(lineage), premises_config(lineage), gates_config(lineage)):
         cfg = merged(cfg, part)
     for experiment in lineage:
+        if LIMITS_SOURCE_KEY in experiment.config:
+            raise SystemExit(f"env_spec: {LIMITS_SOURCE_KEY} is stamped by the render, no experiment sets it")
         cfg = merged(cfg, experiment.config)
-    return cfg
+    return cfg | limits_source(cfg)
 
 
 def effective(cfg: Mapping[str, object], dotted: str) -> object:
@@ -388,11 +393,11 @@ def effective(cfg: Mapping[str, object], dotted: str) -> object:
     return cfg[dotted] if dotted in cfg else config.jsonable(config.default_value(dotted))
 
 
-def protocol_record(cfg: Mapping[str, object]) -> dict[str, str]:
-    """The record stamp of a rendered track: ``limits_source`` (``experiment`` when a token limit differs from
-    ``config.yaml``'s)."""
+def limits_source(cfg: Mapping[str, object]) -> dict[str, object]:
+    """The ``record.limits_source`` stamp of a rendered track: ``experiment`` when a token limit differs from
+    ``config.yaml``'s, else ``common``."""
     differs = any(effective(cfg, key) != effective({}, key) for key in TOKEN_LIMIT_KEYS)
-    return {LIMITS_SOURCE_ENV: "experiment" if differs else "common"}
+    return {LIMITS_SOURCE_KEY: "experiment" if differs else "common"}
 
 
 def launcher_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -452,9 +457,7 @@ def render_experiment(name: str, model: str, spec: dict[str, Experiment]) -> dic
     """Experiment ``name`` for ``model`` as the flat env a job sources (:func:`render_config` as :func:`shell_env`, with
     the launcher names and the limits stamp)."""
     cfg = render_config(name, model, spec)
-    extra = protocol_record(cfg)
-    if SITE.model.get(model) is None:
-        extra["TUNER"] = model
+    extra = {"TUNER": model} if SITE.model.get(model) is None else {}
     return launcher_env(extra) | shell_env(cfg, defaults=True)
 
 
@@ -463,7 +466,7 @@ def render_track(name: str, spec: dict[str, Experiment]) -> dict[str, str]:
 
     Budgets are per track, never per model, so this is where a submitter reads them."""
     cfg = render_config(name, None, spec)
-    return launcher_env(protocol_record(cfg)) | shell_env(cfg, defaults=True)
+    return launcher_env() | shell_env(cfg, defaults=True)
 
 
 def split_target(target: str) -> tuple[str, str | None]:

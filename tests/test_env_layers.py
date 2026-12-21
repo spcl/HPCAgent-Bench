@@ -191,6 +191,14 @@ def test_an_experiment_that_overrides_a_token_limit_is_recorded_so() -> None:
     )
     common, override = env_spec.render("t:qwen38", spec), env_spec.render("u:qwen38", spec)
     assert (common[env_spec.LIMITS_SOURCE_ENV], override[env_spec.LIMITS_SOURCE_ENV]) == ("common", "experiment")
+    assert env_spec.config_of("u:qwen38", spec)[env_spec.LIMITS_SOURCE_KEY] == "experiment"
+
+
+def test_an_experiment_cannot_stamp_the_limits_source_itself() -> None:
+    """The render derives it from the limits, so a table that sets it would record a source the limits do not show."""
+    spec = spec_of(t={"config": {"record.limits_source": "common"}})
+    with pytest.raises(SystemExit, match="stamped by the render"):
+        env_spec.render("t:qwen38", spec)
 
 
 @pytest.mark.parametrize("key", sorted(env_spec.LIMIT_OVERRIDE_KEYS))
@@ -331,7 +339,7 @@ def test_a_name_the_site_does_not_declare_is_refused_naming_the_field(text: str,
 def test_a_ladder_and_server_arguments_export_as_the_double_quoted_words_a_job_sources() -> None:
     """The files hold a list and a plain string: the exported lines are the quoted forms the jobs always read."""
     qwen, pipeline = env_spec.render("experiment:qwen38"), env_spec.render("experiment:qwen38pp")
-    assert qwen["HPCAGENT_BENCH_AGENT_EFFORT_LADDER"] == '"low medium xhigh"'
+    assert qwen["HPCAGENT_BENCH_AGENT_EFFORT_LADDER"] == "low,medium,xhigh"
     assert pipeline["HPCAGENT_BENCH_AGENT_EFFORT_LADDER"] == "", "no ladder is the empty text"
     assert qwen["SGLANG_EXTRA_ARGS"].startswith('"--chat-template ${HPCAGENT_BENCH_REPO}/containers/')
     assert qwen["SGLANG_EXTRA_ARGS"].endswith('--enable-cache-report"')

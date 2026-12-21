@@ -513,6 +513,9 @@ record:
                                   # as claude. Provenance only: agent.harness is what the driver launches, and a
                                   # submission writes both from the one name it was given.
   temperature: 1.0                # float. Sampling temperature of the serving engine (INFERENCE_TEMPERATURE).
+  limits_source: ""               # "" | common | experiment | extended. Where the episode limits came from, stamped by
+                                  # the launcher (common: config.yaml's token limits; experiment: an experiment
+                                  # changed them; extended: `owed run --class extend`); "" = not stamped.
   commit: ""                      # str. hpcagent_bench commit the setup was submitted from; "" = unknown.
   tag_version: ""                 # str. Version of what the setup's kernel tag resolved to at submit
                                   # (cluster/record_identity.sh record_tag_version); "" = a run of no tag.
@@ -808,8 +811,8 @@ agent:
                            # rung over effort_ladder).
   effort_policy: null      # str | null. The effort policy (was $AGENT_EFFORT_POLICY); the only one so far is
                            # `max` (driver/effort.py).
-  effort_ladder: null      # str | null. The model's effort ladder, lowest rung first, space-separated (was
-                           # $EFFORT_LADDER); null/empty = the model has no ladder, so no effort field is sent.
+  effort_ladder: []        # list[str]. The model's effort ladder, lowest rung first (was $EFFORT_LADDER); empty =
+                           # the model has no ladder, so no effort field is sent.
   harness: null            # str | null. Which harness launches an agent (was $HARNESS); null = claude
                            # (driver/harnesses.py).
   claude:
@@ -864,7 +867,7 @@ inference:
   api_key: EMPTY           # str. The endpoint's key: the engine's own literal, not a secret.
   litellm_port: 4000       # port. The litellm proxy's port (agent.llm_mode = litellm).
   litellm_key: EMPTY       # str. The litellm proxy's master key: a literal, not a secret.
-  ready_timeout_s: 2400    # float s. Wait for the engine's first answer.
+  ready_timeout_s: 3600    # float s. Wait for the engine's first answer.
   dist_timeout_s: 3600     # float s. Wait on a distributed engine's rendezvous.
   engine_ready_timeout_s: 3600  # float s. Wait for the engine's workers to report ready.
   execute_model_timeout_s: 1800  # float s. One model execution's limit.
@@ -921,7 +924,8 @@ cluster:
   step_stop_grace_s: 120   # float s. A step gets this long to stop before it is killed.
   job_end_reserve_s: 1800  # float s. The tail of the job's time kept for shutdown.
   split_pipelines: true    # bool. A pipeline-parallel setup is one job per pipeline; false keeps one job.
-  nice: 100                # int >= 0. `sbatch --nice` of every job: jobs start nicely unless asked otherwise.
+  login_host: ""           # str. Login host the laptop tunnel `serve-private.sbatch` prints and `ping-endpoint.sh` takes; "" = no hop.
+  nice: 0                  # int >= 0. `sbatch --nice` of every job: jobs start nicely unless asked otherwise.
   repeat: 1                # int >= 1. Episodes per kernel when the run file names none (run.repeat).
   hold: false              # bool. Submit held.
   pack_after: 1            # int >= 1. Packed jobs wait this many jobs.

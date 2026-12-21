@@ -153,6 +153,8 @@ class Converter:
             return None
         table.seen[dotted] = name
         try:
+            if dotted == "agent.effort_ladder":  # the old text was space-separated rungs
+                return f"{dotted}: {inline(old_text(value).replace(',', ' ').split())}"
             typed = config.jsonable(run_file.launch_value(dotted, old_text(value)))
         except (run_file.ExperimentFileError, pydantic.ValidationError, ValueError) as exc:
             self.fail(number, f"{name}: {exc}")
