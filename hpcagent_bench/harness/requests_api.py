@@ -70,6 +70,7 @@ __all__ = [
     "DistributionPlan",
     "Location",
     "PlannedArray",
+    "RecordedRequests",
     "RequestActions",
     "RequestAllowances",
     "Requests",
@@ -116,6 +117,20 @@ def kernel_dtypes(spec: "BenchSpec", binding: "Binding", datatype: str) -> dict[
 #: :meth:`Requests.from_recorded` the shape it replaces. 1: relayout's request JSON at the commit pyproject pins.
 RECORDED_VERSION: int = 1
 RECORDED_VERSION_KEY: str = "v"
+
+
+class RecordedRequests(pydantic.BaseModel):
+    """``grades.requests``: relayout's request JSON (the extra keys, validated by relayout's models in
+    :meth:`Requests.validate`) beside the :data:`RECORDED_VERSION` stamp; a value without the stamp predates it."""
+
+    model_config = pydantic.ConfigDict(extra="allow", frozen=True)
+
+    #: :data:`RECORDED_VERSION_KEY`; 0 for a value without the stamp.
+    v: int = 0
+
+
+#: A recorded value may also be JSON ``null``, one more spelling of no request.
+RECORDED_ADAPTER: pydantic.TypeAdapter[RecordedRequests | None] = pydantic.TypeAdapter(RecordedRequests | None)
 
 
 def kernel_arrays(
@@ -498,24 +513,27 @@ class Requests(relayout.ops.Requests):
         return requests_json(self)
 
     def recorded_json(self) -> str | None:
-        """``grades.requests`` of a grade that asked for this: :meth:`to_json` stamped with :data:`RECORDED_VERSION` and
-        sorted keys, or None (the column's ``''``) for the empty request. :meth:`from_recorded` reads it back.
+        """``grades.requests`` of a grade that asked for this: :meth:`to_json` stamped with :data:`RECORDED_VERSION` as a
+        :class:`RecordedRequests` with sorted keys (the column is compared as text), or None (the column's ``''``) for
+        the empty request. :meth:`from_recorded` reads it back.
         """
         requests = self.to_json()
-        return json.dumps({RECORDED_VERSION_KEY: RECORDED_VERSION, **requests}, sort_keys=True) if requests else None
+        if not requests:
+            return None
+        recorded = RecordedRequests(v=RECORDED_VERSION, **requests)
+        return json.dumps(recorded.model_dump(mode="json"), sort_keys=True)
 
     @classmethod
     def from_recorded(cls, text: str) -> "Requests":
         """The request a ``grades.requests`` value recorded (``''`` = none). A value without a version predates the
         stamp (version 0, same fields); a newer version raises ValueError.
         """
-        fields = json.loads(text or "{}") or {}
-        version = fields.pop(RECORDED_VERSION_KEY, 0)
-        if version > RECORDED_VERSION:
+        recorded = RECORDED_ADAPTER.validate_json(text or "{}") or RecordedRequests()
+        if recorded.v > RECORDED_VERSION:
             raise ValueError(
-                f"grades.requests was recorded at version {version}; this checkout reads up to {RECORDED_VERSION}"
+                f"grades.requests was recorded at version {recorded.v}; this checkout reads up to {RECORDED_VERSION}"
             )
-        return cls.validate(fields)
+        return cls.validate(recorded.model_extra or {})
 
     def single_node(self, arrays: Sequence[ArraySpec]) -> SingleNode:
         """The :class:`SingleNode` conversions of the kernel's ``arrays`` in one run of the operations: each ``zip`` /
