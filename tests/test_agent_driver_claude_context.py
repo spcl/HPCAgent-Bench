@@ -9,10 +9,12 @@ import pathlib
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from hpcagent_agent import run_config as agent_run_config
 from hpcagent_agent.driver import driver_env, driver_launch, driver_sandbox
 
+from hpcagent_bench.cluster import env_spec
 from tests.conftest import RunFileWriter as RunConfig
-from tests.env_render import BASES, rendered
+from tests.env_render import BASES
 from tests.fresh_module import fresh
 
 #: The window each model is served with (the engine's argument, or the provider's published one).
@@ -55,13 +57,9 @@ def driver_fixture() -> ModuleType:
     return fresh("agent_driver")
 
 
-def env_values(path: str) -> dict[str, str]:
-    """The flat KEY=VALUE environment a job sources for ``path``, quotes stripped."""
-    values: dict[str, str] = {}
-    for line in rendered(path).splitlines():
-        key, _, value = line.partition("=")
-        values[key] = value.strip().strip('"')
-    return values
+def launched(run_config: RunConfig, keys: dict[str, object]) -> dict[str, str]:
+    """The environment of a process whose run file holds config ``keys``."""
+    return {agent_run_config.RUN_ENV: str(run_config(keys))}
 
 
 def model_of(path: str) -> str:
@@ -81,10 +79,12 @@ def cli_trigger(environment: dict[str, str]) -> int:
 #: The run-protocol smoke lowers the reply cap in its own experiment (test_harness_context_policy), so its compaction
 #: point is not the one of `common`'s cap.
 @pytest.mark.parametrize("path", [path for path in BASES if not path.startswith("smoke-protocol:")])
-def test_every_setup_env_gives_claude_its_models_window_capped_at_256k(driver: ModuleType, path: str) -> None:
+def test_every_setup_env_gives_claude_its_models_window_capped_at_256k(
+    driver: ModuleType, run_config: RunConfig, path: str
+) -> None:
     """Each base, rendered the way a snapshot is: the window is the model's own, never the cap standing in for a
     window the setup forgot to name, and never above 262144."""
-    values = env_values(path)
+    values = launched(run_config, env_spec.config_of(path))
     served = SERVED[model_of(path)]
     assert driver.harnesses.served_context(values) == served
     assert driver_launch.claude_context_env(values) == EXPECTED[min(served, 262144)]
@@ -92,12 +92,12 @@ def test_every_setup_env_gives_claude_its_models_window_capped_at_256k(driver: M
 
 @pytest.mark.parametrize(("window", "configured"), sorted(TRIGGERS))
 def test_the_trigger_leaves_the_reply_reserve_and_one_turn_under_the_window(
-    driver: ModuleType, window: int, configured: int
+    driver: ModuleType, run_config: RunConfig, window: int, configured: int
 ) -> None:
     """The reply cap is what `common` configured at every window; it is exported, so the server holds exactly that
     much free."""
     environment = driver_launch.claude_context_env(
-        {"CONTEXT_LENGTH": str(window), "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(configured)}
+        launched(run_config, {"inference.context_length": window, "agent.claude.max_output_tokens": configured})
     )
     reply, wanted = TRIGGERS[window, configured]
     assert environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == str(reply)
@@ -105,12 +105,14 @@ def test_the_trigger_leaves_the_reply_reserve_and_one_turn_under_the_window(
 
 
 def test_claude_env_carries_the_context_variables_over_whatever_the_submitter_exported(
-    driver: ModuleType, tmp_path: pathlib.Path
+    driver: ModuleType, tmp_path: pathlib.Path, run_config: RunConfig
 ) -> None:
     """claude_env is what the agent process gets: the three variables are in it, and a value the submitting shell
     leaked (the driver copies os.environ) does not survive."""
     context = SimpleNamespace(replica_root="http://n0:8000", workdir=tmp_path)
-    base = {"VLLM_EXTRA_ARGS": "--max-model-len 131072", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "900000"}
+    base = launched(run_config, {"inference.extra_args": "--max-model-len 131072"}) | {
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "900000"
+    }
     environment = driver_launch.claude_env(context, base)
     assert {name: environment[name] for name in EXPECTED[131072]} == EXPECTED[131072]
 

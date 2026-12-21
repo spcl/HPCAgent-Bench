@@ -442,8 +442,7 @@ def test_a_runner_is_told_the_launchers_reply_cap(
 ) -> None:
     """One reply cap for every harness: a harness comparison that also compared reply lengths would
     credit the difference to the harness."""
-    run_config({"agent.harness": harness})
-    monkeypatch.setenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "16384")
+    run_config({"agent.harness": harness, "agent.claude.max_output_tokens": 16384})
     # run_cluster.sh's API_TIMEOUT_MS is claude's whole-request cap; mini-SWE's litellm (600 s) would give up sooner on
     # the same queued request
     monkeypatch.setenv("API_TIMEOUT_MS", "3600000")
@@ -526,8 +525,12 @@ def test_a_runner_is_told_the_context_policy_of_the_window_its_engine_serves(
     """The harness setups name their window only in the serving args (their llrbase layer carries no
     CONTEXT_LENGTH): the
     window, the reply cap and the trigger are read the way claude's are."""
-    run_config({"agent.harness": harness})
-    monkeypatch.setenv("SGLANG_EXTRA_ARGS", "--trust-remote-code --context-length 131072 --enable-metrics")
+    run_config(
+        {
+            "agent.harness": harness,
+            "inference.extra_args": "--trust-remote-code --context-length 131072 --enable-metrics",
+        }
+    )
     launches = launcher(monkeypatch, driver, runner_run(end=FINISHED))
     run(driver, tmp_path)
     argv = launches[0]["argv"]
