@@ -285,7 +285,8 @@ def test_the_job_checks_the_arch_under_the_edfs_its_steps_run_under() -> None:
     10-23 failed checking the arch under one whose checkout had been deleted, before any step of their own ran."""
     text = (ROOT / "hpcagent_bench/cluster/run_cluster.sh").read_text(encoding="utf-8")
     body = text[text.index("check_gpu_arch() {") : text.index("\ncheck_gpu_arch\n")]
-    assert body.count('bash "${checker}" "${EDF_FILE}"') == 2, body
+    checks = re.findall(r'wrap_step (\S+) .*\n\s*bash "\$\{checker\}" "\$\{CONTAINER_ARGV\[0\]#--environment=\}"', body)
+    assert checks == ["vllm-node", "judge-node"], body
     assert '"${checker}" "${JUDGE_CE_ENV}"' not in body and '"${checker}" "${INFERENCE_CE_ENV}"' not in body, body
 
 
