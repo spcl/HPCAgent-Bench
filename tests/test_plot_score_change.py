@@ -199,6 +199,36 @@ def test_an_effect_every_setup_shows_still_survives_the_correction() -> None:
     assert (frame.score_p_adjusted < 0.05).all()
 
 
+def test_a_setup_without_a_speedup_pair_keeps_its_cost_test_in_the_family() -> None:
+    """A model whose treated setup solved nothing has no speedup ratio and still a cost ratio: its cost test stays
+    in the table and in the family every other cost test is corrected over."""
+    before, after = observations(DECISIVE, winner=None)
+    lost = (after.model == "qwen38") & (after.language == "c") & (after.row_kind == "submission")
+    after.loc[lost, ["speedup", "grade_final_status"]] = [0.0, "unsolved"]
+    frame = plot.points(before, after)
+    row = frame[(frame.model == "qwen38") & (frame.language == "c")].iloc[0]
+    assert math.isnan(row.score)
+    assert row.cost_verdict == Finding.SIGNIFICANT.text
+    assert plot.efficacy_reduce.family_sizes(frame) == (5, 6)
+    assert not (frame.score.isna() & frame.cost.isna()).any()
+
+
+def test_a_kernel_infrastructure_ended_is_in_neither_the_drawn_cost_ratio_nor_its_p() -> None:
+    """The treated run of kernel 0 ended ``relaunch_limit`` after 5 tokens: an outage's leftover, so the drawn ratio
+    is the one its p value tests, over the other kernels."""
+    frame = one_setup_raw(off_tokens=1000.0, on_tokens=500.0).assign(episode_cause="agent")
+    outage = frame.skills & (frame.kernel == frame.kernel.iloc[0]) & (frame.row_kind == "episode")
+    frame.loc[outage, "episode_cause"] = "relaunch_limit"
+    frame.loc[outage, ["tokens", "tokens_fresh_input"]] = 5.0
+    control, treated = efficacy_reduce.skill_halves(frame)
+    series = efficacy_layout.reduce_pair(control, treated)
+    assert series is not None
+    paid = treated.loc[(treated.row_kind == "episode") & (treated.episode_cause == "agent"), "tokens"]
+    assert series.token_kernels == KERNELS - 1
+    assert series.y == pytest.approx(float(paid.mean()) / 1000.0)
+    assert series.kernels == KERNELS
+
+
 def test_the_family_the_marks_are_corrected_over_is_every_test_the_figure_could_mark() -> None:
     """Six (model, language) cells: each leg's six tests under ``statistics.correction_family`` family-leg (the
     default), twelve on both axes under ``family``, and the count is reported rather than left to a reader to
