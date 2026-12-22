@@ -351,7 +351,7 @@ def test_a_probe_that_timed_out_is_not_stored(store_dir: pathlib.Path, monkeypat
 
 def test_every_init_source_exists() -> None:
     """A renamed module would silently drop out of the digest, and an edit to it would keep serving old outputs."""
-    sources = (*goldens.INIT_SOURCES, *goldens.EMIT_SOURCES, *goldens.TORCH_SOURCES)
+    sources = (*goldens.INIT_SOURCES, *goldens.EMIT_SOURCES, *goldens.TORCH_SOURCES, *goldens.TIMING_SOURCES)
     assert not [name for name in sources if not (disk_cache.package_root() / name).exists()]
 
 
