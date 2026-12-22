@@ -236,16 +236,23 @@ def test_usage_counts_every_call_of_the_selected_tasks_per_episode(paired_setups
             [],
             "share model and language",
         ),
-        # A setup whose only submission the judge did not grade (no speedup) has rows but no aggregate. A flagged
+        # A setup whose only submission the judge did not grade (no speedup) is owed the grade. A flagged
         # (suspect) submission is graded: the flag only discloses.
         (
             [*episode("x-qwen38-c", "k1", 2.0, 100.0), graded("x-qwen38-c-cpf-tool-cpu", "k1", float("nan"))],
             "x-qwen38-c,x-qwen38-c-cpf-tool-cpu",
             ["--include-incomplete"],
+            r"owed runs .*x-qwen38-c-cpf-tool-cpu/k1 \(1\)",
+        ),
+        # A setup that submitted nothing has rows but no aggregate.
+        (
+            [*episode("x-qwen38-c", "k1", 2.0, 100.0), *episode("x-qwen38-c-cpf-tool-cpu", "k1", 2.0, 100.0)[1:]],
+            "x-qwen38-c,x-qwen38-c-cpf-tool-cpu",
+            ["--include-incomplete"],
             "no graded answer",
         ),
     ],
-    ids=["two_models", "no_graded_answer"],
+    ids=["two_models", "ungraded_submission", "no_graded_answer"],
 )
 def test_a_pair_across_two_models_is_refused(
     paired_setups: ModuleType, tmp_path: pathlib.Path, rows: list[dict], pair: str, flags: list[str], message: str
@@ -1426,3 +1433,34 @@ def test_unmatched_task_sets_are_refused_by_default_flagged_or_unchecked(
     config.set_override("budgets.matched_tasks", "off")
     paired_setups.main(arguments)
     assert "ran different kernels" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("owed", "refused"),
+    [
+        pytest.param({"timing_reduction": "mw2x3", "grade_final_status": "error"}, True, id="final-grade-errored"),
+        pytest.param({"timing_reduction": "mw2x3", "grade_final_status": ""}, True, id="final-grade-owed"),
+        pytest.param({"row_kind": "attempt", "speedup": "", "reason": "score_error"}, True, id="judge-fault"),
+        pytest.param({"row_kind": "attempt", "speedup": "", "reason": "incorrect"}, False, id="refused-answer"),
+        pytest.param({"speedup": 0.0, "grade_final_status": "unsolved"}, False, id="graded-unsolved"),
+        pytest.param({"row_kind": "call", "speedup": ""}, False, id="submitted-nothing"),
+    ],
+)
+def test_a_pair_with_an_owed_final_grade_is_refused_and_an_unsolved_one_is_not(
+    paired_setups: ModuleType, tmp_path: pathlib.Path, owed: dict[str, object], refused: bool
+) -> None:
+    """An answer the final grade never decided is no outcome yet: counted, it would be unsolved at 1.0x."""
+    rows = [
+        row
+        for setup in ("a-m-c-cpf", "a-m-c")
+        for kernel in ("k1", "k2")
+        for row in episode(setup, kernel, speedup=2.0, tokens=100.0)
+    ]
+    rows[3] |= owed  # the treated setup's submission on k2
+    argv = ["--observations", str(observations(rows, tmp_path)), "--pair", "a-m-c-cpf,a-m-c", "--family", "f"]
+    argv += ["--out", str(tmp_path / "pairs.csv"), "--setups-out", str(tmp_path / "setups.csv")]
+    if refused:
+        with pytest.raises(SystemExit, match=r"owed runs .*a-m-c-cpf/k2 \(1\)"):
+            paired_setups.main(argv)
+    else:
+        assert paired_setups.main(argv) == 0
