@@ -77,6 +77,9 @@ class SrunStep:
     output: str | None = None
     error: str | None = None
     job_name: str | None = None
+    gres: str | None = None
+    #: False: an out-of-memory kill takes the victim process alone. Only where :func:`srun_has_oom_kill_step`.
+    oom_kill_step: bool | None = None
 
     def argv(self) -> list[str]:
         """The srun options, ``--export=ALL`` always among them."""
@@ -95,6 +98,8 @@ class SrunStep:
             args.append("--overlap")
         if self.kill_on_bad_exit is not None:
             args.append(f"--kill-on-bad-exit={int(self.kill_on_bad_exit)}")
+        if self.oom_kill_step is not None:
+            args.append(f"--oom-kill-step={int(self.oom_kill_step)}")
         args.append("--export=ALL")
         for flag, value in (
             ("mem", self.mem),
@@ -107,6 +112,7 @@ class SrunStep:
             ("output", self.output),
             ("error", self.error),
             ("job-name", self.job_name),
+            ("gres", self.gres),
         ):
             if value is not None:
                 args.append(f"--{flag}={value}")

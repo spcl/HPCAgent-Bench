@@ -78,7 +78,7 @@ def rank_from_environ(environ: Mapping[str, str] | None = None) -> Rank:
 
 
 #: The options before the action name that make a task one shard of a job split over several one-task steps
-#: (``job_step.sh``'s ``run_job_shards``): option -> the Slurm variable a task of one N-task step reads it from.
+#: (``launch.helper_jobs.run_shards``): option -> the Slurm variable a task of one N-task step reads it from.
 SHARD_OPTIONS = {"--shard": "SLURM_PROCID", "--shards": "SLURM_NTASKS", "--slot": "SLURM_LOCALID"}
 
 
@@ -127,7 +127,7 @@ def task_slots() -> int:
 def slot_width() -> int:
     """One grading slot's width: the physical cores of this task's widest NUMA domain (one slot per domain,
     :func:`task_slots`), the team its runtimes load at, which every slot's child narrows to its own cores and none
-    must raise (``native_slot.check_loaded_team``); ``job_step.sh`` counts the same in the shell. 0 when the
+    must raise (``native_slot.check_loaded_team``); ``launch.step_entry`` starts the task at it. 0 when the
     affinity cannot be read."""
     from hpcagent_bench.harness import judge_scheduler
 
@@ -187,7 +187,7 @@ def bind_task(environ: MutableMapping[str, str], repo: pathlib.Path) -> None:
         elif not inherited:
             narrow_devices(environ, ",".join(str(index) for index in own))
     export_slots(slots if slots > 1 else 0)
-    # job_step.sh names the width before the interpreter loads a runtime; a launch that did not has them loaded at
+    # launch.step_entry names the width before the verb's interpreter loads a runtime; a launch that did not has them loaded at
     # their default (every logical CPU), which the graded child narrows, and its own children read this.
     if width := slot_width():
         environ.setdefault("OMP_NUM_THREADS", str(width))

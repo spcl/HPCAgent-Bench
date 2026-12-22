@@ -218,7 +218,7 @@ the path of one, in `HPCAGENT_BENCH_RUN`. An environment variable named after a 
 | `$RUN_DIR/setups/<setup>.run.json` | `prepare_job.sh`, the job's file with a fused setup's keys over it | that setup's preparation |
 | `<setup>.config.json`, beside the setup's `.resolved` overlay | `prepare_job.sh`, the keys a fused setup sets | the judge, which lays them over its own run file for each request of the setup, and the agent driver, which lays its staged copy (cut to the agent keys, a tuner's whole) over its node's for each worker (`$RUN_DIR/agents/node-<n>/setups/<setup>.run.json`): what the serving process computed at run time holds for every setup, as in a single-setup job |
 | a derived file | `run_file derive` (or `hpcagent_agent.run_config derive` in the agent image) | the children of a step that computes a key at run time: a judge rank's DB shard and slots, an agent node's served model, effort and knowledge |
-| `.cache/run/step-*.json` | `job_step.sh`, per step of `grade-under`, `prepare`, `baseline` and `optimizer` | that step's tasks |
+| `.cache/run/step-*.json` | `launch/helper_jobs.py`, per job of `grade-under`, `prepare`, `baseline` and `optimizer` | that job's tasks |
 
 A child of a Python process inherits the configuration through `config.environment()`, which names the process's
 run file, or a frozen copy holding the scoped and overridden keys. A shell script reads a run file with
