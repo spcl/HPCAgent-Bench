@@ -67,7 +67,7 @@ def test_the_tile_folder_carries_each_calls_own_draw_of_the_arrays_it_replaced(m
 
     def look(plan: mpi_shard_driver.ShardPlan, *args: object, folder: Path, **kwargs: object) -> None:
         tiles = Path(plan.draws[0].tiles or "")
-        seen["files"] = sorted(path.name for path in tiles.iterdir() if path.suffix == ".bin")
+        seen["files"] = sorted(path.name for path in tiles.glob("rank.*/*.bin"))
         seen["varying"] = plan.draws[0].varying
         seen["x"] = {
             (rank, call): mpi_tiles.read_tile(tiles, "x", rank, "float64", plan.draws[0].padded["x"], call)
