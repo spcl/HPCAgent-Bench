@@ -14,6 +14,7 @@ from types import ModuleType
 import pytest
 from hpcagent_agent.driver import agent_driver, driver_launch, driver_prompt, driver_records, driver_sandbox, token_fold
 
+from tests.conftest import RunFileWriter
 from tests.fresh_module import fresh
 from tests.problem_facts import problem as problem_line
 
@@ -52,12 +53,11 @@ def assistant_line(message_id: str, usage_block: dict, block: str = "text") -> s
 
 
 def test_the_prompt_states_both_token_limits_and_never_the_clock(
-    driver: ModuleType, monkeypatch: pytest.MonkeyPatch
+    driver: ModuleType, monkeypatch: pytest.MonkeyPatch, run_config: RunFileWriter
 ) -> None:
     """Both token limits are told: scicomp40 agents that guessed their budget quit or shipped placeholders."""
     monkeypatch.setenv("AGENT_TIMEOUT_SECONDS", "36000")
-    monkeypatch.setenv("AGENT_MAX_TOKENS", "100000000")
-    monkeypatch.setenv("AGENT_MAX_OUTPUT_TOKENS", "5000000")
+    run_config({"agent.max_tokens": 100_000_000, "agent.max_output_tokens": 5_000_000})
     problem = problem_line(0, "gemm", "Optimize gemm in c.")
     prompt = driver_prompt.render_prompt(problem, pathlib.Path(driver.__file__).resolve().parents[2], "")
     assert driver_records.budget_text(5_000_000, 100_000_000) in prompt
@@ -85,27 +85,20 @@ def test_a_run_without_the_search_tool_is_told_it_has_no_internet(
 # the env-var contract
 
 
-@pytest.mark.parametrize(
-    ("variable", "raw", "expected"),
-    [
-        *[
-            pytest.param("AGENT_TIMEOUT_SECONDS", raw, want, id=f"seconds-{raw}")
-            for raw, want in [(None, 0.0), ("", 0.0), ("0", 0.0), ("3600", 3600.0), ("junk", 0.0)]
-        ],
-        *[
-            pytest.param("AGENT_MAX_TOKENS", raw, want, id=f"tokens-{raw}")
-            for raw, want in [(None, 0), ("", 0), ("0", 0), ("10000000", 10000000), ("junk", 0)]
-        ],
-    ],
-)
+@pytest.mark.parametrize(("raw", "expected"), [(None, 0.0), ("", 0.0), ("0", 0.0), ("3600", 3600.0), ("junk", 0.0)])
 def test_budget_seconds_reads_the_env(
-    driver: types.ModuleType, monkeypatch: pytest.MonkeyPatch, variable: str, raw: str | None, expected: float
+    driver: types.ModuleType, monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float
 ) -> None:
-    readers = {"AGENT_TIMEOUT_SECONDS": driver_records.budget_seconds, "AGENT_MAX_TOKENS": driver_records.budget_tokens}
-    monkeypatch.delenv(variable, raising=False)
+    monkeypatch.delenv("AGENT_TIMEOUT_SECONDS", raising=False)
     if raw is not None:
-        monkeypatch.setenv(variable, raw)
-    assert readers[variable]() == expected
+        monkeypatch.setenv("AGENT_TIMEOUT_SECONDS", raw)
+    assert driver_records.budget_seconds() == expected
+
+
+@pytest.mark.parametrize("limit", [0, 10_000_000])
+def test_the_token_budgets_are_the_run_files(driver: types.ModuleType, run_config: RunFileWriter, limit: int) -> None:
+    run_config({"agent.max_tokens": limit, "agent.max_output_tokens": limit + 1})
+    assert (driver_records.budget_tokens(), driver_records.budget_output_tokens()) == (limit, limit + 1)
 
 
 # token accounting
@@ -167,9 +160,9 @@ def test_a_runner_usage_file_counts_output_and_reasoning(driver: types.ModuleTyp
 
 
 def test_an_exceeded_output_budget_is_the_token_budget_end(
-    driver: types.ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    driver: types.ModuleType, run_config: RunFileWriter, tmp_path: pathlib.Path
 ) -> None:
-    monkeypatch.setenv("AGENT_MAX_OUTPUT_TOKENS", "100")
+    run_config({"agent.max_output_tokens": 100})
     state = {"tokens": 0, "exceeded": False, "submitted": False, "output_tokens": 101, "output_exceeded": True}
     with (tmp_path / "log").open("w") as log:
         rc = driver_prompt.watched_returncode(0, state, tmp_path / "marker", log, 0, 0)
