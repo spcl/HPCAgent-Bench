@@ -180,6 +180,8 @@ class PmiFilter:
     PMI-1 sends lines. After an ``init`` the manager accepts as version 2, messages carry a length instead. The
     manager's answer decides, never the rank's request, so both ends always read the stream alike."""
 
+    __slots__ = ("answers", "pending", "started", "version2", "waiting")
+
     def __init__(self) -> None:
         self.pending = b""
         self.answers = b""

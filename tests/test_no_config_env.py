@@ -22,6 +22,8 @@ ALLOWED: dict[str, str] = {
     "hpcagent_bench/results/migrate.py": "reads and rewrites the env files stored by runs of the old channel",
     "hpcagent_bench/results/owed.py": "reads and writes the launch env file a repair relaunches from",
     "hpcagent_bench/cpf/cache.py": "names the packet-env keys cluster/make_problems.py and baseline.py still read",
+    "hpcagent_bench/launch/helper_jobs.py": "reads the CPF cache launch/site.py composed for the shell",
+    "hpcagent_bench/launch/prepare.py": "expands a name an overlay may reference",
     "hpcagent_bench/launch/site.py": "composes cache_env.sh's shell assignments, the CPF cache among them",
     "hpcagent_bench/packets.py": "its env output is the launcher's setup env-file format",
 }
@@ -56,6 +58,7 @@ ALLOWED_TESTS: dict[str, str] = {
                 "test_grade_under",
                 "test_harness_identity",
                 "test_inference_service_key_slots",
+                "test_prepare_job_staging_env",
                 "test_inference_service",
                 "test_job_chain",
                 "test_launch_site",
