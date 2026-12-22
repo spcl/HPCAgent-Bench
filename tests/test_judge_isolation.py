@@ -31,7 +31,7 @@ def bare_handler(path: str) -> tuple[service.JudgeHandler, list[tuple[int, dict[
     """A handler with no socket whose answers land in the returned list."""
     handler = object.__new__(service.JudgeHandler)
     handler.path = path
-    handler.headers = {}  # type: ignore[assignment] -- only .get is read
+    handler.headers = judge_key.upstream_headers()  # type: ignore[assignment] -- only .get is read
     handler.graded_body = None
     sent: list[tuple[int, dict[str, object]]] = []
     handler.reply = lambda code, payload: sent.append((code, payload.to_json()))  # type: ignore[method-assign]
