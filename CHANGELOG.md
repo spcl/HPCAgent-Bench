@@ -33,6 +33,12 @@
 - Strict admission (`population.strict_gate_reason`) refuses a gate with a skipped part unless the caller's gate
   policy admits it.
 
+### Cluster launch
+
+- **Agent and serving steps start again in their containers.** Since 1.2.0 `run_cluster.sh` sourced helper scripts of the
+  checkout, and derived the OpenMP environment with the host's interpreter, in every role. An agent or serving container
+  mounts neither, so its step ended at once. Only the batch shell does this now.
+
 ### Dependencies
 
 - **dace-extended >= 1.2.0.** The port to its new premise model, its finalize module and its removed config key:
