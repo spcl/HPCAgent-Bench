@@ -27,6 +27,7 @@ from hpcagent_bench.columns import FRAMEWORKS
 from hpcagent_bench.cpf import cache as cpf_cache
 from hpcagent_bench.cpf import canonical as cpf_canonical
 from hpcagent_bench.harness import native_slot
+from hpcagent_bench.launch import site
 from hpcagent_bench.precision import DATATYPE_CHOICES, FP32_IF_ALLOWED
 from hpcagent_bench.spec import kernel_datatype
 from hpcagent_bench.support.collect import canon_db
@@ -61,7 +62,6 @@ __all__ = [
     "run",
     "run_action",
     "run_capped",
-    "shell_environment",
     "summary_line",
 ]
 
@@ -113,7 +113,7 @@ class Sweep:
     @property
     def managed(self) -> bool:
         """Whether ``out_root`` is a work dir under ``$HPCAGENT_BENCH_RUNS_ROOT`` (see the module docstring). The root
-        is resolved as ``out_root`` is: cache_env.sh spells it as the site's ``$SCRATCH``, which may hold a symlink."""
+        is resolved as ``out_root`` is: it is derived from the site's ``$SCRATCH``, which may hold a symlink."""
         runs_root = self.environ.get("HPCAGENT_BENCH_RUNS_ROOT", "")
         if not runs_root:
             return False
@@ -129,7 +129,7 @@ class Sweep:
         """``$HPCAGENT_BENCH_RESULTS_DIR/canon.db``, the DB every column of every experiment records into."""
         results_dir = self.environ.get("HPCAGENT_BENCH_RESULTS_DIR")
         if not results_dir:
-            raise SystemExit("baseline: HPCAGENT_BENCH_RESULTS_DIR is unset (source helpers/scripts/cache_env.sh)")
+            raise SystemExit("baseline: HPCAGENT_BENCH_RESULTS_DIR is unset (cache_environment sets it)")
         return pathlib.Path(results_dir) / "canon.db"
 
 
@@ -150,21 +150,6 @@ def claims_dir(sweep: "Sweep", phase: Phase) -> pathlib.Path:
     """Where ``phase``'s workers of this job claim ``sweep``'s kernels: one file per kernel taken."""
     job = sweep.environ.get("SLURM_JOB_ID") or "local"
     return sweep.out_root / ".claims" / job / f"{phase.text}-{sweep.column}"
-
-
-def shell_environment(script: pathlib.Path, base: Mapping[str, str]) -> dict[str, str]:
-    """``base`` after sourcing ``script`` in bash with everything it assigns exported."""
-    done = subprocess.run(
-        ["bash", "-c", 'set -a; . "$1" >&2 || exit; env -0', "bash", str(script)],
-        env=dict(base),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if done.returncode != 0:
-        detail = done.stderr.strip().splitlines()[-1] if done.stderr.strip() else f"exit {done.returncode}"
-        raise SystemExit(f"baseline: sourcing {script} failed: {detail}")
-    return dict(item.split("=", 1) for item in done.stdout.split("\0") if "=" in item)
 
 
 def cores_per_socket(environ: Mapping[str, str]) -> int:
@@ -360,7 +345,7 @@ def rank_environment(sweep: Sweep, rank: jobs.Rank, cpus: set[int]) -> dict[str,
     commit)."""
     env = dict(sweep.environ)
     env["OMP_NUM_THREADS"] = str(len(cpus)) if cpus else env.get("SLURM_CPUS_PER_TASK") or str(cores_per_socket(env))
-    env = shell_environment(sweep.opt / "helpers" / "scripts" / "cache_env.sh", env)
+    env = cache_environment(env)
     sha = dace_sha()
     record: dict[str, object] = {"record.build": config.current().record.build or f"dace {sha}"}
     if dataclasses.replace(sweep, environ=env).managed:
@@ -607,9 +592,12 @@ def check_column(column: str) -> None:
         raise SystemExit(f"baseline: unknown column {column!r}; known: {sorted(FRAMEWORKS.entries)}")
 
 
-def cache_environment(opt: pathlib.Path, environ: Mapping[str, str]) -> dict[str, str]:
-    """``environ`` with the cache roots the sweep reads, from ``helpers/scripts/cache_env.sh``."""
-    return shell_environment(opt / "helpers" / "scripts" / "cache_env.sh", environ)
+def cache_environment(environ: Mapping[str, str]) -> dict[str, str]:
+    """``environ`` with the cache roots the sweep reads (:func:`hpcagent_bench.launch.site.cache_environment`)."""
+    try:
+        return site.cache_environment(environ)
+    except site.SiteError as exc:
+        raise SystemExit(f"baseline: {exc}") from exc
 
 
 def run_action(args: argparse.Namespace, rank: jobs.Rank) -> int:
@@ -625,7 +613,7 @@ def run_action(args: argparse.Namespace, rank: jobs.Rank) -> int:
             f"baseline: {rank.size} tasks: run --phase begin (one task), render (one task per node), run (all tasks) "
             "and finish (one task) as four steps (hpcagent_bench/cluster/baseline.sbatch)"
         )
-    environ = cache_environment(opt, os.environ) if phase is not Phase.RUN else dict(os.environ)
+    environ = cache_environment(os.environ) if phase is not Phase.RUN else dict(os.environ)
     kernels = resolve_kernels(args.tag, args.kernels, args.kernels_file) if phase is not Phase.FINISH else ()
     sweep = Sweep(column, args.out_root.resolve(), kernels, args.preset, opt, environ, args.datatype)
     if phase in (Phase.BEGIN, Phase.ALL) and rank.index == 0:

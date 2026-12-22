@@ -14,7 +14,6 @@ launch_record_status=0
 # snapshots). An agent step runs a copy from its launch directory, where HPCAGENT_BENCH_REPO is exported.
 REPO_DIR="${HPCAGENT_BENCH_REPO:-$(cd -- "${SCRIPT_DIR}/../.." && pwd)}"
 . "${REPO_DIR}/helpers/scripts/site_dir.sh"
-. "${REPO_DIR}/helpers/scripts/slurm_time.sh"
 # One replica-stride validator for staging, the batch shell and serve-only.sbatch.
 # shellcheck source=setup_nodes.sh
 . "${SCRIPT_DIR}/setup_nodes.sh"
@@ -1075,7 +1074,7 @@ write_launch_stamp || {
 # restripe with containers/inference/fetch_weights.sbatch. Best-effort.
 if command -v lfs >/dev/null 2>&1; then
     mkdir -p "${HF_HOME:-${FAST_SCRATCH}/hf}/hub"
-    weights_layout_default "${HF_HOME:-${FAST_SCRATCH}/hf}/hub" 2>/dev/null \
+    hpcagent_bench_site stripe-weights "${HF_HOME:-${FAST_SCRATCH}/hf}/hub" 2>/dev/null \
         || echo "note: lfs setstripe on ${HF_HOME:-${FAST_SCRATCH}/hf}/hub failed (non-Lustre?)"
 fi
 
@@ -1757,7 +1756,7 @@ echo "===== grading deferred /submits ====="
 # Bounded so the drain and the fold below keep JUDGE_DRAIN_RESERVE_SECONDS of the allocation.
 deferred_budget=0
 # An unreadable job end is not an unbounded budget: grade-deferred would run past the allocation and lose its claims.
-if deferred_end_epoch=$(job_end_epoch "${SLURM_JOB_ID:-0}" 2>&1); then
+if deferred_end_epoch=$(hpcagent_bench_site job-end "${SLURM_JOB_ID:-0}" 2>&1); then
     deferred_budget=$(( deferred_end_epoch - ${JUDGE_DRAIN_RESERVE_SECONDS:-900} - $(date +%s) ))
     (( deferred_budget > 0 )) || deferred_budget=1
 else
@@ -1791,7 +1790,7 @@ done
 # merge waits for every rank to drain them, leaving JUDGE_DRAIN_RESERVE_SECONDS (default 900).
 drain_args=()
 merge_refusal=""
-if drain_end_epoch=$(job_end_epoch "${SLURM_JOB_ID:-0}" 2>&1); then
+if drain_end_epoch=$(hpcagent_bench_site job-end "${SLURM_JOB_ID:-0}" 2>&1); then
     drain_args=(--drain-deadline "$(( drain_end_epoch - ${JUDGE_DRAIN_RESERVE_SECONDS:-900} ))")
     IFS=, read -r -a drain_nodes <<<"${JUDGE_NODELIST}"
     for drain_node in "${drain_nodes[@]}"; do
