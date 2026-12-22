@@ -205,7 +205,7 @@ AGENT_ENV_CREDENTIALS = ("VLLM_API_KEY", "LITELLM_MASTER_KEY", "SERPAPI_API_KEY"
 
 #: What a worker inherits of the driver's environment, by name: an allowlist, so a host or submitter variable no
 #: worker reads (HF_TOKEN, WANDB_API_KEY, GH_TOKEN, a module's paths) never reaches it. It covers the job keys the
-#: agent step is forwarded (container_runtime.sh JOB_ENV_SHARED and JOB_ENV_AGENT, tests/test_agent_env_allowlist.py
+#: agent step is forwarded (launch/container.py ENV_SHARED and ENV_AGENT, tests/test_agent_env_allowlist.py
 #: checks), what the judge-agent images set with ENV, the toolchain and runtime knobs of a build, and what a harness
 #: CLI reads: its model's settings, proxies and CA bundles, locale, PATH and HOME.
 AGENT_ENV_NAMES = frozenset(

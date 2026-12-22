@@ -300,6 +300,12 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
         "EXPERIMENT": "exp",
         "PACK_AFTER": "1",
         "FUSED_MIN_LEFT_SECONDS": "3600",
+        "FUSED_START_MARGIN_SECONDS": "600",
+        "FUSED_POLL_SECONDS": "30",
+        "FUSED_RELEASE_GRACE_SECONDS": "1800",
+        "FUSED_REASSIGN": "0",
+        "FUSED_INBOX": "",
+        "FUSED_NOTE_FILE": "note",
     }
     result = subprocess.run(
         [BASH, str(probe)], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=False
@@ -308,7 +314,9 @@ def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp
     launcher, pack = ((calls / str(n)).read_text().splitlines() for n in range(2))
     instances = pathlib.Path(launcher[-1])
     assert launcher[-2] == str(CLUSTER_DIR / "launch_fused.sbatch")
-    assert {"--nodes=7", "--time=05:00:00", "--dependency=afterany:77:78", "--job-name=fused-exp"} <= set(launcher)
+    # The longest walltime plus the start margin; the launcher's settings sit beside the lines.
+    assert (instances.parent / "fused.json").is_file()
+    assert {"--nodes=7", "--time=05:10:00", "--dependency=afterany:77:78", "--job-name=fused-exp"} <= set(launcher)
     assert [line.split()[:4] for line in instances.read_text().splitlines()] == [
         ["a", "3", str(tmp_path), "FUSED_LINE_MIN_LEFT=7200"],
         ["b", "4", str(tmp_path), "FUSED_LINE_MIN_LEFT=18000"],
@@ -345,6 +353,12 @@ def plan_probe(tmp_path: pathlib.Path, body: str) -> subprocess.CompletedProcess
             "SCRATCH": str(tmp_path),
             "EXPERIMENT": "exp",
             "FUSED_MIN_LEFT_SECONDS": "3600",
+            "FUSED_START_MARGIN_SECONDS": "600",
+            "FUSED_POLL_SECONDS": "30",
+            "FUSED_RELEASE_GRACE_SECONDS": "1800",
+            "FUSED_REASSIGN": "0",
+            "FUSED_INBOX": "",
+            "FUSED_NOTE_FILE": "note",
         },
         cwd=tmp_path,
         capture_output=True,

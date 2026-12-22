@@ -11,17 +11,17 @@ import pytest
 
 from hpcagent_bench import paths
 from hpcagent_bench.cluster import fused_health, fused_schema, systems
+from hpcagent_bench.launch import fused, model
 
 CLUSTER = paths.ROOT / "hpcagent_bench" / "cluster"
-#: scheduler.launch_* knobs, compiled from the experiment file in a real launch; the direct launcher probes here
-#: supply them explicitly (no shell fallback stands in for an unset one).
-LAUNCH_ENV = {
-    "FUSED_MIN_LEFT_SECONDS": "3600",
-    "FUSED_POLL_SECONDS": "0.1",
-    "FUSED_RELEASE_GRACE_SECONDS": "0",
-    "FUSED_REASSIGN": "0",
-    "FUSED_INBOX": "",
-    "FUSED_NOTE_FILE": "note",
+#: The fused.json of a direct launcher probe; a probe names what it changes.
+FUSED = {
+    "min_left_seconds": 3600,
+    "poll_seconds": 0.1,
+    "release_grace_seconds": 0,
+    "reassign": False,
+    "inbox": None,
+    "note_file": "note",
 }
 
 
@@ -36,7 +36,7 @@ def lines_between(path: pathlib.Path, first: str, last: str) -> str:
 def bash(script: str, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", "-c", script, "script", *args],
-        env={"PATH": "/usr/bin:/bin", **LAUNCH_ENV, **(env or {})},
+        env={"PATH": "/usr/bin:/bin", **(env or {})},
         capture_output=True,
         text=True,
         check=False,
@@ -63,7 +63,7 @@ def test_a_fused_job_runs_each_line_on_its_own_nodes_and_hands_freed_nodes_to_th
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2 3 4\n")
-    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")  # 2100-01-01: hours left
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 2100-01-01T00:00:00\n")  # 2100-01-01: hours left
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     show = tmp_path / "show.sh"
@@ -72,15 +72,13 @@ def test_a_fused_job_runs_each_line_on_its_own_nodes_and_hands_freed_nodes_to_th
     instances.write_text(
         f"# comment\na 2 {tmp_path} MARK=x -- bash {show}\nc 3 {tmp_path} -- bash {show}\nb 2 {tmp_path} -- bash {show}\n"
     )
-    done = bash(
-        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
-        env={
+    done = run_launcher(
+        instances,
+        {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-4]",
-            "FUSED_POLL_SECONDS": "0.1",
             "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
-            "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
     assert done.returncode == 0, done.stderr
@@ -99,22 +97,20 @@ def test_a_run_id_another_launcher_of_the_job_claimed_is_skipped(tmp_path: pathl
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
-    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 2100-01-01T00:00:00\n")
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     scratch = tmp_path / "scratch"
     (scratch / ".hpcagent-bench-run-ids" / "9" / "901").mkdir(parents=True)
     instances = tmp_path / "instances.txt"
     instances.write_text(f"a 1 {tmp_path} -- true\nb 1 {tmp_path} -- true\n")
-    done = bash(
-        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
-        env={
+    done = run_launcher(
+        instances,
+        {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
-            "FUSED_POLL_SECONDS": "0.1",
             "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
-            "FUSED_RELEASE_GRACE_SECONDS": "0",
             "SCRATCH": str(scratch),
         },
     )
@@ -129,23 +125,21 @@ def test_a_fused_line_wider_than_the_allocation_is_dropped_so_freed_nodes_still_
     (bin_dir / "scontrol").write_text(
         '#!/bin/bash\n[[ "$1" == update ]] && { echo "$*" >>"$UPDATES"; exit 0; }\nprintf \'n%s\\n\' 1 2\n'
     )
-    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%N* ]] && echo "n[1-2]" || echo 4102444800\n')
+    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%N* ]] && echo "n[1-2]" || echo 2100-01-01T00:00:00\n')
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     updates = tmp_path / "updates.txt"
     instances = tmp_path / "instances.txt"
     instances.write_text(f"wide 5 {tmp_path} -- true\na 1 {tmp_path} -- sleep 0.3\n")
-    done = bash(
-        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
-        env={
+    done = run_launcher(
+        instances,
+        {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
             "SLURMD_NODENAME": "n1",
             "UPDATES": str(updates),
-            "FUSED_POLL_SECONDS": "0.1",
             "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
-            "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
     assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
@@ -166,7 +160,7 @@ def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
     (bin_dir / "scontrol").write_text(
         f'#!/bin/bash\n[[ "$1" == update ]] && {{ echo "$*" >>{updates}; exit 0; }}\nprintf \'n%s\\n\' 1 2 3\n'
     )
-    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%N* ]] && echo "n[1-3]" || echo 4102444800\n')
+    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%N* ]] && echo "n[1-3]" || echo 2100-01-01T00:00:00\n')
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     instances = tmp_path / "instances.txt"
@@ -174,16 +168,14 @@ def test_a_fused_job_releases_the_nodes_of_ended_runs_once_nothing_is_queued(
         ("@hold\n" if hold else "")
         + f"host 1 {tmp_path} -- true\nslow 1 {tmp_path} -- sleep 1\nshort 1 {tmp_path} -- true\n"
     )
-    done = bash(
-        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
-        env={
+    done = run_launcher(
+        instances,
+        {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-3]",
             "SLURMD_NODENAME": "n1",
-            "FUSED_POLL_SECONDS": "0.1",
             "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
-            "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
     assert done.returncode == 0, done.stderr
@@ -205,22 +197,20 @@ def test_a_fused_job_logs_each_runs_own_exit_status(tmp_path: pathlib.Path) -> N
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
-    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 2100-01-01T00:00:00\n")
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     fails = tmp_path / "fails.sh"
     fails.write_text("exit 3\n")
     instances = tmp_path / "instances.txt"
     instances.write_text(f"ok 1 {tmp_path} -- true\nfails 1 {tmp_path} -- bash {fails}\n")
-    done = bash(
-        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
-        env={
+    done = run_launcher(
+        instances,
+        {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
-            "FUSED_POLL_SECONDS": "0.1",
             "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
-            "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
     assert done.returncode == 1, "a failed run fails the job"
@@ -234,7 +224,7 @@ def pool_fixture(tmp_path: pathlib.Path, demand: int) -> tuple[pathlib.Path, pat
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\n[[ \"$1\" == update ]] && exit 0\nprintf 'n%s\\n' 1 2 3\n")
-    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%N* ]] && echo "n[1-3]" || echo 4102444800\n')
+    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%N* ]] && echo "n[1-3]" || echo 2100-01-01T00:00:00\n')
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     pool = tmp_path / "pool"
@@ -262,20 +252,21 @@ def pool_fixture(tmp_path: pathlib.Path, demand: int) -> tuple[pathlib.Path, pat
         "SLURM_JOB_ID": "9",
         "SLURM_JOB_NODELIST": "n[1-3]",
         "SLURMD_NODENAME": "n1",
-        "FUSED_POLL_SECONDS": "0.1",
         "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
-        "FUSED_RELEASE_GRACE_SECONDS": "0",
     }
     return instances, pool, env
 
 
-def run_launcher(instances: pathlib.Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def run_launcher(instances: pathlib.Path, env: dict[str, str], **knobs: object) -> subprocess.CompletedProcess[str]:
+    """``launch fused`` over ``instances`` with :data:`FUSED` and ``knobs`` as its fused.json."""
+    config = model.FusedConfig.model_validate(FUSED | knobs)
+    (instances.parent / fused.CONFIG_NAME).write_text(config.model_dump_json())
     return subprocess.run(
-        ["bash", str(CLUSTER / "launch_fused.sbatch"), str(instances)],
-        env={**LAUNCH_ENV, **env},
+        [sys.executable, "-m", "hpcagent_bench.launch", "fused", str(instances)],
+        env=env,
         capture_output=True,
         text=True,
-        timeout=20,
+        timeout=60,
         check=False,
     )
 
@@ -304,7 +295,7 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
-    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 2100-01-01T00:00:00\n")
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     instances = tmp_path / "instances.txt"
@@ -313,14 +304,28 @@ def test_a_malformed_fused_line_is_dropped_instead_of_killing_the_launcher(tmp_p
         "PATH": f"{bin_dir}:/usr/bin:/bin",
         "SLURM_JOB_ID": "9",
         "SLURM_JOB_NODELIST": "n[1-2]",
-        "FUSED_POLL_SECONDS": "0.1",
         "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
-        "FUSED_RELEASE_GRACE_SECONDS": "0",
     }
     done = run_launcher(instances, env)
     assert done.returncode == 1, done.stderr  # a dropped line fails the job: its experiment never ran
     assert "never started (0 nodes, the launcher has 2): bad" in done.stdout
     assert " end good status=0 " in done.stdout
+
+
+def test_a_fused_launcher_takes_an_inbox_file_once_and_runs_its_lines(tmp_path: pathlib.Path) -> None:
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "more").write_text(f"late 1 {tmp_path} -- true\n")
+    (inbox / ".partial").write_text(f"hidden 1 {tmp_path} -- true\n")
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"first 1 {tmp_path} -- true\n")
+
+    done = run_launcher(instances, fused_stubs(tmp_path), inbox=inbox)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert starts_of(done) == ["first", "late"]
+    assert [path.name.split("-")[-1] for path in (inbox / "taken").iterdir()] == ["more"]
+    assert (inbox / ".partial").is_file()
 
 
 def test_a_fused_line_waits_for_the_lines_its_fused_after_names(tmp_path: pathlib.Path) -> None:
@@ -329,7 +334,7 @@ def test_a_fused_line_waits_for_the_lines_its_fused_after_names(tmp_path: pathli
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2 3\n")
-    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 2100-01-01T00:00:00\n")
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     instances = tmp_path / "instances.txt"
@@ -343,9 +348,7 @@ def test_a_fused_line_waits_for_the_lines_its_fused_after_names(tmp_path: pathli
         "PATH": f"{bin_dir}:/usr/bin:/bin",
         "SLURM_JOB_ID": "9",
         "SLURM_JOB_NODELIST": "n[1-3]",
-        "FUSED_POLL_SECONDS": "0.1",
         "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
-        "FUSED_RELEASE_GRACE_SECONDS": "0",
     }
     done = run_launcher(instances, env)
     assert done.returncode == 1, done.stderr
@@ -377,6 +380,16 @@ def test_a_fused_pool_server_starts_only_with_a_setup_of_its_pool(tmp_path: path
     assert "never started (4 nodes, the launcher has 3)" in done.stdout
 
 
+def test_a_fused_pool_setup_that_has_reported_no_demand_yet_does_not_end_the_launcher(tmp_path: pathlib.Path) -> None:
+    """A setup writes its first pool-demand report minutes after it starts: the shell launcher ended on the round
+    that found none, and its batch job took every running line with it."""
+    instances, pool, env = pool_fixture(tmp_path, demand=0)
+    (tmp_path / "hpcagent_bench" / "cluster" / "services.sbatch").write_text("sleep 1\n")
+    done = run_launcher(instances, env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert " end user status=0 " in done.stdout
+
+
 def test_a_fused_pool_server_that_ends_under_running_setups_is_replaced(tmp_path: pathlib.Path) -> None:
     """The first server registers and dies without its EXIT trap: its file is removed, so no episode stripes onto a
     dead URL, and a new server starts for the setup still running."""
@@ -399,7 +412,7 @@ def test_a_fused_pool_grows_on_free_nodes_while_its_setups_have_unstarted_episod
     """Under FUSED_REASSIGN=1, nothing queued and a free node: the pool whose setup reports unstarted episodes gets a
     second server, which the setup then sees."""
     instances, pool, env = pool_fixture(tmp_path, demand=5)
-    done = run_launcher(instances, {**env, "FUSED_REASSIGN": "1"})
+    done = run_launcher(instances, env, reassign=True)
     assert done.returncode == 0, done.stderr
     assert "reassign: 5 unstarted episode(s) for " in done.stdout, done.stdout
     assert " start srv-2 " in done.stdout
@@ -413,16 +426,16 @@ def test_a_launcher_started_as_a_step_hands_its_runs_the_jobs_cpus_not_the_steps
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
-    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%C* ]] && echo "384 2" || echo 4102444800\n')
+    (bin_dir / "squeue").write_text('#!/bin/bash\n[[ "$*" == *%C* ]] && echo "384 2" || echo 2100-01-01T00:00:00\n')
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     show = tmp_path / "show.sh"
     show.write_text('echo "cpus=$SLURM_CPUS_ON_NODE bind=${SLURM_CPU_BIND-unset} list=${SLURM_CPU_BIND_LIST-unset}"\n')
     instances = tmp_path / "instances.txt"
     instances.write_text(f"a 2 {tmp_path} -- bash {show}\n")
-    done = bash(
-        f"bash {quote(str(CLUSTER / 'launch_fused.sbatch'))} {quote(str(instances))}",
-        env={
+    done = run_launcher(
+        instances,
+        {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
@@ -430,9 +443,7 @@ def test_a_launcher_started_as_a_step_hands_its_runs_the_jobs_cpus_not_the_steps
             "SLURM_CPUS_ON_NODE": "2",
             "SLURM_CPU_BIND": "quiet,mask_cpu:1000000000000000000000001",
             "SLURM_CPU_BIND_LIST": "1000000000000000000000001",
-            "FUSED_POLL_SECONDS": "0.1",
             "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
-            "FUSED_RELEASE_GRACE_SECONDS": "0",
         },
     )
     assert done.returncode == 0, done.stderr
@@ -637,13 +648,15 @@ def test_serve_only_serves_from_the_inference_roles_derived_edf(
     derived EDF."""
     text = (CLUSTER / "serve-only.sbatch").read_text()
     assert '--environment="${INFERENCE_CE_ENV' not in text
-    assert '"${CONTAINER_SRUN_ARGS[@]}"' in lines_between(CLUSTER / "serve-only.sbatch", "srun --nodes=", '    "')
-    block = lines_between(CLUSTER / "serve-only.sbatch", "export RUN_ROOT RUN_DIR", "container_wrap vllm-node")
+    assert '"${CONTAINER_ARGV[@]}"' in lines_between(
+        CLUSTER / "serve-only.sbatch", "srun --nodes=", '    "${SCRIPT_DIR}/run_cluster.sh" --vllm-node'
+    )
+    block = lines_between(CLUSTER / "serve-only.sbatch", "export RUN_ROOT RUN_DIR", 'wait "$!"')
     edfs = tmp_path / "edf"
     edfs.mkdir()
     (edfs / "sglang.toml").write_text(FABRIC_EDF)
     run_dir = tmp_path / "root" / "1"
-    script = f'set -euo pipefail\n{block}\nprintf "%s\\n" "${{CONTAINER_SRUN_ARGS[@]}}"'
+    script = f'set -euo pipefail\n{block}\nprintf "%s\\n" "${{CONTAINER_ARGV[@]}}"'
     done = bash(
         script,
         env={
@@ -659,6 +672,7 @@ def test_serve_only_serves_from_the_inference_roles_derived_edf(
             "INFERENCE_CE_ENV": "sglang",
             "INFERENCE_NODES": nodes,
             "INFERENCE_MODE": mode,
+            "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
         },
     )
     assert done.returncode == 0, done.stderr
@@ -668,6 +682,41 @@ def test_serve_only_serves_from_the_inference_roles_derived_edf(
     assert ("NCCL_NET =" in rendered) is hooks
     assert ('com.hooks.cxi.enabled = "false"' not in rendered) is hooks
     assert f"{run_dir}/shared:/shared" in rendered
+
+
+def test_serve_only_starts_the_server_inside_an_exec_runtimes_container(tmp_path: pathlib.Path) -> None:
+    """An exec runtime's container is the command prefix of the step, not an srun option: without it serve-only ran
+    run_cluster.sh on the bare host."""
+    block = lines_between(
+        CLUSTER / "serve-only.sbatch", "export RUN_ROOT RUN_DIR", '    "${SCRIPT_DIR}/run_cluster.sh" --vllm-node'
+    )
+    script = f'set -euo pipefail\nsrun() {{ printf "%s\\n" "$@"; }}\n{block}\nwait "$!"'
+
+    done = bash(
+        script,
+        env={
+            "RUN_ROOT": str(tmp_path / "root"),
+            "RUN_DIR": str(tmp_path / "root" / "1"),
+            "SCRIPT_DIR": str(CLUSTER),
+            "REPO_DIR": str(CLUSTER.parents[1]),
+            "HPCAGENT_BENCH_REPO": str(CLUSTER.parents[1]),
+            "HPCAGENT_BENCH_SNAPSHOT_COMMIT": "0",
+            "FAST_SCRATCH": str(tmp_path / "fast"),
+            "JIT_CACHE_ROOT": str(tmp_path / "jit"),
+            "INFERENCE_CE_ENV": "",
+            "INFERENCE_IMAGE": "engine.sif",
+            "CONTAINER_RUNTIME": "apptainer",
+            "INFERENCE_NODES": "1",
+            "INFERENCE_MODE": "replicas",
+            "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
+        },
+    )
+
+    assert done.returncode == 0, done.stderr
+    argv = done.stdout.splitlines()
+    step = argv[: argv.index(f"{CLUSTER}/run_cluster.sh")]
+    assert step[-1] == "engine.sif"
+    assert "run" in step and {"apptainer", "singularity"} & set(step)
 
 
 RUN_CLUSTER = CLUSTER / "run_cluster.sh"
@@ -886,13 +935,11 @@ def test_node_step_cores_counts_cores_not_hardware_threads(tmp_path: pathlib.Pat
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     lscpu = bin_dir / "lscpu"
-    lscpu.write_text(
-        '#!/bin/bash\nfor i in $(seq 0 191); do [[ "$*" == *CORE* ]] && echo "$((i % 96)),$((i % 96 / 48))" || echo $i; done\n'
-    )
+    lscpu.write_text('#!/bin/bash\nfor i in $(seq 0 191); do echo "$i,$((i % 96)),$((i % 96 / 48)),0"; done\n')
     lscpu.chmod(0o755)
     for on_node, cores in (("192", "96"), ("96", "48"), ("1", "1")):
         done = bash(
-            f". {CLUSTER / 'container_runtime.sh'}; node_step_cores",
+            f"{quote(sys.executable)} -m hpcagent_bench.launch container step-cores",
             env={"PATH": f"{bin_dir}:/usr/bin:/bin", "SLURM_CPUS_ON_NODE": on_node},
         )
         assert done.stdout.strip() == cores, done.stderr
@@ -927,7 +974,7 @@ def test_a_lines_kind_comes_from_the_plan_not_its_command_string(tmp_path: pathl
     assert (tmp_path / "logs" / "901-a.out").read_text().strip() == "ran-as-command"
 
 
-def fused_stubs(tmp_path: pathlib.Path, time_answer: str = "4102444800") -> dict[str, str]:
+def fused_stubs(tmp_path: pathlib.Path, time_answer: str = "2100-01-01T00:00:00") -> dict[str, str]:
     """Stub Slurm for a launcher probe; a non-numeric ``time_answer`` makes squeue fail to tell the time."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)

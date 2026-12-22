@@ -138,14 +138,15 @@ if [[ -n "${SETUPS_FILE:-}" ]]; then
     exit 0
 fi
 
-# The container steps below go through container_wrap (container_runtime.sh), the seam run_cluster.sh's roles use.
-# shellcheck disable=SC1091
-. "${SCRIPT_DIR}/container_runtime.sh"
+# The container steps below go through `container wrap` (hpcagent_bench/launch/container.py), the seam run_cluster.sh's
+# roles use.
+CONTAINER_RUNTIME="${CONTAINER_RUNTIME:-ce}"
+BENCH_IMAGE="${BENCH_IMAGE:-}"
 # Under the Container Engine the EDF is named by ABSOLUTE PATH, resolved HERE. pyxis resolves a bare name against
 # the STEP's $HOME/.edf, and a step's HOME (the account's home) is not the submitting shell's when that shell sets an
 # arch-specific HOME -- a bare name resolves on the login node and then fails inside a job, which
 # is the confusing half. This orchestrator runs with the submitter's environment, so the directory
-# is taken from the same EDF_PATH (helpers/scripts/site_env.sh) that run_cluster.sh's derived_edf searches. The image is the setup's
+# is taken from the same EDF_PATH (helpers/scripts/site_env.sh) that run_cluster.sh's derived EDFs search. The image is the setup's
 # own JUDGE image (JUDGE_CE_ENV, else AGENT_CE_ENV / AMD_CE_ENV; its name carries the hardware): every step here
 # imports hpcagent_bench, which only the judge's launch venv installs (the agent's syncs --no-install-project), and
 # the signatures it stages describe the ABI the judge grades. A setup staged for another hardware
@@ -159,16 +160,18 @@ if [[ "${CONTAINER_RUNTIME}" == ce ]]; then
         prepare_edf="${JUDGE_CE_ENV:-${AGENT_CE_ENV:-${AMD_CE_ENV:-}}}"
         [[ -n "${prepare_edf}" ]] || { echo "FATAL: prepare_job.sh: JUDGE_CE_ENV, AGENT_CE_ENV and AMD_CE_ENV are unset; the EDF name carries the hardware" >&2; exit 2; }
         # A CE_EDF that names no .toml is the directory list searched instead of EDF_PATH.
-        CE_EDF="$(EDF_PATH="${CE_EDF:-${EDF_PATH:-}}" edf_file "${prepare_edf}")" || exit 2
+        CE_EDF="$(host_python -m hpcagent_bench.launch container edf-file "${prepare_edf}" \
+            --search="${CE_EDF:-${EDF_PATH:-}}")" || exit 2
     fi
     [[ -f "${CE_EDF}" ]] || { echo "FATAL: prepare_job.sh: no EDF at ${CE_EDF}" >&2; exit 2; }
     # A registered judge EDF mounts the checkout install_edfs.sh ran from as the package (/opt/hpcagent-bench); every
     # step here runs THIS checkout's, as the judge's derived EDF does: a copy naming it, on the run tree every node
-    # sees (edf_with_checkout). An EDF mounting no package is used as it is.
-    if grep -qE "\"[^\"]*:${JUDGE_PACKAGE_MOUNT}\"" "${CE_EDF}"; then
+    # sees (container edf-checkout). An EDF mounting no package is used as it is.
+    if grep -qE '"[^"]*:/opt/hpcagent-bench"' "${CE_EDF}"; then
         prepare_edf_copy="${RUN_DIR:-${HPCAGENT_BENCH_SCRATCH:-${REPO}/.scratch}}/edf/prepare-${SLURM_JOB_ID:-$$}.toml"
         mkdir -p "$(dirname -- "${prepare_edf_copy}")"
-        edf_with_checkout "${CE_EDF}" "${REPO}" "${prepare_edf_copy}" || exit 2
+        host_python -m hpcagent_bench.launch container edf-checkout "${CE_EDF}" "${REPO}" "${prepare_edf_copy}" \
+            || exit 2
         CE_EDF="${prepare_edf_copy}"
     fi
 fi
@@ -180,8 +183,14 @@ container_step() {
     [[ -z "${HPCAGENT_BENCH_RUN_ID:-}" ]] || step+=(--nodelist="$(scontrol show hostnames "${SLURM_JOB_NODELIST}" | head -1)")
     local part="${SLURM_JOB_PARTITION:-${SBATCH_PARTITION:-}}"
     # The problems file sits in the checkout's experiments/, which a non-CE runtime mounts only when named here.
-    container_wrap prepare "${CE_STEP_EDF:-${CE_EDF}}" "${BENCH_IMAGE}" ${GEN_CACHE:+"${GEN_CACHE}"} "$(dirname -- "${PROBLEMS}")" || exit 2
-    srun ${part:+--partition="${part}"} "${step[@]}" "${CONTAINER_SRUN_ARGS[@]}" "${CONTAINER_WRAP[@]}" "$@"
+    mapfile -d '' -t CONTAINER_ARGV < <(host_python -m hpcagent_bench.launch container wrap \
+        --runtime="${CONTAINER_RUNTIME}" --role=prepare --ce-env="${CE_STEP_EDF:-${CE_EDF}}" --image="${BENCH_IMAGE}" \
+        --gpu-flags="${CONTAINER_GPU_FLAGS:-}" --mounts="${CONTAINER_MOUNTS:-}" \
+        --memory="${HPCAGENT_BENCH_CONTAINER_MEMORY:-}" --cpus="${HPCAGENT_BENCH_CONTAINER_CPUS:-}" \
+        ${HPCAGENT_BENCH_PLUGIN_DIRS:+--forward=HPCAGENT_BENCH_PLUGIN_DIRS} \
+        ${GEN_CACHE:+"${GEN_CACHE}"} "$(dirname -- "${PROBLEMS}")")
+    wait "$!" || exit 2
+    srun ${part:+--partition="${part}"} "${step[@]}" "${CONTAINER_ARGV[@]}" "$@"
 }
 
 # Keyed by INPUTS, not by job. CPF rendering is minutes per kernel and is identical across every

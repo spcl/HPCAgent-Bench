@@ -1,10 +1,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The container-runtime seam's ``derived_edf`` rewrite of a registered EDF. ``container_runtime.sh`` defines
-functions and defaults and runs nothing, so the tests source the shipped file and call the function."""
+"""The container-runtime seam's ``derived_edf`` rewrite of a registered EDF (``launch/container.py``)."""
 
+import concurrent.futures
 import pathlib
-import shlex
 import subprocess
 import sys
 import tomllib
@@ -12,50 +11,64 @@ import tomllib
 import pytest
 
 from hpcagent_bench import paths
+from hpcagent_bench.launch import container
 
 REPO_ROOT = paths.ROOT
-SCRIPT = REPO_ROOT / "hpcagent_bench/cluster/container_runtime.sh"
 AGENT_MOUNT = f"{REPO_ROOT}/agent:/opt/hpcagent-bench-agent:ro"
 # The judge does not get the agent tools and the agent does not get the generated cache: emit_reference_source lowers
 # the reference into the target language.
 GENERATED_MOUNT = "generated:/opt/generated"
 
 
+def launch_env(tmp_path: pathlib.Path, edf_dir: pathlib.Path) -> dict[str, str]:
+    """What run_cluster.sh exports before it wraps a step."""
+    run_dir = tmp_path / "run"
+    return {
+        "PATH": "/usr/bin:/bin",
+        "RUN_DIR": str(run_dir),
+        "SHARED_HOST_DIR": str(run_dir / "shared"),
+        "SHARED_MOUNT": "/shared",
+        "EDF_PATH": str(edf_dir),
+        "HPCAGENT_BENCH_REPO": str(REPO_ROOT),
+        "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
+        "SCRIPT_DIR": str(REPO_ROOT / "hpcagent_bench" / "cluster"),
+        "RUN_ROOT": str(run_dir),
+        # The engine's mounts name its weights and JIT roots.
+        "SCRATCH": str(tmp_path),
+        "FAST_SCRATCH": str(tmp_path / "fast"),
+        "JIT_CACHE_ROOT": str(tmp_path / ".hpcagentbench-cache"),
+        "AGENT_LAUNCH_DIR": str(run_dir / ".agent-launch"),
+        "GENERATED_CACHE_HOST": str(run_dir / "generated"),
+        "GENERATED_CACHE_MOUNT": "/opt/generated",
+    }
+
+
 def run_derived_edf(
     tmp_path: pathlib.Path, name: str, edf_dir: pathlib.Path, role: str = "judge"
 ) -> tuple[subprocess.CompletedProcess[str], pathlib.Path]:
-    """Call ``derived_edf <name> <role>`` with EDF_PATH pointed at ``edf_dir``; return (proc, shared_dir)."""
-    run_dir = tmp_path / "run"
-    shared_dir = run_dir / "shared"
-    script = "\n".join(
+    """``container wrap`` under ce for ``role`` with EDF_PATH pointed at ``edf_dir``; return (proc, shared_dir), proc's
+    stdout the derived EDF's path."""
+    env = launch_env(tmp_path, edf_dir)
+    proc = subprocess.run(
         [
-            "set -euo pipefail",
-            f"RUN_DIR={shlex.quote(str(run_dir))}",
-            f"SHARED_HOST_DIR={shlex.quote(str(shared_dir))}",
-            "SHARED_MOUNT=/shared",
-            f"EDF_PATH={shlex.quote(str(edf_dir))}",
-            f"HPCAGENT_BENCH_REPO={shlex.quote(str(REPO_ROOT))}",
-            f"HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}",
-            f"SCRIPT_DIR={shlex.quote(str(REPO_ROOT / 'hpcagent_bench' / 'cluster'))}",
-            f"RUN_ROOT={shlex.quote(str(run_dir))}",
-            # The engine's mounts name its weights and JIT roots.
-            f"SCRATCH={shlex.quote(str(tmp_path))}",
-            f"FAST_SCRATCH={shlex.quote(str(tmp_path / 'fast'))}",
-            f"JIT_CACHE_ROOT={shlex.quote(str(tmp_path / '.hpcagentbench-cache'))}",
-            "AGENT_PAYLOAD_MOUNT=/opt/hpcagent-bench-agent",
-            f"AGENT_LAUNCH_DIR={shlex.quote(str(run_dir / '.agent-launch'))}",
-            'CONTAINER_MOUNTS=""',
-            # run_cluster.sh defines these before derived_edf ever runs, and the mount block reads them under `set -u`
-            # -- the judge setup names the cache, and the mkdir names it for EVERY role.
-            f"GENERATED_CACHE_HOST={shlex.quote(str(run_dir / 'generated'))}",
-            "GENERATED_CACHE_MOUNT=/opt/generated",
-            f". {shlex.quote(str(SCRIPT))}",
-            f"derived_edf {shlex.quote(name)} {shlex.quote(role)}",
-            'printf %s "${EDF_FILE}"',
-        ]
+            sys.executable,
+            "-m",
+            "hpcagent_bench.launch",
+            "container",
+            "wrap",
+            "--runtime=ce",
+            f"--role={role}",
+            f"--ce-env={name}",
+            "--inference-nodes=1",
+            "--mode=pp",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
-    return proc, shared_dir
+    proc.stdout = proc.stdout.rstrip("\0").removeprefix("--environment=")
+    return proc, pathlib.Path(env["SHARED_HOST_DIR"])
 
 
 def write_edf(edf_dir: pathlib.Path, name: str, body: str) -> None:
@@ -172,23 +185,25 @@ def test_every_role_that_runs_the_judge_image_mounts_the_checkout_where_its_inst
         assert f"{REPO_ROOT}:{REPO_ROOT}" in mounts, "the role's own mount of the repo stays"
 
 
+def edf_checkout(
+    tmp_path: pathlib.Path, edf: pathlib.Path, checkout: str, out: pathlib.Path
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "hpcagent_bench.launch", "container", "edf-checkout", str(edf), checkout, str(out)],
+        env={"PATH": "/usr/bin:/bin", "HPCAGENT_BENCH_REPO": str(tmp_path / "repo")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def test_edf_with_checkout_points_the_package_mount_at_the_tree_under_test(tmp_path: pathlib.Path) -> None:
     registered = tmp_path / "judge.toml"
     registered.write_text(
         'image = "x"\nmounts = [\n    "/installed/checkout:/opt/hpcagent-bench",\n    "/data:/data",\n]\n'
     )
     out = tmp_path / "ci.toml"
-    done = subprocess.run(
-        [
-            "bash",
-            "-c",
-            f"HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}; "
-            f". {shlex.quote(str(SCRIPT))}; edf_with_checkout {registered} /under/test {out}",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    done = edf_checkout(tmp_path, registered, "/under/test", out)
     assert done.returncode == 0, done.stderr
     # The checkout also at its own path: a step runs its scripts there, and it may lie outside /data; its launch hook
     # over the image's, which installs the plugins' packages.
@@ -203,12 +218,7 @@ def test_edf_with_checkout_points_the_package_mount_at_the_tree_under_test(tmp_p
 def test_edf_with_checkout_refuses_an_edf_with_no_package_mount(tmp_path: pathlib.Path) -> None:
     registered = tmp_path / "old.toml"
     registered.write_text('mounts = [\n    "/data:/data",\n]\n')
-    done = subprocess.run(
-        ["bash", "-c", f". {shlex.quote(str(SCRIPT))}; edf_with_checkout {registered} /x {tmp_path / 'out.toml'}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    done = edf_checkout(tmp_path, registered, "/x", tmp_path / "out.toml")
     assert done.returncode == 2
     assert "mounts nothing at /opt/hpcagent-bench" in done.stderr
     assert not (tmp_path / "out.toml").exists()
@@ -238,6 +248,12 @@ def test_only_the_agent_container_is_read_only_and_it_gets_the_nodes_tmp(tmp_pat
     assert "/dev/shm:/opt/node-shm" in agent_edf["mounts"] and "/dev/shm:/opt/node-shm" in judge_edf["mounts"]
 
 
+def plugin_launch(tmp_path: pathlib.Path, dirs: str, **env: str) -> container.Launch:
+    """A launch whose checkout ships no plugin and whose user plugins are ``dirs``."""
+    base = {"HPCAGENT_BENCH_REPO": str(tmp_path / "bench"), "HPCAGENT_BENCH_USER_PLUGIN_DIRS": dirs}
+    return container.Launch(runtime="ce", env=base | env)
+
+
 def test_a_plugin_with_an_install_root_binds_that_root_and_names_itself_inside_it(tmp_path: pathlib.Path) -> None:
     """The judge's launch venv builds a plugin's package from its install root, so the root is what is bound; a
     plugin without one binds its own folder, as before."""
@@ -253,29 +269,20 @@ def test_a_plugin_with_an_install_root_binds_that_root_and_names_itself_inside_i
     (tooled / "plugin.yaml").write_text(
         'name: tooled\ninstall: {root: "../..", command: ["{python}", "-V"], roles: [agent]}\n'
     )
-    script = (
-        f". {shlex.quote(str(SCRIPT))}; HPCAGENT_BENCH_REPO={tmp_path / 'bench'} "
-        f"HPCAGENT_BENCH_USER_PLUGIN_DIRS={repo / 'plugin' / 'forge'}:{plain}:{tooled} "
-        f"HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}; "
-        "plugin_binds; echo ---; plugin_dirs; echo ---; plugin_agent_binds"
-    )
+    launch = plugin_launch(tmp_path, f"{repo / 'plugin' / 'forge'}:{plain}:{tooled}")
 
-    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
-
-    assert done.returncode == 0, done.stderr
-    binds, dirs, agent_binds = done.stdout.split("---\n")
-    assert binds.split() == [
+    assert container.plugin_binds(launch) == [
         f"{repo.resolve()}:/opt/hpcagent-bench-plugins/forge",
         f"{plain.resolve()}:/opt/hpcagent-bench-plugins/plain",
         f"{tooled.parents[1].resolve()}:/opt/hpcagent-bench-plugins/tooled",
     ]
-    assert dirs.strip() == (
+    assert container.plugin_dirs(launch) == (
         "/opt/hpcagent-bench-plugins/forge/plugin/forge:/opt/hpcagent-bench-plugins/plain"
         ":/opt/hpcagent-bench-plugins/tooled/plugin/tooled"
     )
     # An agent gets of a judge-only plugin only what its side reads, at the path the plugin list names: never the
     # repository.
-    assert agent_binds.split() == [
+    assert container.agent_plugin_binds(launch) == [
         f"{(repo / 'plugin' / 'forge').resolve()}/plugin.yaml:/opt/hpcagent-bench-plugins/forge/plugin/forge/plugin.yaml",
         f"{plain.resolve()}/plugin.yaml:/opt/hpcagent-bench-plugins/plain/plugin.yaml",
         f"{tooled.parents[1].resolve()}:/opt/hpcagent-bench-plugins/tooled",
@@ -294,17 +301,8 @@ def test_an_agent_sees_a_judge_only_plugins_tools_pages_and_agent_paths_and_none
     for name in ("__init__.py", "answers.py", "server.py", "tools/forge.py", "routes/forge.py", "studies/arm/a.toml"):
         (folder / name).write_text("")
     (folder / "plugin.yaml").write_text("name: forge\napi: 1\nagent_paths: [answers.py]\n")
-    script = (
-        f". {shlex.quote(str(SCRIPT))}; HPCAGENT_BENCH_REPO={tmp_path / 'bench'} "
-        f"HPCAGENT_BENCH_USER_PLUGIN_DIRS={folder} HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}; "
-        "plugin_agent_binds"
-    )
-
-    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
-
-    assert done.returncode == 0, done.stderr
     mount = "/opt/hpcagent-bench-plugins/forge"
-    assert done.stdout.split() == [
+    assert container.agent_plugin_binds(plugin_launch(tmp_path, str(folder))) == [
         f"{folder.resolve()}/{path}:{mount}/{path}"
         for path in ("plugin.yaml", "__init__.py", "tools", "skills", "prompt", "answers.py")
     ]
@@ -321,17 +319,11 @@ def test_an_agent_binds_each_plugins_view_once_from_the_launch_directory(tmp_pat
         (folder / name).write_text("x")
     (folder / "plugin.yaml").write_text("name: forge\napi: 1\nagent_paths: [answers.py]\n")
     launch = tmp_path / "launch"
-    script = (
-        f". {shlex.quote(str(SCRIPT))}; HPCAGENT_BENCH_REPO={tmp_path / 'bench'} AGENT_LAUNCH_DIR={launch} "
-        f"HPCAGENT_BENCH_USER_PLUGIN_DIRS={folder} HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}; "
-        "plugin_agent_binds; plugin_agent_binds"
-    )
+    seam = plugin_launch(tmp_path, str(folder), AGENT_LAUNCH_DIR=str(launch))
+    bound = container.agent_plugin_binds(seam) + container.agent_plugin_binds(seam)
 
-    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
-
-    assert done.returncode == 0, done.stderr
     view = launch / "plugin-views" / "forge"
-    assert done.stdout.split() == [f"{view}:/opt/hpcagent-bench-plugins/forge"] * 2
+    assert bound == [f"{view}:/opt/hpcagent-bench-plugins/forge"] * 2
     assert sorted(str(p.relative_to(view)) for p in view.rglob("*")) == [
         "answers.py",
         "plugin.yaml",
@@ -344,53 +336,18 @@ def test_an_agent_binds_each_plugins_view_once_from_the_launch_directory(tmp_pat
 def test_an_agent_paths_entry_the_plugin_folder_lacks_stops_the_agent_binds(tmp_path: pathlib.Path) -> None:
     """A misspelled agent_paths entry would leave the agent without a module its tools import: refused by name."""
     (tmp_path / "plugin.yaml").write_text("name: forge\nagent_paths: [answer.py]\n")
-    script = (
-        f". {shlex.quote(str(SCRIPT))}; HPCAGENT_BENCH_REPO={tmp_path / 'bench'} "
-        f"HPCAGENT_BENCH_USER_PLUGIN_DIRS={tmp_path} HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}; "
-        "plugin_agent_binds"
-    )
-
-    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
-
-    assert done.returncode != 0
-    assert "answer.py" in done.stderr
+    with pytest.raises(container.ContainerError, match="answer.py"):
+        container.agent_plugin_binds(plugin_launch(tmp_path, str(tmp_path)))
 
 
-def test_parallel_callers_in_one_shell_write_separate_temporaries(tmp_path: pathlib.Path) -> None:
-    """run_cluster.sh grades deferred submits with one backgrounded judge-container call per rank; every subshell
-    shares $$, so a temporary named by it was one file for all of them and the ranks cut each other's EDF."""
+def test_parallel_callers_in_one_process_write_separate_temporaries(tmp_path: pathlib.Path) -> None:
+    """Deferred grading wraps one judge-container step per node in parallel; callers sharing a temporary would cut
+    each other's EDF."""
     edf_dir = tmp_path / "edf"
     write_edf(edf_dir, "bench", MULTILINE_EDF)
-    run_dir = tmp_path / "run"
-    script = "\n".join(
-        [
-            "set -uo pipefail",
-            f"RUN_DIR={shlex.quote(str(run_dir))}",
-            f"SHARED_HOST_DIR={shlex.quote(str(run_dir / 'shared'))}",
-            "SHARED_MOUNT=/shared",
-            f"EDF_PATH={shlex.quote(str(edf_dir))}",
-            f"HPCAGENT_BENCH_REPO={shlex.quote(str(REPO_ROOT))}",
-            f"HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}",
-            f"SCRIPT_DIR={shlex.quote(str(REPO_ROOT / 'hpcagent_bench' / 'cluster'))}",
-            f"RUN_ROOT={shlex.quote(str(run_dir))}",
-            f"SCRATCH={shlex.quote(str(tmp_path))}",
-            f"FAST_SCRATCH={shlex.quote(str(tmp_path / 'fast'))}",
-            f"JIT_CACHE_ROOT={shlex.quote(str(tmp_path / '.hpcagentbench-cache'))}",
-            "AGENT_PAYLOAD_MOUNT=/opt/hpcagent-bench-agent",
-            f"AGENT_LAUNCH_DIR={shlex.quote(str(run_dir / '.agent-launch'))}",
-            'CONTAINER_MOUNTS=""',
-            f"GENERATED_CACHE_HOST={shlex.quote(str(run_dir / 'generated'))}",
-            "GENERATED_CACHE_MOUNT=/opt/generated",
-            f". {shlex.quote(str(SCRIPT))}",
-            "fails=0",
-            "for round in $(seq 10); do",
-            "    for i in 1 2 3 4; do (derived_edf bench judge >/dev/null 2>&1) & done",
-            '    for job in $(jobs -p); do wait "${job}" || fails=$((fails + 1)); done',
-            "done",
-            'echo "${fails}"',
-        ]
-    )
-    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
-    assert proc.stdout.strip() == "0", proc.stderr
-    parsed = tomllib.loads((run_dir / "edf/bench.judge.toml").read_text())
-    assert f"{run_dir / 'shared'}:/shared" in parsed["mounts"]
+    launch = container.Launch(runtime="ce", env=launch_env(tmp_path, edf_dir))
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        written = list(pool.map(lambda attempt: container.derived_edf(launch, "bench", "judge"), range(40)))
+    parsed = tomllib.loads(written[0].read_text())
+    assert f"{tmp_path / 'run' / 'shared'}:/shared" in parsed["mounts"]
+    assert [path.name for path in written[0].parent.iterdir()] == ["bench.judge.toml"]

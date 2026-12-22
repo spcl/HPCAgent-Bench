@@ -32,7 +32,7 @@ PLATFORM="$(ce_image "${ROLE}" platform)"
 PARTITION="${SLURM_JOB_PARTITION:-$(ce_image "${ROLE}" partition || echo -)}"
 preload=""
 [[ ",$(ce_image "${ROLE}" flags || true)," =~ ,preload=([^,]+), ]] && preload="${BASH_REMATCH[1]}"
-# An agent role also gets the checkout's pins over the image's, as container_runtime.sh agent_ro_binds does.
+# An agent role also gets the checkout's pins over the image's, as launch/container.py agent_binds does.
 case "${PROFILE}" in
     *agent*) agent_mount=("${REPO}/agent:/opt/hpcagent-bench-agent"
                           "${REPO}/uv.lock:/opt/hpcagent-bench/uv.lock"

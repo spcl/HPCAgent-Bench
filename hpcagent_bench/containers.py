@@ -3,7 +3,8 @@
 
 """The container backends and the unprivileged Apptainer installer. One OCI image, four runtimes (docker; podman;
 apptainer via SIF; ``ce`` selected by ``srun --environment``) plus ``native``. ``container_backends.txt`` is the table:
-shell reads it for the launch argv, this module for each row's family, kind and Harbor provider."""
+``launch.container`` and the local launcher read it for the launch argv, this module for each row's family, kind and
+Harbor provider."""
 
 import contextlib
 import pathlib
@@ -30,13 +31,14 @@ __all__ = [
     "install_apptainer",
     "install_apptainer_main",
     "load_backends",
+    "read_table",
     "resolve_backend",
 ]
 
 #: Apptainer's official unprivileged (no-root) installer.
 APPTAINER_INSTALLER = "https://raw.githubusercontent.com/apptainer/apptainer/main/tools/install-unprivileged.sh"
 
-#: The backend table, also read by ``cluster/container_runtime.sh``.
+#: The backend table, also read by :mod:`hpcagent_bench.launch.container`.
 BACKENDS_PATH = pathlib.Path(__file__).parent / "container_backends.txt"
 
 
@@ -51,8 +53,8 @@ class WrapperSpelling:
     programs: tuple[str, ...]  # the executables implementing the row, in preference order (apptainer, singularity)
 
 
-def load_backends(path: pathlib.Path = BACKENDS_PATH) -> dict[ContainerRuntime, WrapperSpelling]:
-    """The table's rows in file order, which is preference order."""
+def read_table(path: pathlib.Path = BACKENDS_PATH) -> dict[str, dict[str, str]]:
+    """The table's rows as ``{backend: {field: value}}``, in file order, which is preference order."""
     rows: dict[str, dict[str, str]] = {}
     for raw in path.read_text().splitlines():
         line = raw.strip()
@@ -62,6 +64,11 @@ def load_backends(path: pathlib.Path = BACKENDS_PATH) -> dict[ContainerRuntime, 
         head, _, field = key.strip().partition(".")
         if head != "global":
             rows.setdefault(head, {})[field] = value.strip()
+    return rows
+
+
+def load_backends(path: pathlib.Path = BACKENDS_PATH) -> dict[ContainerRuntime, WrapperSpelling]:
+    """The table's rows in file order, which is preference order."""
     return {
         ContainerRuntime.parse(name): WrapperSpelling(
             name=ContainerRuntime.parse(name),
@@ -70,7 +77,7 @@ def load_backends(path: pathlib.Path = BACKENDS_PATH) -> dict[ContainerRuntime, 
             harbor_env=fields.get("harbor_env", ""),
             programs=tuple(fields.get("programs", name).split()),
         )
-        for name, fields in rows.items()
+        for name, fields in read_table(path).items()
     }
 
 

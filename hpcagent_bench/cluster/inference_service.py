@@ -77,7 +77,7 @@ class Source(Coded):
     #: The keyed endpoint another job of ours serves (:class:`ServedEndpoint`, ``INFERENCE_ENDPOINT_FILE``).
     ENDPOINT = enum.auto()
     #: The servers of this allocation that publish to a pool directory (:class:`PoolServer`, ``INFERENCE_POOL_DIR``,
-    #: launch_fused.sbatch FUSED_REASSIGN): open, as a setup's own server is, and as many as the launcher starts.
+    #: fused launcher, scheduler.fused_reassign): open, as a setup's own server is, and as many as the launcher starts.
     POOL = enum.auto()
 
 

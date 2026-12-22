@@ -644,7 +644,7 @@ AGENT_ROOTFS_MODES = ("writable", "read-only")
 
 def agent_rootfs_mode() -> str:
     """The agent rootfs isolation this launch applied, as the episode record's stamp (tokens.json)."""
-    # The CE's agent EDF is read-only unconditionally (cluster/container_runtime.sh derived_edf).
+    # The CE's agent EDF is read-only unconditionally (launch/container.py derived_edf).
     if os.environ.get("CONTAINER_RUNTIME", "").strip() == "ce":
         return "read-only"
     # A spelling the launch would not have accepted is recorded verbatim, for the diagnosis.

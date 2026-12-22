@@ -6,13 +6,13 @@ import json
 import pathlib
 import sqlite3
 import subprocess
+import sys
 
 import pytest
 
 from hpcagent_bench import paths
 from hpcagent_bench.cluster import fused_health
-
-CLUSTER = paths.ROOT / "hpcagent_bench" / "cluster"
+from hpcagent_bench.launch import fused, model
 
 
 def event(t: str, name_of_event: str, **fields: str) -> dict[str, str]:
@@ -147,35 +147,33 @@ def test_key_errors_are_counted_per_slot_without_key_values(tmp_path: pathlib.Pa
 
 
 def test_the_launcher_records_attempts_notes_and_state(tmp_path: pathlib.Path) -> None:
-    """End to end through launch_fused.sbatch: a line that writes `claimed` to its note file and exits 1 is no
+    """End to end through the fused launcher: a line that writes `claimed` to its note file and exits 1 is no
     failure, a line that fails plainly is one, and state.json ends with nothing running."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
-    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 2100-01-01T00:00:00\n")
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     claim = tmp_path / "claim.sh"
     claim.write_text('echo claimed >"$FUSED_NOTE_FILE"\nexit 1\n')
     instances = tmp_path / "instances.txt"
     instances.write_text(f"claim 1 {tmp_path} -- bash {claim}\nbroken 1 {tmp_path} -- false\n")
+    config = model.FusedConfig(
+        min_left_seconds=3600, poll_seconds=0.1, release_grace_seconds=0, reassign=False, inbox=None, note_file="note"
+    )
+    (tmp_path / fused.CONFIG_NAME).write_text(config.model_dump_json())
     subprocess.run(
-        ["bash", str(CLUSTER / "launch_fused.sbatch"), str(instances)],
+        [sys.executable, "-m", "hpcagent_bench.launch", "fused", str(instances)],
         env={
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
-            "FUSED_MIN_LEFT_SECONDS": "3600",
-            "FUSED_POLL_SECONDS": "0.1",
-            "FUSED_RELEASE_GRACE_SECONDS": "0",
-            "FUSED_REASSIGN": "0",
-            "FUSED_INBOX": "",
-            "FUSED_NOTE_FILE": "note",
             "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
         },
         capture_output=True,
         text=True,
-        timeout=20,
+        timeout=60,
         check=False,
     )
     logs = tmp_path / "logs"
