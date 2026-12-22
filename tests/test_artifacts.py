@@ -39,7 +39,7 @@ ARCHIVED = {
 }
 #: Secrets beside them: never archived.
 SECRETS = {
-    f"{WORKER}/mcp.json": '{"mcpServers": {"secret": {"env": {"KEY": "secret"}}}}\n',
+    f"{WORKER}/mcp.json": '{"mcpServers": {"secret": {"command": "tool", "env": {"KEY": "secret"}}}}\n',
     "agents/node-1/litellm.yaml": "secret key\n",
     f"{WORKER}/home/.claude.json": "approved key\n",
 }
@@ -490,15 +490,18 @@ def test_a_fused_jobs_runs_are_found_under_each_run_root(tmp_path: pathlib.Path)
         artifacts.fused_runs([roots[1]], "800")
 
 
-def test_an_index_line_of_json_that_is_no_entry_raises_where_a_torn_line_is_skipped(tmp_path: pathlib.Path) -> None:
-    """A torn append is not JSON. A complete line the index model refuses is a damaged index, and reading it as 'no
-    entry' would repack the episode or hide it from ``verify``."""
+def test_a_damaged_index_line_raises_where_a_torn_last_one_is_skipped(tmp_path: pathlib.Path) -> None:
+    """A torn append is the last line and ends in no newline. Any other line the index model refuses is a damaged
+    index, and reading it as 'no entry' would repack the episode or hide it from ``verify``."""
     run = run_dir(tmp_path)
     (directory,) = artifacts.pack_run(run)
     index = run / "episodes" / "index.jsonl"
     good = index.read_text()
-    index.write_text('{"label": "exp-kimi\n' + good)
+    index.write_text(good + '{"label": "exp-kimi')
     assert list(artifacts.index(run)) == [LABEL]
+    index.write_text('{"label": "exp-kimi\n' + good)
+    with pytest.raises(ValueError, match="Invalid JSON"):
+        artifacts.index(run)
     index.write_text('{"label": "exp-kimi-c.n1.p9.w4"}\n' + good)
     with pytest.raises(ValueError, match="path"):
         artifacts.index(run)

@@ -11,7 +11,6 @@ import argparse
 import collections
 import dataclasses
 import datetime
-import json
 import pathlib
 import re
 import shutil
@@ -23,7 +22,7 @@ from collections.abc import Iterable, Mapping, Sequence
 
 from pydantic import ValidationError
 
-from hpcagent_bench.cluster.fused_schema import INTENDED_NOTES, Event
+from hpcagent_bench.cluster.fused_schema import INTENDED_NOTES, Event, StateRecord
 
 __all__ = [
     "Attempt",
@@ -135,18 +134,12 @@ def read_state_with_problems(log_dir: pathlib.Path) -> tuple[State, list[Problem
     problems: list[Problem] = []
     for path in paths:
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            entries = tuple(
-                Running(
-                    str(entry["name"]), split_nodes(str(entry["nodes"])), float(entry["since"]), bool(entry["server"])
-                )
-                for entry in raw.get("running", [])
-            )
-            states.append(
-                State(float(raw["t"]), split_nodes(str(raw.get("free", ""))), tuple(raw.get("queued", [])), entries)
-            )
-        except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
+            record = StateRecord.model_validate_json(path.read_bytes())
+        except (OSError, ValidationError) as exc:
             problems.append(Problem("WARN", f"{path}: unreadable state record ({exc})"))
+            continue
+        entries = tuple(Running(run.name, split_nodes(run.nodes), run.since, run.server) for run in record.running)
+        states.append(State(record.t, split_nodes(record.free), record.queued, entries))
     free: list[str] = []
     queued: list[str] = []
     running: list[Running] = []

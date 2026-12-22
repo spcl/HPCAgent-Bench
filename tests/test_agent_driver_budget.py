@@ -426,11 +426,11 @@ def test_only_the_tail_is_read_and_a_partial_first_line_is_skipped(
     assert driver_records.read_new_lines(live, 0) == (0, [])  # the agent has written nothing yet
     live.write_text('{"a": 1}\n{"b": 2}\n{"c": ', encoding="utf-8")
     offset, lines = driver_records.read_new_lines(live, 0)
-    assert lines == ['{"a": 1}', '{"b": 2}']
+    assert lines == ['{"a": 1}\n', '{"b": 2}\n']
     with live.open("a", encoding="utf-8") as handle:
         handle.write("3}\n")
     offset, lines = driver_records.read_new_lines(live, offset)
-    assert lines == ['{"c": 3}']
+    assert lines == ['{"c": 3}\n']
     assert driver_records.read_new_lines(live, offset) == (offset, [])
 
 

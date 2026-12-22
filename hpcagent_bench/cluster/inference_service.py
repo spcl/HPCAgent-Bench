@@ -20,6 +20,7 @@ import pydantic
 from hpcagent_agent import network_policy
 from hpcagent_agent.coded import Coded
 from hpcagent_agent.driver import harnesses
+from hpcagent_agent.driver.driver_problems import PoolServer
 
 __all__ = [
     "CLAUDE_KEY_VARIABLE",
@@ -34,7 +35,6 @@ __all__ = [
     "ModelList",
     "NodeProvenance",
     "PoolProvenance",
-    "PoolServer",
     "Provenance",
     "ServedEndpoint",
     "Service",
@@ -495,19 +495,6 @@ def check_network(service: Service, environ: Mapping[str, str]) -> None:
 
 
 POOL_DIR_KEY = "INFERENCE_POOL_DIR"
-
-
-class PoolServer(pydantic.BaseModel):
-    """``<pool>/servers/<run id>.json``: one live server of a pool, written once every replica answered."""
-
-    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
-
-    replicas: tuple[str, ...]
-    served_model: str
-    model: str
-    engine: str
-    ce_env: str
-    run_id: str
 
 
 def write_pool_server(pool: pathlib.Path, environ: Mapping[str, str]) -> pathlib.Path:

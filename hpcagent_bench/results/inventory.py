@@ -23,10 +23,16 @@ import subprocess
 from collections.abc import Collection, Iterable, Sequence
 from typing import NamedTuple
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from hpcagent_bench import run_layout
 from hpcagent_bench.cluster import monitor_report
+from hpcagent_bench.cluster.inference_service import (
+    EndpointProvenance,
+    NodeProvenance,
+    PoolProvenance,
+    Provenance,
+)
 from hpcagent_bench.harness import results_db
 from hpcagent_bench.results import data_guard
 
@@ -36,7 +42,6 @@ __all__ = [
     "NODEHOUR_COLUMNS",
     "SACCT_FIELDS",
     "UNMERGED",
-    "InferenceInfo",
     "JobRow",
     "LaunchStamp",
     "NodeHours",
@@ -111,12 +116,7 @@ class LaunchStamp(BaseModel):
         return self.run_id != self.slurm_job_id
 
 
-class InferenceInfo(BaseModel):
-    """The one field of a job's ``inference.json`` this module reads; the file holds more."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    ce_env: str = ""
+PROVENANCE: TypeAdapter[Provenance] = TypeAdapter(Provenance)
 
 
 def launch_stamp(run_dir: pathlib.Path) -> LaunchStamp | None:
@@ -159,9 +159,10 @@ def hardware_of(job: JobRow) -> str:
     """The hardware of a job: the generation in its serving image's name, else in its root's name, else ''."""
     inference = job.path.with_name("inference.json")
     if inference.is_file():
-        found = HARDWARE.search(InferenceInfo.model_validate_json(inference.read_text(encoding="utf-8")).ce_env)
-        if found:
-            return found[1]
+        match PROVENANCE.validate_json(inference.read_bytes()):
+            case NodeProvenance(ce_env=image) | EndpointProvenance(ce_env=image) | PoolProvenance(ce_env=image):
+                if found := HARDWARE.search(image):
+                    return found[1]
     found = HARDWARE.search(job.root)
     return found[1] if found else ""
 

@@ -17,7 +17,7 @@ from hpcagent_agent import run_config
 from hpcagent_agent.driver import effort
 from hpcagent_agent.harness import runner_common, subagents
 from hpcagent_agent.harness.runner_common import EndReason
-from hpcagent_agent.records import HarnessEnd, UsageLine, parse_usage_line
+from hpcagent_agent.records import HarnessEnd, UsageLine, parse_log
 
 __all__ = [
     "ANTHROPIC_RUNGS",
@@ -50,7 +50,6 @@ __all__ = [
     "accumulate_usage_output_tokens",
     "accumulate_usage_tokens",
     "anthropic_command",
-    "call_tokens",
     "checkpoint_point",
     "client_effort",
     "compaction_args",
@@ -181,30 +180,23 @@ def checkpoint_point(workdir: pathlib.Path) -> str:
     return str(path) if path.is_file() else ""
 
 
-def call_tokens(record: Mapping[str, object]) -> int | None:
-    """One call's consumed tokens, ``None`` when the record carries none of the fields."""
-    return UsageLine.model_validate(record).consumed()
-
-
 #: The fields of a ``usage.jsonl`` call the model generated.
 GENERATED_FIELDS = ("output", "reasoning")
 
 
 def accumulate_usage_output_tokens(lines: list[str], output_by_call: dict[str, int]) -> int:
     """Fold new ``usage.jsonl`` lines into {call index: generated tokens}; return the running total."""
-    for raw in lines:
-        record = parse_usage_line(raw)
-        generated = None if record is None else record.generated()
+    for record in parse_log(lines, UsageLine):
+        generated = record.generated()
         if generated is not None:
             output_by_call[str(len(output_by_call))] = generated
     return sum(output_by_call.values())
 
 
 def accumulate_usage_tokens(lines: list[str], total_by_call: dict[str, int]) -> int:
-    """Fold new ``usage.jsonl`` lines into {call index: tokens}; return the running total (non-JSON skipped)."""
-    for raw in lines:
-        record = parse_usage_line(raw)
-        tokens = None if record is None else record.consumed()
+    """Fold new ``usage.jsonl`` lines into {call index: tokens}; return the running total."""
+    for record in parse_log(lines, UsageLine):
+        tokens = record.consumed()
         if tokens is not None:
             total_by_call[str(len(total_by_call))] = tokens
     return sum(total_by_call.values())

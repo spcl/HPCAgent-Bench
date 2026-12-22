@@ -17,6 +17,9 @@ __all__ = [
     "Event",
     "EventKind",
     "LineKind",
+    "StateRecord",
+    "StateRun",
+    "WarnReason",
 ]
 
 
@@ -47,6 +50,13 @@ class DropReason(enum.StrEnum):
     CLAIM_EXHAUSTED = "claim-exhausted"
 
 
+class WarnReason(enum.StrEnum):
+    """The ``reason`` of a ``warn`` event: the launcher could not read the job's state from ``source``."""
+
+    TIME_UNKNOWN = "time-unknown"
+    UNAVAILABLE = "unavailable"
+
+
 class LineKind(enum.StrEnum):
     """The explicit ``kind`` of a launcher line (written by fused_plan / a hand-written instances file)."""
 
@@ -68,14 +78,15 @@ class Event(BaseModel):
     t: str
     job: str
     event: EventKind
-    reason: DropReason | None = None
+    reason: DropReason | WarnReason | None = None
     kind: LineKind | None = None
 
     @model_validator(mode="after")
-    def dropped_names_its_reason(self) -> Self:
-        """A ``dropped`` event states why."""
-        if self.event is EventKind.DROPPED and self.reason is None:
-            raise ValueError("a dropped event names its reason")
+    def reason_fits_the_event(self) -> Self:
+        """A ``dropped`` event states a :class:`DropReason`, a ``warn`` event a :class:`WarnReason`, no other any."""
+        wanted = {EventKind.DROPPED: DropReason, EventKind.WARN: WarnReason}.get(self.event, type(None))
+        if not isinstance(self.reason, wanted):
+            raise ValueError(f"reason {self.reason!r} does not fit a {self.event.value} event")
         return self
 
     @model_validator(mode="after")
@@ -89,3 +100,35 @@ class Event(BaseModel):
     def fields(self) -> dict[str, str]:
         """Every key of the line with its string value."""
         return {key: str(value) for key, value in self.model_dump(mode="json", exclude_none=True).items()}
+
+
+class StateRun(BaseModel):
+    """One running line of state.json."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str
+    run_id: str
+    #: Comma-separated node names.
+    nodes: str
+    #: Epoch seconds the run started.
+    since: int
+    attempt: int
+    server: bool
+
+
+class StateRecord(BaseModel):
+    """state.json, rewritten whole every launcher round (``write_state``) and read by ``fused_health``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    #: Epoch seconds of the write.
+    t: int
+    job: str
+    #: Whether the job keeps its idle nodes (never releases them).
+    hold: bool
+    #: Comma-separated free node names.
+    free: str
+    #: Queued line names.
+    queued: tuple[str, ...]
+    running: tuple[StateRun, ...]

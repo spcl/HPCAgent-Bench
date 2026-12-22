@@ -31,8 +31,6 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
-    JsonValue,
-    RootModel,
     StrictBool,
     StrictInt,
     StrictStr,
@@ -78,11 +76,6 @@ class Strict(BaseModel):
     """Base of every section: unknown keys are refused and instances are immutable."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class SetupValues(RootModel[dict[str, JsonValue]]):
-    """``<setup>.config.json``: the config keys a fused setup sets, dotted key -> JSON value. One model for
-    :func:`write_values`, :func:`write_agent_values` and the readers of the file."""
 
 
 #: A Slurm walltime (``HH:MM:SS``, ``D-HH:MM:SS``, ...) or empty. YAML reads an unquoted ``12:00:00`` as a number.
@@ -669,7 +662,9 @@ def freeze(resolved: pathlib.Path, out: pathlib.Path, base: pathlib.Path | None 
 def write_values(resolved: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
     """Freeze ``out`` (read-only): the keys a resolved launch env sets (:func:`resolved_values`) as one JSON object,
     what a fused setup lays over the run file of the process that serves it. Returns ``out``."""
-    return write_frozen_model(out, SetupValues.model_validate(dict(sorted(resolved_values(resolved).items()))))
+    return write_frozen_model(
+        out, run_config.SetupValues.model_validate(dict(sorted(resolved_values(resolved).items())))
+    )
 
 
 def write_run(path: pathlib.Path, tree: Mapping[str, Any]) -> pathlib.Path:
@@ -678,7 +673,10 @@ def write_run(path: pathlib.Path, tree: Mapping[str, Any]) -> pathlib.Path:
     Settings.model_validate(tree)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.unlink(missing_ok=True)
-    path.write_text(json.dumps({"config": config.jsonable(tree)}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    path.write_text(
+        run_config.FrozenRun.model_validate({"config": config.jsonable(tree)}).model_dump_json(indent=1) + "\n",
+        encoding="utf-8",
+    )
     path.chmod(0o444)
     return path
 
@@ -725,9 +723,12 @@ def write_agent_run(run: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
 def write_agent_values(values: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
     """Freeze ``out`` (read-only): a fused setup's config keys (:func:`write_values`) cut to
     :data:`hpcagent_agent.run_config.AGENT_KEYS`, what an agent step lays over its run file. Returns ``out``."""
-    setup = SetupValues.model_validate_json(values.read_text(encoding="utf-8"))
+    setup = run_config.SetupValues.model_validate_json(values.read_text(encoding="utf-8"))
     return write_frozen_model(
-        out, SetupValues({dotted: item for dotted, item in setup.root.items() if dotted in run_config.AGENT_KEYS})
+        out,
+        run_config.SetupValues(
+            {dotted: item for dotted, item in setup.root.items() if dotted in run_config.AGENT_KEYS}
+        ),
     )
 
 
