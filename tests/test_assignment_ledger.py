@@ -27,6 +27,7 @@ PLAN: dict[str, object] = {
     "budget_id": "oss120b-30min",
     "frozen_ms": 1_000,
     "repeats": 1,
+    "policies": ["delivery", "selection"],
     "conditions": [
         {
             "condition": "on",
@@ -201,6 +202,25 @@ def test_a_run_file_plan_is_persisted_into_the_run_dir_and_one_it_would_not_laun
         assignments.persist_run(run_file(tmp_path / "narrow", tasks="gemm\n"), tmp_path / "other")
     with pytest.raises(assignments.PlanError, match="repeats 2"):
         assignments.persist_run(run_file(tmp_path / "twice", repeats=2), tmp_path / "other")
+
+
+@pytest.mark.parametrize(
+    "declared", [None, [], ["selection"], ["delivery", "delivery"], ["delivery", "validation"]], ids=str
+)
+def test_a_plan_without_a_valid_policy_declaration_is_refused(tmp_path: pathlib.Path, declared: object) -> None:
+    path = tmp_path / "plan.yaml"
+    written = {key: value for key, value in (PLAN | {"policies": declared}).items() if value is not None}
+    path.write_text(yaml.safe_dump(written), encoding="utf-8")
+    with pytest.raises(assignments.PlanError, match="policies"):
+        assignments.load_plan(path)
+
+
+def test_a_persisted_declaration_cannot_change(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    assert assignments.persist(db, plan(policies=["selection", "delivery"])).written == 0, "the order is no difference"
+    with pytest.raises(results_merge.MergeConflict, match="policies"):
+        assignments.persist(db, plan(policies=["delivery"]))
 
 
 def test_a_run_that_never_starts_keeps_its_full_planned_denominator_through_the_merge(tmp_path: pathlib.Path) -> None:

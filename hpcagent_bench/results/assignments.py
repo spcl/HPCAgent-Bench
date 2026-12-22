@@ -21,7 +21,7 @@ import yaml
 
 from hpcagent_bench import run_file, run_layout
 from hpcagent_bench.harness import results_schema, study_rows
-from hpcagent_bench.harness.study_rows import Name
+from hpcagent_bench.harness.study_rows import Name, Policies
 
 __all__ = [
     "AssignmentPlan",
@@ -31,6 +31,7 @@ __all__ = [
     "PlannedTask",
     "assignment_id",
     "block_id",
+    "declaration",
     "expand",
     "load_plan",
     "persist",
@@ -81,6 +82,9 @@ class AssignmentPlan(Strict):
     #: When the plan was frozen (epoch ms): persisting the same plan again is a no-op.
     frozen_ms: Annotated[int, pydantic.Field(ge=0)]
     repeats: Annotated[int, pydantic.Field(ge=1)]
+    #: The choices every assignment locks before the final inputs open: ``[delivery]``, or ``[delivery, selection]``
+    #: for a study with a selector.
+    policies: Policies
     conditions: Annotated[tuple[PlannedCondition, ...], pydantic.Field(min_length=1)]
     tasks: Annotated[tuple[PlannedTask, ...], pydantic.Field(min_length=1)]
 
@@ -140,6 +144,11 @@ def expand(plan: AssignmentPlan) -> list[study_rows.Assignment]:
     ]
 
 
+def declaration(plan: AssignmentPlan) -> study_rows.StudyPlan:
+    """What ``plan`` declares for all its assignments."""
+    return study_rows.StudyPlan(study_revision=plan.study_revision, panel=plan.panel, policies=plan.policies)
+
+
 def load_plan(path: pathlib.Path) -> AssignmentPlan:
     """The plan file ``path`` (YAML or JSON); :class:`PlanError` naming the file when invalid."""
     try:
@@ -149,7 +158,7 @@ def load_plan(path: pathlib.Path) -> AssignmentPlan:
 
 
 class PersistReport(Strict):
-    """What :func:`persist` did: rows written, and rows already stored identically."""
+    """What :func:`persist` did: assignments written, and assignments already stored identically."""
 
     db: str
     written: int
@@ -157,10 +166,11 @@ class PersistReport(Strict):
 
 
 def persist(db: pathlib.Path, plan: AssignmentPlan) -> PersistReport:
-    """Write every assignment of ``plan`` into the results DB ``db`` in one transaction. Idempotent: a stored identical
+    """Write ``plan``'s declaration and every assignment into the results DB ``db`` in one transaction. Idempotent: a stored identical
     row is left as it is; a stored row of the same id that differs raises :class:`results_merge.MergeConflict`."""
     written = unchanged = 0
     with contextlib.closing(results_schema.open_db(db, journal="DELETE")) as conn, conn:
+        study_rows.record(conn, declaration(plan))
         for row in expand(plan):
             if study_rows.record(conn, row):
                 written += 1

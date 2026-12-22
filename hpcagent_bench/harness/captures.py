@@ -127,6 +127,16 @@ def submissions(job_dir: pathlib.Path, label: str) -> list[deferred.DeferredSubm
     ]
 
 
+def submit_name(entry: deferred.DeferredSubmit) -> str:
+    """The boundary name of a queued submission, unique in its launch."""
+    return f"submit/{entry.request_id}"
+
+
+def submit_event(launch: Launch, entry: deferred.DeferredSubmit) -> str:
+    """The ``captures.event_id`` of ``launch``'s queued submission ``entry``."""
+    return f"{launch.key}/{submit_name(entry)}"
+
+
 def submitted_files(body: dict[str, object], kernel: str, language: str, blobs: pathlib.Path) -> list[BundleFile]:
     """The units a queued ``body`` delivers, under their canonical names, stored in ``blobs``."""
     stem = kernel_stem(kernel)
@@ -218,7 +228,7 @@ def submit_boundary(
         reason = f"its queued bytes could not be stored: {exc}"
     return (
         Boundary(
-            name=f"submit/{entry.request_id}",
+            name=submit_name(entry),
             boundary="submit",
             status="captured" if bundle else "observer_fault",
             utc_ms=entry.ts_ms,

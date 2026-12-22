@@ -70,6 +70,7 @@ def plan_of(db: pathlib.Path) -> str:
         {
             "study_revision": "r1",
             "panel": "pilot",
+            "policies": [input_sets.DELIVERY_POLICY, input_sets.SELECTOR_POLICY],
             "budget_id": "b",
             "frozen_ms": 1,
             "repeats": 1,
@@ -80,6 +81,7 @@ def plan_of(db: pathlib.Path) -> str:
     (row,) = assignments.expand(plan)
     with contextlib.closing(results_schema.open_db(db)) as conn, conn:
         record(conn, row)
+        record(conn, assignments.declaration(plan))
     return row.assignment_id
 
 
