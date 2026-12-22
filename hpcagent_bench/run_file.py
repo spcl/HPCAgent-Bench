@@ -27,6 +27,7 @@ from typing import Annotated, Any, ClassVar, Literal, Union, get_args, get_origi
 import pydantic
 import yaml
 from hpcagent_agent import run_config, submission_mode, yaml_file
+from hpcagent_agent.job_facts import JobFacts
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -52,6 +53,7 @@ __all__ = [
     "Run",
     "Scheduler",
     "derive",
+    "derive_values",
     "freeze",
     "is_secret_ref",
     "launch_value",
@@ -748,15 +750,14 @@ def write_values(resolved: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
     )
 
 
-def write_run(path: pathlib.Path, tree: Mapping[str, Any]) -> pathlib.Path:
-    """Freeze run file ``path`` (read-only) holding the ``config`` block ``tree``, validated whole, and returns ``path``. An
-    earlier file there (a requeued step's) is replaced."""
+def write_run(path: pathlib.Path, tree: Mapping[str, Any], job: JobFacts | None = None) -> pathlib.Path:
+    """Freeze run file ``path`` (read-only) holding the ``config`` block ``tree``, validated whole, and for a role step
+    the ``job`` block, and returns ``path``. An earlier file there (a requeued step's) is replaced."""
     Settings.model_validate(tree)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.unlink(missing_ok=True)
     path.write_text(
-        run_config.FrozenRun.model_validate({"config": config.jsonable(tree)}).model_dump_json(indent=1) + "\n",
-        encoding="utf-8",
+        run_config.FrozenRun.model_validate({"config": config.jsonable(tree), "job": job}).text(), encoding="utf-8"
     )
     path.chmod(0o444)
     return path
@@ -780,13 +781,24 @@ def assignment_value(dotted: str, text: str) -> object:
 def derive(run: pathlib.Path | None, out: pathlib.Path, assignments: list[str]) -> pathlib.Path:
     """Freeze ``out``: run file ``run`` (else config.yaml) with ``dotted=value`` assignments over it (what a launch
     step computes at run time, for its children). Returns ``out``."""
-    tree = resolved_tree(run) if run is not None else copy.deepcopy(yaml_defaults())
+    values: dict[str, object] = {}
     for assignment in assignments:
         dotted, sep, text = assignment.partition("=")
         if not sep:
             raise ExperimentFileError(f"derive: {assignment!r} is no dotted.key=value")
-        config.nest(tree, dotted, config.jsonable(assignment_value(dotted, text)))
-    return write_run(out, tree)
+        values[dotted] = assignment_value(dotted, text)
+    return derive_values(run, out, values)
+
+
+def derive_values(
+    run: pathlib.Path | None, out: pathlib.Path, values: Mapping[str, object], job: JobFacts | None = None
+) -> pathlib.Path:
+    """:func:`derive` with typed values (dotted key -> value, each validated by its leaf), and with ``job`` as the
+    ``job`` block. Returns ``out``."""
+    tree = resolved_tree(run) if run is not None else copy.deepcopy(yaml_defaults())
+    for dotted, value in values.items():
+        config.nest(tree, dotted, config.jsonable(config.validate_value(dotted, value)))
+    return write_run(out, tree, job)
 
 
 def shell_declarations(run: pathlib.Path | None) -> str:
@@ -796,9 +808,11 @@ def shell_declarations(run: pathlib.Path | None) -> str:
 
 
 def write_agent_run(run: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
-    """Freeze ``out`` (read-only): run file ``run`` cut to the keys the agent side reads
+    """Freeze ``out`` (read-only): role run file ``run`` with its ``config`` cut to the keys the agent side reads
     (:data:`hpcagent_agent.run_config.AGENT_KEYS`), an agent step's run file. Returns ``out``."""
-    return write_frozen(out, {"config": run_config.agent_tree(run_config.config_tree(run))})
+    whole = run_config.FrozenRun.model_validate_json(run.read_bytes())
+    cut = run_config.FrozenRun.model_validate({"config": run_config.agent_tree(whole.config), "job": whole.job})
+    return write_frozen_text(out, cut.text().rstrip("\n"))
 
 
 def write_agent_values(values: pathlib.Path, out: pathlib.Path) -> pathlib.Path:

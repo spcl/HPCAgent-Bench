@@ -961,6 +961,9 @@ class Inference(Section):
     moe_checkpoint: str
     #: Environment of the engine process alone (third-party names: ``SGLANG_*``, ``AITER_*``, ``NCCL_*``).
     engine_env: dict[str, str]
+    #: Compile into a node-local cache layer, published to the shared caches while the engine serves.
+    jit_local: bool
+    jit_publish_interval_s: PositiveFloat
     sglang: InferenceSglang
     service: InferenceService
 

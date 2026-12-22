@@ -96,20 +96,21 @@ python -m pytest --maxfail=10 tests/test_display_names.py tests/test_palette.py 
 | `containers/images/<engine>/` | `Dockerfile`, `image.sh`, `edf.toml.in` (copy `sglang/`) |
 | `containers/images/images.env` | a `CE_IMAGE_TABLE` row; its prefix `INFERENCE_<ENGINE>` derives `_SQSH`, `_EDF_LATEST`, `_TEMPLATE`, `_CANDIDATE`, `_TAG` |
 | `containers/images/install_edfs.sh` | no edit: it renders the EDF of every `images.env` row of the platform |
-| `hpcagent_bench/cluster/run_cluster.sh` `run_vllm_node` | a `command=(...)` branch on `INFERENCE_ENGINE`, run with the image's `HPCAGENT_BENCH_IMAGE_PYTHON` |
+| `hpcagent_bench/config_schema.py` `Inference.engine` | the engine's name |
+| `hpcagent_bench/launch/engine.py` | an `<engine>_argv` function and its entry in `step_plan`; the arguments run under the image's interpreter |
 
 `edf.toml.in` keeps the `PLACEHOLDER.sqsh` image line, a multi-line `mounts = [` block, absolute
 `PATH` and `LD_LIBRARY_PATH` under `[env]` (the CE drops the image's ENV) and the fabric hook
 annotations. The engine name also goes in the profiles of `verify_image.py`; `registry.sh` reads its row.
 
-The `run_vllm_node` branch serves `${model_path}` as `${VLLM_SERVED_MODEL}` on
-`0.0.0.0:${VLLM_PORT}` with TP `GPUS_PER_NODE`. Under `pp` it takes size, rank and rendezvous from
-`INFERENCE_NODES`, `SLURM_PROCID` and `VLLM_MASTER_HOST:VLLM_MASTER_PORT`; only rank 0 binds the port.
+The function serves `plan_schema.MODEL_PATH` (the node replaces it with the snapshot) as `inference.served_model` on
+`0.0.0.0:<inference.port>`, tensor-parallel over the node's GPUs. Under `pp` it takes size, rank and rendezvous from
+the `Placement` it is given; only rank 0 binds the port.
 The endpoint must answer `GET /v1/models`, `POST /v1/chat/completions` and, in the default
 `AGENT_LLM_MODE=direct`, Anthropic `POST /v1/messages` (`AGENT_LLM_MODE=litellm` fronts it with a proxy).
 
 ```bash
 sbatch -p mi300 containers/images/build_and_verify.sbatch <engine>
 containers/images/registry.sh promote <engine>   # after the verify job passes
-python -m pytest --maxfail=10 tests/test_vllm_pp_serve_args.py tests/test_derived_edf.py
+python -m pytest --maxfail=10 tests/test_launch_engine.py tests/test_derived_edf.py
 ```

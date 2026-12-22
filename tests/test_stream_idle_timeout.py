@@ -4,17 +4,11 @@
 job and 16/40 episodes of another to "API Error: The operation timed out." with CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS
 already pinned to the CLI's 30-minute ceiling."""
 
-import subprocess
-import sys
 import types
 
 import pytest
 
-from hpcagent_bench import paths
-from tests.conftest import RunFileWriter
 from tests.fresh_module import fresh
-
-SCRIPT = paths.ROOT / "agent" / "hpcagent_agent" / "driver" / "stream_idle_timeout.py"
 
 
 @pytest.fixture(name="module", scope="module")
@@ -53,23 +47,3 @@ def test_qwen38s_own_perf_playbook_config_already_needs_the_full_ceiling(module:
     # git-scicomp's qwen38 setups cap AGENTS_PER_NODE at 30, not 40 -- still not enough headroom at the full served
     # context, but a SHORT context on a lightly-loaded node derives well under the ceiling.
     assert module.FLOOR_MS < module.derive_ms(8192, 4) < module.CEILING_MS
-
-
-def test_the_launcher_reads_the_same_value_off_the_run_file(
-    module: types.ModuleType, run_config: RunFileWriter
-) -> None:
-    """run_cluster.sh shells out to this file, so the CLI and the import must not drift apart."""
-    run_file = run_config({"inference.context_length": 262144})
-    done = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        env={"HPCAGENT_BENCH_RUN": str(run_file), "AGENTS_PER_NODE": "40", "PATH": "/usr/bin:/bin"},
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert int(done.stdout.strip()) == module.derive_ms(262144, 40)
-    # a blank or garbage env value is zero, not a crash
-    assert module.positive_int("") == 0
-    assert module.positive_int("not-a-number") == 0
-    assert module.positive_int("-5") == 0
-    assert module.positive_int("40") == 40

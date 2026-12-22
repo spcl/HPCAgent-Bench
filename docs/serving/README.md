@@ -55,8 +55,8 @@ The endpoint takes no API key. It stays up until this job ends; scancel <jobid> 
 ```
 
 followed by a ready-to-paste `curl`. The job output is `serve-only-<jobid>.out`; server logs are
-`$SCRATCH/inference-server/<jobid>/server-<rank>.log`, and `serve.env` there is the merged env that
-actually ran.
+`$SCRATCH/inference-server/<jobid>/server-<rank>.log`. `serve.env` there is the merged env, and
+`plan/inference.json` the command line of every rank.
 
 `serve-only.sbatch` launches the inference role's derived EDF, as an experiment does: a single-node or replica
 server (one inference node, or `INFERENCE_MODE=replicas`) runs without the cxi / aws-ofi-nccl hooks and the forced
@@ -70,8 +70,7 @@ not reliably keep the image's own `ENV`, so the EDFs re-declare `PATH`, `LD_LIBR
 dirs. The fabric comes from three pinned hooks (`netstack`, `cxi`, `aws_ofi_nccl`); without the RCCL
 plugin, multi-node RCCL silently falls back to TCP. The `netstack` hook also writes CSCS's NCCL and libfabric
 defaults into the container after the step environment (`NCCL_NET_GDR_LEVEL=PHB`, `NCCL_MIN_NCHANNELS=112`,
-`FI_CXI_RDZV_*`, ...), so a differing value is set on the server command in `run_cluster.sh`, not in a
-layer alone ([known issue 5](known-issues.md#5-8-fabric-and-memory)).
+`FI_CXI_RDZV_*`, ...), so the launcher sets `inference.engine_env` at the server's own exec ([known issue 5](known-issues.md#5-8-fabric-and-memory)).
 
 | EDF | Engine | Models | Rendered by `install_edfs.sh` |
 |---|---|---|---|
@@ -174,17 +173,8 @@ thrashing ([`knobs.md`](knobs.md#the-kv-pool-threshold)). For vLLM, grep
 
 ## 6. How configuration becomes flags
 
-**Absent key vs empty key.** `run_cluster.sh` reads `${SGLANG_ATTENTION_BACKEND-aiter}` (dash, not
-colon-dash):
-
-| Env file says | `${VAR-default}` | `${VAR:-default}` |
-|---|---|---|
-| nothing | `default` | `default` |
-| `VAR=` | empty: flag omitted | `default` |
-| `VAR=x` | `x` | `x` |
-
-Deleting a key turns the default **on**. To omit a flag, assign it empty (a checkpoint that chooses its own attention backend needs this). When
-templating a flag, use the dash form.
+**Empty is a value.** `inference.sglang.attention_backend` defaults to `aiter`, and an empty string omits the flag, for a
+checkpoint whose architecture selects a backend of its own.
 
 **Layers, last assignment wins.** `common` < `site` < `experiments.yaml` experiment < `model.<m>` < `experiments.yaml` `models.<m>`
 ([Env layers](../experiments.md#env-layers)); a layer can override a key, never unset it.

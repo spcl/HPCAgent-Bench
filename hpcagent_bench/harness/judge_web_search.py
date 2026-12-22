@@ -42,6 +42,7 @@ __all__ = [
     "post_json",
     "result_dict",
     "run_web_search",
+    "search_provisioned",
 ]
 
 if TYPE_CHECKING:
@@ -132,10 +133,16 @@ def get_json(url: str, params: dict[str, str], timeout: float) -> dict[str, Any]
         return json.loads(response.read().decode("utf-8"))
 
 
+def search_provisioned(serpapi_url: str) -> bool:
+    """Whether this run can search: SerpAPI needs its key, a local stand-in none."""
+    keyed = bool(os.environ.get("SERPAPI_API_KEY", "").strip())
+    return keyed or "localhost" in serpapi_url or "127.0.0.1" in serpapi_url
+
+
 def call_serpapi(query: str, serpapi_url: str, max_results: int, timeout: float) -> list[SearchResult]:
-    api_key = os.environ.get("SERPAPI_API_KEY", "").strip()
-    if not api_key and "localhost" not in serpapi_url and "127.0.0.1" not in serpapi_url:
+    if not search_provisioned(serpapi_url):
         raise NotProvisionedError("SERPAPI_API_KEY must be set")
+    api_key = os.environ.get("SERPAPI_API_KEY", "").strip()
 
     payload = get_json(
         serpapi_url,

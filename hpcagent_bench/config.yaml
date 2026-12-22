@@ -837,8 +837,9 @@ agent:
     max_output_tokens: 32768  # int >= 1. The reply cap, one value for every model, server and harness (sent as every
                            #   request's max_tokens); a reply cut at it is an ordinary event: the session continues
                            #   in place, its tokens counted. Run protocol.
-    stream_idle_timeout_ms: null  # int ms | null. Idle limit of the CLI's response stream; null = the CLI's own.
-    byte_stream_idle_timeout_ms: null  # int ms | null. Idle limit of the CLI's byte stream; null = the CLI's own.
+    stream_idle_timeout_ms: null  # int ms | null. Idle limit of the CLI's response stream; null = the byte stream's.
+    byte_stream_idle_timeout_ms: null  # int ms | null. Idle limit of the CLI's byte stream; null = derived from the
+                           # context length and the node's agents (hpcagent_agent/driver/stream_idle_timeout.py).
     api_timeout_ms: 3600000  # int ms. One API request's limit; 0 = the CLI's own.
     bare: true             # bool. `claude --bare`: no user settings or hooks.
   network: none            # none | allowlist | open. What a sealed agent worker reaches (hpcagent_agent/network_policy.py).
@@ -892,6 +893,10 @@ inference:
   moe_checkpoint: ""       # str. How the model's MoE weights are stored (int4-wna16); a serve_args rule keys on it.
   engine_env: {}           # map NAME -> text. Environment of the engine process alone (SGLANG_*, AITER_*, NCCL_*,
                            # VLLM_*): third-party names, passed to the engine and nothing else.
+  jit_local: true          # bool. Compile into a node-local cache layer, published to the shared caches once the engine
+                           # serves (concurrent compiles on NFS turn each other's rewrites into ESTALE). false: write
+                           # the shared caches directly.
+  jit_publish_interval_s: 1800  # float s. Time between two publishes of the node-local layer.
   sglang:
     warmup_timeout_s: 1800  # float s. Wait for the first warmup request.
     attention_backend: aiter  # str. SGLang's attention backend (faster than triton at real agent concurrency).

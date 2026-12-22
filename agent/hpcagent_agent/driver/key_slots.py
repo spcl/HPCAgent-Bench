@@ -4,7 +4,7 @@
 serves at once.
 
 A service setup that names several keys (``INFERENCE_KEY_ENV=K0,K1``) gets one loopback proxy per key on every
-agent node (run_cluster.sh), listed in that order in ``VLLM_REPLICA_URLS``. An episode leases the key with the
+agent node (node.py), listed in that order in ``VLLM_REPLICA_URLS``. An episode leases the key with the
 fewest running episodes on this node. Two caps bound a key's load, and an episode waits for a free lease when every
 key is at one of them:
 
@@ -35,7 +35,7 @@ __all__ = ["GlobalLeases", "KeySlots", "from_environ", "node_share"]
 #: How often an episode waiting on the shared leases (another job holds them) looks again, in seconds.
 LEASE_POLL_SECONDS = 15.0
 
-#: Where an upstream key reaches this node's proxies (run_cluster.sh), slot k in ``<prefix><k>``.
+#: Where an upstream key reaches this node's proxies (node.py), slot k in ``<prefix><k>``.
 PROXY_KEY_PREFIX = "LITELLM_UPSTREAM_KEY_"
 
 

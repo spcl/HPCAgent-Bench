@@ -71,7 +71,7 @@ GPU-direct RDMA on: until 2026-10-13 the netstack hook's `PHB` replaced the laye
 one run, 677838 (1.8 M), served past 4 h (15 h 27 min).
 
 **Fix (2026-10-13).** Two changes went in together: the KV pool is capped at 1.5 M tokens with
-`--max-total-tokens`, and `run_cluster.sh` puts `NCCL_NET_GDR_LEVEL=LOC` on the server
+`--max-total-tokens`, and the launcher puts `NCCL_NET_GDR_LEVEL=LOC` on the server
 command. Every `tp=4 pp=4` run since then served until its job ended, with no RCCL error and no OOM kill:
 
 | Job | Inference step | Ended by |
@@ -131,12 +131,9 @@ for numerical tolerance against a reference, not only for throughput.
   old-style path level). The value has to be set **inside the container, on the server command**: the CSCS
   netstack hook (`com.hooks.netstack` in the EDF) writes its own defaults into the container after the step
   environment, `NCCL_NET_GDR_LEVEL=PHB` among them; a value set only in the step environment is logged as
-  `NCCL_NET_GDR_LEVEL set by environment to PHB` and connects via `GDRDMA`. `run_cluster.sh` passes the layer's
-  value on the server command, taken from the batch shell (`SERVER_NCCL_NET_GDR_LEVEL`): the role step cannot
-  re-read the layer env inside its container (the EDF does not mount `experiments/`), and `NCCL_NET_GDR_LEVEL`
-  read there is the hook's PHB. `serve-only.sbatch` has no batch-shell `run_cluster.sh`:
-  its role step re-reads `$RUN_DIR/serve.env` inside the container (the registered EDF mounts `$SCRATCH`),
-  which re-exports the layer's `NCCL_NET_GDR_LEVEL=LOC` over the hook's PHB. Check the NCCL log
+  `NCCL_NET_GDR_LEVEL set by environment to PHB` and connects via `GDRDMA`. The
+  launcher sets every `inference.engine_env` name at the server's own exec, after the hook ran
+  (`launch/inference_node.py`). Check the NCCL log
   (`vllm/nccl.<host>.<pid>.log`): `set by environment to LOC`, `use ring ... GDR 0`, and channels `via NET/AWS
   Libfabric/<n>` without `/GDRDMA`. The hook sets other values the same way (`NCCL_MIN_NCHANNELS=112`,
   `FI_MR_CACHE_MAX_COUNT`, `FI_CXI_RDZV_*`, `FI_CXI_SAFE_DEVMEM_COPY_THRESHOLD`); any that must differ
@@ -223,7 +220,7 @@ request would be accepted without authentication.` Earlier LiteLLM releases star
 config was written for them. The unit tests passed, because they checked only the config text the launcher
 writes; nothing started the pinned proxy.
 
-**Fix.** `run_cluster.sh` gives the service proxies a random per-job master key (`general_settings.master_key:
+**Fix.** The launcher gives the service proxies a random per-job master key (`general_settings.master_key:
 os.environ/VLLM_API_KEY`), which the claude CLI sends as its auth token. The key opens only the loopback proxies;
 the service keys stay with the proxies (`LITELLM_UPSTREAM_KEY_<k>`). Found by the login-node smoke test on
 2026-11-28, before any job ran.

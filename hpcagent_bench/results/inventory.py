@@ -80,7 +80,7 @@ SACCT_FIELDS = "JobID,JobName,State,ElapsedRaw,NNodes"
 ENDED, UNMERGED = "ENDED", "UNMERGED"
 #: Jobs whose node-hours are summarised: the ones that ran to their end or to their time limit.
 COUNTED_STATES = ("COMPLETED", "TIMEOUT", ENDED)
-#: Where a run's nodes sample themselves (cluster/node_monitor.sh): ``<role>-<host>.csv``, a ``ts`` column first.
+#: Where a run's nodes sample themselves (launch/node_monitor.py): ``<role>-<host>.csv``, a ``ts`` column first.
 MONITOR_DIR = "monitor"
 #: A job of this many kernels or more is a full-corpus (40-kernel) job, apart from the smokes and smaller studies.
 FULL_KERNELS = 40

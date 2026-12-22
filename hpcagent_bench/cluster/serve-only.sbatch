@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Inference only: one OpenAI-compatible endpoint via run_cluster.sh's --vllm-node role.
+# Inference only: one OpenAI-compatible endpoint, served as a job's inference role serves it (launch/engine.py).
 #   serve-only.sbatch                                      serve MODEL's env (default qwen38)
 #   MODEL=<m> SUBMIT=0 serve-only.sbatch                   print submission without submitting
 #   PREWARM=1 MODEL=<m> serve-only.sbatch                  run served shapes once, fill caches, exit
@@ -157,17 +157,18 @@ if [[ "${ACCESS}" == alps ]]; then
         "${VLLM_SERVED_MODEL}" >"${RUN_DIR}/hello.json"
 fi
 mkdir -p "${RUN_DIR}"
-# The flat env run_cluster.sh reads in the container; ACCESS=alps adds the key config and its server arguments.
+# The merged env this server runs on. ACCESS=alps replaces its server arguments.
 { printf '%s\n' "${BASE_FLAT}" "${SERVE_FLAT}" "${BENCH_FLAT}"; [[ -z "${SERVE_ENV}" ]] || cat -- "${SERVE_ENV}"
   printf 'GPUS_PER_NODE=%s\nINFERENCE_CE_ENV=%s\n' "${GPUS_PER_NODE:?}" "${INFERENCE_CE_ENV}"
   [[ "${ACCESS}" != alps ]] \
-      || printf 'INFERENCE_SGLANG_AUTH_CONFIG=%s\nSGLANG_EXTRA_ARGS="%s"\n' "${RUN_DIR}/sglang-auth.yaml" "${SGLANG_EXTRA_ARGS}"
+      || printf 'SGLANG_EXTRA_ARGS="%s"\n' "${SGLANG_EXTRA_ARGS}"
 } >"${RUN_DIR}/serve.env"
+freeze_job_run "${RUN_DIR}/serve.env" "${RUN_DIR}/run.json" || exit 2
+export HPCAGENT_BENCH_RUN="${RUN_DIR}/run.json"
 
-export CLUSTER_ENV_FILE="${RUN_DIR}/serve.env"
 export HPCAGENT_BENCH_REPO="${HPCAGENT_BENCH_REPO:-${REPO_DIR}}"
 export VLLM_MASTER_HOST="${nodes[0]}"
-# run_vllm_node reads pipeline nodes from here for side-by-side replicas.
+# plan-roles places the pipelines on these nodes.
 INFERENCE_NODELIST="$(IFS=,; printf '%s' "${nodes[*]}")"
 export INFERENCE_NODELIST
 BASE_URL="http://${VLLM_MASTER_HOST}:${VLLM_PORT}"
@@ -210,9 +211,12 @@ mapfile -d '' -t CONTAINER_ARGV < <("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_
     --memory="${HPCAGENT_BENCH_CONTAINER_MEMORY:-}" --cpus="${HPCAGENT_BENCH_CONTAINER_CPUS:-}")
 wait "$!" || exit 2
 STEP_CORES="$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.launch container step-cores)" || exit 2
-# run_cluster.sh compares this commit against the staged commit; derive it when unfused jobs lack it.
-: "${HPCAGENT_BENCH_SNAPSHOT_COMMIT:=$(git -C "${REPO_DIR}" rev-parse HEAD 2>/dev/null || true)}"
-export HPCAGENT_BENCH_SNAPSHOT_COMMIT
+# RUN_DIR/plan: each rank's command line, and the files the engine image runs. The key goes in by SGLang's config.
+plan=(--run "${RUN_DIR}/run.json" --engine-only)
+[[ "${ACCESS}" != alps ]] || plan+=(--auth-config "${RUN_DIR}/sglang-auth.yaml")
+"${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.launch plan-roles "${plan[@]}" || exit 2
+mapfile -d '' -t ROLE_ENTRY < <("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.launch role-entry inference --run-dir="${RUN_DIR}")
+wait "$!" || exit 2
 
 # The step needs the node's physical cores (without --cpus-per-task it gets one); fused runs use their slice.
 srun --nodes="${INFERENCE_NODES}" --ntasks="${INFERENCE_NODES}" --ntasks-per-node=1 \
@@ -220,7 +224,7 @@ srun --nodes="${INFERENCE_NODES}" --ntasks="${INFERENCE_NODES}" --ntasks-per-nod
     --cpus-per-task="${STEP_CORES}" --hint=nomultithread --exclusive --kill-on-bad-exit=1 \
     --export=ALL --output="${RUN_DIR}/server-%t.log" --error="${RUN_DIR}/server-%t.log" \
     "${CONTAINER_ARGV[@]}" \
-    "${SCRIPT_DIR}/run_cluster.sh" --vllm-node &
+    "${ROLE_ENTRY[@]}" &
 SERVER_PID=$!
 if [[ -n "${SERVE_POOL:-}" ]]; then
     # TERM may arrive during load: unpublish the pool file first so no episode targets a dead server.

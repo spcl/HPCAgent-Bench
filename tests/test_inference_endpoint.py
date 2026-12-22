@@ -14,6 +14,7 @@ import types
 import pytest
 
 from hpcagent_bench import paths
+from hpcagent_bench.launch import plan_schema
 from tests.fresh_module import fresh
 
 ROOT = paths.ROOT
@@ -135,9 +136,6 @@ def test_the_launcher_reads_the_key_from_the_named_file_in_its_own_shell() -> No
     branch = branch[: branch.index("\nelse\n")]
     assert '--export)" || exit 1' in branch
     assert 'VLLM_API_KEY="$(tr -d \'\\n\' <"${INFERENCE_KEY_FILE}")"' in branch
-    # the keyed server: the key by --config, the bind the node's own address, never the wildcard
-    assert '"${sgl_auth[@]}"' in script
-    assert '--host "${sgl_host}" --port "${VLLM_PORT}"' in script
 
 
 # serve-only.sbatch ACCESS=alps, outside Slurm against stub scontrol / srun / curl
@@ -159,7 +157,7 @@ def stubs(tmp_path: pathlib.Path) -> pathlib.Path:
 case "$*" in
     *"cat /opt/gpu-arch"*) echo {arch} ;;
     *rocminfo*) echo "  Name:                    {arch}" ;;
-    *--vllm-node*)
+    *inference_node.py*)
         env > "{tmp_path}/server-step.env"
         printf '%s\\n' "$@" > "{tmp_path}/server-step.argv"
         echo "max_total_num_tokens=2000000" > "$RUN_DIR/server-0.log"  # the pool a real server states
@@ -241,9 +239,15 @@ def test_an_alps_serving_job_publishes_every_pipeline_after_its_key_check_and_de
     log = (tmp_path / "curl.log").read_text(encoding="utf-8")
     assert all(f"{url[:-3]}/v1/chat/completions keyed=0" in log for url in published["replicas"])
     served = (run_dir / "serve.env").read_text(encoding="utf-8")
-    assert f"INFERENCE_SGLANG_AUTH_CONFIG={run_dir}/sglang-auth.yaml" in served
-    assert "--enable-metrics" not in served.split("SGLANG_EXTRA_ARGS=")[-1].splitlines()[0]
-    for leak in (done.stdout, done.stderr, served, (tmp_path / "server-step.env").read_text(encoding="utf-8")):
+    # the keyed server: the key by --config, the bind the node's own address, no route that answers without the key
+    plan = (run_dir / "plan" / "inference.json").read_text(encoding="utf-8")
+    ranks = [command["argv"] for command in json.loads(plan)["ranks"]]
+    assert len(ranks) == 8
+    for argv in ranks:
+        assert argv[argv.index("--config") + 1] == f"{run_dir}/sglang-auth.yaml"
+        assert argv[argv.index("--host") + 1] == plan_schema.NODE_ADDRESS
+        assert "--enable-metrics" not in argv
+    for leak in (done.stdout, done.stderr, served, plan, (tmp_path / "server-step.env").read_text(encoding="utf-8")):
         assert KEY not in leak
     assert [name for name in ("endpoint.json", *SECRETS) if (run_dir / name).exists()] == []
 

@@ -3,8 +3,6 @@
 """Which reasoning rung a setup runs at, and which one a client that cannot spell it is sent."""
 
 import pathlib
-import subprocess
-import sys
 import types
 from collections.abc import Callable, Mapping
 
@@ -65,14 +63,8 @@ def test_an_unknown_policy_refuses_instead_of_falling_back_to_a_rung(effort: typ
 @pytest.mark.parametrize(
     ("ladder", "rung"), [(["low", "medium", "xhigh"], "xhigh"), (["low", "medium", "high"], "high"), ([], "")]
 )
-def test_the_launcher_reads_the_same_rung_off_the_run_file(ladder: list[str], rung: str, run_config: RunConfig) -> None:
-    """The launcher shells out to this module, so the CLI and the import must not drift apart."""
-    run_file = run_config({"agent.effort_ladder": ladder})
-    done = subprocess.run(
-        [sys.executable, "-m", "hpcagent_agent.driver.effort"],
-        env={"HPCAGENT_BENCH_RUN": str(run_file), "PATH": "/usr/bin:/bin"},
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert done.stdout.strip() == rung
+def test_the_agent_node_reads_its_rung_off_the_run_file(
+    effort: types.ModuleType, ladder: list[str], rung: str, run_config: RunConfig
+) -> None:
+    run_config({"agent.effort_ladder": ladder})
+    assert effort.resolve(*effort.declared()) == rung
