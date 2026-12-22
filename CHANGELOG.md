@@ -3,6 +3,13 @@
 
 ## 1.2.1 (unreleased)
 
+### NVIDIA launches
+
+- **CUDA grades build with the image's `nvcc` again.** The lock held `nvidia-cuda-nvcc` 13.5.79, a yanked wheel (a
+  dependency of jax) whose `nvcc` script sits ahead of the image's compiler in the launch environment. Its compiler and
+  headers do not match the image's toolkit, so CUDA submissions failed to build. The lock now holds 13.5.79.post1,
+  which installs no scripts. 1.2.0 is affected.
+
 ### Study outcomes per policy
 
 - **An assignment plan declares its choice policies** (`policies`, required: `[delivery]` or `[delivery, selection]`).
