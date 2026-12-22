@@ -105,8 +105,8 @@ class SealPlan:
     #: A directory bound at /dev/shm in place of the empty cover: the segments the MPI ranks of one node share.
     shm: str = ""
     #: This process's place among peers sealed alike, and their number. Each gets a process id of its own, and every
-    #: peer's id names some process in each namespace: HIP refuses an IPC handle whose owner has the opener's id, and
-    #: UCX one whose owner it cannot find.
+    #: peer's id names some process in each namespace: Open MPI 5 crashes in its shared memory transport when two ranks
+    #: have one id, and UCX refuses a peer whose id it cannot find.
     place: tuple[int, int] = (0, 1)
 
 
