@@ -318,6 +318,15 @@ def test_a_submit_the_judge_refused_with_its_own_fault_is_owed(tmp_path: pathlib
     }
 
 
+def test_a_continued_episodes_earlier_resumes_are_spent_once(tmp_path: pathlib.Path) -> None:
+    """Two resumes and the final attempt of the first launch (three, stamped on the repair), then one more attempt:
+    the repair's record folds the whole ledger, its two restored resumes included."""
+    job = make_job(tmp_path, "100", "exp")
+    relaunches = {"infra_attempts": 3, "resumes": 2, "fresh_relaunches": 0, "restored_repairs": 2}
+    episode(job, 0, TAG_KERNELS[0], 1, 10, cause="infra", relaunches=relaunches)
+    assert owed_classes.infra_attempts([job]) == {owed_classes.Run(TAG_KERNELS[0]): 4}
+
+
 @pytest.mark.parametrize("relaunches", [{"resumes": 1, "fresh_relaunches": 0}, {"resumes": 0, "fresh_relaunches": 1}])
 def test_a_resumed_and_a_fresh_relaunch_each_spend_one_attempt(
     tmp_path: pathlib.Path, relaunches: dict[str, int]
