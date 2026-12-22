@@ -179,7 +179,7 @@ RUNNERS = {
         True,
         [anthropic_tool_call(COMMAND, (100, 40, 10)), DROP],
         [anthropic_text("done", (300, 50, 5))],
-        [(100, 40, 10, 0), (300, 50, 5, 0)],
+        [(100, 40, 10, None), (300, 50, 5, None)],
     ),
     "openai": Runner(
         "run_openai",
