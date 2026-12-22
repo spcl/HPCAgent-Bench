@@ -16,7 +16,6 @@ import threading
 
 import pytest
 
-from hpcagent_bench import paths
 from hpcagent_bench.cluster import baseline, jobs, render_pool
 from hpcagent_bench.cpf import canonical as cpf_canonical
 from hpcagent_bench.support.collect import canon_db
@@ -74,12 +73,9 @@ RLIMIT_CLI = (
 
 
 def stub_checkout(root: pathlib.Path, cli: str) -> pathlib.Path:
-    """A checkout whose ``helpers/scripts/`` are the real ones (the cache roots derive from ``JIT_CACHE_ROOT``) and
-    whose image interpreter answers ``-m hpcagent_bench.cli`` from ``cli``."""
+    """A checkout whose image interpreter answers ``-m hpcagent_bench.cli`` from ``cli``."""
     opt = root / "opt"
-    shutil.copytree(
-        paths.ROOT / "helpers" / "scripts", opt / "helpers" / "scripts", ignore=shutil.ignore_patterns("checks", "*.py")
-    )
+    opt.mkdir()
     (opt / "cli.py").write_text(cli)
     python = root / "image-python"
     python.write_text(
@@ -118,7 +114,7 @@ def sweep_of(
     root: pathlib.Path, opt: pathlib.Path, kernels: tuple[str, ...], managed: bool = True, **extra: str
 ) -> baseline.Sweep:
     """A sweep of column ``fakecol``; ``managed`` puts its out_root under the cache's runs root."""
-    env = baseline.cache_environment(opt, environment(root, **extra))
+    env = baseline.cache_environment(environment(root, **extra))
     out_root = (pathlib.Path(env["HPCAGENT_BENCH_RUNS_ROOT"]) / "canon" / "unit") if managed else root / "out"
     out_root.mkdir(parents=True)
     return baseline.Sweep("fakecol", out_root, kernels, "fuzzed", opt, env)
@@ -356,7 +352,7 @@ def test_the_summary_counts_what_the_rows_say_not_the_exit_codes() -> None:
 
 def test_a_managed_work_dir_is_derived_from_the_cache_root_never_from_scratch(tmp_path: pathlib.Path) -> None:
     """``out_root`` under ``HPCAGENT_BENCH_RUNS_ROOT`` is what makes a sweep manage it at all, and that root comes
-    from cache_env.sh's ``JIT_CACHE_ROOT``, not from a bare ``$SCRATCH/<name>`` spelled out here."""
+    from the cache roots' ``JIT_CACHE_ROOT``, not from a bare ``$SCRATCH/<name>`` spelled out here."""
     opt = stub_checkout(tmp_path, WRITING_CLI)
     sweep = sweep_of(tmp_path, opt, ("fakekernel",))
     assert sweep.environ["HPCAGENT_BENCH_RUNS_ROOT"] == str(tmp_path / "jitcache" / "runs")
@@ -370,18 +366,16 @@ def test_a_managed_work_dir_survives_a_symlinked_scratch(tmp_path: pathlib.Path)
     link = tmp_path / "link"
     link.symlink_to(tmp_path, target_is_directory=True)
     env = baseline.cache_environment(
-        opt, environment(tmp_path, JIT_CACHE_ROOT=str(link / "scratch" / ".hpcagentbench-cache" / "jit"))
+        environment(tmp_path, JIT_CACHE_ROOT=str(link / "scratch" / ".hpcagentbench-cache" / "jit"))
     )
     out_root = pathlib.Path(env["HPCAGENT_BENCH_RUNS_ROOT"]) / "canon" / "unit"
     out_root.mkdir(parents=True)
     assert baseline.Sweep("fakecol", out_root.resolve(), ("fakekernel",), "fuzzed", opt, env).managed
 
 
-def test_a_sourced_script_that_refuses_names_itself_and_its_words(tmp_path: pathlib.Path) -> None:
-    refusing = tmp_path / "refusing.sh"
-    refusing.write_text("echo set SCRATCH >&2\nexit 1\n")
-    with pytest.raises(SystemExit, match="refusing.sh failed: set SCRATCH"):
-        baseline.shell_environment(refusing, {})
+def test_an_environment_that_names_no_cache_root_stops_the_sweep() -> None:
+    with pytest.raises(SystemExit, match="baseline: set SCRATCH"):
+        baseline.cache_environment({})
 
 
 def test_the_per_rank_db_lands_under_the_work_dir_not_the_cwd(
@@ -557,7 +551,7 @@ def test_a_column_alias_sweeps_under_the_spelling_its_rows_record(
     import argparse
 
     seen: list[baseline.Sweep] = []
-    monkeypatch.setattr(baseline, "cache_environment", lambda opt, environ: {"JIT_CACHE_ROOT": str(tmp_path)})
+    monkeypatch.setattr(baseline, "cache_environment", lambda environ: {"JIT_CACHE_ROOT": str(tmp_path)})
     monkeypatch.setattr(baseline, "begin", seen.append)
     args = argparse.Namespace(
         column="c",

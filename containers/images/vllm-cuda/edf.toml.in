@@ -2,7 +2,7 @@
 image = "${SCRATCH}/ce-images/hpcagent-bench-vllm-gh200.sqsh"
 
 mounts = [
-  # install_edfs.sh replaces this with hpcagent_bench_edf_mounts (SCRATCH and FAST_SCRATCH: HF_HOME, checkout).
+  # install_edfs.sh replaces this with `launch.site edf-mounts` (SCRATCH and FAST_SCRATCH: HF_HOME, checkout).
   "<hpcagent_bench_edf_mounts>"
 ]
 

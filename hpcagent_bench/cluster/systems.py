@@ -30,6 +30,7 @@ import yaml
 from hpcagent_agent import yaml_file
 
 from hpcagent_bench import paths
+from hpcagent_bench.launch.site import DEFAULT_NICE
 
 __all__ = [
     "DEFAULT_NICE",
@@ -113,8 +114,6 @@ RESOURCE_EXTRAS = frozenset({"agent_memory_gb", "agent_cpus", "container_memory"
 #: expand), the login host and ssh jump of a laptop tunnel, the interface a private endpoint binds. A job reads each
 #: from its environment, so ``job submit`` exports them and the experiment submitter pins them into the setup env.
 SITE_EXTRAS = frozenset({"fast_scratch", "login_host", "ssh_jump", "bind_iface"})
-#: The Slurm --nice every job gets unless the experiment file or the environment names one.
-DEFAULT_NICE = "100"
 PACKAGED = pathlib.Path(__file__).with_name("systems.yaml")
 SYSTEMS_FILE = "HPCAGENT_BENCH_SYSTEMS_FILE"
 
