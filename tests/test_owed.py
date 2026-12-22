@@ -88,6 +88,7 @@ def episode(
     relaunches: dict[str, int] | None = None,
     limit_s: int | None = None,
     wall_ms: int | None = None,
+    spent_seconds: int | None = None,
 ) -> None:
     """One episode record; ``relaunches`` adds its ``resumes``, ``fresh_relaunches`` and carried ``infra_attempts``,
     ``limit_s`` the limits it ran under (:data:`LIMITS_ENV`'s tokens, ``limit_s`` seconds), ``wall_ms`` the clock
@@ -107,6 +108,8 @@ def episode(
         record["limits"] = {"max_tokens": 1000, "max_output_tokens": 400, "timeout_seconds": limit_s}
     if wall_ms is not None:
         record["wall_ms"] = wall_ms
+    if spent_seconds is not None:
+        record["spent_seconds"] = spent_seconds
     path.write_text(json.dumps(record))
     if cancelled:
         (path.parent / owed_classes.CANCELLED_MARKER).write_text("")
@@ -834,11 +837,23 @@ def ended_episode(
     cause: str = "limit",
     limit_s: int = 100,
     wall_ms: int | None = None,
+    spent_seconds: int | None = None,
 ) -> None:
     """One ended episode as a job leaves it: its record and ledger, its transcript and its shared folder
     ``agent-<worker>`` (``agent-folders.jsonl``)."""
     label = f"exp.n0.p{worker}.w{worker}"
-    episode(job, worker, kernel, rc, 10 + worker, episode_id=label, cause=cause, limit_s=limit_s, wall_ms=wall_ms)
+    episode(
+        job,
+        worker,
+        kernel,
+        rc,
+        10 + worker,
+        episode_id=label,
+        cause=cause,
+        limit_s=limit_s,
+        wall_ms=wall_ms,
+        spent_seconds=spent_seconds,
+    )
     folder = job / "shared" / f"agent-{worker}"
     folder.mkdir(parents=True)
     (folder / "kernel.c").write_text("the work so far\n")
@@ -968,11 +983,11 @@ def test_an_extensions_job_walltime_covers_the_time_its_episodes_have_left(
 
 
 def infra_extension(tmp_path: pathlib.Path) -> tuple[pathlib.Path, list[str]]:
-    """Two episodes infrastructure ended (rc 1, cause ``infra``) after 7 s and 5 s of wall clock, and the
-    ``owed run`` arguments over both."""
+    """Two episodes infrastructure ended (rc 1, cause ``infra``) after 70 s and 50 s of wall clock, their last CLI
+    processes (``wall_ms``) 7 s and 5 s of it, and the ``owed run`` arguments over both."""
     job, argv = extension(tmp_path, TAG_KERNELS[:2])
-    ended_episode(job, 0, TAG_KERNELS[0], rc=1, cause="infra", wall_ms=7000)
-    ended_episode(job, 1, TAG_KERNELS[1], rc=1, cause="infra", wall_ms=5000)
+    ended_episode(job, 0, TAG_KERNELS[0], rc=1, cause="infra", wall_ms=7000, spent_seconds=70)
+    ended_episode(job, 1, TAG_KERNELS[1], rc=1, cause="infra", wall_ms=5000, spent_seconds=50)
     return job, argv
 
 
@@ -987,14 +1002,14 @@ def test_a_repair_resumes_each_episode_by_default_with_the_clock_it_already_ran(
     staged = tmp_path / "repo" / "experiments"
     problems = read_lines(staged / "problems-exp-owed-exp-infra.jsonl")
     assert [(line.launch_kind, line.launch_mode, line.spent_seconds) for line in problems] == [
-        ("infra", "resume", 7),
-        ("infra", "resume", 5),
+        ("infra", "resume", 70),
+        ("infra", "resume", 50),
     ]
     assert [line.resume_from for line in problems] == [
         str(job / "episodes" / "exp" / f"exp.n0.p{n}.w{n}") for n in (0, 1)
     ]
     env = owed_classes.read_env(staged / ".env.exp-owed-exp-infra")
-    assert env["AGENT_TIMEOUT_SPENT_SECONDS"] == "5" and env["AGENT_TIMEOUT_SECONDS"] == "100"
+    assert env["AGENT_TIMEOUT_SPENT_SECONDS"] == "50" and env["AGENT_TIMEOUT_SECONDS"] == "100"
     assert env.get("HPCAGENT_BENCH_RECORD_LIMITS_SOURCE") != owed_classes.EXTENDED
 
 
@@ -1080,6 +1095,15 @@ def test_a_repair_may_start_fresh_and_a_task_never_resumes_nor_an_extension_rest
 def test_a_repair_with_no_record_to_continue_is_told_to_start_fresh(tmp_path: pathlib.Path) -> None:
     job, argv = extension(tmp_path, TAG_KERNELS[:1])
     with pytest.raises(SystemExit, match="--mode fresh"):
+        owed.main([*argv, "--class", "infra"])
+    assert not (job / "episodes").exists()
+
+
+def test_a_repair_never_takes_the_last_processs_wall_clock_for_the_episodes(tmp_path: pathlib.Path) -> None:
+    """A record with ``wall_ms`` and no ``spent_seconds`` (an older one) states only what its last CLI process ran."""
+    job, argv = extension(tmp_path, TAG_KERNELS[:1])
+    ended_episode(job, 0, TAG_KERNELS[0], rc=1, cause="infra", wall_ms=7000)
+    with pytest.raises(SystemExit, match="spent_seconds"):
         owed.main([*argv, "--class", "infra"])
     assert not (job / "episodes").exists()
 
