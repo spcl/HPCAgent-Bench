@@ -533,6 +533,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         port=args.port,
         cfg=cfg,
         rank=args.rank,
+        secrets_dir=args.secrets_dir,
     )
 
 
