@@ -105,7 +105,7 @@ def test_a_device_resident_window_syncs_before_and_after_every_timed_call(
     events: list[str] = []
     install_fakes(monkeypatch, events, with_cupy=True)
     draw = draw_for(tmp_path, ["x", "y"])
-    result = mpi_shard_driver.run_tile_draw(draw, 0, FakeCart(events), str(tmp_path / "out.json"))
+    result = mpi_shard_driver.run_tile_draw(draw, 0, FakeCart(events), tmp_path)
     assert result is not None
     kernels = [i for i, event in enumerate(events) if event == "kernel"]
     assert len(kernels) == K + 1  # the warmup and K timed repeats
@@ -121,7 +121,7 @@ def test_a_host_only_run_never_imports_cupy_and_writes_the_logical_output_tiles(
     events: list[str] = []
     install_fakes(monkeypatch, events, with_cupy=False)
     draw = draw_for(tmp_path, [])
-    result = mpi_shard_driver.run_tile_draw(draw, 0, FakeCart(events), str(tmp_path / "out.json"))
+    result = mpi_shard_driver.run_tile_draw(draw, 0, FakeCart(events), tmp_path)
     assert result is not None
     assert "cupy" not in sys.modules
     assert "sync" not in events
