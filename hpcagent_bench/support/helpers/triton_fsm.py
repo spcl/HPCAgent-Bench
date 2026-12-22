@@ -410,13 +410,14 @@ def fsm_tile(
     x = tl.load(symbols + p, mask=ok, other=-1)
     if CLAMP:  # the table's last column stands for every symbol outside [0, W - 1)
         x = tl.where(ok & ((x < 0) | (x >= W - 1)), W - 1, x)
-    v: tuple[tl.tensor, ...] = (tl.reshape(x.to(tl.int32), (BLOCK, 2, 2, 2, 2, 2)),)
+    # No annotation on v and nxt: triton evaluates one in a kernel body, where only tl names exist.
+    v = (tl.reshape(x.to(tl.int32), (BLOCK, 2, 2, 2, 2, 2)),)
     for level in tl.static_range(5):  # pyright: ignore[reportGeneralTypeIssues]  # the stub says NoReturn
-        nxt: tuple[tl.tensor, ...] = ()
+        nxt = ()
         for j in tl.static_range(1 << level):  # pyright: ignore[reportGeneralTypeIssues]  # the stub says NoReturn
             a, b = tl.split(v[j])
-            nxt = nxt + (a, b)
-        v = nxt
+            nxt = nxt + (a, b)  # type: ignore[assignment]  # the tuple grows, unrolled at compile time
+        v = nxt  # type: ignore[assignment]  # as above
     return v
 
 
