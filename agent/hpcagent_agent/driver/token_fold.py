@@ -177,9 +177,11 @@ def fold_billed_event(event: ClaudeEvent, total_by_message: dict[str, int]) -> N
     """
     if event.type != "assistant" or event.message is None or event.message.id is None:
         return
-    total = event.message.usage.total() if event.message.usage else None
-    if total is not None:
-        total_by_message[event.message.id] = total
+    usage = event.message.usage
+    if usage is None or (total := usage.total()) is None:
+        return
+    total_by_message[event.message.id] = total
+    total_by_message[TURN_OUTPUT_KEY + event.message.id] = usage.output_tokens or 0
 
 
 def is_compact_boundary(event: ClaudeEvent) -> bool:
@@ -218,9 +220,8 @@ def fold_compaction_recovery(event: ClaudeEvent, total_by_message: dict[str, int
     model_input, model_output = model_usage_totals(event)
     if model_input == 0 and model_output == 0:
         return  # a result record with no modelUsage at all -- nothing to reconcile against
-    folded = sum(
-        value for key, value in total_by_message.items() if key not in (COMPACTION_MESSAGE_ID, COMPACTION_SEEN_KEY)
-    )
+    folded = billed_total(total_by_message) - total_by_message.get(COMPACTION_MESSAGE_ID, 0)
+    folded += lost_total(total_by_message)
     total_by_message[COMPACTION_MESSAGE_ID] = max(0, model_input + model_output - folded)
 
 
@@ -232,6 +233,11 @@ OPEN_MESSAGE_KEY = "open-message:"
 #: The key a fold files a request dropped at a resume line under, as ``LOST_MESSAGE_KEY + id``: reported by
 #: :func:`lost_total`, excluded from every other total.
 LOST_MESSAGE_KEY = "lost-message:"
+
+#: The keys a billed fold files a message's largest ``message_delta`` output and its ``assistant`` output under, as
+#: ``<key> + id``; :func:`billed_total` adds what the first has beyond the second.
+DELTA_OUTPUT_KEY = "delta-output:"
+TURN_OUTPUT_KEY = "turn-output:"
 
 #: :data:`OPEN_MESSAGE_KEY` states: streaming, completed (its ``message_stop``).
 OPEN, COMPLETED = 0, 1
@@ -252,7 +258,10 @@ def drop_in_flight(by_message: dict[str, int]) -> None:
     for key in open_keys(by_message):
         if by_message.pop(key) != COMPLETED:
             message = key[len(OPEN_MESSAGE_KEY) :]
-            by_message[LOST_MESSAGE_KEY + message] = by_message.pop(message, 0)
+            excess = streamed_excess(by_message, message)
+            by_message.pop(DELTA_OUTPUT_KEY + message, None)
+            by_message.pop(TURN_OUTPUT_KEY + message, None)
+            by_message[LOST_MESSAGE_KEY + message] = by_message.pop(message, 0) + excess
 
 
 def track_open_message(event: ClaudeEvent, by_message: dict[str, int]) -> bool:
@@ -273,6 +282,8 @@ def track_open_message(event: ClaudeEvent, by_message: dict[str, int]) -> bool:
         for key in open_keys(by_message):
             message = key[len(OPEN_MESSAGE_KEY) :]
             by_message[message] = max(by_message.get(message, 0), usage.prompt())
+            streamed = DELTA_OUTPUT_KEY + message
+            by_message[streamed] = max(by_message.get(streamed, 0), usage.output_tokens or 0)
         return True
     if is_resume(event):
         drop_in_flight(by_message)
@@ -280,13 +291,22 @@ def track_open_message(event: ClaudeEvent, by_message: dict[str, int]) -> bool:
     return False
 
 
+def streamed_excess(by_message: dict[str, int], message: str) -> int:
+    """The output of ``message`` its ``message_delta`` readings state beyond its ``assistant`` usage: all of it on vLLM
+    and SGLang, whose ``assistant`` events report ``output_tokens`` 0, and none where they report it."""
+    return max(0, by_message.get(DELTA_OUTPUT_KEY + message, 0) - by_message.get(TURN_OUTPUT_KEY + message, 0))
+
+
 def billed_total(total_by_message: dict[str, int]) -> int:
     """The billed sum of a ``{message id: tokens}`` fold, excluding the bookkeeping sentinels."""
-    return sum(
+    turns = sum(
         value
         for key, value in total_by_message.items()
-        if key != COMPACTION_SEEN_KEY and not key.startswith((OPEN_MESSAGE_KEY, LOST_MESSAGE_KEY))
+        if key != COMPACTION_SEEN_KEY
+        and not key.startswith((OPEN_MESSAGE_KEY, LOST_MESSAGE_KEY, DELTA_OUTPUT_KEY, TURN_OUTPUT_KEY))
     )
+    streamed = (key[len(DELTA_OUTPUT_KEY) :] for key in total_by_message if key.startswith(DELTA_OUTPUT_KEY))
+    return turns + sum(streamed_excess(total_by_message, message) for message in streamed)
 
 
 def lost_total(by_message: dict[str, int]) -> int:

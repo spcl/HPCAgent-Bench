@@ -117,6 +117,26 @@ def delta_line(message_id: str, output_tokens: int) -> str:
     return json.dumps({"type": "stream_event", "event": event, "api_message_id": message_id})
 
 
+@pytest.mark.parametrize("on_the_turn", [0, 1, 500], ids=["vllm_sglang", "anthropic_partial", "anthropic_whole"])
+def test_the_consumed_fold_counts_each_replys_streamed_output_once(on_the_turn: int) -> None:
+    """vLLM and SGLang report ``output_tokens`` 0 on the ``assistant`` event and the reply's output only in its
+    ``message_delta``; an endpoint that reports it on the event too is counted once. The delta names no message and
+    may arrive polls after its ``message_start``; a request a resume finds open keeps its output in the total."""
+    start = {"type": "message_start", "message": {"id": "m1", "usage": usage(input_tokens=1000)}}
+    delta = {"type": "message_delta", "usage": {"output_tokens": 500}}
+    lines = [
+        json.dumps({"type": "stream_event", "event": start}),
+        assistant_line("m1", usage(input_tokens=1000, output_tokens=on_the_turn)),
+        json.dumps({"type": "stream_event", "event": delta}),
+    ]
+    assert token_fold.accumulate_total_tokens(lines, {}) == 1500
+    polled: dict[str, int] = {}
+    assert [token_fold.accumulate_total_tokens([line], polled) for line in lines] == [0, 1000 + on_the_turn, 1500]
+    resumed = json.dumps({"type": "system", "subtype": token_fold.RESUME_SUBTYPE})
+    assert token_fold.accumulate_total_tokens([resumed], polled) == 1500
+    assert (token_fold.lost_total(polled), token_fold.billed_total(polled)) == (1500, 0)
+
+
 def test_the_output_fold_counts_generated_tokens_only(driver: types.ModuleType) -> None:
     """vLLM fills only the streamed ``message_delta`` (cumulative); the assistant usage repeats per block. Input and
     cache never count."""
@@ -167,7 +187,8 @@ def test_turns_accumulate_and_the_last_usage_per_id_wins(driver: types.ModuleTyp
         assistant_line("msg_2", usage(input_tokens=2000, cache_read=500, output_tokens=300)),
     ]
     assert token_fold.accumulate_total_tokens(later, seen) == 1250 + 2800
-    assert seen == {"msg_1": 1250, "msg_2": 2800}
+    turns = {key: value for key, value in seen.items() if not key.startswith(token_fold.TURN_OUTPUT_KEY)}
+    assert turns == {"msg_1": 1250, "msg_2": 2800}
 
 
 @pytest.mark.parametrize(
@@ -205,7 +226,7 @@ def test_non_assistant_and_malformed_lines_are_skipped(driver: types.ModuleType)
         '{"type": "result", "subtype": "success"}',
     ]
     assert token_fold.accumulate_total_tokens(lines, seen) == 1042
-    assert seen == {"msg_1": 1042}
+    assert seen == {"msg_1": 1042, token_fold.TURN_OUTPUT_KEY + "msg_1": 42}
 
 
 # tokens.json: the task's totals over every attempt (T1-T2)
