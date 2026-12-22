@@ -2,7 +2,9 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Process-oriented WebSearch tool: SerpAPI, Crawl4AI and an OpenAI-compatible LLM synthesis, printed as JSON.
-Standard library only: the tools image loads this file by path with nothing on ``sys.path``."""
+Standard library only at import: the tools image loads this file by path with nothing on ``sys.path``. The settings
+are the ``websearch`` config section; the keys (``SERPAPI_API_KEY``, ``WEBSEARCH_LLM_API_KEY``) are read from the
+environment."""
 
 import argparse
 import asyncio
@@ -32,9 +34,6 @@ __all__ = [
     "collect_arun_many",
     "crawl_with_crawl4ai",
     "discover_env_file",
-    "env_bool",
-    "env_float",
-    "env_int",
     "get_json",
     "load_env_file",
     "main",
@@ -48,6 +47,8 @@ __all__ = [
 if TYPE_CHECKING:
     from crawl4ai import AsyncWebCrawler, CrawlerRunConfig
     from crawl4ai.models import CrawlResult
+
+    from hpcagent_bench.config_schema import Websearch, WebsearchLlm
 
 
 @dataclass(slots=True)
@@ -104,30 +105,6 @@ def discover_env_file(explicit: str | None) -> None:
             return
 
 
-def env_int(name: str, default: int) -> int:
-    """The integer environment variable ``name``, or ``default`` if unset."""
-    value = os.environ.get(name, "").strip()
-    if not value:
-        return default
-    return int(value)
-
-
-def env_float(name: str, default: float) -> float:
-    """The float environment variable ``name``, or ``default`` if unset."""
-    value = os.environ.get(name, "").strip()
-    if not value:
-        return default
-    return float(value)
-
-
-def env_bool(name: str, default: bool) -> bool:
-    """The boolean environment variable ``name``, or ``default`` if unset."""
-    value = os.environ.get(name, "").strip().lower()
-    if not value:
-        return default
-    return value in {"1", "true", "yes", "on"}
-
-
 def post_json(
     url: str, payload: dict[str, Any], timeout: float, headers: dict[str, str] | None = None
 ) -> dict[str, Any]:
@@ -155,9 +132,8 @@ def get_json(url: str, params: dict[str, str], timeout: float) -> dict[str, Any]
         return json.loads(response.read().decode("utf-8"))
 
 
-def call_serpapi(query: str, max_results: int, timeout: float) -> list[SearchResult]:
+def call_serpapi(query: str, serpapi_url: str, max_results: int, timeout: float) -> list[SearchResult]:
     api_key = os.environ.get("SERPAPI_API_KEY", "").strip()
-    serpapi_url = os.environ.get("SERPAPI_URL", "https://serpapi.com/search.json").strip()
     if not api_key and "localhost" not in serpapi_url and "127.0.0.1" not in serpapi_url:
         raise NotProvisionedError("SERPAPI_API_KEY must be set")
 
@@ -219,7 +195,7 @@ async def collect_arun_many(
 
 
 async def crawl_with_crawl4ai(
-    results: Iterable[SearchResult], query: str, max_pages: int, max_chars: int
+    results: Iterable[SearchResult], query: str, max_pages: int, max_chars: int, settings: "Websearch"
 ) -> list[CrawledPage]:
     fake = os.environ.get("WEBSEARCH_FAKE_CRAWL_JSON", "").strip()
     if fake:
@@ -249,15 +225,12 @@ async def crawl_with_crawl4ai(
             "crawl4ai is required for live crawling; uv sync --extra cpu and playwright install chromium"
         ) from exc
 
-    bm25_threshold = env_float("WEBSEARCH_BM25_THRESHOLD", 1.0)
-    page_timeout = env_int("WEBSEARCH_PAGE_TIMEOUT_MS", 30000)
-    semaphore_count = env_int("WEBSEARCH_CRAWL_CONCURRENCY", min(max(max_pages, 1), 3))
-    check_robots = env_bool("WEBSEARCH_CHECK_ROBOTS_TXT", True)
+    semaphore_count = settings.crawl_concurrency or min(max(max_pages, 1), 3)
     markdown_generator = DefaultMarkdownGenerator(
         content_filter=BM25ContentFilter(
             user_query=query,
-            bm25_threshold=bm25_threshold,
-            language=os.environ.get("WEBSEARCH_BM25_LANGUAGE", "english"),
+            bm25_threshold=settings.bm25_threshold,
+            language=settings.bm25_language,
         ),
         options={
             "citations": True,
@@ -268,8 +241,8 @@ async def crawl_with_crawl4ai(
     run_config = CrawlerRunConfig(
         cache_mode=CacheMode.BYPASS,
         markdown_generator=markdown_generator,
-        page_timeout=page_timeout,
-        check_robots_txt=check_robots,
+        page_timeout=settings.page_timeout_ms,
+        check_robots_txt=settings.check_robots_txt,
         excluded_tags=["nav", "aside", "footer", "form", "script", "style"],
         semaphore_count=semaphore_count,
     )
@@ -352,36 +325,34 @@ def build_llm_messages(query: str, pages: list[CrawledPage]) -> list[dict[str, s
     ]
 
 
-def call_llm(query: str, pages: list[CrawledPage], timeout: float) -> str:
-    """Ask the configured chat model to answer ``query`` from the crawled pages."""
-    base = os.environ.get("WEBSEARCH_LLM_BASE_URL", "").strip().rstrip("/")
-    model = os.environ.get("WEBSEARCH_LLM_MODEL", "").strip()
+def call_llm(query: str, pages: list[CrawledPage], settings: "WebsearchLlm", timeout: float) -> str:
+    """Ask the chat model to answer ``query`` from the crawled pages. An empty ``base_url`` or ``model`` is the job's
+    own inference endpoint, which the launcher names in ``WEBSEARCH_LLM_BASE_URL`` / ``_MODEL``."""
+    base = (settings.base_url or os.environ.get("WEBSEARCH_LLM_BASE_URL", "")).strip().rstrip("/")
+    model = (settings.model or os.environ.get("WEBSEARCH_LLM_MODEL", "")).strip()
     if not base:
-        raise NotProvisionedError("WEBSEARCH_LLM_BASE_URL must be set")
+        raise NotProvisionedError("websearch.llm.base_url is empty and the job names no inference endpoint")
     if not model:
-        raise NotProvisionedError("WEBSEARCH_LLM_MODEL must be set")
+        raise NotProvisionedError("websearch.llm.model is empty and the job names no served model")
 
     headers: dict[str, str] = {}
     api_key = os.environ.get("WEBSEARCH_LLM_API_KEY", "").strip()
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    token_field = os.environ.get("WEBSEARCH_LLM_TOKEN_FIELD", "max_tokens").strip() or "max_tokens"
-    max_tokens = env_int("WEBSEARCH_LLM_MAX_TOKENS", 4096)
+    token_field = settings.token_field
+    max_tokens = settings.max_tokens
     payload = {
         "model": model,
         "messages": build_llm_messages(query, pages),
         token_field: max_tokens,
     }
-    reasoning_effort = os.environ.get("WEBSEARCH_LLM_REASONING_EFFORT", "minimal").strip()
-    if reasoning_effort:
-        payload["reasoning_effort"] = reasoning_effort
-    verbosity = os.environ.get("WEBSEARCH_LLM_VERBOSITY", "").strip()
-    if verbosity:
-        payload["verbosity"] = verbosity
-    temperature = os.environ.get("WEBSEARCH_LLM_TEMPERATURE", "").strip()
-    if temperature:
-        payload["temperature"] = float(temperature)
+    if settings.reasoning_effort:
+        payload["reasoning_effort"] = settings.reasoning_effort
+    if settings.verbosity:
+        payload["verbosity"] = settings.verbosity
+    if settings.temperature is not None:
+        payload["temperature"] = settings.temperature
     url = f"{base}/chat/completions"
     response = post_json(url, payload, timeout, headers)
     try:
@@ -389,11 +360,10 @@ def call_llm(query: str, pages: list[CrawledPage], timeout: float) -> str:
         if not answer.strip():
             finish_reason = response["choices"][0].get("finish_reason")
             if finish_reason == "length":
-                retry_multiplier = env_int("WEBSEARCH_LLM_EMPTY_RETRY_MULTIPLIER", 4)
                 current_limit = payload.get("max_completion_tokens", payload.get("max_tokens", max_tokens))
                 if not isinstance(current_limit, (int, float, str)):
                     raise ValueError(f"the output limit {current_limit!r} is not a number")
-                retry_limit = int(current_limit) * retry_multiplier
+                retry_limit = int(current_limit) * settings.empty_retry_multiplier
                 if "max_completion_tokens" in payload:
                     payload["max_completion_tokens"] = retry_limit
                 elif "max_tokens" in payload:
@@ -424,21 +394,22 @@ def result_dict(query: str, answer: str, results: list[SearchResult], pages: lis
 
 def run_web_search(
     query: str,
+    settings: "Websearch",
     max_results: int | None = None,
     max_pages: int | None = None,
     timeout: float | None = None,
 ) -> dict[str, Any]:
-    seconds = timeout if timeout is not None else float(os.environ.get("WEBSEARCH_TIMEOUT_SECONDS", "60"))
-    result_count = max_results if max_results is not None else env_int("WEBSEARCH_MAX_RESULTS", 5)
-    page_count = max_pages if max_pages is not None else env_int("WEBSEARCH_MAX_PAGES", 3)
+    seconds = timeout if timeout is not None else settings.timeout_s
+    result_count = max_results if max_results is not None else settings.max_results
+    page_count = max_pages if max_pages is not None else settings.max_pages
 
-    search_results = call_serpapi(query, result_count, seconds)
+    search_results = call_serpapi(query, settings.serpapi_url, result_count, seconds)
     if not search_results:
         raise RuntimeError("SerpAPI returned no usable organic results")
-    pages = asyncio.run(crawl_with_crawl4ai(search_results, query, page_count, MAX_CHARS_PER_PAGE))
+    pages = asyncio.run(crawl_with_crawl4ai(search_results, query, page_count, MAX_CHARS_PER_PAGE, settings))
     if not any(page.content.strip() for page in pages):
         raise RuntimeError("Crawl4AI did not return any non-empty page content")
-    answer = call_llm(query, pages, seconds)
+    answer = call_llm(query, pages, settings.llm, seconds)
     return result_dict(query, answer, search_results, pages)
 
 
@@ -454,7 +425,9 @@ def main() -> int:
 
     discover_env_file(args.env_file)
     try:
-        output = run_web_search(args.query, args.max_results, args.max_pages, args.timeout)
+        from hpcagent_bench import config  # deferred: the image load check imports this file with nothing installed
+
+        output = run_web_search(args.query, config.current().websearch, args.max_results, args.max_pages, args.timeout)
     except Exception as exc:  # noqa: BLE001 -- the CLI's contract is the JSON error object, whatever failed
         body: dict[str, Any] = {"ok": False, "error": str(exc), "query": args.query}
         if isinstance(exc, NotProvisionedError):

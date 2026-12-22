@@ -40,11 +40,11 @@ JOB_ENV = {
     judge_key.JUDGE_KEY_ENV: judge_key.PUBLIC_DEV_KEY,
     "HOME": "/users/someone",
     "AGENT_NODE_RANK": "0",
-    "AGENT_START_STAGGER_SECONDS": "0",
     "VLLM_REPLICA_URLS": "http://n0:8000/v1",
 }
 #: The config keys of that job: its run file's.
 JOB_CONFIG: dict[str, object] = {
+    "agent.start_stagger_s": 0,
     "agent.claude.model": "qwen38",
     "agent.claude.max_turns": "400",
     "record.model": "qwen38",
@@ -57,14 +57,12 @@ SETUPS = {
         "LANGUAGE": "c",
         "AGENT_BUILD_FILE": "build-c.md",
         "AGENT_SUBMISSION_MODE": "multi",
-        "AGENT_MAX_TOKENS": "48000000",
         "AGENT_TIMEOUT_SECONDS": "57600",
     },
     "setup-hip": {
         "SETUP": "setup-hip",
         "LANGUAGE": "hip",
         "AGENT_SUBMISSION_MODE": "single",
-        "AGENT_MAX_TOKENS": "12000000",
         "AGENT_TIMEOUT_SECONDS": "14400",
     },
 }
@@ -74,8 +72,14 @@ SETUP_CONFIG: dict[str, dict[str, object]] = {
         "record.device": "cpu",
         "record.packet": "lang-skills",
         "record.setup": "setup-c-skills",
+        "agent.max_tokens": 48_000_000,
     },
-    "setup-hip": {"record.device": "gpu", "record.packet": "", "record.setup": "setup-hip"},
+    "setup-hip": {
+        "record.device": "gpu",
+        "record.packet": "",
+        "record.setup": "setup-hip",
+        "agent.max_tokens": 12_000_000,
+    },
 }
 #: The per-problem keys any setup sets, plus the packet switch of the CPF view: a setup that does not set one UNSETS
 #: it for its worker.
@@ -303,11 +307,8 @@ def test_each_worker_is_held_to_its_own_setups_budget(tmp_path: pathlib.Path, ru
     fresh("agent_driver")
     for setup, keys in SETUPS.items():
         run = fused_setup(tmp_path / setup, setup, run_config)
-        tokens, seconds = int(keys["AGENT_MAX_TOKENS"]), float(keys["AGENT_TIMEOUT_SECONDS"])
-        assert (run.env["AGENT_MAX_TOKENS"], run.env["AGENT_TIMEOUT_SECONDS"]) == (
-            keys["AGENT_MAX_TOKENS"],
-            keys["AGENT_TIMEOUT_SECONDS"],
-        )
+        tokens, seconds = SETUP_CONFIG[setup]["agent.max_tokens"], float(keys["AGENT_TIMEOUT_SECONDS"])
+        assert run.env["AGENT_TIMEOUT_SECONDS"] == keys["AGENT_TIMEOUT_SECONDS"]
         saved = dict(os.environ)
         os.environ.update(run.env)
         try:
@@ -488,10 +489,11 @@ def test_the_child_runs_its_problem_under_run_agent(tmp_path: pathlib.Path, monk
     assert kwargs == {"judge_rank": 0, "slots": None}
 
 
-def test_file_start_slots_are_shared_across_processes(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fused wave's children gate MCP startup on lock files, AGENT_START_CONCURRENCY at a time."""
-    monkeypatch.setenv("AGENT_START_CONCURRENCY", "2")
+def test_file_start_slots_are_shared_across_processes(tmp_path: pathlib.Path, run_config: RunConfig) -> None:
+    """A fused wave's children gate MCP startup on lock files, ``agent.start_concurrency`` at a time."""
+    run_config({"agent.start_concurrency": 2})
     fresh("agent_driver")
+    assert driver_env.start_concurrency() == 2
     first = driver_env.acquire_start_slot(tmp_path, 2)
     second = driver_env.acquire_start_slot(tmp_path, 2)
     for index in range(2):

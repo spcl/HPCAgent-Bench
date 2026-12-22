@@ -18,13 +18,14 @@ import urllib.request
 
 import pydantic
 
-from hpcagent_agent import judge_key, submission_mode
+from hpcagent_agent import judge_key, run_config, submission_mode
 from hpcagent_agent.driver import driver_env
 from hpcagent_agent.episode_record import EpisodeRecord
 from hpcagent_agent.tools import http_json
 
 __all__ = [
     "AGENT_FOLDERS_LOG",
+    "DEFAULT_PROMOTE_BUDGET_S",
     "DETAIL_CHARS",
     "DEVICE_LANGUAGES",
     "EARLIER_LEG",
@@ -35,7 +36,6 @@ __all__ = [
     "JUDGE_FAULT_REASON",
     "PASSING_GRADES",
     "PROMOTED_TAG",
-    "PROMOTE_BUDGET_S",
     "RECORDED_VERSION_KEY",
     "SUBMIT_KINDS",
     "SUBMIT_TIMEOUT_S",
@@ -75,7 +75,13 @@ SUBMIT_TIMEOUT_S = http_json.upstream_timeout()
 TEARDOWN_MARGIN_S = 300.0
 
 #: Ceiling on the WHOLE promotion pass (it runs inside the job's remaining wall); what it cuts is reported.
-PROMOTE_BUDGET_S = float(os.environ.get("PROMOTE_BUDGET_SECONDS", "1800"))
+DEFAULT_PROMOTE_BUDGET_S = 1800.0
+
+
+def promote_budget_s() -> float:
+    """``agent.promote_budget_s`` of the run."""
+    return run_config.number("agent.promote_budget_s", DEFAULT_PROMOTE_BUDGET_S)
+
 
 #: How long the one /health call may take.
 HEALTH_TIMEOUT_S = 30.0
@@ -532,7 +538,7 @@ def main() -> int:
     ap.add_argument(
         "--budget-s",
         type=float,
-        default=PROMOTE_BUDGET_S,
+        default=promote_budget_s(),
         help="ceiling on the whole pass; this runs inside the job's remaining wall clock",
     )
     args = ap.parse_args()
@@ -563,7 +569,7 @@ def main() -> int:
         print(f"  {item['kernel']:<34s} {outcome}", flush=True)
     if skipped:
         # Named, not counted: a re-run against a live judge can collect them.
-        print(f"  budget exhausted; {len(skipped)} not attempted (raise PROMOTE_BUDGET_SECONDS): {', '.join(skipped)}")
+        print(f"  budget exhausted; {len(skipped)} not attempted (raise agent.promote_budget_s): {', '.join(skipped)}")
     return 0
 
 

@@ -752,7 +752,7 @@ def write_frozen_text(out: pathlib.Path, text: str) -> pathlib.Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``hpcagent-bench experiment template [--out FILE]`` and ``check FILE``. For launch scripts ``shell [RUN]``,
+    """``hpcagent-bench experiment template [--out FILE]``, ``check FILE`` and ``migrate-site OLD NEW``. For launch scripts ``shell [RUN]``,
     ``names``, ``get KEY [RUN]``, ``freeze --out OUT [--base RUN] RESOLVED``, ``values --out OUT RESOLVED``, ``agent --out OUT RUN`` and
     ``derive --out OUT [--base RUN] dotted=value...``."""
     parser = argparse.ArgumentParser(prog="hpcagent-bench experiment", description=__doc__)
@@ -760,6 +760,11 @@ def main(argv: list[str] | None = None) -> int:
     write = sub.add_parser("template", help="write the experiment file template (stdout without --out)")
     write.add_argument("--out", type=pathlib.Path, help="the file to write; refused when it exists")
     write.add_argument("--with-defaults", action="store_true", help="include every config.yaml key with its default")
+    migrate = sub.add_parser(
+        "migrate-site", help="convert a site experiments.yaml from the env form to the config form"
+    )
+    migrate.add_argument("old", type=pathlib.Path)
+    migrate.add_argument("new", type=pathlib.Path)
     check = sub.add_parser("check", help="validate an experiment file")
     check.add_argument("file", type=pathlib.Path)
     shell = sub.add_parser("shell", help="a run file's keys as read-only shell declarations, for eval")
@@ -784,6 +789,10 @@ def main(argv: list[str] | None = None) -> int:
     derived.add_argument("--base", type=pathlib.Path, help="the run file the assignments go over (default config.yaml)")
     derived.add_argument("assignments", nargs="*")
     args = parser.parse_args(argv)
+    if args.command == "migrate-site":
+        from hpcagent_bench.cluster import migrate_site  # one-shot, loads the site schema only here
+
+        return migrate_site.main([str(args.old), str(args.new)])
     if args.command == "shell":
         sys.stdout.write(shell_declarations(args.run))
         return 0

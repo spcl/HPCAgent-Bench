@@ -21,17 +21,16 @@ from hpcagent_agent.driver import (
     token_fold,
 )
 from hpcagent_agent.driver.driver_env import (
-    AGENT_MCP_ATTEMPTS,
-    AGENT_MCP_READY_SECONDS,
     MCP_SERVER_NAME,
     agent_tools,
     claude_model,
     claude_supports_flag,
+    mcp_attempt_limit,
+    mcp_ready_s,
     plugin_mcp_names,
     start_gate,
 )
 from hpcagent_agent.driver.driver_records import (
-    AGENT_AUTO_SUBMIT,
     API_TIMEOUT_MARKS,
     CONTEXT_OVERFLOW_MARK,
     MODEL_ERROR_MARKS,
@@ -42,6 +41,7 @@ from hpcagent_agent.driver.driver_records import (
     AttemptCause,
     AutoSubmit,
     attempt_cause,
+    auto_submit,
     read_new_lines,
 )
 from hpcagent_agent.driver.driver_sandbox import (
@@ -126,10 +126,10 @@ def start_agent(
             process = subprocess.Popen(command, cwd=cwd, env=environment, stdout=log, stderr=subprocess.STDOUT)
             # Before the MCP wait, so a retry's replacement process is pinned too.
             pin(process, cpus, memory_bytes, log)
-            failed = await_mcp(log_path, process, time.monotonic() + AGENT_MCP_READY_SECONDS, since)
+            failed = await_mcp(log_path, process, time.monotonic() + mcp_ready_s(), since)
         if failed is False:
             return process, attempt
-        if attempt >= AGENT_MCP_ATTEMPTS:
+        if attempt >= mcp_attempt_limit():
             # Never run an agent without the judge tools: such a run looks finished (rc 0) and grades nothing.
             terminate(process)
             message = f"agent_driver: MCP still not connected after {attempt} attempt(s); the agent is not run"
@@ -142,7 +142,7 @@ def start_agent(
         attempt += 1
         log.seek(since)
         log.truncate()
-        log.write(f"agent_driver: MCP did not connect, retrying (attempt {attempt} of {AGENT_MCP_ATTEMPTS})\n")
+        log.write(f"agent_driver: MCP did not connect, retrying (attempt {attempt} of {mcp_attempt_limit()})\n")
         log.flush()
 
 
@@ -445,7 +445,7 @@ def promote_at_agent_exit(
     since_ms: int = 0,
     earlier: promote_unsubmitted.EarlierLeg | None = None,
 ) -> str:
-    """Hand this worker's best correct score to the judge as its submission (:data:`AGENT_AUTO_SUBMIT`); "" when
+    """Hand this worker's best correct score to the judge as its submission (:func:`auto_submit`); "" when
     nothing was promoted.
 
     Never raises. ``kernel`` feeds the workspace fallback of blind mode; ``since_ms`` excludes grades of crashed
@@ -461,7 +461,7 @@ def promote_at_agent_exit(
             episode_id,
             kernel=kernel,
             since_ms=since_ms,
-            scored=AGENT_AUTO_SUBMIT is AutoSubmit.BEST_SCORED,
+            scored=auto_submit() is AutoSubmit.BEST_SCORED,
             earlier=earlier,
         )
     except Exception as exc:  # noqa: BLE001 -- never fail an agent's teardown
@@ -498,8 +498,9 @@ CLAUDE_DELEGATE_TOOL = "Agent"
 
 
 def claude_bare() -> bool:
-    """``$CLAUDE_BARE``, default "1" (``--bare``); "0" gives the CLI's native session for the harness comparison."""
-    return os.environ.get("CLAUDE_BARE", "1").strip() != "0"
+    """``agent.claude.bare`` (``--bare``, on outside a launched run); off gives the CLI's native session for the harness
+    comparison."""
+    return run_config.value("agent.claude.bare", True) is not False
 
 
 #: ``claude --max-turns`` when ``agent.claude.max_turns`` is unset: high enough never to bind.
@@ -519,7 +520,7 @@ def claude_command(context: Context) -> list[str]:
     bare = claude_bare()
     # Passed through as a string: an unparseable value fails at the CLI, which names the flag.
     turn_cap = claude_max_turns()
-    claude_bin = os.environ.get("CLAUDE_BIN", "claude")
+    claude_bin = str(run_config.value("agent.claude.bin", "claude"))
     # A packet may narrow the built-ins (tactics: no shell, no edits, so only its tools change the program).
     native_tools = os.environ.get(NATIVE_TOOLS_ENV) or ("Read,Edit,Bash" if bare else CLAUDE_NATIVE_TOOLS)
     # A packet's own list cannot name a web tool to an isolated agent (they are disallowed below either way).

@@ -8,6 +8,8 @@ the worst-case per-request throughput, times a margin, clamped into what the CLI
 import os
 import sys
 
+from hpcagent_agent import run_config
+
 __all__ = [
     "CEILING_MS",
     "FLOOR_MS",
@@ -59,10 +61,20 @@ def positive_int(raw: str) -> int:
     return max(0, value)
 
 
+def context_tokens() -> int:
+    """``inference.context_length`` of the run; 0 when it is null (the engine's own window) or outside a run."""
+    raw = run_config.value("inference.context_length", None)
+    if raw is None:
+        return 0
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise SystemExit(f"inference.context_length must be an integer or null, got {raw!r}")
+    return raw
+
+
 def main() -> int:
     print(
         derive_ms(
-            positive_int(os.environ.get("CONTEXT_LENGTH", "")),
+            context_tokens(),
             positive_int(os.environ.get("AGENTS_PER_NODE", "")),
         )
     )

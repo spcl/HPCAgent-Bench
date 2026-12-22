@@ -12,7 +12,7 @@ variable and the file. The bench reads:
 
 | File | Holds |
 |---|---|
-| `experiments.yaml` | the site's models (`model`), serving layers, serve benchmarks, hardware tables and experiments, on top of the bench's `hpcagent_bench/cluster/protocol.yaml` |
+| `experiments.yaml` | the site's models (`model`), serving layers, serve benchmarks, hardware tables and experiments, each a `config:` map of dotted config keys ([configuration.md](configuration.md#benchmark-settings)), on top of the bench's `hpcagent_bench/cluster/protocol.yaml` |
 | `studies.yaml` | the studies, the experiments (job-name prefixes) that feed them, their baselines |
 | `tags/<tag>.yaml` | a campaign's kernel lists (the bench's own tags are packaged) |
 | `.env.<setup>`, `problems-*.jsonl`, run files | what a submit stages and a run file names |

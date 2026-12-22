@@ -169,9 +169,9 @@ GPUs per node (`resources.gpus_per_node`) are job-shape values, so a cluster who
 `resources.hardware: mi200`, `resources.gpus_per_node: 8` and `scheduler.partition: gpu` in its YAML, or names the
 three in a `systems.yaml` entry.
 
-The Container Engine names its images by EDF, and the EDF name carries the hardware. `common` names the
-EDFs of its base hardware (`HPCAGENT_BENCH_BASE_HARDWARE=mi300`); `submit.sh` pins `HPCAGENT_BENCH_HARDWARE` and, for
-any other hardware, renames every `*_CE_ENV` to the `-<hardware>-` EDF and pins `hardware.<hardware>`
+The Container Engine names its images by EDF, and the EDF name carries the hardware. `images.base_hardware` (default `mi300`) is
+the hardware the `images.edf.*` names carry; `submit.sh` pins `HPCAGENT_BENCH_HARDWARE` and, for
+any other hardware, renames every `images.edf.*` EDF to the `-<hardware>-` one and pins `hardware.<hardware>`
 (and `hardware.<hardware>.models.<model>` for a model served on our nodes). A recorded experiment on another hardware
 must name it, so its rows never pool with the base hardware's; the setup's name names it too
 (`<experiment>-<hardware>-<model>-<variant>`, unless the experiment already does), because setups are keyed by
@@ -201,9 +201,11 @@ comment beside it; it must name every key of the models and no other. Code reads
    of the higher channels names;
 4. the value in `config.yaml`.
 
-`config.yaml` also carries the run-protocol values credited from `cluster/protocol.yaml` (judge wait, service input
-and submit mode, recording, prompt overlays, grading gates, fp associativity): it is the only place a default is
-written, and `protocol.yaml common` keeps only keys that are no config keys.
+`config.yaml` also carries the run-protocol values `cluster/protocol.yaml` used to repeat (judge wait, service input
+and submit mode, recording, prompt overlays, grading gates, fp associativity) and the launch settings (the `inference`,
+`serve`, `cluster` and `websearch` sections, `agent.workers`, `agent.nodes`, `judge.nodes`, `images.edf.*`, ...): it is the only
+place a default is written. `protocol.yaml` holds the `launcher` names (paths and the secret placeholder, which are no
+config keys) and `config:` maps of dotted keys for the requests presets, the serving layers, the tuner and `serve`.
 
 **Run files.** The experiment file is the only configuration channel. The launcher freezes what it resolves into
 read-only run files (`hpcagent_bench/run_file.py`), JSON holding the `config` tree, and a process gets only
@@ -242,6 +244,15 @@ profile and what it resolved to (`grades.grading_profile`, the `fp:<key>` entrie
 `budgets.matched_grading = strict` (the default) refuses a paired comparison
 whose two setups were graded under different settings, the gate set included
 ([numerical_validation.md](../hpcagent_bench/docs/numerical_validation.md#grading-profiles)).
+
+**Experiment files.** `experiments.yaml` (the site) and `protocol.yaml` set keys only as `config:` maps of dotted keys
+(`inference.mode: pp`, `agent.workers: 40`); a layer, model, hardware table or experiment is a map of such keys, laid
+over its parents key by key (`inference.engine_env` entry by entry). Every key and value is checked against `Settings` when
+the file loads and a bad one names the file and the field. `hpcagent-bench experiment migrate-site OLD NEW` converts a site written
+with the old `env:` tables of launch names (it refuses a name that is neither a config key nor an engine variable and
+writes nothing then; a plugin's own variables, such as the tactics plugin's `TACTICS_TOOL_TEXTS` and
+`TACTICS_PHASE_GUIDES`, are refused by name: move them to the plugin's own config file, the bench carries no plugin env). The launcher text a render still writes (`HPCAGENT_BENCH_<KEY>` lines and the legacy names the
+shell scripts source, listed in `cluster/site_schema.py` `SHELL_NAMES`) goes away when the scripts read the run file.
 
 A setup env file the launcher composes still spells a key as `HPCAGENT_BENCH_` and the key in upper case with
 `_` for `.` (`HPCAGENT_BENCH_MEASUREMENT_REPEAT=10`) until the launcher freezes it. Its text is parsed by the key's type
