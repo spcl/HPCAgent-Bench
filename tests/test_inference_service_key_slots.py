@@ -14,6 +14,7 @@ import pytest
 from hpcagent_agent.driver import driver_env
 
 from hpcagent_bench import paths
+from tests.conftest import RunFileWriter
 from tests.fresh_module import fresh
 
 #: Key values no other string in these cases spells, so a leak search cannot match by accident.
@@ -69,10 +70,11 @@ def test_a_missing_key_of_any_slot_fails_before_any_agent_starts(service: types.
         service.from_environ(setup)
 
 
-def test_a_runner_harness_cannot_split_keys(service: types.ModuleType) -> None:
+def test_a_runner_harness_cannot_split_keys(service: types.ModuleType, run_config: RunFileWriter) -> None:
     """Only the claude harness reaches a service through the proxies; a runner holds one key."""
+    run_config({"agent.harness": "miniswe"})
     with pytest.raises(SystemExit, match="only the claude harness"):
-        service.from_environ(keyed_setup(HPCAGENT_BENCH_AGENT_HARNESS="miniswe"))
+        service.from_environ(keyed_setup())
 
 
 def test_a_single_key_anthropic_service_stays_direct(service: types.ModuleType) -> None:
