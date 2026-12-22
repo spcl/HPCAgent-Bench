@@ -95,7 +95,7 @@ def run_file_of(run_config: RunConfig, path: pathlib.Path, values: Mapping[str, 
 
 
 def overlay_of(setup: str) -> dict[str, str | None]:
-    """The resolved overlay prepare_job.sh writes for ``setup``: its keys, every other owned one unset."""
+    """The resolved overlay launch/prepare.py writes for ``setup``: its keys, every other owned one unset."""
     return {key: SETUPS[setup].get(key) for key in OWNED}
 
 
@@ -127,10 +127,10 @@ class Recorded:
 
 
 def stage(root: pathlib.Path) -> None:
-    """One setup's material as materialize_shared.sh stages it: templates, the resolved prompt, a skill page, the
+    """One setup's material as launch/materialize.py stages it: templates, the resolved prompt, a skill page, the
     kernel."""
     shutil.copytree(GOLDEN / "templates", root)
-    # The templates' prompt.md is the resolved prompt materialize_shared.sh stages for a setup with no overlay.
+    # The templates' prompt.md is the resolved prompt launch/materialize.py stages for a setup with no overlay.
     (root / "tasks" / STEM).mkdir(parents=True)
     (root / "skills").mkdir()
     (root / "skills" / "lang-c.md").write_text("# lang-c\n", encoding="utf-8")
@@ -217,7 +217,7 @@ def fused_setup(
     material = shared / "setups" / setup
     job_file = run_file_of(run_config, root / "job-run.json", JOB_CONFIG)
     base = {**JOB_ENV, **paths(root), run_config_module.RUN_ENV: job_file, **(job_extra or {})}
-    # The setup's config keys beside its overlay (prepare_job.sh), laid over the node's run file by the driver.
+    # The setup's config keys beside its overlay (launch/prepare.py), laid over the node's run file by the driver.
     setups = root / "launch" / "setups"
     setups.mkdir(parents=True)
     (setups / f"{setup}{agent_driver.SETUP_CONFIG_SUFFIX}").write_text(
@@ -403,7 +403,7 @@ def test_the_driver_names_the_material_root_to_the_seal_only_in_a_fused_wave(
 def test_an_episode_of_a_kernel_the_job_staged_no_material_for_never_starts(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """materialize_shared.sh drops a kernel whose staging failed (its prepare failed on it): the episode ends before
+    """launch/materialize.py drops a kernel whose staging failed (its prepare failed on it): the episode ends before
     it leases a key or makes a folder, says so in one line and writes no record, so it stays owed."""
     fresh("agent_driver")
     shared, node_dir = tmp_path / "shared", tmp_path / "run" / "agents" / "node-0"

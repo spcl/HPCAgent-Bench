@@ -79,7 +79,7 @@ the first step of the job. A `kind=srun_env` backend needs shell work: EDF rende
 
 ## Cluster launcher: one container seam
 
-The experiment launcher (`hpcagent_bench/cluster/run_cluster.sh` and `prepare_job.sh`) starts every role step and
+The experiment launcher (`hpcagent_bench/cluster/run_cluster.sh` and `hpcagent_bench/launch/prepare.py`) starts every role step and
 every in-container helper step through one command, `hpcagent-bench container wrap`
 (`hpcagent_bench/launch/container.py`). It prints the srun options and command prefix of a role's step for the runtime
 given as `--runtime` (the launchers pass `CONTAINER_RUNTIME`), so no caller branches on it:

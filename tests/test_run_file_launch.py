@@ -120,7 +120,7 @@ SETUPS = {
 def test_each_fused_setup_resolves_its_own_keys_and_nothing_of_another(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A fused job of three setups, as prepare_job.sh lays it out: fused_split writes each setup's overlay, and the
+    """A fused job of three setups, as launch/prepare.py lays it out: fused_split writes each setup's overlay, and the
     keys the resolved overlay sets are frozen beside it. The judge lays them over its own run file per request and
     the agent driver over its node's for each worker, so every setup resolves its own model, kernels and resources,
     a key one setup sets never reaches another, and what the serving process computed at run time (a judge rank's DB

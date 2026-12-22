@@ -116,7 +116,7 @@ def test_ce_hands_srun_the_roles_derived_edf_and_wraps_nothing(tmp_path: pathlib
 
 
 def test_ce_uses_an_absolute_toml_as_it_is(tmp_path: pathlib.Path) -> None:
-    """A step that wants the EDF's own mounts (prepare_job.sh) names the file; nothing is derived or written."""
+    """A step that wants the EDF's own mounts (launch/prepare.py) names the file; nothing is derived or written."""
     edf = tmp_path / "own.toml"
     edf.write_text(EDF)
     done = wrap(tmp_path, "ce", "prepare", ce_env=str(edf))
