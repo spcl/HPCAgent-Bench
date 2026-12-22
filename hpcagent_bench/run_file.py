@@ -91,6 +91,10 @@ def quote_walltime(value: object, info: ValidationInfo) -> object:
     return value
 
 
+#: The legacy switches one release accepts and maps to ``scheduler.launch``; the template leaves them out.
+LEGACY_LAUNCH_KEYS: tuple[str, ...] = ("fused", "joint")
+
+
 class Scheduler(Strict):
     """``scheduler``: the Slurm job shape the submitter resolves."""
 
@@ -119,8 +123,7 @@ class Scheduler(Strict):
     #: A wall-clock deadline the run must end by (``YYYY-MM-DD HH:MM``); empty: none.
     deadline: StrictStr = ""
     #: The one launch mode: waves (one job per setup), allocation (one launch_fused.sbatch job over every setup),
-    #: joint (fuse every setup into one setup, then submit that one job). Takes precedence over the legacy
-    #: ``fused``/``joint`` switches, which are accepted for one release and mapped to it.
+    #: joint (fuse every setup into one setup, then submit that one job).
     launch: Literal["waves", "allocation", "joint"] = "allocation"
     #: Deprecated for one release: use ``launch``. One fused job of every setup; false: one job per setup, in waves.
     fused: StrictBool = True
@@ -167,6 +170,17 @@ class Scheduler(Strict):
         if value and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value) or ".." in value):
             raise ValueError(f"must be a setup name (no separators or '..'), got {value!r}")
         return value
+
+    @model_validator(mode="after")
+    def legacy_switches_agree(self) -> "Scheduler":
+        """Refuse a legacy switch the file sets against the ``launch`` it sets."""
+        if "launch" not in self.model_fields_set:
+            return self
+        meant = {"waves": (False, False), "allocation": (True, False), "joint": (None, True)}[self.launch]
+        for key, given, value in zip(LEGACY_LAUNCH_KEYS, (self.fused, self.joint), meant, strict=True):
+            if key in self.model_fields_set and value is not None and given != value:
+                raise ValueError(f"{key}: {given} contradicts launch: {self.launch}: remove {key}")
+        return self
 
     @property
     def launch_mode(self) -> str:
@@ -550,6 +564,8 @@ def section_text(model: type[Strict], values: Mapping[str, Any], indent: str) ->
     comments = field_comments(model)
     lines: list[str] = []
     for name, field in model.model_fields.items():
+        if model is Scheduler and name in LEGACY_LAUNCH_KEYS:
+            continue
         if name in comments:
             lines.append(f"{indent}# {comments[name]}")
         value = values[name]
