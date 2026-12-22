@@ -67,7 +67,7 @@ def write_resolved(directory: pathlib.Path, setup: str, lines: list[str]) -> Non
 
 
 def write_setup(directory: pathlib.Path, setup_id: str, setup: str, view: pathlib.Path | None) -> None:
-    """A setup as prepare_job.sh leaves it: its resolved overlay (its SETUP) and the config keys it sets (its identity
+    """A setup as launch/prepare.py leaves it: its resolved overlay (its SETUP) and the config keys it sets (its identity
     and its view) beside it."""
     write_resolved(directory, setup_id, [f"SETUP={setup}"])
     values = {**IDENTITY_KEYS[setup], CPF_VIEW_KEY: str(view or "")}

@@ -399,7 +399,11 @@ def main(argv: Sequence[str]) -> int:
     if args.dry_run:
         return 0
     return (
-        refuse_unready(paths.repo_root()) or subprocess.run(command, check=False, env=os.environ | exports).returncode
+        refuse_unready(paths.repo_root())
+        # A job script runs under this interpreter: Slurm runs a copy of it, whose own path names no checkout.
+        or subprocess.run(
+            command, check=False, env=os.environ | exports | {"HPCAGENT_BENCH_HOST_PYTHON": sys.executable}
+        ).returncode
     )
 
 

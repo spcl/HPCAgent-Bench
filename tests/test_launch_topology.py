@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 """launch.topology over synthetic ``lscpu -p`` outputs, and its masks against the shell launcher's awk on the same
-outputs (the parity harness of slice L0; it goes with run_cluster.sh and job_step.sh)."""
+outputs (the parity harness of slice L0; it goes with run_cluster.sh)."""
 
 import pathlib
 import stat
@@ -33,6 +33,12 @@ SHAPES = {
     "two-socket-smt2-nps4": (2, 64, 2, 4),
     "four-socket-smt2": (4, 24, 2, 1),
     "one-socket-no-smt": (1, 72, 1, 1),
+}
+#: The masks job_step.sh's awk gave slots 0 and 1 of half a domain each.
+SHARD_MASKS = {
+    "two-socket-smt2-nps4": ("0xff", "0xff00"),
+    "four-socket-smt2": ("0xfff", "0xfff000"),
+    "one-socket-no-smt": ("0xfffffffff", "0xfffffffff000000000"),
 }
 
 
@@ -67,6 +73,12 @@ def test_colocate_masks_split_a_small_node() -> None:
     assert topology.mask_cores("0xc0") == 2
     with pytest.raises(ValueError, match="no CPUs left for the inference step"):
         topology.colocate_mask(topology.parse(lscpu_text(1, 4, 1, 1)), Role.INFERENCE, 2)
+
+
+def test_a_shard_mask_keys_a_core_by_socket_too() -> None:
+    """lscpu --physical numbering repeats core ids per socket: socket 1 is no SMT sibling of socket 0."""
+    per_socket = "\n".join(f"{cpu},{cpu % 4},{cpu // 4},{cpu // 4}" for cpu in range(8))
+    assert topology.shard_mask(topology.parse(per_socket), 1, 4) == "0xf0"
 
 
 def test_shard_mask_refuses_more_slots_than_cores() -> None:
@@ -111,7 +123,4 @@ def test_masks_match_the_shell_launcher(shape: str, fake_lscpu: pathlib.Path, tm
     for role, flag in flags.items():
         want = shell(fake_lscpu, fixture, f"GRADE_CPUS={grade_cpus}\n{colocate}\ncolocate_mask {flag}")
         assert topology.colocate_mask(cpus, role, grade_cpus) == want, role
-    shard = shell_function(CLUSTER / "job_step.sh", "job_step_core_mask")
-    for slot in range(2):
-        want = shell(fake_lscpu, fixture, f"{shard}\njob_step_core_mask {slot} {grade_cpus}")
-        assert topology.shard_mask(cpus, slot, grade_cpus) == want, slot
+    assert tuple(topology.shard_mask(cpus, slot, grade_cpus) for slot in range(2)) == SHARD_MASKS[shape]

@@ -69,6 +69,6 @@ def console_main() -> int:
 
 
 def module_main(argv: list[str] | None = None) -> int:
-    """``python -m hpcagent_bench`` (the cluster launcher's path, ``run_cluster.sh`` / ``job_step.sh``): the same
+    """``python -m hpcagent_bench`` (the cluster launcher's path, ``run_cluster.sh`` / ``launch/step_entry.py``): the same
     guard as the console script, so ``python -m`` cannot bypass it."""
     return _guarded(sys.argv[1:] if argv is None else argv)

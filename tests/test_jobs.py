@@ -19,6 +19,7 @@ from hpcagent_bench import config, flags, paths
 from hpcagent_bench.cluster import jobs, systems
 from hpcagent_bench.frameworks import dace_framework
 from hpcagent_bench.harness import grade_under, judge_scheduler, native_slot, prepare
+from hpcagent_bench.launch import helper_jobs
 
 REPO = paths.ROOT
 
@@ -335,17 +336,12 @@ JOB_SCRIPTS = REPO / "hpcagent_bench" / "cluster"
 
 
 @pytest.mark.parametrize("action", sorted(action.name for action in jobs.ACTIONS))
-def test_a_job_script_parses_and_runs_its_action_under_srun(action: str) -> None:
+def test_a_job_script_parses_and_runs_its_helper(action: str) -> None:
     path = JOB_SCRIPTS / f"{action}.sbatch"
     text = path.read_text(encoding="utf-8")
     assert subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True, check=False).returncode == 0
-    # Directly under srun, one srun step per shard through job_step.sh, or job_step's own verb array.
-    assert (
-        f"hpcagent_bench job {path.stem}" in text
-        or f"run_job_shards {path.stem}" in text
-        or (f"(job {path.stem} " in text and "job_step " in text)
-    )
-    assert "srun" in text or "job_step.sh" in text
+    assert f"-m hpcagent_bench.launch helper {action} " in text
+    assert action in helper_jobs.HELPERS
     # grade-under and services floor only the soft limit so a judge-core setup can raise its own.
     assert re.search(r"^ulimit (-S )?-c 0\b", text, re.MULTILINE), path
     assert os.access(path, os.R_OK)
@@ -354,23 +350,15 @@ def test_a_job_script_parses_and_runs_its_action_under_srun(action: str) -> None
 def run_optimizer_sbatch(
     tmp_path: pathlib.Path, cpus: str | None, output: tuple[str, ...] = ("--output", "out.jsonl")
 ) -> subprocess.CompletedProcess[str]:
-    """``optimizer.sbatch noop --kernels gemm --output out.jsonl`` under a pass-through ``srun``, with an interpreter
-    that prints the arguments and the launch limits the agent verb checks instead of grading."""
+    """``optimizer.sbatch noop --kernels gemm --output out.jsonl`` under an ``srun`` that prints its arguments."""
     stubs = tmp_path / "bin"
     stubs.mkdir()
-    (stubs / "srun").write_text('#!/usr/bin/env bash\nwhile [[ "$1" == --* ]]; do shift; done\nexec "$@"\n')
-    (stubs / "python").write_text(
-        '#!/usr/bin/env bash\necho "argv $*"\necho "stack $(ulimit -S -s) $(ulimit -H -s)"\n'
-        'echo "threads ${OMP_THREAD_LIMIT}"\n'
-    )
-    for stub in stubs.iterdir():
-        stub.chmod(0o755)
+    (stubs / "srun").write_text('#!/usr/bin/env bash\necho "$*"\n')
+    (stubs / "srun").chmod(0o755)
     environ = {
         **os.environ,
         "PATH": f"{stubs}:{os.environ['PATH']}",
         "HPCAGENT_BENCH_REPO": str(REPO),
-        "HPCAGENT_BENCH_PYTHON": str(stubs / "python"),
-        # The batch shell's interpreter (helpers/scripts/host_python.sh): this one, not whatever the launch named.
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
         "SLURM_JOB_ID": "1",
     }
@@ -383,16 +371,15 @@ def run_optimizer_sbatch(
     return subprocess.run(command, cwd=tmp_path, env=environ, capture_output=True, text=True, check=False)
 
 
-def test_the_optimizer_sample_runs_the_agent_verb_under_the_launch_environment(tmp_path: pathlib.Path) -> None:
-    """The agent verb, unlike ``job``, does not relaunch itself: the step must raise the stack to its hard limit and
-    set the thread limit, and a relative ``--output`` survives a container step's other workdir."""
+def test_the_optimizer_sample_runs_the_agent_verb_through_the_step_entry(tmp_path: pathlib.Path) -> None:
+    """The agent verb, unlike ``job``, does not relaunch itself: the step entry raises its stack and sets its thread
+    limit (tests/test_job_step.py), and a relative ``--output`` survives a container step's other workdir."""
     done = run_optimizer_sbatch(tmp_path, "4")
     assert done.returncode == 0, done.stderr
-    lines = dict(line.split(" ", 1) for line in done.stdout.splitlines())
-    assert lines["argv"] == f"-m hpcagent_bench agent noop --kernels gemm --output {tmp_path / 'out.jsonl'}"
-    soft, hard = lines["stack"].split()
-    assert soft == hard
-    assert int(lines["threads"]) >= 1
+    step = done.stdout.splitlines()[-1]
+    verb = f"-- agent noop --kernels gemm --output {tmp_path / 'out.jsonl'}"
+    assert step.endswith(f"{sys.executable} -m hpcagent_bench.launch.step_entry {verb}")
+    assert "--cpus-per-task=4" in step.split()
 
 
 def test_a_systems_file_time_stays_the_text_sbatch_reads(tmp_path: pathlib.Path) -> None:
