@@ -224,6 +224,11 @@ ADDED: dict[int, tuple[str, ...]] = {
     ),
     42: ("ALTER TABLE episodes ADD COLUMN throttled_seconds REAL",),
     43: ("ALTER TABLE grades ADD COLUMN key_id TEXT NOT NULL DEFAULT ''",),
+    44: tuple(
+        f"ALTER TABLE episodes ADD COLUMN {spent}_{component}_tokens INTEGER"
+        for spent in ("crashed", "void")
+        for component in ("fresh_input", "cached_input", "output")
+    ),
 }
 #: The tables each version dropped, by the version. No code ever wrote them, so an upgrade drops one only when it is
 #: empty and refuses the file otherwise (:func:`drop_retired`); a read and a merge of an older file pass it over.

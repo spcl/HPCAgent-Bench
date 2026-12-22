@@ -17,6 +17,7 @@ import warnings
 from collections.abc import Collection, Sequence
 from typing import NamedTuple
 
+import numpy as np
 import pandas as pd
 
 from hpcagent_bench import config, config_codes, study_tags, tags
@@ -814,9 +815,12 @@ def episode_usage(observations: pd.DataFrame) -> pd.DataFrame:
     # a frame of judge calls alone has no task row to cost (population_answers.episode_tokens refuses it)
     tasks = bool((observations.row_kind == RowKind.EPISODE.text).any())
     slots = population_answers.slot_tokens(observations if tasks else observations.iloc[:0], ("setup", "kernel"))
-    spent = slots.groupby("setup").agg(tokens=("tokens", "sum"), tokens_void=(population_answers.VOID_COLUMN, "sum"))
-    totals = totals.join(spent)
-    totals["tokens_void"] = totals.tokens_void.fillna(0.0)
+    spent = slots.groupby("setup").agg(
+        tokens=("tokens", "sum"), tokens_void=(population_answers.VOID_COLUMN, population_answers.known_total)
+    )
+    totals = totals.join(spent.tokens)
+    # a setup with no costed slot lost nothing that is known; void tokens the card cannot price stay NaN
+    totals["tokens_void"] = spent.tokens_void.reindex(totals.index, fill_value=0.0)
     everything = totals.tokens + totals.tokens_void
     totals["share_tokens_void"] = totals.tokens_void / everything.where(everything > 0)
     return totals.drop(columns="tokens")
@@ -880,7 +884,7 @@ def setup_rows(
                 "attempts_per_episode": float(used.attempts_per_episode) if used is not None else math.nan,
                 "relaunched_episodes": int(used.relaunched_episodes) if used is not None else 0,
                 "share_relaunched": float(used.share_relaunched) if used is not None else math.nan,
-                "tokens_void": int(used.tokens_void) if used is not None else 0,
+                "tokens_void": float(np.round(used.tokens_void)) if used is not None else 0.0,
                 "share_tokens_void": float(used.share_tokens_void) if used is not None else math.nan,
                 "submissions": len(mine),
                 "episodes": len(episodes[episodes.setup == setup]),
