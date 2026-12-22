@@ -18,7 +18,17 @@ from matplotlib.typing import LineStyleType
 
 from hpcagent_bench import packets, study_tags
 from hpcagent_bench.stats import cost as cost_models
-from hpcagent_bench.stats import distribution, palette, population, population_answers, rate_row, rules, style, summary
+from hpcagent_bench.stats import (
+    distribution,
+    palette,
+    population,
+    population_answers,
+    rate_row,
+    rules,
+    style,
+    summary,
+    theme,
+)
 from hpcagent_bench.stats.figures.efficacy.reduce import (
     COST_SIG_MARK,
     EMPTY_POINT,
@@ -58,7 +68,6 @@ __all__ = [
     "CATEGORY_TICK_PT",
     "CHAR_EM",
     "CONTROL_MARKER",
-    "DEFAULT_CONFIG",
     "DOT_ROW_HEIGHT_IN",
     "EXTRA_MARKERS",
     "FEW_KERNELS_NOTE",
@@ -78,7 +87,6 @@ __all__ = [
     "PAIRED_COLUMNS",
     "PANEL_LETTERS",
     "PANEL_NAME_GID",
-    "PAPER_CONFIG",
     "PER_COLUMN_TREATMENTS",
     "RELATIVE_LABELS",
     "SERVED_SPEEDUP_LABEL",
@@ -119,6 +127,7 @@ __all__ = [
     "cost_axis_label",
     "cost_card_name",
     "cost_row_label",
+    "default_config",
     "delivery_markers",
     "delivery_order",
     "difference_factor",
@@ -155,6 +164,7 @@ __all__ = [
     "panel_name_wrap",
     "panel_rows",
     "panel_tag",
+    "paper_config",
     "parse_differences",
     "pending_rows",
     "per_column_rows",
@@ -190,7 +200,7 @@ class FigureConfig:
     ``config`` (the row width stays the caller's)."""
 
     #: Every type size (ticks, labels, titles, annotations, key): one of :mod:`~hpcagent_bench.stats.style`'s scales.
-    type_: style.TypeScale = style.AUTHOR_SCALE
+    type_: style.TypeScale = dataclasses.field(default_factory=lambda: style.type_scale("author"))
     #: Where a mark sits (:class:`~hpcagent_bench.stats.distribution.ComparisonMode`); relative prints the
     #: control's own level in a baseline band: speedup as a geomean of paired ratios, tokens as a ratio of means.
     comparison: distribution.ComparisonMode = distribution.ComparisonMode.ABSOLUTE
@@ -276,31 +286,34 @@ class FigureConfig:
     compact_key: bool = False
 
 
-#: The default a caller draws with unless it hands a replacement in: a figure AUTHORED large and
-#: reproduced at roughly half its width (:data:`~hpcagent_bench.stats.style.AUTHOR_SCALE`).
-DEFAULT_CONFIG = FigureConfig()
+def default_config() -> FigureConfig:
+    """The config a caller draws with unless it hands a replacement in: a figure AUTHORED large and
+    reproduced at roughly half its width (``plotting.type.author``)."""
+    return FigureConfig()
 
-#: For a figure drawn at the size it is PRINTED at (a paper's text width, scale 1.0): type at
-#: :data:`~hpcagent_bench.stats.style.PRINT_SCALE`, marks and rules thinner.
-PAPER_CONFIG = dataclasses.replace(
-    DEFAULT_CONFIG,
-    type_=style.PRINT_SCALE,
-    legend_ncol=5,
-    key_notes=False,
-    compact_key=True,
-    category_scale=0.95,
-    legend_min_scale=1.0,
-    category_min_scale=style.PRINT_MIN_PT / style.PRINT_SCALE.tick_pt,
-    legend_marker_pt=5.5,
-    legend_marker_scale=1.0,
-    mark_size=13.3,
-    label_offset_pt=6.0,
-    symbol_offset_pt=3.0,
-    interval_width=0.9,
-    interval_cap_pt=1.5,
-    grid_width=0.5,
-    spine_width=0.5,
-)
+
+def paper_config() -> FigureConfig:
+    """For a figure drawn at the size it is PRINTED at (a paper's text width, scale 1.0): type at
+    ``plotting.type.print``, marks and rules thinner."""
+    type_ = style.type_scale("print")
+    return dataclasses.replace(
+        default_config(),
+        type_=type_,
+        legend_ncol=5,
+        key_notes=False,
+        compact_key=True,
+        legend_min_scale=1.0,
+        category_min_scale=theme.tier("print").min_pt / type_.tick_pt,
+        legend_marker_pt=5.5,
+        legend_marker_scale=1.0,
+        mark_size=13.3,
+        label_offset_pt=6.0,
+        symbol_offset_pt=3.0,
+        interval_width=0.9,
+        interval_cap_pt=1.5,
+        grid_width=0.5,
+        spine_width=0.5,
+    )
 
 
 def retyped(config: FigureConfig, **sizes: float) -> FigureConfig:
@@ -322,6 +335,7 @@ PAIRED_COLUMNS: tuple[str, ...] = (
     "delivered",
     "control_solved",
     "treated_solved",
+    "infra_ended",
 )
 
 
@@ -331,7 +345,9 @@ def paired_kernels(
     card: cost_models.CostModel | None = None,
 ) -> pd.DataFrame:
     """One row per kernel BOTH sides cover on speedup (tokens NaN where either side lacks a task total), so the
-    speedup leg matches the paired-setups test population; ``delivered`` only when both sides verified an answer.
+    speedup leg matches the paired-setups test population; ``delivered`` only when both sides verified an answer;
+    ``infra_ended`` when infrastructure ended either side's run, which leaves the kernel out of the cost ratio and its
+    test (:func:`population_answers.infrastructure_ended`).
     Tokens are priced with ``card`` (idempotent)."""
     card = card or cost_models.resolve()
     control, treated = cost_models.priced(control, card), cost_models.priced(treated, card)
@@ -342,6 +358,7 @@ def paired_kernels(
     kernels = control_answers.index.intersection(treated_answers.index)
     if len(kernels) == 0:
         return pd.DataFrame(columns=PAIRED_COLUMNS)
+    ended = sorted({slot[1] for side in (control, treated) for slot in population_answers.infrastructure_ended(side)})
     frame = pd.DataFrame(
         {
             "control_speedup": control_answers.loc[kernels, "speedup"].astype(float),
@@ -366,6 +383,7 @@ def paired_kernels(
             ),
             "control_solved": control_answers.loc[kernels, population_answers.SOLVED_COLUMN].astype(bool),
             "treated_solved": treated_answers.loc[kernels, population_answers.SOLVED_COLUMN].astype(bool),
+            "infra_ended": kernels.isin(ended),
         },
         index=kernels,
     )
@@ -385,13 +403,13 @@ def reduce_pair(
     card: cost_models.CostModel | None = None,
 ) -> Series | None:
     """``(control, treated)`` as a :class:`Series` (``x`` over every paired kernel, ``y`` over those with both token
-    totals, counted in ``token_kernels``); ``None`` when either set is empty."""
+    totals that infrastructure did not end, counted in ``token_kernels``); ``None`` when either set is empty."""
     paired = paired_kernels(control, treated, card)
     if paired.empty:
         return None
     score_ratio = (paired.treated_speedup / paired.control_speedup).to_numpy(dtype=float)
     cost_ratio = (paired.treated_tokens / paired.control_tokens).to_numpy(dtype=float)
-    priced = np.isfinite(cost_ratio) & (cost_ratio > 0.0)
+    priced = np.isfinite(cost_ratio) & (cost_ratio > 0.0) & ~paired.infra_ended.to_numpy(dtype=bool)
     timed = speedup_mask(paired, over)
     if not priced.any() or not timed.any():
         return None
@@ -656,7 +674,8 @@ def relative_point(
     """The treated setup's CHANGE over its own control, both in ``log2(ratio)``: ``x`` the geomean of the paired
     per-kernel speedup ratios, ``y`` the ratio of the arithmetic means of their token spend (SC15: costs summarize
     with the arithmetic mean), each with its 95% bootstrap interval; ``solved``/``served`` the treated setup's.
-    The same kernels as :func:`setup_points`. None when the pair shares no usable kernel."""
+    The same kernels as :func:`setup_points`, less those infrastructure ended in ``y``. None when the pair shares no
+    usable kernel."""
     pair = reduce_pair(control, treated, over, card)
     points = setup_points(control, treated, over, card)
     if pair is None or points is None:
@@ -1316,9 +1335,10 @@ def first_per_label(handles: Sequence[Line2D]) -> list[Line2D]:
 MIN_COLUMN_CATEGORIES: int = 2
 
 
-def dot_row_widths(columns: Sequence[DotColumn], config: FigureConfig = DEFAULT_CONFIG) -> list[float]:
+def dot_row_widths(columns: Sequence[DotColumn], config: FigureConfig | None = None) -> list[float]:
     """Each column's share of the row's width: its own category count, floored at
     :data:`MIN_COLUMN_CATEGORIES`."""
+    config = default_config() if config is None else config
     widths = [float(max(len(column.rows), MIN_COLUMN_CATEGORIES)) for column in columns]
     if widths:
         widest = widths.index(max(widths))

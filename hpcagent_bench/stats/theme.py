@@ -21,14 +21,20 @@ __all__ = [
     "double_column_width",
     "dpi",
     "families",
+    "figure_title_pt",
     "fonts_dir",
     "formats",
+    "iclr_text_width",
+    "iclr_wrap_width",
+    "min_figure_title_pt",
     "min_interval_samples",
     "min_repetitions",
     "output_dir",
     "output_path",
+    "placed_rtol",
     "plotting",
     "preview_dir",
+    "print_body_height",
     "results_path",
     "single_column_width",
     "statistics",
@@ -170,3 +176,33 @@ def min_interval_samples() -> int:
 def min_repetitions() -> int:
     """Fewest runs a designed repeat must hold before its intervals are reported."""
     return statistics().min_repetitions
+
+
+def iclr_text_width() -> float:
+    """The ICLR text width, in inches, from ``plotting.widths``."""
+    return plotting().widths.iclr_text_in
+
+
+def iclr_wrap_width() -> float:
+    """The body width of an ICLR wrapfigure, in inches, from ``plotting.widths``."""
+    return plotting().widths.iclr_wrap_in
+
+
+def print_body_height() -> float:
+    """The body height of a print-size figure with its axis chrome, in inches."""
+    return plotting().widths.print_body_height_in
+
+
+def placed_rtol() -> float:
+    """Allowed drift between a saved figure's width and its placed width."""
+    return plotting().widths.placed_rtol
+
+
+def figure_title_pt() -> float:
+    """The size of a whole-figure title, in points."""
+    return plotting().type.figure_title_pt
+
+
+def min_figure_title_pt() -> float:
+    """The floor a whole-figure title shrinks to, in points."""
+    return plotting().type.min_figure_title_pt

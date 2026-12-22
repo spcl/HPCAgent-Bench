@@ -13,24 +13,33 @@ launch_record_status=0
 # The checkout and its experiments/ (setup configs, generated .env.<setup>, problems files and .rendered/
 # snapshots). An agent step runs a copy from its launch directory, where HPCAGENT_BENCH_REPO is exported.
 REPO_DIR="${HPCAGENT_BENCH_REPO:-$(cd -- "${SCRIPT_DIR}/../.." && pwd)}"
-. "${REPO_DIR}/helpers/scripts/site_dir.sh"
-# One replica-stride validator for staging, the batch shell and serve-only.sbatch.
-# shellcheck source=setup_nodes.sh
-. "${SCRIPT_DIR}/setup_nodes.sh"
-EXPERIMENTS_DIR="${HPCAGENT_BENCH_EXPERIMENTS_DIR}"
+# The batch shell alone sources helpers and derives the site: an agent or serving container mounts no checkout and
+# has no hpcagent_bench package. A role step takes the results from its environment (srun --export=ALL).
+if (( $# == 0 )); then
+    . "${REPO_DIR}/helpers/scripts/site_dir.sh"
+    # One replica-stride validator for staging, the batch shell and serve-only.sbatch.
+    # shellcheck source=setup_nodes.sh
+    . "${SCRIPT_DIR}/setup_nodes.sh"
+fi
+EXPERIMENTS_DIR="${HPCAGENT_BENCH_EXPERIMENTS_DIR:?site_dir.sh exports it in the batch shell}"
 ENV_FILE="${CLUSTER_ENV_FILE:-${EXPERIMENTS_DIR}/.env}"
 
 # No core dumps: core_pattern `core_%h_%p` lands in CWD, and Slurm propagates this to steps.
-# The one soft floor comes from the site_env.sh that site_dir.sh sources above; a judge-core setup
-# can raise its own afterwards, but bare `ulimit -c 0` here would destroy the hard limit it needs.
+# Soft only: a judge-core setup can raise its own afterwards, and `ulimit -c 0` would destroy the hard limit it needs.
+ulimit -S -c 0
 
 # OpenMP runtimes read these once at load (numpy's OpenBLAS is OpenMP), so set them before Python starts.
 # Stack: input-sized stack VLAs (CPF drop-ins, DaCe builds) segfault under the 8 MiB default.
-# flags.openmp_launch_env() is the one source of both values; a role step re-derives them from the
-# cores it owns because srun --export=ALL would otherwise hand it the batch shell's whole-node value.
+# flags.openmp_launch_env() is the source of both values. A role step keeps the batch shell's stack size, a config
+# value, and limits its threads to the logical CPUs it owns itself, not to the batch shell's.
 ulimit -s "$(ulimit -H -s)" || true
-if (( $# )); then unset OMP_THREAD_LIMIT OMP_STACKSIZE; fi
-openmp_launch_env "${HPCAGENT_BENCH_HOST_PYTHON:-${HPCAGENT_BENCH_IMAGE_PYTHON:-python3}}" || exit 2
+if (( $# == 0 )); then
+    openmp_launch_env "${HPCAGENT_BENCH_HOST_PYTHON:-python3}" || exit 2
+else
+    : "${OMP_STACKSIZE:?the batch shell exports it}"
+    OMP_THREAD_LIMIT="$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)"
+    export OMP_THREAD_LIMIT
+fi
 
 # Every role re-enters this script in its container with HPCAGENT_BENCH_IMAGE_PYTHON; the batch shell
 # runs HPCAGENT_BENCH_HOST_PYTHON.
@@ -84,8 +93,8 @@ JUDGE_NODES="${JUDGE_NODES:?JUDGE_NODES unset: env_spec/protocol.yaml sets it; s
 # INFERENCE_NODES / INFERENCE_REPLICAS consecutive nodes.
 INFERENCE_MODE="${INFERENCE_MODE:-pp}"
 INFERENCE_REPLICAS="${INFERENCE_REPLICAS:-1}"
-if ! validate_replica_stride "${INFERENCE_NODES}" "${INFERENCE_REPLICAS}" "${INFERENCE_MODE}"; then
-    exit 2
+if (( $# == 0 )); then
+    validate_replica_stride "${INFERENCE_NODES}" "${INFERENCE_REPLICAS}" "${INFERENCE_MODE}" || exit 2
 fi
 GPUS_PER_NODE="${GPUS_PER_NODE:?GPUS_PER_NODE unset: submit.sh pins resources.gpus_per_node (\$HPCAGENT_BENCH_JOB_GPUS_PER_NODE)}"
 # Whole-node physical cores (SMT excluded); languages.py::grading_ncores divides by the slot count itself.

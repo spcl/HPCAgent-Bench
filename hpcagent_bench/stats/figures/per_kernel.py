@@ -21,11 +21,10 @@ import numpy as np
 import pandas as pd
 
 from hpcagent_bench import study_tags
-from hpcagent_bench.stats import distribution, population, population_answers, summary
+from hpcagent_bench.stats import distribution, population, population_answers, summary, theme
 from hpcagent_bench.stats import style as plotstyle
 
 __all__ = [
-    "AUTHOR_TYPE",
     "BOX_LINE_WIDTH",
     "BOX_STEP_SHARE",
     "BOX_WIDTH",
@@ -66,6 +65,7 @@ __all__ = [
     "Run",
     "Series",
     "SummaryReducer",
+    "author_type",
     "bootstrap_point",
     "box_cells",
     "box_width",
@@ -127,15 +127,18 @@ PANEL_HEIGHT_IN: float = 1.8
 PRINT_PANEL_HEIGHT_IN: float = 1.12
 
 
-#: Authoring scale: type cut to about half, kernel names and key at half tick size, print weights.
-AUTHOR_TYPE: plotstyle.TypeScale = dataclasses.replace(
-    plotstyle.AUTHOR_SCALE,
-    tick_pt=plotstyle.AUTHOR_SCALE.tick_pt * 0.55,
-    label_pt=plotstyle.AUTHOR_SCALE.label_pt * 0.72,
-    legend_pt=plotstyle.AUTHOR_SCALE.tick_pt * 0.5,
-    annotation_pt=plotstyle.AUTHOR_SCALE.tick_pt * 0.5,
-    line_width=plotstyle.PRINT_SCALE.line_width,
-)
+def author_type() -> plotstyle.TypeScale:
+    """Authoring scale: type cut to about half, kernel names and key at half tick size, print weights."""
+    author = plotstyle.type_scale("author")
+    return dataclasses.replace(
+        author,
+        tick_pt=author.tick_pt * 0.55,
+        label_pt=author.label_pt * 0.72,
+        legend_pt=author.tick_pt * 0.5,
+        annotation_pt=author.tick_pt * 0.5,
+        line_width=plotstyle.type_scale("print").line_width,
+    )
+
 
 #: How far the kernel names may shrink below their starting ``annotation_pt`` to fit the column pitch.
 MIN_NAME_SCALE: float = 0.6
@@ -144,7 +147,7 @@ MIN_NAME_SCALE: float = 0.6
 def min_text_pt(type_: plotstyle.TypeScale, size: float) -> float:
     """The smallest a fitted text of ``size`` may get: the shared print floor at print size,
     :data:`MIN_NAME_SCALE` of it at authoring size."""
-    return plotstyle.PRINT_MIN_PT if type_ == plotstyle.PRINT_SCALE else size * MIN_NAME_SCALE
+    return theme.tier("print").min_pt if type_ == plotstyle.type_scale("print") else size * MIN_NAME_SCALE
 
 
 #: Line weights in points beside the scale's own ``line_width``.
@@ -350,11 +353,12 @@ def token_limits(cells: Sequence[KernelCell]) -> tuple[float, float]:
 def style_speedup_axis(
     ax: matplotlib.axes.Axes,
     cells: Sequence[KernelCell],
-    tick_pt: float = AUTHOR_TYPE.tick_pt,
+    tick_pt: float | None = None,
     reference_color: str = plotstyle.REFERENCE,
 ) -> None:
     """Powers of two, read back as ratios, over limits pinned just past them, with a major grid and
     the shared minor ruling on the value axis and nothing on the kernel axis."""
+    tick_pt = author_type().tick_pt if tick_pt is None else tick_pt
     ax.set_yscale("log", base=2)
     ticks = speedup_yticks(cells)
     ax.set_yticks(ticks)
@@ -367,10 +371,9 @@ def style_speedup_axis(
     ax.set_axisbelow(True)
 
 
-def style_token_axis(
-    ax: matplotlib.axes.Axes, cells: Sequence[KernelCell], tick_pt: float = AUTHOR_TYPE.tick_pt
-) -> None:
+def style_token_axis(ax: matplotlib.axes.Axes, cells: Sequence[KernelCell], tick_pt: float | None = None) -> None:
     """A log10 value axis over the plotted values (:func:`token_limits`), majors at 1-2-5."""
+    tick_pt = author_type().tick_pt if tick_pt is None else tick_pt
     ax.set_yscale("log")
     ax.set_ylim(*token_limits(cells))
     plotstyle.value_axis(ax, "y", log_base=plotstyle.LOG_BASE)
@@ -434,10 +437,11 @@ FLAGGED_MARK_PT: float = 5.0
 
 
 def draw_flagged(
-    ax: matplotlib.axes.Axes, x: float, value: float, color: str, annotation_pt: float = AUTHOR_TYPE.annotation_pt
+    ax: matplotlib.axes.Axes, x: float, value: float, color: str, annotation_pt: float | None = None
 ) -> None:
     """A disowned answer at the value it claimed: a filled cross carrying a ``*`` so it is never
     read as an unanswered kernel's plain cross."""
+    annotation_pt = author_type().annotation_pt if annotation_pt is None else annotation_pt
     ax.plot(
         [x], [value], marker=FLAGGED_MARKER, markersize=FLAGGED_MARK_PT, markeredgewidth=FLAGGED_EDGE_WIDTH,
         color=color, linestyle="none", zorder=4,
@@ -471,10 +475,11 @@ def draw_ci(
     log2_space: bool,
     offset: float = 0.0,
     size: float = MARK_PT**2,
-    type_: plotstyle.TypeScale = AUTHOR_TYPE,
+    type_: plotstyle.TypeScale | None = None,
 ) -> None:
     """``one``'s cells over the kernels of ``x_of``: each measured cell a point with its interval
     (:func:`cell_point`), each other cell the mark its status calls for (:func:`draw_status`)."""
+    type_ = author_type() if type_ is None else type_
     for cell in one.cells:
         if cell.kernel not in x_of:
             continue
@@ -519,12 +524,13 @@ def draw_box(
     one: Series,
     x_of: Mapping[str, int],
     size: float = MARK_PT**2,
-    type_: plotstyle.TypeScale = AUTHOR_TYPE,
+    type_: plotstyle.TypeScale | None = None,
     offset: float = 0.0,
     width: float = BOX_WIDTH,
 ) -> None:
     """A real box for a kernel with :data:`MIN_EPISODES_FOR_SPREAD`+ episodes, a point otherwise, at
     ``offset`` from its column; a cell with runs also gets every run on top (:func:`draw_runs`)."""
+    type_ = author_type() if type_ is None else type_
     boxed: list[KernelCell] = []
     for cell in one.cells:
         if cell.kernel not in x_of:
@@ -728,7 +734,7 @@ def style_panel(
     kernels: Sequence[str],
     summary_column: bool,
     label_ticks: bool,
-    type_: plotstyle.TypeScale = AUTHOR_TYPE,
+    type_: plotstyle.TypeScale | None = None,
     slots: int = 0,
     tick_label: Callable[[str], str] = kernel_tick_label,
     summary_tick: bool = False,
@@ -736,6 +742,7 @@ def style_panel(
     """Every piece of ``ax``'s chrome and none of its data, sized from the cells, drawn before any mark so
     :func:`fit_canvas` can measure it. ``slots`` reserves summary slots; ``summary_tick`` names the summary column
     with a shared x tick (only when every panel reports the same statistic)."""
+    type_ = author_type() if type_ is None else type_
     n = len(kernels)
     slots = slots or len(metric.series)
     ax.set_xlim(-0.6, summary_slot_x(n, slots - 1) + 0.6 if summary_column else n - 0.4)
@@ -786,11 +793,12 @@ def draw_marks(
     summary_column: bool,
     size: float,
     span: float = DODGE_SPAN,
-    type_: plotstyle.TypeScale = AUTHOR_TYPE,
+    type_: plotstyle.TypeScale | None = None,
     summary_values: bool = True,
 ) -> None:
     """Every series' cells over ``kernels``, spread by :func:`dodge_offsets`, plus each series'
     summary in its own slot, sized no smaller than the kernel marks."""
+    type_ = author_type() if type_ is None else type_
     x_of = {kernel: i for i, kernel in enumerate(kernels)}
     width = box_width(len(metric.series), span)
     for one, offset in zip(metric.series, dodge_offsets(len(metric.series), span), strict=True):
@@ -860,7 +868,7 @@ def figure_panels(
     fig, grid = plt.subplots(
         len(metrics), 1, sharex=True, figsize=(width, len(metrics) * panel_height_in), squeeze=False
     )
-    fig.set_dpi(plotstyle.SAVE_DPI)  # measure at the dpi save() writes
+    fig.set_dpi(theme.dpi())  # measure at the dpi save() writes
     axes = [row[0] for row in grid]
     slots = max(len(metric.series) for metric in metrics)
     summary_tick = len({metric.summary_label for metric in metrics}) == 1
@@ -880,12 +888,17 @@ def size_defaults(
     authored size otherwise, each overridden by the caller's own ``panel_height_in``/``tick_label``."""
     if width_in is None:
         return (
-            AUTHOR_TYPE,
-            plotstyle.DOUBLE_COLUMN_WIDTH,
+            author_type(),
+            theme.double_column_width(),
             panel_height_in or PANEL_HEIGHT_IN,
             tick_label or kernel_tick_label,
         )
-    return plotstyle.PRINT_SCALE, width_in, panel_height_in or PRINT_PANEL_HEIGHT_IN, tick_label or compact_tick_label
+    return (
+        plotstyle.type_scale("print"),
+        width_in,
+        panel_height_in or PRINT_PANEL_HEIGHT_IN,
+        tick_label or compact_tick_label,
+    )
 
 
 def split_in_two(text: str) -> str:
@@ -902,11 +915,12 @@ def fit_ylabels(
     fig: matplotlib.figure.Figure,
     axes: Sequence[matplotlib.axes.Axes],
     panel_height_in: float,
-    type_: plotstyle.TypeScale = AUTHOR_TYPE,
+    type_: plotstyle.TypeScale | None = None,
 ) -> None:
     """Keep every Y label within its own panel's height: broken onto two lines, then stepped down
     to its floor (:func:`min_text_pt`). A label still too tall at the floor is logged; the caller
     has to shorten it."""
+    type_ = author_type() if type_ is None else type_
     renderer = plotstyle.renderer_of(fig)
     for ax in axes:
         label = ax.yaxis.label

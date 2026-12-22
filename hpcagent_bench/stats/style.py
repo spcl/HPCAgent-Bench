@@ -34,23 +34,15 @@ from hpcagent_bench.stats.palette import marker_style
 from hpcagent_bench.study_tags import Marker
 
 __all__ = [
-    "ACM_COLUMN_WIDTH_IN",
-    "ACM_TEXT_WIDTH_IN",
-    "ANNOTATION_PT",
-    "AUTHOR_SCALE",
     "CLEAR_GID",
     "CLEAR_PAD_PT",
     "COMPACT_KEY",
     "CONNECTOR_Z",
     "COUNT_DIVISIONS",
     "CROSS_SCALE",
-    "DOUBLE_COLUMN_WIDTH",
     "FAINT",
     "FILL_Z",
-    "ICLR_TEXT_WIDTH_IN",
-    "ICLR_WRAP_WIDTH_IN",
     "INK",
-    "LABEL_PT",
     "LOG",
     "LOG_BASE",
     "LOG_NUMTICKS",
@@ -60,7 +52,6 @@ __all__ = [
     "MINOR_RULE",
     "MINOR_TICK_LENGTH",
     "MINOR_TICK_WIDTH",
-    "MIN_TITLE_PT",
     "MUTED",
     "NOT_DELIVERED_LABEL",
     "OCTAVE_SUBS",
@@ -70,24 +61,13 @@ __all__ = [
     "PENDING_MARKER",
     "PENDING_SCALE",
     "PLACED_SIDE_PAD_IN",
-    "PLACED_WIDTH_RTOL",
     "POINTS_PER_INCH",
-    "PRINT_BODY_HEIGHT_IN",
-    "PRINT_LABEL_PT",
-    "PRINT_LEGEND_PT",
-    "PRINT_MIN_PT",
-    "PRINT_SCALE",
-    "PRINT_TICK_PT",
     "REFERENCE",
     "RULE",
-    "SAVE_DPI",
-    "SUBTITLE_PT",
     "SVG_HASH_SALT",
-    "TICK_PT",
     "TITLE_ACRONYMS",
     "TITLE_BAND_IN",
     "TITLE_GAP_IN",
-    "TITLE_PT",
     "TITLE_TOP_IN",
     "UNDATED",
     "VALUE_LOG_NUMTICKS",
@@ -121,6 +101,7 @@ __all__ = [
     "pending_mark",
     "placed_box",
     "point_mark",
+    "print_range",
     "print_type_violations",
     "ratio_label",
     "ratio_minor_candidates",
@@ -139,6 +120,7 @@ __all__ = [
     "tight_bbox",
     "title",
     "token_minor_values",
+    "type_scale",
     "value_axis",
 ]
 
@@ -238,50 +220,11 @@ def title_case(text: str) -> str:
     return " ".join(words)
 
 
-#: Type scale, in points, sized for print: a paper reproduces a figure at about half width, so
-#: 13pt ticks reach the page around 6.5pt.
-TITLE_PT: float = 20.0
-#: Floor for the shrink in :func:`title`.
-MIN_TITLE_PT: float = 8.0
-SUBTITLE_PT: float = 13.0
-LABEL_PT: float = 16.0
-TICK_PT: float = 14.0
-ANNOTATION_PT: float = 13.0
-
-#: Type sizes at placed width (scale 1.0): ticks/category names at PRINT_TICK_PT, axis/panel
-#: labels at PRINT_LABEL_PT, legends at PRINT_LEGEND_PT.
-PRINT_TICK_PT: float = 7.0
-PRINT_LABEL_PT: float = 8.0
-PRINT_LEGEND_PT: float = 6.0
-#: Floor for shrinking print text to fit; below it, change the layout instead.
-PRINT_MIN_PT: float = 5.5
-
-#: Default dpi for :func:`save`. Text measurement should set the figure to this dpi first: FreeType
-#: hints differently at matplotlib's default 100 dpi.
-SAVE_DPI: float = 200.0
-
-#: Full text width of a double-column A4 page, in inches.
-DOUBLE_COLUMN_WIDTH: float = 7.0
-
-#: Per-paper page width budgets, in inches, so a figure drops in at scale 1.0 instead of being
-#: rescaled by ``\includegraphics`` (ICLR: iclr2027_conference.sty; ACM: acmart.cls sigconf).
-ICLR_TEXT_WIDTH_IN: float = 5.5
-ACM_COLUMN_WIDTH_IN: float = 3.33
-ACM_TEXT_WIDTH_IN: float = 7.0
-
-#: A wrapfigure's body width/height including axis chrome; shared so wrap figures share one box.
-ICLR_WRAP_WIDTH_IN: float = 0.45 * ICLR_TEXT_WIDTH_IN
-PRINT_BODY_HEIGHT_IN: float = 1.9
-
-#: Allowed drift between a saved paper figure's width and its placed width.
-PLACED_WIDTH_RTOL: float = 0.01
-
-
 @dataclasses.dataclass(frozen=True, slots=True)
 class TypeScale:
     """One figure's type sizes (points) and the mark and line weights that go with them.
 
-    :data:`AUTHOR_SCALE` is for a figure meant to be shrunk; :data:`PRINT_SCALE` for one drawn at
+    :func:`type_scale` ``("author")`` is for a figure meant to be shrunk; ``("print")`` for one drawn at
     its placed width. A figure module picks one and never mixes them.
     """
 
@@ -294,8 +237,19 @@ class TypeScale:
     marker_size: float
 
 
-AUTHOR_SCALE = TypeScale(TICK_PT, LABEL_PT, SUBTITLE_PT, TICK_PT, ANNOTATION_PT, 1.6, 6.0)
-PRINT_SCALE = TypeScale(PRINT_TICK_PT, PRINT_LABEL_PT, PRINT_LABEL_PT, PRINT_LEGEND_PT, PRINT_TICK_PT, 1.0, 4.0)
+def type_scale(family: str) -> TypeScale:
+    """The type scale of figure family or tier ``family`` (``"print"``, ``"author"``), resolved from
+    ``plotting.type`` at call time. Annotations take the tier's tick size."""
+    tier = theme.tier(family)
+    return TypeScale(
+        tick_pt=tier.tick_pt,
+        label_pt=tier.label_pt,
+        title_pt=tier.title_pt,
+        legend_pt=tier.legend_pt,
+        annotation_pt=tier.tick_pt,
+        line_width=tier.line_width,
+        marker_size=tier.marker_size,
+    )
 
 
 def text_sizes(fig: Figure) -> list[tuple[str, float]]:
@@ -308,8 +262,15 @@ def text_sizes(fig: Figure) -> list[tuple[str, float]]:
 
 
 def print_type_violations(fig: Figure) -> list[tuple[str, float]]:
-    """The texts of ``fig`` outside the print range [:data:`PRINT_MIN_PT`, :data:`PRINT_LABEL_PT`]."""
-    return [(text, size) for text, size in text_sizes(fig) if not PRINT_MIN_PT - 1e-6 <= size <= PRINT_LABEL_PT + 1e-6]
+    """The texts of ``fig`` outside the print range [``min_pt``, ``title_pt``] of ``plotting.type.print``."""
+    low, high = print_range()
+    return [(text, size) for text, size in text_sizes(fig) if not low - 1e-6 <= size <= high + 1e-6]
+
+
+def print_range() -> tuple[float, float]:
+    """``(smallest, largest)`` point size a print-size figure may draw."""
+    tier = theme.tier("print")
+    return tier.min_pt, tier.title_pt
 
 
 #: Font directories already registered with matplotlib's global font manager. Registration is process-wide, so
@@ -403,15 +364,16 @@ TITLE_GAP_IN: float = 0.30
 TITLE_BAND_IN: float = TITLE_TOP_IN + TITLE_GAP_IN
 
 
-def title(fig: Figure, text: str, size_pt: float = TITLE_PT) -> float:
-    """Centred title at ``size_pt``; returns the top of the plot area for ``tight_layout(rect=...)``."""
+def title(fig: Figure, text: str, size_pt: float | None = None) -> float:
+    """Centred title at ``size_pt`` (``plotting.type.figure_title_pt`` when None); returns the top of the plot area for ``tight_layout(rect=...)``."""
     width, height = (float(value) for value in fig.get_size_inches())
     # Work in inches, then convert: a figure fraction is a different gap at every figure height.
     top = 1.0 - (TITLE_TOP_IN / height)
+    size_pt = theme.figure_title_pt() if size_pt is None else size_pt
     artist = fig.text(0.5, top, text, fontsize=size_pt, color=INK, ha="center", va="top")  # pyright: ignore[reportUnknownMemberType]
     # A title wider than the canvas is clipped at both ends: shrink it to fit.
     size = size_pt
-    while size > min(MIN_TITLE_PT, size_pt):
+    while size > min(theme.min_figure_title_pt(), size_pt):
         box = artist.get_window_extent(renderer_of(fig)).transformed(fig.dpi_scale_trans.inverted())
         if box.width <= width:
             break
@@ -458,7 +420,7 @@ def legend_below(
             bbox_to_anchor=((left + right) / 2.0, y),
             ncol=columns,
             frameon=False,
-            fontsize=fontsize if fontsize > 0.0 else LABEL_PT,
+            fontsize=fontsize if fontsize > 0.0 else theme.tier("author").label_pt,
             markerscale=markerscale,
             handletextpad=0.5,
             columnspacing=columnspacing,
@@ -783,15 +745,15 @@ def placed_box(fig: Figure, width_in: float) -> Bbox:
     """The saved box of a paper figure placed at ``width_in`` (the ink's height, the canvas's width); refuses another
     canvas width, ink outside it, and off-scale text (:func:`print_type_violations`)."""
     width = float(fig.get_size_inches()[0])
-    if abs(width - width_in) > PLACED_WIDTH_RTOL * width_in:
+    if abs(width - width_in) > theme.placed_rtol() * width_in:
         raise ValueError(f"figure is {width:.3f}in wide, placed at {width_in:.3f}in")
     ink = fig.get_tightbbox(renderer_of(fig))
-    slack = PLACED_WIDTH_RTOL * width_in
+    slack = theme.placed_rtol() * width_in
     if ink.x0 < -slack or ink.x1 > width + slack:
         raise ValueError(f"ink spans {ink.x0:.3f}..{ink.x1:.3f}in, outside the {width:.3f}in canvas")
     wrong = print_type_violations(fig)
     if wrong:
-        raise ValueError(f"text outside {PRINT_MIN_PT:g}-{PRINT_LABEL_PT:g}pt: {wrong[:6]}")
+        raise ValueError(f"text outside {print_range()[0]:g}-{print_range()[1]:g}pt: {wrong[:6]}")
     return Bbox.from_extents(0.0, ink.y0, width, ink.y1)
 
 
@@ -819,7 +781,7 @@ def save(
     settle_clear_labels(fig)
     wrong = print_type_violations(fig) if print_size else []
     if wrong:
-        raise ValueError(f"text outside {PRINT_MIN_PT:g}-{PRINT_LABEL_PT:g}pt: {wrong[:6]}")
+        raise ValueError(f"text outside {print_range()[0]:g}-{print_range()[1]:g}pt: {wrong[:6]}")
     box = placed_box(fig, width_in) if width_in > 0.0 else fig.bbox_inches if fixed else "tight"
     with plt.rc_context({"svg.hashsalt": SVG_HASH_SALT}):
         for suffix in suffixes:

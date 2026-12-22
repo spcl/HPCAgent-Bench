@@ -21,7 +21,7 @@ from matplotlib.figure import Figure
 
 from hpcagent_bench import config as bench_config
 from hpcagent_bench.results import studies
-from hpcagent_bench.stats import cost, limits, palette, population, score_rule, significance, summary
+from hpcagent_bench.stats import cost, limits, palette, population, score_rule, significance, summary, theme
 from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.commands import efficacy as efficacy_command
 from hpcagent_bench.stats.figures.efficacy import Measure
@@ -197,6 +197,36 @@ def test_an_effect_every_setup_shows_still_survives_the_correction() -> None:
     frame = plot.points(before, after)
     assert (frame.score_verdict == Finding.SIGNIFICANT.text).all()
     assert (frame.score_p_adjusted < 0.05).all()
+
+
+def test_a_setup_without_a_speedup_pair_keeps_its_cost_test_in_the_family() -> None:
+    """A model whose treated setup solved nothing has no speedup ratio and still a cost ratio: its cost test stays
+    in the table and in the family every other cost test is corrected over."""
+    before, after = observations(DECISIVE, winner=None)
+    lost = (after.model == "qwen38") & (after.language == "c") & (after.row_kind == "submission")
+    after.loc[lost, ["speedup", "grade_final_status"]] = [0.0, "unsolved"]
+    frame = plot.points(before, after)
+    row = frame[(frame.model == "qwen38") & (frame.language == "c")].iloc[0]
+    assert math.isnan(row.score)
+    assert row.cost_verdict == Finding.SIGNIFICANT.text
+    assert plot.efficacy_reduce.family_sizes(frame) == (5, 6)
+    assert not (frame.score.isna() & frame.cost.isna()).any()
+
+
+def test_a_kernel_infrastructure_ended_is_in_neither_the_drawn_cost_ratio_nor_its_p() -> None:
+    """The treated run of kernel 0 ended ``relaunch_limit`` after 5 tokens: an outage's leftover, so the drawn ratio
+    is the one its p value tests, over the other kernels."""
+    frame = one_setup_raw(off_tokens=1000.0, on_tokens=500.0).assign(episode_cause="agent")
+    outage = frame.skills & (frame.kernel == frame.kernel.iloc[0]) & (frame.row_kind == "episode")
+    frame.loc[outage, "episode_cause"] = "relaunch_limit"
+    frame.loc[outage, ["tokens", "tokens_fresh_input"]] = 5.0
+    control, treated = efficacy_reduce.skill_halves(frame)
+    series = efficacy_layout.reduce_pair(control, treated)
+    assert series is not None
+    paid = treated.loc[(treated.row_kind == "episode") & (treated.episode_cause == "agent"), "tokens"]
+    assert series.token_kernels == KERNELS - 1
+    assert series.y == pytest.approx(float(paid.mean()) / 1000.0)
+    assert series.kernels == KERNELS
 
 
 def test_the_family_the_marks_are_corrected_over_is_every_test_the_figure_could_mark() -> None:
@@ -461,13 +491,13 @@ def y_axis_left_margin(low: float, high: float) -> float:
     from matplotlib.ticker import FuncFormatter
 
     fig, ax = plt.subplots(figsize=(3.6, 3.6))
-    fig.set_dpi(plotstyle.SAVE_DPI)
+    fig.set_dpi(theme.dpi())
     ax.set_yscale("log", base=2.0)
     ax.set_ylim(low, high)
     plotstyle.value_axis(ax, "y", log_base=2.0)
     ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: plotstyle.ratio_tick_label(value)))
-    ax.set_ylabel("Token-Cost Ratio, Treated / Control", fontsize=plotstyle.LABEL_PT * 0.68)
-    ax.tick_params(axis="both", labelsize=plotstyle.TICK_PT * 0.6)
+    ax.set_ylabel("Token-Cost Ratio, Treated / Control", fontsize=plotstyle.type_scale("author").label_pt * 0.68)
+    ax.tick_params(axis="both", labelsize=plotstyle.type_scale("author").tick_pt * 0.6)
     return efficacy_draw.required_left_margin(fig, ax)
 
 
@@ -763,7 +793,7 @@ def test_a_measure_row_border_never_opens_an_empty_tick_step(measure: Measure) -
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots()
-    efficacy_draw.draw_measure_row(ax, [arrow_row()], measure, "^", {}, efficacy_layout.PAPER_CONFIG)
+    efficacy_draw.draw_measure_row(ax, [arrow_row()], measure, "^", {}, efficacy_layout.paper_config())
     low, high = ax.get_ylim()
     data_low, data_high = ax.dataLim.y0, ax.dataLim.y1
     ticks = sorted(ax.get_yticks())
@@ -781,7 +811,7 @@ def test_a_measure_row_border_never_opens_an_empty_tick_step(measure: Measure) -
 def test_a_panel_name_never_folds_onto_a_third_line(name: str) -> None:
     """A third line comes out of the panel. The width is SEARCHED because the first line carries the tag as well as
     its first word ("(c) Repository"), which no per-word rule predicts."""
-    lines = efficacy_layout.PAPER_CONFIG.max_name_lines
+    lines = efficacy_layout.paper_config().max_name_lines
     folded = efficacy_layout.wrapped_label(name, efficacy_layout.name_line_width(name, 11, lines))
     assert folded.count("\n") + 1 <= lines, folded
 
@@ -1047,7 +1077,7 @@ def test_the_success_row_draws_its_marks_and_no_interval() -> None:
     to 7 read as seven solved."""
     fig, ax = plt.subplots()
     row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", setup(1.0, 2.0, 7, 10), setup(1.0, 2.0, 10, 10))
-    efficacy_draw.draw_success_row(ax, [row], "^", efficacy_layout.PAPER_CONFIG, "Solved Rate")
+    efficacy_draw.draw_success_row(ax, [row], "^", efficacy_layout.paper_config(), "Solved Rate")
     marks = [collection for collection in ax.collections if isinstance(collection, PathCollection)]
     assert marks
     assert not [collection for collection in ax.collections if isinstance(collection, LineCollection)]
@@ -1070,7 +1100,7 @@ def test_a_success_mark_sits_at_the_solved_rate(
     fig, ax = plt.subplots()
     control, treated = (setup(1.0, 2.0, count, served) for count in solved)
     row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", control, treated)
-    efficacy_draw.draw_success_row(ax, [row], "^", efficacy_layout.PAPER_CONFIG, "Solved Rate")
+    efficacy_draw.draw_success_row(ax, [row], "^", efficacy_layout.paper_config(), "Solved Rate")
     marks = [collection for collection in ax.collections if isinstance(collection, PathCollection)]
     drawn = sorted({(float(x), float(y)) for mark in marks for x, y in mark.get_offsets()})
     assert [value for point in drawn for value in point] == pytest.approx([value for point in want for value in point])
@@ -1098,7 +1128,7 @@ def test_a_key_too_tall_for_its_band_grows_the_canvas_instead_of_covering_the_na
     was drawn over the category names."""
     kept: list[Figure] = []
     monkeypatch.setattr(plotstyle, "save", lambda fig, stem, fixed=False, **options: kept.append(fig) or stem)
-    config = dataclasses.replace(efficacy_layout.PAPER_CONFIG, legend_chrome_in=0.05, legend_min_scale=1.0)
+    config = dataclasses.replace(efficacy_layout.paper_config(), legend_chrome_in=0.05, legend_min_scale=1.0)
     control, treated = solved_and_failed_pair()
     panel = ("Blind", "no-score", plot.points(control, treated), pd.concat([control, treated]))
     efficacy_draw.figure_dot_row([panel], tmp_path / "dots.pdf", config=config)
@@ -1124,7 +1154,7 @@ def test_a_success_row_nobody_was_served_is_not_a_singular_axis() -> None:
     fig, ax = plt.subplots()
     unserved = setup(1.0, 2.0, solved=0, served=0)
     row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", unserved, unserved)
-    efficacy_draw.draw_success_row(ax, [row], "^", efficacy_layout.PAPER_CONFIG, "")
+    efficacy_draw.draw_success_row(ax, [row], "^", efficacy_layout.paper_config(), "")
     low, high = ax.get_ylim()
     assert low < 0.0 < high
 
@@ -1164,7 +1194,7 @@ def test_the_success_row_runs_to_100_percent_and_carries_no_x_ticks() -> None:
 
     fig, ax = plt.subplots()
     row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", setup(1.0, 2.0, 2, 8), setup(1.0, 2.0, 8, 8))
-    efficacy_draw.draw_success_row(ax, [row], "^", efficacy_layout.PAPER_CONFIG, "Solved Rate")
+    efficacy_draw.draw_success_row(ax, [row], "^", efficacy_layout.paper_config(), "Solved Rate")
     fig.canvas.draw()
     assert list(ax.get_yticks()) == [0.0, 0.25, 0.5, 0.75, 1.0]  # the one rate row's shared ticks
     assert [label.get_text() for label in ax.get_yticklabels()] == ["0%", "25%", "50%", "75%", "100%"]
@@ -1181,7 +1211,7 @@ def test_the_success_row_runs_to_100_percent_and_carries_no_x_ticks() -> None:
         pytest.param(("HIP", "OpenMP Offloading", "Triton") * 3, 1.6, True, id="crowded-alternate"),
         pytest.param(("C",), 1.6, False, id="sparse-stay"),
         # Three "Fortran" placeholders two columns apart share the staggered second line and touched.
-        pytest.param(("C", "Fortran") * 3, 1.3, None, id="touching-step-down"),
+        pytest.param(("C", "Fortran") * 3, 1.1, None, id="touching-step-down"),
     ],
 )
 def test_crowded_category_ticks_alternate_two_lines_and_sparse_ones_do_not(
@@ -1191,7 +1221,9 @@ def test_crowded_category_ticks_alternate_two_lines_and_sparse_ones_do_not(
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots(figsize=(width, 1.0))
-    config = efficacy_layout.PAPER_CONFIG
+    # The print tick size equals its floor, so a step-down needs headroom: give the tier a lower floor.
+    with bench_config.overridden("plotting.type.print.min_pt", 5.0):
+        config = efficacy_layout.paper_config()
     rows = [efficacy_layout.SetupRow("qwen38", leg, "#1f77b4", setup(1.0, 2.0), setup(1.0, 2.0)) for leg in legs]
     ax.set_xlim(-0.6, len(rows) - 0.4)
     efficacy_draw.draw_category_axis(ax, rows, config)
@@ -1228,7 +1260,7 @@ def test_a_per_column_panel_never_asks_the_registry_for_its_pseudo_intervention(
     kept: list[Figure] = []
     monkeypatch.setattr(plotstyle, "save", lambda fig, stem, fixed=False, **options: kept.append(fig) or stem)
     stub = ("Per Column", intervention, pd.DataFrame(), pd.DataFrame())
-    config = dataclasses.replace(efficacy_layout.PAPER_CONFIG, mark_pending=True)
+    config = dataclasses.replace(efficacy_layout.paper_config(), mark_pending=True)
     with caplog.at_level("WARNING", logger=palette.__name__):
         (column,) = efficacy_layout.dot_columns([stub], [], placeholders=[leg],
                                                  pending=["qwen38"])  # fmt: skip
@@ -1253,7 +1285,7 @@ def pending_dot_row(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, mar
     """A stub panel with two pending models, drawn and kept open."""
     kept: list[Figure] = []
     monkeypatch.setattr(plotstyle, "save", lambda fig, stem, fixed=False, **options: kept.append(fig) or stem)
-    config = dataclasses.replace(efficacy_layout.PAPER_CONFIG, mark_pending=mark)
+    config = dataclasses.replace(efficacy_layout.paper_config(), mark_pending=mark)
     stub = ("Scientific", "cpf-src", pd.DataFrame(), pd.DataFrame())
     efficacy_draw.figure_dot_row([stub], tmp_path / "dots.pdf", config=config, pending=["oss120b,qwen38pp"])
     return kept[0]
@@ -1314,7 +1346,7 @@ def test_intervals_reach_a_factor_four_past_the_outermost_marks(
 ) -> None:
     """A few-kernel interval down to 0.004x stretched the GPU panel over twenty octaves and its ticks read 0.00391x;
     the panel now spans its marks and a bounded reach."""
-    assert efficacy_layout.interval_bounds(marks, cost, efficacy_layout.PAPER_CONFIG) == pytest.approx(want)
+    assert efficacy_layout.interval_bounds(marks, cost, efficacy_layout.paper_config()) == pytest.approx(want)
 
 
 def test_an_interval_past_the_reach_is_cut_at_it_with_an_arrowhead() -> None:
@@ -1345,7 +1377,7 @@ def test_a_mark_from_fewer_than_six_kernels_draws_no_interval_and_does_not_stret
         fig, ax = plt.subplots()
         point = few_kernel_setup(2.0, kernels)
         row = efficacy_layout.SetupRow("qwen38", "OpenMP Offload", "#1f77b4", point, point)
-        efficacy_draw.draw_measure_row(ax, [row], Measure.SPEEDUP, "^", {}, config=efficacy_layout.PAPER_CONFIG)
+        efficacy_draw.draw_measure_row(ax, [row], Measure.SPEEDUP, "^", {}, config=efficacy_layout.paper_config())
         lines[kernels] = len(ax.lines)
         limits[kernels] = ax.get_ylim()
     assert lines[5] < lines[6], lines
@@ -1364,7 +1396,7 @@ def test_a_mark_from_fewer_than_six_kernels_draws_no_interval_and_does_not_stret
 def test_the_key_notes_a_missing_interval_only_when_a_few_kernel_mark_is_drawn(kernels: int, want: bool) -> None:
     point = few_kernel_setup(1.0, kernels)
     row = efficacy_layout.SetupRow("qwen38", "HIP", "#1f77b4", point, point)
-    assert efficacy_draw.few_kernel_marks([row], efficacy_layout.PAPER_CONFIG) is want
+    assert efficacy_draw.few_kernel_marks([row], efficacy_layout.paper_config()) is want
 
 
 def comparator_csv(speedups: dict[str, list[float | None]]) -> pd.DataFrame:
@@ -1405,7 +1437,7 @@ def comparator_dot_row(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) 
     control, treated = solved_and_failed_pair()
     panel = ("Blind", "no-score", plot.points(control, treated), pd.concat([control, treated]))
     pluto = efficacy_layout.Comparator("pluto", "", (2.0, 3.0, 4.0, 1.5, 2.5, 3.5), 10)
-    efficacy_draw.figure_dot_row([panel], tmp_path / "dots.pdf", row_width_in=plotstyle.ICLR_TEXT_WIDTH_IN,
+    efficacy_draw.figure_dot_row([panel], tmp_path / "dots.pdf", row_width_in=theme.iclr_text_width(),
                                     comparators=[[pluto]])  # fmt: skip
     return kept[0]
 
@@ -1435,7 +1467,7 @@ def test_a_comparator_is_drawn_on_the_speedup_and_solved_rows_and_never_on_cost(
 
 def test_the_paper_key_sets_five_columns(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Five columns, so the paper key takes two lines instead of three."""
-    assert efficacy_layout.PAPER_CONFIG.legend_ncol == 5
+    assert efficacy_layout.paper_config().legend_ncol == 5
     fig = comparator_dot_row(tmp_path, monkeypatch)
     renderer = fig.canvas.get_renderer()
     (legend,) = fig.legends

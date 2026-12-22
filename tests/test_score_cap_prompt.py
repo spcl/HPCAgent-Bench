@@ -22,7 +22,7 @@ STATED = {
 }
 #: What a capped setup must not be told anywhere beside the cap.
 NO_CAP_CLAIMS = ("are unlimited", "is unlimited", "as many times", "no cap", "every version")
-SCORING_MODES = tuple(mode for mode in submission_mode.SubmissionMode if mode.preview_served)
+SCORING_MODES = tuple(mode for mode in submission_mode.SubmissionMode if mode.allows(submission_mode.Capability.SCORE))
 
 
 def launched(run_config: RunFileWriter, cap: int, mode: str, overlays: list[str]) -> dict[str, str]:
@@ -61,7 +61,7 @@ def test_a_plugins_score_override_keeps_the_cap_sentence(
 
     assert entry.description == f"Build the kernel and score it. {STATED[3]}"
     assert entry.prompt == f"- `score` -- Build the kernel and score it. {STATED[3]}"
-    assert Setup.read(environ).preview_served
+    assert Setup.read(environ).mode.preview_served
 
 
 @pytest.mark.parametrize("cap", sorted(STATED))

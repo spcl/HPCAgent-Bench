@@ -5,14 +5,18 @@ copy, once; every reader accepts only the current schema and names the command w
 
 import contextlib
 import csv
+import json
 import pathlib
 import sqlite3
+import stat
 
 import pytest
 
 from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.harness import results_db, results_merge, results_rewrite, results_schema
+from hpcagent_bench.harness.artifacts import EPISODE_JSON, SCHEMA, WORKSPACE
 from hpcagent_bench.results import migrate
+from hpcagent_bench.support.zst import zst_tar
 from tests import results_seed
 
 LABEL = "setup.n0.p1.w1"
@@ -353,3 +357,49 @@ def test_an_out_directory_inside_an_input_is_refused(
     old_file(tree / "results.db", 30)
     assert migrate.main(["migrate", str(tree), "--out", str(tree / "out")]) == 1
     assert "fresh directory" in capsys.readouterr().err
+
+
+def test_two_inputs_that_would_write_one_file_are_refused_before_anything_is_written(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """# Reproducer: two jobs' ``results.db`` both went to ``<out>/results.db``, and the second replaced the first."""
+    sources = [tmp_path / job / "results.db" for job in ("jobA", "jobB")]
+    for source in sources:
+        source.parent.mkdir()
+        old_file(source, 30)
+    out = tmp_path / "out"
+
+    assert migrate.main(["migrate", str(sources[0]), str(sources[1]), "--out", str(out)]) == 1
+
+    error = capsys.readouterr().err
+    assert str(sources[0]) in error
+    assert str(sources[1]) in error
+    assert not out.exists()
+
+
+def test_a_sealed_schema_2_episode_folder_is_slimmed_into_a_writable_copy_and_stays_as_it_was(
+    tmp_path: pathlib.Path,
+) -> None:
+    """# Reproducer: ``copytree`` carried a sealed folder's read-only modes into the copy, and the slimming of the
+    copy raised PermissionError."""
+    episode = tmp_path / "episode"
+    episode.mkdir()
+    (tmp_path / "solution.c").write_text("int x;\n")
+    with zst_tar(episode / WORKSPACE, "w") as tar:
+        tar.add(tmp_path / "solution.c", "solution.c")
+    empty = {"folders": [], "harness": "claude", "record": None, "attempts": [], "files": {}, "members": {}}
+    (episode / EPISODE_JSON).write_text(
+        json.dumps({"schema": 2, "label": "s.n0.p0.w0", "setup": "s", "worker": "w0", **empty})
+    )
+    for path in (episode / WORKSPACE, episode / EPISODE_JSON):
+        path.chmod(0o444)
+    episode.chmod(0o555)
+    held = {path.name: (path.stat().st_mode, path.read_bytes()) for path in episode.iterdir()}
+    try:
+        migrate.migrate([episode], tmp_path / "out")
+
+        assert json.loads((tmp_path / "out" / "episode" / EPISODE_JSON).read_text())["schema"] == SCHEMA
+        assert {path.name: (path.stat().st_mode, path.read_bytes()) for path in episode.iterdir()} == held
+        assert stat.S_IMODE(episode.stat().st_mode) == 0o555
+    finally:
+        episode.chmod(0o755)

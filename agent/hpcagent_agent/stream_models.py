@@ -170,6 +170,8 @@ class ClaudeEvent(StreamBody):
     mcp_servers: list[McpStatus] | None = None
     #: The driver's ``thinking_tokens`` estimate.
     estimated_tokens_delta: Tokens = None
+    #: The attempt the driver's resume line starts (``driver_records.resume_marker``).
+    attempt: Tokens = None
     #: The closing ``result``.
     num_turns: Tokens = None
     duration_ms: Tokens = None

@@ -268,16 +268,18 @@ def test_a_schema_2_archive_is_refused_by_pack_and_slimmed_in_a_copy_by_migrate(
 
     (done,) = migrate.migrate([directory], tmp_path / "migrated")
     assert done.kind == "archive" and done.target is not None
-    assert members(done.target, "workspace.tar.zst") == WORKSPACE
-    manifest = json.loads((done.target / "episode.json").read_text())
+    assert done.target.name == "episode.json"
+    archive = done.target.parent
+    assert members(archive, "workspace.tar.zst") == WORKSPACE
+    manifest = json.loads(done.target.read_text())
     assert manifest["schema"] == 3
     assert manifest["omitted"] == {
         f"{FOLDER}/work/dump.bin": {"bytes": len(dump), "sha256": hashlib.sha256(dump).hexdigest()}
     }
     restored = tmp_path / "restored"
-    artifacts.unpack_episode(done.target, restored)
+    artifacts.unpack_episode(archive, restored)
     assert tree(restored) == digests(LOOSE | ARCHIVED)
-    assert migrate.migrate([done.target], tmp_path / "again")[0].sha256 == done.sha256
+    assert migrate.migrate([archive], tmp_path / "again")[0].sha256 == done.sha256
 
 
 def test_unpack_restores_the_episode_exactly_but_its_secrets(tmp_path: pathlib.Path) -> None:

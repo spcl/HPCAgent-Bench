@@ -182,6 +182,37 @@ def test_each_fused_setup_resolves_its_own_keys_and_nothing_of_another(
         assert "limits" not in tree and "warm_problems" not in tree["service"]
 
 
+def test_a_fused_setup_lays_its_own_submission_mode_and_auto_submit_over_the_job_run_file(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A study setup's overlay names both under their agent env names. The driver reads ``agent.auto_submit`` from
+    the setup's run file, so a value left out there would promote a score the study preset never submits. A setup that
+    names neither leaves the job's values standing."""
+    resolved = tmp_path / "setup.resolved"
+    resolved.write_text("AGENT_SUBMISSION_MODE=icml-preview-off\nAGENT_AUTO_SUBMIT=off\n", encoding="utf-8")
+    values = run_file.write_values(resolved, tmp_path / "setup.config.json")
+    assert json.loads(values.read_text(encoding="utf-8")) == {
+        "agent.auto_submit": "off",
+        "agent.submission_mode": "icml-preview-off",
+    }
+    resolved.write_text("SETUP=plain\n", encoding="utf-8")
+    values = run_file.write_values(resolved, tmp_path / "plain.config.json")
+    assert json.loads(values.read_text(encoding="utf-8")) == {}
+
+
+def test_a_config_key_line_decides_the_frozen_mode_where_the_launch_names_no_agent_env(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AGENT_SUBMISSION_MODE", raising=False)
+    monkeypatch.delenv("AGENT_AUTO_SUBMIT", raising=False)
+    resolved = tmp_path / "resolved"
+    resolved.write_text(
+        "HPCAGENT_BENCH_AGENT_SUBMISSION_MODE=blind\nHPCAGENT_BENCH_AGENT_AUTO_SUBMIT=off\n", encoding="utf-8"
+    )
+    values = frozen(run_file.freeze(resolved, tmp_path / "run.json"))
+    assert (values["agent.submission_mode"], values["agent.auto_submit"]) == ("blind", "off")
+
+
 def test_the_agent_run_file_holds_every_key_the_agent_side_names() -> None:
     """# Reproducer: an agent step's run file is cut to AGENT_KEYS; a key the agent package reads that is missing
     there raises RunFileError on a compute node. Every config key the package names (as a dotted literal, its shell

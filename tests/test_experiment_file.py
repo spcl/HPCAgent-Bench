@@ -847,3 +847,30 @@ def test_submit_sh_drops_every_generated_run_key() -> None:
     assert not (experiment.RUN_KEY_EXCEPTIONS & set(block.split()))
     for name in ("HPCAGENT_BENCH_JOB_MEM", "HPCAGENT_BENCH_HARDWARE", "HPCAGENT_BENCH_NICE", "AGENT_MEMORY_CAP_GB"):
         assert name in block
+
+
+@pytest.mark.parametrize(
+    "scheduler",
+    [
+        {"launch": "allocation", "fused": False},
+        {"launch": "waves", "fused": True},
+        {"launch": "waves", "joint": True},
+        {"launch": "allocation", "joint": True},
+        {"launch": "joint", "joint": False},
+    ],
+)
+def test_a_legacy_switch_that_contradicts_launch_is_refused(
+    tmp_path: pathlib.Path, scheduler: dict[str, object]
+) -> None:
+    """# Reproducer: ``fused: false`` beside ``launch: allocation`` was ignored without a word."""
+    legacy = next(key for key in scheduler if key != "launch")
+    assert f"{legacy}: {scheduler[legacy]} contradicts launch: {scheduler['launch']}" in run_err(
+        tmp_path, {"scheduler": scheduler}
+    )
+
+
+def test_the_template_writes_launch_alone(tmp_path: pathlib.Path) -> None:
+    """A template naming the legacy switches would contradict the first edit of its ``launch``."""
+    keys = yaml.safe_load(run_file.template())["scheduler"]
+    assert "launch" in keys
+    assert not {"fused", "joint"} & keys.keys()

@@ -506,13 +506,15 @@ def test_the_job_stops_its_agents_a_reserve_before_its_end(left_s: int, stopped:
 @pytest.mark.skipif(shutil.which("taskset") is None, reason="needs taskset to own one CPU")
 def test_a_role_step_derives_its_thread_limit_from_the_cores_it_owns() -> None:
     """srun --export=ALL hands a role step the batch shell's whole-node OMP_THREAD_LIMIT; a judge owning one core
-    must clamp at one, not at the node's 192. Both values come from flags.openmp_launch_env(), never a shell copy."""
+    must clamp at one, not at the node's 192. The batch shell takes both values from flags.openmp_launch_env() and a role
+    step inherits its OMP_STACKSIZE: an agent or serving container has no hpcagent_bench to derive them with."""
     block = lines_between(CLUSTER / "run_cluster.sh", "ulimit -s ", "# Every role re-enters")
     script = (
         f'. {quote(str(paths.ROOT / "helpers" / "scripts" / "site_env.sh"))}\n{block}\necho "${{OMP_THREAD_LIMIT}}"'
     )
     env = {
         "OMP_THREAD_LIMIT": "192",
+        "OMP_STACKSIZE": "512M",
         "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
     }
     role = bash(f"exec taskset -c 0 bash -c {quote(script)} script --judge-node", env=env)

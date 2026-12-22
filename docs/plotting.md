@@ -29,13 +29,13 @@ A figure that breaks one of these is wrong.
 5. **Missing value = hollow cross** at 1x (`population.NOT_DELIVERED`), its arms past the shape, named in the key
    and left out of every summary; `?` marks data not run yet (`--mark-pending`). A token cost over fewer kernels
    than were served (a task total still to come) is named in the key with its coverage.
-6. **Sizing.** Draw at the placed width (`style.ICLR_TEXT_WIDTH_IN`, `ACM_*`) on `style.PRINT_SCALE`: ticks 7 pt,
-   labels 8 pt, keys 6 pt, nothing below 5.5 pt. Save with `style.save(fig, stem, width_in=...)`;
+6. **Sizing.** Draw at the placed width (`theme.iclr_text_width()`, `theme.double_column_width()`) on `style.type_scale("print")`, whose sizes are
+   `plotting.type.print` (ticks, labels, keys, floor). Save with `style.save(fig, stem, width_in=...)`;
    the campaign workspace's `scripts/check_paper_figures.py <paper>` checks every figure is placed at scale 1.0.
 7. **One legend, below** (`style.legend_below`), naming the interval method, n and the undelivered cross.
 8. **Minor ticks** on log and log2 axes and the solved row (`style.minor_ticks`); a count over a fixed tag is a
    census with no interval.
-9. **Deliverable** = PDF, a PNG (`style.SAVE_DPI`, 200 dpi; `kernel-speedups` 150 dpi), the CSV behind every mark, and the exact command. A bad figure is shown
+9. **Deliverable** = PDF, a PNG (`plotting.output.dpi`, 200 dpi; `kernel-speedups` 150 dpi), the CSV behind every mark, and the exact command. A bad figure is shown
    and asked about, never silently redrawn.
 
 Names come from the registry (`study_tags.display_name`, `model_name`, `packet_name`, `framework_name`), Title

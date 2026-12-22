@@ -26,7 +26,7 @@ from typing import Annotated, Any, ClassVar, Literal, Union, get_args, get_origi
 
 import pydantic
 import yaml
-from hpcagent_agent import run_config, yaml_file
+from hpcagent_agent import run_config, submission_mode, yaml_file
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -57,6 +57,7 @@ __all__ = [
     "launch_value",
     "load",
     "main",
+    "protocol_values",
     "resolved_tree",
     "resolved_values",
     "shell_declarations",
@@ -90,6 +91,10 @@ def quote_walltime(value: object, info: ValidationInfo) -> object:
     return value
 
 
+#: The legacy switches one release accepts and maps to ``scheduler.launch``; the template leaves them out.
+LEGACY_LAUNCH_KEYS: tuple[str, ...] = ("fused", "joint")
+
+
 class Scheduler(Strict):
     """``scheduler``: the Slurm job shape the submitter resolves."""
 
@@ -118,8 +123,7 @@ class Scheduler(Strict):
     #: A wall-clock deadline the run must end by (``YYYY-MM-DD HH:MM``); empty: none.
     deadline: StrictStr = ""
     #: The one launch mode: waves (one job per setup), allocation (one launch_fused.sbatch job over every setup),
-    #: joint (fuse every setup into one setup, then submit that one job). Takes precedence over the legacy
-    #: ``fused``/``joint`` switches, which are accepted for one release and mapped to it.
+    #: joint (fuse every setup into one setup, then submit that one job).
     launch: Literal["waves", "allocation", "joint"] = "allocation"
     #: Deprecated for one release: use ``launch``. One fused job of every setup; false: one job per setup, in waves.
     fused: StrictBool = True
@@ -168,6 +172,17 @@ class Scheduler(Strict):
         if value and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value) or ".." in value):
             raise ValueError(f"must be a setup name (no separators or '..'), got {value!r}")
         return value
+
+    @model_validator(mode="after")
+    def legacy_switches_agree(self) -> "Scheduler":
+        """Refuse a legacy switch the file sets against the ``launch`` it sets."""
+        if "launch" not in self.model_fields_set:
+            return self
+        meant = {"waves": (False, False), "allocation": (True, False), "joint": (None, True)}[self.launch]
+        for key, given, value in zip(LEGACY_LAUNCH_KEYS, (self.fused, self.joint), meant, strict=True):
+            if key in self.model_fields_set and value is not None and given != value:
+                raise ValueError(f"{key}: {given} contradicts launch: {self.launch}: remove {key}")
+        return self
 
     @property
     def launch_mode(self) -> str:
@@ -253,6 +268,9 @@ class Run(Strict):
     #: The endpoint.json of a keyed server another job runs (serve-only.sbatch ACCESS=alps), which the agents call in
     #: place of a server of the setup's own; an absolute path. Empty: the setup serves its model or calls its service.
     endpoint_file: Annotated[StrictStr, Field(pattern=r"^(/.*)?$")] = ""
+    #: The study's assignment plan (results.assignments.AssignmentPlan), persisted before launch by ``hpcagent-bench
+    #: results assignments``; a relative path starts at the experiment file's folder. Empty: no plan.
+    assignments: StrictStr = ""
 
     @field_validator("languages", "packets", "harnesses", "temperatures")
     @classmethod
@@ -546,6 +564,8 @@ def section_text(model: type[Strict], values: Mapping[str, Any], indent: str) ->
     comments = field_comments(model)
     lines: list[str] = []
     for name, field in model.model_fields.items():
+        if model is Scheduler and name in LEGACY_LAUNCH_KEYS:
+            continue
         if name in comments:
             lines.append(f"{indent}# {comments[name]}")
         value = values[name]
@@ -652,20 +672,60 @@ def resolved_values(resolved: pathlib.Path) -> dict[str, object]:
     return values
 
 
+#: The two config keys a launch spells under their agent env names, which :func:`protocol_values` resolves.
+PROTOCOL_NAMES = {
+    "agent.submission_mode": submission_mode.KEY,
+    "agent.auto_submit": submission_mode.AUTO_SUBMIT_KEY,
+}
+
+
+def launch_lines(resolved: pathlib.Path) -> dict[str, str]:
+    """The ``KEY=value`` lines of ``resolved`` by name, a ``-KEY`` line as "" (unset); the last line of a key wins."""
+    lines: dict[str, str] = {}
+    for line in resolved.read_text(encoding="utf-8").splitlines():
+        name, sep, text = line.partition("=")
+        if line.startswith("-"):
+            lines[line[1:].strip()] = ""
+        elif sep:
+            lines[name] = text
+    return lines
+
+
+def protocol_values(resolved: pathlib.Path, environ: Mapping[str, str] = os.environ) -> dict[str, object]:
+    """``agent.submission_mode`` and ``agent.auto_submit`` as the launch resolves ``AGENT_SUBMISSION_MODE`` and
+    ``AGENT_AUTO_SUBMIT``: a ``KEY=value`` or ``-KEY`` line of ``resolved`` (a fused setup's overlay), else the
+    launching shell's ``environ``, else the config key where ``resolved`` sets it; unset is the agent's own default
+    (multi, best_scored)."""
+    lines = launch_lines(resolved)
+    keys = resolved_values(resolved)
+
+    def launched(dotted: str) -> str:
+        name = PROTOCOL_NAMES[dotted]
+        return (lines[name] if name in lines else environ.get(name, "")).strip() or str(keys.get(dotted, ""))
+
+    mode = submission_mode.current({submission_mode.KEY: launched("agent.submission_mode")})
+    auto_submit = launched("agent.auto_submit") or submission_mode.AUTO_SUBMIT_DEFAULT
+    return {"agent.submission_mode": mode.text, "agent.auto_submit": auto_submit}
+
+
 def freeze(resolved: pathlib.Path, out: pathlib.Path, base: pathlib.Path | None = None) -> pathlib.Path:
     """Freeze run file ``out`` from a resolved launch env (:func:`resolved_values`) over run file ``base`` (else
-    config.yaml). Returns ``out``."""
+    config.yaml), with the run's resolved submission mode and auto-submit (:func:`protocol_values`) for every job,
+    fused or not, the default included. Returns ``out``."""
     tree = resolved_tree(base) if base is not None else copy.deepcopy(yaml_defaults())
-    for dotted, value in resolved_values(resolved).items():
+    for dotted, value in {**resolved_values(resolved), **protocol_values(resolved)}.items():
         config.nest(tree, dotted, value)
     return write_run(out, tree)
 
 
 def write_values(resolved: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
-    """Freeze ``out`` (read-only): the keys a resolved launch env sets (:func:`resolved_values`) as one JSON object,
-    what a fused setup lays over the run file of the process that serves it. Returns ``out``."""
+    """Freeze ``out`` (read-only): the keys a resolved launch env sets (:func:`resolved_values`, and
+    :func:`protocol_values` where it names them) as one JSON object, what a fused setup lays over the run file of the
+    process that serves it. Returns ``out``."""
+    named = launch_lines(resolved)
+    protocol = {dotted: value for dotted, value in protocol_values(resolved).items() if PROTOCOL_NAMES[dotted] in named}
     return write_frozen_model(
-        out, run_config.SetupValues.model_validate(dict(sorted(resolved_values(resolved).items())))
+        out, run_config.SetupValues.model_validate(dict(sorted({**resolved_values(resolved), **protocol}.items())))
     )
 
 

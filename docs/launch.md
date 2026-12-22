@@ -176,8 +176,9 @@ joint:       joint: <N> setups (<names>) as <name>, <HH:MM:SS>
 ```
 
 For one release the old `scheduler.fused` and `scheduler.joint` switches are still accepted: `fused: false`
-maps to `waves`, `fused: true` with `joint: true` to `joint`, otherwise to `allocation`. The compile prints a
-one-line deprecation notice; new files should set only `scheduler.launch`.
+maps to `waves`, `joint: true` to `joint`, otherwise to `allocation`. The compile prints a
+one-line deprecation notice. A switch that contradicts a `launch` the file sets is refused. New files should set only
+`scheduler.launch`.
 
 `<out>/job.env` holds the lines every setup shares, `<out>/problems.jsonl` every setup's problems (numbered 1..N, each
 naming its `env_file` and `setup`), and `<out>/setups.json` each setup's overlay; `prepare_job.sh` splits them back

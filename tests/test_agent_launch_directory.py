@@ -251,3 +251,73 @@ def test_an_agent_step_gets_the_agent_keys_alone(tmp_path: pathlib.Path, run_con
     assert staged["agent"]["claude"]["model"] == "probe-model"
     assert "db_path" not in staged["record"] and "limits" not in staged
     assert (launch / ".env").read_text() == "SETUP=setup-c\n"
+
+
+def container_role(tmp_path: pathlib.Path, script_dir: pathlib.Path, role: str) -> tuple[list[str], str]:
+    """``script_dir``'s run_cluster.sh as a role step runs it in a container that mounts no checkout and has no
+    hpcagent_bench package: every image-python call it makes, one per line, and its stderr."""
+    calls = tmp_path / f"{role}-calls"
+    python = tmp_path / "image-python"
+    python.write_text(
+        f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >>{shlex.quote(str(calls))}\n[[ "$1" != - ]] || exit 9\n'
+    )
+    python.chmod(0o755)
+    gone = tmp_path / "not-mounted"
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "HPCAGENT_BENCH_REPO": str(gone),
+        "HPCAGENT_BENCH_HOST_PYTHON": str(gone / ".venv/bin/python"),
+        "HPCAGENT_BENCH_IMAGE_PYTHON": str(python),
+        "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(gone / "experiments"),
+        "CLUSTER_ENV_FILE": str(script_dir / ".env"),
+        "RUN_DIR": str(tmp_path / "run"),
+        "AGENT_LAUNCH_DIR": str(script_dir),
+        "OMP_STACKSIZE": "512M",
+        "OMP_THREAD_LIMIT": "100000",
+        "INFERENCE_NODES": "1",
+        "AGENT_NODES": "1",
+        "JUDGE_NODES": "1",
+        "GPUS_PER_NODE": "4",
+        "INFERENCE_CE_ENV": "serve",
+        "AMD_CE_ENV": "agent",
+        "JUDGE_CE_ENV": "judge",
+        "VLLM_BASE_URL": "http://nid001:8000/v1",
+        "JUDGE_BASE_URL": "http://nid002:8800",
+        "HPCAGENT_BENCH_JUDGE_URLS": "http://nid002:8800",
+        "VLLM_MODEL": "org/model",
+        "FAST_SCRATCH": str(tmp_path / "fast"),
+        "JIT_CACHE_ROOT": str(tmp_path / "jit"),
+    }
+    done = subprocess.run(
+        ["bash", str(script_dir / "run_cluster.sh"), role],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return calls.read_text().splitlines() if calls.is_file() else [], done.stderr
+
+
+def test_the_staged_agent_step_reaches_its_driver_without_the_checkout(tmp_path: pathlib.Path) -> None:
+    """Reproducer: run_cluster.sh sourced site_dir.sh, slurm_time.sh and setup_nodes.sh and derived the OpenMP
+    environment with the host interpreter in every role, so an agent container ended before its first line of work."""
+    launch, unused = staged_checkout(tmp_path)
+    calls, stderr = container_role(tmp_path, launch, "--agent-node")
+    assert calls, stderr
+    assert calls[-1] == "-m hpcagent_agent.driver.agent_driver", stderr
+
+
+def test_the_serving_step_reaches_its_model_snapshot_without_the_checkout(tmp_path: pathlib.Path) -> None:
+    """Reproducer: as above. A serving container mounts the cluster scripts' directory and nothing else of the
+    checkout; its Python resolves the model snapshot (the ``-`` script, which the stub ends with 9)."""
+    scripts = tmp_path / "cluster"
+    scripts.mkdir()
+    for path in CLUSTER_DIR.glob("*.sh"):
+        (scripts / path.name).write_bytes(path.read_bytes())
+        (scripts / path.name).chmod(0o755)
+    (scripts / "node_monitor.sh").write_text("#!/usr/bin/env bash\n")  # samples until the step is cancelled
+    calls, stderr = container_role(tmp_path, scripts, "--vllm-node")
+    assert calls, stderr
+    assert calls[-1] == "-", stderr

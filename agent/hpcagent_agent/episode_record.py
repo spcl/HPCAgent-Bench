@@ -10,6 +10,7 @@ from typing import Annotated
 import pydantic
 
 from hpcagent_agent.coded import Coded
+from hpcagent_agent.driver.capture import CaptureClosure
 
 __all__ = [
     "RETIRED_LIMIT_KEYS",
@@ -200,6 +201,13 @@ class EpisodeRecord(pydantic.BaseModel):
     #: What earlier attempts lost to infrastructure spent, never in the cost, and the final attempt's cause
     #: (``driver_records.AttemptCause``); None and '' on a record written before causes.
     tokens_effective_void: Count | None = None
+    #: The components of the crashed and the void tokens; None on a record written before them.
+    tokens_crashed_fresh_input: Count | None = None
+    tokens_crashed_cached_input: Count | None = None
+    tokens_crashed_output: Count | None = None
+    tokens_void_fresh_input: Count | None = None
+    tokens_void_cached_input: Count | None = None
+    tokens_void_output: Count | None = None
     cause: str = ""
     #: The requests in flight at the failures it resumed from (reported, never cost), the resumes and fresh
     #: relaunches infrastructure cost it, and the configured repair mode; None, None, None and '' on an older record.
@@ -225,6 +233,8 @@ class EpisodeRecord(pydantic.BaseModel):
     prompt_layers: tuple[str, ...] = ()
     #: What the agent could reach; None on a record written before these blocks existed.
     agent_network: NetworkRecord | None = None
+    #: What a study launch's captured candidates should hold (``driver.capture``); None for any other launch.
+    capture: CaptureClosure | None = None
     #: One base, or a list when the setup names several (``agent.knowledge`` as a list).
     knowledge: KnowledgeRecord | tuple[KnowledgeRecord, ...] | None = None
 

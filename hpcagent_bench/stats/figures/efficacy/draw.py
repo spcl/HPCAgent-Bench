@@ -18,14 +18,13 @@ from matplotlib.transforms import blended_transform_factory
 
 from hpcagent_bench import packets, study_tags
 from hpcagent_bench.stats import cost as cost_models
-from hpcagent_bench.stats import distribution, palette, population, rate_row, rules, style
+from hpcagent_bench.stats import distribution, palette, population, rate_row, rules, style, theme
 from hpcagent_bench.stats.figures.efficacy.layout import (
     BASELINE_BAND_FRACTION,
     BASELINE_BAND_TYPE,
     BASELINE_HEADROOM_FRACTION,
     CATEGORY_TICK_PT,
     CONTROL_MARKER,
-    DEFAULT_CONFIG,
     DOT_ROW_HEIGHT_IN,
     FEW_KERNELS_NOTE,
     MEASURE_LABELS,
@@ -35,7 +34,6 @@ from hpcagent_bench.stats.figures.efficacy.layout import (
     NAME_CLEARANCE_IN,
     NARROW_FIGURE_IN,
     PANEL_NAME_GID,
-    PAPER_CONFIG,
     PER_COLUMN_TREATMENTS,
     STAGGER_TICK_SHARE,
     SUCCESS_HEADROOM,
@@ -56,6 +54,7 @@ from hpcagent_bench.stats.figures.efficacy.layout import (
     column_treatment_name,
     column_x,
     comparator_short_name,
+    default_config,
     difference_factor,
     difference_middle,
     dot_columns,
@@ -77,6 +76,7 @@ from hpcagent_bench.stats.figures.efficacy.layout import (
     name_spans,
     near_ticks,
     panel_tag,
+    paper_config,
     parse_differences,
     placed_spans,
     relative_rows,
@@ -192,8 +192,9 @@ def significance_legend_marks(score_sig: bool, cost_sig: bool, *equivalent: bool
     ]
 
 
-def model_legend_marks(models: Sequence[str], config: FigureConfig = DEFAULT_CONFIG) -> list[Line2D]:
+def model_legend_marks(models: Sequence[str], config: FigureConfig | None = None) -> list[Line2D]:
     """One legend row per model: a neutral circle in the model's colour (the mark's shape is the packet's)."""
+    config = default_config() if config is None else config
     return [
         Line2D(
             [],
@@ -211,10 +212,11 @@ def model_legend_marks(models: Sequence[str], config: FigureConfig = DEFAULT_CON
 def control_legend_mark(
     control_over: Sequence[str],
     control_name: str = "",
-    config: FigureConfig = DEFAULT_CONFIG,
+    config: FigureConfig | None = None,
 ) -> Line2D:
     """The hollow control's one legend row; its text covers every treatment the FIGURE reads against this control
     (``control_over``), unless ``control_name`` overrides it."""
+    config = default_config() if config is None else config
     name = f"Baseline ({control_name or packets.control_label(list(control_over))})"
     if config.comparison is distribution.ComparisonMode.RELATIVE:
         # The control is the 1x line and, on the solved row, a dash: its key swatch is the dash.
@@ -242,8 +244,9 @@ def shape_legend_mark(shape: Marker, label: str, config: FigureConfig) -> Line2D
     )
 
 
-def packet_legend_mark(treatment: str, config: FigureConfig = DEFAULT_CONFIG) -> Line2D:
+def packet_legend_mark(treatment: str, config: FigureConfig | None = None) -> Line2D:
     """One packet's shape (:func:`shape_legend_mark`), named by the registry."""
+    config = default_config() if config is None else config
     return shape_legend_mark(
         treatment_marker(treatment), TREATMENT_NAMES.get(treatment, study_tags.packet_name(treatment)), config
     )
@@ -286,10 +289,11 @@ def place_key(
     return 0.0
 
 
-def legend_tail(symbols: Significance = NO_SIGNIFICANCE, config: FigureConfig = DEFAULT_CONFIG) -> list[Line2D]:
+def legend_tail(symbols: Significance = NO_SIGNIFICANCE, config: FigureConfig | None = None) -> list[Line2D]:
     """The rows every key ends on: the two interval notes, and one row per significance superscript
     the figure actually drew (``symbols``, from :func:`drawn_symbols`). Every one is FIXED TEXT
     (:func:`interval_note`, :func:`significance_legend_marks`)."""
+    config = default_config() if config is None else config
     handles = [
         Line2D([], [], linestyle="-", linewidth=1.3, color=style.MUTED, label=interval_note("Speedup")),
         Line2D(
@@ -378,7 +382,7 @@ def stagger_crowded_ticks(fig: Figure, axes: Sequence[Axes], config: FigureConfi
                 tick.set_pad(style.tick_pad(tick) + drop)
                 tick.tick1line.set_markersize(tick.tick1line.get_markersize() + STAGGER_TICK_SHARE * drop)
     # Two lines may still touch: the type then steps down, the same in every column.
-    style.shrink_crowded_ticks(fig, axes, name_pt, max(style.PRINT_MIN_PT, name_pt * config.category_min_scale))
+    style.shrink_crowded_ticks(fig, axes, name_pt, name_pt * config.category_min_scale)
 
 
 def draw_panel_subtitle(ax: Axes, index: int, name: str, config: FigureConfig, wrap: int, pad: float) -> None:
@@ -406,10 +410,11 @@ def draw_panel_letter(ax: Axes, index: int, config: FigureConfig) -> None:
 
 def draw_difference_arrow(
     ax: Axes, x: float, control_value: float, treated_value: float, colour: str, measure: Measure,
-    config: FigureConfig = DEFAULT_CONFIG, top: float = math.nan,
+    config: FigureConfig | None = None, top: float = math.nan,
 ) -> None:  # fmt: skip
     """A double-headed arrow spanning one comparison's two marks, labelled with the factor between them; the label
     starts above ``top`` and is settled clear at save time (:func:`~hpcagent_bench.stats.style.settle_clear_labels`)."""
+    config = default_config() if config is None else config
     if not (np.isfinite(control_value) and np.isfinite(treated_value)):
         return
     factor = difference_factor(control_value, treated_value, measure)
@@ -480,13 +485,14 @@ def draw_measure_row(
     measure: Measure,
     shape: Marker,
     significance: dict[tuple[str, str], Significance],
-    config: FigureConfig = DEFAULT_CONFIG,
+    config: FigureConfig | None = None,
     ylabel: str = "",
     reference_name: str = "",
     differences: frozenset[DifferenceKey] = frozenset(),
 ) -> None:
     """ONE measure over the shared categorical X: per category the no-packet setup HOLLOW and the packet setup
     FILLED, dodged apart, each with its 95% interval (the success row: :func:`draw_success_row`)."""
+    config = default_config() if config is None else config
     relative = config.comparison is distribution.ComparisonMode.RELATIVE
     # The token row is a count in absolute mode; in relative mode it is a change, on the speedup's own log2 axis.
     count = measure is Measure.COST and not relative
@@ -645,7 +651,7 @@ def draw_baseline_band(
         if text:
             ax.annotate(
                 text, xy=(x, 0.0), xycoords=("data", "axes fraction"), xytext=(0.0, 2.0), textcoords="offset points",
-                ha="center", va="bottom", fontsize=config.type_.legend_pt * BASELINE_BAND_TYPE, color=row.colour,
+                ha="center", va="bottom", fontsize=max(theme.tier("print").min_pt, config.type_.legend_pt * BASELINE_BAND_TYPE), color=row.colour,
                 zorder=style.MARK_Z,
             )  # fmt: skip
 
@@ -781,10 +787,11 @@ def dot_rows_legend(
     rows: Sequence[SetupRow],
     control_name: str,
     symbols: Significance,
-    config: FigureConfig = DEFAULT_CONFIG,
+    config: FigureConfig | None = None,
 ) -> list[Line2D]:
     """A dot-row figure's key: one swatch per colour the figure actually spent, the packet's own
     shape, the control's hollow :data:`CONTROL_MARKER`, and one row per superscript drawn."""
+    config = default_config() if config is None else config
     return [handle for group in dot_rows_key_groups(treatment, rows, control_name, symbols, config) for handle in group]
 
 
@@ -793,10 +800,11 @@ def dot_rows_key_groups(
     rows: Sequence[SetupRow],
     control_name: str,
     symbols: Significance,
-    config: FigureConfig = DEFAULT_CONFIG,
+    config: FigureConfig | None = None,
 ) -> list[list[Line2D]]:
     """:func:`dot_rows_legend` as its :func:`key_columns` groups: the models; the treatment and its baseline;
     the interval and band notes; the significance superscripts and alias footnotes."""
+    config = default_config() if config is None else config
     who = colour_legend_marks(rows, config)
     what = [packet_legend_mark(treatment, config), control_legend_mark([treatment], control_name, config)]
     return note_key_groups(who, what, rows, symbols, config)
@@ -812,9 +820,9 @@ def figure_setup_dots(
     treatment: str,
     out: pathlib.Path,
     control_name: str = "",
-    config: FigureConfig = DEFAULT_CONFIG,
+    config: FigureConfig | None = None,
     measures: Sequence[Measure] = MEASURES,
-    width_in: float = style.DOUBLE_COLUMN_WIDTH,
+    width_in: float | None = None,
     row_height_in: float = SETUP_DOTS_ROW_HEIGHT_IN,
     labels: dict[Measure, str] | None = None,
     reference_name: str = "",
@@ -824,6 +832,8 @@ def figure_setup_dots(
 ) -> pathlib.Path:
     """ONE comparison as stacked 1-D rows: one panel per measure (``measures`` picks and orders them, ``labels``
     overrides Y labels), one column per (LLM, delivery), two marks per column."""
+    config = default_config() if config is None else config
+    width_in = theme.double_column_width() if width_in is None else width_in
     import matplotlib.pyplot as plt
 
     style.apply()
@@ -848,7 +858,7 @@ def figure_setup_dots(
     category_band = text_band(config.type_.tick_pt, 2) + text_band(config.type_.label_pt)
     height = row_height_in * len(measures) + category_band + band * len(measures)
     fig, axes = plt.subplots(len(measures), 1, figsize=(width_in, height), squeeze=False, sharex=True)
-    fig.set_dpi(style.SAVE_DPI)  # measure the legend and the labels at the dpi save() writes
+    fig.set_dpi(theme.dpi())  # measure the legend and the labels at the dpi save() writes
     for index, (ax, measure) in enumerate(zip(axes[:, 0], measures, strict=True)):
         draw_panel_letter(ax, index, config)
         draw_measure_row(
@@ -881,7 +891,7 @@ def figure_setup_dots(
 
 def save_figure(fig: Figure, out: pathlib.Path, config: FigureConfig) -> pathlib.Path:
     """The figure's one save: the deterministic writer reads formats, dpi and previews from ``plotting.output``."""
-    return style.save(fig, out.with_suffix(""), fixed=True, print_size=config.type_ == PAPER_CONFIG.type_)
+    return style.save(fig, out.with_suffix(""), fixed=True, print_size=config.type_ == paper_config().type_)
 
 
 def treatment_legend_marks(drawn: Sequence[DotColumn], config: FigureConfig) -> list[Line2D]:
@@ -958,15 +968,17 @@ def comparator_legend_marks(rows: Sequence[SetupRow], config: FigureConfig) -> l
     ]
 
 
-def dot_row_legend(columns: Sequence[DotColumn], config: FigureConfig = DEFAULT_CONFIG) -> list[Line2D]:
+def dot_row_legend(columns: Sequence[DotColumn], config: FigureConfig | None = None) -> list[Line2D]:
     """One key for the whole row: every colour it spent, then each packet's own filled shape beside
     its control's hollow :data:`CONTROL_MARKER`."""
+    config = default_config() if config is None else config
     return [handle for group in dot_row_key_groups(columns, config) for handle in group]
 
 
-def dot_row_key_groups(columns: Sequence[DotColumn], config: FigureConfig = DEFAULT_CONFIG) -> list[list[Line2D]]:
+def dot_row_key_groups(columns: Sequence[DotColumn], config: FigureConfig | None = None) -> list[list[Line2D]]:
     """:func:`dot_row_legend` as its :func:`key_columns` groups: the models (and comparators); each packet's
     shape and the baseline; the interval, band and few-kernel notes; the significance superscripts."""
+    config = default_config() if config is None else config
     rows = [row for column in columns for row in column.rows]
     drawn = [column for column in columns if column.rows]
     # A packet drawn in two panels (a mixed panel's column and a one-packet panel) keeps one row.
@@ -1047,9 +1059,9 @@ def fit_legend(fig: Figure, groups: Sequence[Sequence[Line2D]], config: FigureCo
 def figure_dot_row(
     panels: Sequence[Panel],
     out: pathlib.Path,
-    config: FigureConfig = PAPER_CONFIG,
+    config: FigureConfig | None = None,
     measures: Sequence[Measure] = MEASURES,
-    row_width_in: float = style.ACM_TEXT_WIDTH_IN,
+    row_width_in: float | None = None,
     row_height_in: float = DOT_ROW_HEIGHT_IN,
     labels: dict[Measure, str] | None = None,
     references: Sequence[str] = (),
@@ -1063,6 +1075,8 @@ def figure_dot_row(
 ) -> pathlib.Path:
     """N comparisons as a GRID of stacked 1-D panels: one column per comparison (as wide as its categories), one ROW
     per measure; ``comparators[i]`` are drawn in column ``i`` (:func:`with_comparators`)."""
+    config = paper_config() if config is None else config
+    row_width_in = theme.double_column_width() if row_width_in is None else row_width_in
     style.apply()
     columns = dot_columns(
         panels, references, control_names, differences, placeholders, over, pending,
@@ -1137,7 +1151,7 @@ def spaced_grid(
     )  # fmt: skip
     for gap_ax in cells[:, 1::2].flat:
         gap_ax.remove()
-    fig.set_dpi(style.SAVE_DPI)
+    fig.set_dpi(theme.dpi())
     return fig, cells[:, ::2]
 
 
