@@ -45,7 +45,7 @@ ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 NOTE_BYTES = 64
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class QueuedLine:
     """One launcher line. ``argv`` is the command after ``--``, ``env_file`` the setup's env file otherwise."""
 
@@ -82,7 +82,7 @@ def parse_line(text: str) -> QueuedLine:
     return QueuedLine(name, int(words[1]), words[2], exports, argv, env_file)
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class Run:
     """One started line. ``popen`` is None when it could not be spawned, and ``spawn_status`` then says why."""
 
@@ -121,6 +121,35 @@ def complain(text: str) -> None:
 
 class Launcher:
     """One launch of an instances file over the job's nodes."""
+
+    __slots__ = (
+        "attempts",
+        "auto_free",
+        "batch_host",
+        "claims",
+        "config",
+        "dropped",
+        "ended",
+        "env",
+        "event_failed",
+        "events",
+        "failed",
+        "free",
+        "hold_nodes",
+        "idle_since",
+        "index",
+        "instances",
+        "job",
+        "logs",
+        "queue",
+        "runs",
+        "serve_count",
+        "state",
+        "taken",
+        "templates",
+        "total_nodes",
+        "warned_time_unknown",
+    )
 
     def __init__(self, instances: pathlib.Path) -> None:
         env = os.environ

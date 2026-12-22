@@ -57,7 +57,7 @@ class SiteError(RuntimeError):
     """The environment does not name what a root is derived from."""
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class Exports:
     """Assignments for the sourcing shell: ``exported`` reaches its children, ``local`` stays in the shell."""
 

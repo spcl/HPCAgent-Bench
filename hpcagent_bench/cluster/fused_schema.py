@@ -23,7 +23,7 @@ __all__ = [
 ]
 
 
-class EventKind(enum.StrEnum):
+class EventKind(enum.Enum):
     """The ``event`` field of every line of events.jsonl."""
 
     QUEUED = "queued"
@@ -35,7 +35,7 @@ class EventKind(enum.StrEnum):
     WARN = "warn"
 
 
-class DropReason(enum.StrEnum):
+class DropReason(enum.Enum):
     """The ``reason`` of a ``dropped`` event: a line that never started fails the job."""
 
     NO_POOL = "no-pool"
@@ -50,14 +50,14 @@ class DropReason(enum.StrEnum):
     CLAIM_EXHAUSTED = "claim-exhausted"
 
 
-class WarnReason(enum.StrEnum):
+class WarnReason(enum.Enum):
     """The ``reason`` of a ``warn`` event: the launcher could not read the job's state from ``source``."""
 
     TIME_UNKNOWN = "time-unknown"
     UNAVAILABLE = "unavailable"
 
 
-class LineKind(enum.StrEnum):
+class LineKind(enum.Enum):
     """The explicit ``kind`` of a launcher line (written by fused_plan / a hand-written instances file)."""
 
     SETUP = "setup"

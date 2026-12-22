@@ -50,7 +50,7 @@ def launch_rlimits() -> None:
     resource.setrlimit(resource.RLIMIT_STACK, (hard, hard))
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class First:
     """What ended :meth:`Supervisor.wait_any`: a child with its exit status, or a watch or signal (status None)."""
 
@@ -58,7 +58,7 @@ class First:
     status: int | None
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class Child:
     popen: subprocess.Popen[bytes]
     critical: bool
@@ -66,7 +66,7 @@ class Child:
     step: bool
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(slots=True)
 class Watch:
     thread: threading.Thread
     cancel: threading.Event
@@ -76,6 +76,16 @@ class Watch:
 
 class Supervisor:
     """The children and watchers of one batch process. ``interval_s`` is the poll period (1 s in a job)."""
+
+    __slots__ = (
+        "children",
+        "detached",
+        "interval_s",
+        "reported",
+        "stop_requested",
+        "stop_signal",
+        "watches",
+    )
 
     def __init__(self, interval_s: float = 1.0) -> None:
         self.interval_s = interval_s
@@ -232,7 +242,7 @@ def stop_agents_first(
     return 1
 
 
-class Ready(enum.StrEnum):
+class Ready(enum.Enum):
     READY = "ready"
     TIMEOUT = "timeout"
     #: The service being waited on exited first.

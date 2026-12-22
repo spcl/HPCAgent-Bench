@@ -56,7 +56,7 @@ class SlurmError(RuntimeError):
     """A Slurm command failed or answered something the launcher cannot use."""
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class SrunStep:
     """The srun options of one step. None and False leave an option out."""
 
@@ -127,11 +127,11 @@ def role_step(role: Role, nodelist: Sequence[str], cpus_per_task: int) -> SrunSt
         ntasks_per_node=1,
         nodelist=tuple(nodelist),
         exclusive=True,
-        kill_on_bad_exit=role != Role.AGENT,
+        kill_on_bad_exit=role is not Role.AGENT,
         cpus_per_task=cpus_per_task,
         hint="nomultithread",
-        mem_bind="local" if role == Role.JUDGE else None,
-        job_name=step_name(role),
+        mem_bind="local" if role is Role.JUDGE else None,
+        job_name=step_name(role.value),
     )
 
 
@@ -144,11 +144,11 @@ def colocate_step(role: Role, node: str, mask: str) -> SrunStep:
         ntasks_per_node=1,
         nodelist=(node,),
         overlap=True,
-        kill_on_bad_exit=role != Role.AGENT,
+        kill_on_bad_exit=role is not Role.AGENT,
         mem="0",
         cpus_per_task=topology.mask_cores(mask),
         cpu_bind=f"mask_cpu:{mask}",
-        job_name=step_name(role),
+        job_name=step_name(role.value),
     )
 
 
@@ -172,7 +172,7 @@ def mem_capped(step: SrunStep, mem_per_node_mb: int) -> SrunStep:
     return dataclasses.replace(step, mem=f"{mem_per_node_mb * 3 // 4}M")
 
 
-@functools.cache
+@functools.lru_cache(maxsize=None, typed=True)
 def srun_has_oom_kill_step() -> bool:
     """Whether this Slurm's srun knows ``--oom-kill-step`` (24.05 and later). Probed once per process."""
     return "--oom-kill-step" in run(["srun", "--help"])
@@ -228,7 +228,7 @@ def job_end_epoch(job_id: str) -> int:
         raise SlurmError(f"squeue reported {end!r} as the end of job {job_id}, not a time") from exc
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class Step:
     """One running step of a job, as squeue lists it."""
 

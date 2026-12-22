@@ -96,6 +96,8 @@ PINNED_PACKETS = (
     "cpf-gpu-lean",
     "cpf-gpu-standard",
     "build-check",
+    "icml-preview-on",
+    "icml-preview-off",
 )
 
 #: A plugin's packet registers after every shipped one: the core test above cannot see a workspace plugin, so its

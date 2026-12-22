@@ -22,6 +22,7 @@ ALLOWED: dict[str, str] = {
     "hpcagent_bench/results/migrate.py": "reads and rewrites the env files stored by runs of the old channel",
     "hpcagent_bench/results/owed.py": "reads and writes the launch env file a repair relaunches from",
     "hpcagent_bench/cpf/cache.py": "names the packet-env keys cluster/make_problems.py and baseline.py still read",
+    "hpcagent_bench/launch/site.py": "composes cache_env.sh's shell assignments, the CPF cache among them",
     "hpcagent_bench/packets.py": "its env output is the launcher's setup env-file format",
 }
 #: Folders whose every file is launcher code that still composes env files.
@@ -34,6 +35,7 @@ LAUNCHER_ENV = "checks the launcher's env-file composition or a shell script rea
 #: Tests of the launcher's, packets' and shell scripts' env-file names, which still spell the old names.
 ALLOWED_TESTS: dict[str, str] = {
     "tests/test_config.py": "checks that an environment variable named after a key sets nothing",
+    "tests/test_migrate_site.py": "feeds the converter a site file written in the old env names",
     "tests/test_plugins.py": "checks a plugin packet's env after extending a shipped table",
     **dict.fromkeys(
         (
@@ -56,12 +58,12 @@ ALLOWED_TESTS: dict[str, str] = {
                 "test_inference_service_key_slots",
                 "test_inference_service",
                 "test_job_chain",
+                "test_launch_site",
                 "test_ml_submit_records",
                 "test_owed",
                 "test_packet_env",
                 "test_packets",
                 "test_packet_wiring",
-                "test_place_single_node",
                 "test_record_tag_version",
                 "test_request_actions",
                 "test_results_migrate",

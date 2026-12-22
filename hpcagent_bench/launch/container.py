@@ -103,7 +103,7 @@ class ContainerError(RuntimeError):
     """A step cannot be given its container: a missing fact, EDF, image, mount block or unknown runtime."""
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class Launch:
     """What one launch tells every step: the runtime, its knobs and the environment the launcher exported."""
 
@@ -128,7 +128,7 @@ class Launch:
         return value
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class Wrap:
     """One step's container: the srun options, and the command words in front of the step's own argv."""
 

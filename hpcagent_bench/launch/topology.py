@@ -32,7 +32,7 @@ FIELDS = "CPU,CORE,SOCKET,NODE"
 COLOCATE_AGENT_CORES = 8
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class Cpu:
     """One logical CPU (hardware thread) of the node."""
 
@@ -123,7 +123,7 @@ def colocate_mask(cpus: Sequence[Cpu], role: Role, grade_cpus: int) -> str:
         if owner[c.core] == role:
             mine.append(c.cpu)
     if not mine:
-        raise ValueError(f"colocate: no CPUs left for the {role} step")
+        raise ValueError(f"colocate: no CPUs left for the {role.value} step")
     return hex_mask(mine)
 
 

@@ -21,7 +21,7 @@ type Positive = Annotated[StrictInt, Field(ge=1)]
 type Nodes = tuple[StrictStr, ...]
 
 
-class Role(enum.StrEnum):
+class Role(enum.Enum):
     """A role step of a services job. The value names the step: ``srun --job-name=hb-<value>``."""
 
     INFERENCE = "inference"
