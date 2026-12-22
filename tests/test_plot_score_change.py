@@ -199,6 +199,20 @@ def test_an_effect_every_setup_shows_still_survives_the_correction() -> None:
     assert (frame.score_p_adjusted < 0.05).all()
 
 
+def test_a_setup_without_a_speedup_pair_keeps_its_cost_test_in_the_family() -> None:
+    """A model whose treated setup solved nothing has no speedup ratio and still a cost ratio: its cost test stays
+    in the table and in the family every other cost test is corrected over."""
+    before, after = observations(DECISIVE, winner=None)
+    lost = (after.model == "qwen38") & (after.language == "c") & (after.row_kind == "submission")
+    after.loc[lost, ["speedup", "grade_final_status"]] = [0.0, "unsolved"]
+    frame = plot.points(before, after)
+    row = frame[(frame.model == "qwen38") & (frame.language == "c")].iloc[0]
+    assert math.isnan(row.score)
+    assert row.cost_verdict == Finding.SIGNIFICANT.text
+    assert plot.efficacy_reduce.family_sizes(frame) == (5, 6)
+    assert not (frame.score.isna() & frame.cost.isna()).any()
+
+
 def test_the_family_the_marks_are_corrected_over_is_every_test_the_figure_could_mark() -> None:
     """Six (model, language) cells: each leg's six tests under ``statistics.correction_family`` family-leg (the
     default), twelve on both axes under ``family``, and the count is reported rather than left to a reader to
