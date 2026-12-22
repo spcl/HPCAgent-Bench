@@ -432,9 +432,11 @@ class ParentState:
         return cls(config.environment(), config.OVERRIDES.snapshot())
 
     def restore(self) -> None:
-        """Restore the parent's environment and config overrides in this child."""
+        """Restore the parent's environment and config overrides in this child, and empty this copy of it: the process
+        object holds it for the child's whole life, where the seal's ``scrub_environment`` does not reach."""
         os.environ.clear()
         os.environ.update(self.environ)
+        self.environ.clear()
         config.OVERRIDES.replace(self.overrides)
 
 

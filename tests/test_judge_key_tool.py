@@ -6,6 +6,7 @@ import pathlib
 import stat
 
 import pytest
+from hpcagent_agent import judge_key
 from hpcagent_agent.judge_key import JUDGE_KEY_ENV, key_id
 
 from hpcagent_bench.judge_key_tool import main
@@ -79,3 +80,17 @@ def test_id_without_a_key_names_the_variable(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.delenv(JUDGE_KEY_ENV, raising=False)
     with pytest.raises(SystemExit, match=JUDGE_KEY_ENV):
         main(["id"])
+
+
+def test_id_reads_the_directory_a_job_mounts_and_refuses_a_key_in_the_environment(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What submit.sh asks before it queues a job whose judge would refuse to serve."""
+    monkeypatch.setattr(judge_key, "SECRETS_DIR", judge_key.SECRETS_DIR)  # main() points it at the directory
+    main(["new", "--secrets-dir", str(tmp_path)])
+    created = capsys.readouterr().out
+    with pytest.raises(SystemExit, match="where a graded submission can read it"):
+        main(["id", "--secrets-dir", str(tmp_path)])
+    monkeypatch.delenv(JUDGE_KEY_ENV)
+    assert main(["id", "--secrets-dir", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.strip() == created.removeprefix("key_id ").strip()
