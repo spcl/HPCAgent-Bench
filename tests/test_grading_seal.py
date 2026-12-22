@@ -23,6 +23,7 @@ from hpcagent_bench import config, harness, languages_build, paths, seal, spec
 from hpcagent_bench.categories import Language
 from hpcagent_bench.frameworks import forked
 from hpcagent_bench.harness import native_call, native_core, native_failures, native_slot, profile_request
+from hpcagent_bench.launch import container
 from hpcagent_bench.support.bindings.contract import binding_from_spec
 from tests.conftest import RunFileWriter
 
@@ -222,7 +223,7 @@ def test_a_fused_judges_readonly_set_covers_every_setups_cpf_view(
 ) -> None:
     """A fused judge grades each request under ONLY that request's setup keys (hpcagent_bench.fused, applied by
     config.scoped), so the judge's own config names one setup's CPF view -- but run_cluster.sh's role_mounts
-    bind-mounts EVERY setup's CPF cache read-write into the judge (fused_cpf_views). A kernel graded for setup A
+    bind-mounts EVERY setup's CPF cache read-write into the judge (container.role_mounts). A kernel graded for setup A
     must not be able to write setup B's cache: that would change B's canonical_parallel_form answer for every
     later grade of B's setup."""
     setups_dir = fused_setups_dir(tmp_path, monkeypatch)
@@ -252,28 +253,25 @@ def test_a_missing_fused_setup_view_does_not_refuse_the_seal(
     assert seal.probe(plan) == ""
 
 
-def test_the_views_the_shell_mounts_are_the_views_the_seal_keeps_read_only(
+def test_the_views_the_launcher_mounts_are_the_views_the_seal_keeps_read_only(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """container_runtime.sh's fused_cpf_views bind-mounts what ``python -m hpcagent_bench.fused cpf-views`` prints.
-    Reproducer (F5, a separate sed reader of the setup files mounted views the seal's reader dropped, read-write):
-    every view the shell mounts must be in plan.readonly."""
+    """Reproducer (F5, a separate sed reader of the setup files mounted views the seal's reader dropped, read-write):
+    every view the judge step mounts must be in plan.readonly."""
     setups_dir = fused_setups_dir(tmp_path, monkeypatch)
-    for name in ("setupD", "setupE"):
-        setup_config(setups_dir, name, str(tmp_path / "views" / name))
-    shell = (paths.ROOT / "hpcagent_bench" / "cluster" / "container_runtime.sh").read_text(encoding="utf-8")
-    assert "-m hpcagent_bench.fused cpf-views" in shell
-    mounted = subprocess.run(
-        [sys.executable, "-m", "hpcagent_bench.fused", "cpf-views", str(setups_dir)],
-        check=True,
-        capture_output=True,
-        text=True,
-        cwd=paths.ROOT,
-    ).stdout.split()
+    views = [str(tmp_path / "views" / name) for name in ("setupD", "setupE")]
+    for name, view in zip(("setupD", "setupE"), views, strict=True):
+        setup_config(setups_dir, name, view)
+    env = {
+        "HPCAGENT_BENCH_REPO": str(tmp_path / "repo"),
+        "RUN_ROOT": str(tmp_path / "runs"),
+        "HPCAGENT_BENCH_FUSED_SETUPS_DIR": str(setups_dir),
+    }
+    mounted = container.role_mounts(container.Launch(runtime="ce", env=env), "judge-node")
     plan = seal.grading_plan(["/work"])
     assert plan is not None
-    assert mounted == [str(tmp_path / "views" / name) for name in ("setupD", "setupE")]
-    assert set(mounted) <= set(plan.readonly)
+    assert [path for path in mounted if path.startswith(str(tmp_path / "views"))] == views
+    assert set(views) <= set(plan.readonly)
 
 
 def test_an_unreadable_setup_config_fails_one_grading_plan_and_the_next_call_reads_again(

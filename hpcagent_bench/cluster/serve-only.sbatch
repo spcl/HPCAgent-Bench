@@ -203,8 +203,13 @@ fi
 # Derived inference EDF: single-node/replica servers disable fabric hooks that fail local TP init.
 export RUN_ROOT RUN_DIR SHARED_HOST_DIR="${RUN_DIR}/shared" SHARED_MOUNT=/shared
 GENERATED_CACHE_HOST="${HPCAGENT_BENCH_GENERATED_CACHE_HOST:-${HPCAGENT_BENCH_REPO}/.cache/generated}"
-. "${SCRIPT_DIR}/container_runtime.sh"
-container_wrap vllm-node "${INFERENCE_CE_ENV}" "${INFERENCE_IMAGE:-}" || exit 2
+mapfile -d '' -t CONTAINER_ARGV < <("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.launch container wrap \
+    --runtime="${CONTAINER_RUNTIME:-ce}" --role=vllm-node --ce-env="${INFERENCE_CE_ENV}" --image="${INFERENCE_IMAGE:-}" \
+    --inference-nodes="${INFERENCE_NODES}" --mode="${INFERENCE_MODE}" \
+    --gpu-flags="${CONTAINER_GPU_FLAGS:-}" --mounts="${CONTAINER_MOUNTS:-}" \
+    --memory="${HPCAGENT_BENCH_CONTAINER_MEMORY:-}" --cpus="${HPCAGENT_BENCH_CONTAINER_CPUS:-}")
+wait "$!" || exit 2
+STEP_CORES="$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.launch container step-cores)" || exit 2
 # run_cluster.sh compares this commit against the staged commit; derive it when unfused jobs lack it.
 : "${HPCAGENT_BENCH_SNAPSHOT_COMMIT:=$(git -C "${REPO_DIR}" rev-parse HEAD 2>/dev/null || true)}"
 export HPCAGENT_BENCH_SNAPSHOT_COMMIT
@@ -212,9 +217,9 @@ export HPCAGENT_BENCH_SNAPSHOT_COMMIT
 # The step needs the node's physical cores (without --cpus-per-task it gets one); fused runs use their slice.
 srun --nodes="${INFERENCE_NODES}" --ntasks="${INFERENCE_NODES}" --ntasks-per-node=1 \
     ${HPCAGENT_BENCH_RUN_ID:+--nodelist="${SLURM_JOB_NODELIST}"} \
-    --cpus-per-task="$(node_step_cores)" --hint=nomultithread --exclusive --kill-on-bad-exit=1 \
-    --export=ALL "${CONTAINER_SRUN_ARGS[@]}" \
-    --output="${RUN_DIR}/server-%t.log" --error="${RUN_DIR}/server-%t.log" \
+    --cpus-per-task="${STEP_CORES}" --hint=nomultithread --exclusive --kill-on-bad-exit=1 \
+    --export=ALL --output="${RUN_DIR}/server-%t.log" --error="${RUN_DIR}/server-%t.log" \
+    "${CONTAINER_ARGV[@]}" \
     "${SCRIPT_DIR}/run_cluster.sh" --vllm-node &
 SERVER_PID=$!
 if [[ -n "${SERVE_POOL:-}" ]]; then

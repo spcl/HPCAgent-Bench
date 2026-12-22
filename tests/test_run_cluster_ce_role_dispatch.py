@@ -18,14 +18,17 @@ from tests.bash_stub import bash_stub
 REPO = paths.ROOT
 SCRIPT = REPO / "hpcagent_bench" / "cluster" / "run_cluster.sh"
 
-SEAM = REPO / "hpcagent_bench" / "cluster" / "container_runtime.sh"
-ROLE_SRUN = re.compile(r"^role_srun\(\) \{$.*?^\}$", re.MULTILINE | re.DOTALL)
+#: The batch shell's functions a role step goes through.
+FUNCTIONS = ("host_python", "wrap_step", "role_srun")
 
 
 def _function_text() -> str:
-    match = ROLE_SRUN.search(SCRIPT.read_text())
-    assert match, f"role_srun() not found in {SCRIPT} -- this test runs its shipped text"
-    return match.group(0)
+    texts = []
+    for name in FUNCTIONS:
+        match = re.search(rf"^{name}\(\) \{{$.*?^\}}$", SCRIPT.read_text(), re.MULTILINE | re.DOTALL)
+        assert match, f"{name}() not found in {SCRIPT} -- this test runs its shipped text"
+        texts.append(match.group(0))
+    return "\n".join(texts)
 
 
 REGISTERED_EDF = (
@@ -58,6 +61,7 @@ def role_srun_proc(
     run_dir = tmp_path / "run"
     script = "\n".join(
         [
+            "set -a",
             "set -eo pipefail",
             f'PATH="{bin_dir}:$PATH"',
             f"RUN_DIR={shlex.quote(str(run_dir))}",
@@ -70,14 +74,13 @@ def role_srun_proc(
             # role_mounts' inference branch reads cache_env.sh's JIT_CACHE_ROOT.
             f"SCRATCH={shlex.quote(str(tmp_path))}",
             f"JIT_CACHE_ROOT={shlex.quote(str(tmp_path / '.hpcagentbench-cache'))}",
-            "AGENT_PAYLOAD_MOUNT=/opt/hpcagent-bench-agent",
+            f"FAST_SCRATCH={shlex.quote(str(tmp_path))}",
             # helpers/scripts/site_dir.sh exports these on every launch.
             f"HPCAGENT_BENCH_EXPERIMENTS_DIR={shlex.quote(str(tmp_path / 'experiments'))}"
             if experiments_dir
             else "unset HPCAGENT_BENCH_EXPERIMENTS_DIR",
             f"HPCAGENT_BENCH_HOST_PYTHON={shlex.quote(sys.executable)}",
             f"AGENT_LAUNCH_DIR={shlex.quote(str(run_dir / '.agent-launch'))}",
-            'CONTAINER_MOUNTS=""',
             f"GENERATED_CACHE_HOST={shlex.quote(str(run_dir / 'generated'))}",
             "GENERATED_CACHE_MOUNT=/opt/generated",
             "CONTAINER_RUNTIME=ce",
@@ -87,7 +90,6 @@ def role_srun_proc(
             "COLOCATE=0",
             "DRY_RUN=0",
             "GRADE_CPUS=4",
-            f". {shlex.quote(str(SEAM))}",
             _function_text(),
             f"role_srun 1 nid001 bench-ce-env '' {shlex.quote(role_flag)}",
             'wait "${ROLE_PID}"',
@@ -156,7 +158,7 @@ def test_a_role_with_no_cross_node_collective_gets_no_comm_hooks(
 
 
 def test_a_judge_edf_missing_a_bind_stops_the_step_before_srun(tmp_path: pathlib.Path) -> None:
-    """Reproducer: role_binds failed inside a pipeline under ``container_wrap ||`` (set -e off), so srun started the
+    """Reproducer: role_binds failed inside a pipeline under a ``||`` (set -e off), so srun started the
     judge with an --environment file that was never written."""
     proc, marker_dir = role_srun_proc(tmp_path, "--judge-node", experiments_dir=False)
     assert proc.returncode != 0

@@ -637,13 +637,15 @@ def test_serve_only_serves_from_the_inference_roles_derived_edf(
     derived EDF."""
     text = (CLUSTER / "serve-only.sbatch").read_text()
     assert '--environment="${INFERENCE_CE_ENV' not in text
-    assert '"${CONTAINER_SRUN_ARGS[@]}"' in lines_between(CLUSTER / "serve-only.sbatch", "srun --nodes=", '    "')
-    block = lines_between(CLUSTER / "serve-only.sbatch", "export RUN_ROOT RUN_DIR", "container_wrap vllm-node")
+    assert '"${CONTAINER_ARGV[@]}"' in lines_between(
+        CLUSTER / "serve-only.sbatch", "srun --nodes=", '    "${SCRIPT_DIR}/run_cluster.sh" --vllm-node'
+    )
+    block = lines_between(CLUSTER / "serve-only.sbatch", "export RUN_ROOT RUN_DIR", 'wait "$!"')
     edfs = tmp_path / "edf"
     edfs.mkdir()
     (edfs / "sglang.toml").write_text(FABRIC_EDF)
     run_dir = tmp_path / "root" / "1"
-    script = f'set -euo pipefail\n{block}\nprintf "%s\\n" "${{CONTAINER_SRUN_ARGS[@]}}"'
+    script = f'set -euo pipefail\n{block}\nprintf "%s\\n" "${{CONTAINER_ARGV[@]}}"'
     done = bash(
         script,
         env={
@@ -659,6 +661,7 @@ def test_serve_only_serves_from_the_inference_roles_derived_edf(
             "INFERENCE_CE_ENV": "sglang",
             "INFERENCE_NODES": nodes,
             "INFERENCE_MODE": mode,
+            "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
         },
     )
     assert done.returncode == 0, done.stderr
@@ -668,6 +671,41 @@ def test_serve_only_serves_from_the_inference_roles_derived_edf(
     assert ("NCCL_NET =" in rendered) is hooks
     assert ('com.hooks.cxi.enabled = "false"' not in rendered) is hooks
     assert f"{run_dir}/shared:/shared" in rendered
+
+
+def test_serve_only_starts_the_server_inside_an_exec_runtimes_container(tmp_path: pathlib.Path) -> None:
+    """An exec runtime's container is the command prefix of the step, not an srun option: without it serve-only ran
+    run_cluster.sh on the bare host."""
+    block = lines_between(
+        CLUSTER / "serve-only.sbatch", "export RUN_ROOT RUN_DIR", '    "${SCRIPT_DIR}/run_cluster.sh" --vllm-node'
+    )
+    script = f'set -euo pipefail\nsrun() {{ printf "%s\\n" "$@"; }}\n{block}\nwait "$!"'
+
+    done = bash(
+        script,
+        env={
+            "RUN_ROOT": str(tmp_path / "root"),
+            "RUN_DIR": str(tmp_path / "root" / "1"),
+            "SCRIPT_DIR": str(CLUSTER),
+            "REPO_DIR": str(CLUSTER.parents[1]),
+            "HPCAGENT_BENCH_REPO": str(CLUSTER.parents[1]),
+            "HPCAGENT_BENCH_SNAPSHOT_COMMIT": "0",
+            "FAST_SCRATCH": str(tmp_path / "fast"),
+            "JIT_CACHE_ROOT": str(tmp_path / "jit"),
+            "INFERENCE_CE_ENV": "",
+            "INFERENCE_IMAGE": "engine.sif",
+            "CONTAINER_RUNTIME": "apptainer",
+            "INFERENCE_NODES": "1",
+            "INFERENCE_MODE": "replicas",
+            "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
+        },
+    )
+
+    assert done.returncode == 0, done.stderr
+    argv = done.stdout.splitlines()
+    step = argv[: argv.index(f"{CLUSTER}/run_cluster.sh")]
+    assert step[-1] == "engine.sif"
+    assert "run" in step and {"apptainer", "singularity"} & set(step)
 
 
 RUN_CLUSTER = CLUSTER / "run_cluster.sh"
@@ -886,13 +924,11 @@ def test_node_step_cores_counts_cores_not_hardware_threads(tmp_path: pathlib.Pat
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     lscpu = bin_dir / "lscpu"
-    lscpu.write_text(
-        '#!/bin/bash\nfor i in $(seq 0 191); do [[ "$*" == *CORE* ]] && echo "$((i % 96)),$((i % 96 / 48))" || echo $i; done\n'
-    )
+    lscpu.write_text('#!/bin/bash\nfor i in $(seq 0 191); do echo "$i,$((i % 96)),$((i % 96 / 48)),0"; done\n')
     lscpu.chmod(0o755)
     for on_node, cores in (("192", "96"), ("96", "48"), ("1", "1")):
         done = bash(
-            f". {CLUSTER / 'container_runtime.sh'}; node_step_cores",
+            f"{quote(sys.executable)} -m hpcagent_bench.launch container step-cores",
             env={"PATH": f"{bin_dir}:/usr/bin:/bin", "SLURM_CPUS_ON_NODE": on_node},
         )
         assert done.stdout.strip() == cores, done.stderr
