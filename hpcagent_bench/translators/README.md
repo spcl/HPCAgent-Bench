@@ -25,7 +25,7 @@ lowering sits in `numpyto_common`:
 (`parse_kernel` in `__init__.py`). One module per stage: `manifest` (bench_info readers),
 `sparse`, `initialize` (companion `initialize()` harvest), `module_constants`, `body_rewrites`
 (`native_desugar`), `none_folding`, `axes`, `shape_arith`, `shapes`, `returns`, `inlining`,
-`none_guarded`, the kept-helper stages `helper_params` / `helper_shapes` / `helper_specialize` /
+`none_guarded`, the stages for helpers that cannot be inlined `helper_params` / `helper_shapes` / `helper_specialize` /
 `callsite` / `tuple_helpers` / `helper_kirs`, `int_usage`, and `kernel_ir` (the builder).
 
 `numpyto_common/numpy_desugar/` rewrites numpy forms numba / dace cannot compile

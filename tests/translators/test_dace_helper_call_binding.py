@@ -8,6 +8,8 @@ import pathlib
 import tempfile
 from typing import TYPE_CHECKING
 
+import pytest
+
 from hpcagent_bench.translators.numpyto_c.dace.emit import emit_dace
 from hpcagent_bench.translators.numpyto_c.dace.symbols import contiguous_subscript
 
@@ -229,7 +231,7 @@ def free_names(source: str, program: str) -> set:
 def test_a_helpers_own_recipe_collapses_through_to_the_caller_symbol() -> None:
     # ``_bottleneck``'s ``oh2``/``ow2`` are a SECOND spelling of the same extent the second conv's own OUT-param already
     # carries as ``sh1``/``sw1`` (both mean "this bottleneck's spatial size").
-    source = emit_dace(kir_of(CONV_CHAIN_KERNEL, CONV_CHAIN_BENCH, "conv_chain_demo", keep_helpers=False))
+    source = emit_dace(kir_of(CONV_CHAIN_KERNEL, CONV_CHAIN_BENCH, "conv_chain_demo"))
     programs = [n.name for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)]
     third_conv = programs[-2]  # the kept helpers precede the kernel; the third conv is the last one
     assert free_names(source, third_conv) == set(), (third_conv, source)
@@ -237,7 +239,7 @@ def test_a_helpers_own_recipe_collapses_through_to_the_caller_symbol() -> None:
     assert "sw1" in source, source
 
 
-def kir_of(source: str, bench: dict, stem: str, keep_helpers: bool = True) -> "KernelIR":
+def kir_of(source: str, bench: dict, stem: str) -> "KernelIR":
     from hpcagent_bench.translators.numpyto_common.frontend import parse_kernel
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -246,9 +248,10 @@ def kir_of(source: str, bench: dict, stem: str, keep_helpers: bool = True) -> "K
         numpy_py.write_text(source)
         info = root / "bench_info.json"
         info.write_text(json.dumps(bench))
-        return parse_kernel(numpy_py, info, keep_helpers=keep_helpers)
+        return parse_kernel(numpy_py, info)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_trailing_index_plane_is_copied_once_at_function_scope_before_it_is_passed() -> None:
     # ``Q[:, :, k]`` strides over the third axis; a parameter declared [N, N] declares strides (N, 1), and the two say
     # __SOLVE_N = N and __SOLVE_N = K * N at once.
@@ -284,6 +287,7 @@ def test_contiguity_reads_the_subscript_form() -> None:
     assert not form("Q[None, :]")
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_written_plane_is_copied_back_after_the_call() -> None:
     # A copy-in alone would drop the helper's whole result: the callee writes the temp and nothing ever puts it back
     # into the strided plane it stood for.

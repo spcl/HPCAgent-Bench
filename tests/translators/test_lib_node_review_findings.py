@@ -9,7 +9,6 @@ import numpy as np
 import pytest
 
 from hpcagent_bench.translators.numpyto_c.emit import emit_c
-from hpcagent_bench.translators.numpyto_common.frontend import HELPERS_KEPT_DISABLED, emit_with_inline_fallback
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.einsum import tensordot_axes
 from tests.translators.test_translator_review_findings import kernel_ir, run_c
 
@@ -58,29 +57,6 @@ def test_einsum_refuses_a_broadcast_operand(subs: str, tmp_path: pathlib.Path) -
     body = f"import numpy as np\ndef k(a, v, out):\n    out[:] = np.einsum('{subs}', {ops})\n"
     with pytest.raises(NotImplementedError, match="not supported"):
         emit_c(kernel_ir(tmp_path, body, {"a": "(3, 4)", "v": "(1,)", "out": "(3,)"}, ["out"]), fn_name="k")
-
-
-# Reproducer: ``emit_with_inline_fallback`` retried on any ``Exception``, so a bug in the kept-helper attempt (a
-# KeyError) was hidden whenever the inlined retry happened to succeed
-def test_inline_fallback_retries_only_a_refusal() -> None:
-    calls: list[bool] = []
-
-    def refuses_kept_helpers() -> str:
-        calls.append(HELPERS_KEPT_DISABLED.get())
-        if not calls[-1]:
-            raise NotImplementedError("kept helper")
-        return "inlined"
-
-    assert emit_with_inline_fallback(refuses_kept_helpers) == "inlined"
-    assert calls == [False, True]
-
-    def has_a_bug() -> str:
-        if HELPERS_KEPT_DISABLED.get():
-            return "inlined"
-        raise KeyError("bug")
-
-    with pytest.raises(KeyError):
-        emit_with_inline_fallback(has_a_bug)
 
 
 # Reproducer: two ``binding_counts`` (one missed ``for`` / ``with`` / walrus targets, the other counted an update once)

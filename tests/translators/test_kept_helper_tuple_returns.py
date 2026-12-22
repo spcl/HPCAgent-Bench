@@ -59,6 +59,7 @@ DISCARDED = (
 )
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_tuple_returning_helper_is_emitted_with_an_out_parameter_per_element() -> None:
     c = kept_c_source(SCALARS, ["x", "w"], ["out"], {"x": "(n,)", "out": "(2,)"})
     assert "stats(" in c
@@ -72,12 +73,14 @@ def test_a_scalar_tuple_is_bound_to_the_call_sites_names_on_every_backend() -> N
     assert_all_ok(res)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_an_array_and_scalar_tuple_keeps_its_helper_with_a_buffer_per_element() -> None:
     c = kept_c_source(MIXED, ["x", "k"], ["out"], {"x": "(8,)", "out": "(8,)"})
     assert "split(" in c
     assert "__hret_0_2" in c
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_forwarding_helper_keeps_both_helpers_with_the_callees_elements() -> None:
     c = kept_c_source(FORWARDED, ["x"], ["out"], {"x": "(8,)", "out": "(8,)"})
     assert "forward(" in c
@@ -102,6 +105,7 @@ def test_a_helper_that_forwards_its_callees_tuple_returns_the_elements_on_every_
     assert_all_ok(res)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_tuple_helper_whose_result_every_call_discards_is_emitted_without_out_parameters() -> None:
     c = kept_c_source(DISCARDED, ["x", "y", "scale"], ["out"], {"x": "(n,)", "y": "(n,)", "out": "(n,)"})
     assert "bump(" in c
@@ -180,6 +184,7 @@ def xy() -> dict[str, np.ndarray]:
     return {"x": np.arange(1.0, 9.0), "y": np.arange(8.0, 0.0, -1.0)}
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_an_integer_a_boolean_and_a_real_scalar_get_buffers_of_their_own_types() -> None:
     c = kept_c_source(INT_BOOL, ["x", "k"], ["out"], {"x": "(8,)", "out": "(3,)"})
     assert "int64_t *restrict __hret_0_0" in c
@@ -196,6 +201,7 @@ def test_an_integer_a_boolean_and_a_real_scalar_get_buffers_of_their_own_types()
     assert_all_ok(res)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_tuple_unpacked_into_the_names_it_reads_is_computed_from_the_values_before_the_call() -> None:
     c = kept_c_source(SWAPPED, ["x", "y"], ["out"], XY8)
     assert "mix(" in c
@@ -206,12 +212,14 @@ def test_a_tuple_unpacked_into_the_callers_input_arrays_does_not_fill_them_while
     assert_all_ok(run_op(INPUTS_REBOUND, "f", xy(), {"out": (8,)}, {"n": 8}, shapes=XY8))
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_discarded_element_gets_a_buffer_and_no_binding() -> None:
     c = kept_c_source(DISCARDED_ELEMENT, ["x", "y"], ["out"], XY8)
     assert "mix(" in c
     assert_all_ok(run_op(DISCARDED_ELEMENT, "f", xy(), {"out": (8,)}, {"n": 8}, shapes=XY8))
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_two_calls_with_different_extents_keep_a_helper_each() -> None:
     shapes = {"x": "(8,)", "y": "(4,)", "out": "(2,)"}
     c = kept_c_source(TWO_SHAPES, ["x", "y"], ["out"], shapes)
@@ -221,6 +229,7 @@ def test_two_calls_with_different_extents_keep_a_helper_each() -> None:
     assert_all_ok(run_op(TWO_SHAPES, "f", ins, {"out": (2,)}, {"n": 8}, shapes=shapes))
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_tuple_helper_called_in_a_loop_and_a_branch_binds_its_buffers_each_time() -> None:
     c = kept_c_source(IN_LOOP_AND_BRANCH, ["x", "y"], ["out"], XY8)
     assert "mix(" in c
@@ -266,6 +275,7 @@ ARRAY_ELEMENTS = (
 )
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_an_accumulator_started_at_an_integer_literal_and_added_to_a_real_is_a_double_buffer() -> None:
     shapes = {"x": "(8,)", "out": "(2,)"}
     c = kept_c_source(FLOAT_ACCUMULATOR, ["x"], ["out"], shapes)
@@ -274,6 +284,7 @@ def test_an_accumulator_started_at_an_integer_literal_and_added_to_a_real_is_a_d
     assert_all_ok(run_op(FLOAT_ACCUMULATOR, "f", {"x": np.arange(1.0, 9.0)}, {"out": (2,)}, {"n": 8}, shapes=shapes))
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_selection_among_integers_gets_an_integer_buffer_and_a_math_call_a_real_one() -> None:
     shapes = {"x": "(8,)", "out": "(2,)"}
     c = kept_c_source(SELECTED, ["x"], ["out"], shapes)
@@ -309,6 +320,7 @@ OTHER_BINDINGS = (
 )
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_power_of_integers_is_an_integer_and_power_of_a_real_is_a_real() -> None:
     shapes = {"x": "(8,)", "out": "(3,)"}
     c = kept_c_source(INTEGER_POWER, ["x"], ["out"], shapes)
@@ -349,6 +361,7 @@ def test_a_name_with_an_unlisted_binding_form_is_not_integer() -> None:
             typed(src, "h", "t")
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_name_bound_by_a_loop_over_an_array_is_not_typed_from_its_integer_binding() -> None:
     with pytest.raises(NotImplementedError, match="nothing in its expression says whether it is real or integer"):
         kept_c_source(OTHER_BINDINGS, ["x"], ["out"], {"x": "(8,)", "out": "(2,)"})
@@ -368,11 +381,13 @@ LOOP_BOUND = (
 )
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_an_accumulator_rebound_by_a_loop_over_an_array_is_refused_rather_than_typed_from_its_literal() -> None:
     with pytest.raises(NotImplementedError, match="returns the scalar 'cnt' in a tuple, and nothing in its expression"):
         kept_c_source(LOOP_BOUND, ["x"], ["out"], {"x": "(8,)", "out": "(2,)"})
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_array_elements_built_from_operators_and_math_calls_take_the_dtype_of_their_operands() -> None:
     c = kept_c_source(ARRAY_ELEMENTS, ["x", "y"], ["out"], XY8)
     assert "double *restrict __hret_0_0" in c

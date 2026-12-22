@@ -10,7 +10,7 @@ from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import InlineDefinitions, walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
 from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_RE
-from hpcagent_bench.translators.numpyto_common.frontend import HELPERS_KEPT_DISABLED, names_used_as_int
+from hpcagent_bench.translators.numpyto_common.frontend import names_used_as_int
 from hpcagent_bench.translators.numpyto_common.frontend.helper_params import ScalarTyper
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR, SymbolDesc
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import provably_integer
@@ -31,8 +31,6 @@ __all__ = [
     "is_real_float",
     "promote_free_names_to_params",
     "promote_shape_symbols_to_params",
-    "refuse_real_result_used_as_integer",
-    "refuse_unbindable_argument_dtypes",
     "retype_helper_temporaries",
     "retype_int_helper_scalars",
     "settle_helper_forwarding",
@@ -212,61 +210,6 @@ def retype_helper_temporaries(helper: KernelIR, caller: KernelIR) -> None:
     for pname, locals_ in seen.items():
         if len(locals_) == 1 and is_real_float(str(params[pname].dtype)):
             params[pname].dtype = locals_.pop()
-
-
-def refuse_unbindable_argument_dtypes(helper: KernelIR, callers: Sequence[KernelIR]) -> None:
-    """Raise when a call hands ``helper`` an array of an element dtype its pointer parameter does not have.
-
-    The helper is one C function with one pointer type per parameter, so a bf16 input array at one call and a float
-    local at another cannot both bind (gpt2_block's ``layernorm(a, ..., x, ...)`` then ``layernorm(..., resid1,
-    ...)``: ``incompatible pointer type``), and neither can a bf16 parameter of an enclosing helper handed to a callee
-    typed float (unet_softmax's ``_conv2d``). A caller array is read in its declared dtype, a local in the one the
-    caller harvested for it, and a local the harvest has no entry for is a temporary in the compute dtype of the
-    parameter it fills. Without overloading, the helper has to be inlined into its caller."""
-    if HELPERS_KEPT_DISABLED.get():
-        return
-    params = {a.name: dtypes.canonical(str(a.dtype)) for a in helper.arrays}
-    for caller in callers:
-        declared = {a.name: str(a.dtype) for a in caller.arrays}
-        for unused, pairs in abi_bindings(caller.tree, [helper]):
-            for pname, arg in pairs:
-                if pname not in params or not isinstance(arg, ast.Name):
-                    continue
-                kind = declared.get(arg.id) or caller.local_dtypes.get(arg.id) or dtypes.compute_dtype(params[pname])
-                if dtypes.canonical(kind) != params[pname]:
-                    raise NotImplementedError(
-                        f"helper {helper.kernel_name!r} takes {pname!r} as {params[pname]} but {caller.kernel_name!r} "
-                        f"passes {arg.id!r}, a {dtypes.canonical(kind)} buffer; one pointer type cannot bind both, so "
-                        f"the helper must be inlined into its caller"
-                    )
-
-
-def refuse_real_result_used_as_integer(helper: KernelIR, callers: Sequence[KernelIR]) -> None:
-    """Raise when a caller binds the REAL result of a scalar helper to a name it uses where only an integer fits.
-
-    ``s = _default_stride(None, k)`` then ``range(0, n, s)`` needs ``s`` integral, but the helper returns its float
-    parameter ``k``: the result dummy is ``real(8)`` and the caller's ``s`` is ``integer(8)``, which gfortran refuses
-    at the call. The result type is what the helper computes; it is not inferred backwards from the use, so a helper
-    that cannot answer with an integer is inlined into the caller that needs one."""
-    if HELPERS_KEPT_DISABLED.get() or helper.return_kind != "scalar" or helper_returns_int(helper):
-        return
-    for caller in callers:
-        integer_names = names_used_as_int(caller.tree)
-        for node in walk_nodes(caller.tree):
-            if not (
-                isinstance(node, ast.Assign)
-                and isinstance(node.value, ast.Call)
-                and isinstance(node.value.func, ast.Name)
-                and node.value.func.id == helper.kernel_name
-            ):
-                continue
-            used = [t.id for t in node.targets if isinstance(t, ast.Name) and t.id in integer_names]
-            if used:
-                raise NotImplementedError(
-                    f"helper {helper.kernel_name!r} returns a real, but {caller.kernel_name!r} uses its result "
-                    f"{used} as an integer (a range bound or step, an index); the helper must be inlined into its "
-                    f"caller"
-                )
 
 
 def written_through_helpers(tree: ast.AST, helpers: Sequence[KernelIR]) -> set[str]:

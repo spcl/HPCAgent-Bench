@@ -528,13 +528,9 @@ jobs:
             --ignore=tests/translators/test_pluto_no_helper_calls_in_scop.py \
             -m "not integration" tests/translators/
       # What this step runs, and where the rest of it runs. HPCAGENT_BENCH_E2E_SUBSET (workflow env) is 1 on every
-      # push and 0 on workflow_dispatch, and the corpus-wide tests here (test_abi_*, test_corpus_*, the kept-helper
-      # sweep test_kept_helpers_sweep.py) deal their kernels through bench_yaml.corpus_shard:
-      #   push      the 81 kernels of tests/e2e_coverage_set.txt, so the sweep is 81 kernels x 4 targets;
-      #   dispatch  the whole registry, so the sweep is 3036 cases. That is 27 minutes at -n 16 and does not fit this
-      #             step: run it with `pytest -m integration -n 16 tests/translators/test_kept_helpers_sweep.py` on a
-      #             wide node (ault) before a release. Nothing is dropped: the sweep expects every refusal by name
-      #             (tests/translators/kept_refusals.py), so a kernel outside the push sample still fails there.
+      # push and 0 on workflow_dispatch, and the corpus-wide tests here (test_abi_*, test_corpus_*) deal their kernels
+      # through bench_yaml.corpus_shard: the 81 kernels of tests/e2e_coverage_set.txt on a push, the whole registry on
+      # a dispatch.
       # The cost of the parse-heavy tests of this step is the frontend's: the coverage set parses in 117 s
       # (test_indexed_assignments.py guards the index that keeps it from 304 s).
       - name: Phase 6t -- integration-marked tests under the translator tree
