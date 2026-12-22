@@ -823,6 +823,7 @@ def test_the_launcher_knobs_are_always_compiled_from_the_scheduler_block(tmp_pat
         "FUSED_REASSIGN": "1",
         "FUSED_INBOX": "",
         "FUSED_NOTE_FILE": "note",
+        "FUSED_START_MARGIN_SECONDS": "600",
     }
     assert "scheduler.fused_poll_seconds" in run_err(tmp_path, {"scheduler": {"fused_poll_seconds": 0}})
 

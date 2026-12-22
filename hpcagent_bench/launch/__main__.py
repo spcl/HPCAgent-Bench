@@ -17,7 +17,7 @@ import sys
 from collections.abc import Sequence
 
 from hpcagent_bench import containers
-from hpcagent_bench.launch import container, model, topology
+from hpcagent_bench.launch import container, fused, model, topology
 
 __all__ = ["main"]
 
@@ -40,6 +40,8 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--nodelist", type=nodes_arg, required=True, help="the allocation's nodes, comma separated")
     plan.add_argument("--json", action="store_true", help="print the plan as JSON")
     add_container_parser(commands.add_parser("container", help="how a step runs in its container"))
+    run_fused = commands.add_parser("fused", help="the fused launcher of one instances file")
+    run_fused.add_argument("instances", type=pathlib.Path)
     return parser
 
 
@@ -131,6 +133,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "plan":
         return run_plan(args.job, args.nodelist, args.json)
+    if args.command == "fused":
+        return fused.main(args.instances)
     if args.command == "container":
         try:
             return run_container(args)

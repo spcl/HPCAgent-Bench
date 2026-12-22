@@ -165,6 +165,7 @@ RUN_PINS: dict[str, str] = {
 #: Scheduler keys the launcher always reads from the compiled file: no shell fallback stands in for one.
 LAUNCHER_KNOBS: tuple[str, ...] = (
     "fused_min_left_seconds",
+    "fused_start_margin_seconds",
     "fused_poll_seconds",
     "fused_release_grace_seconds",
     "fused_reassign",

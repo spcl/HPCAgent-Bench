@@ -3,14 +3,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Plan the instances file and allocation of one fused experiment job (launch_fused.sbatch).
 
-    fused_plan.py <instances> [--max-nodes N] [--max-hours H] [--min-left S] < lines
+    fused_plan.py <instances> --min-left S --start-margin S --poll S --release-grace S --reassign 0|1
+        --inbox DIR --note-file SUFFIX [--max-nodes N] [--max-hours H] < lines
 
 Each tab-separated stdin line is ``<name> <nodes> <walltime> <checkout> <words> <env file>``. Its ``KIND``
 word is explicit (``setup``, ``command`` or ``server``); ``FUSED_AFTER``/``FUSED_SUPERSEDES`` name other lines.
 Writes one launcher line per setup with ``FUSED_LINE_MIN_LEFT`` set to its walltime; computes nodes
-(``--max-nodes``, all when unset) and greedy makespan, printing ``nodes=<N>`` and ``time=<HH:MM:SS>``.
-Refuses a setup wider than the allocation, a makespan past ``--max-hours``, or a line that the launcher
-would drop for lack of a start floor (``--min-left`` plus the line's own walltime).
+(``--max-nodes``, all when unset) and greedy makespan, printing ``nodes=<N>`` and ``time=<HH:MM:SS>``. The time
+is the makespan plus ``--start-margin``: the launcher measures each start floor against the time left, which its own
+startup and polls have already eaten into. Writes the launcher's settings as ``fused.json`` beside ``<instances>``.
+Refuses a setup wider than the allocation, a time past ``--max-hours``, or a line that the launcher would drop for
+lack of a start floor (``--min-left`` plus the line's own walltime).
 """
 
 import argparse
@@ -24,6 +27,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, PositiveInt, ValidationInfo, field_validator, model_validator
 
 from hpcagent_bench.cluster.reservations import clock_of, seconds_of
+from hpcagent_bench.launch import fused, model
 
 #: The launcher words the plan takes out of a row and writes back in a canonical order.
 PLAN_WORDS = ("KIND", "FUSED_AFTER", "FUSED_SUPERSEDES", "SERVE_POOL")
@@ -208,10 +212,10 @@ def makespan(lines: Sequence[Line], nodes: int, min_left: int = 3600) -> int:
 
 
 def allocation(
-    lines: Sequence[Line], max_nodes: int | None, max_hours: int | None, min_left: int = 3600
+    lines: Sequence[Line], max_nodes: int | None, max_hours: int | None, min_left: int = 3600, start_margin: int = 0
 ) -> tuple[int, int]:
-    """The fused job's nodes and seconds; refuses a setup wider than the nodes, a makespan past ``max_hours``,
-    or a line the launcher would drop for a missing start floor."""
+    """The fused job's nodes and seconds (the makespan plus ``start_margin``); refuses a setup wider than the nodes,
+    a time past ``max_hours``, or a line the launcher would drop for a missing start floor."""
     if max_hours is None:
         print(
             "fused_plan: WARNING: the system sets no max_time_hours: the allocation has no time bound",
@@ -223,11 +227,12 @@ def allocation(
     wide = [line.name for line in lines if line.nodes > nodes]
     if wide:
         raise SystemExit(f"fused_plan: {', '.join(wide)} need more than the allocation's {nodes} nodes (max_nodes)")
-    seconds = makespan(lines, nodes, min_left)
+    seconds = makespan(lines, nodes, min_left) + start_margin
     if max_hours is not None and seconds > max_hours * 3600:
         raise SystemExit(
             f"fused_plan: {len(lines)} setups on {nodes} nodes take {clock_of(seconds)}, past the {max_hours} h time "
-            "limit: raise max_nodes, or split the experiment"
+            f"limit (the start margin of {clock_of(start_margin)}, scheduler.fused_start_margin_seconds, included): "
+            "raise max_nodes, or split the experiment"
         )
     return nodes, seconds
 
@@ -238,10 +243,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("instances", type=pathlib.Path)
     parser.add_argument("--max-nodes", type=int)
     parser.add_argument("--max-hours", type=int)
-    parser.add_argument("--min-left", type=int, default=3600, help="the launcher's FUSED_MIN_LEFT_SECONDS")
+    parser.add_argument("--min-left", type=int, required=True, help="scheduler.fused_min_left_seconds")
+    parser.add_argument("--start-margin", type=int, required=True, help="scheduler.fused_start_margin_seconds")
+    parser.add_argument("--poll", type=float, required=True, help="scheduler.fused_poll_seconds")
+    parser.add_argument("--release-grace", type=int, required=True, help="scheduler.fused_release_grace_seconds")
+    parser.add_argument("--reassign", choices=("0", "1"), required=True, help="scheduler.fused_reassign")
+    parser.add_argument("--inbox", required=True, help="scheduler.fused_inbox, empty for none")
+    parser.add_argument("--note-file", required=True, help="scheduler.fused_note_file")
     args = parser.parse_args(argv)
     lines = parse(sys.stdin.readlines())
-    nodes, seconds = allocation(lines, args.max_nodes, args.max_hours, args.min_left)
+    nodes, seconds = allocation(lines, args.max_nodes, args.max_hours, args.min_left, args.start_margin)
+    config = model.FusedConfig(
+        min_left_seconds=args.min_left,
+        poll_seconds=args.poll,
+        release_grace_seconds=args.release_grace,
+        reassign=args.reassign == "1",
+        inbox=pathlib.Path(args.inbox) if args.inbox else None,
+        note_file=args.note_file,
+    )
+    (args.instances.parent / fused.CONFIG_NAME).write_text(config.model_dump_json(indent=2) + "\n", encoding="utf-8")
     args.instances.write_text("".join(line.text() for line in lines), encoding="utf-8")
     sys.stdout.write(f"nodes={nodes}\ntime={clock_of(seconds)}\n")
     return 0
