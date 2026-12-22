@@ -11,6 +11,7 @@ and the agent driver).
       judge/rank-<k>/<stem><k>.db                 JUDGE_DIRNAME, RANK_DIR_PREFIX, DB_FILENAME
       agents/node-<n>/problem-<p>-worker-<w>/     AGENTS_DIRNAME, WORKER_GLOB
         claude.log, tokens.json                   CLAUDE_LOG, TOKENS_NAME
+      captures/                                   CAPTURES_DIRNAME: a study's candidate per turn (driver.capture)
       shared/agent-<w>/, shared/tasks/<kernel>/   SHARED_DIRNAME, AGENT_DIR_PREFIX, TASKS_DIRNAME
       workspaces.tar                              WORKSPACES_ARCHIVE (data_guard.archive, at the job's end)
       episodes/<setup>/<label>/                   EPISODES_DIRNAME: one folder per episode (harness.artifacts)
@@ -28,6 +29,7 @@ __all__ = [
     "AGENTS_DIRNAME",
     "AGENT_DIR_PREFIX",
     "ASSIGNMENTS_DB_NAME",
+    "CAPTURES_DIRNAME",
     "CLAUDE_LOG",
     "DB_FILENAME",
     "DEFAULT_SHARED_DIR",
@@ -121,6 +123,8 @@ EPISODES_DIRNAME: str = "episodes"
 EPISODES_INDEX: str = "index.jsonl"
 #: Per problem id, the episode an extension continues, restored before any agent starts (``owed run --class extend``).
 RESUME_DIRNAME: str = "resume"
+#: The candidates a study launch's driver captured (:mod:`hpcagent_agent.driver.capture`), never under an agent's view.
+CAPTURES_DIRNAME: str = "captures"
 
 
 def run_path(recorded: str, db: pathlib.Path) -> pathlib.Path:

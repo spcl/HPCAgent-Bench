@@ -11,6 +11,7 @@ import pathlib
 import re
 import shutil
 import signal
+import socket
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -79,6 +80,7 @@ __all__ = [
     "AutoSubmit",
     "CrashRelaunch",
     "Restored",
+    "SpanMark",
     "agent_rootfs_mode",
     "allocate_agent_folder",
     "append_attempt",
@@ -90,6 +92,7 @@ __all__ = [
     "cancelled_by_the_job",
     "clear_cancelled",
     "clear_for_relaunch",
+    "clock_domain",
     "cost_breakdown",
     "cost_record_fields",
     "directive_page",
@@ -100,6 +103,7 @@ __all__ = [
     "folder_number",
     "identity_value",
     "job_is_ending",
+    "launch_of",
     "limits_record",
     "mark_cancelled",
     "mark_resume",
@@ -704,6 +708,37 @@ RELAUNCH_KEEPS: frozenset[str] = frozenset(
 )
 
 
+def launch_of(problem: Problem) -> int | None:
+    """The launch of its episode a rerun's problem states (``owed run`` stamps ``launch``); None for a first launch."""
+    launch = problem.get("launch")
+    return launch if isinstance(launch, int) and not isinstance(launch, bool) else None
+
+
+class SpanMark(NamedTuple):
+    """One reading of the driver's two clocks: UTC (epoch ms, the anchor across restarts and hosts) and its
+    process's monotonic clock (seconds, comparable only inside one :func:`clock_domain`)."""
+
+    utc_ms: int
+    mono_s: float
+
+    @classmethod
+    def now(cls) -> "SpanMark":
+        return cls(int(time.time() * 1000), time.monotonic())
+
+
+#: The kernel's id of the current boot: the monotonic clock restarts with it.
+BOOT_ID = pathlib.Path("/proc/sys/kernel/random/boot_id")
+
+
+def clock_domain() -> str:
+    """The host and boot whose monotonic clock this driver reads; the host alone when the boot id is unreadable."""
+    try:
+        boot = BOOT_ID.read_text(encoding="utf-8").strip()
+    except OSError:
+        boot = ""
+    return f"{socket.gethostname()}/{boot}" if boot else socket.gethostname()
+
+
 def append_attempt(
     path: pathlib.Path,
     attempt: int,
@@ -713,9 +748,15 @@ def append_attempt(
     cleared: bool,
     cause: AttemptCause,
     resumed: bool = False,
+    *,
+    started: SpanMark,
+    stopped: SpanMark,
+    launch: int | None,
+    resume_of: int | None,
 ) -> None:
-    """Append one attempt's ledger line (``resumed``: its session continues in the next leg). Never raises:
-    bookkeeping cannot fail a run."""
+    """Append one attempt's ledger line (``resumed``: its session continues in the next run) with its own run's span:
+    ``started`` before its first run began, ``stopped`` once its last run ended, the ``launch`` it ran in and the
+    attempt it continued (``resume_of``). Never raises: bookkeeping cannot fail a run."""
     line = token_cost.AttemptLine(
         attempt=attempt,
         start_ms=start_ms,
@@ -725,6 +766,12 @@ def append_attempt(
         cleared=cleared,
         cause=cause.text,
         resumed=resumed,
+        clock_domain=clock_domain(),
+        span_start_ms=started.utc_ms,
+        span_stop_ms=stopped.utc_ms,
+        span_ms=round((stopped.mono_s - started.mono_s) * 1000),
+        launch=launch,
+        resume_of=resume_of,
     )
     try:
         with path.open("a", encoding="utf-8") as handle:

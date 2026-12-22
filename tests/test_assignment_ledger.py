@@ -646,6 +646,171 @@ def test_the_ledger_command_writes_the_requested_outcomes(tmp_path: pathlib.Path
     assert [(item["policy_id"], item["planned"]) for item in exported["counts"]] == [("delivery", 7), ("validation", 7)]
 
 
+# --- Search spend by launch and component ---------------------------------------------------------------------------
+
+#: The pilot-on GEMM launch's label, and the counts its record and its one request both hold (fresh, cached, output).
+LABEL = "pilot-on.n0.pgemm.w1"
+COUNTS = (300, 700, 100)
+UNKNOWN = (None, None, None)
+
+
+def charge(key: str, *, job: int | None = 1, **over: object) -> Cost:
+    """A search request charge of the pilot-on GEMM launch in ``job`` (None: it names no launch)."""
+    values: dict[str, object] = {
+        "assignment_id": ids()["on", "gemm"],
+        "charge_key": key,
+        "job": job,
+        "label": "" if job is None else LABEL,
+        "charge_kind": "request",
+        "attribution": "search",
+        "completeness": "observed",
+        "fresh_input": 300,
+        "cached_input": 700,
+        "output": 100,
+    }
+    return Cost.model_validate(values | over)
+
+
+def span(key: str, attribution: str, elapsed_ms: float) -> Cost:
+    none = dict.fromkeys(("fresh_input", "cached_input", "output"))
+    return charge(key, charge_kind="span", attribution=attribution, elapsed_ms=elapsed_ms, **none)
+
+
+def spend_row(db: pathlib.Path) -> assignment_ledger.AssignmentRow:
+    return row_of(ledger_of(db), ids()["on", "gemm"])
+
+
+def total(row: assignment_ledger.AssignmentRow) -> tuple[int | None, ...]:
+    return (row.spend.fresh_input, row.spend.cached_input, row.spend.output)
+
+
+def subtotal(row: assignment_ledger.AssignmentRow) -> tuple[int | None, ...]:
+    return (row.observed.fresh_input, row.observed.cached_input, row.observed.output)
+
+
+@pytest.fixture
+def spend_db(tmp_path: pathlib.Path) -> pathlib.Path:
+    """The four-assignment plan with one recorded pilot-on GEMM launch."""
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    launch(db, "pilot-on", "gemm", 1, **recorded())
+    return db
+
+
+@pytest.mark.parametrize("job", [1, None], ids=["names-its-launch", "names-no-launch"])
+def test_search_spend_survives_each_row_joined_to_its_assignment(spend_db: pathlib.Path, job: int | None) -> None:
+    """The five fixtures of design/07-migration.md, in order: grading is no search spend, a request replaces the
+    record it matches, a span is time only, a launch nobody counted leaves the total open."""
+    episode_only = spend_row(spend_db)
+    write(spend_db, span("final", "final_grade", 5_000.0))
+    graded = spend_row(spend_db)
+    write(spend_db, charge("r1", job=job))
+    requested = spend_row(spend_db)
+    write(spend_db, span("search", "search", 8_000.0))
+    timed = spend_row(spend_db)
+    launch(spend_db, "pilot-on", "gemm", 2)
+    relaunched = spend_row(spend_db)
+
+    assert (total(episode_only), episode_only.spend.mode) == (COUNTS, "episodes")
+    assert graded.spend == episode_only.spend and graded.observed == episode_only.observed
+    assert (total(requested), requested.spend.mode) == (COUNTS, "ledger")
+    assert timed.spend == requested.spend
+    assert (total(relaunched), subtotal(relaunched)) == (UNKNOWN, COUNTS)
+    assert assignment_ledger.UNCOVERED_LAUNCH in relaunched.observed.incomplete
+    assert all(not row.observed.incomplete for row in (episode_only, graded, requested, timed))
+
+
+def test_replays_migration_and_a_second_ingest_leave_the_spend_as_it_was(
+    spend_db: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    rows = (span("final", "final_grade", 5_000.0), charge("r1"), span("search", "search", 8_000.0))
+    write(spend_db, *rows)
+    launch(spend_db, "pilot-on", "gemm", 2)
+    before = spend_row(spend_db)
+
+    write(spend_db, *rows)
+    final_replay(spend_db, ids()["on", "gemm"], "B", "b1")
+    results_merge.merge(tmp_path / "merged.db", [spend_db])
+    results_merge.merge(tmp_path / "merged.db", [spend_db])
+    moved = migrate.reconcile(tmp_path / "merged.db", tmp_path / "out", "r1")
+
+    for db in (spend_db, tmp_path / "merged.db", pathlib.Path(moved.target)):
+        after = spend_row(db)
+        assert (after.spend, after.observed) == (before.spend, before.observed)
+        assert after.measurements == 1
+
+
+def test_each_launch_is_read_from_the_source_that_covers_it(spend_db: pathlib.Path) -> None:
+    launch(spend_db, "pilot-on", "gemm", 2, **recorded())
+    write(spend_db, charge("r1", fresh_input=400))
+
+    row = spend_row(spend_db)
+
+    assert (total(row), row.spend.mode, row.observed.incomplete) == ((700, 1_400, 200), "mixed", ())
+
+
+def test_a_partial_request_ledger_does_not_replace_its_record(spend_db: pathlib.Path) -> None:
+    write(spend_db, charge("r1", fresh_input=10, cached_input=20, output=5))
+
+    row = spend_row(spend_db)
+
+    assert (total(row), row.spend.mode) == (COUNTS, "episodes")
+
+
+def test_a_reported_zero_stays_zero_and_time_alone_is_no_usage(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    write(db, span("search", "search", 8_000.0))
+    timed = spend_row(db)
+    write(db, charge("r1", cached_input=0))
+    zero = spend_row(db)
+
+    assert (total(timed), subtotal(timed), timed.spend.mode) == (UNKNOWN, UNKNOWN, "none")
+    assert total(zero) == (300, 0, 100)
+
+
+def test_a_record_that_took_turns_and_counted_nothing_is_no_usage_evidence(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    launch(db, "pilot-on", "gemm", 1, returncode=1, turns=4)
+
+    row = spend_row(db)
+
+    assert (total(row), subtotal(row)) == (UNKNOWN, UNKNOWN)
+    assert row.observed.incomplete == ("a record without token counts",)
+
+
+def test_a_missing_cache_count_leaves_fresh_and_output_usable(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    launch(db, "pilot-on", "gemm", 1)
+    write(db, charge("r1", cached_input=None))
+
+    row = spend_row(db)
+
+    assert total(row) == (300, None, 100)
+    assert row.observed.incomplete == ("a request without its cached_input count",)
+
+
+def test_a_resumed_launch_s_record_already_counts_the_launch_it_continues(spend_db: pathlib.Path) -> None:
+    """A resumed launch restores the transcript, so its record holds the first launch's tokens too."""
+    grown = recorded(launch=2, launch_kind="extend", launch_mode="resume", fresh_input_tokens=450)
+    launch(spend_db, "pilot-on", "gemm", 2, **grown, relaunches=1)
+
+    assert total(spend_row(spend_db)) == (450, 700, 100)
+
+
+def test_tokens_of_an_earlier_attempt_the_record_does_not_split_are_named(tmp_path: pathlib.Path) -> None:
+    db = tmp_path / "study.db"
+    assignments.persist(db, plan())
+    launch(db, "pilot-on", "gemm", 1, **recorded(crashed_effective_tokens=50))
+
+    row = spend_row(db)
+
+    assert (total(row), subtotal(row), row.spend.effective) == (UNKNOWN, COUNTS, 1_050)
+    assert len(row.observed.incomplete) == 1
+
+
 # --- Strict admission beside the legacy pool ------------------------------------------------------------------------
 
 
