@@ -504,6 +504,7 @@ def test_an_infra_crash_with_nothing_to_resume_is_relaunched_fresh_and_its_token
     assert (record["attempts"], record["cause"]) == (2, "agent")
     assert (record["tokens_effective_void"], record["tokens_effective_crashed"]) == (1000 + 100, 0)
     assert record["tokens_effective"] == 1500 + 120
+    assert (tmp_path / capture.WORKDIR / "episode.json").is_file(), "a later grade reads the episode's start"
 
 
 def test_the_agents_own_failure_ends_the_episode_without_a_relaunch(tmp_path: pathlib.Path) -> None:
