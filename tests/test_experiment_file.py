@@ -128,10 +128,18 @@ def test_the_defaults_inventory_template_compiles_and_states_every_default(tmp_p
     compiler = load_run(path)
     loaded = compiler.experiment
     assert loaded.scheduler == run_file.Scheduler() and loaded.resources == run_file.Resources()
-    assert {dotted for dotted, _ in experiment.config_leaves(loaded.config)} == set(config.FIELDS)
-    assert {leaf[0] for leaf in compiler.changed_config()} == set(config.FIELDS)
+    settable = set(config.FIELDS) - set(run_file.SETUP_KEYS)
+    assert {dotted for dotted, value in experiment.config_leaves(loaded.config)} == settable
+    assert {leaf[0] for leaf in compiler.changed_config()} == settable
     env = launch_env_of("\n".join(compile_file(path, tmp_path / "l.sh", tmp_path / "o.yaml").launch_lines()))
     assert (env["SBATCH_ACCOUNT"], env["NICE"], env["MAX_NODES"], env["HPCAGENT_BENCH_SYSTEM"]) == ("", "", "", "")
+
+
+@pytest.mark.parametrize(("key", "value"), [("auto_submit", "off"), ("submission_mode", "multi")])
+def test_a_key_the_setup_decides_is_refused_and_says_who_sets_it(tmp_path: pathlib.Path, key: str, value: str) -> None:
+    """The launch replaced both values without a word, so a file naming one ran under another protocol."""
+    why = raw_err(tmp_path, {**copy.deepcopy(MINIMAL), "config": {"agent": {key: value}}})
+    assert f"agent.{key}: not an experiment file's key" in why and "packet" in why
 
 
 def test_a_config_key_present_at_its_default_is_explicit(tmp_path: pathlib.Path) -> None:

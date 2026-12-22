@@ -313,7 +313,7 @@ def test_an_agent_sees_a_judge_only_plugins_tools_pages_and_agent_paths_and_none
     (tmp_path / "repo" / "reference_solutions").mkdir()
     for name in ("__init__.py", "answers.py", "server.py", "tools/forge.py", "routes/forge.py", "studies/arm/a.toml"):
         (folder / name).write_text("")
-    (folder / "plugin.yaml").write_text("name: forge\napi: 1\nagent_paths: [answers.py]\n")
+    (folder / "plugin.yaml").write_text("name: forge\napi: 2\nagent_paths: [answers.py]\n")
     mount = "/opt/hpcagent-bench-plugins/forge"
     assert container.agent_plugin_binds(plugin_launch(tmp_path, str(folder))) == [
         f"{folder.resolve()}/{path}:{mount}/{path}"
@@ -330,7 +330,7 @@ def test_an_agent_binds_each_plugins_view_once_from_the_launch_directory(tmp_pat
         (folder / sub).mkdir(parents=True)
     for name in ("answers.py", "tools/forge.py", "routes/forge.py"):
         (folder / name).write_text("x")
-    (folder / "plugin.yaml").write_text("name: forge\napi: 1\nagent_paths: [answers.py]\n")
+    (folder / "plugin.yaml").write_text("name: forge\napi: 2\nagent_paths: [answers.py]\n")
     launch = tmp_path / "launch"
     seam = plugin_launch(tmp_path, str(folder), AGENT_LAUNCH_DIR=str(launch))
     bound = container.agent_plugin_binds(seam) + container.agent_plugin_binds(seam)

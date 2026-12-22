@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from hpcagent_agent import plugins as agent_plugins
-from hpcagent_agent.tools import http_json, mcp_server, registry
+from hpcagent_agent.tools import http_json, mcp_server, registry, submit
 
 from hpcagent_bench import plugin_api, plugins
 from hpcagent_bench.anticheat import ANTICHEAT
@@ -18,7 +18,7 @@ from hpcagent_bench.harness import routes
 
 MANIFEST = """
 name: probe
-api: 1
+api: 2
 overrides:
   submit:
     build: "probe/finalize?terminal=1"
@@ -54,6 +54,7 @@ def test_a_declared_override_builds_then_hands_the_core_tool_the_library(
         return answers[path]
 
     monkeypatch.setattr(http_json, "post_judge", post_judge)
+    monkeypatch.setattr(submit, "SPENT_MARKER", tmp_path / "spent")
     served = registry.served(registry.Setup.read(environ))
     assert served["submit"].input_schema["properties"] == {}
     assert served["submit"].description == "Submit what the moves built. Takes no code."
@@ -80,7 +81,7 @@ def test_a_declared_override_builds_then_hands_the_core_tool_the_library(
 @pytest.mark.parametrize(
     "block",
     [
-        "api: 2",
+        "api: 1",
         "overrides: {submit: {build: probe/finalize}}",
         "overrides: {submit: {build: Probe finalize, description: x}}",
         "overrides: {submit: {build: probe/finalize, description: x, keep: instruments}}",
@@ -111,7 +112,7 @@ def test_the_check_names_what_a_declaration_gets_wrong(tmp_path: pathlib.Path, m
         "plugin 'probe': overrides.profile: no route 'probe'",
         f"plugin 'probe': gates.{post_run}: 'os.path:nowhere' does not resolve: \"posixpath defines no 'nowhere'\"",
         f"plugin 'probe': gates.{in_place}: no post-run gate has that key",
-        "plugin 'probe': api 1: routes/probe.py imports 'hpcagent_bench.harness', not hpcagent_bench.plugin_api",
+        "plugin 'probe': api 2: routes/probe.py imports 'hpcagent_bench.harness', not hpcagent_bench.plugin_api",
     ]
 
     monkeypatch.setitem(routes.ROUTES, "probe", routes.Route(lambda judge, request: None, frozenset()))

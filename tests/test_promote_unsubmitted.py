@@ -649,9 +649,9 @@ def test_the_sweep_obeys_the_frozen_run_file_not_the_operators_shell(
 def test_the_run_file_freezes_the_default_mode_and_auto_submit(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A launch that sets neither key freezes the agent's defaults, so every run file names both."""
+    """A launch that sets neither key freezes config.yaml's defaults, so every run file names both."""
     tree = json.loads(frozen_run(tmp_path, monkeypatch).read_text(encoding="utf-8"))["config"]["agent"]
-    assert (tree["submission_mode"], tree["auto_submit"]) == ("multi", "best_scored")
+    assert (tree["submission_mode"], tree["auto_submit"]) == ("single", "best_scored")
     resolved = tmp_path / "setup.resolved"
     resolved.write_text("AGENT_SUBMISSION_MODE=icml-preview-on\n-AGENT_AUTO_SUBMIT\n", encoding="utf-8")
     monkeypatch.setenv("AGENT_AUTO_SUBMIT", "off")

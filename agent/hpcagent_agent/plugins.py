@@ -248,8 +248,8 @@ NESTED_BLOCKS: dict[str, pydantic.TypeAdapter[object]] = {
 }
 
 #: The plugin API version a manifest's ``api`` pins: the one constant both packages derive from.
-ApiVersion = Literal[1]
-API_VERSION: ApiVersion = 1
+ApiVersion = Literal[2]
+API_VERSION: ApiVersion = 2
 
 
 class Hooks(pydantic.BaseModel):

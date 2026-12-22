@@ -417,6 +417,11 @@ def secret_fields(node: object, where: str = "") -> list[str]:
     return found
 
 
+#: The config keys a setup's packets and its base experiment decide, which an experiment file therefore may not name:
+#: the launch would replace the file's value.
+SETUP_KEYS: tuple[str, ...] = ("agent.auto_submit", "agent.submission_mode")
+
+
 def config_tree(node: object, prefix: str = "") -> dict[str, Any]:
     """``node`` as a nested mapping of validated ``config.yaml`` leaves (plain YAML data); every refusal names the
     dotted key."""
@@ -427,6 +432,10 @@ def config_tree(node: object, prefix: str = "") -> dict[str, Any]:
         dotted = f"{prefix}.{key}" if prefix else str(key)
         if not isinstance(key, str):
             raise ValueError(f"{dotted}: keys must be strings")
+        if dotted in SETUP_KEYS:
+            raise ValueError(
+                f"{dotted}: not an experiment file's key: a packet (run.packets) or the base experiment sets it"
+            )
         if dotted in config.FIELDS:
             if holds_control_char(item):
                 raise ValueError(f"{dotted}: control character (newline, CR or NUL) in a value")
@@ -579,10 +588,20 @@ def section_text(model: type[Strict], values: Mapping[str, Any], indent: str) ->
 
 
 def config_text() -> list[str]:
-    """``config.yaml``'s keys and comments, indented under ``config:`` (its header dropped)."""
+    """``config.yaml``'s keys and comments, indented under ``config:`` (its header and :data:`SETUP_KEYS` dropped)."""
     body = CONFIG_YAML.read_text(encoding="utf-8").splitlines()
     start = next(index for index, line in enumerate(body) if line and not line.startswith("#"))
-    return [f"  {line}" if line else "" for line in body[start:]]
+    kept: list[str] = []
+    section, dropping = "", False
+    for line in body[start:]:
+        name = line.split(":", 1)[0]
+        if line and not line.startswith((" ", "#")):
+            section = name
+        # A dropped key takes its continuation comments, indented deeper than any key of its section, along.
+        dropping = f"{section}.{name.strip()}" in SETUP_KEYS or (dropping and line.startswith("    "))
+        if not dropping:
+            kept.append(f"  {line}" if line else "")
+    return kept
 
 
 def template(edits: Mapping[str, object] | None = None, header: str = "", *, with_defaults: bool = False) -> str:
@@ -695,7 +714,7 @@ def protocol_values(resolved: pathlib.Path, environ: Mapping[str, str] = os.envi
     """``agent.submission_mode`` and ``agent.auto_submit`` as the launch resolves ``AGENT_SUBMISSION_MODE`` and
     ``AGENT_AUTO_SUBMIT``: a ``KEY=value`` or ``-KEY`` line of ``resolved`` (a fused setup's overlay), else the
     launching shell's ``environ``, else the config key where ``resolved`` sets it; unset is the agent's own default
-    (multi, best_scored)."""
+    (single, best_scored)."""
     lines = launch_lines(resolved)
     keys = resolved_values(resolved)
 

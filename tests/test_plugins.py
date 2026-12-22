@@ -554,7 +554,7 @@ def test_a_plugin_route_on_the_public_api_loads_in_a_process_that_imports_the_se
     (folder / "routes").mkdir()
     (folder / "routes" / "probe.py").write_text(ROUTE_ON_PLUGIN_API, encoding="utf-8")
     manifest = folder / "plugin.yaml"
-    manifest.write_text(manifest.read_text(encoding="utf-8") + "api: 1\n", encoding="utf-8")
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "api: 2\n", encoding="utf-8")
     env = checkout_env(agent_plugins.PLUGIN_DIRS_ENV) | {agent_plugins.USER_PLUGIN_DIRS_ENV: str(tmp_path)}
     code = (
         "import sys\n"
@@ -733,8 +733,8 @@ def test_a_route_module_without_an_api_pin_is_refused(tmp_path: pathlib.Path) ->
     (folder / "plugin.yaml").write_text("name: routed\n", encoding="utf-8")
     with pytest.raises(ValueError, match="api: required"):
         worktree_agent().read(folder)
-    (folder / "plugin.yaml").write_text("name: routed\napi: 1\n", encoding="utf-8")
-    assert worktree_agent().read(folder).manifest.api == 1
+    (folder / "plugin.yaml").write_text("name: routed\napi: 2\n", encoding="utf-8")
+    assert worktree_agent().read(folder).manifest.api == 2
 
 
 def test_two_plugins_cannot_ship_the_same_override(tmp_path: pathlib.Path) -> None:
