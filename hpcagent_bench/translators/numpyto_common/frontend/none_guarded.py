@@ -16,7 +16,9 @@ from hpcagent_bench.translators.numpyto_common.ast_build import (
 from hpcagent_bench.translators.numpyto_common.frontend.inlining import (
     SubstNames,
     collect_assigned_names,
+    folded_names,
     resolve_call_args,
+    splice_names,
     strip_docstrings_,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.none_folding import none_toggle_op
@@ -274,10 +276,11 @@ class SpliceNoneGuardedCalls:
         arg_map = dict(zip(param_names, call_args, strict=False))
         rename: dict[str, ast.expr] = dict(arg_map)
         self._counter[0] += 1
-        prefix = f"__inl{self._counter[0]}_"
+        assert self.fn_ is not None
+        fresh = splice_names(f"__inl{self._counter[0]}_", local_names, folded_names(self.fn_))
         reassigned_params = []
         for ln in local_names:
-            rename[ln] = name_(f"{prefix}{ln}")
+            rename[ln] = name_(fresh[ln])
             if ln in arg_map:
                 reassigned_params.append(ln)
         renamer = SubstNames(rename)
@@ -297,7 +300,7 @@ class SpliceNoneGuardedCalls:
         new_stmts: list[ast.stmt] = []
         for pn in reassigned_params:
             init = ast.Assign(
-                targets=[store_(f"{prefix}{pn}")],
+                targets=[store_(fresh[pn])],
                 value=ast.parse(ast.unparse(arg_map[pn]), mode="eval").body,
             )
             ast.fix_missing_locations(init)

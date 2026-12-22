@@ -63,6 +63,8 @@
 - An in-place call and a fresh-target call of one helper get their own specialisations (efficientnet_b0's
   `b1 = batch_norm(b1, ...)` and `b2_p2 = batch_norm(b2_p1, ...)` shared one, so the second wrote nothing and its
   result became a stray int64 kernel parameter).
+- A helper local spliced into its caller takes no name that differs only by case from another (dwt2d's `h` and `H`,
+  one name to Fortran): the clash gets a numeric suffix.
 - No `min()` clamp of a slice bound. A bound statically past the end of its axis is refused, and a Fortran array
   section takes only a bound proven to be within the axis (a negative constant, the extent, `extent - K`, or a constant
   no larger than a constant extent). C, C++, numba and DaCe still take a run-time bound as written.

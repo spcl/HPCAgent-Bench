@@ -411,7 +411,7 @@ def inline_regular_helpers(
         # hoist multi-statement helper calls out of expressions into assignments.
         unroll_const_list_loops(fn)
         HoistMultiStmtHelpers(helpers, counters.hcall).visit(fn)
-        InlineHelpers(helpers, counters.inl).visit(fn)
+        InlineHelpers(helpers, fn, counters.inl).visit(fn)
         ast.fix_missing_locations(fn)
         inlined_consts.update(inline_module_constants(tree, fn, input_args))
         if not any(
