@@ -213,6 +213,22 @@ def test_a_setup_without_a_speedup_pair_keeps_its_cost_test_in_the_family() -> N
     assert not (frame.score.isna() & frame.cost.isna()).any()
 
 
+def test_a_kernel_infrastructure_ended_is_in_neither_the_drawn_cost_ratio_nor_its_p() -> None:
+    """The treated run of kernel 0 ended ``relaunch_limit`` after 5 tokens: an outage's leftover, so the drawn ratio
+    is the one its p value tests, over the other kernels."""
+    frame = one_setup_raw(off_tokens=1000.0, on_tokens=500.0).assign(episode_cause="agent")
+    outage = frame.skills & (frame.kernel == frame.kernel.iloc[0]) & (frame.row_kind == "episode")
+    frame.loc[outage, "episode_cause"] = "relaunch_limit"
+    frame.loc[outage, ["tokens", "tokens_fresh_input"]] = 5.0
+    control, treated = efficacy_reduce.skill_halves(frame)
+    series = efficacy_layout.reduce_pair(control, treated)
+    assert series is not None
+    paid = treated.loc[(treated.row_kind == "episode") & (treated.episode_cause == "agent"), "tokens"]
+    assert series.token_kernels == KERNELS - 1
+    assert series.y == pytest.approx(float(paid.mean()) / 1000.0)
+    assert series.kernels == KERNELS
+
+
 def test_the_family_the_marks_are_corrected_over_is_every_test_the_figure_could_mark() -> None:
     """Six (model, language) cells: each leg's six tests under ``statistics.correction_family`` family-leg (the
     default), twelve on both axes under ``family``, and the count is reported rather than left to a reader to

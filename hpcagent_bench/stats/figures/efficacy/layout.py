@@ -335,6 +335,7 @@ PAIRED_COLUMNS: tuple[str, ...] = (
     "delivered",
     "control_solved",
     "treated_solved",
+    "infra_ended",
 )
 
 
@@ -344,7 +345,9 @@ def paired_kernels(
     card: cost_models.CostModel | None = None,
 ) -> pd.DataFrame:
     """One row per kernel BOTH sides cover on speedup (tokens NaN where either side lacks a task total), so the
-    speedup leg matches the paired-setups test population; ``delivered`` only when both sides verified an answer.
+    speedup leg matches the paired-setups test population; ``delivered`` only when both sides verified an answer;
+    ``infra_ended`` when infrastructure ended either side's run, which leaves the kernel out of the cost ratio and its
+    test (:func:`population_answers.infrastructure_ended`).
     Tokens are priced with ``card`` (idempotent)."""
     card = card or cost_models.resolve()
     control, treated = cost_models.priced(control, card), cost_models.priced(treated, card)
@@ -355,6 +358,9 @@ def paired_kernels(
     kernels = control_answers.index.intersection(treated_answers.index)
     if len(kernels) == 0:
         return pd.DataFrame(columns=PAIRED_COLUMNS)
+    ended = sorted(
+        {kernel for side in (control, treated) for _, kernel in population_answers.infrastructure_ended(side)}
+    )
     frame = pd.DataFrame(
         {
             "control_speedup": control_answers.loc[kernels, "speedup"].astype(float),
@@ -379,6 +385,7 @@ def paired_kernels(
             ),
             "control_solved": control_answers.loc[kernels, population_answers.SOLVED_COLUMN].astype(bool),
             "treated_solved": treated_answers.loc[kernels, population_answers.SOLVED_COLUMN].astype(bool),
+            "infra_ended": kernels.isin(ended),
         },
         index=kernels,
     )
@@ -398,13 +405,13 @@ def reduce_pair(
     card: cost_models.CostModel | None = None,
 ) -> Series | None:
     """``(control, treated)`` as a :class:`Series` (``x`` over every paired kernel, ``y`` over those with both token
-    totals, counted in ``token_kernels``); ``None`` when either set is empty."""
+    totals that infrastructure did not end, counted in ``token_kernels``); ``None`` when either set is empty."""
     paired = paired_kernels(control, treated, card)
     if paired.empty:
         return None
     score_ratio = (paired.treated_speedup / paired.control_speedup).to_numpy(dtype=float)
     cost_ratio = (paired.treated_tokens / paired.control_tokens).to_numpy(dtype=float)
-    priced = np.isfinite(cost_ratio) & (cost_ratio > 0.0)
+    priced = np.isfinite(cost_ratio) & (cost_ratio > 0.0) & ~paired.infra_ended.to_numpy(dtype=bool)
     timed = speedup_mask(paired, over)
     if not priced.any() or not timed.any():
         return None
@@ -669,7 +676,8 @@ def relative_point(
     """The treated setup's CHANGE over its own control, both in ``log2(ratio)``: ``x`` the geomean of the paired
     per-kernel speedup ratios, ``y`` the ratio of the arithmetic means of their token spend (SC15: costs summarize
     with the arithmetic mean), each with its 95% bootstrap interval; ``solved``/``served`` the treated setup's.
-    The same kernels as :func:`setup_points`. None when the pair shares no usable kernel."""
+    The same kernels as :func:`setup_points`, less those infrastructure ended in ``y``. None when the pair shares no
+    usable kernel."""
     pair = reduce_pair(control, treated, over, card)
     points = setup_points(control, treated, over, card)
     if pair is None or points is None:
