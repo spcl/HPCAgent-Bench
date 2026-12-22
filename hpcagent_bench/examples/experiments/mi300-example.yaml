@@ -29,10 +29,8 @@ scheduler:
   goldens: true
   # A wall-clock deadline the run must end by (``YYYY-MM-DD HH:MM``); empty: none.
   deadline: ''
-  # The one launch mode: waves (one job per setup), allocation (one launch_fused.sbatch job over every setup), joint (fuse every setup into one setup, then submit that one job). Takes precedence over the legacy ``fused``/``joint`` switches, which are accepted for one release and mapped to it.
+  # The one launch mode: waves (one job per setup), allocation (one launch_fused.sbatch job over every setup), joint (fuse every setup into one setup, then submit that one job).
   launch: allocation
-  # Deprecated for one release: use ``launch``. One fused job of every setup; false: one job per setup, in waves.
-  fused: true
   prepare_time: 06:00:00
   prepare_min_time: 01:00:00
   goldens_time: 06:00:00
@@ -41,14 +39,14 @@ scheduler:
   golden_nodes: 2
   # Pack the run's episode archives in a job after it.
   pack_after: true
-  # Deprecated for one release: use ``launch``. Fuse every setup into one joint setup (one judge pool, one server).
-  joint: false
   # The joint setup's name; empty: joint-<first setup>. No separators or ``..``: it names a folder in .rendered.
   joint_name: ''
   # An env file of the most each limit may be (reservations); empty: none.
   limits_ceiling: ''
   # Launcher knobs, compiled from this file: the launcher takes no shell default for any of them.
   fused_min_left_seconds: 3600
+  # Booked on top of the fused plan's makespan, for the launcher's startup and polls.
+  fused_start_margin_seconds: 600
   fused_poll_seconds: 30
   fused_release_grace_seconds: 1800
   fused_reassign: false
@@ -110,6 +108,8 @@ run:
   plugins: ''
   # The endpoint.json of a keyed server another job runs (serve-only.sbatch ACCESS=alps), which the agents call in place of a server of the setup's own; an absolute path. Empty: the setup serves its model or calls its service.
   endpoint_file: ''
+  # The study's assignment plan (results.assignments.AssignmentPlan), persisted before launch by ``hpcagent-bench results assignments``; a relative path starts at the experiment file's folder. Empty: no plan.
+  assignments: ''
 
 # Config keys pinned over config.yaml's defaults: a key present here is explicit even at its default.
 # See hpcagent_bench/config.yaml for the inventory; `experiment template --with-defaults` prints it all.

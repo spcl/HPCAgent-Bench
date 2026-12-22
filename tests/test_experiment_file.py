@@ -197,7 +197,9 @@ def test_invalid_yaml_is_rejected_naming_the_file(tmp_path: pathlib.Path) -> Non
 def test_a_non_mapping_file_is_rejected(tmp_path: pathlib.Path) -> None:
     path = tmp_path / "list.yaml"
     path.write_text("- run\n", encoding="utf-8")
-    with pytest.raises(ExperimentCompileError, match="top level must be a mapping"):
+    with pytest.raises(
+        ExperimentCompileError, match=r"(?s)list\.yaml.*\(whole file\): Input should be a valid dictionary"
+    ):
         load_run(path)
 
 
@@ -823,6 +825,7 @@ def test_the_launcher_knobs_are_always_compiled_from_the_scheduler_block(tmp_pat
         "FUSED_REASSIGN": "1",
         "FUSED_INBOX": "",
         "FUSED_NOTE_FILE": "note",
+        "FUSED_START_MARGIN_SECONDS": "600",
     }
     assert "scheduler.fused_poll_seconds" in run_err(tmp_path, {"scheduler": {"fused_poll_seconds": 0}})
 
@@ -844,3 +847,30 @@ def test_submit_sh_drops_every_generated_run_key() -> None:
     assert not (experiment.RUN_KEY_EXCEPTIONS & set(block.split()))
     for name in ("HPCAGENT_BENCH_JOB_MEM", "HPCAGENT_BENCH_HARDWARE", "HPCAGENT_BENCH_NICE", "AGENT_MEMORY_CAP_GB"):
         assert name in block
+
+
+@pytest.mark.parametrize(
+    "scheduler",
+    [
+        {"launch": "allocation", "fused": False},
+        {"launch": "waves", "fused": True},
+        {"launch": "waves", "joint": True},
+        {"launch": "allocation", "joint": True},
+        {"launch": "joint", "joint": False},
+    ],
+)
+def test_a_legacy_switch_that_contradicts_launch_is_refused(
+    tmp_path: pathlib.Path, scheduler: dict[str, object]
+) -> None:
+    """# Reproducer: ``fused: false`` beside ``launch: allocation`` was ignored without a word."""
+    legacy = next(key for key in scheduler if key != "launch")
+    assert f"{legacy}: {scheduler[legacy]} contradicts launch: {scheduler['launch']}" in run_err(
+        tmp_path, {"scheduler": scheduler}
+    )
+
+
+def test_the_template_writes_launch_alone(tmp_path: pathlib.Path) -> None:
+    """A template naming the legacy switches would contradict the first edit of its ``launch``."""
+    keys = yaml.safe_load(run_file.template())["scheduler"]
+    assert "launch" in keys
+    assert not {"fused", "joint"} & keys.keys()

@@ -11,6 +11,7 @@ import types
 import pytest
 
 from hpcagent_bench import paths
+from tests.conftest import RunFileWriter
 from tests.fresh_module import fresh
 
 SCRIPT = paths.ROOT / "agent" / "hpcagent_agent" / "driver" / "stream_idle_timeout.py"
@@ -54,11 +55,14 @@ def test_qwen38s_own_perf_playbook_config_already_needs_the_full_ceiling(module:
     assert module.FLOOR_MS < module.derive_ms(8192, 4) < module.CEILING_MS
 
 
-def test_the_launcher_reads_the_same_value_off_the_environment(module: types.ModuleType) -> None:
+def test_the_launcher_reads_the_same_value_off_the_run_file(
+    module: types.ModuleType, run_config: RunFileWriter
+) -> None:
     """run_cluster.sh shells out to this file, so the CLI and the import must not drift apart."""
+    run_file = run_config({"inference.context_length": 262144})
     done = subprocess.run(
         [sys.executable, str(SCRIPT)],
-        env={"CONTEXT_LENGTH": "262144", "AGENTS_PER_NODE": "40", "PATH": "/usr/bin:/bin"},
+        env={"HPCAGENT_BENCH_RUN": str(run_file), "AGENTS_PER_NODE": "40", "PATH": "/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=True,

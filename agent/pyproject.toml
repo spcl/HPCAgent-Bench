@@ -4,7 +4,7 @@
 # as a workspace member of hpcagent-bench.
 [build-system]
 # uv's own backend: an editable install writes nothing into the source tree. The agent's launch venv builds
-# this package from a read-only mount (container_runtime.agent_ro_binds), where setuptools' egg-info cannot be
+# this package from a read-only mount (launch.container.agent_binds), where setuptools' egg-info cannot be
 # written or refreshed.
 requires = ["uv_build>=0.12"]
 build-backend = "uv_build"

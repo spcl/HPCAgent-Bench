@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from hpcagent_bench import paths
+from hpcagent_bench.cluster import env_spec
 from tests.env_render import BASES, rendered
 
 REPO = paths.ROOT
@@ -17,21 +18,22 @@ LAUNCHER = CLUSTER_DIR / "run_cluster.sh"
 
 #: Settings that are the same for every model and every harness: the launcher owns them, and a .env that repeats one is
 #: how two setups end up on different values.
-COMMON_VARS = (
-    "API_TIMEOUT_MS",
-    "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS",
-    "CLAUDE_STREAM_IDLE_TIMEOUT_MS",
-    "API_FORCE_IDLE_TIMEOUT",
+COMMON_KEYS = (
+    "agent.claude.api_timeout_ms",
+    "agent.claude.byte_stream_idle_timeout_ms",
+    "agent.claude.stream_idle_timeout_ms",
 )
+#: A script-side name of the same family with no config key.
+COMMON_VARS = ("API_FORCE_IDLE_TIMEOUT",)
 
 #: The rungs each model's server accepts, lowest first, whether that server is a local SGLang/vLLM job or a hosted
 #: provider API.
 LADDERS = {
-    "qwen38": "low medium xhigh",
-    "oss120b": "low medium high",
+    "qwen38": "low,medium,xhigh",
+    "oss120b": "low,medium,high",
     "qwen38pp": "",
-    "oss120bhosted": "low medium high xhigh max",
-    "oss120bgateway": "low medium high xhigh max",
+    "oss120bhosted": "low,medium,high,xhigh,max",
+    "oss120bgateway": "low,medium,high,xhigh,max",
 }
 
 #: The experiment base of every model (experiments.yaml ``experiment:<model>``).
@@ -67,8 +69,14 @@ def test_the_launcher_carries_every_base_env() -> None:
 
 
 @pytest.mark.parametrize("path", BASE_ENVS)
+@pytest.mark.parametrize("key", COMMON_KEYS)
+def test_a_base_env_sets_none_of_the_common_client_settings(path: str, key: str) -> None:
+    assert key not in env_spec.config_of(path), f"{path} repeats the launcher's {key}"
+
+
+@pytest.mark.parametrize("path", BASE_ENVS)
 @pytest.mark.parametrize("name", COMMON_VARS)
-def test_a_base_env_sets_none_of_the_common_client_settings(path: str, name: str) -> None:
+def test_a_base_env_sets_none_of_the_common_script_settings(path: str, name: str) -> None:
     assert name not in env_values(path), f"{path} repeats the launcher's {name}"
 
 

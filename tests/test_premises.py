@@ -383,7 +383,7 @@ def test_a_setup_names_the_toggle_and_the_cli_sets_it(monkeypatch: pytest.Monkey
     assert env_spec.render_track("base", spec)[env_spec.PREMISES_ENV] == "true"
     assert env_spec.render_track("child", spec)[env_spec.PREMISES_ENV] == "true"
     assert env_spec.render_track("off", spec)[env_spec.PREMISES_ENV] == "false"
-    refused = {"bad": env_spec.Experiment(env={env_spec.PREMISES_ENV: "true"})}
+    refused = {"bad": env_spec.Experiment(config={env_spec.PREMISES_KEY: True})}
     with pytest.raises(SystemExit):
         env_spec.render_track("bad", refused)
     config.clear_override("cpf.premises")

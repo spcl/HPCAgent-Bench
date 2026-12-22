@@ -8,7 +8,16 @@ import pathlib
 import threading
 
 import pytest
+from hpcagent_agent import run_config as agent_run_config
 from hpcagent_agent.driver import key_slots
+
+from tests.conftest import RunFileWriter
+
+
+def launched(environ: dict[str, str], run_config: RunFileWriter, **keys: object) -> dict[str, str]:
+    """``environ`` of a process whose run file holds the config ``keys`` (dotted names with ``_`` for ``.``)."""
+    named = {name.replace("__", "."): value for name, value in keys.items()}
+    return {**environ, agent_run_config.RUN_ENV: str(run_config(named))}
 
 
 def test_leases_spread_over_the_keys_and_wait_at_the_cap() -> None:
@@ -24,13 +33,16 @@ def test_leases_spread_over_the_keys_and_wait_at_the_cap() -> None:
     assert waited == [0]
 
 
-def test_the_setup_cap_is_split_over_the_agent_nodes() -> None:
-    environ = {
-        "INFERENCE_SERVICE_PROXIES": "2",
-        "INFERENCE_KEY_ENV": "SWISSAI_RESEARCH_API_KEY_1, SWISSAI_RESEARCH_API_KEY_2",
-        "INFERENCE_SERVICE_KEY_AGENTS": "20",
-        "AGENT_NODES": "3",
-    }
+def test_the_setup_cap_is_split_over_the_agent_nodes(run_config: RunFileWriter) -> None:
+    environ = launched(
+        {
+            "INFERENCE_SERVICE_PROXIES": "2",
+            "INFERENCE_KEY_ENV": "SWISSAI_RESEARCH_API_KEY_1, SWISSAI_RESEARCH_API_KEY_2",
+            "AGENT_NODES": "3",
+        },
+        run_config,
+        inference__service__key_agents=20,
+    )
     slots = key_slots.from_environ(environ)
     assert slots is not None
     assert (slots.names, slots.cap) == (("SWISSAI_RESEARCH_API_KEY_1", "SWISSAI_RESEARCH_API_KEY_2"), 7)
@@ -42,17 +54,20 @@ def test_the_setup_cap_is_split_over_the_agent_nodes() -> None:
         key_slots.from_environ({**environ, "INFERENCE_KEY_ENV": "K0"})
 
 
-def test_the_service_cap_is_shared_by_every_holder_of_a_key(tmp_path: pathlib.Path) -> None:
+def test_the_service_cap_is_shared_by_every_holder_of_a_key(tmp_path: pathlib.Path, run_config: RunFileWriter) -> None:
     """Two setups (two drivers, as two jobs on other nodes would be) on the same two keys, 1 request per key: the
     third episode waits until one of the two leases frees, wherever it is held."""
-    environ = {
-        "INFERENCE_SERVICE_PROXIES": "2",
-        "INFERENCE_KEY_ENV": "K0,K1",
-        "LITELLM_UPSTREAM_KEY_0": "sk-a",
-        "LITELLM_UPSTREAM_KEY_1": "sk-b",
-        "INFERENCE_SERVICE_KEY_PARALLEL": "1",
-        "INFERENCE_SERVICE_LEASE_DIR": str(tmp_path),
-    }
+    environ = launched(
+        {
+            "INFERENCE_SERVICE_PROXIES": "2",
+            "INFERENCE_KEY_ENV": "K0,K1",
+            "LITELLM_UPSTREAM_KEY_0": "sk-a",
+            "LITELLM_UPSTREAM_KEY_1": "sk-b",
+            "INFERENCE_SERVICE_LEASE_DIR": str(tmp_path),
+        },
+        run_config,
+        inference__service__key_parallel=1,
+    )
     first, second = key_slots.from_environ(environ), key_slots.from_environ(environ)
     assert first is not None and second is not None
     with first.lease() as slot:
@@ -67,15 +82,21 @@ def test_the_service_cap_is_shared_by_every_holder_of_a_key(tmp_path: pathlib.Pa
     )
 
 
-def test_a_service_cap_without_a_lease_dir_stops_the_driver() -> None:
-    environ = {"INFERENCE_SERVICE_PROXIES": "1", "INFERENCE_KEY_ENV": "K0", "INFERENCE_SERVICE_KEY_PARALLEL": "10"}
+def test_a_service_cap_without_a_lease_dir_stops_the_driver(run_config: RunFileWriter) -> None:
+    environ = launched(
+        {"INFERENCE_SERVICE_PROXIES": "1", "INFERENCE_KEY_ENV": "K0"}, run_config, inference__service__key_parallel=10
+    )
     with pytest.raises(SystemExit, match="needs INFERENCE_SERVICE_LEASE_DIR"):
         key_slots.from_environ(environ)
 
 
-def test_a_fused_wave_holds_the_node_cap_in_files_shared_by_its_processes(tmp_path: pathlib.Path) -> None:
+def test_a_fused_wave_holds_the_node_cap_in_files_shared_by_its_processes(
+    tmp_path: pathlib.Path, run_config: RunFileWriter
+) -> None:
     """A fused wave runs each episode in a process of its own (two KeySlots here)."""
-    environ = {"INFERENCE_SERVICE_PROXIES": "2", "INFERENCE_KEY_ENV": "K0,K1", "INFERENCE_SERVICE_KEY_AGENTS": "1"}
+    environ = launched(
+        {"INFERENCE_SERVICE_PROXIES": "2", "INFERENCE_KEY_ENV": "K0,K1"}, run_config, inference__service__key_agents=1
+    )
     first, second, third = (
         key_slots.from_environ(environ, local_root=tmp_path / "setup", first=index) for index in (1, 2, 3)
     )

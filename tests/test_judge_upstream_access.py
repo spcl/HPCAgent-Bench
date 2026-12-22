@@ -10,12 +10,13 @@ import json
 import os
 import pathlib
 import secrets
-import shlex
+import shutil
 import signal
 import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -31,6 +32,7 @@ from hpcagent_bench.harness import deferred, service_requests, service_server
 from hpcagent_bench.harness.agent import reference_source
 from hpcagent_bench.harness.task import Task
 from hpcagent_bench.harness.tools import JudgeClient
+from hpcagent_bench.launch import container
 from tests import key_peek
 from tests.conftest import RANK_ENV_VARS, SESSION_CONFIG, SMALL_SIZES, write_run_file
 from tests.optional_imports import import_or_skip
@@ -57,19 +59,8 @@ SERVE = ["hpcagent_bench", "serve", "--host", "127.0.0.1", "--rank", "0", "--por
 
 def launcher_passes_the_key_by_name() -> bool:
     """Whether the cluster launcher hands a judge container the key as a variable."""
-    seam = shlex.quote(str(paths.ROOT / "hpcagent_bench" / "cluster" / "container_runtime.sh"))
-    done = subprocess.run(
-        ["bash", "-c", f". {seam}; job_env_names judge-node"],
-        env={
-            "PATH": "/usr/bin:/bin",
-            "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
-            judge_key.JUDGE_KEY_ENV: judge_key.PUBLIC_DEV_KEY,
-        },
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return judge_key.JUDGE_KEY_ENV in done.stdout.split()
+    launch = container.Launch(runtime="podman", env={judge_key.JUDGE_KEY_ENV: judge_key.PUBLIC_DEV_KEY})
+    return judge_key.JUDGE_KEY_ENV in container.forwarded_names(launch, "judge-node")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -80,6 +71,9 @@ class Served:
     router: str
     key: str
     folder: pathlib.Path
+    #: The results DB, its queue and spool: beside the run folder, which the seal hides, since the judge wants its
+    #: spool under a path the seal shows read-only.
+    results: pathlib.Path
     pids: tuple[int, ...]
 
     @property
@@ -89,7 +83,7 @@ class Served:
     def grades(self) -> int:
         """The grade rows on record."""
         count = 0
-        for path in self.folder.rglob("hpcagent_bench*.db"):
+        for path in self.results.rglob("hpcagent_bench*.db"):
             with contextlib.closing(sqlite3.connect(path)) as conn:
                 count += conn.execute("SELECT COUNT(*) FROM grades").fetchone()[0]
         return count
@@ -115,12 +109,15 @@ def served_fixture(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Served]
     import_or_skip("fastapi")
     import_or_skip("uvicorn")
     folder = tmp_path_factory.mktemp("judge-node")
+    scratch = paths.ROOT / ".scratch" / "test-results-db"
+    scratch.mkdir(parents=True, exist_ok=True)
+    results = pathlib.Path(tempfile.mkdtemp(dir=scratch))
     key = secrets.token_hex(judge_key.KEY_BYTES)
     values = {
         **SESSION_CONFIG,
         **SMALL_SIZES,
         "record.enabled": True,
-        "record.db_path": str(folder / "judge" / "hpcagent_bench.db"),
+        "record.db_path": str(results / "hpcagent_bench.db"),
         "record.setup": SETUP,
         "service.submit_feedback": "full",
     }
@@ -153,12 +150,13 @@ def served_fixture(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Served]
             assert all(one.poll() is None for one in started), logs
             assert time.monotonic() < deadline, logs
             time.sleep(0.2)
-        yield Served(judge, router, key, folder, tuple(one.pid for one in started))
+        yield Served(judge, router, key, folder, results, tuple(one.pid for one in started))
     finally:
         for one in started:
             one.send_signal(signal.SIGTERM)
         for one in started:
             one.wait(30)
+        shutil.rmtree(results)
 
 
 def ask(url: str, headers: Mapping[str, str], body: Mapping[str, object] | None = None) -> tuple[int, str]:
@@ -199,7 +197,7 @@ def test_the_judge_grades_nothing_for_a_caller_without_the_credential(
     assert code == 403, answer
     assert "speedup" not in answer
     assert served.grades() == before
-    assert not list(served.folder.rglob(f"*{deferred.QUEUE_SUFFIX}"))
+    assert not list(served.results.rglob(f"*{deferred.QUEUE_SUFFIX}"))
 
 
 @pytest.mark.integration
@@ -218,7 +216,7 @@ def test_the_router_reaches_the_judge_and_shows_the_credential_to_nobody(served:
     answers += [ask(f"{served.judge}/health", {})[1]]
     written = [
         path.read_bytes().decode("latin-1")
-        for path in served.folder.rglob("*")
+        for path in (*served.folder.rglob("*"), *served.results.rglob("*"))
         if path.is_file() and path.parent.name != "secrets"
     ]
     argv = [pathlib.Path(f"/proc/{pid}/cmdline").read_text() for pid in served.pids]

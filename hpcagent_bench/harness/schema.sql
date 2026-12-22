@@ -1,7 +1,7 @@
 -- Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
--- The HPCAgent-Bench results database, schema hb-results-v1.0 (PRAGMA user_version = 43). There is one
+-- The HPCAgent-Bench results database, schema hb-results-v1.0 (PRAGMA user_version = 44). There is one
 -- schema; the versions since 13 only added columns (results.migrate.ADDED), widened a CHECK (results.migrate.WIDENED)
 -- or dropped a table no code wrote (results.migrate.DROPPED, only when empty). `hpcagent-bench results migrate`
 -- rewrites a file of any version from 13 below this one into a copy of this one; every reader and writer refuses a
@@ -25,7 +25,7 @@
 -- indices (0 is real), the device-synchronization readings (0 ns is real; CPU grades have none), p_value
 -- (no test ran), work_ratio (strong scaling has none) and an episode's limits (0 is real: no cap).
 
-PRAGMA user_version = 43;
+PRAGMA user_version = 44;
 
 -- One experimental condition: everything a run's identity has in common across its repetitions.
 CREATE TABLE setups (
@@ -156,8 +156,16 @@ CREATE TABLE episodes (
     prompt_sha256       TEXT NOT NULL DEFAULT '',       -- prompts.hash of the prompt as the agent received it
     tools_sha256        TEXT NOT NULL DEFAULT '',       -- prompts.hash of what its MCP server served (instructions
                                                         -- and tool definitions, mcp_server.served_text)
-    throttled_seconds   REAL                            -- seconds the driver waited out HTTP 429 ends (user_version 42);
+    throttled_seconds   REAL,                           -- seconds the driver waited out HTTP 429 ends (user_version 42);
                                                         -- the wall-clock limit moved by them; NULL = not recorded
+    -- What the earlier attempts spent, split as the cost is (user_version 44), so every cost card can price it:
+    -- crashed_effective_tokens and void_effective_tokens are in the effective card's unit. NULL = not recorded.
+    crashed_fresh_input_tokens INTEGER,
+    crashed_cached_input_tokens INTEGER,
+    crashed_output_tokens INTEGER,
+    void_fresh_input_tokens INTEGER,
+    void_cached_input_tokens INTEGER,
+    void_output_tokens  INTEGER
 ) STRICT;
 
 -- Source text, stored once per distinct content.
@@ -544,6 +552,15 @@ CREATE TABLE IF NOT EXISTS declared_cheats (
 -- demand (CREATE TABLE IF NOT EXISTS), so a file without them holds no plan and no study evidence: its assignments
 -- are unknown, never zero. No foreign keys between them: an evidence row whose assignment the file does not hold is
 -- reported as an orphan by the ledger (results/assignment_ledger.py), never refused at merge.
+
+-- What a frozen plan declares for all its assignments, persisted with them before launch.
+CREATE TABLE IF NOT EXISTS study_plans (
+    study_revision TEXT NOT NULL CHECK (study_revision <> ''),
+    panel          TEXT NOT NULL,
+    policies       TEXT NOT NULL CHECK (policies <> ''),  -- JSON array of the choices.policy_id every assignment
+                                                        -- locks before the final inputs open, in locking order
+    PRIMARY KEY (study_revision, panel)
+) STRICT;
 
 -- One planned assignment: written before the run is scheduled, so a run that never starts still has its full
 -- planned denominator. The key excludes job, worker and every observed result.

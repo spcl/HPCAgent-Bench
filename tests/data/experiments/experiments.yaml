@@ -6,26 +6,27 @@
 # examples/experiments/experiments.yaml.
 
 site:
-  HPCAGENT_BENCH_BASE_HARDWARE: mi300
-  AMD_CE_ENV: hpcagent-bench-agent-mi300-latest
-  JUDGE_CE_ENV: hpcagent-bench-judge-mi300-latest
-  HPCAGENT_BENCH_JUDGE_GPUS_PER_NODE: 4
-  HPCAGENT_BENCH_JUDGE_CPU_SLOTS_PER_NODE: 0
+  images.base_hardware: mi300
+  images.edf.amd: hpcagent-bench-agent-mi300-latest
+  images.edf.judge: hpcagent-bench-judge-mi300-latest
+  judge.gpus_per_node: 4
+  judge.cpu_slots_per_node: 0
 
 layer:
   # A model too large for one node: sglang pipeline-parallel over 4 inference nodes.
   pp:
     extends: [sglang]
-    env:
-      INFERENCE_NODES: 4
-      INFERENCE_MODE: pp
-      VLLM_DISTRIBUTED_TIMEOUT_SECONDS: 7200
-      NCCL_NET_GDR_LEVEL: LOC
-      VLLM_EXTRA_ARGS: ""
-      AGENT_START_STAGGER_SECONDS: 60
-      AGENT_START_STAGGER_MAX_SECONDS: 300
-      SGLANG_ROCM_FUSED_DECODE_MLA: 0
-      AITER_LOG_TUNED_CONFIG: 1
+    config:
+      inference.nodes: 4
+      inference.mode: pp
+      inference.dist_timeout_s: 7200
+      inference.extra_args: ""
+      agent.start_stagger_s: 60
+      agent.start_stagger_max_s: 300
+      inference.engine_env:
+        NCCL_NET_GDR_LEVEL: "LOC"
+        SGLANG_ROCM_FUSED_DECODE_MLA: "0"
+        AITER_LOG_TUNED_CONFIG: "1"
 
 model:
   # Qwen3.8-27B (BF16) on one node, sglang.
@@ -33,23 +34,23 @@ model:
     name: Qwen3.8-27B
     serves: Qwen/Qwen3.8-27B
     extends: [replicas, sglang]
-    env:
-      INFERENCE_CE_ENV: hpcagent-bench-sglang-mi300-latest
-      VLLM_MODEL: Qwen/Qwen3.8-27B
-      HPCAGENT_BENCH_OPTIMIZER: Qwen/Qwen3.8-27B
-      KV_TOKENS_PER_AGENT: 100000
-      KV_GUARD: warn
+    config:
+      images.edf.inference: hpcagent-bench-sglang-mi300-latest
+      inference.model: Qwen/Qwen3.8-27B
+      agent.optimizer: Qwen/Qwen3.8-27B
+      inference.kv_tokens_per_agent: 100000
+      inference.kv_guard: warn
 
   # gpt-oss-120b on one node, vLLM.
   oss120b:
     name: OSS-120B
     serves: openai/gpt-oss-120b
     extends: [replicas]
-    env:
-      INFERENCE_CE_ENV: hpcagent-bench-vllm-mi300-latest
-      VLLM_MODEL: openai/gpt-oss-120b
-      VLLM_EXTRA_ARGS: "--dtype bfloat16 --load-format safetensors --safetensors-load-strategy prefetch --generation-config auto --enable-auto-tool-choice --tool-call-parser openai --reasoning-parser openai_gptoss --max-model-len 131072 --gpu-memory-utilization 0.70 --max-num-seqs 128"
-      HPCAGENT_BENCH_OPTIMIZER: openai/gpt-oss-120b
+    config:
+      images.edf.inference: hpcagent-bench-vllm-mi300-latest
+      inference.model: openai/gpt-oss-120b
+      inference.extra_args: "--dtype bfloat16 --load-format safetensors --safetensors-load-strategy prefetch --generation-config auto --enable-auto-tool-choice --tool-call-parser openai --reasoning-parser openai_gptoss --max-model-len 131072 --gpu-memory-utilization 0.70 --max-num-seqs 128"
+      agent.optimizer: openai/gpt-oss-120b
 
   # Qwen3.8-27B pipeline-parallel over 4 nodes (tp4 x pp4): the shape of a model too large for one node, with the pipeline
   # keys (AGENTS_PER_PIPELINE, KV_TOKENS_PER_AGENT, MOE_CHECKPOINT) a pipeline setup carries.
@@ -57,46 +58,47 @@ model:
     name: Qwen3.8-27B-PP
     serves: Qwen/Qwen3.8-27B-PP
     extends: [pp]
-    env:
-      INFERENCE_CE_ENV: hpcagent-bench-sglang-mi300-latest
-      VLLM_MODEL: Qwen/Qwen3.8-27B-PP
-      AGENT_READY_TIMEOUT_SECONDS: 7200
-      HPCAGENT_BENCH_OPTIMIZER: Qwen/Qwen3.8-27B-PP
-      AGENTS_PER_NODE: 20
-      AGENTS_PER_PIPELINE: 20
-      MOE_CHECKPOINT: int4-wna16
-      KV_TOKENS_PER_AGENT: 80000
-      SGLANG_PYTORCH_HIP_ALLOC_CONF: "expandable_segments:True"
-      SGLANG_EXTRA_ARGS: "--trust-remote-code --attention-backend aiter --kv-cache-dtype fp8_e4m3 --page-size 64 --context-length 262144 --mem-fraction-static 0.52 --max-running-requests 24 --cuda-graph-max-bs-decode 24 --enable-metrics --reasoning-parser qwen3 --tool-call-parser qwen3_coder --enable-cache-report"
+    config:
+      images.edf.inference: hpcagent-bench-sglang-mi300-latest
+      inference.model: Qwen/Qwen3.8-27B-PP
+      agent.ready_timeout_s: 7200
+      agent.optimizer: Qwen/Qwen3.8-27B-PP
+      agent.workers: 20
+      agent.per_pipeline: 20
+      inference.moe_checkpoint: int4-wna16
+      inference.kv_tokens_per_agent: 80000
+      inference.extra_args: "--trust-remote-code --attention-backend aiter --kv-cache-dtype fp8_e4m3 --page-size 64 --context-length 262144 --mem-fraction-static 0.52 --max-running-requests 24 --cuda-graph-max-bs-decode 24 --enable-metrics --reasoning-parser qwen3 --tool-call-parser qwen3_coder --enable-cache-report"
+      inference.engine_env:
+        SGLANG_PYTORCH_HIP_ALLOC_CONF: "expandable_segments:True"
 
   # gpt-oss-120b behind a hosted provider API: no inference node, no slot in figures.
   oss120bhosted:
     extends: [service]
-    env:
-      INFERENCE_SERVICE_PROVIDER: hostedfx
-      INFERENCE_SERVICE_MODEL: fx/openai/gpt-oss-120b
-      INFERENCE_SERVICE_TIER: research
-      INFERENCE_SERVICE_API: openai
-      INFERENCE_SERVICE_KEY_ENV: "FX_API_KEY*"
-      INFERENCE_SERVICE_KEY_PARALLEL: 10
-      CONTEXT_LENGTH: 131072
-      HPCAGENT_BENCH_OPTIMIZER: openai/gpt-oss-120b
+    config:
+      inference.service.provider: hostedfx
+      inference.service.model: fx/openai/gpt-oss-120b
+      inference.service.tier: research
+      inference.service.api: openai
+      inference.service.key_env: "FX_API_KEY*"
+      inference.service.key_parallel: 10
+      inference.context_length: 131072
+      agent.optimizer: openai/gpt-oss-120b
 
   # gpt-oss-120b behind an Anthropic-shaped gateway on the host's network: one key runs the claude CLI against it
   # directly, several run one proxy per key.
   oss120bgateway:
     extends: [service]
-    env:
-      INFERENCE_SERVICE_PROVIDER: gatewayfx
-      INFERENCE_SERVICE_BASE_URL: "https://gateway.example.org/v1"
-      INFERENCE_SERVICE_MODEL: gpt-oss-120b
-      INFERENCE_SERVICE_TIER: standard
-      INFERENCE_SERVICE_API: anthropic
-      INFERENCE_SERVICE_AUTH: bearer
-      INFERENCE_SERVICE_KEY_ENV: GATEWAY_API_KEY
-      CONTEXT_LENGTH: 131072
-      HPCAGENT_BENCH_OPTIMIZER: openai/gpt-oss-120b
-      HPCAGENT_BENCH_AGENT_NETWORK: open
+    config:
+      inference.service.provider: gatewayfx
+      inference.service.base_url: https://gateway.example.org/v1
+      inference.service.model: gpt-oss-120b
+      inference.service.tier: standard
+      inference.service.api: anthropic
+      inference.service.auth: bearer
+      inference.service.key_env: GATEWAY_API_KEY
+      inference.context_length: 131072
+      agent.optimizer: openai/gpt-oss-120b
+      agent.network: open
 
 bench:
   qwen-base:
@@ -123,220 +125,220 @@ bench:
 
 hardware:
   mi200:
-    env: {}
+    config: {}
 
     models:
       qwen38:
-        INFERENCE_ENGINE: vllm
-        INFERENCE_CE_ENV: hpcagent-bench-vllm-mi200-latest
-        VLLM_MODEL: Qwen/Qwen3.8-27B
-        HPCAGENT_BENCH_OPTIMIZER: Qwen/Qwen3.8-27B
-        VLLM_EXTRA_ARGS: "--dtype bfloat16 --attention-backend TRITON_ATTN --chat-template ${HPCAGENT_BENCH_REPO}/containers/inference/chat-template-qwen38.jinja --trust-remote-code --max-model-len 262144 --gpu-memory-utilization 0.85 --max-num-seqs 128 --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3"
+        inference.engine: vllm
+        images.edf.inference: hpcagent-bench-vllm-mi200-latest
+        inference.model: Qwen/Qwen3.8-27B
+        agent.optimizer: Qwen/Qwen3.8-27B
+        inference.extra_args: "--dtype bfloat16 --attention-backend TRITON_ATTN --chat-template ${HPCAGENT_BENCH_REPO}/containers/inference/chat-template-qwen38.jinja --trust-remote-code --max-model-len 262144 --gpu-memory-utilization 0.85 --max-num-seqs 128 --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3"
 
       oss120b:
-        INFERENCE_ENGINE: vllm
-        INFERENCE_CE_ENV: hpcagent-bench-vllm-mi200-latest
-        VLLM_MODEL: openai/gpt-oss-120b
-        HPCAGENT_BENCH_OPTIMIZER: openai/gpt-oss-120b
-        VLLM_EXTRA_ARGS: "--dtype bfloat16 --attention-backend TRITON_ATTN --load-format safetensors --safetensors-load-strategy prefetch --generation-config auto --enable-auto-tool-choice --tool-call-parser openai --reasoning-parser openai_gptoss --max-model-len 131072 --gpu-memory-utilization 0.85 --max-num-seqs 128"
+        inference.engine: vllm
+        images.edf.inference: hpcagent-bench-vllm-mi200-latest
+        inference.model: openai/gpt-oss-120b
+        agent.optimizer: openai/gpt-oss-120b
+        inference.extra_args: "--dtype bfloat16 --attention-backend TRITON_ATTN --load-format safetensors --safetensors-load-strategy prefetch --generation-config auto --enable-auto-tool-choice --tool-call-parser openai --reasoning-parser openai_gptoss --max-model-len 131072 --gpu-memory-utilization 0.85 --max-num-seqs 128"
 
   gh200:
-    env:
-      HPCAGENT_BENCH_SYSTEM: daint.alps
-      GRADE_CPUS: 72
-      JUDGE_SLOTS_PER_NODE: 4
+    config:
+      judge.grade_cpus: 72
+      judge.slots: 4
+    system: daint.alps
 
     models:
       qwen38:
-        INFERENCE_ENGINE: vllm
-        INFERENCE_CE_ENV: hpcagent-bench-vllm-gh200-latest
-        INFERENCE_NODES: 1
-        AGENTS_PER_NODE: 40
-        VLLM_MODEL: Qwen/Qwen3.8-27B-FP8
-        HPCAGENT_BENCH_OPTIMIZER: Qwen/Qwen3.8-27B-FP8
-        VLLM_EXTRA_ARGS: "--tensor-parallel-size 4 --language-model-only --max-model-len 262144 --gpu-memory-utilization 0.90 --max-num-seqs 64 --max-num-batched-tokens 16384 --enable-prefix-caching --chat-template ${HPCAGENT_BENCH_REPO}/containers/inference/chat-template-qwen38.jinja --trust-remote-code --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml"
+        inference.engine: vllm
+        images.edf.inference: hpcagent-bench-vllm-gh200-latest
+        inference.nodes: 1
+        agent.workers: 40
+        inference.model: Qwen/Qwen3.8-27B-FP8
+        agent.optimizer: Qwen/Qwen3.8-27B-FP8
+        inference.extra_args: "--tensor-parallel-size 4 --language-model-only --max-model-len 262144 --gpu-memory-utilization 0.90 --max-num-seqs 64 --max-num-batched-tokens 16384 --enable-prefix-caching --chat-template ${HPCAGENT_BENCH_REPO}/containers/inference/chat-template-qwen38.jinja --trust-remote-code --reasoning-parser qwen3 --enable-auto-tool-choice --tool-call-parser qwen3_xml"
 
 experiment:
   # The root experiment (single submission: the first graded /submit ends the episode).
   experiment:
     requests: none
-    env:
-      LANGUAGE: c
-      AGENT_TIMEOUT_SECONDS: 57600
+    config:
+      record.language: c
+      agent.timeout_s: 57600
 
     models:
       qwen38:
-        HPCAGENT_BENCH_AGENT_EFFORT_LADDER: [low, medium, xhigh]
-        CONTEXT_LENGTH: 262144
-        SGLANG_EXTRA_ARGS: "--chat-template ${HPCAGENT_BENCH_REPO}/containers/inference/chat-template-qwen38.jinja --trust-remote-code --attention-backend aiter --kv-cache-dtype fp8_e4m3 --language-only --watchdog-timeout 1800 --context-length 262144 --mem-fraction-static 0.306 --mamba-full-memory-ratio 0.25 --max-running-requests 128 --enable-metrics --reasoning-parser qwen3 --tool-call-parser qwen3_coder --enable-cache-report"
+        agent.effort_ladder: [low, medium, xhigh]
+        inference.context_length: 262144
+        inference.extra_args: "--chat-template ${HPCAGENT_BENCH_REPO}/containers/inference/chat-template-qwen38.jinja --trust-remote-code --attention-backend aiter --kv-cache-dtype fp8_e4m3 --language-only --watchdog-timeout 1800 --context-length 262144 --mem-fraction-static 0.306 --mamba-full-memory-ratio 0.25 --max-running-requests 128 --enable-metrics --reasoning-parser qwen3 --tool-call-parser qwen3_coder --enable-cache-report"
 
       oss120b:
-        HPCAGENT_BENCH_AGENT_EFFORT_LADDER: [low, medium, high]
-        CONTEXT_LENGTH: 131072
+        agent.effort_ladder: [low, medium, high]
+        inference.context_length: 131072
 
       qwen38pp:
-        HPCAGENT_BENCH_AGENT_EFFORT_LADDER: []
-        CONTEXT_LENGTH: 262144
+        agent.effort_ladder: []
+        inference.context_length: 262144
 
   # The same experiment submitting several times.
   experiment-multi:
     extends: experiment
-    env:
-      AGENT_SUBMISSION_MODE: multi
+    config:
+      agent.submission_mode: multi
 
   # HIP + RCCL / GPU-aware MPI kernels: a longer wall clock for the multi-GPU grading loop.
   mlscale:
     extends: experiment
     requests: scaling
-    env:
-      LANGUAGE: hip
-      JUDGE_GANG_NODES: 1
-      JUDGE_NODES: 2
-      HPCAGENT_BENCH_JUDGE_GPUS_PER_NODE: 1
-      CONTAINER_RUNTIME: ce
-      JUDGE_CE_ENV: hpcagent-bench-judge-mi300-mlscale-latest
-      HPCAGENT_BENCH_TIMEOUTS_JUDGE_S: 3600
-      HPCAGENT_BENCH_MPI_GRADE_DISTRIBUTED: true
-      HPCAGENT_BENCH_MPI_RANK_COUNTS: "[1,2,4]"
-      HPCAGENT_BENCH_MPI_RANKS: 4
-      HPCAGENT_BENCH_MPI_RESIDENCY: device
-      HPCAGENT_BENCH_MPI_LAUNCH_TIMEOUT_S: 600
-      SUBMIT_DEVICE: gpu-multinode
+    config:
+      record.language: hip
+      judge.gang_nodes: 1
+      judge.nodes: 2
+      judge.gpus_per_node: 1
+      runtime.backend: ce
+      images.edf.judge: hpcagent-bench-judge-mi300-mlscale-latest
+      timeouts.judge_s: 3600
+      mpi.grade_distributed: true
+      mpi.rank_counts: [1, 2, 4]
+      mpi.ranks: 4
+      mpi.residency: device
+      mpi.launch_timeout_s: 600
+      record.device: gpu-multinode
 
     models:
       oss120b:
-        JUDGE_NODES: 4
-        SUBMIT_REPEAT: 2
+        judge.nodes: 4
+        cluster.repeat: 2
 
   # The blind setup and the harness comparison pin HPCAGENT_BENCH_AGENT_EFFORT instead of resolving a ladder.
   llrbase-c:
     requests: none
-    env:
-      LANGUAGE: c
-      AGENT_TIMEOUT_SECONDS: 57600
-      API_TIMEOUT_MS: 3600000
-      HPCAGENT_BENCH_AGENT_EFFORT: ""
+    config:
+      record.language: c
+      agent.timeout_s: 57600
+      agent.claude.api_timeout_ms: 3600000
+      agent.effort: null
 
     models:
       qwen38:
-        HPCAGENT_BENCH_AGENT_EFFORT: xhigh
-        SGLANG_EXTRA_ARGS: "--chat-template ${HPCAGENT_BENCH_REPO}/containers/inference/chat-template-qwen38.jinja --trust-remote-code --attention-backend aiter --kv-cache-dtype fp8_e4m3 --language-only --watchdog-timeout 1800 --context-length 262144 --mem-fraction-static 0.306 --mamba-full-memory-ratio 0.5 --max-running-requests 128 --enable-metrics --reasoning-parser qwen3 --tool-call-parser qwen3_coder --enable-cache-report"
+        agent.effort: xhigh
+        inference.extra_args: "--chat-template ${HPCAGENT_BENCH_REPO}/containers/inference/chat-template-qwen38.jinja --trust-remote-code --attention-backend aiter --kv-cache-dtype fp8_e4m3 --language-only --watchdog-timeout 1800 --context-length 262144 --mem-fraction-static 0.306 --mamba-full-memory-ratio 0.5 --max-running-requests 128 --enable-metrics --reasoning-parser qwen3 --tool-call-parser qwen3_coder --enable-cache-report"
 
       oss120b:
-        HPCAGENT_BENCH_AGENT_EFFORT: high
+        agent.effort: high
 
       # Two pp=4 pipelines, 20 agents each, serve the 40 kernels in one pass on one agent node.
       qwen38pp:
-        CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS: 1800000
-        INFERENCE_NODES: 8
-        INFERENCE_REPLICAS: 2
-        AGENTS_PER_NODE: 40
+        agent.claude.byte_stream_idle_timeout_ms: 1800000
+        inference.nodes: 8
+        inference.replicas: 2
+        agent.workers: 40
 
   # A controlled ablation on four kernels, 20 episodes each, on the hosted model.
   fxalloy:
     extends: llrbase-c
-    env:
-      LANGUAGE: cuda
-      AGENT_TIMEOUT_SECONDS: 14400
-      AGENTS_PER_NODE: 20
+    config:
+      record.language: cuda
+      agent.timeout_s: 14400
+      agent.workers: 20
 
   llrbase-fortran:
     extends: llrbase-c
-    env:
-      LANGUAGE: fortran
+    config:
+      record.language: fortran
 
   llrblind:
     extends: llrbase-c
 
   llrblind-multi:
     extends: llrblind
-    env:
-      AGENT_SUBMISSION_MODE: multi
+    config:
+      agent.submission_mode: multi
 
   # Behavioural smoke: the launch, grade and record path at the S size.
   smoke:
     extends: experiment
-    env:
-      AGENT_TIMEOUT_SECONDS: 3600
-      HPCAGENT_BENCH_SERVICE_PRESET: "S+fuzz"
-      HPCAGENT_BENCH_FUZZ_ANCHOR: S
-      HPCAGENT_BENCH_FUZZ_HIDDEN_CORRECTNESS_PRESETS: "[]"
+    config:
+      agent.timeout_s: 3600
+      service.preset: S+fuzz
+      fuzz.anchor: S
+      fuzz.hidden_correctness_presets: []
 
   # Run-protocol smoke: a reply cap low enough that replies are cut and the session continues.
   smoke-protocol:
     extends: smoke
-    env:
-      CLAUDE_CODE_MAX_OUTPUT_TOKENS: 2048
+    config:
+      agent.claude.max_output_tokens: 2048
 
   scicomp:
     extends: llrbase-c
     models:
       qwen38:
-        INFERENCE_NODES: 2
+        inference.nodes: 2
 
   # A repeated design: twenty agents per kernel.
   repeat:
     extends: scicomp
-    env:
-      JUDGE_NODES: 2
-      SUBMIT_REPEAT: 20
-      AGENT_NODES: 3
+    config:
+      judge.nodes: 2
+      cluster.repeat: 20
+      agent.nodes: 3
 
     models:
       # The 100 agents on five pp=4 pipelines, 20 each
       qwen38pp:
-        INFERENCE_NODES: 20
-        INFERENCE_REPLICAS: 5
-        AGENT_NODES: 5
-        AGENTS_PER_NODE: 20
+        inference.nodes: 20
+        inference.replicas: 5
+        agent.nodes: 5
+        agent.workers: 20
 
   temperature:
     extends: repeat
-    env:
-      AGENT_NODES: 1
-      JUDGE_NODES: 1
+    config:
+      agent.nodes: 1
+      judge.nodes: 1
 
     models:
       qwen38:
-        INFERENCE_NODES: 2
-        AGENTS_PER_NODE: 60
+        inference.nodes: 2
+        agent.workers: 60
 
       oss120b:
-        INFERENCE_NODES: 2
-        AGENTS_PER_NODE: 60
+        inference.nodes: 2
+        agent.workers: 60
 
   # The temperature design on the GH200 serving shape (hardware.gh200.models.<model>).
   fxpilot:
     extends: temperature
-    env:
-      AGENT_TIMEOUT_SECONDS: 28800
+    config:
+      agent.timeout_s: 28800
 
   mlgpu40:
     extends: experiment
-    env:
-      LANGUAGE: hip
+    config:
+      record.language: hip
 
     models:
       qwen38pp:
-        INFERENCE_NODES: 8
-        INFERENCE_REPLICAS: 2
-        AGENTS_PER_NODE: 40
+        inference.nodes: 8
+        inference.replicas: 2
+        agent.workers: 40
 
   # A comparison of agent harnesses: one serving base and one judge sizing, so the harness is the only variable.
   harness:
     extends: llrbase-c
-    env:
-      AGENT_NODES: 2
-      AGENT_SUBMISSION_MODE: multi
+    config:
+      agent.nodes: 2
+      agent.submission_mode: multi
 
     models:
       # llrbase-c's two pipelines serve 40 agents, one agent node's worth
       qwen38pp:
-        AGENT_NODES: 1
+        agent.nodes: 1
 
   # A long episode with a consumed-token limit of its own (recorded as limits_source = experiment).
   fxlong:
     extends: scicomp
-    env:
-      AGENT_TIMEOUT_SECONDS: 72000
-      AGENT_MAX_TOKENS: 400000000
+    config:
+      agent.timeout_s: 72000
+      agent.max_tokens: 400000000

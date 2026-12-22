@@ -26,7 +26,7 @@ entry carries its reason and must still name a tracked file:
 * ``hardcoded-paths``: a repo root is computed once per file. Python finds it through
   ``hpcagent_bench.paths`` (``Path(__file__)`` climbing above its own directory only in
   :data:`FILE_ROOT_ALLOW`); a shell file climbs ``/../..`` at most once and spells the EDF directory only
-  through ``EDF_PATH`` (helpers/scripts/site_env.sh); the package joins run-directory names only through
+  through ``EDF_PATH`` (hpcagent_bench/launch/site.py); the package joins run-directory names only through
   ``hpcagent_bench/run_layout.py`` and spells ``/opt/rocm`` and ``/dev/shm/...`` only in
   ``hpcagent_bench/paths.py``.
 
@@ -534,9 +534,9 @@ FILE_ROOT_EXEMPT_PREFIXES = ("agent/", "hpcagent_bench/benchmarks/")
 
 #: A shell climb to the checkout root; a file computes it once and reuses the variable.
 SHELL_ROOT_CLIMB = re.compile(r"/\.\./\.\.")
-#: The EDF directory spelled outside helpers/scripts/site_env.sh (which exports ``EDF_PATH``).
+#: The EDF directory spelled outside hpcagent_bench/launch/site.py (whose exports name ``EDF_PATH``).
 EDF_HOME = re.compile(r"(?:\$\{HOME\}|\$HOME|~)/\.edf\b")
-EDF_HOME_ALLOW = {"helpers/scripts/site_env.sh": "THE default of EDF_PATH"}
+EDF_HOME_ALLOW = {"hpcagent_bench/launch/site.py": "THE default of EDF_PATH"}
 
 #: Run-directory names whose literal belongs to hpcagent_bench/run_layout.py.
 LAYOUT_DIR_NAMES = frozenset({"judge", "agents", "shared", "tasks"})

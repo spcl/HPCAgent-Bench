@@ -26,7 +26,8 @@ def test_another_checkouts_package_is_refused_and_a_scripts_only_tree_is_not(tmp
     """A checkout with its own package served by another checkout's interpreter is refused; a tree of the scripts
     alone (no package of its own, as the cluster tests build) is served by the installed one."""
     (tmp_path / SCRIPT).parent.mkdir(parents=True)
-    shutil.copy2(paths.ROOT / SCRIPT, tmp_path / SCRIPT)
+    for script in (SCRIPT, SCRIPT.with_name("site_env.sh")):
+        shutil.copy2(paths.ROOT / script, tmp_path / script)
     assert source(tmp_path).returncode == 0
     (tmp_path / "hpcagent_bench").mkdir()
     (tmp_path / "hpcagent_bench" / "__init__.py").write_text("")

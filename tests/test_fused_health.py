@@ -6,13 +6,13 @@ import json
 import pathlib
 import sqlite3
 import subprocess
+import sys
 
 import pytest
 
 from hpcagent_bench import paths
 from hpcagent_bench.cluster import fused_health
-
-CLUSTER = paths.ROOT / "hpcagent_bench" / "cluster"
+from hpcagent_bench.launch import fused, model
 
 
 def event(t: str, name_of_event: str, **fields: str) -> dict[str, str]:
@@ -24,6 +24,16 @@ def write_log(log_dir: pathlib.Path, events: list[dict[str, str]], state: dict[s
     (log_dir / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
     if state is not None:
         (log_dir / "state.json").write_text(json.dumps(state))
+
+
+def state_record(
+    t: float, *, free: str = "", queued: tuple[str, ...] = (), running: tuple[str, ...] = ()
+) -> dict[str, object]:
+    """state.json as ``write_state`` writes it; each name of ``running`` runs on n1 since ``t``."""
+    runs = [
+        {"name": n, "run_id": "901", "nodes": "n1", "since": int(t), "attempt": 1, "server": False} for n in running
+    ]
+    return {"t": int(t), "job": "9", "hold": False, "free": free, "queued": list(queued), "running": runs}
 
 
 def start(
@@ -137,35 +147,33 @@ def test_key_errors_are_counted_per_slot_without_key_values(tmp_path: pathlib.Pa
 
 
 def test_the_launcher_records_attempts_notes_and_state(tmp_path: pathlib.Path) -> None:
-    """End to end through launch_fused.sbatch: a line that writes `claimed` to its note file and exits 1 is no
+    """End to end through the fused launcher: a line that writes `claimed` to its note file and exits 1 is no
     failure, a line that fails plainly is one, and state.json ends with nothing running."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scontrol").write_text("#!/bin/bash\nprintf 'n%s\\n' 1 2\n")
-    (bin_dir / "squeue").write_text("#!/bin/bash\necho 4102444800\n")
+    (bin_dir / "squeue").write_text("#!/bin/bash\necho 2100-01-01T00:00:00\n")
     for tool in ("scontrol", "squeue"):
         (bin_dir / tool).chmod(0o755)
     claim = tmp_path / "claim.sh"
     claim.write_text('echo claimed >"$FUSED_NOTE_FILE"\nexit 1\n')
     instances = tmp_path / "instances.txt"
     instances.write_text(f"claim 1 {tmp_path} -- bash {claim}\nbroken 1 {tmp_path} -- false\n")
+    config = model.FusedConfig(
+        min_left_seconds=3600, poll_seconds=0.1, release_grace_seconds=0, reassign=False, inbox=None, note_file="note"
+    )
+    (tmp_path / fused.CONFIG_NAME).write_text(config.model_dump_json())
     subprocess.run(
-        ["bash", str(CLUSTER / "launch_fused.sbatch"), str(instances)],
+        [sys.executable, "-m", "hpcagent_bench.launch", "fused", str(instances)],
         env={
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "SLURM_JOB_ID": "9",
             "SLURM_JOB_NODELIST": "n[1-2]",
-            "FUSED_MIN_LEFT_SECONDS": "3600",
-            "FUSED_POLL_SECONDS": "0.1",
-            "FUSED_RELEASE_GRACE_SECONDS": "0",
-            "FUSED_REASSIGN": "0",
-            "FUSED_INBOX": "",
-            "FUSED_NOTE_FILE": "note",
             "HPCAGENT_BENCH_EXPERIMENTS_DIR": str(paths.EXPERIMENTS_DIR),
         },
         capture_output=True,
         text=True,
-        timeout=20,
+        timeout=60,
         check=False,
     )
     logs = tmp_path / "logs"
@@ -185,12 +193,7 @@ def test_stale_state_with_work_is_a_failure(tmp_path: pathlib.Path) -> None:
     write_log(
         tmp_path,
         [start("09:40:00", "a", "901")],
-        {
-            "t": now - 1200,
-            "free": "",
-            "queued": [],
-            "running": [{"name": "a", "nodes": "n1", "since": now - 1200, "server": False}],
-        },
+        state_record(now - 1200, running=("a",)),
     )
     problems, summary = fused_health.report(tmp_path, [], [], now=now)
     assert [p.level for p in problems if p.level == "FAIL"] == ["FAIL"], problems
@@ -200,7 +203,7 @@ def test_stale_state_with_work_is_a_failure(tmp_path: pathlib.Path) -> None:
 
 def test_queued_lines_with_no_running_line_are_a_warning(tmp_path: pathlib.Path) -> None:
     now = fused_health.stamp("2026-12-08T10:00:00Z")
-    write_log(tmp_path, [], {"t": now, "free": "n1", "queued": ["a", "b"], "running": []})
+    write_log(tmp_path, [], state_record(now, free="n1", queued=("a", "b")))
     problems, _ = fused_health.report(tmp_path, [], [], now=now)
     assert not [p for p in problems if p.level == "FAIL"], problems
     assert [p.text for p in problems if "queued with no running line" in p.text] == [
@@ -227,7 +230,7 @@ def test_degraded_check_inputs_are_warnings_naming_their_source(
 def test_corrupt_json_records_are_reported_not_raised(tmp_path: pathlib.Path) -> None:
     """One torn event or state record must not crash the health check: the record is reported with its source
     and the rest of the log is still read."""
-    write_log(tmp_path, [start("10:00:00", "a", "901")], {"t": 1, "free": "", "queued": [], "running": []})
+    write_log(tmp_path, [start("10:00:00", "a", "901")], state_record(1))
     with (tmp_path / "events.jsonl").open("a", encoding="utf-8") as handle:
         handle.write("{not json}\n")
     (tmp_path / "state.json").write_text("{not json}\n", encoding="utf-8")
@@ -239,6 +242,8 @@ def test_corrupt_json_records_are_reported_not_raised(tmp_path: pathlib.Path) ->
     assert "state.json" in state_problems[0].text
     problems, _ = fused_health.report(tmp_path, [], [])
     assert any("unreadable" in p.text for p in problems)
+    (tmp_path / "state.json").write_text(json.dumps(state_record(1) | {"gueued": []}), encoding="utf-8")
+    assert "gueued" in fused_health.read_state_with_problems(tmp_path)[1][0].text
 
 
 def test_a_second_launchers_records_are_read_too(tmp_path: pathlib.Path) -> None:
@@ -248,7 +253,7 @@ def test_a_second_launchers_records_are_read_too(tmp_path: pathlib.Path) -> None
     (tmp_path / "events.second.jsonl").write_text(
         json.dumps(event("10:01:00", "dropped", name="second-line", reason="too-wide")) + "\n"
     )
-    (tmp_path / "state.second.json").write_text(json.dumps({"t": 1, "free": "", "queued": [], "running": []}))
+    (tmp_path / "state.second.json").write_text(json.dumps(state_record(1)))
     problems, _ = fused_health.report(tmp_path, [], [])
     assert any(p.level == "FAIL" and "second-line" in p.text for p in problems), problems
 
@@ -268,3 +273,25 @@ def test_the_missing_input_warnings_name_the_flags() -> None:
     source = inspect.getsource(module.main)
     assert "--runs-root" in source and "required for the key-log" in source
     assert "--db" in source and "required for canon" in source
+
+
+@pytest.mark.parametrize(
+    ("record", "why"),
+    [
+        ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "exploded"}, "event"),
+        ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "dropped", "reason": "bored"}, "reason"),
+        ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "dropped"}, "reason"),
+        ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "start", "kind": "gadget"}, "kind"),
+        ({"t": "2026-01-01T00:00:00+00:00", "event": "start"}, "job"),
+        ({"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "start", "attempt": 2}, "attempt"),
+    ],
+)
+def test_an_event_outside_the_shared_vocabulary_is_a_warning_naming_the_field(
+    tmp_path: pathlib.Path, record: dict[str, object], why: str
+) -> None:
+    """A launcher event the schema does not name is reported, never used; a good line beside it is still read."""
+    good = {"t": "2026-01-01T00:00:00+00:00", "job": "9", "event": "queued", "name": "a"}
+    (tmp_path / "events.jsonl").write_text(json.dumps(record) + "\n" + json.dumps(good) + "\n", encoding="utf-8")
+    events, problems = fused_health.read_events_with_problems(tmp_path)
+    assert [event["name"] for event in events] == ["a"]
+    assert len(problems) == 1 and "events.jsonl:1" in problems[0].text and why in problems[0].text

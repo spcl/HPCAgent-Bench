@@ -8,7 +8,7 @@ import itertools
 import pathlib
 import re
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 from hpcagent_agent import plugins as agent_plugins
 
@@ -17,7 +17,7 @@ from hpcagent_bench import fuzz, manifest_schema, paths
 from hpcagent_bench.categories import Track
 from hpcagent_bench.fuzz import FuzzValue, is_range, is_set, safe_eval
 from hpcagent_bench.manifest_schema import Number
-from hpcagent_bench.spec_parse import SUPPORTED_DWARFS, InitSpec, PresetTable, SparseLayout, as_list, as_value, value_of
+from hpcagent_bench.spec_parse import SUPPORTED_DWARFS, InitSpec, PresetTable, SparseLayout, as_value, value_of
 
 if TYPE_CHECKING:
     from hpcagent_bench.spec import BenchSpec
@@ -187,7 +187,8 @@ def validate_packed_shapes(
             for s in idents:
                 declared = namespace.get(s)
                 if isinstance(declared, dict) and is_set(declared):
-                    sets[s] = [value_of(v, f"{s}.set", source) for v in as_list(declared["set"])]
+                    members = cast("Sequence[FuzzValue]", declared["set"])  # is_set: a non-empty list
+                    sets[s] = [value_of(v, f"{s}.set", source) for v in members]
             inner: FuzzValue | None
             for combo in itertools.product(*sets.values()):
                 try:

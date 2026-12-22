@@ -677,12 +677,13 @@ def fused_setup(run_dir: pathlib.Path, name: str, monkeypatch: pytest.MonkeyPatc
 def test_a_run_without_a_frozen_mode_or_without_a_legacy_setup_sends_nothing(
     missing: str, promoter: ModuleType, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No frozen run file, one that froze no mode (null: written outside a launch), a fused run whose one setup froze
+    """No frozen run file, one that froze no mode (null), a fused run whose one setup froze
     a study preset, or a fused setup whose overlay names no SETUP to attribute episodes by: the sweep sends nothing,
     whatever the shell says."""
     run_dir = make_run_dir_many(tmp_path, [("gemm", 2.0)])
     if missing == "null-keys":
-        run_file.derive(None, run_dir / "run.json", [])
+        document = {"config": {"agent": {"submission_mode": None, "auto_submit": None}}}
+        (run_dir / "run.json").write_text(json.dumps(document), encoding="utf-8")
     elif missing == "fused-study-only":
         frozen_run(run_dir, monkeypatch)
         fused_setup(run_dir, "setup", monkeypatch, "icml-preview-off", "off")

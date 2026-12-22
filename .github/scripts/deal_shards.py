@@ -9,13 +9,16 @@ prints SHARD's files (space-separated). The files are every ``tests/test_*.py`` 
 summed ``--durations`` of a CI run, tests of 5 s or more), a file it does not name weighs DEFAULT_S. Heaviest first,
 each file goes to the lightest shard (LPT), ties to the lower index, so every shard computes the same partition."""
 
-import json
 import pathlib
 import sys
+
+import pydantic
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 DURATIONS = REPO / ".github" / "unit_durations.json"
 DEDICATED = REPO / ".github" / "dedicated_tests.txt"
+#: ``unit_durations.json``: seconds per test file.
+DURATIONS_FILE: pydantic.TypeAdapter[dict[str, float]] = pydantic.TypeAdapter(dict[str, pydantic.NonNegativeFloat])
 #: A file with no test of 5 s or more.
 DEFAULT_S = 2.0
 
@@ -47,7 +50,7 @@ def deal(files: list[str], durations: dict[str, float], shards: int) -> list[lis
 
 def main(argv: list[str]) -> int:
     shard, shards = int(argv[0]), int(argv[1])
-    dealt = deal(sweep_files(), json.loads(DURATIONS.read_text()), shards)[shard]
+    dealt = deal(sweep_files(), DURATIONS_FILE.validate_json(DURATIONS.read_bytes()), shards)[shard]
     if not dealt:
         print(f"shard {shard} of {shards} dealt no files", file=sys.stderr)
         return 1

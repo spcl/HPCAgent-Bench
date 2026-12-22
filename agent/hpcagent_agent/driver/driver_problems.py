@@ -10,14 +10,16 @@ import time
 import urllib.error
 import urllib.request
 from http import HTTPStatus
-from typing import cast
+
+import pydantic
 
 __all__ = [
+    "PROBLEM_LINE",
+    "PoolServer",
     "Problem",
     "ProblemValue",
     "as_float",
     "as_int",
-    "as_problem",
     "fetch_problems",
     "judge_urls",
     "kernel_stem",
@@ -39,13 +41,6 @@ ProblemValue = str | int | float | bool | list[object] | dict[str, object] | Non
 
 #: One problem as the driver passes it around; keys it does not read are carried through untouched.
 Problem = dict[str, ProblemValue]
-
-
-def as_problem(raw: object) -> Problem | None:
-    """One parsed JSON object as a problem record, ``None`` when the value is not an object."""
-    if not isinstance(raw, dict):
-        return None
-    return {str(key): cast("ProblemValue", value) for key, value in cast("dict[object, object]", raw).items()}
 
 
 def as_int(raw: object) -> int:
@@ -70,21 +65,22 @@ def fetch_problems() -> list[Problem] | None:
     """Fetch assigned problems from the future task-assignment service."""
 
 
-def normalize_problem(item: object, index: int) -> Problem:
+#: One line of a problems file: a bare string (that entry's task) or an open object.
+PROBLEM_LINE = pydantic.TypeAdapter(str | Problem)
+
+
+def normalize_problem(item: str | Problem, index: int) -> Problem:
     """One entry of a problem file as a record: a bare string becomes that entry's task."""
     if isinstance(item, str):
         return {"id": index, "task": item}
-    problem = as_problem(item)
-    if problem is None:
-        raise ValueError(f"problem {index} must be a string or object, got {type(item).__name__}")
-    problem.setdefault("id", index)
-    return problem
+    item.setdefault("id", index)
+    return item
 
 
 def load_problem_file(path: pathlib.Path) -> list[Problem]:
     """The problems of a JSONL problems file (``make_problems.py``, ``fuse_setups.py``), one record per line."""
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    return [normalize_problem(json.loads(line), index) for index, line in enumerate(lines)]
+    return [normalize_problem(PROBLEM_LINE.validate_json(line), index) for index, line in enumerate(lines)]
 
 
 def load_problems() -> list[Problem]:
@@ -162,6 +158,20 @@ def judge_urls() -> list[str]:
     return urls
 
 
+class PoolServer(pydantic.BaseModel):
+    """``<pool>/servers/<run id>.json``: one live server of a pool, written once every replica answered by the
+    inference service (``hpcagent_bench.cluster.inference_service.write_pool_server``) and read here."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", frozen=True)
+
+    replicas: tuple[str, ...]
+    served_model: str
+    model: str
+    engine: str
+    ce_env: str
+    run_id: str
+
+
 def pool_urls(pool: str) -> list[str]:
     """Every replica of the live servers of a pool setup's pool (INFERENCE_SOURCE=pool), in file-name order. The
     launcher validated each server against the setup's checkpoint when the run started (inference_service.py); a
@@ -169,9 +179,10 @@ def pool_urls(pool: str) -> list[str]:
     urls: list[str] = []
     for path in sorted(pathlib.Path(pool, "servers").glob("*.json")):
         try:
-            urls.extend(str(url).rstrip("/") for url in json.loads(path.read_text(encoding="utf-8"))["replicas"])
-        except (OSError, ValueError, KeyError, TypeError):
-            continue  # stopped between the listing and the read, or half renamed
+            server = PoolServer.model_validate_json(path.read_bytes())
+        except FileNotFoundError:
+            continue  # stopped between the listing and the read: a server removes its file when it stops
+        urls.extend(url.rstrip("/") for url in server.replicas)
     return urls
 
 

@@ -8,11 +8,11 @@ agent node (run_cluster.sh), listed in that order in ``VLLM_REPLICA_URLS``. An e
 fewest running episodes on this node. Two caps bound a key's load, and an episode waits for a free lease when every
 key is at one of them:
 
-* ``INFERENCE_SERVICE_KEY_AGENTS``: the episodes one key serves at once over the whole setup, split exactly over
+* ``inference.service.key_agents``: the episodes one key serves at once over the whole setup, split exactly over
   its ``AGENT_NODES`` nodes (node r takes ``cap // nodes``, plus one when ``r < cap % nodes``). A fused wave runs each
   episode in a driver process of its own, so there the node's share is held as lease files in a node-local directory
   of the setup (``local_root``), which every process of the setup on the node sees.
-* ``INFERENCE_SERVICE_KEY_PARALLEL``: what the service admits per key, shared by every node, setup and job that
+* ``inference.service.key_parallel``: what the service admits per key, shared by every node, setup and job that
   uses the key. Each key has that many lease files under ``INFERENCE_SERVICE_LEASE_DIR`` (a directory named by a
   digest of the key, never by its value); an episode holds one under ``flock`` for its whole run, so a crashed
   episode frees its lease with its process.
@@ -27,6 +27,8 @@ import os
 import pathlib
 import threading
 from collections.abc import Iterator, Mapping, Sequence
+
+from hpcagent_agent import run_config
 
 __all__ = ["GlobalLeases", "KeySlots", "from_environ", "node_share"]
 
@@ -137,14 +139,15 @@ class KeySlots:
 
 
 def global_leases(names: Sequence[str], environ: Mapping[str, str]) -> GlobalLeases | None:
-    """The shared per-key leases ``INFERENCE_SERVICE_KEY_PARALLEL`` declares, None when it is unset or 0."""
-    parallel = int(environ.get("INFERENCE_SERVICE_KEY_PARALLEL", "0").strip() or 0)
+    """The shared per-key leases ``inference.service.key_parallel`` declares, None when it is 0."""
+    parallel = run_config.integer("inference.service.key_parallel", 0, environ)
     if parallel <= 0:
         return None
+    # The launcher computes the directory when the setup names none (run_cluster.sh), so it arrives as env.
     root = environ.get("INFERENCE_SERVICE_LEASE_DIR", "").strip()
     if not root:
         raise SystemExit(
-            "INFERENCE_SERVICE_KEY_PARALLEL needs INFERENCE_SERVICE_LEASE_DIR, a directory every node sees"
+            "inference.service.key_parallel needs INFERENCE_SERVICE_LEASE_DIR, a directory every node sees"
         )
     return GlobalLeases(pathlib.Path(root), parallel, key_digests(names, environ))
 
@@ -168,7 +171,7 @@ def from_environ(environ: Mapping[str, str], local_root: pathlib.Path | None = N
     names = [name.strip() for name in environ.get("INFERENCE_KEY_ENV", "").split(",") if name.strip()]
     if len(names) != proxies:
         raise SystemExit(f"INFERENCE_KEY_ENV names {len(names)} keys for {proxies} proxies")
-    per_setup = int(environ.get("INFERENCE_SERVICE_KEY_AGENTS", "0").strip() or 0)
+    per_setup = run_config.integer("inference.service.key_agents", 0, environ)
     nodes = max(1, int(environ.get("AGENT_NODES", "1").strip() or 1))
     rank = int(environ.get("AGENT_NODE_RANK", environ.get("SLURM_PROCID", "0")).strip() or 0)
     cap = max(1, node_share(per_setup, nodes, rank)) if per_setup > 0 else 0

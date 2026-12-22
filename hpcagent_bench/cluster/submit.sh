@@ -23,7 +23,8 @@ set -euo pipefail
 #: HPCAGENT_BENCH_USER_PLUGIN_DIRS are the separate, documented plugin/regrade interface.
 RUN_KEYS=(AGENTS_PER_NODE AGENT_MEMORY_CAP_GB AGENT_NODES BASE BEGIN CE_IMAGE_FLAVOR CE_IMAGE_RELEASE DEADLINE
     DEPEND_ON ENDPOINT_FILE EXPERIMENT FAST_SCRATCH FUSED FUSED_INBOX FUSED_MIN_LEFT_SECONDS FUSED_NOTE_FILE
-    FUSED_POLL_SECONDS FUSED_REASSIGN FUSED_RELEASE_GRACE_SECONDS GOLDENS GOLDENS_MIN_TIME GOLDENS_TIME
+    FUSED_POLL_SECONDS FUSED_REASSIGN FUSED_RELEASE_GRACE_SECONDS FUSED_START_MARGIN_SECONDS GOLDENS
+    GOLDENS_MIN_TIME GOLDENS_TIME
     GOLDEN_NODES HARNESSES HOLD HPCAGENT_BENCH_AGENT_CPUS HPCAGENT_BENCH_BIND_IFACE HPCAGENT_BENCH_CONTAINER_CPUS
     HPCAGENT_BENCH_CONTAINER_MEMORY HPCAGENT_BENCH_HARDWARE HPCAGENT_BENCH_JOB_CPUS_PER_TASK
     HPCAGENT_BENCH_JOB_GPUS_PER_NODE HPCAGENT_BENCH_JOB_GPUS_PER_TASK HPCAGENT_BENCH_JOB_MEM
@@ -48,7 +49,6 @@ cd -- "${HPCAGENT_BENCH_EXPERIMENTS_DIR}"
 . "${CLUSTER_DIR}/pin_env_kv.sh"
 . "${CLUSTER_DIR}/record_identity.sh"
 . "${CLUSTER_DIR}/submit_common.sh"
-. "${CLUSTER_DIR}/container_runtime.sh"
 parse_job_flags "$@" || exit 2
 checkout_user_plugins || exit 2
 compile_experiment || exit 2
@@ -394,7 +394,7 @@ setup_renders() {
 
 # prep_job_shape -- what the prepare and golden jobs share, resolved once: PREP_OPTIONS, the job's sbatch options
 # (submit_options) with the system's helper-job layout, one step per task (prepare.sbatch's run_job_shards), not the
-# experiment job's; and PREP_EDF, the judge EDF the first staged setup names (edf_file).
+# experiment job's; and PREP_EDF, the judge EDF the first staged setup names (container edf-file).
 prep_job_shape() {
     local judge tasks cpus
     [[ -z "${PREP_EDF:-}" ]] || return 0
@@ -406,7 +406,8 @@ prep_job_shape() {
     PREP_OPTIONS=("${SUBMIT_OPTIONS[@]}" ${tasks:+"--ntasks-per-node=${tasks}"} ${cpus:+"--cpus-per-task=${cpus}"})
     # shellcheck source=../../helpers/scripts/site_env.sh
     [[ -n "${EDF_PATH:-}" ]] || . "${OPT}/helpers/scripts/site_env.sh"
-    PREP_EDF=$(edf_file "${judge}") || return 2
+    PREP_EDF=$("${HPCAGENT_BENCH_HOST_PYTHON}" -m hpcagent_bench.launch container edf-file "${judge}" \
+        --search="${EDF_PATH}") || return 2
 }
 
 # submit_prepare <renders...> -- one prepare job over the tag rendering <renders> (plus RENDERS) into the caches the
@@ -537,7 +538,7 @@ for model in ${MODELS}; do
 done
 [[ -z "${ENV_ONLY}" ]] || exit 0
 # Every judge and driver reads the judge key at start, from the file HPCAGENT_BENCH_SECRETS_DIR holds and its container
-# mounts (container_runtime.sh secret_bind): a submit without one is refused here, before any job is queued.
+# mounts (launch/container.py secret_binds): a submit without one is refused here, before any job is queued.
 if [[ "${SUBMITTING:-0}" == 1 ]]; then
     [[ -n "${HPCAGENT_BENCH_SECRETS_DIR:-}" ]] || {
         echo "submit.sh: HPCAGENT_BENCH_SECRETS_DIR is unset: name the directory of \`hpcagent-bench judge-key new --secrets-dir DIR\`" >&2

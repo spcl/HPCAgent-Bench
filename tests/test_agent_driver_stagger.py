@@ -9,25 +9,30 @@ import types
 import pytest
 from hpcagent_agent.driver import driver_env, driver_prompt
 
+from hpcagent_bench import config
+from tests.conftest import RunFileWriter
 from tests.fresh_module import fresh
 
 
-def load_driver(monkeypatch: pytest.MonkeyPatch, **env: str) -> types.ModuleType:
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
+def load_driver(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
     return fresh("agent_driver")
 
 
 def test_the_stagger_is_on_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("AGENT_START_STAGGER_SECONDS", raising=False)
-    load_driver(monkeypatch)
-    assert driver_env.AGENT_START_STAGGER_SECONDS > 0, "agents would all start their MCP servers at once"
+    """The shipped default (config.yaml, which a run without the key falls back to) spreads the first wave, and the
+    driver's own default is that one value."""
+    shipped = config.default_value("agent.start_stagger_s")
+    assert isinstance(shipped, (int, float)) and shipped > 0, "agents would all start their MCP servers at once"
+    assert shipped == driver_env.DEFAULT_START_STAGGER_S
 
 
-def test_only_the_first_wave_waits_its_slot_after_the_driver_start(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_only_the_first_wave_waits_its_slot_after_the_driver_start(
+    monkeypatch: pytest.MonkeyPatch, run_config: RunFileWriter
+) -> None:
     """Worker 3 of a driver that started 5 s ago sleeps the 25 s left of its 30 s slot; an episode a worker picks up
     after the stagger window starts at once."""
-    driver = load_driver(monkeypatch, AGENT_START_STAGGER_SECONDS="10", AGENT_START_STAGGER_MAX_SECONDS="600")
+    run_config({"agent.start_stagger_s": 10, "agent.start_stagger_max_s": 600})
+    driver = load_driver(monkeypatch)
     slept: list[float] = []
     monkeypatch.setattr(driver.time, "sleep", slept.append)
     monkeypatch.setattr(driver.time, "time", lambda: 1000.0)

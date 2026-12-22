@@ -91,6 +91,10 @@ def quote_walltime(value: object, info: ValidationInfo) -> object:
     return value
 
 
+#: The legacy switches one release accepts and maps to ``scheduler.launch``; the template leaves them out.
+LEGACY_LAUNCH_KEYS: tuple[str, ...] = ("fused", "joint")
+
+
 class Scheduler(Strict):
     """``scheduler``: the Slurm job shape the submitter resolves."""
 
@@ -119,8 +123,7 @@ class Scheduler(Strict):
     #: A wall-clock deadline the run must end by (``YYYY-MM-DD HH:MM``); empty: none.
     deadline: StrictStr = ""
     #: The one launch mode: waves (one job per setup), allocation (one launch_fused.sbatch job over every setup),
-    #: joint (fuse every setup into one setup, then submit that one job). Takes precedence over the legacy
-    #: ``fused``/``joint`` switches, which are accepted for one release and mapped to it.
+    #: joint (fuse every setup into one setup, then submit that one job).
     launch: Literal["waves", "allocation", "joint"] = "allocation"
     #: Deprecated for one release: use ``launch``. One fused job of every setup; false: one job per setup, in waves.
     fused: StrictBool = True
@@ -140,6 +143,8 @@ class Scheduler(Strict):
     limits_ceiling: StrictStr = ""
     #: Launcher knobs, compiled from this file: the launcher takes no shell default for any of them.
     fused_min_left_seconds: Count = 3600
+    #: Booked on top of the fused plan's makespan, for the launcher's startup and polls.
+    fused_start_margin_seconds: Annotated[StrictInt, Field(ge=0)] = 600
     fused_poll_seconds: Annotated[StrictInt, Field(ge=1)] = 30
     fused_release_grace_seconds: Annotated[StrictInt, Field(ge=0)] = 1800
     fused_reassign: StrictBool = False
@@ -167,6 +172,17 @@ class Scheduler(Strict):
         if value and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value) or ".." in value):
             raise ValueError(f"must be a setup name (no separators or '..'), got {value!r}")
         return value
+
+    @model_validator(mode="after")
+    def legacy_switches_agree(self) -> "Scheduler":
+        """Refuse a legacy switch the file sets against the ``launch`` it sets."""
+        if "launch" not in self.model_fields_set:
+            return self
+        meant = {"waves": (False, False), "allocation": (True, False), "joint": (None, True)}[self.launch]
+        for key, given, value in zip(LEGACY_LAUNCH_KEYS, (self.fused, self.joint), meant, strict=True):
+            if key in self.model_fields_set and value is not None and given != value:
+                raise ValueError(f"{key}: {given} contradicts launch: {self.launch}: remove {key}")
+        return self
 
     @property
     def launch_mode(self) -> str:
@@ -507,8 +523,6 @@ def load(path: pathlib.Path) -> Experiment:
         raise ExperimentFileError(f"{path}: invalid YAML: {exc}") from exc
     if raw is None:
         raise ExperimentFileError(f"{path}: empty experiment file")
-    if not isinstance(raw, dict):
-        raise ExperimentFileError(f"{path}: top level must be a mapping")
     try:
         experiment = Experiment.model_validate(raw, context={"source": path})
     except pydantic.ValidationError as exc:
@@ -550,6 +564,8 @@ def section_text(model: type[Strict], values: Mapping[str, Any], indent: str) ->
     comments = field_comments(model)
     lines: list[str] = []
     for name, field in model.model_fields.items():
+        if model is Scheduler and name in LEGACY_LAUNCH_KEYS:
+            continue
         if name in comments:
             lines.append(f"{indent}# {comments[name]}")
         value = values[name]
@@ -656,10 +672,15 @@ def resolved_values(resolved: pathlib.Path) -> dict[str, object]:
     return values
 
 
-def protocol_values(resolved: pathlib.Path, environ: Mapping[str, str] = os.environ) -> dict[str, object]:
-    """``agent.submission_mode`` and ``agent.auto_submit`` as the launch resolves ``AGENT_SUBMISSION_MODE`` and
-    ``AGENT_AUTO_SUBMIT``: a ``KEY=value`` or ``-KEY`` line of ``resolved`` (a fused setup's overlay), else the
-    launching shell's ``environ``; unset is the agent's own default (multi, best_scored)."""
+#: The two config keys a launch spells under their agent env names, which :func:`protocol_values` resolves.
+PROTOCOL_NAMES = {
+    "agent.submission_mode": submission_mode.KEY,
+    "agent.auto_submit": submission_mode.AUTO_SUBMIT_KEY,
+}
+
+
+def launch_lines(resolved: pathlib.Path) -> dict[str, str]:
+    """The ``KEY=value`` lines of ``resolved`` by name, a ``-KEY`` line as "" (unset); the last line of a key wins."""
     lines: dict[str, str] = {}
     for line in resolved.read_text(encoding="utf-8").splitlines():
         name, sep, text = line.partition("=")
@@ -667,12 +688,23 @@ def protocol_values(resolved: pathlib.Path, environ: Mapping[str, str] = os.envi
             lines[line[1:].strip()] = ""
         elif sep:
             lines[name] = text
+    return lines
 
-    def launched(key: str) -> str:
-        return (lines[key] if key in lines else environ.get(key, "")).strip()
 
-    mode = submission_mode.current({submission_mode.KEY: launched(submission_mode.KEY)})
-    auto_submit = launched(submission_mode.AUTO_SUBMIT_KEY) or submission_mode.AUTO_SUBMIT_DEFAULT
+def protocol_values(resolved: pathlib.Path, environ: Mapping[str, str] = os.environ) -> dict[str, object]:
+    """``agent.submission_mode`` and ``agent.auto_submit`` as the launch resolves ``AGENT_SUBMISSION_MODE`` and
+    ``AGENT_AUTO_SUBMIT``: a ``KEY=value`` or ``-KEY`` line of ``resolved`` (a fused setup's overlay), else the
+    launching shell's ``environ``, else the config key where ``resolved`` sets it; unset is the agent's own default
+    (multi, best_scored)."""
+    lines = launch_lines(resolved)
+    keys = resolved_values(resolved)
+
+    def launched(dotted: str) -> str:
+        name = PROTOCOL_NAMES[dotted]
+        return (lines[name] if name in lines else environ.get(name, "")).strip() or str(keys.get(dotted, ""))
+
+    mode = submission_mode.current({submission_mode.KEY: launched("agent.submission_mode")})
+    auto_submit = launched("agent.auto_submit") or submission_mode.AUTO_SUBMIT_DEFAULT
     return {"agent.submission_mode": mode.text, "agent.auto_submit": auto_submit}
 
 
@@ -687,9 +719,14 @@ def freeze(resolved: pathlib.Path, out: pathlib.Path, base: pathlib.Path | None 
 
 
 def write_values(resolved: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
-    """Freeze ``out`` (read-only): the keys a resolved launch env sets (:func:`resolved_values`) as one JSON object,
-    what a fused setup lays over the run file of the process that serves it. Returns ``out``."""
-    return write_frozen(out, resolved_values(resolved))
+    """Freeze ``out`` (read-only): the keys a resolved launch env sets (:func:`resolved_values`, and
+    :func:`protocol_values` where it names them) as one JSON object, what a fused setup lays over the run file of the
+    process that serves it. Returns ``out``."""
+    named = launch_lines(resolved)
+    protocol = {dotted: value for dotted, value in protocol_values(resolved).items() if PROTOCOL_NAMES[dotted] in named}
+    return write_frozen_model(
+        out, run_config.SetupValues.model_validate(dict(sorted({**resolved_values(resolved), **protocol}.items())))
+    )
 
 
 def write_run(path: pathlib.Path, tree: Mapping[str, Any]) -> pathlib.Path:
@@ -698,7 +735,10 @@ def write_run(path: pathlib.Path, tree: Mapping[str, Any]) -> pathlib.Path:
     Settings.model_validate(tree)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.unlink(missing_ok=True)
-    path.write_text(json.dumps({"config": config.jsonable(tree)}, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    path.write_text(
+        run_config.FrozenRun.model_validate({"config": config.jsonable(tree)}).model_dump_json(indent=1) + "\n",
+        encoding="utf-8",
+    )
     path.chmod(0o444)
     return path
 
@@ -745,21 +785,36 @@ def write_agent_run(run: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
 def write_agent_values(values: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
     """Freeze ``out`` (read-only): a fused setup's config keys (:func:`write_values`) cut to
     :data:`hpcagent_agent.run_config.AGENT_KEYS`, what an agent step lays over its run file. Returns ``out``."""
-    setup = json.loads(values.read_text(encoding="utf-8"))
-    return write_frozen(out, {dotted: item for dotted, item in setup.items() if dotted in run_config.AGENT_KEYS})
+    setup = run_config.SetupValues.model_validate_json(values.read_text(encoding="utf-8"))
+    return write_frozen_model(
+        out,
+        run_config.SetupValues(
+            {dotted: item for dotted, item in setup.root.items() if dotted in run_config.AGENT_KEYS}
+        ),
+    )
 
 
 def write_frozen(out: pathlib.Path, document: Mapping[str, object]) -> pathlib.Path:
     """Write ``document`` to ``out`` as JSON, read-only, replacing an earlier file. Returns ``out``."""
+    return write_frozen_text(out, json.dumps(document, indent=1, sort_keys=True))
+
+
+def write_frozen_model(out: pathlib.Path, model: BaseModel) -> pathlib.Path:
+    """:func:`write_frozen` for a pydantic ``model``, dumped as indented JSON. Returns ``out``."""
+    return write_frozen_text(out, model.model_dump_json(indent=1))
+
+
+def write_frozen_text(out: pathlib.Path, text: str) -> pathlib.Path:
+    """Write ``text`` and a newline to ``out``, read-only, replacing an earlier file. Returns ``out``."""
     out.parent.mkdir(parents=True, exist_ok=True)
     out.unlink(missing_ok=True)
-    out.write_text(json.dumps(document, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    out.write_text(text + "\n", encoding="utf-8")
     out.chmod(0o444)
     return out
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``hpcagent-bench experiment template [--out FILE]`` and ``check FILE``. For launch scripts ``shell [RUN]``,
+    """``hpcagent-bench experiment template [--out FILE]``, ``check FILE`` and ``migrate-site OLD NEW``. For launch scripts ``shell [RUN]``,
     ``names``, ``get KEY [RUN]``, ``freeze --out OUT [--base RUN] RESOLVED``, ``values --out OUT RESOLVED``, ``agent --out OUT RUN`` and
     ``derive --out OUT [--base RUN] dotted=value...``."""
     parser = argparse.ArgumentParser(prog="hpcagent-bench experiment", description=__doc__)
@@ -767,6 +822,11 @@ def main(argv: list[str] | None = None) -> int:
     write = sub.add_parser("template", help="write the experiment file template (stdout without --out)")
     write.add_argument("--out", type=pathlib.Path, help="the file to write; refused when it exists")
     write.add_argument("--with-defaults", action="store_true", help="include every config.yaml key with its default")
+    migrate = sub.add_parser(
+        "migrate-site", help="convert a site experiments.yaml from the env form to the config form"
+    )
+    migrate.add_argument("old", type=pathlib.Path)
+    migrate.add_argument("new", type=pathlib.Path)
     check = sub.add_parser("check", help="validate an experiment file")
     check.add_argument("file", type=pathlib.Path)
     shell = sub.add_parser("shell", help="a run file's keys as read-only shell declarations, for eval")
@@ -791,6 +851,10 @@ def main(argv: list[str] | None = None) -> int:
     derived.add_argument("--base", type=pathlib.Path, help="the run file the assignments go over (default config.yaml)")
     derived.add_argument("assignments", nargs="*")
     args = parser.parse_args(argv)
+    if args.command == "migrate-site":
+        from hpcagent_bench.cluster import migrate_site  # one-shot, loads the site schema only here
+
+        return migrate_site.main([str(args.old), str(args.new)])
     if args.command == "shell":
         sys.stdout.write(shell_declarations(args.run))
         return 0

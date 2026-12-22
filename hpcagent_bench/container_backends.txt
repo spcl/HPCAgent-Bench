@@ -1,5 +1,5 @@
 # The container backend table: one row per runtime, in preference order (`oci` resolves to its first installed member,
-# and to its first member when nothing is installed). hpcagent_bench/cluster/container_runtime.sh reads it for the launch
+# and to its first member when nothing is installed). hpcagent_bench/launch/container.py reads it for the launch
 # argv, as does helpers/scripts/run_agent_in_container.sh, which needs no Python; hpcagent_bench/containers.py reads
 # family, kind and harbor_env. Format: `<backend>.<field>=<value>`, one per line; blank lines and `#` comments are
 # ignored. Values are whitespace-separated tokens. Adding a backend: docs/runtime.md.
@@ -81,7 +81,7 @@
 # The names the local launcher forwards besides HPCAGENT_BENCH_*.
 global.passthrough=ANTHROPIC_API_KEY HPCAGENT_BENCH_LOCAL_MODEL
 
-# Rootfs hardening fields (`isolation.agent_rootfs` = read-only; hpcagent_bench/cluster/container_runtime.sh
+# Rootfs hardening fields (`isolation.agent_rootfs` = read-only; hpcagent_bench/launch/container.py
 # adds them to an AGENT step only):
 #   <backend>.rootfs_ro -- the flag that makes the root filesystem read-only; empty for a runtime whose image
 #                         form is immutable by default (a SIF: --writable is never passed, so there is nothing
@@ -92,7 +92,7 @@ global.passthrough=ANTHROPIC_API_KEY HPCAGENT_BENCH_LOCAL_MODEL
 #                         host dirs instead, as the CE EDF binds them.
 #
 # <backend>.agent_hostfs -- the flags that keep the runtime's own default host binds out of an AGENT step, so it sees
-# what role_mounts and role_binds name and nothing else, as under ce. Empty for a runtime that binds nothing by
+# what container.role_mounts and role_binds name and nothing else, as under ce. Empty for a runtime that binds nothing by
 # default (docker, podman). apptainer binds the host home and the step's working directory -- the checkout's
 # experiments/, every setup's .env and problems file, beside the references -- which the seal covers only when they
 # sit under the host home.

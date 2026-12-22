@@ -6,9 +6,12 @@ import math
 from types import ModuleType
 
 import pytest
+from hpcagent_agent import run_config as agent_run_config
 from hpcagent_agent.driver import driver_launch
 
-from tests.env_render import BASES, rendered
+from hpcagent_bench.cluster import env_spec
+from tests.conftest import RunFileWriter
+from tests.env_render import BASES
 from tests.fresh_module import fresh
 
 #: (served window, reply cap) -> (L, R, T): the reply cap is the same at every window.
@@ -30,13 +33,14 @@ def harnesses_fixture() -> ModuleType:
     return fresh("harnesses")
 
 
-def env_values(path: str) -> dict[str, str]:
-    """The flat KEY=VALUE environment a job sources for base ``path``, quotes stripped (`common` sets the reply cap)."""
-    values: dict[str, str] = {}
-    for line in rendered(path).splitlines():
-        key, _, value = line.partition("=")
-        values[key] = value.strip().strip('"')
-    return values
+def launched(run_config: RunFileWriter, keys: dict[str, object]) -> dict[str, str]:
+    """The environment of a process whose run file holds config ``keys``."""
+    return {agent_run_config.RUN_ENV: str(run_config(keys))}
+
+
+def env_values(run_config: RunFileWriter, path: str) -> dict[str, str]:
+    """The environment of a job of base ``path``: its run file holds the config the base renders to."""
+    return launched(run_config, env_spec.config_of(path))
 
 
 def claude_policy(driver: ModuleType, environment: dict[str, str]) -> tuple[int, int, int]:
@@ -50,19 +54,21 @@ def claude_policy(driver: ModuleType, environment: dict[str, str]) -> tuple[int,
 
 @pytest.mark.parametrize(("served", "configured"), sorted(POLICY))
 def test_the_policy_leaves_the_reply_and_one_turn_under_the_capped_window(
-    harnesses: ModuleType, served: int, configured: int
+    harnesses: ModuleType, run_config: RunFileWriter, served: int, configured: int
 ) -> None:
-    environment = {"CONTEXT_LENGTH": str(served), "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(configured)}
+    environment = launched(
+        run_config, {"inference.context_length": served, "agent.claude.max_output_tokens": configured}
+    )
     assert tuple(harnesses.context_policy(environment)) == POLICY[served, configured]
 
 
 @pytest.mark.parametrize("path", BASES)
 def test_every_setup_gives_every_harness_claudes_window_reply_and_trigger(
-    driver: ModuleType, harnesses: ModuleType, path: str
+    driver: ModuleType, harnesses: ModuleType, run_config: RunFileWriter, path: str
 ) -> None:
     """The window is read from the same keys; claude's percentage is truncated to 4 decimals, so its trigger may land
     a token or two before the runners', never after."""
-    environment = env_values(path)
+    environment = env_values(run_config, path)
     policy = harnesses.context_policy(environment)
     limit, reply, trigger = claude_policy(driver, environment)
     assert (policy.limit, policy.reply) == (limit, reply)
@@ -72,14 +78,16 @@ def test_every_setup_gives_every_harness_claudes_window_reply_and_trigger(
     assert policy.reply == (2048 if path.startswith("smoke-protocol:") else 32768)
 
 
-def test_the_smallest_window_any_source_names_wins(harnesses: ModuleType) -> None:
-    environment = {
-        "CONTEXT_LENGTH": "262144",
-        "SGLANG_EXTRA_ARGS": "--trust-remote-code --context-length 262144",
-        "VLLM_EXTRA_ARGS": "--dtype auto --max-model-len=131072 --gpu-memory-utilization 0.70",
-    }
+def test_the_smallest_window_any_source_names_wins(harnesses: ModuleType, run_config: RunFileWriter) -> None:
+    environment = launched(
+        run_config,
+        {
+            "inference.context_length": 262144,
+            "inference.extra_args": "--dtype auto --max-model-len=131072 --context-length 262144",
+        },
+    )
     assert harnesses.served_context(environment) == 131072
 
 
-def test_a_setup_naming_no_window_gets_the_policy_cap(harnesses: ModuleType) -> None:
-    assert harnesses.context_policy({}) == (262144, 32768, 197919)
+def test_a_setup_naming_no_window_gets_the_policy_cap(harnesses: ModuleType, run_config: RunFileWriter) -> None:
+    assert harnesses.context_policy(launched(run_config, {})) == (262144, 32768, 197919)

@@ -11,7 +11,6 @@ import argparse
 import collections
 import dataclasses
 import datetime
-import json
 import pathlib
 import re
 import shutil
@@ -21,7 +20,9 @@ import sys
 import time
 from collections.abc import Iterable, Mapping, Sequence
 
-from hpcagent_bench.cluster.fused_schema import INTENDED_NOTES, validate_event
+from pydantic import ValidationError
+
+from hpcagent_bench.cluster.fused_schema import INTENDED_NOTES, Event, StateRecord
 
 __all__ = [
     "Attempt",
@@ -133,18 +134,12 @@ def read_state_with_problems(log_dir: pathlib.Path) -> tuple[State, list[Problem
     problems: list[Problem] = []
     for path in paths:
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            entries = tuple(
-                Running(
-                    str(entry["name"]), split_nodes(str(entry["nodes"])), float(entry["since"]), bool(entry["server"])
-                )
-                for entry in raw.get("running", [])
-            )
-            states.append(
-                State(float(raw["t"]), split_nodes(str(raw.get("free", ""))), tuple(raw.get("queued", [])), entries)
-            )
-        except (OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
+            record = StateRecord.model_validate_json(path.read_bytes())
+        except (OSError, ValidationError) as exc:
             problems.append(Problem("WARN", f"{path}: unreadable state record ({exc})"))
+            continue
+        entries = tuple(Running(run.name, split_nodes(run.nodes), run.since, run.server) for run in record.running)
+        states.append(State(record.t, split_nodes(record.free), record.queued, entries))
     free: list[str] = []
     queued: list[str] = []
     running: list[Running] = []
@@ -181,18 +176,12 @@ def read_events_with_problems(log_dir: pathlib.Path) -> tuple[list[dict[str, str
             if not line:
                 continue
             try:
-                event = json.loads(line)
-                if not isinstance(event, dict):
-                    raise ValueError("not an event record")
-                event = {str(key): str(value) for key, value in event.items()}
-            except (ValueError, TypeError) as exc:
-                problems.append(Problem("WARN", f"{path}:{number}: unreadable event ({exc})"))
-                continue
-            bad = validate_event(event)
-            if bad:
-                problems.append(Problem("WARN", f"{path}:{number}: {bad}"))
-                continue
-            events.append(event)
+                events.append(Event.model_validate_json(line).fields())
+            except ValidationError as exc:
+                why = "; ".join(
+                    f"{'.'.join(map(str, error['loc'])) or 'line'}: {error['msg']}" for error in exc.errors()
+                )
+                problems.append(Problem("WARN", f"{path}:{number}: unreadable event ({why})"))
     return events, problems
 
 

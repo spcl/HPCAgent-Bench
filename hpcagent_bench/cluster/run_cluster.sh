@@ -13,25 +13,33 @@ launch_record_status=0
 # The checkout and its experiments/ (setup configs, generated .env.<setup>, problems files and .rendered/
 # snapshots). An agent step runs a copy from its launch directory, where HPCAGENT_BENCH_REPO is exported.
 REPO_DIR="${HPCAGENT_BENCH_REPO:-$(cd -- "${SCRIPT_DIR}/../.." && pwd)}"
-. "${REPO_DIR}/helpers/scripts/site_dir.sh"
-. "${REPO_DIR}/helpers/scripts/slurm_time.sh"
-# One replica-stride validator for staging, the batch shell and serve-only.sbatch.
-# shellcheck source=setup_nodes.sh
-. "${SCRIPT_DIR}/setup_nodes.sh"
-EXPERIMENTS_DIR="${HPCAGENT_BENCH_EXPERIMENTS_DIR}"
+# The batch shell alone sources helpers and derives the site: an agent or serving container mounts no checkout and
+# has no hpcagent_bench package. A role step takes the results from its environment (srun --export=ALL).
+if (( $# == 0 )); then
+    . "${REPO_DIR}/helpers/scripts/site_dir.sh"
+    # One replica-stride validator for staging, the batch shell and serve-only.sbatch.
+    # shellcheck source=setup_nodes.sh
+    . "${SCRIPT_DIR}/setup_nodes.sh"
+fi
+EXPERIMENTS_DIR="${HPCAGENT_BENCH_EXPERIMENTS_DIR:?site_dir.sh exports it in the batch shell}"
 ENV_FILE="${CLUSTER_ENV_FILE:-${EXPERIMENTS_DIR}/.env}"
 
 # No core dumps: core_pattern `core_%h_%p` lands in CWD, and Slurm propagates this to steps.
-# The one soft floor comes from the site_env.sh that site_dir.sh sources above; a judge-core setup
-# can raise its own afterwards, but bare `ulimit -c 0` here would destroy the hard limit it needs.
+# Soft only: a judge-core setup can raise its own afterwards, and `ulimit -c 0` would destroy the hard limit it needs.
+ulimit -S -c 0
 
 # OpenMP runtimes read these once at load (numpy's OpenBLAS is OpenMP), so set them before Python starts.
 # Stack: input-sized stack VLAs (CPF drop-ins, DaCe builds) segfault under the 8 MiB default.
-# flags.openmp_launch_env() is the one source of both values; a role step re-derives them from the
-# cores it owns because srun --export=ALL would otherwise hand it the batch shell's whole-node value.
+# flags.openmp_launch_env() is the source of both values. A role step keeps the batch shell's stack size, a config
+# value, and limits its threads to the logical CPUs it owns itself, not to the batch shell's.
 ulimit -s "$(ulimit -H -s)" || true
-if (( $# )); then unset OMP_THREAD_LIMIT OMP_STACKSIZE; fi
-openmp_launch_env "${HPCAGENT_BENCH_HOST_PYTHON:-${HPCAGENT_BENCH_IMAGE_PYTHON:-python3}}" || exit 2
+if (( $# == 0 )); then
+    openmp_launch_env "${HPCAGENT_BENCH_HOST_PYTHON:-python3}" || exit 2
+else
+    : "${OMP_STACKSIZE:?the batch shell exports it}"
+    OMP_THREAD_LIMIT="$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)"
+    export OMP_THREAD_LIMIT
+fi
 
 # Every role re-enters this script in its container with HPCAGENT_BENCH_IMAGE_PYTHON; the batch shell
 # runs HPCAGENT_BENCH_HOST_PYTHON.
@@ -85,8 +93,8 @@ JUDGE_NODES="${JUDGE_NODES:?JUDGE_NODES unset: env_spec/protocol.yaml sets it; s
 # INFERENCE_NODES / INFERENCE_REPLICAS consecutive nodes.
 INFERENCE_MODE="${INFERENCE_MODE:-pp}"
 INFERENCE_REPLICAS="${INFERENCE_REPLICAS:-1}"
-if ! validate_replica_stride "${INFERENCE_NODES}" "${INFERENCE_REPLICAS}" "${INFERENCE_MODE}"; then
-    exit 2
+if (( $# == 0 )); then
+    validate_replica_stride "${INFERENCE_NODES}" "${INFERENCE_REPLICAS}" "${INFERENCE_MODE}" || exit 2
 fi
 GPUS_PER_NODE="${GPUS_PER_NODE:?GPUS_PER_NODE unset: submit.sh pins resources.gpus_per_node (\$HPCAGENT_BENCH_JOB_GPUS_PER_NODE)}"
 # Whole-node physical cores (SMT excluded); languages.py::grading_ncores divides by the slot count itself.
@@ -242,7 +250,7 @@ export INFERENCE_NODES AGENT_NODES JUDGE_NODES GPUS_PER_NODE INFERENCE_MODE INFE
 export VLLM_PORT VLLM_MASTER_PORT JUDGE_PORT JUDGE_SLOTS_PER_NODE LITELLM_PORT VLLM_SERVED_MODEL
 # Not JUDGE_UPSTREAM_PORT: only the judge node uses it, and an agent step has no business knowing it.
 export JUDGE_UPSTREAM_READY_TIMEOUT_SECONDS
-export HPCAGENT_BENCH_REPO RUN_DIR SCRIPT_DIR SHARED_HOST_DIR SHARED_MOUNT AGENT_PAYLOAD_MOUNT AGENT_LAUNCH_DIR
+export HPCAGENT_BENCH_REPO RUN_ROOT RUN_DIR SCRIPT_DIR SHARED_HOST_DIR SHARED_MOUNT AGENT_PAYLOAD_MOUNT AGENT_LAUNCH_DIR
 export HPCAGENT_BENCH_SHARED_DIR="${SHARED_MOUNT}"
 
 run_vllm_node() {
@@ -1031,15 +1039,28 @@ if [[ "${COLOCATE:-0}" != 1 || "${DRY_RUN:-0}" != 1 ]]; then
     eval "${run_declarations}"
 fi
 
-# The batch shell alone launches steps: the container-runtime seam (container_wrap) is not needed by a role step.
-. "${SCRIPT_DIR}/container_runtime.sh"
-# The plugins every role sees, at their container paths (plugin_binds): the steps inherit this.
-HPCAGENT_BENCH_PLUGIN_DIRS="$(plugin_dirs)" || exit 2
-export HPCAGENT_BENCH_PLUGIN_DIRS
+CONTAINER_RUNTIME="${CONTAINER_RUNTIME:-ce}"
+INFERENCE_IMAGE="${INFERENCE_IMAGE:-}"
+BENCH_IMAGE="${BENCH_IMAGE:-}"
 # Host steps run outside the container paths, so drop the plugin list: importing hpcagent_bench would read
 # every plugin's manifest from a path that does not exist on the host.
 host_python() {
     env -u HPCAGENT_BENCH_PLUGIN_DIRS "${HPCAGENT_BENCH_HOST_PYTHON}" "$@"
+}
+# The plugins every role sees, at their container paths: the steps inherit this.
+HPCAGENT_BENCH_PLUGIN_DIRS="$(host_python -m hpcagent_bench.launch container plugin-dirs)" || exit 2
+export HPCAGENT_BENCH_PLUGIN_DIRS
+
+# wrap_step <role> <ce-env> <image>: CONTAINER_ARGV is the srun options and command prefix of one step's container
+# (hpcagent_bench/launch/container.py). The batch shell alone launches steps.
+wrap_step() {
+    mapfile -d '' -t CONTAINER_ARGV < <(host_python -m hpcagent_bench.launch container wrap \
+        --runtime="${CONTAINER_RUNTIME}" --role="$1" --ce-env="$2" --image="$3" \
+        --inference-nodes="${INFERENCE_NODES:-1}" --mode="${INFERENCE_MODE:-pp}" \
+        --gpu-flags="${CONTAINER_GPU_FLAGS:-}" --mounts="${CONTAINER_MOUNTS:-}" \
+        --memory="${HPCAGENT_BENCH_CONTAINER_MEMORY:-}" --cpus="${HPCAGENT_BENCH_CONTAINER_CPUS:-}" \
+        ${HPCAGENT_BENCH_PLUGIN_DIRS:+--forward=HPCAGENT_BENCH_PLUGIN_DIRS})
+    wait "$!" || return 2
 }
 
 : "${SLURM_JOB_ID:?run through services.sbatch or inside a Slurm allocation}"
@@ -1076,7 +1097,7 @@ write_launch_stamp || {
 # restripe with containers/inference/fetch_weights.sbatch. Best-effort.
 if command -v lfs >/dev/null 2>&1; then
     mkdir -p "${HF_HOME:-${FAST_SCRATCH}/hf}/hub"
-    weights_layout_default "${HF_HOME:-${FAST_SCRATCH}/hf}/hub" 2>/dev/null \
+    hpcagent_bench_site stripe-weights "${HF_HOME:-${FAST_SCRATCH}/hf}/hub" 2>/dev/null \
         || echo "note: lfs setstripe on ${HF_HOME:-${FAST_SCRATCH}/hf}/hub failed (non-Lustre?)"
 fi
 
@@ -1098,8 +1119,10 @@ fi
 # seconds, before the endpoint loads weights.
 # The judge image's content hash keys the ML track's persistent torch.compile caches: registry.sh pull /
 # build.sh write <sqsh>.sha256 beside the squashfs. Unset, caches fall back to a torch + GPU runtime key.
-if [[ -z "${HPCAGENT_BENCH_IMAGE_SHA:-}" ]] && judge_edf="$(edf_file "${JUDGE_CE_ENV}" 2>/dev/null)"; then
-    export_image_sha "${judge_edf}"
+if [[ -z "${HPCAGENT_BENCH_IMAGE_SHA:-}" ]] && judge_edf="$(host_python -m hpcagent_bench.launch \
+    container edf-file "${JUDGE_CE_ENV:-}" --search="${EDF_PATH:-}" 2>/dev/null)"; then
+    image_sha="$(host_python -m hpcagent_bench.launch container image-sha "${judge_edf}")" || exit 2
+    [[ -z "${image_sha}" ]] || export HPCAGENT_BENCH_IMAGE_SHA="${image_sha}"
 fi
 export JUDGE_CE_ENV
 CLUSTER_ENV_FILE_ABS="$(cd -- "$(dirname -- "${ENV_FILE}")" && pwd)/$(basename -- "${ENV_FILE}")"
@@ -1182,7 +1205,7 @@ JUDGE_NODELIST="$(join_nodes "${judge_nodes[@]}")"
 JUDGE_GANG_NODES="${JUDGE_GANG_NODES:-0}"
 JUDGE_SERVICE_NODES="${JUDGE_NODES}"
 if gang_judge; then
-    container_gang_supported || exit 2
+    host_python -m hpcagent_bench.launch container gang-check --runtime="${CONTAINER_RUNTIME}" || exit 2
     if (( JUDGE_NODES % JUDGE_GANG_NODES != 0 )); then
         echo "JUDGE_NODES=${JUDGE_NODES} is not a multiple of JUDGE_GANG_NODES=${JUDGE_GANG_NODES}" >&2
         exit 2
@@ -1195,8 +1218,6 @@ if gang_judge; then
         JUDGE_GANGS="${JUDGE_GANGS:+${JUDGE_GANGS};}$(join_nodes "${judge_nodes[@]:g * JUDGE_GANG_NODES:JUDGE_GANG_NODES}")"
     done
     JUDGE_NODELIST="$(join_nodes "${gang_leaders[@]}")"
-    # The ranks start in the judge's own image, mounts and hooks, without the judge key (rank_edf).
-    export HPCAGENT_BENCH_MPI_GANG_EDF="${RUN_DIR}/edf/${JUDGE_CE_ENV}.rank.toml"
     export JUDGE_GANGS
     # A gang judge grades one submission at a time.
     JUDGE_SLOTS_PER_NODE=1
@@ -1431,7 +1452,8 @@ mask_cores() {
 role_srun() {
     # Starts a role step in the background, leaving ROLE_PID set.
     local nodes="$1" nodelist="$2" ce_env="$3" image="$4" role_flag="$5"
-    local -a srun_args wrap
+    local -a srun_args
+    local cores
     # A dead service rank takes its step down; an agent node's failure must not kill the others.
     local kill_on_bad_exit=1
     local entry="${SCRIPT_DIR}/run_cluster.sh" export_spec="ALL"
@@ -1453,7 +1475,8 @@ role_srun() {
         # --exclusive gives the job the node, not the step its CPUs: an srun step without --cpus-per-task
         # claims one core, starving EngineCore until it degrades with load. The one task carries the node's
         # physical cores, never SMT siblings (SLURM_CPUS_ON_NODE counts those).
-        srun_args+=(--cpus-per-task="$(node_step_cores)" --hint=nomultithread)
+        cores="$(host_python -m hpcagent_bench.launch container step-cores)" || exit 2
+        srun_args+=(--cpus-per-task="${cores}" --hint=nomultithread)
     fi
     if [[ "${COLOCATE:-0}" == 1 ]]; then
         # One node, three overlapping steps; the CPU mask splits its cores.
@@ -1469,22 +1492,20 @@ role_srun() {
     # A tuner agent node runs in the judge image, so it takes the judge's mounts (tuner-node).
     local role_tag="${role_flag#--}"
     [[ "${role_tag}" != agent-node || "${HPCAGENT_BENCH_AGENT_HARNESS:-}" != tuner ]] || role_tag=tuner-node
-    container_wrap "${role_tag}" "${ce_env}" "${image}" || exit 2
-    srun_args+=("${CONTAINER_SRUN_ARGS[@]}")
+    wrap_step "${role_tag}" "${ce_env}" "${image}" || exit 2
     # Slurm without --oom-kill-step (before 24.05) shares CPUs but not memory across an --overlap step, so
     # leave a quarter of the node for the drain and merge steps beside it.
     if [[ -n "${SLURM_MEM_PER_NODE:-}" && "$(srun --help 2>/dev/null)" != *--oom-kill-step* ]]; then
         srun_args+=(--mem="$((SLURM_MEM_PER_NODE * 3 / 4))M")
     fi
-    wrap=("${CONTAINER_WRAP[@]}")
     if [[ "${COLOCATE:-0}" == 1 && "${DRY_RUN:-0}" == 1 ]]; then
         printf 'DRY_RUN:'
-        printf ' %q' srun "${srun_args[@]}" "${wrap[@]}" "${entry}" "${role_flag}"
+        printf ' %q' srun "${srun_args[@]}" "${CONTAINER_ARGV[@]}" "${entry}" "${role_flag}"
         printf '\n'
         ROLE_PID=""
         return 0
     fi
-    srun "${srun_args[@]}" "${wrap[@]}" "${entry}" "${role_flag}" &
+    srun "${srun_args[@]}" "${CONTAINER_ARGV[@]}" "${entry}" "${role_flag}" &
     ROLE_PID="$!"
 }
 
@@ -1503,10 +1524,8 @@ run_in_judge_container() {
         return 2
     fi
     local -a srun_args=(--nodes=1 --ntasks=1 --ntasks-per-node=1 --nodelist="${node}" --overlap --hint=nomultithread --export=ALL)
-    container_wrap "${label}" "${JUDGE_CE_ENV}" "${BENCH_IMAGE}" || return 2
-    srun_args+=("${CONTAINER_SRUN_ARGS[@]}")
-    local -a wrap=("${CONTAINER_WRAP[@]}")
-    srun "${srun_args[@]}" "${wrap[@]}" "$@"
+    wrap_step "${label}" "${JUDGE_CE_ENV}" "${BENCH_IMAGE}" || return 2
+    srun "${srun_args[@]}" "${CONTAINER_ARGV[@]}" "$@"
 }
 
 step_pids=()
@@ -1547,12 +1566,12 @@ check_gpu_arch() {
     local checker="${HPCAGENT_BENCH_REPO}/containers/images/gpu_arch_check.sh"
     # Check under each step's derived EDF: a registered judge EDF mounts whichever checkout last rendered it.
     if [[ "${INFERENCE_SOURCE}" == "node" ]]; then
-        derived_edf "${INFERENCE_CE_ENV}" vllm-node
-        bash "${checker}" "${EDF_FILE}"
+        wrap_step vllm-node "${INFERENCE_CE_ENV}" "" || exit 2
+        bash "${checker}" "${CONTAINER_ARGV[0]#--environment=}"
     fi
     if [[ "${COLOCATE:-0}" != 1 ]]; then
-        derived_edf "${JUDGE_CE_ENV}" judge-node
-        bash "${checker}" "${EDF_FILE}"
+        wrap_step judge-node "${JUDGE_CE_ENV}" "" || exit 2
+        bash "${checker}" "${CONTAINER_ARGV[0]#--environment=}"
     fi
 }
 check_gpu_arch
@@ -1572,8 +1591,9 @@ if gang_judge; then
     gang_relay_pid="$!"
 fi
 if gang_judge; then
-    derived_edf "${JUDGE_CE_ENV}" judge-node || exit 2
-    rank_edf "${EDF_FILE}" "${HPCAGENT_BENCH_MPI_GANG_EDF}" || exit 2
+    # The ranks start in the judge's own image, mounts and hooks, without the judge key (container.RANK_ROLE).
+    wrap_step judge-rank "${JUDGE_CE_ENV}" "" || exit 2
+    export HPCAGENT_BENCH_MPI_GANG_EDF="${CONTAINER_ARGV[0]#--environment=}"
 fi
 role_srun "${JUDGE_SERVICE_NODES}" "${JUDGE_NODELIST}" "${JUDGE_CE_ENV}" "${BENCH_IMAGE}" --judge-node
 step_pids+=("${ROLE_PID}")
@@ -1761,7 +1781,7 @@ echo "===== grading deferred /submits ====="
 # Bounded so the drain and the fold below keep JUDGE_DRAIN_RESERVE_SECONDS of the allocation.
 deferred_budget=0
 # An unreadable job end is not an unbounded budget: grade-deferred would run past the allocation and lose its claims.
-if deferred_end_epoch=$(job_end_epoch "${SLURM_JOB_ID:-0}" 2>&1); then
+if deferred_end_epoch=$(hpcagent_bench_site job-end "${SLURM_JOB_ID:-0}" 2>&1); then
     deferred_budget=$(( deferred_end_epoch - ${JUDGE_DRAIN_RESERVE_SECONDS:-900} - $(date +%s) ))
     (( deferred_budget > 0 )) || deferred_budget=1
 else
@@ -1795,7 +1815,7 @@ done
 # merge waits for every rank to drain them, leaving JUDGE_DRAIN_RESERVE_SECONDS (default 900).
 drain_args=()
 merge_refusal=""
-if drain_end_epoch=$(job_end_epoch "${SLURM_JOB_ID:-0}" 2>&1); then
+if drain_end_epoch=$(hpcagent_bench_site job-end "${SLURM_JOB_ID:-0}" 2>&1); then
     drain_args=(--drain-deadline "$(( drain_end_epoch - ${JUDGE_DRAIN_RESERVE_SECONDS:-900} ))")
     IFS=, read -r -a drain_nodes <<<"${JUDGE_NODELIST}"
     for drain_node in "${drain_nodes[@]}"; do

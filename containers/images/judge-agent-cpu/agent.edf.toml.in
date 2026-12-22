@@ -3,7 +3,7 @@
 # cxi hook and FI_CXI_* match the GPU EDFs; a multi-node grade reaches cxi without them (per platform note).
 image = "${SCRATCH}/ce-images/hpcagent-bench-agent-cpu.sqsh"
 mounts = [
-    # install_edfs.sh replaces this with hpcagent_bench_edf_mounts (SCRATCH and FAST_SCRATCH).
+    # install_edfs.sh replaces this with `launch.site edf-mounts` (SCRATCH and FAST_SCRATCH).
     "<hpcagent_bench_edf_mounts>",
     "${SCRATCH}:${SCRATCH}",
     # Host /dev/shm with exec (the container's own /dev/shm is noexec): launch venv home.

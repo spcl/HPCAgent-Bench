@@ -54,7 +54,7 @@ def test_the_prepare_step_of_a_podman_setup_forwards_the_job_env_by_name(tmp_pat
     assert "secret-value" not in " ".join(argv)
 
 
-@pytest.mark.parametrize("script", ["container_runtime.sh", "env_layers.sh", "services.sbatch"])
+@pytest.mark.parametrize("script", ["env_layers.sh", "services.sbatch"])
 def test_what_runs_before_a_judge_core_setup_is_known_keeps_the_hard_limit(script: str) -> None:
     """``ulimit -c 0`` sets both limits; only run_cluster.sh knows whether the setup keeps a judge core."""
     (guard,) = re.findall(r"^ulimit [^#\n]*-c 0", (CLUSTER / script).read_text(), re.MULTILINE)

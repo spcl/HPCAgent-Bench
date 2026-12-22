@@ -14,14 +14,13 @@ import pytest
 from hpcagent_bench import config, paths
 from tests.conftest import RunFileWriter
 
-CONTAINER_RUNTIME = paths.ROOT / "hpcagent_bench" / "cluster" / "container_runtime.sh"
 PAYLOAD_MOUNT = "/opt/hpcagent-bench-agent"
 
 
 def render(
     tmp_path: pathlib.Path, role: str, container_mounts: str = "", extra_env: dict[str, str] | None = None
 ) -> str:
-    """Run derived_edf for one role against a stand-in registered EDF, return the rendered TOML."""
+    """Wrap one role under ce against a stand-in registered EDF, return the rendered TOML."""
     edf_dir = tmp_path / "edf"
     for sub in (
         "edf",
@@ -47,10 +46,6 @@ def render(
             LC_ALL = "C"
             """)
     )
-    script = tmp_path / "harness.sh"
-    script.write_text(
-        f'#!/usr/bin/env bash\nset -euo pipefail\n. {CONTAINER_RUNTIME}\nderived_edf "$1" "$2"\ncat "${{EDF_FILE}}"\n'
-    )
     env = {
         "PATH": "/usr/bin:/bin",
         "RUN_DIR": str(tmp_path / "run"),
@@ -62,21 +57,25 @@ def render(
         # role_mounts names RUN_ROOT for the judge and inference roles; only the agent branch goes without it, which is
         # why agent-only harnesses never noticed it was missing.
         "RUN_ROOT": str(tmp_path / "runs"),
-        "AGENT_PAYLOAD_MOUNT": PAYLOAD_MOUNT,
         "AGENT_LAUNCH_DIR": str(tmp_path / "runs" / ".agent-launch" / "1"),
         "EDF_PATH": str(edf_dir),
-        "CONTAINER_MOUNTS": container_mounts,
         # run_cluster.sh defines these before derived_edf runs, and derived_edf mkdirs the host path unconditionally.
         "GENERATED_CACHE_HOST": str(tmp_path / "repo" / ".cache" / "generated"),
         "GENERATED_CACHE_MOUNT": "/opt/generated",
-        # run_value reads config keys (isolation.*) through the run file, with the host interpreter.
-        "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
+        # Config keys (isolation.*) come from the run file.
         config.RUN_ENV: os.environ[config.RUN_ENV],
         **(extra_env or {}),
     }
-    done = subprocess.run(["bash", str(script), "test-env", role], capture_output=True, text=True, env=env, check=False)
+    args = ["--runtime=ce", f"--role={role}", "--ce-env=test-env", "--inference-nodes=1", "--mode=pp"]
+    done = subprocess.run(
+        [sys.executable, "-m", "hpcagent_bench.launch", "container", "wrap", *args, f"--mounts={container_mounts}"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
     assert done.returncode == 0, done.stderr
-    return done.stdout
+    return pathlib.Path(done.stdout.rstrip("\0").removeprefix("--environment=")).read_text()
 
 
 def mounts(rendered: str) -> list[str]:

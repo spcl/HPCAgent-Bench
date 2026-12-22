@@ -49,7 +49,7 @@ echo
 # The PFL default. Harmless when it does not take (see the header) and correct for anything that
 # does honour it, so it stays -- it is just not TRUSTED.
 if command -v lfs >/dev/null 2>&1; then
-    weights_layout_default "${HF_HOME}/hub" 2>/dev/null \
+    hpcagent_bench_site stripe-weights "${HF_HOME}/hub" 2>/dev/null \
         && echo "PFL default set on ${HF_HOME}/hub" \
         || echo "note: setstripe failed on ${HF_HOME}/hub (non-Lustre?) -- continuing"
 else
@@ -81,7 +81,7 @@ fi
 command -v lfs >/dev/null 2>&1 || { echo "no lfs: skipping layout audit"; exit 0; }
 
 rc=0
-MIN_STRIPES="$(weights_min_stripes "${HF_HOME}/hub")"
+MIN_STRIPES="$(hpcagent_bench_site min-stripes "${HF_HOME}/hub")"
 for repo in ${MODELS}; do
     dir="${HF_HOME}/hub/models--${repo//\//--}"
     if [ ! -d "${dir}" ]; then

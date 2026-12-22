@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Annotated, Any, NamedTuple
 import numpy as np
 import pydantic
 import relayout.ops
+from hpcagent_agent.tools.http_json import RequestActions
 from relayout.convert import Group, Member
 from relayout.layout import IndexMap
 from relayout.ops import (
@@ -70,8 +71,9 @@ __all__ = [
     "DistributionPlan",
     "Location",
     "PlannedArray",
-    "RequestActions",
+    "RecordedRequests",
     "RequestAllowances",
+    "RequestOffer",
     "Requests",
     "RequestsCheck",
     "RequestsField",
@@ -118,6 +120,20 @@ RECORDED_VERSION: int = 1
 RECORDED_VERSION_KEY: str = "v"
 
 
+class RecordedRequests(pydantic.BaseModel):
+    """``grades.requests``: relayout's request JSON (the extra keys, validated by relayout's models in
+    :meth:`Requests.validate`) beside the :data:`RECORDED_VERSION` stamp; a value without the stamp predates it."""
+
+    model_config = pydantic.ConfigDict(extra="allow", frozen=True)
+
+    #: :data:`RECORDED_VERSION_KEY`; 0 for a value without the stamp.
+    v: int = 0
+
+
+#: A recorded value may also be JSON ``null``, one more spelling of no request.
+RECORDED_ADAPTER: pydantic.TypeAdapter[RecordedRequests | None] = pydantic.TypeAdapter(RecordedRequests | None)
+
+
 def kernel_arrays(
     binding: "Binding", ndims: Mapping[str, int], dtypes: Mapping[str, str] | None = None
 ) -> list[ArraySpec]:
@@ -161,7 +177,7 @@ REGROUP_ACTIONS = (Action.ZIP, Action.UNZIP)
 DISTRIBUTED_ACTIONS = (*SINGLE_NODE_LAYOUT_ACTIONS, Action.DISTRIBUTE, Action.REPLICATE)
 
 
-class RequestActions(pydantic.BaseModel):
+class RequestOffer(pydantic.BaseModel):
     """What one task's agent tools offer in ``requests``: :class:`RequestAllowances` narrowed to the task's prompt
     (:meth:`RequestAllowances.actions`, used by :func:`hpcagent_bench.harness.prompts.build_context`). The agent runtime
     reads :meth:`wire` from ``$HPCAGENT_BENCH_REQUEST_ACTIONS``.
@@ -200,13 +216,13 @@ class RequestActions(pydantic.BaseModel):
         offered = {action for actions, on in groups if on for action in actions}
         return tuple(action for action in Action if action in offered)
 
-    def wire(self) -> dict[str, list[str]]:
-        """What the agent runtime reads: ``{"startup": [...], "operations": [...], "cast_to": [...]}``."""
-        return {
-            "startup": list(self.startup()),
-            "operations": [action.value for action in self.operations()],
-            "cast_to": [precision.value for precision in self.casts],
-        }
+    def wire(self) -> RequestActions:
+        """What the agent runtime reads (``$HPCAGENT_BENCH_REQUEST_ACTIONS``)."""
+        return RequestActions(
+            startup=self.startup(),
+            operations=tuple(action.value for action in self.operations()),
+            cast_to=tuple(precision.value for precision in self.casts),
+        )
 
 
 class RequestAllowances(pydantic.BaseModel):
@@ -232,14 +248,12 @@ class RequestAllowances(pydantic.BaseModel):
     def allows(self, capability: RequestCapability) -> bool:
         return capability in self.allow
 
-    def actions(
-        self, *, distributed: bool, device: bool, castable: bool, layable: bool, sparse: bool
-    ) -> RequestActions:
+    def actions(self, *, distributed: bool, device: bool, castable: bool, layable: bool, sparse: bool) -> RequestOffer:
         """What one task's tools offer: a distributed task's layout and placement, a cast where arrays are ``castable``,
         single-node layouts where arrays are ``layable``, a format on a sparse kernel. ``place`` applies on distributed
         and (under ``place_single_node``) single-node device grades.
         """
-        return RequestActions(
+        return RequestOffer(
             load=self.allows(RequestCapability.LOAD),
             distributed=distributed and self.allows(RequestCapability.DISTRIBUTE),
             grid=self.grid is GridChooser.AGENT,
@@ -498,24 +512,27 @@ class Requests(relayout.ops.Requests):
         return requests_json(self)
 
     def recorded_json(self) -> str | None:
-        """``grades.requests`` of a grade that asked for this: :meth:`to_json` stamped with :data:`RECORDED_VERSION` and
-        sorted keys, or None (the column's ``''``) for the empty request. :meth:`from_recorded` reads it back.
+        """``grades.requests`` of a grade that asked for this: :meth:`to_json` stamped with :data:`RECORDED_VERSION` as a
+        :class:`RecordedRequests` with sorted keys (the column is compared as text), or None (the column's ``''``) for
+        the empty request. :meth:`from_recorded` reads it back.
         """
         requests = self.to_json()
-        return json.dumps({RECORDED_VERSION_KEY: RECORDED_VERSION, **requests}, sort_keys=True) if requests else None
+        if not requests:
+            return None
+        recorded = RecordedRequests(v=RECORDED_VERSION, **requests)
+        return json.dumps(recorded.model_dump(mode="json"), sort_keys=True)
 
     @classmethod
     def from_recorded(cls, text: str) -> "Requests":
         """The request a ``grades.requests`` value recorded (``''`` = none). A value without a version predates the
         stamp (version 0, same fields); a newer version raises ValueError.
         """
-        fields = json.loads(text or "{}") or {}
-        version = fields.pop(RECORDED_VERSION_KEY, 0)
-        if version > RECORDED_VERSION:
+        recorded = RECORDED_ADAPTER.validate_json(text or "{}") or RecordedRequests()
+        if recorded.v > RECORDED_VERSION:
             raise ValueError(
-                f"grades.requests was recorded at version {version}; this checkout reads up to {RECORDED_VERSION}"
+                f"grades.requests was recorded at version {recorded.v}; this checkout reads up to {RECORDED_VERSION}"
             )
-        return cls.validate(fields)
+        return cls.validate(recorded.model_extra or {})
 
     def single_node(self, arrays: Sequence[ArraySpec]) -> SingleNode:
         """The :class:`SingleNode` conversions of the kernel's ``arrays`` in one run of the operations: each ``zip`` /

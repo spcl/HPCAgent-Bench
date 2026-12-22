@@ -15,7 +15,7 @@ from hpcagent_agent import plugins
 from hpcagent_agent.driver import agent_driver, driver_env, driver_launch, driver_prompt, driver_sandbox
 from hpcagent_agent.harness import runner_common, subagents
 
-from hpcagent_bench import paths
+from hpcagent_bench import config, paths
 from tests.fresh_module import fresh
 
 REPO = paths.ROOT
@@ -76,23 +76,19 @@ def flag_index(argv: list[str], name: str) -> int:
     return argv.index(name)
 
 
-def test_claude_bare_defaults_true_and_parses_only_the_literal_zero_as_false(
-    driver: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("CLAUDE_BARE", raising=False)
+def test_claude_bare_is_on_by_default_and_off_only_for_a_false_key(driver: ModuleType, run_config: RunConfig) -> None:
+    assert config.default_value("agent.claude.bare") is True
     assert driver_launch.claude_bare() is True
-    for value in ("1", "", "yes", "true"):  # anything but a stripped "0" keeps today's behaviour
-        monkeypatch.setenv("CLAUDE_BARE", value)
-        assert driver_launch.claude_bare() is True, value
-    for value in ("0", " 0 "):  # whitespace is stripped before the comparison
-        monkeypatch.setenv("CLAUDE_BARE", value)
-        assert driver_launch.claude_bare() is False, value
+    run_config({"agent.claude.bare": True})
+    assert driver_launch.claude_bare() is True
+    run_config({"agent.claude.bare": False})
+    assert driver_launch.claude_bare() is False
 
 
 def test_claude_bare_0_drops_bare_and_serves_the_measured_native_tools(
-    driver: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    driver: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, run_config: RunConfig
 ) -> None:
-    monkeypatch.setenv("CLAUDE_BARE", "0")
+    run_config({"agent.claude.bare": False})
     argv = driver_launch.claude_command(fake_context(tmp_path / "mcp.json"))
     assert "--bare" not in argv
     tools = argv[flag_index(argv, "--tools") + 1]
@@ -117,8 +113,6 @@ def frozen_argv(driver: ModuleType, monkeypatch: pytest.MonkeyPatch, mcp_config:
     stub_agent_tools = lambda: ("score", "submit")
     for module in (driver_env, driver_launch):
         monkeypatch.setattr(module, "agent_tools", stub_agent_tools)
-    monkeypatch.delenv("CLAUDE_BARE", raising=False)
-    monkeypatch.delenv("CLAUDE_BIN", raising=False)
     return driver_launch.claude_command(fake_context(mcp_config))
 
 
@@ -245,7 +239,7 @@ class Recorded:
 def launch_non_bare(
     monkeypatch: pytest.MonkeyPatch, run_config: RunConfig, tmp_path: pathlib.Path, harness: str = ""
 ) -> tuple[list[str], dict[str, str]]:
-    """A full CLAUDE_BARE=0 worker through run_agent, argv and env recorded instead of spawned -- the same shape
+    """A full agent.claude.bare=false worker through run_agent, argv and env recorded instead of spawned -- the same shape
     test_agent_driver_sealed.py proves the sealed HOME with, for the default setup."""
     run_dir, shared, launch_dir = run_dir_tree(tmp_path)
     for key, value in (
@@ -255,14 +249,19 @@ def launch_non_bare(
         ("HOME", HOST_HOME),
         ("SETUP", "setup-c"),
         ("AGENT_NODE_RANK", "0"),
-        ("AGENT_START_STAGGER_SECONDS", "0"),
         ("AGENT_BUILD_FILE", "build-c.md"),
         ("AGENT_SUBMISSION_MODE", "multi"),
         ("VLLM_REPLICA_URLS", "http://n0:8000/v1"),
-        ("CLAUDE_BARE", "0"),
     ):
         monkeypatch.setenv(key, value)
-    run_config({"agent.harness": harness, "agent.claude.model": "qwen38"})
+    run_config(
+        {
+            "agent.harness": harness,
+            "agent.claude.model": "qwen38",
+            "agent.claude.bare": False,
+            "agent.start_stagger_s": 0,
+        }
+    )
     monkeypatch.delenv("HPCAGENT_BENCH_AGENT_DIR", raising=False)
     fresh("agent_driver")
     transcript = (GOLDEN / "logs" / "success.jsonl").read_text(encoding="utf-8")
