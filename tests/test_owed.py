@@ -964,6 +964,25 @@ def test_run_extend_refuses_two_episodes_of_one_folder_name(tmp_path: pathlib.Pa
         owed.main([*argv, "--class", "extend", "--time-limit-s", "300"])
 
 
+@pytest.mark.parametrize("recorded", [True, False], ids=["recorded_and_cut", "both_cut"])
+def test_a_repair_refuses_a_cut_episode_sharing_its_folder_name_with_another(
+    tmp_path: pathlib.Path, recorded: bool
+) -> None:
+    """Two jobs' episodes in ``agent-0`` would meet in the repair's job: refused at submission, nothing packed."""
+    job, argv = extension(tmp_path, TAG_KERNELS[:2])
+    if recorded:
+        ended_episode(job, 0, TAG_KERNELS[0], rc=1, cause="infra", spent_seconds=7)
+    else:
+        cut_episode(job, 0, 9)
+    second = make_job(job.parent, "200", "exp")
+    rows = [{"id": 0, "kernel": f"track/{TAG_KERNELS[1]}", "task": "t", "request_actions": {}}]
+    launch(job.parent, "200", rows, "SETUP=exp\n")
+    cut_episode(second, 0, 4)
+    with pytest.raises(SystemExit, match="both worked in agent-0"):
+        owed.main([*argv, "--class", "infra"])
+    assert not (job / "episodes").exists() and not (second / "episodes").exists()
+
+
 def test_check_limits_admits_an_extensions_wall_clock_and_nothing_else(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
