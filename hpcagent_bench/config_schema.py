@@ -381,10 +381,9 @@ class PlottingPalette(Section):
 
 
 class PlottingDefaults(Section):
-    """``plotting.defaults``: the distribution body and comparison mode, and each figure family's type tier."""
+    """``plotting.defaults``: the distribution body and each figure family's type tier."""
 
     body: Literal["point", "box", "violin"]
-    comparison: Literal["absolute", "relative"]
     efficacy: Literal["author", "print"]
     kernel_runs: Literal["author", "print"]
     kernel_speedups: Literal["author", "print"]
