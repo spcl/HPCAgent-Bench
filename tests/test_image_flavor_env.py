@@ -12,7 +12,7 @@ import sys
 import pytest
 
 from hpcagent_bench import config, run_file
-from hpcagent_bench.cluster.env_spec import KEY_OF_NAME, edf_names, freeze_job
+from hpcagent_bench.cluster.env_spec import KEY_OF_NAME, assignments, edf_names, freeze_job
 from hpcagent_bench.paths import ROOT
 
 CLUSTER = ROOT / "hpcagent_bench" / "cluster"
@@ -93,7 +93,8 @@ def test_an_unknown_image_choice_is_refused_by_the_experiment_file(resources: di
 
 
 def test_staging_pins_the_named_edfs_into_the_setup_env(tmp_path: pathlib.Path) -> None:
-    """submit_common's apply_edfs writes the names into the staged env and leaves every other line alone."""
+    """submit_common's apply_edfs writes both the *_CE_ENV names and their images.edf.* config keys into the staged
+    env and leaves every other line alone."""
     env_file = tmp_path / "setup.env"
     env_file.write_text("".join(f"{key}={value}\n" for key, value in SETUP_ENV.items()), encoding="utf-8")
     script = 'source "$1/env_layers.sh" && source "$1/pin_env_kv.sh" && source "$1/submit_common.sh" && apply_edfs "$2"'
@@ -110,12 +111,100 @@ def test_staging_pins_the_named_edfs_into_the_setup_env(tmp_path: pathlib.Path) 
         },
     )
     assert done.returncode == 0, done.stderr
-    assert env_file.read_text(encoding="utf-8") == (
-        "HPCAGENT_BENCH_BASE_HARDWARE=mi300\n"
-        "AMD_CE_ENV=hpcagent-bench-agent-mi300-native-v10\n"
-        "JUDGE_CE_ENV=hpcagent-bench-judge-mi300-mlscale-native-v10\n"
-        "INFERENCE_CE_ENV=hpcagent-bench-vllm-mi300-latest-v10\n"
+    pinned = assignments(env_file)
+    expected = {
+        "AMD_CE_ENV": "hpcagent-bench-agent-mi300-native-v10",
+        "JUDGE_CE_ENV": "hpcagent-bench-judge-mi300-mlscale-native-v10",
+        "INFERENCE_CE_ENV": "hpcagent-bench-vllm-mi300-latest-v10",
+    }
+    assert pinned["HPCAGENT_BENCH_BASE_HARDWARE"] == "mi300"
+    for ce_key, image in expected.items():
+        cfg_key = config.env_name(KEY_OF_NAME[ce_key])
+        assert pinned[ce_key] == image
+        assert pinned[cfg_key] == image
+
+
+@pytest.mark.parametrize(
+    ("hardware", "flavor", "release", "expected"),
+    [
+        pytest.param(
+            "mi200",
+            "latest",
+            "",
+            {
+                "AMD_CE_ENV": "hpcagent-bench-agent-mi200-latest",
+                "JUDGE_CE_ENV": "hpcagent-bench-judge-mi200-mlscale-latest",
+                "INFERENCE_CE_ENV": "hpcagent-bench-vllm-mi200-latest",
+            },
+            id="hardware",
+        ),
+        pytest.param(
+            "mi300",
+            "latest",
+            "v10",
+            {
+                "AMD_CE_ENV": "hpcagent-bench-agent-mi300-latest-v10",
+                "JUDGE_CE_ENV": "hpcagent-bench-judge-mi300-mlscale-latest-v10",
+                "INFERENCE_CE_ENV": "hpcagent-bench-vllm-mi300-latest-v10",
+            },
+            id="release",
+        ),
+        pytest.param(
+            "mi200",
+            "native",
+            "v10",
+            {
+                "AMD_CE_ENV": "hpcagent-bench-agent-mi200-native-v10",
+                "JUDGE_CE_ENV": "hpcagent-bench-judge-mi200-mlscale-native-v10",
+                "INFERENCE_CE_ENV": "hpcagent-bench-vllm-mi200-latest-v10",
+            },
+            id="hardware_flavor_and_release",
+        ),
+    ],
+)
+def test_apply_edfs_updates_both_ce_env_and_images_edf_keys_in_staged_env_and_run_file(
+    tmp_path: pathlib.Path,
+    hardware: str,
+    flavor: str,
+    release: str,
+    expected: dict[str, str],
+) -> None:
+    """Choosing another hardware or image release updates both ``*_CE_ENV`` and ``images.edf.*`` in the staged env
+    and in the frozen run file the launcher reads."""
+    rendered = {config.env_name(KEY_OF_NAME[name]): image for name, image in SETUP_ENV.items() if "CE_ENV" in name}
+    staged = tmp_path / "setup.env"
+    staged.write_text(
+        "".join(f"{k}={v}\n" for k, v in [*SETUP_ENV.items(), *rendered.items(), ("HPCAGENT_BENCH_HARDWARE", hardware)]),
+        encoding="utf-8",
     )
+    job_run = tmp_path / "job.json"
+    script = (
+        'set -euo pipefail; '
+        'source "$1/env_layers.sh" && source "$1/pin_env_kv.sh" && source "$1/submit_common.sh" '
+        '&& apply_edfs "$2" && source "$2" && freeze_job_run "$2" "$3"'
+    )
+    done = subprocess.run(
+        ["bash", "-c", script, "bash", str(CLUSTER), str(staged), str(job_run)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HPCAGENT_BENCH_HOST_PYTHON": sys.executable,
+            "CE_IMAGE_FLAVOR": flavor,
+            "CE_IMAGE_RELEASE": release,
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    pinned = assignments(staged)
+    frozen = json.loads(job_run.read_text(encoding="utf-8"))["config"]["images"]["edf"]
+    for ce_key, image in expected.items():
+        dotted = KEY_OF_NAME[ce_key]
+        cfg_key = config.env_name(dotted)
+        role = dotted.rsplit(".", 1)[-1]
+        assert pinned[ce_key] == image
+        assert pinned[cfg_key] == image
+        assert frozen[role] == image == pinned[ce_key] == pinned[cfg_key]
 
 
 def test_the_jobs_run_file_names_the_images_the_job_starts(tmp_path: pathlib.Path) -> None:
