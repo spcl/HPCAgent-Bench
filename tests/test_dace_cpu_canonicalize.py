@@ -124,6 +124,29 @@ def test_the_canon_column_drops_a_returned_copy_of_an_argument(monkeypatch: pyte
     assert not [name for sdfg in sdfgs.values() for name in sdfg.arrays if name.startswith("__return")]
 
 
+def test_the_canon_column_parses_its_kernel_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A base SDFG was parsed first and never read: warpx_field_gather paid about 300 s of its 1200 s limit for it."""
+    config.clear_override("cpf.cache")
+    framework = DaceFramework("dace_cpu_canon")
+    framework.set_datatype("float64")
+    bench = Benchmark("gemm")
+    program = framework.import_kernel(bench)
+    parses: list[bool] = []
+
+    def parse(self: object, *, simplify: bool) -> dace.SDFG:
+        parses.append(simplify)
+        return dace.SDFG("parsed")
+
+    def cached_base(*args: object) -> dace.SDFG:
+        parses.append(False)
+        return dace.SDFG("base")
+
+    monkeypatch.setattr(type(program), "to_sdfg", parse)
+    monkeypatch.setattr(DaceFramework, "build_with_cache", cached_base)
+    framework.build_sdfgs(program, framework.build_context(), bench)
+    assert parses == [True]
+
+
 @dace.program
 def scaled_grid(a: dace.float64[64, 64], out: dace.float64[64, 64]) -> None:
     out[:] = a * 2.0
