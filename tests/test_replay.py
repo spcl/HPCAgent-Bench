@@ -38,6 +38,7 @@ from hpcagent_bench.harness.task import Task
 from hpcagent_bench.results import assignment_ledger, assignments
 from hpcagent_bench.stats import population
 from tests.rerun_stubs import NO_SANITIZER
+from tests.study_plans import arm, task
 
 pytestmark = [pytest.mark.sealed, pytest.mark.skipif(shutil.which("gcc") is None, reason="gcc absent")]
 
@@ -65,7 +66,6 @@ def right_source() -> str:
 
 def plan_of(db: pathlib.Path) -> str:
     """The one-condition plan of the study DB; returns its assignment id."""
-    condition = {"condition": "on", "setup": SETUP, "setup_hash": "h", "feedback_policy": "on"}
     plan = assignments.AssignmentPlan.model_validate(
         {
             "study_revision": "r1",
@@ -74,8 +74,8 @@ def plan_of(db: pathlib.Path) -> str:
             "budget_id": "b",
             "frozen_ms": 1,
             "repeats": 1,
-            "conditions": [condition | {"model": "m", "harness": "claude"}],
-            "tasks": [{"task": KERNEL, "task_hash": spec.task_fingerprint(KERNEL)}],
+            "conditions": [arm("on", SETUP)],
+            "tasks": [task(KERNEL)],
         }
     )
     (row,) = assignments.expand(plan)

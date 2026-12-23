@@ -183,10 +183,19 @@ early-stop policy (`best-of-v3`, `best-of-v4`) `race_leader` is the reference ti
 
 ## Study assignments
 
-A study plans its assignments before launch. The Python launcher writes the plan that `run.assignments` names into
-the run directory's `assignments.db` before it calls `sbatch` (`hpcagent-bench results assignments RUNFILE --run-dir
-DIR` does the same by hand), and `merge_results` folds it in first. A run
-that never starts still holds its full planned denominator. The plan's required `policies` names the choices every
+A study plans its assignments before launch, in the file `run.assignments` names. The plan is generated and never typed:
+
+1. Submit the experiment file without `--submit`. The dry run stages every setup.
+2. `hpcagent-bench results plan RUNFILE --revision R --budget-id B --setup CONDITION=.env.<setup> ...` freezes what each
+   staged setup resolved to, with the fingerprints of every task's definition and sizes. It needs
+   `inference.model_revision` and `agent.harness_version`, and never replaces a plan.
+3. Submit. A run whose tasks, setups or repeats differ from the plan is refused.
+
+Every job checks itself again before it prepares anything, a requeued or rerun one too: its setup's settings and its
+tasks' fingerprints must be the planned ones, and the refusal names each field that is not. So a longer time limit
+(`owed run --class extend`) needs a new plan. The commit may move while every checked value holds, and each row records
+the one it ran at. The job then writes the plan into its run directory's `assignments.db`, which `merge_results` folds in
+first, so a search that never starts still counts as planned. The plan's required `policies` names the choices every
 assignment locks before the final inputs open: `[delivery]`, or `[delivery, selection]` for a study with a selector.
 It is stored as the `study_plans` row of the (revision, panel). The study tables (`study_plans`, `assignments`, `attempts`, `costs`,
 `captures`, `bundles`, `choices`, `draw_sets`, `replays`) join to each other by text ids. An assignment's launches

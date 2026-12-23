@@ -182,6 +182,19 @@ def test_each_fused_setup_resolves_its_own_keys_and_nothing_of_another(
         assert "limits" not in tree and "warm_problems" not in tree["service"]
 
 
+def test_a_fused_setup_that_names_no_mode_keeps_its_jobs_whatever_the_shell_holds(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """# Reproducer: two arms sharing ``AGENT_AUTO_SUBMIT=off`` leave it out of their overlays. Each run file then held the
+    shell's value, or the default ``best_scored``, which promotes unsent candidates."""
+    monkeypatch.setenv("AGENT_AUTO_SUBMIT", "best_scored")
+    base = write_run_file({"agent.auto_submit": "off", "agent.submission_mode": "icml-preview-off"})
+    resolved = tmp_path / "resolved"
+    resolved.write_text("AGENT_SUBMISSION_MODE=icml-preview-on\n", encoding="utf-8")
+    values = frozen(run_file.freeze(resolved, tmp_path / "run.json", base))
+    assert (values["agent.submission_mode"], values["agent.auto_submit"]) == ("icml-preview-on", "off")
+
+
 def test_a_fused_setup_lays_its_own_submission_mode_and_auto_submit_over_the_job_run_file(
     tmp_path: pathlib.Path,
 ) -> None:

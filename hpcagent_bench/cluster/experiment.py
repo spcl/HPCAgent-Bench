@@ -297,10 +297,14 @@ class Compiler:
         return config_leaves(self.experiment.config)
 
     def overlay_doc(self) -> OverlayDoc:
-        """The overlay YAML doc: only the config leaves the file names, nested by section."""
+        """The overlay YAML doc: the config leaves the file names and its assignment plan, nested by section."""
         changed: dict[str, Any] = {}
         for dotted, value in self.changed_config():
             config.nest(changed, dotted, value)
+        if self.experiment.run.assignments:
+            config.nest(
+                changed, "record.assignments", str(run_file.assignments_path(self.source, self.experiment).resolve())
+            )
         return {"config": changed}
 
 
@@ -362,9 +366,23 @@ def compile_file(path: pathlib.Path, launch: pathlib.Path, overlay: pathlib.Path
     return compiler
 
 
+def check_plan(path: pathlib.Path) -> None:
+    """Refuse experiment file ``path`` when it names an assignment plan and launches other than it."""
+    from hpcagent_bench.results import assignments  # imports this package's env_spec, which reads the site catalogs
+
+    compiler = load_run(path)
+    if not compiler.experiment.run.assignments:
+        return
+    try:
+        plan = assignments.load_plan(run_file.assignments_path(path, compiler.experiment))
+        assignments.check_against_run(plan, compiler.experiment, compiler.staged)
+    except assignments.PlanError as exc:
+        raise ExperimentCompileError(f"{path}: {exc}") from exc
+
+
 def main(argv: list[str] | None = None) -> int:
-    """``experiment compile FILE --launch LAUNCH --overlay OVERLAY``, ``plugins FILE``, ``settings OVERLAY`` and
-    ``run-keys`` (the generated submit.sh name list)."""
+    """``experiment compile FILE --launch LAUNCH --overlay OVERLAY``, ``plugins FILE``, ``check-plan FILE``,
+    ``settings OVERLAY`` and ``run-keys`` (the generated submit.sh name list)."""
     parser = argparse.ArgumentParser(prog="python -m hpcagent_bench.cluster.experiment", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     do = sub.add_parser("compile", help="compile an experiment file to launch + overlay")
@@ -373,6 +391,8 @@ def main(argv: list[str] | None = None) -> int:
     do.add_argument("--overlay", required=True, type=pathlib.Path, help="typed YAML overlay to write")
     where = sub.add_parser("plugins", help="print the pins file an experiment file names (nothing when none)")
     where.add_argument("file", type=pathlib.Path, help="the experiment file")
+    held = sub.add_parser("check-plan", help="refuse an experiment file that launches other than its assignment plan")
+    held.add_argument("file", type=pathlib.Path, help="the experiment file")
     settings = sub.add_parser("settings", help="print the overlay's config as sourced shell assignments")
     settings.add_argument("overlay", type=pathlib.Path, help="the compiled overlay YAML")
     sub.add_parser("run-keys", help="print submit.sh's generated RUN_KEYS array")
@@ -381,6 +401,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "plugins":
             pins = plugins_of(args.file)
             print(pins if pins is not None else "")
+        elif args.command == "check-plan":
+            check_plan(args.file)
         elif args.command == "settings":
             print("\n".join(overlay_settings(args.overlay)))
         elif args.command == "run-keys":

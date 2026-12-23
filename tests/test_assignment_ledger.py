@@ -23,6 +23,7 @@ from hpcagent_bench.results import assignment_ledger, assignments, migrate, poli
 from hpcagent_bench.results.assignment_ledger import Reason
 from hpcagent_bench.stats import population
 from tests import results_seed
+from tests.study_plans import arm, task
 
 PLAN: dict[str, object] = {
     "study_revision": "icml-pilot-r1",
@@ -31,25 +32,8 @@ PLAN: dict[str, object] = {
     "frozen_ms": 1_000,
     "repeats": 1,
     "policies": ["delivery", "selection"],
-    "conditions": [
-        {
-            "condition": "on",
-            "setup": "pilot-on",
-            "setup_hash": "h-on",
-            "feedback_policy": "on",
-            "model": "qwen38",
-            "harness": "claude",
-        },
-        {
-            "condition": "off",
-            "setup": "pilot-off",
-            "setup_hash": "h-off",
-            "feedback_policy": "off",
-            "model": "qwen38",
-            "harness": "claude",
-        },
-    ],
-    "tasks": [{"task": "gemm", "task_hash": "t-gemm"}, {"task": "atax", "task_hash": "t-atax"}],
+    "conditions": [arm("on", "pilot-on", model="qwen38"), arm("off", "pilot-off", model="qwen38")],
+    "tasks": [task("gemm"), task("atax")],
 }
 
 
@@ -218,10 +202,18 @@ def test_a_run_file_plan_is_persisted_into_the_run_dir_and_one_it_would_not_laun
     ("tasks", "run_over", "why"),
     [
         ("gemm\natax\nbicg\n", {}, "task 'bicg' is in the run"),
-        ("gemm\natax\n", {"models": ["qwen38", "oss120b"]}, "model 'oss120b' is in the run"),
-        ("gemm\natax\n", {"harnesses": ["claude", "miniswe"]}, "harness 'miniswe' is in the run"),
-        ("gemm\natax\n", {"packets": ["icml-preview-on"]}, "crosses 1 setups, the plan has 2"),
-        ("gemm\natax\n", {"temperatures": ["default", "0.2"]}, "crosses 4 setups, the plan has 2"),
+        (
+            "gemm\natax\n",
+            {"models": ["qwen38", "oss120b"]},
+            "setup oss120b / icml-preview-off: in the run, not planned",
+        ),
+        ("gemm\natax\n", {"harnesses": ["claude", "miniswe"]}, "icml-preview-on / miniswe: in the run, not planned"),
+        ("gemm\natax\n", {"packets": ["icml-preview-on"]}, "setup qwen38 / icml-preview-off: planned, not in the run"),
+        (
+            "gemm\natax\n",
+            {"temperatures": ["default", "0.2"]},
+            "1 x setup qwen38 / icml-preview-on: in the run, not planned",
+        ),
         ("gemm\natax\n", {"repeat": None}, "run.repeat None"),
     ],
     ids=["kernel", "model", "harness", "missing-arm", "temperature", "unstated-repeat"],
@@ -511,7 +503,7 @@ CASES = "abcdefg"
 #: One condition and one task per contract case.
 CASE_PLAN: dict[str, object] = {
     "conditions": [PLAN["conditions"][0]],  # type: ignore[index]
-    "tasks": [{"task": case, "task_hash": f"t-{case}"} for case in CASES],
+    "tasks": [task(case, known=False) for case in CASES],
 }
 REQUEST = policy_outcomes.OutcomeRequest(policies=("delivery", "validation"), gate_policy_revision="p1")
 

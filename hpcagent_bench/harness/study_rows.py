@@ -100,6 +100,7 @@ class Assignment(StudyRow):
     panel: str
     task: Name
     task_hash: str
+    sizes_hash: str
     condition: Name
     repeat: Positive
     block_id: Name

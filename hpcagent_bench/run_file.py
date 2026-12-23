@@ -516,6 +516,11 @@ class Experiment(Strict):
         return empty
 
 
+def assignments_path(experiment_file: pathlib.Path, experiment: Experiment) -> pathlib.Path:
+    """The file ``run.assignments`` names, a relative path starting at the experiment file's folder."""
+    return experiment_file.parent / experiment.run.assignments
+
+
 def error_lines(exc: pydantic.ValidationError) -> str:
     """Each error of ``exc`` as ``<dotted field>: <why>``."""
     return "\n  ".join(
@@ -731,23 +736,30 @@ def protocol_values(resolved: pathlib.Path, environ: Mapping[str, str] = os.envi
 
 def freeze(resolved: pathlib.Path, out: pathlib.Path, base: pathlib.Path | None = None) -> pathlib.Path:
     """Freeze run file ``out`` from a resolved launch env (:func:`resolved_values`) over run file ``base`` (else
-    config.yaml), with the run's resolved submission mode and auto-submit (:func:`protocol_values`) for every job,
-    fused or not, the default included. Returns ``out``."""
-    tree = resolved_tree(base) if base is not None else copy.deepcopy(yaml_defaults())
-    for dotted, value in {**resolved_values(resolved), **protocol_values(resolved)}.items():
+    config.yaml). A job's submission mode and auto-submit are always written, the default included
+    (:func:`protocol_values`). A setup laid over its job's ``base`` keeps the job's where it names none. Returns
+    ``out``."""
+    if base is None:
+        tree, values = copy.deepcopy(yaml_defaults()), {**resolved_values(resolved), **protocol_values(resolved)}
+    else:
+        tree, values = resolved_tree(base), setup_values(resolved)
+    for dotted, value in values.items():
         config.nest(tree, dotted, value)
     return write_run(out, tree)
 
 
-def write_values(resolved: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
-    """Freeze ``out`` (read-only): the keys a resolved launch env sets (:func:`resolved_values`, and
-    :func:`protocol_values` where it names them) as one JSON object, what a fused setup lays over the run file of the
-    process that serves it. Returns ``out``."""
+def setup_values(resolved: pathlib.Path) -> dict[str, object]:
+    """The keys a fused setup's resolved overlay sets: :func:`resolved_values`, and :func:`protocol_values` where it
+    names them."""
     named = launch_lines(resolved)
     protocol = {dotted: value for dotted, value in protocol_values(resolved).items() if PROTOCOL_NAMES[dotted] in named}
-    return write_frozen_model(
-        out, run_config.SetupValues.model_validate(dict(sorted({**resolved_values(resolved), **protocol}.items())))
-    )
+    return {**resolved_values(resolved), **protocol}
+
+
+def write_values(resolved: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
+    """Freeze ``out`` (read-only): the keys a resolved launch env sets (:func:`setup_values`) as one JSON object, what a
+    fused setup lays over the run file of the process that serves it. Returns ``out``."""
+    return write_frozen_model(out, run_config.SetupValues.model_validate(dict(sorted(setup_values(resolved).items()))))
 
 
 def write_run(path: pathlib.Path, tree: Mapping[str, Any], job: JobFacts | None = None) -> pathlib.Path:
