@@ -224,11 +224,10 @@ def library_digest(root: pathlib.Path, copy_to: pathlib.Path | None = None) -> s
         with contextlib.suppress(OSError):  # a file removed or swapped while listed
             kind = stat.S_IFMT(path.lstat().st_mode)
             if kind in (stat.S_IFLNK, stat.S_IFREG):
-                source = path
-                if kind == stat.S_IFLNK:
-                    source = path.resolve(strict=True)
-                    if not source.is_relative_to(root.resolve()):
-                        raise ValueError(f"{rel} is a link out of {root}")
+                # A regular file too: ``lib`` or a folder in it may be the link.
+                source = path.resolve(strict=True)
+                if not source.is_relative_to(root.resolve()):
+                    raise ValueError(f"{rel} is a link out of {root}")
                 data = read_regular(source)
                 entries.append(f"{rel}:{hashlib.sha256(data).hexdigest()}")
                 if copy_to is not None:
@@ -578,7 +577,8 @@ def stage_library(submission: Submission, dest: pathlib.Path, audit: bool = True
     if src_lib is None or not src_lib.exists():
         return f"library not found: {src_lib}"
     try:
-        dest.write_bytes(read_regular(src_lib))
+        # The judge's own copy of an agent's library (deferred.spool), or a local caller's file.
+        dest.write_bytes(read_regular(src_lib.resolve()))
     except OSError as exc:
         return f"library not readable: {src_lib}: {exc}"
     return timer_audit.refusal(dest) if audit else ""
