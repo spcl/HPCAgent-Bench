@@ -5,9 +5,9 @@ the history window and the shell tool. Stdlib and pydantic only; limits are pass
 
 import argparse
 import codecs
+import contextlib
 import enum
 import json
-import math
 import os
 import pathlib
 import re
@@ -450,6 +450,9 @@ SHELL_SCHEMA: dict[str, Any] = ShellInput.model_json_schema()
 OBSERVATION_LIMIT = 10000
 #: One read of a shell command's output.
 SHELL_READ_BYTES = 1 << 16
+#: Seconds the output of a killed command is still read. A process that left its group (``setsid``) survives the kill
+#: and can hold the output open for as long as it runs.
+KILLED_DRAIN_S = 5.0
 
 
 def shell_observation(returncode: int, output: str, elided: int = 0) -> str:
@@ -530,7 +533,8 @@ def run_shell(arguments: Mapping[str, Any], cwd: pathlib.Path, timeout: float) -
             proc.wait(max(0.0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
-            output.drain(stream, math.inf)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                output.drain(stream, time.monotonic() + KILLED_DRAIN_S)
             output.add(f"\n[the command ran past {timeout:.0f} s and was killed]")
             return output.observation(124)
     return output.observation(proc.returncode)

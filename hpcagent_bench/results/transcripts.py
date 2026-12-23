@@ -389,7 +389,7 @@ def thinking(record: Record) -> bool:
 
 
 def stream_records(log: pathlib.Path, streamed: set[str]) -> list[Record]:
-    """Records of one stream-json log, adding event uuids to ``streamed``."""
+    """Records of one stream-json log, adding its event uuids and message ids to ``streamed``."""
     records: list[Record] = []
     requests = Requests()
     with log.open(encoding="utf-8", errors="replace") as handle:
@@ -403,12 +403,15 @@ def stream_records(log: pathlib.Path, streamed: set[str]) -> list[Record]:
             if isinstance(uuid := event.get("uuid"), str):
                 streamed.add(uuid)
             stream_event_records(event, records, requests)
+    streamed.update(requests.by_id)
     return requests.placed(records)
 
 
 def session_records(session: pathlib.Path, streamed: set[str]) -> list[Record]:
-    """Session-file turns not already in a stream log."""
+    """Session-file turns not already in a stream log, with one usage record per message no log counted: the file
+    repeats a message's usage on the line of each of its content blocks."""
     records: list[Record] = []
+    requests = Requests()
     with session.open(encoding="utf-8", errors="replace") as handle:
         for raw in handle:
             entry = parsed(raw)
@@ -423,12 +426,12 @@ def session_records(session: pathlib.Path, streamed: set[str]) -> list[Record]:
                 records.append({"kind": "event", "event": entry})
             elif typed.type == "assistant":
                 records += content_records(typed.message.content if typed.message else None, typed.timestamp, None)
-                if typed.message and typed.message.id and not token_cost.is_synthetic(typed.message):
-                    usage = typed.message.usage or Usage()
-                    records.append(claude_usage(typed.message.id, Request(usage=usage, ts=typed.timestamp)))
+                if typed.message and typed.message.id not in streamed:
+                    requests.assistant(typed.message, len(records), typed.timestamp)
             else:
                 records += user_records(typed.message, typed.timestamp, None)
-    return records
+    streamed.update(requests.by_id)
+    return requests.placed(records)
 
 
 def claude_records(worker: pathlib.Path, files: Sequence[pathlib.Path]) -> list[Record]:

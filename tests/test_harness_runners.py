@@ -13,6 +13,7 @@ import pathlib
 import subprocess
 import sys
 import threading
+import time
 import tracemalloc
 import types
 from collections.abc import Callable, Iterator, Mapping
@@ -145,21 +146,25 @@ def test_every_mcp_tool_waits_past_the_judges_own_deadline(
     harness: types.SimpleNamespace, run_config: RunConfig
 ) -> None:
     """OpenHands gives up on a /score after the SDK's 300 s while the judge keeps grading for up to
-    its 1800 s, and the busy stdio server then times out every later call too. The runner sets each MCP executor's wait to the judge call's wait, and
-    leaves every other tool's executor alone."""
+    its 1800 s, and the busy stdio server then times out every later call too. The runner sets each MCP executor's wait
+    past a /submit's grade (it gave up on one after the /score wait), and leaves every other tool's executor alone."""
     tools = [
         types.SimpleNamespace(name="score", executor=MCPToolExecutor()),
         types.SimpleNamespace(name="terminal", executor=TerminalExecutor()),
         types.SimpleNamespace(name="submit", executor=MCPToolExecutor()),
         types.SimpleNamespace(name="finish", executor=None),
     ]
-    wait = harness.common.judge_call_timeout({run_config_module.RUN_ENV: str(run_config({"timeouts.judge_s": 1800}))})
+    environ = {
+        run_config_module.RUN_ENV: str(run_config({"timeouts.judge_s": 1800})),
+        "JUDGE_UPSTREAM_TIMEOUT_SECONDS": "5400",
+    }
 
-    waited = harness.openhands.lengthen_tool_waits(tools, MCPToolExecutor, wait)
+    waited = harness.openhands.lengthen_tool_waits(tools, MCPToolExecutor, environ)
 
     assert waited == ["score", "submit"]
+    wait = tools[0].executor.timeout
     assert [tool.executor.timeout for tool in tools[:3]] == [wait, 300.0, wait]
-    assert wait > 1800
+    assert wait > timeouts.terminal_timeout(environ) > 5400
 
 
 def test_a_submit_call_outlives_the_tools_own_terminal_wait(
@@ -1329,6 +1334,18 @@ def test_a_shell_call_that_outlives_its_wait_is_killed_and_says_so(
     assert answer["returncode"] == 124
     assert answer["output"].startswith("started\n")
     assert "ran past 1 s" in answer["output"]
+
+
+def test_a_killed_shell_call_returns_although_a_detached_process_holds_its_output(
+    harness: types.SimpleNamespace, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server started with setsid is outside the group that is killed: the agent waited until it ended."""
+    monkeypatch.setattr(harness.common, "KILLED_DRAIN_S", 0.2)
+    started = time.monotonic()
+    answer = json.loads(harness.common.run_shell({"command": "echo started; setsid sleep 30 & sleep 30"}, tmp_path, 1))
+    assert time.monotonic() - started < 15
+    assert answer["returncode"] == 124
+    assert answer["output"].startswith("started\n")
 
 
 @pytest.mark.parametrize("arguments", [{}, {"command": ""}, {"command": ["ls"]}])
