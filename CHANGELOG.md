@@ -228,7 +228,8 @@ Grades recorded before a fix below are not comparable with grades of the same ke
     `premises.symbol_facts` is `premises.symbol_premises`.
   - `finalize_for_target` and `offload_to_gpu` come from `dace.transformation.passes.finalize.finalize`, and
     `specialize` is always passed.
-  - The returned-argument names come from `dace.transformation.passes.returns_to_output_buffers`.
+  - DaCe no longer hands a returned argument back (`return out`) but copies it. The CPF forms and the timed canonical
+    column drop that copy after the parse, so a form keeps the native signature and no copy is timed.
   - The codegen configurations no longer set `compiler.emit_tree_reductions`, which dace dropped.
   - **`build.hip_chiplets`** (default 6, MI300A) names the chiplets HIP code is generated for. dace-extended 1.2.0
     spreads every kernel's grid over them and otherwise asks `amdsmi`, which no bench venv carries.

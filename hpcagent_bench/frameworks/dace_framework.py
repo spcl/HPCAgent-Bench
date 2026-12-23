@@ -462,6 +462,7 @@ def pipeline_canonicalize(sdfg: dace.SDFG, ctx: PipelineContext) -> None:
     from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 
     target = "gpu" if ctx.device is dace_dtypes.DeviceType.GPU else "cpu"
+    cpf_canonical.drop_returned_copies(sdfg)
     premises.declare_symbols(sdfg, ctx.symbols)
     # One validate of the result; validate_all would re-validate after every stage (a bisect aid).
     canonicalize(sdfg, target=target, validate=True, validate_all=False)

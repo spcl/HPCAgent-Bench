@@ -30,6 +30,7 @@ __all__ = [
     "DACE_PATH_VARIABLES",
     "IMPL_POSTFIXES",
     "PARSE_SIMPLIFY",
+    "RETURN_PREFIX",
     "DirInfo",
     "DirectUrl",
     "RenderFailure",
@@ -42,15 +43,18 @@ __all__ = [
     "commit_of",
     "dace_commit",
     "dace_environment",
+    "drop_returned_copies",
     "emit_program",
     "entry_program_name",
     "failure",
     "fold_closure_arrays",
+    "is_return_name",
     "parse_kernel",
     "parse_program",
     "produce",
     "program_name",
     "program_sha256",
+    "renumber_returns",
     "resolve_program",
 ]
 
@@ -381,6 +385,53 @@ def parse_kernel(spec: BenchSpec, numpy_py: pathlib.Path, precision: str) -> "SD
     return impl if isinstance(impl, RenderFailure) else parse_program(spec, impl, precision)
 
 
+#: DaCe's name for a program's return value: ``__return`` alone, or ``__return_<i>`` for tuple slot ``i``.
+RETURN_PREFIX = "__return"
+
+
+def is_return_name(name: str) -> bool:
+    """Whether ``name`` is a DaCe return container (:data:`RETURN_PREFIX` or one of its tuple slots)."""
+    return name == RETURN_PREFIX or name.startswith(f"{RETURN_PREFIX}_")
+
+
+def renumber_returns(sdfg: "SDFG") -> None:
+    """Number the tuple slots of ``sdfg`` from 0 without gaps (DaCe refuses ``__return_1`` without ``__return_0``)."""
+    slots = [name for name in sdfg.arrays if name != RETURN_PREFIX and is_return_name(name)]
+    slots.sort(key=lambda name: int(name.rsplit("_", 1)[1]))
+    renamed = {old: f"{RETURN_PREFIX}_{i}" for i, old in enumerate(slots) if old != f"{RETURN_PREFIX}_{i}"}
+    if renamed:
+        sdfg.replace_dict(renamed)
+
+
+def drop_returned_copies(sdfg: "SDFG") -> tuple[str, ...]:
+    """Remove from the parsed ``sdfg`` each return value that is a whole copy of an argument (``return out``), which the
+    caller already holds: the native ABI has no slot for it, and the copy would be timed. Only right after the parse is
+    it a plain copy, canonicalization fuses it with what computes the argument. Returns the names removed."""
+    from dace.sdfg import nodes as dace_nodes
+
+    dropped = []
+    for name in [name for name in sdfg.arrays if is_return_name(name)]:
+        returned = sdfg.arrays[name]
+        found = [(state, node) for state in sdfg.states() for node in state.data_nodes() if node.data == name]
+        if len(found) != 1 or found[0][0].out_degree(found[0][1]) or found[0][0].in_degree(found[0][1]) != 1:
+            continue
+        state, node = found[0]
+        copied = state.in_edges(node)[0].src
+        if not isinstance(copied, dace_nodes.AccessNode):
+            continue
+        argument = sdfg.arrays[copied.data]
+        whole = state.in_edges(node)[0].data.num_elements() == argument.total_size
+        if argument.transient or not whole or (argument.dtype, argument.shape) != (returned.dtype, returned.shape):
+            continue
+        state.remove_node(node)
+        if not state.degree(copied):
+            state.remove_node(copied)
+        sdfg.remove_data(name, validate=False)
+        dropped.append(name)
+    renumber_returns(sdfg)
+    return tuple(dropped)
+
+
 def canonicalize_for(
     sdfg: "SDFG",
     target: Target,
@@ -396,6 +447,7 @@ def canonicalize_for(
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
     from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 
+    drop_returned_copies(sdfg)
     premises.declare_symbols(sdfg, symbols)
     canonicalize(
         sdfg,
