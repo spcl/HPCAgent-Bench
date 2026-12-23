@@ -5,9 +5,11 @@ pipeline, and only the columns needing spcl/dace@extended ask for it."""
 
 import dataclasses
 import pathlib
+import time
 import types
 from typing import Any, ClassVar
 
+import numpy as np
 import pytest
 
 from hpcagent_bench import cli_commands, modules
@@ -419,6 +421,32 @@ def test_an_instrumented_run_with_no_timing_report_is_refused(monkeypatch: pytes
     timer = types.SimpleNamespace(t0=0.0, program=TimedCompiledSDFG(None, sdfg, "no_report"))
     with pytest.raises(RuntimeError, match="no_report: the instrumented run wrote no DaCe timing report"):
         framework.stop_timer(timer)  # type: ignore[arg-type]
+
+
+def test_a_compiled_program_yields_dace_s_own_time(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The timer is part of the generated code, so a program must be instrumented before it is compiled: set later,
+    every timed run ended without a report."""
+    dace = pytest.importorskip("dace")
+    from hpcagent_bench.frameworks.dace_framework import DaceFramework, TimedCompiledSDFG, timed_compile
+
+    sdfg = dace.SDFG("timed_program")
+    sdfg.add_array("a", [8], dace.float64)
+    state = sdfg.add_state()
+    state.add_mapped_tasklet("fill", {"i": "0:8"}, {}, "out = 2.0", {"out": dace.Memlet("a[i]")}, external_edges=True)
+    sdfg.build_folder = str(tmp_path / "build")
+    monkeypatch.setattr(DaceFramework, "synchronize_device", lambda self: None)
+    framework = DaceFramework.__new__(DaceFramework)
+    program = TimedCompiledSDFG(timed_compile(sdfg), sdfg, "timed_program")
+
+    timer = framework.create_timer(program)
+    timer.t0 = time.perf_counter()
+    out = np.zeros(8)
+    program(a=out)
+    result = framework.stop_timer(timer)
+
+    assert (out == 2.0).all()
+    assert result.native is not None
+    assert 0.0 <= result.native <= result.python
 
 
 def test_every_codegen_key_is_a_key_the_installed_dace_declares() -> None:
