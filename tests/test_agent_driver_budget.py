@@ -219,7 +219,7 @@ def test_non_assistant_and_malformed_lines_are_skipped(driver: types.ModuleType)
         '{"type": "result", "subtype": "success"}',
     ]
     assert token_fold.accumulate_total_tokens(lines, seen) == 1042
-    assert seen == {"msg_1": 1042, token_fold.TURN_OUTPUT_KEY + "msg_1": 42}
+    assert seen == {"msg_1": 1042, token_fold.TURN_OUTPUT_KEY + "msg_1": 42, token_fold.LEG_REPORTED_KEY: 1}
 
 
 # tokens.json: the task's totals over every attempt (T1-T2)

@@ -480,6 +480,10 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
     wall_ms = api_ms = 0
     compacted_by_cli = False
     model_usage_event: ClaudeEvent | None = None
+    # The requests model_usage_event tallies: those before it, less what processes killed without a result spent.
+    tallied: set[str] = set()
+    untallied: set[str] = set()
+    leg_reported = False
     # The requests whose message_stop arrived.
     ended: set[str] = set()
     started_input: dict[str, int] = {}
@@ -505,6 +509,9 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
                 taken = lost_request(current, per_turn, order, deltas, started_input)
                 lost = lost.plus(*taken)
             current = ""
+            if not leg_reported:
+                untallied |= {*order, *deltas} - tallied
+            leg_reported = False
             continue
         if request_completed(event) and current:
             ended.add(current)
@@ -527,13 +534,14 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
             # Output lives only here: per-turn assistant events report output_tokens: 0 on these endpoints, and
             # the result record is the only place the endpoint fills in every generated token (reasoning too).
             output_total = max(output_total, event.usage.output_tokens or 0 if event.usage else 0)
-            reported = True
+            reported = leg_reported = True
             wall_ms = max(wall_ms, event.duration_ms or 0)
             api_ms = max(api_ms, event.duration_api_ms or 0)
             if event.modelUsage:
                 # Session-cumulative reading, consulted below only when a compact_boundary marked a compaction:
                 # otherwise modelUsage disagrees with the per-turn fold by measurement noise alone (~10%).
                 model_usage_event = event
+                tallied = {*order, *deltas} - untallied
             continue
         message = event.message
         if event.type != "assistant" or message is None:
@@ -562,8 +570,14 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
         # The compaction request's own tokens (model_usage_totals), absent from every turn above: charged as a
         # full cache miss, like the rebuilt prompt fold_prompt charges, since it shares no priced prefix.
         model_input, model_output = model_usage_totals(model_usage_event)
-        fresh += max(0, model_input - (fresh + cached))
-        output += max(0, model_output - output)
+        seen_input = sum(usage.prompt() for turn, usage in per_turn.items() if turn in tallied)
+        seen_output = (
+            sum(delta_total(series)[0] for request, series in deltas.items() if request in tallied)
+            if source == "message_delta"
+            else output
+        )
+        fresh += max(0, model_input - seen_input)
+        output += max(0, model_output - seen_output)
     return {
         "turns": len(order),
         "fresh_input": fresh,

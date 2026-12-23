@@ -181,7 +181,8 @@ def model_usage_totals(event: ClaudeEvent) -> tuple[int, int]:
     """Summed ``(input, output)`` over every model in a ``result`` event's ``modelUsage``.
 
     ``modelUsage`` is claude-code's session-cumulative tally and includes a compaction request, which the CLI
-    never emits as an ``assistant`` event. Returns ``(0, 0)`` when the event carries none.
+    never emits as an ``assistant`` event. A resumed session continues the tally of a process that ended with a
+    ``result``; what a killed process spent is never in it (2.1.337). Returns ``(0, 0)`` when the event carries none.
     """
     input_total = output_total = 0
     for model in (event.modelUsage or {}).values():
@@ -203,15 +204,41 @@ def fold_compaction_recovery(event: ClaudeEvent, total_by_message: dict[str, int
     if is_compact_boundary(event):
         total_by_message[COMPACTION_SEEN_KEY] = 1
         return
-    if event.type != "result" or not total_by_message.get(COMPACTION_SEEN_KEY):
+    if event.type != "result":
+        return
+    total_by_message[LEG_REPORTED_KEY] = 1
+    if not total_by_message.get(COMPACTION_SEEN_KEY):
         return
     model_input, model_output = model_usage_totals(event)
     if model_input == 0 and model_output == 0:
         return  # a result record with no modelUsage at all -- nothing to reconcile against
-    folded = billed_total(total_by_message) - total_by_message.get(COMPACTION_MESSAGE_ID, 0)
-    folded += lost_total(total_by_message)
-    total_by_message[COMPACTION_MESSAGE_ID] = max(0, model_input + model_output - folded)
+    tallied = visible_total(total_by_message) - total_by_message.get(UNTALLIED_KEY, 0)
+    total_by_message[COMPACTION_MESSAGE_ID] = max(0, model_input + model_output - tallied)
 
+
+def visible_total(total_by_message: dict[str, int]) -> int:
+    """Every request a billed fold saw, the lost ones included and the recovered compactions not."""
+    return (
+        billed_total(total_by_message) + lost_total(total_by_message) - total_by_message.get(COMPACTION_MESSAGE_ID, 0)
+    )
+
+
+def close_leg(total_by_message: dict[str, int]) -> None:
+    """At a resume line: when the ended process wrote no ``result``, file what it spent under :data:`UNTALLIED_KEY`."""
+    total = visible_total(total_by_message)
+    if not total_by_message.pop(LEG_REPORTED_KEY, 0):
+        spent = total - total_by_message.get(LEG_START_KEY, 0)
+        total_by_message[UNTALLIED_KEY] = total_by_message.get(UNTALLIED_KEY, 0) + spent
+    total_by_message[LEG_START_KEY] = total
+
+
+#: Bookkeeping of a billed fold over a resumed session, excluded from every total: what killed processes spent (no
+#: ``modelUsage`` holds it), the visible total at the last resume line, and whether the process since then wrote a
+#: ``result``.
+UNTALLIED_KEY = "untallied-legs"
+LEG_START_KEY = "leg-start"
+LEG_REPORTED_KEY = "leg-reported"
+BOOKKEEPING_KEYS = (COMPACTION_SEEN_KEY, UNTALLIED_KEY, LEG_START_KEY, LEG_REPORTED_KEY)
 
 #: The key a fold files the message its following ``message_delta`` readings belong to under, as
 #: ``OPEN_MESSAGE_KEY + id``; excluded from every total.
@@ -275,6 +302,7 @@ def track_open_message(event: ClaudeEvent, by_message: dict[str, int]) -> bool:
         return True
     if is_resume(event):
         drop_in_flight(by_message)
+        close_leg(by_message)
         return True
     return False
 
@@ -290,7 +318,7 @@ def billed_total(total_by_message: dict[str, int]) -> int:
     turns = sum(
         value
         for key, value in total_by_message.items()
-        if key != COMPACTION_SEEN_KEY
+        if key not in BOOKKEEPING_KEYS
         and not key.startswith((OPEN_MESSAGE_KEY, LOST_MESSAGE_KEY, DELTA_OUTPUT_KEY, TURN_OUTPUT_KEY))
     )
     streamed = (key[len(DELTA_OUTPUT_KEY) :] for key in total_by_message if key.startswith(DELTA_OUTPUT_KEY))
