@@ -31,6 +31,7 @@ from hpcagent_agent.driver.token_fold import (
     USAGE_JSONL_SOURCE,
     USAGE_NAME,
     billed_total,
+    compacted_context,
     delta_total,
     delta_usage,
     fold_billed_event,
@@ -237,6 +238,7 @@ def usage_lines_cost(lines: list[str]) -> CostRow:
         "output": output,
         "thinking_estimate": thinking,
         "compactions": compactions,
+        "compaction_estimate": 0,
         "output_source": USAGE_JSONL_SOURCE if calls else "none",
         "output_delta_shape": "",
         "naive_total": fresh + cached + output,
@@ -479,6 +481,8 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
     current = ""
     wall_ms = api_ms = 0
     compacted_by_cli = False
+    # The compactions no modelUsage tallies, at the context size they read: the running process's, and killed ones'.
+    pending_estimate = killed_estimate = 0
     model_usage_event: ClaudeEvent | None = None
     # The requests model_usage_event tallies: those before it, less what processes killed without a result spent.
     tallied: set[str] = set()
@@ -493,6 +497,7 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
     for event in as_claude_events(events):
         if is_compact_boundary(event):
             compacted_by_cli = True
+            pending_estimate += compacted_context(event)
             continue
         if event.subtype == "thinking_tokens":
             thinking += event.estimated_tokens_delta or 0
@@ -512,6 +517,7 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
             if not leg_reported:
                 untallied |= {*order, *deltas} - tallied
             leg_reported = False
+            killed_estimate, pending_estimate = killed_estimate + pending_estimate, 0
             continue
         if request_completed(event) and current:
             ended.add(current)
@@ -542,6 +548,7 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
                 # otherwise modelUsage disagrees with the per-turn fold by measurement noise alone (~10%).
                 model_usage_event = event
                 tallied = {*order, *deltas} - untallied
+                pending_estimate = 0
             continue
         message = event.message
         if event.type != "assistant" or message is None:
@@ -578,6 +585,9 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
         )
         fresh += max(0, model_input - seen_input)
         output += max(0, model_output - seen_output)
+    # A full cache miss as well. What the summary itself generated is not known.
+    estimate = killed_estimate + pending_estimate
+    fresh += estimate
     return {
         "turns": len(order),
         "fresh_input": fresh,
@@ -587,6 +597,8 @@ def events_cost(events: Sequence[ClaudeEvent | Mapping[str, object]]) -> CostRow
         "thinking_estimate": thinking,
         # Prompts that shrank against their predecessor: context compactions, each a full cache miss.
         "compactions": compactions,
+        # The part of fresh_input that is estimated: compactions of a process that ended without a result.
+        "compaction_estimate": estimate,
         # Which tier counted the output; "none" means nobody counted, not zero.
         "output_source": source,
         # Shape of the message_delta readings; empty when there were none.

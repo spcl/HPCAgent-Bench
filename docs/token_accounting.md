@@ -162,9 +162,12 @@ Pricing a compaction:
   as fresh input plus output. The per-request fold (`accumulate_total_tokens`, what
   `AGENT_MAX_TOKENS` enforces) and the component fold (`events_cost`) apply the same rule, so a compaction
   counts once in both. A resumed session continues the tally of a process that ended with a `result`, but the
-  spend of a killed process is never in it, so that process's turns are not subtracted from it. A compaction
-  inside a process that wrote no `result` (killed at a crash, a token cap or the time limit) is in no tally and
-  is not counted.
+  spend of a killed process is never in it, so that process's turns are not subtracted from it.
+- **Compaction of a killed process.** A process that is killed (at a crash, a token cap or the time limit) writes no
+  `result`. Its compactions count as fresh input at the context size that claude-code states in the
+  `compact_boundary` event (`compact_metadata.pre_tokens`). The live cap counts a compaction the same way until the
+  `result` gives its exact tokens. `compaction_estimate` in `tokens.json` (`episodes.compaction_estimate_tokens`)
+  says how much of the fresh input is estimated. What the summary itself generated is not known and not counted.
 
 A `tokens.json` record reaches the results DB as the token columns of its episode's `episodes` row
 (`episodes.ingest`).

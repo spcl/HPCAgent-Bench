@@ -17,6 +17,7 @@ __all__ = [
     "ChatMessage",
     "ChatResponse",
     "ClaudeEvent",
+    "CompactMetadata",
     "McpStatus",
     "Message",
     "MiniSweExtra",
@@ -156,6 +157,15 @@ class McpStatus(pydantic.BaseModel):
     status: str | None = None
 
 
+class CompactMetadata(pydantic.BaseModel):
+    """What Claude Code states of a compaction in its ``compact_boundary`` event."""
+
+    model_config = pydantic.ConfigDict(extra="ignore", frozen=True)
+
+    #: The size of the context the compaction request read.
+    pre_tokens: Tokens = None
+
+
 class ClaudeEvent(StreamBody):
     """One line of a Claude Code stream-json transcript (or session file), as far as anything reads it."""
 
@@ -168,6 +178,7 @@ class ClaudeEvent(StreamBody):
     parent_tool_use_id: str | None = None
     timestamp: str | None = None
     mcp_servers: list[McpStatus] | None = None
+    compact_metadata: CompactMetadata | None = None
     #: The driver's ``thinking_tokens`` estimate.
     estimated_tokens_delta: Tokens = None
     #: The attempt the driver's resume line starts (``driver_records.resume_marker``).

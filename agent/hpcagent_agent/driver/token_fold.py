@@ -24,6 +24,7 @@ __all__ = [
     "accumulate_output_tokens",
     "accumulate_total_tokens",
     "billed_total",
+    "compacted_context",
     "delta_block",
     "delta_total",
     "delta_usage",
@@ -177,6 +178,11 @@ def is_compact_boundary(event: ClaudeEvent) -> bool:
     return event.type == "system" and event.subtype == COMPACT_BOUNDARY_SUBTYPE
 
 
+def compacted_context(event: ClaudeEvent) -> int:
+    """The context a compaction's request read, as its boundary states it; 0 where the CLI states none."""
+    return (event.compact_metadata.pre_tokens or 0) if event.compact_metadata else 0
+
+
 def model_usage_totals(event: ClaudeEvent) -> tuple[int, int]:
     """Summed ``(input, output)`` over every model in a ``result`` event's ``modelUsage``.
 
@@ -196,13 +202,16 @@ def model_usage_totals(event: ClaudeEvent) -> tuple[int, int]:
 def fold_compaction_recovery(event: ClaudeEvent, total_by_message: dict[str, int]) -> None:
     """Recover a compaction request's tokens into a billed ``{message id: tokens}`` fold.
 
-    Both markers are needed: the compaction boundary says one happened, ``result.modelUsage`` holds its
-    tokens. They may arrive in the same call or across incremental ones, so :data:`COMPACTION_SEEN_KEY` is
+    The compaction boundary says one happened and how large its context was, which counts until (or, in a killed
+    process, unless) ``result.modelUsage`` states its tokens. They may arrive in the same call or across incremental ones, so :data:`COMPACTION_SEEN_KEY` is
     carried in the fold, excluded from every total. Filed under :data:`COMPACTION_MESSAGE_ID`, the last
     write wins so a re-fold never counts a compaction twice.
     """
     if is_compact_boundary(event):
         total_by_message[COMPACTION_SEEN_KEY] = 1
+        total_by_message[COMPACTION_ESTIMATE_ID] = total_by_message.get(COMPACTION_ESTIMATE_ID, 0) + compacted_context(
+            event
+        )
         return
     if event.type != "result":
         return
@@ -212,19 +221,22 @@ def fold_compaction_recovery(event: ClaudeEvent, total_by_message: dict[str, int
     model_input, model_output = model_usage_totals(event)
     if model_input == 0 and model_output == 0:
         return  # a result record with no modelUsage at all -- nothing to reconcile against
+    total_by_message.pop(COMPACTION_ESTIMATE_ID, None)
     tallied = visible_total(total_by_message) - total_by_message.get(UNTALLIED_KEY, 0)
     total_by_message[COMPACTION_MESSAGE_ID] = max(0, model_input + model_output - tallied)
 
 
 def visible_total(total_by_message: dict[str, int]) -> int:
-    """Every request a billed fold saw, the lost ones included and the recovered compactions not."""
-    return (
-        billed_total(total_by_message) + lost_total(total_by_message) - total_by_message.get(COMPACTION_MESSAGE_ID, 0)
-    )
+    """Every request a billed fold saw, the lost ones included and the compactions not."""
+    compactions = sum(total_by_message.get(name, 0) for name in COMPACTION_IDS)
+    return billed_total(total_by_message) + lost_total(total_by_message) - compactions
 
 
 def close_leg(total_by_message: dict[str, int]) -> None:
-    """At a resume line: when the ended process wrote no ``result``, file what it spent under :data:`UNTALLIED_KEY`."""
+    """At a resume line: when the ended process wrote no ``result``, file what it spent under :data:`UNTALLIED_KEY`. The
+    compactions it left without a tally keep their estimate."""
+    if (estimate := total_by_message.pop(COMPACTION_ESTIMATE_ID, 0)) > 0:
+        total_by_message[KILLED_COMPACTIONS_ID] = total_by_message.get(KILLED_COMPACTIONS_ID, 0) + estimate
     total = visible_total(total_by_message)
     if not total_by_message.pop(LEG_REPORTED_KEY, 0):
         spent = total - total_by_message.get(LEG_START_KEY, 0)
@@ -239,6 +251,13 @@ UNTALLIED_KEY = "untallied-legs"
 LEG_START_KEY = "leg-start"
 LEG_REPORTED_KEY = "leg-reported"
 BOOKKEEPING_KEYS = (COMPACTION_SEEN_KEY, UNTALLIED_KEY, LEG_START_KEY, LEG_REPORTED_KEY)
+
+#: The ids the compactions no ``modelUsage`` tallies yet are filed under, at the context size their boundaries state:
+#: those of the running process, which its ``result`` replaces by the exact tally, and those of processes that were
+#: killed, which stay estimates. Both count in every total.
+COMPACTION_ESTIMATE_ID = "compaction-estimate"
+KILLED_COMPACTIONS_ID = "killed-compactions"
+COMPACTION_IDS = (COMPACTION_MESSAGE_ID, COMPACTION_ESTIMATE_ID, KILLED_COMPACTIONS_ID)
 
 #: The key a fold files the message its following ``message_delta`` readings belong to under, as
 #: ``OPEN_MESSAGE_KEY + id``; excluded from every total.
