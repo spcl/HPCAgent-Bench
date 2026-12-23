@@ -917,40 +917,10 @@ inference:
     proxies: 0             # int >= 0. Per-key proxies to start; 0 = the claude CLI calls the service directly.
     lease_dir: ""          # str. A directory every node sees, for the key leases.
 
-# Inference alone (hpcagent_bench/cluster/serve-only.sbatch, containers/inference/serve-private.sbatch, fetch_weights.sbatch).
-serve:
-  model: qwen38            # str. The site model to serve.
-  access: open             # str. open (the job's network), tunnel or alps (a keyed endpoint).
-  pool: ""                 # str. A pool directory the servers publish to; "" = none.
-  prewarm: false           # bool. Run the served shapes once to fill the caches, then exit.
-  time: "04:00:00"         # str. The job's wall clock.
-  mode: smoke              # str. The private-serve mode.
-  api_port: 30000          # port. The private-serve API port.
-  load_concurrency: 16     # int >= 1. Authenticated chats of the private-serve load probe.
-  bench:                   # A serving benchmark of a `bench.<name>` of the site file.
-    name: ""               # str. The bench to run; "" = none.
-    force_rules: false     # bool. Skip the serving rules (a crash hunt).
-    prefix_tokens: "30000" # str. Prompt prefix sizes, space-separated: one load each.
-    concurrency: "20 40"   # str. Concurrency levels, space-separated.
-    seconds: 900           # int >= 1. Seconds one load runs.
-  fetch:                   # Fetching model weights to the fast scratch.
-    audit_only: false      # bool. Check the weights only, download nothing.
-    allow_slow_scratch: false  # bool. Accept a scratch the system does not name as fast.
-    models: "moonshotai/Kimi-K2.7-Code Qwen/Qwen3.8-27B openai/gpt-oss-120b"  # str. Checkpoints to fetch, space-separated.
-    min_blob_bytes: 1073741824  # int >= 1. Smaller blobs are not restriped.
-
 # How a job is placed and run on the cluster (hpcagent_bench/cluster/*.sh).
 cluster:
   colocate: false          # bool. A 1-node smoke: every role shares the node.
-  step_stop_grace_s: 120   # float s. A step gets this long to stop before it is killed.
-  job_end_reserve_s: 1800  # float s. The tail of the job's time kept for shutdown.
-  split_pipelines: true    # bool. A pipeline-parallel setup is one job per pipeline; false keeps one job.
-  nice: 0                  # int >= 0. `sbatch --nice` of every job: jobs start nicely unless asked otherwise.
   repeat: 1                # int >= 1. Episodes per kernel when the run file names none (run.repeat).
-  hold: false              # bool. Submit held.
-  pack_after: 1            # int >= 1. Packed jobs wait this many jobs.
-  staging_hours: 3         # float h. Hours of the job's time spent staging before the run.
-  code_tree_grace_min: 60  # int min. Minutes a frozen code tree outlives its job.
   monitor_interval_s: 5    # float s. Interval of the node monitor's samples.
   smi_timeout_s: 30        # float s. Timeout of one GPU-smi call of the monitor.
   ce_step_time: "00:30:00" # str. Wall clock of a Container Engine step.

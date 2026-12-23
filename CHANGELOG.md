@@ -19,6 +19,8 @@
   `agent.harness_version` stops an agent node whose image has another version of the harness installed.
 - The judge installs a browser only for a run that can search: one with `SERPAPI_API_KEY`, or a local search endpoint.
 
+- Config keys that nothing read are gone: the `serve` section, `cluster.nice`, `hold`, `pack_after`, `split_pipelines`,
+  `staging_hours`, `step_stop_grace_s`, `job_end_reserve_s` and `code_tree_grace_min`. A file that names one is refused.
 - An experiment file may no longer name a run-protocol key (`agent.max_tokens`, `agent.max_output_tokens`,
   `agent.timeout_s`, the crash and reply-cap keys): its base experiment sets them. Before, such a limit reached the agent
   labelled as the common one, or never reached the driver. Every other key a launch script reads under a name of its own

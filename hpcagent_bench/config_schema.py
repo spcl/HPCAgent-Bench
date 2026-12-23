@@ -118,9 +118,6 @@ __all__ = [
     "Runtime",
     "Section",
     "Seeds",
-    "Serve",
-    "ServeBench",
-    "ServeFetch",
     "Service",
     "Settings",
     "Sparse",
@@ -983,75 +980,13 @@ class Inference(Section):
         return self
 
 
-class ServeBench(Section):
-    """A serving benchmark (``serve-only.sbatch`` with ``serve.bench.name`` set)."""
-
-    #: The ``bench.<name>`` of the site file to run; empty: no benchmark.
-    name: str
-    #: Skip the serving rules (a crash hunt).
-    force_rules: bool
-    #: Prompt prefix sizes, one load each (space-separated).
-    prefix_tokens: str
-    #: Concurrency levels (space-separated).
-    concurrency: str
-    seconds: PositiveInt
-
-
-class ServeFetch(Section):
-    """Fetching model weights to the fast scratch (``fetch_weights.sbatch``)."""
-
-    audit_only: bool
-    allow_slow_scratch: bool
-    #: Checkpoints to fetch (space-separated).
-    models: str
-    #: Smaller blobs are not restriped.
-    min_blob_bytes: PositiveInt
-
-
-class Serve(Section):
-    """Inference alone (``serve-only.sbatch``, ``serve-private.sbatch``): no agent or judge."""
-
-    #: The site model to serve.
-    model: str
-    #: ``open`` (the job's network), ``tunnel`` or ``alps`` (a keyed endpoint).
-    access: str
-    #: A pool directory the servers publish to; empty: none.
-    pool: str
-    #: Run the served shapes once to fill the caches, then exit.
-    prewarm: bool
-    #: The job's wall clock.
-    time: str
-    #: ``smoke`` or the private-serve mode.
-    mode: str
-    api_port: Port
-    load_concurrency: PositiveInt
-    bench: ServeBench
-    fetch: ServeFetch
-
-
 class Cluster(Section):
     """How a job is placed and run on the cluster."""
 
     #: A 1-node smoke: every role shares the node.
     colocate: bool
-    #: A step gets this long to stop before it is killed.
-    step_stop_grace_s: Seconds
-    #: The tail of the job's time kept for shutdown.
-    job_end_reserve_s: Seconds
-    #: A pipeline-parallel setup is one job per pipeline.
-    split_pipelines: bool
-    #: ``sbatch --nice`` of every job.
-    nice: NonNegativeInt
     #: Episodes per kernel when the run file names none (``run.repeat``).
     repeat: PositiveInt
-    #: Submit held.
-    hold: bool
-    #: Packed jobs wait this many jobs.
-    pack_after: PositiveInt
-    #: Hours of the job's time spent staging before the run.
-    staging_hours: PositiveFloat
-    #: Minutes a frozen code tree outlives its job.
-    code_tree_grace_min: NonNegativeInt
     monitor_interval_s: PositiveFloat
     smi_timeout_s: Seconds
     #: Wall clock of a Container Engine step.
@@ -1229,7 +1164,6 @@ class Settings(Section):
     judge: Judge
     agent: Agent
     inference: Inference
-    serve: Serve
     cluster: Cluster
     websearch: Websearch
     oracle: Oracle
