@@ -12,7 +12,7 @@ from typing import Any, ClassVar
 import numpy as np
 import pytest
 
-from hpcagent_bench import cli_commands, modules
+from hpcagent_bench import cli, cli_commands, modules
 from hpcagent_bench.columns import FRAMEWORKS
 from hpcagent_bench.frameworks.dace_framework import (
     DACE_PIPELINES,
@@ -176,8 +176,9 @@ def test_cmd_run_framework_summarize_maps_to_the_0_1_2_contract(
 
     monkeypatch.setattr(record_identity, "aggregate", lambda *a, **k: 0)
 
-    def verdict(db: str, run: str | None = None) -> int:
-        return cli_commands.cmd_run_framework(types.SimpleNamespace(summarize=[db], canon_run=run))
+    def verdict(db: pathlib.Path, *options: str) -> int:
+        args = cli.build_parser().parse_args(["run-framework", "--summarize", str(db), *options])
+        return cli_commands.cmd_run_framework(args)
 
     empty = tmp_path / "empty.db"
     assert verdict(empty) == 2
@@ -187,7 +188,7 @@ def test_cmd_run_framework_summarize_maps_to_the_0_1_2_contract(
     canon_db.record(one_crash, [canon_row(), canon_row(kernel="k2", status="crash", error="signal 11")])
     assert verdict(one_crash) == 1
     assert "CRASHES" in capsys.readouterr().out
-    assert verdict(one_crash, run="another") == 2
+    assert verdict(one_crash, "--canon-run", "another") == 2
 
     all_green = tmp_path / "all-green.db"
     canon_db.record(all_green, [canon_row()])
