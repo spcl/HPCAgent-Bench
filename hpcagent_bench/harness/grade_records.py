@@ -186,7 +186,8 @@ def timed_structure_digest(binding: Binding, data: Mapping[str, Any], classifica
         digest.update(arg.name.encode())
         if isinstance(value, np.ndarray):
             digest.update(f"{value.dtype.str}{value.shape}".encode())
-            digest.update(np.ascontiguousarray(value).data)
+            # As bytes: bf16 and the 8-bit formats have no buffer format of their own.
+            digest.update(np.ascontiguousarray(value).reshape(-1).view(np.uint8).data)
         else:
             digest.update(repr(value).encode())
     return digest.hexdigest()
