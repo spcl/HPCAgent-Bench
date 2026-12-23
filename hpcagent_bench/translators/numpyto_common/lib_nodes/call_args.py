@@ -191,8 +191,8 @@ def tensordot_axes(node: ast.expr, ra: int, rb: int) -> tuple[list[int], list[in
     """
     if isinstance(node, ast.Constant) and isinstance(node.value, int):
         k = node.value
-        if k > ra or k > rb:
-            raise NotImplementedError(f"tensordot axes={k} exceeds operand rank ({ra}, {rb})")
+        if not 0 <= k <= min(ra, rb):
+            raise NotImplementedError(f"tensordot axes={k} is outside 0..min of the operand ranks ({ra}, {rb})")
         return list(range(ra - k, ra)), list(range(k))
     if isinstance(node, (ast.Tuple, ast.List)) and len(node.elts) == 2:
 

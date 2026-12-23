@@ -32,6 +32,7 @@ __all__ = [
     "constant_truth",
     "flatten_nested_helpers",
     "fold_constant_branches",
+    "folded_names",
     "fuse_guarded_returns",
     "has_loop_control",
     "is_const_list_literal",
@@ -41,10 +42,33 @@ __all__ = [
     "lift_pure_assignment_over_guard",
     "resolve_call_args",
     "single_list_bindings",
+    "splice_names",
     "static_flag_params",
     "strip_docstrings_",
     "unroll_const_list_loops",
 ]
+
+
+def folded_names(fn: ast.FunctionDef) -> set[str]:
+    """Every name and parameter of ``fn``, lower-cased."""
+    return {n.id.lower() for n in walk_nodes(fn) if isinstance(n, ast.Name)} | {
+        n.arg.lower() for n in walk_nodes(fn) if isinstance(n, ast.arg)
+    }
+
+
+def splice_names(prefix: str, names: Sequence[str] | OrderedSet[str], taken: set[str]) -> dict[str, str]:
+    """``name -> prefix + name`` for the locals of one spliced helper body, each unique without regard to case against
+    ``taken`` and the others (Fortran reads ``h`` and ``H`` as one name): a clash gets a numeric suffix. The chosen
+    names join ``taken``."""
+    fresh: dict[str, str] = {}
+    for name in names:
+        chosen, suffix = f"{prefix}{name}", 1
+        while chosen.lower() in taken:
+            suffix += 1
+            chosen = f"{prefix}{name}_{suffix}"
+        taken.add(chosen.lower())
+        fresh[name] = chosen
+    return fresh
 
 
 def has_loop_control(body: Sequence[ast.stmt]) -> bool:
@@ -421,7 +445,7 @@ def flatten_nested_helpers(tree: ast.Module) -> None:
             if not inl:
                 continue
             HoistMultiStmtHelpers(inl).visit(h)
-            InlineHelpers(inl).visit(h)
+            InlineHelpers(inl, h).visit(h)
             ast.fix_missing_locations(h)
             changed = True
         if not changed:
@@ -790,10 +814,14 @@ class InlineHelpers(ast.NodeTransformer):
       return forms remains in visit_Call.
     """
 
-    __slots__ = ("_counter", "helpers")
+    __slots__ = ("_counter", "helpers", "taken")
 
-    def __init__(self, helpers: dict[str, ast.FunctionDef], counter: list[int] | None = None) -> None:
+    def __init__(
+        self, helpers: dict[str, ast.FunctionDef], caller: ast.FunctionDef, counter: list[int] | None = None
+    ) -> None:
         self.helpers = helpers
+        #: Every name of the caller, lower-cased: a spliced local takes none of them.
+        self.taken = folded_names(caller)
         # The ``__inl<N>_`` prefix counter MUST persist across the parse_kernel
         # inline fixpoint: a nested helper exposed in a later iteration would
         # otherwise reuse a prefix an outer helper already took in an earlier
@@ -828,6 +856,11 @@ class InlineHelpers(ast.NodeTransformer):
                 local_names = collect_assigned_names(body[:-1])
                 arg_map = dict(zip(param_names, node.value.args, strict=False))
                 rename: dict[str, ast.expr] = dict(arg_map)
+                reads = collections.Counter(
+                    n.id for s in body for n in ast.walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+                )
+                copied = [p for p, a in arg_map.items() if p not in local_names and reads[p] > 1 and computes(a)]
+                fresh = splice_names(prefix, [*local_names, *copied], self.taken)
                 # A parameter REASSIGNED in the body (lulesh _phi's ``delvm =
                 # delvm * normd``) becomes a fresh prefixed local, initialised
                 # from the call argument first -- otherwise its first read is
@@ -836,25 +869,21 @@ class InlineHelpers(ast.NodeTransformer):
                 # caller's argument array is never mutated by the rebind.
                 reassigned_params: list[str] = []
                 for ln in local_names:
-                    rename[ln] = name_(f"{prefix}{ln}")
+                    rename[ln] = name_(fresh[ln])
                     if ln in arg_map:
                         reassigned_params.append(ln)
                 # A computed argument (``softmax_rows(x @ w.T)``) read more than once is evaluated once, as Python
                 # does, into a prefixed local: substituted, every read recomputed it into a transient of its own.
-                reads = collections.Counter(
-                    n.id for s in body for n in ast.walk(s) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
-                )
-                for pn_, arg_ in arg_map.items():
-                    if pn_ not in local_names and reads[pn_] > 1 and computes(arg_):
-                        rename[pn_] = name_(f"{prefix}{pn_}")
-                        reassigned_params.append(pn_)
+                for pn_ in copied:
+                    rename[pn_] = name_(fresh[pn_])
+                    reassigned_params.append(pn_)
                 # Substitute throughout the helper body and the return
                 # expression.
                 renamer = SubstNames(rename)
                 new_body: list[ast.stmt] = []
                 for pn_ in reassigned_params:
                     init_ = ast.Assign(
-                        targets=[store_(f"{prefix}{pn_}")],
+                        targets=[store_(fresh[pn_])],
                         value=ast.parse(ast.unparse(arg_map[pn_]), mode="eval").body,
                     )
                     ast.fix_missing_locations(init_)
@@ -924,6 +953,7 @@ class InlineHelpers(ast.NodeTransformer):
         self._counter[0] += 1
         prefix = f"__inl{self._counter[0]}_"
         local_names = collect_assigned_names(body)
+        fresh = splice_names(prefix, local_names, self.taken)
         rename: dict[str, ast.expr] = dict(zip(param_names, node.value.args, strict=False))
         param_inits: list[ast.stmt] = []
         nodes = [n for st in body for n in walk_nodes(st)]
@@ -937,7 +967,7 @@ class InlineHelpers(ast.NodeTransformer):
                     continue
                 if any(isinstance(n, ast.Subscript) and is_store(n) and base_name(n) == ln for n in nodes):
                     raise NotImplementedError(f"helper {helper.name} both writes through and rebinds parameter {ln}")
-                local = f"{prefix}{ln}"
+                local = fresh[ln]
                 rename[ln] = name_(local)
                 param_inits.append(
                     ast.Assign(
@@ -946,7 +976,7 @@ class InlineHelpers(ast.NodeTransformer):
                     )
                 )
                 continue
-            rename[ln] = name_(f"{prefix}{ln}")
+            rename[ln] = name_(fresh[ln])
         renamer = SubstNames(rename)
         new_body: list[ast.stmt] = param_inits
         for stmt in body:

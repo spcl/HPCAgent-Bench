@@ -10,18 +10,18 @@ from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import InlineDefinitions, walk_nodes
 from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import is_numpy_module
 from hpcagent_bench.translators.numpyto_common.emit_helpers.tokens import IDENT_RE
-from hpcagent_bench.translators.numpyto_common.frontend import HELPERS_KEPT_DISABLED, names_used_as_int
+from hpcagent_bench.translators.numpyto_common.frontend import names_used_as_int
 from hpcagent_bench.translators.numpyto_common.frontend.helper_params import ScalarTyper
 from hpcagent_bench.translators.numpyto_common.ir import KernelIR, SymbolDesc
+from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import provably_integer
 from hpcagent_bench.translators.numpyto_common.lowering.mathfuncs import MATH_INTRINSIC_NAMES
 
 __all__ = [
     "BUILTIN_NAMES",
-    "INT_PRESERVING_OPS",
     "ArrayUseScan",
     "assignment_counts",
     "body_defined_locals",
-    "bound_names",
+    "bound_or_written_names",
     "detect_output_and_index_arrays",
     "fold_shape_aliases",
     "foldable_shape_aliases",
@@ -31,9 +31,6 @@ __all__ = [
     "is_real_float",
     "promote_free_names_to_params",
     "promote_shape_symbols_to_params",
-    "provably_integer",
-    "refuse_real_result_used_as_integer",
-    "refuse_unbindable_argument_dtypes",
     "retype_helper_temporaries",
     "retype_int_helper_scalars",
     "settle_helper_forwarding",
@@ -91,23 +88,6 @@ BUILTIN_NAMES: set[str] = {
 } | MATH_INTRINSIC_NAMES
 
 
-#: Binary operators whose result is an integer when both operands are. ``/`` is absent on
-#: purpose: numpy true division is float even on two ints (see lp_promote_true_division).
-INT_PRESERVING_OPS = (
-    ast.Add,
-    ast.Sub,
-    ast.Mult,
-    ast.FloorDiv,
-    ast.Mod,
-    ast.Pow,
-    ast.LShift,
-    ast.RShift,
-    ast.BitAnd,
-    ast.BitOr,
-    ast.BitXor,
-)
-
-
 def integer_valued_locals(kir: KernelIR) -> set[str]:
     """Body-computed scalar locals that provably hold an INTEGER value.
 
@@ -163,44 +143,6 @@ def integer_candidates(kir: KernelIR) -> tuple[dict[str, bool], dict[str, list[a
         elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
             assigns.setdefault(node.target.id, []).append(ast.BinOp(left=node.target, op=node.op, right=node.value))
     return pinned, assigns
-
-
-def provably_integer(
-    node: ast.expr, assumed: set[str], local_dtypes: dict[str, str], array_dtypes: dict[str, str]
-) -> bool:
-    """``node`` is an INTEGER value given the names ``assumed`` integer: int literals, reads of
-    integer arrays, integer-preserving operators over integers, ``int(x)`` / ``len(x)``, calls of the integer helpers
-    ``assumed`` names."""
-    if isinstance(node, ast.Constant):
-        return isinstance(node.value, int) and not isinstance(node.value, bool)
-    if isinstance(node, ast.Name):
-        return node.id in assumed
-    if isinstance(node, ast.Subscript):
-        base = node.value
-        while isinstance(base, ast.Subscript):
-            base = base.value
-        if not isinstance(base, ast.Name):
-            return False
-        dt = local_dtypes.get(base.id) or array_dtypes.get(base.id)
-        return dt is not None and dtypes.is_integer(dt)
-    if isinstance(node, ast.BinOp):
-        return (
-            isinstance(node.op, INT_PRESERVING_OPS)
-            and provably_integer(node.left, assumed, local_dtypes, array_dtypes)
-            and provably_integer(node.right, assumed, local_dtypes, array_dtypes)
-        )
-    if isinstance(node, ast.UnaryOp):
-        return isinstance(node.op, (ast.USub, ast.UAdd, ast.Invert)) and provably_integer(
-            node.operand, assumed, local_dtypes, array_dtypes
-        )
-    if isinstance(node, ast.IfExp):
-        return provably_integer(node.body, assumed, local_dtypes, array_dtypes) and provably_integer(
-            node.orelse, assumed, local_dtypes, array_dtypes
-        )
-    # int(x) / len(x) are integer whatever the argument is, and so is a call of a helper that answers with one.
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-        return node.func.id in ("int", "len") or node.func.id in assumed
-    return False
 
 
 def helper_returns_int(hkir: KernelIR) -> bool:
@@ -268,61 +210,6 @@ def retype_helper_temporaries(helper: KernelIR, caller: KernelIR) -> None:
     for pname, locals_ in seen.items():
         if len(locals_) == 1 and is_real_float(str(params[pname].dtype)):
             params[pname].dtype = locals_.pop()
-
-
-def refuse_unbindable_argument_dtypes(helper: KernelIR, callers: Sequence[KernelIR]) -> None:
-    """Raise when a call hands ``helper`` an array of an element dtype its pointer parameter does not have.
-
-    The helper is one C function with one pointer type per parameter, so a bf16 input array at one call and a float
-    local at another cannot both bind (gpt2_block's ``layernorm(a, ..., x, ...)`` then ``layernorm(..., resid1,
-    ...)``: ``incompatible pointer type``), and neither can a bf16 parameter of an enclosing helper handed to a callee
-    typed float (unet_softmax's ``_conv2d``). A caller array is read in its declared dtype, a local in the one the
-    caller harvested for it, and a local the harvest has no entry for is a temporary in the compute dtype of the
-    parameter it fills. Without overloading, the helper has to be inlined into its caller."""
-    if HELPERS_KEPT_DISABLED.get():
-        return
-    params = {a.name: dtypes.canonical(str(a.dtype)) for a in helper.arrays}
-    for caller in callers:
-        declared = {a.name: str(a.dtype) for a in caller.arrays}
-        for unused, pairs in abi_bindings(caller.tree, [helper]):
-            for pname, arg in pairs:
-                if pname not in params or not isinstance(arg, ast.Name):
-                    continue
-                kind = declared.get(arg.id) or caller.local_dtypes.get(arg.id) or dtypes.compute_dtype(params[pname])
-                if dtypes.canonical(kind) != params[pname]:
-                    raise NotImplementedError(
-                        f"helper {helper.kernel_name!r} takes {pname!r} as {params[pname]} but {caller.kernel_name!r} "
-                        f"passes {arg.id!r}, a {dtypes.canonical(kind)} buffer; one pointer type cannot bind both, so "
-                        f"the helper must be inlined into its caller"
-                    )
-
-
-def refuse_real_result_used_as_integer(helper: KernelIR, callers: Sequence[KernelIR]) -> None:
-    """Raise when a caller binds the REAL result of a scalar helper to a name it uses where only an integer fits.
-
-    ``s = _default_stride(None, k)`` then ``range(0, n, s)`` needs ``s`` integral, but the helper returns its float
-    parameter ``k``: the result dummy is ``real(8)`` and the caller's ``s`` is ``integer(8)``, which gfortran refuses
-    at the call. The result type is what the helper computes; it is not inferred backwards from the use, so a helper
-    that cannot answer with an integer is inlined into the caller that needs one."""
-    if HELPERS_KEPT_DISABLED.get() or helper.return_kind != "scalar" or helper_returns_int(helper):
-        return
-    for caller in callers:
-        integer_names = names_used_as_int(caller.tree)
-        for node in walk_nodes(caller.tree):
-            if not (
-                isinstance(node, ast.Assign)
-                and isinstance(node.value, ast.Call)
-                and isinstance(node.value.func, ast.Name)
-                and node.value.func.id == helper.kernel_name
-            ):
-                continue
-            used = [t.id for t in node.targets if isinstance(t, ast.Name) and t.id in integer_names]
-            if used:
-                raise NotImplementedError(
-                    f"helper {helper.kernel_name!r} returns a real, but {caller.kernel_name!r} uses its result "
-                    f"{used} as an integer (a range bound or step, an index); the helper must be inlined into its "
-                    f"caller"
-                )
 
 
 def written_through_helpers(tree: ast.AST, helpers: Sequence[KernelIR]) -> set[str]:
@@ -522,7 +409,7 @@ def promote_free_names_to_params(kir: KernelIR) -> None:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             declared.add(node.func.id)
 
-    declared |= bound_names(kir.tree)
+    declared |= bound_or_written_names(kir.tree)
 
     free: list[str] = []
     seen: set[str] = set()
@@ -739,9 +626,9 @@ def target_names(tgt: ast.expr) -> list[str]:
     return []
 
 
-def bound_names(tree: ast.AST) -> set[str]:
+def bound_or_written_names(tree: ast.AST) -> set[str]:
     """Names the body binds anywhere -- assignment / for / comprehension / walrus targets, lambda
-    parameters, exception names: local variables, never free parameters."""
+    parameters, exception names -- or writes through a subscript: local variables, never free parameters."""
     bound: set[str] = set()
     for node in walk_nodes(tree):
         if isinstance(node, ast.Assign):

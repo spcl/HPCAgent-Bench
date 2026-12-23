@@ -262,7 +262,6 @@ class HelperKirBuilder:
         "helper_defs",
         "held_tables",
         "hidx_of",
-        "keep_helpers",
         "kernel_fn",
         "local_arrays",
         "out",
@@ -277,12 +276,10 @@ class HelperKirBuilder:
         kernel_fn: ast.FunctionDef,
         helper_defs: list[ast.FunctionDef],
         parent: KernelIR,
-        keep_helpers: bool,
     ) -> None:
         self.tree = tree
         self.kernel_fn = kernel_fn
         self.parent = parent
-        self.keep_helpers = keep_helpers
         #: The helpers the kernel still reaches (:func:`collect_called_helper_defs`), in definition order.
         self.helper_defs = list(helper_defs)
         #: Index of each helper in definition order, which names its out-param; a clone takes the next.
@@ -1148,8 +1145,7 @@ def build_helper_kirs(
     kernel_fn: ast.FunctionDef,
     helper_defs: list[ast.FunctionDef],
     parent: KernelIR,
-    keep_helpers: bool,
 ) -> list[KernelIR]:
     """One :class:`KernelIR` per helper still called after inlining (``helper_defs``, from
     :func:`collect_called_helper_defs`; see :class:`HelperKirBuilder`)."""
-    return HelperKirBuilder(tree, kernel_fn, helper_defs, parent, keep_helpers).build()
+    return HelperKirBuilder(tree, kernel_fn, helper_defs, parent).build()

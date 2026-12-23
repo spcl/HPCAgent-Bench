@@ -6,10 +6,10 @@ import ast
 import copy
 from collections.abc import Sequence
 
+from hpcagent_bench.translators.numpyto_common import dtypes
 from hpcagent_bench.translators.numpyto_common.ast_build import name_, range_for, store_, walk_nodes
 from hpcagent_bench.translators.numpyto_common.lib_nodes.call_args import read_axis_keepdims
 from hpcagent_bench.translators.numpyto_common.lib_nodes.context import ExpandContext
-from hpcagent_bench.translators.numpyto_common.lib_nodes.contractions import EINSUM_TEMP, OP_SPILL_TEMP
 from hpcagent_bench.translators.numpyto_common.lib_nodes.extents import iter_extent_of
 from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
     const_,
@@ -21,10 +21,8 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
 )
 from hpcagent_bench.translators.numpyto_common.lib_nodes.reductions import expand_axis_reduction
 from hpcagent_bench.translators.numpyto_common.lib_nodes.scalarize import scalarize_at_iters
-from hpcagent_bench.translators.numpyto_common.lib_nodes.sorting import MEDIAN_TEMP
 
 __all__ = [
-    "LINALG_AW",
     "SOLVE_LIBRARY_MARKER",
     "GaussJordanSide",
     "cholesky_loop",
@@ -37,13 +35,13 @@ __all__ = [
     "expand_lstsq",
     "gauss_jordan_nest",
     "guarded_div",
+    "linalg_dtype",
     "lstsq_array_base",
     "lstsq_first_axis_size",
     "lstsq_index1d",
     "lstsq_index2d",
     "materialize_solve_operands",
     "publish_solve_workspace",
-    "reset_temp_counters",
     "shifted",
     "solve_operand_dtype",
 ]
@@ -427,7 +425,7 @@ def expand_cholesky(
     a_shape = shape_table.get(a.id)
     if not a_shape or len(a_shape) != 2:
         raise NotImplementedError("cholesky: only 2-D arg")
-    a_dt = ctx.local_dtypes.get(a.id)
+    a_dt = linalg_dtype(ctx.local_dtypes.get(a.id))
     if a_dt:
         ctx.local_dtypes[target.id] = a_dt
         ctx.local_dtypes.setdefault("__s", a_dt)
@@ -468,7 +466,7 @@ def expand_linalg_solve(
     :data:`SOLVE_LIBRARY_MARKER` call under ``lapack_library``. Non-Name arguments materialised
     into locals first; A 2-D, b 1-D/2-D.
     """
-    out, args = materialize_solve_operands(args, shape_table, ctx.local_dtypes, ctx.fresh_local_allocs)
+    out, args = materialize_solve_operands(args, shape_table, ctx)
     a = first_name(args)
     if len(args) < 2 or a is None or not isinstance(args[1], ast.Name):
         raise NotImplementedError("np.linalg.solve needs Name args")
@@ -483,8 +481,7 @@ def expand_linalg_solve(
     n_ast = const_or_name(n)
     # The row ops apply to ``b``, giving x = A^-1 @ b. ``__sol_aw`` is the working copy of A. A fixed name
     # would alias across call sites with different sizes, so number it like ``expand_linalg_inv`` does.
-    aw_name = f"__sol_aw{LINALG_AW[0]}"
-    LINALG_AW[0] += 1
+    aw_name = f"__sol_aw{ctx.next_index('linalg_aw')}"
     aw = GaussJordanSide("__sol", aw_name)
     is_2d = len(b_shape) == 2
     rhs = GaussJordanSide("__sol", target.id, is_2d)
@@ -532,8 +529,7 @@ def expand_linalg_solve(
 def materialize_solve_operands(
     args: Sequence[ast.expr],
     shape_table: dict[str, tuple[str, ...]],
-    local_dtypes: dict[str, str] | None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None,
+    ctx: ExpandContext,
 ) -> tuple[list[ast.stmt], list[ast.expr]]:
     """Each non-Name ``np.linalg.solve`` operand materialised into a fresh ``__sol_arg<n>`` local of
     its extent (and dtype): the statements that fill them, and the operands as Names."""
@@ -545,15 +541,13 @@ def materialize_solve_operands(
         ext = iter_extent_of(arg, shape_table)
         if ext is None:
             raise NotImplementedError("np.linalg.solve: argument shape not inferable")
-        tmp = f"__sol_arg{LINALG_AW[0]}"
-        LINALG_AW[0] += 1
+        tmp = f"__sol_arg{ctx.next_index('linalg_aw')}"
         shape_tokens = tuple(ast.unparse(e) for e in ext)
         shape_table[tmp] = shape_tokens
-        if fresh_local_allocs is not None:
-            fresh_local_allocs[tmp] = shape_tokens
-        arg_dt = solve_operand_dtype(arg, local_dtypes)
-        if arg_dt is not None and local_dtypes is not None:
-            local_dtypes[tmp] = arg_dt
+        ctx.fresh_local_allocs[tmp] = shape_tokens
+        arg_dt = solve_operand_dtype(arg, ctx.local_dtypes)
+        if arg_dt is not None:
+            ctx.local_dtypes[tmp] = arg_dt
         out.append(
             ast.Assign(
                 targets=[store_(tmp)], value=ast.Call(func=name_("__hpcagent_bench_zeros__"), args=[], keywords=[])
@@ -592,7 +586,7 @@ def publish_solve_workspace(
     flat 2-D buffer of A's element dtype (same logic as ``expand_linalg_inv``)."""
     shape_table[aw_name] = (n, n)
     if local_dtypes is not None:
-        a_dt = local_dtypes.get(a_id) or local_dtypes.get(b_id)
+        a_dt = linalg_dtype(local_dtypes.get(a_id) or local_dtypes.get(b_id))
         if a_dt is not None:
             local_dtypes[aw_name] = a_dt
             local_dtypes[target_id] = a_dt
@@ -697,19 +691,10 @@ def gauss_jordan_nest(
     return range_for(f"{aw.prefix}_k", [n], k_body)
 
 
-#: Per-call suffix counter for the ``inv`` / ``det`` scratch working copies: a fixed name would alias
-#: across Sizes/LS3DF's multiple inversions of different sizes. Reset by :func:`reset_temp_counters`.
-LINALG_AW = [0]
-
-
-def reset_temp_counters() -> None:
-    """Zero the scratch-buffer name counters at the start of a translation unit so emitted text
-    does not depend on earlier translations (called by :func:`numpyto_common.lowering.lower`).
-    """
-    OP_SPILL_TEMP[0] = 0
-    EINSUM_TEMP[0] = 0
-    LINALG_AW[0] = 0
-    MEDIAN_TEMP[0] = 0
+def linalg_dtype(dtype: str | None) -> str | None:
+    """The dtype numpy's LAPACK-backed ``inv`` / ``det`` / ``solve`` / ``cholesky`` compute and return in: an integer
+    operand is promoted to float64, so the elimination's ``/`` must not run in integer arithmetic."""
+    return "float64" if dtype is not None and dtypes.is_integer(dtype) else dtype
 
 
 def expand_linalg_inv(
@@ -727,15 +712,13 @@ def expand_linalg_inv(
         raise NotImplementedError("np.linalg.inv: only 2-D square input supported")
     n = shape[0]
     n_ast = const_or_name(n)
-    aw_name = f"__inv_aw{LINALG_AW[0]}"
-    LINALG_AW[0] += 1
+    aw_name = f"__inv_aw{ctx.next_index('linalg_aw')}"
     out: list[ast.stmt] = []
     # Publish the working buffer's shape so the emit flattens ``__inv_aw[i, j]``
     # as ``i*n + j`` instead of chained ``[i][j]``, and its dtype so the emit
     # declares the right element type (e.g. ``double _Complex __inv_aw[n*n]``).
     shape_table[aw_name] = (n, n)
-    a_dt = None
-    a_dt = ctx.local_dtypes.get(a.id)
+    a_dt = linalg_dtype(ctx.local_dtypes.get(a.id))
     if a_dt is not None:
         ctx.local_dtypes[aw_name] = a_dt
         ctx.local_dtypes[target.id] = a_dt
@@ -828,15 +811,13 @@ def expand_linalg_det(
         raise NotImplementedError("np.linalg.det: only 2-D square input supported")
     n = shape[0]
     n_ast = const_or_name(n)
-    aw_name = f"__det_aw{LINALG_AW[0]}"
-    LINALG_AW[0] += 1
+    aw_name = f"__det_aw{ctx.next_index('linalg_aw')}"
     out: list[ast.stmt] = []
     # Publish the working buffer's shape + dtype + fresh-local alloc so the
     # emit declares ``__det_aw<k>`` as a flat 2-D buffer of A's element dtype
     # (same registration logic as ``expand_linalg_inv``).
     shape_table[aw_name] = (n, n)
-    a_dt = None
-    a_dt = ctx.local_dtypes.get(a.id)
+    a_dt = linalg_dtype(ctx.local_dtypes.get(a.id))
     if a_dt is not None:
         ctx.local_dtypes[aw_name] = a_dt
         for nm in ("__det_tmp", "__det_factor"):

@@ -63,6 +63,7 @@ from hpcagent_bench.translators.numpyto_common.lowering.shape_reads import negat
 from hpcagent_bench.translators.numpyto_common.numpy_desugar.eigh import EIGH_LIBRARY_MARKER
 from hpcagent_bench.translators.numpyto_common.statement_desugar import binding_names
 from hpcagent_bench.translators.numpyto_common.subscripts import is_full_slice
+from hpcagent_bench.translators.numpyto_common.tuple_desugar import assigned_names
 
 __all__ = [
     "ARITH_BODY",
@@ -113,7 +114,6 @@ __all__ = [
     "alloc_marker_target",
     "arith_header_source",
     "array_signature",
-    "assigned_names",
     "blas_include",
     "branch_census",
     "branch_scoped_locals",
@@ -375,17 +375,6 @@ def array_signature(arr: ArrayDesc) -> str:
     return f"{qual}{base} *restrict {arr.name}"
 
 
-def assigned_names(tree: ast.AST) -> OrderedSet[str]:
-    """Names the body writes to, so a by-value parameter it reuses as a local is not declared const."""
-    names: OrderedSet[str] = OrderedSet()
-    for n in walk_nodes(tree):
-        if isinstance(n, ast.Assign):
-            names.update(t.id for t in n.targets if isinstance(t, ast.Name))
-        elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
-            names.add(n.target.id)
-    return names
-
-
 def emit_signature(kir: KernelIR, fn_name: str, order: list[str] | None = None) -> str:
     """Emit the C signature in ABI (``kir.param_order()``) order -- kernels and internal helpers alike."""
     parts: list[str] = []
@@ -607,6 +596,16 @@ class CBodyEmitter(BaseEmitter):
         """Emit a range loop as a C ``for``, with its OpenMP pragma where the loop allows one."""
         var, lo, hi, step = self.range_loop_bounds(node)
         args = parallelism.range_args(node)
+        # ``range(hi)`` is evaluated once in Python, the C condition once per iteration: a bound the body writes is
+        # read into a local first.
+        changed = parallelism.bare_store_names(node) | parallelism.written_arrays(node)
+        hoisted: list[str] = []
+        if parallelism.load_names(args[0 if len(args) == 1 else 1]) & changed:
+            hoisted.append(f"{indent}  const int64_t __hi_{var} = {hi};")
+            hi = f"__hi_{var}"
+        if len(args) == 3 and parallelism.load_names(args[2]) & changed:
+            hoisted.append(f"{indent}  const int64_t __step_{var} = {step};")
+            step = f"__step_{var}"
 
         # A loop whose step SIGN is only known at runtime is emitted with a ternary controlling predicate below, which
         # is not an OpenMP canonical loop form -- `#pragma omp parallel for` over it fails to compile with `invalid
@@ -630,7 +629,10 @@ class CBodyEmitter(BaseEmitter):
             cond = f"{var} {'>' if sign < 0 else '<'} {hi}"
         inc = {"1": f"++{var}", "-1": f"--{var}"}.get(step, f"{var} += {step}")
         # Loop iterators are the int64 ABI integer, matching the size symbols they range over.
-        return f"{omp_prefix}{indent}for ({c_type_('int')} {var} = {lo}; {cond}; {inc}) {{\n{body}\n{indent}}}"
+        loop = f"{omp_prefix}{indent}for ({c_type_('int')} {var} = {lo}; {cond}; {inc}) {{\n{body}\n{indent}}}"
+        if hoisted:
+            return "\n".join([f"{indent}{{", *hoisted, loop, f"{indent}}}"])
+        return loop
 
     def range_loop_bounds(self, node: ast.For) -> tuple[str, str, str, str]:
         """``(var, lo, hi, step)`` of a ``for var in range(...)`` loop, as C text."""
@@ -2523,7 +2525,11 @@ C_HEADER = (
     " * the source AST (guessing it wrong silently truncated instead of flooring).\n"
     " * _Generic's controlling expression is unevaluated and each argument is spelled\n"
     " * once, so operands with side effects are evaluated exactly once. */\n"
+    "/* Integer ``//`` and ``%`` by zero are 0 in numpy (with a warning), and ``INT64_MIN // -1`` wraps: C traps\n"
+    " * (SIGFPE) on both, so they are answered before the division is issued. */\n"
     "static inline NPB_HD int64_t __npb_floordiv_i(int64_t a, int64_t b) {\n"
+    "    if (b == 0) return 0;\n"
+    "    if (b == -1) return (int64_t)(0 - (uint64_t)a);\n"
     "    return a / b - ((a % b != 0) && ((a < 0) ^ (b < 0)));\n"
     "}\n"
     "/* Float ``//`` is numpy's ``npy_divmod``, not ``floor(a / b)``: the quotient is formed from the\n"
@@ -2604,6 +2610,7 @@ C_HEADER = (
     " * floating operands numpy's npy_remainder (see python_fmod). */\n"
     "/* Not (a % b + b) % b, which overflows once |b| > INT64_MAX / 2. */\n"
     "static inline NPB_HD int64_t __npb_mod_i(int64_t a, int64_t b) {\n"
+    "    if (b == 0 || b == -1) return 0;\n"
     "    int64_t r = a % b;\n"
     "    return (r != 0 && ((r < 0) != (b < 0))) ? r + b : r;\n"
     "}\n"
@@ -2624,13 +2631,13 @@ C_HEADER = (
     "#endif\n"
     "/* Integer power for VLA shape bounds like ``R ** K``. */\n"
     "static inline NPB_HD int64_t __npb_int_pow(int64_t base, int64_t exp) {\n"
-    "    int64_t result = 1;\n"
+    "    uint64_t result = 1, sq = (uint64_t)base;\n"
     "    while (exp > 0) {\n"
-    "        if (exp & 1) result *= base;\n"
-    "        base *= base;\n"
+    "        if (exp & 1) result *= sq;\n"
     "        exp >>= 1;\n"
+    "        if (exp > 0) sq *= sq;\n"
     "    }\n"
-    "    return result;\n"
+    "    return (int64_t)result;\n"
     "}\n"
 )
 
@@ -2705,13 +2712,13 @@ CPP_ARITH = (
     "}\n"
     "/* Integer power for VLA shape bounds. */\n"
     "constexpr NPB_HD int64_t __npb_int_pow(int64_t base, int64_t exp) {\n"
-    "    int64_t result = 1;\n"
+    "    uint64_t result = 1, sq = (uint64_t)base;\n"
     "    while (exp > 0) {\n"
-    "        if (exp & 1) result *= base;\n"
-    "        base *= base;\n"
+    "        if (exp & 1) result *= sq;\n"
     "        exp >>= 1;\n"
+    "        if (exp > 0) sq *= sq;\n"
     "    }\n"
-    "    return result;\n"
+    "    return (int64_t)result;\n"
     "}\n"
     "/* Ternary-form ``max`` / ``min`` as constexpr function templates\n"
     " * so a mixed call like ``max(double, int)`` promotes the int\n"
@@ -2771,6 +2778,11 @@ CPP_ARITH = (
     "template <class A, class B>\n"
     "constexpr NPB_HD auto int_floor(A a, B b) {\n"
     "    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {\n"
+    "        using R = decltype(a / b);\n"
+    "        if (b == 0) return R(0);\n"
+    "        if constexpr (std::is_signed_v<B>) {\n"
+    "            if (b == B(-1)) return static_cast<R>(0 - static_cast<std::make_unsigned_t<R>>(a));\n"
+    "        }\n"
     "        return a / b - ((a % b != 0) && ((a < 0) ^ (b < 0)));\n"
     "    } else {\n"
     "        return npb_floordiv_real(static_cast<double>(a), static_cast<double>(b));\n"
@@ -2793,6 +2805,11 @@ CPP_ARITH = (
     "template <class A, class B>\n"
     "constexpr NPB_HD auto python_mod(A a, B b) {\n"
     "    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {\n"
+    "        using R = decltype(a % b);\n"
+    "        if (b == 0) return R(0);\n"
+    "        if constexpr (std::is_signed_v<B>) {\n"
+    "            if (b == B(-1)) return R(0);\n"
+    "        }\n"
     "        const auto r = a % b;\n"
     "        return (r != 0 && ((r < 0) != (b < 0))) ? r + b : r;\n"
     "    } else {\n"

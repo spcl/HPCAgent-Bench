@@ -197,7 +197,6 @@ def build_kernel_ir(
     bench_info: pathlib.Path,
     config: str | None = None,
     precision: str | None = None,
-    keep_helpers: bool = False,
     open_mesh_grids: bool = True,
     library_eigh: bool = False,
     lapack_eigh: bool = False,
@@ -206,7 +205,6 @@ def build_kernel_ir(
 
     :param config: sparse configuration key; ``None`` picks the default.
     :param precision: working float precision for desugars embedding a constant; ``None`` is fp64.
-    :param keep_helpers: emit helpers as their own functions (see :func:`parse_kernel`).
     :param open_mesh_grids: rewrite ``gx, gy = np.ix_(..)`` into one grid name (False for dace).
     :param library_eigh: keep eigh/eigvalsh as a library node (dace).
     :param lapack_eigh: lower eigh/eigvalsh to ``EIGH_LIBRARY_MARKER`` (LAPACK, numpyto_c).
@@ -219,7 +217,7 @@ def build_kernel_ir(
     strip_framework_dtype_rebinding(fn)
     sig.align_to(fn)
     inlined_consts = prepare_body(tree, fn, sig.input_args, precision)
-    inline_helpers(tree, fn, sig.input_args, keep_helpers, inlined_consts)
+    inline_helpers(tree, fn, sig.input_args, inlined_consts)
     # Only the helpers the kernel still reaches: a call in a helper nothing calls is never emitted. Collected once, here,
     # for every pass below and the helper build.
     reached = collect_called_helper_defs(tree, fn)
@@ -278,7 +276,7 @@ def build_kernel_ir(
         constraints=list(sig.bench.constraints),
     )
     # Helpers still called after inlining become their own functions.
-    kir.helpers = build_helper_kirs(tree, fn, reached, kir, keep_helpers)
+    kir.helpers = build_helper_kirs(tree, fn, reached, kir)
     # A symbol standing alone as a dimension is positive by allocation.
     stamp_symbol_assumptions(kir)
     for helper in kir.helpers:
@@ -358,13 +356,12 @@ def inline_helpers(
     tree: ast.Module,
     fn: ast.FunctionDef,
     input_args: list[str],
-    keep_helpers: bool,
     inlined_consts: dict[str, ModuleConst],
 ) -> None:
-    """Inline helpers to a fixpoint (unless kept), splice ``None``-guarded ones, then redo the folds
+    """Inline helpers to a fixpoint, splice ``None``-guarded ones, then redo the folds
     inlining exposes. The name counters are shared so ``__inl<N>_`` prefixes stay unique."""
     counters = InlineCounters()
-    inline_regular_helpers(tree, fn, input_args, keep_helpers, inlined_consts, counters)
+    inline_regular_helpers(tree, fn, input_args, inlined_consts, counters)
     for unused in range(FIXPOINT_ROUNDS):
         none_guarded = collect_none_guarded_helpers(tree, fn)
         if not none_guarded:
@@ -375,7 +372,7 @@ def inline_helpers(
         if not any(splicer.apply(owner) for owner in owners if owner.name not in none_guarded):
             break
         ast.fix_missing_locations(fn)
-        inline_regular_helpers(tree, fn, input_args, keep_helpers, inlined_consts, counters)
+        inline_regular_helpers(tree, fn, input_args, inlined_consts, counters)
     # The last inline round can splice in fresh constant-list loops.
     unroll_const_list_loops(fn)
     ast.fix_missing_locations(fn)
@@ -401,13 +398,10 @@ def inline_regular_helpers(
     tree: ast.Module,
     fn: ast.FunctionDef,
     input_args: list[str],
-    keep_helpers: bool,
     inlined_consts: dict[str, ModuleConst],
     counters: InlineCounters,
 ) -> None:
     """Repeat until no call to an inlinable helper survives: one pass inlines one nesting level."""
-    if keep_helpers:
-        return
     for unused in range(HELPER_INLINE_ROUNDS):
         helpers = collect_inlinable_helpers(tree, fn)
         if not helpers:
@@ -417,7 +411,7 @@ def inline_regular_helpers(
         # hoist multi-statement helper calls out of expressions into assignments.
         unroll_const_list_loops(fn)
         HoistMultiStmtHelpers(helpers, counters.hcall).visit(fn)
-        InlineHelpers(helpers, counters.inl).visit(fn)
+        InlineHelpers(helpers, fn, counters.inl).visit(fn)
         ast.fix_missing_locations(fn)
         inlined_consts.update(inline_module_constants(tree, fn, input_args))
         if not any(

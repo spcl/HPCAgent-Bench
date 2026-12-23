@@ -31,8 +31,6 @@ from hpcagent_bench.translators.numpyto_common.lib_nodes.helpers import (
 from hpcagent_bench.translators.numpyto_common.lib_nodes.scalarize import scalarize_at_iters
 
 __all__ = [
-    "EINSUM_TEMP",
-    "OP_SPILL_TEMP",
     "PATH_SYMBOL_EXTENT",
     "EinsumContraction",
     "einsum_letter_extents",
@@ -79,21 +77,11 @@ def expand_einsum_ellipsis(spec: str, ranks: list[int]) -> str:
     return ",".join(new_ins) + "->" + rhs.replace("...", ell)
 
 
-#: Counter for the scratch buffers :func:`materialize_operands` spills non-Name operands into.
-#: Reset per translation unit by :func:`reset_temp_counters`.
-OP_SPILL_TEMP = [0]
-
-#: Counter for the intermediates and relayouts an einsum's contraction adds (:class:`EinsumContraction`).
-#: Reset per translation unit by :func:`reset_temp_counters`.
-EINSUM_TEMP = [0]
-
-
 def materialize_operands(
     operands: Sequence[ast.expr],
     shape_table: dict[str, tuple[str, ...]],
     prefix: str,
-    local_dtypes: dict[str, str] | None = None,
-    fresh_local_allocs: dict[str, tuple[str, ...]] | None = None,
+    ctx: ExpandContext,
 ) -> tuple[list[ast.stmt], list[ast.expr]]:
     """Spill every non-Name operand into a fresh scratch buffer so bare-Name expanders can run
     unchanged. ``prefix`` names the buffer/iterators; returns ``(prelude_stmts,
@@ -110,17 +98,14 @@ def materialize_operands(
         if op_ext is None:
             out.append(op)  # unresolved -- the caller's bare-Name check raises
             continue
-        OP_SPILL_TEMP[0] += 1
-        tmp = f"{prefix}op{OP_SPILL_TEMP[0]}"
+        tmp = f"{prefix}op{ctx.next_index('op_spill') + 1}"
         tmp_shape = tuple(ast.unparse(e) for e in op_ext)
         shape_table[tmp] = tmp_shape
-        if fresh_local_allocs is not None:
-            fresh_local_allocs[tmp] = tmp_shape
-        if local_dtypes is not None:
-            base = op.value if isinstance(op, ast.Subscript) else op
-            base_name = name_id(base)
-            if base_name and local_dtypes.get(base_name):
-                local_dtypes[tmp] = local_dtypes[base_name]
+        ctx.fresh_local_allocs[tmp] = tmp_shape
+        base = op.value if isinstance(op, ast.Subscript) else op
+        base_name = name_id(base)
+        if base_name and ctx.local_dtypes.get(base_name):
+            ctx.local_dtypes[tmp] = ctx.local_dtypes[base_name]
         cp_iters = [f"{prefix}c{i}" for i in range(len(op_ext))]
         cp_nodes: list[ast.expr] = [name_(c) for c in cp_iters]
         cp_slot = cp_nodes[0] if len(cp_nodes) == 1 else ast.Tuple(elts=cp_nodes, ctx=ast.Load())
@@ -145,9 +130,7 @@ def expand_einsum(
     operands = args[1:]
     # Materialize any non-Name operand into a fresh local so the bare-Name expansion (and
     # the ellipsis rank lookup) sees a Name.
-    prelude, operands = materialize_operands(
-        operands, shape_table, "__es_", local_dtypes=ctx.local_dtypes, fresh_local_allocs=ctx.fresh_local_allocs
-    )
+    prelude, operands = materialize_operands(operands, shape_table, "__es_", ctx)
     if "..." in spec:
         spec = explicit_einsum_spec(spec, operands, shape_table)
     inputs, output = parse_einsum_subscripts(spec)
@@ -164,7 +147,7 @@ def expand_einsum(
         all(gemm_dtype_ok(t, ctx.blas_float) for t in tags)
         or (ctx.blas_complex and len(tags) == 1 and str(next(iter(tags))).startswith("complex"))
     )
-    contraction = EinsumContraction(letter_extent, shape_table, ctx.local_dtypes, ctx.fresh_local_allocs, gemm)
+    contraction = EinsumContraction(letter_extent, shape_table, ctx, gemm)
     pending = list(zip(operand_names, inputs, strict=True))
     body: list[ast.stmt] = []
     for step in einsum_path(inputs, output, letter_extent, ctx.extent_values):
@@ -218,39 +201,36 @@ def gemm_dtype_ok(dtype: str | None, blas_float: str) -> bool:
 class EinsumContraction:
     """Lowers one einsum's steps: pair to strided gemm or loop nest, larger group to loop nest. Buffers get ``__es_<letter>`` temps registered with allocation markers."""
 
-    __slots__ = ("dtypes", "fresh_local_allocs", "gemm", "letter_extent", "shape_table")
+    __slots__ = ("ctx", "gemm", "letter_extent", "shape_table")
 
     def __init__(
         self,
         letter_extent: dict[str, str],
         shape_table: dict[str, tuple[str, ...]],
-        dtypes: dict[str, str],
-        fresh_local_allocs: dict[str, tuple[str, ...]] | None,
+        ctx: ExpandContext,
         gemm: bool,
     ) -> None:
         self.letter_extent = letter_extent
         self.shape_table = shape_table
-        self.dtypes = dtypes
-        self.fresh_local_allocs = fresh_local_allocs
+        self.ctx = ctx
         #: The target renders this einsum's pairs as gemms; False: every step keeps its loop nest.
         self.gemm = gemm
 
     def fresh_temp(self, role: str, letters: str, sources: Sequence[str]) -> str:
         """A new ``__es_<role><n>`` buffer over ``letters``, of the sources' promoted dtype: a complex tag wins, an
         untagged source (the kernel float) leaves the buffer untagged, all-tagged sources promote as numpy does."""
-        EINSUM_TEMP[0] += 1
-        temp = f"__es_{role}{EINSUM_TEMP[0]}"
+        temp = f"__es_{role}{self.ctx.next_index('einsum') + 1}"
         shape = tuple(self.letter_extent[c] for c in letters)
         self.shape_table[temp] = shape
-        if self.fresh_local_allocs is not None:
-            self.fresh_local_allocs[temp] = shape
-        tags = [self.dtypes[source] for source in sources if source in self.dtypes]
+        self.ctx.fresh_local_allocs[temp] = shape
+        dtypes = self.ctx.local_dtypes
+        tags = [dtypes[source] for source in sources if source in dtypes]
         complex_tag = next((t for t in tags if t.startswith("complex")), None)
         if complex_tag is not None:
-            self.dtypes[temp] = complex_tag
+            dtypes[temp] = complex_tag
         elif tags and len(tags) == len(sources):
             # One tag keeps its own spelling (``bool_``); mixed integer/float tags promote as numpy does.
-            self.dtypes[temp] = tags[0] if len(set(tags)) == 1 else str(np.result_type(*tags))
+            dtypes[temp] = tags[0] if len(set(tags)) == 1 else str(np.result_type(*tags))
         return temp
 
     def contract(self, group: list[tuple[str, str]], out: str, out_letters: str) -> list[ast.stmt]:
@@ -408,14 +388,20 @@ def explicit_einsum_spec(spec: str, operands: Sequence[ast.expr], shape_table: d
 def einsum_letter_extents(
     inputs: list[str], operand_names: list[str], shape_table: dict[str, tuple[str, ...]]
 ) -> dict[str, str]:
-    """Every index letter's extent symbol, from the first operand that uses it."""
+    """Every index letter's extent symbol, from the first operand that uses it. A letter another operand gives extent
+    1 against a different one is a numpy broadcast, which the loop nest (one bound per letter) cannot express: it
+    declines."""
     letter_extent: dict[str, str] = {}
     for spec, name in zip(inputs, operand_names, strict=False):
         shape = shape_table.get(name)
         if shape is None or len(shape) != len(spec):
             raise NotImplementedError(f"einsum: shape of {name!r} unknown / rank mismatch")
         for letter, dim in zip(spec, shape, strict=False):
-            letter_extent.setdefault(letter, dim)
+            seen = letter_extent.setdefault(letter, dim)
+            if seen != dim and "1" in (seen, dim):
+                raise NotImplementedError(
+                    f"einsum: index {letter!r} broadcasts an extent-1 axis ({seen} against {dim})"
+                )
     return letter_extent
 
 
@@ -427,9 +413,7 @@ def expand_tensordot(
     """
     if len(args) < 2:
         raise NotImplementedError("tensordot needs 2 array args")
-    prelude, (a, b) = materialize_operands(
-        args[:2], shape_table, "__td_", local_dtypes=ctx.local_dtypes, fresh_local_allocs=ctx.fresh_local_allocs
-    )
+    prelude, (a, b) = materialize_operands(args[:2], shape_table, "__td_", ctx)
     if not (isinstance(a, ast.Name) and isinstance(b, ast.Name)):
         raise NotImplementedError("tensordot operands must be bare Names")
     ra = len(shape_table.get(a.id, ()))

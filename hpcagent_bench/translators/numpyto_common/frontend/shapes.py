@@ -23,7 +23,7 @@ from hpcagent_bench.translators.numpyto_common.frontend.initialize import (
     dtype_from_dtype_arg,
 )
 from hpcagent_bench.translators.numpyto_common.frontend.manifest import parse_shape_expression
-from hpcagent_bench.translators.numpyto_common.frontend.shape_arith import literal_axis
+from hpcagent_bench.translators.numpyto_common.frontend.shape_arith import binding_counts, literal_axis
 from hpcagent_bench.translators.numpyto_common.ir import ArrayDesc
 from hpcagent_bench.translators.numpyto_common.lib_nodes import iter_extent_of, read_axis_keepdims
 from hpcagent_bench.translators.numpyto_common.limits import FIXPOINT_ROUNDS
@@ -595,15 +595,6 @@ def fold_dtype_aliases(fn: ast.FunctionDef) -> None:
     map_statement_lists(fn, lambda block: [s for s in block if bind_of(s) is None])
     Fold().visit(fn)
     ast.fix_missing_locations(fn)
-
-
-def binding_counts(fn: ast.FunctionDef) -> dict[str, int]:
-    """How many times each name is stored or deleted in ``fn``, whatever the binding form."""
-    counts: dict[str, int] = {}
-    for node in walk_nodes(fn):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            counts[node.id] = counts.get(node.id, 0) + 1
-    return counts
 
 
 def resolve_shape_reads(fn: ast.FunctionDef, arr_by: dict[str, ArrayDesc]) -> list[str]:

@@ -25,6 +25,7 @@ SRC = (
 SHAPES = {"x": "(8,)", "out": "(2,)"}
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_helper_called_in_a_loop_takes_the_extents_the_loop_body_binds() -> None:
     c = kept_c_source(SRC, ["x"], ["out"], SHAPES)
     assert "total(" in c
@@ -49,11 +50,13 @@ WRITTEN = (
 )
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_window_the_helper_writes_is_copied_back_after_the_call() -> None:
     res = run_op(WRITTEN, "f", {"x": np.arange(1.0, 9.0)}, {"out": (8,)}, {"n": 8}, shapes={"x": "(8,)", "out": "(8,)"})
     assert_all_ok(res)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_window_the_helper_writes_is_copied_back_in_the_emitted_source() -> None:
     c = kept_c_source(WRITTEN, ["x"], ["out"], SHAPES_WRITTEN)
     assert "bump(" in c
@@ -76,23 +79,27 @@ REBOUND = (
 )
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_the_copy_back_of_a_window_runs_over_the_bounds_frozen_before_the_call() -> None:
     c = kept_c_source(REBOUND, ["x"], ["out"], SHAPES_WRITTEN)
     assert re.search(r"si\d+ = __hwin_\w+_0; si\d+ < __hwin_\w+_1;", c), c
     assert re.search(r"x\[si\d+\] = __harg_", c), c
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_window_whose_bound_the_statement_rebinds_is_copied_back_to_the_window_it_was_read_from() -> None:
     res = run_op(REBOUND, "f", {"x": np.arange(1.0, 9.0)}, {"out": (8,)}, {"n": 8}, shapes=SHAPES_WRITTEN)
     assert_all_ok(res)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_computed_argument_the_helper_writes_is_refused() -> None:
     src = WRITTEN.replace("bump(x[start:stop], 2.0)", "bump(x * 2.0, 2.0)")
     with pytest.raises(NotImplementedError, match="nothing to copy the result back into"):
         kept_c_source(src, ["x"], ["out"], SHAPES_WRITTEN)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_two_windows_of_one_array_with_a_written_one_are_refused() -> None:
     src = (
         "import numpy as np\n"
@@ -107,6 +114,7 @@ def test_two_windows_of_one_array_with_a_written_one_are_refused() -> None:
         kept_c_source(src, ["x"], ["out"], SHAPES_WRITTEN)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 @pytest.mark.parametrize("other", ["x[2:6]", "x + 1.0", "x"], ids=["window", "expression", "whole"])
 def test_a_written_window_is_refused_beside_any_argument_that_reads_the_same_array(other: str) -> None:
     src = (
@@ -123,6 +131,7 @@ def test_a_written_window_is_refused_beside_any_argument_that_reads_the_same_arr
         kept_c_source(src, ["x"], ["out"], SHAPES_WRITTEN)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 @pytest.mark.parametrize("other", ["z + len(x)", "z + x.shape[0]", "z + x.size"])
 def test_a_written_window_may_sit_beside_an_argument_that_only_reads_the_array_geometry(other: str) -> None:
     src = (
@@ -138,6 +147,7 @@ def test_a_written_window_may_sit_beside_an_argument_that_only_reads_the_array_g
     assert "mix(" in kept_c_source(src, ["x"], ["out"], SHAPES_WRITTEN)
 
 
+@pytest.mark.usefixtures("uninlined_helpers")
 def test_a_helper_with_keyword_only_or_variadic_parameters_is_refused() -> None:
     for signature in ("v, *, k=1.0", "v, *rest", "v, **opts", "v, /, k"):
         src = f"import numpy as np\ndef h({signature}):\n return v * 2.0\ndef f(x, out):\n out[:] = h(x)\n"
