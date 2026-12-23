@@ -810,7 +810,7 @@ def write_agent_values(values: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
 
 
 def write_frozen_model(out: pathlib.Path, model: BaseModel) -> pathlib.Path:
-    """:func:`write_frozen` for a pydantic ``model``, dumped as indented JSON. Returns ``out``."""
+    """Write ``model`` to ``out`` as indented JSON, read-only, replacing an earlier file. Returns ``out``."""
     return write_frozen_text(out, model.model_dump_json(indent=1))
 
 
