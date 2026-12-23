@@ -124,9 +124,7 @@ __all__ = [
     "control_key_marks",
     "control_legend_mark",
     "dot_row_key_groups",
-    "dot_row_legend",
     "dot_rows_key_groups",
-    "dot_rows_legend",
     "draw_baseline_band",
     "draw_category_axis",
     "draw_column_names",
@@ -782,19 +780,6 @@ def colour_legend_marks(rows: Sequence[SetupRow], config: FigureConfig) -> list[
     return model_legend_marks(sorted({row.model for row in rows if not row.comparator}), config)
 
 
-def dot_rows_legend(
-    treatment: str,
-    rows: Sequence[SetupRow],
-    control_name: str,
-    symbols: Significance,
-    config: FigureConfig | None = None,
-) -> list[Line2D]:
-    """A dot-row figure's key: one swatch per colour the figure actually spent, the packet's own
-    shape, the control's hollow :data:`CONTROL_MARKER`, and one row per superscript drawn."""
-    config = default_config() if config is None else config
-    return [handle for group in dot_rows_key_groups(treatment, rows, control_name, symbols, config) for handle in group]
-
-
 def dot_rows_key_groups(
     treatment: str,
     rows: Sequence[SetupRow],
@@ -802,7 +787,7 @@ def dot_rows_key_groups(
     symbols: Significance,
     config: FigureConfig | None = None,
 ) -> list[list[Line2D]]:
-    """:func:`dot_rows_legend` as its :func:`key_columns` groups: the models; the treatment and its baseline;
+    """A dot-row figure's key as its :func:`key_columns` groups: the models; the treatment and its baseline;
     the interval and band notes; the significance superscripts and alias footnotes."""
     config = default_config() if config is None else config
     who = colour_legend_marks(rows, config)
@@ -968,15 +953,8 @@ def comparator_legend_marks(rows: Sequence[SetupRow], config: FigureConfig) -> l
     ]
 
 
-def dot_row_legend(columns: Sequence[DotColumn], config: FigureConfig | None = None) -> list[Line2D]:
-    """One key for the whole row: every colour it spent, then each packet's own filled shape beside
-    its control's hollow :data:`CONTROL_MARKER`."""
-    config = default_config() if config is None else config
-    return [handle for group in dot_row_key_groups(columns, config) for handle in group]
-
-
 def dot_row_key_groups(columns: Sequence[DotColumn], config: FigureConfig | None = None) -> list[list[Line2D]]:
-    """:func:`dot_row_legend` as its :func:`key_columns` groups: the models (and comparators); each packet's
+    """The whole row's key as its :func:`key_columns` groups: the models (and comparators); each packet's
     shape and the baseline; the interval, band and few-kernel notes; the significance superscripts."""
     config = default_config() if config is None else config
     rows = [row for column in columns for row in column.rows]

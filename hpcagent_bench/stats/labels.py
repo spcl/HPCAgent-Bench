@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The words a figure writes: one Title Case rule, the number formats, the direction-marked axis labels, a
-contrast-checked text colour, and the row labels shared by the efficacy and kernel-runs figures.
+"""The words a figure writes: one Title Case rule, the number formats, and the row
+labels shared by the efficacy and kernel-runs figures.
 
 Nothing here reads a font file or a data frame: it is pure text, so a panel name and a value label have one
 spelling across every builder.
@@ -9,7 +9,6 @@ spelling across every builder.
 
 import enum
 import math
-import re
 from typing import Literal
 
 from hpcagent_bench.stats import cost as cost_models
@@ -27,10 +26,7 @@ __all__ = [
     "format_speedup",
     "panel_title",
     "plain_number",
-    "speedup_axis_label",
     "speedup_row_label",
-    "text_color",
-    "time_axis_label",
     "title_case",
     "value_label",
 ]
@@ -54,42 +50,6 @@ def format_speedup(value: float) -> str:
 def format_cost(value: float) -> str:
     """A token-cost value label, three significant digits (the unit belongs in the axis label)."""
     return plain_number(value)
-
-
-def speedup_axis_label(baseline: str = "") -> str:
-    """The speed-up axis label, naming ``baseline`` when the caller states one and marking the direction (↑)."""
-    return f"Speedup over {title_case(baseline)} (↑)" if baseline else "Speedup (↑)"
-
-
-def time_axis_label(unit: str) -> str:
-    """The runtime axis label in ``unit``, marking the direction (↓). An empty unit is refused, not printed as ``()``."""
-    if not unit.strip():
-        raise ValueError("time axis unit is empty; name the unit (e.g. 'ms')")
-    return f"Time ({unit}) (↓)"
-
-
-def _luminance(colour: str) -> float:
-    """The WCAG relative luminance of a ``#RRGGBB`` colour; anything else is refused by name."""
-    if re.fullmatch(r"#[0-9a-fA-F]{6}", colour) is None:
-        raise ValueError(f"colour {colour!r} is not a #RRGGBB hex colour")
-    channels = [int(colour[index : index + 2], 16) / 255.0 for index in (1, 3, 5)]
-    linear = [channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4 for channel in channels]
-    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-
-
-def _contrast(one: str, other: str) -> float:
-    first, second = sorted((_luminance(one), _luminance(other)), reverse=True)
-    return (first + 0.05) / (second + 0.05)
-
-
-def text_color(background: str) -> str:
-    """Ink or white, whichever reaches the 4.5:1 text contrast floor on ``background``; refuses a mid-tone on
-    which neither does, naming the best ratio achieved."""
-    choices = ((_contrast(background, style.INK), style.INK), (_contrast(background, "#ffffff"), "#ffffff"))
-    ratio, colour = max(choices)
-    if ratio < 4.5:
-        raise ValueError(f"no text colour reaches 4.5:1 on background {background!r}; best is {ratio:.2f}:1")
-    return colour
 
 
 def panel_title(text: str) -> str:

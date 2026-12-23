@@ -20,7 +20,6 @@ __all__ = [
     "FSM_COMPACT_K0",
     "FSM_EMIT_STATE",
     "FSM_EMIT_TABLE",
-    "FSM_EMIT_WEIGHT",
     "FSM_REV32",
     "FSM_SPEC_CHUNK",
     "FSM_SPEC_CHUNK_HIST",
@@ -70,7 +69,6 @@ __all__ = [
 
 FSM_EMIT_STATE = 0  # count bin ``next_state - offset`` when it lies in ``[0, nvalid)``
 FSM_EMIT_TABLE = 1  # count bin ``emit[state, symbol]`` when it is ``>= 0`` (a Mealy output)
-FSM_EMIT_WEIGHT = 2  # add ``emit[next_state]`` to ``out[0]``
 FSM_SPEC_CHUNK = 5 << 13  # longest speculative chunk (a multiple of 32 after every halving)
 FSM_SPEC_CHUNK_HIST = 1 << 15  # the same when every state visit goes into a histogram
 FSM_SPEC_LANES = 1 << 12  # chunk count below which chunks are shortened

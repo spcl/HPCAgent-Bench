@@ -1,7 +1,7 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The one spelling of every figure word and value: Title Case, three-significant-digit numbers, direction-marked
-axes, contrast-safe text and the shared row labels."""
+"""The one spelling of every figure word and value: Title Case, three-significant-digit numbers and
+the shared row labels."""
 
 import math
 
@@ -40,23 +40,6 @@ def test_cost_and_value_labels() -> None:
     assert labels.value_label(1.2345) == labels.plain_number(1.2345)
     with pytest.raises(ValueError, match="unknown value kind"):
         labels.value_label(1.0, kind="ratio")  # pyright: ignore[reportArgumentType]
-
-
-def test_axis_labels_name_the_direction_and_the_unit() -> None:
-    assert labels.speedup_axis_label() == "Speedup (↑)"
-    assert labels.speedup_axis_label("numba cpu") == "Speedup over Numba CPU (↑)"
-    assert labels.time_axis_label("ms") == "Time (ms) (↓)"
-    with pytest.raises(ValueError, match="unit is empty"):
-        labels.time_axis_label("  ")
-
-
-def test_text_color_reaches_the_contrast_floor() -> None:
-    assert labels.text_color("#ffffff") == style.INK
-    assert labels.text_color("#1c1c1e") == "#ffffff"
-    with pytest.raises(ValueError, match="4.5:1"):
-        labels.text_color("#777777")
-    with pytest.raises(ValueError, match="#RRGGBB"):
-        labels.text_color("grey")
 
 
 def test_panel_title_uses_the_same_title_case() -> None:

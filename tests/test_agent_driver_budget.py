@@ -200,7 +200,7 @@ def test_usage_total_treats_missing_and_junk_fields_as_zero(
 ) -> None:
     """A usage block from an older CLI, or one served without caching, still counts what it has; a block with no
     numeric field at all is None -- a line to ignore, not a turn costing zero."""
-    assert token_fold.usage_total(block) == expected
+    assert token_fold.Usage.model_validate(block).total() == expected
 
 
 def test_non_assistant_and_malformed_lines_are_skipped(driver: types.ModuleType) -> None:

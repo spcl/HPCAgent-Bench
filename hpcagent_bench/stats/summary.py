@@ -18,7 +18,6 @@ if TYPE_CHECKING:
     from hpcagent_bench import config_schema
 
 __all__ = [
-    "DEFAULT_CONFIDENCE",
     "DEFAULT_MAD_Z",
     "MAD_TO_SIGMA",
     "MEANAD_TO_SIGMA",
@@ -89,9 +88,6 @@ DEFAULT_MAD_Z: float = 5.0
 #: distinct resamples.
 MIN_INTERVAL_SAMPLES: int = 6
 
-#: Historical print value of the default confidence; intervals resolve it at call time with
-#: :func:`default_confidence`, so ``statistics.alpha`` is the one home of the level.
-DEFAULT_CONFIDENCE: float = 0.95
 #: The median interval's resampling kind.
 MEDIAN_CI_METHOD: str = "percentile"
 

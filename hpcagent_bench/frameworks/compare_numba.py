@@ -17,7 +17,6 @@ from hpcagent_bench.strict_small import L2Sums, SignMismatches
 from hpcagent_bench.support import counter_rng_numba
 
 __all__ = [
-    "FAST_MIN_SIZE",
     "BandStrictScan",
     "scan_band_and_strict",
     "scan_band_strict_kernel",
@@ -25,8 +24,6 @@ __all__ = [
     "scan_nonfinite_peak_kernel",
 ]
 
-#: Minimum element count where the Numba streaming path beats plain NumPy overhead.
-FAST_MIN_SIZE = 1 << 16
 #: Minimum elements per worker slice.
 COMPARE_BLOCK = 1 << 20
 

@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from hpcagent_agent.coded import Coded
 from matplotlib.lines import Line2D
-from matplotlib.ticker import FixedFormatter, FixedLocator, FuncFormatter, LogLocator, NullFormatter
+from matplotlib.ticker import FixedFormatter, FixedLocator, FuncFormatter
 from matplotlib.typing import LineStyleType
 
 from hpcagent_bench import study_tags
@@ -43,7 +43,6 @@ __all__ = [
     "SMALL_MULTIPLE_COLUMNS",
     "SMALL_MULTIPLE_TITLE_PT",
     "TORCH_DIST_LABEL",
-    "Y_FIT_PAD",
     "Curve",
     "Point",
     "Quantity",
@@ -54,7 +53,6 @@ __all__ = [
     "cell",
     "common_kernels",
     "curves",
-    "decade_ticks",
     "disagreements",
     "draw_series",
     "drawable",
@@ -67,7 +65,6 @@ __all__ = [
     "figure_per_kernel",
     "figure_speedup",
     "figure_summary",
-    "fit_y",
     "ideal_mark",
     "kernel_panels",
     "label_of",
@@ -91,7 +88,6 @@ __all__ = [
     "series_handles",
     "series_keys",
     "series_label",
-    "shared_ylabel",
     "single_point_curves",
     "small_multiples",
     "small_title_pt",
@@ -846,55 +842,6 @@ def figure_per_kernel(
     fig.tight_layout()
     place_legend(fig, [ideals[0], *series_handles(drawn, type_.line_width, counted=geomean_panel)], flat, type_)
     return fig
-
-
-def decade_ticks(ax: matplotlib.axes.Axes) -> None:
-    """A log10 Y ruled at 1 and 3 per decade (2 and 5 as unlabelled minors), or the labelled 1-2-5 ruling when the
-    fitted range holds fewer than two of those."""
-    # numticks set: the default ("auto") can yield no ticks on a short panel.
-    ax.yaxis.set_major_locator(LogLocator(base=plotstyle.LOG_BASE, subs=(1.0, 3.0), numticks=plotstyle.LOG_NUMTICKS))
-    ax.yaxis.set_minor_locator(LogLocator(base=plotstyle.LOG_BASE, subs=(2.0, 5.0), numticks=plotstyle.LOG_NUMTICKS))
-    ax.yaxis.set_minor_formatter(NullFormatter())
-    low, high = ax.get_ylim()
-    if sum(low <= tick <= high for tick in ax.yaxis.get_majorticklocs()) < 2:
-        ax.yaxis.set_major_locator(
-            LogLocator(base=plotstyle.LOG_BASE, subs=(1.0, 2.0, 5.0), numticks=plotstyle.LOG_NUMTICKS)
-        )
-        ax.yaxis.set_minor_locator(
-            LogLocator(base=plotstyle.LOG_BASE, subs=(1.5, 3.0, 7.0), numticks=plotstyle.LOG_NUMTICKS)
-        )
-
-
-#: Headroom around a panel's fitted Y range, as a factor on a log axis: the extreme marks stay whole.
-Y_FIT_PAD: float = 1.12
-
-
-def fit_y(ax: matplotlib.axes.Axes) -> None:
-    """Fit ``ax``'s log Y to what it draws: every line and band, padded by :data:`Y_FIT_PAD`, instead
-    of the whole decades autoscaling rounds out to, which leave a small-range panel mostly empty."""
-    values = [
-        float(y)
-        for line in ax.get_lines()
-        for y in np.asarray(line.get_ydata(), dtype=float)
-        if math.isfinite(y) and y > 0
-    ]
-    for band in ax.collections:
-        values += [
-            float(v) for path in band.get_paths() for v in np.asarray(path.vertices)[:, 1] if math.isfinite(v) and v > 0
-        ]
-    if values:
-        ax.set_ylim(min(values) / Y_FIT_PAD, max(values) * Y_FIT_PAD)
-
-
-def shared_ylabel(
-    fig: matplotlib.figure.Figure, column: Sequence[matplotlib.axes.Axes], text: str, type_: plotstyle.TypeScale
-) -> None:
-    """One Y label beside the first ``column`` of panels, centred on them rather than on the canvas
-    (whose lower part is the legend), with the rows' own labels aligned at one x whatever their tick
-    widths."""
-    fig.align_ylabels(list(column))
-    middle = (column[-1].get_position().y0 + column[0].get_position().y1) / 2.0
-    fig.text(0.0, middle, text, rotation=90, ha="left", va="center", fontsize=type_.label_pt)
 
 
 def summary_rows(curves_: Sequence[Curve]) -> list[tuple[str, str, str, summary.Interval, int]]:

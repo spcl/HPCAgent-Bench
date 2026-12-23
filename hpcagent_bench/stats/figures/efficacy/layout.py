@@ -73,7 +73,6 @@ __all__ = [
     "FEW_KERNELS_NOTE",
     "GROUPED_BY_DELIVERY",
     "GROUP_STEP",
-    "LABEL_CHARS_PER_PT",
     "LINE_BAND",
     "MAX_X_TICKS",
     "MEASURES",
@@ -145,7 +144,6 @@ __all__ = [
     "is_pending",
     "key_columns",
     "key_filler",
-    "label_wrap",
     "leg_centres",
     "leg_rank",
     "leg_runs",
@@ -819,15 +817,6 @@ def group_rules(ax: Axes, rows: Sequence[SetupRow]) -> None:
     xs = column_x(rows)
     for _, first, _ in leg_runs(rows)[1:]:
         ax.axvline((xs[first - 1] + xs[first]) / 2.0, color=style.RULE, linewidth=0.8, zorder=0)
-
-
-#: Characters of a rotated Y label per point of its type: 18 at 13.5pt.
-LABEL_CHARS_PER_PT: float = 18.0 / 13.5
-
-
-def label_wrap(config: FigureConfig) -> int:
-    """How many characters of a ROTATED Y label fit the row it labels, at ``config``'s own type."""
-    return max(8, int(config.type_.label_pt * LABEL_CHARS_PER_PT))
 
 
 def wrapped_label(text: str, width: int = 18, hyphens: bool = False) -> str:
