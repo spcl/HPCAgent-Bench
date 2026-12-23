@@ -323,11 +323,13 @@ def cover_files(paths: Sequence[str]) -> None:
 def interpreter_link() -> pathlib.Path | None:
     """The directory link the virtual environment's ``python`` goes through, or None. uv links a minor version
     (``cpython-3.12-...``) to the patch version ``sys.base_prefix`` names, and an exec under a cover needs the link."""
-    executable = pathlib.Path(sys.executable)
-    if not executable.is_symlink():
-        return None
-    home = (executable.parent / executable.readlink()).parent.parent
-    return home if home.is_symlink() else None
+    python = pathlib.Path(sys.executable)
+    while python.is_symlink():  # ``python3`` may link to ``python``, which links into uv's folder
+        python = python.parent / python.readlink()
+        home = python.parent.parent
+        if home.is_symlink():
+            return home
+    return None
 
 
 def build_view(plan: SealPlan) -> None:

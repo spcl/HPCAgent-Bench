@@ -12,8 +12,9 @@ from hpcagent_bench import seal
 from tests.seal_capability import userns_refusal
 
 
+@pytest.mark.parametrize("name", ["python", "python3", f"python{sys.version_info.major}.{sys.version_info.minor}"])
 def test_a_sealed_python_starts_through_a_minor_version_link_under_a_cover(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    name: str, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Reproducer (never remove): uv links cpython-3.12 to the patch version, the seal hid the link with the home
     # directory, and every /profile child died of "No such file or directory" (Tactics CI run 51334200090).
@@ -27,7 +28,7 @@ def test_a_sealed_python_starts_through_a_minor_version_link_under_a_cover(
     subprocess.run([minor / "bin" / python, "-m", "venv", "--without-pip", tmp_path / "venv"], check=True)
     (packages,) = (tmp_path / "venv" / "lib").glob("python*/site-packages")
     (packages / "outer.pth").write_text("\n".join(path for path in sys.path if path))
-    executable = str(tmp_path / "venv" / "bin" / python)
+    executable = str(tmp_path / "venv" / "bin" / name)
     monkeypatch.setattr(sys, "executable", executable)
     plan = seal.SealPlan(hide=(str(covered),), keep=(str(work),), readonly=(), workdir=str(work))
 
