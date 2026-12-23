@@ -176,11 +176,6 @@ joint:       joint: <N> setups (<names>) as <name>, <HH:MM:SS>
              prepared <name> (<n> nodes ...) -- not submitted
 ```
 
-For one release the old `scheduler.fused` and `scheduler.joint` switches are still accepted: `fused: false`
-maps to `waves`, `joint: true` to `joint`, otherwise to `allocation`. The compile prints a
-one-line deprecation notice. A switch that contradicts a `launch` the file sets is refused. New files should set only
-`scheduler.launch`.
-
 `<out>/job.env` holds the lines every setup shares, `<out>/problems.jsonl` every setup's problems (numbered 1..N, each
 naming its `env_file` and `setup`), and `<out>/setups.json` each setup's overlay; `launch/prepare.py` splits them back
 (`fused_split.py`). Setups that differ in a key one job holds once are refused (`fuse_setups.JOB_LEVEL`: the served

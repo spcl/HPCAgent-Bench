@@ -274,11 +274,7 @@ class Compiler:
             lines.append(f"{resource_env(key)}={shlex.quote(shell_value(resources[key]))}")
         scheduler = self.experiment.scheduler.model_dump()
         for key in run_file.Scheduler.model_fields:
-            # The mode is emitted below from its resolved value: the legacy switches never reach the launcher.
-            if key == "launch" or key in run_file.LEGACY_LAUNCH_KEYS:
-                continue
             lines.append(f"{scheduler_env(key)}={shlex.quote(shell_value(scheduler[key]))}")
-        lines.append(f"LAUNCH={shlex.quote(self.experiment.scheduler.launch_mode)}")
         return lines
 
     def changed_config(self) -> list[tuple[str, object]]:
@@ -401,8 +397,6 @@ def main(argv: list[str] | None = None) -> int:
             compiler = compile_file(args.file, args.launch, args.overlay)
             run = compiler.experiment.run
             print(f"compiled {args.file}: base={run.base} kernels={len(compiler.staged)} models={len(run.models)}")
-            if any(key in compiler.experiment.scheduler.model_fields_set for key in run_file.LEGACY_LAUNCH_KEYS):
-                print("deprecated scheduler.fused/scheduler.joint: accepted for one release; use scheduler.launch")
             print(f"staged launch -> {args.launch}")
             print(f"staged overlay -> {args.overlay}")
     except ExperimentCompileError as exc:

@@ -5,6 +5,8 @@
 
 ### Launcher
 
+- `scheduler.fused` and `scheduler.joint`, deprecated in 1.2.0, are refused. Set `scheduler.launch` to `waves`,
+  `allocation` or `joint`.
 - The role steps of a job are Python: `hpcagent_bench/launch/engine.py` plans the engine's command lines,
   `launch/inference_node.py`, `launch/roles/judge.py` and `hpcagent_agent/node.py` run the nodes. `$RUN_DIR/plan/` holds
   the plan, the role steps' run file and the files the engine image ran. `run_cluster.sh` takes no role argument.
