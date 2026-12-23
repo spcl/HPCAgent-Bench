@@ -9,6 +9,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -76,6 +77,83 @@ def test_a_shard_counts_as_whole_only_when_its_size_covers_the_last_tensor(
 def test_a_shard_whose_header_is_cut_off_is_short(tmp_path: pathlib.Path) -> None:
     (tmp_path / "model-00001.safetensors").write_bytes((400).to_bytes(8, "little") + b'{"w": {"dtype"')
     assert inference_node.short_shards(tmp_path) == ["model-00001.safetensors"]
+
+
+NAMED, NEWEST = "a" * 40, "b" * 40
+
+
+class FakeHub:
+    """A hub whose newest commit is :data:`NEWEST`, over a cache that has one folder per commit in ``root``."""
+
+    def __init__(self, root: pathlib.Path, online: bool, shard_bytes: int = 64) -> None:
+        self.root = root
+        self.online = online
+        #: How much of its 64-byte shard a download leaves on disk.
+        self.shard_bytes = shard_bytes
+
+    def snapshot_download(
+        self, repo_id: str, revision: str | None = None, max_workers: int = 1, local_files_only: bool = False
+    ) -> str:
+        folder = self.root / (revision or NEWEST)
+        if not local_files_only:
+            if not self.online:
+                raise ConnectionError("no route to the hub")
+            folder.mkdir(exist_ok=True)
+            write_shard(folder / "model.safetensors", 64, self.shard_bytes)
+        if not folder.is_dir():
+            raise FileNotFoundError("not cached")
+        return str(folder)
+
+    def hf_hub_download(
+        self, repo_id: str, filename: str, revision: str | None = None, force_download: bool = False
+    ) -> None:
+        folder = self.root / (revision or NEWEST)
+        folder.mkdir(exist_ok=True)
+        write_shard(folder / filename, 64, 64)
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        module = types.ModuleType("huggingface_hub")
+        monkeypatch.setattr(module, "snapshot_download", self.snapshot_download, raising=False)
+        monkeypatch.setattr(module, "hf_hub_download", self.hf_hub_download, raising=False)
+        monkeypatch.setitem(sys.modules, "huggingface_hub", module)
+
+
+@pytest.mark.parametrize("online", [True, False], ids=["online", "offline"])
+@pytest.mark.parametrize(("revision", "commit"), [(NAMED, NAMED), ("", NEWEST)], ids=["named", "current"])
+def test_the_commit_the_setup_names_is_the_one_served(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, online: bool, revision: str, commit: str
+) -> None:
+    for cached in (NAMED, NEWEST):
+        (tmp_path / cached).mkdir()
+    FakeHub(tmp_path, online).install(monkeypatch)
+    assert inference_node.fetch_snapshot("org/model", revision) == tmp_path / commit
+
+
+def test_a_named_commit_missing_offline_ends_the_step_though_another_is_cached(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / NEWEST).mkdir()
+    FakeHub(tmp_path, online=False).install(monkeypatch)
+    with pytest.raises(SystemExit, match=f"org/model@{NAMED}: no download .*no route.* not in the cache"):
+        inference_node.fetch_snapshot("org/model", NAMED)
+
+
+def test_another_commits_snapshot_is_never_served(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = FakeHub(tmp_path, online=True)
+    newest = hub.snapshot_download("org/model")
+    monkeypatch.setattr(hub, "snapshot_download", lambda **options: newest)
+    hub.install(monkeypatch)
+    with pytest.raises(SystemExit, match=f"org/model@{NAMED}: .*another commit's snapshot, {newest}"):
+        inference_node.fetch_snapshot("org/model", NAMED)
+
+
+def test_a_short_shard_is_fetched_again_at_the_named_commit(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the hub's current commit the forced download would leave the named one short."""
+    monkeypatch.setattr(inference_node, "SHARD_WAIT_S", 0.0)
+    FakeHub(tmp_path, online=True, shard_bytes=32).install(monkeypatch)
+    assert inference_node.short_shards(inference_node.fetch_snapshot("org/model", NAMED)) == []
 
 
 def test_the_temperature_view_changes_the_generation_config_alone(tmp_path: pathlib.Path) -> None:
@@ -283,7 +361,7 @@ HUB = """
 import os, pathlib
 from . import constants
 def snapshot_download(repo_id, **options):
-    path = pathlib.Path(constants.HF_HUB_CACHE) / "snapshot"
+    path = pathlib.Path(constants.HF_HUB_CACHE) / (options["revision"] or "snapshot")
     path.mkdir(parents=True, exist_ok=True)
     return str(path)
 def hf_hub_download(**options):
@@ -356,6 +434,13 @@ def test_the_node_becomes_the_engine_with_its_resolved_model_and_private_env(tmp
     assert env["TRITON_CACHE_DIR"] == str(tmp_path / "jit" / ".triton" / "default")
     assert env["OMP_THREAD_LIMIT"] == str(len(os.sched_getaffinity(0)))
     assert pathlib.Path(env["HOME"]).is_dir()
+
+
+def test_the_engine_is_started_on_the_named_commit(tmp_path: pathlib.Path) -> None:
+    argv = run_node(tmp_path, plan_in(tmp_path, ("n0",), jit_local=False, model_revision=NAMED), 0)["argv"]
+    assert isinstance(argv, list)
+    assert argv[3] == str(tmp_path / "hf" / "hub" / NAMED)
+    assert (tmp_path / "hf" / "hub" / f".hb-ready-org--model@{NAMED}-77.1").read_text() == argv[3]
 
 
 def test_a_real_key_stays_with_the_engine(tmp_path: pathlib.Path) -> None:

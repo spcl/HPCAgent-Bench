@@ -74,6 +74,7 @@ __all__ = [
     "ResultEvent",
     "api_timeout",
     "claude_bare",
+    "claude_binary",
     "claude_closing",
     "claude_command",
     "claude_context_env",
@@ -491,6 +492,7 @@ def harness_spec(name: str) -> Harness:
         resume_point=claude_session,
         resume=resume_command,
         service_api="anthropic",
+        version=lambda: [claude_binary(), "--version"],
     )
 
 
@@ -500,6 +502,11 @@ CLAUDE_NATIVE_TOOLS = "Bash,Edit,NotebookEdit,Read,Skill,Write"
 NATIVE_TOOLS_ENV = runner_common.NATIVE_TOOLS_ENV
 #: The built-in that starts a subagent; the CLI lists it as Task, and offers it only outside ``--bare``.
 CLAUDE_DELEGATE_TOOL = "Agent"
+
+
+def claude_binary() -> str:
+    """``agent.claude.bin``, the CLI every agent runs."""
+    return str(run_config.value("agent.claude.bin", "claude"))
 
 
 def claude_bare() -> bool:
@@ -525,7 +532,7 @@ def claude_command(context: Context) -> list[str]:
     bare = claude_bare()
     # Passed through as a string: an unparseable value fails at the CLI, which names the flag.
     turn_cap = claude_max_turns()
-    claude_bin = str(run_config.value("agent.claude.bin", "claude"))
+    claude_bin = claude_binary()
     # A packet may narrow the built-ins (tactics: no shell, no edits, so only its tools change the program).
     native_tools = os.environ.get(NATIVE_TOOLS_ENV) or ("Read,Edit,Bash" if bare else CLAUDE_NATIVE_TOOLS)
     # A packet's own list cannot name a web tool to an isolated agent (they are disallowed below either way).
