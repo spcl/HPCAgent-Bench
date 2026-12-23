@@ -312,8 +312,8 @@ def edf_names(env: Mapping[str, str], hardware: str, flavor: str, release: str) 
         if flavor == "native" and not key.startswith("INFERENCE_") and name.endswith("-latest"):
             name = name.removesuffix("-latest") + "-native"
         pinned = f"{name}-{release}" if release else name
-        if cfg_key := EDF_CONFIG_ENV.get(key):
-            names[cfg_key] = pinned
+        if config_key := EDF_CONFIG_ENV.get(key):
+            names[config_key] = pinned
         names[key] = pinned
     return names
 

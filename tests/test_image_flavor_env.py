@@ -174,12 +174,14 @@ def test_apply_edfs_updates_both_ce_env_and_images_edf_keys_in_staged_env_and_ru
     rendered = {config.env_name(KEY_OF_NAME[name]): image for name, image in SETUP_ENV.items() if "CE_ENV" in name}
     staged = tmp_path / "setup.env"
     staged.write_text(
-        "".join(f"{k}={v}\n" for k, v in [*SETUP_ENV.items(), *rendered.items(), ("HPCAGENT_BENCH_HARDWARE", hardware)]),
+        "".join(
+            f"{k}={v}\n" for k, v in [*SETUP_ENV.items(), *rendered.items(), ("HPCAGENT_BENCH_HARDWARE", hardware)]
+        ),
         encoding="utf-8",
     )
     job_run = tmp_path / "job.json"
     script = (
-        'set -euo pipefail; '
+        "set -euo pipefail; "
         'source "$1/env_layers.sh" && source "$1/pin_env_kv.sh" && source "$1/submit_common.sh" '
         '&& apply_edfs "$2" && source "$2" && freeze_job_run "$2" "$3"'
     )
