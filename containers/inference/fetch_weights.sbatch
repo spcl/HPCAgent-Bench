@@ -2,9 +2,11 @@
 # Download serving weights under FAST_SCRATCH and restripe them for Lustre.
 # Download runs inside the container (huggingface_hub); audit/restripe runs on the host (lfs exists only there).
 # PFL defaults are not inherited by hf download, so every new model is restriped and verified.
+# MODELS lists repositories, each with the commit to fetch after an @ (inference.model_revision), else the hub's current.
 # Knobs: MODELS, AUDIT_ONLY=1, EDF or INFERENCE_CE_ENV, ALLOW_SLOW_SCRATCH=1. Submit it through `job submit`, which
 # exports the system's fast_scratch (hpcagent_bench/cluster/systems.yaml) as FAST_SCRATCH. Example:
 #   INFERENCE_CE_ENV=hpcagent-bench-sglang-mi300-latest hpcagent-bench job submit containers/inference/fetch_weights.sbatch
+#   MODELS="Qwen/Qwen3.8-27B@<commit>" hpcagent-bench job submit containers/inference/fetch_weights.sbatch
 #   MODELS="moonshotai/Kimi-K2.7-Code" AUDIT_ONLY=1 hpcagent-bench job submit containers/inference/fetch_weights.sbatch
 #SBATCH --job-name=fetch-weights
 #SBATCH --nodes=1
@@ -34,6 +36,9 @@ fi
 # Every model the experiment serves. Weights are ~1.5 TB in total, so the default is the full set
 # only because a partial one is the thing that bites six hours into an experiment.
 MODELS="${MODELS:-moonshotai/Kimi-K2.7-Code Qwen/Qwen3.8-27B openai/gpt-oss-120b}"
+for model in ${MODELS}; do
+    [[ "${model}" =~ ^[^@]+(@[0-9a-f]{40})?$ ]] || { echo "FAIL: '${model}' is no <repo> or <repo>@<40-digit commit>" >&2; exit 2; }
+done
 
 STRIPE_SIZE_BYTES="$(numfmt --from=iec "${WEIGHTS_STRIPE_SIZE}")"
 MIN_BLOB_BYTES="${MIN_BLOB_BYTES:-1073741824}"   # only wide-stripe what is worth striping
@@ -60,18 +65,18 @@ echo
 # ---- 1. download, inside the container, where huggingface_hub lives ---------------------------
 if [ "${AUDIT_ONLY}" != 1 ]; then
     EDF="${EDF:-${EDF_PATH%%:*}/${INFERENCE_CE_ENV:?set EDF (an EDF name or .toml path) or INFERENCE_CE_ENV (an EDF name)}.toml}"
-    for repo in ${MODELS}; do
-        echo "=== downloading ${repo}"
-        MODEL_REPO="${repo}" srun --environment="${EDF}" --cpus-per-task="${SLURM_CPUS_ON_NODE:-96}" \
+    for model in ${MODELS}; do
+        echo "=== downloading ${model}"
+        MODEL="${model}" srun --environment="${EDF}" --cpus-per-task="${SLURM_CPUS_ON_NODE:-96}" \
             bash -c 'exec "${HPCAGENT_BENCH_IMAGE_PYTHON:?the EDF names its interpreter}" -' <<'PY'
 import os
 from huggingface_hub import snapshot_download
 
-repo = os.environ["MODEL_REPO"]
+repo, unused, revision = os.environ["MODEL"].partition("@")
 # max_workers is the download parallelism, not a thread pool for one file; 8 is what the experiment
 # path uses and what the mirror tolerates.
-path = snapshot_download(repo_id=repo, max_workers=8)
-print(f"resolved {repo} -> {path}", flush=True)
+path = snapshot_download(repo_id=repo, revision=revision or None, max_workers=8)
+print(f"resolved {os.environ['MODEL']} -> {path}", flush=True)
 PY
     done
     echo
@@ -82,7 +87,8 @@ command -v lfs >/dev/null 2>&1 || { echo "no lfs: skipping layout audit"; exit 0
 
 rc=0
 MIN_STRIPES="$(hpcagent_bench_site min-stripes "${HF_HOME}/hub")"
-for repo in ${MODELS}; do
+for model in ${MODELS}; do
+    repo="${model%@*}"
     dir="${HF_HOME}/hub/models--${repo//\//--}"
     if [ ! -d "${dir}" ]; then
         echo "=== ${repo}: NOT PRESENT at ${dir}" >&2
