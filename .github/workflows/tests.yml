@@ -543,7 +543,7 @@ jobs:
         env:
           HPCAGENT_BENCH_TRANSLATOR_CORPUS_SHARD: ${{ matrix.leg.shard }}
         run: |
-          python -m pytest -p no:cacheprovider -rfEs -v --timeout=1300 --timeout-method=thread --durations=0 --durations-min=5 \
+          python -m pytest -p no:cacheprovider -rfEs -v -n auto --timeout=1300 --timeout-method=thread --durations=0 --durations-min=5 \
             -m integration ${{ matrix.leg.select }}
       - name: Phase 3 -- agent-bench (tools + no-op/BLAS optimizers, both modes, in-proc judge)
         if: ${{ !cancelled() && matrix.leg.id == 'tree' }}
