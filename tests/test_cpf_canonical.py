@@ -32,7 +32,7 @@ class FakeSpec:
 def no_sign_facts(monkeypatch: pytest.MonkeyPatch) -> None:
     """:class:`FakeSpec` has no binding or presets to read symbols from: these tests key and produce entries without
     premises, as a kernel declaring none would."""
-    monkeypatch.setattr(premises, "symbol_facts", lambda spec: premises.SymbolFacts())
+    monkeypatch.setattr(premises, "symbol_premises", lambda spec: premises.NO_SYMBOL_PREMISES)
     monkeypatch.setattr(premises, "key", lambda spec: {})
 
 

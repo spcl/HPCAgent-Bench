@@ -96,6 +96,10 @@ DECLARING: list[str] = sorted(key for key in KERNELS if BenchSpec.load(key).prem
         ({"perm": [{"bounded": {}}]}, "needs low, high or both"),
         ({"perm": [{"bounded": {"low": 2, "high": 1}}]}, "above high"),
         ({"perm": [{"injective": {"width": 2}}]}, "takes no \\['width'\\]"),
+        ({"perm": [{"injective": {"low": 0}}]}, "both low and high"),
+        ({"perm": [{"bounded": {"high": "M - 1"}}]}, "names \\['M'\\]"),
+        ({"N": [{"divisible_by": {"divisor": "M"}}]}, "names \\['M'\\]"),
+        ({"perm": [{"less_than": {"bound": 4}}]}, "applies to symbol, not array"),
         (
             {"perm": [{"level_schedule": {"levels": "grid", "indptr": "ptr", "indices": "idx"}}]},
             "level_schedule needs levels: a one-dimensional input array",
@@ -116,7 +120,8 @@ def test_a_bad_premise_use_is_refused_at_load(block: dict[str, Any], message: st
 
 def test_small_is_below_its_bound_and_every_other_size_at_or_above_it() -> None:
     """``small(K)`` reads ``1 <= K < below <= N`` for every size ``N`` not declared small (dace drops ``K >= N``)."""
-    assert premises.symbol_facts(spec_of({"K": [{"small": {"below": 4}}]})).small == {"K"}
+    small = premises.symbol_premises(spec_of({"K": [{"small": {"below": 4}}]}))["K"]
+    assert small == (premises.Stated("small", (("below", 4),)), premises.Stated("positive"))
     with pytest.raises(ValueError, match="small needs 1 <= K < 4"):
         spec_of({"K": [{"small": {"below": 4}}]}, k_preset=4)
     with pytest.raises(ValueError, match="every size not declared small at 64 or above, but {'N': "):
@@ -203,6 +208,26 @@ HOLDS: list[tuple[str, dict[str, Any], Any, dict[str, Any], bool]] = [
         {"p": np.array([0, 1, 2]), "q": np.array([0, 3, 2]), "a": 1, "b": 1, "c": 4},
         False,
     ),
+    ("injective", {"low": 0, "high": "N - 1"}, [2, 0], {"N": 3}, True),
+    ("injective", {"low": 0, "high": "N - 1"}, [3, 0], {"N": 3}, False),
+    ("injective", {"sentinel": -1}, [-1, 2, -1], {}, True),
+    ("injective", {"sentinel": -1}, [-1, 2, 2], {}, False),
+    ("bounded", {"low": 0, "high": "N - 1"}, [0, 3], {"N": 3}, False),
+    # Segment i is i wide: [0, 0), [0, 1), [1, 3).
+    ("disjoint_segments", {"width": "i", "element": "i"}, [0, 0, 1], {}, True),
+    ("disjoint_segments", {"width": "i", "element": "i"}, [0, 0, 0], {}, False),
+    ("zero_tail", {}, [[3, 0, 0], [1, 2, 0]], {}, True),
+    ("zero_tail", {}, [[3, 0, 1], [1, 2, 0]], {}, False),
+    ("less_than", {"bound": "N"}, 3, {"N": 4}, True),
+    ("less_than", {"bound": "N"}, 4, {"N": 4}, False),
+    ("much_less_than", {"bound": "N"}, 63, {"N": 64}, True),
+    ("much_less_than", {"bound": "N"}, 3, {"N": 63}, False),
+    ("equal_to", {"value": "2 * N"}, 8, {"N": 4}, True),
+    ("equal_to", {"value": "2 * N"}, 7, {"N": 4}, False),
+    ("not_equal_to", {"value": 0}, 1, {}, True),
+    ("not_equal_to", {"value": 0}, 0, {}, False),
+    ("divisible_by", {"divisor": 4}, 8, {}, True),
+    ("divisible_by", {"divisor": 4}, 6, {}, False),
     ("small", {"below": 64}, 63, {}, True),
     ("small", {"below": 64}, 64, {}, False),
     ("small", {"below": 64}, 0, {}, False),
@@ -216,7 +241,39 @@ def test_every_builtin_checks_its_definition(
     assert premises.lookup(name).holds(np.asarray(value), MappingProxyType(params), data) is expected
 
 
-#: The Lean primitives the builtins are defined through (dace's BOUND, ORDER, DISTINCT and its segment group).
+def test_the_builtins_are_dace_s_premise_kinds() -> None:
+    """The bench defines the kinds again (its prompts and checks need no DaCe), so a kind or an argument that only one
+    side has would be stated and never used, or refused at parse."""
+    from dace import PremiseKind
+    from dace.premises.kinds import REQUIRED
+
+    ours = {premise.name: (dict(premise.params), premise.required) for premise in premises.BUILTINS if premise.dace}
+    theirs = {
+        kind.name.lower(): (
+            {name: None if default is REQUIRED else default for name, default in kind.spec.params.items()},
+            frozenset(name for name, default in kind.spec.params.items() if default is REQUIRED),
+        )
+        for kind in PremiseKind
+    }
+    assert ours == theirs
+
+
+@pytest.mark.parametrize(("name", "params", "value", "data", "expected"), HOLDS)
+def test_dace_reads_every_builtin_as_the_bench_does(
+    name: str, params: dict[str, Any], value: object, data: dict[str, Any], expected: bool
+) -> None:
+    if name == "color_injective" and data["c"].min() < 0:
+        pytest.skip("only the bench asks a coloring to be nonnegative")
+    if name == "symmetric_last_two_axes" and np.ndim(value) < 2:
+        pytest.skip("refused at load on a vector")
+    given = tuple((key, value) for key, value in params.items() if value is not None)
+    premise = premises.Stated(name, given).dace()
+    subject = np.asarray(value)
+    inputs = {**data, "subject": subject.item() if subject.ndim == 0 else subject}
+    assert premise.holds("subject", inputs) is expected
+
+
+#: The Lean primitives the builtins are defined through (what several of them share).
 LEAN_PRIMITIVES = frozenset({"bound", "order", "distinct", "segment_of"})
 
 
@@ -303,8 +360,10 @@ def test_premises_are_on_by_default() -> None:
 def test_the_premises_are_stated_and_handed_to_dace_only_with_the_toggle_on() -> None:
     spec = spec_of(BLOCK)
     with config.overridden("cpf.premises", False):
-        assert premises.prose(spec) == [] and premises.dace_premises(spec) == {}
-        assert premises.key(spec)["declared"] == [] and premises.symbol_facts(spec).small == frozenset()
+        assert premises.prose(spec) == [] and premises.array_premises(spec) == {}
+        assert premises.key(spec)["declared"] == []
+        # A size keeps the sign its ranges give it.
+        assert premises.symbol_premises(spec)["K"] == (premises.Stated("positive"),)
     with config.overridden("cpf.premises", True):
         assert premises.prose(spec) == [
             "`perm` is a permutation: it holds each of 0, ..., N - 1 exactly once",
@@ -315,12 +374,15 @@ def test_the_premises_are_stated_and_handed_to_dace_only_with_the_toggle_on() ->
             "every entry of `grid` is in [-1.0, 1.0]",
             "`K` (the rows) is small: 1 <= `K` < 4, far below the sizes not declared small",
         ]
-        facts = premises.symbol_facts(spec)
-        assert facts.small == {"K"} and "K" in facts.positive and "K" in facts.nonnegative
-        dace = premises.dace_premises(spec)
-        assert set(dace) == {"perm", "ptr", "idx", "grid"}
-        assert [premise.kind.name for premise in dace["idx"]] == ["DISTINCT"]
-        assert [premise.kind.name for premise in dace["grid"]] == ["BOUND"]
+        from dace import PremiseKind
+
+        assert premises.symbol_premises(spec)["K"][0] == premises.Stated("small", (("below", 4),))
+        assert premises.array_premises(spec) == {
+            "perm": [PremiseKind.PERMUTATION(), PremiseKind.NONNEGATIVE()],
+            "ptr": [PremiseKind.NONDECREASING()],
+            "idx": [PremiseKind.SEGMENT_INJECTIVE(segments="ptr")],
+            "grid": [PremiseKind.BOUNDED(low=-1.0, high=1.0)],
+        }
 
 
 def test_the_prompt_states_the_premises_as_a_list() -> None:
@@ -393,12 +455,14 @@ def test_a_setup_names_the_toggle_and_the_cli_sets_it(monkeypatch: pytest.Monkey
     assert not config.current().cpf.premises
 
 
-def test_nondecreasing_last_axis_is_stated_but_not_handed_to_dace_on_a_matrix() -> None:
-    """qe_cegterg's ``g2kin`` is sorted per k-point row; dace has no per-row order, so the prompt states it alone."""
+def test_nondecreasing_last_axis_is_stated_for_qe_cegterg() -> None:
+    """qe_cegterg's ``g2kin`` is sorted per k-point row."""
+    from dace import PremiseKind
+
     spec = BenchSpec.load("qe_cegterg")
     with config.overridden("cpf.premises", True):
         assert "`g2kin` is nondecreasing along `npwx` (its last C axis; each row sorted)" in premises.prose(spec)
-        assert "g2kin" not in premises.dace_premises(spec)
+        assert premises.array_premises(spec)["g2kin"] == [PremiseKind.NONDECREASING_LAST_AXIS()]
 
 
 def test_symmetric_last_two_axes_is_stated_handed_to_dace_and_declared_by_the_qe_kernels() -> None:
@@ -417,7 +481,7 @@ def test_symmetric_last_two_axes_is_stated_handed_to_dace_and_declared_by_the_qe
             for array in arrays:
                 sentence = f"`{array}` is symmetric in its last two axes: `{array}`[..., p, q] == `{array}`[..., q, p]"
                 assert sentence in prose
-                handed = premises.dace_premises(spec)[array]
+                handed = premises.array_premises(spec)[array]
                 assert [premise.kind.name for premise in handed] == ["SYMMETRIC_LAST_TWO_AXES"]
 
 
@@ -439,7 +503,7 @@ def test_the_trip_counts_the_validator_admits_declare_small() -> None:
         "scientific_computing/sparse_linear_algebra/minife/minife",
     ):
         with config.overridden("cpf.premises", True):
-            assert "nsteps" in premises.symbol_facts(BenchSpec.load(kernel)).small, kernel
+            assert "small" in {use.name for use in premises.symbol_premises(BenchSpec.load(kernel))["nsteps"]}, kernel
 
 
 @pytest.mark.parametrize("kernel", DECLARING)
@@ -466,22 +530,25 @@ def test_the_translation_omits_the_premises_with_an_explicit_off() -> None:
     with config.overridden("cpf.premises", False):
         sdfg = cpf_canonical.parse_program(spec, impl, "fp64")
         assert not isinstance(sdfg, cpf_canonical.RenderFailure)
-        assert not sdfg.data_assumptions("A_indptr")
-        assert not sdfg.data_assumptions("B_indices")
+        assert not sdfg.premises("A_indptr")
+        assert not sdfg.premises("B_indices")
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("kernel", DECLARING)
-def test_the_translation_hands_every_representable_premise_to_dace(kernel: str) -> None:
-    """Each array premise reaches the parsed SDFG in DaCe's representation, or is deliberately prompt-only."""
+def test_the_translation_hands_every_premise_to_dace(kernel: str) -> None:
+    """The parsed SDFG holds each array premise, and takes those of the symbols."""
     spec = BenchSpec.load(kernel)
     impl = cpf_canonical.emit_program(spec)
     assert not isinstance(impl, cpf_canonical.RenderFailure)
     with config.overridden("cpf.premises", True):
         sdfg = cpf_canonical.parse_program(spec, impl, "fp64")
         assert not isinstance(sdfg, cpf_canonical.RenderFailure)
-        for name, declared in premises.dace_premises(spec).items():
-            assert list(sdfg.data_assumptions(name)) == declared
+        for name, declared in premises.array_premises(spec).items():
+            stated = [fact for use in declared for about, fact in sdfg.container_facts(name, use) if about == name]
+            # A facts list is empty where DaCe has a kind for one-dimensional containers only.
+            assert set(stated) <= set(sdfg.premises(name))
+        premises.declare_symbols(sdfg, premises.symbol_premises(spec))
 
 
 #: Every registry kernel with a premise a violator breaks.
@@ -694,20 +761,22 @@ def item_at(ts_ms: int) -> grade_under.Item:
 def test_the_premises_flag_comes_from_what_the_run_recorded_never_from_todays_defaults(tmp_path: pathlib.Path) -> None:
     """Reproducer: with no env file the worklist stages the setup's env as submit.sh renders it today (premises on),
     which made an old CPF run read as given the premise."""
-    dangling = f"states {premise_regrade.FACTS_CLAUSE}: other patterns"
-    assert premise_regrade.recorded_facts(dangling, [tmp_path], item_at(1)) is True
-    assert premise_regrade.recorded_facts("states: other patterns", [tmp_path], item_at(1)) is False
-    assert premise_regrade.recorded_facts(None, [tmp_path], item_at(1)) is None  # nothing recorded: not today's render
+    dangling = f"states {premise_regrade.PREMISES_CLAUSE}: other patterns"
+    assert premise_regrade.recorded_premises(dangling, [tmp_path], item_at(1)) is True
+    assert premise_regrade.recorded_premises("states: other patterns", [tmp_path], item_at(1)) is False
+    assert (
+        premise_regrade.recorded_premises(None, [tmp_path], item_at(1)) is None
+    )  # nothing recorded: not today's render
     (tmp_path / ".env.s").write_text(f"SETUP=s\n{premise_regrade.CPF_PREMISES_ENV}=true\n")
-    assert premise_regrade.recorded_facts(None, [tmp_path], item_at(1)) is True
+    assert premise_regrade.recorded_premises(None, [tmp_path], item_at(1)) is True
     (tmp_path / ".env.s").write_text(f"SETUP=s\n{premise_regrade.CPF_PREMISES_ENV}=false\n")
-    assert premise_regrade.recorded_facts(None, [tmp_path], item_at(1)) is False
+    assert premise_regrade.recorded_premises(None, [tmp_path], item_at(1)) is False
 
 
 def test_an_env_recording_no_premises_flag_is_refused_naming_migrate(tmp_path: pathlib.Path) -> None:
     (tmp_path / ".env.s").write_text("SETUP=s\n")
     with pytest.raises(ValueError, match="results migrate"):
-        premise_regrade.recorded_facts(None, [tmp_path], item_at(1))
+        premise_regrade.recorded_premises(None, [tmp_path], item_at(1))
 
 
 def test_a_rerun_grades_judge_faults_again(tmp_path: pathlib.Path) -> None:
@@ -727,31 +796,27 @@ def test_the_cli_forwards_regrade_premises(monkeypatch: pytest.MonkeyPatch) -> N
     assert forwarded == [argv]
 
 
-def test_injective_last_axis_is_stated_for_qe_cegterg_and_injective_on_a_vector() -> None:
-    """Each row along the last axis has distinct entries, rows may share values (qe_cegterg's ``nlk``); dace gets
-    ``DISTINCT`` grouped by ``ROW``, and ``DISTINCT`` over ``ALL`` on a vector."""
+def test_injective_last_axis_is_stated_for_qe_cegterg() -> None:
+    """Each row along the last axis has distinct entries, rows may share values (qe_cegterg's ``nlk``); as DaCe
+    is told."""
     spec = BenchSpec.load("qe_cegterg")
     with config.overridden("cpf.premises", True):
         assert any(line.startswith("the entries of each row of `nlk` along `npwx`") for line in premises.prose(spec))
-        declared = premises.dace_premises(spec).get("nlk", [])
-        from dace import symbolic
+        declared = premises.array_premises(spec).get("nlk", [])
+        from dace import PremiseKind
 
-        assert declared == [symbolic.Premise(symbolic.PremiseKind.DISTINCT, group=symbolic.DistinctGroup.ROW)]
-        vector = spec_of({"perm": ["injective_last_axis"]})
-        assert [premise.kind.name for premise in premises.dace_premises(vector)["perm"]] == ["DISTINCT"]
+        assert declared == [PremiseKind.INJECTIVE_LAST_AXIS()]
 
 
-def test_injective_first_axis_is_stated_for_lulesh_and_injective_on_a_vector() -> None:
+def test_injective_first_axis_is_stated_for_lulesh() -> None:
     """Each column along the first axis has distinct entries, columns may share values (lulesh's ``nodelist``)."""
     spec = BenchSpec.load("lulesh")
     with config.overridden("cpf.premises", True):
         assert any(line.startswith("the entries of each column of `nodelist`") for line in premises.prose(spec))
-        declared = premises.dace_premises(spec).get("nodelist", [])
-        from dace import symbolic
+        declared = premises.array_premises(spec).get("nodelist", [])
+        from dace import PremiseKind
 
-        assert declared == [symbolic.Premise(symbolic.PremiseKind.DISTINCT, group=symbolic.DistinctGroup.COLUMN)]
-        vector = spec_of({"perm": ["injective_first_axis"]})
-        assert [premise.kind.name for premise in premises.dace_premises(vector)["perm"]] == ["DISTINCT"]
+        assert declared == [PremiseKind.INJECTIVE_FIRST_AXIS()]
 
 
 def test_symmetric_last_two_axes_is_stated_for_the_qe_pair_tables() -> None:
@@ -763,10 +828,10 @@ def test_symmetric_last_two_axes_is_stated_for_the_qe_pair_tables() -> None:
             assert "`ijtoh` is symmetric in its last two axes: `ijtoh`[..., p, q] == `ijtoh`[..., q, p]" in (
                 premises.prose(spec)
             )
-            from dace import symbolic
+            from dace import PremiseKind
 
-            declared = premises.dace_premises(spec).get("ijtoh", [])
-            assert declared == [symbolic.Premise(symbolic.PremiseKind.SYMMETRIC_LAST_TWO_AXES)]
+            declared = premises.array_premises(spec).get("ijtoh", [])
+            assert declared == [PremiseKind.SYMMETRIC_LAST_TWO_AXES()]
 
 
 def test_a_coloring_is_validated_checked_and_stated() -> None:
@@ -800,12 +865,10 @@ def test_a_coloring_is_validated_checked_and_stated() -> None:
         assert premises.prose(spec) == [
             "`color` is a coloring (nonnegative): no two positions of one color hold the same `idx` value"
         ]
-        from dace import symbolic
+        from dace import PremiseKind
 
-        declared = premises.dace_premises(spec).get("idx", [])
-        assert declared == [
-            symbolic.Premise(symbolic.PremiseKind.DISTINCT, segments="color", group=symbolic.DistinctGroup.COLOR)
-        ]
+        declared = premises.array_premises(spec).get("idx", [])
+        assert declared == [PremiseKind.COLOR_INJECTIVE(color="color")]
 
 
 def test_disjoint_segments_is_validated_checked_and_stated() -> None:
@@ -814,7 +877,7 @@ def test_disjoint_segments_is_validated_checked_and_stated() -> None:
     premises.check(spec, {"perm": np.array([0, 2, 5]), "NNZ": 8, "N": 4})
     with pytest.raises(premises.PremiseViolation, match="perm violates disjoint_segments"):
         premises.check(spec, {"perm": np.array([0, 1, 5]), "NNZ": 8, "N": 4})
-    with pytest.raises(ValueError, match="disjoint_segments width"):
+    with pytest.raises(ValueError, match="width 'M' names"):
         spec_of({"perm": [{"disjoint_segments": {"width": "M"}}]})
     with config.overridden("cpf.premises", True):
         assert premises.prose(spec) == [
@@ -830,12 +893,10 @@ def test_unique_pairs_is_stated_for_coo_todense() -> None:
     spec = BenchSpec.load("coo_todense")
     with config.overridden("cpf.premises", True):
         assert "no pair (`rows`[e], `cols`[e]) occurs twice" in premises.prose(spec)
-        from dace import symbolic
+        from dace import PremiseKind
 
-        declared = premises.dace_premises(spec).get("rows", [])
-        assert declared == [
-            symbolic.Premise(symbolic.PremiseKind.DISTINCT, segments="cols", group=symbolic.DistinctGroup.COLOR)
-        ]
+        declared = premises.array_premises(spec).get("rows", [])
+        assert declared == [PremiseKind.UNIQUE_PAIRS(second="cols")]
 
 
 def test_symmetric_adjacency_is_stated_for_icon_scatter() -> None:
@@ -843,10 +904,10 @@ def test_symmetric_adjacency_is_stated_for_icon_scatter() -> None:
     spec = BenchSpec.load("icon_scatter")
     with config.overridden("cpf.premises", True):
         assert any("symmetric neighbour table" in line for line in premises.prose(spec))
-        from dace import symbolic
+        from dace import PremiseKind
 
-        declared = premises.dace_premises(spec).get("nbr_idx", [])
-        assert declared == [symbolic.Premise(symbolic.PremiseKind.SYMMETRIC_ADJACENCY, segments="nbr_blk")]
+        declared = premises.array_premises(spec).get("nbr_idx", [])
+        assert declared == [PremiseKind.SYMMETRIC_ADJACENCY(block="nbr_blk")]
 
 
 def test_hermitian_is_stated_for_qe_vexx_gamma() -> None:
@@ -857,17 +918,21 @@ def test_hermitian_is_stated_for_qe_vexx_gamma() -> None:
         prose = premises.prose(spec)
         assert any("gamma-point half" in line and "`psi`" in line for line in prose)
 
-        declared = premises.dace_premises(spec).get("psi", [])
-        assert [premise.partners for premise in declared] == [("nl", "nlm")]
+        declared = premises.array_premises(spec).get("psi", [])
+        assert [(use.args["plus"], use.args["minus"], use.args["grid"]) for use in declared] == [
+            ("nl", "nlm", ("n3", "n2", "n1"))
+        ]
 
 
 def test_cg_indices_are_bounded_to_int32() -> None:
-    """SciPy keeps CSR indices int32 whenever they fit (``bounded`` at 2^31 - 1, handed to dace as BOUND)."""
+    """SciPy keeps CSR indices int32 whenever they fit (``bounded`` at 2^31 - 1, as DaCe is told)."""
+    from dace import PremiseKind
+
     spec = BenchSpec.load("cg")
     with config.overridden("cpf.premises", True):
         assert "every entry of `A_indices` is in [0, 2147483647]" in premises.prose(spec)
-        declared = premises.dace_premises(spec)["A_indices"]
-        assert [premise.kind.name for premise in declared] == ["DISTINCT", "BOUND"]
-        bounded = declared[1]
-        assert bounded.lo is not None and bounded.hi is not None
-        assert (int(bounded.lo), int(bounded.hi)) == (0, 2**31 - 1)
+        declared = premises.array_premises(spec)["A_indices"]
+        assert declared == [
+            PremiseKind.SEGMENT_INJECTIVE(segments="A_indptr"),
+            PremiseKind.BOUNDED(low=0, high=2**31 - 1),
+        ]

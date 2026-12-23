@@ -354,8 +354,8 @@ class PipelineContext:
     :meth:`DaceFramework.optimize`."""
 
     device: dace_dtypes.DeviceType
-    #: The small, non-negative and positive symbols, declared before ``canonicalize`` (:func:`premises.symbol_facts`).
-    symbols: premises.SymbolFacts = premises.NO_SYMBOL_FACTS
+    #: What the symbols satisfy, stated before ``canonicalize`` (:func:`premises.symbol_premises`).
+    symbols: premises.SymbolPremises = premises.NO_SYMBOL_PREMISES
     #: Run on the offloaded program before ``finalize_for_target`` tiles its device maps by their blocks: a tuner
     #: sets each map's ``gpu_block_size`` here. GPU pipelines only.
     offloaded: Callable[[dace.SDFG], None] | None = None
@@ -441,13 +441,12 @@ def pipeline_normalize_auto_opt(sdfg: dace.SDFG, ctx: PipelineContext) -> None:
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
 
     target = "gpu" if ctx.device is dace_dtypes.DeviceType.GPU else "cpu"
-    cpf_canonical.declare_symbols(sdfg, ctx.symbols)
+    premises.declare_symbols(sdfg, ctx.symbols)
     canonicalize(
         sdfg,
         target=target,
         validate=True,
         stages=["normalize_statements"],
-        nonnegative_symbols=sorted(ctx.symbols.nonnegative),
     )
     dace_auto_opt.auto_optimize(sdfg, ctx.device, use_gpu_storage=True)
 
@@ -463,11 +462,9 @@ def pipeline_canonicalize(sdfg: dace.SDFG, ctx: PipelineContext) -> None:
     from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 
     target = "gpu" if ctx.device is dace_dtypes.DeviceType.GPU else "cpu"
-    cpf_canonical.declare_symbols(sdfg, ctx.symbols)
+    premises.declare_symbols(sdfg, ctx.symbols)
     # One validate of the result; validate_all would re-validate after every stage (a bisect aid).
-    canonicalize(
-        sdfg, target=target, validate=True, validate_all=False, nonnegative_symbols=sorted(ctx.symbols.nonnegative)
-    )
+    canonicalize(sdfg, target=target, validate=True, validate_all=False)
     if target == "gpu":
         offload_to_gpu(sdfg)
         if ctx.offloaded is not None:
@@ -496,8 +493,9 @@ def pool_gpu_transients(sdfg: dace.SDFG) -> int:
     return marked
 
 
-#: Storage classes that put the bytes in device memory (pinned host memory is still host).
-GPU_RESIDENT_STORAGE: tuple[dace_dtypes.StorageType, ...] = (
+#: Storage classes that put the bytes in device memory (pinned host memory is still host). ``GPU_Shared`` is a class
+#: that equals each of its instances.
+GPU_RESIDENT_STORAGE: tuple[object, ...] = (
     dace_dtypes.StorageType.GPU_Global,
     dace_dtypes.StorageType.GPU_Shared,
 )
@@ -725,13 +723,13 @@ class DaceFramework(Framework):
     def build_context(
         self, spec: BenchSpec | None = None, offloaded: Callable[[dace.SDFG], None] | None = None
     ) -> PipelineContext:
-        """The context the pipelines run against: device, ``spec``'s symbol facts (none without a spec),
+        """The context the pipelines run against: device, the premises of ``spec``'s symbols (none without a spec),
         ``offloaded``, and the opt-in residuals from the environment."""
         device = dace_dtypes.DeviceType.GPU if self.column.arch is Arch.GPU else dace_dtypes.DeviceType.CPU
         options = from_env()
         return PipelineContext(
             device=device,
-            symbols=premises.symbol_facts(spec),
+            symbols=premises.symbol_premises(spec),
             offloaded=offloaded,
             maximal=options.maximal,
         )
