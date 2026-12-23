@@ -419,9 +419,20 @@ def secret_fields(node: object, where: str = "") -> list[str]:
     return found
 
 
-#: The config keys a setup's packets and its base experiment decide, which an experiment file therefore may not name:
-#: the launch would replace the file's value.
-SETUP_KEYS: tuple[str, ...] = ("agent.auto_submit", "agent.submission_mode")
+#: The run protocol, which the base experiment sets (its ``config``, in experiments.yaml) and a packet may change in
+#: part. An experiment file may not name one, so there is one way to set each: the launch would replace the file's
+#: value, or stamp a changed limit as the common one.
+SETUP_KEYS: tuple[str, ...] = (
+    "agent.auto_submit",
+    "agent.submission_mode",
+    "agent.max_tokens",
+    "agent.max_output_tokens",
+    "agent.timeout_s",
+    "agent.crash_relaunch",
+    "agent.crash_attempts",
+    "agent.claude.max_output_tokens",
+    "record.limits_source",
+)
 
 
 def config_tree(node: object, prefix: str = "") -> dict[str, Any]:
@@ -599,14 +610,18 @@ def config_text() -> list[str]:
     body = CONFIG_YAML.read_text(encoding="utf-8").splitlines()
     start = next(index for index, line in enumerate(body) if line and not line.startswith("#"))
     kept: list[str] = []
-    section, dropping = "", False
+    trail: list[tuple[int, str]] = []  # the enclosing keys of a line, each with its indent
+    dropped_at: int | None = None
     for line in body[start:]:
-        name = line.split(":", 1)[0]
-        if line and not line.startswith((" ", "#")):
-            section = name
-        # A dropped key takes its continuation comments, indented deeper than any key of its section, along.
-        dropping = f"{section}.{name.strip()}" in SETUP_KEYS or (dropping and line.startswith("    "))
-        if not dropping:
+        indent = len(line) - len(line.lstrip())
+        # A dropped key takes the lines indented deeper than itself, its continuation comments, along.
+        if dropped_at is not None and line and indent <= dropped_at:
+            dropped_at = None
+        if line.strip() and not line.lstrip().startswith("#"):
+            trail = [*(one for one in trail if one[0] < indent), (indent, line.split(":", 1)[0].strip())]
+            if ".".join(name for unused, name in trail) in SETUP_KEYS:
+                dropped_at = indent
+        if dropped_at is None:
             kept.append(f"  {line}" if line else "")
     return kept
 
