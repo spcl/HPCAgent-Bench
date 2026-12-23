@@ -207,10 +207,12 @@ Grades recorded before a fix below are not comparable with grades of the same ke
 ### Dependencies
 
 - **dace-extended >= 1.2.0.** The port to its new premise model, its finalize module and its removed config key:
-  - Premises are stated through dace's three Lean primitives: `BOUND` (with `strict` for positive), `ORDER` and
-    `DISTINCT` grouped by `ALL`, `ROW`, `COLUMN`, `SEGMENT` or `COLOR` (`premises.dace_premise` takes `group`). The
-    named kinds `BOUNDED`, `NONNEGATIVE`, `POSITIVE`, `NONDECREASING`, `INJECTIVE`, `ROW_INJECTIVE`,
-    `COLUMN_INJECTIVE`, `SEGMENT_INJECTIVE`, `COLOR_INJECTIVE` and `UNIQUE_PAIRS` are gone from dace.
+  - Premises are stated as members of `dace.PremiseKind`, through `@dace.program(premises=...)`. The benchmark has
+    every kind of DaCe under the same name and arguments: new are `less_than`, `much_less_than`, `equal_to`,
+    `not_equal_to`, `divisible_by` and `zero_tail`, `low`, `high` and `sentinel` of `injective`, and `element` of
+    `disjoint_segments`. Bounds take expressions (`high: "N - 1"`). `level_schedule`, `nondecreasing_last_axis` on a
+    matrix and the bounds of symbols now reach DaCe too. `PremiseSpec.dace` of a plugin is a flag, and
+    `premises.symbol_facts` is `premises.symbol_premises`.
   - `finalize_for_target` and `offload_to_gpu` come from `dace.transformation.passes.finalize.finalize`, and
     `specialize` is always passed.
   - The returned-argument names come from `dace.transformation.passes.returns_to_output_buffers`.

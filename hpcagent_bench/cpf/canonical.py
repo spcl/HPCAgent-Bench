@@ -381,25 +381,14 @@ def parse_kernel(spec: BenchSpec, numpy_py: pathlib.Path, precision: str) -> "SD
     return impl if isinstance(impl, RenderFailure) else parse_program(spec, impl, precision)
 
 
-def declare_symbols(sdfg: "SDFG", facts: premises.SymbolFacts) -> None:
-    """Declare the ``small`` and ``positive`` symbols of ``facts`` the SDFG has (nested SDFGs inherit them); the
-    non-negative ones go to ``canonicalize`` itself."""
-    from dace import symbolic
-
-    for name in sorted(facts.small & set(sdfg.symbols)):
-        sdfg.set_symbol_scale(name, symbolic.Scale.SMALL)
-    for name in sorted(facts.positive & set(sdfg.symbols)):
-        sdfg.set_symbol_assumptions(name, frozenset({symbolic.Predicate.POSITIVE}))
-
-
 def canonicalize_for(
     sdfg: "SDFG",
     target: Target,
-    symbols: premises.SymbolFacts = premises.NO_SYMBOL_FACTS,
+    symbols: premises.SymbolPremises = premises.NO_SYMBOL_PREMISES,
     stats: dict[str, object] | None = None,
     specialize: bool = True,
 ) -> None:
-    """Step 3, in place: declare the ``symbols`` facts (other symbols have unknown sign), canonicalize,
+    """Step 3, in place: state the premises of ``symbols`` (other symbols have unknown sign), canonicalize,
     offload on GPU, then finalize. Without the finalize tail the unit renders SEQUENTIAL; finalize rejects a GPU
     graph never offloaded. A ``stats`` dict is filled with canonicalize's record: the stage that settled each loop
     and the seconds spent, in total and inside Z3 and isl. ``specialize=False`` offloads and finalizes without the
@@ -407,13 +396,12 @@ def canonicalize_for(
     from dace.transformation.passes.canonicalize.pipeline import canonicalize
     from dace.transformation.passes.finalize.finalize import finalize_for_target, offload_to_gpu
 
-    declare_symbols(sdfg, symbols)
+    premises.declare_symbols(sdfg, symbols)
     canonicalize(
         sdfg,
         validate=True,
         validate_all=False,
         target=target.text,
-        nonnegative_symbols=sorted(symbols.nonnegative),
         stats=stats,
     )
     if target is Target.GPU:
@@ -444,7 +432,7 @@ def produce(
         if isinstance(parsed, RenderFailure):
             cpf_cache.publish(cache_root, key, {**fields, **parsed._asdict()})
             return
-        canonicalize_for(parsed, target, premises.symbol_facts(spec), specialize=specialize)
+        canonicalize_for(parsed, target, premises.symbol_premises(spec), specialize=specialize)
     except Exception as exc:  # noqa: BLE001 -- a raised error is a verdict worth remembering
         cpf_cache.publish(cache_root, key, {**fields, **failure(exc)._asdict()})
         return

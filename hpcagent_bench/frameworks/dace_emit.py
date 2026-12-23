@@ -137,7 +137,7 @@ def emit_program_sources(
         maximal=opts.maximal,
     )
     if spec is not None:
-        ctx = dataclasses.replace(ctx, symbols=premises.symbol_facts(spec))
+        ctx = dataclasses.replace(ctx, symbols=premises.symbol_premises(spec))
     sdfg = copy.deepcopy(sdfg)
     sdfg.name = name or f"{sdfg.name}_{pipe.name}"  # pyright: ignore[reportAttributeAccessIssue]  # dace types Property, not its str
     with pipeline_config(pipe.config), backend_config(target):
