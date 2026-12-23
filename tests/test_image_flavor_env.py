@@ -4,14 +4,15 @@
 judge EDFs to the -native ones a native build renders (serving stays -latest), ``resources.image_release`` names the
 frozen EDF of every role, and a non-base ``resources.hardware`` renames the base's -<hardware>- part."""
 
+import json
 import pathlib
 import subprocess
 import sys
 
 import pytest
 
-from hpcagent_bench import run_file
-from hpcagent_bench.cluster.env_spec import edf_names
+from hpcagent_bench import config, run_file
+from hpcagent_bench.cluster.env_spec import KEY_OF_NAME, edf_names, freeze_job
 from hpcagent_bench.paths import ROOT
 
 CLUSTER = ROOT / "hpcagent_bench" / "cluster"
@@ -114,4 +115,20 @@ def test_staging_pins_the_named_edfs_into_the_setup_env(tmp_path: pathlib.Path) 
         "AMD_CE_ENV=hpcagent-bench-agent-mi300-native-v10\n"
         "JUDGE_CE_ENV=hpcagent-bench-judge-mi300-mlscale-native-v10\n"
         "INFERENCE_CE_ENV=hpcagent-bench-vllm-mi300-latest-v10\n"
+    )
+
+
+def test_the_jobs_run_file_names_the_images_the_job_starts(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: staging pins the chosen images under the scripts' names after the rendered ``images.edf.*`` keys. The
+    run file kept the rendered image, so the engine plan keyed its caches by an image the job did not start."""
+    rendered = {config.env_name(KEY_OF_NAME[name]): image for name, image in SETUP_ENV.items() if "CE_ENV" in name}
+    pinned = edf_names(SETUP_ENV, "mi300", "native", "v10")
+    resolved = tmp_path / "resolved"
+    resolved.write_text("".join(f"{k}={v}\n" for k, v in [*rendered.items(), *pinned.items()]), encoding="utf-8")
+    run = json.loads(freeze_job(resolved, tmp_path / "job.json").read_text(encoding="utf-8"))
+    images = run["config"]["images"]["edf"]
+    assert (images["inference"], images["judge"], images["amd"]) == (
+        pinned["INFERENCE_CE_ENV"],
+        pinned["JUDGE_CE_ENV"],
+        pinned["AMD_CE_ENV"],
     )

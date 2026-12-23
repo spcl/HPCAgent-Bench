@@ -6,7 +6,10 @@ stable ids, exported with exclusion reasons, and carried through a reconciled mi
 import contextlib
 import json
 import pathlib
+import re
 import sqlite3
+from collections.abc import Mapping
+from types import MappingProxyType
 
 import pandas as pd
 import pytest
@@ -172,8 +175,13 @@ def test_persisting_a_plan_twice_is_a_no_op_and_another_plan_under_the_same_ids_
         assignments.persist(db, plan(budget_id="raised-cap"))
 
 
-def run_file(tmp_path: pathlib.Path, tasks: str = "gemm\natax\n", **plan_over: object) -> pathlib.Path:
-    """An experiment file running ``tasks`` that names the plan file."""
+def run_file(
+    tmp_path: pathlib.Path,
+    tasks: str = "gemm\natax\n",
+    run_over: Mapping[str, object] = MappingProxyType({}),
+    **plan_over: object,
+) -> pathlib.Path:
+    """An experiment file running ``tasks`` that names the plan file; ``run_over`` changes its ``run`` block."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "kernels.txt").write_text(tasks, encoding="utf-8")
     (tmp_path / "plan.yaml").write_text(yaml.safe_dump(PLAN | plan_over), encoding="utf-8")
@@ -182,9 +190,11 @@ def run_file(tmp_path: pathlib.Path, tasks: str = "gemm\natax\n", **plan_over: o
             "base": "experiment",
             "kernels": {"file": "kernels.txt"},
             "models": ["qwen38"],
+            "packets": ["icml-preview-on", "icml-preview-off"],
             "repeat": 1,
             "assignments": "plan.yaml",
         }
+        | dict(run_over)
     }
     path = tmp_path / "run.yaml"
     path.write_text(yaml.safe_dump(run), encoding="utf-8")
@@ -202,6 +212,27 @@ def test_a_run_file_plan_is_persisted_into_the_run_dir_and_one_it_would_not_laun
         assignments.persist_run(run_file(tmp_path / "narrow", tasks="gemm\n"), tmp_path / "other")
     with pytest.raises(assignments.PlanError, match="repeats 2"):
         assignments.persist_run(run_file(tmp_path / "twice", repeats=2), tmp_path / "other")
+
+
+@pytest.mark.parametrize(
+    ("tasks", "run_over", "why"),
+    [
+        ("gemm\natax\nbicg\n", {}, "task 'bicg' is in the run"),
+        ("gemm\natax\n", {"models": ["qwen38", "oss120b"]}, "model 'oss120b' is in the run"),
+        ("gemm\natax\n", {"harnesses": ["claude", "miniswe"]}, "harness 'miniswe' is in the run"),
+        ("gemm\natax\n", {"packets": ["icml-preview-on"]}, "crosses 1 setups, the plan has 2"),
+        ("gemm\natax\n", {"temperatures": ["default", "0.2"]}, "crosses 4 setups, the plan has 2"),
+        ("gemm\natax\n", {"repeat": None}, "run.repeat None"),
+    ],
+    ids=["kernel", "model", "harness", "missing-arm", "temperature", "unstated-repeat"],
+)
+def test_a_run_that_launches_other_than_its_plan_is_refused(
+    tmp_path: pathlib.Path, tasks: str, run_over: Mapping[str, object], why: str
+) -> None:
+    """Sessions of an unplanned setup or kernel would spend budget with no assignment to count them under."""
+    with pytest.raises(assignments.PlanError, match=re.escape(why)):
+        assignments.persist_run(run_file(tmp_path, tasks, run_over), tmp_path / "run")
+    assert not (tmp_path / "run").exists(), "refused before anything is written"
 
 
 @pytest.mark.parametrize(
