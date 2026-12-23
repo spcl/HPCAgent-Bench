@@ -126,6 +126,10 @@ def watch(env: Mapping[str, str], run_dir: pathlib.Path, job: str, timeout: floa
             subprocess.run(["scancel", job], check=False)
             return 1
         time.sleep(POLL_SECONDS)
+    print(
+        f"kv-guard: WARNING: the server logs stated no KV pool within {timeout:.0f} s: the floor was not checked",
+        flush=True,
+    )
     return 0
 
 

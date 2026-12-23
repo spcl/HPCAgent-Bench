@@ -59,7 +59,6 @@ class Judge(http.server.BaseHTTPRequestHandler):
         health = RouterHealthAnswer(
             status="ok",
             judge_rank=JUDGE_RANK,
-            vllm_base_url="",
             implemented=[],
             proxied=[],
         )

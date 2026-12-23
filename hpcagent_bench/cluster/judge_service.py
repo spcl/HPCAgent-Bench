@@ -436,7 +436,6 @@ def health() -> Response:
         RouterHealthAnswer(
             status="ok",
             judge_rank=int(os.environ.get("JUDGE_RANK", "0")),
-            vllm_base_url=os.environ.get("WEBSEARCH_LLM_BASE_URL", ""),
             implemented=list(IMPLEMENTED),
             proxied=relayed_routes(),
         ).to_json()
