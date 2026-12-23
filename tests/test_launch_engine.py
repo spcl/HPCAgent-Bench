@@ -5,6 +5,7 @@
 import copy
 import pathlib
 
+import pydantic
 import pytest
 
 from hpcagent_bench import config
@@ -50,6 +51,19 @@ def ranks(nodes: int, **inference: object) -> list[dict[str, str]]:
     plan = engine.step_plan(settings(**inference), serving(nodes))
     assert [command.rank for command in plan.ranks] == list(range(nodes))
     return [options(command.argv) for command in plan.ranks]
+
+
+@pytest.mark.parametrize("revision", ["main", "0123abc", "A" * 40])
+def test_a_model_revision_is_a_full_commit(revision: str) -> None:
+    """A branch moves, so a study that names one names no weights."""
+    with pytest.raises(pydantic.ValidationError, match="no full 40-digit lowercase commit hash"):
+        settings(model_revision=revision)
+
+
+@pytest.mark.parametrize("source", ["service", "endpoint", "pool", "none"])
+def test_a_revision_is_refused_where_no_engine_of_ours_loads_it(source: str) -> None:
+    with pytest.raises(pydantic.ValidationError, match=f"inference.source={source} loads none"):
+        settings(model_revision="a" * 40, source=source)
 
 
 @pytest.mark.parametrize("name", ["sglang", "vllm"])

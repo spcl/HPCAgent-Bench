@@ -66,6 +66,8 @@ class StepPlan(Frozen):
     #: Tuned fused_moe configs of an image that bakes none.
     moe_configs: pathlib.Path
     model_repo: StrictStr
+    #: The commit of ``model_repo`` to load, "" for the hub's current one.
+    model_revision: StrictStr
     temperature: StrictFloat | None
     #: None: the engine writes the shared caches directly.
     jit_layer: JitLayer | None

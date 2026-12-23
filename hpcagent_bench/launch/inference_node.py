@@ -165,34 +165,47 @@ def short_shards(snapshot: pathlib.Path) -> list[str]:
     return short
 
 
-def fetch_snapshot(repo: str) -> pathlib.Path:
-    """``repo``'s snapshot with every shard whole, downloaded where the cache lacks it."""
+def pinned(repo: str, revision: str) -> str:
+    """``repo@revision``, or ``repo`` alone without a revision."""
+    return f"{repo}@{revision}" if revision else repo
+
+
+def fetch_snapshot(repo: str, revision: str) -> pathlib.Path:
+    """The snapshot of ``repo`` at commit ``revision`` ("": the hub's current one) with every shard whole, downloaded
+    where the cache lacks it."""
     from huggingface_hub import hf_hub_download, snapshot_download
 
+    model, commit = pinned(repo, revision), revision or None
     try:
-        path = snapshot_download(repo_id=repo, max_workers=8)  # checks every file, a complete cache downloads nothing
-    except Exception:  # noqa: BLE001  # whatever the hub client raises offline: the cache as it is
-        path = snapshot_download(repo_id=repo, local_files_only=True)
+        # Checks every file, a complete cache downloads nothing.
+        path = snapshot_download(repo_id=repo, revision=commit, max_workers=8)
+    except Exception as refused:  # noqa: BLE001  # whatever the hub client raises offline: the cache as it is
+        try:
+            path = snapshot_download(repo_id=repo, revision=commit, local_files_only=True)
+        except Exception as missing:
+            raise SystemExit(f"model {model}: no download ({refused}) and not in the cache ({missing})") from missing
     snapshot = pathlib.Path(path)
+    if revision and snapshot.name != revision:  # the hub cache names a snapshot's folder by its commit
+        raise SystemExit(f"model {model}: the hub client returned another commit's snapshot, {snapshot}")
     deadline = time.monotonic() + SHARD_WAIT_S
     while (short := short_shards(snapshot)) and time.monotonic() < deadline:
         time.sleep(SHARD_POLL_S)
     for name in short:  # still short after the wait: fetch those shards again, once
-        hf_hub_download(repo_id=repo, filename=name, force_download=True)
+        hf_hub_download(repo_id=repo, revision=commit, filename=name, force_download=True)
     if short := short_shards(snapshot):
-        raise SystemExit(f"model {repo}: shards still incomplete after a forced download: {', '.join(short)}")
+        raise SystemExit(f"model {model}: shards still incomplete after a forced download: {', '.join(short)}")
     return snapshot
 
 
-def resolve_snapshot(repo: str, rank: int, step: str) -> pathlib.Path:
-    """The local snapshot of ``repo``: with a bare repo id the engine keeps asking the hub during startup. Rank 0
-    fetches and writes a marker the others wait for, since concurrent downloads into the shared cache let a node load
-    a shard another was still writing. HF_HOME is set before this imports the hub client, which reads it once."""
+def resolve_snapshot(repo: str, revision: str, rank: int, step: str) -> pathlib.Path:
+    """The local snapshot of ``repo`` at ``revision``: with a bare repo id the engine asks the hub during startup.
+    Rank 0 fetches and writes a marker the others wait for, since concurrent downloads into the shared cache let a node
+    load a shard another was still writing. HF_HOME is set before this imports the hub client, which reads it once."""
     from huggingface_hub import constants
 
-    marker = pathlib.Path(constants.HF_HUB_CACHE) / f".hb-ready-{repo.replace('/', '--')}-{step}"
+    marker = pathlib.Path(constants.HF_HUB_CACHE) / f".hb-ready-{pinned(repo, revision).replace('/', '--')}-{step}"
     if rank == 0:
-        snapshot = fetch_snapshot(repo)
+        snapshot = fetch_snapshot(repo, revision)
         marker.write_text(str(snapshot))
         return snapshot
     while not marker.is_file() or not marker.read_text():
@@ -378,9 +391,9 @@ def serve(plan_path: pathlib.Path) -> None:
     # The process's own environment, which the exec hands over: huggingface_hub reads HF_HOME at import.
     prepare_env(plan, os.environ)
     step = f"{os.environ.get('SLURM_JOB_ID', 'local')}.{os.environ.get('SLURM_STEP_ID', os.getpid())}"
-    model = resolve_snapshot(plan.model_repo, rank, step)
+    model = resolve_snapshot(plan.model_repo, plan.model_revision, rank, step)
     if not model.is_dir():
-        raise SystemExit(f"model {plan.model_repo}: no snapshot at {model}")
+        raise SystemExit(f"model {pinned(plan.model_repo, plan.model_revision)}: no snapshot at {model}")
     if plan.temperature is not None:
         model = temperature_overlay(model, plan.temperature, scratch() / f"hb-sampling-{plan.run_id}-{rank}")
     layers = layer_dirs(plan, rank)

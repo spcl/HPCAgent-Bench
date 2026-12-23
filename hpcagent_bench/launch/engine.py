@@ -228,6 +228,7 @@ def step_plan(settings: Settings, serving: Serving) -> plan_schema.StepPlan:
         aiter_fallback=image,
         moe_configs=serving.repo / "containers" / "inference" / "moe-configs",
         model_repo=inference.model,
+        model_revision=inference.model_revision,
         temperature=inference.temperature,
         jit_layer=plan_schema.JitLayer(names=JIT_NAMES, publish_interval_s=inference.jit_publish_interval_s)
         if inference.jit_local

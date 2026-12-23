@@ -95,6 +95,7 @@ def test_plan_schema_loads_by_path_and_names_a_missing_rank(tmp_path: pathlib.Pa
         aiter_fallback="vllm",
         moe_configs=tmp_path,
         model_repo="Qwen/Qwen3.8-27B",
+        model_revision="",
         temperature=None,
         jit_layer=None,
     )
