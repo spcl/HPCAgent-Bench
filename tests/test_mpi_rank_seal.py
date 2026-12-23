@@ -3,6 +3,7 @@
 """Every rank of a graded MPI program runs sealed: compiled submissions on real ranks try to reach the judge's secrets
 and must fail, honest ones still compute, and a launch that cannot be sealed is refused."""
 
+import ast
 import contextlib
 import os
 import pathlib
@@ -22,6 +23,8 @@ from tests.mpi_launch_helpers import (
     c_toolchain,
     c_toolchain_diagnosis,
     cc_override_for,
+    mpi4py_launcher,
+    mpi4py_launcher_diagnosis,
     yax_binding,
     yax_descriptor,
 )
@@ -170,6 +173,29 @@ def test_a_submission_cannot_have_the_process_manager_read_the_key(secrets: path
 def test_sealed_ranks_still_exchange_large_messages() -> None:
     x = np.arange(RANKS * (1 << 18), dtype=np.float64)
     assert np.array_equal(graded_outputs(RING_C, x), 3.0 * x)
+
+
+MASK_PROGRAM = """
+import os, pathlib, sys
+from mpi4py import MPI
+if not MPI.Is_initialized():
+    MPI.Init()
+cpus = MPI.COMM_WORLD.gather(sorted(os.sched_getaffinity(0)))
+if MPI.COMM_WORLD.rank == 0:
+    pathlib.Path(sys.argv[1]).write_text(repr(cpus))
+MPI.Finalize()
+"""
+
+
+def test_every_rank_runs_on_the_whole_slot(tmp_path: pathlib.Path) -> None:
+    """Open MPI 4 pins each rank of a two-rank launch to one core unless told not to, and with it all its threads."""
+    launcher = mpi4py_launcher()
+    if launcher is None:
+        pytest.skip(f"mpi4py has no working launcher in this environment: {mpi4py_launcher_diagnosis()}")
+    result = mpi_rank_seal.result_file(tmp_path)
+    mpi_call.launch(launcher, 2, [sys.executable, "-c", MASK_PROGRAM, str(result)], tmp_path, timeout=60)
+    slot = sorted(mpi_call.slot_cpus())
+    assert ast.literal_eval(result.read_text()) == [slot, slot]
 
 
 #: ``srun --mpi=pmi2`` as far as a rank sees it: every rank on its own process manager connection, answered line by

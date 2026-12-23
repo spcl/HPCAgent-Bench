@@ -50,7 +50,8 @@ __all__ = [
     "ERROR_SCAN_BYTES",
     "HWLOC_NO_GPU_PLUGINS",
     "LAUNCH_NAMESPACES",
-    "OVERSUBSCRIBE_FLAG",
+    "OPEN_MPI_FLAGS",
+    "OPEN_MPI_LAUNCHERS",
     "RANK_SEAL_MODULE",
     "REMOTE_LAUNCHERS",
     "SHARD_DRIVER_MODULE",
@@ -72,7 +73,7 @@ __all__ = [
     "run",
     "run_sharded",
     "sealed_launch",
-    "with_oversubscribe",
+    "with_shared_slot",
 ]
 
 #: What every mpi4py rank process runs: it loads mpi4py before the driver module (see its docstring).
@@ -100,12 +101,11 @@ TIMED_BUDGET_FRACTION = 0.75
 #: hwloc GPU plugins (opencl/levelzero/gl) can hang MPICH's hydra topology probe in MPI_Init; skip them.
 HWLOC_NO_GPU_PLUGINS = "-opencl,-levelzero,-gl"
 
-#: MPI launcher program (argv[0] basename) -> flag to run more ranks than the host has cores (OpenMPI only).
-OVERSUBSCRIBE_FLAG = {
-    "mpirun": "--oversubscribe",
-    "mpirun.openmpi": "--oversubscribe",
-    "orterun": "--oversubscribe",
-}
+#: Open MPI's launchers (argv[0] basename).
+OPEN_MPI_LAUNCHERS = frozenset({"mpirun", "mpirun.openmpi", "orterun"})
+#: What they need to run ranks as Hydra does: more ranks than cores, and every rank on the whole slot. Left alone, Open
+#: MPI pins each rank to one core, with all its threads.
+OPEN_MPI_FLAGS = (("--oversubscribe",), ("--bind-to", "none"))
 
 
 #: Launchers that place and bind ranks themselves (on other nodes too): a launch through them is left as configured.
@@ -147,15 +147,12 @@ class SubmissionCrash(RuntimeError):
     """
 
 
-def with_oversubscribe(launcher: Sequence[str]) -> list[str]:
-    """launcher with an oversubscription flag inserted for its MPI family; idempotent, no-op elsewhere."""
+def with_shared_slot(launcher: Sequence[str]) -> list[str]:
+    """``launcher`` with the :data:`OPEN_MPI_FLAGS` it does not name itself, where it is one of Open MPI's."""
     argv = list(launcher)
-    if not argv:
+    if not argv or pathlib.PurePath(argv[0]).name not in OPEN_MPI_LAUNCHERS:
         return argv
-    flag = OVERSUBSCRIBE_FLAG.get(pathlib.PurePath(argv[0]).name)
-    if flag and flag not in argv:
-        argv.insert(1, flag)
-    return argv
+    return [argv[0], *(word for flag in OPEN_MPI_FLAGS if flag[0] not in argv for word in flag), *argv[1:]]
 
 
 class MpiRun(NamedTuple):
@@ -428,8 +425,7 @@ def launch(
         raise LaunchInfraFault(f"the MPI launch cannot be sealed: {refused}")
     if sealed:
         program = [sys.executable, "-m", RANK_SEAL_MODULE, str(folder), *program]
-    # oversubscribe so R ranks launch on a host with fewer cores; a no-op for MPICH Hydra and srun
-    cmd = [*with_oversubscribe(launcher), str(ranks), *program]
+    cmd = [*with_shared_slot(launcher), str(ranks), *program]
 
     # materialise the launch env so the hwloc floor is present even with no `env` passed
     launch_env = {k: v for k, v in config.environment().items() if not k.startswith(STALE_RANK_PREFIXES)}

@@ -562,6 +562,36 @@ def test_a_replicated_input_arrives_whole_on_every_rank() -> None:
         assert list(tensors["A"].shape) == [PARAMS["M"], PARAMS["N"]]
 
 
+class StubComm:
+    """Rank 0 of ``size`` ranks, ``here`` of them on its node."""
+
+    rank = 0
+
+    def __init__(self, size: int, here: int) -> None:
+        self.size, self.here = size, here
+
+    def Split_type(self, kind: int) -> "StubComm":  # noqa: N802 -- mpi4py's name
+        return StubComm(self.here, self.here)
+
+    def bcast(self, value: object, root: int) -> object:
+        return value
+
+
+@pytest.mark.parametrize(("size", "here", "host"), [(2, 2, "127.0.0.1"), (4, 2, "unlisted-node")])
+def test_ranks_of_one_node_meet_without_looking_its_name_up(
+    monkeypatch: pytest.MonkeyPatch, size: int, here: int, host: str
+) -> None:
+    """A sealed rank has no resolver: on a node whose name /etc/hosts lacks, torch waited 300 s for its store."""
+    pytest.importorskip("mpi4py")
+    torch = pytest.importorskip("torch")
+    joined: dict[str, object] = {}
+    dist = ModuleType("dist")
+    monkeypatch.setattr(dist, "init_process_group", lambda **options: joined.update(options), raising=False)
+    monkeypatch.setattr(mpi_shard_driver.socket, "gethostname", lambda: "unlisted-node")
+    mpi_shard_driver.init_torch_distributed(dist, StubComm(size, here), torch.device("cpu"))
+    assert str(joined["init_method"]).startswith(f"tcp://{host}:"), joined
+
+
 def test_two_ranks_on_one_gpu_abort_the_launch() -> None:
     mpi_shard_driver.check_gpu_binding([("n1", 0), ("n1", 1), ("n2", 0), ("n2", 1)])
     with pytest.raises(RuntimeError, match="ranks 0 and 2 share GPU 0 on n1"):

@@ -861,12 +861,19 @@ def check_gpu_binding(placements: Sequence[tuple[str, int]]) -> None:
 
 
 def init_torch_distributed(dist: ModuleType, comm: "MPI.Intracomm", device: "torch.device") -> None:
-    """torch.distributed over the SAME ranks (nccl = RCCL on cuda, gloo on cpu), rendezvous from MPI rank 0."""
+    """torch.distributed over the SAME ranks (nccl = RCCL on cuda, gloo on cpu), rendezvous from MPI rank 0.
+
+    On one node over loopback: a sealed rank sees no resolver (it lives under ``/run``), so a node whose name is not in
+    ``/etc/hosts`` cannot look itself up, and torch waits out its 300 s store timeout.
+    """
+    from mpi4py import MPI
+
+    one_node = comm.Split_type(MPI.COMM_TYPE_SHARED).size == comm.size
     if comm.rank == 0:
         with socket.socket() as probe:
             probe.bind(("", 0))
             port = probe.getsockname()[1]
-        addr = (socket.gethostname(), port)
+        addr = ("127.0.0.1" if one_node else socket.gethostname(), port)
     else:
         addr = None
     host, port = comm.bcast(addr, root=0)

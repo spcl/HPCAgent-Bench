@@ -191,13 +191,13 @@ def test_mpi_wrapper_flags_missing_wrapper_is_empty() -> None:
     assert mpi_wrapper_flags("definitely-not-a-real-compiler-xyz") == ([], [])
 
 
-# with_oversubscribe: family-aware, idempotent launcher rewrite (pure, no launch)
+# with_shared_slot: the launcher rewrite for Open MPI (pure, no launch)
 def test_the_default_launcher_starts_every_rank_on_this_node() -> None:
     """Inside a Slurm step plain Hydra bootstraps through ``srun`` and fails; ``-launcher fork`` keeps the ranks on
     this node, and ``-hosts localhost`` keeps Hydra off the job's node list."""
     launcher = config.get("mpi.launcher")
     assert list(launcher) == ["mpiexec.mpich", "-launcher", "fork", "-hosts", "localhost", "-n"]
-    assert mpi_call.with_oversubscribe(list(launcher)) == list(launcher)
+    assert mpi_call.with_shared_slot(list(launcher)) == list(launcher)
 
 
 @pytest.mark.parametrize(
@@ -206,20 +206,19 @@ def test_the_default_launcher_starts_every_rank_on_this_node() -> None:
         # Hydra oversubscribes by default and rejects --oversubscribe (OpenMPI-only), so it stays untouched.
         (["mpiexec.mpich", "-n"], ["mpiexec.mpich", "-n"]),
         (["mpiexec", "-n"], ["mpiexec", "-n"]),
-        # OpenMPI's mpirun REFUSES to oversubscribe without the flag; it goes before the -n tail.
-        (["mpirun", "-n"], ["mpirun", "--oversubscribe", "-n"]),
-        (["mpirun.openmpi", "-n"], ["mpirun.openmpi", "--oversubscribe", "-n"]),
-        (["mpirun", "--oversubscribe", "-n"], ["mpirun", "--oversubscribe", "-n"]),  # idempotent
+        # OpenMPI's mpirun refuses to oversubscribe and pins each rank to one core unless told; before the -n tail.
+        (["mpirun", "-n"], ["mpirun", "--oversubscribe", "--bind-to", "none", "-n"]),
+        (["mpirun.openmpi", "-n"], ["mpirun.openmpi", "--oversubscribe", "--bind-to", "none", "-n"]),
+        # A site's own choice stays, and only the missing flag is added.
+        (["mpirun", "--bind-to", "l3cache", "-n"], ["mpirun", "--oversubscribe", "--bind-to", "l3cache", "-n"]),
         # srun oversubscription is a site allocation concern (--overcommit), not this runner's job.
         (["srun", "--mpi=pmi2", "-n"], ["srun", "--mpi=pmi2", "-n"]),
         ([], []),
     ],
-    ids=["mpich-hydra", "mpiexec", "openmpi-mpirun", "openmpi-mpirun-openmpi", "already-flagged", "srun", "empty"],
+    ids=["mpich-hydra", "mpiexec", "openmpi-mpirun", "openmpi-mpirun-openmpi", "own-binding", "srun", "empty"],
 )
-def test_oversubscribe_is_added_only_for_the_openmpi_family_and_only_once(
-    launcher: list[str], rewritten: list[str]
-) -> None:
-    assert mpi_call.with_oversubscribe(launcher) == rewritten
+def test_only_an_openmpi_launcher_gets_the_flags_it_does_not_name(launcher: list[str], rewritten: list[str]) -> None:
+    assert mpi_call.with_shared_slot(launcher) == rewritten
 
 
 # Sandbox.build_mpi: delivery handling
