@@ -174,12 +174,11 @@ their suffix-free output-stem contracts. Paths are `pathlib.Path`, closed choice
 ```python
 import pathlib
 from hpcagent_bench.stats.commands import efficacy, kernel_runs, kernel_speedups, scaling
-from hpcagent_bench.stats.figures import marks
 
 obs = pathlib.Path("data/llr40.csv")
 efficacy_pdfs = efficacy.plot(efficacy.Options(
     observations=[obs], pairs_csv=pathlib.Path("data/skills_pairs.csv"), intervention="lang-skills",
-    mode=marks.Mode.RELATIVE, out=pathlib.Path("figures/skills-relative.pdf")))
+    out=pathlib.Path("figures/skills-relative.pdf")))
 speedup_pdfs = kernel_speedups.plot(kernel_speedups.Options(
     observations=obs, experiment="llr40", language="hip", tag_file=pathlib.Path("tags/llr40.yaml"),
     include_incomplete=True, out=pathlib.Path("figures/llr40-hip.pdf")))

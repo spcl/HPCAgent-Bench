@@ -6,7 +6,6 @@ import ast
 import copy
 import functools
 import math
-import re
 from collections.abc import Iterable, Sequence
 
 from hpcagent_bench.translators.numpyto_common import dtypes
@@ -39,7 +38,6 @@ __all__ = [
     "DTYPE_TO_DACE",
     "EXPLICIT_HELPER_DTYPES",
     "EXTENT_CACHE_SIZE",
-    "FLOAT_LITERAL_RE",
     "FRAMEWORK_DTYPE_TO_DACE",
     "KIND_DACE_DTYPE",
     "LITERAL_MATH",
@@ -71,9 +69,6 @@ __all__ = [
     "is_shape_subscript",
     "is_symbol_expr",
 ]
-
-#: A decimal point or an exponent -- what makes a shape token a float rather than an extent.
-FLOAT_LITERAL_RE = re.compile(r"\d*\.\d|\d[eE][-+]?\d")
 
 
 class ShapeToSymbol(ast.NodeTransformer):

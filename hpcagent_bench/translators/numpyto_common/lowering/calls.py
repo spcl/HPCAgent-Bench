@@ -11,7 +11,6 @@ from hpcagent_bench.translators.numpyto_common.emit_helpers.numpy_names import i
 from hpcagent_bench.translators.numpyto_common.statement_desugar import bind, element_read, indexed_loop, pair_names
 
 __all__ = [
-    "FFT_FNS",
     "NP_FUNC_ALIASES",
     "AstypeRewriter",
     "ConditionalNoneAllocRewriter",
@@ -133,9 +132,6 @@ class ReshapeMethodRewriter(ast.NodeTransformer):
             ),
             node,
         )
-
-
-FFT_FNS = {"fftn": (False, True), "ifftn": (True, True), "fft": (False, False), "ifft": (True, False)}
 
 
 #: numpy free-function aliases that are exact synonyms of already-lowered names

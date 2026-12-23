@@ -20,7 +20,7 @@ from collections.abc import Iterator, Mapping, Sequence
 import pydantic
 
 from hpcagent_bench import experiments, run_layout
-from hpcagent_bench.harness import results_db, results_schema
+from hpcagent_bench.harness import results_schema
 from hpcagent_bench.results import data_guard, inventory
 from hpcagent_bench.support.ordered import OrderedSet
 from hpcagent_bench.support.zst import zst_tar
@@ -31,12 +31,10 @@ __all__ = [
     "SEARCH_DEPTH",
     "SKIPPED_DIRS",
     "TABLES",
-    "UID_ENV",
     "UNKNOWN_UID",
     "ArchivedRun",
     "RunRecord",
     "adopt",
-    "current_uid",
     "ensure",
     "fill_rows",
     "index_archive",
@@ -50,8 +48,6 @@ __all__ = [
 
 #: ``run_uid`` default for unknown/pre-40 rows.
 UNKNOWN_UID = results_schema.UNKNOWN_RUN_UID
-#: Env var of the current run's uid.
-UID_ENV = results_schema.RUN_UID_ENV
 #: Extra search folders (os.pathsep) before SCRATCH/HOME.
 ROOTS_ENV = "HPCAGENT_BENCH_RUN_ROOTS"
 #: Tables carrying ``run_uid``.
@@ -148,11 +144,6 @@ def ensure(run_dir: pathlib.Path, environ: Mapping[str, str] = os.environ, *, ad
         record = new_record(run_dir, environ, adopted=adopted)
         write(run_dir, record)
     return record
-
-
-def current_uid(environ: Mapping[str, str] = os.environ) -> str:
-    """Current run's uid, or :data:`UNKNOWN_UID`."""
-    return results_db.run_uid(environ)
 
 
 def search_roots(environ: Mapping[str, str] = os.environ) -> list[pathlib.Path]:

@@ -40,7 +40,6 @@ __all__ = [
     "node_load_problems",
     "read_events",
     "read_events_with_problems",
-    "read_state",
     "read_state_with_problems",
     "report",
     "stuck_problems",
@@ -148,11 +147,6 @@ def read_state_with_problems(log_dir: pathlib.Path) -> tuple[State, list[Problem
         queued.extend(name for name in state.queued if name not in queued)
         running.extend(entry for entry in state.running if entry not in running)
     return State(max((state.t for state in states), default=0.0), tuple(free), tuple(queued), tuple(running)), problems
-
-
-def read_state(log_dir: pathlib.Path) -> State:
-    """``log_dir``'s state.json; an empty state without one or with a corrupt record."""
-    return read_state_with_problems(log_dir)[0]
 
 
 def stamp(text: str) -> float:

@@ -205,11 +205,6 @@ def proxied(api: Api, key_env: str) -> bool:
     return claude and (api is Api.OPENAI or len(slots) > 1)
 
 
-#: The prefix of the variables the proxies read their keys from (``LITELLM_*`` reaches the agent node's container,
-#: and the agent driver withholds this prefix from every worker).
-PROXY_KEY_PREFIX = "LITELLM_UPSTREAM_KEY_"
-
-
 #: ``LITELLM_PORT`` when unset (run_cluster.sh's default).
 DEFAULT_PROXY_PORT = 4000
 

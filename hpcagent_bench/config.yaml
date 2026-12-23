@@ -1046,7 +1046,6 @@ plotting:
     minor_rule: "#e8e8ea"      # #RRGGBB. Minor grid, lighter than rule.
   defaults:
     body: violin               # point | box | violin. How a distribution is drawn when a builder asks for the default.
-    comparison: relative       # absolute | relative. Whether ratios are to a baseline or raw values.
     efficacy: print            # author | print. Type tier of the efficacy figure.
     kernel_runs: print         # author | print. Type tier of the kernel-runs figure.
     kernel_speedups: print     # author | print. Type tier of the kernel-speedups figure.

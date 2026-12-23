@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The one primitive that draws a point estimate with its interval, and the forms it can take.
 
-The three old mark enums are gone: a body is :class:`hpcagent_bench.stats.distribution.Body` and a comparison
-is :class:`hpcagent_bench.stats.distribution.ComparisonMode`. A body never changes what it draws silently.
+A body is :class:`hpcagent_bench.stats.distribution.Body` and a comparison is
+:class:`hpcagent_bench.stats.distribution.ComparisonMode`. A body never changes what it draws silently.
 """
 
 import math

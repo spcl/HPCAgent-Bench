@@ -6,13 +6,11 @@ Rules 4, 5, 7 and 12 of Hoefler and Belli, "Scientific Benchmarking of Parallel 
 SC15 (see :data:`RULE_TEXT`). A check raises :class:`RuleViolation` at the point the figure is built.
 """
 
-import math
 from collections.abc import Sequence
 
-import numpy as np
 import pandas as pd  # pyright: ignore[reportMissingTypeStubs] -- pandas ships none
 
-from hpcagent_bench.stats import summary, theme
+from hpcagent_bench.stats import summary
 
 __all__ = [
     "CITATION",
@@ -21,11 +19,7 @@ __all__ = [
     "RuleViolation",
     "require_columns",
     "require_costs",
-    "require_finite",
-    "require_identity",
     "require_interval",
-    "require_min_repetitions",
-    "require_run_counts",
     "require_values",
 ]
 
@@ -82,50 +76,6 @@ def require_values(series: pd.Series, values: Sequence[object], where: str) -> p
     return series
 
 
-def require_run_counts(
-    frame: pd.DataFrame, column: str = "runs", groups: Sequence[str] = ("setup", "kernel")
-) -> pd.DataFrame:
-    """Refuse non-positive run counts and groups whose two sides ran a different number of times."""
-    require_columns(frame, [*groups, column], "run counts")
-    bad = frame.loc[~pd.to_numeric(frame[column], errors="coerce").gt(0), [*groups, column]]
-    if not bad.empty:
-        raise FigureInputError(f"non-positive or non-numeric {column!r} on rows {bad.head(5).to_dict('records')}")
-    counts = frame.groupby(list(groups), dropna=False)[column].nunique()
-    uneven = counts.loc[counts > 1]
-    if not uneven.empty:
-        raise FigureInputError(f"groups with more than one {column!r} value: {list(uneven.index)[:5]}")
-    return frame
-
-
-def require_min_repetitions(
-    frame: pd.DataFrame, column: str = "runs", groups: Sequence[str] = ("setup", "kernel")
-) -> pd.DataFrame:
-    """Refuse a cell below ``statistics.min_repetitions`` runs: an interval over fewer is not reportable."""
-    require_columns(frame, [*groups, column], "repetitions")
-    floor = theme.min_repetitions()
-    short = frame.loc[pd.to_numeric(frame[column], errors="coerce") < floor, [*groups, column]]
-    if not short.empty:
-        raise FigureInputError(
-            f"cell(s) below statistics.min_repetitions {floor} on {column!r}: {short.head(5).to_dict('records')}"
-        )
-    return frame
-
-
-def require_finite(series: pd.Series, where: str) -> pd.Series:
-    """Refuse NaN and infinities, naming the column and the offending row labels."""
-    values = pd.to_numeric(series, errors="coerce")
-    bad = series.index[~np.isfinite(values.to_numpy(dtype=float, na_value=math.nan))]
-    if len(bad):
-        raise FigureInputError(f"{where} holds non-finite values on rows {list(bad)[:5]}")
-    return series
-
-
-def require_identity(actual: object, expected: object, where: str) -> None:
-    """Refuse two identities that should match (a sidecar card versus the configured one), naming both."""
-    if actual != expected:
-        raise FigureInputError(f"{where}: got {actual!r}, expected {expected!r}")
-
-
 def require_costs(table: pd.DataFrame, ratio: str, costs: Sequence[str]) -> pd.DataFrame:
     """Rule 4: a table carrying a ratio column must also carry the costs the ratio was taken over."""
     if ratio not in table.columns:
@@ -159,10 +109,10 @@ def require_interval(
         usable &= ~(table[count] < summary.MIN_INTERVAL_SAMPLES)
     if not usable.to_numpy().any():
         return table
-    bare = table.index[usable & (table[low].isna() | table[high].isna())]
-    if len(bare) == len(table.index[usable]):
+    bare = table.index[(usable & (table[low].isna() | table[high].isna())).to_numpy()]
+    if len(bare) == int(usable.to_numpy().sum()):
         raise RuleViolation(5, f"every plotted point in {point!r} has an empty interval in {low!r}/{high!r}")
-    inverted = table.index[usable & table[low].notna() & table[high].notna() & (table[low] > table[high])]
+    inverted = table.index[(usable & table[low].notna() & table[high].notna() & (table[low] > table[high])).to_numpy()]
     if len(inverted):
         raise RuleViolation(5, f"interval ends are the wrong way round on rows {list(inverted)[:5]}")
     return table

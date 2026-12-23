@@ -970,7 +970,7 @@ def test_event_values_are_json_escaped(tmp_path: pathlib.Path) -> None:
     assert done.returncode == 0, done.stderr
     events = fused_health.read_events(tmp_path / "logs")
     assert any(event.get("name") == name for event in events), events
-    state = fused_health.read_state(tmp_path / "logs")
+    state = fused_health.read_state_with_problems(tmp_path / "logs")[0]
     assert state.queued == () and state.running == ()
 
 

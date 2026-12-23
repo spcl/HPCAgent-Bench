@@ -6,7 +6,7 @@ the driver's budget watcher reads. The events are :class:`hpcagent_agent.stream_
 
 import itertools
 import pathlib
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 
 from hpcagent_agent.stream_models import INPUT_FIELDS, ClaudeEvent, Usage, claude_event
 
@@ -19,7 +19,6 @@ __all__ = [
     "OPEN_MESSAGE_KEY",
     "RESUME_SUBTYPE",
     "USAGE_EVENT_MARKERS",
-    "USAGE_FIELDS",
     "USAGE_JSONL_SOURCE",
     "USAGE_NAME",
     "accumulate_output_tokens",
@@ -42,7 +41,6 @@ __all__ = [
     "track_open_message",
     "transcripts",
     "usage_event",
-    "usage_total",
 ]
 
 
@@ -50,19 +48,9 @@ __all__ = [
 #: ``{"input", "cached_input", "output", "reasoning"}``.
 USAGE_NAME = "usage.jsonl"
 
-#: Every ``message.usage`` field one claude turn is billed for: the three input fields plus output (which
-#: includes reasoning on both engines). Must stay identical to ``http_json.USAGE_FIELDS``; a test asserts it.
-USAGE_FIELDS = (*INPUT_FIELDS, "output_tokens")
-
 
 def transcripts(run_dir: pathlib.Path) -> Iterator[pathlib.Path]:
     yield from sorted([*run_dir.glob("agents/*/*/claude.log"), *run_dir.glob(f"agents/*/*/{USAGE_NAME}")])
-
-
-def usage_total(usage: Mapping[str, object]) -> int | None:
-    """One claude turn's billed tokens (every field of :data:`USAGE_FIELDS`), or None when the block carries
-    none of them (a line to ignore, not a zero-cost turn)."""
-    return Usage.model_validate(usage).total()
 
 
 def delta_block(event: ClaudeEvent) -> Usage | None:

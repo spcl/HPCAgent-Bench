@@ -401,8 +401,8 @@ def test_is_usage_transcript_recognizes_a_renamed_crashed_attempt(
 def test_the_container_tool_and_the_analysis_agree_on_a_calls_prompt(
     token_cost: ModuleType, tmp_path: pathlib.Path
 ) -> None:
-    """Two copies of one rule, in two files that cannot import each other (the deliberate-duplication note on
-    ``USAGE_FIELDS``)."""
+    """Two copies of one rule, in two files that cannot import each other (``UsageLine.prompt`` and
+    ``http_json.usage_jsonl_tokens``)."""
     http_json = load_http_json()
     cases = (
         {"input": 100, "cached_input": 900, "output": 50, "reasoning": 0},
@@ -413,7 +413,7 @@ def test_the_container_tool_and_the_analysis_agree_on_a_calls_prompt(
         path = tmp_path / f"case{index}" / "usage.jsonl"
         path.parent.mkdir()
         path.write_text(json.dumps(record) + "\n", encoding="utf-8")
-        offline = token_cost.usage_prompt_tokens(record)
+        offline = token_cost.UsageLine.model_validate(record).prompt()
         container = http_json.usage_jsonl_tokens(str(path)) - record["output"] - record["reasoning"]
         assert offline == container, record
 

@@ -266,7 +266,7 @@ def test_pack_after_0_chains_nothing_after_the_agent_job(tmp_path: pathlib.Path)
 
 
 def test_the_fused_job_runs_every_setup_on_one_allocation_and_packs_its_runs(tmp_path: pathlib.Path) -> None:
-    """scheduler.fused (the default): two setups become two lines of one launch_fused.sbatch job, as wide as both and
+    """The default launch mode, allocation: two setups become two lines of one launch_fused.sbatch job, as wide as both and
     as long as the longer, after the prep jobs; each line waits for its own whole wall clock."""
     for name, nodes in (("a", 1), ("b", 2)):
         (tmp_path / f".env.{name}").write_text(

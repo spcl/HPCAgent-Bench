@@ -181,7 +181,7 @@ def test_the_launcher_records_attempts_notes_and_state(tmp_path: pathlib.Path) -
     assert [p.text.split(":")[0] for p in problems if p.level == "FAIL"] == ["broken"], problems
     ends = {e["name"]: e for e in fused_health.read_events(logs) if e["event"] == "end"}
     assert ends["claim"]["note"] == "claimed" and ends["claim"]["status"] == "1"
-    state = fused_health.read_state(logs)
+    state = fused_health.read_state_with_problems(logs)[0]
     assert state.running == () and state.queued == ()
 
 

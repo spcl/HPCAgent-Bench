@@ -25,7 +25,6 @@ from hpcagent_bench.harness import results_schema
 from hpcagent_bench.harness.study_rows import Name
 from hpcagent_bench.results.assignment_ledger import (
     AssignmentRow,
-    FieldMapEntry,
     Strict,
     extract,
     integer,
@@ -34,7 +33,6 @@ from hpcagent_bench.results.assignment_ledger import (
 )
 
 __all__ = [
-    "OUTCOME_FIELD_MAP",
     "GradeLink",
     "Measurement",
     "OutcomeReason",
@@ -45,32 +43,6 @@ __all__ = [
     "Reference",
     "outcomes",
 ]
-
-#: Every group of exported fields (docs/results_db.md, "Study assignments").
-OUTCOME_FIELD_MAP: tuple[FieldMapEntry, ...] = tuple(
-    FieldMapEntry(
-        logical=logical,
-        source=source,
-        native=native,
-        unit=unit,
-        unknown=unknown,
-        assumption=assumption,
-        introduced="study tables",
-    )
-    for logical, source, native, unit, unknown, assumption in (
-        ("assignment_id", "assignments", "assignment_id", "id", "never missing", "joins the ledger"),
-        ("policy_id", "request", "policies", "name", "never missing", ""),
-        ("choice", "choices", "policy_version, event_id, bundle_id, absence_reason", "id", "None", ""),
-        ("lock_ms", "choices", "lock_ms", "epoch ms", "None without a choice", ""),
-        ("draw_set_id", "draw_sets", "draw_set_id", "id", "None unless exactly one", "final set of (block_id, task)"),
-        ("gate_policy_revision", "request", "gate_policy_revision", "id", "never missing", ""),
-        ("measurements", "replays", "replay_id, request_id, timing_block, decision, reason", "id", "()", "in context"),
-        ("measurements.grade", "grades | episodes", "natural key", "id", "never missing", "stable across merges"),
-        ("measurements.reference", "grades", "baseline, denominator, baseline_ns", "ns", "None = not recorded", ""),
-        ("decision", "replays", "decision", "name", "None = no agreed decision", ""),
-        ("success", "derived", "decision | absence_reason", "bool", "None = unknown, never False", ""),
-    )
-)
 
 
 class OutcomeReason(Coded):

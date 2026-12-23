@@ -88,8 +88,6 @@ def test_reference_lines_and_grid() -> None:
     ax = plt.subplots()[1]
     distribution.unity_line(ax)
     assert ax.lines[-1].get_ydata()[0] == 1.0
-    distribution.baseline_line(ax, 2.0, axis="x")
-    assert ax.lines[-1].get_xdata()[0] == 2.0
     with pytest.raises(ValueError, match="axis 'z'"):
         distribution.unity_line(ax, axis="z")
     distribution.grid(ax, "both")
