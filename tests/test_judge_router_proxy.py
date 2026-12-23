@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import urlparse
 
 import pytest
-from hpcagent_agent import network_policy
+from hpcagent_agent import network_policy, submission_mode
 from hpcagent_agent.tools import registry
 
 from hpcagent_bench import paths
@@ -129,6 +129,8 @@ def service() -> ModuleType:
 
 @pytest.fixture
 def client(service: ModuleType, upstream: str, monkeypatch: pytest.MonkeyPatch) -> Iterator["TestClient"]:
+    """The router in multi-submission mode: what it forwards, not when it stops forwarding."""
+    monkeypatch.setenv(submission_mode.KEY, "multi")
     from fastapi.testclient import TestClient
 
     monkeypatch.setattr(service, "UPSTREAM_URL", upstream)
