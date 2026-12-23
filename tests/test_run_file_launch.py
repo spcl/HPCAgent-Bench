@@ -14,7 +14,7 @@ from hpcagent_agent import run_config as agent_run_config
 from hpcagent_agent.driver import agent_driver, driver_records
 
 from hpcagent_bench import config, fused, paths, run_file
-from hpcagent_bench.cluster import fused_split
+from hpcagent_bench.cluster import env_spec, fused_split
 from tests.conftest import write_run_file
 from tests.problem_facts import problem
 
@@ -226,14 +226,77 @@ def test_the_agent_run_file_holds_every_key_the_agent_side_names() -> None:
     assert keys >= agent_run_config.AGENT_KEYS, sorted(agent_run_config.AGENT_KEYS - keys)
 
 
-def test_an_agent_step_shell_reads_its_keys_and_exports_none(tmp_path: pathlib.Path) -> None:
-    job = write_run_file({"agent.harness": "claude", "record.db_path": str(tmp_path / "judge.db")})
-    agent = run_file.write_agent_run(job, tmp_path / "agent.json")
-    script = (
-        f'eval "$({sys.executable} -m hpcagent_agent.run_config shell {agent})"\n'
-        'printf "%s|%s|" "${HPCAGENT_BENCH_AGENT_HARNESS}" "${HPCAGENT_BENCH_RECORD_DB_PATH-unset}"\n'
-        "env | grep -c ^HPCAGENT_BENCH_AGENT_ || true\n"
+def frozen_job(tmp_path: pathlib.Path, *lines: str) -> dict[str, object]:
+    """The dotted keys of the run file a job freezes from the resolved lines of its staged env."""
+    resolved = tmp_path / "resolved"
+    resolved.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    return frozen(env_spec.freeze_job(resolved, tmp_path / "job.json"))
+
+
+def test_a_pin_under_the_scripts_name_reaches_the_jobs_run_file(tmp_path: pathlib.Path) -> None:
+    """# Reproducer: submit.sh, pipelines.py and retune pin INFERENCE_TEMPERATURE, INFERENCE_NODES or
+    SGLANG_EXTRA_ARGS after the rendered keys. The run file kept the rendered value, so an engine planned from it would
+    serve at another temperature than the row records."""
+    got = frozen_job(
+        tmp_path,
+        "HPCAGENT_BENCH_INFERENCE_ENGINE=sglang",
+        "HPCAGENT_BENCH_INFERENCE_TEMPERATURE=1.0",
+        "HPCAGENT_BENCH_INFERENCE_EXTRA_ARGS=--rendered 1",
+        "INFERENCE_TEMPERATURE=0.2",
+        "INFERENCE_NODES=4",
+        "SGLANG_EXTRA_ARGS=--retuned 2",
     )
-    env = {key: value for key, value in os.environ.items() if not key.startswith("HPCAGENT_BENCH_")}
-    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True, env=env)
-    assert done.stdout == "claude|unset|0\n"
+    assert got["inference.temperature"] == 0.2
+    assert got["inference.nodes"] == 4
+    assert got["inference.extra_args"] == "--retuned 2"
+
+
+def test_an_experiment_files_key_wins_over_the_rendered_script_name(tmp_path: pathlib.Path) -> None:
+    """The experiment file's keys are pinned after the render, under the key's own name."""
+    got = frozen_job(
+        tmp_path,
+        "INFERENCE_ENGINE=vllm",
+        "VLLM_EXTRA_ARGS=--rendered 1",
+        "HPCAGENT_BENCH_INFERENCE_EXTRA_ARGS=--file 2",
+    )
+    assert got["inference.extra_args"] == "--file 2"
+
+
+def test_a_pinned_engine_variable_joins_the_engines_environment(tmp_path: pathlib.Path) -> None:
+    got = frozen_job(
+        tmp_path,
+        "INFERENCE_ENGINE=vllm",
+        'HPCAGENT_BENCH_INFERENCE_ENGINE_ENV={"NCCL_DEBUG":"WARN","VLLM_ROCM_USE_AITER":"0"}',
+        "VLLM_ROCM_USE_AITER=1",
+        "SGLANG_EXTRA_ARGS=--another engine's",
+        "VLLM_PORT=8001",
+    )
+    assert got["inference.engine_env"] == {"NCCL_DEBUG": "WARN", "VLLM_ROCM_USE_AITER": "1"}
+    assert (got["inference.extra_args"], got["inference.port"]) == ("", 8001)
+
+
+def test_an_empty_script_name_leaves_a_key_that_takes_no_empty_value(tmp_path: pathlib.Path) -> None:
+    got = frozen_job(tmp_path, "INFERENCE_REPLICAS=", "SGLANG_ATTENTION_BACKEND=", "INFERENCE_ENGINE=sglang")
+    assert got["inference.replicas"] == 1
+    assert got["inference.sglang.attention_backend"] == ""
+
+
+def test_a_jobs_run_file_holds_no_key_and_no_identity_but_the_recorded_one(tmp_path: pathlib.Path) -> None:
+    """The endpoint's key stays in the environment, and LANGUAGE is what the setup builds, not what its rows record."""
+    got = frozen_job(tmp_path, "VLLM_API_KEY=sk-secret", "HPCAGENT_BENCH_RECORD_LANGUAGE=c-openmp-device", "LANGUAGE=c")
+    assert "sk-secret" not in (tmp_path / "job.json").read_text(encoding="utf-8")
+    assert got["record.language"] == "c-openmp-device"
+
+
+def test_every_rendered_setup_freezes_what_it_froze_before_the_names_were_joined(tmp_path: pathlib.Path) -> None:
+    """A render writes both names of a key at one value, so reading either changes nothing until something is pinned."""
+    for index, target in enumerate(("experiment:qwen38", "experiment:qwen38pp", "experiment:oss120b")):
+        text = env_spec.as_text(env_spec.render(target))
+        resolved = tmp_path / "resolved"
+        script = f"set -a; SCRATCH=/s\n{text}\nset +a\n" + "\n".join(
+            f'printf "%s=%s\\n" {name} "${{{name}}}"' for name in dict.fromkeys(env_spec.render(target))
+        )
+        done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+        resolved.write_text(done.stdout, encoding="utf-8")
+        joined = env_spec.freeze_job(resolved, tmp_path / f"joined-{index}")
+        assert frozen(joined) == frozen(run_file.freeze(resolved, tmp_path / f"plain-{index}"))

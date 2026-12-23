@@ -3,6 +3,17 @@
 
 ## 1.2.1 (unreleased)
 
+### Launcher
+
+- The role steps of a job are Python: `hpcagent_bench/launch/engine.py` plans the engine's command lines,
+  `launch/inference_node.py`, `launch/roles/judge.py` and `hpcagent_agent/node.py` run the nodes. `$RUN_DIR/plan/` holds
+  the plan, the role steps' run file and the files the engine image ran. `run_cluster.sh` takes no role argument.
+- An experiment file's `config.inference.*` keys reach the engine. Before, the launch script read the model layer's
+  value of a key such as `inference.extra_args` and ignored the file's.
+- New keys `inference.jit_local` and `inference.jit_publish_interval_s` replace `HPCAGENT_BENCH_JIT_LOCAL` and
+  `HPCAGENT_BENCH_JIT_PUBLISH_INTERVAL_SECONDS`, which set nothing any more.
+- The judge installs a browser only for a run that can search: one with `SERPAPI_API_KEY`, or a local search endpoint.
+
 ### Judge access
 
 - **The judge behind the router refuses strangers.** Every request to `hpcagent-bench serve`, `/health` included, must

@@ -1,6 +1,6 @@
 # Copyright 2026 ETH Zurich and the HPCAgent-Bench authors.
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""node_monitor.sh's CSV shape and monitor_report.py's parser for it."""
+"""node_monitor.py's CSV shape and monitor_report.py's parser for it."""
 
 import os
 import shutil
@@ -19,16 +19,13 @@ from tests.bash_stub import bash_stub
 from tests.fresh_module import fresh
 
 EXAMPLE = paths.ROOT / "hpcagent_bench" / "cluster"
-SCRIPT = EXAMPLE / "node_monitor.sh"
+SCRIPT = paths.ROOT / "hpcagent_bench" / "launch" / "node_monitor.py"
 REPORT = EXAMPLE / "monitor_report.py"
-
-BASH = shutil.which("bash")
 
 OLD_HEADER = "ts,cpu_pct,load1,mem_used_mib,mem_total_mib,gpu_pct,vram_used_mib,vram_total_mib"
 
-# node_monitor.sh needs these on PATH to run at all -- including "bash" itself, since the fake smi tools below are
-# `#!/usr/bin/env bash` scripts and env resolves that through PATH too.
-BASE_TOOLS = ("hostname", "mkdir", "awk", "grep", "wc", "tr", "sleep", "date", "cat", "bash", "timeout")
+# The fake smi tools below are `#!/usr/bin/env bash` scripts, and env resolves bash through PATH.
+BASE_TOOLS = ("bash", "sleep")
 
 
 def restricted_bin(tmp_path: Path) -> Path:
@@ -42,23 +39,25 @@ def restricted_bin(tmp_path: Path) -> Path:
 
 
 def fake_smi(tmp_path: Path, name: str, body: str) -> Path:
-    """A directory holding one fake smi executable that always answers with ``body``, so node_monitor.sh's
-    ``command -v`` probe finds a controlled tool instead of whatever rocm-smi/amd-smi happen to be installed on
+    """A directory holding one fake smi executable that always answers with ``body``, so the monitor's probe
+    of PATH finds a controlled tool instead of whatever rocm-smi/amd-smi happen to be installed on
     the test host."""
     return bash_stub(tmp_path / f"fake_{name}", name, body).parent
 
 
+def monitor_argv(out_dir: Path, interval: str, smi_timeout: str = "30") -> list[str]:
+    pace = ["--interval-s", interval, "--smi-timeout-s", smi_timeout]
+    return [sys.executable, str(SCRIPT), "--role", "judge", "--out-dir", str(out_dir), *pace]
+
+
 def run_monitor(
-    tmp_path: Path, path_dirs: list[Path], interval: str = "0.2", role: str = "judge", rows: int = 1
+    tmp_path: Path, path_dirs: list[Path], interval: str = "0.2", rows: int = 1, smi_timeout: str = "30"
 ) -> str:
-    """Runs node_monitor.sh until it wrote ``rows`` samples, stops it, and returns the one CSV file it wrote."""
+    """Runs node_monitor.py until it wrote ``rows`` samples, stops it, and returns the one CSV file it wrote."""
     out_dir = tmp_path / "monitor"
     env = dict(os.environ)
     env["PATH"] = ":".join(str(d) for d in path_dirs)
-    env["ROLE"] = role
-    env["OUT_DIR"] = str(out_dir)
-    env["INTERVAL"] = interval
-    proc = subprocess.Popen([BASH, str(SCRIPT)], env=env)
+    proc = subprocess.Popen(monitor_argv(out_dir, interval, smi_timeout), env=env)
     try:
         # Wait for the sample rows, not a fixed time: a loaded node can take seconds to start.
         deadline = time.monotonic() + 60
@@ -124,15 +123,22 @@ def test_rocm_smi_appends_one_column_per_card_after_the_fixed_8(
         assert row[6:8] == vram  # amd-smi metric -u carries no vram fields, same as before
 
 
-def test_a_wedged_smi_tool_costs_blank_samples_and_never_stalls_the_loop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_warning_before_the_answer_costs_no_sample(tmp_path: Path) -> None:
+    """rocm-smi prints its low-power warning on stdout, before the JSON."""
+    rocm_bin = fake_smi(
+        tmp_path, "rocm-smi", f"echo 'WARNING: AMD GPU device(s) is/are in a low-power state.'\necho '{ROCM_JSON}'"
+    )
+    row = run_monitor(tmp_path, [rocm_bin, restricted_bin(tmp_path)]).splitlines()[1].split(",")
+    assert row[5:] == ["50.0", "3", "20", "10", "90"]
+
+
+def test_a_wedged_smi_tool_costs_blank_samples_and_never_stalls_the_loop(tmp_path: Path) -> None:
     """The first call answers (the probe), every later one hangs like a wedged driver."""
     marker = tmp_path / "wedged"
     body = f"[ -e {marker} ] && sleep 30\n: > {marker}\necho '{ROCM_JSON}'"
     rocm_bin = fake_smi(tmp_path, "rocm-smi", body)
-    monkeypatch.setenv("SMI_TIMEOUT", "1")
-    lines = run_monitor(tmp_path, [rocm_bin, restricted_bin(tmp_path)], rows=3).strip().splitlines()
+    tools = [rocm_bin, restricted_bin(tmp_path)]
+    lines = run_monitor(tmp_path, tools, rows=3, smi_timeout="1").strip().splitlines()
     assert lines[0] == f"{OLD_HEADER},gpu0_pct,gpu1_pct"
     assert len(lines) >= 4, lines
     assert all(row.split(",")[5:] == [""] * 5 for row in lines[1:]), lines
@@ -155,10 +161,7 @@ def test_a_relaunch_keeps_the_header_and_writes_rows_of_its_width(
     rocm_bin = fake_smi(tmp_path, "rocm-smi", f"echo '{ROCM_JSON}'")
     env = dict(os.environ)
     env["PATH"] = f"{rocm_bin}:{restricted_bin(tmp_path)}"
-    env["ROLE"] = "judge"
-    env["OUT_DIR"] = str(out_dir)
-    env["INTERVAL"] = "0.2"
-    proc = subprocess.Popen([BASH, str(SCRIPT)], env=env)
+    proc = subprocess.Popen(monitor_argv(out_dir, "0.2"), env=env)
     try:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline and len(csv.read_text().splitlines()) < 2:

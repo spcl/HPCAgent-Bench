@@ -23,19 +23,21 @@ is the launcher's input until the Python launcher replaces it.
 """
 
 import argparse
+import copy
 import enum
 import json
 import math
 import pathlib
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from hpcagent_agent import yaml_file
 from pydantic import TypeAdapter
 
-from hpcagent_bench import config, paths
+from hpcagent_bench import config, paths, run_file
 from hpcagent_bench.cluster.site_schema import (
+    ENGINE_ENV_PREFIXES,
     ENGINE_NAMES,
     EXPLICIT_ONLY,
     LIMIT_OVERRIDE_KEYS,
@@ -52,6 +54,7 @@ from hpcagent_bench.cluster.site_schema import (
     Protocol,
     Site,
 )
+from hpcagent_bench.config_schema import yaml_defaults
 
 __all__ = [
     "ASSIGNMENT",
@@ -84,6 +87,7 @@ __all__ = [
     "check_site",
     "config_of",
     "edf_names",
+    "freeze_job",
     "hardware_config",
     "hardware_env",
     "layer_chain",
@@ -100,6 +104,7 @@ __all__ = [
     "shell_env",
     "shell_text",
     "staged_refusal",
+    "staged_values",
     "targets",
     "transport_text",
     "tuner_names",
@@ -441,6 +446,53 @@ def shell_env(cfg: Mapping[str, object], *, defaults: bool = False) -> dict[str,
     return out
 
 
+#: The names of one key each, for :func:`staged_values`: the inverse of :data:`SHELL_NAMES`, without the row identity
+#: (``record_identity.sh`` alone writes it, and ``LANGUAGE`` is the build language) and the endpoint's key.
+KEY_OF_NAME: dict[str, str] = {
+    name: dotted
+    for dotted, name in SHELL_NAMES.items()
+    if not dotted.startswith("record.") and dotted != "inference.api_key"
+} | {config.env_name(dotted): dotted for dotted in config.FIELDS}
+
+
+def staged_values(lines: Sequence[tuple[str, str]]) -> dict[str, object]:
+    """The config keys a staged setup env sets, from its ``(name, value)`` lines in file order as the job's shell
+    resolved them. A key has two spellings, its own name and the script's, and the launch pins either one (a
+    temperature, a pipeline split and a retune pin the script's), so the last line of a key wins whatever its spelling:
+    the run file holds what the job runs at. launcher phase 3: delete."""
+    values: dict[str, object] = {}
+    engine = str(effective({}, "inference.engine"))
+    for name, value in lines:
+        if KEY_OF_NAME.get(name) == "inference.engine" and value:
+            engine = value
+    of_engine = {names[engine]: dotted for dotted, names in ENGINE_NAMES.items() if engine in names}
+    other_engines = {name for names in ENGINE_NAMES.values() for name in names.values()} - set(of_engine)
+    for name, value in lines:
+        dotted = KEY_OF_NAME.get(name) or of_engine.get(name)
+        if dotted is not None:
+            try:
+                values[dotted] = config.jsonable(run_file.launch_value(dotted, value))
+            except run_file.ExperimentFileError:
+                if value:
+                    raise  # an empty value of a key that takes none leaves the key alone, as ${NAME:-default} did
+        elif name not in other_engines and name not in SHELL_NAMES.values() and name.startswith(ENGINE_ENV_PREFIXES):
+            variables = values.get("inference.engine_env", {})
+            assert isinstance(variables, Mapping)
+            values["inference.engine_env"] = {**variables, name: value}
+    return values
+
+
+def freeze_job(resolved: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
+    """Freeze run file ``out`` from the resolved lines of a job's staged env (:func:`staged_values`), with the run's
+    submission mode and auto-submit as :func:`run_file.freeze` resolves them. launcher phase 3: delete."""
+    pairs = [line.partition("=") for line in resolved.read_text(encoding="utf-8").splitlines()]
+    values = staged_values([(name, value) for name, sep, value in pairs if sep])
+    tree = copy.deepcopy(yaml_defaults())
+    for dotted, value in {**values, **run_file.protocol_values(resolved)}.items():
+        config.nest(tree, dotted, value)
+    return run_file.write_run(out, tree)
+
+
 def render_config(name: str, model: str | None, spec: dict[str, Experiment]) -> dict[str, object]:
     """The config override map of experiment ``name`` (precedence in the module docstring) for ``model``; None for
     the track alone. A tuner named as the model renders ``tuner`` and names itself the optimizer."""
@@ -579,6 +631,9 @@ def main() -> int:
     edfs.add_argument("--flavor", default="latest")
     edfs.add_argument("--release", default="")
     sub.add_parser("list", help="print every experiment:model")
+    job = sub.add_parser("freeze-job", help="freeze a job's run file from its staged env, as its shell resolved it")
+    job.add_argument("--out", type=pathlib.Path, required=True)
+    job.add_argument("resolved", type=pathlib.Path)
     staged = sub.add_parser("check-staged", help="refuse a staged setup env whose run protocol is not its experiment's")
     staged.add_argument("env", type=pathlib.Path)
     staged.add_argument("target", help="<experiment>:<model>")
@@ -595,6 +650,11 @@ def main() -> int:
             sys.stdout.write(as_text(serve_env()))
         case "edfs":
             sys.stdout.write(as_text(edf_names(assignments(args.env), args.hardware, args.flavor, args.release)))
+        case "freeze-job":
+            try:
+                freeze_job(args.resolved, args.out)
+            except ValueError as exc:
+                raise SystemExit(f"env_spec: {args.resolved}: {exc}") from exc
         case "list":
             sys.stdout.write("".join(f"{target}\n" for target in targets()))
         case "check-staged":

@@ -3,13 +3,16 @@
 """``python -m hpcagent_bench.launch <command>``.
 
     plan <job.json> --nodelist n1,n2,n3 [--json]   the services job planned without Slurm
+    plan-roles --run RUN_DIR/run.json               RUN_DIR/plan: the role steps' run file and the engine plan
+    role-entry <inference|judge|agent> --run-dir D  the NUL-terminated argv a role's step runs in its container
     container wrap ...                              the srun options and prefix of a role's container step
     helper <grade-under|baseline|optimizer|prepare|pack> ...   the batch body of cluster/<name>.sbatch
     prepare <staged env> [--check-only]             the preparation of one staged setup (cluster/prepare_job.sh)
     generated-sources <problems> <language>         its container step that fills the generated-source cache
     container <edf-file|edf-checkout|image-sha|judge-store|step-cores|plugin-dirs|gang-check> ...
 
-``container`` is what the remaining launcher shell calls. ``wrap`` prints NUL-terminated argv words.
+``plan-roles``, ``role-entry`` and ``container`` are what the remaining launcher shell calls. ``wrap`` prints
+NUL-terminated argv words.
 Later slices add submit, job, serve, serve-private and fetch-weights.
 """
 
@@ -20,7 +23,7 @@ import sys
 from collections.abc import Sequence
 
 from hpcagent_bench import containers
-from hpcagent_bench.launch import container, fused, helper_jobs, model, prepare, topology
+from hpcagent_bench.launch import container, engine, fused, model, stage, topology
 
 __all__ = ["main"]
 
@@ -43,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--nodelist", type=nodes_arg, required=True, help="the allocation's nodes, comma separated")
     plan.add_argument("--json", action="store_true", help="print the plan as JSON")
     add_container_parser(commands.add_parser("container", help="how a step runs in its container"))
+    add_role_parsers(commands)
     run_fused = commands.add_parser("fused", help="the fused launcher of one instances file")
     run_fused.add_argument("instances", type=pathlib.Path)
     prepared = commands.add_parser("prepare", help="prepare one staged setup on its own allocation")
@@ -52,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     generated.add_argument("problems", type=pathlib.Path)
     generated.add_argument("language")
     helper = commands.add_parser("helper", help="the batch body of a helper job")
-    helper.add_argument("name", choices=sorted(helper_jobs.HELPERS))
+    helper.add_argument("name")
     return parser
 
 
@@ -87,6 +91,16 @@ def add_container_parser(parser: argparse.ArgumentParser) -> None:
     verbs.add_parser("plugin-dirs", help="print the plugins' container folders (HPCAGENT_BENCH_PLUGIN_DIRS)")
     gang = verbs.add_parser("gang-check", help="refuse an MPI gang under a runtime that cannot run one")
     gang.add_argument("--runtime", required=True)
+
+
+def add_role_parsers(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    roles = commands.add_parser("plan-roles", help="stage what a job's role steps read, from the exported job facts")
+    roles.add_argument("--run", type=pathlib.Path, required=True, help="the job's frozen run file")
+    roles.add_argument("--engine-only", action="store_true", help="a serving job: the engine plan alone")
+    roles.add_argument("--auth-config", type=pathlib.Path, help="with --engine-only: SGLang's config with the key")
+    entry = commands.add_parser("role-entry", help="NUL-terminated argv of one role's step inside its container")
+    entry.add_argument("role", choices=[role.value for role in model.Role])
+    entry.add_argument("--run-dir", type=pathlib.Path, required=True)
 
 
 def run_container(args: argparse.Namespace) -> int:
@@ -144,6 +158,10 @@ def run_plan(job: pathlib.Path, nodes: tuple[str, ...], as_json: bool) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     words = sys.argv[1:] if argv is None else list(argv)
     if words[:1] == ["helper"]:
+        # Imported here, like prepare below: their chains resolve the run file at import, outside the refusal of a bad
+        # value by the commands the launcher shell calls.
+        from hpcagent_bench.launch import helper_jobs
+
         # A helper's own arguments may start with an option, which no subparser takes.
         return helper_jobs.main(build_parser().parse_args(words[:2]).name, words[2:])
     args = build_parser().parse_args(words)
@@ -151,10 +169,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_plan(args.job, args.nodelist, args.json)
     if args.command == "fused":
         return fused.main(args.instances)
-    if args.command == "prepare":
+    if args.command in ("prepare", "generated-sources"):
+        from hpcagent_bench.launch import prepare
+
+        if args.command == "generated-sources":
+            return prepare.generated_sources(args.problems, args.language)
         return prepare.main(args.env_file, args.check_only)
-    if args.command == "generated-sources":
-        return prepare.generated_sources(args.problems, args.language)
+    if args.command == "plan-roles":
+        try:
+            if args.engine_only:
+                stage.stage_engine(args.run, os.environ, args.auth_config)
+            else:
+                stage.plan_roles(args.run, os.environ)
+        except (stage.StageError, engine.EngineError, ValueError) as exc:  # ValueError: a fact or key is refused
+            print(f"plan-roles: {exc}", file=sys.stderr)
+            return 2
+        return 0
+    if args.command == "role-entry":
+        words = stage.role_entry(model.Role(args.role), args.run_dir)
+        sys.stdout.write("".join(f"{word}\0" for word in words))
+        return 0
     if args.command == "container":
         try:
             return run_container(args)

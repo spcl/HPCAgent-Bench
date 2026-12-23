@@ -456,6 +456,9 @@ HELPERS: Mapping[str, Callable[[Sequence[str]], int]] = {
 
 def main(name: str, words: Sequence[str]) -> int:
     """Run helper ``name``. A stop by SIGTERM still removes the job's files."""
+    if name not in HELPERS:
+        print(f"helper {name}: unknown; one of {', '.join(sorted(HELPERS))}", file=sys.stderr)
+        return 2
 
     def terminated(signum: int, frame: object) -> NoReturn:
         raise SystemExit(128 + signum)

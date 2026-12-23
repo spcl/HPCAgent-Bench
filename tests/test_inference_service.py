@@ -16,6 +16,8 @@ from typing import ClassVar
 
 import pydantic
 import pytest
+import yaml
+from hpcagent_agent import node
 from hpcagent_agent.harness import runner_common as runner_common_module
 
 from hpcagent_bench import config, paths
@@ -544,9 +546,8 @@ def test_a_service_setup_never_leaks_its_key_into_the_staged_setup_env() -> None
     text = rendered("experiment:oss120bgateway")
     assert "GATEWAY_API_KEY=" not in text.replace("INFERENCE_SERVICE_KEY_ENV=GATEWAY_API_KEY", "")
     # The LiteLLM proxy config outlives the job, so it names the variable for LiteLLM to read, never its value.
-    script = (paths.ROOT / "hpcagent_bench" / "cluster" / "run_cluster.sh").read_text(encoding="utf-8")
-    assert "api_key: ${VLLM_API_KEY" not in script, "the proxy config would hold the key literally"
-    assert "os.environ/VLLM_API_KEY" in script
+    config = yaml.safe_load(node.replica_config("alias", "served", ["http://n0:8000/v1"], keyed=True))
+    assert config["model_list"][0]["litellm_params"]["api_key"] == "os.environ/VLLM_API_KEY"
 
 
 @pytest.mark.usefixtures("miniswe")
