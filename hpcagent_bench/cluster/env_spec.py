@@ -487,8 +487,7 @@ def freeze_job(resolved: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
     pairs = [line.partition("=") for line in resolved.read_text(encoding="utf-8").splitlines()]
     values = staged_values([(name, value) for name, sep, value in pairs if sep])
     tree = copy.deepcopy(yaml_defaults())
-    for dotted, value in {**values, **run_file.protocol_values(resolved)}.items():
-        config.nest(tree, dotted, value)
+    run_file.lay_over(tree, {**values, **run_file.protocol_values(resolved)})
     return run_file.write_run(out, tree)
 
 

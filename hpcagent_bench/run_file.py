@@ -57,6 +57,7 @@ __all__ = [
     "freeze",
     "is_secret_ref",
     "launch_value",
+    "lay_over",
     "load",
     "main",
     "protocol_values",
@@ -728,17 +729,23 @@ def freeze(resolved: pathlib.Path, out: pathlib.Path, base: pathlib.Path | None 
         tree, values = copy.deepcopy(yaml_defaults()), {**resolved_values(resolved), **protocol_values(resolved)}
     else:
         tree, values = resolved_tree(base), setup_values(resolved)
-    for dotted, value in values.items():
-        config.nest(tree, dotted, value)
+    lay_over(tree, values)
     return write_run(out, tree)
 
 
+def lay_over(tree: dict[str, Any], values: Mapping[str, object]) -> None:
+    """Set ``values`` (dotted key -> JSON value) in the config ``tree`` a file is frozen from, with the keys their
+    grading profile fills (:func:`config.with_profile`)."""
+    for dotted, value in config.with_profile(values).items():
+        config.nest(tree, dotted, value)
+
+
 def setup_values(resolved: pathlib.Path) -> dict[str, object]:
-    """The keys a fused setup's resolved overlay sets: :func:`resolved_values`, and :func:`protocol_values` where it
-    names them."""
+    """The keys a fused setup's resolved overlay sets: :func:`resolved_values`, :func:`protocol_values` where it names
+    them, and what its grading profile fills."""
     named = launch_lines(resolved)
     protocol = {dotted: value for dotted, value in protocol_values(resolved).items() if PROTOCOL_NAMES[dotted] in named}
-    return {**resolved_values(resolved), **protocol}
+    return config.with_profile({**resolved_values(resolved), **protocol})
 
 
 def write_values(resolved: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
@@ -793,8 +800,7 @@ def derive_values(
     """:func:`derive` with typed values (dotted key -> value, each validated by its leaf), and with ``job`` as the
     ``job`` block. Returns ``out``."""
     tree = resolved_tree(run) if run is not None else copy.deepcopy(yaml_defaults())
-    for dotted, value in values.items():
-        config.nest(tree, dotted, config.jsonable(config.validate_value(dotted, value)))
+    lay_over(tree, {dotted: config.jsonable(config.validate_value(dotted, value)) for dotted, value in values.items()})
     return write_run(out, tree, job)
 
 
