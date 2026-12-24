@@ -10,6 +10,7 @@ import numpy as np
 import pydantic
 import pytest
 import yaml
+from hpcagent_agent import yaml_file
 
 from hpcagent_bench import languages_libraries, opt_reports, packets, study_tags
 from hpcagent_bench.categories import Baseline, Preset
@@ -130,7 +131,7 @@ def test_a_systems_file_with_an_unknown_field_or_a_list_value_is_refused(tmp_pat
             systems.SYSTEMS_ADAPTER.validate_python({"m": bad})
     extra = tmp_path / "systems.yaml"
     extra.write_text("mycluster:\n  partitoin: gpu\n", encoding="utf-8")
-    with pytest.raises(pydantic.ValidationError, match="partitoin"):
+    with pytest.raises(yaml_file.YamlFileError, match="mycluster.partitoin"):
         systems.load_systems({systems.SYSTEMS_FILE: str(extra)})
 
 
