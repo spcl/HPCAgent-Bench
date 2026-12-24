@@ -209,6 +209,10 @@ def test_apply_edfs_updates_both_ce_env_and_images_edf_keys_in_staged_env_and_ru
         assert frozen[role] == image == pinned[ce_key] == pinned[cfg_key]
 
 
+#: The two names a staged env has for the judge's image.
+JUDGE_IMAGE_NAMES = ("JUDGE_CE_ENV", config.env_name(KEY_OF_NAME["JUDGE_CE_ENV"]))
+
+
 def apply_edfs(env_file: pathlib.Path) -> subprocess.CompletedProcess[str]:
     """submit_common's apply_edfs on ``env_file``, which names the setup's hardware."""
     script = 'source "$1/env_layers.sh" && source "$1/pin_env_kv.sh" && source "$1/submit_common.sh" && apply_edfs "$2"'
@@ -221,9 +225,9 @@ def apply_edfs(env_file: pathlib.Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-@pytest.mark.parametrize("last", ["JUDGE_CE_ENV", "HPCAGENT_BENCH_IMAGES_EDF_JUDGE"])
+@pytest.mark.parametrize("last", JUDGE_IMAGE_NAMES)
 def test_the_last_line_of_an_image_wins_whichever_name_it_has(tmp_path: pathlib.Path, last: str) -> None:
-    first = ({"JUDGE_CE_ENV", "HPCAGENT_BENCH_IMAGES_EDF_JUDGE"} - {last}).pop()
+    first = next(name for name in JUDGE_IMAGE_NAMES if name != last)
     staged = tmp_path / "setup.env"
     staged.write_text(
         "HPCAGENT_BENCH_BASE_HARDWARE=mi300\nHPCAGENT_BENCH_HARDWARE=mi200\n"
