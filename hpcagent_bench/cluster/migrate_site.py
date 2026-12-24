@@ -340,7 +340,7 @@ class Converter:
                 head = f"{match['indent']}{'config' if key == 'env' else key}:{rest}"
                 self.check_head(number, key)
                 self.out.append(head)
-                table = Table(indent, kind, path, len(self.out) - 1, len(self.out), indent + 2)
+                table = Table(indent, kind, path, len(self.out) - 1, len(self.out), entry_indent=indent + 2)
                 stack.append((indent, key))
                 continue
             kind = table_kind(parent)

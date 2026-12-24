@@ -184,7 +184,7 @@ def test_the_extract_keeps_an_event_whose_fields_do_not_fit_verbatim_and_reads_t
     assert {"kind": "event", "event": odd} in records
     assert {"kind": "text", "text": "hi", "ts": "2026-01-01T00:00:00Z"} in records
     assert [r["output"] for r in records if r["kind"] == "usage"] == [4]
-    assert streamed == {"u1", "u2"}
+    assert streamed == {"u1", "u2", "m1"}  # event uuids and message ids
 
 
 def test_a_cut_mini_swe_trajectory_reads_empty_but_a_malformed_checkpoint_raises(tmp_path: pathlib.Path) -> None:
