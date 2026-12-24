@@ -3,6 +3,7 @@
 """A kernel's canonical SDFG, produced once per (generated program, dace commit, precision, target, ``DACE_*`` env,
 this module's bytes) and cached; a hit and a fresh entry are both loaded from the stored ``canonical.sdfgz``."""
 
+import contextlib
 import importlib
 import importlib.util
 import os
@@ -18,7 +19,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pydantic
 
-from hpcagent_bench import config, framework_cache, modules, paths, phase_clock, premises
+from hpcagent_bench import config, framework_cache, gpu_limits, modules, paths, phase_clock, premises
 from hpcagent_bench.cache_files import file_sha256, sha256_hex
 from hpcagent_bench.cpf import cache as cpf_cache
 from hpcagent_bench.cpf.cache import RenderVerdict, Role, Target
@@ -276,7 +277,8 @@ def canonical_key(
 ) -> str:
     """The canonical entry of the program whose bytes hash to ``program_digest`` (:func:`program_sha256`) at dace
     ``commit`` for ``target``, keyed on the kernel's premises (:func:`hpcagent_bench.premises.key`) when given and
-    on an unspecialized finalize only when set (so other entries keep their key)."""
+    on an unspecialized finalize only when set (so other entries keep their key). A GPU entry is keyed on the GPU it is
+    sized for (:mod:`hpcagent_bench.gpu_limits`)."""
     options: dict[str, object] = {
         "precision": fptype_tag(precision),
         "target": target.text,
@@ -287,6 +289,8 @@ def canonical_key(
         options["premises"] = premise_key
     if not specialize:
         options["specialize"] = False
+    if target is Target.GPU:
+        options["gpu_limits"] = list(gpu_limits.resolve(cpf_cache.device_dialect()))
     return cpf_cache.cache_key("canonical", program_digest, commit, options)
 
 
@@ -449,16 +453,18 @@ def canonicalize_for(
 
     drop_returned_copies(sdfg)
     premises.declare_symbols(sdfg, symbols)
-    canonicalize(
-        sdfg,
-        validate=True,
-        validate_all=False,
-        target=target.text,
-        stats=stats,
-    )
-    if target is Target.GPU:
-        offload_to_gpu(sdfg, specialize=specialize)
-    finalize_for_target(sdfg, target.text, validate=True, specialize=specialize)
+    sized = gpu_limits.pinned(cpf_cache.device_dialect()) if target is Target.GPU else contextlib.nullcontext()
+    with sized:
+        canonicalize(
+            sdfg,
+            validate=True,
+            validate_all=False,
+            target=target.text,
+            stats=stats,
+        )
+        if target is Target.GPU:
+            offload_to_gpu(sdfg, specialize=specialize)
+        finalize_for_target(sdfg, target.text, validate=True, specialize=specialize)
 
 
 def produce(
