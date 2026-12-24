@@ -43,13 +43,13 @@ class UniqueKeyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep)
 
 
-def load[T](path: pathlib.Path, adapter: pydantic.TypeAdapter[T]) -> T:
-    """The file ``path`` as the type ``adapter`` validates.
+def load[T](path: pathlib.Path, adapter: pydantic.TypeAdapter[T], loader: type[UniqueKeyLoader] = UniqueKeyLoader) -> T:
+    """The file ``path``, read by ``loader``, as the type ``adapter`` validates.
 
     :raises YamlFileError: the file is unreadable, is no YAML, or breaks its model (``<file>: <field>: <why>``).
     """
     try:
-        raw = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)  # noqa: S506  # a SafeLoader subclass
+        raw = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)  # noqa: S506  # a SafeLoader subclass
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise YamlFileError(f"{path}: {exc}") from exc
     try:

@@ -39,7 +39,7 @@ REQUIRED_CONCEPTS: dict[str, list[tuple[str, ...]]] = {
     "cpf-cpu": [("source file",), ("canonical parallel form",), ("hand-written reference",), ("comments",)],
     "cpf-gpu": [("source files",), ("canonical parallel form",), ("hand-written reference",), ("comments",)],
     # A -bare page's form has no loop comment, and its trigger says so. The other -bare pages now live in the
-    # papers/cpf workspace plugin, whose campaign tests pin their triggers.
+    # cpf-workspace plugin, whose campaign tests pin their triggers.
     "cpf-gpu-bare": [
         ("source files",),
         ("canonical parallel form",),

@@ -287,7 +287,7 @@ if [[ "${PREWARM:-0}" == 1 ]]; then
     # Prewarm runs the served shapes once so aiter/Triton JIT kernels land in persistent caches, then exits.
     echo "prewarm: API up after ${api_up} s"
     gates="${HPCAGENT_BENCH_REPO}/containers/inference"
-    py="${HPCAGENT_BENCH_HOST_PYTHON:-python3}"
+    py="${HPCAGENT_BENCH_HOST_PYTHON}"
     rc=0
     "${py}" "${gates}/verify-tools-reasoning.py" --base "${BASE_URL}" --model "${VLLM_SERVED_MODEL}" || rc=1
     "${py}" "${gates}/accuracy-gate.py" --base "${BASE_URL}" --model "${VLLM_SERVED_MODEL}" || rc=1

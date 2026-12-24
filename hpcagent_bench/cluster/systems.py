@@ -18,6 +18,7 @@ own.
 import argparse
 import os
 import pathlib
+import re
 import shlex
 import string
 import subprocess
@@ -169,6 +170,17 @@ class SystemEntry(pydantic.BaseModel):
     ssh_jump: Value | None = None
     bind_iface: Value | None = None
 
+    @pydantic.model_validator(mode="after")
+    def one_of_each_pair(self) -> "SystemEntry":
+        """An entry names one field of each of :data:`PAIRS`, and whole hours."""
+        named = self.given()
+        for pair in PAIRS:
+            if all(field in named for field in pair):
+                raise ValueError(f"set only one of {', '.join(pair)}")
+        if self.max_time_hours is not None and not re.fullmatch(r"[1-9][0-9]*", self.max_time_hours):
+            raise ValueError(f"max_time_hours: a whole number of hours above 0, got {self.max_time_hours!r}")
+        return self
+
     def given(self) -> dict[str, str]:
         """The values the entry sets, by field name."""
         return self.model_dump(exclude_none=True)
@@ -179,13 +191,15 @@ SYSTEMS_ADAPTER: pydantic.TypeAdapter[dict[str, SystemEntry]] = pydantic.TypeAda
 
 
 def load_systems(environ: Mapping[str, str]) -> dict[str, SystemEntry]:
-    """The packaged systems, then the file named by ``$HPCAGENT_BENCH_SYSTEMS_FILE`` over them."""
-    systems = SYSTEMS_ADAPTER.validate_python(yaml.load(PACKAGED.read_text(encoding="utf-8"), SystemsLoader) or {})
+    """The packaged systems, then the file named by ``$HPCAGENT_BENCH_SYSTEMS_FILE`` over them.
+
+    :raises yaml_file.YamlFileError: a file breaks the schema, naming the file and the field.
+    """
+    systems = yaml_file.load(PACKAGED, SYSTEMS_ADAPTER, SystemsLoader)
     extra = environ.get(SYSTEMS_FILE)
     if extra:
-        systems |= SYSTEMS_ADAPTER.validate_python(
-            yaml.load(pathlib.Path(extra).read_text(encoding="utf-8"), SystemsLoader) or {}
-        )
+        site = yaml_file.load(pathlib.Path(extra), SYSTEMS_ADAPTER, SystemsLoader)
+        return systems | site
     return systems
 
 

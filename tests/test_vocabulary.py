@@ -101,7 +101,7 @@ PINNED_PACKETS = (
 )
 
 #: A plugin's packet registers after every shipped one: the core test above cannot see a workspace plugin, so its
-#: slots are pinned here instead. The CPF paper's ablation arms live in the papers/cpf workspace plugin.
+#: slots are pinned here instead. The CPF paper's ablation arms live in the cpf-workspace plugin.
 PINNED_PLUGIN_PACKETS = ("autokernel",)
 
 PINNED_FRAMEWORKS = (

@@ -14,6 +14,7 @@ import sys
 import dace
 import pytest
 from dace.sdfg.sdfg import build_folder_root
+from hpcagent_agent import yaml_file
 
 from hpcagent_bench import config, flags, paths
 from hpcagent_bench.cluster import jobs, systems
@@ -387,6 +388,23 @@ def test_a_systems_file_time_stays_the_text_sbatch_reads(tmp_path: pathlib.Path)
     extra.write_text("site:\n  time: 2:00:00\n  ntasks_per_node: 4\n")
     site = systems.load_systems({systems.SYSTEMS_FILE: str(extra)})["site"]
     assert (site.time, site.ntasks_per_node) == ("2:00:00", "4")
+
+
+@pytest.mark.parametrize(
+    ("entry", "refusal"),
+    [
+        ("nonsense: 1", "site.nonsense"),
+        ("{gpus_per_node: 4, gpus_per_task: 1}", "set only one of gpus_per_node, gpus_per_task"),
+        ("max_time_hours: soon", "max_time_hours: a whole number"),
+    ],
+)
+def test_a_bad_systems_file_is_refused_by_file_and_field(tmp_path: pathlib.Path, entry: str, refusal: str) -> None:
+    extra = tmp_path / "systems.yaml"
+    extra.write_text(f"site:\n  {entry}\n")
+    with pytest.raises(yaml_file.YamlFileError) as refused:
+        systems.load_systems({systems.SYSTEMS_FILE: str(extra)})
+    assert str(extra) in str(refused.value)
+    assert refusal in str(refused.value)
 
 
 def test_the_optimizer_sample_makes_the_equals_form_of_its_output_absolute(tmp_path: pathlib.Path) -> None:

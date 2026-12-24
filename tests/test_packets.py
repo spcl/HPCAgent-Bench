@@ -12,7 +12,7 @@ from hpcagent_bench import study_tags as tags
 from hpcagent_bench.results import migrate
 from hpcagent_bench.stats import palette
 
-#: Keys moved from the shipped registry to the papers/cpf workspace plugin; old DB rows still read under them.
+#: Keys moved from the shipped registry to the cpf-workspace plugin; old DB rows still read under them.
 WORKSPACE_PACKET_KEYS = frozenset(
     {
         "cpf-cpu-bare",
