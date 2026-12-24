@@ -628,7 +628,7 @@ def test_every_baseline_relaxes_the_same_way_on_host_and_device() -> None:
     assert relax, "the relax set is the thing being compared; an empty one makes this vacuous"
     # What a driver adds beyond FP_RELAX only states the semantics where it can (`nnan` on LLVM) or takes back what it
     # would add on its own (gfortran's reassociation): never a licence the others lack.
-    stated = {flags.FP_NO_NANS_LLVM, "-fno-associative-math"}
+    stated = {flags.FP_NO_NANS_LLVM, "-fno-associative-math", flags.NO_LOST_WRITES_GCC}  # the last is no FP switch
     for name in _GRADED_BASELINES:
         present = {tok for tok in modules.members(flags)[name].replace("'", " ").split() if tok.startswith("-fno-")}
         assert relax <= present <= relax | stated, (
