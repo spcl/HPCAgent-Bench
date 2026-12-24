@@ -7,7 +7,7 @@ name: CI
 #
 # Budget: every job fits in 45 minutes (tests/test_ci_coverage.py enforces it); split work across
 # matrix legs rather than raising a cap. Step caps sit under the job cap so a hang fails a step and
-# the finish step still runs. The whole run fits one wave of hosted runners (12 jobs, 19 runners with
+# the finish step still runs. The whole run fits one wave of hosted runners (12 jobs, 20 runners with
 # matrix legs, then `coverage`), each filled to about 35-40 minutes: short work rides as extra steps on
 # a runner with room (one step per corpus slice where a sweep is split), rather than as its own job
 # that pays a setup and a runner.
@@ -106,7 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The full sweep on the latest release, in four shards dealt by measured runtime (.github/scripts/deal_shards.py).
+        # The full sweep on the latest release, in five shards dealt by measured runtime (.github/scripts/deal_shards.py).
         # Shard 0 also runs the requires-python floor (the images' interpreter, a second environment, 4 min: lint,
         # import every module, collect) and the docs build.
         include:
@@ -114,6 +114,7 @@ jobs:
           - { shard: 1 }
           - { shard: 2 }
           - { shard: 3 }
+          - { shard: 4 }
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
@@ -134,7 +135,7 @@ jobs:
         run: |
           # Weighted by .github/unit_durations.json, so the shards finish together; every shard computes the
           # same partition.
-          files=$(python .github/scripts/deal_shards.py ${{ matrix.shard }} 4)
+          files=$(python .github/scripts/deal_shards.py ${{ matrix.shard }} 5)
           echo "files=$files" >> "$GITHUB_OUTPUT"
 
       # Format (ruff / clang-format / fprettify) and ruff's pyupgrade rules at the py312 floor, on
