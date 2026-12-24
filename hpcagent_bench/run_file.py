@@ -335,8 +335,9 @@ class Run(Strict):
     @field_validator("plugins")
     @classmethod
     def pins_file(cls, value: str) -> str:
-        if value and not plugins_path(value).is_file():
-            raise ValueError(f"no pins file {str(plugins_path(value))!r}")
+        pins = plugins_path(value)
+        if value and not (pins.is_file() or (pins / "plugin.yaml").is_file()):
+            raise ValueError(f"no pins file or plugin folder {str(pins)!r}")
         return value
 
 

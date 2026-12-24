@@ -474,7 +474,8 @@ def staged_values(lines: Sequence[tuple[str, str]]) -> dict[str, object]:
     """The config keys a staged setup env sets, from its ``(name, value)`` lines in file order as the job's shell
     resolved them. A key has two spellings, its own name and the script's, and the launch pins either one (a
     temperature, a pipeline split and a retune pin the script's), so the last line of a key wins whatever its spelling:
-    the run file holds what the job runs at. launcher phase 3: delete."""
+    the run file holds what the job runs at. A key of :data:`MERGED_MAPS` merges by entry, as the layers do. launcher
+    phase 3: delete."""
     values: dict[str, object] = {}
     engine = str(effective({}, "inference.engine"))
     for name, value in lines:
@@ -486,10 +487,12 @@ def staged_values(lines: Sequence[tuple[str, str]]) -> dict[str, object]:
         dotted = KEY_OF_NAME.get(name) or of_engine.get(name)
         if dotted is not None:
             try:
-                values[dotted] = config.jsonable(run_file.launch_value(dotted, value))
+                given = config.jsonable(run_file.launch_value(dotted, value))
             except run_file.ExperimentFileError:
                 if value:
                     raise  # an empty value of a key that takes none leaves the key alone, as ${NAME:-default} did
+                continue
+            values = merged(values, {dotted: given})
         elif name not in other_engines and name not in SHELL_NAMES.values() and name.startswith(ENGINE_ENV_PREFIXES):
             variables = values.get("inference.engine_env", {})
             assert isinstance(variables, Mapping)

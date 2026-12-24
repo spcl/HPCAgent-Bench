@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """``python -m hpcagent_bench.launch <command>``.
 
-    plan <job.json> --nodelist n1,n2,n3 [--json]   the services job planned without Slurm
     plan-roles --run RUN_DIR/run.json               RUN_DIR/plan: the role steps' run file and the engine plan
     role-entry <inference|judge|agent> --run-dir D  the NUL-terminated argv a role's step runs in its container
     container wrap ...                              the srun options and prefix of a role's container step
@@ -28,23 +27,9 @@ from hpcagent_bench.launch import container, engine, fused, model, stage, topolo
 __all__ = ["main"]
 
 
-def nodes_arg(text: str) -> tuple[str, ...]:
-    """A flat comma list of node names. Ranges need scontrol, which a dry run does not call."""
-    if "[" in text:
-        raise argparse.ArgumentTypeError(f"{text!r}: give the nodes as a flat comma list, not a Slurm range")
-    nodes = tuple(n for n in text.split(",") if n)
-    if not nodes:
-        raise argparse.ArgumentTypeError("no node given")
-    return nodes
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m hpcagent_bench.launch")
     commands = parser.add_subparsers(dest="command", required=True)
-    plan = commands.add_parser("plan", help="plan a services job without Slurm")
-    plan.add_argument("job", type=pathlib.Path, help="the job's JobSpec file (job.json)")
-    plan.add_argument("--nodelist", type=nodes_arg, required=True, help="the allocation's nodes, comma separated")
-    plan.add_argument("--json", action="store_true", help="print the plan as JSON")
     add_container_parser(commands.add_parser("container", help="how a step runs in its container"))
     add_role_parsers(commands)
     run_fused = commands.add_parser("fused", help="the fused launcher of one instances file")
@@ -143,18 +128,6 @@ def run_container(args: argparse.Namespace) -> int:
     return 0
 
 
-def run_plan(job: pathlib.Path, nodes: tuple[str, ...], as_json: bool) -> int:
-    plan = model.Plan(job=model.load_job_spec(job), nodes=nodes)
-    if as_json:
-        print(plan.model_dump_json(indent=2))
-        return 0
-    spec = plan.job
-    print(f"setup {spec.setup} of {spec.experiment}-{spec.stamp}, walltime {spec.walltime_s} s")
-    print(f"roles: inference {spec.inference_nodes}, agent {spec.agent_nodes}, judge {spec.judge_nodes} nodes")
-    print(f"nodes ({len(plan.nodes)}): {','.join(plan.nodes)}")
-    return 0
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     words = sys.argv[1:] if argv is None else list(argv)
     if words[:1] == ["helper"]:
@@ -165,8 +138,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         # A helper's own arguments may start with an option, which no subparser takes.
         return helper_jobs.main(build_parser().parse_args(words[:2]).name, words[2:])
     args = build_parser().parse_args(words)
-    if args.command == "plan":
-        return run_plan(args.job, args.nodelist, args.json)
     if args.command == "fused":
         return fused.main(args.instances)
     if args.command in ("prepare", "generated-sources"):

@@ -18,7 +18,6 @@ __all__ = [
     "cores_per_domain",
     "domains",
     "judge_slots",
-    "mask_cores",
     "node_step_cores",
     "parse",
     "physical_cores",
@@ -94,11 +93,6 @@ def node_step_cores(cpus: Sequence[Cpu], cpus_on_node: int | None) -> int:
 def hex_mask(cpu_ids: Sequence[int]) -> str:
     """``srun --cpu-bind=mask_cpu`` form of a CPU set: ``0x`` and hex digits, no leading zeros beyond one."""
     return hex(sum(1 << c for c in set(cpu_ids)))
-
-
-def mask_cores(mask: str) -> int:
-    """The CPU count of a hex ``mask_cpu`` (the ``--cpus-per-task`` for that mask)."""
-    return int(mask, 16).bit_count()
 
 
 def colocate_mask(cpus: Sequence[Cpu], role: Role, grade_cpus: int) -> str:

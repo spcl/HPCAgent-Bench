@@ -94,15 +94,15 @@ def record(root: pathlib.Path, done: subprocess.CompletedProcess[str]) -> dict:
     }
 
 
-def test_the_launcher_starts_and_records_what_the_shell_did(tmp_path: pathlib.Path) -> None:
+def launched(tmp_path: pathlib.Path, inbox: pathlib.Path | None = None) -> subprocess.CompletedProcess[str]:
+    """The launcher run on :func:`site`'s instances."""
     instances, env = site(tmp_path)
     config = model.FusedConfig(
-        min_left_seconds=3600, poll_seconds=0.1, release_grace_seconds=0, reassign=False, inbox=None, note_file="note"
+        min_left_seconds=3600, poll_seconds=0.1, release_grace_seconds=0, reassign=False, inbox=inbox, note_file="note"
     )
     (tmp_path / fused.CONFIG_NAME).write_text(config.model_dump_json())
     python_path = {name: os.environ[name] for name in ("PYTHONPATH",) if name in os.environ}
-
-    done = subprocess.run(
+    return subprocess.run(
         [sys.executable, "-m", "hpcagent_bench.launch", "fused", str(instances)],
         env=python_path | env,
         capture_output=True,
@@ -110,4 +110,20 @@ def test_the_launcher_starts_and_records_what_the_shell_did(tmp_path: pathlib.Pa
         check=False,
     )
 
+
+def test_the_launcher_starts_and_records_what_the_shell_did(tmp_path: pathlib.Path) -> None:
+    done = launched(tmp_path)
     assert record(tmp_path, done) == json.loads(GOLDEN.read_text()), done.stdout + done.stderr
+
+
+def test_an_unreadable_inbox_file_fails_the_job_and_stops_no_run(tmp_path: pathlib.Path) -> None:
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "more.txt").write_bytes(b"\xff\xfe\x00")
+    done = launched(tmp_path, inbox)
+    got = record(tmp_path, done)
+    assert got["runs"] == json.loads(GOLDEN.read_text())["runs"], done.stdout + done.stderr
+    assert {"event": "dropped", "name": "more.txt", "reason": "unreadable"}.items() <= next(
+        event for event in got["events"] if event.get("name") == "more.txt"
+    ).items()
+    assert got["status"] == 1

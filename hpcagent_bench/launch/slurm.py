@@ -3,7 +3,7 @@
 """Slurm as typed argv: srun steps, the in-container trampoline, and the squeue / scontrol / scancel / sbatch calls.
 
 Every command is a ``list[str]`` run without a shell. A step's env goes in as the ``env=`` mapping of its Popen and
-``--export=ALL`` forwards it. Role steps carry ``--job-name=hb-<role>`` so a stop finds them by name.
+``--export=ALL`` forwards it.
 """
 
 import dataclasses
@@ -16,27 +16,16 @@ import sys
 import time
 from collections.abc import Mapping, Sequence
 
-from hpcagent_bench.launch import topology
-from hpcagent_bench.launch.model import Role
-
 __all__ = [
     "SBATCH_RETRY_DELAYS_S",
     "SlurmError",
     "SrunStep",
-    "Step",
-    "colocate_step",
     "hostnames",
     "job_end_epoch",
-    "job_steps",
-    "judge_container_step",
-    "mem_capped",
-    "own_step_ids",
-    "role_step",
     "sbatch_retry",
     "scancel",
     "srun_has_oom_kill_step",
     "step_command",
-    "step_name",
     "trampoline",
     "without_hint",
 ]
@@ -48,8 +37,6 @@ SBATCH_TRANSIENT = re.compile(
     r"cli_filter plugin terminated with error|Unable to contact slurm controller|"
     r"temporarily unavailable"
 )
-#: A real step id; squeue also lists ``<job>.batch`` and ``<job>.extern``, which no stop may signal.
-STEP_ID = re.compile(r"^[0-9]+\.[0-9]+$")
 
 
 class SlurmError(RuntimeError):
@@ -119,65 +106,6 @@ class SrunStep:
         return args
 
 
-def step_name(label: str) -> str:
-    """The Slurm name of a launcher step: ``hb-<role>`` or ``hb-<label>`` of a judge-container step."""
-    return f"hb-{label}"
-
-
-def role_step(role: Role, nodelist: Sequence[str], cpus_per_task: int) -> SrunStep:
-    """One task per node of ``role``, the nodes exclusive. ``cpus_per_task`` is the node's physical cores, or the
-    judge's grade cpus times its slots. A dead service rank takes its step down, a failed agent node does not."""
-    return SrunStep(
-        nodes=len(nodelist),
-        ntasks=len(nodelist),
-        ntasks_per_node=1,
-        nodelist=tuple(nodelist),
-        exclusive=True,
-        kill_on_bad_exit=role is not Role.AGENT,
-        cpus_per_task=cpus_per_task,
-        hint="nomultithread",
-        mem_bind="local" if role is Role.JUDGE else None,
-        job_name=step_name(role.value),
-    )
-
-
-def colocate_step(role: Role, node: str, mask: str) -> SrunStep:
-    """``role`` on a colocated node beside the other two, its cores split off by ``mask``. Run it with
-    :func:`without_hint` env: srun refuses ``--cpu-bind`` beside a job ``--hint``."""
-    return SrunStep(
-        nodes=1,
-        ntasks=1,
-        ntasks_per_node=1,
-        nodelist=(node,),
-        overlap=True,
-        kill_on_bad_exit=role is not Role.AGENT,
-        mem="0",
-        cpus_per_task=topology.mask_cores(mask),
-        cpu_bind=f"mask_cpu:{mask}",
-        job_name=step_name(role.value),
-    )
-
-
-def judge_container_step(node: str, label: str) -> SrunStep:
-    """A one-task step in the judge container (merge, validate, deferred grading) on a node the job holds."""
-    return SrunStep(
-        nodes=1,
-        ntasks=1,
-        ntasks_per_node=1,
-        nodelist=(node,),
-        overlap=True,
-        hint="nomultithread",
-        job_name=step_name(label),
-    )
-
-
-def mem_capped(step: SrunStep, mem_per_node_mb: int) -> SrunStep:
-    """``step`` with three quarters of the node's memory. Slurm without ``--oom-kill-step`` shares CPUs but not
-    memory across an ``--overlap`` step, so the drain and merge steps beside it need the rest.
-    ``mem_per_node_mb`` is ``SLURM_MEM_PER_NODE``."""
-    return dataclasses.replace(step, mem=f"{mem_per_node_mb * 3 // 4}M")
-
-
 @functools.lru_cache(maxsize=None, typed=True)
 def srun_has_oom_kill_step() -> bool:
     """Whether this Slurm's srun knows ``--oom-kill-step`` (24.05 and later). Probed once per process."""
@@ -232,32 +160,6 @@ def job_end_epoch(job_id: str) -> int:
         return int(datetime.datetime.fromisoformat(end).timestamp())
     except ValueError as exc:
         raise SlurmError(f"squeue reported {end!r} as the end of job {job_id}, not a time") from exc
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class Step:
-    """One running step of a job, as squeue lists it."""
-
-    step_id: str
-    name: str
-    nodes: tuple[str, ...]
-
-
-def job_steps(job_id: str) -> list[Step]:
-    """The job's real steps (no ``.batch`` or ``.extern``), each with its expanded node list."""
-    steps = []
-    for line in run(["squeue", "-j", job_id, "--steps", "--noheader", "--format=%i|%j|%N"]).splitlines():
-        step_id, name, nodelist = line.strip().split("|")
-        if STEP_ID.match(step_id):
-            steps.append(Step(step_id, name, tuple(hostnames(nodelist))))
-    return steps
-
-
-def own_step_ids(steps: Sequence[Step], name: str | None, slice_nodes: Sequence[str] | None) -> list[str]:
-    """Ids of the steps named ``name`` (every step for None) that lie inside ``slice_nodes``: a fused child owns
-    only the steps on its own nodes. ``slice_nodes`` None is a job that owns its whole allocation."""
-    mine = None if slice_nodes is None else set(slice_nodes)
-    return [s.step_id for s in steps if (name is None or s.name == name) and (mine is None or set(s.nodes) <= mine)]
 
 
 def scancel(step_id: str, signal: str = "TERM") -> None:

@@ -229,7 +229,8 @@ class Launcher:
 
     def take_lines(self, path: pathlib.Path) -> None:
         """Queue runs and register @serve templates; malformed, duplicated or oversized lines are dropped."""
-        raw = [line for line in path.read_text().splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        lines = path.read_text(encoding="utf-8").splitlines()
+        raw = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
         for text in raw:
             if text.strip() == "@hold":
                 self.auto_free = False
@@ -295,7 +296,11 @@ class Launcher:
                 complain(f"launch_fused: cannot take {path}: {exc}")
                 continue
             say(f"inbox: {taken}")
-            self.take_lines(taken)
+            try:
+                self.take_lines(taken)
+            except (OSError, UnicodeDecodeError) as exc:
+                # The other runs of the allocation go on, and the job still ends as failed.
+                self.drop_line(path.name, "unreadable", f"{taken}: {exc}")
 
     def line_pool(self, line: QueuedLine) -> str:
         """The pool of an INFERENCE_SOURCE=pool setup line, else ""."""

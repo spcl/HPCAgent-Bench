@@ -70,7 +70,6 @@ def test_colocate_masks_split_a_small_node() -> None:
     assert topology.colocate_mask(cpus, Role.JUDGE, 2) == "0x30"
     assert topology.colocate_mask(cpus, Role.AGENT, 2) == "0xf"
     assert topology.colocate_mask(cpus, Role.INFERENCE, 2) == "0xc0"
-    assert topology.mask_cores("0xc0") == 2
     with pytest.raises(ValueError, match="no CPUs left for the inference step"):
         topology.colocate_mask(topology.parse(lscpu_text(1, 4, 1, 1)), Role.INFERENCE, 2)
 

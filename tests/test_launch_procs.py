@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """launch.procs with real child processes and a fake scancel on PATH: first exit wins, 128+N, bounded stop."""
 
-import http.server
 import os
 import pathlib
 import signal
@@ -101,56 +100,7 @@ def test_bounded_stop_escalates_to_the_srun_frontend(
     assert "still running 0.3s after TERM" in capsys.readouterr().err
 
 
-def test_stop_agents_first_orders_the_teardown(
-    supervisor: procs.Supervisor, scancel_log: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    inference = supervisor.start("inference", ["sleep", "30"], ENV)
-    agent = supervisor.start("agent", ["sleep", "30"], ENV)
-    relay = supervisor.start("relay", ["sleep", "30"], ENV, step=False)
-    supervisor.watch("stall", lambda cancel: not cancel.wait(30), critical=True)
-    route(monkeypatch, {"7.0": inference.pid, "7.1": agent.pid})
-    status = procs.stop_agents_first(supervisor, "agent", ["7.1"], ["7.0", "7.1"], "stall", grace_s=20)
-    assert status == 1
-    assert scancel_log.read_text().splitlines() == ["--signal=TERM 7.1", "--signal=TERM 7.0", "--signal=TERM 7.1"]
-    assert not supervisor.running("inference")
-    assert not supervisor.watches["stall"].thread.is_alive()
-    # The relay is no step: it stays up until the teardown's last stop.
-    assert relay.poll() is None
-    assert supervisor.terminate("relay") == 143
-
-
-def test_stop_agents_first_keeps_a_finished_agents_own_status(
-    supervisor: procs.Supervisor, scancel_log: pathlib.Path
-) -> None:
-    supervisor.start("judge", ["sh", "-c", "exit 4"], ENV)
-    supervisor.start("agent", ["sh", "-c", "exit 5"], ENV)
-    supervisor.wait_any()
-    while supervisor.running("agent"):
-        time.sleep(0.05)
-    assert procs.stop_agents_first(supervisor, "agent", ["7.1"], ["7.0"], None, grace_s=1) == 5
-    assert scancel_log.read_text() == ""
-
-
-def test_wait_until_and_http_ok() -> None:
+def test_wait_until_tells_ready_dead_and_timeout() -> None:
     assert procs.wait_until(lambda: True, 1, 0.01, lambda: True) == procs.Ready.READY
     assert procs.wait_until(lambda: False, 1, 0.01, lambda: False) == procs.Ready.DEAD
     assert procs.wait_until(lambda: False, 0.05, 0.01, lambda: True) == procs.Ready.TIMEOUT
-
-    class Health(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802 (the stdlib's handler name)
-            self.send_response(200 if self.path == "/health" else 503)
-            self.end_headers()
-
-        def log_message(self, *args: object) -> None:
-            pass
-
-    server = http.server.HTTPServer(("127.0.0.1", 0), Health)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        base = f"http://127.0.0.1:{server.server_address[1]}"
-        assert procs.http_ok(f"{base}/health", 5)
-        assert not procs.http_ok(f"{base}/other", 5)
-    finally:
-        server.shutdown()
-        server.server_close()
-    assert not procs.http_ok(base, 1)
