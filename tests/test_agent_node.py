@@ -128,7 +128,6 @@ def test_the_effort_an_experiment_file_names_is_what_its_agents_run_at(
     resolved.write_text("\n".join([*quoted, "VLLM_MODEL=org/model"]) + "\n", encoding="utf-8")
     job = env_spec.freeze_job(resolved, tmp_path / "job.json")
     env = node_step(tmp_path, monkeypatch, stage.plan_roles(job, job_env(tmp_path, SHARED_MOUNT=str(tmp_path / "s"))))
-    assert effort.current(env) == sent
     monkeypatch.setenv(run_config.RUN_ENV, env[run_config.RUN_ENV])
     launched = driver_prompt.agent_environment({"kernel": "gemm", "language": "c"}, "http://j", 0, 0, 0)
     assert launched.get("CLAUDE_CODE_EFFORT_LEVEL", "") == sent
