@@ -257,8 +257,9 @@ whose two setups were graded under different settings, the gate set included
 (`inference.mode: pp`, `agent.workers: 40`); a layer, model, hardware table or experiment is a map of such keys, laid
 over its parents key by key (`inference.engine_env` entry by entry). Every key and value is checked against `Settings` when
 the file loads and a bad one names the file and the field. `hpcagent-bench experiment migrate-site OLD NEW` converts a site written
-with the old `env:` tables of launch names (it refuses a name that is neither a config key nor an engine variable and
-writes nothing then; a plugin's own variables, such as the tactics plugin's `TACTICS_TOOL_TEXTS` and
+with the old `env:` tables of launch names (it refuses, with its line, a name that is neither a config key nor an engine variable, a value that is empty or runs
+over several lines, and a `VLLM_*` or `SGLANG_*` setting that a model of the other engine would inherit under their
+shared key, and writes nothing then; a plugin's own variables, such as the tactics plugin's `TACTICS_TOOL_TEXTS` and
 `TACTICS_PHASE_GUIDES`, are refused by name: move them to the plugin's own config file, the bench carries no plugin env). The launcher text a render still writes (`HPCAGENT_BENCH_<KEY>` lines and the legacy names the
 shell scripts source, listed in `cluster/site_schema.py` `SHELL_NAMES`) goes away when the scripts read the run file.
 

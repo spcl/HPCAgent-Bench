@@ -10,8 +10,10 @@ place, comments and blank lines kept: a name becomes its dotted key (:data:`hpca
 or ``HPCAGENT_BENCH_<KEY>`` read as ``<key>``), a value is read as the launch file spelled it and written as the key's
 type (``[low, medium]`` as ``"low medium"``, ``"[1,2,4]"`` as ``[1, 2, 4]``), the third-party engine variables
 (``SGLANG_*``, ``AITER_*``, ``NCCL_*``, ``VLLM_*``) gather under ``inference.engine_env``, and ``HPCAGENT_BENCH_SYSTEM`` of a
-hardware becomes its ``system``. A name that is none of these is refused with its line, and nothing is written.
-The result is validated as a site file before the command returns."""
+hardware becomes its ``system``. An entry the converter cannot place is refused with its line and name: a name that is
+none of these, a value that is empty or not on its key's line, and a setting of one engine that a setup of the other
+would inherit under the key both share (:meth:`Converter.check_engines`). NEW is written only once the result is a valid
+site file."""
 
 import argparse
 import dataclasses
@@ -20,6 +22,7 @@ import os
 import pathlib
 import re
 import sys
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 import pydantic
@@ -38,7 +41,17 @@ LINE = re.compile(r"^(?P<indent> *)(?P<key>[^\s#:][^:]*?):(?P<rest>(?:\s.*)?)$")
 ENV_SECTIONS = ("layer", "model", "hardware", "experiment", "bench")
 #: A plain YAML scalar this converter writes unquoted.
 PLAIN = re.compile(r"^[A-Za-z0-9_./+-][A-Za-z0-9_./:+-]*$")
-YAML_WORDS = frozenset({"true", "false", "null", "yes", "no", "on", "off", "~"})
+#: The keys two engines share, under each engine's old name: name -> (dotted key, engine).
+SHARED_NAMES: dict[str, tuple[str, str]] = {
+    name: (dotted, engine)
+    for dotted, engines in site_schema.ENGINE_NAMES.items()
+    if len(engines) > 1
+    for engine, name in engines.items()
+}
+#: The generic serving layers a site's models extend.
+PROTOCOL_SPEC = pathlib.Path(__file__).with_name("protocol.yaml")
+
+type Path = tuple[str, ...]
 
 
 class MigrateError(ValueError):
@@ -66,25 +79,6 @@ def table_kind(path: tuple[str, ...]) -> str | None:
     return None
 
 
-def split_comment(rest: str) -> tuple[str, str]:
-    """``rest`` (the text after a key's colon) as its value text and its trailing comment (with its leading spaces)."""
-    quote = ""
-    for index, char in enumerate(rest):
-        if quote:
-            if char == "\\" and quote == '"':
-                continue
-            if char == quote:
-                quote = ""
-        elif char in "\"'":
-            quote = char
-        elif char == "#" and (index == 0 or rest[index - 1].isspace()):
-            start = index
-            while start > 0 and rest[start - 1].isspace():
-                start -= 1
-            return rest[:start].strip(), rest[start:]
-    return rest.strip(), ""
-
-
 #: Old launch names that are fields of a ``systems.yaml`` entry, by the field they stand for.
 SYSTEM_FACTS = {"HPCAGENT_BENCH_LOGIN_HOST": "login_host", "HPCAGENT_BENCH_SSH_JUMP": "ssh_jump"}
 
@@ -101,12 +95,30 @@ def old_text(value: object) -> str:
 def inline(value: object) -> str:
     """``value`` as one YAML flow scalar or collection."""
     if isinstance(value, str):
-        if PLAIN.match(value) and value.lower() not in YAML_WORDS and not re.fullmatch(r"[-+.0-9eE:_]+", value):
-            return value
-        return json.dumps(value)
+        plain = PLAIN.match(value) and yaml.safe_load(f"[{value}]") == [value]
+        return value if plain else json.dumps(value)
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return json.dumps(value)
+
+
+def subtable(document: object, path: Path) -> dict[str, object]:
+    """The mapping of ``document`` at key ``path``, empty where there is none."""
+    for key in path:
+        document = document.get(key) if isinstance(document, dict) else None
+    return document if isinstance(document, dict) else {}
+
+
+def key_nodes(node: yaml.Node | None, path: Path = ()) -> Iterator[tuple[Path, yaml.Node, yaml.Node]]:
+    """``(key path, key, value)`` of every mapping entry below ``node``, outer entries first."""
+    if isinstance(node, yaml.MappingNode):
+        for key, value in node.value:
+            yield (*path, str(key.value)), key, value
+            if key.tag != yaml_file.MERGE_TAG:
+                yield from key_nodes(value, (*path, str(key.value)))
+                continue
+            for merged in value.value if isinstance(value, yaml.SequenceNode) else [value]:
+                yield from key_nodes(merged, path)
 
 
 @dataclasses.dataclass(slots=True)
@@ -116,8 +128,12 @@ class Table:
     indent: int
     kind: str
     path: tuple[str, ...]
-    #: Output index after the table's last entry.
+    #: Output index of the table's own line, and after its last entry.
+    head: int
     end: int
+    #: Whether an entry left the table (a ``system``), and whether the converted table holds one.
+    emptied: bool = False
+    filled: bool = False
     entry_indent: int = 0
     seen: dict[str, str] = dataclasses.field(default_factory=dict)
     engine_env: dict[str, str] = dataclasses.field(default_factory=dict)
@@ -130,11 +146,23 @@ class Converter:
     """Rewrites one site file's text."""
 
     def __init__(self, text: str, source: str) -> None:
+        """:raises MigrateError: ``text`` is no YAML."""
         self.lines = text.splitlines()
         self.source = source
         self.names = inverse_names()
         self.out: list[str] = []
         self.errors: list[str] = []
+        self.protocol = yaml_file.load(PROTOCOL_SPEC, pydantic.TypeAdapter(site_schema.Protocol)).layer
+        try:
+            self.document: Any = yaml.load(text, Loader=yaml_file.UniqueKeyLoader)  # noqa: S506  # a SafeLoader subclass
+            nodes = list(key_nodes(yaml.compose(text, Loader=yaml.SafeLoader)))
+        except yaml.YAMLError as exc:
+            raise MigrateError(f"{source}: {exc}") from exc
+        #: Key path -> the line that spells it, and that line -> the value node of its first key.
+        self.line_of: dict[Path, int] = {path: key.start_mark.line + 1 for path, key, unused in nodes}
+        self.value_at: dict[int, yaml.Node] = {}
+        for unused, key, value in nodes:
+            self.value_at.setdefault(key.start_mark.line + 1, value)
 
     def fail(self, number: int, message: str) -> None:
         self.errors.append(f"{self.source}:{number}: {message}")
@@ -145,7 +173,7 @@ class Converter:
         if name in site_schema.LIMIT_OVERRIDE_KEYS:
             self.fail(number, f"{name}: limits are fixed per experiment, never per episode or retry")
             return None
-        if name == "HPCAGENT_BENCH_SYSTEM" and table.path[:1] == ("hardware",):
+        if name == "HPCAGENT_BENCH_SYSTEM" and table.kind == "env" and table.path[0] == "hardware":
             table.system = old_text(value)
             return None
         if name in SYSTEM_FACTS:
@@ -171,6 +199,97 @@ class Converter:
             return None
         return f"{dotted}: {inline(typed)}"
 
+    def value(self, number: int, raw: str, key: str) -> tuple[object, str]:
+        """The value of the entry on line ``number`` and what follows it there (a comment with its leading spaces).
+
+        :raises MigrateError: no value, a mapping, or a value that does not stand whole on the line."""
+        node = self.value_at[number]
+        if isinstance(node, yaml.ScalarNode) and node.tag == "tag:yaml.org,2002:null":
+            raise MigrateError(f"{key}: no value")
+        if isinstance(node, yaml.MappingNode):
+            raise MigrateError(f"{key}: a mapping is no launch value")
+        start, end = node.start_mark, node.end_mark
+        if (start.line + 1, end.line + 1) != (number, number):
+            raise MigrateError(f"{key}: a value over several lines or an alias is not converted: write it on this line")
+        return yaml.safe_load(raw[start.column : end.column]), raw[end.column :].rstrip()
+
+    def check_head(self, number: int, key: str) -> None:
+        """Refuse an env table with no entry, or with its entries on its own line."""
+        node = self.value_at[number]
+        if isinstance(node, yaml.ScalarNode) and node.tag == "tag:yaml.org,2002:null":
+            self.fail(number, f"{key}: an empty table: delete it")
+        elif isinstance(node, yaml.MappingNode) and node.flow_style and node.value:
+            self.fail(number, f"{key}: a {{...}} table is not converted: write one entry per line")
+
+    def lineage(self, kind: str, name: str, seen: tuple[str, ...] = ()) -> list[str]:
+        """``name`` and what it ``extends`` in the ``kind`` table of the site or the protocol's layers, parents first."""
+        parents = subtable(self.document, (kind, name)).get("extends") or []
+        if kind == "layer" and name in self.protocol:
+            parents = list(self.protocol[name].extends)
+        names: list[str] = []
+        for parent in [parents] if isinstance(parents, str) else parents if isinstance(parents, list) else []:
+            if parent not in (*seen, name):
+                names += [
+                    each
+                    for each in self.lineage("layer" if kind == "model" else kind, parent, (*seen, name))
+                    if each not in names
+                ]
+        return [*names, name]
+
+    def setups(self) -> Iterator[tuple[str, list[Path]]]:
+        """Every setup the site renders: its name and the paths of its env tables, lowest first."""
+        for model in subtable(self.document, ("model",)):
+            layers: list[Path] = [("layer", name, "env") for name in self.lineage("model", model)[:-1]]
+            tops: list[tuple[str, list[Path]]] = [("", [])]
+            for name in subtable(self.document, ("hardware",)):
+                if model in subtable(self.document, ("hardware", name, "models")):
+                    tops.append((f" on {name}", [("hardware", name, "env"), ("hardware", name, "models", model)]))
+            for name, bench in subtable(self.document, ("bench",)).items():
+                if isinstance(bench, dict) and bench.get("model") == model:
+                    tops.append((f" as bench {name}", [("bench", name, "env")]))
+            for experiment in subtable(self.document, ("experiment",)) or [""]:
+                chain = self.lineage("experiment", experiment) if experiment else []
+                tables: list[Path] = [
+                    ("site",),
+                    *(("experiment", name, "env") for name in chain),
+                    *layers,
+                    ("model", model, "env"),
+                    *(("experiment", name, "models", model) for name in chain),
+                ]
+                for suffix, top in tops:
+                    yield f"{experiment}:{model}{suffix}".removeprefix(":"), [*tables, *top]
+
+    def check_engines(self) -> None:
+        """Refuse a setting of one engine (``VLLM_EXTRA_ARGS``) that would reach a setup the other engine serves: the
+        old launch ignored it there, and the key both engines share (``inference.extra_args``) would apply it."""
+        refused: set[Path] = set()
+        for setup, tables in self.setups():
+            settings: dict[str, object] = {}
+            #: Shared key -> its entries, lowest first: where, for which engine ("" for both) and its text.
+            shared: dict[str, list[tuple[Path, str, str]]] = {}
+            for table in tables:
+                entries: Mapping[str, object] = subtable(self.document, table)
+                if table[0] == "layer" and table[1] in self.protocol:
+                    entries = {config.env_name(key): value for key, value in self.protocol[table[1]].config.items()}
+                for name, value in entries.items():
+                    dotted, engine = SHARED_NAMES.get(name) or (self.names.get(name, ""), "")
+                    settings[dotted] = value
+                    shared.setdefault(dotted, []).append(((*table, name), engine, old_text(value)))
+            if settings.get("inference.source", "node") != "node":
+                continue
+            serving = str(settings.get("inference.engine") or config.default_value("inference.engine"))
+            for dotted in sorted({key for key, unused in SHARED_NAMES.values()} & set(shared)):
+                path, engine, text = shared[dotted][-1]
+                before = [entry[2] for entry in shared[dotted] if entry[1] in ("", serving)]
+                if engine in ("", serving) or before[-1:] == [text] or path in refused:
+                    continue
+                refused.add(path)
+                self.fail(
+                    self.line_of[path],
+                    f"{path[-1]}: {engine}'s alone, and as {dotted} it would reach {setup}, which {serving} serves: "
+                    f"move it to the models {engine} serves, or name {dotted} for that setup",
+                )
+
     def flush(self, table: Table) -> None:
         """Write what ``table`` collected (its engine variables, its hardware ``system``) after its last entry; a site
         fact the system entry already holds is dropped, any other is refused (``systems.yaml`` owns them)."""
@@ -186,12 +305,15 @@ class Converter:
                 )
         pad = " " * table.entry_indent
         if table.engine_env:
+            table.filled = True
             extra.append(f"{pad}inference.engine_env:")
             extra += [f"{pad}  {name}: {json.dumps(text)}" for name, text in table.engine_env.items()]
         if table.system is not None:
             # a hardware's `system:` is a field of the hardware, one level above its env table
             extra.append(f"{' ' * table.indent}system: {inline(table.system)}")
         self.out[table.end : table.end] = extra
+        if table.emptied and not table.filled:
+            self.out[table.head] = re.sub(r"^( *[^:]+:(?: *&\S+)?)", r"\1 {}", self.out[table.head])
 
     def run(self) -> str:
         """The converted text."""
@@ -216,26 +338,29 @@ class Converter:
             path = (*parent, key)
             if table is None and (kind := table_kind(path)) is not None:
                 head = f"{match['indent']}{'config' if key == 'env' else key}:{rest}"
+                self.check_head(number, key)
                 self.out.append(head)
-                table = Table(indent, kind, path, len(self.out), indent + 2)
+                table = Table(indent, kind, path, len(self.out) - 1, len(self.out), indent + 2)
                 stack.append((indent, key))
                 continue
             kind = table_kind(parent)
             if table is not None and kind is not None and parent == table.path:
                 table.entry_indent = indent
-                value_text, comment = split_comment(rest)
+                if number not in self.value_at:  # a further line of a value refused above
+                    continue
                 try:
-                    value = yaml.safe_load(value_text) if value_text else None
-                except yaml.YAMLError as exc:
-                    self.fail(number, f"{key}: {exc}")
-                    value = None
-                if value_text.startswith(("[", "{")) and not value_text.endswith(("]", "}")):
-                    self.fail(number, f"{key}: a value over several lines is not converted")
+                    value, comment = self.value(number, raw, key)
+                except MigrateError as exc:
+                    self.fail(number, str(exc))
+                    continue
                 body = self.entry(table, number, key, value)
                 if body is not None:
+                    table.filled = True
                     self.out.append(f"{match['indent']}{body}{comment}")
                     table.end = len(self.out)
-                elif comment:
+                else:
+                    table.emptied = True
+                if body is None and comment:
                     self.out.append(f"{match['indent']}{comment.strip()}")
                     table.end = len(self.out)
                 continue
@@ -243,6 +368,7 @@ class Converter:
             stack.append((indent, key))
         if table is not None:
             self.flush(table)
+        self.check_engines()
         return "\n".join(self.out) + "\n"
 
 
@@ -276,13 +402,13 @@ def validate(text: str, source: str) -> site_schema.Site:
 
 
 def migrate(old: pathlib.Path, new: pathlib.Path) -> None:
-    """Convert ``old`` into ``new`` and validate the result; ``new`` is written (for inspection) even when it is invalid.
+    """Convert ``old``, validate the result and write it to ``new``; nothing is written when either refuses.
 
     :raises MigrateError: a name to settle by hand, or a result that is no valid site file.
     """
     text = convert(old.read_text(encoding="utf-8"), str(old))
+    validate(text, f"{old}, converted")
     new.write_text(text, encoding="utf-8")
-    validate(text, str(new))
 
 
 def main(argv: list[str] | None = None) -> int:
