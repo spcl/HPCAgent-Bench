@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Weak- and strong-scaling figures for the distributed track, drawn from the extracted observations' ``scaling``
 rows. Every point goes through :func:`hpcagent_bench.harness.metric.scaling_point` (eta is never redefined here);
-aggregates are geomeans with 95% intervals; the torch.distributed baseline is the :data:`TORCH_DIST_SETUP` series."""
+aggregates are geomeans with 95% intervals, drawn only at a P every kernel and input behind them was measured at; the
+torch.distributed baseline is the :data:`TORCH_DIST_SETUP` series."""
 
 import dataclasses
 import enum
 import math
 from collections.abc import Iterable, Sequence
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 import matplotlib.axes
 import matplotlib.figure
@@ -47,6 +48,8 @@ __all__ = [
     "Point",
     "Quantity",
     "ReferenceStyle",
+    "SummaryRow",
+    "aggregate_holes",
     "axis_label",
     "baseline_anchored",
     "canvas_height",
@@ -65,6 +68,7 @@ __all__ = [
     "figure_per_kernel",
     "figure_speedup",
     "figure_summary",
+    "hole_reason",
     "ideal_mark",
     "kernel_panels",
     "label_of",
@@ -82,12 +86,14 @@ __all__ = [
     "points_table",
     "rank_axis",
     "rank_ticks",
+    "refuse_shared_lines",
     "restrict",
     "scaling_rows",
     "series",
     "series_handles",
     "series_keys",
     "series_label",
+    "shared_ranks",
     "single_point_curves",
     "small_multiples",
     "small_title_pt",
@@ -489,7 +495,8 @@ def folded_point(points: Sequence[Point]) -> Point:
 
 def curves(frame: pd.DataFrame) -> list[Curve]:
     """Every (setup, kernel, mode) curve in the frame, ascending in P, with its dropped points; several graded inputs
-    of one law fold per P by geomean (:func:`folded_point`). An empty or column-less frame yields []."""
+    of one law fold per P by geomean (:func:`folded_point`), a P some input was not measured at being a hole: a fold
+    over the inputs that survived would read as an improvement. An empty or column-less frame yields []."""
     rows = scaling_rows(frame)
     if rows.empty:
         return []
@@ -497,16 +504,24 @@ def curves(frame: pd.DataFrame) -> list[Curve]:
     for key, group in rows.groupby(["setup", "kernel", "scaling_mode"], sort=True):
         setup, kernel, mode = population.key_parts(key, 3)
         by_rank: dict[int, list[Point]] = {}
+        measured: dict[int, set[str]] = {}
+        inputs: set[str] = set()
         dropped: list[tuple[int, str]] = []
         for index in range(len(group)):
             row = group.iloc[index]
             point = point_of(row, str(mode))
             label = text_cell(row, "scaling_input")
+            inputs |= {label} - {""}
             if point is None:
                 reason = drop_reason(row)
                 dropped.append((int(cell(row, "scaling_ranks", 0.0)), f"{label}: {reason}" if label else reason))
             else:
                 by_rank.setdefault(point.ranks, []).append(point)
+                measured.setdefault(point.ranks, set()).add(label)
+        for ranks, found in measured.items():
+            if missing := sorted(inputs - found):
+                del by_rank[ranks]
+                dropped.append((ranks, f"not drawn: no time for input {', '.join(missing)}"))
         points = [folded_point(found) for found in by_rank.values()]
         model = (
             TORCH_DIST_SETUP
@@ -559,6 +574,38 @@ def disagreements(frame: pd.DataFrame, tolerance: float = EFFICIENCY_RTOL) -> li
     return out
 
 
+def shared_ranks(curves_: Sequence[Curve]) -> tuple[int, ...]:
+    """The rank counts every one of ``curves_`` was measured at, ascending: where an aggregate over them is defined."""
+    return tuple(sorted(set.intersection(*(set(curve.ranks) for curve in curves_)))) if curves_ else ()
+
+
+def aggregate_holes(curves_: Sequence[Curve]) -> list[tuple[str, str, int, tuple[str, ...]]]:
+    """``(setup, mode, P, kernels)`` for every P some drawable kernel of a setup was measured at and ``kernels`` were
+    not: the setup's geomean is not drawn there."""
+    grouped: dict[tuple[str, str], list[Curve]] = {}
+    for curve in drawable(curves_):
+        grouped.setdefault((curve.setup, curve.mode), []).append(curve)
+    return [
+        (setup, mode, ranks, missing)
+        for (setup, mode), part in sorted(grouped.items())
+        for ranks in rank_axis(part)
+        if (missing := tuple(curve.kernel for curve in part if ranks not in curve.ranks))
+    ]
+
+
+def refuse_shared_lines(curves_: Sequence[Curve]) -> None:
+    """Refuse two setups one line or mark would stand for (one model and packet under one law: a HIP and a Triton
+    setup), naming them."""
+    lines: dict[tuple[str, str, str], set[str]] = {}
+    for curve in curves_:
+        lines.setdefault((curve.mode, packet_of(curve), curve.model), set()).add(curve.setup)
+    shared = [", ".join(sorted(setups)) for setups in lines.values() if len(setups) > 1]
+    if shared:
+        raise rules.FigureInputError(
+            f"one line would average several setups: {'; '.join(shared)}; draw them apart (--setups)"
+        )
+
+
 def common_kernels(curves_: Sequence[Curve], mode: str) -> set[str]:
     """The kernels EVERY setup of ``mode`` has a drawable curve for (the torch.distributed baseline excluded), so
     overlays compare one kernel set."""
@@ -583,14 +630,10 @@ def rank_axis(curves_: Sequence[Curve]) -> tuple[int, ...]:
 
 
 def series(curves_: Sequence[Curve], quantity: Quantity) -> dict[int, summary.Interval]:
-    """Per rank count, the GEOMEAN over the given curves' kernels and its 95% interval."""
-    buckets: dict[int, list[float]] = {}
-    for curve in curves_:
-        for point in curve.points:
-            value = point.value(quantity)
-            if value > 0:
-                buckets.setdefault(point.ranks, []).append(value)
-    return {ranks: summary.geomean_interval(values) for ranks, values in sorted(buckets.items()) if values}
+    """Per rank count every given curve was measured at (:func:`shared_ranks`), the GEOMEAN over the curves' kernels
+    and its 95% interval."""
+    values = [{point.ranks: point.value(quantity) for point in curve.points} for curve in curves_]
+    return {ranks: summary.geomean_interval([one[ranks] for one in values]) for ranks in shared_ranks(curves_)}
 
 
 def rank_ticks(ax: matplotlib.axes.Axes, ranks: Sequence[int]) -> None:
@@ -726,9 +769,12 @@ def title_panels(axes: Iterable[matplotlib.axes.Axes], names: Sequence[str], typ
 
 
 def panel_kernels(drawn: Sequence[Curve], kernels: Sequence[str]) -> list[str]:
-    """The kernels that get a panel: ``kernels`` that have a drawable curve, in their order, else
-    every drawable kernel, alphabetical."""
-    return [k for k in kernels if any(c.kernel == k for c in drawn)] or sorted({c.kernel for c in drawn})
+    """The kernels that get a panel: ``kernels`` in their order, or every drawable kernel, alphabetical, when none is
+    named. A named kernel without a drawable curve is refused."""
+    known = sorted({curve.kernel for curve in drawn})
+    if missing := [kernel for kernel in kernels if kernel not in known]:
+        raise rules.FigureInputError(f"no curve to draw for {', '.join(missing)}; drawable: {', '.join(known)}")
+    return list(kernels) or known
 
 
 def kernel_panels(drawn: Sequence[Curve], kernels: Sequence[str], geomean_panel: bool) -> list[list[Curve]]:
@@ -763,6 +809,7 @@ def figure_modes(
     width = theme.double_column_width() if width is None else width
     type_ = plotstyle.type_scale("author") if type_ is None else type_
     plotstyle.apply()
+    refuse_shared_lines(curves_)
     drawn = {mode: restrict(curves_, mode, common_kernels(curves_, mode)) for mode in MODES}
     present = [mode for mode in MODES if drawn[mode]]
     if not present:
@@ -822,6 +869,7 @@ def figure_per_kernel(
     drawn = [curve for curve in drawable(curves_) if curve.mode == mode]
     if not drawn:
         return None
+    refuse_shared_lines(drawn)
     kernels = panel_kernels(drawn, kernels)
     ranks = rank_axis(drawn)
     panels = kernel_panels(drawn, kernels, geomean_panel)
@@ -844,18 +892,34 @@ def figure_per_kernel(
     return fig
 
 
-def summary_rows(curves_: Sequence[Curve]) -> list[tuple[str, str, str, summary.Interval, int]]:
-    """``(setup, model, mode, interval, n_kernels)``: the geomean of the per-kernel geomean eta."""
-    grouped: dict[tuple[str, str, str], list[float]] = {}
-    for curve in drawable(curves_):
-        value = curve.mean_efficiency()
-        if value > 0:
-            grouped.setdefault((curve.setup, curve.model, curve.mode), []).append(value)
-    return [
-        (setup, model, mode, summary.geomean_interval(values), len(values))
-        for (setup, model, mode), values in sorted(grouped.items())
-        if values
-    ]
+class SummaryRow(NamedTuple):
+    """One setup's mark: the geomean over its kernels of each one's geomean eta over the P all of them share, and the P
+    of its panel that are not among those."""
+
+    setup: str
+    model: str
+    mode: str
+    interval: summary.Interval
+    kernels: int
+    missing_ranks: tuple[int, ...]
+
+
+def summary_rows(curves_: Sequence[Curve]) -> list[SummaryRow]:
+    """One :class:`SummaryRow` per (setup, mode) whose kernels share a P."""
+    drawn = drawable(curves_)
+    grouped: dict[tuple[str, str, str], list[Curve]] = {}
+    for curve in drawn:
+        grouped.setdefault((curve.setup, curve.model, curve.mode), []).append(curve)
+    rows: list[SummaryRow] = []
+    for (setup, model, mode), part in sorted(grouped.items()):
+        ranks = shared_ranks(part)
+        if not ranks:
+            continue
+        shared = [dataclasses.replace(c, points=tuple(p for p in c.points if p.ranks in ranks)) for c in part]
+        interval = summary.geomean_interval([curve.mean_efficiency() for curve in shared])
+        panel = rank_axis([curve for curve in drawn if curve.mode == mode])
+        rows.append(SummaryRow(setup, model, mode, interval, len(part), tuple(p for p in panel if p not in ranks)))
+    return rows
 
 
 def drawn_ends(interval: summary.Interval) -> tuple[float, float]:
@@ -868,11 +932,12 @@ def drawn_ends(interval: summary.Interval) -> tuple[float, float]:
 def summary_mark(
     ax: matplotlib.axes.Axes,
     index: int,
-    row: tuple[str, str, str, summary.Interval, int],
+    row: SummaryRow,
     type_: plotstyle.TypeScale,
 ) -> None:
-    """One setup's geomean eta at X ``index`` with its 95% interval, and its kernel count below it."""
-    setup, model, _, interval, n_kernels = row
+    """One setup's geomean eta at X ``index`` with its 95% interval, and below it its kernel count and the P of the
+    panel it leaves out."""
+    interval = row.interval
     # below summary.MIN_INTERVAL_SAMPLES kernels the interval is withheld: a bare point
     low, high = drawn_ends(interval)
     ax.errorbar(
@@ -884,12 +949,12 @@ def summary_mark(
         elinewidth=type_.line_width * 0.75,
         capsize=type_.marker_size / 2.0,
         zorder=5,
-        **series_style(study_tags.packet_of(setup), model),
+        **series_style(study_tags.packet_of(row.setup), row.model),
     )
     # BELOW the mark: above it the label lands on the ideal line and on the panel's name.
     # Neighbours alternate between two depths so their labels never share a line.
     ax.annotate(
-        f"n={n_kernels}",
+        f"n={row.kernels}" + (f", no P={','.join(map(str, row.missing_ranks))}" if row.missing_ranks else ""),
         (index, low),
         textcoords="offset points",
         xytext=(0, -2.0 - (index % 2) * (type_.annotation_pt + 1.0)),
@@ -902,7 +967,7 @@ def summary_mark(
 
 def summary_panel(
     ax: matplotlib.axes.Axes,
-    part: Sequence[tuple[str, str, str, summary.Interval, int]],
+    part: Sequence[SummaryRow],
     ceiling: float,
     type_: plotstyle.TypeScale,
 ) -> None:
@@ -929,20 +994,21 @@ def figure_summary(
     width = theme.double_column_width() if width is None else width
     type_ = plotstyle.type_scale("author") if type_ is None else type_
     plotstyle.apply()
+    refuse_shared_lines(drawable(curves_))
     rows = summary_rows(curves_)
     if not rows:
         return None
-    present = modes_in({row[2] for row in rows})
+    present = modes_in({row.mode for row in rows})
     fig, axes = plt.subplots(1, len(present), figsize=(width, canvas_height(type_)), squeeze=False, sharey=True)
     # Series are named by the shared legend, not by X tick labels.
     handles = [Line2D([], [], color=plotstyle.REFERENCE, linestyle=(0, (4, 3)), label="Ideal (Efficiency = 1)")]
-    ceiling = max(1.0, *(drawn_ends(row[3])[1] for row in rows)) * 1.15
+    ceiling = max(1.0, *(drawn_ends(row.interval)[1] for row in rows)) * 1.15
     for ax, mode in zip(axes[0], present, strict=False):
-        summary_panel(ax, [row for row in rows if row[2] == mode], ceiling, type_)
+        summary_panel(ax, [row for row in rows if row.mode == mode], ceiling, type_)
         ax.set_title(mode_label(mode), fontsize=type_.title_pt, color=plotstyle.INK)
     axes[0][0].set_ylabel("Geomean $\\eta$ over Kernels", fontsize=type_.label_pt)
     fig.tight_layout()
-    keys = series_keys((study_tags.packet_of(row[0]), row[1]) for row in rows)
+    keys = series_keys((study_tags.packet_of(row.setup), row.model) for row in rows)
     marks = [
         Line2D([], [], linestyle="", markersize=type_.marker_size, label=series_label(*key), **series_style(*key))
         for key in keys
@@ -981,7 +1047,8 @@ def points_table(curves_: Sequence[Curve]) -> pd.DataFrame:
 
 
 def dropped_table(curves_: Sequence[Curve]) -> pd.DataFrame:
-    """One row per point the sweep did not measure, and per curve too short to draw."""
+    """One row per point the sweep did not measure, per curve too short to draw, and per P a setup's geomean is not
+    drawn at (no kernel named)."""
     rows = [
         {"setup": setup, "kernel": kernel, "scaling_mode": mode, "ranks": ranks, "reason": reason}
         for setup, kernel, mode, ranks, reason in dropped_points(curves_)
@@ -996,4 +1063,13 @@ def dropped_table(curves_: Sequence[Curve]) -> pd.DataFrame:
         }
         for curve in single_point_curves(curves_)
     ]
+    rows += [
+        {"setup": setup, "kernel": "", "scaling_mode": mode, "ranks": ranks, "reason": hole_reason(missing)}
+        for setup, mode, ranks, missing in aggregate_holes(curves_)
+    ]
     return pd.DataFrame(rows)
+
+
+def hole_reason(missing: Sequence[str]) -> str:
+    """Why a geomean is not drawn at a P (:func:`aggregate_holes`)."""
+    return f"no geomean: {', '.join(missing)} not measured"
