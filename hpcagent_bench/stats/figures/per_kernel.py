@@ -45,6 +45,7 @@ __all__ = [
     "MIN_EPISODES_FOR_SPREAD",
     "MIN_MARK_PT",
     "MIN_NAME_SCALE",
+    "OPEN_LABELS",
     "OWED_LABEL",
     "OWED_SCALE",
     "PANEL_HEIGHT_IN",
@@ -59,6 +60,7 @@ __all__ = [
     "SUMMARY_LINE_WIDTH",
     "SUMMARY_SLOT",
     "TOKEN_PAD_DECADES",
+    "UNKNOWN_LABEL",
     "VALUE_PAD_OCTAVES",
     "KernelCell",
     "Metric",
@@ -94,6 +96,7 @@ __all__ = [
     "label_kernel_ticks",
     "mark_size",
     "min_text_pt",
+    "octave_ticks",
     "run_cells",
     "run_count_label",
     "save",
@@ -164,7 +167,7 @@ CHROME_PAD_IN: float = 0.04
 
 class Run(NamedTuple):
     """One run of a designed repeat (:func:`population_answers.designed_runs`): its number, its value (S_i when
-    solved, :data:`population.NOT_DELIVERED` when unsolved or owed) and its state."""
+    solved, :data:`population.NOT_DELIVERED` otherwise) and its state."""
 
     number: int
     value: float
@@ -315,7 +318,11 @@ def speedup_yticks(cells: Sequence[KernelCell], max_ticks: int = MAX_SPEEDUP_TIC
     """Powers of two spanning every plotted value, always at least ``1/4x .. 4x`` and always 1x, in
     steps of as many octaves as keep the count at or under ``max_ticks``."""
     values = drawn_values(cells)
-    low, high = (min(values), max(values)) if values else (1.0, 1.0)
+    return octave_ticks(min(values, default=1.0), max(values, default=1.0), max_ticks)
+
+
+def octave_ticks(low: float, high: float, max_ticks: int = MAX_SPEEDUP_TICKS) -> list[float]:
+    """:func:`speedup_yticks` over the ratios ``low`` to ``high``."""
     low_exp = min(-2, math.floor(math.log2(low)))
     high_exp = max(2, math.ceil(math.log2(high)))
     step = 1
@@ -510,6 +517,13 @@ RUN_SPREAD: float = 0.8
 OWED_SCALE: float = 2.5
 
 OWED_LABEL: str = "Owed a Final Grade or a Rerun (Drawn at 1x)"
+UNKNOWN_LABEL: str = "Outcome Unknown (Drawn at 1x)"
+
+#: The run states without an outcome, each a "?" at 1x and out of every count and box, with its key entry.
+OPEN_LABELS: dict[population_answers.RunState, str] = {
+    population_answers.RunState.OWED: OWED_LABEL,
+    population_answers.RunState.UNKNOWN: UNKNOWN_LABEL,
+}
 
 
 def box_width(n_series: int, span: float = DODGE_SPAN) -> float:
@@ -581,21 +595,21 @@ def box_cells(
 
 
 def run_count_label(runs: Sequence[Run]) -> str:
-    """``solved/graded``, then ``+N?`` for the owed runs."""
+    """``solved/graded``, then ``+N?`` for the runs without an outcome (:data:`OPEN_LABELS`)."""
     solved = sum(run.state == population_answers.RunState.SOLVED for run in runs)
-    owed = sum(run.state == population_answers.RunState.OWED for run in runs)
-    label = f"{solved}/{len(runs) - owed}"
-    return f"{label} +{owed}?" if owed else label
+    unsettled = sum(run.state in OPEN_LABELS for run in runs)
+    label = f"{solved}/{len(runs) - unsettled}"
+    return f"{label} +{unsettled}?" if unsettled else label
 
 
 def draw_runs(
     ax: matplotlib.axes.Axes, cell: KernelCell, x: float, color: str, width: float, type_: plotstyle.TypeScale
 ) -> None:
     """Every run of ``cell`` as a small dot spread across its box in run order -- solved filled at its
-    value, unsolved hollow and crossed at 1x, owed a "?" at 1x -- and :func:`run_count_label` above."""
+    value, unsolved hollow and crossed at 1x, owed or unknown a "?" at 1x -- and :func:`run_count_label` above."""
     size = RUN_MARK_PT**2
     for run, dx in zip(cell.runs, dodge_offsets(len(cell.runs), RUN_SPREAD * width), strict=True):
-        if run.state == population_answers.RunState.OWED:
+        if run.state in OPEN_LABELS:
             plotstyle.pending_mark(ax, x + dx, population.NOT_DELIVERED, plotstyle.MUTED, size=OWED_SCALE * size)
         else:
             solved = run.state == population_answers.RunState.SOLVED
@@ -821,7 +835,7 @@ LEGEND_MARK_PT: float = 5.0
 
 def status_handles(metrics: Sequence[Metric]) -> list[matplotlib.artist.Artist]:
     """The key entries for the status marks ``metrics`` actually draw: the undelivered cross, the
-    pending "?" and the owed run's "?", each only when some cell (or run) draws one."""
+    pending "?" and the owed or unknown run's "?", each only when some cell (or run) draws one."""
     cells = [cell for metric in metrics for cell in metric.cells]
     states = {run.state for cell in cells for run in cell.runs}
     handles: list[matplotlib.artist.Artist] = []
@@ -840,10 +854,11 @@ def status_handles(metrics: Sequence[Metric]) -> list[matplotlib.artist.Artist]:
         )
     if any(cell.pending for cell in cells):
         handles.append(plotstyle.pending_legend_mark(LEGEND_MARK_PT))
-    if population_answers.RunState.OWED in states:
-        owed = plotstyle.pending_legend_mark(LEGEND_MARK_PT)
-        owed.set_label(OWED_LABEL)
-        handles.append(owed)
+    for state, label in OPEN_LABELS.items():
+        if state in states:
+            unsettled = plotstyle.pending_legend_mark(LEGEND_MARK_PT)
+            unsettled.set_label(label)
+            handles.append(unsettled)
     return handles
 
 
@@ -1027,7 +1042,7 @@ def run_cells(runs: pd.DataFrame, kernels: Sequence[str]) -> tuple[KernelCell, .
                 strict=True,
             )
         )
-        graded = tuple(sorted(run.value for run in made if run.state != population_answers.RunState.OWED))
+        graded = tuple(sorted(run.value for run in made if run.state not in OPEN_LABELS))
         cells.append(KernelCell(kernel, graded, runs=made))
     return tuple(cells)
 

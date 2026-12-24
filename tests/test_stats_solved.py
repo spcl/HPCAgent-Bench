@@ -29,3 +29,11 @@ def test_a_cell_refuses_impossible_counts_or_measurements() -> None:
         cell(3, (2.0, 3.0))
     with pytest.raises(rules.FigureInputError, match="non-finite"):
         cell(2, (math.nan, 3.0))
+
+
+def test_a_run_of_unknown_outcome_bounds_the_rate() -> None:
+    """Two of five solved and one unknown: between 40% and 60%."""
+    item = solved.SolvedCell("a", "k", 5, 2, (2.0, 3.0), unknown=1)
+    assert (item.rate, item.highest_rate) == pytest.approx((0.4, 0.6))
+    with pytest.raises(rules.FigureInputError, match="unknown 4 of runs 5"):
+        solved.SolvedCell("a", "k", 5, 2, unknown=4)
