@@ -74,7 +74,7 @@ SETUP_ENV = {
     ],
 )
 def test_the_image_choice_names_every_edf(hardware: str, flavor: str, release: str, expected: tuple[str, ...]) -> None:
-    names = edf_names(SETUP_ENV, hardware, flavor, release)
+    names = edf_names(list(SETUP_ENV.items()), hardware, flavor, release)
     assert (names["AMD_CE_ENV"], names["JUDGE_CE_ENV"], names["INFERENCE_CE_ENV"]) == expected
 
 
@@ -209,11 +209,51 @@ def test_apply_edfs_updates_both_ce_env_and_images_edf_keys_in_staged_env_and_ru
         assert frozen[role] == image == pinned[ce_key] == pinned[cfg_key]
 
 
+def apply_edfs(env_file: pathlib.Path) -> subprocess.CompletedProcess[str]:
+    """submit_common's apply_edfs on ``env_file``, which names the setup's hardware."""
+    script = 'source "$1/env_layers.sh" && source "$1/pin_env_kv.sh" && source "$1/submit_common.sh" && apply_edfs "$2"'
+    return subprocess.run(
+        ["bash", "-c", script, "bash", str(CLUSTER), str(env_file)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"PATH": "/usr/bin:/bin", "HPCAGENT_BENCH_HOST_PYTHON": sys.executable},
+    )
+
+
+@pytest.mark.parametrize("last", ["JUDGE_CE_ENV", "HPCAGENT_BENCH_IMAGES_EDF_JUDGE"])
+def test_the_last_line_of_an_image_wins_whichever_name_it_has(tmp_path: pathlib.Path, last: str) -> None:
+    first = ({"JUDGE_CE_ENV", "HPCAGENT_BENCH_IMAGES_EDF_JUDGE"} - {last}).pop()
+    staged = tmp_path / "setup.env"
+    staged.write_text(
+        "HPCAGENT_BENCH_BASE_HARDWARE=mi300\nHPCAGENT_BENCH_HARDWARE=mi200\n"
+        f"{last}=older-mi300-latest\n{first}=old-mi300-latest\n{last}=mine-mi300-latest\n",
+        encoding="utf-8",
+    )
+    done = apply_edfs(staged)
+    assert done.returncode == 0, done.stderr
+    pinned = assignments(staged)
+    assert (pinned[first], pinned[last]) == ("mine-mi200-latest",) * 2
+
+
+@pytest.mark.parametrize(
+    ("base", "image"), [("mi300", "site-judge-mi300"), ("", "judge-mi300-latest")], ids=["no-match", "no-base"]
+)
+def test_an_image_the_hardware_rename_does_not_match_is_refused(tmp_path: pathlib.Path, base: str, image: str) -> None:
+    staged = tmp_path / "setup.env"
+    text = f"HPCAGENT_BENCH_BASE_HARDWARE={base}\nHPCAGENT_BENCH_HARDWARE=mi200\nJUDGE_CE_ENV={image}\n"
+    staged.write_text(text, encoding="utf-8")
+    done = apply_edfs(staged)
+    assert done.returncode == 2
+    assert f"JUDGE_CE_ENV={image} is no EDF of mi200" in done.stderr
+    assert staged.read_text(encoding="utf-8") == text
+
+
 def test_the_jobs_run_file_names_the_images_the_job_starts(tmp_path: pathlib.Path) -> None:
     """# Reproducer: staging pins the chosen images under the scripts' names after the rendered ``images.edf.*`` keys. The
     run file kept the rendered image, so the engine plan keyed its caches by an image the job did not start."""
     rendered = {config.env_name(KEY_OF_NAME[name]): image for name, image in SETUP_ENV.items() if "CE_ENV" in name}
-    pinned = edf_names(SETUP_ENV, "mi300", "native", "v10")
+    pinned = edf_names(list(SETUP_ENV.items()), "mi300", "native", "v10")
     resolved = tmp_path / "resolved"
     resolved.write_text("".join(f"{k}={v}\n" for k, v in [*rendered.items(), *pinned.items()]), encoding="utf-8")
     run = json.loads(freeze_job(resolved, tmp_path / "job.json").read_text(encoding="utf-8"))

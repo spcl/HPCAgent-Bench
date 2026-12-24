@@ -83,6 +83,7 @@ __all__ = [
     "Site",
     "TypeAdapter",
     "as_text",
+    "assigned_lines",
     "assignments",
     "check_site",
     "config_of",
@@ -276,42 +277,56 @@ def layer_chain(layer: Layer, where: str, seen: tuple[str, ...] = ()) -> list[tu
     return [*chain, (where, layer)]
 
 
+def assigned_lines(path: pathlib.Path) -> list[tuple[str, str]]:
+    """The ``(name, value)`` lines of env file ``path``, in file order."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [(match[1], match[2]) for line in lines if (match := ASSIGNMENT.match(line))]
+
+
 def assignments(path: pathlib.Path) -> dict[str, str]:
     """The ``KEY=VALUE`` lines env file ``path`` sets, a later one winning."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return {match[1]: match[2] for line in lines if (match := ASSIGNMENT.match(line))}
+    return dict(assigned_lines(path))
 
 
 #: An EDF a setup runs: every ``*_CE_ENV`` key of its env.
 EDF_KEY = re.compile(r"^[A-Z_]*CE_ENV$")
 #: A frozen image release suffix (``v10``, ``v1.0``).
 IMAGE_RELEASE = re.compile(r"^v[0-9][0-9A-Za-z.]*$")
-#: Legacy ``*_CE_ENV`` script name -> its ``images.edf.*`` config env name (``HPCAGENT_BENCH_IMAGES_EDF_*``).
-EDF_CONFIG_ENV: dict[str, str] = {
-    name: config.env_name(dotted) for dotted, name in SHELL_NAMES.items() if dotted.startswith("images.edf.")
+#: The ``images.edf.*`` config env name (``HPCAGENT_BENCH_IMAGES_EDF_*``) of a role -> its ``*_CE_ENV`` script name.
+EDF_SCRIPT_NAME: dict[str, str] = {
+    config.env_name(dotted): name for dotted, name in SHELL_NAMES.items() if dotted.startswith("images.edf.")
 }
+EDF_CONFIG_ENV: dict[str, str] = {name: config_env for config_env, name in EDF_SCRIPT_NAME.items()}
 
 
-def edf_names(env: Mapping[str, str], hardware: str, flavor: str, release: str) -> dict[str, str]:
-    """The ``*_CE_ENV`` values of ``env`` and their matching ``images.edf.*`` config keys for the experiment file's
-    image choice: the base hardware's ``-<base>-`` renamed to ``-<hardware>-``, agent and judge ``-latest`` EDFs as
-    ``-native`` under ``flavor`` native (serving EDFs stay prebuilt), and every name suffixed ``-<release>`` when one
-    is frozen."""
+def edf_names(lines: Sequence[tuple[str, str]], hardware: str, flavor: str, release: str) -> dict[str, str]:
+    """The ``*_CE_ENV`` names a setup env's ``(name, value)`` ``lines`` set and their matching ``images.edf.*`` config
+    keys, for the experiment file's image choice: the base hardware's ``-<base>-`` renamed to ``-<hardware>-``, agent
+    and judge ``-latest`` EDFs as ``-native`` under ``flavor`` native (serving EDFs stay prebuilt), and every name
+    suffixed ``-<release>`` when one is frozen. The last line of a role wins whichever name it has, as in
+    :func:`staged_values`.
+
+    :raises ValueError: an unknown flavor or release, or, on a ``hardware`` other than the base's, an EDF that names
+        neither.
+    """
     if flavor not in {"latest", "native"}:
         raise ValueError(f"image flavor is latest or native, got {flavor!r}")
     if release and not IMAGE_RELEASE.match(release):
         raise ValueError(f"image release is v<N> (v10, v1.0) or empty, got {release!r}")
-    base = env.get("HPCAGENT_BENCH_BASE_HARDWARE", "")
-    sources: dict[str, str] = {key: value for key, value in env.items() if EDF_KEY.match(key) and value}
-    for ce_key, cfg_key in EDF_CONFIG_ENV.items():
-        if ce_key not in sources and env.get(cfg_key):
-            sources[ce_key] = env[cfg_key]
+    base = dict(lines).get("HPCAGENT_BENCH_BASE_HARDWARE", "")
+    roles = {EDF_SCRIPT_NAME.get(name, name): value for name, value in lines}
     names: dict[str, str] = {}
-    for key, value in sources.items():
-        name = value.replace(f"-{base}-", f"-{hardware}-") if hardware and base and hardware != base else value
+    for key, value in roles.items():
+        if not EDF_KEY.match(key):
+            continue
+        name = value
+        if value and hardware and hardware != base and f"-{hardware}-" not in value:
+            if not base or f"-{base}-" not in value:
+                raise ValueError(f"{key}={value} is no EDF of {hardware}, and names no -{base or '<base>'}- to rename")
+            name = value.replace(f"-{base}-", f"-{hardware}-")
         if flavor == "native" and not key.startswith("INFERENCE_") and name.endswith("-latest"):
             name = name.removesuffix("-latest") + "-native"
-        pinned = f"{name}-{release}" if release else name
+        pinned = f"{name}-{release}" if name and release else name
         if config_key := EDF_CONFIG_ENV.get(key):
             names[config_key] = pinned
         names[key] = pinned
@@ -648,7 +663,10 @@ def main() -> int:
         case "serve":
             sys.stdout.write(as_text(serve_env()))
         case "edfs":
-            sys.stdout.write(as_text(edf_names(assignments(args.env), args.hardware, args.flavor, args.release)))
+            try:
+                sys.stdout.write(as_text(edf_names(assigned_lines(args.env), args.hardware, args.flavor, args.release)))
+            except ValueError as exc:
+                raise SystemExit(f"env_spec: {args.env.name}: {exc}") from exc
         case "freeze-job":
             try:
                 freeze_job(args.resolved, args.out)

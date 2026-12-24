@@ -171,7 +171,8 @@ three in a `systems.yaml` entry.
 
 The Container Engine names its images by EDF, and the EDF name carries the hardware. `images.base_hardware` (default `mi300`) is
 the hardware the `images.edf.*` names carry; `submit.sh` pins `HPCAGENT_BENCH_HARDWARE` and, for
-any other hardware, renames every `images.edf.*` EDF to the `-<hardware>-` one and pins `hardware.<hardware>`
+any other hardware, renames every `images.edf.*` EDF to the `-<hardware>-` one, refuses an EDF that names neither
+hardware, and pins `hardware.<hardware>`
 (and `hardware.<hardware>.models.<model>` for a model served on our nodes). A key the experiment file names wins over
 both. A recorded experiment on another hardware
 must name it, so its rows never pool with the base hardware's; the setup's name names it too
