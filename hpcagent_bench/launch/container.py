@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from hpcagent_agent import judge_key
 from hpcagent_agent import plugins as agent_plugins
 
-from hpcagent_bench import config, containers, fused, plugins
+from hpcagent_bench import config, containers, fused
 from hpcagent_bench.config_codes import AgentRootfs
 
 __all__ = [
@@ -212,13 +212,9 @@ def role_mounts(launch: Launch, role: str) -> list[str]:
 def plugin_entries(launch: Launch) -> list[tuple[str, str, str]]:
     """Every plugin as ``(host, container mount, container plugin folder)``, the checkout's before the user's."""
     repo = pathlib.Path(launch.need("HPCAGENT_BENCH_REPO"))
-    user = [
-        pathlib.Path(entry)
-        for entry in launch.env.get(agent_plugins.USER_PLUGIN_DIRS_ENV, "").split(":")
-        if entry.strip()
-    ]
+    user = agent_plugins.user_folders(launch.env)
     try:
-        lines = plugins.entries_lines(pathlib.Path(PLUGIN_MOUNT), [repo / "plugins"], user)
+        lines = agent_plugins.entries(pathlib.Path(PLUGIN_MOUNT), [repo / "plugins"], user=user)
     except ValueError as exc:
         raise ContainerError(str(exc)) from exc
     return [tuple(line.split(":")) for line in lines]  # type: ignore[misc]

@@ -146,7 +146,8 @@ def read_state_with_problems(log_dir: pathlib.Path) -> tuple[State, list[Problem
         free.extend(node for node in state.free if node not in free)
         queued.extend(name for name in state.queued if name not in queued)
         running.extend(entry for entry in state.running if entry not in running)
-    return State(max((state.t for state in states), default=0.0), tuple(free), tuple(queued), tuple(running)), problems
+    # The age is the main launcher's: a second one that still writes must not hide that it died.
+    return State(states[0].t if states else 0.0, tuple(free), tuple(queued), tuple(running)), problems
 
 
 def stamp(text: str) -> float:

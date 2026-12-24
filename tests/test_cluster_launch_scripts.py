@@ -891,6 +891,20 @@ def test_an_unknown_time_left_starts_nothing_and_warns(tmp_path: pathlib.Path) -
     assert all(fused_schema.Event.model_validate(event) for event in events)
 
 
+def test_a_launcher_waits_for_squeue_and_then_runs_its_lines(tmp_path: pathlib.Path) -> None:
+    """One failed squeue call at the start must not give the allocation back with every line unstarted."""
+    instances = tmp_path / "instances.txt"
+    instances.write_text(f"a 1 {tmp_path} -- echo ran\n")
+    env = fused_stubs(tmp_path)
+    squeue = tmp_path / "bin" / "squeue"
+    answer = squeue.read_text().removeprefix("#!/bin/bash\n")
+    asked = tmp_path / "asked"
+    squeue.write_text(f'#!/bin/bash\nif [[ "$*" == *%e* && ! -e {asked} ]]; then touch {asked}; exit 1; fi\n{answer}')
+    done = run_launcher(instances, env)
+    assert done.returncode == 0, done.stderr
+    assert [path.read_text().strip() for path in (tmp_path / "logs").glob("*.out")] == ["ran"]
+
+
 def test_a_non_numeric_line_floor_is_dropped_with_a_reason(tmp_path: pathlib.Path) -> None:
     """A hand-written FUSED_LINE_MIN_LEFT that is not an integer is dropped with a named reason; the other
     line still runs."""

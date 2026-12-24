@@ -27,6 +27,7 @@ from hpcagent_bench.api import RunConfig
 from hpcagent_bench.categories import Preset
 from hpcagent_bench.harness import results_db, results_schema, routes, service, service_requests
 from hpcagent_bench.harness.judge_wire import JudgeError
+from hpcagent_bench.launch import container
 from hpcagent_bench.registry import Kind
 from hpcagent_bench.vocabulary import PacketDef
 from tests.own_process import REPO, checkout_env
@@ -611,11 +612,21 @@ def test_entries_key_the_container_paths_by_manifest_name(tmp_path: pathlib.Path
     )
     (tmp_path / "plain-name").mkdir()
     (tmp_path / "plain-name" / "plugin.yaml").write_text("name: plainname\n", encoding="utf-8")
-    (lines,) = [
-        plugins.entries_lines(pathlib.Path("/mount"), [tmp_path / "checkout" / "plugin"], [tmp_path / "plain-name"])
-    ]
+    lines = agent_plugins.entries(
+        pathlib.Path("/mount"), [tmp_path / "checkout" / "plugin"], user=[tmp_path / "plain-name"]
+    )
     assert lines[0] == (f"{tmp_path / 'checkout'}:/mount/manifestname:/mount/manifestname/plugin/folder-name")
     assert lines[1] == f"{tmp_path / 'plain-name'}:/mount/plainname:/mount/plainname"
+
+
+def test_a_launch_refuses_a_user_plugin_folder_that_is_gone(tmp_path: pathlib.Path) -> None:
+    """The job would run without the plugin the experiment names."""
+    launch = container.Launch(
+        runtime="",
+        env={"HPCAGENT_BENCH_REPO": str(tmp_path), agent_plugins.USER_PLUGIN_DIRS_ENV: str(tmp_path / "gone")},
+    )
+    with pytest.raises(container.ContainerError, match="gone: no plugin.yaml here"):
+        container.plugin_dirs(launch)
 
 
 def test_check_names_what_would_only_fail_at_cluster_launch(tmp_path: pathlib.Path) -> None:

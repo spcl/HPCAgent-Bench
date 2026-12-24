@@ -15,7 +15,7 @@ import os
 import pathlib
 import sys
 import threading
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from typing import Annotated, Any, Literal
 
 import pydantic
@@ -658,27 +658,6 @@ def mcp_failures(found: tuple[Plugin, ...]) -> list[str]:
     return failures
 
 
-def entries_lines(
-    mount: pathlib.Path, folders: Iterable[pathlib.Path], user: Iterable[pathlib.Path] = ()
-) -> tuple[str, ...]:
-    """The launcher's one plugin resolution: ``host:mount:plugin`` lines, keyed by the manifest's name. A plugin's
-    install root, when it has one, is the bind source and its folder sits at the relative path inside the mount."""
-    roots: list[pathlib.Path] = []
-    for folder in folders:
-        roots.extend(agent_plugins.candidates(folder))
-    for folder in user:
-        roots.extend(agent_plugins.candidates(folder))
-    lines: list[str] = []
-    for plugin in agent_plugins.find(dict.fromkeys(roots)):
-        root = agent_plugins.install_root(plugin)
-        if root is None:
-            lines.append(f"{plugin.root}:{mount / plugin.name}:{mount / plugin.name}")
-        else:
-            relative = plugin.root.resolve().relative_to(root)
-            lines.append(f"{root}:{mount / plugin.name}:{mount / plugin.name / relative}")
-    return tuple(lines)
-
-
 def skipped_entries(environ: Mapping[str, str] = os.environ) -> tuple[str, ...]:
     """Why entries of the shipped and user folders were left out, for ``check``: an empty list is not silently
     reported as 'plugins are fine'. Every reason names the path and the way to make it a plugin."""
@@ -797,7 +776,7 @@ def main(argv: list[str]) -> int:
             ]
         )
         try:
-            lines = entries_lines(args.mount, shipped, user)
+            lines = agent_plugins.entries(args.mount, shipped, user=user)
         except ValueError as exc:
             print(exc, file=sys.stderr)
             return 2

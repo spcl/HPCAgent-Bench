@@ -40,6 +40,9 @@ __all__ = ["CONFIG_NAME", "Launcher", "QueuedLine", "main", "parse_line"]
 
 #: The launcher settings file beside an instances file.
 CONFIG_NAME = "fused.json"
+#: Polls in a row without an answer from squeue after which a launcher with nothing running gives up on its queue
+#: (ten minutes at the default ``scheduler.fused_poll_seconds``).
+ROUNDS_WITHOUT_TIME = 20
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 #: The longest note a run may leave.
 NOTE_BYTES = 64
@@ -147,6 +150,7 @@ class Launcher:
         "state",
         "taken",
         "templates",
+        "rounds_without_time",
         "total_nodes",
         "warned_time_unknown",
     )
@@ -203,6 +207,8 @@ class Launcher:
         self.hold_nodes = False
         self.idle_since = 0.0
         self.warned_time_unknown = False
+        #: Rounds in a row in which squeue could not tell the time left.
+        self.rounds_without_time = 0
         if self.config.inbox is not None:
             (self.config.inbox / "taken").mkdir(parents=True, exist_ok=True)
         # Every launcher claims its run ids under a shared directory: without one, two launchers of the same job
@@ -431,6 +437,7 @@ class Launcher:
             return None
 
     def warn_time_left(self) -> None:
+        self.rounds_without_time += 1
         if self.warned_time_unknown:
             return
         self.warned_time_unknown = True
@@ -492,6 +499,7 @@ class Launcher:
         if left is None:
             self.warn_time_left()
             return
+        self.rounds_without_time = 0
         min_left = self.config.min_left_seconds
         if left < min_left:
             if self.queue:
@@ -553,6 +561,7 @@ class Launcher:
             return
         say(f"released {' '.join(drop)}")
         self.event("released", nodes=",".join(drop))
+        self.total_nodes -= len(drop)
         self.free = [node for node in self.free if node == self.batch_host]
 
     def write_state(self) -> None:
@@ -612,11 +621,12 @@ class Launcher:
         self.write_state()
 
     def run(self) -> int:
-        """Launch and poll until no run is left and no free node waits out the grace; 1 when a line never ran."""
+        """Launch and poll until no run is left and no free node waits out the grace; 1 when a line never ran. Queued
+        lines that wait for squeue alone keep the allocation for :data:`ROUNDS_WITHOUT_TIME` rounds."""
         self.take_lines(self.instances)
         self.read_inbox()
         self.step()
-        while self.runs or self.idle_since:
+        while self.runs or self.idle_since or (self.queue and 0 < self.rounds_without_time < ROUNDS_WITHOUT_TIME):
             time.sleep(self.config.poll_seconds)
             self.read_inbox()
             self.reap()

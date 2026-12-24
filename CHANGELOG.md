@@ -208,6 +208,13 @@ Grades recorded before a fix below are not comparable with grades of the same ke
 - `inference.extra_args` and the engine timeouts of an experiment file are the ones the submit checks. Before, the check
   read the layers' value and the job ran the file's.
 - `run.plugins` takes a folder that holds `plugin.yaml`, as its comment says.
+- A user plugin is checked out into a folder of its own per release or commit, which no later submit rewrites. Before,
+  a submit or dry run with another pin changed the plugin under running jobs.
+- A user plugin folder that is missing at launch is refused. Before, the job ran without the plugin.
+- A fused job waits ten minutes for `squeue` before it gives up on lines it could not start. Before, one failed call at
+  the start gave the allocation back.
+- `hpcagent-bench j1 analyze` checks preset, precision, clock, verdict, number of inputs, the fixtures' denominator and
+  the whole commit. Before, a run that differed in one of them passed. A plan staged before 1.2.1 is staged again.
 - A lines file in `scheduler.fused_inbox` that cannot be read is dropped and fails the job at its end. Before, it ended
   the launcher and every run of the allocation.
 - A bad `HPCAGENT_BENCH_SYSTEMS_FILE` is refused by file and field. An entry may set one of `gpus_per_node` and

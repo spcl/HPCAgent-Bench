@@ -258,6 +258,12 @@ def test_a_second_launchers_records_are_read_too(tmp_path: pathlib.Path) -> None
     assert any(p.level == "FAIL" and "second-line" in p.text for p in problems), problems
 
 
+def test_a_second_launcher_that_writes_does_not_hide_a_dead_main_one(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "state.json").write_text(json.dumps(state_record(1)))
+    (tmp_path / "state.second.json").write_text(json.dumps(state_record(1000)))
+    assert fused_health.read_state_with_problems(tmp_path)[0].t == 1
+
+
 def test_stamps_honour_the_timezone_offset() -> None:
     """date -Is writes an offset-bearing stamp while state.json uses epoch: parsing it as local time shifts
     every duration by the launcher's timezone."""
