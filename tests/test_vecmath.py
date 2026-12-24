@@ -18,8 +18,10 @@ from hpcagent_bench.languages import load_compilers
 #: Any libmvec entry point: _ZGV <isa> N <width> <v...> _ <fn>, e.g. _ZGVeN8v_exp.
 LIBMVEC_SYMBOL = re.compile(r"_ZGV[a-z]N\d+v+_\w+")
 
-#: ``#pragma omp declare simd ...`` followed by ``<ret> <name>(...)`` in vecmath.h.
-DECLARED_IN_HEADER = re.compile(r"^\s*(?:double|float)\s+(\w+)\s*\(", re.MULTILINE)
+#: ``#pragma omp declare simd ...`` followed by ``<ret> <name>(...)`` in the preprocessed vecmath.h.
+DECLARED_IN_HEADER = re.compile(
+    r"^#pragma omp declare simd notinbranch\n(?:#.*\n)*(?:double|float)\s+(\w+)\s*\(", re.MULTILINE
+)
 
 C_LIBM_LOOP = """
 #include <math.h>
@@ -68,8 +70,12 @@ def libmvec_calls(obj: pathlib.Path) -> set:
     return set(LIBMVEC_SYMBOL.findall(out))
 
 
-def declared_functions() -> list:
-    return DECLARED_IN_HEADER.findall(flags.VECMATH_H.read_text())
+def declared_functions(glibc_minor: int | None = None) -> set[str]:
+    """The functions vecmath.h declares on this host, or on a glibc 2.``glibc_minor``."""
+    pretend = f"#undef __GLIBC_MINOR__\n#define __GLIBC_MINOR__ {glibc_minor}\n" if glibc_minor is not None else ""
+    source = f'#include <features.h>\n{pretend}#include "{flags.VECMATH_H}"\n'
+    out = subprocess.run(["gcc", "-fopenmp", "-E", "-P", "-"], input=source, capture_output=True, text=True, check=True)
+    return set(DECLARED_IN_HEADER.findall(out.stdout))
 
 
 # Config guards: no toolchain needed, so they run in every job
@@ -164,6 +170,14 @@ def test_the_header_declares_nothing_libmvec_does_not_export() -> None:
         assert any(s.endswith(f"_{fn}") and s.startswith("_ZGVb") for s in exported), (
             f"vecmath.h declares {fn}(), but this host's libmvec exports no vector {fn} -- kernels using it will not link"
         )
+
+
+# Reproducer: ault (glibc 2.28) could not load arc_distance, "undefined reference to _ZGVdN4vv_atan2"
+def test_an_older_glibc_is_declared_only_what_its_libmvec_exports() -> None:
+    oldest = {"exp", "log", "sin", "cos", "pow", "expf", "logf", "sinf", "cosf", "powf"}
+    assert declared_functions(28) == oldest
+    assert declared_functions(34) == oldest
+    assert declared_functions(35) == oldest | {"tanh", "cbrt", "atan2", "tanhf", "cbrtf", "atan2f"}
 
 
 # Behavioural guards: gcc/g++/gfortran are present in every job that runs these
