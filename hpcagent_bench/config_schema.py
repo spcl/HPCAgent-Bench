@@ -830,7 +830,7 @@ class Agent(Section):
     #: list (at least 1).
     workers: PositiveInt | None
     execution: Execution
-    #: Reasoning effort for agents; null = driver default.
+    #: Reasoning effort of every agent; null = the ladder's rung, "" = no effort field.
     effort: str | None
     #: Effort policy (only ``max``).
     effort_policy: str | None

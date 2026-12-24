@@ -426,7 +426,8 @@ def shell_env(cfg: Mapping[str, object], *, defaults: bool = False) -> dict[str,
     full render states every value a script reads. launcher phase 3: delete."""
     out: dict[str, str] = {}
     for dotted, value in cfg.items():
-        out[config.env_name(dotted)] = transport_text(value)
+        spelled = "null" if value is None and dotted in run_file.NULL_TEXT_ONLY else transport_text(value)
+        out[config.env_name(dotted)] = spelled
     engine = str(effective(cfg, "inference.engine"))
     scripts: dict[str, object] = {dotted: cfg[dotted] for dotted in cfg}
     if defaults:

@@ -24,7 +24,7 @@ from collections.abc import Sequence
 import yaml
 
 from hpcagent_agent import knowledge, run_config
-from hpcagent_agent.driver import driver_env, effort, stream_idle_timeout
+from hpcagent_agent.driver import driver_env, stream_idle_timeout
 from hpcagent_agent.job_facts import JobFacts
 
 __all__ = ["Node", "main", "replica_config", "service_config"]
@@ -219,9 +219,6 @@ def driver_keys(node: Node, direct: bool) -> dict[str, str]:
     keys: dict[str, str] = {}
     if direct:  # the engine answers its served name only, the proxy's alias would be a 404
         keys["agent.claude.model"] = node.text("inference.served_model")
-    rungs, policy = effort.declared({run_config.RUN_ENV: str(node.run)})
-    if rungs:
-        keys["agent.effort"] = effort.resolve(rungs, policy)
     if bases := knowledge.staged(node.facts.shared_dir_mount):
         keys[knowledge.CONFIG_KEY] = bases
     return keys

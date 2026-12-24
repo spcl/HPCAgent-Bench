@@ -67,4 +67,4 @@ def test_the_agent_node_reads_its_rung_off_the_run_file(
     effort: types.ModuleType, ladder: list[str], rung: str, run_config: RunConfig
 ) -> None:
     run_config({"agent.effort_ladder": ladder})
-    assert effort.resolve(*effort.declared()) == rung
+    assert effort.current() == rung

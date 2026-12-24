@@ -47,6 +47,7 @@ BASE_CONFIG: dict[str, object] = {
     "agent.claude.model": "qwen38",
     "agent.claude.max_turns": "400",
     "agent.start_stagger_s": 0,
+    "agent.effort": "xhigh",
 }
 
 #: The whole process environment, in order. Paths are relative to the run root, so the only

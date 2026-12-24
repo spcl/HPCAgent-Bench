@@ -17,6 +17,7 @@ from collections.abc import Mapping, Sequence
 
 from hpcagent_agent import knowledge, plugins, run_config, submission_mode, timeouts
 from hpcagent_agent.driver import (
+    effort,
     harnesses,
     key_slots,
     promote_unsubmitted,
@@ -30,7 +31,6 @@ from hpcagent_agent.driver.driver_env import (
     MATERIAL_DIR_ENV,
     REPLY_CAP_CONTINUE_PROMPT,
     START_GATE_DIR_ENV,
-    agent_effort,
     agent_runtime,
     crash_attempt_limit,
     experiment_setup,
@@ -828,7 +828,7 @@ def main() -> int:
 
     print(
         f"node {node}/{node_count} received {len(local_problems)} problems; "
-        f"workers={workers} judges={len(judges)} setup={experiment_setup()} effort={agent_effort() or 'none'} "
+        f"workers={workers} judges={len(judges)} setup={experiment_setup()} effort={effort.current() or 'none'} "
         f"harness={harness.name} version={version}",
         flush=True,
     )

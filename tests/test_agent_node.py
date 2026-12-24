@@ -5,6 +5,7 @@
 import json
 import os
 import pathlib
+import shlex
 import signal
 import sys
 from collections.abc import Iterator
@@ -12,8 +13,11 @@ from collections.abc import Iterator
 import pytest
 import yaml
 from hpcagent_agent import node, run_config
+from hpcagent_agent.driver import driver_prompt, effort
 
 from hpcagent_bench import config, run_file
+from hpcagent_bench.cluster import env_spec, experiment
+from hpcagent_bench.launch import stage
 from tests.test_launch_stage import job_env, planned, values
 
 #: Stands for the image's interpreter: the driver writes its environment and exits 5, the sampler idles.
@@ -69,7 +73,13 @@ def agent_step(
     config.resolve.cache_clear()
     run_config.config_tree.cache_clear()
     env = {**job_env(tmp_path), "SHARED_MOUNT": str(tmp_path / "shared"), **changed}
-    run = planned(tmp_path, env, *keys)
+    return node_step(tmp_path, monkeypatch, planned(tmp_path, env, *keys), rank)
+
+
+def node_step(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, run: pathlib.Path, rank: int = 0
+) -> dict[str, str]:
+    """Run the node on role run file ``run``, and return the environment its driver got."""
     run = run_file.write_agent_run(run, tmp_path / "launch" / "run.json")
     monkeypatch.setenv(run_config.RUN_ENV, str(run))
     monkeypatch.setenv("SLURM_PROCID", str(rank))
@@ -86,12 +96,48 @@ def test_a_direct_node_hands_its_agents_the_served_name_and_no_job_facts(
     env = agent_step(tmp_path, monkeypatch, 'agent.effort_ladder=["low","high"]')
     run = pathlib.Path(env[run_config.RUN_ENV])
     assert run == tmp_path / "runs" / "77" / "agents" / "node-0" / "run.json"
-    assert values(run, "agent.claude.model", "agent.effort") == ["served", "high"]
+    assert values(run, "agent.claude.model") == ["served"]
+    assert effort.current(env) == "high"
     assert "n2" not in run.read_text()
     assert (env["JUDGE_URL"], env["AGENT_NODE_RANK"]) == ("http://n2:8800", "0")
     assert (env["ANTHROPIC_AUTH_TOKEN"], env["ANTHROPIC_API_KEY"]) == ("EMPTY", "EMPTY")
     assert "ANTHROPIC_BASE_URL" not in env, "the driver deals the replicas itself"
     assert not (tmp_path / "litellm-ran").exists()
+
+
+@pytest.mark.parametrize(
+    ("named", "ladder", "sent"),
+    [
+        ("low", "[low, medium, xhigh]", "low"),
+        ('""', "[low, medium, xhigh]", ""),
+        ("none", "[low, medium, xhigh]", "none"),
+        ("null", "[low, medium, xhigh]", "xhigh"),
+        ("null", "[]", ""),
+    ],
+)
+def test_the_effort_an_experiment_file_names_is_what_its_agents_run_at(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, named: str, ladder: str, sent: str
+) -> None:
+    """From the file's config block through the job's, the node's and a fused setup's run file to the claude
+    environment. The ladder decides for a null effort alone."""
+    config.resolve.cache_clear()
+    run_config.config_tree.cache_clear()
+    overlay, resolved = tmp_path / "overlay.yaml", tmp_path / "resolved"
+    overlay.write_text(f"config:\n  agent: {{effort: {named}, effort_ladder: {ladder}}}\n", encoding="utf-8")
+    quoted = [f"{name}={value}" for name, value in map(assigned, experiment.overlay_settings(overlay))]
+    resolved.write_text("\n".join([*quoted, "VLLM_MODEL=org/model"]) + "\n", encoding="utf-8")
+    job = env_spec.freeze_job(resolved, tmp_path / "job.json")
+    env = node_step(tmp_path, monkeypatch, stage.plan_roles(job, job_env(tmp_path, SHARED_MOUNT=str(tmp_path / "s"))))
+    assert effort.current(env) == sent
+    monkeypatch.setenv(run_config.RUN_ENV, env[run_config.RUN_ENV])
+    launched = driver_prompt.agent_environment({"kernel": "gemm", "language": "c"}, "http://j", 0, 0, 0)
+    assert launched.get("CLAUDE_CODE_EFFORT_LEVEL", "") == sent
+
+
+def assigned(line: str) -> tuple[str, str]:
+    """A launch line as the job's shell resolves it."""
+    name, unused, text = line.partition("=")
+    return name, "".join(shlex.split(text))
 
 
 def test_the_idle_walls_follow_the_nodes_load_unless_the_setup_names_them(

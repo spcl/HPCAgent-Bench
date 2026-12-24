@@ -68,7 +68,6 @@ __all__ = [
     "page_opening",
     "plugin_command",
     "plugin_runner",
-    "reasoning_effort",
     "refusal",
     "request_timeout_args",
     "runner",
@@ -301,11 +300,6 @@ def context_policy(environment: Mapping[str, str]) -> ContextPolicy:
     return ContextPolicy(limit, reply, trigger)
 
 
-def reasoning_effort() -> str:
-    """``agent.effort``, the launcher's resolved rung; EMPTY (or null) means the model takes no effort field."""
-    return str(run_config.value("agent.effort", "") or "").strip()
-
-
 #: The rungs ``openhands.sdk.LLM.reasoning_effort`` is typed for (a Literal: anything else fails validation).
 OPENHANDS_RUNGS = frozenset({"low", "medium", "high", "xhigh", "none"})
 #: The rungs the Messages API's ``output_config.effort`` is typed for.
@@ -315,13 +309,15 @@ OPENAI_RUNGS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "
 
 
 def client_effort(accepted: frozenset[str]) -> str:
-    """The rung a client that can only spell ``accepted`` is sent (:func:`effort.for_client`); without a declared
-    ladder, the resolved rung when spellable, else nothing."""
-    rungs, policy = effort.declared()
-    if rungs:
+    """The rung a client that can only spell ``accepted`` is sent: the one ``agent.effort`` names, else the ladder's
+    (:func:`effort.for_client`). A named rung the client cannot spell is refused."""
+    rung = effort.named()
+    if rung is None:
+        rungs, policy = effort.declared()
         return effort.for_client(rungs, accepted, policy)
-    resolved = reasoning_effort()
-    return resolved if resolved in accepted else ""
+    if rung and rung not in accepted:
+        raise ValueError(f"agent.effort={rung!r} is no effort this harness can send; it takes {sorted(accepted)}")
+    return rung
 
 
 def openai_args(context: Context, rung: str, base_url: str = "") -> list[str]:
@@ -379,7 +375,7 @@ def miniswe_command(context: Context) -> list[str]:
         str(context.cwd),
         "--prompt",
         str(context.prompt_file),
-        *openai_args(context, reasoning_effort()),
+        *openai_args(context, effort.current()),
         *compaction_args(),
         *request_timeout_args(),
     ]

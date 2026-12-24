@@ -44,6 +44,7 @@ from hpcagent_bench import config, paths
 from hpcagent_bench.config_schema import CONFIG_YAML, Settings, yaml_defaults
 
 __all__ = [
+    "NULL_TEXT_ONLY",
     "REQUIRED",
     "SECRET_KEY",
     "Experiment",
@@ -635,6 +636,9 @@ def template(edits: Mapping[str, object] | None = None, header: str = "", *, wit
 
 #: The texts a launch env file spells a nullable key's null with.
 NULL_TEXTS = frozenset({"", "null", "none"})
+#: The nullable keys whose empty text and ``none`` are values of their own (no effort field, a rung): ``null`` alone is
+#: their null.
+NULL_TEXT_ONLY = frozenset({"agent.effort"})
 #: The annotation origins a launch env file spells as a comma list (or a JSON array).
 SEQUENCE_ORIGINS = (tuple, list, frozenset, set)
 
@@ -642,7 +646,7 @@ SEQUENCE_ORIGINS = (tuple, list, frozenset, set)
 def launch_value(dotted: str, text: str) -> object:
     """Key ``dotted`` as a setup's launch env file spells it (the composition of protocol.yaml, the site layers and the
     packets, under the key's :func:`hpcagent_bench.config.env_name`), validated: a mapping or a ``[...]`` list is
-    JSON, another list a comma list, a null ``""``/``null``/``none``."""
+    JSON, another list a comma list, a null ``""``/``null``/``none`` (``null`` alone for :data:`NULL_TEXT_ONLY`)."""
     annotation: Any = config.FIELDS[dotted].annotation
     nullable = get_origin(annotation) in (Union, types.UnionType) and type(None) in get_args(annotation)
     if nullable:
@@ -650,7 +654,7 @@ def launch_value(dotted: str, text: str) -> object:
     stripped = text.strip()
     origin = get_origin(annotation)
     try:
-        if nullable and stripped.lower() in NULL_TEXTS:
+        if nullable and stripped.lower() in (frozenset({"null"}) if dotted in NULL_TEXT_ONLY else NULL_TEXTS):
             return config.validate_value(dotted, None)
         if origin is dict or (origin in SEQUENCE_ORIGINS and stripped.startswith("[")):
             return config.adapter(dotted).validate_json(stripped)
