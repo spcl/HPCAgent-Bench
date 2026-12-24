@@ -259,45 +259,55 @@ def token_count(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
+def known_count(value: object) -> int | None:
+    """``value`` as a count; None when the provider sent none."""
+    return None if value is None else token_count(value)
+
+
 def usage_line(
-    prompt_tokens: int, cached_tokens: int | None, completion_tokens: int, reasoning_tokens: int | None
+    prompt_tokens: int | None,
+    cached_tokens: int | None,
+    completion_tokens: int | None,
+    reasoning_tokens: int | None,
 ) -> dict[str, int | None]:
     """The four disjoint counts from OpenAI-style totals (prompt includes cached, completion includes reasoning).
-    A cached or reasoning count the provider did not report is None in the line, never 0: its prompt or completion
-    then counts whole as ``input`` or ``output``."""
-    prompt = max(prompt_tokens, 0)
-    completion = max(completion_tokens, 0)
+    A count the provider did not report is None in the line, never 0. Without a cached or reasoning count the prompt
+    or completion counts whole as ``input`` or ``output``. Without a prompt or completion total ``input`` or
+    ``output`` is None, and a part that was reported stays."""
+    prompt = max(prompt_tokens or cached_tokens or 0, 0)
+    completion = max(completion_tokens or reasoning_tokens or 0, 0)
     cached = None if cached_tokens is None else min(max(cached_tokens, 0), prompt)
     reasoning = None if reasoning_tokens is None else min(max(reasoning_tokens, 0), completion)
     return {
-        "input": prompt - (cached or 0),
+        "input": None if prompt_tokens is None else prompt - (cached or 0),
         "cached_input": cached,
-        "output": completion - (reasoning or 0),
+        "output": None if completion_tokens is None else completion - (reasoning or 0),
         "reasoning": reasoning,
     }
 
 
 def reported(details: object, key: str) -> int | None:
-    """``details[key]`` as a count; None when the provider sent no such detail (absent, null or not a count)."""
-    if not isinstance(details, Mapping) or key not in details or details[key] is None:
-        return None
-    return token_count(details[key])
+    """``details[key]`` as a count; None when the provider sent no such detail (absent or null)."""
+    return known_count(details.get(key)) if isinstance(details, Mapping) else None
 
 
 def anthropic_usage(usage: Mapping[str, object]) -> dict[str, int | None]:
     """One Messages API ``usage`` object as a usage line (``output_tokens`` includes the thinking, which the API does
     not report apart: its reasoning is None)."""
-    prompt = token_count(usage.get("input_tokens")) + token_count(usage.get("cache_creation_input_tokens"))
+    uncached = reported(usage, "input_tokens")
     cached = reported(usage, "cache_read_input_tokens")
-    return usage_line(prompt + (cached or 0), cached, token_count(usage.get("output_tokens")), None)
+    prompt = None if uncached is None else uncached + token_count(usage.get("cache_creation_input_tokens"))
+    return usage_line(
+        None if prompt is None else prompt + (cached or 0), cached, reported(usage, "output_tokens"), None
+    )
 
 
 def openai_usage(usage: Mapping[str, object]) -> dict[str, int | None]:
     """One chat-completions ``usage`` object as a usage line."""
     return usage_line(
-        token_count(usage.get("prompt_tokens")),
+        reported(usage, "prompt_tokens"),
         reported(usage.get("prompt_tokens_details"), "cached_tokens"),
-        token_count(usage.get("completion_tokens")),
+        reported(usage, "completion_tokens"),
         reported(usage.get("completion_tokens_details"), "reasoning_tokens"),
     )
 

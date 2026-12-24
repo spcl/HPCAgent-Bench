@@ -208,6 +208,8 @@ Grades recorded before a fix below are not comparable with grades of the same ke
 - `inference.extra_args` and the engine timeouts of an experiment file are the ones the submit checks. Before, the check
   read the layers' value and the job ran the file's.
 - `run.plugins` takes a folder that holds `plugin.yaml`, as its comment says.
+- A token count the provider did not send is unknown in an assignment's spend, with the observed part beside it. Before,
+  it counted as 0 and the spend read as complete.
 - A user plugin is checked out into a folder of its own per release or commit, which no later submit rewrites. Before,
   a submit or dry run with another pin changed the plugin under running jobs.
 - A user plugin folder that is missing at launch is refused. Before, the job ran without the plugin.

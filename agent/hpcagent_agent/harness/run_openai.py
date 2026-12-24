@@ -48,12 +48,15 @@ MAX_TURNS = sys.maxsize
 
 
 def agents_usage(usage: Any) -> dict[str, int | None]:  # noqa: ANN401
-    """One ``ModelResponse.usage`` (``agents.usage.Usage``) as a usage line."""
+    """One ``ModelResponse.usage`` (``agents.usage.Usage``) as a usage line. The SDK counts a response without usage as
+    zeros, and no request has an empty prompt: such a response reported nothing."""
+    if not usage.input_tokens:
+        return runner_common.usage_line(None, None, None, None)
     return runner_common.usage_line(
-        runner_common.token_count(usage.input_tokens),
-        runner_common.token_count(usage.input_tokens_details.cached_tokens),
-        runner_common.token_count(usage.output_tokens),
-        runner_common.token_count(usage.output_tokens_details.reasoning_tokens),
+        usage.input_tokens,
+        runner_common.known_count(usage.input_tokens_details.cached_tokens),
+        usage.output_tokens,
+        runner_common.known_count(usage.output_tokens_details.reasoning_tokens),
     )
 
 

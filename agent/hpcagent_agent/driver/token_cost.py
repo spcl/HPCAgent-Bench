@@ -218,7 +218,9 @@ def usage_lines_cost(lines: list[str]) -> CostRow:
         if record.driver_resume is not None and index not in lost_calls:
             continue
         call_input = record.prompt()
-        fold = fold_prompt(call_input, previous_input)
+        # A call without its prompt total says nothing about the prefix the next one reuses.
+        known = record.input is not None
+        fold = fold_prompt(call_input, previous_input if known else 0)
         reasoning = record.reasoning or 0
         generated = (record.output or 0) + reasoning
         if index in lost_calls:
@@ -227,7 +229,7 @@ def usage_lines_cost(lines: list[str]) -> CostRow:
         fresh += fold.fresh
         cached += fold.cached
         compactions += fold.compacted
-        previous_input = call_input
+        previous_input = call_input if known else previous_input
         output += generated
         thinking += reasoning
         calls += 1
@@ -255,7 +257,8 @@ class ModelCall(NamedTuple):
     ``output`` is every generated token, reasoning included. ``lost`` marks a request in flight at a failure:
     never in the cost, always in the limits. ``attempt`` is the attempt the driver's last resume marker before the
     call named (0: no marker before it in its transcript). ``reported_cached`` and ``reported_reasoning`` are the
-    provider's own readings, None when it reported none (never read as 0).
+    provider's own readings, None when it reported none (never read as 0). ``unreported`` names the totals the
+    provider left out (``prompt``, ``output``): the counts above hold what is known of them.
     """
 
     ts_ms: int | None
@@ -268,6 +271,7 @@ class ModelCall(NamedTuple):
     attempt: int = 0
     reported_cached: int | None = None
     reported_reasoning: int | None = None
+    unreported: tuple[str, ...] = ()
 
 
 def usage_model_calls(lines: list[str]) -> list[ModelCall]:
@@ -285,7 +289,8 @@ def usage_model_calls(lines: list[str]) -> list[ModelCall]:
             attempt = marker or attempt
             continue
         prompt = record.prompt()
-        fold = fold_prompt(prompt, previous)
+        known = record.input is not None
+        fold = fold_prompt(prompt, previous if known else 0)
         reasoning = record.reasoning or 0
         calls.append(
             ModelCall(
@@ -299,9 +304,10 @@ def usage_model_calls(lines: list[str]) -> list[ModelCall]:
                 attempt,
                 record.cached_input,
                 record.reasoning,
+                tuple(name for name, count in (("prompt", record.input), ("output", record.output)) if count is None),
             )
         )
-        previous = prompt
+        previous = prompt if known else previous
     return calls
 
 

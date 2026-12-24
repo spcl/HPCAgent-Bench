@@ -25,6 +25,7 @@ __all__ = [
     "CLAUDE_SOURCE",
     "LAUNCH_COLUMNS",
     "LOST_IN_FLIGHT",
+    "NO_PROMPT_COUNT",
     "NO_SPAN",
     "USAGE_SOURCE",
     "VOID_ATTEMPT",
@@ -42,6 +43,8 @@ LAUNCH_COLUMNS = "run_uid, job, label, setup, kernel, slot, launch, launch_kind,
 #: Why a request charge is excluded: the caps count it, the cost does not.
 LOST_IN_FLIGHT = "lost in flight at a failure: in the limits, not the cost"
 VOID_ATTEMPT = "its attempt was lost to infrastructure: void"
+#: Why an observed request lacks its fresh input for good: no other record of the call can supply its prompt.
+NO_PROMPT_COUNT = "the provider reported no prompt tokens"
 #: Why an attempt's span is unknown: the driver that wrote its ledger line timed no span.
 NO_SPAN = "attempt ledger line without a measured span (older driver)"
 
@@ -122,6 +125,7 @@ def request_row(
     """``call``, the ``index``-th request of ``attempt`` of ``launch`` (its key, assignment, job and label)."""
     launch_key, assignment, job, label = launch
     excluded = LOST_IN_FLIGHT if call.lost else VOID_ATTEMPT if void else ""
+    no_prompt = "prompt" in call.unreported
     return Cost(
         assignment_id=assignment,
         charge_key=f"{request_ledger(launch_key, attempt)}/{index}",
@@ -132,10 +136,10 @@ def request_row(
         attribution="search",
         source=source,
         completeness="excluded" if excluded else "observed",
-        unknown_reason=excluded,
-        fresh_input=None if call.reported_cached is None else call.prompt - call.reported_cached,
+        unknown_reason=excluded or (NO_PROMPT_COUNT if no_prompt else ""),
+        fresh_input=None if no_prompt or call.reported_cached is None else call.prompt - call.reported_cached,
         cached_input=call.reported_cached,
-        output=call.output,
+        output=None if "output" in call.unreported else call.output,
         reasoning=call.reported_reasoning,
     )
 

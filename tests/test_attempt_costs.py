@@ -11,7 +11,9 @@ import json
 import pathlib
 import sqlite3
 
+import pytest
 from hpcagent_agent.driver import driver_records, token_cost
+from hpcagent_agent.harness import runner_common
 
 from hpcagent_bench.harness import results_db, results_schema
 from hpcagent_bench.harness.study_rows import Attempt, Cost, record
@@ -297,6 +299,43 @@ def test_a_provider_without_cache_details_leaves_fresh_and_cached_unknown(tmp_pa
     spend = ledger_row(db).spend
     assert spend.mode == "mixed", "the prompt split is the record's transcript fold, the output the provider's"
     assert (spend.fresh_input, spend.cached_input, spend.output) == (300, 700, 100)
+
+
+def reported_calls(tmp_path: pathlib.Path, *usages: dict[str, object]) -> assignment_ledger.AssignmentRow:
+    """The ledger row of a search whose provider sent ``usages``, its record summed from the same lines."""
+    lines = [dict(runner_common.openai_usage(usage)) for usage in usages]
+    counted = token_cost.usage_lines_cost([json.dumps(line) + "\n" for line in lines])
+    record = {name: counted[name] for name in ("fresh_input", "cached_input", "output", "turns")}
+    job_dir, worker_dir = study_job(tmp_path, **record)
+    ledger_line(worker_dir, 1, (0, 20))
+    usage_lines(worker_dir, *lines)
+    return ledger_row(merged(job_dir))
+
+
+def call(prompt: int, cached: int | None, **completion: int) -> dict[str, object]:
+    return {"prompt_tokens": prompt, "prompt_tokens_details": {"cached_tokens": cached}, **completion}
+
+
+# Reproducer: the ICML review's runs reported 18 output tokens and no incomplete field for each of the first two.
+@pytest.mark.parametrize("second", [call(600, 0), {}])
+def test_an_output_count_the_provider_left_out_makes_the_output_unknown(
+    tmp_path: pathlib.Path, second: dict[str, object]
+) -> None:
+    row = reported_calls(tmp_path, call(500, 0, completion_tokens=18), second)
+    assert (row.spend.output, row.observed.output) == (None, 18)
+    assert "a request without its output count" in row.observed.incomplete
+
+
+def test_a_response_without_usage_makes_the_prompt_split_unknown(tmp_path: pathlib.Path) -> None:
+    row = reported_calls(tmp_path, call(500, 0, completion_tokens=18), {})
+    assert (row.spend.fresh_input, row.spend.cached_input) == (None, None)
+    assert row.observed.fresh_input == 500
+
+
+def test_an_output_count_of_zero_is_a_count(tmp_path: pathlib.Path) -> None:
+    row = reported_calls(tmp_path, call(500, 0, completion_tokens=18), call(600, 0, completion_tokens=0))
+    assert row.spend.output == 18
+    assert row.observed.incomplete == ()
 
 
 def test_the_limiter_charges_the_whole_launch_less_the_throttled_wait(tmp_path: pathlib.Path) -> None:

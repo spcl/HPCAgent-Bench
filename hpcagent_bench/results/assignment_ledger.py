@@ -26,6 +26,7 @@ import pydantic
 from hpcagent_agent.coded import Coded
 
 from hpcagent_bench.harness import results_schema
+from hpcagent_bench.harness.attempt_costs import NO_PROMPT_COUNT
 
 __all__ = [
     "FIELD_MAP",
@@ -571,6 +572,9 @@ class Usage(NamedTuple):
     counts: Mapping[str, int | None]
     short: frozenset[str]
     reasons: tuple[str, ...]
+    #: The components the provider left out of a request. The launch's record is summed from the same responses, so it
+    #: cannot supply them.
+    unreported: frozenset[str] = frozenset()
 
     def of(self, names: Sequence[str]) -> int:
         return sum(self.counts[name] or 0 for name in names)
@@ -636,13 +640,22 @@ def request_usage(chain: Sequence[Mapping[str, object]], charges: Sequence[Mappi
     if len(chain) > 1 and not {launch_key(row) for row in chain} <= {launch_key(row) for row in charged}:
         whole.append(UNCOVERED_LAUNCH)
     reasons = (*whole, *(f"a request without its {name} count" for name in missing))
-    return Usage("ledger" if observed else "", counts, frozenset(COMPONENTS if whole else missing), reasons)
+    unreported = {"output"} & set(missing)
+    if any(row["unknown_reason"] == NO_PROMPT_COUNT for row in observed):
+        unreported |= set(PROMPT_SPLIT)
+    short = frozenset(COMPONENTS if whole else missing) | unreported
+    return Usage("ledger" if observed else "", counts, short, reasons, frozenset(unreported))
 
 
 def chosen_usage(requests: Usage, record: Usage, names: Sequence[str]) -> Usage:
     """The one source the components ``names`` are read from. Requests that cover them win unless they total less
     than the record (a compaction's own request is in the counters only), then a record that covers them, then
-    the requests when they cover one of them, then whichever observed more."""
+    the requests when they cover one of them, then whichever observed more. A component the provider left out of a
+    request stays short whichever source observed more of it."""
+    if not requests.unreported.isdisjoint(names):
+        if requests.of(names) >= record.of(names):
+            return requests
+        return record._replace(short=record.short | set(names), reasons=(*record.reasons, *requests.reasons))
     if requests.covers(names) and requests.of(names) >= record.of(names):
         return requests
     if record.covers(names) or not (requests.mode or requests.reasons):
@@ -678,8 +691,10 @@ def spend_of(
     totals: dict[str, list[int | None]] = {name: [] for name in COMPONENTS}
     short: set[str] = set(COMPONENTS if reasons else ())
     modes: set[str] = set()
+    unreported = False
     for chain, charges in parts:
         ledger, record = request_usage(chain, charges), record_usage(chain)
+        unreported |= bool(ledger.unreported)
         for names in (PROMPT_SPLIT, ("output",)):
             usage = chosen_usage(ledger, record, names)
             modes |= {usage.mode} - {""}
@@ -690,7 +705,7 @@ def spend_of(
                 totals[name].append(usage.counts[name])
     observed = {name: known_sum(values) for name, values in totals.items()}
     effective = None
-    if modes == {"episodes"} and all(row["returncode"] is not None for row in episodes):
+    if modes == {"episodes"} and not unreported and all(row["returncode"] is not None for row in episodes):
         effective = sum(
             integer(chain[-1]["effective_tokens"]) + integer(chain[-1]["crashed_effective_tokens"]) for chain in chains
         )

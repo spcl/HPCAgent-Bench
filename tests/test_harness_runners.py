@@ -737,7 +737,7 @@ def test_a_messages_api_history_is_cut_at_whole_steps_so_every_tool_use_keeps_it
             },
             {"input": 0, "cached_input": 10, "output": 0, "reasoning": 4},
         ),
-        ({}, {"input": 0, "cached_input": None, "output": 0, "reasoning": None}),
+        ({}, {"input": None, "cached_input": None, "output": None, "reasoning": None}),
         (
             {"prompt_tokens": True, "completion_tokens": "7"},
             {"input": 0, "cached_input": None, "output": 0, "reasoning": None},
@@ -772,7 +772,7 @@ def test_a_usage_line_splits_a_call_into_disjoint_counts(
             },
             {"input": 100, "cached_input": None, "output": 5, "reasoning": None},
         ),
-        ({}, {"input": 0, "cached_input": None, "output": 0, "reasoning": None}),
+        ({}, {"input": None, "cached_input": None, "output": None, "reasoning": None}),
     ],
 )
 def test_a_messages_api_usage_splits_a_call_into_disjoint_counts(
@@ -798,6 +798,11 @@ def test_an_agents_sdk_usage_splits_a_call_into_disjoint_counts(harness: types.S
         }
     )
     assert harness.openai.agents_usage(usage) == {"input": 60, "cached_input": 40, "output": 15, "reasoning": 5}
+    absent = {name: 0 for name in ("input_tokens", "output_tokens", "total_tokens")}
+    details = {"input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0}}
+    silent = ResponseUsage.model_validate({**absent, **details, "output_tokens_details": {"reasoning_tokens": 0}})
+    unknown = dict.fromkeys(("input", "cached_input", "output", "reasoning"))
+    assert harness.openai.agents_usage(silent) == unknown, "the SDK's zeros for a response without usage"
 
 
 def test_the_usage_log_appends_one_complete_line_per_call(
