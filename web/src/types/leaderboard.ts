@@ -17,6 +17,8 @@ export interface ExportScore {
   denominator: string;
   kernels: number;
   solved: number;
+  /** Kernels nobody knows the outcome of: in `kernels`, neither solved nor in `per_kernel`. */
+  unknown: number;
   geomean: number;
   ci_low: number;
   ci_high: number;
@@ -28,7 +30,7 @@ export interface ExportScore {
   per_kernel: ExportKernel[];
 }
 
-/** The exported file (leaderboard.py: Leaderboard); this page reads schema_version 2. */
+/** The exported file (leaderboard.py: Leaderboard); this page reads schema_version 3. */
 export interface ExportBoard {
   schema_version: number;
   selections: { experiment: string; language: string }[];
@@ -85,7 +87,8 @@ export interface TrackMetrics {
   geomean_speedup: number | null;
   ci_low: number | null;
   ci_high: number | null;
-  success_rate: number;
+  solved: number;
+  unknown: number;
   kernels: number;
   mean_t_in_m: number | null;
   mean_t_cache_m: number | null;
@@ -189,6 +192,11 @@ export interface LeaderboardData {
   treatments: ExportScore[];
   token_weights: TokenWeights;
   loadError: string | null;
+}
+
+/** A solved count as text: a range when the outcome of some kernels is unknown. */
+export function solvedCount(solved: number, unknown: number): string {
+  return unknown ? `${solved}-${solved + unknown}` : `${solved}`;
 }
 
 /** Weighted tokens per task (M) of one track, or null when its token ledger is incomplete. */

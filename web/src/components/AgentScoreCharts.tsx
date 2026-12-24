@@ -17,7 +17,7 @@ import {
   type TooltipContentProps,
 } from "recharts";
 import type { LeaderboardData, ModelEntry, TokenWeights, TrackMeta } from "../types/leaderboard";
-import { weightedTokens } from "../types/leaderboard";
+import { solvedCount, weightedTokens } from "../types/leaderboard";
 import { formatSpeedup, formatTokens } from "../format";
 
 const SPEED_TICKS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32];
@@ -31,7 +31,7 @@ interface ScoreRow {
   interval: [number, number];
   error: [number, number];
   label: string;
-  solved: number;
+  solved: string;
   kernels: number;
   cost: number | null;
 }
@@ -97,7 +97,7 @@ export function chartRows(models: ModelEntry[], trackId: string, weights: TokenW
         interval: [low, high],
         error: [score.geomean_speedup - low, high - score.geomean_speedup],
         label: formatSpeedup(score.geomean_speedup),
-        solved: Math.round(score.success_rate * score.kernels),
+        solved: solvedCount(score.solved, score.unknown),
         kernels: score.kernels,
         cost: weightedTokens(score, weights),
       },

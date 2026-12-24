@@ -489,7 +489,9 @@ def test_a_teardown_harvest_does_not_make_the_agent_a_non_submitter(
     served = paired_setups.served_by_setup(obs)
     table = paired_setups.setup_aggregates(best, served, "numba")
     tokens = paired_setups.tokens_by_setup_kernel(obs)
-    row = paired_setups.setup_rows(best, graded_frame, table, served, tokens, paired_setups.episode_usage(obs))[0]
+    row = paired_setups.setup_rows(best, graded_frame, table, table, served, tokens, paired_setups.episode_usage(obs))[
+        0
+    ]
 
     assert row["n_solved"] == 3
     assert row["n_final_harvest"] == 2
@@ -512,7 +514,9 @@ def test_a_promoted_row_is_not_a_submission_either(paired_setups: ModuleType, tm
     served = paired_setups.served_by_setup(obs)
     table = paired_setups.setup_aggregates(best, served, "numba")
     tokens = paired_setups.tokens_by_setup_kernel(obs)
-    row = paired_setups.setup_rows(best, graded_frame, table, served, tokens, paired_setups.episode_usage(obs))[0]
+    row = paired_setups.setup_rows(best, graded_frame, table, table, served, tokens, paired_setups.episode_usage(obs))[
+        0
+    ]
 
     assert (row["n_final_harvest"], row["n_never_submitted"]) == (0, 1)
 
@@ -746,7 +750,7 @@ def test_the_setup_row_counts_what_the_setup_delivered_not_the_size_of_its_popul
     served = paired_setups.served_by_setup(obs)
     table = paired_setups.setup_aggregates(best, served, "numba")
     usage = paired_setups.episode_usage(obs)
-    row = paired_setups.setup_rows(best, paired_setups.graded_rows(obs, ["a"]), table, served, {}, usage)[0]
+    row = paired_setups.setup_rows(best, paired_setups.graded_rows(obs, ["a"]), table, table, served, {}, usage)[0]
     assert (row["n_served"], row["n_solved"]) == (8, 5)
     assert row["coverage"] == pytest.approx(5 / 8)
 
@@ -770,7 +774,7 @@ def test_a_kernel_the_setup_never_started_leaves_its_completion_and_its_pairs_wh
     best = paired_setups.best_by_setup_kernel(paired_setups.graded_rows(obs, ["a", "b"]))
     table = paired_setups.setup_aggregates(best, served, "numba")
     usage = paired_setups.episode_usage(obs)
-    setup = paired_setups.setup_rows(best, paired_setups.graded_rows(obs, ["a"]), table, served, {}, usage)[0]
+    setup = paired_setups.setup_rows(best, paired_setups.graded_rows(obs, ["a"]), table, table, served, {}, usage)[0]
     assert (setup["n_served"], setup["n_solved"], setup["coverage"]) == (7, 5, pytest.approx(5 / 7))
     tokens = paired_setups.tokens_by_setup_kernel(obs)
     assert ("a", "k8") not in tokens
@@ -807,6 +811,7 @@ def test_no_submit_rate_is_over_every_episode_not_the_kernels_final_one(
     row = paired_setups.setup_rows(
         best,
         graded_frame,
+        table,
         table,
         served,
         tokens,
@@ -1377,6 +1382,52 @@ def test_an_unsolved_kernel_is_out_of_the_speed_ratio_and_in_the_cost_ratio(
     assert served.loc["speedup", "n_pairs"] == 8
     # six kernels at 4/2 and two at 1/2: (2**6 * 0.5**2) ** (1/8)
     assert served.loc["speedup", "rho"] == pytest.approx(2.0**0.5)
+
+
+# Reproducer: the paired test read credited scores while the figure it marks drew raw ratios
+def test_the_speedup_leg_tests_raw_ratios_and_states_the_credited_ones_beside_them(
+    paired_setups: ModuleType, tmp_path: pathlib.Path
+) -> None:
+    """``a``'s runs are 2x on every kernel and its gate withheld credit (1.0) on half of them; ``b`` stands at 1x."""
+    runs = json.dumps([[[100, 100, 100], [200, 200, 200]]])
+    rows: list[dict[str, object]] = []
+    for index, kernel in enumerate(KERNELS):
+        rows += episode("b", kernel, 1.0, 200.0)
+        answer, *rest = episode("a", kernel, 1.0 if index % 2 else 2.0, 200.0)
+        rows += [answer | {"grade_cell_reps": runs}, *rest]
+    out, setups_out = tmp_path / "pairs.csv", tmp_path / "setups.csv"
+    arguments = ["--observations", str(observations(rows, tmp_path)), "--pair", "a,b", "--family", "f"]
+    paired_setups.main([*arguments, "--out", str(out), "--setups-out", str(setups_out)])
+    speedup = pd.read_csv(out).set_index("leg").loc["speedup"]
+    assert speedup["rho"] == pytest.approx(2.0)
+    assert speedup["credited_rho"] == pytest.approx(2.0**0.5)
+    assert speedup["wins_a"] == len(KERNELS)
+    setup = pd.read_csv(setups_out).set_index("setup").loc["a"]
+    assert (setup["geomean_solved"], setup["geomean_credited"]) == (pytest.approx(2.0), pytest.approx(2.0**0.5))
+    assert setup["n_faster"] == len(KERNELS) // 2  # only a credited win is a faster answer
+
+
+# Reproducer: a kernel infrastructure ended for good counted as one the setup failed
+@pytest.mark.parametrize(("cause", "unknown", "only_b"), [("agent", 0, 2), ("relaunch_limit", 2, 0)])
+def test_a_kernel_of_unknown_outcome_is_in_no_solve_rate_test(
+    paired_setups: ModuleType, tmp_path: pathlib.Path, cause: str, unknown: int, only_b: int
+) -> None:
+    """``a`` has no answer on two of eight kernels. The agent's own failure loses them to ``b``; an outage leaves them
+    out of the counts, the test and the all-kernel ratio, and the setup's solved rate is a range."""
+    rows: list[dict[str, object]] = []
+    for index, kernel in enumerate(KERNELS):
+        rows += ended_by(episode("b", kernel, 2.0, 200.0), "agent")
+        lost = [call("a", kernel, 100.0), task("a", kernel, 100.0)]
+        rows += ended_by(episode("a", kernel, 4.0, 100.0), "agent") if index < 6 else ended_by(lost, cause)
+    out, setups_out = tmp_path / "pairs.csv", tmp_path / "setups.csv"
+    arguments = ["--observations", str(observations(rows, tmp_path)), "--pair", "a,b", "--family", "f"]
+    paired_setups.main([*arguments, "--policy", "served", "--out", str(out), "--setups-out", str(setups_out)])
+    speedup = pd.read_csv(out).set_index("leg").loc["speedup"]
+    assert (speedup["n_unknown"], speedup["n_only_b"], speedup["n_both"]) == (unknown, only_b, 6)
+    assert speedup["rate_difference"] == pytest.approx(-only_b / (8 - unknown))
+    assert speedup["n_pairs"] == 8 - unknown
+    setup = pd.read_csv(setups_out).set_index("setup").loc["a"]
+    assert (setup["coverage"], setup["coverage_high"]) == (0.75, (6 + unknown) / 8)
 
 
 def ended_by(rows: list[dict[str, object]], cause: str) -> list[dict[str, object]]:

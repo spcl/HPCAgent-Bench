@@ -323,6 +323,8 @@ def retyped(config: FigureConfig, **sizes: float) -> FigureConfig:
 PAIRED_COLUMNS: tuple[str, ...] = (
     "control_speedup",
     "treated_speedup",
+    "control_credited",
+    "treated_credited",
     "control_tokens",
     "treated_tokens",
     "baseline_ns",
@@ -347,7 +349,8 @@ def paired_kernels(
     speedup leg matches the paired-setups test population; ``delivered`` only when both sides verified an answer;
     ``infra_ended`` when infrastructure ended either side's run, which leaves the kernel out of the cost ratio and its
     test (:func:`population_answers.infrastructure_ended`); ``*_unknown`` when that left a side without an outcome
-    (:func:`population_answers.unknown_kernels`). A side of several setups is refused by name: its answers would be the
+    (:func:`population_answers.unknown_kernels`). ``*_speedup`` is the raw ratio
+    (:func:`population_answers.raw_speedups`), ``*_credited`` the credited score. A side of several setups is refused by name: its answers would be the
     best setup's per kernel and its tokens their sum. Tokens are priced with ``card`` (idempotent)."""
     for side in (control, treated):
         setups = sorted(side["setup"].dropna().astype(str).unique())
@@ -357,8 +360,10 @@ def paired_kernels(
             )
     card = card or cost_models.resolve()
     control, treated = cost_models.priced(control, card), cost_models.priced(treated, card)
-    control_answers = population_answers.kernel_answers(control)
-    treated_answers = population_answers.kernel_answers(treated)
+    control_answers = population_answers.kernel_answers(population_answers.raw_speedups(control))
+    treated_answers = population_answers.kernel_answers(population_answers.raw_speedups(treated))
+    control_credited = population_answers.kernel_answers(control)["speedup"]
+    treated_credited = population_answers.kernel_answers(treated)["speedup"]
     control_tokens = population_answers.kernel_tokens(control)
     treated_tokens = population_answers.kernel_tokens(treated)
     kernels = control_answers.index.intersection(treated_answers.index)
@@ -369,6 +374,8 @@ def paired_kernels(
         {
             "control_speedup": control_answers.loc[kernels, "speedup"].astype(float),
             "treated_speedup": treated_answers.loc[kernels, "speedup"].astype(float),
+            "control_credited": control_credited.loc[kernels].astype(float),
+            "treated_credited": treated_credited.loc[kernels].astype(float),
             "control_tokens": control_tokens.reindex(kernels).astype(float),
             "treated_tokens": treated_tokens.reindex(kernels).astype(float),
             "baseline_ns": control_answers.loc[kernels, "baseline_ns"].astype(float)
@@ -417,6 +424,7 @@ def reduce_pair(
     if paired.empty:
         return None
     score_ratio = (paired.treated_speedup / paired.control_speedup).to_numpy(dtype=float)
+    credited_ratio = (paired.treated_credited / paired.control_credited).to_numpy(dtype=float)
     cost_ratio = (paired.treated_tokens / paired.control_tokens).to_numpy(dtype=float)
     priced = np.isfinite(cost_ratio) & (cost_ratio > 0.0) & ~paired.infra_ended.to_numpy(dtype=bool)
     timed = speedup_mask(paired, over)
@@ -442,6 +450,7 @@ def reduce_pair(
         treated_tokens=float(paired.treated_tokens[priced].median()),
         token_kernels=int(priced.sum()),
         x_samples=tuple(np.log2(score_ratio[timed]).tolist()),
+        x_credited=summary.log2_change(summary.geomean_interval(credited_ratio[timed]).point),
     )
 
 
@@ -1425,6 +1434,7 @@ def pairs_table(
                 "score_change": series.x,
                 "score_change_low": series.x_low,
                 "score_change_high": series.x_high,
+                "credited_score_change": series.x_credited,
                 "cost_ratio": series.y,
                 "cost_ratio_low": series.y_low,
                 "cost_ratio_high": series.y_high,
@@ -1487,11 +1497,13 @@ def samples_table(
                 "control_speedup_log2": np.log2(control_speedups),
                 "treated_speedup_log2": np.log2(treated_speedups),
                 "speedup_change_log2": np.log2(treated_speedups / control_speedups),
+                "control_credited_log2": np.log2(paired.control_credited.to_numpy(dtype=float)),
+                "treated_credited_log2": np.log2(paired.treated_credited.to_numpy(dtype=float)),
                 "control_tokens": control_tokens,
                 "treated_tokens": treated_tokens,
             }
         )
-        speedup_columns = ["control_speedup_log2", "treated_speedup_log2", "speedup_change_log2"]
+        speedup_columns = [name for name in one.columns if name.endswith("_log2")]
         one.loc[~timed, speedup_columns] = math.nan
         one.loc[~priced, ["control_tokens", "treated_tokens"]] = math.nan
         rows.append(one)
