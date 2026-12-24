@@ -20,7 +20,7 @@ from hpcagent_agent.tools import hpcagent_bench_tool, http_json, mcp_server
 
 from hpcagent_bench import config, fused, packets, prompt_build, run_file, run_layout
 from hpcagent_bench.categories import Baseline, Language, Oracle, Preset, Residency, SourceMode
-from hpcagent_bench.cluster import make_problems
+from hpcagent_bench.cluster import experiment, make_problems
 from hpcagent_bench.cpf.cache import CACHE_ENV as CPF_CACHE_ENV
 from hpcagent_bench.harness import (
     baseline_race,
@@ -767,6 +767,32 @@ def test_a_preview_cap_at_or_above_the_shortest_kernel_timeout_is_refused_at_loa
     with pytest.raises(pydantic.ValidationError, match="preview_cap_s"):
         run_file.derive(None, tmp_path / "lowered.json", ['timeouts.kernel_s_by_level={"1": 30}'])
     assert config.current().timeouts.preview_cap_s == 30 < shortest
+
+
+@pytest.mark.parametrize(
+    ("timeouts", "named"),
+    [
+        ("kernel_s_override: 10", "kernel_s_override 10"),
+        ("kernel_s: 20, kernel_s_by_level: {1: 180, 2: 300}", "kernel_s 20"),
+    ],
+    ids=["override", "level-without-an-entry"],
+)
+def test_a_preview_cap_above_the_timeout_a_kernel_gets_is_refused_at_the_freeze(
+    tmp_path: pathlib.Path, timeouts: str, named: str
+) -> None:
+    """``resolve_kernel_timeout`` takes the override first and ``kernel_s`` for a level the map lacks."""
+    overlay, resolved = tmp_path / "overlay.yaml", tmp_path / "resolved"
+    overlay.write_text(f"config:\n  timeouts: {{{timeouts}}}\n", encoding="utf-8")
+    lines = [line.replace("'", "") for line in experiment.overlay_settings(overlay)]
+    resolved.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with pytest.raises(pydantic.ValidationError, match=f"must be below timeouts.{named}"):
+        env_spec.freeze_job(resolved, tmp_path / "job.json")
+
+
+def test_an_override_above_the_preview_cap_loads_whatever_the_levels_say(tmp_path: pathlib.Path) -> None:
+    out = tmp_path / "run.json"
+    run_file.derive(None, out, ["timeouts.kernel_s_override=60", 'timeouts.kernel_s_by_level={"1": 10}'])
+    assert config.resolve(out, config.NO_SCOPE, config.OverrideState(0, ())).timeouts.preview_cap_s == 30
 
 
 # The terminal receipt.
