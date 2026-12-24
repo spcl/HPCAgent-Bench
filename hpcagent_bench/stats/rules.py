@@ -77,15 +77,16 @@ def require_values(series: pd.Series, values: Sequence[object], where: str) -> p
 
 
 def require_costs(table: pd.DataFrame, ratio: str, costs: Sequence[str]) -> pd.DataFrame:
-    """Rule 4: a table carrying a ratio column must also carry the costs the ratio was taken over."""
+    """Rule 4: a table carrying a ratio column must also carry the costs its ratios were taken over."""
     if ratio not in table.columns:
         raise RuleViolation(4, f"the table has no {ratio!r} column to check")
     missing = [c for c in costs if c not in table.columns]
     if missing:
         raise RuleViolation(4, f"{ratio!r} is summarized with no costs behind it; add {missing}")
-    if table.empty:
+    rated = table.loc[table[ratio].notna()]
+    if rated.empty:
         return table
-    empty = [c for c in costs if not table[c].notna().to_numpy().any()]
+    empty = [c for c in costs if not rated[c].notna().to_numpy().any()]
     if empty:
         raise RuleViolation(4, f"{ratio!r} has cost columns {empty} that are entirely missing")
     return table

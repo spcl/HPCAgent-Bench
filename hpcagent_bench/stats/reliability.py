@@ -279,7 +279,8 @@ def compare_cells(kernel: str, one: pd.DataFrame, other: pd.DataFrame) -> SetupC
         unknown = cell.loc[cell[population_answers.RUN_STATE_COLUMN] == population_answers.RunState.UNKNOWN, "setup"]
         if not unknown.empty:
             raise rules.FigureInputError(
-                f"{unknown.iloc[0]}/{kernel}: {len(unknown)} run(s) of unknown outcome (relaunch_limit); no test covers it"
+                f"{unknown.iloc[0]}/{kernel}: {len(unknown)} run(s) of unknown outcome (relaunch_limit), "
+                "which no test covers"
             )
     left, right = solve_count(one), solve_count(other)
     solves = significance.proportion(left, right)

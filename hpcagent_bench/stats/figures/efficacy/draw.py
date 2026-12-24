@@ -86,7 +86,7 @@ from hpcagent_bench.stats.figures.efficacy.layout import (
     row_verdict,
     setup_rows,
     speedup_row_label,
-    success_rate,
+    success_rates,
     text_band,
     treatment_marker,
     two_line_fold,
@@ -118,6 +118,7 @@ from hpcagent_bench.study_tags import Marker
 __all__ = [
     "SETUP_DOTS_ROW_HEIGHT_IN",
     "TOKEN_COVERAGE_NOTE",
+    "UNKNOWN_NOTE",
     "category_x_axis",
     "colour_legend_marks",
     "comparator_legend_marks",
@@ -170,6 +171,7 @@ __all__ = [
     "token_axis",
     "token_coverage",
     "treatment_legend_marks",
+    "unknown_outcomes",
     "widen_y_axis_linear",
 ]
 
@@ -716,26 +718,27 @@ def draw_success_row(
     significance: dict[tuple[str, str], Significance] | None = None,
 ) -> None:
     """The success row: each setup's solved-over-served RATE on a 0-100% axis, as a mark only (the tag is fixed: a
-    census has no sampling interval); the control in its lighter shade."""
+    census has no sampling interval); the control in its lighter shade. A setup with kernels of unknown outcome gets a
+    mark at its lowest and its highest possible rate, joined by a line."""
     for x, row in zip(column_x(rows), rows, strict=True):
         for point, filled, dodge, mark, colour in setup_marks(row, shape, config):
             if point.served == 0:
                 continue
-            # A full tag sits on 100%, and the headroom above it is thinner than a mark in a half-height row.
-            style.point_mark(
-                ax, x + dodge, success_rate(point.solved, point.served), colour, mark, filled,
-                size=config.mark_size, clip=False,
-            )  # fmt: skip
+            low, high = success_rates(point)
+            if low < high:
+                ax.vlines(x + dodge, low, high, color=colour, linewidth=config.interval_width, zorder=style.CONNECTOR_Z)
+            for rate in dict.fromkeys((low, high)):
+                # A full tag sits on 100%, and the headroom above it is thinner than a mark in a half-height row.
+                style.point_mark(ax, x + dodge, rate, colour, mark, filled, size=config.mark_size, clip=False)
         relative = config.comparison is distribution.ComparisonMode.RELATIVE
         if relative and not row.comparator and row.control.served:
             # The control's own rate: a short dash in its lighter shade under the change mark, not a second mark.
             ax.hlines(
-                success_rate(row.control.solved, row.control.served), x - config.dodge, x + config.dodge,
+                sorted(set(success_rates(row.control))), x - config.dodge, x + config.dodge,
                 color=palette.lighten(row.colour, palette.CONTROL_SHADE), linewidth=2.0, zorder=style.CONNECTOR_Z,
             )  # fmt: skip
         if not row.comparator and (mark := row_verdict(row, Measure.SUCCESS, significance or {})):
-            rate = success_rate(row.treated.solved, row.treated.served)
-            draw_verdict(ax, x if relative else x + config.dodge, rate, mark, config)
+            draw_verdict(ax, x if relative else x + config.dodge, success_rates(row.treated)[1], mark, config)
     ax.set_yticks(SUCCESS_TICKS)
     ax.yaxis.set_major_formatter(FuncFormatter(lambda value, position: rate_row.rate_label(value)))
     minor_grid(ax, "y", style.MinorKind.COUNT, config)
@@ -908,8 +911,8 @@ def control_key_marks(drawn: Sequence[DotColumn], config: FigureConfig) -> list[
 
 
 def note_marks(rows: Sequence[SetupRow], config: FigureConfig) -> list[Line2D]:
-    """The pending "?" swatch, the few-kernels note and the token-coverage note (:func:`token_coverage`), each only
-    where the figure shows one."""
+    """The pending "?" swatch, the few-kernels note, the token-coverage note (:func:`token_coverage`) and the note on
+    unknown outcomes (:func:`unknown_outcomes`), each only where the figure shows one."""
     handles: list[Line2D] = []
     if config.mark_pending and any(is_pending(row) for row in rows):
         handles.append(style.pending_legend_mark(config.legend_marker_pt))
@@ -919,7 +922,25 @@ def note_marks(rows: Sequence[SetupRow], config: FigureConfig) -> list[Line2D]:
     short = token_coverage(rows)
     if short:
         handles.append(Line2D([], [], linestyle="none", marker="none", label=TOKEN_COVERAGE_NOTE.format(short)))
+    unknown = unknown_outcomes(rows)
+    if unknown:
+        handles.append(Line2D([], [], linestyle="none", marker="none", label=UNKNOWN_NOTE.format(unknown)))
     return handles
+
+
+#: The key's note naming every setup whose solved rate is drawn as bounds.
+UNKNOWN_NOTE: str = "Solved Rate as Bounds, Outcome Unknown for: {}"
+
+
+def unknown_outcomes(rows: Sequence[SetupRow]) -> str:
+    """``"<model> <leg> <side> <kernels of unknown outcome>/<served>"`` for each setup of ``rows`` with any, comma
+    separated; "" when none has."""
+    return ", ".join(
+        f"{study_tags.model_name(row.model)} {row.leg} {side} {point.unknown}/{point.served}"
+        for row in rows
+        for side, point in (("Control", row.control), ("Treated", row.treated))
+        if point.unknown
+    )
 
 
 #: The key's note naming every column whose cost is over fewer kernels than it served (a task total still to come).
@@ -932,7 +953,7 @@ def token_coverage(rows: Sequence[SetupRow]) -> str:
     return ", ".join(
         f"{study_tags.model_name(row.model)} {row.leg} {row.treated.token_kernels}/{row.treated.served}"
         for row in rows
-        if 0 < row.treated.token_kernels < row.treated.served
+        if not row.comparator and row.treated.token_kernels < row.treated.served
     )
 
 
