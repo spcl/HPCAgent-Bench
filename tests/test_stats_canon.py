@@ -47,3 +47,9 @@ def test_the_tag_never_widens_past_what_it_was_asked_for() -> None:
 
     assert set(speedups) == {"a"}
     assert set(compiled) == {"a"}
+
+
+def test_a_kernel_only_the_baseline_failed_is_no_failure_of_the_column() -> None:
+    """Pluto validated b and numba did not: b has no ratio, so it is left out instead of filled at 1x as unsolved."""
+    times = {"numba": {"a": 10.0}, "pluto": {"a": 5.0, "b": 3.0}}
+    assert canon.tag_speedups(times, "numba", "pluto", ["a", "b"]) == ({"a": 2.0}, {"a": True})
