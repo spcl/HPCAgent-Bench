@@ -9,11 +9,12 @@ formed once and neither the fluxes nor the fields in between reach memory; xflux
 float32 data: float64 runs at a small fraction of the float32 rate on many GPUs, so the interior interface value
 and the limited flux are formed in float32 pairs (value + exact error, ~45 bits) and rounded to float32. That
 rounding provably equals the float64 path's unless the pair lies within 2^-44 of a halfway point. For interface
-values that is common (one in eight), and integer arithmetic then settles the rounding as float64 would; the rare
-remaining cases are recomputed in float64. The results are those of the float64 formulas.
+values that is common (one in eight), and the products' remainders modulo 3 then settle the rounding as float64 would;
+the rare remaining cases are recomputed in float64. The results are those of the float64 formulas.
 """
 
 import numpy as np
+import torch
 import triton
 import triton.language as tl
 
@@ -27,8 +28,7 @@ P1H, P1L = (tl.constexpr(x) for x in _split(0.5833333333333334))
 P2H, P2L = (tl.constexpr(x) for x in _split(-0.08333333333333333))
 P1 = tl.constexpr(0.5833333333333334)
 P2 = tl.constexpr(-0.08333333333333333)
-P1M, P2M = tl.constexpr(int(0.5833333333333334 * 2**53)), tl.constexpr(int(0.08333333333333333 * 2**56))
-STEPS = 2  # timesteps per launch; more cost registers without saving time (XL: 43 ms at 2, 46 at 3, 49 at 4)
+STEPS = 2  # timesteps per launch; more cost registers without saving time (XL: 38 ms at 2, 40 at 3, 43 at 4)
 
 
 @triton.jit
@@ -62,44 +62,37 @@ def _round32(hi, lo, mag):
 
 
 @triton.jit
-def _scaled(s, M: tl.constexpr):
-    """fl64(M |s|) for a 53-bit integer M: its 53-bit significand modulo 2^32, signed as s, and the exponent of that
-    significand's unit relative to M's. Only the product's low bits and its length are needed."""
-    CARRY: tl.constexpr = (2**76 + M - 1) // M  # 24-bit significands from here on give a 77-bit product
-    bits = s.to(tl.int32, bitcast=True)
-    sig = (bits & 0x7FFFFF) | 0x800000
-    low = sig.to(tl.int64) * M  # modulo 2^64
-    sh = tl.where(sig >= CARRY, 24, 23)
-    rem = low.to(tl.int32) & ((1 << sh) - 1)
-    n = (low >> sh.to(tl.int64)).to(tl.int32)
-    half = 1 << (sh - 1)
-    n += ((rem > half) | ((rem == half) & ((n & 1) == 1))).to(tl.int32)
-    exp = (bits >> 23) & 0xFF
-    return tl.where(bits < 0, -n, n), exp - 150 + sh, exp > 0
+def _mod3(sig):
+    return sig - 3 * ((sig * 10923) >> 15)
 
 
 @triton.jit
 def _resolve_tie(v, r, s1, s2):
     """fl32(fl64(fl64(P1 s1) + fl64(P2 s2))) where that sum lies next to the midpoint between v and its neighbour on
-    r's side. P1 s1 + P2 s2 is (7 s1 - s2) / 12 up to the constants' rounding, so about one value in twelve is such a
-    tie, and the float64 rounding errors decide it. The midpoint is a multiple of 2^28 units of the smaller product,
-    so the sum's low 28 bits, as a signed number, are its distance from the midpoint. Also returns whether the
-    exponents allow this."""
-    a, ea, oka = _scaled(s1, P1M)
-    b, eb, okb = _scaled(s2, P2M)
-    ea, eb = ea - 53, eb - 56
-    bits = v.to(tl.int32, bitcast=True)
-    up, g = ea - eb, ((bits >> 23) & 0xFF) - 179 - eb
-    ok = oka & okb & (up >= 0) & (up <= 13) & (g >= 0) & (g <= 20) & ((bits & 0x7FFFFF) != 0)
-    up, g = tl.where(ok, up, 0), tl.where(ok, g, 0)
-    d = (((a << up) - b) << 4) >> 4
-    # Round to the sum's own float64 spacing, 2^g units.
-    n, rem2 = d >> g, 2 * (d & ((1 << g) - 1))
-    n += ((rem2 > (1 << g)) | ((rem2 == (1 << g)) & ((n & 1) == 1))).to(tl.int32)
-    other = tl.where((r > 0) == (v > 0), bits + 1, bits - 1).to(tl.float32, bitcast=True)
-    above, below = tl.where(r > 0, other, v), tl.where(r > 0, v, other)
-    even = tl.where((bits & 1) == 0, v, other)
-    return tl.where(n > 0, above, tl.where(n < 0, below, even)), ok
+    r's side. (7 s1 - s2) / 12 is then exactly that midpoint: with the exponents allowed below, its multiples of
+    1/12 are too coarse to come that close otherwise. So only the float64 rounding errors of the two products decide.
+    P1 = 7/12 + 2^-53/3 and P2 = -(1/12 - 2^-56/3), which makes three times each error a small whole number of the
+    product's last place, given by the significand modulo 3 and its size. Their sum moves the float64 sum off the
+    midpoint when it exceeds half of that sum's last place. Everything below is scaled by 2^53. Also returns whether
+    the exponents allow this."""
+    b1, b2, bv = s1.to(tl.int32, bitcast=True), s2.to(tl.int32, bitcast=True), v.to(tl.int32, bitcast=True)
+    g1, g2 = (b1 & 0x7FFFFF) | 0x800000, (b2 & 0x7FFFFF) | 0x800000
+    # sig mod 3 through its base-4096 digits (4096 = 1 modulo 3), so that all products stay below 2^31
+    m1, m2 = _mod3((g1 & 4095) + (g1 >> 12)), _mod3((g2 & 4095) + (g2 >> 12))
+    # Products from these significands on are twice as large, and so is their last place.
+    h1, h2 = g1 >= 0xDB6DB7, g2 > 0xC00000
+    e1 = tl.where(h1, 2 * m1, tl.where(m1 == 0, tl.where(g1 > 0xC00000, 3, 0), 3 - m1))  # both in units of the
+    e2 = tl.where(h2, 2 * m2, tl.where(m2 == 0, 0, 3 - m2))  # smaller last place
+    p1 = (b1 & -0x800000).to(tl.float32, bitcast=True)
+    p2 = 0.125 * (b2 & -0x800000).to(tl.float32, bitcast=True)
+    pv = (bv & 0x7F800000).to(tl.float32, bitcast=True)
+    off = e1.to(tl.float32) * p1 + e2.to(tl.float32) * p2
+    u1, u2 = tl.where(h1, 2.0, 1.0) * tl.abs(p1), tl.where(h2, 2.0, 1.0) * tl.abs(p2)
+    ok = (u1 >= u2) & (u1 <= 8192.0 * u2) & (2.0 * pv >= u2) & (2.0 * pv <= 1048576.0 * u2) & ((bv & 0x7FFFFF) != 0)
+    ok &= u2 > 1e-30
+    other = tl.where((r > 0) == (v > 0), bv + 1, bv - 1).to(tl.float32, bitcast=True)
+    even = tl.where((bv & 1) == 0, v, other)
+    return tl.where(off > 3.0 * pv, tl.maximum(v, other), tl.where(off < -3.0 * pv, tl.minimum(v, other), even)), ok
 
 
 @triton.jit
@@ -243,7 +236,9 @@ def fv3_xppm(q, courant, dxa, xflux, nhalo, ni, nj, nk, iord, grid_type, nsteps)
     nhalo, ni, plane, nsteps = int(nhalo), int(ni), int(nj) * int(nk), int(nsteps)
     if nsteps <= 0 or ni * plane == 0:
         return
-    src, dst = q, q.clone()  # ping-pong; the clone carries the halos, which no step writes
+    src, dst = q, torch.empty_like(q)  # ping-pong; the halos, which no step writes, are copied once
+    dst[:nhalo] = q[:nhalo]
+    dst[nhalo + ni :] = q[nhalo + ni :]
     grid = lambda META: (triton.cdiv(ni, META["R"]), triton.cdiv(plane, META["BLOCK"]))  # noqa: E731
     while nsteps > 0:
         T = min(STEPS, nsteps)

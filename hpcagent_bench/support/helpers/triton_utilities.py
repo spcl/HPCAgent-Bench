@@ -1221,6 +1221,8 @@ def _fsm_tile(
     # 32 consecutive symbols per lane by one load (whole cache lines), split in registers into 32 per-lane columns,
     # column j at index _FSM_REV32[j]; -1 marks a position outside the stream.
     x = tl.load(symbols + p, mask=ok, other=-1)
+    if x.dtype.primitive_bitwidth < 32:  # an unsigned type cannot hold the -1
+        x = tl.where(ok, x.to(tl.int32), -1)
     if CLAMP:  # the table's last column stands for every symbol outside [0, W - 1)
         x = tl.where(ok & ((x < 0) | (x >= W - 1)), W - 1, x)
     v = (tl.reshape(x.to(tl.int32), (BLOCK, 2, 2, 2, 2, 2)),)
@@ -1307,6 +1309,30 @@ def _fsm_speculate(
         tl.atomic_add(out + bins, hist.to(tl.int64), mask=bins < NVALID)
 
 
+# restore_value: the list's length is accumulated into.
+@triton.autotune(
+    configs=[triton.Config({"BLOCK": 128}, num_warps=4), triton.Config({"BLOCK": 64}, num_warps=2)],
+    key=["n"],
+    restore_value=["n_bad"],
+    cache_results=True,
+)
+@triton.jit
+def _fsm_check(
+    entry: tl.tensor, end: tl.tensor, chunk: tl.tensor, truth: tl.tensor, n_bad: tl.tensor, n: tl.tensor,
+    BLOCK: tl.constexpr,
+) -> None:  # fmt: skip
+    # List every chunk that was not entered in its predecessor's end state, with that state (in any order).
+    c = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    live = (c > 0) & (c < n)
+    before = tl.load(end + c - 1, mask=live, other=0)
+    bad = live & (tl.load(entry + c, mask=live, other=0) != before)
+    found = tl.sum(bad.to(tl.int32))
+    if found > 0:
+        at = tl.atomic_add(n_bad, found, sem="relaxed") + tl.cumsum(bad.to(tl.int32), axis=0) - 1
+        tl.store(chunk + at, c, mask=bad)
+        tl.store(truth + at, before, mask=bad)
+
+
 # restore_value: a repair updates the run in place, so the autotuner must restore it between trials.
 @triton.autotune(
     configs=[triton.Config({"BLOCK": 32}, num_warps=1), triton.Config({"BLOCK": 64}, num_warps=2)],
@@ -1335,10 +1361,13 @@ def _fsm_repair(
     CLAMP: tl.constexpr,
     BLOCK: tl.constexpr,
 ) -> None:
-    # One lane per wrongly guessed chunk: advance the guessed and the true run together until they meet.
+    # One lane per wrongly guessed chunk: advance the guessed and the true run together until they meet. The number of
+    # such chunks is known only on the device, so the grid covers every chunk and the programs beyond them do nothing.
     lane = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    live = lane < n_bad
-    c = tl.load(chunk + lane, mask=live, other=0)
+    live = lane < tl.load(n_bad)
+    if tl.sum(live.to(tl.int32)) == 0:
+        return
+    c = tl.load(chunk + lane, mask=live, other=0).to(tl.int64)
     wrong, right = tl.load(entry + c, mask=live, other=0), tl.load(truth + lane, mask=live, other=0)
     tl.store(entry + c, right, mask=live)
     length = tl.where(live, tl.minimum(N - c * L, L), 0)
@@ -1402,15 +1431,24 @@ def _fsm_speculative(
         _fsm_speculate[lambda META: (triton.cdiv(n, META["BLOCK"]),)](
             table, emit, symbols, entry, end, acc, N, L, n, s0, W, offset, nvalid, _FSM_SPEC_WARM, mode, nbins, clamp
         )
-    for _ in range(_FSM_SPEC_ROUNDS):
-        bad = torch.nonzero(entry[1:] != end[:-1]).view(-1) + 1
-        if bad.numel() == 0:
-            out += acc
+    # The check, a repair and the next check are queued while the chunks still run, so the GPU never waits for the host;
+    # with nothing to repair they cost microseconds.
+    chunk, truth = (torch.empty((n,), dtype=torch.int32, device=device) for _ in range(2))
+    n_bad = torch.zeros((_FSM_SPEC_ROUNDS + 1,), dtype=torch.int32, device=device)
+    check = lambda r: _fsm_check[lambda META: (triton.cdiv(n, META["BLOCK"]),)](  # noqa: E731
+        entry, end, chunk, truth, n_bad[r : r + 1], n
+    )
+    check(0)
+    for r in range(_FSM_SPEC_ROUNDS):
+        _fsm_repair[lambda META: (triton.cdiv(n, META["BLOCK"]),)](
+            table, emit, symbols, chunk, truth, entry, end, acc, N, L, n_bad[r : r + 1], W, offset, nvalid, mode, nbins,
+            clamp,
+        )  # fmt: skip
+        check(r + 1)
+        out += acc  # taken back below if a chunk is still wrong
+        if n_bad[r + 1].item() == 0:
             return True
-        truth = end[bad - 1]  # snapshot: the preceding chunk may be repaired in the same round
-        _fsm_repair[lambda META, m=bad.numel(): (triton.cdiv(m, META["BLOCK"]),)](
-            table, emit, symbols, bad, truth, entry, end, acc, N, L, bad.numel(), W, offset, nvalid, mode, nbins, clamp
-        )
+        out -= acc
     return False
 
 
