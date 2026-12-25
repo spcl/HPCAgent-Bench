@@ -36,11 +36,11 @@ __all__ = [
     "BUILTIN_DTYPE",
     "COMPUTE_TO_PRECISION",
     "DTYPE_TO_DACE",
-    "EXPLICIT_HELPER_DTYPES",
     "EXTENT_CACHE_SIZE",
     "FRAMEWORK_DTYPE_TO_DACE",
     "KIND_DACE_DTYPE",
     "LITERAL_MATH",
+    "PINNED_DTYPES",
     "REALLOC_FILL",
     "AnnotateEmptyDtype",
     "BindMethodReceiver",
@@ -368,15 +368,16 @@ def declared_extent(dim: str) -> str:
     return ast.unparse(ast.fix_missing_locations(tree))
 
 
-#: Element types a helper keeps as written: a kernel's own floats follow the precision global, but a helper handed an
-#: array the reference made single-precision on purpose (mixed_precision_ir's fp32 LU factors) must not be declared at
-#: the run's precision -- dace would bind the float32 buffer to a float64 parameter.
-EXPLICIT_HELPER_DTYPES = {"float32": "dc.float32", "complex64": "dc.complex64"}
+#: Element types that do not follow the precision global: the manifest or the reference made these arrays single-precision
+#: on purpose (mnist_infer's weights, mixed_precision_ir's fp32 LU factors), and declared at the run's precision dace
+#: would read the float32 buffer as float64.
+PINNED_DTYPES = {"float32": "dc.float32", "complex64": "dc.complex64"}
 
 
-def array_annotation(arr: ArrayDesc, helper: bool = False) -> str:
-    """``a`` of shape ``(LEN_1D,)`` float64 -> ``dc_float[LEN_1D]``; a 0-d array -> a dace scalar."""
-    dtype = (EXPLICIT_HELPER_DTYPES.get(arr.dtype) if helper else None) or dace_dtype(arr.dtype)
+def array_annotation(arr: ArrayDesc, keep_single: bool = True) -> str:
+    """``a`` of shape ``(LEN_1D,)`` float64 -> ``dc_float[LEN_1D]``; a 0-d array -> a dace scalar. ``keep_single``: a
+    single-precision array keeps its element type (:data:`PINNED_DTYPES`)."""
+    dtype = (PINNED_DTYPES.get(arr.dtype) if keep_single else None) or dace_dtype(arr.dtype)
     if not arr.shape:
         return dtype
     return f"{dtype}[{', '.join(declared_extent(s) for s in arr.shape)}]"

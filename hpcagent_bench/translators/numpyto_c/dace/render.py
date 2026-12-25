@@ -226,11 +226,12 @@ def render_program(
     seeded = constant_seeded_parameters(kir.tree) if nested else set()
     # Program signature: arrays + scalars in original input_args order; symbols are module-level.
     params: list[str] = []
+    # A single-precision parameter of an opmath (machine-learning) helper is the compute dtype of a bf16 / fp8 argument,
+    # not a deliberate float32: it follows the run precision.
+    keep_single = not (nested and kir.opmath)
     for arg in kir.input_args:
         if arg in arrays:
-            # An opmath (machine-learning) kernel's helper follows the run precision like the kernel itself: its
-            # single-precision parameters are the compute dtype of a bf16 / fp8 argument, not a deliberate float32.
-            params.append(f"{arg}: {array_annotation(arrays[arg], helper=nested and not kir.opmath)}")
+            params.append(f"{arg}: {array_annotation(arrays[arg], keep_single)}")
         elif arg in scalars and arg not in shape_scalars and arg not in seeded:
             params.append(f"{arg}: {dace_dtype(scalars[arg].dtype)}")
         # symbols (and scalars promoted to symbols): skip (declared at module scope below)
@@ -421,7 +422,7 @@ def render_program(
     hret = kir.return_kind if kir.return_kind in arrays else ""
     if hret:
         params, body, symbol_names = redeclared_helper_return(
-            ProgramParts(name, params, body, symbol_names), arrays, set(scalars), hret, nested
+            ProgramParts(name, params, body, symbol_names), arrays, set(scalars), hret, nested, keep_single
         )
     if kir.return_kind or reassigned:
         # A HELPER's symbol the settled program never names -- retired by the redeclaration above,
@@ -599,7 +600,12 @@ class ProgramParts(NamedTuple):
 
 
 def redeclared_helper_return(
-    parts: ProgramParts, arrays: dict[str, ArrayDesc], scalar_names: set[str], hret: str, nested: bool
+    parts: ProgramParts,
+    arrays: dict[str, ArrayDesc],
+    scalar_names: set[str],
+    hret: str,
+    nested: bool,
+    keep_single: bool,
 ) -> tuple[list[str], list[ast.stmt], list[str]]:
     """``(params, body, symbol_names)`` with the helper's out-param ``hret`` redeclared with the
     extent its own body allocates, when every name of that extent resolves."""
@@ -614,7 +620,7 @@ def redeclared_helper_return(
         allocated, body, symbol_names = with_named_floor_extents(
             name, allocated, body, symbol_names, resolvable | set(body_store_names(body))
         )
-    rebuilt = array_annotation(dataclasses.replace(arrays[hret], shape=tuple(allocated)))
+    rebuilt = array_annotation(dataclasses.replace(arrays[hret], shape=tuple(allocated)), keep_single)
     params = [f"{hret}: {rebuilt}" if p.split(":", 1)[0].strip() == hret else p for p in params]
     return params, body, symbol_names
 

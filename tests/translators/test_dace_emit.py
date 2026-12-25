@@ -1787,3 +1787,13 @@ def test_manifest_constraints_over_sizes_are_asserted_with_pinned_knobs_folded()
     )
     constraints = ["height % 16 == 0", "out_channels % groups == 0", "alpha > 0", "groups > 1"]
     assert size_assertions(constraints, rendered) == ["assert height % 16 == 0", "assert out_ch % 4 == 0"]
+
+
+# Reproducer: mnist_infer at float64 read its float32 weights as float64 and returned values around 1e37.
+def test_an_array_the_manifest_pins_to_float32_does_not_follow_the_run_precision() -> None:
+    unused, pinned = emit_("mnist_infer")
+    assert "w1: dc.float32[H, D]" in pinned
+    assert "logits: dc.float32[N, K]" in pinned
+    unused, unpinned = emit_("mlp")
+    assert "dc.float32" not in unpinned
+    assert "dc_float[" in unpinned
