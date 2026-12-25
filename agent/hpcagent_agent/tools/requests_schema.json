@@ -121,7 +121,7 @@
       "type": "object"
      },
      {
-      "description": "Store each complex array of ``arrays`` (default: every complex array) as two real arrays of its component precision, ``<name>_re`` and ``<name>_im`` (:func:`complex_parts`): an :class:`Unzip` of the native struct ``(re, im)``, under which the tasklets compute as ``compute`` says. On an SDFG every complex transient a copy connects to them splits with them.",
+      "description": "Store each complex array of ``arrays`` (default: every complex array) as two real arrays of its component precision, ``<name>_re`` and ``<name>_im``.",
       "properties": {
        "action": {
         "const": "unzip_complex"
@@ -147,7 +147,7 @@
       "type": "object"
      },
      {
-      "description": "The inverse of :class:`UnzipComplex`: the real arrays ``<name>_re`` and ``<name>_im`` back into the complex array ``name`` for each ``name`` of ``arrays`` (default: every such pair a complex type can hold). Both parts must be float64 or both float32 (no complex type holds narrower parts). On an SDFG the tasklets compute on complex values again, and real arithmetic forming a complex operation becomes it.",
+      "description": "The inverse of ``unzip_complex``: the real arrays ``<name>_re`` and ``<name>_im`` back into the complex array ``name`` for each ``name`` of ``arrays`` (default: every such pair). Both parts must be float64 or both float32.",
       "properties": {
        "action": {
         "const": "zip_complex"
