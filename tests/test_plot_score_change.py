@@ -22,7 +22,17 @@ from matplotlib.figure import Figure
 
 from hpcagent_bench import config as bench_config
 from hpcagent_bench.results import studies
-from hpcagent_bench.stats import cost, limits, palette, population, score_rule, significance, summary, theme
+from hpcagent_bench.stats import (
+    cost,
+    limits,
+    palette,
+    population,
+    reliability,
+    score_rule,
+    significance,
+    summary,
+    theme,
+)
 from hpcagent_bench.stats import style as plotstyle
 from hpcagent_bench.stats.commands import efficacy as efficacy_command
 from hpcagent_bench.stats.figures.efficacy import Measure
@@ -1627,3 +1637,12 @@ def test_the_interval_note_states_the_configured_confidence() -> None:
     assert efficacy_reduce.interval_note("Speedup") == "Speedup, 95% CI"
     with bench_config.overridden("statistics.alpha", 0.01):
         assert efficacy_reduce.interval_note("Speedup") == "Speedup, 99% CI"
+
+
+def test_a_side_with_an_owed_final_grade_is_refused_and_not_drawn_as_unsolved() -> None:
+    # Reproducer: three previews without a final grade were counted as three unsolved kernels.
+    control, treated = efficacy_reduce.skill_halves(one_setup_raw(off_speedup=2.0, on_speedup=4.0))
+    preview = (treated.row_kind == "submission") & treated.kernel.isin(["k0", "k1", "k2"])
+    owed = treated.assign(timing_reduction=treated.timing_reduction.mask(preview, "mw2x5"))
+    with pytest.raises(reliability.OwedRunsError, match=r"k0 \(1\).*k1 \(1\).*k2 \(1\)"):
+        efficacy_layout.paired_kernels(control, owed)

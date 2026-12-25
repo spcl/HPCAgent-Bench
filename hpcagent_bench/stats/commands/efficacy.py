@@ -43,6 +43,7 @@ from hpcagent_bench.stats import (
     labels,
     limits,
     population,
+    reliability,
     score_rule,
     significance,
     theme,
@@ -1062,12 +1063,15 @@ def plot(options: Options) -> tuple[pathlib.Path, ...]:
     row_width = theme.double_column_width()
     config = figure_config(options, row_width)
     started = math.floor(time.time())  # whole seconds: a filesystem may keep mtimes no finer
-    if options.comparison:
-        figure = figure_from_comparisons(options, config, card, row_width)
-    elif options.pairs_csv is not None:
-        figure = figure_from_pairs(options, options.pairs_csv, config)
-    else:
-        figure = figure_from_treatments(options, config, card, row_width)
+    try:
+        if options.comparison:
+            figure = figure_from_comparisons(options, config, card, row_width)
+        elif options.pairs_csv is not None:
+            figure = figure_from_pairs(options, options.pairs_csv, config)
+        else:
+            figure = figure_from_treatments(options, config, card, row_width)
+    except reliability.OwedRunsError as refused:
+        raise SystemExit(str(refused)) from refused
     # every table this run wrote (the stats table, its -absolute, -samples and per-panel tables, the comparators)
     # gets the settings it was made with beside it
     table = options.table_path
