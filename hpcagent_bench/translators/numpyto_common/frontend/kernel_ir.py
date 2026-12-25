@@ -550,10 +550,11 @@ def array_desc(arg: str, src: ArgumentSources, index_names: set[str]) -> ArrayDe
     """The descriptor of array argument ``arg``."""
     sig = src.sig
     if arg in src.returned_shapes:
-        # A returned output: shape and dtype come from its assignment, not from the manifest.
+        # A returned output: shape and dtype come from its assignment. A dtype that names another array's
+        # (``dtype=mass.dtype``) is none here, and the manifest's is what the caller allocates.
         return ArrayDesc(
             name=arg,
-            dtype=src.returned_dtypes.get(arg, default_array_dtype()),
+            dtype=src.returned_dtypes.get(arg) or src.dtypes.get(arg, default_array_dtype()),
             shape=src.returned_shapes[arg],
             is_output=True,
             is_index=arg in index_names,
