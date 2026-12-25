@@ -27,6 +27,7 @@ from hpcagent_agent import yaml_file
 from hpcagent_agent.coded import Coded
 
 from hpcagent_bench import config, run_file
+from hpcagent_bench.cluster import env_spec
 from hpcagent_bench.cluster.site_schema import ENGINE_NAMES, SHELL_NAMES
 from hpcagent_bench.run_file import Experiment, ExperimentFileError
 
@@ -161,8 +162,11 @@ def overlay_settings(path: pathlib.Path) -> list[str]:
         # record_identity.sh alone writes the row identity, and a key is never pinned.
         if dotted in SHELL_NAMES and not dotted.startswith("record.") and dotted != "inference.api_key":
             lines.append(f"{SHELL_NAMES[dotted]}={int(value) if isinstance(value, bool) else text}")
-        # The setup's engine is not known here, and no engine reads another one's name.
-        lines += [f"{name}={text}" for name in ENGINE_NAMES.get(dotted, {}).values()]
+        if dotted in ENGINE_NAMES:
+            # The setup's engine is not known here, and no engine reads another one's name. The submit reads these lines
+            # without a shell, so they are quoted as env_spec writes the layers'.
+            plain = setting_text(dotted, value)
+            lines += [f"{name}={env_spec.shell_text(plain)}" for name in ENGINE_NAMES[dotted].values()]
         if dotted == "inference.engine_env" and isinstance(value, Mapping):
             lines += [f"{name}={quoted(str(item))}" for name, item in value.items()]
     return lines

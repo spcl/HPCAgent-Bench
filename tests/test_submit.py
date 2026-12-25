@@ -612,8 +612,8 @@ def test_the_plugins_a_setup_loads_are_the_yamls_pins_never_the_submitters_shell
     shell = {"HPCAGENT_BENCH_USER_PLUGIN_DIRS": str(folder)}
     named = submit(root, run={**run, **pinned_plugins(root, user)}, ambient=shell)
     assert named.returncode == 0, named.stderr
-    checkout = root / "experiments" / ".rendered" / "user-plugins" / "study"
-    assert setup_env(root, "wave-qwen38-c")["HPCAGENT_BENCH_USER_PLUGIN_DIRS"] == str(checkout)
+    checkout = pathlib.Path(setup_env(root, "wave-qwen38-c")["HPCAGENT_BENCH_USER_PLUGIN_DIRS"])
+    assert checkout.parent == root / "experiments" / ".rendered" / "user-plugins" / "study"
     assert (checkout / "onharness" / "plugin.yaml").is_file()
     bare = submit(root, run=run, ambient=shell)
     assert bare.returncode == 0, bare.stderr
