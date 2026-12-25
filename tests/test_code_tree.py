@@ -95,7 +95,7 @@ def test_a_job_runs_its_staged_commit_after_the_checkout_moved(tmp_path: pathlib
     assert (tree / "third_party" / "module" / "module.txt").read_text() == "module\n"
     assert (tree / ".venv" / "bin" / "python").exists()
     calls = (tmp_path / "uv.calls").read_text().splitlines()
-    assert calls == [f"{tree} unset copy sync --frozen -q"], (
+    assert calls == [f"{tree} unset copy sync --frozen --extra dace-extended -q"], (
         "one venv per commit, in the tree, of copies, never the live one"
     )
     assert git(tree, "status", "--porcelain", "--untracked-files=no") == ""

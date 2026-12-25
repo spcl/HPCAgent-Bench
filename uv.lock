@@ -1461,7 +1461,7 @@ wheels = [
 
 [[package]]
 name = "dace-relayout"
-version = "0.5.0"
+version = "0.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ml-dtypes" },
@@ -1470,9 +1470,14 @@ dependencies = [
     { name = "pydantic" },
     { name = "sympy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4e/f3/af2adb9b27d2314b5cda89fbd7931fde023520ee45fd3dabf23238fe1780/dace_relayout-0.5.0.tar.gz", hash = "sha256:115f169ab5a83b18647d69cd9115a86481b2a78d2dd71adb99df18b7d586f808", size = 403988, upload-time = "2026-12-15T22:25:01.96Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/99/f0/57e94a8879ac9b5d6d812926e30f6e72a0de7ee568734fad0b24dee76a26/dace_relayout-0.6.0.tar.gz", hash = "sha256:209b5bf80df8bfc0ac1152e8d24c341be140f3e3622c472f77e6267d2166e932", size = 458288, upload-time = "2026-12-25T17:04:38.651Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c9/87/aa92f02eb49e366bd6087a41dcee340631e826b53f455925c15dbd9c34d5/dace_relayout-0.5.0-py3-none-any.whl", hash = "sha256:8b75aa3325da1ebdbb7156f994560720431a8f33392fe178dc411b777f9d292c", size = 179150, upload-time = "2026-12-15T22:25:00.073Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/4f/7a0f2c88bbc3e90453d675e1af1e77b452677e27d009081d063dfcb3516f/dace_relayout-0.6.0-py3-none-any.whl", hash = "sha256:65cc77b1ec72fa4f4b57ce6c663bafa2ea10d9e75fa545501c1c37d2ecae6526", size = 212080, upload-time = "2026-12-25T17:04:37.086Z" },
+]
+
+[package.optional-dependencies]
+dace-extended = [
+    { name = "dace-extended" },
 ]
 
 [[package]]
@@ -2297,7 +2302,6 @@ dependencies = [
     { name = "backports-zstd", marker = "python_full_version != '3.14.*' or (extra == 'extra-14-hpcagent-bench-amdgpu' and extra == 'extra-14-hpcagent-bench-cpu') or (extra == 'extra-14-hpcagent-bench-amdgpu' and extra == 'extra-14-hpcagent-bench-nvgpu') or (extra == 'extra-14-hpcagent-bench-cpu' and extra == 'extra-14-hpcagent-bench-nvgpu') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-miniswe') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-harbor') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-harbor') or (extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-harbor') or (extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra == 'group-14-hpcagent-bench-harbor' and extra == 'group-14-hpcagent-bench-judge-proxy')" },
     { name = "cffi" },
     { name = "crawl4ai" },
-    { name = "dace-extended" },
     { name = "dace-relayout" },
     { name = "datasets" },
     { name = "einops" },
@@ -2343,6 +2347,8 @@ amdgpu = [
     { name = "clang-format" },
     { name = "coverage" },
     { name = "cupy", marker = "platform_machine == 'x86_64' or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-miniswe') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-harbor') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-harbor') or (extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-harbor') or (extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra == 'group-14-hpcagent-bench-harbor' and extra == 'group-14-hpcagent-bench-judge-proxy')" },
+    { name = "dace-extended" },
+    { name = "dace-relayout", extra = ["dace-extended"], marker = "extra == 'extra-14-hpcagent-bench-amdgpu' or (extra == 'extra-14-hpcagent-bench-cpu' and extra == 'extra-14-hpcagent-bench-nvgpu') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-miniswe') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-harbor') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-harbor') or (extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-harbor') or (extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra == 'group-14-hpcagent-bench-harbor' and extra == 'group-14-hpcagent-bench-judge-proxy')" },
     { name = "flydsl", marker = "platform_machine == 'x86_64' or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-miniswe') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-harbor') or (extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-harbor') or (extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-harbor') or (extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra == 'group-14-hpcagent-bench-harbor' and extra == 'group-14-hpcagent-bench-judge-proxy')" },
     { name = "fprettify" },
     { name = "jax", version = "0.8.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.13' and python_full_version < '3.15' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-miniswe') or (python_full_version >= '3.13' and python_full_version < '3.15' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-openai') or (python_full_version >= '3.13' and python_full_version < '3.15' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-harbor') or (python_full_version >= '3.13' and python_full_version < '3.15' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-judge-proxy') or (python_full_version >= '3.13' and python_full_version < '3.15' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-agent-harness-openai') or (python_full_version >= '3.13' and python_full_version < '3.15' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-harbor') or (python_full_version >= '3.13' and python_full_version < '3.15' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-judge-proxy') or (python_full_version >= '3.13' and python_full_version < '3.15' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-harbor') or (python_full_version >= '3.13' and python_full_version < '3.15' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-judge-proxy') or (python_full_version >= '3.13' and python_full_version < '3.15' and extra == 'group-14-hpcagent-bench-harbor' and extra == 'group-14-hpcagent-bench-judge-proxy') or (python_full_version < '3.13' and platform_machine == 'x86_64') or (python_full_version >= '3.15' and platform_machine == 'x86_64') or (platform_machine != 'x86_64' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-miniswe') or (platform_machine != 'x86_64' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-openai') or (platform_machine != 'x86_64' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-harbor') or (platform_machine != 'x86_64' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-judge-proxy') or (platform_machine != 'x86_64' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-agent-harness-openai') or (platform_machine != 'x86_64' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-harbor') or (platform_machine != 'x86_64' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-judge-proxy') or (platform_machine != 'x86_64' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-harbor') or (platform_machine != 'x86_64' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-judge-proxy') or (platform_machine != 'x86_64' and extra == 'group-14-hpcagent-bench-harbor' and extra == 'group-14-hpcagent-bench-judge-proxy')" },
@@ -2375,6 +2381,8 @@ cpu = [
     { name = "anyio" },
     { name = "clang-format" },
     { name = "coverage" },
+    { name = "dace-extended" },
+    { name = "dace-relayout", extra = ["dace-extended"], marker = "extra == 'extra-14-hpcagent-bench-cpu' or (extra == 'extra-14-hpcagent-bench-amdgpu' and extra == 'extra-14-hpcagent-bench-nvgpu') or (extra != 'extra-14-hpcagent-bench-nvgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-miniswe') or (extra != 'extra-14-hpcagent-bench-nvgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra != 'extra-14-hpcagent-bench-nvgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-nvgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-nvgpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra != 'extra-14-hpcagent-bench-nvgpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-nvgpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-nvgpu' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-nvgpu' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-nvgpu' and extra == 'group-14-hpcagent-bench-harbor' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-miniswe') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-bench-harbor' and extra == 'group-14-hpcagent-bench-judge-proxy')" },
     { name = "fprettify" },
     { name = "jax", version = "0.12.1", source = { registry = "https://pypi.org/simple" } },
     { name = "jsonschema" },
@@ -2398,10 +2406,16 @@ cpu = [
     { name = "typing-extensions" },
     { name = "typing-inspection" },
 ]
+dace-extended = [
+    { name = "dace-extended" },
+    { name = "dace-relayout", extra = ["dace-extended"] },
+]
 dev = [
     { name = "anyio" },
     { name = "clang-format" },
     { name = "coverage" },
+    { name = "dace-extended" },
+    { name = "dace-relayout", extra = ["dace-extended"] },
     { name = "fprettify" },
     { name = "jsonschema" },
     { name = "mcp" },
@@ -2423,6 +2437,8 @@ dev = [
     { name = "typing-inspection" },
 ]
 docs = [
+    { name = "dace-extended" },
+    { name = "dace-relayout", extra = ["dace-extended"] },
     { name = "myst-parser" },
     { name = "sphinx" },
     { name = "sphinx-rtd-theme" },
@@ -2436,6 +2452,8 @@ nvgpu = [
     { name = "coverage" },
     { name = "cuda-tile" },
     { name = "cupy-cuda13x" },
+    { name = "dace-extended" },
+    { name = "dace-relayout", extra = ["dace-extended"], marker = "(extra == 'extra-14-hpcagent-bench-amdgpu' and extra == 'extra-14-hpcagent-bench-cpu') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'extra-14-hpcagent-bench-nvgpu') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'extra-14-hpcagent-bench-nvgpu') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-miniswe') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-bench-harbor' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-miniswe') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-bench-harbor' and extra == 'group-14-hpcagent-bench-judge-proxy')" },
     { name = "fprettify" },
     { name = "jax", version = "0.12.1", source = { registry = "https://pypi.org/simple" }, extra = ["cuda13"], marker = "(extra == 'extra-14-hpcagent-bench-amdgpu' and extra == 'extra-14-hpcagent-bench-cpu') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'extra-14-hpcagent-bench-nvgpu') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'extra-14-hpcagent-bench-nvgpu') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-miniswe') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-cpu' and extra == 'group-14-hpcagent-bench-harbor' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-miniswe') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-anthropic' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-agent-harness-openai') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-miniswe' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-harbor') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-agent-harness-openai' and extra == 'group-14-hpcagent-bench-judge-proxy') or (extra != 'extra-14-hpcagent-bench-amdgpu' and extra == 'group-14-hpcagent-bench-harbor' and extra == 'group-14-hpcagent-bench-judge-proxy')" },
     { name = "jsonschema" },
@@ -2501,8 +2519,9 @@ requires-dist = [
     { name = "cuda-tile", marker = "extra == 'nvgpu'" },
     { name = "cupy", marker = "platform_machine == 'x86_64' and extra == 'amdgpu'" },
     { name = "cupy-cuda13x", marker = "extra == 'nvgpu'" },
-    { name = "dace-extended", specifier = ">=1.1.13" },
-    { name = "dace-relayout", specifier = ">=0.5.0" },
+    { name = "dace-extended", marker = "extra == 'dace-extended'", specifier = ">=1.1.13" },
+    { name = "dace-relayout", specifier = ">=0.6.0" },
+    { name = "dace-relayout", extras = ["dace-extended"], marker = "extra == 'dace-extended'", specifier = ">=0.6.0" },
     { name = "datasets", specifier = ">=5.0" },
     { name = "einops" },
     { name = "fastapi" },
@@ -2512,9 +2531,11 @@ requires-dist = [
     { name = "gymnasium", marker = "extra == 'gym'", specifier = ">=1.0" },
     { name = "h5py" },
     { name = "hpcagent-agent", editable = "agent" },
-    { name = "hpcagent-bench", extras = ["dev"], marker = "extra == 'amdgpu'" },
-    { name = "hpcagent-bench", extras = ["dev"], marker = "extra == 'cpu'" },
-    { name = "hpcagent-bench", extras = ["dev"], marker = "extra == 'nvgpu'" },
+    { name = "hpcagent-bench", extras = ["dace-extended"], marker = "extra == 'dev'" },
+    { name = "hpcagent-bench", extras = ["dace-extended"], marker = "extra == 'docs'" },
+    { name = "hpcagent-bench", extras = ["dace-extended", "dev"], marker = "extra == 'amdgpu'" },
+    { name = "hpcagent-bench", extras = ["dace-extended", "dev"], marker = "extra == 'cpu'" },
+    { name = "hpcagent-bench", extras = ["dace-extended", "dev"], marker = "extra == 'nvgpu'" },
     { name = "httpx" },
     { name = "httpx2" },
     { name = "huggingface-hub" },
@@ -2579,7 +2600,7 @@ requires-dist = [
     { name = "typing-inspection", marker = "extra == 'dev'" },
     { name = "uvicorn" },
 ]
-provides-extras = ["cpu", "amdgpu", "nvgpu", "docs", "dev", "gym"]
+provides-extras = ["dace-extended", "cpu", "amdgpu", "nvgpu", "docs", "dev", "gym"]
 
 [package.metadata.requires-dev]
 harbor = [

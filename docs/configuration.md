@@ -153,8 +153,9 @@ Defaults are in `containers/images/images.env` and `build_common.sh`; `IMAGE_REQ
 ### dace
 
 DaCe comes from the spcl/dace `extended` branch, released on PyPI as `dace-extended` (import `dace`; tags
-`extended-vX.Y.Z` on github.com/ThrudPrimrose/dace, released from that repository). `pyproject.toml` holds the lower bound and `uv.lock` the exact release, so pip and `uv sync`
-install the same code; `helpers/scripts/pins.sh --bump` moves both. For development, install a DaCe checkout of your own
+`extended-vX.Y.Z` on github.com/ThrudPrimrose/dace, released from that repository). The extra
+`hpcagent-bench[dace-extended]` installs it, and `cpu`, `amdgpu` and `nvgpu` include that extra. `pyproject.toml` holds
+the lower bound and `uv.lock` the exact release; `helpers/scripts/pins.sh --bump` moves both. For development, install a DaCe checkout of your own
 in place of dace-extended. No image carries DaCe: every job installs its checkout's lock at start
 (`containers/images/lib/launch_venv.sh`), so a new release needs no rebuild. A release records the spcl/dace commit it
 was cut from as `dace.__commit__` (a git or editable install: its PEP 610 `direct_url.json`); the judge prints it into the

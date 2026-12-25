@@ -78,7 +78,7 @@ def test_the_console_script_refuses_every_verb_while_upstream_dace_is_installed(
     monkeypatch.setattr("sys.argv", ["hpcagent-bench", "--version"])
     monkeypatch.delenv(judge_key.JUDGE_KEY_ENV)  # given one, the script would start this process again
     assert dace_guard.console_main() == 2
-    assert "pip install dace-extended" in capsys.readouterr().err
+    assert "pip install 'hpcagent-bench[dace-extended]'" in capsys.readouterr().err
 
 
 def test_python_m_hpcagent_bench_cannot_bypass_the_guard(
@@ -93,7 +93,7 @@ def test_python_m_hpcagent_bench_cannot_bypass_the_guard(
     monkeypatch.setattr(cli, "main", lambda *_: called.append(True) or 0)
     assert dace_guard.module_main(["--version"]) == 2
     assert called == []
-    assert "pip install dace-extended" in capsys.readouterr().err
+    assert "pip install 'hpcagent-bench[dace-extended]'" in capsys.readouterr().err
     installs(monkeypatch, {"dace-extended": FakeDist("1.0.0", None)})
     assert dace_guard.module_main(["--version"]) == 0
     assert called == [True]
@@ -115,11 +115,17 @@ def test_a_git_install_reports_its_commit_and_an_index_install_without_one_is_re
     assert canonical.dace_commit() == SHA
 
 
-def test_pyproject_depends_on_dace_extended_from_pypi_and_never_on_upstream_dace() -> None:
-    """pip and uv install the same release: no git source for dace-extended, and upstream dace is overridden away."""
+def test_only_the_dace_extended_extra_brings_dace_and_it_comes_from_pypi() -> None:
+    """A plain install leaves the choice of DaCe open. No git source for dace-extended, and upstream dace is overridden
+    away. Every framework set installs the extra: the images sync one of them."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    assert any(re.fullmatch(r"dace-extended>=\d+\.\d+\.\d+", dep) for dep in project["project"]["dependencies"])
-    assert not any(re.match(r"dace\b(?!-)", dep) for dep in project["project"]["dependencies"])
+    extras = project["project"]["optional-dependencies"]
+    assert [dep for dep in project["project"]["dependencies"] if re.match(r"dace(-extended)?\b(?!-)", dep)] == []
+    assert [re.sub(r"[\d.]+$", "", dep) for dep in extras["dace-extended"]] == [
+        "dace-extended>=",
+        "dace-relayout[dace-extended]>=",
+    ]
+    assert all("hpcagent_bench[dace-extended,dev]" in extras[name] for name in ("cpu", "amdgpu", "nvgpu"))
     sources = project["tool"]["uv"]["sources"]
     assert "dace" not in sources and "dace-extended" not in sources and "dace-relayout" not in sources
     assert "dace ; sys_platform == 'never'" in project["tool"]["uv"]["override-dependencies"]
