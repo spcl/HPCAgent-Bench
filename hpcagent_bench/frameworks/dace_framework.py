@@ -621,8 +621,9 @@ def row_major_copy(arr: AnyArray) -> AnyArray:
 
 
 def stage_to_device(cupy: DeviceStagingModule, arr: AnyArray) -> ArrayLike:
-    """One host-to-device copy in C order, completed on the current stream before it is read."""
-    darr = cupy.asarray(np.ascontiguousarray(arr) if is_numpy_array(arr) else arr)
+    """One host-to-device copy in C order, completed on the current stream before it is read. The rank stays: a scalar
+    argument is an array of no dimensions, which ``np.ascontiguousarray`` would give one."""
+    darr = cupy.asarray(np.asarray(arr, order="C") if is_numpy_array(arr) else arr)
     cupy.cuda.stream.get_current_stream().synchronize()
     return darr
 

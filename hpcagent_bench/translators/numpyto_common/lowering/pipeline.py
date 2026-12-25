@@ -239,15 +239,22 @@ def required[T](value: T | None, what: str) -> T:
 
 
 def signature_float_dtype(kir: KernelIR) -> str:
-    """The kernel's compute float before run precision: storage-only ABI compute dtype; float32 when
-    every real float in the signature is float32/float16; else float64 (matches gemm choice).
+    """The kernel's compute float before run precision: storage-only ABI compute dtype; float32 when every float array of
+    the signature, real or complex, is single precision; else float64 (matches gemm choice). By-value scalars decide
+    only without such an array: a float32 run passes them as double, and a library call reads the arrays.
     """
     storage = {dtypes.compute_dtype(a.dtype) for a in kir.arrays if a.dtype and dtypes.is_storage_only(a.dtype)}
     if len(storage) == 1:
         return storage.pop()
-    reals = {dtypes.c_type(dtypes.compute_dtype(d.dtype)) for d in descs(kir.arrays, kir.scalars) if d.dtype}
-    reals &= {"_Float16", "float", "double"}
-    return "float32" if reals and reals <= {"_Float16", "float"} else "float64"
+    for group in (kir.arrays, kir.scalars):
+        floats = {
+            dtypes.c_type(dtypes.compute_dtype(dtypes.COMPLEX_REAL_COMPONENT.get(d.dtype, d.dtype)))
+            for d in descs(group)
+            if d.dtype
+        } & {"_Float16", "float", "double"}
+        if floats:
+            return "float32" if floats <= {"_Float16", "float"} else "float64"
+    return "float64"
 
 
 def kernel_float_dtype(kir: KernelIR) -> str:
