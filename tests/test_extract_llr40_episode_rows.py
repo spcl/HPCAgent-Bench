@@ -8,6 +8,7 @@ import contextlib
 import json
 import pathlib
 
+import pytest
 from hpcagent_agent.driver import driver_records
 
 from hpcagent_bench.cluster import merge_results
@@ -184,3 +185,18 @@ def test_the_token_columns_round_trip_through_sqlite(tmp_path: pathlib.Path) -> 
     assert frame[["tokens_fresh_input", "tokens_cached_input", "tokens_output"]].values.tolist() == [
         [4_000, 50_000, 1_000]
     ]
+
+
+@pytest.mark.parametrize(
+    ("recorded", "written"), [((4_000, 0, 1_000), [4_000, 0, 1_000]), ((0, 0, 0), ["", "", ""])], ids=["one", "none"]
+)
+def test_an_episode_that_read_nothing_from_the_cache_keeps_its_token_counts(
+    tmp_path: pathlib.Path, recorded: tuple[int, int, int], written: list[object]
+) -> None:
+    """An episode of one request has no cached input: a blank there left the episode, and its slot, out of the cost.
+    Only three zeros mean that nothing was recorded."""
+    fresh, cached, output = recorded
+    job_dir = job(tmp_path)
+    write_record(job_dir, 0, fresh_input=fresh, cached_input=cached, output=output)
+    (row,) = episode_rows(merged(job_dir))
+    assert [row["tokens_fresh_input"], row["tokens_cached_input"], row["tokens_output"]] == written

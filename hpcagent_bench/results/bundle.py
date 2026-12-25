@@ -35,6 +35,8 @@ import sys
 import tomllib
 from collections.abc import Iterable, Iterator, Sequence
 
+import pydantic
+
 from hpcagent_bench import run_layout
 from hpcagent_bench.cache_files import file_sha256
 from hpcagent_bench.harness import artifacts
@@ -89,6 +91,31 @@ class Manifest:
     sources: tuple[Source, ...]
 
 
+class SourceEntry(pydantic.BaseModel):
+    """One ``[[source]]`` table of a manifest file, as written."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    phase: str
+    name: str
+    runs: str | None = None
+    db: str | None = None
+    tar: str | None = None
+    remove: bool = False
+    copy_tar: bool = pydantic.Field(default=True, alias="copy")
+    note: str = ""
+
+
+class ManifestFile(pydantic.BaseModel):
+    """A manifest file, as written."""
+
+    model_config = pydantic.ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    title: str = ""
+    description: str = ""
+    source: list[SourceEntry] = []
+
+
 def expand(text: str) -> pathlib.Path:
     """A manifest path with ``$VAR`` and ``~`` expanded; an unset variable is refused."""
     path = os.path.expanduser(os.path.expandvars(text))
@@ -100,35 +127,28 @@ def expand(text: str) -> pathlib.Path:
 def load(manifest: pathlib.Path) -> Manifest:
     """Parse ``manifest``: every source names exactly one of ``runs``, ``db``, ``tar``; names are unique per phase."""
     data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    try:
+        parsed = ManifestFile.model_validate(data)
+    except pydantic.ValidationError as exc:
+        raise SystemExit(f"bundle: {manifest}: {exc}") from None
     sources: list[Source] = []
-    for i, entry in enumerate(data.get("source", [])):
-        kinds = [kind for kind in KINDS if kind in entry]
-        if len(kinds) != 1 or "phase" not in entry or "name" not in entry:
-            raise SystemExit(f"bundle: {manifest}: source {i + 1} needs phase, name and one of {', '.join(KINDS)}")
-        kind = kinds[0]
-        remove = bool(entry.get("remove", False))
-        if remove and kind == "tar":
-            raise SystemExit(f"bundle: {manifest}: source {entry['name']}: an existing tar is never removed")
-        copy = bool(entry.get("copy", True))
-        if not copy and kind != "tar":
-            raise SystemExit(f"bundle: {manifest}: source {entry['name']}: only an existing tar stays in place")
-        sources.append(
-            Source(
-                phase=str(entry["phase"]),
-                name=str(entry["name"]),
-                kind=kind,
-                path=expand(str(entry[kind])),
-                remove=remove,
-                copy=copy,
-                note=str(entry.get("note", "")),
-            )
-        )
+    for entry in parsed.source:
+        paths = {"runs": entry.runs, "db": entry.db, "tar": entry.tar}
+        named = [(kind, path) for kind, path in paths.items() if path is not None]
+        if len(named) != 1:
+            raise SystemExit(f"bundle: {manifest}: source {entry.name} needs exactly one of {', '.join(KINDS)}")
+        ((kind, path),) = named
+        if entry.remove and kind == "tar":
+            raise SystemExit(f"bundle: {manifest}: source {entry.name}: an existing tar is never removed")
+        if not entry.copy_tar and kind != "tar":
+            raise SystemExit(f"bundle: {manifest}: source {entry.name}: only an existing tar stays in place")
+        sources.append(Source(entry.phase, entry.name, kind, expand(path), entry.remove, entry.copy_tar, entry.note))
     seen: set[str] = set()
     for source in sources:
         if source.rel in seen:
             raise SystemExit(f"bundle: {manifest}: {source.rel} is named twice")
         seen.add(source.rel)
-    return Manifest(str(data.get("title", manifest.stem)), str(data.get("description", "")), tuple(sources))
+    return Manifest(parsed.title or manifest.stem, parsed.description, tuple(sources))
 
 
 def read_index(out: pathlib.Path) -> dict[str, list[str]]:

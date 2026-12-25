@@ -31,7 +31,9 @@ def index_rows(out: pathlib.Path) -> dict[str, list[str]]:
     ("entry", "message"),
     [
         ('[[source]]\nphase = "p"\nname = "a"\nruns = "/x"\ntar = "/y"\n', "one of runs, db, tar"),
-        ('[[source]]\nphase = "p"\nruns = "/x"\n', "one of runs, db, tar"),
+        ('[[source]]\nphase = "p"\nruns = "/x"\n', r"source\.0\.name"),
+        ('[[source]]\nphase = "p"\nname = "a"\nruns = "/x"\nremove = "false"\n', r"source\.0\.remove"),
+        ('[[source]]\nphase = "p"\nname = "a"\nruns = "/x"\nremoved = false\n', r"source\.0\.removed"),
         ('[[source]]\nphase = "p"\nname = "a"\ntar = "/y.tar"\nremove = true\n', "never removed"),
         ('[[source]]\nphase = "p"\nname = "a"\nruns = "/x"\ncopy = false\n', "stays in place"),
         ('[[source]]\nphase = "p"\nname = "a"\nruns = "/x"\n[[source]]\nphase = "p"\nname = "a"\ndb = "/y"\n', "twice"),
@@ -41,7 +43,8 @@ def index_rows(out: pathlib.Path) -> dict[str, list[str]]:
 def test_a_manifest_names_each_source_once_by_exactly_one_kind(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, entry: str, message: str
 ) -> None:
-    """A source with two kinds or none, a removed earlier tar, a tar named twice and an unset variable are refused."""
+    """A source with two kinds or no name, a removed earlier tar, a tar named twice and an unset variable are refused.
+    So are a ``remove`` that is no boolean ("false" would delete the runs) and a misspelled key."""
     monkeypatch.delenv("HB_TEST_UNSET_ROOT", raising=False)
     with pytest.raises(SystemExit, match=message):
         bundle.load(write_manifest(tmp_path / "m.toml", entry))

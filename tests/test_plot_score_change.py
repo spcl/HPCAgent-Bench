@@ -837,6 +837,13 @@ def test_a_panel_name_never_folds_onto_a_third_line(name: str) -> None:
     assert folded.count("\n") + 1 <= lines, folded
 
 
+@pytest.mark.parametrize("spec", ["observation=new.csv;treatment=cpf", "new.csv;treatment=cpf"])
+def test_a_comparison_part_that_names_no_known_key_is_refused(spec: str) -> None:
+    """Skipping it would draw the panel from the default observations."""
+    with pytest.raises(SystemExit, match=r"new\.csv"):
+        plot.parse_spec(spec)
+
+
 def test_parse_spec_reads_semicolon_separated_key_value_pairs() -> None:
     """``--comparison`` takes one string per panel; the parser is the only place its grammar is decided."""
     spec = plot.parse_spec("title=Kernel Formulation;intervention=repo;pairs=x.csv;control-label=Bare Kernel")

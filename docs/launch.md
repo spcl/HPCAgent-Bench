@@ -228,8 +228,8 @@ sbatch --nodes=10 --time=12:00:00 --account=<a> --partition=<p> --gpus-per-node=
 
 Each run logs to `<instances dir>/logs/<run id>-<name>.{out,err}` and writes its note to
 `<instances dir>/logs/<run id>-<name>.<fused_note_file>`; the launcher's own log records
-every start and end with its exit status; the launcher exits 1 when a run failed, a line was dropped, an event could
-not be written, or lines were left unstarted. Scheduling is greedy: whenever nodes free up, every queued run that
+every start and end with its exit status; the launcher exits 1 when a line's latest run failed without a note that it
+stopped as intended (`hpcagent-bench health` below), a line never started, or an event could not be written. Scheduling is greedy: whenever nodes free up, every queued run that
 fits starts, in file order, and nodes no queued run fits yet wait for the next end.
 
 A line that would start with less than `scheduler.fused_min_left_seconds` (3600 by default, compiled from the

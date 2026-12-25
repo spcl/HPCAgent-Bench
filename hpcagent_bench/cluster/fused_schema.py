@@ -45,6 +45,8 @@ class DropReason(enum.Enum):
     BAD_LINE_MIN_LEFT = "bad-line-min-left"
     LINE_MIN_LEFT = "line-min-left"
     MIN_LEFT = "min-left"
+    AFTER_DROPPED = "after-dropped"
+    LAUNCHER_ENDED = "launcher-ended"
     TOO_WIDE = "too-wide"
     UNKNOWN_AFTER = "unknown-after"
     CLAIM_EXHAUSTED = "claim-exhausted"

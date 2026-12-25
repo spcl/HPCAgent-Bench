@@ -47,9 +47,10 @@ setup_nodes() {
     source="$(env_grep "${env_file}" '^INFERENCE_SOURCE=\K\S+')" || return 2
     [[ "${source}" =~ ^(node)?$ ]] || per_pipeline=""
     per_node="$(env_number "${env_file}" AGENTS_PER_NODE)"
-    if [[ -n "${per_pipeline}" ]] && (( ${agent:-1} * ${per_node:-40} > ${replicas:-1} * per_pipeline )); then
-        echo "setup_nodes: ${env_file##*/}: AGENT_NODES=${agent:-1} x AGENTS_PER_NODE=${per_node:-40} agents need" \
-            "$(( (${agent:-1} * ${per_node:-40} + per_pipeline - 1) / per_pipeline )) pipelines of ${per_pipeline}:" \
+    [[ -z "${per_pipeline}" || -n "${per_node}" ]] || { echo "setup_nodes: ${env_file##*/}: AGENTS_PER_NODE is unset: set agent.workers" >&2; return 2; }
+    if [[ -n "${per_pipeline}" ]] && (( ${agent:-1} * per_node > ${replicas:-1} * per_pipeline )); then
+        echo "setup_nodes: ${env_file##*/}: AGENT_NODES=${agent:-1} x AGENTS_PER_NODE=${per_node} agents need" \
+            "$(( (${agent:-1} * per_node + per_pipeline - 1) / per_pipeline )) pipelines of ${per_pipeline}:" \
             "raise INFERENCE_REPLICAS=${replicas:-1} (and INFERENCE_NODES with it) or lower the agents" >&2
         return 2
     fi
@@ -69,8 +70,9 @@ setup_walltime() {
     spent="$(env_number "${env_file}" AGENT_TIMEOUT_SPENT_SECONDS)"
     timeout=$(( ${timeout:-14400} - ${spent:-0} ))
     per_node="$(env_number "${env_file}" AGENTS_PER_NODE)"
+    [[ -n "${per_node}" ]] || { echo "setup_walltime: ${env_file##*/}: AGENTS_PER_NODE is unset: set agent.workers" >&2; return 2; }
     nodes="$(env_number "${env_file}" AGENT_NODES)"
-    workers=$(( ${per_node:-40} * ${nodes:-1} ))
+    workers=$(( per_node * ${nodes:-1} ))
     (( workers > 0 )) || workers=1
     hours=$(( ((timeout * ((kernels + workers - 1) / workers)) + 3599) / 3600 + STAGING_HOURS ))
     printf '%02d:00:00\n' "${hours}"

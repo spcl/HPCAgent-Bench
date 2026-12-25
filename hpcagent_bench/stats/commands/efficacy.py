@@ -706,14 +706,24 @@ def report(treatment: str, stats: pd.DataFrame) -> None:
     )
 
 
+#: The keys a ``--comparison`` spec may name (docs/plotting.md).
+SPEC_KEYS = frozenset({
+    "comparator-set", "comparators", "control-label", "difference", "experiment", "intervention", "observations", "pairs",
+    "pending", "placeholders", "stub", "title", "treatment", "treatments",
+})  # fmt: skip
+
+
 def parse_spec(spec: str) -> dict[str, str]:
-    """``key=value;key=value`` -> a plain dict, for one ``--comparison``."""
+    """``key=value;key=value`` -> a plain dict, for one ``--comparison``; a part that is no ``key=value`` of
+    :data:`SPEC_KEYS` is refused."""
     fields: dict[str, str] = {}
     for raw_token in spec.split(";"):
         token = raw_token.strip()
-        if not token or "=" not in token:
+        if not token:
             continue
-        key, value = token.split("=", 1)
+        key, equals, value = token.partition("=")
+        if not equals or key.strip() not in SPEC_KEYS:
+            raise SystemExit(f"--comparison {spec!r}: {token!r} is no key=value of {', '.join(sorted(SPEC_KEYS))}")
         fields[key.strip()] = value.strip()
     return fields
 

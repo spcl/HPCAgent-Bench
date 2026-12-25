@@ -896,8 +896,11 @@ def test_an_unknown_time_left_starts_nothing_and_warns(tmp_path: pathlib.Path) -
     assert "starting nothing" in done.stderr
     assert not list((tmp_path / "logs").glob("*.out"))
     events = fused_health.read_events(tmp_path / "logs")
-    assert [event["event"] for event in events] == ["queued", "warn"], events
-    assert events[-1]["reason"] == "time-unknown"
+    assert [(event["event"], event.get("reason")) for event in events] == [
+        ("queued", None),
+        ("warn", "time-unknown"),
+        ("dropped", "launcher-ended"),
+    ], events
     assert all(fused_schema.Event.model_validate(event) for event in events)
 
 
@@ -963,6 +966,41 @@ def test_a_line_that_states_no_kind_is_dropped_and_fails_the_job(tmp_path: pathl
     assert [path.name.split("-", 1)[1] for path in (tmp_path / "logs").glob("*.out")] == ["stated.out"]
 
 
+@pytest.mark.parametrize(
+    ("fix", "status"),
+    [("broken 1 {at} KIND=command -- true", 0), ("copy 1 {at} KIND=command FUSED_SUPERSEDES=broken -- true", 0),
+     ("copy 1 {at} KIND=command FUSED_SUPERSEDES=broken -- false", 1), ("other 1 {at} KIND=command -- true", 1)],
+    ids=["queued-again", "replaced", "replaced-by-a-failure", "unrelated"],
+)  # fmt: skip
+def test_the_job_fails_exactly_when_health_reports_a_failed_line(tmp_path: pathlib.Path, fix: str, status: int) -> None:
+    """A line that stopped as its note says, or failed and then succeeded under its name or a superseding one, left the
+    whole job FAILED in sacct while ``health`` called it healthy."""
+    note = tmp_path / "stop.sh"
+    note.write_text('echo cancelled >"$FUSED_NOTE_FILE"\nexit 143\n')
+    lines = [f"stopped 1 {tmp_path} KIND=command -- bash {note}", f"broken 1 {tmp_path} KIND=command -- false"]
+    wait = "KIND=command FUSED_AFTER=broken"
+    instances = tmp_path / "instances.txt"
+    instances.write_text("\n".join([*lines, fix.format(at=tmp_path).replace("KIND=command", wait)]) + "\n")
+    done = run_launcher(instances, fused_stubs(tmp_path))
+    assert done.returncode == status, done.stdout + done.stderr
+    assert bool(fused_health.line_problems(fused_health.read_events(tmp_path / "logs"))) == bool(status)
+
+
+def test_a_line_waiting_for_a_dropped_one_is_dropped_too(tmp_path: pathlib.Path) -> None:
+    """It could never start, stayed queued until the launcher ended, and no event said that it never ran."""
+    instances = tmp_path / "instances.txt"
+    instances.write_text(
+        f"a 1 {tmp_path} KIND=command FUSED_LINE_MIN_LEFT=soon -- true\n"
+        f"b 1 {tmp_path} KIND=command FUSED_AFTER=a -- true\n"
+        f"c 1 {tmp_path} KIND=command -- true\n"
+    )
+    done = run_launcher(instances, fused_stubs(tmp_path))
+    assert done.returncode == 1
+    events = fused_health.read_events(tmp_path / "logs")
+    dropped = {event["name"]: event["reason"] for event in events if event["event"] == "dropped"}
+    assert dropped == {"a": "bad-line-min-left", "b": "after-dropped"}
+
+
 def test_launchers_of_one_job_never_get_the_same_run_id(tmp_path: pathlib.Path) -> None:
     """They claim ids under $SCRATCH, whatever folder their lines are in; without one a launcher refuses to start. A second launcher's state and events live under their own names."""
     instances = tmp_path / "instances.txt"
@@ -970,12 +1008,12 @@ def test_launchers_of_one_job_never_get_the_same_run_id(tmp_path: pathlib.Path) 
     env = fused_stubs(tmp_path)
     first = run_launcher(instances, env)
     second = run_launcher(instances, env)
-    third = run_launcher(instances, {**env, "FUSED_FIRST_INDEX": "3", "FUSED_LAUNCHER_ID": "second"})
+    third = run_launcher(instances, {**env, "FUSED_FIRST_INDEX": "3"})
     assert all(done.returncode == 0 for done in (first, second, third)), first.stderr + second.stderr + third.stderr
     ids = sorted(path.name.split("-")[0] for path in (tmp_path / "logs").glob("*.out"))
     assert len(ids) == 6 and len(set(ids)) == 6, ids
-    assert (tmp_path / "logs" / "state.second.json").is_file()
-    assert (tmp_path / "logs" / "events.second.jsonl").is_file()
+    assert (tmp_path / "logs" / "state.first3.json").is_file()
+    assert (tmp_path / "logs" / "events.first3.jsonl").is_file()
     refused = run_launcher(instances, {name: value for name, value in env.items() if name != "SCRATCH"})
     assert refused.returncode != 0 and "no folder to claim run ids in" in refused.stderr
 
