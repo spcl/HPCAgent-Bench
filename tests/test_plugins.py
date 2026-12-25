@@ -306,6 +306,18 @@ def test_a_plugins_children_start_in_the_openmp_context_of_the_runtime_it_names(
     assert os.environ.get("LD_LIBRARY_PATH") == before
 
 
+def test_a_plugins_child_reads_the_setup_its_request_is_scoped_to() -> None:
+    """A fused judge scopes each request to its setup. The child read the job's run file, so a plugin saw another
+    setup's request allowances."""
+    before = os.environ.get(config.RUN_ENV)
+
+    with config.scoped({"requests.allow": ["layout"]}), plugins.openmp_environment("notinstalled"):
+        run = json.loads(pathlib.Path(os.environ[config.RUN_ENV]).read_text(encoding="utf-8"))
+
+    assert run["config"]["requests"]["allow"] == ["layout"]
+    assert os.environ.get(config.RUN_ENV) == before
+
+
 def test_a_flavor_optimizer_names_the_plugin_that_declares_it(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
