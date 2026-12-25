@@ -896,6 +896,10 @@ else
     wait "${agent_step_pid}"
     agent_status="$?"
     set -e
+    # A driver that ran its agents exits 0: whether the run failed takes the ends of every node's agents, by setup.
+    if [[ "${agent_status}" == "0" && "${DRY_RUN:-0}" != 1 ]]; then
+        host_python -m hpcagent_agent.agent_ends "${RUN_DIR}/${LAYOUT_AGENTS_DIRNAME}" "${AGENT_NODES}" || agent_status=1
+    fi
 fi
 
 # Post-run utilization verdicts into the job log; best-effort, never fails the run. No promotion pass

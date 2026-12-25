@@ -15,7 +15,7 @@ import time
 import traceback
 from collections.abc import Mapping, Sequence
 
-from hpcagent_agent import knowledge, plugins, run_config, submission_mode, timeouts
+from hpcagent_agent import agent_ends, knowledge, plugins, run_config, submission_mode, timeouts
 from hpcagent_agent.driver import (
     effort,
     harnesses,
@@ -147,7 +147,6 @@ __all__ = [
     "fused_problem_main",
     "fused_problems",
     "main",
-    "node_exit_status",
     "parse_resolved",
     "problem_env_file",
     "read_setup_overlay",
@@ -836,9 +835,11 @@ def main() -> int:
         flush=True,
     )
     if not local_problems:
+        agent_ends.write(node_dir, ())
         return 0
 
     rcs: list[int] = []
+    ends: list[tuple[str, bool]] = []
     fused = fused_problems(problems)
     ranks = judge_ranks(problems, len(judges))
     os.environ[DRIVER_STARTED_ENV] = str(time.time())
@@ -866,12 +867,15 @@ def main() -> int:
         # The pool's demand: episodes beyond the ones running or done have not started.
         write_pool_demand(node, max(0, len(futures) - workers))
         for done, future in enumerate(concurrent.futures.as_completed(futures), start=1):
-            rcs.append(agent_returncode(future, futures[future]))
+            problem = futures[future]
+            rcs.append(agent_returncode(future, problem))
+            ends.append((problem_env_file(problem) or experiment_setup(), rcs[-1] in CLEAN_ENDS))
             write_pool_demand(node, max(0, len(futures) - done - workers))
 
     failures = sum(rc not in CLEAN_ENDS for rc in rcs)
     print(f"node {node}: {failures}/{len(rcs)} agents failed (rcs {sorted(set(rcs))})", flush=True)
-    return node_exit_status(rcs)
+    agent_ends.write(node_dir, ends)
+    return 0
 
 
 def agent_returncode(future: concurrent.futures.Future[int], problem: Problem) -> int:
@@ -882,11 +886,6 @@ def agent_returncode(future: concurrent.futures.Future[int], problem: Problem) -
         traceback.print_exc()
         print(f"problem={problem.get('id')} agent raised; recorded rc={RC_AGENT_FAULT}", file=sys.stderr, flush=True)
         return RC_AGENT_FAULT
-
-
-def node_exit_status(rcs: Sequence[int]) -> int:
-    """1 only when every agent on the node failed (broken infrastructure); caps and submissions are ends."""
-    return 1 if rcs and all(rc not in CLEAN_ENDS for rc in rcs) else 0
 
 
 if __name__ == "__main__":
