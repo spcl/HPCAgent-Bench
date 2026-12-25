@@ -178,7 +178,8 @@ jobs:
                   skipped.append(f"{name} (needs {exc.name})")
           print(f"imported {len(names) - len(skipped)} modules; skipped {skipped}")
           PY
-          "$RUNNER_TEMP/venv-floor/bin/python" -m pytest -p no:cacheprovider -q --collect-only tests > "$RUNNER_TEMP/collected.txt"
+          "$RUNNER_TEMP/venv-floor/bin/python" -m pytest -p no:cacheprovider -q --collect-only tests > "$RUNNER_TEMP/collected.txt" \
+            || { tail -60 "$RUNNER_TEMP/collected.txt"; exit 1; }
           tail -1 "$RUNNER_TEMP/collected.txt"
           "$RUNNER_TEMP/venv-floor/bin/python" -m pytest -p no:cacheprovider -q tests/test_interpreter_floor.py
 
