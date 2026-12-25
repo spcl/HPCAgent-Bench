@@ -12,7 +12,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import TextIO, cast
 
-from hpcagent_agent import knowledge, plugins, prompt_blocks, run_config, submission_mode
+from hpcagent_agent import knowledge, plugins, prompt_blocks, run_config, submission_mode, timeouts
 from hpcagent_agent.driver import (
     effort,
     harnesses,
@@ -44,6 +44,7 @@ from hpcagent_agent.driver.driver_launch import (
     submission_graded,
     watch_dead_stream,
     watch_output_budget,
+    watch_silence,
     watch_submission,
     watch_token_budget,
 )
@@ -314,6 +315,9 @@ def start_watchers(
                 daemon=True,
             )
         )
+    if (silence := timeouts.silence_limit()) > 0:
+        records = [log_path, *(log_path.with_name(name) for name in harness.records)]
+        watchers.append(threading.Thread(target=watch_silence, args=(process, records, silence, state), daemon=True))
     for watcher in watchers:
         watcher.start()
     return watchers
@@ -352,6 +356,9 @@ def watched_returncode(
             f"\nagent_driver: killed after dead-stream watchdog (tool_use content block "
             f"open, no bytes for >={dead_stream_threshold:.0f}s)\n"
         )
+        return RC_API_TIMEOUT
+    if state.get("silent") and returncode != RC_TIMEOUT:
+        log.write(f"\nagent_driver: killed after writing nothing for {timeouts.silence_limit():.0f} s\n")
         return RC_API_TIMEOUT
     return returncode
 

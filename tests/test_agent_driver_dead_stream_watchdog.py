@@ -5,11 +5,13 @@
 import os
 import pathlib
 import subprocess
+import threading
 import time
 from types import ModuleType
 
 import pytest
-from hpcagent_agent.driver import driver_launch
+from hpcagent_agent import timeouts
+from hpcagent_agent.driver import driver_launch, driver_prompt, driver_records
 
 from tests.fresh_module import fresh
 
@@ -108,3 +110,46 @@ def test_a_process_that_finishes_on_its_own_is_left_alone(driver: ModuleType, tm
     process.wait()
     driver_launch.watch_dead_stream(process, log, threshold_s=2.0, state=state)
     assert state.get("dead_stream") is None
+
+
+# Reproducer: 59 of 60 agents had ended, the last one hung in a tool call, and the launch script failed the healthy run.
+def test_an_agent_that_writes_nothing_is_stopped_and_relaunched_like_a_crash(tmp_path: pathlib.Path) -> None:
+    log = age_log(tmp_path, CLOSED_TOOL_USE_TAIL, age_s=999)
+    process = subprocess.Popen(["sleep", "300"])
+    state: driver_launch.AgentState = {"tokens": 0, "exceeded": False, "submitted": False}
+    started = time.monotonic()
+    try:
+        driver_launch.watch_silence(process, [log, tmp_path / "usage.jsonl"], limit_s=2.0, state=state)
+        assert process.poll() is not None
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+    assert time.monotonic() - started >= 2.0, "the silence counts from the launch, not from a resumed session's old log"
+    with (tmp_path / "driver.log").open("w") as notes:
+        rc = driver_prompt.watched_returncode(-15, state, tmp_path / "marker", notes, 0, 0)
+    assert driver_launch.closing_crashed(rc, driver_launch.transcript_closing(log))
+    assert rc == driver_records.RC_API_TIMEOUT
+
+
+def test_an_agent_that_writes_to_any_of_its_records_is_not_silent(tmp_path: pathlib.Path) -> None:
+    log, usage = age_log(tmp_path, CLOSED_TOOL_USE_TAIL, age_s=999), tmp_path / "usage.jsonl"
+    process = subprocess.Popen(["sleep", "300"])
+    state: driver_launch.AgentState = {"tokens": 0, "exceeded": False, "submitted": False}
+    watcher = threading.Thread(target=driver_launch.watch_silence, args=(process, [log, usage], 3.0, state))
+    watcher.start()
+    try:
+        for unused_beat in range(12):
+            usage.touch()
+            time.sleep(0.5)
+        assert process.poll() is None
+    finally:
+        process.kill()
+        watcher.join()
+    assert "silent" not in state
+
+
+def test_an_agent_may_be_silent_for_as_long_as_its_longest_judge_call() -> None:
+    environ = {timeouts.UPSTREAM_TIMEOUT_ENV: "20000"}
+    assert timeouts.silence_limit(environ) > timeouts.mcp_call_timeout(environ) > 20000
+    assert timeouts.silence_limit({timeouts.UPSTREAM_TIMEOUT_ENV: "60"}) == timeouts.DEFAULT_STALL_ABORT_S
