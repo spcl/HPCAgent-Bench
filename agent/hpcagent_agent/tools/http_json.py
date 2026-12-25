@@ -531,7 +531,7 @@ def requests_text(actions: RequestActions) -> str:
     if "zip" in offered:
         examples.append(
             "- A passed transposed: {'operations': [{'action': 'permute', 'array': 'A', 'order': ['i1', 'i0']}]}; "
-            "'block', 'split', 'pad', 'shuffle' and 'linear_shuffle' (and their inverses) re-lay digits, 'zip' "
+            "'block', 'pad', 'shuffle' and 'linear_shuffle' (and their inverses) re-lay digits, 'zip' "
             "fuses arrays of one shape into one pointer and 'unzip' splits one."
         )
     if actions.distributed:
@@ -783,9 +783,10 @@ def default_load() -> tuple[str, ...]:
 
 
 def with_default_load(body: dict[str, Any]) -> dict[str, Any]:
-    """``body`` with :func:`default_load` appended to ``requests.startup.load``."""
+    """``body`` with :func:`default_load` appended to ``requests.startup.load``. A prebuilt library is not linked again,
+    so it takes none."""
     defaults = default_load()
-    if not defaults:
+    if not defaults or body.get("library") is not None:
         return body
     requests = dict(body.get("requests") or {})
     startup = dict(requests.get("startup") or {})

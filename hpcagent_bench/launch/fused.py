@@ -31,7 +31,6 @@ import re
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 
 from hpcagent_bench.launch import model, procs, slurm
@@ -483,7 +482,8 @@ class Launcher:
             available = len(list(pathlib.Path(pool, "servers").glob(f"{self.job}*.json")))
             if demand > best_demand and len(self.servers(pool)) <= available:
                 best, best_demand = pool, demand
-        if not best:
+        # A server replaced after `best` was picked may have taken the nodes it fitted on.
+        if not best or self.templates[best].nodes > len(self.free):
             return
         left = self.time_left()
         if left is None:
@@ -584,12 +584,13 @@ class Launcher:
                 for run in self.runs
             ],
         }
+        tmp = self.state.with_name(f"{self.state.name}.tmp")
         try:
-            fd, tmp = tempfile.mkstemp(prefix=f"{self.state.name}.", dir=self.state.parent)
-            with os.fdopen(fd, "w") as handle:
-                handle.write(json.dumps(record) + "\n")
-            os.replace(tmp, self.state)
+            tmp.write_text(json.dumps(record) + "\n", encoding="utf-8")
+            tmp.replace(self.state)
         except OSError as exc:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
             complain(f"launch_fused: could not write {self.state}: {exc}")
             self.event_failed = True
 

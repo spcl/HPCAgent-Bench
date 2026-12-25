@@ -12,7 +12,7 @@ import pytest
 
 from hpcagent_bench import paths
 from hpcagent_bench.cluster import fused_health
-from hpcagent_bench.launch import fused, model
+from hpcagent_bench.launch import fused, model, slurm
 
 
 def event(t: str, name_of_event: str, **fields: str) -> dict[str, str]:
@@ -183,6 +183,43 @@ def test_the_launcher_records_attempts_notes_and_state(tmp_path: pathlib.Path) -
     assert ends["claim"]["note"] == "claimed" and ends["claim"]["status"] == "1"
     state = fused_health.read_state_with_problems(logs)[0]
     assert state.running == () and state.queued == ()
+
+
+# Reproducer (never remove): a lost server replaced in the same round took the nodes of the pool picked for a second
+# server, which then started on fewer nodes than its line names (launch/fused.py reassign)
+def test_an_added_server_never_starts_on_fewer_nodes_than_its_line_names(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SLURM_JOB_ID", "9")
+    monkeypatch.setenv("SLURM_JOB_NODELIST", "n[1-2]")
+    monkeypatch.setenv("SCRATCH", str(tmp_path))
+    for name in ("SLURM_STEP_ID", "FUSED_NODES", "FUSED_FIRST_INDEX"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(slurm, "hostnames", lambda nodelist: ["n1", "n2"])
+    monkeypatch.setattr(slurm, "job_end_epoch", lambda job: 4102444800)
+    monkeypatch.setattr(fused.Launcher, "spawn", lambda launcher, run: None)
+    config = model.FusedConfig(
+        min_left_seconds=3600, poll_seconds=0.1, release_grace_seconds=0, reassign=True, inbox=None, note_file="n"
+    )
+    (tmp_path / fused.CONFIG_NAME).write_text(config.model_dump_json())
+    busy, lost = tmp_path / "busy", tmp_path / "lost"
+    (busy / "servers").mkdir(parents=True)
+    (busy / "servers" / "901.json").write_text("{}")
+    (busy / "runs" / "902" / "pool-demand").mkdir(parents=True)
+    (busy / "runs" / "902" / "pool-demand" / "node-0").write_text("5\n")
+    launcher = fused.Launcher(tmp_path / "instances")
+    for name, nodes, pool in (("wide", 2, busy), ("narrow", 1, lost)):
+        launcher.take_server(f"{name} {nodes} {tmp_path} KIND=server SERVE_POOL={pool} -- true")
+    line = fused.parse_line(f"user 1 {tmp_path} -- true")
+    launcher.runs = [
+        fused.Run(line, "wide-1", "901", [], 0, None, server_pool=str(busy)),
+        fused.Run(line, "a", "902", [], 0, None, user_pool=str(busy)),
+        fused.Run(line, "b", "903", [], 0, None, user_pool=str(lost)),
+    ]
+    launcher.reassign()
+    started = {run.name: run.nodes for run in launcher.runs[3:]}
+    assert started == {"narrow-1": ["n1"]}, started
+    assert launcher.hold_nodes
 
 
 def test_stale_state_with_work_is_a_failure(tmp_path: pathlib.Path) -> None:

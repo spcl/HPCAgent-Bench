@@ -48,6 +48,7 @@ class DropReason(enum.Enum):
     TOO_WIDE = "too-wide"
     UNKNOWN_AFTER = "unknown-after"
     CLAIM_EXHAUSTED = "claim-exhausted"
+    UNREADABLE = "unreadable"
 
 
 class WarnReason(enum.Enum):

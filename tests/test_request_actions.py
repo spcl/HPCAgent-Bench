@@ -44,6 +44,8 @@ LIST_KEYS = frozenset({"requests.allow", "requests.precisions"})
 #: service.single_node_layout_refusal): written out so a regrouping in the code fails here.
 LAYOUT_OPS = {"block", "unblock", "split", "unsplit", "permute", "pad", "unpad", "shuffle", "linear_shuffle"}
 REGROUP_OPS = {"zip", "unzip"}
+#: The layout operations only a grid can use (bands dealt to ranks): no tool offers them without one.
+BAND_OPS = {"split", "unsplit"}
 DISTRIBUTED_OPS = LAYOUT_OPS | {"distribute", "replicate"}
 
 #: What each capability alone lets through the judge's refusal, item by item (a startup member, or one operation in a
@@ -319,7 +321,7 @@ def test_a_single_node_task_refuses_a_grid() -> None:
             {
                 "startup": [],
                 "operations": [
-                    "zip", "unzip", "block", "unblock", "split", "unsplit", "permute", "pad", "unpad", "shuffle",
+                    "zip", "unzip", "block", "unblock", "permute", "pad", "unpad", "shuffle",
                     "linear_shuffle",
                 ],
                 "cast_to": [],
@@ -421,7 +423,7 @@ def test_every_offer_filters_the_schema_to_its_actions(
     groups = (
         ({"cast"}, bool(offer.casts)),
         ({"format"}, offer.formats),
-        (LAYOUT_OPS | REGROUP_OPS, offer.layouts),
+        ((LAYOUT_OPS - BAND_OPS) | REGROUP_OPS, offer.layouts),
         (DISTRIBUTED_OPS, offer.distributed),
         ({"place"}, offer.place),
     )

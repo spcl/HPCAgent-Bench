@@ -158,12 +158,10 @@ def kernel_arrays(
 
 
 #: The digit operations a request without ``startup.grid`` lays a dense array out by (``layout``;
-#: ``distribute`` needs a grid).
+#: ``distribute`` needs a grid, and so do the bands ``split`` cuts for it).
 SINGLE_NODE_LAYOUT_ACTIONS = (
     Action.BLOCK,
     Action.UNBLOCK,
-    Action.SPLIT,
-    Action.UNSPLIT,
     Action.PERMUTE,
     Action.PAD,
     Action.UNPAD,
@@ -174,7 +172,7 @@ SINGLE_NODE_LAYOUT_ACTIONS = (
 REGROUP_ACTIONS = (Action.ZIP, Action.UNZIP)
 #: The operations a request with ``startup.grid`` lays its arrays out over the grid by (``distribute``): every
 #: digit operation and ``replicate``.
-DISTRIBUTED_ACTIONS = (*SINGLE_NODE_LAYOUT_ACTIONS, Action.DISTRIBUTE, Action.REPLICATE)
+DISTRIBUTED_ACTIONS = (*SINGLE_NODE_LAYOUT_ACTIONS, Action.SPLIT, Action.UNSPLIT, Action.DISTRIBUTE, Action.REPLICATE)
 
 
 class RequestOffer(pydantic.BaseModel):
